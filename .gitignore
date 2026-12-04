@@ -1,0 +1,7 @@
+# 各家本地的东西，不进仓库
+.claude/worktrees/
+.claude/settings.local.json
+.env
+.env.*
+
+# 各块自己的构建产物由主人往下加（AGENTS.md：谁都可以加行，不删别人的）

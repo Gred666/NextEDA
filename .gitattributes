@@ -1,0 +1,7 @@
+# 文本文件一律 LF。三家有的在 Windows 上跑、有的在 Linux 容器里跑，不统一的话同一个文件会整篇被改成另一种换行，
+# diff 和冲突全是噪音（OnTheWay 的 .gitattributes 同理）
+* text=auto eol=lf
+
+# 生成的文件：GitHub 的 diff 里默认折叠，审查时不用逐行看。改它们的只能是生成脚本（AGENTS.md「契约」）
+apps/desktop/src/protocol/generated/** linguist-generated=true
+sidecar/schema/** linguist-generated=true
