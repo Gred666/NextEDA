@@ -1,0 +1,43 @@
+# PR 的格式规矩（AGENTS.md「Git」「PR」两节）：
+#   - PR 标题是 Conventional Commits，整行不超过 72 个字符。Squash 合并后它就是 main 上的提交标题
+#   - PR 正文的最后一段是 Agent、Model 两行：Squash 合并后正文就是 main 上的提交正文，这两行变成它的 trailer
+#   - PR 里每个提交的 trailer 块都有 Agent（claude-code、codex、antigravity、human）和 Model
+# 只查格式，不跑构建；各块的构建和测试在 ci-desktop.yml、ci-core.yml、ci-sidecar.yml
+name: PR 规范
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-rules-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  rules:
+    name: 标题和提交 trailer
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: PR 标题
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: bash .github/scripts/check-pr.sh title "$TITLE"
+
+      - name: PR 正文末尾的 Agent 和 Model
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: bash .github/scripts/check-pr.sh body "$BODY"
+
+      - name: 每个提交都带 Agent 和 Model
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bash .github/scripts/check-pr.sh commits "$BASE" "$HEAD"

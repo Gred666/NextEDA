@@ -1,0 +1,31 @@
+<!--
+标题：<type>(<scope>): <summary>，英文，整行不超过 72 个字符。
+Squash 合并后，标题和这份正文就是 main 上那个提交的标题和正文：最后的 Agent、Model 两行会变成它的 trailer，
+所以它们必须留在正文最末尾（CI 会查）。工具自己加的署名放在它们前面。
+规矩见 AGENTS.md「Git」「PR」两节，命令见 docs/协作.md「日常流程」。
+填完把这些注释都删掉：Squash 时它们可能原样进 main 的提交信息。
+-->
+
+## 做了什么
+
+## 为什么
+
+关联：Closes #　　决策：D
+
+## 怎么验的
+
+<!-- 命令和输出、截图、测量数字。照 docs/VERIFICATION.md -->
+
+## 没验的、没做的
+
+## 动到别家了吗
+
+- [ ] 没有，只改了自己负责的目录
+- [ ] 改了契约（协议、侧车接口、包格式）：已加 `contract` 标签，生成的文件已更新，用到它的两边都请了审
+
+## 审查
+
+<!-- Claude Code 的 PR → Antigravity；Codex 的 → Claude Code；Antigravity 的 → Codex；contract → 两边 -->
+
+Agent: 
+Model: 
