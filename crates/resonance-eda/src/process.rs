@@ -64,7 +64,7 @@ fn discover(explicit: Option<&Path>) -> Result<PathBuf> {
 }
 
 fn version(help: &str) -> Result<&str> {
-    let header = help.lines().next().unwrap_or_default();
+    let header = help.trim_start().lines().next().unwrap_or_default();
     let build = header
         .strip_prefix("JLCEDA Pro ")
         .or_else(|| header.strip_prefix("EasyEDA Pro "))
@@ -219,7 +219,7 @@ mod tests {
     fn version_is_numeric_and_requires_official_header() {
         assert!(version("JLCEDA Pro 4.1.99.x").is_err());
         assert!(version("Other 5.0.0").is_err());
-        assert!(version("EasyEDA Pro 4.1.118.a\nUsage").is_ok());
+        assert!(version("\r\nEasyEDA Pro 4.1.118.a\nUsage").is_ok());
     }
     #[test]
     fn require_process_and_envelope_success() {
