@@ -1,0 +1,81 @@
+const {target, changes} = __CLI__.args;
+const {projectId, schematicName, pageName} = target;
+const identity = {projectId, schematicName, pageName};
+function check(value, message) {
+  if (!value) throw Error(message);
+}
+function inner(response) {
+  check(response?.ok === true && response.value != null, JSON.stringify(response));
+  return response.value;
+}
+async function openDoc(doc) {
+  const tab = await eda.dmt_EditorControl.openDocument(doc);
+  check(tab && await eda.dmt_EditorControl.waitForDocumentReady(tab, 8000), "document not ready");
+  if (doc === target.page) {
+    check((await eda.sch_Document.waitForAllDocsConsistent({timeoutMs:6000})).ok, "inconsistent schematic");
+  }
+}
+async function persist() {
+  const p = inner(await eda.sch_SourceDocument.waitForPersistReady({projectId,timeoutMs:6000}));
+  check(!p.notApplicable && p.pendingDocs?.length === 0,"file persistence unconfirmed");
+}
+async function part(id) {
+  const ref = {...identity,primitiveId:id};
+  const v = inner(await eda.sch_SourcePrimitiveComponent.get(ref));
+  const pins = inner(await eda.sch_SourcePin.getGeometry(ref));
+  check(v.primitiveId===id && Number.isFinite(v.x) && Number.isFinite(v.y) && pins.length>0, "incomplete component");
+  return {id, x:v.x, y:v.y, pins, supplier:v.properties['Supplier Part'] ?? null};
+}
+function nets(text) {
+  check(text.startsWith("!PADS-") && text.includes("*END*"), "invalid PADS netlist");
+  const result = Object.create(null);
+  let current;
+  for (const row of text.split(/\r?\n/)) {
+    const line = row.trim();
+    if (line.startsWith("*SIGNAL* ")) {
+      const name = line.slice(9).trim();
+      check(name && !result[name],"duplicate or missing net");
+      current = result[name] = [];
+    } else if(line.startsWith("*")) current = undefined;
+    else if (current && line) current.push(...line.split(/\s+/));
+  }
+  for (const pins of Object.values(result)) pins.sort();
+  return result;
+}
+async function schematic() {
+  await openDoc(target.page);
+  const parts = Object.create(null);
+  for (const v of await eda.sch_PrimitiveComponent.getAll("part")) {
+    const ref = v.getState_Designator();
+    check(ref && !parts[ref],"missing or duplicate designator");
+    parts[ref] = await part(v.getState_PrimitiveId());
+  }
+  const wires = Object.create(null);
+  for (const w of await eda.sch_PrimitiveWire.getAll()) {
+    wires[w.getState_PrimitiveId()] = {line:w.getState_Line(),net:w.getState_Net()};
+  }
+  const file = Object.keys(parts).length ? await eda.sch_ManufactureData.getNetlistFile("design","PADS") : null;
+  check(file || !Object.keys(parts).length, "missing netlist");
+  return {parts,wires,nets:file ? nets(await file.text()) : Object.create(null)};
+}
+async function pcb() {
+  await openDoc(target.pcb);
+  const placements=Object.create(null);
+  for (const c of await eda.pcb_PrimitiveComponent.getAll()) {
+    const ref=c.getState_Designator();
+    check(ref && !placements[ref],"invalid PCB reference");
+    const round = n => {
+      check(Number.isFinite(n), "invalid placement coordinate");
+      return Number(n.toFixed(6));
+    };
+    placements[ref]={x:round(c.getState_X()),y:round(c.getState_Y()),rotation:round(c.getState_Rotation()),layer:c.getState_Layer()};
+  }
+  const vias=Object.create(null);
+  for (const v of await eda.pcb_PrimitiveVia.getAll()) {
+    vias[v.getState_PrimitiveId()]={x:v.getState_X(),y:v.getState_Y(),hole:v.getState_HoleDiameter()};
+  }
+  const file=Object.keys(placements).length ? await eda.pcb_ManufactureData.getNetlistFile("design","PADS") : null;
+  check(file || !Object.keys(placements).length, "missing PCB netlist");
+  return {placements,vias,pcbNets:file ? nets(await file.text()) : Object.create(null)};
+}
+check((await eda.dmt_Project.getCurrentProjectInfo())?.uuid===projectId, "project changed");
