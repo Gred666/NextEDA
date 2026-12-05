@@ -1,0 +1,31 @@
+const args = __CLI__.args;
+if (eda.sys_Environment.getEditorCurrentVersion() !== "4.1.123" || !eda.sys_Environment.isHalfOfflineMode()) {
+  throw Error("editor build or mode changed");
+}
+if (!await eda.dmt_Project.waitForReady(undefined,4000)) {
+  let id = args.projectId;
+  if (!id) {
+    const ids = await eda.dmt_Project.getAllProjectsUuid();
+    if (!ids || ids.length > 2000) return {pending:true};
+    const found=[];
+    for (const uuid of ids) {
+      const entry=await eda.dmt_Project.getProjectInfo(uuid);
+      if (entry?.friendlyName===args.name) found.push(uuid);
+    }
+    if (found.length !== 1) return {pending:true};
+    id=found[0];
+  }
+  if (!await eda.dmt_Project.openProject(id) || !await eda.dmt_Project.waitForReady(id,5000)) return {pending:true};
+}
+const project = await eda.dmt_Project.getCurrentProjectInfo();
+const schematics = await eda.dmt_Schematic.getAllSchematicsInfo();
+const boards = await eda.dmt_Pcb.getAllPcbsInfo();
+if (!project?.uuid || !schematics?.length || !boards?.length) return {pending:true};
+if (project?.friendlyName?.toLowerCase() !== args.name.toLowerCase()) throw Error("wrong project or project tree unavailable");
+const matches = schematics?.filter(s => s.parentBoardName && (!args.board || s.parentBoardName === args.board));
+if (matches?.length !== 1 || matches[0].page?.length !== 1) throw Error("select a unique single-page board");
+const sch = matches[0];
+const pcbs = boards.filter(b => b.parentBoardName === sch.parentBoardName);
+if (pcbs.length !== 1 || !pcbs[0].uuid || !sch.uuid || !sch.page[0].uuid) throw Error("missing or ambiguous board documents");
+return {projectId:project.uuid, schematicName:sch.name, pageName:sch.page[0].name, board:sch.parentBoardName,
+  schematic:sch.uuid, page:sch.page[0].uuid, pcb:pcbs[0].uuid};
