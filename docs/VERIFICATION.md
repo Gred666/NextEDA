@@ -58,6 +58,12 @@ cargo test --locked -p nexteda-eda --test client isolated_project -- --ignored -
 
 同步 #41（`3450963`）后，使用 `nexteda-eda` 和 `NEXTEDA_EDA_CLI` 复跑上述用例。重开回读耗时 119.20 秒，原理图和 PCB 的 M0_LINK 均为 R1.2、R2.1，DRC 返回两条带坐标的违规。部分写入对账耗时 60.76 秒，重开只读回一个 R1，日志没有重放写入。
 
+### 嘉立创EDA 制造文件导出（#18）
+
+在 #43 的同一 `schematic_round_trip` 命令上，除改图回读和 DRC 外，还会生成并核对 PADS 网表、BOM、贴片坐标和 Gerber ZIP。测试打印导出目录，四份文件随事务日志保留；测试工程沿用 #43 的默认清理。离线 `cargo test --locked -p nexteda-eda` 也检查错误编码、ZIP 损坏及缺件的输出。
+
+2026-12-05 的独立双电阻工程分别耗时 148.06 秒、151.29 秒。两次均读回 R1.2 与 R2.1 的连接，PCB 报告 2 条带坐标的违规。两组输出均含 243 字节 PADS 网表、340 字节 BOM、1062 字节坐标表。Gerber 包分别为 5931 和 5926 字节，各有 10 个成员，独立复核 ZIP CRC 通过。每轮创建的 9 个会话均已关闭。
+
 ### 实现记录（#1）
 
 工作区包含核心可执行文件和预留的协议库。Windows 本机使用 Rust 1.96.0 通过以上三项检查，版本集成测试 1 个通过，手工运行输出 `resonance-core 0.1.0`。

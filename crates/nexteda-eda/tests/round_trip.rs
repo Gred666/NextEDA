@@ -58,6 +58,10 @@ fn schematic_round_trip() -> Result<()> {
             assert_eq!(v["obj1Type"], "SMD Pad");
             assert!(v["position"]["x"].is_number() && v["position"]["y"].is_number());
         }
+        let exports = cli.export(&edited, state)?;
+        eprintln!("exports: {}", exports.display());
+        assert_eq!(std::fs::read_dir(&exports)?.count(), 4);
+        assert!(std::fs::read_to_string(exports.join("design.asc"))?.contains("R1.2 R2.1"));
         let published = cli.deliver(edited)?;
         eprintln!(
             "delivery: {} DRC: {}",
