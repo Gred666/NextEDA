@@ -1,4 +1,4 @@
-"""CPU benchmark harness for datasheet PDF parsers (Docling, PaddleOCR-VL, MinerU).
+"""CPU benchmark harness for datasheet PDF parsers (Docling, PaddleOCR, MinerU, gmft, RapidTable).
 
 Designed to run inside an engine-specific isolated Python 3.12 virtual environment
 while keeping heavy ML imports lazy so the core sidecar CI stays lightweight.
@@ -353,6 +353,200 @@ def _run_paddle(
     return {"init_sec": round(init_sec, 3), "docs": docs_out}
 
 
+def _gmft_df_to_grid(df: Any) -> list[list[str]]:
+    import pandas as pd
+
+    def _clean(val: Any) -> str:
+        if val is None:
+            return ""
+        try:
+            if bool(pd.isna(val)):
+                return ""
+        except (TypeError, ValueError):
+            pass
+        return str(val).replace("\n", " ").strip()
+
+    rows: list[list[str]] = []
+    cols = df.columns
+    if isinstance(cols, pd.MultiIndex):
+        for level in range(cols.nlevels):
+            rows.append([_clean(c[level]) for c in cols])
+    else:
+        rows.append([_clean(c) for c in cols])
+
+    for rec in df.itertuples(index=False, name=None):
+        rows.append([_clean(v) for v in rec])
+    return rows
+
+
+def _run_gmft(
+    manifest: dict[str, Any],
+    pdf_dir: Path,
+    threads: int,
+) -> dict[str, Any]:
+    import torch
+    from gmft.auto import AutoTableDetector, AutoTableFormatter
+    from gmft.pdf_bindings import PyPDFium2Document
+
+    torch.set_num_threads(threads)
+    t0 = time.perf_counter()
+    detector = AutoTableDetector()
+    formatter = AutoTableFormatter()
+    init_sec = time.perf_counter() - t0
+
+    docs_out: dict[str, Any] = {}
+    for ds in manifest["datasheets"]:
+        pdf_path = pdf_dir / f"{ds['id']}_target.pdf"
+        target_pages: list[int] = ds["target_pages"]
+        ts = time.perf_counter()
+        doc = PyPDFium2Document(str(pdf_path))
+        tables_by_page: dict[int, list[list[list[str]]]] = {}
+        prov_samples: list[dict[str, Any]] = []
+        has_struct_boxes = False
+        try:
+            for local_idx, page in enumerate(doc):
+                orig_p = (
+                    target_pages[local_idx] if 0 <= local_idx < len(target_pages) else local_idx + 1
+                )
+                for cropped in detector.extract(page):
+                    ft = formatter.extract(cropped)
+                    df = ft.df()
+                    grid = _gmft_df_to_grid(df)
+                    tables_by_page.setdefault(orig_p, []).append(grid)
+                    bbox = [round(float(v), 1) for v in cropped.rect.bbox]
+                    preds = getattr(getattr(ft, "predictions", None), "tatr", None)
+                    if isinstance(preds, dict) and preds.get("boxes"):
+                        has_struct_boxes = True
+                    prov_samples.append({"page": orig_p, "bbox": bbox})
+        finally:
+            doc.close()
+        elapsed = time.perf_counter() - ts
+
+        docs_out[ds["id"]] = {
+            "pages": len(target_pages),
+            "elapsed_sec": round(elapsed, 3),
+            "sec_per_page": round(elapsed / len(target_pages), 3),
+            "table_count": sum(len(v) for v in tables_by_page.values()),
+            "has_page_no": bool(target_pages),
+            "has_table_bbox": bool(prov_samples),
+            "has_cell_bbox": False,
+            "has_struct_boxes": has_struct_boxes,
+            "prov_samples": prov_samples[:3],
+            "tables_by_page": {str(k): v for k, v in tables_by_page.items()},
+        }
+        print(
+            f"  [gmft] {ds['id']}: {elapsed:.2f}s ({elapsed / len(target_pages):.2f}s/p) "
+            f"tables={docs_out[ds['id']]['table_count']}",
+            flush=True,
+        )
+    return {"init_sec": round(init_sec, 3), "docs": docs_out}
+
+
+def _run_rapid_table(
+    manifest: dict[str, Any],
+    pdf_dir: Path,
+    out_dir: Path,
+    engine_name: str,
+    threads: int,
+) -> dict[str, Any]:
+    import numpy as np
+    import pypdfium2 as pdfium
+    from rapid_layout import ModelType as LayoutModelType
+    from rapid_layout import RapidLayout, RapidLayoutInput
+    from rapid_table import ModelType as TableModelType
+    from rapid_table import RapidTable, RapidTableInput
+
+    render_dpi = 200.0
+    scale = render_dpi / 72.0
+    t0 = time.perf_counter()
+    layout_engine = RapidLayout(
+        cfg=RapidLayoutInput(
+            model_type=LayoutModelType.PP_DOC_LAYOUTV2,
+            engine_cfg={"intra_op_num_threads": threads},
+        )
+    )
+    table_engine = RapidTable(
+        RapidTableInput(
+            model_type=TableModelType.SLANETPLUS,
+            use_ocr=True,
+            engine_cfg={"intra_op_num_threads": threads},
+            ocr_params={
+                "Global.use_cls": False,
+                "EngineConfig.onnxruntime.intra_op_num_threads": threads,
+            },
+        )
+    )
+    init_sec = time.perf_counter() - t0
+
+    docs_out: dict[str, Any] = {}
+    for ds in manifest["datasheets"]:
+        pdf_path = pdf_dir / f"{ds['id']}_target.pdf"
+        target_pages: list[int] = ds["target_pages"]
+        ts = time.perf_counter()
+        doc = pdfium.PdfDocument(str(pdf_path))
+        tables_by_page: dict[int, list[list[list[str]]]] = {}
+        prov_samples: list[dict[str, Any]] = []
+        has_cell_bbox = False
+        try:
+            for local_idx in range(len(doc)):
+                orig_p = (
+                    target_pages[local_idx] if 0 <= local_idx < len(target_pages) else local_idx + 1
+                )
+                page_img = np.array(doc[local_idx].render(scale=scale).to_pil().convert("RGB"))
+                h, w = page_img.shape[:2]
+                lres = layout_engine(page_img)
+                table_boxes: list[list[float]] = []
+                for cls_name, box in zip(
+                    lres.class_names or [],
+                    lres.boxes or [],
+                    strict=False,
+                ):
+                    if "table" in str(cls_name).lower():
+                        table_boxes.append([float(v) for v in box])
+                table_boxes.sort(key=lambda b: (b[1], b[0]))
+
+                for box in table_boxes:
+                    x1 = max(0, int(box[0]) - 6)
+                    y1 = max(0, int(box[1]) - 6)
+                    x2 = min(w, int(box[2]) + 6)
+                    y2 = min(h, int(box[3]) + 6)
+                    if x2 <= x1 or y2 <= y1:
+                        continue
+                    crop = page_img[y1:y2, x1:x2]
+                    tres = table_engine(crop)
+                    if tres.cell_bboxes and any(len(cb) > 0 for cb in tres.cell_bboxes):
+                        has_cell_bbox = True
+                    for html_str in tres.pred_htmls or []:
+                        for grid in parse_html_tables(html_str):
+                            tables_by_page.setdefault(orig_p, []).append(grid)
+                    pdf_bbox = [round(v / scale, 1) for v in (x1, y1, x2, y2)]
+                    prov_samples.append(
+                        {"page": orig_p, "bbox": pdf_bbox, "cell_bbox": has_cell_bbox}
+                    )
+        finally:
+            doc.close()
+        elapsed = time.perf_counter() - ts
+
+        docs_out[ds["id"]] = {
+            "pages": len(target_pages),
+            "elapsed_sec": round(elapsed, 3),
+            "sec_per_page": round(elapsed / len(target_pages), 3),
+            "table_count": sum(len(v) for v in tables_by_page.values()),
+            "has_page_no": bool(target_pages),
+            "has_table_bbox": bool(prov_samples),
+            "has_cell_bbox": has_cell_bbox,
+            "prov_samples": prov_samples[:3],
+            "tables_by_page": {str(k): v for k, v in tables_by_page.items()},
+        }
+        _flush_results(engine_name, threads, init_sec, manifest, docs_out, out_dir)
+        print(
+            f"  [{engine_name}] {ds['id']}: {elapsed:.2f}s ({elapsed / len(target_pages):.2f}s/p) "
+            f"tables={docs_out[ds['id']]['table_count']}",
+            flush=True,
+        )
+    return {"init_sec": round(init_sec, 3), "docs": docs_out}
+
+
 def _worker_main(args: argparse.Namespace) -> int:
     _configure_cpu_env(args.threads)
     manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
@@ -372,6 +566,10 @@ def _worker_main(args: argparse.Namespace) -> int:
         raw = _run_mineru(manifest, pdf_dir, out_dir, args.engine, args.threads, tier="standard")
     elif args.engine in ("paddleocr_vl", "ppstructure_v3"):
         raw = _run_paddle(manifest, pdf_dir, out_dir, args.threads, mode=args.engine)
+    elif args.engine == "gmft":
+        raw = _run_gmft(manifest, pdf_dir, args.threads)
+    elif args.engine == "rapid_table":
+        raw = _run_rapid_table(manifest, pdf_dir, out_dir, args.engine, args.threads)
     else:
         raise SystemExit(f"Unsupported engine: {args.engine}")
 
@@ -425,6 +623,8 @@ def main(argv: list[str] | None = None) -> int:
             "mineru_flash",
             "paddleocr_vl",
             "ppstructure_v3",
+            "gmft",
+            "rapid_table",
         ],
     )
     parser.add_argument("--manifest", required=True)

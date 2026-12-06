@@ -215,3 +215,57 @@ def evaluate_checks(
             )
         )
     return results
+
+
+@dataclass(slots=True)
+class CrossCheckSummary:
+    total: int
+    agree_correct: int
+    agree_wrong: int
+    conflict_one_right: int
+    conflict_both_wrong_or_missing: int
+    silent_wrong_ids: list[str]
+
+
+def evaluate_crosscheck(
+    primary: list[CellEvalResult],
+    secondary: list[CellEvalResult],
+) -> CrossCheckSummary:
+    """Compare two independent parsers' check results for D18 cross-verification safety.
+
+    A check counts as ``agree_wrong`` (dangerous silent false positive) only when both
+    parsers fail ground truth yet agree on the same non-empty normalized value.
+    """
+    sec_by_id = {r.check_id: r for r in secondary}
+    agree_correct = 0
+    agree_wrong = 0
+    conflict_one_right = 0
+    conflict_both_wrong_or_missing = 0
+    silent_wrong_ids: list[str] = []
+
+    for a in primary:
+        b = sec_by_id.get(a.check_id)
+        if b is None:
+            conflict_both_wrong_or_missing += 1
+            continue
+        if a.matched and b.matched:
+            agree_correct += 1
+        elif a.matched != b.matched:
+            conflict_one_right += 1
+        else:
+            a_val = normalize_cell(a.extracted)
+            b_val = normalize_cell(b.extracted)
+            if a_val and b_val and _values_equal(a_val, b_val):
+                agree_wrong += 1
+                silent_wrong_ids.append(a.check_id)
+            else:
+                conflict_both_wrong_or_missing += 1
+
+    return CrossCheckSummary(
+        total=len(primary),
+        agree_correct=agree_correct,
+        agree_wrong=agree_wrong,
+        conflict_one_right=conflict_one_right,
+        conflict_both_wrong_or_missing=conflict_both_wrong_or_missing,
+        silent_wrong_ids=silent_wrong_ids,
+    )

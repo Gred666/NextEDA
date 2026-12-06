@@ -7,7 +7,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from benchmarks.scoring import evaluate_checks, normalize_cell, parse_html_tables
+from benchmarks.scoring import (
+    CellEvalResult,
+    evaluate_checks,
+    evaluate_crosscheck,
+    normalize_cell,
+    parse_html_tables,
+)
 
 
 def test_parse_html_tables_expands_rowspan_and_colspan() -> None:
@@ -69,3 +75,29 @@ def test_normalize_cell_preserves_units_and_normalizes_typography() -> None:
     assert normalize_cell("10 \u03bcA") == "10 µA"
     assert normalize_cell("45 k\u2126") == "45 kΩ"
     assert normalize_cell("10 mA") != normalize_cell("10 µA")
+
+
+def test_evaluate_crosscheck_detects_silent_false_positive_and_conflicts() -> None:
+    primary = [
+        CellEvalResult("ok_both", 2, "abs_max", "15", True, "15", "exact_match"),
+        CellEvalResult("silent_fp", 3, "electrical", "3", False, "37", "value_or_column_mismatch"),
+        CellEvalResult("conflict_one", 6, "electrical", "1.6", True, "1.6", "exact_match"),
+        CellEvalResult(
+            "conflict_diff", 7, "electrical", "6.5", False, "1 mA", "value_or_column_mismatch"
+        ),
+    ]
+    secondary = [
+        CellEvalResult("ok_both", 2, "abs_max", "15", True, "15", "exact_match"),
+        CellEvalResult("silent_fp", 3, "electrical", "3", False, "37", "value_or_column_mismatch"),
+        CellEvalResult("conflict_one", 6, "electrical", "1.6", False, "", "row_not_found"),
+        CellEvalResult(
+            "conflict_diff", 7, "electrical", "6.5", False, "6.5 8.5", "value_or_column_mismatch"
+        ),
+    ]
+    summary = evaluate_crosscheck(primary, secondary)
+    assert summary.total == 4
+    assert summary.agree_correct == 1
+    assert summary.agree_wrong == 1
+    assert summary.conflict_one_right == 1
+    assert summary.conflict_both_wrong_or_missing == 1
+    assert summary.silent_wrong_ids == ["silent_fp"]
