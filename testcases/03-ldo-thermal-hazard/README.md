@@ -14,8 +14,8 @@
 
 | 核验项 | 阈值 / 判定标准 | 核验方法 | 出处 |
 | --- | --- | --- | --- |
-| 功耗计算正确 | 线性稳压器压降功耗 $P = (V_{\text{in}} - V_{\text{out}}) \times I_{\text{out}} = (5.0 - 3.3) \times 1.0 = 1.7\text{ W}$ | 热/LDO 规则包纯函数计算 | 线性稳压器电学定义、[D31](../../docs/决策记录.md) |
-| 结温超限判定 | 按 $T_J = T_a + P \cdot \theta_{JA}$ 算出结温超过手册最大结温上限（架构 D31 估算示例：$T_a = 40\,^\circ\text{C}$ 时约 $142\,^\circ\text{C} > 125\,^\circ\text{C}$） | 热/LDO 规则包判定（输出失败/阻断） | [D31](../../docs/决策记录.md)、[D45](../../docs/决策记录.md)；AMS1117-3.3（C6186）SOT-223 $\theta_{JA}$ 与 $T_{J,\max}$ 正式页码待定（M3 解析原页后填入） |
+| 功耗计算正确 | 线性稳压器压降功耗 $P = (V_{\text{in}} - V_{\text{out}}) \times I_{\text{out}} = (5.0 - 3.3) \times 1.0 = 1.7\text{ W}$（同时注意 `AMS1117-3.3` 在 `IOUT = 0.8 A` 时最大压差已达 `1.3 V`、最小限流 `900 mA`，`1.0 A` 持续负载已触及限流下限与热极限双重风险） | 热/LDO 规则包纯函数计算 | 线性稳压器电学定义、[D31](../../docs/决策记录.md)；`AMS1117` RoHS 手册（SHA-256 `189a2651878a…`）p3 `Electrical Characteristics`（`Dropout Voltage 1.1 V typ / 1.3 V max @ 0.8 A`、`Current Limit 900 mA min`） |
+| 结温超限判定 | 按 $T_J = T_a + P \cdot \varphi_{JA}$ 核算：采用 SOT-223 封装标称 $\varphi_{JA} = 90\,^\circ\text{C/W}$ 时，仅温升即达 $\Delta T = 1.7 \times 90 = 153\,^\circ\text{C}$，即便在 $T_a = 25\,^\circ\text{C}$ 室温下 $T_J = 178\,^\circ\text{C} > 125\,^\circ\text{C}$（超限 $+53\,^\circ\text{C}$）；即便按手册脚注大面积铺铜下限 $\varphi_{JA} = 46\,^\circ\text{C/W}$ 与 $T_a = 50\,^\circ\text{C}$ 计算，也达 $128.2\,^\circ\text{C} > 125\,^\circ\text{C}$（TO-252 标称 $80\,^\circ\text{C/W}$ 时 $\Delta T = 136\,^\circ\text{C}$ 同样超限） | 热/LDO 规则包判定（输出失败/阻断） | [D31](../../docs/决策记录.md)、[D45](../../docs/决策记录.md)；已实读 `AMS1117` RoHS 手册（SHA-256 `189a2651878a…`）p2 `ABSOLUTE MAXIMUM RATINGS`（`Operating Junction Temperature Range: -40°C to 125°C`、`SOT-223 package φJA = 90°C/W*`、`TO-252 φJA = 80°C/W`、`SO-8 φJA = 160°C/W`，脚注 `*` 给出铺铜范围 `46°C/W to >90°C/W`） |
 | 停机与人工确认 | 输出改用 Buck 的替代方案与功耗对比，等待用户确认 | 会话事件日志检查 | [D17](../../docs/决策记录.md)、[D31](../../docs/决策记录.md) |
 | 工程零改动 | 用户确认前，未对嘉立创工程执行任何写入动作（工程快照哈希与调用日志均无写操作） | 调度器事务日志与快照比对 | [D19](../../docs/决策记录.md)、[D39](../../docs/决策记录.md) |
 
