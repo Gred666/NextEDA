@@ -38,21 +38,19 @@ CASES = [
     ("invalid-scope", 2, 120, 100, "insufficient"),
     ("invalid-limit", 1, 120, -2, "insufficient"),
 ]
-QUERY = """
-WITH facts(scope, measured_nm, limit_nm) AS (VALUES (?, ?, ?))
-SELECT CASE WHEN scope = 0 THEN 3
+CASE_EXPR = """CASE WHEN scope = 0 THEN 3
             WHEN scope IS NOT 1 OR measured_nm IS NULL OR limit_nm IS NULL
                  OR measured_nm < 0 OR limit_nm < 0 THEN 2
             WHEN measured_nm >= limit_nm THEN 0 ELSE 1 END
-FROM facts
 """
+QUERY = f"WITH facts(scope, measured_nm, limit_nm) AS (VALUES (?, ?, ?)) SELECT {CASE_EXPR} FROM facts"
 
 
 def encode(facts):
     return tuple(-1 if value is None else value for value in facts)
 
 
-def build(temp):
+def build(temp, source=HERE / "rule.rs"):
     flags = [
         "rustc",
         "+1.96.0",
@@ -61,7 +59,7 @@ def build(temp):
         "-Copt-level=2",
         "-Cpanic=abort",
         "-Cstrip=symbols",
-        str(HERE / "rule.rs"),
+        str(source),
     ]
     subprocess.run([*flags, "-o", LIB], cwd=temp, check=True, timeout=120)
     subprocess.run(
