@@ -1,8 +1,8 @@
-"""Draft JSON-RPC 2.0 protocol handling for the Resonance Python sidecar.
+"""v1 sidecar side of the Resonance stdio JSON-RPC contract.
 
-Note: Once crates/resonance-protocol (#3) generates sidecar/schema/, this module
-will be aligned to and validated against the generated JSON Schema. Do not hand-edit
-files under sidecar/schema/.
+The contract is defined in docs/协议.md and generated from crates/resonance-protocol
+into sidecar/schema/protocol.json (never hand-edited). The core is the requester on
+this connection: it sends ``initialize`` and then ``ping``; the sidecar only replies.
 """
 
 from __future__ import annotations
@@ -11,180 +11,168 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from . import API_STABILITY, SERVER_NAME, SUPPORTED_PROTOCOL_VERSIONS, __version__
+from . import SUPPORTED_PROTOCOL_VERSIONS
 
+# JSON-RPC 2.0 errors
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
-UNSUPPORTED_PROTOCOL = -32001
-NOT_INITIALIZED = -32002
+# v1 application errors
+NO_COMMON_VERSION = 1001
+STATE_CONFLICT = 1002
 
 _ENVELOPE_KEYS = frozenset({"jsonrpc", "id", "method", "params"})
-_INIT_KEYS = frozenset({"protocol_version", "client_name", "client_version"})
-_PING_KEYS = frozenset({"nonce"})
-
-JsonId = str | int | None
+_U32_MAX = 2**32 - 1
 
 
 @dataclass(slots=True)
 class RpcError(Exception):
-    """Structured JSON-RPC 2.0 error."""
+    """v1 error object: only ``code`` and ``message`` (no ``data``)."""
 
     code: int
     message: str
-    data: Any = None
 
     def to_dict(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {"code": self.code, "message": self.message}
-        if self.data is not None:
-            payload["data"] = self.data
-        return payload
+        return {"code": int(self.code), "message": self.message}
 
 
 @dataclass(slots=True)
-class RpcRequest:
-    """Validated JSON-RPC 2.0 request or notification."""
+class Request:
+    """A request whose envelope matched the v1 contract."""
 
-    has_id: bool
-    request_id: JsonId
+    request_id: str
     method: str
     params: Any
+    has_params: bool
 
 
-def _is_valid_id(value: Any) -> bool:
-    return (
-        value is None
-        or isinstance(value, str)
-        or (isinstance(value, int) and not isinstance(value, bool))
-    )
+@dataclass(slots=True)
+class Notification:
+    """A message without ``id``; JSON-RPC forbids replying to it."""
+
+    method: str
 
 
-def parse_request(raw_line: bytes) -> RpcRequest:
-    """Decode and strictly validate one UTF-8 JSON-RPC 2.0 line."""
+class InvalidMessage(Exception):
+    """An inbound line that must be answered with an error.
+
+    ``request_id`` is the request's ID when it could be identified, otherwise ``None``
+    (sent as ``"id": null``).
+    """
+
+    def __init__(self, request_id: str | None, error: RpcError) -> None:
+        super().__init__(error.message)
+        self.request_id = request_id
+        self.error = error
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate key: {key}")
+        obj[key] = value
+    return obj
+
+
+def _is_id(value: Any) -> bool:
+    return type(value) is str and value != ""
+
+
+def parse_line(raw_line: bytes) -> Request | Notification:
+    """Decode one line and check the v1 request envelope."""
     try:
         text = raw_line.decode("utf-8")
-        payload = json.loads(text)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise RpcError(PARSE_ERROR, "Parse error", {"detail": str(exc)}) from exc
+    except UnicodeDecodeError as exc:
+        raise InvalidMessage(None, RpcError(PARSE_ERROR, f"无法解析 JSON：{exc}")) from exc
+    try:
+        payload = json.loads(text, object_pairs_hook=_no_duplicate_keys)
+    except json.JSONDecodeError as exc:
+        raise InvalidMessage(None, RpcError(PARSE_ERROR, f"无法解析 JSON：{exc}")) from exc
+    except ValueError as exc:
+        raise InvalidMessage(
+            None, RpcError(INVALID_REQUEST, f"JSON 对象包含重复键：{exc}")
+        ) from exc
 
-    if not isinstance(payload, dict):
-        raise RpcError(INVALID_REQUEST, "JSON-RPC request must be an object")
+    if type(payload) is not dict:
+        raise InvalidMessage(None, RpcError(INVALID_REQUEST, "每行必须是一个 JSON 对象"))
 
-    unknown = set(payload) - _ENVELOPE_KEYS
+    raw_id = payload.get("id")
+    known_id = raw_id if _is_id(raw_id) else None
+
+    def invalid(message: str) -> InvalidMessage:
+        return InvalidMessage(known_id, RpcError(INVALID_REQUEST, message))
+
+    unknown = sorted(set(payload) - _ENVELOPE_KEYS)
     if unknown:
-        raise RpcError(
-            INVALID_REQUEST,
-            "Unexpected top-level field(s) in JSON-RPC request",
-            {"unexpected": sorted(unknown)},
-        )
-
-    if payload.get("jsonrpc") != "2.0":
-        raise RpcError(INVALID_REQUEST, "Missing or unsupported jsonrpc version; expected '2.0'")
-
-    has_id = "id" in payload
-    request_id = payload.get("id")
-    if has_id and not _is_valid_id(request_id):
-        raise RpcError(INVALID_REQUEST, "Field 'id' must be a string, integer, or null")
-
+        raise invalid(f"请求包含未定义的字段：{', '.join(unknown)}")
+    if type(payload.get("jsonrpc")) is not str or payload.get("jsonrpc") != "2.0":
+        raise invalid('jsonrpc 必须是字符串 "2.0"')
     method = payload.get("method")
-    if not isinstance(method, str) or not method:
-        raise RpcError(INVALID_REQUEST, "Field 'method' must be a non-empty string")
-
-    return RpcRequest(
-        has_id=has_id,
-        request_id=request_id,
-        method=method,
-        params=payload.get("params"),
-    )
+    if type(method) is not str or not method:
+        raise invalid("method 必须是非空字符串")
+    if "id" not in payload:
+        return Notification(method)
+    if known_id is None:
+        raise invalid("id 必须是非空字符串")
+    return Request(known_id, method, payload.get("params"), "params" in payload)
 
 
-def make_result_response(request_id: JsonId, result: dict[str, Any]) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "id": request_id, "result": result}
+def _require_object(request: Request) -> dict[str, Any]:
+    if not request.has_params or type(request.params) is not dict:
+        raise RpcError(INVALID_PARAMS, f"{request.method} 的 params 必须是 JSON 对象")
+    return request.params
 
 
-def make_error_response(request_id: JsonId, error: RpcError) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "id": request_id, "error": error.to_dict()}
+def _is_version(value: Any) -> bool:
+    # bool is an int subclass and floats such as 1.0 are rejected by the Rust core.
+    return type(value) is int and 1 <= value <= _U32_MAX
 
 
 class SidecarSession:
-    """Stateful JSON-RPC dispatcher enforcing handshake before work."""
+    """Per-connection state: the handshake must succeed before any business request."""
 
     def __init__(self) -> None:
-        self.initialized = False
-        self.negotiated_protocol: str | None = None
+        self.version: int | None = None
 
-    def dispatch(self, method: str, params: Any) -> dict[str, Any]:
-        if method == "initialize":
-            return self._handle_initialize(params)
-        if method == "ping":
-            return self._handle_ping(params)
-        raise RpcError(METHOD_NOT_FOUND, f"Unknown method: {method}")
+    def dispatch(self, request: Request) -> dict[str, Any]:
+        if request.method == "initialize":
+            return self._initialize(_require_object(request))
+        if request.method == "ping":
+            return self._ping(_require_object(request))
+        raise RpcError(METHOD_NOT_FOUND, f"未知方法：{request.method}")
 
-    def _handle_initialize(self, params: Any) -> dict[str, Any]:
-        if self.initialized:
-            raise RpcError(INVALID_REQUEST, "Sidecar is already initialized")
-        if not isinstance(params, dict):
-            raise RpcError(INVALID_PARAMS, "initialize params must be an object")
-
-        unknown = set(params) - _INIT_KEYS
+    def _initialize(self, params: dict[str, Any]) -> dict[str, Any]:
+        if self.version is not None:
+            raise RpcError(STATE_CONFLICT, "已完成握手，不能重复 initialize")
+        unknown = sorted(set(params) - {"supportedVersions"})
         if unknown:
-            raise RpcError(
-                INVALID_PARAMS,
-                "Unknown field(s) in initialize params",
-                {"unexpected": sorted(unknown)},
-            )
+            raise RpcError(INVALID_PARAMS, f"initialize 包含未定义的参数：{', '.join(unknown)}")
+        if "supportedVersions" not in params:
+            raise RpcError(INVALID_PARAMS, "initialize 缺少 supportedVersions")
+        offered = params["supportedVersions"]
+        if type(offered) is not list or not all(_is_version(v) for v in offered):
+            raise RpcError(INVALID_PARAMS, "supportedVersions 必须是正整数数组")
+        common = SUPPORTED_PROTOCOL_VERSIONS.intersection(offered)
+        if not common:
+            supported = "、".join(f"v{v}" for v in sorted(SUPPORTED_PROTOCOL_VERSIONS))
+            raise RpcError(NO_COMMON_VERSION, f"没有共同的协议版本，侧车支持 {supported}")
+        self.version = int(max(common))
+        return {"version": self.version}
 
-        protocol_version = params.get("protocol_version")
-        if not isinstance(protocol_version, str) or not protocol_version:
-            raise RpcError(INVALID_PARAMS, "Field 'protocol_version' must be a non-empty string")
+    def _ping(self, params: dict[str, Any]) -> dict[str, Any]:
+        if self.version is None:
+            raise RpcError(STATE_CONFLICT, "尚未完成握手，先发 initialize")
+        if params:
+            raise RpcError(INVALID_PARAMS, "ping 的 params 必须是空对象")
+        return {}
 
-        for opt_key in ("client_name", "client_version"):
-            if opt_key in params and not isinstance(params[opt_key], str):
-                raise RpcError(INVALID_PARAMS, f"Field '{opt_key}' must be a string")
 
-        if protocol_version not in SUPPORTED_PROTOCOL_VERSIONS:
-            raise RpcError(
-                UNSUPPORTED_PROTOCOL,
-                f"Unsupported protocol version: {protocol_version}",
-                {
-                    "supported": list(SUPPORTED_PROTOCOL_VERSIONS),
-                    "received": protocol_version,
-                },
-            )
+def success(request_id: str, result: dict[str, Any]) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": request_id, "result": result}
 
-        self.initialized = True
-        self.negotiated_protocol = protocol_version
-        return {
-            "protocol_version": protocol_version,
-            "server_name": SERVER_NAME,
-            "server_version": __version__,
-            "api_stability": API_STABILITY,
-            "capabilities": ["ping"],
-        }
 
-    def _handle_ping(self, params: Any) -> dict[str, Any]:
-        if not self.initialized:
-            raise RpcError(NOT_INITIALIZED, "Sidecar not initialized; call initialize first")
-
-        if params is None:
-            return {"pong": True}
-        if not isinstance(params, dict):
-            raise RpcError(INVALID_PARAMS, "ping params must be an object or null")
-
-        unknown = set(params) - _PING_KEYS
-        if unknown:
-            raise RpcError(
-                INVALID_PARAMS,
-                "Unknown field(s) in ping params",
-                {"unexpected": sorted(unknown)},
-            )
-
-        result: dict[str, Any] = {"pong": True}
-        if "nonce" in params:
-            nonce = params["nonce"]
-            if not isinstance(nonce, str):
-                raise RpcError(INVALID_PARAMS, "Field 'nonce' must be a string")
-            result["nonce"] = nonce
-        return result
+def failure(request_id: str | None, error: RpcError) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": request_id, "error": error.to_dict()}

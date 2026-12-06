@@ -44,10 +44,10 @@ git diff --no-index --exit-code -- sidecar/schema "$out/sidecar/schema"
 | `uv sync --locked` | 按 `uv.lock` 同步虚拟环境，退出码 0。 |
 | `uv run --locked ruff check` | 静态检查通过，零警告。 |
 | `uv run --locked ruff format --check` | 格式检查通过，无差异。 |
-| `uv run --locked pytest -v` | 全部测试通过；集成测试以 `python -I` 启动真实侧车子进程，验证握手、版本校验、ping 与错误处理。 |
+| `uv run --locked pytest -v` | 全部测试通过；集成测试以 `python -I` 启动真实侧车子进程，使用 `jsonschema==4.25.1` 对照 `sidecar/schema/protocol.json`（Draft 2020-12）双向校验请求与回包，覆盖握手、版本协商、`ping`、非空字符串 ID、CRLF 与 `1001`/`1002` 等状态错误码。 |
 
 手工检查入口命令运行 `uv run --locked resonance-sidecar --version`，预期输出 `resonance-sidecar 0.1.0` 且退出码为 0。
 
 ### 实现记录（#10）
 
-侧车骨架包含 `resonance-sidecar` 可执行入口与 stdio JSON-RPC 2.0 握手/ping 实现（草稿协议，待 #3 生成 `sidecar/schema/` 后对齐）。Windows 本机使用 `uv 0.11.6`、Python `3.12.1`、Ruff `0.17.6` 与 pytest `9.2.0` 通过以上全部检查，4 个子进程集成测试通过，`uv run --locked resonance-sidecar --version` 输出 `resonance-sidecar 0.1.0`。
+侧车骨架包含 `resonance-sidecar` 可执行入口与对齐 v1 契约（#3 / `sidecar/schema/protocol.json`）的 stdio JSON-RPC 2.0 握手与 `ping` 实现。Windows 本机使用 `uv 0.11.6`、Python `3.12.1`、`jsonschema 4.25.1`、Ruff 与 pytest 通过以上全部检查，4 个子进程集成测试通过，`uv run --locked resonance-sidecar --version` 输出 `resonance-sidecar 0.1.0`。

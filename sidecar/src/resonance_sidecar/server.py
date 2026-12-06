@@ -7,11 +7,13 @@ from typing import BinaryIO
 
 from .protocol import (
     INTERNAL_ERROR,
+    InvalidMessage,
+    Notification,
     RpcError,
     SidecarSession,
-    make_error_response,
-    make_result_response,
-    parse_request,
+    failure,
+    parse_line,
+    success,
 )
 
 
@@ -26,32 +28,29 @@ def serve_stdio(stdin: BinaryIO, stdout: BinaryIO) -> int:
     session = SidecarSession()
 
     for raw_line in stdin:
-        stripped = raw_line.strip()
-        if not stripped:
+        stripped = raw_line.rstrip(b"\r\n")
+        if not stripped.strip():
             continue
 
         try:
-            request = parse_request(stripped)
-        except RpcError as exc:
-            _write_message(stdout, make_error_response(None, exc))
+            message = parse_line(stripped)
+        except InvalidMessage as exc:
+            _write_message(stdout, failure(exc.request_id, exc.error))
+            continue
+
+        if isinstance(message, Notification):
             continue
 
         try:
-            result = session.dispatch(request.method, request.params)
+            result = session.dispatch(message)
         except RpcError as exc:
-            if request.has_id:
-                _write_message(stdout, make_error_response(request.request_id, exc))
-        except Exception as exc:  # pragma: no cover - defensive boundary
-            if request.has_id:
-                _write_message(
-                    stdout,
-                    make_error_response(
-                        request.request_id,
-                        RpcError(INTERNAL_ERROR, "Internal error", {"detail": str(exc)}),
-                    ),
-                )
+            _write_message(stdout, failure(message.request_id, exc))
+        except Exception:  # pragma: no cover - defensive boundary
+            _write_message(
+                stdout,
+                failure(message.request_id, RpcError(INTERNAL_ERROR, "侧车内部错误")),
+            )
         else:
-            if request.has_id:
-                _write_message(stdout, make_result_response(request.request_id, result))
+            _write_message(stdout, success(message.request_id, result))
 
     return 0

@@ -1,7 +1,7 @@
 # 各家本地的东西，不进仓库
 .claude/worktrees/
 .claude/settings.local.json
-.antigravity/worktrees/
+.antigravity/
 .env
 .env.*
 
