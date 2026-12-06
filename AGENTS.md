@@ -6,16 +6,18 @@
 细节放进 `docs/`，这里只放每次都要知道的。
 怎么加载、一次性设置和每条规矩的依据见 `docs/协作.md`。
 
+**交接记在 GitHub，接收会话回复 ACK 才算接单。** 当前三家均由用户转达本机会话。每次接单请求、候补、修复或复验，在 PR 留证后给用户一条可转发的交接语。仅使用已登记的云端通道；启用、授权、预算及撤销由用户决定。禁止在本机启动或操控另一家的 AI 会话、进程或模型客户端传话。正常 git、gh 操作照常。云端先并行做 Claude Code 和 Codex 的官方订阅渠道预检，再评估 Antigravity。实际安装、凭据及额外支出由用户批准。
+
 ## 谁负责哪块
 
-按目录分，一块只有一个写者。不是自己的目录不改：要改就开 issue，或在 PR 里请主人改。
+按目录分，一块只有一个写者。跨目录改动在 issue 或 PR 里请目录负责人处理。原作者停工时，用户可在 issue 指定临时写者和接手范围；交接后原作者暂停该范围的写入，接手者按作者回避评审。
 
 | 谁 | 负责 | 目录 |
 |---|---|---|
 | Claude Code | 前端：Electron 主进程、预加载、渲染层的界面和交互、mock 后端、打包配置（electron-builder） | `apps/desktop/`、根目录的 `package.json`、`pnpm-*` |
 | Codex | 后端：Rust 核心。JSON-RPC 协议、调度器和事件日志、模型路由和厂商适配器、核验引擎（快照、推导器、闸门、豁免、签核报告）、几何内核、事实图、嘉立创 CLI 适配器、插件宿主、组件更新器 | `crates/`、根目录的 `Cargo.toml`、`Cargo.lock` |
 | Antigravity（Gemini） | Python 侧车（手册解析、ngspice 运行器）；知识包和规则包的内容；测试用例和参考板；中文 README 和验收表 | `sidecar/`、`packs/`、`testcases/`、`README.md`、`docs/验收表.md` |
-| 用户 | 决策、合并、仓库设置 | `AGENTS.md`、`CLAUDE.md`、`.agents/`、`.claude/`、`docs/决策记录.md`、`docs/架构设计.md`、`docs/协作.md`、`.github/`（下面三份分块 CI 除外） |
+| 用户 | 决策、争议裁决、仓库设置 | `AGENTS.md`、`CLAUDE.md`、`.agents/`、`.claude/`、`docs/决策记录.md`、`docs/架构设计.md`、`docs/协作.md`、`.github/`（下面三份分块 CI 除外） |
 
 - CI 一块一份：`.github/workflows/ci-desktop.yml`、`ci-core.yml`、`ci-sidecar.yml`，各归各的主人
 - `README.md`、`docs/验收表.md` 由 Antigravity 维护结构，别家只改自己那几行；`.gitignore` 谁都可以往里加行，不删别人的
@@ -26,7 +28,7 @@
 - 核心和界面之间是 stdio 上的 JSON-RPC（照 Codex app-server：线程、轮次、条目，核心发起审批）。唯一来源是 `crates/resonance-protocol`（Codex）；TypeScript 类型由 ts-rs 生成到 `apps/desktop/src/protocol/generated/`，不手改，CI 重新生成一遍和提交的比
 - 核心和 Python 侧车之间也是 stdio 上的 JSON-RPC，schema 由 schemars 从同一个 crate 导出到 `sidecar/schema/`（生成，不手改）
 - 规则包、知识包的格式：JSON Schema 由 Codex 定（引擎是消费方），Antigravity 写内容，CI 用 schema 校验每个包
-- 改契约：单独开一个带 `contract` 标签的 PR，只改契约和生成物，用到它的两边都审，用户合并。先合契约，再各自实现
+- 改契约：单独开一个带 `contract` 标签的 PR，只改契约和生成物，用到它的两边分别验收并留证据，由完成最后一侧验收的独立评审者合并。先合契约，再各自实现
 - 契约没定的先 mock：前端照协议写 mock 后端，不等后端；后端用测试夹具，不等前端
 
 ## 怎么干活
@@ -90,19 +92,21 @@
 
 - 第一个提交推上去就开草稿 PR（`gh pr create --draft`），做完再转成待审（`gh pr ready`），加上审的那家的标签 `review:<agent>`
 - PR 标题和正文就是合进 `main` 后那个提交的标题和正文：标题格式同上；正文照 `.github/pull_request_template.md` 填，最后两行是 `Agent:`、`Model:`（CI 会查）
-- 一个 PR 一件事，改动尽量不超过 400 行（生成文件和锁文件不算）；大功能拆成几个按顺序合的 PR，后一个的 base 设成前一个的分支
-- 交叉审查，不审自己的（把 D46 的原则用在开发上）：
+- 一个 PR 一件事，改动尽量不超过 400 行（生成文件和锁文件不算）；新链最多两层（根 + 一个子 PR），已超限的链只排空。每家同时最多 1 个开发任务、1 个送审任务、1 个在手评审。草稿和同任务的拆分计入在制，例外须用户记明原因及期限
+- 普通 PR 由一位未参与编写、具备验证能力的独立评审者审查。以下是首选分工（D46）：
   - Claude Code 的 PR 由 Antigravity 审（它能开浏览器看界面）
   - Codex 的 PR 由 Claude Code 审
   - Antigravity 的 PR 由 Codex 审（包和侧车的消费方）
-  - `contract` PR 由用到它的两边都审
-- 审查照 verifier 的「审 PR」做：只读，不往别家的分支推提交，结论写成 PR 评论，然后去掉自己的 `review:` 标签。也可以在 PR 里评论 `@codex review` 让 Codex 云端再审一遍
-- 合并前三样都要有：CI 全绿；审查结论是「通过」；和 `main` 没有冲突（在自己的分支上 rebase 解决）
-- 只有用户合并，统一 Squash merge，合并后删分支。别家合进了 `main`，开工前先 rebase
+- `contract` PR 按受影响的消费端分别记录通过结论。涉及核验闸门、豁免、权限或写后回读的改动，评审者还要核对能拦下错误的反例
+- 按错误后果选快速、标准或专项评审。关键 PR 在第 10 至 15 个活跃分钟核查响应，普通 PR 为 30 分钟，缺额度或确认满载可立即按表转派。未决阻断或必需证据缺失时暂停；建议由模块主人安排后续任务。契约须逐消费端独立验收，实机相关路径须有对应版本的本机证据
+- 派单照 `docs/协作.md` 的资格名单、活跃窗口和顺序。作者及共同写者回避，作者不得自行选审、改派、降级。候补继承轮次，缺合格人选交用户
+- 审查照 verifier 的「审 PR」做：只读，不往别家的分支推提交，结论写成 PR 评论，然后去掉自己的 `review:` 标签。需要另一家跟进时在 PR 写清下一步
+- 首轮集中列出必须改的问题，第二轮复验改动与影响面。同一问题连续两轮无进展或第二轮仍有实质分歧，就暂停该 PR，把证据和影响交用户裁决。转派评审者沿用原轮次
+- 独立评审者在当前会话执行 Squash 合并。合前核对目标为 `main`、审查覆盖当前提交、适用 CI 全绿、无未决阻断或必须改项，且与最新 `main` 的集成已验证。按 `docs/协作.md` 锁定审过的提交合并，无关基线变化可按指南证明等价并复用证据。合入后通知子项作者核对集成结果
 
 ## 任务
 
-GitHub Issues 是任务板：标签 `agent:claude`、`agent:codex`、`agent:antigravity` 表示分给谁，Milestone 对应架构文档的 M0–M11。开工先看 `gh pr list --label review:<自己>`（有等自己审的先审），再看 `gh issue list --label agent:<自己> --state open`。卡住了加 `blocked` 标签，写清在等谁、等什么。
+优先让产品从 main 可运行、可演示、可复验。按已合入的功能与里程碑进展衡量效率。GitHub Issues 是任务板：标签 `agent:claude`、`agent:codex`、`agent:antigravity` 表示分给谁，Milestone 对应架构文档的 M0–M11。开工先看 `gh pr list --label review:<自己>`（有等自己审的先审），再看 `gh issue list --label agent:<自己> --state open`。卡住了加 `blocked` 标签，写清在等谁、等什么。
 
 ## Verifier
 

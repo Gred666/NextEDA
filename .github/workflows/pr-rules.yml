@@ -41,3 +41,14 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: bash .github/scripts/check-pr.sh commits "$BASE" "$HEAD"
+
+  replay:
+    name: 协作规程回放
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: 重放分派、SHA、契约与实机边界
+        run: python3 -B -m unittest discover -s .github/scripts -p test_review_flow.py -v

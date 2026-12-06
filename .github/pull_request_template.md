@@ -21,11 +21,11 @@ Squash 合并后，标题和这份正文就是 main 上那个提交的标题和�
 ## 动到别家了吗
 
 - [ ] 没有，只改了自己负责的目录
-- [ ] 改了契约（协议、侧车接口、包格式）：已加 `contract` 标签，生成的文件已更新，用到它的两边都请了审
+- [ ] 改了契约（协议、侧车接口、包格式）：已加 `contract` 标签，生成的文件已更新，已在 PR 列明用到契约的两边并请求审查
 
 ## 审查
 
-<!-- Claude Code 的 PR → Antigravity；Codex 的 → Claude Code；Antigravity 的 → Codex；contract → 两边 -->
+<!-- 填风险档、作者与共同写者、独立席位及消费端、当前 head/base、验证命令与证据。EDA 注明客户端和临时工程，缺证据写待证。接收方 ACK，按协作指南转达。 -->
 
 Agent: 
-Model: 
+Model:
