@@ -1,0 +1,44 @@
+name: ci-sidecar
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-sidecar-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: sidecar (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: sidecar
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.11.6"
+          python-version: "3.12"
+          working-directory: sidecar
+      - name: Sync locked environment
+        run: uv sync --locked
+      - name: Run Ruff lint
+        run: uv run --locked ruff check
+      - name: Check Ruff format
+        run: uv run --locked ruff format --check
+      - name: Run pytest
+        run: uv run --locked pytest -v
+      - name: Verify CLI entrypoint
+        run: uv run --locked resonance-sidecar --version

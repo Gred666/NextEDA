@@ -34,3 +34,20 @@ git diff --no-index --exit-code -- sidecar/schema "$out/sidecar/schema"
 ```
 
 两个目录比对均应无输出且返回 0。CI 在 Windows 和 Ubuntu 执行相同比对，过期文件和漏提交的文件也会产生差异。运行 `cargo test --locked -p resonance-protocol --test contract`，预期 4 个测试通过，包含从 [协议文档](协议.md) 读取示例并按发送方向逐条往返。
+
+## Python 侧车
+
+在 `sidecar/` 目录下使用 `uv` 管理依赖，`sidecar/.python-version` 固定 Python 3.12。本机与 GitHub Actions（Ubuntu、Windows）使用同一组命令：
+
+| 命令 | 预期结果 |
+| --- | --- |
+| `uv sync --locked` | 按 `uv.lock` 同步虚拟环境，退出码 0。 |
+| `uv run --locked ruff check` | 静态检查通过，零警告。 |
+| `uv run --locked ruff format --check` | 格式检查通过，无差异。 |
+| `uv run --locked pytest -v` | 全部测试通过；集成测试以 `python -I` 启动真实侧车子进程，验证握手、版本校验、ping 与错误处理。 |
+
+手工检查入口命令运行 `uv run --locked resonance-sidecar --version`，预期输出 `resonance-sidecar 0.1.0` 且退出码为 0。
+
+### 实现记录（#10）
+
+侧车骨架包含 `resonance-sidecar` 可执行入口与 stdio JSON-RPC 2.0 握手/ping 实现（草稿协议，待 #3 生成 `sidecar/schema/` 后对齐）。Windows 本机使用 `uv 0.11.6`、Python `3.12.1`、Ruff `0.17.6` 与 pytest `9.2.0` 通过以上全部检查，4 个子进程集成测试通过，`uv run --locked resonance-sidecar --version` 输出 `resonance-sidecar 0.1.0`。
