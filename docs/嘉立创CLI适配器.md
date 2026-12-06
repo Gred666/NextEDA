@@ -1,0 +1,615 @@
+# 嘉立创 CLI 适配器
+
+## 调研
+
+2026-12-05 在 Windows x64 上实测国内专业版 `D:/lceda-pro/lceda-pro.exe`，CLI 和运行服务均为 `4.1.123.e61f456f`，编辑器运行时报告 `4.1.123`，模式为 `HALF_OFFLINE`。使用官方 CLI 和本机 `doc api` 查询签名。本文的操作限定在新建的临时工程 `Resonance-M0-327c282c5b`。八个隐藏会话均由本次实验创建并销毁。对应 #2、D15、D19、D34。
+
+### 启动和会话
+
+| 检查 | 实测结果 |
+| --- | --- |
+| 版本和服务 | `--help` 首行含完整 CLI 版本，`doctor` 的 `connected` 区分服务在线与离线；离线时它也以 0 退出。在线时还需检查 `versionMatch`。 |
+| 冷启动 | 经用户许可，确认会话全已关闭后执行 `stop`。紧接着 `doctor` 报 `connected:false`；单独执行 `open --headless true`，墙钟 8172 ms，随后 `doctor` 报版本相符。首次 `mode query` 后也观察到服务从离线变为在线，因此冷启动测试将它放在单独一轮。 |
+| 退出码 | 成功的读写、关闭、导出均为 0。实测 `invoke` 内异常为 1，标准输出仍有错误 JSON，标准错误有诊断。PCB 检出 7 条违规时进程退出码仍为 0。 |
+| 销毁 | `session close --session <id> --destroy` 返回 `closed`。同一服务进程内，已销毁的会话仍可能留在 `session list`，可以从 `status` 区分。实验结束后 `doctor` 再次报离线。 |
+
+### 建工程、连线、关闭重开
+
+1. 从空会话建临时工程，打开新工程、等待工程树并查询文档。第一次读到空列表，显式 `createBoard()` 后返回 `Board2`，此时还能读到 `Board1`。全程以返回的板名选择原理图与 PCB。
+2. 用 `getByLcscIds(["C25804"])` 查到 `0603WAF1002T5E`，核对 `Supplier Part`。本版帮助把形参展示为 `string`，本次用数组调用成功。取符号及引脚几何后放置 R1、R2，使用回读的引脚端点 (20, 0)、(60, 0) 创建一根名为 `M0_LINK` 的正交线。
+3. 等 Source 落盘，打开目标图页，等图页就绪和画布一致性后保存，再次等待落盘。关闭会话，从磁盘的 `.eprj3` 清单重开。首次立即读取失败；等工程树就绪、核对 UUID 后，两个器件 ID、料号、坐标、引脚及 PADS 网表的元件与网络段与关闭前一致：`M0_LINK = R1.2 R2.1`。网表注释含导出时间，不能直接比较整文件字节。重开后友好名转成了小写。
+
+### 检查和导出
+
+| 实测项 | 返回值或磁盘证据 |
+| --- | --- |
+| 原理图检查 | `sch_Drc.check(true,false,true)` 返回 3 条 `OBJECTOUTSIDESHEET` 警告，每条有 `type/rule/primitives`，图元含 ID、图页 UUID 和名称；本例结果没有坐标字段。 |
+| PCB DRC | 原理图导入 PCB 后回读到 R1、R2。加入板框和相距 8 mil 的两个异网过孔（孔径 12 mil，外径 24 mil），`checkDetailed` 返回 `state:"failed"`、7 条明细，7 条都有 `position.x/y`。例如过孔间距项位置 (9, −286)，带图层、双方对象及类型、规则和限值。此时 `failedItems` 为 0。 |
+| 叠层 | `getStackup()` 返回 9 项，其中铜层 2 项，介质 FR4 1 项。顶层字段为 `layers/totalThickness/unit`；层字段为 `layerId/layerName/layerType/kind/material/thickness/permittivity/lossTangent/isKeepIsland/zIndex`。本板总厚度 62.99311199999999 mil，部分字段为 null。 |
+| 网表 | 默认产物是 `.enet`，内容以 JSON 版本 `2.0.0` 开头。显式选 `PADS` 后实际保存 243 字节，首行为 `!PADS-POWERPCB-V9.0-MILS-CP936!` 加生成器版本，含两颗电阻及两端网络。 |
+| BOM、坐标 | BOM 340 字节，1 行、数量 2、料号 C25804。坐标文件 1062 字节，有 R1、R2 两行和毫米单位，R1 的中心为 (1.461, −5.737) mm。两份 `csv` 实为带 BOM 的 UTF-16LE、制表符分隔。 |
+| Gerber、钻孔 | 默认导出 ZIP 13488 字节、13 个成员，逐成员 CRC 检查通过。有板框 GKO 和两份 PTH 钻孔文件，均有 `M48`、`T01C0.30480` 及两条实际钻孔坐标。过孔坐标按 0.0254 mm/mil 换算后相符。此夹具只含金属化通孔。 |
+
+### 同时改图与回滚
+
+两次实验使用不同渲染器打开同一临时清单。观察方只读，写入方分别走 Source 修改和编辑器画布修改。画布试验直接调用编辑器的修改与保存接口，未做人工鼠标操作。
+
+| 实验 | 观测 |
+| --- | --- |
+| 另一窗口用 Source 移动 R2 | 写方回读 y=40 且落盘完成，页文件 SHA-256 已改变。观察方随后仍读到 y=0，网表保留 R2.1；下一次采样读到 y=40，网络已失去 R2.1。 |
+| 另一窗口在画布移动 R2 | 写方保存并回读 y=20。写命令完成约 1 秒后，独立观察方仍读到 y=0；约 13 秒时采样读到 y=20。这是两个采样时点，不能据此推定同步延迟上限。 |
+| 开着画布恢复页文件，未继续改图 | 原子替换为 y=0 检查点后，磁盘哈希立即匹配。画布此时保存返回成功，回读仍是 y=60。后续读到 y=0 和原来的两端网络；本轮未观察到磁盘内容被覆盖。 |
+| 开着画布恢复，同时保存另一项改动 | 写方先读到 R2.y=60，等磁盘已替换成 y=0 的检查点，再仅把 **R1.x** 改为 10 并保存。磁盘哈希再次改变。销毁窗口、从磁盘重开后为 **R1.x=10、R2.y=60**，原来的两端网络消失。恢复内容确实被覆盖。 |
+| 关闭工程再恢复 | 关闭所有打开该临时工程的会话，恢复同一个页文件，重新打开。两个器件、引脚及网表均与基线一致。该结果覆盖单页检查点。多文件事务和断电恢复尚未验证。 |
+
+检查点和故障注入只处理该临时工程自己生成的图页，未构造设计文件。恢复时先验证绝对路径、当前文件哈希与检查点，再将原始字节写到同目录新文件并用 `os.replace` 替换。并发复现使用两个独占标记文件协调顺序：画布读取旧值写出 `race-ready`，磁盘替换并核对哈希后发出 `race-go`，然后才允许画布修改 R1。禁止将实验命令原样指向已有工程。
+
+### 验证边界
+
+本次已验证 Windows 国内版 4.1.123 的 M0 操作。国际版、macOS/Linux、最低版本 4.1.118、非金属化钻孔、与工厂标准叠层的匹配、各类违规是否都有坐标，以及 Rust 转 SPICE 的正确性均未验证。实验中的故障板仅用于验证检查和导出。
+
+## 方案（#4 采用）
+
+**范围。** 在 `crates/` 做内置适配器，通过核心暴露打开、读设计、应用改动、检查、导出五类操作。#4 交付能重跑本文夹具的 Windows 链路。M1 插件宿主通过同一端口接入；模型只提供器件和连接意图，核心提供已校验的几何、目标工程及许可范围。设计依据为 D15、D19、D20、D33、D34。
+
+| 环节 | 实现及失败处理 |
+| --- | --- |
+| 启动检查 | 探测实际可执行文件、发行版及完整构建号。按数值比较版本并要求 ≥4.1.118；新构建先核对模板所用的本机 `doc api` 签名和所需能力。先 `doctor` 记录原状态，必要时 `open`，再查运行版本、`versionMatch`、`mode query`。M0 写入只使用已验证的半离线模式；版本不匹配、歧义或模式不适用时返回诊断。保持用户的全局模式。 |
+| 命令与日志 | 每次启动官方子进程，用独立 argv 传 `--session`、`--code-file`、`--args`、`--timeout`。模板由核心随版本安装，动作参数按类型、允许值及目标范围校验；路径按会话对应的允许根目录解析。记录动作和模板版本、构建、会话、命令、参数、完整返回、标准错误、退出码、墙钟耗时、读前/写后证据。日志留在本地。依次判断进程、外层 JSON、业务值及回读；检查完成且发现违规仍是有效的检查结果。 |
+| 会话所有权 | 初期每个进程最多一个活动写会话，同一工程串行。新开前登记任务和基线；打开后登记会话 ID、规范路径、工程 UUID 和服务实例信息。重启后与会话列表交叉核对，区分已关闭、当前存活和归属不明；仅销毁能证明由同一适配器创建且已失去活动任务的会话。用户窗口或其他 CLI 创建的会话交还其所有者。正常退出及失败路径均销毁自有会话。 |
+| 版本化动作 | 建工程后以 UUID、板名、图页三者核对归属。按料号精确核对库存检索结果，零或多匹配即停；取符号和已放器件的引脚几何再连线。给所有可重试写入分配操作 ID，记录预期图元身份及前置状态。动作失败后先读现状，部分写入进入对账；避免重新放置相同器件或重复建板。 |
+| 回读和导出 | 为工程树、当前文档、画布一致性、Source 落盘分别设等待条件。遇 `notApplicable` 不能宣称文件已持久化。保存完成后销毁写会话、按同一清单重开，比对元件、引脚及规范化网络。导出到新的临时文件，核对网表拓扑、BOM 数量、坐标和单位、ZIP CRC 和预期钻孔记录，再交付产物。DRC 保留 state、violations、对象、图层及可用坐标；字段缺失显式标为数据不足。 |
+| 并发与恢复 | **M0 在独占的临时工程副本执行全部写入，输出新的已核对副本供用户打开。** 建基线时记录源清单及设计文件集合和分块哈希，复制前后核对集合与哈希；检测到源工程打开或变动时停止交付为“最新版”，保留结果和差异。每次破坏性恢复前检查该副本的活动会话，先关闭所有自有窗口；存在外来窗口则保留检查点并交还用户。恢复到新的临时目录、校验全套文件及哈希、重新打开做语义核对后才发布。避免在原工程上执行“查完哈希直接覆盖”的竞争窗口。 |
+| 超时与重试 | 初值提议：只读/等待最多 3 次、合计 30 秒，连续两次观察无进展即停；冷启动最多一次、30 秒。一次写入最多发出一次，预算 30 秒；导出初值 60 秒。进展按就绪状态、待落盘数或已验证图元集合变化计。超时后标记结果未知，先对账，确认完整则成功、部分写入则报告差异，不能确定时隔离副本交还用户。总预算含子进程启动时间；正式数值待 M6 标定。 |
+
+### #4 验收
+
+- 本机使用全新临时工程至少两次独立运行。通过核心动作放件、连线、保存重开，断言精确的位号、两端引脚与网络；错误料号、陈旧会话和部分写入均不能报成功。
+- 对同一故障夹具取得带对象和坐标的真实 PCB 违规、原理图检查明细和叠层。直接读取磁盘上的四种导出产物，检查其内容与工程一致。
+- 复现本文的双窗口滞后和保存交错；外部写入应触发冲突，开放工程不能原地恢复，关闭后恢复须回读。让测试故意返回“进程成功但业务失败”、超时和版本不匹配，分别断言日志和停止条件。
+- CI 用固定夹具测试版本、输出解析、会话所有权、预算和部分失败。真实编辑器集成测试仅在配有相应客户端的本机运行，保留版本和原始输出。
+
+## 实现记录
+
+#2 完成了本机调研、临时工程实验和 #4 方案。默认网表格式、导出文件编码、冷启动耗时和开放工程回滚覆盖均来自下方实测。全程使用本机官方 CLI；磁盘读取、校验和对临时图页注入检查点由测试进程独立执行。此次提交为调研文档。用户授权依据实测决定交付方式，选定独占副本，Rust 适配器及多文件恢复验收归 #4。
+
+#4 已实现为内置 Rust crate。依赖顺序为 [CLI 与自有会话 #15](https://github.com/Gred666/Resonance/pull/15)、[独占工程与冲突检测 #16](https://github.com/Gred666/Resonance/pull/16)、[设计改动与重开回读 #17](https://github.com/Gred666/Resonance/pull/17)、[制造文件与实机验收 #18](https://github.com/Gred666/Resonance/pull/18)。两个独立新工程分别在 148.06 秒和 151.29 秒完成放件、连线、关闭重开、DRC 和四种文件的导出核验。源目录变化时交付被拦住；一批动作中途失败后，重开读回一个 R1，日志中该批只发出一次。实机用例在测试输出中提供原始事务日志的位置，命令见 #18 的 `docs/VERIFICATION.md`。
+
+实现先启用已实测的国内版 4.1.123.e61f456f，解析最低版本后仍需匹配此模板构建号。其他构建需另行接入和实测。M0 接口限单页板及双端命名网络。工程树以有界只读探测就绪，写动作超时或部分完成时保留副本并对账。开放工程回滚的处理沿用上节实验结论，交付采用新副本。
+
+## 实测原始记录
+
+实际 argv 以下按 Git Bash 引号规则显示，工作目录在 Windows。每条命令前列出“墙钟毫秒 / 进程退出码”，标准输出和非空标准错误单独保留。命令内的工程 UUID、会话 ID、临时路径均属于本次运行。复测时要用新建工程及上一步返回的标识，并把脚本保存至自己的临时目录。墙钟包含进程启动时间，JSON 的 `durationMs` 由客户端计量。
+
+<details><summary>版本与启动</summary>
+
+```text
+# cli-help  906 ms / exit 0
+$ lceda-pro --help
+JLCEDA Pro 4.1.123.e61f456f
+
+Usage:
+  lceda-pro <command> [options]
+  lceda-pro [global flags]
+
+Commands:
+  activate          Bring the server window up and focus it
+  open              Open a project and return its session id; .eprj3 folder projects stay in two-way sync with the editor (disk edits reload automatically, editor saves land on disk automatically); without --path open a bare editor (visible window; --headless for a hidden render)
+  stop              Gracefully stop the server
+  doctor            Probe the endpoint and report its identity
+  session/          Manage sessions (every editor window has one: opened by this CLI, or opened by the user in the GUI)
+    list            List sessions (each with origin cli/user, the project path and the window title)
+    close           Close any session. For CLI-opened visible windows it ends the session but leaves the window open and usable (pass --destroy to close the window too); windows the user opened are destroyed (the session ends; use `session abort` to also drop it from the list)
+    abort           Force-kill a session (last resort; unsaved edits in its window are lost): closes the window even when visible and removes the session from the list; works on windows the user opened too (the only way to drop a stuck one); prefer `session close`
+  mode/             Manage the run mode (query the current one; switch between offline and half-offline; online is fixed and cannot be switched)
+    switch          Switch the run mode between offline and half-offline (takes effect immediately: no restart, no window reload, and in-flight invocations keep running; the new mode is persisted to config.json and kept after restart). The switch is global: every open window changes at once (per-window switching is not supported). Online mode cannot be switched (neither as target nor while it is the current mode)
+    query           Report the current run mode (offline / half_offline / online)
+  invoke            Invoke a registered function by extension id + name (source runs on the editor command space; extUuid defaults to eda). ok:true means the code ran, not that the operation succeeded
+  functions         List extensions known to the session (editor command space extension index)
+  doc/              Query the editor API reference (eda / external / format)
+    api             Query the eda namespace (static editor API) progressively (surface / class / method), or find them by keyword with --search
+    external        Query the external namespace (extension-injected API; requires a session) progressively (group / interface)
+    format          Query the format namespace (design format reference) progressively (surface / type), or find types by keyword with --search
+  format/           Format-data utilities (validate eprj3 source you are writing)
+    validate        Validate a complete eprj3 source text file (any extension, e.g. .esch2/.epcb2/.epan2) after generating or editing it: structure, JSON, document headers, required fields, cross-atom references and grouping; run this before opening/saving so write-time defects surface with line/field/hint
+
+Global flags:
+  --help              Show help for any command:
+    lceda-pro <command> --help
+  --search <query>    Fuzzy-search commands when unsure of the name:
+    lceda-pro --search <query>
+  --mcp stdio|http    Start MCP server (details: lceda-pro --mcp --help):
+    lceda-pro --mcp http --port 3030
+
+Invocation notes:
+  PowerShell does not capture the stdout of this program. Do not use:
+    $x = & lceda-pro --help      -> empty
+    & lceda-pro --help > out.txt -> empty file
+  Use a pipe (`| Out-String`) or Start-Process -Wait -RedirectStandardOutput instead.
+# doctor-before  1531 ms / exit 0
+$ lceda-pro doctor
+{"ok":true,"value":{"endpoint":"JLCEDAProc27b4e86","connected":false,"bridgeVersion":null,"versionMatch":null,"resultChannel":null},"logs":[],"durationMs":24}
+# mode-before  8328 ms / exit 0
+$ lceda-pro mode query
+{"ok":true,"value":{"mode":"HALF_OFFLINE"},"logs":[],"durationMs":1}
+# doctor-preopen  844 ms / exit 0
+$ lceda-pro doctor
+{"ok":true,"value":{"endpoint":"JLCEDAProc27b4e86","connected":true,"bridgeVersion":"4.1.123.e61f456f","versionMatch":true,"resultChannel":null},"logs":[],"durationMs":5}
+# open-first  2563 ms / exit 0
+$ lceda-pro open --headless true
+{"ok":true,"value":{"sessionId":"eccf11b3-f29b-43db-a482-582b3483587e","renderId":1,"path":"","headless":true},"logs":[],"durationMs":1359}
+# environment  1110 ms / exit 0
+$ lceda-pro invoke --session eccf11b3-f29b-43db-a482-582b3483587e --code-file D:/Resonance-codex/target/eda2/environment.js --args '{}' --timeout 20000
+{"ok":true,"value":{"version":"4.1.123","dirs":["D:\\LCEDA\\projects","D:\\LCEDA\\example-projects"]},"logs":[],"durationMs":16}
+```
+
+</details>
+
+<details><summary>工程、引脚和首次闭环</summary>
+
+```text
+# create  1000 ms / exit 0
+$ lceda-pro invoke --session eccf11b3-f29b-43db-a482-582b3483587e --code-file D:/Resonance-codex/target/eda2/create.js --args '{"name":"Resonance-M0-327c282c5b"}' --timeout 20000
+{"ok":true,"value":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","logs":[],"durationMs":65}
+# project-info  2438 ms / exit 0
+$ lceda-pro invoke --session eccf11b3-f29b-43db-a482-582b3483587e --code-file D:/Resonance-codex/target/eda2/project-info.js --args '{"id":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2"}' --timeout 20000
+{"ok":true,"value":{"uuid":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","name":"Resonance-M0-327c282c5b","sch":[],"pcb":[]},"logs":[],"durationMs":1068}
+# board  3062 ms / exit 0
+$ lceda-pro invoke --session eccf11b3-f29b-43db-a482-582b3483587e --code-file D:/Resonance-codex/target/eda2/board.js --args '{"id":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2"}' --timeout 20000
+{"ok":true,"value":{"board":"Board2","sch":[{"itemType":"Schematic","uuid":"a5812ed31fe2d648","page":[{"itemType":"Schematic Page","uuid":"228e6b7605de8e6d","name":"P1","parentSchematicUuid":"a5812ed31fe2d648","showTitleBlock":true,"titleBlockData":{}}],"parentProjectUuid":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","parentBoardName":"Board1","name":"Schematic1"},{"itemType":"Schematic","uuid":"100ef03b1ee82659","page":[{"itemType":"Schematic Page","uuid":"1b357a8e164e1ab4","name":"P1","parentSchematicUuid":"100ef03b1ee82659","showTitleBlock":true,"titleBlockData":{}}],"parentProjectUuid":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","parentBoardName":"Board2","name":"Schematic2"}],"pcb":[{"itemType":"PCB","uuid":"311fe20f1cf1db42","name":"PCB1","parentProjectUuid":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","parentBoardName":"Board1"},{"itemType":"PCB","uuid":"8dd7af1a89e887e2","name":"PCB2","parentProjectUuid":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","parentBoardName":"Board2"}]},"logs":[],"durationMs":1997}
+# lookup  1063 ms / exit 0
+$ lceda-pro invoke --session eccf11b3-f29b-43db-a482-582b3483587e --code-file D:/Resonance-codex/target/eda2/lookup.js --args '{"code":"C25804"}' --timeout 20000
+{"ok":true,"value":[{"uuid":"b948db94476e4027ac8953235755ec96","libraryUuid":"0819f05c4eef4c71ace90d822a990e87","classification":{"libraryUuid":"0819f05c4eef4c71ace90d822a990e87","libraryType":"3","primaryClassificationUuid":"8c8194fd9d1c41dfa56772c13dc7cff6","secondaryClassificationUuid":"a9e1db3973044222a2bbd5acdeaef2e4"},"ordinal":0,"name":"0603WAF1002T5E","symbolName":"","symbolUuid":"e23085a8f904493eb2ce369cbc1b267c","symbol":{"name":"","uuid":"e23085a8f904493eb2ce369cbc1b267c","libraryUuid":"0819f05c4eef4c71ace90d822a990e87"},"footprintUuid":"50b4943912284dab97752312e589e9e2","footprint":{"name":"","uuid":"50b4943912284dab97752312e589e9e2","libraryUuid":"0819f05c4eef4c71ace90d822a990e87"},"model3DName":"R0603","model3DUuid":"fc143cca1e79419f9cd78b61e9279f08","model3D":{"name":"R0603","uuid":"fc143cca1e79419f9cd78b61e9279f08","libraryUuid":"0819f05c4eef4c71ace90d822a990e87"},"imageUuid":"https://alimg.szlcsc.com/upload/public/product/middle/20250618/A8DD5FF53E8BE3A05CC533FBBE26BF71.jpg","description":"电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;","otherProperty":{"LCSC Part Name":"厚膜电阻 10kΩ ±1% 100mW","Supplier Part":"C25804","Manufacturer":"UNI-ROYAL(厚声)","Manufacturer Part":"0603WAF1002T5E","Supplier Footprint":"0603","JLCPCB Part Class":"Basic Part","Datasheet":"https://item.szlcsc.com/datasheet/0603WAF1002T5E/26547.html","Supplier":"LCSC","Add into BOM":"yes","Convert to PCB":"yes","Symbol":"e23085a8f904493eb2ce369cbc1b267c","Designator":"R?","Footprint":"50b4943912284dab97752312e589e9e2","3D Model":"fc143cca1e79419f9cd78b61e9279f08","3D Model Title":"R0603","3D Model Transform":"31.8897,63.7794,0,90,0,0,0,0,0","Type":"厚膜电阻","Value":"10kΩ","Tolerance":"±1%","Power(Watts)":"100mW","Voltage-Supply(Max)":"75V","Temperature Coefficient":"±100ppm/℃","Operating Temperature":"-55℃~+155℃","Name":"={Value}"}}],"logs":[],"durationMs":134}
+# symbol  1031 ms / exit 0
+$ lceda-pro invoke --session eccf11b3-f29b-43db-a482-582b3483587e --code-file D:/Resonance-codex/target/eda2/symbol.js --args '{"sym":"e23085a8f904493eb2ce369cbc1b267c","lib":"0819f05c4eef4c71ace90d822a990e87"}' --timeout 20000
+{"ok":true,"value":{"uuid":"e23085a8f904493eb2ce369cbc1b267c","bodyBBox":{"minX":-10,"minY":-4,"maxX":10,"maxY":4},"fullBBox":{"minX":-20,"minY":-4,"maxX":20,"maxY":4},"pins":[{"pinId":"e3","pinNumber":"2","pinName":"2","x":20,"y":0,"rotation":0,"side":"right","length":10,"direction":"IN"},{"pinId":"e7","pinNumber":"1","pinName":"1","x":-20,"y":0,"rotation":180,"side":"left","length":10,"direction":"IN"}],"textAnchors":[]},"logs":[],"durationMs":150}
+# place  1297 ms / exit 0
+$ lceda-pro invoke --session eccf11b3-f29b-43db-a482-582b3483587e --code-file D:/Resonance-codex/target/eda2/place.js --args '{"identity":{"projectId":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","schematicName":"Schematic2","pageName":"P1"},"lib":"0819f05c4eef4c71ace90d822a990e87","name":"0603WAF1002T5E","parts":[{"designator":"R1","x":0,"y":0},{"designator":"R2","x":80,"y":0}]}' --timeout 20000
+{"ok":true,"value":[{"placed":{"primitiveId":"2af43208b57dc448","designator":"R1"},"pins":[{"pinId":"2af43208b57dc448-e3","pinNumber":"2","pinName":"2","x":20,"y":0,"side":"right","length":10,"direction":"IN","bodyBBox":{"minX":-10,"minY":-4,"maxX":10,"maxY":4}},{"pinId":"2af43208b57dc448-e7","pinNumber":"1","pinName":"1","x":-20,"y":0,"side":"left","length":10,"direction":"IN","bodyBBox":{"minX":-10,"minY":-4,"maxX":10,"maxY":4}}]},{"placed":{"primitiveId":"3081fb006fcabbf0","designator":"R2"},"pins":[{"pinId":"3081fb006fcabbf0-e3","pinNumber":"2","pinName":"2","x":100,"y":0,"side":"right","length":10,"direction":"IN","bodyBBox":{"minX":70,"minY":-4,"maxX":90,"maxY":4}},{"pinId":"3081fb006fcabbf0-e7","pinNumber":"1","pinName":"1","x":60,"y":0,"side":"left","length":10,"direction":"IN","bodyBBox":{"minX":70,"minY":-4,"maxX":90,"maxY":4}}]}],"logs":[],"durationMs":443}
+# wire  1579 ms / exit 0
+$ lceda-pro invoke --session eccf11b3-f29b-43db-a482-582b3483587e --code-file D:/Resonance-codex/target/eda2/wire.js --args '{"identity":{"projectId":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","schematicName":"Schematic2","pageName":"P1"},"line":[[20,0],[60,0]],"net":"M0_LINK"}' --timeout 20000
+{"ok":true,"value":{"wire":{"primitiveId":"01d9c1d232220049","net":"M0_LINK"},"persist":{"waitedMs":374,"pendingDocs":[]}},"logs":[],"durationMs":388}
+# save-sch  2047 ms / exit 0
+$ lceda-pro invoke --session eccf11b3-f29b-43db-a482-582b3483587e --code-file D:/Resonance-codex/target/eda2/save-sch.js --args '{"doc":"1b357a8e164e1ab4","id":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2"}' --timeout 20000
+{"ok":true,"value":{"saved":true,"consistent":true,"persist":{"waitedMs":0,"pendingDocs":[]}},"logs":[],"durationMs":1182}
+# snap-before  1047 ms / exit 0
+$ lceda-pro invoke --session eccf11b3-f29b-43db-a482-582b3483587e --code-file D:/Resonance-codex/target/eda2/snap-before.js --args '{"name":"Resonance-M0-327c282c5b","sch":"Schematic2","page":"P1"}' --timeout 20000
+{"ok":true,"value":{"parts":[{"designator":"R1","id":"2af43208b57dc448","x":0,"y":0,"part":"C25804","pins":[{"pinId":"2af43208b57dc448-e3","pinNumber":"2","pinName":"2","x":20,"y":0},{"pinId":"2af43208b57dc448-e7","pinNumber":"1","pinName":"1","x":-20,"y":0}]},{"designator":"R2","id":"3081fb006fcabbf0","x":80,"y":0,"part":"C25804","pins":[{"pinId":"3081fb006fcabbf0-e3","pinNumber":"2","pinName":"2","x":100,"y":0},{"pinId":"3081fb006fcabbf0-e7","pinNumber":"1","pinName":"1","x":60,"y":0}]}],"netlist":"!PADS-POWERPCB-V9.0-MILS-CP936! Created by EasyEDA Pro V4.1.123\r\n*REMARK* Schematic -- 2026-12-05 03:21:05\r\n*REMARK*  \r\n\r\n*PART*       ITEMS\r\nR1      R0603\r\nR2      R0603\r\n*NET*\r\n*SIGNAL* M0_LINK\r\nR1.2 R2.1 \r\n\r\n*END*     OF ASCII OUTPUT FILE\r\n"},"logs":[],"durationMs":217}
+# close-first  844 ms / exit 0
+$ lceda-pro session close --session eccf11b3-f29b-43db-a482-582b3483587e --destroy
+{"ok":true,"value":{"sessionId":"eccf11b3-f29b-43db-a482-582b3483587e","status":"closed","headless":true},"logs":[],"durationMs":6}
+# reopen  1406 ms / exit 0
+$ lceda-pro open --path D:/LCEDA/projects/Resonance-M0-327c282c5b/resonance-m0-327c282c5b.eprj3 --headless true
+{"ok":true,"value":{"sessionId":"e6fca809-ea67-4cbb-996e-cfa2ca7fad6c","renderId":2,"path":"D:/LCEDA/projects/Resonance-M0-327c282c5b/resonance-m0-327c282c5b.eprj3","headless":true},"logs":[],"durationMs":534}
+# snap-after  1984 ms / exit 1
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/snap-after.js --args '{"name":"Resonance-M0-327c282c5b","sch":"Schematic2","page":"P1"}' --timeout 20000
+{"ok":false,"error":{"code":"EXECUTION_ERROR","message":"Cannot read properties of undefined (reading 'find')","cause":{"name":"TypeError"}}}
+stderr> EXECUTION_ERROR: Cannot read properties of undefined (reading 'find')
+# reopen-tree  812 ms / exit 0
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/reopen-tree.js --args '{}' --timeout 20000
+{"ok":true,"value":{"ready":true,"id":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","name":"resonance-m0-327c282c5b","sch":[{"itemType":"Schematic","uuid":"a5812ed31fe2d648","page":[{"itemType":"Schematic Page","uuid":"228e6b7605de8e6d","name":"P1","parentSchematicUuid":"a5812ed31fe2d648","showTitleBlock":true,"titleBlockData":{}}],"parentProjectUuid":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","parentBoardName":"Board1","name":"Schematic1"},{"itemType":"Schematic","uuid":"100ef03b1ee82659","page":[{"itemType":"Schematic Page","uuid":"1b357a8e164e1ab4","name":"P1","parentSchematicUuid":"100ef03b1ee82659","showTitleBlock":true,"titleBlockData":{}}],"parentProjectUuid":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","parentBoardName":"Board2","name":"Schematic2"}],"pcb":[{"itemType":"PCB","uuid":"311fe20f1cf1db42","name":"PCB1","parentProjectUuid":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","parentBoardName":"Board1"},{"itemType":"PCB","uuid":"8dd7af1a89e887e2","name":"PCB2","parentProjectUuid":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","parentBoardName":"Board2"}]},"logs":[],"durationMs":7}
+# snap-ready  2031 ms / exit 0
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/snap-ready.js --args '{"id":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","sch":"Schematic2","page":"P1"}' --timeout 20000
+{"ok":true,"value":{"parts":[{"designator":"R1","id":"2af43208b57dc448","x":0,"y":0,"part":"C25804","pins":[{"pinId":"2af43208b57dc448-e3","pinNumber":"2","pinName":"2","x":20,"y":0},{"pinId":"2af43208b57dc448-e7","pinNumber":"1","pinName":"1","x":-20,"y":0}]},{"designator":"R2","id":"3081fb006fcabbf0","x":80,"y":0,"part":"C25804","pins":[{"pinId":"3081fb006fcabbf0-e3","pinNumber":"2","pinName":"2","x":100,"y":0},{"pinId":"3081fb006fcabbf0-e7","pinNumber":"1","pinName":"1","x":60,"y":0}]}],"netlist":"!PADS-POWERPCB-V9.0-MILS-CP936! Created by EasyEDA Pro V4.1.123\r\n*REMARK* Schematic -- 2026-12-05 03:21:32\r\n*REMARK*  \r\n\r\n*PART*       ITEMS\r\nR1      R0603\r\nR2      R0603\r\n*NET*\r\n*SIGNAL* M0_LINK\r\nR1.2 R2.1 \r\n\r\n*END*     OF ASCII OUTPUT FILE\r\n"},"logs":[],"durationMs":1265}
+```
+
+</details>
+
+<details><summary>检查与制造文件</summary>
+
+```text
+# erc  812 ms / exit 0
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/erc.js --args '{}' --timeout 20000
+{"ok":true,"value":[{"type":"warn","rule":"OBJECTOUTSIDESHEET","primitives":[{"primitiveId":"2af43208b57dc448","sheet":"1b357a8e164e1ab4","name":"R1"}]},{"type":"warn","rule":"OBJECTOUTSIDESHEET","primitives":[{"primitiveId":"3081fb006fcabbf0","sheet":"1b357a8e164e1ab4","name":"R2"}]},{"type":"warn","rule":"OBJECTOUTSIDESHEET","primitives":[{"primitiveId":"01d9c1d232220049","sheet":"1b357a8e164e1ab4","name":"M0_LINK"}]}],"logs":[],"durationMs":9}
+# export-sch  1094 ms / exit 0
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/export-sch.js --args '{"net":"D:/LCEDA/projects/Resonance-M0-327c282c5b/m0-exports/m0.asc","bom":"D:/LCEDA/projects/Resonance-M0-327c282c5b/m0-exports/bom.csv"}' --timeout 20000
+{"ok":true,"value":[{"path":"D:/LCEDA/projects/Resonance-M0-327c282c5b/m0-exports/m0.asc","bytes":243},{"path":"D:/LCEDA/projects/Resonance-M0-327c282c5b/m0-exports/bom.csv","bytes":340}],"logs":[],"durationMs":49}
+# import-pcb  7937 ms / exit 0
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/import-pcb.js --args '{"doc":"8dd7af1a89e887e2","sch":"100ef03b1ee82659"}' --timeout 20000
+{"ok":true,"value":{"imported":true,"stack":{"layers":[{"layerId":3,"layerName":"Top Silkscreen Layer","layerType":"TOP_SILK","kind":"other","material":null,"thickness":0,"permittivity":null,"lossTangent":null,"isKeepIsland":true,"zIndex":1},{"layerId":7,"layerName":"Top Paste Mask Layer","layerType":"TOP_PASTE_MASK","kind":"other","material":null,"thickness":0,"permittivity":null,"lossTangent":null,"isKeepIsland":true,"zIndex":2},{"layerId":5,"layerName":"Top Solder Mask Layer","layerType":"TOP_SOLDER_MASK","kind":"other","material":"","thickness":0.3937007,"permittivity":3.3,"lossTangent":0.02,"isKeepIsland":true,"zIndex":3},{"layerId":1,"layerName":"Top Layer","layerType":"TOP","kind":"copper","material":null,"thickness":1.3789524499999999,"permittivity":null,"lossTangent":null,"isKeepIsland":true,"zIndex":1000},{"layerId":361,"layerName":"Dielectric1","layerType":"SUBSTRATE","kind":"dielectric","material":"FR4","thickness":59.448805699999994,"permittivity":4.5,"lossTangent":0,"isKeepIsland":true,"zIndex":1001},{"layerId":2,"layerName":"Bottom Layer","layerType":"BOTTOM","kind":"copper","material":null,"thickness":1.37795245,"permittivity":null,"lossTangent":null,"isKeepIsland":true,"zIndex":9000},{"layerId":6,"layerName":"Bottom Solder Mask Layer","layerType":"BOT_SOLDER_MASK","kind":"other","material":"","thickness":0.3937007,"permittivity":3.3,"lossTangent":0.02,"isKeepIsland":true,"zIndex":10000},{"layerId":8,"layerName":"Bottom Paste Mask Layer","layerType":"BOT_PASTE_MASK","kind":"other","material":null,"thickness":0,"permittivity":null,"lossTangent":null,"isKeepIsland":true,"zIndex":10001},{"layerId":4,"layerName":"Bottom Silkscreen Layer","layerType":"BOT_SILK","kind":"other","material":null,"thickness":0,"permittivity":null,"lossTangent":null,"isKeepIsland":true,"zIndex":10002}],"totalThickness":62.99311199999999,"unit":"mil"}},"logs":[],"durationMs":6686}
+# pcb-parts  968 ms / exit 0
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/pcb-parts.js --args '{}' --timeout 20000
+{"ok":true,"value":[{"ref":"R1","x":57.531,"y":-225.85840000000002},{"ref":"R2","x":192.27800000000013,"y":-225.85840000000002}],"logs":[],"durationMs":4}
+# fault-pcb  797 ms / exit 1
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/fault-pcb.js --args '{"corners":[[-43,-326],[293,-326],[293,-125],[-43,-125]],"via":[["M0_LINK",-3,-286],["M0_FAULT",5,-286]]}' --timeout 20000
+{"ok":false,"error":{"code":"EXECUTION_ERROR","message":"Cannot read properties of undefined (reading 'primitiveId')","cause":{"name":"Error"}}}
+stderr> EXECUTION_ERROR: Cannot read properties of undefined (reading 'primitiveId')
+# drc  2406 ms / exit 0
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/drc.js --args '{}' --timeout 20000
+{"ok":true,"value":{"state":"failed","totalCount":2,"failedItems":0,"violations":[{"ruleName":"Common","errorType":"No Connection","layerIds":[1],"position":{"x":87.191,"y":-225.85840000000002},"obj1":"7b0c41eb7b7f1687e7","obj1Type":"SMD Pad","explanation":"Common","globalIndex":"err0"},{"ruleName":"Common","errorType":"No Connection","layerIds":[1],"position":{"x":162.6180000000001,"y":-225.85840000000002},"obj1":"713f46beaafd8b59e8","obj1Type":"SMD Pad","explanation":"Common","globalIndex":"err1"}],"checkedAt":1796412144825},"logs":[],"durationMs":1545}
+# pcb-fault-read  922 ms / exit 0
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/pcb-fault-read.js --args '{}' --timeout 20000
+{"ok":true,"value":{"lines":[],"vias":0,"outlines":[]},"logs":[],"durationMs":3}
+# outline  796 ms / exit 0
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/outline.js --args '{"rect":["R",-43,-125,336,201,0,0]}' --timeout 20000
+{"ok":true,"value":{"id":"d73bfd27bba2cce1","back":["d73bfd27bba2cce1"]},"logs":[],"durationMs":14}
+# drills  1563 ms / exit 0
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/drills.js --args '{"via":[["M0_LINK",-3,-286],["M0_FAULT",5,-286]]}' --timeout 20000
+{"ok":true,"value":[["M0_LINK",-3,-286,12],["M0_FAULT",5,-286,12]],"logs":[],"durationMs":657}
+# drc-vias  2906 ms / exit 0
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/drc-vias.js --args '{}' --timeout 20000
+{"ok":true,"value":{"state":"failed","totalCount":7,"failedItems":0,"violations":[{"ruleName":"copperThickness1oz","errorType":"Safe Spacing","layerIds":[1],"position":{"x":9,"y":-286},"obj1":"92f9dee4c88a256a","obj1Type":"Via","obj2":"387505b8405c43c2","obj2Type":"Via","explanation":"copperThickness1oz","minDistance":0,"clearance":0.59843,"globalIndex":"err2"},{"ruleName":"otherClearance","errorType":"Other Spacing","layerIds":[12],"position":{"x":3,"y":-286},"obj1":"92f9dee4c88a256a","obj1Type":"Hole","obj2":"387505b8405c43c2","obj2Type":"Hole","explanation":"otherClearance","minDistance":0,"clearance":1.1811,"globalIndex":"err3"},{"ruleName":"copperThickness1oz","errorType":"Safe Spacing","layerIds":[1,12],"position":{"x":11,"y":-286},"obj1":"92f9dee4c88a256a","obj1Type":"Via","obj2":"387505b8405c43c2","obj2Type":"Hole","explanation":"copperThickness1oz","minDistance":0,"clearance":0.6929000000000001,"globalIndex":"err4"},{"ruleName":"copperThickness1oz","errorType":"Safe Spacing","layerIds":[12,1],"position":{"x":3,"y":-286},"obj1":"92f9dee4c88a256a","obj1Type":"Hole","obj2":"387505b8405c43c2","obj2Type":"Via","explanation":"copperThickness1oz","minDistance":0,"clearance":0.6929000000000001,"globalIndex":"err5"},{"ruleName":"Common","errorType":"No Connection","layerIds":[1],"position":{"x":87.191,"y":-225.85840000000002},"obj1":"7b0c41eb7b7f1687e7","obj1Type":"SMD Pad","explanation":"Common","globalIndex":"err6"},{"ruleName":"Common","errorType":"No Connection","layerIds":[1],"position":{"x":162.6180000000001,"y":-225.85840000000002},"obj1":"713f46beaafd8b59e8","obj1Type":"SMD Pad","explanation":"Common","globalIndex":"err7"},{"ruleName":"Common","errorType":"No Connection","layerIds":[12],"position":{"x":-3.0000000000000004,"y":-286},"obj1":"92f9dee4c88a256a","obj1Type":"Via","explanation":"Common","globalIndex":"err8"}],"checkedAt":1796412169993},"logs":[],"durationMs":1962}
+# export-pcb  1515 ms / exit 0
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/export-pcb.js --args '{"gerber":"D:/LCEDA/projects/Resonance-M0-327c282c5b/m0-exports/gerber.zip","pos":"D:/LCEDA/projects/Resonance-M0-327c282c5b/m0-exports/pick-place.csv"}' --timeout 30000
+{"ok":true,"value":[{"path":"D:/LCEDA/projects/Resonance-M0-327c282c5b/m0-exports/gerber.zip","bytes":13488},{"path":"D:/LCEDA/projects/Resonance-M0-327c282c5b/m0-exports/pick-place.csv","bytes":1062}],"logs":[],"durationMs":733}
+```
+
+</details>
+
+<details><summary>两个窗口和开放工程回滚</summary>
+
+```text
+# observer-base  1500 ms / exit 0
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/observer-base.js --args '{"id":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","sch":"Schematic2","page":"P1"}' --timeout 20000
+{"ok":true,"value":{"parts":[{"designator":"R1","id":"2af43208b57dc448","x":0,"y":0,"part":"C25804","pins":[{"pinId":"2af43208b57dc448-e3","pinNumber":"2","pinName":"2","x":20,"y":0},{"pinId":"2af43208b57dc448-e7","pinNumber":"1","pinName":"1","x":-20,"y":0}]},{"designator":"R2","id":"3081fb006fcabbf0","x":80,"y":0,"part":"C25804","pins":[{"pinId":"3081fb006fcabbf0-e3","pinNumber":"2","pinName":"2","x":100,"y":0},{"pinId":"3081fb006fcabbf0-e7","pinNumber":"1","pinName":"1","x":60,"y":0}]}],"netlist":"!PADS-POWERPCB-V9.0-MILS-CP936! Created by EasyEDA Pro V4.1.123\r\n*REMARK* Schematic -- 2026-12-05 03:23:15\r\n*REMARK*  \r\n\r\n*PART*       ITEMS\r\nR1      R0603\r\nR2      R0603\r\n*NET*\r\n*SIGNAL* M0_LINK\r\nR1.2 R2.1 \r\n\r\n*END*     OF ASCII OUTPUT FILE\r\n"},"logs":[],"durationMs":643}
+# open-writer  1500 ms / exit 0
+$ lceda-pro open --path D:/LCEDA/projects/Resonance-M0-327c282c5b/resonance-m0-327c282c5b.eprj3 --headless true
+{"ok":true,"value":{"sessionId":"831a2d15-c760-4282-82f0-43e3c1b341bc","renderId":3,"path":"D:/LCEDA/projects/Resonance-M0-327c282c5b/resonance-m0-327c282c5b.eprj3","headless":true},"logs":[],"durationMs":454}
+# canvas-edit  9609 ms / exit 1
+$ lceda-pro invoke --session 831a2d15-c760-4282-82f0-43e3c1b341bc --code-file D:/Resonance-codex/target/eda2/canvas-edit.js --args '{"doc":"1b357a8e164e1ab4","id":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","part":"3081fb006fcabbf0","y":40}' --timeout 20000
+{"ok":false,"error":{"code":"EXECUTION_ERROR","message":"document not ready","cause":{"name":"Error"}}}
+stderr> EXECUTION_ERROR: document not ready
+# writer-tree  938 ms / exit 0
+$ lceda-pro invoke --session 831a2d15-c760-4282-82f0-43e3c1b341bc --code-file D:/Resonance-codex/target/eda2/writer-tree.js --args '{}' --timeout 20000
+{"ok":true,"value":{"ready":true,"id":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","name":"resonance-m0-327c282c5b","sch":[{"itemType":"Schematic","uuid":"a5812ed31fe2d648","page":[{"itemType":"Schematic Page","uuid":"228e6b7605de8e6d","name":"P1","parentSchematicUuid":"a5812ed31fe2d648","showTitleBlock":true,"titleBlockData":{}}],"parentProjectUuid":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","parentBoardName":"Board1","name":"Schematic1"},{"itemType":"Schematic","uuid":"100ef03b1ee82659","page":[{"itemType":"Schematic Page","uuid":"1b357a8e164e1ab4","name":"P1","parentSchematicUuid":"100ef03b1ee82659","showTitleBlock":true,"titleBlockData":{}}],"parentProjectUuid":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","parentBoardName":"Board2","name":"Schematic2"}],"pcb":[{"itemType":"PCB","uuid":"311fe20f1cf1db42","name":"PCB1","parentProjectUuid":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","parentBoardName":"Board1"},{"itemType":"PCB","uuid":"8dd7af1a89e887e2","name":"PCB2","parentProjectUuid":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","parentBoardName":"Board2"}]},"logs":[],"durationMs":15}
+# writer-tab  1609 ms / exit 0
+$ lceda-pro invoke --session 831a2d15-c760-4282-82f0-43e3c1b341bc --code-file D:/Resonance-codex/target/eda2/writer-tab.js --args '{"doc":"1b357a8e164e1ab4"}' --timeout 20000
+{"ok":true,"value":{"tab":"1b357a8e164e1ab4@be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","state":"notLoaded"},"logs":[],"durationMs":651}
+# writer-ready  3922 ms / exit 0
+$ lceda-pro invoke --session 831a2d15-c760-4282-82f0-43e3c1b341bc --code-file D:/Resonance-codex/target/eda2/writer-ready.js --args '{"tab":"1b357a8e164e1ab4@be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2"}' --timeout 20000
+{"ok":true,"value":{"active":false,"ready":false},"logs":[],"durationMs":3003}
+# writer-edit  1313 ms / exit 0
+$ lceda-pro invoke --session 831a2d15-c760-4282-82f0-43e3c1b341bc --code-file D:/Resonance-codex/target/eda2/writer-edit.js --args '{"projectId":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","schematicName":"Schematic2","pageName":"P1","primitiveId":"3081fb006fcabbf0","y":40}' --timeout 20000
+{"ok":true,"value":{"id":"3081fb006fcabbf0","y":40,"persist":{"waitedMs":359,"pendingDocs":[]}},"logs":[],"durationMs":378}
+# observer-edit  1187 ms / exit 0
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/observer-edit.js --args '{"id":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","sch":"Schematic2","page":"P1"}' --timeout 20000
+{"ok":true,"value":{"parts":[{"designator":"R1","id":"2af43208b57dc448","x":0,"y":0,"part":"C25804","pins":[{"pinId":"2af43208b57dc448-e3","pinNumber":"2","pinName":"2","x":20,"y":0},{"pinId":"2af43208b57dc448-e7","pinNumber":"1","pinName":"1","x":-20,"y":0}]},{"designator":"R2","id":"3081fb006fcabbf0","x":80,"y":0,"part":"C25804","pins":[{"pinId":"3081fb006fcabbf0-e3","pinNumber":"2","pinName":"2","x":100,"y":0},{"pinId":"3081fb006fcabbf0-e7","pinNumber":"1","pinName":"1","x":60,"y":0}]}],"netlist":"!PADS-POWERPCB-V9.0-MILS-CP936! Created by EasyEDA Pro V4.1.123\r\n*REMARK* Schematic -- 2026-12-05 03:24:23\r\n*REMARK*  \r\n\r\n*PART*       ITEMS\r\nR1      R0603\r\nR2      R0603\r\n*NET*\r\n*SIGNAL* M0_LINK\r\nR1.2 R2.1 \r\n\r\n*END*     OF ASCII OUTPUT FILE\r\n"},"logs":[],"durationMs":225}
+# observer-later  1078 ms / exit 0
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/observer-later.js --args '{"id":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","sch":"Schematic2","page":"P1"}' --timeout 20000
+{"ok":true,"value":{"parts":[{"designator":"R1","id":"2af43208b57dc448","x":0,"y":0,"part":"C25804","pins":[{"pinId":"2af43208b57dc448-e3","pinNumber":"2","pinName":"2","x":20,"y":0},{"pinId":"2af43208b57dc448-e7","pinNumber":"1","pinName":"1","x":-20,"y":0}]},{"designator":"R2","id":"3081fb006fcabbf0","x":80,"y":40,"part":"C25804","pins":[{"pinId":"3081fb006fcabbf0-e3","pinNumber":"2","pinName":"2","x":100,"y":40},{"pinId":"3081fb006fcabbf0-e7","pinNumber":"1","pinName":"1","x":60,"y":40}]}],"netlist":"!PADS-POWERPCB-V9.0-MILS-CP936! Created by EasyEDA Pro V4.1.123\r\n*REMARK* Schematic -- 2026-12-05 03:24:36\r\n*REMARK*  \r\n\r\n*PART*       ITEMS\r\nR1      R0603\r\nR2      R0603\r\n*NET*\r\n*SIGNAL* M0_LINK\r\nR1.2 \r\n\r\n*END*     OF ASCII OUTPUT FILE\r\n"},"logs":[],"durationMs":140}
+# close-writer  954 ms / exit 0
+$ lceda-pro session close --session 831a2d15-c760-4282-82f0-43e3c1b341bc --destroy
+{"ok":true,"value":{"sessionId":"831a2d15-c760-4282-82f0-43e3c1b341bc","status":"closed","headless":true},"logs":[],"durationMs":10}
+# canvas-main  1937 ms / exit 0
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/canvas-main.js --args '{"doc":"1b357a8e164e1ab4","id":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","part":"3081fb006fcabbf0","y":60}' --timeout 20000
+{"ok":true,"value":{"part":"3081fb006fcabbf0","y":60,"saved":true,"persist":{"waitedMs":0,"pendingDocs":[]}},"logs":[],"durationMs":963}
+# open-save  938 ms / exit 0
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/open-save.js --args '{"id":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","comp":"3081fb006fcabbf0"}' --timeout 20000
+{"ok":true,"value":{"before":60,"saved":true,"persist":{"ok":true,"value":{"waitedMs":0,"pendingDocs":[]}},"after":60},"logs":[],"durationMs":28}
+# rollback-read  1281 ms / exit 0
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/rollback-read.js --args '{"id":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","sch":"Schematic2","page":"P1"}' --timeout 20000
+{"ok":true,"value":{"parts":[{"designator":"R1","id":"2af43208b57dc448","x":0,"y":0,"part":"C25804","pins":[{"pinId":"2af43208b57dc448-e3","pinNumber":"2","pinName":"2","x":20,"y":0},{"pinId":"2af43208b57dc448-e7","pinNumber":"1","pinName":"1","x":-20,"y":0}]},{"designator":"R2","id":"3081fb006fcabbf0","x":80,"y":0,"part":"C25804","pins":[{"pinId":"3081fb006fcabbf0-e3","pinNumber":"2","pinName":"2","x":100,"y":0},{"pinId":"3081fb006fcabbf0-e7","pinNumber":"1","pinName":"1","x":60,"y":0}]}],"netlist":"!PADS-POWERPCB-V9.0-MILS-CP936! Created by EasyEDA Pro V4.1.123\r\n*REMARK* Schematic -- 2026-12-05 03:25:03\r\n*REMARK*  \r\n\r\n*PART*       ITEMS\r\nR1      R0603\r\nR2      R0603\r\n*NET*\r\n*SIGNAL* M0_LINK\r\nR1.2 R2.1 \r\n\r\n*END*     OF ASCII OUTPUT FILE\r\n"},"logs":[],"durationMs":195}
+# race-baseline  2000 ms / exit 0
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/race-baseline.js --args '{"doc":"1b357a8e164e1ab4","id":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","part":"3081fb006fcabbf0","y":60}' --timeout 20000
+{"ok":true,"value":{"part":"3081fb006fcabbf0","y":60,"saved":true,"persist":{"waitedMs":0,"pendingDocs":[]}},"logs":[],"durationMs":954}
+# race-edit  1656 ms / exit 0
+$ lceda-pro invoke --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --code-file D:/Resonance-codex/target/eda2/race-edit.js --args '{"ready":"D:/LCEDA/projects/Resonance-M0-327c282c5b/m0-exports/race-ready","go":"D:/LCEDA/projects/Resonance-M0-327c282c5b/m0-exports/race-go","r1":"2af43208b57dc448","r2":"3081fb006fcabbf0","id":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2"}' --timeout 20000
+{"ok":true,"value":{"before":60,"atEdit":60,"after":60,"r1x":10,"persist":{"ok":true,"value":{"waitedMs":0,"pendingDocs":[]}}},"logs":[],"durationMs":777}
+# close-observer  969 ms / exit 0
+$ lceda-pro session close --session e6fca809-ea67-4cbb-996e-cfa2ca7fad6c --destroy
+{"ok":true,"value":{"sessionId":"e6fca809-ea67-4cbb-996e-cfa2ca7fad6c","status":"closed","headless":true},"logs":[],"durationMs":10}
+# reopen-race  1484 ms / exit 0
+$ lceda-pro open --path D:/LCEDA/projects/Resonance-M0-327c282c5b/resonance-m0-327c282c5b.eprj3 --headless true
+{"ok":true,"value":{"sessionId":"b6466ea0-2ed9-42d9-9798-79311982552a","renderId":4,"path":"D:/LCEDA/projects/Resonance-M0-327c282c5b/resonance-m0-327c282c5b.eprj3","headless":true},"logs":[],"durationMs":444}
+# race-reopened  2750 ms / exit 1
+$ lceda-pro invoke --session b6466ea0-2ed9-42d9-9798-79311982552a --code-file D:/Resonance-codex/target/eda2/race-reopened.js --args '{"id":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","sch":"Schematic2","page":"P1"}' --timeout 20000
+{"ok":false,"error":{"code":"EXECUTION_ERROR","message":"project not ready","cause":{"name":"Error"}}}
+stderr> EXECUTION_ERROR: project not ready
+# close-last  922 ms / exit 0
+$ lceda-pro session close --session b6466ea0-2ed9-42d9-9798-79311982552a --destroy
+{"ok":true,"value":{"sessionId":"b6466ea0-2ed9-42d9-9798-79311982552a","status":"closed","headless":true},"logs":[],"durationMs":4}
+# reopen-verify  1453 ms / exit 0
+$ lceda-pro open --path D:/LCEDA/projects/Resonance-M0-327c282c5b/resonance-m0-327c282c5b.eprj3 --headless true
+{"ok":true,"value":{"sessionId":"212979fe-0c4d-4842-8624-7482a55e6bb0","renderId":5,"path":"D:/LCEDA/projects/Resonance-M0-327c282c5b/resonance-m0-327c282c5b.eprj3","headless":true},"logs":[],"durationMs":440}
+# verify-tree  2047 ms / exit 0
+$ lceda-pro invoke --session 212979fe-0c4d-4842-8624-7482a55e6bb0 --code-file D:/Resonance-codex/target/eda2/verify-tree.js --args '{}' --timeout 20000
+{"ok":true,"value":{"ready":false},"logs":[],"durationMs":1015}
+# race-final  2157 ms / exit 0
+$ lceda-pro invoke --session 212979fe-0c4d-4842-8624-7482a55e6bb0 --code-file D:/Resonance-codex/target/eda2/race-final.js --args '{"id":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","sch":"Schematic2","page":"P1"}' --timeout 20000
+{"ok":true,"value":{"parts":[{"designator":"R1","id":"2af43208b57dc448","x":10,"y":0,"part":"C25804","pins":[{"pinId":"2af43208b57dc448-e3","pinNumber":"2","pinName":"2","x":30,"y":0},{"pinId":"2af43208b57dc448-e7","pinNumber":"1","pinName":"1","x":-10,"y":0}]},{"designator":"R2","id":"3081fb006fcabbf0","x":80,"y":60,"part":"C25804","pins":[{"pinId":"3081fb006fcabbf0-e3","pinNumber":"2","pinName":"2","x":100,"y":60},{"pinId":"3081fb006fcabbf0-e7","pinNumber":"1","pinName":"1","x":60,"y":60}]}],"netlist":"!PADS-POWERPCB-V9.0-MILS-CP936! Created by EasyEDA Pro V4.1.123\r\n*REMARK* Schematic -- 2026-12-05 03:26:41\r\n*REMARK*  \r\n\r\n*PART*       ITEMS\r\nR1      R0603\r\nR2      R0603\r\n*NET*\r\n\r\n*END*     OF ASCII OUTPUT FILE\r\n"},"logs":[],"durationMs":1248}
+# close-verify  875 ms / exit 0
+$ lceda-pro session close --session 212979fe-0c4d-4842-8624-7482a55e6bb0 --destroy
+{"ok":true,"value":{"sessionId":"212979fe-0c4d-4842-8624-7482a55e6bb0","status":"closed","headless":true},"logs":[],"durationMs":6}
+```
+
+</details>
+
+<details><summary>冷启动、关闭后恢复、独立观察画布</summary>
+
+```text
+# sessions-prestop  1157 ms / exit 0
+$ lceda-pro session list
+{"ok":true,"value":[{"sessionId":"eccf11b3-f29b-43db-a482-582b3483587e","renderId":1,"status":"closed","headless":true,"origin":"cli","path":null,"title":null},{"sessionId":"e6fca809-ea67-4cbb-996e-cfa2ca7fad6c","renderId":2,"status":"closed","headless":true,"origin":"cli","path":"D:/LCEDA/projects/Resonance-M0-327c282c5b/resonance-m0-327c282c5b.eprj3","title":null},{"sessionId":"831a2d15-c760-4282-82f0-43e3c1b341bc","renderId":3,"status":"closed","headless":true,"origin":"cli","path":"D:/LCEDA/projects/Resonance-M0-327c282c5b/resonance-m0-327c282c5b.eprj3","title":null},{"sessionId":"b6466ea0-2ed9-42d9-9798-79311982552a","renderId":4,"status":"closed","headless":true,"origin":"cli","path":"D:/LCEDA/projects/Resonance-M0-327c282c5b/resonance-m0-327c282c5b.eprj3","title":null},{"sessionId":"212979fe-0c4d-4842-8624-7482a55e6bb0","renderId":5,"status":"closed","headless":true,"origin":"cli","path":"D:/LCEDA/projects/Resonance-M0-327c282c5b/resonance-m0-327c282c5b.eprj3","title":null}],"logs":[],"durationMs":0}
+# stop-test-service  1078 ms / exit 0
+$ lceda-pro stop
+{"ok":true,"value":"stopping","logs":[],"durationMs":0}
+# doctor-cold  1109 ms / exit 0
+$ lceda-pro doctor
+{"ok":true,"value":{"endpoint":"JLCEDAProc27b4e86","connected":false,"bridgeVersion":null,"versionMatch":null,"resultChannel":null},"logs":[],"durationMs":4}
+# cold-open  8172 ms / exit 0
+$ lceda-pro open --headless true
+{"ok":true,"value":{"sessionId":"4d3bf1fa-8cfd-42bc-b7b6-ca49623c03f5","renderId":1,"path":"","headless":true},"logs":[],"durationMs":692}
+# doctor-cold-after  859 ms / exit 0
+$ lceda-pro doctor
+{"ok":true,"value":{"endpoint":"JLCEDAProc27b4e86","connected":true,"bridgeVersion":"4.1.123.e61f456f","versionMatch":true,"resultChannel":true},"logs":[],"durationMs":6}
+# cold-close  1078 ms / exit 0
+$ lceda-pro session close --session 4d3bf1fa-8cfd-42bc-b7b6-ca49623c03f5 --destroy
+{"ok":true,"value":{"sessionId":"4d3bf1fa-8cfd-42bc-b7b6-ca49623c03f5","status":"closed","headless":true},"logs":[],"durationMs":8}
+# before-offline-restore  953 ms / exit 0
+$ lceda-pro session list
+{"ok":true,"value":[{"sessionId":"4d3bf1fa-8cfd-42bc-b7b6-ca49623c03f5","renderId":1,"status":"closed","headless":true,"origin":"cli","path":null,"title":null}],"logs":[],"durationMs":0}
+# offline-open  1579 ms / exit 0
+$ lceda-pro open --headless true --path D:/LCEDA/projects/Resonance-M0-327c282c5b/resonance-m0-327c282c5b.eprj3
+{"ok":true,"value":{"sessionId":"30e0b52e-2767-4ed6-b828-4c19a6bdebea","renderId":2,"path":"D:/LCEDA/projects/Resonance-M0-327c282c5b/resonance-m0-327c282c5b.eprj3","headless":true},"logs":[],"durationMs":545}
+# offline-read  2157 ms / exit 0
+$ lceda-pro invoke --session 30e0b52e-2767-4ed6-b828-4c19a6bdebea --code-file D:/Resonance-codex/target/eda2/offline-read.js --args '{"id":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","sch":"Schematic2","page":"P1"}' --timeout 20000
+{"ok":true,"value":{"parts":[{"designator":"R1","id":"2af43208b57dc448","x":0,"y":0,"part":"C25804","pins":[{"pinId":"2af43208b57dc448-e3","pinNumber":"2","pinName":"2","x":20,"y":0},{"pinId":"2af43208b57dc448-e7","pinNumber":"1","pinName":"1","x":-20,"y":0}]},{"designator":"R2","id":"3081fb006fcabbf0","x":80,"y":0,"part":"C25804","pins":[{"pinId":"3081fb006fcabbf0-e3","pinNumber":"2","pinName":"2","x":100,"y":0},{"pinId":"3081fb006fcabbf0-e7","pinNumber":"1","pinName":"1","x":60,"y":0}]}],"netlist":"!PADS-POWERPCB-V9.0-MILS-CP936! Created by EasyEDA Pro V4.1.123\r\n*REMARK* Schematic -- 2026-12-05 03:27:45\r\n*REMARK*  \r\n\r\n*PART*       ITEMS\r\nR1      R0603\r\nR2      R0603\r\n*NET*\r\n*SIGNAL* M0_LINK\r\nR1.2 R2.1 \r\n\r\n*END*     OF ASCII OUTPUT FILE\r\n"},"logs":[],"durationMs":1277}
+# default-netlist  875 ms / exit 0
+$ lceda-pro invoke --session 30e0b52e-2767-4ed6-b828-4c19a6bdebea --code-file D:/Resonance-codex/target/eda2/default-netlist.js --args '{}' --timeout 20000
+{"ok":true,"value":{"name":"Netlist_Schematic2_2026-12-05.enet","bytes":6292,"prefix":"{\n    \"version\": \"2.0.0\",\n    \"projectId\": \"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2\",\n    \"components\": {\n        \"gge1\": {\n           "},"logs":[],"durationMs":9}
+# source-observer-open  1390 ms / exit 0
+$ lceda-pro open --headless true --path D:/LCEDA/projects/Resonance-M0-327c282c5b/resonance-m0-327c282c5b.eprj3
+{"ok":true,"value":{"sessionId":"3cb0c9b6-d188-4053-b1a2-391b6b36d8d7","renderId":3,"path":"D:/LCEDA/projects/Resonance-M0-327c282c5b/resonance-m0-327c282c5b.eprj3","headless":true},"logs":[],"durationMs":431}
+# independent-before  890 ms / exit 0
+$ lceda-pro invoke --session 3cb0c9b6-d188-4053-b1a2-391b6b36d8d7 --code-file D:/Resonance-codex/target/eda2/independent-before.js --args '{"projectId":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","schematicName":"Schematic2","pageName":"P1","primitiveId":"3081fb006fcabbf0"}' --timeout 20000
+{"ok":true,"value":{"id":"3081fb006fcabbf0","x":80,"y":0},"logs":[],"durationMs":10}
+# canvas-external  2032 ms / exit 0
+$ lceda-pro invoke --session 30e0b52e-2767-4ed6-b828-4c19a6bdebea --code-file D:/Resonance-codex/target/eda2/canvas-external.js --args '{"doc":"1b357a8e164e1ab4","id":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","part":"3081fb006fcabbf0","y":20}' --timeout 20000
+{"ok":true,"value":{"part":"3081fb006fcabbf0","y":20,"saved":true,"persist":{"waitedMs":0,"pendingDocs":[]}},"logs":[],"durationMs":971}
+# independent-after  1015 ms / exit 0
+$ lceda-pro invoke --session 3cb0c9b6-d188-4053-b1a2-391b6b36d8d7 --code-file D:/Resonance-codex/target/eda2/independent-after.js --args '{"projectId":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","schematicName":"Schematic2","pageName":"P1","primitiveId":"3081fb006fcabbf0"}' --timeout 20000
+{"ok":true,"value":{"id":"3081fb006fcabbf0","x":80,"y":0},"logs":[],"durationMs":3}
+# independent-later  906 ms / exit 0
+$ lceda-pro invoke --session 3cb0c9b6-d188-4053-b1a2-391b6b36d8d7 --code-file D:/Resonance-codex/target/eda2/independent-later.js --args '{"projectId":"be2ac52087174a095a64f91ddaf3a086c537f6f22ce9dbf5513b9c7198c550a2","schematicName":"Schematic2","pageName":"P1","primitiveId":"3081fb006fcabbf0"}' --timeout 20000
+{"ok":true,"value":{"id":"3081fb006fcabbf0","x":80,"y":20},"logs":[],"durationMs":3}
+# close-source-observer  953 ms / exit 0
+$ lceda-pro session close --session 3cb0c9b6-d188-4053-b1a2-391b6b36d8d7 --destroy
+{"ok":true,"value":{"sessionId":"3cb0c9b6-d188-4053-b1a2-391b6b36d8d7","status":"closed","headless":true},"logs":[],"durationMs":4}
+# close-canvas  1000 ms / exit 0
+$ lceda-pro session close --session 30e0b52e-2767-4ed6-b828-4c19a6bdebea --destroy
+{"ok":true,"value":{"sessionId":"30e0b52e-2767-4ed6-b828-4c19a6bdebea","status":"closed","headless":true},"logs":[],"durationMs":5}
+# session-final  1016 ms / exit 0
+$ lceda-pro session list
+{"ok":true,"value":[{"sessionId":"4d3bf1fa-8cfd-42bc-b7b6-ca49623c03f5","renderId":1,"status":"closed","headless":true,"origin":"cli","path":null,"title":null},{"sessionId":"30e0b52e-2767-4ed6-b828-4c19a6bdebea","renderId":2,"status":"closed","headless":true,"origin":"cli","path":"D:/LCEDA/projects/Resonance-M0-327c282c5b/resonance-m0-327c282c5b.eprj3","title":null},{"sessionId":"3cb0c9b6-d188-4053-b1a2-391b6b36d8d7","renderId":3,"status":"closed","headless":true,"origin":"cli","path":"D:/LCEDA/projects/Resonance-M0-327c282c5b/resonance-m0-327c282c5b.eprj3","title":null}],"logs":[],"durationMs":0}
+# restore-service  984 ms / exit 0
+$ lceda-pro stop
+{"ok":true,"value":"stopping","logs":[],"durationMs":0}
+# final-doctor  953 ms / exit 0
+$ lceda-pro doctor
+{"ok":true,"value":{"endpoint":"JLCEDAProc27b4e86","connected":false,"bridgeVersion":null,"versionMatch":null,"resultChannel":null},"logs":[],"durationMs":5}
+```
+
+</details>
+
+<details><summary>实际传给 --code-file 的脚本正文</summary>
+
+以下以文件名标出正文。多个文件名列在一起时，传入的 JavaScript 逐字相同。
+
+```js
+// environment.js
+return {version: eda.sys_Environment.getEditorCurrentVersion(), dirs: await eda.sys_FileSystem.getProjectsPaths()};
+// create.js
+const a=__CLI__.args; const id=await eda.dmt_Project.createProject(a.name,a.name); if(!id) throw Error('createProject returned no project'); return id;
+// project-info.js
+const id=__CLI__.args.id; if(!await eda.dmt_Project.openProject(id) || !await eda.dmt_Project.waitForReady(id,5000)) throw Error('project unavailable'); const info=await eda.dmt_Project.getCurrentProjectInfo(); return {uuid:info.uuid,name:info.friendlyName,sch:await eda.dmt_Schematic.getAllSchematicsInfo(),pcb:await eda.dmt_Pcb.getAllPcbsInfo()};
+// board.js
+const a=__CLI__.args; if((await eda.dmt_Project.getCurrentProjectInfo()).uuid!==a.id) throw Error('project mismatch'); const board=await eda.dmt_Board.createBoard(); if(!board || !await eda.dmt_Project.waitForReady(a.id,8000)) throw Error('board not ready'); return {board,sch:await eda.dmt_Schematic.getAllSchematicsInfo(),pcb:await eda.dmt_Pcb.getAllPcbsInfo()};
+// lookup.js
+const c=__CLI__.args.code; const list=await eda.lib_Device.getByLcscIds([c]); return list;
+// symbol.js
+return await eda.lib_Symbol.getGeometry(__CLI__.args.sym,__CLI__.args.lib);
+// place.js
+const {identity,parts,lib,name}=__CLI__.args;
+const result=[];
+for(const part of parts){
+ const placed=await eda.sch_SourcePrimitiveComponent.add({...identity,...part,libraryUuid:lib,name});
+ if(!placed.ok) throw Error(JSON.stringify(placed.error));
+ const geom=await eda.sch_SourcePin.getGeometry({...identity,primitiveId:placed.value.primitiveId});
+ if(!geom.ok) throw Error(JSON.stringify(geom.error));
+ result.push({placed:placed.value,pins:geom.value});
+}
+return result;
+// wire.js
+const a=__CLI__.args;
+const w=await eda.sch_SourcePrimitiveWire.add({...a.identity,line:a.line,net:a.net});
+if(!w.ok) throw Error(JSON.stringify(w.error));
+const persist=await eda.sch_SourceDocument.waitForPersistReady({projectId:a.identity.projectId,timeoutMs:12000});
+if(!persist.ok || persist.value.notApplicable) throw Error(JSON.stringify(persist));
+return {wire:w.value,persist:persist.value};
+// save-sch.js
+const a=__CLI__.args; const tab=await eda.dmt_EditorControl.openDocument(a.doc); if(!tab || !await eda.dmt_EditorControl.waitForDocumentReady(tab,8000)) throw Error('document not ready');
+const stable=await eda.sch_Document.waitForAllDocsConsistent({timeoutMs:8000});
+if(!stable.ok) throw Error(JSON.stringify(stable));
+const saved=await eda.sch_Document.save();
+const result=await eda.sch_SourceDocument.waitForPersistReady({projectId:a.id,timeoutMs:8000});
+if(!saved || !result.ok || result.value.notApplicable) throw Error(JSON.stringify({saved,result}));
+return {saved,consistent:stable.ok,persist:result.value};
+// snap-before.js, snap-after.js
+const a=__CLI__.args;
+const p=await eda.dmt_Project.getCurrentProjectInfo();
+const sch=(await eda.dmt_Schematic.getAllSchematicsInfo()).find(s=>s.name===a.sch);
+if(!sch || p.friendlyName!==a.name) throw Error('project mismatch');
+const page=sch.page.find(v=>v.name===a.page);
+const tab=await eda.dmt_EditorControl.openDocument(page.uuid);
+if(!tab || !await eda.dmt_EditorControl.waitForDocumentReady(tab,8000)) throw Error('page unavailable');
+if(!(await eda.sch_Document.waitForAllDocsConsistent({timeoutMs:8000})).ok) throw Error('unstable schematic');
+const parts=[];
+for(const designator of ['R1','R2']){
+ const r=await eda.sch_SourcePrimitiveComponent.get({projectId:p.uuid,schematicName:sch.name,pageName:page.name,designator});
+ if(!r.ok) throw Error(JSON.stringify(r.error));
+ const v=r.value; parts.push({designator,id:v.primitiveId,x:v.x,y:v.y,part:v.properties['Supplier Part'],pins:v.pins});
+}
+const file=await eda.sch_ManufactureData.getNetlistFile('m0','PADS');
+if(!file) throw Error('no netlist');
+return {parts,netlist:await file.text()};
+// reopen-tree.js, writer-tree.js, verify-tree.js
+const ready=await eda.dmt_Project.waitForReady(undefined,10000);
+const info=await eda.dmt_Project.getCurrentProjectInfo();
+return {ready,id:info?.uuid,name:info?.friendlyName,sch:await eda.dmt_Schematic.getAllSchematicsInfo(),pcb:await eda.dmt_Pcb.getAllPcbsInfo()};
+// snap-ready.js, observer-base.js, observer-edit.js, observer-later.js, rollback-read.js, race-reopened.js, race-final.js, offline-read.js
+const a=__CLI__.args;
+if(!await eda.dmt_Project.waitForReady(a.id,10000)) throw Error('project not ready');
+const p=await eda.dmt_Project.getCurrentProjectInfo();
+const sch=(await eda.dmt_Schematic.getAllSchematicsInfo()).find(s=>s.name===a.sch);
+if(!sch || p.uuid!==a.id) throw Error('project mismatch');
+const page=sch.page.find(v=>v.name===a.page);
+const tab=await eda.dmt_EditorControl.openDocument(page.uuid);
+if(!tab || !await eda.dmt_EditorControl.waitForDocumentReady(tab,8000)) throw Error('page unavailable');
+if(!(await eda.sch_Document.waitForAllDocsConsistent({timeoutMs:8000})).ok) throw Error('unstable schematic');
+const parts=[];
+for(const designator of ['R1','R2']){
+ const r=await eda.sch_SourcePrimitiveComponent.get({projectId:p.uuid,schematicName:sch.name,pageName:page.name,designator});
+ if(!r.ok) throw Error(JSON.stringify(r.error));
+ const v=r.value; parts.push({designator,id:v.primitiveId,x:v.x,y:v.y,part:v.properties['Supplier Part'],pins:v.pins});
+}
+const file=await eda.sch_ManufactureData.getNetlistFile('m0','PADS');
+if(!file) throw Error('no netlist');
+return {parts,netlist:await file.text()};
+// erc.js
+return await eda.sch_Drc.check(true,false,true);
+// export-sch.js
+const a=__CLI__.args; const out=[];
+for(const [file,path] of [[await eda.sch_ManufactureData.getNetlistFile('m0','PADS'),a.net],[await eda.sch_ManufactureData.getBomFile('m0','csv'),a.bom]]){
+ if(!file || !file.size || !await eda.sys_FileSystem.saveFileToFileSystem(path,file)) throw Error('export '+path);
+ out.push({path,bytes:file.size});
+}
+return out;
+// import-pcb.js
+const a=__CLI__.args; const tab=await eda.dmt_EditorControl.openDocument(a.doc); if(!tab || !await eda.dmt_EditorControl.waitForDocumentReady(tab,8000)) throw Error('document not ready');
+return {imported:await eda.pcb_Document.importChanges(a.sch,true),stack:await eda.pcb_Layer.getStackup()};
+// pcb-parts.js
+return (await eda.pcb_PrimitiveComponent.getAll()).map(p=>({ref:p.getState_Designator(),x:p.getState_X(),y:p.getState_Y()}));
+// fault-pcb.js
+const a=__CLI__.args;
+const {corners,via}=a;
+const outline=[];
+for(let i=0;i<4;i++){
+ const line=await eda.pcb_PrimitiveLine.create('',11,...corners[i],...corners[(i+1)%4],4);
+ if(!line) throw Error('outline');
+ outline.push(line.getState_PrimitiveId());
+}
+const holes=[];
+for(const [net,x,y] of via){
+ const hole=await eda.pcb_PrimitiveVia.create(net,x,y,12,24);
+ if(!hole) throw Error('via');
+ holes.push(hole.getState_PrimitiveId());
+}
+if(!await eda.pcb_Document.save()) throw Error('PCB save');
+return {outline,holes,back:(await eda.pcb_PrimitiveVia.getAll()).map(v=>[v.getState_Net(),v.getState_X(),v.getState_Y(),v.getState_HoleDiameter()])};
+// drc.js, drc-vias.js
+return await eda.pcb_Drc.checkDetailed({includeGroups:false});
+// pcb-fault-read.js
+return {lines:(await eda.pcb_PrimitiveLine.getAll()).map(l=>[l.getState_PrimitiveId(),l.getState_Layer()]),vias:(await eda.pcb_PrimitiveVia.getAll()).length, outlines:(await eda.pcb_PrimitivePolyline.getAll()).map(p=>p.getState_Layer())};
+// outline.js
+const a=__CLI__.args;
+const polygon=eda.pcb_MathPolygon.createPolygon(a.rect);
+const line=await eda.pcb_PrimitivePolyline.create('',11,polygon,4);
+return {id:line?.getState_PrimitiveId(),back:(await eda.pcb_PrimitivePolyline.getAll(undefined,11)).map(p=>p.getState_PrimitiveId())};
+// drills.js
+for(const [net,x,y] of __CLI__.args.via){
+ const v=await eda.pcb_PrimitiveVia.create(net,x,y,12,24);
+ if(!v) throw Error('via creation failed');
+}
+if(!await eda.pcb_Document.save()) throw Error('PCB save');
+return (await eda.pcb_PrimitiveVia.getAll()).map(v=>[v.getState_Net(),v.getState_X(),v.getState_Y(),v.getState_HoleDiameter()]);
+// export-pcb.js
+const a=__CLI__.args; const out=[];
+for(const [file,path] of [[await eda.pcb_ManufactureData.getGerberFile('m0',false,'mm'),a.gerber],[await eda.pcb_ManufactureData.getPickAndPlaceFile('m0','csv','mm'),a.pos]]){
+ if(!file || !file.size || !await eda.sys_FileSystem.saveFileToFileSystem(path,file)) throw Error('export '+path);
+ out.push({path,bytes:file.size});
+}
+return out;
+// canvas-edit.js, canvas-main.js, race-baseline.js, canvas-external.js
+if(!await eda.dmt_Project.waitForReady(__CLI__.args.id,10000)) throw Error('wrong project');
+const a=__CLI__.args; const tab=await eda.dmt_EditorControl.openDocument(a.doc); if(!tab || !await eda.dmt_EditorControl.waitForDocumentReady(tab,8000)) throw Error('document not ready');
+const changed=await eda.sch_PrimitiveComponent.modify(a.part,{y:a.y});
+if(!changed || changed.getState_Y()!==a.y) throw Error('canvas did not move R2');
+const consistent=await eda.sch_Document.waitForAllDocsConsistent({timeoutMs:8000});
+const saved=await eda.sch_Document.save();
+const persist=await eda.sch_SourceDocument.waitForPersistReady({projectId:a.id,timeoutMs:8000});
+if(!consistent.ok || !saved || !persist.ok || persist.value.notApplicable) throw Error('writer not settled');
+return {part:a.part,y:changed.getState_Y(),saved,persist:persist.value};
+// writer-tab.js
+const tab=await eda.dmt_EditorControl.openDocument(__CLI__.args.doc); return {tab:tab??null,state:await eda.dmt_EditorControl.getDocumentReadyState(__CLI__.args.doc)};
+// writer-ready.js
+const tab=__CLI__.args.tab;
+const active=await eda.dmt_EditorControl.activateDocument(tab);
+return {active,ready:await eda.dmt_EditorControl.waitForDocumentReady(tab,3000)};
+// writer-edit.js
+const a=__CLI__.args;
+const ch=await eda.sch_SourcePrimitiveComponent.update(a);
+if(!ch.ok) throw Error(JSON.stringify(ch.error));
+const read=await eda.sch_SourcePrimitiveComponent.get({projectId:a.projectId,schematicName:a.schematicName,pageName:a.pageName,primitiveId:a.primitiveId});
+const persist=await eda.sch_SourceDocument.waitForPersistReady({projectId:a.projectId,timeoutMs:8000});
+if(!read.ok || read.value.y!==a.y || !persist.ok || persist.value.notApplicable) throw Error('write unverified');
+return {id:read.value.primitiveId,y:read.value.y,persist:persist.value};
+// open-save.js
+const a=__CLI__.args; if((await eda.dmt_Project.getCurrentProjectInfo()).uuid!==a.id) throw Error('wrong project');
+const before=(await eda.sch_PrimitiveComponent.get(a.comp))?.getState_Y();
+const saved=await eda.sch_Document.save();
+const p=await eda.sch_SourceDocument.waitForPersistReady({projectId:a.id,timeoutMs:8000});
+return {before,saved,persist:p,after:(await eda.sch_PrimitiveComponent.get(a.comp))?.getState_Y()};
+// race-edit.js
+const a=__CLI__.args;
+const r2=()=>eda.sch_PrimitiveComponent.get(a.r2).then(v=>v.getState_Y());
+const before=await r2();
+if(before!==60 || !await eda.sys_FileSystem.saveFileToFileSystem(a.ready,new Blob(['ready']))) throw Error('checkpoint precondition');
+const start=Date.now(); let released=false;
+for(let n=0;n<80 && Date.now()-start<4000;n++){
+ if(await eda.sys_FileSystem.existsPathInFileSystem(a.go)){ released=true; break; }
+ await new Promise(r=>eda.sys_Timer.setTimeoutTimer('m0-race',30,r));
+}
+if(!released) throw Error('timeout before disk restore');
+const atEdit=await r2();
+const changed=await eda.sch_PrimitiveComponent.modify(a.r1,{x:10});
+if(!changed || !await eda.sch_Document.save()) throw Error('save R1');
+const persist=await eda.sch_SourceDocument.waitForPersistReady({projectId:a.id,timeoutMs:8000});
+return {before,atEdit,after:await r2(),r1x:changed.getState_X(),persist};
+// default-netlist.js
+const f=await eda.sch_ManufactureData.getNetlistFile(); if(!f) throw Error('missing netlist'); const t=await f.text(); return {name:f.name,bytes:f.size,prefix:t.slice(0,160)};
+// independent-before.js, independent-after.js, independent-later.js
+const a=__CLI__.args;
+if(!await eda.dmt_Project.waitForReady(a.projectId,8000)) throw Error('wrong project');
+const r=await eda.sch_SourcePrimitiveComponent.get(a);
+if(!r.ok) throw Error(JSON.stringify(r.error));
+return {id:r.value.primitiveId,x:r.value.x,y:r.value.y};
+```
+
+</details>
+
+<details><summary>独立于编辑器的磁盘核对</summary>
+
+使用 Python 的 `Path.read_bytes()`、`hashlib.sha256` 和 `zipfile.ZipFile.testzip()` 核对导出文件。两张表按 UTF-16 解码再按制表符分列。
+
+```text
+m0.asc  243 B  SHA-256 bb7d478c921671dcc3381ee0619174403999333e0868a757ddd5ff14bef65a76
+bom.csv  340 B  SHA-256 7b37534a58684f62f832b24ba60b49fc2e11fd49349d9e4c7ad221c7976ccf7b
+No.	Quantity	Comment	Designator	Footprint	Value	Manufacturer Part	Manufacturer	Supplier Part	Supplier
+1	2	10kΩ	R1,R2	R0603	10kΩ	0603WAF1002T5E	UNI-ROYAL(厚声)	C25804	LCSC
+pick-place.csv  1062 B  SHA-256 1bc142e247feeb8e2942826702ff6d482db394a9385b1d4ec12e732d657be28e
+Designator	Device	Footprint	Mid X	Mid Y	Ref X	Ref Y	Pad X	Pad Y	Pins	Layer	Rotation	SMD	Comment	Value	Type	Supplier	Datasheet
+"R1"	"0603WAF1002T5E"	"R0603"	"1.461mm"	"-5.737mm"	"1.461mm"	"-5.737mm"	"0.708mm"	"-5.737mm"	"2"	"T"	"0"	"Yes"	"10kΩ"	"10kΩ"	"厚膜电阻"	"LCSC"	"https://item.szlcsc.com/datasheet/0603WAF1002T5E/26547.html"
+"R2"	"0603WAF1002T5E"	"R0603"	"4.884mm"	"-5.737mm"	"4.884mm"	"-5.737mm"	"4.13mm"	"-5.737mm"	"2"	"T"	"0"	"Yes"	"10kΩ"	"10kΩ"	"厚膜电阻"	"LCSC"	"https://item.szlcsc.com/datasheet/0603WAF1002T5E/26547.html"
+gerber.zip  13488 B  SHA-256 f4aba8d9484cb59b273c889e963e55fa6c9f12b2868ce18c54bef0274818bf35
+ZIP CRC: OK
+Gerber_TopLayer.GTL, Gerber_BottomLayer.GBL, Gerber_TopSilkscreenLayer.GTO, Gerber_BottomSilkscreenLayer.GBO, Gerber_TopSolderMaskLayer.GTS, Gerber_BottomSolderMaskLayer.GBS, Gerber_TopPasteMaskLayer.GTP, Gerber_BoardOutlineLayer.GKO, Gerber_DrillDrawingLayer.GDD, Drill_PTH_Through.DRL, Drill_PTH_Through_Via.DRL, FlyingProbeTesting.json, PCB下单必读.txt
+;TYPE=PLATED
+;Layer: PTH_Through
+;EasyEDA Pro Client v4.1.123, 2026-12-05 03:23:06
+;Gerber Generator version 0.3
+M48
+METRIC,LZ,0000.00000
+;Hole size 1 = 0.30480 METRIC
+T01C0.30480
+%
+G05
+G90
+T01
+X-0.0762Y-7.2644
+X0.127Y-7.2644
+M30
+回滚与空闲画布保存：{"file": "D:/LCEDA/projects/Resonance-M0-327c282c5b/sch/Schematic2/p1.esch2", "before": "b16ad6f3a1d910ac4c3177828e22294d94655f11d99bb68599ce6f7df9f64995", "checkpoint": "c0d920b26c0b296c6273725316405b6af6c4418a63f376ff57df33d86d0c52b8", "afterReplace": "c0d920b26c0b296c6273725316405b6af6c4418a63f376ff57df33d86d0c52b8", "replaceMs": 0, "afterSave": "c0d920b26c0b296c6273725316405b6af6c4418a63f376ff57df33d86d0c52b8", "afterSaveMs": 938}
+回滚与改图交错：{"before": "71c9393d7d4873fc0aa846d12dbd3515b25d073e5035b32940939e24dc386bed", "checkpoint": "c0d920b26c0b296c6273725316405b6af6c4418a63f376ff57df33d86d0c52b8", "afterReplace": "c0d920b26c0b296c6273725316405b6af6c4418a63f376ff57df33d86d0c52b8", "afterEdit": "1429892dbd92c4b3564f6961c69372db362ad6fa90f9db064fa2c4a151bf1a3f"}
+```
+
+</details>
