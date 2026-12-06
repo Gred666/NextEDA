@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import mimetypes
 import os
 import subprocess
 import sys
@@ -17,13 +18,28 @@ import time
 from pathlib import Path
 from typing import Any
 
-from benchmarks.scoring import evaluate_checks, parse_html_tables
+from benchmarks.scoring import CellEvalResult, evaluate_checks, normalize_cell, parse_html_tables
 
 
 def _configure_cpu_env(threads: int) -> None:
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
     for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "CPU_NUM_THREADS"):
         os.environ[key] = str(threads)
+    # Prevent openpyxl/paddlex from hitting Windows registry inside AppContainer sandboxes.
+    mimetypes._mimetypes_read_windows_registry = None  # type: ignore[attr-defined]
+    mimetypes.init(files=[])
+
+
+def resolve_provenance_page(
+    local_page_1based: int | None,
+    target_pages: list[int],
+) -> tuple[int | None, str | None]:
+    """Map a 1-based local PDF page to its original datasheet page, rejecting invalid provenance."""
+    if local_page_1based is None:
+        return None, "missing_page_provenance"
+    if not (1 <= local_page_1based <= len(target_pages)):
+        return None, f"local_page_out_of_range:{local_page_1based}"
+    return target_pages[local_page_1based - 1], None
 
 
 def _docling_table_to_grid(table: Any) -> tuple[list[list[str]], bool]:
@@ -39,6 +55,83 @@ def _docling_table_to_grid(table: Any) -> tuple[list[list[str]], bool]:
             for c in range(cell.start_col_offset_idx, min(cell.end_col_offset_idx, ncols)):
                 grid[r][c] = text
     return grid, has_cell_bbox
+
+
+def _bbox_to_top_left(bbox: Any, page_height: float) -> tuple[float, float, float, float]:
+    """Normalize a Docling BoundingBox to top-left origin (l, t, r, b) in points."""
+    to_tl = getattr(bbox, "to_top_left_origin", None)
+    if callable(to_tl) and page_height > 0:
+        tl = to_tl(page_height)
+        return float(tl.l), float(tl.t), float(tl.r), float(tl.b)
+    return float(bbox.l), float(bbox.t), float(bbox.r), float(bbox.b)
+
+
+def _collect_docling_tables(
+    document: Any,
+    target_pages: list[int],
+) -> tuple[dict[int, list[dict[str, Any]]], list[dict[str, Any]], list[dict[str, Any]], bool]:
+    """Collect Docling tables with strict page provenance and heading captions."""
+    pages_meta = getattr(document, "pages", None) or {}
+    text_items_by_local_page: dict[int, list[tuple[float, float, str]]] = {}
+    for item in getattr(document, "texts", None) or []:
+        prov = getattr(item, "prov", None) or []
+        if not prov:
+            continue
+        local_p = int(prov[0].page_no)
+        page_obj = pages_meta.get(local_p)
+        page_h = float(page_obj.size.height) if page_obj and getattr(page_obj, "size", None) else 0
+        _, top, _, bottom = _bbox_to_top_left(prov[0].bbox, page_h)
+        txt = normalize_cell(str(getattr(item, "text", "") or ""))
+        if not txt:
+            continue
+        label = str(getattr(item, "label", "") or "").lower()
+        if any(k in label for k in ("header", "title", "caption")) or len(txt) <= 80:
+            text_items_by_local_page.setdefault(local_p, []).append((top, bottom, txt))
+
+    raw_tables_by_local_page: dict[int, list[tuple[float, float, list[float], Any, bool]]] = {}
+    dropped_tables: list[dict[str, Any]] = []
+    has_cell_bbox = False
+
+    for tbl in getattr(document, "tables", None) or []:
+        grid, cell_bbox = _docling_table_to_grid(tbl)
+        has_cell_bbox = has_cell_bbox or cell_bbox
+        prov = getattr(tbl, "prov", None) or []
+        if not prov:
+            dropped_tables.append({"reason": "missing_page_provenance"})
+            continue
+        local_p = int(prov[0].page_no)
+        orig_p, err = resolve_provenance_page(local_p, target_pages)
+        if orig_p is None:
+            dropped_tables.append({"reason": err or "invalid_page_provenance", "local_p": local_p})
+            continue
+        bbox = prov[0].bbox
+        page_obj = pages_meta.get(local_p)
+        page_h = float(page_obj.size.height) if page_obj and getattr(page_obj, "size", None) else 0
+        l_pt, t_pt, r_pt, b_pt = _bbox_to_top_left(bbox, page_h)
+        bbox_list = [round(bbox.l, 1), round(bbox.t, 1), round(bbox.r, 1), round(bbox.b, 1)]
+        raw_tables_by_local_page.setdefault(local_p, []).append(
+            (t_pt, b_pt, bbox_list, grid, cell_bbox)
+        )
+
+    tables_by_page: dict[int, list[dict[str, Any]]] = {}
+    prov_samples: list[dict[str, Any]] = []
+    for local_p, items in sorted(raw_tables_by_local_page.items()):
+        orig_p = target_pages[local_p - 1]
+        items.sort(key=lambda x: x[0])
+        headings = sorted(text_items_by_local_page.get(local_p, []), key=lambda x: x[0])
+        prev_bottom = -1.0
+        for top_y, bottom_y, bbox_list, grid, cell_bbox in items:
+            caption_parts = [
+                txt for t_y, _, txt in headings if (prev_bottom - 2.0) <= t_y <= (top_y + 4.0)
+            ]
+            caption = " ".join(caption_parts)
+            tables_by_page.setdefault(orig_p, []).append(
+                {"caption": caption, "bbox": bbox_list, "grid": grid}
+            )
+            prov_samples.append({"page": orig_p, "bbox": bbox_list, "cell_bbox": cell_bbox})
+            prev_bottom = max(prev_bottom, bottom_y)
+
+    return tables_by_page, prov_samples, dropped_tables, has_cell_bbox
 
 
 def _run_docling(
@@ -74,46 +167,44 @@ def _run_docling(
         result = converter.convert(str(pdf_path))
         elapsed = time.perf_counter() - ts
 
-        tables_by_page: dict[int, list[list[list[str]]]] = {}
-        prov_samples: list[dict[str, Any]] = []
-        has_cell_bbox = False
-        for tbl in result.document.tables:
-            grid, cell_bbox = _docling_table_to_grid(tbl)
-            has_cell_bbox = has_cell_bbox or cell_bbox
-            if tbl.prov:
-                local_p = int(tbl.prov[0].page_no)
-                orig_p = target_pages[local_p - 1] if 1 <= local_p <= len(target_pages) else local_p
-                bbox = tbl.prov[0].bbox
-                bbox_list = [round(bbox.l, 1), round(bbox.t, 1), round(bbox.r, 1), round(bbox.b, 1)]
-                prov_samples.append({"page": orig_p, "bbox": bbox_list, "cell_bbox": cell_bbox})
-            else:
-                orig_p = target_pages[0]
-            tables_by_page.setdefault(orig_p, []).append(grid)
+        tables_by_page, prov_samples, dropped_tables, has_cell_bbox = _collect_docling_tables(
+            result.document, target_pages
+        )
 
         docs_out[ds["id"]] = {
             "pages": len(target_pages),
             "elapsed_sec": round(elapsed, 3),
             "sec_per_page": round(elapsed / len(target_pages), 3),
             "table_count": sum(len(v) for v in tables_by_page.values()),
+            "dropped_tables": dropped_tables,
             "has_page_no": bool(prov_samples),
             "has_table_bbox": bool(prov_samples),
             "has_cell_bbox": has_cell_bbox,
             "prov_samples": prov_samples[:3],
             "tables_by_page": {str(k): v for k, v in tables_by_page.items()},
         }
+        print(
+            f"  [docling] {ds['id']}: {elapsed:.2f}s ({elapsed / len(target_pages):.2f}s/p) "
+            f"tables={docs_out[ds['id']]['table_count']} dropped={len(dropped_tables)}",
+            flush=True,
+        )
     return {"init_sec": round(init_sec, 3), "docs": docs_out}
 
 
 def _walk_mineru_tables(
     node: Any,
-    page_idx: int,
-    out: list[tuple[int, str, Any]],
+    page_idx: int | None,
+    out: list[tuple[int | None, str, Any, str]],
+    last_heading: list[str],
 ) -> None:
     if isinstance(node, dict):
-        cur_page = node.get("page_idx", page_idx)
-        if not isinstance(cur_page, int):
-            cur_page = page_idx
+        raw_page = node.get("page_idx")
+        cur_page = raw_page if type(raw_page) is int else page_idx
         btype = str(node.get("type") or "").lower()
+        if btype in ("title", "table_caption", "heading"):
+            txt = normalize_cell(str(node.get("text") or node.get("content") or ""))
+            if txt:
+                last_heading[0] = txt
         html_cand = (
             node.get("html")
             or node.get("table_body")
@@ -122,13 +213,16 @@ def _walk_mineru_tables(
         if (btype == "table" or "<table" in str(html_cand).lower()) and "<table" in str(
             html_cand
         ).lower():
-            out.append((cur_page, str(html_cand), node.get("bbox")))
+            caption = normalize_cell(
+                str(node.get("table_caption") or node.get("caption") or last_heading[0])
+            )
+            out.append((cur_page, str(html_cand), node.get("bbox"), caption))
             return
         for val in node.values():
-            _walk_mineru_tables(val, cur_page, out)
+            _walk_mineru_tables(val, cur_page, out, last_heading)
     elif isinstance(node, list):
         for item in node:
-            _walk_mineru_tables(item, page_idx, out)
+            _walk_mineru_tables(item, page_idx, out, last_heading)
 
 
 def _flush_results(
@@ -147,8 +241,43 @@ def _flush_results(
         if ds_id not in docs_out:
             continue
         doc_rec = docs_out[ds_id]
-        tbp = {int(k): v for k, v in doc_rec["tables_by_page"].items()}
-        checks = evaluate_checks(tbp, ds["checks"])
+        allowed_pages = {int(p) for p in ds["target_pages"]}
+        dropped_tables = doc_rec.get("dropped_tables") or []
+        has_provenance = bool(doc_rec.get("has_page_no")) and bool(doc_rec.get("prov_samples"))
+
+        if not has_provenance:
+            drop_suffix = (
+                f":{dropped_tables[0]['reason']}"
+                if dropped_tables and isinstance(dropped_tables[0], dict)
+                else ""
+            )
+            checks = [
+                CellEvalResult(
+                    check_id=str(chk["id"]),
+                    page=int(chk["page"]),
+                    category=str(chk["category"]),
+                    expected=str(chk["expected"]),
+                    matched=False,
+                    extracted="",
+                    reason=f"unverified_page_provenance{drop_suffix}",
+                )
+                for chk in ds["checks"]
+            ]
+        else:
+            tbp = {
+                int(k): v for k, v in doc_rec["tables_by_page"].items() if int(k) in allowed_pages
+            }
+            checks = evaluate_checks(tbp, ds["checks"])
+            if dropped_tables:
+                drop_reason = (
+                    dropped_tables[0].get("reason", "dropped")
+                    if isinstance(dropped_tables[0], dict)
+                    else "dropped"
+                )
+                for c in checks:
+                    if not c.matched and c.reason == "no_table_on_page":
+                        c.reason = f"unverified_page_provenance:{drop_reason}"
+
         ok = sum(1 for c in checks if c.matched)
         total_ok += ok
         total_all += len(checks)
@@ -211,23 +340,29 @@ def _run_mineru(
         elapsed = time.perf_counter() - ts
 
         raw_dict = result.to_dict()
-        found: list[tuple[int, str, Any]] = []
+        found: list[tuple[int | None, str, Any, str]] = []
         pages_list = raw_dict.get("pages") or raw_dict.get("pdf_info") or []
         if isinstance(pages_list, list) and pages_list:
             for p_i, p_obj in enumerate(pages_list):
-                p_idx = int(p_obj.get("page_idx", p_i)) if isinstance(p_obj, dict) else p_i
-                _walk_mineru_tables(p_obj, p_idx, found)
+                raw_idx = p_obj.get("page_idx", p_i) if isinstance(p_obj, dict) else p_i
+                p_idx = int(raw_idx) if type(raw_idx) is int else None
+                _walk_mineru_tables(p_obj, p_idx, found, [""])
         else:
-            _walk_mineru_tables(raw_dict, 0, found)
+            _walk_mineru_tables(raw_dict, None, found, [""])
 
-        tables_by_page: dict[int, list[list[list[str]]]] = {}
+        tables_by_page: dict[int, list[dict[str, Any]]] = {}
         prov_samples: list[dict[str, Any]] = []
-        for local_idx, html_body, bbox in found:
-            orig_p = (
-                target_pages[local_idx] if 0 <= local_idx < len(target_pages) else local_idx + 1
-            )
+        dropped_tables: list[dict[str, Any]] = []
+        for local_idx, html_body, bbox, caption in found:
+            local_1based = local_idx + 1 if local_idx is not None else None
+            orig_p, err = resolve_provenance_page(local_1based, target_pages)
+            if orig_p is None:
+                dropped_tables.append({"reason": err or "invalid_page_provenance"})
+                continue
             for g in parse_html_tables(html_body):
-                tables_by_page.setdefault(orig_p, []).append(g)
+                tables_by_page.setdefault(orig_p, []).append(
+                    {"caption": caption, "bbox": bbox, "grid": g}
+                )
             if bbox is not None:
                 prov_samples.append({"page": orig_p, "bbox": bbox})
 
@@ -236,7 +371,8 @@ def _run_mineru(
             "elapsed_sec": round(elapsed, 3),
             "sec_per_page": round(elapsed / len(target_pages), 3),
             "table_count": sum(len(v) for v in tables_by_page.values()),
-            "has_page_no": bool(pages_list),
+            "dropped_tables": dropped_tables,
+            "has_page_no": bool(tables_by_page),
             "has_table_bbox": bool(prov_samples),
             "has_cell_bbox": False,
             "prov_samples": prov_samples[:3],
@@ -245,7 +381,7 @@ def _run_mineru(
         _flush_results(engine_name, threads, init_sec, manifest, docs_out, out_dir)
         print(
             f"  [{engine_name}] {ds['id']}: {elapsed:.2f}s ({elapsed / len(target_pages):.2f}s/p) "
-            f"tables={docs_out[ds['id']]['table_count']}",
+            f"tables={docs_out[ds['id']]['table_count']} dropped={len(dropped_tables)}",
             flush=True,
         )
     return {"init_sec": round(init_sec, 3), "docs": docs_out}
@@ -253,26 +389,30 @@ def _run_mineru(
 
 def _extract_paddle_tables(
     page_dict: dict[str, Any],
-) -> tuple[list[list[list[str]]], list[Any], bool]:
-    grids: list[list[list[str]]] = []
+) -> tuple[list[dict[str, Any]], list[Any], bool]:
+    entries: list[dict[str, Any]] = []
     bboxes: list[Any] = []
     has_cell_bbox = False
+    last_title = ""
     for key in ("parsing_res_list", "table_res_list", "boxes"):
         blocks = page_dict.get(key) or []
         for blk in blocks:
             if not isinstance(blk, dict):
                 continue
             label = str(blk.get("block_label") or blk.get("label") or "").lower()
+            content = str(blk.get("block_content") or "")
+            if any(k in label for k in ("title", "caption", "header")) and content:
+                last_title = normalize_cell(content)
             html = blk.get("block_content") or blk.get("pred_html") or blk.get("html") or ""
             if blk.get("cell_box_list") or blk.get("cell_box"):
                 has_cell_bbox = True
             if label == "table" or "<table" in str(html).lower():
-                parsed = parse_html_tables(str(html))
-                grids.extend(parsed)
                 bbox = blk.get("block_bbox") or blk.get("coordinate") or blk.get("bbox")
+                for grid in parse_html_tables(str(html)):
+                    entries.append({"caption": last_title, "bbox": bbox, "grid": grid})
                 if bbox is not None:
                     bboxes.append(bbox)
-    return grids, bboxes, has_cell_bbox
+    return entries, bboxes, has_cell_bbox
 
 
 def _run_paddle(
@@ -313,8 +453,9 @@ def _run_paddle(
         results = list(pipeline.predict(str(pdf_path)))
         elapsed = time.perf_counter() - ts
 
-        tables_by_page: dict[int, list[list[list[str]]]] = {}
+        tables_by_page: dict[int, list[dict[str, Any]]] = {}
         prov_samples: list[dict[str, Any]] = []
+        dropped_tables: list[dict[str, Any]] = []
         has_cell_bbox = False
         for idx, res in enumerate(results):
             page_dict = getattr(res, "json", None)
@@ -324,12 +465,16 @@ def _run_paddle(
                 page_dict = page_dict["res"]
             if not isinstance(page_dict, dict):
                 continue
-            p_idx = int(page_dict.get("page_index") or idx)
-            orig_p = target_pages[p_idx] if 0 <= p_idx < len(target_pages) else p_idx + 1
-            grids, bboxes, cell_bbox = _extract_paddle_tables(page_dict)
+            raw_idx = page_dict.get("page_index")
+            p_idx = int(raw_idx) if type(raw_idx) is int else idx
+            orig_p, err = resolve_provenance_page(p_idx + 1, target_pages)
+            if orig_p is None:
+                dropped_tables.append({"reason": err or "invalid_page_provenance"})
+                continue
+            entries, bboxes, cell_bbox = _extract_paddle_tables(page_dict)
             has_cell_bbox = has_cell_bbox or cell_bbox
-            for g in grids:
-                tables_by_page.setdefault(orig_p, []).append(g)
+            for e in entries:
+                tables_by_page.setdefault(orig_p, []).append(e)
             for b in bboxes:
                 prov_samples.append({"page": orig_p, "bbox": b})
 
@@ -338,7 +483,8 @@ def _run_paddle(
             "elapsed_sec": round(elapsed, 3),
             "sec_per_page": round(elapsed / len(target_pages), 3),
             "table_count": sum(len(v) for v in tables_by_page.values()),
-            "has_page_no": bool(results),
+            "dropped_tables": dropped_tables,
+            "has_page_no": bool(prov_samples),
             "has_table_bbox": bool(prov_samples),
             "has_cell_bbox": has_cell_bbox,
             "prov_samples": prov_samples[:3],
@@ -347,7 +493,7 @@ def _run_paddle(
         _flush_results(mode, threads, init_sec, manifest, docs_out, out_dir)
         print(
             f"  [{mode}] {ds['id']}: {elapsed:.2f}s ({elapsed / len(target_pages):.2f}s/p) "
-            f"tables={docs_out[ds['id']]['table_count']}",
+            f"tables={docs_out[ds['id']]['table_count']} dropped={len(dropped_tables)}",
             flush=True,
         )
     return {"init_sec": round(init_sec, 3), "docs": docs_out}
@@ -379,11 +525,30 @@ def _gmft_df_to_grid(df: Any) -> list[list[str]]:
     return rows
 
 
+def _extract_pdfium_caption(
+    pdf_page: Any,
+    prev_ymax_tl: float,
+    curr_ymin_tl: float,
+) -> str:
+    """Read short heading lines in the vertical band above a table (top-left coordinates)."""
+    page_w, page_h = pdf_page.get_size()
+    bottom_bl = max(0.0, page_h - curr_ymin_tl)
+    top_bl = min(page_h, page_h - max(0.0, prev_ymax_tl))
+    if top_bl <= bottom_bl:
+        return ""
+    tp = pdf_page.get_textpage()
+    raw = tp.get_text_bounded(0.0, bottom_bl, page_w, top_bl)
+    lines = [normalize_cell(line) for line in raw.splitlines()]
+    heading_lines = [ln for ln in lines if ln and len(ln) <= 90]
+    return " ".join(heading_lines)
+
+
 def _run_gmft(
     manifest: dict[str, Any],
     pdf_dir: Path,
     threads: int,
 ) -> dict[str, Any]:
+    import pypdfium2 as pdfium
     import torch
     from gmft.auto import AutoTableDetector, AutoTableFormatter
     from gmft.pdf_bindings import PyPDFium2Document
@@ -400,26 +565,39 @@ def _run_gmft(
         target_pages: list[int] = ds["target_pages"]
         ts = time.perf_counter()
         doc = PyPDFium2Document(str(pdf_path))
-        tables_by_page: dict[int, list[list[list[str]]]] = {}
+        pdf_doc = pdfium.PdfDocument(str(pdf_path))
+        tables_by_page: dict[int, list[dict[str, Any]]] = {}
         prov_samples: list[dict[str, Any]] = []
+        dropped_tables: list[dict[str, Any]] = []
         has_struct_boxes = False
         try:
             for local_idx, page in enumerate(doc):
-                orig_p = (
-                    target_pages[local_idx] if 0 <= local_idx < len(target_pages) else local_idx + 1
-                )
-                for cropped in detector.extract(page):
+                orig_p, err = resolve_provenance_page(local_idx + 1, target_pages)
+                if orig_p is None:
+                    dropped_tables.append({"reason": err or "invalid_page_provenance"})
+                    continue
+                cropped_list = sorted(detector.extract(page), key=lambda c: float(c.rect.bbox[1]))
+                pdf_page = pdf_doc[local_idx]
+                prev_ymax = 0.0
+                for cropped in cropped_list:
                     ft = formatter.extract(cropped)
                     df = ft.df()
                     grid = _gmft_df_to_grid(df)
-                    tables_by_page.setdefault(orig_p, []).append(grid)
                     bbox = [round(float(v), 1) for v in cropped.rect.bbox]
+                    caption = _extract_pdfium_caption(
+                        pdf_page, prev_ymax, float(cropped.rect.bbox[1])
+                    )
+                    tables_by_page.setdefault(orig_p, []).append(
+                        {"caption": caption, "bbox": bbox, "grid": grid}
+                    )
                     preds = getattr(getattr(ft, "predictions", None), "tatr", None)
                     if isinstance(preds, dict) and preds.get("boxes"):
                         has_struct_boxes = True
                     prov_samples.append({"page": orig_p, "bbox": bbox})
+                    prev_ymax = max(prev_ymax, float(cropped.rect.bbox[3]))
         finally:
             doc.close()
+            pdf_doc.close()
         elapsed = time.perf_counter() - ts
 
         docs_out[ds["id"]] = {
@@ -427,7 +605,8 @@ def _run_gmft(
             "elapsed_sec": round(elapsed, 3),
             "sec_per_page": round(elapsed / len(target_pages), 3),
             "table_count": sum(len(v) for v in tables_by_page.values()),
-            "has_page_no": bool(target_pages),
+            "dropped_tables": dropped_tables,
+            "has_page_no": bool(prov_samples),
             "has_table_bbox": bool(prov_samples),
             "has_cell_bbox": False,
             "has_struct_boxes": has_struct_boxes,
@@ -436,7 +615,7 @@ def _run_gmft(
         }
         print(
             f"  [gmft] {ds['id']}: {elapsed:.2f}s ({elapsed / len(target_pages):.2f}s/p) "
-            f"tables={docs_out[ds['id']]['table_count']}",
+            f"tables={docs_out[ds['id']]['table_count']} dropped={len(dropped_tables)}",
             flush=True,
         )
     return {"init_sec": round(init_sec, 3), "docs": docs_out}
@@ -455,15 +634,24 @@ def _run_rapid_table(
     from rapid_layout import RapidLayout, RapidLayoutInput
     from rapid_table import ModelType as TableModelType
     from rapid_table import RapidTable, RapidTableInput
+    from rapidocr import RapidOCR
 
     render_dpi = 200.0
     scale = render_dpi / 72.0
+    title_classes = {"paragraph_title", "figure_title", "doc_title"}
+
     t0 = time.perf_counter()
     layout_engine = RapidLayout(
         cfg=RapidLayoutInput(
             model_type=LayoutModelType.PP_DOC_LAYOUTV2,
             engine_cfg={"intra_op_num_threads": threads},
         )
+    )
+    ocr_engine = RapidOCR(
+        params={
+            "Global.use_cls": False,
+            "EngineConfig.onnxruntime.intra_op_num_threads": threads,
+        }
     )
     table_engine = RapidTable(
         RapidTableInput(
@@ -484,27 +672,50 @@ def _run_rapid_table(
         target_pages: list[int] = ds["target_pages"]
         ts = time.perf_counter()
         doc = pdfium.PdfDocument(str(pdf_path))
-        tables_by_page: dict[int, list[list[list[str]]]] = {}
+        tables_by_page: dict[int, list[dict[str, Any]]] = {}
         prov_samples: list[dict[str, Any]] = []
+        dropped_tables: list[dict[str, Any]] = []
         has_cell_bbox = False
         try:
             for local_idx in range(len(doc)):
-                orig_p = (
-                    target_pages[local_idx] if 0 <= local_idx < len(target_pages) else local_idx + 1
-                )
+                orig_p, err = resolve_provenance_page(local_idx + 1, target_pages)
+                if orig_p is None:
+                    dropped_tables.append({"reason": err or "invalid_page_provenance"})
+                    continue
                 page_img = np.array(doc[local_idx].render(scale=scale).to_pil().convert("RGB"))
                 h, w = page_img.shape[:2]
                 lres = layout_engine(page_img)
                 table_boxes: list[list[float]] = []
+                title_boxes: list[list[float]] = []
                 for cls_name, box in zip(
                     lres.class_names or [],
                     lres.boxes or [],
                     strict=False,
                 ):
-                    if "table" in str(cls_name).lower():
-                        table_boxes.append([float(v) for v in box])
+                    cls_lower = str(cls_name).lower()
+                    coords = [float(v) for v in box]
+                    if "table" in cls_lower:
+                        table_boxes.append(coords)
+                    elif cls_lower in title_classes:
+                        title_boxes.append(coords)
                 table_boxes.sort(key=lambda b: (b[1], b[0]))
+                title_boxes.sort(key=lambda b: (b[1], b[0]))
 
+                title_texts: list[tuple[float, str]] = []
+                for tb in title_boxes:
+                    tx1 = max(0, int(tb[0]) - 4)
+                    ty1 = max(0, int(tb[1]) - 4)
+                    tx2 = min(w, int(tb[2]) + 4)
+                    ty2 = min(h, int(tb[3]) + 4)
+                    if tx2 <= tx1 or ty2 <= ty1:
+                        continue
+                    ores = ocr_engine(page_img[ty1:ty2, tx1:tx2])
+                    if ores and ores.txts:
+                        txt = normalize_cell(" ".join(ores.txts))
+                        if txt:
+                            title_texts.append((0.5 * (tb[1] + tb[3]), txt))
+
+                prev_y2 = 0.0
                 for box in table_boxes:
                     x1 = max(0, int(box[0]) - 6)
                     y1 = max(0, int(box[1]) - 6)
@@ -512,17 +723,23 @@ def _run_rapid_table(
                     y2 = min(h, int(box[3]) + 6)
                     if x2 <= x1 or y2 <= y1:
                         continue
+                    caption = " ".join(
+                        txt for mid_y, txt in title_texts if prev_y2 <= mid_y <= (box[1] + 8.0)
+                    )
                     crop = page_img[y1:y2, x1:x2]
                     tres = table_engine(crop)
                     if tres.cell_bboxes and any(len(cb) > 0 for cb in tres.cell_bboxes):
                         has_cell_bbox = True
+                    pdf_bbox = [round(v / scale, 1) for v in (x1, y1, x2, y2)]
                     for html_str in tres.pred_htmls or []:
                         for grid in parse_html_tables(html_str):
-                            tables_by_page.setdefault(orig_p, []).append(grid)
-                    pdf_bbox = [round(v / scale, 1) for v in (x1, y1, x2, y2)]
+                            tables_by_page.setdefault(orig_p, []).append(
+                                {"caption": caption, "bbox": pdf_bbox, "grid": grid}
+                            )
                     prov_samples.append(
                         {"page": orig_p, "bbox": pdf_bbox, "cell_bbox": has_cell_bbox}
                     )
+                    prev_y2 = max(prev_y2, box[3])
         finally:
             doc.close()
         elapsed = time.perf_counter() - ts
@@ -532,7 +749,8 @@ def _run_rapid_table(
             "elapsed_sec": round(elapsed, 3),
             "sec_per_page": round(elapsed / len(target_pages), 3),
             "table_count": sum(len(v) for v in tables_by_page.values()),
-            "has_page_no": bool(target_pages),
+            "dropped_tables": dropped_tables,
+            "has_page_no": bool(prov_samples),
             "has_table_bbox": bool(prov_samples),
             "has_cell_bbox": has_cell_bbox,
             "prov_samples": prov_samples[:3],
@@ -541,7 +759,7 @@ def _run_rapid_table(
         _flush_results(engine_name, threads, init_sec, manifest, docs_out, out_dir)
         print(
             f"  [{engine_name}] {ds['id']}: {elapsed:.2f}s ({elapsed / len(target_pages):.2f}s/p) "
-            f"tables={docs_out[ds['id']]['table_count']}",
+            f"tables={docs_out[ds['id']]['table_count']} dropped={len(dropped_tables)}",
             flush=True,
         )
     return {"init_sec": round(init_sec, 3), "docs": docs_out}

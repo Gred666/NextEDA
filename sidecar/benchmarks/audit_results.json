@@ -1,0 +1,2738 @@
+{
+  "schema_version": 1,
+  "notes": "Per-item strict provenance-first scoring (benchmarks.scoring.evaluate_checks) and conservative manual formatting audit for Issue #12. All numbers in docs/手册解析.md are deterministically reproduced from this file via `python -m benchmarks.replay_crosscheck`.",
+  "items": [
+    {
+      "id": "ams_abs_vin",
+      "datasheet": "ams1117",
+      "page": 2,
+      "category": "abs_max",
+      "expected": "15V",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "15V",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "ambiguous_location",
+          "manual_matched": true,
+          "manual_note": "Raw side-by-side 4-col key-value row ['Input Voltage', '15V', 'Lead Temperature (25 sec)', '265°C'] pairs 'Input Voltage' cleanly with '15V'; auto failed only due to 3-col spanning title."
+        },
+        "gmft": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "row_not_found",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "ambiguous_location",
+          "manual_matched": true,
+          "manual_note": "Raw 4-col key-value row pairs 'Input Voltage' with '15V'; auto failed due to 4-col spanning title."
+        }
+      }
+    },
+    {
+      "id": "ams_abs_tj",
+      "datasheet": "ams1117",
+      "page": 2,
+      "category": "abs_max",
+      "expected": "-40°C to 125°C",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "-40°C to 125°C",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "ambiguous_location",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "row_not_found",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "ambiguous_location",
+          "manual_matched": true,
+          "manual_note": "Raw row pairs 'Power Transistor' with '-40°C to 125°C'; auto failed due to 4-col spanning title."
+        }
+      }
+    },
+    {
+      "id": "ams_abs_rth_sot223",
+      "datasheet": "ams1117",
+      "page": 2,
+      "category": "abs_max",
+      "expected": "90°C/W",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "row_not_found",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "ambiguous_location",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "row_not_found",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "ambiguous_location",
+          "manual_matched": true,
+          "manual_note": "Raw right-hand key-value pair links 'SOT-223 package' with '\\varphi_{JA}= 90^{\\circ}C/W*' (LaTeX + footnote text)."
+        }
+      }
+    },
+    {
+      "id": "ams_e_vout33_min",
+      "datasheet": "ams1117",
+      "page": 2,
+      "category": "electrical",
+      "expected": "3.251 3.201",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "3.251 3.201",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "3.251 3.201",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "3.251 3.201",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "ambiguous_location",
+          "manual_matched": true,
+          "manual_note": "Raw AMS1117-3.3 VIN=4.8V row holds '3.251 3.201' in MIN column; auto failed only because MinerU repeated the merged header string across all 7 header cells."
+        }
+      }
+    },
+    {
+      "id": "ams_e_vout33_typ",
+      "datasheet": "ams1117",
+      "page": 2,
+      "category": "electrical",
+      "expected": "3.300 3.300",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "3.300 3.300",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "3.300 3.300",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "3.300 3.300",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "ambiguous_location",
+          "manual_matched": true,
+          "manual_note": "Raw AMS1117-3.3 VIN=4.8V row holds '3.300 3.300' in TYP column; merged header string caused auto ambiguity."
+        }
+      }
+    },
+    {
+      "id": "ams_e_vout33_max",
+      "datasheet": "ams1117",
+      "page": 2,
+      "category": "electrical",
+      "expected": "3.349 3.399",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "3.349 3.399",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "3.349 3.399",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "3.349 3.399",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "ambiguous_location",
+          "manual_matched": true,
+          "manual_note": "Raw AMS1117-3.3 VIN=4.8V row holds '3.349 3.399' in MAX column; merged header string caused auto ambiguity."
+        }
+      }
+    },
+    {
+      "id": "ams_e_vout33_unit",
+      "datasheet": "ams1117",
+      "page": 2,
+      "category": "electrical",
+      "expected": "V V",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "V V",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "V V",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "V V",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "ambiguous_location",
+          "manual_matched": true,
+          "manual_note": "Raw AMS1117-3.3 VIN=4.8V row holds 'V V' in Units column; merged header string caused auto ambiguity."
+        }
+      }
+    },
+    {
+      "id": "ams_e_linereg33_max",
+      "datasheet": "ams1117",
+      "page": 2,
+      "category": "electrical",
+      "expected": "10 10",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "10 10",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "10 10",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "10 10",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "ambiguous_location",
+          "manual_matched": true,
+          "manual_note": "Raw AMS1117-3.3 line regulation row holds '10 10' in MAX column; merged header string caused auto ambiguity."
+        }
+      }
+    },
+    {
+      "id": "ams_e_loadreg33_max",
+      "datasheet": "ams1117",
+      "page": 3,
+      "category": "electrical",
+      "expected": "15 25",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "15 25",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "15 25",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "15 25",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "ams_e_vdrop_typ",
+      "datasheet": "ams1117",
+      "page": 3,
+      "category": "electrical",
+      "expected": "1.1",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "1.1",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "1.1",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "1.1",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "ams_e_vdrop_max",
+      "datasheet": "ams1117",
+      "page": 3,
+      "category": "electrical",
+      "expected": "1.3",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "1.3",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "1.3",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "1.3",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "ams_e_ilim_min",
+      "datasheet": "ams1117",
+      "page": 3,
+      "category": "electrical",
+      "expected": "900",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "900",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "900",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "900",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "ams_e_ilim_max",
+      "datasheet": "ams1117",
+      "page": 3,
+      "category": "electrical",
+      "expected": "1,500",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "1,500",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "1,500",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "1,500",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "ams_e_iq_max",
+      "datasheet": "ams1117",
+      "page": 3,
+      "category": "electrical",
+      "expected": "11",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "11",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "11",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "11",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "ams_e_iadj_unit",
+      "datasheet": "ams1117",
+      "page": 3,
+      "category": "electrical",
+      "expected": "µA",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "µA µA",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": true,
+          "manual_note": "Raw cell 'µA µA' repeats the unit across the two stacked temperature sub-rows on p3 (same layout as 'V V')."
+        },
+        "rapid_table": {
+          "extracted": "µA µA",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": true,
+          "manual_note": "Raw cell 'µA µA' repeats the unit across the two stacked temperature sub-rows on p3."
+        },
+        "gmft": {
+          "extracted": "µA µA",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": true,
+          "manual_note": "Raw cell 'µA µA' repeats the unit across the two stacked temperature sub-rows on p3."
+        }
+      }
+    },
+    {
+      "id": "ams_e_rthjc_max",
+      "datasheet": "ams1117",
+      "page": 3,
+      "category": "electrical",
+      "expected": "15",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "15",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "15",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "15",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "esp_pin_3v3_no",
+      "datasheet": "esp32c3_cn",
+      "page": 10,
+      "category": "pinout",
+      "expected": "1",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "1",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "1",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "1",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "esp_pin_en_type",
+      "datasheet": "esp32c3_cn",
+      "page": 11,
+      "category": "pinout",
+      "expected": "I",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "I",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "1",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "I",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "esp_pin_io8_no",
+      "datasheet": "esp32c3_cn",
+      "page": 11,
+      "category": "pinout",
+      "expected": "7",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "7",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "row_not_found",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "7",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "esp_pin_io9_no",
+      "datasheet": "esp32c3_cn",
+      "page": 11,
+      "category": "pinout",
+      "expected": "8",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "8",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "9,19",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "8",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "esp_pin_gnd_no",
+      "datasheet": "esp32c3_cn",
+      "page": 11,
+      "category": "pinout",
+      "expected": "9,19",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "9,19",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "row_not_found",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "9,19",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "esp_pin_io18_func",
+      "datasheet": "esp32c3_cn",
+      "page": 11,
+      "category": "pinout",
+      "expected": "GPIO18, USB_D-",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "GPIO18, USB_D-",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "GPIO18, USB_D-",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "GPIO18, USB_D￾IO19",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": false,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "esp_pin_io19_func",
+      "datasheet": "esp32c3_cn",
+      "page": 11,
+      "category": "pinout",
+      "expected": "GPIO19, USB_D+",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "GPIO19, USB_D+",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "GPIO19, USB_D+",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "ambiguous_location",
+          "manual_matched": false,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "esp_abs_vdd_min",
+      "datasheet": "esp32c3_cn",
+      "page": 21,
+      "category": "abs_max",
+      "expected": "-0.3",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "-0.3",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "-0.3",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "row_not_found",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "table_hint_not_found",
+          "manual_matched": true,
+          "manual_note": "Raw table T0 row ['VDD33', '电源管脚电压', '-0.3', '3.6', 'V'] is exact; pre-caption 5p JSON lacked table caption for table_hint."
+        }
+      }
+    },
+    {
+      "id": "esp_abs_vdd_max",
+      "datasheet": "esp32c3_cn",
+      "page": 21,
+      "category": "abs_max",
+      "expected": "3.6",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "3.6",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "3.6",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "row_not_found",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "table_hint_not_found",
+          "manual_matched": true,
+          "manual_note": "Raw table T0 row ['VDD33', '电源管脚电压', '-0.3', '3.6', 'V'] is exact; pre-caption 5p JSON lacked table caption for table_hint."
+        }
+      }
+    },
+    {
+      "id": "esp_rec_ivdd_min",
+      "datasheet": "esp32c3_cn",
+      "page": 21,
+      "category": "electrical",
+      "expected": "0.5",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "0.5",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "0.5",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "row_not_found",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "0.5",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "esp_rec_ta85_max",
+      "datasheet": "esp32c3_cn",
+      "page": 21,
+      "category": "electrical",
+      "expected": "85",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "85 105",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "85",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "row_not_found",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "85",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "esp_rec_ta105_max",
+      "datasheet": "esp32c3_cn",
+      "page": 21,
+      "category": "electrical",
+      "expected": "105",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "85 105",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "105",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "105",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "105",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "esp_dc_cin_typ",
+      "datasheet": "esp32c3_cn",
+      "page": 21,
+      "category": "electrical",
+      "expected": "2",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "2",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "2",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "2",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "2",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "esp_dc_iih_max",
+      "datasheet": "esp32c3_cn",
+      "page": 21,
+      "category": "electrical",
+      "expected": "50",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "50",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "50",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "50",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "50",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "esp_dc_ioh_typ",
+      "datasheet": "esp32c3_cn",
+      "page": 21,
+      "category": "electrical",
+      "expected": "40",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "40",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "40",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "40",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "40",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "esp_dc_rpu_unit",
+      "datasheet": "esp32c3_cn",
+      "page": 21,
+      "category": "electrical",
+      "expected": "kΩ",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "kΩ",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "kΩ",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "kΩ",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "kΩ",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "sht_e_vdd_min",
+      "datasheet": "sht4x",
+      "page": 7,
+      "category": "electrical",
+      "expected": "1.08",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "1.08",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "1.08",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "1.08",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "sht_e_vdd_typ",
+      "datasheet": "sht4x",
+      "page": 7,
+      "category": "electrical",
+      "expected": "3.3",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "3.3",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "3.3",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "3.3",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "sht_e_vdd_max",
+      "datasheet": "sht4x",
+      "page": 7,
+      "category": "electrical",
+      "expected": "3.6",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "3.6",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "3.6",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "3.6",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "sht_e_idd_idle_typ",
+      "datasheet": "sht4x",
+      "page": 7,
+      "category": "electrical",
+      "expected": "0.08",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "0.08",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "0.08",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "0.08",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "sht_e_idd_idle_unit",
+      "datasheet": "sht4x",
+      "page": 7,
+      "category": "electrical",
+      "expected": "µA",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "µA",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "µA",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "µA",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "sht_e_idd_meas_typ",
+      "datasheet": "sht4x",
+      "page": 7,
+      "category": "electrical",
+      "expected": "350",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "350",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "350",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "350",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "sht_e_rp_min",
+      "datasheet": "sht4x",
+      "page": 7,
+      "category": "electrical",
+      "expected": "390",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "390",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "390",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "390",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "sht_e_cb_fm_max",
+      "datasheet": "sht4x",
+      "page": 7,
+      "category": "electrical",
+      "expected": "400",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "400",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "400",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "400",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "sht_abs_top",
+      "datasheet": "sht4x",
+      "page": 8,
+      "category": "abs_max",
+      "expected": "-40 °C … 125 °C",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "-40 °C … 125 °C",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "-40 °C ... 125 °C",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": true,
+          "manual_note": "Raw cell '-40 °C ... 125 °C' uses ASCII '...' instead of Unicode ellipsis '…' with exact bounds."
+        },
+        "gmft": {
+          "extracted": "-40 °C … 125 °C",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "sht_abs_hbm",
+      "datasheet": "sht4x",
+      "page": 8,
+      "category": "abs_max",
+      "expected": "2 kV",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "2 kV",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "2 kV 500 V",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "2 kV",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "sht_abs_latch",
+      "datasheet": "sht4x",
+      "page": 8,
+      "category": "abs_max",
+      "expected": "+-100 mA",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "+-100 mA",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "+-100 mA",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "+-100 mA",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "sht_pin_1_name",
+      "datasheet": "sht4x",
+      "page": 13,
+      "category": "pinout",
+      "expected": "1",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "1",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "1",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "1",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "ambiguous_location",
+          "manual_matched": true,
+          "manual_note": "Raw pinout row ['1', 'SDA', 'Serial data, bidirectional'] is exact; merged 'Pin Name Comments' header caused auto ambiguity."
+        }
+      }
+    },
+    {
+      "id": "sht_pin_2_name",
+      "datasheet": "sht4x",
+      "page": 13,
+      "category": "pinout",
+      "expected": "2",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "2",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "2",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "2",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "ambiguous_location",
+          "manual_matched": true,
+          "manual_note": "Raw pinout row ['2', 'SCL', 'Serial clock, unidirectional input'] is exact; merged 'Pin Name Comments' header caused auto ambiguity."
+        }
+      }
+    },
+    {
+      "id": "sht_pin_3_name",
+      "datasheet": "sht4x",
+      "page": 13,
+      "category": "pinout",
+      "expected": "3",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "3",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "3",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "3",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "ambiguous_location",
+          "manual_matched": true,
+          "manual_note": "Raw pinout row ['3', 'VDD', 'Supply voltage'] is exact; merged 'Pin Name Comments' header caused auto ambiguity."
+        }
+      }
+    },
+    {
+      "id": "sht_pin_4_name",
+      "datasheet": "sht4x",
+      "page": 13,
+      "category": "pinout",
+      "expected": "4",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "4",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "4",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "4",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "ambiguous_location",
+          "manual_matched": true,
+          "manual_note": "Raw pinout row ['4', 'VSS', 'Ground'] is exact; merged 'Pin Name Comments' header caused auto ambiguity."
+        }
+      }
+    },
+    {
+      "id": "sht_th_rthja_ns",
+      "datasheet": "sht4x",
+      "page": 13,
+      "category": "electrical",
+      "expected": "297",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "297",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "297",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "297",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "297",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tps_pin_sw_no",
+      "datasheet": "tps563201",
+      "page": 3,
+      "category": "pinout",
+      "expected": "2",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "2",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "2",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "2",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tps_pin_vin_type",
+      "datasheet": "tps563201",
+      "page": 3,
+      "category": "pinout",
+      "expected": "I",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "I",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "一",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "I",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tps_pin_vbst_no",
+      "datasheet": "tps563201",
+      "page": 3,
+      "category": "pinout",
+      "expected": "6",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "6",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "6",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "6",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tps_abs_vin_max",
+      "datasheet": "tps563201",
+      "page": 4,
+      "category": "abs_max",
+      "expected": "19",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "19",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "19",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "19",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tps_abs_vfb_max",
+      "datasheet": "tps563201",
+      "page": 4,
+      "category": "abs_max",
+      "expected": "6",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "6",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "6",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "6",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tps_abs_tj_max",
+      "datasheet": "tps563201",
+      "page": 4,
+      "category": "abs_max",
+      "expected": "150",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "150",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "150",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "150",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tps_rec_vin_min",
+      "datasheet": "tps563201",
+      "page": 4,
+      "category": "electrical",
+      "expected": "4.5",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "4.5",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "4.5",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "4.5",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tps_rec_vin_max",
+      "datasheet": "tps563201",
+      "page": 4,
+      "category": "electrical",
+      "expected": "17",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "17",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "17",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "17",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tps_th_rthja",
+      "datasheet": "tps563201",
+      "page": 5,
+      "category": "electrical",
+      "expected": "92.6",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "92.6",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "Junction-to-ambient thermal resistance",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "column_header_not_found",
+          "manual_matched": true,
+          "manual_note": "Raw cell '92.6' is cleanly placed in column 'TPS56320x DDC (SOT) 6 PINS' on row 'RθJA'; auto missed only due to header using 'TPS56320x' family wildcard."
+        }
+      }
+    },
+    {
+      "id": "tps_e_venh_min",
+      "datasheet": "tps563201",
+      "page": 6,
+      "category": "electrical",
+      "expected": "1.6",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "1.6",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "1.6",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "1.6",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "row_not_found",
+          "manual_matched": true,
+          "manual_note": "Raw row ['V_{ENH}', 'EN high-level input voltage', '', '', '1.6', '', '', 'V'] matches exact MIN value '1.6' using LaTeX subscript."
+        }
+      }
+    },
+    {
+      "id": "tps_e_venl_max",
+      "datasheet": "tps563201",
+      "page": 6,
+      "category": "electrical",
+      "expected": "0.8",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "0.8",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "0.8",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "0.8",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "row_not_found",
+          "manual_matched": true,
+          "manual_note": "Raw row ['V_{ENL}', 'EN low-level input voltage', '', '', '', '', '0.8', 'V'] matches exact MAX value '0.8' using LaTeX subscript."
+        }
+      }
+    },
+    {
+      "id": "tps_e_vfb_typ",
+      "datasheet": "tps563201",
+      "page": 6,
+      "category": "electrical",
+      "expected": "768",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "768",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "768",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "768",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "768",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tps_e_ivfb_max",
+      "datasheet": "tps563201",
+      "page": 6,
+      "category": "electrical",
+      "expected": "±0.1",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "±0.1",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "±0.1",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "±0.1",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "row_not_found",
+          "manual_matched": true,
+          "manual_note": "Raw row ['I_{VFB}', 'V_{FB}input current', ..., '±0.1', 'µA'] matches exact MAX value '±0.1' using LaTeX subscript."
+        }
+      }
+    },
+    {
+      "id": "tps_e_rdsonh_typ",
+      "datasheet": "tps563201",
+      "page": 6,
+      "category": "electrical",
+      "expected": "95",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "95",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "95",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "95",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "95",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tps_e_iocl_min",
+      "datasheet": "tps563201",
+      "page": 6,
+      "category": "electrical",
+      "expected": "3.3",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "3.3",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "row_not_found",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "3.3",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "row_not_found",
+          "manual_matched": true,
+          "manual_note": "Raw row uses LaTeX 'I_{OCL}' with exact MIN value '3.3'."
+        }
+      }
+    },
+    {
+      "id": "tps_e_fsw_typ",
+      "datasheet": "tps563201",
+      "page": 6,
+      "category": "electrical",
+      "expected": "580",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "580",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "Switching frequency VIN = 12 V, VO = 3.3 V, IO = 1 A",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "580",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "580",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tpd_pin_d1p_no",
+      "datasheet": "tpd4e05u06",
+      "page": 4,
+      "category": "pinout",
+      "expected": "1",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "1",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "1",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "1",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tpd_pin_d1m_no",
+      "datasheet": "tpd4e05u06",
+      "page": 4,
+      "category": "pinout",
+      "expected": "2",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "2",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "2",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "2",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tpd_pin_d2p_type",
+      "datasheet": "tpd4e05u06",
+      "page": 4,
+      "category": "pinout",
+      "expected": "I/O",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "I/O",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "1/0",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "I/O",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tpd_pin_gnd3_type",
+      "datasheet": "tpd4e05u06",
+      "page": 4,
+      "category": "pinout",
+      "expected": "Ground",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "Ground",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "Ground",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "empty_cell",
+          "manual_matched": false,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tpd_abs_ipp_max",
+      "datasheet": "tpd4e05u06",
+      "page": 6,
+      "category": "abs_max",
+      "expected": "2.5",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "2.5",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "A",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "2.5",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tpd_abs_ppk_max",
+      "datasheet": "tpd4e05u06",
+      "page": 6,
+      "category": "abs_max",
+      "expected": "40",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "40",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "W",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "40",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tpd_abs_ta_min",
+      "datasheet": "tpd4e05u06",
+      "page": 6,
+      "category": "abs_max",
+      "expected": "-40",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "-40",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "125",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "-40",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tpd_abs_tstg_max",
+      "datasheet": "tpd4e05u06",
+      "page": 6,
+      "category": "abs_max",
+      "expected": "155",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "155",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "°C",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "155",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tpd_esd_contact",
+      "datasheet": "tpd4e05u06",
+      "page": 6,
+      "category": "abs_max",
+      "expected": "±12000",
+      "in_5p_subset": false,
+      "engines": {
+        "docling": {
+          "extracted": "61000-4-2 contact discharge ±12000 61000-4-2 air-gap discharge ±15000",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "±12000",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "row_not_found",
+          "manual_matched": false,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tpd_th_rthja_dqa",
+      "datasheet": "tpd4e05u06",
+      "page": 7,
+      "category": "electrical",
+      "expected": "327",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "327",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "327",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "327",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "327",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tpd_e_vrwm_max",
+      "datasheet": "tpd4e05u06",
+      "page": 7,
+      "category": "electrical",
+      "expected": "5.5",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "5.5",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "5.5",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "5.5",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "5.5",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tpd_e_vbr_min",
+      "datasheet": "tpd4e05u06",
+      "page": 7,
+      "category": "electrical",
+      "expected": "6.5",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "IIO = 1 mA",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "II0 = 1 mA Ipp = 1 A, TLP, from l/O to GND (1)",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "6.5",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "6.5 8.5",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": false,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tpd_e_vbr_max",
+      "datasheet": "tpd4e05u06",
+      "page": 7,
+      "category": "electrical",
+      "expected": "8.5",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "8.5",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "8.5",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "8.5",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "6.5 8.5",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": false,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tpd_e_vclamp_5a_typ",
+      "datasheet": "tpd4e05u06",
+      "page": 7,
+      "category": "electrical",
+      "expected": "14",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "14",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "14",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "row_not_found",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "14",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tpd_e_ileak_max",
+      "datasheet": "tpd4e05u06",
+      "page": 7,
+      "category": "electrical",
+      "expected": "10",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "10",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "ambiguous_location",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "10",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "0.01 10",
+          "auto_matched": false,
+          "auto_reason": "value_mismatch",
+          "manual_matched": false,
+          "manual_note": ""
+        }
+      }
+    },
+    {
+      "id": "tpd_e_cl_dqa_typ",
+      "datasheet": "tpd4e05u06",
+      "page": 7,
+      "category": "electrical",
+      "expected": "0.5",
+      "in_5p_subset": true,
+      "engines": {
+        "docling": {
+          "extracted": "0.5",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "rapid_table": {
+          "extracted": "",
+          "auto_matched": false,
+          "auto_reason": "row_not_found",
+          "manual_matched": false,
+          "manual_note": ""
+        },
+        "gmft": {
+          "extracted": "0.5",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        },
+        "mineru_standard_5p": {
+          "extracted": "0.5",
+          "auto_matched": true,
+          "auto_reason": "exact_match",
+          "manual_matched": true,
+          "manual_note": ""
+        }
+      }
+    }
+  ]
+}

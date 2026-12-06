@@ -11,6 +11,20 @@ from html.parser import HTMLParser
 from typing import Any
 
 _SPACE_RE = re.compile(r"\s+")
+_ASCII_ALNUM_RE = re.compile(r"[a-z0-9]")
+_NUMERIC_CELL_RE = re.compile(r"^[+-]?\d+(?:[.,]\d+)?(?:\s*%|\s*°c)?$")
+_SUBHEADER_TOKENS = (
+    "parameter",
+    "min",
+    "typ",
+    "max",
+    "unit",
+    "units",
+    "name",
+    "no.",
+    "thermal metric",
+    "test condition",
+)
 _UNICODE_REPLACEMENTS = (
     ("\u2013", "-"),  # en dash
     ("\u2014", "-"),  # em dash
@@ -127,21 +141,81 @@ class CellEvalResult:
     reason: str
 
 
-def _column_header_labels(grid: list[list[str]]) -> list[str]:
-    """Combine top header rows (up to 3 rows) per column for multi-row TI/Sensirion headers."""
+def _unpack_table(entry: Any) -> tuple[str, list[list[str]]]:
+    """Accept either a plain 2D grid or a provenance dict {'caption': ..., 'grid': ...}."""
+    if isinstance(entry, dict):
+        caption = str(entry.get("caption") or "")
+        grid = entry.get("grid") or []
+        return caption, grid
+    return "", entry
+
+
+def _is_header_continuation(prev_row: list[str], curr_row: list[str], row_idx: int) -> bool:
+    """Return True when ``curr_row`` is structurally part of a multi-row table header."""
+    prev_norm = [normalize_cell(c).lower() for c in prev_row]
+    curr_norm = [normalize_cell(c).lower() for c in curr_row]
+    if not any(curr_norm):
+        return False
+    # Never swallow a row containing standalone numeric measurements as a header row.
+    if any(_NUMERIC_CELL_RE.match(c) for c in curr_norm if c):
+        return False
+
+    # Vertical rowspan repetition (e.g. "TYPE (1)" or "THERMAL METRIC (1)").
+    shared_non_empty = sum(1 for a, b in zip(prev_norm, curr_norm, strict=False) if a and a == b)
+    if shared_non_empty > 0:
+        return True
+
+    curr_joined = " ".join(curr_norm)
+    # Explicit subheader row underneath a spanning banner or group header (e.g. PIN -> NAME | NO.).
+    if row_idx == 1 and any(tok in curr_joined for tok in _SUBHEADER_TOKENS):
+        return True
+
+    # Blank leading column continuation for multi-row TI thermal package headers (e.g. "2 PINS").
+    prev_lead = prev_norm[0] if prev_norm else ""
+    curr_lead = curr_norm[0] if curr_norm else ""
+    return not curr_lead and (not prev_lead or "thermal metric" in prev_lead)
+
+
+def _table_headers_and_body_start(grid: list[list[str]]) -> tuple[list[str], int]:
+    """Determine header row span without swallowing normal parameter data rows."""
     if not grid:
-        return []
+        return [], 0
     ncols = len(grid[0])
-    header_rows = min(3, len(grid))
+    header_end = 1
+
+    for r in range(1, min(3, len(grid))):
+        if _is_header_continuation(grid[r - 1], grid[r], r):
+            header_end = r + 1
+        else:
+            break
+
     labels: list[str] = []
     for c in range(ncols):
         parts: list[str] = []
-        for r in range(header_rows):
-            cell = normalize_cell(grid[r][c])
+        for r in range(header_end):
+            cell = normalize_cell(grid[r][c]) if c < len(grid[r]) else ""
             if cell and cell not in parts:
                 parts.append(cell)
         labels.append(" ".join(parts).lower())
-    return labels
+    return labels, header_end
+
+
+def _header_matches_alias(hdr: str, alias: str) -> bool:
+    """Match column aliases with ASCII token boundaries to prevent false substrings."""
+    if not alias or not hdr:
+        return False
+    if _ASCII_ALNUM_RE.search(alias):
+        return bool(re.search(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", hdr))
+    return alias in hdr
+
+
+def _table_matches_hint(caption: str, grid: list[list[str]], hint: str) -> bool:
+    if not hint:
+        return True
+    if hint in normalize_cell(caption).lower():
+        return True
+    top_text = normalize_cell(" ".join(" ".join(r) for r in grid[:2])).lower()
+    return hint in top_text
 
 
 def _values_equal(extracted: str, expected: str) -> bool:
@@ -154,54 +228,98 @@ def _values_equal(extracted: str, expected: str) -> bool:
 
 
 def evaluate_checks(
-    tables_by_page: dict[int, list[list[list[str]]]],
+    tables_by_page: dict[int, list[Any]],
     checks: list[dict[str, Any]],
 ) -> list[CellEvalResult]:
-    """Evaluate structured ground-truth table cell checks against extracted page tables."""
+    """Locate each target cell strictly by provenance, then compare against ground truth.
+
+    Candidate selection uses only page, optional ``table_hint``, ``row_match``, and
+    ``col_headers`` — never ``expected``. Multiple matching cells are reported as
+    ``ambiguous_location`` (unverifiable) rather than picking a matching value.
+    """
     results: list[CellEvalResult] = []
     for chk in checks:
         page = int(chk["page"])
+        hint = normalize_cell(str(chk.get("table_hint") or "")).lower()
         row_tokens = [normalize_cell(tok).lower() for tok in chk["row_match"]]
         col_aliases = [normalize_cell(a).lower() for a in chk["col_headers"]]
         expected = str(chk["expected"])
-        page_tables = tables_by_page.get(page, [])
+        raw_page_tables = tables_by_page.get(page, [])
 
-        best_extracted = ""
-        matched = False
-        reason = "no_table_on_page" if not page_tables else "row_not_found"
-
-        for grid in page_tables:
-            headers = _column_header_labels(grid)
-            col_indices = (
-                list(range(len(headers)))
-                if col_aliases == ["*"]
-                else [
-                    idx
-                    for idx, hdr in enumerate(headers)
-                    if any(alias in hdr for alias in col_aliases)
-                ]
+        if not raw_page_tables:
+            results.append(
+                CellEvalResult(
+                    check_id=str(chk["id"]),
+                    page=page,
+                    category=str(chk["category"]),
+                    expected=expected,
+                    matched=False,
+                    extracted="",
+                    reason="no_table_on_page",
+                )
             )
-            for row in grid:
+            continue
+
+        candidate_tables: list[list[list[str]]] = []
+        for entry in raw_page_tables:
+            caption, grid = _unpack_table(entry)
+            if not grid:
+                continue
+            if _table_matches_hint(caption, grid, hint):
+                candidate_tables.append(grid)
+
+        if not candidate_tables:
+            results.append(
+                CellEvalResult(
+                    check_id=str(chk["id"]),
+                    page=page,
+                    category=str(chk["category"]),
+                    expected=expected,
+                    matched=False,
+                    extracted="",
+                    reason="table_hint_not_found" if hint else "no_table_on_page",
+                )
+            )
+            continue
+
+        candidates: list[tuple[int, int, int, str]] = []
+        saw_row_without_col = False
+
+        for t_idx, grid in enumerate(candidate_tables):
+            headers, body_start = _table_headers_and_body_start(grid)
+            col_indices = [
+                idx
+                for idx, hdr in enumerate(headers)
+                if any(_header_matches_alias(hdr, alias) for alias in col_aliases)
+            ]
+            for r_idx in range(body_start, len(grid)):
+                row = grid[r_idx]
                 row_joined = normalize_cell(" ".join(row)).lower()
                 if not all(tok in row_joined for tok in row_tokens):
                     continue
                 if not col_indices:
-                    reason = "column_header_not_found"
+                    saw_row_without_col = True
                     continue
                 for col_idx in col_indices:
                     cell_val = normalize_cell(row[col_idx]) if col_idx < len(row) else ""
-                    if _values_equal(cell_val, expected):
-                        matched = True
-                        best_extracted = cell_val
-                        reason = "exact_match"
-                        break
-                    if cell_val and not best_extracted:
-                        best_extracted = cell_val
-                        reason = "value_or_column_mismatch"
-                if matched:
-                    break
-            if matched:
-                break
+                    candidates.append((t_idx, r_idx, col_idx, cell_val))
+
+        if not candidates:
+            reason = "column_header_not_found" if saw_row_without_col else "row_not_found"
+            matched = False
+            extracted = ""
+        elif len(candidates) > 1:
+            reason = "ambiguous_location"
+            matched = False
+            extracted = ""
+        else:
+            extracted = candidates[0][3]
+            if _values_equal(extracted, expected):
+                matched = True
+                reason = "exact_match"
+            else:
+                matched = False
+                reason = "value_mismatch" if extracted else "empty_cell"
 
         results.append(
             CellEvalResult(
@@ -210,7 +328,7 @@ def evaluate_checks(
                 category=str(chk["category"]),
                 expected=expected,
                 matched=matched,
-                extracted=best_extracted,
+                extracted=extracted,
                 reason=reason,
             )
         )
