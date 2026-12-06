@@ -1,11 +1,11 @@
-"""Read-only helpers for the Resonance review pilot. No review or merge credentials required."""
+"""Read-only helpers for the NextEDA review pilot. No review or merge credentials required."""
 import argparse
 import json
 import re
 import subprocess
 import sys
 
-REPO = "Gred666/Resonance"
+REPO = "Gred666/NextEDA"
 ROUTES = {"claude": ("antigravity", "codex"), "codex": ("claude", "antigravity"),
           "antigravity": ("codex", "claude")}
 # The initial reuse case covers only CI inputs for the Rust skeleton.
