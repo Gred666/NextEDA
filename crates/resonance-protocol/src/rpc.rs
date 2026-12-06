@@ -52,11 +52,42 @@ impl<'de> Deserialize<'de> for Id {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
-pub enum JsonRpc {
-    #[serde(rename = "2.0")]
-    V2,
+// JSON-RPC literals must be strings. Serde's default unit-enum decoder
+// additionally accepts a one-key object (including for approval decisions).
+macro_rules! wire_strings {
+    ($name:ident { $($variant:ident = $wire:literal),+ }) => {
+        #[derive(Debug, Serialize, JsonSchema, TS)]
+        pub enum $name {
+            $(#[serde(rename = $wire)] $variant),+
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+                let value = std::borrow::Cow::<'de, str>::deserialize(de)?;
+                match value.as_ref() {
+                    $($wire => Ok(Self::$variant),)+
+                    other => Err(de::Error::unknown_variant(other, &[$($wire),+])),
+                }
+            }
+        }
+    };
 }
+
+wire_strings!(JsonRpc { V2 = "2.0" });
+wire_strings!(Decision { Allow = "allow", Deny = "deny" });
+
+wire_strings!(InitializeMethod { Method = "initialize" });
+wire_strings!(ThreadStartMethod { Method = "thread/start" });
+wire_strings!(TurnStartMethod { Method = "turn/start" });
+wire_strings!(TurnCancelMethod { Method = "turn/cancel" });
+wire_strings!(ApprovalMethod { Method = "approval/request" });
+wire_strings!(ItemStartedMethod { Method = "item/started" });
+wire_strings!(ItemDeltaMethod { Method = "item/delta" });
+wire_strings!(ItemCompletedMethod { Method = "item/completed" });
+wire_strings!(TurnCompletedMethod { Method = "turn/completed" });
+wire_strings!(PingMethod { Method = "ping" });
+wire_strings!(FinishedStatus { Completed = "completed", Denied = "denied", Cancelled = "cancelled" });
+wire_strings!(FailedStatus { Failed = "failed" });
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
 #[serde(deny_unknown_fields)]
@@ -65,7 +96,8 @@ pub struct Empty {}
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
 #[serde(deny_unknown_fields)]
-pub struct Call<P> {
+pub struct Call<M, P> {
+    pub method: M,
     pub jsonrpc: JsonRpc,
     pub id: Id,
     #[ts(as = "P")]
@@ -74,7 +106,8 @@ pub struct Call<P> {
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
 #[serde(deny_unknown_fields)]
-pub struct Notification<P> {
+pub struct Notification<M, P> {
+    pub method: M,
     pub jsonrpc: JsonRpc,
     #[ts(as = "P")]
     pub params: Object<P>,

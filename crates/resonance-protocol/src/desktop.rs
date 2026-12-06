@@ -1,38 +1,30 @@
-use crate::{Call, Empty, Id, Initialize, Negotiated, Notification, Object, Reply, RpcError};
+use crate::rpc::*;
+use crate::{Initialize, Negotiated};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 #[derive(Debug, Deserialize, Serialize, TS)]
-#[serde(tag = "method")]
+#[serde(untagged)]
 pub enum DesktopRequest {
-    #[serde(rename = "initialize")]
-    Initialize(Call<Initialize>),
-    #[serde(rename = "thread/start")]
-    StartThread(Call<Empty>),
-    #[serde(rename = "turn/start")]
-    StartTurn(Call<StartTurn>),
-    #[serde(rename = "turn/cancel")]
-    Cancel(Call<TurnRef>),
+    Initialize(Call<InitializeMethod, Initialize>),
+    StartThread(Call<ThreadStartMethod, Empty>),
+    StartTurn(Call<TurnStartMethod, StartTurn>),
+    Cancel(Call<TurnCancelMethod, TurnRef>),
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
-#[serde(tag = "method")]
+#[serde(untagged)]
 pub enum CoreRequest {
-    #[serde(rename = "approval/request")]
-    Approval(Call<Approval>),
+    Approval(Call<ApprovalMethod, Approval>),
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
-#[serde(tag = "method")]
+#[serde(untagged)]
 pub enum CoreEvent {
-    #[serde(rename = "item/started")]
-    ItemStarted(Notification<ItemRef>),
-    #[serde(rename = "item/delta")]
-    ItemDelta(Notification<ItemText>),
-    #[serde(rename = "item/completed")]
-    ItemCompleted(Notification<ItemText>),
-    #[serde(rename = "turn/completed")]
-    TurnCompleted(Notification<TurnEnd>),
+    ItemStarted(Notification<ItemStartedMethod, ItemRef>),
+    ItemDelta(Notification<ItemDeltaMethod, ItemText>),
+    ItemCompleted(Notification<ItemCompletedMethod, ItemText>),
+    TurnCompleted(Notification<TurnCompletedMethod, TurnEnd>),
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
@@ -87,13 +79,6 @@ pub struct Approval {
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum Decision {
-    Allow,
-    Deny,
-}
-
-#[derive(Debug, Deserialize, Serialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalReply {
     pub decision: Decision,
@@ -102,6 +87,7 @@ pub struct ApprovalReply {
 #[derive(Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FailedTurn {
+    pub status: FailedStatus,
     pub thread_id: Id,
     pub turn_id: Id,
     #[ts(as = "RpcError")]
@@ -109,11 +95,17 @@ pub struct FailedTurn {
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
-#[serde(tag = "status", rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FinishedTurn {
+    pub status: FinishedStatus,
+    pub thread_id: Id,
+    pub turn_id: Id,
+}
+
+#[derive(Debug, Deserialize, Serialize, TS)]
+#[serde(untagged)]
 pub enum TurnEnd {
-    Completed(TurnRef),
-    Denied(TurnRef),
-    Cancelled(TurnRef),
+    Finished(FinishedTurn),
     Failed(FailedTurn),
 }
 
@@ -130,14 +122,14 @@ pub enum DesktopResult {
 #[derive(Debug, Deserialize, Serialize, TS)]
 #[serde(untagged)]
 pub enum FromCore {
-    Approval(CoreRequest),
-    Event(CoreEvent),
+    Approval(#[ts(as = "CoreRequest")] Object<CoreRequest>),
+    Event(#[ts(as = "CoreEvent")] Object<CoreEvent>),
     Reply(Reply<DesktopResult>),
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
 #[serde(untagged)]
 pub enum FromDesktop {
-    Request(DesktopRequest),
+    Request(#[ts(as = "DesktopRequest")] Object<DesktopRequest>),
     ApprovalReply(Reply<ApprovalReply>),
 }
