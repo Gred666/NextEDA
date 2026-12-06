@@ -30,4 +30,4 @@
 
 ## 规则包和知识包（#5）
 
-仓库根目录运行 `python -m pip install jsonschema==4.25.1`，再运行 `python crates/resonance-verify/schema/v1/validate.py packs`。Windows 和 Linux CI 验证本地 Draft 2020-12 schema、两份合成包与 15 个反例，并逐份检查内容目录中的 `*.pack.json`。只有样例时输出会说明没有正式内容包。包的约定与可用字段见[契约说明](../crates/resonance-verify/schema/v1/README.md)。
+仓库根目录运行 `python -m pip install jsonschema==4.25.1`，再运行 `python crates/resonance-verify/schema/v1/validate.py packs`。Windows 和 Linux CI 验证本地 Draft 2020-12 schema、两份合成包、三种带标点的器件型号与 16 个反例，并逐份检查内容目录中的 `*.pack.json`。只有样例时输出会说明没有正式内容包。包的约定与可用字段见[契约说明](../crates/resonance-verify/schema/v1/README.md)。

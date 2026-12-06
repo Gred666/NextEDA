@@ -28,7 +28,7 @@
           "type": "object", "additionalProperties": false, "required": ["circuitCondition"],
           "properties": {
             "circuitCondition": { "$ref": "urn:resonance:pack:v1:common#/$defs/text" },
-            "part": { "$ref": "urn:resonance:pack:v1:common#/$defs/id" },
+            "part": { "$ref": "urn:resonance:pack:v1:common#/$defs/text" },
             "manufacturer": { "$ref": "urn:resonance:pack:v1:common#/$defs/text" },
             "packageRevision": { "$ref": "urn:resonance:pack:v1:common#/$defs/text" },
             "datasheetRevision": { "$ref": "urn:resonance:pack:v1:common#/$defs/text" }

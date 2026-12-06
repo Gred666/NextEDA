@@ -53,6 +53,10 @@ def check_examples(checks):
     knowledge = read(HERE / "examples/knowledge.pack.json")
     validate(rules, checks["rules"])
     validate(knowledge, checks["knowledge"])
+    for part in ("LM2596S-5.0/NOPB", "MAX3232ECPE+", "LT1117CST-3.3#PBF"):
+        part_example = copy.deepcopy(knowledge)
+        part_example["entries"]["FIXTURE-K01"]["scope"]["part"] = part
+        validate(part_example, checks["knowledge"])
     rule = ("rules", "FIXTURE-G01")
     entry = ("entries", "FIXTURE-K01")
     invalid = [
@@ -67,6 +71,7 @@ def check_examples(checks):
         (rules, (*rule, "sources", 0, "kind"), "datasheet"),
         (rules, (*rule, "sources", 0, "kind"), "inference"),
         (knowledge, (*entry, "license"), " "),
+        (knowledge, (*entry, "scope", "part"), " "),
         (knowledge, (*entry, "sources", 0, "revision"), ""),
         (knowledge, (*entry, "sharingRights"), "unknown"),
         (knowledge, (*entry, "status"), "verified"),
@@ -83,7 +88,9 @@ def check_examples(checks):
         except (ValueError, ValidationError):
             continue
         raise AssertionError(f"invalid fixture accepted: {path}")
-    print(f"2 valid examples and {len(invalid)} invalid variants checked")
+    print(
+        f"2 valid examples, 3 part number variants and {len(invalid)} invalid variants checked"
+    )
 
 
 def main():
