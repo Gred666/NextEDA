@@ -1,0 +1,121 @@
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize, de};
+use std::{fmt, marker::PhantomData};
+use ts_rs::TS;
+
+/// Require a named JSON object. Serde also accepts positional arrays for
+/// ordinary structs, which would disagree with our JSON Schema and TS types.
+#[derive(Debug, Serialize, JsonSchema, TS)]
+#[schemars(transparent)]
+pub struct Object<T>(pub T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct Fields<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> de::Visitor<'de> for Fields<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(de::value::MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+
+        de.deserialize_map(Fields(PhantomData))
+    }
+}
+
+#[derive(Debug, Serialize, JsonSchema, TS, Clone, PartialEq, Eq, Hash)]
+pub struct Id(#[schemars(length(min = 1))] String);
+
+impl TryFrom<String> for Id {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.is_empty() {
+            Err("expected a non-empty identifier")
+        } else {
+            Ok(Self(value))
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Id {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        String::deserialize(de)?
+            .try_into()
+            .map_err(de::Error::custom)
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
+pub enum JsonRpc {
+    #[serde(rename = "2.0")]
+    V2,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(type = "Record<string, never>")]
+pub struct Empty {}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct Call<P> {
+    pub jsonrpc: JsonRpc,
+    pub id: Id,
+    #[ts(as = "P")]
+    pub params: Object<P>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct Notification<P> {
+    pub jsonrpc: JsonRpc,
+    #[ts(as = "P")]
+    pub params: Object<P>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct Success<R> {
+    pub jsonrpc: JsonRpc,
+    pub id: Id,
+    #[ts(as = "R")]
+    pub result: Object<R>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct RpcError {
+    #[schemars(range(min = i32::MIN, max = i32::MAX))]
+    pub code: i32,
+    pub message: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
+#[serde(untagged)]
+pub enum ErrorId {
+    Known(Id),
+    Unknown(()),
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct Failure {
+    pub jsonrpc: JsonRpc,
+    pub id: ErrorId,
+    #[ts(as = "RpcError")]
+    pub error: Object<RpcError>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
+#[serde(untagged)]
+pub enum Reply<R> {
+    Success(#[ts(as = "Success<R>")] Object<Success<R>>),
+    Error(#[ts(as = "Failure")] Object<Failure>),
+}
