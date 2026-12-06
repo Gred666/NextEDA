@@ -1,0 +1,22 @@
+{
+  "formatVersion": 1,
+  "kind": "rules",
+  "id": "fixture.spacing",
+  "version": "1.0.0",
+  "engineVersion": "0.1.0",
+  "derivers": { "fixture.geometry": "1.0.0" },
+  "rules": {
+    "FIXTURE-G01": {
+      "version": "1.0.0",
+      "description": "Synthetic minimum spacing for the contract tests.",
+      "severity": "error",
+      "scope": "netPair",
+      "appliesWhen": "fixture.inScope",
+      "check": "core.minimum-length.v1",
+      "measuredFact": "fixture.clearance",
+      "minimumNm": 100,
+      "sources": [{ "kind": "requirement", "document": "synthetic-design", "revision": "v1", "locator": "R-01" }],
+      "examples": { "pass": 100, "fail": 80 }
+    }
+  }
+}

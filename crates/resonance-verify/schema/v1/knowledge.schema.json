@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:resonance:pack:v1:knowledge",
+  "title": "Shareable knowledge pack v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["formatVersion", "kind", "id", "version", "entries"],
+  "properties": {
+    "formatVersion": { "const": 1 },
+    "kind": { "const": "knowledge" },
+    "id": { "$ref": "urn:resonance:pack:v1:common#/$defs/id" },
+    "version": { "$ref": "urn:resonance:pack:v1:common#/$defs/version" },
+    "entries": {
+      "type": "object", "minProperties": 1,
+      "propertyNames": { "$ref": "urn:resonance:pack:v1:common#/$defs/id" },
+      "additionalProperties": { "$ref": "#/$defs/entry" }
+    }
+  },
+  "$defs": {
+    "entry": {
+      "type": "object", "additionalProperties": false,
+      "required": ["author", "license", "sharingRights", "scope", "symptom", "mechanism", "cause", "detection", "remedy", "actionPriority", "sources"],
+      "properties": {
+        "author": { "$ref": "urn:resonance:pack:v1:common#/$defs/text" },
+        "license": { "$ref": "urn:resonance:pack:v1:common#/$defs/text" },
+        "sharingRights": { "enum": ["original", "authorized"] },
+        "scope": {
+          "type": "object", "additionalProperties": false, "required": ["circuitCondition"],
+          "properties": {
+            "circuitCondition": { "$ref": "urn:resonance:pack:v1:common#/$defs/text" },
+            "part": { "$ref": "urn:resonance:pack:v1:common#/$defs/id" },
+            "manufacturer": { "$ref": "urn:resonance:pack:v1:common#/$defs/text" },
+            "packageRevision": { "$ref": "urn:resonance:pack:v1:common#/$defs/text" },
+            "datasheetRevision": { "$ref": "urn:resonance:pack:v1:common#/$defs/text" }
+          }
+        },
+        "symptom": { "$ref": "urn:resonance:pack:v1:common#/$defs/text" },
+        "mechanism": { "$ref": "urn:resonance:pack:v1:common#/$defs/text" },
+        "cause": { "$ref": "urn:resonance:pack:v1:common#/$defs/text" },
+        "detection": { "$ref": "urn:resonance:pack:v1:common#/$defs/text" },
+        "remedy": { "$ref": "urn:resonance:pack:v1:common#/$defs/text" },
+        "actionPriority": { "enum": ["high", "medium", "low"] },
+        "sources": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "urn:resonance:pack:v1:common#/$defs/source" } }
+      }
+    }
+  }
+}

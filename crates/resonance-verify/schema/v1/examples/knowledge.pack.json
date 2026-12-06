@@ -1,0 +1,21 @@
+{
+  "formatVersion": 1,
+  "kind": "knowledge",
+  "id": "fixture.notes",
+  "version": "1.0.0",
+  "entries": {
+    "FIXTURE-K01": {
+      "author": "Resonance test fixture",
+      "license": "CC0-1.0",
+      "sharingRights": "original",
+      "scope": { "circuitCondition": "Synthetic pair with an absent clearance measurement." },
+      "symptom": "The rule cannot establish clearance.",
+      "mechanism": "The input omits a measurement.",
+      "cause": "The synthetic geometry block is incomplete.",
+      "detection": "Check whether the measured fact exists.",
+      "remedy": "Supply the missing evidence and rerun the rule.",
+      "actionPriority": "medium",
+      "sources": [{ "kind": "verification", "document": "synthetic-snapshot", "revision": "v1", "locator": "missing-measurement" }]
+    }
+  }
+}
