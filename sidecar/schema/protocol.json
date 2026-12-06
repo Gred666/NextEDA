@@ -3,19 +3,67 @@
   "title": "SidecarMessage",
   "anyOf": [
     {
-      "$ref": "#/$defs/SidecarRequest"
+      "$ref": "#/$defs/Object"
     },
     {
-      "$ref": "#/$defs/Object3"
-    },
-    {
-      "$ref": "#/$defs/Object5"
+      "$ref": "#/$defs/Object4"
     },
     {
       "$ref": "#/$defs/Object6"
+    },
+    {
+      "$ref": "#/$defs/Object7"
     }
   ],
   "$defs": {
+    "Call": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "jsonrpc": {
+          "$ref": "#/$defs/JsonRpc"
+        },
+        "method": {
+          "$ref": "#/$defs/InitializeMethod"
+        },
+        "params": {
+          "$ref": "#/$defs/Object2"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "jsonrpc",
+        "id",
+        "params"
+      ]
+    },
+    "Call2": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Id"
+        },
+        "jsonrpc": {
+          "$ref": "#/$defs/JsonRpc"
+        },
+        "method": {
+          "$ref": "#/$defs/PingMethod"
+        },
+        "params": {
+          "$ref": "#/$defs/Object3"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "jsonrpc",
+        "id",
+        "params"
+      ]
+    },
     "Empty": {
       "type": "object",
       "additionalProperties": false
@@ -34,7 +82,7 @@
       "type": "object",
       "properties": {
         "error": {
-          "$ref": "#/$defs/Object7"
+          "$ref": "#/$defs/Object8"
         },
         "id": {
           "$ref": "#/$defs/ErrorId"
@@ -72,6 +120,12 @@
         "supportedVersions"
       ]
     },
+    "InitializeMethod": {
+      "type": "string",
+      "enum": [
+        "initialize"
+      ]
+    },
     "JsonRpc": {
       "type": "string",
       "enum": [
@@ -95,31 +149,41 @@
     },
     "Object": {
       "description": "Require a named JSON object. Serde also accepts positional arrays for\nordinary structs, which would disagree with our JSON Schema and TS types.",
-      "$ref": "#/$defs/Initialize"
+      "$ref": "#/$defs/SidecarRequest"
     },
     "Object2": {
       "description": "Require a named JSON object. Serde also accepts positional arrays for\nordinary structs, which would disagree with our JSON Schema and TS types.",
-      "$ref": "#/$defs/Empty"
+      "$ref": "#/$defs/Initialize"
     },
     "Object3": {
       "description": "Require a named JSON object. Serde also accepts positional arrays for\nordinary structs, which would disagree with our JSON Schema and TS types.",
-      "$ref": "#/$defs/Success"
+      "$ref": "#/$defs/Empty"
     },
     "Object4": {
       "description": "Require a named JSON object. Serde also accepts positional arrays for\nordinary structs, which would disagree with our JSON Schema and TS types.",
-      "$ref": "#/$defs/Negotiated"
+      "$ref": "#/$defs/Success"
     },
     "Object5": {
       "description": "Require a named JSON object. Serde also accepts positional arrays for\nordinary structs, which would disagree with our JSON Schema and TS types.",
-      "$ref": "#/$defs/Success2"
+      "$ref": "#/$defs/Negotiated"
     },
     "Object6": {
       "description": "Require a named JSON object. Serde also accepts positional arrays for\nordinary structs, which would disagree with our JSON Schema and TS types.",
-      "$ref": "#/$defs/Failure"
+      "$ref": "#/$defs/Success2"
     },
     "Object7": {
       "description": "Require a named JSON object. Serde also accepts positional arrays for\nordinary structs, which would disagree with our JSON Schema and TS types.",
+      "$ref": "#/$defs/Failure"
+    },
+    "Object8": {
+      "description": "Require a named JSON object. Serde also accepts positional arrays for\nordinary structs, which would disagree with our JSON Schema and TS types.",
       "$ref": "#/$defs/RpcError"
+    },
+    "PingMethod": {
+      "type": "string",
+      "enum": [
+        "ping"
+      ]
     },
     "RpcError": {
       "type": "object",
@@ -141,56 +205,12 @@
       ]
     },
     "SidecarRequest": {
-      "oneOf": [
+      "anyOf": [
         {
-          "type": "object",
-          "properties": {
-            "id": {
-              "$ref": "#/$defs/Id"
-            },
-            "jsonrpc": {
-              "$ref": "#/$defs/JsonRpc"
-            },
-            "method": {
-              "type": "string",
-              "const": "initialize"
-            },
-            "params": {
-              "$ref": "#/$defs/Object"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "method",
-            "jsonrpc",
-            "id",
-            "params"
-          ]
+          "$ref": "#/$defs/Call"
         },
         {
-          "type": "object",
-          "properties": {
-            "id": {
-              "$ref": "#/$defs/Id"
-            },
-            "jsonrpc": {
-              "$ref": "#/$defs/JsonRpc"
-            },
-            "method": {
-              "type": "string",
-              "const": "ping"
-            },
-            "params": {
-              "$ref": "#/$defs/Object2"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "method",
-            "jsonrpc",
-            "id",
-            "params"
-          ]
+          "$ref": "#/$defs/Call2"
         }
       ]
     },
@@ -204,7 +224,7 @@
           "$ref": "#/$defs/JsonRpc"
         },
         "result": {
-          "$ref": "#/$defs/Object4"
+          "$ref": "#/$defs/Object5"
         }
       },
       "additionalProperties": false,
@@ -224,7 +244,7 @@
           "$ref": "#/$defs/JsonRpc"
         },
         "result": {
-          "$ref": "#/$defs/Object2"
+          "$ref": "#/$defs/Object3"
         }
       },
       "additionalProperties": false,

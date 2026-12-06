@@ -23,33 +23,34 @@ pub struct Negotiated {
     pub version: NonZeroU32,
 }
 
+pub const PROTOCOL_VERSION: NonZeroU32 = NonZeroU32::new(1).unwrap();
+
 impl Initialize {
     pub fn negotiate(&self) -> Result<Negotiated, RpcError> {
-        let version = NonZeroU32::MIN;
-        if self.supported_versions.contains(&version) {
-            Ok(Negotiated { version })
+        if self.supported_versions.contains(&PROTOCOL_VERSION) {
+            Ok(Negotiated {
+                version: PROTOCOL_VERSION,
+            })
         } else {
             Err(RpcError {
                 code: 1001,
-                message: "没有共同的协议版本，支持 v1".into(),
+                message: format!("没有共同的协议版本，支持 v{PROTOCOL_VERSION}"),
             })
         }
     }
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(tag = "method")]
+#[serde(untagged)]
 pub enum SidecarRequest {
-    #[serde(rename = "initialize")]
-    Initialize(Call<Initialize>),
-    #[serde(rename = "ping")]
-    Ping(Call<Empty>),
+    Initialize(Call<InitializeMethod, Initialize>),
+    Ping(Call<PingMethod, Empty>),
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum SidecarMessage {
-    Request(SidecarRequest),
+    Request(Object<SidecarRequest>),
     Initialized(Object<Success<Negotiated>>),
     Pong(Object<Success<Empty>>),
     Error(Object<Failure>),

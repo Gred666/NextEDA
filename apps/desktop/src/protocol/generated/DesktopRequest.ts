@@ -2,7 +2,11 @@
 import type { Call } from "./Call.js";
 import type { Empty } from "./Empty.js";
 import type { Initialize } from "./Initialize.js";
+import type { InitializeMethod } from "./InitializeMethod.js";
 import type { StartTurn } from "./StartTurn.js";
+import type { ThreadStartMethod } from "./ThreadStartMethod.js";
+import type { TurnCancelMethod } from "./TurnCancelMethod.js";
 import type { TurnRef } from "./TurnRef.js";
+import type { TurnStartMethod } from "./TurnStartMethod.js";
 
-export type DesktopRequest = { "method": "initialize" } & Call<Initialize> | { "method": "thread/start" } & Call<Empty> | { "method": "turn/start" } & Call<StartTurn> | { "method": "turn/cancel" } & Call<TurnRef>;
+export type DesktopRequest = Call<InitializeMethod, Initialize> | Call<ThreadStartMethod, Empty> | Call<TurnStartMethod, StartTurn> | Call<TurnCancelMethod, TurnRef>;

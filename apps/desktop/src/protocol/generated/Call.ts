@@ -2,4 +2,4 @@
 import type { Id } from "./Id.js";
 import type { JsonRpc } from "./JsonRpc.js";
 
-export type Call<P> = { jsonrpc: JsonRpc, id: Id, params: P, };
+export type Call<M, P> = { method: M, jsonrpc: JsonRpc, id: Id, params: P, };

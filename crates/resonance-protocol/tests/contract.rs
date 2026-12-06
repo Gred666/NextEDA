@@ -13,21 +13,24 @@ fn round_trip<T: DeserializeOwned + Serialize>(line: &str) {
 #[test]
 fn documented_frames_round_trip_in_their_declared_direction() {
     let doc = include_str!("../../../docs/协议.md");
-    let directions = ["DCDCDCCCCCDC", "DC", "DCCD", "C", "CCC", "SSSS"];
-    let blocks: Vec<_> = doc.split("```jsonl\n").skip(1).collect();
-    assert_eq!(blocks.len(), directions.len());
-    for (block, direction) in blocks.into_iter().zip(directions) {
+    let mut checked = 0;
+    for block in doc.split("```jsonl\n").skip(1) {
         let (example, _) = block.split_once("```").unwrap();
-        assert_eq!(example.lines().count(), direction.len());
-        for (line, sender) in example.lines().zip(direction.bytes()) {
-            match sender {
-                b'D' => round_trip::<FromDesktop>(line),
-                b'C' => round_trip::<FromCore>(line),
-                b'S' => round_trip::<SidecarMessage>(line),
-                _ => unreachable!(),
+        for line in example.lines() {
+            let frame: Value = serde_json::from_str(line).unwrap();
+            // Only the documentation uses ID prefixes to show the request origin.
+            let origin = frame["id"].as_str().and_then(|s| s.chars().next());
+            let has_method = frame.get("method").is_some();
+            match (origin, has_method) {
+                (Some('s'), _) => round_trip::<SidecarMessage>(line),
+                (Some('d'), true) | (Some('c'), false) => round_trip::<FromDesktop>(line),
+                (Some('c'), true) | (Some('d'), false) | (None, _) => round_trip::<FromCore>(line),
+                _ => panic!("unknown example origin: {line}"),
             }
+            checked += 1;
         }
     }
+    assert!(checked >= 26, "missing documented frames");
 }
 
 #[test]
@@ -55,6 +58,10 @@ fn reject_invalid_envelopes_and_wrong_method_results() {
         json!({"jsonrpc":"2.0","id":"s","result":{},"error":{"code":1,"message":"bad"}}),
         json!({"jsonrpc":"2.0","error":{"code":1,"message":"bad"}}),
         json!(["2.0", "s", {}]),
+        json!(["ping", "2.0", "s", {}]),
+        json!({"jsonrpc":"2.0","id":"s","method":1,"params":{}}),
+        json!({"jsonrpc":"2.0","id":"s","method":{"ping":null},"params":{}}),
+        json!({"jsonrpc":{"2.0":null},"id":"s","method":"ping","params":{}}),
     ] {
         assert!(
             serde_json::from_value::<SidecarMessage>(frame.clone()).is_err(),
@@ -65,4 +72,12 @@ fn reject_invalid_envelopes_and_wrong_method_results() {
     assert!(serde_json::from_value::<Reply<ApprovalReply>>(reply).is_err());
     let failed = json!({"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"a","turnId":"b","status":"failed"}});
     assert!(serde_json::from_value::<FromCore>(failed).is_err());
+}
+
+#[test]
+fn approvals_and_terminal_states_use_string_tags() {
+    let malformed = json!({"jsonrpc":"2.0","id":"c","result":{"decision":{"allow":null}}});
+    assert!(serde_json::from_value::<FromDesktop>(malformed).is_err());
+    let malformed = json!({"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"t","turnId":"u","status":{"completed":null}}});
+    assert!(serde_json::from_value::<FromCore>(malformed).is_err());
 }
