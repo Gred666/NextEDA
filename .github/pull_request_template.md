@@ -25,7 +25,7 @@ Squash 合并后，标题和这份正文就是 main 上那个提交的标题和�
 
 ## 审查
 
-<!-- Claude Code 的 PR → Antigravity；Codex 的 → Claude Code；Antigravity 的 → Codex；contract → 两边 -->
+<!-- 填风险档、作者与共同写者、独立席位及消费端、当前 head/base、验证命令与证据。EDA 注明客户端和临时工程，缺证据写待证。接收方 ACK，按协作指南转达。 -->
 
 Agent: 
-Model: 
+Model:
