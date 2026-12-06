@@ -31,3 +31,11 @@ jobs:
           python crates/resonance-verify/schema/v1/validate.py packs
       - name: Run tests
         run: cargo test --locked
+      - name: Compare generated desktop and sidecar contracts
+        shell: bash
+        run: |
+          generated_root=$(mktemp -d)
+          cargo run --locked -p resonance-protocol --bin generate-protocol -- "$generated_root"
+          for dir in apps/desktop/src/protocol/generated sidecar/schema; do
+            git diff --no-index --exit-code -- "$dir" "$generated_root/$dir"
+          done

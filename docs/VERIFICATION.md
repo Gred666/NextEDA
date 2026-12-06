@@ -31,3 +31,22 @@
 ### 实现记录（#1）
 
 工作区包含核心可执行文件和预留的协议库。Windows 本机使用 Rust 1.96.0 通过以上三项检查，版本集成测试 1 个通过，手工运行输出 `resonance-core 0.1.0`。
+
+## 核心协议（#3）
+
+在仓库根目录重新生成两端契约：
+
+```sh
+cargo run --locked -p resonance-protocol --bin generate-protocol
+```
+
+TypeScript 写入 `apps/desktop/src/protocol/generated/`，侧车的 Draft 2020-12 JSON Schema 写入 `sidecar/schema/protocol.json`。需要核对提交时，可在 Git Bash 或 Linux 上生成到空目录再比较：
+
+```bash
+out=$(mktemp -d)
+cargo run --locked -p resonance-protocol --bin generate-protocol -- "$out"
+git diff --no-index --exit-code -- apps/desktop/src/protocol/generated "$out/apps/desktop/src/protocol/generated"
+git diff --no-index --exit-code -- sidecar/schema "$out/sidecar/schema"
+```
+
+两个目录比对均应无输出且返回 0。CI 在 Windows 和 Ubuntu 执行相同比对，过期文件和漏提交的文件也会产生差异。运行 `cargo test --locked -p resonance-protocol --test contract`，预期 4 个测试通过，包含从 [协议文档](协议.md) 读取示例并按发送方向逐条往返。
