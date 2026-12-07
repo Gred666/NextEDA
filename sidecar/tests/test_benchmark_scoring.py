@@ -17,6 +17,8 @@ from benchmarks.replay_crosscheck import compute_replay_summary
 from benchmarks.run_benchmark import (
     _collect_docling_tables,
     _flush_results,
+    _run_mineru,
+    _run_paddle,
     resolve_provenance_page,
 )
 from benchmarks.scoring import (
@@ -273,12 +275,19 @@ def test_provenance_page_mapping_and_flush_rejects_missing_provenance(tmp_path: 
             _make_docling_table(
                 [SimpleNamespace(page_no=99, bbox=SimpleNamespace(l=0, t=0, r=10, b=10))]
             ),
+            _make_docling_table(
+                [SimpleNamespace(page_no=3.0, bbox=SimpleNamespace(l=0, t=0, r=10, b=10))]
+            ),
         ],
     )
     tbp_bad, prov_bad, dropped_bad, _ = _collect_docling_tables(bad_doc, [10, 11, 21])
     assert tbp_bad == {}
     assert prov_bad == []
-    assert len(dropped_bad) == 2
+    assert [table["reason"] for table in dropped_bad] == [
+        "missing_page_provenance",
+        "local_page_out_of_range:99",
+        "invalid_page_provenance",
+    ]
     payload_bad = _flush_results(
         "docling_bad",
         8,
@@ -327,6 +336,97 @@ def test_provenance_page_mapping_and_flush_rejects_missing_provenance(tmp_path: 
     )
     assert payload_good["total_matched"] == 1
     assert payload_good["evaluation"]["esp_test"]["details"][0]["reason"] == "exact_match"
+
+
+@pytest.mark.parametrize("engine", ["paddleocr_vl", "ppstructure_v3", "mineru"])
+@pytest.mark.parametrize(
+    ("page_metadata", "matched_page", "drop_reason"),
+    [
+        ({}, None, "missing_page_provenance"),
+        ({"page": None}, None, "missing_page_provenance"),
+        ({"page": "1"}, None, "invalid_page_provenance"),
+        ({"page": True}, None, "invalid_page_provenance"),
+        ({"page": -1}, None, "local_page_out_of_range:0"),
+        ({"page": 2}, None, "local_page_out_of_range:3"),
+        ({"page": 0}, 21, None),
+        ({"page": 1}, 23, None),
+    ],
+)
+def test_engine_results_use_reported_pdf_page(
+    engine: str,
+    page_metadata: dict[str, object],
+    matched_page: int | None,
+    drop_reason: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # Only one parsed page is emitted. Its output position tells us nothing about its PDF page.
+    manifest = {
+        "datasheets": [
+            {
+                "id": "sample",
+                "target_pages": [21, 23],
+                "checks": [
+                    {
+                        "id": f"limit_{page}",
+                        "page": page,
+                        "category": "abs_max",
+                        "row_match": ["VDD"],
+                        "col_headers": ["Max"],
+                        "expected": "3.6",
+                    }
+                    for page in (21, 23)
+                ],
+            }
+        ]
+    }
+    html = "<table><tr><th>Parameter</th><th>Max</th></tr><tr><td>VDD</td><td>3.6</td></tr></table>"
+    bbox = [0, 0, 100, 100]
+    if engine == "mineru":
+        page = {"blocks": [{"type": "table", "html": html, "bbox": bbox}]}
+        if "page" in page_metadata:
+            page["page_idx"] = page_metadata["page"]
+        result = SimpleNamespace(to_dict=lambda: {"pages": [page]})
+        parser = SimpleNamespace(parse=lambda _path: result)
+        monkeypatch.setenv("MINERU_DEVICE_MODE", "cpu")
+        monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(set_num_threads=lambda _n: None))
+        monkeypatch.setitem(
+            sys.modules, "mineru.parser", SimpleNamespace(MinerUParser=lambda **_kwargs: parser)
+        )
+        _run_mineru(manifest, tmp_path, tmp_path, engine, threads=1)
+    else:
+        page = {"parsing_res_list": [{"block_label": "table", "block_content": html, "bbox": bbox}]}
+        if "page" in page_metadata:
+            page["page_index"] = page_metadata["page"]
+        pipeline = SimpleNamespace(predict=lambda _path: [SimpleNamespace(json={"res": page})])
+        monkeypatch.setitem(
+            sys.modules,
+            "paddleocr",
+            SimpleNamespace(
+                PaddleOCRVL=lambda **_kwargs: pipeline,
+                PPStructureV3=lambda **_kwargs: pipeline,
+            ),
+        )
+        _run_paddle(manifest, tmp_path, tmp_path, threads=1, mode=engine)
+
+    payload = json.loads((tmp_path / f"{engine}_result.json").read_text(encoding="utf-8"))
+    doc = payload["docs"]["sample"]
+    details = payload["evaluation"]["sample"]["details"]
+    actual_pages = [check["page"] for check in details if check["matched"]]
+    assert payload["total_checks"] == 2
+    if matched_page is None:
+        assert actual_pages == []
+        assert not doc["tables_by_page"]
+        assert len(doc["dropped_tables"]) == 1
+        assert doc["dropped_tables"][0]["reason"] == drop_reason
+        assert {check["reason"] for check in details} == {
+            f"unverified_page_provenance:{drop_reason}"
+        }
+    else:
+        assert actual_pages == [matched_page]
+        assert list(doc["tables_by_page"]) == [str(matched_page)]
+        assert [sample["page"] for sample in doc["prov_samples"]] == [matched_page]
+        assert not doc["dropped_tables"]
 
 
 def test_verify_raw_pdf_checks_size_and_sha256(tmp_path: Path) -> None:

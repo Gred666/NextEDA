@@ -31,12 +31,17 @@ def _configure_cpu_env(threads: int) -> None:
 
 
 def resolve_provenance_page(
-    local_page_1based: int | None,
+    local_page: object,
     target_pages: list[int],
+    *,
+    zero_based: bool = False,
 ) -> tuple[int | None, str | None]:
-    """Map a 1-based local PDF page to its original datasheet page, rejecting invalid provenance."""
-    if local_page_1based is None:
+    """Map an explicit local PDF page to its original datasheet page."""
+    if local_page is None:
         return None, "missing_page_provenance"
+    if type(local_page) is not int:
+        return None, "invalid_page_provenance"
+    local_page_1based = local_page + 1 if zero_based else local_page
     if not (1 <= local_page_1based <= len(target_pages)):
         return None, f"local_page_out_of_range:{local_page_1based}"
     return target_pages[local_page_1based - 1], None
@@ -77,7 +82,10 @@ def _collect_docling_tables(
         prov = getattr(item, "prov", None) or []
         if not prov:
             continue
-        local_p = int(prov[0].page_no)
+        local_p = getattr(prov[0], "page_no", None)
+        orig_p, _ = resolve_provenance_page(local_p, target_pages)
+        if orig_p is None:
+            continue
         page_obj = pages_meta.get(local_p)
         page_h = float(page_obj.size.height) if page_obj and getattr(page_obj, "size", None) else 0
         _, top, _, bottom = _bbox_to_top_left(prov[0].bbox, page_h)
@@ -99,10 +107,13 @@ def _collect_docling_tables(
         if not prov:
             dropped_tables.append({"reason": "missing_page_provenance"})
             continue
-        local_p = int(prov[0].page_no)
+        local_p = getattr(prov[0], "page_no", None)
         orig_p, err = resolve_provenance_page(local_p, target_pages)
         if orig_p is None:
-            dropped_tables.append({"reason": err or "invalid_page_provenance", "local_p": local_p})
+            dropped: dict[str, str | int] = {"reason": err or "invalid_page_provenance"}
+            if type(local_p) is int:
+                dropped["local_p"] = local_p
+            dropped_tables.append(dropped)
             continue
         bbox = prov[0].bbox
         page_obj = pages_meta.get(local_p)
@@ -193,13 +204,12 @@ def _run_docling(
 
 def _walk_mineru_tables(
     node: Any,
-    page_idx: int | None,
-    out: list[tuple[int | None, str, Any, str]],
+    page_idx: object,
+    out: list[tuple[object, str, Any, str]],
     last_heading: list[str],
 ) -> None:
     if isinstance(node, dict):
-        raw_page = node.get("page_idx")
-        cur_page = raw_page if type(raw_page) is int else page_idx
+        cur_page = node.get("page_idx", page_idx)
         btype = str(node.get("type") or "").lower()
         if btype in ("title", "table_caption", "heading"):
             txt = normalize_cell(str(node.get("text") or node.get("content") or ""))
@@ -340,13 +350,11 @@ def _run_mineru(
         elapsed = time.perf_counter() - ts
 
         raw_dict = result.to_dict()
-        found: list[tuple[int | None, str, Any, str]] = []
+        found: list[tuple[object, str, Any, str]] = []
         pages_list = raw_dict.get("pages") or raw_dict.get("pdf_info") or []
         if isinstance(pages_list, list) and pages_list:
-            for p_i, p_obj in enumerate(pages_list):
-                raw_idx = p_obj.get("page_idx", p_i) if isinstance(p_obj, dict) else p_i
-                p_idx = int(raw_idx) if type(raw_idx) is int else None
-                _walk_mineru_tables(p_obj, p_idx, found, [""])
+            for page in pages_list:
+                _walk_mineru_tables(page, None, found, [""])
         else:
             _walk_mineru_tables(raw_dict, None, found, [""])
 
@@ -354,8 +362,7 @@ def _run_mineru(
         prov_samples: list[dict[str, Any]] = []
         dropped_tables: list[dict[str, Any]] = []
         for local_idx, html_body, bbox, caption in found:
-            local_1based = local_idx + 1 if local_idx is not None else None
-            orig_p, err = resolve_provenance_page(local_1based, target_pages)
+            orig_p, err = resolve_provenance_page(local_idx, target_pages, zero_based=True)
             if orig_p is None:
                 dropped_tables.append({"reason": err or "invalid_page_provenance"})
                 continue
@@ -457,7 +464,7 @@ def _run_paddle(
         prov_samples: list[dict[str, Any]] = []
         dropped_tables: list[dict[str, Any]] = []
         has_cell_bbox = False
-        for idx, res in enumerate(results):
+        for res in results:
             page_dict = getattr(res, "json", None)
             if callable(page_dict):
                 page_dict = page_dict()
@@ -465,9 +472,9 @@ def _run_paddle(
                 page_dict = page_dict["res"]
             if not isinstance(page_dict, dict):
                 continue
-            raw_idx = page_dict.get("page_index")
-            p_idx = int(raw_idx) if type(raw_idx) is int else idx
-            orig_p, err = resolve_provenance_page(p_idx + 1, target_pages)
+            orig_p, err = resolve_provenance_page(
+                page_dict.get("page_index"), target_pages, zero_based=True
+            )
             if orig_p is None:
                 dropped_tables.append({"reason": err or "invalid_page_provenance"})
                 continue
