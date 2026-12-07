@@ -2,7 +2,7 @@
 标题：<type>(<scope>): <summary>，英文，整行不超过 72 个字符。
 Squash 合并后，标题和这份正文就是 main 上那个提交的标题和正文：最后的 Agent、Model 两行会变成它的 trailer，
 所以它们必须留在正文最末尾（CI 会查）。工具自己加的署名放在它们前面。
-规矩见 AGENTS.md「Git」「PR」两节，命令见 docs/协作.md「日常流程」。
+规矩见 AGENTS.md「Git、PR 与审查」，命令见 docs/协作.md「日常流程」。
 填完把这些注释都删掉：Squash 时它们可能原样进 main 的提交信息。
 -->
 
@@ -21,11 +21,12 @@ Squash 合并后，标题和这份正文就是 main 上那个提交的标题和�
 ## 动到别家了吗
 
 - [ ] 没有，只改了自己负责的目录
-- [ ] 改了契约（协议、侧车接口、包格式）：已加 `contract` 标签，生成的文件已更新，已在 PR 列明用到契约的两边并请求审查
+- [ ] 改了契约（协议、侧车接口、包格式）：已加 `contract` 标签，生成物已更新，消费端审过后由用户合并
+- [ ] 用户授权的仓库规则/治理改动：已加 `governance` 标签，由用户合并
 
 ## 审查
 
-<!-- 填风险档、作者与共同写者、独立席位及消费端、当前 head/base、验证命令与证据。EDA 注明客户端和临时工程，缺证据写待证。接收方 ACK，按协作指南转达。 -->
+<!-- 首选：Claude → review:antigravity；Codex → review:claude；Antigravity → review:codex；contract / governance → 用户合并 -->
 
-Agent: 
+Agent:
 Model:
