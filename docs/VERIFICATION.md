@@ -33,3 +33,7 @@ python -B -m unittest discover -s .github/scripts -p test_review_flow.py -v
 `audit <本地JSON>` 核对已验签核及检查的版本。独立会话从受保护策略和实际改动填写 `head`、当前集成 `tree`、`writers`、`assigned`（独立席位与人选映射）、`required`（逐侧 review/、适用 ci/ 及实机/反例 proof/ 项）和 `receipts`。每条回执须有 head、tree、result、source，评审项另有 reviewer。可运行的双侧示例见 [test_review_flow.py](../.github/scripts/test_review_flow.py)。缺证或版本不符退出非零。来源、证据真实性及清单完整性由评审者核实，退出 0 仅表示字段一致。基线复用需先记录旧运行、新树及复验依据，再由独立会话对新树签发回执。
 
 首轮用 #20 已合入的集成树对账，#22 用未改动 head 和两棵树复用双平台证据并合入。#21 Windows 临时副本通过 4 个测试与 5 个独立 v1 请求，等父契约合入后再验集成。[#20](https://github.com/Gred666/Resonance/pull/20#issuecomment-7460635790) · [#22](https://github.com/Gred666/Resonance/pull/22#issuecomment-7460868789) · [#21](https://github.com/Gred666/Resonance/pull/21#issuecomment-7460670506)
+
+## 独立签核门禁（#29）
+
+仓库根目录执行 `python -B -m unittest discover -s .github/review-gate -p 'test_*.py' -v` 运行临时签名与 Git 集成测试；`python -B -X utf8 .github/review-gate/replay.py .` 回放六个历史 PR。控制仓库、独立签核包、证据复用条件及启用前的隔离验收见 [review-gate](review-gate.md)。
