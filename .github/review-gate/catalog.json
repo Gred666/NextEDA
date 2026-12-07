@@ -1,0 +1,34 @@
+{
+  "pr-rules.yml": {
+    "adb376a69b80800fb3b001e3d4bba7355c8c9fab": [
+      "format"
+    ],
+    "7d3627b571a47f63023d97685d5f1c79ab197cac": [
+      "format",
+      "flow"
+    ]
+  },
+  "ci-core.yml": {
+    "4a748bde84227f8defe42895d54f78fe1834fc6f": [
+      "rust"
+    ],
+    "4c61e66b81cb10240703232e7e6c2b272d4672c1": [
+      "rust",
+      "protocol"
+    ],
+    "3909e94a21eb3ad797edf73f011c3ac75471b022": [
+      "rust",
+      "packs"
+    ]
+  },
+  "ci-sidecar.yml": {
+    "3d9daab37285cad3f8da751c4e470b98a00cbd22": [
+      "sidecar"
+    ]
+  },
+  "test-review-gate.yml": {
+    "a817ad4cc6f9ffff37422f1bc1c27b475a2cfe0c": [
+      "gate"
+    ]
+  }
+}
