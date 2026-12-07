@@ -1,4 +1,4 @@
-# Resonance（谐振）
+# NextEDA
 
 > #嘉立创EDA AI生态热身赛
 
@@ -6,13 +6,13 @@
 
 设计文档和器件手册双重核验 · 插件化：知识包、WASM、子进程
 
-*Resonance: every decision has a source. The hardware-design agent for EasyEDA Pro, from requirements to a board that powers on.*
+*NextEDA: every decision has a source. The hardware-design agent for EasyEDA Pro, from requirements to a board that powers on.*
 
-> 说明：产品名称固定为 **Resonance（谐振）**，“嘉立创EDA”仅用于功能描述（[D28](docs/决策记录.md)）。
+> 说明：产品名称为 **NextEDA**，“嘉立创EDA”仅用于功能描述（[D28、D48](docs/决策记录.md)）。
 
 ## 项目简介
 
-Resonance 面向真实硬件工程流程，核心原则是**模型出方案，规则判对错**（[D39](docs/决策记录.md)）。整个系统由三部分构成（详见 [docs/架构设计.md](docs/架构设计.md)）：
+NextEDA 面向真实硬件工程流程，核心原则是**模型出方案，规则判对错**（[D39](docs/决策记录.md)）。整个系统由三部分构成（详见 [docs/架构设计.md](docs/架构设计.md)）：
 
 - **设计数据**：从嘉立创EDA 工程抽取的只读快照（分块哈希）、基于 SQLite 的事实图（关联器件、网络、带页码的手册事实、踩坑条目与规则），以及结构化设计文档与需求追溯表。
 - **核验引擎与规则包**：所有电气、工艺、几何、贴装与安全检查均以纯函数规则包运行，结果严格区分**通过 / 失败 / 数据不足 / 不适用**四态（缺数据不得当作通过），统一经签核闸门输出报告；模型复查最高只到警告，不替代确定性规则（[D39](docs/决策记录.md)、[D46](docs/决策记录.md)）。
