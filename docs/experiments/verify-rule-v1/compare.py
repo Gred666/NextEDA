@@ -25,25 +25,20 @@ LIB = {"Windows": "rule.dll", "Linux": "librule.so", "Darwin": "librule.dylib"}[
     platform.system()
 ]
 STATES = ("pass", "fail", "insufficient", "inapplicable")
-# Fixture facts and independent expected verdicts. All lengths are synthetic nm.
-CASES = [
-    ("good", 1, 120, 100, "pass"),
-    ("bad", 1, 80, 100, "fail"),
-    ("no-measurement", 1, None, 100, "insufficient"),
-    ("out-of-scope", 0, None, None, "inapplicable"),
-    ("equal", 1, 100, 100, "pass"),
-    ("no-limit", 1, 120, None, "insufficient"),
-    ("unknown-scope", None, 120, 100, "insufficient"),
-    ("zero", 1, 0, 100, "fail"),
-    ("invalid-scope", 2, 120, 100, "insufficient"),
-    ("invalid-limit", 1, 120, -2, "insufficient"),
-]
+FIXTURE = json.loads((HERE / "snapshots.json").read_text(encoding="utf-8"))
+CASES = FIXTURE["snapshots"]
 CASE_EXPR = """CASE WHEN scope = 0 THEN 3
             WHEN scope IS NOT 1 OR measured_nm IS NULL OR limit_nm IS NULL
                  OR measured_nm < 0 OR limit_nm < 0 THEN 2
             WHEN measured_nm >= limit_nm THEN 0 ELSE 1 END
 """
 QUERY = f"WITH facts(scope, measured_nm, limit_nm) AS (VALUES (?, ?, ?)) SELECT {CASE_EXPR} FROM facts"
+
+
+def fixture_facts(case):
+    applicable = case["applicable"]
+    scope = None if applicable is None else int(applicable)
+    return scope, case["measured_nm"], case["limit_nm"]
 
 
 def encode(facts):
@@ -114,19 +109,25 @@ def measure():
     for name, evaluate in backends.items():
         for repeat in range(2):
             rows = []
-            for key, scope, measured, limit, expected in CASES:
-                code = evaluate((scope, measured, limit))
+            for case in CASES:
+                key = case["id"]
+                facts = fixture_facts(case)
+                code = evaluate(facts)
                 if code not in range(len(STATES)):
                     raise ValueError((name, key, code))
                 state = STATES[code]
+                expected = case["expected_state"]
                 if state != expected:
                     raise ValueError((name, key, state, expected))
+                _, measured, limit = facts
                 margin = measured - limit if state in ("pass", "fail") else None
+                if margin != case["expected_margin_nm"]:
+                    raise ValueError((name, key, margin, case["expected_margin_nm"]))
                 rows.append(
                     {
                         "snapshot": key,
                         "rule": "fixture.clearance@1",
-                        "objects": ["net:a", "net:b"],
+                        "objects": FIXTURE["objects"],
                         "measured_nm": measured,
                         "limit_nm": limit,
                         "margin_nm": margin,
@@ -159,7 +160,7 @@ def measure():
         Path("rule.wasm").stat().st_size,
     )
 
-    facts = [(s, m, l) for _, s, m, l, _ in CASES]
+    facts = [fixture_facts(case) for case in CASES]
     samples = {name: [] for name in backends}
     names = list(backends)
     for round_no in range(5):
