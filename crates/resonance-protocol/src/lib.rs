@@ -1,4 +1,4 @@
-//! Resonance v1 wire types for the desktop and sidecar stdio connections.
+//! NextEDA v1 wire types for the desktop and sidecar stdio connections.
 mod desktop;
 mod rpc;
 
@@ -10,6 +10,7 @@ use std::num::NonZeroU32;
 use ts_rs::TS;
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Initialize {
     #[schemars(inner(range(max = u32::MAX)))]
@@ -17,6 +18,7 @@ pub struct Initialize {
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(deny_unknown_fields)]
 pub struct Negotiated {
     #[schemars(range(max = u32::MAX))]

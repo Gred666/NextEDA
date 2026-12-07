@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 #[derive(Debug, Deserialize, Serialize, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(untagged)]
 pub enum DesktopRequest {
     Initialize(Call<InitializeMethod, Initialize>),
@@ -13,12 +14,14 @@ pub enum DesktopRequest {
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(untagged)]
 pub enum CoreRequest {
     Approval(Call<ApprovalMethod, Approval>),
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(untagged)]
 pub enum CoreEvent {
     ItemStarted(Notification<ItemStartedMethod, ItemRef>),
@@ -28,6 +31,7 @@ pub enum CoreEvent {
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartTurn {
     pub thread_id: Id,
@@ -35,18 +39,21 @@ pub struct StartTurn {
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadStarted {
     pub thread_id: Id,
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TurnStarted {
     pub turn_id: Id,
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TurnRef {
     pub thread_id: Id,
@@ -54,6 +61,7 @@ pub struct TurnRef {
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ItemRef {
     pub thread_id: Id,
@@ -62,6 +70,7 @@ pub struct ItemRef {
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ItemText {
     pub thread_id: Id,
@@ -71,6 +80,7 @@ pub struct ItemText {
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Approval {
     pub thread_id: Id,
@@ -79,12 +89,14 @@ pub struct Approval {
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalReply {
     pub decision: Decision,
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FailedTurn {
     pub status: FailedStatus,
@@ -95,6 +107,7 @@ pub struct FailedTurn {
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FinishedTurn {
     pub status: FinishedStatus,
@@ -103,6 +116,7 @@ pub struct FinishedTurn {
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(untagged)]
 pub enum TurnEnd {
     Finished(FinishedTurn),
@@ -111,6 +125,7 @@ pub enum TurnEnd {
 
 /// Successful replies to desktop requests are interpreted using the pending method.
 #[derive(Debug, Deserialize, Serialize, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(untagged)]
 pub enum DesktopResult {
     Initialized(Negotiated),
@@ -120,6 +135,7 @@ pub enum DesktopResult {
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(untagged)]
 pub enum FromCore {
     Approval(#[ts(as = "CoreRequest")] Object<CoreRequest>),
@@ -128,6 +144,7 @@ pub enum FromCore {
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(untagged)]
 pub enum FromDesktop {
     Request(#[ts(as = "DesktopRequest")] Object<DesktopRequest>),

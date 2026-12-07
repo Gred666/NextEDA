@@ -6,6 +6,7 @@ use ts_rs::TS;
 /// Require a named JSON object. Serde also accepts positional arrays for
 /// ordinary structs, which would disagree with our JSON Schema and TS types.
 #[derive(Debug, Serialize, JsonSchema, TS)]
+#[ts(export_to = "index.ts")]
 #[schemars(transparent)]
 pub struct Object<T>(pub T);
 
@@ -30,6 +31,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
 }
 
 #[derive(Debug, Serialize, JsonSchema, TS, Clone, PartialEq, Eq, Hash)]
+#[ts(export_to = "index.ts")]
 pub struct Id(#[schemars(length(min = 1))] String);
 
 impl TryFrom<String> for Id {
@@ -57,6 +59,7 @@ impl<'de> Deserialize<'de> for Id {
 macro_rules! wire_strings {
     ($name:ident { $($variant:ident = $wire:literal),+ }) => {
         #[derive(Debug, Serialize, JsonSchema, TS)]
+        #[ts(export_to = "index.ts")]
         pub enum $name {
             $(#[serde(rename = $wire)] $variant),+
         }
@@ -90,11 +93,13 @@ wire_strings!(FinishedStatus { Completed = "completed", Denied = "denied", Cance
 wire_strings!(FailedStatus { Failed = "failed" });
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(deny_unknown_fields)]
 #[ts(type = "Record<string, never>")]
 pub struct Empty {}
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(deny_unknown_fields)]
 pub struct Call<M, P> {
     pub method: M,
@@ -105,6 +110,7 @@ pub struct Call<M, P> {
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(deny_unknown_fields)]
 pub struct Notification<M, P> {
     pub method: M,
@@ -114,6 +120,7 @@ pub struct Notification<M, P> {
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(deny_unknown_fields)]
 pub struct Success<R> {
     pub jsonrpc: JsonRpc,
@@ -123,6 +130,7 @@ pub struct Success<R> {
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(deny_unknown_fields)]
 pub struct RpcError {
     #[schemars(range(min = i32::MIN, max = i32::MAX))]
@@ -131,6 +139,7 @@ pub struct RpcError {
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(untagged)]
 pub enum ErrorId {
     Known(Id),
@@ -138,6 +147,7 @@ pub enum ErrorId {
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(deny_unknown_fields)]
 pub struct Failure {
     pub jsonrpc: JsonRpc,
@@ -147,6 +157,7 @@ pub struct Failure {
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
+#[ts(export_to = "index.ts")]
 #[serde(untagged)]
 pub enum Reply<R> {
     Success(#[ts(as = "Success<R>")] Object<Success<R>>),

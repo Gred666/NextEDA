@@ -40,7 +40,7 @@
 cargo run --locked -p resonance-protocol --bin generate-protocol
 ```
 
-TypeScript 写入 `apps/desktop/src/protocol/generated/`，侧车的 Draft 2020-12 JSON Schema 写入 `sidecar/schema/protocol.json`。需要核对提交时，可在 Git Bash 或 Linux 上生成到空目录再比较：
+TypeScript 类型统一写入 `apps/desktop/src/protocol/generated/index.ts`，侧车的 Draft 2020-12 JSON Schema 写入 `sidecar/schema/protocol.json`。需要核对提交时，可在 Git Bash 或 Linux 上生成到空目录再比较：
 
 ```bash
 out=$(mktemp -d)
