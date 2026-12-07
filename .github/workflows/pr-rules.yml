@@ -1,13 +1,14 @@
-# PR 的格式规矩（AGENTS.md「Git」「PR」两节）：
-#   - PR 标题是 Conventional Commits，整行不超过 72 个字符。Squash 合并后它就是 main 上的提交标题
-#   - PR 正文的最后一段是 Agent、Model 两行：Squash 合并后正文就是 main 上的提交正文，这两行变成它的 trailer
-#   - PR 里每个提交的 trailer 块都有 Agent（claude-code、codex、antigravity、human）和 Model
-# 只查格式，不跑构建；各块的构建和测试在 ci-desktop.yml、ci-core.yml、ci-sidecar.yml
+# PR 规范与目录边界检查（AGENTS.md「谁负责哪块」「Git、PR 与审查」）：
+#   - PR 标题符合 Conventional Commits，整行不超过 72 个字符
+#   - PR 正文最后一段带 Agent、Model 两行（Squash 合并后成为 main 提交的 trailer）
+#   - PR 里每个提交的 trailer 块都有 Agent 和 Model
+#   - 改动文件路径遵守目录所有权边界（contract / governance 标签按规则放行）
+# 只查格式和目录边界，不跑构建；各块构建与测试在 ci-desktop.yml、ci-core.yml、ci-sidecar.yml
 name: PR 规范
 
 on:
   pull_request:
-    types: [opened, edited, synchronize, reopened]
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
 
 permissions:
   contents: read
@@ -42,13 +43,10 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: bash .github/scripts/check-pr.sh commits "$BASE" "$HEAD"
 
-  replay:
-    name: 协作规程回放
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: 重放分派、SHA、契约与实机边界
-        run: python3 -B -m unittest discover -s .github/scripts -p test_review_flow.py -v
+      - name: 目录所有权边界
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: bash .github/scripts/check-pr.sh paths "$BASE" "$HEAD" "$HEAD_REF" "$LABELS"

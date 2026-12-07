@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# PR 格式检查，CI（.github/workflows/pr-rules.yml）和本地共用：
+# PR 规范与目录边界检查，CI（.github/workflows/pr-rules.yml）和本地共用：
 #   bash .github/scripts/check-pr.sh title "<PR 标题>"
 #   bash .github/scripts/check-pr.sh body "<PR 正文>"
-#   bash .github/scripts/check-pr.sh commits <base> <head>   # 本地：commits origin/main HEAD
+#   bash .github/scripts/check-pr.sh commits <base> <head>
+#   bash .github/scripts/check-pr.sh paths <base> <head> <head_ref> [labels_csv]
 set -euo pipefail
 
 types='feat|fix|perf|refactor|test|docs|build|ci|chore|revert'
@@ -13,7 +14,7 @@ check_title() {
   local re="^(${types})(\([a-z0-9-]+\))?!?: [^ ].*$"
   if [[ ! $title =~ $re ]]; then
     echo "::error::标题不是 <type>(<scope>): <summary>：${title}"
-    echo "type 只能是 ${types//|/、}；见 AGENTS.md「提交」"
+    echo "type 只能是 ${types//|/、}；见 AGENTS.md「Git、PR 与审查」"
     return 1
   fi
   if (( ${#title} > 72 )); then
@@ -63,9 +64,90 @@ check_body() {
   echo "正文 trailer 合格：Agent=${agent} Model=${model}"
 }
 
+# 按目录所有权检查改动路径（三点 diff 仅看本分支引入的改动，不受 main 前进干扰）
+check_paths() {
+  local base=$1 head=$2 head_ref=$3 labels=${4:-}
+  local wrapped=",${labels},"
+  if [[ $wrapped == *",governance,"* ]]; then
+    echo "带 governance 标签（用户授权的规则与治理改动，由用户合并），放行目录检查"
+    return 0
+  fi
+
+  local writer=""
+  case "$head_ref" in
+    claude/*) writer="claude" ;;
+    codex/*) writer="codex" ;;
+    antigravity/*) writer="antigravity" ;;
+    *)
+      local head_agent
+      head_agent=$(git log -1 --format='%(trailers:key=Agent,valueonly,separator=%x2C)' "$head" | tr -d '[:space:]')
+      if [[ $head_agent == "human" ]]; then
+        echo "人类作者提交（Agent=human），放行目录检查"
+        return 0
+      fi
+      echo "::error::分支名「${head_ref}」必须以 claude/、codex/ 或 antigravity/ 开头（见 AGENTS.md「Git、PR 与审查」）"
+      return 1
+      ;;
+  esac
+
+  local has_contract=0
+  if [[ $wrapped == *",contract,"* ]]; then
+    has_contract=1
+  fi
+
+  local bad=0 n=0 file
+  while IFS= read -r file; do
+    file=${file%$'\r'}
+    [[ -z $file ]] && continue
+    n=$((n + 1))
+    case "$file" in
+      AGENTS.md|CLAUDE.md|.agents/*|.claude/*|docs/ENGINEERING.md|docs/决策记录.md|docs/架构设计.md|docs/协作.md|.github/workflows/pr-rules.yml|.github/scripts/*|.github/pull_request_template.md)
+        echo "::error::${file} 归用户维护；确经用户授权请给 PR 加 governance 标签并由用户合并"
+        bad=1
+        ;;
+      apps/desktop/src/protocol/generated/*)
+        if [[ $writer != "claude" && $has_contract -ne 1 ]]; then
+          echo "::error::${file} 是契约生成物；跨写者更新须给 PR 加 contract 标签并由用户合并"
+          bad=1
+        fi
+        ;;
+      apps/*|package.json|pnpm-*|.github/workflows/ci-desktop.yml)
+        if [[ $writer != "claude" ]]; then
+          echo "::error::${file} 归 Claude Code 负责（当前分支写者：${writer}，见 AGENTS.md「谁负责哪块」）"
+          bad=1
+        fi
+        ;;
+      crates/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/ci-core.yml)
+        if [[ $writer != "codex" ]]; then
+          echo "::error::${file} 归 Codex 负责（当前分支写者：${writer}，见 AGENTS.md「谁负责哪块」）"
+          bad=1
+        fi
+        ;;
+      sidecar/schema/*)
+        if [[ $writer != "antigravity" && $has_contract -ne 1 ]]; then
+          echo "::error::${file} 是侧车契约生成物；跨写者更新须给 PR 加 contract 标签并由用户合并"
+          bad=1
+        fi
+        ;;
+      sidecar/*|packs/*|testcases/*|.github/workflows/ci-sidecar.yml)
+        if [[ $writer != "antigravity" ]]; then
+          echo "::error::${file} 归 Antigravity 负责（当前分支写者：${writer}，见 AGENTS.md「谁负责哪块」）"
+          bad=1
+        fi
+        ;;
+      *)
+        ;;
+    esac
+  done < <(git -c core.quotePath=false diff --name-only "${base}...${head}")
+
+  echo "查了 ${n} 个改动文件（写者=${writer}，contract=${has_contract}）"
+  return $bad
+}
+
 case ${1:-} in
   title) check_title "${2:?缺标题}" ;;
   body) check_body "${2:-}" ;;
   commits) check_commits "${2:?缺 base}" "${3:?缺 head}" ;;
-  *) echo "用法：check-pr.sh title <标题> | body <正文> | commits <base> <head>"; exit 2 ;;
+  paths) check_paths "${2:?缺 base}" "${3:?缺 head}" "${4:?缺 head_ref}" "${5:-}" ;;
+  *) echo "用法：check-pr.sh title <标题> | body <正文> | commits <base> <head> | paths <base> <head> <head_ref> [labels]"; exit 2 ;;
 esac
