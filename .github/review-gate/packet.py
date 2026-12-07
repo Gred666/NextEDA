@@ -1,4 +1,5 @@
 """Create an unsigned worksheet, or sign its canonical bytes on the signer's own Desktop."""
+
 import argparse
 import hashlib
 import json
@@ -6,7 +7,20 @@ import subprocess
 import sys
 from pathlib import Path
 
-from gate import NAMESPACE, REPO_ID, ROUTES, ancestry, canonical, classify, decode, oid, owner, paths, policy_id, tree
+from gate import (
+    NAMESPACE,
+    REPO_ID,
+    ROUTES,
+    ancestry,
+    canonical,
+    classify,
+    decode,
+    oid,
+    owner,
+    paths,
+    policy_id,
+    tree,
+)
 
 
 def main():
@@ -26,8 +40,9 @@ def main():
     if args.action == "sign":
         data = canonical(decode(args.statement.read_bytes()))
         print("statement SHA-256 " + hashlib.sha256(data).hexdigest(), file=sys.stderr)
-        subprocess.run(["ssh-keygen", "-Y", "sign", "-n", NAMESPACE, "-f", str(args.identity)],
-                       input=data, check=True)
+        subprocess.run(
+            ["ssh-keygen", "-Y", "sign", "-n", NAMESPACE, "-f", str(args.identity)], input=data, check=True
+        )
         return
     base = ancestry(args.repo, args.merge, args.head)
     changed = paths(args.repo, base + "..." + args.head)
@@ -41,19 +56,55 @@ def main():
         proofs.add("negative-control")
     if "docs/VERIFICATION.md" in changed:
         proofs.add("shared-verification-scope")
-    evidence = {key: dict(by=seats.get(key, ""), command="", expected="", observed="", source="", sha256="")
-                for key in sorted(proofs | set(seats))}
+    evidence = {
+        key: {
+            "by": seats.get(key, ""),
+            "command": "",
+            "expected": "",
+            "observed": "",
+            "source": "",
+            "sha256": "",
+        }
+        for key in sorted(proofs | set(seats))
+    }
     if "hardware" in evidence:
-        evidence["hardware"].update(official_cli="", client_version="", temporary_project=False,
-                                    readback="", artifact_hashes=[])
+        evidence["hardware"].update(
+            official_cli="", client_version="", temporary_project=False, readback="", artifact_hashes=[]
+        )
     if "source-pages" in evidence:
         evidence["source-pages"].update(document_sha256="", pages=[])
-    outside = sorted(p for p in changed if owner(p) != writer and p not in (".gitignore", "docs/VERIFICATION.md"))
-    stmt = dict(repo=REPO_ID, pr=args.pr, head=args.head, base=base, merge=args.merge,
-                tree=tree(args.repo,args.merge), policy=policy_id(trust), writers=[writer], seats=seats,
-                risk=risk, user_decision=False, user_approval="", approval_reason="", delegated_paths=outside,
-                open_findings=[], resolved_findings=[], coverage_confirmed=False, verdict="pending",
-                unrelated_inputs=[], equivalent_rebase=False, evidence=evidence, additional_proofs=[])
+    outside = sorted(
+        p for p in changed if owner(p) != writer and p not in (".gitignore", "docs/VERIFICATION.md")
+    )
+    stmt = {
+        "repo": REPO_ID,
+        "pr": args.pr,
+        "head": args.head,
+        "base": base,
+        "merge": args.merge,
+        "tree": tree(args.repo, args.merge),
+        "policy": policy_id(trust),
+        "writers": [writer],
+        "seats": seats,
+        "actors": {
+            role: {"model": "", "session": ""} for role in sorted({writer, *seats.values()} - {"user"})
+        },
+        "requirements": [],
+        "risk": risk,
+        "user_decision": False,
+        "user_approval": "",
+        "approval_reason": "",
+        "delegated_paths": outside,
+        "open_findings": [],
+        "resolved_findings": [],
+        "coverage_confirmed": False,
+        "tests_preserved": False,
+        "verdict": "pending",
+        "unrelated_inputs": [],
+        "equivalent_rebase": False,
+        "evidence": evidence,
+        "additional_proofs": [],
+    }
     print(json.dumps(stmt, indent=2, ensure_ascii=False))
 
 

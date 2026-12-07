@@ -1,0 +1,61 @@
+# Control repository only. No model calls or cross-repository dispatch token.
+name: Evaluate changed review evidence
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      prs: ${{ steps.list.outputs.prs }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: list
+        env:
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import json, os, re, subprocess
+          args = ["git","diff","--no-renames","--name-status","-z",os.environ["BEFORE"],os.environ["GITHUB_SHA"]]
+          if os.environ["BEFORE"] == "0" * 40:
+              args = ["git","diff-tree","--root","-r","--no-commit-id","--name-status","-z",os.environ["GITHUB_SHA"]]
+          tokens = subprocess.check_output(args).decode().split("\0")[:-1]
+          ids = set()
+          global_change = False
+          for status, path in zip(tokens[::2],tokens[1::2],strict=True):
+              match = re.fullmatch(r"receipts/([1-9]\d*)/[0-9a-f]{40}\.json|findings/([1-9]\d*)\.json", path)
+              if match:
+                  ids.add(match[1] or match[2])
+              elif path == "trust.json" or path.startswith((".github/review-gate/", ".github/workflows/")):
+                  global_change = True
+              elif path.startswith("evidence/") and status != "A":
+                  global_change = True
+          if global_change:
+              # Reconcile all previously enrolled PRs, including a deleted receipt directory.
+              for rev in {os.environ["BEFORE"], os.environ["GITHUB_SHA"]} - {"0"*40}:
+                  tracked = subprocess.check_output(["git","ls-tree","-r","--name-only","-z",rev,"receipts"]).decode().split("\0")
+                  ids.update(p.split("/")[1] for p in tracked if re.fullmatch(r"receipts/[1-9]\d*/[0-9a-f]{40}\.json",p))
+          # Archived decisions need no runner. Limit work to still-open target PRs.
+          if ids:
+              result = subprocess.check_output(["gh","api","--paginate","repos/Gred666/NextEDA/pulls?state=open&per_page=100","--jq",".[].number"]).decode()
+              ids.intersection_update(result.splitlines())
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("prs=" + json.dumps(sorted(ids, key=int)), file=out)
+          PY
+  evaluate:
+    needs: changes
+    if: needs.changes.outputs.prs != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: ${{ fromJSON(needs.changes.outputs.prs) }}
+    uses: ./.github/workflows/review-gate.yml
+    with:
+      pr: ${{ matrix.pr }}
