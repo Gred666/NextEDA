@@ -59,6 +59,12 @@ fn schematic_round_trip() -> Result<()> {
             assert!(v["position"]["x"].is_number() && v["position"]["y"].is_number());
         }
         let exports = cli.export(&edited, state)?;
+        assert!(
+            exports
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("nexteda-export-"))
+        );
         eprintln!("exports: {}", exports.display());
         assert_eq!(std::fs::read_dir(&exports)?.count(), 4);
         assert!(std::fs::read_to_string(exports.join("design.asc"))?.contains("R1.2 R2.1"));

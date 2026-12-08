@@ -66,6 +66,8 @@ cargo test --locked -p nexteda-eda --test client isolated_project -- --ignored -
 
 2026-12-08 基于 #17 的 `d415a91` 复跑，耗时 144.19 秒。独立读取落盘的 PADS 网表确认 M0_LINK 两端为 R1.2、R2.1，BOM 两颗 C25804，贴片表覆盖 R1、R2 且坐标单位为 mm。网表、BOM、坐标、Gerber 分别为 243、340、1062、5939 字节，Gerber ZIP 的 10 个成员通过 CRC 校验，9 个自有会话已关闭。
 
+2026-12-08 基于 #43 的 `a18d24a` 复跑，耗时 145.79 秒。确认四份文件位于 `nexteda-export-` 目录，网表、BOM、坐标、Gerber 分别为 243、340、1062、5934 字节。M0_LINK 端点、两颗 C25804、毫米坐标及 Gerber 10 个成员的 CRC 均核对通过，9 个自有会话已关闭。
+
 ### 实现记录（#1）
 
 工作区包含核心可执行文件和预留的协议库。Windows 本机使用 Rust 1.96.0 通过以上三项检查，版本集成测试 1 个通过，手工运行输出 `resonance-core 0.1.0`。
