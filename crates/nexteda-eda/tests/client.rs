@@ -1,5 +1,5 @@
 use anyhow::Result;
-use resonance_eda::Adapter;
+use nexteda_eda::Adapter;
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -8,7 +8,7 @@ use std::path::PathBuf;
 fn isolated_project() -> Result<()> {
     let state = tempfile::tempdir()?.keep();
     eprintln!("journal: {}", state.display());
-    let exe = std::env::var_os("RESONANCE_EDA_CLI").map(PathBuf::from);
+    let exe = std::env::var_os("NEXTEDA_EDA_CLI").map(PathBuf::from);
     let mut cli = Adapter::connect(&state, exe.as_deref())?;
     let created = cli.create()?;
     let board = created.board().to_owned();
@@ -56,7 +56,7 @@ fn isolated_project() -> Result<()> {
                 .unwrap()
                 .to_str()
                 .unwrap()
-                .starts_with("resonance-")
+                .starts_with("nexteda-")
         );
         assert_eq!(dir.canonicalize()?, dir);
     }

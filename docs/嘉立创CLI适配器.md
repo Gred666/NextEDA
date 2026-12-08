@@ -73,7 +73,7 @@
 
 #2 完成了本机调研、临时工程实验和 #4 方案。默认网表格式、导出文件编码、冷启动耗时和开放工程回滚覆盖均来自下方实测。全程使用本机官方 CLI；磁盘读取、校验和对临时图页注入检查点由测试进程独立执行。此次提交为调研文档。用户授权依据实测决定交付方式，选定独占副本，Rust 适配器及多文件恢复验收归 #4。
 
-#4 已实现为内置 Rust crate。依赖顺序为 [CLI 与自有会话 #15](https://github.com/Gred666/Resonance/pull/15)、[独占工程与冲突检测 #16](https://github.com/Gred666/Resonance/pull/16)、[设计改动与重开回读 #17](https://github.com/Gred666/Resonance/pull/17)、[制造文件与实机验收 #18](https://github.com/Gred666/Resonance/pull/18)。两个独立新工程分别在 148.06 秒和 151.29 秒完成放件、连线、关闭重开、DRC 和四种文件的导出核验。源目录变化时交付被拦住；一批动作中途失败后，重开读回一个 R1，日志中该批只发出一次。实机用例在测试输出中提供原始事务日志的位置，命令见 #18 的 `docs/VERIFICATION.md`。
+#4 的内置 Rust 适配器位于 [`crates/nexteda-eda`](../crates/nexteda-eda)。依赖顺序为 [CLI 与自有会话 #15](https://github.com/Gred666/Resonance/pull/15)、[独占工程与冲突检测 #16](https://github.com/Gred666/Resonance/pull/16)、[设计改动与重开回读 #17](https://github.com/Gred666/Resonance/pull/17)、[制造文件与实机验收 #18](https://github.com/Gred666/Resonance/pull/18)。两个独立新工程分别在 148.06 秒和 151.29 秒完成放件、连线、关闭重开、DRC 和四种文件的导出核验。源目录变化时交付被拦住；一批动作中途失败后，重开读回一个 R1，日志中该批只发出一次。实机用例在测试输出中提供原始事务日志的位置，命令见 #18 的 `docs/VERIFICATION.md`。
 
 实现先启用已实测的国内版 4.1.123.e61f456f，解析最低版本后仍需匹配此模板构建号。其他构建需另行接入和实测。M0 接口限单页板及双端命名网络。工程树以有界只读探测就绪，写动作超时或部分完成时保留副本并对账。开放工程回滚的处理沿用上节实验结论，交付采用新副本。
 
