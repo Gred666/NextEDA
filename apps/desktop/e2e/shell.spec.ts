@@ -1,14 +1,14 @@
 import { join } from "node:path";
 import { _electron as electron, expect, test } from "@playwright/test";
 
-test("安全默认、只暴露一个接口、CSP 挡外网、显示核心状态", async () => {
-  const app = await electron.launch({ args: ["."], cwd: join(__dirname, "..") });
+test("安全默认、只暴露一个接口、CSP 挡外网、--core=mock 连上 mock 核心", async () => {
+  const app = await electron.launch({ args: [".", "--core=mock"], cwd: join(__dirname, "..") });
   const page = await app.firstWindow();
   const errors: string[] = [];
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
 
   await expect(page).toHaveTitle("NextEDA");
-  await expect(page.getByRole("status")).toContainText("没有指定核心");
+  await expect(page.getByRole("status")).toHaveText("核心 mock-core 0.1.0");
   expect(errors).toEqual([]);
 
   const prefs = await app.evaluate(({ BrowserWindow }) => {
