@@ -28,6 +28,17 @@
 
 手工检查可执行文件时运行 `cargo run --locked --quiet -p resonance-core -- --version`，预期输出 `resonance-core <工作区版本>`（`#33` 完成后随 crate 改名更新）。
 
+### 嘉立创EDA 隔离工程（#16）
+
+Windows 国内版 4.1.123.e61f456f 在半离线模式运行时，从仓库根目录执行下列命令。若客户端安装在其他位置，请替换第一行路径。
+
+```powershell
+$env:RESONANCE_EDA_CLI = 'D:/lceda-pro/lceda-pro.exe'
+cargo test --locked -p resonance-eda --test client isolated_project -- --ignored --exact --nocapture
+```
+
+预期 1 项通过。测试通过隐藏会话新建工程，先请求不存在的板，并用事务日志中的路径核对失败副本已删除。随后复制实际板，向测试源工程写入 `external-edit`，核对交付被拒且副本仍可检查。用例成功时检查自建目录身份和活动会话，再删除本轮的源和副本。测试输出的 `journal` 目录保留 `transactions.jsonl`，失败时可用其中的 `fork`、`checkpoint` 和会话记录定位工程。
+
 ### 实现记录（#1）
 
 工作区包含核心可执行文件和预留的协议库。Windows 本机使用 Rust 1.96.0 通过以上三项检查，版本集成测试 1 个通过，手工运行输出 `resonance-core 0.1.0`。

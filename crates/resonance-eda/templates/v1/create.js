@@ -7,7 +7,8 @@ if (!id || !await eda.dmt_Project.openProject(id) || !await eda.dmt_Project.wait
 if ((await eda.dmt_Project.getCurrentProjectInfo())?.uuid !== id) throw Error("wrong project");
 let board;
 for (let attempt=0; attempt<3; attempt++) {
-  board = (await eda.dmt_Schematic.getAllSchematicsInfo())?.[0]?.parentBoardName;
+  const schematics = (await eda.dmt_Schematic.getAllSchematicsInfo())?.filter(s => s.parentBoardName);
+  if (schematics?.length === 1) board = schematics[0].parentBoardName;
   if (board) break;
   if (attempt<2) await new Promise(resolve=>eda.sys_Timer.setTimeoutTimer("initial-board",1500,resolve));
 }

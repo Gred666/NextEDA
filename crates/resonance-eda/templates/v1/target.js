@@ -6,11 +6,12 @@ if (!await eda.dmt_Project.waitForReady(undefined,4000)) {
   let id = args.projectId;
   if (!id) {
     const ids = await eda.dmt_Project.getAllProjectsUuid();
-    if (!ids || ids.length > 2000) return {pending:true};
+    if (ids?.length > 2000) throw Error("project lookup exceeds 2000 entries");
+    if (!ids) return {pending:true};
     const found=[];
     for (const uuid of ids) {
       const entry=await eda.dmt_Project.getProjectInfo(uuid);
-      if (entry?.friendlyName===args.name) found.push(uuid);
+      if (entry?.friendlyName?.toLowerCase()===args.name.toLowerCase()) found.push(uuid);
     }
     if (found.length !== 1) return {pending:true};
     id=found[0];
