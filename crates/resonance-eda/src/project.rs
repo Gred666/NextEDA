@@ -202,8 +202,25 @@ fn prepare_copy(
     log: impl FnOnce(&Path, &Hashes) -> Result<()>,
 ) -> Result<(TempDir, (PathBuf, Hashes))> {
     let dir = source.parent().context("missing project directory")?;
+    let directory_name = dir.file_name().context("missing project directory name")?;
+    let matches_folder = if source.file_stem() == Some(directory_name) {
+        true
+    } else {
+        // The editor can change only the filename's case when saving on Windows.
+        let mut expected_name = directory_name.to_os_string();
+        expected_name.push(".");
+        expected_name.push(source.extension().context("missing manifest extension")?);
+        let expected = dir.join(expected_name);
+        match expected.canonicalize() {
+            Ok(path) => path == source.canonicalize()?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => {
+                return Err(error).with_context(|| format!("inspect {}", expected.display()));
+            }
+        }
+    };
     ensure!(
-        dir.file_name() == source.file_stem(),
+        matches_folder,
         "project directory name must match manifest: {}",
         source.display()
     );
@@ -451,6 +468,27 @@ mod tests {
         );
         Ok(())
     }
+    #[test]
+    fn fork_matches_the_manifest_name_using_filesystem_case_rules() -> Result<()> {
+        let projects = tempfile::tempdir()?;
+        let directory = projects.path().join("Fixture.M0");
+        fs::create_dir(&directory)?;
+        let manifest = directory.join("fixture.m0.eprj3");
+        fs::write(&manifest, b"fixture")?;
+        let canonical = manifest.canonicalize()?;
+
+        let copy = prepare_copy(&canonical, |_, _| Ok(()));
+        if directory.join("Fixture.M0.eprj3").try_exists()? {
+            let (_directory, (manifest, _)) = copy?;
+            assert_eq!(fs::read(manifest)?, b"fixture");
+        } else {
+            let error = copy.unwrap_err();
+            assert!(error.to_string().contains("directory name"), "{error:#}");
+            assert_eq!(fs::read_dir(projects.path())?.count(), 1);
+        }
+        Ok(())
+    }
+
     #[test]
     fn copy_detects_source_change_and_preserves_subdirectories() -> Result<()> {
         let a = tempfile::tempdir()?;
