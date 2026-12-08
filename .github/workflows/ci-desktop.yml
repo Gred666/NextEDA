@@ -1,0 +1,49 @@
+name: ci-desktop
+
+on:
+  pull_request:
+    paths:
+      - apps/desktop/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .github/workflows/ci-desktop.yml
+  push:
+    branches: [main]
+    paths:
+      - apps/desktop/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .github/workflows/ci-desktop.yml
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: desktop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      # 真窗口只在 Windows 上跑：首发平台，也省掉 Linux 上的虚拟显示
+      - if: runner.os == 'Windows'
+        run: pnpm exec playwright test

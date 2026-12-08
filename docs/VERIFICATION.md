@@ -68,6 +68,35 @@ git diff --no-index --exit-code -- sidecar/schema "$out/sidecar/schema"
 
 两个目录比对均应无输出且返回 0。CI 在 Windows 和 Ubuntu 执行相同比对，过期文件和漏提交的文件也会产生差异。运行 `cargo test --locked -p nexteda-protocol --test contract`，预期 5 个测试通过，包含从 [协议文档](协议.md) 读取示例并按发送方向逐条往返。
 
+## 桌面端
+
+在仓库根目录先 `pnpm install --frozen-lockfile`，其余命令在 `apps/desktop/` 下跑。本机和 `ci-desktop` 用同一组命令：
+
+| 命令 | 预期结果 |
+| --- | --- |
+| `pnpm lint` | Biome 检查和格式都过，退出码 0。 |
+| `pnpm typecheck` | 主进程、预加载和渲染层两套 tsconfig 都零错误。 |
+| `pnpm test` | Vitest 全过：核心版本探测的成功、退出码非 0、看不懂的输出、超时、输出超上限、找不到可执行文件。 |
+| `pnpm build` | electron-vite 构建出 `out/`；渲染层 HTML 带 CSP。 |
+| `pnpm exec playwright test` | 先 `pnpm build`。真窗口里：标题 NextEDA；`contextIsolation`、`sandbox` 开，`nodeIntegration` 关；渲染层只看得到 `nexteda.coreVersion`，没有 `require`；CSP 挡住外网请求；控制台无错误。 |
+
+手工检查：
+
+- `pnpm dev`：打开 NextEDA 窗口，开发服务器在 `localhost:5173`。
+- `pnpm dev -- --core=<核心可执行文件>`：标题栏右边显示「核心 <名字> <版本>」；不给 `--core` 时显示「核心没连上：没有指定核心」。
+- `pnpm dist`：在 `dist/` 出 Windows x64 按用户安装包（NSIS，不签名）。用 `node_modules/.pnpm/@electron+fuses@*/node_modules/@electron/fuses/dist/bin.js read --app dist/win-unpacked/NextEDA.exe` 核对 RunAsNode、NODE_OPTIONS、命令行调试三个开关都是 Disabled。
+
+### 实现记录（#6）
+
+2026-12-08，Windows 11、Node 24.10.0、pnpm 10.30.3：
+
+- `pnpm lint`、`pnpm typecheck`（TypeScript 7.0.2）通过；`pnpm test` 8 项通过（0.7 s）；`pnpm build` 通过。
+- `pnpm exec playwright test` 1 项通过（3.7 s）。
+- 用 `--core=D:/Resonance/target/debug/resonance-core.exe` 启动，标题栏显示「核心 resonance-core 0.1.0」。
+- `pnpm dev` 2 s 内出现标题为 NextEDA 的窗口。
+- `pnpm dist` 出 `NextEDA Setup 0.1.0.exe`，121,621,192 字节；fuses 读出 RunAsNode、EnableNodeOptionsEnvironmentVariable、EnableNodeCliInspectArguments 为 Disabled，asar 完整性校验和只从 asar 加载为 Enabled；`dist/win-unpacked/NextEDA.exe` 启动 6 s 后窗口仍在。
+- 没验：安装包没在干净机器上装过；1.25 / 1.5 倍缩放和深色没看（骨架只有一条标题栏）。
+
 ## M1 Rust 核验引擎（#5）
 
 运行 `cargo test --locked -p nexteda-verify --test engine`。测试直接加载 v1 包，重放 #37 的十组快照并逐个核对状态、测量、限值、余量、对象和出处。每组比较增量与无缓存全量报告的 JSON 字节。负限值同时覆盖缺可信限值时的四态判定和包加载拒绝。还覆盖无出处、畸形出处、禁用必需包、豁免失效、历史差异及 SARIF 的对象位置。

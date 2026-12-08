@@ -6,3 +6,10 @@
 
 # 各块自己的构建产物由主人往下加（AGENTS.md：谁都可以加行，不删别人的）
 target/
+
+# 桌面端（Claude Code）
+node_modules/
+apps/desktop/out/
+apps/desktop/dist/
+apps/desktop/test-results/
+apps/desktop/playwright-report/
