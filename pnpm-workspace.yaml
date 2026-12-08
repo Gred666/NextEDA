@@ -1,0 +1,6 @@
+packages:
+  - apps/*
+
+# electron-winstaller 是 Squirrel 安装包用的，我们只出 NSIS（D25），不需要它的安装脚本
+ignoredBuiltDependencies:
+  - electron-winstaller
