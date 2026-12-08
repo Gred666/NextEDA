@@ -39,11 +39,13 @@ fn schematic_round_trip() -> Result<()> {
     let copy = cli.fork(&source, Some(&board))?;
     let edited = cli.apply(copy, &pair())?;
     let snapshot = cli.read(&edited)?;
-    assert_eq!(
-        snapshot["nets"]["M0_LINK"],
-        serde_json::json!(["R1.2", "R2.1"])
-    );
-    assert_eq!(snapshot["parts"]["R1"]["supplier"], "C25804");
+    let endpoints = serde_json::json!(["R1.2", "R2.1"]);
+    for netlist in ["nets", "pcbNets"] {
+        assert_eq!(snapshot[netlist]["M0_LINK"], endpoints, "{netlist}");
+    }
+    for designator in ["R1", "R2"] {
+        assert_eq!(snapshot["parts"][designator]["supplier"], "C25804");
+    }
     let checks = cli.check_design(&edited)?;
     assert!(
         checks["drc"]["violations"]

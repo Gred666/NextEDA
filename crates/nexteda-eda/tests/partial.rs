@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use nexteda_eda::{Adapter, Change};
 use serde_json::Value;
 
@@ -38,10 +38,12 @@ fn partial_batch_is_reconciled_and_not_replayed() -> Result<()> {
         1
     );
     let r = entries.iter().find(|v| v["event"] == "reconcile").unwrap();
-    assert!(
-        r["writeError"].is_string() && r["read"]["parts"].is_object(),
-        "{r}"
-    );
+    assert!(r["writeError"].is_string(), "{r}");
+    let parts = r["read"]["parts"]
+        .as_object()
+        .context("reconciliation did not read schematic parts")?;
+    assert_eq!(parts.len(), 1, "{parts:?}");
+    assert_eq!(parts["R1"]["supplier"], "C25804");
     assert!(
         !entries
             .iter()
