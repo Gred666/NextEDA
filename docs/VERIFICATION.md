@@ -39,7 +39,7 @@ cargo test --locked -p nexteda-eda --test client isolated_project -- --ignored -
 
 预期 1 项通过。测试通过隐藏会话新建工程，先请求不存在的板，并用事务日志中的路径核对失败副本已删除。随后复制实际板，向测试源工程写入 `external-edit`，核对交付被拒且副本仍可检查。用例成功时检查自建目录身份和活动会话，再删除本轮的源和副本。测试输出的 `journal` 目录保留 `transactions.jsonl`，失败时可用其中的 `fork`、`checkpoint` 和会话记录定位工程。
 
-### 嘉立创EDA 写入与重开回读（#17）
+### 嘉立创EDA 写入与重开回读（#43）
 
 使用与 #16 相同的客户端和环境变量，在工作区根目录分别运行以下命令。
 

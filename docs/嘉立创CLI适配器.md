@@ -61,7 +61,7 @@
 
 两次均按 R1 的 ID 选中正确图元，`zoomToSelectedPrimitives` 返回视口边界。传入不存在的 ID 后，原理图接口仍返回 `true`，PCB 接口返回 `false`，两边实际选中列表均为空。调用方应以回读的选中 ID 核实定位结果。原理图与 PCB 使用各自的图元 ID，推荐将页或层与适配器标识一并保留。隐藏会话覆盖本次 ID 回读和缩放返回值，可见窗口的视觉高亮、多页工程及图元编辑后的 ID 稳定性待实测。
 
-复现时使用 Python 3.12。在上述夹具提交的工作树将 `NEXTEDA_EDA_CLI` 设为已安装的 CLI 路径，再运行 `cargo test --locked -p nexteda-eda --test round_trip schematic_round_trip -- --ignored --exact --nocapture`，记录输出的日志路径。以下命令在本实验分支根目录执行，`$fixture` 指向夹具工作树，`$journal` 指向输出目录内的 `transactions.jsonl`。
+复现时使用 Python 3.12。在含 #43 的工作树将 `NEXTEDA_EDA_CLI` 设为已安装的 CLI 路径。为本次探针设置 `$env:NEXTEDA_KEEP_ROUND_TRIP = "1"`，再运行 `cargo test --locked -p nexteda-eda --test round_trip schematic_round_trip -- --ignored --exact --nocapture`，记录输出的日志路径并运行 `Remove-Item Env:NEXTEDA_KEEP_ROUND_TRIP`。默认自动清理所有工程；显式保留时也只留成功交付的副本，探测完成后由复现者清理该副本。以下命令在本实验分支根目录执行，`$fixture` 指向夹具工作树，`$journal` 指向输出目录内的 `transactions.jsonl`。
 
 ```powershell
 python -B docs/experiments/eda-object-location/probe.py --cli D:/lceda-pro/lceda-pro.exe --fixture-worktree $fixture --journal $journal
@@ -110,9 +110,9 @@ python -B docs/experiments/eda-object-location/probe.py --cli D:/lceda-pro/lceda
 
 #33 与 #16 的集成重测在同一版本的半离线模式通过。源目录 `nexteda-06bd7f08689047019093ffd8143e6b36`、失败副本 `nexteda-0H7wF2fETShc15q8` 和正常副本 `nexteda-crqFt27NmI8fOBgh` 均使用 `nexteda-` 前缀，测试结束后确认三处均已清理。建工程时等待 `sch_SourceDocument.waitForPersistReady`，重开时等待 `dmt_Project.waitForReady`。五次隐藏会话关闭均返回 `closed`，会话登记文件已清理。原始事务日志位于本机 `C:\Users\Gred\AppData\Local\Temp\.tmp8e4WFm\transactions.jsonl`。
 
-### #17 的改图与重开回读
+### #43 的改图与重开回读
 
-2026-12-08 在 #16 的 `96b40fa` 基线上用 Windows 国内版 `4.1.123.e61f456f` 实测。正常批次放置两颗 C25804 并连线，关闭重开后原理图和 PCB 均读回 M0_LINK 的 R1.2 与 R2.1。故障批次在第二次放置 R1 时失败，重开后只读回第一颗器件，且只发出一次写调用。两条命令和耗时见 [#17 验证方法](VERIFICATION.md)。
+2026-12-08 在 #16 的 `96b40fa` 基线上用 Windows 国内版 `4.1.123.e61f456f` 实测。正常批次放置两颗 C25804 并连线，关闭重开后原理图和 PCB 均读回 M0_LINK 的 R1.2 与 R2.1。故障批次在第二次放置 R1 时失败，重开后只读回第一颗器件，且只发出一次写调用。料号在动作参数和回读快照中均记作 `supplier_part`。PCB 按位号返回各自的图元 ID 和层。原理图行式放件用编辑器原始坐标，行左界 160、间距 40、行高坐标 200 取自这份双电阻夹具。两条命令和耗时见 [#43 验证方法](VERIFICATION.md)。
 
 ## 实测原始记录
 
