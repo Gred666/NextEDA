@@ -123,3 +123,7 @@ Windows 11、Node 24.10.0、pnpm 10.30.3、Electron 45.6.1（自带 Node 24.23.0
 
 截图只留在本机（不进仓库），路径和看到的内容写在 #46 的评论里。
 
+### 转正复验（#7，2026-12-08）
+
+#39 合入后用 `git rebase --onto origin/main 779b38f` 把 #46 自己的 8 个提交迁到 `b34648c`（含 #39、#47、#49），整段重跑：`pnpm install --frozen-lockfile` 锁文件一致；`lint` 25 个文件 0 问题；`typecheck` 零错误；`test` 20 项通过（3.1 s）；`build` 通过；`playwright test` 5 项通过（4.6 s），其中打包 mock 的四个剧本：正常 1.6 s、被拒 1.0 s、出错 0.4 s、等审批时取消 0.9 s。
+
