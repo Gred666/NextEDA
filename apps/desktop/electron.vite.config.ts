@@ -22,7 +22,12 @@ function cspOnBuild(): Plugin {
 }
 
 export default defineConfig({
-  main: {},
+  main: {
+    build: {
+      // mock 核心是单独的子进程入口，和主进程一起打进 out/main/
+      rolldownOptions: { input: { index: "src/main/index.ts", "mock-core": "src/mock-core/index.mts" } },
+    },
+  },
   preload: {},
   renderer: { plugins: [react(), cspOnBuild()] },
 });

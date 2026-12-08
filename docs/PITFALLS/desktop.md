@@ -6,4 +6,23 @@
 
 - 不用在 `pnpm-workspace.yaml` 的 `onlyBuiltDependencies` 里放行 `electron`，放了也没有脚本可跑。
 - 离线机器或要提前备好时，手动跑 `node apps/desktop/node_modules/electron/install.js`。
-- CI 第一次启动 Electron（e2e）时会下载，时间算在那一步里。
+- 第一次启动 Electron 时才下载，下载时间会算进 Playwright 单条测试的 30 s 超时：慢网下第一条 e2e 直接超时（2026-12-08 在 WSL Debian 上实测 1.7 min 后失败，下好后重跑 1.9 s 通过）。所以 `ci-desktop` 和新机器都先单独跑 `node node_modules/electron/install.js`。
+
+## 安装包里不能借外壳跑 Node 脚本（2026-12-08）
+
+`electron-builder.yml` 的 fuses 关了 `runAsNode`。之后给安装包里的 `NextEDA.exe` 设 `ELECTRON_RUN_AS_NODE=1` 也不会当 Node 跑，而是再开一个 NextEDA 窗口（实测）。所以 mock 核心只在开发和 `out/` 里可用，主进程在 `app.isPackaged` 时拒绝 `--core=mock`，安装包也不带 `mock-core.js`。以后真要在安装包里跑脚本，用独立的可执行文件，不要靠外壳。
+
+## Node 直接跑 `.ts` 会先按 CommonJS 解析（2026-12-08）
+
+`apps/desktop/package.json` 没写 `"type"`。Node 24 跑带 `import` 的 `.ts` 时先按 CommonJS 解析失败、再按 ES 模块重解析，并在 stderr 打 `MODULE_TYPELESS_PACKAGE_JSON` 警告。单测要直接跑的入口（mock 核心）用 `.mts`。不改 `"type"`：那会把主进程产物一起变成 ES 模块。同样的原因，这类入口从生成的 `src/protocol/generated/index.ts` 只做类型导入；要用 `RpcErrorCode` 这类值时，自己写值、用 `typeof` 标注类型，让编译器和生成物核对。
+
+## `node -e <脚本> --version` 打印的是 Node 版本（2026-12-08）
+
+`-e` 后面的 `--version` 仍被 Node 当成自己的选项。测试里用 `node -e` 冒充核心时，参数整组由测试给，`probeVersion` 不再自动追加 `--version`。
+
+## fuses 关了 `--inspect`，`--remote-debugging-port` 仍然有效（2026-12-08）
+
+`EnableNodeCliInspectArguments` 只管 Node 的 `--inspect` 一类参数。安装包里的 `NextEDA.exe` 加 `--remote-debugging-port=9334` 启动，照样打开 Chromium 的调试端口，Playwright 能用 `connectOverCDP` 连上渲染层截图、读控制台（实测）。这是看安装包界面的办法；它不是新的权限边界：能给程序加启动参数的人本来就能以同一用户跑任意程序。
+
+用 CDP 连上后不要立刻 `reload()`：初次 `loadFile` 还没完成时重载会让它以 `ERR_ABORTED` 失败，主进程按「界面加载失败」退出（实测一次）。窗口在 `ready-to-show` 之前不显示，用户按不到重载，所以只影响调试工具；探测脚本等 `load` 事件即可。
+

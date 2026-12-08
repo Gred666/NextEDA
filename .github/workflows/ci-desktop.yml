@@ -44,6 +44,9 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
-      # 真窗口只在 Windows 上跑：首发平台，也省掉 Linux 上的虚拟显示
+      # 真窗口只在 Windows 上跑：首发平台，也省掉 Linux 上的虚拟显示。
+      # Electron 二进制第一次运行才下载，先单独下好，下载时间不算进单条测试的 30 s 超时
+      - if: runner.os == 'Windows'
+        run: node node_modules/electron/install.js
       - if: runner.os == 'Windows'
         run: pnpm exec playwright test

@@ -4,7 +4,7 @@ import { coreArg, probeVersion } from "./core";
 // 用当前 Node 冒充核心，覆盖真实子进程的各种结局
 const node = process.execPath;
 const run = (script: string, limits = { timeoutMs: 5_000, maxBytes: 4_096 }) =>
-  probeVersion(node, ["-e", script], limits);
+  probeVersion({ command: node, args: ["-e", script] }, limits);
 
 describe("coreArg", () => {
   it("取 --core= 后面的路径", () => {
@@ -39,7 +39,7 @@ describe("probeVersion", () => {
     expect(r).toEqual({ ok: false, reason: "输出超过 4096 字节" });
   });
   it("找不到可执行文件报启动失败", async () => {
-    const r = await probeVersion("D:/no/such/nexteda-core.exe", ["--version"]);
+    const r = await probeVersion({ command: "D:/no/such/nexteda-core.exe", args: ["--version"] });
     expect(r.ok).toBe(false);
     expect(!r.ok && r.reason.startsWith("启动失败")).toBe(true);
   });
