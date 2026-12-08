@@ -188,7 +188,7 @@ fn with_new_directory<T>(
     init: impl FnOnce(&Path) -> Result<T>,
 ) -> Result<(TempDir, T)> {
     let dir = tempfile::Builder::new()
-        .prefix("resonance-")
+        .prefix("nexteda-")
         .rand_bytes(16)
         .tempdir_in(parent)?;
     match init(dir.path()) {
@@ -243,7 +243,7 @@ impl Adapter {
     /// Initialize a uniquely named local project under the editor's configured roots.
     pub fn create(&mut self) -> Result<Project> {
         let roots = self.project_roots()?;
-        let name = format!("resonance-{}", uuid::Uuid::new_v4().simple());
+        let name = format!("nexteda-{}", uuid::Uuid::new_v4().simple());
         let candidates: Vec<_> = roots.iter().map(|d| Path::new(d).join(&name)).collect();
         for dir in &candidates {
             ensure!(!dir.try_exists()?, "project name collision");

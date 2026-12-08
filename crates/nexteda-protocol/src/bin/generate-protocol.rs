@@ -1,4 +1,4 @@
-use resonance_protocol::{FromCore, FromDesktop, PROTOCOL_VERSION, SidecarMessage, error_code};
+use nexteda_protocol::{FromCore, FromDesktop, PROTOCOL_VERSION, SidecarMessage, error_code};
 use std::{env, error::Error, fs, io::Write, path::PathBuf};
 use ts_rs::{Config, TS};
 

@@ -10,7 +10,7 @@
 | `"method":1` | serde 的内部标签枚举可以按序号选中第二个方法 | 方法和轮次状态必须是字符串字面量。 |
 | `"decision":{"allow":null}` | 单键对象可以解成无字段枚举成员 `Allow` | 只接受字符串 `"allow"` 或 `"deny"`。 |
 
-协议库用 `Object<T>` 要求命名对象，用字符串枚举约束线上标签。修改输入类型后运行 `cargo test --locked -p resonance-protocol --test contract`。侧车还应使用支持 Draft 2020-12 的校验器验证 `sidecar/schema/protocol.json`。
+协议库用 `Object<T>` 要求命名对象，用字符串枚举约束线上标签。修改输入类型后运行 `cargo test --locked -p nexteda-protocol --test contract`。侧车还应使用支持 Draft 2020-12 的校验器验证 `sidecar/schema/protocol.json`。
 
 ts-rs 12.0.1 默认将空结构体导出为 `Record<symbol, never>`，允许额外的字符串键。协议库把 `Empty` 导出为 `Record<string, never>`；TypeScript 严格模式下，给 `thread/start` 的空参数加上字段会编译失败。
 
