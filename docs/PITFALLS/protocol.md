@@ -13,3 +13,7 @@
 协议库用 `Object<T>` 要求命名对象，用字符串枚举约束线上标签。修改输入类型后运行 `cargo test --locked -p resonance-protocol --test contract`。侧车还应使用支持 Draft 2020-12 的校验器验证 `sidecar/schema/protocol.json`。
 
 ts-rs 12.0.1 默认将空结构体导出为 `Record<symbol, never>`，允许额外的字符串键。协议库把 `Empty` 导出为 `Record<string, never>`；TypeScript 严格模式下，给 `thread/start` 的空参数加上字段会编译失败。
+
+Draft 2020-12 把 `7777.0` 当作整数，serde_json 解码 `i32` 时会拒收这种浮点字面量。Python 发送方使用 `int` 编码错误码和版本号。
+
+顶层 untagged 枚举的解码错误无法区分未知方法和参数错误。调度器要保留原请求 ID 并分别返回 `METHOD_NOT_FOUND`、`INVALID_PARAMS`，须先读信封，再按方法解析参数。

@@ -1,4 +1,6 @@
-use resonance_protocol::{ApprovalReply, FromCore, FromDesktop, Initialize, Reply, SidecarMessage};
+use resonance_protocol::{
+    ApprovalReply, FromCore, FromDesktop, Initialize, Reply, SidecarMessage, error_code,
+};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -42,8 +44,17 @@ fn negotiate_only_a_mutually_supported_version() {
             .negotiate()
             .map(|v| v.version.get())
             .map_err(|e| e.code);
-        assert_eq!(result, expected.ok_or(1001));
+        assert_eq!(result, expected.ok_or(error_code::UNSUPPORTED_VERSION));
     }
+}
+
+#[test]
+fn unknown_integer_errors_round_trip_on_both_connections() {
+    let unknown = r#"{"jsonrpc":"2.0","id":"req","error":{"code":7777,"message":"future code"}}"#;
+    round_trip::<FromCore>(unknown);
+    round_trip::<SidecarMessage>(unknown);
+    let float = unknown.replace("7777", "7777.0");
+    assert!(serde_json::from_str::<SidecarMessage>(&float).is_err());
 }
 
 #[test]

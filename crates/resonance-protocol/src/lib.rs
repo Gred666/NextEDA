@@ -35,7 +35,7 @@ impl Initialize {
             })
         } else {
             Err(RpcError {
-                code: 1001,
+                code: error_code::UNSUPPORTED_VERSION,
                 message: format!("没有共同的协议版本，支持 v{PROTOCOL_VERSION}"),
             })
         }

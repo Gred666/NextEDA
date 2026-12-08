@@ -138,6 +138,28 @@ pub struct RpcError {
     pub message: String,
 }
 
+/// Known v1 codes. Unknown i32 codes remain decodable for newer peers.
+pub mod error_code {
+    macro_rules! codes {
+        ($($name:ident = $value:expr),+ $(,)?) => {
+            $(pub const $name: i32 = $value;)+
+            pub const ALL: &[(&str, i32)] = &[$((stringify!($name), $name)),+];
+        };
+    }
+
+    codes! {
+        PARSE_ERROR = -32700,
+        INVALID_REQUEST = -32600,
+        METHOD_NOT_FOUND = -32601,
+        INVALID_PARAMS = -32602,
+        INTERNAL_ERROR = -32603,
+        UNSUPPORTED_VERSION = 1001,
+        STATE_CONFLICT = 1002,
+        TARGET_NOT_FOUND = 1003,
+        EXECUTION_FAILED = 1004,
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
 #[ts(export_to = "index.ts")]
 #[serde(untagged)]

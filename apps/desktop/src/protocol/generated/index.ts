@@ -84,3 +84,17 @@ export type TurnRef = { threadId: Id, turnId: Id, };
 export type TurnStartMethod = "turn/start";
 
 export type TurnStarted = { turnId: Id, };
+
+export const PROTOCOL_VERSION = 1;
+
+export const RpcErrorCode = {
+  PARSE_ERROR: -32700,
+  INVALID_REQUEST: -32600,
+  METHOD_NOT_FOUND: -32601,
+  INVALID_PARAMS: -32602,
+  INTERNAL_ERROR: -32603,
+  UNSUPPORTED_VERSION: 1001,
+  STATE_CONFLICT: 1002,
+  TARGET_NOT_FOUND: 1003,
+  EXECUTION_FAILED: 1004,
+} as const;
