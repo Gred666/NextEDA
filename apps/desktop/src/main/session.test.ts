@@ -179,6 +179,24 @@ describe("按行收发", () => {
     expect(seen[1]?.params).toMatchObject({ text: "10 kΩ" });
   });
 
+  it("不认识的请求回 -32601，不认识的通知丢掉，都不当成审批或事件", async () => {
+    // 新版核心可能发 v1 桌面不认识的方法；假核心把桌面回的那行原样装进 item/delta 发回来
+    const unknownRequest = '{"jsonrpc":"2.0","id":"c9","method":"waiver/request","params":{}}';
+    const unknownEvent = '{"jsonrpc":"2.0","method":"control/changed","params":{"state":"user"}}';
+    const script = `process.stdout.write(${JSON.stringify(`${unknownEvent}\n${unknownRequest}\n`)});
+      process.stdin.once('data', (d) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'item/delta',
+        params: { threadId: 'th1', turnId: 't1', itemId: 'i1', text: d.toString().trim() } }) + '\\n'));`;
+    const { seen, closed } = connect(fake(script));
+    await vi.waitFor(() => expect(seen).toHaveLength(1), WAIT);
+    const [echo] = seen;
+    if (echo?.method !== "item/delta") throw new Error(`收到的是 ${echo?.method}`);
+    expect(JSON.parse(echo.params.text)).toMatchObject({
+      id: "c9",
+      error: { code: RpcErrorCode.METHOD_NOT_FOUND },
+    });
+    expect(closed).toEqual([]);
+  });
+
   it("单行超过上限就断开并杀掉核心", async () => {
     const { session, closed } = connect(
       fake("process.stdout.write('x'.repeat(4096)); process.stdin.resume();"),

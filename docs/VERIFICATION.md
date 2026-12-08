@@ -76,7 +76,7 @@ git diff --no-index --exit-code -- sidecar/schema "$out/sidecar/schema"
 | --- | --- |
 | `pnpm lint` | Biome 检查和格式都过，退出码 0。 |
 | `pnpm typecheck` | 主进程、预加载和渲染层两套 tsconfig 都零错误。 |
-| `pnpm test` | Vitest 全过：核心版本探测的成功、退出码非 0、看不懂的输出、超时、输出超上限、找不到可执行文件；会话客户端连 mock 子进程跑正常、审批被拒、出错、等审批时取消、流式中途取消五条剧本和错误码；按行切分（半行、粘包、CRLF、跨块多字节字符）、超长单行、非 JSON 行、核心崩溃、找不到核心。 |
+| `pnpm test` | Vitest 全过：核心版本探测的成功、退出码非 0、看不懂的输出、超时、输出超上限、找不到可执行文件；会话客户端连 mock 子进程跑正常、审批被拒、出错、等审批时取消、流式中途取消五条剧本和错误码；按行切分（半行、粘包、CRLF、跨块多字节字符）、不认识的请求回 -32601 且不认识的通知被丢掉、超长单行、非 JSON 行、核心崩溃、找不到核心。 |
 | `pnpm build` | electron-vite 构建出 `out/`；渲染层 HTML 带 CSP。 |
 | `pnpm exec playwright test` | 先 `pnpm build`。真窗口里：标题 NextEDA；`contextIsolation`、`sandbox` 开，`nodeIntegration` 关；渲染层只看得到 `nexteda.coreVersion`，没有 `require`；CSP 挡住外网请求；控制台无错误；用 `--core=mock` 启动，标题栏显示「核心 mock-core 0.1.0」。 |
 
@@ -102,7 +102,7 @@ git diff --no-index --exit-code -- sidecar/schema "$out/sidecar/schema"
 
 2026-12-08，Windows 11、Node 24.10.0、pnpm 10.30.3，叠在已 rebase 到含 #19 的 main 的 #39 上：
 
-- `pnpm lint`、`pnpm typecheck` 通过；`pnpm test` 19 项通过，连跑 4 次都过（约 3 s，其中剧本测试各 0.4–0.8 s，花在 mock 的流式间隔上）；`pnpm build` 出 `out/main/mock-core.js`。
+- `pnpm lint`、`pnpm typecheck` 通过；`pnpm test` 19 项通过（后补「不认识的请求和通知」一项，共 20 项），连跑 4 次都过（约 3 s，其中剧本测试各 0.4–0.8 s，花在 mock 的流式间隔上）；`pnpm build` 出 `out/main/mock-core.js`。
 - `pnpm exec playwright test` 1 项通过（2.4 s）：真窗口里主进程借 Electron 自带的 Node 拉起 mock，标题栏显示「核心 mock-core 0.1.0」。
 - 类型约束：把 mock 的终态写成 `rejected`、把 `turnId` 写成 `turn`，`tsc` 分别报 TS2322，改回后通过。
 - `electron-builder --dir` 后列 `app.asar`：只有 `out/main/index.js`、预加载和渲染层，没有 `mock-core.js`。

@@ -14,6 +14,7 @@ import type {
   ThreadStarted,
   TurnStarted,
 } from "../protocol/generated";
+import { RpcErrorCode } from "../protocol/generated";
 import type { CoreCommand } from "./core";
 
 type Method = DesktopRequest["method"];
@@ -26,6 +27,15 @@ type ResultOf = ByMethod<{
   "turn/start": TurnStarted;
   "turn/cancel": Empty;
 }>;
+
+// 新版核心可能发 v1 不认识的方法；键受生成类型约束，协议加了事件这里不补就编译不过
+const EVENT_METHODS: Record<CoreEvent["method"], true> = {
+  "item/started": true,
+  "item/delta": true,
+  "item/completed": true,
+  "turn/completed": true,
+};
+const isEvent = (method: string): method is CoreEvent["method"] => Object.hasOwn(EVENT_METHODS, method);
 
 export interface SessionHandlers {
   event(event: CoreEvent): void;
@@ -86,8 +96,18 @@ export function openSession(
       return;
     }
     if ("method" in message) {
-      if ("id" in message) on.approval(message.id, message.params);
-      else on.event(message);
+      const method: string = message.method;
+      if ("id" in message) {
+        // 照 JSON-RPC 回「方法不存在」，核心不会一直等这个请求
+        if (method === "approval/request") on.approval(message.id, message.params);
+        else
+          send({
+            jsonrpc: "2.0",
+            id: message.id,
+            error: { code: RpcErrorCode.METHOD_NOT_FOUND, message: `桌面不支持 ${method}` },
+          });
+      } else if (isEvent(method)) on.event(message);
+      // 不认识的通知按 JSON-RPC 不回复，直接丢掉
       return;
     }
     const waiter = message.id === null ? undefined : pending.get(message.id);
