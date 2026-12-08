@@ -110,6 +110,10 @@ python -B docs/experiments/eda-object-location/probe.py --cli D:/lceda-pro/lceda
 
 #33 与 #16 的集成重测在同一版本的半离线模式通过。源目录 `nexteda-06bd7f08689047019093ffd8143e6b36`、失败副本 `nexteda-0H7wF2fETShc15q8` 和正常副本 `nexteda-crqFt27NmI8fOBgh` 均使用 `nexteda-` 前缀，测试结束后确认三处均已清理。建工程时等待 `sch_SourceDocument.waitForPersistReady`，重开时等待 `dmt_Project.waitForReady`。五次隐藏会话关闭均返回 `closed`，会话登记文件已清理。原始事务日志位于本机 `C:\Users\Gred\AppData\Local\Temp\.tmp8e4WFm\transactions.jsonl`。
 
+### #17 的改图与重开回读
+
+2026-12-08 在 #16 的 `96b40fa` 基线上用 Windows 国内版 `4.1.123.e61f456f` 实测。正常批次放置两颗 C25804 并连线，关闭重开后原理图和 PCB 均读回 M0_LINK 的 R1.2 与 R2.1。故障批次在第二次放置 R1 时失败，重开后只读回第一颗器件，且只发出一次写调用。两条命令和耗时见 [#17 验证方法](VERIFICATION.md)。
+
 ## 实测原始记录
 
 实际 argv 以下按 Git Bash 引号规则显示，工作目录在 Windows。每条命令前列出“墙钟毫秒 / 进程退出码”，标准输出和非空标准错误单独保留。命令内的工程 UUID、会话 ID、临时路径均属于本次运行。复测时要用新建工程及上一步返回的标识，并把脚本保存至自己的临时目录。墙钟包含进程启动时间，JSON 的 `durationMs` 由客户端计量。

@@ -39,6 +39,19 @@ cargo test --locked -p nexteda-eda --test client isolated_project -- --ignored -
 
 预期 1 项通过。测试通过隐藏会话新建工程，先请求不存在的板，并用事务日志中的路径核对失败副本已删除。随后复制实际板，向测试源工程写入 `external-edit`，核对交付被拒且副本仍可检查。用例成功时检查自建目录身份和活动会话，再删除本轮的源和副本。测试输出的 `journal` 目录保留 `transactions.jsonl`，失败时可用其中的 `fork`、`checkpoint` 和会话记录定位工程。
 
+### 嘉立创EDA 写入与重开回读（#17）
+
+使用与 #16 相同的客户端和环境变量，在工作区根目录分别运行以下命令。
+
+| 命令 | 实测结果（Windows 国内版 4.1.123.e61f456f，半离线） |
+| --- | --- |
+| `cargo test --locked -p nexteda-eda --test round_trip schematic_round_trip -- --ignored --exact --nocapture` | 133.11 秒。重开后原理图与 PCB 网表均读回 M0_LINK 上的 R1.2、R2.1，DRC 返回两条带坐标的违规。 |
+| `cargo test --locked -p nexteda-eda --test partial partial_batch_is_reconciled_and_not_replayed -- --ignored --exact --nocapture` | 62.23 秒。重复 R1 的批次报错，重开只读回一个 C25804 的 R1，日志有一次写入、一次对账且无交付记录。 |
+
+两个用例均检查自有会话记录已清理，事务日志目录见测试输出。
+
+同步 #41（`3450963`）后，使用 `nexteda-eda` 和 `NEXTEDA_EDA_CLI` 复跑上述用例。重开回读耗时 119.20 秒，原理图和 PCB 的 M0_LINK 均为 R1.2、R2.1，DRC 返回两条带坐标的违规。部分写入对账耗时 60.76 秒，重开只读回一个 R1，日志没有重放写入。
+
 ### 实现记录（#1）
 
 工作区包含核心可执行文件和预留的协议库。Windows 本机使用 Rust 1.96.0 通过以上三项检查，版本集成测试 1 个通过，手工运行输出 `resonance-core 0.1.0`。
