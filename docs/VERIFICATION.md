@@ -100,7 +100,7 @@ git diff --no-index --exit-code -- sidecar/schema "$out/sidecar/schema"
 
 ### 实现记录（#7）
 
-2026-12-08，Windows 11、Node 24.10.0、pnpm 10.30.3，在本地合并 #39、#19 的底座上：
+2026-12-08，Windows 11、Node 24.10.0、pnpm 10.30.3，叠在已 rebase 到含 #19 的 main 的 #39 上：
 
 - `pnpm lint`、`pnpm typecheck` 通过；`pnpm test` 19 项通过，连跑 4 次都过（约 3 s，其中剧本测试各 0.4–0.8 s，花在 mock 的流式间隔上）；`pnpm build` 出 `out/main/mock-core.js`。
 - `pnpm exec playwright test` 1 项通过（2.4 s）：真窗口里主进程借 Electron 自带的 Node 拉起 mock，标题栏显示「核心 mock-core 0.1.0」。
@@ -108,4 +108,3 @@ git diff --no-index --exit-code -- sidecar/schema "$out/sidecar/schema"
 - `electron-builder --dir` 后列 `app.asar`：只有 `out/main/index.js`、预加载和渲染层，没有 `mock-core.js`。
 - 关了 RunAsNode 的 `NextEDA.exe` 带 `ELECTRON_RUN_AS_NODE=1 -e "console.log(42)"` 启动：没输出 42，5 s 后进程还在并开出 NextEDA 窗口，说明安装包里借外壳跑 mock 会再开一个应用，所以 `app.isPackaged` 时直接拒绝 `--core=mock`。
 - 没验：`pnpm dev -- --core=mock` 没看界面（和 `out/` 走同一段主进程代码，只差渲染层地址）；安装包里 `--core=mock` 的提示文字没看（fuses 关了调试口，Playwright 连不上）；Linux 上没跑。
-

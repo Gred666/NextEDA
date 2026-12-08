@@ -14,9 +14,8 @@
 
 ## Node 直接跑 `.ts` 会先按 CommonJS 解析（2026-12-08）
 
-`apps/desktop/package.json` 没写 `"type"`。Node 24 跑带 `import` 的 `.ts` 时先按 CommonJS 解析失败、再按 ES 模块重解析，并在 stderr 打 `MODULE_TYPELESS_PACKAGE_JSON` 警告。单测要直接跑的入口（mock 核心）用 `.mts`。不改 `"type"`：那会把主进程产物一起变成 ES 模块。
+`apps/desktop/package.json` 没写 `"type"`。Node 24 跑带 `import` 的 `.ts` 时先按 CommonJS 解析失败、再按 ES 模块重解析，并在 stderr 打 `MODULE_TYPELESS_PACKAGE_JSON` 警告。单测要直接跑的入口（mock 核心）用 `.mts`。不改 `"type"`：那会把主进程产物一起变成 ES 模块。同样的原因，这类入口从生成的 `src/protocol/generated/index.ts` 只做类型导入；要用 `RpcErrorCode` 这类值时，自己写值、用 `typeof` 标注类型，让编译器和生成物核对。
 
 ## `node -e <脚本> --version` 打印的是 Node 版本（2026-12-08）
 
 `-e` 后面的 `--version` 仍被 Node 当成自己的选项。测试里用 `node -e` 冒充核心时，参数整组由测试给，`probeVersion` 不再自动追加 `--version`。
-

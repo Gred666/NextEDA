@@ -1,6 +1,13 @@
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Approval, CoreEvent, Id, TurnEnd } from "../protocol/generated";
+import {
+  type Approval,
+  type CoreEvent,
+  type Id,
+  PROTOCOL_VERSION,
+  RpcErrorCode,
+  type TurnEnd,
+} from "../protocol/generated";
 import { type CoreCommand, coreCommand } from "./core";
 import { type CoreSession, openSession } from "./session";
 
@@ -42,8 +49,8 @@ function connect(core: CoreCommand = mock, maxLineBytes?: number) {
 
 /** 握手、开线程、开一轮，返回该轮的编号 */
 async function startTurn(session: CoreSession, input: string) {
-  expect(await session.request("initialize", { supportedVersions: [1] })).toMatchObject({
-    result: { version: 1 },
+  expect(await session.request("initialize", { supportedVersions: [PROTOCOL_VERSION] })).toMatchObject({
+    result: { version: PROTOCOL_VERSION },
   });
   const thread = await session.request("thread/start", {});
   if (!("result" in thread)) throw new Error(thread.error.message);
@@ -95,7 +102,11 @@ describe("mock 剧本", () => {
     const { session, seen, waitFor } = connect();
     const ids = await startTurn(session, "这次让它出错");
     const end = await waitFor("turn/completed");
-    expect(end.params).toMatchObject({ ...ids, status: "failed", error: { code: 1004 } });
+    expect(end.params).toMatchObject({
+      ...ids,
+      status: "failed",
+      error: { code: RpcErrorCode.EXECUTION_FAILED },
+    });
     const [item] = texts(seen, ids);
     expect(item?.streamed).not.toBe("");
     expect(item?.completed).toBeUndefined();
@@ -110,7 +121,9 @@ describe("mock 剧本", () => {
 
     session.answer(ask.id, "allow");
     // 同一连接按行顺序处理：下一条请求的回复到了，说明旧审批回复已处理完且没引出任何事件
-    expect(await session.request("turn/cancel", ids)).toMatchObject({ error: { code: 1002 } });
+    expect(await session.request("turn/cancel", ids)).toMatchObject({
+      error: { code: RpcErrorCode.STATE_CONFLICT },
+    });
     expect(seen.at(-1)?.method).toBe("turn/completed");
     expect(ending(seen)).toHaveLength(1);
   });
@@ -129,16 +142,18 @@ describe("mock 剧本", () => {
 
   it("握手前调用、无共同版本、线程正忙、线程不存在都回对应错误码", async () => {
     const { session } = connect();
-    expect(await session.request("thread/start", {})).toMatchObject({ error: { code: 1002 } });
-    expect(await session.request("initialize", { supportedVersions: [2] })).toMatchObject({
-      error: { code: 1001 },
+    expect(await session.request("thread/start", {})).toMatchObject({
+      error: { code: RpcErrorCode.STATE_CONFLICT },
+    });
+    expect(await session.request("initialize", { supportedVersions: [PROTOCOL_VERSION + 1] })).toMatchObject({
+      error: { code: RpcErrorCode.UNSUPPORTED_VERSION },
     });
     const { threadId } = await startTurn(session, "第一轮");
     expect(await session.request("turn/start", { threadId, input: "第二轮" })).toMatchObject({
-      error: { code: 1002 },
+      error: { code: RpcErrorCode.STATE_CONFLICT },
     });
     expect(await session.request("turn/start", { threadId: "nope", input: "x" })).toMatchObject({
-      error: { code: 1003 },
+      error: { code: RpcErrorCode.TARGET_NOT_FOUND },
     });
   });
 });
@@ -180,7 +195,7 @@ describe("按行收发", () => {
 
   it("核心崩溃时未决请求被拒绝，断开只报一次", async () => {
     const { session, closed } = connect(fake("process.stdin.once('data', () => process.exit(3));"));
-    await expect(session.request("initialize", { supportedVersions: [1] })).rejects.toThrow(
+    await expect(session.request("initialize", { supportedVersions: [PROTOCOL_VERSION] })).rejects.toThrow(
       "核心已退出（3）",
     );
     expect(closed).toEqual(["核心已退出（3）"]);

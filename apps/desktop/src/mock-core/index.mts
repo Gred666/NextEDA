@@ -13,21 +13,25 @@ import type {
   FromCore,
   FromDesktop,
   Id,
+  PROTOCOL_VERSION,
   Reply,
   RpcError,
+  RpcErrorCode,
 } from "../protocol/generated";
 
 const NAME_VERSION = "mock-core 0.1.0";
-const PROTOCOL_VERSION = 1;
 const FAIL_WORD = "出错";
 
-// 错误码照 docs/协议.md 手抄；#19 把它们导出到生成物后改为引用
-const PARSE_ERROR = -32700;
-const METHOD_NOT_FOUND = -32601;
-const NO_COMMON_VERSION = 1001;
-const STATE_CONFLICT = 1002;
-const NOT_FOUND = 1003;
-const RUN_FAILED = 1004;
+// Node 直接跑本文件时，从生成的 .ts 导入值会触发 CommonJS 重解析（见 docs/PITFALLS/desktop.md），
+// 所以只导入类型、在这里写值；类型标注取自生成物，值和协议对不上就编译失败
+type Code = typeof RpcErrorCode;
+const VERSION: typeof PROTOCOL_VERSION = 1;
+const PARSE_ERROR: Code["PARSE_ERROR"] = -32700;
+const METHOD_NOT_FOUND: Code["METHOD_NOT_FOUND"] = -32601;
+const UNSUPPORTED_VERSION: Code["UNSUPPORTED_VERSION"] = 1001;
+const STATE_CONFLICT: Code["STATE_CONFLICT"] = 1002;
+const TARGET_NOT_FOUND: Code["TARGET_NOT_FOUND"] = 1003;
+const EXECUTION_FAILED: Code["EXECUTION_FAILED"] = 1004;
 
 // 每 30 ms 吐 2 个字，约 67 字/秒，接近模型流式输出；间隔也给「中途取消」留出机会
 const DELTA_INTERVAL_MS = 30;
@@ -126,16 +130,16 @@ async function editScript(turn: Turn): Promise<void> {
 
 async function failScript(turn: Turn): Promise<void> {
   await stream(turn, "正在读取 R1 所在的原理图页", false);
-  end(turn, { status: "failed", error: { code: RUN_FAILED, message: "模型服务连接中断" } });
+  end(turn, { status: "failed", error: { code: EXECUTION_FAILED, message: "模型服务连接中断" } });
 }
 
 function handshake(id: Id, supportedVersions: number[]): void {
   if (negotiated) fail(id, STATE_CONFLICT, "已经握过手");
-  else if (!supportedVersions.includes(PROTOCOL_VERSION)) {
-    fail(id, NO_COMMON_VERSION, `没有共同的协议版本，mock 核心支持 v${PROTOCOL_VERSION}`);
+  else if (!supportedVersions.includes(VERSION)) {
+    fail(id, UNSUPPORTED_VERSION, `没有共同的协议版本，mock 核心支持 v${VERSION}`);
   } else {
     negotiated = true;
-    send({ jsonrpc: "2.0", id, result: { version: PROTOCOL_VERSION } });
+    send({ jsonrpc: "2.0", id, result: { version: VERSION } });
   }
 }
 
@@ -146,7 +150,7 @@ function startThread(id: Id): void {
 }
 
 function startTurn(id: Id, threadId: Id, input: string): void {
-  if (!threads.has(threadId)) fail(id, NOT_FOUND, "找不到指定线程");
+  if (!threads.has(threadId)) fail(id, TARGET_NOT_FOUND, "找不到指定线程");
   else if (threads.get(threadId)) fail(id, STATE_CONFLICT, "线程正忙：上一轮还没结束");
   else {
     const turn: Turn = {
@@ -168,7 +172,7 @@ function startTurn(id: Id, threadId: Id, input: string): void {
 
 function cancelTurn(id: Id, threadId: Id, turnId: Id): void {
   const turn = turns.get(turnId);
-  if (!turn || turn.threadId !== threadId) fail(id, NOT_FOUND, "找不到指定轮次");
+  if (!turn || turn.threadId !== threadId) fail(id, TARGET_NOT_FOUND, "找不到指定轮次");
   else if (turn.ended) fail(id, STATE_CONFLICT, "该轮已结束，保留原终态");
   else {
     turn.abort.abort();
