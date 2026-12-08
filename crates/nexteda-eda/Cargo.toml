@@ -1,5 +1,5 @@
 [package]
-name = "resonance-eda"
+name = "nexteda-eda"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

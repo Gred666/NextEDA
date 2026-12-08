@@ -2,13 +2,13 @@ use std::process::Command;
 
 #[test]
 fn version_reports_the_package_version() {
-    let output = Command::new(env!("CARGO_BIN_EXE_resonance-core"))
+    let output = Command::new(env!("CARGO_BIN_EXE_nexteda-core"))
         .arg("--version")
         .output()
-        .expect("run resonance-core");
+        .expect("run nexteda-core");
 
     assert!(output.status.success());
-    let expected = format!("resonance-core {}\n", env!("CARGO_PKG_VERSION"));
+    let expected = format!("nexteda-core {}\n", env!("CARGO_PKG_VERSION"));
     assert_eq!(output.stdout, expected.as_bytes());
     assert!(output.stderr.is_empty());
 }

@@ -113,7 +113,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--measure"]:
         measure()
     else:
-        with tempfile.TemporaryDirectory(prefix="resonance-batch-") as temp:
+        with tempfile.TemporaryDirectory(prefix="nexteda-batch-") as temp:
             build(temp, HERE / "batch.rs")
             subprocess.run(
                 [sys.executable, str(Path(__file__).resolve()), "--measure"],

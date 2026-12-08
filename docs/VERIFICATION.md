@@ -14,7 +14,7 @@
 
 ## 规则包和知识包（#5）
 
-仓库根目录运行 `python -m pip install jsonschema==4.25.1`，再运行 `python crates/resonance-verify/schema/v1/validate.py packs`。Windows 和 Linux CI 验证本地 Draft 2020-12 schema、两份合成包、三种带标点的器件型号与 16 个反例，并逐份检查内容目录中的 `*.pack.json`。只有样例时输出会说明没有正式内容包。包的约定与可用字段见[契约说明](../crates/resonance-verify/schema/v1/README.md)。
+仓库根目录运行 `python -m pip install jsonschema==4.25.1`，再运行 `python crates/nexteda-verify/schema/v1/validate.py packs`。Windows 和 Linux CI 验证本地 Draft 2020-12 schema、两份合成包、三种带标点的器件型号与 16 个反例，并逐份检查内容目录中的 `*.pack.json`。只有样例时输出会说明没有正式内容包。包的约定与可用字段见[契约说明](../crates/nexteda-verify/schema/v1/README.md)。
 
 ## Rust 核心
 
@@ -26,15 +26,15 @@
 | `cargo clippy --locked --all-targets -- -D warnings` | 所有目标检查通过，零警告。 |
 | `cargo test --locked` | 所有测试通过；版本集成测试启动真实的核心进程，检查退出码、标准输出和标准错误。 |
 
-手工检查可执行文件时运行 `cargo run --locked --quiet -p resonance-core -- --version`，预期输出 `resonance-core <工作区版本>`（`#33` 完成后随 crate 改名更新）。
+手工检查可执行文件时运行 `cargo run --locked --quiet -p nexteda-core -- --version`，预期输出 `nexteda-core <工作区版本>`。
 
 ### 嘉立创EDA 隔离工程（#16）
 
 Windows 国内版 4.1.123.e61f456f 在半离线模式运行时，从仓库根目录执行下列命令。若客户端安装在其他位置，请替换第一行路径。
 
 ```powershell
-$env:RESONANCE_EDA_CLI = 'D:/lceda-pro/lceda-pro.exe'
-cargo test --locked -p resonance-eda --test client isolated_project -- --ignored --exact --nocapture
+$env:NEXTEDA_EDA_CLI = 'D:/lceda-pro/lceda-pro.exe'
+cargo test --locked -p nexteda-eda --test client isolated_project -- --ignored --exact --nocapture
 ```
 
 预期 1 项通过。测试通过隐藏会话新建工程，先请求不存在的板，并用事务日志中的路径核对失败副本已删除。随后复制实际板，向测试源工程写入 `external-edit`，核对交付被拒且副本仍可检查。用例成功时检查自建目录身份和活动会话，再删除本轮的源和副本。测试输出的 `journal` 目录保留 `transactions.jsonl`，失败时可用其中的 `fork`、`checkpoint` 和会话记录定位工程。
@@ -43,21 +43,25 @@ cargo test --locked -p resonance-eda --test client isolated_project -- --ignored
 
 工作区包含核心可执行文件和预留的协议库。Windows 本机使用 Rust 1.96.0 通过以上三项检查，版本集成测试 1 个通过，手工运行输出 `resonance-core 0.1.0`。
 
+### 更名验证（#33）
+
+Windows 使用 Rust 1.96.0 通过上表三项检查。5 个测试通过，1 个子进程超时夹具有意标记为忽略。手工运行得到 `nexteda-core 0.1.0`。使用 jsonschema 4.25.1 通过 2 个合成包、3 个器件型号变体和 16 个反例。主干基线没有 `packs/` 目录，另以包维护工作树的 `10915ea` 提交运行同一校验器，两份知识包均通过。
+
 ## 核心协议（#3）
 
 在仓库根目录重新生成两端契约：
 
 ```sh
-cargo run --locked -p resonance-protocol --bin generate-protocol
+cargo run --locked -p nexteda-protocol --bin generate-protocol
 ```
 
 TypeScript 类型统一写入 `apps/desktop/src/protocol/generated/index.ts`，侧车的 Draft 2020-12 JSON Schema 写入 `sidecar/schema/protocol.json`。需要核对提交时，可在 Git Bash 或 Linux 上生成到空目录再比较：
 
 ```bash
 out=$(mktemp -d)
-cargo run --locked -p resonance-protocol --bin generate-protocol -- "$out"
+cargo run --locked -p nexteda-protocol --bin generate-protocol -- "$out"
 git diff --no-index --exit-code -- apps/desktop/src/protocol/generated "$out/apps/desktop/src/protocol/generated"
 git diff --no-index --exit-code -- sidecar/schema "$out/sidecar/schema"
 ```
 
-两个目录比对均应无输出且返回 0。CI 在 Windows 和 Ubuntu 执行相同比对，过期文件和漏提交的文件也会产生差异。运行 `cargo test --locked -p resonance-protocol --test contract`，预期 5 个测试通过，包含从 [协议文档](协议.md) 读取示例并按发送方向逐条往返。
+两个目录比对均应无输出且返回 0。CI 在 Windows 和 Ubuntu 执行相同比对，过期文件和漏提交的文件也会产生差异。运行 `cargo test --locked -p nexteda-protocol --test contract`，预期 5 个测试通过，包含从 [协议文档](协议.md) 读取示例并按发送方向逐条往返。

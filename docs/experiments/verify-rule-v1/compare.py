@@ -2,7 +2,7 @@
 # requires-python = ">=3.12,<3.13"
 # dependencies = ["wasmtime==51.0.0"]
 # ///
-"""Reproduce the isolated rule-backend comparison for Resonance issue #5."""
+"""Reproduce the isolated rule-backend comparison for NextEDA issue #5."""
 
 import ctypes
 import hashlib
@@ -187,7 +187,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--measure"]:
         measure()
     else:
-        with tempfile.TemporaryDirectory(prefix="resonance-rule-") as temp:
+        with tempfile.TemporaryDirectory(prefix="nexteda-rule-") as temp:
             build(temp)
             # The child releases the native library before the parent removes it.
             subprocess.run(

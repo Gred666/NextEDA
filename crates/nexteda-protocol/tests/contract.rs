@@ -1,4 +1,4 @@
-use resonance_protocol::{
+use nexteda_protocol::{
     ApprovalReply, FromCore, FromDesktop, Initialize, Reply, SidecarMessage, error_code,
 };
 use serde::{Serialize, de::DeserializeOwned};

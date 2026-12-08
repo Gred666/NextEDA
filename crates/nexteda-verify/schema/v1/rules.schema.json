@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:resonance:pack:v1:rules",
+  "$id": "urn:nexteda:pack:v1:rules",
   "title": "Registered rule pack v1",
   "type": "object",
   "additionalProperties": false,
@@ -8,19 +8,19 @@
   "properties": {
     "formatVersion": { "const": 1 },
     "kind": { "const": "rules" },
-    "id": { "$ref": "urn:resonance:pack:v1:common#/$defs/id" },
-    "version": { "$ref": "urn:resonance:pack:v1:common#/$defs/version" },
-    "engineVersion": { "$ref": "urn:resonance:pack:v1:common#/$defs/version" },
+    "id": { "$ref": "urn:nexteda:pack:v1:common#/$defs/id" },
+    "version": { "$ref": "urn:nexteda:pack:v1:common#/$defs/version" },
+    "engineVersion": { "$ref": "urn:nexteda:pack:v1:common#/$defs/version" },
     "derivers": {
       "description": "Deriver IDs mapped to exact versions.",
       "type": "object",
-      "propertyNames": { "$ref": "urn:resonance:pack:v1:common#/$defs/id" },
-      "additionalProperties": { "$ref": "urn:resonance:pack:v1:common#/$defs/version" }
+      "propertyNames": { "$ref": "urn:nexteda:pack:v1:common#/$defs/id" },
+      "additionalProperties": { "$ref": "urn:nexteda:pack:v1:common#/$defs/version" }
     },
     "rules": {
       "type": "object",
       "minProperties": 1,
-      "propertyNames": { "$ref": "urn:resonance:pack:v1:common#/$defs/id" },
+      "propertyNames": { "$ref": "urn:nexteda:pack:v1:common#/$defs/id" },
       "additionalProperties": { "$ref": "#/$defs/rule" }
     }
   },
@@ -31,18 +31,18 @@
       "additionalProperties": false,
       "required": ["version", "description", "severity", "scope", "appliesWhen", "check", "measuredFact", "minimumNm", "sources", "examples"],
       "properties": {
-        "version": { "$ref": "urn:resonance:pack:v1:common#/$defs/version" },
-        "description": { "$ref": "urn:resonance:pack:v1:common#/$defs/text" },
+        "version": { "$ref": "urn:nexteda:pack:v1:common#/$defs/version" },
+        "description": { "$ref": "urn:nexteda:pack:v1:common#/$defs/text" },
         "severity": { "enum": ["blocker", "error", "warning", "info"] },
         "scope": { "const": "netPair" },
-        "appliesWhen": { "description": "ID of a boolean fact on the target.", "$ref": "urn:resonance:pack:v1:common#/$defs/id" },
+        "appliesWhen": { "description": "ID of a boolean fact on the target.", "$ref": "urn:nexteda:pack:v1:common#/$defs/id" },
         "check": { "const": "core.minimum-length.v1" },
-        "measuredFact": { "$ref": "urn:resonance:pack:v1:common#/$defs/id" },
+        "measuredFact": { "$ref": "urn:nexteda:pack:v1:common#/$defs/id" },
         "minimumNm": { "$ref": "#/$defs/distance" },
         "sources": {
           "type": "array", "minItems": 1, "uniqueItems": true,
           "items": {
-            "$ref": "urn:resonance:pack:v1:common#/$defs/source",
+            "$ref": "urn:nexteda:pack:v1:common#/$defs/source",
             "properties": { "kind": { "enum": ["datasheet", "standard", "process", "requirement", "measurement", "verification"] } }
           }
         },
