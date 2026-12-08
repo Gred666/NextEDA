@@ -38,7 +38,7 @@ NextEDA 面向真实硬件工程流程，核心原则是**模型出方案，规�
 
 **开发中（早期骨架与基础链路阶段），尚无面向用户的完整可运行功能。**
 
-- 已完成架构设计（[docs/架构设计.md](docs/架构设计.md)）、决策记录（[docs/决策记录.md](docs/决策记录.md)）与三方协作规范（[docs/协作.md](docs/协作.md)）。
+- 已完成架构设计（[docs/架构设计.md](docs/架构设计.md)）、决策记录（[docs/决策记录.md](docs/决策记录.md)）与工程约定（[docs/ENGINEERING.md](docs/ENGINEERING.md)）。
 - 正在按依赖推进 M0–M1 基础工程骨架与官方 CLI 实测；各里程碑的实测进展与证据见 [docs/验收表.md](docs/验收表.md)。
 - 本文件只记录已实测的能力，不虚构尚未实现的功能或指标。
 
@@ -58,7 +58,7 @@ NextEDA 面向真实硬件工程流程，核心原则是**模型出方案，规�
 | `sidecar/` | Python 侧车：数据手册双解析器与页码溯源、ngspice 仿真运行器与行为模型拟合 | Antigravity |
 | `packs/` | 内置规则包与电工知识包内容 | Antigravity |
 | `testcases/` | 验收与回归测试用例（用例 1–7）、判据与参考板资料 | Antigravity |
-| `docs/` | 架构设计、决策记录、协作规范、验收表、踩坑记录与功能文档 | 见 [AGENTS.md](AGENTS.md) |
+| `docs/` | 架构设计、决策记录、工程约定、验收表、踩坑记录与功能文档 | 见 [AGENTS.md](AGENTS.md) |
 
 ## 多智能体协作
 
@@ -68,7 +68,7 @@ NextEDA 面向真实硬件工程流程，核心原则是**模型出方案，规�
 - **契约先行**：核心与桌面端、核心与 Python 侧车之间统一通过 stdio JSON-RPC 通信，类型与 JSON Schema 由 `crates/resonance-protocol` 单点生成，契约变更走 `contract` PR。
 - **交叉审查**：不审自己的 PR（Claude Code → Antigravity，Codex → Claude Code，Antigravity → Codex），所有提交与 PR 均记录 `Agent:` 与 `Model:` trailer。
 
-详细流程、工作区设置与规则依据见 [docs/协作.md](docs/协作.md)。
+工程约定与验证方法见 [docs/ENGINEERING.md](docs/ENGINEERING.md) 与 [docs/VERIFICATION.md](docs/VERIFICATION.md)。
 
 ## 开源协议
 

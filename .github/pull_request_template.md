@@ -2,7 +2,7 @@
 标题：<type>(<scope>): <summary>，英文，整行不超过 72 个字符。
 Squash 合并后，标题和这份正文就是 main 上那个提交的标题和正文：最后的 Agent、Model 两行会变成它的 trailer，
 所以它们必须留在正文最末尾（CI 会查）。工具自己加的署名放在它们前面。
-规矩见 AGENTS.md「Git、PR 与审查」，命令见 docs/协作.md「日常流程」。
+规矩见 AGENTS.md「Git、PR 与审查」。
 填完把这些注释都删掉：Squash 时它们可能原样进 main 的提交信息。
 -->
 
