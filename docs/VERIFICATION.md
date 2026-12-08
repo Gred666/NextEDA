@@ -76,14 +76,15 @@ git diff --no-index --exit-code -- sidecar/schema "$out/sidecar/schema"
 | --- | --- |
 | `pnpm lint` | Biome 检查和格式都过，退出码 0。 |
 | `pnpm typecheck` | 主进程、预加载和渲染层两套 tsconfig 都零错误。 |
-| `pnpm test` | Vitest 全过：核心版本探测的成功、退出码非 0、看不懂的输出、超时、输出超上限、找不到可执行文件。 |
+| `pnpm test` | Vitest 全过：核心版本探测的成功、退出码非 0、看不懂的输出、超时、输出超上限、找不到可执行文件；会话客户端连 mock 子进程跑正常、审批被拒、出错、等审批时取消、流式中途取消五条剧本和错误码；按行切分（半行、粘包、CRLF、跨块多字节字符）、超长单行、非 JSON 行、核心崩溃、找不到核心。 |
 | `pnpm build` | electron-vite 构建出 `out/`；渲染层 HTML 带 CSP。 |
-| `pnpm exec playwright test` | 先 `pnpm build`。真窗口里：标题 NextEDA；`contextIsolation`、`sandbox` 开，`nodeIntegration` 关；渲染层只看得到 `nexteda.coreVersion`，没有 `require`；CSP 挡住外网请求；控制台无错误。 |
+| `pnpm exec playwright test` | 先 `pnpm build`。真窗口里：标题 NextEDA；`contextIsolation`、`sandbox` 开，`nodeIntegration` 关；渲染层只看得到 `nexteda.coreVersion`，没有 `require`；CSP 挡住外网请求；控制台无错误；用 `--core=mock` 启动，标题栏显示「核心 mock-core 0.1.0」。 |
 
 手工检查：
 
 - `pnpm dev`：打开 NextEDA 窗口，开发服务器在 `localhost:5173`。
-- `pnpm dev -- --core=<核心可执行文件>`：标题栏右边显示「核心 <名字> <版本>」；不给 `--core` 时显示「核心没连上：没有指定核心」。
+- `pnpm dev -- --core=<核心可执行文件>`：标题栏右边显示「核心 <名字> <版本>」；`--core=mock` 显示「核心 mock-core 0.1.0」；不给 `--core` 时显示「核心没连上：没有指定核心」。
+- mock 核心单独跑：`node src/mock-core/index.mts`，往 stdin 按行贴 `docs/协议.md` 里的桌面报文，stdout 按协议回放。
 - `pnpm dist`：在 `dist/` 出 Windows x64 按用户安装包（NSIS，不签名）。用 `node_modules/.pnpm/@electron+fuses@*/node_modules/@electron/fuses/dist/bin.js read --app dist/win-unpacked/NextEDA.exe` 核对 RunAsNode、NODE_OPTIONS、命令行调试三个开关都是 Disabled。
 
 ### 实现记录（#6）
@@ -96,3 +97,15 @@ git diff --no-index --exit-code -- sidecar/schema "$out/sidecar/schema"
 - `pnpm dev` 2 s 内出现标题为 NextEDA 的窗口。
 - `pnpm dist` 出 `NextEDA Setup 0.1.0.exe`，121,621,192 字节；fuses 读出 RunAsNode、EnableNodeOptionsEnvironmentVariable、EnableNodeCliInspectArguments 为 Disabled，asar 完整性校验和只从 asar 加载为 Enabled；`dist/win-unpacked/NextEDA.exe` 启动 6 s 后窗口仍在。
 - 没验：安装包没在干净机器上装过；1.25 / 1.5 倍缩放和深色没看（骨架只有一条标题栏）。
+
+### 实现记录（#7）
+
+2026-12-08，Windows 11、Node 24.10.0、pnpm 10.30.3，在本地合并 #39、#19 的底座上：
+
+- `pnpm lint`、`pnpm typecheck` 通过；`pnpm test` 19 项通过，连跑 4 次都过（约 3 s，其中剧本测试各 0.4–0.8 s，花在 mock 的流式间隔上）；`pnpm build` 出 `out/main/mock-core.js`。
+- `pnpm exec playwright test` 1 项通过（2.4 s）：真窗口里主进程借 Electron 自带的 Node 拉起 mock，标题栏显示「核心 mock-core 0.1.0」。
+- 类型约束：把 mock 的终态写成 `rejected`、把 `turnId` 写成 `turn`，`tsc` 分别报 TS2322，改回后通过。
+- `electron-builder --dir` 后列 `app.asar`：只有 `out/main/index.js`、预加载和渲染层，没有 `mock-core.js`。
+- 关了 RunAsNode 的 `NextEDA.exe` 带 `ELECTRON_RUN_AS_NODE=1 -e "console.log(42)"` 启动：没输出 42，5 s 后进程还在并开出 NextEDA 窗口，说明安装包里借外壳跑 mock 会再开一个应用，所以 `app.isPackaged` 时直接拒绝 `--core=mock`。
+- 没验：`pnpm dev -- --core=mock` 没看界面（和 `out/` 走同一段主进程代码，只差渲染层地址）；安装包里 `--core=mock` 的提示文字没看（fuses 关了调试口，Playwright 连不上）；Linux 上没跑。
+
