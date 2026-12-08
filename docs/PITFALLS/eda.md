@@ -5,6 +5,7 @@
 | 现象 | 复现证据 | 处理 |
 | --- | --- | --- |
 | 能打开会话，立即查询却没有图页 | `reopen` 返回 sessionId 后，`snap-after` 取列表失败。另一次刚重开时 `waitForReady` 返回 false，稍后成功。友好名还变了大小写。 | 按返回的会话和工程 UUID 对账，给工程树和图页分别设有界等待。 |
+| 原理图选择不存在的 ID 也可能返回成功 | #32 对不存在的 ID 调用 `SCH_SelectControl.doSelectPrimitives` 返回 true，实际选中列表为空。 | 读选中列表核对图元 ID，再确认缩放视口。 |
 | 一开始是空列表，随后有两块板 | `project-info` 读到空列表，显式建板后 `board` 返回 Board2，列表含 Board1、Board2。 | 用创建动作返回的板名检查原理图、PCB 的归属，避免拿第一项。 |
 | 检查执行成功，板仍有 7 条违规 | `drc-vias` 的进程退出码为 0、外层 ok 为 true、failedItems 为 0，state 为 failed，violations 有 7 条。 | 解析业务结果并保留明细。 |
 | 编辑器保存后可能把清单文件名转为小写 | #43 夹具重开后，Windows 读到小写 `.eprj3` 主名，父目录仍保留原大小写。 | 让文件系统解析目录同名的清单路径，确认与源清单相同后才复制。 |

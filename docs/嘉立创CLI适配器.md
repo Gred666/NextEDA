@@ -48,6 +48,27 @@
 
 本次已验证 Windows 国内版 4.1.123 的 M0 操作。国际版、macOS/Linux、最低版本 4.1.118、非金属化钻孔、与工厂标准叠层的匹配、各类违规是否都有坐标，以及 Rust 转 SPICE 的正确性均未验证。实验中的故障板仅用于验证检查和导出。
 
+## #32 图元定位实测
+
+2026-12-08 用嘉立创EDA 国内版 `4.1.123.e61f456f`、Windows 半离线版测试。夹具由 [#43 的 `a18d24a`](https://github.com/Gred666/NextEDA/commit/a18d24a8996f65f41da38546604beb784db91516) 生成，含两个 C25804 电阻和 M0_LINK。探针先读同一副本，再关闭重开独立隐藏会话重复读取。两次的工程、原理图页和 PCB 页 ID、器件 ID、原理图引脚与导线、两端网表逐项相等。工程目录中的文件内容和集合哈希对比无变化。
+
+| 位置字段 | R1 实测值 |
+| --- | --- |
+| 原理图图元 ID | `fd2c9c87f64ac7c2` |
+| 原理图符号体包围盒 | 与两个引脚记录中的 `bodyBBox` 一致，左下角 (210, 196)，右上角 (230, 204)，用编辑器原始单位。 |
+| PCB 图元 ID | `18e370121a8d8c97` |
+| PCB 定位 | 锚点 (57.531, −225.8584)，图层 1，旋转 0。包围盒仍待核验。 |
+
+两次均按 R1 的 ID 选中正确图元，`zoomToSelectedPrimitives` 返回视口边界。传入不存在的 ID 后，原理图接口仍返回 `true`，PCB 接口返回 `false`，两边实际选中列表均为空。调用方应以回读的选中 ID 核实定位结果。原理图与 PCB 使用各自的图元 ID，推荐将页或层与适配器标识一并保留。隐藏会话覆盖本次 ID 回读和缩放返回值，可见窗口的视觉高亮、多页工程及图元编辑后的 ID 稳定性待实测。
+
+复现时使用 Python 3.12。在上述夹具提交的工作树将 `NEXTEDA_EDA_CLI` 设为已安装的 CLI 路径，再运行 `cargo test --locked -p nexteda-eda --test round_trip schematic_round_trip -- --ignored --exact --nocapture`，记录输出的日志路径。以下命令在本实验分支根目录执行，`$fixture` 指向夹具工作树，`$journal` 指向输出目录内的 `transactions.jsonl`。
+
+```powershell
+python -B docs/experiments/eda-object-location/probe.py --cli D:/lceda-pro/lceda-pro.exe --fixture-worktree $fixture --journal $journal
+```
+
+输出保留每次探测的快照、选中列表和视口。夹具来自单页双端网络的隔离实机用例，探针只打开这个用例刚交付的工作副本。
+
 ## 方案（#4 采用）
 
 **范围。** 在 `crates/` 做内置适配器，通过核心暴露打开、读设计、应用改动、检查、导出五类操作。#4 交付能重跑本文夹具的 Windows 链路。M1 插件宿主通过同一端口接入；模型只提供器件和连接意图，核心提供已校验的几何、目标工程及许可范围。设计依据为 D15、D19、D20、D33、D34。
