@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:resonance:pack:v1:rules",
+  "title": "Registered rule pack v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["formatVersion", "kind", "id", "version", "engineVersion", "derivers", "rules"],
+  "properties": {
+    "formatVersion": { "const": 1 },
+    "kind": { "const": "rules" },
+    "id": { "$ref": "urn:resonance:pack:v1:common#/$defs/id" },
+    "version": { "$ref": "urn:resonance:pack:v1:common#/$defs/version" },
+    "engineVersion": { "$ref": "urn:resonance:pack:v1:common#/$defs/version" },
+    "derivers": {
+      "description": "Deriver IDs mapped to exact versions.",
+      "type": "object",
+      "propertyNames": { "$ref": "urn:resonance:pack:v1:common#/$defs/id" },
+      "additionalProperties": { "$ref": "urn:resonance:pack:v1:common#/$defs/version" }
+    },
+    "rules": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "$ref": "urn:resonance:pack:v1:common#/$defs/id" },
+      "additionalProperties": { "$ref": "#/$defs/rule" }
+    }
+  },
+  "$defs": {
+    "distance": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "description", "severity", "scope", "appliesWhen", "check", "measuredFact", "minimumNm", "sources", "examples"],
+      "properties": {
+        "version": { "$ref": "urn:resonance:pack:v1:common#/$defs/version" },
+        "description": { "$ref": "urn:resonance:pack:v1:common#/$defs/text" },
+        "severity": { "enum": ["blocker", "error", "warning", "info"] },
+        "scope": { "const": "netPair" },
+        "appliesWhen": { "description": "ID of a boolean fact on the target.", "$ref": "urn:resonance:pack:v1:common#/$defs/id" },
+        "check": { "const": "core.minimum-length.v1" },
+        "measuredFact": { "$ref": "urn:resonance:pack:v1:common#/$defs/id" },
+        "minimumNm": { "$ref": "#/$defs/distance" },
+        "sources": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": {
+            "$ref": "urn:resonance:pack:v1:common#/$defs/source",
+            "properties": { "kind": { "enum": ["datasheet", "standard", "process", "requirement", "measurement", "verification"] } }
+          }
+        },
+        "examples": {
+          "description": "Applicable fixtures, specified by their measured distances in nm.",
+          "type": "object", "additionalProperties": false, "required": ["pass", "fail"],
+          "properties": { "pass": { "$ref": "#/$defs/distance" }, "fail": { "$ref": "#/$defs/distance" } }
+        }
+      }
+    }
+  }
+}

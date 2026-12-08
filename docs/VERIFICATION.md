@@ -12,6 +12,10 @@
 | 目录所有权边界 | `bash .github/scripts/check-pr.sh paths origin/main HEAD <当前分支名> "<标签列表>"` | 退出码 0，未越界改动别家目录或未授权的受保护治理文件。 |
 | PR 标题格式 | `bash .github/scripts/check-pr.sh title "<PR 标题>"` | 退出码 0，符合 Conventional Commits 且 ≤ 72 字符。 |
 
+## 规则包和知识包（#5）
+
+仓库根目录运行 `python -m pip install jsonschema==4.25.1`，再运行 `python crates/resonance-verify/schema/v1/validate.py packs`。Windows 和 Linux CI 验证本地 Draft 2020-12 schema、两份合成包、三种带标点的器件型号与 16 个反例，并逐份检查内容目录中的 `*.pack.json`。只有样例时输出会说明没有正式内容包。包的约定与可用字段见[契约说明](../crates/resonance-verify/schema/v1/README.md)。
+
 ## Rust 核心
 
 在仓库根目录使用 rustup 提供的 Cargo。`rust-toolchain.toml` 固定编译器版本并指定 rustfmt 和 Clippy。本机和 GitHub Actions 的 Windows、Linux 作业使用同一组命令：

@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:resonance:pack:v1:common",
+  "$defs": {
+    "text": { "type": "string", "pattern": "\\S" },
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+    "version": {
+      "description": "An exact SemVer release, including optional prerelease and build identifiers.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "document", "revision"],
+      "properties": {
+        "kind": { "enum": ["datasheet", "standard", "process", "requirement", "measurement", "verification", "user", "inference"] },
+        "document": { "$ref": "#/$defs/text" },
+        "revision": { "$ref": "#/$defs/text" },
+        "page": { "type": "integer", "minimum": 1 },
+        "locator": { "$ref": "#/$defs/text" }
+      },
+      "if": { "properties": { "kind": { "const": "datasheet" } } },
+      "then": { "required": ["page"] },
+      "else": { "required": ["locator"] }
+    }
+  }
+}
