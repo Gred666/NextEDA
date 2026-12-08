@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "entries": {
     "FIXTURE-K01": {
-      "author": "Resonance test fixture",
+      "author": "NextEDA test fixture",
       "license": "CC0-1.0",
       "sharingRights": "original",
       "scope": { "circuitCondition": "Synthetic pair with an absent clearance measurement." },

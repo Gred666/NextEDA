@@ -11,7 +11,7 @@
 
 ```sh
 python -m pip install jsonschema==4.25.1
-python crates/resonance-verify/schema/v1/validate.py packs
+python crates/nexteda-verify/schema/v1/validate.py packs
 ```
 
 引擎加载时的版本比较、出处核实、权限判定和签核行为在实现 PR 验收。
