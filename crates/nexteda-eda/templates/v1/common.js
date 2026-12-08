@@ -24,7 +24,7 @@ async function part(id) {
   const v = inner(await eda.sch_SourcePrimitiveComponent.get(ref));
   const pins = inner(await eda.sch_SourcePin.getGeometry(ref));
   check(v.primitiveId===id && Number.isFinite(v.x) && Number.isFinite(v.y) && pins.length>0, "incomplete component");
-  return {id, x:v.x, y:v.y, pins, supplier:v.properties['Supplier Part'] ?? null};
+  return {id, x:v.x, y:v.y, pins, supplier_part:v.properties['Supplier Part'] ?? null};
 }
 function nets(text) {
   check(text.startsWith("!PADS-") && text.includes("*END*"), "invalid PADS netlist");
@@ -58,21 +58,23 @@ async function schematic() {
   check(file || !Object.keys(parts).length, "missing netlist");
   return {parts,wires,nets:file ? nets(await file.text()) : Object.create(null)};
 }
+function roundPcbValue(n) {
+  check(Number.isFinite(n), "invalid PCB measurement");
+  return Number(n.toFixed(6));
+}
 async function pcb() {
   await openDoc(target.pcb);
   const placements=Object.create(null);
   for (const c of await eda.pcb_PrimitiveComponent.getAll()) {
     const ref=c.getState_Designator();
     check(ref && !placements[ref],"invalid PCB reference");
-    const round = n => {
-      check(Number.isFinite(n), "invalid placement coordinate");
-      return Number(n.toFixed(6));
-    };
-    placements[ref]={x:round(c.getState_X()),y:round(c.getState_Y()),rotation:round(c.getState_Rotation()),layer:c.getState_Layer()};
+    const id=c.getState_PrimitiveId();
+    check(id,"missing PCB primitive ID");
+    placements[ref]={id,x:roundPcbValue(c.getState_X()),y:roundPcbValue(c.getState_Y()),rotation:roundPcbValue(c.getState_Rotation()),layer:c.getState_Layer()};
   }
   const vias=Object.create(null);
   for (const v of await eda.pcb_PrimitiveVia.getAll()) {
-    vias[v.getState_PrimitiveId()]={x:v.getState_X(),y:v.getState_Y(),hole:v.getState_HoleDiameter()};
+    vias[v.getState_PrimitiveId()]={x:roundPcbValue(v.getState_X()),y:roundPcbValue(v.getState_Y()),hole:roundPcbValue(v.getState_HoleDiameter())};
   }
   const file=Object.keys(placements).length ? await eda.pcb_ManufactureData.getNetlistFile("design","PADS") : null;
   check(file || !Object.keys(placements).length, "missing PCB netlist");

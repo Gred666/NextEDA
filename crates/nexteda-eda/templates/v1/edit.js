@@ -1,3 +1,8 @@
+// Editor-native schematic units used by the two-resistor M0 round-trip fixture.
+const ROW_START_SCH_UNITS = 160;
+const PART_GAP_SCH_UNITS = 40;
+const ROW_Y_SCH_UNITS = 200;
+
 const before = await schematic();
 const {parts,wires,nets:expected} = before;
 const newWires = Object.create(null);
@@ -8,21 +13,21 @@ function resolve(endpoint) {
 }
 for (const change of changes) {
   if (change.kind==="Place") {
-    const {supplier, designator} = change;
-    check(/^C\d+$/.test(supplier) && /^[A-Z]+[1-9]\d*$/.test(designator) && !parts[designator],"invalid or duplicate component");
-    const found=(await eda.lib_Device.getByLcscIds([supplier],undefined,true)).flat();
-    const exact=found.filter(d=>d?.otherProperty?.['Supplier Part']===supplier);
-    check(exact.length===1,"expected unique library match for "+supplier);
+    const {supplier_part, designator} = change;
+    check(/^C\d+$/.test(supplier_part) && /^[A-Z]+[1-9]\d*$/.test(designator) && !parts[designator],"invalid or duplicate component");
+    const found=(await eda.lib_Device.getByLcscIds([supplier_part],undefined,true)).flat();
+    const exact=found.filter(d=>d?.otherProperty?.['Supplier Part']===supplier_part);
+    check(exact.length===1,"expected unique library match for "+supplier_part);
     const device=exact[0];
     const bounds=(await eda.lib_Symbol.getGeometry(device.symbol.uuid,device.symbol.libraryUuid)).fullBBox;
-    let edge=160;
+    let edge=ROW_START_SCH_UNITS;
     for (const comp of Object.values(parts)) {
       for (const pin of comp.pins) edge=Math.max(edge,pin.x,pin.bodyBBox.maxX);
     }
-    const x=edge+40-bounds.minX, y=200;
+    const x=edge+PART_GAP_SCH_UNITS-bounds.minX, y=ROW_Y_SCH_UNITS;
     const added=inner(await eda.sch_SourcePrimitiveComponent.add({...identity,libraryUuid:device.libraryUuid,name:device.name,x,y,designator}));
     const placed=await part(added.primitiveId);
-    check(added.designator===designator && placed.supplier===supplier && placed.x===x && placed.y===y, "placement mismatch");
+    check(added.designator===designator && placed.supplier_part===supplier_part && placed.x===x && placed.y===y, "placement mismatch");
     parts[designator]=placed;
   } else if (change.kind==="Connect") {
     const {from,to,net}=change;

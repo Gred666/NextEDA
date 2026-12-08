@@ -13,7 +13,7 @@ pub struct Endpoint {
 #[serde(tag = "kind")]
 pub enum Change {
     Place {
-        supplier: String,
+        supplier_part: String,
         designator: String,
     },
     Connect {
@@ -23,7 +23,21 @@ pub enum Change {
     },
 }
 
+// Measured with the 4.1.123 M0 round-trip fixture (see docs/VERIFICATION.md).
+const MAX_BATCH_CHANGES: usize = 3;
+const MAX_ACTION_ARGS_BYTES: usize = 472;
+
 const READ: &str = "return {...await schematic(),...await pcb()};";
+
+fn action_args(target: &Value, changes: &[Change]) -> Result<Value> {
+    let args = json!({"target":target,"changes":changes});
+    let bytes = args.to_string().len();
+    ensure!(
+        bytes <= MAX_ACTION_ARGS_BYTES,
+        "action arguments use {bytes} bytes; M0 fixture limit is {MAX_ACTION_ARGS_BYTES}"
+    );
+    Ok(args)
+}
 
 impl Adapter {
     pub(crate) fn action(
@@ -31,21 +45,22 @@ impl Adapter {
         project: &Project,
         name: &str,
         code: &str,
-        changes: &[Change],
+        args: Value,
         budget: Duration,
     ) -> Result<Value> {
         let script = format!("{}\n{}", include_str!("../templates/v1/common.js"), code);
-        let args = json!({"target":project.target,"changes":changes});
-        ensure!(
-            args.to_string().len() < 16000,
-            "batch arguments exceed size budget"
-        );
         self.on_project(project, Some(project.board()), |cli, id, _| {
             cli.invoke(id, name, &script, args, budget)
         })
     }
     pub fn read(&mut self, project: &Project) -> Result<Value> {
-        let value = self.action(project, "read", READ, &[], NORMAL)?;
+        let value = self.action(
+            project,
+            "read",
+            READ,
+            action_args(&project.target, &[])?,
+            NORMAL,
+        )?;
         for key in ["parts", "wires", "nets", "placements", "vias", "pcbNets"] {
             ensure!(value[key].is_object(), "missing {key} in snapshot");
         }
@@ -57,7 +72,7 @@ impl Adapter {
             project,
             "check",
             include_str!("../templates/v1/check.js"),
-            &[],
+            action_args(&project.target, &[])?,
             NORMAL,
         )?;
         ensure!(
@@ -73,9 +88,10 @@ impl Adapter {
     /// Consumes the working copy. Only a verified transaction returns a deliverable handle.
     pub fn apply(&mut self, mut project: Project, changes: &[Change]) -> Result<Project> {
         ensure!(
-            !changes.is_empty() && changes.len() <= 32,
-            "expected 1..32 changes"
+            (1..=MAX_BATCH_CHANGES).contains(&changes.len()),
+            "expected 1..={MAX_BATCH_CHANGES} changes"
         );
+        let args = action_args(&project.target, changes)?;
         let op = uuid::Uuid::new_v4().to_string();
         self.record(
             json!({"event":"beginEdit","op":op,"manifest":project.manifest,"changes":changes}),
@@ -84,11 +100,17 @@ impl Adapter {
             &project,
             "edit",
             include_str!("../templates/v1/edit.js"),
-            changes,
+            args,
             NORMAL,
         );
         let actual = project.refreshed(self).and_then(|()| self.read(&project));
-        self.record(json!({"event":"reconcile","op":op,"read":actual.as_ref().ok(),"readError":actual.as_ref().err().map(|e|format!("{e:#}")),"writeError":result.as_ref().err().map(|e|format!("{e:#}"))}))?;
+        self.record(json!({
+            "event": "reconcile",
+            "op": op,
+            "read": actual.as_ref().ok(),
+            "readError": actual.as_ref().err().map(|e| format!("{e:#}")),
+            "writeError": result.as_ref().err().map(|e| format!("{e:#}")),
+        }))?;
         let expected = result?;
         ensure!(
             expected == actual?,
@@ -97,5 +119,30 @@ impl Adapter {
         );
         self.record(json!({"event":"verified","op":op}))?;
         Ok(project)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_budget_counts_serialized_utf8_bytes() {
+        let overhead = action_args(&json!(""), &[]).unwrap().to_string().len();
+        let target = "a".repeat(MAX_ACTION_ARGS_BYTES - overhead - "板".len()) + "板";
+        assert!(action_args(&json!(target), &[]).is_ok());
+        assert!(action_args(&json!(target + "a"), &[]).is_err());
+    }
+
+    #[test]
+    fn place_template_receives_supplier_part() {
+        let change = Change::Place {
+            supplier_part: "C25804".into(),
+            designator: "R1".into(),
+        };
+        assert_eq!(
+            action_args(&Value::Null, &[change]).unwrap()["changes"][0],
+            json!({"kind":"Place","supplier_part":"C25804","designator":"R1"})
+        );
     }
 }
