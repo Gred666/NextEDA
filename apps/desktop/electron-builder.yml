@@ -4,6 +4,8 @@ directories:
   output: dist
 files:
   - out/**
+  # 安装包里跑不了 mock 核心（RunAsNode 关了），不带它
+  - "!out/main/mock-core.js"
 asar: true
 npmRebuild: false
 # 关掉能把外壳当 Node 用的入口（ELECTRON_RUN_AS_NODE、NODE_OPTIONS、--inspect）
