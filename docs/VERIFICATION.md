@@ -119,7 +119,7 @@ Windows 11、Node 24.10.0、pnpm 10.30.3、Electron 45.6.1（自带 Node 24.23.0
 | 开发模式接 mock | `pnpm dev -- --core=mock --remote-debugging-port=9333`，CDP 连上截图 | 标题栏「核心 mock-core 0.1.0」，1.5 倍缩放下清晰；控制台只有 Electron 的「Insecure Content-Security-Policy」警告（开发模式按设计不加 CSP，打包后不出现），无错误；主进程输出无错误 |
 | 剧本走打包产物 | `pnpm exec playwright test`（新增 `e2e/mock-session.spec.ts`） | 5 项通过（5.0 s）：正常 1.4 s、被拒 1.1 s、出错 0.4 s、等审批时取消 1.0 s，外加原来的外壳检查。把 `out/main/mock-core.js` 挪走后 4 条剧本全部失败（`Cannot find module`），说明测的确实是打包产物 |
 | 安装包里给 `--core=mock` | `electron-builder --win dir --x64` 后 `dist/win-unpacked/NextEDA.exe --core=mock --remote-debugging-port=9334`，CDP 连上截图 | 标题栏「▲ 核心没连上：安装包不带 mock 核心」，控制台无错误；按设计不起 mock 子进程（fuses 关了 RunAsNode，见 `docs/PITFALLS/desktop.md`）。fuses 读数同 #6 |
-| Linux | WSL2 Debian 13.6（内核 6.18.33.2）、官方 Node 24.10.0 压缩包（SHA-256 核对过）、corepack 给的 pnpm 10.30.3，在 WSL 自己的文件系统里从 `origin` 克隆 `claude/7-mock-core` | `pnpm install --frozen-lockfile` 锁文件一致；`lint`、`typecheck` 通过；`test` 20 项通过（3.0 s）；`build` 通过。`playwright test` 第一次超时：Electron 在测试里才下载，超过 30 s；下好后用 WSLg 的显示（`DISPLAY=:0`）重跑 1 项通过（1.9 s）。没有 sudo，装不了 xvfb，所以没在虚拟显示下跑 |
+| Linux | WSL2 Debian 13.6（内核 6.18.33.2）、官方 Node 24.10.0 压缩包（SHA-256 核对过）、corepack 给的 pnpm 10.30.3，在 WSL 自己的文件系统里从 `origin` 克隆 `claude/7-mock-core` | `pnpm install --frozen-lockfile` 锁文件一致；`lint`、`typecheck` 通过；`test` 20 项通过（3.0 s）；`build` 通过。`playwright test` 第一次超时：Electron 在测试里才下载，超过 30 s；下好后用 WSLg 的显示（`DISPLAY=:0`）重跑通过。`2137cd5` 上整套重跑：`test` 20 项通过，`playwright test` 5 项通过（4.6 s），含打包 mock 的四个剧本。没有 sudo，装不了 xvfb，所以没在虚拟显示下跑；`ci-desktop` 的 Ubuntu 作业仍不跑真窗口 |
 
-截图不进仓库，见 #46 的评论。
+截图只留在本机（不进仓库），路径和看到的内容写在 #46 的评论里。
 
