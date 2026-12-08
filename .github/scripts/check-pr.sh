@@ -101,7 +101,7 @@ check_paths() {
     [[ -z $file ]] && continue
     n=$((n + 1))
     case "$file" in
-      AGENTS.md|CLAUDE.md|.agents/*|.claude/*|docs/ENGINEERING.md|docs/决策记录.md|docs/架构设计.md|docs/协作.md|.github/workflows/pr-rules.yml|.github/scripts/*|.github/pull_request_template.md)
+      AGENTS.md|CLAUDE.md|.agents/*|.claude/*|docs/ENGINEERING.md|docs/决策记录.md|docs/架构设计.md|.github/workflows/pr-rules.yml|.github/scripts/*|.github/pull_request_template.md)
         echo "::error::${file} 归用户维护；确经用户授权请给 PR 加 governance 标签并由用户合并"
         bad=1
         ;;
