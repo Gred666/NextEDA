@@ -48,7 +48,11 @@ cargo test --locked -p nexteda-eda --test client isolated_project -- --ignored -
 | `cargo test --locked -p nexteda-eda --test round_trip schematic_round_trip -- --ignored --exact --nocapture` | 133.11 秒。重开后原理图与 PCB 网表均读回 M0_LINK 上的 R1.2、R2.1，DRC 返回两条带坐标的违规。 |
 | `cargo test --locked -p nexteda-eda --test partial partial_batch_is_reconciled_and_not_replayed -- --ignored --exact --nocapture` | 62.23 秒。重复 R1 的批次报错，重开只读回一个 C25804 的 R1，日志有一次写入、一次对账且无交付记录。 |
 
-两个用例均检查自有会话记录已清理，事务日志目录见测试输出。
+两个用例都在新的独占临时工程上串行运行。默认会确认自有窗口关闭并删除工程，事务日志保留在测试输出的目录中。要复现 #45 图元定位探针，按[夹具保留步骤](嘉立创CLI适配器.md#32-图元定位实测)仅保留成功交付的副本。
+
+首轮修复后的 Windows 复测中，默认回读用例耗时 156.58 秒，自动删除源工程和交付副本。启用保留开关的回读用例耗时 166.00 秒，自动删除源工程。两次单次编辑调用分别为 15.079 和 13.216 秒；两份日志中实际传给 CLI 的 `--args` 均为 472 个 UTF-8 字节，包含两个放件和一个连线。M0 因此仅接受每批 1–3 项改动和最多 472 字节的序列化动作参数。整板标定仍属 #32 的待测项。
+
+故障用例首次复跑耗时 80.03 秒。日志中 367 字节的两项重复放件只调用一次，编辑器报错后，重开的工程中只有一个 R1。默认清理删除了该工程。
 
 同步 #41（`3450963`）后，使用 `nexteda-eda` 和 `NEXTEDA_EDA_CLI` 复跑上述用例。重开回读耗时 119.20 秒，原理图和 PCB 的 M0_LINK 均为 R1.2、R2.1，DRC 返回两条带坐标的违规。部分写入对账耗时 60.76 秒，重开只读回一个 R1，日志没有重放写入。
 
