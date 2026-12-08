@@ -85,6 +85,27 @@
 
 2026-12-08 在 Windows 国内版 4.1.123.e61f456f 运行 `isolated_project`，1 项通过，耗时 66.78 秒。日志中源和正常副本的 projectId 分别以 `3c7e9c5a` 和 `48707461` 开头，均回读到 Board1。请求不存在的板名触发目标选择错误；测试按本次日志确认失败副本已删除。向源目录写入文件后交付被拒，副本保留到用例结束。最终本次源和两个副本目录均已清理。
 
+### #32 图元定位实测
+
+2026-12-08 用嘉立创EDA 国内版 `4.1.123.e61f456f`、Windows 半离线版测试。夹具由 [#43 的 `a18d24a`](https://github.com/Gred666/NextEDA/commit/a18d24a8996f65f41da38546604beb784db91516) 生成，含两个 C25804 电阻和 M0_LINK。探针先读同一副本，再关闭重开独立隐藏会话重复读取。两次的工程、原理图页和 PCB 页 ID、器件 ID、原理图引脚与导线、两端网表逐项相等。工程目录中的文件内容和集合哈希对比无变化。
+
+| 位置字段 | R1 实测值 |
+| --- | --- |
+| 原理图图元 ID | `fd2c9c87f64ac7c2` |
+| 原理图符号体包围盒 | 与两个引脚记录中的 `bodyBBox` 一致，左下角 (210, 196)，右上角 (230, 204)，用编辑器原始单位。 |
+| PCB 图元 ID | `18e370121a8d8c97` |
+| PCB 定位 | 锚点 (57.531, −225.8584)，图层 1，旋转 0。包围盒仍待核验。 |
+
+两次均按 R1 的 ID 选中正确图元，`zoomToSelectedPrimitives` 返回视口边界。传入不存在的 ID 后，原理图接口仍返回 `true`，PCB 接口返回 `false`，两边实际选中列表均为空。调用方应以回读的选中 ID 核实定位结果。原理图与 PCB 使用各自的图元 ID，推荐将页或层与适配器标识一并保留。隐藏会话覆盖本次 ID 回读和缩放返回值，可见窗口的视觉高亮、多页工程及图元编辑后的 ID 稳定性待实测。
+
+复现时使用 Python 3.12。在上述夹具提交的工作树将 `NEXTEDA_EDA_CLI` 设为已安装的 CLI 路径，再运行 `cargo test --locked -p nexteda-eda --test round_trip schematic_round_trip -- --ignored --exact --nocapture`，记录输出的日志路径。以下命令在本实验分支根目录执行，`$fixture` 指向夹具工作树，`$journal` 指向输出目录内的 `transactions.jsonl`。
+
+```powershell
+python -B docs/experiments/eda-object-location/probe.py --cli D:/lceda-pro/lceda-pro.exe --fixture-worktree $fixture --journal $journal
+```
+
+输出保留每次探测的快照、选中列表和视口。夹具来自单页双端网络的隔离实机用例，探针只打开这个用例刚交付的工作副本。
+
 ## 实测原始记录
 
 实际 argv 以下按 Git Bash 引号规则显示，工作目录在 Windows。每条命令前列出“墙钟毫秒 / 进程退出码”，标准输出和非空标准错误单独保留。命令内的工程 UUID、会话 ID、临时路径均属于本次运行。复测时要用新建工程及上一步返回的标识，并把脚本保存至自己的临时目录。墙钟包含进程启动时间，JSON 的 `durationMs` 由客户端计量。
