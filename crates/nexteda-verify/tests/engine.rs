@@ -174,9 +174,10 @@ fn gates_on_severity_and_coverage() {
         assert_eq!(failure.counts.values().sum::<usize>(), 1);
         let missing_data = verifier.verify(&clearance(None), &policy).unwrap();
         assert_eq!(missing_data.conclusion, missing, "{severity}");
+        let originally_passed = failure.conclusion == Conclusion::Pass;
         assert_eq!(
-            failure.conclusion == Conclusion::Pass,
-            missing_data.conclusion == Conclusion::Pass
+            missing_data.conclusion == Conclusion::Pass,
+            originally_passed
         );
         assert_eq!(missing_data.findings[0].state, State::Insufficient);
         assert_eq!(missing_data.coverage[1].status, CoverageState::Blind);
@@ -502,11 +503,8 @@ fn rejects_a_bad_sample_even_when_the_other_sample_would_pass() {
         },
     ] {
         let mut snapshot = good.clone();
-        snapshot.pairs.as_mut().unwrap()[0]
-            .distances
-            .as_mut()
-            .unwrap()
-            .push(bad);
+        let pair = &mut snapshot.pairs.as_mut().unwrap()[0];
+        pair.distances.as_mut().unwrap().push(bad);
         let report = verifier.verify(&snapshot, &Policy::default()).unwrap();
         assert_eq!(report.findings[0].state, State::Insufficient);
         assert_eq!(report.findings[0].measured_nm, None);
@@ -519,35 +517,19 @@ fn requires_both_object_locations_even_for_a_passing_measurement() {
     let good = clearance(Some(120));
     let policy = Policy::default();
     let mut verifier = engine(RULES);
-    assert_eq!(
-        verifier.verify(&good, &policy).unwrap().findings[0].state,
-        State::Pass
-    );
-    for corrupt in [
-        |snapshot: &mut Snapshot| {
-            snapshot.objects.remove("net:b");
-        },
-        |snapshot: &mut Snapshot| {
-            snapshot
-                .objects
-                .get_mut("net:b")
-                .unwrap()
-                .location
-                .adapter_id
-                .clear()
-        },
-        |snapshot: &mut Snapshot| {
-            snapshot
-                .objects
-                .get_mut("net:b")
-                .unwrap()
-                .location
-                .opaque_object_id
-                .clear()
-        },
-    ] {
+    let valid = verifier.verify(&good, &policy).unwrap();
+    assert_eq!(valid.findings[0].state, State::Pass);
+    let mut missing_adapter = good.objects["net:b"].clone();
+    let mut missing_object_id = missing_adapter.clone();
+    missing_adapter.location.adapter_id.clear();
+    missing_object_id.location.opaque_object_id.clear();
+    for object in [None, Some(missing_adapter), Some(missing_object_id)] {
         let mut snapshot = good.clone();
-        corrupt(&mut snapshot);
+        if let Some(object) = object {
+            snapshot.objects.insert("net:b".into(), object);
+        } else {
+            snapshot.objects.remove("net:b");
+        }
         let report = verifier.verify(&snapshot, &policy).unwrap();
         assert_eq!(report.findings[0].state, State::Insufficient);
         assert_eq!(report.findings[0].reason, "missing object location");
@@ -562,11 +544,8 @@ fn preserves_findings_after_renaming_and_rechecks_one_edited_pair() {
     let mut snapshot = clearance(Some(120));
     let other = board(["net:c".into(), "net:d".into()], json!(true), Some(120));
     snapshot.objects.extend(other.objects);
-    snapshot
-        .pairs
-        .as_mut()
-        .unwrap()
-        .extend(other.pairs.unwrap());
+    let pairs = snapshot.pairs.as_mut().unwrap();
+    pairs.extend(other.pairs.unwrap());
     let baseline = verifier.verify(&snapshot, &policy).unwrap();
 
     snapshot.objects.get_mut("net:a").unwrap().label = "U42".into();
@@ -576,11 +555,8 @@ fn preserves_findings_after_renaming_and_rechecks_one_edited_pair() {
     assert_eq!(baseline.findings, renamed.findings);
     assert_eq!(baseline.conclusion, renamed.conclusion);
 
-    snapshot.pairs.as_mut().unwrap()[0]
-        .distances
-        .as_mut()
-        .unwrap()[0]
-        .value = json!(80);
+    let pair = &mut snapshot.pairs.as_mut().unwrap()[0];
+    pair.distances.as_mut().unwrap()[0].value = json!(80);
     let incremental = verifier.verify(&snapshot, &policy).unwrap();
     assert_eq!(incremental.conclusion, Conclusion::Fail);
     assert_eq!(incremental.findings[0], renamed.findings[0]);
@@ -607,11 +583,8 @@ fn benchmark_verification() {
             Some(120),
         );
         snapshot.objects.extend(other.objects);
-        snapshot
-            .pairs
-            .as_mut()
-            .unwrap()
-            .extend(other.pairs.unwrap());
+        let pairs = snapshot.pairs.as_mut().unwrap();
+        pairs.extend(other.pairs.unwrap());
     }
     let policy = Policy::default();
     let mut first = [0.0; 5];
