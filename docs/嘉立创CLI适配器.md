@@ -85,6 +85,8 @@
 
 2026-12-08 在 Windows 国内版 4.1.123.e61f456f 运行 `isolated_project`，1 项通过，耗时 66.78 秒。日志中源和正常副本的 projectId 分别以 `3c7e9c5a` 和 `48707461` 开头，均回读到 Board1。请求不存在的板名触发目标选择错误；测试按本次日志确认失败副本已删除。向源目录写入文件后交付被拒，副本保留到用例结束。最终本次源和两个副本目录均已清理。
 
+#33 与 #16 的集成重测在同一版本的半离线模式通过。源目录 `nexteda-06bd7f08689047019093ffd8143e6b36`、失败副本 `nexteda-0H7wF2fETShc15q8` 和正常副本 `nexteda-crqFt27NmI8fOBgh` 均使用 `nexteda-` 前缀，测试结束后确认三处均已清理。建工程时等待 `sch_SourceDocument.waitForPersistReady`，重开时等待 `dmt_Project.waitForReady`。五次隐藏会话关闭均返回 `closed`，会话登记文件已清理。原始事务日志位于本机 `C:\Users\Gred\AppData\Local\Temp\.tmp8e4WFm\transactions.jsonl`。
+
 ## 实测原始记录
 
 实际 argv 以下按 Git Bash 引号规则显示，工作目录在 Windows。每条命令前列出“墙钟毫秒 / 进程退出码”，标准输出和非空标准错误单独保留。命令内的工程 UUID、会话 ID、临时路径均属于本次运行。复测时要用新建工程及上一步返回的标识，并把脚本保存至自己的临时目录。墙钟包含进程启动时间，JSON 的 `durationMs` 由客户端计量。
