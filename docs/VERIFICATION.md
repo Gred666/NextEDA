@@ -67,3 +67,15 @@ git diff --no-index --exit-code -- sidecar/schema "$out/sidecar/schema"
 ```
 
 两个目录比对均应无输出且返回 0。CI 在 Windows 和 Ubuntu 执行相同比对，过期文件和漏提交的文件也会产生差异。运行 `cargo test --locked -p nexteda-protocol --test contract`，预期 5 个测试通过，包含从 [协议文档](协议.md) 读取示例并按发送方向逐条往返。
+
+## M1 Rust 核验引擎（#5）
+
+运行 `cargo test --locked -p nexteda-verify --test engine`。测试直接加载 v1 包，重放 #37 的十组快照并逐个核对状态、测量、限值、余量、对象和出处。每组比较增量与无缓存全量报告的 JSON 字节。负限值同时覆盖缺可信限值时的四态判定和包加载拒绝。还覆盖无出处、畸形出处、禁用必需包、豁免失效、历史差异及 SARIF 的对象位置。
+
+Windows、Rust 1.96.0 上通过工作区 fmt、Clippy 及 11 项测试，1 个既有超时辅助进程夹具按设计标记忽略。用包维护工作树的 `10915ea` 实跑 Rust 知识包导入，两份包共 5 条。四态各生成一个 SARIF 文件并通过 [OASIS 的 SARIF 2.1.0 Schema](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json)。
+
+同步 #16 合入后更新的 #41（`3450963`）时，Cargo 保留父分支的共享依赖版本，两版 SHA-2 分别由适配器和核验引擎使用。Windows 上复跑格式检查、Clippy 和工作区测试，20 项通过，其中 6 项核验引擎测试通过。
+
+在 i9-13980HX 的 Windows release 构建，使用仓库锁定的依赖版本。复制同一合成网对得到 4,096 个不同对象对，每对一个距离采样，两条规则共用推导事实，共 8,192 个发现。五轮各新建引擎，计时从已加载包的第一次核验开始，并立即核验同一快照。中位数为首次 71.12 ms、重复 58.49 ms。每轮都检查两个报告相同，并在计时外重跑全量签核核对结果。这测量实际引擎的哈希、检查和报告构建，未包含 JSON/SARIF 序列化或真实工程抽取。与选型实验中的标量比较属于不同测量。
+
+同步 #41（`7d47c78`）后在 Windows 复跑 fmt、Clippy 和锁定依赖测试，16 项通过，其中核验引擎 6 项、stdio 协议 5 项。重新生成的两端协议产物与提交逐字节一致。release 复验再次导入两份知识包共 5 条，4,096 对网络的增量与全量报告相同。
