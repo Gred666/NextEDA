@@ -107,6 +107,8 @@ pub(crate) fn geometry_hash(pair: &Pair) -> String {
 }
 
 pub(crate) fn derive(pair: &Pair) -> Facts {
+    #[cfg(test)]
+    DERIVE_CALLS.set(DERIVE_CALLS.get() + 1);
     let scope = pair.scope.as_ref();
     let samples = pair.distances.iter().flatten();
     let mut measured_nm: Option<i64> = None;
@@ -132,5 +134,56 @@ pub(crate) fn derive(pair: &Pair) -> Facts {
         measured_nm: measured_nm.filter(|_| complete),
         scope_source: scope.and_then(|s| s.source.clone()),
         distance_sources,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static DERIVE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::Engine;
+    use crate::report::{Conclusion, Policy};
+
+    #[test]
+    fn two_rules_share_one_derivation_per_net_pair() {
+        let mut manifest: Value =
+            serde_json::from_str(include_str!("../schema/v1/examples/rules.pack.json")).unwrap();
+        manifest["rules"]["FIXTURE-G02"] = manifest["rules"]["FIXTURE-G01"].clone();
+        let source = manifest["rules"]["FIXTURE-G01"]["sources"][0].clone();
+        let snapshot: Snapshot = serde_json::from_value(json!({
+            "revision": "fixture",
+            "objects": {
+                "a": {"label": "A", "location": {"adapter_id": "test", "opaque_object_id": "a"}},
+                "b": {"label": "B", "location": {"adapter_id": "test", "opaque_object_id": "b"}},
+            },
+            "pairs": [{
+                "objects": ["a", "b"],
+                "scope": {"value": true, "unit": "bool", "source": source},
+                "distances": [{"value": 120, "unit": "nm", "source": source}],
+            }],
+            "verified_sources": [source],
+        }))
+        .unwrap();
+        let mut engine = Engine::new(&[("fixture.spacing".into(), manifest.to_string())].into());
+        let policy = Policy::default();
+        DERIVE_CALLS.set(0);
+        let first = engine.verify(&snapshot, &policy).unwrap();
+        assert_eq!(first.conclusion, Conclusion::Pass);
+        assert_eq!(first.findings.len(), 2);
+        assert_eq!(first.findings[0].facts, first.findings[1].facts);
+        assert_eq!(DERIVE_CALLS.get(), 1);
+        assert_eq!(engine.verify(&snapshot, &policy).unwrap(), first);
+        assert_eq!(DERIVE_CALLS.get(), 1);
+        assert_eq!(
+            engine.sign_off(&snapshot, &policy, &first, None).unwrap(),
+            first
+        );
+        assert_eq!(DERIVE_CALLS.get(), 2);
     }
 }

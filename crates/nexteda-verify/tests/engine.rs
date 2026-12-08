@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use nexteda_verify::Engine;
 use nexteda_verify::pack::{KnowledgePack, Source};
@@ -14,6 +15,12 @@ const RULE: &str = "FIXTURE-G01";
 
 fn engine(manifest: &str) -> Engine {
     Engine::new(&BTreeMap::from([(ID.to_owned(), manifest.to_owned())]))
+}
+
+fn two_rules() -> Value {
+    let mut manifest: Value = serde_json::from_str(RULES).unwrap();
+    manifest["rules"]["FIXTURE-G02"] = manifest["rules"][RULE].clone();
+    manifest
 }
 
 fn board(objects: [String; 2], scope: Value, distance: Option<i64>) -> Snapshot {
@@ -150,23 +157,69 @@ fn checks_the_ten_shared_fixtures_and_keeps_evidence() {
 
 #[test]
 fn gates_on_severity_and_coverage() {
-    for (severity, expected) in [
-        ("blocker", Conclusion::Fail),
-        ("error", Conclusion::Fail),
-        ("warning", Conclusion::Pass),
-        ("info", Conclusion::Pass),
+    let policy = Policy::default();
+    for (severity, failed, missing) in [
+        ("blocker", Conclusion::Fail, Conclusion::Insufficient),
+        ("error", Conclusion::Fail, Conclusion::Insufficient),
+        ("warning", Conclusion::Pass, Conclusion::Pass),
+        ("info", Conclusion::Pass, Conclusion::Pass),
     ] {
         let manifest = RULES.replace(
             "\"severity\": \"error\"",
             &format!("\"severity\": \"{severity}\""),
         );
-        let result = engine(&manifest)
-            .verify(&clearance(Some(80)), &Policy::default())
-            .unwrap();
-        assert_eq!(result.conclusion, expected);
-        assert_eq!(result.counts.values().sum::<usize>(), 1);
+        let mut verifier = engine(&manifest);
+        let failure = verifier.verify(&clearance(Some(80)), &policy).unwrap();
+        assert_eq!(failure.conclusion, failed, "{severity}");
+        assert_eq!(failure.counts.values().sum::<usize>(), 1);
+        let missing_data = verifier.verify(&clearance(None), &policy).unwrap();
+        assert_eq!(missing_data.conclusion, missing, "{severity}");
+        assert_eq!(
+            failure.conclusion == Conclusion::Pass,
+            missing_data.conclusion == Conclusion::Pass
+        );
+        assert_eq!(missing_data.findings[0].state, State::Insufficient);
+        assert_eq!(missing_data.coverage[1].status, CoverageState::Blind);
+
+        let mut waiver_policy = policy.clone();
+        waiver_policy.now_unix_s = Some(1);
+        waiver_policy.waivers.push(Waiver {
+            finding: failure.findings[0].id.clone(),
+            reason: "User approved this documented variance".into(),
+            approval: Approval::User("approver".into()),
+            expires_at_unix_s: 10,
+            revision: failure.revision,
+            order: 0,
+            approved_measurement_nm: 80,
+            approved_margin_nm: -20,
+        });
+        let waived_missing = verifier.verify(&clearance(None), &waiver_policy).unwrap();
+        assert_eq!(waived_missing.conclusion, missing, "{severity}");
+        assert!(!waived_missing.waivers[0].effective);
+        assert_eq!(
+            waived_missing.waivers[0].status,
+            "only a measured failure can be waived"
+        );
     }
     let mut good = clearance(Some(120));
+    let mut mixed = two_rules();
+    mixed["rules"]["FIXTURE-G03"] = mixed["rules"][RULE].clone();
+    mixed["rules"]["FIXTURE-G03"]["severity"] = json!("blocker");
+    mixed["rules"]["FIXTURE-G02"]["severity"] = json!("warning");
+    mixed["rules"]["FIXTURE-G02"]["sources"][0]["locator"] = json!("uncited requirement");
+    let report = engine(&mixed.to_string()).verify(&good, &policy).unwrap();
+    assert_eq!(report.conclusion, Conclusion::Pass);
+    assert_eq!(report.coverage[0].status, CoverageState::Partial);
+    assert_eq!(report.coverage[1].status, CoverageState::Full);
+    assert_eq!(report.coverage[2].status, CoverageState::Blind);
+    assert_eq!(report.coverage[3].status, CoverageState::Full);
+
+    let report = Engine::new(&BTreeMap::new())
+        .verify(&good, &policy)
+        .unwrap();
+    assert_eq!(report.conclusion, Conclusion::Insufficient);
+    assert_eq!(report.coverage[0].reason, "no rule packs selected");
+
     let mut verifier = engine(RULES);
     let mut policy = Policy::default();
     let cited = good.verified_sources.first().unwrap().clone();
@@ -190,10 +243,16 @@ fn gates_on_severity_and_coverage() {
         result.coverage.last().unwrap().status,
         CoverageState::Disabled
     );
-    good.pairs = None;
-    let result = verifier.verify(&good, &Policy::default()).unwrap();
-    assert_eq!(result.conclusion, Conclusion::Insufficient);
-    assert_eq!(result.coverage[0].status, CoverageState::Blind);
+    for pairs in [None, Some(vec![])] {
+        good.pairs = pairs;
+        let result = verifier.verify(&good, &Policy::default()).unwrap();
+        assert_eq!(result.conclusion, Conclusion::Insufficient);
+        assert_eq!(result.coverage[1].status, CoverageState::Blind);
+        assert_eq!(
+            result.coverage[1].reason,
+            "net-pair inventory missing or empty"
+        );
+    }
 
     let mut bad = clearance(Some(80));
     let mut outside = bad.pairs.as_ref().unwrap()[0].clone();
@@ -222,20 +281,30 @@ fn waivers_require_user_approval_and_expire_on_context_or_measurement_change() {
         finding: result.findings[0].id.clone(),
         reason: "User approved this documented variance".into(),
         approval: Approval::User("approver".into()),
-        expires_at: 10,
+        expires_at_unix_s: 10,
         revision: snapshot.revision.clone(),
         order: 0,
         approved_measurement_nm: 80,
         approved_margin_nm: -20,
     };
     policy.waivers.push(waiver.clone());
+    let no_clock = verifier.verify(&snapshot, &policy).unwrap();
+    assert_eq!(no_clock.conclusion, Conclusion::Fail);
+    assert!(!no_clock.waivers[0].effective);
+    assert_eq!(no_clock.waivers[0].status, "missing sign-off time");
+    let omitted_time: Policy = serde_json::from_value(json!({
+        "order": 0, "required_packs": [], "waivers": [waiver]
+    }))
+    .unwrap();
+    assert_eq!(no_clock, verifier.verify(&snapshot, &omitted_time).unwrap());
+    policy.now_unix_s = Some(1);
     assert_eq!(
         verifier.verify(&snapshot, &policy).unwrap().conclusion,
         Conclusion::Pass
     );
     for rejected in [
         Policy {
-            now: 10,
+            now_unix_s: Some(10),
             ..policy.clone()
         },
         Policy {
@@ -357,7 +426,7 @@ fn contracts_reject_unknown_checks_duplicate_keys_and_unlocked_dependencies() {
 }
 
 #[test]
-fn malformed_citations_do_not_become_evidence_when_listed_as_verified() {
+fn untrustworthy_citations_do_not_become_evidence_when_listed_as_verified() {
     let mut verifier = engine(RULES);
     for (kind, document, revision, page, locator) in [
         ("", "drawing", "v1", None, Some("CLR-01")),
@@ -366,6 +435,7 @@ fn malformed_citations_do_not_become_evidence_when_listed_as_verified() {
         ("measurement", "drawing", "v1", None, Some(" ")),
         ("datasheet", "drawing", "v1", None, Some("CLR-01")),
         ("datasheet", "drawing", "v1", Some(0), None),
+        ("inference", "drawing", "v1", None, Some("CLR-01")),
     ] {
         let invalid = Source {
             kind: kind.into(),
@@ -394,4 +464,177 @@ fn malformed_citations_do_not_become_evidence_when_listed_as_verified() {
         let result = verifier.verify(&snapshot, &policy).unwrap();
         assert_eq!(result.findings[0].state, State::Insufficient);
     }
+    for kind in ["user", "measurement"] {
+        let mut snapshot = clearance(Some(120));
+        let distance = &mut snapshot.pairs.as_mut().unwrap()[0]
+            .distances
+            .as_mut()
+            .unwrap()[0];
+        let source = distance.source.as_mut().unwrap();
+        source.kind = kind.into();
+        snapshot.verified_sources.insert(source.clone());
+        let report = verifier.verify(&snapshot, &Policy::default()).unwrap();
+        assert_eq!(report.findings[0].state, State::Pass, "{kind}");
+    }
+}
+
+#[test]
+fn rejects_a_bad_sample_even_when_the_other_sample_would_pass() {
+    let mut verifier = engine(RULES);
+    let good = clearance(Some(120));
+    let first = good.pairs.as_ref().unwrap()[0].distances.as_ref().unwrap()[0].clone();
+    for bad in [
+        Reading {
+            unit: "mm".into(),
+            ..first.clone()
+        },
+        Reading {
+            value: json!(-1),
+            ..first.clone()
+        },
+        Reading {
+            value: json!(1_i64 << 53),
+            ..first.clone()
+        },
+        Reading {
+            source: None,
+            ..first
+        },
+    ] {
+        let mut snapshot = good.clone();
+        snapshot.pairs.as_mut().unwrap()[0]
+            .distances
+            .as_mut()
+            .unwrap()
+            .push(bad);
+        let report = verifier.verify(&snapshot, &Policy::default()).unwrap();
+        assert_eq!(report.findings[0].state, State::Insufficient);
+        assert_eq!(report.findings[0].measured_nm, None);
+        assert_eq!(report.conclusion, Conclusion::Insufficient);
+    }
+}
+
+#[test]
+fn requires_both_object_locations_even_for_a_passing_measurement() {
+    let good = clearance(Some(120));
+    let policy = Policy::default();
+    let mut verifier = engine(RULES);
+    assert_eq!(
+        verifier.verify(&good, &policy).unwrap().findings[0].state,
+        State::Pass
+    );
+    for corrupt in [
+        |snapshot: &mut Snapshot| {
+            snapshot.objects.remove("net:b");
+        },
+        |snapshot: &mut Snapshot| {
+            snapshot
+                .objects
+                .get_mut("net:b")
+                .unwrap()
+                .location
+                .adapter_id
+                .clear()
+        },
+        |snapshot: &mut Snapshot| {
+            snapshot
+                .objects
+                .get_mut("net:b")
+                .unwrap()
+                .location
+                .opaque_object_id
+                .clear()
+        },
+    ] {
+        let mut snapshot = good.clone();
+        corrupt(&mut snapshot);
+        let report = verifier.verify(&snapshot, &policy).unwrap();
+        assert_eq!(report.findings[0].state, State::Insufficient);
+        assert_eq!(report.findings[0].reason, "missing object location");
+        assert_eq!(report.conclusion, Conclusion::Insufficient);
+    }
+}
+
+#[test]
+fn preserves_findings_after_renaming_and_rechecks_one_edited_pair() {
+    let policy = Policy::default();
+    let mut verifier = engine(RULES);
+    let mut snapshot = clearance(Some(120));
+    let other = board(["net:c".into(), "net:d".into()], json!(true), Some(120));
+    snapshot.objects.extend(other.objects);
+    snapshot
+        .pairs
+        .as_mut()
+        .unwrap()
+        .extend(other.pairs.unwrap());
+    let baseline = verifier.verify(&snapshot, &policy).unwrap();
+
+    snapshot.objects.get_mut("net:a").unwrap().label = "U42".into();
+    snapshot.pairs.as_mut().unwrap().reverse();
+    let renamed = verifier.verify(&snapshot, &policy).unwrap();
+    assert_ne!(baseline.snapshot_hash, renamed.snapshot_hash);
+    assert_eq!(baseline.findings, renamed.findings);
+    assert_eq!(baseline.conclusion, renamed.conclusion);
+
+    snapshot.pairs.as_mut().unwrap()[0]
+        .distances
+        .as_mut()
+        .unwrap()[0]
+        .value = json!(80);
+    let incremental = verifier.verify(&snapshot, &policy).unwrap();
+    assert_eq!(incremental.conclusion, Conclusion::Fail);
+    assert_eq!(incremental.findings[0], renamed.findings[0]);
+    assert_eq!(incremental.findings[1].state, State::Fail);
+    let full = verifier
+        .sign_off(&snapshot, &policy, &incremental, None)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&incremental).unwrap(),
+        serde_json::to_vec(&full).unwrap()
+    );
+}
+
+#[test]
+#[ignore = "release benchmark"]
+fn benchmark_verification() {
+    const PAIRS: usize = 4096;
+    let manifest = two_rules().to_string();
+    let mut snapshot = clearance(Some(120));
+    for index in 1..PAIRS {
+        let other = board(
+            [format!("net:{index}:a"), format!("net:{index}:b")],
+            json!(true),
+            Some(120),
+        );
+        snapshot.objects.extend(other.objects);
+        snapshot
+            .pairs
+            .as_mut()
+            .unwrap()
+            .extend(other.pairs.unwrap());
+    }
+    let policy = Policy::default();
+    let mut first = [0.0; 5];
+    let mut repeat = [0.0; 5];
+    for (first_ms, repeat_ms) in first.iter_mut().zip(&mut repeat) {
+        let mut verifier = engine(&manifest);
+        let start = Instant::now();
+        let initial = verifier.verify(&snapshot, &policy).unwrap();
+        *first_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let start = Instant::now();
+        let repeated = verifier.verify(&snapshot, &policy).unwrap();
+        *repeat_ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(initial.conclusion, Conclusion::Pass);
+        assert_eq!(initial.findings.len(), PAIRS * 2);
+        assert_eq!(initial, repeated);
+        verifier
+            .sign_off(&snapshot, &policy, &repeated, None)
+            .unwrap();
+    }
+    first.sort_by(f64::total_cmp);
+    repeat.sort_by(f64::total_cmp);
+    println!(
+        "{PAIRS} pairs × 2 rules, median of 5: first {:.2} ms, repeat {:.2} ms",
+        first[2], repeat[2]
+    );
 }

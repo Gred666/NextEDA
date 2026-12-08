@@ -4,7 +4,7 @@ pub mod snapshot;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pack::{Rule, RulePack, Severity, Source};
+use pack::{Rule, RulePack, Source};
 use report::{Conclusion, Coverage, CoverageState, Finding, Identity, Policy, Report, State};
 use snapshot::{Facts, Location, Snapshot, derive, geometry_hash, hash};
 
@@ -82,7 +82,7 @@ impl Engine {
         let verified_sources = snapshot
             .verified_sources
             .iter()
-            .filter(|source| source.is_complete())
+            .filter(|source| source.kind != "inference" && source.is_complete())
             .cloned()
             .collect::<BTreeSet<_>>();
         let evidence_hash = hash(&snapshot.verified_sources);
@@ -112,7 +112,8 @@ impl Engine {
             differences: Vec::new(),
         };
         let selections: BTreeSet<_> = self.packs.keys().chain(&policy.required_packs).collect();
-        if selections.is_empty() {
+        let mut insufficient = selections.is_empty();
+        if insufficient {
             report.coverage.push(coverage(
                 "",
                 None,
@@ -124,12 +125,14 @@ impl Engine {
             let pack = match self.packs.get(id) {
                 Some(Ok(pack)) => pack,
                 Some(Err(reason)) => {
+                    insufficient = true;
                     report
                         .coverage
                         .push(coverage(id, None, CoverageState::Blind, reason));
                     continue;
                 }
                 None => {
+                    insufficient = true;
                     report.coverage.push(coverage(
                         id,
                         None,
@@ -175,6 +178,7 @@ impl Engine {
                 } else {
                     (CoverageState::Full, "all target pairs evaluated")
                 };
+                insufficient |= rule.severity.blocks_sign_off() && status != CoverageState::Full;
                 report
                     .coverage
                     .push(coverage(id, Some(name), status, reason));
@@ -208,18 +212,12 @@ impl Engine {
             .filter(|r| r.effective)
             .map(|r| &r.waiver.finding)
             .collect();
-        let mut insufficient = report
-            .coverage
-            .iter()
-            .any(|row| row.status != CoverageState::Full);
         let mut failed = false;
         for f in &report.findings {
             if f.state == State::Fail {
                 *report.counts.entry(f.severity).or_default() += 1;
-                failed |= matches!(f.severity, Severity::Blocker | Severity::Error)
-                    && !waived.contains(&f.id);
+                failed |= f.severity.blocks_sign_off() && !waived.contains(&f.id);
             }
-            insufficient |= f.state == State::Insufficient && f.severity == Severity::Blocker;
         }
         report.conclusion = if failed {
             Conclusion::Fail

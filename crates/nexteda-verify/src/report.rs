@@ -46,7 +46,7 @@ pub struct Waiver {
     pub finding: Identity,
     pub reason: String,
     pub approval: Approval,
-    pub expires_at: u64,
+    pub expires_at_unix_s: u64,
     pub revision: String,
     pub order: u64,
     pub approved_measurement_nm: i64,
@@ -62,7 +62,8 @@ pub enum Approval {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Policy {
-    pub now: u64,
+    /// A caller-supplied clock. Waivers cannot take effect without it.
+    pub now_unix_s: Option<u64>,
     pub order: u64,
     pub required_packs: BTreeSet<String>,
     #[serde(default)]
@@ -92,7 +93,13 @@ impl Waiver {
                 "requires user approval"
             }
             _ if self.reason.trim().is_empty() => "missing reason",
-            _ if policy.now >= self.expires_at => "expired",
+            _ if policy.now_unix_s.is_none() => "missing sign-off time",
+            _ if policy
+                .now_unix_s
+                .is_some_and(|now| now >= self.expires_at_unix_s) =>
+            {
+                "expired"
+            }
             _ if self.revision != revision || self.order != policy.order => {
                 "revision or order changed"
             }

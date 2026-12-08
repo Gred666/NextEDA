@@ -54,6 +54,12 @@ pub enum Severity {
     Info,
 }
 
+impl Severity {
+    pub(crate) fn blocks_sign_off(self) -> bool {
+        matches!(self, Self::Blocker | Self::Error)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Rule {
