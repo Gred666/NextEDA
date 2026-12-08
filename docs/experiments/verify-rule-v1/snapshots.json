@@ -1,0 +1,88 @@
+{
+  "objects": [
+    "net:a",
+    "net:b"
+  ],
+  "snapshots": [
+    {
+      "id": "good",
+      "applicable": true,
+      "measured_nm": 120,
+      "limit_nm": 100,
+      "expected_state": "pass",
+      "expected_margin_nm": 20
+    },
+    {
+      "id": "bad",
+      "applicable": true,
+      "measured_nm": 80,
+      "limit_nm": 100,
+      "expected_state": "fail",
+      "expected_margin_nm": -20
+    },
+    {
+      "id": "no-measurement",
+      "applicable": true,
+      "measured_nm": null,
+      "limit_nm": 100,
+      "expected_state": "insufficient",
+      "expected_margin_nm": null
+    },
+    {
+      "id": "out-of-scope",
+      "applicable": false,
+      "measured_nm": null,
+      "limit_nm": null,
+      "expected_state": "inapplicable",
+      "expected_margin_nm": null
+    },
+    {
+      "id": "equal",
+      "applicable": true,
+      "measured_nm": 100,
+      "limit_nm": 100,
+      "expected_state": "pass",
+      "expected_margin_nm": 0
+    },
+    {
+      "id": "no-limit",
+      "applicable": true,
+      "measured_nm": 120,
+      "limit_nm": null,
+      "expected_state": "insufficient",
+      "expected_margin_nm": null
+    },
+    {
+      "id": "unknown-scope",
+      "applicable": null,
+      "measured_nm": 120,
+      "limit_nm": 100,
+      "expected_state": "insufficient",
+      "expected_margin_nm": null
+    },
+    {
+      "id": "zero",
+      "applicable": true,
+      "measured_nm": 0,
+      "limit_nm": 100,
+      "expected_state": "fail",
+      "expected_margin_nm": -100
+    },
+    {
+      "id": "invalid-scope",
+      "applicable": 2,
+      "measured_nm": 120,
+      "limit_nm": 100,
+      "expected_state": "insufficient",
+      "expected_margin_nm": null
+    },
+    {
+      "id": "invalid-limit",
+      "applicable": true,
+      "measured_nm": 120,
+      "limit_nm": -2,
+      "expected_state": "insufficient",
+      "expected_margin_nm": null
+    }
+  ]
+}

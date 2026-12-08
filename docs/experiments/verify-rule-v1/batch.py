@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 import wasmtime
-from compare import CASE_EXPR, CASES, HERE, LIB, STATES, build, encode
+from compare import CASE_EXPR, CASES, HERE, LIB, STATES, build, encode, fixture_facts
 from wasmtime.component import Component, Linker
 
 COMPONENT = """(component
@@ -54,13 +54,14 @@ def measure():
     )
     expected = []
     for i in range(4096):
-        _, scope, measured, limit, state = CASES[(i * 7) % len(CASES)]
-        args = encode((scope, measured, limit))
+        case = CASES[(i * 7) % len(CASES)]
+        facts = fixture_facts(case)
+        args = encode(facts)
         if native.put_row(i, *args) != 1 or put_row(store, i, *args) != 1:
             raise ValueError(f"load failed at {i}")
         put_row.post_return(store)
-        db.execute("INSERT INTO facts VALUES (?, ?, ?, ?)", (i, scope, measured, limit))
-        expected.append((i + 1) * (STATES.index(state) + 1))
+        db.execute("INSERT INTO facts VALUES (?, ?, ?, ?)", (i, *facts))
+        expected.append((i + 1) * (STATES.index(case["expected_state"]) + 1))
     db.execute("PRAGMA query_only = ON")
     query = f"SELECT sum((i+1)*(1+({CASE_EXPR}))) FROM facts WHERE i >= ? AND i < ?"
 
