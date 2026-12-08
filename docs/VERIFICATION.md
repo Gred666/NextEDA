@@ -78,14 +78,15 @@ git diff --no-index --exit-code -- sidecar/schema "$out/sidecar/schema"
 | `pnpm typecheck` | 主进程、预加载和渲染层两套 tsconfig 都零错误。 |
 | `pnpm test` | Vitest 全过：核心版本探测的成功、退出码非 0、看不懂的输出、超时、输出超上限、找不到可执行文件；会话客户端连 mock 子进程跑正常、审批被拒、出错、等审批时取消、流式中途取消五条剧本和错误码；按行切分（半行、粘包、CRLF、跨块多字节字符）、不认识的请求回 -32601 且不认识的通知被丢掉、超长单行、非 JSON 行、核心崩溃、找不到核心。 |
 | `pnpm build` | electron-vite 构建出 `out/`；渲染层 HTML 带 CSP。 |
-| `pnpm exec playwright test` | 先 `pnpm build`。真窗口里：标题 NextEDA；`contextIsolation`、`sandbox` 开，`nodeIntegration` 关；渲染层只看得到 `nexteda.coreVersion`，没有 `require`；CSP 挡住外网请求；控制台无错误；用 `--core=mock` 启动，标题栏显示「核心 mock-core 0.1.0」。 |
+| `pnpm exec playwright test` | 先 `pnpm build`；新机器先跑 `node node_modules/electron/install.js` 下好 Electron，否则下载时间会算进第一条测试的 30 s 超时。`e2e/mock-session.spec.ts`：打包出的 `out/main/mock-core.js` 用 Electron 外壳加 `ELECTRON_RUN_AS_NODE`（和 `--core=mock` 同一条命令）跑正常、审批被拒、出错、等审批时取消四个剧本。`e2e/shell.spec.ts` 真窗口里：标题 NextEDA；`contextIsolation`、`sandbox` 开，`nodeIntegration` 关；渲染层只看得到 `nexteda.coreVersion`，没有 `require`；CSP 挡住外网请求；控制台无错误；用 `--core=mock` 启动，标题栏显示「核心 mock-core 0.1.0」。 |
 
 手工检查：
 
 - `pnpm dev`：打开 NextEDA 窗口，开发服务器在 `localhost:5173`。
 - `pnpm dev -- --core=<核心可执行文件>`：标题栏右边显示「核心 <名字> <版本>」；`--core=mock` 显示「核心 mock-core 0.1.0」；不给 `--core` 时显示「核心没连上：没有指定核心」。
 - mock 核心单独跑：`node src/mock-core/index.mts`，往 stdin 按行贴 `docs/协议.md` 里的桌面报文，stdout 按协议回放。
-- `pnpm dist`：在 `dist/` 出 Windows x64 按用户安装包（NSIS，不签名）。用 `node_modules/.pnpm/@electron+fuses@*/node_modules/@electron/fuses/dist/bin.js read --app dist/win-unpacked/NextEDA.exe` 核对 RunAsNode、NODE_OPTIONS、命令行调试三个开关都是 Disabled。
+- 安装包和开发模式看界面：fuses 关了 `--inspect`，Playwright 的 `_electron` 连不上安装包，但 Chromium 的 `--remote-debugging-port=<端口>` 仍有效。启动时加上它，再用 Playwright 的 `chromium.connectOverCDP('http://127.0.0.1:<端口>')` 取页面、截图、收控制台；连上后等 `load`，不要 `reload`（见 `docs/PITFALLS/desktop.md`）。
+- `pnpm dist`：在 `dist/` 出 Windows x64 按用户安装包（NSIS，不签名）。用 `node ../../node_modules/.pnpm/@electron+fuses@*/node_modules/@electron/fuses/dist/bin.js read --app dist/win-unpacked/NextEDA.exe`（依赖装在仓库根的 `node_modules/`） 核对 RunAsNode、NODE_OPTIONS、命令行调试三个开关都是 Disabled。
 
 ### 实现记录（#6）
 
@@ -108,3 +109,17 @@ git diff --no-index --exit-code -- sidecar/schema "$out/sidecar/schema"
 - `electron-builder --dir` 后列 `app.asar`：只有 `out/main/index.js`、预加载和渲染层，没有 `mock-core.js`。
 - 关了 RunAsNode 的 `NextEDA.exe` 带 `ELECTRON_RUN_AS_NODE=1 -e "console.log(42)"` 启动：没输出 42，5 s 后进程还在并开出 NextEDA 窗口，说明安装包里借外壳跑 mock 会再开一个应用，所以 `app.isPackaged` 时直接拒绝 `--core=mock`。
 - 没验：`pnpm dev -- --core=mock` 没看界面（和 `out/` 走同一段主进程代码，只差渲染层地址）；安装包里 `--core=mock` 的提示文字没看（fuses 关了调试口，Playwright 连不上）；Linux 上没跑。
+
+### 补验（#7，2026-12-08）
+
+Windows 11、Node 24.10.0、pnpm 10.30.3、Electron 45.6.1（自带 Node 24.23.0）：
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| 开发模式接 mock | `pnpm dev -- --core=mock --remote-debugging-port=9333`，CDP 连上截图 | 标题栏「核心 mock-core 0.1.0」，1.5 倍缩放下清晰；控制台只有 Electron 的「Insecure Content-Security-Policy」警告（开发模式按设计不加 CSP，打包后不出现），无错误；主进程输出无错误 |
+| 剧本走打包产物 | `pnpm exec playwright test`（新增 `e2e/mock-session.spec.ts`） | 5 项通过（5.0 s）：正常 1.4 s、被拒 1.1 s、出错 0.4 s、等审批时取消 1.0 s，外加原来的外壳检查。把 `out/main/mock-core.js` 挪走后 4 条剧本全部失败（`Cannot find module`），说明测的确实是打包产物 |
+| 安装包里给 `--core=mock` | `electron-builder --win dir --x64` 后 `dist/win-unpacked/NextEDA.exe --core=mock --remote-debugging-port=9334`，CDP 连上截图 | 标题栏「▲ 核心没连上：安装包不带 mock 核心」，控制台无错误；按设计不起 mock 子进程（fuses 关了 RunAsNode，见 `docs/PITFALLS/desktop.md`）。fuses 读数同 #6 |
+| Linux | WSL2 Debian 13.6（内核 6.18.33.2）、官方 Node 24.10.0 压缩包（SHA-256 核对过）、corepack 给的 pnpm 10.30.3，在 WSL 自己的文件系统里从 `origin` 克隆 `claude/7-mock-core` | `pnpm install --frozen-lockfile` 锁文件一致；`lint`、`typecheck` 通过；`test` 20 项通过（3.0 s）；`build` 通过。`playwright test` 第一次超时：Electron 在测试里才下载，超过 30 s；下好后用 WSLg 的显示（`DISPLAY=:0`）重跑 1 项通过（1.9 s）。没有 sudo，装不了 xvfb，所以没在虚拟显示下跑 |
+
+截图不进仓库，见 #46 的评论。
+
