@@ -7,9 +7,11 @@ use serde_json::Value;
 #[test]
 #[ignore = "requires official desktop CLI and catalog"]
 fn partial_batch_is_reconciled_and_not_replayed() -> Result<()> {
-    support::with_fixture(|cli, state| {
+    let mut created_dir = None;
+    let outcome = support::with_fixture(|cli, state| {
         let project = cli.create()?;
         let manifest = project.working_manifest().to_owned();
+        created_dir = manifest.parent().map(ToOwned::to_owned);
         let place = || Change::Place {
             supplier_part: "C25804".into(),
             designator: "R1".into(),
@@ -18,10 +20,6 @@ fn partial_batch_is_reconciled_and_not_replayed() -> Result<()> {
             .apply(project, &[place(), place()])
             .err()
             .expect("duplicate component");
-        assert!(
-            format!("{err:#}").contains("duplicate component"),
-            "{err:#}"
-        );
         assert!(manifest.is_file());
         assert!(!state.join("session.json").exists());
         let journal = std::fs::read_to_string(state.join("transactions.jsonl"))?;
@@ -48,6 +46,18 @@ fn partial_batch_is_reconciled_and_not_replayed() -> Result<()> {
                 .iter()
                 .any(|v| v["event"] == "verified" || v["event"] == "deliver")
         );
-        Ok(None)
-    })
+        // Propagate the real edit error through the fixture's failure cleanup path.
+        Err(err)
+    });
+    let err = outcome.expect_err("duplicate component must fail the fixture");
+    assert!(
+        format!("{err:#}").contains("duplicate component"),
+        "{err:#}"
+    );
+    assert!(
+        !created_dir
+            .context("missing test directory")?
+            .try_exists()?
+    );
+    Ok(())
 }
