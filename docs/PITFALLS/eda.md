@@ -17,3 +17,5 @@
 ## 工作区更名后的分支同步
 
 #33 与 #16 的模拟合并提示，新加的 `project.rs` 位于更名前的目录，`Cargo.lock` 也发生冲突。同步时把新增模块放入 `crates/nexteda-eda/src/`，保留双方已有的依赖版本，按更名后的 manifest 更新锁文件，再用 `cargo test --locked` 验证。合并后搜索代码、构建脚本和验证命令中的旧名，以免路径已经移动、命令仍指向旧 crate。
+
+用 `git merge-tree --write-tree` 将同一集成提交与 #17 的 `d415a91` 和 #18 的 `c8a826d` 分别预演。两者新增的 Rust 模块、动作模板和测试都有目录位置冲突，且都需要合并本篇新增记录。#18 还与 `Cargo.lock` 和 `docs/VERIFICATION.md` 冲突。迁移这些测试时，同时更新 `nexteda_eda` 导入、`NEXTEDA_EDA_CLI` 和验证命令，再按各自用例重跑。
