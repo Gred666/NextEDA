@@ -1,0 +1,20 @@
+/* 设计令牌：沿用交互原型的 paper 配色。别的配色等原型定了再加。 */
+:root {
+  --bg: #f5f4ef;
+  --panel: #fbfaf8;
+  --line: #dcd9d0;
+  --ink: #1d2024;
+  --sub: #5a5f66;
+  --acc: #0a5bb5;
+  --pass: #0a5e43;
+  --est: #8a5a00;
+  --fail: #c43f0c;
+  /* 字体先用系统自带的，原型定了字体再决定要不要随包分发 */
+  font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+body {
+  margin: 0;
+}

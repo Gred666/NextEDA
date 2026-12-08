@@ -1,0 +1,23 @@
+appId: io.github.gred666.nexteda
+productName: NextEDA
+directories:
+  output: dist
+files:
+  - out/**
+asar: true
+npmRebuild: false
+# 关掉能把外壳当 Node 用的入口（ELECTRON_RUN_AS_NODE、NODE_OPTIONS、--inspect）
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+# 按用户安装，不要管理员权限（D25）；不签名（D26）
+nsis:
+  perMachine: false
+publish: null

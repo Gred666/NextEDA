@@ -1,0 +1,66 @@
+.shell {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--ink);
+}
+
+.bar {
+  flex: none;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.name {
+  font-weight: 600;
+}
+
+.status {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--sub);
+}
+
+.mark {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  box-sizing: border-box;
+}
+
+.pass {
+  border-radius: 50%;
+  background: var(--pass);
+}
+
+.fail {
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+  background: var(--fail);
+}
+
+.none {
+  border-radius: 50%;
+  border: 1.5px dashed var(--sub);
+}
+
+.canvas {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.crash {
+  padding: 12px;
+  color: var(--fail);
+}
