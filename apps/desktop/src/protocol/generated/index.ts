@@ -85,6 +85,13 @@ export type TurnStartMethod = "turn/start";
 
 export type TurnStarted = { turnId: Id, };
 
+export type DesktopResultByMethod = {
+  "initialize": Negotiated;
+  "thread/start": ThreadStarted;
+  "turn/start": TurnStarted;
+  "turn/cancel": Empty;
+};
+
 export const PROTOCOL_VERSION = 1;
 
 export const RpcErrorCode = {

@@ -1,4 +1,6 @@
-use nexteda_protocol::{FromCore, FromDesktop, PROTOCOL_VERSION, SidecarMessage, error_code};
+use nexteda_protocol::{
+    FromCore, FromDesktop, PROTOCOL_VERSION, SidecarMessage, desktop_result_types, error_code,
+};
 use std::{env, error::Error, fs, io::Write, path::PathBuf};
 use ts_rs::{Config, TS};
 
@@ -21,6 +23,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut module = fs::OpenOptions::new()
         .append(true)
         .open(desktop.join("index.ts"))?;
+    writeln!(module, "\nexport type DesktopResultByMethod = {{")?;
+    for (method, result) in desktop_result_types(&cfg) {
+        writeln!(module, "  {method}: {result};")?;
+    }
+    writeln!(module, "}};")?;
     writeln!(
         module,
         "\nexport const PROTOCOL_VERSION = {PROTOCOL_VERSION};\n"
