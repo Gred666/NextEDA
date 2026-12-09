@@ -86,6 +86,12 @@ cargo test --locked -p nexteda-eda --test client isolated_project -- --ignored -
 
 2026-12-08 将更名提交叠到 #16 的 `96b40fa` 后，在 Windows 使用 Rust 1.96.0 验证 `0c3407a`。格式、Clippy 和锁定依赖的测试通过，共 14 个常规测试通过、2 个忽略。重新生成桌面端和侧车契约，两处目录比对无差异，文件 SHA-256 分别与提交内容相同。手工运行输出 `nexteda-core 0.1.0`。使用上面的 `NEXTEDA_EDA_CLI` 命令单独运行 `isolated_project`，1 项通过，退出码 0，耗时 58.79 秒。实机事务见[适配器记录](嘉立创CLI适配器.md#16-的文件夹工程边界与失败恢复)。
 
+### 工程数据模型 IR（#95）
+
+运行 `cargo test --locked -p nexteda-ir`。`tests/blocks.rs` 的性质测试每条跑 256 个带种子的随机设计，覆盖对象重排和 JSON 重读后哈希不变、单块改动只动本块哈希、指纹只看内容、覆盖为 `absent` 一定回数据不足，以及 `validate()` 的拒收规则；双电阻夹具的快照哈希钉死。
+
+2026-12-09 在 Windows、Rust 1.96.0 上通过工作区 fmt、Clippy 和锁定测试，共 42 项通过、5 项按原标记忽略，其中 `nexteda-ir` 8 项。逐个改坏 10 处实现，对应测试均失败，恢复后重新通过，明细见[实现记录](工程数据模型IR.md#实现记录)。
+
 ## 核心协议（#3）
 
 在仓库根目录重新生成两端契约：
