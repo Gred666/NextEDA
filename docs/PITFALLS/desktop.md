@@ -66,3 +66,8 @@ e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再
 #109 的 Windows 作业里，`session-ui.spec.ts` 的「输入法组字时的回车不发送，上屏后回车才发」连着两次失败：`Input.insertText` 之后输入框是「gai改 R1」，组字的「gai」没被替换成「改 R1」，而是被提交了。本机复现：只跑这一条，`--repeat-each=6 --workers=6`，在 origin/main（没有 #109 的改动）上两轮各失败 2 条和 1 条，所以不是 #109 引入的，是同时开几个窗口造成的。原因按现象推断为窗口焦点被别的窗口抢走、组字状态在失焦时被提交；没有抓焦点事件实测。
 
 做法：`playwright.config.ts` 设 `workers: 1`。改后本机整套 16 条连跑 3 次都通过（各约 30 s，原并行约 16 s），只跑这一条 `--workers=1 --repeat-each=10` 全过。之前 13 条的时候并行也过了 CI，是窗口重叠少碰巧没撞上，不是没有问题。
+
+## 合并前先等全部 CI，分支规则只拦 trailer 检查（2026-12-09）
+
+`main` 的分支规则只把「标题和提交 trailer」设为必需检查，所以其他 CI（core、desktop、sidecar）还没跑完时，GitHub 也允许合并。#86 就是在 core（Windows）还在跑的时候合进去的，结果没出事，但这是碰巧。自己合并前先跑 `gh pr checks <号> --watch`，全部通过再 `gh pr merge <号> --squash --match-head-commit <SHA>`。
+
