@@ -61,6 +61,8 @@ e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再
 隐藏用 `hidden` 属性时要注意：浏览器默认的 `[hidden] { display: none }` 优先级低，容器自己写了 `display: flex` 就盖掉了它，页面照样显示。`App.module.css` 里给 `.page[hidden]` 另写了 `display: none`。以后要订阅核心消息的组件，订阅放在不会卸载的地方（`App` 或 store 初始化），不要放在会被切走的页面里。
 
 
-## CI 上输入法组字的 e2e 偶发失败，重跑通过（2026-12-09）
+## 多个 Electron 窗口并行时，输入法组字的 e2e 会失败，e2e 一次只开一个窗口（2026-12-09）
 
-#109 在 Windows 作业里，`session-ui.spec.ts` 的「输入法组字时的回车不发送，上屏后回车才发」失败一次：`Input.insertText` 之后输入框是「gai改 R1」，组字的「gai」没被替换。只重跑失败作业，同一份代码通过；同一份代码在本机和 #107、#108 的 CI 里都通过。原因没有查实。猜测是几个 Electron 窗口在 5 个 worker 里并行，窗口焦点被别的窗口抢走，组字状态被取消，没有实测。再出现时先看是不是并行造成的（`--workers=1` 跑一遍），不要先改断言。
+#109 的 Windows 作业里，`session-ui.spec.ts` 的「输入法组字时的回车不发送，上屏后回车才发」连着两次失败：`Input.insertText` 之后输入框是「gai改 R1」，组字的「gai」没被替换成「改 R1」，而是被提交了。本机复现：只跑这一条，`--repeat-each=6 --workers=6`，在 origin/main（没有 #109 的改动）上两轮各失败 2 条和 1 条，所以不是 #109 引入的，是同时开几个窗口造成的。原因按现象推断为窗口焦点被别的窗口抢走、组字状态在失焦时被提交；没有抓焦点事件实测。
+
+做法：`playwright.config.ts` 设 `workers: 1`。改后本机整套 16 条连跑 3 次都通过（各约 30 s，原并行约 16 s），只跑这一条 `--workers=1 --repeat-each=10` 全过。之前 13 条的时候并行也过了 CI，是窗口重叠少碰巧没撞上，不是没有问题。
