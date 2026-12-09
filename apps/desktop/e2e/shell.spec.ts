@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { _electron as electron, expect, test } from "@playwright/test";
 
-test("安全默认、只暴露一个接口、CSP 挡外网、--core=mock 连上 mock 核心", async () => {
+test("安全默认、只暴露预加载的两组接口、CSP 挡外网、--core=mock 连上 mock 核心", async () => {
   const app = await electron.launch({ args: [".", "--core=mock"], cwd: join(__dirname, "..") });
   const page = await app.firstWindow();
   const errors: string[] = [];
@@ -29,7 +29,7 @@ test("安全默认、只暴露一个接口、CSP 挡外网、--core=mock 连上 
     bridge: Object.keys((globalThis as unknown as { nexteda: object }).nexteda),
     require: typeof (globalThis as { require?: unknown }).require,
   }));
-  expect(surface).toEqual({ bridge: ["coreVersion"], require: "undefined" });
+  expect(surface).toEqual({ bridge: ["coreVersion", "session"], require: "undefined" });
 
   const csp = await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute("content");
   expect(csp).toContain("connect-src 'none'");

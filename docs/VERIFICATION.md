@@ -97,7 +97,7 @@ git diff --no-index --exit-code -- sidecar/schema "$out/sidecar/schema"
 | `pnpm typecheck` | 主进程、预加载和渲染层两套 tsconfig 都零错误。 |
 | `pnpm test` | Vitest 全过：核心版本探测的成功、退出码非 0、看不懂的输出、超时、输出超上限、找不到可执行文件；会话客户端连 mock 子进程跑正常、审批被拒、出错、等审批时取消、流式中途取消五条剧本和错误码；按行切分（半行、粘包、CRLF、跨块多字节字符）、不认识的请求回 -32601 且不认识的通知被丢掉、超长单行、非 JSON 行、核心崩溃、找不到核心。 |
 | `pnpm build` | electron-vite 构建出 `out/`；渲染层 HTML 带 CSP。 |
-| `pnpm exec playwright test` | 先 `pnpm build`；新机器先跑 `node node_modules/electron/install.js` 下好 Electron，否则下载时间会算进第一条测试的 30 s 超时。`e2e/mock-session.spec.ts`：打包出的 `out/main/mock-core.js` 用 Electron 外壳加 `ELECTRON_RUN_AS_NODE`（和 `--core=mock` 同一条命令）跑正常、审批被拒、出错、等审批时取消四个剧本。`e2e/shell.spec.ts` 真窗口里：标题 NextEDA；`contextIsolation`、`sandbox` 开，`nodeIntegration` 关；渲染层只看得到 `nexteda.coreVersion`，没有 `require`；CSP 挡住外网请求；控制台无错误；用 `--core=mock` 启动，标题栏显示「核心 mock-core 0.1.0」。 |
+| `pnpm exec playwright test` | 先 `pnpm build`；新机器先跑 `node node_modules/electron/install.js` 下好 Electron，否则下载时间会算进第一条测试的 30 s 超时。`e2e/mock-session.spec.ts`：打包出的 `out/main/mock-core.js` 用 Electron 外壳加 `ELECTRON_RUN_AS_NODE`（和 `--core=mock` 同一条命令）跑正常、审批被拒、出错、等审批时取消四个剧本。`e2e/session-bridge.spec.ts`：渲染层只经预加载的 `session` 接口开线程、发一轮、回审批，收到以 `completed` 结束的完整事件流；没连上核心时取消回「核心没连上」，类型不对的参数被主进程拒掉。`e2e/shell.spec.ts` 真窗口里：标题 NextEDA；`contextIsolation`、`sandbox` 开，`nodeIntegration` 关；渲染层只看得到 `nexteda.coreVersion` 和 `nexteda.session`，没有 `require`；CSP 挡住外网请求；控制台无错误；用 `--core=mock` 启动，标题栏显示「核心 mock-core 0.1.0」。 |
 
 手工检查：
 
