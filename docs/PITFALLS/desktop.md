@@ -26,3 +26,13 @@
 
 用 CDP 连上后不要立刻 `reload()`：初次 `loadFile` 还没完成时重载会让它以 `ERR_ABORTED` 失败，主进程按「界面加载失败」退出（实测一次）。窗口在 `ready-to-show` 之前不显示，用户按不到重载，所以只影响调试工具；探测脚本等 `load` 事件即可。
 
+## 核心的事件会先于 `turn/start` 的回复到渲染层（2026-12-09）
+
+mock 回复 `turnId` 的那一行后面紧跟着 `item/started`（`startTurn` 同步调剧本，剧本先发 `item/started` 再等第一个间隔）。主进程在同一个数据块里逐行处理：事件立刻 `webContents.send`，请求的回复要等 Promise 在微任务里兑现、再经 `ipcMain.handle` 回给渲染层，所以渲染层先收到事件、后拿到 `turnId`。这是读 `session.ts` 和 mock 的发送顺序得出的，没有单独打点实测；真核心也可能这样。归并器因此先把发出的一轮记成 `turnId: null`，同一线程只有一轮在跑，这时来的新编号就是它的（`thread.test.ts` 有一条专门测）。不要按 `turnId` 等回复到了才收事件，会丢掉第一个条目。
+
+## 输入法选字时的回车不是发送（2026-12-09）
+
+中文输入法里按回车是确认候选词，`keydown` 照样触发 `Enter`。按回车发送时要判断 `event.nativeEvent.isComposing`，否则拼音没上屏就把半截输入发出去了（MDN `KeyboardEvent.isComposing`）。
+
+e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再用 `Input.dispatchKeyEvent` 按回车，页面收到的 `keydown` 是 `Enter`、`isComposing` 为 `true`；`Input.insertText` 上屏。`e2e/session-ui.spec.ts` 有一条这么测：去掉判断后这条失败（组字中的「gai」被发了出去），加上后通过（2026-12-09 实测）。Playwright 的 `keyboard.insertText` 不走组字，测不出这个问题。真输入法没在本机装着试过。
+

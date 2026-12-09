@@ -1,0 +1,182 @@
+/* 照交互原型需求对话一屏的对话列：居中一栏，用户的话靠右，核心的条目靠左，输入区贴底 */
+.conversation {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.scroller {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.log,
+.composer {
+  max-width: 720px;
+  margin: 0 auto;
+  box-sizing: border-box;
+}
+
+.log {
+  padding: 24px 24px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.turn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.input,
+.text,
+.summary {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.input {
+  align-self: flex-end;
+  max-width: 560px;
+  padding: 9px 13px;
+  border-radius: 12px;
+  background: var(--sel);
+}
+
+.item {
+  max-width: 560px;
+  padding: 9px 13px;
+  border-radius: 12px;
+  background: var(--raise);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+/* 输出中：文字末尾一个静止的光标，不做闪烁动画 */
+.streaming::after {
+  content: "▍";
+  color: var(--acc);
+}
+
+.approval {
+  width: min(560px, 100%);
+  box-sizing: border-box;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--raise);
+  box-shadow: 0 0 0 1px var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.summary {
+  font-weight: 600;
+}
+
+.actions,
+.row {
+  display: flex;
+  gap: 8px;
+}
+
+.decided,
+.note {
+  margin: 0;
+  color: var(--sub);
+}
+
+.status,
+.error {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--sub);
+}
+
+.error {
+  color: var(--fail);
+}
+
+.composer {
+  width: 100%;
+  padding: 12px 24px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.conversation > .composer {
+  max-width: none;
+  padding-inline: max(24px, calc((100% - 720px) / 2 + 24px));
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.field {
+  flex: 1 1 auto;
+  min-height: 36px;
+  max-height: 160px;
+  /* 随内容长高，到上限后出滚动条 */
+  field-sizing: content;
+  resize: none;
+  box-sizing: border-box;
+  padding: 7px 10px;
+  font: inherit;
+  font-size: 14px;
+  color: var(--ink);
+  background: var(--raise);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.primary,
+.secondary {
+  flex: none;
+  height: 32px;
+  padding: 0 14px;
+  font: inherit;
+  font-weight: 500;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.primary {
+  color: var(--acc-ink);
+  background: var(--acc);
+}
+
+.secondary {
+  color: var(--ink);
+  background: var(--soft);
+}
+
+.primary:disabled {
+  cursor: not-allowed;
+  color: var(--sub);
+  background: var(--soft);
+}
+
+.secondary:disabled {
+  cursor: not-allowed;
+  color: var(--sub);
+}
+
+.row > .primary,
+.row > .secondary {
+  height: 36px;
+}
+
+.field:focus-visible,
+.primary:focus-visible,
+.secondary:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 1px;
+}

@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import type { CoreVersion } from "../shared/bridge";
 import styles from "./App.module.css";
+import { ErrorBoundary } from "./ErrorBoundary";
+import { Mark, type MarkKind } from "./Mark";
+import { Conversation } from "./session/Conversation";
 
 export function App() {
   const [core, setCore] = useState<CoreVersion | null>(null);
@@ -23,26 +26,26 @@ export function App() {
         <span className={styles.name}>NextEDA</span>
         <CoreStatus core={core} />
       </header>
-      <main className={styles.canvas} />
+      <main className={styles.main}>
+        <ErrorBoundary>
+          <Conversation />
+        </ErrorBoundary>
+      </main>
     </div>
   );
 }
 
-// 颜色 + 形状 + 文字三重区分：连上 ●、没连上 ▲、还在问 ○（虚线）
+// 连上 ●、没连上 ▲、还在问 ○（虚线）
 function CoreStatus({ core }: { core: CoreVersion | null }) {
-  if (core === null) {
-    return <Status mark={styles.none} text="正在问核心版本…" />;
-  }
-  if (core.ok) {
-    return <Status mark={styles.pass} text={`核心 ${core.version}`} />;
-  }
-  return <Status mark={styles.fail} text={`核心没连上：${core.reason}`} />;
+  if (core === null) return <Status mark="none" text="正在问核心版本…" />;
+  if (core.ok) return <Status mark="pass" text={`核心 ${core.version}`} />;
+  return <Status mark="fail" text={`核心没连上：${core.reason}`} />;
 }
 
-function Status({ mark, text }: { mark: string | undefined; text: string }) {
+function Status({ mark, text }: { mark: MarkKind; text: string }) {
   return (
     <span role="status" className={styles.status}>
-      <span aria-hidden="true" className={`${styles.mark} ${mark ?? ""}`} />
+      <Mark kind={mark} />
       {text}
     </span>
   );
