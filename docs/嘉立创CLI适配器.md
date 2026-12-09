@@ -48,6 +48,30 @@
 
 本次已验证 Windows 国内版 4.1.123 的 M0 操作。国际版、macOS/Linux、最低版本 4.1.118、非金属化钻孔、与工厂标准叠层的匹配、各类违规是否都有坐标，以及 Rust 转 SPICE 的正确性均未验证。实验中的故障板仅用于验证检查和导出。
 
+## #59 原生走线、通孔与线宽 DRC
+
+2026-12-09 在 Windows x64 嘉立创EDA 国内版 `4.1.123.e61f456f`、`HALF_OFFLINE` 模式下实测。CLI `doctor` 返回 `connected:true`、`versionMatch:true`，编辑器报告 `4.1.123`。以 #43 的 C25804 双电阻合成工程为种子，只在 `D:/LCEDA/projects` 内与种子同级新建的 `nexteda-pcb-routing-` 副本执行。等待 `dmt_Project.waitForReady`、`dmt_EditorControl.waitForDocumentReady`；导出原理图网表前还等待 `sch_Document.waitForAllDocsConsistent`。
+
+| 阶段 | 实际参数与返回 |
+| --- | --- |
+| 走线 | `pcb_PrimitiveLine.create(net, layer, startX, startY, endX, endY, width, locked)` 用 `M0_LINK`、顶层 `1`、10 mil、`true`。两段为 `(87.2, −225.9) → (124.9, −225.9) → (162.6, −225.9)` mil。两端取自 R1.2、R2.1 焊盘回读，中点取整至 0.1 mil。返回 `8e51b80fb6e09ff3`、`24a446a75c0db800`。 |
+| 通孔 | `pcb_PrimitiveVia.create("M0_LINK", 124.9, -225.9, 12, 24, 0, null, null, true)` 返回 `6577355b138cb804`。中心、孔径与外径均为 mil，`0` 是本机 `doc api` 的 `VIA`。创建返回的盲埋孔规则名为 `null`，画布回读和重开均为空字符串。 |
+| 保存、重开 | `pcb_Document.save()` 返回 `true`，销毁窗口后 `pcb/pcb1.epcb2` 哈希与种子不同。独立会话中 `getAll` 读回同一工程、PCB、图元 ID、网络、几何及 `locked:true`。原理图与 PCB PADS 网表的 `M0_LINK` 均为 `R1.2 R2.1`。 |
+| DRC 对照 | 空板布线前的 `checkDetailed({includeGroups:false})` 返回 `failed`、两条 `No Connection`，分别定位到 R1.2、R2.1。正常布线并保存后以及重开后均返回 `passed`、零条明细。 |
+| 窄线故障 | `getNetRules()` 给出 `Track:default`，活动规则 `copperThickness1oz` 顶层最小宽度为 `0.127 mm`（5 mil）。第三个会话用 `pcb_PrimitiveLine.modify(id, {lineWidth:2.5})` 缩窄第一段并读回 2.5 mil。DRC 返回 `failed`、一条顶层 `Track Error`，对象 `8e51b80fb6e09ff3`，位置 `(106.05, −225.9)` mil。进程退出 0、外层 `ok:true`、`failedItems:0`。 |
+
+写入、重开只读、窄线对照的成功 `invoke` 墙钟分别为 14,314、10,769、11,390 ms，CLI 的 `durationMs` 为 13,357、9,790、10,392。编辑器内创建通孔和两段线分别为 16.3、19.5、28.7 ms，保存 737.5 ms，窄线修改 16.7 ms。含三次开关会话和就绪探测的夹具阶段为 60,392 ms。`session close --destroy` 三次均返回 `closed`。删除副本后，根目录清单和种子的六个文件 SHA-256 与运行前一致。
+
+圆弧的 `PCB_PrimitiveArc.create` 在本机文档中标为 Beta。`PCB_PrimitiveVia.create` 可接受 `viaType` 与 `designRuleBlindViaName`，后者由规则定义起止层。圆弧写入、走线间距故障、盲孔与埋孔的写入和回读、国际版、macOS、Linux 均未验证。此轮的正反例覆盖直线、通孔、连通性和线宽，供 M5 的原生写入路径取证。
+
+用 [#43 双电阻夹具](VERIFICATION.md#嘉立创eda-写入与重开回读43)生成的已关闭、无铜线和过孔的合成工程复跑。替换下面的种子清单路径。探针会检查夹具、创建独占副本并输出日志位置。
+
+```powershell
+python -B docs/experiments/eda-pcb-routing/probe.py --cli D:/lceda-pro/lceda-pro.exe --seed D:/LCEDA/projects/nexteda-6Cao3R6GWP3hr1Zy/nexteda-6cao3r6gwp3hr1zy.eprj3
+```
+
+本机原始记录在 `$env:TEMP/nexteda-pcb-routing-capxv50a/commands.jsonl`，断言依据、盘点和哈希在同目录 `report.json`。API 签名查询记录在 `$env:TEMP/nexteda-59-pcb-routing-discovery`。
+
 ## #32 图元定位实测
 
 2026-12-08 用嘉立创EDA 国内版 `4.1.123.e61f456f`、Windows 半离线版测试。夹具由 [#43 的 `a18d24a`](https://github.com/Gred666/NextEDA/commit/a18d24a8996f65f41da38546604beb784db91516) 生成，含两个 C25804 电阻和 M0_LINK。探针先读同一副本，再关闭重开独立隐藏会话重复读取。两次的工程、原理图页和 PCB 页 ID、器件 ID、原理图引脚与导线、两端网表逐项相等。工程目录中的文件内容和集合哈希对比无变化。

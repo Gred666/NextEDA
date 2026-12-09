@@ -25,3 +25,7 @@ M0 的连线只根据双端引脚坐标生成直线或一个直角。双电阻�
 #33 与 #16 的模拟合并提示，新加的 `project.rs` 位于更名前的目录，`Cargo.lock` 也发生冲突。同步时把新增模块放入 `crates/nexteda-eda/src/`，保留双方已有的依赖版本，按更名后的 manifest 更新锁文件，再用 `cargo test --locked` 验证。合并后搜索代码、构建脚本和验证命令中的旧名，以免路径已经移动、命令仍指向旧 crate。
 
 用 `git merge-tree --write-tree` 将同一集成提交与 #17 的 `d415a91` 和 #18 的 `c8a826d` 分别预演。两者新增的 Rust 模块、动作模板和测试都有目录位置冲突，且都需要合并本篇新增记录。#18 还与 `Cargo.lock` 和 `docs/VERIFICATION.md` 冲突。迁移这些测试时，同时更新 `nexteda_eda` 导入、`NEXTEDA_EDA_CLI` 和验证命令，再按各自用例重跑。
+
+## PCB 走线与通孔
+
+#59 实测发现，通孔的盲埋孔规则名在 `create` 返回 `null`，`getAll` 和独立重开返回空字符串。线段端点回读有浮点尾差。探针对照 ID、网络、图层、锁定和尺寸，并以 `1e-9 mil` 容差对比创建与回读坐标。窄线违规同时出现 `ok:true`、`failedItems:0` 与 `state:"failed"`，适配时应保留 `state` 和带坐标的 `violations`。见 [#59 原生走线实测](../嘉立创CLI适配器.md#59-原生走线通孔与线宽-drc)。
