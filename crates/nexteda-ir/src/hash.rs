@@ -74,11 +74,19 @@ pub fn object_hash(value: &impl Serialize) -> String {
 }
 
 pub fn fingerprint<T: Item>(item: &T) -> Fingerprint {
+    content(item, false)
+}
+
+/// Content without identity and provenance; `with_ext` keeps the adapter-private fields.
+pub(crate) fn content<T: Item>(item: &T, with_ext: bool) -> Fingerprint {
     let Value::Object(mut content) = serde_json::to_value(item).expect("IR types serialize") else {
         unreachable!("IR objects serialize to JSON objects")
     };
-    for field in ["key", "native", "source", "ext"] {
+    for field in ["key", "native", "source"] {
         content.remove(field);
+    }
+    if !with_ext {
+        content.remove("ext");
     }
     T::strip_nested_sources(&mut content);
     Fingerprint(object_hash(&content))
