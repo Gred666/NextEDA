@@ -57,6 +57,8 @@ export interface CoverageView {
   required: boolean;
   /** 给人看的原因，例如「嘉立创适配器不支持 3D 外壳」 */
   reason: string;
+  /** 盲区是因适配器缺某项能力造成时，那项能力的机器键（docs/桌面端M1交互.md 第五节）；原因文字靠它跳到能力页 */
+  capability?: string;
 }
 
 export interface CoverageKey {

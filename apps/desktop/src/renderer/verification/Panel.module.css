@@ -110,3 +110,20 @@
 .object {
   color: var(--ink);
 }
+
+/* 盲区原因里指向能力页的文字：像链接，不像按钮 */
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  color: var(--acc);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* 从能力页跳过来的那一行 */
+.focused {
+  background: var(--sel);
+}

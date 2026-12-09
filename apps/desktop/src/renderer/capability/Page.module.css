@@ -1,0 +1,272 @@
+/* EDA 能力页：头部是 EDA 和适配器的事实，下面每项能力一行。形状见 CapabilityMark，不用绿色和圆 */
+.page {
+  box-sizing: border-box;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 20px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.page h2,
+.page h3 {
+  margin: 0;
+}
+
+.page h2 {
+  font-size: 18px;
+}
+
+.page h3 {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sub);
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+}
+
+.page p {
+  margin: 0;
+}
+
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sub {
+  color: var(--sub);
+  font-weight: 400;
+}
+
+.header {
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  background: var(--raise);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.title {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.redetect {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.facts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 16px;
+}
+
+.facts dt {
+  color: var(--sub);
+}
+
+.facts dd {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.stale {
+  padding: 6px 10px;
+  border: 1px dashed var(--line);
+  background: var(--soft);
+}
+
+.diff {
+  padding: 8px 16px;
+  border: 1px solid var(--line);
+  background: var(--raise);
+}
+
+.diff summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.diff dl {
+  margin: 8px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.diff dl > div {
+  display: grid;
+  grid-template-columns: 8em 1fr;
+  gap: 12px;
+}
+
+.diff dt {
+  color: var(--sub);
+}
+
+.diff dd {
+  margin: 0;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  background: var(--raise);
+  border: 1px solid var(--line);
+}
+
+.table th,
+.table td {
+  padding: 8px 10px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--soft);
+}
+
+.table th {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sub);
+  background: var(--panel);
+  border-bottom-color: var(--line);
+}
+
+/* 列宽按内容的多少定，依据和影响两列最宽 */
+.table th:nth-child(1) {
+  width: 17%;
+}
+.table th:nth-child(2) {
+  width: 14%;
+}
+.table th:nth-child(3) {
+  width: 22%;
+}
+.table th:nth-child(4) {
+  width: 15%;
+}
+.table th:nth-child(5) {
+  width: 19%;
+}
+.table th:nth-child(6) {
+  width: 13%;
+}
+
+.table td[data-label="来源和信任等级"] {
+  word-break: keep-all;
+}
+
+.old tbody {
+  opacity: 0.7;
+}
+
+.table td p + p {
+  margin-top: 2px;
+}
+
+.table code {
+  display: block;
+  color: var(--sub);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+}
+
+.name {
+  font-weight: 600;
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.fresh {
+  display: block;
+  margin-top: 2px;
+  color: var(--acc);
+}
+
+.focused {
+  background: var(--sel);
+}
+
+/* 原因文字做成可点的链接：像链接，不像按钮 */
+.link {
+  display: block;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  color: var(--acc);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.link:disabled {
+  color: var(--sub);
+  text-decoration: none;
+  cursor: default;
+}
+
+/* 窄窗口：一行一张卡片，每格前面带列名 */
+@media (max-width: 1100px) {
+  .table,
+  .table tbody {
+    display: block;
+    border: 0;
+    background: none;
+  }
+
+  .table thead {
+    display: none;
+  }
+
+  .table tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 16px;
+    margin-bottom: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    background: var(--raise);
+  }
+
+  .table tr.focused {
+    background: var(--sel);
+  }
+
+  .table td {
+    padding: 0;
+    border: 0;
+  }
+
+  .table td::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 12px;
+    color: var(--sub);
+  }
+}
