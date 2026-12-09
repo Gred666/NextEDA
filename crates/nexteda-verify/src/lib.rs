@@ -5,7 +5,10 @@ pub mod snapshot;
 use std::collections::{BTreeMap, BTreeSet};
 
 use pack::{Check, Rule, RulePack, Source};
-use report::{Conclusion, Coverage, CoverageState, Finding, Identity, Policy, Report, State};
+use report::{
+    Conclusion, Coverage, CoverageRef, CoverageState, Finding, GateMembers, Identity, PackRef,
+    Policy, Report, State,
+};
 use snapshot::{Facts, Location, Snapshot, derive, geometry_hash, hash};
 
 /// The project explicitly selects each pack by ID. Unloadable selections remain visible in coverage.
@@ -113,6 +116,7 @@ impl Engine {
             packs: BTreeMap::new(),
             derivers: BTreeMap::new(),
             conclusion: Conclusion::Pass,
+            gate: None,
             coverage: Vec::new(),
             findings: Vec::new(),
             waivers: Vec::new(),
@@ -127,30 +131,42 @@ impl Engine {
             baseline: None,
         };
         let selections: BTreeSet<_> = self.packs.keys().chain(&policy.required_packs).collect();
-        let mut insufficient = selections.is_empty();
-        if insufficient {
+        let mut gate = GateMembers::default();
+        if selections.is_empty() {
+            gate.coverage_gaps.push(CoverageRef::Report);
             report.coverage.push(coverage(
                 "",
                 None,
+                true,
                 CoverageState::Blind,
                 "no rule packs selected",
             ));
         }
         for id in selections {
+            let required = policy.required_packs.contains(id);
             let pack = match self.packs.get(id) {
                 Some(Ok(pack)) => pack,
                 Some(Err(reason)) => {
-                    insufficient = true;
-                    report
-                        .coverage
-                        .push(coverage(id, None, CoverageState::Blind, reason));
-                    continue;
-                }
-                None => {
-                    insufficient = true;
+                    gate.coverage_gaps.push(CoverageRef::Pack {
+                        pack_id: id.clone(),
+                    });
                     report.coverage.push(coverage(
                         id,
                         None,
+                        required,
+                        CoverageState::Blind,
+                        reason,
+                    ));
+                    continue;
+                }
+                None => {
+                    gate.required_packs_disabled.push(PackRef {
+                        pack_id: id.clone(),
+                    });
+                    report.coverage.push(coverage(
+                        id,
+                        None,
+                        required,
                         CoverageState::Disabled,
                         "required pack disabled",
                     ));
@@ -193,6 +209,12 @@ impl Engine {
                     checks.insert(identity, (signature, finding));
                 }
                 let (status, reason) = if geometry.is_empty() {
+                    if rule.severity.blocks_sign_off() {
+                        gate.coverage_gaps.push(CoverageRef::Rule {
+                            pack_id: id.clone(),
+                            rule_id: name.clone(),
+                        });
+                    }
                     (CoverageState::Blind, "net-pair inventory missing or empty")
                 } else if unknown == geometry.len() {
                     (CoverageState::Blind, "no target has sufficient evidence")
@@ -201,10 +223,9 @@ impl Engine {
                 } else {
                     (CoverageState::Full, "all target pairs evaluated")
                 };
-                insufficient |= rule.severity.blocks_sign_off() && status != CoverageState::Full;
                 report
                     .coverage
-                    .push(coverage(id, Some(name), status, reason));
+                    .push(coverage(id, Some(name), required, status, reason));
             }
             let rules = &report.coverage[first_rule..];
             let (status, reason) = if rules.iter().all(|row| row.status == CoverageState::Full) {
@@ -216,7 +237,7 @@ impl Engine {
             };
             report
                 .coverage
-                .insert(first_rule, coverage(id, None, status, reason));
+                .insert(first_rule, coverage(id, None, required, status, reason));
         }
         self.geometry = geometry;
         self.checks = checks;
@@ -235,28 +256,37 @@ impl Engine {
             .filter(|r| r.effective)
             .map(|r| &r.waiver.finding)
             .collect();
-        let mut failed = false;
         for f in &report.findings {
-            if f.state == State::Fail {
-                *report.counts.entry(f.severity).or_default() += 1;
-                failed |= f.severity.blocks_sign_off() && !waived.contains(&f.id);
+            match f.state {
+                State::Fail => {
+                    *report.counts.entry(f.severity).or_default() += 1;
+                    if f.severity.blocks_sign_off() && !waived.contains(&f.id) {
+                        gate.unwaived_failures.push(f.id.clone());
+                    }
+                }
+                State::Insufficient if f.severity.blocks_sign_off() => {
+                    gate.gating_insufficient.push(f.id.clone());
+                }
+                _ => {}
             }
         }
-        report.conclusion = if failed {
-            Conclusion::Fail
-        } else if insufficient {
-            Conclusion::Insufficient
-        } else {
-            Conclusion::Pass
-        };
+        report.conclusion = gate.conclusion();
+        report.gate = Some(gate);
         Ok(report)
     }
 }
 
-fn coverage(pack: &str, rule: Option<&str>, status: CoverageState, reason: &str) -> Coverage {
+fn coverage(
+    pack: &str,
+    rule: Option<&str>,
+    required: bool,
+    status: CoverageState,
+    reason: &str,
+) -> Coverage {
     Coverage {
         pack: pack.into(),
         rule: rule.map(String::from),
+        required: Some(required),
         status,
         reason: reason.into(),
     }

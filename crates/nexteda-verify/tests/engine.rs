@@ -4,7 +4,8 @@ use std::time::Instant;
 use nexteda_verify::Engine;
 use nexteda_verify::pack::{KnowledgePack, Source};
 use nexteda_verify::report::{
-    Approval, BaselineState, Change, Conclusion, CoverageState, Policy, Report, State, Waiver,
+    Approval, BaselineState, Change, Conclusion, CoverageRef, CoverageState, GateMembers, PackRef,
+    Policy, Report, State, Waiver,
 };
 use nexteda_verify::snapshot::{Location, Object, Pair, Reading, Snapshot};
 use serde::Deserialize;
@@ -174,6 +175,14 @@ fn gates_on_severity_and_coverage() {
         let failure = verifier.verify(&clearance(Some(80)), &policy).unwrap();
         assert_eq!(failure.conclusion, failed, "{severity}");
         assert_eq!(failure.counts.values().sum::<usize>(), 1);
+        let unwaived = &failure.gate.as_ref().unwrap().unwaived_failures;
+        assert_eq!(
+            unwaived.len(),
+            usize::from(failure.conclusion == Conclusion::Fail)
+        );
+        if let Some(id) = unwaived.first() {
+            assert_eq!(id, &failure.findings[0].id);
+        }
         let missing_data = verifier.verify(&clearance(None), &policy).unwrap();
         assert_eq!(missing_data.conclusion, missing, "{severity}");
         let originally_passed = failure.conclusion == Conclusion::Pass;
@@ -183,6 +192,15 @@ fn gates_on_severity_and_coverage() {
         );
         assert_eq!(missing_data.findings[0].state, State::Insufficient);
         assert_eq!(missing_data.coverage[1].status, CoverageState::Blind);
+        let gate = missing_data.gate.as_ref().unwrap();
+        assert!(gate.coverage_gaps.is_empty());
+        assert_eq!(
+            gate.gating_insufficient.len(),
+            usize::from(!originally_passed)
+        );
+        if let Some(id) = gate.gating_insufficient.first() {
+            assert_eq!(id, &missing_data.findings[0].id);
+        }
 
         let mut waiver_policy = policy.clone();
         waiver_policy.now_unix_s = Some(1);
@@ -198,6 +216,7 @@ fn gates_on_severity_and_coverage() {
         });
         let waived_missing = verifier.verify(&clearance(None), &waiver_policy).unwrap();
         assert_eq!(waived_missing.conclusion, missing, "{severity}");
+        assert_eq!(waived_missing.gate, missing_data.gate);
         assert!(!waived_missing.waivers[0].effective);
         assert_eq!(
             waived_missing.waivers[0].status,
@@ -212,6 +231,7 @@ fn gates_on_severity_and_coverage() {
     mixed["rules"]["FIXTURE-G02"]["sources"][0]["locator"] = json!("uncited requirement");
     let report = engine(&mixed.to_string()).verify(&good, &policy).unwrap();
     assert_eq!(report.conclusion, Conclusion::Pass);
+    assert_eq!(report.gate, Some(GateMembers::default()));
     assert_eq!(report.coverage[0].status, CoverageState::Partial);
     assert_eq!(report.coverage[1].status, CoverageState::Full);
     assert_eq!(report.coverage[2].status, CoverageState::Blind);
@@ -222,6 +242,8 @@ fn gates_on_severity_and_coverage() {
         .unwrap();
     assert_eq!(report.conclusion, Conclusion::Insufficient);
     assert_eq!(report.coverage[0].reason, "no rule packs selected");
+    assert_eq!(report.coverage[0].required, Some(true));
+    assert_eq!(report.gate.unwrap().coverage_gaps, [CoverageRef::Report]);
 
     let mut verifier = engine(RULES);
     let mut policy = Policy::default();
@@ -255,6 +277,15 @@ fn gates_on_severity_and_coverage() {
             result.coverage[1].reason,
             "net-pair inventory missing or empty"
         );
+        let gate = result.gate.unwrap();
+        assert!(gate.gating_insufficient.is_empty());
+        assert_eq!(
+            gate.coverage_gaps,
+            [CoverageRef::Rule {
+                pack_id: ID.into(),
+                rule_id: RULE.into()
+            }]
+        );
     }
 
     let mut bad = clearance(Some(80));
@@ -271,6 +302,89 @@ fn gates_on_severity_and_coverage() {
             .conclusion,
         Conclusion::Fail
     );
+}
+
+#[test]
+fn gate_members_identify_distinct_blockers_in_one_report() {
+    let mut snapshot = clearance(Some(80));
+    let other = board(["net:c".into(), "net:d".into()], json!(true), None);
+    snapshot.objects.extend(other.objects);
+    snapshot
+        .pairs
+        .as_mut()
+        .unwrap()
+        .extend(other.pairs.unwrap());
+
+    let mut verifier = Engine::new(&BTreeMap::from([
+        (ID.into(), RULES.into()),
+        ("broken.pack".into(), "invalid manifest".into()),
+    ]));
+    let policy = Policy {
+        required_packs: [ID.into(), "required.pack".into()].into(),
+        ..Policy::default()
+    };
+    let report = verifier.verify(&snapshot, &policy).unwrap();
+    assert_eq!(report.conclusion, Conclusion::Fail);
+    let gate = report.gate.as_ref().unwrap();
+    assert_eq!(gate.unwaived_failures, [report.findings[0].id.clone()]);
+    assert_eq!(gate.gating_insufficient, [report.findings[1].id.clone()]);
+    assert_eq!(
+        gate.coverage_gaps,
+        [CoverageRef::Pack {
+            pack_id: "broken.pack".into()
+        }]
+    );
+    assert_eq!(
+        gate.required_packs_disabled,
+        [PackRef {
+            pack_id: "required.pack".into()
+        }]
+    );
+    assert_eq!(
+        report
+            .coverage
+            .iter()
+            .map(|row| (
+                row.pack.as_str(),
+                row.rule.as_deref(),
+                row.required,
+                row.status.clone()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("broken.pack", None, Some(false), CoverageState::Blind),
+            (ID, None, Some(true), CoverageState::Partial),
+            (ID, Some(RULE), Some(true), CoverageState::Partial),
+            ("required.pack", None, Some(true), CoverageState::Disabled),
+        ]
+    );
+    let encoded = serde_json::to_value(&report).unwrap();
+    assert_eq!(
+        encoded["gate"]["coverageGaps"],
+        json!([{"scope":"pack","packId":"broken.pack"}])
+    );
+    assert_eq!(serde_json::from_value::<Report>(encoded).unwrap(), report);
+    assert_eq!(
+        verifier
+            .sign_off(&snapshot, &policy, &report, None)
+            .unwrap(),
+        report
+    );
+}
+
+#[test]
+fn old_reports_leave_gate_details_and_coverage_requirement_unknown() {
+    let saved = json!({
+        "snapshot_hash":"previous", "block_hashes":{}, "revision":"A",
+        "engine_version":"0.1.0", "packs":{}, "derivers":{}, "conclusion":"insufficient",
+        "coverage":[{"pack":"required.pack","rule":null,"status":"disabled","reason":"required pack disabled"}],
+        "findings":[], "waivers":[], "model_warnings":{}, "counts":{}, "differences":[]
+    });
+    let report: Report = serde_json::from_value(saved.clone()).unwrap();
+    assert_eq!(report.conclusion, Conclusion::Insufficient);
+    assert!(report.gate.is_none());
+    assert!(report.coverage[0].required.is_none());
+    assert_eq!(serde_json::to_value(report).unwrap(), saved);
 }
 
 #[test]
@@ -301,10 +415,10 @@ fn waivers_require_user_approval_and_expire_on_context_or_measurement_change() {
     .unwrap();
     assert_eq!(no_clock, verifier.verify(&snapshot, &omitted_time).unwrap());
     policy.now_unix_s = Some(1);
-    assert_eq!(
-        verifier.verify(&snapshot, &policy).unwrap().conclusion,
-        Conclusion::Pass
-    );
+    let approved = verifier.verify(&snapshot, &policy).unwrap();
+    assert_eq!(approved.conclusion, Conclusion::Pass);
+    assert_eq!(approved.gate, Some(GateMembers::default()));
+    assert_eq!(approved.counts.values().sum::<usize>(), 1);
     for rejected in [
         Policy {
             now_unix_s: Some(10),
