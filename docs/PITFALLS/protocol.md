@@ -19,3 +19,7 @@ Draft 2020-12 把 `7777.0` 当作整数，serde_json 解码 `i32` 时会拒收�
 顶层 untagged 枚举的解码错误无法区分未知方法和参数错误。调度器要保留原请求 ID 并分别返回 `METHOD_NOT_FOUND`、`INVALID_PARAMS`，须先读信封，再按方法解析参数。
 
 桌面收到成功响应时，用当前连接上的 `id` 查回待处理请求的方法。结果只约束为 `DesktopResult` 联合时，交换 `thread/start` 和 `turn/start` 的结果也能通过编译。使用 `DesktopResultByMethod` 可按方法检查成功结果。JSON-RPC 错误响应统一走 `Reply` 的 `error` 分支。
+
+## 工程通知在同一连接上独立分发
+
+`verification/changed` 只有工程与可用快照的引用。主进程现有的类型守卫检查保存在局部变量中的方法名，TypeScript 7.0.2 无法据此缩窄原报文。把核验通知加入 `FromCore` 会使 `session.ts` 的 `on.event(message)` 报 TS2345，即使 `CoreEvent` 保持原样。生成的完整 `CoreMessage` 供接入核验的连接使用。工程通知需在进入对话事件处理前分发。

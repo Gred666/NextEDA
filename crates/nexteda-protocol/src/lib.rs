@@ -1,6 +1,7 @@
 //! NextEDA v1 wire types for the desktop and sidecar stdio connections.
 mod desktop;
 mod rpc;
+mod verification;
 
 pub use desktop::*;
 pub use rpc::*;
@@ -8,6 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 use ts_rs::TS;
+pub use verification::*;
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
 #[ts(export_to = "index.ts")]

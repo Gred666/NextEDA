@@ -97,7 +97,13 @@ git diff --no-index --exit-code -- apps/desktop/src/protocol/generated "$out/app
 git diff --no-index --exit-code -- sidecar/schema "$out/sidecar/schema"
 ```
 
-两个目录比对均应无输出且返回 0。CI 在 Windows 和 Ubuntu 执行相同比对，过期文件和漏提交的文件也会产生差异。运行 `cargo test --locked -p nexteda-protocol --test contract`，预期 5 个测试通过，包含从 [协议文档](协议.md) 读取示例并按发送方向逐条往返。
+两个目录比对均应无输出且返回 0。CI 在 Windows 和 Ubuntu 执行相同比对，过期文件和漏提交的文件也会产生差异。运行 `cargo test --locked -p nexteda-protocol --test contract`，预期 8 个测试通过，包含从 [协议文档](协议.md) 读取示例并按发送方向逐条往返。
+
+### 核验报告契约（#84）
+
+Windows 上用 Rust 1.96.0 跑格式、Clippy 和锁定依赖的工作区测试，37 项通过，5 项按原设置忽略。8 项契约测试覆盖两条查询、报告四态与历史归属、基线缺省、刷新通知、闸门结论、出处、对象定位及纳米坐标的安全整数边界。重新生成的桌面 TS 与工作区一致，侧车 schema 与主干逐字节一致。
+
+TypeScript 7.0.2 严格检查两条方法映射、通知、对象和报告形状，验证拒绝三元素坐标、`bigint` 坐标、缺页但可定位、空工程带快照、历史状态缺时间、无基线用 `null` 等反例。桌面 lint、typecheck、build、50 项 Vitest、13 项 Windows Playwright 通过。Node 24.10.0 上同一旧 mock 进程先握手回版本 `1`，两条新查询返回 `-32601`，随后正常创建线程 `th1`。报告发布、通知订阅、基线计算和真实工程定位由后续运行时验证。
 
 ## 桌面端
 

@@ -6,20 +6,52 @@ export type ApprovalMethod = "approval/request";
 
 export type ApprovalReply = { decision: Decision, };
 
+export type BaselineState = "new" | "unchanged" | "worsened" | "absent";
+
+export type BoundProjectChange = { projectId: Id, snapshotHash?: Id, };
+
+/**
+ * Bounds in [minX, minY, maxX, maxY] order, losslessly representable in JavaScript.
+ */
+export type BoundingBoxNm = [number, number, number, number];
+
 export type Call<M, P> = { method: M, jsonrpc: JsonRpc, id: Id, params: P, };
+
+export type CitationKind = "standard" | "process" | "requirement" | "measurement" | "verification" | "user" | "inference";
+
+export type CitationSource = { kind: CitationKind, document: string, revision: string, locator: string, page?: number, };
 
 export type CoreEvent = Notification<ItemStartedMethod, ItemRef> | Notification<ItemDeltaMethod, ItemText> | Notification<ItemCompletedMethod, ItemText> | Notification<TurnCompletedMethod, TurnEnd>;
 
+/**
+ * All core-to-desktop wire messages, including project-level notifications.
+ */
+export type CoreMessage = FromCore | VerificationChangedNotification;
+
 export type CoreRequest = Call<ApprovalMethod, Approval>;
+
+export type Coverage = { ref: CoverageRef, required: boolean, status: CoverageStatus, reason: string, };
+
+export type CoverageRef = { "scope": "report" } & {} | { "scope": "pack" } & PackRef | { "scope": "rule" } & RuleRef;
+
+export type CoverageStatus = "full" | "partial" | "blind" | "disabled";
+
+export type CurrentProject = { projectId: ProjectBinding, };
+
+export type CurrentStanding = { epoch?: number, };
+
+export type DatasheetKind = "datasheet";
+
+export type DatasheetSource = { kind: DatasheetKind, document: string, revision: string, page: number, locator?: string, };
 
 export type Decision = "allow" | "deny";
 
-export type DesktopRequest = Call<InitializeMethod, Initialize> | Call<ThreadStartMethod, Empty> | Call<TurnStartMethod, StartTurn> | Call<TurnCancelMethod, TurnRef>;
+export type DesktopRequest = Call<InitializeMethod, Initialize> | Call<ThreadStartMethod, Empty> | Call<TurnStartMethod, StartTurn> | Call<ProjectCurrentMethod, Empty> | Call<VerificationReportMethod, ProjectRef> | Call<TurnCancelMethod, TurnRef>;
 
 /**
  * Successful replies to desktop requests are interpreted using the pending method.
  */
-export type DesktopResult = Negotiated | ThreadStarted | TurnStarted | Empty;
+export type DesktopResult = Negotiated | ThreadStarted | TurnStarted | CurrentProject | VerificationReportResult | Empty;
 
 export type Empty = Record<string, never>;
 
@@ -31,13 +63,28 @@ export type FailedTurn = { status: FailedStatus, threadId: Id, turnId: Id, error
 
 export type Failure = { jsonrpc: JsonRpc, id: ErrorId, error: RpcError, };
 
+export type Finding = { id: FindingRef, ruleId: Id, ruleVersion: string, packId: Id, severity: Severity, state: FindingState, reason: string, objects: Array<ObjectRef>, measurement?: Measurement, ruleSources: Array<Source>, factSources: Array<Source>, blocksGate: boolean, waivable: boolean, waiverBlockedReason?: string, baselineState?: BaselineState, objectFingerprint?: Id, };
+
+export type FindingRef = Id;
+
+export type FindingState = "pass" | "fail" | "insufficient" | "inapplicable";
+
 export type FinishedStatus = "completed" | "denied" | "cancelled";
 
 export type FinishedTurn = { status: FinishedStatus, threadId: Id, turnId: Id, };
 
+/**
+ * Messages dispatched by the desktop session, including replies to desktop calls.
+ */
 export type FromCore = CoreRequest | CoreEvent | Reply<DesktopResult>;
 
 export type FromDesktop = DesktopRequest | Reply<ApprovalReply>;
+
+export type Gate = { verdict: GateVerdict, unwaivedFailures: Array<FindingRef>, gatingInsufficient: Array<FindingRef>, coverageGaps: Array<CoverageRef>, requiredPacksDisabled: Array<PackRef>, };
+
+export type GateVerdict = "pass" | "fail" | "insufficient";
+
+export type HistoricalStanding = { epoch: number, releasedAt: string, };
 
 export type Id = string;
 
@@ -57,13 +104,37 @@ export type ItemText = { threadId: Id, turnId: Id, itemId: Id, text: string, };
 
 export type JsonRpc = "2.0";
 
+export type LocatedObject = { locatable: true, sheetOrLayer: Id, adapterId: Id, objectId: Id, kind: string, label: string, bboxNm?: BoundingBoxNm, };
+
+export type Measurement = { unit: string, value?: number, limit?: number, margin?: number, };
+
 export type Negotiated = { version: number, };
 
 export type Notification<M, P> = { method: M, jsonrpc: JsonRpc, params: P, };
 
+export type ObjectRef = LocatedObject | UnlocatedObject;
+
+export type PackRef = { packId: Id, };
+
+export type ProjectBinding = Id | null;
+
+export type ProjectCurrentMethod = "project/current";
+
+export type ProjectRef = { projectId: Id, };
+
+export type PublishedReport = { report: VerificationReport, };
+
 export type Reply<R> = Success<R> | Failure;
 
+export type ReportStanding = { "kind": "current" } & CurrentStanding | { "kind": "historical" } & HistoricalStanding;
+
 export type RpcError = { code: number, message: string, };
+
+export type RuleRef = { packId: Id, ruleId: Id, };
+
+export type Severity = "blocker" | "error" | "warning" | "info";
+
+export type Source = DatasheetSource | CitationSource;
 
 export type StartTurn = { threadId: Id, input: string, };
 
@@ -85,10 +156,32 @@ export type TurnStartMethod = "turn/start";
 
 export type TurnStarted = { turnId: Id, };
 
+export type UnavailableReason = "computing" | "awaitingSnapshot" | "releasing" | "reclaiming" | "noProject" | "coreError";
+
+export type UnavailableReport = { reason: UnavailableReason, message?: string, epoch?: number, };
+
+export type UnboundProjectChange = { projectId: null, };
+
+export type UnlocatedObject = { locatable: false, sheetOrLayer?: Id, adapterId: Id, objectId: Id, kind: string, label: string, bboxNm?: BoundingBoxNm, };
+
+export type VerificationChanged = BoundProjectChange | UnboundProjectChange;
+
+export type VerificationChangedMethod = "verification/changed";
+
+export type VerificationChangedNotification = Notification<VerificationChangedMethod, VerificationChanged>;
+
+export type VerificationReport = { projectId: Id, snapshotHash: Id, revision: string, engineVersion: string, packs: { [key in string]: string }, derivers: { [key in string]: string }, standing: ReportStanding, gate: Gate, findings: Array<Finding>, coverage: Array<Coverage>, };
+
+export type VerificationReportMethod = "verification/report";
+
+export type VerificationReportResult = { "status": "ready" } & PublishedReport | { "status": "unavailable" } & UnavailableReport;
+
 export type DesktopResultByMethod = {
   "initialize": Negotiated;
   "thread/start": ThreadStarted;
   "turn/start": TurnStarted;
+  "project/current": CurrentProject;
+  "verification/report": VerificationReportResult;
   "turn/cancel": Empty;
 };
 

@@ -1,4 +1,7 @@
 use crate::rpc::*;
+use crate::verification::{
+    CurrentProject, ProjectRef, VerificationChangedNotification, VerificationReportResult,
+};
 use crate::{Initialize, Negotiated};
 use serde::{Deserialize, Serialize};
 use ts_rs::{Config, TS};
@@ -31,6 +34,8 @@ desktop_calls! {
     Initialize(InitializeMethod, Initialize) => Initialized(Negotiated),
     StartThread(ThreadStartMethod, Empty) => ThreadStarted(ThreadStarted),
     StartTurn(TurnStartMethod, StartTurn) => TurnStarted(TurnStarted),
+    CurrentProject(ProjectCurrentMethod, Empty) => ProjectCurrent(CurrentProject),
+    VerificationReport(VerificationReportMethod, ProjectRef) => VerificationReport(VerificationReportResult),
     Cancel(TurnCancelMethod, TurnRef) => Cancelled(Empty),
 }
 
@@ -144,6 +149,7 @@ pub enum TurnEnd {
     Failed(FailedTurn),
 }
 
+/// Messages dispatched by the desktop session, including replies to desktop calls.
 #[derive(Debug, Deserialize, Serialize, TS)]
 #[ts(export_to = "index.ts")]
 #[serde(untagged)]
@@ -151,6 +157,15 @@ pub enum FromCore {
     Approval(#[ts(as = "CoreRequest")] Object<CoreRequest>),
     Event(#[ts(as = "CoreEvent")] Object<CoreEvent>),
     Reply(Reply<DesktopResult>),
+}
+
+/// All core-to-desktop wire messages, including project-level notifications.
+#[derive(Debug, Deserialize, Serialize, TS)]
+#[ts(export_to = "index.ts")]
+#[serde(untagged)]
+pub enum CoreMessage {
+    Session(FromCore),
+    VerificationChanged(VerificationChangedNotification),
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]

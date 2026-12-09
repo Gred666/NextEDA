@@ -1,5 +1,5 @@
 use nexteda_protocol::{
-    FromCore, FromDesktop, PROTOCOL_VERSION, SidecarMessage, desktop_result_types, error_code,
+    CoreMessage, FromDesktop, PROTOCOL_VERSION, SidecarMessage, desktop_result_types, error_code,
 };
 use std::{env, error::Error, fs, io::Write, path::PathBuf};
 use ts_rs::{Config, TS};
@@ -18,7 +18,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let cfg = Config::new()
         .with_out_dir(&desktop)
         .with_import_extension(Some("js"));
-    FromCore::export_all(&cfg)?;
+    CoreMessage::export_all(&cfg)?;
     FromDesktop::export_all(&cfg)?;
     let mut module = fs::OpenOptions::new()
         .append(true)
