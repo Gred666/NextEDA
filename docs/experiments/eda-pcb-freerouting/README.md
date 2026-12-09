@@ -10,11 +10,14 @@
 
 ## 复跑
 
-从仓库根目录运行 PowerShell 7（需要 `gh`），将 `-DsnPath` 指向 [#70](https://github.com/Gred666/NextEDA/pull/70) 导出的 `first.dsn` 或 `reopened.dsn`。脚本将固定 ZIP 与校验清单下载到新建临时目录，校验后直接解压运行原生 CLI，校验输出 SES 的 SHA-256。版本查询超时为 10 秒，路由超时为 30 秒。日志、临时用户数据和 SES 保存在脚本输出的目录。
+从仓库根目录用 Windows PowerShell 5.1 或 PowerShell 7 运行，将 `-DsnPath` 指向 [#70](https://github.com/Gred666/NextEDA/pull/70) 导出的 `first.dsn` 或 `reopened.dsn`。不带 `-CliPath` 时，脚本用 `gh` 将固定 ZIP 与校验清单下载到新建临时目录，校验后解压；带 `-CliPath` 时直接用已解压的 `freerouting-cli.exe`。两种方式都先核对可执行文件的 SHA-256 再运行，最后核对输出 SES 的 SHA-256，并要求临时用户数据目录里只有 `freerouting.log`，以确认 `--user_data_path` 生效、没有写出 `freerouting.json`。版本查询超时为 10 秒，路由超时为 30 秒。日志、临时用户数据和 SES 保存在脚本输出的目录。
 
 ```powershell
-pwsh -NoProfile -File docs/experiments/eda-pcb-freerouting/route.ps1 -DsnPath '<dsn-export>/reopened.dsn'
+powershell -NoProfile -ExecutionPolicy Bypass -File docs/experiments/eda-pcb-freerouting/route.ps1 -DsnPath '<dsn-export>/reopened.dsn'
+powershell -NoProfile -ExecutionPolicy Bypass -File docs/experiments/eda-pcb-freerouting/route.ps1 -DsnPath '<dsn-export>/reopened.dsn' -CliPath 'D:/Dev/freerouting/snapshot-20261208_183500/bin/freerouting-cli.exe'
 ```
+
+本机下载的副本放在 `D:/Dev/freerouting/snapshot-20261208_183500/`，M5 继续用：ZIP 和校验清单在该目录，`bin/` 是解压出的 `freerouting-cli.exe`。使用前用 `Get-FileHash` 核对这三个文件，结果要和下表的 ZIP、校验清单、原生 CLI 三行一致，校验清单里 Windows x64 那一行也要是同一个 ZIP 哈希。
 
 | 文件 | SHA-256 |
 | --- | --- |
