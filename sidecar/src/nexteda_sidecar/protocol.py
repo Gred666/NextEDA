@@ -8,6 +8,7 @@ this connection: it sends ``initialize`` and then ``ping``; the sidecar only rep
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -68,13 +69,46 @@ class InvalidMessage(Exception):
         self.error = error
 
 
+class _DuplicateKey(ValueError):
+    """Raised by the object hook; carries no key text, which may be unencodable."""
+
+
+class _NonJsonConstant(ValueError):
+    """``NaN``/``Infinity``: accepted by Python's decoder, rejected by JSON and the core."""
+
+
 def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     obj: dict[str, Any] = {}
     for key, value in pairs:
         if key in obj:
-            raise ValueError(f"duplicate key: {key}")
+            raise _DuplicateKey
         obj[key] = value
     return obj
+
+
+def _reject_constant(_name: str) -> Any:
+    raise _NonJsonConstant
+
+
+# JSON escapes such as "\ud800" decode to a lone surrogate, which has no UTF-8 encoding:
+# echoing it (an ID, a method or field name in an error) would crash our own output.
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _has_lone_surrogate(value: Any) -> bool:
+    # Iterative: the decoder allows nesting deep enough to exhaust the recursion limit here.
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if type(item) is str:
+            if not item.isascii() and _LONE_SURROGATE.search(item):
+                return True
+        elif type(item) is list:
+            pending.extend(item)
+        elif type(item) is dict:
+            pending.extend(item.keys())
+            pending.extend(item.values())
+    return False
 
 
 def _is_id(value: Any) -> bool:
@@ -88,13 +122,26 @@ def parse_line(raw_line: bytes) -> Request | Notification:
     except UnicodeDecodeError as exc:
         raise InvalidMessage(None, RpcError(PARSE_ERROR, f"无法解析 JSON：{exc}")) from exc
     try:
-        payload = json.loads(text, object_pairs_hook=_no_duplicate_keys)
+        payload = json.loads(
+            text, object_pairs_hook=_no_duplicate_keys, parse_constant=_reject_constant
+        )
     except json.JSONDecodeError as exc:
         raise InvalidMessage(None, RpcError(PARSE_ERROR, f"无法解析 JSON：{exc}")) from exc
-    except ValueError as exc:
+    except _DuplicateKey as exc:
+        raise InvalidMessage(None, RpcError(INVALID_REQUEST, "JSON 对象包含重复键")) from exc
+    except _NonJsonConstant as exc:
         raise InvalidMessage(
-            None, RpcError(INVALID_REQUEST, f"JSON 对象包含重复键：{exc}")
+            None, RpcError(PARSE_ERROR, "无法解析 JSON：不允许 NaN、Infinity")
         ) from exc
+    except RecursionError as exc:
+        raise InvalidMessage(None, RpcError(PARSE_ERROR, "无法解析 JSON：嵌套过深")) from exc
+    except ValueError as exc:
+        # Remaining ValueError: an integer literal over Python's digit limit.
+        raise InvalidMessage(None, RpcError(PARSE_ERROR, "无法解析 JSON：数值过长")) from exc
+    if _has_lone_surrogate(payload):
+        raise InvalidMessage(
+            None, RpcError(PARSE_ERROR, "无法解析 JSON：字符串含孤立的 UTF-16 代理码位")
+        )
 
     if type(payload) is not dict:
         raise InvalidMessage(None, RpcError(INVALID_REQUEST, "每行必须是一个 JSON 对象"))

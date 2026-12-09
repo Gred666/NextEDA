@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+import pytest
 from jsonschema import Draft202012Validator
 
 SCHEMA_PATH = Path(__file__).resolve().parents[1] / "schema" / "protocol.json"
@@ -310,3 +311,131 @@ def test_v1_strict_envelopes_ids_params_and_notifications() -> None:
         code, stderr = client.close()
     assert code == 0
     assert stderr == b""
+
+
+_HANDSHAKE = {
+    "jsonrpc": "2.0",
+    "id": "h1",
+    "method": "initialize",
+    "params": {"supportedVersions": [1]},
+}
+_PING = {"jsonrpc": "2.0", "id": "after", "method": "ping", "params": {}}
+
+
+def _assert_refused_then_serving(line: bytes, code: int, error_id: str | None = None) -> None:
+    """Send ``line`` after the handshake: it is refused and a later ping is still answered."""
+    with SidecarClient() as client:
+        assert client.request(_HANDSHAKE)["result"] == {"version": 1}
+        client.send_raw(line + b"\n")
+        response = client.read_response()
+        assert response["id"] == error_id
+        assert response["error"]["code"] == code
+        assert len(response["error"]["message"]) < 200
+        assert client.request(_PING, expect_valid_request=True) == {
+            "jsonrpc": "2.0",
+            "id": "after",
+            "result": {},
+        }
+        exit_code, stderr = client.close()
+    assert exit_code == 0
+    assert stderr == b""
+
+
+# A lone UTF-16 surrogate has no UTF-8 encoding: echoing it crashed the sidecar's own output.
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param(rb'{"jsonrpc":"2.0","id":"\ud800","method":"ping","params":{}}', id="id"),
+        pytest.param(rb'{"jsonrpc":"2.0","id":"\udc00","method":"ping","params":{}}', id="id-low"),
+        pytest.param(
+            rb'{"jsonrpc":"2.0","id":"a\ud83d","method":"ping","params":{}}', id="id-tail"
+        ),
+        pytest.param(rb'{"jsonrpc":"2.0","id":"\ude00\ud83d","method":"ping"}', id="id-reversed"),
+        pytest.param(rb'{"jsonrpc":"2.0","id":"x","method":"p\ud800","params":{}}', id="method"),
+        pytest.param(rb'{"jsonrpc":"2.0","id":"x","method":"ping","\ud800":1}', id="field-name"),
+        pytest.param(
+            rb'{"jsonrpc":"2.0","id":"x","method":"ping","params":{"\ud800":1}}', id="param-name"
+        ),
+        pytest.param(
+            rb'{"jsonrpc":"2.0","id":"x","method":"ping","params":{"k":["\ud800"]}}',
+            id="param-value",
+        ),
+    ],
+)
+def test_lone_surrogate_is_a_parse_error_and_connection_survives(line: bytes) -> None:
+    _assert_refused_then_serving(line, -32700)
+
+
+def test_duplicate_key_error_does_not_echo_the_key() -> None:
+    # The key is a lone surrogate; echoing it in the message would be unencodable.
+    _assert_refused_then_serving(rb'{"\ud800":1,"\ud800":2}', -32600)
+
+
+@pytest.mark.parametrize(
+    "request_id",
+    [
+        pytest.param("\U0001f600", id="astral"),
+        pytest.param("设计-é-\U0001d11e", id="mixed"),
+    ],
+)
+def test_non_bmp_ids_round_trip_over_the_wire(request_id: str) -> None:
+    escaped = json.dumps(request_id, ensure_ascii=True).encode("ascii")  # 😀 form
+    raw = json.dumps(request_id, ensure_ascii=False).encode("utf-8")
+    with SidecarClient() as client:
+        client.request(_HANDSHAKE)
+        for wire_id in (escaped, raw):
+            client.send_raw(
+                b'{"jsonrpc":"2.0","id":' + wire_id + b',"method":"ping","params":{}}\n'
+            )
+            assert client.read_response() == {"jsonrpc": "2.0", "id": request_id, "result": {}}
+        # The unknown-method message echoes the method name, so it needs the same round trip.
+        client.send_raw(b'{"jsonrpc":"2.0","id":"m","method":' + raw + b',"params":{}}\n')
+        unknown = client.read_response()
+        assert unknown["id"] == "m"
+        assert unknown["error"]["code"] == -32601
+        assert request_id in unknown["error"]["message"]
+        exit_code, stderr = client.close()
+    assert exit_code == 0
+    assert stderr == b""
+
+
+_DEPTH = 200_000  # far beyond CPython's recursion limit for the JSON decoder
+_ENVELOPE = b'{"jsonrpc":"2.0","id":"x","method":"ping","params":'
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param(_ENVELOPE + b"[" * _DEPTH + b"]" * _DEPTH + b"}", id="arrays"),
+        pytest.param(_ENVELOPE + b'{"a":' * _DEPTH + b"1" + b"}" * _DEPTH + b"}", id="objects"),
+        pytest.param(b"[" * _DEPTH, id="unterminated-top-level"),
+    ],
+)
+def test_too_deeply_nested_json_is_a_parse_error_and_connection_survives(line: bytes) -> None:
+    _assert_refused_then_serving(line, -32700)
+
+
+def test_nesting_below_the_decoder_limit_is_judged_like_any_other_params() -> None:
+    depth = 100
+    line = _ENVELOPE + b'{"a":' * depth + b"1" + b"}" * depth + b"}"
+    _assert_refused_then_serving(line, -32602, error_id="x")
+
+
+# Python's json accepts these constants, JSON does not: the core's parser rejects them.
+@pytest.mark.parametrize("constant", [b"NaN", b"Infinity", b"-Infinity"])
+@pytest.mark.parametrize(
+    "template",
+    [
+        pytest.param(_ENVELOPE + b'{"n":%s}}', id="params-value"),
+        pytest.param(
+            b'{"jsonrpc":"2.0","id":"x","method":"initialize","params":{"supportedVersions":[%s]}}',
+            id="version-list",
+        ),
+    ],
+)
+def test_non_json_number_constants_are_a_parse_error(template: bytes, constant: bytes) -> None:
+    _assert_refused_then_serving(template % constant, -32700)
+
+
+def test_integer_beyond_python_digit_limit_is_a_parse_error() -> None:
+    _assert_refused_then_serving(_ENVELOPE + b'{"n":' + b"9" * 5000 + b"}}", -32700)
