@@ -187,6 +187,8 @@ Windows 和 WSL Debian 上用 Rust 1.96.0 通过 fmt、Clippy 和 25 项工作�
 
 Windows 上运行 `cargo test --locked -p nexteda-verify --test engine gate`。夹具覆盖同一报告内的四组成员、有效豁免、阻断级和警告级数据不足、缺规则目标、没有启用包和旧报告缺字段回读。Rust 1.96.0 的格式、Clippy 和工作区测试通过，共 36 项通过、5 项按原标记忽略。与 #96、#97 和 #99 的临时合并树无冲突。
 
+为闸门成员改动对照 `7caa415`，在同一台 Windows 机器上交替运行下节的 release 基准各三次。首次核验中位数 82.85 → 74.78 ms，重复核验中位数 66.43 → 60.17 ms。两版各轮范围重叠，夹具的 8,192 条发现均通过。
+
 ### Release 基准
 
 运行 `cargo test --release --locked -p nexteda-verify --test engine benchmark_verification -- --ignored --exact --nocapture`。4,096 对网络各有一个距离采样，跑两条规则，得到 8,192 条发现。加载包和构造快照后计时，每次执行取五轮首次与重复核验的中位数。全量一致性检查在计时外，序列化和抽取也不计时。
@@ -194,8 +196,6 @@ Windows 上运行 `cargo test --locked -p nexteda-verify --test engine gate`。�
 在 i9-13980HX 的 Windows release 构建上，修复前 `f509beb` 加同一基准夹具与修复后版本交替各运行五次。首次中位数 113.52 → 97.91 ms，重复中位数 91.54 → 77.88 ms。
 
 按 `check` 分派的改动用 Rust 1.96.0 在同一台 Windows 机器上对照 `fd185c8`，交替执行两版 release 基准各五次。首次中位数 76.41 → 78.15 ms，重复中位数 64.79 → 63.70 ms。两版各轮耗时范围重叠。
-
-为闸门成员改动对照 `7caa415`，在同一台 Windows 机器上交替运行上述 release 基准各三次。首次核验中位数 82.85 → 74.78 ms，重复核验中位数 66.43 → 60.17 ms。两版各轮范围重叠，夹具的 8,192 条发现均通过。
 
 ### D53 冻结基线
 
