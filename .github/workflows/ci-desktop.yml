@@ -48,5 +48,8 @@ jobs:
       # Electron 二进制第一次运行才下载，先单独下好，下载时间不算进单条测试的 30 s 超时
       - if: runner.os == 'Windows'
         run: node node_modules/electron/install.js
+      # 核验页的 e2e 走真核心；cargo 在子目录里照样找到仓库根的工作区和 rust-toolchain.toml
+      - if: runner.os == 'Windows'
+        run: cargo build --locked -p nexteda-core
       - if: runner.os == 'Windows'
         run: pnpm exec playwright test

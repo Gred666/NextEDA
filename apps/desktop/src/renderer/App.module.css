@@ -21,6 +21,27 @@
   font-weight: 600;
 }
 
+.views {
+  align-self: stretch;
+  display: flex;
+  gap: 4px;
+}
+
+.view {
+  padding: 0 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  font: inherit;
+  color: var(--sub);
+  cursor: pointer;
+}
+
+.view[aria-current="page"] {
+  color: var(--ink);
+  border-bottom-color: var(--acc);
+}
+
 .status {
   margin-left: auto;
   display: inline-flex;
@@ -38,6 +59,24 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+
+/* hidden 属性被 display 盖掉，要自己写 */
+.page {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.page[hidden] {
+  display: none;
+}
+
+.scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .crash {

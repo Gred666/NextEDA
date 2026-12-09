@@ -54,3 +54,9 @@ e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再
 
 `nsis.oneClick` 默认开、`perMachine: false` 时，electron-builder 的安装目录名走 `getWindowsInstallationDirName(appInfo, false)`，直接用包名去掉符号：`@nexteda/desktop` 装成 `%LOCALAPPDATA%\Programs\@nextedadesktop`，用户数据目录是 `%APPDATA%\@nexteda\desktop`（Electron 拿整个包名当路径，`/` 成了一层目录）。`productName` 只管快捷方式和卸载项的名字。在 `electron-builder.yml` 里用 `extraMetadata.name` 给安装包换一个干净的包名，安装后用户数据在 `%APPDATA%\nexteda`；开发时的包名不用动，`electron .` 和 `pnpm dev` 的用户数据仍在 `%APPDATA%\@nexteda\desktop`，两边不混（2026-12-09 在本机看过这两个目录）。
 
+## 切视图别卸载对话页，`hidden` 属性会被 `display` 盖掉（2026-12-09）
+
+核心的事件、审批和断开都由 `Conversation` 里的 `useEffect(() => listen(bridge))` 订阅。顶栏切到核验页时如果卸载它，退订后核心发来的事件就丢了，切回来一轮对话缺条目。所以对话页一直挂着，只是隐藏。
+
+隐藏用 `hidden` 属性时要注意：浏览器默认的 `[hidden] { display: none }` 优先级低，容器自己写了 `display: flex` 就盖掉了它，页面照样显示。`App.module.css` 里给 `.page[hidden]` 另写了 `display: none`。以后要订阅核心消息的组件，订阅放在不会卸载的地方（`App` 或 store 初始化），不要放在会被切走的页面里。
+
