@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { app, BrowserWindow, type IpcMainInvokeEvent, ipcMain } from "electron";
 import type { Decision } from "../protocol/generated";
 import { CORE_VERSION_CHANNEL, type CoreVersion, SESSION_CHANNEL } from "../shared/bridge";
@@ -8,9 +9,17 @@ import { windowSession } from "./window-session";
 // electron-vite 开发模式下给出渲染层的开发服务器地址；打包后没有，读本地文件
 const DEV_URL = process.env.ELECTRON_RENDERER_URL;
 
+// 打包后只认自己的 index.html，不认任意 file:// 页面；开发时只认开发服务器的同源页面
+const PAGE_URL = pathToFileURL(join(__dirname, "../renderer/index.html")).href;
+const DEV_ORIGIN = DEV_URL ? new URL(DEV_URL).origin : undefined;
+
 function fromOwnPage(url: string | undefined): boolean {
-  if (!url) return false;
-  return DEV_URL ? url.startsWith(DEV_URL) : url.startsWith("file://");
+  if (!url || !URL.canParse(url)) return false;
+  const page = new URL(url);
+  if (DEV_ORIGIN) return page.origin === DEV_ORIGIN;
+  page.hash = "";
+  page.search = "";
+  return page.href === PAGE_URL;
 }
 
 const REJECTED = "拒绝：请求不是来自本应用的页面";
@@ -80,6 +89,9 @@ const fields = <K extends string>(value: unknown, keys: readonly K[]): Record<K,
   return keys.every((k) => isText(record[k])) ? (record as Record<K, string>) : undefined;
 };
 const BAD_PARAMS = { ok: false, reason: "参数不对" } as const;
+// 一轮输入的上限。JSON 转义最坏 6 字节一个字（控制字符写成 \u00XX），100 万字转义后约 6 MB，
+// 仍在会话单行上限 16 MiB（session.ts 的 MAX_LINE_BYTES）之内；正常对话远小于此
+const MAX_INPUT_CHARS = 1_000_000;
 
 ipcMain.handle(
   SESSION_CHANNEL.threadStart,
@@ -89,7 +101,10 @@ ipcMain.handle(SESSION_CHANNEL.turnStart, (event, params: unknown) => {
   const session = sessionOf(event);
   if (!session) return { ok: false, reason: REJECTED };
   const p = fields(params, ["threadId", "input"]);
-  return p ? session.startTurn({ threadId: p.threadId, input: p.input }) : BAD_PARAMS;
+  if (!p) return BAD_PARAMS;
+  if (p.input.length > MAX_INPUT_CHARS)
+    return { ok: false, reason: `输入太长：超过 ${MAX_INPUT_CHARS} 个字` };
+  return session.startTurn({ threadId: p.threadId, input: p.input });
 });
 ipcMain.handle(SESSION_CHANNEL.turnCancel, (event, params: unknown) => {
   const session = sessionOf(event);

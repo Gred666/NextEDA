@@ -214,9 +214,9 @@ describe("按行收发", () => {
   it("核心崩溃时未决请求被拒绝，断开只报一次", async () => {
     const { session, closed } = connect(fake("process.stdin.once('data', () => process.exit(3));"));
     await expect(session.request("initialize", { supportedVersions: [PROTOCOL_VERSION] })).rejects.toThrow(
-      "核心已退出（3）",
+      "核心意外退出",
     );
-    expect(closed).toEqual(["核心已退出（3）"]);
+    expect(closed).toEqual(["核心意外退出"]);
   });
 
   it("找不到核心可执行文件报启动失败", async () => {
