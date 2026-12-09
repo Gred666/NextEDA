@@ -122,12 +122,10 @@ describe("入口", () => {
 });
 
 describe("报告不可用", () => {
-  it("计算中、等快照、交回后重算是进行中，没有工程是失败", () => {
-    expect(["computing", "awaitingSnapshot", "reclaiming"].map((r) => unavailableTone(r as never))).toEqual([
-      "progress",
-      "progress",
-      "progress",
-    ]);
+  it("计算中、等快照、交出中、交回后重算是进行中，没有工程、核验出错是失败", () => {
+    const reasons = ["computing", "awaitingSnapshot", "releasing", "reclaiming"] as const;
+    expect(reasons.map(unavailableTone)).toEqual(["progress", "progress", "progress", "progress"]);
     expect(unavailableTone("noProject")).toBe("fail");
+    expect(unavailableTone("coreError")).toBe("fail");
   });
 });
