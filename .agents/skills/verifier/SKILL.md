@@ -60,8 +60,9 @@ description: 审查和打磨 NextEDA 的改动：交叉审查别家的 PR（只�
 - **结论为「要改 / 阻断」**：发完评论后执行 `gh pr edit <号> --remove-label review:<自己> --add-label waiting-on-author`。
 - **结论为「通过」**（零「必须改」项）：发完评论后执行 `gh pr edit <号> --remove-label review:<自己>`。若属**单模块普通 PR**（不带 `contract` / `governance` 标签、未改根目录治理文件）且目标为 `main`、适用 CI 全绿、无冲突，当场执行：
   ```bash
-  gh pr merge <号> --squash --delete-branch --match-head-commit <已审完整SHA>
+  gh pr merge <号> --squash --match-head-commit <已审完整SHA>
   ```
+  不加 `--delete-branch`：仓库已开 `delete_branch_on_merge`，远端分支合并后自动删；这个参数还会删本地同名分支，并移除检出它的 worktree（#55）。
   `contract` PR 与治理/架构改动留给用户合并。
 
 ---

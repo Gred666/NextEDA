@@ -40,7 +40,7 @@
   Model: <实际的模型 ID>
   ```
 - **双态流转与交叉审查**：首提开草稿 PR；自验完 `gh pr ready` 挂 `review:<reviewer>`（首选：Claude → `review:antigravity`，Codex → `review:claude`，Antigravity → `review:codex`；缺额度时由用户改挂非作者审）。照 `.agents/skills/verifier/SKILL.md`「审 PR」只读执行：要改则摘 `review:<自己>`、挂 `waiting-on-author`；修完反切。最多 **2 轮**，僵持挂 `blocked` 交用户裁决。
-- **合并权限**：**单模块普通 PR** 在目标为 `main`、CI 全绿、独立 Reviewer「通过」且无冲突后，由 Reviewer 直接 `gh pr merge <号> --squash --delete-branch --match-head-commit <已审SHA>`；**`contract` / `governance` PR** 统一由**用户**合并。
+- **合并权限**：**单模块普通 PR** 在目标为 `main`、CI 全绿、独立 Reviewer「通过」且无冲突后，由 Reviewer 直接 `gh pr merge <号> --squash --match-head-commit <已审SHA>`（不加 `--delete-branch`：仓库已开合并后自动删远端分支，这个参数只会多删本地分支和检出它的 worktree，见 #55）；**`contract` / `governance` PR** 统一由**用户**合并。
 
 ## 文档
 
