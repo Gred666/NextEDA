@@ -54,3 +54,15 @@ e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再
 
 `nsis.oneClick` 默认开、`perMachine: false` 时，electron-builder 的安装目录名走 `getWindowsInstallationDirName(appInfo, false)`，直接用包名去掉符号：`@nexteda/desktop` 装成 `%LOCALAPPDATA%\Programs\@nextedadesktop`，用户数据目录是 `%APPDATA%\@nexteda\desktop`（Electron 拿整个包名当路径，`/` 成了一层目录）。`productName` 只管快捷方式和卸载项的名字。在 `electron-builder.yml` 里用 `extraMetadata.name` 给安装包换一个干净的包名，安装后用户数据在 `%APPDATA%\nexteda`；开发时的包名不用动，`electron .` 和 `pnpm dev` 的用户数据仍在 `%APPDATA%\@nexteda\desktop`，两边不混（2026-12-09 在本机看过这两个目录）。
 
+## 切视图别卸载对话页，`hidden` 属性会被 `display` 盖掉（2026-12-09）
+
+核心的事件、审批和断开都由 `Conversation` 里的 `useEffect(() => listen(bridge))` 订阅。顶栏切到核验页时如果卸载它，退订后核心发来的事件就丢了，切回来一轮对话缺条目。所以对话页一直挂着，只是隐藏。
+
+隐藏用 `hidden` 属性时要注意：浏览器默认的 `[hidden] { display: none }` 优先级低，容器自己写了 `display: flex` 就盖掉了它，页面照样显示。`App.module.css` 里给 `.page[hidden]` 另写了 `display: none`。以后要订阅核心消息的组件，订阅放在不会卸载的地方（`App` 或 store 初始化），不要放在会被切走的页面里。
+
+
+## 多个 Electron 窗口并行时，输入法组字的 e2e 会失败，e2e 一次只开一个窗口（2026-12-09）
+
+#109 的 Windows 作业里，`session-ui.spec.ts` 的「输入法组字时的回车不发送，上屏后回车才发」连着两次失败：`Input.insertText` 之后输入框是「gai改 R1」，组字的「gai」没被替换成「改 R1」，而是被提交了。本机复现：只跑这一条，`--repeat-each=6 --workers=6`，在 origin/main（没有 #109 的改动）上两轮各失败 2 条和 1 条，所以不是 #109 引入的，是同时开几个窗口造成的。原因按现象推断为窗口焦点被别的窗口抢走、组字状态在失焦时被提交；没有抓焦点事件实测。
+
+做法：`playwright.config.ts` 设 `workers: 1`。改后本机整套 16 条连跑 3 次都通过（各约 30 s，原并行约 16 s），只跑这一条 `--workers=1 --repeat-each=10` 全过。之前 13 条的时候并行也过了 CI，是窗口重叠少碰巧没撞上，不是没有问题。
