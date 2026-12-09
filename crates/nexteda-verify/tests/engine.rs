@@ -396,19 +396,32 @@ fn contracts_reject_unknown_checks_duplicate_keys_and_unlocked_dependencies() {
         assert!(report.coverage[0].reason.contains(diagnostic));
         manifest = serde_json::from_str(RULES).unwrap();
     }
-    manifest["rules"][RULE]["check"] = json!("unknown");
-    let report = engine(&manifest.to_string())
+    let valid_checks = two_rules();
+    let baseline = engine(&valid_checks.to_string())
         .verify(&snapshot, &policy)
         .unwrap();
-    assert!(report.coverage[0].reason.contains("/check"));
-    manifest["rules"][RULE]
+    assert_eq!(baseline.conclusion, Conclusion::Pass);
+    assert_eq!(baseline.findings.len(), 2);
+
+    let mut unknown_check = valid_checks.clone();
+    unknown_check["rules"][RULE]["check"] = json!("core.minimum-length.v2");
+    let mut missing_check = valid_checks;
+    missing_check["rules"][RULE]
         .as_object_mut()
         .unwrap()
         .remove("check");
-    let report = engine(&manifest.to_string())
-        .verify(&snapshot, &policy)
-        .unwrap();
-    assert!(report.coverage[0].reason.contains("\"check\""));
+    for (invalid, diagnostic) in [(unknown_check, "/check"), (missing_check, "\"check\"")] {
+        let report = engine(&invalid.to_string())
+            .verify(&snapshot, &policy)
+            .unwrap();
+        assert_eq!(report.conclusion, Conclusion::Insufficient);
+        assert_eq!(report.coverage.len(), 1);
+        assert_eq!(report.coverage[0].pack, ID);
+        assert_eq!(report.coverage[0].rule, None);
+        assert_eq!(report.coverage[0].status, CoverageState::Blind);
+        assert!(report.coverage[0].reason.contains(diagnostic));
+        assert!(report.findings.is_empty());
+    }
     assert!(
         KnowledgePack::load(&KNOWLEDGE.replace(
             "\"license\": \"CC0-1.0\"",

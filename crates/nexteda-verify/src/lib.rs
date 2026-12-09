@@ -4,7 +4,7 @@ pub mod snapshot;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pack::{Rule, RulePack, Source};
+use pack::{Check, Rule, RulePack, Source};
 use report::{Conclusion, Coverage, CoverageState, Finding, Identity, Policy, Report, State};
 use snapshot::{Facts, Location, Snapshot, derive, geometry_hash, hash};
 
@@ -161,7 +161,15 @@ impl Engine {
                     let cached = self.checks.remove(&identity);
                     let finding = match cached {
                         Some((key, f)) if !full && key == signature => f,
-                        _ => check(identity.clone(), rule, facts, locations, &verified_sources),
+                        _ => match rule.check {
+                            Check::MinimumLengthV1 => minimum_length_finding(
+                                identity.clone(),
+                                rule,
+                                facts,
+                                locations,
+                                &verified_sources,
+                            ),
+                        },
                     };
                     if finding.state == State::Insufficient {
                         unknown += 1;
@@ -239,7 +247,7 @@ fn coverage(pack: &str, rule: Option<&str>, status: CoverageState, reason: &str)
     }
 }
 
-fn check(
+fn minimum_length_finding(
     id: Identity,
     rule: &Rule,
     facts: &Facts,

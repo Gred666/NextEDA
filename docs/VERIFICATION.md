@@ -158,3 +158,5 @@ Windows 和 WSL Debian 上用 Rust 1.96.0 通过 fmt、Clippy 和 25 项工作�
 运行 `cargo test --release --locked -p nexteda-verify --test engine benchmark_verification -- --ignored --exact --nocapture`。4,096 对网络各有一个距离采样，跑两条规则，得到 8,192 条发现。加载包和构造快照后计时，每次执行取五轮首次与重复核验的中位数。全量一致性检查在计时外，序列化和抽取也不计时。
 
 在 i9-13980HX 的 Windows release 构建上，修复前 `f509beb` 加同一基准夹具与修复后版本交替各运行五次。首次中位数 113.52 → 97.91 ms，重复中位数 91.54 → 77.88 ms。
+
+按 `check` 分派的改动用 Rust 1.96.0 在同一台 Windows 机器上对照 `fd185c8`，交替执行两版 release 基准各五次。首次中位数 76.41 → 78.15 ms，重复中位数 64.79 → 63.70 ms。两版各轮耗时范围重叠。

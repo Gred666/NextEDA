@@ -60,12 +60,19 @@ impl Severity {
     }
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub(crate) enum Check {
+    #[serde(rename = "core.minimum-length.v1")]
+    MinimumLengthV1,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Rule {
     pub version: String,
     pub description: String,
     pub severity: Severity,
+    pub check: Check,
     pub applies_when: String,
     pub measured_fact: String,
     pub minimum_nm: i64,
@@ -111,11 +118,17 @@ impl RulePack {
             return Err(format!("missing required deriver {DERIVER}"));
         }
         for (id, rule) in &pack.rules {
-            if rule.applies_when != SCOPE_FACT || rule.measured_fact != DISTANCE_FACT {
-                return Err(format!("{id}: facts unavailable from {DERIVER}"));
-            }
-            if !(rule.examples.fail < rule.minimum_nm && rule.minimum_nm <= rule.examples.pass) {
-                return Err(format!("{id}: pass/fail fixtures contradict minimumNm"));
+            match rule.check {
+                Check::MinimumLengthV1 => {
+                    if rule.applies_when != SCOPE_FACT || rule.measured_fact != DISTANCE_FACT {
+                        return Err(format!("{id}: facts unavailable from {DERIVER}"));
+                    }
+                    if !(rule.examples.fail < rule.minimum_nm
+                        && rule.minimum_nm <= rule.examples.pass)
+                    {
+                        return Err(format!("{id}: pass/fail fixtures contradict minimumNm"));
+                    }
+                }
             }
         }
         Ok(pack)
