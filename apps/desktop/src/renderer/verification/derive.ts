@@ -62,6 +62,22 @@ export function gateLine(report: ReportView): GateLine {
     .map((item) => ({ ...item, text: GATE_TEXT[item.kind](item.findings.length + item.coverage.length) }))
     .filter((item) => item.findings.length + item.coverage.length > 0);
 
+  // 反方向：报告里核心标了挡签核的，必须列进对应的成员；漏列时按不能定稿显示，不能因为成员空了就显示通过
+  const listed = {
+    fail: new Set(gate.unwaivedFailures),
+    insufficient: new Set(gate.gatingInsufficient),
+  };
+  for (const f of report.findings) {
+    if (!f.blocksGate || (f.state !== "fail" && f.state !== "insufficient")) continue;
+    if (!listed[f.state].has(f.id))
+      problems.push(`${f.id} 挡签核，却没列进「${f.state === "fail" ? "失败未豁免" : "缺数据"}」`);
+  }
+  const disabledListed = new Set(gate.requiredPacksDisabled);
+  for (const c of report.coverage) {
+    if (c.status === "disabled" && c.required && c.rule === undefined && !disabledListed.has(c.pack.id))
+      problems.push(`必需包 ${c.pack.id} 被关了，却没列进「该开的包被关了」`);
+  }
+
   if (gate.verdict === "pass" && items.length > 0) problems.push("结论是放行，却列了挡签核的项");
   if (gate.verdict === "blocked" && items.length === 0 && problems.length === 0)
     problems.push("结论是不能定稿，却没列原因");

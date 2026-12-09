@@ -63,6 +63,22 @@ describe("闸门行", () => {
     expect(line.problem).toContain("报告里没有 f-gone");
     expect(line.problem).toContain("rf 不是被关掉的必需包");
   });
+
+  it("结论说放行、成员全空，报告里却有挡签核的项：按不能定稿显示，写出漏了哪个", () => {
+    const empty = {
+      unwaivedFailures: [],
+      gatingInsufficient: [],
+      coverageGaps: [],
+      requiredPacksDisabled: [],
+    };
+    const line = gateLine({ ...BLOCKED, gate: { verdict: "pass", ...empty } });
+    expect(line.pass).toBe(false);
+    expect(line.items).toEqual([]);
+    expect(line.problem).toContain("f-ldo-dropout 挡签核，却没列进「失败未豁免」");
+    expect(line.problem).toContain("f-mains-creepage 挡签核，却没列进「失败未豁免」");
+    expect(line.problem).toContain("f-ldo-thermal 挡签核，却没列进「缺数据」");
+    expect(line.problem).toContain("必需包 emc 被关了，却没列进「该开的包被关了」");
+  });
 });
 
 describe("检查树", () => {

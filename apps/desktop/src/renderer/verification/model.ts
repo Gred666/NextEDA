@@ -39,6 +39,7 @@ export interface FindingView {
   reason: string;
   objects: ObjectView[];
   measure?: Measure;
+  /** 核心给的：这条现在挡不挡签核（已豁免的失败为 false）。为 true 的失败、数据不足必须列在闸门对应的成员里，漏列按不能定稿显示 */
   blocksGate: boolean;
   waivable: boolean;
   /** 失败但不能豁免时，核心给的原因 */
