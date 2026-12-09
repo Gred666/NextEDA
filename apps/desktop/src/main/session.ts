@@ -58,6 +58,13 @@ export const MAX_LINE_BYTES = 16 * 1024 * 1024;
 const CLOSE_GRACE_MS = 2_000;
 const LF = 0x0a;
 
+/** 核心退出给人看的说法 */
+export function exitReason(code: number | null, signal: NodeJS.Signals | null): string {
+  if (code === 0) return "核心已退出";
+  if (signal !== null) return "核心被强制结束";
+  return "核心意外退出";
+}
+
 /** 拉起核心子进程，按行收发 JSON-RPC。收到的行按协议分给事件、审批和待处理请求。 */
 export function openSession(
   core: CoreCommand,
@@ -146,7 +153,11 @@ export function openSession(
   child.stdin.on("error", (err) => shutdown(`写不进核心：${err.message}`));
   child.on("error", (err) => shutdown(`核心启动失败：${err.message}`));
   // close 在 stdout 读完之后才来，退出前写的最后几行不会丢
-  child.on("close", (code, signal) => shutdown(`核心已退出（${code ?? signal}）`));
+  child.on("close", (code, signal) => {
+    // 原始退出码只进日志：Windows 上强杀的 -1 会按无符号打成 4294967295，用户看不懂
+    console.warn(`核心子进程退出：code=${code} signal=${signal}`);
+    shutdown(exitReason(code, signal));
+  });
 
   return {
     request(method, params) {

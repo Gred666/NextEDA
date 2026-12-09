@@ -2,7 +2,7 @@ import { type FormEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef,
 import { Mark, type MarkKind } from "../Mark";
 import styles from "./Conversation.module.css";
 import { answer, cancel, listen, running, send, useSession } from "./store";
-import type { ApprovalView, ItemView, TurnView } from "./thread";
+import { type ApprovalView, type ItemView, open, type TurnView } from "./thread";
 
 // 离底部不到这么多像素就算「在底部」，流式时跟着滚；用户往上翻了就不打扰
 const STICK_PX = 24;
@@ -106,7 +106,7 @@ function Approval({ approval }: { approval: ApprovalView }) {
 }
 
 function TurnStatus({ turn }: { turn: TurnView }) {
-  if (turn.lost !== undefined) return <StatusLine mark="fail" text={`核心断开：${turn.lost}`} />;
+  if (turn.lost !== undefined) return <StatusLine mark="fail" text={turn.lost} />;
   const end = turn.end;
   if (!end) return null;
   if (end.status === "failed")
@@ -135,7 +135,11 @@ function Composer() {
   const busy = useSession(running);
   const error = useSession((s) => s.error);
   const closed = useSession((s) => s.closed);
-  const cancellable = useSession((s) => !!s.thread.turns.at(-1)?.turnId);
+  // 正在开线程、还没拿到轮次编号时取消不了：最后一轮必须还在进行且有编号
+  const cancellable = useSession((s) => {
+    const turn = s.thread.turns.at(-1);
+    return turn !== undefined && open(turn) && turn.turnId !== null;
+  });
   const [draft, setDraft] = useState("");
 
   const submit = (): void => {

@@ -39,6 +39,8 @@ export interface ThreadState {
   dropped: number;
   /** 发出过的轮数，给下一轮编 seq */
   sent: number;
+  /** 本线程认领过的轮次编号：见过的不再认给新一轮，防核心违反协议发来旧轮的事件 */
+  claimed: ReadonlySet<Id>;
 }
 
 export type ThreadAction =
@@ -54,7 +56,13 @@ export type ThreadAction =
 // 渲染层每个线程保留的条目上限（docs/桌面端.md「内存和异步」）：超了整轮丢掉最旧的，正在进行的一轮不丢
 export const MAX_ITEMS = 500;
 
-export const emptyThread: ThreadState = { threadId: null, turns: [], dropped: 0, sent: 0 };
+export const emptyThread: ThreadState = {
+  threadId: null,
+  turns: [],
+  dropped: 0,
+  sent: 0,
+  claimed: new Set(),
+};
 
 const last = (state: ThreadState): TurnView | undefined => state.turns.at(-1);
 export const open = (turn: TurnView): boolean => turn.end === undefined && turn.lost === undefined;
@@ -67,9 +75,11 @@ function stop(turn: TurnView, ending: Pick<TurnView, "end" | "lost">): TurnView 
   return { ...turn, items, approval, ...ending };
 }
 
-/** 换掉最后一轮 */
+/** 换掉最后一轮；这一轮刚拿到编号时记进 claimed */
 function withLast(state: ThreadState, turn: TurnView): ThreadState {
-  return { ...state, turns: [...state.turns.slice(0, -1), turn] };
+  const id = turn.turnId;
+  const claimed = id === null || state.claimed.has(id) ? state.claimed : new Set(state.claimed).add(id);
+  return { ...state, claimed, turns: [...state.turns.slice(0, -1), turn] };
 }
 
 /** 找到事件所属的当前轮次：别的线程、已结束的轮次、对不上的编号都返回 undefined，事件丢掉 */
@@ -78,7 +88,7 @@ function current(state: ThreadState, threadId: Id, turnId: Id): TurnView | undef
   if (state.threadId !== threadId || !turn || !open(turn)) return undefined;
   if (turn.turnId === turnId) return turn;
   // 还没拿到编号：这个线程同时只有一轮，新编号就是刚发出的这一轮
-  return turn.turnId === null ? { ...turn, turnId } : undefined;
+  return turn.turnId === null && !state.claimed.has(turnId) ? { ...turn, turnId } : undefined;
 }
 
 function trim(state: ThreadState): ThreadState {
@@ -134,7 +144,8 @@ export function reduceThread(state: ThreadState, action: ThreadAction): ThreadSt
   switch (action.type) {
     case "threadStarted":
       // 核心重连后开的新线程：旧的轮次留着给人看，新事件只认新线程
-      return { ...state, threadId: action.threadId };
+      // 编号只在一个线程里唯一，新线程从头记
+      return { ...state, threadId: action.threadId, claimed: new Set() };
     case "turnSent":
       return {
         ...state,

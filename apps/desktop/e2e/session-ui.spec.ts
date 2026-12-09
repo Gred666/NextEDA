@@ -88,3 +88,13 @@ test("输入法组字时的回车不发送，上屏后回车才发", async () =>
   await field.press("Enter");
   await expect(log().getByText("改 R1", { exact: true })).toBeVisible();
 });
+
+test("核心崩溃：这一轮和标题栏都显示断开，再发一条重新连上", async () => {
+  await say("让核心崩溃");
+  await expect(log().getByText("核心意外退出")).toBeVisible();
+  await expect(page.getByRole("status")).toHaveText("核心意外退出");
+  await expect(page.getByText("核心已断开，再发一条会重新连接并开新对话")).toBeVisible();
+  await say("给 R1 加上 10 kΩ 标注");
+  await expect(approval()).toBeVisible();
+  await expect(page.getByRole("status")).toHaveText("核心 mock-core 0.1.0");
+});

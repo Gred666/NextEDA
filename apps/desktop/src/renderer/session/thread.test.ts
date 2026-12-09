@@ -144,3 +144,26 @@ describe("核心断开", () => {
     expect(s.turns[1]?.items).toHaveLength(1);
   });
 });
+
+describe("加固", () => {
+  it("断开时作废待处理的审批，之后的回答不再生效", () => {
+    let s = run(
+      { type: "turnSent", input: "x" },
+      { type: "turnStarted", turnId: "t1" },
+      { type: "approval", callId: "c1", approval: { threadId: T, turnId: "t1", summary: "改 R1" } },
+    );
+    s = reduceThread(s, { type: "closed", reason: "核心意外退出" });
+    expect(s.turns[0]?.approval?.status).toBe("void");
+    expect(reduceThread(s, { type: "answered", callId: "c1", decision: "allow" })).toBe(s);
+  });
+
+  it("本线程用过的编号不认给新一轮", () => {
+    const s = run({ type: "turnSent", input: "x" }, { type: "turnStarted", turnId: "t1" }, ended("t1"), {
+      type: "turnSent",
+      input: "y",
+    });
+    expect(reduceThread(s, started("t1", "late"))).toBe(s);
+    const next = reduceThread(s, started("t2"));
+    expect(next.turns[1]).toMatchObject({ turnId: "t2", items: [{ itemId: "i1" }] });
+  });
+});

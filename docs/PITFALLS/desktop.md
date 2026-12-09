@@ -36,3 +36,15 @@ mock 回复 `turnId` 的那一行后面紧跟着 `item/started`（`startTurn` �
 
 e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再用 `Input.dispatchKeyEvent` 按回车，页面收到的 `keydown` 是 `Enter`、`isComposing` 为 `true`；`Input.insertText` 上屏。`e2e/session-ui.spec.ts` 有一条这么测：去掉判断后这条失败（组字中的「gai」被发了出去），加上后通过（2026-12-09 实测）。Playwright 的 `keyboard.insertText` 不走组字，测不出这个问题。真输入法没在本机装着试过。
 
+## 系统缩放 150% 时截图默认就是 1.5 倍（2026-12-09）
+
+这台开发机的 Windows 显示缩放默认 150%。Electron 跟着系统缩放，不加参数截出来的「1 倍」图其实是 1.5 倍：1440×900 的窗口截成 2160×1350。截 1 倍要显式加 `--force-device-scale-factor=1`（真 1 倍是 1440×900），截 1.5 倍加 `--force-device-scale-factor=1.5`。留证据时写上图的像素尺寸，一眼能对出倍数。
+
+## 行数说明里别把顺序 PR 叫堆叠（2026-12-09）
+
+#54 正文里写「再拆就是第三层堆叠」，不对：先合一半、再基于 `main` 开下一半是顺序 PR，不算堆叠。堆叠指一个 PR 以另一个没合入的 PR 分支为 base。以后超 400 行要说明时，只拿「拆开后哪一半测不了、演示不了」当理由，不拿堆叠层数当理由。
+
+## Windows 上 `git worktree remove` 删不掉装过依赖的工作区（2026-12-09）
+
+装过 `pnpm install` 的工作区，`git worktree remove` 会报「Directory not empty」：工作区登记已经撤掉，目录还留着（`node_modules` 里的链接没删干净）。确认已经不在 `git worktree list` 里之后，直接 `rm -rf` 那个目录，再 `git worktree prune`、`git branch -D`。
+

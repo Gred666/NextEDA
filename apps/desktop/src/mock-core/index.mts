@@ -1,7 +1,8 @@
 // mock 核心：照 docs/协议.md 回放会话，界面开发和主进程测试不用等真核心。
 // 和真核心一样是子进程，stdin/stdout 按行收发 JSON-RPC；收发的每条消息都受生成类型约束，协议一改这里就编译不过。
 // 剧本：普通输入走「改 R1 阻值」，中间要审批，桌面回同意、拒绝或取消就得到 completed、denied、cancelled；
-// 输入里带「出错」走失败剧本，流到一半以 failed 结束；带「长文」流一条很长的条目，用来量界面流式时的帧时间。
+// 输入里带「出错」走失败剧本，流到一半以 failed 结束；带「长文」流一条很长的条目，用来量界面流式时的帧时间；
+// 带「崩溃」流到一半整个进程以退出码 1 退出，用来测桌面怎么显示核心断开。
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import type {
@@ -22,6 +23,7 @@ import type {
 const NAME_VERSION = "mock-core 0.1.0";
 const FAIL_WORD = "出错";
 const LONG_WORD = "长文";
+const CRASH_WORD = "崩溃";
 
 // Node 直接跑本文件时，从生成的 .ts 导入值会触发 CommonJS 重解析（见 docs/PITFALLS/desktop.md），
 // 所以只导入类型、在这里写值；类型标注取自生成物，值和协议对不上就编译失败
@@ -146,6 +148,17 @@ async function longScript(turn: Turn): Promise<void> {
   end(turn, { status: "completed" });
 }
 
+async function crashScript(turn: Turn): Promise<void> {
+  await stream(turn, "正在读取原理图", false);
+  process.exit(1);
+}
+
+const SCRIPTS: [word: string, script: (turn: Turn) => Promise<void>][] = [
+  [FAIL_WORD, failScript],
+  [LONG_WORD, longScript],
+  [CRASH_WORD, crashScript],
+];
+
 function handshake(id: Id, supportedVersions: number[]): void {
   if (negotiated) fail(id, STATE_CONFLICT, "已经握过手");
   else if (!supportedVersions.includes(VERSION)) {
@@ -175,11 +188,7 @@ function startTurn(id: Id, threadId: Id, input: string): void {
     threads.set(threadId, turn);
     turns.set(turn.turnId, turn);
     send({ jsonrpc: "2.0", id, result: { turnId: turn.turnId } });
-    const script = input.includes(FAIL_WORD)
-      ? failScript
-      : input.includes(LONG_WORD)
-        ? longScript
-        : editScript;
+    const script = SCRIPTS.find(([word]) => input.includes(word))?.[1] ?? editScript;
     script(turn).catch((err: unknown) => {
       // 取消时计时器和审批都以中止异常退出，终态已由取消那边发出
       if (!turn.abort.signal.aborted) throw err;
