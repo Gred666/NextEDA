@@ -68,6 +68,8 @@ cargo test --locked -p nexteda-eda --test client isolated_project -- --ignored -
 
 2026-12-08 基于 #43 的 `a18d24a` 复跑，耗时 145.79 秒。确认四份文件位于 `nexteda-export-` 目录，网表、BOM、坐标、Gerber 分别为 243、340、1062、5934 字节。M0_LINK 端点、两颗 C25804、毫米坐标及 Gerber 10 个成员的 CRC 均核对通过，9 个自有会话已关闭。
 
+2026-12-09 在含 #43 的 `4a35749` 上串行运行两次，耗时 157.80 秒、156.14 秒。按事务日志中的 `exportVerified` 找到四份文件，用 Python 3.12 独立读取网表、按 UTF-16 制表符解析两张表，并用 `ZipFile.testzip()` 验证 Gerber。两次网表、BOM、坐标均为 243、340、1062 字节，Gerber 分别为 5935、5929 字节，每份 10 个成员且 CRC 均通过。M0_LINK 在两份落盘网表里都是 R1.2、R2.1；两颗 C25804 与 R1、R2 的毫米坐标均核对通过，每轮报告两条带坐标的 DRC。两个源工程和两个交付副本均已删除，`session list` 无活动会话。同步 #42 后 `crates/nexteda-eda` 的源码与 `cargo tree --locked -p nexteda-eda` 的依赖版本一致。
+
 ### 实现记录（#1）
 
 工作区包含核心可执行文件和预留的协议库。Windows 本机使用 Rust 1.96.0 通过以上三项检查，版本集成测试 1 个通过，手工运行输出 `resonance-core 0.1.0`。
