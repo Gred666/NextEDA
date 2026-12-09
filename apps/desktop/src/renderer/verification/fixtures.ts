@@ -106,6 +106,7 @@ export const COVERAGE: CoverageView[] = [
     status: "blind",
     required: true,
     reason: "嘉立创适配器不支持 3D 外壳（D43）",
+    capability: "enclosure.3d",
   },
   { pack: EMC, status: "disabled", required: true, reason: "你在 12-08 关掉的：「先不看 EMC」" },
   { pack: RF, status: "disabled", required: false, reason: "板上没有射频，默认不开" },

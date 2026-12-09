@@ -1,0 +1,50 @@
+/* 预览外壳：只模仿正式界面的顶栏和主区，不进生产包 */
+.shell {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--ink);
+}
+
+.bar {
+  flex: none;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.name {
+  font-weight: 600;
+}
+
+.bar > :last-child {
+  margin-left: auto;
+}
+
+.main {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* 和能力页同宽，返回链接跟内容左对齐 */
+.backRow {
+  box-sizing: border-box;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 12px 24px 0;
+}
+
+.back {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--acc);
+  cursor: pointer;
+}

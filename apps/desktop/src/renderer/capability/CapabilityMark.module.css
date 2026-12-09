@@ -1,0 +1,41 @@
+.mark {
+  flex: none;
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  box-sizing: border-box;
+}
+
+/* 本机已核：实线、实心 */
+.verified {
+  border: 1.5px solid var(--acc);
+  background: var(--acc);
+}
+
+/* 在场，还没探过：虚线空心 */
+.present {
+  border: 1.5px dashed var(--sub);
+}
+
+/* 只有适配器的声明，本机还没查：点线空心 */
+.declared {
+  border: 1.5px dotted var(--sub);
+}
+
+/* 探过没过：琥珀虚线加一道斜杠 */
+.failed {
+  border: 1.5px dashed var(--est);
+  background: linear-gradient(
+    to top right,
+    transparent calc(50% - 0.75px),
+    var(--est) 0 calc(50% + 0.75px),
+    transparent 0
+  );
+}
+
+/* 适配器没声明：只有一条短横，不借方块 */
+.undeclared {
+  height: 0;
+  align-self: center;
+  border-top: 1.5px solid var(--sub);
+}

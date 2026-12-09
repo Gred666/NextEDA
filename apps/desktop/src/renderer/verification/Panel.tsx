@@ -1,5 +1,6 @@
 // 核验结果面板（#63）：闸门行、覆盖矩阵、检查树、报告不可用时的状态。只吃视图模型，不碰协议。
 // 补数据和豁免的交互还没接，只按 findingActions 留入口位置（docs/桌面端M1交互.md 第三节）。
+import { useEffect } from "react";
 import { Mark, type MarkKind } from "../Mark";
 import {
   checkTree,
@@ -12,7 +13,15 @@ import {
   unavailableTone,
 } from "./derive";
 import { COVERAGE, STATE } from "./marks";
-import type { CoverageView, FindingView, ObjectView, PanelView, ReportView, Standing } from "./model";
+import type {
+  CoverageKey,
+  CoverageView,
+  FindingView,
+  ObjectView,
+  PanelView,
+  ReportView,
+  Standing,
+} from "./model";
 import styles from "./Panel.module.css";
 
 /** 同一器件在原理图和 PCB 上是两个引用，按 label 并在一行（docs/桌面端M1交互.md 第二节） */
@@ -29,13 +38,29 @@ const ACTION: Record<FindingAction, string> = {
   waive: "申请豁免",
 };
 
-export function VerificationPanel({ view }: { view: PanelView }) {
+export interface PanelNav {
+  /** 点盲区原因文字时：跳到这项能力的那一行（EDA 能力页，#101）。不给就只显示文字 */
+  onOpenCapability?: (key: string) => void;
+  /** 从能力页跳过来时要高亮并滚到的覆盖行 */
+  focus?: CoverageKey | null;
+}
+
+/** 覆盖行的锚点；能力页跳过来时按它滚动 */
+export const coverageAnchor = (key: CoverageKey): string => `cov-${key.pack}/${key.rule ?? ""}`;
+
+export function VerificationPanel({ view, nav = {} }: { view: PanelView; nav?: PanelNav }) {
+  // 从能力页跳过来：滚到这一行。报告还没出来时没有行，出来后再滚一次
+  const anchor = nav.focus ? coverageAnchor(nav.focus) : null;
+  const ready = view.kind === "ready";
+  useEffect(() => {
+    if (anchor !== null && ready) document.getElementById(anchor)?.scrollIntoView({ block: "center" });
+  }, [anchor, ready]);
   if (view.kind === "error") return <Notice mark="fail" text={view.text} />;
   if (view.kind === "unavailable")
     return (
       <Notice mark={unavailableTone(view.reason) === "progress" ? "progress" : "fail"} text={view.text} />
     );
-  return <Report report={view.report} />;
+  return <Report report={view.report} nav={nav} />;
 }
 
 function Notice({ mark, text }: { mark: MarkKind; text: string }) {
@@ -49,12 +74,12 @@ function Notice({ mark, text }: { mark: MarkKind; text: string }) {
   );
 }
 
-function Report({ report }: { report: ReportView }) {
+function Report({ report, nav }: { report: ReportView; nav: PanelNav }) {
   return (
     <section aria-label="核验结果" className={styles.panel}>
       <StandingNote standing={report.standing} />
-      <Gate report={report} />
-      <Coverage rows={report.coverage} />
+      <Gate report={report} nav={nav} />
+      <Coverage rows={report.coverage} nav={nav} />
       <Tree nodes={checkTree(report.findings)} />
     </section>
   );
@@ -70,7 +95,7 @@ function StandingNote({ standing }: { standing: Standing }) {
   );
 }
 
-function Gate({ report }: { report: ReportView }) {
+function Gate({ report, nav }: { report: ReportView; nav: PanelNav }) {
   const line = gateLine(report);
   return (
     <div role="status" className={styles.gate}>
@@ -80,13 +105,13 @@ function Gate({ report }: { report: ReportView }) {
       </p>
       {line.problem && <p className={styles.problem}>{line.problem}</p>}
       {line.items.map((item) => (
-        <GateMembers key={item.kind} item={item} />
+        <GateMembers key={item.kind} item={item} nav={nav} />
       ))}
     </div>
   );
 }
 
-function GateMembers({ item }: { item: GateItem }) {
+function GateMembers({ item, nav }: { item: GateItem; nav: PanelNav }) {
   return (
     <details className={styles.item}>
       <summary>{item.text}</summary>
@@ -98,7 +123,7 @@ function GateMembers({ item }: { item: GateItem }) {
         ))}
         {item.coverage.map((c) => (
           <li key={`${c.pack.id}/${c.rule?.id ?? ""}`}>
-            {coverageName(c)}：{c.reason}
+            {coverageName(c)}：<Reason row={c} nav={nav} />
           </li>
         ))}
       </ul>
@@ -106,9 +131,28 @@ function GateMembers({ item }: { item: GateItem }) {
   );
 }
 
+const isFocused = (focus: CoverageKey | null | undefined, c: CoverageView): boolean =>
+  focus != null && focus.pack === c.pack.id && focus.rule === c.rule?.id;
+
 const coverageName = (c: CoverageView): string => (c.rule ? `${c.pack.name} · ${c.rule.name}` : c.pack.name);
 
-function Coverage({ rows }: { rows: CoverageView[] }) {
+/** 盲区的原因：缺某项能力造成的，文字可点，跳到那项能力（#101） */
+function Reason({ row, nav }: { row: CoverageView; nav: PanelNav }) {
+  const { capability } = row;
+  if (capability === undefined || nav.onOpenCapability === undefined) return <>{row.reason}</>;
+  return (
+    <button
+      type="button"
+      className={styles.link}
+      title={`看能力 ${capability}`}
+      onClick={() => nav.onOpenCapability?.(capability)}
+    >
+      {row.reason}
+    </button>
+  );
+}
+
+function Coverage({ rows, nav }: { rows: CoverageView[]; nav: PanelNav }) {
   const { ran, requiredOff, optionalOff } = coverageGroups(rows);
   const groups: [string, CoverageView[]][] = [
     ["已跑的", ran],
@@ -124,11 +168,17 @@ function Coverage({ rows }: { rows: CoverageView[] }) {
             <h3>{title}</h3>
             <ul>
               {list.map((c) => (
-                <li key={`${c.pack.id}/${c.rule?.id ?? ""}`} className={styles.row}>
+                <li
+                  key={`${c.pack.id}/${c.rule?.id ?? ""}`}
+                  id={coverageAnchor({ pack: c.pack.id, rule: c.rule?.id })}
+                  className={`${styles.row} ${isFocused(nav.focus, c) ? styles.focused : ""}`}
+                >
                   <Mark kind={COVERAGE[c.status].mark} />
                   <span className={styles.name}>{coverageName(c)}</span>
                   <span>{COVERAGE[c.status].text}</span>
-                  <span className={styles.sub}>{c.reason}</span>
+                  <span className={styles.sub}>
+                    <Reason row={c} nav={nav} />
+                  </span>
                 </li>
               ))}
             </ul>
