@@ -107,9 +107,9 @@ git diff --no-index --exit-code -- sidecar/schema "$out/sidecar/schema"
 | --- | --- |
 | `pnpm lint` | Biome 检查和格式都过，退出码 0。 |
 | `pnpm typecheck` | 主进程、预加载和渲染层两套 tsconfig 都零错误。 |
-| `pnpm test` | Vitest 全过：核心版本探测的成功、退出码非 0、看不懂的输出、超时、输出超上限、找不到可执行文件；会话客户端连 mock 子进程跑正常、审批被拒、出错、等审批时取消、流式中途取消五条剧本和错误码；按行切分（半行、粘包、CRLF、跨块多字节字符）、不认识的请求回 -32601 且不认识的通知被丢掉、超长单行、非 JSON 行、核心崩溃、找不到核心。 |
+| `pnpm test` | Vitest 全过：`guard.ts` 只认自己的页面、`turn/start` 参数核对和 100 万字输入上限；核心版本探测的成功、退出码非 0、看不懂的输出、超时、输出超上限、找不到可执行文件；会话客户端连 mock 子进程跑正常、审批被拒、出错、等审批时取消、流式中途取消五条剧本和错误码；按行切分（半行、粘包、CRLF、跨块多字节字符）、不认识的请求回 -32601 且不认识的通知被丢掉、超长单行、非 JSON 行、核心崩溃、找不到核心。 |
 | `pnpm build` | electron-vite 构建出 `out/`；渲染层 HTML 带 CSP。 |
-| `pnpm exec playwright test` | 先 `pnpm build`；新机器先跑 `node node_modules/electron/install.js` 下好 Electron，否则下载时间会算进第一条测试的 30 s 超时。`e2e/mock-session.spec.ts`：打包出的 `out/main/mock-core.js` 用 Electron 外壳加 `ELECTRON_RUN_AS_NODE`（和 `--core=mock` 同一条命令）跑正常、审批被拒、出错、等审批时取消四个剧本。`e2e/session-ui.spec.ts`：真窗口里用 `--core=mock` 在界面上走正常（同意后完成，再发第二轮）、审批被拒、出错（显示 1004 和原因、条目标「没输出完」）、流式时取消四个剧本，外加用 CDP 模拟输入法组字时按回车不发送、核心崩溃后这一轮和标题栏都显示「核心意外退出」且再发一条能重连，控制台无错误。`e2e/session-bridge.spec.ts`：渲染层只经预加载的 `session` 接口开线程、发一轮、回审批，收到以 `completed` 结束的完整事件流；没连上核心时取消回「核心没连上」，类型不对的参数被主进程拒掉。`e2e/shell.spec.ts` 真窗口里：标题 NextEDA；`contextIsolation`、`sandbox` 开，`nodeIntegration` 关；渲染层只看得到 `nexteda.coreVersion` 和 `nexteda.session`，没有 `require`；CSP 挡住外网请求；控制台无错误；用 `--core=mock` 启动，标题栏显示「核心 mock-core 0.1.0」。 |
+| `pnpm exec playwright test` | 先 `pnpm build`；新机器先跑 `node node_modules/electron/install.js` 下好 Electron，否则下载时间会算进第一条测试的 30 s 超时。`e2e/mock-session.spec.ts`：打包出的 `out/main/mock-core.js` 用 Electron 外壳加 `ELECTRON_RUN_AS_NODE`（和 `--core=mock` 同一条命令）跑正常、审批被拒、出错、等审批时取消四个剧本。`e2e/session-ui.spec.ts`：真窗口里用 `--core=mock` 在界面上走正常（同意后完成，再发第二轮）、审批被拒、出错（显示 1004 和原因、条目标「没输出完」）、流式时取消四个剧本，外加用 CDP 模拟输入法组字时按回车不发送、核心崩溃后这一轮和标题栏都显示「核心意外退出」且再发一条能重连，控制台无错误。`e2e/session-bridge.spec.ts`：渲染层只经预加载的 `session` 接口开线程、发一轮、回审批，收到以 `completed` 结束的完整事件流；没连上核心时取消回「核心没连上」，类型不对的参数被主进程拒掉。`e2e/shell.spec.ts` 真窗口里：标题 NextEDA；`contextIsolation`、`sandbox` 开，`nodeIntegration` 关；渲染层只看得到 `nexteda.coreVersion` 和 `nexteda.session`，没有 `require`；CSP 挡住外网请求；控制台无错误；用 `--core=mock` 启动，标题栏显示「核心 mock-core 0.1.0」；设了 `ELECTRON_RENDERER_URL` 时 `out/` 照样加载自己的 `index.html`，会话照常。 |
 
 手工检查：
 
@@ -127,7 +127,7 @@ Windows 11 Home 10.0.26300、Node 24.10.0、pnpm 10.30.3、Electron 45.6.1、ele
 | --- | --- | --- |
 | 出包 | `pnpm dist` | 39 s；`NextEDA Setup 0.1.0.exe` 121,628,570 字节（116 MiB）；`dist/win-unpacked` 359 MB |
 | 安装 | `& "dist/NextEDA Setup 0.1.0.exe" /S` | 11.3 s；装到 `%LOCALAPPDATA%\Programs\nexteda`，占 358.4 MB；开始菜单和桌面都有 `NextEDA.lnk`；卸载项在 `HKCU`，带静默卸载命令 |
-| 安装目录名 | 同上 | 改前装到 `%LOCALAPPDATA%\Programs\@nextedadesktop`，用户数据在 `%APPDATA%\@nexteda`：按用户一键安装时 electron-builder 拿包名 `@nexteda/desktop` 做目录名。`electron-builder.yml` 加 `extraMetadata.name: nexteda` 后变成 `nexteda` |
+| 安装目录名 | 同上 | 改前装到 `%LOCALAPPDATA%\Programs\@nextedadesktop`，用户数据在 `%APPDATA%\@nexteda\desktop`：按用户一键安装时 electron-builder 拿包名 `@nexteda/desktop` 做目录名。`electron-builder.yml` 加 `extraMetadata.name: nexteda` 后安装目录和用户数据目录都变成 `nexteda`（`%APPDATA%\nexteda`）|
 | 首屏 `--core=mock` | 安装后的 `NextEDA.exe --core=mock --remote-debugging-port=<端口>`，Playwright `connectOverCDP` 计时：从拉起进程到页面 `load`、到标题栏状态出来 | 装完第一次启动 3758 ms / 3810 ms；之后 291–310 ms / 333–349 ms。标题栏和输入框上方都是「▲ 核心没连上：安装包不带 mock 核心」，按设计不起 mock。截图 2139×1296（系统缩放 150%） |
 | 首屏真核心 | 同上，`--core=D:/Resonance/target/debug/resonance-core.exe` | 370 ms / 566 ms，标题栏「● 核心 resonance-core 0.1.0」。发一条后核心以退出码 2 退出，界面显示断开：Rust 核心还没接对话，属预期 |
 | 源码跑 mock | `pnpm build` 后 `pnpm exec electron . --core=mock` | 409 ms / 565 ms，标题栏「核心 mock-core 0.1.0」，发「给 R1 加上 10 kΩ 标注」后出审批卡片 |

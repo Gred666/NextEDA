@@ -44,3 +44,15 @@ test("安全默认、只暴露预加载的两组接口、CSP 挡外网、--core=
 
   await app.close();
 });
+
+test("out/ 不认 ELECTRON_RENDERER_URL：照样加载自己的页面，会话照常", async () => {
+  const app = await electron.launch({
+    args: [".", "--core=mock"],
+    cwd: join(__dirname, ".."),
+    env: { ...process.env, ELECTRON_RENDERER_URL: "http://127.0.0.1:9/" },
+  });
+  const page = await app.firstWindow();
+  expect(page.url()).toMatch(/^file:.*\/out\/renderer\/index\.html$/);
+  await expect(page.getByRole("status")).toHaveText("核心 mock-core 0.1.0");
+  await app.close();
+});

@@ -2,7 +2,7 @@ appId: io.github.gred666.nexteda
 productName: NextEDA
 # 按用户一键安装时，electron-builder 用包名做安装目录名（app-builder-lib 的 getWindowsInstallationDirName），
 # 包名 @nexteda/desktop 会变成 %LOCALAPPDATA%\Programs\@nextedadesktop。安装包里改成 nexteda，
-# 安装目录和用户数据目录（%APPDATA%\nexteda）都跟着它；开发时仍是 @nexteda/desktop，两边的数据不混
+# 安装目录和用户数据目录（%APPDATA%\nexteda）都跟着它；开发时仍是 @nexteda/desktop（用户数据在 %APPDATA%\@nexteda\desktop），两边的数据不混
 extraMetadata:
   name: nexteda
 directories:
