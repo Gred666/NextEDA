@@ -116,7 +116,7 @@ python -B docs/experiments/eda-object-location/probe.py --cli D:/lceda-pro/lceda
 
 ### #18 的制造文件
 
-导出前后核对项目身份与文件基线。网表、BOM、贴片坐标与 Gerber ZIP 全部写入同一个新建目录，通过落盘核验后才交付。#43 合入后，两个独立临时工程再次完成放件、连线、重开、DRC 和四份制造文件复核。实测命令、文件大小和 CRC 结果见 [验证方法](VERIFICATION.md)。
+导出前后核对项目身份与文件基线。网表、BOM、贴片坐标与 Gerber ZIP 全部写入同一个新建目录，通过落盘核验后才交付。#43 合入后，两个独立临时工程再次完成放件、连线、重开、DRC 和四份制造文件复核。实测命令、文件大小、CRC 结果及导出拒绝路径的离线复现见 [验证方法](VERIFICATION.md#嘉立创eda-制造文件导出18)。
 
 ## 实测原始记录
 

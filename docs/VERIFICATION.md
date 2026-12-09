@@ -60,7 +60,7 @@ cargo test --locked -p nexteda-eda --test client isolated_project -- --ignored -
 
 ### 嘉立创EDA 制造文件导出（#18）
 
-在 #43 的同一 `schematic_round_trip` 命令上，除改图回读和 DRC 外，还会生成并核对 PADS 网表、BOM、贴片坐标和 Gerber ZIP。测试打印导出目录，四份文件随事务日志保留；测试工程沿用 #43 的默认清理。离线 `cargo test --locked -p nexteda-eda` 也检查错误编码、ZIP 损坏及缺件的输出。
+在 #43 的同一 `schematic_round_trip` 命令上，除改图回读和 DRC 外，还会生成并核对 PADS 网表、BOM、贴片坐标和 Gerber ZIP。测试打印导出目录，四份文件随事务日志保留；测试工程沿用 #43 的默认清理。离线运行 `cargo test --locked -p nexteda-eda --lib export::tests::`，覆盖错误编码、ZIP 损坏、缺件，以及首轮审查发现的六类错误。BOM 料号或数量错误、贴装坐标偏移 0.01 mm、Gerber 缺顶层铜、钻孔多于快照、钻孔坐标偏移 0.001 mm，均验证了对应的拒绝原因。临时逐个关闭或放宽对应检查，六次均在预期断言处失败；复原后导出组 4 项通过。[独立实机复核与首轮审查](https://github.com/Gred666/NextEDA/pull/18#issuecomment-7539982839)
 
 2026-12-05 的独立双电阻工程分别耗时 148.06 秒、151.29 秒。两次均读回 R1.2 与 R2.1 的连接，PCB 报告 2 条带坐标的违规。两组输出均含 243 字节 PADS 网表、340 字节 BOM、1062 字节坐标表。Gerber 包分别为 5931 和 5926 字节，各有 10 个成员，独立复核 ZIP CRC 通过。每轮创建的 9 个会话均已关闭。
 

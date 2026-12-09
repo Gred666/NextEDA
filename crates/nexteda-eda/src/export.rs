@@ -195,15 +195,96 @@ impl Adapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    fn table(text: &str) -> Vec<u8> {
+        "\u{feff}"
+            .encode_utf16()
+            .chain(text.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    }
+
     #[test]
     fn reject_invalid_or_partial_artifacts() {
         assert!(rows(b"bad").is_err());
         assert!(verify_zip(b"PK", &json!({})).is_err());
-        let table = "\u{feff}Designator\tQuantity\tSupplier Part\nR1\t1\tC1"
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<_>>();
+        let bom = table("Designator\tQuantity\tSupplier Part\nR1\t1\tC1");
         let design = json!({"parts":{"R1":{"supplier_part":"C1"},"R2":{"supplier_part":"C1"}}});
-        assert!(verify_table(&design, &table, true).is_err());
+        assert!(verify_table(&design, &bom, true).is_err());
+    }
+
+    #[test]
+    fn reject_incorrect_bom_quantity_and_supplier() {
+        let design = json!({"parts": {
+            "R1": {"supplier_part": "C25804"},
+            "R2": {"supplier_part": "C25804"}
+        }});
+        let header = "Designator\tQuantity\tSupplier Part";
+        let valid = table(&format!("{header}\nR1,R2\t2\tC25804"));
+        verify_table(&design, &valid, true).unwrap();
+        for (row, message) in [
+            ("R1,R2\t1\tC25804", "BOM quantity mismatch"),
+            ("R1,R2\t2\tC25805", "supplier mismatch R1"),
+        ] {
+            let bom = table(&format!("{header}\n{row}"));
+            let error = verify_table(&design, &bom, true).unwrap_err();
+            assert_eq!(error.to_string(), message);
+        }
+    }
+
+    #[test]
+    fn reject_out_of_tolerance_placement() {
+        let design = json!({"placements": {
+            "R1": {"x": 100, "y": -200, "layer": 1, "rotation": 0}
+        }});
+        let header = "Designator\tRef X\tRef Y\tLayer\tRotation";
+        let valid = table(&format!("{header}\nR1\t2.540mm\t-5.080mm\tT\t0"));
+        let shifted = table(&format!("{header}\nR1\t2.550mm\t-5.080mm\tT\t0"));
+
+        verify_table(&design, &valid, false).unwrap();
+        let error = verify_table(&design, &shifted, false).unwrap_err();
+        assert_eq!(error.to_string(), "position mismatch R1 x");
+    }
+
+    fn gerber(copper_name: &str, drill_coordinates: &str) -> Vec<u8> {
+        let drill = format!("M48\nMETRIC\nT01C0.3048\n%\nT01\n{drill_coordinates}M30\n");
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, bytes) in [
+            (copper_name, &b"%FSLAX46Y46*%\nM02*\n"[..]),
+            ("Drill_PTH_Through_Via.DRL", drill.as_bytes()),
+        ] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn reject_incorrect_gerber_drills_and_missing_top_copper() {
+        let design = json!({"vias": {"V1": {"x": 100, "y": -200, "hole": 12}}});
+        let via = "X2.5400Y-5.0800\n";
+        verify_zip(&gerber("Gerber_TopLayer.GTL", via), &design).unwrap();
+        for (copper_name, coordinates, message) in [
+            (
+                "Gerber_BottomLayer.GBL",
+                via,
+                "missing or incomplete Gerber top copper",
+            ),
+            (
+                "Gerber_TopLayer.GTL",
+                "X2.5410Y-5.0800\n",
+                "missing via drill",
+            ),
+            (
+                "Gerber_TopLayer.GTL",
+                "X2.5400Y-5.0800\nX5.0800Y-5.0800\n",
+                "drill count mismatch",
+            ),
+        ] {
+            let error = verify_zip(&gerber(copper_name, coordinates), &design).unwrap_err();
+            assert_eq!(error.to_string(), message);
+        }
     }
 }
