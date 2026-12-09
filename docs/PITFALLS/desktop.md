@@ -50,5 +50,5 @@ e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再
 
 ## 按用户安装的目录名来自包名，不是 productName（2026-12-09）
 
-`nsis.oneClick` 默认开、`perMachine: false` 时，electron-builder 的安装目录名走 `getWindowsInstallationDirName(appInfo, false)`，直接用包名去掉符号：`@nexteda/desktop` 装成 `%LOCALAPPDATA%\Programs\@nextedadesktop`，用户数据也落在 `%APPDATA%\@nexteda`。`productName` 只管快捷方式和卸载项的名字。在 `electron-builder.yml` 里用 `extraMetadata.name` 给安装包换一个干净的包名，开发时的包名不用动。
+`nsis.oneClick` 默认开、`perMachine: false` 时，electron-builder 的安装目录名走 `getWindowsInstallationDirName(appInfo, false)`，直接用包名去掉符号：`@nexteda/desktop` 装成 `%LOCALAPPDATA%\Programs\@nextedadesktop`，用户数据目录是 `%APPDATA%\@nexteda\desktop`（Electron 拿整个包名当路径，`/` 成了一层目录）。`productName` 只管快捷方式和卸载项的名字。在 `electron-builder.yml` 里用 `extraMetadata.name` 给安装包换一个干净的包名，安装后用户数据在 `%APPDATA%\nexteda`；开发时的包名不用动，`electron .` 和 `pnpm dev` 的用户数据仍在 `%APPDATA%\@nexteda\desktop`，两边不混（2026-12-09 在本机看过这两个目录）。
 
