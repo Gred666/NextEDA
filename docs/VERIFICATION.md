@@ -28,6 +28,12 @@
 
 手工检查可执行文件时运行 `cargo run --locked --quiet -p nexteda-core -- --version`，预期输出 `nexteda-core <工作区版本>`。
 
+### 真实核心 stdio
+
+在仓库根目录运行 `cargo test --locked -p nexteda-core`。Windows 上用 Rust 1.96.0 启动四次真实核心子进程，版本探测和三项 stdio 测试通过。覆盖 LF、CRLF、握手前请求、无共同版本、重复握手、畸形输入、超长行之后恢复以及先查工程再创建线程。
+
+在 Windows 上用 Node 和桌面的 `openSession` 直接启动同一 Rust 可执行文件，逐次发送 `initialize → project/current → verification/report → thread/start`。同一连接返回 v1、`projectId:null`、`unavailable/noProject`、`th1`。关闭桌面连接后，核心以退出码 0 退出。工程绑定后实时报表、通知和实际 Electron 面板接入留给后续联调。
+
 ### 嘉立创EDA 隔离工程（#16）
 
 Windows 国内版 4.1.123.e61f456f 在半离线模式运行时，从仓库根目录执行下列命令。若客户端安装在其他位置，请替换第一行路径。

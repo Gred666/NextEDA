@@ -23,3 +23,7 @@ Draft 2020-12 把 `7777.0` 当作整数，serde_json 解码 `i32` 时会拒收�
 ## 工程通知在同一连接上独立分发
 
 `verification/changed` 只有工程与可用快照的引用。主进程现有的类型守卫检查保存在局部变量中的方法名，TypeScript 7.0.2 无法据此缩窄原报文。把核验通知加入 `FromCore` 会使 `session.ts` 的 `on.event(message)` 报 TS2345，即使 `CoreEvent` 保持原样。生成的完整 `CoreMessage` 供接入核验的连接使用。工程通知需在进入对话事件处理前分发。
+
+## stdio 请求参数的原始字段
+
+把参数读成通用 JSON 对象会覆盖重复字段。真实进程的反例在同一次 `initialize` 里重复发送 `supportedVersions`，前后值分别是 `[2]` 和 `[1]`。核心保留原始参数再按方法解码，重复字段回 `-32602`，随后仍需正常握手。
