@@ -153,6 +153,8 @@ Windows 11、Node 24.10.0、pnpm 10.30.3、Electron 45.6.1（自带 Node 24.23.0
 
 Windows 和 WSL Debian 上用 Rust 1.96.0 通过 fmt、Clippy 和 25 项工作区测试，3 项标记忽略。Windows 重新生成两端协议产物，与提交逐字节一致。用包维护方本地提交 `10915ea` 实测 Rust 导入两份知识包共 5 条。四种 SARIF 结果通过 [OASIS SARIF 2.1.0 Schema](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json) 校验，非法 kind 与 level 均被拒绝。真实工程抽取未验证。
 
+规则参数的三个反例可单独运行 `cargo test --locked -p nexteda-verify --test engine registered_check_rejects_`。在 Windows、Rust 1.96.0 上，临时将 `pack.rs` 中的事实编号校验条件替换为 `false`，测量事实和适用性事实两项失败。恢复后将样例阈值校验条件替换为 `false`，只有通过样例低于限值一项失败。三次失败均检出本应拒绝的包进入逐规则核验。恢复源码并核对文件哈希后，工作区格式、Clippy 和锁定测试通过，共 30 项通过、5 项按原标记忽略。
+
 ### Release 基准
 
 运行 `cargo test --release --locked -p nexteda-verify --test engine benchmark_verification -- --ignored --exact --nocapture`。4,096 对网络各有一个距离采样，跑两条规则，得到 8,192 条发现。加载包和构造快照后计时，每次执行取五轮首次与重复核验的中位数。全量一致性检查在计时外，序列化和抽取也不计时。
