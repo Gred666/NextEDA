@@ -32,5 +32,7 @@ mock 回复 `turnId` 的那一行后面紧跟着 `item/started`（`startTurn` �
 
 ## 输入法选字时的回车不是发送（2026-12-09）
 
-中文输入法里按回车是确认候选词，`keydown` 照样触发 `Enter`。按回车发送时要判断 `event.nativeEvent.isComposing`，否则拼音没上屏就把半截输入发出去了（MDN `KeyboardEvent.isComposing`；本机没用输入法实测，留给有人用中文输入法过一遍界面时核对）。
+中文输入法里按回车是确认候选词，`keydown` 照样触发 `Enter`。按回车发送时要判断 `event.nativeEvent.isComposing`，否则拼音没上屏就把半截输入发出去了（MDN `KeyboardEvent.isComposing`）。
+
+e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再用 `Input.dispatchKeyEvent` 按回车，页面收到的 `keydown` 是 `Enter`、`isComposing` 为 `true`；`Input.insertText` 上屏。`e2e/session-ui.spec.ts` 有一条这么测：去掉判断后这条失败（组字中的「gai」被发了出去），加上后通过（2026-12-09 实测）。Playwright 的 `keyboard.insertText` 不走组字，测不出这个问题。真输入法没在本机装着试过。
 

@@ -65,3 +65,26 @@ test("中途取消：流式时点取消，以「已取消」结束，审批不�
   await expect(approval()).toHaveCount(0);
   await expect(log().getByText("没输出完")).toBeVisible();
 });
+
+test("输入法组字时的回车不发送，上屏后回车才发", async () => {
+  const cdp = await page.context().newCDPSession(page);
+  const field = page.getByRole("textbox", { name: "给 NextEDA 的话" });
+  await field.click();
+  // 照 Chromium 输入法的顺序：组字中按回车（keydown 带 isComposing），再上屏
+  await cdp.send("Input.imeSetComposition", { text: "gai", selectionStart: 3, selectionEnd: 3 });
+  for (const type of ["keyDown", "keyUp"] as const) {
+    await cdp.send("Input.dispatchKeyEvent", {
+      type,
+      key: "Enter",
+      code: "Enter",
+      windowsVirtualKeyCode: 13,
+    });
+  }
+  // 误发的话，开线程加发轮次在几十毫秒内就会出现在对话里
+  await page.waitForTimeout(500);
+  await expect(log().locator("section")).toHaveCount(0);
+  await cdp.send("Input.insertText", { text: "改 R1" });
+  await expect(field).toHaveValue("改 R1");
+  await field.press("Enter");
+  await expect(log().getByText("改 R1", { exact: true })).toBeVisible();
+});
