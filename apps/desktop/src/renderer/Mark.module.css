@@ -20,3 +20,43 @@
   border-radius: 50%;
   border: 1.5px dashed var(--sub);
 }
+
+.progress::before,
+.off::before {
+  display: block;
+  font-size: 12px;
+  line-height: 10px;
+  text-align: center;
+  color: var(--sub);
+}
+
+.progress::before {
+  content: "↻";
+}
+
+.off::before {
+  content: "⊘";
+}
+
+/* 覆盖条：只说规则跑到了多少，不说好坏，不用 ● 和绿色 */
+.bar {
+  flex: none;
+  display: inline-flex;
+  gap: 2px;
+}
+
+.cell,
+.on {
+  width: 6px;
+  height: 10px;
+  box-sizing: border-box;
+  border: 1.2px solid var(--sub);
+}
+
+.on {
+  background: var(--sub);
+}
+
+.blind .cell {
+  border-style: dashed;
+}

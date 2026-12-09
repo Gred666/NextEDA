@@ -115,6 +115,7 @@ git diff --no-index --exit-code -- sidecar/schema "$out/sidecar/schema"
 
 - `pnpm dev`：打开 NextEDA 窗口，开发服务器在 `localhost:5173`。
 - `pnpm dev -- --core=<核心可执行文件>`：标题栏右边显示「核心 <名字> <版本>」；`--core=mock` 显示「核心 mock-core 0.1.0」；不给 `--core` 时显示「核心没连上：没有指定核心」。
+- 核验面板开发态预览：`pnpm dev -- --core=mock`，窗口里把地址的 hash 设成 `#preview=blocked`（或 `passed`、`historical`、`mismatch`、`computing`、`reclaiming`、`noProject`）就整窗显示样例；hash 清空回到正常界面。截图加 `--force-device-scale-factor=1` 和 `1.5`，再加 `--remote-debugging-port` 用 CDP 驱动。
 - mock 核心单独跑：`node src/mock-core/index.mts`，往 stdin 按行贴 `docs/协议.md` 里的桌面报文，stdout 按协议回放。
 - 安装包和开发模式看界面：fuses 关了 `--inspect`，Playwright 的 `_electron` 连不上安装包，但 Chromium 的 `--remote-debugging-port=<端口>` 仍有效。启动时加上它，再用 Playwright 的 `chromium.connectOverCDP('http://127.0.0.1:<端口>')` 取页面、截图、收控制台；连上后等 `load`，不要 `reload`（见 `docs/PITFALLS/desktop.md`）。
 - `pnpm dist`：在 `dist/` 出 Windows x64 按用户安装包（NSIS，不签名）。用 `node ../../node_modules/.pnpm/@electron+fuses@*/node_modules/@electron/fuses/dist/bin.js read --app dist/win-unpacked/NextEDA.exe`（依赖装在仓库根的 `node_modules/`） 核对 RunAsNode、NODE_OPTIONS、命令行调试三个开关都是 Disabled。
