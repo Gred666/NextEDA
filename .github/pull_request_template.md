@@ -26,7 +26,7 @@ Squash 合并后，标题和这份正文就是 main 上那个提交的标题和�
 
 ## 审查
 
-<!-- 首选：Claude → review:antigravity；Codex → review:claude；Antigravity → review:codex；contract / governance → 用户合并 -->
+<!-- Claude：不挂审查，CI 全绿后自己合并；Codex → review:claude；Antigravity → review:codex；contract / governance → 用户合并。审查者改过代码时，在下面两行 trailer 前面另起一段写「审查修改：<agent> / <model>，<短 SHA>：<一句话>」，和这两行之间空一行 -->
 
 Agent:
 Model:

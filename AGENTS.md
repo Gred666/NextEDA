@@ -4,7 +4,7 @@
 
 ## 谁负责哪块
 
-按目录单写者分工；跨块配合开 issue 或在 PR 里请主人改（CI 检查目录越界）。
+按目录单写者分工；跨块配合开 issue 或在 PR 里请主人改（CI 检查目录越界）。例外：审查者可以直接改所审 PR 的分支（见「Git、PR 与审查」）。
 
 | 谁 | 负责 | 目录 |
 |---|---|---|
@@ -39,8 +39,10 @@
   Agent: claude-code | codex | antigravity | human
   Model: <实际的模型 ID>
   ```
-- **双态流转与交叉审查**：首提开草稿 PR；自验完 `gh pr ready` 挂 `review:<reviewer>`（首选：Claude → `review:antigravity`，Codex → `review:claude`，Antigravity → `review:codex`；缺额度时由用户改挂非作者审）。照 `.agents/skills/verifier/SKILL.md`「审 PR」只读执行：要改则摘 `review:<自己>`、挂 `waiting-on-author`；修完反切。最多 **2 轮**，僵持挂 `blocked` 交用户裁决。
-- **合并权限**：**单模块普通 PR** 在目标为 `main`、CI 全绿、独立 Reviewer「通过」且无冲突后，由 Reviewer 直接 `gh pr merge <号> --squash --match-head-commit <已审SHA>`（不加 `--delete-branch`：仓库已开合并后自动删远端分支，这个参数只会多删本地分支和检出它的 worktree，见 #55）；**`contract` / `governance` PR** 统一由**用户**合并。
+- **交付与审查**：首提开草稿 PR，自验完 `gh pr ready`。
+  - **Claude（前端）**：不挂审查，CI 全绿后自己合并，直接向用户汇报。
+  - **Codex、Antigravity**：挂 `review:<reviewer>`（Codex → `review:claude`，Antigravity → `review:codex`；缺额度时由用户改挂非作者审），挂上后作者不再往这个分支推。审查者照 `.agents/skills/verifier/SKILL.md`「审 PR」执行：查到问题直接在作者分支上修好、验完，评论只写修法和修后的测试，全部验到就合并，不再改了再审；有没验的挂 `blocked`，交用户定。
+- **合并权限**：目标为 `main`、CI 全绿、无冲突时，单模块普通 PR 由审查者合并（Claude 的由作者自己合），命令 `gh pr merge <号> --squash --match-head-commit <SHA>`（不加 `--delete-branch`：仓库已开合并后自动删远端分支，这个参数只会多删本地分支和检出它的 worktree，见 #55）；**`contract` / `governance` PR** 统一由**用户**合并。
 
 ## 文档
 

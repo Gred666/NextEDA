@@ -92,7 +92,7 @@ pnpm dist                             # 在 dist/ 出「NextEDA Setup 0.1.0.exe�
 
 - **按目录单写者分工**：三家各自在独立工作区和独立分支上维护负责目录，避免写冲突。
 - **契约先行**：核心与桌面端、核心与 Python 侧车之间统一通过 stdio JSON-RPC 通信，类型与 JSON Schema 由 `crates/resonance-protocol` 单点生成，契约变更走 `contract` PR。
-- **交叉审查**：不审自己的 PR（Claude Code → Antigravity，Codex → Claude Code，Antigravity → Codex），所有提交与 PR 均记录 `Agent:` 与 `Model:` trailer。
+- **审查**：Codex 的 PR 由 Claude Code 审，Antigravity 的由 Codex 审；审查者查到问题直接修好、验完再合并。Claude Code 负责的前端 PR 自验、CI 全绿后自行合并。所有提交与 PR 均记录 `Agent:` 与 `Model:` trailer。
 
 工程约定与验证方法见 [docs/ENGINEERING.md](docs/ENGINEERING.md) 与 [docs/VERIFICATION.md](docs/VERIFICATION.md)。
 
