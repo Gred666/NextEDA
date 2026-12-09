@@ -57,8 +57,8 @@ impl<'de> Deserialize<'de> for Id {
 // JSON-RPC literals must be strings. Serde's default unit-enum decoder
 // additionally accepts a one-key object (including for approval decisions).
 macro_rules! wire_strings {
-    ($name:ident { $($variant:ident = $wire:literal),+ }) => {
-        #[derive(Debug, Serialize, JsonSchema, TS)]
+    ($name:ident { $($variant:ident = $wire:literal),+ $(,)? }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema, TS)]
         #[ts(export_to = "index.ts")]
         pub enum $name {
             $(#[serde(rename = $wire)] $variant),+
@@ -76,6 +76,8 @@ macro_rules! wire_strings {
     };
 }
 
+pub(crate) use wire_strings;
+
 wire_strings!(JsonRpc { V2 = "2.0" });
 wire_strings!(Decision { Allow = "allow", Deny = "deny" });
 
@@ -88,6 +90,8 @@ wire_strings!(ItemStartedMethod { Method = "item/started" });
 wire_strings!(ItemDeltaMethod { Method = "item/delta" });
 wire_strings!(ItemCompletedMethod { Method = "item/completed" });
 wire_strings!(TurnCompletedMethod { Method = "turn/completed" });
+wire_strings!(ProjectCurrentMethod { Method = "project/current" });
+wire_strings!(VerificationReportMethod { Method = "verification/report" });
 wire_strings!(PingMethod { Method = "ping" });
 wire_strings!(FinishedStatus { Completed = "completed", Denied = "denied", Cancelled = "cancelled" });
 wire_strings!(FailedStatus { Failed = "failed" });
