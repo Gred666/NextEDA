@@ -17,3 +17,5 @@ ts-rs 12.0.1 默认将空结构体导出为 `Record<symbol, never>`，允许额�
 Draft 2020-12 把 `7777.0` 当作整数，serde_json 解码 `i32` 时会拒收这种浮点字面量。Python 发送方使用 `int` 编码错误码和版本号。
 
 顶层 untagged 枚举的解码错误无法区分未知方法和参数错误。调度器要保留原请求 ID 并分别返回 `METHOD_NOT_FOUND`、`INVALID_PARAMS`，须先读信封，再按方法解析参数。
+
+桌面收到成功响应时，用当前连接上的 `id` 查回待处理请求的方法。结果只约束为 `DesktopResult` 联合时，交换 `thread/start` 和 `turn/start` 的结果也能通过编译。使用 `DesktopResultByMethod` 可按方法检查成功结果。JSON-RPC 错误响应统一走 `Reply` 的 `error` 分支。

@@ -1,16 +1,37 @@
 use crate::rpc::*;
 use crate::{Initialize, Negotiated};
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
+use ts_rs::{Config, TS};
 
-#[derive(Debug, Deserialize, Serialize, TS)]
-#[ts(export_to = "index.ts")]
-#[serde(untagged)]
-pub enum DesktopRequest {
-    Initialize(Call<InitializeMethod, Initialize>),
-    StartThread(Call<ThreadStartMethod, Empty>),
-    StartTurn(Call<TurnStartMethod, StartTurn>),
-    Cancel(Call<TurnCancelMethod, TurnRef>),
+macro_rules! desktop_calls {
+    ($($request:ident($method:ty, $params:ty) => $reply:ident($result:ty)),+ $(,)?) => {
+        #[derive(Debug, Deserialize, Serialize, TS)]
+        #[ts(export_to = "index.ts")]
+        #[serde(untagged)]
+        pub enum DesktopRequest {
+            $($request(Call<$method, $params>),)+
+        }
+
+        /// Successful replies to desktop requests are interpreted using the pending method.
+        #[derive(Debug, Deserialize, Serialize, TS)]
+        #[ts(export_to = "index.ts")]
+        #[serde(untagged)]
+        pub enum DesktopResult {
+            $($reply($result),)+
+        }
+
+        /// TypeScript method literals and their successful result types, for contract generation.
+        pub fn desktop_result_types(config: &Config) -> impl IntoIterator<Item = (String, String)> {
+            [$((<$method as TS>::inline(config), <$result as TS>::name(config))),+]
+        }
+    };
+}
+
+desktop_calls! {
+    Initialize(InitializeMethod, Initialize) => Initialized(Negotiated),
+    StartThread(ThreadStartMethod, Empty) => ThreadStarted(ThreadStarted),
+    StartTurn(TurnStartMethod, StartTurn) => TurnStarted(TurnStarted),
+    Cancel(TurnCancelMethod, TurnRef) => Cancelled(Empty),
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
@@ -121,17 +142,6 @@ pub struct FinishedTurn {
 pub enum TurnEnd {
     Finished(FinishedTurn),
     Failed(FailedTurn),
-}
-
-/// Successful replies to desktop requests are interpreted using the pending method.
-#[derive(Debug, Deserialize, Serialize, TS)]
-#[ts(export_to = "index.ts")]
-#[serde(untagged)]
-pub enum DesktopResult {
-    Initialized(Negotiated),
-    ThreadStarted(ThreadStarted),
-    TurnStarted(TurnStarted),
-    Cancelled(Empty),
 }
 
 #[derive(Debug, Deserialize, Serialize, TS)]
