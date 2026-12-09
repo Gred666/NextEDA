@@ -8,9 +8,9 @@
 
 | 谁 | 负责 | 目录 |
 |---|---|---|
-| Claude Code | 前端（Electron/渲染/mock/打包） | `apps/desktop/`、根 `package.json`、`pnpm-*`、`.github/workflows/ci-desktop.yml` |
+| Claude Code | 前端（Electron/渲染/mock/打包）、Python 侧车、README | `apps/desktop/`、根 `package.json`、`pnpm-*`、`.github/workflows/ci-desktop.yml`、`sidecar/`、`.github/workflows/ci-sidecar.yml`、`README.md` |
 | Codex | 后端（Rust 核心与 CLI 适配器） | `crates/`、根 `Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`.github/workflows/ci-core.yml` |
-| Antigravity | 侧车、包内容、测试用例、README/验收表 | `sidecar/`、`packs/`、`testcases/`、`README.md`、`docs/验收表.md`、`.github/workflows/ci-sidecar.yml` |
+| Antigravity | 包内容、测试用例、验收表 | `packs/`、`testcases/`、`docs/验收表.md` |
 | 用户 | 决策、裁决、契约与治理放行 | `AGENTS.md`、`CLAUDE.md`、`.agents/`、`.claude/`、`docs/ENGINEERING.md`、`docs/决策记录.md`、`docs/架构设计.md`、`.github/` 公共脚本 |
 
 - `README.md`、`docs/验收表.md`、`docs/VERIFICATION.md` 各家可改自己段落，不删改别家；`.gitignore` 只增不删；`docs/<功能>.md` 和 `docs/PITFALLS/<模块>.md` 归对应写者。
@@ -40,9 +40,9 @@
   Model: <实际的模型 ID>
   ```
 - **交付与审查**：首提开草稿 PR，自验完 `gh pr ready`。
-  - **Claude（前端）**：不挂审查，CI 全绿后自己合并，直接向用户汇报。
+  - **Claude**：前端和 README 的 PR 不挂审查，CI 全绿后自己合并，直接向用户汇报；侧车 PR 挂 `review:codex`。
   - **Codex、Antigravity**：挂 `review:<reviewer>`（Codex → `review:claude`，Antigravity → `review:codex`；缺额度时由用户改挂非作者审），挂上后作者不再往这个分支推。审查者照 `.agents/skills/verifier/SKILL.md`「审 PR」执行：查到问题直接在作者分支上修好、验完，评论只写修法和修后的测试，全部验到就合并，不再改了再审；有没验的挂 `blocked`，交用户定。
-- **合并权限**：目标为 `main`、CI 全绿、无冲突时，单模块普通 PR 由审查者合并（Claude 的由作者自己合），命令 `gh pr merge <号> --squash --match-head-commit <SHA>`（不加 `--delete-branch`：仓库已开合并后自动删远端分支，这个参数只会多删本地分支和检出它的 worktree，见 #55）；**`contract` / `governance` PR** 统一由**用户**合并。
+- **合并权限**：目标为 `main`、CI 全绿、无冲突时，单模块普通 PR 由审查者合并（Claude 的前端和 README PR 由作者自己合），命令 `gh pr merge <号> --squash --match-head-commit <SHA>`（不加 `--delete-branch`：仓库已开合并后自动删远端分支，这个参数只会多删本地分支和检出它的 worktree，见 #55）；**`contract` / `governance` PR** 统一由**用户**合并。
 
 ## 文档
 
