@@ -158,6 +158,8 @@ impl Waiver {
 pub struct Coverage {
     pub pack: String,
     pub rule: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
     pub status: CoverageState,
     pub reason: String,
 }
@@ -179,6 +181,48 @@ pub enum Conclusion {
     Insufficient,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GateMembers {
+    pub unwaived_failures: Vec<Identity>,
+    pub gating_insufficient: Vec<Identity>,
+    pub coverage_gaps: Vec<CoverageRef>,
+    pub required_packs_disabled: Vec<PackRef>,
+}
+
+impl GateMembers {
+    pub(crate) fn conclusion(&self) -> Conclusion {
+        if !self.unwaived_failures.is_empty() {
+            Conclusion::Fail
+        } else if !self.gating_insufficient.is_empty()
+            || !self.coverage_gaps.is_empty()
+            || !self.required_packs_disabled.is_empty()
+        {
+            Conclusion::Insufficient
+        } else {
+            Conclusion::Pass
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "scope",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum CoverageRef {
+    Report,
+    Pack { pack_id: String },
+    Rule { pack_id: String, rule_id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackRef {
+    pub pack_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
     pub snapshot_hash: String,
@@ -188,6 +232,9 @@ pub struct Report {
     pub packs: BTreeMap<String, String>,
     pub derivers: BTreeMap<String, String>,
     pub conclusion: Conclusion,
+    /// Old reports predate the detailed gate evaluation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<GateMembers>,
     pub coverage: Vec<Coverage>,
     pub findings: Vec<Finding>,
     pub waivers: Vec<WaiverRecord>,

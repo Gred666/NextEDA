@@ -183,6 +183,12 @@ Windows 和 WSL Debian 上用 Rust 1.96.0 通过 fmt、Clippy 和 25 项工作�
 
 规则参数的三个反例可单独运行 `cargo test --locked -p nexteda-verify --test engine registered_check_rejects_`。在 Windows、Rust 1.96.0 上，临时将 `pack.rs` 中的事实编号校验条件替换为 `false`，测量事实和适用性事实两项失败。恢复后将样例阈值校验条件替换为 `false`，只有通过样例低于限值一项失败。三次失败均检出本应拒绝的包进入逐规则核验。恢复源码并核对文件哈希后，工作区格式、Clippy 和锁定测试通过，共 30 项通过、5 项按原标记忽略。
 
+### 签核闸门成员
+
+Windows 上运行 `cargo test --locked -p nexteda-verify --test engine gate`。夹具覆盖同一报告内的四组成员、有效豁免、阻断级和警告级数据不足、缺规则目标、没有启用包和旧报告缺字段回读。Rust 1.96.0 的格式、Clippy 和工作区测试通过，共 36 项通过、5 项按原标记忽略。与 #96、#97 和 #99 的临时合并树无冲突。
+
+为闸门成员改动对照 `7caa415`，在同一台 Windows 机器上交替运行下节的 release 基准各三次。首次核验中位数 82.85 → 74.78 ms，重复核验中位数 66.43 → 60.17 ms。两版各轮范围重叠，夹具的 8,192 条发现均通过。
+
 ### Release 基准
 
 运行 `cargo test --release --locked -p nexteda-verify --test engine benchmark_verification -- --ignored --exact --nocapture`。4,096 对网络各有一个距离采样，跑两条规则，得到 8,192 条发现。加载包和构造快照后计时，每次执行取五轮首次与重复核验的中位数。全量一致性检查在计时外，序列化和抽取也不计时。
