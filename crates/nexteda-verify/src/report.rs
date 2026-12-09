@@ -23,6 +23,28 @@ pub struct Identity {
     pub objects: [String; 2],
 }
 
+impl Identity {
+    fn ordered_objects(&self) -> [&str; 2] {
+        let mut objects = self.objects.each_ref().map(String::as_str);
+        objects.sort_unstable();
+        objects
+    }
+
+    fn baseline_key(&self) -> (&str, &str, &str, [&str; 2]) {
+        (
+            &self.pack,
+            &self.rule,
+            &self.version,
+            self.ordered_objects(),
+        )
+    }
+
+    /// Stable across labels, adapter locations and the two orders of a net pair.
+    pub fn object_fingerprint(&self) -> String {
+        hash(&self.ordered_objects())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
     pub id: Identity,
@@ -172,6 +194,8 @@ pub struct Report {
     pub model_warnings: BTreeMap<String, Source>,
     pub counts: BTreeMap<Severity, usize>,
     pub differences: Vec<Difference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<BaselineComparison>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,6 +212,76 @@ pub enum Change {
     Unchanged,
     Fixed,
     Changed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaselineComparison {
+    pub snapshot_hash: String,
+    pub differences: Vec<BaselineDifference>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BaselineDifference {
+    pub id: Identity,
+    pub object_fingerprint: String,
+    pub baseline_state: BaselineState,
+    significant_change: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub absent_finding: Option<Finding>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BaselineState {
+    New,
+    Unchanged,
+    Worsened,
+    Absent,
+}
+
+impl BaselineDifference {
+    fn sarif_state(&self) -> &'static str {
+        match self.baseline_state {
+            BaselineState::New => "new",
+            BaselineState::Worsened => "updated",
+            BaselineState::Unchanged if self.significant_change => "updated",
+            BaselineState::Unchanged => "unchanged",
+            BaselineState::Absent => "absent",
+        }
+    }
+}
+
+impl Finding {
+    fn comparable_measurements(&self, previous: &Self) -> bool {
+        matches!(self.state, State::Pass | State::Fail)
+            && matches!(previous.state, State::Pass | State::Fail)
+            && self.measured_fact == previous.measured_fact
+            && self.unit == previous.unit
+    }
+
+    fn worsened_from(&self, previous: &Self) -> bool {
+        if matches!(self.state, State::Fail | State::Insufficient) && self.state != previous.state {
+            return true;
+        }
+        // The built-in minimum-length check gets worse when its measured distance falls.
+        self.comparable_measurements(previous)
+            && (decreased(self.measured_nm, previous.measured_nm)
+                || decreased(self.margin_nm, previous.margin_nm))
+    }
+
+    fn significantly_changed_from(&self, previous: &Self) -> bool {
+        self.state != previous.state
+            || self.severity != previous.severity
+            || (self.comparable_measurements(previous)
+                && (self.measured_nm != previous.measured_nm
+                    || self.limit_nm != previous.limit_nm
+                    || self.margin_nm != previous.margin_nm))
+    }
+}
+
+fn decreased(value: Option<i64>, previous: Option<i64>) -> bool {
+    matches!((value, previous), (Some(value), Some(previous)) if value < previous)
 }
 
 impl Report {
@@ -220,25 +314,101 @@ impl Report {
             .collect()
     }
 
+    pub(crate) fn compare_baseline(&self, baseline: &Self) -> BaselineComparison {
+        let mut before: BTreeMap<_, _> = baseline
+            .findings
+            .iter()
+            .map(|finding| (finding.id.baseline_key(), finding))
+            .collect();
+        let mut differences: Vec<_> = self
+            .findings
+            .iter()
+            .map(|finding| {
+                let previous = before.remove(&finding.id.baseline_key());
+                let baseline_state = match previous {
+                    None => BaselineState::New,
+                    Some(previous) if finding.worsened_from(previous) => BaselineState::Worsened,
+                    Some(_) => BaselineState::Unchanged,
+                };
+                BaselineDifference {
+                    id: finding.id.clone(),
+                    object_fingerprint: finding.id.object_fingerprint(),
+                    baseline_state,
+                    significant_change: previous
+                        .is_some_and(|previous| finding.significantly_changed_from(previous)),
+                    absent_finding: None,
+                }
+            })
+            .collect();
+        differences.extend(before.into_values().map(|previous| BaselineDifference {
+            id: previous.id.clone(),
+            object_fingerprint: previous.id.object_fingerprint(),
+            baseline_state: BaselineState::Absent,
+            significant_change: false,
+            absent_finding: Some(previous.clone()),
+        }));
+        differences.sort_by(|left, right| left.id.cmp(&right.id));
+        BaselineComparison {
+            snapshot_hash: baseline.snapshot_hash.clone(),
+            differences,
+        }
+    }
+
     pub fn sarif(&self) -> Value {
-        let results: Vec<_> = self.findings.iter().map(|f| {
-            let kind = match f.state {
-                State::Pass => "pass", State::Fail => "fail",
-                State::Insufficient => "open", State::Inapplicable => "notApplicable",
-            };
-            let level = match (f.state, &f.severity) {
-                (State::Fail, Severity::Error | Severity::Blocker) => "error",
-                (State::Fail, Severity::Warning) => "warning",
-                (State::Fail, Severity::Info) => "note",
-                _ => "none",
-            };
-            let locations: Vec<_> = f.id.objects.iter().zip(&f.locations).map(|(id, loc)| json!({
-                "logicalLocations":[{"fullyQualifiedName":id}], "properties":{"adapterLocation":loc}
-            })).collect();
-            json!({"ruleId":format!("{}/{}",f.id.pack,f.id.rule),"kind":kind,"level":level,
-                "message":{"text":format!("{}: {}",f.description,f.reason)},"locations":locations,
-                "partialFingerprints":{"nexteda/v1":hash(&f.id)}, "properties":{"finding":f}})
-        }).collect();
+        let mut results: Vec<_> = self.findings.iter().map(sarif_result).collect();
+        if let Some(baseline) = &self.baseline {
+            let changes: BTreeMap<_, _> = baseline
+                .differences
+                .iter()
+                .filter(|change| change.baseline_state != BaselineState::Absent)
+                .map(|change| (&change.id, change.sarif_state()))
+                .collect();
+            let states: Option<Vec<_>> = self.findings.iter().map(|f| changes.get(&f.id)).collect();
+            // SARIF requires every result in a compared run to carry a baseline state.
+            if let Some(states) = states {
+                for (result, state) in results.iter_mut().zip(states) {
+                    result["baselineState"] = json!(state);
+                }
+                results.extend(baseline.differences.iter().filter_map(|change| {
+                    let finding = change.absent_finding.as_ref()?;
+                    if changes.contains_key(&finding.id) {
+                        return None;
+                    }
+                    let mut result = sarif_result(finding);
+                    result["baselineState"] = json!("absent");
+                    Some(result)
+                }));
+            }
+        }
         json!({"version":"2.1.0","runs":[{"tool":{"driver":{"name":"NextEDA","version":self.engine_version}}, "results": results}]})
     }
+}
+
+fn sarif_result(f: &Finding) -> Value {
+    let kind = match f.state {
+        State::Pass => "pass",
+        State::Fail => "fail",
+        State::Insufficient => "open",
+        State::Inapplicable => "notApplicable",
+    };
+    let level = match (f.state, &f.severity) {
+        (State::Fail, Severity::Error | Severity::Blocker) => "error",
+        (State::Fail, Severity::Warning) => "warning",
+        (State::Fail, Severity::Info) => "note",
+        _ => "none",
+    };
+    let locations: Vec<_> = f
+        .id
+        .objects
+        .iter()
+        .zip(&f.locations)
+        .map(|(id, loc)| {
+            json!({
+                "logicalLocations":[{"fullyQualifiedName":id}], "properties":{"adapterLocation":loc}
+            })
+        })
+        .collect();
+    json!({"ruleId":format!("{}/{}",f.id.pack,f.id.rule),"kind":kind,"level":level,
+         "message":{"text":format!("{}: {}",f.description,f.reason)},"locations":locations,
+         "partialFingerprints":{"nexteda/v1":hash(&f.id)}, "properties":{"finding":f}})
 }

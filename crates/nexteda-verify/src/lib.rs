@@ -59,6 +59,20 @@ impl Engine {
         Ok(full)
     }
 
+    /// Compare the verified sign-off report to the caller's frozen import report.
+    pub fn sign_off_against_baseline(
+        &mut self,
+        snapshot: &Snapshot,
+        policy: &Policy,
+        incremental: &Report,
+        previous: Option<&Report>,
+        baseline: &Report,
+    ) -> Result<Report, String> {
+        let mut report = self.sign_off(snapshot, policy, incremental, previous)?;
+        report.baseline = Some(report.compare_baseline(baseline));
+        Ok(report)
+    }
+
     fn evaluate(
         &mut self,
         snapshot: &Snapshot,
@@ -110,6 +124,7 @@ impl Engine {
                 .collect(),
             counts: BTreeMap::new(),
             differences: Vec::new(),
+            baseline: None,
         };
         let selections: BTreeSet<_> = self.packs.keys().chain(&policy.required_packs).collect();
         let mut insufficient = selections.is_empty();
