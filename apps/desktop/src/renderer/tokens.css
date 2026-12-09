@@ -2,10 +2,14 @@
 :root {
   --bg: #f5f4ef;
   --panel: #fbfaf8;
+  --raise: #ffffff;
   --line: #dcd9d0;
+  --soft: #ebe9e2;
+  --sel: #e4ecf7;
   --ink: #1d2024;
   --sub: #5a5f66;
   --acc: #0a5bb5;
+  --acc-ink: #ffffff;
   --pass: #0a5e43;
   --est: #8a5a00;
   --fail: #c43f0c;

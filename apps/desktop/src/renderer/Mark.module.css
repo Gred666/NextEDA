@@ -1,0 +1,22 @@
+.mark {
+  flex: none;
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  box-sizing: border-box;
+}
+
+.pass {
+  border-radius: 50%;
+  background: var(--pass);
+}
+
+.fail {
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+  background: var(--fail);
+}
+
+.none {
+  border-radius: 50%;
+  border: 1.5px dashed var(--sub);
+}

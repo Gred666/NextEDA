@@ -33,31 +33,11 @@
   color: var(--sub);
 }
 
-.mark {
-  flex: none;
-  width: 10px;
-  height: 10px;
-  box-sizing: border-box;
-}
-
-.pass {
-  border-radius: 50%;
-  background: var(--pass);
-}
-
-.fail {
-  clip-path: polygon(50% 0, 100% 100%, 0 100%);
-  background: var(--fail);
-}
-
-.none {
-  border-radius: 50%;
-  border: 1.5px dashed var(--sub);
-}
-
-.canvas {
+.main {
   flex: 1 1 auto;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .crash {

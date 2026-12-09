@@ -1,7 +1,7 @@
 // mock 核心：照 docs/协议.md 回放会话，界面开发和主进程测试不用等真核心。
 // 和真核心一样是子进程，stdin/stdout 按行收发 JSON-RPC；收发的每条消息都受生成类型约束，协议一改这里就编译不过。
 // 剧本：普通输入走「改 R1 阻值」，中间要审批，桌面回同意、拒绝或取消就得到 completed、denied、cancelled；
-// 输入里带「出错」走失败剧本，流到一半以 failed 结束。
+// 输入里带「出错」走失败剧本，流到一半以 failed 结束；带「长文」流一条很长的条目，用来量界面流式时的帧时间。
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import type {
@@ -21,6 +21,7 @@ import type {
 
 const NAME_VERSION = "mock-core 0.1.0";
 const FAIL_WORD = "出错";
+const LONG_WORD = "长文";
 
 // Node 直接跑本文件时，从生成的 .ts 导入值会触发 CommonJS 重解析（见 docs/PITFALLS/desktop.md），
 // 所以只导入类型、在这里写值；类型标注取自生成物，值和协议对不上就编译失败
@@ -33,9 +34,15 @@ const STATE_CONFLICT: Code["STATE_CONFLICT"] = 1002;
 const TARGET_NOT_FOUND: Code["TARGET_NOT_FOUND"] = 1003;
 const EXECUTION_FAILED: Code["EXECUTION_FAILED"] = 1004;
 
+interface Pace {
+  intervalMs: number;
+  chars: number;
+}
 // 每 30 ms 吐 2 个字，约 67 字/秒，接近模型流式输出；间隔也给「中途取消」留出机会
-const DELTA_INTERVAL_MS = 30;
-const DELTA_CHARS = 2;
+const NORMAL: Pace = { intervalMs: 30, chars: 2 };
+// 长文剧本：2 万字，每 16 ms（一帧）吐 40 字，约 2500 字/秒，比模型快一个量级，压界面
+const LONG: Pace = { intervalMs: 16, chars: 40 };
+const LONG_CHARS = 20_000;
 
 interface Turn {
   threadId: Id;
@@ -69,16 +76,16 @@ function end(turn: Turn, ending: Ending): void {
 }
 
 /** 流式输出一个文本条目；`complete` 为 false 时不发 item/completed，表示条目被中断 */
-async function stream(turn: Turn, text: string, complete: boolean): Promise<void> {
+async function stream(turn: Turn, text: string, complete: boolean, pace: Pace = NORMAL): Promise<void> {
   const ids = { threadId: turn.threadId, turnId: turn.turnId, itemId: `i${++counters.item}` };
   send({ jsonrpc: "2.0", method: "item/started", params: ids });
   const chars = Array.from(text);
-  for (let i = 0; i < chars.length; i += DELTA_CHARS) {
-    await sleep(DELTA_INTERVAL_MS, undefined, { signal: turn.abort.signal });
+  for (let i = 0; i < chars.length; i += pace.chars) {
+    await sleep(pace.intervalMs, undefined, { signal: turn.abort.signal });
     send({
       jsonrpc: "2.0",
       method: "item/delta",
-      params: { ...ids, text: chars.slice(i, i + DELTA_CHARS).join("") },
+      params: { ...ids, text: chars.slice(i, i + pace.chars).join("") },
     });
   }
   if (complete) send({ jsonrpc: "2.0", method: "item/completed", params: { ...ids, text } });
@@ -133,6 +140,12 @@ async function failScript(turn: Turn): Promise<void> {
   end(turn, { status: "failed", error: { code: EXECUTION_FAILED, message: "模型服务连接中断" } });
 }
 
+async function longScript(turn: Turn): Promise<void> {
+  const line = "R1 阻值 10 kΩ，依据 SHT40 手册 p.2，上拉到 3V3。\n";
+  await stream(turn, line.repeat(Math.ceil(LONG_CHARS / line.length)).slice(0, LONG_CHARS), true, LONG);
+  end(turn, { status: "completed" });
+}
+
 function handshake(id: Id, supportedVersions: number[]): void {
   if (negotiated) fail(id, STATE_CONFLICT, "已经握过手");
   else if (!supportedVersions.includes(VERSION)) {
@@ -162,7 +175,11 @@ function startTurn(id: Id, threadId: Id, input: string): void {
     threads.set(threadId, turn);
     turns.set(turn.turnId, turn);
     send({ jsonrpc: "2.0", id, result: { turnId: turn.turnId } });
-    const script = input.includes(FAIL_WORD) ? failScript : editScript;
+    const script = input.includes(FAIL_WORD)
+      ? failScript
+      : input.includes(LONG_WORD)
+        ? longScript
+        : editScript;
     script(turn).catch((err: unknown) => {
       // 取消时计时器和审批都以中止异常退出，终态已由取消那边发出
       if (!turn.abort.signal.aborted) throw err;
