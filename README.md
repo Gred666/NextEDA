@@ -81,7 +81,7 @@ pnpm dist                             # 在 dist/ 出「NextEDA Setup 0.1.0.exe�
 | --- | --- | --- |
 | `apps/desktop/` | Electron 桌面端主进程、预加载、界面交互、mock 后端与打包配置 | Claude Code |
 | `crates/` | Rust 核心：JSON-RPC 协议、调度器与事件日志、模型路由、核验引擎、几何内核、事实图、嘉立创 CLI 适配器、插件宿主、组件更新器 | Codex |
-| `sidecar/` | Python 侧车：数据手册双解析器与页码溯源、ngspice 仿真运行器与行为模型拟合 | Antigravity |
+| `sidecar/` | Python 侧车：数据手册双解析器与页码溯源、ngspice 仿真运行器与行为模型拟合 | Claude Code |
 | `packs/` | 内置规则包与电工知识包内容 | Antigravity |
 | `testcases/` | 验收与回归测试用例（用例 1–7）、判据与参考板资料 | Antigravity |
 | `docs/` | 架构设计、决策记录、工程约定、验收表、踩坑记录与功能文档 | 见 [AGENTS.md](AGENTS.md) |
@@ -91,8 +91,8 @@ pnpm dist                             # 在 dist/ 出「NextEDA Setup 0.1.0.exe�
 本项目由 **Claude Code**、**Codex**、**Antigravity（Gemini）** 与仓库维护者协作开发，共同遵循仓库根目录的 [AGENTS.md](AGENTS.md)：
 
 - **按目录单写者分工**：三家各自在独立工作区和独立分支上维护负责目录，避免写冲突。
-- **契约先行**：核心与桌面端、核心与 Python 侧车之间统一通过 stdio JSON-RPC 通信，类型与 JSON Schema 由 `crates/resonance-protocol` 单点生成，契约变更走 `contract` PR。
-- **审查**：Codex 的 PR 由 Claude Code 审，Antigravity 的由 Codex 审；审查者查到问题直接修好、验完再合并。Claude Code 负责的前端 PR 自验、CI 全绿后自行合并。所有提交与 PR 均记录 `Agent:` 与 `Model:` trailer。
+- **契约先行**：核心与桌面端、核心与 Python 侧车之间统一通过 stdio JSON-RPC 通信，类型与 JSON Schema 由 `crates/nexteda-protocol` 单点生成，契约变更走 `contract` PR。
+- **审查**：Codex 的 PR 由 Claude Code 审，Antigravity 和侧车的 PR 由 Codex 审；审查者查到问题直接修好、验完再合并。Claude Code 负责的前端和 README PR 自验、CI 全绿后自行合并。所有提交与 PR 均记录 `Agent:` 与 `Model:` trailer。
 
 工程约定与验证方法见 [docs/ENGINEERING.md](docs/ENGINEERING.md) 与 [docs/VERIFICATION.md](docs/VERIFICATION.md)。
 

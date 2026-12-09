@@ -111,7 +111,13 @@ check_paths() {
           bad=1
         fi
         ;;
-      apps/*|package.json|pnpm-*|.github/workflows/ci-desktop.yml)
+      sidecar/schema/*)
+        if [[ $writer != "claude" && $has_contract -ne 1 ]]; then
+          echo "::error::${file} 是侧车契约生成物；跨写者更新须给 PR 加 contract 标签并由用户合并"
+          bad=1
+        fi
+        ;;
+      apps/*|package.json|pnpm-*|.github/workflows/ci-desktop.yml|sidecar/*|.github/workflows/ci-sidecar.yml)
         if [[ $writer != "claude" ]]; then
           echo "::error::${file} 归 Claude Code 负责（当前分支写者：${writer}，见 AGENTS.md「谁负责哪块」）"
           bad=1
@@ -123,13 +129,7 @@ check_paths() {
           bad=1
         fi
         ;;
-      sidecar/schema/*)
-        if [[ $writer != "antigravity" && $has_contract -ne 1 ]]; then
-          echo "::error::${file} 是侧车契约生成物；跨写者更新须给 PR 加 contract 标签并由用户合并"
-          bad=1
-        fi
-        ;;
-      sidecar/*|packs/*|testcases/*|.github/workflows/ci-sidecar.yml)
+      packs/*|testcases/*)
         if [[ $writer != "antigravity" ]]; then
           echo "::error::${file} 归 Antigravity 负责（当前分支写者：${writer}，见 AGENTS.md「谁负责哪块」）"
           bad=1
