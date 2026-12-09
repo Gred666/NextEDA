@@ -90,7 +90,7 @@ cargo test --locked -p nexteda-eda --test client isolated_project -- --ignored -
 
 运行 `cargo test --locked -p nexteda-ir`。`tests/blocks.rs` 的性质测试每条跑 256 个带种子的随机设计，覆盖对象重排和 JSON 重读后哈希不变、单块改动只动本块哈希、指纹只看内容、覆盖为 `absent` 一定回数据不足，以及 `validate()` 的拒收规则；双电阻夹具的快照哈希钉死。
 
-2026-12-09 在 Windows、Rust 1.96.0 上通过工作区 fmt、Clippy 和锁定测试，共 42 项通过、5 项按原标记忽略，其中 `nexteda-ir` 8 项。逐个改坏 10 处实现，对应测试均失败，恢复后重新通过，明细见[实现记录](工程数据模型IR.md#实现记录)。
+2026-12-09 在 Windows、Rust 1.96.0 上通过工作区 fmt、Clippy 和锁定测试，共 52 项通过、5 项按原标记忽略，其中 `nexteda-ir` 8 项（已同步到含 #97、#99、#100 的主干）。逐个改坏 10 处实现，对应测试均失败，恢复后重新通过，明细见[实现记录](工程数据模型IR.md#实现记录)。
 
 ## 核心协议（#3）
 
