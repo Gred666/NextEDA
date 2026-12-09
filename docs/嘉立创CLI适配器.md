@@ -172,6 +172,42 @@ python -B docs/experiments/eda-pcb-write/probe.py --cli 'D:/lceda-pro/lceda-pro.
 
 导出前后核对项目身份与文件基线。网表、BOM、贴片坐标与 Gerber ZIP 全部写入同一个新建目录，通过落盘核验后才交付。#43 合入后，两个独立临时工程再次完成放件、连线、重开、DRC 和四份制造文件复核。实测命令、文件大小、CRC 结果及导出拒绝路径的离线复现见 [验证方法](VERIFICATION.md#嘉立创eda-制造文件导出18)。
 
+### #59 的封装摆放与贴片坐标
+
+2026-12-09 使用 Windows 国内专业版 `D:/lceda-pro/lceda-pro.exe`，CLI 与桥接版本为 `4.1.123.e61f456f`，编辑器运行时为 `4.1.123`。`doctor` 的端点为 `JLCEDAProc27b4e86`，`connected` 和 `versionMatch` 均为 `true`，`mode query` 返回 `HALF_OFFLINE`。在 #45 双电阻夹具的临时副本上打开隐藏窗口，等待工程树和图页就绪。原理图导出另等 `sch_Document.waitForAllDocsConsistent` 返回 `ok: true`。PCB 写入用本机 `doc api` 所列画布接口。
+
+| 阶段 | `pcb_PrimitiveComponent.getAll()` 回读 R1（X / Y 为 mil） | 独立落盘贴片表（Ref X / Ref Y 为 mm） |
+| --- | --- | --- |
+| 基线 | `(57.531, -225.85839999999996, 0°, 1)` | `(1.461, -5.737, 0°, T)` |
+| 顶层平移和旋转 | `(80.25, -180.5, 37.50000000000001°, 1)` | `(2.038, -4.585, 37.5°, T)` |
+| 换到底层并保存 | `(80.25, -180.5, 37.50000000000001°, 2)` | `(2.038, -4.585, 37.5°, B)` |
+| 关闭重开 | `(80.25, -180.5, 37.50000000000001°, 2)` | `(2.038, -4.585, 37.5°, B)` |
+
+R1 图元 ID 为 `29df5cfef6a28ad7`。第一步 `modify(id, {x: 80.25, y: -180.5, rotation: 37.5})` 返回同一器件，角度为 `37.5`。第二步 `modify(id, {layer: 2})` 返回同一器件，角度为 `37.50000000000001`，层为 `2`。`pcb_Document.save()` 返回 `true`。关窗后磁盘 PCB 的 SHA-256 从 `c64158a92f8f0a437fb35b800d76b0a5441765025ae013a6edeb9c2a1fc6a430` 变为 `f3120b23501f5ccf6fca258e15b4755ae50b4fd0f8e5e17b4c7cc6bc0b62cad8`，重开读完后仍为该值。这个保存后的哈希只在同一轮内稳定，不能跨轮复现：2026-12-09 审查复跑同一命令得到 `63eb1c3ebf569437118a8b660314557f0f61aa3c196b44e37336561b3b69d992`，同样是保存后与重开后一致，贴片表哈希则与本轮相同。原理图页 ID `d8cb183b6516009a`、PCB ID `8d5ee792ca67fed4`、工程 ID 和器件 ID 前后一致。R2 (`e0e80cfdb0086500`) 四次回读均为 `(192.278, -225.85839999999996, 0°, 1)`，贴片表整行一致，含 `(4.884, -5.737, 0°, T)`。
+
+每个阶段调用 `getPickAndPlaceFile("placement", "csv", "mm")`，返回名为 `placement` 的 `text/csv` File。实际编码为 UTF-16LE（含 BOM），列间为制表符，基线 1062 字节，后三份 1068 字节。两面都以 mil × 0.0254 后四舍五入到 0.001 mm 得到 `Ref X` 和 `Ref Y`，Y 保持负值。换面时 `Layer` 从 `T` 变 `B`，本样例的锚点与导出角度保持一致。底层和重开两份文件的 SHA-256 都是 `c2f279c7aedb63091a163bcd9224162e156a53f9e7f966300f1cab1cdf04a631`。探针按导出显示精度和画布角度末位浮点差异核对本夹具。生产容差、带极性元件的底层方向、其他角度和不同原点待实测。
+
+原理图前后、PCB 四个阶段均用各自的 `getNetlistFile("placement", "PADS")` 导出。原理图每份 243 字节，PCB 每份 247 字节。`sys_FileSystem.saveFileToFileSystem` 对十个文件均返回 `true`。独立解析落盘网表的 `*PART*` 和 `*SIGNAL*` 记录，两个 R0603 均在，唯一的网络 `M0_LINK` 始终连接 R1.2 与 R2.1。带时间戳的导出备注不参与比较。
+
+| 计时（ms） | 基线 | 顶层移动后 | 底层保存后 | 重开后 |
+| --- | ---: | ---: | ---: | ---: |
+| PCB 封装列表 API | 47.9 | 27.2 | 1.0 | 72.0 |
+| PCB 网表 API | 713.5 | 1198.0 | 504.7 | 689.4 |
+| 贴片坐标 API | 3.0 | 2.1 | 2.0 | 4.0 |
+| 原理图网表 API | 8.0 | — | — | 8.2 |
+
+两次 `modify` API 分别耗时 0.9、0.5 ms，`save` 耗时 747.9 ms。两次 `open` 的进程墙钟为 1454、1353 ms。打开后，各有一次 `invoke` 在工程就绪检查返回 `pending`，墙钟为 2557、2669 ms。第二次调用分别执行写入和独立重开读取，墙钟为 11771、8219 ms，CLI 的 `durationMs` 为 10922、7348。两次 `session close --destroy` 返回 `closed`，墙钟为 835、826 ms。脚本只在就绪检查尚未通过时重发调用。
+
+在仓库根目录使用 Python 3.12，`--seed` 指向按 [#45 夹具保留步骤](#32-图元定位实测)保留的单页双电阻合成夹具：
+
+```powershell
+python -B docs/experiments/eda-pcb-placement/probe.py --cli 'D:/lceda-pro/lceda-pro.exe' --projects-root 'D:/LCEDA/projects' --seed 'D:/LCEDA/projects/nexteda-6Cao3R6GWP3hr1Zy/nexteda-6cao3r6gwp3hr1zy.eprj3'
+```
+
+探针逐文件验证复制结果，每次打开前确认没有活动会话，结束时关闭自建窗口并清理本次新建副本。上述完整一轮的 `evidence.json` 和十份原始导出位于本机 `%TEMP%/nexteda-pcb-placement-7iv5cfbm/`。记录含实际 CLI 参数、退出码、完整输出、墙钟和各个 API 的返回。用最终脚本创建另一份副本复跑，四个阶段的摆放和贴片表哈希与首个完整轮次一致，写入和重开调用墙钟为 11509、8441 ms，记录位于 `%TEMP%/nexteda-pcb-placement-xcphwudg/`。两轮各自创建的两个窗口均返回 `closed`，副本 `nexteda-pcb-placement-s3rswmii` 和 `nexteda-pcb-placement-n550wfjx` 均已删除，每轮工程根目录的 41 项前后清单和 6 个种子文件哈希一致。
+
+首次试跑在独立解析器遇到 `*END*     OF ASCII OUTPUT FILE` 后停止，两个修改与保存已返回成功，副本按同一流程关闭并清理。按 PADS 标记修正后提交的脚本跑完了重开和落盘比较。首次记录位于 `%TEMP%/nexteda-pcb-placement-szvgl273/`。
+
 ## 实测原始记录
 
 实际 argv 以下按 Git Bash 引号规则显示，工作目录在 Windows。每条命令前列出“墙钟毫秒 / 进程退出码”，标准输出和非空标准错误单独保留。命令内的工程 UUID、会话 ID、临时路径均属于本次运行。复测时要用新建工程及上一步返回的标识，并把脚本保存至自己的临时目录。墙钟包含进程启动时间，JSON 的 `durationMs` 由客户端计量。
