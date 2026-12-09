@@ -48,3 +48,7 @@ e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再
 
 装过 `pnpm install` 的工作区，`git worktree remove` 会报「Directory not empty」：工作区登记已经撤掉，目录还留着（`node_modules` 里的链接没删干净）。确认已经不在 `git worktree list` 里之后，直接 `rm -rf` 那个目录，再 `git worktree prune`、`git branch -D`。
 
+## 按用户安装的目录名来自包名，不是 productName（2026-12-09）
+
+`nsis.oneClick` 默认开、`perMachine: false` 时，electron-builder 的安装目录名走 `getWindowsInstallationDirName(appInfo, false)`，直接用包名去掉符号：`@nexteda/desktop` 装成 `%LOCALAPPDATA%\Programs\@nextedadesktop`，用户数据也落在 `%APPDATA%\@nexteda`。`productName` 只管快捷方式和卸载项的名字。在 `electron-builder.yml` 里用 `extraMetadata.name` 给安装包换一个干净的包名，开发时的包名不用动。
+
