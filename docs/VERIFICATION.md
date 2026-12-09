@@ -119,6 +119,21 @@ git diff --no-index --exit-code -- sidecar/schema "$out/sidecar/schema"
 - 安装包和开发模式看界面：fuses 关了 `--inspect`，Playwright 的 `_electron` 连不上安装包，但 Chromium 的 `--remote-debugging-port=<端口>` 仍有效。启动时加上它，再用 Playwright 的 `chromium.connectOverCDP('http://127.0.0.1:<端口>')` 取页面、截图、收控制台；连上后等 `load`，不要 `reload`（见 `docs/PITFALLS/desktop.md`）。
 - `pnpm dist`：在 `dist/` 出 Windows x64 按用户安装包（NSIS，不签名）。用 `node ../../node_modules/.pnpm/@electron+fuses@*/node_modules/@electron/fuses/dist/bin.js read --app dist/win-unpacked/NextEDA.exe`（依赖装在仓库根的 `node_modules/`） 核对 RunAsNode、NODE_OPTIONS、命令行调试三个开关都是 Disabled。
 
+### 打包实测（2026-12-09）
+
+Windows 11 Home 10.0.26300、Node 24.10.0、pnpm 10.30.3、Electron 45.6.1、electron-builder 26.18.0，基于 `65ce6ef`（#54 合入后）。
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| 出包 | `pnpm dist` | 39 s；`NextEDA Setup 0.1.0.exe` 121,628,570 字节（116 MiB）；`dist/win-unpacked` 359 MB |
+| 安装 | `& "dist/NextEDA Setup 0.1.0.exe" /S` | 11.3 s；装到 `%LOCALAPPDATA%\Programs\nexteda`，占 358.4 MB；开始菜单和桌面都有 `NextEDA.lnk`；卸载项在 `HKCU`，带静默卸载命令 |
+| 安装目录名 | 同上 | 改前装到 `%LOCALAPPDATA%\Programs\@nextedadesktop`，用户数据在 `%APPDATA%\@nexteda`：按用户一键安装时 electron-builder 拿包名 `@nexteda/desktop` 做目录名。`electron-builder.yml` 加 `extraMetadata.name: nexteda` 后变成 `nexteda` |
+| 首屏 `--core=mock` | 安装后的 `NextEDA.exe --core=mock --remote-debugging-port=<端口>`，Playwright `connectOverCDP` 计时：从拉起进程到页面 `load`、到标题栏状态出来 | 装完第一次启动 3758 ms / 3810 ms；之后 291–310 ms / 333–349 ms。标题栏和输入框上方都是「▲ 核心没连上：安装包不带 mock 核心」，按设计不起 mock。截图 2139×1296（系统缩放 150%） |
+| 首屏真核心 | 同上，`--core=D:/Resonance/target/debug/resonance-core.exe` | 370 ms / 566 ms，标题栏「● 核心 resonance-core 0.1.0」。发一条后核心以退出码 2 退出，界面显示断开：Rust 核心还没接对话，属预期 |
+| 源码跑 mock | `pnpm build` 后 `pnpm exec electron . --core=mock` | 409 ms / 565 ms，标题栏「核心 mock-core 0.1.0」，发「给 R1 加上 10 kΩ 标注」后出审批卡片 |
+
+没验：图形界面安装（只跑了 `/S`）；干净机器（这台装过开发依赖）；升级安装；`pnpm dev -- --core=mock`。
+
 ### 实现记录（#6）
 
 2026-12-08，Windows 11、Node 24.10.0、pnpm 10.30.3：

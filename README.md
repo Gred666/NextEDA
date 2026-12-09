@@ -49,6 +49,32 @@ NextEDA 面向真实硬件工程流程，核心原则是**模型出方案，规�
 - 当前尚未发布可安装版本或端到端运行入口，待 M0（嘉立创官方 CLI 操作链路）及后续里程碑合入 `main` 并实测后，在此补充经验证的安装步骤与运行命令。
 - 各模块开发期的本地检查与测试命令随对应代码 PR 维护在 `docs/VERIFICATION.md`。
 
+### 桌面端（Claude Code 维护）
+
+下面每条命令都在 Windows 11、Node 24.10.0、pnpm 10.30.3 上实测过（2026-12-09）；没测过的标了「未验证」。现在只有对话界面和 mock 核心，还连不了嘉立创EDA。
+
+从源码跑，用 mock 核心演示对话：
+
+```powershell
+pnpm install --frozen-lockfile        # 在仓库根目录
+cd apps/desktop
+pnpm build
+pnpm exec electron . --core=mock      # 标题栏显示「核心 mock-core 0.1.0」，输入「给 R1 加上 10 kΩ 标注」会出审批卡片
+```
+
+出 Windows 安装包并安装：
+
+```powershell
+cd apps/desktop
+pnpm dist                             # 在 dist/ 出「NextEDA Setup 0.1.0.exe」，约 116 MiB，不签名
+& "dist/NextEDA Setup 0.1.0.exe" /S   # 静默按用户安装，不要管理员权限；去掉 /S 走图形界面安装（未验证）
+```
+
+- 装到 `%LOCALAPPDATA%\Programs\nexteda\NextEDA.exe`，并建开始菜单和桌面快捷方式。卸载：`& "$env:LOCALAPPDATA\Programs\nexteda\Uninstall NextEDA.exe" /currentuser /S`。
+- 安装包启动时要用 `--core=<核心可执行文件>` 指定核心。安装包不带 mock 核心，给 `--core=mock` 会显示「核心没连上：安装包不带 mock 核心」，这是设计如此（见 `docs/PITFALLS/desktop.md`）；演示对话请用上面的源码方式。
+- 开发模式热更新：`pnpm dev -- --core=mock`（未验证）。
+- macOS、Linux 安装包：未验证，目前只出 Windows x64。
+
 ## 仓库结构
 
 | 目录 | 职责 | 维护方 |
