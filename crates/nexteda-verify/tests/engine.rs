@@ -396,19 +396,32 @@ fn contracts_reject_unknown_checks_duplicate_keys_and_unlocked_dependencies() {
         assert!(report.coverage[0].reason.contains(diagnostic));
         manifest = serde_json::from_str(RULES).unwrap();
     }
-    manifest["rules"][RULE]["check"] = json!("unknown");
-    let report = engine(&manifest.to_string())
+    let valid_checks = two_rules();
+    let baseline = engine(&valid_checks.to_string())
         .verify(&snapshot, &policy)
         .unwrap();
-    assert!(report.coverage[0].reason.contains("/check"));
-    manifest["rules"][RULE]
+    assert_eq!(baseline.conclusion, Conclusion::Pass);
+    assert_eq!(baseline.findings.len(), 2);
+
+    let mut unknown_check = valid_checks.clone();
+    unknown_check["rules"][RULE]["check"] = json!("core.minimum-length.v2");
+    let mut missing_check = valid_checks;
+    missing_check["rules"][RULE]
         .as_object_mut()
         .unwrap()
         .remove("check");
-    let report = engine(&manifest.to_string())
-        .verify(&snapshot, &policy)
-        .unwrap();
-    assert!(report.coverage[0].reason.contains("\"check\""));
+    for (invalid, diagnostic) in [(unknown_check, "/check"), (missing_check, "\"check\"")] {
+        let report = engine(&invalid.to_string())
+            .verify(&snapshot, &policy)
+            .unwrap();
+        assert_eq!(report.conclusion, Conclusion::Insufficient);
+        assert_eq!(report.coverage.len(), 1);
+        assert_eq!(report.coverage[0].pack, ID);
+        assert_eq!(report.coverage[0].rule, None);
+        assert_eq!(report.coverage[0].status, CoverageState::Blind);
+        assert!(report.coverage[0].reason.contains(diagnostic));
+        assert!(report.findings.is_empty());
+    }
     assert!(
         KnowledgePack::load(&KNOWLEDGE.replace(
             "\"license\": \"CC0-1.0\"",
@@ -424,6 +437,64 @@ fn contracts_reject_unknown_checks_duplicate_keys_and_unlocked_dependencies() {
         "\"license\": \"CC0-1.0\", \"status\": \"verified\"",
     );
     assert!(KnowledgePack::load(&spoof).unwrap_err().contains("status"));
+}
+
+fn assert_invalid_check_parameter(path: &str, value: Value, diagnostic: &str) {
+    let mut manifest = two_rules();
+    let snapshot = clearance(Some(120));
+    let policy = Policy::default();
+    let baseline = engine(&manifest.to_string())
+        .verify(&snapshot, &policy)
+        .unwrap();
+    assert_eq!(baseline.conclusion, Conclusion::Pass);
+    assert_eq!(baseline.findings.len(), 2);
+    assert!(
+        baseline
+            .findings
+            .iter()
+            .all(|finding| finding.state == State::Pass)
+    );
+
+    let rule = &mut manifest["rules"][RULE];
+    *rule.pointer_mut(path).unwrap() = value;
+    let report = engine(&manifest.to_string())
+        .verify(&snapshot, &policy)
+        .unwrap();
+    assert_eq!(report.coverage.len(), 1);
+    let coverage = &report.coverage[0];
+    assert_eq!(coverage.pack, ID);
+    assert_eq!(coverage.rule, None);
+    assert_eq!(coverage.status, CoverageState::Blind);
+    assert_eq!(coverage.reason, diagnostic);
+    assert_eq!(report.conclusion, Conclusion::Insufficient);
+    assert!(report.findings.is_empty());
+}
+
+#[test]
+fn registered_check_rejects_unknown_measured_fact() {
+    assert_invalid_check_parameter(
+        "/measuredFact",
+        json!("fixture.creepage"),
+        "FIXTURE-G01: facts unavailable from fixture.geometry",
+    );
+}
+
+#[test]
+fn registered_check_rejects_unknown_scope_fact() {
+    assert_invalid_check_parameter(
+        "/appliesWhen",
+        json!("fixture.otherScope"),
+        "FIXTURE-G01: facts unavailable from fixture.geometry",
+    );
+}
+
+#[test]
+fn registered_check_rejects_passing_example_below_minimum() {
+    assert_invalid_check_parameter(
+        "/examples/pass",
+        json!(99),
+        "FIXTURE-G01: pass/fail fixtures contradict minimumNm",
+    );
 }
 
 #[test]
