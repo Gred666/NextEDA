@@ -69,6 +69,36 @@ python -B docs/experiments/eda-object-location/probe.py --cli D:/lceda-pro/lceda
 
 输出保留每次探测的快照、选中列表和视口。夹具来自单页双端网络的隔离实机用例，探针只打开这个用例刚交付的工作副本。
 
+## #59 PCB 写入实测
+
+### A · Specctra DSN 导出
+
+2026-12-09 使用 Windows 嘉立创EDA 国内版 `D:/lceda-pro/lceda-pro.exe`，版本 `4.1.123.e61f456f`。`doctor` 返回 `connected: true` 和 `versionMatch: true`，本机端点为 `JLCEDAProc27b4e86`。`mode query` 返回 `HALF_OFFLINE`。本机构建的 `doc api --class-name PCB_ManufactureData --method-name getDsnFile` 将该接口标为 beta。将 #45 已保留的双电阻夹具复制到一个新建的 `nexteda-pcb-dsn-*` 工程目录。仅通过官方 CLI 打开副本的隐藏窗口，等待工程树和 PCB 文档就绪。
+
+| 步骤 | 返回值、回读与耗时 |
+| --- | --- |
+| 原始 PCB 无板框 | `eda.pcb_ManufactureData.getDsnFile("nexteda-route")` 返回 `undefined`，耗时 274.3 ms。 |
+| 添加闭合板框 | `pcb_MathPolygon.createPolygon([-43, -326, "L", 293, -326, 293, -125, -43, -125, -43, -326])` 构造矩形，以 `pcb_PrimitivePolyline.create("", 11, polygon, 4)` 创建板框，坐标和线宽用 mil。`pcb_Document.save()` 返回 `true`，随后通过 `getAll(undefined, 11)` 回读到闭合折线 `662ced32a361af38`。从创建到保存和回读耗时 572 ms。 |
+| 保存后导出 | `getDsnFile("nexteda-route")` 返回 `File {name: "nexteda-route", size: 1396, type: "text/plain"}`，`sys_FileSystem.saveFileToFileSystem(path, file)` 返回 `true`。磁盘文件与声明大小相符。导出 API 耗时 160.8 ms，包含就绪检查、板框写入和对照导出的 CLI 进程墙钟耗时 7575 ms。 |
+| 关闭、重开并再次导出 | 第一次 `session close --destroy` 返回 `closed`。重新按同一清单打开后，工程和 PCB ID、板框 ID 与路径、两端焊盘回读一致。第二次导出同为 1396 字节，DSN SHA-256 均为 `ee6bccb1c91d77035fbc07a37c9550b0066a006c983578505eaa761da0e8d554`。导出 API 耗时 269.9 ms，导出进程墙钟耗时 6846 ms。两轮刚打开时各一次返回 `pending`，在第二次调用就绪。第一次关闭、重开、待就绪调用的进程墙钟分别为 806、1328、2642 ms。 |
+
+两份文件均含 `(PCB "PCB1"`、顶底铜层和原点平移后的 336 × 201 mil 闭合边界。导出用单一的 `u1` image 表示夹具的四个焊盘。文件中 `M0_LINK` 的引脚别名是 `u1-29df5cff6a28ad7e7` 和 `u1-0e80cfdb0086500e8`，界面回读的焊盘图元 ID 分别是 `29df5cfef6a28ad7e7` 和 `e0e80cfdb0086500e8`。用共同原点对齐坐标，按画布回读的 0.1 mil 和 DSN 的 0.01 mil 精度取合计 0.055 mil 容差，分别对应 R1.2 和 R2.1。
+
+| 能力缺口 | 状态 |
+| --- | --- |
+| A · SES 导入、锁线保留、Freerouting 往返 | 未验证。当前证据覆盖官方 CLI 输出本地 DSN。A 路线的下一项证据是导入 SES、关闭重开并核对网络和已锁铜几何。 |
+| B · 写入 `.epcb2` 与回读、C · 客户端自动布线 | 未验证。已有源文件验证器的只读预查。 [#59 预查](https://github.com/Gred666/NextEDA/issues/59#issuecomment-7540253074) |
+| PCB 写入与回读 | 本轮只写了四边板框。封装摆放、线段与圆弧、带网过孔、铺铜、禁布区、板框挖槽、叠层写入、批量性能和失败路径未验证。 |
+| 国际版、macOS、Linux | 未验证。 |
+
+在仓库根目录使用 Python 3.12 运行以下命令。`--seed` 指向前文 #45 方法保留的双电阻夹具清单。脚本逐文件核对复制结果，在每次打开前检查活动会话，只打开临时副本，结束时销毁新建的两个会话并删除副本。源夹具用于磁盘复制和哈希比对。
+
+```powershell
+python -B docs/experiments/eda-pcb-write/probe.py --cli 'D:/lceda-pro/lceda-pro.exe' --projects-root 'D:/LCEDA/projects' --seed 'D:/LCEDA/projects/nexteda-6Cao3R6GWP3hr1Zy/nexteda-6cao3r6gwp3hr1zy.eprj3'
+```
+
+脚本打印本次原始 `evidence.json` 的绝对路径。它记录 CLI 的参数、退出码、墙钟和完整返回、板框与焊盘回读、DSN 内容摘要，以及 `D:/LCEDA/projects` 前后清单和种子文件哈希。本次两次销毁均返回 `closed`，副本 `nexteda-pcb-dsn-3wmyt2ra` 已清理，跑前跑后 41 项清单和种子工程 6 个文件的 SHA-256 一致。原始记录在本机 `%TEMP%/nexteda-pcb-dsn-6m0hzb4n/evidence.json`，同目录保留 `first.dsn` 和 `reopened.dsn`。
+
 ## 方案（#4 采用）
 
 **范围。** 在 `crates/` 做内置适配器，通过核心暴露打开、读设计、应用改动、检查、导出五类操作。#4 交付能重跑本文夹具的 Windows 链路。M1 插件宿主通过同一端口接入；模型只提供器件和连接意图，核心提供已校验的几何、目标工程及许可范围。设计依据为 D15、D19、D20、D33、D34。
