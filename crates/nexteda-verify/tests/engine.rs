@@ -3,7 +3,9 @@ use std::time::Instant;
 
 use nexteda_verify::Engine;
 use nexteda_verify::pack::{KnowledgePack, Source};
-use nexteda_verify::report::{Approval, Change, Conclusion, CoverageState, Policy, State, Waiver};
+use nexteda_verify::report::{
+    Approval, BaselineState, Change, Conclusion, CoverageState, Policy, Report, State, Waiver,
+};
 use nexteda_verify::snapshot::{Location, Object, Pair, Reading, Snapshot};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -681,4 +683,188 @@ fn benchmark_verification() {
         "{PAIRS} pairs × 2 rules, median of 5: first {:.2} ms, repeat {:.2} ms",
         first[2], repeat[2]
     );
+}
+
+#[test]
+fn frozen_baseline_is_independent_of_revision_history_and_exports_each_result_once() {
+    let make_snapshot = |pairs: &[(&str, i64)]| {
+        let mut snapshot = clearance(None);
+        snapshot.objects.clear();
+        snapshot.pairs.as_mut().unwrap().clear();
+        for &(net, nm) in pairs {
+            let sample = board(["common".into(), net.into()], json!(true), Some(nm));
+            snapshot.objects.extend(sample.objects);
+            snapshot
+                .pairs
+                .as_mut()
+                .unwrap()
+                .extend(sample.pairs.unwrap());
+        }
+        snapshot
+    };
+    let mut verifier = engine(RULES);
+    let policy = Policy::default();
+    let frozen = verifier
+        .verify(
+            &make_snapshot(&[("a", 80), ("b", 80), ("c", 180), ("d", 70)]),
+            &policy,
+        )
+        .unwrap();
+    let frozen_json = serde_json::to_value(&frozen).unwrap();
+    assert!(frozen_json.get("baseline").is_none());
+    let frozen: Report = serde_json::from_value(frozen_json.clone()).unwrap();
+    let mut edited = make_snapshot(&[("e", 90), ("c", 180), ("b", 125), ("a", 70)]);
+    edited.revision = "edited".into();
+    edited.objects.get_mut("c").unwrap().label = "renamed".into();
+    let location = &mut edited.objects.get_mut("c").unwrap().location;
+    location.opaque_object_id = "recreated-adapter-location".into();
+    location.sheet_or_layer = Some("bottom".into());
+    for pair in edited.pairs.as_mut().unwrap() {
+        pair.objects.reverse();
+    }
+    let current = verifier.verify(&edited, &policy).unwrap();
+    let previous = verifier
+        .verify(
+            &make_snapshot(&[("a", 60), ("b", 80), ("c", 180), ("e", 91)]),
+            &policy,
+        )
+        .unwrap();
+
+    let signed = verifier
+        .sign_off_against_baseline(&edited, &policy, &current, Some(&previous), &frozen)
+        .unwrap();
+    let plain = verifier
+        .sign_off(&edited, &policy, &current, Some(&previous))
+        .unwrap();
+    assert_eq!(signed.differences, plain.differences);
+    assert_eq!(signed.findings, plain.findings);
+    assert_eq!(signed.conclusion, Conclusion::Fail);
+    assert_eq!(signed.counts, plain.counts);
+    assert_eq!(signed.waivers, plain.waivers);
+    assert!(
+        plain.sarif()["runs"][0]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("baselineState").is_none())
+    );
+    assert_eq!(serde_json::to_value(&frozen).unwrap(), frozen_json);
+
+    let comparison = signed.baseline.as_ref().unwrap();
+    assert_eq!(comparison.snapshot_hash, frozen.snapshot_hash);
+    assert_eq!(
+        comparison
+            .differences
+            .iter()
+            .map(|d| (d.id.objects[0].as_str(), d.baseline_state))
+            .collect::<Vec<_>>(),
+        [
+            ("a", BaselineState::Worsened),
+            ("b", BaselineState::Unchanged),
+            ("c", BaselineState::Unchanged),
+            ("common", BaselineState::Absent),
+            ("common", BaselineState::New),
+        ]
+    );
+    let absent = &comparison.differences[3];
+    assert_eq!(absent.absent_finding.as_ref().unwrap().id, absent.id);
+    assert_eq!(
+        comparison.differences[2].object_fingerprint,
+        frozen.findings[2].id.object_fingerprint()
+    );
+    let sarif = signed.sarif();
+    let results = sarif["runs"][0]["results"].as_array().unwrap();
+    assert_eq!(
+        results
+            .iter()
+            .map(|r| r["baselineState"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["updated", "updated", "unchanged", "new", "absent"]
+    );
+    assert_eq!(results[1]["kind"], "pass");
+    assert_eq!(results[4]["kind"], "fail");
+    let replay: Report = serde_json::from_value(serde_json::to_value(&signed).unwrap()).unwrap();
+    assert_eq!(replay, signed);
+    assert_eq!(replay.sarif(), sarif);
+    let repeated = verifier
+        .sign_off_against_baseline(&edited, &policy, &current, Some(&previous), &frozen)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&repeated).unwrap(),
+        serde_json::to_vec(&signed).unwrap()
+    );
+}
+
+#[test]
+fn baseline_respects_rule_version_and_never_uses_unverified_samples_to_classify_regression() {
+    let mut verifier = engine(RULES);
+    let policy = Policy::default();
+    let known = clearance(Some(120));
+    let frozen = verifier.verify(&known, &policy).unwrap();
+
+    let mut missing = clearance(Some(150));
+    missing
+        .verified_sources
+        .retain(|source| source.kind != "measurement");
+    let insufficient = verifier.verify(&missing, &policy).unwrap();
+    assert_eq!(insufficient.findings[0].facts.measured_nm, Some(150));
+    assert!(insufficient.findings[0].measured_nm.is_none());
+    let compare =
+        |verifier: &mut Engine, snapshot: &Snapshot, report: &Report, baseline: &Report| {
+            verifier
+                .sign_off_against_baseline(snapshot, &policy, report, None, baseline)
+                .unwrap()
+        };
+    let lost_proof = compare(&mut verifier, &missing, &insufficient, &frozen);
+    assert_eq!(lost_proof.conclusion, Conclusion::Insufficient);
+    assert_eq!(
+        lost_proof.baseline.unwrap().differences[0].baseline_state,
+        BaselineState::Worsened
+    );
+    missing.pairs.as_mut().unwrap()[0]
+        .distances
+        .as_mut()
+        .unwrap()[0]
+        .value = json!(70);
+    let current = verifier.verify(&missing, &policy).unwrap();
+    let still_open = compare(&mut verifier, &missing, &current, &insufficient);
+    assert_eq!(still_open.conclusion, Conclusion::Insufficient);
+    assert_eq!(
+        still_open.baseline.unwrap().differences[0].baseline_state,
+        BaselineState::Unchanged
+    );
+
+    let mut no_inventory = known.clone();
+    no_inventory.pairs = None;
+    let current = verifier.verify(&no_inventory, &policy).unwrap();
+    let no_result = compare(&mut verifier, &no_inventory, &current, &frozen);
+    assert_eq!(no_result.conclusion, Conclusion::Insufficient);
+    assert!(no_result.findings.is_empty());
+    assert_eq!(
+        no_result.sarif()["runs"][0]["results"][0]["baselineState"],
+        "absent"
+    );
+
+    let mut manifest: Value = serde_json::from_str(RULES).unwrap();
+    manifest["rules"][RULE]["minimumNm"] = json!(110);
+    manifest["rules"][RULE]["examples"]["pass"] = json!(110);
+    let mut verifier = engine(&manifest.to_string());
+    let closer_to_limit = clearance(Some(125));
+    let current = verifier.verify(&closer_to_limit, &policy).unwrap();
+    let reduced_margin = compare(&mut verifier, &closer_to_limit, &current, &frozen);
+    assert_eq!(reduced_margin.conclusion, Conclusion::Pass);
+    assert_eq!(
+        reduced_margin.baseline.unwrap().differences[0].baseline_state,
+        BaselineState::Worsened
+    );
+
+    manifest["rules"][RULE]["version"] = json!("1.1.0");
+    let mut verifier = engine(&manifest.to_string());
+    let current = verifier.verify(&known, &policy).unwrap();
+    let version_changed = compare(&mut verifier, &known, &current, &frozen);
+    let changes = version_changed.baseline.unwrap().differences;
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0].baseline_state, BaselineState::Absent);
+    assert_eq!(changes[1].baseline_state, BaselineState::New);
+    assert_eq!(changes[0].object_fingerprint, changes[1].object_fingerprint);
 }

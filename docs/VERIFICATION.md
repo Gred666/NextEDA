@@ -190,3 +190,7 @@ Windows 和 WSL Debian 上用 Rust 1.96.0 通过 fmt、Clippy 和 25 项工作�
 在 i9-13980HX 的 Windows release 构建上，修复前 `f509beb` 加同一基准夹具与修复后版本交替各运行五次。首次中位数 113.52 → 97.91 ms，重复中位数 91.54 → 77.88 ms。
 
 按 `check` 分派的改动用 Rust 1.96.0 在同一台 Windows 机器上对照 `fd185c8`，交替执行两版 release 基准各五次。首次中位数 76.41 → 78.15 ms，重复中位数 64.79 → 63.70 ms。两版各轮耗时范围重叠。
+
+### D53 冻结基线
+
+`cargo test --locked -p nexteda-verify --test engine baseline` 在 Windows 上两项通过。多目标夹具同时比较上次报告与导入时报告，覆盖新增、未变、实测退化、余量退化、证据丢失和已消失。另核对规则改版、稳定对象指纹、旧报告回读、SARIF 结果无重复，以及缺目标库存时全板结论仍为数据不足。
