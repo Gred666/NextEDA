@@ -146,3 +146,15 @@ Windows 11、Node 24.10.0、pnpm 10.30.3、Electron 45.6.1（自带 Node 24.23.0
 
 #39 合入后用 `git rebase --onto origin/main 779b38f` 把 #46 自己的 8 个提交迁到 `b34648c`（含 #39、#47、#49），整段重跑：`pnpm install --frozen-lockfile` 锁文件一致；`lint` 25 个文件 0 问题；`typecheck` 零错误；`test` 20 项通过（3.1 s）；`build` 通过；`playwright test` 5 项通过（4.6 s），其中打包 mock 的四个剧本：正常 1.6 s、被拒 1.0 s、出错 0.4 s、等审批时取消 0.9 s。
 
+
+## M1 Rust 核验引擎（#5）
+
+运行 `cargo test --locked -p nexteda-verify`。测试重放 #37 的十组四态快照、校验出处和定位，覆盖 D51 闸门、豁免、距离采样缺失或非法、改位号与单对增量重算。用测试计数确认两条规则共享一次推导。
+
+Windows 和 WSL Debian 上用 Rust 1.96.0 通过 fmt、Clippy 和 25 项工作区测试，3 项标记忽略。Windows 重新生成两端协议产物，与提交逐字节一致。用包维护方本地提交 `10915ea` 实测 Rust 导入两份知识包共 5 条。四种 SARIF 结果通过 [OASIS SARIF 2.1.0 Schema](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json) 校验，非法 kind 与 level 均被拒绝。真实工程抽取未验证。
+
+### Release 基准
+
+运行 `cargo test --release --locked -p nexteda-verify --test engine benchmark_verification -- --ignored --exact --nocapture`。4,096 对网络各有一个距离采样，跑两条规则，得到 8,192 条发现。加载包和构造快照后计时，每次执行取五轮首次与重复核验的中位数。全量一致性检查在计时外，序列化和抽取也不计时。
+
+在 i9-13980HX 的 Windows release 构建上，修复前 `f509beb` 加同一基准夹具与修复后版本交替各运行五次。首次中位数 113.52 → 97.91 ms，重复中位数 91.54 → 77.88 ms。
