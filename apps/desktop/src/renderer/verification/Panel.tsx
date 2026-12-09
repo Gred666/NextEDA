@@ -11,32 +11,9 @@ import {
   type PackNode,
   unavailableTone,
 } from "./derive";
-import type {
-  CoverageStatus,
-  CoverageView,
-  FindingState,
-  FindingView,
-  ObjectView,
-  PanelView,
-  ReportView,
-  Standing,
-} from "./model";
+import { COVERAGE, STATE } from "./marks";
+import type { CoverageView, FindingView, ObjectView, PanelView, ReportView, Standing } from "./model";
 import styles from "./Panel.module.css";
-
-const STATE: Record<FindingState, { mark: MarkKind | null; text: string }> = {
-  pass: { mark: "pass", text: "通过" },
-  fail: { mark: "fail", text: "失败" },
-  insufficient: { mark: "none", text: "数据不足" },
-  // 标记表里没有「不适用」的形状，只写字，不借别的形状
-  inapplicable: { mark: null, text: "不适用" },
-};
-
-const COVERAGE: Record<CoverageStatus, { mark: MarkKind; text: string }> = {
-  full: { mark: "full", text: "已覆盖" },
-  partial: { mark: "partial", text: "部分覆盖" },
-  blind: { mark: "blind", text: "没覆盖" },
-  disabled: { mark: "off", text: "已关闭" },
-};
 
 /** 同一器件在原理图和 PCB 上是两个引用，按 label 并在一行（docs/桌面端M1交互.md 第二节） */
 function byLabel(objects: ObjectView[]): Map<string, string[]> {
