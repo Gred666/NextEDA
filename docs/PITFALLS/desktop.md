@@ -71,3 +71,7 @@ e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再
 
 `main` 的分支规则只把「标题和提交 trailer」设为必需检查，所以其他 CI（core、desktop、sidecar）还没跑完时，GitHub 也允许合并。#86 就是在 core（Windows）还在跑的时候合进去的，结果没出事，但这是碰巧。自己合并前先跑 `gh pr checks <号> --watch`，全部通过再 `gh pr merge <号> --squash --match-head-commit <SHA>`。
 
+
+## 合并报 base branch policy prohibits：先查 `statusCheckRollup`（2026-12-09）
+
+`gh pr merge` 报 `base branch policy prohibits the merge`，而界面上检查都是绿的，别干等重试。先看 `gh pr view <号> --json statusCheckRollup`：必需检查里如果有一次**后创建**的 `CANCELLED` 运行（例如推送后又触发了一次，前一次被取消），会被算成失败。对那次被取消的运行 `gh run rerun <运行号>`，等它通过就能合；干等或反复重试没用。
