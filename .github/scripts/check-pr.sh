@@ -94,6 +94,11 @@ check_paths() {
   if [[ $wrapped == *",contract,"* ]]; then
     has_contract=1
   fi
+  # delegated：用户授权替别家写代码，只放行三家目录的归属检查；用户维护的文件和契约生成物照旧
+  local has_delegated=0
+  if [[ $wrapped == *",delegated,"* ]]; then
+    has_delegated=1
+  fi
 
   local bad=0 n=0 file
   while IFS= read -r file; do
@@ -118,19 +123,19 @@ check_paths() {
         fi
         ;;
       apps/*|package.json|pnpm-*|.github/workflows/ci-desktop.yml|sidecar/*|.github/workflows/ci-sidecar.yml)
-        if [[ $writer != "claude" ]]; then
+        if [[ $writer != "claude" && $has_delegated -ne 1 ]]; then
           echo "::error::${file} 归 Claude Code 负责（当前分支写者：${writer}，见 AGENTS.md「谁负责哪块」）"
           bad=1
         fi
         ;;
       crates/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/ci-core.yml)
-        if [[ $writer != "codex" ]]; then
+        if [[ $writer != "codex" && $has_delegated -ne 1 ]]; then
           echo "::error::${file} 归 Codex 负责（当前分支写者：${writer}，见 AGENTS.md「谁负责哪块」）"
           bad=1
         fi
         ;;
       packs/*|testcases/*)
-        if [[ $writer != "antigravity" ]]; then
+        if [[ $writer != "antigravity" && $has_delegated -ne 1 ]]; then
           echo "::error::${file} 归 Antigravity 负责（当前分支写者：${writer}，见 AGENTS.md「谁负责哪块」）"
           bad=1
         fi
@@ -140,7 +145,7 @@ check_paths() {
     esac
   done < <(git -c core.quotePath=false diff --name-only "${base}...${head}")
 
-  echo "查了 ${n} 个改动文件（写者=${writer}，contract=${has_contract}）"
+  echo "查了 ${n} 个改动文件（写者=${writer}，contract=${has_contract}，delegated=${has_delegated}）"
   return $bad
 }
 
