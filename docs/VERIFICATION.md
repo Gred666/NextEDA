@@ -99,6 +99,24 @@ git diff --no-index --exit-code -- sidecar/schema "$out/sidecar/schema"
 
 两个目录比对均应无输出且返回 0。CI 在 Windows 和 Ubuntu 执行相同比对，过期文件和漏提交的文件也会产生差异。运行 `cargo test --locked -p nexteda-protocol --test contract`，预期 5 个测试通过，包含从 [协议文档](协议.md) 读取示例并按发送方向逐条往返。
 
+## Python 侧车（#10）
+
+在 `sidecar/` 目录下用 `uv` 管理依赖，`sidecar/.python-version` 固定 Python 3.12。本机和 `ci-sidecar`（Ubuntu、Windows，uv 0.11.6）用同一组命令：
+
+| 命令 | 预期结果 |
+| --- | --- |
+| `uv sync --locked` | 按 `uv.lock` 同步虚拟环境，退出码 0。 |
+| `uv run --locked ruff check` | 静态检查通过（含 `benchmarks/`）。 |
+| `uv run --locked ruff format --check` | 格式无差异。 |
+| `uv run --locked pytest -v` | 全部通过。`tests/test_rpc_stdio.py` 以 `python -I` 启动真实侧车子进程，用 `jsonschema==4.25.1` 对照 `sidecar/schema/protocol.json`（Draft 2020-12）校验请求和回包，覆盖握手、版本协商、`ping`、非空字符串 ID、CRLF、通知不回复，以及 `1001`、`1002` 等错误码；`tests/test_benchmark_scoring.py` 是 #12 手册解析评测的打分器回归。 |
+| `uv run --locked nexteda-sidecar --version` | 输出 `nexteda-sidecar 0.1.0`，退出码 0。 |
+
+### 实现记录（#10）
+
+侧车骨架由 Antigravity 在 #21 写成，Claude Code 接手后迁到最新 `main`（分工改动见 #85）。包名随项目改名从 `resonance-sidecar` 改为 `nexteda-sidecar`；`sidecar/schema/protocol.json` 沿用 `main` 的生成物，和 #21 分支逐字节一致，没有手改。处理请求时的意外异常把堆栈写到 stderr，stdout 只回 `-32603`，连接继续。
+
+2026-12-09 在 Windows 11 上用 uv 0.11.6、CPython 3.12.1 跑：`uv lock` 只改了包名；`uv sync --locked` 通过；`ruff check` 通过；`ruff format --check` 13 个文件无差异；`pytest` 37 项通过（0.95 s），其中 4 项是侧车子进程集成测试，33 项是评测打分器；`nexteda-sidecar --version` 输出 `nexteda-sidecar 0.1.0`。
+
 ## 桌面端
 
 在仓库根目录先 `pnpm install --frozen-lockfile`，其余命令在 `apps/desktop/` 下跑。本机和 `ci-desktop` 用同一组命令：
