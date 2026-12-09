@@ -4,8 +4,7 @@ use std::time::Instant;
 use nexteda_verify::Engine;
 use nexteda_verify::pack::{KnowledgePack, Source};
 use nexteda_verify::report::{
-    Approval, BaselineState, Change, Conclusion, CoverageRef, CoverageState, GateMembers, PackRef,
-    Policy, Report, State, Waiver,
+    Approval, BaselineState, Change, Conclusion, CoverageState, Policy, Report, State, Waiver,
 };
 use nexteda_verify::snapshot::{Location, Object, Pair, Reading, Snapshot};
 use serde::Deserialize;
@@ -160,6 +159,8 @@ fn checks_the_ten_shared_fixtures_and_keeps_evidence() {
 
 #[test]
 fn gates_on_severity_and_coverage() {
+    use nexteda_verify::report::{CoverageRef, GateMembers};
+
     let policy = Policy::default();
     for (severity, failed, missing) in [
         ("blocker", Conclusion::Fail, Conclusion::Insufficient),
@@ -306,6 +307,8 @@ fn gates_on_severity_and_coverage() {
 
 #[test]
 fn gate_members_identify_distinct_blockers_in_one_report() {
+    use nexteda_verify::report::{CoverageRef, PackRef, Report};
+
     let mut snapshot = clearance(Some(80));
     let other = board(["net:c".into(), "net:d".into()], json!(true), None);
     snapshot.objects.extend(other.objects);
@@ -374,6 +377,8 @@ fn gate_members_identify_distinct_blockers_in_one_report() {
 
 #[test]
 fn old_reports_leave_gate_details_and_coverage_requirement_unknown() {
+    use nexteda_verify::report::Report;
+
     let saved = json!({
         "snapshot_hash":"previous", "block_hashes":{}, "revision":"A",
         "engine_version":"0.1.0", "packs":{}, "derivers":{}, "conclusion":"insufficient",
@@ -417,7 +422,7 @@ fn waivers_require_user_approval_and_expire_on_context_or_measurement_change() {
     policy.now_unix_s = Some(1);
     let approved = verifier.verify(&snapshot, &policy).unwrap();
     assert_eq!(approved.conclusion, Conclusion::Pass);
-    assert_eq!(approved.gate, Some(GateMembers::default()));
+    assert_eq!(approved.gate, Some(Default::default()));
     assert_eq!(approved.counts.values().sum::<usize>(), 1);
     for rejected in [
         Policy {
