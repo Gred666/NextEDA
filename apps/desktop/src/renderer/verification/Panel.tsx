@@ -1,7 +1,7 @@
 // 核验结果面板（#63）：闸门行、覆盖矩阵、检查树、报告不可用时的状态。只吃视图模型，不碰协议。
 // 补数据和豁免的交互还没接，只按 findingActions 留入口位置（docs/桌面端M1交互.md 第三节）。
 import { useEffect } from "react";
-import { Mark, type MarkKind } from "../Mark";
+import { Mark } from "../Mark";
 import {
   checkTree,
   coverageGroups,
@@ -9,14 +9,16 @@ import {
   findingActions,
   type GateItem,
   gateLine,
+  type Notice as NoticeText,
+  notice,
   type PackNode,
-  unavailableTone,
 } from "./derive";
-import { COVERAGE, STATE } from "./marks";
+import { BASELINE, COVERAGE, STATE } from "./marks";
 import type {
   CoverageKey,
   CoverageView,
   FindingView,
+  Measurement,
   ObjectView,
   PanelView,
   ReportView,
@@ -32,6 +34,17 @@ function byLabel(objects: ObjectView[]): Map<string, string[]> {
   return rows;
 }
 
+/** 值、限值、余量缺哪项就不写哪项 */
+function measureText({ value, limit, margin, unit }: Measurement): string {
+  return [
+    value !== undefined && `测得 ${value} ${unit}`,
+    limit !== undefined && `限值 ${limit} ${unit}`,
+    margin !== undefined && `余量 ${margin} ${unit}`,
+  ]
+    .filter(Boolean)
+    .join("，");
+}
+
 const ACTION: Record<FindingAction, string> = {
   supply: "补数据",
   notApplicable: "标为不适用",
@@ -43,6 +56,8 @@ export interface PanelNav {
   onOpenCapability?: (key: string) => void;
   /** 从能力页跳过来时要高亮并滚到的覆盖行 */
   focus?: CoverageKey | null;
+  /** 报告拿不到时给「重新查询」按钮；不给就不显示 */
+  onRetry?: () => void;
 }
 
 /** 覆盖行的锚点；能力页跳过来时按它滚动 */
@@ -55,24 +70,27 @@ export function VerificationPanel({ view, nav = {} }: { view: PanelView; nav?: P
   useEffect(() => {
     if (anchor !== null && ready) document.getElementById(anchor)?.scrollIntoView({ block: "center" });
   }, [anchor, ready]);
-  if (view.kind === "error") return <Notice mark="fail" text={view.detail} />;
-  if (view.kind === "unavailable")
-    return (
-      <Notice
-        mark={unavailableTone(view.reason) === "progress" ? "progress" : "fail"}
-        text={view.message ?? view.reason}
-      />
-    );
-  return <Report report={view.report} nav={nav} />;
+  if (view.kind === "ready") return <Report report={view.report} nav={nav} />;
+  return <Notice text={notice(view)} onRetry={nav.onRetry} />;
 }
 
-function Notice({ mark, text }: { mark: MarkKind; text: string }) {
+function Notice({ text, onRetry }: { text: NoticeText; onRetry: (() => void) | undefined }) {
   return (
     <section aria-label="核验结果" className={styles.panel}>
-      <p role="status" className={styles.notice}>
-        <Mark kind={mark} />
-        {text}
-      </p>
+      <div role="status" className={styles.unavailable}>
+        <p className={styles.notice}>
+          <Mark kind={text.tone} />
+          <strong>{text.title}</strong>
+        </p>
+        <p>{text.why}</p>
+        {text.detail && <p className={styles.cause}>{text.detail}</p>}
+        <p>{text.todo}</p>
+        {onRetry && (
+          <button type="button" onClick={onRetry}>
+            重新查询
+          </button>
+        )}
+      </div>
     </section>
   );
 }
@@ -225,14 +243,10 @@ function Finding({ f }: { f: FindingView }) {
         {state.mark ? <Mark kind={state.mark} /> : <span className={styles.blank} />}
         <span className={styles.name}>{f.rule.name}</span>
         <span>{state.text}</span>
+        {f.baseline && <span className={styles.baseline}>{BASELINE[f.baseline](f.state)}</span>}
         <span className={styles.sub}>{f.reason}</span>
       </p>
-      {f.measure && (
-        <p className={styles.detail}>
-          测得 {f.measure.value} {f.measure.unit}，限值 {f.measure.limit} {f.measure.unit}，余量{" "}
-          {f.measure.margin} {f.measure.unit}
-        </p>
-      )}
+      {f.measure && <p className={styles.detail}>{measureText(f.measure)}</p>}
       {f.objects.length > 0 && (
         <p className={styles.detail}>
           {[...byLabel(f.objects)].map(([label, places]) => (

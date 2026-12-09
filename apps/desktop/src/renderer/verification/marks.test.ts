@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { COVERAGE, STATE } from "./marks";
+import { BASELINE, COVERAGE, STATE } from "./marks";
 
 const css = readFileSync(join(__dirname, "../Mark.module.css"), "utf8");
 
@@ -28,5 +28,16 @@ describe("标记", () => {
       .filter((m) => m !== null);
     expect(new Set(marks).size).toBe(marks.length);
     expect(STATE.inapplicable.mark).toBeNull();
+  });
+});
+
+describe("基线标记", () => {
+  it("协议现有的四个值各有说法，不借通过、失败的字", () => {
+    const texts = Object.values(BASELINE).map((text) => text("fail"));
+    expect(texts).toEqual(["新增", "未变", "变差", "已消失"]);
+  });
+
+  it("说法不随发现的状态变（`improved` 加进协议后才按这次通不通过分两种说法）", () => {
+    for (const text of Object.values(BASELINE)) expect(text("pass")).toBe(text("insufficient"));
   });
 });

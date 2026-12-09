@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { checkTree, coverageGroups, findingActions, gateLine, unavailableTone } from "./derive";
+import { checkTree, coverageGroups, findingActions, gateLine, notice } from "./derive";
 import { BLOCKED, FINDINGS, PASSED } from "./fixtures";
-import type { FindingView, ReportView } from "./model";
+import type { FindingView, ReportView, UnavailableReason } from "./model";
 
 const byId = (id: string): FindingView => {
   const f = FINDINGS.find((x) => x.id === id);
@@ -121,11 +121,55 @@ describe("入口", () => {
   });
 });
 
-describe("报告不可用", () => {
-  it("计算中、等快照、交出中、交回后重算是进行中，没有工程、核验出错是失败", () => {
-    const reasons = ["computing", "awaitingSnapshot", "releasing", "reclaiming"] as const;
-    expect(reasons.map(unavailableTone)).toEqual(["progress", "progress", "progress", "progress"]);
-    expect(unavailableTone("noProject")).toBe("fail");
-    expect(unavailableTone("coreError")).toBe("fail");
+describe("报告拿不到", () => {
+  const reasons: UnavailableReason[] = [
+    "computing",
+    "awaitingSnapshot",
+    "releasing",
+    "reclaiming",
+    "noProject",
+    "coreError",
+  ];
+
+  it("每种不可用原因都写清哪一步、为什么、能做什么：不空白，也不说通过", () => {
+    for (const reason of reasons) {
+      const n = notice({ kind: "unavailable", reason });
+      expect([reason, n.title, n.why, n.todo].every((t) => t.length > 0)).toBe(true);
+      expect(`${n.title}${n.why}${n.todo}`).not.toMatch(/通过|可以定稿/);
+    }
+  });
+
+  it("计算中、等快照、交出中、交回后重算是进行中；没有工程、核验出错是失败", () => {
+    expect(reasons.map((reason) => notice({ kind: "unavailable", reason }).tone)).toEqual([
+      "progress",
+      "progress",
+      "progress",
+      "progress",
+      "fail",
+      "fail",
+    ]);
+  });
+
+  it("没有工程说「还没有工程」，没有工程不是核验失败", () => {
+    expect(notice({ kind: "unavailable", reason: "noProject" }).title).toBe("还没有工程，没法核验");
+  });
+
+  it("核心给的原话原样带上，没给就不带", () => {
+    expect(notice({ kind: "unavailable", reason: "coreError", message: "包 power 加载失败" }).detail).toBe(
+      "包 power 加载失败",
+    );
+    expect("detail" in notice({ kind: "unavailable", reason: "coreError" })).toBe(false);
+  });
+
+  it("功能未接入、连不上、核心拒绝各是各的说法，都是失败，都带原话", () => {
+    const views = (["notWired", "connection", "failed"] as const).map((cause) =>
+      notice({ kind: "error", cause, detail: "原话" }),
+    );
+    expect(new Set(views.map((n) => n.title)).size).toBe(3);
+    expect(views.map((n) => [n.tone, n.detail])).toEqual([
+      ["fail", "原话"],
+      ["fail", "原话"],
+      ["fail", "原话"],
+    ]);
   });
 });
