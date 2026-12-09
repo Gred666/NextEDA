@@ -113,6 +113,17 @@ fn copy_project(src: &Path, dst: &Path, hashes: &Hashes) -> Result<()> {
 }
 
 impl Project {
+    pub(crate) fn validate_output(&self, parent: &Path) -> Result<()> {
+        ensure!(
+            !parent.starts_with(self.manifest.parent().unwrap())
+                && self
+                    .source
+                    .as_ref()
+                    .is_none_or(|(src, _)| !parent.starts_with(src)),
+            "export directory must be outside project trees"
+        );
+        Ok(())
+    }
     pub fn board(&self) -> &str {
         self.target["board"].as_str().unwrap()
     }

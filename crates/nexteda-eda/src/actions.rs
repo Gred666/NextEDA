@@ -29,7 +29,7 @@ const MAX_ACTION_ARGS_BYTES: usize = 472;
 
 const READ: &str = "return {...await schematic(),...await pcb()};";
 
-fn action_args(target: &Value, changes: &[Change]) -> Result<Value> {
+pub(crate) fn action_args(target: &Value, changes: &[Change]) -> Result<Value> {
     let args = json!({"target":target,"changes":changes});
     let bytes = args.to_string().len();
     ensure!(
