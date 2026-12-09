@@ -40,7 +40,7 @@ export const FINDINGS: FindingView[] = [
     id: "f-mains-creepage",
     rule: { id: "power.mains-creepage", name: "市电爬电距离", version: "1.0.0" },
     pack: POWER,
-    severity: "blocking",
+    severity: "blocker",
     state: "fail",
     reason: "L 和 3V3 之间爬电距离 2.1 mm，要求 ≥ 3.0 mm",
     objects: [part("J1", "顶层")],

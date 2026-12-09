@@ -4,6 +4,7 @@ import {
   type NextedaBridge,
   SESSION_CHANNEL,
   type SessionEvent,
+  VERIFICATION_CHANNEL,
 } from "../shared/bridge";
 
 const bridge: NextedaBridge = {
@@ -21,6 +22,10 @@ const bridge: NextedaBridge = {
         ipcRenderer.off(SESSION_CHANNEL.event, forward);
       };
     },
+  },
+  verification: {
+    projectCurrent: () => ipcRenderer.invoke(VERIFICATION_CHANNEL.projectCurrent),
+    report: (params) => ipcRenderer.invoke(VERIFICATION_CHANNEL.report, params),
   },
 };
 

@@ -2,13 +2,16 @@
 import type {
   Approval,
   CoreEvent,
+  CurrentProject,
   Decision,
   Empty,
   Id,
+  ProjectRef,
   StartTurn,
   ThreadStarted,
   TurnRef,
   TurnStarted,
+  VerificationReportResult,
 } from "../protocol/generated";
 
 export const CORE_VERSION_CHANNEL = "core:version";
@@ -18,6 +21,11 @@ export const SESSION_CHANNEL = {
   turnCancel: "session:turn-cancel",
   answer: "session:answer",
   event: "session:event",
+} as const;
+
+export const VERIFICATION_CHANNEL = {
+  projectCurrent: "verification:project-current",
+  report: "verification:report",
 } as const;
 
 export type CoreVersion = { ok: true; version: string } | { ok: false; reason: string };
@@ -40,7 +48,14 @@ export interface SessionBridge {
   onEvent(listener: (event: SessionEvent) => void): () => void;
 }
 
+/** 核验查询，走和会话同一条核心连接；没有连接时先拉起核心并握手，不用先开线程 */
+export interface VerificationBridge {
+  projectCurrent(): Promise<Outcome<CurrentProject>>;
+  report(params: ProjectRef): Promise<Outcome<VerificationReportResult>>;
+}
+
 export interface NextedaBridge {
   coreVersion(): Promise<CoreVersion>;
   session: SessionBridge;
+  verification: VerificationBridge;
 }

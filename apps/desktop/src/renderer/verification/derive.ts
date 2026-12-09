@@ -156,5 +156,5 @@ export function findingActions(f: FindingView): { actions: FindingAction[]; note
 
 /** 报告不可用时：还在路上的显示进行中，别的显示失败 */
 export function unavailableTone(reason: UnavailableReason): "progress" | "fail" {
-  return reason === "noProject" ? "fail" : "progress";
+  return reason === "noProject" || reason === "coreError" ? "fail" : "progress";
 }

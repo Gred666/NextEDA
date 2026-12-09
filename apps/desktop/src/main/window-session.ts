@@ -3,6 +3,7 @@ import {
   type Decision,
   type Id,
   PROTOCOL_VERSION,
+  type ProjectRef,
   type Reply,
   type StartTurn,
   type TurnRef,
@@ -81,6 +82,8 @@ export function windowSession(contents: WebContents, resolve: CoreResolver) {
 
   return {
     startThread: () => run((s) => s.request("thread/start", {}), true),
+    projectCurrent: () => run((s) => s.request("project/current", {}), true),
+    verificationReport: (params: ProjectRef) => run((s) => s.request("verification/report", params), true),
     startTurn: (params: StartTurn) => run((s) => s.request("turn/start", params)),
     cancelTurn: (params: TurnRef) => run((s) => s.request("turn/cancel", params)),
     answer(id: Id, decision: Decision): void {

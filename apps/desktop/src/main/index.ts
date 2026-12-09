@@ -1,7 +1,12 @@
 import { join } from "node:path";
 import { app, BrowserWindow, type IpcMainInvokeEvent, ipcMain } from "electron";
 import type { Decision } from "../protocol/generated";
-import { CORE_VERSION_CHANNEL, type CoreVersion, SESSION_CHANNEL } from "../shared/bridge";
+import {
+  CORE_VERSION_CHANNEL,
+  type CoreVersion,
+  SESSION_CHANNEL,
+  VERIFICATION_CHANNEL,
+} from "../shared/bridge";
 import { type CoreCommand, coreArg, coreCommand, MOCK_CORE, probeVersion } from "./core";
 import { BAD_PARAMS, fields, isText, ownPage, turnParams } from "./guard";
 import { windowSession } from "./window-session";
@@ -88,6 +93,16 @@ ipcMain.handle(SESSION_CHANNEL.turnCancel, (event, params: unknown) => {
   if (!session) return { ok: false, reason: REJECTED };
   const p = fields(params, ["threadId", "turnId"]);
   return p ? session.cancelTurn({ threadId: p.threadId, turnId: p.turnId }) : BAD_PARAMS;
+});
+ipcMain.handle(
+  VERIFICATION_CHANNEL.projectCurrent,
+  (event) => sessionOf(event)?.projectCurrent() ?? { ok: false, reason: REJECTED },
+);
+ipcMain.handle(VERIFICATION_CHANNEL.report, (event, params: unknown) => {
+  const session = sessionOf(event);
+  if (!session) return { ok: false, reason: REJECTED };
+  const p = fields(params, ["projectId"]);
+  return p ? session.verificationReport({ projectId: p.projectId }) : BAD_PARAMS;
 });
 const DECISIONS: readonly Decision[] = ["allow", "deny"];
 ipcMain.on(SESSION_CHANNEL.answer, (event, id: unknown, decision: unknown) => {

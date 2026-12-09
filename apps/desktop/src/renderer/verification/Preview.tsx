@@ -10,9 +10,9 @@ export const VIEWS: Record<string, PanelView> = {
   passed: { kind: "ready", report: PASSED },
   historical: { kind: "ready", report: HISTORICAL },
   mismatch: { kind: "ready", report: { ...BLOCKED, gate: { ...BLOCKED.gate, verdict: "pass" } } },
-  computing: { kind: "unavailable", reason: "computing", text: "正在核验…" },
-  reclaiming: { kind: "unavailable", reason: "reclaiming", text: "交回后重新核验中…" },
-  noProject: { kind: "unavailable", reason: "noProject", text: "还没打开工程" },
+  computing: { kind: "unavailable", reason: "computing", message: "正在核验…" },
+  reclaiming: { kind: "unavailable", reason: "reclaiming", message: "交回后重新核验中…" },
+  noProject: { kind: "unavailable", reason: "noProject", message: "还没打开工程" },
 };
 
 export function verificationPreview(name: string): ReactNode {

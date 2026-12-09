@@ -55,10 +55,13 @@ export function VerificationPanel({ view, nav = {} }: { view: PanelView; nav?: P
   useEffect(() => {
     if (anchor !== null && ready) document.getElementById(anchor)?.scrollIntoView({ block: "center" });
   }, [anchor, ready]);
-  if (view.kind === "error") return <Notice mark="fail" text={view.text} />;
+  if (view.kind === "error") return <Notice mark="fail" text={view.detail} />;
   if (view.kind === "unavailable")
     return (
-      <Notice mark={unavailableTone(view.reason) === "progress" ? "progress" : "fail"} text={view.text} />
+      <Notice
+        mark={unavailableTone(view.reason) === "progress" ? "progress" : "fail"}
+        text={view.message ?? view.reason}
+      />
     );
   return <Report report={view.report} nav={nav} />;
 }
