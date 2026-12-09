@@ -5,28 +5,19 @@ import type {
   Decision,
   DesktopRequest,
   DesktopResult,
-  Empty,
+  DesktopResultByMethod,
   FromCore,
   FromDesktop,
   Id,
-  Negotiated,
   Reply,
-  ThreadStarted,
-  TurnStarted,
 } from "../protocol/generated";
 import { RpcErrorCode } from "../protocol/generated";
 import type { CoreCommand } from "./core";
 
 type Method = DesktopRequest["method"];
 type ParamsOf<M extends Method> = Extract<DesktopRequest, { method: M }>["params"];
-// 成功结果要按待处理请求的方法解释（docs/协议.md），生成物没有这张表；约束保证每个方法都有、结果都是生成类型
-type ByMethod<T extends Record<Method, DesktopResult>> = T;
-type ResultOf = ByMethod<{
-  initialize: Negotiated;
-  "thread/start": ThreadStarted;
-  "turn/start": TurnStarted;
-  "turn/cancel": Empty;
-}>;
+// 成功结果按待处理请求的方法解释（docs/协议.md）；方法到结果的表由 Rust 生成，加方法时只有用到它的地方要跟着改
+type ResultOf = DesktopResultByMethod;
 
 // 新版核心可能发 v1 不认识的方法；键受生成类型约束，协议加了事件这里不补就编译不过
 const EVENT_METHODS: Record<CoreEvent["method"], true> = {
