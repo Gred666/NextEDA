@@ -44,9 +44,11 @@ e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再
 
 #54 正文里写「再拆就是第三层堆叠」，不对：先合一半、再基于 `main` 开下一半是顺序 PR，不算堆叠。堆叠指一个 PR 以另一个没合入的 PR 分支为 base。以后超 400 行要说明时，只拿「拆开后哪一半测不了、演示不了」当理由，不拿堆叠层数当理由。
 
-## Windows 上 `git worktree remove` 删不掉装过依赖的工作区（2026-12-09）
+## Windows 上 `git worktree remove` 删不掉装过依赖的工作区，固定用一个工作区（2026-12-09）
 
-装过 `pnpm install` 的工作区，`git worktree remove` 会报「Directory not empty」：工作区登记已经撤掉，目录还留着（`node_modules` 里的链接没删干净）。确认已经不在 `git worktree list` 里之后，直接 `rm -rf` 那个目录，再 `git worktree prune`、`git branch -D`。
+根因：pnpm 在 Windows 上用 junction（目录联接）把依赖链进 `node_modules`，`git worktree remove` 删不掉含 junction 的目录，报「Directory not empty」。工作区登记已经撤掉，文件夹却留下一半。Claude Code 的安全检查不让 agent 用 `rm -rf` 删这种目录，每次只能请用户手动清。
+
+做法：不再给每个 PR 新开工作区。桌面端固定用一个开发工作区（`D:/Resonance-claude-verify`），新 PR 在里面 `git fetch` 后 `git switch -c claude/<issue>-<名> origin/main`，`node_modules` 直接复用，也省了每次重装。已有的工作区不用了，先 `git worktree remove`，删不干净的文件夹报给用户清，agent 自己不删。
 
 ## 按用户安装的目录名来自包名，不是 productName（2026-12-09）
 
