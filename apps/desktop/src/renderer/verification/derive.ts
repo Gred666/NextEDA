@@ -1,5 +1,13 @@
 // 从视图模型派生面板要显示的东西。都是纯函数：只分组、排序、核对，不替核心下结论。
-import type { CoverageView, FindingState, FindingView, ReportView, UnavailableReason } from "./model";
+import type {
+  CoverageView,
+  ErrorCause,
+  FindingState,
+  FindingView,
+  PanelView,
+  ReportView,
+  UnavailableReason,
+} from "./model";
 
 export type GateItemKind =
   | "unwaivedFailures"
@@ -154,7 +162,75 @@ export function findingActions(f: FindingView): { actions: FindingAction[]; note
   return { actions: [], note: f.waiverBlockedReason ?? "核心没给不能豁免的原因" };
 }
 
-/** 报告不可用时：还在路上的显示进行中，别的显示失败 */
-export function unavailableTone(reason: UnavailableReason): "progress" | "fail" {
-  return reason === "noProject" || reason === "coreError" ? "fail" : "progress";
+export interface Notice {
+  /** ↻ 还在路上，▲ 没有结果也不会自己来 */
+  tone: "progress" | "fail";
+  /** 哪一步不可用 */
+  title: string;
+  /** 为什么 */
+  why: string;
+  /** 用户能做什么 */
+  todo: string;
+  /** 核心或连接给的原话，没有就不显示 */
+  detail?: string;
+}
+
+const RETRY = "稍后点「重新查询」。";
+
+// 键受生成类型约束：协议加了原因，这里不补就编译不过
+const UNAVAILABLE: Record<UnavailableReason, Omit<Notice, "detail">> = {
+  computing: { tone: "progress", title: "正在核验", why: "核心正在计算这份工程的结果。", todo: RETRY },
+  awaitingSnapshot: {
+    tone: "progress",
+    title: "等待工程快照",
+    why: "核心还在读取工程的当前内容，读完才能核验。",
+    todo: RETRY,
+  },
+  releasing: { tone: "progress", title: "正在把工程交给你", why: "交出期间核验暂停。", todo: RETRY },
+  reclaiming: {
+    tone: "progress",
+    title: "正在重新核验",
+    why: "你改完交回了工程，核心正在按新内容重新核验。",
+    todo: RETRY,
+  },
+  noProject: {
+    tone: "fail",
+    title: "还没有工程，没法核验",
+    why: "核心这条连接上没有绑定工程，没有东西可以核验。",
+    todo: "打开一个工程后再点「重新查询」。工程的打开入口还在接入核心。",
+  },
+  coreError: {
+    tone: "fail",
+    title: "核验失败",
+    why: "核心在核验时出错了。",
+    todo: "点「重新查询」重试；还是失败，把下面核心给的原因反馈给开发者。",
+  },
+};
+
+const ERROR: Record<ErrorCause, Omit<Notice, "detail">> = {
+  notWired: {
+    tone: "fail",
+    title: "核验功能未接入",
+    why: "这个核心不认识核验查询：它比桌面旧，或者是演示用的 mock 核心。",
+    todo: "换用带核验功能的核心：用 --core=<核心可执行文件> 启动。",
+  },
+  connection: {
+    tone: "fail",
+    title: "没连上核心",
+    why: "桌面和核心之间的连接没建起来或断了，查不了核验结果。",
+    todo: "确认核心可执行文件能运行，再点「重新查询」，会重新拉起核心。",
+  },
+  failed: {
+    tone: "fail",
+    title: "核验查询失败",
+    why: "核心拒绝了这次查询。",
+    todo: "点「重新查询」重试。",
+  },
+};
+
+/** 报告拿不到时给人看的三句话：哪一步、为什么、能做什么。没有报告的状态都不能显示成空白或通过 */
+export function notice(view: Exclude<PanelView, { kind: "ready" }>): Notice {
+  if (view.kind === "unavailable")
+    return { ...UNAVAILABLE[view.reason], ...(view.message && { detail: view.message }) };
+  return { ...ERROR[view.cause], detail: view.detail };
 }

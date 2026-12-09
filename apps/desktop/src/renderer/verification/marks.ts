@@ -1,6 +1,6 @@
 // 发现四态和覆盖四档各用哪个标记（docs/桌面端M1交互.md「共同约定」的标记表）。同一个形状只有一种意思。
 import type { MarkKind } from "../Mark";
-import type { CoverageStatus, FindingState } from "./model";
+import type { BaselineState, CoverageStatus, FindingState } from "./model";
 
 export const STATE: Record<FindingState, { mark: MarkKind | null; text: string }> = {
   pass: { mark: "pass", text: "通过" },
@@ -16,4 +16,13 @@ export const COVERAGE: Record<CoverageStatus, { mark: MarkKind; text: string }> 
   partial: { mark: "partial", text: "部分覆盖" },
   blind: { mark: "blind", text: "没覆盖" },
   disabled: { mark: "off", text: "已关闭" },
+};
+
+// 和导入基线比的结果。键受生成类型约束：协议加了值（`improved`，#84 的决定）只在这里补一行：
+// 变好且这次通过显示「已修复」，变好但还没通过显示「变好了，仍没通过」。没有基线时发现不带这个字段，不显示标记。
+export const BASELINE: Record<BaselineState, (state: FindingState) => string> = {
+  new: () => "新增",
+  unchanged: () => "未变",
+  worsened: () => "变差",
+  absent: () => "已消失",
 };

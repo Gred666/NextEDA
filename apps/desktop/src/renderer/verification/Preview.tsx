@@ -9,10 +9,23 @@ export const VIEWS: Record<string, PanelView> = {
   blocked: { kind: "ready", report: BLOCKED },
   passed: { kind: "ready", report: PASSED },
   historical: { kind: "ready", report: HISTORICAL },
+  baseline: {
+    kind: "ready",
+    report: {
+      ...BLOCKED,
+      findings: BLOCKED.findings.map((f, i) => {
+        const baseline = (["new", "unchanged", "worsened", "absent"] as const)[i];
+        return baseline ? { ...f, baseline } : f;
+      }),
+    },
+  },
   mismatch: { kind: "ready", report: { ...BLOCKED, gate: { ...BLOCKED.gate, verdict: "pass" } } },
-  computing: { kind: "unavailable", reason: "computing", message: "正在核验…" },
-  reclaiming: { kind: "unavailable", reason: "reclaiming", message: "交回后重新核验中…" },
-  noProject: { kind: "unavailable", reason: "noProject", message: "还没打开工程" },
+  computing: { kind: "unavailable", reason: "computing" },
+  reclaiming: { kind: "unavailable", reason: "reclaiming" },
+  noProject: { kind: "unavailable", reason: "noProject" },
+  coreError: { kind: "unavailable", reason: "coreError", message: "规则包 power 加载失败：版本不匹配" },
+  notWired: { kind: "error", cause: "notWired", detail: "桌面不支持 verification/report" },
+  connection: { kind: "error", cause: "connection", detail: "核心启动失败：spawn nexteda-core ENOENT" },
 };
 
 export function verificationPreview(name: string): ReactNode {
@@ -20,7 +33,7 @@ export function verificationPreview(name: string): ReactNode {
   if (!view) return null;
   return (
     <div style={{ height: "100vh", overflowY: "auto", background: "var(--bg)" }}>
-      <VerificationPanel view={view} />
+      <VerificationPanel view={view} nav={{ onRetry: () => undefined }} />
     </div>
   );
 }
