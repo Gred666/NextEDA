@@ -122,7 +122,7 @@ check_paths() {
           bad=1
         fi
         ;;
-      apps/*|package.json|pnpm-*|.github/workflows/ci-desktop.yml|sidecar/*|.github/workflows/ci-sidecar.yml)
+      apps/*|package.json|pnpm-*|.github/workflows/ci-desktop.yml|sidecar/*|.github/workflows/ci-sidecar.yml|packs/*|testcases/*)
         if [[ $writer != "claude" && $has_delegated -ne 1 ]]; then
           echo "::error::${file} 归 Claude Code 负责（当前分支写者：${writer}，见 AGENTS.md「谁负责哪块」）"
           bad=1
@@ -131,12 +131,6 @@ check_paths() {
       crates/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/ci-core.yml)
         if [[ $writer != "codex" && $has_delegated -ne 1 ]]; then
           echo "::error::${file} 归 Codex 负责（当前分支写者：${writer}，见 AGENTS.md「谁负责哪块」）"
-          bad=1
-        fi
-        ;;
-      packs/*|testcases/*)
-        if [[ $writer != "antigravity" && $has_delegated -ne 1 ]]; then
-          echo "::error::${file} 归 Antigravity 负责（当前分支写者：${writer}，见 AGENTS.md「谁负责哪块」）"
           bad=1
         fi
         ;;
