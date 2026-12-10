@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="256" height="256">
+  <title>NextEDA</title>
+  <!-- 应用图标：铜绿底是唯一主色，走线和两个焊盘都用白；亮、暗任务栏上都靠底色立住 -->
+  <rect width="24" height="24" rx="5.5" fill="#03696A"/>
+  <path d="M7.3 14.1 9.4 16.2h1.8l6.6-6.6" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="5.8" cy="12.6" r="2.1" fill="none" stroke="#FFFFFF" stroke-width="1.6"/>
+  <circle cx="17.8" cy="9.6" r="2.6" fill="#FFFFFF"/>
+</svg>

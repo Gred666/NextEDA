@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <title>NextEDA</title>
+  <!-- 暗色背景用：墨换成 on-surface 暗色值，焊盘换成 primary 暗色值 -->
+  <path d="M6.7 14.7 9 17h2l8-8" fill="none" stroke="#DFE3E3" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="5" cy="13" r="2.4" fill="none" stroke="#DFE3E3" stroke-width="1.8"/>
+  <circle cx="19" cy="9" r="3" fill="#77D6D5"/>
+</svg>

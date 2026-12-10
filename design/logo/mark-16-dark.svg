@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <title>NextEDA</title>
+  <path d="M4.6 10.1 6 11.5h1.5L13 6" fill="none" stroke="#DFE3E3" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="3.2" cy="8.7" r="1.9" fill="none" stroke="#DFE3E3" stroke-width="1.5"/>
+  <circle cx="13" cy="6" r="2.4" fill="#77D6D5"/>
+</svg>
