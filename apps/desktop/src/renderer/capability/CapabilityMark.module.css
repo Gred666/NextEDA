@@ -8,27 +8,27 @@
 
 /* 本机已核：实线、实心 */
 .verified {
-  border: 1.5px solid var(--acc);
-  background: var(--acc);
+  border: 1.5px solid var(--color-primary);
+  background: var(--color-primary);
 }
 
 /* 在场，还没探过：虚线空心 */
 .present {
-  border: 1.5px dashed var(--sub);
+  border: 1.5px dashed var(--color-on-surface-variant);
 }
 
 /* 只有适配器的声明，本机还没查：点线空心 */
 .declared {
-  border: 1.5px dotted var(--sub);
+  border: 1.5px dotted var(--color-on-surface-variant);
 }
 
 /* 探过没过：琥珀虚线加一道斜杠 */
 .failed {
-  border: 1.5px dashed var(--est);
+  border: 1.5px dashed var(--color-insufficient);
   background: linear-gradient(
     to top right,
     transparent calc(50% - 0.75px),
-    var(--est) 0 calc(50% + 0.75px),
+    var(--color-insufficient) 0 calc(50% + 0.75px),
     transparent 0
   );
 }
@@ -37,5 +37,5 @@
 .undeclared {
   height: 0;
   align-self: center;
-  border-top: 1.5px solid var(--sub);
+  border-top: 1.5px solid var(--color-on-surface-variant);
 }

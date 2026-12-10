@@ -5,13 +5,14 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { Mark, type MarkKind } from "./Mark";
 import { Conversation } from "./session/Conversation";
 import { useSession } from "./session/store";
+import { TitleBar, ViewTabs } from "./shell/TitleBar";
 import { VerificationPage } from "./verification/Page";
 
 type View = "conversation" | "verification";
-const VIEWS: [View, string][] = [
+const VIEWS = [
   ["conversation", "对话"],
   ["verification", "核验"],
-];
+] as const;
 
 export function App() {
   const [core, setCore] = useState<CoreVersion | null>(null);
@@ -32,23 +33,10 @@ export function App() {
 
   return (
     <div className={styles.shell}>
-      <header className={styles.bar}>
-        <span className={styles.name}>NextEDA</span>
-        <nav aria-label="视图" className={styles.views}>
-          {VIEWS.map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              className={styles.view}
-              aria-current={view === key ? "page" : undefined}
-              onClick={() => setView(key)}
-            >
-              {label}
-            </button>
-          ))}
-        </nav>
+      <TitleBar>
+        <ViewTabs views={VIEWS} current={view} onSelect={setView} />
         <CoreStatus core={core} closed={closed} />
-      </header>
+      </TitleBar>
       <main className={styles.main}>
         {/* 对话一直挂着：核心的事件由它订阅，切到核验页时不能丢 */}
         <div className={styles.page} hidden={view !== "conversation"}>
@@ -78,7 +66,7 @@ function CoreStatus({ core, closed }: { core: CoreVersion | null; closed: string
 
 function Status({ mark, text }: { mark: MarkKind; text: string }) {
   return (
-    <span role="status" className={styles.status}>
+    <span role="status" className={styles.status} title={text}>
       <Mark kind={mark} />
       {text}
     </span>

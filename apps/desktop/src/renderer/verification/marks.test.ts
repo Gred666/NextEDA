@@ -18,8 +18,8 @@ describe("标记", () => {
     expect(Object.values(COVERAGE).map((c) => c.mark)).not.toContain("pass");
   });
 
-  it("绿色（--pass）只在 ● 上用，覆盖条和 ⊘ 都不用", () => {
-    expect(selectorsUsing("--pass")).toEqual([".pass"]);
+  it("绿色（--color-pass）只在 ● 上用，覆盖条和 ⊘ 都不用", () => {
+    expect(selectorsUsing("--color-pass")).toEqual([".pass"]);
   });
 
   it("发现四态和覆盖四档的形状互不重复，「不适用」不配形状", () => {

@@ -16,17 +16,17 @@ const rules = new Map(
 
 describe("能力状态的形状（#101）", () => {
   it("不用绿色，也不用圆：不和核验四态的 ● 混", () => {
-    expect(css).not.toContain("--pass");
+    expect(css).not.toContain("--color-pass");
     expect(css).not.toContain("border-radius");
   });
 
   it("只有「本机已核」是实线实心，声明和在场画虚线", () => {
     expect(rules.get(".verified")).toMatch(/border:[^;]*\bsolid\b/);
-    expect(rules.get(".verified")).toContain("background: var(--acc)");
+    expect(rules.get(".verified")).toContain("background: var(--color-primary)");
     expect(rules.get(".present")).toContain("dashed");
     expect(rules.get(".declared")).toContain("dotted");
     for (const sel of [".present", ".declared", ".failed", ".undeclared"])
-      expect(rules.get(sel)).not.toMatch(/background:\s*var\(--acc\)/);
+      expect(rules.get(sel)).not.toMatch(/background:\s*var\(--color-primary\)/);
   });
 
   it("探过没过和还没探过的虚线样式不同", () => {

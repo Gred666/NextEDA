@@ -2,6 +2,7 @@
 // 外壳照正式界面的样子：顶栏右边是能力小标记，点开进能力页；能力页和核验面板之间能互相跳。
 // 数据来自 scenarios.ts 的 mock 剧本；协议合入后换成真数据源，这个外壳随之删掉，改挂进 App。
 import { type ReactNode, useEffect, useState } from "react";
+import { TitleBar } from "../shell/TitleBar";
 import { BLOCKED } from "../verification/fixtures";
 import type { CoverageKey, PanelView } from "../verification/model";
 import { VerificationPanel } from "../verification/Panel";
@@ -51,10 +52,11 @@ function Shell({ scenario, startOnVerification }: { scenario: string; startOnVer
 
   return (
     <div className={styles.shell}>
-      <header className={styles.bar}>
-        <span className={styles.name}>NextEDA</span>
-        <CapabilityBadge view={view} onOpen={() => setScreen({ name: "capability", focus: null })} />
-      </header>
+      <TitleBar>
+        <span className={styles.end}>
+          <CapabilityBadge view={view} onOpen={() => setScreen({ name: "capability", focus: null })} />
+        </span>
+      </TitleBar>
       <main className={styles.main}>
         {screen.name === "capability" ? (
           <>

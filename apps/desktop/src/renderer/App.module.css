@@ -2,48 +2,13 @@
   height: 100vh;
   display: flex;
   flex-direction: column;
-  background: var(--bg);
-  color: var(--ink);
+  background: var(--color-surface);
+  color: var(--color-on-surface);
 }
 
-.bar {
-  flex: none;
-  height: 40px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 0 12px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
-}
-
-.name {
-  font-weight: 600;
-}
-
-.views {
-  align-self: stretch;
-  display: flex;
-  gap: 4px;
-}
-
-.view {
-  padding: 0 10px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: none;
-  font: inherit;
-  color: var(--sub);
-  cursor: pointer;
-}
-
-.view[aria-current="page"] {
-  color: var(--ink);
-  border-bottom-color: var(--acc);
-}
-
+/* 顶栏最右（窗口按钮左边）：核心连没连上。窗口窄时省略号截断，全文在 title 里 */
 .status {
-  margin-left: auto;
+  margin-inline-start: auto;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -51,7 +16,8 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  color: var(--sub);
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
 }
 
 .main {
@@ -81,5 +47,5 @@
 
 .crash {
   padding: 12px;
-  color: var(--fail);
+  color: var(--color-fail);
 }
