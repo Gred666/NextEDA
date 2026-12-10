@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NextEDA 视觉方向</title>
+<style>
+  :root {
+    --page: #f4f4f5; --paper: #ffffff; --ink: #0b0b0c; --ink2: #55555c; --ink3: #8b8b93; --rule: #e3e3e6;
+    --sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", -apple-system, "PingFang SC", system-ui, sans-serif;
+    --display: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", -apple-system, "PingFang SC", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.6 var(--sans); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 56px 32px 96px; }
+  h1 { font: 600 34px/1.15 var(--display); letter-spacing: -0.02em; margin: 0 0 10px; }
+  .lede { color: var(--ink2); max-width: 64ch; margin: 0; }
+  h2 { font: 600 20px/1.3 var(--display); letter-spacing: -0.01em; margin: 72px 0 6px; }
+  .h2s { color: var(--ink2); margin: 0 0 28px; max-width: 70ch; }
+
+  /* 配色方向 */
+  .dir { background: var(--paper); border: 1px solid var(--rule); border-radius: 14px; padding: 28px; margin-bottom: 28px; }
+  .dir-head { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+  .dir-name { font: 600 22px/1.2 var(--display); letter-spacing: -0.01em; }
+  .dir-tag { color: var(--ink3); font-size: 13px; }
+  .rec { font-size: 13px; font-weight: 600; color: var(--ink); border-bottom: 2px solid currentColor; }
+  .dir-idea { color: var(--ink2); margin: 8px 0 18px; max-width: 72ch; }
+  .sw { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 22px; }
+  .sw span { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink2); padding-right: 10px; }
+  .sw i { width: 22px; height: 22px; border-radius: 6px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.08); }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  @media (max-width: 980px) { .pair { grid-template-columns: 1fr; } }
+
+  /* 模拟窗口：颜色全部来自 --c-* */
+  .win { border-radius: 10px; overflow: hidden; background: var(--c-canvas); color: var(--c-ink); box-shadow: 0 0 0 1px var(--c-frame), 0 12px 32px -12px rgba(0,0,0,.25); font: 13px/1.55 var(--sans); }
+  .tb { height: 40px; display: flex; align-items: center; gap: 18px; padding: 0 0 0 14px; background: var(--c-bar); border-bottom: 1px solid var(--c-line); }
+  .brand { display: inline-flex; align-items: center; gap: 8px; font: 600 14px/1 var(--display); letter-spacing: -0.01em; color: var(--c-ink); }
+  .tabs { display: flex; gap: 2px; height: 100%; }
+  .tabs span { display: inline-flex; align-items: center; padding: 0 10px; color: var(--c-ink2); position: relative; }
+  .tabs .on { color: var(--c-ink); font-weight: 600; }
+  .tabs .on::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--c-indicator); }
+  .core { margin-left: auto; display: inline-flex; align-items: center; gap: 7px; color: var(--c-ink2); font-size: 12px; }
+  .core i { width: 6px; height: 6px; border-radius: 50%; background: var(--c-pass); }
+  .wc { display: flex; height: 100%; }
+  .wc svg { width: 44px; height: 40px; stroke: var(--c-ink2); }
+  .body { padding: 18px 22px 20px; display: grid; gap: 14px; }
+  .gate { display: grid; gap: 2px; padding: 0 0 14px; border-bottom: 1px solid var(--c-line); }
+  .gate-h { display: flex; align-items: center; gap: 8px; font: 600 17px/1.3 var(--display); letter-spacing: -0.01em; }
+  .gate-s { color: var(--c-ink2); }
+  .gate-s b { color: var(--c-ink); font-weight: 600; }
+  .sec { display: flex; align-items: baseline; gap: 10px; }
+  .sec-h { font-weight: 600; }
+  .sec-c { color: var(--c-ink3); font-size: 12px; }
+  .rows { display: grid; }
+  .row { display: grid; grid-template-columns: 16px 1fr auto; gap: 10px; align-items: start; padding: 10px 0; border-top: 1px solid var(--c-line); }
+  .row:first-child { border-top: 0; padding-top: 0; }
+  .row .mk { margin-top: 3px; }
+  .rt { display: flex; gap: 8px; align-items: baseline; }
+  .rt b { font-weight: 600; }
+  .st { font-size: 12px; }
+  .st.fail { color: var(--c-fail); } .st.pass { color: var(--c-pass); } .st.insuf { color: var(--c-insuf); }
+  .rd { color: var(--c-ink2); }
+  .rn { color: var(--c-ink2); font-size: 12px; }
+  .rn em { font-style: normal; color: var(--c-fail); }
+  .src { color: var(--c-ink3); font-size: 12px; }
+  .src u { text-decoration: none; color: var(--c-link); }
+  button { font: 500 12px/1 var(--sans); height: 28px; padding: 0 12px; border-radius: 7px; cursor: default; }
+  .b1 { background: var(--c-primary); color: var(--c-on-primary); border: 0; }
+  .b2 { background: transparent; color: var(--c-ink); border: 1px solid var(--c-line2); }
+  .appr { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 9px; background: var(--c-raise); box-shadow: inset 0 0 0 1px var(--c-line); }
+  .appr p { margin: 0; flex: 1; }
+  .appr small { display: block; color: var(--c-ink3); font-size: 12px; }
+
+  /* 标志 */
+  .logos { display: grid; grid-template-columns: minmax(0, 620px); gap: 20px; }
+  @media (max-width: 980px) { .logos { grid-template-columns: 1fr; } }
+  .lg { background: var(--paper); border: 1px solid var(--rule); border-radius: 14px; overflow: hidden; }
+  .lg-hero { display: grid; place-items: center; height: 200px; background: #fff; border-bottom: 1px solid var(--rule); }
+  .lg-hero.dark { background: #0d0d0f; }
+  .lg-body { padding: 18px 20px 20px; }
+  .lg-name { font: 600 16px/1.3 var(--display); }
+  .lg-idea { color: var(--ink2); font-size: 13px; margin: 4px 0 14px; }
+  .sizes { display: flex; align-items: flex-end; gap: 14px; padding: 14px 0; border-top: 1px solid var(--rule); }
+  .sizes.dk { background: #0d0d0f; margin: 0 -20px; padding: 14px 20px; border: 0; }
+  .sizes small { display: block; font-size: 11px; color: var(--ink3); text-align: center; margin-top: 4px; }
+  .icons { display: flex; gap: 14px; align-items: flex-end; padding-top: 14px; border-top: 1px solid var(--rule); }
+  .lock { display: inline-flex; align-items: center; gap: 12px; font: 600 30px/1 var(--display); letter-spacing: -0.02em; }
+  .note { color: var(--ink2); font-size: 13px; margin-top: 28px; max-width: 80ch; }
+  .note li { margin: 4px 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>NextEDA 视觉方向 · 第二稿</h1>
+  <p class="lede">上一稿用整片铜绿做主色、两个圆加一个对勾做标志，显得廉价。这一稿换个思路：高级感主要来自克制，大面积用近黑白的中性色，颜色只出现在极少的地方，标志做成一个简单、精确的几何形。下面三个配色任选一个；标志只留了一个最站得住的，三个配色都用它。窗口里用的是现有界面的真实内容和系统字体，和装上以后看到的效果一致。</p>
+
+  <h2>配色</h2>
+  <p class="h2s">每个方向都给出亮色和暗色两版。核验状态（● 通过、▲ 失败、◌ 数据不足）的颜色单独成一组，不和品牌色混用。</p>
+  <div id="dirs"></div>
+
+  <h2>标志</h2>
+  <p class="h2s">取自高速布线的做法。下面画了 16、24、32、64 px 的实际渲染尺寸，放在亮色和暗色背景上，另附应用图标和字标组合，小尺寸用的是专门重画的版本。还试过两个：切了角的芯片轮廓看起来像 SIM 卡和价签，蛇形等长线看起来像两个手写的 m，都去掉了。</p>
+  <div class="logos" id="logos"></div>
+
+  <ul class="note">
+    <li>字体仍用系统字体（Windows 上是 Segoe UI 加微软雅黑 UI），不打包。打包西文显示字体会更精致一些，但要多 2 MB 左右，可以以后再定。</li>
+    <li>标志定下来后，正式使用前要做商标检索（第 9 类、第 42 类）。</li>
+  </ul>
+</div>
+
+<template id="tpl-win">
+  <div class="win">
+    <div class="tb">
+      <span class="brand"><span data-mark></span>NextEDA</span>
+      <nav class="tabs"><span>对话</span><span class="on">核验</span></nav>
+      <span class="core"><i></i>核心 0.1.0</span>
+      <span class="wc">
+        <svg viewBox="0 0 44 40" fill="none" stroke-width="1"><path d="M17 20.5h10"/></svg>
+        <svg viewBox="0 0 44 40" fill="none" stroke-width="1"><rect x="17.5" y="15.5" width="9" height="9" rx="1"/></svg>
+        <svg viewBox="0 0 44 40" fill="none" stroke-width="1"><path d="M17.5 15.5l9 9M26.5 15.5l-9 9"/></svg>
+      </span>
+    </div>
+    <div class="body">
+      <div class="gate">
+        <div class="gate-h"><span data-st="fail"></span>不能定稿</div>
+        <div class="gate-s"><b>2</b> 项失败未豁免 · <b>1</b> 项缺数据 · <b>1</b> 项没覆盖</div>
+      </div>
+      <div class="sec"><span class="sec-h">电源完整性</span><span class="sec-c">2 失败 · 1 数据不足 · 1 通过</span></div>
+      <div class="rows">
+        <div class="row">
+          <span class="mk" data-st="fail"></span>
+          <div>
+            <div class="rt"><b>LDO 压差</b><span class="st fail">失败</span></div>
+            <div class="rd">U2 输入 3.4 V 时压差不够，输出掉到 3.1 V</div>
+            <div class="rn">测得 0.30 V · 限值 0.45 V · 余量 <em>−0.15 V</em></div>
+            <div class="src"><u>U2 · 原理图 第 1 页</u></div>
+          </div>
+          <button class="b2">申请豁免</button>
+        </div>
+        <div class="row">
+          <span class="mk" data-st="insuf"></span>
+          <div>
+            <div class="rt"><b>LDO 结温</b><span class="st insuf">数据不足</span></div>
+            <div class="rd">缺 U2 的结到环境热阻 θJA</div>
+          </div>
+          <button class="b2">补数据</button>
+        </div>
+        <div class="row">
+          <span class="mk" data-st="pass"></span>
+          <div>
+            <div class="rt"><b>去耦电容</b><span class="st pass">通过</span></div>
+            <div class="rd">U2 输入、输出各 10 µF</div>
+          </div>
+          <span></span>
+        </div>
+      </div>
+      <div class="appr">
+        <p>将 R1 的阻值标注从 1 kΩ 改为 10 kΩ<small>工程副本 · 原理图第 1 页</small></p>
+        <button class="b2">拒绝</button>
+        <button class="b1">同意</button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script>
+// ---------- 配色 ----------
+const N = {
+  // 中性：不带色相的石墨灰
+  light: { canvas: "#ffffff", bar: "#f6f6f7", raise: "#fafafa", frame: "#dcdce0", line: "#ececef", line2: "#d4d4d9", ink: "#0b0b0c", ink2: "#56565d", ink3: "#8c8c94" },
+  dark:  { canvas: "#0e0e10", bar: "#141416", raise: "#17171a", frame: "#2a2a2f", line: "#222226", line2: "#34343a", ink: "#ededef", ink2: "#a3a3ab", ink3: "#74747c" },
+};
+const STATUS = {
+  light: { pass: "#16794f", fail: "#c4321f", insuf: "#a2620a" },
+  dark:  { pass: "#3fbf87", fail: "#f0745c", insuf: "#e0a43a" },
+};
+const DIRS = [
+  {
+    id: "graphite", name: "石墨", tag: "纯中性 · 无品牌色",
+    idea: "只有黑、白和几级灰。主按钮是墨色，当前页的下划线和焦点也是墨色，颜色只留给核验状态。最安静，也最不会过时；代价是没有一眼能认出的品牌色，辨识度全靠标志和字。",
+    light: { ...N.light, primary: "#0b0b0c", "on-primary": "#ffffff", indicator: "#0b0b0c", link: "#0b0b0c", accent: "#0b0b0c", ...STATUS.light },
+    dark:  { ...N.dark,  primary: "#ededef", "on-primary": "#0e0e10", indicator: "#ededef", link: "#ededef", accent: "#ededef", ...STATUS.dark },
+    swatch: [["墨", "#0b0b0c"], ["灰", "#56565d"], ["线", "#d4d4d9"], ["纸", "#ffffff"]],
+  },
+  {
+    id: "enig", name: "石墨 · 沉金", tag: "中性底 + 一点金", rec: true,
+    idea: "底子和「石墨」一样，只多一种颜色：沉金。沉金是高档电路板焊盘的表面处理，金色正是从这里来的。金只用在标志、当前页的下划线和焦点环上，按钮仍是墨色，所以不会显得俗气。比纯石墨多一点温度和辨识度。",
+    light: { ...N.light, primary: "#0b0b0c", "on-primary": "#ffffff", indicator: "#a8823a", link: "#0b0b0c", accent: "#a8823a", ...STATUS.light },
+    dark:  { ...N.dark,  primary: "#ededef", "on-primary": "#0e0e10", indicator: "#d2b26c", link: "#ededef", accent: "#d2b26c", ...STATUS.dark },
+    swatch: [["墨", "#0b0b0c"], ["沉金 · 亮", "#a8823a"], ["沉金 · 暗", "#d2b26c"], ["纸", "#ffffff"]],
+  },
+  {
+    id: "solder", name: "阻焊绿 · 沉金", tag: "深绿品牌色 + 金",
+    idea: "取电路板最典型的样子：深绿的阻焊层，白色丝印，金色焊盘。主按钮用很深的阻焊绿，接近墨色，所以和「通过」的绿色分得开；金色同样只做点缀。最有电路板的味道，但颜色也最重。",
+    light: { ...N.light, canvas: "#ffffff", bar: "#f4f6f5", frame: "#d6dcd9", line: "#e8ecea", line2: "#d0d7d3", primary: "#123d2e", "on-primary": "#ffffff", indicator: "#a8823a", link: "#123d2e", accent: "#a8823a", ...STATUS.light },
+    dark:  { ...N.dark, canvas: "#0c110f", bar: "#111816", raise: "#151d1a", frame: "#26302c", line: "#1d2622", line2: "#2e3934", ink2: "#a2b0aa", ink3: "#728079", primary: "#cfe3d9", "on-primary": "#0c110f", indicator: "#d2b26c", link: "#cfe3d9", accent: "#d2b26c", ...STATUS.dark },
+    swatch: [["阻焊绿", "#123d2e"], ["沉金", "#a8823a"], ["丝印白", "#f4f6f5"], ["墨", "#0b0b0c"]],
+  },
+];
+
+// ---------- 状态标记 ----------
+function stMark(kind, c) {
+  if (kind === "pass") return `<svg width="12" height="12" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="${c.pass}"/></svg>`;
+  if (kind === "fail") return `<svg width="13" height="12" viewBox="0 0 13 12"><path d="M6.5 1.3 12 10.7H1z" fill="${c.fail}" stroke="${c.fail}" stroke-width="1" stroke-linejoin="round"/></svg>`;
+  return `<svg width="12" height="12" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.4" fill="none" stroke="${c.insuf}" stroke-width="1.4" stroke-dasharray="2.1 1.6"/></svg>`;
+}
+
+// ---------- 标志 ----------
+// 每个标志两套几何：24 网格（大尺寸）和 16 网格（小尺寸重画，线更粗）
+const MARKS = [
+  {
+    id: "pair", name: "差分对", rec: true, idea: "两条平行走线，一起按 45° 拐一次弯，间距处处相等。高速信号就是这样布的：对称、等长、一丝不乱。一墨一金两条线，也对应「方案」和「核验」两件事。",
+    svg(px, ink, acc) {
+      if (px <= 20) return `<svg width="${px}" height="${px}" viewBox="0 0 16 16" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M1.6 8.6h4.9l3.5-3.5h4.4" stroke="${ink}"/><path d="M1.6 12.1h6.35l3.5-3.5h2.95" stroke="${acc}"/></svg>`;
+      return `<svg width="${px}" height="${px}" viewBox="0 0 24 24" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12.5H10l5-5h6.5" stroke="${ink}"/><path d="M2.5 16.5h9.16l5-5h4.84" stroke="${acc}"/></svg>`;
+    },
+  },
+];
+
+// ---------- 组装 ----------
+const tpl = document.getElementById("tpl-win");
+const dirsEl = document.getElementById("dirs");
+const markFor = { graphite: MARKS[0], enig: MARKS[0], solder: MARKS[0] };
+
+for (const d of DIRS) {
+  const sec = document.createElement("section");
+  sec.className = "dir";
+  sec.innerHTML = `
+    <div class="dir-head"><span class="dir-name">${d.name}</span><span class="dir-tag">${d.tag}</span>${d.rec ? '<span class="rec">推荐</span>' : ""}</div>
+    <p class="dir-idea">${d.idea}</p>
+    <div class="sw">${d.swatch.map(([n, c]) => `<span><i style="background:${c}"></i>${n} ${c}</span>`).join("")}</div>
+    <div class="pair"></div>`;
+  const pair = sec.querySelector(".pair");
+  for (const theme of ["light", "dark"]) {
+    const c = d[theme];
+    const node = tpl.content.firstElementChild.cloneNode(true);
+    for (const [k, v] of Object.entries(c)) node.style.setProperty("--c-" + k, v);
+    node.querySelectorAll("[data-st]").forEach((el) => (el.innerHTML = stMark(el.dataset.st, c)));
+    const mk = markFor[d.id];
+    node.querySelector("[data-mark]").innerHTML = mk.svg(18, c.ink, c.accent, c.bar);
+    node.querySelector("[data-mark]").style.display = "inline-flex";
+    pair.appendChild(node);
+  }
+  dirsEl.appendChild(sec);
+}
+
+// 标志卡：用「石墨 · 沉金」的颜色展示，单色版附在尺寸行里
+const logosEl = document.getElementById("logos");
+const L = DIRS[1].light, D = DIRS[1].dark;
+const tiles = [
+  { bg: "#0b0b0c", fg: "#ffffff", acc: "#d2b26c", label: "墨底" },
+  { bg: "#ffffff", fg: "#0b0b0c", acc: "#a8823a", label: "白底", ring: true },
+  { bg: "#123d2e", fg: "#f4f6f5", acc: "#d2b26c", label: "阻焊绿底" },
+];
+for (const m of MARKS) {
+  const card = document.createElement("div");
+  card.className = "lg";
+  const sizes = (bg, ink, acc) => [16, 24, 32, 64].map((s) => `<div>${m.svg(s, ink, acc, bg)}<small>${s}</small></div>`).join("");
+  card.innerHTML = `
+    <div class="lg-hero"><span class="lock">${m.svg(48, L.ink, L.accent, "#fff")}NextEDA</span></div>
+    <div class="lg-hero dark" style="height:120px"><span class="lock" style="color:#ededef;font-size:24px">${m.svg(36, D.ink, D.accent, "#0d0d0f")}NextEDA</span></div>
+    <div class="lg-body">
+      <div class="lg-name">${m.name}${m.rec ? ' <span class="rec" style="margin-left:8px">推荐</span>' : ""}</div>
+      <div class="lg-idea">${m.idea}</div>
+      <div class="sizes">${sizes("#fff", L.ink, L.accent)}</div>
+      <div class="sizes dk">${sizes("#0d0d0f", D.ink, D.accent)}</div>
+      <div class="sizes">${sizes("#fff", L.ink, L.ink)}<div style="margin-left:auto;align-self:center;font-size:11px;color:var(--ink3)">单色</div></div>
+      <div class="icons">${tiles.map((t) => `<div style="text-align:center"><div style="width:64px;height:64px;border-radius:15px;background:${t.bg};display:grid;place-items:center;${t.ring ? "box-shadow:inset 0 0 0 1px #dcdce0" : ""}">${m.svg(40, t.fg, t.acc, t.bg)}</div><small style="font-size:11px;color:var(--ink3)">${t.label}</small></div>`).join("")}
+        <div style="text-align:center"><div style="width:24px;height:24px;border-radius:6px;background:#0b0b0c;display:grid;place-items:center">${m.svg(16, "#fff", "#d2b26c", "#0b0b0c")}</div><small style="font-size:11px;color:var(--ink3)">任务栏</small></div>
+      </div>
+    </div>`;
+  logosEl.appendChild(card);
+}
+</script>
+</body>
+</html>

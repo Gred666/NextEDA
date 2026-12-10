@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="256" height="256">
+  <title>NextEDA</title>
+  <!-- 应用图标：墨色圆角方块（圆角约 23%），上线白、下线暗色沉金；标志占方块的 62.5%，居中 -->
+  <rect width="24" height="24" rx="5.5" fill="#0B0B0C"/>
+  <g transform="translate(4.5 4.5) scale(0.625)" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M2.5 12.5H10l5-5h6.5" stroke="#FFFFFF"/>
+    <path d="M2.5 16.5h9.16l5-5h4.84" stroke="#D2B26C"/>
+  </g>
+</svg>

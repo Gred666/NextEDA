@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <title>NextEDA</title>
+  <!-- 16 px 专用：用 16 网格的标志，占方块的 75%，按标志的外框居中（16 网格的走线整体偏下 0.6，往上补） -->
+  <rect width="16" height="16" rx="3.7" fill="#0B0B0C"/>
+  <g transform="translate(2 1.55) scale(0.75)" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M1.6 8.6h4.9l3.5-3.5h4.4" stroke="#FFFFFF"/>
+    <path d="M1.6 12.1h6.35l3.5-3.5h2.95" stroke="#D2B26C"/>
+  </g>
+</svg>
