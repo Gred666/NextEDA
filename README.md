@@ -88,6 +88,7 @@ pnpm dist                             # 在 dist/ 出「NextEDA Setup 0.1.0.exe�
 | `sidecar/` | Python 侧车：数据手册双解析器与页码溯源、ngspice 仿真运行器与行为模型拟合 | Claude Code |
 | `packs/` | 内置规则包与电工知识包内容 | Claude Code |
 | `testcases/` | 验收与回归测试用例（用例 1–7）、判据与参考板资料 | Claude Code |
+| `design/` | 界面设计语言、设计令牌、logo 与每个界面/组件/布局的学习记录 | Claude Code |
 | `docs/` | 架构设计、决策记录、工程约定、验收表、踩坑记录与功能文档 | 见 [AGENTS.md](AGENTS.md) |
 
 ## 多智能体协作
