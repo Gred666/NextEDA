@@ -4,9 +4,18 @@ import styles from "./Mark.module.css";
 
 // 状态的形状标记，和文字一起用（颜色 + 形状 + 文字三重区分，docs/交互原型.md「信息架构」）。
 // 同一个形状只有一种意思，见 docs/桌面端M1交互.md「共同约定」的标记表：
-// 通过 ●、失败 ▲、未完成 ◌（虚线）、进行中（环形进度的弧）；覆盖用三格条 ▰▰▰ / ▰▱▱ / ▱▱▱（虚线），关闭 ⊘
+// 通过 ●、失败 ▲、未完成 ◌（虚线，灰）、数据不足 ◌（同一形状，琥珀色）、进行中（环形进度的弧）；覆盖用三格条 ▰▰▰ / ▰▱▱ / ▱▱▱（虚线），关闭 ⊘
 // 都画在图标的 24 网格上（design/设计.md 7.2.1），16 px 见方，跟在 13–14 px 的字旁边；颜色由类名给 currentColor。
-export type MarkKind = "pass" | "fail" | "none" | "progress" | "full" | "partial" | "blind" | "off";
+export type MarkKind =
+  | "pass"
+  | "fail"
+  | "none"
+  | "insufficient"
+  | "progress"
+  | "full"
+  | "partial"
+  | "blind"
+  | "off";
 
 /** ● 直径 15 个单位，16 px 下 10 px；▲ 比圆宽高各多一点，面积看上去和圆相当 */
 const SHAPES: Record<"pass" | "fail" | "progress" | "off", Glyph> = {
@@ -40,7 +49,7 @@ export function Mark({ kind }: { kind: MarkKind }) {
       </svg>
     );
   }
-  if (kind === "none") {
+  if (kind === "none" || kind === "insufficient") {
     // ◌：虚线圆，和 ● 一样大。虚线断开处少了墨，线比图标粗一半，16 px 下才不发虚
     return (
       <svg aria-hidden="true" focusable="false" className={cls} viewBox="0 0 24 24" width={16} height={16}>

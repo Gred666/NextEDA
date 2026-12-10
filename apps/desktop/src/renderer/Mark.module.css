@@ -12,6 +12,11 @@
   color: var(--color-fail);
 }
 
+/* 数据不足：◌ 用状态色（design/设计.md 3.1）。和沉金色相近，靠形状和「数据不足」三个字区分，沉金从不画在状态上 */
+.insufficient {
+  color: var(--color-insufficient);
+}
+
 .none,
 .progress,
 .off {

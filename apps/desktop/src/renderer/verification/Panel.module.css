@@ -179,12 +179,15 @@ button.row:hover {
   color: var(--color-on-surface-variant);
 }
 
-/* 测得、限值、余量：三列网格，数字右对齐成一列，单位跟在后面 */
+/*
+ * 测得、限值、余量：标签、数值、单位三列。数值拆成整数（右对齐）和小数（左对齐）两格紧挨着，小数点对齐成一条竖线；
+ * 等宽数字让每一位一样宽
+ */
 .measure {
   display: grid;
-  grid-template-columns: auto auto auto;
-  column-gap: 12px;
+  grid-template-columns: auto auto auto auto;
   row-gap: 2px;
+  font-variant-numeric: tabular-nums;
 }
 
 .measure > div {
@@ -197,9 +200,13 @@ button.row:hover {
   color: var(--color-on-surface-variant);
 }
 
-.measure dd:nth-of-type(1) {
+.measure .whole {
+  margin-inline-start: 16px;
   text-align: end;
-  font-variant-numeric: tabular-nums;
+}
+
+.measure .unit {
+  margin-inline-start: 8px;
 }
 
 .measure .over dd {

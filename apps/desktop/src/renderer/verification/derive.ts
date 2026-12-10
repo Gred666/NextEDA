@@ -95,7 +95,7 @@ export function gateLine(report: ReportView): GateLine {
 
 const GATE_TEXT: Record<GateItemKind, (n: number) => string> = {
   unwaivedFailures: (n) => `${n} 项失败未豁免`,
-  gatingInsufficient: (n) => `${n} 项缺数据（阻断或错误级）`,
+  gatingInsufficient: (n) => `${n} 项阻断或错误级缺数据`,
   coverageGaps: (n) => `${n} 项没覆盖`,
   requiredPacksDisabled: (n) => `${n} 个该开的包被关了`,
 };

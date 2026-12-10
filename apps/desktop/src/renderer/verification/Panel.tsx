@@ -218,8 +218,11 @@ const ACTION: Record<FindingAction, string> = {
 /** 对象的类型（协议的 kind）对应的图标；不认识的类型不配图标，只写名字 */
 const KIND: Record<string, Glyph> = { component, net, pad };
 
-/** 负数用真正的减号，和正数对齐时不显得短 */
-const num = (n: number): string => (n < 0 ? `−${-n}` : `${n}`);
+/** 拆成整数和小数两段，分在两列里，小数点就对齐了；负数用真正的减号 */
+function digits(n: number): [string, string] {
+  const [whole = "", fraction] = `${Math.abs(n)}`.split(".");
+  return [`${n < 0 ? "−" : ""}${whole}`, fraction === undefined ? "" : `.${fraction}`];
+}
 
 function Detail({ f, onBack }: { f: FindingView; onBack: () => void }) {
   const state = STATE[f.state];
@@ -281,7 +284,7 @@ function Detail({ f, onBack }: { f: FindingView; onBack: () => void }) {
   );
 }
 
-/** 测得值、限值、余量：等宽数字右对齐，余量为负（超限）用失败色；缺哪项就不写哪项 */
+/** 测得值、限值、余量：标签、数值、单位三列，数值用等宽数字、按小数点对齐，余量为负（超限）用失败色；缺哪项就不写哪项 */
 function Measure({ m }: { m: Measurement }) {
   const rows = [
     ["测得", m.value],
@@ -291,14 +294,18 @@ function Measure({ m }: { m: Measurement }) {
   return (
     <dl className={styles.measure}>
       {rows
-        .filter(([, n]) => n !== undefined)
-        .map(([name, n]) => (
-          <div key={name} className={name === "余量" && n !== undefined && n < 0 ? styles.over : undefined}>
-            <dt>{name}</dt>
-            <dd>{n !== undefined && num(n)}</dd>
-            <dd>{m.unit}</dd>
-          </div>
-        ))}
+        .flatMap(([name, n]) => (n === undefined ? [] : [[name, n] as const]))
+        .map(([name, n]) => {
+          const [whole, fraction] = digits(n);
+          return (
+            <div key={name} className={name === "余量" && n < 0 ? styles.over : undefined}>
+              <dt>{name}</dt>
+              <dd className={styles.whole}>{whole}</dd>
+              <dd>{fraction}</dd>
+              <dd className={styles.unit}>{m.unit}</dd>
+            </div>
+          );
+        })}
     </dl>
   );
 }

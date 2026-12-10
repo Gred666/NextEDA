@@ -1,7 +1,8 @@
 // 核验面板的开发态样例（#63）：由 DevRoot 在 electron-vite dev 构建里引入，生产包里没有。
 // 地址带 #preview=<名字> 时整窗显示对应样例，协议接入前截图靠它。
 import type { ReactNode } from "react";
-import { TitleBar } from "../shell/TitleBar";
+import { AppFrame } from "../App";
+import appStyles from "../App.module.css";
 import { BLOCKED, HISTORICAL, PASSED } from "./fixtures";
 import type { PanelView } from "./model";
 import { VerificationPanel } from "./Panel";
@@ -33,13 +34,12 @@ export const VIEWS: Record<string, PanelView> = {
 export function verificationPreview(name: string): ReactNode {
   const view = VIEWS[name];
   if (!view) return null;
-  // 窗口没有系统标题栏，样例也要有顶栏才拖得动、才给窗口按钮让位
+  // 用真应用的外框（顶栏的视图切换、核心状态都在），截图和真应用看到的是同一个壳；切视图在样例里不生效
   return (
-    <div style={{ height: "100vh", display: "flex", flexDirection: "column" }}>
-      <TitleBar />
-      <div style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto" }}>
+    <AppFrame view="verification" onSelect={() => undefined}>
+      <div className={appStyles.scroll}>
         <VerificationPanel view={view} nav={{ onRetry: () => undefined }} />
       </div>
-    </div>
+    </AppFrame>
   );
 }

@@ -5,7 +5,7 @@ import type { BaselineState, CoverageStatus, FindingState } from "./model";
 export const STATE: Record<FindingState, { mark: MarkKind | null; text: string }> = {
   pass: { mark: "pass", text: "通过" },
   fail: { mark: "fail", text: "失败" },
-  insufficient: { mark: "none", text: "数据不足" },
+  insufficient: { mark: "insufficient", text: "数据不足" },
   // 标记表里「不适用」只写字，不借别的形状
   inapplicable: { mark: null, text: "不适用" },
 };

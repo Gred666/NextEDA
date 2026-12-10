@@ -16,7 +16,7 @@ export function VerificationPage() {
   if (view === null)
     return (
       <section aria-label="核验结果" className={styles.panel}>
-        <p role="status" className={styles.notice}>
+        <p role="status" className={styles.meta}>
           <Mark kind="progress" />
           正在向核心查询…
         </p>
