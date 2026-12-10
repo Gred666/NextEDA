@@ -1,62 +1,40 @@
+/* 状态标记的颜色：图形本身跟 currentColor，这里只给 color */
 .mark {
   flex: none;
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  box-sizing: border-box;
+  display: inline-flex;
 }
 
 .pass {
-  border-radius: 50%;
-  background: var(--color-pass);
+  color: var(--color-pass);
 }
 
 .fail {
-  clip-path: polygon(50% 0, 100% 100%, 0 100%);
-  background: var(--color-fail);
+  color: var(--color-fail);
 }
 
-.none {
-  border-radius: 50%;
-  border: 1.5px dashed var(--color-on-surface-variant);
-}
-
-.progress::before,
-.off::before {
-  display: block;
-  font-size: 12px;
-  line-height: 10px;
-  text-align: center;
+.none,
+.progress,
+.off {
   color: var(--color-on-surface-variant);
 }
 
-.progress::before {
-  content: "↻";
-}
-
-.off::before {
-  content: "⊘";
-}
-
 /* 覆盖条：只说规则跑到了多少，不说好坏，不用 ● 和绿色 */
-.bar {
-  flex: none;
-  display: inline-flex;
-  gap: 2px;
+.full,
+.partial,
+.blind {
+  color: var(--color-on-surface-variant);
 }
 
 .cell,
 .on {
-  width: 6px;
-  height: 10px;
-  box-sizing: border-box;
-  border: 1.2px solid var(--color-on-surface-variant);
+  stroke: currentColor;
+  fill: none;
 }
 
 .on {
-  background: var(--color-on-surface-variant);
+  fill: currentColor;
 }
 
 .blind .cell {
-  border-style: dashed;
+  stroke-dasharray: 2.5 1.5;
 }
