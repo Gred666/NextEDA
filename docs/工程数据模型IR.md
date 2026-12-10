@@ -155,7 +155,7 @@ Claude 经用户授权替 Codex 代写，Codex 审。
 
 ### M1 ③：内存假适配器（2026-12-10）
 
-- `nexteda_eda::MemoryEda` 只供离线夹具使用：打开时校验种子 IR，给源工程只读句柄；`fork` 复制独立工作状态。支持 `add_component`、`place`、`connect`；新件引脚来自夹具传入的固定脚号集合，其他 op、ERC/DRC 和导出明确不支持。
+- `MemoryEda` 只供离线夹具使用，放在 `crates/nexteda-eda/tests/memory_fixture/`，不在库的公开接口里，不会进发布构建；以后别的测试要用，再决定抽成独立的测试 crate 或加特性开关。它打开时校验种子 IR，给源工程只读句柄；`fork` 复制独立工作状态。支持 `add_component`、`place`、`connect`；新件引脚来自夹具传入的固定脚号集合，其他 op、ERC/DRC 和导出明确不支持。
 - `apply` 在临时状态复用 IR 的 `expect` 核前置，补出新件的引脚并核对连接目标，整批通过才替换副本。随后从已提交状态重读 `AdapterSnapshot`，生成模拟读回出处，只传声明态能力。它和宿主共用纯 IR 逻辑，不能作为第二种独立的 IR 实现。
-- 一致性集合作为宿主，独立保留基线和预期；请求、成功回包和错误均过 `serde_json` 字节，宿主用 `reconcile` 判断。放置 R2 并连 `R1.2 — LINK — R2.1` 对账通过；适配器侧附带放置 R1 只报一项 `unexpected`；第二条 op 失配时整批不动，源与副本隔离。命令见 [验证方法](VERIFICATION.md#eda-内存端口一致性95-第三步)。
+- 一致性集合作为宿主，独立保留基线和预期；请求、成功回包和错误均过 `serde_json` 字节，宿主用 `reconcile` 判断。放置 R2 并连 `R1.2 — LINK — R2.1` 对账通过；适配器侧附带放置 R1 只报一项 `unexpected`；改动已有放置、把计划里的放置写错、漏写一条 op、多加一个器件，分别报 `unexpected`、`wrong`、`not_applied`、多出的对象；第二条 op 失配时整批不动，源与副本隔离。四类 `PortError` 各有用例：写后读回被 `AdapterSnapshot` 拒收转 `outcomeUnknown`（写入已落地，重读后对账通过）、前置失配、不支持的 op 与只读源、未知句柄和夹具没有的引脚（均整批不写）。命令见 [验证方法](VERIFICATION.md#eda-内存端口一致性95-第三步)。
 - 仅验证同进程端口和上述夹具，不接进程宿主、生产嘉立创转换或两家哈希验收；没有运行能力资格探针，也未推进 ④–⑥。
