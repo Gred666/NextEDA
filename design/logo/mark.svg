@@ -1,7 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
   <title>NextEDA</title>
-  <!-- 核验走线：从空心焊盘（未核实）出发，按 PCB 规矩只拐 135°，到实心焊盘（已核实）结束 -->
-  <path d="M6.7 14.7 9 17h2l8-8" fill="none" stroke="#191C1C" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="5" cy="13" r="2.4" fill="none" stroke="#191C1C" stroke-width="1.8"/>
-  <circle cx="19" cy="9" r="3" fill="#03696A"/>
+  <!-- 差分对：两条平行走线一起按 45° 拐一次弯，间距处处相等。上线墨色，下线沉金（亮色背景用） -->
+  <path d="M2.5 12.5H10l5-5h6.5" stroke="#0B0B0C"/>
+  <path d="M2.5 16.5h9.16l5-5h4.84" stroke="#A8823A"/>
 </svg>
