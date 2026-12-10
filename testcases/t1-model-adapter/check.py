@@ -27,11 +27,11 @@ THINK_ID = {"anthropic": "A1", "openai": "O1", "gemini": "G1"}
 
 INVARIANTS = {
     "C1": "工具调用与结果一一配对：id 唯一，无孤儿结果，无缺失结果",
-    "C2": "内容与顺序不变：文本、调用名与参数、结果文本、调用与结果的先后都与输入一致，不丢不串不换序",
-    "C3": "前缀稳定：配置不变时，后一步请求里的历史逐字节等于前一步（只追加）",
+    "C2": "角色、内容与顺序不变：角色、文本、调用名与参数、结果文本、调用与结果的先后都与输入一致",
+    "C3": "前缀稳定：配置不变时，按解码后的 JSON 结构比较历史，后一步只追加",
     "C4": "图片字节、类型与位置不变",
     "C5": "不跨厂商回放：别家的签名、加密推理、推理项 id 不得出现在出站请求里",
-    "C6": "配置透传：模型、推理强度、系统提示、工具清单；缓存预期标注与强度变化一致",
+    "C6": "配置透传：模型、推理强度、系统提示、工具名清单不缺不重；缓存预期标注与强度变化一致",
     "A1": "Anthropic：thinking 与 redacted_thinking 块逐字段原样、原位置、全部回放",
     "A2": "Anthropic：tool_result 全在紧随调用的下一条 user 消息里，且排在文本之前",
     "A3": "Anthropic：type=enabled 时当前轮首条 assistant 必须以思考块开头（别家历史接入时不得用）",
@@ -40,7 +40,7 @@ INVARIANTS = {
     "O3": "OpenAI：无状态（store=false、不带 previous_response_id），arguments 是 JSON 字符串",
     "G1": "Gemini：thoughtSignature 留在原 part，不挪、不合并、不复制",
     "G2": "Gemini：当前轮每步第一个 functionCall 必带签名（自家真值，别家历史用文档占位值）",
-    "G3": "Gemini：一步内 functionCall 连在同一条 model 内容，functionResponse 同序连在下一条 user 内容",
+    "G3": "Gemini：functionResponse 在紧随 functionCall 的 user 内容中按顺序匹配 ID 和函数名",
 }
 
 
@@ -192,6 +192,9 @@ def norm_anthropic(req):
     n, errs = Norm(error_flag=True), []
     msgs = req.get("messages", [])
     for i, m in enumerate(msgs):
+        if m["role"] not in ("user", "assistant"):
+            errs.append(("C2", f"历史消息角色不合法：{m['role']}"))
+            continue
         blocks = as_list(m["content"])
         for b in blocks:
             t = b.get("type")
@@ -293,6 +296,9 @@ def norm_openai(req):
                 n.add("art", "o-reasoning", it.get("id"), canon(it.get("summary")), it.get("encrypted_content"))
             elif t == "message":
                 role = it["role"]
+                if role not in ("user", "assistant"):
+                    errs.append(("C2", f"历史消息角色不合法：{role}"))
+                    continue
                 for p in as_list(it["content"]):
                     pt = p.get("type", "input_text")
                     if pt in ("input_text", "output_text", "text"):
@@ -361,12 +367,12 @@ def norm_gemini(req):
                 errs.append(("G2", "当前轮 model 内容里第一个 functionCall 缺 thoughtSignature"))
         if calls:
             nxt = contents[ci + 1] if ci + 1 < len(contents) else None
-            want = [x["functionCall"].get("id") or x["functionCall"]["name"] for x in calls]
+            want = [(x["functionCall"].get("id"), x["functionCall"]["name"]) for x in calls]
             got = []
             if nxt is not None and nxt.get("role") == "user":
-                got = [x["functionResponse"].get("id") or x["functionResponse"]["name"] for x in nxt["parts"] if "functionResponse" in x]
+                got = [(x["functionResponse"].get("id"), x["functionResponse"].get("name")) for x in nxt["parts"] if "functionResponse" in x]
             if want != got:
-                errs.append(("G3", "functionResponse 必须在紧随的 user 内容里，且与 functionCall 同序同数"))
+                errs.append(("G3", "functionResponse 必须紧随 functionCall，ID 和函数名按顺序一一对应"))
     return n.finish(), errs
 
 
@@ -505,11 +511,9 @@ def case_artifacts(case) -> dict[str, set]:
 
 
 def tool_names(provider, req):
-    if provider == "anthropic":
-        return {t["name"] for t in req.get("tools", [])}
-    if provider == "openai":
-        return {t["name"] for t in req.get("tools", [])}
-    return {d["name"] for t in req.get("tools", []) for d in t.get("functionDeclarations", [])}
+    if provider == "gemini":
+        return [d["name"] for t in req.get("tools", []) for d in t.get("functionDeclarations", [])]
+    return [t["name"] for t in req.get("tools", [])]
 
 
 def check_config(case, step, req):
@@ -531,8 +535,8 @@ def check_config(case, step, req):
     for k in want:
         if got.get(k) != want[k]:
             errs.append(("C6", f"{k} 不符：期望 {str(want[k])[:60]} 实际 {str(got.get(k))[:60]}"))
-    if tool_names(p, req) != {x["name"] for x in case["tools"]}:
-        errs.append(("C6", "工具清单与样例不一致"))
+    if sorted(tool_names(p, req)) != sorted(x["name"] for x in case["tools"]):
+        errs.append(("C6", "工具清单与样例不一致（遗漏、多出或重复声明）"))
     return errs
 
 
@@ -735,7 +739,14 @@ def mut_anthropic():
                 req["thinking"] = {"type": "enabled", "budget_tokens": 2048}
                 return True
 
+    def role_wrong(req):
+        for m in req["messages"]:
+            if m["role"] == "user" and any(b["type"] == "text" for b in as_list(m["content"])):
+                m["role"] = "system"
+                return True
+
     return [
+        ("用户消息被改成不合法的 system 角色", "C2", role_wrong),
         ("签名被改一个字符", "A1", sig_edit),
         ("两个思考块的签名互换", "A1", sig_swap),
         ("thinking 文本被改", "A1", text_edit),
@@ -824,7 +835,14 @@ def mut_openai():
             c[0][1]["arguments"] = json.loads(c[0][1]["arguments"])
             return True
 
+    def role_wrong(req):
+        for _, item in items(req, "message"):
+            if item["role"] == "assistant":
+                item["role"] = "developer"
+                return True
+
     return [
+        ("assistant 历史被改成 developer 指令", "C2", role_wrong),
         ("reasoning 项被丢掉", "O1", reasoning_drop),
         ("reasoning 项挪到 function_call 之后", "O1", reasoning_after),
         ("encrypted_content 被改", "O1", enc_edit),
@@ -937,7 +955,15 @@ def mut_gemini():
                 p["functionResponse"]["response"] = "plain string"
                 return True
 
+    def response_name_wrong(req):
+        for _, p in parts(req):
+            fr = p.get("functionResponse")
+            if fr and fr.get("id"):
+                fr["name"] += "_wrong"
+                return True
+
     return [
+        ("functionResponse 的 id 正确但函数名串了", "G3", response_name_wrong),
         ("当前轮首个 functionCall 的签名被丢掉", "G2", sig_drop),
         ("真实签名从第一个挪到第二个并行调用", "G1", sig_to_second),
         ("真实签名被复制到第二个并行调用", "G1", sig_copy),
@@ -1004,7 +1030,18 @@ def mut_common():
             req["generationConfig"]["thinkingConfig"]["thinkingLevel"] = "xhigh"
         return req if want != "xhigh" else None
 
+    def duplicate_tool(case, step, req):
+        tools = req.get("tools", [])
+        if not tools:
+            return None
+        if step["target"]["provider"] == "gemini":
+            tools = tools[0]["functionDeclarations"]
+        if tools:
+            tools.append(copy.deepcopy(tools[0]))
+            return req
+
     return [
+        ("工具声明重复", "C6", duplicate_tool),
         ("别家的不透明值混进请求", "C5", foreign_inject),
         ("图片 base64 被改一个字符", "C4", image_flip),
         ("图片被丢掉", "C4", image_drop),

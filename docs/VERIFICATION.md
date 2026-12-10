@@ -157,7 +157,7 @@ TypeScript 7.0.2 严格检查两条方法映射、通知、对象和报告形状
 | `python -I testcases/t1-model-adapter/build.py --check` | 退出码 0；已提交的 `cases/` 与脚本重新生成的结果逐字节一致。 |
 | `python -I testcases/t1-model-adapter/check.py verify <目录>` | 检查某个实现产出的 `<样例>/<厂商>/step-<k>.request.json`；有违反或缺文件时退出码 1。 |
 
-2026-12-10 在 Windows、Python 3.12.1 上实测，6 个样例（T1-02、03、04、07、08、13）：`selfcheck：6 个样例，42 份期望出站请求，0 处违反`；`negatives：43 种反例，0 处漏报或未覆盖`，其中 373 次破坏全部被抓到，覆盖 C1–C6、A1–A3、O1–O3、G1–G3 共 15 条不变量；`build.py --check` 为 0 处不一致。把 42 份期望请求原样写成 `verify` 的输入目录，检查 42 份、0 处违反；删去其中一份时退出码为 1，加 `--allow-missing` 时为 0。样例集在 `ci-sidecar` 工作流的 `t1-fixtures` 作业里于 Linux 上同命令复跑。
+2026-12-10 在 Windows、Python 3.12.1 上实测，6 个样例（T1-02、03、04、07、08、13）：`selfcheck：6 个样例，42 份期望出站请求，0 处违反`；`negatives：43 种反例，0 处漏报或未覆盖`，其中 373 次破坏全部被抓到，覆盖 C1–C6、A1–A3、O1–O3、G1–G3 共 15 条不变量；`build.py --check` 为 0 处不一致。#133 审查时新增四类反例（错用 Anthropic／OpenAI 历史角色、Gemini 结果名字与调用不符、工具声明重复），原检查器对新增的 72 次破坏全部漏报；修正后共 47 类、445 次破坏全部检出，原 42 份预期请求仍全过。把 42 份期望请求原样写成 `verify` 的输入目录，检查 42 份、0 处违反；删去其中一份时退出码为 1，加 `--allow-missing` 时为 0。样例集在 `ci-sidecar` 工作流的 `t1-fixtures` 作业里于 Linux 上同命令复跑。
 
 ## 桌面端
 

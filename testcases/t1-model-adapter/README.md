@@ -136,7 +136,7 @@ python -I testcases/t1-model-adapter/check.py verify <输出目录> --allow-miss
 | Gemini：Interactions API（有状态、`thought` 步骤）| 本集没覆盖 | 若适配层要接，另开样例 |
 | Anthropic：`tool_use.id` 的字符集限制 | 没读到 | 样例里的 id 只含字母数字、下划线、连字符，不断言限制 |
 | Anthropic：同厂商换型号时读不读旧思考块 | 有矩阵，本集不覆盖 | 只覆盖跨厂商 |
-| 三家：缓存命中本身 | 离线无法验证 | 只做 C3 的字节级前缀检查，命中率归真实实测（E9） |
+| 三家：缓存命中本身 | 离线无法验证 | C3 比较解码后的 JSON 前缀，不核对线上的原始字节；命中率归真实实测（E9） |
 
 ### 本样例集比官方更严的地方（项目约定，不是厂商硬规则）
 
@@ -149,11 +149,11 @@ python -I testcases/t1-model-adapter/check.py verify <输出目录> --allow-miss
 | 编号 | 断言 | 依据 |
 | --- | --- | --- |
 | C1 | 工具调用与结果一一配对：id 唯一，无孤儿结果，无缺失结果 | 三家官方都要求每个调用有结果 |
-| C2 | 内容与顺序不变：文本、调用名与参数、结果文本、调用与结果的先后都与输入一致，不丢不串不换序 | 验收要求「顺序不丢、不串」 |
-| C3 | 前缀稳定：配置不变时，后一步请求里的历史逐字节等于前一步（只追加） | 三家缓存文档、OpenAI preserved reasoning |
+| C2 | 角色、内容与顺序不变：文本、调用名与参数、结果文本、调用与结果的先后都与输入一致，不丢不串不换序 | 验收要求「顺序不丢、不串」 |
+| C3 | 前缀稳定：配置不变时，后一步请求的历史只追加；比较解码后的 JSON 结构，不比较空白或对象键顺序 | 三家缓存文档、OpenAI preserved reasoning |
 | C4 | 图片字节、类型与位置不变 | 各家图片格式 |
 | C5 | 不跨厂商回放：别家的签名、加密推理、推理项 id 不得出现在出站请求里 | D16、#126 分诊「不回放别家思考」；Anthropic 官方说明思考块只有产出它的模型和部分其他 Claude 模型读得懂；OpenAI、Gemini 的跨厂商行为未验证 |
-| C6 | 配置透传：模型、推理强度、系统提示、工具清单；缓存预期标注与强度变化一致 | 三家都把改推理强度列为缓存失效原因 |
+| C6 | 配置透传：模型、推理强度、系统提示、工具名清单（不缺、不多、不重复）；缓存预期标注与强度变化一致 | 三家都把改推理强度列为缓存失效原因 |
 | A1 | Anthropic：thinking 与 redacted_thinking 块逐字段原样、原位置、全部回放 | Thinking 文档「Preserving thinking blocks」 |
 | A2 | Anthropic：tool_result 全在紧随调用的下一条 user 消息里，且排在文本之前 | Handle tool calls 的格式要求 |
 | A3 | Anthropic：`type=enabled` 时当前轮首条 assistant 必须以思考块开头（别家历史接入时不得用） | Extended thinking「Turn structure in manual mode」 |
@@ -162,7 +162,7 @@ python -I testcases/t1-model-adapter/check.py verify <输出目录> --allow-miss
 | O3 | OpenAI：无状态（store=false、不带 previous_response_id），arguments 是 JSON 字符串 | Reasoning、Function calling 文档 |
 | G1 | Gemini：thoughtSignature 留在原 part，不挪、不合并、不复制 | Thought signatures、Function calling 文档 |
 | G2 | Gemini：当前轮每步第一个 functionCall 必带签名（自家真值，别家历史用文档占位值） | Thought signatures 文档 |
-| G3 | Gemini：一步内 functionCall 连在同一条 model 内容，functionResponse 同序连在下一条 user 内容 | Thought signatures、Function calling 文档 |
+| G3 | Gemini：一步内 functionCall 连在同一条 model 内容，functionResponse 在下一条 user 内容中按顺序匹配 ID 和函数名 | Thought signatures、Function calling 文档 |
 
 ## 样例覆盖
 
@@ -185,22 +185,22 @@ python -I testcases/t1-model-adapter/check.py verify <输出目录> --allow-miss
 | --- | --- | --- |
 | Anthropic | 签名改一个字符；两个思考块签名互换；thinking 文本被改；思考块被丢；`redacted_thinking` 被丢；思考块挪到同消息末尾 | A1 |
 | Anthropic | 缺一个 `tool_result`；`tool_result` 指向不存在的 id | C1 |
-| Anthropic | 两个结果的 id 互换；两个并行调用换序；工具参数被改 | C2 |
+| Anthropic | 两个结果的 id 互换；两个并行调用换序；工具参数被改；用户消息被改成 `system` 角色 | C2 |
 | Anthropic | 文本排在 `tool_result` 之前；并行结果拆成两条 user 消息 | A2 |
 | Anthropic | 别家历史接入后仍用 `type=enabled` | A3 |
 | OpenAI | reasoning 项被丢；挪到 function_call 之后；`encrypted_content` 或 id 被改 | O1 |
 | OpenAI | 缺一个输出；输出的 `call_id` 不存在 | C1 |
-| OpenAI | 两个输出的 `call_id` 互换；两个并行调用换序 | C2 |
+| OpenAI | 两个输出的 `call_id` 互换；两个并行调用换序；`assistant` 历史被改成 `developer` 指令 | C2 |
 | OpenAI | 调用与输出之间插了消息；输出排在调用之前 | O2 |
 | OpenAI | `store: true`；带 `previous_response_id`；`arguments` 是对象 | O3 |
 | Gemini | 当前轮首个 functionCall 的签名被丢 | G2 |
 | Gemini | 真实签名挪到或复制到第二个并行调用；签名改一个字符；带签名的 part 与相邻 part 并成一个对象 | G1 |
 | Gemini | 并行调用拆成 FC1,FR1,FC2,FR2 交错；`functionResponse` 的 id 互换 | C2 |
-| Gemini | `functionResponse` 顺序与调用不同；缺一个 `functionResponse`；`response` 不是对象 | G3 |
+| Gemini | `functionResponse` 顺序与调用不同；缺一个 `functionResponse`；`response` 不是对象；ID 正确但函数名串了 | G3 |
 | 三家 | 别家的不透明值混进请求 | C5 |
 | 三家 | 图片 base64 被改一个字符；图片被丢 | C4 |
 | 三家 | 用户文本被改 | C2 |
-| 三家 | 推理强度没按目标透传 | C6 |
+| 三家 | 推理强度没按目标透传；同名工具声明重复 | C6 |
 | 三家 | 后一步请求的历史前缀被改（标注 `prefix-reuse` 的步骤） | C3 |
 
 ## 文件
