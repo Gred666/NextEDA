@@ -83,3 +83,12 @@ e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再
 原因：Playwright 给它管的页面默认做了 `prefers-color-scheme` 的媒体模拟，值是 `light`（`colorScheme` 选项的默认值），Electron 的页面也一样。模拟优先于系统和 `nativeTheme`，所以主进程那边怎么切，页面都不跟。用 `pnpm dev` 加 `--remote-debugging-port`、再 `connectOverCDP` 连上的页面没有这层模拟，跟系统走。
 
 做法：要看暗色，在页面上显式模拟：`await page.emulateMedia({ colorScheme: 'dark' })`（或者 CDP 的 `Emulation.setEmulatedMedia`，`features: [{ name: 'prefers-color-scheme', value: 'dark' }]`）。这只换渲染层；主进程设的窗口底色和系统画的窗口按钮（`titleBarOverlay`）不在页面截图里，要核对它们的颜色值看 `theme.test.ts`。e2e 想测「系统切暗色后整窗跟着变」时，不能只靠 `nativeTheme`，要同时模拟页面的媒体查询。
+
+## e2e 别和 mock 的流式时间抢时机（2026-12-10）
+
+现象：`session-ui.spec.ts` 的「中途取消」偶发失败，点「取消」时审批卡已经出来了（#129 本机整套跑一次失败一次，单跑 4 次都过）。
+
+原因：测试等第一个字出现就点取消，可 mock 的方案条目只流 0.4 s 就结束、紧接着发审批。Playwright 点按钮前要等元素稳定、可点，机器一忙就超过 0.4 s，取消落到了审批之后。这是测试和时间赛跑，不是界面的问题。
+
+做法：给 mock 加一个确定的状态，而不是加重试或放宽断言。输入带「卡」字时，mock 把条目流出一半后停 60 s（可被取消打断），测试等到半截文字出现再点取消，取消必然落在流式当中。改后整套连跑 5 次都过。以后测「某个状态期间的操作」，都先让 mock 停在那个状态。
+

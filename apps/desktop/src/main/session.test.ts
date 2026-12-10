@@ -84,7 +84,7 @@ describe("mock 剧本", () => {
     session.answer(ask.id, "allow");
     const end = await waitFor("turn/completed");
     expect(end.params).toEqual<TurnEnd>({ ...ids, status: "completed" });
-    // 两个条目：审批前的方案、同意后的结果；增量拼起来等于最终全文
+    // 两个条目：审批前说现状的、同意后的结果；增量拼起来等于最终全文
     const items = texts(seen, ids);
     expect(items).toHaveLength(2);
     for (const item of items) expect(item.streamed).toBe(item.completed);
@@ -132,7 +132,7 @@ describe("mock 剧本", () => {
     const { session, seen, waitFor } = connect();
     const ids = await startTurn(session, "给 R1 加上 10 kΩ 标注");
     await waitFor("item/delta");
-    // 方案条目约 10 段增量、间隔 30 ms，取消在第一段后发出，余量远大于一次往返
+    // 审批前的条目约 13 段增量、间隔 30 ms，取消在第一段后发出，余量远大于一次往返
     expect(await session.request("turn/cancel", ids)).toMatchObject({ result: {} });
     expect((await waitFor("turn/completed")).params).toEqual<TurnEnd>({ ...ids, status: "cancelled" });
     const [item] = texts(seen, ids);

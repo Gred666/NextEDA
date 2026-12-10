@@ -87,6 +87,15 @@ body {
   margin: 0;
 }
 
+/*
+ * 滚动条：细的、无箭头，滑块用可点边界的 outline 色，轨道透明，亮暗跟着 light-dark() 走。
+ * scrollbar-color 会继承、scrollbar-width 不会，所以给所有元素设一次，全局只有这一处。
+ */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-outline) transparent;
+}
+
 /* 键盘焦点：全局一个样子，沉金描边，鼠标点击不出框 */
 :focus-visible {
   outline: 2px solid var(--color-accent);
