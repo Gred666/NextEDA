@@ -1,6 +1,6 @@
 # 规则包与知识包的 v1 交换格式
 
-规则包由 Rust 核心消费，Antigravity 维护包内容。每份 v1 数据文件放在所属包目录，后缀为 `.pack.json`。知识插件可在其 `plugin.yaml` 中引用这些资源，插件自己的权限、分发清单和本地知识库的 Markdown 存储仍按 D22/D23 管理。此契约定义两种载荷和各自的锁定版本。见 [规则样例](examples/rules.pack.json)、[知识样例](examples/knowledge.pack.json) 和 [选型 PR #23](https://github.com/Gred666/Resonance/pull/23)。
+规则包由 Rust 核心消费，Claude Code 维护包内容。每份 v1 数据文件放在所属包目录，后缀为 `.pack.json`。知识插件可在其 `plugin.yaml` 中引用这些资源，插件自己的权限、分发清单和本地知识库的 Markdown 存储仍按 D22/D23 管理。此契约定义两种载荷和各自的锁定版本。见 [规则样例](examples/rules.pack.json)、[知识样例](examples/knowledge.pack.json) 和 [选型 PR #23](https://github.com/Gred666/Resonance/pull/23)。
 
 - **规则包**。用稳定 ID 作规则键。v1 支持登记的 `core.minimum-length.v1`，适用对象为网络对。只有适用事实明确为假才能记不适用；缺事实、缺已核实的出处或单位不匹配均记数据不足。条件为真时，用带出处的测量与 `minimumNm` 比较，等于下限即通过。数值使用非负的 JSON 安全整数纳米。每条规则的两个例子给出适用为真时的测量。
 - **知识包**。`scope.part` 原样保存厂商器件型号，允许型号中的 `/`、`+`、`#`。每个条目包含适用范围、症状与处置、行动优先级、作者、许可和原始证据。外部导入从候选开始。审核、验证状态以及实际准入等级由本地维护。包中出现可执行字段或自行声明验证状态会使校验失败。
