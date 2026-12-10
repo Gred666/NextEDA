@@ -209,7 +209,7 @@
 }
 
 .focused {
-  background: var(--color-secondary-container);
+  background: var(--color-surface-container-high);
 }
 
 /* 原因文字做成可点的链接：像链接，不像按钮 */
@@ -256,7 +256,7 @@
   }
 
   .table tr.focused {
-    background: var(--color-secondary-container);
+    background: var(--color-surface-container-high);
   }
 
   .table td {

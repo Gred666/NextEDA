@@ -24,7 +24,7 @@
   app-region: no-drag;
 }
 
-/* 字标比导航大一号、更粗：Next 实、EDA 虚，和标志的实心、空心焊盘对应 */
+/* 字标比导航大一号、更粗；整个字标一个字重、一个墨色，颜色只在标志的下线上 */
 .brand {
   flex: none;
   display: inline-flex;
@@ -35,13 +35,8 @@
 
 .wordmark {
   font-size: var(--text-lg);
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: -0.01em;
-}
-
-.eda {
-  font-weight: 400;
-  color: var(--color-on-surface-variant);
 }
 
 .tabs {
@@ -64,9 +59,9 @@
   color: var(--color-on-surface);
 }
 
-/* 当前页：文字变强调色，底边一条 3 px 的指示条；不加粗，免得切换时字宽跳动 */
+/* 当前页：文字变成墨色，底边一条 3 px 的沉金指示条；不加粗，免得切换时字宽跳动 */
 .tab[aria-current="page"] {
-  color: var(--color-primary);
+  color: var(--color-on-surface);
 }
 
 .tab::after {
@@ -75,7 +70,7 @@
   inset: auto 12px 0;
   height: 3px;
   border-radius: 3px 3px 0 0;
-  background: var(--color-primary);
+  background: var(--color-accent);
   transform: scaleX(0);
   transition: transform var(--motion-spatial);
 }

@@ -15,8 +15,8 @@ interface Palette {
 }
 
 export const PALETTE: Record<"light" | "dark", Palette> = {
-  light: { surface: "#f6fafa", surfaceContainer: "#eaefef", onSurfaceVariant: "#3e4949" },
-  dark: { surface: "#111414", surfaceContainer: "#1d2020", onSurfaceVariant: "#bcc9c9" },
+  light: { surface: "#ffffff", surfaceContainer: "#f6f6f7", onSurfaceVariant: "#56565d" },
+  dark: { surface: "#0e0e10", surfaceContainer: "#141416", onSurfaceVariant: "#a3a3ab" },
 };
 
 export function titleBarOverlay(dark: boolean): TitleBarOverlayOptions {

@@ -9,9 +9,7 @@ export function TitleBar({ children }: { children?: ReactNode }) {
     <header className={styles.bar}>
       <span className={styles.brand}>
         <BrandMark size={20} />
-        <span className={styles.wordmark}>
-          Next<span className={styles.eda}>EDA</span>
-        </span>
+        <span className={styles.wordmark}>NextEDA</span>
       </span>
       {children}
     </header>

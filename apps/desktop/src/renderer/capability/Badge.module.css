@@ -17,5 +17,5 @@
 }
 
 .badge:hover {
-  background: var(--color-secondary-container);
+  background: var(--color-surface-container-high);
 }

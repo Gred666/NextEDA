@@ -152,5 +152,5 @@
 
 /* 从能力页跳过来的那一行 */
 .focused {
-  background: var(--color-secondary-container);
+  background: var(--color-surface-container-high);
 }
