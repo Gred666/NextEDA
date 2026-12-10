@@ -1,0 +1,680 @@
+{
+ "format": "nexteda-t1-sample/v0",
+ "id": "T1-01",
+ "title": "多轮对话，思考无工具",
+ "covers": [
+  "C2",
+  "C3",
+  "A1",
+  "O1",
+  "G1"
+ ],
+ "notes": "没有工具的两轮对话：第一轮的思考签名在第二轮请求里仍要回放（官方对 Anthropic 是「推荐」，本样例集统一要求回放，理由见 README）。Gemini 的签名在最后一个文本 part 上。",
+ "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+ "tools": [],
+ "assets": {},
+ "tracks": {
+  "anthropic": {
+   "steps": [
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "用一句话说明 LDO 的压差。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_01_01",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "压差是输入输出电压的最小差值。",
+        "signature": "SYNTH-ANT-SIG-T1-01-m01-b00"
+       },
+       {
+        "type": "text",
+        "text": "压差是 LDO 能正常稳压所需的最小输入输出电压差。"
+       }
+      ],
+      "stop_reason": "end_turn"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "压差是输入输出电压的最小差值。",
+         "signature": "SYNTH-ANT-SIG-T1-01-m01-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "压差是 LDO 能正常稳压所需的最小输入输出电压差。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "用一句话说明 LDO 的压差。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "用一句话说明 LDO 的压差。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "压差是输入输出电压的最小差值。",
+          "signature": "SYNTH-ANT-SIG-T1-01-m01-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "压差是 LDO 能正常稳压所需的最小输入输出电压差。"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "给一个 3.3V 输出的例子。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_01_03",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "取常见的 1V 压差。",
+        "signature": "SYNTH-ANT-SIG-T1-01-m03-b00"
+       },
+       {
+        "type": "text",
+        "text": "例如压差 1V 时，输入至少要 4.3V 才能稳定输出 3.3V。"
+       }
+      ],
+      "stop_reason": "end_turn"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "取常见的 1V 压差。",
+         "signature": "SYNTH-ANT-SIG-T1-01-m03-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "例如压差 1V 时，输入至少要 4.3V 才能稳定输出 3.3V。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "用一句话说明 LDO 的压差。"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "压差是输入输出电压的最小差值。",
+          "signature": "SYNTH-ANT-SIG-T1-01-m01-b00"
+         },
+         {
+          "type": "text",
+          "text": "压差是 LDO 能正常稳压所需的最小输入输出电压差。"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "给一个 3.3V 输出的例子。"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "openai": {
+   "steps": [
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "用一句话说明 LDO 的压差。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_01_01",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_01_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "压差是输入输出电压的最小差值。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-01-m01-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "压差是 LDO 能正常稳压所需的最小输入输出电压差。",
+          "annotations": []
+         }
+        ]
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_01_m01_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "压差是输入输出电压的最小差值。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-01-m01-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "压差是 LDO 能正常稳压所需的最小输入输出电压差。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "用一句话说明 LDO 的压差。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "用一句话说明 LDO 的压差。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_01_m01_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "压差是输入输出电压的最小差值。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-01-m01-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "压差是 LDO 能正常稳压所需的最小输入输出电压差。"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "给一个 3.3V 输出的例子。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_01_03",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_01_m03_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "取常见的 1V 压差。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-01-m03-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "例如压差 1V 时，输入至少要 4.3V 才能稳定输出 3.3V。",
+          "annotations": []
+         }
+        ]
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_01_m03_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "取常见的 1V 压差。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-01-m03-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "例如压差 1V 时，输入至少要 4.3V 才能稳定输出 3.3V。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "用一句话说明 LDO 的压差。"
+         }
+        ]
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_01_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "压差是输入输出电压的最小差值。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-01-m01-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "压差是 LDO 能正常稳压所需的最小输入输出电压差。",
+          "annotations": []
+         }
+        ]
+       },
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "给一个 3.3V 输出的例子。"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "gemini": {
+   "steps": [
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "用一句话说明 LDO 的压差。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "text": "压差是 LDO 能正常稳压所需的最小输入输出电压差。",
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-01-m01"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "text",
+        "text": "压差是 LDO 能正常稳压所需的最小输入输出电压差。",
+        "sig": "SYNTH-GEM-SIG-T1-01-m01"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": []
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "用一句话说明 LDO 的压差。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "用一句话说明 LDO 的压差。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "压差是 LDO 能正常稳压所需的最小输入输出电压差。",
+         "sig": "SYNTH-GEM-SIG-T1-01-m01"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "给一个 3.3V 输出的例子。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "text": "例如压差 1V 时，输入至少要 4.3V 才能稳定输出 3.3V。",
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-01-m03"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "text",
+        "text": "例如压差 1V 时，输入至少要 4.3V 才能稳定输出 3.3V。",
+        "sig": "SYNTH-GEM-SIG-T1-01-m03"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": []
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "用一句话说明 LDO 的压差。"
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "text": "压差是 LDO 能正常稳压所需的最小输入输出电压差。",
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-01-m01"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "给一个 3.3V 输出的例子。"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

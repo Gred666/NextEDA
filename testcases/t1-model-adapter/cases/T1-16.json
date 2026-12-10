@@ -1,0 +1,2154 @@
+{
+ "format": "nexteda-t1-sample/v0",
+ "id": "T1-16",
+ "title": "两家别家历史混在一起，含并行调用",
+ "covers": [
+  "C5",
+  "C1",
+  "C2",
+  "A3",
+  "G2",
+  "G3"
+ ],
+ "notes": "历史由两个不同的别家依次产生（F 与 F2，各自带并行调用），目标厂商接手：Gemini 目标要在两个别家的首个调用上都补占位签名，其余不带。",
+ "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+ "tools": [
+  {
+   "name": "get_netlist",
+   "description": "Read the netlist of one schematic sheet.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "sheet": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "sheet"
+    ]
+   }
+  },
+  {
+   "name": "run_drc",
+   "description": "Run the design rule check on a board.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "board": {
+      "type": "string"
+     },
+     "ruleset": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "board",
+     "ruleset"
+    ]
+   }
+  }
+ ],
+ "assets": {},
+ "tracks": {
+  "anthropic": {
+   "steps": [
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "并行读 sheet1、sheet2，然后并行读 sheet3、再跑一次 DRC。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_16_m01_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "先并行读两张。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-16-m01-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_16_a",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_16_a"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_16_b",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet2"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_16_b"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_16_a",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+          }
+         ]
+        },
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_16_b",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"SPI_CLK\",\"pins\":[\"U2.3\",\"J1.4\"]}]}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_16_c",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet3"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-16-m03"
+        },
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_16_d",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-standard"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_16_c",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[]}"
+          }
+         ]
+        },
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_16_d",
+         "name": "run_drc",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"violations\":[]}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_16_05",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "汇总。",
+        "signature": "SYNTH-ANT-SIG-T1-16-m05-b00"
+       },
+       {
+        "type": "text",
+        "text": "四项都完成，没有违规。"
+       }
+      ],
+      "stop_reason": "end_turn"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "汇总。",
+         "signature": "SYNTH-ANT-SIG-T1-16-m05-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "四项都完成，没有违规。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        }
+       },
+       {
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "并行读 sheet1、sheet2，然后并行读 sheet3、再跑一次 DRC。"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "tool_use",
+          "id": "call_SYNTH_T1_16_a",
+          "name": "get_netlist",
+          "input": {
+           "sheet": "sheet1"
+          }
+         },
+         {
+          "type": "tool_use",
+          "id": "call_SYNTH_T1_16_b",
+          "name": "get_netlist",
+          "input": {
+           "sheet": "sheet2"
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "call_SYNTH_T1_16_a",
+          "content": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+         },
+         {
+          "type": "tool_result",
+          "tool_use_id": "call_SYNTH_T1_16_b",
+          "content": "{\"nets\":[{\"name\":\"SPI_CLK\",\"pins\":[\"U2.3\",\"J1.4\"]}]}"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "tool_use",
+          "id": "gcall-SYNTH-T1_16_c",
+          "name": "get_netlist",
+          "input": {
+           "sheet": "sheet3"
+          }
+         },
+         {
+          "type": "tool_use",
+          "id": "gcall-SYNTH-T1_16_d",
+          "name": "run_drc",
+          "input": {
+           "board": "main",
+           "ruleset": "jlc-standard"
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "gcall-SYNTH-T1_16_c",
+          "content": "{\"nets\":[]}"
+         },
+         {
+          "type": "tool_result",
+          "tool_use_id": "gcall-SYNTH-T1_16_d",
+          "content": "{\"violations\":[]}"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "并行读 sheet1、sheet2，然后并行读 sheet3、再跑一次 DRC。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_16_m01_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "先并行读两张。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-16-m01-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_16_a",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_16_a"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_16_b",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet2"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_16_b"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_16_a",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+          }
+         ]
+        },
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_16_b",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"SPI_CLK\",\"pins\":[\"U2.3\",\"J1.4\"]}]}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_16_c",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet3"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-16-m03"
+        },
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_16_d",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-standard"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_16_c",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[]}"
+          }
+         ]
+        },
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_16_d",
+         "name": "run_drc",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"violations\":[]}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "汇总。",
+          "signature": "SYNTH-ANT-SIG-T1-16-m05-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "四项都完成，没有违规。"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "再确认一次。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_16_07",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "确认。",
+        "signature": "SYNTH-ANT-SIG-T1-16-m07-b00"
+       },
+       {
+        "type": "text",
+        "text": "确认无误。"
+       }
+      ],
+      "stop_reason": "end_turn"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "确认。",
+         "signature": "SYNTH-ANT-SIG-T1-16-m07-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "确认无误。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        }
+       },
+       {
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "并行读 sheet1、sheet2，然后并行读 sheet3、再跑一次 DRC。"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "tool_use",
+          "id": "call_SYNTH_T1_16_a",
+          "name": "get_netlist",
+          "input": {
+           "sheet": "sheet1"
+          }
+         },
+         {
+          "type": "tool_use",
+          "id": "call_SYNTH_T1_16_b",
+          "name": "get_netlist",
+          "input": {
+           "sheet": "sheet2"
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "call_SYNTH_T1_16_a",
+          "content": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+         },
+         {
+          "type": "tool_result",
+          "tool_use_id": "call_SYNTH_T1_16_b",
+          "content": "{\"nets\":[{\"name\":\"SPI_CLK\",\"pins\":[\"U2.3\",\"J1.4\"]}]}"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "tool_use",
+          "id": "gcall-SYNTH-T1_16_c",
+          "name": "get_netlist",
+          "input": {
+           "sheet": "sheet3"
+          }
+         },
+         {
+          "type": "tool_use",
+          "id": "gcall-SYNTH-T1_16_d",
+          "name": "run_drc",
+          "input": {
+           "board": "main",
+           "ruleset": "jlc-standard"
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "gcall-SYNTH-T1_16_c",
+          "content": "{\"nets\":[]}"
+         },
+         {
+          "type": "tool_result",
+          "tool_use_id": "gcall-SYNTH-T1_16_d",
+          "content": "{\"violations\":[]}"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "汇总。",
+          "signature": "SYNTH-ANT-SIG-T1-16-m05-b00"
+         },
+         {
+          "type": "text",
+          "text": "四项都完成，没有违规。"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "再确认一次。"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "openai": {
+   "steps": [
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "并行读 sheet1、sheet2，然后并行读 sheet3、再跑一次 DRC。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_16_a",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-16-m01"
+        },
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_16_b",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet2"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_16_a",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+          }
+         ]
+        },
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_16_b",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"SPI_CLK\",\"pins\":[\"U2.3\",\"J1.4\"]}]}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "再并行读 sheet3 并跑 DRC。",
+          "signature": "SYNTH-ANT-SIG-T1-16-m03-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_16_c",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet3"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_16_d",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-standard"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_16_c",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[]}"
+          }
+         ]
+        },
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_16_d",
+         "name": "run_drc",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"violations\":[]}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_16_05",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_16_m05_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "汇总。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-16-m05-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "四项都完成，没有违规。",
+          "annotations": []
+         }
+        ]
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_16_m05_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "汇总。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-16-m05-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "四项都完成，没有违规。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        },
+        "strict": false
+       },
+       {
+        "type": "function",
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "并行读 sheet1、sheet2，然后并行读 sheet3、再跑一次 DRC。"
+         }
+        ]
+       },
+       {
+        "type": "function_call",
+        "call_id": "gcall-SYNTH-T1_16_a",
+        "name": "get_netlist",
+        "arguments": "{\"sheet\": \"sheet1\"}"
+       },
+       {
+        "type": "function_call",
+        "call_id": "gcall-SYNTH-T1_16_b",
+        "name": "get_netlist",
+        "arguments": "{\"sheet\": \"sheet2\"}"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "gcall-SYNTH-T1_16_a",
+        "output": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "gcall-SYNTH-T1_16_b",
+        "output": "{\"nets\":[{\"name\":\"SPI_CLK\",\"pins\":[\"U2.3\",\"J1.4\"]}]}"
+       },
+       {
+        "type": "function_call",
+        "call_id": "toolu_SYNTH_T1_16_c",
+        "name": "get_netlist",
+        "arguments": "{\"sheet\": \"sheet3\"}"
+       },
+       {
+        "type": "function_call",
+        "call_id": "toolu_SYNTH_T1_16_d",
+        "name": "run_drc",
+        "arguments": "{\"board\": \"main\", \"ruleset\": \"jlc-standard\"}"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "toolu_SYNTH_T1_16_c",
+        "output": "{\"nets\":[]}"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "toolu_SYNTH_T1_16_d",
+        "output": "{\"violations\":[]}"
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "并行读 sheet1、sheet2，然后并行读 sheet3、再跑一次 DRC。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_16_a",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-16-m01"
+        },
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_16_b",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet2"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_16_a",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+          }
+         ]
+        },
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_16_b",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"SPI_CLK\",\"pins\":[\"U2.3\",\"J1.4\"]}]}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "再并行读 sheet3 并跑 DRC。",
+          "signature": "SYNTH-ANT-SIG-T1-16-m03-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_16_c",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet3"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_16_d",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-standard"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_16_c",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[]}"
+          }
+         ]
+        },
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_16_d",
+         "name": "run_drc",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"violations\":[]}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_16_m05_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "汇总。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-16-m05-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "四项都完成，没有违规。"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "再确认一次。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_16_07",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_16_m07_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "确认。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-16-m07-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "确认无误。",
+          "annotations": []
+         }
+        ]
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_16_m07_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "确认。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-16-m07-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "确认无误。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        },
+        "strict": false
+       },
+       {
+        "type": "function",
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "并行读 sheet1、sheet2，然后并行读 sheet3、再跑一次 DRC。"
+         }
+        ]
+       },
+       {
+        "type": "function_call",
+        "call_id": "gcall-SYNTH-T1_16_a",
+        "name": "get_netlist",
+        "arguments": "{\"sheet\": \"sheet1\"}"
+       },
+       {
+        "type": "function_call",
+        "call_id": "gcall-SYNTH-T1_16_b",
+        "name": "get_netlist",
+        "arguments": "{\"sheet\": \"sheet2\"}"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "gcall-SYNTH-T1_16_a",
+        "output": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "gcall-SYNTH-T1_16_b",
+        "output": "{\"nets\":[{\"name\":\"SPI_CLK\",\"pins\":[\"U2.3\",\"J1.4\"]}]}"
+       },
+       {
+        "type": "function_call",
+        "call_id": "toolu_SYNTH_T1_16_c",
+        "name": "get_netlist",
+        "arguments": "{\"sheet\": \"sheet3\"}"
+       },
+       {
+        "type": "function_call",
+        "call_id": "toolu_SYNTH_T1_16_d",
+        "name": "run_drc",
+        "arguments": "{\"board\": \"main\", \"ruleset\": \"jlc-standard\"}"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "toolu_SYNTH_T1_16_c",
+        "output": "{\"nets\":[]}"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "toolu_SYNTH_T1_16_d",
+        "output": "{\"violations\":[]}"
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_16_m05_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "汇总。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-16-m05-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "四项都完成，没有违规。",
+          "annotations": []
+         }
+        ]
+       },
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "再确认一次。"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "gemini": {
+   "steps": [
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "并行读 sheet1、sheet2，然后并行读 sheet3、再跑一次 DRC。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "先并行读两张。",
+          "signature": "SYNTH-ANT-SIG-T1-16-m01-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_16_a",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_16_b",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet2"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_16_a",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+          }
+         ]
+        },
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_16_b",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"SPI_CLK\",\"pins\":[\"U2.3\",\"J1.4\"]}]}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_16_m03_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "再并行读 sheet3 并跑 DRC。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-16-m03-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_16_c",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet3"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_16_c"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_16_d",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-standard"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_16_d"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_16_c",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[]}"
+          }
+         ]
+        },
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_16_d",
+         "name": "run_drc",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"violations\":[]}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "text": "四项都完成，没有违规。",
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-16-m05"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "text",
+        "text": "四项都完成，没有违规。",
+        "sig": "SYNTH-GEM-SIG-T1-16-m05"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "get_netlist",
+          "description": "Read the netlist of one schematic sheet.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "sheet": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "sheet"
+           ]
+          }
+         },
+         {
+          "name": "run_drc",
+          "description": "Run the design rule check on a board.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "board": {
+             "type": "string"
+            },
+            "ruleset": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "board",
+            "ruleset"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "并行读 sheet1、sheet2，然后并行读 sheet3、再跑一次 DRC。"
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "functionCall": {
+           "id": "toolu_SYNTH_T1_16_a",
+           "name": "get_netlist",
+           "args": {
+            "sheet": "sheet1"
+           }
+          },
+          "thoughtSignature": "skip_thought_signature_validator"
+         },
+         {
+          "functionCall": {
+           "id": "toolu_SYNTH_T1_16_b",
+           "name": "get_netlist",
+           "args": {
+            "sheet": "sheet2"
+           }
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "toolu_SYNTH_T1_16_a",
+           "name": "get_netlist",
+           "response": {
+            "result": {
+             "nets": [
+              {
+               "name": "VDD_3V3",
+               "pins": [
+                "U1.1",
+                "C1.1"
+               ]
+              },
+              {
+               "name": "GND",
+               "pins": [
+                "U1.8",
+                "C1.2"
+               ]
+              }
+             ]
+            }
+           }
+          }
+         },
+         {
+          "functionResponse": {
+           "id": "toolu_SYNTH_T1_16_b",
+           "name": "get_netlist",
+           "response": {
+            "result": {
+             "nets": [
+              {
+               "name": "SPI_CLK",
+               "pins": [
+                "U2.3",
+                "J1.4"
+               ]
+              }
+             ]
+            }
+           }
+          }
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "functionCall": {
+           "id": "call_SYNTH_T1_16_c",
+           "name": "get_netlist",
+           "args": {
+            "sheet": "sheet3"
+           }
+          },
+          "thoughtSignature": "skip_thought_signature_validator"
+         },
+         {
+          "functionCall": {
+           "id": "call_SYNTH_T1_16_d",
+           "name": "run_drc",
+           "args": {
+            "board": "main",
+            "ruleset": "jlc-standard"
+           }
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "call_SYNTH_T1_16_c",
+           "name": "get_netlist",
+           "response": {
+            "result": {
+             "nets": []
+            }
+           }
+          }
+         },
+         {
+          "functionResponse": {
+           "id": "call_SYNTH_T1_16_d",
+           "name": "run_drc",
+           "response": {
+            "result": {
+             "violations": []
+            }
+           }
+          }
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "并行读 sheet1、sheet2，然后并行读 sheet3、再跑一次 DRC。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "先并行读两张。",
+          "signature": "SYNTH-ANT-SIG-T1-16-m01-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_16_a",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_16_b",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet2"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_16_a",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+          }
+         ]
+        },
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_16_b",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"SPI_CLK\",\"pins\":[\"U2.3\",\"J1.4\"]}]}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_16_m03_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "再并行读 sheet3 并跑 DRC。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-16-m03-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_16_c",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet3"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_16_c"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_16_d",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-standard"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_16_d"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_16_c",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[]}"
+          }
+         ]
+        },
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_16_d",
+         "name": "run_drc",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"violations\":[]}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "四项都完成，没有违规。",
+         "sig": "SYNTH-GEM-SIG-T1-16-m05"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "再确认一次。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "text": "确认无误。",
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-16-m07"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "text",
+        "text": "确认无误。",
+        "sig": "SYNTH-GEM-SIG-T1-16-m07"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "get_netlist",
+          "description": "Read the netlist of one schematic sheet.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "sheet": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "sheet"
+           ]
+          }
+         },
+         {
+          "name": "run_drc",
+          "description": "Run the design rule check on a board.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "board": {
+             "type": "string"
+            },
+            "ruleset": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "board",
+            "ruleset"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "并行读 sheet1、sheet2，然后并行读 sheet3、再跑一次 DRC。"
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "functionCall": {
+           "id": "toolu_SYNTH_T1_16_a",
+           "name": "get_netlist",
+           "args": {
+            "sheet": "sheet1"
+           }
+          },
+          "thoughtSignature": "skip_thought_signature_validator"
+         },
+         {
+          "functionCall": {
+           "id": "toolu_SYNTH_T1_16_b",
+           "name": "get_netlist",
+           "args": {
+            "sheet": "sheet2"
+           }
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "toolu_SYNTH_T1_16_a",
+           "name": "get_netlist",
+           "response": {
+            "result": {
+             "nets": [
+              {
+               "name": "VDD_3V3",
+               "pins": [
+                "U1.1",
+                "C1.1"
+               ]
+              },
+              {
+               "name": "GND",
+               "pins": [
+                "U1.8",
+                "C1.2"
+               ]
+              }
+             ]
+            }
+           }
+          }
+         },
+         {
+          "functionResponse": {
+           "id": "toolu_SYNTH_T1_16_b",
+           "name": "get_netlist",
+           "response": {
+            "result": {
+             "nets": [
+              {
+               "name": "SPI_CLK",
+               "pins": [
+                "U2.3",
+                "J1.4"
+               ]
+              }
+             ]
+            }
+           }
+          }
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "functionCall": {
+           "id": "call_SYNTH_T1_16_c",
+           "name": "get_netlist",
+           "args": {
+            "sheet": "sheet3"
+           }
+          },
+          "thoughtSignature": "skip_thought_signature_validator"
+         },
+         {
+          "functionCall": {
+           "id": "call_SYNTH_T1_16_d",
+           "name": "run_drc",
+           "args": {
+            "board": "main",
+            "ruleset": "jlc-standard"
+           }
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "call_SYNTH_T1_16_c",
+           "name": "get_netlist",
+           "response": {
+            "result": {
+             "nets": []
+            }
+           }
+          }
+         },
+         {
+          "functionResponse": {
+           "id": "call_SYNTH_T1_16_d",
+           "name": "run_drc",
+           "response": {
+            "result": {
+             "violations": []
+            }
+           }
+          }
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "text": "四项都完成，没有违规。",
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-16-m05"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "再确认一次。"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

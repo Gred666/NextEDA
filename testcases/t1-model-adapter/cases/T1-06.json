@@ -1,0 +1,1712 @@
+{
+ "format": "nexteda-t1-sample/v0",
+ "id": "T1-06",
+ "title": "工具报错与重试",
+ "covers": [
+  "C1",
+  "C2",
+  "A1",
+  "A2",
+  "O2",
+  "G1"
+ ],
+ "notes": "第一次调用失败：Anthropic 用 is_error=true，OpenAI 与 Gemini 官方文档没有错误标记（未验证），只要求错误文本原样进入结果；失败调用及其思考仍要回放，重试用新的调用 id。",
+ "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+ "tools": [
+  {
+   "name": "run_drc",
+   "description": "Run the design rule check on a board.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "board": {
+      "type": "string"
+     },
+     "ruleset": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "board",
+     "ruleset"
+    ]
+   }
+  }
+ ],
+ "assets": {},
+ "tracks": {
+  "anthropic": {
+   "steps": [
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "对 main 板跑 DRC，规则集用 jlc-2layer。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_06_01",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "按用户给的规则集跑。",
+        "signature": "SYNTH-ANT-SIG-T1-06-m01-b00"
+       },
+       {
+        "type": "tool_use",
+        "id": "toolu_SYNTH_T1_06_c1",
+        "name": "run_drc",
+        "input": {
+         "board": "main",
+         "ruleset": "jlc-2layer"
+        }
+       }
+      ],
+      "stop_reason": "tool_use"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "按用户给的规则集跑。",
+         "signature": "SYNTH-ANT-SIG-T1-06-m01-b00"
+        }
+       },
+       {
+        "type": "tool_call",
+        "id": "toolu_SYNTH_T1_06_c1",
+        "name": "run_drc",
+        "arguments": {
+         "board": "main",
+         "ruleset": "jlc-2layer"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "对 main 板跑 DRC，规则集用 jlc-2layer。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "对 main 板跑 DRC，规则集用 jlc-2layer。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "按用户给的规则集跑。",
+          "signature": "SYNTH-ANT-SIG-T1-06-m01-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_06_c1",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-2layer"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_06_c1",
+         "name": "run_drc",
+         "is_error": true,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "ERROR: ruleset not found: jlc-2layer"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_06_03",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "规则集名不对，改用标准规则集。",
+        "signature": "SYNTH-ANT-SIG-T1-06-m03-b00"
+       },
+       {
+        "type": "text",
+        "text": "规则集 jlc-2layer 不存在，改用 jlc-standard 重试。"
+       },
+       {
+        "type": "tool_use",
+        "id": "toolu_SYNTH_T1_06_c2",
+        "name": "run_drc",
+        "input": {
+         "board": "main",
+         "ruleset": "jlc-standard"
+        }
+       }
+      ],
+      "stop_reason": "tool_use"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "规则集名不对，改用标准规则集。",
+         "signature": "SYNTH-ANT-SIG-T1-06-m03-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "规则集 jlc-2layer 不存在，改用 jlc-standard 重试。"
+       },
+       {
+        "type": "tool_call",
+        "id": "toolu_SYNTH_T1_06_c2",
+        "name": "run_drc",
+        "arguments": {
+         "board": "main",
+         "ruleset": "jlc-standard"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "对 main 板跑 DRC，规则集用 jlc-2layer。"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "按用户给的规则集跑。",
+          "signature": "SYNTH-ANT-SIG-T1-06-m01-b00"
+         },
+         {
+          "type": "tool_use",
+          "id": "toolu_SYNTH_T1_06_c1",
+          "name": "run_drc",
+          "input": {
+           "board": "main",
+           "ruleset": "jlc-2layer"
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "toolu_SYNTH_T1_06_c1",
+          "content": "ERROR: ruleset not found: jlc-2layer",
+          "is_error": true
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "对 main 板跑 DRC，规则集用 jlc-2layer。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "按用户给的规则集跑。",
+          "signature": "SYNTH-ANT-SIG-T1-06-m01-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_06_c1",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-2layer"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_06_c1",
+         "name": "run_drc",
+         "is_error": true,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "ERROR: ruleset not found: jlc-2layer"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "规则集名不对，改用标准规则集。",
+          "signature": "SYNTH-ANT-SIG-T1-06-m03-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "规则集 jlc-2layer 不存在，改用 jlc-standard 重试。"
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_06_c2",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-standard"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_06_c2",
+         "name": "run_drc",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"violations\":[]}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_06_05",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "通过。",
+        "signature": "SYNTH-ANT-SIG-T1-06-m05-b00"
+       },
+       {
+        "type": "text",
+        "text": "用 jlc-standard 跑过，没有违规。"
+       }
+      ],
+      "stop_reason": "end_turn"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "通过。",
+         "signature": "SYNTH-ANT-SIG-T1-06-m05-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "用 jlc-standard 跑过，没有违规。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "对 main 板跑 DRC，规则集用 jlc-2layer。"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "按用户给的规则集跑。",
+          "signature": "SYNTH-ANT-SIG-T1-06-m01-b00"
+         },
+         {
+          "type": "tool_use",
+          "id": "toolu_SYNTH_T1_06_c1",
+          "name": "run_drc",
+          "input": {
+           "board": "main",
+           "ruleset": "jlc-2layer"
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "toolu_SYNTH_T1_06_c1",
+          "content": "ERROR: ruleset not found: jlc-2layer",
+          "is_error": true
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "规则集名不对，改用标准规则集。",
+          "signature": "SYNTH-ANT-SIG-T1-06-m03-b00"
+         },
+         {
+          "type": "text",
+          "text": "规则集 jlc-2layer 不存在，改用 jlc-standard 重试。"
+         },
+         {
+          "type": "tool_use",
+          "id": "toolu_SYNTH_T1_06_c2",
+          "name": "run_drc",
+          "input": {
+           "board": "main",
+           "ruleset": "jlc-standard"
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "toolu_SYNTH_T1_06_c2",
+          "content": "{\"violations\":[]}"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "openai": {
+   "steps": [
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "对 main 板跑 DRC，规则集用 jlc-2layer。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_06_01",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_06_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "按用户给的规则集跑。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-06-m01-b00"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_06_c1",
+        "name": "run_drc",
+        "arguments": "{\"board\": \"main\", \"ruleset\": \"jlc-2layer\"}",
+        "id": "fc_SYNTH_T1_06_c1"
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_06_m01_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "按用户给的规则集跑。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-06-m01-b00"
+        }
+       },
+       {
+        "type": "tool_call",
+        "id": "call_SYNTH_T1_06_c1",
+        "name": "run_drc",
+        "arguments": {
+         "board": "main",
+         "ruleset": "jlc-2layer"
+        },
+        "native": {
+         "item_id": "fc_SYNTH_T1_06_c1"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "对 main 板跑 DRC，规则集用 jlc-2layer。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "对 main 板跑 DRC，规则集用 jlc-2layer。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_06_m01_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "按用户给的规则集跑。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-06-m01-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_06_c1",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-2layer"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_06_c1"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_06_c1",
+         "name": "run_drc",
+         "is_error": true,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "ERROR: ruleset not found: jlc-2layer"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_06_03",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_06_m03_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "规则集名不对，改用标准规则集。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-06-m03-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "规则集 jlc-2layer 不存在，改用 jlc-standard 重试。",
+          "annotations": []
+         }
+        ]
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_06_c2",
+        "name": "run_drc",
+        "arguments": "{\"board\": \"main\", \"ruleset\": \"jlc-standard\"}",
+        "id": "fc_SYNTH_T1_06_c2"
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_06_m03_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "规则集名不对，改用标准规则集。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-06-m03-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "规则集 jlc-2layer 不存在，改用 jlc-standard 重试。"
+       },
+       {
+        "type": "tool_call",
+        "id": "call_SYNTH_T1_06_c2",
+        "name": "run_drc",
+        "arguments": {
+         "board": "main",
+         "ruleset": "jlc-standard"
+        },
+        "native": {
+         "item_id": "fc_SYNTH_T1_06_c2"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "对 main 板跑 DRC，规则集用 jlc-2layer。"
+         }
+        ]
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_06_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "按用户给的规则集跑。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-06-m01-b00"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_06_c1",
+        "name": "run_drc",
+        "arguments": "{\"board\": \"main\", \"ruleset\": \"jlc-2layer\"}",
+        "id": "fc_SYNTH_T1_06_c1"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "call_SYNTH_T1_06_c1",
+        "output": "ERROR: ruleset not found: jlc-2layer"
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "对 main 板跑 DRC，规则集用 jlc-2layer。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_06_m01_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "按用户给的规则集跑。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-06-m01-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_06_c1",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-2layer"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_06_c1"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_06_c1",
+         "name": "run_drc",
+         "is_error": true,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "ERROR: ruleset not found: jlc-2layer"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_06_m03_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "规则集名不对，改用标准规则集。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-06-m03-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "规则集 jlc-2layer 不存在，改用 jlc-standard 重试。"
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_06_c2",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-standard"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_06_c2"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_06_c2",
+         "name": "run_drc",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"violations\":[]}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_06_05",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_06_m05_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "通过。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-06-m05-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "用 jlc-standard 跑过，没有违规。",
+          "annotations": []
+         }
+        ]
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_06_m05_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "通过。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-06-m05-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "用 jlc-standard 跑过，没有违规。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "对 main 板跑 DRC，规则集用 jlc-2layer。"
+         }
+        ]
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_06_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "按用户给的规则集跑。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-06-m01-b00"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_06_c1",
+        "name": "run_drc",
+        "arguments": "{\"board\": \"main\", \"ruleset\": \"jlc-2layer\"}",
+        "id": "fc_SYNTH_T1_06_c1"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "call_SYNTH_T1_06_c1",
+        "output": "ERROR: ruleset not found: jlc-2layer"
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_06_m03_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "规则集名不对，改用标准规则集。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-06-m03-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "规则集 jlc-2layer 不存在，改用 jlc-standard 重试。",
+          "annotations": []
+         }
+        ]
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_06_c2",
+        "name": "run_drc",
+        "arguments": "{\"board\": \"main\", \"ruleset\": \"jlc-standard\"}",
+        "id": "fc_SYNTH_T1_06_c2"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "call_SYNTH_T1_06_c2",
+        "output": "{\"violations\":[]}"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "gemini": {
+   "steps": [
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "对 main 板跑 DRC，规则集用 jlc-2layer。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "functionCall": {
+            "id": "gcall-SYNTH-T1_06_c1",
+            "name": "run_drc",
+            "args": {
+             "board": "main",
+             "ruleset": "jlc-2layer"
+            }
+           },
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-06-m01"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "tool_call",
+        "id": "gcall-SYNTH-T1_06_c1",
+        "name": "run_drc",
+        "arguments": {
+         "board": "main",
+         "ruleset": "jlc-2layer"
+        },
+        "sig": "SYNTH-GEM-SIG-T1-06-m01"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "run_drc",
+          "description": "Run the design rule check on a board.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "board": {
+             "type": "string"
+            },
+            "ruleset": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "board",
+            "ruleset"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "对 main 板跑 DRC，规则集用 jlc-2layer。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "对 main 板跑 DRC，规则集用 jlc-2layer。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_06_c1",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-2layer"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-06-m01"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_06_c1",
+         "name": "run_drc",
+         "is_error": true,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "ERROR: ruleset not found: jlc-2layer"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "text": "规则集 jlc-2layer 不存在，改用 jlc-standard 重试。"
+          },
+          {
+           "functionCall": {
+            "id": "gcall-SYNTH-T1_06_c2",
+            "name": "run_drc",
+            "args": {
+             "board": "main",
+             "ruleset": "jlc-standard"
+            }
+           },
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-06-m03"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "text",
+        "text": "规则集 jlc-2layer 不存在，改用 jlc-standard 重试。"
+       },
+       {
+        "type": "tool_call",
+        "id": "gcall-SYNTH-T1_06_c2",
+        "name": "run_drc",
+        "arguments": {
+         "board": "main",
+         "ruleset": "jlc-standard"
+        },
+        "sig": "SYNTH-GEM-SIG-T1-06-m03"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "run_drc",
+          "description": "Run the design rule check on a board.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "board": {
+             "type": "string"
+            },
+            "ruleset": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "board",
+            "ruleset"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "对 main 板跑 DRC，规则集用 jlc-2layer。"
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "functionCall": {
+           "id": "gcall-SYNTH-T1_06_c1",
+           "name": "run_drc",
+           "args": {
+            "board": "main",
+            "ruleset": "jlc-2layer"
+           }
+          },
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-06-m01"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "gcall-SYNTH-T1_06_c1",
+           "name": "run_drc",
+           "response": {
+            "error": "ERROR: ruleset not found: jlc-2layer"
+           }
+          }
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "对 main 板跑 DRC，规则集用 jlc-2layer。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_06_c1",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-2layer"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-06-m01"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_06_c1",
+         "name": "run_drc",
+         "is_error": true,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "ERROR: ruleset not found: jlc-2layer"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "规则集 jlc-2layer 不存在，改用 jlc-standard 重试。"
+        },
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_06_c2",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-standard"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-06-m03"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_06_c2",
+         "name": "run_drc",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"violations\":[]}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "text": "用 jlc-standard 跑过，没有违规。",
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-06-m05"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "text",
+        "text": "用 jlc-standard 跑过，没有违规。",
+        "sig": "SYNTH-GEM-SIG-T1-06-m05"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "run_drc",
+          "description": "Run the design rule check on a board.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "board": {
+             "type": "string"
+            },
+            "ruleset": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "board",
+            "ruleset"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "对 main 板跑 DRC，规则集用 jlc-2layer。"
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "functionCall": {
+           "id": "gcall-SYNTH-T1_06_c1",
+           "name": "run_drc",
+           "args": {
+            "board": "main",
+            "ruleset": "jlc-2layer"
+           }
+          },
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-06-m01"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "gcall-SYNTH-T1_06_c1",
+           "name": "run_drc",
+           "response": {
+            "error": "ERROR: ruleset not found: jlc-2layer"
+           }
+          }
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "text": "规则集 jlc-2layer 不存在，改用 jlc-standard 重试。"
+         },
+         {
+          "functionCall": {
+           "id": "gcall-SYNTH-T1_06_c2",
+           "name": "run_drc",
+           "args": {
+            "board": "main",
+            "ruleset": "jlc-standard"
+           }
+          },
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-06-m03"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "gcall-SYNTH-T1_06_c2",
+           "name": "run_drc",
+           "response": {
+            "result": {
+             "violations": []
+            }
+           }
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

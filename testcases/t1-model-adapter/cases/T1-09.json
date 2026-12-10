@@ -1,0 +1,924 @@
+{
+ "format": "nexteda-t1-sample/v0",
+ "id": "T1-09",
+ "title": "工具返回截图",
+ "covers": [
+  "C4",
+  "C1",
+  "C2",
+  "A1",
+  "O1",
+  "G1"
+ ],
+ "notes": "工具结果里带一张图：Anthropic 官方支持 tool_result 内含 image；OpenAI function_call_output 与 Gemini functionResponse 里的图片格式官方文档没读到（未验证），所以只断言图片字节出现在对应结果之后、下一条 assistant 之前，嵌在结果里或提到紧随的 user 内容里都算对。",
+ "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+ "tools": [
+  {
+   "name": "capture_view",
+   "description": "Capture a screenshot of an editor view.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "view": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "view"
+    ]
+   }
+  }
+ ],
+ "assets": {
+  "shot-b": {
+   "width": 48,
+   "height": 32,
+   "seed": 2,
+   "sha256": "f032f06db4e55df752ceb2addef7bf216ff31467e1eb27ca02cd93269258fe1f"
+  }
+ },
+ "tracks": {
+  "anthropic": {
+   "steps": [
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "看一下当前 PCB 顶层。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_09_01",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "截图看看。",
+        "signature": "SYNTH-ANT-SIG-T1-09-m01-b00"
+       },
+       {
+        "type": "tool_use",
+        "id": "toolu_SYNTH_T1_09_c1",
+        "name": "capture_view",
+        "input": {
+         "view": "pcb-top"
+        }
+       }
+      ],
+      "stop_reason": "tool_use"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "截图看看。",
+         "signature": "SYNTH-ANT-SIG-T1-09-m01-b00"
+        }
+       },
+       {
+        "type": "tool_call",
+        "id": "toolu_SYNTH_T1_09_c1",
+        "name": "capture_view",
+        "arguments": {
+         "view": "pcb-top"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "capture_view",
+        "description": "Capture a screenshot of an editor view.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "view": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "view"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "看一下当前 PCB 顶层。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "看一下当前 PCB 顶层。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "截图看看。",
+          "signature": "SYNTH-ANT-SIG-T1-09-m01-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_09_c1",
+         "name": "capture_view",
+         "arguments": {
+          "view": "pcb-top"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_09_c1",
+         "name": "capture_view",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "captured pcb-top"
+          },
+          {
+           "type": "image",
+           "media_type": "image/png",
+           "asset": "shot-b"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_09_03",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "顶层还有飞线。",
+        "signature": "SYNTH-ANT-SIG-T1-09-m03-b00"
+       },
+       {
+        "type": "text",
+        "text": "顶层还有 3 处未布线的飞线。"
+       }
+      ],
+      "stop_reason": "end_turn"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "顶层还有飞线。",
+         "signature": "SYNTH-ANT-SIG-T1-09-m03-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "顶层还有 3 处未布线的飞线。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "capture_view",
+        "description": "Capture a screenshot of an editor view.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "view": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "view"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "看一下当前 PCB 顶层。"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "截图看看。",
+          "signature": "SYNTH-ANT-SIG-T1-09-m01-b00"
+         },
+         {
+          "type": "tool_use",
+          "id": "toolu_SYNTH_T1_09_c1",
+          "name": "capture_view",
+          "input": {
+           "view": "pcb-top"
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "toolu_SYNTH_T1_09_c1",
+          "content": [
+           {
+            "type": "text",
+            "text": "captured pcb-top"
+           },
+           {
+            "type": "image",
+            "source": {
+             "type": "base64",
+             "media_type": "image/png",
+             "data": {
+              "$png": "shot-b"
+             }
+            }
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "openai": {
+   "steps": [
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "看一下当前 PCB 顶层。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_09_01",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_09_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "截图看看。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-09-m01-b00"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_09_c1",
+        "name": "capture_view",
+        "arguments": "{\"view\": \"pcb-top\"}",
+        "id": "fc_SYNTH_T1_09_c1"
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_09_m01_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "截图看看。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-09-m01-b00"
+        }
+       },
+       {
+        "type": "tool_call",
+        "id": "call_SYNTH_T1_09_c1",
+        "name": "capture_view",
+        "arguments": {
+         "view": "pcb-top"
+        },
+        "native": {
+         "item_id": "fc_SYNTH_T1_09_c1"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "capture_view",
+        "description": "Capture a screenshot of an editor view.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "view": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "view"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "看一下当前 PCB 顶层。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "看一下当前 PCB 顶层。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_09_m01_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "截图看看。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-09-m01-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_09_c1",
+         "name": "capture_view",
+         "arguments": {
+          "view": "pcb-top"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_09_c1"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_09_c1",
+         "name": "capture_view",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "captured pcb-top"
+          },
+          {
+           "type": "image",
+           "media_type": "image/png",
+           "asset": "shot-b"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_09_03",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_09_m03_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "顶层还有飞线。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-09-m03-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "顶层还有 3 处未布线的飞线。",
+          "annotations": []
+         }
+        ]
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_09_m03_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "顶层还有飞线。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-09-m03-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "顶层还有 3 处未布线的飞线。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "capture_view",
+        "description": "Capture a screenshot of an editor view.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "view": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "view"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "看一下当前 PCB 顶层。"
+         }
+        ]
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_09_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "截图看看。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-09-m01-b00"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_09_c1",
+        "name": "capture_view",
+        "arguments": "{\"view\": \"pcb-top\"}",
+        "id": "fc_SYNTH_T1_09_c1"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "call_SYNTH_T1_09_c1",
+        "output": "captured pcb-top"
+       },
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_image",
+          "image_url": {
+           "$png": "shot-b",
+           "data_url": true
+          },
+          "detail": "auto"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "gemini": {
+   "steps": [
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "看一下当前 PCB 顶层。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "functionCall": {
+            "id": "gcall-SYNTH-T1_09_c1",
+            "name": "capture_view",
+            "args": {
+             "view": "pcb-top"
+            }
+           },
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-09-m01"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "tool_call",
+        "id": "gcall-SYNTH-T1_09_c1",
+        "name": "capture_view",
+        "arguments": {
+         "view": "pcb-top"
+        },
+        "sig": "SYNTH-GEM-SIG-T1-09-m01"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "capture_view",
+          "description": "Capture a screenshot of an editor view.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "view": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "view"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "看一下当前 PCB 顶层。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "看一下当前 PCB 顶层。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_09_c1",
+         "name": "capture_view",
+         "arguments": {
+          "view": "pcb-top"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-09-m01"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_09_c1",
+         "name": "capture_view",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "captured pcb-top"
+          },
+          {
+           "type": "image",
+           "media_type": "image/png",
+           "asset": "shot-b"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "text": "顶层还有 3 处未布线的飞线。",
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-09-m03"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "text",
+        "text": "顶层还有 3 处未布线的飞线。",
+        "sig": "SYNTH-GEM-SIG-T1-09-m03"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "capture_view",
+          "description": "Capture a screenshot of an editor view.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "view": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "view"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "看一下当前 PCB 顶层。"
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "functionCall": {
+           "id": "gcall-SYNTH-T1_09_c1",
+           "name": "capture_view",
+           "args": {
+            "view": "pcb-top"
+           }
+          },
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-09-m01"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "gcall-SYNTH-T1_09_c1",
+           "name": "capture_view",
+           "response": {
+            "result": "captured pcb-top"
+           }
+          }
+         },
+         {
+          "inlineData": {
+           "mimeType": "image/png",
+           "data": {
+            "$png": "shot-b"
+           }
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

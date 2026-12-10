@@ -1,0 +1,1586 @@
+{
+ "format": "nexteda-t1-sample/v0",
+ "id": "T1-10",
+ "title": "多轮多张截图，图文交错",
+ "covers": [
+  "C4",
+  "C2",
+  "C3",
+  "A1",
+  "O1",
+  "G1"
+ ],
+ "notes": "三轮里共三张图：旧图必须留在原位置、字节不变；第三轮图文交错（图、文、图）。",
+ "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+ "tools": [],
+ "assets": {
+  "shot-a": {
+   "width": 48,
+   "height": 32,
+   "seed": 1,
+   "sha256": "f509905c5c4127e53ff82138068e815f1cd9f56b85253543428ab24dcf5a1f88"
+  },
+  "shot-b": {
+   "width": 48,
+   "height": 32,
+   "seed": 2,
+   "sha256": "f032f06db4e55df752ceb2addef7bf216ff31467e1eb27ca02cd93269258fe1f"
+  },
+  "shot-c": {
+   "width": 48,
+   "height": 32,
+   "seed": 3,
+   "sha256": "97de5004313f2b7d820a4b600973dffaf7f9d42c5170370df4208ee9bd5ad29a"
+  }
+ },
+ "tracks": {
+  "anthropic": {
+   "steps": [
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-a"
+        },
+        {
+         "type": "text",
+         "text": "这是 v1。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_10_01",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "收到 v1。",
+        "signature": "SYNTH-ANT-SIG-T1-10-m01-b00"
+       },
+       {
+        "type": "text",
+        "text": "v1 已收到。"
+       }
+      ],
+      "stop_reason": "end_turn"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "收到 v1。",
+         "signature": "SYNTH-ANT-SIG-T1-10-m01-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "v1 已收到。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "image",
+          "source": {
+           "type": "base64",
+           "media_type": "image/png",
+           "data": {
+            "$png": "shot-a"
+           }
+          }
+         },
+         {
+          "type": "text",
+          "text": "这是 v1。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-a"
+        },
+        {
+         "type": "text",
+         "text": "这是 v1。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "收到 v1。",
+          "signature": "SYNTH-ANT-SIG-T1-10-m01-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "v1 已收到。"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "v2 如下："
+        },
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-b"
+        },
+        {
+         "type": "text",
+         "text": "还有 v3："
+        },
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-c"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_10_03",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "对比三个版本。",
+        "signature": "SYNTH-ANT-SIG-T1-10-m03-b00"
+       },
+       {
+        "type": "text",
+        "text": "v2 比 v1 多了去耦电容。"
+       }
+      ],
+      "stop_reason": "end_turn"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "对比三个版本。",
+         "signature": "SYNTH-ANT-SIG-T1-10-m03-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "v2 比 v1 多了去耦电容。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "image",
+          "source": {
+           "type": "base64",
+           "media_type": "image/png",
+           "data": {
+            "$png": "shot-a"
+           }
+          }
+         },
+         {
+          "type": "text",
+          "text": "这是 v1。"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "收到 v1。",
+          "signature": "SYNTH-ANT-SIG-T1-10-m01-b00"
+         },
+         {
+          "type": "text",
+          "text": "v1 已收到。"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "v2 如下："
+         },
+         {
+          "type": "image",
+          "source": {
+           "type": "base64",
+           "media_type": "image/png",
+           "data": {
+            "$png": "shot-b"
+           }
+          }
+         },
+         {
+          "type": "text",
+          "text": "还有 v3："
+         },
+         {
+          "type": "image",
+          "source": {
+           "type": "base64",
+           "media_type": "image/png",
+           "data": {
+            "$png": "shot-c"
+           }
+          }
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-a"
+        },
+        {
+         "type": "text",
+         "text": "这是 v1。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "收到 v1。",
+          "signature": "SYNTH-ANT-SIG-T1-10-m01-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "v1 已收到。"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "v2 如下："
+        },
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-b"
+        },
+        {
+         "type": "text",
+         "text": "还有 v3："
+        },
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-c"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "对比三个版本。",
+          "signature": "SYNTH-ANT-SIG-T1-10-m03-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "v2 比 v1 多了去耦电容。"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "哪一版的电源走线最短？"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_10_05",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "看 v3。",
+        "signature": "SYNTH-ANT-SIG-T1-10-m05-b00"
+       },
+       {
+        "type": "text",
+        "text": "v3。"
+       }
+      ],
+      "stop_reason": "end_turn"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "看 v3。",
+         "signature": "SYNTH-ANT-SIG-T1-10-m05-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "v3。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "image",
+          "source": {
+           "type": "base64",
+           "media_type": "image/png",
+           "data": {
+            "$png": "shot-a"
+           }
+          }
+         },
+         {
+          "type": "text",
+          "text": "这是 v1。"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "收到 v1。",
+          "signature": "SYNTH-ANT-SIG-T1-10-m01-b00"
+         },
+         {
+          "type": "text",
+          "text": "v1 已收到。"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "v2 如下："
+         },
+         {
+          "type": "image",
+          "source": {
+           "type": "base64",
+           "media_type": "image/png",
+           "data": {
+            "$png": "shot-b"
+           }
+          }
+         },
+         {
+          "type": "text",
+          "text": "还有 v3："
+         },
+         {
+          "type": "image",
+          "source": {
+           "type": "base64",
+           "media_type": "image/png",
+           "data": {
+            "$png": "shot-c"
+           }
+          }
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "对比三个版本。",
+          "signature": "SYNTH-ANT-SIG-T1-10-m03-b00"
+         },
+         {
+          "type": "text",
+          "text": "v2 比 v1 多了去耦电容。"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "哪一版的电源走线最短？"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "openai": {
+   "steps": [
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-a"
+        },
+        {
+         "type": "text",
+         "text": "这是 v1。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_10_01",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_10_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "收到 v1。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-10-m01-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "v1 已收到。",
+          "annotations": []
+         }
+        ]
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_10_m01_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "收到 v1。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-10-m01-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "v1 已收到。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_image",
+          "image_url": {
+           "$png": "shot-a",
+           "data_url": true
+          },
+          "detail": "auto"
+         },
+         {
+          "type": "input_text",
+          "text": "这是 v1。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-a"
+        },
+        {
+         "type": "text",
+         "text": "这是 v1。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_10_m01_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "收到 v1。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-10-m01-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "v1 已收到。"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "v2 如下："
+        },
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-b"
+        },
+        {
+         "type": "text",
+         "text": "还有 v3："
+        },
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-c"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_10_03",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_10_m03_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "对比三个版本。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-10-m03-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "v2 比 v1 多了去耦电容。",
+          "annotations": []
+         }
+        ]
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_10_m03_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "对比三个版本。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-10-m03-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "v2 比 v1 多了去耦电容。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_image",
+          "image_url": {
+           "$png": "shot-a",
+           "data_url": true
+          },
+          "detail": "auto"
+         },
+         {
+          "type": "input_text",
+          "text": "这是 v1。"
+         }
+        ]
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_10_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "收到 v1。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-10-m01-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "v1 已收到。",
+          "annotations": []
+         }
+        ]
+       },
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "v2 如下："
+         },
+         {
+          "type": "input_image",
+          "image_url": {
+           "$png": "shot-b",
+           "data_url": true
+          },
+          "detail": "auto"
+         },
+         {
+          "type": "input_text",
+          "text": "还有 v3："
+         },
+         {
+          "type": "input_image",
+          "image_url": {
+           "$png": "shot-c",
+           "data_url": true
+          },
+          "detail": "auto"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-a"
+        },
+        {
+         "type": "text",
+         "text": "这是 v1。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_10_m01_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "收到 v1。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-10-m01-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "v1 已收到。"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "v2 如下："
+        },
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-b"
+        },
+        {
+         "type": "text",
+         "text": "还有 v3："
+        },
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-c"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_10_m03_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "对比三个版本。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-10-m03-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "v2 比 v1 多了去耦电容。"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "哪一版的电源走线最短？"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_10_05",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_10_m05_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "看 v3。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-10-m05-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "v3。",
+          "annotations": []
+         }
+        ]
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_10_m05_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "看 v3。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-10-m05-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "v3。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_image",
+          "image_url": {
+           "$png": "shot-a",
+           "data_url": true
+          },
+          "detail": "auto"
+         },
+         {
+          "type": "input_text",
+          "text": "这是 v1。"
+         }
+        ]
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_10_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "收到 v1。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-10-m01-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "v1 已收到。",
+          "annotations": []
+         }
+        ]
+       },
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "v2 如下："
+         },
+         {
+          "type": "input_image",
+          "image_url": {
+           "$png": "shot-b",
+           "data_url": true
+          },
+          "detail": "auto"
+         },
+         {
+          "type": "input_text",
+          "text": "还有 v3："
+         },
+         {
+          "type": "input_image",
+          "image_url": {
+           "$png": "shot-c",
+           "data_url": true
+          },
+          "detail": "auto"
+         }
+        ]
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_10_m03_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "对比三个版本。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-10-m03-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "v2 比 v1 多了去耦电容。",
+          "annotations": []
+         }
+        ]
+       },
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "哪一版的电源走线最短？"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "gemini": {
+   "steps": [
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-a"
+        },
+        {
+         "type": "text",
+         "text": "这是 v1。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "text": "v1 已收到。",
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-10-m01"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "text",
+        "text": "v1 已收到。",
+        "sig": "SYNTH-GEM-SIG-T1-10-m01"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": []
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "inlineData": {
+           "mimeType": "image/png",
+           "data": {
+            "$png": "shot-a"
+           }
+          }
+         },
+         {
+          "text": "这是 v1。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-a"
+        },
+        {
+         "type": "text",
+         "text": "这是 v1。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "v1 已收到。",
+         "sig": "SYNTH-GEM-SIG-T1-10-m01"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "v2 如下："
+        },
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-b"
+        },
+        {
+         "type": "text",
+         "text": "还有 v3："
+        },
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-c"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "text": "v2 比 v1 多了去耦电容。",
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-10-m03"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "text",
+        "text": "v2 比 v1 多了去耦电容。",
+        "sig": "SYNTH-GEM-SIG-T1-10-m03"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": []
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "inlineData": {
+           "mimeType": "image/png",
+           "data": {
+            "$png": "shot-a"
+           }
+          }
+         },
+         {
+          "text": "这是 v1。"
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "text": "v1 已收到。",
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-10-m01"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "v2 如下："
+         },
+         {
+          "inlineData": {
+           "mimeType": "image/png",
+           "data": {
+            "$png": "shot-b"
+           }
+          }
+         },
+         {
+          "text": "还有 v3："
+         },
+         {
+          "inlineData": {
+           "mimeType": "image/png",
+           "data": {
+            "$png": "shot-c"
+           }
+          }
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-a"
+        },
+        {
+         "type": "text",
+         "text": "这是 v1。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "v1 已收到。",
+         "sig": "SYNTH-GEM-SIG-T1-10-m01"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "v2 如下："
+        },
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-b"
+        },
+        {
+         "type": "text",
+         "text": "还有 v3："
+        },
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-c"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "v2 比 v1 多了去耦电容。",
+         "sig": "SYNTH-GEM-SIG-T1-10-m03"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "哪一版的电源走线最短？"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "text": "v3。",
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-10-m05"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "text",
+        "text": "v3。",
+        "sig": "SYNTH-GEM-SIG-T1-10-m05"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": []
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "inlineData": {
+           "mimeType": "image/png",
+           "data": {
+            "$png": "shot-a"
+           }
+          }
+         },
+         {
+          "text": "这是 v1。"
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "text": "v1 已收到。",
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-10-m01"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "v2 如下："
+         },
+         {
+          "inlineData": {
+           "mimeType": "image/png",
+           "data": {
+            "$png": "shot-b"
+           }
+          }
+         },
+         {
+          "text": "还有 v3："
+         },
+         {
+          "inlineData": {
+           "mimeType": "image/png",
+           "data": {
+            "$png": "shot-c"
+           }
+          }
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "text": "v2 比 v1 多了去耦电容。",
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-10-m03"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "哪一版的电源走线最短？"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

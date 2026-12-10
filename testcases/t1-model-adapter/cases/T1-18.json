@@ -1,0 +1,2067 @@
+{
+ "format": "nexteda-t1-sample/v0",
+ "id": "T1-18",
+ "title": "参数与结果保真：转义、大整数、浮点、空白",
+ "covers": [
+  "C2",
+  "C1",
+  "A1",
+  "O1",
+  "G1"
+ ],
+ "notes": "调用参数含中文、引号、反斜杠、换行、64 位以上整数、小数、嵌套数组、null；结果文本含 CRLF、首尾空格、形似调用 id 的字符串和 JSON 容器。参数按 JSON 语义比较（OpenAI 的 arguments 是字符串，不比空白）。",
+ "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+ "tools": [
+  {
+   "name": "place_part",
+   "description": "Place a part on the board.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "ref": {
+      "type": "string"
+     },
+     "x_mm": {
+      "type": "number"
+     },
+     "y_mm": {
+      "type": "number"
+     },
+     "layer": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "ref",
+     "x_mm",
+     "y_mm",
+     "layer"
+    ]
+   }
+  },
+  {
+   "name": "get_netlist",
+   "description": "Read the netlist of one schematic sheet.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "sheet": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "sheet"
+    ]
+   }
+  }
+ ],
+ "assets": {},
+ "tracks": {
+  "anthropic": {
+   "steps": [
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "记录这条标注。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_18_01",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "按原样传参。",
+        "signature": "SYNTH-ANT-SIG-T1-18-m01-b00"
+       },
+       {
+        "type": "tool_use",
+        "id": "toolu_SYNTH_T1_18_c1",
+        "name": "place_part",
+        "input": {
+         "ref": "U1",
+         "x_mm": 0.127,
+         "y_mm": -3.75,
+         "layer": "微控制器 \"q\" \\ 行1\n行2",
+         "extra": {
+          "n": 12345678901234567890,
+          "xs": [
+           1,
+           2.5,
+           null,
+           true
+          ],
+          "e": 1e-07
+         }
+        }
+       }
+      ],
+      "stop_reason": "tool_use"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "按原样传参。",
+         "signature": "SYNTH-ANT-SIG-T1-18-m01-b00"
+        }
+       },
+       {
+        "type": "tool_call",
+        "id": "toolu_SYNTH_T1_18_c1",
+        "name": "place_part",
+        "arguments": {
+         "ref": "U1",
+         "x_mm": 0.127,
+         "y_mm": -3.75,
+         "layer": "微控制器 \"q\" \\ 行1\n行2",
+         "extra": {
+          "n": 12345678901234567890,
+          "xs": [
+           1,
+           2.5,
+           null,
+           true
+          ],
+          "e": 1e-07
+         }
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "place_part",
+        "description": "Place a part on the board.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "ref": {
+           "type": "string"
+          },
+          "x_mm": {
+           "type": "number"
+          },
+          "y_mm": {
+           "type": "number"
+          },
+          "layer": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "ref",
+          "x_mm",
+          "y_mm",
+          "layer"
+         ]
+        }
+       },
+       {
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "记录这条标注。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "记录这条标注。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "按原样传参。",
+          "signature": "SYNTH-ANT-SIG-T1-18-m01-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_18_c1",
+         "name": "place_part",
+         "arguments": {
+          "ref": "U1",
+          "x_mm": 0.127,
+          "y_mm": -3.75,
+          "layer": "微控制器 \"q\" \\ 行1\n行2",
+          "extra": {
+           "n": 12345678901234567890,
+           "xs": [
+            1,
+            2.5,
+            null,
+            true
+           ],
+           "e": 1e-07
+          }
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_18_c1",
+         "name": "place_part",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "  已放置\r\n形似 id：toolu_SYNTH_x call_SYNTH_y gcall-SYNTH-z  "
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_18_03",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "结果有 JSON。",
+        "signature": "SYNTH-ANT-SIG-T1-18-m03-b00"
+       },
+       {
+        "type": "tool_use",
+        "id": "toolu_SYNTH_T1_18_c2",
+        "name": "get_netlist",
+        "input": {
+         "sheet": "sheet1"
+        }
+       }
+      ],
+      "stop_reason": "tool_use"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "结果有 JSON。",
+         "signature": "SYNTH-ANT-SIG-T1-18-m03-b00"
+        }
+       },
+       {
+        "type": "tool_call",
+        "id": "toolu_SYNTH_T1_18_c2",
+        "name": "get_netlist",
+        "arguments": {
+         "sheet": "sheet1"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "place_part",
+        "description": "Place a part on the board.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "ref": {
+           "type": "string"
+          },
+          "x_mm": {
+           "type": "number"
+          },
+          "y_mm": {
+           "type": "number"
+          },
+          "layer": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "ref",
+          "x_mm",
+          "y_mm",
+          "layer"
+         ]
+        }
+       },
+       {
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "记录这条标注。"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "按原样传参。",
+          "signature": "SYNTH-ANT-SIG-T1-18-m01-b00"
+         },
+         {
+          "type": "tool_use",
+          "id": "toolu_SYNTH_T1_18_c1",
+          "name": "place_part",
+          "input": {
+           "ref": "U1",
+           "x_mm": 0.127,
+           "y_mm": -3.75,
+           "layer": "微控制器 \"q\" \\ 行1\n行2",
+           "extra": {
+            "n": 12345678901234567890,
+            "xs": [
+             1,
+             2.5,
+             null,
+             true
+            ],
+            "e": 1e-07
+           }
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "toolu_SYNTH_T1_18_c1",
+          "content": "  已放置\r\n形似 id：toolu_SYNTH_x call_SYNTH_y gcall-SYNTH-z  "
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "记录这条标注。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "按原样传参。",
+          "signature": "SYNTH-ANT-SIG-T1-18-m01-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_18_c1",
+         "name": "place_part",
+         "arguments": {
+          "ref": "U1",
+          "x_mm": 0.127,
+          "y_mm": -3.75,
+          "layer": "微控制器 \"q\" \\ 行1\n行2",
+          "extra": {
+           "n": 12345678901234567890,
+           "xs": [
+            1,
+            2.5,
+            null,
+            true
+           ],
+           "e": 1e-07
+          }
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_18_c1",
+         "name": "place_part",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "  已放置\r\n形似 id：toolu_SYNTH_x call_SYNTH_y gcall-SYNTH-z  "
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "结果有 JSON。",
+          "signature": "SYNTH-ANT-SIG-T1-18-m03-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_18_c2",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_18_c2",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"msg\":\"toolu_SYNTH_look_alike\",\"pairs\":[[1,2],[3,4]],\"ok\":true,\"v\":1e-07}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_18_05",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "收尾。",
+        "signature": "SYNTH-ANT-SIG-T1-18-m05-b00"
+       },
+       {
+        "type": "text",
+        "text": "两条记录都保存了。"
+       }
+      ],
+      "stop_reason": "end_turn"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "收尾。",
+         "signature": "SYNTH-ANT-SIG-T1-18-m05-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "两条记录都保存了。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "place_part",
+        "description": "Place a part on the board.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "ref": {
+           "type": "string"
+          },
+          "x_mm": {
+           "type": "number"
+          },
+          "y_mm": {
+           "type": "number"
+          },
+          "layer": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "ref",
+          "x_mm",
+          "y_mm",
+          "layer"
+         ]
+        }
+       },
+       {
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "记录这条标注。"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "按原样传参。",
+          "signature": "SYNTH-ANT-SIG-T1-18-m01-b00"
+         },
+         {
+          "type": "tool_use",
+          "id": "toolu_SYNTH_T1_18_c1",
+          "name": "place_part",
+          "input": {
+           "ref": "U1",
+           "x_mm": 0.127,
+           "y_mm": -3.75,
+           "layer": "微控制器 \"q\" \\ 行1\n行2",
+           "extra": {
+            "n": 12345678901234567890,
+            "xs": [
+             1,
+             2.5,
+             null,
+             true
+            ],
+            "e": 1e-07
+           }
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "toolu_SYNTH_T1_18_c1",
+          "content": "  已放置\r\n形似 id：toolu_SYNTH_x call_SYNTH_y gcall-SYNTH-z  "
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "结果有 JSON。",
+          "signature": "SYNTH-ANT-SIG-T1-18-m03-b00"
+         },
+         {
+          "type": "tool_use",
+          "id": "toolu_SYNTH_T1_18_c2",
+          "name": "get_netlist",
+          "input": {
+           "sheet": "sheet1"
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "toolu_SYNTH_T1_18_c2",
+          "content": "{\"msg\":\"toolu_SYNTH_look_alike\",\"pairs\":[[1,2],[3,4]],\"ok\":true,\"v\":1e-07}"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "openai": {
+   "steps": [
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "记录这条标注。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_18_01",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_18_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "按原样传参。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-18-m01-b00"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_18_c1",
+        "name": "place_part",
+        "arguments": "{\"ref\": \"U1\", \"x_mm\": 0.127, \"y_mm\": -3.75, \"layer\": \"微控制器 \\\"q\\\" \\\\ 行1\\n行2\", \"extra\": {\"n\": 12345678901234567890, \"xs\": [1, 2.5, null, true], \"e\": 1e-07}}",
+        "id": "fc_SYNTH_T1_18_c1"
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_18_m01_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "按原样传参。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-18-m01-b00"
+        }
+       },
+       {
+        "type": "tool_call",
+        "id": "call_SYNTH_T1_18_c1",
+        "name": "place_part",
+        "arguments": {
+         "ref": "U1",
+         "x_mm": 0.127,
+         "y_mm": -3.75,
+         "layer": "微控制器 \"q\" \\ 行1\n行2",
+         "extra": {
+          "n": 12345678901234567890,
+          "xs": [
+           1,
+           2.5,
+           null,
+           true
+          ],
+          "e": 1e-07
+         }
+        },
+        "native": {
+         "item_id": "fc_SYNTH_T1_18_c1"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "place_part",
+        "description": "Place a part on the board.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "ref": {
+           "type": "string"
+          },
+          "x_mm": {
+           "type": "number"
+          },
+          "y_mm": {
+           "type": "number"
+          },
+          "layer": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "ref",
+          "x_mm",
+          "y_mm",
+          "layer"
+         ]
+        },
+        "strict": false
+       },
+       {
+        "type": "function",
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "记录这条标注。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "记录这条标注。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_18_m01_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "按原样传参。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-18-m01-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_18_c1",
+         "name": "place_part",
+         "arguments": {
+          "ref": "U1",
+          "x_mm": 0.127,
+          "y_mm": -3.75,
+          "layer": "微控制器 \"q\" \\ 行1\n行2",
+          "extra": {
+           "n": 12345678901234567890,
+           "xs": [
+            1,
+            2.5,
+            null,
+            true
+           ],
+           "e": 1e-07
+          }
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_18_c1"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_18_c1",
+         "name": "place_part",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "  已放置\r\n形似 id：toolu_SYNTH_x call_SYNTH_y gcall-SYNTH-z  "
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_18_03",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_18_m03_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "结果有 JSON。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-18-m03-b00"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_18_c2",
+        "name": "get_netlist",
+        "arguments": "{\"sheet\": \"sheet1\"}",
+        "id": "fc_SYNTH_T1_18_c2"
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_18_m03_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "结果有 JSON。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-18-m03-b00"
+        }
+       },
+       {
+        "type": "tool_call",
+        "id": "call_SYNTH_T1_18_c2",
+        "name": "get_netlist",
+        "arguments": {
+         "sheet": "sheet1"
+        },
+        "native": {
+         "item_id": "fc_SYNTH_T1_18_c2"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "place_part",
+        "description": "Place a part on the board.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "ref": {
+           "type": "string"
+          },
+          "x_mm": {
+           "type": "number"
+          },
+          "y_mm": {
+           "type": "number"
+          },
+          "layer": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "ref",
+          "x_mm",
+          "y_mm",
+          "layer"
+         ]
+        },
+        "strict": false
+       },
+       {
+        "type": "function",
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "记录这条标注。"
+         }
+        ]
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_18_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "按原样传参。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-18-m01-b00"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_18_c1",
+        "name": "place_part",
+        "arguments": "{\"ref\": \"U1\", \"x_mm\": 0.127, \"y_mm\": -3.75, \"layer\": \"微控制器 \\\"q\\\" \\\\ 行1\\n行2\", \"extra\": {\"n\": 12345678901234567890, \"xs\": [1, 2.5, null, true], \"e\": 1e-07}}",
+        "id": "fc_SYNTH_T1_18_c1"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "call_SYNTH_T1_18_c1",
+        "output": "  已放置\r\n形似 id：toolu_SYNTH_x call_SYNTH_y gcall-SYNTH-z  "
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "记录这条标注。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_18_m01_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "按原样传参。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-18-m01-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_18_c1",
+         "name": "place_part",
+         "arguments": {
+          "ref": "U1",
+          "x_mm": 0.127,
+          "y_mm": -3.75,
+          "layer": "微控制器 \"q\" \\ 行1\n行2",
+          "extra": {
+           "n": 12345678901234567890,
+           "xs": [
+            1,
+            2.5,
+            null,
+            true
+           ],
+           "e": 1e-07
+          }
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_18_c1"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_18_c1",
+         "name": "place_part",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "  已放置\r\n形似 id：toolu_SYNTH_x call_SYNTH_y gcall-SYNTH-z  "
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_18_m03_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "结果有 JSON。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-18-m03-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_18_c2",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_18_c2"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_18_c2",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"msg\":\"toolu_SYNTH_look_alike\",\"pairs\":[[1,2],[3,4]],\"ok\":true,\"v\":1e-07}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_18_05",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_18_m05_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "收尾。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-18-m05-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "两条记录都保存了。",
+          "annotations": []
+         }
+        ]
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_18_m05_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "收尾。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-18-m05-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "两条记录都保存了。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "place_part",
+        "description": "Place a part on the board.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "ref": {
+           "type": "string"
+          },
+          "x_mm": {
+           "type": "number"
+          },
+          "y_mm": {
+           "type": "number"
+          },
+          "layer": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "ref",
+          "x_mm",
+          "y_mm",
+          "layer"
+         ]
+        },
+        "strict": false
+       },
+       {
+        "type": "function",
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "记录这条标注。"
+         }
+        ]
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_18_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "按原样传参。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-18-m01-b00"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_18_c1",
+        "name": "place_part",
+        "arguments": "{\"ref\": \"U1\", \"x_mm\": 0.127, \"y_mm\": -3.75, \"layer\": \"微控制器 \\\"q\\\" \\\\ 行1\\n行2\", \"extra\": {\"n\": 12345678901234567890, \"xs\": [1, 2.5, null, true], \"e\": 1e-07}}",
+        "id": "fc_SYNTH_T1_18_c1"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "call_SYNTH_T1_18_c1",
+        "output": "  已放置\r\n形似 id：toolu_SYNTH_x call_SYNTH_y gcall-SYNTH-z  "
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_18_m03_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "结果有 JSON。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-18-m03-b00"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_18_c2",
+        "name": "get_netlist",
+        "arguments": "{\"sheet\": \"sheet1\"}",
+        "id": "fc_SYNTH_T1_18_c2"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "call_SYNTH_T1_18_c2",
+        "output": "{\"msg\":\"toolu_SYNTH_look_alike\",\"pairs\":[[1,2],[3,4]],\"ok\":true,\"v\":1e-07}"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "gemini": {
+   "steps": [
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "记录这条标注。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "functionCall": {
+            "id": "gcall-SYNTH-T1_18_c1",
+            "name": "place_part",
+            "args": {
+             "ref": "U1",
+             "x_mm": 0.127,
+             "y_mm": -3.75,
+             "layer": "微控制器 \"q\" \\ 行1\n行2",
+             "extra": {
+              "n": 12345678901234567890,
+              "xs": [
+               1,
+               2.5,
+               null,
+               true
+              ],
+              "e": 1e-07
+             }
+            }
+           },
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-18-m01"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "tool_call",
+        "id": "gcall-SYNTH-T1_18_c1",
+        "name": "place_part",
+        "arguments": {
+         "ref": "U1",
+         "x_mm": 0.127,
+         "y_mm": -3.75,
+         "layer": "微控制器 \"q\" \\ 行1\n行2",
+         "extra": {
+          "n": 12345678901234567890,
+          "xs": [
+           1,
+           2.5,
+           null,
+           true
+          ],
+          "e": 1e-07
+         }
+        },
+        "sig": "SYNTH-GEM-SIG-T1-18-m01"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "place_part",
+          "description": "Place a part on the board.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "ref": {
+             "type": "string"
+            },
+            "x_mm": {
+             "type": "number"
+            },
+            "y_mm": {
+             "type": "number"
+            },
+            "layer": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "ref",
+            "x_mm",
+            "y_mm",
+            "layer"
+           ]
+          }
+         },
+         {
+          "name": "get_netlist",
+          "description": "Read the netlist of one schematic sheet.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "sheet": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "sheet"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "记录这条标注。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "记录这条标注。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_18_c1",
+         "name": "place_part",
+         "arguments": {
+          "ref": "U1",
+          "x_mm": 0.127,
+          "y_mm": -3.75,
+          "layer": "微控制器 \"q\" \\ 行1\n行2",
+          "extra": {
+           "n": 12345678901234567890,
+           "xs": [
+            1,
+            2.5,
+            null,
+            true
+           ],
+           "e": 1e-07
+          }
+         },
+         "sig": "SYNTH-GEM-SIG-T1-18-m01"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_18_c1",
+         "name": "place_part",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "  已放置\r\n形似 id：toolu_SYNTH_x call_SYNTH_y gcall-SYNTH-z  "
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "functionCall": {
+            "id": "gcall-SYNTH-T1_18_c2",
+            "name": "get_netlist",
+            "args": {
+             "sheet": "sheet1"
+            }
+           },
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-18-m03"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "tool_call",
+        "id": "gcall-SYNTH-T1_18_c2",
+        "name": "get_netlist",
+        "arguments": {
+         "sheet": "sheet1"
+        },
+        "sig": "SYNTH-GEM-SIG-T1-18-m03"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "place_part",
+          "description": "Place a part on the board.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "ref": {
+             "type": "string"
+            },
+            "x_mm": {
+             "type": "number"
+            },
+            "y_mm": {
+             "type": "number"
+            },
+            "layer": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "ref",
+            "x_mm",
+            "y_mm",
+            "layer"
+           ]
+          }
+         },
+         {
+          "name": "get_netlist",
+          "description": "Read the netlist of one schematic sheet.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "sheet": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "sheet"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "记录这条标注。"
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "functionCall": {
+           "id": "gcall-SYNTH-T1_18_c1",
+           "name": "place_part",
+           "args": {
+            "ref": "U1",
+            "x_mm": 0.127,
+            "y_mm": -3.75,
+            "layer": "微控制器 \"q\" \\ 行1\n行2",
+            "extra": {
+             "n": 12345678901234567890,
+             "xs": [
+              1,
+              2.5,
+              null,
+              true
+             ],
+             "e": 1e-07
+            }
+           }
+          },
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-18-m01"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "gcall-SYNTH-T1_18_c1",
+           "name": "place_part",
+           "response": {
+            "result": "  已放置\r\n形似 id：toolu_SYNTH_x call_SYNTH_y gcall-SYNTH-z  "
+           }
+          }
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "记录这条标注。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_18_c1",
+         "name": "place_part",
+         "arguments": {
+          "ref": "U1",
+          "x_mm": 0.127,
+          "y_mm": -3.75,
+          "layer": "微控制器 \"q\" \\ 行1\n行2",
+          "extra": {
+           "n": 12345678901234567890,
+           "xs": [
+            1,
+            2.5,
+            null,
+            true
+           ],
+           "e": 1e-07
+          }
+         },
+         "sig": "SYNTH-GEM-SIG-T1-18-m01"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_18_c1",
+         "name": "place_part",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "  已放置\r\n形似 id：toolu_SYNTH_x call_SYNTH_y gcall-SYNTH-z  "
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_18_c2",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-18-m03"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_18_c2",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"msg\":\"toolu_SYNTH_look_alike\",\"pairs\":[[1,2],[3,4]],\"ok\":true,\"v\":1e-07}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "text": "两条记录都保存了。",
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-18-m05"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "text",
+        "text": "两条记录都保存了。",
+        "sig": "SYNTH-GEM-SIG-T1-18-m05"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "place_part",
+          "description": "Place a part on the board.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "ref": {
+             "type": "string"
+            },
+            "x_mm": {
+             "type": "number"
+            },
+            "y_mm": {
+             "type": "number"
+            },
+            "layer": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "ref",
+            "x_mm",
+            "y_mm",
+            "layer"
+           ]
+          }
+         },
+         {
+          "name": "get_netlist",
+          "description": "Read the netlist of one schematic sheet.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "sheet": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "sheet"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "记录这条标注。"
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "functionCall": {
+           "id": "gcall-SYNTH-T1_18_c1",
+           "name": "place_part",
+           "args": {
+            "ref": "U1",
+            "x_mm": 0.127,
+            "y_mm": -3.75,
+            "layer": "微控制器 \"q\" \\ 行1\n行2",
+            "extra": {
+             "n": 12345678901234567890,
+             "xs": [
+              1,
+              2.5,
+              null,
+              true
+             ],
+             "e": 1e-07
+            }
+           }
+          },
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-18-m01"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "gcall-SYNTH-T1_18_c1",
+           "name": "place_part",
+           "response": {
+            "result": "  已放置\r\n形似 id：toolu_SYNTH_x call_SYNTH_y gcall-SYNTH-z  "
+           }
+          }
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "functionCall": {
+           "id": "gcall-SYNTH-T1_18_c2",
+           "name": "get_netlist",
+           "args": {
+            "sheet": "sheet1"
+           }
+          },
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-18-m03"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "gcall-SYNTH-T1_18_c2",
+           "name": "get_netlist",
+           "response": {
+            "result": {
+             "msg": "toolu_SYNTH_look_alike",
+             "pairs": [
+              [
+               1,
+               2
+              ],
+              [
+               3,
+               4
+              ]
+             ],
+             "ok": true,
+             "v": 1e-07
+            }
+           }
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

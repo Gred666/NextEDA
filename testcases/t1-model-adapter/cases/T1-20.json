@@ -1,0 +1,1189 @@
+{
+ "format": "nexteda-t1-sample/v0",
+ "id": "T1-20",
+ "title": "空结果与超大结果",
+ "covers": [
+  "C1",
+  "C2",
+  "A1",
+  "A2",
+  "O2",
+  "G3"
+ ],
+ "notes": "并行两个调用，一个返回空结果（Anthropic 可省略 content，OpenAI 的 output 为空串，Gemini 的 response 为空），另一个返回 6 万字符；配对与顺序不能因为空或大而错。",
+ "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+ "tools": [
+  {
+   "name": "get_netlist",
+   "description": "Read the netlist of one schematic sheet.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "sheet": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "sheet"
+    ]
+   }
+  },
+  {
+   "name": "read_datasheet_page",
+   "description": "Read one datasheet page.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "part": {
+      "type": "string"
+     },
+     "page": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "part",
+     "page"
+    ]
+   }
+  }
+ ],
+ "assets": {},
+ "tracks": {
+  "anthropic": {
+   "steps": [
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读 sheet3（可能是空的），同时读 U1 第 5 页。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_20_01",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "并行读取。",
+        "signature": "SYNTH-ANT-SIG-T1-20-m01-b00"
+       },
+       {
+        "type": "tool_use",
+        "id": "toolu_SYNTH_T1_20_c1",
+        "name": "get_netlist",
+        "input": {
+         "sheet": "sheet3"
+        }
+       },
+       {
+        "type": "tool_use",
+        "id": "toolu_SYNTH_T1_20_c2",
+        "name": "read_datasheet_page",
+        "input": {
+         "part": "U1",
+         "page": 5
+        }
+       }
+      ],
+      "stop_reason": "tool_use"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "并行读取。",
+         "signature": "SYNTH-ANT-SIG-T1-20-m01-b00"
+        }
+       },
+       {
+        "type": "tool_call",
+        "id": "toolu_SYNTH_T1_20_c1",
+        "name": "get_netlist",
+        "arguments": {
+         "sheet": "sheet3"
+        }
+       },
+       {
+        "type": "tool_call",
+        "id": "toolu_SYNTH_T1_20_c2",
+        "name": "read_datasheet_page",
+        "arguments": {
+         "part": "U1",
+         "page": 5
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        }
+       },
+       {
+        "name": "read_datasheet_page",
+        "description": "Read one datasheet page.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "part": {
+           "type": "string"
+          },
+          "page": {
+           "type": "integer"
+          }
+         },
+         "required": [
+          "part",
+          "page"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "读 sheet3（可能是空的），同时读 U1 第 5 页。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读 sheet3（可能是空的），同时读 U1 第 5 页。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "并行读取。",
+          "signature": "SYNTH-ANT-SIG-T1-20-m01-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_20_c1",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet3"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_20_c2",
+         "name": "read_datasheet_page",
+         "arguments": {
+          "part": "U1",
+          "page": 5
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_20_c1",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": []
+        },
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_20_c2",
+         "name": "read_datasheet_page",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": {
+            "$text": {
+             "seed": 20,
+             "chars": 60000,
+             "sha256": "07ede89b35f3ea146b29f11d5090f68e223b5ab8bcdac2f5c56bbdfd0c5fe9d3"
+            }
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_20_03",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "sheet3 为空。",
+        "signature": "SYNTH-ANT-SIG-T1-20-m03-b00"
+       },
+       {
+        "type": "text",
+        "text": "sheet3 是空的，U1 第 5 页已读。"
+       }
+      ],
+      "stop_reason": "end_turn"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "sheet3 为空。",
+         "signature": "SYNTH-ANT-SIG-T1-20-m03-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "sheet3 是空的，U1 第 5 页已读。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        }
+       },
+       {
+        "name": "read_datasheet_page",
+        "description": "Read one datasheet page.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "part": {
+           "type": "string"
+          },
+          "page": {
+           "type": "integer"
+          }
+         },
+         "required": [
+          "part",
+          "page"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "读 sheet3（可能是空的），同时读 U1 第 5 页。"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "并行读取。",
+          "signature": "SYNTH-ANT-SIG-T1-20-m01-b00"
+         },
+         {
+          "type": "tool_use",
+          "id": "toolu_SYNTH_T1_20_c1",
+          "name": "get_netlist",
+          "input": {
+           "sheet": "sheet3"
+          }
+         },
+         {
+          "type": "tool_use",
+          "id": "toolu_SYNTH_T1_20_c2",
+          "name": "read_datasheet_page",
+          "input": {
+           "part": "U1",
+           "page": 5
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "toolu_SYNTH_T1_20_c1"
+         },
+         {
+          "type": "tool_result",
+          "tool_use_id": "toolu_SYNTH_T1_20_c2",
+          "content": {
+           "$text": {
+            "seed": 20,
+            "chars": 60000,
+            "sha256": "07ede89b35f3ea146b29f11d5090f68e223b5ab8bcdac2f5c56bbdfd0c5fe9d3"
+           }
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "openai": {
+   "steps": [
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读 sheet3（可能是空的），同时读 U1 第 5 页。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_20_01",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_20_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "并行读取。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-20-m01-b00"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_20_c1",
+        "name": "get_netlist",
+        "arguments": "{\"sheet\": \"sheet3\"}",
+        "id": "fc_SYNTH_T1_20_c1"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_20_c2",
+        "name": "read_datasheet_page",
+        "arguments": "{\"part\": \"U1\", \"page\": 5}",
+        "id": "fc_SYNTH_T1_20_c2"
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_20_m01_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "并行读取。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-20-m01-b00"
+        }
+       },
+       {
+        "type": "tool_call",
+        "id": "call_SYNTH_T1_20_c1",
+        "name": "get_netlist",
+        "arguments": {
+         "sheet": "sheet3"
+        },
+        "native": {
+         "item_id": "fc_SYNTH_T1_20_c1"
+        }
+       },
+       {
+        "type": "tool_call",
+        "id": "call_SYNTH_T1_20_c2",
+        "name": "read_datasheet_page",
+        "arguments": {
+         "part": "U1",
+         "page": 5
+        },
+        "native": {
+         "item_id": "fc_SYNTH_T1_20_c2"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        },
+        "strict": false
+       },
+       {
+        "type": "function",
+        "name": "read_datasheet_page",
+        "description": "Read one datasheet page.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "part": {
+           "type": "string"
+          },
+          "page": {
+           "type": "integer"
+          }
+         },
+         "required": [
+          "part",
+          "page"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "读 sheet3（可能是空的），同时读 U1 第 5 页。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读 sheet3（可能是空的），同时读 U1 第 5 页。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_20_m01_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "并行读取。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-20-m01-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_20_c1",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet3"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_20_c1"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_20_c2",
+         "name": "read_datasheet_page",
+         "arguments": {
+          "part": "U1",
+          "page": 5
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_20_c2"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_20_c1",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": []
+        },
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_20_c2",
+         "name": "read_datasheet_page",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": {
+            "$text": {
+             "seed": 20,
+             "chars": 60000,
+             "sha256": "07ede89b35f3ea146b29f11d5090f68e223b5ab8bcdac2f5c56bbdfd0c5fe9d3"
+            }
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_20_03",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_20_m03_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "sheet3 为空。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-20-m03-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "sheet3 是空的，U1 第 5 页已读。",
+          "annotations": []
+         }
+        ]
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_20_m03_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "sheet3 为空。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-20-m03-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "sheet3 是空的，U1 第 5 页已读。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        },
+        "strict": false
+       },
+       {
+        "type": "function",
+        "name": "read_datasheet_page",
+        "description": "Read one datasheet page.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "part": {
+           "type": "string"
+          },
+          "page": {
+           "type": "integer"
+          }
+         },
+         "required": [
+          "part",
+          "page"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "读 sheet3（可能是空的），同时读 U1 第 5 页。"
+         }
+        ]
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_20_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "并行读取。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-20-m01-b00"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_20_c1",
+        "name": "get_netlist",
+        "arguments": "{\"sheet\": \"sheet3\"}",
+        "id": "fc_SYNTH_T1_20_c1"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_20_c2",
+        "name": "read_datasheet_page",
+        "arguments": "{\"part\": \"U1\", \"page\": 5}",
+        "id": "fc_SYNTH_T1_20_c2"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "call_SYNTH_T1_20_c1",
+        "output": ""
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "call_SYNTH_T1_20_c2",
+        "output": {
+         "$text": {
+          "seed": 20,
+          "chars": 60000,
+          "sha256": "07ede89b35f3ea146b29f11d5090f68e223b5ab8bcdac2f5c56bbdfd0c5fe9d3"
+         }
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "gemini": {
+   "steps": [
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读 sheet3（可能是空的），同时读 U1 第 5 页。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "functionCall": {
+            "id": "gcall-SYNTH-T1_20_c1",
+            "name": "get_netlist",
+            "args": {
+             "sheet": "sheet3"
+            }
+           },
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-20-m01"
+          },
+          {
+           "functionCall": {
+            "id": "gcall-SYNTH-T1_20_c2",
+            "name": "read_datasheet_page",
+            "args": {
+             "part": "U1",
+             "page": 5
+            }
+           }
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "tool_call",
+        "id": "gcall-SYNTH-T1_20_c1",
+        "name": "get_netlist",
+        "arguments": {
+         "sheet": "sheet3"
+        },
+        "sig": "SYNTH-GEM-SIG-T1-20-m01"
+       },
+       {
+        "type": "tool_call",
+        "id": "gcall-SYNTH-T1_20_c2",
+        "name": "read_datasheet_page",
+        "arguments": {
+         "part": "U1",
+         "page": 5
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "get_netlist",
+          "description": "Read the netlist of one schematic sheet.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "sheet": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "sheet"
+           ]
+          }
+         },
+         {
+          "name": "read_datasheet_page",
+          "description": "Read one datasheet page.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "part": {
+             "type": "string"
+            },
+            "page": {
+             "type": "integer"
+            }
+           },
+           "required": [
+            "part",
+            "page"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "读 sheet3（可能是空的），同时读 U1 第 5 页。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读 sheet3（可能是空的），同时读 U1 第 5 页。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_20_c1",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet3"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-20-m01"
+        },
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_20_c2",
+         "name": "read_datasheet_page",
+         "arguments": {
+          "part": "U1",
+          "page": 5
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_20_c1",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": []
+        },
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_20_c2",
+         "name": "read_datasheet_page",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": {
+            "$text": {
+             "seed": 20,
+             "chars": 60000,
+             "sha256": "07ede89b35f3ea146b29f11d5090f68e223b5ab8bcdac2f5c56bbdfd0c5fe9d3"
+            }
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "text": "sheet3 是空的，U1 第 5 页已读。",
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-20-m03"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "text",
+        "text": "sheet3 是空的，U1 第 5 页已读。",
+        "sig": "SYNTH-GEM-SIG-T1-20-m03"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "get_netlist",
+          "description": "Read the netlist of one schematic sheet.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "sheet": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "sheet"
+           ]
+          }
+         },
+         {
+          "name": "read_datasheet_page",
+          "description": "Read one datasheet page.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "part": {
+             "type": "string"
+            },
+            "page": {
+             "type": "integer"
+            }
+           },
+           "required": [
+            "part",
+            "page"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "读 sheet3（可能是空的），同时读 U1 第 5 页。"
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "functionCall": {
+           "id": "gcall-SYNTH-T1_20_c1",
+           "name": "get_netlist",
+           "args": {
+            "sheet": "sheet3"
+           }
+          },
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-20-m01"
+         },
+         {
+          "functionCall": {
+           "id": "gcall-SYNTH-T1_20_c2",
+           "name": "read_datasheet_page",
+           "args": {
+            "part": "U1",
+            "page": 5
+           }
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "gcall-SYNTH-T1_20_c1",
+           "name": "get_netlist",
+           "response": {
+            "result": ""
+           }
+          }
+         },
+         {
+          "functionResponse": {
+           "id": "gcall-SYNTH-T1_20_c2",
+           "name": "read_datasheet_page",
+           "response": {
+            "result": {
+             "$text": {
+              "seed": 20,
+              "chars": 60000,
+              "sha256": "07ede89b35f3ea146b29f11d5090f68e223b5ab8bcdac2f5c56bbdfd0c5fe9d3"
+             }
+            }
+           }
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}
