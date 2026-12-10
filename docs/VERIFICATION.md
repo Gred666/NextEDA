@@ -92,6 +92,10 @@ cargo test --locked -p nexteda-eda --test client isolated_project -- --ignored -
 
 2026-12-09 在 Windows、Rust 1.96.0 上通过工作区 fmt、Clippy 和锁定测试，共 52 项通过、5 项按原标记忽略，其中 `nexteda-ir` 8 项（已同步到含 #97、#99、#100 的主干）。逐个改坏 10 处实现，对应测试均失败，恢复后重新通过，明细见[实现记录](工程数据模型IR.md#实现记录)。op 部分加上后工作区 60 项通过、5 项忽略，其中 `nexteda-ir` 16 项；另改坏 10 处，对应测试均失败。
 
+### EDA 端口错误与能力来源（#124）
+
+`cargo test --locked -p nexteda-protocol --lib eda::tests` 检查四种错误载荷的 JSON 往返、前置失配的对象和指纹、合法的声明态回读，以及适配器自填「在场」「已核」在 Rust 构造和 JSON 解码时被拒收。测试同时验证宿主 IR 可以保存并重读自己的已核状态。
+
 ## 核心协议（#3）
 
 在仓库根目录重新生成两端契约：
