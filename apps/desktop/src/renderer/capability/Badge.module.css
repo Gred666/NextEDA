@@ -5,10 +5,10 @@
   min-width: 0;
   max-width: 100%;
   padding: 2px 8px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--color-outline-variant);
   border-radius: 4px;
-  background: var(--raise);
-  color: var(--ink);
+  background: var(--color-surface-container-low);
+  color: var(--color-on-surface);
   font: inherit;
   white-space: nowrap;
   overflow: hidden;
@@ -17,5 +17,5 @@
 }
 
 .badge:hover {
-  background: var(--sel);
+  background: var(--color-surface-container-high);
 }

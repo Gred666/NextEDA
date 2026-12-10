@@ -3,27 +3,15 @@
   height: 100vh;
   display: flex;
   flex-direction: column;
-  background: var(--bg);
-  color: var(--ink);
+  background: var(--color-surface);
+  color: var(--color-on-surface);
 }
 
-.bar {
-  flex: none;
-  height: 40px;
+/* 能力小标记靠顶栏最右，窗口窄时可以收窄 */
+.end {
+  margin-inline-start: auto;
+  min-width: 0;
   display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 0 12px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
-}
-
-.name {
-  font-weight: 600;
-}
-
-.bar > :last-child {
-  margin-left: auto;
 }
 
 .main {
@@ -45,6 +33,6 @@
   border: 0;
   background: none;
   font: inherit;
-  color: var(--acc);
+  color: var(--color-primary);
   cursor: pointer;
 }

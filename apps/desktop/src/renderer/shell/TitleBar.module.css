@@ -1,0 +1,84 @@
+/*
+ * 顶栏 = 标题栏。surface-container 是 M3 给导航区的颜色，正文区是 surface。
+ * 整条可拖动（app-region: drag），里面能点的东西都要 no-drag，否则点不到。
+ * 系统窗口按钮占的位置由 env(titlebar-area-x / -width) 给出：左右两边各自让位。
+ */
+.bar {
+  flex: none;
+  box-sizing: border-box;
+  height: env(titlebar-area-height, var(--titlebar-height));
+  min-height: var(--titlebar-height);
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding-inline-start: calc(env(titlebar-area-x, 0px) + 12px);
+  padding-inline-end: calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100%) + 12px);
+  background: var(--color-surface-container);
+  color: var(--color-on-surface-variant);
+  app-region: drag;
+  user-select: none;
+}
+
+.bar button,
+.bar a {
+  app-region: no-drag;
+}
+
+/* 字标比导航大一号、更粗；整个字标一个字重、一个墨色，颜色只在标志的下线上 */
+.brand {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-on-surface);
+}
+
+.wordmark {
+  font-size: var(--text-lg);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.tabs {
+  align-self: stretch;
+  display: flex;
+}
+
+.tab {
+  position: relative;
+  padding: 0 12px;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--color-on-surface-variant);
+  cursor: pointer;
+  transition: color var(--motion-effects);
+}
+
+.tab:hover {
+  color: var(--color-on-surface);
+}
+
+/* 当前页：文字变成墨色，底边一条 3 px 的沉金指示条；不加粗，免得切换时字宽跳动 */
+.tab[aria-current="page"] {
+  color: var(--color-on-surface);
+}
+
+.tab::after {
+  content: "";
+  position: absolute;
+  inset: auto 12px 0;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background: var(--color-accent);
+  transform: scaleX(0);
+  transition: transform var(--motion-spatial);
+}
+
+.tab[aria-current="page"]::after {
+  transform: scaleX(1);
+}
+
+.tab:focus-visible {
+  outline-offset: -2px;
+}

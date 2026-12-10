@@ -1,24 +1,94 @@
-/* 设计令牌：沿用交互原型的 paper 配色。别的配色等原型定了再加。 */
+/*
+ * 设计令牌（design/设计.md「令牌」一节）。名字照 M3 的系统令牌（md.sys.color.*），去掉前缀。
+ * 方向是「石墨 · 沉金」：大面积只用不带色相的石墨灰，只多一种颜色沉金（accent），只给图形用；
+ * 核验状态是单独一组静态色。亮暗两套写在同一个 light-dark() 里，跟系统走；对比度的实算表在 design/设计.md。
+ */
 :root {
-  --bg: #f5f4ef;
-  --panel: #fbfaf8;
-  --raise: #ffffff;
-  --line: #dcd9d0;
-  --soft: #ebe9e2;
-  --sel: #e4ecf7;
-  --ink: #1d2024;
-  --sub: #5a5f66;
-  --acc: #0a5bb5;
-  --acc-ink: #ffffff;
-  --pass: #0a5e43;
-  --est: #8a5a00;
-  --fail: #c43f0c;
-  /* 字体先用系统自带的，原型定了字体再决定要不要随包分发 */
-  font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
-  font-size: 13px;
-  line-height: 1.45;
+  color-scheme: light dark;
+
+  /* 主按钮是墨色：不靠颜色，靠明暗反差 */
+  --color-primary: light-dark(#0b0b0c, #ededef);
+  --color-on-primary: light-dark(#ffffff, #0e0e10);
+  /* 沉金：只给图形用（标志下线、当前页指示条、焦点环），按 3:1 算；不铺面、不做按钮底、不做字色 */
+  --color-accent: light-dark(#a8823a, #d2b26c);
+
+  /* 表面：正文区 surface，导航区 surface-container，卡片 low，输入框 lowest */
+  --color-surface: light-dark(#ffffff, #0e0e10);
+  --color-surface-container-lowest: light-dark(#ffffff, #09090b);
+  --color-surface-container-low: light-dark(#fafafa, #17171a);
+  --color-surface-container: light-dark(#f6f6f7, #141416);
+  --color-surface-container-high: light-dark(#efeff1, #1e1e21);
+  --color-surface-container-highest: light-dark(#e8e8eb, #28282c);
+  --color-on-surface: light-dark(#0b0b0c, #ededef);
+  --color-on-surface-variant: light-dark(#56565d, #a3a3ab);
+  /* 第三级字（出处、计数这类小字）：M3 没有这一级，自加；在 surface 到 low 上都过 4.5:1 */
+  --color-on-surface-muted: light-dark(#6b6b73, #8a8a92);
+  /* outline 给可点的边界（次按钮描边、输入框边，≥ 3:1）；outline-variant 只给分隔线和卡片边 */
+  --color-outline: light-dark(#8a8a91, #66666c);
+  --color-outline-variant: light-dark(#ececef, #222226);
+
+  /* 核验状态：静态色，不和沉金混用；每个都配形状和文字（Mark） */
+  --color-pass: light-dark(#16794f, #3fbf87);
+  --color-pass-container: light-dark(#d6f8e4, #093723);
+  --color-on-pass-container: light-dark(#085636, #c3f2d7);
+  --color-fail: light-dark(#c4321f, #f0745c);
+  --color-fail-container: light-dark(#ffe9e4, #47211a);
+  --color-on-fail-container: light-dark(#861507, #fedcd4);
+  --color-insufficient: light-dark(#a2620a, #e0a43a);
+  --color-insufficient-container: light-dark(#ffebd8, #3e2903);
+  --color-on-insufficient-container: light-dark(#673c01, #fbe0b8);
+
+  /* 状态层（M3 interaction states）：叠在内容色上的不透明度 */
+  --state-hover: 8%;
+
+  /* 字：系统字体，不随包分发（design/设计.md「字体」）。正文以下只用 13/14/16 三档 */
+  --font-sans:
+    "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", -apple-system,
+    "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, "SF Mono", ui-monospace, "Microsoft YaHei UI", monospace;
+  --text-sm: 13px;
+  --text-sm-line: 20px;
+  --text-md: 14px;
+  --text-md-line: 22px;
+  --text-lg: 16px;
+  --text-lg-line: 24px;
+  --text-xl: 22px;
+  --text-xl-line: 30px;
+
+  /* 形状：信息密集，只用小圆角（M3 corner scale 的 xs/sm/md） */
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+
+  /* 动效：M3 standard 方案的 web 曲线，时长按 skill 收到 240 ms 以内 */
+  --motion-effects: 150ms cubic-bezier(0.31, 0.94, 0.34, 1);
+  --motion-spatial: 240ms cubic-bezier(0.27, 1.06, 0.18, 1);
+
+  /* 尺寸：桌面专业工具，点击区按 WCAG 2.2 的 24 px 下限，不用 M3 的 48 dp */
+  --titlebar-height: 40px;
+  --control-height: 32px;
+
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  line-height: var(--text-md-line);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-on-surface);
+  background: var(--color-surface);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-effects: 0s linear;
+    --motion-spatial: 0s linear;
+  }
 }
 
 body {
   margin: 0;
+}
+
+/* 键盘焦点：全局一个样子，沉金描边，鼠标点击不出框 */
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }

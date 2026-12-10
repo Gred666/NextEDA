@@ -8,17 +8,17 @@
 
 .pass {
   border-radius: 50%;
-  background: var(--pass);
+  background: var(--color-pass);
 }
 
 .fail {
   clip-path: polygon(50% 0, 100% 100%, 0 100%);
-  background: var(--fail);
+  background: var(--color-fail);
 }
 
 .none {
   border-radius: 50%;
-  border: 1.5px dashed var(--sub);
+  border: 1.5px dashed var(--color-on-surface-variant);
 }
 
 .progress::before,
@@ -27,7 +27,7 @@
   font-size: 12px;
   line-height: 10px;
   text-align: center;
-  color: var(--sub);
+  color: var(--color-on-surface-variant);
 }
 
 .progress::before {
@@ -50,11 +50,11 @@
   width: 6px;
   height: 10px;
   box-sizing: border-box;
-  border: 1.2px solid var(--sub);
+  border: 1.2px solid var(--color-on-surface-variant);
 }
 
 .on {
-  background: var(--sub);
+  background: var(--color-on-surface-variant);
 }
 
 .blind .cell {

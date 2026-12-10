@@ -16,9 +16,9 @@
 
 .panel h3 {
   margin: 0 0 4px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 600;
-  color: var(--sub);
+  color: var(--color-on-surface-variant);
 }
 
 .notice,
@@ -33,14 +33,14 @@
 .historical {
   margin: 0;
   padding: 8px 12px;
-  border: 1px dashed var(--line);
-  background: var(--soft);
+  border: 1px dashed var(--color-outline-variant);
+  background: var(--color-surface-container-high);
 }
 
 .gate {
   padding: 12px 16px;
-  border: 1px solid var(--line);
-  background: var(--raise);
+  border: 1px solid var(--color-outline-variant);
+  background: var(--color-surface-container-low);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -53,8 +53,8 @@
 /* 没有报告时的说明：标题、原因、能做什么三句，核心的原话单独一行 */
 .unavailable {
   padding: 12px 16px;
-  border: 1px solid var(--line);
-  background: var(--raise);
+  border: 1px solid var(--color-outline-variant);
+  background: var(--color-surface-container-low);
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -66,25 +66,25 @@
 }
 
 .cause {
-  color: var(--sub);
+  color: var(--color-on-surface-variant);
   overflow-wrap: anywhere;
 }
 
 /* 和导入基线比的结果，跟在状态文字后面 */
 .baseline {
   padding: 0 6px;
-  border: 1px solid var(--line);
-  color: var(--sub);
+  border: 1px solid var(--color-outline-variant);
+  color: var(--color-on-surface-variant);
 }
 
 .problem {
   margin: 0;
-  color: var(--fail);
+  color: var(--color-fail);
 }
 
 .item summary {
   cursor: pointer;
-  color: var(--acc);
+  color: var(--color-primary);
 }
 
 .item ul {
@@ -117,7 +117,7 @@
 }
 
 .sub {
-  color: var(--sub);
+  color: var(--color-on-surface-variant);
   font-weight: 400;
 }
 
@@ -131,11 +131,11 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px 12px;
-  color: var(--sub);
+  color: var(--color-on-surface-variant);
 }
 
 .object {
-  color: var(--ink);
+  color: var(--color-on-surface);
 }
 
 /* 盲区原因里指向能力页的文字：像链接，不像按钮 */
@@ -145,12 +145,12 @@
   background: none;
   font: inherit;
   text-align: left;
-  color: var(--acc);
+  color: var(--color-primary);
   text-decoration: underline;
   cursor: pointer;
 }
 
 /* 从能力页跳过来的那一行 */
 .focused {
-  background: var(--sel);
+  background: var(--color-surface-container-high);
 }

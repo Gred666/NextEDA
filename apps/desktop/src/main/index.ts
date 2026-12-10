@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { app, BrowserWindow, type IpcMainInvokeEvent, ipcMain } from "electron";
+import { app, BrowserWindow, type IpcMainInvokeEvent, ipcMain, nativeTheme } from "electron";
 import type { Decision } from "../protocol/generated";
 import {
   CORE_VERSION_CHANNEL,
@@ -9,6 +9,7 @@ import {
 } from "../shared/bridge";
 import { type CoreCommand, coreArg, coreCommand, MOCK_CORE, probeVersion } from "./core";
 import { BAD_PARAMS, fields, isText, ownPage, turnParams } from "./guard";
+import { applyTheme, titleBarOverlay, windowBackground } from "./theme";
 import { windowSession } from "./window-session";
 
 // electron-vite dev 构建给出渲染层的开发服务器地址。out/ 和安装包构建时整段折掉，不读这个环境变量，
@@ -31,6 +32,7 @@ function resolveCore(): CoreCommand | { reason: string } {
 const sessions = new Map<number, ReturnType<typeof windowSession>>();
 
 function createWindow(): void {
+  const dark = nativeTheme.shouldUseDarkColors;
   const win = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -38,7 +40,11 @@ function createWindow(): void {
     minHeight: 640,
     show: false,
     title: "NextEDA",
-    backgroundColor: "#f5f4ef",
+    backgroundColor: windowBackground(dark),
+    // 去掉系统标题栏，顶栏自己当标题栏；窗口按钮仍由系统画（读屏、键盘、Win11 贴靠布局都是现成的），
+    // 用 hidden 不用 frame: false，保留系统阴影和拖边改大小（Electron 文档 Custom Title Bar）
+    titleBarStyle: "hidden",
+    titleBarOverlay: titleBarOverlay(dark),
     webPreferences: {
       preload: join(__dirname, "../preload/index.js"),
       contextIsolation: true,
@@ -109,6 +115,11 @@ ipcMain.on(SESSION_CHANNEL.answer, (event, id: unknown, decision: unknown) => {
   if (!fromOwnPage(event.senderFrame?.url) || !isText(id)) return;
   const verdict = DECISIONS.find((d) => d === decision);
   if (verdict) sessions.get(event.sender.id)?.answer(id, verdict);
+});
+
+// 系统换了亮暗：页面里的 CSS 靠 prefers-color-scheme 自己换，系统画的窗口按钮和窗口底色在这里换
+nativeTheme.on("updated", () => {
+  for (const win of BrowserWindow.getAllWindows()) applyTheme(win, nativeTheme.shouldUseDarkColors);
 });
 
 app.whenReady().then(createWindow, (err: unknown) => {

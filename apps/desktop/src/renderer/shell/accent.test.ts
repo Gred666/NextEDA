@@ -1,0 +1,45 @@
+// 渲染层的 tsconfig 不带 Node 类型；这个测试要读样式源文件，单独引入（vitest 里 ?raw 拿不到 CSS 模块的原文）
+/// <reference types="node" />
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { describe, expect, it } from "vitest";
+
+// 沉金只给图形用：焦点环（outline）和当前页的指示条（.tab::after 的底）。
+// 不铺面、不做按钮底、不做字色（design/设计.md 第 1、3 节），新加的用法要先改文档再改这里。
+const ROOT = join(__dirname, "..");
+
+function cssFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? cssFiles(join(dir, e.name)) : e.name.endsWith(".css") ? [join(dir, e.name)] : [],
+  );
+}
+
+/** 每条用了 --color-accent 的声明：文件、选择器、属性 */
+function accentUses(): string[] {
+  return cssFiles(ROOT).flatMap((file) => {
+    const css = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].flatMap(([, selector, body]) =>
+      (body ?? "")
+        .split(";")
+        .filter((decl) => decl.includes("var(--color-accent)"))
+        .map(
+          (decl) =>
+            `${relative(ROOT, file).replaceAll("\\", "/")} ${selector?.trim()} ${decl.split(":")[0]?.trim()}`,
+        ),
+    );
+  });
+}
+
+describe("沉金只给图形用", () => {
+  it("只出现在焦点环和当前页指示条上", () => {
+    expect(accentUses().sort()).toEqual(
+      [
+        ":focus-visible outline",
+        "session/Conversation.module.css .field:focus-visible,\n.primary:focus-visible,\n.secondary:focus-visible outline",
+        "shell/TitleBar.module.css .tab::after background",
+      ]
+        .map((s) => (s.startsWith(":") ? `tokens.css ${s}` : s))
+        .sort(),
+    );
+  });
+});
