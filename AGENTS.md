@@ -8,7 +8,7 @@
 
 | 谁 | 负责 | 目录 |
 |---|---|---|
-| Claude Code | 前端（Electron/渲染/mock/打包）、Python 侧车、包内容、测试用例、README/验收表 | `apps/desktop/`、根 `package.json`、`pnpm-*`、`.github/workflows/ci-desktop.yml`、`sidecar/`、`.github/workflows/ci-sidecar.yml`、`packs/`、`testcases/`、`README.md`、`docs/验收表.md` |
+| Claude Code | 前端（Electron/渲染/mock/打包）、Python 侧车、包内容、测试用例、README/验收表 | `apps/desktop/`、根 `package.json`、`pnpm-*`、`.github/workflows/ci-desktop.yml`、`sidecar/`、`.github/workflows/ci-sidecar.yml`、`packs/`、`testcases/`、`design/`、`README.md`、`docs/验收表.md` |
 | Codex | 后端（Rust 核心与 CLI 适配器） | `crates/`、根 `Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`.github/workflows/ci-core.yml` |
 | Antigravity | 暂无（2026-12-09 起原负责的包内容、测试用例、验收表转给 Claude Code；回来后由用户重新分派） | — |
 | 用户 | 决策、裁决、契约与治理放行 | `AGENTS.md`、`CLAUDE.md`、`.agents/`、`.claude/`、`docs/ENGINEERING.md`、`docs/决策记录.md`、`docs/架构设计.md`、`.github/` 公共脚本 |
@@ -28,6 +28,7 @@
 - **开工**：`git fetch`；**先清 `gh pr list --label review:<自己>`**，再领 `gh issue list --label agent:<自己> --state open`，基于最新 `origin/main` 开分支。
 - **动手前必读**：`docs/ENGINEERING.md`、功能文档、对应 `docs/PITFALLS/`、相关 D 条（`docs/架构设计.md` 先搜 `^#` 按节读）。
 - **调研与实现**：事实靠源码、官方文档与实测（CLI 未测写「未验证」）；复杂功能先写方案进功能文档等用户确认；严守 `docs/ENGINEERING.md`，问题从根因修：不靠忽略类型错误、吞掉异常、关掉检查、弱化测试让它通过。先找现有的组件、工具函数，能用就用，满足不了我们的需求和性能再自研。
+- **前端界面**：新做或改动界面、组件、布局之前，先读 `design/设计.md` 和 `.claude/skills/gemini-frontend-design/SKILL.md`，再学 Google 的设计资料（https://design.google 、https://m3.material.io ）；每个界面、组件、布局都要在 `design/设计.md` 留学习记录（学了什么、采用什么、哪里不照搬、为什么）。
 - **自验与收尾**：照 `docs/VERIFICATION.md` 实测留证（界面真跑，性能量前后）；收尾更新功能文档实现记录与 `docs/PITFALLS/`；经验写进仓库文档，不写私有记忆。
 
 ## Git、PR 与审查

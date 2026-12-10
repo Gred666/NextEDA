@@ -122,7 +122,7 @@ check_paths() {
           bad=1
         fi
         ;;
-      apps/*|package.json|pnpm-*|.github/workflows/ci-desktop.yml|sidecar/*|.github/workflows/ci-sidecar.yml|packs/*|testcases/*)
+      apps/*|package.json|pnpm-*|.github/workflows/ci-desktop.yml|sidecar/*|.github/workflows/ci-sidecar.yml|packs/*|testcases/*|design/*)
         if [[ $writer != "claude" && $has_delegated -ne 1 ]]; then
           echo "::error::${file} 归 Claude Code 负责（当前分支写者：${writer}，见 AGENTS.md「谁负责哪块」）"
           bad=1
