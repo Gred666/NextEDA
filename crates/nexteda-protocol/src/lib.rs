@@ -1,5 +1,6 @@
-//! NextEDA v1 wire types for the desktop and sidecar stdio connections.
+//! NextEDA wire types for the desktop, sidecar, and EDA adapter port.
 mod desktop;
+pub mod eda;
 mod rpc;
 mod verification;
 

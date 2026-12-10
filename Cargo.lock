@@ -518,6 +518,8 @@ dependencies = [
  "anyhow",
  "base64",
  "csv",
+ "nexteda-ir",
+ "nexteda-protocol",
  "serde",
  "serde_json",
  "sha2",
@@ -541,6 +543,7 @@ dependencies = [
 name = "nexteda-protocol"
 version = "0.1.0"
 dependencies = [
+ "nexteda-ir",
  "schemars",
  "serde",
  "serde_json",
