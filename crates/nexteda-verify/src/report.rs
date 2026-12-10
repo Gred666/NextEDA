@@ -381,8 +381,11 @@ impl Report {
                         BaselineState::Improved
                     }
                     Some(previous) if finding.worsened_from(previous) => BaselineState::Worsened,
+                    // Only a frozen failure can improve: the desktop reads an improved pass as
+                    // repaired, so more margin on a pass stays unchanged and SARIF says updated.
                     Some(previous)
-                        if finding.comparable_measurements(previous)
+                        if previous.state == State::Fail
+                            && finding.comparable_measurements(previous)
                             && decreased(previous.margin_nm, finding.margin_nm) =>
                     {
                         BaselineState::Improved

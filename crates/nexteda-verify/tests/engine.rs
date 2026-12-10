@@ -1012,3 +1012,23 @@ fn baseline_marks_repaired_and_partially_improved_findings() {
         );
     }
 }
+
+#[test]
+fn baseline_keeps_a_finding_that_already_passed_out_of_improved() {
+    // The desktop reads every improved pass as「已修复」, so only a frozen failure can improve.
+    let mut verifier = engine(RULES);
+    let policy = Policy::default();
+    let frozen = verifier.verify(&clearance(Some(125)), &policy).unwrap();
+    let edited = clearance(Some(180));
+    let current = verifier.verify(&edited, &policy).unwrap();
+    let signed = verifier
+        .sign_off_against_baseline(&edited, &policy, &current, None, &frozen)
+        .unwrap();
+    let changes = &signed.baseline.as_ref().unwrap().differences;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].baseline_state, BaselineState::Unchanged);
+    assert_eq!(
+        signed.sarif()["runs"][0]["results"][0]["baselineState"],
+        "updated"
+    );
+}
