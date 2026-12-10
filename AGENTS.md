@@ -11,9 +11,9 @@
 | Claude Code | 前端（Electron/渲染/mock/打包）、Python 侧车、包内容、测试用例、README/验收表 | `apps/desktop/`、根 `package.json`、`pnpm-*`、`.github/workflows/ci-desktop.yml`、`sidecar/`、`.github/workflows/ci-sidecar.yml`、`packs/`、`testcases/`、`design/`、`README.md`、`docs/验收表.md` |
 | Codex | 后端（Rust 核心与 CLI 适配器） | `crates/`、根 `Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`.github/workflows/ci-core.yml` |
 | Antigravity | 暂无（2026-12-09 起原负责的包内容、测试用例、验收表转给 Claude Code；回来后由用户重新分派） | — |
-| 用户 | 决策、裁决、契约与治理放行 | `AGENTS.md`、`CLAUDE.md`、`.agents/`、`.claude/`、`docs/ENGINEERING.md`、`docs/决策记录.md`、`docs/架构设计.md`、`.github/` 公共脚本 |
+| 用户 | 决策、裁决、契约与治理放行 | `AGENTS.md`、`CLAUDE.md`、`.agents/`、`.claude/`、`docs/ENGINEERING.md`、`.github/` 里的规则检查（`workflows/pr-rules.yml`、`scripts/check-pr.sh`） |
 
-- `README.md`、`docs/验收表.md`、`docs/VERIFICATION.md` 各家可改自己段落，不删改别家；`.gitignore` 只增不删；`docs/<功能>.md` 和 `docs/PITFALLS/<模块>.md` 归对应写者。
+- `README.md`、`docs/验收表.md`、`docs/VERIFICATION.md`、`docs/决策记录.md`、`docs/架构设计.md`、`.github/pull_request_template.md` 各家改自己相关的段落，不删改别家；D 条记的是用户的决定，新增 D 条或改结论要写明用户原话和日期；`.gitignore` 只增不删；`docs/<功能>.md` 和 `docs/PITFALLS/<模块>.md` 归对应写者。
 - 禁止在本机启动或操控另一家 AI 客户端传话；协作只走 GitHub Issue / PR 与用户转达。
 
 ## 硬性要求
@@ -50,6 +50,6 @@
 | 文档 | 内容 | 怎么维护 |
 |---|---|---|
 | `docs/ENGINEERING.md` | 工程约定 |  |
-| `docs/架构设计.md` / `决策记录.md` | 架构选型（按节读）/ D01–D48 决策 | 架构变了同步改 |
-| `docs/VERIFICATION.md` / `验收表.md` | 各块验证命令 / 立项目标验收表 | 按模块 / Claude Code（各家可改自己的行） |
+| `docs/架构设计.md` / `决策记录.md` | 架构选型（按节读）/ 各条决策（D 条） | 架构变了同步改 |
+| `docs/VERIFICATION.md` / `验收表.md` | 各块验证命令 / 立项目标验收表 | 按模块，各家可改自己的行 |
 | `docs/PITFALLS/` / `REVIEWS/` / `<功能>.md` | 分模块踩坑 / 打磨记录 / 调研与实现记录 | 对应写者 / Verifier |
