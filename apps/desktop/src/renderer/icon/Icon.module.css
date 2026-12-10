@@ -1,0 +1,6 @@
+/* 图标和字一起排时按中线对齐，不被 flex 压扁 */
+.icon {
+  flex: none;
+  display: inline-block;
+  vertical-align: middle;
+}

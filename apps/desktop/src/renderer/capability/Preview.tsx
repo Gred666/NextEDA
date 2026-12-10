@@ -2,6 +2,8 @@
 // 外壳照正式界面的样子：顶栏右边是能力小标记，点开进能力页；能力页和核验面板之间能互相跳。
 // 数据来自 scenarios.ts 的 mock 剧本；协议合入后换成真数据源，这个外壳随之删掉，改挂进 App。
 import { type ReactNode, useEffect, useState } from "react";
+import { arrowBack } from "../icon/glyphs";
+import { Icon } from "../icon/Icon";
 import { TitleBar } from "../shell/TitleBar";
 import { BLOCKED } from "../verification/fixtures";
 import type { CoverageKey, PanelView } from "../verification/model";
@@ -66,7 +68,8 @@ function Shell({ scenario, startOnVerification }: { scenario: string; startOnVer
                 className={styles.back}
                 onClick={() => setScreen({ name: "verification", focus: null })}
               >
-                ← 核验结果
+                <Icon glyph={arrowBack} size={20} decorative />
+                核验结果
               </button>
             </div>
             <CapabilityPage

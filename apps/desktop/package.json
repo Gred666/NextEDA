@@ -17,6 +17,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
+    "@material-symbols/svg-400": "0.50.0",
     "@playwright/test": "1.65.2",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",

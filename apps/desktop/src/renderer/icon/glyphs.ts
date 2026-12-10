@@ -1,0 +1,28 @@
+// 产品里用到的全部图标。Material Symbols 每个图标单独 `?raw` 引入，没引入的不进包；只用 Outlined 一套（design/设计.md 第 4 节）。
+// 自绘的 EDA 图标照 Material Symbols 的规格：24 网格、方形关键线 18（3–21）、线宽 STROKE、方头线端。
+import arrowBackSvg from "@material-symbols/svg-400/outlined/arrow_back.svg?raw";
+import blockSvg from "@material-symbols/svg-400/outlined/block.svg?raw";
+import memorySvg from "@material-symbols/svg-400/outlined/memory.svg?raw";
+import progressActivitySvg from "@material-symbols/svg-400/outlined/progress_activity.svg?raw";
+import { type Glyph, symbol } from "./Icon";
+
+export const arrowBack = /* @__PURE__ */ symbol(arrowBackSvg);
+/** 关闭：覆盖里「包被关了」 */
+export const block = /* @__PURE__ */ symbol(blockSvg);
+/** 进行中：M3 环形进度的那段弧 */
+export const progressActivity = /* @__PURE__ */ symbol(progressActivitySvg);
+/** 器件：Material 的芯片图标正好是带引脚的器件，复用，不自绘 */
+export const component = /* @__PURE__ */ symbol(memorySvg);
+
+/** 网络：一段折线连着两个端点 */
+export const net: Glyph = {
+  viewBox: "0 0 24 24",
+  stroke: "M6.5 17H11V7h6.5",
+  fill: "M4.5 15a2 2 0 1 1 0 4a2 2 0 1 1 0-4Zm15-10a2 2 0 1 1 0 4a2 2 0 1 1 0-4Z",
+};
+
+/** 焊盘：方焊盘中间一个孔（通孔焊盘） */
+export const pad: Glyph = {
+  viewBox: "0 0 24 24",
+  stroke: "M3.75 3.75h16.5v16.5H3.75ZM15.5 12a3.5 3.5 0 1 1-7 0a3.5 3.5 0 1 1 7 0Z",
+};
