@@ -75,3 +75,11 @@ e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再
 ## 合并报 base branch policy prohibits：先查 `statusCheckRollup`（2026-12-09）
 
 `gh pr merge` 报 `base branch policy prohibits the merge`，而界面上检查都是绿的，别干等重试。先看 `gh pr view <号> --json statusCheckRollup`：必需检查里如果有一次**后创建**的 `CANCELLED` 运行（例如推送后又触发了一次，前一次被取消），会被算成失败。对那次被取消的运行 `gh run rerun <运行号>`，等它通过就能合；干等或反复重试没用。
+
+## Playwright 启动的 Electron 页面被钉在亮色，改 `nativeTheme` 传不到页面（2026-12-10）
+
+现象：#115 截暗色图时，在 `_electron.launch()` 起的窗口里用 `app.evaluate` 设 `nativeTheme.themeSource = 'dark'`，主进程读回 `shouldUseDarkColors: true`，页面里 `matchMedia('(prefers-color-scheme: dark)').matches` 仍是 `false`，`light-dark()` 取的还是亮色值，截出来的「暗色」图是亮的（实测）。
+
+原因：Playwright 给它管的页面默认做了 `prefers-color-scheme` 的媒体模拟，值是 `light`（`colorScheme` 选项的默认值），Electron 的页面也一样。模拟优先于系统和 `nativeTheme`，所以主进程那边怎么切，页面都不跟。用 `pnpm dev` 加 `--remote-debugging-port`、再 `connectOverCDP` 连上的页面没有这层模拟，跟系统走。
+
+做法：要看暗色，在页面上显式模拟：`await page.emulateMedia({ colorScheme: 'dark' })`（或者 CDP 的 `Emulation.setEmulatedMedia`，`features: [{ name: 'prefers-color-scheme', value: 'dark' }]`）。这只换渲染层；主进程设的窗口底色和系统画的窗口按钮（`titleBarOverlay`）不在页面截图里，要核对它们的颜色值看 `theme.test.ts`。e2e 想测「系统切暗色后整窗跟着变」时，不能只靠 `nativeTheme`，要同时模拟页面的媒体查询。
