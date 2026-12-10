@@ -29,6 +29,6 @@ export const windowBackground = (dark: boolean): string => PALETTE[dark ? "dark"
 /** 系统切换亮暗后，已经开着的窗口跟着换 */
 export function applyTheme(win: BrowserWindow, dark: boolean): void {
   win.setBackgroundColor(windowBackground(dark));
-  // setTitleBarOverlay 只在 Windows 和 Linux 有（Electron BaseWindow 文档）；macOS 的红绿灯由系统画
+  // setTitleBarOverlay 只在 Windows 和 Linux 有（electron.d.ts 标 @platform win32,linux）；macOS 的红绿灯由系统画
   if (process.platform !== "darwin") win.setTitleBarOverlay(titleBarOverlay(dark));
 }
