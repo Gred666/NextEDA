@@ -1,0 +1,19 @@
+{
+  "jlc_fields": [
+    "Supplier Part", "primitiveId", "libraryUuid", "getByLcscIds",
+    "dmt_Project", "lib_Device", "sch_SourcePrimitiveComponent",
+    "LCSC", "JLCEDA", "LCEDA", "JLCPCB", "EasyEDA", "嘉立创", "立创料号", "立创商城"
+  ],
+  "recipe_names": [
+    "从零开始", "导入改版", "只检查", "NextEDA 来做", "我来画，NextEDA 帮查", "全 AI", "AI 辅助",
+    "from scratch", "import and revise", "import then check", "check only", "ai assisted", "full ai"
+  ],
+  "circuit_knowledge": [
+    "BUCK-L01", "BUCK-S02", "LDO-T01", "FIXTURE-G01", "FIXTURE-G02",
+    "creepage", "electrical clearance", "impedance", "return path", "thermal loop", "junction temperature",
+    "high voltage", "inrush current", "reverse polarity", "decoupling capacitor", "voltage propagation",
+    "power tree", "boot strap pin", "microstrip", "Hammerstad-Jensen", "IPC-2221", "IPC-2152",
+    "爬电", "电气间隙", "阻抗", "回流路径", "热回路", "结温", "市电高压", "浪涌电流", "反接保护",
+    "去耦电容", "电压传播", "电源树", "启动脚", "微带线"
+  ]
+}
