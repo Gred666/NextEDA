@@ -528,6 +528,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexteda-ir"
+version = "0.1.0"
+dependencies = [
+ "fastrand",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "nexteda-protocol"
 version = "0.1.0"
 dependencies = [
