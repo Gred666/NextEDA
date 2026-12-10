@@ -1,0 +1,946 @@
+{
+ "format": "nexteda-t1-sample/v0",
+ "id": "T1-02",
+ "title": "单次工具调用，带思考签名",
+ "covers": [
+  "C1",
+  "C2",
+  "C3",
+  "A1",
+  "A2",
+  "O1",
+  "O2",
+  "O3",
+  "G1",
+  "G2"
+ ],
+ "notes": "最小的工具往返：一次调用、一次结果、一句最终回答；两条 assistant 消息都带思考。",
+ "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+ "tools": [
+  {
+   "name": "get_netlist",
+   "description": "Read the netlist of one schematic sheet.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "sheet": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "sheet"
+    ]
+   }
+  }
+ ],
+ "assets": {},
+ "tracks": {
+  "anthropic": {
+   "steps": [
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读取 sheet1 的网表，告诉我 U1 的电源网络名。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_02_01",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "需要先读网表。",
+        "signature": "SYNTH-ANT-SIG-T1-02-m01-b00"
+       },
+       {
+        "type": "text",
+        "text": "我先读取 sheet1 的网表。"
+       },
+       {
+        "type": "tool_use",
+        "id": "toolu_SYNTH_T1_02_c1",
+        "name": "get_netlist",
+        "input": {
+         "sheet": "sheet1"
+        }
+       }
+      ],
+      "stop_reason": "tool_use"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "需要先读网表。",
+         "signature": "SYNTH-ANT-SIG-T1-02-m01-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "我先读取 sheet1 的网表。"
+       },
+       {
+        "type": "tool_call",
+        "id": "toolu_SYNTH_T1_02_c1",
+        "name": "get_netlist",
+        "arguments": {
+         "sheet": "sheet1"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "读取 sheet1 的网表，告诉我 U1 的电源网络名。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读取 sheet1 的网表，告诉我 U1 的电源网络名。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "需要先读网表。",
+          "signature": "SYNTH-ANT-SIG-T1-02-m01-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "我先读取 sheet1 的网表。"
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_02_c1",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_02_c1",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_02_03",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "U1.1 在 VDD_3V3 上。",
+        "signature": "SYNTH-ANT-SIG-T1-02-m03-b00"
+       },
+       {
+        "type": "text",
+        "text": "U1 的电源网络是 VDD_3V3。"
+       }
+      ],
+      "stop_reason": "end_turn"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "U1.1 在 VDD_3V3 上。",
+         "signature": "SYNTH-ANT-SIG-T1-02-m03-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "U1 的电源网络是 VDD_3V3。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "读取 sheet1 的网表，告诉我 U1 的电源网络名。"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "需要先读网表。",
+          "signature": "SYNTH-ANT-SIG-T1-02-m01-b00"
+         },
+         {
+          "type": "text",
+          "text": "我先读取 sheet1 的网表。"
+         },
+         {
+          "type": "tool_use",
+          "id": "toolu_SYNTH_T1_02_c1",
+          "name": "get_netlist",
+          "input": {
+           "sheet": "sheet1"
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "toolu_SYNTH_T1_02_c1",
+          "content": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "openai": {
+   "steps": [
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读取 sheet1 的网表，告诉我 U1 的电源网络名。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_02_01",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_02_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "需要先读网表。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-02-m01-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "我先读取 sheet1 的网表。",
+          "annotations": []
+         }
+        ]
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_02_c1",
+        "name": "get_netlist",
+        "arguments": "{\"sheet\": \"sheet1\"}",
+        "id": "fc_SYNTH_T1_02_c1"
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_02_m01_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "需要先读网表。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-02-m01-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "我先读取 sheet1 的网表。"
+       },
+       {
+        "type": "tool_call",
+        "id": "call_SYNTH_T1_02_c1",
+        "name": "get_netlist",
+        "arguments": {
+         "sheet": "sheet1"
+        },
+        "native": {
+         "item_id": "fc_SYNTH_T1_02_c1"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "读取 sheet1 的网表，告诉我 U1 的电源网络名。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读取 sheet1 的网表，告诉我 U1 的电源网络名。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_02_m01_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "需要先读网表。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-02-m01-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "我先读取 sheet1 的网表。"
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_02_c1",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_02_c1"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_02_c1",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_02_03",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_02_m03_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "U1.1 在 VDD_3V3 上。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-02-m03-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "U1 的电源网络是 VDD_3V3。",
+          "annotations": []
+         }
+        ]
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_02_m03_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "U1.1 在 VDD_3V3 上。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-02-m03-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "U1 的电源网络是 VDD_3V3。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "读取 sheet1 的网表，告诉我 U1 的电源网络名。"
+         }
+        ]
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_02_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "需要先读网表。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-02-m01-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "我先读取 sheet1 的网表。",
+          "annotations": []
+         }
+        ]
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_02_c1",
+        "name": "get_netlist",
+        "arguments": "{\"sheet\": \"sheet1\"}",
+        "id": "fc_SYNTH_T1_02_c1"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "call_SYNTH_T1_02_c1",
+        "output": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "gemini": {
+   "steps": [
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读取 sheet1 的网表，告诉我 U1 的电源网络名。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "text": "我先读取 sheet1 的网表。"
+          },
+          {
+           "functionCall": {
+            "id": "gcall-SYNTH-T1_02_c1",
+            "name": "get_netlist",
+            "args": {
+             "sheet": "sheet1"
+            }
+           },
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-02-m01"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "text",
+        "text": "我先读取 sheet1 的网表。"
+       },
+       {
+        "type": "tool_call",
+        "id": "gcall-SYNTH-T1_02_c1",
+        "name": "get_netlist",
+        "arguments": {
+         "sheet": "sheet1"
+        },
+        "sig": "SYNTH-GEM-SIG-T1-02-m01"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "get_netlist",
+          "description": "Read the netlist of one schematic sheet.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "sheet": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "sheet"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "读取 sheet1 的网表，告诉我 U1 的电源网络名。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读取 sheet1 的网表，告诉我 U1 的电源网络名。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "我先读取 sheet1 的网表。"
+        },
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_02_c1",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-02-m01"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_02_c1",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "text": "U1 的电源网络是 VDD_3V3。",
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-02-m03"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "text",
+        "text": "U1 的电源网络是 VDD_3V3。",
+        "sig": "SYNTH-GEM-SIG-T1-02-m03"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "get_netlist",
+          "description": "Read the netlist of one schematic sheet.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "sheet": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "sheet"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "读取 sheet1 的网表，告诉我 U1 的电源网络名。"
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "text": "我先读取 sheet1 的网表。"
+         },
+         {
+          "functionCall": {
+           "id": "gcall-SYNTH-T1_02_c1",
+           "name": "get_netlist",
+           "args": {
+            "sheet": "sheet1"
+           }
+          },
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-02-m01"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "gcall-SYNTH-T1_02_c1",
+           "name": "get_netlist",
+           "response": {
+            "result": {
+             "nets": [
+              {
+               "name": "VDD_3V3",
+               "pins": [
+                "U1.1",
+                "C1.1"
+               ]
+              },
+              {
+               "name": "GND",
+               "pins": [
+                "U1.8",
+                "C1.2"
+               ]
+              }
+             ]
+            }
+           }
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

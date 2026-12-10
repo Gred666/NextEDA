@@ -1,0 +1,3339 @@
+{
+ "format": "nexteda-t1-sample/v0",
+ "id": "T1-04",
+ "title": "思考与工具调用交替（三轮循环）",
+ "covers": [
+  "C1",
+  "C2",
+  "C3",
+  "A1",
+  "A2",
+  "O1",
+  "O2",
+  "G1",
+  "G2"
+ ],
+ "notes": "同一个用户轮次里循环三次「思考、调用、结果」；每条 assistant 消息各有一个签名，回放时多个签名按各自位置出现，不能合并、串位。",
+ "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+ "tools": [
+  {
+   "name": "get_netlist",
+   "description": "Read the netlist of one schematic sheet.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "sheet": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "sheet"
+    ]
+   }
+  },
+  {
+   "name": "run_drc",
+   "description": "Run the design rule check on a board.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "board": {
+      "type": "string"
+     },
+     "ruleset": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "board",
+     "ruleset"
+    ]
+   }
+  },
+  {
+   "name": "place_part",
+   "description": "Place a part on the board.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "ref": {
+      "type": "string"
+     },
+     "x_mm": {
+      "type": "number"
+     },
+     "y_mm": {
+      "type": "number"
+     },
+     "layer": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "ref",
+     "x_mm",
+     "y_mm",
+     "layer"
+    ]
+   }
+  }
+ ],
+ "assets": {},
+ "tracks": {
+  "anthropic": {
+   "steps": [
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_04_01",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "先读网表。",
+        "signature": "SYNTH-ANT-SIG-T1-04-m01-b00"
+       },
+       {
+        "type": "text",
+        "text": "读取网表。"
+       },
+       {
+        "type": "tool_use",
+        "id": "toolu_SYNTH_T1_04_c1",
+        "name": "get_netlist",
+        "input": {
+         "sheet": "sheet1"
+        }
+       }
+      ],
+      "stop_reason": "tool_use"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "先读网表。",
+         "signature": "SYNTH-ANT-SIG-T1-04-m01-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "读取网表。"
+       },
+       {
+        "type": "tool_call",
+        "id": "toolu_SYNTH_T1_04_c1",
+        "name": "get_netlist",
+        "arguments": {
+         "sheet": "sheet1"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        }
+       },
+       {
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        }
+       },
+       {
+        "name": "place_part",
+        "description": "Place a part on the board.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "ref": {
+           "type": "string"
+          },
+          "x_mm": {
+           "type": "number"
+          },
+          "y_mm": {
+           "type": "number"
+          },
+          "layer": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "ref",
+          "x_mm",
+          "y_mm",
+          "layer"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "先读网表。",
+          "signature": "SYNTH-ANT-SIG-T1-04-m01-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "读取网表。"
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_04_c1",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_04_c1",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_04_03",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "网表正常，跑 DRC。",
+        "signature": "SYNTH-ANT-SIG-T1-04-m03-b00"
+       },
+       {
+        "type": "tool_use",
+        "id": "toolu_SYNTH_T1_04_c2",
+        "name": "run_drc",
+        "input": {
+         "board": "main",
+         "ruleset": "jlc-standard"
+        }
+       }
+      ],
+      "stop_reason": "tool_use"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "网表正常，跑 DRC。",
+         "signature": "SYNTH-ANT-SIG-T1-04-m03-b00"
+        }
+       },
+       {
+        "type": "tool_call",
+        "id": "toolu_SYNTH_T1_04_c2",
+        "name": "run_drc",
+        "arguments": {
+         "board": "main",
+         "ruleset": "jlc-standard"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        }
+       },
+       {
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        }
+       },
+       {
+        "name": "place_part",
+        "description": "Place a part on the board.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "ref": {
+           "type": "string"
+          },
+          "x_mm": {
+           "type": "number"
+          },
+          "y_mm": {
+           "type": "number"
+          },
+          "layer": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "ref",
+          "x_mm",
+          "y_mm",
+          "layer"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "先读网表。",
+          "signature": "SYNTH-ANT-SIG-T1-04-m01-b00"
+         },
+         {
+          "type": "text",
+          "text": "读取网表。"
+         },
+         {
+          "type": "tool_use",
+          "id": "toolu_SYNTH_T1_04_c1",
+          "name": "get_netlist",
+          "input": {
+           "sheet": "sheet1"
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "toolu_SYNTH_T1_04_c1",
+          "content": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "先读网表。",
+          "signature": "SYNTH-ANT-SIG-T1-04-m01-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "读取网表。"
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_04_c1",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_04_c1",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "网表正常，跑 DRC。",
+          "signature": "SYNTH-ANT-SIG-T1-04-m03-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_04_c2",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-standard"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_04_c2",
+         "name": "run_drc",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"violations\":[]}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_04_05",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "DRC 干净，放置 C2。",
+        "signature": "SYNTH-ANT-SIG-T1-04-m05-b00"
+       },
+       {
+        "type": "tool_use",
+        "id": "toolu_SYNTH_T1_04_c3",
+        "name": "place_part",
+        "input": {
+         "ref": "C2",
+         "x_mm": 12.0,
+         "y_mm": 4.25,
+         "layer": "F.Cu"
+        }
+       }
+      ],
+      "stop_reason": "tool_use"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "DRC 干净，放置 C2。",
+         "signature": "SYNTH-ANT-SIG-T1-04-m05-b00"
+        }
+       },
+       {
+        "type": "tool_call",
+        "id": "toolu_SYNTH_T1_04_c3",
+        "name": "place_part",
+        "arguments": {
+         "ref": "C2",
+         "x_mm": 12.0,
+         "y_mm": 4.25,
+         "layer": "F.Cu"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        }
+       },
+       {
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        }
+       },
+       {
+        "name": "place_part",
+        "description": "Place a part on the board.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "ref": {
+           "type": "string"
+          },
+          "x_mm": {
+           "type": "number"
+          },
+          "y_mm": {
+           "type": "number"
+          },
+          "layer": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "ref",
+          "x_mm",
+          "y_mm",
+          "layer"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "先读网表。",
+          "signature": "SYNTH-ANT-SIG-T1-04-m01-b00"
+         },
+         {
+          "type": "text",
+          "text": "读取网表。"
+         },
+         {
+          "type": "tool_use",
+          "id": "toolu_SYNTH_T1_04_c1",
+          "name": "get_netlist",
+          "input": {
+           "sheet": "sheet1"
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "toolu_SYNTH_T1_04_c1",
+          "content": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "网表正常，跑 DRC。",
+          "signature": "SYNTH-ANT-SIG-T1-04-m03-b00"
+         },
+         {
+          "type": "tool_use",
+          "id": "toolu_SYNTH_T1_04_c2",
+          "name": "run_drc",
+          "input": {
+           "board": "main",
+           "ruleset": "jlc-standard"
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "toolu_SYNTH_T1_04_c2",
+          "content": "{\"violations\":[]}"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "先读网表。",
+          "signature": "SYNTH-ANT-SIG-T1-04-m01-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "读取网表。"
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_04_c1",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_04_c1",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "网表正常，跑 DRC。",
+          "signature": "SYNTH-ANT-SIG-T1-04-m03-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_04_c2",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-standard"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_04_c2",
+         "name": "run_drc",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"violations\":[]}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "DRC 干净，放置 C2。",
+          "signature": "SYNTH-ANT-SIG-T1-04-m05-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_04_c3",
+         "name": "place_part",
+         "arguments": {
+          "ref": "C2",
+          "x_mm": 12.0,
+          "y_mm": 4.25,
+          "layer": "F.Cu"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_04_c3",
+         "name": "place_part",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"placed\":\"C2\"}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_04_07",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "完成。",
+        "signature": "SYNTH-ANT-SIG-T1-04-m07-b00"
+       },
+       {
+        "type": "text",
+        "text": "网表正常，DRC 通过，C2 已放置。"
+       }
+      ],
+      "stop_reason": "end_turn"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "完成。",
+         "signature": "SYNTH-ANT-SIG-T1-04-m07-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "网表正常，DRC 通过，C2 已放置。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        }
+       },
+       {
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        }
+       },
+       {
+        "name": "place_part",
+        "description": "Place a part on the board.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "ref": {
+           "type": "string"
+          },
+          "x_mm": {
+           "type": "number"
+          },
+          "y_mm": {
+           "type": "number"
+          },
+          "layer": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "ref",
+          "x_mm",
+          "y_mm",
+          "layer"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "先读网表。",
+          "signature": "SYNTH-ANT-SIG-T1-04-m01-b00"
+         },
+         {
+          "type": "text",
+          "text": "读取网表。"
+         },
+         {
+          "type": "tool_use",
+          "id": "toolu_SYNTH_T1_04_c1",
+          "name": "get_netlist",
+          "input": {
+           "sheet": "sheet1"
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "toolu_SYNTH_T1_04_c1",
+          "content": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "网表正常，跑 DRC。",
+          "signature": "SYNTH-ANT-SIG-T1-04-m03-b00"
+         },
+         {
+          "type": "tool_use",
+          "id": "toolu_SYNTH_T1_04_c2",
+          "name": "run_drc",
+          "input": {
+           "board": "main",
+           "ruleset": "jlc-standard"
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "toolu_SYNTH_T1_04_c2",
+          "content": "{\"violations\":[]}"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "DRC 干净，放置 C2。",
+          "signature": "SYNTH-ANT-SIG-T1-04-m05-b00"
+         },
+         {
+          "type": "tool_use",
+          "id": "toolu_SYNTH_T1_04_c3",
+          "name": "place_part",
+          "input": {
+           "ref": "C2",
+           "x_mm": 12.0,
+           "y_mm": 4.25,
+           "layer": "F.Cu"
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "toolu_SYNTH_T1_04_c3",
+          "content": "{\"placed\":\"C2\"}"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "openai": {
+   "steps": [
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_04_01",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_04_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "先读网表。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-04-m01-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "读取网表。",
+          "annotations": []
+         }
+        ]
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_04_c1",
+        "name": "get_netlist",
+        "arguments": "{\"sheet\": \"sheet1\"}",
+        "id": "fc_SYNTH_T1_04_c1"
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_04_m01_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "先读网表。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-04-m01-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "读取网表。"
+       },
+       {
+        "type": "tool_call",
+        "id": "call_SYNTH_T1_04_c1",
+        "name": "get_netlist",
+        "arguments": {
+         "sheet": "sheet1"
+        },
+        "native": {
+         "item_id": "fc_SYNTH_T1_04_c1"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        },
+        "strict": false
+       },
+       {
+        "type": "function",
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        },
+        "strict": false
+       },
+       {
+        "type": "function",
+        "name": "place_part",
+        "description": "Place a part on the board.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "ref": {
+           "type": "string"
+          },
+          "x_mm": {
+           "type": "number"
+          },
+          "y_mm": {
+           "type": "number"
+          },
+          "layer": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "ref",
+          "x_mm",
+          "y_mm",
+          "layer"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_04_m01_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "先读网表。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-04-m01-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "读取网表。"
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_04_c1",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_04_c1"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_04_c1",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_04_03",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_04_m03_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "网表正常，跑 DRC。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-04-m03-b00"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_04_c2",
+        "name": "run_drc",
+        "arguments": "{\"board\": \"main\", \"ruleset\": \"jlc-standard\"}",
+        "id": "fc_SYNTH_T1_04_c2"
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_04_m03_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "网表正常，跑 DRC。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-04-m03-b00"
+        }
+       },
+       {
+        "type": "tool_call",
+        "id": "call_SYNTH_T1_04_c2",
+        "name": "run_drc",
+        "arguments": {
+         "board": "main",
+         "ruleset": "jlc-standard"
+        },
+        "native": {
+         "item_id": "fc_SYNTH_T1_04_c2"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        },
+        "strict": false
+       },
+       {
+        "type": "function",
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        },
+        "strict": false
+       },
+       {
+        "type": "function",
+        "name": "place_part",
+        "description": "Place a part on the board.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "ref": {
+           "type": "string"
+          },
+          "x_mm": {
+           "type": "number"
+          },
+          "y_mm": {
+           "type": "number"
+          },
+          "layer": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "ref",
+          "x_mm",
+          "y_mm",
+          "layer"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+         }
+        ]
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_04_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "先读网表。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-04-m01-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "读取网表。",
+          "annotations": []
+         }
+        ]
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_04_c1",
+        "name": "get_netlist",
+        "arguments": "{\"sheet\": \"sheet1\"}",
+        "id": "fc_SYNTH_T1_04_c1"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "call_SYNTH_T1_04_c1",
+        "output": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_04_m01_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "先读网表。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-04-m01-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "读取网表。"
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_04_c1",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_04_c1"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_04_c1",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_04_m03_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "网表正常，跑 DRC。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-04-m03-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_04_c2",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-standard"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_04_c2"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_04_c2",
+         "name": "run_drc",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"violations\":[]}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_04_05",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_04_m05_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "DRC 干净，放置 C2。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-04-m05-b00"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_04_c3",
+        "name": "place_part",
+        "arguments": "{\"ref\": \"C2\", \"x_mm\": 12.0, \"y_mm\": 4.25, \"layer\": \"F.Cu\"}",
+        "id": "fc_SYNTH_T1_04_c3"
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_04_m05_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "DRC 干净，放置 C2。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-04-m05-b00"
+        }
+       },
+       {
+        "type": "tool_call",
+        "id": "call_SYNTH_T1_04_c3",
+        "name": "place_part",
+        "arguments": {
+         "ref": "C2",
+         "x_mm": 12.0,
+         "y_mm": 4.25,
+         "layer": "F.Cu"
+        },
+        "native": {
+         "item_id": "fc_SYNTH_T1_04_c3"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        },
+        "strict": false
+       },
+       {
+        "type": "function",
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        },
+        "strict": false
+       },
+       {
+        "type": "function",
+        "name": "place_part",
+        "description": "Place a part on the board.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "ref": {
+           "type": "string"
+          },
+          "x_mm": {
+           "type": "number"
+          },
+          "y_mm": {
+           "type": "number"
+          },
+          "layer": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "ref",
+          "x_mm",
+          "y_mm",
+          "layer"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+         }
+        ]
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_04_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "先读网表。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-04-m01-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "读取网表。",
+          "annotations": []
+         }
+        ]
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_04_c1",
+        "name": "get_netlist",
+        "arguments": "{\"sheet\": \"sheet1\"}",
+        "id": "fc_SYNTH_T1_04_c1"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "call_SYNTH_T1_04_c1",
+        "output": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_04_m03_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "网表正常，跑 DRC。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-04-m03-b00"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_04_c2",
+        "name": "run_drc",
+        "arguments": "{\"board\": \"main\", \"ruleset\": \"jlc-standard\"}",
+        "id": "fc_SYNTH_T1_04_c2"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "call_SYNTH_T1_04_c2",
+        "output": "{\"violations\":[]}"
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_04_m01_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "先读网表。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-04-m01-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "读取网表。"
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_04_c1",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_04_c1"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_04_c1",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_04_m03_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "网表正常，跑 DRC。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-04-m03-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_04_c2",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-standard"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_04_c2"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_04_c2",
+         "name": "run_drc",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"violations\":[]}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_04_m05_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "DRC 干净，放置 C2。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-04-m05-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_04_c3",
+         "name": "place_part",
+         "arguments": {
+          "ref": "C2",
+          "x_mm": 12.0,
+          "y_mm": 4.25,
+          "layer": "F.Cu"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_04_c3"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_04_c3",
+         "name": "place_part",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"placed\":\"C2\"}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_04_07",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_04_m07_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "完成。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-04-m07-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "网表正常，DRC 通过，C2 已放置。",
+          "annotations": []
+         }
+        ]
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_04_m07_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "完成。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-04-m07-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "网表正常，DRC 通过，C2 已放置。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "get_netlist",
+        "description": "Read the netlist of one schematic sheet.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "sheet": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "sheet"
+         ]
+        },
+        "strict": false
+       },
+       {
+        "type": "function",
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        },
+        "strict": false
+       },
+       {
+        "type": "function",
+        "name": "place_part",
+        "description": "Place a part on the board.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "ref": {
+           "type": "string"
+          },
+          "x_mm": {
+           "type": "number"
+          },
+          "y_mm": {
+           "type": "number"
+          },
+          "layer": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "ref",
+          "x_mm",
+          "y_mm",
+          "layer"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+         }
+        ]
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_04_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "先读网表。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-04-m01-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "读取网表。",
+          "annotations": []
+         }
+        ]
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_04_c1",
+        "name": "get_netlist",
+        "arguments": "{\"sheet\": \"sheet1\"}",
+        "id": "fc_SYNTH_T1_04_c1"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "call_SYNTH_T1_04_c1",
+        "output": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_04_m03_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "网表正常，跑 DRC。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-04-m03-b00"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_04_c2",
+        "name": "run_drc",
+        "arguments": "{\"board\": \"main\", \"ruleset\": \"jlc-standard\"}",
+        "id": "fc_SYNTH_T1_04_c2"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "call_SYNTH_T1_04_c2",
+        "output": "{\"violations\":[]}"
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_04_m05_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "DRC 干净，放置 C2。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-04-m05-b00"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_04_c3",
+        "name": "place_part",
+        "arguments": "{\"ref\": \"C2\", \"x_mm\": 12.0, \"y_mm\": 4.25, \"layer\": \"F.Cu\"}",
+        "id": "fc_SYNTH_T1_04_c3"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "call_SYNTH_T1_04_c3",
+        "output": "{\"placed\":\"C2\"}"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "gemini": {
+   "steps": [
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "text": "读取网表。"
+          },
+          {
+           "functionCall": {
+            "id": "gcall-SYNTH-T1_04_c1",
+            "name": "get_netlist",
+            "args": {
+             "sheet": "sheet1"
+            }
+           },
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-04-m01"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "text",
+        "text": "读取网表。"
+       },
+       {
+        "type": "tool_call",
+        "id": "gcall-SYNTH-T1_04_c1",
+        "name": "get_netlist",
+        "arguments": {
+         "sheet": "sheet1"
+        },
+        "sig": "SYNTH-GEM-SIG-T1-04-m01"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "get_netlist",
+          "description": "Read the netlist of one schematic sheet.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "sheet": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "sheet"
+           ]
+          }
+         },
+         {
+          "name": "run_drc",
+          "description": "Run the design rule check on a board.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "board": {
+             "type": "string"
+            },
+            "ruleset": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "board",
+            "ruleset"
+           ]
+          }
+         },
+         {
+          "name": "place_part",
+          "description": "Place a part on the board.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "ref": {
+             "type": "string"
+            },
+            "x_mm": {
+             "type": "number"
+            },
+            "y_mm": {
+             "type": "number"
+            },
+            "layer": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "ref",
+            "x_mm",
+            "y_mm",
+            "layer"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读取网表。"
+        },
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_04_c1",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-04-m01"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_04_c1",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "functionCall": {
+            "id": "gcall-SYNTH-T1_04_c2",
+            "name": "run_drc",
+            "args": {
+             "board": "main",
+             "ruleset": "jlc-standard"
+            }
+           },
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-04-m03"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "tool_call",
+        "id": "gcall-SYNTH-T1_04_c2",
+        "name": "run_drc",
+        "arguments": {
+         "board": "main",
+         "ruleset": "jlc-standard"
+        },
+        "sig": "SYNTH-GEM-SIG-T1-04-m03"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "get_netlist",
+          "description": "Read the netlist of one schematic sheet.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "sheet": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "sheet"
+           ]
+          }
+         },
+         {
+          "name": "run_drc",
+          "description": "Run the design rule check on a board.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "board": {
+             "type": "string"
+            },
+            "ruleset": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "board",
+            "ruleset"
+           ]
+          }
+         },
+         {
+          "name": "place_part",
+          "description": "Place a part on the board.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "ref": {
+             "type": "string"
+            },
+            "x_mm": {
+             "type": "number"
+            },
+            "y_mm": {
+             "type": "number"
+            },
+            "layer": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "ref",
+            "x_mm",
+            "y_mm",
+            "layer"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "text": "读取网表。"
+         },
+         {
+          "functionCall": {
+           "id": "gcall-SYNTH-T1_04_c1",
+           "name": "get_netlist",
+           "args": {
+            "sheet": "sheet1"
+           }
+          },
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-04-m01"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "gcall-SYNTH-T1_04_c1",
+           "name": "get_netlist",
+           "response": {
+            "result": {
+             "nets": [
+              {
+               "name": "VDD_3V3",
+               "pins": [
+                "U1.1",
+                "C1.1"
+               ]
+              },
+              {
+               "name": "GND",
+               "pins": [
+                "U1.8",
+                "C1.2"
+               ]
+              }
+             ]
+            }
+           }
+          }
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读取网表。"
+        },
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_04_c1",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-04-m01"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_04_c1",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_04_c2",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-standard"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-04-m03"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_04_c2",
+         "name": "run_drc",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"violations\":[]}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "functionCall": {
+            "id": "gcall-SYNTH-T1_04_c3",
+            "name": "place_part",
+            "args": {
+             "ref": "C2",
+             "x_mm": 12.0,
+             "y_mm": 4.25,
+             "layer": "F.Cu"
+            }
+           },
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-04-m05"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "tool_call",
+        "id": "gcall-SYNTH-T1_04_c3",
+        "name": "place_part",
+        "arguments": {
+         "ref": "C2",
+         "x_mm": 12.0,
+         "y_mm": 4.25,
+         "layer": "F.Cu"
+        },
+        "sig": "SYNTH-GEM-SIG-T1-04-m05"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "get_netlist",
+          "description": "Read the netlist of one schematic sheet.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "sheet": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "sheet"
+           ]
+          }
+         },
+         {
+          "name": "run_drc",
+          "description": "Run the design rule check on a board.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "board": {
+             "type": "string"
+            },
+            "ruleset": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "board",
+            "ruleset"
+           ]
+          }
+         },
+         {
+          "name": "place_part",
+          "description": "Place a part on the board.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "ref": {
+             "type": "string"
+            },
+            "x_mm": {
+             "type": "number"
+            },
+            "y_mm": {
+             "type": "number"
+            },
+            "layer": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "ref",
+            "x_mm",
+            "y_mm",
+            "layer"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "text": "读取网表。"
+         },
+         {
+          "functionCall": {
+           "id": "gcall-SYNTH-T1_04_c1",
+           "name": "get_netlist",
+           "args": {
+            "sheet": "sheet1"
+           }
+          },
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-04-m01"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "gcall-SYNTH-T1_04_c1",
+           "name": "get_netlist",
+           "response": {
+            "result": {
+             "nets": [
+              {
+               "name": "VDD_3V3",
+               "pins": [
+                "U1.1",
+                "C1.1"
+               ]
+              },
+              {
+               "name": "GND",
+               "pins": [
+                "U1.8",
+                "C1.2"
+               ]
+              }
+             ]
+            }
+           }
+          }
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "functionCall": {
+           "id": "gcall-SYNTH-T1_04_c2",
+           "name": "run_drc",
+           "args": {
+            "board": "main",
+            "ruleset": "jlc-standard"
+           }
+          },
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-04-m03"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "gcall-SYNTH-T1_04_c2",
+           "name": "run_drc",
+           "response": {
+            "result": {
+             "violations": []
+            }
+           }
+          }
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "读取网表。"
+        },
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_04_c1",
+         "name": "get_netlist",
+         "arguments": {
+          "sheet": "sheet1"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-04-m01"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_04_c1",
+         "name": "get_netlist",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"nets\":[{\"name\":\"VDD_3V3\",\"pins\":[\"U1.1\",\"C1.1\"]},{\"name\":\"GND\",\"pins\":[\"U1.8\",\"C1.2\"]}]}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_04_c2",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-standard"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-04-m03"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_04_c2",
+         "name": "run_drc",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"violations\":[]}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_04_c3",
+         "name": "place_part",
+         "arguments": {
+          "ref": "C2",
+          "x_mm": 12.0,
+          "y_mm": 4.25,
+          "layer": "F.Cu"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-04-m05"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_04_c3",
+         "name": "place_part",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"placed\":\"C2\"}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "text": "网表正常，DRC 通过，C2 已放置。",
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-04-m07"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "text",
+        "text": "网表正常，DRC 通过，C2 已放置。",
+        "sig": "SYNTH-GEM-SIG-T1-04-m07"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "get_netlist",
+          "description": "Read the netlist of one schematic sheet.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "sheet": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "sheet"
+           ]
+          }
+         },
+         {
+          "name": "run_drc",
+          "description": "Run the design rule check on a board.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "board": {
+             "type": "string"
+            },
+            "ruleset": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "board",
+            "ruleset"
+           ]
+          }
+         },
+         {
+          "name": "place_part",
+          "description": "Place a part on the board.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "ref": {
+             "type": "string"
+            },
+            "x_mm": {
+             "type": "number"
+            },
+            "y_mm": {
+             "type": "number"
+            },
+            "layer": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "ref",
+            "x_mm",
+            "y_mm",
+            "layer"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "读 sheet1 网表，对 main 板跑 DRC，没问题就放置 C2。"
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "text": "读取网表。"
+         },
+         {
+          "functionCall": {
+           "id": "gcall-SYNTH-T1_04_c1",
+           "name": "get_netlist",
+           "args": {
+            "sheet": "sheet1"
+           }
+          },
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-04-m01"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "gcall-SYNTH-T1_04_c1",
+           "name": "get_netlist",
+           "response": {
+            "result": {
+             "nets": [
+              {
+               "name": "VDD_3V3",
+               "pins": [
+                "U1.1",
+                "C1.1"
+               ]
+              },
+              {
+               "name": "GND",
+               "pins": [
+                "U1.8",
+                "C1.2"
+               ]
+              }
+             ]
+            }
+           }
+          }
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "functionCall": {
+           "id": "gcall-SYNTH-T1_04_c2",
+           "name": "run_drc",
+           "args": {
+            "board": "main",
+            "ruleset": "jlc-standard"
+           }
+          },
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-04-m03"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "gcall-SYNTH-T1_04_c2",
+           "name": "run_drc",
+           "response": {
+            "result": {
+             "violations": []
+            }
+           }
+          }
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "functionCall": {
+           "id": "gcall-SYNTH-T1_04_c3",
+           "name": "place_part",
+           "args": {
+            "ref": "C2",
+            "x_mm": 12.0,
+            "y_mm": 4.25,
+            "layer": "F.Cu"
+           }
+          },
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-04-m05"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "gcall-SYNTH-T1_04_c3",
+           "name": "place_part",
+           "response": {
+            "result": {
+             "placed": "C2"
+            }
+           }
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

@@ -42,3 +42,20 @@ jobs:
         run: uv run --locked pytest -v
       - name: Verify CLI entrypoint
         run: uv run --locked nexteda-sidecar --version
+
+  t1-fixtures:
+    # T1 适配层离线样例（testcases/t1-model-adapter，#126）：只用标准库，和侧车环境无关
+    name: T1 适配层样例 (offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.11.6"
+          python-version: "3.12"
+      - name: Cases match the generator
+        run: uv run --no-project --python 3.12 python -I testcases/t1-model-adapter/build.py --check
+      - name: Self-check and negative cases
+        run: uv run --no-project --python 3.12 python -I testcases/t1-model-adapter/check.py all

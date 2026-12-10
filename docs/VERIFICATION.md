@@ -147,6 +147,18 @@ TypeScript 7.0.2 严格检查两条方法映射、通知、对象和报告形状
 
 2026-12-09 在 Windows 11 上用 uv 0.11.6、CPython 3.12.1 跑：`uv lock` 只改了包名；`uv sync --locked` 通过；`ruff check` 通过；`ruff format --check` 13 个文件无差异；`pytest` 37 项通过（0.95 s），其中 4 项是侧车子进程集成测试，33 项是评测打分器；`nexteda-sidecar --version` 输出 `nexteda-sidecar 0.1.0`。
 
+## 模型适配层离线样例（T1，#126）
+
+仓库根目录运行，只用标准库的 Python 3.12，不需要联网、密钥或依赖。样例格式 v0，供 M1 第 6 步适配层选型；与实现无关，离线回放不等于真实 API 实测，后者归第 6 步另做。说明见 [testcases/t1-model-adapter/README.md](../testcases/t1-model-adapter/README.md)。
+
+| 命令 | 预期结果 |
+| --- | --- |
+| `python -I testcases/t1-model-adapter/check.py all` | 退出码 0；`selfcheck` 每份期望出站请求 0 处违反，`negatives` 每种反例都至少应用一次且全部抓到，末行「0 处漏报或未覆盖」。 |
+| `python -I testcases/t1-model-adapter/build.py --check` | 退出码 0；已提交的 `cases/` 与脚本重新生成的结果逐字节一致。 |
+| `python -I testcases/t1-model-adapter/check.py verify <目录>` | 检查某个实现产出的 `<样例>/<厂商>/step-<k>.request.json`；有违反或缺文件时退出码 1。 |
+
+2026-12-10 在 Windows、Python 3.12.1 上实测，6 个样例（T1-02、03、04、07、08、13）：`selfcheck：6 个样例，42 份期望出站请求，0 处违反`；`negatives：43 种反例，0 处漏报或未覆盖`，其中 373 次破坏全部被抓到，覆盖 C1–C6、A1–A3、O1–O3、G1–G3 共 15 条不变量；`build.py --check` 为 0 处不一致。把 42 份期望请求原样写成 `verify` 的输入目录，检查 42 份、0 处违反；删去其中一份时退出码为 1，加 `--allow-missing` 时为 0。样例集在 `ci-sidecar` 工作流的 `t1-fixtures` 作业里于 Linux 上同命令复跑。
+
 ## 桌面端
 
 在仓库根目录先 `pnpm install --frozen-lockfile`，其余命令在 `apps/desktop/` 下跑。本机和 `ci-desktop` 用同一组命令：
