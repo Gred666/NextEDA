@@ -24,6 +24,15 @@ const NAME_VERSION = "mock-core 0.1.0";
 const FAIL_WORD = "出错";
 const LONG_WORD = "长文";
 const CRASH_WORD = "崩溃";
+const SLOW_WORD = "慢";
+// 慢剧本先停这么久才出第一个条目：超过 5 s，界面的等待要写出已等多久（design/设计.md 7.1.2）
+const SLOW_MS = 6_000;
+const STALL_WORD = "卡";
+// 卡住剧本把条目流出一半后停这么久：界面测「流式时取消」有确定的窗口，不靠 0.4 s 的流式时间抢时机
+const STALL_MS = 60_000;
+
+// 工程副本里 R1 的阻值标注：同意后才改，下一轮的提议从改后的值出发，「再改回 1 kΩ」不会还提 1 kΩ → 10 kΩ
+let r1 = "1 kΩ";
 
 // Node 直接跑本文件时，从生成的 .ts 导入值会触发 CommonJS 重解析（见 docs/PITFALLS/desktop.md），
 // 所以只导入类型、在这里写值；类型标注取自生成物，值和协议对不上就编译失败
@@ -126,13 +135,23 @@ function ask(turn: Turn, summary: string): Promise<Decision> {
   });
 }
 
-async function editScript(turn: Turn): Promise<void> {
-  await stream(turn, "拟更新 R1：阻值标注 1 kΩ → 10 kΩ。", true);
-  const decision = await ask(turn, "将当前工程副本原理图中 R1 的阻值标注从 1 kΩ 改为 10 kΩ");
+/** 输入里写了阻值就改成它（「再改回 1 kΩ」），没写就按默认的 10 kΩ */
+function target(input: string): string {
+  const ohms = /(\d+(?:\.\d+)?)\s*kΩ/.exec(input)?.[1];
+  return ohms === undefined ? "10 kΩ" : `${ohms} kΩ`;
+}
+
+/** 审批前的条目只说现状（为什么要改），改什么留给审批卡的标题说，不说两遍 */
+async function editScript(turn: Turn, input: string): Promise<void> {
+  const from = r1;
+  const to = target(input);
+  await stream(turn, `R1 的阻值标注现在是 ${from}，和你要的不一样。`, true);
+  const decision = await ask(turn, `将当前工程副本原理图中 R1 的阻值标注从 ${from} 改为 ${to}`);
   if (decision === "deny") {
     end(turn, { status: "denied" });
     return;
   }
+  r1 = to;
   await stream(turn, "已更新 R1 的阻值标注。", true);
   end(turn, { status: "completed" });
 }
@@ -148,15 +167,28 @@ async function longScript(turn: Turn): Promise<void> {
   end(turn, { status: "completed" });
 }
 
+async function slowScript(turn: Turn, input: string): Promise<void> {
+  await sleep(SLOW_MS, undefined, { signal: turn.abort.signal });
+  await editScript(turn, input);
+}
+
+async function stallScript(turn: Turn): Promise<void> {
+  await stream(turn, "正在读取 R1 所在的原理图页", false);
+  await sleep(STALL_MS, undefined, { signal: turn.abort.signal });
+  end(turn, { status: "completed" });
+}
+
 async function crashScript(turn: Turn): Promise<void> {
   await stream(turn, "正在读取原理图", false);
   process.exit(1);
 }
 
-const SCRIPTS: [word: string, script: (turn: Turn) => Promise<void>][] = [
+const SCRIPTS: [word: string, script: (turn: Turn, input: string) => Promise<void>][] = [
   [FAIL_WORD, failScript],
   [LONG_WORD, longScript],
   [CRASH_WORD, crashScript],
+  [SLOW_WORD, slowScript],
+  [STALL_WORD, stallScript],
 ];
 
 function handshake(id: Id, supportedVersions: number[]): void {
@@ -189,7 +221,7 @@ function startTurn(id: Id, threadId: Id, input: string): void {
     turns.set(turn.turnId, turn);
     send({ jsonrpc: "2.0", id, result: { turnId: turn.turnId } });
     const script = SCRIPTS.find(([word]) => input.includes(word))?.[1] ?? editScript;
-    script(turn).catch((err: unknown) => {
+    script(turn, input).catch((err: unknown) => {
       // 取消时计时器和审批都以中止异常退出，终态已由取消那边发出
       if (!turn.abort.signal.aborted) throw err;
     });

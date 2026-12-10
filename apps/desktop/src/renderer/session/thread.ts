@@ -67,6 +67,10 @@ export const emptyThread: ThreadState = {
 const last = (state: ThreadState): TurnView | undefined => state.turns.at(-1);
 export const open = (turn: TurnView): boolean => turn.end === undefined && turn.lost === undefined;
 
+/** 这一轮在等核心：还没结束、没有待批的审批、也没有正在输出的条目。界面据此显示等待（M3：超过 200 ms 才显示） */
+export const waiting = (turn: TurnView): boolean =>
+  open(turn) && turn.approval?.status !== "pending" && !turn.items.some((i) => i.status === "streaming");
+
 /** 轮次停下：没输出完的条目标 cut，待审批的作废 */
 function stop(turn: TurnView, ending: Pick<TurnView, "end" | "lost">): TurnView {
   const items = turn.items.map((i): ItemView => (i.status === "streaming" ? { ...i, status: "cut" } : i));

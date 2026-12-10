@@ -35,7 +35,7 @@ describe("沉金只给图形用", () => {
     expect(accentUses().sort()).toEqual(
       [
         ":focus-visible outline",
-        "session/Conversation.module.css .field:focus-visible,\n.primary:focus-visible,\n.secondary:focus-visible outline",
+        "session/Conversation.module.css .box:has(.field:focus-visible) outline",
         "shell/TitleBar.module.css .tab::after background",
       ]
         .map((s) => (s.startsWith(":") ? `tokens.css ${s}` : s))
