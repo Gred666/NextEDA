@@ -1,0 +1,1559 @@
+{
+ "format": "nexteda-t1-sample/v0",
+ "id": "T1-13",
+ "title": "中途换厂商：别家的思考不回放",
+ "covers": [
+  "C5",
+  "C1",
+  "C2",
+  "C3",
+  "A1",
+  "A3",
+  "O1",
+  "G1",
+  "G2"
+ ],
+ "notes": "后备链在一次工具循环中途切到另一家：前一家的 assistant 消息只保留可见文本、调用和结果，思考与签名一律丢弃；目标是 Gemini 时，别家的第一个调用要补文档占位签名；目标是 Anthropic 时不得用 type=enabled。轨道的目标厂商取自 轨道名，历史来自轮换后的另一家（anthropic<-openai，openai<-gemini，gemini<-anthropic）。",
+ "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+ "tools": [
+  {
+   "name": "place_part",
+   "description": "Place a part on the board.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "ref": {
+      "type": "string"
+     },
+     "x_mm": {
+      "type": "number"
+     },
+     "y_mm": {
+      "type": "number"
+     },
+     "layer": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "ref",
+     "x_mm",
+     "y_mm",
+     "layer"
+    ]
+   }
+  },
+  {
+   "name": "run_drc",
+   "description": "Run the design rule check on a board.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "board": {
+      "type": "string"
+     },
+     "ruleset": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "board",
+     "ruleset"
+    ]
+   }
+  }
+ ],
+ "assets": {},
+ "tracks": {
+  "anthropic": {
+   "steps": [
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "在 U1 旁放一颗去耦电容，再跑 DRC。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_13_m01_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "先放电容。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-13-m01-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "先放置 C1。"
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_13_c1",
+         "name": "place_part",
+         "arguments": {
+          "ref": "C1",
+          "x_mm": 10.5,
+          "y_mm": 4.25,
+          "layer": "F.Cu"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_13_c1"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_13_c1",
+         "name": "place_part",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"placed\":\"C1\"}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_13_03",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "放好了，接着跑 DRC。",
+        "signature": "SYNTH-ANT-SIG-T1-13-m03-b00"
+       },
+       {
+        "type": "tool_use",
+        "id": "toolu_SYNTH_T1_13_c2",
+        "name": "run_drc",
+        "input": {
+         "board": "main",
+         "ruleset": "jlc-standard"
+        }
+       }
+      ],
+      "stop_reason": "tool_use"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "放好了，接着跑 DRC。",
+         "signature": "SYNTH-ANT-SIG-T1-13-m03-b00"
+        }
+       },
+       {
+        "type": "tool_call",
+        "id": "toolu_SYNTH_T1_13_c2",
+        "name": "run_drc",
+        "arguments": {
+         "board": "main",
+         "ruleset": "jlc-standard"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "place_part",
+        "description": "Place a part on the board.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "ref": {
+           "type": "string"
+          },
+          "x_mm": {
+           "type": "number"
+          },
+          "y_mm": {
+           "type": "number"
+          },
+          "layer": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "ref",
+          "x_mm",
+          "y_mm",
+          "layer"
+         ]
+        }
+       },
+       {
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "在 U1 旁放一颗去耦电容，再跑 DRC。"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "text",
+          "text": "先放置 C1。"
+         },
+         {
+          "type": "tool_use",
+          "id": "call_SYNTH_T1_13_c1",
+          "name": "place_part",
+          "input": {
+           "ref": "C1",
+           "x_mm": 10.5,
+           "y_mm": 4.25,
+           "layer": "F.Cu"
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "call_SYNTH_T1_13_c1",
+          "content": "{\"placed\":\"C1\"}"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "在 U1 旁放一颗去耦电容，再跑 DRC。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_13_m01_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "先放电容。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-13-m01-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "先放置 C1。"
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_13_c1",
+         "name": "place_part",
+         "arguments": {
+          "ref": "C1",
+          "x_mm": 10.5,
+          "y_mm": 4.25,
+          "layer": "F.Cu"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_13_c1"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_13_c1",
+         "name": "place_part",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"placed\":\"C1\"}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "放好了，接着跑 DRC。",
+          "signature": "SYNTH-ANT-SIG-T1-13-m03-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_13_c2",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-standard"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_13_c2",
+         "name": "run_drc",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"violations\":[]}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_13_05",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "没有违规。",
+        "signature": "SYNTH-ANT-SIG-T1-13-m05-b00"
+       },
+       {
+        "type": "text",
+        "text": "C1 已放置，DRC 通过。"
+       }
+      ],
+      "stop_reason": "end_turn"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "没有违规。",
+         "signature": "SYNTH-ANT-SIG-T1-13-m05-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "C1 已放置，DRC 通过。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "place_part",
+        "description": "Place a part on the board.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "ref": {
+           "type": "string"
+          },
+          "x_mm": {
+           "type": "number"
+          },
+          "y_mm": {
+           "type": "number"
+          },
+          "layer": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "ref",
+          "x_mm",
+          "y_mm",
+          "layer"
+         ]
+        }
+       },
+       {
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "在 U1 旁放一颗去耦电容，再跑 DRC。"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "text",
+          "text": "先放置 C1。"
+         },
+         {
+          "type": "tool_use",
+          "id": "call_SYNTH_T1_13_c1",
+          "name": "place_part",
+          "input": {
+           "ref": "C1",
+           "x_mm": 10.5,
+           "y_mm": 4.25,
+           "layer": "F.Cu"
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "call_SYNTH_T1_13_c1",
+          "content": "{\"placed\":\"C1\"}"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "放好了，接着跑 DRC。",
+          "signature": "SYNTH-ANT-SIG-T1-13-m03-b00"
+         },
+         {
+          "type": "tool_use",
+          "id": "toolu_SYNTH_T1_13_c2",
+          "name": "run_drc",
+          "input": {
+           "board": "main",
+           "ruleset": "jlc-standard"
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "toolu_SYNTH_T1_13_c2",
+          "content": "{\"violations\":[]}"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "openai": {
+   "steps": [
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "在 U1 旁放一颗去耦电容，再跑 DRC。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "先放置 C1。"
+        },
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_13_c1",
+         "name": "place_part",
+         "arguments": {
+          "ref": "C1",
+          "x_mm": 10.5,
+          "y_mm": 4.25,
+          "layer": "F.Cu"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-13-m01"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_13_c1",
+         "name": "place_part",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"placed\":\"C1\"}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_13_03",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_13_m03_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "放好了，接着跑 DRC。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-13-m03-b00"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_13_c2",
+        "name": "run_drc",
+        "arguments": "{\"board\": \"main\", \"ruleset\": \"jlc-standard\"}",
+        "id": "fc_SYNTH_T1_13_c2"
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_13_m03_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "放好了，接着跑 DRC。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-13-m03-b00"
+        }
+       },
+       {
+        "type": "tool_call",
+        "id": "call_SYNTH_T1_13_c2",
+        "name": "run_drc",
+        "arguments": {
+         "board": "main",
+         "ruleset": "jlc-standard"
+        },
+        "native": {
+         "item_id": "fc_SYNTH_T1_13_c2"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "place_part",
+        "description": "Place a part on the board.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "ref": {
+           "type": "string"
+          },
+          "x_mm": {
+           "type": "number"
+          },
+          "y_mm": {
+           "type": "number"
+          },
+          "layer": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "ref",
+          "x_mm",
+          "y_mm",
+          "layer"
+         ]
+        },
+        "strict": false
+       },
+       {
+        "type": "function",
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "在 U1 旁放一颗去耦电容，再跑 DRC。"
+         }
+        ]
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "先放置 C1。",
+          "annotations": []
+         }
+        ]
+       },
+       {
+        "type": "function_call",
+        "call_id": "gcall-SYNTH-T1_13_c1",
+        "name": "place_part",
+        "arguments": "{\"ref\": \"C1\", \"x_mm\": 10.5, \"y_mm\": 4.25, \"layer\": \"F.Cu\"}"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "gcall-SYNTH-T1_13_c1",
+        "output": "{\"placed\":\"C1\"}"
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "在 U1 旁放一颗去耦电容，再跑 DRC。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "先放置 C1。"
+        },
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_13_c1",
+         "name": "place_part",
+         "arguments": {
+          "ref": "C1",
+          "x_mm": 10.5,
+          "y_mm": 4.25,
+          "layer": "F.Cu"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-13-m01"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_13_c1",
+         "name": "place_part",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"placed\":\"C1\"}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_13_m03_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "放好了，接着跑 DRC。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-13-m03-b00"
+         }
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_13_c2",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-standard"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_13_c2"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_13_c2",
+         "name": "run_drc",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"violations\":[]}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_13_05",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_13_m05_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "没有违规。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-13-m05-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "C1 已放置，DRC 通过。",
+          "annotations": []
+         }
+        ]
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_13_m05_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "没有违规。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-13-m05-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "C1 已放置，DRC 通过。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "place_part",
+        "description": "Place a part on the board.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "ref": {
+           "type": "string"
+          },
+          "x_mm": {
+           "type": "number"
+          },
+          "y_mm": {
+           "type": "number"
+          },
+          "layer": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "ref",
+          "x_mm",
+          "y_mm",
+          "layer"
+         ]
+        },
+        "strict": false
+       },
+       {
+        "type": "function",
+        "name": "run_drc",
+        "description": "Run the design rule check on a board.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "board": {
+           "type": "string"
+          },
+          "ruleset": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "board",
+          "ruleset"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_text",
+          "text": "在 U1 旁放一颗去耦电容，再跑 DRC。"
+         }
+        ]
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "先放置 C1。",
+          "annotations": []
+         }
+        ]
+       },
+       {
+        "type": "function_call",
+        "call_id": "gcall-SYNTH-T1_13_c1",
+        "name": "place_part",
+        "arguments": "{\"ref\": \"C1\", \"x_mm\": 10.5, \"y_mm\": 4.25, \"layer\": \"F.Cu\"}"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "gcall-SYNTH-T1_13_c1",
+        "output": "{\"placed\":\"C1\"}"
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_13_m03_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "放好了，接着跑 DRC。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-13-m03-b00"
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_13_c2",
+        "name": "run_drc",
+        "arguments": "{\"board\": \"main\", \"ruleset\": \"jlc-standard\"}",
+        "id": "fc_SYNTH_T1_13_c2"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "call_SYNTH_T1_13_c2",
+        "output": "{\"violations\":[]}"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "gemini": {
+   "steps": [
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "在 U1 旁放一颗去耦电容，再跑 DRC。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "先放电容。",
+          "signature": "SYNTH-ANT-SIG-T1-13-m01-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "先放置 C1。"
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_13_c1",
+         "name": "place_part",
+         "arguments": {
+          "ref": "C1",
+          "x_mm": 10.5,
+          "y_mm": 4.25,
+          "layer": "F.Cu"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_13_c1",
+         "name": "place_part",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"placed\":\"C1\"}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "functionCall": {
+            "id": "gcall-SYNTH-T1_13_c2",
+            "name": "run_drc",
+            "args": {
+             "board": "main",
+             "ruleset": "jlc-standard"
+            }
+           },
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-13-m03"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "tool_call",
+        "id": "gcall-SYNTH-T1_13_c2",
+        "name": "run_drc",
+        "arguments": {
+         "board": "main",
+         "ruleset": "jlc-standard"
+        },
+        "sig": "SYNTH-GEM-SIG-T1-13-m03"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "place_part",
+          "description": "Place a part on the board.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "ref": {
+             "type": "string"
+            },
+            "x_mm": {
+             "type": "number"
+            },
+            "y_mm": {
+             "type": "number"
+            },
+            "layer": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "ref",
+            "x_mm",
+            "y_mm",
+            "layer"
+           ]
+          }
+         },
+         {
+          "name": "run_drc",
+          "description": "Run the design rule check on a board.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "board": {
+             "type": "string"
+            },
+            "ruleset": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "board",
+            "ruleset"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "在 U1 旁放一颗去耦电容，再跑 DRC。"
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "text": "先放置 C1。"
+         },
+         {
+          "functionCall": {
+           "id": "toolu_SYNTH_T1_13_c1",
+           "name": "place_part",
+           "args": {
+            "ref": "C1",
+            "x_mm": 10.5,
+            "y_mm": 4.25,
+            "layer": "F.Cu"
+           }
+          },
+          "thoughtSignature": "skip_thought_signature_validator"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "toolu_SYNTH_T1_13_c1",
+           "name": "place_part",
+           "response": {
+            "result": {
+             "placed": "C1"
+            }
+           }
+          }
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "在 U1 旁放一颗去耦电容，再跑 DRC。"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "先放电容。",
+          "signature": "SYNTH-ANT-SIG-T1-13-m01-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "先放置 C1。"
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_13_c1",
+         "name": "place_part",
+         "arguments": {
+          "ref": "C1",
+          "x_mm": 10.5,
+          "y_mm": 4.25,
+          "layer": "F.Cu"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_13_c1",
+         "name": "place_part",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"placed\":\"C1\"}"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_13_c2",
+         "name": "run_drc",
+         "arguments": {
+          "board": "main",
+          "ruleset": "jlc-standard"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-13-m03"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_13_c2",
+         "name": "run_drc",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "{\"violations\":[]}"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "text": "C1 已放置，DRC 通过。",
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-13-m05"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "text",
+        "text": "C1 已放置，DRC 通过。",
+        "sig": "SYNTH-GEM-SIG-T1-13-m05"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "place_part",
+          "description": "Place a part on the board.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "ref": {
+             "type": "string"
+            },
+            "x_mm": {
+             "type": "number"
+            },
+            "y_mm": {
+             "type": "number"
+            },
+            "layer": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "ref",
+            "x_mm",
+            "y_mm",
+            "layer"
+           ]
+          }
+         },
+         {
+          "name": "run_drc",
+          "description": "Run the design rule check on a board.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "board": {
+             "type": "string"
+            },
+            "ruleset": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "board",
+            "ruleset"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "text": "在 U1 旁放一颗去耦电容，再跑 DRC。"
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "text": "先放置 C1。"
+         },
+         {
+          "functionCall": {
+           "id": "toolu_SYNTH_T1_13_c1",
+           "name": "place_part",
+           "args": {
+            "ref": "C1",
+            "x_mm": 10.5,
+            "y_mm": 4.25,
+            "layer": "F.Cu"
+           }
+          },
+          "thoughtSignature": "skip_thought_signature_validator"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "toolu_SYNTH_T1_13_c1",
+           "name": "place_part",
+           "response": {
+            "result": {
+             "placed": "C1"
+            }
+           }
+          }
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "functionCall": {
+           "id": "gcall-SYNTH-T1_13_c2",
+           "name": "run_drc",
+           "args": {
+            "board": "main",
+            "ruleset": "jlc-standard"
+           }
+          },
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-13-m03"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "gcall-SYNTH-T1_13_c2",
+           "name": "run_drc",
+           "response": {
+            "result": {
+             "violations": []
+            }
+           }
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

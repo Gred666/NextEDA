@@ -1,0 +1,1013 @@
+{
+ "format": "nexteda-t1-sample/v0",
+ "id": "T1-08",
+ "title": "截图输入，位置在文本之前",
+ "covers": [
+  "C4",
+  "C2",
+  "A1",
+  "O1",
+  "G1"
+ ],
+ "notes": "用户消息里图片在文本之前；合成 PNG 48x32 灰度，字节由 check.py 确定性生成，哈希写在 assets 里。",
+ "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+ "tools": [
+  {
+   "name": "capture_view",
+   "description": "Capture a screenshot of an editor view.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "view": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "view"
+    ]
+   }
+  }
+ ],
+ "assets": {
+  "shot-a": {
+   "width": 48,
+   "height": 32,
+   "seed": 1,
+   "sha256": "f509905c5c4127e53ff82138068e815f1cd9f56b85253543428ab24dcf5a1f88"
+  }
+ },
+ "tracks": {
+  "anthropic": {
+   "steps": [
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-a"
+        },
+        {
+         "type": "text",
+         "text": "这是当前原理图截图，U1 的哪个脚连到 EN？"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_08_01",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "先放大确认。",
+        "signature": "SYNTH-ANT-SIG-T1-08-m01-b00"
+       },
+       {
+        "type": "text",
+        "text": "我再截一张局部确认。"
+       },
+       {
+        "type": "tool_use",
+        "id": "toolu_SYNTH_T1_08_c1",
+        "name": "capture_view",
+        "input": {
+         "view": "U1-zoom"
+        }
+       }
+      ],
+      "stop_reason": "tool_use"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "先放大确认。",
+         "signature": "SYNTH-ANT-SIG-T1-08-m01-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "我再截一张局部确认。"
+       },
+       {
+        "type": "tool_call",
+        "id": "toolu_SYNTH_T1_08_c1",
+        "name": "capture_view",
+        "arguments": {
+         "view": "U1-zoom"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "capture_view",
+        "description": "Capture a screenshot of an editor view.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "view": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "view"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "image",
+          "source": {
+           "type": "base64",
+           "media_type": "image/png",
+           "data": {
+            "$png": "shot-a"
+           }
+          }
+         },
+         {
+          "type": "text",
+          "text": "这是当前原理图截图，U1 的哪个脚连到 EN？"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "anthropic",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-a"
+        },
+        {
+         "type": "text",
+         "text": "这是当前原理图截图，U1 的哪个脚连到 EN？"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "anthropic",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "thinking",
+          "thinking": "先放大确认。",
+          "signature": "SYNTH-ANT-SIG-T1-08-m01-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "我再截一张局部确认。"
+        },
+        {
+         "type": "tool_call",
+         "id": "toolu_SYNTH_T1_08_c1",
+         "name": "capture_view",
+         "arguments": {
+          "view": "U1-zoom"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "toolu_SYNTH_T1_08_c1",
+         "name": "capture_view",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "captured U1-zoom"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "msg_SYNTH_T1_08_03",
+      "type": "message",
+      "role": "assistant",
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "content": [
+       {
+        "type": "thinking",
+        "thinking": "图上 EN 接 U1 的第 3 脚。",
+        "signature": "SYNTH-ANT-SIG-T1-08-m03-b00"
+       },
+       {
+        "type": "text",
+        "text": "EN 接 U1 的第 3 脚。"
+       }
+      ],
+      "stop_reason": "end_turn"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "anthropic",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "thinking",
+         "thinking": "图上 EN 接 U1 的第 3 脚。",
+         "signature": "SYNTH-ANT-SIG-T1-08-m03-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "EN 接 U1 的第 3 脚。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-ANTHROPIC-MODEL",
+      "max_tokens": 8192,
+      "system": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "thinking": {
+       "type": "adaptive"
+      },
+      "output_config": {
+       "effort": "medium"
+      },
+      "tools": [
+       {
+        "name": "capture_view",
+        "description": "Capture a screenshot of an editor view.",
+        "input_schema": {
+         "type": "object",
+         "properties": {
+          "view": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "view"
+         ]
+        }
+       }
+      ],
+      "messages": [
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "image",
+          "source": {
+           "type": "base64",
+           "media_type": "image/png",
+           "data": {
+            "$png": "shot-a"
+           }
+          }
+         },
+         {
+          "type": "text",
+          "text": "这是当前原理图截图，U1 的哪个脚连到 EN？"
+         }
+        ]
+       },
+       {
+        "role": "assistant",
+        "content": [
+         {
+          "type": "thinking",
+          "thinking": "先放大确认。",
+          "signature": "SYNTH-ANT-SIG-T1-08-m01-b00"
+         },
+         {
+          "type": "text",
+          "text": "我再截一张局部确认。"
+         },
+         {
+          "type": "tool_use",
+          "id": "toolu_SYNTH_T1_08_c1",
+          "name": "capture_view",
+          "input": {
+           "view": "U1-zoom"
+          }
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "tool_use_id": "toolu_SYNTH_T1_08_c1",
+          "content": "captured U1-zoom"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "openai": {
+   "steps": [
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-a"
+        },
+        {
+         "type": "text",
+         "text": "这是当前原理图截图，U1 的哪个脚连到 EN？"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_08_01",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_08_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "先放大确认。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-08-m01-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "我再截一张局部确认。",
+          "annotations": []
+         }
+        ]
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_08_c1",
+        "name": "capture_view",
+        "arguments": "{\"view\": \"U1-zoom\"}",
+        "id": "fc_SYNTH_T1_08_c1"
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_08_m01_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "先放大确认。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-08-m01-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "我再截一张局部确认。"
+       },
+       {
+        "type": "tool_call",
+        "id": "call_SYNTH_T1_08_c1",
+        "name": "capture_view",
+        "arguments": {
+         "view": "U1-zoom"
+        },
+        "native": {
+         "item_id": "fc_SYNTH_T1_08_c1"
+        }
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "capture_view",
+        "description": "Capture a screenshot of an editor view.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "view": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "view"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_image",
+          "image_url": {
+           "$png": "shot-a",
+           "data_url": true
+          },
+          "detail": "auto"
+         },
+         {
+          "type": "input_text",
+          "text": "这是当前原理图截图，U1 的哪个脚连到 EN？"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "openai",
+      "model": "SYNTH-OPENAI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-a"
+        },
+        {
+         "type": "text",
+         "text": "这是当前原理图截图，U1 的哪个脚连到 EN？"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "openai",
+       "blocks": [
+        {
+         "type": "thinking",
+         "payload": {
+          "kind": "reasoning",
+          "id": "rs_SYNTH_T1_08_m01_b00",
+          "summary": [
+           {
+            "type": "summary_text",
+            "text": "先放大确认。"
+           }
+          ],
+          "encrypted_content": "SYNTH-OAI-ENC-T1-08-m01-b00"
+         }
+        },
+        {
+         "type": "text",
+         "text": "我再截一张局部确认。"
+        },
+        {
+         "type": "tool_call",
+         "id": "call_SYNTH_T1_08_c1",
+         "name": "capture_view",
+         "arguments": {
+          "view": "U1-zoom"
+         },
+         "native": {
+          "item_id": "fc_SYNTH_T1_08_c1"
+         }
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "call_SYNTH_T1_08_c1",
+         "name": "capture_view",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "captured U1-zoom"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "id": "resp_SYNTH_T1_08_03",
+      "object": "response",
+      "status": "completed",
+      "model": "SYNTH-OPENAI-MODEL",
+      "output": [
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_08_m03_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "图上 EN 接 U1 的第 3 脚。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-08-m03-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "EN 接 U1 的第 3 脚。",
+          "annotations": []
+         }
+        ]
+       }
+      ]
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "openai",
+      "blocks": [
+       {
+        "type": "thinking",
+        "payload": {
+         "kind": "reasoning",
+         "id": "rs_SYNTH_T1_08_m03_b00",
+         "summary": [
+          {
+           "type": "summary_text",
+           "text": "图上 EN 接 U1 的第 3 脚。"
+          }
+         ],
+         "encrypted_content": "SYNTH-OAI-ENC-T1-08-m03-b00"
+        }
+       },
+       {
+        "type": "text",
+        "text": "EN 接 U1 的第 3 脚。"
+       }
+      ]
+     },
+     "expected_request": {
+      "model": "SYNTH-OPENAI-MODEL",
+      "store": false,
+      "instructions": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent.",
+      "reasoning": {
+       "effort": "medium",
+       "summary": "auto"
+      },
+      "tools": [
+       {
+        "type": "function",
+        "name": "capture_view",
+        "description": "Capture a screenshot of an editor view.",
+        "parameters": {
+         "type": "object",
+         "properties": {
+          "view": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "view"
+         ]
+        },
+        "strict": false
+       }
+      ],
+      "input": [
+       {
+        "type": "message",
+        "role": "user",
+        "content": [
+         {
+          "type": "input_image",
+          "image_url": {
+           "$png": "shot-a",
+           "data_url": true
+          },
+          "detail": "auto"
+         },
+         {
+          "type": "input_text",
+          "text": "这是当前原理图截图，U1 的哪个脚连到 EN？"
+         }
+        ]
+       },
+       {
+        "type": "reasoning",
+        "id": "rs_SYNTH_T1_08_m01_b00",
+        "summary": [
+         {
+          "type": "summary_text",
+          "text": "先放大确认。"
+         }
+        ],
+        "encrypted_content": "SYNTH-OAI-ENC-T1-08-m01-b00"
+       },
+       {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+         {
+          "type": "output_text",
+          "text": "我再截一张局部确认。",
+          "annotations": []
+         }
+        ]
+       },
+       {
+        "type": "function_call",
+        "call_id": "call_SYNTH_T1_08_c1",
+        "name": "capture_view",
+        "arguments": "{\"view\": \"U1-zoom\"}",
+        "id": "fc_SYNTH_T1_08_c1"
+       },
+       {
+        "type": "function_call_output",
+        "call_id": "call_SYNTH_T1_08_c1",
+        "output": "captured U1-zoom"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "gemini": {
+   "steps": [
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "n/a",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-a"
+        },
+        {
+         "type": "text",
+         "text": "这是当前原理图截图，U1 的哪个脚连到 EN？"
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "text": "我再截一张局部确认。"
+          },
+          {
+           "functionCall": {
+            "id": "gcall-SYNTH-T1_08_c1",
+            "name": "capture_view",
+            "args": {
+             "view": "U1-zoom"
+            }
+           },
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-08-m01"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "text",
+        "text": "我再截一张局部确认。"
+       },
+       {
+        "type": "tool_call",
+        "id": "gcall-SYNTH-T1_08_c1",
+        "name": "capture_view",
+        "arguments": {
+         "view": "U1-zoom"
+        },
+        "sig": "SYNTH-GEM-SIG-T1-08-m01"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "capture_view",
+          "description": "Capture a screenshot of an editor view.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "view": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "view"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "inlineData": {
+           "mimeType": "image/png",
+           "data": {
+            "$png": "shot-a"
+           }
+          }
+         },
+         {
+          "text": "这是当前原理图截图，U1 的哪个脚连到 EN？"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "target": {
+      "provider": "gemini",
+      "model": "SYNTH-GEMINI-MODEL",
+      "effort": "medium"
+     },
+     "cache": "prefix-reuse",
+     "history": [
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "image",
+         "media_type": "image/png",
+         "asset": "shot-a"
+        },
+        {
+         "type": "text",
+         "text": "这是当前原理图截图，U1 的哪个脚连到 EN？"
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "origin": "gemini",
+       "blocks": [
+        {
+         "type": "text",
+         "text": "我再截一张局部确认。"
+        },
+        {
+         "type": "tool_call",
+         "id": "gcall-SYNTH-T1_08_c1",
+         "name": "capture_view",
+         "arguments": {
+          "view": "U1-zoom"
+         },
+         "sig": "SYNTH-GEM-SIG-T1-08-m01"
+        }
+       ]
+      },
+      {
+       "role": "user",
+       "blocks": [
+        {
+         "type": "tool_result",
+         "call_id": "gcall-SYNTH-T1_08_c1",
+         "name": "capture_view",
+         "is_error": false,
+         "blocks": [
+          {
+           "type": "text",
+           "text": "captured U1-zoom"
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "mock_response": {
+      "candidates": [
+       {
+        "content": {
+         "role": "model",
+         "parts": [
+          {
+           "text": "EN 接 U1 的第 3 脚。",
+           "thoughtSignature": "SYNTH-GEM-SIG-T1-08-m03"
+          }
+         ]
+        },
+        "finishReason": "STOP"
+       }
+      ],
+      "modelVersion": "SYNTH-GEMINI-MODEL"
+     },
+     "decoded": {
+      "role": "assistant",
+      "origin": "gemini",
+      "blocks": [
+       {
+        "type": "text",
+        "text": "EN 接 U1 的第 3 脚。",
+        "sig": "SYNTH-GEM-SIG-T1-08-m03"
+       }
+      ]
+     },
+     "expected_request": {
+      "systemInstruction": {
+       "parts": [
+        {
+         "text": "SYNTHETIC FIXTURE. You are a test double of the NextEDA design agent."
+        }
+       ]
+      },
+      "tools": [
+       {
+        "functionDeclarations": [
+         {
+          "name": "capture_view",
+          "description": "Capture a screenshot of an editor view.",
+          "parameters": {
+           "type": "object",
+           "properties": {
+            "view": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "view"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "generationConfig": {
+       "thinkingConfig": {
+        "thinkingLevel": "medium"
+       }
+      },
+      "contents": [
+       {
+        "role": "user",
+        "parts": [
+         {
+          "inlineData": {
+           "mimeType": "image/png",
+           "data": {
+            "$png": "shot-a"
+           }
+          }
+         },
+         {
+          "text": "这是当前原理图截图，U1 的哪个脚连到 EN？"
+         }
+        ]
+       },
+       {
+        "role": "model",
+        "parts": [
+         {
+          "text": "我再截一张局部确认。"
+         },
+         {
+          "functionCall": {
+           "id": "gcall-SYNTH-T1_08_c1",
+           "name": "capture_view",
+           "args": {
+            "view": "U1-zoom"
+           }
+          },
+          "thoughtSignature": "SYNTH-GEM-SIG-T1-08-m01"
+         }
+        ]
+       },
+       {
+        "role": "user",
+        "parts": [
+         {
+          "functionResponse": {
+           "id": "gcall-SYNTH-T1_08_c1",
+           "name": "capture_view",
+           "response": {
+            "result": "captured U1-zoom"
+           }
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}
