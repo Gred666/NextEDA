@@ -3,6 +3,8 @@
 mod block;
 mod hash;
 mod key;
+mod op;
+mod pair;
 mod value;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,6 +15,8 @@ use serde::{Deserialize, Serialize};
 pub use block::*;
 pub use hash::{Fingerprint, Hashes, canonical, fingerprint, object_hash};
 pub use key::*;
+pub use op::*;
+pub use pair::*;
 pub use value::*;
 
 /// Semantic version of the IR shape. 0.x until the first IR is persisted in a project; from 1.0.0

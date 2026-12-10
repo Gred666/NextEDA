@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::{BlockId, ComponentKey, NativeRef, NetKey, PartIdentity, PinKey, Source};
+use crate::{BlockId, ComponentKey, Key, NativeRef, NetKey, PartIdentity, PinKey, Source};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -66,8 +66,11 @@ pub trait Item: Serialize + DeserializeOwned + Clone + Debug {
     const BLOCK: BlockId;
     /// False for placeholder blocks, which must stay absent.
     const MODELED: bool = true;
-    type Key: Ord + Debug;
+    type Key: Ord + Clone + Debug;
     fn key(&self) -> &Self::Key;
+    fn native(&self) -> &BTreeSet<NativeRef>;
+    /// The block-qualified address ops and diffs use for this key.
+    fn address(key: &Self::Key) -> Key;
     /// Remove provenance nested below the top level before fingerprinting.
     fn strip_nested_sources(_content: &mut Map<String, Value>) {}
 }
@@ -119,8 +122,12 @@ impl<T: Item> Block<T> {
 
     /// `Ok(None)` only when the block is known to hold every object.
     pub fn find(&self, key: &T::Key) -> Result<Option<&T>, Insufficient> {
-        match self.items()?.iter().find(|item| item.key() == key) {
-            Some(item) => Ok(Some(item)),
+        Ok(self.find_index(key)?.map(|index| &self.items[index]))
+    }
+
+    pub fn find_index(&self, key: &T::Key) -> Result<Option<usize>, Insufficient> {
+        match self.items()?.iter().position(|item| item.key() == key) {
+            Some(index) => Ok(Some(index)),
             None => self.all().map(|_| None),
         }
     }
@@ -205,6 +212,12 @@ impl Item for Component {
     fn key(&self) -> &ComponentKey {
         &self.key
     }
+    fn native(&self) -> &BTreeSet<NativeRef> {
+        &self.native
+    }
+    fn address(key: &ComponentKey) -> Key {
+        Key::Component(key.clone())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -234,6 +247,12 @@ impl Item for Pin {
     fn key(&self) -> &PinKey {
         &self.key
     }
+    fn native(&self) -> &BTreeSet<NativeRef> {
+        &self.native
+    }
+    fn address(key: &PinKey) -> Key {
+        Key::Pin(key.clone())
+    }
 }
 
 /// One pin on a net with its own provenance, so imports and board copies can tell read, measured
@@ -262,6 +281,12 @@ impl Item for Net {
     type Key = NetKey;
     fn key(&self) -> &NetKey {
         &self.key
+    }
+    fn native(&self) -> &BTreeSet<NativeRef> {
+        &self.native
+    }
+    fn address(key: &NetKey) -> Key {
+        Key::Net(key.clone())
     }
     fn strip_nested_sources(content: &mut Map<String, Value>) {
         if let Some(Value::Array(members)) = content.get_mut("members") {
@@ -303,6 +328,12 @@ impl Item for Placement {
     fn key(&self) -> &ComponentKey {
         &self.key
     }
+    fn native(&self) -> &BTreeSet<NativeRef> {
+        &self.native
+    }
+    fn address(key: &ComponentKey) -> Key {
+        Key::Placement(key.clone())
+    }
 }
 
 /// Item types of blocks not modelled yet (M2–M4). They have no values, so these blocks stay
@@ -318,6 +349,12 @@ macro_rules! unmodeled {
             type Key = $name;
             fn key(&self) -> &$name {
                 self
+            }
+            fn native(&self) -> &BTreeSet<NativeRef> {
+                match *self {}
+            }
+            fn address(key: &$name) -> Key {
+                match *key {}
             }
         }
     )*};
