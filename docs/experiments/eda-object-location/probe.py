@@ -54,7 +54,7 @@ def invoke(exe, session, source, args):
                "--args", json.dumps(args, ensure_ascii=True), "--timeout", "25000")
 
 
-def sample(exe, manifest, target_script, probe_script):
+def sample(exe, manifest, target_script, probe_script, **probe_args):
     existing = cli(exe, "session", "list")
     for row in existing:
         path = row.get("path")
@@ -75,7 +75,7 @@ def sample(exe, manifest, target_script, probe_script):
             if attempt < 2:
                 time.sleep(1)
         require(not target.get("pending"), "fixture project tree did not become ready")
-        return invoke(exe, session, probe_script, {"target": target, "changes": []})
+        return invoke(exe, session, probe_script, {"target": target, "changes": [], **probe_args})
     finally:
         closed = cli(exe, "session", "close", "--session", session, "--destroy")
         require(closed["sessionId"] == session and closed["status"] == "closed",
@@ -87,6 +87,8 @@ def main():
     parser.add_argument("--cli", required=True, type=Path)
     parser.add_argument("--fixture-worktree", required=True, type=Path)
     parser.add_argument("--journal", required=True, type=Path)
+    parser.add_argument("--edit-stability", action="store_true",
+                        help="Edit the disposable fixture from this round-trip journal")
     args = parser.parse_args()
     manifest = fixture_manifest(args.journal)
     exe = str(args.cli.resolve(strict=True))
@@ -95,22 +97,39 @@ def main():
     require(cli(exe, "mode", "query")["mode"] == "HALF_OFFLINE", "use a half-offline fixture")
     templates = args.fixture_worktree / "crates" / "nexteda-eda" / "templates" / "v1"
     common = (templates / "common.js").read_text(encoding="utf-8")
-    script = Path(__file__).with_name("probe.js").read_text(encoding="utf-8")
+    script_name = "edit_stability.js" if args.edit_stability else "probe.js"
+    script = Path(__file__).with_name(script_name).read_text(encoding="utf-8")
     before = fingerprint(manifest.parent)
     with tempfile.TemporaryDirectory() as directory:
         probe = Path(directory) / "probe.js"
         probe.write_text(common + "\n" + script, encoding="utf-8")
-        samples = [sample(exe, manifest, templates / "target.js", probe) for _ in range(2)]
+        if args.edit_stability:
+            steps = ("read", "renumber", "rename_net", "move_symbol", "move_footprint", "read")
+            samples = []
+            for step in steps:
+                try:
+                    samples.append(sample(exe, manifest, templates / "target.js", probe, step=step))
+                except Exception:
+                    print(json.dumps({"failedStep": step, "samples": samples}, indent=2))
+                    raise
+        else:
+            samples = [sample(exe, manifest, templates / "target.js", probe) for _ in range(2)]
     after = fingerprint(manifest.parent)
     changed = sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
-    same_snapshot = samples[0]["snapshot"] == samples[1]["snapshot"]
+    reference = samples[-2] if args.edit_stability else samples[0]
+    same_snapshot = reference["snapshot"] == samples[-1]["snapshot"]
     print(json.dumps({
         "version": doctor["bridgeVersion"],
         "snapshotEqual": same_snapshot,
         "changedProjectFiles": changed,
         "samples": samples,
     }, indent=2))
-    verify(samples, same_snapshot, changed)
+    if args.edit_stability:
+        require(any(name.endswith(".esch2") for name in changed) and
+                any(name.endswith(".epcb2") for name in changed),
+                "expected persisted schematic and PCB changes")
+    else:
+        verify(samples, same_snapshot, changed)
 
 
 def verify(samples, same_snapshot, changed):

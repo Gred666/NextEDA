@@ -83,7 +83,7 @@ python -B docs/experiments/eda-pcb-routing/probe.py --cli D:/lceda-pro/lceda-pro
 | PCB 图元 ID | `18e370121a8d8c97` |
 | PCB 定位 | 锚点 (57.531, −225.8584)，图层 1，旋转 0。包围盒仍待核验。 |
 
-两次均按 R1 的 ID 选中正确图元，`zoomToSelectedPrimitives` 返回视口边界。传入不存在的 ID 后，原理图接口仍返回 `true`，PCB 接口返回 `false`，两边实际选中列表均为空。调用方应以回读的选中 ID 核实定位结果。原理图与 PCB 使用各自的图元 ID，推荐将页或层与适配器标识一并保留。隐藏会话覆盖本次 ID 回读和缩放返回值，可见窗口的视觉高亮、多页工程及图元编辑后的 ID 稳定性待实测。
+两次均按 R1 的 ID 选中正确图元，`zoomToSelectedPrimitives` 返回视口边界。传入不存在的 ID 后，原理图接口仍返回 `true`，PCB 接口返回 `false`，两边实际选中列表均为空。调用方应以回读的选中 ID 核实定位结果。原理图与 PCB 使用各自的图元 ID，推荐将页或层与适配器标识一并保留。隐藏会话覆盖本次 ID 回读和缩放返回值，可见窗口的视觉高亮和多页工程待实测。单页工程的编辑后 ID 实测见下节。
 
 复现时使用 Python 3.12。在含 #43 的工作树将 `NEXTEDA_EDA_CLI` 设为已安装的 CLI 路径。为本次探针设置 `$env:NEXTEDA_KEEP_ROUND_TRIP = "1"`，再运行 `cargo test --locked -p nexteda-eda --test round_trip schematic_round_trip -- --ignored --exact --nocapture`，记录输出的日志路径并运行 `Remove-Item Env:NEXTEDA_KEEP_ROUND_TRIP`。默认自动清理所有工程；显式保留时也只留成功交付的副本，探测完成后由复现者清理该副本。以下命令在本实验分支根目录执行，`$fixture` 指向夹具工作树，`$journal` 指向输出目录内的 `transactions.jsonl`。
 
@@ -92,6 +92,27 @@ python -B docs/experiments/eda-object-location/probe.py --cli D:/lceda-pro/lceda
 ```
 
 输出保留每次探测的快照、选中列表和视口。夹具来自单页双端网络的隔离实机用例，探针只打开这个用例刚交付的工作副本。
+
+## #95 编辑后的图元 ID
+
+2026-12-10，Windows 嘉立创EDA 国内版 `4.1.123.e61f456f`，端点 `JLCEDAProc27b4e86`，`doctor` 确认客户端与桥版本一致，模式 `HALF_OFFLINE`。在新建的双 C25804 工程副本上跑 `schematic_round_trip`，169.41 秒通过。随后分别在六个独立隐藏会话里读基线、改位号、改网名、移动原理图符号、移动 PCB 封装、最终重开回读。
+
+| 编辑 | 重开后的证据 |
+| --- | --- |
+| 原理图 R1 改为 R17 | 符号 ID 仍为 `9fe9035d29713ce3`，两脚仍为 `9fe9035d29713ce3-e3`、`9fe9035d29713ce3-e7`。网络 `M0_LINK` 的端点从 `R1.2、R2.1` 变为 `R17.2、R2.1`。 |
+| 导线改网名为 `RENAMED_LINK` | 导线 ID 仍为 `71d252d24636e6b9`，端点仍为 `R17.2、R2.1`。 |
+| 原理图 R17 从 (220, 200) 移到 (210, 210) | 符号、引脚、导线 ID 保留。由网表确认 `RENAMED_LINK` 只剩 `R2.1`，移动符号脱开了原来的引脚。 |
+| PCB R1 移动、旋转和翻面 | 封装 ID 仍为 `ff899039fdedd2f1`。锚点从 (57.531, −225.8584) 变为 (67.531, −205.8584)，角度从 0° 变为 37.5°，图层从 1 变为 2。两封装的局部焊盘 ID 都是 `1 → e8`、`2 → e7`。 |
+
+原理图 R2 及两脚、PCB R2、工程和两份文档的 ID 在各阶段保持一致。保存后回读与最终重开的快照逐项相同。磁盘的工程清单、`.esch2` 和 `.epcb2` 文件均有变化。六个探针会话均确认关闭。原理图改动未导入 PCB，PCB 网表仍是 `M0_LINK` 的 `R1.2、R2.1`。
+
+IR 可在同一工程、同一文档内使用这些已实测原地编辑的符号和封装句柄辅助配对。由 `getState_Pads()` 读到的局部焊盘 ID 需结合封装 ID 使用。网络关系按回读的引脚成员独立核验。删建、换料重建、撤销、PCB 导入原理图等会重建对象的路径，以及其他客户端版本，尚未验证。
+
+复现时按 #32 的步骤生成并保留新夹具，向同一个探针传入新夹具的事务日志并加 `--edit-stability`。符号改动使用 `SCH_SourcePrimitiveComponent.update`，导线改名使用 `SCH_PrimitiveWire.modify`，封装使用 `PCB_PrimitiveComponent.modify`。保存前后检查 `waitForPersistReady`，读原理图网表前检查 `waitForAllDocsConsistent`。探针作出真实编辑，须使用专为本次测试新建的夹具。
+
+```powershell
+python -B docs/experiments/eda-object-location/probe.py --cli D:/lceda-pro/lceda-pro.exe --fixture-worktree . --journal $journal --edit-stability
+```
 
 ## #59 PCB 写入实测
 
