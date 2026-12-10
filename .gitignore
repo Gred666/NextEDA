@@ -13,3 +13,8 @@ apps/desktop/out/
 apps/desktop/dist/
 apps/desktop/test-results/
 apps/desktop/playwright-report/
+# Python 侧车（sidecar/）
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/

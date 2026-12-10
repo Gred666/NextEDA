@@ -111,6 +111,24 @@ Windows 上用 Rust 1.96.0 跑格式、Clippy 和锁定依赖的工作区测试�
 
 TypeScript 7.0.2 严格检查两条方法映射、通知、对象和报告形状，验证拒绝三元素坐标、`bigint` 坐标、缺页但可定位、空工程带快照、历史状态缺时间、无基线用 `null` 等反例。桌面 lint、typecheck、build、50 项 Vitest、13 项 Windows Playwright 通过。Node 24.10.0 上同一旧 mock 进程先握手回版本 `1`，两条新查询返回 `-32601`，随后正常创建线程 `th1`。报告发布、通知订阅、基线计算和真实工程定位由后续运行时验证。
 
+## Python 侧车（#10）
+
+在 `sidecar/` 目录下用 `uv` 管理依赖，`sidecar/.python-version` 固定 Python 3.12。本机和 `ci-sidecar`（Ubuntu、Windows，uv 0.11.6）用同一组命令：
+
+| 命令 | 预期结果 |
+| --- | --- |
+| `uv sync --locked` | 按 `uv.lock` 同步虚拟环境，退出码 0。 |
+| `uv run --locked ruff check` | 静态检查通过（含 `benchmarks/`）。 |
+| `uv run --locked ruff format --check` | 格式无差异。 |
+| `uv run --locked pytest -v` | 全部通过。`tests/test_rpc_stdio.py` 以 `python -I` 启动真实侧车子进程，用 `jsonschema==4.25.1` 对照 `sidecar/schema/protocol.json`（Draft 2020-12）校验请求和回包，覆盖握手、版本协商、`ping`、非空字符串 ID、CRLF、通知不回复，以及 `1001`、`1002` 等错误码；`tests/test_benchmark_scoring.py` 是 #12 手册解析评测的打分器回归。 |
+| `uv run --locked nexteda-sidecar --version` | 输出 `nexteda-sidecar 0.1.0`，退出码 0。 |
+
+### 实现记录（#10）
+
+侧车骨架由 Antigravity 在 #21 写成，Claude Code 接手后迁到最新 `main`（分工改动见 #85）。包名随项目改名从 `resonance-sidecar` 改为 `nexteda-sidecar`；`sidecar/schema/protocol.json` 沿用 `main` 的生成物，和 #21 分支逐字节一致，没有手改。处理请求时的意外异常把堆栈写到 stderr，stdout 只回 `-32603`，连接继续。
+
+2026-12-09 在 Windows 11 上用 uv 0.11.6、CPython 3.12.1 跑：`uv lock` 只改了包名；`uv sync --locked` 通过；`ruff check` 通过；`ruff format --check` 13 个文件无差异；`pytest` 37 项通过（0.95 s），其中 4 项是侧车子进程集成测试，33 项是评测打分器；`nexteda-sidecar --version` 输出 `nexteda-sidecar 0.1.0`。
+
 ## 桌面端
 
 在仓库根目录先 `pnpm install --frozen-lockfile`，其余命令在 `apps/desktop/` 下跑。本机和 `ci-desktop` 用同一组命令：
