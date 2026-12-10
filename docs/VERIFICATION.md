@@ -92,6 +92,12 @@ cargo test --locked -p nexteda-eda --test client isolated_project -- --ignored -
 
 2026-12-09 在 Windows、Rust 1.96.0 上通过工作区 fmt、Clippy 和锁定测试，共 52 项通过、5 项按原标记忽略，其中 `nexteda-ir` 8 项（已同步到含 #97、#99、#100 的主干）。逐个改坏 10 处实现，对应测试均失败，恢复后重新通过，明细见[实现记录](工程数据模型IR.md#实现记录)。op 部分加上后工作区 60 项通过、5 项忽略，其中 `nexteda-ir` 16 项；另改坏 10 处，对应测试均失败。
 
+### EDA 内存端口一致性（#95 第三步）
+
+运行 `cargo test --locked -p nexteda-eda --test memory_conformance`（也由 CI 的工作区测试执行）。Windows、Rust 1.96.0 实测 3 项通过：端口参数、IR 回读和错误实际经 JSON 字节序列化再解码；放置和连线对账通过；另一次写入抓到唯一 `unexpected`（R1 放置）；批次第二条失配并返回 op 下标、对象和指纹，整批未写入。源不受副本写入影响，也拒绝直接写入。未启动真实编辑器，这不是生产转换或跨适配器哈希验收。
+
+反向对照：临时跳过未触及对象的对账，附带改动用例失败；临时在失配时提交第一条，整批不动用例失败。两处均已恢复。同步 #125 后，fmt、Clippy、工作区锁定测试均通过（75 项通过，5 项按原标记忽略）。Windows 默认 `%TEMP%` 空间不足，改用工作区 `target/` 下的独占临时目录设置 `TEMP` 和 `TMP` 后通过；既有的超限工程测试会创建 512 MiB 夹具。
+
 ### EDA 端口错误与能力来源（#124）
 
 `cargo test --locked -p nexteda-protocol --lib eda::tests` 检查四种错误载荷的 JSON 往返、前置失配的对象和指纹、合法的声明态回读，以及适配器自填「在场」「已核」在 Rust 构造和 JSON 解码时被拒收。测试同时验证宿主 IR 可以保存并重读自己的已核状态。
