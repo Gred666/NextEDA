@@ -285,13 +285,14 @@ pub enum BaselineState {
     Unchanged,
     Worsened,
     Absent,
+    Improved,
 }
 
 impl BaselineDifference {
     fn sarif_state(&self) -> &'static str {
         match self.baseline_state {
             BaselineState::New => "new",
-            BaselineState::Worsened => "updated",
+            BaselineState::Worsened | BaselineState::Improved => "updated",
             BaselineState::Unchanged if self.significant_change => "updated",
             BaselineState::Unchanged => "unchanged",
             BaselineState::Absent => "absent",
@@ -374,7 +375,18 @@ impl Report {
                 let previous = before.remove(&finding.id.baseline_key());
                 let baseline_state = match previous {
                     None => BaselineState::New,
+                    Some(previous)
+                        if previous.state == State::Fail && finding.state == State::Pass =>
+                    {
+                        BaselineState::Improved
+                    }
                     Some(previous) if finding.worsened_from(previous) => BaselineState::Worsened,
+                    Some(previous)
+                        if finding.comparable_measurements(previous)
+                            && decreased(previous.margin_nm, finding.margin_nm) =>
+                    {
+                        BaselineState::Improved
+                    }
                     Some(_) => BaselineState::Unchanged,
                 };
                 BaselineDifference {

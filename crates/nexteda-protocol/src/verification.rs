@@ -242,7 +242,7 @@ pub struct Coverage {
 }
 
 wire_strings!(FindingState { Pass = "pass", Fail = "fail", Insufficient = "insufficient", Inapplicable = "inapplicable" });
-wire_strings!(BaselineState { New = "new", Unchanged = "unchanged", Worsened = "worsened", Absent = "absent" });
+wire_strings!(BaselineState { New = "new", Unchanged = "unchanged", Worsened = "worsened", Absent = "absent", Improved = "improved" });
 wire_strings!(Severity { Blocker = "blocker", Error = "error", Warning = "warning", Info = "info" });
 
 #[derive(Debug, Deserialize, Serialize, TS)]
