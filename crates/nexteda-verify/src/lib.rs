@@ -1,15 +1,17 @@
+pub mod deriver;
 pub mod pack;
 pub mod report;
 pub mod snapshot;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use deriver::{Facts, NET_PAIR_DERIVER, ordered_pairs};
 use pack::{Check, Rule, RulePack, Source};
 use report::{
     Conclusion, Coverage, CoverageRef, CoverageState, Finding, GateMembers, Identity, PackRef,
     Policy, Report, State,
 };
-use snapshot::{Facts, Location, Snapshot, derive, geometry_hash, hash};
+use snapshot::{Location, Snapshot, hash};
 
 /// The project explicitly selects each pack by ID. Unloadable selections remain visible in coverage.
 pub struct Engine {
@@ -82,16 +84,17 @@ impl Engine {
         policy: &Policy,
         full: bool,
     ) -> Result<Report, String> {
-        let pairs = snapshot.ordered_pairs()?;
+        let pairs = ordered_pairs(snapshot.pairs.as_deref())?;
+        let deriver = NET_PAIR_DERIVER;
         let mut geometry = BTreeMap::new();
         let mut checks = BTreeMap::new();
         let mut hashes = Vec::new();
         for (ids, pair) in &pairs {
-            let digest = geometry_hash(pair);
+            let digest = deriver.input_hash(pair);
             let cached = self.geometry.remove(ids);
             let facts = match cached {
                 Some((key, facts)) if !full && key == digest => facts,
-                _ => derive(pair),
+                _ => deriver.derive(pair),
             };
             hashes.push((ids, digest.clone()));
             geometry.insert(ids.clone(), (digest, facts));
@@ -104,7 +107,10 @@ impl Engine {
             .collect::<BTreeSet<_>>();
         let evidence_hash = hash(&snapshot.verified_sources);
         let blocks = BTreeMap::from([
-            ("geometry".into(), hash(&(snapshot.pairs.is_some(), hashes))),
+            (
+                deriver.spec().input_block.into(),
+                hash(&(snapshot.pairs.is_some(), hashes)),
+            ),
             ("objects".into(), hash(&snapshot.objects)),
             ("verified_sources".into(), evidence_hash.clone()),
         ]);

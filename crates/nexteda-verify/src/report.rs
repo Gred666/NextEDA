@@ -3,8 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::deriver::Facts;
 use crate::pack::{Severity, Source};
-use crate::snapshot::{Facts, Location, hash};
+use crate::snapshot::{Location, hash};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
