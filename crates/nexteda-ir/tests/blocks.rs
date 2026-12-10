@@ -288,3 +288,19 @@ fn validation_rejects_inconsistent_adapter_output() {
     value["components"]["items"][0]["value"] = json!("10k");
     assert!(serde_json::from_value::<Ir>(value).is_err());
 }
+
+#[test]
+fn one_pin_cannot_belong_to_two_nets() {
+    let mut ir = design(1);
+    let member = ir.nets.items[0].members.first().unwrap().clone();
+    ir.nets.items.push(Net {
+        key: NetKey::Name {
+            name: "SECOND_NET".into(),
+        },
+        native: BTreeSet::new(),
+        source: source("second net"),
+        members: BTreeSet::from([member]),
+        ext: Ext::new(),
+    });
+    assert_eq!(ir.validate().unwrap_err().block, BlockId::Nets);
+}

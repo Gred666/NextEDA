@@ -186,6 +186,7 @@ impl Ir {
                 return Err(invalid(BlockId::Placements, "rotation outside 0..360000"));
             }
         }
+        let mut assigned_pins = BTreeSet::new();
         for net in &self.nets.items {
             check_source(BlockId::Nets, &net.source)?;
             let mut pins = BTreeSet::new();
@@ -193,6 +194,9 @@ impl Ir {
                 check_source(BlockId::Nets, &member.source)?;
                 if !pins.insert(&member.pin) {
                     return Err(invalid(BlockId::Nets, "a pin appears twice on one net"));
+                }
+                if !assigned_pins.insert(&member.pin) {
+                    return Err(invalid(BlockId::Nets, "a pin belongs to more than one net"));
                 }
             }
             if let NetKey::Members { pins: key } = &net.key
