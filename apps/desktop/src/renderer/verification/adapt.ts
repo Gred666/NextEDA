@@ -52,6 +52,7 @@ function finding(f: Finding): FindingView {
     reason: f.reason,
     objects: f.objects.map(object),
     ...(f.measurement && { measure: f.measurement }),
+    sources: { rule: f.ruleSources, fact: f.factSources },
     ...(f.baselineState && { baseline: f.baselineState }),
     blocksGate: f.blocksGate,
     waivable: f.waivable,

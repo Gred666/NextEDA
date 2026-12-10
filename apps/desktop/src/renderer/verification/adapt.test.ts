@@ -123,6 +123,19 @@ describe("报告", () => {
     ]);
   });
 
+  it("规则出处和事实出处分开原样带过来，不合并、不丢", () => {
+    const rule = {
+      kind: "standard",
+      document: "GB 4943.1-2022",
+      revision: "2022",
+      locator: "表 G.12",
+    } as const;
+    const fact = { kind: "datasheet", document: "AMS1117 手册", revision: "Rev 1.3", page: 3 } as const;
+    const cited = finding({ id: "f5", state: "fail", ruleSources: [rule], factSources: [fact] });
+    const [f] = readyReport(resultView(ready(report({ findings: [cited] })))).findings;
+    expect(f?.sources).toEqual({ rule: [rule], fact: [fact] });
+  });
+
   it("测量缺项就缺项，不补 0；没有测量就没有 measure", () => {
     const only: Finding = finding({ id: "f3", state: "insufficient", measurement: { unit: "V", limit: 3 } });
     const none = finding({ id: "f4", state: "pass" });

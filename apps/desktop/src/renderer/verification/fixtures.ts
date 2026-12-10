@@ -17,9 +17,12 @@ const part = (label: string, place: string | null, id = label): ObjectView => ({
   place,
 });
 
-const finding = (f: Omit<FindingView, "blocksGate" | "waivable"> & Partial<FindingView>): FindingView => ({
+const finding = (
+  f: Omit<FindingView, "blocksGate" | "waivable" | "sources"> & Partial<FindingView>,
+): FindingView => ({
   blocksGate: false,
   waivable: false,
+  sources: { rule: [], fact: [] },
   ...f,
 });
 
@@ -33,6 +36,18 @@ export const FINDINGS: FindingView[] = [
     reason: "U2 输入 3.4 V 时压差不够，输出掉到 3.1 V",
     objects: [part("U2", "原理图 第 1 页"), part("U2", "顶层", "pcb-u2")],
     measure: { value: 0.3, limit: 0.45, margin: -0.15, unit: "V" },
+    sources: {
+      rule: [{ kind: "process", document: "LDO 选型规则", revision: "1.0.0", locator: "压差余量" }],
+      fact: [
+        {
+          kind: "datasheet",
+          document: "AMS1117 手册",
+          revision: "Rev 1.3",
+          page: 3,
+          locator: "Dropout Voltage",
+        },
+      ],
+    },
     blocksGate: true,
     waivable: true,
   }),
@@ -45,6 +60,10 @@ export const FINDINGS: FindingView[] = [
     reason: "L 和 3V3 之间爬电距离 2.1 mm，要求 ≥ 3.0 mm",
     objects: [part("J1", "顶层")],
     measure: { value: 2.1, limit: 3, margin: -0.9, unit: "mm" },
+    sources: {
+      rule: [{ kind: "standard", document: "GB 4943.1-2022", revision: "2022", locator: "表 G.12" }],
+      fact: [{ kind: "measurement", document: "PCB 实测", revision: "快照 3", locator: "J1 与 U1 之间" }],
+    },
     blocksGate: true,
     waiverBlockedReason: "市电高压阻断项不能豁免，逐项确认（D36、D39）",
   }),
