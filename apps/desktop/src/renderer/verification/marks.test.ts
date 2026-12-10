@@ -32,12 +32,17 @@ describe("标记", () => {
 });
 
 describe("基线标记", () => {
-  it("协议现有的四个值各有说法，不借通过、失败的字", () => {
+  it("协议的五个值各有说法，不借通过、失败的字", () => {
     const texts = Object.values(BASELINE).map((text) => text("fail"));
-    expect(texts).toEqual(["新增", "未变", "变差", "已消失"]);
+    expect(texts).toEqual(["新增", "未变", "变差", "已消失", "变好了，仍没通过"]);
   });
 
-  it("说法不随发现的状态变（`improved` 加进协议后才按这次通不通过分两种说法）", () => {
-    for (const text of Object.values(BASELINE)) expect(text("pass")).toBe(text("insufficient"));
+  it("只有「变好」按这次通不通过分两种说法：通过是已修复，没通过不能说成修好", () => {
+    const { improved, ...rest } = BASELINE;
+    for (const text of Object.values(rest)) expect(text("pass")).toBe(text("insufficient"));
+    expect(improved("pass")).toBe("已修复");
+    for (const state of ["fail", "insufficient", "inapplicable"] as const) {
+      expect(improved(state)).toBe("变好了，仍没通过");
+    }
   });
 });

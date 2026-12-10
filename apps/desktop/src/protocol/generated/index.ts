@@ -6,7 +6,7 @@ export type ApprovalMethod = "approval/request";
 
 export type ApprovalReply = { decision: Decision, };
 
-export type BaselineState = "new" | "unchanged" | "worsened" | "absent";
+export type BaselineState = "new" | "unchanged" | "worsened" | "absent" | "improved";
 
 export type BoundProjectChange = { projectId: Id, snapshotHash?: Id, };
 

@@ -879,7 +879,7 @@ fn frozen_baseline_is_independent_of_revision_history_and_exports_each_result_on
             .collect::<Vec<_>>(),
         [
             ("a", BaselineState::Worsened),
-            ("b", BaselineState::Unchanged),
+            ("b", BaselineState::Improved),
             ("c", BaselineState::Unchanged),
             ("common", BaselineState::Absent),
             ("common", BaselineState::New),
@@ -986,4 +986,49 @@ fn baseline_respects_rule_version_and_never_uses_unverified_samples_to_classify_
     assert_eq!(changes[0].baseline_state, BaselineState::Absent);
     assert_eq!(changes[1].baseline_state, BaselineState::New);
     assert_eq!(changes[0].object_fingerprint, changes[1].object_fingerprint);
+}
+
+#[test]
+fn baseline_marks_repaired_and_partially_improved_findings() {
+    let mut verifier = engine(RULES);
+    let policy = Policy::default();
+    let frozen = verifier.verify(&clearance(Some(60)), &policy).unwrap();
+    for (distance_nm, conclusion) in [(80, Conclusion::Fail), (125, Conclusion::Pass)] {
+        let edited = clearance(Some(distance_nm));
+        let current = verifier.verify(&edited, &policy).unwrap();
+        let signed = verifier
+            .sign_off_against_baseline(&edited, &policy, &current, None, &frozen)
+            .unwrap();
+        assert_eq!(signed.conclusion, conclusion);
+        let changes = &signed.baseline.as_ref().unwrap().differences;
+        assert_eq!(changes.len(), 1);
+        assert_eq!(
+            serde_json::to_value(changes[0].baseline_state).unwrap(),
+            "improved"
+        );
+        assert_eq!(
+            signed.sarif()["runs"][0]["results"][0]["baselineState"],
+            "updated"
+        );
+    }
+}
+
+#[test]
+fn baseline_keeps_a_finding_that_already_passed_out_of_improved() {
+    // The desktop reads every improved pass as「已修复」, so only a frozen failure can improve.
+    let mut verifier = engine(RULES);
+    let policy = Policy::default();
+    let frozen = verifier.verify(&clearance(Some(125)), &policy).unwrap();
+    let edited = clearance(Some(180));
+    let current = verifier.verify(&edited, &policy).unwrap();
+    let signed = verifier
+        .sign_off_against_baseline(&edited, &policy, &current, None, &frozen)
+        .unwrap();
+    let changes = &signed.baseline.as_ref().unwrap().differences;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].baseline_state, BaselineState::Unchanged);
+    assert_eq!(
+        signed.sarif()["runs"][0]["results"][0]["baselineState"],
+        "updated"
+    );
 }

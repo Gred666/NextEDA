@@ -14,7 +14,8 @@ export const VIEWS: Record<string, PanelView> = {
     report: {
       ...BLOCKED,
       findings: BLOCKED.findings.map((f, i) => {
-        const baseline = (["new", "unchanged", "worsened", "absent"] as const)[i];
+        // 「变好」各配一条失败和一条通过，两种说法都看得到
+        const baseline = (["new", "improved", "worsened", "absent", "improved", "unchanged"] as const)[i];
         return baseline ? { ...f, baseline } : f;
       }),
     },

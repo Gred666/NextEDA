@@ -167,8 +167,9 @@ fn verification_report_round_trips_and_rejects_invalid_tags_or_standing() {
     for (i, (state, baseline_state)) in [
         ("fail", "worsened"),
         ("insufficient", "new"),
-        ("pass", "unchanged"),
+        ("pass", "improved"),
         ("inapplicable", "unchanged"),
+        ("fail", "improved"),
         ("fail", "absent"),
     ]
     .into_iter()
@@ -178,7 +179,7 @@ fn verification_report_round_trips_and_rejects_invalid_tags_or_standing() {
             "id":format!("f-{i}"), "packId":"check", "ruleId":"clearance", "ruleVersion":"1.0.0",
             "severity":"error", "state":state, "reason":"Fixture",
             "objects":[{"adapterId":"eda","objectId":"u1","kind":"part","label":"U1",
-                "locatable":i!=4,"sheetOrLayer":"Top","bboxNm":[-9_007_199_254_740_991_i64,-1,0,9_007_199_254_740_991_i64]}],
+                "locatable":baseline_state!="absent","sheetOrLayer":"Top","bboxNm":[-9_007_199_254_740_991_i64,-1,0,9_007_199_254_740_991_i64]}],
             "measurement":{"unit":"nm","limit":100,"margin":-20},
             "ruleSources":[{"kind":"datasheet","document":"Datasheet","revision":"1","page":1}],
             "factSources":[{"kind":"measurement","document":"Meter log","revision":"1","locator":"Test 2"}],
