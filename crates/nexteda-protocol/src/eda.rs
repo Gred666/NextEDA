@@ -18,8 +18,12 @@ pub struct ProjectHandle(pub String);
 
 pub type PortResult<T> = Result<T, PortError>;
 
+/// A kind added after v1 does not decode here and is never read as a known kind, in particular not
+/// as `Failed`, which promises that nothing needs recovery. Callers match with a wildcard arm and
+/// treat an unrecognized or undecodable reply to a write as `OutcomeUnknown`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum PortError {
     /// The call may have changed state. Reread before deciding how to recover.
     OutcomeUnknown(PortFailure),
@@ -45,6 +49,7 @@ pub struct PortFailure {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub enum PortOperation {
     Probe,
     Open,
@@ -302,6 +307,15 @@ mod tests {
             assert_eq!(serde_json::to_value(&error).unwrap(), wire);
             assert_eq!(serde_json::from_value::<PortError>(wire).unwrap(), error);
         }
+    }
+
+    #[test]
+    fn unrecognized_error_kind_is_rejected_not_read_as_a_known_kind() {
+        let from_a_newer_adapter =
+            json!({"kind":"rateLimited","operation":"apply","message":"slow down"});
+        assert!(serde_json::from_value::<PortError>(from_a_newer_adapter).is_err());
+        let newer_operation = json!({"kind":"failed","operation":"reindex","message":"x"});
+        assert!(serde_json::from_value::<PortError>(newer_operation).is_err());
     }
 
     #[test]

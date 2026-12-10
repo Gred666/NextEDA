@@ -91,6 +91,8 @@ D52、D59 的首版由 `nexteda-protocol::eda` 定义可序列化的 v1 数据�
 | `unsupported` | 当前能力做不了，保留原因并显式降级。 |
 | `failed` | 失败结果已经明确，可定位具体方法和原因。 |
 
+v1 的错误类别和方法名是封闭集合，只增不改。新类别需要提高端口版本。旧宿主遇到不认识的 `kind` 或方法名会解码失败，不会当成任何已知类别，尤其不会当成 `failed`，因为后者承诺无需恢复。Rust 侧 `PortError` 和 `PortOperation` 标了 `non_exhaustive`，调用方必须写通配分支。对写入类调用，不认识或解码失败的回复一律按 `outcomeUnknown` 处理，先重读。
+
 嘉立创已有 CLI 调用、隔离副本和回读路径。符号与封装使用同文档内可核的原生句柄，局部焊盘 ID 需要结合所属封装识别。网络连接按回读成员核验。[#120 实测](https://github.com/Gred666/NextEDA/pull/120)
 
 KiCad 的预期接法是用 IPC 连接编辑器，读取受支持的文档和对象，用文档 UUID 与对象标识定位。KiCad 9/10 的 IPC 只支持 PCB 编辑器，原理图写入报做不了。ERC、DRC 和记载的制造格式可以分别映射到 `kicad-cli sch erc`、`pcb drc` 与导出命令。接入时再用指定版本验证。该映射为文档推导。[KiCad IPC](https://dev-docs.kicad.org/en/apis-and-binding/ipc-api/for-addon-developers/) · [KiCad CLI](https://docs.kicad.org/9.0/en/cli/cli.html)

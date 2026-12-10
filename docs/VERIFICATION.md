@@ -96,6 +96,8 @@ cargo test --locked -p nexteda-eda --test client isolated_project -- --ignored -
 
 `cargo test --locked -p nexteda-protocol --lib eda::tests` 检查四种错误载荷的 JSON 往返、前置失配的对象和指纹、合法的声明态回读，以及适配器自填「在场」「已核」在 Rust 构造和 JSON 解码时被拒收。测试同时验证宿主 IR 可以保存并重读自己的已核状态。
 
+2026-12-10 审查在 Windows、Rust 1.96.0 上复跑：fmt、Clippy、锁定测试通过，71 项通过、5 项忽略（审查补一条测试后 72 项）；重新生成桌面类型和侧车 schema 到空目录，与提交无差异（`eda` 模块的类型不在生成物里）。变异对照：能力检查改成永不拒收，或只拒 `verified`，或去掉 `AdapterSnapshot` 的解码校验，或把错误 `kind` 的命名改成蛇形，各有对应测试失败。让 `failed` 兼收一个未知的 `kind` 时，`unrecognized_error_kind_is_rejected_not_read_as_a_known_kind` 失败。
+
 ## 核心协议（#3）
 
 在仓库根目录重新生成两端契约：
