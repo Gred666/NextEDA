@@ -3,10 +3,10 @@ use std::collections::BTreeSet;
 use super::{DeriverSpec, Facts, NetPairDeriver};
 use crate::snapshot::{Pair, hash};
 
-pub const DERIVER: &str = "fixture.geometry";
-pub const DERIVER_VERSION: &str = "1.0.0";
-pub const SCOPE_FACT: &str = "fixture.inScope";
-pub const DISTANCE_FACT: &str = "fixture.clearance";
+const DERIVER: &str = "fixture.geometry";
+const DERIVER_VERSION: &str = "1.0.0";
+const SCOPE_FACT: &str = "fixture.inScope";
+const DISTANCE_FACT: &str = "fixture.clearance";
 const MAX_DISTANCE_NM: i64 = (1 << 53) - 1;
 
 pub(super) struct FixtureGeometry;

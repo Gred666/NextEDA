@@ -170,8 +170,10 @@ fn fixture_deriver_and_rule_pack_round_trip() {
     let manifest: Value = serde_json::from_str(RULES).unwrap();
     let version = manifest["derivers"]["fixture.geometry"].as_str().unwrap();
     let deriver = builtin("fixture.geometry", version).unwrap();
+    let pack_text = manifest.to_string();
+    assert!(pack_text.contains(&format!(r#""derivers":{{"fixture.geometry":"{version}"}}"#)));
     let mut original = engine(RULES);
-    let mut replay = engine(&manifest.to_string());
+    let mut replay = engine(&pack_text);
     let policy = Policy::default();
     for (scope, nm, state) in [
         (true, Some(120), State::Pass),
@@ -182,14 +184,37 @@ fn fixture_deriver_and_rule_pack_round_trip() {
         let mut snapshot = board(["net:b".into(), "net:a".into()], json!(scope), nm);
         let expected = original.verify(&snapshot, &policy).unwrap();
         let pair = &mut snapshot.pairs.as_mut().unwrap()[0];
+        let measured = nm.map_or("null".into(), |nm| nm.to_string());
         let input_hash = deriver.input_hash(pair);
-        *pair = serde_json::from_str(&serde_json::to_string(pair).unwrap()).unwrap();
+        // Assert the wire text, not only equality after decoding, so a no-op round trip fails.
+        let pair_text = serde_json::to_string(pair).unwrap();
+        assert!(pair_text.contains(r#""objects":["net:b","net:a"]"#));
+        let readings = nm.map_or("null".into(), |nm| {
+            format!(r#"[{{"value":{nm},"unit":"nm""#)
+        });
+        assert!(pair_text.contains(&format!(r#""distances":{readings}"#)));
+        // Wipe the in-memory value so only decoding the text can bring it back.
+        *pair = Pair {
+            objects: [String::new(), String::new()],
+            scope: None,
+            distances: None,
+        };
+        *pair = serde_json::from_str(&pair_text).unwrap();
         assert_eq!(deriver.input_hash(pair), input_hash);
-        let derived = deriver.derive(pair);
-        let decoded: Facts =
-            serde_json::from_str(&serde_json::to_string(&derived).unwrap()).unwrap();
-        assert_eq!(decoded, derived);
-        assert_eq!(expected.findings[0].facts, decoded);
+        let facts_text = {
+            let derived = deriver.derive(pair);
+            assert_eq!(derived, expected.findings[0].facts);
+            serde_json::to_string(&derived).unwrap()
+        };
+        assert!(facts_text.starts_with(&format!(
+            r#"{{"applicable":{scope},"measured_nm":{measured},"scope_source":{{"#
+        )));
+        assert_eq!(
+            facts_text.contains(r#""distance_sources":[]"#),
+            nm.is_none()
+        );
+        let decoded: Facts = serde_json::from_str(&facts_text).unwrap();
+        assert_eq!(decoded, expected.findings[0].facts);
         assert_eq!(expected.findings[0].state, state);
         assert_eq!(replay.verify(&snapshot, &policy).unwrap(), expected);
     }

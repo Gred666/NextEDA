@@ -10,8 +10,6 @@ use crate::pack::Source;
 use crate::snapshot::Pair;
 use fixture_geometry::FixtureGeometry;
 
-pub use fixture_geometry::{DERIVER, DERIVER_VERSION, DISTANCE_FACT, SCOPE_FACT};
-
 pub struct DeriverSpec {
     pub id: &'static str,
     pub version: &'static str,

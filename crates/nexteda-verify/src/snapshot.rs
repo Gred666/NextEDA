@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-pub use crate::deriver::{DERIVER, DERIVER_VERSION, DISTANCE_FACT, Facts, SCOPE_FACT};
 use crate::pack::Source;
 
 pub(crate) fn hash(value: &impl Serialize) -> String {
