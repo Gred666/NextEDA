@@ -68,7 +68,7 @@ function Status({ mark, text }: { mark: MarkKind; text: string }) {
   return (
     <span role="status" className={styles.status} title={text}>
       <Mark kind={mark} />
-      {text}
+      <span className={styles.statusText}>{text}</span>
     </span>
   );
 }

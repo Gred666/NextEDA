@@ -6,18 +6,27 @@
   color: var(--color-on-surface);
 }
 
-/* 顶栏最右（窗口按钮左边）：核心连没连上。窗口窄时省略号截断，全文在 title 里 */
+/*
+ * 顶栏最右（窗口按钮左边）：核心连没连上。窗口窄时文字用省略号截断，全文在 title 里。
+ * 拖动区里的元素收不到鼠标事件，悬停也不出 title，所以这一块要 no-drag
+ */
 .status {
   margin-inline-start: auto;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+  app-region: no-drag;
+}
+
+/* 省略号只对块里的文字生效，弹性盒里的裸文字截不了，所以单独包一层 */
+.statusText {
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: var(--text-sm);
-  color: var(--color-on-surface-variant);
 }
 
 .main {
