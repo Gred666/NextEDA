@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::hash::content;
 use crate::{
-    Block, Component, ComponentKey, Fingerprint, Insufficient, Ir, Item, Key, Member, Net, NetKey,
-    PartIdentity, PinKey, Placement, Side, Source, SourceKind, fingerprint,
+    Block, Component, ComponentKey, Fingerprint, Gap, Insufficient, Invalid, Ir, Item, Key, Member,
+    Net, NetKey, PartIdentity, PinKey, Placement, Side, Source, SourceKind, fingerprint,
 };
 
 /// One edit addressed by logical identity. Ops run in order: each key and `expect` refer to the
@@ -60,6 +60,7 @@ pub enum Op {
 /// Why a batch was refused before anything was sent to the EDA.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rejection {
+    InvalidSnapshot(Invalid),
     /// The target is not what the op was planned against, e.g. the user edited it meanwhile (D49).
     Stale(Box<Stale>),
     Invalid {
@@ -86,6 +87,8 @@ pub enum Loose {
     Key(Key),
     /// Pins of a component added in this batch come from its library symbol.
     PinsOf(ComponentKey),
+    /// An EDA may keep a named net after its last member is removed.
+    EmptyNet(NetKey),
 }
 
 /// The design the ops should produce and which op touched which object.
@@ -111,6 +114,24 @@ impl Expected {
     }
 }
 
+fn require_readable<T: Item>(block: &Block<T>) -> Result<(), Insufficient> {
+    if block
+        .coverage
+        .gaps
+        .iter()
+        .any(|gap| matches!(gap, Gap::UnreadableField { .. }))
+    {
+        return Err(Insufficient::Incomplete(T::BLOCK));
+    }
+    Ok(())
+}
+
+fn comparable_items<T: Item>(block: &Block<T>) -> Result<&[T], Insufficient> {
+    let items = block.all()?;
+    require_readable(block)?;
+    Ok(items)
+}
+
 /// Find `key` and check it against `expect`; `Ok(None)` means it provably does not exist.
 fn locate<T: Item>(
     block: &Block<T>,
@@ -120,6 +141,7 @@ fn locate<T: Item>(
 ) -> Result<Option<usize>, Rejection> {
     let insufficient = |cause| Rejection::Insufficient { op, cause };
     let index = block.find_index(key).map_err(insufficient)?;
+    require_readable(block).map_err(insufficient)?;
     let found = index.map(|i| fingerprint(&block.items[i]));
     if found.as_ref() == expect {
         Ok(index)
@@ -152,6 +174,7 @@ fn rekey_net(net: &mut Net) {
 
 /// Predict the design after `ops`, refusing the batch at the first op whose precondition fails.
 pub fn expect(base: &Ir, ops: &[Op]) -> Result<Expected, Rejection> {
+    base.validate().map_err(Rejection::InvalidSnapshot)?;
     let mut plan = Expected {
         state: base.clone(),
         touched: BTreeMap::new(),
@@ -165,6 +188,7 @@ pub fn expect(base: &Ir, ops: &[Op]) -> Result<Expected, Rejection> {
 
 fn apply(plan: &mut Expected, i: usize, op: &Op) -> Result<(), Rejection> {
     let invalid = |reason| Rejection::Invalid { op: i, reason };
+    let insufficient = |cause| Rejection::Insufficient { op: i, cause };
     let Expected {
         state,
         touched,
@@ -186,8 +210,15 @@ fn apply(plan: &mut Expected, i: usize, op: &Op) -> Result<(), Rejection> {
         }
         Op::RemoveComponent { key, expect } => {
             let index = locate(&state.components, key, Some(expect), i)?.expect("found");
+            comparable_items(&state.pins).map_err(insufficient)?;
+            comparable_items(&state.nets).map_err(insufficient)?;
+            let placement = state.placements.find_index(key).map_err(insufficient)?;
+            require_readable(&state.placements).map_err(insufficient)?;
             state.components.items.remove(index);
             touch(touched, Key::Component(key.clone()), i);
+            loose.retain(|entry| {
+                !matches!(entry, Loose::PinsOf(component) | Loose::Key(Key::Placement(component)) if component == key)
+            });
             let mut changed = Vec::new();
             state.pins.items.retain(|pin| {
                 let keep = pin.key.component != *key;
@@ -196,32 +227,27 @@ fn apply(plan: &mut Expected, i: usize, op: &Op) -> Result<(), Rejection> {
                 }
                 keep
             });
-            if let Some(index) = state.placements.find_index(key).ok().flatten() {
+            if let Some(index) = placement {
                 state.placements.items.remove(index);
                 changed.push(Key::Placement(key.clone()));
             }
-            let mut emptied = Vec::new();
-            for net in &mut state.nets.items {
+            state.nets.items.retain_mut(|net| {
                 let (before, count) = (net.key.clone(), net.members.len());
                 net.members.retain(|m| m.pin.component != *key);
                 if net.members.len() == count {
-                    continue;
+                    return true;
                 }
                 rekey_net(net);
+                changed.push(Key::Net(before.clone()));
                 if net.members.is_empty() {
-                    emptied.push(Key::Net(before));
-                } else {
-                    changed.push(Key::Net(before));
-                    changed.push(Key::Net(net.key.clone()));
+                    loose.push(Loose::EmptyNet(before));
+                    return false;
                 }
-            }
-            state.nets.items.retain(|net| !net.members.is_empty());
+                changed.push(Key::Net(net.key.clone()));
+                true
+            });
             for key in changed {
                 touch(touched, key, i);
-            }
-            // Whether the EDA keeps a net that lost all its pins is up to the EDA.
-            for key in emptied {
-                loose.push(Loose::Key(key));
             }
         }
         Op::ReplacePart { key, part, expect } => {
@@ -240,9 +266,8 @@ fn apply(plan: &mut Expected, i: usize, op: &Op) -> Result<(), Rejection> {
             if known.is_none() && !added {
                 return Err(invalid("unknown pin"));
             }
-            if state
-                .nets
-                .items
+            if comparable_items(&state.nets)
+                .map_err(insufficient)?
                 .iter()
                 .any(|n| n.members.iter().any(|m| m.pin == *pin))
             {
@@ -281,11 +306,11 @@ fn apply(plan: &mut Expected, i: usize, op: &Op) -> Result<(), Rejection> {
             }
             rekey_net(entry);
             let after = entry.key.clone();
+            touch(touched, Key::Net(net.clone()), i);
             if entry.members.is_empty() {
                 state.nets.items.remove(index);
-                loose.push(Loose::Key(Key::Net(net.clone())));
+                loose.push(Loose::EmptyNet(net.clone()));
             } else {
-                touch(touched, Key::Net(net.clone()), i);
                 touch(touched, Key::Net(after), i);
             }
         }
@@ -359,32 +384,55 @@ pub struct Reconciliation {
     pub mismatches: Vec<Mismatch>,
     /// Blocks that could not be compared in full; a batch with any is not verified.
     pub insufficient: Vec<Insufficient>,
+    /// Malformed input snapshots cannot establish what happened.
+    pub invalid: Vec<Invalid>,
 }
 
 impl Reconciliation {
     pub fn is_verified(&self) -> bool {
-        self.mismatches.is_empty() && self.insufficient.is_empty()
+        self.mismatches.is_empty() && self.insufficient.is_empty() && self.invalid.is_empty()
     }
 }
 
 /// Compare the re-read `actual` with the prediction, object by object, in every modelled block.
 pub fn reconcile(base: &Ir, expected: &Expected, actual: &Ir) -> Reconciliation {
     let mut out = Reconciliation::default();
+    out.invalid.extend(base.validate().err());
+    out.invalid.extend(actual.validate().err());
+    if !out.invalid.is_empty() {
+        return out;
+    }
     let state = &expected.state;
     compare(
         &base.components,
         &state.components,
         &actual.components,
         expected,
+        |_| false,
         &mut out,
     );
-    compare(&base.pins, &state.pins, &actual.pins, expected, &mut out);
-    compare(&base.nets, &state.nets, &actual.nets, expected, &mut out);
+    compare(
+        &base.pins,
+        &state.pins,
+        &actual.pins,
+        expected,
+        |_| false,
+        &mut out,
+    );
+    compare(
+        &base.nets,
+        &state.nets,
+        &actual.nets,
+        expected,
+        |net| net.members.is_empty() && expected.loose.contains(&Loose::EmptyNet(net.key.clone())),
+        &mut out,
+    );
     compare(
         &base.placements,
         &state.placements,
         &actual.placements,
         expected,
+        |_| false,
         &mut out,
     );
     out
@@ -402,9 +450,10 @@ fn compare<T: Item>(
     expected: &Block<T>,
     actual: &Block<T>,
     plan: &Expected,
+    allow_unpredicted: impl Fn(&T) -> bool,
     out: &mut Reconciliation,
 ) {
-    let (before, after) = match (base.all(), actual.all()) {
+    let (before, after) = match (comparable_items(base), comparable_items(actual)) {
         (Ok(before), Ok(after)) => (before, after),
         (before, after) => {
             out.insufficient
@@ -416,7 +465,10 @@ fn compare<T: Item>(
     let keys: BTreeSet<&T::Key> = wanted.keys().chain(after.keys()).collect();
     for key in keys {
         let address = T::address(key);
-        if plan.is_loose(&address) {
+        if plan.is_loose(&address)
+            || (!wanted.contains_key(key)
+                && after.get(key).is_some_and(|item| allow_unpredicted(item)))
+        {
             continue;
         }
         let ops = plan.touched.get(&address);

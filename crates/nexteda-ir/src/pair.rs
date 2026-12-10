@@ -41,21 +41,37 @@ pub fn pair<T: Item>(before: &[T], after: &[T]) -> Pairing<T::Key> {
             suspicious,
         });
     };
-    // A handle or fingerprint shared by two objects identifies neither.
-    let owner = unique(
+    // A handle shared by two objects on either side identifies neither. An object
+    // with multiple handles must also have an unambiguous counterpart.
+    let old_owner = unique(
+        before
+            .iter()
+            .enumerate()
+            .flat_map(|(i, item)| item.native().iter().map(move |handle| (handle.clone(), i))),
+    );
+    let new_owner = unique(
         after
             .iter()
             .enumerate()
-            .flat_map(|(a, item)| item.native().iter().map(move |h| (h, a))),
+            .flat_map(|(i, item)| item.native().iter().map(move |handle| (handle, i))),
     );
+    let mut candidates = Vec::with_capacity(before.len());
+    let mut claims = vec![0; after.len()];
     for (b, item) in before.iter().enumerate() {
         let owners: BTreeSet<usize> = item
             .native()
             .iter()
-            .filter_map(|handle| owner.get(handle).copied().flatten())
+            .filter(|handle| old_owner.get(*handle) == Some(&Some(b)))
+            .filter_map(|handle| new_owner.get(handle).copied().flatten())
             .collect();
+        for &a in &owners {
+            claims[a] += 1;
+        }
+        candidates.push(owners);
+    }
+    for (b, owners) in candidates.iter().enumerate() {
         if let (1, Some(&a)) = (owners.len(), owners.first())
-            && !done.1[a]
+            && claims[a] == 1
         {
             link(b, a, PairedBy::Handle, false, &mut done);
         }
@@ -68,8 +84,7 @@ pub fn pair<T: Item>(before: &[T], after: &[T]) -> Pairing<T::Key> {
         if let Some(&a) = by_key.get(item.key())
             && !done.0[b]
         {
-            let (old, new) = (item.native(), after[a].native());
-            let suspicious = !old.is_empty() && old.is_disjoint(new);
+            let suspicious = !item.native().is_empty();
             link(b, a, PairedBy::Key, suspicious, &mut done);
         }
     }

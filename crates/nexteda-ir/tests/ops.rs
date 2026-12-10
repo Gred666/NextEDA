@@ -409,3 +409,79 @@ fn a_changed_handle_holds_attachments_for_the_user() {
         );
     }
 }
+
+#[test]
+fn last_disconnect_accepts_an_empty_net_but_rejects_an_unchanged_net() {
+    let mut base = design(1);
+    let net = &mut base.nets.items[0];
+    net.key = NetKey::Name {
+        name: "LAST".into(),
+    };
+    let member = net.members.first().unwrap().clone();
+    net.members = BTreeSet::from([member.clone()]);
+    let ops = [Op::Disconnect {
+        pin: member.pin,
+        net: net.key.clone(),
+        expect: fingerprint(net),
+    }];
+    let expected = expect(&base, &ops).unwrap();
+    let result = reconcile(&base, &expected, &base);
+    assert_eq!(result.mismatches.len(), 1);
+    assert_eq!(result.mismatches[0].outcome, Outcome::NotApplied);
+    assert_eq!(result.mismatches[0].ops, BTreeSet::from([0]));
+
+    let mut empty = base.clone();
+    empty.nets.items[0].members.clear();
+    assert!(reconcile(&base, &expected, &empty).is_verified());
+    assert!(reconcile(&base, &expected, &expected.state).is_verified());
+}
+
+#[test]
+fn opaque_fields_cannot_verify_a_batch() {
+    let base = design(1);
+    let expected = expect(&base, &[]).unwrap();
+    let mut actual = base.clone();
+    actual.components.coverage.status = CoverageStatus::Partial;
+    actual
+        .components
+        .coverage
+        .gaps
+        .insert(Gap::UnreadableField {
+            field: Component::PART.into(),
+        });
+    assert!(!reconcile(&base, &expected, &actual).is_verified());
+}
+
+#[test]
+fn duplicate_readback_keys_cannot_verify_a_batch() {
+    let base = design(1);
+    let expected = expect(&base, &[]).unwrap();
+    let mut actual = base.clone();
+    actual
+        .components
+        .items
+        .push(base.components.items[0].clone());
+    assert!(!reconcile(&base, &expected, &actual).is_verified());
+}
+
+#[test]
+fn a_shared_native_handle_never_carries_attachments_automatically() {
+    let mut before = design(1).components.items;
+    before.truncate(2);
+    let handle = NativeRef {
+        adapter_id: "fixture".into(),
+        view: View::Schematic,
+        id: "shared".into(),
+        unit: None,
+    };
+    for item in &mut before {
+        item.native = BTreeSet::from([handle.clone()]);
+    }
+    let mut after = before.clone();
+    after[1].native.clear();
+    for item in [before.clone(), before.into_iter().rev().collect()] {
+        let pairing = pair(&item, &after);
+        assert_eq!(pairing.pairs.len(), 2);
+        assert!(pairing.pairs.iter().all(|p| p.suspicious));
+    }
+}
