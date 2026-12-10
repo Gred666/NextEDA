@@ -28,6 +28,12 @@
 
 手工检查可执行文件时运行 `cargo run --locked --quiet -p nexteda-core -- --version`，预期输出 `nexteda-core <工作区版本>`。
 
+### M1 三合一核心边界（#94）
+
+运行 `cargo test --locked -p nexteda-core --test core_boundary`，预期 3 项通过。生产树与带反例的临时树调用同一个扫描入口；夹具断言嵌套 Rust 源码、内置 TOML、Schema JSON 的文件、行号、类别及词，并验证不扫描适配器、包、生成物和测试，允许清单只在指定文件匹配指定词。
+
+2026-12-10 在 Windows、Rust 1.96.0 上，向当前生产树临时加了 3 个文件：`nexteda-ir/src` 的 `getPrimitiveId`、`nexteda-core/resources` 的 `默认从零开始流程` 和 `nexteda-verify/schema/v1` 的 `derivePcbCreepageMm`。只跑 `core_has_no_domain_specific_terms`，退出码为 101，三条诊断均报在第 1 行，分别命中 `primitiveId`、`从零开始` 和 `creepage`。删掉探针后，fmt、工作区 Clippy（全目标、零警告）和工作区锁定测试全部通过：82 项通过、5 项按原标记忽略。两端契约重新生成无差异。未跑 Linux CI 或真实 EDA。
+
 ### 真实核心 stdio
 
 在仓库根目录运行 `cargo test --locked -p nexteda-core`。Windows 上用 Rust 1.96.0 启动四次真实核心子进程，版本探测和三项 stdio 测试通过。覆盖 LF、CRLF、握手前请求、无共同版本、重复握手、畸形输入、超长行之后恢复以及先查工程再创建线程。
