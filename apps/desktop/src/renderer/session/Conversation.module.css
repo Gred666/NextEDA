@@ -1,4 +1,7 @@
-/* 照交互原型需求对话一屏的对话列：居中一栏，用户的话靠右，核心的条目靠左，输入区贴底 */
+/*
+ * 对话页（design/设计.md 7.1.2）：居中一栏，最宽 720。用户的话靠右放在中性底色的气泡里；核心的条目是正文，不加框，
+ * 整列只有审批卡带框，一眼就看得到要你做决定的地方。输入区贴底，和正文同一个底色，不另起一条灰栏。
+ */
 .conversation {
   flex: 1 1 auto;
   min-height: 0;
@@ -14,23 +17,26 @@
 
 .log,
 .composer {
+  width: 100%;
   max-width: 720px;
   margin: 0 auto;
   box-sizing: border-box;
+  padding-inline: 24px;
 }
 
 .log {
-  padding: 24px 24px 8px;
+  padding-block: 32px 16px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  /* 轮与轮之间的距离大于轮内的，分组只靠间距（M3 spacing） */
+  gap: 32px;
 }
 
 .turn {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 8px;
+  gap: 12px;
 }
 
 .input,
@@ -44,126 +50,177 @@
 .input {
   align-self: flex-end;
   max-width: 560px;
-  padding: 9px 13px;
+  padding: 8px 14px;
   border-radius: var(--radius-md);
-  /* 用户的话：中性的 surface-container 底，和核心的条目只靠位置和底色分开，不着色 */
   background: var(--color-surface-container);
-  color: var(--color-on-surface);
 }
 
 .item {
-  max-width: 560px;
-  padding: 9px 13px;
-  border-radius: var(--radius-md);
-  background: var(--color-surface-container-low);
-  box-shadow: inset 0 0 0 1px var(--color-outline-variant);
+  max-width: 100%;
 }
 
 /* 输出中：文字末尾一个静止的光标，不做闪烁动画 */
 .streaming::after {
   content: "▍";
-  color: var(--color-primary);
+  color: var(--color-on-surface-variant);
 }
 
+/* 审批卡：待批时用可点边界的 outline 描边，批完退成分隔线的浅边，标题以外的字收起 */
 .approval {
   width: min(560px, 100%);
   box-sizing: border-box;
-  padding: 12px 14px;
+  padding: 16px;
   border-radius: var(--radius-md);
-  background: var(--color-surface-container-low);
-  box-shadow: 0 0 0 1px var(--color-outline-variant);
+  box-shadow: inset 0 0 0 1px var(--color-outline-variant);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 4px;
+}
+
+.pending {
+  background: var(--color-surface-container-low);
+  box-shadow: inset 0 0 0 1px var(--color-outline);
 }
 
 .summary {
   font-weight: 600;
 }
 
-.actions,
-.row {
+.effect,
+.decided,
+.note,
+.waiting,
+.status {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  color: var(--color-on-surface-variant);
+}
+
+.actions {
+  margin-top: 12px;
   display: flex;
+  justify-content: flex-end;
   gap: 8px;
 }
 
-.decided,
-.note {
-  margin: 0;
-  color: var(--color-on-surface-variant);
-}
-
+.waiting,
 .status,
 .error {
-  margin: 0;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  color: var(--color-on-surface-variant);
+  gap: 8px;
+}
+
+/* 等待：200 ms 内不出现（M3：瞬间完成的不显示指示），之后淡入 */
+.waiting {
+  opacity: 0;
+  animation: appear var(--motion-effects) 200ms forwards;
+}
+
+.spinner {
+  display: inline-flex;
+  animation: spin 1s linear infinite;
+}
+
+@keyframes appear {
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
 }
 
 .error {
+  margin: 0;
   color: var(--color-fail);
 }
 
 .composer {
-  width: 100%;
-  padding: 12px 24px 16px;
+  flex: none;
+  padding-block: 8px 20px;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.conversation > .composer {
-  max-width: none;
-  padding-inline: max(24px, calc((100% - 720px) / 2 + 24px));
-  border-top: 1px solid var(--color-outline-variant);
-  background: var(--color-surface-container);
+/* 输入框和按钮在同一个框里：框是 M3 outlined text field 的边（outline，≥ 3:1），按钮贴右下 */
+.box {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 7px 7px 7px 14px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container-lowest);
+  box-shadow: inset 0 0 0 1px var(--color-outline);
+}
+
+/* 只在输入框有焦点时画框的焦点环；焦点在按钮上时由按钮自己画 */
+.box:has(.field:focus-visible) {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
 }
 
 .field {
   flex: 1 1 auto;
-  min-height: 36px;
+  align-self: center;
+  min-height: var(--text-md-line);
   max-height: 160px;
   /* 随内容长高，到上限后出滚动条 */
   field-sizing: content;
   resize: none;
-  box-sizing: border-box;
-  padding: 7px 10px;
+  padding: 0;
+  border: 0;
   font: inherit;
   color: var(--color-on-surface);
-  background: var(--color-surface-container-lowest);
-  /* 输入框的边要看得清：outline（≥ 3:1），不是分隔线用的 outline-variant */
-  border: 1px solid var(--color-outline);
-  border-radius: var(--radius-sm);
+  background: transparent;
+}
+
+/* 焦点环画在外面的框上，输入框自己不再画 */
+.field:focus-visible {
+  outline: none;
+}
+
+.field::placeholder {
+  color: var(--color-on-surface-muted);
 }
 
 .primary,
 .secondary {
   flex: none;
-  height: 32px;
-  padding: 0 14px;
+  height: var(--control-height);
+  padding: 0 16px;
   font: inherit;
-  font-weight: 500;
+  font-weight: 600;
   border: 0;
   border-radius: var(--radius-sm);
   cursor: pointer;
+  transition: background-color var(--motion-effects);
 }
 
 /* 主按钮 = M3 filled（墨底），次按钮 = M3 outlined（透明底、outline 描边）；悬停的状态层在文件末尾 */
 .primary {
   color: var(--color-on-primary);
   background: var(--color-primary);
-  transition: background-color var(--motion-effects);
 }
 
 .secondary {
   color: var(--color-on-surface);
   background: transparent;
   box-shadow: inset 0 0 0 1px var(--color-outline);
-  transition: background-color var(--motion-effects);
 }
 
+/* 禁用：发送在没写字时、取消在拿到轮次编号前（不到 200 ms），原因一看便知，不另加说明 */
 .primary:disabled {
   cursor: not-allowed;
   color: var(--color-on-surface-variant);
@@ -174,18 +231,6 @@
   cursor: not-allowed;
   color: var(--color-on-surface-variant);
   box-shadow: inset 0 0 0 1px var(--color-outline-variant);
-}
-
-.row > .primary,
-.row > .secondary {
-  height: 36px;
-}
-
-.field:focus-visible,
-.primary:focus-visible,
-.secondary:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
 }
 
 /* 悬停叠 8% 的内容色（M3 状态层）。放最后：选择器比上面的 :disabled 更具体 */

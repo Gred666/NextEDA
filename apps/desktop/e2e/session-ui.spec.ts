@@ -66,6 +66,17 @@ test("中途取消：流式时点取消，以「已取消」结束，审批不�
   await expect(log().getByText("没输出完")).toBeVisible();
 });
 
+test("等核心：超过 200 ms 才淡入「正在处理」，超过 5 s 写出已等几秒，条目一到就收起", async () => {
+  // mock 的「慢」剧本停 6 s 才出第一个条目
+  await say("慢一点给 R1 加上 10 kΩ 标注");
+  const waiting = log().getByText(/处理/);
+  await expect(waiting).toHaveText("正在处理");
+  await expect(waiting).toHaveCSS("opacity", "1");
+  await expect(waiting).toHaveText(/^还在处理，已等 [5-9] 秒$/, { timeout: 8_000 });
+  await expect(approval().getByRole("button", { name: "同意" })).toBeVisible({ timeout: 5_000 });
+  await expect(waiting).toHaveCount(0);
+});
+
 test("输入法组字时的回车不发送，上屏后回车才发", async () => {
   const cdp = await page.context().newCDPSession(page);
   const field = page.getByRole("textbox", { name: "给 NextEDA 的话" });

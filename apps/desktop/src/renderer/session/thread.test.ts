@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CoreEvent, TurnEnd } from "../../protocol/generated";
-import { emptyThread, MAX_ITEMS, reduceThread, type ThreadAction, type ThreadState } from "./thread";
+import { emptyThread, MAX_ITEMS, reduceThread, type ThreadAction, type ThreadState, waiting } from "./thread";
 
 const T = "th1";
 const ids = (turnId: string, itemId = "i1") => ({ threadId: T, turnId, itemId });
@@ -165,5 +165,25 @@ describe("加固", () => {
     expect(reduceThread(s, started("t1", "late"))).toBe(s);
     const next = reduceThread(s, started("t2"));
     expect(next.turns[1]).toMatchObject({ turnId: "t2", items: [{ itemId: "i1" }] });
+  });
+});
+
+describe("等待", () => {
+  it("发出后、条目之间、审批回答后才算在等；输出中、待批、结束后都不算", () => {
+    const steps: [ThreadAction, boolean][] = [
+      [{ type: "turnSent", input: "x" }, true],
+      [{ type: "turnStarted", turnId: "t1" }, true],
+      [started("t1"), false],
+      [completed("t1", "拟改 R1"), true],
+      [{ type: "approval", callId: "c1", approval: { threadId: T, turnId: "t1", summary: "改 R1" } }, false],
+      [{ type: "answered", callId: "c1", decision: "allow" }, true],
+      [ended("t1"), false],
+    ];
+    let s = run();
+    for (const [action, expected] of steps) {
+      s = reduceThread(s, action);
+      const turn = s.turns.at(-1);
+      expect(turn && waiting(turn)).toBe(expected);
+    }
   });
 });

@@ -24,6 +24,9 @@ const NAME_VERSION = "mock-core 0.1.0";
 const FAIL_WORD = "出错";
 const LONG_WORD = "长文";
 const CRASH_WORD = "崩溃";
+const SLOW_WORD = "慢";
+// 慢剧本先停这么久才出第一个条目：超过 5 s，界面的等待要写出已等多久（design/设计.md 7.1.2）
+const SLOW_MS = 6_000;
 
 // Node 直接跑本文件时，从生成的 .ts 导入值会触发 CommonJS 重解析（见 docs/PITFALLS/desktop.md），
 // 所以只导入类型、在这里写值；类型标注取自生成物，值和协议对不上就编译失败
@@ -148,6 +151,11 @@ async function longScript(turn: Turn): Promise<void> {
   end(turn, { status: "completed" });
 }
 
+async function slowScript(turn: Turn): Promise<void> {
+  await sleep(SLOW_MS, undefined, { signal: turn.abort.signal });
+  await editScript(turn);
+}
+
 async function crashScript(turn: Turn): Promise<void> {
   await stream(turn, "正在读取原理图", false);
   process.exit(1);
@@ -157,6 +165,7 @@ const SCRIPTS: [word: string, script: (turn: Turn) => Promise<void>][] = [
   [FAIL_WORD, failScript],
   [LONG_WORD, longScript],
   [CRASH_WORD, crashScript],
+  [SLOW_WORD, slowScript],
 ];
 
 function handshake(id: Id, supportedVersions: number[]): void {
