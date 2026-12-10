@@ -18,11 +18,12 @@ export const COVERAGE: Record<CoverageStatus, { mark: MarkKind; text: string }> 
   disabled: { mark: "off", text: "已关闭" },
 };
 
-// 和导入基线比的结果。键受生成类型约束：协议加了值（`improved`，#84 的决定）只在这里补一行：
-// 变好且这次通过显示「已修复」，变好但还没通过显示「变好了，仍没通过」。没有基线时发现不带这个字段，不显示标记。
+// 和导入基线比的结果，键受生成类型约束。只有基线里失败的结果才会变好（#84 的决定）：
+// 这次通过就是修好了，没通过只是余量变好。没有基线时发现不带这个字段，不显示标记。
 export const BASELINE: Record<BaselineState, (state: FindingState) => string> = {
   new: () => "新增",
   unchanged: () => "未变",
   worsened: () => "变差",
   absent: () => "已消失",
+  improved: (state) => (state === "pass" ? "已修复" : "变好了，仍没通过"),
 };

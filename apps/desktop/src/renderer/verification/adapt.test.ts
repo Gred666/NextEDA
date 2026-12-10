@@ -168,8 +168,8 @@ describe("报告", () => {
 });
 
 describe("基线", () => {
-  it("协议现有的四个值原样带到发现上", () => {
-    const states = ["new", "unchanged", "worsened", "absent"] as const;
+  it("协议的五个值原样带到发现上", () => {
+    const states = ["new", "unchanged", "worsened", "absent", "improved"] as const;
     const findings = states.map((baselineState, i) => finding({ id: `b${i}`, state: "fail", baselineState }));
     const view = readyReport(resultView(ready(report({ findings }))));
     expect(view.findings.map((f) => f.baseline)).toEqual([...states]);
