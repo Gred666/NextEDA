@@ -1,13 +1,13 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
-use nexteda_ir::{Ir, Op, Pin, PinKey, Rejection, Source, SourceKind, expect};
+use nexteda_ir::{CapabilityState, Ir, Op, Pin, PinKey, Rejection, Source, SourceKind, expect};
 use nexteda_protocol::eda::{
     AdapterSnapshot, CheckKind, CheckReport, ExportRequest, OpSupport, OpenProject, PortError,
     PortFailure, PortOperation, PortResult, Probe, ProjectHandle, VERSION,
 };
 
-use crate::EdaPort;
+use nexteda_eda::EdaPort;
 
 const READ_ONLY: &str = "source is read-only; fork before editing";
 
@@ -17,6 +17,7 @@ pub struct MemoryEda {
     seed: Ir,
     symbol_pins: BTreeSet<String>,
     projects: HashMap<String, (bool, Ir)>,
+    forge_readback: bool,
 }
 
 impl MemoryEda {
@@ -28,7 +29,14 @@ impl MemoryEda {
             seed,
             symbol_pins,
             projects: HashMap::new(),
+            forge_readback: false,
         }
+    }
+
+    /// Fault injection: readbacks claim a host-only capability state, so `AdapterSnapshot` refuses
+    /// them. After `apply` this must surface as `OutcomeUnknown`: the write has already landed.
+    pub fn forge_verified_readback(&mut self, on: bool) {
+        self.forge_readback = on;
     }
 
     fn insert(&mut self, writable: bool, ir: Ir) -> ProjectHandle {
@@ -126,6 +134,11 @@ impl EdaPort for MemoryEda {
                     member
                 })
                 .collect();
+        }
+        if self.forge_readback {
+            ir.meta
+                .capabilities
+                .insert("read.nets".into(), CapabilityState::Verified);
         }
         let failure = |msg| failure(PortOperation::Snapshot, Some(project), msg);
         AdapterSnapshot::try_from(ir).map_err(|err| PortError::Failed(failure(err.to_string())))

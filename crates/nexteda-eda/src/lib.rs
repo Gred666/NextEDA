@@ -1,7 +1,5 @@
 //! EDA adapter port and built-in adapter for the official desktop CLI.
-mod memory;
 mod port;
-pub use memory::MemoryEda;
 pub use port::EdaPort;
 mod process;
 mod session;
