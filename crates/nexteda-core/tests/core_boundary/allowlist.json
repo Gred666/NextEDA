@@ -1,0 +1,12 @@
+[
+  {
+    "file": "crates/nexteda-verify/src/snapshot.rs",
+    "term": "Supplier Part",
+    "reason": "Part.supplier_part 与 supplier 配对，保存任意供货商的标识；不解释嘉立创料号或读取原生属性。"
+  },
+  {
+    "file": "crates/nexteda-verify/src/report.rs",
+    "term": "high voltage",
+    "reason": "D51 的豁免底线：调用方提供包 ID 集合，报告层拒绝豁免其中的阻断项；不分类电压、不含阈值。"
+  }
+]

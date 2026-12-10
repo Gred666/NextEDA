@@ -13,3 +13,4 @@ serde_json = { workspace = true, features = ["raw_value"] }
 
 [dev-dependencies]
 nexteda-eda-testkit = { path = "../nexteda-eda-testkit" }
+tempfile = "3"
