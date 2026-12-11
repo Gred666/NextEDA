@@ -5,7 +5,7 @@ use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
-use crate::snapshot::{DERIVER, DERIVER_VERSION, DISTANCE_FACT, SCOPE_FACT};
+use crate::deriver::{NET_PAIR_DERIVER, builtin};
 
 #[jsonschema::validator(
     path = "schema/v1/rules.schema.json",
@@ -110,18 +110,21 @@ impl RulePack {
             ));
         }
         for (deriver, version) in &pack.derivers {
-            if deriver != DERIVER || version != DERIVER_VERSION {
+            if builtin(deriver, version).is_none() {
                 return Err(format!("unavailable deriver {deriver} version {version}"));
             }
         }
-        if !pack.derivers.contains_key(DERIVER) {
-            return Err(format!("missing required deriver {DERIVER}"));
+        let spec = NET_PAIR_DERIVER.spec();
+        if !pack.derivers.contains_key(spec.id) {
+            return Err(format!("missing required deriver {}", spec.id));
         }
         for (id, rule) in &pack.rules {
             match rule.check {
                 Check::MinimumLengthV1 => {
-                    if rule.applies_when != SCOPE_FACT || rule.measured_fact != DISTANCE_FACT {
-                        return Err(format!("{id}: facts unavailable from {DERIVER}"));
+                    if rule.applies_when != spec.scope_fact
+                        || rule.measured_fact != spec.distance_fact
+                    {
+                        return Err(format!("{id}: facts unavailable from {}", spec.id));
                     }
                     if !(rule.examples.fail < rule.minimum_nm
                         && rule.minimum_nm <= rule.examples.pass)

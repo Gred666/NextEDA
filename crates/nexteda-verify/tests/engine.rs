@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use nexteda_verify::Engine;
+use nexteda_verify::deriver::{Facts, builtin};
 use nexteda_verify::pack::{KnowledgePack, Source};
 use nexteda_verify::report::{
     Approval, BaselineState, Change, Conclusion, CoverageState, Policy, Report, State, Waiver,
@@ -9,6 +10,7 @@ use nexteda_verify::report::{
 use nexteda_verify::snapshot::{Location, Object, Pair, Reading, Snapshot};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const RULES: &str = include_str!("../schema/v1/examples/rules.pack.json");
 const KNOWLEDGE: &str = include_str!("../schema/v1/examples/knowledge.pack.json");
@@ -105,6 +107,7 @@ fn checks_the_ten_shared_fixtures_and_keeps_evidence() {
     assert_eq!(experiment.snapshots.len(), 10);
     let mut verifier = engine(RULES);
     let policy = Policy::default();
+    let mut wire_digest = Sha256::new();
     for case in experiment.snapshots {
         let mut snapshot = board(
             experiment.objects.clone(),
@@ -140,11 +143,16 @@ fn checks_the_ten_shared_fixtures_and_keeps_evidence() {
         let fresh = verifier
             .sign_off(&snapshot, &policy, &result, None)
             .unwrap();
-        assert_eq!(
-            serde_json::to_vec(&result).unwrap(),
-            serde_json::to_vec(&fresh).unwrap()
-        );
+        let report_json = serde_json::to_vec(&result).unwrap();
+        assert_eq!(report_json, serde_json::to_vec(&fresh).unwrap());
+        wire_digest.update(report_json);
+        wire_digest.update(serde_json::to_vec(&result.sarif()).unwrap());
     }
+    // Pin the reports and SARIF from before the deriver split, including snapshot/block hashes.
+    assert_eq!(
+        format!("{:x}", wire_digest.finalize()),
+        "ce6f25d59d1186c76079cfbecefb2f91e00ce6feb8b75c89158a79d44315a769"
+    );
     let invalid = RULES.replace("\"minimumNm\": 100", "\"minimumNm\": -2");
     let rejected = engine(&invalid)
         .verify(&clearance(Some(120)), &policy)
@@ -155,6 +163,61 @@ fn checks_the_ten_shared_fixtures_and_keeps_evidence() {
             .reason
             .starts_with("rules schema at /rules/FIXTURE-G01/minimumNm")
     );
+}
+
+#[test]
+fn fixture_deriver_and_rule_pack_round_trip() {
+    let manifest: Value = serde_json::from_str(RULES).unwrap();
+    let version = manifest["derivers"]["fixture.geometry"].as_str().unwrap();
+    let deriver = builtin("fixture.geometry", version).unwrap();
+    let pack_text = manifest.to_string();
+    assert!(pack_text.contains(&format!(r#""derivers":{{"fixture.geometry":"{version}"}}"#)));
+    let mut original = engine(RULES);
+    let mut replay = engine(&pack_text);
+    let policy = Policy::default();
+    for (scope, nm, state) in [
+        (true, Some(120), State::Pass),
+        (true, Some(80), State::Fail),
+        (true, None, State::Insufficient),
+        (false, None, State::Inapplicable),
+    ] {
+        let mut snapshot = board(["net:b".into(), "net:a".into()], json!(scope), nm);
+        let expected = original.verify(&snapshot, &policy).unwrap();
+        let pair = &mut snapshot.pairs.as_mut().unwrap()[0];
+        let measured = nm.map_or("null".into(), |nm| nm.to_string());
+        let input_hash = deriver.input_hash(pair);
+        // Assert the wire text, not only equality after decoding, so a no-op round trip fails.
+        let pair_text = serde_json::to_string(pair).unwrap();
+        assert!(pair_text.contains(r#""objects":["net:b","net:a"]"#));
+        let readings = nm.map_or("null".into(), |nm| {
+            format!(r#"[{{"value":{nm},"unit":"nm""#)
+        });
+        assert!(pair_text.contains(&format!(r#""distances":{readings}"#)));
+        // Wipe the in-memory value so only decoding the text can bring it back.
+        *pair = Pair {
+            objects: [String::new(), String::new()],
+            scope: None,
+            distances: None,
+        };
+        *pair = serde_json::from_str(&pair_text).unwrap();
+        assert_eq!(deriver.input_hash(pair), input_hash);
+        let facts_text = {
+            let derived = deriver.derive(pair);
+            assert_eq!(derived, expected.findings[0].facts);
+            serde_json::to_string(&derived).unwrap()
+        };
+        assert!(facts_text.starts_with(&format!(
+            r#"{{"applicable":{scope},"measured_nm":{measured},"scope_source":{{"#
+        )));
+        assert_eq!(
+            facts_text.contains(r#""distance_sources":[]"#),
+            nm.is_none()
+        );
+        let decoded: Facts = serde_json::from_str(&facts_text).unwrap();
+        assert_eq!(decoded, expected.findings[0].facts);
+        assert_eq!(expected.findings[0].state, state);
+        assert_eq!(replay.verify(&snapshot, &policy).unwrap(), expected);
+    }
 }
 
 #[test]
@@ -506,7 +569,17 @@ fn contracts_reject_unknown_checks_duplicate_keys_and_unlocked_dependencies() {
         (
             "derivers",
             json!({"fixture.geometry": "2.0.0"}),
-            "unavailable deriver",
+            "unavailable deriver fixture.geometry version 2.0.0",
+        ),
+        (
+            "derivers",
+            json!({"fixture.other": "1.0.0"}),
+            "unavailable deriver fixture.other version 1.0.0",
+        ),
+        (
+            "derivers",
+            json!({}),
+            "missing required deriver fixture.geometry",
         ),
     ] {
         manifest[field] = value;
