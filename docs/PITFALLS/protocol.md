@@ -22,7 +22,7 @@ Draft 2020-12 把 `7777.0` 当作整数，serde_json 解码 `i32` 时会拒收�
 
 ## 工程通知在同一连接上独立分发
 
-`verification/changed` 只有工程与可用快照的引用。主进程现有的类型守卫检查保存在局部变量中的方法名，TypeScript 7.0.2 无法据此缩窄原报文。把核验通知加入 `FromCore` 会使 `session.ts` 的 `on.event(message)` 报 TS2345，即使 `CoreEvent` 保持原样。生成的完整 `CoreMessage` 供接入核验的连接使用。工程通知需在进入对话事件处理前分发。
+`verification/changed` 只有工程与可用快照的引用。#84 实测中，主进程类型守卫检查的是保存在局部变量里的方法名，TypeScript 7.0.2 无法据此缩窄原报文。把核验通知加入 `FromCore` 会使 `session.ts` 的 `on.event(message)` 报 TS2345，即使 `CoreEvent` 保持原样。生成的完整 `CoreMessage` 含核验通知，但生成类型不等于运行时已订阅。主干 `session.ts` 仍只把 `EVENT_METHODS` 中的对话通知交给 `on.event`；工程通知接入时需单独分发。
 
 ## stdio 请求参数的原始字段
 
