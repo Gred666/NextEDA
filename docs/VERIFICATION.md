@@ -34,6 +34,10 @@
 
 在 Windows 上用 Node 和桌面的 `openSession` 直接启动同一 Rust 可执行文件，逐次发送 `initialize → project/current → verification/report → thread/start`。同一连接返回 v1、`projectId:null`、`unavailable/noProject`、`th1`。关闭桌面连接后，核心以退出码 0 退出。工程绑定后实时报表、通知和实际 Electron 面板接入留给后续联调。
 
+### 核心 stdio 响应字节上限（#152）
+
+Windows、Rust 1.96.0，`cargo test --locked -p nexteda-core`。`limits_published_reports_by_encoded_bytes` 用 v1 报告结构和多字节中文构造两份响应：恰好 16,777,216 字节（不含 LF）的回包可写；再加一个三字节汉字后，用同请求 ID 的短 `1004` 替代整帧，未输出部分成功。`overlong_reply_does_not_break_the_connection` 启动真实核心，用能装进请求但放不进错误回包的 ID，得到 `id: null` 的短 `1004`，下一条 `thread/start` 仍返回 `th1`。变异对照：修复前原进程测试在「reply exceeds desktop frame limit」处失败；修复后通过。工作区 fmt、Clippy 和锁定测试通过（81 项通过、5 项原标记忽略）。报告入口未绑定真工程，测试中的报告只是传输夹具，不是整板实测或分页已接通。
+
 ### 嘉立创EDA 隔离工程（#16）
 
 Windows 国内版 4.1.123.e61f456f 在半离线模式运行时，从仓库根目录执行下列命令。若客户端安装在其他位置，请替换第一行路径。

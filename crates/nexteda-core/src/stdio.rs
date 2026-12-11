@@ -3,7 +3,7 @@ use nexteda_protocol::{
     Object, ProjectBinding, ProjectRef, Reply, RpcError, Success, ThreadStarted, UnavailableReason,
     UnavailableReport, VerificationReportResult, error_code,
 };
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, value::RawValue};
 use std::io::{self, BufRead, Read, Write};
 
@@ -29,6 +29,7 @@ struct Connection {
 pub fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
     let mut connection = Connection::default();
     let mut line = Vec::new();
+    let mut frame = OutputFrame::default();
     loop {
         line.clear();
         let read = (&mut input)
@@ -53,10 +54,63 @@ pub fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<()> 
             ))
         };
         if let Some(reply) = reply {
-            serde_json::to_writer(&mut output, &reply)?;
-            output.write_all(b"\n")?;
-            output.flush()?;
+            frame.send(reply, &mut output)?;
         }
+    }
+}
+
+#[derive(Default)]
+struct OutputFrame {
+    bytes: Vec<u8>,
+    overflow: bool,
+}
+
+impl Write for OutputFrame {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > MAX_LINE_BYTES - self.bytes.len() {
+            self.overflow = true;
+            return Err(io::Error::other("JSON-RPC 响应超过 16 MiB"));
+        }
+        self.bytes.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl OutputFrame {
+    fn encode(&mut self, message: &impl Serialize) -> io::Result<bool> {
+        self.bytes.clear();
+        self.overflow = false;
+        match serde_json::to_writer(&mut *self, message) {
+            Ok(()) => Ok(true),
+            Err(_) if self.overflow => Ok(false),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    fn send(&mut self, reply: Reply<DesktopResult>, output: &mut impl Write) -> io::Result<()> {
+        // Buffer the complete frame: no prefix of a rejected response may reach the peer.
+        if !self.encode(&reply)? {
+            let id = match reply {
+                Reply::Success(Object(success)) => ErrorId::Known(success.id),
+                Reply::Error(Object(failure)) => failure.id,
+            };
+            let too_big = |id| {
+                failure(
+                    id,
+                    rpc_error(error_code::EXECUTION_FAILED, "JSON-RPC 响应超过 16 MiB"),
+                )
+            };
+            // A request can fit while echoing its ID in even this short failure does not.
+            if !self.encode(&too_big(id))? && !self.encode(&too_big(ErrorId::Unknown(())))? {
+                return Err(io::Error::other("JSON-RPC 超限错误本身无法分帧"));
+            }
+        }
+        output.write_all(&self.bytes)?;
+        output.write_all(b"\n")?;
+        output.flush()
     }
 }
 
@@ -175,5 +229,64 @@ fn rpc_error(code: i32, message: &str) -> RpcError {
     RpcError {
         code,
         message: message.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn report_reply() -> Reply<DesktopResult> {
+        serde_json::from_value(json!({
+            "jsonrpc":"2.0", "id":"report", "result":{"status":"ready", "report":{
+                "projectId":"p1", "snapshotHash":"s1", "revision":"1", "engineVersion":"0.1.0",
+                "packs":{"fixture":"1"}, "derivers":{}, "standing":{"kind":"current"},
+                "gate":{"verdict":"pass","unwaivedFailures":[],"gatingInsufficient":[],
+                    "coverageGaps":[],"requiredPacksDisabled":[]},
+                "findings":[{"id":"f1","ruleId":"1","ruleVersion":"1","packId":"fixture",
+                    "severity":"info","state":"pass","reason":"","objects":[],
+                    "ruleSources":[],"factSources":[],"blocksGate":false,"waivable":false}],
+                "coverage":[]
+            }}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn limits_published_reports_by_encoded_bytes() {
+        let mut frame = OutputFrame::default();
+        let mut output = Vec::new();
+        let mut reply = report_reply();
+        let overhead = serde_json::to_vec(&reply).unwrap().len();
+        let available = MAX_LINE_BYTES - overhead;
+        let set_reason = |reply: &mut Reply<DesktopResult>, reason: String| {
+            let Reply::Success(Object(Success {
+                result:
+                    Object(DesktopResult::VerificationReport(VerificationReportResult::Ready(Object(
+                        published,
+                    )))),
+                ..
+            })) = reply
+            else {
+                panic!("expected a published report");
+            };
+            published.report.0.findings[0].reason = reason;
+        };
+        let reason = "板".repeat(available / 3) + &"a".repeat(available % 3);
+        set_reason(&mut reply, reason.clone());
+        frame.send(reply, &mut output).unwrap();
+        assert_eq!(output.len(), MAX_LINE_BYTES + 1);
+        assert_eq!(output[MAX_LINE_BYTES], b'\n');
+
+        output.clear();
+        let mut reply = report_reply();
+        set_reason(&mut reply, reason + "板");
+        frame.send(reply, &mut output).unwrap();
+        // Not a partial success followed by an error; the entire output is one short failure.
+        assert!(output.len() < 256);
+        let failure: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(failure["id"], "report");
+        assert_eq!(failure["error"]["code"], error_code::EXECUTION_FAILED);
     }
 }
