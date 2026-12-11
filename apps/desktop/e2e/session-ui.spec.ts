@@ -82,7 +82,9 @@ test("等核心：超过 200 ms 才淡入「正在处理」，超过 5 s 写出�
 test("输入法组字时的回车不发送，上屏后回车才发", async () => {
   const cdp = await page.context().newCDPSession(page);
   const field = page.getByRole("textbox", { name: "给 NextEDA 的话" });
-  await field.click();
+  // 只给 DOM 焦点，不点击：点击会把窗口激活成系统前台，之后别的窗口一抢焦点，Windows 就把组字提交掉（「gai改 R1」），
+  // 测试就跟桌面上别的程序赛跑了（见 docs/PITFALLS/desktop.md）。不激活窗口，组字和回车的判断照样走一遍
+  await field.focus();
   // 照 Chromium 输入法的顺序：组字中按回车（keydown 带 isComposing），再上屏
   await cdp.send("Input.imeSetComposition", { text: "gai", selectionStart: 3, selectionEnd: 3 });
   for (const type of ["keyDown", "keyUp"] as const) {
