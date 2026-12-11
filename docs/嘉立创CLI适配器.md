@@ -171,7 +171,9 @@ python -B docs/experiments/eda-pcb-write/probe.py --cli 'D:/lceda-pro/lceda-pro.
 
 #4 的内置 Rust 适配器位于 [`crates/nexteda-eda`](../crates/nexteda-eda)。依赖顺序为 [CLI 与自有会话 #15](https://github.com/Gred666/Resonance/pull/15)、[独占工程与冲突检测 #16](https://github.com/Gred666/Resonance/pull/16)、[设计改动与重开回读 #17](https://github.com/Gred666/Resonance/pull/17)、[制造文件与实机验收 #18](https://github.com/Gred666/Resonance/pull/18)。两个独立新工程分别在 148.06 秒和 151.29 秒完成放件、连线、关闭重开、DRC 和四种文件的导出核验。源目录变化时交付被拦住；一批动作中途失败后，重开读回一个 R1，日志中该批只发出一次。实机用例在测试输出中提供原始事务日志的位置，命令见 #18 的 `docs/VERIFICATION.md`。
 
-实现先启用已实测的国内版 4.1.123.e61f456f，解析最低版本后仍需匹配此模板构建号。其他构建需另行接入和实测。M0 接口限单页板及双端命名网络。工程树以有界只读探测就绪，写动作超时或部分完成时保留副本并对账。开放工程回滚的处理沿用上节实验结论，交付采用新副本。
+实现先启用已实测的国内版 4.1.123.e61f456f，解析最低版本后仍需匹配此模板构建号。其他构建需另行接入和实测。M0 接口限单页板及双端命名网络，每批接受 1–3 项 `Change`，序列化的 `--args` 最多 472 个 UTF-8 字节（见 [#43 验证方法](VERIFICATION.md#嘉立创eda-写入与重开回读43)）。工程树以有界只读探测就绪，写动作超时或部分完成时保留副本并对账。开放工程回滚的处理沿用上节实验结论，交付采用新副本。
+
+M0 的写后核对比较编辑返回值与重开回读，不是 M1 的 IR 预期差异对账。嘉立创 `Adapter` 尚未实现 [`EdaPort`](工程数据模型IR.md#eda-适配器端口)，不能用 M0 的实机记录或内存端口的离线结果代替 M1 双适配器验收。真实端口接入排在 M1 第 ⑦ 步前，见 [#81 的进度更正](https://github.com/Gred666/NextEDA/issues/81)及 [#145](https://github.com/Gred666/NextEDA/issues/145)。
 
 ### #16 的文件夹工程边界与失败恢复
 
