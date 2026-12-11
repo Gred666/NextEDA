@@ -15,7 +15,7 @@ describe("闸门行", () => {
     expect(line).toMatchObject({ pass: false, problem: null });
     expect(line.items.map((i) => i.text)).toEqual([
       "2 项失败未豁免",
-      "1 项缺数据（阻断或错误级）",
+      "1 项阻断或错误级缺数据",
       "1 项没覆盖",
       "1 个该开的包被关了",
     ]);

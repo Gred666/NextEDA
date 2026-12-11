@@ -1,141 +1,139 @@
-/* 核验结果面板：照交互原型的检查树一栏，闸门行在上，覆盖矩阵其次，发现按包分组 */
+/*
+ * 核验结果面板（design/设计.md 7.1.3）：闸门结论用标题加一行计数，不加框；下面是列表加详情。
+ * 窗口 ≥ 840 px 两栏（M3 list-detail 的 expanded），列表栏 412 宽（M3 给列表栏的吸附宽度之一），详情栏随页面滚动时贴顶。
+ */
 .panel {
-  max-width: 880px;
+  max-width: 1200px;
   margin: 0 auto;
-  padding: 20px 24px;
+  padding: 24px 24px 32px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 24px;
 }
 
-.panel ul {
-  list-style: none;
+.panel ul,
+.panel dl,
+.panel dd {
   margin: 0;
   padding: 0;
+  list-style: none;
 }
 
-.panel h3 {
-  margin: 0 0 4px;
-  font-size: var(--text-sm);
-  font-weight: 600;
-  color: var(--color-on-surface-variant);
-}
-
-.notice,
-.verdict,
-.row {
+.panel p {
   margin: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
-.historical {
-  margin: 0;
-  padding: 8px 12px;
-  border: 1px dashed var(--color-outline-variant);
-  background: var(--color-surface-container-high);
-}
-
-.gate {
-  padding: 12px 16px;
-  border: 1px solid var(--color-outline-variant);
-  background: var(--color-surface-container-low);
+.gate,
+.notice {
+  /* 和列表行里的字左缘对齐 */
+  padding-inline: 8px;
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 4px;
 }
 
 .verdict {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-xl);
+  line-height: var(--text-xl-line);
   font-weight: 600;
 }
 
-/* 没有报告时的说明：标题、原因、能做什么三句，核心的原话单独一行 */
-.unavailable {
-  padding: 12px 16px;
-  border: 1px solid var(--color-outline-variant);
-  background: var(--color-surface-container-low);
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-}
-
-.unavailable p {
-  margin: 0;
-}
-
+.counts,
 .cause {
   color: var(--color-on-surface-variant);
   overflow-wrap: anywhere;
 }
 
-/* 和导入基线比的结果，跟在状态文字后面 */
-.baseline {
-  padding: 0 6px;
-  border: 1px solid var(--color-outline-variant);
-  color: var(--color-on-surface-variant);
-}
-
 .problem {
-  margin: 0;
   color: var(--color-fail);
 }
 
-.item summary {
-  cursor: pointer;
-  color: var(--color-primary);
+.panes {
+  display: grid;
+  grid-template-columns: 412px minmax(0, 1fr);
+  align-items: start;
+  gap: 32px;
 }
 
-.item ul {
-  padding: 4px 0 0 16px;
-}
-
-.coverage,
-.tree {
+.list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 24px;
 }
 
-.tree summary {
-  cursor: pointer;
-  font-weight: 600;
+.group {
+  margin: 0 0 4px;
+  padding-inline: 8px;
   display: flex;
   gap: 12px;
-}
-
-.tree ul {
-  padding: 6px 0 0 4px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.name {
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
   font-weight: 600;
-}
-
-.sub {
   color: var(--color-on-surface-variant);
+}
+
+.count {
   font-weight: 400;
+  color: var(--color-on-surface-muted);
 }
 
-.blank {
-  flex: none;
-  width: 16px;
+/* 列表行（M3 lists）：标记、名字、状态、原因的位置每行一样。标记列 24 宽，● ▲ ◌ 和三格条都居中对齐 */
+.row {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: center;
+  font: inherit;
+  text-align: start;
+  color: var(--color-on-surface);
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
 }
 
-.detail {
-  margin: 2px 0 0 18px;
+button.row {
+  cursor: pointer;
+  transition: background-color var(--motion-effects);
+}
+
+button.row:hover {
+  background: color-mix(in srgb, var(--color-on-surface) var(--state-hover), transparent);
+}
+
+/* 两栏时选中的那行；从能力页跳过来的覆盖行也这样标 */
+.row[aria-current],
+.focused {
+  background: var(--color-surface-container-high);
+}
+
+.lead {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
+  justify-content: center;
+}
+
+.label {
+  font-weight: 600;
+}
+
+.trail,
+.support,
+.place {
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
   color: var(--color-on-surface-variant);
 }
 
-.object {
-  color: var(--color-on-surface);
+.support {
+  grid-column: 2 / -1;
+  overflow-wrap: anywhere;
 }
 
 /* 盲区原因里指向能力页的文字：像链接，不像按钮 */
@@ -144,13 +142,148 @@
   border: 0;
   background: none;
   font: inherit;
-  text-align: left;
+  text-align: start;
   color: var(--color-primary);
   text-decoration: underline;
   cursor: pointer;
 }
 
-/* 从能力页跳过来的那一行 */
-.focused {
-  background: var(--color-surface-container-high);
+.detail {
+  position: sticky;
+  top: 0;
+  padding: 8px 8px 0;
+}
+
+.placeholder {
+  color: var(--color-on-surface-muted);
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.title {
+  margin: 0;
+  font-size: var(--text-lg);
+  line-height: var(--text-lg-line);
+  font-weight: 600;
+}
+
+.meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-on-surface-variant);
+}
+
+/*
+ * 测得、限值、余量：标签、数值、单位三列。数值拆成整数（右对齐）和小数（左对齐）两格紧挨着，小数点对齐成一条竖线；
+ * 等宽数字让每一位一样宽
+ */
+.measure {
+  display: grid;
+  grid-template-columns: auto auto auto auto;
+  row-gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.measure > div {
+  display: contents;
+}
+
+.measure dt,
+.facts dt {
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.measure .whole {
+  margin-inline-start: 16px;
+  text-align: end;
+}
+
+.measure .unit {
+  margin-inline-start: 8px;
+}
+
+.measure .over dd {
+  color: var(--color-fail);
+}
+
+.facts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.body .facts dd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 位号、网络名是代码类内容，用等宽字体（design/设计.md 3.3） */
+.code {
+  font-family: var(--font-mono);
+}
+
+/* 返回只在单栏时出现（M3 list-detail：两栏时没有返回键） */
+.back {
+  display: none;
+}
+
+/* 单栏：没选时只有列表，选了只有详情，详情带返回 */
+@media (width < 840px) {
+  .panes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .detail {
+    position: static;
+    padding-top: 0;
+  }
+
+  .panel[data-selected] .list,
+  .panel:not([data-selected]) .detail {
+    display: none;
+  }
+
+  .back {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 32px;
+    padding: 0 8px 0 0;
+    font: inherit;
+    color: var(--color-on-surface);
+    background: none;
+    border: 0;
+    cursor: pointer;
+  }
+}
+
+/* 次按钮 = M3 outlined，和对话页的同一个样子 */
+.secondary {
+  height: var(--control-height);
+  padding: 0 16px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--color-on-surface);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  box-shadow: inset 0 0 0 1px var(--color-outline);
+  cursor: pointer;
+  transition: background-color var(--motion-effects);
+}
+
+.secondary:hover {
+  background: color-mix(in srgb, var(--color-on-surface) var(--state-hover), transparent);
+}
+
+.notice .secondary {
+  margin-top: 8px;
 }

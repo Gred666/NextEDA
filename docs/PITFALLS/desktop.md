@@ -92,3 +92,11 @@ e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再
 
 做法：给 mock 加一个确定的状态，而不是加重试或放宽断言。输入带「卡」字时，mock 把条目流出一半后停 60 s（可被取消打断），测试等到半截文字出现再点取消，取消必然落在流式当中。改后整套连跑 5 次都过。以后测「某个状态期间的操作」，都先让 mock 停在那个状态。
 
+## 输入法组字的 e2e 别点击输入框，只给 DOM 焦点（2026-12-10）
+
+现象：#130 rebase 后整套连跑 5 次，第 5 次「输入法组字时的回车不发送」失败，输入框是「gai改 R1」，和上面「多个 Electron 窗口并行」那条一样，但这时已经是 `workers: 1`。
+
+根因（实测）：测试用 `field.click()` 聚焦。点击是真鼠标事件，会把 Electron 窗口激活成系统前台（`BrowserWindow.isFocused()` 为 `true`）；之后只要桌面上别的窗口拿走焦点，Windows 就把正在组的字提交掉。用临时用例复现：组字中让主进程新开一个窗口抢焦点，用 `click()` 聚焦的 3 次全失败；改用 `field.focus()`（只给 DOM 焦点，`isFocused()` 为 `false`）的 3 次全过。CDP 的 `Emulation.setFocusEmulationEnabled` 挡不住这个（也试过，照样失败）。上面那条「多窗口并行」的推断是对的，`workers: 1` 只是去掉了测试自己开的窗口，挡不住开发机上别的程序。
+
+做法：组字类测试用 `locator.focus()`，不用 `click()`。核对过没有弱化：把 `isComposing` 的判断删掉后，这条照样失败（「gai」被发了出去）。
+

@@ -7,10 +7,11 @@ import type {
   FindingState,
   Measurement,
   Severity,
+  Source,
   UnavailableReason,
 } from "../../protocol/generated";
 
-export type { BaselineState, CoverageStatus, FindingState, Measurement, Severity, UnavailableReason };
+export type { BaselineState, CoverageStatus, FindingState, Measurement, Severity, Source, UnavailableReason };
 
 /** 报告级覆盖行没有包：用这个占位当包 ID。协议的 Id 不允许空串，不会和真包撞 */
 export const REPORT_SCOPE = "";
@@ -42,6 +43,8 @@ export interface FindingView {
   objects: ObjectView[];
   /** 值、限值、余量同一个单位，缺项就是核心没给；余量为负就是超限 */
   measure?: Measurement;
+  /** 规则的出处（标准、工艺）和事实的出处（手册、实测），核心原样给，界面逐条单列一行 */
+  sources: { rule: Source[]; fact: Source[] };
   /** 和导入基线比的结果；整份报告没有基线时不出现，界面也不显示基线标记 */
   baseline?: BaselineState;
   /** 核心给的：这条现在挡不挡签核（已豁免的失败为 false）。为 true 的失败、数据不足必须列在闸门对应的成员里，漏列按不能定稿显示 */

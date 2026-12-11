@@ -19,7 +19,8 @@ const SIZES: IconSize[] = [16, 20, 24];
 const MARKS: [MarkKind, string][] = [
   ["pass", "通过"],
   ["fail", "失败"],
-  ["none", "数据不足"],
+  ["none", "未完成"],
+  ["insufficient", "数据不足"],
   ["progress", "进行中"],
   ["full", "已覆盖"],
   ["partial", "部分覆盖"],
