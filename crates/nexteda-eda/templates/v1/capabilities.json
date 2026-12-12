@@ -1,0 +1,74 @@
+{
+  "client": "JLCEDA Pro 4.1.123.e61f456f",
+  "types": "0.4.33",
+  "declarations": {
+    "read.nets": [
+      {
+        "method": "SCH_ManufactureData.getNetlistFile",
+        "typescript": "public getNetlistFile(fileName?: string, netlistType?: ESYS_NetlistType): Promise<File | undefined>;",
+        "params": [
+          {
+            "name": "fileName",
+            "type": "string",
+            "required": false
+          },
+          {
+            "name": "netlistType",
+            "type": "ESYS_NetlistType",
+            "required": false
+          }
+        ],
+        "returns": "File | undefined",
+        "async": true
+      },
+      {
+        "method": "PCB_ManufactureData.getNetlistFile",
+        "typescript": "public getNetlistFile(fileName?: string, netlistType?: ESYS_NetlistType): Promise<File | undefined>;",
+        "params": [
+          {
+            "name": "fileName",
+            "type": "string",
+            "required": false
+          },
+          {
+            "name": "netlistType",
+            "type": "ESYS_NetlistType",
+            "required": false
+          }
+        ],
+        "returns": "File | undefined",
+        "async": true
+      }
+    ],
+    "write.place": [
+      {
+        "method": "SCH_SourcePrimitiveComponent.add",
+        "typescript": "public add(options: ISCH_SourcePrimitiveComponentAddOptions): Promise<TSCH_SourceResult<ISCH_SourcePrimitiveComponentAddResult>>;",
+        "params": [
+          {
+            "name": "options",
+            "type": "ISCH_SourcePrimitiveComponentAddOptions",
+            "required": true
+          }
+        ],
+        "returns": "{ ok: true; value: T } | { ok: false; error: ISCH_SourceError }",
+        "async": true
+      }
+    ],
+    "write.connect": [
+      {
+        "method": "SCH_SourcePrimitiveWire.add",
+        "typescript": "public add(options: ISCH_SourcePrimitiveWireAddOptions): Promise<TSCH_SourceResult<ISCH_SourcePrimitiveWireAddResult>>;",
+        "params": [
+          {
+            "name": "options",
+            "type": "ISCH_SourcePrimitiveWireAddOptions",
+            "required": true
+          }
+        ],
+        "returns": "{ ok: true; value: T } | { ok: false; error: ISCH_SourceError }",
+        "async": true
+      }
+    ]
+  }
+}

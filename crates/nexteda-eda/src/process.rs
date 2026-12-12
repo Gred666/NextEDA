@@ -15,7 +15,7 @@ const TESTED: &str = "4.1.123.e61f456f";
 /// Keep the application state directory stable across runs for ownership recovery.
 pub struct Adapter {
     pub(crate) state: PathBuf,
-    executable: PathBuf,
+    pub(crate) executable: PathBuf,
     log: File,
     _lock: File,
     pub(crate) build: String,
@@ -136,24 +136,44 @@ impl Adapter {
                 "CLI/service build mismatch"
             );
         }
-        let mode = cli.command(&["mode", "query"], NORMAL)?;
+        cli.endpoint = cli.checked_endpoint()?;
+        cli.recover()?;
+        Ok(cli)
+    }
+
+    fn checked_endpoint(&mut self) -> Result<String> {
+        let mode = self.command(&["mode", "query"], NORMAL)?;
         ensure!(
             mode["mode"] == "HALF_OFFLINE",
             "expected HALF_OFFLINE mode, got {mode}"
         );
-        let doctor = cli.command(&["doctor"], NORMAL)?;
+        let doctor = self.command(&["doctor"], NORMAL)?;
         ensure!(
             doctor["connected"] == true
                 && doctor["versionMatch"] == true
-                && doctor["bridgeVersion"] == cli.build,
+                && doctor["bridgeVersion"] == self.build,
             "local service unavailable or incompatible: {doctor}"
         );
-        cli.endpoint = doctor["endpoint"]
+        Ok(doctor["endpoint"]
             .as_str()
+            .filter(|s| !s.is_empty())
             .context("missing endpoint")?
-            .to_owned();
-        cli.recover()?;
-        Ok(cli)
+            .to_owned())
+    }
+
+    pub(crate) fn confirm_runtime(&mut self) -> Result<()> {
+        let (rc, help, err) = self.raw(&["--help"], NORMAL)?;
+        ensure!(rc == Some(0), "CLI help failed: {err}");
+        ensure!(
+            help.trim_start().starts_with("JLCEDA Pro ") && version(&help)? == self.build,
+            "probe requires JLCEDA Pro {}",
+            self.build
+        );
+        ensure!(
+            self.checked_endpoint()? == self.endpoint,
+            "client endpoint changed; reconnect before probing"
+        );
+        Ok(())
     }
 
     pub fn build(&self) -> &str {
