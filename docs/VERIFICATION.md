@@ -92,6 +92,21 @@ cargo test --locked -p nexteda-eda --test client isolated_project -- --ignored -
 
 2026-12-09 在 Windows、Rust 1.96.0 上通过工作区 fmt、Clippy 和锁定测试，共 52 项通过、5 项按原标记忽略，其中 `nexteda-ir` 8 项（已同步到含 #97、#99、#100 的主干）。逐个改坏 10 处实现，对应测试均失败，恢复后重新通过，明细见[实现记录](工程数据模型IR.md#实现记录)。op 部分加上后工作区 60 项通过、5 项忽略，其中 `nexteda-ir` 16 项；另改坏 10 处，对应测试均失败。
 
+### EDA 本机能力探针（#77）
+
+Windows Git Bash，国内版 `4.1.123.e61f456f`、半离线、可查 C25804。最后一条写入临时新工程，需要确认允许本机测试；不要指向用户项目。生成器默认只核对声明，`--update` 只在审过变动后显式使用。
+
+```sh
+export NEXTEDA_EDA_CLI=D:/lceda-pro/lceda-pro.exe
+d=$(mktemp -d)
+npm install --prefix "$d" --ignore-scripts --no-fund --no-audit @jlceda/pro-api-types@0.4.33 typescript@5.9.3
+NODE_PATH=$(cygpath -m "$d/node_modules") node docs/experiments/eda-m1.cjs
+cargo test --locked -p nexteda-eda --lib capabilities
+cargo test --locked -p nexteda-eda --test capabilities local_capabilities -- --ignored --exact --nocapture
+```
+
+2026-12-12，Rust 1.96.0、Node 24.10.0。声明重取一致；离线两项通过，覆盖失联、构建后缀/路径/端点变化、错网和附带改动。初跑 143.20 s。增加独立几何金值、缓存时间与临时目录清理断言后复跑 143.56 s，其中 `verify` 119.40 s，`inspect` 带缓存核对运行环境 3.80 s。只记一批 `beginEdit`，原理图与 PCB 均为 M0_LINK 的 R1.2 和 R2.1，无遗留临时工程和自有会话标记。保留状态目录日志，不将其当成下次已核凭据。
+
 ### EDA 内存端口一致性（#95 第三步）
 
 运行 `cargo test --locked -p nexteda-core --test eda_batch`。2026-12-12 Windows 实测 6 项通过。正常批次返回四个实读库引脚，缺块、过期前置、支持度数量错误、分析后漂移均零派发；附带 R3、身份变化和写后未知均只派发一次，不重放。另查 `cargo tree --locked --offline -e normal,build -p nexteda-core -p nexteda-eda` 不含测试包。这里只测内存端口，不替代真机。
