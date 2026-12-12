@@ -4,6 +4,8 @@ pub use capabilities::{Attempt, Capabilities, CapabilityHost};
 pub use nexteda_eda_port::EdaPort;
 mod process;
 mod session;
+#[cfg(test)]
+mod virtual_open;
 pub use process::Adapter;
 mod project;
 pub use project::Project;
