@@ -263,12 +263,10 @@ fn validation_rejects_inconsistent_adapter_output() {
         let duplicate = ir.pins.items[0].clone();
         ir.pins.items.push(duplicate);
     });
-    rejected(&|ir| {
+    let bad_angle = rejected(&|ir| {
+        ir.placements.items.clear();
         ir.placements.items.push(Placement {
-            key: ComponentKey {
-                path: vec![],
-                designator: "J99".into(),
-            },
+            key: ir.components.items[0].key.clone(),
             native: BTreeSet::new(),
             source: source("footprint"),
             side: Side::Top,
@@ -278,6 +276,7 @@ fn validation_rejects_inconsistent_adapter_output() {
             ext: Ext::new(),
         })
     });
+    assert!(bad_angle.message.contains("rotation"));
     rejected(&|ir| ir.components.items[0].source.locator = None);
     rejected(&|ir| {
         ir.nets.items[0].key = NetKey::Members {
@@ -287,6 +286,90 @@ fn validation_rejects_inconsistent_adapter_output() {
     let mut value = serde_json::to_value(&ir).unwrap();
     value["components"]["items"][0]["value"] = json!("10k");
     assert!(serde_json::from_value::<Ir>(value).is_err());
+}
+
+#[test]
+fn references_use_full_keys_and_only_exhaustive_inventories_prove_absence() {
+    let original = design(1);
+    let mut orphan = original.clone();
+    orphan.pins.items[0]
+        .key
+        .component
+        .path
+        .push("another instance".into());
+    assert_eq!(orphan.validate().unwrap_err().block, BlockId::Pins);
+
+    let mut footprint = original.clone();
+    footprint.placements.items = vec![Placement {
+        key: ComponentKey {
+            path: vec![],
+            designator: "J99".into(),
+        },
+        native: Default::default(),
+        source: source("orphan"),
+        side: Side::Top,
+        x_nm: 0,
+        y_nm: 0,
+        rotation_millideg: 0,
+        ext: Ext::new(),
+    }];
+    assert_eq!(footprint.validate().unwrap_err().block, BlockId::Placements);
+    footprint.components = Block::default();
+    footprint.validate().unwrap();
+    assert_eq!(
+        footprint
+            .components
+            .find(&footprint.placements.items[0].key),
+        Err(Insufficient::BlockAbsent(BlockId::Components))
+    );
+
+    let mut missing = original.clone();
+    let key = missing.nets.items[0].members.first().unwrap().pin.clone();
+    missing.pins.items.retain(|p| p.key != key);
+    let error = missing.validate().unwrap_err();
+    assert_eq!(error.block, BlockId::Nets);
+    assert!(error.message.contains(&key.component.designator));
+    // A field gap or a missing conformance result does not hide whole pins.
+    for gap in [
+        Gap::UnreadableField {
+            field: Pin::UNIT.into(),
+        },
+        Gap::UnverifiedCapability {
+            capability: "read.pins".into(),
+        },
+    ] {
+        missing.pins.coverage = Coverage {
+            status: CoverageStatus::Partial,
+            gaps: [gap].into(),
+        };
+        assert_eq!(missing.validate().unwrap_err().block, BlockId::Nets);
+    }
+    missing.pins.coverage.gaps = [Gap::UnmappedObjects {
+        native_kind: "pin".into(),
+        count: 1,
+        handles: Default::default(),
+    }]
+    .into();
+    missing.validate().unwrap();
+    assert_eq!(
+        missing.pins.find(&key),
+        Err(Insufficient::Incomplete(BlockId::Pins))
+    );
+    let plan = expect(&original, &[]).unwrap();
+    let report = reconcile(&original, &plan, &missing);
+    assert!(report.invalid.is_empty());
+    assert_eq!(
+        report.insufficient,
+        [Insufficient::Incomplete(BlockId::Pins)]
+    );
+    assert!(!report.is_verified());
+
+    // A net member also identifies its owning component, even if pins are absent.
+    missing.pins = Block::default();
+    missing.validate().unwrap();
+    missing.placements = Block::default();
+    missing.components.items.retain(|c| c.key != key.component);
+    assert_eq!(missing.validate().unwrap_err().block, BlockId::Nets);
 }
 
 #[test]

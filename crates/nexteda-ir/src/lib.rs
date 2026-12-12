@@ -93,7 +93,7 @@ fn invalid(block: BlockId, message: impl Into<String>) -> Invalid {
     }
 }
 
-fn check_block<T: Item>(block: &Block<T>) -> Result<(), Invalid> {
+fn check_coverage<T: Item>(block: &Block<T>) -> Result<(), Invalid> {
     let coverage = &block.coverage;
     if !T::MODELED && coverage.status != CoverageStatus::Absent {
         return Err(invalid(
@@ -113,13 +113,19 @@ fn check_block<T: Item>(block: &Block<T>) -> Result<(), Invalid> {
         }
         _ => {}
     }
+    Ok(())
+}
+
+// A missing key disproves a reference only if the object inventory is exhaustive.
+// Even an incomplete inventory must not contain duplicate keys.
+fn inventory<T: Item>(block: &Block<T>) -> Result<Option<BTreeSet<&T::Key>>, Invalid> {
     let mut keys = BTreeSet::new();
     for item in &block.items {
         if !keys.insert(item.key()) {
             return Err(invalid(T::BLOCK, format!("duplicate key {:?}", item.key())));
         }
     }
-    Ok(())
+    Ok(block.all().is_ok().then_some(keys))
 }
 
 fn check_source(block: BlockId, source: &Source) -> Result<(), Invalid> {
@@ -175,28 +181,69 @@ impl Ir {
 
     /// Structural rules an adapter's output must meet before the core uses it.
     pub fn validate(&self) -> Result<(), Invalid> {
-        for_each_block!(self, check_block)
+        for_each_block!(self, check_coverage)
             .into_iter()
             .collect::<Result<(), _>>()?;
+        // Only these four blocks can hold objects. Reuse the uniqueness indexes for
+        // foreign keys instead of scanning the board once per pin or net member.
+        let components = inventory(&self.components)?;
+        let pins = inventory(&self.pins)?;
+        inventory(&self.nets)?;
+        inventory(&self.placements)?;
+        let missing_component = |key: &ComponentKey| {
+            components
+                .as_ref()
+                .is_some_and(|known| !known.contains(key))
+        };
         for component in &self.components.items {
             check_source(BlockId::Components, &component.source)?;
         }
         for pin in &self.pins.items {
             check_source(BlockId::Pins, &pin.source)?;
+            if missing_component(&pin.key.component) {
+                return Err(invalid(
+                    BlockId::Pins,
+                    format!("pin {:?} references a missing component", pin.key),
+                ));
+            }
         }
         for placement in &self.placements.items {
             check_source(BlockId::Placements, &placement.source)?;
+            if missing_component(&placement.key) {
+                return Err(invalid(
+                    BlockId::Placements,
+                    format!("placement references missing component {:?}", placement.key),
+                ));
+            }
             if !(0..360_000).contains(&placement.rotation_millideg) {
                 return Err(invalid(BlockId::Placements, "rotation outside 0..360000"));
             }
         }
         let mut assigned_pins = BTreeSet::new();
-        for net in &self.nets.items {
+        for (index, net) in self.nets.items.iter().enumerate() {
             check_source(BlockId::Nets, &net.source)?;
-            let mut pins = BTreeSet::new();
+            let mut members = BTreeSet::new();
             for member in &net.members {
                 check_source(BlockId::Nets, &member.source)?;
-                if !pins.insert(&member.pin) {
+                if pins
+                    .as_ref()
+                    .is_some_and(|known| !known.contains(&member.pin))
+                {
+                    return Err(invalid(
+                        BlockId::Nets,
+                        format!("net {index} references missing pin {:?}", member.pin),
+                    ));
+                }
+                if pins.is_none() && missing_component(&member.pin.component) {
+                    return Err(invalid(
+                        BlockId::Nets,
+                        format!(
+                            "net {index} references missing component {:?}",
+                            member.pin.component
+                        ),
+                    ));
+                }
+                if !members.insert(&member.pin) {
                     return Err(invalid(BlockId::Nets, "a pin appears twice on one net"));
                 }
                 if !assigned_pins.insert(&member.pin) {
@@ -204,7 +251,7 @@ impl Ir {
                 }
             }
             if let NetKey::Members { pins: key } = &net.key
-                && !key.iter().eq(pins.iter().copied())
+                && !key.iter().eq(members.iter().copied())
             {
                 return Err(invalid(
                     BlockId::Nets,

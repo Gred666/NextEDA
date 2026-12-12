@@ -149,20 +149,23 @@ fn reread(expected: &Expected, seed: u64) -> Ir {
             });
         }
     }
-    actual.pins.items.push(Pin {
-        key: PinKey {
-            component: ComponentKey {
-                path: vec![],
-                designator: format!("X{seed}"),
+    // The fixture symbol has both the connected pin 1 and an unconnected pin 2.
+    for number in ["1", "2"] {
+        actual.pins.items.push(Pin {
+            key: PinKey {
+                component: ComponentKey {
+                    path: vec![],
+                    designator: format!("X{seed}"),
+                },
+                number: number.into(),
             },
-            number: "2".into(),
-        },
-        native: BTreeSet::new(),
-        source: source("library pin"),
-        name: None,
-        unit: Some(1),
-        ext: Ext::new(),
-    });
+            native: BTreeSet::new(),
+            source: source("library pin"),
+            name: None,
+            unit: Some(1),
+            ext: Ext::new(),
+        });
+    }
     actual
 }
 
@@ -176,13 +179,33 @@ fn a_faithful_adapter_reconciles_clean() {
 }
 
 #[test]
+fn a_predicted_pin_is_not_a_readback() {
+    // Adding a part allows planning connections before the symbol is known. A real
+    // adapter claiming a complete inventory must actually report the connected pin.
+    let (_, case) = cases().next().unwrap();
+    let expected = expect(&case.base, &case.ops).unwrap();
+    let actual = &expected.state;
+    let report = reconcile(&case.base, &expected, actual);
+    assert!(
+        !report.is_verified(),
+        "a missing library pin passed reconciliation"
+    );
+    assert_eq!(report.invalid.len(), 1);
+    assert_eq!(report.invalid[0].block, BlockId::Nets);
+    assert!(matches!(
+        expect(actual, &[]),
+        Err(Rejection::InvalidSnapshot(_))
+    ));
+}
+
+#[test]
 fn every_op_that_did_not_land_is_named() {
     for (seed, case) in cases() {
         let expected = expect(&case.base, &case.ops).unwrap();
         for &skipped in &case.skippable {
             let mut partial = case.ops.clone();
             partial.remove(skipped);
-            let actual = expect(&case.base, &partial).unwrap().state;
+            let actual = reread(&expect(&case.base, &partial).unwrap(), seed);
             let result = reconcile(&case.base, &expected, &actual);
             assert!(!result.mismatches.is_empty(), "seed {seed} op {skipped}");
             for mismatch in &result.mismatches {
@@ -213,7 +236,7 @@ fn wrong_results_name_their_op() {
         let Op::Place { key, .. } = &case.ops[place] else {
             unreachable!()
         };
-        let mut actual = expected.state.clone();
+        let mut actual = reread(&expected, seed);
         let placement = actual
             .placements
             .items
@@ -240,7 +263,7 @@ fn collateral_changes_are_caught() {
         let expected = expect(&case.base, &case.ops).unwrap();
         let mut rng = Rng::with_seed(seed);
         let victim = &case.untouched[rng.usize(..case.untouched.len())];
-        let mut actual = expected.state.clone();
+        let mut actual = reread(&expected, seed);
         let component = actual
             .components
             .items
@@ -269,7 +292,7 @@ fn collateral_changes_are_caught() {
 fn unreadable_blocks_leave_the_batch_unverified() {
     for (seed, case) in cases() {
         let expected = expect(&case.base, &case.ops).unwrap();
-        let mut actual = expected.state.clone();
+        let mut actual = reread(&expected, seed);
         actual.placements = Block::default();
         let result = reconcile(&case.base, &expected, &actual);
         assert!(!result.is_verified(), "seed {seed}");
