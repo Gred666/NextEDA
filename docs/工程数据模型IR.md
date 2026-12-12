@@ -70,7 +70,15 @@ op 是有限枚举，用逻辑键寻址，`expect` 是目标对象的指纹，`N
 
 ## EDA 适配器端口
 
-D52、D59 的首版由 `nexteda-protocol::eda` 定义可序列化的 v1 数据，`nexteda-eda::EdaPort` 是同进程 Rust 绑定。项目句柄只在所属适配器实例中有效。检查报告同时返回覆盖和违规列表，空列表只有在覆盖完整时才可用于确认该检查无违规。
+### 调研：Rust 绑定放在哪（#145、#160）
+
+D52、D59 以协议为准。比较现有 `nexteda-protocol::eda` 直接放 trait 和用 [Cargo 工作区](https://doc.rust-lang.org/cargo/reference/workspaces.html) 拆一个绑定包。两者均不需插件框架或额外外部库；协议本身已有 IR 依赖。选独立包，多一个本地编译单元，绑定的 `&mut self`、返回值和方法调度不进入线上的数据类型模块。旧路径用 Rust `pub use` 而非包装一层 trait，现有实现和 `dyn EdaPort` 仍是同一类型。独立实现者只需本地 `nexteda-eda-port`、`nexteda-protocol` 和 `nexteda-ir`，无需引入某一家编辑器的导出解析、文件复制和会话依赖。这不是开放第三方加载或承诺稳定 Rust ABI。
+
+2026-12-12，Rust 1.96.0。对 `6dc30a8` 和本次改动运行 `cargo tree --locked -e normal -p 包名 --prefix none --format '{p}' --target 目标 | cut -d' ' -f1-2 | sort -u | wc -l`（含根节点，名称和版本去重）。实现者原来依赖 `nexteda-eda` 时，`x86_64-pc-windows-msvc` 59 个、`x86_64-unknown-linux-gnu` 63 个；改依赖 `nexteda-eda-port` 后两者均为 37，不含 `nexteda-eda`、`zip`、`csv`、`tempfile`、`uuid`。具体适配器自己多依赖一个本地包，分别变为 60、64。这是依赖图，不是编译耗时或安装体积，Linux 只解析目标图。本机跑 `cargo test --locked -p nexteda-eda --test memory_conformance` 7 项通过，夹具经新路径实现，宿主仍经旧路径调用。
+
+### v1 操作
+
+D52、D59 的首版由 `nexteda-protocol::eda` 定义可序列化的 v1 数据，`nexteda_eda_port::EdaPort` 是同进程 Rust 绑定，`nexteda_eda::EdaPort` 仅兼容重导出同一个 trait。项目句柄只在所属适配器实例中有效。检查报告同时返回覆盖和违规列表，空列表只有在覆盖完整时才可用于确认该检查无违规。
 
 | 方法 | 边界 |
 | --- | --- |
