@@ -144,6 +144,28 @@ python -B docs/experiments/eda-pcb-write/probe.py --cli 'D:/lceda-pro/lceda-pro.
 
 脚本打印本次原始 `evidence.json` 的绝对路径。它记录 CLI 的参数、退出码、墙钟和完整返回、板框与焊盘回读、DSN 内容摘要，以及 `D:/LCEDA/projects` 前后清单和种子文件哈希。本次两次销毁均返回 `closed`，副本 `nexteda-pcb-dsn-3wmyt2ra` 已清理，跑前跑后 41 项清单和种子工程 6 个文件的 SHA-256 一致。原始记录在本机 `%TEMP%/nexteda-pcb-dsn-6m0hzb4n/evidence.json`，同目录保留 `first.dsn` 和 `reopened.dsn`。
 
+## CLI 升级时的静态接口差异
+
+### ⑤ 调研与实现（#77、#145）
+
+2026-12-12，Windows，`6dc30a8`，国内版 `4.1.123.e61f456f`。官方 `doc api --help` 将目录、类和方法分三层，`--search` 不能和类、方法同传，且隐藏接口不能从零命中推导为删除。重用 [TypeScript Compiler API](https://github.com/microsoft/TypeScript/wiki/Using-the-Compiler-API) 5.9.3 和 `@jlceda/pro-api-types` 0.4.33（Apache-2.0，生成期），只由类型定义解析字段对应的类。按随编辑器发布的静态帮助比对**同源**签名，不要求 npm 和 CLI 的声明相同。进程复用原有超时、日志、状态锁和解码，集合差使用 Rust 标准库。无产品新依赖。
+
+- [基准生成器](experiments/eda-api-baseline.cjs)提取 `templates/v1/*.js` 的 `eda.字段.方法(...)` 直接调用 36 个，另含 `session.rs` 单独调用的 `SYS_FileSystem.getProjectsPaths`。生成的 `api.json` 有裸调全目录 728 个类型名、使用的 24 个类中的 339 个方法名、37 个直接入口的顶层签名。不是全部类型的全部方法；别名、实例方法、动态调用、引用类型的内部字段、重载和实际行为不在此报告中。
+- `connect` 遇到达到最低版本、但未获验证的不同构建，自动查目录，事务日志 `apiDrift` 标 `catalogOnly:true`，列出新增与不再列出的类型，**仍拒绝连接**。已匹配构建的正常启动不加查询。静态比较不调用 `doctor`、`invoke` 或恢复旧会话，不开放写入。
+- 深查用 `Adapter::inspect_api`，单独占用状态目录锁，返回 `ApiDrift` 并记同名事件（`catalogOnly:false`）。类不在目录就标 `unavailable`，不推断类下方法全被删除；类还在才比较方法名。签名比参数名、顺序、必填、类型、枚举值、返回类型和异步标记；文案变化不算。查询失败、空目录、重复名、签名解码失败或前后构建不一致返回错误，不发成功报告。静态帮助不替代本机一致性探针。
+- 实测首轮串行 62 个帮助调用 61.84 s；Rust 对照含前后两次 `--help` 为 60.82 s，全部相符。故自动路径只查目录；深查 62 个 `doc` 调用总预算 180 s，单调用至多 30 s。夹具子进程换构建后只执行 `--help → doc api → --help`，日志有差异，连接被拒。离线样例覆盖签名变化、新方法、隐藏类和查询失败。未测另一真实构建、国际版或桌面显示。
+
+复测（Git Bash；仅静态帮助，生成器默认比对，传**尚不存在**的输出文件名才写候选基准，不能在升级时自动采信）：
+
+```sh
+export NEXTEDA_EDA_CLI=D:/lceda-pro/lceda-pro.exe
+d=$(mktemp -d)
+npm install --prefix "$d" --ignore-scripts --no-fund --no-audit @jlceda/pro-api-types@0.4.33 typescript@5.9.3
+NODE_PATH=$(cygpath -m "$d/node_modules") node docs/experiments/eda-api-baseline.cjs
+cargo test --locked -p nexteda-eda --lib drift
+cargo test --locked -p nexteda-eda --test api_drift -- --include-ignored
+```
+
 ## 方案（#4 采用）
 
 **范围。** 在 `crates/` 做内置适配器，通过核心暴露打开、读设计、应用改动、检查、导出五类操作。#4 交付能重跑本文夹具的 Windows 链路。M1 插件宿主通过同一端口接入；模型只提供器件和连接意图，核心提供已校验的几何、目标工程及许可范围。设计依据为 D15、D19、D20、D33、D34。
