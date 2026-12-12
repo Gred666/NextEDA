@@ -24,6 +24,9 @@ pub struct Facts {
     pub measured_nm: Option<i64>,
     pub scope_source: Option<Source>,
     pub distance_sources: BTreeSet<Source>,
+    /// A reference to check, not an assertion that the host checked it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<crate::report::provenance::ProofRef>,
 }
 
 pub trait NetPairDeriver: Sync {
