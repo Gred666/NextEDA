@@ -154,24 +154,25 @@ impl EdaPort for Recorder {
     }
 }
 
+fn component_count(port: &mut Recorder, project: &ProjectHandle) -> usize {
+    let ir = port.snapshot(project).unwrap().into_ir();
+    ir.components.all().unwrap().len()
+}
+
 #[test]
-fn applies_one_authorized_batch_and_returns_the_actual_library_pins() {
+fn applies_one_batch_and_returns_the_actual_library_pins() {
     let (mut port, source, work) = fixture(Fault::None);
     let ops = [add("R1"), add("R2")];
     let prepared = PreparedBatch::prepare(&mut port, &work, &ops).unwrap();
     assert_eq!(prepared.support(), [OpSupport::Native, OpSupport::Emulated]);
+    assert!(prepared.baseline().components.items.is_empty());
+    assert_eq!(prepared.prediction().touched.len(), 2);
+    assert!(prepared.prediction().state.pins.items.is_empty());
     let actual = prepared.dispatch().unwrap();
     assert_eq!(port.writes, 1);
     assert_eq!(actual.pins.all().unwrap().len(), 4);
     assert_eq!(actual, port.snapshot(&work).unwrap().into_ir());
-    assert!(
-        port.snapshot(&source)
-            .unwrap()
-            .into_ir()
-            .components
-            .items
-            .is_empty()
-    );
+    assert_eq!(component_count(&mut port, &source), 0);
 }
 
 #[test]
@@ -234,18 +235,10 @@ fn rejects_collateral_changes_even_if_a_second_read_agrees() {
             .mismatches
             .iter()
             .any(|m| m.outcome == Outcome::Unexpected
-                && matches!(&m.key,Key::Component(key) if key.designator=="R3"))
+                && matches!(&m.key, Key::Component(key) if key.designator == "R3"))
     );
     assert_eq!(port.writes, 1);
-    assert_eq!(
-        port.snapshot(&work)
-            .unwrap()
-            .into_ir()
-            .components
-            .items
-            .len(),
-        2
-    );
+    assert_eq!(component_count(&mut port, &work), 2);
 }
 
 #[test]
@@ -263,14 +256,6 @@ fn an_untrusted_or_uncertain_readback_is_never_replayed() {
             )),
         }
         assert_eq!(port.writes, 1);
-        assert_eq!(
-            port.snapshot(&work)
-                .unwrap()
-                .into_ir()
-                .components
-                .items
-                .len(),
-            1
-        );
+        assert_eq!(component_count(&mut port, &work), 1);
     }
 }

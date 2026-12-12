@@ -78,6 +78,15 @@ impl<'a> PreparedBatch<'a> {
         })
     }
 
+    /// The caller can inspect the exact baseline and affected keys before approval.
+    pub fn baseline(&self) -> &Ir {
+        &self.base
+    }
+
+    pub fn prediction(&self) -> &Expected {
+        &self.plan
+    }
+
     pub fn support(&self) -> &[OpSupport] {
         &self.support
     }
