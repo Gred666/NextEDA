@@ -9,5 +9,7 @@ mod project;
 pub use project::Project;
 mod actions;
 pub use actions::{Change, Endpoint};
+mod drift;
+pub use drift::ApiDrift;
 mod export;
 mod snapshot;
