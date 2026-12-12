@@ -1,0 +1,1799 @@
+{
+  "client": "JLCEDA Pro 4.1.123.e61f456f",
+  "catalog": [
+    "Align",
+    "BoardProps",
+    "BorderConfig",
+    "ButtonProps",
+    "CellContentType",
+    "CellCoord",
+    "CheckBoxProps",
+    "CheckChangeDetail",
+    "CheckboxEditConfig",
+    "ClipboardCellData",
+    "ClipboardConfig",
+    "ColorPickerProps",
+    "ColumnEditConfig",
+    "ColumnEditTrigger",
+    "ColumnResizeConfig",
+    "ColumnType",
+    "ComponentPropsMap",
+    "CustomHeaderConfig",
+    "DMT_Board",
+    "DMT_EditorControl",
+    "DMT_Event",
+    "DMT_Folder",
+    "DMT_Panel",
+    "DMT_Pcb",
+    "DMT_Project",
+    "DMT_Schematic",
+    "DMT_SelectControl",
+    "DMT_Team",
+    "DMT_Workspace",
+    "DataChangeType",
+    "DialogProps",
+    "DragSortConfig",
+    "EDA",
+    "EDMT_EditorDocumentType",
+    "EDMT_EditorSplitScreenDirection",
+    "EDMT_EditorTabEventType",
+    "EDMT_IndicatorMarkerType",
+    "EDMT_ItemType",
+    "EDMT_ProjectCollaborationMode",
+    "EDMT_ProjectFileFormat",
+    "EDMT_ProjectReadyState",
+    "ELIB_DeviceJlcLibraryCategory",
+    "ELIB_FootprintPadShape",
+    "ELIB_FootprintPadType",
+    "ELIB_FootprintWizardComponentType",
+    "ELIB_FootprintWizardCorner",
+    "ELIB_FootprintWizardEntityColour",
+    "ELIB_FootprintWizardFirstPinPosition",
+    "ELIB_FootprintWizardOrigin",
+    "ELIB_FootprintWizardPadShape",
+    "ELIB_FootprintWizardType",
+    "ELIB_LibrariesReadyState",
+    "ELIB_LibraryType",
+    "ELIB_PreviewType",
+    "ELIB_SimulationModelType",
+    "ELIB_SymbolPinSide",
+    "ELIB_SymbolType",
+    "ELIB_SymbolWizardOrigin",
+    "ELIB_SymbolWizardPinNumberDirection",
+    "ELIB_SymbolWizardType",
+    "EPCB_AutoRoutingCornerStyle",
+    "EPCB_AutoRoutingExistingPrimitiveMode",
+    "EPCB_AutoRoutingOptimization",
+    "EPCB_DocumentRatlineCalculatingActiveStatus",
+    "EPCB_InactiveLayerDisplayMode",
+    "EPCB_LayerColorConfiguration",
+    "EPCB_LayerId",
+    "EPCB_LayerStatus",
+    "EPCB_LayerType",
+    "EPCB_MouseEventType",
+    "EPCB_NetEventType",
+    "EPCB_PcbPlateType",
+    "EPCB_PdfOutputMethod",
+    "EPCB_PrimitiveArcInteractiveMode",
+    "EPCB_PrimitiveDimensionType",
+    "EPCB_PrimitiveEventType",
+    "EPCB_PrimitiveFillMode",
+    "EPCB_PrimitivePadHeatWeldingConnectionMethod",
+    "EPCB_PrimitivePadHoleType",
+    "EPCB_PrimitivePadShapeType",
+    "EPCB_PrimitivePadType",
+    "EPCB_PrimitivePourFillMethod",
+    "EPCB_PrimitiveRegionRuleType",
+    "EPCB_PrimitiveStringAlignMode",
+    "EPCB_PrimitiveType",
+    "EPCB_PrimitiveViaType",
+    "ESCH_DynamicSimulationEnginePullEventType",
+    "ESCH_DynamicSimulationEnginePushEventType",
+    "ESCH_ExportDocumentFileType",
+    "ESCH_MouseEventType",
+    "ESCH_NetlistImportNetType",
+    "ESCH_PrimitiveComponentType",
+    "ESCH_PrimitiveEventType",
+    "ESCH_PrimitiveFillStyle",
+    "ESCH_PrimitiveLineType",
+    "ESCH_PrimitivePinShape",
+    "ESCH_PrimitivePinType",
+    "ESCH_PrimitiveTextAlignMode",
+    "ESCH_PrimitiveType",
+    "ESCH_SimulationNetlistType",
+    "ESCH_SourceElementType",
+    "ESCH_SourceErrorCode",
+    "ESCH_SourcePinSide",
+    "ESCH_SourcePrimitiveComponentNetFlagType",
+    "ESCH_SpiceSimulationEnginePullEventType",
+    "ESCH_SpiceSimulationEnginePushEventType",
+    "ESYS_ApiErrorCode",
+    "ESYS_BottomPanelTab",
+    "ESYS_HeaderMenuEnvironment",
+    "ESYS_ImportProjectBoardOutlineSource",
+    "ESYS_ImportProjectImportOption",
+    "ESYS_ImportProjectSchematicObjectStyle",
+    "ESYS_ImportProjectViaSolderMaskExpansion",
+    "ESYS_JobState",
+    "ESYS_LeftPanelTab",
+    "ESYS_LibraryFileImportMode",
+    "ESYS_LogType",
+    "ESYS_NetlistType",
+    "ESYS_ProgressBarAction",
+    "ESYS_RightPanelTab",
+    "ESYS_ShortcutKeyEffectiveEditorDocumentType",
+    "ESYS_ShortcutKeyEffectiveEditorScene",
+    "ESYS_StartPageQuickStartItem",
+    "ESYS_Theme",
+    "ESYS_ToastMessageType",
+    "ESYS_Unit",
+    "ESYS_WindowEventType",
+    "ESYS_WindowOpenTarget",
+    "EditingConfig",
+    "FilterMatchMode",
+    "FilteringConfig",
+    "FixedColumnConfig",
+    "FlexItemProps",
+    "FlexProps",
+    "GridItemProps",
+    "GridProps",
+    "IAutoRouteBoardSources",
+    "IDMT_BoardItem",
+    "IDMT_BriefProjectItem",
+    "IDMT_CreateSplitScreenResult",
+    "IDMT_EditorDocumentItem",
+    "IDMT_EditorSplitScreenItem",
+    "IDMT_EditorTabItem",
+    "IDMT_FolderItem",
+    "IDMT_FolderTreeItem",
+    "IDMT_IndicatorMarkerColor",
+    "IDMT_IndicatorMarkerShape",
+    "IDMT_PanelItem",
+    "IDMT_PcbItem",
+    "IDMT_ProjectItem",
+    "IDMT_SchematicItem",
+    "IDMT_SchematicPageItem",
+    "IDMT_SchematicPageTitleBlockData",
+    "IDMT_SchematicPageTitleBlockItem",
+    "IDMT_SourceBoardAddOptions",
+    "IDMT_SourceBoardAddResult",
+    "IDMT_SourceBoardGetAllOptions",
+    "IDMT_SourceBoardGetOptions",
+    "IDMT_SourceBoardRemoveOptions",
+    "IDMT_SourceBoardRemoveResult",
+    "IDMT_SourcePcbAddOptions",
+    "IDMT_SourcePcbAddResult",
+    "IDMT_SourcePcbRemoveOptions",
+    "IDMT_SourcePcbRemoveResult",
+    "IDMT_SourcePcbUpdateOptions",
+    "IDMT_SourcePcbUpdateResult",
+    "IDMT_SourceProjectCloseVirtualOptions",
+    "IDMT_SourceProjectCloseVirtualResult",
+    "IDMT_SourceProjectVirtualOpenOptions",
+    "IDMT_SourceProjectVirtualOpenResult",
+    "IDMT_SourceProjectVirtualOpenedItem",
+    "IDMT_SourceSchematicAddPageOptions",
+    "IDMT_SourceSchematicAddPageResult",
+    "IDMT_SourceSchematicAddSchematicOptions",
+    "IDMT_SourceSchematicAddSchematicResult",
+    "IDMT_SourceSchematicGrid",
+    "IDMT_SourceSchematicRemovePageOptions",
+    "IDMT_SourceSchematicRemovePageResult",
+    "IDMT_SourceSchematicRemoveSchematicOptions",
+    "IDMT_SourceSchematicRemoveSchematicResult",
+    "IDMT_SourceSchematicUpdatePageOptions",
+    "IDMT_SourceSchematicUpdatePageResult",
+    "IDMT_TeamItem",
+    "IDMT_TeamTreeItem",
+    "IDMT_ViewportBounds",
+    "IDMT_WorkspaceItem",
+    "IDMT_WorkspaceTreeItem",
+    "IDMT_WorkspaceTreeProjectItem",
+    "ILIB_3DModelItem",
+    "ILIB_3DModelSearchItem",
+    "ILIB_CbbItem",
+    "ILIB_CbbSearchItem",
+    "ILIB_ClassificationIndex",
+    "ILIB_ClassificationNameInfo",
+    "ILIB_ClassificationNode",
+    "ILIB_ClassificationRef",
+    "ILIB_ClassificationTreeNode",
+    "ILIB_DeviceAssociation",
+    "ILIB_DeviceAssociationItem",
+    "ILIB_DeviceAssociationItemIndex",
+    "ILIB_DeviceBatchSearchFootprint",
+    "ILIB_DeviceBatchSearchGroup",
+    "ILIB_DeviceBatchSearchItem",
+    "ILIB_DeviceBatchSearchOptions",
+    "ILIB_DeviceBatchSearchQuery",
+    "ILIB_DeviceBatchSearchSymbol",
+    "ILIB_DeviceExtendPropertyItem",
+    "ILIB_DeviceItem",
+    "ILIB_DeviceModifyAssociation",
+    "ILIB_DeviceModifyProperty",
+    "ILIB_DevicePropertiesForSearch",
+    "ILIB_DeviceSearchItem",
+    "ILIB_ExtendLibrary3DModelFunctions",
+    "ILIB_ExtendLibraryCbbFunctions",
+    "ILIB_ExtendLibraryClassificationIndex",
+    "ILIB_ExtendLibraryDeviceFunctions",
+    "ILIB_ExtendLibraryFootprintFunctions",
+    "ILIB_ExtendLibraryFunctions",
+    "ILIB_ExtendLibraryItem",
+    "ILIB_ExtendLibraryItemIndex",
+    "ILIB_ExtendLibrarySearchResultDataLine",
+    "ILIB_ExtendLibrarySymbolFunctions",
+    "ILIB_ExtendLibraryUserIndex",
+    "ILIB_FootprintGeometry",
+    "ILIB_FootprintItem",
+    "ILIB_FootprintModel3D",
+    "ILIB_FootprintPadGeometry",
+    "ILIB_FootprintPropertiesForSearch",
+    "ILIB_FootprintRenderImageSource",
+    "ILIB_FootprintSearchItem",
+    "ILIB_FootprintWizardAxialParams",
+    "ILIB_FootprintWizardBgaParams",
+    "ILIB_FootprintWizardChipArrayParams",
+    "ILIB_FootprintWizardChipParams",
+    "ILIB_FootprintWizardCommonParams",
+    "ILIB_FootprintWizardCustomPasteMask",
+    "ILIB_FootprintWizardDfn4Params",
+    "ILIB_FootprintWizardDipParams",
+    "ILIB_FootprintWizardECapParams",
+    "ILIB_FootprintWizardHeaderHParams",
+    "ILIB_FootprintWizardHeaderVParams",
+    "ILIB_FootprintWizardQfnParams",
+    "ILIB_FootprintWizardQfpParams",
+    "ILIB_FootprintWizardRadialParams",
+    "ILIB_FootprintWizardSodParams",
+    "ILIB_FootprintWizardSoicSopParams",
+    "ILIB_FootprintWizardSot223Params",
+    "ILIB_FootprintWizardSot23Params",
+    "ILIB_FootprintWizardThermalPad",
+    "ILIB_FootprintWizardToDpakParams",
+    "ILIB_LibraryFileImportResult",
+    "ILIB_LibraryInfo",
+    "ILIB_LibraryItem",
+    "ILIB_PanelLibraryItem",
+    "ILIB_PanelLibrarySearchItem",
+    "ILIB_RegisterExtendLibraryFunctions",
+    "ILIB_RegisterExtendLibraryProps",
+    "ILIB_SimulationModelDataProps",
+    "ILIB_SimulationModelFileProps",
+    "ILIB_SimulationModelItem",
+    "ILIB_SimulationModelModifyProps",
+    "ILIB_SimulationModelSearchItem",
+    "ILIB_SymbolGeometry",
+    "ILIB_SymbolItem",
+    "ILIB_SymbolPinGeometry",
+    "ILIB_SymbolPropertiesForSearch",
+    "ILIB_SymbolRenderImageSource",
+    "ILIB_SymbolSearchItem",
+    "ILIB_SymbolTextAnchor",
+    "ILIB_SymbolWizardCommonParams",
+    "ILIB_SymbolWizardDipParams",
+    "ILIB_SymbolWizardQfpParams",
+    "ILIB_SymbolWizardSipParams",
+    "IPCB_3DPreviewCameraPose",
+    "IPCB_3DPreviewClearcoatOverride",
+    "IPCB_3DPreviewEngineInfo",
+    "IPCB_3DPreviewEnvironmentLightingConfig",
+    "IPCB_3DPreviewEnvironmentLightingParams",
+    "IPCB_3DPreviewFabricationModulation",
+    "IPCB_3DPreviewFabricationModulationConfig",
+    "IPCB_3DPreviewIBLSoftboxConfig",
+    "IPCB_3DPreviewLightingConfig",
+    "IPCB_3DPreviewLightingSnapshot",
+    "IPCB_3DPreviewLinearColor",
+    "IPCB_3DPreviewMaterialOverrideConfig",
+    "IPCB_3DPreviewMetalOverride",
+    "IPCB_3DPreviewPlaneFillLightConfig",
+    "IPCB_3DPreviewPlaneLighting",
+    "IPCB_3DPreviewPlaneLightingConfig",
+    "IPCB_3DPreviewPlanePbrMaterial",
+    "IPCB_3DPreviewShadowConfig",
+    "IPCB_3DPreviewShadowParams",
+    "IPCB_3DPreviewToneMappingParams",
+    "IPCB_AutoJobProgress",
+    "IPCB_AutoJobSnapshot",
+    "IPCB_AutoLayoutIterationData",
+    "IPCB_AutoLayoutResult",
+    "IPCB_AutoRouteEngineConfig",
+    "IPCB_AutoRouteIterationData",
+    "IPCB_AutoRouteLayerOption",
+    "IPCB_AutoRouteNetClass",
+    "IPCB_AutoRoutePairClass",
+    "IPCB_AutoRoutingProps",
+    "IPCB_AutoRoutingResult",
+    "IPCB_BBox",
+    "IPCB_BomPropertiesTableColumns",
+    "IPCB_CanvasOriginOffset",
+    "IPCB_CommandGroupResult",
+    "IPCB_ComplexPolygon",
+    "IPCB_DfmAvailability",
+    "IPCB_DfmCheckOptions",
+    "IPCB_DfmCheckResult",
+    "IPCB_DfmIssue",
+    "IPCB_DfmRule",
+    "IPCB_DifferentialPairItem",
+    "IPCB_DiscretizeOptions",
+    "IPCB_DiscretizedPoint",
+    "IPCB_DocumentBBox",
+    "IPCB_DrcCheckDetailedOptions",
+    "IPCB_DrcResult",
+    "IPCB_DrcViolation",
+    "IPCB_EqualLengthNetGroupItem",
+    "IPCB_FanoutOptions",
+    "IPCB_FanoutResult",
+    "IPCB_FindPrimitivesOptions",
+    "IPCB_LayerItem",
+    "IPCB_LayerModifyOptions",
+    "IPCB_ManufactureDataBomFilterOption",
+    "IPCB_ManufactureDataGerberDigitalFormat",
+    "IPCB_ManufactureDataGerberLayerConfig",
+    "IPCB_ManufactureDataGerberOtherOptions",
+    "IPCB_ManufactureDataLayerSelection",
+    "IPCB_ManufactureDataObjectConfig",
+    "IPCB_ManufactureDataOdbOtherData",
+    "IPCB_ManufactureDataPdfContentConfig",
+    "IPCB_ManufactureDataPdfGraphPageConfig",
+    "IPCB_ManufactureDataPdfWatermarkFontSize",
+    "IPCB_ManufactureDataPdfWatermarkFontStyle",
+    "IPCB_ManufactureDataPdfWatermarkOptions",
+    "IPCB_ManufactureDataPdfWatermarkStyleConfig",
+    "IPCB_NetClassItem",
+    "IPCB_NetInfo",
+    "IPCB_PadPairGroupItem",
+    "IPCB_PadPairMinWireLengthItem",
+    "IPCB_Point",
+    "IPCB_Polygon",
+    "IPCB_Primitive",
+    "IPCB_PrimitiveAPI",
+    "IPCB_PrimitiveArc",
+    "IPCB_PrimitiveArcModifyOptions",
+    "IPCB_PrimitiveAttribute",
+    "IPCB_PrimitiveAttributeModifyOptions",
+    "IPCB_PrimitiveBBox",
+    "IPCB_PrimitiveComponent",
+    "IPCB_PrimitiveComponentFootprintLibraryItem",
+    "IPCB_PrimitiveComponentLibraryItem",
+    "IPCB_PrimitiveComponentLibraryItemInfo",
+    "IPCB_PrimitiveComponentModifyOptions",
+    "IPCB_PrimitiveComponentPad",
+    "IPCB_PrimitiveComponentPadInfo",
+    "IPCB_PrimitiveDimension",
+    "IPCB_PrimitiveDimensionModifyOptions",
+    "IPCB_PrimitiveFill",
+    "IPCB_PrimitiveFillModifyOptions",
+    "IPCB_PrimitiveImage",
+    "IPCB_PrimitiveImageModifyOptions",
+    "IPCB_PrimitiveLine",
+    "IPCB_PrimitiveLineModifyOptions",
+    "IPCB_PrimitiveObject",
+    "IPCB_PrimitiveObjectModifyOptions",
+    "IPCB_PrimitivePad",
+    "IPCB_PrimitivePadHeatWelding",
+    "IPCB_PrimitivePadModifyOptions",
+    "IPCB_PrimitivePolyline",
+    "IPCB_PrimitivePolylineModifyOptions",
+    "IPCB_PrimitivePour",
+    "IPCB_PrimitivePourModifyOptions",
+    "IPCB_PrimitivePoured",
+    "IPCB_PrimitivePouredPourFill",
+    "IPCB_PrimitiveRegion",
+    "IPCB_PrimitiveRegionModifyOptions",
+    "IPCB_PrimitiveSolderMaskAndPasteMaskExpansion",
+    "IPCB_PrimitiveString",
+    "IPCB_PrimitiveStringModifyOptions",
+    "IPCB_PrimitiveSummary",
+    "IPCB_PrimitiveVia",
+    "IPCB_PrimitiveViaModifyOptions",
+    "IPCB_Ratline",
+    "IPCB_RatlineQueryOptions",
+    "IPCB_RayTracerBackgroundConfig",
+    "IPCB_RayTracerLightConfig",
+    "IPCB_RayTracerMaterialConfig",
+    "IPCB_RayTracerPcbMaterialConfig",
+    "IPCB_RayTracerRenderConfigurations",
+    "IPCB_RayTracerRendererConfig",
+    "IPCB_RayTracerSceneElement",
+    "IPCB_RayTracerSceneElementTransform",
+    "IPCB_RayTracerTexture",
+    "IPCB_Stackup",
+    "IPCB_StackupLayer",
+    "IPCB_ViolationBase",
+    "ISCH_AssemblyVariantsConfig",
+    "ISCH_BomFilterRule",
+    "ISCH_CanvasPoint",
+    "ISCH_CbbInfo",
+    "ISCH_CbbSchematicPageRef",
+    "ISCH_CbbSymbolInfo",
+    "ISCH_CbbSymbolRef",
+    "ISCH_DocumentAutoLayoutOptions",
+    "ISCH_DocumentAutoRoutingOptions",
+    "ISCH_DocumentBBox",
+    "ISCH_DocumentComponentOverlap",
+    "ISCH_DocumentComponentOverlapResult",
+    "ISCH_DocumentGetElementsInRegionOptions",
+    "ISCH_DocumentOverlapComponent",
+    "ISCH_DocumentRegionElement",
+    "ISCH_DocumentRegionGeometry",
+    "ISCH_DocumentRenderRegionOptions",
+    "ISCH_DocumentWaitForAllDocsConsistentDocDetail",
+    "ISCH_DocumentWaitForAllDocsConsistentParams",
+    "ISCH_DocumentWaitForAllDocsConsistentResult",
+    "ISCH_DrcError",
+    "ISCH_DrcErrorPrimitive",
+    "ISCH_ExportDocumentObjectSpecificParams",
+    "ISCH_ExportDocumentSize",
+    "ISCH_ExportDocumentTypeSpecificParams",
+    "ISCH_ExportPngResolution",
+    "ISCH_LibraryObjectInfo",
+    "ISCH_NetInfo",
+    "ISCH_Primitive",
+    "ISCH_PrimitiveAPI",
+    "ISCH_PrimitiveArc",
+    "ISCH_PrimitiveArcModifyOptions",
+    "ISCH_PrimitiveAttribute",
+    "ISCH_PrimitiveAttributeModifyOptions",
+    "ISCH_PrimitiveBBox",
+    "ISCH_PrimitiveBus",
+    "ISCH_PrimitiveBusModifyOptions",
+    "ISCH_PrimitiveCbbSymbolComponent",
+    "ISCH_PrimitiveCircle",
+    "ISCH_PrimitiveCircleModifyOptions",
+    "ISCH_PrimitiveComponent",
+    "ISCH_PrimitiveComponentDeviceRef",
+    "ISCH_PrimitiveComponentModifyOptions",
+    "ISCH_PrimitiveComponentPin",
+    "ISCH_PrimitiveComponentPropertyMap",
+    "ISCH_PrimitiveComponentRef",
+    "ISCH_PrimitiveComponentSymbolRef",
+    "ISCH_PrimitiveObject",
+    "ISCH_PrimitiveObjectModifyOptions",
+    "ISCH_PrimitivePin",
+    "ISCH_PrimitivePinModifyOptions",
+    "ISCH_PrimitivePolygon",
+    "ISCH_PrimitivePolygonModifyOptions",
+    "ISCH_PrimitiveRectangle",
+    "ISCH_PrimitiveRectangleModifyOptions",
+    "ISCH_PrimitiveText",
+    "ISCH_PrimitiveTextModifyOptions",
+    "ISCH_PrimitiveWire",
+    "ISCH_PrimitiveWireModifyOptions",
+    "ISCH_ProjectNetInfo",
+    "ISCH_SourceDocumentFunctionGroup",
+    "ISCH_SourceDocumentPersistState",
+    "ISCH_SourceDocumentRemoveFunctionGroupOptions",
+    "ISCH_SourceDocumentRemoveFunctionGroupResult",
+    "ISCH_SourceDocumentTransformFunctionGroupOptions",
+    "ISCH_SourceDocumentTransformFunctionGroupResult",
+    "ISCH_SourceDocumentWaitPersistOptions",
+    "ISCH_SourceDrcCheckResult",
+    "ISCH_SourceDrcViolation",
+    "ISCH_SourceError",
+    "ISCH_SourceIdentity",
+    "ISCH_SourceNetConnection",
+    "ISCH_SourceNetConnectionsResult",
+    "ISCH_SourceNetlistGetNetlistInRegionOptions",
+    "ISCH_SourceNetlistNet",
+    "ISCH_SourceNetlistNetFlag",
+    "ISCH_SourceNetlistNetPin",
+    "ISCH_SourceNetlistRegionResult",
+    "ISCH_SourcePinGeometryItem",
+    "ISCH_SourcePinGetGeometryOptions",
+    "ISCH_SourcePinNoConnectOptions",
+    "ISCH_SourcePinNoConnectResult",
+    "ISCH_SourcePrimitiveArcAddOptions",
+    "ISCH_SourcePrimitiveAttributeAddNetLabelOptions",
+    "ISCH_SourcePrimitiveAttributeNetLabelResult",
+    "ISCH_SourcePrimitiveAttributeUpdateNetLabelOptions",
+    "ISCH_SourcePrimitiveCircleAddOptions",
+    "ISCH_SourcePrimitiveComponentAddFromLibraryFileOptions",
+    "ISCH_SourcePrimitiveComponentAddNetFlagOptions",
+    "ISCH_SourcePrimitiveComponentAddOptions",
+    "ISCH_SourcePrimitiveComponentAddResult",
+    "ISCH_SourcePrimitiveComponentDetail",
+    "ISCH_SourcePrimitiveComponentGetOptions",
+    "ISCH_SourcePrimitiveComponentPinItem",
+    "ISCH_SourcePrimitiveComponentRemoveOptions",
+    "ISCH_SourcePrimitiveComponentRemoveResult",
+    "ISCH_SourcePrimitiveComponentReplaceOptions",
+    "ISCH_SourcePrimitiveComponentUpdateAttributeOptions",
+    "ISCH_SourcePrimitiveComponentUpdateAttributeResult",
+    "ISCH_SourcePrimitiveComponentUpdateOptions",
+    "ISCH_SourcePrimitiveIdOptions",
+    "ISCH_SourcePrimitivePolygonAddOptions",
+    "ISCH_SourcePrimitiveRectangleAddOptions",
+    "ISCH_SourcePrimitiveResult",
+    "ISCH_SourcePrimitiveTextAddOptions",
+    "ISCH_SourcePrimitiveWireAddOptions",
+    "ISCH_SourcePrimitiveWireAddResult",
+    "ISCH_SourcePrimitiveWireRemovePinWiresOptions",
+    "ISCH_SourcePrimitiveWireRemovePinWiresResult",
+    "ISCH_SourceRegion",
+    "ISCH_WireInfo",
+    "ISPCB_SourcePrimitiveComponentAddFromLibraryFileOptions",
+    "ISPCB_SourcePrimitiveComponentAddResult",
+    "ISPCB_SourcePrimitiveResult",
+    "ISYS_ClientUrlRequestOptions",
+    "ISYS_ComparisonResponse",
+    "ISYS_DialogSelectOption",
+    "ISYS_DialogShowInputOptions",
+    "ISYS_ExtensionExternalApiIndex",
+    "ISYS_ExtensionRegisteredExternalApis",
+    "ISYS_ExternalApiHelp",
+    "ISYS_ExternalApiRegistration",
+    "ISYS_FileManagerCbbFileOptions",
+    "ISYS_FileManagerDocumentFootprintSourceItem",
+    "ISYS_FileManagerImportProjectOptions",
+    "ISYS_FileManagerImportProjectSaveToExistingProject",
+    "ISYS_FileManagerImportProjectSaveToNewProject",
+    "ISYS_FileManagerImportProjectSaveToOfflineClient",
+    "ISYS_FileManagerLibrariesImportOptions",
+    "ISYS_FileSystemFileList",
+    "ISYS_FileSystemFolderFileItem",
+    "ISYS_HeaderMenuInsertSystemMenuItemOptions",
+    "ISYS_HeaderMenuRemoveSystemMenuItemOptions",
+    "ISYS_HeaderMenuSub1MenuItem",
+    "ISYS_HeaderMenuSub2MenuItem",
+    "ISYS_HeaderMenuTopMenuItem",
+    "ISYS_HeaderMenus",
+    "ISYS_HelpAudienceEntry",
+    "ISYS_HelpClassSummary",
+    "ISYS_HelpData",
+    "ISYS_HelpMethodDetail",
+    "ISYS_IFrameOpenOptions",
+    "ISYS_JobHandle",
+    "ISYS_JobLogEntry",
+    "ISYS_JobStatus",
+    "ISYS_LanguageKeyValuePairs",
+    "ISYS_LogFindAttr",
+    "ISYS_LogFindCondition",
+    "ISYS_LogLine",
+    "ISYS_MathBBox",
+    "ISYS_MathPoint",
+    "ISYS_MathPolygonWithHoles",
+    "ISYS_MessageBusTask",
+    "ISYS_MultilingualLanguagesData",
+    "ISYS_ProgressBarEventProps",
+    "ISYS_RightClickMenuItem",
+    "ISYS_ShortcutKeyData",
+    "ISYS_ToolNetlistComparisonItem",
+    "ISYS_ToolNetlistSource",
+    "ISYS_ToolPcbComparisonOptions",
+    "ISYS_ToolPcbSource",
+    "ISYS_UserInfo",
+    "ISYS_ViewportSize",
+    "ISYS_WindowAddEventListenerOptions",
+    "ISYS_WindowEventListenerRemovableObject",
+    "IconProps",
+    "ImageProps",
+    "InputEditConfig",
+    "InputProps",
+    "KeyboardConfig",
+    "LIB_3DModel",
+    "LIB_Cbb",
+    "LIB_Classification",
+    "LIB_Device",
+    "LIB_Footprint",
+    "LIB_LibrariesList",
+    "LIB_PanelLibrary",
+    "LIB_SelectControl",
+    "LIB_SimulationModel",
+    "LIB_Symbol",
+    "ListChildren",
+    "ListProps",
+    "ModalProps",
+    "NetportDeviceName",
+    "NumberEditConfig",
+    "PCB_3DPreview",
+    "PCB_Dfm",
+    "PCB_Document",
+    "PCB_Drc",
+    "PCB_Event",
+    "PCB_Layer",
+    "PCB_ManufactureData",
+    "PCB_MathPolygon",
+    "PCB_Net",
+    "PCB_Primitive",
+    "PCB_PrimitiveArc",
+    "PCB_PrimitiveAttribute",
+    "PCB_PrimitiveComponent",
+    "PCB_PrimitiveDimension",
+    "PCB_PrimitiveFill",
+    "PCB_PrimitiveImage",
+    "PCB_PrimitiveLine",
+    "PCB_PrimitiveObject",
+    "PCB_PrimitivePad",
+    "PCB_PrimitivePolyline",
+    "PCB_PrimitivePour",
+    "PCB_PrimitivePoured",
+    "PCB_PrimitiveRegion",
+    "PCB_PrimitiveString",
+    "PCB_PrimitiveVia",
+    "PCB_RayTracerEngine",
+    "PCB_SelectControl",
+    "PNL_Document",
+    "RadioGroupProps",
+    "RadioItem",
+    "RowMetaConfig",
+    "SCH_Document",
+    "SCH_Drc",
+    "SCH_Event",
+    "SCH_ManufactureData",
+    "SCH_Netlist",
+    "SCH_Primitive",
+    "SCH_PrimitiveArc",
+    "SCH_PrimitiveAttribute",
+    "SCH_PrimitiveBus",
+    "SCH_PrimitiveCircle",
+    "SCH_PrimitiveComponent",
+    "SCH_PrimitiveObject",
+    "SCH_PrimitivePin",
+    "SCH_PrimitivePolygon",
+    "SCH_PrimitiveRectangle",
+    "SCH_PrimitiveText",
+    "SCH_PrimitiveWire",
+    "SCH_SelectControl",
+    "SCH_SimulationEngine",
+    "SCH_SourceDocument",
+    "SCH_SourcePin",
+    "SCH_SourcePrimitiveArc",
+    "SCH_SourcePrimitiveAttribute",
+    "SCH_SourcePrimitiveCircle",
+    "SCH_SourcePrimitiveComponent",
+    "SCH_SourcePrimitivePolygon",
+    "SCH_SourcePrimitiveRectangle",
+    "SCH_SourcePrimitiveText",
+    "SCH_SourcePrimitiveWire",
+    "SCH_Utils",
+    "SYS_ApiError",
+    "SYS_ClientUrl",
+    "SYS_Dialog",
+    "SYS_Environment",
+    "SYS_Event",
+    "SYS_ExternalApi",
+    "SYS_FileManager",
+    "SYS_FileSystem",
+    "SYS_FontManager",
+    "SYS_FormatConversion",
+    "SYS_HeaderMenu",
+    "SYS_Help",
+    "SYS_I18n",
+    "SYS_IFrame",
+    "SYS_LoadingAndProgressBar",
+    "SYS_Log",
+    "SYS_Math",
+    "SYS_Message",
+    "SYS_MessageBox",
+    "SYS_MessageBus",
+    "SYS_PanelControl",
+    "SYS_RightClickMenu",
+    "SYS_Setting",
+    "SYS_ShortcutKey",
+    "SYS_Storage",
+    "SYS_Timer",
+    "SYS_ToastMessage",
+    "SYS_Tool",
+    "SYS_Unit",
+    "SYS_WebSocket",
+    "SYS_Window",
+    "SchToolBarDeviceName",
+    "ScrollerProps",
+    "SelectEditConfig",
+    "SelectListItem",
+    "SelectOption",
+    "SelectProps",
+    "SelectionConfig",
+    "Serializable",
+    "SerializablePrimitive",
+    "SliderProps",
+    "SlotProps",
+    "SortOrder",
+    "SortState",
+    "SortingConfig",
+    "StyleProps",
+    "TDMT_SourceProjectDocumentTree",
+    "TLIB_FootprintWizardDimension",
+    "TLIB_FootprintWizardParams",
+    "TLIB_SymbolWizardParams",
+    "TPCB_3DPreviewToneMappingMode",
+    "TPCB_FanoutType",
+    "TPCB_LayerTypesOfInnerLayer",
+    "TPCB_LayersInTheSelectable",
+    "TPCB_LayersOfComponent",
+    "TPCB_LayersOfCopper",
+    "TPCB_LayersOfCustom",
+    "TPCB_LayersOfDimension",
+    "TPCB_LayersOfFill",
+    "TPCB_LayersOfImage",
+    "TPCB_LayersOfInner",
+    "TPCB_LayersOfLine",
+    "TPCB_LayersOfObject",
+    "TPCB_LayersOfPad",
+    "TPCB_LayersOfRegion",
+    "TPCB_PolygonSourceArray",
+    "TPCB_PrimitiveDimensionCoordinateSet",
+    "TPCB_PrimitivePadHole",
+    "TPCB_PrimitivePadShape",
+    "TPCB_PrimitiveSpecialPadShape",
+    "TSYS_ComparisonErrorCode",
+    "TSYS_FileManagerImportProjectSaveTo",
+    "TSYS_MathPolygonGroup",
+    "TSYS_MathPolygonInput",
+    "TSYS_ShortcutKeys",
+    "TextAreaProps",
+    "TextProps",
+    "TextareaEditConfig",
+    "ValidationRule",
+    "VirtualScrollConfig",
+    "eda"
+  ],
+  "classes": {
+    "DMT_EditorControl": [
+      "activateDocument",
+      "activateSplitScreen",
+      "closeDocument",
+      "createSplitScreen",
+      "generateIndicatorMarkers",
+      "getCurrentRenderedAreaImage",
+      "getDocumentReadyState",
+      "getSplitScreenIdByTabId",
+      "getSplitScreenTree",
+      "getTabsBySplitScreenId",
+      "mergeAllDocumentFromSplitScreen",
+      "moveDocumentToSplitScreen",
+      "openDocument",
+      "openLibraryDocument",
+      "openPcb2DPreview",
+      "openPcb3DPreview",
+      "removeIndicatorMarkers",
+      "tileAllDocumentToSplitScreen",
+      "waitForDocumentReady",
+      "zoomTo",
+      "zoomToAllPrimitives",
+      "zoomToRegion",
+      "zoomToSelectedPrimitives"
+    ],
+    "DMT_Pcb": [
+      "copyPcb",
+      "createPcb",
+      "deletePcb",
+      "getAllPcbsInfo",
+      "getCurrentPcbInfo",
+      "getPcbInfo",
+      "modifyPcbName"
+    ],
+    "DMT_Project": [
+      "copyProject",
+      "createProject",
+      "deleteProject",
+      "getAllProjectsUuid",
+      "getCurrentProjectInfo",
+      "getProjectInfo",
+      "getReadyState",
+      "modifyProjectCollaborationMode",
+      "modifyProjectDescription",
+      "modifyProjectFriendlyName",
+      "moveProject",
+      "moveProjectToFolder",
+      "openProject",
+      "waitForReady"
+    ],
+    "DMT_Schematic": [
+      "copySchematic",
+      "copySchematicPage",
+      "createSchematic",
+      "createSchematicPage",
+      "deleteSchematic",
+      "deleteSchematicPage",
+      "getAllSchematicPagesInfo",
+      "getAllSchematicsInfo",
+      "getCurrentSchematicAllSchematicPagesInfo",
+      "getCurrentSchematicInfo",
+      "getCurrentSchematicPageInfo",
+      "getSchematicInfo",
+      "getSchematicPageInfo",
+      "modifySchematicName",
+      "modifySchematicPageName",
+      "modifySchematicPageTitleBlock",
+      "reorderSchematicPages"
+    ],
+    "LIB_Device": [
+      "batchSearchDevices",
+      "copy",
+      "create",
+      "delete",
+      "get",
+      "getByLcscIds",
+      "modify",
+      "search",
+      "searchByProperties"
+    ],
+    "LIB_Symbol": [
+      "copy",
+      "create",
+      "delete",
+      "generateSymbolByWizard",
+      "get",
+      "getDocumentSource",
+      "getGeometry",
+      "getRenderImage",
+      "modify",
+      "openInEditor",
+      "search",
+      "searchByProperties",
+      "updateDocumentSource"
+    ],
+    "PCB_Document": [
+      "autoLayout",
+      "autoRouting",
+      "beginCommandGroup",
+      "cancelAutoJob",
+      "clearRouting",
+      "commitCommandGroup",
+      "convertCanvasOriginToDataOrigin",
+      "convertDataOriginToCanvasOrigin",
+      "fanout",
+      "getAutoJobLog",
+      "getAutoJobStatus",
+      "getCalculatingRatlineStatus",
+      "getCanvasOrigin",
+      "getCurrentFilterConfiguration",
+      "getPrimitiveAtPoint",
+      "getPrimitivesInRegion",
+      "getRatlines",
+      "importAutoLayoutJsonFile",
+      "importAutoRouteJsonFile",
+      "importAutoRouteSesFile",
+      "importChanges",
+      "navigateToCoordinates",
+      "navigateToRegion",
+      "redoLastCommandGroup",
+      "rollbackCommandGroup",
+      "save",
+      "setCanvasOrigin",
+      "startAutoLayout",
+      "startAutoRouting",
+      "startCalculatingRatline",
+      "stopCalculatingRatline",
+      "undoLastCommandGroup",
+      "zoomToBoardOutline"
+    ],
+    "PCB_Drc": [
+      "addNetToEqualLengthNetGroup",
+      "addNetToNetClass",
+      "addPadPairToPadPairGroup",
+      "check",
+      "checkDetailed",
+      "createDifferentialPair",
+      "createEqualLengthNetGroup",
+      "createNetClass",
+      "createPadPairGroup",
+      "deleteDifferentialPair",
+      "deleteEqualLengthNetGroup",
+      "deleteNetClass",
+      "deletePadPairGroup",
+      "deleteRuleConfiguration",
+      "getAllDifferentialPairs",
+      "getAllEqualLengthNetGroups",
+      "getAllNetClasses",
+      "getAllPadPairGroups",
+      "getAllRuleConfigurations",
+      "getCurrentRuleConfiguration",
+      "getCurrentRuleConfigurationName",
+      "getDefaultRuleConfigurationName",
+      "getDrcResult",
+      "getNetByNetRules",
+      "getNetRules",
+      "getPadPairGroupMinWireLength",
+      "getRegionRules",
+      "getRuleConfiguration",
+      "modifyDifferentialPairName",
+      "modifyDifferentialPairNegativeNet",
+      "modifyDifferentialPairPositiveNet",
+      "modifyEqualLengthNetGroupName",
+      "modifyNetClassName",
+      "modifyPadPairGroupName",
+      "overwriteCurrentRuleConfiguration",
+      "overwriteNetByNetRules",
+      "overwriteNetRules",
+      "overwriteRegionRules",
+      "removeNetFromEqualLengthNetGroup",
+      "removeNetFromNetClass",
+      "removePadPairFromPadPairGroup",
+      "renameRuleConfiguration",
+      "saveRuleConfiguration",
+      "setAsDefaultRuleConfiguration"
+    ],
+    "PCB_Layer": [
+      "addCustomLayer",
+      "getAllLayers",
+      "getStackup",
+      "lockLayer",
+      "modifyLayer",
+      "removeLayer",
+      "selectLayer",
+      "setInactiveLayerDisplayMode",
+      "setInactiveLayerTransparency",
+      "setLayerColorConfiguration",
+      "setLayerInvisible",
+      "setLayerVisible",
+      "setPcbType",
+      "setTheNumberOfCopperLayers",
+      "unlockLayer"
+    ],
+    "PCB_ManufactureData": [
+      "deleteBomTemplate",
+      "get3DFile",
+      "get3DShellFile",
+      "get3DShellOrderUrl",
+      "getAltiumDesignerFile",
+      "getAutoLayoutJsonFile",
+      "getAutoRouteJsonFile",
+      "getAutoRouteJsonFileForJRouter",
+      "getBomFile",
+      "getBomTemplateFile",
+      "getBomTemplates",
+      "getComponentsOrderUrl",
+      "getDisaFootprintFile",
+      "getDsnFile",
+      "getDxfConfigFile",
+      "getDxfFile",
+      "getFlyingProbeTestFile",
+      "getGerberFile",
+      "getIdxFile",
+      "getInteractiveBomFile",
+      "getIpc2581CFile",
+      "getIpcD356AFile",
+      "getLayoutOrderUrl",
+      "getManufactureData",
+      "getNetlistFile",
+      "getOpenDatabaseDoublePlusFile",
+      "getPadsFile",
+      "getPcbInfoFile",
+      "getPcbOrderUrl",
+      "getPdfConfigFile",
+      "getPdfFile",
+      "getPickAndPlaceFile",
+      "getSmtComponentsOrderUrl",
+      "getTestPointFile",
+      "importDxfConfigFile",
+      "importPdfConfigFile",
+      "place3DShellOrder",
+      "placeComponentsOrder",
+      "placePcbOrder",
+      "placeSmtComponentsOrder",
+      "uploadBomTemplateFile"
+    ],
+    "PCB_PrimitiveComponent": [
+      "create",
+      "delete",
+      "get",
+      "getAll",
+      "getAllPinsByPrimitiveId",
+      "getAllPrimitiveId",
+      "getAllPropertyNames",
+      "modify",
+      "placeComponentWithMouse",
+      "placeFootprintWithMouse"
+    ],
+    "PCB_PrimitiveVia": [
+      "create",
+      "delete",
+      "get",
+      "getAll",
+      "getAllPrimitiveId",
+      "modify"
+    ],
+    "SCH_Document": [
+      "autoLayout",
+      "autoRouting",
+      "checkComponentOverlaps",
+      "getElementsInRegion",
+      "importChanges",
+      "renderRegion",
+      "save",
+      "waitForAllDocsConsistent"
+    ],
+    "SCH_Drc": [
+      "check"
+    ],
+    "SCH_ManufactureData": [
+      "deleteBomTemplate",
+      "getAltiumDesignerFile",
+      "getAssemblyVariantsConfigs",
+      "getBomFile",
+      "getBomTemplateFile",
+      "getBomTemplates",
+      "getComponentsOrderUrl",
+      "getDisaSymbolFile",
+      "getExportDocumentFile",
+      "getNetlistFile",
+      "getPngFile",
+      "getSimulationNetlistFile",
+      "getSmtComponentsOrderUrl",
+      "getSvgFile",
+      "placeComponentsOrder",
+      "placeSmtComponentsOrder",
+      "uploadBomTemplateFile"
+    ],
+    "SCH_PrimitiveComponent": [
+      "create",
+      "createCbbSymbol",
+      "createNetFlag",
+      "createNetPort",
+      "createShortCircuitFlag",
+      "delete",
+      "get",
+      "getAll",
+      "getAllPinsByPrimitiveId",
+      "getAllPrimitiveId",
+      "getAllPropertyNames",
+      "modify",
+      "placeCbbSchematicPage",
+      "placeComponentWithMouse",
+      "placeSymbolWithMouse",
+      "setNetFlagComponentUuid_AnalogGround",
+      "setNetFlagComponentUuid_Ground",
+      "setNetFlagComponentUuid_Power",
+      "setNetFlagComponentUuid_ProtectGround",
+      "setNetPortComponentUuid_BI",
+      "setNetPortComponentUuid_IN",
+      "setNetPortComponentUuid_OUT"
+    ],
+    "SCH_PrimitiveWire": [
+      "create",
+      "delete",
+      "get",
+      "getAll",
+      "getAllPrimitiveId",
+      "modify"
+    ],
+    "SCH_SourceDocument": [
+      "getFunctionGroups",
+      "getPersistState",
+      "removeFunctionGroup",
+      "transformFunctionGroup",
+      "waitForPersistReady"
+    ],
+    "SCH_SourcePin": [
+      "getGeometry",
+      "setNoConnect"
+    ],
+    "SCH_SourcePrimitiveComponent": [
+      "add",
+      "addNetFlag",
+      "get",
+      "remove",
+      "removeNetFlag",
+      "replace",
+      "update",
+      "updateAttribute"
+    ],
+    "SCH_SourcePrimitiveWire": [
+      "add",
+      "remove",
+      "removePinWires"
+    ],
+    "SYS_Environment": [
+      "getEditorCompliedDate",
+      "getEditorCurrentVersion",
+      "getUserInfo",
+      "isClient",
+      "isEasyEDAProEdition",
+      "isEditorCurrentVersionGreaterThanOrEqual",
+      "isEditorCurrentVersionLessThanOrEqual",
+      "isHalfOfflineMode",
+      "isJLCEDAProEdition",
+      "isOfflineMode",
+      "isOnlineMode",
+      "isProPrivateEdition",
+      "isWeb",
+      "setKeepProjectHasOnlyOneBoard"
+    ],
+    "SYS_FileSystem": [
+      "createDirectoryInFileSystem",
+      "createObjectURL",
+      "deleteFileInFileSystem",
+      "existsPathInFileSystem",
+      "getDocumentsPath",
+      "getEdaPath",
+      "getExtensionFile",
+      "getLibrariesPaths",
+      "getProjectsPaths",
+      "listFilesOfFileSystem",
+      "openReadFileDialog",
+      "openReadFilePathDialog",
+      "openReadFolderPathDialog",
+      "readFileFromFileSystem",
+      "revokeObjectURL",
+      "saveFile",
+      "saveFileToFileSystem"
+    ],
+    "SYS_Timer": [
+      "clearIntervalTimer",
+      "clearTimeoutTimer",
+      "setIntervalTimer",
+      "setTimeoutTimer"
+    ]
+  },
+  "signatures": {
+    "DMT_EditorControl.openDocument": {
+      "isAsync": true,
+      "returns": {
+        "type": "string | undefined"
+      },
+      "params": [
+        {
+          "name": "documentUuid",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "splitScreenId",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
+    "DMT_EditorControl.waitForDocumentReady": {
+      "isAsync": true,
+      "returns": {
+        "type": "boolean"
+      },
+      "params": [
+        {
+          "name": "documentUuidOrTabId",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "timeoutMs",
+          "type": "number",
+          "required": false
+        }
+      ]
+    },
+    "DMT_Pcb.getAllPcbsInfo": {
+      "isAsync": true,
+      "returns": {
+        "type": "Array<IDMT_PcbItem>"
+      },
+      "params": []
+    },
+    "DMT_Project.createProject": {
+      "isAsync": true,
+      "returns": {
+        "type": "string | undefined"
+      },
+      "params": [
+        {
+          "name": "projectFriendlyName",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "projectName",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "teamUuid",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "folderUuid",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "description",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "collaborationMode",
+          "type": "EDMT_ProjectCollaborationMode",
+          "required": false,
+          "enumValues": {
+            "STRICT": 3,
+            "FREE": 1
+          }
+        },
+        {
+          "name": "fileFormat",
+          "type": "EDMT_ProjectFileFormat",
+          "required": false,
+          "enumValues": {
+            "EPRJ2": "eprj2",
+            "EPRJ3": "eprj3"
+          }
+        }
+      ]
+    },
+    "DMT_Project.getAllProjectsUuid": {
+      "isAsync": true,
+      "returns": {
+        "type": "Array<string>"
+      },
+      "params": [
+        {
+          "name": "teamUuid",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "folderUuid",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "workspaceUuid",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
+    "DMT_Project.getCurrentProjectInfo": {
+      "isAsync": true,
+      "returns": {
+        "type": "IDMT_ProjectItem"
+      },
+      "params": []
+    },
+    "DMT_Project.getProjectInfo": {
+      "isAsync": true,
+      "returns": {
+        "type": "IDMT_BriefProjectItem"
+      },
+      "params": [
+        {
+          "name": "projectUuid",
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    "DMT_Project.openProject": {
+      "isAsync": true,
+      "returns": {
+        "type": "boolean"
+      },
+      "params": [
+        {
+          "name": "projectUuid",
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    "DMT_Project.waitForReady": {
+      "isAsync": true,
+      "returns": {
+        "type": "boolean"
+      },
+      "params": [
+        {
+          "name": "projectUuid",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "timeoutMs",
+          "type": "number",
+          "required": false
+        }
+      ]
+    },
+    "DMT_Schematic.getAllSchematicsInfo": {
+      "isAsync": true,
+      "returns": {
+        "type": "Array<IDMT_SchematicItem>"
+      },
+      "params": []
+    },
+    "LIB_Device.getByLcscIds": {
+      "isAsync": true,
+      "returns": {
+        "type": "{}"
+      },
+      "params": [
+        {
+          "name": "lcscIds",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "libraryUuid",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "allowMultiMatch",
+          "type": "T",
+          "required": false
+        }
+      ]
+    },
+    "LIB_Symbol.getGeometry": {
+      "isAsync": true,
+      "returns": {
+        "type": "ILIB_SymbolGeometry"
+      },
+      "params": [
+        {
+          "name": "symbolUuid",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "libraryUuid",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "subPartName",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
+    "PCB_Document.importChanges": {
+      "isAsync": true,
+      "returns": {
+        "type": "boolean"
+      },
+      "params": [
+        {
+          "name": "uuid",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "force",
+          "type": "boolean",
+          "required": false
+        }
+      ]
+    },
+    "PCB_Document.save": {
+      "isAsync": true,
+      "returns": {
+        "type": "boolean"
+      },
+      "params": []
+    },
+    "PCB_Drc.checkDetailed": {
+      "isAsync": true,
+      "returns": {
+        "type": "IPCB_DrcResult"
+      },
+      "params": [
+        {
+          "name": "options",
+          "type": "IPCB_DrcCheckDetailedOptions",
+          "required": false
+        }
+      ]
+    },
+    "PCB_Layer.getStackup": {
+      "isAsync": true,
+      "returns": {
+        "type": "IPCB_Stackup"
+      },
+      "params": []
+    },
+    "PCB_ManufactureData.getGerberFile": {
+      "isAsync": true,
+      "returns": {
+        "type": "File | undefined"
+      },
+      "params": [
+        {
+          "name": "fileName",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "colorSilkscreen",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "name": "unit",
+          "type": "\"mm\" | \"inch\"",
+          "required": false
+        },
+        {
+          "name": "digitalFormat",
+          "type": "IPCB_ManufactureDataGerberDigitalFormat",
+          "required": false
+        },
+        {
+          "name": "other",
+          "type": "IPCB_ManufactureDataGerberOtherOptions",
+          "required": false
+        },
+        {
+          "name": "layers",
+          "type": "Array<IPCB_ManufactureDataGerberLayerConfig>",
+          "required": false
+        },
+        {
+          "name": "objects",
+          "type": "Array<\"Pad\" | \"Via\" | \"Track\" | \"Text\" | \"Image\" | \"Dimension\" | \"BoardOutline\" | \"BoardCutout\" | \"CopperFilled\" | \"SolidRegion\" | \"FPCStiffener\" | \"Line\" | \"PlaneZone\" | \"ComponentProperty\" | \"ComponentSilkscreen\" | \"TearDrop\">",
+          "required": false
+        }
+      ]
+    },
+    "PCB_ManufactureData.getNetlistFile": {
+      "isAsync": true,
+      "returns": {
+        "type": "File | undefined"
+      },
+      "params": [
+        {
+          "name": "fileName",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "netlistType",
+          "type": "ESYS_NetlistType",
+          "required": false,
+          "enumValues": {
+            "ALLEGRO": "Allegro",
+            "PADS": "PADS",
+            "PROTEL2": "Protel2",
+            "JLCEDA_PRO": "JLCEDA",
+            "EASYEDA_PRO": "EasyEDA",
+            "DISA": "DISA",
+            "DISA_SIMULATION": "DSNET"
+          }
+        }
+      ]
+    },
+    "PCB_ManufactureData.getPickAndPlaceFile": {
+      "isAsync": true,
+      "returns": {
+        "type": "File | undefined"
+      },
+      "params": [
+        {
+          "name": "fileName",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "fileType",
+          "type": "\"xlsx\" | \"csv\"",
+          "required": false
+        },
+        {
+          "name": "unit",
+          "type": "\"mm\" | \"mil\"",
+          "required": false
+        }
+      ]
+    },
+    "PCB_PrimitiveComponent.getAll": {
+      "isAsync": true,
+      "returns": {
+        "type": "Array<IPCB_PrimitiveComponent>"
+      },
+      "params": [
+        {
+          "name": "layer",
+          "type": "TPCB_LayersOfComponent",
+          "required": false
+        },
+        {
+          "name": "primitiveLock",
+          "type": "boolean",
+          "required": false
+        }
+      ]
+    },
+    "PCB_PrimitiveVia.getAll": {
+      "isAsync": true,
+      "returns": {
+        "type": "Array<IPCB_PrimitiveVia>"
+      },
+      "params": [
+        {
+          "name": "net",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "primitiveLock",
+          "type": "boolean",
+          "required": false
+        }
+      ]
+    },
+    "SCH_Document.save": {
+      "isAsync": true,
+      "returns": {
+        "type": "boolean"
+      },
+      "params": []
+    },
+    "SCH_Document.waitForAllDocsConsistent": {
+      "isAsync": true,
+      "returns": {
+        "type": "ISCH_DocumentWaitForAllDocsConsistentResult"
+      },
+      "params": [
+        {
+          "name": "params",
+          "type": "ISCH_DocumentWaitForAllDocsConsistentParams",
+          "required": false
+        }
+      ]
+    },
+    "SCH_Drc.check": {
+      "isAsync": true,
+      "returns": {
+        "type": "boolean"
+      },
+      "params": [
+        {
+          "name": "strict",
+          "type": "boolean",
+          "required": true
+        },
+        {
+          "name": "userInterface",
+          "type": "boolean",
+          "required": true
+        },
+        {
+          "name": "includeVerboseError",
+          "type": "false",
+          "required": true
+        }
+      ]
+    },
+    "SCH_ManufactureData.getBomFile": {
+      "isAsync": true,
+      "returns": {
+        "type": "File | undefined"
+      },
+      "params": [
+        {
+          "name": "fileName",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "fileType",
+          "type": "\"xlsx\" | \"csv\"",
+          "required": false
+        },
+        {
+          "name": "template",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "filterOptions",
+          "type": "Array<ISCH_BomFilterRule>",
+          "required": false
+        },
+        {
+          "name": "statistics",
+          "type": "Array<string>",
+          "required": false
+        },
+        {
+          "name": "property",
+          "type": "Array<string>",
+          "required": false
+        },
+        {
+          "name": "columns",
+          "type": "Array<IPCB_BomPropertiesTableColumns>",
+          "required": false
+        },
+        {
+          "name": "assemblyVariantsConfig",
+          "type": "ISCH_AssemblyVariantsConfig",
+          "required": false
+        }
+      ]
+    },
+    "SCH_ManufactureData.getNetlistFile": {
+      "isAsync": true,
+      "returns": {
+        "type": "File | undefined"
+      },
+      "params": [
+        {
+          "name": "fileName",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "netlistType",
+          "type": "ESYS_NetlistType",
+          "required": false,
+          "enumValues": {
+            "ALLEGRO": "Allegro",
+            "PADS": "PADS",
+            "PROTEL2": "Protel2",
+            "JLCEDA_PRO": "JLCEDA",
+            "EASYEDA_PRO": "EasyEDA",
+            "DISA": "DISA",
+            "DISA_SIMULATION": "DSNET"
+          }
+        }
+      ]
+    },
+    "SCH_PrimitiveComponent.getAll": {
+      "isAsync": true,
+      "returns": {
+        "type": "Array<ISCH_PrimitiveComponent>"
+      },
+      "params": [
+        {
+          "name": "componentType",
+          "type": "ESCH_PrimitiveComponentType",
+          "required": false,
+          "enumValues": {
+            "COMPONENT": "part",
+            "DRAWING": "sheet",
+            "NET_FLAG": "netflag",
+            "NET_PORT": "netport",
+            "NON_ELECTRICAL_FLAG": "nonElectrical_symbol",
+            "SHORT_CIRCUIT_FLAG": "short_symbol",
+            "OFF_PAGE_CONNECTOR": "offPageConnector",
+            "DIFFERENTIAL_PAIRS_FLAG": "diffPairsFlag",
+            "CBB_SYMBOL": "block_symbol"
+          }
+        },
+        {
+          "name": "allSchematicPages",
+          "type": "boolean",
+          "required": false
+        }
+      ]
+    },
+    "SCH_PrimitiveWire.getAll": {
+      "isAsync": true,
+      "returns": {
+        "type": "Array<ISCH_PrimitiveWire>"
+      },
+      "params": [
+        {
+          "name": "net",
+          "type": "string | Array<string>",
+          "required": false
+        }
+      ]
+    },
+    "SCH_SourceDocument.waitForPersistReady": {
+      "isAsync": true,
+      "returns": {
+        "type": "{ ok: true; value: T } | { ok: false; error: ISCH_SourceError }"
+      },
+      "params": [
+        {
+          "name": "options",
+          "type": "{ projectId: string } & ISCH_SourceDocumentWaitPersistOptions",
+          "required": true
+        }
+      ]
+    },
+    "SCH_SourcePin.getGeometry": {
+      "isAsync": true,
+      "returns": {
+        "type": "{ ok: true; value: T } | { ok: false; error: ISCH_SourceError }"
+      },
+      "params": [
+        {
+          "name": "options",
+          "type": "ISCH_SourcePinGetGeometryOptions",
+          "required": true
+        }
+      ]
+    },
+    "SCH_SourcePrimitiveComponent.add": {
+      "isAsync": true,
+      "returns": {
+        "type": "{ ok: true; value: T } | { ok: false; error: ISCH_SourceError }"
+      },
+      "params": [
+        {
+          "name": "options",
+          "type": "ISCH_SourcePrimitiveComponentAddOptions",
+          "required": true
+        }
+      ]
+    },
+    "SCH_SourcePrimitiveComponent.get": {
+      "isAsync": true,
+      "returns": {
+        "type": "{ ok: true; value: T } | { ok: false; error: ISCH_SourceError }"
+      },
+      "params": [
+        {
+          "name": "options",
+          "type": "ISCH_SourcePrimitiveComponentGetOptions",
+          "required": true
+        }
+      ]
+    },
+    "SCH_SourcePrimitiveWire.add": {
+      "isAsync": true,
+      "returns": {
+        "type": "{ ok: true; value: T } | { ok: false; error: ISCH_SourceError }"
+      },
+      "params": [
+        {
+          "name": "options",
+          "type": "ISCH_SourcePrimitiveWireAddOptions",
+          "required": true
+        }
+      ]
+    },
+    "SYS_Environment.getEditorCurrentVersion": {
+      "isAsync": false,
+      "returns": {
+        "type": "string"
+      },
+      "params": [
+        {
+          "name": "onlySemantic",
+          "type": "boolean",
+          "required": false
+        }
+      ]
+    },
+    "SYS_Environment.isHalfOfflineMode": {
+      "isAsync": false,
+      "returns": {
+        "type": "boolean"
+      },
+      "params": []
+    },
+    "SYS_FileSystem.getProjectsPaths": {
+      "isAsync": true,
+      "returns": {
+        "type": "Array<string>"
+      },
+      "params": []
+    },
+    "SYS_Timer.setTimeoutTimer": {
+      "isAsync": false,
+      "returns": {
+        "type": "boolean"
+      },
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "timeout",
+          "type": "number",
+          "required": true
+        },
+        {
+          "name": "callFn",
+          "type": "(...args: any) => void",
+          "required": true
+        },
+        {
+          "name": "args",
+          "type": "any",
+          "required": true
+        }
+      ]
+    }
+  }
+}

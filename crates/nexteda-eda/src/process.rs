@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use wait_timeout::ChildExt;
 
 pub(crate) const NORMAL: Duration = Duration::from_secs(30);
-const TESTED: &str = "4.1.123.e61f456f";
+pub(crate) const TESTED: &str = "4.1.123.e61f456f";
 
 /// Keep the application state directory stable across runs for ownership recovery.
 pub struct Adapter {
@@ -96,8 +96,25 @@ fn decode(code: Option<i32>, stdout: &str, stderr: &str) -> Result<Value> {
 }
 
 impl Adapter {
-    /// Probe the editor and acquire exclusive ownership of this adapter state.
-    pub fn connect(state: &Path, executable: Option<&Path>) -> Result<Self> {
+    pub(crate) fn cli_header(&mut self) -> Result<String> {
+        let (rc, help, err) = self.raw(&["--help"], NORMAL)?;
+        ensure!(rc == Some(0), "CLI help failed: {err}");
+        Ok(help
+            .trim_start()
+            .lines()
+            .next()
+            .context("empty CLI header")?
+            .trim()
+            .to_owned())
+    }
+
+    /// Compare static method declarations even for an unvalidated build. Never open a project.
+    pub fn inspect_api(state: &Path, executable: Option<&Path>) -> Result<crate::ApiDrift> {
+        let (mut cli, header) = Self::open_cli(state, executable)?;
+        cli.api_drift(header, false)
+    }
+
+    fn open_cli(state: &Path, executable: Option<&Path>) -> Result<(Self, String)> {
         let executable = discover(executable)?;
         fs::create_dir_all(state)?;
         let state = state.canonicalize()?;
@@ -121,14 +138,28 @@ impl Adapter {
             build: String::new(),
             endpoint: String::new(),
         };
-        let (rc, help, err) = cli.raw(&["--help"], NORMAL)?;
-        ensure!(rc == Some(0), "CLI help failed: {err}");
-        cli.build = version(&help)?.to_owned();
-        ensure!(
-            cli.build == TESTED,
-            "CLI {} needs a validated action template set; supported build {TESTED}",
-            cli.build
-        );
+        let header = cli.cli_header()?;
+        cli.build = version(&header)?.to_owned();
+        Ok((cli, header))
+    }
+
+    /// Probe the editor and acquire exclusive ownership of this adapter state.
+    pub fn connect(state: &Path, executable: Option<&Path>) -> Result<Self> {
+        let (mut cli, header) = Self::open_cli(state, executable)?;
+        if cli.build != TESTED {
+            let refusal = format!(
+                "CLI {} needs a validated action template set; supported build {TESTED}",
+                cli.build
+            );
+            let drift = cli
+                .api_drift(header, true)
+                .with_context(|| format!("{refusal}; API catalog comparison failed"))?;
+            bail!(
+                "{refusal}; API catalog: {} added, {} unlisted; see apiDrift in transactions.jsonl",
+                drift.added.len(),
+                drift.unlisted.len()
+            );
+        }
         let first = cli.command(&["doctor"], NORMAL)?;
         if first["connected"] == true {
             ensure!(

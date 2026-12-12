@@ -8,4 +8,6 @@ mod project;
 pub use project::Project;
 mod actions;
 pub use actions::{Change, Endpoint};
+mod drift;
 mod export;
+pub use drift::ApiDrift;
