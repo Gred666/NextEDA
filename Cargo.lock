@@ -509,6 +509,7 @@ dependencies = [
  "nexteda-protocol",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
