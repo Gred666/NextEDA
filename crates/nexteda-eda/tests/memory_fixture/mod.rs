@@ -7,7 +7,7 @@ use nexteda_protocol::eda::{
     PortFailure, PortOperation, PortResult, Probe, ProjectHandle, VERSION,
 };
 
-use nexteda_eda::EdaPort;
+use nexteda_eda_port::EdaPort;
 
 const READ_ONLY: &str = "source is read-only; fork before editing";
 

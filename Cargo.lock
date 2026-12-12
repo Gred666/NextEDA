@@ -518,6 +518,7 @@ dependencies = [
  "anyhow",
  "base64",
  "csv",
+ "nexteda-eda-port",
  "nexteda-ir",
  "nexteda-protocol",
  "serde",
@@ -527,6 +528,14 @@ dependencies = [
  "uuid",
  "wait-timeout",
  "zip",
+]
+
+[[package]]
+name = "nexteda-eda-port"
+version = "0.1.0"
+dependencies = [
+ "nexteda-ir",
+ "nexteda-protocol",
 ]
 
 [[package]]

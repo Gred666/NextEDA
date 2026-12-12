@@ -1,0 +1,9 @@
+[package]
+name = "nexteda-eda-port"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+nexteda-ir = { path = "../nexteda-ir" }
+nexteda-protocol = { path = "../nexteda-protocol" }
