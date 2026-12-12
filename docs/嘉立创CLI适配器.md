@@ -13,6 +13,16 @@
 | 退出码 | 成功的读写、关闭、导出均为 0。实测 `invoke` 内异常为 1，标准输出仍有错误 JSON，标准错误有诊断。PCB 检出 7 条违规时进程退出码仍为 0。 |
 | 销毁 | `session close --session <id> --destroy` 返回 `closed`。同一服务进程内，已销毁的会话仍可能留在 `session list`，可以从 `status` 区分。实验结束后 `doctor` 再次报离线。 |
 
+### 虚拟打开工程的实机反例
+
+#77，2026-12-12，Windows x64、国内版 `4.1.123.e61f456f`、`HALF_OFFLINE`。[官方类型 0.4.33](https://www.npmjs.com/package/@jlceda/pro-api-types/v/0.4.33) 的 `index.d.ts:3481–3536` 在方法上标注 `@alpha` 和 `@recommendedFor cli`，类注释则写「占位实现」，预期返回 `NOT_IMPLEMENTED`。本机 `doc api` 搜索没有命中，精确查询报 `DOC_QUERY_FAILED`，这两项均不证明运行时是否有该方法。
+
+- 在独占的无工程隐藏会话检查，`eda.dmt_SourceProject` 是对象，`virtualOpenProject`、`closeVirtualProject` 和 `getAllVirtualOpenedProjects` 都是函数。直接调用列表方法，CLI exit 1、外层 `EXECUTION_ERROR`，`cause.name=SYS_ApiError`、`cause.code=UNSUPPORTED`，耗时 1062 ms。
+- [真机反例测试](../crates/nexteda-eda/src/virtual_open.rs) 新建单独的临时工程，确认关闭后，在空白隐藏会话调用 `virtualOpenProject({cPath})`，参数为该 `.eprj3` 文件的绝对路径。实测**抛出** `SYS_ApiError / UNSUPPORTED`，消息「DMT_SourceProject.virtualOpenProject 尚未实现」，不是返回 `NOT_IMPLEMENTED`。测试脚本捕获此拒绝，故外层退出码是 0；整次 `invoke` 墙钟 3631 ms，CLI 报 2570 ms，脚本内计时 0 ms（毫秒分辨率）。没有拿到工程 ID 和文档树，未测试虚拟关闭成功路径。测试前后临时工程文件清单和哈希一致，自有会话关闭、测试目录删除。全程未停用户服务。
+- **继续用已有隐藏会话读取**。拒绝耗时不是读工程耗时，不能拿来和 8172 ms 的冷启动比较。以后若行为改变，反例应失败；先验证工程身份、同一输入的图页和网表、关闭无残留，再在相同冷热条件下计时。不能因 `typeof`、文档推荐或外层成功把本机状态标成已核。
+
+复跑：`NEXTEDA_EDA_CLI=D:/lceda-pro/lceda-pro.exe cargo test --locked -p nexteda-eda --lib virtual_open::virtual_open_is_not_a_read_path -- --ignored --exact --nocapture`。实测 49.17 s。仅测试构建包含此调用；若发生未知异常或行为变化，保留临时工程和日志供检查，不重复打开。
+
 ### 建工程、连线、关闭重开
 
 1. 从空会话建临时工程，打开新工程、等待工程树并查询文档。第一次读到空列表，显式 `createBoard()` 后返回 `Board2`，此时还能读到 `Board1`。全程以返回的板名选择原理图与 PCB。
