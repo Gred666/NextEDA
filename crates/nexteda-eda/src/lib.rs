@@ -1,6 +1,5 @@
 //! EDA adapter port and built-in adapter for the official desktop CLI.
-mod port;
-pub use port::EdaPort;
+pub use nexteda_eda_port::EdaPort;
 mod process;
 mod session;
 pub use process::Adapter;
