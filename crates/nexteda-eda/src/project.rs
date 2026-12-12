@@ -293,8 +293,23 @@ impl Adapter {
             .filter(|p| p.is_file())
             .collect();
         ensure!(paths.len() == 1, "cannot locate new project {name}");
+        // A disposable probe must never follow a redirected project or manifest to another tree.
+        let manifest = paths[0].canonicalize()?;
+        let root = paths[0]
+            .parent()
+            .and_then(Path::parent)
+            .context("missing project root")?;
+        ensure!(
+            manifest
+                == root
+                    .canonicalize()?
+                    .join(&name)
+                    .join(format!("{name}.eprj3")),
+            "new project path changed: {}",
+            manifest.display()
+        );
         let p = self
-            .track(paths[0].canonicalize()?, created["board"].as_str(), None)
+            .track(manifest, created["board"].as_str(), None)
             .with_context(|| format!("track new project {}", paths[0].display()))?;
         ensure!(
             p.target["projectId"] == created["id"],
