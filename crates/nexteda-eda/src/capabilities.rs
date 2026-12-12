@@ -1,7 +1,7 @@
 //! Host-owned, in-process conformance check for the built-in client's M1 fixture.
 use crate::{Adapter, Change, Endpoint};
 use anyhow::{Context, Result, ensure};
-use nexteda_ir::CapabilityState;
+use nexteda_ir::{CapabilityState, PartIdentity, SupplierRef};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -137,7 +137,15 @@ fn runtime(cli: &mut Adapter) -> Result<Runtime> {
 fn fixture(cli: &mut Adapter) -> Result<()> {
     let place = |name: &str| Change::Place {
         designator: name.into(),
-        supplier_part: "C25804".into(),
+        part: PartIdentity {
+            manufacturer: None,
+            mpn: None,
+            supplier_refs: [SupplierRef {
+                supplier: "LCSC".into(),
+                part: "C25804".into(),
+            }]
+            .into(),
+        },
     };
     let link = Change::Connect {
         from: Endpoint {

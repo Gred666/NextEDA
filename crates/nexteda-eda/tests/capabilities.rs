@@ -36,6 +36,10 @@ fn local_capabilities() -> Result<()> {
             1
         );
         let edit = events.iter().find(|e| e["event"] == "beginEdit").unwrap();
+        assert_eq!(
+            edit["changes"][0],
+            serde_json::to_value(support::resistor("R1"))?
+        );
         let manifest = std::path::Path::new(edit["manifest"].as_str().unwrap());
         assert!(!manifest.parent().unwrap().try_exists()?);
         assert!(!state.join("session.json").exists());
