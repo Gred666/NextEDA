@@ -4,6 +4,15 @@
 
 2026-12-05 在 Windows x64 上实测国内专业版 `D:/lceda-pro/lceda-pro.exe`，CLI 和运行服务均为 `4.1.123.e61f456f`，编辑器运行时报告 `4.1.123`，模式为 `HALF_OFFLINE`。使用官方 CLI 和本机 `doc api` 查询签名。本文的操作限定在新建的临时工程 `Resonance-M0-327c282c5b`。八个隐藏会话均由本次实验创建并销毁。对应 #2、D15、D19、D34。
 
+### 复用复核（#165）
+
+[复跑和样本](REVIEWS/2026-12-12-backend-recheck.md)。以下都是合成对照，不是新一轮实板验收。
+
+- **启动、会话和工程副本**：沿用 `std::process::Command`、文件锁、`tempfile` 3.27.0 和 [wait-timeout](https://docs.rs/wait-timeout/0.2.1/) 0.2.1（MIT 或 Apache-2.0；前两者随 Rust 维护，后者 2025-02 发布）。3 s 休眠子进程给 50 ms：`process::tests::timeout_is_recorded_as_unknown` 和 Python 3.12 `subprocess.run`（PSF，标准库）都超时，只有适配器还须记录结果未知。直接子进程被收回不等于编辑器撤销；`session.rs` 按租约恢复，`project.rs` 验证源文件清单，`actions.rs` 重开回读，不能用重试代替。`adapter.lock` 不是 #134 的工程单写锁。未测进程树回收或输出峰值。
+- **版本**：数值前三段用于最低版本，模板还锁完整构建。`semver` 1.0.28 实测拒绝 `4.1.123.e61f456f`，不把厂商后缀剥掉冒充已核模板。本机 `doc api --search` 对 `beginCommandGroup`、`cancelAutoJob`、`getSimulationNetlistFile` 各命中 1 个类，`virtualOpenProject` 为 0；声明不是行为，⑤ 仍需隔离工程探针。
+- **表格和容器**：已有 `csv` 1.4.0（MIT 或 Unlicense）、`zip` 4.6.1（MIT，锁定旧主版本，上游已有 9.x）；Python `zipfile` 仅作对读。保留解压总预算、实读长度和位号、数量、料号、位置核对，角度仍精确比较（#60）。**不能据此断言可下单**：PADS 同源复读；ZIP 铜层只查末个 `.GTL` 的两个标记，孔只对指定通孔文件，不查内层、底层、板框和跨层连通。
+- **解析与电测**：同 `export.rs` 通过夹具，现有代码接受空顶铜；[Gerbonara](https://pypi.org/project/gerbonara/1.6.3/) 1.6.3（Apache-2.0，2026-04 发布）读出 **0** 个图形和 **1** 个钻孔，中心 (2.54, −5.08) mm、孔径 0.3048 mm。另造两条 IPC-D-356 记录，R1.2、R2.1 同网及后者改网均可辨认；该版读取用 `pin`，两条 `pin_num` 都是 `None`。电测点是独立参照，不是从铜和钻孔提网的替代品。建议先用库做差分基准（#171），不把 Python 引入信任核心。真实 IPC-D-356 导出、层跨度、整板连通未验证。
+
 ### 启动和会话
 
 | 检查 | 实测结果 |
