@@ -2,6 +2,21 @@
 
 IR 是 EDA 工程在某个适配器、某一刻读出来的**只读投影**，真源永远是 EDA 工程。写入不改 IR：交一组有类型的改动（op），适配器执行后重抽快照，核心对账「预期差异」和「实测差异」。代码在 `crates/nexteda-ir`，只有纯类型和纯函数，不做 IO。[#95 正文与定案](https://github.com/Gred666/NextEDA/issues/95) · [D52 `PartIdentity` 和能力三态](决策记录.md#d52-先只做嘉立创eda-端口按多家设计kicad-是第二家) · [#93 D59](https://github.com/Gred666/NextEDA/issues/93)
 
+## 调研
+
+[#165 同输入复核与命令](REVIEWS/2026-12-12-backend-recheck.md)，基线 `6dc30a8`。区别 **规范化字节、领域集合顺序、摘要算法**：只有第一项和 [JCS §3.2](https://www.rfc-editor.org/rfc/rfc8785#section-3.2) 比，后两项分别是 IR 的语义和现成 `sha2` 0.10.9（MIT 或 Apache-2.0）。
+
+| 输入 | 现有 `canonical` | [serde_json_canonicalizer](https://docs.rs/serde_json_canonicalizer/0.4.1/) 0.4.1（MIT，2026-10 发布） | [Python rfc8785](https://pypi.org/project/rfc8785/0.1.4/) 0.1.4（Apache-2.0，2024-09 发布） |
+| --- | --- | --- | --- |
+| 键 b、a；另测 `1e-7` | a 在前；`1e-7` | 同左 | 同左 |
+| `-0.0` | `0.0` | `0` | `0` |
+| U+E000、U+1F600 | E000 在前（码点） | 1F600 在前（UTF-16） | 同 Rust JCS |
+| 整数 9007199254740993 | 原值 | 9007199254740992 | 拒绝 |
+
+新包摘要优先现成 JCS，但必须在有损转换**之前**约束数字域并拒绝重复键；不能让不同 i64 变成同一个签核输入。#170 跟踪跨语言金值、旧身份与迁移。`snapshot.rs` 的普通 JSON 哈希也不是 JCS。本次不动任何既有哈希。
+
+块、键、量纲、配对和改动：D61 的投影并非通用交换格式。复用 serde 与标准库有序集合；[JSON Patch](https://www.rfc-editor.org/rfc/rfc6902) 的路径和 `test` 可描述文档编辑，不承担重读后句柄变化、覆盖不足或副作用核验。`cargo test --locked -p nexteda-ir --test ops` 的 12 项包含改位号保留、换句柄暂挂、共享句柄不自动迁移、附带改动和缺块。不能把内容指纹当跨版唯一 ID；#151 还须验证规则语义。跨版本未知字段、IPC-2581 映射未验证，不能据此淘汰候选。
+
 ## 结构
 
 `Ir` 由 `meta` 和 12 个块组成，全部是 EDA 读出类。NextEDA 自有（需求、意图、用户值、豁免、追溯）和知识带入（手册事实、工艺）两类块存在 NextEDA 这边，按逻辑身份挂到 IR 对象上，不进快照，M2、M3 再定。
