@@ -64,6 +64,8 @@ cargo test --locked -p nexteda-eda --test client isolated_project -- --ignored -
 
 同步 #41（`3450963`）后，使用 `nexteda-eda` 和 `NEXTEDA_EDA_CLI` 复跑上述用例。重开回读耗时 119.20 秒，原理图和 PCB 的 M0_LINK 均为 R1.2、R2.1，DRC 返回两条带坐标的违规。部分写入对账耗时 60.76 秒，重开只读回一个 R1，日志没有重放写入。
 
+#77 错误分类复验（2026-12-12，国内版 `4.1.123.e61f456f`，半离线，Rust 1.96.0）：按上面两条命令串行跑。`partial_batch_is_reconciled_and_not_replayed` 初跑 78.72 s，补强 `EXECUTION_ERROR` 与本地诊断隔离断言后 86.07 s。第二次放 R1 被拒，回读仅有第一颗 C25804，日志一次编辑，`PortError::OutcomeUnknown`，未交付。`schematic_round_trip` 186.94 s，原理图及 PCB 均为 M0_LINK 的 R1.2、R2.1，读回两条 DRC 违规并核对四份导出；用例生成的临时工程均已清理。`cargo test --locked -p nexteda-eda --lib` 另覆盖异常载荷、超时、错误码与失败链。[错误实测](嘉立创CLI适配器.md#cli-错误和副作用)
+
 ### 嘉立创EDA 制造文件导出（#18）
 
 在 #43 的同一 `schematic_round_trip` 命令上，除改图回读和 DRC 外，还会生成并核对 PADS 网表、BOM、贴片坐标和 Gerber ZIP。测试打印导出目录，四份文件随事务日志保留；测试工程沿用 #43 的默认清理。离线运行 `cargo test --locked -p nexteda-eda --lib export::tests::`，覆盖错误编码、ZIP 损坏、缺件，以及首轮审查发现的六类错误。BOM 料号或数量错误、贴装坐标偏移 0.01 mm、Gerber 缺顶层铜、钻孔多于快照、钻孔坐标偏移 0.001 mm，均验证了对应的拒绝原因。临时逐个关闭或放宽对应检查，六次均在预期断言处失败；复原后导出组 4 项通过。[独立实机复核与首轮审查](https://github.com/Gred666/NextEDA/pull/18#issuecomment-7539982839)
