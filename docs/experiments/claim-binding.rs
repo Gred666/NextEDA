@@ -13,11 +13,15 @@ fn signed(engine: &mut Engine, snapshot: &Snapshot, policy: &Policy) -> Report {
     full
 }
 
-fn reading(snapshot: &mut Snapshot) -> &mut Reading {
-    &mut snapshot.pairs.as_mut().unwrap()[0]
+fn samples(snapshot: &mut Snapshot) -> &mut Vec<Reading> {
+    snapshot.pairs.as_mut().unwrap()[0]
         .distances
         .as_mut()
-        .unwrap()[0]
+        .unwrap()
+}
+
+fn reading(snapshot: &mut Snapshot) -> &mut Reading {
+    &mut samples(snapshot)[0]
 }
 
 #[test]
@@ -26,6 +30,8 @@ fn a_cited_proposal_is_not_a_gate_decision() {
     let mut board = clearance(Some(80));
     let before = signed(&mut e, &board, &Policy::default());
     assert_eq!(before.conclusion, Conclusion::Fail);
+    assert_eq!(before.findings[0].id.objects, ["net:a", "net:b"]);
+    assert_eq!(before.findings[0].margin_nm, Some(-20));
     let source = reading(&mut board).source.clone().unwrap();
     let mut policy = Policy::default();
     let claim = "The minimum is met: 120 nm";
@@ -119,6 +125,29 @@ fn one_citation_bit_cannot_distinguish_two_claims() {
     let selective = signed(&mut e, &first, &policy);
     assert_eq!(selective.conclusion, Conclusion::Insufficient);
     assert_eq!(states(selective), [State::Pass, State::Insufficient]);
+}
+
+#[test]
+fn withdrawing_evidence_is_not_removing_the_sample() {
+    let mut e = engine(RULES);
+    let policy = Policy::default();
+    let mut board = clearance(Some(120));
+    let mut low = reading(&mut board).clone();
+    low.value = json!(80);
+    let source = low.source.as_mut().unwrap();
+    source.locator = Some("low sample".into());
+    let citation = source.clone();
+    samples(&mut board).push(low);
+    board.verified_sources.insert(citation.clone());
+    assert_eq!(signed(&mut e, &board, &policy).conclusion, Conclusion::Fail);
+    assert!(board.verified_sources.remove(&citation));
+    let retained = signed(&mut e, &board, &policy);
+    assert_eq!(retained.findings[0].measured_nm, None);
+    assert_eq!(retained.conclusion, Conclusion::Insufficient);
+    samples(&mut board).pop().unwrap();
+    let dropped = signed(&mut e, &board, &policy);
+    assert_eq!(dropped.findings[0].measured_nm, Some(120));
+    assert_eq!(dropped.conclusion, Conclusion::Pass);
 }
 
 #[test]
