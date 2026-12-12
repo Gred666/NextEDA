@@ -506,6 +506,9 @@ checksum = "c2a86d3146ed3995b5913c414f6664344b9617457320782e64f0bb44afd49d74"
 name = "nexteda-core"
 version = "0.1.0"
 dependencies = [
+ "nexteda-eda-port",
+ "nexteda-eda-testkit",
+ "nexteda-ir",
  "nexteda-protocol",
  "serde",
  "serde_json",
@@ -519,6 +522,7 @@ dependencies = [
  "base64",
  "csv",
  "nexteda-eda-port",
+ "nexteda-eda-testkit",
  "nexteda-ir",
  "nexteda-protocol",
  "serde",
@@ -536,6 +540,16 @@ version = "0.1.0"
 dependencies = [
  "nexteda-ir",
  "nexteda-protocol",
+]
+
+[[package]]
+name = "nexteda-eda-testkit"
+version = "0.1.0"
+dependencies = [
+ "nexteda-eda-port",
+ "nexteda-ir",
+ "nexteda-protocol",
+ "uuid",
 ]
 
 [[package]]

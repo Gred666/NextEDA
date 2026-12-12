@@ -5,6 +5,11 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+nexteda-eda-port = { path = "../nexteda-eda-port" }
+nexteda-ir = { path = "../nexteda-ir" }
 nexteda-protocol = { path = "../nexteda-protocol" }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
+
+[dev-dependencies]
+nexteda-eda-testkit = { path = "../nexteda-eda-testkit" }

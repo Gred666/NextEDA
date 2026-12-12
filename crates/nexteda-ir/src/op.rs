@@ -133,6 +133,16 @@ fn comparable_items<T: Item>(block: &Block<T>) -> Result<&[T], Insufficient> {
     Ok(items)
 }
 
+/// Can the host compare every modeled block after a write? This checks data
+/// availability, not permission or conformance; the sign-off gate is separate.
+pub fn require_reconcilable(ir: &Ir) -> Result<(), Insufficient> {
+    comparable_items(&ir.components)?;
+    comparable_items(&ir.pins)?;
+    comparable_items(&ir.nets)?;
+    comparable_items(&ir.placements)?;
+    Ok(())
+}
+
 /// Find `key` and check it against `expect`; `Ok(None)` means it provably does not exist.
 fn locate<T: Item>(
     block: &Block<T>,
