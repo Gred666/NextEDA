@@ -1,4 +1,6 @@
 //! EDA adapter port and built-in adapter for the official desktop CLI.
+mod capabilities;
+pub use capabilities::{Attempt, Capabilities, CapabilityHost};
 mod port;
 pub use port::EdaPort;
 mod process;
