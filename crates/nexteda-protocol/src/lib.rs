@@ -1,9 +1,11 @@
 //! NextEDA wire types for the desktop, sidecar, and EDA adapter port.
+mod capabilities;
 mod desktop;
 pub mod eda;
 mod rpc;
 mod verification;
 
+pub use capabilities::*;
 pub use desktop::*;
 pub use rpc::*;
 use schemars::JsonSchema;

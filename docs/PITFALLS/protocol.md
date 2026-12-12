@@ -20,6 +20,10 @@ Draft 2020-12 把 `7777.0` 当作整数，serde_json 解码 `i32` 时会拒收�
 
 桌面收到成功响应时，用当前连接上的 `id` 查回待处理请求的方法。结果只约束为 `DesktopResult` 联合时，交换 `thread/start` 和 `turn/start` 的结果也能通过编译。使用 `DesktopResultByMethod` 可按方法检查成功结果。JSON-RPC 错误响应统一走 `Reply` 的 `error` 分支。
 
+## 能力表嵌套的内部标签枚举
+
+#101 在 `CoreMessage` 复现：只有 `#[serde(tag = "state", deny_unknown_fields)]` 时，`["verified","now","pair"]` 也解成了已核。把连接、观测、探针及嵌套行都放进 `Object<T>`，TS 仍用原对象形状。见 `cargo test --locked -p nexteda-protocol --test capabilities`，还覆盖了断连混入已核、重复能力键、失败缺原因和查询夹带写指令。
+
 ## 工程通知在同一连接上独立分发
 
 `verification/changed` 只有工程与可用快照的引用。主进程现有的类型守卫检查保存在局部变量中的方法名，TypeScript 7.0.2 无法据此缩窄原报文。把核验通知加入 `FromCore` 会使 `session.ts` 的 `on.event(message)` 报 TS2345，即使 `CoreEvent` 保持原样。生成的完整 `CoreMessage` 供接入核验的连接使用。工程通知需在进入对话事件处理前分发。

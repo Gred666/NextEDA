@@ -2,7 +2,7 @@ use crate::rpc::*;
 use crate::verification::{
     CurrentProject, ProjectRef, VerificationChangedNotification, VerificationReportResult,
 };
-use crate::{Initialize, Negotiated};
+use crate::{EdaCapabilities, EdaCapabilitiesMethod, Initialize, Negotiated};
 use serde::{Deserialize, Serialize};
 use ts_rs::{Config, TS};
 
@@ -34,6 +34,7 @@ desktop_calls! {
     Initialize(InitializeMethod, Initialize) => Initialized(Negotiated),
     StartThread(ThreadStartMethod, Empty) => ThreadStarted(ThreadStarted),
     StartTurn(TurnStartMethod, StartTurn) => TurnStarted(TurnStarted),
+    EdaCapabilities(EdaCapabilitiesMethod, Empty) => EdaCapabilities(EdaCapabilities),
     CurrentProject(ProjectCurrentMethod, Empty) => ProjectCurrent(CurrentProject),
     VerificationReport(VerificationReportMethod, ProjectRef) => VerificationReport(VerificationReportResult),
     Cancel(TurnCancelMethod, TurnRef) => Cancelled(Empty),
