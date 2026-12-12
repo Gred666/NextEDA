@@ -1,5 +1,7 @@
-use crate::{Adapter, Project, process::NORMAL};
+use crate::process::{NORMAL, port_failure, read_failure};
+use crate::{Adapter, Project};
 use anyhow::{Result, ensure};
+use nexteda_protocol::eda::{PortError, PortFailure, PortOperation};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -39,6 +41,39 @@ pub(crate) fn action_args(target: &Value, changes: &[Change]) -> Result<Value> {
     Ok(args)
 }
 
+pub(crate) fn uncertain(error: anyhow::Error) -> anyhow::Error {
+    let cause = port_failure(
+        PortOperation::Apply,
+        &error,
+        "edit unconfirmed; inspect the copy before retrying",
+    );
+    error.context(PortError::OutcomeUnknown(cause))
+}
+
+fn prepare(target: &Value, changes: &[Change]) -> Result<Value> {
+    if changes.is_empty() {
+        return Err(PortError::Failed(PortFailure {
+            operation: PortOperation::Apply,
+            project: None,
+            message: "empty edit batch".into(),
+        })
+        .into());
+    }
+    let args = if changes.len() > MAX_BATCH_CHANGES {
+        Err(anyhow::anyhow!("expected 1..={MAX_BATCH_CHANGES} changes"))
+    } else {
+        action_args(target, changes)
+    };
+    args.map_err(|e| {
+        let cause = port_failure(
+            PortOperation::Apply,
+            &e,
+            "outside the validated batch limits",
+        );
+        e.context(PortError::Unsupported(cause))
+    })
+}
+
 impl Adapter {
     pub(crate) fn action(
         &mut self,
@@ -54,6 +89,11 @@ impl Adapter {
         })
     }
     pub fn read(&mut self, project: &Project) -> Result<Value> {
+        self.read_snapshot(project)
+            .map_err(|e| read_failure(PortOperation::Snapshot, e))
+    }
+
+    fn read_snapshot(&mut self, project: &Project) -> Result<Value> {
         let value = self.action(
             project,
             "read",
@@ -68,6 +108,11 @@ impl Adapter {
         Ok(value)
     }
     pub fn check_design(&mut self, project: &Project) -> Result<Value> {
+        self.run_checks(project)
+            .map_err(|e| read_failure(PortOperation::Check, e))
+    }
+
+    fn run_checks(&mut self, project: &Project) -> Result<Value> {
         let checks = self.action(
             project,
             "check",
@@ -86,16 +131,26 @@ impl Adapter {
     }
 
     /// Consumes the working copy. Only a verified transaction returns a deliverable handle.
-    pub fn apply(&mut self, mut project: Project, changes: &[Change]) -> Result<Project> {
-        ensure!(
-            (1..=MAX_BATCH_CHANGES).contains(&changes.len()),
-            "expected 1..={MAX_BATCH_CHANGES} changes"
-        );
-        let args = action_args(&project.target, changes)?;
+    /// Downcast failures to `PortError` for recovery; do not parse CLI diagnostics or retry.
+    pub fn apply(&mut self, project: Project, changes: &[Change]) -> Result<Project> {
+        let args = prepare(&project.target, changes)?;
         let op = uuid::Uuid::new_v4().to_string();
         self.record(
             json!({"event":"beginEdit","op":op,"manifest":project.manifest,"changes":changes}),
-        )?;
+        )
+        .map_err(|e| {
+            let cause = port_failure(
+                PortOperation::Apply,
+                &e,
+                "could not journal edit before dispatch",
+            );
+            e.context(PortError::Failed(cause))
+        })?;
+        // Never let a later read, cleanup or journal error downgrade an unresolved edit.
+        self.execute_edit(project, args, &op).map_err(uncertain)
+    }
+
+    fn execute_edit(&mut self, mut project: Project, args: Value, op: &str) -> Result<Project> {
         let result = self.action(
             &project,
             "edit",
@@ -103,17 +158,19 @@ impl Adapter {
             args,
             NORMAL,
         );
-        let actual = project.refreshed(self).and_then(|()| self.read(&project));
-        self.record(json!({
+        let actual = project
+            .refreshed(self)
+            .and_then(|()| self.read_snapshot(&project));
+        let logged = self.record(json!({
             "event": "reconcile",
             "op": op,
             "read": actual.as_ref().ok(),
             "readError": actual.as_ref().err().map(|e| format!("{e:#}")),
             "writeError": result.as_ref().err().map(|e| format!("{e:#}")),
-        }))?;
-        let expected = result?;
+        }));
+        let (expected, observed) = reconcile(result, actual, logged)?;
         ensure!(
-            expected == actual?,
+            expected == observed,
             "saved design differs on reopen; inspect {}",
             project.manifest.display()
         );
@@ -122,9 +179,72 @@ impl Adapter {
     }
 }
 
+// Preserve the original CLI code if rereading or persisting the recovery record also fails.
+fn reconcile(
+    write: Result<Value>,
+    read: Result<Value>,
+    logged: Result<()>,
+) -> Result<(Value, Value)> {
+    let result = match (write, read) {
+        (Ok(expected), Ok(observed)) => Ok((expected, observed)),
+        (Err(write), Err(read)) => Err(write.context(format!("readback also failed: {read:#}"))),
+        (Err(e), _) | (_, Err(e)) => Err(e),
+    };
+    match (result, logged) {
+        (result, Ok(())) => result,
+        (Ok(_), Err(log)) => Err(log.context("cannot record reconciliation")),
+        (Err(e), Err(log)) => {
+            Err(e.context(format!("reconciliation journal also failed: {log:#}")))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_write_error_survives_failed_readback_and_journal() {
+        let error = reconcile(
+            Err(anyhow::anyhow!("write lost")),
+            Err(anyhow::anyhow!("read lost")),
+            Err(anyhow::anyhow!("disk full")),
+        )
+        .map_err(uncertain)
+        .unwrap_err();
+        let chain = format!("{error:#}");
+        for marker in ["write lost", "read lost", "disk full"] {
+            assert!(chain.contains(marker));
+        }
+        assert!(matches!(
+            error.downcast_ref::<PortError>(),
+            Some(PortError::OutcomeUnknown(_))
+        ));
+    }
+
+    #[test]
+    fn invalid_and_unsupported_batches_are_rejected_before_dispatch() {
+        let empty = prepare(&Value::Null, &[]).unwrap_err();
+        assert!(matches!(
+            empty.downcast_ref::<PortError>(),
+            Some(PortError::Failed(_))
+        ));
+        let batch: Vec<_> = (0..=MAX_BATCH_CHANGES)
+            .map(|i| Change::Place {
+                supplier_part: "C25804".into(),
+                designator: format!("R{i}"),
+            })
+            .collect();
+        for err in [
+            prepare(&Value::Null, &batch).unwrap_err(),
+            prepare(&json!("板".repeat(MAX_ACTION_ARGS_BYTES)), &batch[..1]).unwrap_err(),
+        ] {
+            assert!(matches!(
+                err.downcast_ref::<PortError>(),
+                Some(PortError::Unsupported(_))
+            ));
+        }
+    }
 
     #[test]
     fn command_budget_counts_serialized_utf8_bytes() {

@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
+use nexteda_protocol::eda::{PortError, PortFailure, PortOperation};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::env;
@@ -82,14 +83,74 @@ fn version(help: &str) -> Result<&str> {
     Ok(build)
 }
 
+/// A structured rejection, not evidence that the editor left the project unchanged.
+#[derive(Debug)]
+struct CliRejection {
+    code: String,
+    execution_state: Option<String>,
+    detail: String,
+}
+
+impl std::fmt::Display for CliRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+
+impl std::error::Error for CliRejection {}
+
+// Only structured diagnostic tokens cross the port. Local details stay on the error chain.
+fn token(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 96
+                && s.bytes()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+        })
+        .map(str::to_owned)
+}
+
+pub(crate) fn port_failure(
+    operation: PortOperation,
+    error: &anyhow::Error,
+    stage: &str,
+) -> PortFailure {
+    let message = match error.downcast_ref::<CliRejection>() {
+        Some(rejection) => {
+            let state = rejection
+                .execution_state
+                .as_deref()
+                .unwrap_or("not supplied");
+            format!("{stage}: {}; execution state: {state}", rejection.code)
+        }
+        None => stage.to_owned(),
+    };
+    PortFailure {
+        operation,
+        project: None,
+        message,
+    }
+}
+
+pub(crate) fn read_failure(operation: PortOperation, error: anyhow::Error) -> anyhow::Error {
+    let cause = port_failure(operation, &error, "read failed");
+    error.context(PortError::Failed(cause))
+}
+
 fn decode(code: Option<i32>, stdout: &str, stderr: &str) -> Result<Value> {
     let body: Value = serde_json::from_str(stdout)
         .with_context(|| format!("invalid CLI JSON (exit {code:?}): {stderr}"))?;
-    ensure!(
-        code == Some(0) && body["ok"] == true,
-        "CLI exit {code:?}: {} {stderr}",
-        body["error"]
-    );
+    if code != Some(0) || body["ok"] != true {
+        let error = &body["error"];
+        return Err(CliRejection {
+            code: token(&error["code"]).unwrap_or_else(|| "UNKNOWN".into()),
+            execution_state: token(&error["cause"]["executionState"]),
+            detail: format!("CLI exit {code:?}: {error} {stderr}"),
+        }
+        .into());
+    }
     body.get("value")
         .cloned()
         .context("CLI success envelope missing value")
@@ -207,8 +268,14 @@ impl Adapter {
     }
 
     pub(crate) fn command(&mut self, args: &[&str], budget: Duration) -> Result<Value> {
-        let (code, out, err) = self.raw(args, budget)?;
-        decode(code, &out, &err)
+        let result = self
+            .raw(args, budget)
+            .and_then(|(code, out, err)| decode(code, &out, &err));
+        if args.starts_with(&["doc", "api"]) {
+            result.map_err(|e| read_failure(PortOperation::Probe, e))
+        } else {
+            result
+        }
     }
 }
 
@@ -232,6 +299,56 @@ mod tests {
         );
     }
     #[test]
+    fn reject_by_operation_not_by_exit_status_or_error_text() {
+        for code in [
+            "DOC_QUERY_FAILED",
+            "INVALID_ARGS",
+            "VALIDATION_ERROR",
+            "REQUEST_TIMEOUT",
+            "EXECUTION_ERROR",
+            "NEW_CODE",
+        ] {
+            let body = json!({"ok":false,"error":{"code":code,"message":"private local path",
+                "cause":{"executionState":"UNKNOWN_OR_STILL_RUNNING"}}});
+            let decode_error = || {
+                decode(Some(3), &body.to_string(), "private stderr")
+                    .unwrap_err()
+                    .context("session cleanup also failed")
+            };
+            let read = read_failure(PortOperation::Probe, decode_error());
+            let edit = crate::actions::uncertain(decode_error());
+            assert!(matches!(
+                read.downcast_ref::<PortError>(),
+                Some(PortError::Failed(_))
+            ));
+            let Some(PortError::OutcomeUnknown(f)) = edit.downcast_ref::<PortError>() else {
+                panic!("{edit:#}")
+            };
+            assert_eq!(f.operation, PortOperation::Apply);
+            assert!(f.message.contains(code) && f.message.contains("UNKNOWN_OR_STILL_RUNNING"));
+            assert!(!f.message.contains("private"));
+            assert!(format!("{edit:#}").contains("private local path"));
+        }
+    }
+
+    #[test]
+    fn malformed_write_response_does_not_claim_a_clean_failure() {
+        for (rc, text) in [
+            (Some(0), "{"),
+            (Some(0), r#"{"ok":true}"#),
+            (
+                Some(1),
+                r#"{"ok":false,"error":{"code":"private/path","cause":{"executionState":"private/path"}}}"#,
+            ),
+        ] {
+            let e = crate::actions::uncertain(decode(rc, text, "").unwrap_err());
+            assert!(
+                matches!(e.downcast_ref::<PortError>(), Some(PortError::OutcomeUnknown(f)) if !f.message.contains("private"))
+            );
+        }
+    }
+
+    #[test]
     fn timeout_is_recorded_as_unknown() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("transactions");
@@ -247,7 +364,12 @@ mod tests {
             &["--ignored", "--exact", "process::tests::slow_fixture"],
             Duration::from_millis(50),
         );
-        assert!(result.unwrap_err().to_string().contains("outcome unknown"));
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("outcome unknown"));
+        assert!(
+            matches!(crate::actions::uncertain(error).downcast_ref::<PortError>(),
+            Some(PortError::OutcomeUnknown(f)) if f.operation == PortOperation::Apply)
+        );
         assert!(
             fs::read_to_string(path)
                 .unwrap()
