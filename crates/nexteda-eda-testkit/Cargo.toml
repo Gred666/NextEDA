@@ -1,0 +1,11 @@
+[package]
+name = "nexteda-eda-testkit"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+nexteda-eda-port = { path = "../nexteda-eda-port" }
+nexteda-ir = { path = "../nexteda-ir" }
+nexteda-protocol = { path = "../nexteda-protocol" }
+uuid = { version = "1", features = ["v4"] }

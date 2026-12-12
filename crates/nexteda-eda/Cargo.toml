@@ -18,3 +18,6 @@ uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
 csv = "1"
 zip = {version="4", default-features=false, features=["deflate"]}
+
+[dev-dependencies]
+nexteda-eda-testkit = { path = "../nexteda-eda-testkit" }
