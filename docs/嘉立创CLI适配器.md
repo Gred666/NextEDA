@@ -189,6 +189,30 @@ python -B docs/experiments/eda-pcb-write/probe.py --cli 'D:/lceda-pro/lceda-pro.
 
 2026-12-08 在 #16 的 `96b40fa` 基线上用 Windows 国内版 `4.1.123.e61f456f` 实测。正常批次放置两颗 C25804 并连线，关闭重开后原理图和 PCB 均读回 M0_LINK 的 R1.2 与 R2.1。故障批次在第二次放置 R1 时失败，重开后只读回第一颗器件，且只发出一次写调用。料号在动作参数和回读快照中均记作 `supplier_part`。PCB 按位号返回各自的图元 ID 和层。原理图行式放件用编辑器原始坐标，行左界 160、间距 40、行高坐标 200 取自这份双电阻夹具。两条命令和耗时见 [#43 验证方法](VERIFICATION.md)。
 
+### CLI 错误和副作用
+
+**⑤ 调研（#77、#145）。** `6dc30a8` 上 `process::decode` 仅拼错误字符串，`with_session` 同时失败时还会把原始错误格式化成新错误。优先复用已有 `nexteda_protocol::eda::PortError` 和 [anyhow 的上下文与向下转型](https://docs.rs/anyhow/latest/anyhow/trait.Context.html#effect-on-downcasting)（MIT 或 Apache-2.0），不新建一套错误协议。`lceda-pro invoke --help` 明说超时放弃等待，不中断代码。D52 的能力是否可用和 D59 的一次写入能否确认是两个问题。
+
+2026-12-12，国内版 `4.1.123.e61f456f`，Windows。新建不带工程的隐藏会话，确认没有其他活动会话，以下三项各测一次。只运行空操作、定时器和主动报错。等定时器到期后重新核对自有 `sessionId`、`renderId`、`origin` 和空路径再销毁，返回 `closed`。
+
+| `invoke --session <自有会话>` 参数 | 退出码 / `error.code` | 墙钟 |
+| --- | --- | ---: |
+| `--timeout 0 --code 'return 1;'` | 1 / `INVALID_ARGS` | 765 ms |
+| `--timeout 100 --code 'await new Promise(resolve=>eda.sys_Timer.setTimeoutTimer("nexteda-noop-77",1500,resolve)); return 1;'` | 3 / `REQUEST_TIMEOUT`，`error.cause.executionState=UNKNOWN_OR_STILL_RUNNING` | 1016 ms |
+| `--timeout 5000 --code 'throw Error("nexteda-readonly-probe");'` | 1 / `EXECUTION_ERROR` | 1047 ms |
+
+**恢复规则。** 现有 Rust `Adapter` 调用仍返回 `anyhow::Result`，调用侧可用 `downcast_ref::<PortError>()` 取得类型化原因；不根据外层进程码、字符串匹配或错误码本身决定是否重试。结构化 `code` 和 `executionState` 只保留有界的大写标识；原始错误、路径和清理细节在本地错误链和日志里，不拼进端口消息。尚无中性工程句柄，`PortFailure.project` 留空。
+
+| 调用阶段 | 端口结果 |
+| --- | --- |
+| 静态 `doc api` 查询、独立快照和检查失败 | 分别为 `probe`、`snapshot`、`check` 的 `failed`，保留原码；不能从 `DOC_QUERY_FAILED` 推断缺能力。检查读到了违规是业务结果，不是调用失败。 |
+| 编辑前空批次、写前日志失败 | `failed`，没有把编辑交给执行器。 |
+| 请求超出 M0 已验证的项数或参数字节范围 | `unsupported`；这是当前模板限制，不是厂商上限。 |
+| 已交给编辑执行器，编辑失败、读取失败、对账不一致、恢复记录失败 | 保守按 `outcomeUnknown`，不交付、不重放。即使报 `INVALID_ARGS` 或 `EXECUTION_ERROR` 也不能推断前序操作没有落地。尽量重开对账；读取与日志同时失败仍保留初始错误。 |
+| IR 前置指纹不符 | 仅 `Rejection::Stale` 可以构造 `stalePrecondition`，需要原 op 下标、逻辑键和指纹。旧 `Change` 没有这些字段，本次不伪造。 |
+
+`VALIDATION_ERROR` 仅做合成回归；未对真实工程故意触发写超时。此步不是 `EdaPort` 全方法接入，`open/fork/export/close` 的错误边界另验。复现见 [#43 的验证命令](VERIFICATION.md#嘉立创eda-写入与重开回读43)。
+
 ### #18 的制造文件
 
 导出前后核对项目身份与文件基线。网表、BOM、贴片坐标与 Gerber ZIP 全部写入同一个新建目录，通过落盘核验后才交付。#43 合入后，两个独立临时工程再次完成放件、连线、重开、DRC 和四份制造文件复核。实测命令、文件大小、CRC 结果及导出拒绝路径的离线复现见 [验证方法](VERIFICATION.md#嘉立创eda-制造文件导出18)。
