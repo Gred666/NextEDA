@@ -30,6 +30,10 @@ M0 的连线只根据双端引脚坐标生成直线或一个直角。双电阻�
 
 用 `git merge-tree --write-tree` 将同一集成提交与 #17 的 `d415a91` 和 #18 的 `c8a826d` 分别预演。两者新增的 Rust 模块、动作模板和测试都有目录位置冲突，且都需要合并本篇新增记录。#18 还与 `Cargo.lock` 和 `docs/VERIFICATION.md` 冲突。迁移这些测试时，同时更新 `nexteda_eda` 导入、`NEXTEDA_EDA_CLI` 和验证命令，再按各自用例重跑。
 
+## 工程符号和来源库不能混用
+
+#145：画布实例给出的 16 位符号 ID 属于工程副本，旁边的 `libraryUuid` 却是来源库。要查本工程，用 `lib_Symbol.get(id, "project")` 和同库 `getGeometry`，不要改查当下目录。C25804 实测单单元符号的 `subPartNames` 是单项数组，不是空数组；必须再和实例与引脚相互核对。[实测和反例](../嘉立创CLI适配器.md#单单元符号的工程库证据)
+
 ## PCB 走线与通孔
 
 #59 实测发现，通孔的盲埋孔规则名在 `create` 返回 `null`，`getAll` 和独立重开返回空字符串。线段端点回读有浮点尾差。探针对照 ID、网络、图层、锁定和尺寸，并以 `1e-9 mil` 容差对比创建与回读坐标。窄线违规同时出现 `ok:true`、`failedItems:0` 与 `state:"failed"`，适配时应保留 `state` 和带坐标的 `violations`。见 [#59 原生走线实测](../嘉立创CLI适配器.md#59-原生走线通孔与线宽-drc)。
