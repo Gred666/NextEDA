@@ -19,11 +19,45 @@ async function persist() {
   const p = inner(await eda.sch_SourceDocument.waitForPersistReady({projectId,timeoutMs:6000}));
   check(!p.notApplicable && p.pendingDocs?.length === 0,"file persistence unconfirmed");
 }
-async function part(id) {
+// Query only the project symbol. The canvas also exposes the originating library UUID,
+// but looking up that library would use today's catalog instead of this project's copy.
+async function singleUnit(canvas, source, pins, symbols) {
+  const name = source.subPartName;
+  const id = canvas.getState_Symbol()?.uuid;
+  if (typeof id !== "string" || !id.trim() || typeof name !== "string" || !name.trim() ||
+      canvas.getState_SubPartName() !== name) return null;
+  if (!symbols.has(id)) {
+    const symbol = await eda.lib_Symbol.get(id, "project");
+    const names = symbol?.subPartNames;
+    let evidence = null;
+    if (symbol?.uuid === id && Array.isArray(names) && names.length === 1 &&
+        typeof names[0] === "string" && names[0].trim()) {
+      const geometry = await eda.lib_Symbol.getGeometry(id, "project", names[0]);
+      if (geometry?.uuid === id && Array.isArray(geometry.pins) && geometry.pins.length) {
+        evidence = {name:names[0], pins:geometry.pins};
+      }
+    }
+    symbols.set(id, evidence);
+  }
+  const evidence = symbols.get(id);
+  if (evidence?.name !== name || evidence.pins.length !== pins.length) return null;
+  const remaining = new Map();
+  for (const {pinNumber, pinName} of evidence.pins) {
+    if (typeof pinNumber !== "string" || !pinNumber.trim() || typeof pinName !== "string" ||
+        remaining.has(pinNumber)) return null;
+    remaining.set(pinNumber, pinName);
+  }
+  for (const {pinNumber, pinName} of pins) {
+    if (remaining.get(pinNumber) !== pinName || !remaining.delete(pinNumber)) return null;
+  }
+  return {symbolId:id, subPart:name, unit:1};
+}
+async function part(id, observe) {
   const ref = {...identity,primitiveId:id};
   const v = inner(await eda.sch_SourcePrimitiveComponent.get(ref));
   const pins = inner(await eda.sch_SourcePin.getGeometry(ref));
   check(v.primitiveId===id && Number.isFinite(v.x) && Number.isFinite(v.y) && pins.length>0, "incomplete component");
+  if (observe) await observe(v, pins);
   return {id, x:v.x, y:v.y, pins, supplier_part:v.properties['Supplier Part'] ?? null};
 }
 function nets(text) {
@@ -44,11 +78,16 @@ function nets(text) {
 }
 async function schematic() {
   await openDoc(target.page);
-  const parts = Object.create(null);
+  const parts = Object.create(null), singleUnits = Object.create(null);
+  const symbols = new Map(); // scope to this read, not even the next read in the same session
   for (const v of await eda.sch_PrimitiveComponent.getAll("part")) {
     const ref = v.getState_Designator();
     check(ref && !parts[ref],"missing or duplicate designator");
-    parts[ref] = await part(v.getState_PrimitiveId());
+    parts[ref] = await part(v.getState_PrimitiveId(), async (source, pins) => {
+      check(source.designator === ref, "source and canvas designators differ");
+      const unit = await singleUnit(v, source, pins, symbols);
+      if (unit) singleUnits[ref] = unit;
+    });
   }
   const wires = Object.create(null);
   for (const w of await eda.sch_PrimitiveWire.getAll()) {
@@ -56,7 +95,7 @@ async function schematic() {
   }
   const file = Object.keys(parts).length ? await eda.sch_ManufactureData.getNetlistFile("design","PADS") : null;
   check(file || !Object.keys(parts).length, "missing netlist");
-  return {parts,wires,nets:file ? nets(await file.text()) : Object.create(null)};
+  return {parts,wires,singleUnits,nets:file ? nets(await file.text()) : Object.create(null)};
 }
 function roundPcbValue(n) {
   check(Number.isFinite(n), "invalid PCB measurement");

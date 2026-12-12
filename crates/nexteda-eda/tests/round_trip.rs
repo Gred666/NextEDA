@@ -49,6 +49,14 @@ fn schematic_round_trip() -> Result<()> {
             );
             assert_eq!(snapshot["parts"][designator]["supplier_part"], "C25804");
         }
+        let units = snapshot["singleUnits"].as_object().expect("unit evidence");
+        assert_eq!(units.len(), 2);
+        for designator in ["R1", "R2"] {
+            let unit = &units[designator];
+            assert_eq!(unit["unit"], 1);
+            assert_eq!(unit["subPart"], "0603WAF1002T5E.1");
+            assert!(unit["symbolId"].as_str().is_some_and(|s| !s.is_empty()));
+        }
         let checks = cli.check_design(&edited)?;
         let violations = checks["drc"]["violations"].as_array().unwrap();
         assert_eq!(violations.len(), 2, "{violations:?}");
