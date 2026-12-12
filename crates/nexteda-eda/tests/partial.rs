@@ -41,6 +41,11 @@ fn partial_batch_is_reconciled_and_not_replayed() -> Result<()> {
             .context("reconciliation did not read schematic parts")?;
         assert_eq!(parts.len(), 1, "{parts:?}");
         assert_eq!(parts["R1"]["supplier_part"], "C25804");
+        assert_eq!(r["read"]["singleUnits"]["R1"]["unit"], 1);
+        assert_eq!(
+            r["read"]["singleUnits"]["R1"]["subPart"],
+            "0603WAF1002T5E.1"
+        );
         assert!(
             !entries
                 .iter()
