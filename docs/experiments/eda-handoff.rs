@@ -22,13 +22,15 @@ fn partial() -> Value {
 
 fn connected() -> Value {
     let net = json!({"M0_LINK":["R1.2","R2.1"]});
-    json!({"parts":{"R1":resistor("s1",220),"R2":resistor("s2",300)},
-    "nets":net,"pcbNets":net,"vias":{},
-    "wires":{"w":{"line":[240,200,280,200],"net":"M0_LINK"}},
-    "placements":{
-        "R1":{"id":"b1","x":57.531,"y":-225.8584,"layer":1,"rotation":0},
-        "R2":{"id":"b2","x":192.278,"y":-225.8584,"layer":1,"rotation":0}
-    }})
+    json!({
+        "parts":{"R1":resistor("s1",220),"R2":resistor("s2",300)},
+        "nets":net,"pcbNets":net,"vias":{},
+        "wires":{"w":{"line":[240,200,280,200],"net":"M0_LINK"}},
+        "placements":{
+            "R1":{"id":"b1","x":57.531,"y":-225.8584,"layer":1,"rotation":0},
+            "R2":{"id":"b2","x":192.278,"y":-225.8584,"layer":1,"rotation":0}
+        }
+    })
 }
 
 fn project(target: &Value, revision: &str, raw: &Value) -> Result<Ir> {
@@ -62,6 +64,12 @@ fn rejection_does_not_identify_the_divergence() {
         let err = project(&target(), "rev", raw).unwrap_err();
         assert_eq!(err.to_string(), "schematic and PCB designators disagree");
     }
+    let mut neither = partial();
+    neither["parts"] = json!({});
+    for (raw, both) in [(&neither, false), (&connected(), true)] {
+        assert_eq!(present(raw), Some((both, both)));
+        assert!(project(&target(), "rev", raw).is_ok());
+    }
     let mut missing = partial();
     missing.as_object_mut().unwrap().remove("placements");
     assert_eq!(present(&missing), None);
@@ -77,11 +85,12 @@ fn logical_connection_does_not_describe_the_drawn_path() -> Result<()> {
     detour["wires"]["w"]["line"] = json!([240, 200, 240, 230, 280, 230, 280, 200]);
     let ir = project(&target(), "before", &straight)?;
     let after = project(&target(), "after", &detour)?;
-    assert_eq!(ir.nets.all().unwrap()[0].members.len(), 2);
-    assert_eq!(
-        ir.tracks.all(),
-        Err(Insufficient::BlockAbsent(BlockId::Tracks))
-    );
+    let nets = ir.nets.all().unwrap();
+    assert_eq!(nets.len(), 1);
+    assert_eq!(nets[0].members.len(), 2);
+    assert_eq!(ir.components.all().unwrap().len(), 2);
+    assert_eq!(ir.pins.all().unwrap().len(), 4);
+    assert_eq!(ir.placements.all().unwrap().len(), 2);
     assert_ne!(ir.hashes().snapshot, after.hashes().snapshot);
     assert_ne!(object_hash(&straight), object_hash(&detour));
     // Hold provenance constant to isolate what survives projection, not a real file edit.
@@ -116,6 +125,7 @@ fn empty_projection_cannot_bind_a_target_or_revision() -> Result<()> {
     let before = project(&a, "rev1", &empty)?;
     let after = project(&a, "rev2", &via)?;
     assert_eq!(before, after);
+    assert_eq!(before.hashes().snapshot, after.hashes().snapshot);
     assert_eq!(
         after.vias.all(),
         Err(Insufficient::BlockAbsent(BlockId::Vias))
