@@ -1,5 +1,5 @@
 use crate::process::{Adapter, NORMAL};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
@@ -111,7 +111,9 @@ impl Adapter {
         match (result, self.recover()) {
             (result, Ok(())) => result,
             (Ok(_), Err(cleanup)) => Err(cleanup.context("session cleanup failed")),
-            (Err(error), Err(cleanup)) => bail!("{error:#}; session cleanup failed: {cleanup:#}"),
+            (Err(error), Err(cleanup)) => {
+                Err(error.context(format!("session cleanup also failed: {cleanup:#}")))
+            }
         }
     }
 
