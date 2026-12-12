@@ -48,6 +48,40 @@
 
 本次已验证 Windows 国内版 4.1.123 的 M0 操作。国际版、macOS/Linux、最低版本 4.1.118、非金属化钻孔、与工厂标准叠层的匹配、各类违规是否都有坐标，以及 Rust 转 SPICE 的正确性均未验证。实验中的故障板仅用于验证检查和导出。
 
+## ⑤ 能力、差异和事务等级（#77，方案待确认）
+
+### 调研
+
+2026-12-12，`6dc30a8`、Windows、Node 24.10.0、国内版 `4.1.123.e61f456f`。`probe` v1 已有适配器、客户端、声明清单，没有事务等级；`AdapterSnapshot` 拒绝自报在场和已核。现有 `Adapter::connect` 还要求完整构建精确匹配，不能用本节的调研结果绕过它。D52、D59 定义的已核只能来自本机宿主的独立一致性探针。
+
+- [官方类型](https://www.npmjs.com/package/@jlceda/pro-api-types/v/0.4.33) 0.4.33（Apache-2.0，npm 元数据 2026-12-08 更新）和随编辑器发布的 `doc api`（厂商 CLI，仅外部调用）是两个独立的声明来源。用 [TypeScript Compiler API](https://github.com/microsoft/TypeScript/wiki/Using-the-Compiler-API) 5.9.3（Apache-2.0，固定测试版）而非正则识别类、字段、重载与直接调用。它只用于生成期，不给 Rust 应用增加 Node 运行时。
+- 裸 `doc api` 返回 728 个不同的类型名，不是方法表。`templates/v1/*.js` 中直接写作 `eda.字段.方法(...)` 的方法共 36 个，另加 `virtualOpenProject` 作为对照。37 项都有类型声明，36 项能查到 CLI 方法详情，35 项至少有一个重载的参数名和顺序相同。**这不是 35 项签名兼容或已核**，别名调用、动态分派、返回类型等价性和运行行为不在本轮统计内。一次串行测量 39.160 s（含目录与 AST），不能每次打开工程同步重扫。脚本输出的是含注释等元数据的声明摘要，变化只触发复核，不判定破坏兼容。
+- 反例一：`PCB_Document.importChanges` 在类型文件只有 `uuid?: string`，本机帮助还有 `force?: boolean`，`edit.js` 正在用第二参。反例二：`doc api --search virtualOpenProject` 是 0，按类和方法精查则 exit 1、`DOC_QUERY_FAILED`，明确 `@alpha` 不下发帮助。不能从搜索未命中推出能力已删除。`--class-name` 和 `--search` 同传实测 exit 1、`INVALID_ARGS`。
+- `lceda-pro --mcp stdio` 按 [MCP tools/list](https://modelcontextprotocol.io/specification/2025-06-18/server/tools) 协商 `2025-06-18`：3 个工具 `lceda-pro.help`、`lceda-pro.discover`、`lceda-pro.call`，无下一页。它们不是 3 个语义能力。未调用工具，未开 HTTP 服务。D15 不变。
+
+复跑（Git Bash，临时依赖、不打开工程）：
+
+```sh
+d=$(mktemp -d)
+npm install --prefix "$d" --ignore-scripts --no-fund --no-audit @jlceda/pro-api-types@0.4.33 typescript@5.9.3
+export NODE_PATH=$(cygpath -m "$d/node_modules")
+time node docs/experiments/eda-capabilities.cjs
+lceda-pro doc api --class-name PCB_Document --method-name importChanges
+lceda-pro doc api --search virtualOpenProject
+lceda-pro doc api --class-name DMT_SourceProject --method-name virtualOpenProject
+lceda-pro doc api --class-name SCH_ManufactureData --search getNetlistFile
+# 后两条预期 exit 1。只列工具，不调用：
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"nexteda-probe","version":"1.0.0"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' | lceda-pro --mcp stdio
+```
+
+### 方案与验收
+
+1. **声明**：仅手写语义能力到原生方法的映射，版本化保存两侧来源、完整构建、缺失原因和必要签名。先覆盖 M1 的工程副本、抽取、放件、连线、保存和重开。原生名不进入公共 IR。按同一来源分别报告新增、删除、签名变化、不可查询；来源冲突单列，查询失败不能当空清单。
+2. **在场和已核**：宿主核对 CLI、服务和模式后才标在场；有声明和方法详情也不能标已核。版本变化先输出差异，不给新构建写权限。隔离双电阻夹具实测修改、重开、网表成员、附带改动和部分失败。缓存键至少含适配器版本、客户端完整构建、模式、模板与探针摘要；任何一项变化不复用已核。失败保留原因，不能降为仅看版本号。
+3. **事务等级**：沿用原生、模拟、无。当前整批仍是模拟：工作副本、检查点、事务日志和回读；PCB 单文档命令组声明不说明跨文档原子性。`OpSupport` 是单条改动支持度，不能拿来代替整批事务等级。`Probe` 严格解码，增加等级与差异查询另走版本化 `contract`，不能给旧 v1 静默添字段。
+4. **错误和恢复**：缺能力且未写才是 `unsupported`；写前指纹不符是 `stalePrecondition`；可证明无未决影响的文档查询失败是 `failed`（保留原码）；写后超时、部分落盘或无法核对按 `outcomeUnknown`，禁止重放。用进程超时、部分写入、回读自报已核三个反例守住。`REQUEST_TIMEOUT`、`VALIDATION_ERROR` 的 CLI 原始载荷本轮未验证。
+5. **免开前端读工程未验证**：仅在独占临时工程比较 `virtualOpenProject` 与已有隐藏会话路线，同输入、同服务冷热条件，各 3–5 次交替，核对同一工程身份、网络成员、关闭后无残留才比较中位数。旧的 8172 ms 是冷启加打开，不是同任务基线。未获许可不停止用户服务，不在真实工程试探。⑤ 不以此接口可用为前提。
+
 ## #59 原生走线、通孔与线宽 DRC
 
 2026-12-09 在 Windows x64 嘉立创EDA 国内版 `4.1.123.e61f456f`、`HALF_OFFLINE` 模式下实测。CLI `doctor` 返回 `connected:true`、`versionMatch:true`，编辑器报告 `4.1.123`。以 #43 的 C25804 双电阻合成工程为种子，只在 `D:/LCEDA/projects` 内与种子同级新建的 `nexteda-pcb-routing-` 副本执行。等待 `dmt_Project.waitForReady`、`dmt_EditorControl.waitForDocumentReady`；导出原理图网表前还等待 `sch_Document.waitForAllDocsConsistent`。
