@@ -543,10 +543,12 @@ dependencies = [
 name = "nexteda-protocol"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "nexteda-ir",
  "schemars",
  "serde",
  "serde_json",
+ "sha2",
  "ts-rs",
 ]
 

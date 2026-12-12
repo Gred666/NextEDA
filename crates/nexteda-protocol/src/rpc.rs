@@ -5,7 +5,7 @@ use ts_rs::TS;
 
 /// Require a named JSON object. Serde also accepts positional arrays for
 /// ordinary structs, which would disagree with our JSON Schema and TS types.
-#[derive(Debug, Serialize, JsonSchema, TS)]
+#[derive(Debug, Clone, Serialize, JsonSchema, TS)]
 #[ts(export_to = "index.ts")]
 #[schemars(transparent)]
 pub struct Object<T>(pub T);
@@ -92,6 +92,8 @@ wire_strings!(ItemCompletedMethod { Method = "item/completed" });
 wire_strings!(TurnCompletedMethod { Method = "turn/completed" });
 wire_strings!(ProjectCurrentMethod { Method = "project/current" });
 wire_strings!(VerificationReportMethod { Method = "verification/report" });
+wire_strings!(ReportSummaryMethod { Method = "verification/report/summary" });
+wire_strings!(ReportPageMethod { Method = "verification/report/page" });
 wire_strings!(PingMethod { Method = "ping" });
 wire_strings!(FinishedStatus { Completed = "completed", Denied = "denied", Cancelled = "cancelled" });
 wire_strings!(FailedStatus { Failed = "failed" });

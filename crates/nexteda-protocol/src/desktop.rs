@@ -1,6 +1,7 @@
 use crate::rpc::*;
 use crate::verification::{
-    CurrentProject, ProjectRef, VerificationChangedNotification, VerificationReportResult,
+    CurrentProject, ProjectRef, ReportPageRequest, ReportPageResult, ReportSummaryResult,
+    VerificationChangedNotification, VerificationReportResult,
 };
 use crate::{Initialize, Negotiated};
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,8 @@ desktop_calls! {
     StartTurn(TurnStartMethod, StartTurn) => TurnStarted(TurnStarted),
     CurrentProject(ProjectCurrentMethod, Empty) => ProjectCurrent(CurrentProject),
     VerificationReport(VerificationReportMethod, ProjectRef) => VerificationReport(VerificationReportResult),
+    ReportSummary(ReportSummaryMethod, ProjectRef) => ReportSummary(ReportSummaryResult),
+    ReportPage(ReportPageMethod, ReportPageRequest) => ReportPage(ReportPageResult),
     Cancel(TurnCancelMethod, TurnRef) => Cancelled(Empty),
 }
 
