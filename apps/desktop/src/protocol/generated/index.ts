@@ -17,6 +17,13 @@ export type BoundingBoxNm = [number, number, number, number];
 
 export type Call<M, P> = { method: M, jsonrpc: JsonRpc, id: Id, params: P, };
 
+export type CapabilityDeclaration = { key: Id, source: Id, additionalSources: Array<Id>, };
+
+/**
+ * Presence is not evidence of correctness. Only a successful local probe carries `verified`.
+ */
+export type CapabilityObservation = { "state": "declared", reason: Id, } | { "state": "present", probe: IncompleteProbe, } | { "state": "verified", verifiedAt: Id, scope: Id, };
+
 export type CitationKind = "standard" | "process" | "requirement" | "measurement" | "verification" | "user" | "inference";
 
 export type CitationSource = { kind: CitationKind, document: string, revision: string, locator: string, page?: number, };
@@ -46,12 +53,24 @@ export type DatasheetSource = { kind: DatasheetKind, document: string, revision:
 
 export type Decision = "allow" | "deny";
 
-export type DesktopRequest = Call<InitializeMethod, Initialize> | Call<ThreadStartMethod, Empty> | Call<TurnStartMethod, StartTurn> | Call<ProjectCurrentMethod, Empty> | Call<VerificationReportMethod, ProjectRef> | Call<TurnCancelMethod, TurnRef>;
+export type DesktopRequest = Call<InitializeMethod, Initialize> | Call<ThreadStartMethod, Empty> | Call<TurnStartMethod, StartTurn> | Call<EdaCapabilitiesMethod, Empty> | Call<ProjectCurrentMethod, Empty> | Call<VerificationReportMethod, ProjectRef> | Call<TurnCancelMethod, TurnRef>;
 
 /**
  * Successful replies to desktop requests are interpreted using the pending method.
  */
-export type DesktopResult = Negotiated | ThreadStarted | TurnStarted | CurrentProject | VerificationReportResult | Empty;
+export type DesktopResult = Negotiated | ThreadStarted | TurnStarted | EdaCapabilities | CurrentProject | VerificationReportResult | Empty;
+
+/**
+ * A single active adapter. Its transaction strategy never replaces independent readback.
+ */
+export type EdaCapabilities = { adapterId: Id, adapterVersion: Id, transactionLevel: TransactionLevel, detectedAt: Id, client: EdaConnection, };
+
+export type EdaCapabilitiesMethod = "eda/capabilities";
+
+/**
+ * Disconnected responses may describe declarations, never presence or prior successes.
+ */
+export type EdaConnection = { "connection": "notFound", declarations: Array<CapabilityDeclaration>, } | { "connection": "disconnected", name: Id, reason: Id, declarations: Array<CapabilityDeclaration>, } | { "connection": "connected", name: Id, build: Id, capabilities: Array<ObservedCapability>, };
 
 export type Empty = Record<string, never>;
 
@@ -88,6 +107,8 @@ export type HistoricalStanding = { epoch: number, releasedAt: string, };
 
 export type Id = string;
 
+export type IncompleteProbe = { "status": "notRun", } | { "status": "failed", failedAt: Id, reason: Id, };
+
 export type Initialize = { supportedVersions: Array<number>, };
 
 export type InitializeMethod = "initialize";
@@ -113,6 +134,8 @@ export type Negotiated = { version: number, };
 export type Notification<M, P> = { method: M, jsonrpc: JsonRpc, params: P, };
 
 export type ObjectRef = LocatedObject | UnlocatedObject;
+
+export type ObservedCapability = { declaration: CapabilityDeclaration, observation: CapabilityObservation, };
 
 export type PackRef = { packId: Id, };
 
@@ -143,6 +166,8 @@ export type Success<R> = { jsonrpc: JsonRpc, id: Id, result: R, };
 export type ThreadStartMethod = "thread/start";
 
 export type ThreadStarted = { threadId: Id, };
+
+export type TransactionLevel = "native" | "emulated" | "none";
 
 export type TurnCancelMethod = "turn/cancel";
 
@@ -180,6 +205,7 @@ export type DesktopResultByMethod = {
   "initialize": Negotiated;
   "thread/start": ThreadStarted;
   "turn/start": TurnStarted;
+  "eda/capabilities": EdaCapabilities;
   "project/current": CurrentProject;
   "verification/report": VerificationReportResult;
   "turn/cancel": Empty;
