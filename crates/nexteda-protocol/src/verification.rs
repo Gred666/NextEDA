@@ -1,3 +1,6 @@
+mod pages;
+pub use pages::*;
+
 use crate::rpc::wire_strings;
 use crate::{Empty, Id, Notification, Object};
 use serde::{Deserialize, Deserializer, Serialize, de};
@@ -97,7 +100,7 @@ pub struct UnavailableReport {
     pub epoch: Option<u32>,
 }
 
-#[derive(Debug, Deserialize, Serialize, TS)]
+#[derive(Debug, Clone, Deserialize, Serialize, TS)]
 #[ts(export_to = "index.ts")]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ReportStanding {
@@ -105,7 +108,7 @@ pub enum ReportStanding {
     Historical(#[ts(as = "HistoricalStanding")] Object<HistoricalStanding>),
 }
 
-#[derive(Debug, Deserialize, Serialize, TS)]
+#[derive(Debug, Clone, Deserialize, Serialize, TS)]
 #[ts(export_to = "index.ts", optional_fields)]
 #[serde(deny_unknown_fields)]
 pub struct CurrentStanding {
@@ -113,7 +116,7 @@ pub struct CurrentStanding {
     pub epoch: Option<u32>,
 }
 
-#[derive(Debug, Deserialize, Serialize, TS)]
+#[derive(Debug, Clone, Deserialize, Serialize, TS)]
 #[ts(export_to = "index.ts")]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HistoricalStanding {
@@ -157,18 +160,26 @@ pub struct GateMembers {
     pub required_packs_disabled: Vec<PackRef>,
 }
 
+impl GateVerdict {
+    fn from_members(has_failure: bool, lacks_evidence: bool) -> Self {
+        if has_failure {
+            Self::Fail
+        } else if lacks_evidence {
+            Self::Insufficient
+        } else {
+            Self::Pass
+        }
+    }
+}
+
 impl Gate {
     pub fn new(members: GateMembers) -> Self {
-        let verdict = if !members.unwaived_failures.is_empty() {
-            GateVerdict::Fail
-        } else if !members.gating_insufficient.is_empty()
-            || !members.coverage_gaps.is_empty()
-            || !members.required_packs_disabled.is_empty()
-        {
-            GateVerdict::Insufficient
-        } else {
-            GateVerdict::Pass
-        };
+        let verdict = GateVerdict::from_members(
+            !members.unwaived_failures.is_empty(),
+            !members.gating_insufficient.is_empty()
+                || !members.coverage_gaps.is_empty()
+                || !members.required_packs_disabled.is_empty(),
+        );
         Self { verdict, members }
     }
 
