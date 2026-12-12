@@ -2,6 +2,7 @@ mod support;
 
 use anyhow::{Context, Result};
 use nexteda_eda::Change;
+use nexteda_protocol::eda::{PortError, PortOperation};
 use serde_json::Value;
 
 #[test]
@@ -20,6 +21,12 @@ fn partial_batch_is_reconciled_and_not_replayed() -> Result<()> {
             .apply(project, &[place(), place()])
             .err()
             .expect("duplicate component");
+        let Some(PortError::OutcomeUnknown(failure)) = err.downcast_ref::<PortError>() else {
+            panic!("partial write must require recovery: {err:#}");
+        };
+        assert_eq!(failure.operation, PortOperation::Apply);
+        assert!(failure.message.contains("EXECUTION_ERROR"), "{failure:?}");
+        assert!(!failure.message.contains("duplicate component"));
         assert!(manifest.is_file());
         assert!(!state.join("session.json").exists());
         let journal = std::fs::read_to_string(state.join("transactions.jsonl"))?;
