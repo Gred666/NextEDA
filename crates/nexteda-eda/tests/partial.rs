@@ -1,7 +1,6 @@
 mod support;
 
 use anyhow::{Context, Result};
-use nexteda_eda::Change;
 use serde_json::Value;
 
 #[test]
@@ -12,12 +11,8 @@ fn partial_batch_is_reconciled_and_not_replayed() -> Result<()> {
         let project = cli.create()?;
         let manifest = project.working_manifest().to_owned();
         created_dir = manifest.parent().map(ToOwned::to_owned);
-        let place = || Change::Place {
-            supplier_part: "C25804".into(),
-            designator: "R1".into(),
-        };
         let err = cli
-            .apply(project, &[place(), place()])
+            .apply(project, &[support::resistor("R1"), support::resistor("R1")])
             .err()
             .expect("duplicate component");
         assert!(manifest.is_file());

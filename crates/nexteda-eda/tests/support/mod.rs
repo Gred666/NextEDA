@@ -1,10 +1,26 @@
 use anyhow::{Context, Result, ensure};
-use nexteda_eda::Adapter;
+use nexteda_eda::{Adapter, Change};
+use nexteda_ir::{PartIdentity, SupplierRef};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
+
+pub fn resistor(designator: &str) -> Change {
+    Change::Place {
+        part: PartIdentity {
+            manufacturer: None,
+            mpn: None,
+            supplier_refs: [SupplierRef {
+                supplier: "LCSC".into(),
+                part: "C25804".into(),
+            }]
+            .into(),
+        },
+        designator: designator.into(),
+    }
+}
 
 /// Keep the journal for diagnosis. Only a successful round trip may retain its delivery.
 pub fn with_fixture(

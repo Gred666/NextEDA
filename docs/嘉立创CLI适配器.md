@@ -193,6 +193,14 @@ python -B docs/experiments/eda-pcb-write/probe.py --cli 'D:/lceda-pro/lceda-pro.
 
 导出前后核对项目身份与文件基线。网表、BOM、贴片坐标与 Gerber ZIP 全部写入同一个新建目录，通过落盘核验后才交付。#43 合入后，两个独立临时工程再次完成放件、连线、重开、DRC 和四份制造文件复核。实测命令、文件大小、CRC 结果及导出拒绝路径的离线复现见 [验证方法](VERIFICATION.md#嘉立创eda-制造文件导出18)。
 
+### 中性料号到模板的映射
+
+#145、D52 第 3 项，2026-12-12。旧 Rust 入口 `Change::Place { part: PartIdentity, designator }` 的意思是**新增器件**，不是 IR 里设置 PCB 坐标的 `Place`。依据下方实测 BOM 的 `Supplier=LCSC`、`Supplier Part=C25804` 和 `edit.js` 的库检索与回读校验，v1 只接收一条 `supplier_refs`，供应商精确为 `LCSC`，编号是 `C` 后跟一个或多个 ASCII 数字。没有厂商和 MPN 回读证明；即便同时提供有效编号，带这些额外要求也拒绝，不把 MPN 当供应商编号。未做料号搜索或料源决策。
+
+`actions.rs::action_args` 在 `beginEdit` 之前解析全批，失败不发编辑。日志的 `beginEdit.changes` 保留 `part`，实际动作参数仍用 `supplier_part`；不改 JS 和原始读回格式。预算按最终紧凑 UTF-8 参数计算。`cargo test --locked -p nexteda-eda --lib actions::tests` 覆盖 15 个第二颗身份不受支持的反例、正常映射和字节边界。
+
+Windows 国内版 `4.1.123.e61f456f` 半离线，按[写入与重开回读](VERIFICATION.md#嘉立创eda-写入与重开回读43)串行实测：故障批次 367 字节，88.65 s，第二次放 R1 失败，重开只有第一颗、仅一次编辑、无交付；正常批次 472 字节，180.54 s，原理图和 PCB 都是 `M0_LINK: R1.2 R2.1`，DRC 仍报两条未连接，核对四份导出。两份日志均核对 `beginEdit` 和 `action` 的各自表示；会话登记与自建临时工程均已清理。这里不是对整个 `EdaPort` 的验收。
+
 ### #59 的封装摆放与贴片坐标
 
 2026-12-09 使用 Windows 国内专业版 `D:/lceda-pro/lceda-pro.exe`，CLI 与桥接版本为 `4.1.123.e61f456f`，编辑器运行时为 `4.1.123`。`doctor` 的端点为 `JLCEDAProc27b4e86`，`connected` 和 `versionMatch` 均为 `true`，`mode query` 返回 `HALF_OFFLINE`。在 #45 双电阻夹具的临时副本上打开隐藏窗口，等待工程树和图页就绪。原理图导出另等 `sch_Document.waitForAllDocsConsistent` 返回 `ok: true`。PCB 写入用本机 `doc api` 所列画布接口。
