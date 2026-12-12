@@ -24,7 +24,8 @@ async function part(id) {
   const v = inner(await eda.sch_SourcePrimitiveComponent.get(ref));
   const pins = inner(await eda.sch_SourcePin.getGeometry(ref));
   check(v.primitiveId===id && Number.isFinite(v.x) && Number.isFinite(v.y) && pins.length>0, "incomplete component");
-  return {id, x:v.x, y:v.y, pins, supplier_part:v.properties['Supplier Part'] ?? null};
+  return {id, x:v.x, y:v.y, pins, supplier_part:v.properties['Supplier Part'] ?? null,
+    supplier:v.properties.Supplier ?? null, subPart:v.subPartName ?? null};
 }
 function nets(text) {
   check(text.startsWith("!PADS-") && text.includes("*END*"), "invalid PADS netlist");
