@@ -39,6 +39,14 @@ fn rereading_the_same_project_keeps_every_hash() {
         assert_eq!(reread(&text).hashes(), first.hashes(), "seed {seed}");
     }
     // Pinned so that a serializer or dependency upgrade cannot move stored hashes silently.
+    assert_eq!(
+        divider().hashes().snapshot,
+        "f98cd149f84375c1efb8c08552c12382e7ca14eb9718215cde9fce899edcbef0",
+        "canonical form changed: stored baselines and sign-offs would no longer match"
+    );
+}
+
+fn divider() -> Ir {
     let src =
         json!({"kind": "adapter_read", "document": "divider", "revision": "1", "locator": "x"});
     let pin = |r: &str, n: &str| json!({"component": {"designator": r}, "number": n});
@@ -58,11 +66,41 @@ fn rereading_the_same_project_keeps_every_hash() {
     }))
     .unwrap();
     divider.validate().unwrap();
-    assert_eq!(
-        divider.hashes().snapshot,
-        "f98cd149f84375c1efb8c08552c12382e7ca14eb9718215cde9fce899edcbef0",
-        "canonical form changed: stored baselines and sign-offs would no longer match"
+    divider
+}
+
+#[test]
+fn the_same_divider_from_another_adapter_is_not_the_same_signoff() {
+    let mut board = divider();
+    let before = board.hashes();
+    board.meta.adapter.id = "other".into();
+    board.validate().unwrap();
+    let after = board.hashes();
+    eprintln!(
+        "adapter-only change: {} -> {}",
+        before.snapshot, after.snapshot
     );
+    assert_ne!(before.snapshot, after.snapshot);
+    for (id, hash) in before.blocks {
+        assert_eq!(hash != after.blocks[&id], id == BlockId::Meta);
+    }
+
+    // Even without handles and extensions, the block hash binds the evidence revision.
+    let part = board.components.items[0].clone();
+    board.components.items[0].source.revision = "2".into();
+    board.validate().unwrap();
+    let reread = &board.components.items[0];
+    assert_eq!(fingerprint(&part), fingerprint(reread));
+    assert_ne!(object_hash(&part), object_hash(reread));
+    let revised = board.hashes();
+    for (id, hash) in after.blocks {
+        assert_eq!(hash != revised.blocks[&id], id == BlockId::Components);
+    }
+
+    // Two equal parts at different addresses also have equal content fingerprints.
+    let other = &board.components.items[1];
+    assert_eq!(fingerprint(reread), fingerprint(other));
+    assert_ne!(reread.key, other.key);
 }
 
 #[test]
