@@ -61,6 +61,7 @@ impl NetPairDeriver for FixtureGeometry {
             measured_nm: measured_nm.filter(|_| complete),
             scope_source: scope.and_then(|s| s.source.clone()),
             distance_sources,
+            proof: None,
         }
     }
 }

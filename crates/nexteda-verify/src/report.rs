@@ -7,6 +7,8 @@ use crate::deriver::Facts;
 use crate::pack::{Severity, Source};
 use crate::snapshot::{Location, hash};
 
+pub mod provenance;
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
@@ -232,6 +234,9 @@ pub struct Report {
     pub engine_version: String,
     pub packs: BTreeMap<String, String>,
     pub derivers: BTreeMap<String, String>,
+    /// Absent on legacy reports and runs without host-supplied provenance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_sources: Option<provenance::RuleSources>,
     pub conclusion: Conclusion,
     /// Old reports predate the detailed gate evaluation.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -121,6 +121,7 @@ impl Engine {
             engine_version: env!("CARGO_PKG_VERSION").into(),
             packs: BTreeMap::new(),
             derivers: BTreeMap::new(),
+            rule_sources: None,
             conclusion: Conclusion::Pass,
             gate: None,
             coverage: Vec::new(),

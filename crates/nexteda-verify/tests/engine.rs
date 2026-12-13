@@ -439,6 +439,88 @@ fn gate_members_identify_distinct_blockers_in_one_report() {
 }
 
 #[test]
+fn provenance_round_trips_but_cannot_supply_gate_authority() {
+    let mut engine = engine(RULES);
+    let board = clearance(Some(120));
+    let policy = Policy::default();
+    let old = engine.verify(&board, &policy).unwrap();
+    let mut wire = serde_json::to_value(&old).unwrap();
+    assert!(wire.get("rule_sources").is_none());
+    let digest = "a".repeat(64);
+    wire["rule_sources"] = json!({
+        "selected_by":"operator", "selected_at_unix_s":42,
+        "packs":{(ID):{
+            "sha256":digest, "publisher":"fixture", "license":"CC0-1.0",
+            "origin":"local", "signature":"unsigned", "user_confirmed":true,
+            "categories":["fixture"], "official_default":false,
+            "benchmark":{"status":"not_run"}
+        }},
+        "disabled_defaults":{"fixture.standard":"replaced for test"},
+        "default_differences":["different limit"],
+        "builtins":{"fixture.geometry":{"release":"0.1.0", "git_commit":"b".repeat(40)}}
+    });
+    wire["findings"][0]["facts"]["proof"] = json!({"format":"path.v1", "sha256":digest});
+    let report: Report = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&report).unwrap(), wire);
+    assert!(engine.sign_off(&board, &policy, &report, None).is_err());
+    let pack = &mut wire["rule_sources"]["packs"][ID];
+    pack["benchmark"] = json!({"status":"measured", "suite_sha256":digest,
+        "categories":{"fixture":{"faulty_boards":59,"missed_boards":1,
+            "good_boards":100,"false_alarm_boards":0,"real_fixes":14}}});
+    let measured: Report = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&measured).unwrap(), wire);
+    assert!(!old.same_implementations(&old));
+    assert!(!old.same_implementations(&report));
+    assert!(report.same_implementations(&measured));
+    for (path, value) in [
+        (
+            "/rule_sources/packs/fixture.spacing/sha256",
+            json!("c".repeat(64)),
+        ),
+        (
+            "/rule_sources/builtins/fixture.geometry/git_commit",
+            json!("d".repeat(40)),
+        ),
+        ("/rule_sources/packs", json!({})),
+        ("/rule_sources/builtins", json!({})),
+        ("/derivers/fixture.geometry", json!("1.1.0")),
+        ("/packs/fixture.spacing", json!("1.0.1")),
+    ] {
+        let mut changed = wire.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        let changed: Report = serde_json::from_value(changed).unwrap();
+        assert!(!report.same_implementations(&changed), "{path}");
+        assert!(!changed.same_implementations(&report), "{path}");
+    }
+    for (field, bad) in [("missed_boards", 60), ("false_alarm_boards", 101)] {
+        let mut corrupt = wire.clone();
+        corrupt["rule_sources"]["packs"][ID]["benchmark"]["categories"]["fixture"][field] =
+            json!(bad);
+        assert!(
+            serde_json::from_value::<Report>(corrupt).is_err(),
+            "{field}"
+        );
+    }
+    for (field, bad) in [
+        ("sha256", json!("bad")),
+        (
+            "benchmark",
+            json!({"status":"measured", "suite_sha256":digest, "categories":{}}),
+        ),
+        ("qualified", json!(true)),
+        ("benchmark", json!({"status":"measured"})),
+        ("benchmark", json!({"status":"not_run","missed_boards":0})),
+    ] {
+        let mut corrupt = wire.clone();
+        corrupt["rule_sources"]["packs"][ID][field] = bad;
+        assert!(
+            serde_json::from_value::<Report>(corrupt).is_err(),
+            "{field}"
+        );
+    }
+}
+
+#[test]
 fn old_reports_leave_gate_details_and_coverage_requirement_unknown() {
     use nexteda_verify::report::Report;
 
