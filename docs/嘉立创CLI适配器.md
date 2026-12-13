@@ -173,7 +173,7 @@ python -B docs/experiments/eda-pcb-write/probe.py --cli 'D:/lceda-pro/lceda-pro.
 
 2026-12-12，Windows，`6dc30a8`，国内版 `4.1.123.e61f456f`。官方 `doc api --help` 将目录、类和方法分三层，`--search` 不能和类、方法同传，且隐藏接口不能从零命中推导为删除。重用 [TypeScript Compiler API](https://github.com/microsoft/TypeScript/wiki/Using-the-Compiler-API) 5.9.3 和 `@jlceda/pro-api-types` 0.4.33（Apache-2.0，生成期），只由类型定义解析字段对应的类。按随编辑器发布的静态帮助比对**同源**签名，不要求 npm 和 CLI 的声明相同。进程复用原有超时、日志、状态锁和解码，集合差使用 Rust 标准库。无产品新依赖。
 
-- [基准生成器](experiments/eda-api-baseline.cjs)提取 `templates/v1/*.js` 的 `eda.字段.方法(...)` 直接调用 36 个，另含 `session.rs` 单独调用的 `SYS_FileSystem.getProjectsPaths`。生成的 `api.json` 有裸调全目录 728 个类型名、使用的 24 个类中的 339 个方法名、37 个直接入口的顶层签名。不是全部类型的全部方法；别名、实例方法、动态调用、引用类型的内部字段、重载和实际行为不在此报告中。
+- [基准生成器](experiments/eda-api-baseline.cjs)提取 `templates/v1/*.js` 的 `eda.字段.方法(...)` 直接调用 37 个（含 #189 新增的 `LIB_Symbol.get`），另含 `session.rs` 单独调用的 `SYS_FileSystem.getProjectsPaths`。生成的 `api.json` 有裸调全目录 728 个类型名、使用的 24 个类中的 339 个方法名、38 个直接入口的顶层签名。不是全部类型的全部方法；别名、实例方法、动态调用、引用类型的内部字段、重载和实际行为不在此报告中。
 - `connect` 遇到达到最低版本、但未获验证的不同构建，自动查目录，事务日志 `apiDrift` 标 `catalogOnly:true`，列出新增与不再列出的类型，**仍拒绝连接**。已匹配构建的正常启动不加查询。静态比较不调用 `doctor`、`invoke` 或恢复旧会话，不开放写入。
 - 深查用 `Adapter::inspect_api`，单独占用状态目录锁，返回 `ApiDrift` 并记同名事件（`catalogOnly:false`）。类不在目录就标 `unavailable`，不推断类下方法全被删除；类还在才比较方法名。签名比参数名、顺序、必填、类型、枚举值、返回类型和异步标记；文案变化不算。查询失败、空目录、重复名、签名解码失败或前后构建不一致返回错误，不发成功报告。静态帮助不替代本机一致性探针。
 - 实测首轮串行 62 个帮助调用 61.84 s；Rust 对照含前后两次 `--help` 为 60.82 s，全部相符。故自动路径只查目录；深查 62 个 `doc` 调用总预算 180 s，单调用至多 30 s。夹具子进程换构建后只执行 `--help → doc api → --help`，日志有差异，连接被拒。离线样例覆盖签名变化、新方法、隐藏类和查询失败。未测另一真实构建、国际版或桌面显示。

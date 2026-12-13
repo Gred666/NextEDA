@@ -1318,6 +1318,24 @@
         }
       ]
     },
+    "LIB_Symbol.get": {
+      "isAsync": true,
+      "returns": {
+        "type": "ILIB_SymbolItem"
+      },
+      "params": [
+        {
+          "name": "symbolUuid",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "libraryUuid",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
     "LIB_Symbol.getGeometry": {
       "isAsync": true,
       "returns": {
