@@ -224,5 +224,25 @@ mod tests {
         let rendered = format!("{error:#} {error:?}");
         assert!(rendered.contains("original failure"));
         assert!(!rendered.contains("private-"));
+
+        // Verify #184 + #207 error-chain composition: OutcomeUnknown wraps Observation without
+        // hiding either downcast or leaking private payload into PortFailure.
+        let wrapped = crate::actions::uncertain(error);
+        let Some(nexteda_protocol::eda::PortError::OutcomeUnknown(failure)) =
+            wrapped.downcast_ref::<nexteda_protocol::eda::PortError>()
+        else {
+            panic!("expected OutcomeUnknown: {wrapped:#}");
+        };
+        assert_eq!(
+            failure.operation,
+            nexteda_protocol::eda::PortOperation::Apply
+        );
+        assert!(!failure.message.contains("private-"));
+        assert_eq!(
+            wrapped
+                .downcast_ref::<Observation>()
+                .and_then(Observation::operation),
+            Some("private-op")
+        );
     }
 }
