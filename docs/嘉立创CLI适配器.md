@@ -269,6 +269,44 @@ cargo test --locked -p nexteda-eda --test api_drift -- --include-ignored
 
 `VALIDATION_ERROR` 仅做合成回归；未对真实工程故意触发写超时。此步不是 `EdaPort` 全方法接入，`open/fork/export/close` 的错误边界另验。复现见 [#43 的验证命令](VERIFICATION.md#嘉立创eda-写入与重开回读43)。
 
+### #202 位号不一致时怎么查
+
+**调研。** 不是每次查工程都要先生成 IR。先分清「本次从哪张表读到什么」和「这些读数能不能作为同一个设计来核验」。
+
+| 现成路径 | 能回答什么 | 边界 |
+| --- | --- | --- |
+| `Adapter::read` → `common.js`，官方 CLI 外部进程 | 同一次受检重开中的 `parts`、`placements`、两份 PADS 引脚成员、`wires` 折线 | 已经是模板选取的读数，不是完整源文件。原理图只查目标页，PCB 查目标板；缺页、缺表、错误不能补成空表。 |
+| [#188 的 `project_ir`](https://github.com/Gred666/NextEDA/blob/1dce2fb46db641bc5c6d9f2e60a166a456e34fc7/crates/nexteda-eda/src/snapshot.rs) | 对同一读数检查两端一致性、给出带覆盖的逻辑对象和统一单位，便于做操作前后对账 | 两份网表不一致时必须拒绝，不应为了回答「哪边不同」而合并它们。成功时也不会保留导线折线。 |
+| 现有 `ArtifactKind` / [#175 的只读分页](https://github.com/Gred666/NextEDA/pull/175) | 前者指定四种制造导出；后者在报告不变时按摘要取页 | 都不是这次的证据查询接口。可以沿用不可变内容分页的思路，不能把制造导出当目标页读数，或将整份本地日志交给模型。 |
+
+**最小方案。** 保留原生读数，不另开编辑器去凑缺字段。对一次已检查的采集结果，宿主可以按目标页、板和精确位号只读查表；需要跨对象核对时再用同一次采集的内容做严格投影。不要在 `read()` 后接 `read_ir()` 声称两者来自同次读取，后者会重开工程。两端不一致可以展示各端及其差异，不能凭同名认定是同一器件，更不能凭两张空表推断从未派发写入。写前身份、交接轮次、撤权和接手授权仍需 #194、#202 另验。这里不新加通用查询语言、对外接口、依赖或写权限。
+
+**真机结果（2026-12-13，Windows，4.1.123.e61f456f）。** 在独占双电阻工程上只调用一次 `sch_SourcePrimitiveComponent.update` 把原理图的 R1 改成 R3，保存后关闭，不向 PCB 导入。改名前 `M0_LINK` 两端均为 `R1.2、R2.1`，改名后独立重开两次得到完全一致的原生读数：
+
+| 同一次读取 | 原理图 | PCB |
+| --- | --- | --- |
+| 位号 | R2、R3 | R1、R2 |
+| `M0_LINK` | R2.1、R3.2 | R1.2、R2.1 |
+
+此次 R1 与改名后的 R3 在 `parts` 中的条目（含图元 ID）相同，`wires` 的 `line` 仍为 `[240,200,280,200]`，`placements` 未变。严格投影返回 `schematic and PCB nets disagree`，正确拒绝却未指出变化的脚。**改名后没有合法的统一快照，依然能只读定位差异。** 这里知道改了哪边是因为有受控动作和基线，不是从网表猜的。改名前同次读取的紧凑 JSON 为 1,310 B，IR 为 5,339 B（含逐对象证据）；不能由此推算模型 token、性能或优劣。全程 160.27 s，四次 `read` CLI 各 6.975、6.683、6.904、7.262 s；夹具已经删除，未交付。缺表、空返回、空对象行用合成输入另验，不能声称已验证真实断线。
+
+**再看实际部分写入。** 同机 `tests/partial.rs` 另建空板，先读到两张空表（6.881 s）。批内重复放置 R1，`edit` 一次退出 1（4.106 s）。同一操作号的唯一 `reconcile` 有写错误、无读错误；独立重开（7.472 s）原理图只有 R1/C25804，PCB `placements={}`。没有第二次派发、`verified` 或交付；115.48 s 通过，临时工程已清理。这次没有经过 IR。它证明能看到部分落盘，并不证明能自动补写或恢复。两个测试在各自树上串行运行，常规 EDA 套件本分支 22 通过、4 忽略，隔离树 25 通过、5 忽略；两树均通过 fmt 与 Clippy。
+
+[真机对照脚本](experiments/native-readback.rs)只挂在 #188 固定提交的隔离测试树。实际执行的写动作只对自建独占临时工程；不要把测试用的 `refreshed` 作为接纳外部改动的产品入口。要求本机 4.1.123、半离线、可查 C25804，设置 `NEXTEDA_EDA_CLI`，两个测试串行运行：
+
+```bash
+set -euo pipefail
+cargo test --locked -p nexteda-eda --test partial partial_batch_is_reconciled_and_not_replayed -- --ignored --exact --nocapture
+d=$(mktemp -d)
+git archive 1dce2fb46db641bc5c6d9f2e60a166a456e34fc7 Cargo.toml Cargo.lock rust-toolchain.toml crates | tar -xf - -C "$d"
+t="$d/crates/nexteda-eda/src"
+mkdir -p "$t/snapshot"
+cp docs/experiments/native-readback.rs "$t/snapshot/native.rs"
+printf '\n#[cfg(test)]\nextern crate self as nexteda_eda;\n#[cfg(test)]\n#[path = "../tests/support/mod.rs"]\nmod native_fixture;\n' >> "$t/lib.rs"
+printf '\n#[cfg(test)]\nmod native;\n' >> "$t/snapshot.rs"
+(cd "$d" && cargo test --locked -p nexteda-eda --lib snapshot::native::native_readback -- --ignored --exact --nocapture --test-threads=1)
+```
+
 ### #18 的制造文件
 
 #### 导出前的原理图和 PCB 对照（#148）
