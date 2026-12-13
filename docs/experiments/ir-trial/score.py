@@ -61,15 +61,25 @@ for i, stage in enumerate(["base", "move", "extra", "turn", "detach"]):
     assert list(raw["wires"].values()) == [{"net": "M0_LINK", "line": path}]
     distance = abs(anchors["R1"][0] - anchors["R2"][0])
     gold = [schematic, link, [path], distance, anchors]
+    # A diagnostic consumer may use native answers for fields the projection lacks.
+    # This must not turn a refusal into a valid snapshot or restore write authority.
+    a, b = (rows[stage, r][1] for r in "AB")
+    supplemented = [
+        y if x is None else x for x, y in zip(a or [None] * 5, b, strict=True)
+    ]
+    assert supplemented == gold
     for route in "ABC":
         sizes, answer, reason, ns = rows[stage, route]
         if not i:
             original[route] = answer
         if answer is None:
+            assert route == "A" and i >= 3 and reason
             print(stage, route, sizes, ns, "unavailable:", reason)
             continue
         for key, (value, expected) in enumerate(zip(answer, gold, strict=True)):
-            if value is not None:
+            if value is None:
+                assert route == "A" and key == 2
+            else:
                 assert value == expected, (stage, route, key, value, expected)
         delta = deviations(original[route], answer)
         assert (
