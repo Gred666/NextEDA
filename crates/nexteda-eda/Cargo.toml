@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow = "1"
+nexteda-eda-port = { path = "../nexteda-eda-port" }
 nexteda-ir = { path = "../nexteda-ir" }
 nexteda-protocol = { path = "../nexteda-protocol" }
 serde.workspace = true
