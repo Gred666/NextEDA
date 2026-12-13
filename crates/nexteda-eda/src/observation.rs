@@ -47,6 +47,9 @@ impl fmt::Debug for Observation {
 
 impl fmt::Display for Observation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.operation.is_some() {
+            f.write_str("edit unconfirmed; ")?;
+        }
         f.write_str("checked readback available for inspection")
     }
 }
@@ -210,8 +213,10 @@ mod tests {
         assert!(Observation::new(&target(), String::new(), "build", empty.clone()).is_err());
         let mut more = empty;
         more["vias"] = json!({"private-via":{"x":1}});
-        let observed = read(more);
+        let mut observed = read(more);
         assert_ne!(base.digest(), observed.digest());
+        observed.operation = Some("private-op".into());
+        assert!(observed.to_string().starts_with("edit unconfirmed"));
         let error = anyhow::anyhow!("original failure")
             .context(observed)
             .context("apply failed");
