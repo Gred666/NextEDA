@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "nexteda.pack-jlceda-basics",
+  "name": "嘉立创基础工艺与硬件交付工作法",
+  "version": "0.1.0",
+  "kind": "pack",
+  "license": "Apache-2.0",
+  "files": [
+    "process-capabilities.json",
+    "skills/hardware-delivery.md"
+  ],
+  "contentSha256": "32ec29abea3100a9b8adb3665260f2062643497f967548a7d98e954cc666cbc2",
+  "permissions": {
+    "filesystem": "none",
+    "network": "none",
+    "credentials": [],
+    "externalBinary": []
+  },
+  "signature": {
+    "publisher": "official",
+    "status": "unsigned-local"
+  }
+}

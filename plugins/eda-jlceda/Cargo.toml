@@ -1,0 +1,18 @@
+[package]
+name = "nexteda-eda-jlceda"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64 = "0.22"
+csv = "1"
+nexteda-plugin-sdk = { path = "../../crates/nexteda-plugin-sdk" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+uuid = { version = "1", features = ["v4"] }
+wait-timeout = "0.2"
+zip = { version = "4", default-features = false, features = ["deflate"] }

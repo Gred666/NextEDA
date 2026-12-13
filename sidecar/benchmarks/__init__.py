@@ -1,1 +1,0 @@
-"""Datasheet parser benchmark utilities."""
