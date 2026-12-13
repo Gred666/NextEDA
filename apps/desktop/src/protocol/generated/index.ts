@@ -46,12 +46,12 @@ export type DatasheetSource = { kind: DatasheetKind, document: string, revision:
 
 export type Decision = "allow" | "deny";
 
-export type DesktopRequest = Call<InitializeMethod, Initialize> | Call<ThreadStartMethod, Empty> | Call<TurnStartMethod, StartTurn> | Call<ProjectCurrentMethod, Empty> | Call<VerificationReportMethod, ProjectRef> | Call<TurnCancelMethod, TurnRef>;
+export type DesktopRequest = Call<InitializeMethod, Initialize> | Call<ThreadStartMethod, Empty> | Call<TurnStartMethod, StartTurn> | Call<ProjectCurrentMethod, Empty> | Call<VerificationReportMethod, ProjectRef> | Call<ReportSummaryMethod, ProjectRef> | Call<ReportPageMethod, ReportPageRequest> | Call<TurnCancelMethod, TurnRef>;
 
 /**
  * Successful replies to desktop requests are interpreted using the pending method.
  */
-export type DesktopResult = Negotiated | ThreadStarted | TurnStarted | CurrentProject | VerificationReportResult | Empty;
+export type DesktopResult = Negotiated | ThreadStarted | TurnStarted | CurrentProject | VerificationReportResult | ReportSummaryResult | ReportPageResult | Empty;
 
 export type Empty = Record<string, never>;
 
@@ -81,6 +81,8 @@ export type FromCore = CoreRequest | CoreEvent | Reply<DesktopResult>;
 export type FromDesktop = DesktopRequest | Reply<ApprovalReply>;
 
 export type Gate = { verdict: GateVerdict, unwaivedFailures: Array<FindingRef>, gatingInsufficient: Array<FindingRef>, coverageGaps: Array<CoverageRef>, requiredPacksDisabled: Array<PackRef>, };
+
+export type GateSummary = { verdict: GateVerdict, unwaivedFailures: number, gatingInsufficient: number, coverageGaps: number, requiredPacksDisabled: number, };
 
 export type GateVerdict = "pass" | "fail" | "insufficient";
 
@@ -116,6 +118,8 @@ export type ObjectRef = LocatedObject | UnlocatedObject;
 
 export type PackRef = { packId: Id, };
 
+export type PageData = string;
+
 export type ProjectBinding = Id | null;
 
 export type ProjectCurrentMethod = "project/current";
@@ -126,7 +130,23 @@ export type PublishedReport = { report: VerificationReport, };
 
 export type Reply<R> = Success<R> | Failure;
 
+export type ReportId = string;
+
+export type ReportPage = { reportId: ReportId, cursor: number, dataBase64: PageData, };
+
+export type ReportPageMethod = "verification/report/page";
+
+export type ReportPageRequest = { projectId: Id, reportId: ReportId, cursor: number, };
+
+export type ReportPageResult = { "status": "page" } & ReportPage | { "status": "superseded" } & SupersededReport;
+
 export type ReportStanding = { "kind": "current" } & CurrentStanding | { "kind": "historical" } & HistoricalStanding;
+
+export type ReportSummary = { projectId: Id, reportId: ReportId, pageCount: number, snapshotHash: Id, revision: string, engineVersion: string, standing: ReportStanding, gate: GateSummary, pass: number, fail: number, insufficient: number, inapplicable: number, incompleteCoverage: number, };
+
+export type ReportSummaryMethod = "verification/report/summary";
+
+export type ReportSummaryResult = { "status": "ready" } & ReportSummary | { "status": "unavailable" } & UnavailableReport;
 
 export type RpcError = { code: number, message: string, };
 
@@ -139,6 +159,8 @@ export type Source = DatasheetSource | CitationSource;
 export type StartTurn = { threadId: Id, input: string, };
 
 export type Success<R> = { jsonrpc: JsonRpc, id: Id, result: R, };
+
+export type SupersededReport = { reportId: ReportId, };
 
 export type ThreadStartMethod = "thread/start";
 
@@ -182,6 +204,8 @@ export type DesktopResultByMethod = {
   "turn/start": TurnStarted;
   "project/current": CurrentProject;
   "verification/report": VerificationReportResult;
+  "verification/report/summary": ReportSummaryResult;
+  "verification/report/page": ReportPageResult;
   "turn/cancel": Empty;
 };
 
