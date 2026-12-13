@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "nexteda.eda-jlceda",
+  "name": "嘉立创EDA 原生 CLI 适配器",
+  "version": "0.1.0",
+  "kind": "process",
+  "license": "Apache-2.0",
+  "entry": "nexteda-eda-jlceda",
+  "files": [
+    "templates/v1/api.json",
+    "templates/v1/check.js",
+    "templates/v1/common.js",
+    "templates/v1/create.js",
+    "templates/v1/edit.js",
+    "templates/v1/export.js",
+    "templates/v1/target.js"
+  ],
+  "contentSha256": "cd309d620a3cf39a5b075588a67a8973927049d7292a9654d57a842b785afed7",
+  "permissions": {
+    "filesystem": "workcopy-only",
+    "network": "none",
+    "credentials": [],
+    "externalBinary": [
+      "lceda-pro",
+      "easyeda-pro"
+    ]
+  },
+  "signature": {
+    "publisher": "official",
+    "status": "unsigned-local"
+  }
+}

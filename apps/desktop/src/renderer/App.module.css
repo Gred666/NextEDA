@@ -6,10 +6,6 @@
   color: var(--color-on-surface);
 }
 
-/*
- * 顶栏最右（窗口按钮左边）：核心连没连上。窗口窄时文字用省略号截断，全文在 title 里。
- * 拖动区里的元素收不到鼠标事件，悬停也不出 title，所以这一块要 no-drag
- */
 .status {
   margin-inline-start: auto;
   display: inline-flex;
@@ -21,7 +17,6 @@
   app-region: no-drag;
 }
 
-/* 省略号只对块里的文字生效，弹性盒里的裸文字截不了，所以单独包一层 */
 .statusText {
   min-width: 0;
   overflow: hidden;
@@ -29,29 +24,105 @@
   text-overflow: ellipsis;
 }
 
-.main {
+.workspace {
   flex: 1 1 auto;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
 }
 
-/* hidden 属性被 display 盖掉，要自己写 */
-.page {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.page[hidden] {
-  display: none;
-}
-
-.scroll {
-  flex: 1 1 auto;
-  min-height: 0;
+.board {
+  min-width: 0;
   overflow-y: auto;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.boardHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.heading {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+  color: var(--color-on-surface);
+}
+
+.subtitle {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.card {
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--color-surface-container-low);
+  border: 1px solid var(--color-outline-variant);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cardTitle {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--color-on-surface);
+}
+
+.cardBody {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--color-on-surface-variant);
+}
+
+.chatPane {
+  min-width: 0;
+  border-inline-start: 1px solid var(--color-outline-variant);
+  background: var(--color-surface-container);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.chatHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chatTitle {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--color-on-surface);
+}
+
+.chatMeta {
+  font-size: var(--text-xs);
+  color: var(--color-on-surface-muted);
+}
+
+.chatEmpty {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  color: var(--color-on-surface-variant);
 }
 
 .crash {

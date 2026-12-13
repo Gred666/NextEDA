@@ -1,0 +1,18 @@
+{
+  "pack": "nexteda.pack-jlceda-basics",
+  "note": "Reference baseline parameters only. Confirm exact fab rules, impedance tolerance, and via-in-pad policy against the current JLCPCB capabilities page before ordering.",
+  "layers": {
+    "2-layer": {
+      "minTraceWidthMm": 0.127,
+      "minSpacingMm": 0.127,
+      "minViaDrillMm": 0.3,
+      "minViaDiameterMm": 0.45
+    },
+    "4-layer": {
+      "minTraceWidthMm": 0.09,
+      "minSpacingMm": 0.09,
+      "minViaDrillMm": 0.2,
+      "minViaDiameterMm": 0.35
+    }
+  }
+}
