@@ -1,9 +1,9 @@
 {
   "jlc_fields": [
-    "Supplier Part", "primitiveId", "libraryUuid", "getByLcscIds",
-    "dmt_Project", "lib_Device", "sch_SourcePrimitiveComponent",
-    "LCSC", "JLCEDA", "LCEDA", "JLCPCB", "EasyEDA", "嘉立创", "立创料号", "立创商城"
+    "Supplier Part", "Manufacturer Part", "primitiveId", "libraryUuid", "getByLcscIds",
+    "JLC", "LCSC", "JLCEDA", "LCEDA", "JLCPCB", "EasyEDA", "嘉立创", "立创料号", "立创商城"
   ],
+  "jlc_api_prefixes": ["sch_", "pcb_", "dmt_", "lib_", "sys_", "eda_"],
   "recipe_names": [
     "从零开始", "导入改版", "只检查", "NextEDA 来做", "我来画，NextEDA 帮查", "全 AI", "AI 辅助",
     "from scratch", "import and revise", "import then check", "check only", "ai assisted", "full ai"

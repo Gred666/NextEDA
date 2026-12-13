@@ -6,6 +6,7 @@ use serde::Deserialize;
 
 const CORE_CRATES: &[&str] = &[
     "nexteda-core",
+    "nexteda-eda-port",
     "nexteda-ir",
     "nexteda-protocol",
     "nexteda-verify",
@@ -30,8 +31,19 @@ const TEXT_EXTENSIONS: &[&str] = &[
 #[serde(deny_unknown_fields)]
 struct Vocabulary {
     jlc_fields: Vec<String>,
+    /// Vendor API namespaces such as `sch_PrimitiveComponent`: a prefix followed by an uppercase letter.
+    jlc_api_prefixes: Vec<String>,
     recipe_names: Vec<String>,
     circuit_knowledge: Vec<String>,
+}
+
+fn api_prefix_at(text: &str, prefix: &str) -> bool {
+    text.match_indices(prefix).any(|(at, _)| {
+        let before = text[..at].bytes().next_back();
+        let after = text.as_bytes().get(at + prefix.len());
+        !before.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && after.is_some_and(u8::is_ascii_uppercase)
+    })
 }
 
 #[derive(Deserialize)]
@@ -155,6 +167,12 @@ fn scan(root: &Path) -> Vec<Finding> {
         })
     })
     .collect();
+    for prefix in &vocabulary.jlc_api_prefixes {
+        assert!(
+            prefix.len() > 1 && prefix.ends_with('_') && prefix.is_ascii(),
+            "invalid API prefix: {prefix:?}"
+        );
+    }
     for entry in &allowlist {
         assert!(
             !entry.reason.trim().is_empty(),
@@ -163,7 +181,8 @@ fn scan(root: &Path) -> Vec<Finding> {
             entry.term
         );
         assert!(
-            terms.iter().any(|(_, term, _)| *term == entry.term),
+            terms.iter().any(|(_, term, _)| *term == entry.term)
+                || vocabulary.jlc_api_prefixes.contains(&entry.term),
             "unknown allowed term: {}",
             entry.term
         );
@@ -184,8 +203,23 @@ fn scan(root: &Path) -> Vec<Finding> {
             .replace('\\', "/");
         let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{file}: {error}"));
         let rust = path.extension().is_some_and(|ext| ext == "rs");
+        let allowed = |term: &str| {
+            allowlist
+                .iter()
+                .any(|entry| entry.file == file && entry.term == term)
+        };
         for (line, text) in production_lines(&text, rust) {
             let tokens = words(text);
+            for prefix in &vocabulary.jlc_api_prefixes {
+                if api_prefix_at(text, prefix) && !allowed(prefix) {
+                    findings.push(Finding {
+                        file: file.clone(),
+                        line,
+                        category: "嘉立创字段",
+                        term: prefix.clone(),
+                    });
+                }
+            }
             for (category, term, pattern) in &terms {
                 let matches = if term.is_ascii() {
                     tokens.windows(pattern.len()).any(|window| {
@@ -197,11 +231,7 @@ fn scan(root: &Path) -> Vec<Finding> {
                 } else {
                     text.contains(term)
                 };
-                if matches
-                    && !allowlist
-                        .iter()
-                        .any(|entry| entry.file == file && entry.term == *term)
-                {
+                if matches && !allowed(term) {
                     findings.push(Finding {
                         file: file.clone(),
                         line,
@@ -263,6 +293,16 @@ fn detects_all_three_categories_in_production_scope() {
         "crates/nexteda-verify/schema/v1/runtime.schema.json",
         "{\n    \"derivePcbCreepageMm\": 1,\n    \"defaultRule\": \"BUCK-L01\"\n}\n",
     );
+    write(
+        root,
+        "crates/nexteda-eda-port/src/vendor.rs",
+        concat!(
+            "let c = api.sch_PrimitiveComponent();\n",
+            "if adapter_id == \"jlc\" {}\n",
+            "const MPN: &str = \"Manufacturer Part\";\n",
+            "let pcb_layer = 1; let my_sch_Thing = 2;\n",
+        ),
+    );
     for file in [
         "crates/nexteda-eda/src/lib.rs",
         "crates/nexteda-core/tests/example.rs",
@@ -277,6 +317,9 @@ fn detects_all_three_categories_in_production_scope() {
         findings,
         [
             "crates/nexteda-core/resources/defaults.toml:1: [配方名] 从零开始",
+            "crates/nexteda-eda-port/src/vendor.rs:1: [嘉立创字段] sch_",
+            "crates/nexteda-eda-port/src/vendor.rs:2: [嘉立创字段] JLC",
+            "crates/nexteda-eda-port/src/vendor.rs:3: [嘉立创字段] Manufacturer Part",
             "crates/nexteda-ir/src/nested/item.rs:6: [嘉立创字段] primitiveId",
             "crates/nexteda-verify/schema/v1/runtime.schema.json:2: [电路知识] creepage",
             "crates/nexteda-verify/schema/v1/runtime.schema.json:3: [电路知识] BUCK-L01",
