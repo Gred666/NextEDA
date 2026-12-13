@@ -226,14 +226,16 @@ python -B docs/experiments/eda-pcb-write/probe.py --cli 'D:/lceda-pro/lceda-pro.
 
 - 修前 `6dc30a8`：故障测试在 `expect_err` 失败（212.45 s）。导出 CLI 退出 0，落盘的 238 B `design.asc` 确实只有 `R2.1`。四文件与 CLI 返回字节逐一相同，日志有一次 `exportVerified`。文件完好不代表两端一致。
 - 修后：同一故障另建工程，导出 CLI 仍退出 0，Rust 返回 `network members differ on "M0_LINK": "R1.2" on PCB only`，没有创建导出目录或记录 `exportVerified`（219.08 s）。两轮均清理自建工程，没有交付。
+- 正常对照 `schematic_round_trip` 239.23 s：两端 M0_LINK 皆为 R1.2、R2.1，四份文件分别为 243、340、1,062、5,930 B。原有两条未布线 DRC 仍然存在，导出成功不是可下单的结论。
 - `cargo test --locked -p nexteda-eda --lib export::tests` 七项通过。临时将 `pcbNets` 改成再次读取 `nets`，两个新增回归失败。另在隔离树回放 #204、#206、本次修前和 #207 共 16 份本机读数（包含重复读取及一次导出中的设计），10 份两端一致，6 份失配被拒。此项仅验证判定函数，不是 16 块独立样板。
 
-**真机复现。** Git Bash 设置 `NEXTEDA_EDA_CLI`，国内版 4.1.123.e61f456f 半离线、有 C25804 目录访问权。下例只挂[测试模块](experiments/export-detach.rs)，不向产品暴露故障注入操作。在没有该提交的克隆先 `git fetch origin pull/208/head`。用 `6dc30a8` 替代 `3416eff` 可重现修复前的误放，预期故障测试在 `expect_err` 失败；两次不要并行。
+**真机复现。** Git Bash 设置 `NEXTEDA_EDA_CLI`，国内版 4.1.123.e61f456f 半离线、有 C25804 目录访问权。下例只挂[测试模块](experiments/export-detach.rs)，不向产品暴露故障注入操作。固定夹具版本，复制本次改动的 `export.rs`。省去复制 `export.rs` 那行可重现修复前的误放，预期故障测试在 `expect_err` 失败；两次不要并行。
 
 ```bash
 set -euo pipefail
 d=$(mktemp -d); t="$d/crates/nexteda-eda/src"
-git archive 3416eff Cargo.toml Cargo.lock rust-toolchain.toml crates | tar -xf - -C "$d"
+git archive 6dc30a8c1c9c0689d14bc5618fd88b705fab6ec8 Cargo.toml Cargo.lock rust-toolchain.toml crates | tar -xf - -C "$d"
+cp crates/nexteda-eda/src/export.rs "$t/export.rs"
 cp docs/experiments/export-detach.rs "$t/trial.rs"
 printf '\n#[cfg(test)]\nextern crate self as nexteda_eda;\n#[cfg(test)]\n#[path = "../tests/support/mod.rs"]\nmod native_fixture;\n#[cfg(test)]\nmod trial;\n' >> "$t/lib.rs"
 (cd "$d" && cargo test --locked -p nexteda-eda --lib trial::detached_export -- --ignored --exact --nocapture --test-threads=1)
