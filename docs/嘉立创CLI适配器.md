@@ -189,9 +189,9 @@ cargo test --locked -p nexteda-eda --lib drift
 cargo test --locked -p nexteda-eda --test api_drift -- --include-ignored
 ```
 
-## 接入 EdaPort 的步骤（#145，方案待确认）
+## 接入 EdaPort 的步骤（#145，2026-12-12 规划记录）
 
-2026-12-12，依据 D52、D59、D61、`6dc30a8` 的 `actions.rs`、`templates/v1/{common,edit}.js`、`nexteda-ir/src/op.rs` 和两次独立建工程后重开的实测。下面是实施顺序，不是已经提供的能力。真机 `Adapter` 尚未实现 `EdaPort`。
+2026-12-12，依据 D52、D59、D61、`6dc30a8` 的 `actions.rs`、`templates/v1/{common,edit}.js`、`nexteda-ir/src/op.rs` 和两次独立建工程后重开的实测。本节为早期分步规划记录：其中 `read_ir`（#188）、单单元工程符号证据（#189/#209）、`Change::Place` 接 `PartIdentity`（#187）已陆续落地，且 #201 已确认不强迫将完整 IR 作为所有读操作的唯一入口；真机 `Adapter` 接入 `EdaPort` 与 ⑦ 验收仍待后续实施。
 
 **先把读数变成证据。** `read` 的六张表仅在适配器内使用。只对能确认的单板、单原理图、单图页、单单元情形给出平面键。模板当前读到脚号、脚名、引脚图元 ID，但没读单元号；不能据此默认所有器件都是单单元。还需区分自动网名和用户命名，不能凭 PADS 字符串猜。证据不足标明字段或对象缺口，无法安全寻址时拒绝。`AdapterSnapshot::try_from` 只检查能力可信度，不能替代 `Ir::validate()` 和跨块引用检查。
 
