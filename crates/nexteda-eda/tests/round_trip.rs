@@ -2,6 +2,10 @@ mod support;
 
 use anyhow::Result;
 use nexteda_eda::{Change, Endpoint};
+use nexteda_ir::{
+    ComponentKey, Expected, Ir, Key, NetKey, Op, Outcome, PartIdentity, PinKey, Rejection,
+    SupplierRef, expect, fingerprint, reconcile, require_reconcilable,
+};
 
 fn pair() -> Vec<Change> {
     vec![
@@ -27,6 +31,50 @@ fn pair() -> Vec<Change> {
     ]
 }
 
+fn key(designator: &str) -> ComponentKey {
+    ComponentKey {
+        designator: designator.into(),
+        path: vec![],
+    }
+}
+
+// Specify the expected change independently of both the CLI response and the reread.
+fn prediction(base: &Ir) -> Expected {
+    let add = |id| Op::AddComponent {
+        key: key(id),
+        part: PartIdentity {
+            manufacturer: None,
+            mpn: None,
+            supplier_refs: [SupplierRef {
+                supplier: "LCSC".into(),
+                part: "C25804".into(),
+            }]
+            .into(),
+        },
+    };
+    let connect = |id, number: &str, expect| Op::Connect {
+        pin: PinKey {
+            component: key(id),
+            number: number.into(),
+        },
+        net: NetKey::Name {
+            name: "M0_LINK".into(),
+        },
+        expect,
+    };
+    let mut ops = vec![add("R1"), add("R2"), connect("R1", "2", None)];
+    let first = expect(base, &ops).unwrap();
+    let mut stale = ops.clone();
+    stale.push(connect("R2", "1", None));
+    assert!(matches!(expect(base, &stale), Err(Rejection::Stale(_))));
+    ops.push(connect(
+        "R2",
+        "1",
+        Some(fingerprint(&first.state.nets.items[0])),
+    ));
+    expect(base, &ops).unwrap()
+}
+
 #[test]
 #[ignore = "requires official desktop CLI, half-offline mode and component catalog"]
 fn schematic_round_trip() -> Result<()> {
@@ -35,6 +83,9 @@ fn schematic_round_trip() -> Result<()> {
         let board = created.board().to_owned();
         let source = cli.deliver(created)?;
         let copy = cli.fork(&source, Some(&board))?;
+        let base = cli.read_ir(&copy)?.into_ir();
+        assert_eq!(require_reconcilable(&base), Ok(()));
+        let plan = prediction(&base);
         let edited = cli.apply(copy, &pair())?;
         let snapshot = cli.read(&edited)?;
         let expected_nets = serde_json::json!({"M0_LINK": ["R1.2", "R2.1"]});
@@ -75,6 +126,19 @@ fn schematic_round_trip() -> Result<()> {
             .map(|m| (m.pin.component.designator.as_str(), m.pin.number.as_str()))
             .collect();
         assert_eq!(members, [("R1", "2"), ("R2", "1")]);
+        assert!(neutral.pins.items.iter().all(|p| p.unit == Some(1)));
+        let result = reconcile(&base, &plan, &neutral);
+        assert!(result.is_verified(), "{result:?}");
+        // Fault injection stays in memory, never in a user's or fixture's project.
+        let mut broken = neutral.clone();
+        let mut extra = broken.components.items[0].clone();
+        extra.key = key("R3");
+        extra.native.clear();
+        broken.components.items.push(extra);
+        let result = reconcile(&base, &plan, &broken);
+        assert_eq!(result.mismatches.len(), 1, "{result:?}");
+        assert_eq!(result.mismatches[0].key, Key::Component(key("R3")));
+        assert_eq!(result.mismatches[0].outcome, Outcome::Unexpected);
         let hashes = neutral.hashes();
         assert_eq!(hashes, cli.read_ir(&edited)?.into_ir().hashes());
         eprintln!("IR after two independent reads: {}", hashes.snapshot);
