@@ -7,7 +7,7 @@
 set -euo pipefail
 
 types='feat|fix|perf|refactor|test|docs|build|ci|chore|revert'
-agents='claude-code|codex|antigravity|human'
+agents='claude-code|antigravity|human'
 
 check_title() {
   local title=$1
@@ -76,7 +76,6 @@ check_paths() {
   local writer=""
   case "$head_ref" in
     claude/*) writer="claude" ;;
-    codex/*) writer="codex" ;;
     antigravity/*) writer="antigravity" ;;
     *)
       local head_agent
@@ -85,7 +84,7 @@ check_paths() {
         echo "人类作者提交（Agent=human），放行目录检查"
         return 0
       fi
-      echo "::error::分支名「${head_ref}」必须以 claude/、codex/ 或 antigravity/ 开头（见 AGENTS.md「Git、PR 与审查」）"
+      echo "::error::分支名「${head_ref}」必须以 claude/ 或 antigravity/ 开头（见 AGENTS.md「Git、PR 与审查」）"
       return 1
       ;;
   esac
@@ -94,7 +93,7 @@ check_paths() {
   if [[ $wrapped == *",contract,"* ]]; then
     has_contract=1
   fi
-  # delegated：用户授权替别家写代码，只放行三家目录的归属检查；用户维护的文件和契约生成物照旧
+  # delegated：用户授权替对方写代码，只放行模块目录的归属检查；用户维护的文件和契约照旧
   local has_delegated=0
   if [[ $wrapped == *",delegated,"* ]]; then
     has_delegated=1
@@ -110,27 +109,15 @@ check_paths() {
         echo "::error::${file} 归用户维护；确经用户授权请给 PR 加 governance 标签并由用户合并"
         bad=1
         ;;
-      apps/desktop/src/protocol/generated/*)
-        if [[ $writer != "claude" && $has_contract -ne 1 ]]; then
-          echo "::error::${file} 是契约生成物；跨写者更新须给 PR 加 contract 标签并由用户合并"
-          bad=1
-        fi
-        ;;
-      sidecar/schema/*)
-        if [[ $writer != "claude" && $has_contract -ne 1 ]]; then
-          echo "::error::${file} 是侧车契约生成物；跨写者更新须给 PR 加 contract 标签并由用户合并"
-          bad=1
-        fi
-        ;;
-      apps/*|package.json|pnpm-*|.github/workflows/ci-desktop.yml|sidecar/*|.github/workflows/ci-sidecar.yml|packs/*|testcases/*|design/*)
+      apps/*|design/*|package.json|pnpm-*|.github/workflows/ci-desktop.yml)
         if [[ $writer != "claude" && $has_delegated -ne 1 ]]; then
           echo "::error::${file} 归 Claude Code 负责（当前分支写者：${writer}，见 AGENTS.md「谁负责哪块」）"
           bad=1
         fi
         ;;
-      crates/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/ci-core.yml)
-        if [[ $writer != "codex" && $has_delegated -ne 1 ]]; then
-          echo "::error::${file} 归 Codex 负责（当前分支写者：${writer}，见 AGENTS.md「谁负责哪块」）"
+      crates/*|plugins/*|packages/*|testcases/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/ci-core.yml)
+        if [[ $writer != "antigravity" && $has_delegated -ne 1 ]]; then
+          echo "::error::${file} 归 Antigravity 负责（当前分支写者：${writer}，见 AGENTS.md「谁负责哪块」）"
           bad=1
         fi
         ;;

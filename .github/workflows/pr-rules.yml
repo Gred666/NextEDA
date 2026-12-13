@@ -3,7 +3,7 @@
 #   - PR 正文最后一段带 Agent、Model 两行（Squash 合并后成为 main 提交的 trailer）
 #   - PR 里每个提交的 trailer 块都有 Agent 和 Model
 #   - 改动文件路径遵守目录所有权边界（contract / governance 标签按规则放行）
-# 只查格式和目录边界，不跑构建；各块构建与测试在 ci-desktop.yml、ci-core.yml、ci-sidecar.yml
+# 只查格式和目录边界，不跑构建；各块构建与测试在 ci-desktop.yml、ci-core.yml
 name: PR 规范
 
 on:
