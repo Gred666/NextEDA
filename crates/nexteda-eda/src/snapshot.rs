@@ -398,6 +398,29 @@ mod tests {
     }
 
     #[test]
+    fn empty_board_is_comparable_but_not_certified() -> Result<()> {
+        let empty = read(json!({
+            "parts":{}, "placements":{}, "singleUnits":{}, "wires":{},
+            "nets":{}, "pcbNets":{}, "vias":{}
+        }))?;
+        assert_eq!(nexteda_ir::require_reconcilable(&empty), Ok(()));
+        assert!(empty.pins.all().unwrap().is_empty());
+        for coverage in [
+            empty.components.coverage,
+            empty.pins.coverage,
+            empty.nets.coverage,
+            empty.placements.coverage,
+        ] {
+            assert_eq!(coverage.status, CoverageStatus::Partial);
+            assert!(matches!(
+                coverage.gaps.first(),
+                Some(Gap::UnverifiedCapability { .. })
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn conflicting_single_unit_claims_are_not_usable() {
         let valid = json!({"symbolId":"sym", "subPart":"0603WAF1002T5E.1", "unit":1});
         for (key, value) in [
