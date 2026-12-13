@@ -10,6 +10,10 @@ fn partial_batch_is_reconciled_and_not_replayed() -> Result<()> {
     let mut created_dir = None;
     let outcome = support::with_fixture(|cli, state| {
         let project = cli.create()?;
+        let before = cli.read(&project)?;
+        for table in ["parts", "placements"] {
+            assert_eq!(before[table], serde_json::json!({}), "initial {table}");
+        }
         let manifest = project.working_manifest().to_owned();
         created_dir = manifest.parent().map(ToOwned::to_owned);
         let err = cli
@@ -36,8 +40,20 @@ fn partial_batch_is_reconciled_and_not_replayed() -> Result<()> {
                 .count(),
             1
         );
-        let r = entries.iter().find(|v| v["event"] == "reconcile").unwrap();
+        let only = |event: &str| {
+            let mut matches = entries.iter().filter(|v| v["event"] == event);
+            let row = matches.next().unwrap_or_else(|| panic!("missing {event}"));
+            assert!(matches.next().is_none(), "duplicate {event}");
+            row
+        };
+        let begin = only("beginEdit");
+        let r = only("reconcile");
+        assert!(begin["op"].as_str().is_some_and(|id| !id.is_empty()));
+        assert_eq!(r["op"], begin["op"]);
         assert!(r["writeError"].is_string(), "{r}");
+        assert_eq!(r.get("readError"), Some(&Value::Null));
+        // A missing PCB inventory must never pass as an observed empty one.
+        assert_eq!(r["read"]["placements"], before["placements"]);
         let parts = r["read"]["parts"]
             .as_object()
             .context("reconciliation did not read schematic parts")?;
