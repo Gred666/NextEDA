@@ -2,7 +2,8 @@ import type { ModelTransport } from "./client.js";
 import type { ProviderRegistry } from "./registry.js";
 import type { AssistantMessage, ModelTurnInput, ReasoningEffort, TurnTarget } from "./types.js";
 
-export type AgentRole = "lead" | "reviewer" | "longContext" | "utility";
+/** Open role identifier (e.g. "lead", "reviewer", "datasheet-auditor", "power-thermal"). */
+export type AgentRole = string;
 
 export interface RouteTarget {
   provider: string;
@@ -11,10 +12,12 @@ export interface RouteTarget {
 }
 
 export interface RoutingConfig {
-  lead: RouteTarget;
-  reviewer?: RouteTarget;
+  /** Default route used for the primary agent and any role without an explicit override. */
+  default: RouteTarget;
+  /** Optional per-role or per-scenario overrides keyed by arbitrary agent/role name. */
+  overrides?: Record<string, RouteTarget>;
+  /** Optional long-context override applied to primary turns when input exceeds thresholdChars. */
   longContext?: RouteTarget & { thresholdChars?: number };
-  utility?: RouteTarget;
   /** Ordered failover targets tried only on retryable errors (429, 5xx, 408, network/timeout). */
   fallbacks?: RouteTarget[];
 }
@@ -39,14 +42,37 @@ export interface ModelRouterOptions {
 }
 
 const DEFAULT_LONG_CONTEXT_THRESHOLD_CHARS = 180_000;
+const EFFORT_VALUES = new Set<ReasoningEffort>(["low", "medium", "high"]);
 
 /**
- * Role-based router with two-stage fault tolerance (inspired by OpenClaw, Cherry Studio, and CCR):
+ * Parse an inline OpenCode-style model spec ("provider/model" or "provider/model#effort").
+ * Returns null if the spec is a route-key alias or "inherit".
+ */
+export function parseModelSpec(spec: string): RouteTarget | null {
+  const trimmed = spec.trim();
+  const slashIdx = trimmed.indexOf("/");
+  if (slashIdx <= 0 || slashIdx === trimmed.length - 1) {
+    return null;
+  }
+  const provider = trimmed.slice(0, slashIdx).trim();
+  const rest = trimmed.slice(slashIdx + 1).trim();
+  const hashIdx = rest.lastIndexOf("#");
+  if (hashIdx > 0) {
+    const model = rest.slice(0, hashIdx).trim();
+    const rawEffort = rest.slice(hashIdx + 1).trim() as ReasoningEffort;
+    if (model.length > 0 && EFFORT_VALUES.has(rawEffort)) {
+      return { provider, model, effort: rawEffort };
+    }
+  }
+  return { provider, model: rest };
+}
+
+/**
+ * Open role-based router with two-stage fault tolerance:
  *   Stage 1: Rotate across configured API keys within the same provider on retryable errors.
  *   Stage 2: Advance down ordered `fallbacks` on retryable errors (429 / 5xx / timeout / network),
  *            while stopping immediately on 400/401/403/422 terminal errors so bad payloads never
  *            burn through the fallback chain.
- * Never silently downgrades `lead` to `utility`.
  */
 export class ModelRouter implements ModelTransport {
   private readonly registry: ProviderRegistry;
@@ -66,33 +92,36 @@ export class ModelRouter implements ModelTransport {
   /**
    * Independent review should ideally use a second vendor to reduce shared blind spots.
    */
-  hasSameVendorReviewerWarning(): boolean {
-    return (
-      this.routing.reviewer !== undefined && this.routing.reviewer.provider === this.routing.lead.provider
-    );
+  hasSameVendorWarning(primaryRole = "lead", reviewRole = "reviewer"): boolean {
+    const primary = this.resolveRoleTarget(primaryRole);
+    const reviewer = this.resolveRoleTarget(reviewRole);
+    return primary.provider === reviewer.provider;
   }
 
-  resolveRoleTarget(role: AgentRole, estimatedChars = 0): RouteTarget {
-    if (role === "lead" && this.routing.longContext) {
+  resolveRoleTarget(role: AgentRole, estimatedChars = 0, explicitModel?: string): RouteTarget {
+    if (explicitModel && explicitModel !== "inherit") {
+      const parsed = parseModelSpec(explicitModel);
+      if (parsed) {
+        return parsed;
+      }
+      const byAlias = this.routing.overrides?.[explicitModel];
+      if (byAlias) {
+        return byAlias;
+      }
+    }
+
+    if ((role === "lead" || role === "default") && this.routing.longContext) {
       const threshold = this.routing.longContext.thresholdChars ?? DEFAULT_LONG_CONTEXT_THRESHOLD_CHARS;
       if (estimatedChars >= threshold) {
         return this.routing.longContext;
       }
     }
-    switch (role) {
-      case "lead":
-        return this.routing.lead;
-      case "reviewer":
-        return this.routing.reviewer ?? this.routing.lead;
-      case "longContext":
-        return this.routing.longContext ?? this.routing.lead;
-      case "utility":
-        return this.routing.utility ?? this.routing.lead;
-    }
+
+    return this.routing.overrides?.[role] ?? this.routing.default;
   }
 
   async complete(input: ModelTurnInput): Promise<AssistantMessage> {
-    return this.executeWithFailover("lead", input, {
+    return this.executeWithFailover("default", input, {
       provider: input.target.provider,
       model: input.target.model,
       effort: input.target.effort,
@@ -101,12 +130,14 @@ export class ModelRouter implements ModelTransport {
 
   async completeForRole(
     role: AgentRole,
-    input: Omit<ModelTurnInput, "target"> & { effort?: ReasoningEffort },
+    input: Omit<ModelTurnInput, "target"> & { effort?: ReasoningEffort; explicitModel?: string },
   ): Promise<AssistantMessage> {
     const estimatedChars = estimateHistoryChars(input.system, input.history);
-    const primary = this.resolveRoleTarget(role, estimatedChars);
+    const primary = this.resolveRoleTarget(role, estimatedChars, input.explicitModel);
     const turnInput: ModelTurnInput = {
-      ...input,
+      system: input.system,
+      tools: input.tools,
+      history: input.history,
       target: {
         provider: primary.provider,
         model: primary.model,

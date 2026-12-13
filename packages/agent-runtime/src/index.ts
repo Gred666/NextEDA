@@ -1,10 +1,13 @@
 export {
   type AgentEvent,
+  DELEGATE_SUBAGENT_TOOL_NAME,
   type IndependentReviewOptions,
   type LeadAgentOptions,
   LeadEngineerAgent,
   LOCAL_EXEC_TOOL_NAME,
   runIndependentReview,
+  runSubAgent,
+  type SubAgentRunOptions,
 } from "./agent.js";
 export {
   type ExecCommandOptions,
@@ -40,6 +43,7 @@ export {
   isRetryableProviderError,
   ModelRouter,
   type ModelRouterOptions,
+  parseModelSpec,
   type RouteEvent,
   type RouteTarget,
   type RoutingConfig,
@@ -73,3 +77,12 @@ export {
   type PolicyEvaluation,
   type SideEffectCategory,
 } from "./policy.js";
+export {
+  type AgentMode,
+  type AgentProfile,
+  AgentProfileRegistry,
+  type AgentProfileSource,
+  BUILTIN_AGENT_PROFILES,
+  type ProfileDiscoveryOptions,
+  parseAgentProfileMarkdown,
+} from "./profiles.js";

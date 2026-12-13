@@ -10,7 +10,7 @@ import {
   GEMINI_SKIP_THOUGHT_SIG,
 } from "../src/models/codec.js";
 import { BUILTIN_PROVIDER_PRESETS, ProviderRegistry } from "../src/models/registry.js";
-import { ModelRouter, type RouteEvent } from "../src/models/router.js";
+import { ModelRouter, parseModelSpec, type RouteEvent } from "../src/models/router.js";
 import type { AssistantMessage, ModelTurnInput, NeutralMessage } from "../src/models/types.js";
 
 describe("Chat Completions codec & cross-vendor reasoning isolation", () => {
@@ -324,19 +324,29 @@ describe("ModelRouter role routing, multi-key rotation, and retryable vs termina
       registry,
       transport,
       routing: {
-        lead: { provider: "deepseek", model: "deepseek-reasoner" },
-        reviewer: { provider: "gemini", model: "gemini-2.5-pro" },
+        default: { provider: "deepseek", model: "deepseek-reasoner" },
+        overrides: {
+          reviewer: { provider: "gemini", model: "gemini-2.5-pro" },
+          "power-thermal": { provider: "kimi", model: "kimi-k2.5", effort: "high" },
+          utility: { provider: "ollama", model: "qwen3:8b" },
+        },
         longContext: { provider: "gemini", model: "gemini-2.5-pro", thresholdChars: 100 },
-        utility: { provider: "ollama", model: "qwen3:8b" },
         fallbacks: [{ provider: "qwen", model: "qwen3-max" }],
       },
       onRouteEvent: (e) => events.push(e),
     });
 
-    expect(router.hasSameVendorReviewerWarning()).toBe(false);
+    expect(router.hasSameVendorWarning()).toBe(false);
     expect(router.resolveRoleTarget("lead", 50).provider).toBe("deepseek");
     expect(router.resolveRoleTarget("lead", 200).provider).toBe("gemini");
+    expect(router.resolveRoleTarget("power-thermal").provider).toBe("kimi");
+    expect(router.resolveRoleTarget("unconfigured-custom-role").provider).toBe("deepseek");
     expect(router.resolveRoleTarget("utility").provider).toBe("ollama");
+    expect(parseModelSpec("gemini/gemini-2.5-pro#high")).toEqual({
+      provider: "gemini",
+      model: "gemini-2.5-pro",
+      effort: "high",
+    });
 
     const reply = await router.completeForRole("lead", {
       system: "sys",
@@ -367,13 +377,15 @@ describe("ModelRouter role routing, multi-key rotation, and retryable vs termina
       registry,
       transport,
       routing: {
-        lead: { provider: "anthropic", model: "claude-sonnet" },
-        reviewer: { provider: "anthropic", model: "claude-opus" },
+        default: { provider: "anthropic", model: "claude-sonnet" },
+        overrides: {
+          reviewer: { provider: "anthropic", model: "claude-opus" },
+        },
         fallbacks: [{ provider: "openai", model: "gpt-5" }],
       },
     });
 
-    expect(router.hasSameVendorReviewerWarning()).toBe(true);
+    expect(router.hasSameVendorWarning()).toBe(true);
     await expect(
       router.completeForRole("lead", {
         system: "sys",

@@ -22,18 +22,30 @@
 | --- | --- | --- |
 | **Pi + OpenCode** | **线路协议与厂商解耦**：底层只维护 4 条线路协议（`anthropic-messages`、`openai-responses`、`openai-chat-completions`、`gemini-generate-content`），厂商、端点、自定义头、`compat` 开关全部声明式配置，支持 `$ENV_VAR` 与 `GET {baseUrl}/models` 动态发现模型 | 不引入重型插件包管理器来托管模型适配 |
 | **Cherry Studio + OpenClaw** | **两级故障恢复**：先在同一 Provider 多个 `apiKeys` 间轮询，再沿有序 `fallbacks` 回退；严格区分 429 / 5xx / 超时才回退，400 / 401 / 403 / 422 立即停止不烧链；跨厂商自动剥离别家思考块 | 不把 API Key 明文写死在代码里 |
-| **Roo Code + CCR + OpenClaw** | **按硬件研发角色显式路由**：`lead`（主程）、`reviewer`（独立复核，同厂时暴露告警提示换异厂）、`longContext`（超字符阈值切长窗）、`utility`（轻量非关键任务） | 不允许把硬件主程静默降级成 `utility` 弱模型 |
+| **Roo Code + CCR + OpenClaw** | **按任意角色/场景名覆写路由**：`default`（主力默认）+ `overrides: Record<string, RouteTarget>`（按角色名或场景名按需覆写，未配自动继承 `default`）+ 可选 `longContext` 阈值路由 | 不在代码里写死 4 个固定角色枚举，也不把硬件主程静默降级成弱模型 |
 | **Magpie / OrcaRouter / LiteLLM / T3 Code** | 通过内置预设与 `allowEmptyKey` + 自定义 `baseUrl` / `headers` **直接兼容**本机或云端网关（`magpie` `127.0.0.1:3425`、`orcarouter`、`openrouter`、`ollama` 及任意企业中转） | 不自研网页订阅抓包代理，不做硬件关键环节的黑盒自动省钱降级（预算控制走用量统计 + 用户决策卡） |
+
+### 3. 开放角色与子 Agent 调研（Claude Code / OpenCode v2 / Codex CLI / Anthropic 多 Agent 实践）
+
+2026-12-14 对照 4 家一线架构结论：
+
+- **Claude Code（`.claude/agents/*.md`）**：纯 Markdown + YAML Frontmatter 声明任意自定义子 Agent（`name`、`description`、`model`、`tools` / `disallowedTools`、`skills`、`maxTurns`），空白上下文单向阀（只把精简结论回传主程），覆盖优先级 `项目 > 用户 > 插件`。
+- **OpenCode v2（`.opencode/agents/*.md`）**：`mode: primary | subagent`、内联模型规格 `provider/model#effort`、子目录自动命名空间及细粒度权限收敛。
+- **OpenAI Codex CLI（`config.toml` + `agents/*.toml`）**：极简内置默认角色可全量覆写，强制 `max_depth = 1` 防子 Agent 套娃递归，按角色设置 `sandbox_mode = "read-only"`。
+- **Anthropic 多 Agent 实践**：默认单主循环 + 按需 Skills；明确避免写死固定部门人设树，仅在「上下文隔离压缩」和「独立盲审 / 并行核查」时派发自包含 brief 的一次性子 Agent。
+
+据此，`packages/agent-runtime` 采用**零硬编码角色枚举**设计：内置仅留 2 个可覆写保底（`lead`、`reviewer`），支持从 `Layer 1 pack` → `用户全局目录` → `项目目录` 三层加载任意 Markdown 角色定义并由 `runSubAgent` 强制空白上下文、只读收敛与 `maxDepth = 1`。
 
 ## 模块结构
 
 - `src/models/types.ts` 与 `src/models/codec.ts`：中立多轮对话格式与 **4 条线路协议**（Anthropic Messages、OpenAI Responses、OpenAI Chat Completions 含 `reasoning_content` 回放与 `extraBody`、Gemini `generateContent`），守住 T1 全部不变量（C1–C6、A1–A3、O1–O3、G1–G3）及跨厂商思考块隔离。
 - `src/models/registry.ts`：`ProviderRegistry` 与 15 组内置预设（`anthropic`、`openai`、`gemini`、`deepseek` / `deepseek-anthropic`、`qwen` / `qwen-anthropic`、`kimi` / `kimi-anthropic`、`minimax` / `minimax-anthropic`、`magpie`、`orcarouter`、`openrouter`、`ollama`），支持用户注册任意自定义 Provider、`$ENV_VAR` 展开、多 Key 轮询、本地网关免密占位及 `GET {baseUrl}/models` 自动拉取。
-- `src/models/router.ts`：`ModelRouter`，按角色（`lead` / `reviewer` / `longContext` / `utility`）分流并执行「同厂商多 Key 轮询 → 有序回退链」两级容错。
+- `src/models/router.ts`：`ModelRouter`，开放 `default` + `overrides: Record<string, RouteTarget>` + `parseModelSpec("provider/model#effort")` 路由，并执行「同厂商多 Key 轮询 → 有序回退链」两级容错。
+- `src/profiles.ts`：`AgentProfileRegistry` 与 Markdown/YAML Frontmatter 解析器，按 `project > user > pack > builtin` 发现任意自定义角色。
 - `src/models/client.ts`：`OfficialSdkTransport`，按 `wireApi` 直连官方 SDK。
 - `src/policy.ts` 与 `src/exec.ts`：项目目录本机命令执行器（路径防逃逸、超时与输出上限）+ 四类副作用强制决策卡闸口 + 「只读/不可信工程模式」开关。
 - `src/mcp-client.ts`：`StdioMcpClient`，通过标准 MCP stdio 对接 `nexteda-host`。
-- `src/agent.ts`：`LeadEngineerAgent` 与零共享上下文的 `runIndependentReview`。
+- `src/agent.ts`：`LeadEngineerAgent`（支持通过 `delegate_subagent` 动态委派任意自定义子 Agent）、通用空白上下文执行器 `runSubAgent`（含 `maxDepth`、只读收敛与单向阀）及保底包装 `runIndependentReview`。
 
 ## 验证命令与已/未验证边界
 
