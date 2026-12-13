@@ -94,7 +94,9 @@ cargo test --locked -p nexteda-eda --test client isolated_project -- --ignored -
 
 ### EDA 内存端口一致性（#95 第三步）
 
-运行 `cargo test --locked -p nexteda-eda --test memory_conformance`（也由 CI 的工作区测试执行）。夹具在 `crates/nexteda-eda/tests/memory_fixture/`，不进库的公开接口。Windows、Rust 1.96.0 实测 7 项通过：端口参数、IR 回读和错误实际经 JSON 字节序列化再解码（测试记下每段 JSON 文本并断言内容，绕过文本即失败）；放置和连线对账通过；附带改动、改已有放置、写错计划内放置、漏写一条 op、多加器件各按预期被对账抓到；批次第二条失配并返回 op 下标、对象和指纹，整批未写入；不支持的 op、夹具没有的引脚同样整批不写；读回自称「已核」被宿主拒收，写后读回被拒收时返回 `outcomeUnknown` 且重读后对账通过。源不受副本写入影响，也拒绝直接写入。未启动真实编辑器，这不是生产转换或跨适配器哈希验收。
+运行 `cargo test --locked -p nexteda-core --test eda_batch`。2026-12-12 Windows 实测 6 项通过。正常批次返回四个实读库引脚，缺块、过期前置、支持度数量错误、分析后漂移均零派发；附带 R3、身份变化和写后未知均只派发一次，不重放。另查 `cargo tree --locked --offline -e normal,build -p nexteda-core -p nexteda-eda` 不含测试包。这里只测内存端口，不替代真机。
+
+运行 `cargo test --locked -p nexteda-eda --test memory_conformance`（也由 CI 的工作区测试执行）。夹具在 `crates/nexteda-eda-testkit/`，不进产品库的公开接口。Windows、Rust 1.96.0 实测 7 项通过：端口参数、IR 回读和错误实际经 JSON 字节序列化再解码（测试记下每段 JSON 文本并断言内容，绕过文本即失败）；放置和连线对账通过；附带改动、改已有放置、写错计划内放置、漏写一条 op、多加器件各按预期被对账抓到；批次第二条失配并返回 op 下标、对象和指纹，整批未写入；不支持的 op、夹具没有的引脚同样整批不写；读回自称「已核」被宿主拒收，写后读回被拒收时返回 `outcomeUnknown` 且重读后对账通过。源不受副本写入影响，也拒绝直接写入。未启动真实编辑器，这不是生产转换或跨适配器哈希验收。
 
 反向对照：临时跳过未触及对象的对账，附带改动用例失败；临时在失配时提交第一条，整批不动用例失败。审查时又逐个改坏并恢复：写后读回失败改成 `failed`、前置失配改成 `failed`、不支持改成 `failed`、测试里的 JSON 往返直接返回原对象、不拒绝夹具没有的引脚、不支持的 op 照写、对账忽略未触及对象、忽略计划内写错、忽略未落实、`AdapterSnapshot` 放过已核，各自都有对应用例失败。同步 #125 后，fmt、Clippy、工作区锁定测试均通过（75 项通过，5 项按原标记忽略）。Windows 默认 `%TEMP%` 空间不足，改用工作区 `target/` 下的独占临时目录设置 `TEMP` 和 `TMP` 后通过；既有的超限工程测试会创建 512 MiB 夹具。
 

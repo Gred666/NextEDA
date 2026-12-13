@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/nexteda-core", "crates/nexteda-eda", "crates/nexteda-eda-port", "crates/nexteda-ir", "crates/nexteda-protocol", "crates/nexteda-verify"]
+members = ["crates/nexteda-core", "crates/nexteda-eda", "crates/nexteda-eda-port", "crates/nexteda-eda-testkit", "crates/nexteda-ir", "crates/nexteda-protocol", "crates/nexteda-verify"]
 resolver = "3"
 
 [workspace.package]

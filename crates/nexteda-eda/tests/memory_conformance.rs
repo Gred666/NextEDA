@@ -11,8 +11,7 @@ use nexteda_protocol::eda::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 
-mod memory_fixture;
-use memory_fixture::MemoryEda;
+use nexteda_eda_testkit::MemoryEda;
 
 thread_local! {
     /// Every JSON text that crossed the port boundary on this test's thread.
