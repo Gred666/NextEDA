@@ -8,17 +8,16 @@
 
 **从真实交付出发做软件。** 先用现有模型、EDA 和专业工具把事情做成。决定自研什么，看它能否提高交付质量、减少用户的操心和返工。
 
-## 谁负责哪块
+## 分工与权限
 
-按目录单写者分工；跨块配合开 issue 或在 PR 里请主人改（CI 检查目录越界）。例外：审查者可以直接改所审 PR 的分支（见「Git、PR 与审查」）；经用户授权替别家写代码（代写）时，PR 挂 `delegated` 标签，正文写明用户原话和日期，由目录主人或用户审查并合并，用户维护的文件和契约改动仍照原规则。
+**不再固定划分谁做前端、谁做后端，具体任务与模块归属由用户按需指定。** 参与协作的 Agent（Antigravity、Claude Code）各自在独立工作区和独立分支上工作，不直接推 `main`。
 
-| 谁 | 负责 | 目录 |
+| 谁 | 角色 | 权限边界 |
 |---|---|---|
-| Antigravity | 后端：Rust 薄工程宿主（标准 MCP 与三层插件宿主）、三层插件与原生 EDA 适配器、TS/Node Agent 编排运行时、测试用例 | `crates/`、`plugins/`、`packages/`、`testcases/`、根 `Cargo.toml`、`Cargo.lock`、`rust-toolchain.toml`、`.github/workflows/ci-core.yml` |
-| Claude Code | 前端：Electron 桌面工作台（主画布项目交付看板 + 右侧主程对话）、视觉设计系统、README 与验收表 | `apps/desktop/`、`design/`、根 `package.json`、`pnpm-*`、`.github/workflows/ci-desktop.yml`、`README.md`、`docs/验收表.md` |
-| 用户 | 决策、裁决、契约与治理放行 | `AGENTS.md`、`CLAUDE.md`、`.agents/`、`.claude/`、`docs/ENGINEERING.md`、`.github/` 里的规则检查（`workflows/pr-rules.yml`、`scripts/check-pr.sh`） |
+| Antigravity / Claude Code | 研发与互审 | 按用户指定的任务范围开发与审查，不擅改治理文件 |
+| 用户 | 决策、派工与治理放行 | 独占维护 `AGENTS.md`、`CLAUDE.md`、`.agents/`、`.claude/`、`docs/ENGINEERING.md`、`.github/workflows/pr-rules.yml`、`.github/scripts/check-pr.sh` |
 
-- `README.md`、`docs/验收表.md`、`docs/VERIFICATION.md`、`docs/架构设计.md`、`.github/pull_request_template.md` 各家改自己相关的段落，不删改别家；涉及产品方向或重要取舍的决策须注明用户原话和日期；`.gitignore` 只增不删；`docs/<功能>.md` 和 `docs/PITFALLS/<模块>.md` 归对应写者。
+- `README.md`、`docs/验收表.md`、`docs/VERIFICATION.md`、`docs/架构设计.md`、`.github/pull_request_template.md` 随对应改动同步更新；涉及产品方向或重要取舍的决策须注明用户原话和日期；`.gitignore` 只增不删。
 - 禁止在本机启动或操控另一家 AI 客户端传话；协作只走 GitHub Issue / PR 与用户转达。
 
 ## 硬性要求
@@ -47,10 +46,8 @@
   Agent: claude-code | antigravity | human
   Model: <实际的模型 ID>
   ```
-- **交付与审查**：首提开草稿 PR，自验完 `gh pr ready`。
-  - **Claude Code**：前端、README 和验收表的 PR 不挂审查，CI 全绿后自己合并，直接向用户汇报；其余跨模块或特殊 PR 挂 `review:antigravity`。
-  - **Antigravity**：后端与测试用例 PR 挂 `review:claude`（缺额度时由用户调整），挂上后作者不再往这个分支推。审查者照 `.agents/skills/verifier/SKILL.md`「审 PR」执行：查到问题直接在作者分支上修好、验完，评论只写修法和修后的测试，全部验到就合并，不再改了再审；有没验的挂 `blocked`，交用户定。
-- **合并权限**：目标为 `main`、CI 全绿、无冲突时，单模块普通 PR 由审查者合并（Claude 的前端、README 和验收表 PR 由作者自己合），命令 `gh pr merge <号> --squash --match-head-commit <SHA>`（不加 `--delete-branch`：仓库已开合并后自动删远端分支，这个参数只会多删本地分支和检出它的 worktree）；**`contract` / `governance` PR** 统一由**用户**合并。
+- **交付与审查**：首提开草稿 PR，自验完 `gh pr ready`。普通 PR 默认由另一家互审（Antigravity 的 PR 挂 `review:claude`，Claude Code 的 PR 挂 `review:antigravity`；用户另有指定时按用户指示办），挂上后作者不再往这个分支推。审查者照 `.agents/skills/verifier/SKILL.md`「审 PR」执行：查到问题直接在作者分支上修好、验完，评论只写修法和修后的测试，全部验到就合并，不再改了再审；有没验的挂 `blocked`，交用户定。
+- **合并权限**：目标为 `main`、CI 全绿、无冲突时，普通 PR 由审查者合并（用户指定免审或自合的按指示办），命令 `gh pr merge <号> --squash --match-head-commit <SHA>`（不加 `--delete-branch`：仓库已开合并后自动删远端分支，这个参数只会多删本地分支和检出它的 worktree）；**`contract` / `governance` PR** 统一由**用户**合并。
 
 ## 文档
 
@@ -58,6 +55,6 @@
 |---|---|---|
 | `docs/ENGINEERING.md` | 工程约定 | 用户维护 |
 | `docs/架构设计.md` | NextEDA v2 系统架构与开放目录规范（附 `NextEDA-architecture.svg`） | 架构变了同步改 |
-| `docs/插件规范.md` | 三层插件（`pack` / `wasm` / `process`）清单、验签与权限规范 | Antigravity 维护 |
-| `docs/VERIFICATION.md` / `docs/验收表.md` | 各块验证命令 / 交付能力与硬性要求验收表 | 各家维护自己的行 |
-| `docs/PITFALLS/` / `docs/REVIEWS/` / `<功能>.md` | 分模块踩坑 / 打磨记录 / 调研与实现记录 | 对应写者 / Verifier |
+| `docs/插件规范.md` | 三层插件（`pack` / `wasm` / `process`）清单、验签与权限规范 | 随插件规范同步改 |
+| `docs/VERIFICATION.md` / `docs/验收表.md` | 各块验证命令 / 交付能力与硬性要求验收表 | 随实测更新 |
+| `docs/PITFALLS/` / `docs/REVIEWS/` / `<功能>.md` | 分模块踩坑 / 打磨记录 / 调研与实现记录 | 任务执行者 / Verifier |
