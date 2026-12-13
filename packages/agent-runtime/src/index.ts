@@ -22,23 +22,37 @@ export {
 export { type ModelTransport, OfficialSdkTransport } from "./models/client.js";
 export {
   decodeAnthropicResponse,
+  decodeChatCompletionsResponse,
   decodeGeminiResponse,
   decodeOpenAiResponse,
   decodeProviderResponse,
   encodeAnthropicRequest,
+  encodeChatCompletionsRequest,
   encodeGeminiRequest,
   encodeOpenAiRequest,
   encodeProviderRequest,
   GEMINI_SKIP_THOUGHT_SIG,
   stripForeignThinking,
 } from "./models/codec.js";
+export { BUILTIN_PROVIDER_PRESETS, ProviderRegistry } from "./models/registry.js";
+export {
+  type AgentRole,
+  isRetryableProviderError,
+  ModelRouter,
+  type ModelRouterOptions,
+  type RouteEvent,
+  type RouteTarget,
+  type RoutingConfig,
+} from "./models/router.js";
 export type {
   AssistantBlock,
   AssistantMessage,
   BuiltinProvider,
+  ChatCompletionsCompat,
   ImageBlock,
   ModelTurnInput,
   NeutralMessage,
+  ProviderConfig,
   ProviderName,
   ReasoningEffort,
   TextBlock,
@@ -49,6 +63,7 @@ export type {
   TurnTarget,
   UserBlock,
   UserMessage,
+  WireApi,
 } from "./models/types.js";
 export {
   type ApprovalDecision,

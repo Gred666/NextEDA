@@ -2,8 +2,10 @@ import type {
   AssistantBlock,
   AssistantMessage,
   BuiltinProvider,
+  ChatCompletionsCompat,
   ModelTurnInput,
   NeutralMessage,
+  ProviderName,
   ToolCallBlock,
   ToolResultBlock,
   UserBlock,
@@ -31,17 +33,18 @@ export function decodeProviderResponse(
 ): AssistantMessage {
   switch (provider) {
     case "anthropic":
-      return decodeAnthropicResponse(raw);
+      return decodeAnthropicResponse(raw, provider);
     case "openai":
-      return decodeOpenAiResponse(raw);
+      return decodeOpenAiResponse(raw, provider);
     case "gemini":
-      return decodeGeminiResponse(raw);
+      return decodeGeminiResponse(raw, provider);
   }
 }
 
 export function encodeAnthropicRequest(input: ModelTurnInput): Record<string, unknown> {
+  const targetProvider = input.target.provider;
   const messages = input.history.map((msg) =>
-    msg.role === "user" ? encodeAnthropicUser(msg.blocks) : encodeAnthropicAssistant(msg),
+    msg.role === "user" ? encodeAnthropicUser(msg.blocks) : encodeAnthropicAssistant(msg, targetProvider),
   );
   return {
     model: input.target.model,
@@ -105,8 +108,11 @@ function encodeAnthropicToolResultContent(res: ToolResultBlock): unknown {
   );
 }
 
-function encodeAnthropicAssistant(msg: AssistantMessage): Record<string, unknown> {
-  const sameVendor = msg.origin === "anthropic";
+function encodeAnthropicAssistant(
+  msg: AssistantMessage,
+  targetProvider: ProviderName,
+): Record<string, unknown> {
+  const sameVendor = msg.origin === targetProvider;
   const content: Record<string, unknown>[] = [];
   for (const block of msg.blocks) {
     if (block.type === "thinking") {
@@ -114,7 +120,7 @@ function encodeAnthropicAssistant(msg: AssistantMessage): Record<string, unknown
       const p = block.payload;
       if (p.kind === "redacted_thinking") {
         content.push({ type: "redacted_thinking", data: p.data });
-      } else {
+      } else if (p.kind === "thinking") {
         content.push({ type: "thinking", thinking: p.thinking, signature: p.signature });
       }
     } else if (block.type === "text") {
@@ -131,7 +137,10 @@ function encodeAnthropicAssistant(msg: AssistantMessage): Record<string, unknown
   return { role: "assistant", content };
 }
 
-export function decodeAnthropicResponse(raw: Record<string, unknown>): AssistantMessage {
+export function decodeAnthropicResponse(
+  raw: Record<string, unknown>,
+  origin: ProviderName = "anthropic",
+): AssistantMessage {
   const rawBlocks = Array.isArray(raw.content) ? raw.content : [];
   const blocks: AssistantBlock[] = [];
   for (const item of rawBlocks) {
@@ -165,16 +174,17 @@ export function decodeAnthropicResponse(raw: Record<string, unknown>): Assistant
       });
     }
   }
-  return { role: "assistant", origin: "anthropic", blocks };
+  return { role: "assistant", origin, blocks };
 }
 
 export function encodeOpenAiRequest(input: ModelTurnInput): Record<string, unknown> {
+  const targetProvider = input.target.provider;
   const items: Record<string, unknown>[] = [];
   for (const msg of input.history) {
     if (msg.role === "user") {
       encodeOpenAiUser(msg.blocks, items);
     } else {
-      encodeOpenAiAssistant(msg, items);
+      encodeOpenAiAssistant(msg, targetProvider, items);
     }
   }
   return {
@@ -242,11 +252,15 @@ function encodeOpenAiUser(blocks: UserBlock[], out: Record<string, unknown>[]): 
   }
 }
 
-function encodeOpenAiAssistant(msg: AssistantMessage, out: Record<string, unknown>[]): void {
-  const sameVendor = msg.origin === "openai";
+function encodeOpenAiAssistant(
+  msg: AssistantMessage,
+  targetProvider: ProviderName,
+  out: Record<string, unknown>[],
+): void {
+  const sameVendor = msg.origin === targetProvider;
   for (const block of msg.blocks) {
     if (block.type === "thinking") {
-      if (!sameVendor) continue;
+      if (!sameVendor || block.payload.kind !== "reasoning") continue;
       const p = block.payload;
       const item: Record<string, unknown> = {
         type: "reasoning",
@@ -278,7 +292,10 @@ function encodeOpenAiAssistant(msg: AssistantMessage, out: Record<string, unknow
   }
 }
 
-export function decodeOpenAiResponse(raw: Record<string, unknown>): AssistantMessage {
+export function decodeOpenAiResponse(
+  raw: Record<string, unknown>,
+  origin: ProviderName = "openai",
+): AssistantMessage {
   const output = Array.isArray(raw.output) ? raw.output : [];
   const blocks: AssistantBlock[] = [];
   for (const item of output) {
@@ -314,12 +331,190 @@ export function decodeOpenAiResponse(raw: Record<string, unknown>): AssistantMes
       blocks.push(callBlock);
     }
   }
-  return { role: "assistant", origin: "openai", blocks };
+  return { role: "assistant", origin, blocks };
+}
+
+/**
+ * OpenAI Chat Completions wire protocol encoder for DeepSeek, Qwen (DashScope), Kimi (Moonshot),
+ * MiniMax, Magpie, OrcaRouter, OpenRouter, Ollama, and arbitrary OpenAI-compatible gateways.
+ */
+export function encodeChatCompletionsRequest(
+  input: ModelTurnInput,
+  compat: ChatCompletionsCompat = {},
+): Record<string, unknown> {
+  const targetProvider = input.target.provider;
+  const reasoningField = compat.reasoningField ?? "reasoning_content";
+  const replayReasoning = compat.replayReasoning ?? true;
+  const messages: Record<string, unknown>[] = [];
+
+  if (input.system.length > 0) {
+    messages.push({ role: "system", content: input.system });
+  }
+
+  for (const msg of input.history) {
+    if (msg.role === "user") {
+      encodeChatCompletionsUser(msg.blocks, messages);
+    } else {
+      encodeChatCompletionsAssistant(msg, targetProvider, reasoningField, replayReasoning, messages);
+    }
+  }
+
+  const maxTokensKey = compat.maxTokensField ?? "max_tokens";
+  const request: Record<string, unknown> = {
+    model: input.target.model,
+    messages,
+  };
+  if (input.target.maxTokens !== undefined) {
+    request[maxTokensKey] = input.target.maxTokens;
+  }
+  if (input.tools.length > 0) {
+    request.tools = input.tools.map((t) => ({
+      type: "function",
+      function: {
+        name: t.name,
+        description: t.description,
+        parameters: t.input_schema,
+      },
+    }));
+  }
+  if (compat.extraBody) {
+    Object.assign(request, compat.extraBody);
+  }
+  return request;
+}
+
+function encodeChatCompletionsUser(blocks: UserBlock[], out: Record<string, unknown>[]): void {
+  const results = blocks.filter((b): b is ToolResultBlock => b.type === "tool_result");
+  const others = blocks.filter((b) => b.type !== "tool_result");
+  const trailingParts: Record<string, unknown>[] = [];
+
+  for (const res of results) {
+    const text = res.blocks
+      .filter((b) => b.type === "text")
+      .map((b) => b.text)
+      .join("\n");
+    out.push({
+      role: "tool",
+      tool_call_id: res.call_id,
+      content: text,
+    });
+    for (const child of res.blocks) {
+      if (child.type === "image") {
+        trailingParts.push({
+          type: "image_url",
+          image_url: { url: `data:${child.media_type};base64,${child.data}` },
+        });
+      }
+    }
+  }
+
+  for (const block of others) {
+    if (block.type === "text") {
+      trailingParts.push({ type: "text", text: block.text });
+    } else if (block.type === "image") {
+      trailingParts.push({
+        type: "image_url",
+        image_url: { url: `data:${block.media_type};base64,${block.data}` },
+      });
+    }
+  }
+
+  if (trailingParts.length === 1 && trailingParts[0]?.type === "text") {
+    out.push({ role: "user", content: trailingParts[0].text });
+  } else if (trailingParts.length > 0) {
+    out.push({ role: "user", content: trailingParts });
+  }
+}
+
+function encodeChatCompletionsAssistant(
+  msg: AssistantMessage,
+  targetProvider: ProviderName,
+  reasoningField: "reasoning_content" | "reasoning",
+  replayReasoning: boolean,
+  out: Record<string, unknown>[],
+): void {
+  const sameVendor = msg.origin === targetProvider;
+  const textParts: string[] = [];
+  const toolCalls: Record<string, unknown>[] = [];
+  let reasoningText: string | undefined;
+
+  for (const block of msg.blocks) {
+    if (block.type === "thinking") {
+      if (!sameVendor || !replayReasoning) continue;
+      if (block.payload.kind === "reasoning_content" && typeof block.payload.text === "string") {
+        reasoningText =
+          reasoningText !== undefined ? `${reasoningText}\n${block.payload.text}` : block.payload.text;
+      }
+    } else if (block.type === "text") {
+      textParts.push(block.text);
+    } else if (block.type === "tool_call") {
+      toolCalls.push({
+        id: block.id,
+        type: "function",
+        function: {
+          name: block.name,
+          arguments: JSON.stringify(block.arguments),
+        },
+      });
+    }
+  }
+
+  const entry: Record<string, unknown> = {
+    role: "assistant",
+    content: textParts.length > 0 ? textParts.join("\n") : null,
+  };
+  if (reasoningText !== undefined) {
+    entry[reasoningField] = reasoningText;
+  }
+  if (toolCalls.length > 0) {
+    entry.tool_calls = toolCalls;
+  }
+  out.push(entry);
+}
+
+export function decodeChatCompletionsResponse(
+  raw: Record<string, unknown>,
+  origin: ProviderName,
+  compat: ChatCompletionsCompat = {},
+): AssistantMessage {
+  const choices = Array.isArray(raw.choices) ? raw.choices : [];
+  const first = choices[0] as Record<string, unknown> | undefined;
+  const message = (first?.message ?? {}) as Record<string, unknown>;
+  const blocks: AssistantBlock[] = [];
+
+  const reasoningField = compat.reasoningField ?? "reasoning_content";
+  const rawReasoning = message[reasoningField] ?? message.reasoning_content ?? message.reasoning;
+  if (typeof rawReasoning === "string" && rawReasoning.length > 0) {
+    blocks.push({
+      type: "thinking",
+      payload: { kind: "reasoning_content", text: rawReasoning },
+    });
+  }
+
+  if (typeof message.content === "string" && message.content.length > 0) {
+    blocks.push({ type: "text", text: message.content });
+  }
+
+  const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+  for (const item of toolCalls) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const fn = asRecord(rec.function);
+    blocks.push({
+      type: "tool_call",
+      id: String(rec.id ?? ""),
+      name: String(fn.name ?? ""),
+      arguments: parseJsonArgs(fn.arguments),
+    });
+  }
+
+  return { role: "assistant", origin, blocks };
 }
 
 export function encodeGeminiRequest(input: ModelTurnInput): Record<string, unknown> {
+  const targetProvider = input.target.provider;
   const contents = input.history.map((msg) =>
-    msg.role === "user" ? encodeGeminiUser(msg.blocks) : encodeGeminiAssistant(msg),
+    msg.role === "user" ? encodeGeminiUser(msg.blocks) : encodeGeminiAssistant(msg, targetProvider),
   );
   return {
     systemInstruction: { parts: [{ text: input.system }] },
@@ -372,14 +567,14 @@ function encodeGeminiUser(blocks: UserBlock[]): Record<string, unknown> {
   return { role: "user", parts };
 }
 
-function encodeGeminiAssistant(msg: AssistantMessage): Record<string, unknown> {
-  const sameVendor = msg.origin === "gemini";
+function encodeGeminiAssistant(msg: AssistantMessage, targetProvider: ProviderName): Record<string, unknown> {
+  const sameVendor = msg.origin === targetProvider;
   const parts: Record<string, unknown>[] = [];
   let sawToolCall = false;
 
   for (const block of msg.blocks) {
     if (block.type === "thinking") {
-      // Never replay Anthropic/OpenAI thinking blocks into Gemini (C5).
+      // Never replay Anthropic/OpenAI/ChatCompletions thinking blocks into Gemini (C5).
       continue;
     }
     if (block.type === "text") {
@@ -411,7 +606,10 @@ function encodeGeminiAssistant(msg: AssistantMessage): Record<string, unknown> {
   return { role: "model", parts };
 }
 
-export function decodeGeminiResponse(raw: Record<string, unknown>): AssistantMessage {
+export function decodeGeminiResponse(
+  raw: Record<string, unknown>,
+  origin: ProviderName = "gemini",
+): AssistantMessage {
   const candidates = Array.isArray(raw.candidates) ? raw.candidates : [];
   const first = candidates[0] as Record<string, unknown> | undefined;
   const content = (first?.content ?? {}) as Record<string, unknown>;
@@ -441,12 +639,12 @@ export function decodeGeminiResponse(raw: Record<string, unknown>): AssistantMes
       blocks.push(block);
     }
   }
-  return { role: "assistant", origin: "gemini", blocks };
+  return { role: "assistant", origin, blocks };
 }
 
 export function stripForeignThinking(
   history: NeutralMessage[],
-  targetProvider: BuiltinProvider,
+  targetProvider: ProviderName,
 ): NeutralMessage[] {
   return history.map((msg) => {
     if (msg.role !== "assistant" || msg.origin === targetProvider) {
