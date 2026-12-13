@@ -20,6 +20,10 @@ fn exchange(input: impl FnOnce(&mut dyn Write)) -> Vec<Value> {
         .expect("UTF-8 replies")
         .lines()
         .map(|line| {
+            assert!(
+                line.len() <= 16 * 1024 * 1024,
+                "reply exceeds desktop frame limit"
+            );
             serde_json::from_str::<CoreMessage>(line).expect("reply matches the v1 contract");
             serde_json::from_str(line).expect("decode reply")
         })
@@ -140,4 +144,26 @@ fn rejects_an_overlong_or_unterminated_frame_and_keeps_the_next_complete_reply()
     assert_eq!(replies[1]["result"]["version"], 1);
     assert_eq!(replies[2]["id"], Value::Null);
     assert_eq!(replies[2]["error"]["code"], error_code::PARSE_ERROR);
+}
+
+#[test]
+fn overlong_reply_does_not_break_the_connection() {
+    let replies = exchange(|input| {
+        writeln!(input, "{INITIALIZE}").unwrap();
+        let prefix = r#"{"jsonrpc":"2.0","id":""#;
+        let suffix = r#"","method":"?"}"#;
+        // The unknown method fits exactly; even the short error is too big if it echoes this ID.
+        let id = "x".repeat(16 * 1024 * 1024 - prefix.len() - suffix.len());
+        writeln!(input, "{prefix}{id}{suffix}").unwrap();
+        input
+            .write_all(
+                br#"{"jsonrpc":"2.0","id":"first","method":"thread/start","params":{}}
+"#,
+            )
+            .unwrap();
+    });
+    assert_eq!(replies.len(), 3);
+    assert_eq!(replies[1]["error"]["code"], error_code::EXECUTION_FAILED);
+    assert!(replies[1]["id"].is_null());
+    assert_eq!(replies[2]["result"]["threadId"], "th1");
 }
