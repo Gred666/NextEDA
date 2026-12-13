@@ -2,6 +2,43 @@
 
 IR 是 EDA 工程在某个适配器、某一刻读出来的**只读投影**，真源永远是 EDA 工程。写入不改 IR：交一组有类型的改动（op），适配器执行后重抽快照，核心对账「预期差异」和「实测差异」。代码在 `crates/nexteda-ir`，只有纯类型和纯函数，不做 IO。[#95 正文与定案](https://github.com/Gred666/NextEDA/issues/95) · [D52 `PartIdentity` 和能力三态](决策记录.md#d52-先只做嘉立创eda-端口按多家设计kicad-是第二家) · [#93 D59](https://github.com/Gred666/NextEDA/issues/93)
 
+## 调研：查两次，再比快照够不够？
+
+[预先登记 #205](https://github.com/Gred666/NextEDA/issues/205)，2026-12-13。只许 R1 的 PCB 锚点向 X 正方向移动 10 mil。每次在同一独占双电阻工程做一步真实编辑，保存、关闭、重开，与**初态加这条要求**比较。检查两个位号的 x、y、层、转角和两份 M0_LINK 成员，另问原理图折线及两锚点水平距离。不比较整板，不靠连续两次重读相同来判断操作正确。
+
+**三路复用同一份证据**。A 调 [#188 固定版本](https://github.com/Gred666/NextEDA/blob/1dce2fb46db641bc5c6d9f2e60a166a456e34fc7/crates/nexteda-eda/src/snapshot.rs) `project_ir` 后只读 IR；B 直接查该次 `Adapter::read()` 的原生字段；C 用 Serde 只取两个网表、导线、放置所需字段。B 不是把文件交给模型，原生读数也不是全部 SDK 数据。三者共用 `nm()`，先分别取整再算距离；独立 Python Decimal 按预定动作和初态复算并核对实际读数，不是独立物理测量。三个入口新增 27、26、44 行（`views.rs` 函数/类型，含内部空行，不含公共答卷、现有投影和工具）。复用现有 Rust 依赖和 Python 标准库，不引入新引擎或协议。
+
+| 累积状态 | X 距离 nm | 与要求相比（B、C） | A 只读 IR |
+| --- | ---: | --- | --- |
+| 初态 | 3,422,574 | R1 未移动 | 相同 |
+| 仅平移 R1 | 3,168,574 | 符合 | 相同 |
+| 又平移 R2 +1 mil | 3,193,974 | R2.x 多 25,400 nm | 相同 |
+| 又转 R1 37.5° | 3,193,974 | 还多 R1 转角 | 角度约定未核，拒绝 |
+| 又移动原理图 R1，未导入 PCB | 3,193,974 | 另有原理图脱网，PCB 未变 | 两网表不同，拒绝 |
+
+最终原理图只剩 R2.1，PCB 仍有 R1.2、R2.1；五次导线均为 `[240,200,280,200]`。A 可列两端成员、距离、放置差异各 3/5，折线 0/5；B、C 各项均 5/5，三路已答部分无错。A 遇空缺回看同次 B 的字段也全对，但不能把补充诊断算作合法 IR。B/C 只比较原生角度数值，不宣称核实了中性正方向。A 的两次拒绝不是错误，也不算定位到具体对象；这些是本版覆盖差异，不是所有 IR 的固有限制。
+
+**合成反例另算。** 逐次去掉 `pcbNets` 或 `placements`，三路均不出完整答卷。把正确移动那次的 R1 第 2 脚从引脚表单独删掉，两份网表仍写着 R1.2。A 查出悬空成员，B/C 答卷和原先完全相同。补一个只查本例两只预期脚号各存在一次的局部检查也能抓住，不能替代任意工程的引用校验。篡改 C 的 R2.x 答卷去掉 25,400 nm，独立评分失败。
+
+**代价和取舍。** Windows，Rust 1.96.0 release；前三个状态紧凑 JSON 各为 A 5,339 B、B 1,310 B、C 284 B（A 包含逐对象证据，C 不是可独立追溯的快照）。对内存读数提取答卷，3 进程 × 3 个共同成功状态，各 9 组每组 1,000 次，先取组中位再取 9 个中位数的中位数，A/B/C 每次 27.291/2.178/2.905 µs；A 为保留原始证据复制输入并做更多校验。五次 `read` CLI 各 7.118–7.423 **秒**，不含建会话。实际先省重复读取，不为微秒数删校验。工程已清理，采集共 280.32 s，未交付。
+
+**建议而非 D61 变更**：同工具问事实先查原生快照。跨次复核需保存预期与基线，不必为此复制全部工程；重复使用或需拒绝坏输入的算法按需加局部约束。跨工具的端点身份、单位和完整性检查是现有 IR 的复用候选，不等于需要全域 IR。本次只证实单页单网的可行性，未测模型自主写程序、第二家 EDA、完整写入对账或长期维护成本。后续用相同模型和权限对照，记录新工具接入时需要重写的代码和人工干预。
+
+**复现**：只在自有临时工程，要求官方 4.1.123.e61f456f、半离线和 C25804。Git Bash 设置 `NEXTEDA_EDA_CLI` 后运行；首个测试会编辑并清理夹具，保留私有采集目录。复算只需最后三行，不另开工程。
+
+```bash
+set -euo pipefail
+d=$(mktemp -d); e=docs/experiments/ir-trial; t="$d/crates/nexteda-eda/src"
+git archive 1dce2fb46db641bc5c6d9f2e60a166a456e34fc7 Cargo.toml Cargo.lock rust-toolchain.toml crates | tar -xf - -C "$d"
+mkdir -p "$t/snapshot"; cp "$e"/{capture,views}.rs "$t/snapshot/"
+printf '\n#[cfg(test)]\nextern crate self as nexteda_eda;\n#[cfg(test)]\n#[path = "../tests/support/mod.rs"]\nmod native_fixture;\n' >> "$t/lib.rs"
+printf '\n#[cfg(test)]\nmod capture;\n#[cfg(test)]\nmod views;\n' >> "$t/snapshot.rs"
+(cd "$d" && cargo test --locked -p nexteda-eda --lib snapshot::capture::capture -- --ignored --exact --nocapture --test-threads=1) 2>&1 | tee "$d/live"
+export TRIAL=$(python -I -c 'import sys; print(next(x.split("journal: ")[1].strip() for x in open(sys.argv[1],encoding="utf8") if "journal: " in x))' "$d/live")
+(cd "$d" && cargo test --release --locked -p nexteda-eda --lib snapshot::views::replay -- --ignored --exact --nocapture --test-threads=1) >"$d/out" 2>&1
+python -I -X utf8 "$e/score.py" "$TRIAL" "$d/out"
+```
+
 ## 结构
 
 `Ir` 由 `meta` 和 12 个块组成，全部是 EDA 读出类。NextEDA 自有（需求、意图、用户值、豁免、追溯）和知识带入（手册事实、工艺）两类块存在 NextEDA 这边，按逻辑身份挂到 IR 对象上，不进快照，M2、M3 再定。
