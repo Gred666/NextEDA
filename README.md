@@ -41,7 +41,7 @@ cargo run --locked --quiet -p nexteda-host -- plugins plugins
 node --test plugins/eda-jlceda/tests/single_units.cjs
 ```
 
-### Electron 桌面外壳（Claude Code 维护）
+### Electron 桌面外壳
 
 ```powershell
 pnpm install --frozen-lockfile
@@ -68,19 +68,19 @@ python -I testcases/t1-model-adapter/check.py all
 
 ## 仓库结构
 
-| 目录 | 职责 | 维护方 |
-| --- | --- | --- |
-| `crates/` | Rust 薄工程宿主（`nexteda-host`）与三层插件 SDK（`nexteda-plugin-sdk`） | Antigravity |
-| `plugins/` | 三层插件：`pack-jlceda-basics`（Layer 1）、`eda-jlceda`（Layer 3）及后续 WASM / 工具插件 | Antigravity |
-| `packages/` | TS / Node Agent 编排运行时（`agent-runtime`） | Antigravity |
-| `testcases/` | 验收与回归硬件用例（用例 1–7）及多模型适配样例（T1） | Antigravity |
-| `apps/desktop/` | Electron 桌面工作台（主画布项目交付看板 + 右侧主程对话） | Claude Code |
-| `design/` | 「石墨 · 沉金」视觉设计语言、设计令牌与 Logo | Claude Code |
-| `docs/` | v2 架构设计、插件规范、工程约定、验证命令、验收表与模块踩坑 | 见 [AGENTS.md](AGENTS.md) |
+| 目录 | 职责 |
+| --- | --- |
+| `crates/` | Rust 薄工程宿主（`nexteda-host`）与三层插件 SDK（`nexteda-plugin-sdk`） |
+| `plugins/` | 三层插件：`pack-jlceda-basics`（Layer 1）、`eda-jlceda`（Layer 3）及后续 WASM / 工具插件 |
+| `packages/` | TS / Node Agent 编排运行时（`agent-runtime`） |
+| `testcases/` | 验收与回归硬件用例（用例 1–7）及多模型适配样例（T1） |
+| `apps/desktop/` | Electron 桌面工作台（主画布项目交付看板 + 右侧主程对话） |
+| `design/` | 视觉设计语言、设计令牌与 Logo |
+| `docs/` | v2 架构设计、插件规范、工程约定、验证命令、验收表与模块踩坑 |
 
 ## 多智能体协作
 
-本项目由 **Antigravity（后端）**、**Claude Code（前端）** 与仓库维护者协作开发，共同遵循 [AGENTS.md](AGENTS.md) 与 [docs/ENGINEERING.md](docs/ENGINEERING.md)。所有提交与 PR 均记录 `Agent:` 与 `Model:` trailer。
+本项目由 **Antigravity**、**Claude Code** 与仓库维护者协作开发，具体任务与模块归属由维护者按需指定，共同遵循 [AGENTS.md](AGENTS.md) 与 [docs/ENGINEERING.md](docs/ENGINEERING.md)。所有提交与 PR 均记录 `Agent:` 与 `Model:` trailer。
 
 ## 开源协议
 
