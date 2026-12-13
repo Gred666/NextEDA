@@ -49,6 +49,27 @@ fn schematic_round_trip() -> Result<()> {
             );
             assert_eq!(snapshot["parts"][designator]["supplier_part"], "C25804");
         }
+        let neutral = cli.read_ir(&edited)?.into_ir();
+        assert_eq!(neutral.components.all().unwrap().len(), 2);
+        assert_eq!(neutral.pins.all().unwrap().len(), 4);
+        assert_eq!(neutral.placements.all().unwrap().len(), 2);
+        let nets = neutral.nets.all().unwrap();
+        assert_eq!(nets.len(), 1);
+        assert_eq!(
+            nets[0].key,
+            nexteda_ir::NetKey::Name {
+                name: "M0_LINK".into()
+            }
+        );
+        let members: Vec<_> = nets[0]
+            .members
+            .iter()
+            .map(|m| (m.pin.component.designator.as_str(), m.pin.number.as_str()))
+            .collect();
+        assert_eq!(members, [("R1", "2"), ("R2", "1")]);
+        let hashes = neutral.hashes();
+        assert_eq!(hashes, cli.read_ir(&edited)?.into_ir().hashes());
+        eprintln!("IR after two independent reads: {}", hashes.snapshot);
         let checks = cli.check_design(&edited)?;
         let violations = checks["drc"]["violations"].as_array().unwrap();
         assert_eq!(violations.len(), 2, "{violations:?}");

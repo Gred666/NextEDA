@@ -229,6 +229,16 @@ python -B docs/experiments/eda-pcb-placement/probe.py --cli 'D:/lceda-pro/lceda-
 
 首次试跑在独立解析器遇到 `*END*     OF ASCII OUTPUT FILE` 后停止，两个修改与保存已返回成功，副本按同一流程关闭并清理。按 PADS 标记修正后提交的脚本跑完了重开和落盘比较。首次记录位于 `%TEMP%/nexteda-pcb-placement-szvgl273/`。
 
+### 单图页读回转 IR
+
+#145、D52 第 4 项，2026-12-12。[`Adapter::read_ir`](../crates/nexteda-eda/src/snapshot.rs) 从工作工程重新读，不用编辑响应代替。`on_project` 重验选定板、工程和图页，`read` 检查前后目录基线；出处用工程与文档 UUID、原生 ID 或 PADS 定位，修订用相对路径到内容哈希的目录清单摘要。原始 `read` 仍供旧事务、导出和实测使用，尚未实现全部 `EdaPort`。
+
+- 单页平面键，器件分开存原理图与 PCB 句柄，料号来自 `Supplier` **和** `Supplier Part`，不猜厂商或 MPN。引脚按图元所属器件、脚号索引；按实际端点拼出 PADS 对照表，不按点号拆词。两端网表或位号集不一致、重复/悬空成员、拼接歧义、缺料源、句柄冲突均拒绝。只接有同名导线组 `NET` 支持的网络，单独的 PADS 名不足以证明是显式命名。依据 `@jlceda/pro-api-types` 0.4.33 `index.d.ts:50902–50924、52609–52649`。
+- PCB 第 1/2 层映射顶/底面。按模板保留六位小数的 mil，先还原整数微 mil，再乘 127、除 5000 得 nm，最近取整，半格远离零。正负 `0.0025 mil` 分别为 `64/-64 nm`。未知层、越界和未核实方向的非零旋转均拒绝。
+- **覆盖仍有缺口**：`subPartName` 实机读到 `0603WAF1002T5E.1`，存入 `ext.jlceda.subPart`。不能截后缀推断每个引脚的单元号，`pins.unit` 标为不可读，D61 全块对账仍会因数据不足而拦截。四块均带未核能力缺口，其他块 `absent`，不发签核资格。自动网名、层次图页、共享引脚等未验。
+
+`cargo test --locked -p nexteda-eda --lib snapshot::tests` 覆盖 JSON 回环、负坐标和取整边界、缺证与不一致。按 [#43 命令](VERIFICATION.md#嘉立创eda-写入与重开回读43) 实机串行跑 `partial`、`round_trip`：国内版 `4.1.123.e61f456f` 半离线，76.17 s / 208.09 s。部分写入仍仅 R1；正常批次两次独立 `read_ir` 的 2 件、4 脚、2 放置、`M0_LINK` 的 R1.2 / R2.1，所有块哈希一致，快照 `a3ae6eaa2eba7451fcd5cc8dc39a9a983cc4b41c6ce9b520452d05c723885dc9`。这是同一工程重读，不是跨适配器同哈希。另核对两条 DRC 和四份制造文件，自建工程已清理。
+
 ## 实测原始记录
 
 实际 argv 以下按 Git Bash 引号规则显示，工作目录在 Windows。每条命令前列出“墙钟毫秒 / 进程退出码”，标准输出和非空标准错误单独保留。命令内的工程 UUID、会话 ID、临时路径均属于本次运行。复测时要用新建工程及上一步返回的标识，并把脚本保存至自己的临时目录。墙钟包含进程启动时间，JSON 的 `durationMs` 由客户端计量。

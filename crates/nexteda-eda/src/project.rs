@@ -113,6 +113,13 @@ fn copy_project(src: &Path, dst: &Path, hashes: &Hashes) -> Result<()> {
 }
 
 impl Project {
+    /// The same inventory is checked on both sides of a read. Do not timestamp evidence.
+    pub(crate) fn revision(&self) -> Result<String> {
+        Ok(nexteda_ir::object_hash(&serde_json::to_value(
+            &self.baseline,
+        )?))
+    }
+
     pub(crate) fn validate_output(&self, parent: &Path) -> Result<()> {
         ensure!(
             !parent.starts_with(self.manifest.parent().unwrap())
