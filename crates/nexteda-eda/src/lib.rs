@@ -2,6 +2,8 @@
 mod capabilities;
 pub use capabilities::{Attempt, Capabilities, CapabilityHost};
 pub use nexteda_eda_port::EdaPort;
+mod observation;
+pub use observation::{Observation, ObservationTarget, Presence};
 mod process;
 mod session;
 #[cfg(test)]

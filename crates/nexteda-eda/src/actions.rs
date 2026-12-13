@@ -196,12 +196,26 @@ impl Adapter {
             "readError": actual.as_ref().err().map(|e| format!("{e:#}")),
             "writeError": result.as_ref().err().map(|e| format!("{e:#}")),
         }));
-        let (expected, observed) = reconcile(result, actual, logged)?;
-        ensure!(
-            expected == observed,
-            "saved design differs on reopen; inspect {}",
-            project.manifest.display()
-        );
+        match (result, actual) {
+            (write, Ok(observed)) if logged.is_ok() && write.as_ref().ok() != Some(&observed) => {
+                let error = write.err().unwrap_or_else(|| {
+                    anyhow::anyhow!(
+                        "saved design differs on reopen; inspect {}",
+                        project.manifest.display()
+                    )
+                });
+                return Err(crate::Observation::attach(
+                    error,
+                    &project,
+                    self.build(),
+                    op,
+                    observed,
+                ));
+            }
+            (write, read) => {
+                reconcile(write, read, logged)?;
+            }
+        }
         self.record(json!({"event":"verified","op":op}))?;
         Ok(project)
     }

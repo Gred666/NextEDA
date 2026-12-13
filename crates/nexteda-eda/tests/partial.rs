@@ -10,10 +10,12 @@ fn partial_batch_is_reconciled_and_not_replayed() -> Result<()> {
     let mut created_dir = None;
     let outcome = support::with_fixture(|cli, state| {
         let project = cli.create()?;
-        let before = cli.read(&project)?;
+        let initial = cli.read(&project)?;
         for table in ["parts", "placements"] {
-            assert_eq!(before[table], serde_json::json!({}), "initial {table}");
+            assert_eq!(initial[table], serde_json::json!({}), "initial {table}");
         }
+        let before = cli.observe(&project)?;
+        assert_eq!(before.presence("R1")?, nexteda_eda::Presence::Neither);
         let manifest = project.working_manifest().to_owned();
         created_dir = manifest.parent().map(ToOwned::to_owned);
         let err = cli
@@ -53,7 +55,22 @@ fn partial_batch_is_reconciled_and_not_replayed() -> Result<()> {
         assert!(r["writeError"].is_string(), "{r}");
         assert_eq!(r.get("readError"), Some(&Value::Null));
         // A missing PCB inventory must never pass as an observed empty one.
-        assert_eq!(r["read"]["placements"], before["placements"]);
+        assert_eq!(r["read"]["placements"], initial["placements"]);
+        let observed = err
+            .downcast_ref::<nexteda_eda::Observation>()
+            .context("missing checked readback on edit failure")?;
+        assert_eq!(observed.operation(), r["op"].as_str());
+        assert!(observed.operation().is_some());
+        assert_eq!(
+            observed.presence("R1")?,
+            nexteda_eda::Presence::SchematicOnly
+        );
+        assert_eq!(before.presence("R1")?, nexteda_eda::Presence::Neither);
+        assert_ne!(observed.revision(), before.revision());
+        assert_ne!(observed.digest(), before.digest());
+        assert_eq!(observed.build(), cli.build());
+        assert_eq!(observed.target(), before.target());
+        assert_eq!(entries.iter().filter(|e| e["name"] == "read").count(), 3);
         let parts = r["read"]["parts"]
             .as_object()
             .context("reconciliation did not read schematic parts")?;
