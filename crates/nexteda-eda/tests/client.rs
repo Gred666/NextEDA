@@ -37,7 +37,15 @@ fn isolated_project() -> Result<()> {
     assert_ne!(copy.working_manifest(), source);
     assert_eq!(copy.board(), board);
     let copy_path = copy.working_manifest().to_owned();
+    let baseline = cli.observe(&copy)?;
+    assert_eq!(baseline.presence("R1")?, nexteda_eda::Presence::Neither);
+    assert!(baseline.operation().is_none());
+    let marker = tempfile::NamedTempFile::new_in(copy_path.parent().unwrap())?;
+    assert!(format!("{:#}", cli.observe(&copy).unwrap_err()).contains("working project changed"));
+    marker.close()?;
+    assert_eq!(baseline.digest(), cli.observe(&copy)?.digest());
     std::fs::write(source.parent().unwrap().join("external-edit"), b"changed")?;
+    assert!(format!("{:#}", cli.observe(&copy).unwrap_err()).contains("source changed"));
     assert!(
         cli.deliver(copy)
             .unwrap_err()
