@@ -160,7 +160,7 @@ v1 的错误类别和方法名是封闭集合，只增不改。新类别需要�
 
 KiCad 的预期接法是用 IPC 连接编辑器，读取受支持的文档和对象，用文档 UUID 与对象标识定位。KiCad 9/10 的 IPC 只支持 PCB 编辑器，原理图写入报做不了。ERC、DRC 和记载的制造格式可以分别映射到 `kicad-cli sch erc`、`pcb drc` 与导出命令。接入时再用指定版本验证。该映射为文档推导。[KiCad IPC](https://dev-docs.kicad.org/en/apis-and-binding/ipc-api/for-addon-developers/) · [KiCad CLI](https://docs.kicad.org/9.0/en/cli/cli.html)
 
-端口类型及绑定在 ② 落地，③ 的 `MemoryEda` 是目前唯一实现 `EdaPort` 的类型，且仅供测试。嘉立创的 `Adapter::read` 仍返回 `serde_json::Value`，写入仍用 M0 的 `Change`。按 [#81 的进度更正](https://github.com/Gred666/NextEDA/issues/81)和 [#145](https://github.com/Gred666/NextEDA/issues/145)，嘉立创端口接入（IR 回读和生产 op 执行）归 #95，须在 M1 第 ⑦ 步双适配器同哈希验收前完成。进程宿主尚未接入。
+端口类型及绑定在 ② 落地，③ 的 `MemoryEda` 是目前唯一实现 `EdaPort` 的类型，且仅供测试。嘉立创的 `Adapter::read` 仍返回 `serde_json::Value`，写入仍用 M0 的 `Change`（另已提供只读 `read_ir` 与 `observe`，分别见 #188/#209 与 #207）。按 [#81 的进度更正](https://github.com/Gred666/NextEDA/issues/81)和 [#145](https://github.com/Gred666/NextEDA/issues/145)，嘉立创生产端口接入归 #95，须在 M1 第 ⑦ 步双适配器同哈希验收前完成。进程宿主尚未接入。
 
 ## 调研：工程绑定与投影摘要（#194）
 
