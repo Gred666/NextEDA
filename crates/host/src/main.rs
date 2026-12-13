@@ -27,6 +27,39 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        _ => bail!("usage: nexteda-host --version | nexteda-host plugins <dir>"),
+        ["mcp", rest @ ..] => run_mcp(rest),
+        _ => bail!(
+            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly]"
+        ),
     }
+}
+
+fn run_mcp(args: &[&str]) -> Result<()> {
+    let mut project: Option<PathBuf> = None;
+    let mut plugins: Option<PathBuf> = None;
+    let mut readonly = false;
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx] {
+            "--project" => {
+                idx += 1;
+                let value = args
+                    .get(idx)
+                    .ok_or_else(|| anyhow::anyhow!("--project requires a directory path"))?;
+                project = Some(PathBuf::from(value));
+            }
+            "--plugins" => {
+                idx += 1;
+                let value = args
+                    .get(idx)
+                    .ok_or_else(|| anyhow::anyhow!("--plugins requires a directory path"))?;
+                plugins = Some(PathBuf::from(value));
+            }
+            "--readonly" => readonly = true,
+            flag => bail!("unknown mcp flag {flag:?}"),
+        }
+        idx += 1;
+    }
+    let project = project.ok_or_else(|| anyhow::anyhow!("mcp requires --project <dir>"))?;
+    nexteda_host::serve_stdio(&project, plugins.as_deref(), readonly)
 }

@@ -10,6 +10,8 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo run --locked --quiet -p nexteda-host -- --version
 cargo run --locked --quiet -p nexteda-host -- plugins plugins
+# 跨进程标准 MCP stdio 服务（集成测试 mcp_stdio 会自动拉起真实二进制验证）：
+# nexteda-host mcp --project <dir> [--plugins plugins] [--readonly]
 node --test plugins/eda-jlceda/tests/single_units.cjs
 ```
 
