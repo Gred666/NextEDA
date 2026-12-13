@@ -214,6 +214,34 @@ python -B docs/experiments/eda-pcb-write/probe.py --cli 'D:/lceda-pro/lceda-pro.
 
 ### #18 的制造文件
 
+#### 导出前的原理图和 PCB 对照（#148）
+
+**调研。** v1 模板 `common.js` 已用官方 `getNetlistFile("design","PADS")` 在原理图与 PCB 分别读取 `nets`、`pcbNets`。`export.js` 还核对了待导出的原理图文件和原理图读数，但二者来自同一侧。`edit.js` 在执行改图时检查过预期网络，不代表导出时仍然相同。不能以先前成功编辑或两次原理图导出一致代替两端核对。
+
+**实现。** 复用此次导出的两张成员表和 Source 引脚读数，不再调 CLI，也不另写 PADS 解析器。Rust `export.rs::verify_connectivity` 在创建暂存目录前核对位号、网络名与成员集合，不依赖成员顺序。用原理图位号和脚号正向组成 PADS 标识，不按点号拆字符串；拼接不唯一、重复成员、跨网复用或找不到引脚均拒绝。使用现有 `serde_json` 和标准库 `BTreeSet`，不引入完整 IR、额外进程或依赖。检查只影响导出，不拒绝对错误工程的只读诊断。
+
+**范围。** 这是 v1 单页、原理图器件和 PCB 放置一一对应时的适配器自检。它不支持擅自忽略不贴器件、测试点、网络别名或共享脚，也不证明真实焊盘与铜箔连通。两侧同时漏读同一网络可能仍然相等；`design.asc` 的 Rust 落盘检查仍是字节一致和文件头。D59/M7 仍需核心独立解析实际交付文件、对照锁定设计并核对生产文件哈希，不能拿 `exportVerified` 代替签核。
+
+**实测（2026-12-13，Windows）。** 独占双电阻夹具将原理图 R1 从 (220,200) 移到 (210,210)，不导入 PCB。关闭重开，导线仍是 `[240,200,280,200]`，原理图 `M0_LINK` 只有 `R2.1`，PCB 仍有 `R1.2、R2.1`。
+
+- 修前 `6dc30a8`：故障测试在 `expect_err` 失败（212.45 s）。导出 CLI 退出 0，落盘的 238 B `design.asc` 确实只有 `R2.1`。四文件与 CLI 返回字节逐一相同，日志有一次 `exportVerified`。文件完好不代表两端一致。
+- 修后：同一故障另建工程，导出 CLI 仍退出 0，Rust 返回 `network members differ on "M0_LINK": "R1.2" on PCB only`，没有创建导出目录或记录 `exportVerified`（219.08 s）。两轮均清理自建工程，没有交付。
+- `cargo test --locked -p nexteda-eda --lib export::tests` 七项通过。临时将 `pcbNets` 改成再次读取 `nets`，两个新增回归失败。另在隔离树回放 #204、#206、本次修前和 #207 共 16 份本机读数（包含重复读取及一次导出中的设计），10 份两端一致，6 份失配被拒。此项仅验证判定函数，不是 16 块独立样板。
+
+**真机复现。** Git Bash 设置 `NEXTEDA_EDA_CLI`，国内版 4.1.123.e61f456f 半离线、有 C25804 目录访问权。下例只挂[测试模块](experiments/export-detach.rs)，不向产品暴露故障注入操作。在没有该提交的克隆先 `git fetch origin pull/208/head`。用 `6dc30a8` 替代 `3416eff` 可重现修复前的误放，预期故障测试在 `expect_err` 失败；两次不要并行。
+
+```bash
+set -euo pipefail
+d=$(mktemp -d); t="$d/crates/nexteda-eda/src"
+git archive 3416eff Cargo.toml Cargo.lock rust-toolchain.toml crates | tar -xf - -C "$d"
+cp docs/experiments/export-detach.rs "$t/trial.rs"
+printf '\n#[cfg(test)]\nextern crate self as nexteda_eda;\n#[cfg(test)]\n#[path = "../tests/support/mod.rs"]\nmod native_fixture;\n#[cfg(test)]\nmod trial;\n' >> "$t/lib.rs"
+(cd "$d" && cargo test --locked -p nexteda-eda --lib trial::detached_export -- --ignored --exact --nocapture --test-threads=1)
+(cd "$d" && cargo test --locked -p nexteda-eda --test round_trip schematic_round_trip -- --ignored --exact --nocapture --test-threads=1)
+```
+
+#### 初版导出记录
+
 导出前后核对项目身份与文件基线。网表、BOM、贴片坐标与 Gerber ZIP 全部写入同一个新建目录，通过落盘核验后才交付。#43 合入后，两个独立临时工程再次完成放件、连线、重开、DRC 和四份制造文件复核。实测命令、文件大小、CRC 结果及导出拒绝路径的离线复现见 [验证方法](VERIFICATION.md#嘉立创eda-制造文件导出18)。
 
 ### #59 的封装摆放与贴片坐标
