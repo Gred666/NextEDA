@@ -59,13 +59,13 @@
 | 画布 `getState_Component()` 的 16 位 ID | 与返回的来源库 UUID 联用，`lib_Device.get` 没拿到器件；改查 `project` 实测抛错 | 不走该路径，不回退到在线目录 |
 | `getState_Symbol().uuid` + `project` | `getProjectLibraryUuid()` 返回 `project`。`lib_Symbol.get` 的 UUID 与画布一致，返回单项 `subPartNames`；`getGeometry` 的 UUID 一致，脚号与脚名分别为 `2/2`、`1/1` | 直接使用本工程的符号和几何，不用来源库 UUID |
 
-实现见 [`common.js`](../crates/nexteda-eda/templates/v1/common.js)。每次 `schematic()` 单独建缓存，同一个工程符号至多查一次属性和一次几何。对每个实例分别核对画布与 Source 位号、子部件名、工程符号 ID 和**唯一**子部件、全量无重复的脚号与脚名（不依赖返回顺序）。只在全部匹配时记 `singleUnits[位号] = {symbolId, subPart, unit:1}`。缺名、缺几何、多单元、引脚不一致均无此项；API 抛错不当作空结果。不是所有引脚都已知时，IR 不应撤销单元字段缺口。本步骤提供原始证据，不直接修改 #188 在审的 IR 转换，也不赋予任何宿主能力状态。
+实现见 [`common.js`](../crates/nexteda-eda/templates/v1/common.js)。每次 `schematic()` 单独建缓存，同一个工程符号至多查一次属性和一次几何。对每个实例分别核对画布与 Source 位号、子部件名、工程符号 ID 和**唯一**子部件、全量无重复的脚号与脚名（不依赖返回顺序）。只在全部匹配时记 `singleUnits[位号] = {symbolId, subPart, unit:1}`。缺名、缺几何、多单元、引脚不一致均无此项；API 抛错不当作空结果。不是所有引脚都已知时，IR 不应撤销单元字段缺口。#189 只提供原始证据。#209 在已有 `read_ir` 入口消费证据，不增加 CLI 查询，不要求原生诊断也先生成 IR，不赋予任何宿主能力状态。
 
 离线 `node --test crates/nexteda-eda/tests/single_units.cjs` 直接执行随产品安装的模板，覆盖重排、冲突、缺数据、跨实例与跨读缓存边界、异常。真机分别跑 [#43 两条命令](VERIFICATION.md#嘉立创eda-写入与重开回读43)。初测部分写入 98.14 s，第二次放 R1 失败，重开只读回第一颗及其单元，不重放、未交付。正常 230.04 s，重开后 R1、R2 共用同一个工程符号，两者均有单元 1 的依据；两张网表、两条 DRC 和四份导出通过原有断言。随后修正首实例不匹配可能污染缓存的边界，并补不同实例共用符号的反例。Node 24.10.0 四项通过。修正后再跑部分写入 92.19 s 通过，正常双件路径在下面的隔离集成树中复测。耗时为整条测试，不是单元查询的开销。
 
 与 #182 的基准生成器组合时需要重新采集 CLI 签名。独立目录重生对照，37 → 38，仅新增 `LIB_Symbol.get(symbolUuid: string, libraryUuid?: string)`；其余条目不变。静态签名不是行为证明。
 
-**D61 隔离集成实验（不是本分支提供的端口）**。在临时目录组合 #180、#182–#185、#187、#188 与本节模板；仅在该实验里让 `read_ir` 消费 `singleUnits`：要求单元值为 1、工程符号 ID 非空、子部件名与该位号的 Source 一致，对应引脚才有单元；只要还有任一引脚未知就保留字段缺口。四块未核能力不变。用真机 `round_trip` 的空白副本读出基线，在发编辑前按下列步骤构造预期：
+**D61 早期隔离集成实验（不是正式端口）**。在临时目录组合 #180、#182–#185、#187、#188 与本节模板；仅在该实验里让 `read_ir` 消费 `singleUnits`：要求单元值为 1、工程符号 ID 非空、子部件名与该位号的 Source 一致，对应引脚才有单元；只要还有任一引脚未知就保留字段缺口。四块未核能力不变。用真机 `round_trip` 的空白副本读出基线，在发编辑前按下列步骤构造预期：
 
 1. 两次 `AddComponent` 用夹具指定的料号和 R1、R2；`Connect(R1.2, M0_LINK, None)` 建网。再用 `None` 加 R2.1 实测被 `expect` 拒为 `Stale`。改用前三条 `expect` 生成的单脚网指纹，再计算四条 op 的完整预期。没有从写后结果反推预期。
 2. 仍由旧 `Change` 执行两件一线，关闭重开，对实际 IR 调 `reconcile`。四脚均为 `Some(1)`，`mismatches`、`insufficient`、`invalid` 均为空。再独立读取同一工作副本，全部块和快照哈希一致（`9da8f84d…974c926b`）。
@@ -258,9 +258,12 @@ python -B docs/experiments/eda-pcb-placement/probe.py --cli 'D:/lceda-pro/lceda-
 
 - 单页平面键，器件分开存原理图与 PCB 句柄，料号来自 `Supplier` **和** `Supplier Part`，不猜厂商或 MPN。引脚按图元所属器件、脚号索引；按实际端点拼出 PADS 对照表，不按点号拆词。两端网表或位号集不一致、重复/悬空成员、拼接歧义、缺料源、句柄冲突均拒绝。只接有同名导线组 `NET` 支持的网络，单独的 PADS 名不足以证明是显式命名。依据 `@jlceda/pro-api-types` 0.4.33 `index.d.ts:50902–50924、52609–52649`。
 - PCB 第 1/2 层映射顶/底面。按模板保留六位小数的 mil，先还原整数微 mil，再乘 127、除 5000 得 nm，最近取整，半格远离零。正负 `0.0025 mil` 分别为 `64/-64 nm`。未知层、越界和未核实方向的非零旋转均拒绝。
-- **覆盖仍有缺口**：`subPartName` 实机读到 `0603WAF1002T5E.1`，存入 `ext.jlceda.subPart`。不能截后缀推断每个引脚的单元号，`pins.unit` 标为不可读，D61 全块对账仍会因数据不足而拦截。四块均带未核能力缺口，其他块 `absent`，不发签核资格。自动网名、层次图页、共享引脚等未验。
+- **单元与覆盖（#209，2026-12-13）**：#188 原先始终把 `pins.unit` 标为不可读。现在复用[工程库证据](#单单元符号的工程库证据)，按同一次读取的位号逐项核对 `singleUnits`。仅接受单元 1、非空工程符号 ID 和与 Source 一致的非空子部件名；多出的位号或矛盾的证据拒绝投影。器件 `ext.jlceda` 保留 `subPart`，有证据时另存 `symbolId`，不截名称后缀。没有证据的实例不填单元；任一脚未知仍保留整块字段缺口，不能按相同料号借用另一件的证据。空板没有需证明的脚。四块仍为 `Partial` 且带未核能力，其他块 `absent`。自动网名、层次图页、共享引脚等未验。
+- **写后回归**：`tests/round_trip.rs` 在真实空板上先算两条加件和两条连接的预期，第二次加入同一网络必须用中间网络指纹；再次传 `None` 时 `expect` 拒绝。实写仍走原 `Change`，重开另读四脚后用 `reconcile` 对账；向读数的内存副本加 R3 要恰好报告这一颗意外器件。这项测试不代表真实 `EdaPort::apply`、生产授权、完整板核验或跨适配器验收已接通。
 
-`cargo test --locked -p nexteda-eda --lib snapshot::tests` 覆盖 JSON 回环、负坐标和取整边界、缺证与不一致。按 [#43 命令](VERIFICATION.md#嘉立创eda-写入与重开回读43) 实机串行跑 `partial`、`round_trip`：国内版 `4.1.123.e61f456f` 半离线，76.17 s / 208.09 s。部分写入仍仅 R1；正常批次两次独立 `read_ir` 的 2 件、4 脚、2 放置、`M0_LINK` 的 R1.2 / R2.1，所有块哈希一致，快照 `a3ae6eaa2eba7451fcd5cc8dc39a9a983cc4b41c6ce9b520452d05c723885dc9`。这是同一工程重读，不是跨适配器同哈希。另核对两条 DRC 和四份制造文件，自建工程已清理。
+**#209 实测（2026-12-13）。** `2038fd7` 加本次转换和回归，用国内版 `4.1.123.e61f456f` 半离线跑 `cargo test --locked -p nexteda-eda --test round_trip schematic_round_trip -- --ignored --exact --nocapture --test-threads=1`，264.88 s 通过。1 次写入，空板基线后 4 次重开读数相同（含旧事务回读）；两个实例共用一个工程符号，四脚均为 `Some(1)`，预期与实测无差异或缺项。注入 R3 只报 `Component(R3) / Unexpected`。两次独立投影快照均为 `76db8c0aba4bf110a572f7071245587d71d7809a7516fdb84f0f63ab77c99541`，保留两条 DRC 和四文件断言，临时工程和会话已清理。`snapshot::tests` 6 项、`single_units.cjs` 4 项通过；旧版本的单元不可读和无视冲突证据两个反例在修复前均失败。
+
+**#188 历史实测。** `cargo test --locked -p nexteda-eda --lib snapshot::tests` 覆盖 JSON 回环、负坐标和取整边界、缺证与不一致。按 [#43 命令](VERIFICATION.md#嘉立创eda-写入与重开回读43) 实机串行跑 `partial`、`round_trip`：国内版 `4.1.123.e61f456f` 半离线，76.17 s / 208.09 s。部分写入仍仅 R1；正常批次两次独立 `read_ir` 的 2 件、4 脚、2 放置、`M0_LINK` 的 R1.2 / R2.1，所有块哈希一致，快照 `a3ae6eaa2eba7451fcd5cc8dc39a9a983cc4b41c6ce9b520452d05c723885dc9`。这是同一工程重读，不是跨适配器同哈希。另核对两条 DRC 和四份制造文件，自建工程已清理。
 
 ## 实测原始记录
 
