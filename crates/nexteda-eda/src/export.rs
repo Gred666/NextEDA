@@ -90,6 +90,83 @@ fn verify_table(design: &Value, bytes: &[u8], bom: bool) -> Result<()> {
     ensure!(seen.len() == map.len(), "table missing components");
     Ok(())
 }
+
+fn members<'a>(row: &'a Value, net: &str) -> Result<BTreeSet<&'a str>> {
+    let mut pins = BTreeSet::new();
+    for member in row.as_array().context("invalid PADS member list")? {
+        let pin = member.as_str().context("invalid PADS endpoint")?;
+        ensure!(pins.insert(pin), "duplicate endpoint {pin:?} on {net:?}");
+    }
+    ensure!(!pins.is_empty(), "empty member list on {net:?}");
+    Ok(pins)
+}
+
+/// Check the two inventories captured by the export action, not an earlier edit response.
+/// This does not establish physical connectivity of the manufactured copper.
+fn verify_connectivity(design: &Value) -> Result<()> {
+    let table = |key: &str| {
+        design[key]
+            .as_object()
+            .with_context(|| format!("missing export inventory: {key}"))
+    };
+    let parts = table("parts")?;
+    let placements = table("placements")?;
+    if let Some(name) = placements.keys().find(|k| !parts.contains_key(*k)) {
+        anyhow::bail!("designator {name:?} on PCB only");
+    }
+    let mut available = BTreeSet::new();
+    for (name, part) in parts {
+        ensure!(
+            placements.contains_key(name),
+            "designator {name:?} on schematic only"
+        );
+        let pins = part["pins"].as_array().context("missing schematic pins")?;
+        ensure!(
+            !name.trim().is_empty() && !pins.is_empty(),
+            "incomplete schematic part"
+        );
+        for pin in pins {
+            let number = pin["pinNumber"]
+                .as_str()
+                .filter(|n| !n.trim().is_empty())
+                .context("missing pin number")?;
+            // Don't split a PADS token: both the designator and the pin may contain dots.
+            ensure!(
+                available.insert(format!("{name}.{number}")),
+                "ambiguous PADS endpoint {name:?}.{number:?}"
+            );
+        }
+    }
+    let nets = table("nets")?;
+    let pcb = table("pcbNets")?;
+    for (net, row) in nets {
+        ensure!(!net.trim().is_empty(), "missing network name");
+        let other = pcb
+            .get(net)
+            .with_context(|| format!("network {net:?} missing on PCB"))?;
+        let left = members(row, net)?;
+        let right = members(other, net)?;
+        if let Some(pin) = left.symmetric_difference(&right).next() {
+            let side = if left.contains(pin) {
+                "schematic"
+            } else {
+                "PCB"
+            };
+            anyhow::bail!("network members differ on {net:?}: {pin:?} on {side} only");
+        }
+        for pin in left {
+            ensure!(
+                available.remove(pin),
+                "unknown or reused endpoint {pin:?} on {net:?}"
+            );
+        }
+    }
+    if let Some(net) = pcb.keys().find(|k| !nets.contains_key(*k)) {
+        anyhow::bail!("network {net:?} on PCB only");
+    }
+    Ok(())
+}
+
 fn verify_zip(bytes: &[u8], design: &Value) -> Result<()> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
     let mut copper = false;
@@ -166,10 +243,11 @@ impl Adapter {
             action_args(&p.target, &[])?,
             Duration::from_secs(60),
         )?;
+        let design = &result["design"];
+        verify_connectivity(design)?;
         let dir = tempfile::Builder::new()
             .prefix("nexteda-export-")
             .tempdir_in(parent)?;
-        let design = &result["design"];
         for name in ["design.asc", "bom.csv", "positions.csv", "gerber.zip"] {
             let data = base64::engine::general_purpose::STANDARD
                 .decode(result["files"][name].as_str().context("missing export")?)?;
@@ -204,6 +282,99 @@ mod tests {
             .chain(text.encode_utf16())
             .flat_map(u16::to_le_bytes)
             .collect()
+    }
+
+    fn divider() -> Value {
+        json!({
+            "parts": {
+                "R1": {"pins":[{"pinNumber":"1"},{"pinNumber":"2"}]},
+                "R2": {"pins":[{"pinNumber":"1"},{"pinNumber":"2"}]}
+            },
+            "placements": {"R1":{"id":"a"},"R2":{"id":"b"}},
+            "nets": {"M0_LINK":["R2.1","R1.2"]},
+            "pcbNets": {"M0_LINK":["R1.2","R2.1"]}
+        })
+    }
+
+    #[test]
+    fn export_checks_both_sides_of_each_connection() -> Result<()> {
+        let mut board = divider();
+        verify_connectivity(&board)?;
+        board["nets"]["M0_LINK"] = json!(["R2.1"]);
+        let message = verify_connectivity(&board).unwrap_err().to_string();
+        for part in ["network members differ", "M0_LINK", "R1.2", "PCB only"] {
+            assert!(message.contains(part), "{message}");
+        }
+        board["nets"]["M0_LINK"] = json!(["R2.1", "R1.1"]);
+        assert!(verify_connectivity(&board).is_err());
+        board["pcbNets"]["M0_LINK"] = json!(["R2.1"]);
+        assert!(
+            verify_connectivity(&board)
+                .unwrap_err()
+                .to_string()
+                .contains("schematic only")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn matching_member_text_does_not_prove_pin_identity() {
+        let mut missing = divider();
+        missing["parts"]["R1"]["pins"].as_array_mut().unwrap().pop();
+        let message = verify_connectivity(&missing).unwrap_err().to_string();
+        assert!(message.contains("R1.2"), "{message}");
+        let mut ambiguous = divider();
+        ambiguous["parts"]["R1"]["pins"] = json!([{"pinNumber":"a.2"}]);
+        ambiguous["parts"]["R1.a"] = json!({"pins":[{"pinNumber":"2"}]});
+        ambiguous["placements"]["R1.a"] = json!({"id":"c"});
+        for key in ["nets", "pcbNets"] {
+            ambiguous[key]["M0_LINK"] = json!(["R1.a.2", "R2.1"]);
+        }
+        assert!(
+            verify_connectivity(&ambiguous)
+                .unwrap_err()
+                .to_string()
+                .contains("ambiguous")
+        );
+    }
+
+    #[test]
+    fn no_missing_inventory_repeated_member_or_reused_pin() {
+        for key in ["parts", "placements", "nets", "pcbNets"] {
+            let mut data = divider();
+            data.as_object_mut().unwrap().remove(key);
+            assert!(verify_connectivity(&data).is_err(), "{key}");
+        }
+        for key in ["nets", "pcbNets"] {
+            let mut data = divider();
+            data[key]["other"] = json!(["R2.2"]);
+            assert!(verify_connectivity(&data).is_err(), "{key}");
+            let mut data = divider();
+            data[key]["M0_LINK"] = json!(["R1.2", "R2.1", "R2.1"]);
+            assert!(verify_connectivity(&data).is_err(), "{key}");
+        }
+        for bad in [json!([]), json!(null), json!([null]), json!(["R2.1"])] {
+            let mut data = divider();
+            data["nets"]["other"] = bad.clone();
+            data["pcbNets"]["other"] = bad;
+            assert!(verify_connectivity(&data).is_err());
+        }
+        let mut data = divider();
+        data["placements"]["R3"] = json!({"id":"c"});
+        assert!(
+            verify_connectivity(&data)
+                .unwrap_err()
+                .to_string()
+                .contains("R3")
+        );
+        let mut data = divider();
+        data["placements"].as_object_mut().unwrap().remove("R2");
+        assert!(
+            verify_connectivity(&data)
+                .unwrap_err()
+                .to_string()
+                .contains("R2")
+        );
     }
 
     #[test]
