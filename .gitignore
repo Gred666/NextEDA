@@ -13,6 +13,7 @@ apps/desktop/out/
 apps/desktop/dist/
 apps/desktop/test-results/
 apps/desktop/playwright-report/
+packages/agent-runtime/dist/
 # Python 侧车（sidecar/）
 .venv/
 __pycache__/

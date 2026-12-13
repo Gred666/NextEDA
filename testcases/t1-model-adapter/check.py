@@ -111,8 +111,26 @@ def load_cases(directory: Path = HERE / "cases") -> list[dict]:
 # ---------- 归一化：把各家请求或中立历史压成同一种「事件序列」 ----------
 
 
+def _normalize_json_numbers(value):
+    """RFC 8259 / RFC 8785: JSON 不区分 12 与 12.0，归一为整数避免仅 Python 浮点字面量引发误报。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {k: _normalize_json_numbers(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_normalize_json_numbers(v) for v in value]
+    return value
+
+
 def canon(value) -> str:
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(
+        _normalize_json_numbers(value),
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
 
 
 def ctext(text: str) -> str:
