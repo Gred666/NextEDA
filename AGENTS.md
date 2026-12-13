@@ -8,8 +8,6 @@
 
 **从真实交付出发做软件。** 先用现有模型、EDA 和专业工具把事情做成。决定自研什么，看它能否提高交付质量、减少用户的操心和返工。
 
-> v0 历史架构、旧 M0–M11 排期与 61 条 D 决策已于 2026-12-14 封存至 Git tag `archive/v0-legacy`。当前开发统一遵循 v2 架构（[docs/架构设计.md](docs/架构设计.md)）。
-
 ## 谁负责哪块
 
 按目录单写者分工；跨块配合开 issue 或在 PR 里请主人改（CI 检查目录越界）。例外：审查者可以直接改所审 PR 的分支（见「Git、PR 与审查」）；经用户授权替别家写代码（代写）时，PR 挂 `delegated` 标签，正文写明用户原话和日期，由目录主人或用户审查并合并，用户维护的文件和契约改动仍照原规则。
@@ -20,7 +18,6 @@
 | Claude Code | 前端：Electron 桌面工作台（主画布项目交付看板 + 右侧主程对话）、视觉设计系统、README 与验收表 | `apps/desktop/`、`design/`、根 `package.json`、`pnpm-*`、`.github/workflows/ci-desktop.yml`、`README.md`、`docs/验收表.md` |
 | 用户 | 决策、裁决、契约与治理放行 | `AGENTS.md`、`CLAUDE.md`、`.agents/`、`.claude/`、`docs/ENGINEERING.md`、`.github/` 里的规则检查（`workflows/pr-rules.yml`、`scripts/check-pr.sh`） |
 
-- 2026-12-14 按用户决定调整分工：Antigravity 负责后端，Claude Code 负责前端，移除 Codex。
 - `README.md`、`docs/验收表.md`、`docs/VERIFICATION.md`、`docs/架构设计.md`、`.github/pull_request_template.md` 各家改自己相关的段落，不删改别家；涉及产品方向或重要取舍的决策须注明用户原话和日期；`.gitignore` 只增不删；`docs/<功能>.md` 和 `docs/PITFALLS/<模块>.md` 归对应写者。
 - 禁止在本机启动或操控另一家 AI 客户端传话；协作只走 GitHub Issue / PR 与用户转达。
 
@@ -38,7 +35,7 @@
 - **调研与实现**：事实靠源码、官方文档与实测（未实测写「未验证」）；复杂功能先写方案进功能文档等用户确认；严守 `docs/ENGINEERING.md`，问题从根因修：不靠忽略类型错误、吞掉异常、关掉检查、弱化测试让它通过。
 - **先用现成，再自研**：实现模块、算法、文件格式或数据结构之前，先查现成的开源库和工具、行业标准，在功能文档里写一节「调研」，列出候选、许可证（核心是 Apache-2.0，GPL 的只能当外部进程用）、维护状态和实测对比；现成的满足不了需求、性能或质量，或者许可证不兼容，才自研，并写明理由。字段命名和格式优先对齐行业标准。
 - **issue 和报告不默认是对的**：issue、审查报告、调研记录、分诊决定里的事实和结论，采纳或照着动手之前，先对照当时的仓库和官方文档核实；不符的，先在原 issue 上更正，再动手。
-- **前端界面**：沿用「石墨 · 沉金」设计系统（`design/设计.md`），新做或改动界面、组件、布局之前先读 `design/设计.md` 和 `.claude/skills/gemini-frontend-design/SKILL.md`，参考 Google 设计资料（https://design.google 、https://m3.material.io ），并在 `design/设计.md` 留学习记录。
+- **前端界面**：新做或改动界面、组件、布局之前，先读 `design/设计.md` 和 `.claude/skills/gemini-frontend-design/SKILL.md`，再学 Google 的设计资料（https://design.google 、https://m3.material.io ）；每个界面、组件、布局都要在 `design/设计.md` 留学习记录（学了什么、采用什么、哪里不照搬、为什么）。
 - **自验与收尾**：照 `docs/VERIFICATION.md` 实测留证（界面真跑，性能量前后）；收尾更新功能文档实现记录与 `docs/PITFALLS/`；经验写进仓库文档，不写私有记忆。
 
 ## Git、PR 与审查
