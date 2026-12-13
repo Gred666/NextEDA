@@ -1,215 +1,215 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 1850" width="1440" height="1850" font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif" aria-label="NextEDA 目标架构，十二个职责域，七十二项决策。详见同目录架构逐项决策。">
-<title>NextEDA · 原生工程优先的硬件设计环境</title>
-<desc>用户经桌面进入 Rust 工程宿主。模型提议，授权后工具在原生工程取证。独立核验据实测和覆盖判断，用户控制最终交付。没有全局 IR 必经层。箭头是目标关系，并非全部已接通。</desc>
-<defs>
-<marker id="m0" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0 L9 4.5 L0 9Z" fill="#2056B3"/></marker>
-<marker id="m1" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0 L9 4.5 L0 9Z" fill="#6544A2"/></marker>
-<marker id="m2" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0 L9 4.5 L0 9Z" fill="#00736B"/></marker>
-<marker id="m3" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0 L9 4.5 L0 9Z" fill="#A7481B"/></marker>
-</defs>
-<rect x="0" y="0" width="1440" height="1850" rx="0" fill="#F4F7FA" stroke="none" stroke-width="1"/>
-<rect x="0" y="0" width="1440" height="208" rx="0" fill="#102942" stroke="none" stroke-width="1"/>
-<rect x="64" y="38" width="10" height="22" rx="0" fill="#6BE2C8" stroke="none" stroke-width="1"/>
-<text x="88" y="57" font-size="19" font-weight="700" fill="#A4E8DA" text-anchor="start">NEXTEDA    /    SYSTEM ARCHITECTURE      OVERVIEW</text>
-<text x="1376" y="57" font-size="18" font-weight="400" fill="#B9CDE1" text-anchor="end">2026.12.13     ·     main  8a05c0a     +     D61  /  #210</text>
-<text x="62" y="128" font-size="52" font-weight="700" fill="white" text-anchor="start">原生工程优先的硬件设计环境</text>
-<text x="65" y="174" font-size="24" font-weight="400" fill="#CFE3F4" text-anchor="start">用户做取舍，模型提方案，宿主管执行，工具给证据，核验引擎判定。</text>
-<text x="1376" y="129" font-size="26" font-weight="700" fill="white" text-anchor="end">12 个职责域   /   72 项复核</text>
-<text x="1376" y="174" font-size="19" font-weight="400" fill="#B9CDE1" text-anchor="end">目标架构  ·  不是当前已打通的调用链</text>
-<path d="M65 247h42" stroke="#2056B3" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#m0)"/>
-<text x="121" y="254" font-size="20" font-weight="700" fill="#2056B3" text-anchor="start">请求与提案</text>
-<path d="M310 247h42" stroke="#6544A2" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#m1)"/>
-<text x="366" y="254" font-size="20" font-weight="700" fill="#6544A2" text-anchor="start">授权与隔离</text>
-<path d="M555 247h42" stroke="#00736B" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#m2)"/>
-<text x="611" y="254" font-size="20" font-weight="700" fill="#00736B" text-anchor="start">取证与计算</text>
-<path d="M800 247h42" stroke="#A7481B" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#m3)"/>
-<text x="856" y="254" font-size="20" font-weight="700" fill="#A7481B" text-anchor="start">判定与交付</text>
-<text x="1376" y="254" font-size="18" font-weight="400" fill="#435F75" text-anchor="end">双向箭头表示有请求与回传</text>
-<path d="M458 416h64" stroke="#2056B3" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#m0)" marker-start="url(#m0)"/>
-<path d="M918 416h64" stroke="#2056B3" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#m0)" marker-start="url(#m0)"/>
-<path d="M458 759h64" stroke="#6544A2" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#m1)" marker-start="url(#m1)"/>
-<path d="M918 759h64" stroke="#6544A2" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#m1)"/>
-<path d="M458 1102h64" stroke="#00736B" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#m2)"/>
-<path d="M982 1102h-64" stroke="#00736B" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#m2)"/>
-<path d="M458 1445h64" stroke="#A7481B" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#m3)"/>
-<path d="M918 1445h64" stroke="#A7481B" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#m3)"/>
-<path d="M720 546v87" stroke="#6544A2" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#m1)" marker-start="url(#m1)"/>
-<text x="736" y="595" font-size="18" font-weight="700" fill="#6544A2" text-anchor="start">审查动作</text>
-<path d="M260 889v87" stroke="#00736B" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#m2)" marker-start="url(#m2)"/>
-<text x="276" y="938" font-size="18" font-weight="700" fill="#00736B" text-anchor="start">工作副本</text>
-<path d="M1180 889v87" stroke="#6544A2" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#m1)"/>
-<text x="1196" y="938" font-size="18" font-weight="700" fill="#6544A2" text-anchor="start">受限调用</text>
-<path d="M720 889v87" stroke="#00736B" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#m2)" marker-start="url(#m2)"/>
-<text x="736" y="938" font-size="18" font-weight="700" fill="#00736B" text-anchor="start">按权取证</text>
-<path d="M720 1232v87" stroke="#A7481B" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#m3)"/>
-<text x="736" y="1281" font-size="18" font-weight="700" fill="#A7481B" text-anchor="start">提交受检事实</text>
-<path d="M595 889 V911 H403 V976" stroke="#6544A2" fill="none" stroke-width="3" stroke-linejoin="round" marker-end="url(#m1)"/>
-<text x="421" y="944" font-size="18" font-weight="700" fill="#6544A2" text-anchor="start">仅获准的动作</text>
-<text x="64" y="594" font-size="19" font-weight="700" fill="#2056B3" text-anchor="start">01   /   人机协作与提案</text>
-<text x="1376" y="594" font-size="19" font-weight="700" fill="#6544A2" text-anchor="end">02   /   权限、状态与故障恢复</text>
-<text x="64" y="1281" font-size="19" font-weight="700" fill="#00736B" text-anchor="start">03   /   工程真源与专业测量</text>
-<text x="1376" y="1281" font-size="19" font-weight="700" fill="#A7481B" text-anchor="end">04   /   规则、独立核验与交付</text>
-<g>
-<rect x="64" y="292" width="392" height="252" rx="15" fill="white" stroke="#CDD9E4" stroke-width="1.6"/>
-<rect x="84" y="312" width="42" height="42" rx="9" fill="#2056B3" stroke="none" stroke-width="1"/>
-<text x="105" y="342" font-size="25" font-weight="700" fill="white" text-anchor="middle">A</text>
-<text x="140" y="342" font-size="24" font-weight="700" fill="#102B45" text-anchor="start">桌面工作台</text>
-<rect x="370" y="317" width="66" height="32" rx="7" fill="#EAF1FF" stroke="none" stroke-width="1"/>
-<text x="403" y="339" font-size="17" font-weight="700" fill="#2056B3" text-anchor="middle">部分</text>
-<text x="85" y="388" font-size="19" font-weight="700" fill="#2056B3" text-anchor="start">Electron 45  /  React 19  /  TS 7</text>
-<path d="M84 407h352" stroke="#CDD9E4" fill="none" stroke-width="1" stroke-linejoin="round"/>
-<text x="84" y="443" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">用户设置目标、批准和交接</text>
-<text x="84" y="480" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">preload 隔离；stdio JSON-RPC</text>
-<text x="84" y="517" font-size="19" font-weight="400" fill="#435F75" text-anchor="start">真实 turn/start 尚未接通</text>
-</g>
-<g>
-<rect x="524" y="292" width="392" height="252" rx="15" fill="white" stroke="#2056B3" stroke-width="2.5"/>
-<rect x="544" y="312" width="42" height="42" rx="9" fill="#2056B3" stroke="none" stroke-width="1"/>
-<text x="565" y="342" font-size="25" font-weight="700" fill="white" text-anchor="middle">B</text>
-<text x="600" y="342" font-size="24" font-weight="700" fill="#102B45" text-anchor="start">Rust 工程宿主</text>
-<rect x="830" y="317" width="66" height="32" rx="7" fill="#EAF1FF" stroke="none" stroke-width="1"/>
-<text x="863" y="339" font-size="17" font-weight="700" fill="#2056B3" text-anchor="middle">部分</text>
-<text x="545" y="388" font-size="19" font-weight="700" fill="#2056B3" text-anchor="start">nexteda-core  /  protocol</text>
-<path d="M544 407h352" stroke="#CDD9E4" fill="none" stroke-width="1" stroke-linejoin="round"/>
-<text x="544" y="443" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">调度依赖、执行者、版本和预算</text>
-<text x="544" y="480" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">起点、终点、授权各自独立</text>
-<text x="544" y="517" font-size="19" font-weight="400" fill="#435F75" text-anchor="start">只读子任务；单写者控制副作用</text>
-</g>
-<g>
-<rect x="984" y="292" width="392" height="252" rx="15" fill="white" stroke="#CDD9E4" stroke-width="1.6"/>
-<rect x="1004" y="312" width="42" height="42" rx="9" fill="#2056B3" stroke="none" stroke-width="1"/>
-<text x="1025" y="342" font-size="25" font-weight="700" fill="white" text-anchor="middle">C</text>
-<text x="1060" y="342" font-size="24" font-weight="700" fill="#102B45" text-anchor="start">模型与多方复核</text>
-<rect x="1290" y="317" width="66" height="32" rx="7" fill="#EAF1FF" stroke="none" stroke-width="1"/>
-<text x="1323" y="339" font-size="17" font-weight="700" fill="#2056B3" text-anchor="middle">实验</text>
-<text x="1005" y="388" font-size="19" font-weight="700" fill="#2056B3" text-anchor="start">Claude  /  OpenAI  /  Gemini</text>
-<path d="M1004 407h352" stroke="#CDD9E4" fill="none" stroke-width="1" stroke-linejoin="round"/>
-<text x="1004" y="443" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">按角色选模型，任务内不静默切换</text>
-<text x="1004" y="480" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">工具提案、限域上下文、独立互审</text>
-<text x="1004" y="517" font-size="19" font-weight="400" fill="#435F75" text-anchor="start">不直连 CLI，不自签合格</text>
-</g>
-<g>
-<rect x="64" y="635" width="392" height="252" rx="15" fill="white" stroke="#CDD9E4" stroke-width="1.6"/>
-<rect x="84" y="655" width="42" height="42" rx="9" fill="#6544A2" stroke="none" stroke-width="1"/>
-<text x="105" y="685" font-size="25" font-weight="700" fill="white" text-anchor="middle">S</text>
-<text x="140" y="685" font-size="24" font-weight="700" fill="#102B45" text-anchor="start">存储与恢复</text>
-<rect x="370" y="660" width="66" height="32" rx="7" fill="#F2EEFD" stroke="none" stroke-width="1"/>
-<text x="403" y="682" font-size="17" font-weight="700" fill="#6544A2" text-anchor="middle">部分</text>
-<text x="85" y="731" font-size="19" font-weight="700" fill="#6544A2" text-anchor="start">源工程  /  工作副本  /  事件日志</text>
-<path d="M84 750h352" stroke="#CDD9E4" fill="none" stroke-width="1" stroke-linejoin="round"/>
-<text x="84" y="786" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">清单、检查点、单写锁与交接轮次</text>
-<text x="84" y="823" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">SQLite 持久化与重启恢复待接</text>
-<text x="84" y="860" font-size="19" font-weight="400" fill="#435F75" text-anchor="start">结果未决：隔离、重读、不重放</text>
-</g>
-<g>
-<rect x="524" y="635" width="392" height="252" rx="15" fill="white" stroke="#6544A2" stroke-width="2.5"/>
-<rect x="544" y="655" width="42" height="42" rx="9" fill="#6544A2" stroke="none" stroke-width="1"/>
-<text x="565" y="685" font-size="25" font-weight="700" fill="white" text-anchor="middle">E</text>
-<text x="600" y="685" font-size="24" font-weight="700" fill="#102B45" text-anchor="start">权限与执行控制</text>
-<rect x="830" y="660" width="66" height="32" rx="7" fill="#F2EEFD" stroke="none" stroke-width="1"/>
-<text x="863" y="682" font-size="17" font-weight="700" fill="#6544A2" text-anchor="middle">部分</text>
-<text x="545" y="731" font-size="19" font-weight="700" fill="#6544A2" text-anchor="start">主体 × 动作 × 对象 × 修订</text>
-<path d="M544 750h352" stroke="#CDD9E4" fill="none" stroke-width="1" stroke-linejoin="round"/>
-<text x="544" y="786" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">读取、外发、修改、交付分开验权</text>
-<text x="544" y="823" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">核对批准与预算；至多派发一次</text>
-<text x="544" y="860" font-size="19" font-weight="400" fill="#435F75" text-anchor="start">凭据与网络出口由核心管理</text>
-</g>
-<g>
-<rect x="984" y="635" width="392" height="252" rx="15" fill="white" stroke="#CDD9E4" stroke-width="1.6"/>
-<rect x="1004" y="655" width="42" height="42" rx="9" fill="#6544A2" stroke="none" stroke-width="1"/>
-<text x="1025" y="685" font-size="25" font-weight="700" fill="white" text-anchor="middle">F</text>
-<text x="1060" y="685" font-size="24" font-weight="700" fill="#102B45" text-anchor="start">插件与发布</text>
-<rect x="1290" y="660" width="66" height="32" rx="7" fill="#F2EEFD" stroke="none" stroke-width="1"/>
-<text x="1323" y="682" font-size="17" font-weight="700" fill="#6544A2" text-anchor="middle">部分</text>
-<text x="1005" y="731" font-size="19" font-weight="700" fill="#6544A2" text-anchor="start">纯数据  /  WASM  /  独立进程</text>
-<path d="M1004 750h352" stroke="#CDD9E4" fill="none" stroke-width="1" stroke-linejoin="round"/>
-<text x="1004" y="786" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">M1 内置同进程，不等于已隔离</text>
-<text x="1004" y="823" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">第三方按清单、权限与版本准入</text>
-<text x="1004" y="860" font-size="19" font-weight="400" fill="#435F75" text-anchor="start">签名索引、更新回滚、分层打包</text>
-</g>
-<g>
-<rect x="64" y="978" width="392" height="252" rx="15" fill="white" stroke="#CDD9E4" stroke-width="1.6"/>
-<rect x="84" y="998" width="42" height="42" rx="9" fill="#00736B" stroke="none" stroke-width="1"/>
-<text x="105" y="1028" font-size="25" font-weight="700" fill="white" text-anchor="middle">G</text>
-<text x="140" y="1028" font-size="24" font-weight="700" fill="#102B45" text-anchor="start">原生 EDA 执行</text>
-<rect x="370" y="1003" width="66" height="32" rx="7" fill="#E0F5EF" stroke="none" stroke-width="1"/>
-<text x="403" y="1025" font-size="17" font-weight="700" fill="#00736B" text-anchor="middle">部分</text>
-<text x="85" y="1074" font-size="19" font-weight="700" fill="#00736B" text-anchor="start">嘉立创官方 CLI  /  EdaPort</text>
-<path d="M84 1093h352" stroke="#CDD9E4" fill="none" stroke-width="1" stroke-linejoin="round"/>
-<text x="84" y="1129" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">读目标、分析、受控写入、重开</text>
-<text x="84" y="1166" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">能力：声明 → 在场 → 本机已核</text>
-<text x="84" y="1203" font-size="19" font-weight="400" fill="#435F75" text-anchor="start">Adapter 已实测；统一端口待接</text>
-</g>
-<g>
-<rect x="524" y="978" width="392" height="252" rx="15" fill="white" stroke="#00736B" stroke-width="2.5"/>
-<rect x="544" y="998" width="42" height="42" rx="9" fill="#00736B" stroke="none" stroke-width="1"/>
-<text x="565" y="1028" font-size="25" font-weight="700" fill="white" text-anchor="middle">H</text>
-<text x="600" y="1028" font-size="24" font-weight="700" fill="#102B45" text-anchor="start">同次工程证据</text>
-<rect x="830" y="1003" width="66" height="32" rx="7" fill="#E0F5EF" stroke="none" stroke-width="1"/>
-<text x="863" y="1025" font-size="17" font-weight="700" fill="#00736B" text-anchor="middle">部分</text>
-<text x="545" y="1074" font-size="19" font-weight="700" fill="#00736B" text-anchor="start">按对象查询  /  按任务取局部类型</text>
-<path d="M544 1093h352" stroke="#CDD9E4" fill="none" stroke-width="1" stroke-linejoin="round"/>
-<text x="544" y="1129" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">两侧网表、折线、修订与缺口</text>
-<text x="544" y="1166" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">保留证据来源；不拼接异次读数</text>
-<text x="544" y="1203" font-size="19" font-weight="400" fill="#435F75" text-anchor="start">无全局 IR 前置；旧调用逐项迁移</text>
-</g>
-<g>
-<rect x="984" y="978" width="392" height="252" rx="15" fill="white" stroke="#CDD9E4" stroke-width="1.6"/>
-<rect x="1004" y="998" width="42" height="42" rx="9" fill="#00736B" stroke="none" stroke-width="1"/>
-<text x="1025" y="1028" font-size="25" font-weight="700" fill="white" text-anchor="middle">I</text>
-<text x="1060" y="1028" font-size="24" font-weight="700" fill="#102B45" text-anchor="start">专业工具与资料</text>
-<rect x="1290" y="1003" width="66" height="32" rx="7" fill="#E0F5EF" stroke="none" stroke-width="1"/>
-<text x="1323" y="1025" font-size="17" font-weight="700" fill="#00736B" text-anchor="middle">实验</text>
-<text x="1005" y="1074" font-size="19" font-weight="700" fill="#00736B" text-anchor="start">Python 3.12  /  数值库  /  外部程序</text>
-<path d="M1004 1093h352" stroke="#CDD9E4" fill="none" stroke-width="1" stroke-linejoin="round"/>
-<text x="1004" y="1129" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">手册双解析、选型、资料检索</text>
-<text x="1004" y="1166" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">ngspice、几何、阻抗与场求解</text>
-<text x="1004" y="1203" font-size="19" font-weight="400" fill="#435F75" text-anchor="start">返回输入条件、原始值和局限</text>
-</g>
-<g>
-<rect x="64" y="1321" width="392" height="252" rx="15" fill="white" stroke="#CDD9E4" stroke-width="1.6"/>
-<rect x="84" y="1341" width="42" height="42" rx="9" fill="#A7481B" stroke="none" stroke-width="1"/>
-<text x="105" y="1371" font-size="25" font-weight="700" fill="white" text-anchor="middle">J</text>
-<text x="140" y="1371" font-size="24" font-weight="700" fill="#102B45" text-anchor="start">设计要求与专业规则</text>
-<rect x="370" y="1346" width="66" height="32" rx="7" fill="#FDF0E8" stroke="none" stroke-width="1"/>
-<text x="403" y="1368" font-size="17" font-weight="700" fill="#A7481B" text-anchor="middle">方案</text>
-<text x="85" y="1417" font-size="19" font-weight="700" fill="#A7481B" text-anchor="start">需求  /  选型  /  原理图  /  PCB</text>
-<path d="M84 1436h352" stroke="#CDD9E4" fill="none" stroke-width="1" stroke-linejoin="round"/>
-<text x="84" y="1472" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">引脚、供电、接口、装配、热与 EMC</text>
-<text x="84" y="1509" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">低速双层先行；4/6 层另验</text>
-<text x="84" y="1546" font-size="19" font-weight="400" fill="#435F75" text-anchor="start">危险电压超出限定范围即停止</text>
-</g>
-<g>
-<rect x="524" y="1321" width="392" height="252" rx="15" fill="white" stroke="#A7481B" stroke-width="2.5"/>
-<rect x="544" y="1341" width="42" height="42" rx="9" fill="#A7481B" stroke="none" stroke-width="1"/>
-<text x="565" y="1371" font-size="25" font-weight="700" fill="white" text-anchor="middle">K</text>
-<text x="600" y="1371" font-size="24" font-weight="700" fill="#102B45" text-anchor="start">独立核验</text>
-<rect x="830" y="1346" width="66" height="32" rx="7" fill="#FDF0E8" stroke="none" stroke-width="1"/>
-<text x="863" y="1368" font-size="17" font-weight="700" fill="#A7481B" text-anchor="middle">部分</text>
-<text x="545" y="1417" font-size="19" font-weight="700" fill="#A7481B" text-anchor="start">nexteda-verify  /  规则包与推导器</text>
-<path d="M544 1436h352" stroke="#CDD9E4" fill="none" stroke-width="1" stroke-linejoin="round"/>
-<text x="544" y="1472" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">通过、失败、数据不足、不适用</text>
-<text x="544" y="1509" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">改动核影响范围；交付核全板和文件</text>
-<text x="544" y="1546" font-size="19" font-weight="400" fill="#435F75" text-anchor="start">校验出处、资格、覆盖与全量复算</text>
-</g>
-<g>
-<rect x="984" y="1321" width="392" height="252" rx="15" fill="white" stroke="#CDD9E4" stroke-width="1.6"/>
-<rect x="1004" y="1341" width="42" height="42" rx="9" fill="#A7481B" stroke="none" stroke-width="1"/>
-<text x="1025" y="1371" font-size="25" font-weight="700" fill="white" text-anchor="middle">L</text>
-<text x="1060" y="1371" font-size="24" font-weight="700" fill="#102B45" text-anchor="start">交付与实板验证</text>
-<rect x="1290" y="1346" width="66" height="32" rx="7" fill="#FDF0E8" stroke="none" stroke-width="1"/>
-<text x="1323" y="1368" font-size="17" font-weight="700" fill="#A7481B" text-anchor="middle">部分</text>
-<text x="1005" y="1417" font-size="19" font-weight="700" fill="#A7481B" text-anchor="start">制造文件  /  用户确认  /  上电记录</text>
-<path d="M1004 1436h352" stroke="#CDD9E4" fill="none" stroke-width="1" stroke-linejoin="round"/>
-<text x="1004" y="1472" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">导出已检查两侧网表与引脚</text>
-<text x="1004" y="1509" font-size="19" font-weight="400" fill="#102B45" text-anchor="start">制造文件独立核读与实测链待接</text>
-<text x="1004" y="1546" font-size="19" font-weight="400" fill="#435F75" text-anchor="start">只有用户能确认订单、签约和付款</text>
-</g>
-<rect x="64" y="1614" width="1312" height="174" rx="16" fill="#102942" stroke="none" stroke-width="1"/>
-<text x="91" y="1657" font-size="24" font-weight="700" fill="#83E4D1" text-anchor="start">从一颗 R1 看懂数据流</text>
-<text x="1348" y="1656" font-size="18" font-weight="400" fill="#BFD5EC" text-anchor="end">只读接手  /  目标验收场景</text>
-<text x="91" y="1706" font-size="21" font-weight="700" fill="white" text-anchor="start">A 用户要求只查  →  B / E 核权  →  S 找到未决批次  →  H 查同次证据  →  C 解释差异  →  A 展示原始依据</text>
-<text x="91" y="1750" font-size="20" font-weight="400" fill="#C7DAEF" text-anchor="start">原理图有 R1、PCB 没有对应放置，与 PCB 没读到是两种结果。两者都不能触发重写、恢复旧许可或直接交付。</text>
-<text x="65" y="1827" font-size="17" font-weight="400" fill="#435F75" text-anchor="start">状态指本域的整体接通程度。字母是职责，不是独立进程；箭头不是绕过宿主的授权。</text>
-<text x="1375" y="1827" font-size="17" font-weight="700" fill="#435F75" text-anchor="end">NEXTEDA    /    DECISION ATLAS</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1320 1190" width="1320" height="1190" font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, Segoe UI, sans-serif">
+  <title>NextEDA v2 · AI 硬件研发团队桌面工作台系统架构总图</title>
+  <desc>四层极简骨架 + Rust 三层插件宿主（数据包/WASM/独立进程）+ 开放可读项目目录，无全局 IR，内外 Agent 共用标准 MCP。</desc>
+  <defs>
+    <marker id="m-ctrl" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 1 L8.5 4.5 L0 8 Z" fill="#2563EB"/></marker>
+    <marker id="m-gate" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 1 L8.5 4.5 L0 8 Z" fill="#C4321F"/></marker>
+    <marker id="m-mcp" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 1 L8.5 4.5 L0 8 Z" fill="#A8823A"/></marker>
+    <marker id="m-fs" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 1 L8.5 4.5 L0 8 Z" fill="#16794F"/></marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="0" y="0" width="1320" height="1190" fill="#F6F6F7"/>
+
+  <!-- Header Banner (Graphite + ENIG Gold) -->
+  <rect x="0" y="0" width="1320" height="118" fill="#0E0E10"/>
+  <rect x="52" y="24" width="6" height="16" rx="2" fill="#D2B26C"/>
+  <text x="68" y="37" font-size="13" font-weight="700" fill="#D2B26C" letter-spacing="1.5">NEXTEDA v2  /  SYSTEM ARCHITECTURE OVERVIEW</text>
+  <text x="1268" y="37" font-size="13" fill="#A3A3AB" text-anchor="end">2026-12-14  ·  清洁重启方案（待归档 v0）</text>
+  <text x="52" y="78" font-size="30" font-weight="700" fill="#FFFFFF">让每个人都能拥有一支世界一流的 AI 硬件研发团队</text>
+  <text x="52" y="102" font-size="14" fill="#A3A3AB">无全局 IR · 四层极简骨架 + Rust 三层插件宿主（数据包 / WASM / 独立进程）· 开放可读项目目录 · 内外 Agent 共用标准 MCP</text>
+
+  <!-- Legend Bar -->
+  <rect x="0" y="118" width="1320" height="40" fill="#FFFFFF"/>
+  <line x1="0" y1="158" x2="1320" y2="158" stroke="#ECECEF" stroke-width="1"/>
+  <path d="M52 138h32" stroke="#2563EB" stroke-width="2.4" marker-end="url(#m-ctrl)"/>
+  <text x="94" y="143" font-size="13" font-weight="600" fill="#2563EB">对话与看板控制</text>
+  <path d="M232 138h32" stroke="#C4321F" stroke-width="2.4" marker-end="url(#m-gate)"/>
+  <text x="274" y="143" font-size="13" font-weight="600" fill="#C4321F">副作用拦截与审批</text>
+  <path d="M430 138h32" stroke="#A8823A" stroke-width="2.4" marker-end="url(#m-mcp)"/>
+  <text x="472" y="143" font-size="13" font-weight="600" fill="#A8823A">标准 MCP 与三层插件调用</text>
+  <path d="M674 138h32" stroke="#16794F" stroke-width="2.4" marker-end="url(#m-fs)"/>
+  <text x="716" y="143" font-size="13" font-weight="600" fill="#16794F">原件与隔离副本读写</text>
+  <text x="1268" y="143" font-size="12.5" fill="#6B6B73" text-anchor="end">双向箭头表示请求与回传 · 视觉遵循「石墨 · 沉金」规范</text>
+
+  <!-- ================= LAYER BANDS ================= -->
+  <!-- L1 -->
+  <rect x="52" y="176" width="1216" height="190" rx="14" fill="#FFFFFF" stroke="#D8D8DE" stroke-width="1.2"/>
+  <rect x="70" y="191" width="4" height="16" rx="2" fill="#A8823A"/>
+  <text x="84" y="204" font-size="13.5" font-weight="700" fill="#0B0B0C">L1 · Electron 桌面工作台（石墨 · 沉金 / Material 3）</text>
+  <text x="1248" y="204" font-size="12.5" fill="#6B6B73" text-anchor="end">板子、差异与决策卡是主角，对话退居右侧辅助栏</text>
+
+  <!-- L2 Main -->
+  <rect x="52" y="416" width="936" height="182" rx="14" fill="#FFFFFF" stroke="#D8D8DE" stroke-width="1.2"/>
+  <rect x="70" y="431" width="4" height="16" rx="2" fill="#2563EB"/>
+  <text x="84" y="444" font-size="13.5" font-weight="700" fill="#0B0B0C">L2 · TS / Node Agent 编排运行时</text>
+  <text x="968" y="444" font-size="12.5" fill="#6B6B73" text-anchor="end">官方多模型 SDK · 主程负责制 · 高自由度本机探索</text>
+
+  <!-- External Agent -->
+  <rect x="1008" y="416" width="260" height="182" rx="14" fill="#FFFDF8" stroke="#A8823A" stroke-width="1.4" stroke-dasharray="6 4"/>
+  <text x="1026" y="444" font-size="13.5" font-weight="700" fill="#0B0B0C">外部通用 Agent 接入</text>
+
+  <!-- L3 -->
+  <rect x="52" y="652" width="1216" height="170" rx="14" fill="#FFFDF8" stroke="#A8823A" stroke-width="1.6"/>
+  <rect x="70" y="667" width="4" height="16" rx="2" fill="#A8823A"/>
+  <text x="84" y="680" font-size="13.5" font-weight="700" fill="#0B0B0C">L3 · Rust 薄工程宿主（标准 MCP Server · 内外 Agent 唯一工程边界）</text>
+  <text x="1248" y="680" font-size="12.5" fill="#6B6B73" text-anchor="end">只管安全保护、审计留痕与三层插件，不碰 LLM 对话与固定流程</text>
+
+  <!-- L4 -->
+  <rect x="52" y="874" width="1216" height="154" rx="14" fill="#FFFFFF" stroke="#D8D8DE" stroke-width="1.2"/>
+  <rect x="70" y="889" width="4" height="16" rx="2" fill="#16794F"/>
+  <text x="84" y="902" font-size="13.5" font-weight="700" fill="#0B0B0C">L4 · 三层可插拔生态（第一版完整建设 · 零全局 IR · 原生直通）</text>
+  <text x="1248" y="902" font-size="12.5" fill="#6B6B73" text-anchor="end">全部可装 / 可卸 / 可替换，统一清单验签与权限控制</text>
+
+  <!-- L5 -->
+  <rect x="52" y="1076" width="1216" height="96" rx="14" fill="#F4FBF7" stroke="#16794F" stroke-width="1.3"/>
+  <text x="72" y="1098" font-size="13" font-weight="700" fill="#085636">开放项目工作区（磁盘真源 · 零专有数据库锁定 · 用户随时整包带走 · 只读查看存量仓库时零侵入）</text>
+
+  <!-- ================= ARROWS ================= -->
+  <!-- A1 <-> A2 -->
+  <path d="M870 284 H900" fill="none" stroke="#2563EB" stroke-width="2.2" marker-start="url(#m-ctrl)" marker-end="url(#m-ctrl)"/>
+  <!-- A1 <-> B1 -->
+  <path d="M520 350 V458" fill="none" stroke="#2563EB" stroke-width="2.2" marker-start="url(#m-ctrl)" marker-end="url(#m-ctrl)"/>
+  <text x="530" y="395" font-size="12" font-weight="600" fill="#2563EB">看板状态 / 证据推送</text>
+  <!-- A2 <-> B1 -->
+  <path d="M1060 350 V388 H610 V458" fill="none" stroke="#2563EB" stroke-width="2.2" marker-start="url(#m-ctrl)" marker-end="url(#m-ctrl)"/>
+  <text x="835" y="381" font-size="12" font-weight="600" fill="#2563EB" text-anchor="middle">主程对话流 &amp; 拍板指令</text>
+  <!-- B3 <-> A1 -->
+  <path d="M210 458 V350" fill="none" stroke="#C4321F" stroke-width="2.4" marker-start="url(#m-gate)" marker-end="url(#m-gate)"/>
+  <text x="220" y="395" font-size="12" font-weight="600" fill="#C4321F">四类副作用拦截 &amp; 审批确认</text>
+  <!-- B1 <-> B3 / B1 <-> B2 -->
+  <path d="M372 520 H352" fill="none" stroke="#2563EB" stroke-width="2.2" marker-start="url(#m-ctrl)" marker-end="url(#m-ctrl)"/>
+  <path d="M668 520 H688" fill="none" stroke="#2563EB" stroke-width="2.2" marker-start="url(#m-ctrl)" marker-end="url(#m-ctrl)"/>
+  <!-- B1 & B2 -> C3 -->
+  <path d="M520 582 V624 H955 V692" fill="none" stroke="#A8823A" stroke-width="2.3" marker-start="url(#m-mcp)" marker-end="url(#m-mcp)"/>
+  <path d="M829 582 V624" fill="none" stroke="#A8823A" stroke-width="2.3"/>
+  <text x="688" y="617" font-size="12" font-weight="600" fill="#A8823A">标准 MCP 工具调用</text>
+  <!-- EXT -> C3 -->
+  <path d="M1138 582 V692" fill="none" stroke="#A8823A" stroke-width="2.4" marker-start="url(#m-mcp)" marker-end="url(#m-mcp)"/>
+  <text x="1148" y="636" font-size="12" font-weight="600" fill="#A8823A">同套 MCP</text>
+  <!-- Inside L3 -->
+  <path d="M874 748 H854" fill="none" stroke="#A8823A" stroke-width="2.2" marker-start="url(#m-mcp)" marker-end="url(#m-mcp)"/>
+  <path d="M472 748 H452" fill="none" stroke="#C4321F" stroke-width="2.2" marker-start="url(#m-gate)" marker-end="url(#m-gate)"/>
+  <!-- C2 -> D1, D2, D3 -->
+  <path d="M663 804 V850 H253 V914" fill="none" stroke="#A8823A" stroke-width="2.2" marker-end="url(#m-mcp)"/>
+  <path d="M663 850 V914" fill="none" stroke="#A8823A" stroke-width="2.2" marker-end="url(#m-mcp)"/>
+  <path d="M663 850 H1062 V914" fill="none" stroke="#A8823A" stroke-width="2.2" marker-end="url(#m-mcp)"/>
+  <text x="752" y="843" font-size="12" font-weight="600" fill="#A8823A">验签 + 权限校验 + 凭据注入</text>
+  <!-- B3 -> E1 left channel -->
+  <path d="M70 520 H24 V1134 H70" fill="none" stroke="#16794F" stroke-width="2.2" marker-start="url(#m-fs)" marker-end="url(#m-fs)"/>
+  <text x="18" y="830" font-size="12" font-weight="600" fill="#16794F" transform="rotate(-90 18 830)" text-anchor="middle">项目目录本机脚本探索与复算</text>
+  <!-- C1 -> E1 / E2 -->
+  <path d="M415 804 V832 H452 V1052 H415 V1108" fill="none" stroke="#16794F" stroke-width="2.2" marker-end="url(#m-fs)"/>
+  <path d="M452 1052 H845 V1108" fill="none" stroke="#16794F" stroke-width="2.2" marker-end="url(#m-fs)"/>
+  <text x="580" y="1046" font-size="12" font-weight="600" fill="#16794F">文件锁 / 副本同步 / 审计日志与指纹</text>
+  <!-- D3 -> E2 -->
+  <path d="M1062 1010 V1108" fill="none" stroke="#16794F" stroke-width="2.3" marker-start="url(#m-fs)" marker-end="url(#m-fs)"/>
+  <text x="1072" y="1062" font-size="12" font-weight="600" fill="#16794F">隔离副本读写与回读</text>
+  <!-- E2 <-> E1 -->
+  <path d="M784 1134 H754" fill="none" stroke="#16794F" stroke-width="2.2" marker-start="url(#m-fs)" marker-end="url(#m-fs)"/>
+
+  <!-- ================= CARDS ================= -->
+  <!-- A1 -->
+  <rect x="70" y="218" width="800" height="132" rx="10" fill="#FAFAFA" stroke="#D4D4D9" stroke-width="1.4"/>
+  <text x="88" y="244" font-size="15" font-weight="700" fill="#0B0B0C">主画布 · 项目交付与工程状态看板</text>
+  <rect x="762" y="227" width="92" height="22" rx="6" fill="#FDF8EE" stroke="#A8823A" stroke-width="1"/>
+  <text x="808" y="242" font-size="12" font-weight="600" fill="#A8823A" text-anchor="middle">默认主视图</text>
+
+  <rect x="88" y="258" width="246" height="34" rx="6" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1"/>
+  <text x="102" y="280" font-size="12.5" font-weight="600" fill="#0B0B0C">1. 目标、用途与硬条件</text>
+  <rect x="346" y="258" width="246" height="34" rx="6" fill="#FFF5F3" stroke="#F5C2B8" stroke-width="1"/>
+  <text x="360" y="280" font-size="12.5" font-weight="600" fill="#C4321F">2. 待拍板决策取舍卡</text>
+  <rect x="604" y="258" width="248" height="34" rx="6" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1"/>
+  <text x="618" y="280" font-size="12.5" font-weight="600" fill="#0B0B0C">3. 透明操作时间线</text>
+
+  <rect x="88" y="302" width="246" height="34" rx="6" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1"/>
+  <text x="102" y="324" font-size="12.5" font-weight="600" fill="#0B0B0C">4. 原生工程改动对照</text>
+  <rect x="346" y="302" width="246" height="34" rx="6" fill="#F2FBF6" stroke="#B7E8CE" stroke-width="1"/>
+  <text x="360" y="324" font-size="12.5" font-weight="600" fill="#16794F">5. 证据与实测状态（● ▲ ◌）</text>
+  <rect x="604" y="302" width="248" height="34" rx="6" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1"/>
+  <text x="618" y="324" font-size="12.5" font-weight="600" fill="#0B0B0C">6. EDA 与三层插件管理</text>
+
+  <!-- A2 -->
+  <rect x="900" y="218" width="350" height="132" rx="10" fill="#FAFAFA" stroke="#D4D4D9" stroke-width="1.4"/>
+  <text x="918" y="244" font-size="15" font-weight="700" fill="#0B0B0C">右侧辅助栏 · 主程对话</text>
+  <rect x="1116" y="227" width="118" height="22" rx="6" fill="#EFEFF1" stroke="#D4D4D9" stroke-width="1"/>
+  <text x="1175" y="242" font-size="12" fill="#56565D" text-anchor="middle">Supporting Pane</text>
+  <text x="918" y="274" font-size="13" fill="#56565D">• 普通人用自然语言提目标与现象</text>
+  <text x="918" y="299" font-size="13" fill="#56565D">• 流式展示主程思路与复核进展</text>
+  <text x="918" y="324" font-size="13" fill="#56565D">• 与主画布联动定位证据与差异</text>
+
+  <!-- B3 -->
+  <rect x="70" y="458" width="282" height="124" rx="10" fill="#FFF9F8" stroke="#E5A296" stroke-width="1.4"/>
+  <text x="88" y="484" font-size="14.5" font-weight="700" fill="#0B0B0C">本机脚本执行器 + 闸口</text>
+  <text x="88" y="508" font-size="12.5" font-weight="600" fill="#C4321F">高自由度探索 · 副作用硬拦截</text>
+  <text x="88" y="534" font-size="12.5" fill="#56565D">• 项目内自由跑 Python / 命令复算</text>
+  <text x="88" y="557" font-size="12.5" fill="#56565D">• 写 EDA / 外发 / 删改 / 下单必弹卡</text>
+
+  <!-- B1 -->
+  <rect x="372" y="458" width="296" height="124" rx="10" fill="#F8FAFF" stroke="#2563EB" stroke-width="1.8"/>
+  <text x="390" y="484" font-size="14.5" font-weight="700" fill="#0B0B0C">项目主程 Agent（Lead）</text>
+  <text x="390" y="508" font-size="12.5" font-weight="600" fill="#2563EB">Claude / OpenAI / Gemini 官方 SDK</text>
+  <text x="390" y="534" font-size="12.5" fill="#56565D">• 单一负责人扛全程，加载工程 Skills</text>
+  <text x="390" y="557" font-size="12.5" fill="#56565D">• 自主拆解任务，用户不当研发经理</text>
+
+  <!-- B2 -->
+  <rect x="688" y="458" width="282" height="124" rx="10" fill="#FAFAFA" stroke="#D4D4D9" stroke-width="1.4"/>
+  <text x="706" y="484" font-size="14.5" font-weight="700" fill="#0B0B0C">按需专项 / 独立复核子 Agent</text>
+  <text x="706" y="508" font-size="12.5" font-weight="600" fill="#2563EB">干净上下文 · 可选第二家模型</text>
+  <text x="706" y="534" font-size="12.5" fill="#56565D">• 并行查手册/PCN 或投产前挑错</text>
+  <text x="706" y="557" font-size="12.5" fill="#56565D">• 直读原生文件，专抓盲区与反例</text>
+
+  <!-- EXT -->
+  <rect x="1026" y="458" width="224" height="124" rx="10" fill="#FFFFFF" stroke="#A8823A" stroke-width="1.4"/>
+  <text x="1042" y="484" font-size="14.5" font-weight="700" fill="#0B0B0C">Claude Code / Codex</text>
+  <text x="1042" y="508" font-size="12.5" font-weight="600" fill="#A8823A">Antigravity 等外部 Agent</text>
+  <text x="1042" y="534" font-size="12.5" fill="#56565D">• 经标准 MCP 接入同宿主</text>
+  <text x="1042" y="557" font-size="12.5" fill="#56565D">• 无旁路，共享副本与插件</text>
+
+  <!-- C1 -->
+  <rect x="70" y="692" width="382" height="112" rx="10" fill="#FFFFFF" stroke="#D4D4D9" stroke-width="1.4"/>
+  <text x="88" y="718" font-size="14.5" font-weight="700" fill="#0B0B0C">工程保护与审计引擎</text>
+  <text x="88" y="743" font-size="12.5" fill="#56565D">• 单写者文件锁 · 隔离工作副本 · 人机交接球权</text>
+  <text x="88" y="766" font-size="12.5" fill="#56565D">• 写后重开回读 · 未知结果不重放 · audit.jsonl</text>
+  <text x="88" y="789" font-size="12.5" fill="#56565D">• SHA-256 指纹追踪，改板/换料自动作废旧结论</text>
+
+  <!-- C2 -->
+  <rect x="472" y="692" width="382" height="112" rx="10" fill="#FFFFFF" stroke="#A8823A" stroke-width="1.5"/>
+  <text x="490" y="718" font-size="14.5" font-weight="700" fill="#0B0B0C">三层插件宿主与签名验签</text>
+  <text x="490" y="743" font-size="12.5" fill="#56565D">• 统一清单 nexteda-plugin.json 与 SHA-256 绑定</text>
+  <text x="490" y="766" font-size="12.5" fill="#56565D">• 官方包验签 · 社区/本地包显式授权与最小权限</text>
+  <text x="490" y="789" font-size="12.5" fill="#56565D">• 宿主隔离注入凭据，插件拿不到明文密钥</text>
+
+  <!-- C3 -->
+  <rect x="874" y="692" width="376" height="112" rx="10" fill="#FFFFFF" stroke="#A8823A" stroke-width="1.5"/>
+  <text x="892" y="718" font-size="14.5" font-weight="700" fill="#0B0B0C">统一标准 MCP 网关</text>
+  <text x="892" y="743" font-size="12.5" fill="#56565D">• stdio / 本地 IPC · 内外 Agent 唯一工程入口</text>
+  <text x="892" y="766" font-size="12.5" fill="#56565D">• 彻底取代旧自定义三语言 JSON-RPC 代码生成</text>
+  <text x="892" y="789" font-size="12.5" fill="#56565D">• 证据口径强标定（实测 / 工具 / 手册 / 用户 / 推断）</text>
+
+  <!-- D1 -->
+  <rect x="70" y="914" width="366" height="96" rx="10" fill="#FAFAFA" stroke="#D4D4D9" stroke-width="1.4"/>
+  <text x="88" y="939" font-size="14" font-weight="700" fill="#0B0B0C">Layer 1 · 纯数据包 / Skill 包</text>
+  <text x="88" y="963" font-size="12.5" font-weight="600" fill="#16794F">pack · 纯 JSON / MD · 零可执行代码</text>
+  <text x="88" y="987" font-size="12.5" fill="#56565D">嘉立创工艺表 · 选型阈值 · 硬件方法与踩坑反例</text>
+
+  <!-- D2 -->
+  <rect x="468" y="914" width="382" height="96" rx="10" fill="#FAFAFA" stroke="#D4D4D9" stroke-width="1.4"/>
+  <text x="486" y="939" font-size="14" font-weight="700" fill="#0B0B0C">Layer 2 · WASM 沙箱插件</text>
+  <text x="486" y="963" font-size="12.5" font-weight="600" fill="#A8823A">wasm · Wasmtime / WIT · 零网零盘零凭据</text>
+  <text x="486" y="987" font-size="12.5" fill="#56565D">批量输入：BOM/CPL/钻孔对账 · 几何间距 · 阻抗复算</text>
+
+  <!-- D3 -->
+  <rect x="874" y="914" width="376" height="96" rx="10" fill="#FAFAFA" stroke="#D4D4D9" stroke-width="1.4"/>
+  <text x="892" y="939" font-size="14" font-weight="700" fill="#0B0B0C">Layer 3 · 受控独立进程插件</text>
+  <text x="892" y="963" font-size="12.5" font-weight="600" fill="#2563EB">process · 标准 MCP · GPL 与外部软件隔离</text>
+  <text x="892" y="987" font-size="12.5" fill="#56565D">嘉立创 CLI（首批）· KiCad · 手册双解析 · ngspice</text>
+
+  <!-- E1 -->
+  <rect x="70" y="1108" width="684" height="50" rx="8" fill="#FFFFFF" stroke="#16794F" stroke-width="1.3"/>
+  <text x="88" y="1138" font-size="12.5" font-weight="600" fill="#0B0B0C">用户可见目录：project.md · decisions.md · verification.md · hardware/ · references/ · artifacts/</text>
+
+  <!-- E2 -->
+  <rect x="784" y="1108" width="466" height="50" rx="8" fill="#FFFFFF" stroke="#8A8A91" stroke-width="1.3" stroke-dasharray="5 3"/>
+  <text x="802" y="1138" font-size="12.5" font-weight="600" fill="#56565D">.nexteda/ 运行态：lock · workcopy/ · audit.jsonl · fingerprints.json</text>
 </svg>
