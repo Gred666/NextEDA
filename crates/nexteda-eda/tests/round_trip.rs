@@ -5,14 +5,8 @@ use nexteda_eda::{Change, Endpoint};
 
 fn pair() -> Vec<Change> {
     vec![
-        Change::Place {
-            supplier_part: "C25804".into(),
-            designator: "R1".into(),
-        },
-        Change::Place {
-            supplier_part: "C25804".into(),
-            designator: "R2".into(),
-        },
+        support::resistor("R1"),
+        support::resistor("R2"),
         Change::Connect {
             from: Endpoint {
                 component: "R1".into(),

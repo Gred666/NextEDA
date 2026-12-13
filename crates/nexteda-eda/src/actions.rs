@@ -1,6 +1,7 @@
 use crate::process::{NORMAL, port_failure, read_failure};
 use crate::{Adapter, Project};
 use anyhow::{Result, ensure};
+use nexteda_ir::PartIdentity;
 use nexteda_protocol::eda::{PortError, PortFailure, PortOperation};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -14,8 +15,9 @@ pub struct Endpoint {
 #[derive(Serialize)]
 #[serde(tag = "kind")]
 pub enum Change {
+    /// Add a library component to the schematic, not an IR `Place` (PCB placement).
     Place {
-        supplier_part: String,
+        part: PartIdentity,
         designator: String,
     },
     Connect {
@@ -32,6 +34,12 @@ const MAX_ACTION_ARGS_BYTES: usize = 472;
 const READ: &str = "return {...await schematic(),...await pcb()};";
 
 pub(crate) fn action_args(target: &Value, changes: &[Change]) -> Result<Value> {
+    // Resolve the entire batch before beginEdit. The journal retains the requested identity;
+    // only the CLI sees the adapter-specific encoding, including for the byte budget.
+    let changes = changes
+        .iter()
+        .map(template_change)
+        .collect::<Result<Vec<_>>>()?;
     let args = json!({"target":target,"changes":changes});
     let bytes = args.to_string().len();
     ensure!(
@@ -68,10 +76,30 @@ fn prepare(target: &Value, changes: &[Change]) -> Result<Value> {
         let cause = port_failure(
             PortOperation::Apply,
             &e,
-            "outside the validated batch limits",
+            "outside the validated batch or part identity limits",
         );
         e.context(PortError::Unsupported(cause))
     })
+}
+
+fn template_change(change: &Change) -> Result<Value> {
+    let Change::Place { part, designator } = change else {
+        return Ok(serde_json::to_value(change)?);
+    };
+    // The v1 template verifies only Supplier Part. Never silently discard other constraints.
+    ensure!(
+        part.manufacturer.is_none() && part.mpn.is_none() && part.supplier_refs.len() == 1,
+        "{designator}: v1 requires one supplier reference and cannot verify additional identity fields"
+    );
+    let reference = part.supplier_refs.first().expect("one reference");
+    ensure!(
+        reference.supplier == "LCSC"
+            && reference.part.strip_prefix('C').is_some_and(|digits| {
+                !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit())
+            }),
+        "{designator}: expected an LCSC reference with a C number"
+    );
+    Ok(json!({"kind":"Place", "supplier_part":reference.part, "designator":designator}))
 }
 
 impl Adapter {
@@ -229,15 +257,14 @@ mod tests {
             empty.downcast_ref::<PortError>(),
             Some(PortError::Failed(_))
         ));
+        let part = json!({"supplier_refs":[{"supplier":"LCSC", "part":"C25804"}]});
         let batch: Vec<_> = (0..=MAX_BATCH_CHANGES)
-            .map(|i| Change::Place {
-                supplier_part: "C25804".into(),
-                designator: format!("R{i}"),
-            })
+            .map(|i| place(&format!("R{i}"), part.clone()))
             .collect();
         for err in [
             prepare(&Value::Null, &batch).unwrap_err(),
             prepare(&json!("板".repeat(MAX_ACTION_ARGS_BYTES)), &batch[..1]).unwrap_err(),
+            prepare(&Value::Null, &[place("R1", json!({"mpn":"C25804"}))]).unwrap_err(),
         ] {
             assert!(matches!(
                 err.downcast_ref::<PortError>(),
@@ -254,15 +281,47 @@ mod tests {
         assert!(action_args(&json!(target + "a"), &[]).is_err());
     }
 
+    fn place(designator: &str, part: Value) -> Change {
+        Change::Place {
+            part: serde_json::from_value(part).unwrap(),
+            designator: designator.into(),
+        }
+    }
+
     #[test]
     fn place_template_receives_supplier_part() {
-        let change = Change::Place {
-            supplier_part: "C25804".into(),
-            designator: "R1".into(),
-        };
+        let part = json!({"supplier_refs":[{"supplier":"LCSC", "part":"C25804"}]});
+        let change = place("R1", part.clone());
+        assert_eq!(serde_json::to_value(&change).unwrap()["part"], part);
         assert_eq!(
             action_args(&Value::Null, &[change]).unwrap()["changes"][0],
             json!({"kind":"Place","supplier_part":"C25804","designator":"R1"})
         );
+    }
+
+    #[test]
+    fn unsupported_identity_rejects_the_whole_batch_before_dispatch() {
+        let good = json!({"supplier":"LCSC", "part":"C25804"});
+        let other = json!({"supplier":"different", "part":"C25804"});
+        let mut bad = vec![
+            json!({}),
+            json!({"mpn":"C25804"}),
+            json!({"supplier_refs":[other]}),
+            json!({"supplier_refs":[good, other]}),
+            json!({"supplier_refs":[good, {"supplier":"LCSC", "part":"C2"}]}),
+            json!({"supplier_refs":[good], "manufacturer":"unverified"}),
+            json!({"supplier_refs":[good], "mpn":"unverified"}),
+        ];
+        for code in ["", "C", "c1", "C2\n", " C2", "C３", "C-1", "2"] {
+            bad.push(json!({"supplier_refs":[{"supplier":"LCSC", "part":code}]}));
+        }
+        for invalid in bad {
+            let batch = [
+                place("R1", json!({"supplier_refs":[good]})),
+                place("R2", invalid.clone()),
+            ];
+            let err = action_args(&Value::Null, &batch).unwrap_err();
+            assert!(err.to_string().starts_with("R2:"), "{invalid}: {err}");
+        }
     }
 }
