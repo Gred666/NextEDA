@@ -21,7 +21,7 @@ NextEDA 面向真实硬件产品交付，采用**无全局 IR**的四层极简�
 
 **v2 架构清零重启完成，骨架已就绪，尚未接通真实模型对话与端到端出板。** 本文件只记录已实测的能力，不虚构未实现的功能：
 
-- **Rust 工程宿主与插件 SDK（`crates/nexteda-host`、`crates/nexteda-plugin-sdk`）**：已实现只读零侵入目录指纹、`.nexteda/` 排他锁与追加审计日志、三层插件 `nexteda-plugin.json` 权限约束与 SHA-256 内容防篡改校验。
+- **Rust 工程宿主与插件 SDK（`crates/host`、`crates/plugin-sdk`）**：已实现只读零侵入目录指纹、`.nexteda/` 排他锁与追加审计日志、三层插件 `nexteda-plugin.json` 权限约束与 SHA-256 内容防篡改校验。
 - **嘉立创 CLI 原生适配器原语（`plugins/eda-jlceda`）**：已从 v0 无损迁出并剥离全局 IR 依赖，保留 Windows 国内版 `4.1.123.e61f456f` 实测过的进程探测、会话隔离、副本写后回读、未知写入不重放与制造文件导出核对能力。
 - **Electron 桌面工作台（`apps/desktop`）**：已清理旧 v0 mock 核心与孤立核验/能力页，保留「石墨 · 沉金」视觉系统与安全边界（`contextIsolation`、`sandbox`、严格 CSP），落地 v2 看板 + 右侧主程对话外壳，待接入 `packages/agent-runtime` 与 Rust MCP 宿主。
 - **测试用例（`testcases/`）**：保留 7 个真实硬件评测用例定义（`01`–`07`，尚未可运行）与离线多模型适配回归样例（`t1-model-adapter`，CI 可运行）。

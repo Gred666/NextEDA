@@ -90,7 +90,7 @@ export function App() {
               <span className={styles.chatMeta}>Supporting Pane</span>
             </div>
             <p className={styles.chatEmpty}>
-              L2 Agent 运行时（packages/agent-runtime）与 Rust MCP 宿主（crates/nexteda-host）将在垂直切片 1
+              L2 Agent 运行时（packages/agent-runtime）与 Rust MCP 宿主（crates/host）将在垂直切片 1
               接通；此处不提供虚假 mock 回复。
             </p>
           </ErrorBoundary>

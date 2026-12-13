@@ -1,7 +1,7 @@
 [workspace]
 members = [
-    "crates/nexteda-plugin-sdk",
-    "crates/nexteda-host",
+    "crates/plugin-sdk",
+    "crates/host",
     "plugins/eda-jlceda",
 ]
 resolver = "3"
