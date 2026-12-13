@@ -262,6 +262,19 @@ cargo test --locked -p nexteda-eda --test api_drift -- --include-ignored
 
 实现先启用已实测的国内版 4.1.123.e61f456f，解析最低版本后仍需匹配此模板构建号。其他构建需另行接入和实测。M0 接口限单页板及双端命名网络。工程树以有界只读探测就绪，写动作超时或部分完成时保留副本并对账。开放工程回滚的处理沿用上节实验结论，交付采用新副本。
 
+### 原生位号查询与失败交接（#202）
+
+**调研与选择。** [#204](https://github.com/Gred666/NextEDA/pull/204) 证明原理图与 PCB 独立表可以在投影被拒时定位差异，[#206](https://github.com/Gred666/NextEDA/pull/206) 对照了直接查表和局部类型。这里只查精确位号，复用现有 `Adapter::read()`、`serde_json` 和 `nexteda_ir::object_hash`，不要求构造完整 IR。再次调 CLI 既会重新开会话，也可能读到另一个版本。直接解析本地日志则会把路径、命令和完整工程读数带进诊断路径。改用已有 `anyhow` 的[类型化上下文](https://docs.rs/anyhow/latest/anyhow/trait.Context.html#effect-on-downcasting)：既可取本次证据又保留原始错误。没有新增依赖、事件字段或公共线协议。
+
+- `Adapter::observe(&project)` 对独占工程做一次受检读取。Rust 调用方用 `presence("R1")` 区分 `SchematicOnly`、`PcbOnly`、`Both`、`Neither`。只看所选页与 PCB 上这个精确位号，不做改名推断，也不从两张空表推断未派发。缺表、所查行没有有效图元 ID、读取失败均不能当作空。查询不执行 CLI。
+- `apply()` 失败时先保留失败。若重开读取和对账日志成功，且写调用报错或写后读数不符，可用 `error.downcast_ref::<nexteda_eda::Observation>()` 取**这一次**重开的历史读数，`operation()` 对应本机操作号。没有证据时不得推断零写入；有证据也不代表已恢复或可以重放。原读数私有，`Display`、`Debug` 不展开；底层 CLI 错误和日志仍仅限本机。
+- 可查工程、页、PCB ID、客户端构建及受检目录修订。内容摘要还包括整个目标、模板标记和原生回读，连空表也绑定来源。内容恢复后摘要可以相同；它不代表当前持球者，也不能替代权限、写入前置或签核。只在本进程保留，不含跨重启恢复、模型访问授权、桌面接口或统一 IR 变更。
+
+**验证（2026-12-13）。** `cargo test --locked -p nexteda-eda --lib observation::` 覆盖两种失配方向、缺表与坏行、构建与目标变化、空板修订及未投影过孔、上下文不展开读数。另用国内版 4.1.123.e61f456f 半离线运行 `cargo test --locked -p nexteda-eda --test client --test partial -- --ignored --nocapture --test-threads=1`：
+
+- `isolated_project` 139.11 s：副本加空文件后新读取被拒，移除后读取的摘要与初态相同；再改源目录也被拒。日志只有两次 `read`，分别是初态与恢复后。测试的 `deliver` 只用于登记空白源。
+- `partial_batch_is_reconciled_and_not_replayed` 两轮 109.62、136.52 s。后一轮写前 `read` 8.135 s，重复放 R1 的一次 `edit` 3.713 s、退出 1，独立重开 `read` 6.765 s。按错误取到的操作号与 `reconcile` 一致，回读为 `SchematicOnly`，写前保留的观察仍为 `Neither`。未额外读取、未重放、未交付。两轮均清理了自有工程与会话。之后仅调整错误显示文字并补对应离线断言。
+
 ### #16 的文件夹工程边界与失败恢复
 
 `fork` 接受目录名与清单主名相同的工程，例如 `A/A.eprj3`。编辑器改写文件名大小写时，只有文件系统把目录同名的路径解析到这一份清单才接受。目录树应只有一份清单，最多 16,384 个条目（含目录），文件合计至多 512 MiB。两项是 M0 适配器为临时副本设置的预算。源目录盘点通过后才在同级创建目录，复制每个文件时也受剩余字节预算约束。
