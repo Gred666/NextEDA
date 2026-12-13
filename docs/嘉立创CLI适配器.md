@@ -48,6 +48,29 @@
 
 本次已验证 Windows 国内版 4.1.123 的 M0 操作。国际版、macOS/Linux、最低版本 4.1.118、非金属化钻孔、与工厂标准叠层的匹配、各类违规是否都有坐标，以及 Rust 转 SPICE 的正确性均未验证。实验中的故障板仅用于验证检查和导出。
 
+## 单单元符号的工程库证据
+
+#145、#95，2026-12-12。问题：`Pin.unit` 需要的是符号单元号，不能把 `subPartName` 末尾数字当作答案，更不能把多单元器件的共享脚都编成 1。对照 [0.4.33 官方声明](https://www.npmjs.com/package/@jlceda/pro-api-types/v/0.4.33) 中的 `ILIB_SymbolItem`、`ILIB_DeviceItem`、`ISCH_PrimitiveComponent.getState_SubPartName`、`LIB_Symbol.get` / `getGeometry`，在国内版 `4.1.123.e61f456f` 半离线临时工程实测：
+
+| 读取路径 | C25804 实测 | 用途 |
+| --- | --- | --- |
+| Source `subPartName` 与画布 `getState_SubPartName()` | 都是字符串 `0603WAF1002T5E.1`，不是示例里的 `undefined` | 核对当前实例的子部件名，不能仅凭名字判单元 |
+| `lib_Device.getByLcscIds` 唯一命中后 `lib_Device.get` | 32 位库 ID；`subPartNames` 是含上述名字的单项数组，不是注释写的空数组 | 对照，不是工程内版本的证据 |
+| 画布 `getState_Component()` 的 16 位 ID | 与返回的来源库 UUID 联用，`lib_Device.get` 没拿到器件；改查 `project` 实测抛错 | 不走该路径，不回退到在线目录 |
+| `getState_Symbol().uuid` + `project` | `getProjectLibraryUuid()` 返回 `project`。`lib_Symbol.get` 的 UUID 与画布一致，返回单项 `subPartNames`；`getGeometry` 的 UUID 一致，脚号与脚名分别为 `2/2`、`1/1` | 直接使用本工程的符号和几何，不用来源库 UUID |
+
+实现见 [`common.js`](../crates/nexteda-eda/templates/v1/common.js)。每次 `schematic()` 单独建缓存，同一个工程符号至多查一次属性和一次几何。对每个实例分别核对画布与 Source 位号、子部件名、工程符号 ID 和**唯一**子部件、全量无重复的脚号与脚名（不依赖返回顺序）。只在全部匹配时记 `singleUnits[位号] = {symbolId, subPart, unit:1}`。缺名、缺几何、多单元、引脚不一致均无此项；API 抛错不当作空结果。不是所有引脚都已知时，IR 不应撤销单元字段缺口。本步骤提供原始证据，不直接修改 #188 在审的 IR 转换，也不赋予任何宿主能力状态。
+
+离线 `node --test crates/nexteda-eda/tests/single_units.cjs` 直接执行随产品安装的模板，覆盖重排、冲突、缺数据、跨实例与跨读缓存边界、异常。真机分别跑 [#43 两条命令](VERIFICATION.md#嘉立创eda-写入与重开回读43)。初测部分写入 98.14 s，第二次放 R1 失败，重开只读回第一颗及其单元，不重放、未交付。正常 230.04 s，重开后 R1、R2 共用同一个工程符号，两者均有单元 1 的依据；两张网表、两条 DRC 和四份导出通过原有断言。随后修正首实例不匹配可能污染缓存的边界，并补不同实例共用符号的反例。Node 24.10.0 四项通过。修正后再跑部分写入 92.19 s 通过，正常双件路径在下面的隔离集成树中复测。耗时为整条测试，不是单元查询的开销。
+
+与 #182 的基准生成器组合时需要重新采集 CLI 签名。独立目录重生对照，37 → 38，仅新增 `LIB_Symbol.get(symbolUuid: string, libraryUuid?: string)`；其余条目不变。静态签名不是行为证明。
+
+**D61 隔离集成实验（不是本分支提供的端口）**。在临时目录组合 #180、#182–#185、#187、#188 与本节模板；仅在该实验里让 `read_ir` 消费 `singleUnits`：要求单元值为 1、工程符号 ID 非空、子部件名与该位号的 Source 一致，对应引脚才有单元；只要还有任一引脚未知就保留字段缺口。四块未核能力不变。用真机 `round_trip` 的空白副本读出基线，在发编辑前按下列步骤构造预期：
+
+1. 两次 `AddComponent` 用夹具指定的料号和 R1、R2；`Connect(R1.2, M0_LINK, None)` 建网。再用 `None` 加 R2.1 实测被 `expect` 拒为 `Stale`。改用前三条 `expect` 生成的单脚网指纹，再计算四条 op 的完整预期。没有从写后结果反推预期。
+2. 仍由旧 `Change` 执行两件一线，关闭重开，对实际 IR 调 `reconcile`。四脚均为 `Some(1)`，`mismatches`、`insufficient`、`invalid` 均为空。再独立读取同一工作副本，全部块和快照哈希一致（`9da8f84d…974c926b`）。
+3. 在读回 IR 的内存副本里复制一颗器件，改为 R3、清空原生句柄，重跑同一份预期。只报 `Component(R3) / Unexpected`，未把 R3 写入真实工程。隔离集成树两包常规测试 35 项通过、7 项忽略；上述真机用例连同 DRC 和四份制造文件核对共 322.15 s，临时工程已清理。该实验不表示真实 `EdaPort::apply` 已接通，也不表示跨适配器哈希已验收。
+
 ## #59 原生走线、通孔与线宽 DRC
 
 2026-12-09 在 Windows x64 嘉立创EDA 国内版 `4.1.123.e61f456f`、`HALF_OFFLINE` 模式下实测。CLI `doctor` 返回 `connected:true`、`versionMatch:true`，编辑器报告 `4.1.123`。以 #43 的 C25804 双电阻合成工程为种子，只在 `D:/LCEDA/projects` 内与种子同级新建的 `nexteda-pcb-routing-` 副本执行。等待 `dmt_Project.waitForReady`、`dmt_EditorControl.waitForDocumentReady`；导出原理图网表前还等待 `sch_Document.waitForAllDocsConsistent`。
