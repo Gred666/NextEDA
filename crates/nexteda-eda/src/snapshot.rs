@@ -29,6 +29,17 @@ struct Readback {
     nets: BTreeMap<String, Vec<String>>,
     #[serde(rename = "pcbNets")]
     pcb_nets: BTreeMap<String, Vec<String>>,
+    #[serde(default, rename = "singleUnits")]
+    single_units: BTreeMap<String, SingleUnit>,
+}
+
+// common.js emits an entry only after matching the instance, project symbol and all pins.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SingleUnit {
+    symbol_id: String,
+    sub_part: String,
+    unit: u32,
 }
 
 #[derive(Deserialize)]
@@ -125,6 +136,7 @@ fn project_ir(target: &Value, revision: &str, build: &str, raw: Value) -> Result
     let mut placements = Vec::new();
     let mut pins = Vec::new();
     let mut endpoints = BTreeMap::new();
+    let mut units = data.single_units;
     for (designator, part) in data.parts {
         let fp = &data.placements[&designator];
         ensure!(
@@ -135,6 +147,20 @@ fn project_ir(target: &Value, revision: &str, build: &str, raw: Value) -> Result
             !part.supplier.trim().is_empty() && !part.supplier_part.trim().is_empty(),
             "missing supplier identity for {designator}"
         );
+        let mut details = json!({"subPart":part.sub_part});
+        let unit = if let Some(proof) = units.remove(&designator) {
+            ensure!(
+                proof.unit == 1
+                    && !proof.symbol_id.trim().is_empty()
+                    && !proof.sub_part.trim().is_empty()
+                    && proof.sub_part == part.sub_part,
+                "inconsistent single-unit evidence for {designator}"
+            );
+            details["symbolId"] = Value::String(proof.symbol_id);
+            Some(proof.unit)
+        } else {
+            None
+        };
         let key = ComponentKey {
             path: vec![],
             designator,
@@ -153,7 +179,7 @@ fn project_ir(target: &Value, revision: &str, build: &str, raw: Value) -> Result
                 }]
                 .into(),
             }),
-            ext: [(ADAPTER.into(), json!({"subPart":part.sub_part}))].into(),
+            ext: [(ADAPTER.into(), details)].into(),
         });
         for pin in part.pins {
             ensure!(
@@ -181,7 +207,7 @@ fn project_ir(target: &Value, revision: &str, build: &str, raw: Value) -> Result
                 native: [handle(View::Schematic, &pin.pin_id)?].into(),
                 source: source(page, pin.pin_id),
                 name: (!pin.pin_name.is_empty()).then_some(pin.pin_name),
-                unit: None,
+                unit,
                 ext: Default::default(),
             });
         }
@@ -204,6 +230,10 @@ fn project_ir(target: &Value, revision: &str, build: &str, raw: Value) -> Result
             ext: Default::default(),
         });
     }
+    ensure!(
+        units.is_empty(),
+        "single-unit evidence for unknown component"
+    );
     let mut names = BTreeSet::new();
     for (id, wire) in data.wires {
         handle(View::Schematic, &id)?;
@@ -252,10 +282,12 @@ fn project_ir(target: &Value, revision: &str, build: &str, raw: Value) -> Result
     });
     ir.components = observed(components, "read.components");
     ir.pins = observed(pins, "read.pins");
-    // subPartName is a library string, not proof of the symbol unit or shared pins.
-    ir.pins.coverage.gaps.insert(Gap::UnreadableField {
-        field: Pin::UNIT.into(),
-    });
+    // Coverage is block-wide. One confirmed instance says nothing about another.
+    if ir.pins.items.iter().any(|pin| pin.unit.is_none()) {
+        ir.pins.coverage.gaps.insert(Gap::UnreadableField {
+            field: Pin::UNIT.into(),
+        });
+    }
     ir.nets = observed(nets, "read.nets");
     ir.placements = observed(placements, "read.placements");
     ir.validate()?;
@@ -324,6 +356,64 @@ mod tests {
         }));
         assert_eq!(ir.hashes(), read(board())?.hashes());
         Ok(())
+    }
+
+    #[test]
+    fn unit_coverage_follows_the_evidence_for_each_instance() -> Result<()> {
+        let mut raw = board();
+        raw["singleUnits"] = json!({"R.1": {
+            "symbolId":"project-symbol", "subPart":"0603WAF1002T5E.1", "unit":1
+        }});
+        let ir = read(raw.clone())?;
+        let pin = &ir.pins.items[0];
+        assert_eq!(ir.pins.field(Pin::UNIT, pin.unit.as_ref()), Ok(&1));
+        assert_eq!(
+            ir.components.items[0].ext[ADAPTER]["symbolId"],
+            "project-symbol"
+        );
+        assert_eq!(ir.pins.coverage.status, CoverageStatus::Partial);
+        assert_eq!(
+            ir.pins.coverage.gaps,
+            [Gap::UnverifiedCapability {
+                capability: "read.pins".into()
+            }]
+            .into()
+        );
+        assert_eq!(nexteda_ir::require_reconcilable(&ir), Ok(()));
+
+        // Same part name and part number, but only the first instance was confirmed.
+        raw["parts"]["R2"] = raw["parts"]["R.1"].clone();
+        raw["parts"]["R2"]["id"] = json!("s2");
+        raw["parts"]["R2"]["pins"][0]["pinId"] = json!("s2-a");
+        raw["placements"]["R2"] = raw["placements"]["R.1"].clone();
+        raw["placements"]["R2"]["id"] = json!("f2");
+        let mixed = read(raw)?;
+        assert_eq!(mixed.pins.items[0].unit, Some(1));
+        assert_eq!(mixed.pins.items[1].unit, None);
+        assert_eq!(
+            nexteda_ir::require_reconcilable(&mixed),
+            Err(Insufficient::Incomplete(BlockId::Pins))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn conflicting_single_unit_claims_are_not_usable() {
+        let valid = json!({"symbolId":"sym", "subPart":"0603WAF1002T5E.1", "unit":1});
+        for (key, value) in [
+            ("unit", json!(0)),
+            ("unit", json!(2)),
+            ("symbolId", json!(" ")),
+            ("subPart", json!("other.1")),
+        ] {
+            let mut raw = board();
+            raw["singleUnits"] = json!({"R.1":valid});
+            raw["singleUnits"]["R.1"][key] = value;
+            assert!(read(raw).is_err(), "{key}");
+        }
+        let mut raw = board();
+        raw["singleUnits"] = json!({"R3":valid});
+        assert!(read(raw).is_err());
     }
 
     #[test]
