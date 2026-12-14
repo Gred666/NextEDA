@@ -123,6 +123,13 @@ fn mcp_stdio_readonly_mode_is_zero_intrusion_and_serves_packs() -> Result<()> {
     let status = client.call_tool("workspace_status", json!({}))?;
     assert_eq!(status["isError"], false);
     assert_eq!(status["structuredContent"]["mode"], "readonly");
+    assert!(
+        !status["structuredContent"]["root"]
+            .as_str()
+            .unwrap()
+            .starts_with("//?/"),
+        "workspace_status.root leaked Windows verbatim prefix"
+    );
     assert_eq!(
         status["structuredContent"]["docsPresent"],
         json!(["project.md"])
@@ -195,6 +202,25 @@ fn mcp_stdio_managed_handover_staleness_and_workcopy() -> Result<()> {
         }),
     )?;
     assert_eq!(bad["isError"], true);
+
+    // Invalid enum args must preserve root-cause detail in MCP error text.
+    let invalid_source = client.call_tool(
+        "workspace_record_evidence",
+        json!({
+            "subject": "pullup check",
+            "verdict": "pass",
+            "source": "bogus_source",
+            "reference": "guess"
+        }),
+    )?;
+    assert_eq!(invalid_source["isError"], true);
+    let err_text = invalid_source["content"][0]["text"]
+        .as_str()
+        .context("error text")?;
+    assert!(
+        err_text.contains("bogus_source"),
+        "expected root cause in MCP error text, got: {err_text}"
+    );
 
     let good = client.call_tool(
         "workspace_record_evidence",

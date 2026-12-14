@@ -26,6 +26,7 @@ struct HostRuntime {
 #[derive(Clone)]
 pub struct HostMcpServer {
     runtime: Arc<Mutex<HostRuntime>>,
+    tools: Arc<Vec<Tool>>,
 }
 
 impl HostMcpServer {
@@ -37,6 +38,7 @@ impl HostMcpServer {
         };
         Ok(Self {
             runtime: Arc::new(Mutex::new(HostRuntime { workspace, plugins })),
+            tools: Arc::new(Self::tools_catalog()),
         })
     }
 
@@ -229,11 +231,11 @@ impl ServerHandler for HostMcpServer {
         _context: RequestContext<RoleServer>,
     ) -> impl std::future::Future<Output = std::result::Result<ListToolsResult, McpError>> + Send + '_
     {
-        std::future::ready(Ok(ListToolsResult::with_all_items(Self::tools_catalog())))
+        std::future::ready(Ok(ListToolsResult::with_all_items((*self.tools).clone())))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        Self::tools_catalog().into_iter().find(|t| t.name == name)
+        self.tools.iter().find(|t| t.name == name).cloned()
     }
 
     fn call_tool(
@@ -252,7 +254,7 @@ impl ServerHandler for HostMcpServer {
         let args = Value::Object(request.arguments.unwrap_or_default());
         let response = match self.dispatch_tool(name, args) {
             Ok(val) => CallToolResult::structured(val).into(),
-            Err(err) => CallToolResult::error(vec![ContentBlock::text(err.to_string())]).into(),
+            Err(err) => CallToolResult::error(vec![ContentBlock::text(format!("{err:#}"))]).into(),
         };
         std::future::ready(Ok(response))
     }
@@ -310,7 +312,7 @@ impl ServerHandler for HostMcpServer {
                 let text = guard
                     .workspace
                     .read_doc(doc)
-                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?
+                    .map_err(|e| McpError::invalid_params(format!("{e:#}"), None))?
                     .ok_or_else(|| McpError::resource_not_found(format!("missing {uri}"), None))?;
                 return Ok(ReadResourceResult::new(vec![
                     ResourceContents::text(text, uri).with_mime_type("text/markdown"),
@@ -328,7 +330,7 @@ impl ServerHandler for HostMcpServer {
                     .ok_or_else(|| McpError::resource_not_found(format!("missing {uri}"), None))?;
                 let text = plugin
                     .read_pack_file(rel)
-                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                    .map_err(|e| McpError::invalid_params(format!("{e:#}"), None))?;
                 let mime = mime_for_path(rel);
                 return Ok(ReadResourceResult::new(vec![
                     ResourceContents::text(text, uri).with_mime_type(mime),

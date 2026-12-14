@@ -1,8 +1,10 @@
 //! 3-layer plugin discovery, manifest validation, SHA-256 verification, and Layer 1 pack access.
 
+use crate::workspace::{hash_file_streaming, is_link_or_reparse};
 use anyhow::{Context, Result, bail, ensure};
-use nexteda_plugin_sdk::{PluginKind, PluginManifest, hex_sha256};
+use nexteda_plugin_sdk::{PluginKind, PluginManifest};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -35,7 +37,8 @@ impl LoadedPlugin {
             self.manifest.content_sha256,
             actual_sha
         );
-        fs::read_to_string(self.dir.join(rel_path))
+        let path = verify_regular_plugin_file(&self.dir, rel_path)?;
+        fs::read_to_string(&path)
             .with_context(|| format!("read pack file {rel_path} from {}", self.manifest.id))
     }
 }
@@ -43,18 +46,37 @@ impl LoadedPlugin {
 /// Discovers and verifies `nexteda-plugin.json` manifests in a plugins root directory.
 pub fn load_plugins(plugins_root: &Path) -> Result<Vec<LoadedPlugin>> {
     let mut loaded = Vec::new();
+    let mut seen_ids = BTreeSet::new();
     if !plugins_root.exists() {
         return Ok(loaded);
     }
-    let mut entries: Vec<PathBuf> = fs::read_dir(plugins_root)?
+    ensure!(
+        plugins_root.is_dir(),
+        "plugins root is not a directory: {}",
+        plugins_root.display()
+    );
+    let mut entries: Vec<PathBuf> = fs::read_dir(plugins_root)
+        .with_context(|| format!("read plugins directory {}", plugins_root.display()))?
         .filter_map(|e| e.ok().map(|entry| entry.path()))
-        .filter(|p| p.is_dir())
+        .filter(|p| {
+            fs::symlink_metadata(p)
+                .map(|m| !is_link_or_reparse(&m) && m.is_dir())
+                .unwrap_or(false)
+        })
         .collect();
     entries.sort();
 
     for dir in entries {
         let manifest_path = dir.join("nexteda-plugin.json");
-        if !manifest_path.is_file() {
+        let Ok(meta) = fs::symlink_metadata(&manifest_path) else {
+            continue;
+        };
+        ensure!(
+            !is_link_or_reparse(&meta),
+            "symlinked manifest rejected at {}",
+            manifest_path.display()
+        );
+        if !meta.is_file() {
             continue;
         }
         let raw = fs::read_to_string(&manifest_path)
@@ -62,6 +84,12 @@ pub fn load_plugins(plugins_root: &Path) -> Result<Vec<LoadedPlugin>> {
         let manifest: PluginManifest = serde_json::from_str(&raw)
             .with_context(|| format!("parse {}", manifest_path.display()))?;
         manifest.validate()?;
+        ensure!(
+            seen_ids.insert(manifest.id.clone()),
+            "duplicate plugin id {:?} in {}",
+            manifest.id,
+            plugins_root.display()
+        );
         let actual_sha = compute_plugin_content_sha256(&dir, &manifest.files)?;
         ensure!(
             actual_sha == manifest.content_sha256,
@@ -82,17 +110,34 @@ pub fn compute_plugin_content_sha256(plugin_dir: &Path, files: &[String]) -> Res
     sorted.dedup();
     let mut hasher = Sha256::new();
     for rel in sorted {
-        ensure_safe_relative(rel)?;
-        let path = plugin_dir.join(rel);
-        ensure!(path.is_file(), "declared plugin file missing: {rel}");
-        let file_bytes = fs::read(&path)?;
-        let file_digest = hex_sha256(&file_bytes);
+        let path = verify_regular_plugin_file(plugin_dir, rel)?;
+        let file_digest = hash_file_streaming(&path)?;
         hasher.update(rel.as_bytes());
         hasher.update(b"\0");
         hasher.update(file_digest.as_bytes());
         hasher.update(b"\n");
     }
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn verify_regular_plugin_file(plugin_dir: &Path, rel: &str) -> Result<PathBuf> {
+    ensure_safe_relative(rel)?;
+    let mut cursor = plugin_dir.to_path_buf();
+    for comp in Path::new(rel).components() {
+        cursor.push(comp);
+        let meta = fs::symlink_metadata(&cursor)
+            .with_context(|| format!("declared plugin file missing: {rel}"))?;
+        ensure!(
+            !is_link_or_reparse(&meta),
+            "symlink or reparse point rejected in plugin path {rel:?}"
+        );
+    }
+    let meta = fs::symlink_metadata(&cursor)?;
+    ensure!(
+        meta.is_file(),
+        "declared plugin file is not a regular file: {rel}"
+    );
+    Ok(cursor)
 }
 
 fn ensure_safe_relative(rel: &str) -> Result<()> {

@@ -13,7 +13,7 @@ pub use plugins::{LoadedPlugin, compute_plugin_content_sha256, load_plugins};
 pub use workspace::{
     AuditRecord, EvidenceInput, EvidenceRecord, EvidenceView, FingerprintDiff, HandoverState,
     ManagedWorkspace, PROJECT_DOCS, ReadonlyWorkspace, ReclaimReport, WorkcopyInfo,
-    WorkspaceSession, WorkspaceState, WorkspaceStatus,
+    WorkspaceSession, WorkspaceState, WorkspaceStatus, display_path,
 };
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -88,11 +88,206 @@ mod tests {
             vec!["bound file modified: project.md"]
         );
 
-        // Reclaimed workspace allows isolated workcopy creation.
+        // Reclaimed workspace allows isolated workcopy creation and records started + done audit entries.
         let wc = ws.create_workcopy("run-1")?;
         assert_eq!(wc.file_count, 1);
+        assert!(
+            !wc.path.starts_with("//?/"),
+            "verbatim Windows prefix leaked into workcopy path: {}",
+            wc.path
+        );
         assert!(ws.runtime_dir().join("workcopy/run-1/project.md").is_file());
-        assert!(ws.read_audit_log()?.len() >= 4);
+        let audit = ws.read_audit_log()?;
+        assert!(
+            audit
+                .iter()
+                .any(|r| r.action == "create_workcopy" && r.status == "started")
+        );
+        assert!(
+            audit
+                .iter()
+                .any(|r| r.action == "create_workcopy" && r.status == "done")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn evidence_normalizes_curdir_and_rejects_traversal() -> Result<()> {
+        let dir = tempdir()?;
+        fs::write(dir.path().join("project.md"), "# Board\n")?;
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+        let rec = ws.record_evidence(EvidenceInput {
+            subject: "curdir norm".into(),
+            verdict: "pass".into(),
+            source: EvidenceSource::Tool,
+            reference: "unit".into(),
+            files: vec!["./project.md".into()],
+        })?;
+        assert!(rec.bound_files.contains_key("project.md"));
+        let traversal = ws.record_evidence(EvidenceInput {
+            subject: "escape".into(),
+            verdict: "pass".into(),
+            source: EvidenceSource::Tool,
+            reference: "unit".into(),
+            files: vec!["../project.md".into()],
+        });
+        assert!(traversal.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn sequence_recovery_ignores_blank_lines_and_rejects_corrupt_jsonl() -> Result<()> {
+        let dir = tempdir()?;
+        {
+            let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+            let r1 = ws.append_audit("host", "a", "t", "done", EvidenceSource::Tool)?;
+            assert_eq!(r1.seq, 1);
+            // Insert blank lines and reopen; next_seq must be max_seq + 1 = 2, not line_count + 1.
+            let audit_path = ws.runtime_dir().join("audit.jsonl");
+            let mut content = fs::read_to_string(&audit_path)?;
+            content.push_str("\n\n\n");
+            fs::write(&audit_path, content)?;
+        }
+        {
+            let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+            let r2 = ws.append_audit("host", "b", "t", "done", EvidenceSource::Tool)?;
+            assert_eq!(r2.seq, 2);
+            fs::write(ws.runtime_dir().join("audit.jsonl"), "{not-valid-json\n")?;
+        }
+        assert!(ManagedWorkspace::open_or_init(dir.path()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_plugin_ids_and_symlinked_plugin_dirs_are_rejected() -> Result<()> {
+        let root = tempdir()?;
+        for folder in ["pack-a", "pack-b"] {
+            let d = root.path().join(folder);
+            fs::create_dir_all(&d)?;
+            fs::write(d.join("data.json"), "{}")?;
+            let files = vec!["data.json".to_owned()];
+            let sha = compute_plugin_content_sha256(&d, &files)?;
+            let manifest = PluginManifest {
+                schema_version: 1,
+                id: "nexteda.dup-pack".into(),
+                name: "Dup".into(),
+                version: "0.1.0".into(),
+                kind: PluginKind::Pack,
+                license: "Apache-2.0".into(),
+                entry: None,
+                files,
+                content_sha256: sha,
+                permissions: PluginPermissions {
+                    filesystem: FilesystemScope::None,
+                    network: "none".into(),
+                    credentials: vec![],
+                    external_binary: vec![],
+                },
+                signature: PluginSignature {
+                    publisher: "official".into(),
+                    status: "unsigned-local".into(),
+                },
+            };
+            fs::write(
+                d.join("nexteda-plugin.json"),
+                serde_json::to_string_pretty(&manifest)?,
+            )?;
+        }
+        assert!(load_plugins(root.path()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn display_path_strips_windows_verbatim_prefix() {
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                display_path(Path::new(r"\\?\C:\Users\demo\board")),
+                "C:/Users/demo/board"
+            );
+            assert_eq!(
+                display_path(Path::new(r"\\?\UNC\server\share\board")),
+                "//server/share/board"
+            );
+        }
+        assert_eq!(display_path(Path::new("hardware/board")), "hardware/board");
+    }
+
+    #[test]
+    fn plugin_hash_rejects_linked_subdirectories() -> Result<()> {
+        let outside = tempdir()?;
+        fs::write(outside.path().join("secret.txt"), "top-secret")?;
+        let plugin_dir = tempdir()?;
+        let link_path = plugin_dir.path().join("linked");
+
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link_path)
+                .arg(outside.path())
+                .status()?;
+            assert!(status.success(), "mklink /J failed");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path(), &link_path)?;
+        }
+
+        let res = compute_plugin_content_sha256(plugin_dir.path(), &["linked/secret.txt".into()]);
+        assert!(
+            res.is_err(),
+            "linked directory inside plugin must be rejected"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_rejects_linked_nexteda_and_linked_project_doc() -> Result<()> {
+        let outside = tempdir()?;
+        let project = tempdir()?;
+        let linked_nexteda = project.path().join(".nexteda");
+        let linked_doc = project.path().join("project.md");
+
+        #[cfg(windows)]
+        {
+            let s1 = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&linked_nexteda)
+                .arg(outside.path())
+                .status()?;
+            assert!(s1.success(), "mklink /J .nexteda failed");
+            let s2 = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&linked_doc)
+                .arg(outside.path())
+                .status()?;
+            assert!(s2.success(), "mklink /J project.md failed");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path(), &linked_nexteda)?;
+            std::os::unix::fs::symlink(outside.path(), &linked_doc)?;
+        }
+
+        // ManagedWorkspace must refuse to write through a linked .nexteda directory.
+        let open_res = ManagedWorkspace::open_or_init(project.path());
+        assert!(
+            open_res.is_err(),
+            "linked .nexteda directory must be rejected"
+        );
+        assert!(
+            !outside.path().join("lock").exists() && !outside.path().join("state.json").exists(),
+            "host must never write runtime files outside workspace via linked .nexteda"
+        );
+
+        // ReadonlyWorkspace must reject reading linked project.md instead of silently returning None.
+        let ro = ReadonlyWorkspace::open(project.path())?;
+        assert!(ro.present_docs().is_empty());
+        assert!(
+            ro.read_doc("project.md").is_err(),
+            "linked project.md must error instead of silently returning None"
+        );
         Ok(())
     }
 
