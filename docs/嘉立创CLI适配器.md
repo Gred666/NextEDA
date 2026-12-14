@@ -1035,24 +1035,24 @@ M30
 
 ### 调研与实测依据
 
-对应 [NextEDA v2 架构设计](架构设计.md)（L4）、[两层插件规范](插件规范.md)（第四节）与 [2026-12-14 全栈重审记录](REVIEWS/2026-12-14-architecture-audit.md)（决策 D1、D2、D5）：
+对应 [NextEDA v2 架构设计](架构设计.md)（L4）、[插件规范](插件规范.md)（第四节；v2 演进为 `pack` + `process` 两层活跃插件，`wasm` 保留为契约槽位）与 #228 决策 D1、D2、D5：
 
 1. **只走官方 CLI 单一入口（已本机实测 `4.1.123.e61f456f`）**：实测将 `.eprj3` 移出 `D:\LCEDA\projects` 到任意 `<project>/hardware/<board>/` 仍可经 `lceda-pro open --path`、`invoke` 写入并 `save()` 落盘（`p1.esch2` `304 B → 595 B`，原根目录零残留）；实测 `lceda-pro --mcp stdio` 在 Windows 管道返回空且缺少隔离副本/球权/回读保护，故绝不手写 `.eprj3` 源文件、绝不裸接官方 `--mcp`。
-2. **常驻标准 MCP 进程通信开销实测**：采用官方 Rust SDK [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk) `3.13.0`（Apache-2.0，与 `crates/host` 一致），本机实测暖态 stdio 往返仅 **`0.092 ms`**，可独立隔离外部软件而几乎无 IPC 负担。
-3. **官方渲染导出 API 实测查询（`lceda-pro doc api`，2026-12-14）**：
-   - `eda.sch_ManufactureData.getSvgFile(fileName?)`（自 EDA `v4.1.23`）：导出原理图 SVG（多图页返回 `.zip`）；
-   - `eda.sch_ManufactureData.getPngFile(fileName?, { width, height })`（自 EDA `v4.1.23`）：导出最高 4096 px 原理图 PNG（官方备注警示与 `getSvgFile` 多页同名 `schematic.zip`，需分别命名为 `schematic-svg` / `schematic-png` 并按 ZIP 魔数 `PK\x03\x04` 保留真实扩展名防覆盖）；
-   - `eda.pcb_ManufactureData.getPdfFile(fileName?, ...)`（自 EDA `v4.1.68`）：导出 PCB PDF。
+2. **常驻标准 MCP 进程通信开销实测**：采用官方 Rust SDK [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk) `3.13.0`（Apache-2.0，与 v2 标准 MCP 选型一致；当前主干 `crates/host` 尚未接入 `rmcp`），本机复测 debug 二进制经 Node.js stdio 客户端 5 轮×100 次 `jlceda_diff_snapshots` 往返中位数 **`0.285 ms`**（暖态 Rust 原生对照约 `0.092 ms`），可独立隔离外部软件而几乎无 IPC 负担。
+3. **官方渲染导出 API 实测查询（`lceda-pro doc api`，2026-12-14，`4.1.123.e61f456f`）**：以下 3 个接口在官方帮助中均标注 `visibility: "beta"`，现已一并纳入 `templates/v1/api.json` 静态签名基线（共 **41** 个已审查方法签名，已于 2026-12-14 通过本机只读 `current_api_matches_the_reviewed_surface` 全量复核，耗时 73.35 s 零漂移）：
+   - `eda.sch_ManufactureData.getSvgFile(fileName?)`（自 EDA `v4.1.23`，beta）：导出原理图 SVG（多图页返回 `.zip`）；
+   - `eda.sch_ManufactureData.getPngFile(fileName?, { width, height })`（自 EDA `v4.1.23`，beta）：导出最高 4096 px 原理图 PNG（官方备注警示与 `getSvgFile` 多页同名 `schematic.zip`，需分别命名为 `schematic-svg` / `schematic-png` 并按 ZIP 魔数 `PK\x03\x04` 与压缩包成员校验保留真实扩展名防覆盖）；
+   - `eda.pcb_ManufactureData.getPdfFile(fileName?, ...)`（自 EDA `v4.1.68`，beta）：导出 PCB PDF（亦可能返回 `.zip`）。
 4. **SDK 去耦合**：将 EDA 领域类型（`PartIdentity`、`SupplierRef`、`AdapterOperation`、`AdapterFailure`、`AdapterError`）迁回 `plugins/eda-jlceda/src/types.rs`，保持 `crates/plugin-sdk` 仅承接通用插件清单、权限、签名与六级证据契约。
 
 ### 关键实现
 
-- **Layer 2 标准 MCP 二进制（`nexteda-eda-jlceda`：`src/mcp.rs` + `src/main.rs`）**：提供 `jlceda_probe`、`jlceda_inspect_api_drift`、`jlceda_read_board`、`jlceda_check_design`、`jlceda_apply_changes`、`jlceda_export_manufacturing`、`jlceda_render_visuals`、`jlceda_diff_snapshots` 共 8 项工具，全部标注 `EvidenceSource::Tool` 与 `ToolAnnotations`。
-- **接入宿主工作副本并去除重复锁/账本**：新增 `Adapter::connect_ephemeral`（使用临时运行态目录，不再向用户项目写第二份 `adapter.lock` / `transactions.jsonl`）与 `Adapter::open_workcopy`（直接打开 Rust 宿主创建的隔离 `.eprj3` 工作副本并核对无重解析点与会话已关闭，不再向用户 `hardware/` 旁复制 `nexteda-*` 目录）。
-- **无破坏小版本兼容放宽（`src/process.rs` + `src/drift.rs`）**：精确匹配 `4.1.123.e61f456f` 直接放行（`ExactMatch`）；遇到 `>= 4.1.123` 的新版时自动执行全量静态 `doc api` 签名比对——仅当 `changed_signatures`、`unavailable` 与已审查方法 `unlisted` 均为空时以 `CompatibleWithWarning` 放行（写后仍强制重开回读守底线），否则阻断。
-- **双层改动对照（`src/diff.rs` + `templates/v1/render.js`）**：`compute_semantic_diff` 输出器件/放置/原理图与 PCB 网络/过孔的结构语义 Diff；`Adapter::render_visuals` 调用官方 CLI 导出原理图 SVG/PNG 与可选 PCB PDF 供桌面决策卡渲染。
+- **Layer 2 标准 MCP 二进制（`nexteda-eda-jlceda`：`src/mcp.rs` + `src/main.rs`）**：提供 `jlceda_probe`、`jlceda_inspect_api_drift`、`jlceda_read_board`、`jlceda_check_design`、`jlceda_apply_changes`、`jlceda_export_manufacturing`、`jlceda_render_visuals`、`jlceda_diff_snapshots` 共 8 项工具，全部标注 `EvidenceSource::Tool` 与 `ToolAnnotations`（写入输出文件的 `jlceda_render_visuals` 与 `jlceda_export_manufacturing` 均为 `readOnlyHint: false`），校验参数白名单并串行化 CLI 调用；`jlceda_read_board` 复用单次 `observe()` 读取、`jlceda_apply_changes` 复用写后强制重开回读结果，错误统一以 `structured_error` 返回（`OutcomeUnknown` 保留 `status: "unknown_outcome"`、`doNotReplay: true` 与附带 `Observation` 摘要）。
+- **接入宿主工作副本并去除重复锁/账本**：新增 `Adapter::connect_ephemeral`（使用临时运行态目录，不再向用户项目写第二份 `adapter.lock` / `transactions.jsonl`）与 `Adapter::open_workcopy`（直接打开 Rust 宿主创建的隔离单清单 `.eprj3` 工作副本，严格拒绝相对路径、`..` 穿越、符号链接/重解析点祖先目录及多 `.eprj3` 混杂目录，不再向用户 `hardware/` 旁复制 `nexteda-*` 目录）。
+- **无破坏小版本兼容放宽（`src/process.rs` + `src/drift.rs` + `src/session.rs` + `templates/v1/target.js`）**：精确匹配 `4.1.123.e61f456f` 直接放行（`ExactMatch`）；遇到 `>= 4.1.123` 的新版时自动执行全量 41 项静态 `doc api` 签名比对——仅当 `changed_signatures`、`unavailable` 与已审查类方法 `unlisted` 均为空时以 `CompatibleWithWarning` 放行，并在 `session.rs` 与 `target.js` 中按点边界精确核对已验证版本（拒绝 `4.1.12` 截断前缀误匹配；写后仍强制重开回读守底线），否则阻断。
+- **双层改动对照（`src/diff.rs` + `src/export.rs` + `templates/v1/render.js`）**：`compute_semantic_diff` 输出器件（含 `supplier`/`subPart`）、放置、原理图与 PCB 网络、过孔（含 `viasModified`）的确定性语义 Diff，并对 `1e-9` 浮点抖动与非对象/非字符串异常载荷做边界保护；`Adapter::render_visuals` 通过 `openDoc` 轻量切换页签导出渲染图，建目录前先校验输出路径不落入工程树且非符号链接/重解析点，核验单页 SVG/PNG/PDF 魔数与多页 ZIP 成员后原子落盘。
 
 ### 验证范围与未验证边界
 
-- **已验证（离线 + 真实跨进程 stdio MCP）**：`cargo test --locked` 全绿（含 `diff::tests` 语义 Diff、`api_drift.rs` 3 类版本兼容矩阵：破坏性缺失拒载 / 无破坏 `4.1.124` 告警放行 / `importChanges` 签名变动拒载、`mcp_server.rs` 真实 `nexteda-eda-jlceda mcp` 子进程往返、`nexteda-host plugins plugins` 清单 SHA-256 校验与 `node --test plugins/eda-jlceda/tests/single_units.cjs`）。
-- **未验证**：新版真实嘉立创安装包（如未来 `4.1.124`）的实机联调，以及 `render.js` 在真实多图页原理图上的实机 PNG/SVG 导出（后续在带真实客户端环境用 `--ignored` 复测留证）。
+- **已验证（离线 + 跨进程 stdio MCP + 本机只读 `doc api`）**：`cargo fmt --all -- --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked`（含 `diff::tests`、`process::tests`、`drift::tests`、`export::tests`、`project::tests`、`api_drift.rs` 与 `mcp_server.rs` 真实 `nexteda-eda-jlceda mcp` 子进程全链路）、`nexteda-host plugins plugins` 清单 SHA-256 校验、`node --test plugins/eda-jlceda/tests/single_units.cjs`（6 项模板单测），以及本机 `4.1.123.e61f456f` 实机只读 `current_api_matches_the_reviewed_surface`（41 项签名零漂移，73.35 s）。
+- **未验证**：新版真实嘉立创安装包（如未来 `4.1.124` 或大版本 `5.x`）的实机联调、`render.js` 在真实单页/多图页原理图与 PCB 上的实机渲染导出、国际版及 macOS/Linux 真机运行（后续在对应客户端环境用 `--ignored` 复测留证）。

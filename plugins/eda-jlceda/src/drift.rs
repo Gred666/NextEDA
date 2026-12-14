@@ -222,4 +222,104 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn api_baseline_covers_all_template_direct_eda_calls() -> Result<()> {
+        let baseline: Baseline = serde_json::from_str(include_str!("../templates/v1/api.json"))?;
+        let templates: &[(&str, &str)] = &[
+            ("check.js", include_str!("../templates/v1/check.js")),
+            ("common.js", include_str!("../templates/v1/common.js")),
+            ("create.js", include_str!("../templates/v1/create.js")),
+            ("edit.js", include_str!("../templates/v1/edit.js")),
+            ("export.js", include_str!("../templates/v1/export.js")),
+            ("render.js", include_str!("../templates/v1/render.js")),
+            ("target.js", include_str!("../templates/v1/target.js")),
+        ];
+        let mut missing = Vec::new();
+        for (file, source) in templates {
+            let mut rest = *source;
+            while let Some(idx) = rest.find("eda.") {
+                rest = &rest[idx + 4..];
+                let field_len = rest
+                    .bytes()
+                    .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                    .count();
+                let (field, after_field) = rest.split_at(field_len);
+                let Some(after_dot) = after_field.strip_prefix('.') else {
+                    continue;
+                };
+                let method_len = after_dot
+                    .bytes()
+                    .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                    .count();
+                let method = &after_dot[..method_len];
+                if field.is_empty() || method.is_empty() {
+                    continue;
+                }
+                let Some((prefix, tail)) = field.split_once('_') else {
+                    continue;
+                };
+                let class = format!("{}_{}", prefix.to_ascii_uppercase(), tail);
+                let key = format!("{class}.{method}");
+                if !baseline.signatures.contains_key(&key) {
+                    missing.push(format!("{file}: {key}"));
+                }
+                if !baseline
+                    .classes
+                    .get(&class)
+                    .is_some_and(|methods| methods.contains(method))
+                {
+                    missing.push(format!("{file}: class list missing {key}"));
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "api.json baseline is missing template calls: {missing:?}"
+        );
+        // Every reviewed signature must belong to a class tracked in baseline.classes.
+        for key in baseline.signatures.keys() {
+            let (class, method) = key.split_once('.').context("invalid signature key")?;
+            assert!(
+                baseline
+                    .classes
+                    .get(class)
+                    .is_some_and(|methods| methods.contains(method)),
+                "signature {key} not present in baseline.classes"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn is_breaking_distinguishes_catalog_only_signatures_unavailable_and_unlisted_methods() {
+        let clean = ApiDrift {
+            baseline: "JLCEDA Pro 4.1.123.e61f456f".into(),
+            client: "JLCEDA Pro 4.1.124.compat".into(),
+            catalog_only: false,
+            added: Names::from(["NewType".into(), "PCB_Document.newMethod".into()]),
+            unlisted: Names::from(["UnusedTopLevelType".into()]),
+            changed_signatures: Names::new(),
+            unavailable: Names::new(),
+        };
+        assert!(!clean.is_breaking());
+
+        let mut catalog_only = clean.clone();
+        catalog_only.catalog_only = true;
+        assert!(catalog_only.is_breaking());
+
+        let mut changed = clean.clone();
+        changed
+            .changed_signatures
+            .insert("PCB_Document.importChanges".into());
+        assert!(changed.is_breaking());
+
+        let mut unavailable = clean.clone();
+        unavailable.unavailable.insert("SCH_Document".into());
+        assert!(unavailable.is_breaking());
+
+        let mut unlisted_method = clean;
+        unlisted_method.unlisted.insert("PCB_Document.save".into());
+        assert!(unlisted_method.is_breaking());
+    }
 }

@@ -85,14 +85,50 @@ fn discover(explicit: Option<&Path>) -> Result<PathBuf> {
     Ok(found.pop_first().unwrap())
 }
 
-fn parse_semver(build: &str) -> Result<[u32; 3]> {
-    let semver = build
-        .split('.')
-        .take(3)
-        .map(str::parse::<u32>)
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    ensure!(semver.len() == 3, "malformed CLI build {build}");
-    Ok([semver[0], semver[1], semver[2]])
+pub(crate) fn parse_semver(build: &str) -> Result<[u32; 3]> {
+    let parts: Vec<&str> = build.split('.').collect();
+    ensure!(
+        parts.len() == 3 || parts.len() == 4,
+        "malformed CLI build {build}"
+    );
+    let mut semver = [0u32; 3];
+    for (slot, seg) in semver.iter_mut().zip(&parts[..3]) {
+        ensure!(
+            !seg.is_empty()
+                && seg.bytes().all(|b| b.is_ascii_digit())
+                && (seg.len() == 1 || !seg.starts_with('0')),
+            "malformed CLI build {build}"
+        );
+        *slot = seg.parse::<u32>()?;
+    }
+    if let Some(tag) = parts.get(3) {
+        ensure!(
+            !tag.is_empty()
+                && tag
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
+            "malformed CLI build {build}"
+        );
+    }
+    Ok(semver)
+}
+
+pub(crate) fn editor_semver(build: &str) -> Result<String> {
+    let [major, minor, patch] = parse_semver(build)?;
+    Ok(format!("{major}.{minor}.{patch}"))
+}
+
+/// Match an editor runtime version against a verified CLI build string.
+/// Accepts either exact `cli_build` (e.g. `4.1.123.e61f456f`) or its exact 3-part semver
+/// (`4.1.123`), never a truncated prefix such as `4.1.12` or `4.1`.
+pub(crate) fn runtime_version_matches(cli_build: &str, editor_ver: &str) -> bool {
+    if editor_ver.is_empty() {
+        return false;
+    }
+    if editor_ver == cli_build {
+        return true;
+    }
+    editor_semver(cli_build).is_ok_and(|semver| editor_ver == semver)
 }
 
 fn version(help: &str) -> Result<&str> {
@@ -443,6 +479,63 @@ mod tests {
         assert!(version("JLCEDA Pro 4.1.99.x").is_err());
         assert!(version("Other 5.0.0").is_err());
         assert!(version("\r\nEasyEDA Pro 4.1.118.a\nUsage").is_ok());
+    }
+
+    #[test]
+    fn parse_semver_rejects_malformed_builds_and_accepts_valid() {
+        for valid in [
+            "4.1.123",
+            "4.1.123.e61f456f",
+            "4.1.124.compat-01_a",
+            "4.2.0.rc1",
+        ] {
+            assert!(
+                parse_semver(valid).is_ok(),
+                "expected valid build {valid:?}"
+            );
+        }
+        for malformed in [
+            "4.1",
+            "4.1.123.",
+            "4.1.123..x",
+            "+4.1.123.x",
+            "04.1.123.x",
+            "4.1.123.a b",
+            "4.1.123.a.b",
+            "4.1.123.a/b",
+        ] {
+            assert!(
+                parse_semver(malformed).is_err(),
+                "malformed build {malformed:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn runtime_version_matches_enforces_exact_or_semver_boundary() {
+        assert!(runtime_version_matches("4.1.123.e61f456f", "4.1.123"));
+        assert!(runtime_version_matches(
+            "4.1.123.e61f456f",
+            "4.1.123.e61f456f"
+        ));
+        assert!(runtime_version_matches("4.1.124.compat01", "4.1.124"));
+        for bad in [
+            "",
+            "4",
+            "4.1",
+            "4.1.1",
+            "4.1.12",
+            "4.1.123.",
+            "4.1.123.e61f",
+            "4.1.123.other",
+            "4.1.124",
+            "04.1.123",
+        ] {
+            assert!(
+                !runtime_version_matches("4.1.123.e61f456f", bad),
+                "unexpected match for {bad:?}"
+            );
+        }
     }
     #[test]
     fn require_process_and_envelope_success() {

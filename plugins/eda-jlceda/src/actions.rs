@@ -160,6 +160,17 @@ impl Adapter {
     /// Consumes the working copy. Only a verified transaction returns a deliverable handle.
     /// Downcast failures to `AdapterError` for recovery; do not parse CLI diagnostics or retry.
     pub fn apply(&mut self, project: Project, changes: &[Change]) -> Result<Project> {
+        self.apply_with_readback(project, changes)
+            .map(|(project, _)| project)
+    }
+
+    /// Same as `apply`, also returning the verified post-write reopen readback snapshot so callers
+    /// (such as MCP `jlceda_apply_changes`) do not need a redundant second CLI read session.
+    pub(crate) fn apply_with_readback(
+        &mut self,
+        project: Project,
+        changes: &[Change],
+    ) -> Result<(Project, Value)> {
         let args = prepare(&project.target, changes)?;
         let op = uuid::Uuid::new_v4().to_string();
         self.record(
@@ -177,7 +188,12 @@ impl Adapter {
         self.execute_edit(project, args, &op).map_err(uncertain)
     }
 
-    fn execute_edit(&mut self, mut project: Project, args: Value, op: &str) -> Result<Project> {
+    fn execute_edit(
+        &mut self,
+        mut project: Project,
+        args: Value,
+        op: &str,
+    ) -> Result<(Project, Value)> {
         let result = self.action(
             &project,
             "edit",
@@ -195,7 +211,7 @@ impl Adapter {
             "readError": actual.as_ref().err().map(|e| format!("{e:#}")),
             "writeError": result.as_ref().err().map(|e| format!("{e:#}")),
         }));
-        match (result, actual) {
+        let observed = match (result, actual) {
             (write, Ok(observed)) if logged.is_ok() && write.as_ref().ok() != Some(&observed) => {
                 let error = write.err().unwrap_or_else(|| {
                     anyhow::anyhow!(
@@ -211,12 +227,10 @@ impl Adapter {
                     observed,
                 ));
             }
-            (write, read) => {
-                reconcile(write, read, logged)?;
-            }
-        }
+            (write, read) => reconcile(write, read, logged)?.1,
+        };
         self.record(json!({"event":"verified","op":op}))?;
-        Ok(project)
+        Ok((project, observed))
     }
 }
 

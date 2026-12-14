@@ -165,6 +165,176 @@ fn non_breaking_newer_minor_build_connects_with_warning_when_signatures_match() 
 }
 
 #[test]
+fn project_roots_rejects_truncated_version_prefix() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = r##"
+        fn main() {
+            let args: Vec<_> = std::env::args().skip(1).collect();
+            if args == ["--help"] {
+                println!("JLCEDA Pro 4.1.123.e61f456f");
+            } else if args == ["doctor"] {
+                println!("{}", r#"{"ok":true,"value":{"connected":true,"versionMatch":true,"bridgeVersion":"4.1.123.e61f456f","endpoint":"127.0.0.1:9002"}}"#);
+            } else if args == ["mode", "query"] {
+                println!("{}", r#"{"ok":true,"value":{"mode":"HALF_OFFLINE"}}"#);
+            } else if args == ["session", "list"] {
+                println!("{}", r#"{"ok":true,"value":[]}"#);
+            } else if args.first().map(String::as_str) == Some("open") {
+                println!("{}", r#"{"ok":true,"value":{"sessionId":"s1","renderId":1,"headless":true}}"#);
+            } else if args.first().map(String::as_str) == Some("invoke") {
+                // Deliberately report truncated prefix "4.1.12" that used to pass cli.build.starts_with(ver)!
+                println!("{}", r#"{"ok":true,"value":{"version":"4.1.12","roots":["D:/LCEDA/projects"]}}"#);
+            } else if args.first().map(String::as_str) == Some("session") {
+                println!("{}", r#"{"ok":true,"value":{"sessionId":"s1","status":"closed"}}"#);
+            } else {
+                std::process::exit(1);
+            }
+        }
+    "##;
+    let exe = compile_mock_cli(dir.path(), "fixture_prefix", mock)?;
+    let mut adapter = Adapter::connect_ephemeral(Some(&exe))?;
+    let err = adapter
+        .project_roots()
+        .expect_err("truncated version prefix 4.1.12 must not match 4.1.123.e61f456f");
+    assert!(
+        format!("{err:#}").contains("unexpected editor runtime"),
+        "unexpected error: {err:#}"
+    );
+    Ok(())
+}
+
+#[test]
+fn open_workcopy_rejects_relative_symlink_junction_non_eprj3_and_multi_eprj3() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let mock = r##"
+        fn main() {
+            let args: Vec<_> = std::env::args().skip(1).collect();
+            if args == ["--help"] {
+                println!("JLCEDA Pro 4.1.123.e61f456f");
+            } else if args == ["doctor"] {
+                println!("{}", r#"{"ok":true,"value":{"connected":true,"versionMatch":true,"bridgeVersion":"4.1.123.e61f456f","endpoint":"127.0.0.1:9003"}}"#);
+            } else if args == ["mode", "query"] {
+                println!("{}", r#"{"ok":true,"value":{"mode":"HALF_OFFLINE"}}"#);
+            } else if args == ["session", "list"] {
+                println!("{}", r#"{"ok":true,"value":[]}"#);
+            } else if args.first().map(String::as_str) == Some("open") {
+                let path = args.iter().skip_while(|a| *a != "--path").nth(1).cloned().unwrap_or_default();
+                println!("{{\"ok\":true,\"value\":{{\"sessionId\":\"s1\",\"renderId\":1,\"headless\":true,\"path\":\"{}\"}}}}", path.replace('\\', "\\\\"));
+            } else if args.first().map(String::as_str) == Some("invoke") {
+                println!("{}", r#"{"ok":true,"value":{"projectId":"p1","board":"Board1","page":"pg1","pcb":"pcb1","schematic":"sch1","schematicName":"Schematic1","pageName":"Page1"}}"#);
+            } else if args.first().map(String::as_str) == Some("session") {
+                println!("{}", r#"{"ok":true,"value":{"sessionId":"s1","status":"closed"}}"#);
+            } else {
+                std::process::exit(1);
+            }
+        }
+    "##;
+    let exe = compile_mock_cli(&root, "fixture_workcopy", mock)?;
+    let mut adapter = Adapter::connect_ephemeral(Some(&exe))?;
+
+    // Valid isolated workcopy directory with 1 manifest.
+    let good_dir = root.join("good_board");
+    std::fs::create_dir_all(&good_dir)?;
+    let good_manifest = good_dir.join("good_board.eprj3");
+    std::fs::write(&good_manifest, b"{}")?;
+
+    // 1. Relative path must be rejected (even if we point to a real file via Cargo.toml or relative).
+    let rel_err = adapter
+        .open_workcopy(std::path::Path::new("Cargo.toml"), None)
+        .err()
+        .expect("relative path must be rejected");
+    assert!(
+        rel_err.to_string().contains("absolute"),
+        "expected absolute path rejection, got: {rel_err:#}"
+    );
+
+    // 2. ParentDir (`..`) traversal inside absolute path (both normal and Windows verbatim strings) must be rejected.
+    let traversal = PathBuf::from(format!(
+        "{}{}..{}good_board{}good_board.eprj3",
+        good_dir.display(),
+        std::path::MAIN_SEPARATOR,
+        std::path::MAIN_SEPARATOR,
+        std::path::MAIN_SEPARATOR
+    ));
+    let trav_err = adapter
+        .open_workcopy(&traversal, None)
+        .err()
+        .expect("parent-dir traversal must be rejected");
+    assert!(
+        trav_err.to_string().contains("traversal") || trav_err.to_string().contains(".."),
+        "expected traversal rejection, got: {trav_err:#}"
+    );
+
+    // 3. Non-.eprj3 file must be rejected.
+    let not_eprj = root.join("other.json");
+    std::fs::write(&not_eprj, b"{}")?;
+    assert!(adapter.open_workcopy(&not_eprj, None).is_err());
+
+    // 4. Directory named foo.eprj3 must be rejected.
+    let dir_eprj = root.join("dir_as.eprj3");
+    std::fs::create_dir_all(&dir_eprj)?;
+    assert!(adapter.open_workcopy(&dir_eprj, None).is_err());
+
+    // 5. Multiple .eprj3 manifests in same directory must be rejected.
+    let multi_dir = root.join("multi_board");
+    std::fs::create_dir_all(&multi_dir)?;
+    let m1 = multi_dir.join("a.eprj3");
+    let m2 = multi_dir.join("b.eprj3");
+    std::fs::write(&m1, b"{}")?;
+    std::fs::write(&m2, b"{}")?;
+    let multi_err = adapter
+        .open_workcopy(&m1, None)
+        .err()
+        .expect("directory with multiple .eprj3 manifests must be rejected");
+    assert!(
+        multi_err.to_string().contains("isolated") || multi_err.to_string().contains("multiple"),
+        "expected multi-eprj3 rejection, got: {multi_err:#}"
+    );
+
+    // 6. Parent directory is a symlink / Windows NTFS junction pointing to `good_dir` -> must be rejected!
+    let link_parent = root.join("linked_parent");
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &link_parent.to_string_lossy(),
+                &good_dir.to_string_lossy(),
+            ])
+            .stdout(std::process::Stdio::null())
+            .status()?;
+        anyhow::ensure!(status.success(), "mklink /J failed");
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&good_dir, &link_parent)?;
+    }
+    let linked_manifest = link_parent.join("good_board.eprj3");
+    let link_res = adapter.open_workcopy(&linked_manifest, None);
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "rmdir", &link_parent.to_string_lossy()])
+            .stdout(std::process::Stdio::null())
+            .status();
+    }
+    let link_err = link_res
+        .err()
+        .expect("workcopy behind symlink/junction parent directory must be rejected");
+    assert!(
+        link_err.to_string().contains("symlink") || link_err.to_string().contains("reparse"),
+        "expected symlink/reparse rejection, got: {link_err:#}"
+    );
+
+    // 7. Valid single-manifest workcopy succeeds.
+    let opened = adapter.open_workcopy(&good_manifest, Some("Board1"))?;
+    assert_eq!(opened.board(), "Board1");
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires the pinned JLCEDA desktop CLI; reads static help only"]
 fn current_api_matches_the_reviewed_surface() -> Result<()> {
     let state = tempfile::tempdir()?;

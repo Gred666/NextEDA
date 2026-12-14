@@ -166,7 +166,7 @@ impl Adapter {
                 .filter(|v| !v.is_empty())
                 .context("editor returned missing version")?;
             ensure!(
-                cli.build.starts_with(ver),
+                crate::process::runtime_version_matches(&cli.build, ver),
                 "unexpected editor runtime {ver} for CLI build {}",
                 cli.build
             );

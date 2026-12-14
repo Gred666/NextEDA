@@ -8,25 +8,28 @@
 //!   drift-verified minor-version compatibility, and dual semantic + visual diff output.
 
 use crate::diff::compute_semantic_diff;
-use crate::{Adapter, AdapterError, Change};
-use anyhow::{Context, Result, anyhow};
+use crate::{Adapter, AdapterError, Change, CompatibilityStatus, Observation};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::EvidenceSource;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
+    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
     ToolAnnotations,
 };
 use rmcp::service::{RequestContext, RoleServer, ServiceExt};
 use rmcp::{ErrorData as McpError, object};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
 pub struct JlcedaMcpServer {
     cli_override: Option<Arc<PathBuf>>,
     tools: Arc<Vec<Tool>>,
+    /// Serializes CLI-backed tool dispatches within this server process so concurrent
+    /// MCP requests cannot collide on the same local JLCEDA daemon or workcopy.
+    cli_lock: Arc<Mutex<()>>,
 }
 
 impl JlcedaMcpServer {
@@ -34,6 +37,7 @@ impl JlcedaMcpServer {
         Self {
             cli_override: cli_override.map(Arc::new),
             tools: Arc::new(Self::tools_catalog()),
+            cli_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -129,7 +133,7 @@ impl JlcedaMcpServer {
                     },
                     "additionalProperties": false
                 }),
-                true,
+                false,
                 false,
             ),
             tool_def(
@@ -151,19 +155,32 @@ impl JlcedaMcpServer {
     }
 
     fn dispatch_blocking(&self, name: &str, args: Value) -> Result<Value> {
+        if name == "jlceda_diff_snapshots" {
+            reject_unknown_keys(&args, &["before", "after"])?;
+            let before = args
+                .get("before")
+                .filter(|v| v.is_object())
+                .context("missing object \"before\"")?;
+            let after = args
+                .get("after")
+                .filter(|v| v.is_object())
+                .context("missing object \"after\"")?;
+            let diff = compute_semantic_diff(before, after);
+            return Ok(json!({
+                "source": EvidenceSource::Tool,
+                "empty": diff.is_empty(),
+                "diff": diff,
+            }));
+        }
+
+        let _guard = self
+            .cli_lock
+            .lock()
+            .map_err(|_| anyhow!("JLCEDA CLI mutex poisoned after worker panic"))?;
         let exe = self.cli_override.as_deref().map(PathBuf::as_path);
         match name {
-            "jlceda_diff_snapshots" => {
-                let before = args.get("before").context("missing object \"before\"")?;
-                let after = args.get("after").context("missing object \"after\"")?;
-                let diff = compute_semantic_diff(before, after);
-                Ok(json!({
-                    "source": EvidenceSource::Tool,
-                    "empty": diff.is_empty(),
-                    "diff": diff,
-                }))
-            }
             "jlceda_inspect_api_drift" => {
+                reject_unknown_keys(&args, &[])?;
                 let report = Adapter::inspect_api_ephemeral(exe)?;
                 Ok(json!({
                     "source": EvidenceSource::Tool,
@@ -172,6 +189,7 @@ impl JlcedaMcpServer {
                 }))
             }
             "jlceda_probe" => {
+                reject_unknown_keys(&args, &[])?;
                 let cli = Adapter::connect_ephemeral(exe)?;
                 Ok(json!({
                     "source": EvidenceSource::Tool,
@@ -181,47 +199,62 @@ impl JlcedaMcpServer {
                 }))
             }
             "jlceda_read_board" => {
+                reject_unknown_keys(&args, &["workcopyManifest", "board"])?;
                 let manifest = required_str(&args, "workcopyManifest")?;
-                let board = args.get("board").and_then(Value::as_str);
+                let board = optional_str(&args, "board")?;
                 let mut cli = Adapter::connect_ephemeral(exe)?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
-                let snapshot = cli.read(&project)?;
+                // Single checked read provides snapshot, revision, and provenance digest together.
                 let obs = cli.observe(&project)?;
                 Ok(json!({
                     "source": EvidenceSource::Tool,
                     "build": cli.build(),
+                    "compatibility": compatibility_summary(cli.compatibility()),
                     "board": project.board(),
                     "digest": obs.digest(),
                     "revision": obs.revision(),
-                    "snapshot": snapshot,
+                    "snapshot": obs.raw(),
                 }))
             }
             "jlceda_check_design" => {
+                reject_unknown_keys(&args, &["workcopyManifest", "board"])?;
                 let manifest = required_str(&args, "workcopyManifest")?;
-                let board = args.get("board").and_then(Value::as_str);
+                let board = optional_str(&args, "board")?;
                 let mut cli = Adapter::connect_ephemeral(exe)?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
                 let checks = cli.check_design(&project)?;
                 Ok(json!({
                     "source": EvidenceSource::Tool,
                     "build": cli.build(),
+                    "compatibility": compatibility_summary(cli.compatibility()),
                     "board": project.board(),
                     "checks": checks,
                 }))
             }
             "jlceda_apply_changes" => {
+                reject_unknown_keys(
+                    &args,
+                    &["workcopyManifest", "board", "changes", "renderDir"],
+                )?;
                 let manifest = required_str(&args, "workcopyManifest")?;
-                let board = args.get("board").and_then(Value::as_str);
+                let board = optional_str(&args, "board")?;
                 let changes: Vec<Change> = serde_json::from_value(
                     args.get("changes")
                         .cloned()
                         .context("missing array \"changes\"")?,
                 )
                 .context("invalid JLCEDA changes array")?;
-                let render_dir = args.get("renderDir").and_then(Value::as_str);
+                let render_dir = optional_str(&args, "renderDir")?;
 
                 let mut cli = Adapter::connect_ephemeral(exe)?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
+                // Validate renderDir (and both before/after subdirs) BEFORE touching disk or dispatching writes.
+                if let Some(dir) = render_dir {
+                    let base = Path::new(dir);
+                    project.validate_output_path(base)?;
+                    project.validate_output_path(&base.join("before"))?;
+                    project.validate_output_path(&base.join("after"))?;
+                }
                 let before_snapshot = cli.read(&project)?;
                 let before_visuals = match render_dir {
                     Some(dir) => {
@@ -230,45 +263,47 @@ impl JlcedaMcpServer {
                     None => None,
                 };
 
-                match cli.apply(project, &changes) {
-                    Ok(updated) => {
-                        let after_snapshot = cli.read(&updated)?;
-                        let semantic_diff =
-                            compute_semantic_diff(&before_snapshot, &after_snapshot);
-                        let after_visuals = match render_dir {
-                            Some(dir) => {
-                                Some(cli.render_visuals(&updated, &Path::new(dir).join("after"))?)
+                // Preserve AdapterError (including OutcomeUnknown) and attached Observation directly.
+                let (updated, after_snapshot) = cli.apply_with_readback(project, &changes)?;
+                let semantic_diff = compute_semantic_diff(&before_snapshot, &after_snapshot);
+                let mut visuals_warning = None;
+                let after_visuals = match render_dir {
+                    Some(dir) => {
+                        match cli.render_visuals(&updated, &Path::new(dir).join("after")) {
+                            Ok(artifacts) => Some(artifacts),
+                            Err(e) => {
+                                // Never fail a verified post-write edit due to optional visual rendering,
+                                // which could mislead callers into replaying an already-applied edit.
+                                visuals_warning = Some(format!(
+                                    "post-apply visual render failed after verified edit: {e:#}"
+                                ));
+                                None
                             }
-                            None => None,
-                        };
-                        Ok(json!({
-                            "source": EvidenceSource::Tool,
-                            "status": "verified",
-                            "build": cli.build(),
-                            "board": updated.board(),
-                            "semanticDiff": semantic_diff,
-                            "visuals": {
-                                "before": before_visuals,
-                                "after": after_visuals,
-                            },
-                        }))
-                    }
-                    Err(err) => {
-                        if let Some(AdapterError::OutcomeUnknown(failure)) =
-                            err.downcast_ref::<AdapterError>()
-                        {
-                            anyhow::bail!(
-                                "outcome_unknown ({}): {err:#}; inspect workcopy before retrying — never silently replay",
-                                failure.message
-                            );
                         }
-                        Err(err)
                     }
+                    None => None,
+                };
+                let mut payload = json!({
+                    "source": EvidenceSource::Tool,
+                    "status": "verified",
+                    "build": cli.build(),
+                    "compatibility": compatibility_summary(cli.compatibility()),
+                    "board": updated.board(),
+                    "semanticDiff": semantic_diff,
+                    "visuals": {
+                        "before": before_visuals,
+                        "after": after_visuals,
+                    },
+                });
+                if let Some(warning) = visuals_warning {
+                    payload["visualsWarning"] = json!(warning);
                 }
+                Ok(payload)
             }
             "jlceda_export_manufacturing" => {
+                reject_unknown_keys(&args, &["workcopyManifest", "board", "outputDir"])?;
                 let manifest = required_str(&args, "workcopyManifest")?;
-                let board = args.get("board").and_then(Value::as_str);
+                let board = optional_str(&args, "board")?;
                 let output_dir = required_str(&args, "outputDir")?;
                 let mut cli = Adapter::connect_ephemeral(exe)?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
@@ -276,14 +311,16 @@ impl JlcedaMcpServer {
                 Ok(json!({
                     "source": EvidenceSource::Tool,
                     "build": cli.build(),
+                    "compatibility": compatibility_summary(cli.compatibility()),
                     "board": project.board(),
-                    "outputDir": exported_dir.to_string_lossy().replace('\\', "/"),
+                    "outputDir": crate::project::cli_path(&exported_dir)?,
                     "files": ["design.asc", "bom.csv", "positions.csv", "gerber.zip"],
                 }))
             }
             "jlceda_render_visuals" => {
+                reject_unknown_keys(&args, &["workcopyManifest", "board", "outputDir"])?;
                 let manifest = required_str(&args, "workcopyManifest")?;
-                let board = args.get("board").and_then(Value::as_str);
+                let board = optional_str(&args, "board")?;
                 let output_dir = required_str(&args, "outputDir")?;
                 let mut cli = Adapter::connect_ephemeral(exe)?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
@@ -291,11 +328,12 @@ impl JlcedaMcpServer {
                 Ok(json!({
                     "source": EvidenceSource::Tool,
                     "build": cli.build(),
+                    "compatibility": compatibility_summary(cli.compatibility()),
                     "board": project.board(),
                     "visuals": visuals,
                 }))
             }
-            other => anyhow::bail!("unknown JLCEDA tool {other:?}"),
+            other => bail!("unknown JLCEDA tool {other:?}"),
         }
     }
 }
@@ -352,11 +390,78 @@ impl ServerHandler for JlcedaMcpServer {
 
             match outcome {
                 Ok(val) => Ok(CallToolResult::structured(val).into()),
-                Err(err) => {
-                    Ok(CallToolResult::error(vec![ContentBlock::text(format!("{err:#}"))]).into())
-                }
+                Err(err) => Ok(tool_error_result(err).into()),
             }
         }
+    }
+}
+
+fn tool_error_result(err: anyhow::Error) -> CallToolResult {
+    let observation = err.downcast_ref::<Observation>().map(|obs| {
+        json!({
+            "digest": obs.digest(),
+            "revision": obs.revision(),
+            "operation": obs.operation(),
+        })
+    });
+    let mut payload = match err.downcast_ref::<AdapterError>() {
+        Some(AdapterError::OutcomeUnknown(failure)) => json!({
+            "source": EvidenceSource::Tool,
+            "status": "unknown_outcome",
+            "errorKind": "outcome_unknown",
+            "doNotReplay": true,
+            "operation": failure.operation,
+            "message": failure.message,
+            "detail": format!("{err:#}"),
+        }),
+        Some(AdapterError::Unsupported(failure)) => json!({
+            "source": EvidenceSource::Tool,
+            "status": "unsupported",
+            "errorKind": "unsupported",
+            "doNotReplay": false,
+            "operation": failure.operation,
+            "message": failure.message,
+            "detail": format!("{err:#}"),
+        }),
+        Some(AdapterError::Failed(failure)) => json!({
+            "source": EvidenceSource::Tool,
+            "status": "failed",
+            "errorKind": "failed",
+            "doNotReplay": false,
+            "operation": failure.operation,
+            "message": failure.message,
+            "detail": format!("{err:#}"),
+        }),
+        None => json!({
+            "source": EvidenceSource::Tool,
+            "status": "failed",
+            "errorKind": "failed",
+            "doNotReplay": false,
+            "message": format!("{err:#}"),
+        }),
+    };
+    if let Some(obs) = observation {
+        payload["observation"] = obs;
+    }
+    CallToolResult::structured_error(payload)
+}
+
+fn compatibility_summary(compat: &CompatibilityStatus) -> Value {
+    match compat {
+        CompatibilityStatus::ExactMatch { build } => json!({
+            "status": "exact_match",
+            "build": build,
+        }),
+        CompatibilityStatus::CompatibleWithWarning {
+            build,
+            baseline,
+            drift,
+        } => json!({
+            "status": "compatible_with_warning",
+            "build": build,
+            "baseline": baseline,
+            "addedCount": drift.added.len(),
+        }),
     }
 }
 
@@ -398,8 +503,30 @@ fn tool_def(
     tool
 }
 
+fn reject_unknown_keys(args: &Value, allowed: &[&str]) -> Result<()> {
+    let map = args
+        .as_object()
+        .context("tool arguments must be an object")?;
+    for key in map.keys() {
+        ensure!(
+            allowed.contains(&key.as_str()),
+            "unexpected parameter {key:?}; allowed parameters: {allowed:?}"
+        );
+    }
+    Ok(())
+}
+
 fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
-        .with_context(|| format!("missing string parameter {key:?}"))
+        .filter(|s| !s.trim().is_empty())
+        .with_context(|| format!("missing non-empty string parameter {key:?}"))
+}
+
+fn optional_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.as_str())),
+        Some(_) => bail!("optional parameter {key:?} must be a non-empty string"),
+    }
 }

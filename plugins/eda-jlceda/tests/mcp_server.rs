@@ -1,6 +1,8 @@
 use anyhow::{Context, Result};
+use base64::Engine;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 struct McpClient {
@@ -12,8 +14,16 @@ struct McpClient {
 
 impl McpClient {
     fn spawn() -> Result<Self> {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_nexteda-eda-jlceda"))
-            .arg("mcp")
+        Self::spawn_with_cli(None)
+    }
+
+    fn spawn_with_cli(cli: Option<&Path>) -> Result<Self> {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexteda-eda-jlceda"));
+        cmd.arg("mcp");
+        if let Some(path) = cli {
+            cmd.arg("--cli").arg(path);
+        }
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -27,6 +37,19 @@ impl McpClient {
             stdout,
             next_id: 1,
         })
+    }
+
+    fn init(&mut self) -> Result<Value> {
+        let init = self.request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "eda-mcp-test", "version": "0.1.0" }
+            }),
+        )?;
+        self.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))?;
+        Ok(init)
     }
 
     fn send(&mut self, msg: &Value) -> Result<()> {
@@ -61,27 +84,31 @@ impl McpClient {
     }
 }
 
+fn compile_mock_cli(dir: &Path, name: &str, code: &str) -> Result<PathBuf> {
+    let source = dir.join(format!("{name}.rs"));
+    let exe = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&source, code)?;
+    let ok = Command::new("rustc")
+        .arg(&source)
+        .arg("-o")
+        .arg(&exe)
+        .status()?
+        .success();
+    anyhow::ensure!(ok, "rustc failed to compile mock CLI {name}");
+    Ok(exe)
+}
+
 #[test]
 fn jlceda_mcp_stdio_lists_tools_and_computes_semantic_diff() -> Result<()> {
     let mut client = McpClient::spawn()?;
-    let init = client.request(
-        "initialize",
-        json!({
-            "protocolVersion": "2025-06-18",
-            "capabilities": {},
-            "clientInfo": { "name": "eda-mcp-test", "version": "0.1.0" }
-        }),
-    )?;
+    let init = client.init()?;
     assert_eq!(init["result"]["serverInfo"]["name"], "nexteda-eda-jlceda");
-    client.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))?;
 
     let listed = client.request("tools/list", json!({}))?;
-    let names: Vec<&str> = listed["result"]["tools"]
+    let tools = listed["result"]["tools"]
         .as_array()
-        .context("tools array")?
-        .iter()
-        .filter_map(|t| t["name"].as_str())
-        .collect();
+        .context("tools array")?;
+    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     for expected in [
         "jlceda_probe",
         "jlceda_inspect_api_drift",
@@ -94,6 +121,12 @@ fn jlceda_mcp_stdio_lists_tools_and_computes_semantic_diff() -> Result<()> {
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
+    // jlceda_render_visuals writes files to outputDir, so readOnlyHint must be false.
+    let render_tool = tools
+        .iter()
+        .find(|t| t["name"] == "jlceda_render_visuals")
+        .context("missing jlceda_render_visuals")?;
+    assert_eq!(render_tool["annotations"]["readOnlyHint"], false);
 
     let diff = client.request(
         "tools/call",
@@ -117,6 +150,418 @@ fn jlceda_mcp_stdio_lists_tools_and_computes_semantic_diff() -> Result<()> {
     assert_eq!(
         diff["result"]["structuredContent"]["diff"]["partsModified"][0]["id"],
         "R1"
+    );
+
+    // Non-object snapshot argument and unknown parameter must be rejected.
+    let bad_type = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_diff_snapshots",
+            "arguments": { "before": "not-an-object", "after": {} }
+        }),
+    )?;
+    assert_eq!(bad_type["result"]["isError"], true);
+
+    let unknown_arg = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_diff_snapshots",
+            "arguments": { "before": {}, "after": {}, "extraKey": 1 }
+        }),
+    )?;
+    assert_eq!(unknown_arg["result"]["isError"], true);
+
+    // Wrong-type optional parameter and empty required string must be rejected cleanly.
+    let bad_opt = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_read_board",
+            "arguments": { "workcopyManifest": "C:/board.eprj3", "board": 123 }
+        }),
+    )?;
+    assert_eq!(bad_opt["result"]["isError"], true);
+
+    let empty_req = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_read_board",
+            "arguments": { "workcopyManifest": "   " }
+        }),
+    )?;
+    assert_eq!(empty_req["result"]["isError"], true);
+
+    client.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn mcp_read_apply_render_export_enforce_single_read_magic_and_outcome_unknown() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let log_file = root.join("calls.log");
+    let state_file = root.join("mock_mode.txt");
+    std::fs::write(&state_file, "ok")?;
+
+    let workcopy_dir = root.join("board_wc");
+    std::fs::create_dir_all(&workcopy_dir)?;
+    let workcopy_manifest = workcopy_dir.join("board_wc.eprj3");
+    std::fs::write(&workcopy_manifest, b"{\"board\":\"Board1\"}")?;
+
+    // Prepare base64 payloads for export and render responses.
+    let svg_b64 = base64::engine::general_purpose::STANDARD
+        .encode(b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>");
+    let png_b64 = base64::engine::general_purpose::STANDARD
+        .encode([0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00]);
+    let pdf_b64 = base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.7\n%%EOF\n");
+    let bad_png_b64 = base64::engine::general_purpose::STANDARD.encode(b"<html>not a png</html>");
+
+    // Prepare valid export artifacts (design.asc, bom.csv, positions.csv, gerber.zip).
+    let pads_b64 =
+        base64::engine::general_purpose::STANDARD.encode(b"!PADS-POWERPCB-V9.0!\n*END*\n");
+    let utf16_table = |text: &str| -> String {
+        let bytes: Vec<u8> = "\u{feff}"
+            .encode_utf16()
+            .chain(text.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    };
+    let bom_b64 = utf16_table("Designator\tQuantity\tSupplier Part\nR1\t1\tC25804\n");
+    let pos_b64 =
+        utf16_table("Designator\tRef X\tRef Y\tLayer\tRotation\nR1\t2.540mm\t-5.080mm\tT\t0\n");
+    let gerber_b64 = {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        z.start_file("Gerber_TopLayer.GTL", opts)?;
+        z.write_all(b"%FSLAX46Y46*%\nM02*\n")?;
+        z.start_file("Drill_PTH_Through_Via.DRL", opts)?;
+        z.write_all(b"M48\nMETRIC\nT01C0.3048\n%\nT01\nX2.5400Y-5.0800\nM30\n")?;
+        let bytes = z.finish()?.into_inner();
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    };
+    let multipage_svg_zip_b64 = {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        z.start_file("page1.svg", opts)?;
+        z.write_all(b"<svg></svg>")?;
+        let bytes = z.finish()?.into_inner();
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    };
+
+    let resp_dir = root.join("mock_payloads");
+    std::fs::create_dir_all(&resp_dir)?;
+    std::fs::write(resp_dir.join("svg.b64"), &svg_b64)?;
+    std::fs::write(resp_dir.join("png.b64"), &png_b64)?;
+    std::fs::write(resp_dir.join("pdf.b64"), &pdf_b64)?;
+    std::fs::write(resp_dir.join("bad_png.b64"), &bad_png_b64)?;
+    std::fs::write(resp_dir.join("zip_svg.b64"), &multipage_svg_zip_b64)?;
+    std::fs::write(resp_dir.join("pads.b64"), &pads_b64)?;
+    std::fs::write(resp_dir.join("bom.b64"), &bom_b64)?;
+    std::fs::write(resp_dir.join("pos.b64"), &pos_b64)?;
+    std::fs::write(resp_dir.join("gerber.b64"), &gerber_b64)?;
+    let svg_len = b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".len();
+    let zip_len = base64::engine::general_purpose::STANDARD
+        .decode(&multipage_svg_zip_b64)?
+        .len();
+
+    let mock_template = r####"
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+
+fn read_str(dir: &Path, name: &str) -> String {
+    fs::read_to_string(dir.join(name)).unwrap()
+}
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let log_path = Path::new("__LOG__");
+    let mode_path = Path::new("__MODE__");
+    let resp_dir = Path::new("__RESP__");
+    let mut log = OpenOptions::new().create(true).append(true).open(log_path).unwrap();
+    let mode = fs::read_to_string(mode_path).unwrap_or_else(|_| "ok".into());
+    let mut action = String::new();
+    if args.first().map(String::as_str) == Some("invoke") {
+        if let Some(idx) = args.iter().position(|a| a == "--code-file") {
+            let code = fs::read_to_string(&args[idx + 1]).unwrap_or_default();
+            if code.contains("getEditorCurrentVersion") && code.contains("parentBoardName") {
+                action = "target".into();
+            } else if code.contains("getSvgFile") {
+                action = "render".into();
+            } else if code.contains("getGerberFile") {
+                action = "export".into();
+            } else if code.contains("sch_SourcePrimitiveComponent.add") {
+                action = "edit".into();
+            } else {
+                action = "read".into();
+            }
+        }
+    }
+    writeln!(log, "{}|{}", args.first().cloned().unwrap_or_default(), action).unwrap();
+
+    if args == ["--help"] {
+        println!("JLCEDA Pro 4.1.123.e61f456f");
+    } else if args == ["doctor"] {
+        println!("{}", r#"{"ok":true,"value":{"connected":true,"versionMatch":true,"bridgeVersion":"4.1.123.e61f456f","endpoint":"127.0.0.1:9010"}}"#);
+    } else if args == ["mode", "query"] {
+        println!("{}", r#"{"ok":true,"value":{"mode":"HALF_OFFLINE"}}"#);
+    } else if args == ["session", "list"] {
+        println!("{}", r#"{"ok":true,"value":[]}"#);
+    } else if args.first().map(String::as_str) == Some("open") {
+        let path = args.iter().skip_while(|a| *a != "--path").nth(1).cloned().unwrap_or_default();
+        println!("{{\"ok\":true,\"value\":{{\"sessionId\":\"s1\",\"renderId\":1,\"headless\":true,\"path\":\"{}\"}}}}", path.replace('\\', "\\\\"));
+    } else if args.first().map(String::as_str) == Some("session") {
+        println!("{}", r#"{"ok":true,"value":{"sessionId":"s1","status":"closed"}}"#);
+    } else if action == "target" {
+        println!("{}", r#"{"ok":true,"value":{"projectId":"p1","board":"Board1","page":"pg1","pcb":"pcb1","schematic":"sch1","schematicName":"Schematic1","pageName":"Page1"}}"#);
+    } else if action == "read" {
+        let snap = if mode.trim() == "after" || mode.trim() == "partial" {
+            r#"{"parts":{"R1":{"id":"c1","x":100,"y":200,"supplier_part":"C25804","pins":[{"pinNumber":"1"},{"pinNumber":"2"}]}},"wires":{},"nets":{},"placements":{"R1":{"id":"p1","x":100,"y":-200,"layer":1,"rotation":0}},"vias":{"V1":{"x":100,"y":-200,"hole":12}},"pcbNets":{}}"#
+        } else {
+            r#"{"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}}"#
+        };
+        println!("{{\"ok\":true,\"value\":{}}}", snap);
+    } else if action == "edit" {
+        if mode.trim() == "partial" {
+            println!("{}", r#"{"ok":false,"error":{"code":"EXECUTION_ERROR","message":"duplicate component","cause":{"executionState":"UNKNOWN_OR_STILL_RUNNING"}}}"#);
+            std::process::exit(1);
+        }
+        fs::write(mode_path, "after").unwrap();
+        let after = r#"{"parts":{"R1":{"id":"c1","x":100,"y":200,"supplier_part":"C25804","pins":[{"pinNumber":"1"},{"pinNumber":"2"}]}},"wires":{},"nets":{},"placements":{"R1":{"id":"p1","x":100,"y":-200,"layer":1,"rotation":0}},"vias":{"V1":{"x":100,"y":-200,"hole":12}},"pcbNets":{}}"#;
+        println!("{{\"ok\":true,\"value\":{}}}", after);
+    } else if action == "render" {
+        let svg = read_str(resp_dir, "svg.b64");
+        let png = read_str(resp_dir, "png.b64");
+        let pdf = read_str(resp_dir, "pdf.b64");
+        let bad_png = read_str(resp_dir, "bad_png.b64");
+        let zip_svg = read_str(resp_dir, "zip_svg.b64");
+        if mode.trim() == "bad_magic" {
+            println!("{{\"ok\":true,\"value\":{{\"schematicSvg\":{{\"name\":\"s.svg\",\"size\":__SVG_LEN__,\"base64\":\"{}\"}},\"schematicPng\":{{\"name\":\"s.png\",\"size\":22,\"base64\":\"{}\"}},\"pcbPdf\":null}}}}", svg, bad_png);
+        } else if mode.trim() == "multipage_zip" {
+            println!("{{\"ok\":true,\"value\":{{\"schematicSvg\":{{\"name\":\"schematic.zip\",\"size\":__ZIP_LEN__,\"base64\":\"{}\"}},\"schematicPng\":{{\"name\":\"s.png\",\"size\":9,\"base64\":\"{}\"}},\"pcbPdf\":{{\"name\":\"p.pdf\",\"size\":15,\"base64\":\"{}\"}}}}}}", zip_svg, png, pdf);
+        } else {
+            println!("{{\"ok\":true,\"value\":{{\"schematicSvg\":{{\"name\":\"s.svg\",\"size\":__SVG_LEN__,\"base64\":\"{}\"}},\"schematicPng\":{{\"name\":\"s.png\",\"size\":9,\"base64\":\"{}\"}},\"pcbPdf\":{{\"name\":\"p.pdf\",\"size\":15,\"base64\":\"{}\"}}}}}}", svg, png, pdf);
+        }
+    } else if action == "export" {
+        let pads = read_str(resp_dir, "pads.b64");
+        let bom = read_str(resp_dir, "bom.b64");
+        let pos = read_str(resp_dir, "pos.b64");
+        let gerber = read_str(resp_dir, "gerber.b64");
+        println!("{{\"ok\":true,\"value\":{{\"design\":{{\"parts\":{{\"R1\":{{\"id\":\"c1\",\"supplier_part\":\"C25804\",\"pins\":[{{\"pinNumber\":\"1\"}},{{\"pinNumber\":\"2\"}}]}}}},\"wires\":{{}},\"nets\":{{}},\"placements\":{{\"R1\":{{\"id\":\"p1\",\"x\":100,\"y\":-200,\"layer\":1,\"rotation\":0}}}},\"vias\":{{\"V1\":{{\"x\":100,\"y\":-200,\"hole\":12}}}},\"pcbNets\":{{}}}},\"files\":{{\"design.asc\":\"{}\",\"bom.csv\":\"{}\",\"positions.csv\":\"{}\",\"gerber.zip\":\"{}\"}}}}}}", pads, bom, pos, gerber);
+    } else {
+        std::process::exit(1);
+    }
+}
+"####;
+    let mock_code = mock_template
+        .replace("__LOG__", &log_file.to_string_lossy().replace('\\', "\\\\"))
+        .replace(
+            "__MODE__",
+            &state_file.to_string_lossy().replace('\\', "\\\\"),
+        )
+        .replace(
+            "__RESP__",
+            &resp_dir.to_string_lossy().replace('\\', "\\\\"),
+        )
+        .replace("__SVG_LEN__", &svg_len.to_string())
+        .replace("__ZIP_LEN__", &zip_len.to_string());
+
+    let mock_exe = compile_mock_cli(&root, "mock_mcp_cli", &mock_code)?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock_exe))?;
+    client.init()?;
+
+    let clear_log = || -> Result<()> {
+        std::fs::write(&log_file, "")?;
+        Ok(())
+    };
+    let read_actions = || -> Result<Vec<String>> {
+        let text = std::fs::read_to_string(&log_file)?;
+        Ok(text.lines().map(str::to_owned).collect())
+    };
+
+    // 1. jlceda_read_board must invoke CLI `read` EXACTLY ONCE (not twice via read + observe).
+    clear_log()?;
+    let read_resp = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_read_board",
+            "arguments": { "workcopyManifest": workcopy_manifest.to_string_lossy() }
+        }),
+    )?;
+    assert_eq!(read_resp["result"]["isError"], false, "{read_resp}");
+    assert!(
+        read_resp["result"]["structuredContent"]["digest"]
+            .as_str()
+            .is_some_and(|s| s.len() == 64)
+    );
+    let read_count = read_actions()?
+        .iter()
+        .filter(|l| l.as_str() == "invoke|read")
+        .count();
+    assert_eq!(
+        read_count, 1,
+        "jlceda_read_board must run CLI `read` only once, got {read_count}"
+    );
+
+    // 2. jlceda_render_visuals rejecting an outputDir INSIDE the workcopy must NOT create any directory inside it!
+    let inside_dir = workcopy_dir.join("must_not_be_created");
+    let bad_render_dir = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_render_visuals",
+            "arguments": {
+                "workcopyManifest": workcopy_manifest.to_string_lossy(),
+                "outputDir": inside_dir.to_string_lossy()
+            }
+        }),
+    )?;
+    assert_eq!(bad_render_dir["result"]["isError"], true);
+    assert!(
+        !inside_dir.exists(),
+        "render_visuals must reject inside-project outputDir BEFORE creating any directory!"
+    );
+
+    // 3. jlceda_render_visuals must reject invalid PNG magic bytes and accept multi-page ZIP.
+    std::fs::write(&state_file, "bad_magic")?;
+    let render_out = root.join("renders_bad");
+    let bad_magic = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_render_visuals",
+            "arguments": {
+                "workcopyManifest": workcopy_manifest.to_string_lossy(),
+                "outputDir": render_out.to_string_lossy()
+            }
+        }),
+    )?;
+    assert_eq!(
+        bad_magic["result"]["isError"], true,
+        "corrupted PNG magic bytes must be rejected: {bad_magic}"
+    );
+
+    std::fs::write(&state_file, "multipage_zip")?;
+    let render_zip_out = root.join("renders_zip");
+    let good_zip = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_render_visuals",
+            "arguments": {
+                "workcopyManifest": workcopy_manifest.to_string_lossy(),
+                "outputDir": render_zip_out.to_string_lossy()
+            }
+        }),
+    )?;
+    assert_eq!(good_zip["result"]["isError"], false, "{good_zip}");
+    assert!(
+        good_zip["result"]["structuredContent"]["visuals"]["schematicSvg"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("schematic-svg.zip")),
+        "multi-page zip must keep .zip extension: {good_zip}"
+    );
+
+    // 4. jlceda_apply_changes rejects renderDir inside workcopy BEFORE edit is dispatched!
+    std::fs::write(&state_file, "ok")?;
+    clear_log()?;
+    let apply_bad_render = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_apply_changes",
+            "arguments": {
+                "workcopyManifest": workcopy_manifest.to_string_lossy(),
+                "changes": [{"kind":"Place","designator":"R1","part":{"supplier_refs":[{"supplier":"LCSC","part":"C25804"}]}}],
+                "renderDir": workcopy_dir.join("bad_renders").to_string_lossy()
+            }
+        }),
+    )?;
+    assert_eq!(apply_bad_render["result"]["isError"], true);
+    assert!(!workcopy_dir.join("bad_renders").exists());
+    assert_eq!(
+        read_actions()?
+            .iter()
+            .filter(|l| l.as_str() == "invoke|edit")
+            .count(),
+        0,
+        "edit must not run when renderDir is invalid"
+    );
+
+    // 5. jlceda_apply_changes with valid renderDir runs `read` only TWICE total (1 before + 1 mandatory reopen readback, NOT a 3rd redundant read!).
+    std::fs::write(&state_file, "ok")?;
+    clear_log()?;
+    let apply_renders = root.join("apply_renders");
+    let apply_ok = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_apply_changes",
+            "arguments": {
+                "workcopyManifest": workcopy_manifest.to_string_lossy(),
+                "changes": [{"kind":"Place","designator":"R1","part":{"supplier_refs":[{"supplier":"LCSC","part":"C25804"}]}}],
+                "renderDir": apply_renders.to_string_lossy()
+            }
+        }),
+    )?;
+    assert_eq!(apply_ok["result"]["isError"], false, "{apply_ok}");
+    assert_eq!(
+        apply_ok["result"]["structuredContent"]["status"],
+        "verified"
+    );
+    assert_eq!(
+        apply_ok["result"]["structuredContent"]["semanticDiff"]["partsAdded"],
+        json!(["R1"])
+    );
+    let apply_reads = read_actions()?
+        .iter()
+        .filter(|l| l.as_str() == "invoke|read")
+        .count();
+    assert_eq!(
+        apply_reads, 2,
+        "jlceda_apply_changes must reuse reopen readback (2 total reads: 1 before + 1 after), got {apply_reads}"
+    );
+
+    // 6. jlceda_apply_changes on partial write failure must return structured unknown_outcome + observation provenance!
+    std::fs::write(&state_file, "partial")?;
+    let partial = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_apply_changes",
+            "arguments": {
+                "workcopyManifest": workcopy_manifest.to_string_lossy(),
+                "changes": [{"kind":"Place","designator":"R1","part":{"supplier_refs":[{"supplier":"LCSC","part":"C25804"}]}}]
+            }
+        }),
+    )?;
+    assert_eq!(partial["result"]["isError"], true);
+    let err_sc = &partial["result"]["structuredContent"];
+    assert_eq!(err_sc["status"], "unknown_outcome", "{partial}");
+    assert_eq!(err_sc["errorKind"], "outcome_unknown", "{partial}");
+    assert_eq!(err_sc["doNotReplay"], true, "{partial}");
+    assert!(
+        err_sc["observation"]["digest"]
+            .as_str()
+            .is_some_and(|s| s.len() == 64),
+        "partial write OutcomeUnknown must surface checked readback observation digest: {partial}"
+    );
+
+    // 7. jlceda_export_manufacturing must return clean non-verbatim outputDir (no //?/ prefix on Windows).
+    let export_parent = root.join("fab_out");
+    std::fs::create_dir_all(&export_parent)?;
+    let export_ok = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_export_manufacturing",
+            "arguments": {
+                "workcopyManifest": workcopy_manifest.to_string_lossy(),
+                "outputDir": export_parent.to_string_lossy()
+            }
+        }),
+    )?;
+    assert_eq!(export_ok["result"]["isError"], false, "{export_ok}");
+    let out_dir_str = export_ok["result"]["structuredContent"]["outputDir"]
+        .as_str()
+        .context("missing outputDir")?;
+    assert!(
+        !out_dir_str.starts_with("//?/"),
+        "outputDir must not leak Windows verbatim UNC prefix: {out_dir_str}"
     );
 
     client.shutdown()?;

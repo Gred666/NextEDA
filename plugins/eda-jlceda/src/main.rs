@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use std::env;
 use std::path::PathBuf;
 
@@ -15,10 +15,15 @@ fn main() -> Result<()> {
             Ok(())
         }
         [] | ["mcp"] => {
-            let cli = env::var_os("NEXTEDA_EDA_CLI").map(PathBuf::from);
+            let cli = env::var_os("NEXTEDA_EDA_CLI")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from);
             nexteda_eda_jlceda::serve_stdio(cli)
         }
-        ["mcp", "--cli", path] => nexteda_eda_jlceda::serve_stdio(Some(PathBuf::from(path))),
+        ["mcp", "--cli", path] => {
+            ensure!(!path.trim().is_empty(), "--cli path cannot be empty");
+            nexteda_eda_jlceda::serve_stdio(Some(PathBuf::from(path)))
+        }
         _ => bail!("usage: nexteda-eda-jlceda [--version | mcp [--cli <path>]]"),
     }
 }

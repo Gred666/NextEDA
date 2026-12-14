@@ -126,6 +126,11 @@ impl Observation {
         self.operation.as_deref()
     }
 
+    /// Borrow the raw checked snapshot internally so MCP read handlers avoid redundant CLI reads.
+    pub(crate) fn raw(&self) -> &Value {
+        &self.raw
+    }
+
     /// Case-sensitive lookup. `Neither` means absent from these two tables, not “never written”.
     pub fn presence(&self, designator: &str) -> Result<Presence> {
         ensure!(

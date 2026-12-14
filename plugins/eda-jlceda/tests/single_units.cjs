@@ -93,3 +93,80 @@ test('a project library exception is not an empty result or an invitation to que
   editor.lib_Symbol.get = async () => {throw Error('project worker unavailable');};
   await assert.rejects(run(), /project worker unavailable/);
 });
+
+test('target.js accepts drift-compatible expectedVersion and rejects mismatched or truncated versions', async () => {
+  const targetFn = new AsyncFunction('eda', '__CLI__', readFileSync(join(__dirname,
+    '../templates/v1/target.js'), 'utf8'));
+  const makeEditor = (ver) => ({
+    sys_Environment: {
+      getEditorCurrentVersion: () => ver,
+      isHalfOfflineMode: () => true,
+    },
+    dmt_Project: {
+      waitForReady: async () => true,
+      getCurrentProjectInfo: async () => ({ uuid: 'proj-1', friendlyName: 'Board' }),
+    },
+    dmt_Schematic: {
+      getAllSchematicsInfo: async () => [{
+        uuid: 'sch-1', name: 'Schematic1', parentBoardName: 'Board1',
+        page: [{ uuid: 'page-1', name: 'Page1' }],
+      }],
+    },
+    dmt_Pcb: {
+      getAllPcbsInfo: async () => [{ uuid: 'pcb-1', parentBoardName: 'Board1' }],
+    },
+  });
+
+  const ok = await targetFn(makeEditor('4.1.124'), {
+    args: { name: 'board', board: 'Board1', expectedVersion: '4.1.124', expectedBuild: '4.1.124.compat01' },
+  });
+  assert.equal(ok.projectId, 'proj-1');
+
+  await assert.rejects(
+    targetFn(makeEditor('4.1.12'), {
+      args: { name: 'board', board: 'Board1', expectedVersion: '4.1.123', expectedBuild: '4.1.123.e61f456f' },
+    }),
+    /editor build or mode changed/
+  );
+  await assert.rejects(
+    targetFn(makeEditor('4.1.123'), { args: { name: 'board', board: 'Board1' } }),
+    /editor build or mode changed/
+  );
+});
+
+test('render.js switches tabs with openDoc without running full schematic/pcb inventories', async () => {
+  const renderFn = new AsyncFunction('eda', '__CLI__', 'FileReader',
+    readFileSync(join(__dirname, '../templates/v1/common.js'), 'utf8') + '\n' +
+    readFileSync(join(__dirname, '../templates/v1/render.js'), 'utf8'));
+  const opened = [];
+  class FakeFileReader {
+    readAsDataURL(file) {
+      this.result = 'data:application/octet-stream;base64,' + Buffer.from(file.bytes).toString('base64');
+      queueMicrotask(() => this.onload());
+    }
+  }
+  const editor = {
+    dmt_Project: { getCurrentProjectInfo: async () => ({ uuid: 'p' }) },
+    dmt_EditorControl: {
+      openDocument: async (doc) => { opened.push(doc); return 'tab-' + doc; },
+      waitForDocumentReady: async () => true,
+    },
+    sch_Document: { waitForAllDocsConsistent: async () => ({ ok: true }) },
+    sch_PrimitiveComponent: { getAll: async () => { throw Error('render.js must not scan schematic parts'); } },
+    pcb_PrimitiveComponent: { getAll: async () => { throw Error('render.js must not scan pcb parts'); } },
+    sch_ManufactureData: {
+      getSvgFile: async () => ({ name: 'schematic-svg.svg', size: 11, bytes: '<svg></svg>' }),
+      getPngFile: async () => ({ name: 'schematic-png.png', size: 8, bytes: Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]) }),
+    },
+    pcb_ManufactureData: {
+      getPdfFile: async () => ({ name: 'pcb-pdf.pdf', size: 8, bytes: '%PDF-1.4' }),
+    },
+  };
+  const out = await renderFn(editor, {
+    args: { target: { projectId: 'p', schematicName: 'S', pageName: 'P', page: 'page-1', pcb: 'pcb-1' } },
+  }, FakeFileReader);
+  assert.deepEqual(opened, ['page-1', 'pcb-1']);
+  assert.equal(out.schematicSvg.size, 11);
+  assert.equal(out.schematicPng.size, 8);
+  assert.equal(out.pcbPdf.size, 8);
+});
