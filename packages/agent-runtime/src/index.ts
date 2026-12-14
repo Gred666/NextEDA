@@ -40,6 +40,7 @@ export {
 export { BUILTIN_PROVIDER_PRESETS, ProviderRegistry } from "./models/registry.js";
 export {
   type AgentRole,
+  estimateHistoryChars,
   isRetryableProviderError,
   ModelRouter,
   type ModelRouterOptions,
@@ -61,6 +62,7 @@ export type {
   ReasoningEffort,
   TextBlock,
   ThinkingBlock,
+  ToolAnnotations,
   ToolCallBlock,
   ToolResultBlock,
   ToolSpec,

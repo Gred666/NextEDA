@@ -38,14 +38,14 @@
 
 ## 模块结构
 
-- `src/models/types.ts` 与 `src/models/codec.ts`：中立多轮对话格式与 **4 条线路协议**（Anthropic Messages、OpenAI Responses、OpenAI Chat Completions 含 `reasoning_content` 回放与 `extraBody`、Gemini `generateContent`），守住 T1 全部不变量（C1–C6、A1–A3、O1–O3、G1–G3）及跨厂商思考块隔离。
+- `src/models/types.ts` 与 `src/models/codec.ts`：中立多轮对话格式、`ToolAnnotations` 与 **4 条线路协议**（Anthropic Messages、OpenAI Responses、OpenAI Chat Completions 含 `reasoning_content` 回放与 `extraBody`、Gemini `generateContent`），守住 T1 全部不变量（C1–C6、A1–A3、O1–O3、G1–G3）、空工具列表省略、匿名 Gemini 调用 ID 兜底及跨厂商思考块隔离。
 - `src/models/registry.ts`：`ProviderRegistry` 与 15 组内置预设（`anthropic`、`openai`、`gemini`、`deepseek` / `deepseek-anthropic`、`qwen` / `qwen-anthropic`、`kimi` / `kimi-anthropic`、`minimax` / `minimax-anthropic`、`magpie`、`orcarouter`、`openrouter`、`ollama`），支持用户注册任意自定义 Provider、`$ENV_VAR` 展开、多 Key 轮询、本地网关免密占位及 `GET {baseUrl}/models` 自动拉取。
-- `src/models/router.ts`：`ModelRouter`，开放 `default` + `overrides: Record<string, RouteTarget>` + `parseModelSpec("provider/model#effort")` 路由，并执行「同厂商多 Key 轮询 → 有序回退链」两级容错。
-- `src/profiles.ts`：`AgentProfileRegistry` 与 Markdown/YAML Frontmatter 解析器，按 `project > user > pack > builtin` 发现任意自定义角色。
-- `src/models/client.ts`：`OfficialSdkTransport`，按 `wireApi` 直连官方 SDK。
-- `src/policy.ts` 与 `src/exec.ts`：项目目录本机命令执行器（路径防逃逸、超时与输出上限）+ 四类副作用强制决策卡闸口 + 「只读/不可信工程模式」开关。
-- `src/mcp-client.ts`：`StdioMcpClient`，通过标准 MCP stdio 对接 `nexteda-host`。
-- `src/agent.ts`：`LeadEngineerAgent`（支持通过 `delegate_subagent` 动态委派任意自定义子 Agent）、通用空白上下文执行器 `runSubAgent`（含 `maxDepth`、只读收敛与单向阀）及保底包装 `runIndependentReview`。
+- `src/models/router.ts`：`ModelRouter`，开放 `default` + `overrides: Record<string, RouteTarget>` + `parseModelSpec("provider/model#effort")` 路由，执行「同厂商多 Key 轮询 → 有序回退链」两级容错且严格隔离跨厂商凭据/端点/头，多模态上下文长度按块估算不误算 base64 图片。
+- `src/profiles.ts`：`AgentProfileRegistry` 与 Markdown/YAML Frontmatter 解析器（兼容 EOF 结束符，拒绝符号链接/Junction 逃逸），按 `project > user > pack > builtin` 发现任意自定义角色。
+- `src/models/client.ts`：`OfficialSdkTransport`，按 `wireApi` 直连官方 SDK 并做有界客户端缓存复用 HTTP 连接。
+- `src/policy.ts` 与 `src/exec.ts`：项目目录本机命令执行器（路径防逃逸结构化拦截、UTF-8 码点边界字节上限、超时整棵进程树清理）+ 四类副作用强制决策卡闸口（基于 MCP `ToolAnnotations` 与引号感知命令分类）+ 「只读/不可信工程模式」开关。
+- `src/mcp-client.ts`：`StdioMcpClient`，通过标准 MCP stdio 对接 `nexteda-host` 并透传工具 `annotations`。
+- `src/agent.ts`：`LeadEngineerAgent`（接入 `ModelRouter`、强制执行 `disallowedTools`、支持 `resolveSkill` 加载角色技能与失败回滚/异常兜底、通过 `delegate_subagent` 动态委派任意自定义子 Agent）、通用空白上下文执行器 `runSubAgent`（含 `maxDepth`、只读收敛与单向阀）及保底包装 `runIndependentReview`。
 
 ## 验证命令与已/未验证边界
 
@@ -59,9 +59,10 @@ pnpm -C packages/agent-runtime test
 
 - **已验证（离线与真实本地进程/HTTP）**：
   - `tests/t1-adapter.test.ts`：`testcases/t1-model-adapter/cases/T1-*.json` 全部 6 组用例 × 3 厂商 42 份出站请求与响应解码经 `python -I testcases/t1-model-adapter/check.py verify` 全部 0 处违反。
-  - `tests/providers-routing.test.ts`：覆盖全部内置预设（DeepSeek / Qwen / Kimi / MiniMax / Magpie / OrcaRouter / OpenRouter / Ollama）与自定义 Provider 注册、`reasoning_content` 同厂商回放与跨厂商剥离、真实本地 HTTP `/v1/models` 动态发现与 `/v1/chat/completions` 端到端往返、多 Key 轮询与 429 回退、400 硬错立即停止、以及角色路由与同厂复核告警。
-  - `tests/policy-exec-agent.test.ts`：四类副作用分类与审批拦截、不可信只读模式封锁、工作目录越界拒绝、真实本机子进程执行、主程多轮工具循环与独立复核上下文隔离。
-  - `tests/mcp-client.test.ts`：真实 Node MCP stdio 子进程跨进程 `listTools` / `callTool` / `listResources` / `readResource` 与干净关闭。
+  - `tests/providers-routing.test.ts`：覆盖全部内置预设与自定义 Provider 注册、`reasoning_content` 同厂商回放与跨厂商剥离、空工具省略与匿名 Gemini 调用 ID 兜底、4 条官方 SDK 线路（Anthropic Messages / OpenAI Responses / OpenAI Chat Completions / Gemini `generateContent`）真实本地 HTTP 端到端往返、多 Key 轮询与 429 回退（不泄露主厂凭据）、400 硬错立即停止、以及角色路由与多模态长度估算。
+  - `tests/profiles-subagent.test.ts`：Markdown 角色解析（含 EOF `---` 与符号链接/Junction 拒绝）、跨厂商委派凭据隔离、主程接入 `ModelRouter` 容错与 `disallowedTools` 拦截、`skills` 技能加载、空白上下文与 `maxDepth` 防递归。
+  - `tests/policy-exec-agent.test.ts`：四类副作用分类与审批拦截（含单文件删除、重定向、内联联网且不误伤 `git checkout` / 引号内比较）、MCP `ToolAnnotations` 驱动的只读/破坏性/联网门禁、UTF-8 字节上限与超时进程树清理、首步失败历史回滚与工具异常安全转 `tool_result`、主程多轮工具循环与独立复核上下文隔离。
+  - `tests/mcp-client.test.ts`：真实 Node MCP stdio 子进程跨进程 `listTools`（含 `annotations`）/ `callTool` / `listResources` / `readResource` 与干净关闭；另已本机实测直连 Rust `nexteda-host` 二进制完成 10 工具与 `ToolAnnotations` 策略联调（详见 `docs/REVIEWS/2026-12-14-agent-runtime.md`）。
 - **未验证**：
   - 真实云端 API Key（Anthropic / OpenAI / Gemini / DeepSeek / Qwen / Kimi / MiniMax）或本机真实运行的 Magpie 实例的在线联调（待提供真实密钥或本地网关后实测留证）。
   - 与 Rust `nexteda-host` 二进制合并入主干后的 CI 自动化跨语言联调用例。

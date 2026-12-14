@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -11,7 +12,7 @@ import {
 import type { HostMcpGateway } from "../src/mcp-client.js";
 import type { ModelTransport } from "../src/models/client.js";
 import { ProviderRegistry } from "../src/models/registry.js";
-import { ModelRouter } from "../src/models/router.js";
+import { ModelRouter, type RouteEvent } from "../src/models/router.js";
 import type { AssistantMessage, ModelTurnInput } from "../src/models/types.js";
 import { PolicyEngine } from "../src/policy.js";
 import { AgentProfileRegistry, parseAgentProfileMarkdown } from "../src/profiles.js";
@@ -94,6 +95,45 @@ describe("Declarative Markdown AgentProfileRegistry (project > user > pack > bui
       expect(reviewer?.source).toBe("project");
       expect(reviewer?.model).toBe("gemini/gemini-2.5-pro#high");
       expect(reviewer?.systemPrompt).toBe("Project reviewer prompt.");
+
+      // Closing `---` at EOF without trailing newline must still parse frontmatter cleanly.
+      const eofProfile = parseAgentProfileMarkdown(
+        ["---", "name: eof-agent", "model: deepseek/deepseek-chat", "skills: [hw-checklist]", "---"].join(
+          "\n",
+        ),
+        "fallback",
+        "project",
+      );
+      expect(eofProfile.name).toBe("eof-agent");
+      expect(eofProfile.model).toBe("deepseek/deepseek-chat");
+      expect(eofProfile.skills).toEqual(["hw-checklist"]);
+      expect(eofProfile.systemPrompt).toBe("");
+
+      // Symlinked / junctioned profile roots or subdirectories must both be skipped.
+      const outsideDir = mkdtempSync(path.join(os.tmpdir(), "nexteda-profiles-outside-"));
+      try {
+        writeFileSync(
+          path.join(outsideDir, "escaped.md"),
+          ["---", "name: escaped-agent", "mode: subagent", "---", "Should not load."].join("\n"),
+          "utf8",
+        );
+        const linkSubdir = path.join(projectDir, "linked-outside");
+        const linkedRoot = path.join(root, "linked-agents-root");
+        if (process.platform === "win32") {
+          execFileSync("cmd", ["/C", "mklink", "/J", linkSubdir, outsideDir], { stdio: "ignore" });
+          execFileSync("cmd", ["/C", "mklink", "/J", linkedRoot, outsideDir], { stdio: "ignore" });
+        } else {
+          symlinkSync(outsideDir, linkSubdir);
+          symlinkSync(outsideDir, linkedRoot);
+        }
+        const safeRegistry = AgentProfileRegistry.discover({ projectDir });
+        expect(safeRegistry.get("escaped-agent")).toBeUndefined();
+
+        const linkedRootRegistry = AgentProfileRegistry.discover({ projectDir: linkedRoot });
+        expect(linkedRootRegistry.get("escaped-agent")).toBeUndefined();
+      } finally {
+        rmSync(outsideDir, { recursive: true, force: true });
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -275,5 +315,194 @@ describe("Dynamic subagent delegation, clean context, read-only isolation, and m
         maxDepth: 1,
       }),
     ).rejects.toThrow(/exceeds maxDepth/);
+  });
+
+  it("isolates credentials across delegated providers, routes Lead via ModelRouter, enforces Lead disallowedTools, and loads profile skills", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-sec-delegate-"));
+    try {
+      const profiles = new AgentProfileRegistry();
+      profiles.register(
+        parseAgentProfileMarkdown(
+          [
+            "---",
+            "name: datasheet-auditor",
+            "description: Read-only datasheet checker.",
+            "mode: subagent",
+            "model: gemini/gemini-2.5-pro#high",
+            "readOnly: true",
+            "skills: [sht40-limits]",
+            "---",
+            "Audit ratings.",
+          ].join("\n"),
+          "datasheet-auditor",
+          "project",
+        ),
+      );
+      const customLead = parseAgentProfileMarkdown(
+        [
+          "---",
+          "name: lead",
+          "mode: primary",
+          "readOnly: false",
+          "disallowedTools: [workspace_create_workcopy]",
+          "skills: [lead-discipline]",
+          "---",
+          "Lead hardware engineer.",
+        ].join("\n"),
+        "lead",
+        "project",
+      );
+
+      const hostCalls: string[] = [];
+      const mockHost: HostMcpGateway = {
+        async listTools() {
+          return [
+            {
+              name: "workspace_status",
+              description: "Status",
+              input_schema: { type: "object", properties: {} },
+              annotations: { readOnlyHint: true },
+            },
+            {
+              name: "workspace_create_workcopy",
+              description: "Create workcopy",
+              input_schema: { type: "object", properties: {} },
+              annotations: { readOnlyHint: false },
+            },
+          ];
+        },
+        async callTool(name) {
+          hostCalls.push(name);
+          return { isError: false, text: "ok" };
+        },
+        async listResources() {
+          return [];
+        },
+        async readResource() {
+          return "";
+        },
+        async close() {},
+      };
+
+      const seen: ModelTurnInput[] = [];
+      const routeEvents: RouteEvent[] = [];
+      let leadAttempts = 0;
+
+      const baseTransport: ModelTransport = {
+        async complete(input: ModelTurnInput): Promise<AssistantMessage> {
+          seen.push(input);
+          // First Lead attempt fails with 429 on anthropic -> router must fail over to qwen!
+          if (input.target.provider === "anthropic" && leadAttempts === 0) {
+            leadAttempts++;
+            throw Object.assign(new Error("429 anthropic rate limit"), { status: 429 });
+          }
+          if (input.target.provider === "qwen" && seen.length === 2) {
+            // Lead attempts both a disallowed tool AND delegation to Gemini subagent.
+            return {
+              role: "assistant",
+              origin: "qwen",
+              blocks: [
+                { type: "tool_call", id: "bad_1", name: "workspace_create_workcopy", arguments: {} },
+                {
+                  type: "tool_call",
+                  id: "del_1",
+                  name: DELEGATE_SUBAGENT_TOOL_NAME,
+                  arguments: { agent: "datasheet-auditor", brief: "Check VDD" },
+                },
+              ],
+            };
+          }
+          if (input.target.provider === "gemini") {
+            return {
+              role: "assistant",
+              origin: "gemini",
+              blocks: [{ type: "text", text: "Gemini audited VDD cleanly." }],
+            };
+          }
+          return {
+            role: "assistant",
+            origin: input.target.provider,
+            blocks: [{ type: "text", text: "Done." }],
+          };
+        },
+      };
+
+      const registry = new ProviderRegistry([
+        {
+          id: "qwen",
+          name: "Qwen",
+          wireApi: "openai-chat-completions",
+          baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+          apiKeys: ["QWEN_OWN_KEY"],
+        },
+        {
+          id: "gemini",
+          name: "Gemini",
+          wireApi: "gemini-generate-content",
+          apiKeys: ["GEMINI_OWN_KEY"],
+        },
+      ]);
+      const router = new ModelRouter({
+        registry,
+        transport: baseTransport,
+        routing: {
+          default: { provider: "anthropic", model: "claude-sonnet" },
+          fallbacks: [{ provider: "qwen", model: "qwen3-max" }],
+        },
+        onRouteEvent: (e) => routeEvents.push(e),
+      });
+
+      const events: AgentEvent[] = [];
+      const lead = new LeadEngineerAgent({
+        projectRoot: dir,
+        target: {
+          provider: "anthropic",
+          model: "claude-sonnet",
+          effort: "medium",
+          apiKey: "ANTHROPIC_PRIVATE_SECRET",
+          baseUrl: "https://anthropic-proxy.internal",
+          headers: { "X-Ant-Secret": "1" },
+        },
+        transport: baseTransport,
+        router,
+        profile: customLead,
+        profiles,
+        host: mockHost,
+        policy: new PolicyEngine(),
+        resolveSkill: async (ref) => `## Loaded Skill: ${ref}`,
+        onEvent: (e) => events.push(e),
+      });
+
+      const reply = await lead.runTurn("Audit board");
+      expect(reply.blocks[0]).toEqual({ type: "text", text: "Done." });
+
+      // 1. Lead routed through ModelRouter (429 on anthropic -> fallback to qwen without leaking Anthropic key).
+      expect(routeEvents.some((e) => e.type === "route_attempt" && e.role === "lead")).toBe(true);
+      expect(routeEvents.some((e) => e.type === "route_fallback" && e.toProvider === "qwen")).toBe(true);
+      const qwenTurn = seen.find((t) => t.target.provider === "qwen");
+      expect(qwenTurn?.target.apiKey).toBe("QWEN_OWN_KEY");
+      expect(qwenTurn?.system).toContain("## Loaded Skill: lead-discipline");
+
+      // 2. Delegated Gemini subagent NEVER received Anthropic's apiKey/baseUrl/headers, got its own role name & skill!
+      const geminiTurn = seen.find((t) => t.target.provider === "gemini");
+      expect(geminiTurn).toBeDefined();
+      expect(geminiTurn?.target.apiKey).toBe("GEMINI_OWN_KEY");
+      expect(geminiTurn?.target.baseUrl).toBeUndefined();
+      expect(geminiTurn?.target.headers?.["X-Ant-Secret"]).toBeUndefined();
+      expect(geminiTurn?.system).toContain("## Loaded Skill: sht40-limits");
+      expect(routeEvents.some((e) => e.type === "route_attempt" && e.role === "datasheet-auditor")).toBe(
+        true,
+      );
+
+      // 3. Lead disallowedTools enforced at execution time too (never invoked host tool).
+      expect(hostCalls).not.toContain("workspace_create_workcopy");
+      expect(
+        events.some(
+          (e) => e.type === "tool_blocked" && e.role === "lead" && e.name === "workspace_create_workcopy",
+        ),
+      ).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

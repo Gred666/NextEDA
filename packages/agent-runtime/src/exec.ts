@@ -59,35 +59,55 @@ export async function execProjectCommand(
     };
   }
 
-  const cwd = resolveContainedCwd(options.projectRoot, options.cwd);
+  let cwd: string;
+  try {
+    cwd = resolveContainedCwd(options.projectRoot, options.cwd);
+  } catch (err) {
+    return {
+      executed: false,
+      exitCode: null,
+      stdout: "",
+      stderr: "",
+      timedOut: false,
+      blockedReason: err instanceof Error ? err.message : String(err),
+    };
+  }
+
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const maxBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
+  const maxBytes = Math.max(0, options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES);
 
   return new Promise<ExecCommandResult>((resolve, reject) => {
     const child = spawn(options.command, {
       cwd,
       shell: true,
+      detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
 
-    let stdout = "";
-    let stderr = "";
+    const stdoutChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    const stderrChunks: Buffer[] = [];
+    let stderrBytes = 0;
     let timedOut = false;
 
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill();
+      killProcessTree(child.pid, () => child.kill("SIGKILL"));
     }, timeoutMs);
 
     child.stdout.on("data", (chunk: Buffer) => {
-      if (stdout.length < maxBytes) {
-        stdout += chunk.toString("utf8").slice(0, maxBytes - stdout.length);
+      if (stdoutBytes < maxBytes) {
+        const take = chunk.subarray(0, maxBytes - stdoutBytes);
+        stdoutChunks.push(take);
+        stdoutBytes += take.length;
       }
     });
     child.stderr.on("data", (chunk: Buffer) => {
-      if (stderr.length < maxBytes) {
-        stderr += chunk.toString("utf8").slice(0, maxBytes - stderr.length);
+      if (stderrBytes < maxBytes) {
+        const take = chunk.subarray(0, maxBytes - stderrBytes);
+        stderrChunks.push(take);
+        stderrBytes += take.length;
       }
     });
 
@@ -100,10 +120,58 @@ export async function execProjectCommand(
       resolve({
         executed: true,
         exitCode: code,
-        stdout,
-        stderr,
+        stdout: decodeTruncatedUtf8(Buffer.concat(stdoutChunks), maxBytes),
+        stderr: decodeTruncatedUtf8(Buffer.concat(stderrChunks), maxBytes),
         timedOut,
       });
     });
   });
+}
+
+function killProcessTree(pid: number | undefined, fallback: () => void): void {
+  if (!pid) {
+    fallback();
+    return;
+  }
+  if (process.platform === "win32") {
+    const killer = spawn("taskkill", ["/pid", String(pid), "/t", "/f"], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    killer.on("error", fallback);
+    return;
+  }
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    fallback();
+  }
+}
+
+/**
+ * Decode a byte-capped buffer to UTF-8 without trailing incomplete multi-byte sequences,
+ * ensuring `Buffer.byteLength(result, "utf8") <= maxBytes`.
+ */
+function decodeTruncatedUtf8(buf: Buffer, maxBytes: number): string {
+  let end = Math.min(buf.length, maxBytes);
+  if (end === 0) return "";
+  // Walk back past any trailing continuation bytes (10xxxxxx) to inspect the lead byte.
+  let leadIdx = end - 1;
+  while (leadIdx > 0 && ((buf[leadIdx] ?? 0) & 0xc0) === 0x80) {
+    leadIdx--;
+  }
+  const lead = buf[leadIdx] ?? 0;
+  let expectedLen = 1;
+  if ((lead & 0x80) === 0) expectedLen = 1;
+  else if ((lead & 0xe0) === 0xc0) expectedLen = 2;
+  else if ((lead & 0xf0) === 0xe0) expectedLen = 3;
+  else if ((lead & 0xf8) === 0xf0) expectedLen = 4;
+  else {
+    end = leadIdx;
+    expectedLen = 0;
+  }
+  if (expectedLen > 0 && leadIdx + expectedLen > end) {
+    end = leadIdx;
+  }
+  return buf.subarray(0, end).toString("utf8");
 }

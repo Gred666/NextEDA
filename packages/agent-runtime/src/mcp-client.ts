@@ -71,11 +71,23 @@ export class StdioMcpClient implements HostMcpGateway {
 
   async listTools(): Promise<ToolSpec[]> {
     const result = await this.client.listTools();
-    return result.tools.map((tool) => ({
-      name: tool.name,
-      description: tool.description ?? "",
-      input_schema: (tool.inputSchema ?? { type: "object", properties: {} }) as Record<string, unknown>,
-    }));
+    return result.tools.map((tool) => {
+      const ann = tool.annotations;
+      const annotations = ann
+        ? {
+            ...(typeof ann.readOnlyHint === "boolean" ? { readOnlyHint: ann.readOnlyHint } : {}),
+            ...(typeof ann.destructiveHint === "boolean" ? { destructiveHint: ann.destructiveHint } : {}),
+            ...(typeof ann.idempotentHint === "boolean" ? { idempotentHint: ann.idempotentHint } : {}),
+            ...(typeof ann.openWorldHint === "boolean" ? { openWorldHint: ann.openWorldHint } : {}),
+          }
+        : undefined;
+      return {
+        name: tool.name,
+        description: tool.description ?? "",
+        input_schema: (tool.inputSchema ?? { type: "object", properties: {} }) as Record<string, unknown>,
+        ...(annotations && Object.keys(annotations).length > 0 ? { annotations } : {}),
+      };
+    });
   }
 
   async callTool(name: string, args: Record<string, unknown>): Promise<HostToolResult> {

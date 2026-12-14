@@ -4,13 +4,15 @@ import { describe, expect, it } from "vitest";
 import { type ModelTransport, OfficialSdkTransport } from "../src/models/client.js";
 import {
   decodeChatCompletionsResponse,
+  decodeGeminiResponse,
   encodeAnthropicRequest,
   encodeChatCompletionsRequest,
   encodeGeminiRequest,
+  encodeOpenAiRequest,
   GEMINI_SKIP_THOUGHT_SIG,
 } from "../src/models/codec.js";
 import { BUILTIN_PROVIDER_PRESETS, ProviderRegistry } from "../src/models/registry.js";
-import { ModelRouter, parseModelSpec, type RouteEvent } from "../src/models/router.js";
+import { estimateHistoryChars, ModelRouter, parseModelSpec, type RouteEvent } from "../src/models/router.js";
 import type { AssistantMessage, ModelTurnInput, NeutralMessage } from "../src/models/types.js";
 
 describe("Chat Completions codec & cross-vendor reasoning isolation", () => {
@@ -145,6 +147,84 @@ describe("Chat Completions codec & cross-vendor reasoning isolation", () => {
       { type: "text", text: "Inspecting BOM." },
       { type: "tool_call", id: "tc_1", name: "pack_read", arguments: { path: "rules.json" } },
     ]);
+  });
+
+  it("omits empty tools arrays, synthesizes missing Gemini call IDs, and skips empty stripped assistant turns", () => {
+    const emptyToolsInput: ModelTurnInput = {
+      target: { provider: "gemini", model: "gemini-2.5-pro", effort: "medium" },
+      system: "Engineer",
+      tools: [],
+      history: [
+        { role: "user", blocks: [{ type: "text", text: "Hello" }] },
+        {
+          role: "assistant",
+          origin: "anthropic",
+          blocks: [
+            {
+              type: "thinking",
+              payload: { kind: "thinking", thinking: "foreign only", signature: "SIG" },
+            },
+          ],
+        },
+        { role: "user", blocks: [{ type: "text", text: "Continue" }] },
+      ],
+    };
+
+    const gemReq = encodeGeminiRequest(emptyToolsInput);
+    expect("tools" in gemReq).toBe(false);
+    expect((gemReq.contents as Array<{ parts: unknown[] }>).every((c) => c.parts.length > 0)).toBe(true);
+
+    const oaiReq = encodeOpenAiRequest({
+      ...emptyToolsInput,
+      target: { provider: "openai", model: "gpt-5", effort: "medium" },
+    });
+    expect("tools" in oaiReq).toBe(false);
+    expect("parallel_tool_calls" in oaiReq).toBe(false);
+
+    const antReq = encodeAnthropicRequest({
+      ...emptyToolsInput,
+      target: { provider: "anthropic", model: "claude-test", effort: "medium" },
+      history: [
+        { role: "user", blocks: [{ type: "text", text: "Hello" }] },
+        {
+          role: "assistant",
+          origin: "deepseek",
+          blocks: [{ type: "thinking", payload: { kind: "reasoning_content", text: "ds only" } }],
+        },
+        { role: "user", blocks: [{ type: "text", text: "Continue" }] },
+      ],
+    });
+    expect("tools" in antReq).toBe(false);
+    expect((antReq.messages as Array<{ content: unknown[] }>).every((m) => m.content.length > 0)).toBe(true);
+
+    const chatReq = encodeChatCompletionsRequest({
+      ...emptyToolsInput,
+      target: { provider: "deepseek", model: "deepseek-reasoner", effort: "medium" },
+    });
+    expect(
+      (chatReq.messages as Array<Record<string, unknown>>).every(
+        (m) => m.role !== "assistant" || m.content !== null || Array.isArray(m.tool_calls),
+      ),
+    ).toBe(true);
+
+    const decodedGemini = decodeGeminiResponse({
+      candidates: [
+        {
+          content: {
+            role: "model",
+            parts: [
+              { functionCall: { name: "pack_read", args: { path: "a.json" } }, thoughtSignature: "S1" },
+              { functionCall: { name: "pack_read", args: { path: "b.json" } } },
+            ],
+          },
+        },
+      ],
+    });
+    expect(decodedGemini.blocks).toHaveLength(2);
+    const ids = decodedGemini.blocks.map((b) => (b.type === "tool_call" ? b.id : ""));
+    expect(ids[0]).toBeTruthy();
+    expect(ids[1]).toBeTruthy();
+    expect(ids[0]).not.toBe(ids[1]);
   });
 });
 
@@ -282,6 +362,150 @@ describe("ProviderRegistry presets, custom providers, and real HTTP /models & Ch
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("completes real local HTTP wire round-trips for Anthropic Messages, OpenAI Responses, and Gemini generateContent", async () => {
+    const hitPaths: string[] = [];
+    const seenHeaders: Record<string, string | undefined> = {};
+    const seenPayloads: Record<string, Record<string, unknown>> = {};
+
+    const server = http.createServer((req, res) => {
+      const url = req.url ?? "";
+      hitPaths.push(url);
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+        if (url === "/v1/messages") {
+          seenHeaders.anthropic = String(req.headers["x-api-key"] ?? req.headers.authorization ?? "");
+          seenPayloads.anthropic = body;
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              id: "msg_test",
+              type: "message",
+              role: "assistant",
+              model: "claude-test",
+              content: [
+                { type: "redacted_thinking", data: "OPAQUE_REDACT" },
+                { type: "text", text: "Anthropic wire ok" },
+              ],
+              stop_reason: "end_turn",
+              usage: { input_tokens: 10, output_tokens: 5 },
+            }),
+          );
+          return;
+        }
+        if (url === "/v1/responses") {
+          seenHeaders.openai = String(req.headers.authorization ?? "");
+          seenPayloads.openai = body;
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              id: "resp_test",
+              object: "response",
+              status: "completed",
+              model: "gpt-5-test",
+              output: [
+                { type: "reasoning", id: "rs_1", summary: [], encrypted_content: "ENC_OAI" },
+                {
+                  type: "message",
+                  role: "assistant",
+                  content: [{ type: "output_text", text: "OpenAI responses wire ok", annotations: [] }],
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        if (url.includes(":generateContent")) {
+          seenHeaders.gemini = String(req.headers["x-goog-api-key"] ?? "");
+          seenPayloads.gemini = body;
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    role: "model",
+                    parts: [{ text: "Gemini wire ok", thoughtSignature: "GEM_SIG_1" }],
+                  },
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = server.address() as AddressInfo;
+
+    try {
+      const transport = new OfficialSdkTransport({ env: {} });
+
+      const antReply = await transport.complete({
+        target: {
+          provider: "anthropic",
+          model: "claude-test",
+          effort: "high",
+          apiKey: "ant-wire-key",
+          baseUrl: `http://127.0.0.1:${port}`,
+        },
+        system: "sys",
+        tools: [],
+        history: [{ role: "user", blocks: [{ type: "text", text: "ping anthropic" }] }],
+      });
+      expect(seenHeaders.anthropic).toContain("ant-wire-key");
+      expect(antReply.blocks).toEqual([
+        { type: "thinking", payload: { kind: "redacted_thinking", data: "OPAQUE_REDACT" } },
+        { type: "text", text: "Anthropic wire ok" },
+      ]);
+
+      const oaiReply = await transport.complete({
+        target: {
+          provider: "openai",
+          model: "gpt-5-test",
+          effort: "high",
+          apiKey: "oai-wire-key",
+          baseUrl: `http://127.0.0.1:${port}/v1`,
+        },
+        system: "sys",
+        tools: [],
+        history: [{ role: "user", blocks: [{ type: "text", text: "ping openai" }] }],
+      });
+      expect(seenHeaders.openai).toBe("Bearer oai-wire-key");
+      expect(seenPayloads.openai?.store).toBe(false);
+      expect(oaiReply.blocks).toEqual([
+        {
+          type: "thinking",
+          payload: { kind: "reasoning", id: "rs_1", summary: [], encrypted_content: "ENC_OAI" },
+        },
+        { type: "text", text: "OpenAI responses wire ok" },
+      ]);
+
+      const gemReply = await transport.complete({
+        target: {
+          provider: "gemini",
+          model: "gemini-2.5-pro",
+          effort: "high",
+          apiKey: "gem-wire-key",
+          baseUrl: `http://127.0.0.1:${port}`,
+        },
+        system: "sys",
+        tools: [],
+        history: [{ role: "user", blocks: [{ type: "text", text: "ping gemini" }] }],
+      });
+      expect(seenHeaders.gemini).toBe("gem-wire-key");
+      expect("tools" in (seenPayloads.gemini ?? {})).toBe(false);
+      expect(gemReply.blocks).toEqual([{ type: "text", text: "Gemini wire ok", sig: "GEM_SIG_1" }]);
+      expect(hitPaths.some((p) => p.includes(":generateContent"))).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });
 
 describe("ModelRouter role routing, multi-key rotation, and retryable vs terminal failover", () => {
@@ -339,6 +563,17 @@ describe("ModelRouter role routing, multi-key rotation, and retryable vs termina
     expect(router.hasSameVendorWarning()).toBe(false);
     expect(router.resolveRoleTarget("lead", 50).provider).toBe("deepseek");
     expect(router.resolveRoleTarget("lead", 200).provider).toBe("gemini");
+    // Large base64 schematic images must not inflate character estimates into false longContext switches.
+    const imageHistoryChars = estimateHistoryChars("sys", [
+      {
+        role: "user",
+        blocks: [
+          { type: "image", media_type: "image/png", data: "A".repeat(400_000) },
+          { type: "text", text: "Check U1" },
+        ],
+      },
+    ]);
+    expect(imageHistoryChars).toBeLessThan(2_000);
     expect(router.resolveRoleTarget("power-thermal").provider).toBe("kimi");
     expect(router.resolveRoleTarget("unconfigured-custom-role").provider).toBe("deepseek");
     expect(router.resolveRoleTarget("utility").provider).toBe("ollama");
@@ -394,5 +629,68 @@ describe("ModelRouter role routing, multi-key rotation, and retryable vs termina
       }),
     ).rejects.toThrow(/400 invalid tool schema/);
     expect(tried).toEqual(["anthropic"]);
+  });
+
+  it("never leaks primary provider apiKey, baseUrl, or headers onto a different fallback provider", async () => {
+    const registry = new ProviderRegistry([
+      {
+        id: "qwen",
+        name: "Qwen",
+        wireApi: "openai-chat-completions",
+        baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        apiKeys: ["qwen-own-key"],
+      },
+    ]);
+
+    const attempts: Array<{
+      provider: string;
+      apiKey?: string;
+      baseUrl?: string;
+      headers?: Record<string, string>;
+    }> = [];
+    const transport: ModelTransport = {
+      async complete(input: ModelTurnInput): Promise<AssistantMessage> {
+        attempts.push({
+          provider: input.target.provider,
+          apiKey: input.target.apiKey,
+          baseUrl: input.target.baseUrl,
+          headers: input.target.headers,
+        });
+        if (input.target.provider === "anthropic") {
+          throw Object.assign(new Error("429 overloaded"), { status: 429 });
+        }
+        return { role: "assistant", origin: input.target.provider, blocks: [{ type: "text", text: "ok" }] };
+      },
+    };
+
+    const router = new ModelRouter({
+      registry,
+      transport,
+      routing: {
+        default: { provider: "anthropic", model: "claude-sonnet" },
+        fallbacks: [{ provider: "qwen", model: "qwen3-max" }],
+      },
+    });
+
+    await router.complete({
+      target: {
+        provider: "anthropic",
+        model: "claude-sonnet",
+        effort: "medium",
+        apiKey: "ANTHROPIC_SECRET_KEY",
+        baseUrl: "https://anthropic-private-proxy.local",
+        headers: { "X-Anthropic-Only": "secret" },
+      },
+      system: "sys",
+      tools: [],
+      history: [{ role: "user", blocks: [{ type: "text", text: "hi" }] }],
+    });
+
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0]?.apiKey).toBe("ANTHROPIC_SECRET_KEY");
+    expect(attempts[1]?.provider).toBe("qwen");
+    expect(attempts[1]?.apiKey).toBe("qwen-own-key");
+    expect(attempts[1]?.baseUrl).toBe("https://dashscope.aliyuncs.com/compatible-mode/v1");
+    expect(attempts[1]?.headers?.["X-Anthropic-Only"]).toBeUndefined();
   });
 });

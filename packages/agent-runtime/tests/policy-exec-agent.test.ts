@@ -55,6 +55,68 @@ describe("PolicyEngine and local project command execution", () => {
     expect(policy.evaluateToolCall("workspace_status").allowed).toBe(true);
     expect(policy.evaluateToolCall("pack_read").allowed).toBe(true);
     expect(policy.evaluateToolCall("workspace_create_workcopy").allowed).toBe(false);
+    // MCP ToolAnnotations drive readonly/destructive/openWorld policy for third-party plugins.
+    expect(policy.evaluateToolCall("third_party_drc_read", { readOnlyHint: true }).allowed).toBe(true);
+    expect(policy.evaluateToolCall("workspace_status", { readOnlyHint: false }).allowed).toBe(false);
+
+    const normalPolicy = new PolicyEngine();
+    expect(
+      normalPolicy.evaluateToolCall("plugin_wipe_cache", { destructiveHint: true }).requiresApproval,
+    ).toBe("destructive_file_op");
+    expect(
+      normalPolicy.evaluateToolCall("plugin_lcsc_lookup", { openWorldHint: true }).requiresApproval,
+    ).toBe("external_network_upload");
+  });
+
+  it("catches single-file deletes, shell redirections, inline network scripts, and enforces UTF-8 byte cap + timeout tree kill", async () => {
+    const policy = new PolicyEngine();
+    expect(policy.classifyCommand("rm bom.csv")).toBe("destructive_file_op");
+    expect(policy.classifyCommand("del bom.csv")).toBe("destructive_file_op");
+    expect(policy.classifyCommand("Remove-Item bom.csv")).toBe("destructive_file_op");
+    expect(policy.classifyCommand("echo bad > project.md")).toBe("destructive_file_op");
+    expect(
+      policy.classifyCommand("python -c \"import urllib.request; urllib.request.urlopen('https://a.test')\""),
+    ).toBe("external_network_upload");
+    expect(policy.classifyCommand("node -e \"fetch('https://a.test')\"")).toBe("external_network_upload");
+    // Quoted comparisons, JS arrow functions, and git checkout must not false-positive.
+    expect(policy.classifyCommand('python -c "print(3 > 1)"')).toBeNull();
+    expect(policy.classifyCommand('node -e "const f = x => x * 2; console.log(f(21))"')).toBeNull();
+    expect(policy.classifyCommand("git checkout -b verify-board")).toBeNull();
+
+    const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-exec-edge-"));
+    try {
+      // Escaped cwd returns a structured blocked result instead of throwing inside agent loops.
+      const escaped = await execProjectCommand(policy, {
+        projectRoot: dir,
+        cwd: "..",
+        command: "node -e '1+1'",
+      });
+      expect(escaped.executed).toBe(false);
+      expect(escaped.blockedReason).toMatch(/escapes project root/);
+
+      // UTF-8 byte budget counts real UTF-8 bytes without splitting multi-byte characters.
+      const utf8Res = await execProjectCommand(policy, {
+        projectRoot: dir,
+        command: "node -e \"process.stdout.write('电路板'.repeat(30))\"",
+        maxOutputBytes: 29,
+      });
+      expect(utf8Res.executed).toBe(true);
+      expect(Buffer.byteLength(utf8Res.stdout, "utf8")).toBeLessThanOrEqual(29);
+      expect(utf8Res.stdout).not.toContain("\uFFFD");
+
+      // Process-tree kill terminates grandchildren promptly on timeout without hanging on open pipes.
+      const started = Date.now();
+      const timedOut = await execProjectCommand(policy, {
+        projectRoot: dir,
+        command: 'node -e "setTimeout(() => {}, 15000)"',
+        timeoutMs: 200,
+      });
+      expect(timedOut.executed).toBe(true);
+      expect(timedOut.timedOut).toBe(true);
+      expect(Date.now() - started).toBeLessThan(4000);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("invokes decision card handler on gated tool calls and respects approval/denial", async () => {
@@ -159,6 +221,67 @@ describe("LeadEngineerAgent and clean-context independent review", () => {
       expect(reviewerInput?.history).toHaveLength(1);
       expect(JSON.stringify(reviewerInput?.history)).not.toContain("Verified BOM contains");
       expect(JSON.stringify(reviewerInput?.history)).toContain("bom.csv");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rolls back dangling user turn on initial transport failure and converts tool throws into tool_result", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-agent-recover-"));
+    try {
+      let attempt = 0;
+      const transport: ModelTransport = {
+        async complete(input) {
+          attempt++;
+          if (attempt === 1) {
+            throw new Error("transient 503");
+          }
+          if (attempt === 2) {
+            // Confirm failed first turn was rolled back (only 1 user message, no consecutive user messages).
+            expect(input.history).toHaveLength(1);
+            return {
+              role: "assistant",
+              origin: "anthropic",
+              blocks: [
+                {
+                  type: "tool_call",
+                  id: "bad_cwd_1",
+                  name: LOCAL_EXEC_TOOL_NAME,
+                  arguments: { command: 'node -e "1+1"', cwd: "../outside" },
+                },
+              ],
+            };
+          }
+          const lastMsg = input.history[input.history.length - 1];
+          expect(lastMsg?.role).toBe("user");
+          expect(lastMsg?.blocks[0]).toMatchObject({
+            type: "tool_result",
+            call_id: "bad_cwd_1",
+            is_error: true,
+          });
+          return {
+            role: "assistant",
+            origin: "anthropic",
+            blocks: [{ type: "text", text: "Recovered cleanly from escaped cwd." }],
+          };
+        },
+      };
+
+      const lead = new LeadEngineerAgent({
+        projectRoot: dir,
+        target: { provider: "anthropic", model: "claude-test", effort: "medium" },
+        transport,
+        policy: new PolicyEngine(),
+      });
+
+      await expect(lead.runTurn("first attempt")).rejects.toThrow(/transient 503/);
+      expect(lead.getHistory()).toHaveLength(0);
+
+      const reply = await lead.runTurn("second attempt");
+      expect(reply.blocks[0]).toEqual({
+        type: "text",
+        text: "Recovered cleanly from escaped cwd.",
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -43,22 +43,33 @@ export function decodeProviderResponse(
 
 export function encodeAnthropicRequest(input: ModelTurnInput): Record<string, unknown> {
   const targetProvider = input.target.provider;
-  const messages = input.history.map((msg) =>
-    msg.role === "user" ? encodeAnthropicUser(msg.blocks) : encodeAnthropicAssistant(msg, targetProvider),
-  );
-  return {
+  const messages: Record<string, unknown>[] = [];
+  for (const msg of input.history) {
+    if (msg.role === "user") {
+      messages.push(encodeAnthropicUser(msg.blocks));
+    } else {
+      const encoded = encodeAnthropicAssistant(msg, targetProvider);
+      if (encoded) {
+        messages.push(encoded);
+      }
+    }
+  }
+  const req: Record<string, unknown> = {
     model: input.target.model,
     max_tokens: input.target.maxTokens ?? 8192,
     system: input.system,
     thinking: { type: "adaptive" },
     output_config: { effort: input.target.effort },
-    tools: input.tools.map((t) => ({
+    messages,
+  };
+  if (input.tools.length > 0) {
+    req.tools = input.tools.map((t) => ({
       name: t.name,
       description: t.description,
       input_schema: t.input_schema,
-    })),
-    messages,
-  };
+    }));
+  }
+  return req;
 }
 
 function encodeAnthropicUser(blocks: UserBlock[]): Record<string, unknown> {
@@ -111,7 +122,7 @@ function encodeAnthropicToolResultContent(res: ToolResultBlock): unknown {
 function encodeAnthropicAssistant(
   msg: AssistantMessage,
   targetProvider: ProviderName,
-): Record<string, unknown> {
+): Record<string, unknown> | null {
   const sameVendor = msg.origin === targetProvider;
   const content: Record<string, unknown>[] = [];
   for (const block of msg.blocks) {
@@ -133,6 +144,9 @@ function encodeAnthropicAssistant(
         input: block.arguments,
       });
     }
+  }
+  if (content.length === 0) {
+    return null;
   }
   return { role: "assistant", content };
 }
@@ -187,21 +201,24 @@ export function encodeOpenAiRequest(input: ModelTurnInput): Record<string, unkno
       encodeOpenAiAssistant(msg, targetProvider, items);
     }
   }
-  return {
+  const req: Record<string, unknown> = {
     model: input.target.model,
     store: false,
     instructions: input.system,
     reasoning: { effort: input.target.effort, summary: "auto" },
     include: ["reasoning.encrypted_content"],
-    parallel_tool_calls: true,
-    tools: input.tools.map((t) => ({
+    input: items,
+  };
+  if (input.tools.length > 0) {
+    req.parallel_tool_calls = true;
+    req.tools = input.tools.map((t) => ({
       type: "function",
       name: t.name,
       description: t.description,
       parameters: t.input_schema,
-    })),
-    input: items,
-  };
+    }));
+  }
+  return req;
 }
 
 function encodeOpenAiUser(blocks: UserBlock[], out: Record<string, unknown>[]): void {
@@ -459,6 +476,10 @@ function encodeChatCompletionsAssistant(
     }
   }
 
+  if (textParts.length === 0 && toolCalls.length === 0 && reasoningText === undefined) {
+    return;
+  }
+
   const entry: Record<string, unknown> = {
     role: "assistant",
     content: textParts.length > 0 ? textParts.join("\n") : null,
@@ -513,12 +534,26 @@ export function decodeChatCompletionsResponse(
 
 export function encodeGeminiRequest(input: ModelTurnInput): Record<string, unknown> {
   const targetProvider = input.target.provider;
-  const contents = input.history.map((msg) =>
-    msg.role === "user" ? encodeGeminiUser(msg.blocks) : encodeGeminiAssistant(msg, targetProvider),
-  );
-  return {
+  const contents: Record<string, unknown>[] = [];
+  for (const msg of input.history) {
+    if (msg.role === "user") {
+      contents.push(encodeGeminiUser(msg.blocks));
+    } else {
+      const encoded = encodeGeminiAssistant(msg, targetProvider);
+      if (encoded) {
+        contents.push(encoded);
+      }
+    }
+  }
+  const req: Record<string, unknown> = {
     systemInstruction: { parts: [{ text: input.system }] },
-    tools: [
+    generationConfig: {
+      thinkingConfig: { thinkingLevel: input.target.effort },
+    },
+    contents,
+  };
+  if (input.tools.length > 0) {
+    req.tools = [
       {
         functionDeclarations: input.tools.map((t) => ({
           name: t.name,
@@ -526,12 +561,9 @@ export function encodeGeminiRequest(input: ModelTurnInput): Record<string, unkno
           parameters: t.input_schema,
         })),
       },
-    ],
-    generationConfig: {
-      thinkingConfig: { thinkingLevel: input.target.effort },
-    },
-    contents,
-  };
+    ];
+  }
+  return req;
 }
 
 function encodeGeminiUser(blocks: UserBlock[]): Record<string, unknown> {
@@ -567,7 +599,10 @@ function encodeGeminiUser(blocks: UserBlock[]): Record<string, unknown> {
   return { role: "user", parts };
 }
 
-function encodeGeminiAssistant(msg: AssistantMessage, targetProvider: ProviderName): Record<string, unknown> {
+function encodeGeminiAssistant(
+  msg: AssistantMessage,
+  targetProvider: ProviderName,
+): Record<string, unknown> | null {
   const sameVendor = msg.origin === targetProvider;
   const parts: Record<string, unknown>[] = [];
   let sawToolCall = false;
@@ -603,6 +638,9 @@ function encodeGeminiAssistant(msg: AssistantMessage, targetProvider: ProviderNa
       parts.push(part);
     }
   }
+  if (parts.length === 0) {
+    return null;
+  }
   return { role: "model", parts };
 }
 
@@ -615,6 +653,7 @@ export function decodeGeminiResponse(
   const content = (first?.content ?? {}) as Record<string, unknown>;
   const parts = Array.isArray(content.parts) ? content.parts : [];
   const blocks: AssistantBlock[] = [];
+  let syntheticCallIndex = 0;
 
   for (const item of parts) {
     if (!item || typeof item !== "object") continue;
@@ -623,9 +662,10 @@ export function decodeGeminiResponse(
 
     if (rec.functionCall && typeof rec.functionCall === "object") {
       const fc = rec.functionCall as Record<string, unknown>;
+      const rawId = typeof fc.id === "string" && fc.id.length > 0 ? fc.id : undefined;
       const block: ToolCallBlock = {
         type: "tool_call",
-        id: String(fc.id ?? ""),
+        id: rawId ?? `gemini_call_${syntheticCallIndex++}`,
         name: String(fc.name ?? ""),
         arguments: asRecord(fc.args),
       };

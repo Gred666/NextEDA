@@ -4,6 +4,8 @@
  * hard confirmation on native EDA writes, outbound network/uploads, destructive ops, and orders.
  */
 
+import type { ToolAnnotations } from "./models/types.js";
+
 export type SideEffectCategory =
   | "native_eda_write"
   | "external_network_upload"
@@ -31,13 +33,13 @@ export interface PolicyEvaluation {
 }
 
 const NETWORK_UPLOAD_RE =
-  /\b(curl|wget|Invoke-WebRequest|Invoke-RestMethod|scp|sftp|rsync|ftp|gh\s+pr|git\s+push|npm\s+publish|twine\s+upload)\b/i;
+  /\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|scp|sftp|rsync|ftp|gh\s+pr|git\s+push|npm\s+publish|twine\s+upload|urllib|aiohttp)\b|\b(?:requests\.(?:get|post|put|delete|patch|request)|httpx\.[a-z]+)\b|\b(?:fetch|https?\.request|socket\.(?:create_connection|connect)|net\.connect)\s*\(/i;
 const DESTRUCTIVE_OP_RE =
-  /\b(rm\s+-rf|rm\s+-r|Remove-Item\s+.*-Recurse|del\s+\/[sq]|rmdir\s+\/s|git\s+reset\s+--hard|git\s+clean\s+-[a-z]*f|format-volume)\b/i;
+  /\b(?:rm|unlink|del|erase|tee)\s+|\b(?:Remove-Item|rmdir|git\s+reset\s+--hard|git\s+clean\s+-[a-z]*f|format-volume|Set-Content|Add-Content|Out-File|shutil\.rmtree|os\.(?:remove|unlink)|fs\.(?:rm|rmSync|unlink|unlinkSync))\b/i;
 const ORDER_PAYMENT_RE =
-  /\b(checkout|place[-_ ]?order|pay|payment|billing|login|sign[-_ ]?in|jlcpcb[-_ ]?order|lcsc[-_ ]?cart)\b/i;
+  /\b(?:place[-_ ]?order|payment|billing|jlcpcb[-_ ]?order|lcsc[-_ ]?cart|sign[-_ ]?in)\b|\b(?:gh|npm|docker|aws|az|gcloud)\s+login\b|--pay\b|\b(?:cart|order|fab|pcb|bom)\S*\s+checkout\b/i;
 const NATIVE_EDA_WRITE_RE =
-  /\b(lceda-pro|easyeda-pro|kicad-cli)\b.*\b(invoke|edit|apply|modify|save|write)\b|\b(jlceda_apply|eda_apply|write_back)\b/i;
+  /\b(?:lceda-pro|easyeda-pro|kicad-cli)\b.*\b(?:invoke|edit|apply|modify|save|write)\b|\b(?:jlceda_apply|eda_apply|write_back)\b|(?:>>?\s*\S*|\b(?:write|writeFile|writeFileSync|save|edit|modify|rm|del|Remove-Item)\b.*)\.(?:eprj3|epro|kicad_pcb|kicad_sch)\b/i;
 
 const GATED_MCP_TOOLS: Record<string, SideEffectCategory> = {
   jlceda_apply_changes: "native_eda_write",
@@ -47,7 +49,7 @@ const GATED_MCP_TOOLS: Record<string, SideEffectCategory> = {
   place_fab_order: "account_order_payment",
 };
 
-const READONLY_SAFE_MCP_TOOLS = new Set([
+const FALLBACK_READONLY_MCP_TOOLS = new Set([
   "workspace_status",
   "workspace_fingerprints",
   "workspace_list_evidence",
@@ -55,6 +57,46 @@ const READONLY_SAFE_MCP_TOOLS = new Set([
   "plugins_list",
   "pack_read",
 ]);
+
+/**
+ * Detect unquoted shell output redirection (`>` / `>>`) targeting files while ignoring
+ * comparisons/arrow functions inside quotes and benign stderr/null redirects (`2>&1`, `/dev/null`, `nul`).
+ */
+function hasShellOutputRedirection(command: string): boolean {
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (ch === "\\" && quote === '"') {
+      i++;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === ">") {
+      const prev = i > 0 ? command[i - 1] : "";
+      if (prev === "=" || prev === "-") continue;
+      let nextIdx = i + 1;
+      if (command[nextIdx] === ">") nextIdx++;
+      if (command[nextIdx] === "&") continue;
+      const target =
+        command
+          .slice(nextIdx)
+          .trimStart()
+          .split(/[\s;&|]/)[0]
+          ?.toLowerCase() ?? "";
+      if (target && target !== "/dev/null" && target !== "nul") {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 export class PolicyEngine {
   private untrustedReadonlyMode: boolean;
@@ -77,7 +119,9 @@ export class PolicyEngine {
     if (ORDER_PAYMENT_RE.test(command)) return "account_order_payment";
     if (NATIVE_EDA_WRITE_RE.test(command)) return "native_eda_write";
     if (NETWORK_UPLOAD_RE.test(command)) return "external_network_upload";
-    if (DESTRUCTIVE_OP_RE.test(command)) return "destructive_file_op";
+    if (DESTRUCTIVE_OP_RE.test(command) || hasShellOutputRedirection(command)) {
+      return "destructive_file_op";
+    }
     return null;
   }
 
@@ -95,16 +139,28 @@ export class PolicyEngine {
     return { allowed: true };
   }
 
-  evaluateToolCall(toolName: string): PolicyEvaluation {
-    if (this.untrustedReadonlyMode && !READONLY_SAFE_MCP_TOOLS.has(toolName)) {
-      return {
-        allowed: false,
-        blockedReason: `Tool "${toolName}" is blocked in untrusted/readonly project mode.`,
-      };
+  evaluateToolCall(toolName: string, annotations?: ToolAnnotations): PolicyEvaluation {
+    if (this.untrustedReadonlyMode) {
+      const isReadOnly =
+        annotations?.readOnlyHint !== undefined
+          ? annotations.readOnlyHint
+          : FALLBACK_READONLY_MCP_TOOLS.has(toolName);
+      if (!isReadOnly) {
+        return {
+          allowed: false,
+          blockedReason: `Tool "${toolName}" is blocked in untrusted/readonly project mode.`,
+        };
+      }
     }
-    const category = GATED_MCP_TOOLS[toolName];
-    if (category) {
-      return { allowed: false, requiresApproval: category };
+    const explicitCategory = GATED_MCP_TOOLS[toolName];
+    if (explicitCategory) {
+      return { allowed: false, requiresApproval: explicitCategory };
+    }
+    if (annotations?.destructiveHint === true) {
+      return { allowed: false, requiresApproval: "destructive_file_op" };
+    }
+    if (annotations?.openWorldHint === true) {
+      return { allowed: false, requiresApproval: "external_network_upload" };
     }
     return { allowed: true };
   }
@@ -132,8 +188,9 @@ export class PolicyEngine {
     toolName: string,
     summary: string,
     approvalEpoch?: number,
+    annotations?: ToolAnnotations,
   ): Promise<{ approved: boolean; category?: SideEffectCategory; reason?: string }> {
-    const evalResult = this.evaluateToolCall(toolName);
+    const evalResult = this.evaluateToolCall(toolName, annotations);
     if (evalResult.allowed) {
       return { approved: true };
     }

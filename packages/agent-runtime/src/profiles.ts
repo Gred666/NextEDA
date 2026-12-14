@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 export type AgentMode = "primary" | "subagent";
@@ -76,11 +76,12 @@ export function parseAgentProfileMarkdown(
   let body = normalized.trim();
 
   if (normalized.startsWith("---\n")) {
-    const endIdx = normalized.indexOf("\n---\n", 4);
-    if (endIdx !== -1) {
+    const closingMatch = /\n---(?:\n|$)/.exec(normalized.slice(3));
+    if (closingMatch) {
+      const endIdx = 3 + closingMatch.index;
       const frontmatter = normalized.slice(4, endIdx);
       meta = parseSimpleYamlFrontmatter(frontmatter);
-      body = normalized.slice(endIdx + 5).trim();
+      body = normalized.slice(endIdx + closingMatch[0].length).trim();
     }
   }
 
@@ -175,6 +176,10 @@ export class AgentProfileRegistry {
     if (!existsSync(dir)) {
       return 0;
     }
+    const stat = lstatSync(dir);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      return 0;
+    }
     const files = collectMarkdownFiles(dir, "");
     for (const rel of files) {
       const fullPath = path.join(dir, rel);
@@ -207,6 +212,9 @@ function collectMarkdownFiles(root: string, rel: string): string[] {
   const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
   const out: string[] = [];
   for (const entry of entries) {
+    if (entry.isSymbolicLink()) {
+      continue;
+    }
     const childRel = rel ? path.join(rel, entry.name) : entry.name;
     if (entry.isDirectory()) {
       out.push(...collectMarkdownFiles(root, childRel));

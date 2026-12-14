@@ -33,10 +33,18 @@ export interface ProviderConfig {
   compat?: ChatCompletionsCompat;
 }
 
+export interface ToolAnnotations {
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
 export interface ToolSpec {
   name: string;
   description: string;
   input_schema: Record<string, unknown>;
+  annotations?: ToolAnnotations;
 }
 
 export interface TextBlock {

@@ -1,7 +1,7 @@
 import { execProjectCommand } from "./exec.js";
 import type { HostMcpGateway } from "./mcp-client.js";
 import type { ModelTransport } from "./models/client.js";
-import type { ModelRouter } from "./models/router.js";
+import { estimateHistoryChars, type ModelRouter } from "./models/router.js";
 import type {
   AssistantMessage,
   ImageBlock,
@@ -79,6 +79,8 @@ export interface LeadAgentOptions {
   profile?: AgentProfile;
   profiles?: AgentProfileRegistry;
   skillsMarkdown?: string;
+  /** Optional resolver invoked for `profile.skills` entries (e.g. loading from Layer 1 packs). */
+  resolveSkill?: (skillRef: string) => Promise<string | undefined>;
   maxStepsPerTurn?: number;
   /** Maximum subagent nesting depth (default 1: primary can spawn subagents, subagents cannot recurse). */
   maxSubagentDepth?: number;
@@ -95,6 +97,7 @@ export class LeadEngineerAgent {
   private readonly profile: AgentProfile;
   private readonly profiles?: AgentProfileRegistry;
   private readonly skillsMarkdown: string;
+  private readonly resolveSkill?: (skillRef: string) => Promise<string | undefined>;
   private readonly maxStepsPerTurn: number;
   private readonly maxSubagentDepth: number;
   private readonly onEvent?: (event: AgentEvent) => void;
@@ -110,6 +113,7 @@ export class LeadEngineerAgent {
     this.profile = options.profile ?? (BUILTIN_AGENT_PROFILES[0] as AgentProfile);
     this.profiles = options.profiles;
     this.skillsMarkdown = options.skillsMarkdown ?? "";
+    this.resolveSkill = options.resolveSkill;
     this.maxStepsPerTurn = options.maxStepsPerTurn ?? this.profile.maxTurns;
     this.maxSubagentDepth = options.maxSubagentDepth ?? 1;
     this.onEvent = options.onEvent;
@@ -124,26 +128,64 @@ export class LeadEngineerAgent {
   }
 
   async runTurn(userText: string, images: ImageBlock[] = []): Promise<AssistantMessage> {
-    const userBlocks: UserBlock[] = [...images, { type: "text", text: userText }];
-    this.history.push({ role: "user", blocks: userBlocks });
-
     const tools = await this.collectTools();
-    const system = buildSystemPrompt(this.profile, this.skillsMarkdown, this.profiles);
+    const allowedToolMap = new Map(tools.map((tool) => [tool.name, tool]));
+    const loadedSkills = await loadProfileSkills(this.profile, this.skillsMarkdown, this.resolveSkill);
+    const system = buildSystemPrompt(this.profile, loadedSkills, this.profiles);
+
+    const rollbackLen = this.history.length;
+    const userBlocks: UserBlock[] = [...images, { type: "text", text: userText }];
+    // If a prior turn aborted after pushing tool_result blocks, attach new user input to that trailing
+    // user turn so providers requiring strict user/assistant alternation (e.g. Anthropic) stay valid.
+    const trailing = this.history[this.history.length - 1];
+    const appendedToTrailingToolResult =
+      trailing?.role === "user" && trailing.blocks.every((b) => b.type === "tool_result");
+    const trailingPrevLen = trailing?.blocks.length ?? 0;
+    if (appendedToTrailingToolResult && trailing) {
+      trailing.blocks.push(...userBlocks);
+    } else {
+      this.history.push({ role: "user", blocks: userBlocks });
+    }
 
     for (let step = 0; step < this.maxStepsPerTurn; step++) {
+      const estimatedChars = estimateHistoryChars(system, this.history);
+      const plannedTarget = this.router
+        ? this.router.resolveRoleTarget(this.profile.name, estimatedChars, this.profile.model)
+        : this.target;
       this.onEvent?.({
         type: "turn_started",
         role: this.profile.name,
-        provider: this.target.provider,
-        model: this.target.model,
+        provider: plannedTarget.provider,
+        model: plannedTarget.model,
       });
 
-      const assistant = await this.transport.complete({
-        target: this.target,
-        system,
-        tools,
-        history: [...this.history],
-      });
+      let assistant: AssistantMessage;
+      try {
+        assistant = this.router
+          ? await this.router.completeForRole(this.profile.name, {
+              system,
+              tools,
+              history: [...this.history],
+              effort: this.target.effort,
+              explicitModel: this.profile.model,
+              baseTarget: this.target,
+            })
+          : await this.transport.complete({
+              target: this.target,
+              system,
+              tools,
+              history: [...this.history],
+            });
+      } catch (err) {
+        if (step === 0) {
+          if (appendedToTrailingToolResult && trailing) {
+            trailing.blocks.length = trailingPrevLen;
+          } else {
+            this.history.length = rollbackLen;
+          }
+        }
+        throw err;
+      }
       this.history.push(assistant);
 
       const toolCalls = assistant.blocks.filter((b): b is ToolCallBlock => b.type === "tool_call");
@@ -155,7 +197,12 @@ export class LeadEngineerAgent {
 
       const toolResults: ToolResultBlock[] = [];
       for (const call of toolCalls) {
-        toolResults.push(await this.executeToolCall(call));
+        try {
+          toolResults.push(await this.executeToolCall(call, allowedToolMap));
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          toolResults.push(errorToolResult(call, `Tool execution error: ${message}`));
+        }
       }
       this.history.push({ role: "user", blocks: toolResults });
     }
@@ -172,8 +219,23 @@ export class LeadEngineerAgent {
     return filterToolsForProfile(base, this.profile);
   }
 
-  private async executeToolCall(call: ToolCallBlock): Promise<ToolResultBlock> {
+  private async executeToolCall(
+    call: ToolCallBlock,
+    allowedToolMap: ReadonlyMap<string, ToolSpec>,
+  ): Promise<ToolResultBlock> {
     this.onEvent?.({ type: "tool_called", role: this.profile.name, name: call.name, args: call.arguments });
+
+    const spec = allowedToolMap.get(call.name);
+    if (!spec) {
+      const reason = `Tool "${call.name}" is not permitted for agent "${this.profile.name}".`;
+      this.onEvent?.({
+        type: "tool_blocked",
+        role: this.profile.name,
+        name: call.name,
+        reason,
+      });
+      return errorToolResult(call, reason);
+    }
 
     if (call.name === DELEGATE_SUBAGENT_TOOL_NAME) {
       return this.handleDelegation(call);
@@ -182,6 +244,7 @@ export class LeadEngineerAgent {
     return dispatchToolCall({
       role: this.profile.name,
       call,
+      toolSpec: spec,
       projectRoot: this.projectRoot,
       policy: this.policy,
       host: this.host,
@@ -207,13 +270,20 @@ export class LeadEngineerAgent {
       ? (call.arguments.artifacts as Array<{ path: string; content: string }>)
       : [];
 
-    const resolvedTarget: TurnTarget = this.router
+    // Resolve target cleanly without leaking the primary agent's credentials or baseUrl across providers.
+    const routed = this.router?.resolveRoleTarget(profile.name, brief.length, profile.model);
+    const sameProviderAsLead = !routed || routed.provider === this.target.provider;
+    const subTarget: TurnTarget = routed
       ? {
-          ...this.target,
-          ...this.router.resolveRoleTarget(profile.name, brief.length, profile.model),
-          effort:
-            this.router.resolveRoleTarget(profile.name, brief.length, profile.model).effort ??
-            this.target.effort,
+          provider: routed.provider,
+          model: routed.model,
+          effort: routed.effort ?? this.target.effort,
+          ...(sameProviderAsLead && this.target.apiKey ? { apiKey: this.target.apiKey } : {}),
+          ...(sameProviderAsLead && this.target.wireApi ? { wireApi: this.target.wireApi } : {}),
+          ...(sameProviderAsLead && this.target.baseUrl ? { baseUrl: this.target.baseUrl } : {}),
+          ...(sameProviderAsLead && this.target.headers ? { headers: { ...this.target.headers } } : {}),
+          ...(sameProviderAsLead && this.target.compat ? { compat: { ...this.target.compat } } : {}),
+          ...(this.target.maxTokens !== undefined ? { maxTokens: this.target.maxTokens } : {}),
         }
       : this.target;
 
@@ -221,8 +291,10 @@ export class LeadEngineerAgent {
       profile,
       brief,
       artifacts: rawArtifacts,
-      target: resolvedTarget,
-      transport: this.router ?? this.transport,
+      target: subTarget,
+      transport: this.transport,
+      router: this.router,
+      resolveSkill: this.resolveSkill,
       projectRoot: this.projectRoot,
       policy: this.policy,
       host: this.host,
@@ -247,6 +319,8 @@ export interface SubAgentRunOptions {
   brief: string;
   target: TurnTarget;
   transport: ModelTransport;
+  router?: ModelRouter;
+  resolveSkill?: (skillRef: string) => Promise<string | undefined>;
   projectRoot?: string;
   policy?: PolicyEngine;
   host?: HostMcpGateway;
@@ -284,11 +358,14 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
   }
   const allowedTools = filterToolsForProfile(candidateTools, options.profile).filter((tool) => {
     if (options.profile.readOnly) {
-      return effectivePolicy.evaluateToolCall(tool.name).allowed;
+      return effectivePolicy.evaluateToolCall(tool.name, tool.annotations).allowed;
     }
     return true;
   });
-  const allowedToolNames = new Set(allowedTools.map((t) => t.name));
+  const allowedToolMap = new Map(allowedTools.map((t) => [t.name, t]));
+
+  const loadedSkills = await loadProfileSkills(options.profile, "", options.resolveSkill);
+  const systemPrompt = buildSystemPrompt(options.profile, loadedSkills);
 
   const artifactDump =
     options.artifacts && options.artifacts.length > 0
@@ -311,12 +388,21 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
       model: options.target.model,
     });
 
-    const reply = await options.transport.complete({
-      target: options.target,
-      system: options.profile.systemPrompt,
-      tools: allowedTools,
-      history: [...history],
-    });
+    const reply = options.router
+      ? await options.router.completeForRole(options.profile.name, {
+          system: systemPrompt,
+          tools: allowedTools,
+          history: [...history],
+          effort: options.target.effort,
+          explicitModel: options.profile.model,
+          baseTarget: options.target,
+        })
+      : await options.transport.complete({
+          target: options.target,
+          system: systemPrompt,
+          tools: allowedTools,
+          history: [...history],
+        });
     history.push(reply);
 
     const toolCalls = reply.blocks.filter((b): b is ToolCallBlock => b.type === "tool_call");
@@ -338,7 +424,8 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
         name: call.name,
         args: call.arguments,
       });
-      if (!allowedToolNames.has(call.name)) {
+      const spec = allowedToolMap.get(call.name);
+      if (!spec) {
         const reason = `Tool "${call.name}" is not permitted for subagent "${options.profile.name}".`;
         options.onEvent?.({
           type: "tool_blocked",
@@ -349,16 +436,22 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
         toolResults.push(errorToolResult(call, reason));
         continue;
       }
-      toolResults.push(
-        await dispatchToolCall({
-          role: options.profile.name,
-          call,
-          projectRoot: options.projectRoot,
-          policy: effectivePolicy,
-          host: options.host,
-          onEvent: options.onEvent,
-        }),
-      );
+      try {
+        toolResults.push(
+          await dispatchToolCall({
+            role: options.profile.name,
+            call,
+            toolSpec: spec,
+            projectRoot: options.projectRoot,
+            policy: effectivePolicy,
+            host: options.host,
+            onEvent: options.onEvent,
+          }),
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        toolResults.push(errorToolResult(call, `Tool execution error: ${message}`));
+      }
     }
     history.push({ role: "user", blocks: toolResults });
   }
@@ -399,12 +492,13 @@ export async function runIndependentReview(options: IndependentReviewOptions): P
 async function dispatchToolCall(options: {
   role: string;
   call: ToolCallBlock;
+  toolSpec?: ToolSpec;
   projectRoot?: string;
   policy: PolicyEngine;
   host?: HostMcpGateway;
   onEvent?: (event: AgentEvent) => void;
 }): Promise<ToolResultBlock> {
-  const { role, call, projectRoot, policy, host, onEvent } = options;
+  const { role, call, toolSpec, projectRoot, policy, host, onEvent } = options;
 
   if (call.name === LOCAL_EXEC_TOOL_NAME) {
     if (!projectRoot) {
@@ -449,7 +543,12 @@ async function dispatchToolCall(options: {
     return errorToolResult(call, `No MCP host attached for tool ${call.name}`);
   }
 
-  const auth = await policy.authorizeToolCall(call.name, `Invoke host MCP tool "${call.name}"`);
+  const auth = await policy.authorizeToolCall(
+    call.name,
+    `Invoke host MCP tool "${call.name}"`,
+    undefined,
+    toolSpec?.annotations,
+  );
   if (!auth.approved) {
     const reason = auth.reason ?? "Tool call blocked";
     onEvent?.({
@@ -475,6 +574,26 @@ async function dispatchToolCall(options: {
       },
     ],
   };
+}
+
+async function loadProfileSkills(
+  profile: AgentProfile,
+  extraSkillsMarkdown: string,
+  resolveSkill?: (skillRef: string) => Promise<string | undefined>,
+): Promise<string> {
+  const sections: string[] = [];
+  if (extraSkillsMarkdown.trim().length > 0) {
+    sections.push(extraSkillsMarkdown.trim());
+  }
+  if (resolveSkill && profile.skills && profile.skills.length > 0) {
+    for (const ref of profile.skills) {
+      const content = await resolveSkill(ref);
+      if (content && content.trim().length > 0) {
+        sections.push(content.trim());
+      }
+    }
+  }
+  return sections.join("\n\n");
 }
 
 function filterToolsForProfile(tools: ToolSpec[], profile: AgentProfile): ToolSpec[] {

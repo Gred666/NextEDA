@@ -130,10 +130,15 @@ export class ModelRouter implements ModelTransport {
 
   async completeForRole(
     role: AgentRole,
-    input: Omit<ModelTurnInput, "target"> & { effort?: ReasoningEffort; explicitModel?: string },
+    input: Omit<ModelTurnInput, "target"> & {
+      effort?: ReasoningEffort;
+      explicitModel?: string;
+      baseTarget?: Partial<TurnTarget>;
+    },
   ): Promise<AssistantMessage> {
     const estimatedChars = estimateHistoryChars(input.system, input.history);
     const primary = this.resolveRoleTarget(role, estimatedChars, input.explicitModel);
+    const sameProviderAsBase = input.baseTarget?.provider === primary.provider;
     const turnInput: ModelTurnInput = {
       system: input.system,
       tools: input.tools,
@@ -141,7 +146,15 @@ export class ModelRouter implements ModelTransport {
       target: {
         provider: primary.provider,
         model: primary.model,
-        effort: input.effort ?? primary.effort ?? "medium",
+        effort: primary.effort ?? input.effort ?? input.baseTarget?.effort ?? "medium",
+        ...(sameProviderAsBase && input.baseTarget?.apiKey ? { apiKey: input.baseTarget.apiKey } : {}),
+        ...(sameProviderAsBase && input.baseTarget?.wireApi ? { wireApi: input.baseTarget.wireApi } : {}),
+        ...(sameProviderAsBase && input.baseTarget?.baseUrl ? { baseUrl: input.baseTarget.baseUrl } : {}),
+        ...(sameProviderAsBase && input.baseTarget?.headers
+          ? { headers: { ...input.baseTarget.headers } }
+          : {}),
+        ...(sameProviderAsBase && input.baseTarget?.compat ? { compat: { ...input.baseTarget.compat } } : {}),
+        ...(input.baseTarget?.maxTokens !== undefined ? { maxTokens: input.baseTarget.maxTokens } : {}),
       },
     };
     return this.executeWithFailover(role, turnInput, primary);
@@ -163,25 +176,47 @@ export class ModelRouter implements ModelTransport {
     for (let i = 0; i < candidates.length; i++) {
       const candidate = candidates[i] as RouteTarget;
       const providerConfig = this.registry.get(candidate.provider);
+      // Never leak explicit apiKey, baseUrl, headers, or compat across distinct providers.
+      const sameProviderAsBase = candidate.provider === baseInput.target.provider;
+      const explicitKey = sameProviderAsBase ? baseInput.target.apiKey : undefined;
       const keys = providerConfig
-        ? this.registry.resolveApiKeys(providerConfig, baseInput.target.apiKey, this.env)
-        : baseInput.target.apiKey
-          ? [baseInput.target.apiKey]
+        ? this.registry.resolveApiKeys(providerConfig, explicitKey, this.env)
+        : explicitKey
+          ? [explicitKey]
           : [undefined];
       const keyAttempts = keys.length > 0 ? keys : [undefined];
 
       for (let keyIndex = 0; keyIndex < keyAttempts.length; keyIndex++) {
         const key = keyAttempts[keyIndex];
+        const wireApi =
+          (sameProviderAsBase ? baseInput.target.wireApi : undefined) ?? providerConfig?.wireApi;
+        const baseUrl =
+          (sameProviderAsBase ? baseInput.target.baseUrl : undefined) ?? providerConfig?.baseUrl;
+        const mergedHeaders =
+          providerConfig?.headers || (sameProviderAsBase && baseInput.target.headers)
+            ? {
+                ...providerConfig?.headers,
+                ...(sameProviderAsBase ? baseInput.target.headers : undefined),
+              }
+            : undefined;
+        const mergedCompat =
+          providerConfig?.compat || (sameProviderAsBase && baseInput.target.compat)
+            ? {
+                ...providerConfig?.compat,
+                ...(sameProviderAsBase ? baseInput.target.compat : undefined),
+              }
+            : undefined;
+
         const target: TurnTarget = {
-          ...baseInput.target,
           provider: candidate.provider,
           model: candidate.model,
           effort: candidate.effort ?? baseInput.target.effort,
-          apiKey: key,
-          wireApi: providerConfig?.wireApi ?? baseInput.target.wireApi,
-          baseUrl: providerConfig?.baseUrl ?? baseInput.target.baseUrl,
-          headers: providerConfig?.headers ?? baseInput.target.headers,
-          compat: providerConfig?.compat ?? baseInput.target.compat,
+          ...(key !== undefined ? { apiKey: key } : {}),
+          ...(wireApi !== undefined ? { wireApi } : {}),
+          ...(baseUrl !== undefined ? { baseUrl } : {}),
+          ...(mergedHeaders !== undefined ? { headers: mergedHeaders } : {}),
+          ...(mergedCompat !== undefined ? { compat: mergedCompat } : {}),
+          ...(baseInput.target.maxTokens !== undefined ? { maxTokens: baseInput.target.maxTokens } : {}),
         };
         this.onRouteEvent?.({
           type: "route_attempt",
@@ -240,10 +275,29 @@ export function isRetryableProviderError(err: unknown): boolean {
   return msg.includes("rate limit") || msg.includes("timeout") || msg.includes("overloaded");
 }
 
-function estimateHistoryChars(system: string, history: ModelTurnInput["history"]): number {
+export function estimateHistoryChars(system: string, history: ModelTurnInput["history"]): number {
   let total = system.length;
   for (const msg of history) {
-    total += JSON.stringify(msg).length;
+    for (const block of msg.blocks) {
+      if (block.type === "text") {
+        total += block.text.length;
+      } else if (block.type === "image") {
+        // Count images by approximate token-equivalent footprint rather than raw base64 megabytes.
+        total += 1_000;
+      } else if (block.type === "tool_call") {
+        total += block.name.length + JSON.stringify(block.arguments).length;
+      } else if (block.type === "tool_result") {
+        total += block.name.length;
+        for (const child of block.blocks) {
+          total += child.type === "text" ? child.text.length : 1_000;
+        }
+      } else if (block.type === "thinking") {
+        const text = block.payload.thinking ?? block.payload.text;
+        if (typeof text === "string") {
+          total += text.length;
+        }
+      }
+    }
   }
   return total;
 }
