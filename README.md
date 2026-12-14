@@ -12,16 +12,16 @@
 
 NextEDA 面向真实硬件产品交付，采用**无全局 IR**的四层极简桌面架构（详见 [docs/架构设计.md](docs/架构设计.md) 与 [docs/插件规范.md](docs/插件规范.md)）：
 
-- **L1 · Electron 桌面工作台（「石墨 · 沉金」/ Material 3）**：主画布为**项目交付与工程状态看板**（目标与硬条件、待拍板决策取舍卡、透明操作时间线、改动对照、证据状态、三层插件管理），主程团队对话作为右侧辅助栏驱动工作台。
-- **L2 · TS / Node Agent 编排运行时**：直接采用 Claude、OpenAI、Gemini 官方 SDK（用户自带密钥），以**主程负责制 + 按需专项/独立复核子 Agent**运作；允许在项目目录内高自由度执行本机脚本复算，仅对写原生 EDA 工程、联网外发、破坏性删改和下单付款强制弹决策卡。
-- **L3 · Rust 薄工程宿主（标准 MCP Server）**：内外 Agent（桌面内置团队与 Claude Code / Antigravity 等外部 Agent）共用同一标准 MCP 入口；负责开放项目目录保护（单写者锁、隔离工作副本、写后重开回读、未知结果不重放、审计日志、文件 SHA-256 指纹）与**三层插件宿主**。
-- **L4 · 三层可插拔生态**：纯数据包 / Skill 包（`pack`）、WASM 沙箱插件（`wasm`，Wasmtime 批量计算）、受控独立进程插件（`process`，标准 MCP；嘉立创 CLI 适配器首批内置，KiCad 第二家，各自原生独立工作、不做跨 EDA 互审）。
+- **L1 · Electron 桌面工作台（「石墨 · 沉金」/ Material 3）**：主画布为**项目交付与工程状态看板**（目标与硬条件、待拍板决策取舍卡、透明操作时间线、结构语义 + 渲染图改动对照、证据状态、两层插件管理），主程团队对话作为右侧辅助栏，内置 Agent 运行于独立 `UtilityProcess` 经 `MessagePort` 流式通讯。
+- **L2 · TS / Node Agent 编排运行时**：直接采用 Claude、OpenAI、Gemini 官方 SDK（用户自带密钥），以**主程负责制 + 按需专项/独立复核子 Agent**运作；允许受信任工程内高自由度执行本机脚本复算（只读/不可信模式彻底禁用 shell），仅对写原生 EDA 工程、联网外发、破坏性删改和下单付款强制弹决策卡。
+- **L3 · Rust 薄工程宿主（标准 MCP Server）**：内外 Agent（桌面内置团队与 Claude Code / Antigravity 等外部 Agent）共用同一标准 MCP 入口；负责开放项目目录保护（单写者锁、按范围隔离工作副本、写后重开回读、未知结果不重放、审计日志、防竞态增量 SHA-256 指纹）与**两层插件宿主**（清单验签 + MCP 防投毒）。
+- **L4 · 两层可插拔生态**：纯数据包 / Skill 包（`pack`）与受控独立进程插件（`process`，标准 MCP；嘉立创 CLI 适配器首批内置，KiCad 9 第二家，各自原生独立工作、不做跨 EDA 互审；`wasm` 保留清单枚举位暂缓启用）。
 
 ## 当前状态
 
 **v2 架构清零重启完成，骨架已就绪，尚未接通真实模型对话与端到端出板。** 本文件只记录已实测的能力，不虚构未实现的功能：
 
-- **Rust 工程宿主与插件 SDK（`crates/host`、`crates/plugin-sdk`）**：已实现只读零侵入目录指纹、`.nexteda/` 排他锁与追加审计日志、三层插件 `nexteda-plugin.json` 权限约束与 SHA-256 内容防篡改校验。
+- **Rust 工程宿主与插件 SDK（`crates/host`、`crates/plugin-sdk`）**：已实现只读零侵入目录指纹、`.nexteda/` 排他锁与追加审计日志、插件 `nexteda-plugin.json` 权限约束与 SHA-256 内容防篡改校验。
 - **嘉立创 CLI 原生适配器（`plugins/eda-jlceda`）**：已从 v0 无损迁出并剥离全局 IR 依赖，保留进程探测、会话隔离、副本写后回读、未知写入不重放与制造文件导出核对；新增标准 MCP 入口 `nexteda-eda-jlceda mcp`（8 个工具，含语义 Diff 与官方渲染图导出），新版 CLI 经静态 API 比对零破坏即告警放行。Windows 国内版 `4.1.123.e61f456f` 与 `4.1.128.eafc08c8` 真机实测；宿主尚未拉起该进程插件。
 - **Electron 桌面工作台（`apps/desktop`）**：已清理旧 v0 mock 核心与孤立核验/能力页，保留「石墨 · 沉金」视觉系统与安全边界（`contextIsolation`、`sandbox`、严格 CSP），落地 v2 看板 + 右侧主程对话外壳，待接入 `packages/agent-runtime` 与 Rust MCP 宿主。
 - **测试用例（`testcases/`）**：保留 7 个真实硬件评测用例定义（`01`–`07`，尚未可运行）与离线多模型适配回归样例（`t1-model-adapter`，CI 可运行）。
@@ -70,8 +70,8 @@ python -I testcases/t1-model-adapter/check.py all
 
 | 目录 | 职责 |
 | --- | --- |
-| `crates/` | Rust 薄工程宿主（`nexteda-host`）与三层插件 SDK（`nexteda-plugin-sdk`） |
-| `plugins/` | 三层插件：`pack-jlceda-basics`（Layer 1）、`eda-jlceda`（Layer 3）及后续 WASM / 工具插件 |
+| `crates/` | Rust 薄工程宿主（`nexteda-host`）与插件 SDK（`nexteda-plugin-sdk`） |
+| `plugins/` | 两层插件：`pack-jlceda-basics`（Layer 1）、`eda-jlceda`（Layer 2）及后续工具插件 |
 | `packages/` | TS / Node Agent 编排运行时（`agent-runtime`） |
 | `testcases/` | 验收与回归硬件用例（用例 1–7）及多模型适配样例（T1） |
 | `apps/desktop/` | Electron 桌面工作台（主画布项目交付看板 + 右侧主程对话） |
