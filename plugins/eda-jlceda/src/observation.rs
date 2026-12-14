@@ -234,15 +234,12 @@ mod tests {
         // Verify #184 + #207 error-chain composition: OutcomeUnknown wraps Observation without
         // hiding either downcast or leaking private payload into PortFailure.
         let wrapped = crate::actions::uncertain(error);
-        let Some(nexteda_plugin_sdk::AdapterError::OutcomeUnknown(failure)) =
-            wrapped.downcast_ref::<nexteda_plugin_sdk::AdapterError>()
+        let Some(crate::types::AdapterError::OutcomeUnknown(failure)) =
+            wrapped.downcast_ref::<crate::types::AdapterError>()
         else {
             panic!("expected OutcomeUnknown: {wrapped:#}");
         };
-        assert_eq!(
-            failure.operation,
-            nexteda_plugin_sdk::AdapterOperation::Apply
-        );
+        assert_eq!(failure.operation, crate::types::AdapterOperation::Apply);
         assert!(!failure.message.contains("private-"));
         assert_eq!(
             wrapped

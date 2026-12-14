@@ -2,12 +2,25 @@ use crate::actions::action_args;
 use crate::{Adapter, Project};
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderArtifacts {
+    pub output_dir: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schematic_svg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schematic_png: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pcb_pdf: Option<String>,
+}
 
 fn rows(bytes: &[u8]) -> Result<Vec<BTreeMap<String, String>>> {
     ensure!(
@@ -268,6 +281,56 @@ impl Adapter {
         p.check(self, true)?;
         self.record(json!({"event":"exportVerified","path":dir.path(),"manifest":p.manifest}))?;
         Ok(dir.keep())
+    }
+
+    /// Export rendered schematic SVG/PNG and optional PCB PDF via official JLCEDA CLI
+    /// into an output directory outside the project tree for Decision Card visual diff.
+    pub fn render_visuals(&mut self, p: &Project, output_dir: &Path) -> Result<RenderArtifacts> {
+        fs::create_dir_all(output_dir)?;
+        let out_abs = output_dir.canonicalize()?;
+        p.validate_output(&out_abs)?;
+        let result = self.action(
+            p,
+            "render",
+            include_str!("../templates/v1/render.js"),
+            action_args(&p.target, &[])?,
+            Duration::from_secs(60),
+        )?;
+        let write_optional = |key: &str, stem: &str, default_ext: &str| -> Result<Option<String>> {
+            let Some(obj) = result.get(key).filter(|v| v.is_object()) else {
+                return Ok(None);
+            };
+            let b64 = obj["base64"]
+                .as_str()
+                .with_context(|| format!("missing base64 payload for {key}"))?;
+            let data = base64::engine::general_purpose::STANDARD.decode(b64)?;
+            ensure!(!data.is_empty(), "empty rendered payload for {key}");
+            // JLCEDA returns `.zip` for multi-page schematic exports; preserve real extension to avoid overwriting.
+            let ext = if data.starts_with(b"PK\x03\x04") {
+                "zip"
+            } else {
+                default_ext
+            };
+            let path = out_abs.join(format!("{stem}.{ext}"));
+            fs::write(&path, &data)?;
+            ensure!(
+                fs::read(&path)? == data,
+                "disk verification failed: {stem}.{ext}"
+            );
+            Ok(Some(crate::project::cli_path(&path)?))
+        };
+
+        let schematic_svg = write_optional("schematicSvg", "schematic-svg", "svg")?;
+        let schematic_png = write_optional("schematicPng", "schematic-png", "png")?;
+        let pcb_pdf = write_optional("pcbPdf", "pcb-pdf", "pdf")?;
+        p.check(self, true)?;
+        self.record(json!({"event":"renderVisuals","dir":out_abs,"manifest":p.manifest}))?;
+        Ok(RenderArtifacts {
+            output_dir: crate::project::cli_path(&out_abs)?,
+            schematic_svg,
+            schematic_png,
+            pcb_pdf,
+        })
     }
 }
 #[cfg(test)]

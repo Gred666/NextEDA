@@ -1027,3 +1027,32 @@ M30
 ```
 
 </details>
+
+
+---
+
+## v2 Layer 2 标准 MCP 封装、宿主工作副本接入与视觉 Diff（#228，2026-12-14）
+
+### 调研与实测依据
+
+对应 [NextEDA v2 架构设计](架构设计.md)（L4）、[两层插件规范](插件规范.md)（第四节）与 [2026-12-14 全栈重审记录](REVIEWS/2026-12-14-architecture-audit.md)（决策 D1、D2、D5）：
+
+1. **只走官方 CLI 单一入口（已本机实测 `4.1.123.e61f456f`）**：实测将 `.eprj3` 移出 `D:\LCEDA\projects` 到任意 `<project>/hardware/<board>/` 仍可经 `lceda-pro open --path`、`invoke` 写入并 `save()` 落盘（`p1.esch2` `304 B → 595 B`，原根目录零残留）；实测 `lceda-pro --mcp stdio` 在 Windows 管道返回空且缺少隔离副本/球权/回读保护，故绝不手写 `.eprj3` 源文件、绝不裸接官方 `--mcp`。
+2. **常驻标准 MCP 进程通信开销实测**：采用官方 Rust SDK [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk) `3.13.0`（Apache-2.0，与 `crates/host` 一致），本机实测暖态 stdio 往返仅 **`0.092 ms`**，可独立隔离外部软件而几乎无 IPC 负担。
+3. **官方渲染导出 API 实测查询（`lceda-pro doc api`，2026-12-14）**：
+   - `eda.sch_ManufactureData.getSvgFile(fileName?)`（自 EDA `v4.1.23`）：导出原理图 SVG（多图页返回 `.zip`）；
+   - `eda.sch_ManufactureData.getPngFile(fileName?, { width, height })`（自 EDA `v4.1.23`）：导出最高 4096 px 原理图 PNG（官方备注警示与 `getSvgFile` 多页同名 `schematic.zip`，需分别命名为 `schematic-svg` / `schematic-png` 并按 ZIP 魔数 `PK\x03\x04` 保留真实扩展名防覆盖）；
+   - `eda.pcb_ManufactureData.getPdfFile(fileName?, ...)`（自 EDA `v4.1.68`）：导出 PCB PDF。
+4. **SDK 去耦合**：将 EDA 领域类型（`PartIdentity`、`SupplierRef`、`AdapterOperation`、`AdapterFailure`、`AdapterError`）迁回 `plugins/eda-jlceda/src/types.rs`，保持 `crates/plugin-sdk` 仅承接通用插件清单、权限、签名与六级证据契约。
+
+### 关键实现
+
+- **Layer 2 标准 MCP 二进制（`nexteda-eda-jlceda`：`src/mcp.rs` + `src/main.rs`）**：提供 `jlceda_probe`、`jlceda_inspect_api_drift`、`jlceda_read_board`、`jlceda_check_design`、`jlceda_apply_changes`、`jlceda_export_manufacturing`、`jlceda_render_visuals`、`jlceda_diff_snapshots` 共 8 项工具，全部标注 `EvidenceSource::Tool` 与 `ToolAnnotations`。
+- **接入宿主工作副本并去除重复锁/账本**：新增 `Adapter::connect_ephemeral`（使用临时运行态目录，不再向用户项目写第二份 `adapter.lock` / `transactions.jsonl`）与 `Adapter::open_workcopy`（直接打开 Rust 宿主创建的隔离 `.eprj3` 工作副本并核对无重解析点与会话已关闭，不再向用户 `hardware/` 旁复制 `nexteda-*` 目录）。
+- **无破坏小版本兼容放宽（`src/process.rs` + `src/drift.rs`）**：精确匹配 `4.1.123.e61f456f` 直接放行（`ExactMatch`）；遇到 `>= 4.1.123` 的新版时自动执行全量静态 `doc api` 签名比对——仅当 `changed_signatures`、`unavailable` 与已审查方法 `unlisted` 均为空时以 `CompatibleWithWarning` 放行（写后仍强制重开回读守底线），否则阻断。
+- **双层改动对照（`src/diff.rs` + `templates/v1/render.js`）**：`compute_semantic_diff` 输出器件/放置/原理图与 PCB 网络/过孔的结构语义 Diff；`Adapter::render_visuals` 调用官方 CLI 导出原理图 SVG/PNG 与可选 PCB PDF 供桌面决策卡渲染。
+
+### 验证范围与未验证边界
+
+- **已验证（离线 + 真实跨进程 stdio MCP）**：`cargo test --locked` 全绿（含 `diff::tests` 语义 Diff、`api_drift.rs` 3 类版本兼容矩阵：破坏性缺失拒载 / 无破坏 `4.1.124` 告警放行 / `importChanges` 签名变动拒载、`mcp_server.rs` 真实 `nexteda-eda-jlceda mcp` 子进程往返、`nexteda-host plugins plugins` 清单 SHA-256 校验与 `node --test plugins/eda-jlceda/tests/single_units.cjs`）。
+- **未验证**：新版真实嘉立创安装包（如未来 `4.1.124`）的实机联调，以及 `render.js` 在真实多图页原理图上的实机 PNG/SVG 导出（后续在带真实客户端环境用 `--ignored` 复测留证）。

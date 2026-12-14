@@ -1,5 +1,7 @@
+use crate::ApiDrift;
+use crate::types::{AdapterError, AdapterFailure, AdapterOperation};
 use anyhow::{Context, Result, bail, ensure};
-use nexteda_plugin_sdk::{AdapterError, AdapterFailure, AdapterOperation};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::env;
@@ -8,19 +10,38 @@ use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use tempfile::TempDir;
 use wait_timeout::ChildExt;
 
 pub(crate) const NORMAL: Duration = Duration::from_secs(30);
 pub(crate) const TESTED: &str = "4.1.123.e61f456f";
+const MIN_COMPAT_SEMVER: [u32; 3] = [4, 1, 123];
 
-/// Keep the application state directory stable across runs for ownership recovery.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum CompatibilityStatus {
+    ExactMatch {
+        build: String,
+    },
+    CompatibleWithWarning {
+        build: String,
+        baseline: String,
+        drift: ApiDrift,
+    },
+}
+
+/// Official JLCEDA Pro CLI adapter.
+/// In Layer 2 MCP mode (`connect_ephemeral`), runtime temp state is ephemeral so Rust `nexteda-host`
+/// remains the single owner of workspace locks, `.nexteda/workcopy/`, and audit logs.
 pub struct Adapter {
     pub(crate) state: PathBuf,
+    _ephemeral_state: Option<TempDir>,
     pub(crate) executable: PathBuf,
-    log: File,
-    _lock: File,
+    log: Option<File>,
+    _lock: Option<File>,
     pub(crate) build: String,
     pub(crate) endpoint: String,
+    compatibility: CompatibilityStatus,
 }
 
 fn discover(explicit: Option<&Path>) -> Result<PathBuf> {
@@ -64,6 +85,16 @@ fn discover(explicit: Option<&Path>) -> Result<PathBuf> {
     Ok(found.pop_first().unwrap())
 }
 
+fn parse_semver(build: &str) -> Result<[u32; 3]> {
+    let semver = build
+        .split('.')
+        .take(3)
+        .map(str::parse::<u32>)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    ensure!(semver.len() == 3, "malformed CLI build {build}");
+    Ok([semver[0], semver[1], semver[2]])
+}
+
 fn version(help: &str) -> Result<&str> {
     let header = help.trim_start().lines().next().unwrap_or_default();
     let build = header
@@ -71,13 +102,9 @@ fn version(help: &str) -> Result<&str> {
         .or_else(|| header.strip_prefix("EasyEDA Pro "))
         .context("unrecognized official CLI header")?
         .trim();
-    let semver = build
-        .split('.')
-        .take(3)
-        .map(str::parse::<u32>)
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let semver = parse_semver(build)?;
     ensure!(
-        semver.len() == 3 && semver.as_slice() >= [4, 1, 118].as_slice(),
+        semver >= [4, 1, 118],
         "CLI {build} is below 4.1.118 or malformed"
     );
     Ok(build)
@@ -175,6 +202,12 @@ impl Adapter {
         cli.api_drift(header, false)
     }
 
+    /// Compare static method declarations using an ephemeral scratch directory (no duplicate workspace lock/log).
+    pub fn inspect_api_ephemeral(executable: Option<&Path>) -> Result<crate::ApiDrift> {
+        let (mut cli, header) = Self::open_cli_ephemeral(executable)?;
+        cli.api_drift(header, false)
+    }
+
     fn open_cli(state: &Path, executable: Option<&Path>) -> Result<(Self, String)> {
         let executable = discover(executable)?;
         fs::create_dir_all(state)?;
@@ -193,33 +226,95 @@ impl Adapter {
             .open(state.join("transactions.jsonl"))?;
         let mut cli = Self {
             state,
+            _ephemeral_state: None,
             executable,
-            log,
-            _lock: lock,
+            log: Some(log),
+            _lock: Some(lock),
             build: String::new(),
             endpoint: String::new(),
+            compatibility: CompatibilityStatus::ExactMatch {
+                build: String::new(),
+            },
         };
         let header = cli.cli_header()?;
         cli.build = version(&header)?.to_owned();
         Ok((cli, header))
     }
 
+    fn open_cli_ephemeral(executable: Option<&Path>) -> Result<(Self, String)> {
+        let executable = discover(executable)?;
+        let temp = tempfile::Builder::new()
+            .prefix("nexteda-jlceda-mcp-")
+            .tempdir()?;
+        let state = temp.path().canonicalize()?;
+        let mut cli = Self {
+            state,
+            _ephemeral_state: Some(temp),
+            executable,
+            log: None,
+            _lock: None,
+            build: String::new(),
+            endpoint: String::new(),
+            compatibility: CompatibilityStatus::ExactMatch {
+                build: String::new(),
+            },
+        };
+        let header = cli.cli_header()?;
+        cli.build = version(&header)?.to_owned();
+        Ok((cli, header))
+    }
+
+    /// Connect for host-managed Layer 2 MCP sessions without creating duplicate `adapter.lock`
+    /// or `transactions.jsonl` files in the user's project.
+    pub fn connect_ephemeral(executable: Option<&Path>) -> Result<Self> {
+        let (cli, header) = Self::open_cli_ephemeral(executable)?;
+        Self::finish_connect(cli, header)
+    }
+
     /// Probe the editor and acquire exclusive ownership of this adapter state.
     pub fn connect(state: &Path, executable: Option<&Path>) -> Result<Self> {
-        let (mut cli, header) = Self::open_cli(state, executable)?;
-        if cli.build != TESTED {
+        let (cli, header) = Self::open_cli(state, executable)?;
+        Self::finish_connect(cli, header)
+    }
+
+    fn finish_connect(mut cli: Self, header: String) -> Result<Self> {
+        if cli.build == TESTED {
+            cli.compatibility = CompatibilityStatus::ExactMatch {
+                build: cli.build.clone(),
+            };
+        } else {
+            let semver = parse_semver(&cli.build)?;
+            ensure!(
+                semver >= MIN_COMPAT_SEMVER,
+                "CLI {} is older than reviewed baseline {TESTED}",
+                cli.build
+            );
             let refusal = format!(
-                "CLI {} needs a validated action template set; supported build {TESTED}",
+                "CLI {} has breaking API drift against reviewed baseline {TESTED}",
                 cli.build
             );
             let drift = cli
-                .api_drift(header, true)
-                .with_context(|| format!("{refusal}; API catalog comparison failed"))?;
-            bail!(
-                "{refusal}; API catalog: {} added, {} unlisted; see apiDrift in transactions.jsonl",
-                drift.added.len(),
-                drift.unlisted.len()
-            );
+                .api_drift(header, false)
+                .with_context(|| format!("{refusal}; full static API comparison failed"))?;
+            if drift.is_breaking() {
+                bail!(
+                    "{refusal}: {} changed signatures, {} unavailable classes, {} unlisted items",
+                    drift.changed_signatures.len(),
+                    drift.unavailable.len(),
+                    drift.unlisted.len()
+                );
+            }
+            cli.record(json!({
+                "event": "compatWarning",
+                "build": cli.build,
+                "baseline": TESTED,
+                "addedCount": drift.added.len(),
+            }))?;
+            cli.compatibility = CompatibilityStatus::CompatibleWithWarning {
+                build: cli.build.clone(),
+                baseline: TESTED.to_owned(),
+                drift,
+            };
         }
         let first = cli.command(&["doctor"], NORMAL)?;
         if first["connected"] == true {
@@ -272,10 +367,20 @@ impl Adapter {
         &self.build
     }
 
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    pub fn compatibility(&self) -> &CompatibilityStatus {
+        &self.compatibility
+    }
+
     pub(crate) fn record(&mut self, event: Value) -> Result<()> {
-        serde_json::to_writer(&mut self.log, &event)?;
-        self.log.write_all(b"\n")?;
-        self.log.sync_data()?;
+        if let Some(log) = self.log.as_mut() {
+            serde_json::to_writer(&mut *log, &event)?;
+            log.write_all(b"\n")?;
+            log.sync_data()?;
+        }
         Ok(())
     }
 
@@ -405,11 +510,15 @@ mod tests {
         let path = dir.path().join("transactions");
         let mut adapter = Adapter {
             state: dir.path().into(),
+            _ephemeral_state: None,
             executable: env::current_exe().unwrap(),
-            log: File::create(&path).unwrap(),
-            _lock: tempfile::tempfile().unwrap(),
+            log: Some(File::create(&path).unwrap()),
+            _lock: Some(tempfile::tempfile().unwrap()),
             build: String::new(),
             endpoint: String::new(),
+            compatibility: CompatibilityStatus::ExactMatch {
+                build: String::new(),
+            },
         };
         let result = adapter.raw(
             &["--ignored", "--exact", "process::tests::slow_fixture"],

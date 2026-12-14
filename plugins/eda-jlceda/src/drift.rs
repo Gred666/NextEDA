@@ -42,7 +42,7 @@ struct Parameter {
 }
 
 /// Differences in *listed* names. Unlisted does not imply the runtime method was removed.
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiDrift {
     pub baseline: String,
@@ -69,6 +69,15 @@ fn names(value: &Value, field: &str) -> Result<Names> {
 }
 
 impl ApiDrift {
+    /// True if any reviewed class is unavailable, any reviewed method disappeared, or any
+    /// reviewed method signature changed compared to the pinned `api.json` baseline.
+    pub fn is_breaking(&self) -> bool {
+        self.catalog_only
+            || !self.changed_signatures.is_empty()
+            || !self.unavailable.is_empty()
+            || self.unlisted.iter().any(|key| key.contains('.'))
+    }
+
     fn compare(&mut self, prefix: &str, old: &Names, new: &Names) {
         self.added
             .extend(new.difference(old).map(|s| format!("{prefix}{s}")));

@@ -161,7 +161,15 @@ impl Adapter {
         self.with_session(None,|cli,id|{
             let info=cli.invoke(id,"environment",
                "return {version:eda.sys_Environment.getEditorCurrentVersion(),roots:await eda.sys_FileSystem.getProjectsPaths()};",json!({}),NORMAL)?;
-            ensure!(info["version"]=="4.1.123","unexpected editor runtime: {info}");
+            let ver = info["version"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .context("editor returned missing version")?;
+            ensure!(
+                cli.build.starts_with(ver),
+                "unexpected editor runtime {ver} for CLI build {}",
+                cli.build
+            );
             let roots:Vec<String>=serde_json::from_value(info["roots"].clone())?;
             ensure!(!roots.is_empty(),"editor provided no local project roots");
             Ok(roots)

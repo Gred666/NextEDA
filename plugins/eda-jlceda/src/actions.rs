@@ -1,18 +1,17 @@
 use crate::process::{NORMAL, port_failure, read_failure};
+use crate::types::{AdapterError, AdapterFailure, AdapterOperation, PartIdentity};
 use crate::{Adapter, Project};
 use anyhow::{Result, ensure};
-use nexteda_plugin_sdk::PartIdentity;
-use nexteda_plugin_sdk::{AdapterError, AdapterFailure, AdapterOperation};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Endpoint {
     pub component: String,
     pub pin: String,
 }
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum Change {
     /// Add a library component to the schematic, not an IR `Place` (PCB placement).

@@ -323,6 +323,49 @@ impl Adapter {
         Ok(p)
     }
 
+    /// Open a host-managed isolated workcopy `.eprj3` manifest directly without creating a
+    /// duplicate sibling `nexteda-*` copy in the user's `hardware/` directory.
+    pub fn open_workcopy(
+        &mut self,
+        workcopy_manifest: &Path,
+        board: Option<&str>,
+    ) -> Result<Project> {
+        let meta = fs::symlink_metadata(workcopy_manifest).with_context(|| {
+            format!(
+                "workcopy manifest not found: {}",
+                workcopy_manifest.display()
+            )
+        })?;
+        ensure!(
+            !meta.is_symlink(),
+            "refusing to open symlinked workcopy manifest: {}",
+            workcopy_manifest.display()
+        );
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            ensure!(
+                meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+                "refusing to open reparse-point workcopy manifest: {}",
+                workcopy_manifest.display()
+            );
+        }
+        let manifest = workcopy_manifest.canonicalize()?;
+        ensure!(
+            manifest.is_file()
+                && manifest
+                    .extension()
+                    .is_some_and(|v| v.eq_ignore_ascii_case("eprj3")),
+            "expected a host-isolated .eprj3 manifest: {}",
+            manifest.display()
+        );
+        let dir = manifest.parent().context("missing workcopy directory")?;
+        // Verify directory integrity (no symlinks/reparse points, within byte/entry bounds).
+        let _ = inventory(dir)?;
+        self.ensure_closed(&[dir])?;
+        self.track(manifest, board, None)
+    }
+
     /// Fork a closed folder project or checkpoint, retaining the original as a baseline.
     pub fn fork(&mut self, source: &Path, board: Option<&str>) -> Result<Project> {
         let source = source.canonicalize()?;

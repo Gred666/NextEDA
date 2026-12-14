@@ -1,5 +1,6 @@
-//! Shared v2 types for the 3-layer plugin host, evidence provenance, and native EDA adapters.
-//! No global IR: plugins operate directly on native project files and task-scoped payloads.
+//! Shared v2 types for the 2-layer plugin host (`pack` + `process`; `wasm` reserved in schema)
+//! and 6-grade evidence provenance.
+//! No global IR and no EDA-specific domain types: EDA adapters own their own domain models.
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -10,15 +11,17 @@ use std::fmt;
 
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 
-/// Three-layer plugin classification enforced by the Rust host.
+/// Plugin classification enforced by the Rust host.
+/// Active layers in NextEDA v2: `Pack` (Layer 1) and `Process` (Layer 2 standard MCP).
+/// `Wasm` is retained as a reserved schema slot (deferred; host rejects loading it explicitly).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PluginKind {
     /// Layer 1: pure data & hardware engineering skills (JSON/Markdown, zero executable code).
     Pack,
-    /// Layer 2: deterministic Wasmtime sandbox computation (zero network/fs/credentials).
+    /// Reserved schema slot for future deterministic WASM computation (deferred in v2).
     Wasm,
-    /// Layer 3: supervised subprocess speaking standard MCP with least-privilege permissions.
+    /// Layer 2: supervised subprocess speaking standard MCP with least-privilege permissions.
     Process,
 }
 
@@ -140,72 +143,6 @@ pub enum EvidenceSource {
     Inference,
     Unverified,
 }
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct SupplierRef {
-    pub supplier: String,
-    pub part: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PartIdentity {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub manufacturer: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mpn: Option<String>,
-    #[serde(default)]
-    pub supplier_refs: Vec<SupplierRef>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub enum AdapterOperation {
-    Probe,
-    Open,
-    Fork,
-    Read,
-    Apply,
-    Check,
-    Export,
-    Close,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AdapterFailure {
-    pub operation: AdapterOperation,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
-    pub message: String,
-}
-
-/// Recovery-safe native EDA error taxonomy: write uncertainty is never downgraded to `Failed`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-#[non_exhaustive]
-pub enum AdapterError {
-    OutcomeUnknown(AdapterFailure),
-    Unsupported(AdapterFailure),
-    Failed(AdapterFailure),
-}
-
-impl fmt::Display for AdapterError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (kind, failure) = match self {
-            Self::OutcomeUnknown(failure) => ("outcome unknown", failure),
-            Self::Unsupported(failure) => ("unsupported", failure),
-            Self::Failed(failure) => ("failed", failure),
-        };
-        write!(f, "{:?}", failure.operation)?;
-        if let Some(project) = &failure.project {
-            write!(f, " on project {project:?}")?;
-        }
-        write!(f, " {kind}: {}", failure.message)
-    }
-}
-
-impl std::error::Error for AdapterError {}
 
 /// Canonicalize JSON keys recursively (sorted lexicographically) and return lowercase hex SHA-256.
 pub fn canonical_sha256<T: Serialize>(value: &T) -> Result<String> {
