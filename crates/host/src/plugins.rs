@@ -10,9 +10,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 const RESERVED_HOST_TOOL_PREFIXES: [&str; 3] = ["workspace_", "plugins_", "pack_"];
+const PIN_FILE_VERSION: u32 = 1;
 
 #[derive(Debug, Clone)]
 pub struct LoadedPlugin {
@@ -54,6 +56,7 @@ impl LoadedPlugin {
 pub fn load_plugins(plugins_root: &Path) -> Result<Vec<LoadedPlugin>> {
     let mut loaded = Vec::new();
     let mut seen_ids = BTreeSet::new();
+    let mut seen_slugs: BTreeMap<String, String> = BTreeMap::new();
     if !plugins_root.exists() {
         return Ok(loaded);
     }
@@ -103,6 +106,15 @@ pub fn load_plugins(plugins_root: &Path) -> Result<Vec<LoadedPlugin>> {
             manifest.id,
             plugins_root.display()
         );
+        let slug = plugin_tool_slug(&manifest.id)?;
+        if let Some(other_id) = seen_slugs.insert(slug.clone(), manifest.id.clone()) {
+            bail!(
+                "plugin id {:?} collides on tool namespace slug {:?} with {:?}",
+                manifest.id,
+                slug,
+                other_id
+            );
+        }
         let actual_sha = compute_plugin_content_sha256(&dir, &manifest.files)?;
         ensure!(
             actual_sha == manifest.content_sha256,
@@ -162,15 +174,40 @@ struct PinFile {
     pins: BTreeMap<String, String>,
 }
 
-/// Namespace a Layer 2 MCP plugin tool as `<plugin_slug>__<tool_name>` to prevent Tool Shadowing.
-pub fn namespace_plugin_tool(plugin_id: &str, tool_name: &str) -> Result<String> {
+fn plugin_tool_slug(plugin_id: &str) -> Result<String> {
+    let bytes = plugin_id.as_bytes();
     ensure!(
-        !plugin_id.is_empty()
-            && plugin_id
-                .bytes()
+        !bytes.is_empty()
+            && bytes
+                .iter()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-')),
         "invalid plugin id for tool namespacing: {plugin_id:?}"
     );
+    ensure!(
+        bytes[0].is_ascii_alphanumeric() && bytes[bytes.len() - 1].is_ascii_alphanumeric(),
+        "plugin id {plugin_id:?} must start and end with an ASCII letter or digit"
+    );
+    ensure!(
+        !bytes
+            .windows(2)
+            .any(|w| matches!(w[0], b'.' | b'-') && matches!(w[1], b'.' | b'-')),
+        "plugin id {plugin_id:?} cannot contain consecutive separators"
+    );
+    Ok(bytes
+        .iter()
+        .map(|&b| {
+            if b.is_ascii_alphanumeric() {
+                b as char
+            } else {
+                '_'
+            }
+        })
+        .collect())
+}
+
+/// Namespace a Layer 2 MCP plugin tool as `<plugin_slug>__<tool_name>` to prevent Tool Shadowing.
+pub fn namespace_plugin_tool(plugin_id: &str, tool_name: &str) -> Result<String> {
+    let slug = plugin_tool_slug(plugin_id)?;
     ensure!(
         !tool_name.is_empty()
             && tool_name
@@ -182,16 +219,6 @@ pub fn namespace_plugin_tool(plugin_id: &str, tool_name: &str) -> Result<String>
         !tool_name.contains("__"),
         "MCP tool name {tool_name:?} cannot contain double underscore '__'"
     );
-    let slug: String = plugin_id
-        .bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() {
-                b as char
-            } else {
-                '_'
-            }
-        })
-        .collect();
     let namespaced = format!("{slug}__{tool_name}");
     for prefix in RESERVED_HOST_TOOL_PREFIXES {
         ensure!(
@@ -207,6 +234,7 @@ pub fn compute_tool_pin_sha256(
     plugin_id: &str,
     tools: &[McpToolDescriptor],
 ) -> Result<(String, Vec<String>)> {
+    let _ = plugin_tool_slug(plugin_id)?;
     let mut sorted = tools.to_vec();
     sorted.sort_by(|a, b| a.name.cmp(&b.name));
     let mut namespaced = Vec::with_capacity(sorted.len());
@@ -230,24 +258,55 @@ pub fn verify_or_pin_plugin_tools(
     tools: &[McpToolDescriptor],
     approve_initial_or_update: bool,
 ) -> Result<ToolPinVerification> {
+    let slug = plugin_tool_slug(plugin_id)?;
     let (digest, namespaced_tools) = compute_tool_pin_sha256(plugin_id, tools)?;
-    let mut file = if pin_path.is_file() {
-        let meta = fs::symlink_metadata(pin_path)?;
-        ensure!(
-            !is_link_or_reparse(&meta),
-            "refusing to read symlinked MCP pin file"
-        );
-        serde_json::from_str::<PinFile>(&fs::read_to_string(pin_path)?)
-            .context("parse mcp-pins.json")?
-    } else {
-        PinFile {
-            version: 1,
-            pins: BTreeMap::new(),
+    let mut file = match fs::symlink_metadata(pin_path) {
+        Ok(meta) => {
+            ensure!(
+                !is_link_or_reparse(&meta) && meta.is_file(),
+                "refusing to read symlinked or non-regular MCP pin file"
+            );
+            let parsed = serde_json::from_str::<PinFile>(&fs::read_to_string(pin_path)?)
+                .context("parse mcp-pins.json")?;
+            ensure!(
+                parsed.version == PIN_FILE_VERSION,
+                "unsupported mcp-pins.json version {} (expected {})",
+                parsed.version,
+                PIN_FILE_VERSION
+            );
+            parsed
         }
+        Err(err) if err.kind() == ErrorKind::NotFound => PinFile {
+            version: PIN_FILE_VERSION,
+            pins: BTreeMap::new(),
+        },
+        Err(err) => return Err(err).context("stat mcp-pins.json"),
     };
-    if file.version == 0 {
-        file.version = 1;
+
+    for existing_id in file.pins.keys() {
+        if existing_id != plugin_id && plugin_tool_slug(existing_id).ok().as_deref() == Some(&slug)
+        {
+            bail!(
+                "MCP tool namespace collision (Tool Shadowing): plugin {plugin_id:?} produces the same slug {slug:?} as already-pinned plugin {existing_id:?}"
+            );
+        }
     }
+
+    let write_pins = |pin_file: &PinFile| -> Result<()> {
+        if let Some(parent) = pin_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            if let Ok(meta) = fs::symlink_metadata(parent) {
+                ensure!(
+                    !is_link_or_reparse(&meta) && meta.is_dir(),
+                    "refusing to write MCP pin file under symlinked or non-directory parent"
+                );
+            } else {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        write_json_atomic(pin_path, pin_file)
+    };
 
     match file.pins.get(plugin_id) {
         Some(pinned) if pinned == &digest => Ok(ToolPinVerification {
@@ -259,7 +318,7 @@ pub fn verify_or_pin_plugin_tools(
         Some(pinned) if approve_initial_or_update => {
             let _ = pinned;
             file.pins.insert(plugin_id.to_owned(), digest.clone());
-            write_json_atomic(pin_path, &file)?;
+            write_pins(&file)?;
             Ok(ToolPinVerification {
                 plugin_id: plugin_id.to_owned(),
                 status: "re_pinned".to_owned(),
@@ -272,7 +331,7 @@ pub fn verify_or_pin_plugin_tools(
         ),
         None if approve_initial_or_update => {
             file.pins.insert(plugin_id.to_owned(), digest.clone());
-            write_json_atomic(pin_path, &file)?;
+            write_pins(&file)?;
             Ok(ToolPinVerification {
                 plugin_id: plugin_id.to_owned(),
                 status: "pinned".to_owned(),
@@ -307,11 +366,12 @@ fn verify_regular_plugin_file(plugin_dir: &Path, rel: &str) -> Result<PathBuf> {
 }
 
 fn ensure_safe_relative(rel: &str) -> Result<()> {
-    let path = Path::new(rel);
     ensure!(
-        !rel.is_empty() && !path.is_absolute(),
+        !rel.is_empty() && !rel.contains('\\'),
         "unsafe plugin path {rel:?}"
     );
+    let path = Path::new(rel);
+    ensure!(!path.is_absolute(), "unsafe plugin path {rel:?}");
     for comp in path.components() {
         match comp {
             Component::Normal(_) => {}

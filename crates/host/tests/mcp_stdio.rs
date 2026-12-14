@@ -458,3 +458,99 @@ fn mcp_stdio_pipelined_read_requests_do_not_stall_behind_large_workcopy() -> Res
     client.shutdown()?;
     Ok(())
 }
+
+#[test]
+fn mcp_stdio_validates_args_subscriptions_and_destructive_annotations() -> Result<()> {
+    let dir = tempdir()?;
+    fs::create_dir_all(dir.path().join("hardware"))?;
+    fs::write(dir.path().join("project.md"), "# Spec\n")?;
+    fs::write(dir.path().join("hardware/a.txt"), "hello\n")?;
+
+    let mut client = McpClient::spawn(dir.path(), &repo_plugins_dir(), false, None)?;
+    client.initialize()?;
+
+    // Destructive tools must advertise destructiveHint = true.
+    let tools = client.request("tools/list", json!({}))?;
+    let tool_arr = tools["result"]["tools"].as_array().context("tools array")?;
+    for destructive_name in ["workspace_promote_workcopy", "workspace_discard_workcopy"] {
+        let tool = tool_arr
+            .iter()
+            .find(|t| t["name"] == destructive_name)
+            .with_context(|| format!("missing tool {destructive_name}"))?;
+        assert_eq!(
+            tool["annotations"]["destructiveHint"],
+            json!(true),
+            "{destructive_name} must set annotations.destructiveHint = true"
+        );
+    }
+
+    // Subscribing to a non-existent URI must fail instead of silently storing unbounded keys.
+    let bad_sub = client.request(
+        "resources/subscribe",
+        json!({ "uri": "nexteda://workspace/does-not-exist" }),
+    )?;
+    assert!(
+        bad_sub.get("error").is_some(),
+        "subscribe to unknown resource URI must return JSON-RPC error"
+    );
+
+    // Valid subscribe + unsubscribe stops further notifications.
+    let ok_sub = client.request(
+        "resources/subscribe",
+        json!({ "uri": "nexteda://workspace/state" }),
+    )?;
+    assert!(ok_sub.get("error").is_none());
+    let ok_unsub = client.request(
+        "resources/unsubscribe",
+        json!({ "uri": "nexteda://workspace/state" }),
+    )?;
+    assert!(ok_unsub.get("error").is_none());
+    let _ = client.call_tool(
+        "workspace_handover_to_user",
+        json!({ "reason": "verify unsubscribe" }),
+    )?;
+    let _ = client.call_tool("workspace_reclaim_from_user", json!({}))?;
+    assert!(
+        client.notifications.is_empty(),
+        "unsubscribed client should not receive resource updated notifications: {:?}",
+        client.notifications
+    );
+
+    // Mistyped optional parameters must fail loudly rather than silently falling back to defaults.
+    let bad_scope = client.call_tool(
+        "workspace_create_workcopy",
+        json!({ "runId": "r-bad", "scope": ["hardware"] }),
+    )?;
+    assert_eq!(bad_scope["isError"], true);
+
+    let bad_max_bytes = client.call_tool(
+        "workspace_read_file",
+        json!({ "path": "project.md", "maxBytes": 0 }),
+    )?;
+    assert_eq!(bad_max_bytes["isError"], true);
+
+    let bad_max_entries =
+        client.call_tool("workspace_list_files", json!({ "maxEntries": "ten" }))?;
+    assert_eq!(bad_max_entries["isError"], true);
+
+    let bad_bundle_flag = client.call_tool(
+        "workspace_export_bundle",
+        json!({ "outputPath": "out.zip", "includeReferences": "true" }),
+    )?;
+    assert_eq!(bad_bundle_flag["isError"], true);
+
+    let bad_evidence_typo = client.call_tool(
+        "workspace_record_evidence",
+        json!({
+            "subject": "check",
+            "verdict": "pass",
+            "source": "tool",
+            "reference": "ref",
+            "file": "project.md"
+        }),
+    )?;
+    assert_eq!(bad_evidence_typo["isError"], true);
+
+    client.shutdown()?;
+    Ok(())
+}

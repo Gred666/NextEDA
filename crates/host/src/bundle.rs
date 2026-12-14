@@ -1,17 +1,20 @@
 //! Portable delivery ZIP bundle export for non-Git handoff to factories or users.
 
 use crate::workspace::{
-    EvidenceView, PROJECT_DOCS, WorkspaceSession, display_path, hash_file_streaming,
-    is_link_or_reparse,
+    EvidenceView, PROJECT_DOCS, WorkspaceSession, create_unique_temp_file, display_path,
+    is_link_or_reparse, path_is_within, validate_no_symlink_components,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
+
+const STREAM_BUF_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,7 +65,7 @@ struct BundleManifest {
     evidence: Vec<EvidenceView>,
 }
 
-/// Export a self-contained portable delivery ZIP archive (written atomically via temp + rename).
+/// Export a self-contained portable delivery ZIP archive (written atomically via unique temp + rename).
 pub fn export_bundle(
     session: &mut WorkspaceSession,
     output_path: &Path,
@@ -85,26 +88,83 @@ pub fn export_bundle(
         "bundle output parent directory does not exist: {}",
         parent.display()
     );
+    let file_name = output_abs
+        .file_name()
+        .context("bundle output path missing file name")?
+        .to_string_lossy()
+        .into_owned();
     let canonical_parent = parent.canonicalize()?;
+    let final_path = canonical_parent.join(&file_name);
+
     let nexteda_dir = session.root().join(".nexteda");
+    let git_dir = session.root().join(".git");
     ensure!(
-        !canonical_parent.starts_with(&nexteda_dir),
+        !path_is_within(&final_path, &nexteda_dir),
         "refusing to write delivery bundle inside .nexteda/"
     );
-    if let Ok(meta) = fs::symlink_metadata(&output_abs) {
+    ensure!(
+        !path_is_within(&final_path, &git_dir),
+        "refusing to write delivery bundle inside .git/"
+    );
+
+    let writes_inside_project = path_is_within(&final_path, session.root());
+    if writes_inside_project {
         ensure!(
-            !is_link_or_reparse(&meta) && meta.is_file(),
-            "refusing to overwrite symlink or directory at {}",
-            output_abs.display()
+            !session.is_readonly(),
+            "refusing to write delivery bundle inside target project root in readonly mode"
         );
+        session.managed_mut()?.ensure_host_controlled()?;
     }
 
-    let status = session.status()?;
-    let (all_fp, _) = session.fingerprints()?;
-    let evidence = session.list_evidence()?;
+    for candidate in [&output_abs, &final_path] {
+        if let Ok(meta) = fs::symlink_metadata(candidate) {
+            ensure!(
+                !is_link_or_reparse(&meta) && meta.is_file(),
+                "refusing to overwrite symlink or directory at {}",
+                candidate.display()
+            );
+        }
+    }
+
+    let project_root_display = display_path(session.root());
+    let mode = session.mode_str().to_owned();
+    let approval_epoch = session.approval_epoch();
+    let all_fp = session.fingerprints_only()?;
+    let evidence = session.list_evidence_with_fingerprints(&all_fp)?;
+
+    let self_output_rel = if writes_inside_project {
+        let root_norm = project_root_display.trim_end_matches('/');
+        let final_norm = display_path(&final_path);
+        #[cfg(windows)]
+        let stripped = {
+            let root_lc = root_norm.to_ascii_lowercase();
+            let final_lc = final_norm.to_ascii_lowercase();
+            final_lc
+                .strip_prefix(&root_lc)
+                .and_then(|rest| rest.strip_prefix('/'))
+                .map(str::to_owned)
+        };
+        #[cfg(not(windows))]
+        let stripped = final_norm
+            .strip_prefix(root_norm)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .map(str::to_owned);
+        stripped
+    } else {
+        None
+    };
 
     let mut selected: BTreeMap<String, String> = BTreeMap::new();
     for (rel, sha) in &all_fp {
+        if let Some(self_rel) = self_output_rel.as_deref() {
+            #[cfg(windows)]
+            let is_self = rel.eq_ignore_ascii_case(self_rel);
+            #[cfg(not(windows))]
+            let is_self = rel == self_rel;
+            if is_self {
+                continue;
+            }
+        }
         let keep = (options.include_docs && PROJECT_DOCS.contains(&rel.as_str()))
             || (options.include_hardware && rel.starts_with("hardware/"))
             || (options.include_references && rel.starts_with("references/"))
@@ -116,30 +176,25 @@ pub fn export_bundle(
 
     let manifest = BundleManifest {
         schema_version: 1,
-        project_root: status.root.clone(),
-        mode: status.mode.clone(),
-        approval_epoch: status.approval_epoch,
+        project_root: project_root_display,
+        mode,
+        approval_epoch,
         files: selected.clone(),
         evidence: evidence.clone(),
     };
-    let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+    let mut manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+    manifest_bytes.push(b'\n');
     let manifest_sha256 = nexteda_plugin_sdk::hex_sha256(&manifest_bytes);
 
-    let file_name = output_abs
-        .file_name()
-        .context("bundle output path missing file name")?
-        .to_string_lossy();
-    let tmp_path = canonical_parent.join(format!(".{file_name}.nexteda.tmp"));
-    let final_path = canonical_parent.join(file_name.as_ref());
-
+    let (tmp_path, tmp_file) = create_unique_temp_file(&canonical_parent, &file_name)?;
     let write_res = (|| -> Result<u64> {
-        let tmp_file = File::create(&tmp_path)
-            .with_context(|| format!("create temp bundle {}", tmp_path.display()))?;
         let mut zip = ZipWriter::new(tmp_file);
         let zip_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
         let mut total_bytes: u64 = 0;
+        let mut buf = [0u8; STREAM_BUF_BYTES];
         for (rel, expected_sha) in &selected {
+            validate_no_symlink_components(session.root(), rel)?;
             let src = session.root().join(rel);
             let meta = fs::symlink_metadata(&src)
                 .with_context(|| format!("stat bundle source file {rel}"))?;
@@ -147,20 +202,28 @@ pub fn export_bundle(
                 !is_link_or_reparse(&meta) && meta.is_file(),
                 "bundle source file is not a regular file: {rel}"
             );
-            let live_sha = hash_file_streaming(&src)?;
+            zip.start_file(rel, zip_opts)?;
+            let mut reader = File::open(&src)?;
+            let mut hasher = Sha256::new();
+            loop {
+                let n = reader.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                zip.write_all(&buf[..n])?;
+                total_bytes += n as u64;
+            }
+            let live_sha = format!("{:x}", hasher.finalize());
             ensure!(
                 &live_sha == expected_sha,
                 "bundle source file changed during export: {rel}"
             );
-            zip.start_file(rel, zip_opts)?;
-            let mut reader = File::open(&src)?;
-            total_bytes += std::io::copy(&mut reader, &mut zip)?;
         }
 
         zip.start_file("MANIFEST.json", zip_opts)?;
         zip.write_all(&manifest_bytes)?;
-        zip.write_all(b"\n")?;
-        total_bytes += (manifest_bytes.len() + 1) as u64;
+        total_bytes += manifest_bytes.len() as u64;
 
         let file = zip.finish()?;
         file.sync_data()?;

@@ -608,6 +608,28 @@ mod tests {
             ro.read_doc("project.md").is_err(),
             "linked project.md must error instead of silently returning None"
         );
+
+        // Symlinked / junctioned runtime file inside .nexteda/ must also be rejected.
+        let project2 = tempdir()?;
+        fs::create_dir_all(project2.path().join(".nexteda"))?;
+        let linked_state = project2.path().join(".nexteda").join("state.json");
+        #[cfg(windows)]
+        {
+            let s3 = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&linked_state)
+                .arg(outside.path())
+                .status()?;
+            assert!(s3.success(), "mklink /J state.json failed");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path(), &linked_state)?;
+        }
+        assert!(
+            ManagedWorkspace::open_or_init(project2.path()).is_err(),
+            "linked .nexteda/state.json must be rejected"
+        );
         Ok(())
     }
 
@@ -672,6 +694,418 @@ mod tests {
             .expect("pack-jlceda-basics present");
         let skill = pack.read_pack_file("skills/hardware-delivery.md")?;
         assert!(skill.contains("硬件交付工程工作法"));
+        Ok(())
+    }
+
+    #[test]
+    fn reserved_dirs_reject_case_and_trailing_dot_variants() -> Result<()> {
+        let dir = tempdir()?;
+        fs::create_dir_all(dir.path().join(".git"))?;
+        fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/main\n")?;
+        fs::write(dir.path().join("project.md"), "# Board\n")?;
+
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+
+        // Case-insensitive and Windows trailing-dot/space variants must never leak .nexteda/ or .git/.
+        assert!(read_visible_file(dir.path(), ".NEXTEDA/state.json", 4096).is_err());
+        assert!(read_visible_file(dir.path(), ".GIT/HEAD", 4096).is_err());
+        assert!(read_visible_file(dir.path(), ".git./HEAD", 4096).is_err());
+        assert!(read_visible_file(dir.path(), ".nexteda /state.json", 4096).is_err());
+        assert!(list_visible_files(dir.path(), Some(".NEXTEDA"), 100).is_err());
+        assert!(list_visible_files(dir.path(), Some(".Git"), 100).is_err());
+        assert!(ws.create_workcopy("bad-scope", Some(".NEXTEDA")).is_err());
+
+        // Workcopy must not smuggle uppercase .NEXTEDA files into promote_workcopy.
+        let wc = ws.create_workcopy("smuggle", None)?;
+        let bad_dir = ws.runtime_dir().join("workcopy/smuggle/.NEXTEDA");
+        fs::create_dir_all(&bad_dir)?;
+        fs::write(bad_dir.join("pwn.txt"), "evil")?;
+        assert!(ws.promote_workcopy("smuggle", wc.approval_epoch).is_err());
+        ws.discard_workcopy("smuggle")?;
+        Ok(())
+    }
+
+    #[test]
+    fn readonly_workspace_rejects_cache_dir_inside_project_root() -> Result<()> {
+        let dir = tempdir()?;
+        fs::write(dir.path().join("project.md"), "# Board\n")?;
+
+        // Non-canonicalized child path (no \\?\ prefix on Windows), identical root, and .. traversal.
+        assert!(
+            ReadonlyWorkspace::open_with_cache_dir(dir.path(), dir.path().join("sneaky-cache"))
+                .is_err()
+        );
+        assert!(ReadonlyWorkspace::open_with_cache_dir(dir.path(), dir.path()).is_err());
+        assert!(
+            ReadonlyWorkspace::open_with_cache_dir(
+                dir.path(),
+                dir.path().join("sub/../nested/cache")
+            )
+            .is_err()
+        );
+        assert!(!dir.path().join("sneaky-cache").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn export_bundle_protects_readonly_git_self_inclusion_and_exact_manifest_sha() -> Result<()> {
+        let dir = tempdir()?;
+        let out_dir = tempdir()?;
+        let cache_dir = tempdir()?;
+        fs::create_dir_all(dir.path().join("hardware"))?;
+        fs::create_dir_all(dir.path().join("artifacts"))?;
+        fs::create_dir_all(dir.path().join(".git"))?;
+        fs::write(dir.path().join("project.md"), "# Board\n")?;
+        fs::write(dir.path().join("hardware/sch.esch2"), "R1 10k\n")?;
+        fs::write(dir.path().join("artifacts/bom.csv"), "R1,10k\n")?;
+
+        // 1. Readonly mode must refuse writing a bundle inside target project root.
+        let mut ro_session = WorkspaceSession::Readonly(ReadonlyWorkspace::open_with_cache_dir(
+            dir.path(),
+            cache_dir.path().join("ro"),
+        )?);
+        assert!(
+            export_bundle(
+                &mut ro_session,
+                Path::new("artifacts/delivery.zip"),
+                &BundleExportOptions::default()
+            )
+            .is_err()
+        );
+        assert!(!dir.path().join("artifacts/delivery.zip").exists());
+
+        // 2. Managed mode refuses writing inside .git/ and refuses writing inside project during user handover.
+        let mut managed = WorkspaceSession::open(dir.path(), false)?;
+        assert!(
+            export_bundle(
+                &mut managed,
+                Path::new(".git/evil.zip"),
+                &BundleExportOptions::default()
+            )
+            .is_err()
+        );
+        managed.managed_mut()?.handover_to_user("manual edit")?;
+        assert!(
+            export_bundle(
+                &mut managed,
+                Path::new("artifacts/during-handover.zip"),
+                &BundleExportOptions::default()
+            )
+            .is_err()
+        );
+        managed.managed_mut()?.reclaim_from_user()?;
+
+        // 3. MANIFEST.json SHA-256 in report must exactly match raw bytes inside the ZIP archive.
+        let ext_zip = out_dir.path().join("delivery.zip");
+        let report = export_bundle(&mut managed, &ext_zip, &BundleExportOptions::default())?;
+        let mut archive = zip::ZipArchive::new(fs::File::open(&ext_zip)?)?;
+        let mut raw_manifest = Vec::new();
+        archive
+            .by_name("MANIFEST.json")?
+            .read_to_end(&mut raw_manifest)?;
+        assert_eq!(
+            nexteda_plugin_sdk::hex_sha256(&raw_manifest),
+            report.manifest_sha256,
+            "BundleReport.manifestSha256 must match exact MANIFEST.json bytes in ZIP"
+        );
+
+        // 4. Re-exporting to artifacts/delivery.zip must never zip the previous bundle inside itself.
+        let in_artifacts = Path::new("artifacts/delivery.zip");
+        let r1 = export_bundle(&mut managed, in_artifacts, &BundleExportOptions::default())?;
+        let r2 = export_bundle(&mut managed, in_artifacts, &BundleExportOptions::default())?;
+        assert_eq!(r1.file_count, r2.file_count);
+        let mut archive2 = zip::ZipArchive::new(fs::File::open(dir.path().join(in_artifacts))?)?;
+        assert!(
+            archive2.by_name("artifacts/delivery.zip").is_err(),
+            "bundle must not include its own previous output ZIP"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn promote_handles_case_rename_type_swap_deleted_file_scope_and_unknown_outcome_no_replay()
+    -> Result<()> {
+        let dir = tempdir()?;
+        fs::create_dir_all(dir.path().join("hardware/board1/sub"))?;
+        fs::create_dir_all(dir.path().join("hardware/empty_board"))?;
+        fs::write(dir.path().join("hardware/board1/p1.esch2"), "rev1\n")?;
+        fs::write(dir.path().join("hardware/board1/sub/old.txt"), "old\n")?;
+        fs::write(dir.path().join("hardware/board1/flip"), "was-file\n")?;
+
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+
+        // Empty scoped directory must still exist inside workcopy.
+        let empty_wc = ws.create_workcopy("empty-dir", Some("hardware/empty_board"))?;
+        assert!(
+            ws.runtime_dir()
+                .join("workcopy/empty-dir/hardware/empty_board")
+                .is_dir()
+        );
+        ws.discard_workcopy(&empty_wc.run_id)?;
+
+        // Case rename + file->dir + dir->file inside a single promote_workcopy transaction.
+        let wc = ws.create_workcopy("tx-swap", Some("hardware/board1"))?;
+        let wc_board = ws.runtime_dir().join("workcopy/tx-swap/hardware/board1");
+        fs::remove_file(wc_board.join("p1.esch2"))?;
+        fs::write(wc_board.join("P1.esch2"), "rev2\n")?;
+        fs::remove_file(wc_board.join("flip"))?;
+        fs::create_dir_all(wc_board.join("flip"))?;
+        fs::write(wc_board.join("flip/child.txt"), "now-dir\n")?;
+        fs::remove_dir_all(wc_board.join("sub"))?;
+        fs::write(wc_board.join("sub"), "now-file\n")?;
+
+        let promoted = ws.promote_workcopy("tx-swap", wc.approval_epoch)?;
+        assert_eq!(promoted.approval_epoch, 2);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("hardware/board1/P1.esch2"))?,
+            "rev2\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("hardware/board1/flip/child.txt"))?,
+            "now-dir\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("hardware/board1/sub"))?,
+            "now-file\n"
+        );
+
+        // Single-file scope deleted inside workcopy promotes cleanly instead of failing scope lookup.
+        let file_wc = ws.create_workcopy("del-file", Some("hardware/board1/P1.esch2"))?;
+        fs::remove_file(
+            ws.runtime_dir()
+                .join("workcopy/del-file/hardware/board1/P1.esch2"),
+        )?;
+        let del_promoted = ws.promote_workcopy("del-file", file_wc.approval_epoch)?;
+        assert_eq!(
+            del_promoted.applied.removed,
+            vec!["hardware/board1/P1.esch2"]
+        );
+        assert!(!dir.path().join("hardware/board1/P1.esch2").exists());
+
+        // External deletion of scoped directory reports source_drift.removed cleanly in diff_workcopy.
+        let drift_wc = ws.create_workcopy("ext-del", Some("hardware/board1/flip"))?;
+        fs::remove_dir_all(dir.path().join("hardware/board1/flip"))?;
+        let diff = ws.diff_workcopy("ext-del")?;
+        assert_eq!(
+            diff.source_drift.removed,
+            vec!["hardware/board1/flip/child.txt"]
+        );
+        ws.discard_workcopy(&drift_wc.run_id)?;
+
+        // Partial mutation failure records unknown_outcome and permanently blocks replay.
+        fs::create_dir_all(dir.path().join("hardware/u/z"))?;
+        fs::write(dir.path().join("hardware/u/a.txt"), "a1")?;
+        fs::write(dir.path().join("hardware/u/z/b.txt"), "b1")?;
+        let u_wc = ws.create_workcopy("u-fail", Some("hardware/u"))?;
+        fs::write(
+            ws.runtime_dir().join("workcopy/u-fail/hardware/u/a.txt"),
+            "a2",
+        )?;
+        fs::write(
+            ws.runtime_dir().join("workcopy/u-fail/hardware/u/z/b.txt"),
+            "b2",
+        )?;
+
+        let z_dir = dir.path().join("hardware/u/z");
+        let b_path = z_dir.join("b.txt");
+        #[cfg(windows)]
+        let blocker = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // Allow read-sharing so pre-promote live scan reads b.txt, while blocking atomic rename onto it.
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&b_path)?
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&z_dir)?.permissions();
+            perms.set_mode(0o555);
+            fs::set_permissions(&z_dir, perms)?;
+        }
+
+        let err = ws.promote_workcopy("u-fail", u_wc.approval_epoch);
+        #[cfg(windows)]
+        drop(blocker);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&z_dir)?.permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&z_dir, perms)?;
+        }
+        assert!(err.is_err());
+        let audit = ws.read_audit_log()?;
+        assert!(
+            audit.iter().any(|r| r.action == "promote_workcopy"
+                && r.target == "u-fail"
+                && r.status == "unknown_outcome"),
+            "expected unknown_outcome audit entry"
+        );
+        // Even if someone manually resets a.txt back to a1, replay MUST still be refused with unknown_outcome.
+        fs::write(dir.path().join("hardware/u/a.txt"), "a1")?;
+        let replay_err = ws
+            .promote_workcopy("u-fail", u_wc.approval_epoch)
+            .unwrap_err();
+        assert!(
+            replay_err.to_string().contains("unknown_outcome"),
+            "expected explicit unknown_outcome replay refusal, got: {replay_err:#}"
+        );
+        ws.discard_workcopy("u-fail")?;
+
+        // Tampered workcopy metadata (scope traversal or runId mismatch) must be rejected.
+        let t_wc = ws.create_workcopy("tamper", Some("hardware/u"))?;
+        let meta_path = ws.runtime_dir().join("workcopy/tamper.meta.json");
+        let orig_meta = fs::read_to_string(&meta_path)?;
+        fs::write(
+            &meta_path,
+            orig_meta.replace("\"hardware/u\"", "\"../outside\""),
+        )?;
+        assert!(ws.diff_workcopy("tamper").is_err());
+        assert!(ws.promote_workcopy("tamper", t_wc.approval_epoch).is_err());
+        fs::write(&meta_path, orig_meta.replace("\"tamper\"", "\"other-id\""))?;
+        assert!(ws.diff_workcopy("tamper").is_err());
+        ws.discard_workcopy("tamper")?;
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_v1_fingerprints_migrate_and_whole_second_racy_guard_catches_overwrite() -> Result<()>
+    {
+        let dir = tempdir()?;
+        let doc = dir.path().join("project.md");
+        fs::write(&doc, "v2-now\n")?;
+        fs::create_dir_all(dir.path().join(".nexteda"))?;
+        let legacy_sha = nexteda_plugin_sdk::hex_sha256(b"v1-old\n");
+        fs::write(
+            dir.path().join(".nexteda/fingerprints.json"),
+            serde_json::to_string_pretty(&json!({ "project.md": legacy_sha }))?,
+        )?;
+
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+        let saved = ws.saved_fingerprints()?;
+        assert_eq!(saved.get("project.md"), Some(&legacy_sha));
+        assert!(ws.runtime_dir().join("baseline.json").is_file());
+
+        // Simulate a 1-second granularity filesystem where mtime is truncated to whole seconds.
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs();
+        let whole_sec_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now_secs);
+        let target = dir.path().join("coarse.txt");
+        fs::write(&target, "AAAA")?;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&target)?
+            .set_modified(whole_sec_time)?;
+
+        // Wait 40 ms (> 25 ms sub-second window, < 2 s whole-second guard window) before indexing.
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        let h1 = ws.fingerprints()?["coarse.txt"].clone();
+
+        // Same-length overwrite stamped with the exact same whole-second mtime must still be caught.
+        fs::write(&target, "BBBB")?;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&target)?
+            .set_modified(whole_sec_time)?;
+        let h2 = ws.fingerprints()?["coarse.txt"].clone();
+        assert_ne!(
+            h1, h2,
+            "whole-second mtime guard must catch same-second overwrite even after 40 ms"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn plugin_namespace_blocks_slug_collisions_separator_smuggling_and_bad_pins() -> Result<()> {
+        // Consecutive or leading/trailing separators would inject `__` or `_` into slug.
+        assert!(namespace_plugin_tool("nexteda..evil", "foo").is_err());
+        assert!(namespace_plugin_tool("nexteda--evil", "foo").is_err());
+        assert!(namespace_plugin_tool("nexteda.", "foo").is_err());
+        assert!(namespace_plugin_tool(".nexteda", "foo").is_err());
+
+        // Backslash relative paths in manifests must be rejected for cross-platform hash determinism.
+        let pdir = tempdir()?;
+        fs::create_dir_all(pdir.path().join("sub"))?;
+        fs::write(pdir.path().join("sub/a.json"), "{}")?;
+        assert!(compute_plugin_content_sha256(pdir.path(), &["sub\\a.json".into()]).is_err());
+
+        // Two plugins with distinct IDs that collide on the same tool slug must be rejected by load_plugins.
+        let root = tempdir()?;
+        for (folder, id) in [("p1", "nexteda.a-b"), ("p2", "nexteda-a.b")] {
+            let d = root.path().join(folder);
+            fs::create_dir_all(&d)?;
+            fs::write(d.join("data.json"), "{}")?;
+            let files = vec!["data.json".to_owned()];
+            let sha = compute_plugin_content_sha256(&d, &files)?;
+            let manifest = PluginManifest {
+                schema_version: 1,
+                id: id.into(),
+                name: id.into(),
+                version: "0.1.0".into(),
+                kind: PluginKind::Pack,
+                license: "Apache-2.0".into(),
+                entry: None,
+                files,
+                content_sha256: sha,
+                permissions: PluginPermissions {
+                    filesystem: FilesystemScope::None,
+                    network: "none".into(),
+                    credentials: vec![],
+                    external_binary: vec![],
+                },
+                signature: PluginSignature {
+                    publisher: "official".into(),
+                    status: "unsigned-local".into(),
+                },
+            };
+            fs::write(
+                d.join("nexteda-plugin.json"),
+                serde_json::to_string_pretty(&manifest)?,
+            )?;
+        }
+        assert!(load_plugins(root.path()).is_err());
+
+        // Tool pinning must also reject a colliding slug across distinct plugin IDs.
+        let pin_dir = tempdir()?;
+        let pin_path = pin_dir.path().join("mcp-pins.json");
+        let tools = vec![McpToolDescriptor {
+            name: "read_board".into(),
+            description: "Read board".into(),
+            input_schema: json!({"type": "object"}),
+            annotations: json!({}),
+        }];
+        verify_or_pin_plugin_tools(&pin_path, "nexteda.eda-jlceda", &tools, true)?;
+        assert!(
+            verify_or_pin_plugin_tools(&pin_path, "nexteda-eda.jlceda", &tools, true).is_err(),
+            "colliding plugin slug must be rejected in mcp-pins.json"
+        );
+
+        // Unsupported pin schema version must be rejected instead of silently accepted.
+        fs::write(&pin_path, r#"{"version": 99, "pins": {}}"#)?;
+        assert!(
+            verify_or_pin_plugin_tools(&pin_path, "nexteda.eda-jlceda", &tools, false).is_err()
+        );
+
+        // Symlinked / junctioned pin_path (even pointing to a dir) must be rejected.
+        let outside = tempdir()?;
+        let link_pin = pin_dir.path().join("linked-pins.json");
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link_pin)
+                .arg(outside.path())
+                .status()?;
+            assert!(status.success());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path(), &link_pin)?;
+        }
+        assert!(verify_or_pin_plugin_tools(&link_pin, "nexteda.eda-jlceda", &tools, true).is_err());
         Ok(())
     }
 }

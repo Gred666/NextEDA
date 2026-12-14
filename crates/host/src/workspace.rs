@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const PROJECT_DOCS: [&str; 3] = ["project.md", "decisions.md", "verification.md"];
@@ -18,6 +19,9 @@ const HASH_BUF_BYTES: usize = 64 * 1024;
 const FINGERPRINT_INDEX_VERSION: u32 = 2;
 /// Git `racy-git` guard window (25 ms > Windows NTFS ~15.625 ms `GetSystemTimeAsFileTime` tick).
 const RACY_CLEAN_WINDOW_NS: u128 = 25_000_000;
+/// Guard window for whole-second truncated mtimes (1 s HFS+/NFS and 2 s FAT32/exFAT).
+const WHOLE_SECOND_RACY_WINDOW_NS: u128 = 2_000_000_000;
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 pub const DEFAULT_LIST_MAX_ENTRIES: usize = 500;
 pub const MAX_LIST_ENTRIES: usize = 5_000;
 pub const DEFAULT_READ_MAX_BYTES: usize = 64 * 1024;
@@ -169,6 +173,8 @@ struct WorkcopyMeta {
     created_epoch: u64,
     base_fingerprints: BTreeMap<String, String>,
     workcopy_digest: String,
+    #[serde(default)]
+    promote_unknown_outcome: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,7 +200,7 @@ pub struct PromoteReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EvidenceInput {
     pub subject: String,
     pub verdict: String,
@@ -288,8 +294,9 @@ impl ReadonlyWorkspace {
         let root = root.as_ref().canonicalize().context("open project root")?;
         ensure!(root.is_dir(), "project root is not a directory");
         let cache_dir = cache_dir.as_ref().to_path_buf();
+        let resolved_cache = resolve_path_for_containment(&cache_dir)?;
         ensure!(
-            !cache_dir.starts_with(&root),
+            !path_is_within(&resolved_cache, &root),
             "readonly app cache directory must live outside target project root"
         );
         let fp_path = cache_dir.join("fingerprints.json");
@@ -320,6 +327,7 @@ impl ReadonlyWorkspace {
                 None
             },
             false,
+            false,
         )?;
         self.fingerprint_index = next_idx;
         if dirty && self.ensure_cache_dir().is_ok() {
@@ -333,7 +341,7 @@ impl ReadonlyWorkspace {
 
     /// Full forced SHA-256 scan without mutating cache.
     pub fn fingerprints_fresh(&self) -> Result<BTreeMap<String, String>> {
-        let (map, _, _) = scan_fingerprints_incremental(&self.root, None, None, true)?;
+        let (map, _, _) = scan_fingerprints_incremental(&self.root, None, None, true, false)?;
         Ok(map)
     }
 
@@ -353,6 +361,7 @@ impl ReadonlyWorkspace {
         let project_digest = canonical_sha256(&current_fp)?;
 
         let evidence_path = self.cache_dir.join("evidence.jsonl");
+        ensure_regular_file_or_absent(&evidence_path)?;
         let existing: Vec<EvidenceRecord> = read_jsonl(&evidence_path)?;
         let next_id = existing.iter().map(|r| r.id).max().unwrap_or(0) + 1;
         let record = EvidenceRecord {
@@ -411,6 +420,7 @@ impl ReadonlyWorkspace {
     ) -> Result<AuditRecord> {
         self.ensure_cache_dir()?;
         let audit_path = self.cache_dir.join("audit.jsonl");
+        ensure_regular_file_or_absent(&audit_path)?;
         let existing: Vec<AuditRecord> = read_jsonl(&audit_path)?;
         let next_seq = existing.iter().map(|r| r.seq).max().unwrap_or(0) + 1;
         let record = AuditRecord {
@@ -476,18 +486,21 @@ impl ManagedWorkspace {
         }
         fs::create_dir_all(&workcopy_dir)?;
 
+        let lock_path = runtime_dir.join("lock");
+        ensure_regular_file_or_absent(&lock_path)?;
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(runtime_dir.join("lock"))?;
+            .open(&lock_path)?;
         lock.try_lock()
             .context("another NextEDA host holds the workspace lock")?;
 
         ensure_default_gitignore(&root)?;
 
         let audit_path = runtime_dir.join("audit.jsonl");
+        ensure_regular_file_or_absent(&audit_path)?;
         let existing_audit: Vec<AuditRecord> = read_jsonl(&audit_path)?;
         let max_seq = existing_audit.iter().map(|r| r.seq).max().unwrap_or(0);
         let audit_log = OpenOptions::new()
@@ -496,6 +509,7 @@ impl ManagedWorkspace {
             .open(&audit_path)?;
 
         let evidence_path = runtime_dir.join("evidence.jsonl");
+        ensure_regular_file_or_absent(&evidence_path)?;
         let existing_evidence: Vec<EvidenceRecord> = read_jsonl(&evidence_path)?;
         let max_evidence_id = existing_evidence.iter().map(|r| r.id).max().unwrap_or(0);
         let evidence_log = OpenOptions::new()
@@ -504,7 +518,7 @@ impl ManagedWorkspace {
             .open(&evidence_path)?;
 
         let state_path = runtime_dir.join("state.json");
-        let state = if state_path.is_file() {
+        let state = if ensure_regular_file_or_absent(&state_path)? {
             serde_json::from_str(&fs::read_to_string(&state_path)?)
                 .context("parse .nexteda/state.json")?
         } else {
@@ -530,7 +544,7 @@ impl ManagedWorkspace {
 
         // Ensure baseline & incremental fingerprint index are initialized.
         let baseline_path = ws.baseline_path();
-        if !baseline_path.is_file() {
+        if !ensure_regular_file_or_absent(&baseline_path)? {
             if let Some(legacy) = legacy_baseline {
                 write_json_atomic(&baseline_path, &legacy)?;
             } else {
@@ -577,7 +591,7 @@ impl ManagedWorkspace {
             None
         };
         let (map, next_idx, dirty) =
-            scan_fingerprints_incremental(&self.root, None, prev, force_full)?;
+            scan_fingerprints_incremental(&self.root, None, prev, force_full, false)?;
         self.fingerprint_index = next_idx;
         if dirty {
             write_json_atomic(&self.fingerprints_path(), &self.fingerprint_index)?;
@@ -587,7 +601,7 @@ impl ManagedWorkspace {
 
     pub fn saved_fingerprints(&self) -> Result<BTreeMap<String, String>> {
         let path = self.baseline_path();
-        if !path.is_file() {
+        if !ensure_regular_file_or_absent(&path)? {
             return Ok(BTreeMap::new());
         }
         Ok(serde_json::from_str(&fs::read_to_string(&path)?)?)
@@ -634,11 +648,13 @@ impl ManagedWorkspace {
         );
         let baseline = self.fingerprints_forced()?;
         write_json_atomic(&self.baseline_path(), &baseline)?;
-        self.state.handover = HandoverState::UserEditing {
+        let mut next_state = self.state.clone();
+        next_state.handover = HandoverState::UserEditing {
             reason: reason.to_owned(),
             baseline_fingerprints: baseline,
         };
-        write_json_atomic(&self.state_path(), &self.state)?;
+        write_json_atomic(&self.state_path(), &next_state)?;
+        self.state = next_state;
         self.append_audit(
             "host",
             "handover_to_user",
@@ -660,9 +676,11 @@ impl ManagedWorkspace {
         let current = self.fingerprints_forced()?;
         let diff = FingerprintDiff::compute(&baseline, &current);
         write_json_atomic(&self.baseline_path(), &current)?;
-        self.state.approval_epoch += 1;
-        self.state.handover = HandoverState::HostControlled;
-        write_json_atomic(&self.state_path(), &self.state)?;
+        let mut next_state = self.state.clone();
+        next_state.approval_epoch += 1;
+        next_state.handover = HandoverState::HostControlled;
+        write_json_atomic(&self.state_path(), &next_state)?;
+        self.state = next_state;
         let summary = format!(
             "epoch={} added={} modified={} removed={}",
             self.state.approval_epoch,
@@ -705,7 +723,7 @@ impl ManagedWorkspace {
         let dest = workcopy_root.join(run_id);
         let meta_path = workcopy_meta_path(&workcopy_root, run_id);
         ensure!(
-            !dest.exists() && !meta_path.exists(),
+            fs::symlink_metadata(&dest).is_err() && fs::symlink_metadata(&meta_path).is_err(),
             "workcopy {run_id:?} already exists"
         );
 
@@ -722,25 +740,31 @@ impl ManagedWorkspace {
         )?;
 
         let staging = workcopy_root.join(format!(".staging-{run_id}"));
-        if staging.exists() {
+        if let Ok(m) = fs::symlink_metadata(&staging) {
+            ensure!(
+                !is_link_or_reparse(&m) && m.is_dir(),
+                "refusing to reuse symlinked or non-directory workcopy staging path"
+            );
             fs::remove_dir_all(&staging)?;
         }
 
         let created_epoch = self.state.approval_epoch;
         let copy_result = (|| -> Result<WorkcopyInfo> {
-            let (source_fp, _, _) =
-                scan_fingerprints_incremental(&self.root, normalized_scope.as_deref(), None, true)?;
             fs::create_dir_all(&staging)?;
-            for rel in source_fp.keys() {
-                let target = staging.join(rel);
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                fs::copy(self.root.join(rel), &target)?;
+            if let Some(scope_rel) = normalized_scope.as_deref()
+                && fs::symlink_metadata(self.root.join(scope_rel))?.is_dir()
+            {
+                fs::create_dir_all(staging.join(scope_rel))?;
             }
-            let (copied_fp, _, _) = scan_fingerprints_incremental(&staging, None, None, true)?;
-            let (post_source_fp, _, _) =
-                scan_fingerprints_incremental(&self.root, normalized_scope.as_deref(), None, true)?;
+            let source_fp = copy_tree_hashing(&self.root, normalized_scope.as_deref(), &staging)?;
+            let (copied_fp, _, _) = scan_fingerprints_strict(&staging)?;
+            let (post_source_fp, _, _) = scan_fingerprints_incremental(
+                &self.root,
+                normalized_scope.as_deref(),
+                None,
+                true,
+                false,
+            )?;
             ensure!(
                 copied_fp == source_fp && post_source_fp == source_fp,
                 "source workspace changed during isolated workcopy creation"
@@ -753,6 +777,7 @@ impl ManagedWorkspace {
                 created_epoch,
                 base_fingerprints: source_fp,
                 workcopy_digest: digest.clone(),
+                promote_unknown_outcome: false,
             };
             write_json_atomic(&meta_path, &meta)?;
             Ok(WorkcopyInfo {
@@ -778,6 +803,9 @@ impl ManagedWorkspace {
             }
             Err(err) => {
                 let _ = fs::remove_dir_all(&staging);
+                if fs::symlink_metadata(&dest).is_ok_and(|m| !is_link_or_reparse(&m)) {
+                    let _ = fs::remove_dir_all(&dest);
+                }
                 let _ = fs::remove_file(&meta_path);
                 let _ = self.append_audit(
                     "host",
@@ -797,7 +825,7 @@ impl ManagedWorkspace {
         let (dest, meta) = self.load_workcopy(run_id)?;
         let (wc_fp, _, _) = scan_fingerprints_strict(&dest)?;
         let (live_fp, _, _) =
-            scan_fingerprints_incremental(&self.root, meta.scope.as_deref(), None, true)?;
+            scan_fingerprints_incremental(&self.root, meta.scope.as_deref(), None, true, true)?;
         Ok(WorkcopyDiff {
             run_id: run_id.to_owned(),
             scope: meta.scope,
@@ -821,7 +849,11 @@ impl ManagedWorkspace {
 
         let workcopy_root = self.runtime_dir.join("workcopy");
         let meta_path = workcopy_meta_path(&workcopy_root, run_id);
-        let (dest, meta) = self.load_workcopy(run_id)?;
+        let (dest, mut meta) = self.load_workcopy(run_id)?;
+        ensure!(
+            !meta.promote_unknown_outcome,
+            "refusing to replay workcopy {run_id:?}: a previous promote attempt ended in unknown_outcome; inspect workspace files manually and discard_workcopy after reconciliation"
+        );
         let (wc_fp, _, _) = scan_fingerprints_strict(&dest)?;
 
         // Every workcopy path must remain within the declared scope (if scoped) and outside reserved dirs.
@@ -831,7 +863,7 @@ impl ManagedWorkspace {
 
         // Force full hash of live source within scope to ensure zero external edits since workcopy creation.
         let (live_fp, _, _) =
-            scan_fingerprints_incremental(&self.root, meta.scope.as_deref(), None, true)?;
+            scan_fingerprints_incremental(&self.root, meta.scope.as_deref(), None, true, true)?;
         let source_drift = FingerprintDiff::compute(&meta.base_fingerprints, &live_fp);
         ensure!(
             source_drift.is_empty(),
@@ -845,14 +877,21 @@ impl ManagedWorkspace {
 
         // Pre-validate every target parent & path has no symlink/reparse point before any mutation.
         for rel in applied
-            .added
+            .removed
             .iter()
+            .chain(applied.added.iter())
             .chain(applied.modified.iter())
-            .chain(applied.removed.iter())
         {
             ensure_rel_within_scope(rel, meta.scope.as_deref())?;
             validate_no_symlink_components(&self.root, rel)?;
         }
+
+        let prune_stop_dir = match meta.scope.as_deref() {
+            Some(s) if fs::symlink_metadata(self.root.join(s)).is_ok_and(|m| m.is_dir()) => {
+                self.root.join(s)
+            }
+            _ => self.root.clone(),
+        };
 
         self.append_audit(
             "host",
@@ -863,7 +902,21 @@ impl ManagedWorkspace {
         )?;
 
         let mut mutated_any = false;
-        let apply_res = (|| -> Result<()> {
+        let apply_res = (|| -> Result<(BTreeMap<String, String>, FingerprintIndex)> {
+            // Apply removals first (plus empty parent dir cleanup) so Windows case-only renames
+            // and file<->directory replacements succeed cleanly without self-deletion or collision.
+            for rel in &applied.removed {
+                let dst = self.root.join(rel);
+                if let Ok(m) = fs::symlink_metadata(&dst) {
+                    ensure!(
+                        !is_link_or_reparse(&m) && m.is_file(),
+                        "refusing to remove non-regular or linked file {rel:?}"
+                    );
+                    fs::remove_file(&dst)?;
+                    mutated_any = true;
+                    prune_empty_parents(dst.parent(), &prune_stop_dir);
+                }
+            }
             for rel in applied.added.iter().chain(applied.modified.iter()) {
                 let src = dest.join(rel);
                 let dst = self.root.join(rel);
@@ -873,48 +926,50 @@ impl ManagedWorkspace {
                 copy_file_atomic(&src, &dst)?;
                 mutated_any = true;
             }
-            for rel in &applied.removed {
-                let dst = self.root.join(rel);
-                if dst.exists() {
-                    let m = fs::symlink_metadata(&dst)?;
-                    ensure!(
-                        !is_link_or_reparse(&m) && m.is_file(),
-                        "refusing to remove non-regular or linked file {rel:?}"
-                    );
-                    fs::remove_file(&dst)?;
-                    mutated_any = true;
-                }
-            }
-            let (post_live_fp, _, _) =
-                scan_fingerprints_incremental(&self.root, meta.scope.as_deref(), None, true)?;
+            let (post_live_fp, post_live_idx, _) =
+                scan_fingerprints_incremental(&self.root, meta.scope.as_deref(), None, true, true)?;
             ensure!(
                 post_live_fp == wc_fp,
                 "post-promote verification failed: live files do not match promoted workcopy"
             );
-            Ok(())
+            Ok((post_live_fp, post_live_idx))
         })();
 
-        if let Err(err) = apply_res {
-            let status = if mutated_any {
-                "unknown_outcome"
-            } else {
-                "failed"
-            };
-            let _ = self.append_audit(
-                "host",
-                "promote_workcopy",
-                run_id,
-                status,
-                EvidenceSource::Tool,
-            );
-            return Err(err);
-        }
+        let (post_live_fp, post_live_idx) = match apply_res {
+            Ok(verified) => verified,
+            Err(err) => {
+                let status = if mutated_any {
+                    meta.promote_unknown_outcome = true;
+                    let _ = write_json_atomic(&meta_path, &meta);
+                    "unknown_outcome"
+                } else {
+                    "failed"
+                };
+                let _ = self.append_audit(
+                    "host",
+                    "promote_workcopy",
+                    run_id,
+                    status,
+                    EvidenceSource::Tool,
+                );
+                return Err(err);
+            }
+        };
 
-        // Refresh baseline & incremental cache, bump approvalEpoch to invalidate replay of this approval.
-        let full_fp = self.fingerprints_forced()?;
-        write_json_atomic(&self.baseline_path(), &full_fp)?;
-        self.state.approval_epoch += 1;
-        write_json_atomic(&self.state_path(), &self.state)?;
+        // Refresh baseline & incremental cache without re-hashing unchanged out-of-scope files,
+        // then bump approvalEpoch atomically to invalidate replay of this approval.
+        if meta.scope.is_none() {
+            self.fingerprint_index = post_live_idx;
+            write_json_atomic(&self.fingerprints_path(), &self.fingerprint_index)?;
+            write_json_atomic(&self.baseline_path(), &post_live_fp)?;
+        } else {
+            let full_fp = self.fingerprints()?;
+            write_json_atomic(&self.baseline_path(), &full_fp)?;
+        }
+        let mut next_state = self.state.clone();
+        next_state.approval_epoch += 1;
+        write_json_atomic(&self.state_path(), &next_state)?;
+        self.state = next_state;
 
         let _ = fs::remove_dir_all(&dest);
         let _ = fs::remove_file(&meta_path);
@@ -942,7 +997,7 @@ impl ManagedWorkspace {
         let dest = workcopy_root.join(run_id);
         let meta_path = workcopy_meta_path(&workcopy_root, run_id);
         ensure!(
-            dest.exists() || meta_path.exists(),
+            fs::symlink_metadata(&dest).is_ok() || fs::symlink_metadata(&meta_path).is_ok(),
             "workcopy {run_id:?} does not exist"
         );
         if let Ok(m) = fs::symlink_metadata(&dest) {
@@ -1028,6 +1083,18 @@ impl ManagedWorkspace {
         );
         let meta: WorkcopyMeta = serde_json::from_str(&fs::read_to_string(&meta_path)?)
             .with_context(|| format!("parse workcopy metadata for {run_id:?}"))?;
+        ensure!(
+            meta.run_id == run_id,
+            "workcopy metadata runId mismatch: expected {run_id:?}, found {:?}",
+            meta.run_id
+        );
+        if let Some(scope) = meta.scope.as_deref() {
+            let norm = normalize_rel_path(scope)?;
+            ensure!(
+                norm == scope && !is_reserved_top_level(&norm),
+                "invalid workcopy metadata scope {scope:?}"
+            );
+        }
         Ok((dest, meta))
     }
 
@@ -1177,6 +1244,41 @@ impl WorkspaceSession {
             Self::Managed(ws) => ws.list_evidence(),
         }
     }
+
+    pub(crate) fn is_readonly(&self) -> bool {
+        matches!(self, Self::Readonly(_))
+    }
+
+    pub(crate) fn mode_str(&self) -> &'static str {
+        match self {
+            Self::Readonly(_) => "readonly",
+            Self::Managed(_) => "managed",
+        }
+    }
+
+    pub(crate) fn approval_epoch(&self) -> u64 {
+        match self {
+            Self::Readonly(_) => 0,
+            Self::Managed(ws) => ws.state().approval_epoch,
+        }
+    }
+
+    pub(crate) fn fingerprints_only(&mut self) -> Result<BTreeMap<String, String>> {
+        match self {
+            Self::Readonly(ws) => ws.fingerprints(),
+            Self::Managed(ws) => ws.fingerprints(),
+        }
+    }
+
+    pub(crate) fn list_evidence_with_fingerprints(
+        &self,
+        current_fp: &BTreeMap<String, String>,
+    ) -> Result<Vec<EvidenceView>> {
+        match self {
+            Self::Readonly(ws) => ws.list_evidence_with_fingerprints(current_fp),
+            Self::Managed(ws) => ws.list_evidence_with_fingerprints(current_fp),
+        }
+    }
 }
 
 /// Path-safe, symlink-rejecting listing of visible project files (usable without holding a write lock).
@@ -1251,20 +1353,18 @@ pub fn read_visible_file(root: &Path, rel: &str, max_bytes: usize) -> Result<Fil
     let size_bytes = meta.len();
 
     let file = File::open(&full)?;
-    let mut buf = Vec::with_capacity((cap + 1).min(size_bytes as usize + 1));
+    let init_cap = size_bytes.saturating_add(1).min((cap + 1) as u64) as usize;
+    let mut buf = Vec::with_capacity(init_cap);
     file.take((cap + 1) as u64).read_to_end(&mut buf)?;
     let truncated = buf.len() > cap;
     if truncated {
         buf.truncate(cap);
         // Back off up to 3 bytes if we sliced in the middle of a multi-byte UTF-8 codepoint.
-        while !buf.is_empty() && std::str::from_utf8(&buf).is_err() {
-            if let Err(err) = std::str::from_utf8(&buf) {
-                if err.error_len().is_none() && err.valid_up_to() < buf.len() {
-                    buf.truncate(err.valid_up_to());
-                    break;
-                }
-                break;
-            }
+        if let Err(err) = std::str::from_utf8(&buf)
+            && err.error_len().is_none()
+            && err.valid_up_to() < buf.len()
+        {
+            buf.truncate(err.valid_up_to());
         }
     }
     let content = String::from_utf8(buf)
@@ -1317,6 +1417,26 @@ pub(crate) fn hash_file_streaming(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+/// Create a collision-free temporary file in `parent` using `create_new(true)` (never follows symlinks).
+pub(crate) fn create_unique_temp_file(parent: &Path, base_name: &str) -> Result<(PathBuf, File)> {
+    let pid = std::process::id();
+    for _ in 0..64 {
+        let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{base_name}.nexteda.{pid}.{seq}.tmp"));
+        match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(err).with_context(|| format!("create temp file {}", tmp.display()));
+            }
+        }
+    }
+    bail!(
+        "failed to allocate unique temp file for {base_name:?} in {}",
+        parent.display()
+    )
+}
+
 pub(crate) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let parent = path
         .parent()
@@ -1325,11 +1445,10 @@ pub(crate) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<
         .file_name()
         .context("atomic json target missing file name")?
         .to_string_lossy();
-    let tmp = parent.join(format!(".{name}.nexteda.tmp"));
+    let (tmp, mut file) = create_unique_temp_file(parent, name.as_ref())?;
     let res = (|| -> Result<()> {
         let mut buf = serde_json::to_vec_pretty(value)?;
         buf.push(b'\n');
-        let mut file = File::create(&tmp)?;
         file.write_all(&buf)?;
         file.sync_data()?;
         drop(file);
@@ -1348,10 +1467,9 @@ fn copy_file_atomic(src: &Path, dst: &Path) -> Result<()> {
         .file_name()
         .context("atomic copy target missing file name")?
         .to_string_lossy();
-    let tmp = parent.join(format!(".{name}.nexteda.tmp"));
+    let (tmp, mut writer) = create_unique_temp_file(parent, name.as_ref())?;
     let res = (|| -> Result<()> {
         let mut reader = File::open(src)?;
-        let mut writer = File::create(&tmp)?;
         std::io::copy(&mut reader, &mut writer)?;
         writer.sync_data()?;
         drop(writer);
@@ -1369,9 +1487,8 @@ fn ensure_default_gitignore(root: &Path) -> Result<()> {
     if fs::symlink_metadata(&path).is_ok() {
         return Ok(());
     }
-    let tmp = root.join(".gitignore.nexteda.tmp");
+    let (tmp, mut file) = create_unique_temp_file(root, ".gitignore")?;
     let res = (|| -> Result<()> {
-        let mut file = File::create(&tmp)?;
         file.write_all(DEFAULT_HARDWARE_GITIGNORE.as_bytes())?;
         file.sync_data()?;
         drop(file);
@@ -1443,7 +1560,7 @@ fn file_mtime_ns(meta: &fs::Metadata) -> u128 {
 fn load_fingerprint_index(
     path: &Path,
 ) -> Result<(FingerprintIndex, Option<BTreeMap<String, String>>)> {
-    if !path.is_file() {
+    if !ensure_regular_file_or_absent(path)? {
         return Ok((FingerprintIndex::default(), None));
     }
     let raw = fs::read_to_string(path)?;
@@ -1464,6 +1581,7 @@ fn scan_fingerprints_incremental(
     scope: Option<&str>,
     prev: Option<&FingerprintIndex>,
     force_full: bool,
+    allow_missing_scope: bool,
 ) -> Result<(BTreeMap<String, String>, FingerprintIndex, bool)> {
     let scan_started_at_ns = now_unix_ns();
     let mut hashes = BTreeMap::new();
@@ -1474,8 +1592,23 @@ fn scan_fingerprints_incremental(
         Some(scope_rel) => {
             validate_no_symlink_components(root, scope_rel)?;
             let target = root.join(scope_rel);
-            let meta = fs::symlink_metadata(&target)
-                .with_context(|| format!("scope path not found: {scope_rel}"))?;
+            let meta = match fs::symlink_metadata(&target) {
+                Ok(m) => m,
+                Err(err) if allow_missing_scope && err.kind() == ErrorKind::NotFound => {
+                    return Ok((
+                        hashes,
+                        FingerprintIndex {
+                            version: FINGERPRINT_INDEX_VERSION,
+                            index_written_at_ns: scan_started_at_ns,
+                            entries,
+                        },
+                        true,
+                    ));
+                }
+                Err(err) => {
+                    return Err(err).with_context(|| format!("scope path not found: {scope_rel}"));
+                }
+            };
             ensure!(
                 !is_link_or_reparse(&meta),
                 "symlink or reparse point rejected in scope {scope_rel:?}"
@@ -1550,6 +1683,11 @@ fn visit_file_for_fingerprint(
 ) -> Result<()> {
     let size_bytes = meta.len();
     let mtime_ns = file_mtime_ns(meta);
+    let guard_window_ns = if mtime_ns.is_multiple_of(1_000_000_000) {
+        WHOLE_SECOND_RACY_WINDOW_NS
+    } else {
+        RACY_CLEAN_WINDOW_NS
+    };
 
     let cached_sha = if !force_full
         && mtime_ns > 0
@@ -1557,7 +1695,7 @@ fn visit_file_for_fingerprint(
         && let Some(old) = old_idx.entries.get(&key)
         && old.size_bytes == size_bytes
         && old.mtime_ns == mtime_ns
-        && mtime_ns.saturating_add(RACY_CLEAN_WINDOW_NS) < old_idx.index_written_at_ns
+        && mtime_ns.saturating_add(guard_window_ns) < old_idx.index_written_at_ns
     {
         Some(old.sha256.clone())
     } else {
@@ -1598,7 +1736,7 @@ fn collect_fingerprints_incremental(
     for entry in dir_entries {
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if rel.as_os_str().is_empty() && matches!(name_str.as_ref(), ".git" | ".nexteda") {
+        if rel.as_os_str().is_empty() && is_reserved_dir_name(&name_str) {
             continue;
         }
         let child_rel = rel.join(&name);
@@ -1631,6 +1769,107 @@ fn collect_fingerprints_incremental(
         }
     }
     Ok(())
+}
+
+/// Stream-copy visible files (within optional `scope`) into `staging` while computing SHA-256 in one pass.
+fn copy_tree_hashing(
+    root: &Path,
+    scope: Option<&str>,
+    staging: &Path,
+) -> Result<BTreeMap<String, String>> {
+    let mut hashes = BTreeMap::new();
+    match scope {
+        Some(scope_rel) => {
+            validate_no_symlink_components(root, scope_rel)?;
+            let src = root.join(scope_rel);
+            let meta = fs::symlink_metadata(&src)
+                .with_context(|| format!("scope path not found: {scope_rel}"))?;
+            ensure!(
+                !is_link_or_reparse(&meta),
+                "symlink or reparse point rejected in scope {scope_rel:?}"
+            );
+            if meta.is_file() {
+                let dst = staging.join(scope_rel);
+                if let Some(parent) = dst.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                hashes.insert(scope_rel.to_owned(), copy_and_hash_file(&src, &dst)?);
+            } else if meta.is_dir() {
+                collect_and_copy_hashing(root, Path::new(scope_rel), staging, &mut hashes)?;
+            }
+        }
+        None => {
+            collect_and_copy_hashing(root, Path::new(""), staging, &mut hashes)?;
+        }
+    }
+    Ok(hashes)
+}
+
+fn collect_and_copy_hashing(
+    root: &Path,
+    rel: &Path,
+    staging: &Path,
+    hashes: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    let current = root.join(rel);
+    let mut dir_entries: Vec<_> = fs::read_dir(&current)?.collect::<std::io::Result<Vec<_>>>()?;
+    dir_entries.sort_by_key(|e| e.file_name());
+    for entry in dir_entries {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if rel.as_os_str().is_empty() && is_reserved_dir_name(&name_str) {
+            continue;
+        }
+        let child_rel = rel.join(&name);
+        let meta = fs::symlink_metadata(entry.path())?;
+        if is_link_or_reparse(&meta) {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_and_copy_hashing(root, &child_rel, staging, hashes)?;
+        } else if meta.is_file() {
+            let dst = staging.join(&child_rel);
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let key = child_rel.to_string_lossy().replace('\\', "/");
+            hashes.insert(key, copy_and_hash_file(&entry.path(), &dst)?);
+        }
+    }
+    Ok(())
+}
+
+fn copy_and_hash_file(src: &Path, dst: &Path) -> Result<String> {
+    let mut reader = File::open(src)?;
+    let mut writer = File::create(dst)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; HASH_BUF_BYTES];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        writer.write_all(&buf[..n])?;
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn prune_empty_parents(start: Option<&Path>, stop_dir: &Path) {
+    let mut cur = start;
+    while let Some(dir) = cur {
+        if dir == stop_dir || !path_is_within(dir, stop_dir) {
+            break;
+        }
+        match fs::symlink_metadata(dir) {
+            Ok(m) if !is_link_or_reparse(&m) && m.is_dir() => {}
+            _ => break,
+        }
+        if fs::remove_dir(dir).is_err() {
+            break;
+        }
+        cur = dir.parent();
+    }
 }
 
 /// Strict full fingerprint scan for workcopies: rejects any symlink or reparse point inside.
@@ -1680,7 +1919,7 @@ fn collect_listed_files(
     for entry in entries {
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if rel.as_os_str().is_empty() && matches!(name_str.as_ref(), ".git" | ".nexteda") {
+        if rel.as_os_str().is_empty() && is_reserved_dir_name(&name_str) {
             continue;
         }
         let child_rel = rel.join(&name);
@@ -1802,8 +2041,69 @@ fn workcopy_meta_path(workcopy_root: &Path, run_id: &str) -> PathBuf {
     workcopy_root.join(format!("{run_id}.meta.json"))
 }
 
+pub(crate) fn is_reserved_dir_name(name: &str) -> bool {
+    let trimmed = name.trim_end_matches(['.', ' ']);
+    trimmed.eq_ignore_ascii_case(".git") || trimmed.eq_ignore_ascii_case(".nexteda")
+}
+
 fn is_reserved_top_level(norm: &str) -> bool {
-    matches!(norm.split('/').next(), Some(".git" | ".nexteda"))
+    norm.split('/').next().is_some_and(is_reserved_dir_name)
+}
+
+pub(crate) fn resolve_path_for_containment(path: &Path) -> Result<PathBuf> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut resolved = PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            Component::Prefix(prefix) => resolved.push(prefix.as_os_str()),
+            Component::RootDir => resolved.push(Component::RootDir.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::Normal(seg) => {
+                resolved.push(seg);
+                if fs::symlink_metadata(&resolved).is_ok()
+                    && let Ok(canon) = resolved.canonicalize()
+                {
+                    resolved = canon;
+                }
+            }
+        }
+    }
+    Ok(resolved)
+}
+
+pub(crate) fn path_is_within(candidate: &Path, root: &Path) -> bool {
+    let cand_raw = display_path(candidate);
+    let cand = cand_raw.trim_end_matches('/');
+    let base_raw = display_path(root);
+    let base = base_raw.trim_end_matches('/');
+    #[cfg(windows)]
+    let (cand, base) = (cand.to_ascii_lowercase(), base.to_ascii_lowercase());
+    cand == base
+        || cand
+            .strip_prefix(&base)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn ensure_regular_file_or_absent(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            ensure!(
+                !is_link_or_reparse(&meta) && meta.is_file(),
+                "refusing to access symlinked or non-regular runtime file: {}",
+                path.display()
+            );
+            Ok(true)
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err.into()),
+    }
 }
 
 fn validate_scope_path(root: &Path, raw: &str) -> Result<String> {
@@ -1839,7 +2139,7 @@ fn ensure_rel_within_scope(rel: &str, scope: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn validate_no_symlink_components(root: &Path, norm: &str) -> Result<()> {
+pub(crate) fn validate_no_symlink_components(root: &Path, norm: &str) -> Result<()> {
     let mut cursor = root.to_path_buf();
     for seg in norm.split('/') {
         cursor.push(seg);
@@ -1912,7 +2212,7 @@ fn append_jsonl<T: Serialize>(file: &mut File, record: &T) -> Result<()> {
 }
 
 fn read_jsonl<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Vec<T>> {
-    if !path.is_file() {
+    if !ensure_regular_file_or_absent(path)? {
         return Ok(Vec::new());
     }
     let raw = fs::read_to_string(path)?;

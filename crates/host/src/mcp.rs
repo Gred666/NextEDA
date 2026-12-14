@@ -6,10 +6,11 @@
 use crate::bundle::{BundleExportOptions, export_bundle};
 use crate::plugins::{LoadedPlugin, McpToolDescriptor, load_plugins, verify_or_pin_plugin_tools};
 use crate::workspace::{
-    DEFAULT_LIST_MAX_ENTRIES, DEFAULT_READ_MAX_BYTES, EvidenceInput, WorkspaceSession,
-    list_visible_files, present_workspace_docs, read_visible_file, read_workspace_doc,
+    DEFAULT_LIST_MAX_ENTRIES, DEFAULT_READ_MAX_BYTES, EvidenceInput, MAX_LIST_ENTRIES,
+    MAX_READ_BYTES, PROJECT_DOCS, WorkspaceSession, list_visible_files, present_workspace_docs,
+    read_visible_file, read_workspace_doc,
 };
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use nexteda_plugin_sdk::PluginKind;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
@@ -61,12 +62,14 @@ impl HostMcpServer {
                 "Inspect workspace mode (readonly/managed), handover baton, approval epoch, project docs, and stale evidence count.",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 true,
+                false,
             ),
             tool_def(
                 "workspace_fingerprints",
                 "Compute racy-clean incremental SHA-256 fingerprints of visible project files and diff against saved baseline when managed.",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 true,
+                false,
             ),
             tool_def(
                 "workspace_list_files",
@@ -80,6 +83,7 @@ impl HostMcpServer {
                     "additionalProperties": false
                 }),
                 true,
+                false,
             ),
             tool_def(
                 "workspace_read_file",
@@ -94,6 +98,7 @@ impl HostMcpServer {
                     "additionalProperties": false
                 }),
                 true,
+                false,
             ),
             tool_def(
                 "workspace_handover_to_user",
@@ -105,11 +110,13 @@ impl HostMcpServer {
                     "additionalProperties": false
                 }),
                 false,
+                false,
             ),
             tool_def(
                 "workspace_reclaim_from_user",
                 "Reclaim workspace control after user editing, diff changed files, and bump approvalEpoch to invalidate prior approvals.",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
+                false,
                 false,
             ),
             tool_def(
@@ -125,6 +132,7 @@ impl HostMcpServer {
                     "additionalProperties": false
                 }),
                 false,
+                false,
             ),
             tool_def(
                 "workspace_diff_workcopy",
@@ -136,6 +144,7 @@ impl HostMcpServer {
                     "additionalProperties": false
                 }),
                 true,
+                false,
             ),
             tool_def(
                 "workspace_promote_workcopy",
@@ -150,6 +159,7 @@ impl HostMcpServer {
                     "additionalProperties": false
                 }),
                 false,
+                true,
             ),
             tool_def(
                 "workspace_discard_workcopy",
@@ -161,6 +171,7 @@ impl HostMcpServer {
                     "additionalProperties": false
                 }),
                 false,
+                true,
             ),
             tool_def(
                 "workspace_export_bundle",
@@ -177,6 +188,7 @@ impl HostMcpServer {
                     },
                     "additionalProperties": false
                 }),
+                false,
                 false,
             ),
             tool_def(
@@ -195,24 +207,28 @@ impl HostMcpServer {
                     "additionalProperties": false
                 }),
                 false,
+                false,
             ),
             tool_def(
                 "workspace_list_evidence",
                 "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints.",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 true,
+                false,
             ),
             tool_def(
                 "workspace_audit_log",
                 "Read the append-only audit.jsonl timeline (.nexteda/ or readonly app cache).",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 true,
+                false,
             ),
             tool_def(
                 "plugins_list",
                 "List verified 2-layer plugins (pack + process; wasm reserved) with manifest kind, contentSha256, permissions, and signature status.",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 true,
+                false,
             ),
             tool_def(
                 "plugins_verify_tool_pins",
@@ -240,6 +256,7 @@ impl HostMcpServer {
                     "additionalProperties": false
                 }),
                 false,
+                false,
             ),
             tool_def(
                 "pack_read",
@@ -254,6 +271,7 @@ impl HostMcpServer {
                     "additionalProperties": false
                 }),
                 true,
+                false,
             ),
         ]
     }
@@ -264,22 +282,26 @@ impl HostMcpServer {
         // Lock-free path for pure read-only metadata / file browsing / verified packs.
         match name {
             "workspace_list_files" => {
-                let prefix = args.get("prefix").and_then(Value::as_str);
-                let max_entries = args
-                    .get("maxEntries")
-                    .and_then(Value::as_u64)
-                    .map(|n| n as usize)
-                    .unwrap_or(DEFAULT_LIST_MAX_ENTRIES);
+                let prefix = optional_str(&args, "prefix")?;
+                let max_entries = optional_usize_in_range(
+                    &args,
+                    "maxEntries",
+                    DEFAULT_LIST_MAX_ENTRIES,
+                    1,
+                    MAX_LIST_ENTRIES,
+                )?;
                 let res = list_visible_files(&self.project_root, prefix, max_entries)?;
                 return Ok((serde_json::to_value(res)?, false));
             }
             "workspace_read_file" => {
                 let path = required_str(&args, "path")?;
-                let max_bytes = args
-                    .get("maxBytes")
-                    .and_then(Value::as_u64)
-                    .map(|n| n as usize)
-                    .unwrap_or(DEFAULT_READ_MAX_BYTES);
+                let max_bytes = optional_usize_in_range(
+                    &args,
+                    "maxBytes",
+                    DEFAULT_READ_MAX_BYTES,
+                    1,
+                    MAX_READ_BYTES,
+                )?;
                 let res = read_visible_file(&self.project_root, path, max_bytes)?;
                 return Ok((serde_json::to_value(res)?, false));
             }
@@ -347,7 +369,7 @@ impl HostMcpServer {
             }
             "workspace_create_workcopy" => {
                 let run_id = required_str(&args, "runId")?;
-                let scope = args.get("scope").and_then(Value::as_str);
+                let scope = optional_str(&args, "scope")?;
                 let info = ws.managed_mut()?.create_workcopy(run_id, scope)?;
                 Ok((serde_json::to_value(info)?, true))
             }
@@ -373,22 +395,10 @@ impl HostMcpServer {
             "workspace_export_bundle" => {
                 let output_path = required_str(&args, "outputPath")?;
                 let options = BundleExportOptions {
-                    include_hardware: args
-                        .get("includeHardware")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true),
-                    include_docs: args
-                        .get("includeDocs")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true),
-                    include_references: args
-                        .get("includeReferences")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    include_artifacts: args
-                        .get("includeArtifacts")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true),
+                    include_hardware: optional_bool(&args, "includeHardware", true)?,
+                    include_docs: optional_bool(&args, "includeDocs", true)?,
+                    include_references: optional_bool(&args, "includeReferences", false)?,
+                    include_artifacts: optional_bool(&args, "includeArtifacts", true)?,
                 };
                 let report = export_bundle(&mut ws, Path::new(output_path), &options)?;
                 Ok((serde_json::to_value(report)?, false))
@@ -409,10 +419,7 @@ impl HostMcpServer {
                         .context("missing array parameter \"tools\"")?,
                 )
                 .context("invalid tools descriptor array")?;
-                let approve = args
-                    .get("approve")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+                let approve = optional_bool(&args, "approve", false)?;
                 let pin_path = ws.pin_path()?;
                 let report = verify_or_pin_plugin_tools(&pin_path, plugin_id, &tools, approve)?;
                 Ok((serde_json::to_value(report)?, false))
@@ -421,12 +428,36 @@ impl HostMcpServer {
         }
     }
 
-    async fn notify_state_subscribers(&self, context: &RequestContext<RoleServer>) {
+    fn is_known_resource_uri(&self, uri: &str) -> bool {
+        if uri == WORKSPACE_STATE_URI {
+            return true;
+        }
+        if let Some(doc) = uri.strip_prefix("nexteda://workspace/") {
+            return PROJECT_DOCS.contains(&doc);
+        }
+        if let Some(rest) = uri.strip_prefix("nexteda://pack/")
+            && let Some((plugin_id, rel)) = rest.split_once('/')
+        {
+            return self.plugins.iter().any(|p| {
+                p.manifest.kind == PluginKind::Pack
+                    && p.manifest.id == plugin_id
+                    && p.manifest.files.iter().any(|f| f == rel)
+            });
+        }
+        false
+    }
+
+    async fn notify_state_subscribers(
+        &self,
+        context: &RequestContext<RoleServer>,
+        include_docs: bool,
+    ) {
         let subscribed: Vec<String> = match self.subscriptions.lock() {
             Ok(set) => set
                 .iter()
                 .filter(|uri| {
-                    uri.as_str() == WORKSPACE_STATE_URI || uri.starts_with("nexteda://workspace/")
+                    uri.as_str() == WORKSPACE_STATE_URI
+                        || (include_docs && uri.starts_with("nexteda://workspace/"))
                 })
                 .cloned()
                 .collect(),
@@ -483,6 +514,10 @@ impl ServerHandler for HostMcpServer {
                     None,
                 ));
             }
+            let include_docs = matches!(
+                name.as_str(),
+                "workspace_reclaim_from_user" | "workspace_promote_workcopy"
+            );
             let args = Value::Object(request.arguments.unwrap_or_default());
             let worker = this.clone();
             let outcome =
@@ -495,7 +530,7 @@ impl ServerHandler for HostMcpServer {
             match outcome {
                 Ok((val, mutated)) => {
                     if mutated {
-                        this.notify_state_subscribers(&context).await;
+                        this.notify_state_subscribers(&context, include_docs).await;
                     }
                     Ok(CallToolResult::structured(val).into())
                 }
@@ -513,6 +548,12 @@ impl ServerHandler for HostMcpServer {
         request: SubscribeRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> impl std::future::Future<Output = std::result::Result<(), McpError>> + Send + '_ {
+        if !self.is_known_resource_uri(&request.uri) {
+            return std::future::ready(Err(McpError::resource_not_found(
+                format!("unknown resource URI {}", request.uri),
+                None,
+            )));
+        }
         let result = self
             .subscriptions
             .lock()
@@ -673,12 +714,13 @@ fn tool_def(
     description: &'static str,
     schema: JsonObject,
     read_only: bool,
+    destructive: bool,
 ) -> Tool {
     let mut tool = Tool::new(name, description, schema);
     tool.annotations = Some(
         ToolAnnotations::new()
             .read_only(read_only)
-            .destructive(false)
+            .destructive(destructive)
             .open_world(false),
     );
     tool
@@ -688,6 +730,46 @@ fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
         .with_context(|| format!("missing string parameter {key:?}"))
+}
+
+fn optional_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => bail!("parameter {key:?} must be a string"),
+    }
+}
+
+fn optional_bool(args: &Value, key: &str, default: bool) -> Result<bool> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => bail!("parameter {key:?} must be a boolean"),
+    }
+}
+
+fn optional_usize_in_range(
+    args: &Value,
+    key: &str,
+    default: usize,
+    min: usize,
+    max: usize,
+) -> Result<usize> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => {
+            let Some(n) = v.as_u64() else {
+                bail!("parameter {key:?} must be an integer between {min} and {max}");
+            };
+            let Ok(val) = usize::try_from(n) else {
+                bail!("parameter {key:?} must be an integer between {min} and {max}");
+            };
+            if !(min..=max).contains(&val) {
+                bail!("parameter {key:?} must be an integer between {min} and {max}");
+            }
+            Ok(val)
+        }
+    }
 }
 
 fn mime_for_path(path: &str) -> &'static str {
