@@ -907,10 +907,10 @@ mod tests {
         )?;
 
         let z_dir = dir.path().join("hardware/u/z");
-        let b_path = z_dir.join("b.txt");
         #[cfg(windows)]
         let blocker = {
             use std::os::windows::fs::OpenOptionsExt;
+            let b_path = z_dir.join("b.txt");
             // Allow read-sharing so pre-promote live scan reads b.txt, while blocking atomic rename onto it.
             fs::OpenOptions::new()
                 .read(true)

@@ -2080,14 +2080,22 @@ pub(crate) fn resolve_path_for_containment(path: &Path) -> Result<PathBuf> {
 
 pub(crate) fn path_is_within(candidate: &Path, root: &Path) -> bool {
     let cand_raw = display_path(candidate);
-    let cand = cand_raw.trim_end_matches('/');
     let base_raw = display_path(root);
-    let base = base_raw.trim_end_matches('/');
     #[cfg(windows)]
-    let (cand, base) = (cand.to_ascii_lowercase(), base.to_ascii_lowercase());
+    let (cand_owned, base_owned) = (
+        cand_raw.trim_end_matches('/').to_ascii_lowercase(),
+        base_raw.trim_end_matches('/').to_ascii_lowercase(),
+    );
+    #[cfg(windows)]
+    let (cand, base) = (cand_owned.as_str(), base_owned.as_str());
+    #[cfg(not(windows))]
+    let (cand, base) = (
+        cand_raw.trim_end_matches('/'),
+        base_raw.trim_end_matches('/'),
+    );
     cand == base
         || cand
-            .strip_prefix(&base)
+            .strip_prefix(base)
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
