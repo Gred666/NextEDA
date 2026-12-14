@@ -128,3 +128,131 @@
 - **未验证（缺少真实密钥）**：真实云端 API Key（Anthropic / OpenAI / Gemini / DeepSeek / Qwen / Kimi / MiniMax）与本机真实 Magpie / OrcaRouter 网关在线联调（已在 `docs/Agent运行时.md` 与 `docs/验收表.md` 标明未验证）。
 - **后续 PR 范围**：合并 PR #222 与 PR #223 后在 CI 增加 Rust `nexteda-host` + TS `agent-runtime` 自动化跨语言联调用例。
 - **风险（未复现）**：`PolicyEngine.classifyCommand` 属于命令层防误触护栏（针对常见删除/重定向/联网/原生 EDA 写操作），不能替代操作系统级强沙箱；对不受信任仓库默认启用 `untrustedReadonlyMode` 彻底禁止本机命令执行。
+
+---
+
+# 第二次 Verifier 打磨记录：PR #223 增量改动（提交 `f22cc23`）
+
+- **日期**：2026-12-14
+- **模式**：打磨（五轮深查：`整体 -> 代码 -> 体验 -> 性能 -> 回归`）
+- **范围**：PR #223（分支 `antigravity/agent-runtime`，审前基线提交 `f22cc23`），聚焦 `packages/agent-runtime` 新增的 4 厂商 `usage` 解码、Anthropic Prompt Cache、4 条官方 SDK SSE 流式与 `AbortSignal`、Doom-Loop 熔断、JSONL 会话持久化与两阶段压缩、宿主球权检查、本机命令去引号护栏与异步取消，以及 `docs/Agent运行时.md` / `docs/验收表.md`。
+- **Verifier**：Antigravity / `gemini-4-neon`
+
+---
+
+## 五轮审查过程与发现
+
+### 第一轮（整体架构、契约与文档诚实性）
+
+**看了什么**：对照 `docs/架构设计.md` L2/L3、`docs/Agent运行时.md`、`docs/验收表.md`、`docs/ENGINEERING.md` 与 `antigravity/host-mcp-core` 分支 Rust `WorkspaceStatus` 真实源码（`crates/host/src/workspace.rs:230-242, 1085-1116`），逐项核对契约字段与已/未验证声明。
+
+- 确认 Rust `WorkspaceStatus` 使用 `#[serde(rename_all = "camelCase")]`，发出 `mode`（`"readonly" | "managed"`）与 `handoverMode`（`"readonly" | "host_controlled" | "user_editing"`），字段名对齐；
+- 发现 `checkHostAllowsLocalExec` 仅读 `structuredContent`、忽略标准 MCP 纯文本 JSON `text` 降级且未拦截 `handoverMode === "readonly"`（见第二轮第 6 项）；
+- 发现 `f22cc23` 仅对 `openai-chat-completions` 做过真实本地 HTTP SSE 实测，Anthropic `messages.stream`、OpenAI Responses `stream: true`、Gemini `generateContentStream` 均无本地 HTTP 流式测试覆盖（实测后当即揪出 OpenAI SDK 静默吞 `AbortError` 等严重缺陷，见第二轮第 1 项）。
+
+### 第二轮（代码正确性、安全与边界路径）
+
+**看了什么**：逐行审读 `src/models/{codec,client,router}.ts`、`src/agent.ts`、`src/session.ts`、`src/policy.ts`、`src/exec.ts` 以及实际安装的 `openai 7.74.0` (`core/streaming.mjs`)、`@anthropic-ai/sdk 1.20.0` (`lib/MessageStream.mjs`)、`@google/genai 3.9.0` 源码。先在 `tests/reliability-streaming-sessions.test.ts` 编写 7 组会失败的回归测试（全部 7/7 失败复现），再逐项修根因。
+
+确认并修复 9 项正确性与安全缺陷：
+
+1. **【严重正确性 / SDK 流式取消】OpenAI SDK 静默吞掉流式 `AbortError`，叠加 4 线路流式边界缺陷**（`src/models/client.ts:60-360`、`src/models/codec.ts:697-710`）
+   - **证据**：直读 `node_modules/openai/core/streaming.mjs:137-143` 证实 `Stream.fromSSEResponse` 在捕获 transport abort 时直接 `return` 结束 `for await`。导致：① `openai-chat-completions` 流式中途取消返回半截截断回复并被主程当成正常回复入历史与 JSONL；② `openai-responses` 流式中途取消抛出普通 `Error` 而非 `AbortError`，且漏处理 `response.failed`（丢失服务端真实错误信息如 `Upstream GPU overloaded`）、`response.incomplete` 与 `response.reasoning_text.delta`；③ `openai-chat-completions` 流式 `tool_calls` 分片省略 `index` 时按 `toolCallsByIdx.size` 错误拆成多个损坏工具调用；④ Gemini 流式对 `{ text: "", thoughtSignature }` 发空 `text_delta`，非流式 `decodeGeminiResponse` 把 `thought: true` 内部思考当用户可见 `text` 块返回。
+   - **修法**：新增 `throwIfSignalAborted` 在 4 条线路流循环后及 `catch` 中统一抛出标准 `AbortError`；OpenAI Responses 补齐 `response.failed`（保留错误码/消息与可重试状态）、`response.incomplete` 与 `response.reasoning_text.delta`；Chat Completions 省略 `index` 时无 `id` 分片追加至最后一个活跃槽位；Gemini 仅对非空文本发 delta 并将 `thought: true` 归入 `thinking` 块（`kind: "gemini_thought"`），保持流式与非流式一致且 T1 42/42 零回归。
+
+2. **【正确性 / Anthropic API 边界】`promptCache: true` 在空 `system` 或空文本尾块上挂 `cache_control`**（`src/models/codec.ts:58-92`）
+   - **触发**：`input.system === ""` 或最后一条 `user` 消息末尾存在 `{ type: "text", text: "" }` 时，原实现发出带 `cache_control: { type: "ephemeral" }` 的空文本块（Anthropic API 报 HTTP 400）。
+   - **修法**：仅当 `input.system.length > 0` 时转块数组；在消息历史中逆序查找最后一个非空可缓存块（支持 `tool_result`/`image`/非空 `text`）打断点。
+
+3. **【严重数据完整性 / 会话损坏】`step === 0` 压缩双写用户消息、失败回滚制造稀疏数组空洞，以及中断续聊双写 `tool_result`**（`src/agent.ts:232-316`、`src/session.ts:127-145`）
+   - **触发**：① `step === 0` 触发 `compactHistory` 在 `complete()` 前即覆盖 `this.history` 并写盘，若 `complete()` 失败则 `this.history.length = rollbackLen` 把已缩容数组拉长制造 `undefined` 空洞导致后续崩溃且 JSONL 残留已回滚用户消息；若 `complete()` 成功并进入多步工具循环，`persistedUserTurn` 未置位会在 `step === 1` 再次落盘同一用户消息；② 中途工具取消后下轮 `runTurn` 经 `appendedToTrailingToolResult` 原地拼接后整条再写 JSONL，重载后出现 `["user","assistant","user","user","assistant"]` 连续 `user` 与重复 `tool_result`（破坏 C1/A2）。
+   - **修法**：压缩先在候选 `requestHistory` 上计算并驱动路由估算，`complete()` 成功后才提交到 `this.history`、发 `context_compacted`、持久化快照并置 `persistedUserTurn = true`；非压缩路径仅追加本轮新增 `userBlocks`，并在 `JsonlSessionStore.load()` 遇到纯 `tool_result` 用户消息后紧跟续聊 `user` 块时无损合并（不改 JSONL 契约格式）。
+
+4. **【严重正确性 / C1 破坏】`compactHistory` Stage 2 拆散 `assistant(tool_call)` 与混合 `[tool_result, text]` 用户消息**（`src/session.ts:214-295, 368-378`）
+   - **触发**：`isToolResultOnlyUser` 用 `.every(b => b.type === "tool_result")`，当用户消息同时含 `tool_result` 与续聊 `text` 时被误判为普通用户回合，Stage 2 把前一条 `assistant(tool_call)` 折进摘要、留下孤儿 `tool_result` 并前置摘要文本（违反 C1 & A2）。
+   - **修法**：Stage 1 `cutIndex`、Stage 2 `split` 逆序回溯及 `firstRecent` 合并统一改为 `hasToolResult`（`.some(b => b.type === "tool_result")`），并对 `NaN` 阈值做 `Number.isFinite` 兜底。
+
+5. **【严重安全】`JsonlSessionStore.load()` 漏检父目录符号链接/Junction，`ensureSafeDir()` 漏检悬空符号链接，且缺记录结构校验**（`src/session.ts:80-150, 316-367`）
+   - **触发**：① `load()` 仅对叶文件调 `lstatSync`，若 `.nexteda` 或 `.nexteda/sessions` 为符号链接 / Windows Junction，实测成功越界读取工作区外 `secret.jsonl`；② `ensureSafeDir()` 先调 `existsSync`（会解引用），遇到悬空符号链接返回 `false` 从而绕过 `lstatSync` 检查；③ 遇到 `null` 或 `{"kind":"compaction","history":"not-an-array"}` 抛未处理 `TypeError` 且空行过滤导致报错行号偏移。
+   - **修法**：以无解引用 `tryLstat` 合并成 `assertSafePaths(createDirs)` 统一保护 `load()` 与写入路径（覆盖 `.nexteda`、`.nexteda/sessions` 与会话文件含悬空链接）；逐行保留真实 1-based 行号并校验 `message`/`compaction`/`usage` 结构。
+
+6. **【正确性 / Doom-Loop、路由、子 Agent 与宿主降级】**（`src/agent.ts:148-153, 304-316, 610-720, 775-810, 895-935`、`src/models/router.ts:166-278`）
+   - **触发**：① 并发多工具一成一败且每步成功工具参数推进（`ok1`/`ok2`/`ok3` + `missing`）被 `buildStepFailureSignature` 误判为 Doom-Loop 熔断；`stableJson` 未忽略 `undefined` 属性键；② `ModelRouter` 遇已取消 `AbortSignal` 仍先发出幽灵 `route_attempt`；③ 故障回退后 `usage` 事件仍把用量归到失败的主厂 `plannedTarget.provider`；④ `runSubAgent` 在最后一步工具回调期间被取消时未发 `turn_aborted` 且误抛 `exceeded maxTurns`；⑤ `checkHostAllowsLocalExec` 忽略纯文本 JSON `workspace_status` 与 `handoverMode === "readonly"`；⑥ `doomLoopThreshold` 传 `NaN` 会静默关闭熔断。
+   - **修法**：`buildStepFailureSignature` 在有失败时纳入本步全部调用的 `E:`/`O:` 签名并规范化 `stableJson`；`ModelRouter` 在发 `route_attempt` 前校验取消并补充 `isAbortError` 对 `cause` 的识别与 `resolveFallbackModel`；`LeadEngineerAgent` 与 `runSubAgent` 按 `origin` 准确归因 `usage`；`runSubAgent` 补齐 `complete` 与工具循环后的取消处理；`checkHostAllowsLocalExec` 支持 JSON `text` 降级并拦截 `handoverMode === "readonly"`。
+
+7. **【正确性 / 护栏漏报与进程启动竞态】**（`src/policy.ts:48`、`src/exec.ts:75-112`）
+   - **触发**：① `DESTRUCTIVE_SCRIPT_API_RE` 仅匹配 `fs.writeFileSync`，漏报 Node 常见单行写法 `node -e "require('fs').writeFileSync('a','b')"` 及 `from pathlib import Path; Path('x').unlink()`；② `execProjectCommand` 仅在 `authorizeCommand` 前检查 `signal.aborted`，异步审批期间取消仍会 `spawn` 子进程执行；③ 非有限/超大 `timeoutMs` 会触发 Node `TimeoutOverflowWarning` 并在 1 ms 误杀。
+   - **修法**：扩充 `DESTRUCTIVE_SCRIPT_API_RE` 覆盖 `require('fs').*` 与裸 `Path(...).*`；在 `authorizeCommand` 后、`spawn` 前复查 `options.signal?.aborted`；钳制 `timeoutMs` 至 `[1, 2_147_483_647]`。
+
+### 第三轮（体验与硬件工程误报治理）
+
+**看了什么**：逐项测试硬件工程师常见脚本与命令行参数在 `PolicyEngine.classifyCommand` 中的误报率，核对 JSONL 损坏报错行号与流式取消响应延迟。
+
+确认并修复 2 项体验瑕疵：
+
+8. **【好用】`PolicyEngine` 2 字母 PowerShell 别名误伤常见硬件术语**（`src/policy.ts:42-190`）
+   - **触发**：`DESTRUCTIVE_OP_RE` 与 `NETWORK_UPLOAD_RE` 在全量含引号命令上不区分位置匹配 `ni`/`sc`/`ri`/`rm`/`del`/`tee`/`curl`，导致 `python -c "print('ENIG Ni 3um, SC 70, RI pin, RM 0090, curl of B')"`（镍层 `Ni`、封装 `SC 70`、串口 `RI`、手册 `RM`、磁场 `curl`）与 `python calc.py --package SC 70 --finish Ni 5um` 均触发误报决策卡。
+   - **修法**：将 Shell 命令与内联脚本 API 分层：Shell 命令仅匹配 `unquoted` 字符串，且 2 字母易冲突别名（`rm`/`ri`/`sc`/`ni`/`del`/`tee`/`iwr`/`irm`）仅在命令起始位置（行首、`;`、`&`、`|`、`(`、`cmd /c`）生效；内联脚本 API 保持全量匹配。实测 4 条 SDK 流式中途 `AbortSignal` 取消响应耗时均 `<= 22 ms`（Anthropic `21.8 ms`、OpenAI Responses `12.3 ms`、Chat Completions `3.3 ms`、Gemini `6.9 ms`）。
+
+9. **【好用】损坏 JSONL 报错行号因提前过滤空行产生偏移**（`src/session.ts:116-126`）
+   - **触发**：文件含空行时 `raw.split(/\r?\n/).filter(...)` 导致第 3 行损坏被报为 `line 2`。
+   - **修法**：直接遍历原始行数组并以 `i + 1` 报告真实文件行号，同时减少中间数组分配。
+
+### 第四轮（性能测量与瓶颈定位）
+
+**量了什么**：在 Windows x64 / Node `24.10.0` 下以独立脚本对 `JsonlSessionStore` 500 轮写入与重载（`437.8 KiB`）、`compactHistory` 500 条历史压缩、`PolicyEngine.classifyCommand` 50×18 KiB 长命令各连续跑 5 次取中位数。
+
+发现并修复 2 处真实性能浪费：
+- **【严重性能 / ReDoS】`NATIVE_EDA_WRITE_RE` 平方级回溯**（`src/policy.ts:49`）：`\b(?:write|...)\b.*\.(?:eprj3|...)` 在含重复关键字且无 EDA 扩展名的 18 KiB 命令上退化为 $O(N^2)$，50 次调用中位数高达 **`1222.46 ms`**（单次 `~24.4 ms`）。拆分为先测扩展名再线性扫描前缀的 `isNativeEdaWrite`，消除回溯；
+- **【I/O 浪费】`JsonlSessionStore.ensureSafeDir` 每次追加做 7 次冗余 syscall**（`src/session.ts:80-97`）：先 `existsSync` 再 `lstatSync` 且每条必调 `mkdirSync`。改为单次 `tryLstat` 且仅目录不存在时建目录，顺带封堵悬空符号链接。
+
+**同条件前后实测（每项 5 次取中位数）**：
+
+| 测量项 | 优化前 5 次（ms） | 优化前中位数 | 优化后 5 次（ms） | 优化后中位数 | 对比 |
+| --- | --- | --- | --- | --- | --- |
+| `classifyCommand` 50×18 KiB 长命令 | `1205.82, 1223.39, 1222.46, 1234.39, 1206.16` | **1222.46 ms** | `9.81, 8.86, 6.64, 6.76, 6.92` | **6.92 ms** | **提速 ~176.7×**（消除 ReDoS） |
+| JSONL 500 轮写入（`437.8 KiB`） | `268.99, 255.97, 229.46, 220.94, 213.61` | **229.46 ms** | `104.87, 91.23, 90.15, 130.21, 90.20` | **91.23 ms** | **提速 ~2.52×**（同时加固链接检查） |
+| JSONL 500 轮重载（`437.8 KiB`） | `1.74, 2.14, 1.34, 1.20, 1.17` | **1.34 ms** | `1.52, 1.50, 1.17, 1.38, 0.94` | **1.38 ms** | 持平（新增父目录链接与全记录校验，远低于 5 ms 目标） |
+| `compactHistory` 500 条历史 | `0.927, 0.323, 0.301, 0.253, 0.290` | **0.301 ms** | `0.815, 0.295, 0.273, 0.229, 0.303` | **0.295 ms** | 持平 |
+
+### 第五轮（变异对照与全量回归）
+
+**做了什么**：
+1. 逐行复核全部 `git diff`，无意外改动、无遗留临时文件，文档口径与实际代码及测试完全对齐；
+2. 对全部 12 处核心修复做自动变异对照（逐一撤销单处修复后跑 `tests/reliability-streaming-sessions.test.ts`），并在首次变异发现 3 处测试盲区后补强多步压缩与 Stage 2 逆序回溯用例，最终 **12/12 变异全部被击杀（`exit=1`）**：
+   - `M1 codec.ts` 空 `system` 不挂 `cache_control` -> KILLED
+   - `M2 codec.ts` Gemini `thought: true` 隔离 -> KILLED
+   - `M3 client.ts` Chat Completions 流后 `throwIfSignalAborted` -> KILLED
+   - `M4 client.ts` OpenAI Responses `response.failed` 错误透传 -> KILLED
+   - `M5 client.ts` Chat Completions 无 `index` 工具调用分片合并 -> KILLED
+   - `M6 agent.ts` 首步压缩后多步循环不双写用户消息 -> KILLED
+   - `M7 agent.ts` Doom-Loop 并发一成一败进展不误熔断 -> KILLED
+   - `M8 router.ts` 预取消 `AbortSignal` 不发幽灵 `route_attempt` -> KILLED
+   - `M9 session.ts` `load()` 父目录符号链接/Junction 校验 -> KILLED
+   - `M10 session.ts` Stage 2 `compactHistory` `hasToolResult` 保护混合消息 -> KILLED
+   - `M11 policy.ts` `require('fs').writeFileSync` 内联护栏 -> KILLED
+   - `M12 exec.ts` 异步审批后取消不启动子进程 -> KILLED
+3. 复跑全量检查（全部 0 错误 0 警告）：
+   - `pnpm -C packages/agent-runtime lint`（Biome）：24 文件 0 错误 0 警告；
+   - `pnpm -C packages/agent-runtime typecheck` & `build`：0 错误；
+   - `pnpm -C packages/agent-runtime test`（Vitest）：6 文件 **36/36 通过**（`1.38 s`）；
+   - `python -I testcases/t1-model-adapter/check.py all`：6 样例 42 请求 0 违反，47 反例 0 漏报。
+
+## 本次改动文件清单
+
+- `packages/agent-runtime/src/models/codec.ts`
+- `packages/agent-runtime/src/models/client.ts`
+- `packages/agent-runtime/src/models/router.ts`
+- `packages/agent-runtime/src/agent.ts`
+- `packages/agent-runtime/src/session.ts`
+- `packages/agent-runtime/src/policy.ts`
+- `packages/agent-runtime/src/exec.ts`
+- `packages/agent-runtime/tests/reliability-streaming-sessions.test.ts`
+- `docs/Agent运行时.md`
+- `docs/验收表.md`
+- `docs/REVIEWS/2026-12-14-agent-runtime.md`
+
+## 遗留与未验项
+
+- **未验证（缺真实云端密钥 / 本地网关实例）**：真实云端 API Key（Anthropic / OpenAI / Gemini / DeepSeek / Qwen / Kimi / MiniMax）与本机真实 Magpie / OrcaRouter 在线联调（`docs/Agent运行时.md` 与 `docs/验收表.md` 已诚实标注）。
+- **未验证（平台边界）**：Windows 原生 Win32 Job Object（纯 Node 无原生 FFI，留待 Rust 宿主按需承载）；另未开启开发者模式的普通 Windows 权限下文件级符号链接可能无法由测试直接创建（测试已使用免管理员权限的 Windows Directory Junction 验证父目录防护，并在允许文件符号链接的环境自动执行悬空文件链接用例）。

@@ -57,7 +57,7 @@ export class OfficialSdkTransport implements ModelTransport {
   }
 
   async complete(input: ModelTurnInput): Promise<AssistantMessage> {
-    input.signal?.throwIfAborted();
+    throwIfSignalAborted(input.signal);
 
     const preset = this.registry.get(input.target.provider);
     const wireApi: WireApi =
@@ -100,9 +100,20 @@ export class OfficialSdkTransport implements ModelTransport {
             payload as unknown as Parameters<typeof client.messages.stream>[0],
             reqOpts,
           );
-          stream.on("text", (text) => onDelta({ type: "text_delta", text }));
-          stream.on("thinking", (thinking) => onDelta({ type: "thinking_delta", text: thinking }));
-          const finalMsg = await stream.finalMessage();
+          stream.on("text", (text) => {
+            if (text.length > 0) onDelta({ type: "text_delta", text });
+          });
+          stream.on("thinking", (thinking) => {
+            if (thinking.length > 0) onDelta({ type: "thinking_delta", text: thinking });
+          });
+          let finalMsg: unknown;
+          try {
+            finalMsg = await stream.finalMessage();
+          } catch (err) {
+            throwIfSignalAborted(input.signal);
+            throw err;
+          }
+          throwIfSignalAborted(input.signal);
           return decodeAnthropicResponse(
             finalMsg as unknown as Record<string, unknown>,
             input.target.provider,
@@ -132,26 +143,68 @@ export class OfficialSdkTransport implements ModelTransport {
             reqOpts,
           );
           let completed: Record<string, unknown> | undefined;
-          for await (const event of stream as unknown as AsyncIterable<Record<string, unknown>>) {
-            if (event.type === "response.output_text.delta" && typeof event.delta === "string") {
-              input.onDelta({ type: "text_delta", text: event.delta });
-            } else if (
-              event.type === "response.reasoning_summary_text.delta" &&
-              typeof event.delta === "string"
-            ) {
-              input.onDelta({ type: "thinking_delta", text: event.delta });
-            } else if (
-              event.type === "response.completed" &&
-              event.response &&
-              typeof event.response === "object"
-            ) {
-              completed = event.response as Record<string, unknown>;
+          let incomplete: Record<string, unknown> | undefined;
+          try {
+            for await (const event of stream as unknown as AsyncIterable<Record<string, unknown>>) {
+              if (event.type === "response.output_text.delta" && typeof event.delta === "string") {
+                if (event.delta.length > 0) {
+                  input.onDelta({ type: "text_delta", text: event.delta });
+                }
+              } else if (
+                (event.type === "response.reasoning_summary_text.delta" ||
+                  event.type === "response.reasoning_text.delta") &&
+                typeof event.delta === "string"
+              ) {
+                if (event.delta.length > 0) {
+                  input.onDelta({ type: "thinking_delta", text: event.delta });
+                }
+              } else if (
+                event.type === "response.completed" &&
+                event.response &&
+                typeof event.response === "object"
+              ) {
+                completed = event.response as Record<string, unknown>;
+              } else if (
+                event.type === "response.incomplete" &&
+                event.response &&
+                typeof event.response === "object"
+              ) {
+                incomplete = event.response as Record<string, unknown>;
+              } else if (event.type === "response.failed") {
+                const resp =
+                  event.response && typeof event.response === "object"
+                    ? (event.response as Record<string, unknown>)
+                    : undefined;
+                const errObj =
+                  resp?.error && typeof resp.error === "object"
+                    ? (resp.error as Record<string, unknown>)
+                    : undefined;
+                const code = typeof errObj?.code === "string" ? errObj.code : undefined;
+                const message =
+                  typeof errObj?.message === "string" && errObj.message.length > 0
+                    ? errObj.message
+                    : "OpenAI Responses stream failed.";
+                throw Object.assign(new Error(code ? `${code}: ${message}` : message), {
+                  ...(code ? { code } : {}),
+                  ...(code === "rate_limit_exceeded"
+                    ? { status: 429 }
+                    : code === "server_error"
+                      ? { status: 500 }
+                      : {}),
+                });
+              }
             }
+          } catch (err) {
+            throwIfSignalAborted(input.signal);
+            throw err;
           }
-          if (!completed) {
+          // OpenAI SDK Stream silently returns on transport abort; always re-throw AbortError.
+          throwIfSignalAborted(input.signal);
+          const finalResponse = completed ?? incomplete;
+          if (!finalResponse) {
             throw new Error("OpenAI Responses stream ended without a response.completed event.");
           }
-          return decodeOpenAiResponse(completed, input.target.provider);
+          return decodeOpenAiResponse(finalResponse, input.target.provider);
         }
         const response = await client.responses.create(
           payload as unknown as Parameters<typeof client.responses.create>[0],
@@ -189,44 +242,56 @@ export class OfficialSdkTransport implements ModelTransport {
           >();
           let usage: Record<string, unknown> | undefined;
 
-          for await (const chunk of stream as unknown as AsyncIterable<Record<string, unknown>>) {
-            if (chunk.usage && typeof chunk.usage === "object") {
-              usage = chunk.usage as Record<string, unknown>;
-            }
-            const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
-            const delta = (choices[0] as Record<string, unknown> | undefined)?.delta as
-              | Record<string, unknown>
-              | undefined;
-            if (!delta) continue;
-            const rawReasoning = delta[reasoningField] ?? delta.reasoning_content ?? delta.reasoning;
-            if (typeof rawReasoning === "string" && rawReasoning.length > 0) {
-              reasoning += rawReasoning;
-              input.onDelta({ type: "thinking_delta", text: rawReasoning });
-            }
-            if (typeof delta.content === "string" && delta.content.length > 0) {
-              content += delta.content;
-              input.onDelta({ type: "text_delta", text: delta.content });
-            }
-            if (Array.isArray(delta.tool_calls)) {
-              for (const rawTc of delta.tool_calls) {
-                if (!rawTc || typeof rawTc !== "object") continue;
-                const tc = rawTc as Record<string, unknown>;
-                const idx = typeof tc.index === "number" ? tc.index : toolCallsByIdx.size;
-                const existing = toolCallsByIdx.get(idx) ?? {
-                  id: "",
-                  type: "function" as const,
-                  function: { name: "", arguments: "" },
-                };
-                if (typeof tc.id === "string" && tc.id.length > 0) existing.id = tc.id;
-                const fn = tc.function as Record<string, unknown> | undefined;
-                if (fn) {
-                  if (typeof fn.name === "string") existing.function.name += fn.name;
-                  if (typeof fn.arguments === "string") existing.function.arguments += fn.arguments;
+          try {
+            for await (const chunk of stream as unknown as AsyncIterable<Record<string, unknown>>) {
+              if (chunk.usage && typeof chunk.usage === "object") {
+                usage = chunk.usage as Record<string, unknown>;
+              }
+              const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
+              const delta = (choices[0] as Record<string, unknown> | undefined)?.delta as
+                | Record<string, unknown>
+                | undefined;
+              if (!delta) continue;
+              const rawReasoning = delta[reasoningField] ?? delta.reasoning_content ?? delta.reasoning;
+              if (typeof rawReasoning === "string" && rawReasoning.length > 0) {
+                reasoning += rawReasoning;
+                input.onDelta({ type: "thinking_delta", text: rawReasoning });
+              }
+              if (typeof delta.content === "string" && delta.content.length > 0) {
+                content += delta.content;
+                input.onDelta({ type: "text_delta", text: delta.content });
+              }
+              if (Array.isArray(delta.tool_calls)) {
+                for (const rawTc of delta.tool_calls) {
+                  if (!rawTc || typeof rawTc !== "object") continue;
+                  const tc = rawTc as Record<string, unknown>;
+                  const idx =
+                    typeof tc.index === "number"
+                      ? tc.index
+                      : typeof tc.id === "string" && tc.id.length > 0
+                        ? toolCallsByIdx.size
+                        : Math.max(0, toolCallsByIdx.size - 1);
+                  const existing = toolCallsByIdx.get(idx) ?? {
+                    id: "",
+                    type: "function" as const,
+                    function: { name: "", arguments: "" },
+                  };
+                  if (typeof tc.id === "string" && tc.id.length > 0) existing.id = tc.id;
+                  const fn = tc.function as Record<string, unknown> | undefined;
+                  if (fn) {
+                    if (typeof fn.name === "string") existing.function.name += fn.name;
+                    if (typeof fn.arguments === "string") existing.function.arguments += fn.arguments;
+                  }
+                  toolCallsByIdx.set(idx, existing);
                 }
-                toolCallsByIdx.set(idx, existing);
               }
             }
+          } catch (err) {
+            throwIfSignalAborted(input.signal);
+            throw err;
           }
+          // OpenAI SDK Stream silently returns on transport abort; never return truncated output.
+          throwIfSignalAborted(input.signal);
 
           const message: Record<string, unknown> = {
             role: "assistant",
@@ -289,39 +354,56 @@ export class OfficialSdkTransport implements ModelTransport {
           });
           const mergedParts: Record<string, unknown>[] = [];
           let usageMetadata: Record<string, unknown> | undefined;
-          for await (const chunk of stream as unknown as AsyncIterable<Record<string, unknown>>) {
-            if (chunk.usageMetadata && typeof chunk.usageMetadata === "object") {
-              usageMetadata = chunk.usageMetadata as Record<string, unknown>;
-            }
-            const candidates = Array.isArray(chunk.candidates) ? chunk.candidates : [];
-            const first = candidates[0] as Record<string, unknown> | undefined;
-            const content = first?.content as Record<string, unknown> | undefined;
-            const parts = Array.isArray(content?.parts) ? content.parts : [];
-            for (const rawPart of parts) {
-              if (!rawPart || typeof rawPart !== "object") continue;
-              const part = rawPart as Record<string, unknown>;
-              if (typeof part.text === "string") {
-                if (part.thought === true) {
-                  input.onDelta({ type: "thinking_delta", text: part.text });
-                  continue;
-                }
-                input.onDelta({ type: "text_delta", text: part.text });
-                const prev = mergedParts[mergedParts.length - 1];
-                if (
-                  prev &&
-                  typeof prev.text === "string" &&
-                  part.thoughtSignature === undefined &&
-                  prev.thoughtSignature === undefined
-                ) {
-                  prev.text = `${prev.text}${part.text}`;
-                } else {
+          try {
+            for await (const chunk of stream as unknown as AsyncIterable<Record<string, unknown>>) {
+              if (chunk.usageMetadata && typeof chunk.usageMetadata === "object") {
+                usageMetadata = chunk.usageMetadata as Record<string, unknown>;
+              }
+              const candidates = Array.isArray(chunk.candidates) ? chunk.candidates : [];
+              const first = candidates[0] as Record<string, unknown> | undefined;
+              const content = first?.content as Record<string, unknown> | undefined;
+              const parts = Array.isArray(content?.parts) ? content.parts : [];
+              for (const rawPart of parts) {
+                if (!rawPart || typeof rawPart !== "object") continue;
+                const part = rawPart as Record<string, unknown>;
+                if (typeof part.text === "string") {
+                  if (part.thought === true) {
+                    if (part.text.length > 0) {
+                      input.onDelta({ type: "thinking_delta", text: part.text });
+                    }
+                    const prev = mergedParts[mergedParts.length - 1];
+                    if (prev && prev.thought === true && typeof prev.text === "string") {
+                      prev.text = `${prev.text}${part.text}`;
+                    } else {
+                      mergedParts.push({ ...part });
+                    }
+                    continue;
+                  }
+                  if (part.text.length > 0) {
+                    input.onDelta({ type: "text_delta", text: part.text });
+                  }
+                  const prev = mergedParts[mergedParts.length - 1];
+                  if (
+                    prev &&
+                    prev.thought !== true &&
+                    typeof prev.text === "string" &&
+                    part.thoughtSignature === undefined &&
+                    prev.thoughtSignature === undefined
+                  ) {
+                    prev.text = `${prev.text}${part.text}`;
+                  } else {
+                    mergedParts.push({ ...part });
+                  }
+                } else if (part.functionCall) {
                   mergedParts.push({ ...part });
                 }
-              } else if (part.functionCall) {
-                mergedParts.push({ ...part });
               }
             }
+          } catch (err) {
+            throwIfSignalAborted(input.signal);
+            throw err;
           }
+          throwIfSignalAborted(input.signal);
           return decodeGeminiResponse(
             {
               candidates: [{ content: { role: "model", parts: mergedParts } }],
@@ -346,4 +428,17 @@ function inferDefaultWireApi(provider: string): WireApi {
   if (provider === "openai") return "openai-responses";
   if (provider === "gemini") return "gemini-generate-content";
   return "openai-chat-completions";
+}
+
+function throwIfSignalAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  const reason = signal.reason;
+  if (reason instanceof Error && (reason.name === "AbortError" || reason.name === "APIUserAbortError")) {
+    throw reason;
+  }
+  const err = new Error(
+    reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "Operation aborted.",
+  );
+  err.name = "AbortError";
+  throw err;
 }

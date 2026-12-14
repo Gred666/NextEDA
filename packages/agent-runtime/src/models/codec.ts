@@ -59,9 +59,10 @@ export function encodeAnthropicRequest(input: ModelTurnInput): Record<string, un
   const req: Record<string, unknown> = {
     model: input.target.model,
     max_tokens: input.target.maxTokens ?? 8192,
-    system: promptCache
-      ? [{ type: "text", text: input.system, cache_control: { type: "ephemeral" } }]
-      : input.system,
+    system:
+      promptCache && input.system.length > 0
+        ? [{ type: "text", text: input.system, cache_control: { type: "ephemeral" } }]
+        : input.system,
     thinking: { type: "adaptive" },
     output_config: { effort: input.target.effort },
     messages,
@@ -75,15 +76,20 @@ export function encodeAnthropicRequest(input: ModelTurnInput): Record<string, un
     }));
   }
   if (promptCache && messages.length > 0) {
-    // Pin the final content block of the last user turn as an ephemeral prefix cache breakpoint.
-    for (let i = messages.length - 1; i >= 0; i--) {
+    // Pin the final cacheable content block of the last user turn (skip empty text blocks, which Anthropic rejects).
+    outer: for (let i = messages.length - 1; i >= 0; i--) {
       const msg = messages[i];
       if (msg?.role === "user" && Array.isArray(msg.content) && msg.content.length > 0) {
-        const lastBlock = msg.content[msg.content.length - 1];
-        if (lastBlock && typeof lastBlock === "object") {
-          (lastBlock as Record<string, unknown>).cache_control = { type: "ephemeral" };
+        for (let j = msg.content.length - 1; j >= 0; j--) {
+          const block = msg.content[j];
+          if (!block || typeof block !== "object") continue;
+          const rec = block as Record<string, unknown>;
+          if (rec.type === "text" && (typeof rec.text !== "string" || rec.text.length === 0)) {
+            continue;
+          }
+          rec.cache_control = { type: "ephemeral" };
+          break outer;
         }
-        break;
       }
     }
   }
@@ -695,9 +701,16 @@ export function decodeGeminiResponse(
       }
       blocks.push(block);
     } else if (typeof rec.text === "string") {
-      const block: AssistantBlock =
-        sig !== undefined ? { type: "text", text: rec.text, sig } : { type: "text", text: rec.text };
-      blocks.push(block);
+      if (rec.thought === true) {
+        blocks.push({
+          type: "thinking",
+          payload: { kind: "gemini_thought", text: rec.text },
+        });
+      } else {
+        const block: AssistantBlock =
+          sig !== undefined ? { type: "text", text: rec.text, sig } : { type: "text", text: rec.text };
+        blocks.push(block);
+      }
     }
   }
   const usage = extractGeminiUsage(raw.usageMetadata);

@@ -39,14 +39,22 @@ export interface PolicyEvaluation {
   blockedReason?: string;
 }
 
-const NETWORK_UPLOAD_RE =
-  /\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod|scp|sftp|rsync|ftp|gh\s+pr|git\s+push|npm\s+publish|twine\s+upload|urllib|aiohttp|http\.client)\b|\b(?:requests\.(?:get|post|put|delete|patch|request)|httpx\.[a-z]+)\b|\b(?:fetch|https?\.request|socket\.(?:create_connection|connect)|net\.connect)\s*\(/i;
-const DESTRUCTIVE_OP_RE =
-  /\b(?:rm|ri|sc|ni|unlink|del|erase|tee)\s+|\b(?:Remove-Item|rmdir|git\s+reset\s+--hard|git\s+clean\s+-[a-z]*f|format-volume|Set-Content|Add-Content|Out-File|shutil\.rmtree|os\.(?:remove|unlink)|pathlib\.Path\([^)]*\)\.(?:unlink|write_text|write_bytes)|fs\.(?:rm|rmSync|unlink|unlinkSync|writeFile|writeFileSync))\b/i;
+const NETWORK_SHELL_RE =
+  /\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|scp|sftp|rsync|ftp|gh\s+pr|git\s+push|npm\s+publish|twine\s+upload)\b|(?:^|[;&|(\n]|\/[ck]\s+)\s*(?:iwr|irm)\s+/i;
+const NETWORK_SCRIPT_API_RE =
+  /\b(?:urllib|aiohttp|http\.client)\b|\b(?:requests\.(?:get|post|put|delete|patch|request)|httpx\.[a-z]+)\b|\b(?:fetch|https?\.request|socket\.(?:create_connection|connect)|net\.connect)\s*\(/i;
+const DESTRUCTIVE_SHORT_SHELL_RE = /(?:^|[;&|(\n]|\/[ck]\s+)\s*(?:rm|ri|sc|ni|unlink|del|erase|tee)\s+/i;
+const DESTRUCTIVE_SHELL_RE = /\b(?:rmdir|git\s+reset\s+--hard|git\s+clean\s+-[a-z]*f|format-volume)\b/i;
+const DESTRUCTIVE_SCRIPT_API_RE =
+  /\b(?:Remove-Item|Set-Content|Add-Content|Out-File|shutil\.rmtree|os\.(?:remove|unlink))\b|\b(?:pathlib\.)?Path\([^)]*\)\.(?:unlink|write_text|write_bytes)\b|\b(?:fs|require\s*\([^)]*fs[^)]*\))\.(?:rm|rmSync|unlink|unlinkSync|writeFile|writeFileSync)\b/i;
 const ORDER_PAYMENT_RE =
   /\b(?:place[-_ ]?order|jlcpcb[-_ ]?order|lcsc[-_ ]?cart|sign[-_ ]?in)\b|\b(?:gh|npm|docker|aws|az|gcloud)\s+login\b|--pay\b|\b(?:cart|order|fab|pcb|bom)\S*\s+checkout\b/i;
-const NATIVE_EDA_WRITE_RE =
-  /\b(?:lceda-pro|easyeda-pro|kicad-cli)\b.*\b(?:invoke|edit|apply|modify|save|write)\b|\b(?:jlceda_apply|eda_apply|write_back)\b|(?:>>?\s*\S*|\b(?:write|writeFile|writeFileSync|save|edit|modify|rm|del|Remove-Item)\b.*)\.(?:eprj3|epro|kicad_pcb|kicad_sch)\b/i;
+const NATIVE_EDA_CLI_RE = /\b(?:lceda-pro|easyeda-pro|kicad-cli)\b/i;
+const NATIVE_EDA_CLI_WRITE_VERB_RE = /\b(?:invoke|edit|apply|modify|save|write)\b/i;
+const NATIVE_EDA_DIRECT_RE = /\b(?:jlceda_apply|eda_apply|write_back)\b/i;
+const NATIVE_EDA_FILE_EXT_RE = /\.(?:eprj3|epro|kicad_pcb|kicad_sch)\b/i;
+const NATIVE_EDA_FILE_WRITE_VERB_RE =
+  />>?|\b(?:write|writeFile|writeFileSync|save|edit|modify|rm|del|Remove-Item)\b/i;
 
 const GATED_MCP_TOOLS: Record<string, SideEffectCategory> = {
   workspace_promote_workcopy: "native_eda_write",
@@ -139,6 +147,17 @@ function hasShellOutputRedirection(command: string): boolean {
   return false;
 }
 
+function isNativeEdaWrite(command: string, unquoted: string): boolean {
+  if (NATIVE_EDA_DIRECT_RE.test(command)) return true;
+  if (NATIVE_EDA_CLI_RE.test(unquoted) && NATIVE_EDA_CLI_WRITE_VERB_RE.test(unquoted)) return true;
+  // Two-step linear scan avoids quadratic backtracking when commands contain repeated verbs without EDA extensions.
+  const extMatch = NATIVE_EDA_FILE_EXT_RE.exec(command);
+  if (extMatch && extMatch.index > 0) {
+    return NATIVE_EDA_FILE_WRITE_VERB_RE.test(command.slice(0, extMatch.index));
+  }
+  return false;
+}
+
 export class PolicyEngine {
   private untrustedReadonlyMode: boolean;
   private readonly approvalHandler?: ApprovalHandler;
@@ -163,9 +182,16 @@ export class PolicyEngine {
   classifyCommand(command: string): SideEffectCategory | null {
     const unquoted = stripQuotedLiterals(command);
     if (ORDER_PAYMENT_RE.test(unquoted)) return "account_order_payment";
-    if (NATIVE_EDA_WRITE_RE.test(command)) return "native_eda_write";
-    if (NETWORK_UPLOAD_RE.test(command)) return "external_network_upload";
-    if (DESTRUCTIVE_OP_RE.test(command) || hasShellOutputRedirection(command)) {
+    if (isNativeEdaWrite(command, unquoted)) return "native_eda_write";
+    if (NETWORK_SHELL_RE.test(unquoted) || NETWORK_SCRIPT_API_RE.test(command)) {
+      return "external_network_upload";
+    }
+    if (
+      DESTRUCTIVE_SHORT_SHELL_RE.test(unquoted) ||
+      DESTRUCTIVE_SHELL_RE.test(unquoted) ||
+      DESTRUCTIVE_SCRIPT_API_RE.test(command) ||
+      hasShellOutputRedirection(command)
+    ) {
       return "destructive_file_op";
     }
     return null;

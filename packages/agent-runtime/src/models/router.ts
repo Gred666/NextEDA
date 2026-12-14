@@ -163,6 +163,11 @@ export class ModelRouter implements ModelTransport {
     return this.executeWithFailover(role, turnInput, primary);
   }
 
+  /** Look up configured fallback model id for a provider after failover attribution. */
+  resolveFallbackModel(provider: string): string | undefined {
+    return this.routing.fallbacks?.find((fb) => fb.provider === provider)?.model;
+  }
+
   private async executeWithFailover(
     role: AgentRole,
     baseInput: ModelTurnInput,
@@ -224,6 +229,7 @@ export class ModelRouter implements ModelTransport {
             ? { promptCache: baseInput.target.promptCache }
             : {}),
         };
+        throwIfRouterAborted(baseInput.signal);
         this.onRouteEvent?.({
           type: "route_attempt",
           role,
@@ -232,7 +238,6 @@ export class ModelRouter implements ModelTransport {
           keyIndex,
         });
 
-        baseInput.signal?.throwIfAborted();
         try {
           return await this.transport.complete({ ...baseInput, target });
         } catch (err) {
@@ -262,8 +267,28 @@ export class ModelRouter implements ModelTransport {
 
 export function isAbortError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
-  const rec = err as { name?: unknown; code?: unknown };
-  return rec.name === "AbortError" || rec.name === "APIUserAbortError" || rec.code === "ABORT_ERR";
+  const rec = err as { name?: unknown; code?: unknown; cause?: unknown };
+  if (rec.name === "AbortError" || rec.name === "APIUserAbortError" || rec.code === "ABORT_ERR") {
+    return true;
+  }
+  if (rec.cause && typeof rec.cause === "object" && rec.cause !== err) {
+    const cause = rec.cause as { name?: unknown; code?: unknown };
+    return cause.name === "AbortError" || cause.name === "APIUserAbortError" || cause.code === "ABORT_ERR";
+  }
+  return false;
+}
+
+function throwIfRouterAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  const reason = signal.reason;
+  if (reason instanceof Error && (reason.name === "AbortError" || reason.name === "APIUserAbortError")) {
+    throw reason;
+  }
+  const err = new Error(
+    reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "Operation aborted.",
+  );
+  err.name = "AbortError";
+  throw err;
 }
 
 export function isRetryableProviderError(err: unknown): boolean {

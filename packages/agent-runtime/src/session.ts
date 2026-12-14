@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, lstatSync, mkdirSync, readFileSync, type Stats } from "node:fs";
 import path from "node:path";
 import { estimateHistoryChars } from "./models/router.js";
 import type { NeutralMessage, TokenUsage, UserBlock } from "./models/types.js";
@@ -77,51 +77,69 @@ export class JsonlSessionStore {
     this.filePath = path.join(this.sessionsDir, `${sessionId}.jsonl`);
   }
 
-  private ensureSafeDir(): void {
+  private assertSafePaths(createDirs: boolean): Stats | null {
     const nextedaDir = path.join(this.projectRoot, ".nexteda");
-    for (const dir of [nextedaDir, this.sessionsDir]) {
-      if (existsSync(dir)) {
-        const st = lstatSync(dir);
-        if (st.isSymbolicLink() || !st.isDirectory()) {
-          throw new Error(`Refusing to use symlinked or non-directory session path: ${dir}`);
-        }
+    const nextedaStat = tryLstat(nextedaDir);
+    if (nextedaStat && (nextedaStat.isSymbolicLink() || !nextedaStat.isDirectory())) {
+      throw new Error(`Refusing to use symlinked or non-directory session path: ${nextedaDir}`);
+    }
+    const sessionsStat = tryLstat(this.sessionsDir);
+    if (sessionsStat && (sessionsStat.isSymbolicLink() || !sessionsStat.isDirectory())) {
+      throw new Error(`Refusing to use symlinked or non-directory session path: ${this.sessionsDir}`);
+    }
+    if (createDirs && !sessionsStat) {
+      mkdirSync(this.sessionsDir, { recursive: true });
+      const createdStat = lstatSync(this.sessionsDir);
+      if (createdStat.isSymbolicLink() || !createdStat.isDirectory()) {
+        throw new Error(`Refusing to use symlinked or non-directory session path: ${this.sessionsDir}`);
       }
     }
-    mkdirSync(this.sessionsDir, { recursive: true });
-    if (existsSync(this.filePath)) {
-      const st = lstatSync(this.filePath);
-      if (st.isSymbolicLink() || !st.isFile()) {
-        throw new Error(`Refusing to use symlinked session file: ${this.filePath}`);
-      }
+    // lstat without existsSync also catches dangling symlinks so appendFileSync can never create files outside projectRoot.
+    const fileStat = tryLstat(this.filePath);
+    if (fileStat && (fileStat.isSymbolicLink() || !fileStat.isFile())) {
+      throw new Error(`Refusing to use symlinked session file: ${this.filePath}`);
     }
+    return fileStat;
   }
 
   load(): LoadedSession {
     let history: NeutralMessage[] = [];
     let totalUsage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
-    if (!existsSync(this.filePath)) {
+    const fileStat = this.assertSafePaths(false);
+    if (!fileStat) {
       return { history, totalUsage, recordCount: 0 };
     }
-    const st = lstatSync(this.filePath);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      throw new Error(`Refusing to read symlinked session file: ${this.filePath}`);
-    }
     const raw = readFileSync(this.filePath, "utf8");
-    const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    const rawLines = raw.split(/\r?\n/);
     let maxSeq = 0;
-    for (let i = 0; i < lines.length; i++) {
-      let rec: SessionRecord;
+    let recordCount = 0;
+    for (let i = 0; i < rawLines.length; i++) {
+      const line = rawLines[i] as string;
+      if (line.trim().length === 0) continue;
+      const lineNumber = i + 1;
+      let parsed: unknown;
       try {
-        rec = JSON.parse(lines[i] as string) as SessionRecord;
+        parsed = JSON.parse(line);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        throw new Error(`Corrupt JSONL session record at line ${i + 1}: ${msg}`);
+        throw new Error(`Corrupt JSONL session record at line ${lineNumber}: ${msg}`);
       }
+      const rec = validateSessionRecord(parsed, lineNumber);
+      recordCount++;
       if (typeof rec.seq === "number" && rec.seq > maxSeq) {
         maxSeq = rec.seq;
       }
       if (rec.kind === "message") {
-        history.push(rec.message);
+        const prev = history[history.length - 1];
+        if (rec.message.role === "user" && !hasToolResult(rec.message) && isToolResultOnlyUser(prev)) {
+          // Re-attach continuation user blocks persisted after a mid-tool abort onto the trailing tool_result turn.
+          history[history.length - 1] = {
+            role: "user",
+            blocks: [...prev.blocks, ...rec.message.blocks],
+          };
+        } else {
+          history.push(rec.message);
+        }
       } else if (rec.kind === "compaction") {
         history = [...rec.history];
       } else if (rec.kind === "usage") {
@@ -129,7 +147,7 @@ export class JsonlSessionStore {
       }
     }
     this.nextSeq = maxSeq + 1;
-    return { history, totalUsage, recordCount: lines.length };
+    return { history, totalUsage, recordCount };
   }
 
   appendMessage(message: NeutralMessage): void {
@@ -164,7 +182,7 @@ export class JsonlSessionStore {
   }
 
   private appendRecord(record: SessionRecord): void {
-    this.ensureSafeDir();
+    this.assertSafePaths(true);
     appendFileSync(this.filePath, `${JSON.stringify(record)}\n`, "utf8");
   }
 }
@@ -193,12 +211,14 @@ export function compactHistory(
     };
   }
 
-  const keepRecent = Math.max(2, options.keepRecentMessages ?? 6);
-  const clearThreshold = Math.max(64, options.toolResultClearThresholdChars ?? 512);
+  const rawKeep = options.keepRecentMessages ?? 6;
+  const keepRecent = Math.max(2, Number.isFinite(rawKeep) ? Math.floor(rawKeep) : 6);
+  const rawClear = options.toolResultClearThresholdChars ?? 512;
+  const clearThreshold = Math.max(64, Number.isFinite(rawClear) ? Math.floor(rawClear) : 512);
   let cutIndex = Math.max(0, history.length - keepRecent);
 
-  // Advance cutIndex past any trailing tool_result user message so we never leave an orphan tool_result at head.
-  while (cutIndex > 0 && isToolResultOnlyUser(history[cutIndex])) {
+  // Move cutIndex before any user message carrying tool_result blocks so no tool_call/tool_result pair is split.
+  while (cutIndex > 0 && hasToolResult(history[cutIndex])) {
     cutIndex--;
   }
 
@@ -233,7 +253,7 @@ export function compactHistory(
   if (afterChars > options.maxChars && cutIndex >= 2) {
     // Ensure suffix starts cleanly on a non-tool_result user turn (preserving user/assistant alternation & C1).
     let split = cutIndex;
-    while (split > 0 && (working[split]?.role !== "user" || isToolResultOnlyUser(working[split]))) {
+    while (split > 0 && (working[split]?.role !== "user" || hasToolResult(working[split]))) {
       split--;
     }
     if (split >= 2) {
@@ -268,7 +288,7 @@ export function compactHistory(
       }
       const summaryText = summaryLines.join("\n");
       const firstRecent = recent[0];
-      if (firstRecent?.role === "user" && !isToolResultOnlyUser(firstRecent)) {
+      if (firstRecent?.role === "user" && !hasToolResult(firstRecent)) {
         working = [
           {
             role: "user",
@@ -293,7 +313,67 @@ export function compactHistory(
   };
 }
 
-function isToolResultOnlyUser(msg: NeutralMessage | undefined): boolean {
+function tryLstat(targetPath: string): Stats | null {
+  try {
+    return lstatSync(targetPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return null;
+    }
+    throw err;
+  }
+}
+
+function isNeutralMessage(value: unknown): value is NeutralMessage {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const rec = value as Record<string, unknown>;
+  if ((rec.role !== "user" && rec.role !== "assistant") || !Array.isArray(rec.blocks)) {
+    return false;
+  }
+  return rec.role === "user" || typeof rec.origin === "string";
+}
+
+function validateSessionRecord(value: unknown, lineNumber: number): SessionRecord {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`Corrupt JSONL session record at line ${lineNumber}: expected JSON object`);
+  }
+  const rec = value as Record<string, unknown>;
+  if (rec.kind === "message") {
+    if (!isNeutralMessage(rec.message)) {
+      throw new Error(`Corrupt JSONL session record at line ${lineNumber}: invalid message payload`);
+    }
+    return rec as unknown as SessionRecord;
+  }
+  if (rec.kind === "compaction") {
+    if (!Array.isArray(rec.history) || !rec.history.every(isNeutralMessage)) {
+      throw new Error(`Corrupt JSONL session record at line ${lineNumber}: invalid compaction history`);
+    }
+    return rec as unknown as SessionRecord;
+  }
+  if (rec.kind === "usage") {
+    const u = rec.usage as Record<string, unknown> | undefined;
+    if (
+      !u ||
+      typeof u !== "object" ||
+      typeof u.inputTokens !== "number" ||
+      !Number.isFinite(u.inputTokens) ||
+      typeof u.outputTokens !== "number" ||
+      !Number.isFinite(u.outputTokens)
+    ) {
+      throw new Error(`Corrupt JSONL session record at line ${lineNumber}: invalid usage payload`);
+    }
+    return rec as unknown as SessionRecord;
+  }
+  throw new Error(`Corrupt JSONL session record at line ${lineNumber}: unknown record kind`);
+}
+
+function hasToolResult(msg: NeutralMessage | undefined): boolean {
+  return msg !== undefined && msg.role === "user" && msg.blocks.some((b) => b.type === "tool_result");
+}
+
+function isToolResultOnlyUser(
+  msg: NeutralMessage | undefined,
+): msg is Extract<NeutralMessage, { role: "user" }> {
   return (
     msg !== undefined &&
     msg.role === "user" &&

@@ -145,7 +145,11 @@ export class LeadEngineerAgent {
     this.resolveSkill = options.resolveSkill;
     this.maxStepsPerTurn = options.maxStepsPerTurn ?? this.profile.maxTurns;
     this.maxSubagentDepth = options.maxSubagentDepth ?? 1;
-    this.doomLoopThreshold = Math.max(2, options.doomLoopThreshold ?? DEFAULT_DOOM_LOOP_THRESHOLD);
+    const rawThreshold = options.doomLoopThreshold ?? DEFAULT_DOOM_LOOP_THRESHOLD;
+    this.doomLoopThreshold = Math.max(
+      2,
+      Number.isFinite(rawThreshold) ? Math.floor(rawThreshold) : DEFAULT_DOOM_LOOP_THRESHOLD,
+    );
     this.sessionStore = options.sessionStore;
     this.compaction = options.compaction;
     this.streaming = options.streaming ?? false;
@@ -225,22 +229,13 @@ export class LeadEngineerAgent {
         throw makeAbortError(signal.reason);
       }
 
-      if (this.compaction) {
-        const compacted = compactHistory(system, this.history, this.compaction);
-        if (compacted.compacted) {
-          this.history.length = 0;
-          this.history.push(...compacted.history);
-          this.onEvent?.({
-            type: "context_compacted",
-            role: this.profile.name,
-            beforeChars: compacted.beforeChars,
-            afterChars: compacted.afterChars,
-          });
-          this.persistCompaction(compacted.beforeChars, compacted.afterChars);
-        }
-      }
+      // Compute compaction on a candidate view first so step-0 failure rolls back cleanly without corrupting history or JSONL.
+      const pendingCompaction = this.compaction
+        ? compactHistory(system, this.history, this.compaction)
+        : null;
+      const requestHistory = pendingCompaction?.compacted ? pendingCompaction.history : [...this.history];
 
-      const estimatedChars = estimateHistoryChars(system, this.history);
+      const estimatedChars = estimateHistoryChars(system, requestHistory);
       const plannedTarget = this.router
         ? this.router.resolveRoleTarget(this.profile.name, estimatedChars, this.profile.model)
         : this.target;
@@ -257,7 +252,7 @@ export class LeadEngineerAgent {
           ? await this.router.completeForRole(this.profile.name, {
               system,
               tools,
-              history: [...this.history],
+              history: requestHistory,
               effort: this.target.effort,
               explicitModel: this.profile.model,
               baseTarget: this.target,
@@ -268,7 +263,7 @@ export class LeadEngineerAgent {
               target: this.target,
               system,
               tools,
-              history: [...this.history],
+              history: requestHistory,
               ...(signal ? { signal } : {}),
               ...(deltaHandler ? { onDelta: deltaHandler } : {}),
             });
@@ -282,23 +277,42 @@ export class LeadEngineerAgent {
         throw err;
       }
 
-      if (!persistedUserTurn) {
+      if (pendingCompaction?.compacted) {
+        this.history.length = 0;
+        this.history.push(...pendingCompaction.history);
+        this.onEvent?.({
+          type: "context_compacted",
+          role: this.profile.name,
+          beforeChars: pendingCompaction.beforeChars,
+          afterChars: pendingCompaction.afterChars,
+        });
+        this.persistCompaction(pendingCompaction.beforeChars, pendingCompaction.afterChars);
+        // The compacted snapshot already includes the new user turn; never double-persist it.
         persistedUserTurn = true;
-        this.persistMessage(this.history[this.history.length - 1] as NeutralMessage);
+      } else if (!persistedUserTurn) {
+        persistedUserTurn = true;
+        // Persist only the newly added user blocks; if appended onto a trailing tool_result turn,
+        // those tool_result blocks were already persisted and JsonlSessionStore.load() re-merges them.
+        this.persistMessage({ role: "user", blocks: [...userBlocks] });
       }
       this.history.push(assistant);
       this.persistMessage(assistant);
 
       if (assistant.usage) {
+        const actualProvider = assistant.origin || plannedTarget.provider;
+        const actualModel =
+          actualProvider === plannedTarget.provider
+            ? plannedTarget.model
+            : (this.router?.resolveFallbackModel(actualProvider) ?? plannedTarget.model);
         this.totalUsage = addTokenUsage(this.totalUsage, assistant.usage);
         this.onEvent?.({
           type: "usage",
           role: this.profile.name,
-          provider: plannedTarget.provider,
-          model: plannedTarget.model,
+          provider: actualProvider,
+          model: actualModel,
           usage: assistant.usage,
         });
-        this.persistUsage(plannedTarget.provider, plannedTarget.model, assistant.usage);
+        this.persistUsage(actualProvider, actualModel, assistant.usage);
       }
 
       const toolCalls = assistant.blocks.filter((b): b is ToolCallBlock => b.type === "tool_call");
@@ -591,7 +605,11 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
   ];
 
   const maxTurns = options.profile.maxTurns;
-  const doomThreshold = Math.max(2, options.doomLoopThreshold ?? DEFAULT_DOOM_LOOP_THRESHOLD);
+  const rawDoomThreshold = options.doomLoopThreshold ?? DEFAULT_DOOM_LOOP_THRESHOLD;
+  const doomThreshold = Math.max(
+    2,
+    Number.isFinite(rawDoomThreshold) ? Math.floor(rawDoomThreshold) : DEFAULT_DOOM_LOOP_THRESHOLD,
+  );
   let lastFailSig: string | null = null;
   let consecutiveFailRepeats = 0;
 
@@ -608,31 +626,44 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
       model: options.target.model,
     });
 
-    const reply = options.router
-      ? await options.router.completeForRole(options.profile.name, {
-          system: systemPrompt,
-          tools: allowedTools,
-          history: [...history],
-          effort: options.target.effort,
-          explicitModel: options.profile.model,
-          baseTarget: options.target,
-          ...(options.signal ? { signal: options.signal } : {}),
-        })
-      : await options.transport.complete({
-          target: options.target,
-          system: systemPrompt,
-          tools: allowedTools,
-          history: [...history],
-          ...(options.signal ? { signal: options.signal } : {}),
-        });
+    let reply: AssistantMessage;
+    try {
+      reply = options.router
+        ? await options.router.completeForRole(options.profile.name, {
+            system: systemPrompt,
+            tools: allowedTools,
+            history: [...history],
+            effort: options.target.effort,
+            explicitModel: options.profile.model,
+            baseTarget: options.target,
+            ...(options.signal ? { signal: options.signal } : {}),
+          })
+        : await options.transport.complete({
+            target: options.target,
+            system: systemPrompt,
+            tools: allowedTools,
+            history: [...history],
+            ...(options.signal ? { signal: options.signal } : {}),
+          });
+    } catch (err) {
+      if (options.signal?.aborted || isAbortError(err)) {
+        options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
+      }
+      throw err;
+    }
     history.push(reply);
 
     if (reply.usage) {
+      const actualProvider = reply.origin || options.target.provider;
+      const actualModel =
+        actualProvider === options.target.provider
+          ? options.target.model
+          : (options.router?.resolveFallbackModel(actualProvider) ?? options.target.model);
       options.onEvent?.({
         type: "usage",
         role: options.profile.name,
-        provider: options.target.provider,
-        model: options.target.model,
+        provider: actualProvider,
+        model: actualModel,
         usage: reply.usage,
       });
     }
@@ -651,6 +682,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
     const toolResults: ToolResultBlock[] = [];
     for (const call of toolCalls) {
       if (options.signal?.aborted) {
+        options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
         throw makeAbortError(options.signal.reason);
       }
       options.onEvent?.({
@@ -690,6 +722,11 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
       }
     }
     history.push({ role: "user", blocks: toolResults });
+
+    if (options.signal?.aborted) {
+      options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
+      throw makeAbortError(options.signal.reason);
+    }
 
     const stepFailSig = buildStepFailureSignature(toolCalls, toolResults);
     if (stepFailSig !== null) {
@@ -753,12 +790,16 @@ async function checkHostAllowsLocalExec(host?: HostMcpGateway): Promise<string |
   if (!host) return null;
   try {
     const status = await host.callTool("workspace_status", {});
-    if (status.isError || !status.structuredContent) {
+    if (status.isError) {
       return null;
     }
-    const mode = status.structuredContent.mode;
-    const handoverMode = status.structuredContent.handoverMode;
-    if (mode === "readonly") {
+    const payload = status.structuredContent ?? tryParseJsonRecord(status.text);
+    if (!payload) {
+      return null;
+    }
+    const mode = payload.mode;
+    const handoverMode = payload.handoverMode;
+    if (mode === "readonly" || handoverMode === "readonly") {
       return "Local command execution blocked: host workspace is open in readonly mode; use workspace_list_files / workspace_read_file instead.";
     }
     if (handoverMode === "user_editing") {
@@ -768,6 +809,19 @@ async function checkHostAllowsLocalExec(host?: HostMcpGateway): Promise<string |
     // Custom mock gateways without workspace_status are treated as no-host-override.
   }
   return null;
+}
+
+function tryParseJsonRecord(text: string): Record<string, unknown> | undefined {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{")) return undefined;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 async function dispatchToolCall(options: {
@@ -875,13 +929,15 @@ function buildStepFailureSignature(
   results: readonly ToolResultBlock[],
 ): string | null {
   const byId = new Map(results.map((r) => [r.call_id, r]));
-  const failedParts: string[] = [];
+  let hasError = false;
+  const stepParts: string[] = [];
   for (const call of calls) {
-    const res = byId.get(call.id);
-    if (!res?.is_error) continue;
-    failedParts.push(`${call.name}:${stableJson(call.arguments)}`);
+    const isErr = byId.get(call.id)?.is_error === true;
+    if (isErr) hasError = true;
+    // Include all calls (succeeded + failed) so steps making forward progress on other tools never false-trip.
+    stepParts.push(`${isErr ? "E" : "O"}:${call.name}:${stableJson(call.arguments)}`);
   }
-  return failedParts.length > 0 ? failedParts.sort().join("|") : null;
+  return hasError ? stepParts.sort().join("|") : null;
 }
 
 function stableJson(value: unknown): string {
@@ -889,10 +945,12 @@ function stableJson(value: unknown): string {
     return JSON.stringify(value);
   }
   if (Array.isArray(value)) {
-    return `[${value.map(stableJson).join(",")}]`;
+    return `[${value.map((item) => (item === undefined ? "null" : stableJson(item))).join(",")}]`;
   }
   const rec = value as Record<string, unknown>;
-  const keys = Object.keys(rec).sort();
+  const keys = Object.keys(rec)
+    .filter((k) => rec[k] !== undefined)
+    .sort();
   return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJson(rec[k])}`).join(",")}}`;
 }
 
@@ -900,7 +958,9 @@ function makeAbortError(reason?: unknown): Error {
   if (reason instanceof Error && reason.name === "AbortError") {
     return reason;
   }
-  const err = new Error(typeof reason === "string" ? reason : "Operation aborted.");
+  const err = new Error(
+    reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "Operation aborted.",
+  );
   err.name = "AbortError";
   return err;
 }

@@ -25,6 +25,7 @@ export interface ExecCommandResult {
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024;
 
 export function resolveContainedCwd(projectRoot: string, requestedCwd?: string): string {
@@ -73,6 +74,19 @@ export async function execProjectCommand(
     };
   }
 
+  // Re-check signal after async approval handler so a cancelled command never spawns.
+  if (options.signal?.aborted) {
+    return {
+      executed: false,
+      exitCode: null,
+      stdout: "",
+      stderr: "",
+      timedOut: false,
+      aborted: true,
+      blockedReason: "Command cancelled before launch.",
+    };
+  }
+
   let cwd: string;
   try {
     cwd = resolveContainedCwd(options.projectRoot, options.cwd);
@@ -87,8 +101,14 @@ export async function execProjectCommand(
     };
   }
 
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const maxBytes = Math.max(0, options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES);
+  const rawTimeout = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = Number.isFinite(rawTimeout)
+    ? Math.min(MAX_TIMEOUT_MS, Math.max(1, Math.floor(rawTimeout)))
+    : DEFAULT_TIMEOUT_MS;
+  const rawMaxBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
+  const maxBytes = Number.isFinite(rawMaxBytes)
+    ? Math.max(0, Math.floor(rawMaxBytes))
+    : DEFAULT_MAX_OUTPUT_BYTES;
 
   return new Promise<ExecCommandResult>((resolve, reject) => {
     const child = spawn(options.command, {
