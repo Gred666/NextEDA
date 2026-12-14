@@ -5,6 +5,7 @@ export {
   type LeadAgentOptions,
   LeadEngineerAgent,
   LOCAL_EXEC_TOOL_NAME,
+  type RunTurnOptions,
   runIndependentReview,
   runSubAgent,
   type SubAgentRunOptions,
@@ -41,6 +42,7 @@ export { BUILTIN_PROVIDER_PRESETS, ProviderRegistry } from "./models/registry.js
 export {
   type AgentRole,
   estimateHistoryChars,
+  isAbortError,
   isRetryableProviderError,
   ModelRouter,
   type ModelRouterOptions,
@@ -60,8 +62,10 @@ export type {
   ProviderConfig,
   ProviderName,
   ReasoningEffort,
+  StreamDelta,
   TextBlock,
   ThinkingBlock,
+  TokenUsage,
   ToolAnnotations,
   ToolCallBlock,
   ToolResultBlock,
@@ -88,3 +92,12 @@ export {
   type ProfileDiscoveryOptions,
   parseAgentProfileMarkdown,
 } from "./profiles.js";
+export {
+  addTokenUsage,
+  type CompactionOptions,
+  type CompactionResult,
+  compactHistory,
+  JsonlSessionStore,
+  type LoadedSession,
+  type SessionRecord,
+} from "./session.js";

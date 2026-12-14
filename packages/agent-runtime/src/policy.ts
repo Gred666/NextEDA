@@ -1,7 +1,14 @@
 /**
  * Four mandatory real-world side-effect approval gates + untrusted/readonly project lock.
- * Aligns with docs/架构设计.md L2: free local compute/inspection inside the project folder,
- * hard confirmation on native EDA writes, outbound network/uploads, destructive ops, and orders.
+ *
+ * SECURITY BOUNDARY NOTE (verified empirically in 2026-12-14 audit E7):
+ * - Command-string regex classification (`classifyCommand`) is a convenience guardrail for
+ *   trusted repositories to reduce accidental side effects — it is NOT a security boundary.
+ * - Real hard boundaries are enforced by:
+ *   1. `untrustedReadonlyMode`: completely removes/disables local shell execution, routing
+ *      all code/design inspection through host `workspace_list_files` / `workspace_read_file`.
+ *   2. Rust `nexteda-host`: single-writer lock, handover baton (`user_editing` blocks scripts),
+ *      scoped workcopy + `promote_workcopy(runId, expectedEpoch)`, and 6-grade provenance.
  */
 
 import type { ToolAnnotations } from "./models/types.js";
@@ -33,15 +40,16 @@ export interface PolicyEvaluation {
 }
 
 const NETWORK_UPLOAD_RE =
-  /\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|scp|sftp|rsync|ftp|gh\s+pr|git\s+push|npm\s+publish|twine\s+upload|urllib|aiohttp)\b|\b(?:requests\.(?:get|post|put|delete|patch|request)|httpx\.[a-z]+)\b|\b(?:fetch|https?\.request|socket\.(?:create_connection|connect)|net\.connect)\s*\(/i;
+  /\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod|scp|sftp|rsync|ftp|gh\s+pr|git\s+push|npm\s+publish|twine\s+upload|urllib|aiohttp|http\.client)\b|\b(?:requests\.(?:get|post|put|delete|patch|request)|httpx\.[a-z]+)\b|\b(?:fetch|https?\.request|socket\.(?:create_connection|connect)|net\.connect)\s*\(/i;
 const DESTRUCTIVE_OP_RE =
-  /\b(?:rm|unlink|del|erase|tee)\s+|\b(?:Remove-Item|rmdir|git\s+reset\s+--hard|git\s+clean\s+-[a-z]*f|format-volume|Set-Content|Add-Content|Out-File|shutil\.rmtree|os\.(?:remove|unlink)|fs\.(?:rm|rmSync|unlink|unlinkSync))\b/i;
+  /\b(?:rm|ri|sc|ni|unlink|del|erase|tee)\s+|\b(?:Remove-Item|rmdir|git\s+reset\s+--hard|git\s+clean\s+-[a-z]*f|format-volume|Set-Content|Add-Content|Out-File|shutil\.rmtree|os\.(?:remove|unlink)|pathlib\.Path\([^)]*\)\.(?:unlink|write_text|write_bytes)|fs\.(?:rm|rmSync|unlink|unlinkSync|writeFile|writeFileSync))\b/i;
 const ORDER_PAYMENT_RE =
-  /\b(?:place[-_ ]?order|payment|billing|jlcpcb[-_ ]?order|lcsc[-_ ]?cart|sign[-_ ]?in)\b|\b(?:gh|npm|docker|aws|az|gcloud)\s+login\b|--pay\b|\b(?:cart|order|fab|pcb|bom)\S*\s+checkout\b/i;
+  /\b(?:place[-_ ]?order|jlcpcb[-_ ]?order|lcsc[-_ ]?cart|sign[-_ ]?in)\b|\b(?:gh|npm|docker|aws|az|gcloud)\s+login\b|--pay\b|\b(?:cart|order|fab|pcb|bom)\S*\s+checkout\b/i;
 const NATIVE_EDA_WRITE_RE =
   /\b(?:lceda-pro|easyeda-pro|kicad-cli)\b.*\b(?:invoke|edit|apply|modify|save|write)\b|\b(?:jlceda_apply|eda_apply|write_back)\b|(?:>>?\s*\S*|\b(?:write|writeFile|writeFileSync|save|edit|modify|rm|del|Remove-Item)\b.*)\.(?:eprj3|epro|kicad_pcb|kicad_sch)\b/i;
 
 const GATED_MCP_TOOLS: Record<string, SideEffectCategory> = {
+  workspace_promote_workcopy: "native_eda_write",
   jlceda_apply_changes: "native_eda_write",
   eda_apply_changes: "native_eda_write",
   eda_write_back: "native_eda_write",
@@ -52,11 +60,44 @@ const GATED_MCP_TOOLS: Record<string, SideEffectCategory> = {
 const FALLBACK_READONLY_MCP_TOOLS = new Set([
   "workspace_status",
   "workspace_fingerprints",
+  "workspace_list_files",
+  "workspace_read_file",
+  "workspace_diff_workcopy",
   "workspace_list_evidence",
   "workspace_audit_log",
   "plugins_list",
   "pack_read",
 ]);
+
+/**
+ * Strip quoted literal strings so benign text like `python -c "print('check payment rail')"`
+ * does not false-positive on order/payment keywords while preserving unquoted CLI commands.
+ */
+function stripQuotedLiterals(command: string): string {
+  let out = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i] as string;
+    if (ch === "\\" && quote === '"') {
+      i++;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+        out += " ";
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      out += " ";
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
 
 /**
  * Detect unquoted shell output redirection (`>` / `>>`) targeting files while ignoring
@@ -115,8 +156,13 @@ export class PolicyEngine {
     this.untrustedReadonlyMode = enabled;
   }
 
+  /**
+   * Convenience side-effect classifier for trusted repos (NOT a security boundary;
+   * untrusted repositories must use `untrustedReadonlyMode = true` which disables shell completely).
+   */
   classifyCommand(command: string): SideEffectCategory | null {
-    if (ORDER_PAYMENT_RE.test(command)) return "account_order_payment";
+    const unquoted = stripQuotedLiterals(command);
+    if (ORDER_PAYMENT_RE.test(unquoted)) return "account_order_payment";
     if (NATIVE_EDA_WRITE_RE.test(command)) return "native_eda_write";
     if (NETWORK_UPLOAD_RE.test(command)) return "external_network_upload";
     if (DESTRUCTIVE_OP_RE.test(command) || hasShellOutputRedirection(command)) {

@@ -6,6 +6,7 @@ import type {
   ModelTurnInput,
   NeutralMessage,
   ProviderName,
+  TokenUsage,
   ToolCallBlock,
   ToolResultBlock,
   UserBlock,
@@ -54,20 +55,37 @@ export function encodeAnthropicRequest(input: ModelTurnInput): Record<string, un
       }
     }
   }
+  const promptCache = input.target.promptCache === true;
   const req: Record<string, unknown> = {
     model: input.target.model,
     max_tokens: input.target.maxTokens ?? 8192,
-    system: input.system,
+    system: promptCache
+      ? [{ type: "text", text: input.system, cache_control: { type: "ephemeral" } }]
+      : input.system,
     thinking: { type: "adaptive" },
     output_config: { effort: input.target.effort },
     messages,
   };
   if (input.tools.length > 0) {
-    req.tools = input.tools.map((t) => ({
+    req.tools = input.tools.map((t, idx) => ({
       name: t.name,
       description: t.description,
       input_schema: t.input_schema,
+      ...(promptCache && idx === input.tools.length - 1 ? { cache_control: { type: "ephemeral" } } : {}),
     }));
+  }
+  if (promptCache && messages.length > 0) {
+    // Pin the final content block of the last user turn as an ephemeral prefix cache breakpoint.
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const msg = messages[i];
+      if (msg?.role === "user" && Array.isArray(msg.content) && msg.content.length > 0) {
+        const lastBlock = msg.content[msg.content.length - 1];
+        if (lastBlock && typeof lastBlock === "object") {
+          (lastBlock as Record<string, unknown>).cache_control = { type: "ephemeral" };
+        }
+        break;
+      }
+    }
   }
   return req;
 }
@@ -188,7 +206,8 @@ export function decodeAnthropicResponse(
       });
     }
   }
-  return { role: "assistant", origin, blocks };
+  const usage = extractAnthropicUsage(raw.usage);
+  return usage ? { role: "assistant", origin, blocks, usage } : { role: "assistant", origin, blocks };
 }
 
 export function encodeOpenAiRequest(input: ModelTurnInput): Record<string, unknown> {
@@ -348,7 +367,8 @@ export function decodeOpenAiResponse(
       blocks.push(callBlock);
     }
   }
-  return { role: "assistant", origin, blocks };
+  const usage = extractOpenAiResponsesUsage(raw.usage);
+  return usage ? { role: "assistant", origin, blocks, usage } : { role: "assistant", origin, blocks };
 }
 
 /**
@@ -529,7 +549,8 @@ export function decodeChatCompletionsResponse(
     });
   }
 
-  return { role: "assistant", origin, blocks };
+  const usage = extractChatCompletionsUsage(raw.usage);
+  return usage ? { role: "assistant", origin, blocks, usage } : { role: "assistant", origin, blocks };
 }
 
 export function encodeGeminiRequest(input: ModelTurnInput): Record<string, unknown> {
@@ -679,7 +700,80 @@ export function decodeGeminiResponse(
       blocks.push(block);
     }
   }
-  return { role: "assistant", origin, blocks };
+  const usage = extractGeminiUsage(raw.usageMetadata);
+  return usage ? { role: "assistant", origin, blocks, usage } : { role: "assistant", origin, blocks };
+}
+
+function asNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function extractAnthropicUsage(raw: unknown): TokenUsage | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const u = raw as Record<string, unknown>;
+  const inputTokens = asNumber(u.input_tokens);
+  const outputTokens = asNumber(u.output_tokens);
+  if (inputTokens === undefined && outputTokens === undefined) return undefined;
+  const cacheReadTokens = asNumber(u.cache_read_input_tokens);
+  const cacheCreationTokens = asNumber(u.cache_creation_input_tokens);
+  return {
+    inputTokens: inputTokens ?? 0,
+    outputTokens: outputTokens ?? 0,
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
+  };
+}
+
+function extractOpenAiResponsesUsage(raw: unknown): TokenUsage | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const u = raw as Record<string, unknown>;
+  const inputTokens = asNumber(u.input_tokens);
+  const outputTokens = asNumber(u.output_tokens);
+  if (inputTokens === undefined && outputTokens === undefined) return undefined;
+  const inDetails = asRecord(u.input_tokens_details);
+  const outDetails = asRecord(u.output_tokens_details);
+  const cacheReadTokens = asNumber(inDetails.cached_tokens);
+  const reasoningTokens = asNumber(outDetails.reasoning_tokens);
+  return {
+    inputTokens: inputTokens ?? 0,
+    outputTokens: outputTokens ?? 0,
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+  };
+}
+
+function extractChatCompletionsUsage(raw: unknown): TokenUsage | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const u = raw as Record<string, unknown>;
+  const inputTokens = asNumber(u.prompt_tokens) ?? asNumber(u.input_tokens);
+  const outputTokens = asNumber(u.completion_tokens) ?? asNumber(u.output_tokens);
+  if (inputTokens === undefined && outputTokens === undefined) return undefined;
+  const promptDetails = asRecord(u.prompt_tokens_details);
+  const compDetails = asRecord(u.completion_tokens_details);
+  const cacheReadTokens = asNumber(promptDetails.cached_tokens) ?? asNumber(u.prompt_cache_hit_tokens);
+  const reasoningTokens = asNumber(compDetails.reasoning_tokens);
+  return {
+    inputTokens: inputTokens ?? 0,
+    outputTokens: outputTokens ?? 0,
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+  };
+}
+
+function extractGeminiUsage(raw: unknown): TokenUsage | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const u = raw as Record<string, unknown>;
+  const inputTokens = asNumber(u.promptTokenCount);
+  const outputTokens = asNumber(u.candidatesTokenCount);
+  if (inputTokens === undefined && outputTokens === undefined) return undefined;
+  const cacheReadTokens = asNumber(u.cachedContentTokenCount);
+  const reasoningTokens = asNumber(u.thoughtsTokenCount);
+  return {
+    inputTokens: inputTokens ?? 0,
+    outputTokens: outputTokens ?? 0,
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+  };
 }
 
 export function stripForeignThinking(

@@ -1,11 +1,13 @@
 import { execProjectCommand } from "./exec.js";
 import type { HostMcpGateway } from "./mcp-client.js";
 import type { ModelTransport } from "./models/client.js";
-import { estimateHistoryChars, type ModelRouter } from "./models/router.js";
+import { estimateHistoryChars, isAbortError, type ModelRouter } from "./models/router.js";
 import type {
   AssistantMessage,
   ImageBlock,
   NeutralMessage,
+  StreamDelta,
+  TokenUsage,
   ToolCallBlock,
   ToolResultBlock,
   ToolSpec,
@@ -14,11 +16,18 @@ import type {
 } from "./models/types.js";
 import { PolicyEngine, type SideEffectCategory } from "./policy.js";
 import { type AgentProfile, type AgentProfileRegistry, BUILTIN_AGENT_PROFILES } from "./profiles.js";
+import { addTokenUsage, type CompactionOptions, compactHistory, type JsonlSessionStore } from "./session.js";
 
 export type AgentEvent =
   | { type: "turn_started"; role: string; provider: string; model: string }
+  | { type: "text_delta"; role: string; text: string }
+  | { type: "thinking_delta"; role: string; text: string }
+  | { type: "usage"; role: string; provider: string; model: string; usage: TokenUsage }
   | { type: "tool_called"; role: string; name: string; args: Record<string, unknown> }
   | { type: "tool_blocked"; role: string; name: string; category?: SideEffectCategory; reason: string }
+  | { type: "doom_loop_tripped"; role: string; toolName: string; repeats: number; reason: string }
+  | { type: "turn_aborted"; role: string; step: number }
+  | { type: "context_compacted"; role: string; beforeChars: number; afterChars: number }
   | { type: "subagent_started"; name: string; depth: number }
   | { type: "subagent_finished"; name: string; depth: number }
   | { type: "assistant_reply"; role: string; text: string };
@@ -26,10 +35,12 @@ export type AgentEvent =
 export const LOCAL_EXEC_TOOL_NAME = "exec_project_command";
 export const DELEGATE_SUBAGENT_TOOL_NAME = "delegate_subagent";
 
+const DEFAULT_DOOM_LOOP_THRESHOLD = 3;
+
 const LOCAL_EXEC_TOOL_SPEC: ToolSpec = {
   name: LOCAL_EXEC_TOOL_NAME,
   description:
-    "Execute a local analysis or verification command inside the current project directory. Commands with real-world side effects require user confirmation.",
+    "Execute a local analysis or verification command inside the current project directory. Commands with real-world side effects require user confirmation; disabled in untrusted/readonly mode.",
   input_schema: {
     type: "object",
     required: ["command"],
@@ -84,7 +95,20 @@ export interface LeadAgentOptions {
   maxStepsPerTurn?: number;
   /** Maximum subagent nesting depth (default 1: primary can spawn subagents, subagents cannot recurse). */
   maxSubagentDepth?: number;
+  /** Break out of identical consecutive failing tool loops after this many repeats (default 3). */
+  doomLoopThreshold?: number;
+  /** Optional append-only `.nexteda/sessions/<id>.jsonl` store (never written in untrustedReadonlyMode). */
+  sessionStore?: JsonlSessionStore;
+  /** Optional automatic two-stage context compaction (Tool-Result Clearing + Summary Compaction). */
+  compaction?: CompactionOptions;
+  /** Enable streaming deltas via transport `onDelta` (default false to stay compatible with non-SSE mocks). */
+  streaming?: boolean;
   onEvent?: (event: AgentEvent) => void;
+}
+
+export interface RunTurnOptions {
+  signal?: AbortSignal;
+  onDelta?: (delta: StreamDelta) => void;
 }
 
 export class LeadEngineerAgent {
@@ -100,8 +124,13 @@ export class LeadEngineerAgent {
   private readonly resolveSkill?: (skillRef: string) => Promise<string | undefined>;
   private readonly maxStepsPerTurn: number;
   private readonly maxSubagentDepth: number;
+  private readonly doomLoopThreshold: number;
+  private readonly sessionStore?: JsonlSessionStore;
+  private readonly compaction?: CompactionOptions;
+  private readonly streaming: boolean;
   private readonly onEvent?: (event: AgentEvent) => void;
   private readonly history: NeutralMessage[] = [];
+  private totalUsage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
 
   constructor(options: LeadAgentOptions) {
     this.projectRoot = options.projectRoot;
@@ -116,6 +145,10 @@ export class LeadEngineerAgent {
     this.resolveSkill = options.resolveSkill;
     this.maxStepsPerTurn = options.maxStepsPerTurn ?? this.profile.maxTurns;
     this.maxSubagentDepth = options.maxSubagentDepth ?? 1;
+    this.doomLoopThreshold = Math.max(2, options.doomLoopThreshold ?? DEFAULT_DOOM_LOOP_THRESHOLD);
+    this.sessionStore = options.sessionStore;
+    this.compaction = options.compaction;
+    this.streaming = options.streaming ?? false;
     this.onEvent = options.onEvent;
   }
 
@@ -123,11 +156,35 @@ export class LeadEngineerAgent {
     return this.history;
   }
 
+  getTotalUsage(): TokenUsage {
+    return { ...this.totalUsage };
+  }
+
   setTarget(target: TurnTarget): void {
     this.target = target;
   }
 
-  async runTurn(userText: string, images: ImageBlock[] = []): Promise<AssistantMessage> {
+  /** Restore persisted cross-day history and cumulative token usage from `sessionStore`. */
+  loadSession(): number {
+    if (!this.sessionStore) return 0;
+    const loaded = this.sessionStore.load();
+    this.history.length = 0;
+    this.history.push(...loaded.history);
+    this.totalUsage = loaded.totalUsage;
+    return loaded.recordCount;
+  }
+
+  async runTurn(
+    userText: string,
+    images: ImageBlock[] = [],
+    options: RunTurnOptions = {},
+  ): Promise<AssistantMessage> {
+    const signal = options.signal;
+    if (signal?.aborted) {
+      this.onEvent?.({ type: "turn_aborted", role: this.profile.name, step: 0 });
+      throw makeAbortError(signal.reason);
+    }
+
     const tools = await this.collectTools();
     const allowedToolMap = new Map(tools.map((tool) => [tool.name, tool]));
     const loadedSkills = await loadProfileSkills(this.profile, this.skillsMarkdown, this.resolveSkill);
@@ -147,7 +204,42 @@ export class LeadEngineerAgent {
       this.history.push({ role: "user", blocks: userBlocks });
     }
 
+    const deltaHandler =
+      options.onDelta || (this.streaming && this.onEvent)
+        ? (delta: StreamDelta) => {
+            options.onDelta?.(delta);
+            this.onEvent?.({ type: delta.type, role: this.profile.name, text: delta.text });
+          }
+        : undefined;
+
+    let lastFailSig: string | null = null;
+    let consecutiveFailRepeats = 0;
+    let persistedUserTurn = false;
+
     for (let step = 0; step < this.maxStepsPerTurn; step++) {
+      if (signal?.aborted) {
+        if (step === 0) {
+          this.rollbackUserInput(appendedToTrailingToolResult, trailing, trailingPrevLen, rollbackLen);
+        }
+        this.onEvent?.({ type: "turn_aborted", role: this.profile.name, step });
+        throw makeAbortError(signal.reason);
+      }
+
+      if (this.compaction) {
+        const compacted = compactHistory(system, this.history, this.compaction);
+        if (compacted.compacted) {
+          this.history.length = 0;
+          this.history.push(...compacted.history);
+          this.onEvent?.({
+            type: "context_compacted",
+            role: this.profile.name,
+            beforeChars: compacted.beforeChars,
+            afterChars: compacted.afterChars,
+          });
+          this.persistCompaction(compacted.beforeChars, compacted.afterChars);
+        }
+      }
+
       const estimatedChars = estimateHistoryChars(system, this.history);
       const plannedTarget = this.router
         ? this.router.resolveRoleTarget(this.profile.name, estimatedChars, this.profile.model)
@@ -169,24 +261,45 @@ export class LeadEngineerAgent {
               effort: this.target.effort,
               explicitModel: this.profile.model,
               baseTarget: this.target,
+              ...(signal ? { signal } : {}),
+              ...(deltaHandler ? { onDelta: deltaHandler } : {}),
             })
           : await this.transport.complete({
               target: this.target,
               system,
               tools,
               history: [...this.history],
+              ...(signal ? { signal } : {}),
+              ...(deltaHandler ? { onDelta: deltaHandler } : {}),
             });
       } catch (err) {
         if (step === 0) {
-          if (appendedToTrailingToolResult && trailing) {
-            trailing.blocks.length = trailingPrevLen;
-          } else {
-            this.history.length = rollbackLen;
-          }
+          this.rollbackUserInput(appendedToTrailingToolResult, trailing, trailingPrevLen, rollbackLen);
+        }
+        if (signal?.aborted || isAbortError(err)) {
+          this.onEvent?.({ type: "turn_aborted", role: this.profile.name, step });
         }
         throw err;
       }
+
+      if (!persistedUserTurn) {
+        persistedUserTurn = true;
+        this.persistMessage(this.history[this.history.length - 1] as NeutralMessage);
+      }
       this.history.push(assistant);
+      this.persistMessage(assistant);
+
+      if (assistant.usage) {
+        this.totalUsage = addTokenUsage(this.totalUsage, assistant.usage);
+        this.onEvent?.({
+          type: "usage",
+          role: this.profile.name,
+          provider: plannedTarget.provider,
+          model: plannedTarget.model,
+          usage: assistant.usage,
+        });
+        this.persistUsage(plannedTarget.provider, plannedTarget.model, assistant.usage);
+      }
 
       const toolCalls = assistant.blocks.filter((b): b is ToolCallBlock => b.type === "tool_call");
       const text = extractText(assistant);
@@ -196,23 +309,111 @@ export class LeadEngineerAgent {
       }
 
       const toolResults: ToolResultBlock[] = [];
+      let abortedDuringTools = false;
       for (const call of toolCalls) {
+        if (signal?.aborted) {
+          abortedDuringTools = true;
+          toolResults.push(errorToolResult(call, "Cancelled by user (AbortSignal)."));
+          continue;
+        }
         try {
-          toolResults.push(await this.executeToolCall(call, allowedToolMap));
+          toolResults.push(await this.executeToolCall(call, allowedToolMap, signal));
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           toolResults.push(errorToolResult(call, `Tool execution error: ${message}`));
         }
       }
-      this.history.push({ role: "user", blocks: toolResults });
+
+      const toolResultMsg: NeutralMessage = { role: "user", blocks: toolResults };
+      this.history.push(toolResultMsg);
+      this.persistMessage(toolResultMsg);
+
+      if (abortedDuringTools || signal?.aborted) {
+        this.onEvent?.({ type: "turn_aborted", role: this.profile.name, step });
+        throw makeAbortError(signal?.reason);
+      }
+
+      // Doom-Loop circuit breaker: stop when identical failing tool calls repeat consecutively.
+      const stepFailSig = buildStepFailureSignature(toolCalls, toolResults);
+      if (stepFailSig !== null) {
+        if (stepFailSig === lastFailSig) {
+          consecutiveFailRepeats++;
+        } else {
+          lastFailSig = stepFailSig;
+          consecutiveFailRepeats = 1;
+        }
+        if (consecutiveFailRepeats >= this.doomLoopThreshold) {
+          const firstFailed = toolResults.find((r) => r.is_error);
+          const toolName = firstFailed?.name ?? toolCalls[0]?.name ?? "unknown";
+          const lastErrText = firstFailed
+            ? firstFailed.blocks
+                .filter((b) => b.type === "text")
+                .map((b) => b.text)
+                .join("\n")
+                .slice(0, 300)
+            : "repeated error";
+          const reason = `Doom-loop circuit breaker tripped: "${toolName}" failed with identical arguments ${consecutiveFailRepeats} consecutive times (${lastErrText}). Handing control back to user.`;
+          this.onEvent?.({
+            type: "doom_loop_tripped",
+            role: this.profile.name,
+            toolName,
+            repeats: consecutiveFailRepeats,
+            reason,
+          });
+          const breakerReply: AssistantMessage = {
+            role: "assistant",
+            origin: assistant.origin,
+            blocks: [{ type: "text", text: reason }],
+          };
+          this.history.push(breakerReply);
+          this.persistMessage(breakerReply);
+          this.onEvent?.({ type: "assistant_reply", role: this.profile.name, text: reason });
+          return breakerReply;
+        }
+      } else {
+        lastFailSig = null;
+        consecutiveFailRepeats = 0;
+      }
     }
 
     throw new Error(`LeadEngineerAgent exceeded maxStepsPerTurn (${this.maxStepsPerTurn})`);
   }
 
+  private rollbackUserInput(
+    appendedToTrailingToolResult: boolean,
+    trailing: NeutralMessage | undefined,
+    trailingPrevLen: number,
+    rollbackLen: number,
+  ): void {
+    if (appendedToTrailingToolResult && trailing) {
+      trailing.blocks.length = trailingPrevLen;
+    } else {
+      this.history.length = rollbackLen;
+    }
+  }
+
+  private persistMessage(message: NeutralMessage): void {
+    if (!this.sessionStore || this.policy.isUntrustedReadonly()) return;
+    this.sessionStore.appendMessage(message);
+  }
+
+  private persistUsage(provider: string, model: string, usage: TokenUsage): void {
+    if (!this.sessionStore || this.policy.isUntrustedReadonly()) return;
+    this.sessionStore.appendUsage(provider, model, usage);
+  }
+
+  private persistCompaction(beforeChars: number, afterChars: number): void {
+    if (!this.sessionStore || this.policy.isUntrustedReadonly()) return;
+    this.sessionStore.appendCompaction(beforeChars, afterChars, [...this.history]);
+  }
+
   private async collectTools(): Promise<ToolSpec[]> {
     const hostTools = this.host ? await this.host.listTools() : [];
-    const base: ToolSpec[] = [...hostTools, LOCAL_EXEC_TOOL_SPEC];
+    const base: ToolSpec[] = [...hostTools];
+    // Never advertise local shell in untrusted/readonly mode: force analysis through host read tools.
+    if (!this.policy.isUntrustedReadonly()) {
+      base.push(LOCAL_EXEC_TOOL_SPEC);
+    }
     if (this.profiles && this.profiles.list("subagent").length > 0 && this.maxSubagentDepth >= 1) {
       base.push(DELEGATE_SUBAGENT_TOOL_SPEC);
     }
@@ -222,6 +423,7 @@ export class LeadEngineerAgent {
   private async executeToolCall(
     call: ToolCallBlock,
     allowedToolMap: ReadonlyMap<string, ToolSpec>,
+    signal?: AbortSignal,
   ): Promise<ToolResultBlock> {
     this.onEvent?.({ type: "tool_called", role: this.profile.name, name: call.name, args: call.arguments });
 
@@ -238,7 +440,7 @@ export class LeadEngineerAgent {
     }
 
     if (call.name === DELEGATE_SUBAGENT_TOOL_NAME) {
-      return this.handleDelegation(call);
+      return this.handleDelegation(call, signal);
     }
 
     return dispatchToolCall({
@@ -248,11 +450,12 @@ export class LeadEngineerAgent {
       projectRoot: this.projectRoot,
       policy: this.policy,
       host: this.host,
+      signal,
       onEvent: this.onEvent,
     });
   }
 
-  private async handleDelegation(call: ToolCallBlock): Promise<ToolResultBlock> {
+  private async handleDelegation(call: ToolCallBlock, signal?: AbortSignal): Promise<ToolResultBlock> {
     if (!this.profiles) {
       return errorToolResult(call, "No AgentProfileRegistry configured for delegation.");
     }
@@ -284,6 +487,7 @@ export class LeadEngineerAgent {
           ...(sameProviderAsLead && this.target.headers ? { headers: { ...this.target.headers } } : {}),
           ...(sameProviderAsLead && this.target.compat ? { compat: { ...this.target.compat } } : {}),
           ...(this.target.maxTokens !== undefined ? { maxTokens: this.target.maxTokens } : {}),
+          ...(this.target.promptCache !== undefined ? { promptCache: this.target.promptCache } : {}),
         }
       : this.target;
 
@@ -300,6 +504,8 @@ export class LeadEngineerAgent {
       host: this.host,
       depth: 1,
       maxDepth: this.maxSubagentDepth,
+      doomLoopThreshold: this.doomLoopThreshold,
+      signal,
       onEvent: this.onEvent,
     });
 
@@ -327,6 +533,8 @@ export interface SubAgentRunOptions {
   artifacts?: Array<{ path: string; content: string }>;
   depth?: number;
   maxDepth?: number;
+  doomLoopThreshold?: number;
+  signal?: AbortSignal;
   onEvent?: (event: AgentEvent) => void;
 }
 
@@ -334,7 +542,7 @@ export interface SubAgentRunOptions {
  * Universal clean-context subagent runner (One-Way Valve):
  * - Starts with zero parent conversation history.
  * - Enforces `maxDepth` (default 1) to prevent recursive subagent spawning.
- * - Enforces `profile.readOnly` and `tools` / `disallowedTools` boundaries.
+ * - Enforces `profile.readOnly`, `tools` / `disallowedTools`, `AbortSignal`, and Doom-Loop circuit breaker.
  */
 export async function runSubAgent(options: SubAgentRunOptions): Promise<AssistantMessage> {
   const depth = options.depth ?? 1;
@@ -343,6 +551,9 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
     throw new Error(
       `Subagent "${options.profile.name}" blocked: nesting depth ${depth} exceeds maxDepth ${maxDepth}.`,
     );
+  }
+  if (options.signal?.aborted) {
+    throw makeAbortError(options.signal.reason);
   }
 
   options.onEvent?.({ type: "subagent_started", name: options.profile.name, depth });
@@ -353,7 +564,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
 
   const hostTools = options.host ? await options.host.listTools() : [];
   const candidateTools: ToolSpec[] = [...hostTools];
-  if (!options.profile.readOnly && options.projectRoot) {
+  if (!options.profile.readOnly && !effectivePolicy.isUntrustedReadonly() && options.projectRoot) {
     candidateTools.push(LOCAL_EXEC_TOOL_SPEC);
   }
   const allowedTools = filterToolsForProfile(candidateTools, options.profile).filter((tool) => {
@@ -380,7 +591,16 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
   ];
 
   const maxTurns = options.profile.maxTurns;
+  const doomThreshold = Math.max(2, options.doomLoopThreshold ?? DEFAULT_DOOM_LOOP_THRESHOLD);
+  let lastFailSig: string | null = null;
+  let consecutiveFailRepeats = 0;
+
   for (let step = 0; step < maxTurns; step++) {
+    if (options.signal?.aborted) {
+      options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
+      throw makeAbortError(options.signal.reason);
+    }
+
     options.onEvent?.({
       type: "turn_started",
       role: options.profile.name,
@@ -396,14 +616,26 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
           effort: options.target.effort,
           explicitModel: options.profile.model,
           baseTarget: options.target,
+          ...(options.signal ? { signal: options.signal } : {}),
         })
       : await options.transport.complete({
           target: options.target,
           system: systemPrompt,
           tools: allowedTools,
           history: [...history],
+          ...(options.signal ? { signal: options.signal } : {}),
         });
     history.push(reply);
+
+    if (reply.usage) {
+      options.onEvent?.({
+        type: "usage",
+        role: options.profile.name,
+        provider: options.target.provider,
+        model: options.target.model,
+        usage: reply.usage,
+      });
+    }
 
     const toolCalls = reply.blocks.filter((b): b is ToolCallBlock => b.type === "tool_call");
     if (toolCalls.length === 0) {
@@ -418,6 +650,9 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
 
     const toolResults: ToolResultBlock[] = [];
     for (const call of toolCalls) {
+      if (options.signal?.aborted) {
+        throw makeAbortError(options.signal.reason);
+      }
       options.onEvent?.({
         type: "tool_called",
         role: options.profile.name,
@@ -445,6 +680,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
             projectRoot: options.projectRoot,
             policy: effectivePolicy,
             host: options.host,
+            signal: options.signal,
             onEvent: options.onEvent,
           }),
         );
@@ -454,6 +690,28 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
       }
     }
     history.push({ role: "user", blocks: toolResults });
+
+    const stepFailSig = buildStepFailureSignature(toolCalls, toolResults);
+    if (stepFailSig !== null) {
+      consecutiveFailRepeats = stepFailSig === lastFailSig ? consecutiveFailRepeats + 1 : 1;
+      lastFailSig = stepFailSig;
+      if (consecutiveFailRepeats >= doomThreshold) {
+        const toolName = toolResults.find((r) => r.is_error)?.name ?? toolCalls[0]?.name ?? "unknown";
+        const reason = `Subagent "${options.profile.name}" doom-loop breaker tripped after ${consecutiveFailRepeats} identical failures on "${toolName}".`;
+        options.onEvent?.({
+          type: "doom_loop_tripped",
+          role: options.profile.name,
+          toolName,
+          repeats: consecutiveFailRepeats,
+          reason,
+        });
+        options.onEvent?.({ type: "subagent_finished", name: options.profile.name, depth });
+        return { role: "assistant", origin: reply.origin, blocks: [{ type: "text", text: reason }] };
+      }
+    } else {
+      lastFailSig = null;
+      consecutiveFailRepeats = 0;
+    }
   }
 
   throw new Error(`Subagent "${options.profile.name}" exceeded maxTurns (${maxTurns}).`);
@@ -466,6 +724,7 @@ export interface IndependentReviewOptions {
   artifacts: Array<{ path: string; content: string }>;
   profile?: AgentProfile;
   host?: HostMcpGateway;
+  signal?: AbortSignal;
   onEvent?: (event: AgentEvent) => void;
 }
 
@@ -485,8 +744,30 @@ export async function runIndependentReview(options: IndependentReviewOptions): P
     target: options.target,
     transport: options.transport,
     host: options.host,
+    signal: options.signal,
     onEvent: options.onEvent,
   });
+}
+
+async function checkHostAllowsLocalExec(host?: HostMcpGateway): Promise<string | null> {
+  if (!host) return null;
+  try {
+    const status = await host.callTool("workspace_status", {});
+    if (status.isError || !status.structuredContent) {
+      return null;
+    }
+    const mode = status.structuredContent.mode;
+    const handoverMode = status.structuredContent.handoverMode;
+    if (mode === "readonly") {
+      return "Local command execution blocked: host workspace is open in readonly mode; use workspace_list_files / workspace_read_file instead.";
+    }
+    if (handoverMode === "user_editing") {
+      return "Local command execution blocked: workspace handover baton is held by the user (user_editing); reclaim control before running scripts.";
+    }
+  } catch {
+    // Custom mock gateways without workspace_status are treated as no-host-override.
+  }
+  return null;
 }
 
 async function dispatchToolCall(options: {
@@ -496,13 +777,25 @@ async function dispatchToolCall(options: {
   projectRoot?: string;
   policy: PolicyEngine;
   host?: HostMcpGateway;
+  signal?: AbortSignal;
   onEvent?: (event: AgentEvent) => void;
 }): Promise<ToolResultBlock> {
-  const { role, call, toolSpec, projectRoot, policy, host, onEvent } = options;
+  const { role, call, toolSpec, projectRoot, policy, host, signal, onEvent } = options;
 
   if (call.name === LOCAL_EXEC_TOOL_NAME) {
     if (!projectRoot) {
       return errorToolResult(call, "No projectRoot configured for local command execution.");
+    }
+    const hostBlockReason = await checkHostAllowsLocalExec(host);
+    if (hostBlockReason) {
+      onEvent?.({
+        type: "tool_blocked",
+        role,
+        name: call.name,
+        category: "destructive_file_op",
+        reason: hostBlockReason,
+      });
+      return errorToolResult(call, hostBlockReason);
     }
     const command = String(call.arguments.command ?? "");
     const cwd = typeof call.arguments.cwd === "string" ? call.arguments.cwd : undefined;
@@ -512,6 +805,7 @@ async function dispatchToolCall(options: {
       command,
       cwd,
       timeoutMs,
+      signal,
     });
     if (!result.executed) {
       const reason = result.blockedReason ?? "Command blocked";
@@ -534,7 +828,7 @@ async function dispatchToolCall(options: {
       type: "tool_result",
       call_id: call.id,
       name: call.name,
-      is_error: result.exitCode !== 0 || result.timedOut,
+      is_error: result.exitCode !== 0 || result.timedOut || result.aborted === true,
       blocks: [{ type: "text", text: JSON.stringify(result) }],
     };
   }
@@ -574,6 +868,41 @@ async function dispatchToolCall(options: {
       },
     ],
   };
+}
+
+function buildStepFailureSignature(
+  calls: readonly ToolCallBlock[],
+  results: readonly ToolResultBlock[],
+): string | null {
+  const byId = new Map(results.map((r) => [r.call_id, r]));
+  const failedParts: string[] = [];
+  for (const call of calls) {
+    const res = byId.get(call.id);
+    if (!res?.is_error) continue;
+    failedParts.push(`${call.name}:${stableJson(call.arguments)}`);
+  }
+  return failedParts.length > 0 ? failedParts.sort().join("|") : null;
+}
+
+function stableJson(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(stableJson).join(",")}]`;
+  }
+  const rec = value as Record<string, unknown>;
+  const keys = Object.keys(rec).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJson(rec[k])}`).join(",")}}`;
+}
+
+function makeAbortError(reason?: unknown): Error {
+  if (reason instanceof Error && reason.name === "AbortError") {
+    return reason;
+  }
+  const err = new Error(typeof reason === "string" ? reason : "Operation aborted.");
+  err.name = "AbortError";
+  return err;
 }
 
 async function loadProfileSkills(

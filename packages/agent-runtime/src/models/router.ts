@@ -143,6 +143,8 @@ export class ModelRouter implements ModelTransport {
       system: input.system,
       tools: input.tools,
       history: input.history,
+      ...(input.signal ? { signal: input.signal } : {}),
+      ...(input.onDelta ? { onDelta: input.onDelta } : {}),
       target: {
         provider: primary.provider,
         model: primary.model,
@@ -155,6 +157,7 @@ export class ModelRouter implements ModelTransport {
           : {}),
         ...(sameProviderAsBase && input.baseTarget?.compat ? { compat: { ...input.baseTarget.compat } } : {}),
         ...(input.baseTarget?.maxTokens !== undefined ? { maxTokens: input.baseTarget.maxTokens } : {}),
+        ...(input.baseTarget?.promptCache !== undefined ? { promptCache: input.baseTarget.promptCache } : {}),
       },
     };
     return this.executeWithFailover(role, turnInput, primary);
@@ -217,6 +220,9 @@ export class ModelRouter implements ModelTransport {
           ...(mergedHeaders !== undefined ? { headers: mergedHeaders } : {}),
           ...(mergedCompat !== undefined ? { compat: mergedCompat } : {}),
           ...(baseInput.target.maxTokens !== undefined ? { maxTokens: baseInput.target.maxTokens } : {}),
+          ...(baseInput.target.promptCache !== undefined
+            ? { promptCache: baseInput.target.promptCache }
+            : {}),
         };
         this.onRouteEvent?.({
           type: "route_attempt",
@@ -226,11 +232,12 @@ export class ModelRouter implements ModelTransport {
           keyIndex,
         });
 
+        baseInput.signal?.throwIfAborted();
         try {
           return await this.transport.complete({ ...baseInput, target });
         } catch (err) {
           lastError = err;
-          if (!isRetryableProviderError(err)) {
+          if (baseInput.signal?.aborted || isAbortError(err) || !isRetryableProviderError(err)) {
             throw err;
           }
         }
@@ -253,7 +260,16 @@ export class ModelRouter implements ModelTransport {
   }
 }
 
+export function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const rec = err as { name?: unknown; code?: unknown };
+  return rec.name === "AbortError" || rec.name === "APIUserAbortError" || rec.code === "ABORT_ERR";
+}
+
 export function isRetryableProviderError(err: unknown): boolean {
+  if (isAbortError(err)) {
+    return false;
+  }
   if (!err || typeof err !== "object") {
     return false;
   }

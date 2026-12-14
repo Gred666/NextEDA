@@ -10,6 +10,7 @@ export interface ExecCommandOptions {
   timeoutMs?: number;
   maxOutputBytes?: number;
   approvalEpoch?: number;
+  signal?: AbortSignal;
 }
 
 export interface ExecCommandResult {
@@ -18,6 +19,7 @@ export interface ExecCommandResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  aborted?: boolean;
   blockedCategory?: SideEffectCategory;
   blockedReason?: string;
 }
@@ -42,6 +44,18 @@ export async function execProjectCommand(
   policy: PolicyEngine,
   options: ExecCommandOptions,
 ): Promise<ExecCommandResult> {
+  if (options.signal?.aborted) {
+    return {
+      executed: false,
+      exitCode: null,
+      stdout: "",
+      stderr: "",
+      timedOut: false,
+      aborted: true,
+      blockedReason: "Command cancelled before launch.",
+    };
+  }
+
   const auth = await policy.authorizeCommand(
     options.command,
     `Run local command in project directory: ${options.command}`,
@@ -90,11 +104,42 @@ export async function execProjectCommand(
     const stderrChunks: Buffer[] = [];
     let stderrBytes = 0;
     let timedOut = false;
+    let aborted = false;
+    let killPromise: Promise<void> | null = null;
+
+    const terminate = (): void => {
+      if (!killPromise) {
+        killPromise = killProcessTree(child.pid, () => {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // already exited
+          }
+        });
+      }
+    };
 
     const timer = setTimeout(() => {
       timedOut = true;
-      killProcessTree(child.pid, () => child.kill("SIGKILL"));
+      terminate();
     }, timeoutMs);
+
+    const onAbort = (): void => {
+      aborted = true;
+      terminate();
+    };
+    if (options.signal) {
+      if (options.signal.aborted) {
+        onAbort();
+      } else {
+        options.signal.addEventListener("abort", onAbort, { once: true });
+      }
+    }
+
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
+    };
 
     child.stdout.on("data", (chunk: Buffer) => {
       if (stdoutBytes < maxBytes) {
@@ -112,40 +157,53 @@ export async function execProjectCommand(
     });
 
     child.on("error", (err) => {
-      clearTimeout(timer);
+      cleanup();
       reject(err);
     });
     child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({
-        executed: true,
-        exitCode: code,
-        stdout: decodeTruncatedUtf8(Buffer.concat(stdoutChunks), maxBytes),
-        stderr: decodeTruncatedUtf8(Buffer.concat(stderrChunks), maxBytes),
-        timedOut,
-      });
+      cleanup();
+      const finish = () =>
+        resolve({
+          executed: true,
+          exitCode: code,
+          stdout: decodeTruncatedUtf8(Buffer.concat(stdoutChunks), maxBytes),
+          stderr: decodeTruncatedUtf8(Buffer.concat(stderrChunks), maxBytes),
+          timedOut,
+          ...(aborted ? { aborted: true } : {}),
+        });
+      if (killPromise) {
+        void killPromise.finally(finish);
+      } else {
+        finish();
+      }
     });
   });
 }
 
-function killProcessTree(pid: number | undefined, fallback: () => void): void {
+function killProcessTree(pid: number | undefined, fallback: () => void): Promise<void> {
   if (!pid) {
     fallback();
-    return;
+    return Promise.resolve();
   }
   if (process.platform === "win32") {
-    const killer = spawn("taskkill", ["/pid", String(pid), "/t", "/f"], {
-      stdio: "ignore",
-      windowsHide: true,
+    return new Promise<void>((resolve) => {
+      const killer = spawn("taskkill", ["/pid", String(pid), "/t", "/f"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      killer.on("error", () => {
+        fallback();
+        resolve();
+      });
+      killer.on("close", () => resolve());
     });
-    killer.on("error", fallback);
-    return;
   }
   try {
     process.kill(-pid, "SIGKILL");
   } catch {
     fallback();
   }
+  return Promise.resolve();
 }
 
 /**
@@ -155,7 +213,6 @@ function killProcessTree(pid: number | undefined, fallback: () => void): void {
 function decodeTruncatedUtf8(buf: Buffer, maxBytes: number): string {
   let end = Math.min(buf.length, maxBytes);
   if (end === 0) return "";
-  // Walk back past any trailing continuation bytes (10xxxxxx) to inspect the lead byte.
   let leadIdx = end - 1;
   while (leadIdx > 0 && ((buf[leadIdx] ?? 0) & 0xc0) === 0x80) {
     leadIdx--;

@@ -8,6 +8,16 @@ export type WireApi =
   | "openai-chat-completions"
   | "gemini-generate-content";
 
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+  reasoningTokens?: number;
+}
+
+export type StreamDelta = { type: "text_delta"; text: string } | { type: "thinking_delta"; text: string };
+
 export interface ChatCompletionsCompat {
   /** Response/request field carrying reasoning text (e.g. "reasoning_content" for DeepSeek/Qwen/Kimi/MiniMax). */
   reasoningField?: "reasoning_content" | "reasoning";
@@ -93,6 +103,7 @@ export interface AssistantMessage {
   role: "assistant";
   origin: ProviderName;
   blocks: AssistantBlock[];
+  usage?: TokenUsage;
 }
 
 export type NeutralMessage = UserMessage | AssistantMessage;
@@ -107,6 +118,8 @@ export interface TurnTarget {
   headers?: Record<string, string>;
   compat?: ChatCompletionsCompat;
   maxTokens?: number;
+  /** Enable Anthropic ephemeral prompt-cache breakpoints on system/tools/history tail. */
+  promptCache?: boolean;
 }
 
 export interface ModelTurnInput {
@@ -114,4 +127,6 @@ export interface ModelTurnInput {
   system: string;
   tools: ToolSpec[];
   history: NeutralMessage[];
+  signal?: AbortSignal;
+  onDelta?: (delta: StreamDelta) => void;
 }

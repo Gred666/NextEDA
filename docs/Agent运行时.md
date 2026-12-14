@@ -36,16 +36,26 @@
 
 据此，`packages/agent-runtime` 采用**零硬编码角色枚举**设计：内置仅留 2 个可覆写保底（`lead`、`reviewer`），支持从 `Layer 1 pack` → `用户全局目录` → `项目目录` 三层加载任意 Markdown 角色定义并由 `runSubAgent` 强制空白上下文、只读收敛与 `maxDepth = 1`。
 
+### 4. 核心可靠性、成本与会话持久化调研（2026-12-14 深度重审 E7 / E8）
+
+| 能力 | 候选 / 文献依据 | 实测对比 | 结论 |
+| --- | --- | --- | --- |
+| 运行时底座 | `@mariozechner/pi-ai + pi-agent-core 0.73.1`（MIT） vs `@anthropic-ai/claude-agent-sdk` vs 自研薄底座 | 实装 `pi-ai + pi-agent-core` 共 `128 包 / 85.8 MiB`（不含 MCP SDK，锁旧版官方 SDK 且引入 AWS Bedrock / Mistral，不含 JSONL 会话与压缩）；`claude-agent-sdk` 为专有协议；我方薄自研 `140 包 / 91.8 MiB`（含最新官方 SDK + MCP SDK + T1 42/42 全过） | **保留薄自研底座**，直接补齐 `usage` / Prompt Cache / 流式 / `AbortSignal` / Doom-Loop / 会话与压缩 |
+| 跨天会话存储 | 追加式 `.nexteda/sessions/<id>.jsonl` vs `node:sqlite` | Node `24.10.0` 同机实测 500 轮（`454 KiB`）JSONL 全量重载仅 **`2.10 ms`**，零外部依赖、零警告；`node:sqlite` 会触发 `ExperimentalWarning` | **采用追加式 JSONL**（防符号链接与路径穿越，只读模式下严禁落盘） |
+| 提示缓存与上下文压缩 | Anthropic [*Effective Context Engineering*](https://www.anthropic.com/engineering/effective-context-engineering) | 此前 Anthropic 请求含 `0` 个 `cache_control` 断点（长对话冷缓存单次可达 10× 成本）、4 家解码器全部丢弃 `usage`、Doom-Loop 空转耗尽 12/12 步 | **采用**：① 4 家全量保留 `usage`；② `promptCache: true` 时在 `system` / 末尾 `tool` / 末尾用户消息打 `ephemeral` 断点（默认关，零破坏 T1）；③ 两阶段压缩（Tool-Result Clearing + 摘要 Compaction，严守 C1 配对）；④ 连续 3 次同参同错 Doom-Loop 熔断 |
+| 本机命令安全边界 | Claude Code `sandbox-runtime` / Codex CLI / E7 对抗复现 | E7 实测 8 条单行绕过正则（`iwr`/`irm`/`ri`/`sc`/`pathlib.unlink`/`http.client`/`fs.writeFileSync`）与 1 条引号内误报（`print('check payment rail')`） | **诚实定性**：正则仅作受信任仓库下的防误触护栏（修掉引号误报并补常见别名），绝不冒充安全边界；不可信/只读模式直接从工具列表移除 `exec_project_command`；执行前联动查询宿主 `workspace_status`，`user_editing` / `readonly` 直接拦截；Windows 侧纯 Node 暂以 `AbortSignal` + 等待 `taskkill /t /f` 回收进程树（Win32 Job Object 需原生 FFI，留待 Rust 宿主层按需承载） |
+
 ## 模块结构
 
-- `src/models/types.ts` 与 `src/models/codec.ts`：中立多轮对话格式、`ToolAnnotations` 与 **4 条线路协议**（Anthropic Messages、OpenAI Responses、OpenAI Chat Completions 含 `reasoning_content` 回放与 `extraBody`、Gemini `generateContent`），守住 T1 全部不变量（C1–C6、A1–A3、O1–O3、G1–G3）、空工具列表省略、匿名 Gemini 调用 ID 兜底及跨厂商思考块隔离。
-- `src/models/registry.ts`：`ProviderRegistry` 与 15 组内置预设（`anthropic`、`openai`、`gemini`、`deepseek` / `deepseek-anthropic`、`qwen` / `qwen-anthropic`、`kimi` / `kimi-anthropic`、`minimax` / `minimax-anthropic`、`magpie`、`orcarouter`、`openrouter`、`ollama`），支持用户注册任意自定义 Provider、`$ENV_VAR` 展开、多 Key 轮询、本地网关免密占位及 `GET {baseUrl}/models` 自动拉取。
-- `src/models/router.ts`：`ModelRouter`，开放 `default` + `overrides: Record<string, RouteTarget>` + `parseModelSpec("provider/model#effort")` 路由，执行「同厂商多 Key 轮询 → 有序回退链」两级容错且严格隔离跨厂商凭据/端点/头，多模态上下文长度按块估算不误算 base64 图片。
-- `src/profiles.ts`：`AgentProfileRegistry` 与 Markdown/YAML Frontmatter 解析器（兼容 EOF 结束符，拒绝符号链接/Junction 逃逸），按 `project > user > pack > builtin` 发现任意自定义角色。
-- `src/models/client.ts`：`OfficialSdkTransport`，按 `wireApi` 直连官方 SDK 并做有界客户端缓存复用 HTTP 连接。
-- `src/policy.ts` 与 `src/exec.ts`：项目目录本机命令执行器（路径防逃逸结构化拦截、UTF-8 码点边界字节上限、超时整棵进程树清理）+ 四类副作用强制决策卡闸口（基于 MCP `ToolAnnotations` 与引号感知命令分类）+ 「只读/不可信工程模式」开关。
+- `src/models/types.ts` 与 `src/models/codec.ts`：中立多轮对话格式、`TokenUsage`、`StreamDelta`、`ToolAnnotations` 与 **4 条线路协议**（Anthropic Messages 含可选 `promptCache` 断点、OpenAI Responses、OpenAI Chat Completions 含 `reasoning_content` 回放与 `extraBody`、Gemini `generateContent`），4 家解码器完整提取 `usage` / `usageMetadata` 并守住 T1 全部不变量。
+- `src/models/registry.ts`：`ProviderRegistry` 与 15 组内置预设，支持任意自定义 Provider、`$ENV_VAR` 展开、多 Key 轮询、本地网关免密占位及 `GET {baseUrl}/models` 自动拉取。
+- `src/models/router.ts`：`ModelRouter`，开放 `default` + `overrides` + `parseModelSpec("provider/model#effort")` 路由，执行「同厂商多 Key 轮询 → 有序回退链」两级容错（遇到 `AbortError` 立即停止不烧链），严格隔离跨厂商凭据/端点/头，多模态长度按块估算。
+- `src/profiles.ts`：`AgentProfileRegistry` 与 Markdown/YAML Frontmatter 解析器，按 `project > user > pack > builtin` 发现任意自定义角色。
+- `src/models/client.ts`：`OfficialSdkTransport`，按 `wireApi` 直连 4 条官方 SDK，完整支持原生 SSE 流式（`onDelta`）与 `AbortSignal` 取消。
+- `src/session.ts`：`JsonlSessionStore`（追加式 `.nexteda/sessions/<id>.jsonl`，500 轮重载 `< 5 ms`）与两阶段上下文压缩 `compactHistory`（Tool-Result Clearing + Summary Compaction）。
+- `src/policy.ts` 与 `src/exec.ts`：项目目录本机命令执行器（路径防逃逸、UTF-8 边界字节上限、`AbortSignal` 与超时等待进程树回收）+ 四类副作用护栏（诚实定位为防误触护栏，去引号防误报）+ 只读/不可信模式彻底停用本机 shell。
 - `src/mcp-client.ts`：`StdioMcpClient`，通过标准 MCP stdio 对接 `nexteda-host` 并透传工具 `annotations`。
-- `src/agent.ts`：`LeadEngineerAgent`（接入 `ModelRouter`、强制执行 `disallowedTools`、支持 `resolveSkill` 加载角色技能与失败回滚/异常兜底、通过 `delegate_subagent` 动态委派任意自定义子 Agent）、通用空白上下文执行器 `runSubAgent`（含 `maxDepth`、只读收敛与单向阀）及保底包装 `runIndependentReview`。
+- `src/agent.ts`：`LeadEngineerAgent`（接入 `ModelRouter`、累计 `TokenUsage`、流式与 `AbortSignal` 取消且保持 C1 配对、Doom-Loop 熔断、JSONL 跨天会话与自动压缩、只读模式隐藏 shell、执行前查询宿主 `user_editing` 球权、动态委派子 Agent）与通用空白上下文执行器 `runSubAgent`。
 
 ## 验证命令与已/未验证边界
 
@@ -63,6 +73,7 @@ pnpm -C packages/agent-runtime test
   - `tests/profiles-subagent.test.ts`：Markdown 角色解析（含 EOF `---` 与符号链接/Junction 拒绝）、跨厂商委派凭据隔离、主程接入 `ModelRouter` 容错与 `disallowedTools` 拦截、`skills` 技能加载、空白上下文与 `maxDepth` 防递归。
   - `tests/policy-exec-agent.test.ts`：四类副作用分类与审批拦截（含单文件删除、重定向、内联联网且不误伤 `git checkout` / 引号内比较）、MCP `ToolAnnotations` 驱动的只读/破坏性/联网门禁、UTF-8 字节上限与超时进程树清理、首步失败历史回滚与工具异常安全转 `tool_result`、主程多轮工具循环与独立复核上下文隔离。
   - `tests/mcp-client.test.ts`：真实 Node MCP stdio 子进程跨进程 `listTools`（含 `annotations`）/ `callTool` / `listResources` / `readResource` 与干净关闭；另已本机实测直连 Rust `nexteda-host` 二进制完成 10 工具与 `ToolAnnotations` 策略联调（详见 `docs/REVIEWS/2026-12-14-agent-runtime.md`）。
+  - `tests/reliability-streaming-sessions.test.ts`：覆盖 4 厂商 `usage` 解码、Anthropic 可选 Prompt Cache 断点、本地真实 Chat Completions SSE 流式（含 `reasoning_content` + 文本 + 工具调用 + `usage`）、`AbortSignal` 中断不触发回退且保持 C1 配对、`AbortSignal` 中断本机长命令、Doom-Loop 第 3 步熔断、500 轮 JSONL 持久化高速重载与两阶段上下文压缩、只读模式隐藏 shell、宿主 `user_editing` 球权阻断脚本与引号误报修复。
 - **未验证**：
   - 真实云端 API Key（Anthropic / OpenAI / Gemini / DeepSeek / Qwen / Kimi / MiniMax）或本机真实运行的 Magpie 实例的在线联调（待提供真实密钥或本地网关后实测留证）。
-  - 与 Rust `nexteda-host` 二进制合并入主干后的 CI 自动化跨语言联调用例。
+  - Windows 原生 Win32 Job Object（纯 Node 无原生 FFI 依赖，后续若需 OS 级孤儿进程强约束交由 Rust 宿主承载）。

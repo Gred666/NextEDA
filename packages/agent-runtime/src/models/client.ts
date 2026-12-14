@@ -19,7 +19,8 @@ export interface ModelTransport {
 }
 
 /**
- * Direct official SDK transport dispatching across 4 standard wire protocols:
+ * Direct official SDK transport dispatching across 4 standard wire protocols with
+ * native streaming (`onDelta`) and `AbortSignal` cancellation:
  *   - anthropic-messages      (@anthropic-ai/sdk)
  *   - openai-responses        (openai responses.create)
  *   - openai-chat-completions (openai chat.completions.create + reasoning_content compat)
@@ -56,6 +57,8 @@ export class OfficialSdkTransport implements ModelTransport {
   }
 
   async complete(input: ModelTurnInput): Promise<AssistantMessage> {
+    input.signal?.throwIfAborted();
+
     const preset = this.registry.get(input.target.provider);
     const wireApi: WireApi =
       input.target.wireApi ?? preset?.wireApi ?? inferDefaultWireApi(input.target.provider);
@@ -76,6 +79,7 @@ export class OfficialSdkTransport implements ModelTransport {
     const headerKeys = Object.keys(headers).sort();
     const sortedHeaders = headerKeys.map((k) => `${k}:${headers[k]}`).join("\n");
     const clientKey = `${wireApi}\0${baseUrl ?? ""}\0${apiKey}\0${sortedHeaders}`;
+    const reqOpts = input.signal ? { signal: input.signal } : undefined;
 
     switch (wireApi) {
       case "anthropic-messages": {
@@ -90,8 +94,23 @@ export class OfficialSdkTransport implements ModelTransport {
             }),
         );
         const payload = encodeAnthropicRequest(input);
+        if (input.onDelta) {
+          const onDelta = input.onDelta;
+          const stream = client.messages.stream(
+            payload as unknown as Parameters<typeof client.messages.stream>[0],
+            reqOpts,
+          );
+          stream.on("text", (text) => onDelta({ type: "text_delta", text }));
+          stream.on("thinking", (thinking) => onDelta({ type: "thinking_delta", text: thinking }));
+          const finalMsg = await stream.finalMessage();
+          return decodeAnthropicResponse(
+            finalMsg as unknown as Record<string, unknown>,
+            input.target.provider,
+          );
+        }
         const response = await client.messages.create(
           payload as unknown as Parameters<typeof client.messages.create>[0],
+          reqOpts,
         );
         return decodeAnthropicResponse(response as unknown as Record<string, unknown>, input.target.provider);
       }
@@ -107,8 +126,36 @@ export class OfficialSdkTransport implements ModelTransport {
             }),
         );
         const payload = encodeOpenAiRequest(input);
+        if (input.onDelta) {
+          const stream = await client.responses.create(
+            { ...payload, stream: true } as unknown as Parameters<typeof client.responses.create>[0],
+            reqOpts,
+          );
+          let completed: Record<string, unknown> | undefined;
+          for await (const event of stream as unknown as AsyncIterable<Record<string, unknown>>) {
+            if (event.type === "response.output_text.delta" && typeof event.delta === "string") {
+              input.onDelta({ type: "text_delta", text: event.delta });
+            } else if (
+              event.type === "response.reasoning_summary_text.delta" &&
+              typeof event.delta === "string"
+            ) {
+              input.onDelta({ type: "thinking_delta", text: event.delta });
+            } else if (
+              event.type === "response.completed" &&
+              event.response &&
+              typeof event.response === "object"
+            ) {
+              completed = event.response as Record<string, unknown>;
+            }
+          }
+          if (!completed) {
+            throw new Error("OpenAI Responses stream ended without a response.completed event.");
+          }
+          return decodeOpenAiResponse(completed, input.target.provider);
+        }
         const response = await client.responses.create(
           payload as unknown as Parameters<typeof client.responses.create>[0],
+          reqOpts,
         );
         return decodeOpenAiResponse(response as unknown as Record<string, unknown>, input.target.provider);
       }
@@ -124,8 +171,82 @@ export class OfficialSdkTransport implements ModelTransport {
             }),
         );
         const payload = encodeChatCompletionsRequest(input, compat);
+        if (input.onDelta) {
+          const stream = await client.chat.completions.create(
+            {
+              ...payload,
+              stream: true,
+              stream_options: { include_usage: true },
+            } as unknown as Parameters<typeof client.chat.completions.create>[0],
+            reqOpts,
+          );
+          const reasoningField = compat.reasoningField ?? "reasoning_content";
+          let content = "";
+          let reasoning = "";
+          const toolCallsByIdx = new Map<
+            number,
+            { id: string; type: "function"; function: { name: string; arguments: string } }
+          >();
+          let usage: Record<string, unknown> | undefined;
+
+          for await (const chunk of stream as unknown as AsyncIterable<Record<string, unknown>>) {
+            if (chunk.usage && typeof chunk.usage === "object") {
+              usage = chunk.usage as Record<string, unknown>;
+            }
+            const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
+            const delta = (choices[0] as Record<string, unknown> | undefined)?.delta as
+              | Record<string, unknown>
+              | undefined;
+            if (!delta) continue;
+            const rawReasoning = delta[reasoningField] ?? delta.reasoning_content ?? delta.reasoning;
+            if (typeof rawReasoning === "string" && rawReasoning.length > 0) {
+              reasoning += rawReasoning;
+              input.onDelta({ type: "thinking_delta", text: rawReasoning });
+            }
+            if (typeof delta.content === "string" && delta.content.length > 0) {
+              content += delta.content;
+              input.onDelta({ type: "text_delta", text: delta.content });
+            }
+            if (Array.isArray(delta.tool_calls)) {
+              for (const rawTc of delta.tool_calls) {
+                if (!rawTc || typeof rawTc !== "object") continue;
+                const tc = rawTc as Record<string, unknown>;
+                const idx = typeof tc.index === "number" ? tc.index : toolCallsByIdx.size;
+                const existing = toolCallsByIdx.get(idx) ?? {
+                  id: "",
+                  type: "function" as const,
+                  function: { name: "", arguments: "" },
+                };
+                if (typeof tc.id === "string" && tc.id.length > 0) existing.id = tc.id;
+                const fn = tc.function as Record<string, unknown> | undefined;
+                if (fn) {
+                  if (typeof fn.name === "string") existing.function.name += fn.name;
+                  if (typeof fn.arguments === "string") existing.function.arguments += fn.arguments;
+                }
+                toolCallsByIdx.set(idx, existing);
+              }
+            }
+          }
+
+          const message: Record<string, unknown> = {
+            role: "assistant",
+            content: content.length > 0 ? content : null,
+          };
+          if (reasoning.length > 0) {
+            message[reasoningField] = reasoning;
+          }
+          if (toolCallsByIdx.size > 0) {
+            message.tool_calls = [...toolCallsByIdx.entries()].sort(([a], [b]) => a - b).map(([, tc]) => tc);
+          }
+          const synthesized: Record<string, unknown> = {
+            choices: [{ message }],
+            ...(usage ? { usage } : {}),
+          };
+          return decodeChatCompletionsResponse(synthesized, input.target.provider, compat);
+        }
         const response = await client.chat.completions.create(
           payload as unknown as Parameters<typeof client.chat.completions.create>[0],
+          reqOpts,
         );
         return decodeChatCompletionsResponse(
           response as unknown as Record<string, unknown>,
@@ -156,6 +277,58 @@ export class OfficialSdkTransport implements ModelTransport {
         }
         if (input.target.maxTokens !== undefined) {
           config.maxOutputTokens = input.target.maxTokens;
+        }
+        if (input.signal) {
+          config.abortSignal = input.signal;
+        }
+        if (input.onDelta) {
+          const stream = await ai.models.generateContentStream({
+            model: input.target.model,
+            contents: payload.contents as Content[],
+            config: config as GenerateContentConfig,
+          });
+          const mergedParts: Record<string, unknown>[] = [];
+          let usageMetadata: Record<string, unknown> | undefined;
+          for await (const chunk of stream as unknown as AsyncIterable<Record<string, unknown>>) {
+            if (chunk.usageMetadata && typeof chunk.usageMetadata === "object") {
+              usageMetadata = chunk.usageMetadata as Record<string, unknown>;
+            }
+            const candidates = Array.isArray(chunk.candidates) ? chunk.candidates : [];
+            const first = candidates[0] as Record<string, unknown> | undefined;
+            const content = first?.content as Record<string, unknown> | undefined;
+            const parts = Array.isArray(content?.parts) ? content.parts : [];
+            for (const rawPart of parts) {
+              if (!rawPart || typeof rawPart !== "object") continue;
+              const part = rawPart as Record<string, unknown>;
+              if (typeof part.text === "string") {
+                if (part.thought === true) {
+                  input.onDelta({ type: "thinking_delta", text: part.text });
+                  continue;
+                }
+                input.onDelta({ type: "text_delta", text: part.text });
+                const prev = mergedParts[mergedParts.length - 1];
+                if (
+                  prev &&
+                  typeof prev.text === "string" &&
+                  part.thoughtSignature === undefined &&
+                  prev.thoughtSignature === undefined
+                ) {
+                  prev.text = `${prev.text}${part.text}`;
+                } else {
+                  mergedParts.push({ ...part });
+                }
+              } else if (part.functionCall) {
+                mergedParts.push({ ...part });
+              }
+            }
+          }
+          return decodeGeminiResponse(
+            {
+              candidates: [{ content: { role: "model", parts: mergedParts } }],
+              ...(usageMetadata ? { usageMetadata } : {}),
+            },
+            input.target.provider,
+          );
         }
         const response = await ai.models.generateContent({
           model: input.target.model,
