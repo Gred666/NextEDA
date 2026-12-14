@@ -2,7 +2,7 @@
 
 只记录当前 v2 主干实际可执行的验证命令；v0 历史验证记录保存在 Git tag `archive/v0-legacy`。
 
-## 一、Rust 后端与三层插件（`ci-core`）
+## 一、Rust 后端与两层插件（`ci-core`）
 
 ```powershell
 cargo fmt --check

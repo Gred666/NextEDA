@@ -1,12 +1,18 @@
-//! 3-layer plugin discovery, manifest validation, SHA-256 verification, and Layer 1 pack access.
+//! Two-layer plugin discovery (`pack` + `process`; `wasm` reserved in schema),
+//! manifest SHA-256 verification, Layer 1 pack access, and OWASP MCP supply-chain security
+//! (tool namespacing + canonical `tools/list` metadata SHA-256 pinning).
 
-use crate::workspace::{hash_file_streaming, is_link_or_reparse};
+use crate::workspace::{hash_file_streaming, is_link_or_reparse, write_json_atomic};
 use anyhow::{Context, Result, bail, ensure};
-use nexteda_plugin_sdk::{PluginKind, PluginManifest};
+use nexteda_plugin_sdk::{PluginKind, PluginManifest, canonical_sha256};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+
+const RESERVED_HOST_TOOL_PREFIXES: [&str; 3] = ["workspace_", "plugins_", "pack_"];
 
 #[derive(Debug, Clone)]
 pub struct LoadedPlugin {
@@ -44,6 +50,7 @@ impl LoadedPlugin {
 }
 
 /// Discovers and verifies `nexteda-plugin.json` manifests in a plugins root directory.
+/// Rejects reserved `wasm` plugins explicitly until WASM execution is enabled.
 pub fn load_plugins(plugins_root: &Path) -> Result<Vec<LoadedPlugin>> {
     let mut loaded = Vec::new();
     let mut seen_ids = BTreeSet::new();
@@ -84,6 +91,12 @@ pub fn load_plugins(plugins_root: &Path) -> Result<Vec<LoadedPlugin>> {
         let manifest: PluginManifest = serde_json::from_str(&raw)
             .with_context(|| format!("parse {}", manifest_path.display()))?;
         manifest.validate()?;
+        if manifest.kind == PluginKind::Wasm {
+            bail!(
+                "plugin {:?} uses kind='wasm', which is reserved in manifest schema v1 and deferred in NextEDA v2; use kind='pack' or kind='process'",
+                manifest.id
+            );
+        }
         ensure!(
             seen_ids.insert(manifest.id.clone()),
             "duplicate plugin id {:?} in {}",
@@ -118,6 +131,159 @@ pub fn compute_plugin_content_sha256(plugin_dir: &Path, files: &[String]) -> Res
         hasher.update(b"\n");
     }
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// MCP tool metadata snapshot pinned per plugin to defend against Tool Poisoning & Rug Pull.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolDescriptor {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub input_schema: Value,
+    #[serde(default)]
+    pub annotations: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolPinVerification {
+    pub plugin_id: String,
+    pub status: String,
+    pub digest: String,
+    pub namespaced_tools: Vec<String>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PinFile {
+    version: u32,
+    pins: BTreeMap<String, String>,
+}
+
+/// Namespace a Layer 2 MCP plugin tool as `<plugin_slug>__<tool_name>` to prevent Tool Shadowing.
+pub fn namespace_plugin_tool(plugin_id: &str, tool_name: &str) -> Result<String> {
+    ensure!(
+        !plugin_id.is_empty()
+            && plugin_id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-')),
+        "invalid plugin id for tool namespacing: {plugin_id:?}"
+    );
+    ensure!(
+        !tool_name.is_empty()
+            && tool_name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
+        "invalid MCP tool name {tool_name:?} in plugin {plugin_id:?}"
+    );
+    ensure!(
+        !tool_name.contains("__"),
+        "MCP tool name {tool_name:?} cannot contain double underscore '__'"
+    );
+    let slug: String = plugin_id
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() {
+                b as char
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let namespaced = format!("{slug}__{tool_name}");
+    for prefix in RESERVED_HOST_TOOL_PREFIXES {
+        ensure!(
+            !namespaced.starts_with(prefix),
+            "plugin tool {namespaced:?} collides with reserved host prefix {prefix:?}"
+        );
+    }
+    Ok(namespaced)
+}
+
+/// Compute canonical SHA-256 over a plugin's sorted `tools/list` metadata (names, descriptions, schemas, annotations).
+pub fn compute_tool_pin_sha256(
+    plugin_id: &str,
+    tools: &[McpToolDescriptor],
+) -> Result<(String, Vec<String>)> {
+    let mut sorted = tools.to_vec();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut namespaced = Vec::with_capacity(sorted.len());
+    let mut seen_names = BTreeSet::new();
+    for tool in &sorted {
+        ensure!(
+            seen_names.insert(tool.name.clone()),
+            "duplicate tool {:?} reported by plugin {plugin_id:?}",
+            tool.name
+        );
+        namespaced.push(namespace_plugin_tool(plugin_id, &tool.name)?);
+    }
+    let digest = canonical_sha256(&sorted)?;
+    Ok((digest, namespaced))
+}
+
+/// Verify a plugin's `tools/list` metadata against `.nexteda/mcp-pins.json` (or pin on initial trust).
+pub fn verify_or_pin_plugin_tools(
+    pin_path: &Path,
+    plugin_id: &str,
+    tools: &[McpToolDescriptor],
+    approve_initial_or_update: bool,
+) -> Result<ToolPinVerification> {
+    let (digest, namespaced_tools) = compute_tool_pin_sha256(plugin_id, tools)?;
+    let mut file = if pin_path.is_file() {
+        let meta = fs::symlink_metadata(pin_path)?;
+        ensure!(
+            !is_link_or_reparse(&meta),
+            "refusing to read symlinked MCP pin file"
+        );
+        serde_json::from_str::<PinFile>(&fs::read_to_string(pin_path)?)
+            .context("parse mcp-pins.json")?
+    } else {
+        PinFile {
+            version: 1,
+            pins: BTreeMap::new(),
+        }
+    };
+    if file.version == 0 {
+        file.version = 1;
+    }
+
+    match file.pins.get(plugin_id) {
+        Some(pinned) if pinned == &digest => Ok(ToolPinVerification {
+            plugin_id: plugin_id.to_owned(),
+            status: "verified".to_owned(),
+            digest,
+            namespaced_tools,
+        }),
+        Some(pinned) if approve_initial_or_update => {
+            let _ = pinned;
+            file.pins.insert(plugin_id.to_owned(), digest.clone());
+            write_json_atomic(pin_path, &file)?;
+            Ok(ToolPinVerification {
+                plugin_id: plugin_id.to_owned(),
+                status: "re_pinned".to_owned(),
+                digest,
+                namespaced_tools,
+            })
+        }
+        Some(pinned) => bail!(
+            "MCP tool metadata drift (possible Tool Poisoning / Rug Pull) for plugin {plugin_id:?}: pinned={pinned} actual={digest}; explicit user re-approval required"
+        ),
+        None if approve_initial_or_update => {
+            file.pins.insert(plugin_id.to_owned(), digest.clone());
+            write_json_atomic(pin_path, &file)?;
+            Ok(ToolPinVerification {
+                plugin_id: plugin_id.to_owned(),
+                status: "pinned".to_owned(),
+                digest,
+                namespaced_tools,
+            })
+        }
+        None => bail!(
+            "MCP plugin {plugin_id:?} tools are not pinned yet (digest={digest}); explicit user authorization required before activation"
+        ),
+    }
 }
 
 fn verify_regular_plugin_file(plugin_dir: &Path, rel: &str) -> Result<PathBuf> {
