@@ -1,3 +1,5 @@
+mod support;
+
 use anyhow::{Context, Result};
 use base64::Engine;
 use serde_json::{Value, json};
@@ -702,4 +704,197 @@ fn main() {
     assert_eq!(scans, 1, "second tool call rescanned the API catalog");
     client.shutdown()?;
     Ok(())
+}
+
+fn tool_ok(client: &mut McpClient, name: &str, arguments: Value) -> Result<Value> {
+    let resp = client.request(
+        "tools/call",
+        json!({ "name": name, "arguments": arguments }),
+    )?;
+    anyhow::ensure!(resp["result"]["isError"] == false, "{name} failed: {resp}");
+    Ok(resp["result"]["structuredContent"].clone())
+}
+
+/// Lay the project out the way `nexteda-host` `create_workcopy` does: a copy under
+/// `<workspace>/.nexteda/workcopy/<runId>/`, outside every editor project root.
+fn host_style_workcopy(workspace: &Path, source_dir: &Path) -> Result<PathBuf> {
+    let name = source_dir.file_name().context("project folder name")?;
+    let dest = workspace
+        .join(".nexteda/workcopy/run-1/hardware")
+        .join(name);
+    let mut stack = vec![(source_dir.to_owned(), dest.clone())];
+    while let Some((from, to)) = stack.pop() {
+        std::fs::create_dir_all(&to)?;
+        for entry in std::fs::read_dir(&from)? {
+            let entry = entry?;
+            let target = to.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                stack.push((entry.path(), target));
+            } else {
+                std::fs::copy(entry.path(), target)?;
+            }
+        }
+    }
+    Ok(dest)
+}
+
+fn tree_bytes(dir: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_owned()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                stack.push(entry.path());
+            } else {
+                out.push((entry.path(), std::fs::read(entry.path())?));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+#[test]
+#[ignore = "requires official desktop CLI, half-offline mode and component catalog"]
+fn live_mcp_runs_every_tool_on_a_host_style_workcopy() -> Result<()> {
+    support::with_fixture(|cli, state| {
+        let created = cli.create()?;
+        let board = created.board().to_owned();
+        let source = cli.deliver(created)?;
+        let source_dir = source.parent().context("source folder")?;
+        let source_before = tree_bytes(source_dir)?;
+
+        let workspace = tempfile::tempdir()?;
+        let workspace_root = workspace.path().canonicalize()?;
+        let workcopy_dir = host_style_workcopy(&workspace_root, source_dir)?;
+        let manifest = workcopy_dir
+            .join(source.file_name().context("manifest name")?)
+            .to_string_lossy()
+            .into_owned();
+
+        let mut client = McpClient::spawn()?;
+        client.init()?;
+        let probe = tool_ok(&mut client, "jlceda_probe", json!({}))?;
+        eprintln!("probe: {}", probe["compatibility"]["status"]);
+        assert!(
+            ["exact_match", "compatible_with_warning"].contains(
+                &probe["compatibility"]["status"]
+                    .as_str()
+                    .unwrap_or_default()
+            ),
+            "{probe}"
+        );
+
+        let read = tool_ok(
+            &mut client,
+            "jlceda_read_board",
+            json!({ "workcopyManifest": manifest, "board": board }),
+        )?;
+        let before = read["snapshot"].clone();
+        assert_eq!(before["parts"], json!({}), "{read}");
+
+        let checks = tool_ok(
+            &mut client,
+            "jlceda_check_design",
+            json!({ "workcopyManifest": manifest, "board": board }),
+        )?;
+        assert!(checks["checks"]["drc"].is_object(), "{checks}");
+
+        let render_dir = state.join("renders");
+        let visuals = tool_ok(
+            &mut client,
+            "jlceda_render_visuals",
+            json!({ "workcopyManifest": manifest, "board": board, "outputDir": render_dir }),
+        )?;
+        eprintln!("render: {visuals}");
+        for (key, magic) in [
+            ("schematicSvg", &b"<"[..]),
+            ("schematicPng", &b"\x89PNG"[..]),
+            ("pcbPdf", &b"%PDF-"[..]),
+        ] {
+            let path = visuals["visuals"][key]
+                .as_str()
+                .with_context(|| format!("no {key}: {visuals}"))?;
+            let bytes = std::fs::read(path)?;
+            assert!(
+                bytes.starts_with(magic) || bytes.starts_with(b"PK\x03\x04"),
+                "{key} at {path} has unexpected leading bytes"
+            );
+        }
+
+        let changes = serde_json::to_value([
+            support::resistor("R1"),
+            support::resistor("R2"),
+            nexteda_eda_jlceda::Change::Connect {
+                from: nexteda_eda_jlceda::Endpoint {
+                    component: "R1".into(),
+                    pin: "2".into(),
+                },
+                to: nexteda_eda_jlceda::Endpoint {
+                    component: "R2".into(),
+                    pin: "1".into(),
+                },
+                net: "M0_LINK".into(),
+            },
+        ])?;
+        let applied = tool_ok(
+            &mut client,
+            "jlceda_apply_changes",
+            json!({
+                "workcopyManifest": manifest,
+                "board": board,
+                "changes": changes,
+                "renderDir": state.join("apply-renders"),
+            }),
+        )?;
+        eprintln!("apply: {}", applied["semanticDiff"]);
+        assert_eq!(applied["status"], "verified", "{applied}");
+        let semantic = &applied["semanticDiff"];
+        assert_eq!(semantic["partsAdded"], json!(["R1", "R2"]), "{applied}");
+        assert_eq!(
+            semantic["placementsAdded"],
+            json!(["R1", "R2"]),
+            "{applied}"
+        );
+        assert_eq!(
+            semantic["schematicNetsAdded"],
+            json!(["M0_LINK"]),
+            "{applied}"
+        );
+        assert!(applied.get("visualsWarning").is_none(), "{applied}");
+        for side in ["before", "after"] {
+            assert!(
+                applied["visuals"][side]["schematicSvg"].is_string(),
+                "{side}: {applied}"
+            );
+        }
+
+        let after = tool_ok(
+            &mut client,
+            "jlceda_read_board",
+            json!({ "workcopyManifest": manifest, "board": board }),
+        )?;
+        assert_ne!(read["revision"], after["revision"]);
+        let diff = tool_ok(
+            &mut client,
+            "jlceda_diff_snapshots",
+            json!({ "before": before, "after": after["snapshot"] }),
+        )?;
+        assert_eq!(diff["diff"], *semantic, "{diff}");
+
+        let exported = tool_ok(
+            &mut client,
+            "jlceda_export_manufacturing",
+            json!({ "workcopyManifest": manifest, "board": board, "outputDir": state }),
+        )?;
+        let export_dir = PathBuf::from(exported["outputDir"].as_str().context("outputDir")?);
+        assert_eq!(std::fs::read_dir(&export_dir)?.count(), 4, "{exported}");
+        assert!(std::fs::read_to_string(export_dir.join("design.asc"))?.contains("R1.2 R2.1"));
+        client.shutdown()?;
+
+        // Edits land only in the host workcopy; the source project is untouched.
+        assert_eq!(tree_bytes(source_dir)?, source_before);
+        Ok(None)
+    })
 }
