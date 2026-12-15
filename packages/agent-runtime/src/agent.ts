@@ -786,27 +786,34 @@ export async function runIndependentReview(options: IndependentReviewOptions): P
   });
 }
 
+/**
+ * The host owns the handover baton, so an attached host must positively report `host_controlled`
+ * before local scripts run. Any failure leaves the baton unknown and blocks (fail closed): a status
+ * error can be exactly the moment the user's EDA holds the project files open.
+ */
 async function checkHostAllowsLocalExec(host?: HostMcpGateway): Promise<string | null> {
   if (!host) return null;
+  let payload: Record<string, unknown> | undefined;
   try {
     const status = await host.callTool("workspace_status", {});
     if (status.isError) {
-      return null;
+      return `Local command execution blocked: host could not report the workspace baton (${status.text.slice(0, 300)}).`;
     }
-    const payload = status.structuredContent ?? tryParseJsonRecord(status.text);
-    if (!payload) {
-      return null;
-    }
-    const mode = payload.mode;
-    const handoverMode = payload.handoverMode;
-    if (mode === "readonly" || handoverMode === "readonly") {
-      return "Local command execution blocked: host workspace is open in readonly mode; use workspace_list_files / workspace_read_file instead.";
-    }
-    if (handoverMode === "user_editing") {
-      return "Local command execution blocked: workspace handover baton is held by the user (user_editing); reclaim control before running scripts.";
-    }
-  } catch {
-    // Custom mock gateways without workspace_status are treated as no-host-override.
+    payload = status.structuredContent ?? tryParseJsonRecord(status.text);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return `Local command execution blocked: host workspace_status failed (${message}).`;
+  }
+  const mode = payload?.mode;
+  const handoverMode = payload?.handoverMode;
+  if (mode === "readonly" || handoverMode === "readonly") {
+    return "Local command execution blocked: host workspace is open in readonly mode; use workspace_list_files / workspace_read_file instead.";
+  }
+  if (handoverMode === "user_editing") {
+    return "Local command execution blocked: workspace handover baton is held by the user (user_editing); reclaim control before running scripts.";
+  }
+  if (handoverMode !== "host_controlled") {
+    return `Local command execution blocked: host did not report a known workspace baton (handoverMode=${JSON.stringify(handoverMode)}).`;
   }
   return null;
 }

@@ -9,6 +9,7 @@ import {
   runIndependentReview,
 } from "../src/agent.js";
 import { execProjectCommand, resolveContainedCwd } from "../src/exec.js";
+import type { HostMcpGateway, HostToolResult } from "../src/mcp-client.js";
 import type { ModelTransport } from "../src/models/client.js";
 import type { AssistantMessage, ModelTurnInput } from "../src/models/types.js";
 import { type DecisionCardRequest, PolicyEngine } from "../src/policy.js";
@@ -284,6 +285,84 @@ describe("LeadEngineerAgent and clean-context independent review", () => {
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Local command output on Windows", () => {
+  it.runIf(process.platform === "win32")(
+    "decodes Chinese output from Python and cmd builtins as UTF-8 under a GBK system locale",
+    async () => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-exec-utf8-"));
+      try {
+        const py = await execProjectCommand(new PolicyEngine(), {
+          projectRoot: dir,
+          command: `python -c "print('电阻 R1')"`,
+        });
+        expect(py.stdout.trim()).toBe("电阻 R1");
+        const echo = await execProjectCommand(new PolicyEngine(), { projectRoot: dir, command: "echo 电容" });
+        expect(echo.stdout.trim()).toBe("电容");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe("Host baton check before local commands", () => {
+  const execTurns = (): ModelTransport => {
+    let step = 0;
+    return {
+      async complete(): Promise<AssistantMessage> {
+        step++;
+        if (step === 1) {
+          return {
+            role: "assistant",
+            origin: "anthropic",
+            blocks: [
+              { type: "tool_call", id: "e1", name: LOCAL_EXEC_TOOL_NAME, arguments: { command: "echo hi" } },
+            ],
+          };
+        }
+        return { role: "assistant", origin: "anthropic", blocks: [{ type: "text", text: "done" }] };
+      },
+    };
+  };
+
+  it("fails closed when the host cannot report the baton", async () => {
+    // A host that errors on workspace_status (e.g. a file locked by the EDA while the user edits)
+    // leaves the baton unknown; running scripts then could overwrite the user's manual edits.
+    const failures: Array<() => Promise<HostToolResult>> = [
+      async () => ({ isError: true, text: "fingerprint scan failed: sharing violation" }),
+      async () => ({ isError: false, text: "not json" }),
+      async () => {
+        throw new Error("host process exited");
+      },
+    ];
+    for (const status of failures) {
+      const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-baton-"));
+      try {
+        const host: HostMcpGateway = {
+          listTools: async () => [],
+          callTool: async () => status(),
+          listResources: async () => [],
+          readResource: async () => "",
+          close: async () => {},
+        };
+        const events: AgentEvent[] = [];
+        const agent = new LeadEngineerAgent({
+          projectRoot: dir,
+          target: { provider: "anthropic", model: "claude-sonnet-4-6", effort: "medium" },
+          transport: execTurns(),
+          policy: new PolicyEngine(),
+          host,
+          onEvent: (e) => events.push(e),
+        });
+        await agent.runTurn("Run echo");
+        expect(events.some((e) => e.type === "tool_blocked" && e.name === LOCAL_EXEC_TOOL_NAME)).toBe(true);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     }
   });
 });

@@ -1,6 +1,7 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import path from "node:path";
+import { TextDecoder } from "node:util";
 import type { PolicyEngine, SideEffectCategory } from "./policy.js";
 
 export interface ExecCommandOptions {
@@ -27,6 +28,28 @@ export interface ExecCommandResult {
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024;
+
+/** WHATWG decoder labels for Windows OEM code pages that cmd builtins and PowerShell write to pipes. */
+const WINDOWS_CODE_PAGE_LABELS: Readonly<Record<number, string>> = {
+  866: "ibm866",
+  874: "windows-874",
+  932: "shift_jis",
+  936: "gbk",
+  949: "euc-kr",
+  950: "big5",
+  1250: "windows-1250",
+  1251: "windows-1251",
+  1252: "windows-1252",
+  1253: "windows-1253",
+  1254: "windows-1254",
+  1255: "windows-1255",
+  1256: "windows-1256",
+  1257: "windows-1257",
+  1258: "windows-1258",
+  54936: "gb18030",
+};
+const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true });
+let windowsConsoleDecoder: Promise<TextDecoder | null> | undefined;
 
 export function resolveContainedCwd(projectRoot: string, requestedCwd?: string): string {
   const realRoot = realpathSync(projectRoot);
@@ -113,6 +136,8 @@ export async function execProjectCommand(
   return new Promise<ExecCommandResult>((resolve, reject) => {
     const child = spawn(options.command, {
       cwd,
+      // Python writes pipes in the ANSI code page (GBK on Chinese Windows) unless told otherwise.
+      env: { ...process.env, PYTHONIOENCODING: "utf-8" },
       shell: true,
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
@@ -182,20 +207,21 @@ export async function execProjectCommand(
     });
     child.on("close", (code) => {
       cleanup();
-      const finish = () =>
+      const finish = async (): Promise<void> => {
+        const [stdout, stderr] = await Promise.all([
+          decodeCommandOutput(Buffer.concat(stdoutChunks), maxBytes),
+          decodeCommandOutput(Buffer.concat(stderrChunks), maxBytes),
+        ]);
         resolve({
           executed: true,
           exitCode: code,
-          stdout: decodeTruncatedUtf8(Buffer.concat(stdoutChunks), maxBytes),
-          stderr: decodeTruncatedUtf8(Buffer.concat(stderrChunks), maxBytes),
+          stdout,
+          stderr,
           timedOut,
           ...(aborted ? { aborted: true } : {}),
         });
-      if (killPromise) {
-        void killPromise.finally(finish);
-      } else {
-        finish();
-      }
+      };
+      void (killPromise ?? Promise.resolve()).finally(() => finish().catch(reject));
     });
   });
 }
@@ -224,6 +250,49 @@ function killProcessTree(pid: number | undefined, fallback: () => void): Promise
     fallback();
   }
   return Promise.resolve();
+}
+
+/**
+ * cmd builtins (`dir`, `type`, `echo`) and PowerShell write pipes in the console OEM code page,
+ * so on Windows output that is not valid UTF-8 is decoded with that code page instead.
+ */
+async function decodeCommandOutput(buf: Buffer, maxBytes: number): Promise<string> {
+  if (process.platform === "win32" && buf.length > 0 && !isValidUtf8(buf)) {
+    const legacy = await getWindowsConsoleDecoder();
+    if (legacy) {
+      return decodeTruncatedUtf8(Buffer.from(legacy.decode(buf), "utf8"), maxBytes);
+    }
+  }
+  return decodeTruncatedUtf8(buf, maxBytes);
+}
+
+function isValidUtf8(buf: Buffer): boolean {
+  try {
+    UTF8_FATAL.decode(buf);
+    return true;
+  } catch {
+    // A sequence cut at the byte cap is still UTF-8.
+    for (let cut = 1; cut <= 3 && cut < buf.length; cut++) {
+      try {
+        UTF8_FATAL.decode(buf.subarray(0, buf.length - cut));
+        return true;
+      } catch {
+        // keep trimming
+      }
+    }
+    return false;
+  }
+}
+
+function getWindowsConsoleDecoder(): Promise<TextDecoder | null> {
+  windowsConsoleDecoder ??= new Promise((resolve) => {
+    execFile("chcp.com", { windowsHide: true, encoding: "latin1" }, (err, stdout) => {
+      const codePage = err ? Number.NaN : Number(/(\d+)\s*$/.exec(stdout.trim())?.[1]);
+      const label = WINDOWS_CODE_PAGE_LABELS[codePage];
+      resolve(label ? new TextDecoder(label) : null);
+    });
+  });
+  return windowsConsoleDecoder;
 }
 
 /**
