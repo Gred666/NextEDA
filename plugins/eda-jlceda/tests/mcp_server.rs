@@ -134,11 +134,13 @@ fn jlceda_mcp_stdio_lists_tools_and_computes_semantic_diff() -> Result<()> {
             "name": "jlceda_diff_snapshots",
             "arguments": {
                 "before": {
-                    "parts": { "R1": { "supplier_part": "C25804", "value": "10k" } },
+                    "parts": { "R1": { "supplier_part": "C25804" } },
+                    "wires": {}, "placements": {}, "vias": {}, "pcbNets": {},
                     "nets": { "SDA": ["U1.1", "R1.1"] }
                 },
                 "after": {
-                    "parts": { "R1": { "supplier_part": "C23162", "value": "4.7k" } },
+                    "parts": { "R1": { "supplier_part": "C23162" } },
+                    "wires": {}, "placements": {}, "vias": {}, "pcbNets": {},
                     "nets": { "SDA": ["U1.1", "R1.1", "R2.1"] }
                 }
             }
@@ -151,6 +153,31 @@ fn jlceda_mcp_stdio_lists_tools_and_computes_semantic_diff() -> Result<()> {
         diff["result"]["structuredContent"]["diff"]["partsModified"][0]["id"],
         "R1"
     );
+
+    // A whole jlceda_read_board result is not a snapshot; diffing it must not report "no change".
+    let wrapped = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_diff_snapshots",
+            "arguments": {
+                "before": { "board": "B", "snapshot": { "parts": { "R1": {} } } },
+                "after": { "board": "B", "snapshot": { "parts": {} } }
+            }
+        }),
+    )?;
+    assert_eq!(wrapped["result"]["isError"], true, "{wrapped}");
+    // Neither may a snapshot that lost a table: missing placements would hide every PCB move.
+    let partial = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_diff_snapshots",
+            "arguments": {
+                "before": { "parts": {}, "nets": {} },
+                "after": { "parts": {}, "nets": {} }
+            }
+        }),
+    )?;
+    assert_eq!(partial["result"]["isError"], true, "{partial}");
 
     // Non-object snapshot argument and unknown parameter must be rejected.
     let bad_type = client.request(

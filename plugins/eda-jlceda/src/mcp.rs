@@ -157,14 +157,8 @@ impl JlcedaMcpServer {
     fn dispatch_blocking(&self, name: &str, args: Value) -> Result<Value> {
         if name == "jlceda_diff_snapshots" {
             reject_unknown_keys(&args, &["before", "after"])?;
-            let before = args
-                .get("before")
-                .filter(|v| v.is_object())
-                .context("missing object \"before\"")?;
-            let after = args
-                .get("after")
-                .filter(|v| v.is_object())
-                .context("missing object \"after\"")?;
+            let before = snapshot_arg(&args, "before")?;
+            let after = snapshot_arg(&args, "after")?;
             let diff = compute_semantic_diff(before, after);
             return Ok(json!({
                 "source": EvidenceSource::Tool,
@@ -501,6 +495,22 @@ fn tool_def(
             .open_world(false),
     );
     tool
+}
+
+/// A table missing from a snapshot would read as "nothing changed", e.g. when a caller passes
+/// the whole `jlceda_read_board` result instead of its `snapshot` field.
+fn snapshot_arg<'a>(args: &'a Value, key: &str) -> Result<&'a Value> {
+    let snapshot = args
+        .get(key)
+        .filter(|v| v.is_object())
+        .with_context(|| format!("missing object {key:?}"))?;
+    for table in crate::actions::SNAPSHOT_TABLES {
+        ensure!(
+            snapshot[table].is_object(),
+            "{key:?} is not a JLCEDA readback snapshot: missing object {table:?} (pass the `snapshot` field of jlceda_read_board)"
+        );
+    }
+    Ok(snapshot)
 }
 
 fn reject_unknown_keys(args: &Value, allowed: &[&str]) -> Result<()> {

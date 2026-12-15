@@ -101,6 +101,10 @@ fn template_change(change: &Change) -> Result<Value> {
     Ok(json!({"kind":"Place", "supplier_part":reference.part, "designator":designator}))
 }
 
+/// Tables every checked readback snapshot carries; a missing one is not an empty one.
+pub(crate) const SNAPSHOT_TABLES: [&str; 6] =
+    ["parts", "wires", "nets", "placements", "vias", "pcbNets"];
+
 impl Adapter {
     pub(crate) fn action(
         &mut self,
@@ -128,7 +132,7 @@ impl Adapter {
             action_args(&project.target, &[])?,
             NORMAL,
         )?;
-        for key in ["parts", "wires", "nets", "placements", "vias", "pcbNets"] {
+        for key in SNAPSHOT_TABLES {
             ensure!(value[key].is_object(), "missing {key} in snapshot");
         }
         project.check(self, true)?;
