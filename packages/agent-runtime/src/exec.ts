@@ -58,7 +58,7 @@ export function resolveContainedCwd(projectRoot: string, requestedCwd?: string):
   }
   const candidate = realpathSync(path.resolve(realRoot, requestedCwd));
   const rel = path.relative(realRoot, candidate);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+  if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw new Error(`Working directory escapes project root: ${requestedCwd}`);
   }
   return candidate;
@@ -136,7 +136,7 @@ export async function execProjectCommand(
   return new Promise<ExecCommandResult>((resolve, reject) => {
     const child = spawn(options.command, {
       cwd,
-      // Python writes pipes in the ANSI code page (GBK on Chinese Windows) unless told otherwise.
+      // Python writes pipes in the ANSI code page (GBK on Chinese Windows) and dies on characters like "µ" it lacks.
       env: { ...process.env, PYTHONIOENCODING: "utf-8" },
       shell: true,
       detached: process.platform !== "win32",

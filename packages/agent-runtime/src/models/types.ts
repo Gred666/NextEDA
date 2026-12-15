@@ -8,11 +8,19 @@ export type WireApi =
   | "openai-chat-completions"
   | "gemini-generate-content";
 
+/**
+ * Token counts normalized across vendors so totals and costs add up the same way for every provider.
+ */
 export interface TokenUsage {
+  /** Every prompt token processed, including `cacheReadTokens` and `cacheCreationTokens`. */
   inputTokens: number;
+  /** Every generated token, including `reasoningTokens`. */
   outputTokens: number;
+  /** Part of `inputTokens` served from the prompt cache. */
   cacheReadTokens?: number;
+  /** Part of `inputTokens` written to the prompt cache (Anthropic). */
   cacheCreationTokens?: number;
+  /** Part of `outputTokens` spent on reasoning or thinking. */
   reasoningTokens?: number;
 }
 

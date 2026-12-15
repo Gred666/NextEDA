@@ -520,7 +520,14 @@ export class LeadEngineerAgent {
       maxDepth: this.maxSubagentDepth,
       doomLoopThreshold: this.doomLoopThreshold,
       signal,
-      onEvent: this.onEvent,
+      // Subagent tokens are billed to this session too, so they count toward its total and its JSONL record.
+      onEvent: (event) => {
+        if (event.type === "usage") {
+          this.totalUsage = addTokenUsage(this.totalUsage, event.usage);
+          this.persistUsage(event.provider, event.model, event.usage);
+        }
+        this.onEvent?.(event);
+      },
     });
 
     // One-Way Valve: return only the subagent's compressed final summary to the parent loop.
@@ -900,7 +907,8 @@ async function dispatchToolCall(options: {
 
   const auth = await policy.authorizeToolCall(
     call.name,
-    `Invoke host MCP tool "${call.name}"`,
+    // The decision card must show what is being approved, not only which tool.
+    `Invoke host MCP tool "${call.name}" with arguments ${JSON.stringify(call.arguments)}`,
     undefined,
     toolSpec?.annotations,
   );

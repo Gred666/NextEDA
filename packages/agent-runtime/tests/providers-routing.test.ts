@@ -694,3 +694,103 @@ describe("ModelRouter role routing, multi-key rotation, and retryable vs termina
     expect(attempts[1]?.headers?.["X-Anthropic-Only"]).toBeUndefined();
   });
 });
+
+describe("Failover after streamed output", () => {
+  it("does not retry another key once text has streamed to the user", async () => {
+    // A mid-stream overload is retryable, but the user already saw the first attempt's partial text;
+    // a retry would stream a second answer after it ("HelHello board").
+    const attemptsByKey: string[] = [];
+    const sse = (event: string, data: unknown): string =>
+      `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    const server = http.createServer((req, res) => {
+      attemptsByKey.push(String(req.headers["x-api-key"] ?? req.headers.authorization));
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(
+          sse("message_start", {
+            type: "message_start",
+            message: {
+              id: "msg_1",
+              type: "message",
+              role: "assistant",
+              model: "m",
+              content: [],
+              stop_reason: null,
+              usage: { input_tokens: 5, output_tokens: 0 },
+            },
+          }),
+        );
+        res.write(
+          sse("content_block_start", {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "text", text: "" },
+          }),
+        );
+        if (attemptsByKey.length === 1) {
+          res.write(
+            sse("content_block_delta", {
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "text_delta", text: "Hel" },
+            }),
+          );
+          res.end(
+            sse("error", { type: "error", error: { type: "overloaded_error", message: "Overloaded" } }),
+          );
+          return;
+        }
+        res.write(
+          sse("content_block_delta", {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text: "Hello board" },
+          }),
+        );
+        res.write(sse("content_block_stop", { type: "content_block_stop", index: 0 }));
+        res.write(
+          sse("message_delta", {
+            type: "message_delta",
+            delta: { stop_reason: "end_turn" },
+            usage: { output_tokens: 3 },
+          }),
+        );
+        res.end(sse("message_stop", { type: "message_stop" }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const registry = new ProviderRegistry([
+        {
+          id: "relay",
+          name: "Relay",
+          wireApi: "anthropic-messages",
+          baseUrl: `http://127.0.0.1:${port}`,
+          apiKeys: ["key-1", "key-2"],
+        },
+      ]);
+      const router = new ModelRouter({
+        registry,
+        transport: new OfficialSdkTransport({ registry, env: {} }),
+        routing: { default: { provider: "relay", model: "m" } },
+      });
+      const streamed: string[] = [];
+      await expect(
+        router.completeForRole("lead", {
+          system: "sys",
+          tools: [],
+          history: [{ role: "user", blocks: [{ type: "text", text: "hi" }] }],
+          onDelta: (d) => streamed.push(d.text),
+        }),
+      ).rejects.toThrow(/Overloaded/);
+      expect(streamed.join("")).toBe("Hel");
+      expect(attemptsByKey).toHaveLength(1);
+      expect(attemptsByKey[0]).toContain("key-1");
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});

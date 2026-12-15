@@ -91,8 +91,12 @@ export function parseAgentProfileMarkdown(
   const rawMode = scalar(meta.mode);
   const mode: AgentMode = rawMode === "primary" ? "primary" : "subagent";
   const model = scalar(meta.model) || "inherit";
-  const rawReadOnly = scalar(meta.readOnly) || scalar(meta.read_only);
-  const readOnly = rawReadOnly ? rawReadOnly.toLowerCase() === "true" : mode === "subagent";
+  const rawReadOnly = (scalar(meta.readOnly) || scalar(meta.read_only)).toLowerCase();
+  if (rawReadOnly && rawReadOnly !== "true" && rawReadOnly !== "false") {
+    // Reading an unknown value as false would hand a meant-read-only subagent the shell and mutating tools.
+    throw new Error(`Agent profile "${fallbackName}" readOnly must be true or false, got "${rawReadOnly}".`);
+  }
+  const readOnly = rawReadOnly ? rawReadOnly === "true" : mode === "subagent";
   const rawMaxTurns = Number.parseInt(scalar(meta.maxTurns) || scalar(meta.max_turns) || "", 10);
   const maxTurns = Number.isFinite(rawMaxTurns) && rawMaxTurns > 0 ? rawMaxTurns : 8;
 

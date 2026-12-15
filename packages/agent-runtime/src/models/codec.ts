@@ -730,7 +730,8 @@ function extractAnthropicUsage(raw: unknown): TokenUsage | undefined {
   const cacheReadTokens = asNumber(u.cache_read_input_tokens);
   const cacheCreationTokens = asNumber(u.cache_creation_input_tokens);
   return {
-    inputTokens: inputTokens ?? 0,
+    // Anthropic's input_tokens counts only tokens after the last cache breakpoint; the prompt total adds cache reads and writes.
+    inputTokens: (inputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheCreationTokens ?? 0),
     outputTokens: outputTokens ?? 0,
     ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
     ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
@@ -781,9 +782,11 @@ function extractGeminiUsage(raw: unknown): TokenUsage | undefined {
   if (inputTokens === undefined && outputTokens === undefined) return undefined;
   const cacheReadTokens = asNumber(u.cachedContentTokenCount);
   const reasoningTokens = asNumber(u.thoughtsTokenCount);
+  const toolUsePromptTokens = asNumber(u.toolUsePromptTokenCount);
   return {
-    inputTokens: inputTokens ?? 0,
-    outputTokens: outputTokens ?? 0,
+    // Gemini reports tool-use prompt and thought tokens beside, not inside, prompt and candidate counts.
+    inputTokens: (inputTokens ?? 0) + (toolUsePromptTokens ?? 0),
+    outputTokens: (outputTokens ?? 0) + (reasoningTokens ?? 0),
     ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
     ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
   };

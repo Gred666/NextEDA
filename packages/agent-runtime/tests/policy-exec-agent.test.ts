@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -290,23 +291,38 @@ describe("LeadEngineerAgent and clean-context independent review", () => {
 });
 
 describe("Local command output on Windows", () => {
-  it.runIf(process.platform === "win32")(
-    "decodes Chinese output from Python and cmd builtins as UTF-8 under a GBK system locale",
-    async () => {
-      const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-exec-utf8-"));
-      try {
-        const py = await execProjectCommand(new PolicyEngine(), {
-          projectRoot: dir,
-          command: `python -c "print('电阻 R1')"`,
-        });
-        expect(py.stdout.trim()).toBe("电阻 R1");
-        const echo = await execProjectCommand(new PolicyEngine(), { projectRoot: dir, command: "echo 电容" });
-        expect(echo.stdout.trim()).toBe("电容");
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    },
-  );
+  // Commands run in a hidden console that uses the system OEM code page, as chcp.com reports there.
+  const hiddenConsoleCodePage =
+    process.platform === "win32"
+      ? Number(
+          /(\d+)\s*$/.exec(execFileSync("chcp.com", { windowsHide: true, encoding: "latin1" }).trim())?.[1],
+        )
+      : Number.NaN;
+
+  it.runIf(process.platform === "win32")("decodes Chinese output from Python as UTF-8", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-exec-utf8-"));
+    try {
+      const py = await execProjectCommand(new PolicyEngine(), {
+        projectRoot: dir,
+        // "µ" has no GBK or cp1252 byte, so without UTF-8 stdio Python dies with UnicodeEncodeError.
+        command: `python -c "print('电阻 R1 4.7µF')"`,
+      });
+      expect(py.stdout.trim()).toBe("电阻 R1 4.7µF");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Only a Chinese system code page can encode the text at all; elsewhere cmd writes "??".
+  it.runIf(hiddenConsoleCodePage === 936)("decodes cmd builtin output written in GBK", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-exec-gbk-"));
+    try {
+      const echo = await execProjectCommand(new PolicyEngine(), { projectRoot: dir, command: "echo 电容" });
+      expect(echo.stdout.trim()).toBe("电容");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("Host baton check before local commands", () => {
@@ -363,6 +379,82 @@ describe("Host baton check before local commands", () => {
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
+    }
+  });
+});
+
+describe("Decision card for host tools", () => {
+  it("shows the tool arguments the user is approving", async () => {
+    // Approving "workspace_promote_workcopy" without seeing runId / expectedEpoch is approving blind.
+    const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-card-"));
+    try {
+      const cards: DecisionCardRequest[] = [];
+      let step = 0;
+      const transport: ModelTransport = {
+        async complete(): Promise<AssistantMessage> {
+          step++;
+          if (step === 1) {
+            return {
+              role: "assistant",
+              origin: "anthropic",
+              blocks: [
+                {
+                  type: "tool_call",
+                  id: "p1",
+                  name: "workspace_promote_workcopy",
+                  arguments: { runId: "run-7", expectedEpoch: 3 },
+                },
+              ],
+            };
+          }
+          return { role: "assistant", origin: "anthropic", blocks: [{ type: "text", text: "done" }] };
+        },
+      };
+      const host: HostMcpGateway = {
+        listTools: async () => [
+          {
+            name: "workspace_promote_workcopy",
+            description: "promote",
+            input_schema: { type: "object" },
+            annotations: { destructiveHint: true },
+          },
+        ],
+        callTool: async () => ({ isError: false, text: "{}" }),
+        listResources: async () => [],
+        readResource: async () => "",
+        close: async () => {},
+      };
+      const agent = new LeadEngineerAgent({
+        projectRoot: dir,
+        target: { provider: "anthropic", model: "claude-sonnet-4-6", effort: "medium" },
+        transport,
+        policy: new PolicyEngine({
+          approvalHandler: async (card) => {
+            cards.push(card);
+            return { approved: false, reason: "no" };
+          },
+        }),
+        host,
+      });
+      await agent.runTurn("Promote it");
+      expect(cards).toHaveLength(1);
+      expect(cards[0]?.summary).toContain('"runId":"run-7"');
+      expect(cards[0]?.summary).toContain('"expectedEpoch":3');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Working directory containment", () => {
+  it("accepts a project folder whose name starts with two dots and still rejects the parent", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-cwd-"));
+    try {
+      mkdirSync(path.join(dir, "..rev-b"));
+      expect(resolveContainedCwd(dir, "..rev-b")).toBe(path.join(realpathSync(dir), "..rev-b"));
+      expect(() => resolveContainedCwd(dir, "..")).toThrow(/escapes project root/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

@@ -194,11 +194,20 @@ export class JsonlSessionStore {
     appendFileSync(this.filePath, `${JSON.stringify(record)}\n`, "utf8");
   }
 
-  /** Cut an unterminated last line left by an interrupted append so the next record starts on its own line. */
+  /**
+   * Make the next record start on its own line after an interrupted append: a complete last record
+   * (which load() counts) only gets its newline, a partial one is cut.
+   */
   private dropTornTail(): void {
     const bytes = readFileSync(this.filePath);
     if (bytes[bytes.length - 1] === 0x0a) return;
-    truncateSync(this.filePath, bytes.lastIndexOf(0x0a) + 1);
+    const tailStart = bytes.lastIndexOf(0x0a) + 1;
+    try {
+      JSON.parse(bytes.subarray(tailStart).toString("utf8"));
+      appendFileSync(this.filePath, "\n", "utf8");
+    } catch {
+      truncateSync(this.filePath, tailStart);
+    }
   }
 }
 

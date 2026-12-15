@@ -180,6 +180,19 @@ export class ModelRouter implements ModelTransport {
       }
     }
 
+    // Deltas already shown to the user cannot be taken back, so a later attempt would print a second answer after them.
+    let streamed = false;
+    const userOnDelta = baseInput.onDelta;
+    const attemptInput: ModelTurnInput = userOnDelta
+      ? {
+          ...baseInput,
+          onDelta: (delta) => {
+            streamed = true;
+            userOnDelta(delta);
+          },
+        }
+      : baseInput;
+
     let lastError: unknown;
     for (let i = 0; i < candidates.length; i++) {
       const candidate = candidates[i] as RouteTarget;
@@ -239,10 +252,10 @@ export class ModelRouter implements ModelTransport {
         });
 
         try {
-          return await this.transport.complete({ ...baseInput, target });
+          return await this.transport.complete({ ...attemptInput, target });
         } catch (err) {
           lastError = err;
-          if (baseInput.signal?.aborted || isAbortError(err) || !isRetryableProviderError(err)) {
+          if (streamed || baseInput.signal?.aborted || isAbortError(err) || !isRetryableProviderError(err)) {
             throw err;
           }
         }

@@ -16,6 +16,7 @@ import { ModelRouter, type RouteEvent } from "../src/models/router.js";
 import type { AssistantMessage, ModelTurnInput } from "../src/models/types.js";
 import { PolicyEngine } from "../src/policy.js";
 import { AgentProfileRegistry, parseAgentProfileMarkdown } from "../src/profiles.js";
+import { JsonlSessionStore } from "../src/session.js";
 
 describe("Declarative Markdown AgentProfileRegistry (project > user > pack > builtin)", () => {
   it("parses frontmatter, preserves nested namespacing, and applies override precedence", () => {
@@ -525,5 +526,84 @@ describe("Agent profile frontmatter follows YAML semantics", () => {
     expect(folded.description).toBe("Use when: a part number needs its datasheet limits checked");
     expect(folded.tools).toEqual(["pack_read"]);
     expect(folded.systemPrompt).toBe("Read datasheets.");
+  });
+});
+
+describe("Agent profile readOnly must be unambiguous", () => {
+  it("rejects a readOnly value that is neither true nor false instead of granting write access", () => {
+    // YAML 1.2 reads `yes` / `on` as strings; treating them as false would hand a meant-read-only
+    // subagent the local shell and mutating host tools.
+    for (const value of ["yes", "on", "1", "readonly"]) {
+      expect(() =>
+        parseAgentProfileMarkdown(
+          `---\nname: x\nmode: subagent\nreadOnly: ${value}\n---\nBody`,
+          "x",
+          "project",
+        ),
+      ).toThrow(/readOnly/);
+    }
+    expect(
+      parseAgentProfileMarkdown('---\nmode: subagent\nread_only: "False"\n---\nB', "y", "project").readOnly,
+    ).toBe(false);
+  });
+});
+
+describe("Subagent token usage", () => {
+  it("adds delegated subagent usage to the lead total and the persisted session", async () => {
+    // A reviewer on a second vendor costs real tokens; leaving them out under-reports the session's cost.
+    const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-sub-usage-"));
+    try {
+      const profiles = new AgentProfileRegistry();
+      let call = 0;
+      const transport: ModelTransport = {
+        async complete(): Promise<AssistantMessage> {
+          call++;
+          if (call === 1) {
+            return {
+              role: "assistant",
+              origin: "anthropic",
+              usage: { inputTokens: 100, outputTokens: 10 },
+              blocks: [
+                {
+                  type: "tool_call",
+                  id: "d1",
+                  name: DELEGATE_SUBAGENT_TOOL_NAME,
+                  arguments: { agent: "reviewer", brief: "Review the BOM." },
+                },
+              ],
+            };
+          }
+          if (call === 2) {
+            return {
+              role: "assistant",
+              origin: "anthropic",
+              usage: { inputTokens: 40, outputTokens: 4 },
+              blocks: [{ type: "text", text: "BOM ok." }],
+            };
+          }
+          return {
+            role: "assistant",
+            origin: "anthropic",
+            usage: { inputTokens: 200, outputTokens: 20 },
+            blocks: [{ type: "text", text: "Done." }],
+          };
+        },
+      };
+      const store = new JsonlSessionStore(dir, "s1");
+      const lead = new LeadEngineerAgent({
+        projectRoot: dir,
+        target: { provider: "anthropic", model: "claude-sonnet", effort: "medium" },
+        transport,
+        policy: new PolicyEngine(),
+        profiles,
+        sessionStore: store,
+      });
+      await lead.runTurn("Check the BOM.");
+      const expected = { inputTokens: 340, outputTokens: 34 };
+      expect(lead.getTotalUsage()).toEqual(expected);
+      expect(new JsonlSessionStore(dir, "s1").load().totalUsage).toEqual(expected);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

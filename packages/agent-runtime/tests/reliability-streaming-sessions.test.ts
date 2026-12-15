@@ -68,6 +68,49 @@ afterEach(async () => {
 });
 
 describe("4-provider usage accounting & optional Anthropic Prompt Cache breakpoints", () => {
+  it("reports the same totals for the same request on every vendor", () => {
+    // One 1000-token prompt with 800 tokens served from cache, 100 visible + 40 reasoning output tokens,
+    // expressed in each vendor's own usage shape. Summing usage across a failover must not mix definitions.
+    const expected = { inputTokens: 1000, outputTokens: 140, cacheReadTokens: 800 };
+    const ant = decodeAnthropicResponse({
+      content: [{ type: "text", text: "ok" }],
+      usage: { input_tokens: 200, cache_read_input_tokens: 800, output_tokens: 140 },
+    }).usage;
+    const oai = decodeOpenAiResponse({
+      output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }],
+      usage: {
+        input_tokens: 1000,
+        output_tokens: 140,
+        input_tokens_details: { cached_tokens: 800 },
+        output_tokens_details: { reasoning_tokens: 40 },
+      },
+    }).usage;
+    const cc = decodeChatCompletionsResponse(
+      {
+        choices: [{ message: { content: "ok" } }],
+        usage: {
+          prompt_tokens: 1000,
+          completion_tokens: 140,
+          prompt_tokens_details: { cached_tokens: 800 },
+          completion_tokens_details: { reasoning_tokens: 40 },
+        },
+      },
+      "deepseek",
+    ).usage;
+    const gem = decodeGeminiResponse({
+      candidates: [{ content: { parts: [{ text: "ok" }] } }],
+      usageMetadata: {
+        promptTokenCount: 1000,
+        cachedContentTokenCount: 800,
+        candidatesTokenCount: 100,
+        thoughtsTokenCount: 40,
+      },
+    }).usage;
+    for (const usage of [ant, oai, cc, gem]) {
+      expect(usage).toMatchObject(expected);
+    }
+  });
+
   it("extracts usage across all 4 wire decoders without altering responses lacking usage", () => {
     const ant = decodeAnthropicResponse({
       content: [{ type: "text", text: "ok" }],
@@ -78,8 +121,9 @@ describe("4-provider usage accounting & optional Anthropic Prompt Cache breakpoi
         cache_creation_input_tokens: 200,
       },
     });
+    // Normalized: inputTokens is the whole prompt (Anthropic adds cache reads/writes), outputTokens includes thoughts.
     expect(ant.usage).toEqual({
-      inputTokens: 1200,
+      inputTokens: 2300,
       outputTokens: 340,
       cacheReadTokens: 900,
       cacheCreationTokens: 200,
@@ -131,7 +175,7 @@ describe("4-provider usage accounting & optional Anthropic Prompt Cache breakpoi
     });
     expect(gem.usage).toEqual({
       inputTokens: 600,
-      outputTokens: 110,
+      outputTokens: 165,
       cacheReadTokens: 400,
       reasoningTokens: 55,
     });
@@ -888,7 +932,7 @@ describe("Verifier Round 2 regression suite: streaming, abort, session integrity
       },
       { type: "text", text: "Rail OK." },
     ]);
-    expect(antReply.usage).toEqual({ inputTokens: 120, outputTokens: 35, cacheReadTokens: 80 });
+    expect(antReply.usage).toEqual({ inputTokens: 200, outputTokens: 35, cacheReadTokens: 80 });
 
     // 2. OpenAI Responses SSE streaming + response.failed surfacing
     const oaiDeltas: StreamDelta[] = [];
@@ -980,7 +1024,7 @@ describe("Verifier Round 2 regression suite: streaming, abort, session integrity
       arguments: {},
       sig: "GEM-SIG-FC",
     });
-    expect(gemReply.usage).toEqual({ inputTokens: 300, outputTokens: 40, reasoningTokens: 15 });
+    expect(gemReply.usage).toEqual({ inputTokens: 300, outputTokens: 55, reasoningTokens: 15 });
 
     const gemNonStream = decodeGeminiResponse({
       candidates: [
@@ -1706,6 +1750,27 @@ describe("JSONL session survives a torn final record", () => {
     writeFileSync(store.filePath, '{"seq":9,"kind":"usa', { flag: "a" });
     new JsonlSessionStore(dir, "torn").appendUsage("anthropic", "m", { inputTokens: 1, outputTokens: 2 });
     expect(new JsonlSessionStore(dir, "torn").load().totalUsage).toEqual({ inputTokens: 1, outputTokens: 2 });
+  });
+
+  it("keeps a complete last record that only lacks its newline", () => {
+    // load() already counts such a record; the first append must not cut it away.
+    const dir = makeTempDir();
+    const store = new JsonlSessionStore(dir, "nolf");
+    store.appendMessage({ role: "user", blocks: [{ type: "text", text: "one" }] });
+    const complete = {
+      seq: 2,
+      ts: "2026-12-15T00:00:00.000Z",
+      kind: "message",
+      message: { role: "assistant", origin: "anthropic", blocks: [{ type: "text", text: "two" }] },
+    };
+    writeFileSync(store.filePath, JSON.stringify(complete), { flag: "a" });
+
+    const reopened = new JsonlSessionStore(dir, "nolf");
+    expect(reopened.load().history).toHaveLength(2);
+    reopened.appendMessage({ role: "user", blocks: [{ type: "text", text: "three" }] });
+    expect(
+      new JsonlSessionStore(dir, "nolf").load().history.map((m) => (m.blocks[0] as { text: string }).text),
+    ).toEqual(["one", "two", "three"]);
   });
 
   it("still rejects a corrupt record in the middle of the file", () => {
