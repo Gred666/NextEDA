@@ -8,6 +8,7 @@
 //!   drift-verified minor-version compatibility, and dual semantic + visual diff output.
 
 use crate::diff::compute_semantic_diff;
+use crate::process::DriftCacheEntry;
 use crate::{Adapter, AdapterError, Change, CompatibilityStatus, Observation};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::EvidenceSource;
@@ -28,8 +29,9 @@ pub struct JlcedaMcpServer {
     cli_override: Option<Arc<PathBuf>>,
     tools: Arc<Vec<Tool>>,
     /// Serializes CLI-backed tool dispatches within this server process so concurrent
-    /// MCP requests cannot collide on the same local JLCEDA daemon or workcopy.
-    cli_lock: Arc<Mutex<()>>,
+    /// MCP requests cannot collide on the same local JLCEDA daemon or workcopy. It also holds
+    /// the API comparison of a newer CLI build so each tool call does not rescan for a minute.
+    cli_lock: Arc<Mutex<Option<DriftCacheEntry>>>,
 }
 
 impl JlcedaMcpServer {
@@ -37,7 +39,7 @@ impl JlcedaMcpServer {
         Self {
             cli_override: cli_override.map(Arc::new),
             tools: Arc::new(Self::tools_catalog()),
-            cli_lock: Arc::new(Mutex::new(())),
+            cli_lock: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -167,7 +169,7 @@ impl JlcedaMcpServer {
             }));
         }
 
-        let _guard = self
+        let mut drift_cache = self
             .cli_lock
             .lock()
             .map_err(|_| anyhow!("JLCEDA CLI mutex poisoned after worker panic"))?;
@@ -184,7 +186,7 @@ impl JlcedaMcpServer {
             }
             "jlceda_probe" => {
                 reject_unknown_keys(&args, &[])?;
-                let cli = Adapter::connect_ephemeral(exe)?;
+                let cli = Adapter::connect_ephemeral_cached(exe, &mut drift_cache)?;
                 Ok(json!({
                     "source": EvidenceSource::Tool,
                     "build": cli.build(),
@@ -196,7 +198,7 @@ impl JlcedaMcpServer {
                 reject_unknown_keys(&args, &["workcopyManifest", "board"])?;
                 let manifest = required_str(&args, "workcopyManifest")?;
                 let board = optional_str(&args, "board")?;
-                let mut cli = Adapter::connect_ephemeral(exe)?;
+                let mut cli = Adapter::connect_ephemeral_cached(exe, &mut drift_cache)?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
                 // Single checked read provides snapshot, revision, and provenance digest together.
                 let obs = cli.observe(&project)?;
@@ -214,7 +216,7 @@ impl JlcedaMcpServer {
                 reject_unknown_keys(&args, &["workcopyManifest", "board"])?;
                 let manifest = required_str(&args, "workcopyManifest")?;
                 let board = optional_str(&args, "board")?;
-                let mut cli = Adapter::connect_ephemeral(exe)?;
+                let mut cli = Adapter::connect_ephemeral_cached(exe, &mut drift_cache)?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
                 let checks = cli.check_design(&project)?;
                 Ok(json!({
@@ -240,7 +242,7 @@ impl JlcedaMcpServer {
                 .context("invalid JLCEDA changes array")?;
                 let render_dir = optional_str(&args, "renderDir")?;
 
-                let mut cli = Adapter::connect_ephemeral(exe)?;
+                let mut cli = Adapter::connect_ephemeral_cached(exe, &mut drift_cache)?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
                 // Validate renderDir (and both before/after subdirs) BEFORE touching disk or dispatching writes.
                 if let Some(dir) = render_dir {
@@ -299,7 +301,7 @@ impl JlcedaMcpServer {
                 let manifest = required_str(&args, "workcopyManifest")?;
                 let board = optional_str(&args, "board")?;
                 let output_dir = required_str(&args, "outputDir")?;
-                let mut cli = Adapter::connect_ephemeral(exe)?;
+                let mut cli = Adapter::connect_ephemeral_cached(exe, &mut drift_cache)?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
                 let exported_dir = cli.export(&project, Path::new(output_dir))?;
                 Ok(json!({
@@ -316,7 +318,7 @@ impl JlcedaMcpServer {
                 let manifest = required_str(&args, "workcopyManifest")?;
                 let board = optional_str(&args, "board")?;
                 let output_dir = required_str(&args, "outputDir")?;
-                let mut cli = Adapter::connect_ephemeral(exe)?;
+                let mut cli = Adapter::connect_ephemeral_cached(exe, &mut drift_cache)?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
                 let visuals = cli.render_visuals(&project, Path::new(output_dir))?;
                 Ok(json!({

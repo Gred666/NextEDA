@@ -30,6 +30,13 @@ pub enum CompatibilityStatus {
     },
 }
 
+/// Static API comparison of one CLI executable, keyed by its path and `--help` header.
+#[derive(Debug, Clone)]
+pub(crate) struct DriftCacheEntry {
+    key: (PathBuf, String),
+    drift: ApiDrift,
+}
+
 /// Official JLCEDA Pro CLI adapter.
 /// In Layer 2 MCP mode (`connect_ephemeral`), runtime temp state is ephemeral so Rust `nexteda-host`
 /// remains the single owner of workspace locks, `.nexteda/workcopy/`, and audit logs.
@@ -303,17 +310,30 @@ impl Adapter {
     /// Connect for host-managed Layer 2 MCP sessions without creating duplicate `adapter.lock`
     /// or `transactions.jsonl` files in the user's project.
     pub fn connect_ephemeral(executable: Option<&Path>) -> Result<Self> {
+        Self::connect_ephemeral_cached(executable, &mut None)
+    }
+
+    /// Like `connect_ephemeral`, but reuses the static API comparison of a newer build while the
+    /// same executable reports the same header: the full scan takes about a minute per connect.
+    pub(crate) fn connect_ephemeral_cached(
+        executable: Option<&Path>,
+        drift_cache: &mut Option<DriftCacheEntry>,
+    ) -> Result<Self> {
         let (cli, header) = Self::open_cli_ephemeral(executable)?;
-        Self::finish_connect(cli, header)
+        Self::finish_connect(cli, header, drift_cache)
     }
 
     /// Probe the editor and acquire exclusive ownership of this adapter state.
     pub fn connect(state: &Path, executable: Option<&Path>) -> Result<Self> {
         let (cli, header) = Self::open_cli(state, executable)?;
-        Self::finish_connect(cli, header)
+        Self::finish_connect(cli, header, &mut None)
     }
 
-    fn finish_connect(mut cli: Self, header: String) -> Result<Self> {
+    fn finish_connect(
+        mut cli: Self,
+        header: String,
+        drift_cache: &mut Option<DriftCacheEntry>,
+    ) -> Result<Self> {
         if cli.build == TESTED {
             cli.compatibility = CompatibilityStatus::ExactMatch {
                 build: cli.build.clone(),
@@ -329,9 +349,20 @@ impl Adapter {
                 "CLI {} has breaking API drift against reviewed baseline {TESTED}",
                 cli.build
             );
-            let drift = cli
-                .api_drift(header, false)
-                .with_context(|| format!("{refusal}; full static API comparison failed"))?;
+            let key = (cli.executable.clone(), header);
+            let drift = match drift_cache {
+                Some(entry) if entry.key == key => entry.drift.clone(),
+                _ => {
+                    let drift = cli
+                        .api_drift(key.1.clone(), false)
+                        .with_context(|| format!("{refusal}; full static API comparison failed"))?;
+                    *drift_cache = Some(DriftCacheEntry {
+                        key,
+                        drift: drift.clone(),
+                    });
+                    drift
+                }
+            };
             if drift.is_breaking() {
                 bail!(
                     "{refusal}: {} changed signatures, {} unavailable classes, {} unlisted items",

@@ -604,3 +604,102 @@ fn main() {
     client.shutdown()?;
     Ok(())
 }
+
+#[test]
+fn newer_build_api_scan_runs_once_per_server_not_per_tool_call() -> Result<()> {
+    // The full static `doc api` comparison of a newer build takes about a minute on the real CLI;
+    // repeating it on every tool call outlasts common MCP client request timeouts (60 s).
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let resp_dir = root.join("responses");
+    std::fs::create_dir_all(&resp_dir)?;
+    let log_file = root.join("calls.log");
+    let baseline: Value = serde_json::from_str(include_str!("../templates/v1/api.json"))?;
+    let types: Vec<Value> = baseline["catalog"]
+        .as_array()
+        .context("catalog")?
+        .iter()
+        .map(|name| json!({ "name": name }))
+        .collect();
+    std::fs::write(
+        resp_dir.join("doc__api.json"),
+        json!({ "ok": true, "value": { "types": types } }).to_string(),
+    )?;
+    for (owner, methods) in baseline["classes"].as_object().context("classes")? {
+        let rows: Vec<Value> = methods
+            .as_array()
+            .context("methods")?
+            .iter()
+            .map(|m| json!({ "name": m }))
+            .collect();
+        std::fs::write(
+            resp_dir.join(format!("doc__api__--class-name__{owner}.json")),
+            json!({ "ok": true, "value": { "methods": rows } }).to_string(),
+        )?;
+    }
+    for (sig_key, sig_val) in baseline["signatures"].as_object().context("signatures")? {
+        let (owner, method) = sig_key.split_once('.').context("signature key")?;
+        std::fs::write(
+            resp_dir.join(format!(
+                "doc__api__--class-name__{owner}__--method-name__{method}.json"
+            )),
+            json!({ "ok": true, "value": sig_val }).to_string(),
+        )?;
+    }
+    let mock = r####"
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let mut log = OpenOptions::new().create(true).append(true).open(r"__LOG__").unwrap();
+    writeln!(log, "{}", args.join(" ")).unwrap();
+    if args == ["--help"] {
+        println!("JLCEDA Pro 4.1.124.compat01");
+    } else if args == ["doctor"] {
+        println!("{}", r#"{"ok":true,"value":{"connected":true,"versionMatch":true,"bridgeVersion":"4.1.124.compat01","endpoint":"127.0.0.1:9011"}}"#);
+    } else if args == ["mode", "query"] {
+        println!("{}", r#"{"ok":true,"value":{"mode":"HALF_OFFLINE"}}"#);
+    } else if args == ["session", "list"] {
+        println!("{}", r#"{"ok":true,"value":[]}"#);
+    } else {
+        let key = args.join("__").replace(':', "_");
+        println!("{}", fs::read_to_string(Path::new(r"__RESP__").join(format!("{key}.json"))).unwrap());
+    }
+}
+"####
+        .replace("__LOG__", &log_file.to_string_lossy())
+        .replace("__RESP__", &resp_dir.to_string_lossy());
+    let exe = compile_mock_cli(&root, "mock_newer_build", &mock)?;
+
+    let mut client = McpClient::spawn_with_cli(Some(&exe))?;
+    client.init()?;
+    let doc_calls = || -> Result<usize> {
+        Ok(std::fs::read_to_string(&log_file)?
+            .lines()
+            .filter(|l| l.starts_with("doc "))
+            .count())
+    };
+    for round in 0..2 {
+        let probe = client.request(
+            "tools/call",
+            json!({ "name": "jlceda_probe", "arguments": {} }),
+        )?;
+        assert_eq!(probe["result"]["isError"], false, "{probe}");
+        assert_eq!(
+            probe["result"]["structuredContent"]["compatibility"]["status"],
+            "compatible_with_warning"
+        );
+        if round == 0 {
+            assert!(doc_calls()? > 0, "first call must scan the newer build");
+        }
+    }
+    let scans = std::fs::read_to_string(&log_file)?
+        .lines()
+        .filter(|l| *l == "doc api")
+        .count();
+    assert_eq!(scans, 1, "second tool call rescanned the API catalog");
+    client.shutdown()?;
+    Ok(())
+}
