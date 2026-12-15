@@ -4,7 +4,7 @@
   "name": "嘉立创基础工艺与硬件交付工作法",
   "version": "0.1.0",
   "kind": "pack",
-  "license": "Apache-2.0",
+  "license": "CC-BY-4.0",
   "files": [
     "process-capabilities.json",
     "skills/hardware-delivery.md"
