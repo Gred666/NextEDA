@@ -506,3 +506,24 @@ describe("Dynamic subagent delegation, clean context, read-only isolation, and m
     }
   });
 });
+
+describe("Agent profile frontmatter follows YAML semantics", () => {
+  it("keeps readOnly true when the line carries a YAML comment and reads block scalars", () => {
+    // A misread readOnly hands shell and mutating host tools to a subagent its author meant read-only.
+    const commented = parseAgentProfileMarkdown(
+      "---\nname: bom-check\nmode: subagent\nreadOnly: true # must never write\n---\nCheck the BOM.",
+      "bom-check",
+      "project",
+    );
+    expect(commented.readOnly).toBe(true);
+
+    const folded = parseAgentProfileMarkdown(
+      "---\nname: datasheet\ndescription: >\n  Use when: a part number needs\n  its datasheet limits checked\nmode: subagent\ntools:\n  - pack_read\n---\nRead datasheets.",
+      "datasheet",
+      "project",
+    );
+    expect(folded.description).toBe("Use when: a part number needs its datasheet limits checked");
+    expect(folded.tools).toEqual(["pack_read"]);
+    expect(folded.systemPrompt).toBe("Read datasheets.");
+  });
+});

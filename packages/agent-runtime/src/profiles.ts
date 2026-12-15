@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { parse as parseYaml } from "yaml";
 
 export type AgentMode = "primary" | "subagent";
 export type AgentProfileSource = "builtin" | "pack" | "user" | "project";
@@ -72,7 +73,7 @@ export function parseAgentProfileMarkdown(
   source: AgentProfileSource,
 ): AgentProfile {
   const normalized = markdown.replace(/\r\n/g, "\n");
-  let meta: Record<string, string | string[]> = {};
+  let meta: Record<string, unknown> = {};
   let body = normalized.trim();
 
   if (normalized.startsWith("---\n")) {
@@ -80,7 +81,7 @@ export function parseAgentProfileMarkdown(
     if (closingMatch) {
       const endIdx = 3 + closingMatch.index;
       const frontmatter = normalized.slice(4, endIdx);
-      meta = parseSimpleYamlFrontmatter(frontmatter);
+      meta = parseFrontmatter(frontmatter, fallbackName);
       body = normalized.slice(endIdx + closingMatch[0].length).trim();
     }
   }
@@ -225,66 +226,33 @@ function collectMarkdownFiles(root: string, rel: string): string[] {
   return out;
 }
 
-function parseSimpleYamlFrontmatter(raw: string): Record<string, string | string[]> {
-  const result: Record<string, string | string[]> = {};
-  let currentListKey: string | null = null;
-
-  for (const rawLine of raw.split("\n")) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
-
-    if (line.startsWith("- ") && currentListKey) {
-      const item = unquote(line.slice(2).trim());
-      const existing = result[currentListKey];
-      if (Array.isArray(existing)) {
-        existing.push(item);
-      } else {
-        result[currentListKey] = [item];
-      }
-      continue;
-    }
-
-    const colon = line.indexOf(":");
-    if (colon <= 0) {
-      currentListKey = null;
-      continue;
-    }
-    const key = line.slice(0, colon).trim();
-    const value = line.slice(colon + 1).trim();
-
-    if (value === "") {
-      result[key] = [];
-      currentListKey = key;
-    } else if (value.startsWith("[") && value.endsWith("]")) {
-      const items = value
-        .slice(1, -1)
-        .split(",")
-        .map((s) => unquote(s.trim()))
-        .filter((s) => s.length > 0);
-      result[key] = items;
-      currentListKey = null;
-    } else {
-      result[key] = unquote(value);
-      currentListKey = null;
-    }
+/** Frontmatter is real YAML (as in Claude Code / OpenCode agent files): comments, block scalars, and typed values. */
+function parseFrontmatter(raw: string, profileName: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = parseYaml(raw);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid YAML frontmatter in agent profile "${profileName}": ${msg}`);
   }
-  return result;
-}
-
-function unquote(value: string): string {
-  if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-    return value.slice(1, -1);
+  if (parsed === null || parsed === undefined) {
+    return {};
   }
-  return value;
+  if (typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`Agent profile "${profileName}" frontmatter must be a YAML mapping.`);
+  }
+  return parsed as Record<string, unknown>;
 }
 
-function scalar(value: string | string[] | undefined): string {
-  return typeof value === "string" ? value.trim() : "";
+function scalar(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (typeof value === "boolean" || typeof value === "number") return String(value);
+  return "";
 }
 
-function listValue(value: string | string[] | undefined): string[] | undefined {
+function listValue(value: unknown): string[] | undefined {
   if (Array.isArray(value)) {
-    return value.filter((v) => v.length > 0);
+    return value.map(scalar).filter((v) => v.length > 0);
   }
   if (typeof value === "string" && value.trim().length > 0) {
     return value

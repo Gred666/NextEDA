@@ -45,6 +45,13 @@
 | 提示缓存与上下文压缩 | Anthropic [*Effective Context Engineering*](https://www.anthropic.com/engineering/effective-context-engineering) | 此前 Anthropic 请求含 `0` 个 `cache_control` 断点（长对话冷缓存单次可达 10× 成本）、4 家解码器全部丢弃 `usage`、Doom-Loop 空转耗尽 12/12 步 | **采用**：① 4 家全量保留 `usage`；② `promptCache: true` 时在 `system` / 末尾 `tool` / 末尾用户消息打 `ephemeral` 断点（默认关，零破坏 T1）；③ 两阶段压缩（Tool-Result Clearing + 摘要 Compaction，严守 C1 配对）；④ 连续 3 次同参同错 Doom-Loop 熔断 |
 | 本机命令安全边界 | Claude Code `sandbox-runtime` / Codex CLI / E7 对抗复现 | E7 实测 8 条单行绕过正则（`iwr`/`irm`/`ri`/`sc`/`pathlib.unlink`/`http.client`/`fs.writeFileSync`）与 1 条引号内误报（`print('check payment rail')`） | **诚实定性**：正则仅作受信任仓库下的防误触护栏（修掉引号误报并补常见别名），绝不冒充安全边界；不可信/只读模式直接从工具列表移除 `exec_project_command`；执行前联动查询宿主 `workspace_status`，`user_editing` / `readonly` 直接拦截；Windows 侧纯 Node 暂以 `AbortSignal` + 等待 `taskkill /t /f` 回收进程树（Win32 Job Object 需原生 FFI，留待 Rust 宿主层按需承载） |
 
+### 5. 角色文件 Frontmatter 解析（2026-12-15 审查补充）
+
+| 候选 | 版本 / 许可证 | 实测 | 结论 |
+| --- | --- | --- | --- |
+| 手写逐行解析（初版） | — | `readOnly: true # must never write` 解析成 `readOnly=false`，子 Agent 因此拿到本机 shell 与可写宿主工具；`description: >` 多行块解析成字面量 `">"`，块内的 `Use when:` 被当成新键 | 不采用 |
+| [`yaml`](https://github.com/eemeli/yaml) | `2.9.1`，ISC，零运行时依赖，2026-09 仍在发版 | 上述两例分别得到 `true` 与折叠后的整句；Claude Code / OpenCode 的角色文件本身就是标准 YAML | **采用**；Frontmatter 不是 YAML 映射或语法错误时，抛出带角色名的错误，不静默丢字段 |
+
 ## 模块结构
 
 - `src/models/types.ts` 与 `src/models/codec.ts`：中立多轮对话格式、`TokenUsage`、`StreamDelta`、`ToolAnnotations` 与 **4 条线路协议**（Anthropic Messages 含可选 `promptCache` 断点、OpenAI Responses、OpenAI Chat Completions 含 `reasoning_content` 回放与 `extraBody`、Gemini `generateContent`），4 家解码器完整提取 `usage` / `usageMetadata` 并守住 T1 全部不变量。
@@ -52,10 +59,10 @@
 - `src/models/router.ts`：`ModelRouter`，开放 `default` + `overrides` + `parseModelSpec("provider/model#effort")` 路由，执行「同厂商多 Key 轮询 → 有序回退链」两级容错（遇到 `AbortError` 立即停止不烧链），严格隔离跨厂商凭据/端点/头，多模态长度按块估算。
 - `src/profiles.ts`：`AgentProfileRegistry` 与 Markdown/YAML Frontmatter 解析器，按 `project > user > pack > builtin` 发现任意自定义角色。
 - `src/models/client.ts`：`OfficialSdkTransport`，按 `wireApi` 直连 4 条官方 SDK，完整支持原生 SSE 流式（`onDelta`）与 `AbortSignal` 取消。
-- `src/session.ts`：`JsonlSessionStore`（追加式 `.nexteda/sessions/<id>.jsonl`，500 轮重载 `< 5 ms`）与两阶段上下文压缩 `compactHistory`（Tool-Result Clearing + Summary Compaction）。
-- `src/policy.ts` 与 `src/exec.ts`：项目目录本机命令执行器（路径防逃逸、UTF-8 边界字节上限、`AbortSignal` 与超时等待进程树回收）+ 四类副作用护栏（诚实定位为防误触护栏，去引号防误报）+ 只读/不可信模式彻底停用本机 shell。
+- `src/session.ts`：`JsonlSessionStore`（追加式 `.nexteda/sessions/<id>.jsonl`，500 轮重载 `< 5 ms`；追加中途崩溃留下的未换行末行在读取时跳过，本实例第一次追加前截掉，文件中间的坏行仍报错）与两阶段上下文压缩 `compactHistory`（Tool-Result Clearing + Summary Compaction）。
+- `src/policy.ts` 与 `src/exec.ts`：项目目录本机命令执行器（路径防逃逸、UTF-8 边界字节上限、`AbortSignal` 与超时等待进程树回收；子进程设 `PYTHONIOENCODING=utf-8`，Windows 上输出不是合法 UTF-8 时按 `chcp` 报告的控制台代码页解码，中文系统下 `dir`、`echo`、PowerShell 输出不再乱码）+ 四类副作用护栏（诚实定位为防误触护栏，去引号防误报）+ 只读/不可信模式彻底停用本机 shell。
 - `src/mcp-client.ts`：`StdioMcpClient`，通过标准 MCP stdio 对接 `nexteda-host` 并透传工具 `annotations`。
-- `src/agent.ts`：`LeadEngineerAgent`（接入 `ModelRouter`、累计 `TokenUsage`、流式与 `AbortSignal` 取消且保持 C1 配对、Doom-Loop 熔断、JSONL 跨天会话与自动压缩、只读模式隐藏 shell、执行前查询宿主 `user_editing` 球权、动态委派子 Agent）与通用空白上下文执行器 `runSubAgent`。
+- `src/agent.ts`：`LeadEngineerAgent`（接入 `ModelRouter`、累计 `TokenUsage`、流式与 `AbortSignal` 取消且保持 C1 配对、Doom-Loop 熔断、JSONL 跨天会话与自动压缩、只读模式隐藏 shell、执行前查询宿主球权：只有宿主明确报告 `host_controlled` 才放行脚本，`workspace_status` 报错、抛异常或缺 `handoverMode` 一律拦截、动态委派子 Agent）与通用空白上下文执行器 `runSubAgent`。
 
 ## 验证命令与已/未验证边界
 
