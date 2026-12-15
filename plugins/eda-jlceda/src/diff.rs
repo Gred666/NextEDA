@@ -1,5 +1,7 @@
 //! Semantic structural board diff over checked native JLCEDA readback snapshots.
-//! Produces designator/value/footprint/placement/net/via deltas for Decision Cards alongside visual renders.
+//! Produces designator, supplier part, placement, net and via deltas for Decision Cards alongside
+//! visual renders. `common.js` snapshots carry no value or footprint field: a value or footprint swap
+//! shows up as a `supplier_part` change.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -77,21 +79,12 @@ pub fn compute_semantic_diff(before: &Value, after: &Value) -> SemanticBoardDiff
     let (parts_added, parts_removed, parts_modified) = diff_entity_table(
         before.get("parts"),
         after.get("parts"),
-        &[
-            "supplier_part",
-            "supplier",
-            "subPart",
-            "value",
-            "footprint",
-            "name",
-            "x",
-            "y",
-        ],
+        &["supplier_part", "supplier", "subPart", "x", "y"],
     );
     let (placements_added, placements_removed, placements_modified) = diff_entity_table(
         before.get("placements"),
         after.get("placements"),
-        &["footprint", "x", "y", "layer", "rotation"],
+        &["x", "y", "layer", "rotation"],
     );
     let (schematic_nets_added, schematic_nets_removed, schematic_nets_modified) =
         diff_net_table(before.get("nets"), after.get("nets"));
@@ -294,8 +287,8 @@ mod tests {
     fn semantic_diff_captures_part_placement_net_and_via_deltas() {
         let before = json!({
             "parts": {
-                "R1": { "supplier_part": "C25804", "value": "10k", "footprint": "R0603" },
-                "C1": { "supplier_part": "C15849", "value": "100nF", "footprint": "C0603" }
+                "R1": { "supplier_part": "C25804", "x": 10 },
+                "C1": { "supplier_part": "C15849", "x": 20 }
             },
             "placements": {
                 "R1": { "x": 100, "y": 200, "layer": 1, "rotation": 0 }
@@ -306,8 +299,8 @@ mod tests {
         });
         let after = json!({
             "parts": {
-                "R1": { "supplier_part": "C23162", "value": "4.7k", "footprint": "R0603" },
-                "R2": { "supplier_part": "C23162", "value": "4.7k", "footprint": "R0603" }
+                "R1": { "supplier_part": "C23162", "x": 15 },
+                "R2": { "supplier_part": "C23162", "x": 30 }
             },
             "placements": {
                 "R1": { "x": 120, "y": 200, "layer": 2, "rotation": 90 }
@@ -323,7 +316,7 @@ mod tests {
         assert_eq!(diff.parts_removed, vec!["C1"]);
         assert_eq!(diff.parts_modified.len(), 1);
         assert_eq!(diff.parts_modified[0].id, "R1");
-        assert_eq!(diff.parts_modified[0].changes.len(), 2); // supplier_part + value
+        assert_eq!(diff.parts_modified[0].changes.len(), 2); // supplier_part + x
         assert_eq!(diff.placements_modified[0].changes.len(), 3); // x + layer + rotation
         assert_eq!(diff.schematic_nets_added, vec!["I2C_SCL"]);
         assert_eq!(diff.schematic_nets_modified[0].added_pins, vec!["R2.1"]);
