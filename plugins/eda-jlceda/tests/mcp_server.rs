@@ -466,9 +466,18 @@ fn main() {
         bad_magic["result"]["isError"], true,
         "corrupted PNG magic bytes must be rejected: {bad_magic}"
     );
+    assert_eq!(
+        std::fs::read_dir(&render_out)?.count(),
+        0,
+        "a rejected render must not leave the visuals it wrote before the bad one"
+    );
 
     std::fs::write(&state_file, "multipage_zip")?;
     let render_zip_out = root.join("renders_zip");
+    // A caller-chosen folder may already hold a file with the rendered name; keep it.
+    std::fs::create_dir_all(&render_zip_out)?;
+    let users_file = render_zip_out.join("schematic-svg.zip");
+    std::fs::write(&users_file, "user's own file")?;
     let good_zip = client.request(
         "tools/call",
         json!({
@@ -486,6 +495,7 @@ fn main() {
             .is_some_and(|p| p.ends_with("schematic-svg.zip")),
         "multi-page zip must keep .zip extension: {good_zip}"
     );
+    assert_eq!(std::fs::read_to_string(&users_file)?, "user's own file");
 
     // 4. jlceda_apply_changes rejects renderDir inside workcopy BEFORE edit is dispatched!
     std::fs::write(&state_file, "ok")?;

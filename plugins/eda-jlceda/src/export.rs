@@ -380,8 +380,9 @@ impl Adapter {
         Ok(dir.keep())
     }
 
-    /// Export rendered schematic SVG/PNG and optional PCB PDF via official JLCEDA CLI
-    /// into an output directory outside the project tree for Decision Card visual diff.
+    /// Export rendered schematic SVG/PNG and optional PCB PDF via official JLCEDA CLI into a new
+    /// `nexteda-render-*` folder under an output directory outside the project tree, so a render
+    /// never overwrites files already there and a failed one leaves nothing behind.
     pub fn render_visuals(&mut self, p: &Project, output_dir: &Path) -> Result<RenderArtifacts> {
         self.run_render_visuals(p, output_dir).map_err(|e| {
             let cause = port_failure(AdapterOperation::Render, &e, "render failed");
@@ -390,7 +391,7 @@ impl Adapter {
     }
 
     fn run_render_visuals(&mut self, p: &Project, output_dir: &Path) -> Result<RenderArtifacts> {
-        let out_abs = p.prepare_output_dir(output_dir)?;
+        let parent = p.prepare_output_dir(output_dir)?;
         let result = self.action(
             p,
             "render",
@@ -398,6 +399,10 @@ impl Adapter {
             action_args(&p.target, &[])?,
             Duration::from_secs(60),
         )?;
+        let dir = tempfile::Builder::new()
+            .prefix("nexteda-render-")
+            .tempdir_in(&parent)?;
+        let out_abs = dir.path().to_path_buf();
         let write_optional = |key: &str, stem: &str, kind: RenderKind| -> Result<Option<String>> {
             let Some(obj) = result.get(key).filter(|v| v.is_object()) else {
                 return Ok(None);
@@ -428,6 +433,7 @@ impl Adapter {
             "render produced no schematic visual artifacts"
         );
         p.check(self, true)?;
+        let out_abs = dir.keep();
         self.record(json!({"event":"renderVisuals","dir":out_abs,"manifest":p.manifest}))?;
         Ok(RenderArtifacts {
             output_dir: crate::project::cli_path(&out_abs)?,
