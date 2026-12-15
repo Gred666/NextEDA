@@ -1678,3 +1678,42 @@ describe("Verifier Round 2 regression suite: streaming, abort, session integrity
     expect(existsSync(markerFile)).toBe(false);
   });
 });
+
+describe("JSONL session survives a torn final record", () => {
+  it("drops an unterminated last line on load and keeps later appends on their own line", () => {
+    // A crash or kill during appendFileSync leaves a partial last line; the rest of the session must stay loadable.
+    const dir = makeTempDir();
+    const store = new JsonlSessionStore(dir, "torn");
+    store.appendMessage({ role: "user", blocks: [{ type: "text", text: "keep me" }] });
+    writeFileSync(store.filePath, '{"seq":2,"ts":"x","kind":"mess', { flag: "a" });
+
+    const reopened = new JsonlSessionStore(dir, "torn");
+    const loaded = reopened.load();
+    expect(loaded.history).toEqual([{ role: "user", blocks: [{ type: "text", text: "keep me" }] }]);
+
+    reopened.appendMessage({
+      role: "assistant",
+      origin: "anthropic",
+      blocks: [{ type: "text", text: "after crash" }],
+    });
+    const again = new JsonlSessionStore(dir, "torn").load();
+    expect(again.history.map((m) => m.blocks[0])).toEqual([
+      { type: "text", text: "keep me" },
+      { type: "text", text: "after crash" },
+    ]);
+
+    // A store that appends without loading first must not glue its record onto the torn tail either.
+    writeFileSync(store.filePath, '{"seq":9,"kind":"usa', { flag: "a" });
+    new JsonlSessionStore(dir, "torn").appendUsage("anthropic", "m", { inputTokens: 1, outputTokens: 2 });
+    expect(new JsonlSessionStore(dir, "torn").load().totalUsage).toEqual({ inputTokens: 1, outputTokens: 2 });
+  });
+
+  it("still rejects a corrupt record in the middle of the file", () => {
+    const dir = makeTempDir();
+    const store = new JsonlSessionStore(dir, "mid");
+    store.appendMessage({ role: "user", blocks: [{ type: "text", text: "x" }] });
+    writeFileSync(store.filePath, "{bad\n", { flag: "a" });
+    store.appendMessage({ role: "user", blocks: [{ type: "text", text: "y" }] });
+    expect(() => new JsonlSessionStore(dir, "mid").load()).toThrow(/line 2/);
+  });
+});

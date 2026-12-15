@@ -1,4 +1,4 @@
-import { appendFileSync, lstatSync, mkdirSync, readFileSync, type Stats } from "node:fs";
+import { appendFileSync, lstatSync, mkdirSync, readFileSync, type Stats, truncateSync } from "node:fs";
 import path from "node:path";
 import { estimateHistoryChars } from "./models/router.js";
 import type { NeutralMessage, TokenUsage, UserBlock } from "./models/types.js";
@@ -67,6 +67,7 @@ export class JsonlSessionStore {
   private readonly projectRoot: string;
   private readonly sessionsDir: string;
   private nextSeq = 1;
+  private tailRepaired = false;
 
   constructor(projectRoot: string, sessionId: string) {
     if (!SESSION_ID_RE.test(sessionId)) {
@@ -111,6 +112,8 @@ export class JsonlSessionStore {
     }
     const raw = readFileSync(this.filePath, "utf8");
     const rawLines = raw.split(/\r?\n/);
+    // A crash or kill mid-append leaves an unterminated last line; that record was never written.
+    const tornTailIndex = raw.endsWith("\n") ? -1 : rawLines.length - 1;
     let maxSeq = 0;
     let recordCount = 0;
     for (let i = 0; i < rawLines.length; i++) {
@@ -121,6 +124,7 @@ export class JsonlSessionStore {
       try {
         parsed = JSON.parse(line);
       } catch (err) {
+        if (i === tornTailIndex) break;
         const msg = err instanceof Error ? err.message : String(err);
         throw new Error(`Corrupt JSONL session record at line ${lineNumber}: ${msg}`);
       }
@@ -182,8 +186,19 @@ export class JsonlSessionStore {
   }
 
   private appendRecord(record: SessionRecord): void {
-    this.assertSafePaths(true);
+    const fileStat = this.assertSafePaths(true);
+    if (!this.tailRepaired) {
+      if (fileStat && fileStat.size > 0) this.dropTornTail();
+      this.tailRepaired = true;
+    }
     appendFileSync(this.filePath, `${JSON.stringify(record)}\n`, "utf8");
+  }
+
+  /** Cut an unterminated last line left by an interrupted append so the next record starts on its own line. */
+  private dropTornTail(): void {
+    const bytes = readFileSync(this.filePath);
+    if (bytes[bytes.length - 1] === 0x0a) return;
+    truncateSync(this.filePath, bytes.lastIndexOf(0x0a) + 1);
   }
 }
 
