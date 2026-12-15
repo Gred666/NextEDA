@@ -175,7 +175,7 @@ impl HostMcpServer {
             ),
             tool_def(
                 "workspace_export_bundle",
-                "Export a self-contained delivery ZIP (hardware, docs, optional artifacts/references, and SHA-256 MANIFEST.json).",
+                "Export a self-contained delivery ZIP (hardware, docs, optional artifacts/references, and SHA-256 MANIFEST.json). Replaces any existing regular file at outputPath.",
                 object!({
                     "type": "object",
                     "required": ["outputPath"],
@@ -189,7 +189,7 @@ impl HostMcpServer {
                     "additionalProperties": false
                 }),
                 false,
-                false,
+                true,
             ),
             tool_def(
                 "workspace_record_evidence",
@@ -232,7 +232,7 @@ impl HostMcpServer {
             ),
             tool_def(
                 "plugins_verify_tool_pins",
-                "Verify or pin a Layer 2 MCP plugin's tools/list metadata SHA-256 and namespaced tool names against Tool Poisoning / Shadowing.",
+                "Verify or pin a Layer 2 MCP plugin's tools/list metadata SHA-256 and namespaced tool names against Tool Poisoning / Shadowing. approve=true overwrites the trusted pin and must come from the user.",
                 object!({
                     "type": "object",
                     "required": ["pluginId", "tools"],
@@ -256,7 +256,7 @@ impl HostMcpServer {
                     "additionalProperties": false
                 }),
                 false,
-                false,
+                true,
             ),
             tool_def(
                 "pack_read",
@@ -401,7 +401,8 @@ impl HostMcpServer {
                     include_artifacts: optional_bool(&args, "includeArtifacts", true)?,
                 };
                 let report = export_bundle(&mut ws, Path::new(output_path), &options)?;
-                Ok((serde_json::to_value(report)?, false))
+                // An in-project bundle changes the visible file set.
+                Ok((serde_json::to_value(report)?, true))
             }
             "workspace_record_evidence" => {
                 let input: EvidenceInput = serde_json::from_value(args)

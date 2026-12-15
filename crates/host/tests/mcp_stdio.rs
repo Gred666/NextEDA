@@ -371,6 +371,22 @@ fn mcp_stdio_managed_scoped_workcopy_promote_subscribe_bundle_and_pins() -> Resu
     assert_eq!(bundle["structuredContent"]["fileCount"], 2);
     assert!(bundle_path.is_file());
 
+    // A bundle written inside the project changes the visible file set, so subscribers must hear it.
+    client.notifications.clear();
+    let in_project = client.call_tool(
+        "workspace_export_bundle",
+        json!({ "outputPath": "delivery.zip" }),
+    )?;
+    assert_eq!(in_project["isError"], false);
+    assert!(
+        client.notifications.iter().any(|n| {
+            n["method"] == "notifications/resources/updated"
+                && n["params"]["uri"] == "nexteda://workspace/state"
+        }),
+        "in-project bundle export must notify workspace/state subscribers, got {:?}",
+        client.notifications
+    );
+
     // MCP tool pinning approves clean metadata and blocks poisoned descriptions.
     let pin = client.call_tool(
         "plugins_verify_tool_pins",
@@ -469,10 +485,17 @@ fn mcp_stdio_validates_args_subscriptions_and_destructive_annotations() -> Resul
     let mut client = McpClient::spawn(dir.path(), &repo_plugins_dir(), false, None)?;
     client.initialize()?;
 
-    // Destructive tools must advertise destructiveHint = true.
+    // Destructive tools must advertise destructiveHint = true so MCP clients ask the user first:
+    // export_bundle replaces any existing regular file at outputPath, and approve=true on
+    // plugins_verify_tool_pins overwrites the trusted tool pin.
     let tools = client.request("tools/list", json!({}))?;
     let tool_arr = tools["result"]["tools"].as_array().context("tools array")?;
-    for destructive_name in ["workspace_promote_workcopy", "workspace_discard_workcopy"] {
+    for destructive_name in [
+        "workspace_promote_workcopy",
+        "workspace_discard_workcopy",
+        "workspace_export_bundle",
+        "plugins_verify_tool_pins",
+    ] {
         let tool = tool_arr
             .iter()
             .find(|t| t["name"] == destructive_name)
