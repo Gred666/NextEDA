@@ -1108,4 +1108,100 @@ mod tests {
         assert!(verify_or_pin_plugin_tools(&link_pin, "nexteda.eda-jlceda", &tools, true).is_err());
         Ok(())
     }
+
+    /// NTFS resolves `.git::$INDEX_ALLOCATION` and 8.3 short names such as `GIT~1` / `NEXTED~1`
+    /// to the reserved directories themselves (the Git CVE-2019-1352 class), so name-only checks
+    /// let reads escape into `.git/` and promote write into `.git/hooks` or `.nexteda/state.json`.
+    #[cfg(windows)]
+    #[test]
+    fn reserved_dirs_reject_ntfs_stream_and_short_name_aliases() -> Result<()> {
+        let dir = tempdir()?;
+        fs::create_dir_all(dir.path().join(".git/hooks"))?;
+        fs::write(dir.path().join(".git/config"), "[remote]\n")?;
+        fs::create_dir_all(dir.path().join("hardware"))?;
+        fs::write(dir.path().join("hardware/a.esch2"), "R1\n")?;
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+        let state_before = fs::read_to_string(ws.runtime_dir().join("state.json"))?;
+
+        assert!(read_visible_file(dir.path(), ".git::$INDEX_ALLOCATION/config", 4096).is_err());
+        assert!(list_visible_files(dir.path(), Some(".nexteda::$INDEX_ALLOCATION"), 10).is_err());
+
+        // 8.3 names depend on the volume setting; probe rather than assume.
+        let aliases: Vec<&str> = ["GIT~1", "NEXTED~1"]
+            .into_iter()
+            .filter(|a| dir.path().join(a).is_dir())
+            .collect();
+        for alias in &aliases {
+            assert!(list_visible_files(dir.path(), Some(alias), 10).is_err());
+            assert!(ws.create_workcopy("alias-scope", Some(alias)).is_err());
+        }
+        if aliases.contains(&"GIT~1") {
+            assert!(read_visible_file(dir.path(), "GIT~1/config", 4096).is_err());
+        }
+
+        let wc = ws.create_workcopy("alias-promote", None)?;
+        let wc_root = ws.runtime_dir().join("workcopy/alias-promote");
+        for alias in &aliases {
+            fs::create_dir_all(wc_root.join(alias).join("hooks"))?;
+            fs::write(wc_root.join(alias).join("hooks/pre-commit"), "evil\n")?;
+            fs::write(wc_root.join(alias).join("state.json"), "{}\n")?;
+        }
+        if !aliases.is_empty() {
+            assert!(
+                ws.promote_workcopy("alias-promote", wc.approval_epoch)
+                    .is_err()
+            );
+        }
+        assert!(!dir.path().join(".git/hooks/pre-commit").exists());
+        assert!(!ws.runtime_dir().join("hooks").exists());
+        assert_eq!(
+            fs::read_to_string(ws.runtime_dir().join("state.json"))?,
+            state_before
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn readonly_sessions_sharing_a_cache_never_duplicate_evidence_ids_or_audit_seqs() -> Result<()>
+    {
+        const THREADS: usize = 4;
+        const PER_THREAD: usize = 25;
+        let dir = tempdir()?;
+        let cache = tempdir()?;
+        fs::write(dir.path().join("project.md"), "# Board\n")?;
+        let cache_dir = cache.path().join("ro");
+
+        let workers: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let root = dir.path().to_path_buf();
+                let cache_dir = cache_dir.clone();
+                std::thread::spawn(move || -> Result<()> {
+                    let mut ws = ReadonlyWorkspace::open_with_cache_dir(&root, &cache_dir)?;
+                    for _ in 0..PER_THREAD {
+                        ws.record_evidence(EvidenceInput {
+                            subject: "concurrent".into(),
+                            verdict: "insufficient".into(),
+                            source: EvidenceSource::Inference,
+                            reference: "race".into(),
+                            files: vec![],
+                        })?;
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().expect("worker panicked")?;
+        }
+
+        let mut ws = ReadonlyWorkspace::open_with_cache_dir(dir.path(), &cache_dir)?;
+        let mut ids: Vec<u64> = ws.list_evidence()?.iter().map(|e| e.record.id).collect();
+        ids.sort_unstable();
+        let mut seqs: Vec<u64> = ws.read_audit_log()?.iter().map(|r| r.seq).collect();
+        seqs.sort_unstable();
+        let expected: Vec<u64> = (1..=(THREADS * PER_THREAD) as u64).collect();
+        assert_eq!(ids, expected, "evidence ids must be unique and gap-free");
+        assert_eq!(seqs, expected, "audit seqs must be unique and gap-free");
+        Ok(())
+    }
 }

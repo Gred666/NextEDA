@@ -360,6 +360,8 @@ impl ReadonlyWorkspace {
         let bound_files = bind_evidence_files(input.files, &current_fp)?;
         let project_digest = canonical_sha256(&current_fp)?;
 
+        // Several readonly hosts may share this cache; ids and seqs come from read-then-append.
+        let _cache_lock = self.lock_cache()?;
         let evidence_path = self.cache_dir.join("evidence.jsonl");
         ensure_regular_file_or_absent(&evidence_path)?;
         let existing: Vec<EvidenceRecord> = read_jsonl(&evidence_path)?;
@@ -379,7 +381,7 @@ impl ReadonlyWorkspace {
             .append(true)
             .open(&evidence_path)?;
         append_jsonl(&mut evidence_file, &record)?;
-        self.append_audit(
+        self.append_audit_locked(
             "host",
             "record_evidence_readonly",
             &record.subject,
@@ -410,7 +412,8 @@ impl ReadonlyWorkspace {
         Ok(self.cache_dir.join("mcp-pins.json"))
     }
 
-    fn append_audit(
+    /// Caller must hold [`Self::lock_cache`].
+    fn append_audit_locked(
         &self,
         actor: &str,
         action: &str,
@@ -418,7 +421,6 @@ impl ReadonlyWorkspace {
         status: &str,
         source: EvidenceSource,
     ) -> Result<AuditRecord> {
-        self.ensure_cache_dir()?;
         let audit_path = self.cache_dir.join("audit.jsonl");
         ensure_regular_file_or_absent(&audit_path)?;
         let existing: Vec<AuditRecord> = read_jsonl(&audit_path)?;
@@ -437,6 +439,21 @@ impl ReadonlyWorkspace {
             .open(&audit_path)?;
         append_jsonl(&mut file, &record)?;
         Ok(record)
+    }
+
+    /// Exclusive cross-process lock on the shared cache, released when the handle drops.
+    fn lock_cache(&self) -> Result<File> {
+        self.ensure_cache_dir()?;
+        let lock_path = self.cache_dir.join("lock");
+        ensure_regular_file_or_absent(&lock_path)?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)?;
+        lock.lock().context("lock readonly app cache")?;
+        Ok(lock)
     }
 
     fn ensure_cache_dir(&self) -> Result<()> {
@@ -923,7 +940,7 @@ impl ManagedWorkspace {
                 if let Some(parent) = dst.parent() {
                     fs::create_dir_all(parent)?;
                 }
-                copy_file_atomic(&src, &dst)?;
+                copy_file_atomic_verified(&src, &dst, &wc_fp[rel])?;
                 mutated_any = true;
             }
             let (post_live_fp, post_live_idx, _) =
@@ -1461,7 +1478,9 @@ pub(crate) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<
     res
 }
 
-fn copy_file_atomic(src: &Path, dst: &Path) -> Result<()> {
+/// Copy `src` over `dst` atomically, refusing to rename unless the copied bytes hash to
+/// `expected_sha256`; the source may change (or be swapped for a link) after it was fingerprinted.
+fn copy_file_atomic_verified(src: &Path, dst: &Path, expected_sha256: &str) -> Result<()> {
     let parent = dst.parent().context("atomic copy target has no parent")?;
     let name = dst
         .file_name()
@@ -1469,8 +1488,12 @@ fn copy_file_atomic(src: &Path, dst: &Path) -> Result<()> {
         .to_string_lossy();
     let (tmp, mut writer) = create_unique_temp_file(parent, name.as_ref())?;
     let res = (|| -> Result<()> {
-        let mut reader = File::open(src)?;
-        std::io::copy(&mut reader, &mut writer)?;
+        let copied_sha256 = copy_hashing(&mut File::open(src)?, &mut writer)?;
+        ensure!(
+            copied_sha256 == expected_sha256,
+            "source changed after it was fingerprinted: {}",
+            src.display()
+        );
         writer.sync_data()?;
         drop(writer);
         fs::rename(&tmp, dst)?;
@@ -1840,8 +1863,10 @@ fn collect_and_copy_hashing(
 }
 
 fn copy_and_hash_file(src: &Path, dst: &Path) -> Result<String> {
-    let mut reader = File::open(src)?;
-    let mut writer = File::create(dst)?;
+    copy_hashing(&mut File::open(src)?, &mut File::create(dst)?)
+}
+
+fn copy_hashing(reader: &mut File, writer: &mut File) -> Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; HASH_BUF_BYTES];
     loop {
@@ -2149,15 +2174,41 @@ fn ensure_rel_within_scope(rel: &str, scope: Option<&str>) -> Result<()> {
 
 pub(crate) fn validate_no_symlink_components(root: &Path, norm: &str) -> Result<()> {
     let mut cursor = root.to_path_buf();
-    for seg in norm.split('/') {
+    for (idx, seg) in norm.split('/').enumerate() {
         cursor.push(seg);
         if let Ok(meta) = fs::symlink_metadata(&cursor) {
             ensure!(
                 !is_link_or_reparse(&meta),
                 "symlink or reparse point rejected at path component {seg:?} in {norm:?}"
             );
+            if idx == 0 {
+                ensure_not_reserved_alias(&cursor, seg)?;
+            }
         }
     }
+    Ok(())
+}
+
+/// NTFS also opens a directory through its 8.3 short name (`GIT~1`, `NEXTED~1`) and through
+/// stream syntax (`.git::$INDEX_ALLOCATION`), which name checks alone miss (Git CVE-2019-1352).
+/// Only names that can be such aliases pay for resolving the real on-disk name.
+#[cfg(windows)]
+fn ensure_not_reserved_alias(existing_top: &Path, seg: &str) -> Result<()> {
+    if !seg.contains(['~', ':']) {
+        return Ok(());
+    }
+    let resolved = existing_top.canonicalize()?;
+    ensure!(
+        !resolved
+            .file_name()
+            .is_some_and(|name| is_reserved_dir_name(&name.to_string_lossy())),
+        "path component {seg:?} is an alias of a reserved directory"
+    );
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn ensure_not_reserved_alias(_existing_top: &Path, _seg: &str) -> Result<()> {
     Ok(())
 }
 
@@ -2228,4 +2279,35 @@ fn read_jsonl<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Vec<T>> {
         .filter(|line| !line.trim().is_empty())
         .map(|line| serde_json::from_str(line).context("parse jsonl record"))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    /// Promote copies from a workcopy the agent can still write to; the bytes that land must be
+    /// the ones fingerprinted (and reviewed), not whatever the path holds at copy time.
+    #[test]
+    fn verified_copy_refuses_bytes_that_differ_from_reviewed_fingerprint() -> Result<()> {
+        let dir = tempdir()?;
+        let src = dir.path().join("src.txt");
+        let dst = dir.path().join("dst.txt");
+        fs::write(&src, "swapped after review\n")?;
+        fs::write(&dst, "original\n")?;
+        let reviewed = hex_sha256(b"reviewed content\n");
+
+        assert!(copy_file_atomic_verified(&src, &dst, &reviewed).is_err());
+        assert_eq!(fs::read_to_string(&dst)?, "original\n");
+        let leftovers: Vec<_> = fs::read_dir(dir.path())?
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp file left behind: {leftovers:?}");
+
+        let actual = hex_sha256(b"swapped after review\n");
+        copy_file_atomic_verified(&src, &dst, &actual)?;
+        assert_eq!(fs::read_to_string(&dst)?, "swapped after review\n");
+        Ok(())
+    }
 }
