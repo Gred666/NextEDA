@@ -54,15 +54,15 @@
 
 ## 模块结构
 
-- `src/models/types.ts` 与 `src/models/codec.ts`：中立多轮对话格式、`TokenUsage`、`StreamDelta`、`ToolAnnotations` 与 **4 条线路协议**（Anthropic Messages 含可选 `promptCache` 断点、OpenAI Responses、OpenAI Chat Completions 含 `reasoning_content` 回放与 `extraBody`、Gemini `generateContent`），4 家解码器完整提取 `usage` / `usageMetadata` 并守住 T1 全部不变量。
+- `src/models/types.ts` 与 `src/models/codec.ts`：中立多轮对话格式、`TokenUsage`、`StreamDelta`、`ToolAnnotations` 与 **4 条线路协议**（Anthropic Messages 含可选 `promptCache` 断点、OpenAI Responses、OpenAI Chat Completions 含 `reasoning_content` 回放与 `extraBody`、Gemini `generateContent`），4 家解码器完整提取 `usage` / `usageMetadata` 并归一口径（`inputTokens` 为全部提示 token，含缓存读写；`outputTokens` 为全部生成 token，含推理；Anthropic 的 `input_tokens` 只算最后一个缓存断点之后的部分，Gemini 的 `thoughtsTokenCount`、`toolUsePromptTokenCount` 与提示、候选分开报，解码时相加），并守住 T1 全部不变量。
 - `src/models/registry.ts`：`ProviderRegistry` 与 15 组内置预设，支持任意自定义 Provider、`$ENV_VAR` 展开、多 Key 轮询、本地网关免密占位及 `GET {baseUrl}/models` 自动拉取。
-- `src/models/router.ts`：`ModelRouter`，开放 `default` + `overrides` + `parseModelSpec("provider/model#effort")` 路由，执行「同厂商多 Key 轮询 → 有序回退链」两级容错（遇到 `AbortError` 立即停止不烧链），严格隔离跨厂商凭据/端点/头，多模态长度按块估算。
+- `src/models/router.ts`：`ModelRouter`，开放 `default` + `overrides` + `parseModelSpec("provider/model#effort")` 路由，执行「同厂商多 Key 轮询 → 有序回退链」两级容错（遇到 `AbortError` 立即停止不烧链；流式已有增量推给调用方后不再换 Key 或回退，避免同一回复出现两遍），严格隔离跨厂商凭据/端点/头，多模态长度按块估算。
 - `src/profiles.ts`：`AgentProfileRegistry` 与 Markdown/YAML Frontmatter 解析器，按 `project > user > pack > builtin` 发现任意自定义角色。
 - `src/models/client.ts`：`OfficialSdkTransport`，按 `wireApi` 直连 4 条官方 SDK，完整支持原生 SSE 流式（`onDelta`）与 `AbortSignal` 取消。
-- `src/session.ts`：`JsonlSessionStore`（追加式 `.nexteda/sessions/<id>.jsonl`，500 轮重载 `< 5 ms`；追加中途崩溃留下的未换行末行在读取时跳过，本实例第一次追加前截掉，文件中间的坏行仍报错）与两阶段上下文压缩 `compactHistory`（Tool-Result Clearing + Summary Compaction）。
+- `src/session.ts`：`JsonlSessionStore`（追加式 `.nexteda/sessions/<id>.jsonl`，500 轮重载 `< 5 ms`；追加中途崩溃留下的未换行末行在读取时跳过，本实例第一次追加前截掉（完整记录只补换行），文件中间的坏行仍报错）与两阶段上下文压缩 `compactHistory`（Tool-Result Clearing + Summary Compaction）。
 - `src/policy.ts` 与 `src/exec.ts`：项目目录本机命令执行器（路径防逃逸、UTF-8 边界字节上限、`AbortSignal` 与超时等待进程树回收；子进程设 `PYTHONIOENCODING=utf-8`，Windows 上输出不是合法 UTF-8 时按 `chcp` 报告的控制台代码页解码，中文系统下 `dir`、`echo`、PowerShell 输出不再乱码）+ 四类副作用护栏（诚实定位为防误触护栏，去引号防误报）+ 只读/不可信模式彻底停用本机 shell。
 - `src/mcp-client.ts`：`StdioMcpClient`，通过标准 MCP stdio 对接 `nexteda-host` 并透传工具 `annotations`。
-- `src/agent.ts`：`LeadEngineerAgent`（接入 `ModelRouter`、累计 `TokenUsage`、流式与 `AbortSignal` 取消且保持 C1 配对、Doom-Loop 熔断、JSONL 跨天会话与自动压缩、只读模式隐藏 shell、执行前查询宿主球权：只有宿主明确报告 `host_controlled` 才放行脚本，`workspace_status` 报错、抛异常或缺 `handoverMode` 一律拦截、动态委派子 Agent）与通用空白上下文执行器 `runSubAgent`。
+- `src/agent.ts`：`LeadEngineerAgent`（接入 `ModelRouter`、累计 `TokenUsage`、流式与 `AbortSignal` 取消且保持 C1 配对、Doom-Loop 熔断、JSONL 跨天会话与自动压缩、只读模式隐藏 shell、执行前查询宿主球权：只有宿主明确报告 `host_controlled` 才放行脚本，`workspace_status` 报错、抛异常或缺 `handoverMode` 一律拦截、动态委派子 Agent，子 Agent 的 token 用量计入主程累计与会话记录；宿主工具的审批卡带上调用参数）与通用空白上下文执行器 `runSubAgent`。
 
 ## 验证命令与已/未验证边界
 

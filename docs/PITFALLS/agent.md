@@ -4,8 +4,18 @@
 
 #223 审查时在 Windows 11（代码页 936）实测：`python -c "print('电阻 R1')"`、`echo 电容`、`dir /b`（含 `元件库` 目录）、`powershell -c "Write-Output 电感"` 写进管道的都是 GBK 字节，按 UTF-8 解码全是 `�`。在同一行命令前加 `chcp 65001` 管不到 cmd 内建命令（cmd 在解析整行时就定了代码页）。
 
+`exec.ts` 以 `windowsHide` 起子进程，Windows 给它一个新的隐藏控制台，代码页是系统 OEM 代码页，与父进程当前 `chcp` 无关（实测父控制台 `chcp 437` 时，子进程里 `echo`、PowerShell 输出仍是 GBK）；查代码页也要用 `windowsHide` 起 `chcp.com` 才对得上。GBK 里没有 `µ`，Python 不设 UTF-8 时打印 `4.7µF` 直接抛 `UnicodeEncodeError`。
+
 做法：子进程环境设 `PYTHONIOENCODING=utf-8`；Windows 上输出不是合法 UTF-8 时，按 `chcp.com` 报告的代码页用 `TextDecoder` 解码（`exec.ts` 的 `decodeCommandOutput`）。不用 `PYTHONUTF8=1`，它还会改掉脚本里 `open()` 的默认编码。
 
 ## 追加式 JSONL 的末行可能是半条
 
-`appendFileSync` 写到一半进程被杀，会留下没有换行的半条记录。整份会话因此读不出来，下一条追加还会接在半条后面，变成文件中间的坏行。读取时跳过未换行且解析失败的末行；每个 `JsonlSessionStore` 第一次追加前把它截掉。文件中间的坏行仍然报错，不静默跳过。
+`appendFileSync` 写到一半进程被杀，会留下没有换行的半条记录。整份会话因此读不出来，下一条追加还会接在半条后面，变成文件中间的坏行。读取时跳过未换行且解析失败的末行；每个 `JsonlSessionStore` 第一次追加前把它截掉（末行是完整记录、只缺换行时补上换行，不截）。文件中间的坏行仍然报错，不静默跳过。
+
+## 各家 usage 的 token 口径不同
+
+Anthropic 的 `input_tokens` 只算最后一个缓存断点之后的部分，提示总量要加 `cache_read_input_tokens` 和 `cache_creation_input_tokens`；OpenAI 和 Chat Completions 兼容接口的输入数已含缓存命中，输出数已含推理；Gemini 的 `thoughtsTokenCount`、`toolUsePromptTokenCount` 与 `candidatesTokenCount`、`promptTokenCount` 分开报。直接照抄字段，回退到另一家后累计数就是两种口径相加。`codec.ts` 解码时统一成「输入含缓存、输出含推理」。
+
+## 流式输出开始后不能再换 Key 或回退
+
+流到一半的 `overloaded` 属于可重试错误，但前半段已经推给界面，再重试会在后面接一份完整的新回答（实测 `HelHello board`）。`ModelRouter` 一旦转发过增量就直接抛错。
