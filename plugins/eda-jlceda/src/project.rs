@@ -112,6 +112,97 @@ fn copy_project(src: &Path, dst: &Path, hashes: &Hashes) -> Result<()> {
     Ok(())
 }
 
+fn ensure_no_reparse_point(path: &Path, meta: &fs::Metadata) -> Result<()> {
+    ensure!(
+        !meta.is_symlink(),
+        "refusing symlinked path: {}",
+        path.display()
+    );
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(
+            meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "refusing reparse-point path: {}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+fn ensure_no_parent_traversal(path: &Path) -> Result<()> {
+    ensure!(
+        !path.components().any(|c| match c {
+            std::path::Component::ParentDir => true,
+            // On Windows, verbatim (`\\?\...`) paths emit `..` as `Component::Normal("..")`.
+            std::path::Component::Normal(s) => s == "..",
+            _ => false,
+        }),
+        "refusing parent-dir traversal in path: {}",
+        path.display()
+    );
+    Ok(())
+}
+
+fn ensure_ancestors_not_redirected(path: &Path) -> Result<()> {
+    for ancestor in path.ancestors() {
+        if ancestor.parent().is_none() || ancestor.as_os_str().is_empty() {
+            break;
+        }
+        let meta = fs::symlink_metadata(ancestor)
+            .with_context(|| format!("inspect path component {}", ancestor.display()))?;
+        ensure_no_reparse_point(ancestor, &meta)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_workcopy_manifest(workcopy_manifest: &Path) -> Result<PathBuf> {
+    ensure!(
+        workcopy_manifest.is_absolute(),
+        "workcopy manifest path must be absolute: {}",
+        workcopy_manifest.display()
+    );
+    ensure_no_parent_traversal(workcopy_manifest)?;
+    let meta = fs::symlink_metadata(workcopy_manifest).with_context(|| {
+        format!(
+            "workcopy manifest not found: {}",
+            workcopy_manifest.display()
+        )
+    })?;
+    ensure_no_reparse_point(workcopy_manifest, &meta)?;
+    ensure!(
+        meta.is_file(),
+        "workcopy manifest must be a regular file: {}",
+        workcopy_manifest.display()
+    );
+    ensure_ancestors_not_redirected(workcopy_manifest)?;
+    let manifest = workcopy_manifest.canonicalize()?;
+    ensure!(
+        manifest.is_file()
+            && manifest
+                .extension()
+                .is_some_and(|v| v.eq_ignore_ascii_case("eprj3")),
+        "expected a host-isolated .eprj3 manifest: {}",
+        manifest.display()
+    );
+    let dir = manifest.parent().context("missing workcopy directory")?;
+    let hashes = inventory(dir)?;
+    let eprj3_count = hashes
+        .keys()
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|v| v.eq_ignore_ascii_case("eprj3"))
+        })
+        .count();
+    let manifest_name = manifest.file_name().context("missing manifest filename")?;
+    ensure!(
+        eprj3_count == 1 && hashes.contains_key(Path::new(manifest_name)),
+        "expected an isolated single-manifest workcopy directory at {}",
+        dir.display()
+    );
+    Ok(manifest)
+}
+
 impl Project {
     /// The same inventory is checked on both sides of a read. Do not timestamp evidence.
     pub(crate) fn revision(&self) -> Result<String> {
@@ -128,6 +219,66 @@ impl Project {
             "export directory must be outside project trees"
         );
         Ok(())
+    }
+
+    /// Validate that `output_dir` is not redirected by symlinks/reparse points and falls outside
+    /// all project trees WITHOUT creating any directories on disk.
+    pub(crate) fn validate_output_path(&self, output_dir: &Path) -> Result<PathBuf> {
+        ensure!(
+            !output_dir.as_os_str().is_empty(),
+            "export directory path cannot be empty"
+        );
+        ensure_no_parent_traversal(output_dir)?;
+        let abs = if output_dir.is_absolute() {
+            output_dir.to_path_buf()
+        } else {
+            std::env::current_dir()?.join(output_dir)
+        };
+        let mut tail = Vec::new();
+        let mut existing = abs.as_path();
+        loop {
+            match fs::symlink_metadata(existing) {
+                Ok(meta) => {
+                    ensure_no_reparse_point(existing, &meta)?;
+                    ensure!(
+                        meta.is_dir(),
+                        "export directory path is not a directory: {}",
+                        existing.display()
+                    );
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let name = existing
+                        .file_name()
+                        .context("export directory has no existing ancestor")?;
+                    tail.push(name.to_os_string());
+                    existing = existing
+                        .parent()
+                        .context("export directory has no existing ancestor")?;
+                }
+                Err(e) => {
+                    return Err(e)
+                        .with_context(|| format!("inspect export path {}", existing.display()));
+                }
+            }
+        }
+        ensure_ancestors_not_redirected(existing)?;
+        let mut candidate = existing.canonicalize()?;
+        for seg in tail.into_iter().rev() {
+            candidate.push(seg);
+        }
+        self.validate_output(&candidate)?;
+        Ok(abs)
+    }
+
+    /// Validate `output_dir` before touching disk, then create it if absent and re-verify.
+    pub(crate) fn prepare_output_dir(&self, output_dir: &Path) -> Result<PathBuf> {
+        let abs = self.validate_output_path(output_dir)?;
+        fs::create_dir_all(&abs)?;
+        ensure_ancestors_not_redirected(&abs)?;
+        let out_abs = abs.canonicalize()?;
+        self.validate_output(&out_abs)?;
+        Ok(out_abs)
     }
     pub fn board(&self) -> &str {
         self.target["board"].as_str().unwrap()
@@ -323,6 +474,18 @@ impl Adapter {
         Ok(p)
     }
 
+    /// Open a host-managed isolated workcopy `.eprj3` manifest directly without creating a
+    /// duplicate sibling `nexteda-*` copy in the user's `hardware/` directory.
+    pub fn open_workcopy(
+        &mut self,
+        workcopy_manifest: &Path,
+        board: Option<&str>,
+    ) -> Result<Project> {
+        let manifest = validate_workcopy_manifest(workcopy_manifest)?;
+        // `track` calls `refreshed` -> `ensure_closed` before opening any editor session.
+        self.track(manifest, board, None)
+    }
+
     /// Fork a closed folder project or checkpoint, retaining the original as a baseline.
     pub fn fork(&mut self, source: &Path, board: Option<&str>) -> Result<Project> {
         let source = source.canonicalize()?;
@@ -385,6 +548,8 @@ impl Adapter {
             .unwrap()
             .to_str()
             .context("non-Unicode manifest")?;
+        let expected_version = crate::process::editor_semver(&self.build)?;
+        let expected_build = self.build.clone();
         self.with_session(Some(&path), |cli, id| {
             let start = std::time::Instant::now();
             let mut target = Value::Null;
@@ -395,7 +560,13 @@ impl Adapter {
                     id,
                     "target",
                     include_str!("../templates/v1/target.js"),
-                    json!({"name":name,"board":board,"projectId":p.target["projectId"]}),
+                    json!({
+                        "name": name,
+                        "board": board,
+                        "projectId": p.target["projectId"],
+                        "expectedVersion": expected_version,
+                        "expectedBuild": expected_build,
+                    }),
                     remaining,
                 )?;
                 if target["pending"] != true {
@@ -543,6 +714,80 @@ mod tests {
         assert_eq!(fs::read_dir(projects.path())?.count(), 1);
         assert!(manifest.exists());
         assert_eq!(inventory(b.path())?, hashes);
+        Ok(())
+    }
+
+    #[test]
+    fn prepare_output_dir_rejects_inside_project_traversal_and_redirected_dirs() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let proj_dir = root.join("proj");
+        fs::create_dir_all(&proj_dir)?;
+        let manifest = proj_dir.join("proj.eprj3");
+        fs::write(&manifest, b"{}")?;
+        let project = Project {
+            manifest: manifest.canonicalize()?,
+            target: Value::Null,
+            source: None,
+            baseline: Hashes::new(),
+        };
+
+        // Inside-project directory must be rejected WITHOUT creating it on disk.
+        let inside = proj_dir.join("nested").join("renders");
+        assert!(project.prepare_output_dir(&inside).is_err());
+        assert!(!proj_dir.join("nested").exists());
+
+        // Parent traversal must be rejected.
+        let trav = PathBuf::from(format!(
+            "{}{}..{}out",
+            root.display(),
+            std::path::MAIN_SEPARATOR,
+            std::path::MAIN_SEPARATOR
+        ));
+        assert!(project.prepare_output_dir(&trav).is_err());
+
+        // Existing regular file cannot be an output directory.
+        let regular_file = root.join("not_a_dir");
+        fs::write(&regular_file, b"hi")?;
+        assert!(project.prepare_output_dir(&regular_file).is_err());
+
+        // Symlinked / junction output directory must be rejected.
+        let real_out = root.join("real_out");
+        fs::create_dir_all(&real_out)?;
+        let link_out = root.join("link_out");
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &link_out.to_string_lossy(),
+                    &real_out.to_string_lossy(),
+                ])
+                .stdout(std::process::Stdio::null())
+                .status()?;
+            ensure!(status.success(), "mklink /J failed");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&real_out, &link_out)?;
+        }
+        let link_res = project.prepare_output_dir(&link_out.join("sub"));
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("cmd")
+                .args(["/C", "rmdir", &link_out.to_string_lossy()])
+                .stdout(std::process::Stdio::null())
+                .status();
+        }
+        assert!(link_res.is_err());
+        assert!(!real_out.join("sub").exists());
+
+        // Legitimate sibling output directory succeeds and gets created.
+        let ok_out = root.join("clean_renders").join("before");
+        let prepared = project.prepare_output_dir(&ok_out)?;
+        assert!(prepared.is_dir());
         Ok(())
     }
 }

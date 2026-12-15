@@ -1,7 +1,7 @@
 mod support;
 
 use anyhow::{Context, Result};
-use nexteda_plugin_sdk::{AdapterError, AdapterOperation};
+use nexteda_eda_jlceda::{AdapterError, AdapterOperation};
 use serde_json::Value;
 
 #[test]

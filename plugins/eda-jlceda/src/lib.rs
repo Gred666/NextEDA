@@ -1,18 +1,25 @@
-//! Layer 3 native EDA process plugin primitives for JLCEDA / EasyEDA Pro official desktop CLI.
-//! Migrated from `archive/v0-legacy` without global IR projection.
+//! Layer 2 native EDA MCP process plugin for JLCEDA / EasyEDA Pro official desktop CLI.
+//! Operates strictly through official `lceda-pro` CLI on host-isolated workcopies without global IR.
 
 mod actions;
+pub mod diff;
 mod drift;
 mod export;
+pub mod mcp;
 mod observation;
 mod process;
 mod project;
 mod session;
+pub mod types;
 #[cfg(test)]
 mod virtual_open;
 
 pub use actions::{Change, Endpoint};
+pub use diff::{EntityDelta, FieldDelta, NetDelta, SemanticBoardDiff, compute_semantic_diff};
 pub use drift::ApiDrift;
+pub use export::RenderArtifacts;
+pub use mcp::{JlcedaMcpServer, serve_stdio};
 pub use observation::{Observation, ObservationTarget, Presence};
-pub use process::Adapter;
+pub use process::{Adapter, CompatibilityStatus};
 pub use project::Project;
+pub use types::{AdapterError, AdapterFailure, AdapterOperation, PartIdentity, SupplierRef};

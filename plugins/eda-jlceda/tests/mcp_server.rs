@@ -1,0 +1,933 @@
+mod support;
+
+use anyhow::{Context, Result};
+use base64::Engine;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+struct McpClient {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+    next_id: u64,
+}
+
+impl McpClient {
+    fn spawn() -> Result<Self> {
+        Self::spawn_with_cli(None)
+    }
+
+    fn spawn_with_cli(cli: Option<&Path>) -> Result<Self> {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexteda-eda-jlceda"));
+        cmd.arg("mcp");
+        if let Some(path) = cli {
+            cmd.arg("--cli").arg(path);
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .context("spawn nexteda-eda-jlceda mcp")?;
+        let stdin = child.stdin.take().context("stdin")?;
+        let stdout = BufReader::new(child.stdout.take().context("stdout")?);
+        Ok(Self {
+            child,
+            stdin: Some(stdin),
+            stdout,
+            next_id: 1,
+        })
+    }
+
+    fn init(&mut self) -> Result<Value> {
+        let init = self.request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "eda-mcp-test", "version": "0.1.0" }
+            }),
+        )?;
+        self.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))?;
+        Ok(init)
+    }
+
+    fn send(&mut self, msg: &Value) -> Result<()> {
+        let stdin = self.stdin.as_mut().context("stdin closed")?;
+        serde_json::to_writer(&mut *stdin, msg)?;
+        stdin.write_all(b"\n")?;
+        stdin.flush()?;
+        Ok(())
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        }))?;
+        let mut line = String::new();
+        self.stdout.read_line(&mut line)?;
+        let resp: Value = serde_json::from_str(&line)?;
+        assert_eq!(resp["id"], id);
+        Ok(resp)
+    }
+
+    fn shutdown(mut self) -> Result<()> {
+        drop(self.stdin.take());
+        let status = self.child.wait()?;
+        assert!(status.success(), "nexteda-eda-jlceda exited with {status}");
+        Ok(())
+    }
+}
+
+fn compile_mock_cli(dir: &Path, name: &str, code: &str) -> Result<PathBuf> {
+    let source = dir.join(format!("{name}.rs"));
+    let exe = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&source, code)?;
+    let ok = Command::new("rustc")
+        .arg(&source)
+        .arg("-o")
+        .arg(&exe)
+        .status()?
+        .success();
+    anyhow::ensure!(ok, "rustc failed to compile mock CLI {name}");
+    Ok(exe)
+}
+
+#[test]
+fn jlceda_mcp_stdio_lists_tools_and_computes_semantic_diff() -> Result<()> {
+    let mut client = McpClient::spawn()?;
+    let init = client.init()?;
+    assert_eq!(init["result"]["serverInfo"]["name"], "nexteda-eda-jlceda");
+
+    let listed = client.request("tools/list", json!({}))?;
+    let tools = listed["result"]["tools"]
+        .as_array()
+        .context("tools array")?;
+    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    for expected in [
+        "jlceda_probe",
+        "jlceda_inspect_api_drift",
+        "jlceda_read_board",
+        "jlceda_check_design",
+        "jlceda_apply_changes",
+        "jlceda_export_manufacturing",
+        "jlceda_render_visuals",
+        "jlceda_diff_snapshots",
+    ] {
+        assert!(names.contains(&expected), "missing tool {expected}");
+    }
+    // jlceda_render_visuals writes files to outputDir, so readOnlyHint must be false.
+    let render_tool = tools
+        .iter()
+        .find(|t| t["name"] == "jlceda_render_visuals")
+        .context("missing jlceda_render_visuals")?;
+    assert_eq!(render_tool["annotations"]["readOnlyHint"], false);
+
+    let diff = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_diff_snapshots",
+            "arguments": {
+                "before": {
+                    "parts": { "R1": { "supplier_part": "C25804" } },
+                    "wires": {}, "placements": {}, "vias": {}, "pcbNets": {},
+                    "nets": { "SDA": ["U1.1", "R1.1"] }
+                },
+                "after": {
+                    "parts": { "R1": { "supplier_part": "C23162" } },
+                    "wires": {}, "placements": {}, "vias": {}, "pcbNets": {},
+                    "nets": { "SDA": ["U1.1", "R1.1", "R2.1"] }
+                }
+            }
+        }),
+    )?;
+    assert_eq!(diff["result"]["isError"], false);
+    assert_eq!(diff["result"]["structuredContent"]["source"], "tool");
+    assert_eq!(diff["result"]["structuredContent"]["empty"], false);
+    assert_eq!(
+        diff["result"]["structuredContent"]["diff"]["partsModified"][0]["id"],
+        "R1"
+    );
+
+    // A whole jlceda_read_board result is not a snapshot; diffing it must not report "no change".
+    let wrapped = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_diff_snapshots",
+            "arguments": {
+                "before": { "board": "B", "snapshot": { "parts": { "R1": {} } } },
+                "after": { "board": "B", "snapshot": { "parts": {} } }
+            }
+        }),
+    )?;
+    assert_eq!(wrapped["result"]["isError"], true, "{wrapped}");
+    // Neither may a snapshot that lost a table: missing placements would hide every PCB move.
+    let partial = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_diff_snapshots",
+            "arguments": {
+                "before": { "parts": {}, "nets": {} },
+                "after": { "parts": {}, "nets": {} }
+            }
+        }),
+    )?;
+    assert_eq!(partial["result"]["isError"], true, "{partial}");
+
+    // Non-object snapshot argument and unknown parameter must be rejected.
+    let bad_type = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_diff_snapshots",
+            "arguments": { "before": "not-an-object", "after": {} }
+        }),
+    )?;
+    assert_eq!(bad_type["result"]["isError"], true);
+
+    let unknown_arg = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_diff_snapshots",
+            "arguments": { "before": {}, "after": {}, "extraKey": 1 }
+        }),
+    )?;
+    assert_eq!(unknown_arg["result"]["isError"], true);
+
+    // Wrong-type optional parameter and empty required string must be rejected cleanly.
+    let bad_opt = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_read_board",
+            "arguments": { "workcopyManifest": "C:/board.eprj3", "board": 123 }
+        }),
+    )?;
+    assert_eq!(bad_opt["result"]["isError"], true);
+
+    let empty_req = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_read_board",
+            "arguments": { "workcopyManifest": "   " }
+        }),
+    )?;
+    assert_eq!(empty_req["result"]["isError"], true);
+
+    client.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn mcp_read_apply_render_export_enforce_single_read_magic_and_outcome_unknown() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let log_file = root.join("calls.log");
+    let state_file = root.join("mock_mode.txt");
+    std::fs::write(&state_file, "ok")?;
+
+    let workcopy_dir = root.join("board_wc");
+    std::fs::create_dir_all(&workcopy_dir)?;
+    let workcopy_manifest = workcopy_dir.join("board_wc.eprj3");
+    std::fs::write(&workcopy_manifest, b"{\"board\":\"Board1\"}")?;
+
+    // Prepare base64 payloads for export and render responses.
+    let svg_b64 = base64::engine::general_purpose::STANDARD
+        .encode(b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>");
+    let png_b64 = base64::engine::general_purpose::STANDARD
+        .encode([0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00]);
+    let pdf_b64 = base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.7\n%%EOF\n");
+    let bad_png_b64 = base64::engine::general_purpose::STANDARD.encode(b"<html>not a png</html>");
+
+    // Prepare valid export artifacts (design.asc, bom.csv, positions.csv, gerber.zip).
+    let pads_b64 =
+        base64::engine::general_purpose::STANDARD.encode(b"!PADS-POWERPCB-V9.0!\n*END*\n");
+    let utf16_table = |text: &str| -> String {
+        let bytes: Vec<u8> = "\u{feff}"
+            .encode_utf16()
+            .chain(text.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    };
+    let bom_b64 = utf16_table("Designator\tQuantity\tSupplier Part\nR1\t1\tC25804\n");
+    let pos_b64 =
+        utf16_table("Designator\tRef X\tRef Y\tLayer\tRotation\nR1\t2.540mm\t-5.080mm\tT\t0\n");
+    let gerber_b64 = {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        z.start_file("Gerber_TopLayer.GTL", opts)?;
+        z.write_all(b"%FSLAX46Y46*%\nM02*\n")?;
+        z.start_file("Drill_PTH_Through_Via.DRL", opts)?;
+        z.write_all(b"M48\nMETRIC\nT01C0.3048\n%\nT01\nX2.5400Y-5.0800\nM30\n")?;
+        let bytes = z.finish()?.into_inner();
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    };
+    let multipage_svg_zip_b64 = {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        z.start_file("page1.svg", opts)?;
+        z.write_all(b"<svg></svg>")?;
+        let bytes = z.finish()?.into_inner();
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    };
+
+    let resp_dir = root.join("mock_payloads");
+    std::fs::create_dir_all(&resp_dir)?;
+    std::fs::write(resp_dir.join("svg.b64"), &svg_b64)?;
+    std::fs::write(resp_dir.join("png.b64"), &png_b64)?;
+    std::fs::write(resp_dir.join("pdf.b64"), &pdf_b64)?;
+    std::fs::write(resp_dir.join("bad_png.b64"), &bad_png_b64)?;
+    std::fs::write(resp_dir.join("zip_svg.b64"), &multipage_svg_zip_b64)?;
+    std::fs::write(resp_dir.join("pads.b64"), &pads_b64)?;
+    std::fs::write(resp_dir.join("bom.b64"), &bom_b64)?;
+    std::fs::write(resp_dir.join("pos.b64"), &pos_b64)?;
+    std::fs::write(resp_dir.join("gerber.b64"), &gerber_b64)?;
+    let svg_len = b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".len();
+    let zip_len = base64::engine::general_purpose::STANDARD
+        .decode(&multipage_svg_zip_b64)?
+        .len();
+
+    let mock_template = r####"
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+
+fn read_str(dir: &Path, name: &str) -> String {
+    fs::read_to_string(dir.join(name)).unwrap()
+}
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let log_path = Path::new("__LOG__");
+    let mode_path = Path::new("__MODE__");
+    let resp_dir = Path::new("__RESP__");
+    let mut log = OpenOptions::new().create(true).append(true).open(log_path).unwrap();
+    let mode = fs::read_to_string(mode_path).unwrap_or_else(|_| "ok".into());
+    let mut action = String::new();
+    if args.first().map(String::as_str) == Some("invoke") {
+        if let Some(idx) = args.iter().position(|a| a == "--code-file") {
+            let code = fs::read_to_string(&args[idx + 1]).unwrap_or_default();
+            if code.contains("getEditorCurrentVersion") && code.contains("parentBoardName") {
+                action = "target".into();
+            } else if code.contains("getSvgFile") {
+                action = "render".into();
+            } else if code.contains("getGerberFile") {
+                action = "export".into();
+            } else if code.contains("sch_SourcePrimitiveComponent.add") {
+                action = "edit".into();
+            } else {
+                action = "read".into();
+            }
+        }
+    }
+    writeln!(log, "{}|{}", args.first().cloned().unwrap_or_default(), action).unwrap();
+
+    if args == ["--help"] {
+        println!("JLCEDA Pro 4.1.123.e61f456f");
+    } else if args == ["doctor"] {
+        println!("{}", r#"{"ok":true,"value":{"connected":true,"versionMatch":true,"bridgeVersion":"4.1.123.e61f456f","endpoint":"127.0.0.1:9010"}}"#);
+    } else if args == ["mode", "query"] {
+        println!("{}", r#"{"ok":true,"value":{"mode":"HALF_OFFLINE"}}"#);
+    } else if args == ["session", "list"] {
+        println!("{}", r#"{"ok":true,"value":[]}"#);
+    } else if args.first().map(String::as_str) == Some("open") {
+        let path = args.iter().skip_while(|a| *a != "--path").nth(1).cloned().unwrap_or_default();
+        println!("{{\"ok\":true,\"value\":{{\"sessionId\":\"s1\",\"renderId\":1,\"headless\":true,\"path\":\"{}\"}}}}", path.replace('\\', "\\\\"));
+    } else if args.first().map(String::as_str) == Some("session") {
+        println!("{}", r#"{"ok":true,"value":{"sessionId":"s1","status":"closed"}}"#);
+    } else if action == "target" {
+        println!("{}", r#"{"ok":true,"value":{"projectId":"p1","board":"Board1","page":"pg1","pcb":"pcb1","schematic":"sch1","schematicName":"Schematic1","pageName":"Page1"}}"#);
+    } else if action == "read" {
+        let snap = if mode.trim() == "after" || mode.trim() == "partial" {
+            r#"{"parts":{"R1":{"id":"c1","x":100,"y":200,"supplier_part":"C25804","pins":[{"pinNumber":"1"},{"pinNumber":"2"}]}},"wires":{},"nets":{},"placements":{"R1":{"id":"p1","x":100,"y":-200,"layer":1,"rotation":0}},"vias":{"V1":{"x":100,"y":-200,"hole":12}},"pcbNets":{}}"#
+        } else {
+            r#"{"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}}"#
+        };
+        println!("{{\"ok\":true,\"value\":{}}}", snap);
+    } else if action == "edit" {
+        if mode.trim() == "partial" {
+            println!("{}", r#"{"ok":false,"error":{"code":"EXECUTION_ERROR","message":"duplicate component","cause":{"executionState":"UNKNOWN_OR_STILL_RUNNING"}}}"#);
+            std::process::exit(1);
+        }
+        fs::write(mode_path, "after").unwrap();
+        let after = r#"{"parts":{"R1":{"id":"c1","x":100,"y":200,"supplier_part":"C25804","pins":[{"pinNumber":"1"},{"pinNumber":"2"}]}},"wires":{},"nets":{},"placements":{"R1":{"id":"p1","x":100,"y":-200,"layer":1,"rotation":0}},"vias":{"V1":{"x":100,"y":-200,"hole":12}},"pcbNets":{}}"#;
+        println!("{{\"ok\":true,\"value\":{}}}", after);
+    } else if action == "render" {
+        let svg = read_str(resp_dir, "svg.b64");
+        let png = read_str(resp_dir, "png.b64");
+        let pdf = read_str(resp_dir, "pdf.b64");
+        let bad_png = read_str(resp_dir, "bad_png.b64");
+        let zip_svg = read_str(resp_dir, "zip_svg.b64");
+        if mode.trim() == "bad_magic" {
+            println!("{{\"ok\":true,\"value\":{{\"schematicSvg\":{{\"name\":\"s.svg\",\"size\":__SVG_LEN__,\"base64\":\"{}\"}},\"schematicPng\":{{\"name\":\"s.png\",\"size\":22,\"base64\":\"{}\"}},\"pcbPdf\":null}}}}", svg, bad_png);
+        } else if mode.trim() == "no_pdf" {
+            println!("{{\"ok\":true,\"value\":{{\"schematicSvg\":{{\"name\":\"s.svg\",\"size\":__SVG_LEN__,\"base64\":\"{}\"}},\"schematicPng\":null,\"pcbPdf\":null,\"pcbPdfError\":\"pdf engine busy\"}}}}", svg);
+        } else if mode.trim() == "silent_no_pdf" {
+            println!("{{\"ok\":true,\"value\":{{\"schematicSvg\":{{\"name\":\"s.svg\",\"size\":__SVG_LEN__,\"base64\":\"{}\"}},\"schematicPng\":null,\"pcbPdf\":null}}}}", svg);
+        } else if mode.trim() == "multipage_zip" {
+            println!("{{\"ok\":true,\"value\":{{\"schematicSvg\":{{\"name\":\"schematic.zip\",\"size\":__ZIP_LEN__,\"base64\":\"{}\"}},\"schematicPng\":{{\"name\":\"s.png\",\"size\":9,\"base64\":\"{}\"}},\"pcbPdf\":{{\"name\":\"p.pdf\",\"size\":15,\"base64\":\"{}\"}}}}}}", zip_svg, png, pdf);
+        } else {
+            println!("{{\"ok\":true,\"value\":{{\"schematicSvg\":{{\"name\":\"s.svg\",\"size\":__SVG_LEN__,\"base64\":\"{}\"}},\"schematicPng\":{{\"name\":\"s.png\",\"size\":9,\"base64\":\"{}\"}},\"pcbPdf\":{{\"name\":\"p.pdf\",\"size\":15,\"base64\":\"{}\"}}}}}}", svg, png, pdf);
+        }
+    } else if action == "export" {
+        let pads = read_str(resp_dir, "pads.b64");
+        let bom = read_str(resp_dir, "bom.b64");
+        let pos = read_str(resp_dir, "pos.b64");
+        let gerber = read_str(resp_dir, "gerber.b64");
+        println!("{{\"ok\":true,\"value\":{{\"design\":{{\"parts\":{{\"R1\":{{\"id\":\"c1\",\"supplier_part\":\"C25804\",\"pins\":[{{\"pinNumber\":\"1\"}},{{\"pinNumber\":\"2\"}}]}}}},\"wires\":{{}},\"nets\":{{}},\"placements\":{{\"R1\":{{\"id\":\"p1\",\"x\":100,\"y\":-200,\"layer\":1,\"rotation\":0}}}},\"vias\":{{\"V1\":{{\"x\":100,\"y\":-200,\"hole\":12}}}},\"pcbNets\":{{}}}},\"files\":{{\"design.asc\":\"{}\",\"bom.csv\":\"{}\",\"positions.csv\":\"{}\",\"gerber.zip\":\"{}\"}}}}}}", pads, bom, pos, gerber);
+    } else {
+        std::process::exit(1);
+    }
+}
+"####;
+    let mock_code = mock_template
+        .replace("__LOG__", &log_file.to_string_lossy().replace('\\', "\\\\"))
+        .replace(
+            "__MODE__",
+            &state_file.to_string_lossy().replace('\\', "\\\\"),
+        )
+        .replace(
+            "__RESP__",
+            &resp_dir.to_string_lossy().replace('\\', "\\\\"),
+        )
+        .replace("__SVG_LEN__", &svg_len.to_string())
+        .replace("__ZIP_LEN__", &zip_len.to_string());
+
+    let mock_exe = compile_mock_cli(&root, "mock_mcp_cli", &mock_code)?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock_exe))?;
+    client.init()?;
+
+    let clear_log = || -> Result<()> {
+        std::fs::write(&log_file, "")?;
+        Ok(())
+    };
+    let read_actions = || -> Result<Vec<String>> {
+        let text = std::fs::read_to_string(&log_file)?;
+        Ok(text.lines().map(str::to_owned).collect())
+    };
+
+    // 1. jlceda_read_board must invoke CLI `read` EXACTLY ONCE (not twice via read + observe).
+    clear_log()?;
+    let read_resp = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_read_board",
+            "arguments": { "workcopyManifest": workcopy_manifest.to_string_lossy() }
+        }),
+    )?;
+    assert_eq!(read_resp["result"]["isError"], false, "{read_resp}");
+    assert!(
+        read_resp["result"]["structuredContent"]["digest"]
+            .as_str()
+            .is_some_and(|s| s.len() == 64)
+    );
+    let read_count = read_actions()?
+        .iter()
+        .filter(|l| l.as_str() == "invoke|read")
+        .count();
+    assert_eq!(
+        read_count, 1,
+        "jlceda_read_board must run CLI `read` only once, got {read_count}"
+    );
+
+    // 2. jlceda_render_visuals rejecting an outputDir INSIDE the workcopy must NOT create any directory inside it!
+    let inside_dir = workcopy_dir.join("must_not_be_created");
+    let bad_render_dir = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_render_visuals",
+            "arguments": {
+                "workcopyManifest": workcopy_manifest.to_string_lossy(),
+                "outputDir": inside_dir.to_string_lossy()
+            }
+        }),
+    )?;
+    assert_eq!(bad_render_dir["result"]["isError"], true);
+    assert!(
+        !inside_dir.exists(),
+        "render_visuals must reject inside-project outputDir BEFORE creating any directory!"
+    );
+
+    // 3. jlceda_render_visuals must reject invalid PNG magic bytes and accept multi-page ZIP.
+    std::fs::write(&state_file, "bad_magic")?;
+    let render_out = root.join("renders_bad");
+    let bad_magic = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_render_visuals",
+            "arguments": {
+                "workcopyManifest": workcopy_manifest.to_string_lossy(),
+                "outputDir": render_out.to_string_lossy()
+            }
+        }),
+    )?;
+    assert_eq!(
+        bad_magic["result"]["isError"], true,
+        "corrupted PNG magic bytes must be rejected: {bad_magic}"
+    );
+    assert_eq!(
+        std::fs::read_dir(&render_out)?.count(),
+        0,
+        "a rejected render must not leave the visuals it wrote before the bad one"
+    );
+
+    std::fs::write(&state_file, "multipage_zip")?;
+    let render_zip_out = root.join("renders_zip");
+    // A caller-chosen folder may already hold a file with the rendered name; keep it.
+    std::fs::create_dir_all(&render_zip_out)?;
+    let users_file = render_zip_out.join("schematic-svg.zip");
+    std::fs::write(&users_file, "user's own file")?;
+    let good_zip = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_render_visuals",
+            "arguments": {
+                "workcopyManifest": workcopy_manifest.to_string_lossy(),
+                "outputDir": render_zip_out.to_string_lossy()
+            }
+        }),
+    )?;
+    assert_eq!(good_zip["result"]["isError"], false, "{good_zip}");
+    assert!(
+        good_zip["result"]["structuredContent"]["visuals"]["schematicSvg"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("schematic-svg.zip")),
+        "multi-page zip must keep .zip extension: {good_zip}"
+    );
+    assert_eq!(std::fs::read_to_string(&users_file)?, "user's own file");
+
+    // A missing optional PCB PDF carries the editor's reason; a render that drops it is rejected.
+    std::fs::write(&state_file, "no_pdf")?;
+    let no_pdf = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_render_visuals",
+            "arguments": {
+                "workcopyManifest": workcopy_manifest.to_string_lossy(),
+                "outputDir": root.join("renders_no_pdf").to_string_lossy()
+            }
+        }),
+    )?;
+    assert_eq!(no_pdf["result"]["isError"], false, "{no_pdf}");
+    let no_pdf_visuals = &no_pdf["result"]["structuredContent"]["visuals"];
+    assert!(no_pdf_visuals.get("pcbPdf").is_none(), "{no_pdf}");
+    assert_eq!(no_pdf_visuals["pcbPdfError"], "pdf engine busy", "{no_pdf}");
+    std::fs::write(&state_file, "silent_no_pdf")?;
+    let silent = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_render_visuals",
+            "arguments": {
+                "workcopyManifest": workcopy_manifest.to_string_lossy(),
+                "outputDir": root.join("renders_silent").to_string_lossy()
+            }
+        }),
+    )?;
+    assert_eq!(silent["result"]["isError"], true, "{silent}");
+
+    // 4. jlceda_apply_changes rejects renderDir inside workcopy BEFORE edit is dispatched!
+    std::fs::write(&state_file, "ok")?;
+    clear_log()?;
+    let apply_bad_render = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_apply_changes",
+            "arguments": {
+                "workcopyManifest": workcopy_manifest.to_string_lossy(),
+                "changes": [{"kind":"Place","designator":"R1","part":{"supplier_refs":[{"supplier":"LCSC","part":"C25804"}]}}],
+                "renderDir": workcopy_dir.join("bad_renders").to_string_lossy()
+            }
+        }),
+    )?;
+    assert_eq!(apply_bad_render["result"]["isError"], true);
+    assert!(!workcopy_dir.join("bad_renders").exists());
+    assert_eq!(
+        read_actions()?
+            .iter()
+            .filter(|l| l.as_str() == "invoke|edit")
+            .count(),
+        0,
+        "edit must not run when renderDir is invalid"
+    );
+
+    // 5. jlceda_apply_changes with valid renderDir runs `read` only TWICE total (1 before + 1 mandatory reopen readback, NOT a 3rd redundant read!).
+    std::fs::write(&state_file, "ok")?;
+    clear_log()?;
+    let apply_renders = root.join("apply_renders");
+    let apply_ok = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_apply_changes",
+            "arguments": {
+                "workcopyManifest": workcopy_manifest.to_string_lossy(),
+                "changes": [{"kind":"Place","designator":"R1","part":{"supplier_refs":[{"supplier":"LCSC","part":"C25804"}]}}],
+                "renderDir": apply_renders.to_string_lossy()
+            }
+        }),
+    )?;
+    assert_eq!(apply_ok["result"]["isError"], false, "{apply_ok}");
+    assert_eq!(
+        apply_ok["result"]["structuredContent"]["status"],
+        "verified"
+    );
+    assert_eq!(
+        apply_ok["result"]["structuredContent"]["semanticDiff"]["partsAdded"],
+        json!(["R1"])
+    );
+    let apply_reads = read_actions()?
+        .iter()
+        .filter(|l| l.as_str() == "invoke|read")
+        .count();
+    assert_eq!(
+        apply_reads, 2,
+        "jlceda_apply_changes must reuse reopen readback (2 total reads: 1 before + 1 after), got {apply_reads}"
+    );
+
+    // 6. jlceda_apply_changes on partial write failure must return structured unknown_outcome + observation provenance!
+    std::fs::write(&state_file, "partial")?;
+    let partial = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_apply_changes",
+            "arguments": {
+                "workcopyManifest": workcopy_manifest.to_string_lossy(),
+                "changes": [{"kind":"Place","designator":"R1","part":{"supplier_refs":[{"supplier":"LCSC","part":"C25804"}]}}]
+            }
+        }),
+    )?;
+    assert_eq!(partial["result"]["isError"], true);
+    let err_sc = &partial["result"]["structuredContent"];
+    assert_eq!(err_sc["status"], "unknown_outcome", "{partial}");
+    assert_eq!(err_sc["errorKind"], "outcome_unknown", "{partial}");
+    assert_eq!(err_sc["doNotReplay"], true, "{partial}");
+    assert!(
+        err_sc["observation"]["digest"]
+            .as_str()
+            .is_some_and(|s| s.len() == 64),
+        "partial write OutcomeUnknown must surface checked readback observation digest: {partial}"
+    );
+
+    // 7. jlceda_export_manufacturing must return clean non-verbatim outputDir (no //?/ prefix on Windows).
+    let export_parent = root.join("fab_out");
+    std::fs::create_dir_all(&export_parent)?;
+    let export_ok = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_export_manufacturing",
+            "arguments": {
+                "workcopyManifest": workcopy_manifest.to_string_lossy(),
+                "outputDir": export_parent.to_string_lossy()
+            }
+        }),
+    )?;
+    assert_eq!(export_ok["result"]["isError"], false, "{export_ok}");
+    let out_dir_str = export_ok["result"]["structuredContent"]["outputDir"]
+        .as_str()
+        .context("missing outputDir")?;
+    assert!(
+        !out_dir_str.starts_with("//?/"),
+        "outputDir must not leak Windows verbatim UNC prefix: {out_dir_str}"
+    );
+
+    client.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn newer_build_api_scan_runs_once_per_server_not_per_tool_call() -> Result<()> {
+    // The full static `doc api` comparison of a newer build takes about a minute on the real CLI;
+    // repeating it on every tool call outlasts common MCP client request timeouts (60 s).
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let resp_dir = root.join("responses");
+    std::fs::create_dir_all(&resp_dir)?;
+    let log_file = root.join("calls.log");
+    let baseline: Value = serde_json::from_str(include_str!("../templates/v1/api.json"))?;
+    let types: Vec<Value> = baseline["catalog"]
+        .as_array()
+        .context("catalog")?
+        .iter()
+        .map(|name| json!({ "name": name }))
+        .collect();
+    std::fs::write(
+        resp_dir.join("doc__api.json"),
+        json!({ "ok": true, "value": { "types": types } }).to_string(),
+    )?;
+    for (owner, methods) in baseline["classes"].as_object().context("classes")? {
+        let rows: Vec<Value> = methods
+            .as_array()
+            .context("methods")?
+            .iter()
+            .map(|m| json!({ "name": m }))
+            .collect();
+        std::fs::write(
+            resp_dir.join(format!("doc__api__--class-name__{owner}.json")),
+            json!({ "ok": true, "value": { "methods": rows } }).to_string(),
+        )?;
+    }
+    for (sig_key, sig_val) in baseline["signatures"].as_object().context("signatures")? {
+        let (owner, method) = sig_key.split_once('.').context("signature key")?;
+        std::fs::write(
+            resp_dir.join(format!(
+                "doc__api__--class-name__{owner}__--method-name__{method}.json"
+            )),
+            json!({ "ok": true, "value": sig_val }).to_string(),
+        )?;
+    }
+    let mock = r####"
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let mut log = OpenOptions::new().create(true).append(true).open(r"__LOG__").unwrap();
+    writeln!(log, "{}", args.join(" ")).unwrap();
+    if args == ["--help"] {
+        println!("JLCEDA Pro 4.1.124.compat01");
+    } else if args == ["doctor"] {
+        println!("{}", r#"{"ok":true,"value":{"connected":true,"versionMatch":true,"bridgeVersion":"4.1.124.compat01","endpoint":"127.0.0.1:9011"}}"#);
+    } else if args == ["mode", "query"] {
+        println!("{}", r#"{"ok":true,"value":{"mode":"HALF_OFFLINE"}}"#);
+    } else if args == ["session", "list"] {
+        println!("{}", r#"{"ok":true,"value":[]}"#);
+    } else {
+        let key = args.join("__").replace(':', "_");
+        println!("{}", fs::read_to_string(Path::new(r"__RESP__").join(format!("{key}.json"))).unwrap());
+    }
+}
+"####
+        .replace("__LOG__", &log_file.to_string_lossy())
+        .replace("__RESP__", &resp_dir.to_string_lossy());
+    let exe = compile_mock_cli(&root, "mock_newer_build", &mock)?;
+
+    let mut client = McpClient::spawn_with_cli(Some(&exe))?;
+    client.init()?;
+    let doc_calls = || -> Result<usize> {
+        Ok(std::fs::read_to_string(&log_file)?
+            .lines()
+            .filter(|l| l.starts_with("doc "))
+            .count())
+    };
+    for round in 0..2 {
+        let probe = client.request(
+            "tools/call",
+            json!({ "name": "jlceda_probe", "arguments": {} }),
+        )?;
+        assert_eq!(probe["result"]["isError"], false, "{probe}");
+        assert_eq!(
+            probe["result"]["structuredContent"]["compatibility"]["status"],
+            "compatible_with_warning"
+        );
+        if round == 0 {
+            assert!(doc_calls()? > 0, "first call must scan the newer build");
+        }
+    }
+    let scans = std::fs::read_to_string(&log_file)?
+        .lines()
+        .filter(|l| *l == "doc api")
+        .count();
+    assert_eq!(scans, 1, "second tool call rescanned the API catalog");
+    client.shutdown()?;
+    Ok(())
+}
+
+fn tool_ok(client: &mut McpClient, name: &str, arguments: Value) -> Result<Value> {
+    let resp = client.request(
+        "tools/call",
+        json!({ "name": name, "arguments": arguments }),
+    )?;
+    anyhow::ensure!(resp["result"]["isError"] == false, "{name} failed: {resp}");
+    Ok(resp["result"]["structuredContent"].clone())
+}
+
+/// Lay the project out the way `nexteda-host` `create_workcopy` does: a copy under
+/// `<workspace>/.nexteda/workcopy/<runId>/`, outside every editor project root.
+fn host_style_workcopy(workspace: &Path, source_dir: &Path) -> Result<PathBuf> {
+    let name = source_dir.file_name().context("project folder name")?;
+    let dest = workspace
+        .join(".nexteda/workcopy/run-1/hardware")
+        .join(name);
+    let mut stack = vec![(source_dir.to_owned(), dest.clone())];
+    while let Some((from, to)) = stack.pop() {
+        std::fs::create_dir_all(&to)?;
+        for entry in std::fs::read_dir(&from)? {
+            let entry = entry?;
+            let target = to.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                stack.push((entry.path(), target));
+            } else {
+                std::fs::copy(entry.path(), target)?;
+            }
+        }
+    }
+    Ok(dest)
+}
+
+fn tree_bytes(dir: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_owned()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                stack.push(entry.path());
+            } else {
+                out.push((entry.path(), std::fs::read(entry.path())?));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+#[test]
+#[ignore = "requires official desktop CLI, half-offline mode and component catalog"]
+fn live_mcp_runs_every_tool_on_a_host_style_workcopy() -> Result<()> {
+    support::with_fixture(|cli, state| {
+        let created = cli.create()?;
+        let board = created.board().to_owned();
+        let source = cli.deliver(created)?;
+        let source_dir = source.parent().context("source folder")?;
+        let source_before = tree_bytes(source_dir)?;
+
+        let workspace = tempfile::tempdir()?;
+        let workspace_root = workspace.path().canonicalize()?;
+        let workcopy_dir = host_style_workcopy(&workspace_root, source_dir)?;
+        let manifest = workcopy_dir
+            .join(source.file_name().context("manifest name")?)
+            .to_string_lossy()
+            .into_owned();
+
+        let mut client = McpClient::spawn()?;
+        client.init()?;
+        let probe = tool_ok(&mut client, "jlceda_probe", json!({}))?;
+        eprintln!("probe: {}", probe["compatibility"]["status"]);
+        assert!(
+            ["exact_match", "compatible_with_warning"].contains(
+                &probe["compatibility"]["status"]
+                    .as_str()
+                    .unwrap_or_default()
+            ),
+            "{probe}"
+        );
+
+        let read = tool_ok(
+            &mut client,
+            "jlceda_read_board",
+            json!({ "workcopyManifest": manifest, "board": board }),
+        )?;
+        let before = read["snapshot"].clone();
+        assert_eq!(before["parts"], json!({}), "{read}");
+
+        let checks = tool_ok(
+            &mut client,
+            "jlceda_check_design",
+            json!({ "workcopyManifest": manifest, "board": board }),
+        )?;
+        assert!(checks["checks"]["drc"].is_object(), "{checks}");
+
+        let render_dir = state.join("renders");
+        let visuals = tool_ok(
+            &mut client,
+            "jlceda_render_visuals",
+            json!({ "workcopyManifest": manifest, "board": board, "outputDir": render_dir }),
+        )?;
+        eprintln!("render: {visuals}");
+        for (key, magic) in [
+            ("schematicSvg", &b"<"[..]),
+            ("schematicPng", &b"\x89PNG"[..]),
+            ("pcbPdf", &b"%PDF-"[..]),
+        ] {
+            let path = visuals["visuals"][key]
+                .as_str()
+                .with_context(|| format!("no {key}: {visuals}"))?;
+            let bytes = std::fs::read(path)?;
+            assert!(
+                bytes.starts_with(magic) || bytes.starts_with(b"PK\x03\x04"),
+                "{key} at {path} has unexpected leading bytes"
+            );
+        }
+
+        let changes = serde_json::to_value([
+            support::resistor("R1"),
+            support::resistor("R2"),
+            nexteda_eda_jlceda::Change::Connect {
+                from: nexteda_eda_jlceda::Endpoint {
+                    component: "R1".into(),
+                    pin: "2".into(),
+                },
+                to: nexteda_eda_jlceda::Endpoint {
+                    component: "R2".into(),
+                    pin: "1".into(),
+                },
+                net: "M0_LINK".into(),
+            },
+        ])?;
+        let applied = tool_ok(
+            &mut client,
+            "jlceda_apply_changes",
+            json!({
+                "workcopyManifest": manifest,
+                "board": board,
+                "changes": changes,
+                "renderDir": state.join("apply-renders"),
+            }),
+        )?;
+        eprintln!("apply: {}", applied["semanticDiff"]);
+        assert_eq!(applied["status"], "verified", "{applied}");
+        let semantic = &applied["semanticDiff"];
+        assert_eq!(semantic["partsAdded"], json!(["R1", "R2"]), "{applied}");
+        assert_eq!(
+            semantic["placementsAdded"],
+            json!(["R1", "R2"]),
+            "{applied}"
+        );
+        assert_eq!(
+            semantic["schematicNetsAdded"],
+            json!(["M0_LINK"]),
+            "{applied}"
+        );
+        assert!(applied.get("visualsWarning").is_none(), "{applied}");
+        for side in ["before", "after"] {
+            assert!(
+                applied["visuals"][side]["schematicSvg"].is_string(),
+                "{side}: {applied}"
+            );
+        }
+
+        let after = tool_ok(
+            &mut client,
+            "jlceda_read_board",
+            json!({ "workcopyManifest": manifest, "board": board }),
+        )?;
+        assert_ne!(read["revision"], after["revision"]);
+        let diff = tool_ok(
+            &mut client,
+            "jlceda_diff_snapshots",
+            json!({ "before": before, "after": after["snapshot"] }),
+        )?;
+        assert_eq!(diff["diff"], *semantic, "{diff}");
+
+        let exported = tool_ok(
+            &mut client,
+            "jlceda_export_manufacturing",
+            json!({ "workcopyManifest": manifest, "board": board, "outputDir": state }),
+        )?;
+        let export_dir = PathBuf::from(exported["outputDir"].as_str().context("outputDir")?);
+        assert_eq!(std::fs::read_dir(&export_dir)?.count(), 4, "{exported}");
+        assert!(std::fs::read_to_string(export_dir.join("design.asc"))?.contains("R1.2 R2.1"));
+        client.shutdown()?;
+
+        // Edits land only in the host workcopy; the source project is untouched.
+        assert_eq!(tree_bytes(source_dir)?, source_before);
+        Ok(None)
+    })
+}

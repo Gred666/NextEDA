@@ -13,9 +13,10 @@
     "templates/v1/create.js",
     "templates/v1/edit.js",
     "templates/v1/export.js",
+    "templates/v1/render.js",
     "templates/v1/target.js"
   ],
-  "contentSha256": "cd309d620a3cf39a5b075588a67a8973927049d7292a9654d57a842b785afed7",
+  "contentSha256": "5954141a26a5c5eecbf0d8e835216f0a38e554ecfca81440da4df2c2d652d4e0",
   "permissions": {
     "filesystem": "workcopy-only",
     "network": "none",

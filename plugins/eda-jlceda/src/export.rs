@@ -1,13 +1,127 @@
 use crate::actions::action_args;
+use crate::process::port_failure;
+use crate::types::{AdapterError, AdapterOperation};
 use crate::{Adapter, Project};
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+const MAX_RENDER_BYTES: usize = 32 * 1024 * 1024;
+const MAX_RENDER_ZIP_EXPANSION_BYTES: u64 = 64 * 1024 * 1024;
+const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+const ZIP_MAGIC: &[u8; 4] = b"PK\x03\x04";
+
+#[derive(Clone, Copy)]
+enum RenderKind {
+    Svg,
+    Png,
+    Pdf,
+}
+
+impl RenderKind {
+    fn default_ext(self) -> &'static str {
+        match self {
+            Self::Svg => "svg",
+            Self::Png => "png",
+            Self::Pdf => "pdf",
+        }
+    }
+
+    fn matches_single(self, data: &[u8]) -> bool {
+        match self {
+            Self::Png => data.starts_with(PNG_MAGIC),
+            Self::Pdf => data.starts_with(b"%PDF-"),
+            Self::Svg => std::str::from_utf8(data).is_ok_and(|text| {
+                let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+                (trimmed.starts_with("<svg") || trimmed.starts_with("<?xml"))
+                    && trimmed.contains("<svg")
+            }),
+        }
+    }
+}
+
+fn verify_render_payload(data: &[u8], kind: RenderKind, key: &str) -> Result<&'static str> {
+    ensure!(!data.is_empty(), "empty rendered payload for {key}");
+    ensure!(
+        data.len() <= MAX_RENDER_BYTES,
+        "rendered payload for {key} exceeds 32 MiB limit"
+    );
+    if data.starts_with(ZIP_MAGIC) {
+        let mut archive = zip::ZipArchive::new(Cursor::new(data))
+            .with_context(|| format!("invalid multi-page render ZIP for {key}"))?;
+        ensure!(!archive.is_empty(), "empty multi-page render ZIP for {key}");
+        let mut remaining = MAX_RENDER_ZIP_EXPANSION_BYTES;
+        let mut matched_member = false;
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i)?;
+            if entry.is_dir() {
+                continue;
+            }
+            ensure!(
+                entry.size() < remaining,
+                "render ZIP expansion limit exceeded for {key}"
+            );
+            let mut buf = Vec::new();
+            (&mut entry).take(remaining).read_to_end(&mut buf)?;
+            ensure!(
+                buf.len() as u64 == entry.size(),
+                "incomplete render ZIP member for {key}"
+            );
+            remaining -= buf.len() as u64;
+            if kind.matches_single(&buf) {
+                matched_member = true;
+            }
+        }
+        ensure!(
+            matched_member,
+            "render ZIP for {key} contains no valid {} member",
+            kind.default_ext()
+        );
+        return Ok("zip");
+    }
+    ensure!(
+        kind.matches_single(data),
+        "invalid {} magic bytes for {key}",
+        kind.default_ext()
+    );
+    Ok(kind.default_ext())
+}
+
+fn atomic_write_verified(out_abs: &Path, file_name: &str, data: &[u8]) -> Result<PathBuf> {
+    let target = out_abs.join(file_name);
+    let mut tmp = tempfile::NamedTempFile::new_in(out_abs)?;
+    tmp.write_all(data)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(&target)
+        .map_err(|e| e.error)
+        .with_context(|| format!("atomically persist {file_name}"))?;
+    ensure!(
+        fs::read(&target)? == data,
+        "disk verification failed: {file_name}"
+    );
+    Ok(target)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderArtifacts {
+    pub output_dir: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schematic_svg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schematic_png: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pcb_pdf: Option<String>,
+    /// Why the optional PCB PDF is missing, as the editor reported it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pcb_pdf_error: Option<String>,
+}
 
 fn rows(bytes: &[u8]) -> Result<Vec<BTreeMap<String, String>>> {
     ensure!(
@@ -234,8 +348,7 @@ fn verify_zip(bytes: &[u8], design: &Value) -> Result<()> {
 impl Adapter {
     /// Stage and verify all four manufacturing outputs before returning the bundle.
     pub fn export(&mut self, p: &Project, parent: &Path) -> Result<PathBuf> {
-        let parent = parent.canonicalize()?;
-        p.validate_output(&parent)?;
+        let parent = p.prepare_output_dir(parent)?;
         let result = self.action(
             p,
             "export",
@@ -269,11 +382,79 @@ impl Adapter {
         self.record(json!({"event":"exportVerified","path":dir.path(),"manifest":p.manifest}))?;
         Ok(dir.keep())
     }
+
+    /// Export rendered schematic SVG/PNG and optional PCB PDF via official JLCEDA CLI into a new
+    /// `nexteda-render-*` folder under an output directory outside the project tree, so a render
+    /// never overwrites files already there and a failed one leaves nothing behind.
+    pub fn render_visuals(&mut self, p: &Project, output_dir: &Path) -> Result<RenderArtifacts> {
+        self.run_render_visuals(p, output_dir).map_err(|e| {
+            let cause = port_failure(AdapterOperation::Render, &e, "render failed");
+            e.context(AdapterError::Failed(cause))
+        })
+    }
+
+    fn run_render_visuals(&mut self, p: &Project, output_dir: &Path) -> Result<RenderArtifacts> {
+        let parent = p.prepare_output_dir(output_dir)?;
+        let result = self.action(
+            p,
+            "render",
+            include_str!("../templates/v1/render.js"),
+            action_args(&p.target, &[])?,
+            Duration::from_secs(60),
+        )?;
+        let dir = tempfile::Builder::new()
+            .prefix("nexteda-render-")
+            .tempdir_in(&parent)?;
+        let out_abs = dir.path().to_path_buf();
+        let write_optional = |key: &str, stem: &str, kind: RenderKind| -> Result<Option<String>> {
+            let Some(obj) = result.get(key).filter(|v| v.is_object()) else {
+                return Ok(None);
+            };
+            let b64 = obj["base64"]
+                .as_str()
+                .with_context(|| format!("missing base64 payload for {key}"))?;
+            let data = base64::engine::general_purpose::STANDARD
+                .decode(b64)
+                .with_context(|| format!("invalid base64 payload for {key}"))?;
+            if let Some(declared_size) = obj.get("size").and_then(Value::as_u64) {
+                ensure!(
+                    declared_size == data.len() as u64,
+                    "rendered payload size mismatch for {key}: declared {declared_size}, decoded {}",
+                    data.len()
+                );
+            }
+            let ext = verify_render_payload(&data, kind, key)?;
+            let path = atomic_write_verified(&out_abs, &format!("{stem}.{ext}"), &data)?;
+            Ok(Some(crate::project::cli_path(&path)?))
+        };
+
+        let schematic_svg = write_optional("schematicSvg", "schematic-svg", RenderKind::Svg)?;
+        let schematic_png = write_optional("schematicPng", "schematic-png", RenderKind::Png)?;
+        let pcb_pdf = write_optional("pcbPdf", "pcb-pdf", RenderKind::Pdf)?;
+        let pcb_pdf_error = result["pcbPdfError"].as_str().map(str::to_owned);
+        ensure!(
+            pcb_pdf.is_some() != pcb_pdf_error.is_some(),
+            "render must return either a PCB PDF or the reason it is missing"
+        );
+        ensure!(
+            schematic_svg.is_some() || schematic_png.is_some(),
+            "render produced no schematic visual artifacts"
+        );
+        p.check(self, true)?;
+        let out_abs = dir.keep();
+        self.record(json!({"event":"renderVisuals","dir":out_abs,"manifest":p.manifest}))?;
+        Ok(RenderArtifacts {
+            output_dir: crate::project::cli_path(&out_abs)?,
+            schematic_svg,
+            schematic_png,
+            pcb_pdf,
+            pcb_pdf_error,
+        })
+    }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
     use zip::write::SimpleFileOptions;
 
     fn table(text: &str) -> Vec<u8> {
@@ -457,5 +638,61 @@ mod tests {
             let error = verify_zip(&gerber(copper_name, coordinates), &design).unwrap_err();
             assert_eq!(error.to_string(), message);
         }
+    }
+
+    #[test]
+    fn verify_render_payload_checks_magic_bytes_and_zip_members() -> Result<()> {
+        // Valid single-page payloads.
+        assert_eq!(
+            verify_render_payload(
+                b"\xef\xbb\xbf<?xml version=\"1.0\"?><svg></svg>",
+                RenderKind::Svg,
+                "schematicSvg"
+            )?,
+            "svg"
+        );
+        assert_eq!(
+            verify_render_payload(PNG_MAGIC, RenderKind::Png, "schematicPng")?,
+            "png"
+        );
+        assert_eq!(
+            verify_render_payload(b"%PDF-1.7\n%%EOF\n", RenderKind::Pdf, "pcbPdf")?,
+            "pdf"
+        );
+
+        // Invalid single-page magic bytes and empty payload must fail.
+        for (bytes, kind) in [
+            (&b""[..], RenderKind::Svg),
+            (&b"<html>not svg</html>"[..], RenderKind::Svg),
+            (&b"<svg></svg>"[..], RenderKind::Png),
+            (&b"not a pdf"[..], RenderKind::Pdf),
+            (&b"PK\x03\x04truncated"[..], RenderKind::Svg),
+        ] {
+            assert!(
+                verify_render_payload(bytes, kind, "test").is_err(),
+                "invalid payload must fail"
+            );
+        }
+
+        // Valid multi-page ZIP with matching member vs ZIP containing wrong file type.
+        let make_zip = |name: &str, body: &[u8]| -> Vec<u8> {
+            let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            z.start_file(name, SimpleFileOptions::default()).unwrap();
+            z.write_all(body).unwrap();
+            z.finish().unwrap().into_inner()
+        };
+        assert_eq!(
+            verify_render_payload(&make_zip("p1.png", PNG_MAGIC), RenderKind::Png, "pngZip")?,
+            "zip"
+        );
+        assert!(
+            verify_render_payload(
+                &make_zip("p1.txt", b"plain text"),
+                RenderKind::Png,
+                "wrongZip"
+            )
+            .is_err()
+        );
+        Ok(())
     }
 }

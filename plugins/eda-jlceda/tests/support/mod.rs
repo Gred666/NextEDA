@@ -1,6 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use nexteda_eda_jlceda::{Adapter, Change};
-use nexteda_plugin_sdk::{PartIdentity, SupplierRef};
+use nexteda_eda_jlceda::{Adapter, Change, PartIdentity, SupplierRef};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs;

@@ -1,5 +1,8 @@
 const args = __CLI__.args;
-if (eda.sys_Environment.getEditorCurrentVersion() !== "4.1.123" || !eda.sys_Environment.isHalfOfflineMode()) {
+const editorVer = eda.sys_Environment.getEditorCurrentVersion();
+if (typeof args.expectedVersion !== "string" || !args.expectedVersion ||
+    (editorVer !== args.expectedVersion && editorVer !== args.expectedBuild) ||
+    !eda.sys_Environment.isHalfOfflineMode()) {
   throw Error("editor build or mode changed");
 }
 if (!await eda.dmt_Project.waitForReady(undefined,4000)) {

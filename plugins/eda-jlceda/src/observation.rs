@@ -126,6 +126,11 @@ impl Observation {
         self.operation.as_deref()
     }
 
+    /// Borrow the raw checked snapshot internally so MCP read handlers avoid redundant CLI reads.
+    pub(crate) fn raw(&self) -> &Value {
+        &self.raw
+    }
+
     /// Case-sensitive lookup. `Neither` means absent from these two tables, not “never written”.
     pub fn presence(&self, designator: &str) -> Result<Presence> {
         ensure!(
@@ -234,15 +239,12 @@ mod tests {
         // Verify #184 + #207 error-chain composition: OutcomeUnknown wraps Observation without
         // hiding either downcast or leaking private payload into PortFailure.
         let wrapped = crate::actions::uncertain(error);
-        let Some(nexteda_plugin_sdk::AdapterError::OutcomeUnknown(failure)) =
-            wrapped.downcast_ref::<nexteda_plugin_sdk::AdapterError>()
+        let Some(crate::types::AdapterError::OutcomeUnknown(failure)) =
+            wrapped.downcast_ref::<crate::types::AdapterError>()
         else {
             panic!("expected OutcomeUnknown: {wrapped:#}");
         };
-        assert_eq!(
-            failure.operation,
-            nexteda_plugin_sdk::AdapterOperation::Apply
-        );
+        assert_eq!(failure.operation, crate::types::AdapterOperation::Apply);
         assert!(!failure.message.contains("private-"));
         assert_eq!(
             wrapped

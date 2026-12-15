@@ -1474,6 +1474,44 @@
         }
       ]
     },
+    "PCB_ManufactureData.getPdfFile": {
+      "isAsync": true,
+      "returns": {
+        "type": "File | undefined"
+      },
+      "params": [
+        {
+          "name": "fileName",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "outputMethod",
+          "type": "EPCB_PdfOutputMethod",
+          "required": false,
+          "enumValues": {
+            "MULTI_PAGE_PDF": "paged",
+            "MULTIPLE_SINGLE_PAGE_PDF": "separated",
+            "SINGLE_PAGE_PDF": "merged"
+          }
+        },
+        {
+          "name": "contentConfig",
+          "type": "IPCB_ManufactureDataPdfContentConfig",
+          "required": false
+        },
+        {
+          "name": "watermark",
+          "type": "IPCB_ManufactureDataPdfWatermarkOptions",
+          "required": false
+        },
+        {
+          "name": "graphPageConfig",
+          "type": "Array<IPCB_ManufactureDataPdfGraphPageConfig>",
+          "required": false
+        }
+      ]
+    },
     "PCB_ManufactureData.getPickAndPlaceFile": {
       "isAsync": true,
       "returns": {
@@ -1648,6 +1686,37 @@
             "DISA": "DISA",
             "DISA_SIMULATION": "DSNET"
           }
+        }
+      ]
+    },
+    "SCH_ManufactureData.getPngFile": {
+      "isAsync": true,
+      "returns": {
+        "type": "File | undefined"
+      },
+      "params": [
+        {
+          "name": "fileName",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "resolution",
+          "type": "ISCH_ExportPngResolution",
+          "required": false
+        }
+      ]
+    },
+    "SCH_ManufactureData.getSvgFile": {
+      "isAsync": true,
+      "returns": {
+        "type": "File | undefined"
+      },
+      "params": [
+        {
+          "name": "fileName",
+          "type": "string",
+          "required": false
         }
       ]
     },

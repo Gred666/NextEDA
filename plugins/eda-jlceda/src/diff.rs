@@ -1,0 +1,435 @@
+//! Semantic structural board diff over checked native JLCEDA readback snapshots.
+//! Produces designator, supplier part, placement, net and via deltas for Decision Cards alongside
+//! visual renders. `common.js` snapshots carry no value or footprint field: a value or footprint swap
+//! shows up as a `supplier_part` change.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldDelta {
+    pub field: String,
+    pub before: Value,
+    pub after: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntityDelta {
+    pub id: String,
+    pub changes: Vec<FieldDelta>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetDelta {
+    pub net: String,
+    pub added_pins: Vec<String>,
+    pub removed_pins: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SemanticBoardDiff {
+    pub parts_added: Vec<String>,
+    pub parts_removed: Vec<String>,
+    pub parts_modified: Vec<EntityDelta>,
+    pub placements_added: Vec<String>,
+    pub placements_removed: Vec<String>,
+    pub placements_modified: Vec<EntityDelta>,
+    pub schematic_nets_added: Vec<String>,
+    pub schematic_nets_removed: Vec<String>,
+    pub schematic_nets_modified: Vec<NetDelta>,
+    pub pcb_nets_added: Vec<String>,
+    pub pcb_nets_removed: Vec<String>,
+    pub pcb_nets_modified: Vec<NetDelta>,
+    pub vias_added: Vec<String>,
+    pub vias_removed: Vec<String>,
+    #[serde(default)]
+    pub vias_modified: Vec<EntityDelta>,
+}
+
+impl SemanticBoardDiff {
+    pub fn is_empty(&self) -> bool {
+        self.parts_added.is_empty()
+            && self.parts_removed.is_empty()
+            && self.parts_modified.is_empty()
+            && self.placements_added.is_empty()
+            && self.placements_removed.is_empty()
+            && self.placements_modified.is_empty()
+            && self.schematic_nets_added.is_empty()
+            && self.schematic_nets_removed.is_empty()
+            && self.schematic_nets_modified.is_empty()
+            && self.pcb_nets_added.is_empty()
+            && self.pcb_nets_removed.is_empty()
+            && self.pcb_nets_modified.is_empty()
+            && self.vias_added.is_empty()
+            && self.vias_removed.is_empty()
+            && self.vias_modified.is_empty()
+    }
+}
+
+/// Tolerance matching documented JLCEDA readback float jitter (`docs/PITFALLS/eda.md`).
+const FLOAT_TOLERANCE: f64 = 1e-9;
+
+/// Compute a deterministic semantic hardware diff between two native JLCEDA readback snapshots.
+pub fn compute_semantic_diff(before: &Value, after: &Value) -> SemanticBoardDiff {
+    let (parts_added, parts_removed, parts_modified) = diff_entity_table(
+        before.get("parts"),
+        after.get("parts"),
+        &["supplier_part", "supplier", "subPart", "x", "y"],
+    );
+    let (placements_added, placements_removed, placements_modified) = diff_entity_table(
+        before.get("placements"),
+        after.get("placements"),
+        &["x", "y", "layer", "rotation"],
+    );
+    let (schematic_nets_added, schematic_nets_removed, schematic_nets_modified) =
+        diff_net_table(before.get("nets"), after.get("nets"));
+    let (pcb_nets_added, pcb_nets_removed, pcb_nets_modified) =
+        diff_net_table(before.get("pcbNets"), after.get("pcbNets"));
+    let (vias_added, vias_removed, vias_modified) =
+        diff_entity_table(before.get("vias"), after.get("vias"), &["x", "y", "hole"]);
+
+    SemanticBoardDiff {
+        parts_added,
+        parts_removed,
+        parts_modified,
+        placements_added,
+        placements_removed,
+        placements_modified,
+        schematic_nets_added,
+        schematic_nets_removed,
+        schematic_nets_modified,
+        pcb_nets_added,
+        pcb_nets_removed,
+        pcb_nets_modified,
+        vias_added,
+        vias_removed,
+        vias_modified,
+    }
+}
+
+fn values_equivalent(before: &Value, after: &Value) -> bool {
+    match (before, after) {
+        (Value::Number(a), Value::Number(b)) => {
+            if let (Some(ia), Some(ib)) = (a.as_i64(), b.as_i64()) {
+                return ia == ib;
+            }
+            if let (Some(ua), Some(ub)) = (a.as_u64(), b.as_u64()) {
+                return ua == ub;
+            }
+            match (a.as_f64(), b.as_f64()) {
+                (Some(fa), Some(fb)) if fa.is_finite() && fb.is_finite() => {
+                    (fa - fb).abs() <= FLOAT_TOLERANCE
+                }
+                _ => a == b,
+            }
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| values_equivalent(x, y))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(k, v)| b.get(k).is_some_and(|ov| values_equivalent(v, ov)))
+        }
+        _ => before == after,
+    }
+}
+
+fn canonical_json_string(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let sorted: BTreeMap<&str, Value> = map
+                .iter()
+                .map(|(k, v)| (k.as_str(), sort_json(v)))
+                .collect();
+            serde_json::to_string(&sorted).unwrap_or_else(|_| value.to_string())
+        }
+        Value::Array(arr) => {
+            let sorted: Vec<Value> = arr.iter().map(sort_json).collect();
+            serde_json::to_string(&sorted).unwrap_or_else(|_| value.to_string())
+        }
+        _ => value.to_string(),
+    }
+}
+
+fn sort_json(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let sorted: BTreeMap<String, Value> =
+                map.iter().map(|(k, v)| (k.clone(), sort_json(v))).collect();
+            Value::Object(sorted.into_iter().collect())
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(sort_json).collect()),
+        other => other.clone(),
+    }
+}
+
+fn object_map(val: Option<&Value>) -> BTreeMap<&str, &Value> {
+    val.and_then(Value::as_object)
+        .map(|m| m.iter().map(|(k, v)| (k.as_str(), v)).collect())
+        .unwrap_or_default()
+}
+
+fn diff_entity_table(
+    before: Option<&Value>,
+    after: Option<&Value>,
+    fields: &[&str],
+) -> (Vec<String>, Vec<String>, Vec<EntityDelta>) {
+    let old = object_map(before);
+    let new = object_map(after);
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut modified = Vec::new();
+
+    for (k, new_val) in &new {
+        match old.get(k) {
+            None => added.push((*k).to_owned()),
+            Some(old_val) => {
+                let mut changes = Vec::new();
+                if !old_val.is_object() || !new_val.is_object() {
+                    if !values_equivalent(old_val, new_val) {
+                        changes.push(FieldDelta {
+                            field: "$value".to_owned(),
+                            before: (*old_val).clone(),
+                            after: (*new_val).clone(),
+                        });
+                    }
+                } else {
+                    for &field in fields {
+                        let b = old_val.get(field).unwrap_or(&Value::Null);
+                        let a = new_val.get(field).unwrap_or(&Value::Null);
+                        if !values_equivalent(b, a) {
+                            changes.push(FieldDelta {
+                                field: field.to_owned(),
+                                before: b.clone(),
+                                after: a.clone(),
+                            });
+                        }
+                    }
+                }
+                if !changes.is_empty() {
+                    modified.push(EntityDelta {
+                        id: (*k).to_owned(),
+                        changes,
+                    });
+                }
+            }
+        }
+    }
+    for k in old.keys() {
+        if !new.contains_key(k) {
+            removed.push((*k).to_owned());
+        }
+    }
+    (added, removed, modified)
+}
+
+fn pin_set(val: &Value) -> BTreeSet<String> {
+    match val.as_array() {
+        Some(arr) => arr
+            .iter()
+            .map(|item| match item.as_str() {
+                Some(s) => s.to_owned(),
+                None => format!("<non-string:{}>", canonical_json_string(item)),
+            })
+            .collect(),
+        None => BTreeSet::from([format!("<non-array:{}>", canonical_json_string(val))]),
+    }
+}
+
+fn diff_net_table(
+    before: Option<&Value>,
+    after: Option<&Value>,
+) -> (Vec<String>, Vec<String>, Vec<NetDelta>) {
+    let old = object_map(before);
+    let new = object_map(after);
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut modified = Vec::new();
+
+    for (net, new_val) in &new {
+        match old.get(net) {
+            None => added.push((*net).to_owned()),
+            Some(old_val) => {
+                let old_pins = pin_set(old_val);
+                let new_pins = pin_set(new_val);
+                let added_pins: Vec<String> = new_pins.difference(&old_pins).cloned().collect();
+                let removed_pins: Vec<String> = old_pins.difference(&new_pins).cloned().collect();
+                if !added_pins.is_empty() || !removed_pins.is_empty() {
+                    modified.push(NetDelta {
+                        net: (*net).to_owned(),
+                        added_pins,
+                        removed_pins,
+                    });
+                }
+            }
+        }
+    }
+    for net in old.keys() {
+        if !new.contains_key(net) {
+            removed.push((*net).to_owned());
+        }
+    }
+    (added, removed, modified)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn semantic_diff_captures_part_placement_net_and_via_deltas() {
+        let before = json!({
+            "parts": {
+                "R1": { "supplier_part": "C25804", "x": 10 },
+                "C1": { "supplier_part": "C15849", "x": 20 }
+            },
+            "placements": {
+                "R1": { "x": 100, "y": 200, "layer": 1, "rotation": 0 }
+            },
+            "nets": { "I2C_SDA": ["U1.2", "R1.1"] },
+            "pcbNets": { "I2C_SDA": ["U1.2", "R1.1"] },
+            "vias": { "V1": { "x": 50, "y": 50, "hole": 12 } }
+        });
+        let after = json!({
+            "parts": {
+                "R1": { "supplier_part": "C23162", "x": 15 },
+                "R2": { "supplier_part": "C23162", "x": 30 }
+            },
+            "placements": {
+                "R1": { "x": 120, "y": 200, "layer": 2, "rotation": 90 }
+            },
+            "nets": { "I2C_SDA": ["U1.2", "R1.1", "R2.1"], "I2C_SCL": ["U1.3", "R2.2"] },
+            "pcbNets": { "I2C_SDA": ["U1.2", "R1.1", "R2.1"] },
+            "vias": { "V1": { "x": 50, "y": 50, "hole": 12 }, "V2": { "x": 60, "y": 50, "hole": 12 } }
+        });
+
+        let diff = compute_semantic_diff(&before, &after);
+        assert!(!diff.is_empty());
+        assert_eq!(diff.parts_added, vec!["R2"]);
+        assert_eq!(diff.parts_removed, vec!["C1"]);
+        assert_eq!(diff.parts_modified.len(), 1);
+        assert_eq!(diff.parts_modified[0].id, "R1");
+        assert_eq!(diff.parts_modified[0].changes.len(), 2); // supplier_part + x
+        assert_eq!(diff.placements_modified[0].changes.len(), 3); // x + layer + rotation
+        assert_eq!(diff.schematic_nets_added, vec!["I2C_SCL"]);
+        assert_eq!(diff.schematic_nets_modified[0].added_pins, vec!["R2.1"]);
+        assert_eq!(diff.vias_added, vec!["V2"]);
+    }
+
+    #[test]
+    fn semantic_diff_tracks_modified_vias_and_common_js_part_fields() {
+        let before = json!({
+            "parts": {
+                "R1": { "supplier_part": "C25804", "supplier": "LCSC", "subPart": "R0603.1", "x": 100, "y": 200 }
+            },
+            "vias": { "V1": { "x": 50.0, "y": 50.0, "hole": 12.0 } }
+        });
+        let after = json!({
+            "parts": {
+                "R1": { "supplier_part": "C25804", "supplier": "DigiKey", "subPart": "R0603.2", "x": 100, "y": 200 }
+            },
+            "vias": { "V1": { "x": 80.0, "y": 50.0, "hole": 20.0 } }
+        });
+
+        let diff = compute_semantic_diff(&before, &after);
+        assert!(!diff.is_empty());
+        let part_fields: Vec<&str> = diff.parts_modified[0]
+            .changes
+            .iter()
+            .map(|c| c.field.as_str())
+            .collect();
+        assert_eq!(part_fields, vec!["supplier", "subPart"]);
+
+        let via_only = compute_semantic_diff(
+            &json!({ "vias": { "V1": { "x": 50.0, "y": 50.0, "hole": 12.0 } } }),
+            &json!({ "vias": { "V1": { "x": 80.0, "y": 50.0, "hole": 20.0 } } }),
+        );
+        assert!(!via_only.is_empty(), "via modification must not be dropped");
+        let serialized = serde_json::to_value(&via_only).unwrap();
+        assert_eq!(serialized["viasModified"][0]["id"], "V1");
+        assert_eq!(
+            serialized["viasModified"][0]["changes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn semantic_diff_handles_float_precision_non_objects_and_malformed_nets() {
+        // Equivalent numeric representations and JLCEDA 1e-14 float jitter must not cause false diffs.
+        let float_before = json!({
+            "placements": { "R1": { "x": 100, "y": -0.0, "layer": 1, "rotation": 37.5 } },
+            "vias": { "V1": { "x": 50, "y": 50.0, "hole": 12 } }
+        });
+        let float_after = json!({
+            "placements": { "R1": { "x": 100.0, "y": 0, "layer": 1, "rotation": 37.50000000000001 } },
+            "vias": { "V1": { "x": 50.0, "y": 50, "hole": 12.0 } }
+        });
+        assert!(
+            compute_semantic_diff(&float_before, &float_after).is_empty(),
+            "int/float equality and sub-1e-9 float jitter should be treated as unchanged"
+        );
+
+        // Real small coordinate shift (0.001 mil) must still be detected.
+        let moved = json!({
+            "placements": { "R1": { "x": 100.001, "y": 0, "layer": 1, "rotation": 37.5 } }
+        });
+        assert!(!compute_semantic_diff(&float_before, &moved).is_empty());
+
+        // Non-object values in entity tables must not be silently swallowed as equal.
+        let bad_part = compute_semantic_diff(
+            &json!({ "parts": { "R1": "corrupted" } }),
+            &json!({ "parts": { "R1": 42 } }),
+        );
+        assert!(
+            !bad_part.is_empty(),
+            "non-object part mutation must be detected"
+        );
+
+        let null_to_obj = compute_semantic_diff(
+            &json!({ "parts": { "R1": null } }),
+            &json!({ "parts": { "R1": {} } }),
+        );
+        assert!(
+            !null_to_obj.is_empty(),
+            "null-to-object part mutation must be detected"
+        );
+
+        // Duplicate valid pin strings deduplicate cleanly, but non-string net entries must not vanish.
+        let dup_net = compute_semantic_diff(
+            &json!({ "nets": { "SDA": ["R1.1", "R1.1", "U1.2"] } }),
+            &json!({ "nets": { "SDA": ["U1.2", "R1.1"] } }),
+        );
+        assert!(dup_net.is_empty());
+
+        let non_string_net = compute_semantic_diff(
+            &json!({ "nets": { "SDA": ["R1.1", 123] } }),
+            &json!({ "nets": { "SDA": ["R1.1"] } }),
+        );
+        assert!(
+            !non_string_net.is_empty(),
+            "non-string net element removal must be detected"
+        );
+
+        let non_array_net = compute_semantic_diff(
+            &json!({ "nets": { "SDA": "R1.1" } }),
+            &json!({ "nets": { "SDA": [] } }),
+        );
+        assert!(
+            !non_array_net.is_empty(),
+            "non-array net mutation must be detected"
+        );
+
+        // Empty snapshots produce empty diff.
+        assert!(compute_semantic_diff(&json!({}), &json!({})).is_empty());
+    }
+}
