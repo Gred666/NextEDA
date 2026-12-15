@@ -44,7 +44,19 @@ pnpm -C apps/desktop build
 pnpm -C apps/desktop exec playwright test
 ```
 
-## 四、PR 规范本地自查（`pr-rules`）
+## 四、TS/Node Agent 运行时（`ci-agent`）
+
+```powershell
+pnpm install --frozen-lockfile
+pnpm -C packages/agent-runtime lint
+pnpm -C packages/agent-runtime typecheck
+pnpm -C packages/agent-runtime build
+pnpm -C packages/agent-runtime test
+```
+
+- `test` 含 `tests/t1-adapter.test.ts`，会直接运行 `python -I testcases/t1-model-adapter/check.py verify` 核对 Anthropic / OpenAI / Gemini 三家编码与解码。
+
+## 五、PR 规范本地自查（`pr-rules`）
 
 ```bash
 bash .github/scripts/check-pr.sh title "<PR 标题>"

@@ -1,0 +1,43 @@
+name: ci-agent
+
+on:
+  pull_request:
+    paths:
+      - packages/agent-runtime/**
+      - testcases/t1-model-adapter/**
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .github/workflows/ci-agent.yml
+  push:
+    branches: [main]
+    paths:
+      - packages/agent-runtime/**
+      - testcases/t1-model-adapter/**
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .github/workflows/ci-agent.yml
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: agent-runtime (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -C packages/agent-runtime lint
+      - run: pnpm -C packages/agent-runtime typecheck
+      - run: pnpm -C packages/agent-runtime build
+      - run: pnpm -C packages/agent-runtime test

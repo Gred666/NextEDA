@@ -1,0 +1,268 @@
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { parse as parseYaml } from "yaml";
+
+export type AgentMode = "primary" | "subagent";
+export type AgentProfileSource = "builtin" | "pack" | "user" | "project";
+
+/**
+ * Declarative agent/subagent profile loaded from Markdown + YAML frontmatter
+ * (aligned with Claude Code `.claude/agents/*.md`, OpenCode `.opencode/agents/*.md`, and Codex CLI).
+ */
+export interface AgentProfile {
+  name: string;
+  description: string;
+  mode: AgentMode;
+  /** "inherit", a router override key, or "provider/model[#effort]". */
+  model: string;
+  /** When true, local command execution and mutating host tools are denied. */
+  readOnly: boolean;
+  /** Optional explicit tool allowlist (in addition to readOnly restriction). */
+  tools?: string[];
+  /** Optional tool blocklist. */
+  disallowedTools?: string[];
+  /** Optional Layer 1 skill paths or names to preload. */
+  skills?: string[];
+  maxTurns: number;
+  systemPrompt: string;
+  source: AgentProfileSource;
+}
+
+export const BUILTIN_AGENT_PROFILES: readonly AgentProfile[] = [
+  {
+    name: "lead",
+    description:
+      "Primary NextEDA Lead Hardware Engineer: owns requirements clarification, design trade-offs, tool execution, and verification.",
+    mode: "primary",
+    model: "inherit",
+    readOnly: false,
+    maxTurns: 12,
+    systemPrompt: [
+      "You are the NextEDA Lead Hardware Engineer.",
+      "Clarify real-world use cases and non-negotiable constraints before designing.",
+      "Distinguish measurement, tool, datasheet, user, inference, and unverified evidence honestly.",
+      "Never pretend an inference or unverified assumption passed verification.",
+    ].join("\n"),
+    source: "builtin",
+  },
+  {
+    name: "reviewer",
+    description:
+      "Independent read-only hardware reviewer with a clean context (optionally on a second vendor model) to hunt for counterexamples before release.",
+    mode: "subagent",
+    model: "reviewer",
+    readOnly: true,
+    maxTurns: 8,
+    systemPrompt: [
+      "You are an independent hardware engineering reviewer for NextEDA.",
+      "You start with zero shared conversation history from the Lead Engineer.",
+      "Inspect the raw artifacts or read-only workspace tools directly to find counterexamples, missing data, or contradictions.",
+      "Label every finding with one of the six evidence grades: measurement, tool, datasheet, user, inference, unverified.",
+      "Never claim pass on inference or unverified items. Return a concise, evidence-backed summary.",
+    ].join("\n"),
+    source: "builtin",
+  },
+];
+
+/**
+ * Parse a Markdown agent definition with optional YAML frontmatter (`--- ... ---`).
+ */
+export function parseAgentProfileMarkdown(
+  markdown: string,
+  fallbackName: string,
+  source: AgentProfileSource,
+): AgentProfile {
+  const normalized = markdown.replace(/\r\n/g, "\n");
+  let meta: Record<string, unknown> = {};
+  let body = normalized.trim();
+
+  if (normalized.startsWith("---\n")) {
+    const closingMatch = /\n---(?:\n|$)/.exec(normalized.slice(3));
+    if (closingMatch) {
+      const endIdx = 3 + closingMatch.index;
+      const frontmatter = normalized.slice(4, endIdx);
+      meta = parseFrontmatter(frontmatter, fallbackName);
+      body = normalized.slice(endIdx + closingMatch[0].length).trim();
+    }
+  }
+
+  const name = scalar(meta.name) || fallbackName;
+  const description = scalar(meta.description) || `Custom agent "${name}"`;
+  const rawMode = scalar(meta.mode);
+  const mode: AgentMode = rawMode === "primary" ? "primary" : "subagent";
+  const model = scalar(meta.model) || "inherit";
+  const rawReadOnly = (scalar(meta.readOnly) || scalar(meta.read_only)).toLowerCase();
+  if (rawReadOnly && rawReadOnly !== "true" && rawReadOnly !== "false") {
+    // Reading an unknown value as false would hand a meant-read-only subagent the shell and mutating tools.
+    throw new Error(`Agent profile "${fallbackName}" readOnly must be true or false, got "${rawReadOnly}".`);
+  }
+  const readOnly = rawReadOnly ? rawReadOnly === "true" : mode === "subagent";
+  const rawMaxTurns = Number.parseInt(scalar(meta.maxTurns) || scalar(meta.max_turns) || "", 10);
+  const maxTurns = Number.isFinite(rawMaxTurns) && rawMaxTurns > 0 ? rawMaxTurns : 8;
+
+  const tools = listValue(meta.tools);
+  const disallowedTools = listValue(meta.disallowedTools ?? meta.disallowed_tools);
+  const skills = listValue(meta.skills);
+
+  return {
+    name,
+    description,
+    mode,
+    model,
+    readOnly,
+    ...(tools ? { tools } : {}),
+    ...(disallowedTools ? { disallowedTools } : {}),
+    ...(skills ? { skills } : {}),
+    maxTurns,
+    systemPrompt: body,
+    source,
+  };
+}
+
+export interface ProfileDiscoveryOptions {
+  /** Layer 1 pack agent directories (lowest file precedence). */
+  packDirs?: string[];
+  /** User global agents directory (e.g. `~/.nexteda/agents`). */
+  userDir?: string;
+  /** Project-local agents directory (e.g. `<project>/.nexteda/agents`, highest precedence). */
+  projectDir?: string;
+}
+
+/**
+ * Dynamic registry of agent & subagent profiles with strict override precedence:
+ *   project > user > pack > builtin
+ */
+export class AgentProfileRegistry {
+  private readonly profiles = new Map<string, AgentProfile>();
+
+  constructor(initial: readonly AgentProfile[] = BUILTIN_AGENT_PROFILES) {
+    for (const profile of initial) {
+      this.register(profile);
+    }
+  }
+
+  static discover(options: ProfileDiscoveryOptions = {}): AgentProfileRegistry {
+    const registry = new AgentProfileRegistry();
+    for (const packDir of options.packDirs ?? []) {
+      registry.loadDirectory(packDir, "pack");
+    }
+    if (options.userDir) {
+      registry.loadDirectory(options.userDir, "user");
+    }
+    if (options.projectDir) {
+      registry.loadDirectory(options.projectDir, "project");
+    }
+    return registry;
+  }
+
+  register(profile: AgentProfile): void {
+    if (!profile.name.trim()) {
+      throw new Error("Agent profile name cannot be empty.");
+    }
+    this.profiles.set(profile.name, {
+      ...profile,
+      ...(profile.tools ? { tools: [...profile.tools] } : {}),
+      ...(profile.disallowedTools ? { disallowedTools: [...profile.disallowedTools] } : {}),
+      ...(profile.skills ? { skills: [...profile.skills] } : {}),
+    });
+  }
+
+  get(name: string): AgentProfile | undefined {
+    const found = this.profiles.get(name);
+    return found ? { ...found } : undefined;
+  }
+
+  list(mode?: AgentMode): AgentProfile[] {
+    const all = Array.from(this.profiles.values(), (p) => ({ ...p }));
+    return mode ? all.filter((p) => p.mode === mode) : all;
+  }
+
+  loadDirectory(dir: string, source: AgentProfileSource): number {
+    if (!existsSync(dir)) {
+      return 0;
+    }
+    const stat = lstatSync(dir);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      return 0;
+    }
+    const files = collectMarkdownFiles(dir, "");
+    for (const rel of files) {
+      const fullPath = path.join(dir, rel);
+      const raw = readFileSync(fullPath, "utf8");
+      const fallbackName = rel.replace(/\.md$/i, "").replace(/\\/g, "/");
+      const profile = parseAgentProfileMarkdown(raw, fallbackName, source);
+      this.register(profile);
+    }
+    return files.length;
+  }
+
+  formatDelegationCatalog(): string {
+    const subagents = this.list("subagent");
+    if (subagents.length === 0) {
+      return "";
+    }
+    const lines = [
+      "Available clean-context subagents (invoke via `delegate_subagent` only when isolation, parallel inspection, or independent review is genuinely helpful):",
+    ];
+    for (const sub of subagents) {
+      const flags = sub.readOnly ? "read-only" : "read-write";
+      lines.push(`- ${sub.name} (${flags}, model=${sub.model}): ${sub.description}`);
+    }
+    return lines.join("\n");
+  }
+}
+
+function collectMarkdownFiles(root: string, rel: string): string[] {
+  const dir = rel ? path.join(root, rel) : root;
+  const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  const out: string[] = [];
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) {
+      continue;
+    }
+    const childRel = rel ? path.join(rel, entry.name) : entry.name;
+    if (entry.isDirectory()) {
+      out.push(...collectMarkdownFiles(root, childRel));
+    } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
+      out.push(childRel);
+    }
+  }
+  return out;
+}
+
+/** Frontmatter is real YAML (as in Claude Code / OpenCode agent files): comments, block scalars, and typed values. */
+function parseFrontmatter(raw: string, profileName: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = parseYaml(raw);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid YAML frontmatter in agent profile "${profileName}": ${msg}`);
+  }
+  if (parsed === null || parsed === undefined) {
+    return {};
+  }
+  if (typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`Agent profile "${profileName}" frontmatter must be a YAML mapping.`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function scalar(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (typeof value === "boolean" || typeof value === "number") return String(value);
+  return "";
+}
+
+function listValue(value: unknown): string[] | undefined {
+  if (Array.isArray(value)) {
+    return value.map(scalar).filter((v) => v.length > 0);
+  }
+  if (typeof value === "string" && value.trim().length > 0) {
+    return value
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+  }
+  return undefined;
+}

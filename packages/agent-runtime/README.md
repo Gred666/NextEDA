@@ -1,10 +1,18 @@
-# NextEDA Agent Runtime（L2 · TS / Node）
+# NextEDA Agent Runtime（`@nexteda/agent-runtime` · L2）
 
-本目录承载 NextEDA v2 的 **L2 AI 硬件研发团队编排运行时**（详见 [docs/架构设计.md](../../docs/架构设计.md)）：
+NextEDA v2 的 **L2 AI 硬件研发团队编排运行时**（详见 [docs/架构设计.md](../../docs/架构设计.md) 与 [docs/Agent运行时.md](../../docs/Agent运行时.md)）：
 
-- **多模型直连**：采用 Anthropic（Claude）、OpenAI、Google（Gemini）官方 TypeScript SDK 与自定义兼容端点，用户自带 API Key。
-- **主程负责制 + 按需独立复核**：默认一位项目主程扛全程，加载 Layer 1 硬件工程 Skills；高风险或可并行查证时自主拉起干净上下文的独立子 Agent（可选第二家厂商模型）直读原生文件挑错。
-- **本机脚本执行 + 四类副作用闸口**：项目目录内高自由度执行 Python/命令复算；凡修改原生 EDA 工程、联网外发、破坏性删改、下单付款强制交由桌面决策取舍卡审批。
-- **标准 MCP 客户端**：经统一 MCP 网关连接 Rust 薄工程宿主（`crates/host`）。
+- **4 条官方线路协议 + 声明式自定义 Provider**：覆盖 `anthropic-messages`、`openai-responses`、`openai-chat-completions`（含 `reasoning_content` 回放与 `enable_thinking` 等兼容参数）、`gemini-generate-content`（支持自定义 `baseUrl`）；内置 Anthropic / OpenAI / Gemini / DeepSeek / Qwen / Kimi / MiniMax / Magpie / OrcaRouter / OpenRouter / Ollama 预设，并支持用户注册任意自定义中转或网关及 `GET /models` 动态发现。
+- **T1 离线不变量全过**：Anthropic / OpenAI / Gemini 三家编码与解码已通过 `testcases/t1-model-adapter/check.py verify` 全部 6 组 × 3 厂商（42 份请求 + 42 份解码 0 处违反）。
+- **开放式声明角色与两级容错路由**：`AgentProfileRegistry` 支持从 `pack` / `user` / `project` 加载任意 Markdown + YAML Frontmatter 角色（不写死枚举，内置仅留 `lead` / `reviewer` 保底）；`ModelRouter` 支持 `default` + `overrides` + `provider/model#effort` 与同厂商多 Key 轮询 / 429・5xx 有序回退（400 硬错立即停止）。
+- **主程负责制 + 通用空白上下文子 Agent + 四类副作用闸口**：`LeadEngineerAgent`（动态 `delegate_subagent`）、`runSubAgent`（单向阀、只读收敛、`maxDepth = 1`）、`runIndependentReview`、`execProjectCommand` + `PolicyEngine` 与 `StdioMcpClient`（`@modelcontextprotocol/sdk`）。
 
-> 当前状态：v2 骨架目录（尚未接入 npm 依赖与真实模型调用，将在垂直切片 1 中实现）。
+## 本地验证
+
+```powershell
+pnpm install --frozen-lockfile
+pnpm -C packages/agent-runtime lint
+pnpm -C packages/agent-runtime typecheck
+pnpm -C packages/agent-runtime build
+pnpm -C packages/agent-runtime test
+```

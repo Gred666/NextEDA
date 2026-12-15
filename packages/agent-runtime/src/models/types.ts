@@ -1,0 +1,140 @@
+export type BuiltinProvider = "anthropic" | "openai" | "gemini";
+export type ProviderName = string;
+export type ReasoningEffort = "low" | "medium" | "high";
+
+export type WireApi =
+  | "anthropic-messages"
+  | "openai-responses"
+  | "openai-chat-completions"
+  | "gemini-generate-content";
+
+/**
+ * Token counts normalized across vendors so totals and costs add up the same way for every provider.
+ */
+export interface TokenUsage {
+  /** Every prompt token processed, including `cacheReadTokens` and `cacheCreationTokens`. */
+  inputTokens: number;
+  /** Every generated token, including `reasoningTokens`. */
+  outputTokens: number;
+  /** Part of `inputTokens` served from the prompt cache. */
+  cacheReadTokens?: number;
+  /** Part of `inputTokens` written to the prompt cache (Anthropic). */
+  cacheCreationTokens?: number;
+  /** Part of `outputTokens` spent on reasoning or thinking. */
+  reasoningTokens?: number;
+}
+
+export type StreamDelta = { type: "text_delta"; text: string } | { type: "thinking_delta"; text: string };
+
+export interface ChatCompletionsCompat {
+  /** Response/request field carrying reasoning text (e.g. "reasoning_content" for DeepSeek/Qwen/Kimi/MiniMax). */
+  reasoningField?: "reasoning_content" | "reasoning";
+  /** Echo same-provider reasoning text back on multi-turn tool-call loops. Defaults to true. */
+  replayReasoning?: boolean;
+  /** Optional provider-specific body fields (e.g. `{ enable_thinking: true }` for DashScope Qwen). */
+  extraBody?: Record<string, unknown>;
+  /** Token limit key expected by the endpoint. Defaults to "max_tokens". */
+  maxTokensField?: "max_tokens" | "max_completion_tokens";
+}
+
+export interface ProviderConfig {
+  id: string;
+  name: string;
+  wireApi: WireApi;
+  baseUrl?: string;
+  /** One or more literal keys or "$ENV_VAR" references rotated on rate-limit retries. */
+  apiKeys?: string[];
+  /** Local gateways (Magpie / OrcaRouter Lite / Ollama) may work without a real cloud key. */
+  allowEmptyKey?: boolean;
+  headers?: Record<string, string>;
+  models?: string[];
+  compat?: ChatCompletionsCompat;
+}
+
+export interface ToolAnnotations {
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
+export interface ToolSpec {
+  name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+  annotations?: ToolAnnotations;
+}
+
+export interface TextBlock {
+  type: "text";
+  text: string;
+  sig?: string;
+}
+
+export interface ImageBlock {
+  type: "image";
+  media_type: string;
+  data: string;
+}
+
+export interface ToolResultBlock {
+  type: "tool_result";
+  call_id: string;
+  name: string;
+  is_error: boolean;
+  blocks: Array<TextBlock | ImageBlock>;
+}
+
+export interface ThinkingBlock {
+  type: "thinking";
+  payload: Record<string, unknown>;
+}
+
+export interface ToolCallBlock {
+  type: "tool_call";
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  sig?: string;
+  native?: Record<string, unknown>;
+}
+
+export type UserBlock = TextBlock | ImageBlock | ToolResultBlock;
+export type AssistantBlock = ThinkingBlock | TextBlock | ToolCallBlock;
+
+export interface UserMessage {
+  role: "user";
+  blocks: UserBlock[];
+}
+
+export interface AssistantMessage {
+  role: "assistant";
+  origin: ProviderName;
+  blocks: AssistantBlock[];
+  usage?: TokenUsage;
+}
+
+export type NeutralMessage = UserMessage | AssistantMessage;
+
+export interface TurnTarget {
+  provider: ProviderName;
+  model: string;
+  effort: ReasoningEffort;
+  wireApi?: WireApi;
+  apiKey?: string;
+  baseUrl?: string;
+  headers?: Record<string, string>;
+  compat?: ChatCompletionsCompat;
+  maxTokens?: number;
+  /** Enable Anthropic ephemeral prompt-cache breakpoints on system/tools/history tail. */
+  promptCache?: boolean;
+}
+
+export interface ModelTurnInput {
+  target: TurnTarget;
+  system: string;
+  tools: ToolSpec[];
+  history: NeutralMessage[];
+  signal?: AbortSignal;
+  onDelta?: (delta: StreamDelta) => void;
+}
