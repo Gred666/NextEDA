@@ -50,6 +50,37 @@ fn breaking_new_build_is_rejected_without_connecting_or_writing() -> Result<()> 
 }
 
 #[test]
+fn new_major_build_is_refused_before_any_api_scan() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let marker = dir.path().join("scanned");
+    let exe = compile_mock_cli(
+        dir.path(),
+        "fixture_next_major",
+        &format!(
+            r##"fn main() {{
+            let args: Vec<_> = std::env::args().skip(1).collect();
+            if args == ["--help"] {{ println!("JLCEDA Pro 5.0.0.next"); }}
+            else {{ std::fs::write(r"{}", args.join(" ")).unwrap(); std::process::exit(1); }}
+        }}"##,
+            marker.display()
+        ),
+    )?;
+    let error = Adapter::connect(dir.path(), Some(&exe))
+        .err()
+        .expect("a new major build must be refused");
+    assert!(
+        error.to_string().contains("new major version"),
+        "unexpected error: {error:#}"
+    );
+    assert!(
+        !marker.exists(),
+        "refused build was still asked to run: {:?}",
+        std::fs::read_to_string(&marker)
+    );
+    Ok(())
+}
+
+#[test]
 fn non_breaking_newer_minor_build_connects_with_warning_when_signatures_match() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let baseline_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("templates/v1/api.json");
