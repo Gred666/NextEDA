@@ -118,6 +118,9 @@ pub struct RenderArtifacts {
     pub schematic_png: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pcb_pdf: Option<String>,
+    /// Why the optional PCB PDF is missing, as the editor reported it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pcb_pdf_error: Option<String>,
 }
 
 fn rows(bytes: &[u8]) -> Result<Vec<BTreeMap<String, String>>> {
@@ -428,6 +431,11 @@ impl Adapter {
         let schematic_svg = write_optional("schematicSvg", "schematic-svg", RenderKind::Svg)?;
         let schematic_png = write_optional("schematicPng", "schematic-png", RenderKind::Png)?;
         let pcb_pdf = write_optional("pcbPdf", "pcb-pdf", RenderKind::Pdf)?;
+        let pcb_pdf_error = result["pcbPdfError"].as_str().map(str::to_owned);
+        ensure!(
+            pcb_pdf.is_some() != pcb_pdf_error.is_some(),
+            "render must return either a PCB PDF or the reason it is missing"
+        );
         ensure!(
             schematic_svg.is_some() || schematic_png.is_some(),
             "render produced no schematic visual artifacts"
@@ -440,6 +448,7 @@ impl Adapter {
             schematic_svg,
             schematic_png,
             pcb_pdf,
+            pcb_pdf_error,
         })
     }
 }

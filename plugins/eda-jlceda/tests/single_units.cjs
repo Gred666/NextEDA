@@ -170,3 +170,34 @@ test('render.js switches tabs with openDoc without running full schematic/pcb in
   assert.equal(out.schematicPng.size, 8);
   assert.equal(out.pcbPdf.size, 8);
 });
+
+test('render.js reports why the optional PCB PDF is missing instead of dropping the error', async () => {
+  const renderFn = new AsyncFunction('eda', '__CLI__', 'FileReader',
+    readFileSync(join(__dirname, '../templates/v1/common.js'), 'utf8') + '\n' +
+    readFileSync(join(__dirname, '../templates/v1/render.js'), 'utf8'));
+  class FakeFileReader {
+    readAsDataURL(file) {
+      this.result = 'data:application/octet-stream;base64,' + Buffer.from(file.bytes).toString('base64');
+      queueMicrotask(() => this.onload());
+    }
+  }
+  const editor = (getPdfFile) => ({
+    dmt_Project: { getCurrentProjectInfo: async () => ({ uuid: 'p' }) },
+    dmt_EditorControl: { openDocument: async (doc) => 'tab-' + doc, waitForDocumentReady: async () => true },
+    sch_Document: { waitForAllDocsConsistent: async () => ({ ok: true }) },
+    sch_ManufactureData: {
+      getSvgFile: async () => ({ name: 's.svg', size: 11, bytes: '<svg></svg>' }),
+      getPngFile: async () => undefined,
+    },
+    pcb_ManufactureData: { getPdfFile },
+  });
+  const cli = { args: { target: { projectId: 'p', schematicName: 'S', pageName: 'P', page: 'page-1', pcb: 'pcb-1' } } };
+  const thrown = await renderFn(editor(async () => { throw Error('pdf engine busy'); }), cli, FakeFileReader);
+  assert.equal(thrown.pcbPdf, null);
+  assert.match(thrown.pcbPdfError, /pdf engine busy/);
+  const empty = await renderFn(editor(async () => undefined), cli, FakeFileReader);
+  assert.equal(empty.pcbPdf, null);
+  assert.match(empty.pcbPdfError, /no file/);
+  const ok = await renderFn(editor(async () => ({ name: 'p.pdf', size: 8, bytes: '%PDF-1.4' })), cli, FakeFileReader);
+  assert.equal(ok.pcbPdfError, null);
+});

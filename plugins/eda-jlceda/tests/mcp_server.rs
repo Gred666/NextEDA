@@ -367,6 +367,10 @@ fn main() {
         let zip_svg = read_str(resp_dir, "zip_svg.b64");
         if mode.trim() == "bad_magic" {
             println!("{{\"ok\":true,\"value\":{{\"schematicSvg\":{{\"name\":\"s.svg\",\"size\":__SVG_LEN__,\"base64\":\"{}\"}},\"schematicPng\":{{\"name\":\"s.png\",\"size\":22,\"base64\":\"{}\"}},\"pcbPdf\":null}}}}", svg, bad_png);
+        } else if mode.trim() == "no_pdf" {
+            println!("{{\"ok\":true,\"value\":{{\"schematicSvg\":{{\"name\":\"s.svg\",\"size\":__SVG_LEN__,\"base64\":\"{}\"}},\"schematicPng\":null,\"pcbPdf\":null,\"pcbPdfError\":\"pdf engine busy\"}}}}", svg);
+        } else if mode.trim() == "silent_no_pdf" {
+            println!("{{\"ok\":true,\"value\":{{\"schematicSvg\":{{\"name\":\"s.svg\",\"size\":__SVG_LEN__,\"base64\":\"{}\"}},\"schematicPng\":null,\"pcbPdf\":null}}}}", svg);
         } else if mode.trim() == "multipage_zip" {
             println!("{{\"ok\":true,\"value\":{{\"schematicSvg\":{{\"name\":\"schematic.zip\",\"size\":__ZIP_LEN__,\"base64\":\"{}\"}},\"schematicPng\":{{\"name\":\"s.png\",\"size\":9,\"base64\":\"{}\"}},\"pcbPdf\":{{\"name\":\"p.pdf\",\"size\":15,\"base64\":\"{}\"}}}}}}", zip_svg, png, pdf);
         } else {
@@ -498,6 +502,35 @@ fn main() {
         "multi-page zip must keep .zip extension: {good_zip}"
     );
     assert_eq!(std::fs::read_to_string(&users_file)?, "user's own file");
+
+    // A missing optional PCB PDF carries the editor's reason; a render that drops it is rejected.
+    std::fs::write(&state_file, "no_pdf")?;
+    let no_pdf = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_render_visuals",
+            "arguments": {
+                "workcopyManifest": workcopy_manifest.to_string_lossy(),
+                "outputDir": root.join("renders_no_pdf").to_string_lossy()
+            }
+        }),
+    )?;
+    assert_eq!(no_pdf["result"]["isError"], false, "{no_pdf}");
+    let no_pdf_visuals = &no_pdf["result"]["structuredContent"]["visuals"];
+    assert!(no_pdf_visuals.get("pcbPdf").is_none(), "{no_pdf}");
+    assert_eq!(no_pdf_visuals["pcbPdfError"], "pdf engine busy", "{no_pdf}");
+    std::fs::write(&state_file, "silent_no_pdf")?;
+    let silent = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_render_visuals",
+            "arguments": {
+                "workcopyManifest": workcopy_manifest.to_string_lossy(),
+                "outputDir": root.join("renders_silent").to_string_lossy()
+            }
+        }),
+    )?;
+    assert_eq!(silent["result"]["isError"], true, "{silent}");
 
     // 4. jlceda_apply_changes rejects renderDir inside workcopy BEFORE edit is dispatched!
     std::fs::write(&state_file, "ok")?;

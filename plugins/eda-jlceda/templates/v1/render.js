@@ -17,15 +17,19 @@ async function encodeOptional(file) {
 await openDoc(target.page);
 const schSvg = await eda.sch_ManufactureData.getSvgFile("schematic-svg");
 const schPng = await eda.sch_ManufactureData.getPngFile("schematic-png", { width: 2048 });
+// The PCB PDF is optional (a beta API), but say why it is missing rather than drop the error.
 let pcbPdf = null;
+let pcbPdfError = null;
 try {
   await openDoc(target.pcb);
-  pcbPdf = await eda.pcb_ManufactureData.getPdfFile("pcb-pdf");
-} catch (_) {
-  pcbPdf = null;
+  pcbPdf = await encodeOptional(await eda.pcb_ManufactureData.getPdfFile("pcb-pdf"));
+  if (!pcbPdf) pcbPdfError = "PCB PDF export returned no file";
+} catch (e) {
+  pcbPdfError = String(e?.message ?? e);
 }
 return {
   schematicSvg: await encodeOptional(schSvg),
   schematicPng: await encodeOptional(schPng),
-  pcbPdf: await encodeOptional(pcbPdf),
+  pcbPdf,
+  pcbPdfError,
 };

@@ -16,7 +16,7 @@
     "templates/v1/render.js",
     "templates/v1/target.js"
   ],
-  "contentSha256": "647a55b39a4aa8124b7a60b5b1cd253ea3745a4edf5ca3390b12769052323150",
+  "contentSha256": "5954141a26a5c5eecbf0d8e835216f0a38e554ecfca81440da4df2c2d652d4e0",
   "permissions": {
     "filesystem": "workcopy-only",
     "network": "none",
