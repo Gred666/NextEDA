@@ -141,7 +141,7 @@
   <rect x="70" y="458" width="282" height="124" rx="10" fill="#FFF9F8" stroke="#E5A296" stroke-width="1.4"/>
   <text x="88" y="484" font-size="14.5" font-weight="700" fill="#0B0B0C">本机脚本执行器 + 闸口</text>
   <text x="88" y="508" font-size="12.5" font-weight="600" fill="#C4321F">受信任探索 · 只读模式禁 Shell</text>
-  <text x="88" y="534" font-size="12.5" fill="#56565D">• 执行前查宿主球权，Job Object 回收</text>
+  <text x="88" y="534" font-size="12.5" fill="#56565D">• 执行前查宿主球权，taskkill /T 回收</text>
   <text x="88" y="557" font-size="12.5" fill="#56565D">• 写 EDA / 外发 / 删改 / 下单必弹卡</text>
 
   <!-- B1 -->
