@@ -1,0 +1,784 @@
+//! Non-blocking standard MCP stdio server backed by `rmcp` (Apache-2.0 official Rust MCP SDK).
+//! Shared by both the desktop built-in Agent Runtime and external MCP clients.
+//! Heavy disk I/O runs via `tokio::task::spawn_blocking`, decoupled from read-only metadata so
+//! `tools/list`, file browsing, and `notify_resource_updated` never suffer head-of-line blocking.
+
+use crate::bundle::{BundleExportOptions, export_bundle};
+use crate::plugins::{LoadedPlugin, McpToolDescriptor, load_plugins, verify_or_pin_plugin_tools};
+use crate::workspace::{
+    DEFAULT_LIST_MAX_ENTRIES, DEFAULT_READ_MAX_BYTES, EvidenceInput, MAX_LIST_ENTRIES,
+    MAX_READ_BYTES, PROJECT_DOCS, WorkspaceSession, list_visible_files, present_workspace_docs,
+    read_visible_file, read_workspace_doc,
+};
+use anyhow::{Context, Result, anyhow, bail};
+use nexteda_plugin_sdk::PluginKind;
+use rmcp::handler::server::ServerHandler;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    JsonObject, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+    ResourceContents, ResourceUpdatedNotificationParam, ServerCapabilities, ServerConfig,
+    SubscribeRequestParams, Tool, ToolAnnotations, UnsubscribeRequestParams,
+};
+use rmcp::service::{RequestContext, RoleServer, ServiceExt};
+use rmcp::{ErrorData as McpError, object};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+const WORKSPACE_STATE_URI: &str = "nexteda://workspace/state";
+
+#[derive(Clone)]
+pub struct HostMcpServer {
+    project_root: Arc<PathBuf>,
+    workspace: Arc<Mutex<WorkspaceSession>>,
+    plugins: Arc<Vec<LoadedPlugin>>,
+    tools: Arc<Vec<Tool>>,
+    subscriptions: Arc<Mutex<BTreeSet<String>>>,
+}
+
+impl HostMcpServer {
+    pub fn open(project_dir: &Path, plugins_dir: Option<&Path>, readonly: bool) -> Result<Self> {
+        let workspace = WorkspaceSession::open(project_dir, readonly)?;
+        let project_root = Arc::new(workspace.root().to_path_buf());
+        let plugins = match plugins_dir {
+            Some(dir) => load_plugins(dir)?,
+            None => Vec::new(),
+        };
+        Ok(Self {
+            project_root,
+            workspace: Arc::new(Mutex::new(workspace)),
+            plugins: Arc::new(plugins),
+            tools: Arc::new(Self::tools_catalog()),
+            subscriptions: Arc::new(Mutex::new(BTreeSet::new())),
+        })
+    }
+
+    fn tools_catalog() -> Vec<Tool> {
+        vec![
+            tool_def(
+                "workspace_status",
+                "Inspect workspace mode (readonly/managed), handover baton, approval epoch, project docs, and stale evidence count.",
+                object!({ "type": "object", "properties": {}, "additionalProperties": false }),
+                true,
+                false,
+            ),
+            tool_def(
+                "workspace_fingerprints",
+                "Compute racy-clean incremental SHA-256 fingerprints of visible project files and diff against saved baseline when managed.",
+                object!({ "type": "object", "properties": {}, "additionalProperties": false }),
+                true,
+                false,
+            ),
+            tool_def(
+                "workspace_list_files",
+                "List visible project files (path-safe, skips .git/.nexteda and symlinks/reparse points) without shell access.",
+                object!({
+                    "type": "object",
+                    "properties": {
+                        "prefix": { "type": "string" },
+                        "maxEntries": { "type": "integer", "minimum": 1, "maximum": 5000 }
+                    },
+                    "additionalProperties": false
+                }),
+                true,
+                false,
+            ),
+            tool_def(
+                "workspace_read_file",
+                "Read a visible UTF-8 project file with symlink/reparse rejection and byte cap (zero shell required).",
+                object!({
+                    "type": "object",
+                    "required": ["path"],
+                    "properties": {
+                        "path": { "type": "string" },
+                        "maxBytes": { "type": "integer", "minimum": 1, "maximum": 524288 }
+                    },
+                    "additionalProperties": false
+                }),
+                true,
+                false,
+            ),
+            tool_def(
+                "workspace_handover_to_user",
+                "Hand workspace write control to the user during manual native EDA editing; blocks host mutations until reclaimed.",
+                object!({
+                    "type": "object",
+                    "required": ["reason"],
+                    "properties": { "reason": { "type": "string" } },
+                    "additionalProperties": false
+                }),
+                false,
+                false,
+            ),
+            tool_def(
+                "workspace_reclaim_from_user",
+                "Reclaim workspace control after user editing, diff changed files, and bump approvalEpoch to invalidate prior approvals.",
+                object!({ "type": "object", "properties": {}, "additionalProperties": false }),
+                false,
+                false,
+            ),
+            tool_def(
+                "workspace_create_workcopy",
+                "Create an isolated verified copy of visible project files (or a scoped subpath like hardware/<board>) under .nexteda/workcopy/<runId>.",
+                object!({
+                    "type": "object",
+                    "required": ["runId"],
+                    "properties": {
+                        "runId": { "type": "string" },
+                        "scope": { "type": "string" }
+                    },
+                    "additionalProperties": false
+                }),
+                false,
+                false,
+            ),
+            tool_def(
+                "workspace_diff_workcopy",
+                "Diff an isolated workcopy against its creation baseline and detect any external source drift.",
+                object!({
+                    "type": "object",
+                    "required": ["runId"],
+                    "properties": { "runId": { "type": "string" } },
+                    "additionalProperties": false
+                }),
+                true,
+                false,
+            ),
+            tool_def(
+                "workspace_promote_workcopy",
+                "Atomically verify (HostControlled, expectedEpoch, zero source drift) and promote a workcopy back into the workspace.",
+                object!({
+                    "type": "object",
+                    "required": ["runId", "expectedEpoch"],
+                    "properties": {
+                        "runId": { "type": "string" },
+                        "expectedEpoch": { "type": "integer", "minimum": 1 }
+                    },
+                    "additionalProperties": false
+                }),
+                false,
+                true,
+            ),
+            tool_def(
+                "workspace_discard_workcopy",
+                "Discard an unused or rejected isolated workcopy and its metadata.",
+                object!({
+                    "type": "object",
+                    "required": ["runId"],
+                    "properties": { "runId": { "type": "string" } },
+                    "additionalProperties": false
+                }),
+                false,
+                true,
+            ),
+            tool_def(
+                "workspace_export_bundle",
+                "Export a self-contained delivery ZIP (hardware, docs, optional artifacts/references, and SHA-256 MANIFEST.json). Replaces any existing regular file at outputPath.",
+                object!({
+                    "type": "object",
+                    "required": ["outputPath"],
+                    "properties": {
+                        "outputPath": { "type": "string" },
+                        "includeHardware": { "type": "boolean" },
+                        "includeDocs": { "type": "boolean" },
+                        "includeReferences": { "type": "boolean" },
+                        "includeArtifacts": { "type": "boolean" }
+                    },
+                    "additionalProperties": false
+                }),
+                false,
+                true,
+            ),
+            tool_def(
+                "workspace_record_evidence",
+                "Record an engineering check conclusion with mandatory 6-grade provenance (stored in .nexteda/ or readonly app cache).",
+                object!({
+                    "type": "object",
+                    "required": ["subject", "verdict", "source", "reference"],
+                    "properties": {
+                        "subject": { "type": "string" },
+                        "verdict": { "type": "string", "enum": ["pass", "fail", "insufficient", "unverified"] },
+                        "source": { "type": "string", "enum": ["measurement", "tool", "datasheet", "user", "inference", "unverified"] },
+                        "reference": { "type": "string" },
+                        "files": { "type": "array", "items": { "type": "string" } }
+                    },
+                    "additionalProperties": false
+                }),
+                false,
+                false,
+            ),
+            tool_def(
+                "workspace_list_evidence",
+                "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints.",
+                object!({ "type": "object", "properties": {}, "additionalProperties": false }),
+                true,
+                false,
+            ),
+            tool_def(
+                "workspace_audit_log",
+                "Read the append-only audit.jsonl timeline (.nexteda/ or readonly app cache).",
+                object!({ "type": "object", "properties": {}, "additionalProperties": false }),
+                true,
+                false,
+            ),
+            tool_def(
+                "plugins_list",
+                "List verified 2-layer plugins (pack + process; wasm reserved) with manifest kind, contentSha256, permissions, and signature status.",
+                object!({ "type": "object", "properties": {}, "additionalProperties": false }),
+                true,
+                false,
+            ),
+            tool_def(
+                "plugins_verify_tool_pins",
+                "Verify or pin a Layer 2 MCP plugin's tools/list metadata SHA-256 and namespaced tool names against Tool Poisoning / Shadowing. approve=true overwrites the trusted pin and must come from the user.",
+                object!({
+                    "type": "object",
+                    "required": ["pluginId", "tools"],
+                    "properties": {
+                        "pluginId": { "type": "string" },
+                        "tools": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": ["name"],
+                                "properties": {
+                                    "name": { "type": "string" },
+                                    "description": { "type": "string" },
+                                    "inputSchema": {},
+                                    "annotations": {}
+                                }
+                            }
+                        },
+                        "approve": { "type": "boolean" }
+                    },
+                    "additionalProperties": false
+                }),
+                false,
+                true,
+            ),
+            tool_def(
+                "pack_read",
+                "Read a declared file from a verified Layer 1 pack plugin with live SHA-256 verification.",
+                object!({
+                    "type": "object",
+                    "required": ["pluginId", "path"],
+                    "properties": {
+                        "pluginId": { "type": "string" },
+                        "path": { "type": "string" }
+                    },
+                    "additionalProperties": false
+                }),
+                true,
+                false,
+            ),
+        ]
+    }
+
+    /// Dispatches a tool inside a blocking thread pool, avoiding the workspace lock for pure read-only operations.
+    /// Returns `(json_result, mutated_workspace_state)`.
+    fn dispatch_tool_blocking(&self, name: &str, args: Value) -> Result<(Value, bool)> {
+        // Lock-free path for pure read-only metadata / file browsing / verified packs.
+        match name {
+            "workspace_list_files" => {
+                let prefix = optional_str(&args, "prefix")?;
+                let max_entries = optional_usize_in_range(
+                    &args,
+                    "maxEntries",
+                    DEFAULT_LIST_MAX_ENTRIES,
+                    1,
+                    MAX_LIST_ENTRIES,
+                )?;
+                let res = list_visible_files(&self.project_root, prefix, max_entries)?;
+                return Ok((serde_json::to_value(res)?, false));
+            }
+            "workspace_read_file" => {
+                let path = required_str(&args, "path")?;
+                let max_bytes = optional_usize_in_range(
+                    &args,
+                    "maxBytes",
+                    DEFAULT_READ_MAX_BYTES,
+                    1,
+                    MAX_READ_BYTES,
+                )?;
+                let res = read_visible_file(&self.project_root, path, max_bytes)?;
+                return Ok((serde_json::to_value(res)?, false));
+            }
+            "plugins_list" => {
+                let items: Vec<Value> = self
+                    .plugins
+                    .iter()
+                    .map(|p| {
+                        json!({
+                            "id": p.manifest.id,
+                            "name": p.manifest.name,
+                            "version": p.manifest.version,
+                            "kind": p.manifest.kind,
+                            "license": p.manifest.license,
+                            "files": p.manifest.files,
+                            "contentSha256": p.manifest.content_sha256,
+                            "permissions": p.manifest.permissions,
+                            "signature": p.manifest.signature,
+                        })
+                    })
+                    .collect();
+                return Ok((json!({ "plugins": items }), false));
+            }
+            "pack_read" => {
+                let plugin_id = required_str(&args, "pluginId")?;
+                let rel_path = required_str(&args, "path")?;
+                let plugin = self
+                    .plugins
+                    .iter()
+                    .find(|p| p.manifest.id == plugin_id)
+                    .with_context(|| format!("unknown plugin {plugin_id:?}"))?;
+                let content = plugin.read_pack_file(rel_path)?;
+                return Ok((
+                    json!({
+                        "pluginId": plugin_id,
+                        "path": rel_path,
+                        "contentSha256": plugin.manifest.content_sha256,
+                        "content": content,
+                    }),
+                    false,
+                ));
+            }
+            _ => {}
+        }
+
+        // Workspace-stateful operations acquire the mutex inside `spawn_blocking`.
+        let mut ws = self
+            .workspace
+            .lock()
+            .map_err(|_| anyhow!("host state lock poisoned"))?;
+        match name {
+            "workspace_status" => Ok((serde_json::to_value(ws.status()?)?, false)),
+            "workspace_fingerprints" => {
+                let (files, diff) = ws.fingerprints()?;
+                Ok((json!({ "files": files, "diff": diff }), false))
+            }
+            "workspace_handover_to_user" => {
+                let reason = required_str(&args, "reason")?;
+                let state = ws.managed_mut()?.handover_to_user(reason)?;
+                Ok((serde_json::to_value(state)?, true))
+            }
+            "workspace_reclaim_from_user" => {
+                let report = ws.managed_mut()?.reclaim_from_user()?;
+                Ok((serde_json::to_value(report)?, true))
+            }
+            "workspace_create_workcopy" => {
+                let run_id = required_str(&args, "runId")?;
+                let scope = optional_str(&args, "scope")?;
+                let info = ws.managed_mut()?.create_workcopy(run_id, scope)?;
+                Ok((serde_json::to_value(info)?, true))
+            }
+            "workspace_diff_workcopy" => {
+                let run_id = required_str(&args, "runId")?;
+                let diff = ws.managed_mut()?.diff_workcopy(run_id)?;
+                Ok((serde_json::to_value(diff)?, false))
+            }
+            "workspace_promote_workcopy" => {
+                let run_id = required_str(&args, "runId")?;
+                let expected_epoch = args
+                    .get("expectedEpoch")
+                    .and_then(Value::as_u64)
+                    .context("missing integer parameter \"expectedEpoch\"")?;
+                let report = ws.managed_mut()?.promote_workcopy(run_id, expected_epoch)?;
+                Ok((serde_json::to_value(report)?, true))
+            }
+            "workspace_discard_workcopy" => {
+                let run_id = required_str(&args, "runId")?;
+                ws.managed_mut()?.discard_workcopy(run_id)?;
+                Ok((json!({ "discarded": run_id }), true))
+            }
+            "workspace_export_bundle" => {
+                let output_path = required_str(&args, "outputPath")?;
+                let options = BundleExportOptions {
+                    include_hardware: optional_bool(&args, "includeHardware", true)?,
+                    include_docs: optional_bool(&args, "includeDocs", true)?,
+                    include_references: optional_bool(&args, "includeReferences", false)?,
+                    include_artifacts: optional_bool(&args, "includeArtifacts", true)?,
+                };
+                let report = export_bundle(&mut ws, Path::new(output_path), &options)?;
+                // An in-project bundle changes the visible file set.
+                Ok((serde_json::to_value(report)?, true))
+            }
+            "workspace_record_evidence" => {
+                let input: EvidenceInput = serde_json::from_value(args)
+                    .context("invalid workspace_record_evidence args")?;
+                let rec = ws.record_evidence(input)?;
+                Ok((serde_json::to_value(rec)?, true))
+            }
+            "workspace_list_evidence" => Ok((json!({ "evidence": ws.list_evidence()? }), false)),
+            "workspace_audit_log" => Ok((json!({ "entries": ws.audit_log()? }), false)),
+            "plugins_verify_tool_pins" => {
+                let plugin_id = required_str(&args, "pluginId")?;
+                let tools: Vec<McpToolDescriptor> = serde_json::from_value(
+                    args.get("tools")
+                        .cloned()
+                        .context("missing array parameter \"tools\"")?,
+                )
+                .context("invalid tools descriptor array")?;
+                let approve = optional_bool(&args, "approve", false)?;
+                let pin_path = ws.pin_path()?;
+                let report = verify_or_pin_plugin_tools(&pin_path, plugin_id, &tools, approve)?;
+                Ok((serde_json::to_value(report)?, false))
+            }
+            other => anyhow::bail!("unknown tool {other:?}"),
+        }
+    }
+
+    fn is_known_resource_uri(&self, uri: &str) -> bool {
+        if uri == WORKSPACE_STATE_URI {
+            return true;
+        }
+        if let Some(doc) = uri.strip_prefix("nexteda://workspace/") {
+            return PROJECT_DOCS.contains(&doc);
+        }
+        if let Some(rest) = uri.strip_prefix("nexteda://pack/")
+            && let Some((plugin_id, rel)) = rest.split_once('/')
+        {
+            return self.plugins.iter().any(|p| {
+                p.manifest.kind == PluginKind::Pack
+                    && p.manifest.id == plugin_id
+                    && p.manifest.files.iter().any(|f| f == rel)
+            });
+        }
+        false
+    }
+
+    async fn notify_state_subscribers(
+        &self,
+        context: &RequestContext<RoleServer>,
+        include_docs: bool,
+    ) {
+        let subscribed: Vec<String> = match self.subscriptions.lock() {
+            Ok(set) => set
+                .iter()
+                .filter(|uri| {
+                    uri.as_str() == WORKSPACE_STATE_URI
+                        || (include_docs && uri.starts_with("nexteda://workspace/"))
+                })
+                .cloned()
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        for uri in subscribed {
+            let _ = context
+                .peer
+                .notify_resource_updated(ResourceUpdatedNotificationParam::new(uri))
+                .await;
+        }
+    }
+}
+
+impl ServerHandler for HostMcpServer {
+    fn get_info(&self) -> ServerConfig {
+        let capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_resources()
+            .enable_resources_subscribe()
+            .build();
+        ServerConfig::new(capabilities)
+            .with_server_info(Implementation::new("nexteda-host", crate::VERSION))
+            .with_instructions(
+                "NextEDA v2 Thin Engineering Host: non-blocking MCP gateway, racy-clean workspace protection, scoped workcopy transactions, handover baton, provenance-tracked evidence, and verified 2-layer plugins.",
+            )
+    }
+
+    fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = std::result::Result<ListToolsResult, McpError>> + Send + '_
+    {
+        std::future::ready(Ok(ListToolsResult::with_all_items((*self.tools).clone())))
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        self.tools.iter().find(|t| t.name == name).cloned()
+    }
+
+    fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = std::result::Result<CallToolResponse, McpError>> + Send + '_
+    {
+        let this = self.clone();
+        async move {
+            let name = request.name.into_owned();
+            if this.get_tool(&name).is_none() {
+                return Err(McpError::invalid_params(
+                    format!("unknown tool {name:?}"),
+                    None,
+                ));
+            }
+            let include_docs = matches!(
+                name.as_str(),
+                "workspace_reclaim_from_user" | "workspace_promote_workcopy"
+            );
+            let args = Value::Object(request.arguments.unwrap_or_default());
+            let worker = this.clone();
+            let outcome =
+                tokio::task::spawn_blocking(move || worker.dispatch_tool_blocking(&name, args))
+                    .await
+                    .map_err(|e| {
+                        McpError::internal_error(format!("host worker panicked: {e}"), None)
+                    })?;
+
+            match outcome {
+                Ok((val, mutated)) => {
+                    if mutated {
+                        this.notify_state_subscribers(&context, include_docs).await;
+                    }
+                    Ok(CallToolResult::structured(val).into())
+                }
+                Err(err) => {
+                    Ok(CallToolResult::error(vec![ContentBlock::text(format!("{err:#}"))]).into())
+                }
+            }
+        }
+    }
+
+    // MCP 2025-06-18 resources/subscribe bridge (required by @modelcontextprotocol/sdk 1.32 clients).
+    #[allow(deprecated)]
+    fn subscribe(
+        &self,
+        request: SubscribeRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = std::result::Result<(), McpError>> + Send + '_ {
+        if !self.is_known_resource_uri(&request.uri) {
+            return std::future::ready(Err(McpError::resource_not_found(
+                format!("unknown resource URI {}", request.uri),
+                None,
+            )));
+        }
+        let result = self
+            .subscriptions
+            .lock()
+            .map_err(|_| McpError::internal_error("subscriptions lock poisoned", None))
+            .map(|mut set| {
+                set.insert(request.uri);
+            });
+        std::future::ready(result)
+    }
+
+    #[allow(deprecated)]
+    fn unsubscribe(
+        &self,
+        request: UnsubscribeRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = std::result::Result<(), McpError>> + Send + '_ {
+        let result = self
+            .subscriptions
+            .lock()
+            .map_err(|_| McpError::internal_error("subscriptions lock poisoned", None))
+            .map(|mut set| {
+                set.remove(&request.uri);
+            });
+        std::future::ready(result)
+    }
+
+    fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = std::result::Result<ListResourcesResult, McpError>> + Send + '_
+    {
+        let root = Arc::clone(&self.project_root);
+        let plugins = Arc::clone(&self.plugins);
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let mut resources = vec![
+                    Resource::new(WORKSPACE_STATE_URI, "workspace/state")
+                        .with_mime_type("application/json"),
+                ];
+                for doc in present_workspace_docs(&root) {
+                    resources.push(
+                        Resource::new(format!("nexteda://workspace/{doc}"), doc)
+                            .with_mime_type("text/markdown"),
+                    );
+                }
+                for plugin in plugins.iter() {
+                    if plugin.manifest.kind != PluginKind::Pack {
+                        continue;
+                    }
+                    for rel in &plugin.manifest.files {
+                        resources.push(
+                            Resource::new(
+                                format!("nexteda://pack/{}/{rel}", plugin.manifest.id),
+                                format!("{}:{rel}", plugin.manifest.id),
+                            )
+                            .with_mime_type(mime_for_path(rel)),
+                        );
+                    }
+                }
+                Ok(ListResourcesResult::with_all_items(resources))
+            })
+            .await
+            .map_err(|e| McpError::internal_error(format!("host worker panicked: {e}"), None))?
+        }
+    }
+
+    fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = std::result::Result<ReadResourceResponse, McpError>> + Send + '_
+    {
+        let this = self.clone();
+        let uri = request.uri;
+        async move {
+            tokio::task::spawn_blocking(move || {
+                if uri == WORKSPACE_STATE_URI {
+                    let mut ws = this
+                        .workspace
+                        .lock()
+                        .map_err(|_| McpError::internal_error("host state lock poisoned", None))?;
+                    let status = ws
+                        .status()
+                        .map_err(|e| McpError::internal_error(format!("{e:#}"), None))?;
+                    let text = serde_json::to_string_pretty(&status)
+                        .map_err(|e| McpError::internal_error(format!("{e:#}"), None))?;
+                    return Ok(ReadResourceResult::new(vec![
+                        ResourceContents::text(text, uri).with_mime_type("application/json"),
+                    ])
+                    .into());
+                }
+                if let Some(doc) = uri.strip_prefix("nexteda://workspace/") {
+                    let text = read_workspace_doc(&this.project_root, doc)
+                        .map_err(|e| McpError::invalid_params(format!("{e:#}"), None))?
+                        .ok_or_else(|| {
+                            McpError::resource_not_found(format!("missing {uri}"), None)
+                        })?;
+                    return Ok(ReadResourceResult::new(vec![
+                        ResourceContents::text(text, uri).with_mime_type("text/markdown"),
+                    ])
+                    .into());
+                }
+                if let Some(rest) = uri.strip_prefix("nexteda://pack/") {
+                    let (plugin_id, rel) = rest.split_once('/').ok_or_else(|| {
+                        McpError::invalid_params(format!("invalid URI {uri}"), None)
+                    })?;
+                    let plugin = this
+                        .plugins
+                        .iter()
+                        .find(|p| p.manifest.id == plugin_id)
+                        .ok_or_else(|| {
+                            McpError::resource_not_found(format!("missing {uri}"), None)
+                        })?;
+                    let text = plugin
+                        .read_pack_file(rel)
+                        .map_err(|e| McpError::invalid_params(format!("{e:#}"), None))?;
+                    let mime = mime_for_path(rel);
+                    return Ok(ReadResourceResult::new(vec![
+                        ResourceContents::text(text, uri).with_mime_type(mime),
+                    ])
+                    .into());
+                }
+                Err(McpError::resource_not_found(
+                    format!("unknown resource URI {uri}"),
+                    None,
+                ))
+            })
+            .await
+            .map_err(|e| McpError::internal_error(format!("host worker panicked: {e}"), None))?
+        }
+    }
+}
+
+/// Run the NextEDA thin engineering host as a non-blocking standard MCP stdio server until stdin closes.
+pub fn serve_stdio(project_dir: &Path, plugins_dir: Option<&Path>, readonly: bool) -> Result<()> {
+    let server = HostMcpServer::open(project_dir, plugins_dir, readonly)?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .context("create Tokio runtime for MCP stdio")?;
+    rt.block_on(async move {
+        let service = server
+            .serve(rmcp::transport::stdio())
+            .await
+            .map_err(|e| anyhow!("start MCP stdio server: {e}"))?;
+        service
+            .waiting()
+            .await
+            .map_err(|e| anyhow!("MCP stdio server terminated with error: {e}"))?;
+        Ok(())
+    })
+}
+
+fn tool_def(
+    name: &'static str,
+    description: &'static str,
+    schema: JsonObject,
+    read_only: bool,
+    destructive: bool,
+) -> Tool {
+    let mut tool = Tool::new(name, description, schema);
+    tool.annotations = Some(
+        ToolAnnotations::new()
+            .read_only(read_only)
+            .destructive(destructive)
+            .open_world(false),
+    );
+    tool
+}
+
+fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .with_context(|| format!("missing string parameter {key:?}"))
+}
+
+fn optional_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => bail!("parameter {key:?} must be a string"),
+    }
+}
+
+fn optional_bool(args: &Value, key: &str, default: bool) -> Result<bool> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => bail!("parameter {key:?} must be a boolean"),
+    }
+}
+
+fn optional_usize_in_range(
+    args: &Value,
+    key: &str,
+    default: usize,
+    min: usize,
+    max: usize,
+) -> Result<usize> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => {
+            let Some(n) = v.as_u64() else {
+                bail!("parameter {key:?} must be an integer between {min} and {max}");
+            };
+            let Ok(val) = usize::try_from(n) else {
+                bail!("parameter {key:?} must be an integer between {min} and {max}");
+            };
+            if !(min..=max).contains(&val) {
+                bail!("parameter {key:?} must be an integer between {min} and {max}");
+            }
+            Ok(val)
+        }
+    }
+}
+
+fn mime_for_path(path: &str) -> &'static str {
+    if path.ends_with(".json") {
+        "application/json"
+    } else if path.ends_with(".md") {
+        "text/markdown"
+    } else {
+        "text/plain"
+    }
+}
