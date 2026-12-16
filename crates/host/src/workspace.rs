@@ -27,27 +27,12 @@ pub const MAX_LIST_ENTRIES: usize = 5_000;
 pub const DEFAULT_READ_MAX_BYTES: usize = 64 * 1024;
 pub const MAX_READ_BYTES: usize = 512 * 1024;
 
-const DEFAULT_HARDWARE_GITIGNORE: &str = "\
-# NextEDA host runtime state (rebuildable, never commit)
-.nexteda/
-
-# Regenerable manufacturing & build outputs
-artifacts/
-
-# EDA temporary backups & caches
-*-backups/
-*.lck
-*.bak
-~*.lck
-fp-info-cache
-
-# Optional Git LFS rules for large hardware attachments (enable after `git lfs install`)
-# references/**/*.pdf filter=lfs diff=lfs merge=lfs -text
-# references/**/*.step filter=lfs diff=lfs merge=lfs -text
-# references/**/*.stp filter=lfs diff=lfs merge=lfs -text
-# references/**/*.csv filter=lfs diff=lfs merge=lfs -text
-";
-
+/// Written to `.nexteda/.gitignore`: `*` keeps the whole runtime directory, this file included,
+/// out of Git without touching the project root, the way pytest's `.pytest_cache/.gitignore`
+/// and Python's `venv` do it. Whether `artifacts/` or other outputs belong in Git stays the
+/// user's call.
+const RUNTIME_DIR_GITIGNORE: &str =
+    "# Created by NextEDA: keeps host runtime state out of Git.\n*\n";
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
@@ -514,7 +499,7 @@ impl ManagedWorkspace {
         lock.try_lock()
             .context("another NextEDA host holds the workspace lock")?;
 
-        ensure_default_gitignore(&root)?;
+        ensure_runtime_gitignore(&runtime_dir)?;
 
         let audit_path = runtime_dir.join("audit.jsonl");
         ensure_regular_file_or_absent(&audit_path)?;
@@ -1505,14 +1490,17 @@ fn copy_file_atomic_verified(src: &Path, dst: &Path, expected_sha256: &str) -> R
     res
 }
 
-fn ensure_default_gitignore(root: &Path) -> Result<()> {
-    let path = root.join(".gitignore");
+/// Keeps `.nexteda/` out of Git from inside it, so the managed host writes nothing at the project
+/// root. A `.nexteda/.gitignore` already there is the user's (say one that lets `evidence.jsonl`
+/// through) and is left alone; the workspace lock makes this host the only writer here.
+fn ensure_runtime_gitignore(runtime_dir: &Path) -> Result<()> {
+    let path = runtime_dir.join(".gitignore");
     if fs::symlink_metadata(&path).is_ok() {
         return Ok(());
     }
-    let (tmp, mut file) = create_unique_temp_file(root, ".gitignore")?;
+    let (tmp, mut file) = create_unique_temp_file(runtime_dir, ".gitignore")?;
     let res = (|| -> Result<()> {
-        file.write_all(DEFAULT_HARDWARE_GITIGNORE.as_bytes())?;
+        file.write_all(RUNTIME_DIR_GITIGNORE.as_bytes())?;
         file.sync_data()?;
         drop(file);
         fs::rename(&tmp, &path)?;

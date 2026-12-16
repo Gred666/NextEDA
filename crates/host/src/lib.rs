@@ -102,24 +102,73 @@ mod tests {
     }
 
     #[test]
-    fn managed_init_scaffolds_layered_gitignore_without_overwriting_existing() -> Result<()> {
+    fn managed_init_ignores_runtime_dir_from_inside_and_leaves_root_alone() -> Result<()> {
         let dir = tempdir()?;
         fs::write(dir.path().join("project.md"), "# Board\n")?;
-        let _ws = ManagedWorkspace::open_or_init(dir.path())?;
-        let gi = fs::read_to_string(dir.path().join(".gitignore"))?;
-        assert!(gi.contains(".nexteda/"));
-        assert!(gi.contains("artifacts/"));
-        assert!(gi.contains("filter=lfs"));
-        drop(_ws);
+        let ws = ManagedWorkspace::open_or_init(dir.path())?;
+        // Nothing is written at the root, so no user output such as artifacts/ is ignored behind their back.
+        assert!(!dir.path().join(".gitignore").exists());
+        let gi = fs::read_to_string(dir.path().join(".nexteda/.gitignore"))?;
+        assert!(gi.lines().any(|line| line == "*"), "{gi:?}");
+        let leftovers: Vec<String> = fs::read_dir(dir.path().join(".nexteda"))?
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "temp files left behind: {leftovers:?}"
+        );
+        drop(ws);
 
-        // Custom .gitignore must never be overwritten.
+        // The user's own root and runtime .gitignore files survive init and reopen untouched.
         let dir2 = tempdir()?;
         fs::write(dir2.path().join(".gitignore"), "# custom\nfoo/\n")?;
-        let _ws2 = ManagedWorkspace::open_or_init(dir2.path())?;
+        fs::create_dir_all(dir2.path().join(".nexteda"))?;
+        fs::write(
+            dir2.path().join(".nexteda/.gitignore"),
+            "*\n!evidence.jsonl\n",
+        )?;
+        drop(ManagedWorkspace::open_or_init(dir2.path())?);
+        drop(ManagedWorkspace::open_or_init(dir2.path())?);
         assert_eq!(
             fs::read_to_string(dir2.path().join(".gitignore"))?,
             "# custom\nfoo/\n"
         );
+        assert_eq!(
+            fs::read_to_string(dir2.path().join(".nexteda/.gitignore"))?,
+            "*\n!evidence.jsonl\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn git_tracks_artifacts_but_not_runtime_state_after_managed_init() -> Result<()> {
+        let dir = tempdir()?;
+        let git = |args: &[&str]| -> Result<String> {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .map_err(|err| anyhow::anyhow!("this test needs git on PATH: {err}"))?;
+            anyhow::ensure!(
+                out.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            Ok(String::from_utf8(out.stdout)?)
+        };
+        git(&["init", "-q"])?;
+        fs::create_dir_all(dir.path().join("artifacts"))?;
+        fs::write(dir.path().join("artifacts/board.gbr"), "G04 board*\n")?;
+        fs::write(dir.path().join("project.md"), "# Board\n")?;
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+        ws.create_workcopy("run-1", None)?;
+
+        let status = git(&["status", "--porcelain", "--untracked-files=all"])?;
+        let mut untracked: Vec<&str> = status.lines().collect();
+        untracked.sort_unstable();
+        assert_eq!(untracked, ["?? artifacts/board.gbr", "?? project.md"]);
         Ok(())
     }
 
@@ -412,7 +461,7 @@ mod tests {
 
         // Reclaimed workspace allows isolated workcopy creation and records started + done audit entries.
         let wc = ws.create_workcopy("run-1", None)?;
-        assert_eq!(wc.file_count, 2); // project.md + scaffolded .gitignore
+        assert_eq!(wc.file_count, 1); // project.md; .nexteda/ never enters a workcopy
         assert!(
             !wc.path.starts_with("//?/"),
             "verbatim Windows prefix leaked into workcopy path: {}",
