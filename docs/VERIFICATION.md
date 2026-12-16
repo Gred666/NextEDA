@@ -70,3 +70,34 @@ bash .github/scripts/check-pr.sh body "<PR 正文>"
 bash .github/scripts/check-pr.sh commits origin/main HEAD
 bash .github/scripts/check-pr.sh paths origin/main HEAD <分支名> [标签CSV]
 ```
+
+## 六、原理图审查引擎（`ci-core` 的 `review-schematic` 任务）
+
+```powershell
+node --test "plugins/review-schematic/tests/*.test.mjs" "plugins/review-schematic/tools/*.test.mjs"
+node plugins/review-schematic/tools/verify-upstream.mjs
+```
+
+- CI 在 Ubuntu、Windows 与 Node 24、26 上各跑一次，只依赖 `node:` 内置模块。本机实测 Node 24.10 与 26.15 均为 111 项全过（上游保留的 83 项 + 补丁新增 22 项 + 工具测试 6 项）。
+- 第二条命令离线核对「上游 `9484359` + `patches/*.patch` = 目录里的文件」，没有放联网的版本进 CI（理由见 [PATCHES.md](../plugins/review-schematic/PATCHES.md)）。升级上游或改补丁时手动跑联网版：`node plugins/review-schematic/tools/verify-upstream.mjs --online`。
+- 上游 `9484359` 的 `tests/rules.test.mjs` 语法错误（缺三处 `});`），原样 `node --test` 一项都跑不起来；补丁 0001 修复，修后上游 91 项全过（其中 8 项是 cli / 采集器测试，补丁 0002 随采集器一并删除）。
+- 变异对照：去掉任一处补丁的代码，对应测试都失败（记录见 PR #241）。
+
+### 官方 4 层参考板（手动，未入夹具）
+
+输入取自 `easyeda/using-easyeda-cli-to-design-pcb-with-ai@84560a0` 的 `board/rev3-4layer`，复制到临时目录，用 `lceda-pro` 无头会话导出 `design.enet`（985,038 B，SHA-256 `2621ecbd…db61`）和 BOM（UTF-16LE 原件 6,510 B，SHA-256 `cbf285e8…0edc`），导出方式见方案 2.3 节。不提交为夹具：该仓库在 GitHub 上没有许可证（API 返回 `license: null`，仓库内无 LICENSE 文件），默认保留所有权利，不能再分发；985 KB 的体积也不值得。
+
+```powershell
+node plugins/review-schematic/scripts/review.mjs run --netlist <design.enet> --bom <bom.csv> --mode standard --no-ai --out <输出目录>
+# 数字看 <输出目录>/lint.json：findings 的条数与严重度、coverage.skippedRules、openQuestions
+```
+
+| 本机实测 | 上游 `9158d0e` 原样（2026-12-15） | 上游 `9484359` 原样（2026-12-16） | 本插件（2026-12-16） |
+|---|---|---|---|
+| 规则发现 | 544 条：P1 256（全是 R013）、P2 286、P3 2 | 544 条：P1 256（全是 R013）、P2 21、P3 267 | 288 条：P1 0、P2 21、P3 267 |
+| R026（BOM 对账） | 跳过：`bom no-designator-column` | 正常运行 | 正常运行 |
+| `coverage.skippedRules` | R005（需要 DRC）、R026 | R005 | R005 |
+| 待确认问题 | 6 | 6 | 8（新增 U2、U3 各一条：128 颗 LED 经 HT16K33 驱动、无外加限流电阻，请对照数据手册确认） |
+| 耗时（含 Node 启动与写出报告，5 次） | | | 0.29 至 0.37 s |
+
+上游 `9484359` 已含 A、B、C、E 四项修复（上游 PR #1 至 #4），所以只剩 R013 的 256 条 LED 驱动芯片误报；本插件的 `lint.json`（发现、待确认问题、覆盖）与基于 `9158d0e` 的上一版逐字节相同。

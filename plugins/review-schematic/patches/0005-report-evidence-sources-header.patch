@@ -1,0 +1,138 @@
+diff --git a/references/messages.en.json b/references/messages.en.json
+index 91a45bb51085de338df6e4ca65a630ed7c2d0e71..179b1c4e84fc6a6afbf3e4a3be2661431928eb8f 100644
+--- a/references/messages.en.json
++++ b/references/messages.en.json
+@@ -1,7 +1,10 @@
+ {
++  "nexteda.modified": "Modified by NextEDA from easyeda-schematic-review-skill@9484359 (Apache-2.0); see PATCHES.md.",
+   "report.title": "Schematic Review Report",
+   "report.subtitle": "{project} / {board} / {schematic} / {date}",
+   "report.disclaimer": "This report does not replace manual review or EDA DRC.",
++  "report.evidenceSources": "Evidence sources: rule findings come from deterministic rules run on the netlist (tool); AI conclusions are model inference (inference) and are not verified; items without enough evidence are listed as open questions.",
++  "report.passNotice": "A passing rule only means that no known pattern fired on the netlist. It does not mean the assembled board works.",
+   "report.scope": "Scope",
+   "report.coverage": "Coverage",
+   "report.severity.p0": "P0 Blocker",
+diff --git a/references/messages.zh.json b/references/messages.zh.json
+index 62d4eb30da05b1e59cb13e7c6a05f3da49f60fee..ab6bdf980315e60d86cc61ab41a1aa49a76dbb19 100644
+--- a/references/messages.zh.json
++++ b/references/messages.zh.json
+@@ -1,7 +1,10 @@
+ {
++  "nexteda.modified": "NextEDA 修改版，基于 easyeda-schematic-review-skill@9484359（Apache-2.0）；改动见 PATCHES.md。",
+   "report.title": "原理图审查报告",
+   "report.subtitle": "{project} / {board} / {schematic} / {date}",
+   "report.disclaimer": "本报告不替代人工评审与 EDA DRC",
++  "report.evidenceSources": "证据来源：规则发现来自确定性规则对网表的实跑（tool）；AI 结论是模型推断（inference），不等于已验证；证据不足的项目列在待确认问题中。",
++  "report.passNotice": "规则通过只表示网表层面没有触发已知模式，不代表整机可用。",
+   "report.scope": "审查范围",
+   "report.coverage": "审查覆盖",
+   "report.severity.p0": "P0 阻断",
+diff --git a/scripts/render-html.mjs b/scripts/render-html.mjs
+index ba43c52446112c599919bd45ec20630e4901e10e..155e524ce9bc04f571795350393e074586f48a82 100644
+--- a/scripts/render-html.mjs
++++ b/scripts/render-html.mjs
+@@ -1,3 +1,4 @@
++// Modified by NextEDA from easyeda-schematic-review-skill@9484359 (Apache-2.0); see PATCHES.md.
+ import fs from 'node:fs';
+ import path from 'node:path';
+ import { fileURLToPath } from 'node:url';
+@@ -9,6 +10,13 @@ import { loadMessages, t, localizeFinding } from './lib/i18n.mjs';
+ 
+ const ASSETS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets');
+ 
++/** Evidence grade of a finding in the NextEDA scheme: deterministic rule/DRC output is `tool`, model judgement is `inference`. */
++const EVIDENCE_SOURCE_BY_FINDING_SOURCE = { rule: 'tool', drc: 'tool', ai: 'inference' };
++
++export function evidenceSourceOf(finding) {
++  return EVIDENCE_SOURCE_BY_FINDING_SOURCE[finding?.source] ?? 'unverified';
++}
++
+ function pct(v) {
+   const n = Number(v);
+   if (!Number.isFinite(n)) return '—';
+@@ -325,6 +333,8 @@ export function renderReport(options = {}) {
+       }))}</p>
+       ${renderReviewMeta(review, messages)}
+       <p class="disclaimer">${escapeHtml(t(messages, 'report.disclaimer'))}</p>
++      <p class="disclaimer">${escapeHtml(t(messages, 'report.evidenceSources'))}</p>
++      <p class="disclaimer">${escapeHtml(t(messages, 'report.passNotice'))}</p>
+     </div>
+     <div class="severity-summary">
+       <div class="severity-card p0">P0<strong>${counts.P0 || 0}</strong></div>
+@@ -394,7 +404,7 @@ export function renderReport(options = {}) {
+     mode: data.mode,
+     source: data.source,
+     stats: data.stats,
+-    findings: data.findings,
++    findings: data.findings.map(f => ({ ...f, evidenceSource: evidenceSourceOf(f) })),
+     openQuestions: data.openQuestions || [],
+     coverage: data.coverage,
+     review,
+diff --git a/tests/report-header.test.mjs b/tests/report-header.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7416f8e60646221333f81131015060a4dd32221a
+--- /dev/null
++++ b/tests/report-header.test.mjs
+@@ -0,0 +1,61 @@
++// NextEDA: tests for the report header (evidence sources, "rules pass is not a working board") and the offline guarantee.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import { spawnSync } from 'node:child_process';
++import { fileURLToPath } from 'node:url';
++import { evidenceSourceOf } from '../scripts/render-html.mjs';
++import { loadMessages } from '../scripts/lib/i18n.mjs';
++
++const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
++const REVIEW = path.join(ROOT, 'scripts', 'review.mjs');
++const FIXTURE = path.join(ROOT, 'tests', 'fixtures', 'projects', 'ne555.enet');
++
++function runReview(lang) {
++  const out = fs.mkdtempSync(path.join(os.tmpdir(), `sch-review-hdr-${lang}-`));
++  const r = spawnSync(process.execPath, [REVIEW, 'run', '--netlist', FIXTURE, '--mode', 'quick', '--lang', lang, '--out', out], { encoding: 'utf8' });
++  assert.equal(r.status, 0, r.stderr);
++  return out;
++}
++
++test('the report header states the evidence sources and that a passing rule is not a working board', () => {
++  for (const lang of ['zh', 'en']) {
++    const out = runReview(lang);
++    const html = fs.readFileSync(path.join(out, 'report.html'), 'utf8');
++    const messages = loadMessages(lang);
++    const header = html.slice(html.indexOf('<header class="report-header">'), html.indexOf('</header>'));
++    for (const key of ['report.evidenceSources', 'report.passNotice']) {
++      assert.ok(messages[key], `${lang} ${key} is defined`);
++      assert.ok(header.includes(messages[key]), `${lang} header contains ${key}`);
++    }
++    assert.match(messages['report.evidenceSources'], /tool/);
++    assert.match(messages['report.evidenceSources'], /inference/);
++    fs.rmSync(out, { recursive: true, force: true });
++  }
++});
++
++test('the HTML report loads nothing from the network', () => {
++  const out = runReview('zh');
++  const html = fs.readFileSync(path.join(out, 'report.html'), 'utf8');
++  assert.doesNotMatch(html, /(?:src|href|action)\s*=\s*["']?(?:https?:)?\/\//i);
++  assert.doesNotMatch(html, /@import|url\(\s*["']?https?:/i);
++  fs.rmSync(out, { recursive: true, force: true });
++});
++
++test('report.json carries an evidence source on every finding', () => {
++  const out = runReview('zh');
++  const report = JSON.parse(fs.readFileSync(path.join(out, 'report.json'), 'utf8'));
++  assert.ok(report.findings.length > 0);
++  for (const f of report.findings) assert.equal(f.evidenceSource, 'tool', f.id);
++  fs.rmSync(out, { recursive: true, force: true });
++});
++
++test('evidenceSourceOf maps rule and DRC to tool, AI to inference, anything else to unverified', () => {
++  assert.equal(evidenceSourceOf({ source: 'rule' }), 'tool');
++  assert.equal(evidenceSourceOf({ source: 'drc' }), 'tool');
++  assert.equal(evidenceSourceOf({ source: 'ai' }), 'inference');
++  assert.equal(evidenceSourceOf({ source: 'whatever' }), 'unverified');
++  assert.equal(evidenceSourceOf({}), 'unverified');
++});

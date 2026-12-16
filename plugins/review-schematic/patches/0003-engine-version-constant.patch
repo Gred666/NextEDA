@@ -1,0 +1,58 @@
+diff --git a/scripts/lib/util.mjs b/scripts/lib/util.mjs
+index 8c8e24b38541aa11e6322b75bb96f793222a45c2..c3df7f6cb19b30aa1c825bb46a7de6dfe8e42f3d 100644
+--- a/scripts/lib/util.mjs
++++ b/scripts/lib/util.mjs
+@@ -296,13 +296,13 @@ export function listFiles(root, relDir, type) {
+   return fs.readdirSync(dir).sort().map(f => fileEntry(root, path.join(relDir, f), type)).filter(Boolean);
+ }
+ 
+-export function skillVersion() {
+-  try {
+-    const text = fs.readFileSync(path.join(SKILL_DIR, 'SKILL.md'), 'utf8');
+-    const m = text.match(/metadata:\s*[\s\S]*?version:\s*["']?([^"'\n]+)/);
+-    return m ? m[1].trim() : 'unknown';
+-  } catch { return 'unknown'; }
+-}
++/**
++ * Engine version recorded in manifests and reports: the upstream release plus the NextEDA patch level.
++ * Upstream read it from SKILL.md, which this plugin does not ship.
++ */
++export const ENGINE_VERSION = '0.0.2+nexteda.1';
++
++export function skillVersion() { return ENGINE_VERSION; }
+ 
+ export function deepClone(v) { return JSON.parse(JSON.stringify(v)); }
+ 
+diff --git a/tests/engine-version.test.mjs b/tests/engine-version.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..23e313ed68db25bb9471b4059bca1bba84822da6
+--- /dev/null
++++ b/tests/engine-version.test.mjs
+@@ -0,0 +1,27 @@
++// NextEDA: the engine version is a constant because upstream's SKILL.md (its only source) is not shipped.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import { spawnSync } from 'node:child_process';
++import { fileURLToPath } from 'node:url';
++import { skillVersion, ENGINE_VERSION } from '../scripts/lib/util.mjs';
++
++const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
++
++test('skillVersion reports the patched upstream version instead of "unknown"', () => {
++  assert.equal(skillVersion(), ENGINE_VERSION);
++  assert.match(ENGINE_VERSION, /^\d+\.\d+\.\d+\+nexteda\.\d+$/);
++});
++
++test('a run records the engine version in manifest.json and review-context.json', () => {
++  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'sch-review-ver-'));
++  const fixture = path.join(ROOT, 'tests', 'fixtures', 'projects', 'ne555.enet');
++  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'review.mjs'), 'run', '--netlist', fixture, '--mode', 'quick', '--out', out], { encoding: 'utf8' });
++  assert.equal(r.status, 0, r.stderr);
++  for (const file of ['manifest.json', 'review-context.json']) {
++    assert.equal(JSON.parse(fs.readFileSync(path.join(out, file), 'utf8')).skillVersion, ENGINE_VERSION, file);
++  }
++  fs.rmSync(out, { recursive: true, force: true });
++});

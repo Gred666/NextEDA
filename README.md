@@ -25,6 +25,7 @@ NextEDA 面向真实硬件产品交付，采用**无全局 IR**的四层极简�
 - **TS Agent 编排运行时（`packages/agent-runtime`）**：已接通 Claude、OpenAI、Gemini 官方 SDK 与自定义兼容端点，统一 `usage` 口径、可选 Prompt Cache、流式与 `AbortSignal`、Doom-Loop 熔断、JSONL 会话与压缩、本机命令审批与宿主球权联动；离线测试通过，真实云端调用待补，尚未接入桌面端。
 - **嘉立创 CLI 原生适配器（`plugins/eda-jlceda`）**：已从 v0 无损迁出并剥离全局 IR 依赖，保留进程探测、会话隔离、副本写后回读、未知写入不重放与制造文件导出核对；新增标准 MCP 入口 `nexteda-eda-jlceda mcp`（8 个工具，含语义 Diff 与官方渲染图导出），新版 CLI 经静态 API 比对零破坏即告警放行。Windows 国内版 `4.1.123.e61f456f` 与 `4.1.128.eafc08c8` 真机实测；宿主尚未拉起该进程插件。
 - **Electron 桌面工作台（`apps/desktop`）**：已清理旧 v0 mock 核心与孤立核验/能力页，保留「石墨 · 沉金」视觉系统与安全边界（`contextIsolation`、`sandbox`、严格 CSP），落地 v2 看板 + 右侧主程对话外壳，待接入 `packages/agent-runtime` 与 Rust MCP 宿主。
+- **原理图审查引擎（`plugins/review-schematic`，进行中、待合并）**：引入嘉立创官方 `easyeda-schematic-review-skill`（`9484359`，已含我们提交并被合并的 4 项修复）的离线网表审查引擎，叠加本仓库的 6 个补丁（见该目录 `PATCHES.md`）；目前只是命令行，尚未封装为 MCP 服务，也未接入桌面。
 - **测试用例（`testcases/`）**：保留 7 个真实硬件评测用例定义（`01`–`07`，尚未可运行）与离线多模型适配回归样例（`t1-model-adapter`，CI 可运行）。
 
 详细状态与实测证据见 [docs/验收表.md](docs/验收表.md)。
@@ -58,6 +59,13 @@ pnpm -C apps/desktop exec playwright test
 ```powershell
 pnpm -C apps/desktop build
 pnpm -C apps/desktop exec electron .
+```
+
+### 原理图审查引擎
+
+```powershell
+node --test "plugins/review-schematic/tests/*.test.mjs" "plugins/review-schematic/tools/*.test.mjs"
+node plugins/review-schematic/tools/verify-upstream.mjs
 ```
 
 ### 离线模型适配回归样例（T1）

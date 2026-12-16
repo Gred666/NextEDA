@@ -1,0 +1,165 @@
+diff --git a/scripts/lint.mjs b/scripts/lint.mjs
+index d07d59c422f4972ccbb058bdfe81e4aac5a5bfe9..bede0f63a23cee06febae7bede24afab9dec0249 100644
+--- a/scripts/lint.mjs
++++ b/scripts/lint.mjs
+@@ -1,3 +1,4 @@
++// Modified by NextEDA from easyeda-schematic-review-skill@9484359 (Apache-2.0); see PATCHES.md.
+ import path from 'node:path';
+ import { fileURLToPath } from 'node:url';
+ import { readJson, writeJson, createLogger, levenshtein, computeFindingKey, pageLabelOf } from './lib/util.mjs';
+@@ -45,6 +46,17 @@ function findComponentsTouching(model, netName) {
+   return model.components.filter(c => c.pins.some(p => p.net === netName));
+ }
+ 
++// LED driver / matrix-scan / constant-current ICs, recognised by part family or description.
++// UNVERIFIED prototype list: each entry still has to be checked against its datasheet before it is trusted.
++const LED_DRIVER_PART_RE = /\b(HT16K\d+[A-Z]*|TM16\d\d|MAX72(19|21)|MAX6951|AS1115|IS31(FL|LT|SL)\d+|TLC59\d\d|SN3218|LP50\d\d|AW20\d+|SM16\d+|MBI5\d+|STP16\w+|ICN2\d+|AMC7135|CAT41\d\d)/i;
++const LED_DRIVER_DESC_RE = /LED\s*(驱动|控制|driver|controller|matrix)|数码管驱动|点阵驱动/i;
++
++function isLedDriverIc(comp) {
++  if (!['ic', 'regulator', 'other'].includes(comp.category)) return false;
++  const hay = [comp.name, comp.manufacturerPart, comp.lcscPartName, comp.displayValue].filter(Boolean).join(' ');
++  return LED_DRIVER_PART_RE.test(hay) || LED_DRIVER_DESC_RE.test(String(comp.description || ''));
++}
++
+ function isPassiveTwoPin(comp) {
+   return comp.pins.length === 2 && ['resistor', 'resistor_array', 'capacitor', 'inductor', 'ferrite', 'fuse', 'switch', 'diode', 'led', 'crystal'].includes(comp.category);
+ }
+@@ -541,17 +553,35 @@ export function lintModel(model, options = {}) {
+   }
+ 
+   // R013 LED series resistor.
++  // NextEDA: LEDs whose signal net lands on a non-power pin of an LED driver IC get no P1.
++  // The driver limits the current internally, which the netlist cannot prove, so each driver
++  // becomes one open question instead of a pass.
++  const ledDriven = new Map();
+   for (const comp of model.components) {
+     if (comp.category !== 'led') continue;
+     const nets = componentNets(comp);
+     // Only a resistor on the LED's signal net can limit its current; any resistor
+     // on a power or ground rail (pull-up, divider) would otherwise count.
+     const signalNets = nets.filter(n => !isGroundNetName(n) && !isPowerNetName(n));
+-    if (!signalNets.some(n => findSeriesResistor(model, n))) {
+-      push(mkFinding('R013', 'P1', 'medium', 'component', { designator: comp.designator },
+-        [{ kind: 'component', uid: comp.uid, designator: comp.designator }, ...nets.map(n => ({ kind: 'net', net: n, pins: [] }))],
+-        { designators: [comp.designator], uids: [comp.uid], nets }));
++    if (signalNets.some(n => findSeriesResistor(model, n))) continue;
++    const driver = signalNets
++      .flatMap(n => findComponentsTouching(model, n)
++        .filter(c => c.uid !== comp.uid && isLedDriverIc(c) && c.pins.some(p => p.net === n && !isPowerOrGroundPin(p))))[0];
++    if (driver) {
++      if (!ledDriven.has(driver.uid)) ledDriven.set(driver.uid, { driver, leds: [] });
++      ledDriven.get(driver.uid).leds.push(comp.designator);
++      continue;
+     }
++    push(mkFinding('R013', 'P1', 'medium', 'component', { designator: comp.designator },
++      [{ kind: 'component', uid: comp.uid, designator: comp.designator }, ...nets.map(n => ({ kind: 'net', net: n, pins: [] }))],
++      { designators: [comp.designator], uids: [comp.uid], nets }));
++  }
++  for (const { driver, leds } of ledDriven.values()) {
++    openQuestions.push({
++      question: `${leds.length} 颗 LED（${leds.slice(0, 3).join('、')}${leds.length > 3 ? '…' : ''}）经 ${driver.designator}（${driver.manufacturerPart || driver.name}）驱动且无外加限流电阻，未按 R013 报告；请对照数据手册确认该芯片是否内部限流/恒流。`,
++      related: [driver.designator, ...leds.slice(0, 3)],
++      why: '驱动芯片内部限流的结论来自型号/描述识别，网表无法证明。',
++    });
+   }
+ 
+   // R014 differential pairs.
+diff --git a/tests/helpers.mjs b/tests/helpers.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5cb2eb56b81d530aa00746e4c39c89c41f3acdf5
+--- /dev/null
++++ b/tests/helpers.mjs
+@@ -0,0 +1,19 @@
++// NextEDA: small in-memory netlist builders shared by the NextEDA regression tests.
++import { buildModel } from '../scripts/parse-netlist.mjs';
++import { lintModel } from '../scripts/lint.mjs';
++
++export const netlist = components => ({ version: '2.0.0', components, designRule: { netRule: {} } });
++
++/** One netlist component. `pins` is a list of [number, name, net]. */
++export const comp = (uid, designator, props, pins) => ({
++  props: { 'Unique ID': uid, Designator: designator, ...props },
++  pinInfoMap: Object.fromEntries(pins.map(([number, name, net]) => [number, { number, name, net }])),
++});
++
++/** LED pins as [anodeNet, cathodeNet]. */
++export const ledPins = (anode, cathode) => [['1', 'K', cathode], ['2', 'A', anode]];
++
++export const lintOf = (components, options = {}) =>
++  lintModel(buildModel(netlist(components)), { mode: 'standard', ...options });
++
++export const findingsOf = (lint, ruleId) => lint.findings.filter(f => f.ruleId === ruleId);
+diff --git a/tests/r013-led-driver.test.mjs b/tests/r013-led-driver.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0349f21b7b3f45dec36be2cf4440b4c0cbcb7e74
+--- /dev/null
++++ b/tests/r013-led-driver.test.mjs
+@@ -0,0 +1,67 @@
++// NextEDA: regression tests for the R013 LED-driver patch (calibration choice, not proposed upstream).
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { comp, ledPins, lintOf, findingsOf } from './helpers.mjs';
++
++const ht16k33 = pins => comp('u', 'U2', { 'Manufacturer Part': 'HT16K33A-28SOP', Name: 'HT16K33A-28SOP', Description: '开关频率:-;' }, pins);
++const driverQuestions = (lint, designator) => lint.openQuestions.filter(q => q.related.includes(designator));
++
++test('R013: LEDs on a matrix-driver IC are not P1 findings; each driver gets one open question', () => {
++  const comps = {
++    u: ht16k33([['1', 'VSS', 'GND'], ['2', 'COM0/AD', 'ROW0'], ['10', 'ROW15/K13/INT', 'COL0'], ['28', 'VDD', '5V']]),
++    // A resistor on the power rail is not a current-limiting resistor.
++    r: comp('r', 'R9', { Value: '10k' }, [['1', '1', '5V'], ['2', '2', 'GND']]),
++  };
++  for (let i = 0; i < 4; i++) comps[`l${i}`] = comp(`l${i}`, `LED${i + 1}`, {}, ledPins('COL0', 'ROW0'));
++  const lint = lintOf(comps);
++  assert.equal(findingsOf(lint, 'R013').length, 0);
++  const q = driverQuestions(lint, 'U2');
++  assert.equal(q.length, 1);
++  assert.match(q[0].question, /4 颗 LED/);
++});
++
++test('R013: an IC recognised only by its description counts as an LED driver', () => {
++  const lint = lintOf({
++    u: comp('u', 'U7', { 'Manufacturer Part': 'XYZ9000', Name: 'XYZ9000', Description: '16通道 点阵驱动芯片' },
++      [['1', 'VSS', 'GND'], ['2', 'OUT0', 'LEDK'], ['3', 'VDD', '5V']]),
++    l: comp('l', 'LED1', {}, ledPins('5V', 'LEDK')),
++  });
++  assert.equal(findingsOf(lint, 'R013').length, 0);
++  assert.equal(driverQuestions(lint, 'U7').length, 1);
++});
++
++test('R013: an IC that is not on the driver list does not hide the finding (the list is explicit, not a catch-all)', () => {
++  const lint = lintOf({
++    u: comp('u', 'U2', { 'Manufacturer Part': 'XYZ9000', Name: 'XYZ9000' }, [['1', 'VSS', 'GND'], ['2', 'P1', 'ROW0'], ['3', 'P2', 'COL0'], ['4', 'VDD', '5V']]),
++    l: comp('l', 'LED1', {}, ledPins('COL0', 'ROW0')),
++  });
++  assert.equal(findingsOf(lint, 'R013').length, 1);
++});
++
++test('R013: a driver IC that only shares a power pin with the LED does not hide the finding', () => {
++  const lint = lintOf({
++    u: ht16k33([['1', 'VSS', 'GND'], ['2', 'COM0/AD', 'ROW0'], ['28', 'VDD', '5V']]),
++    l: comp('l', 'LED1', {}, ledPins('5V', 'GND')),
++  });
++  assert.equal(findingsOf(lint, 'R013').length, 1);
++  assert.equal(driverQuestions(lint, 'U2').length, 0);
++});
++
++test('R013: a driver-IC LED that also has a series resistor raises neither a finding nor a question', () => {
++  const lint = lintOf({
++    u: ht16k33([['1', 'VSS', 'GND'], ['2', 'COM0/AD', 'ROW0'], ['28', 'VDD', '5V']]),
++    l: comp('l', 'LED1', {}, ledPins('N1', 'ROW0')),
++    r: comp('r', 'R1', { Value: '330' }, [['1', '1', '5V'], ['2', '2', 'N1']]),
++  });
++  assert.equal(findingsOf(lint, 'R013').length, 0);
++  assert.equal(driverQuestions(lint, 'U2').length, 0);
++});
++
++test('R013: a driver IC supply pin on the LED net is not a driver output and does not hide the finding', () => {
++  const lint = lintOf({
++    u: ht16k33([['1', 'VSS', 'GND'], ['2', 'VDD', 'N1']]),
++    l: comp('l', 'LED1', {}, ledPins('N1', 'GND')),
++  });
++  assert.equal(findingsOf(lint, 'R013').length, 1);
++  assert.equal(driverQuestions(lint, 'U2').length, 0);
++});
