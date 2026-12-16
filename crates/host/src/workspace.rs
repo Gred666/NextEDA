@@ -216,6 +216,15 @@ pub struct PromotePlan {
     pub digest: String,
 }
 
+/// What `reclaim_from_user` would take as the new baseline, for the human to approve.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReclaimPlan {
+    pub approval_epoch: u64,
+    pub changes: Vec<PlannedChange>,
+    pub digest: String,
+}
+
 struct PromotePreflight {
     dest: PathBuf,
     meta: WorkcopyMeta,
@@ -707,7 +716,15 @@ impl ManagedWorkspace {
         Ok(&self.state)
     }
 
-    pub fn reclaim_from_user(&mut self) -> Result<ReclaimReport> {
+    /// Preflight a reclaim: what the user changed while holding the baton, and the digest a
+    /// human approval of handing control back to the host is bound to.
+    pub fn plan_reclaim(&mut self) -> Result<ReclaimPlan> {
+        Ok(self.reclaim_preflight()?.0)
+    }
+
+    fn reclaim_preflight(
+        &mut self,
+    ) -> Result<(ReclaimPlan, FingerprintDiff, BTreeMap<String, String>)> {
         let baseline = match &self.state.handover {
             HandoverState::UserEditing {
                 baseline_fingerprints,
@@ -717,6 +734,52 @@ impl ManagedWorkspace {
         };
         let current = self.fingerprints_forced()?;
         let diff = FingerprintDiff::compute(&baseline, &current);
+        let changes = planned_changes(&diff, &current);
+        let digest = canonical_sha256(&json!({
+            "operation": "workspace_reclaim_from_user",
+            "approvalEpoch": self.state.approval_epoch,
+            "changes": changes,
+        }))?;
+        let plan = ReclaimPlan {
+            approval_epoch: self.state.approval_epoch,
+            changes,
+            digest,
+        };
+        Ok((plan, diff, current))
+    }
+
+    /// Take the baton back after the user approved `approved_digest`. Refuses if the user's
+    /// files changed after the prompt or `cancelled()` reports the request is gone.
+    pub fn reclaim_from_user(
+        &mut self,
+        approved_digest: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<ReclaimReport> {
+        let (plan, diff, current) = self.reclaim_preflight()?;
+        if plan.digest != approved_digest {
+            self.append_audit(
+                "host",
+                "reclaim_from_user",
+                "",
+                "refused_changed_after_review",
+                EvidenceSource::Tool,
+            )?;
+            bail!(
+                "refusing to reclaim: the project changed after the user approved (approved {}, now {}); ask again",
+                short_digest(approved_digest),
+                short_digest(&plan.digest)
+            );
+        }
+        if cancelled() {
+            self.append_audit(
+                "host",
+                "reclaim_from_user",
+                "",
+                "cancelled",
+                EvidenceSource::User,
+            )?;
+            bail!("refusing to reclaim: the request was cancelled before writing");
+        }
         write_json_atomic(&self.baseline_path(), &current)?;
         let mut next_state = self.state.clone();
         next_state.approval_epoch += 1;
@@ -929,23 +992,7 @@ impl ManagedWorkspace {
             validate_no_symlink_components(&self.root, rel)?;
         }
 
-        let mut changes = Vec::with_capacity(
-            applied.added.len() + applied.modified.len() + applied.removed.len(),
-        );
-        for (kind, paths) in [
-            (ChangeKind::Added, &applied.added),
-            (ChangeKind::Modified, &applied.modified),
-            (ChangeKind::Removed, &applied.removed),
-        ] {
-            for path in paths {
-                changes.push(PlannedChange {
-                    kind,
-                    path: path.clone(),
-                    sha256: wc_fp.get(path).cloned(),
-                });
-            }
-        }
-        changes.sort_by(|a, b| a.path.cmp(&b.path));
+        let changes = planned_changes(&applied, &wc_fp);
         // The run, epoch and scope are part of what the human approves, so an approval
         // cannot be replayed onto another workcopy or a later epoch with the same file changes.
         let digest = canonical_sha256(&json!({
@@ -1508,6 +1555,27 @@ pub fn read_visible_file(root: &Path, rel: &str, max_bytes: usize) -> Result<Fil
         truncated,
         content,
     })
+}
+
+/// Flatten a diff into path-sorted changes; `sha256` is the content in `after` (none for removals).
+fn planned_changes(diff: &FingerprintDiff, after: &BTreeMap<String, String>) -> Vec<PlannedChange> {
+    let mut changes =
+        Vec::with_capacity(diff.added.len() + diff.modified.len() + diff.removed.len());
+    for (kind, paths) in [
+        (ChangeKind::Added, &diff.added),
+        (ChangeKind::Modified, &diff.modified),
+        (ChangeKind::Removed, &diff.removed),
+    ] {
+        for path in paths {
+            changes.push(PlannedChange {
+                kind,
+                path: path.clone(),
+                sha256: after.get(path).cloned(),
+            });
+        }
+    }
+    changes.sort_by(|a, b| a.path.cmp(&b.path));
+    changes
 }
 
 /// First 12 hex digits: enough for a human to compare two digests in an error or a prompt.

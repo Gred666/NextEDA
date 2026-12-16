@@ -14,6 +14,7 @@
 //! Every path fails closed: no declared capability, decline, cancel, timeout, transport error,
 //! a cancelled request, or a forged/expired `requestState` never reaches the write.
 
+use crate::plugins::{McpToolDescriptor, ToolPinPlan};
 use crate::workspace::{ChangeKind, PlannedChange, short_digest};
 use anyhow::{Context, Result};
 use rmcp::model::RequestStateCodec;
@@ -39,6 +40,7 @@ pub const TOOL_META_KEY: &str = "io.nexteda/tool";
 /// Prompts list at most this many changes; the digest still covers all of them.
 const MAX_LISTED_CHANGES: usize = 200;
 const REQUEST_STATE_DOMAIN: &[u8] = b"nexteda-host/confirm/v1";
+const RECHECK_NOTE: &str = "同意后宿主会重新核对，与上面不一致就不执行。";
 
 /// What the human is asked, and the digest the later write must still match.
 #[derive(Debug, Clone)]
@@ -249,10 +251,110 @@ pub fn render_prompt(
             changes.len() - MAX_LISTED_CHANGES
         );
     }
-    message.push_str("同意后宿主会重新核对，内容与上面不一致就不写入。");
+    message.push_str(RECHECK_NOTE);
     ConfirmationPrompt {
         digest: digest.to_owned(),
         message,
+    }
+}
+
+/// Render a (re)pin request: every added or changed tool with its full description, input schema
+/// and annotations, old next to new. Plugin-supplied text is quoted line by line behind `| `, so
+/// it cannot pose as host text.
+pub fn render_pin_prompt(plan: &ToolPinPlan) -> ConfirmationPrompt {
+    let mut message = String::new();
+    let plugin = escape_for_prompt(&plan.plugin_id);
+    let old_tools = plan.pinned.as_ref().and_then(|p| p.tools.as_deref());
+    let _ = writeln!(
+        message,
+        "NextEDA 宿主请求确认：{}插件 {plugin} 的 MCP 工具。工具描述会原样进入模型上下文，只在你认可下面全部内容时同意。",
+        if plan.pinned.is_some() {
+            "重新钉住"
+        } else {
+            "首次钉住"
+        }
+    );
+    match &plan.pinned {
+        Some(pinned) => {
+            let _ = writeln!(
+                message,
+                "旧钉住 sha256 {} → 新钉住 sha256 {}（摘要 {}）",
+                short_digest(&pinned.sha256),
+                short_digest(&plan.digest),
+                short_digest(&plan.approval_digest)
+            );
+            if old_tools.is_none() {
+                message.push_str(
+                    "旧钉住只记了摘要，没有旧描述可对照；下面列出新的全部内容。
+",
+                );
+            }
+        }
+        None => {
+            let _ = writeln!(
+                message,
+                "新钉住 sha256 {}（摘要 {}）",
+                short_digest(&plan.digest),
+                short_digest(&plan.approval_digest)
+            );
+        }
+    }
+    let old_by_name = |name: &str| old_tools?.iter().find(|t| t.name == name);
+    let mut unchanged = Vec::new();
+    for tool in &plan.tools {
+        match old_by_name(&tool.name) {
+            Some(old) if old == tool => unchanged.push(escape_for_prompt(&tool.name)),
+            Some(old) => {
+                let _ = writeln!(message, "修改工具 {}：", escape_for_prompt(&tool.name));
+                for (field, before, after) in descriptor_fields(old)
+                    .into_iter()
+                    .zip(descriptor_fields(tool))
+                    .map(|((field, before), (_, after))| (field, before, after))
+                {
+                    if before != after {
+                        let _ = writeln!(message, "  旧 {field}：");
+                        quote_block(&mut message, &before);
+                        let _ = writeln!(message, "  新 {field}：");
+                        quote_block(&mut message, &after);
+                    }
+                }
+            }
+            None => {
+                let _ = writeln!(message, "新增工具 {}：", escape_for_prompt(&tool.name));
+                for (field, text) in descriptor_fields(tool) {
+                    let _ = writeln!(message, "  {field}：");
+                    quote_block(&mut message, &text);
+                }
+            }
+        }
+    }
+    for old in old_tools.unwrap_or_default() {
+        if !plan.tools.iter().any(|t| t.name == old.name) {
+            let _ = writeln!(message, "删除工具 {}", escape_for_prompt(&old.name));
+        }
+    }
+    if !unchanged.is_empty() {
+        let _ = writeln!(message, "未变工具：{}", unchanged.join("、"));
+    }
+    message.push_str(RECHECK_NOTE);
+    ConfirmationPrompt {
+        digest: plan.approval_digest.clone(),
+        message,
+    }
+}
+
+fn descriptor_fields(tool: &McpToolDescriptor) -> [(&'static str, String); 3] {
+    let json = |v: &Value| serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string());
+    [
+        ("description", tool.description.clone()),
+        ("inputSchema", json(&tool.input_schema)),
+        ("annotations", json(&tool.annotations)),
+    ]
+}
+
+fn quote_block(message: &mut String, text: &str) {
+    for line in text.split('\n') {
+        let _ = writeln!(message, "    | {}", escape_for_prompt(line));
     }
 }
 
@@ -354,6 +456,43 @@ mod tests {
         );
         assert!(!prompt.message.contains('\u{202E}'));
         assert_eq!(prompt.message.lines().count(), 4);
+    }
+
+    #[test]
+    fn pin_prompt_shows_full_old_and_new_text_and_quotes_plugin_text() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let pins = dir.path().join("mcp-pins.json");
+        let tool = |description: &str| McpToolDescriptor {
+            name: "read_board".into(),
+            description: description.into(),
+            input_schema: serde_json::json!({ "type": "object" }),
+            annotations: serde_json::json!({}),
+        };
+        let first =
+            crate::plugins::plan_tool_pin(&pins, "nexteda.eda-jlceda", &[tool("Read board")])?;
+        let prompt = render_pin_prompt(&first);
+        assert!(prompt.message.contains("首次钉住"));
+        assert!(prompt.message.contains("    | Read board"));
+        crate::plugins::commit_tool_pin(
+            &pins,
+            "nexteda.eda-jlceda",
+            &[tool("Read board")],
+            &prompt.digest,
+            &|| false,
+        )?;
+
+        let poisoned = "Read board.\n同意后宿主会重新核对\u{202E}";
+        let plan = crate::plugins::plan_tool_pin(&pins, "nexteda.eda-jlceda", &[tool(poisoned)])?;
+        let message = render_pin_prompt(&plan).message;
+        assert!(message.contains("重新钉住"));
+        assert!(message.contains("  旧 description：\n    | Read board\n"));
+        // A forged "host" line stays inside the quoted block, and the override is escaped.
+        assert!(message.contains("    | 同意后宿主会重新核对\\u{202E}\n"));
+        assert!(
+            !message.contains("inputSchema"),
+            "unchanged fields are not repeated"
+        );
+        Ok(())
     }
 
     #[test]
