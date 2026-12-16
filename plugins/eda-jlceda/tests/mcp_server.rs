@@ -79,6 +79,14 @@ impl McpClient {
         Ok(resp)
     }
 
+    /// A `tools/call` carrying request `_meta`, as the host forwards it to a plugin.
+    fn call_with_meta(&mut self, name: &str, arguments: Value, meta: &Value) -> Result<Value> {
+        self.request(
+            "tools/call",
+            json!({ "name": name, "arguments": arguments, "_meta": meta }),
+        )
+    }
+
     fn shutdown(mut self) -> Result<()> {
         drop(self.stdin.take());
         let status = self.child.wait()?;
@@ -642,6 +650,127 @@ fn main() {
 }
 
 #[test]
+fn the_host_run_dir_takes_the_place_of_caller_output_dirs() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let mock = fixtures::MockCli::build(&root, "4.1.123.e61f456f")?;
+    let workcopy = root.join("board_wc");
+    std::fs::create_dir_all(&workcopy)?;
+    std::fs::write(workcopy.join("board_wc.eprj3"), b"{}")?;
+    let manifest = workcopy
+        .join("board_wc.eprj3")
+        .to_string_lossy()
+        .into_owned();
+    // As the host sends it: absolute, `/`-separated, no `\\?\` prefix, fresh and empty.
+    let run = root.join("runs").join("1765843200000-1a2b3c4d");
+    std::fs::create_dir_all(&run)?;
+    let run_meta = json!({ "io.nexteda/runDir": run.to_string_lossy().replace('\\', "/") });
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+
+    let resp = client.call_with_meta(
+        "jlceda_render_visuals",
+        json!({ "workcopyManifest": manifest }),
+        &run_meta,
+    )?;
+    let result = &resp["result"]["structuredContent"];
+    assert_ne!(resp["result"]["isError"], true, "{resp}");
+    assert_eq!(result["pathsRelativeToRunDir"], true, "{resp}");
+    let visuals = &result["visuals"];
+    let folder = visuals["outputDir"].as_str().context("outputDir")?;
+    assert!(folder.starts_with("nexteda-render-"), "{resp}");
+    assert_eq!(
+        visuals["schematicSvg"],
+        format!("{folder}/schematic-svg.svg")
+    );
+    assert_eq!(visuals["pcbPdfError"], "no board outline");
+    assert_eq!(
+        std::fs::read(run.join(folder).join("schematic-svg.svg"))?,
+        b"<svg></svg>"
+    );
+    assert_eq!(
+        std::fs::read_dir(&run)?.count(),
+        1,
+        "wrote only its render folder"
+    );
+
+    // Refused before the CLI is started: a used run directory, or a second place to write.
+    let other = root.join("out").to_string_lossy().into_owned();
+    let refusals = [
+        (
+            "jlceda_render_visuals",
+            json!({ "workcopyManifest": manifest }),
+            "not empty",
+        ),
+        (
+            "jlceda_render_visuals",
+            json!({ "workcopyManifest": manifest, "outputDir": other }),
+            "omit \"outputDir\"",
+        ),
+        (
+            "jlceda_export_manufacturing",
+            json!({ "workcopyManifest": manifest, "outputDir": other }),
+            "omit \"outputDir\"",
+        ),
+        (
+            "jlceda_apply_changes",
+            json!({ "workcopyManifest": manifest, "changes": [], "renderDir": other }),
+            "omit \"renderDir\"",
+        ),
+    ];
+    mock.clear_log()?;
+    for (tool, arguments, expected) in refusals {
+        let resp = client.call_with_meta(tool, arguments, &run_meta)?;
+        let message = resp["result"]["structuredContent"]["message"].as_str();
+        assert!(
+            message.is_some_and(|m| m.contains(expected)),
+            "{tool}: {resp}"
+        );
+    }
+    assert_eq!(mock.count("--help|")? + mock.count("open|")?, 0);
+    assert!(!Path::new(&other).exists());
+
+    // Standalone (no host): the caller's directory is still required and reported as is.
+    for (tool, arguments, expected) in [
+        (
+            "jlceda_export_manufacturing",
+            json!({ "workcopyManifest": manifest }),
+            "missing non-empty string parameter \"outputDir\"",
+        ),
+        (
+            "jlceda_apply_changes",
+            json!({ "workcopyManifest": manifest, "changes": [], "render": true }),
+            "needs \"renderDir\"",
+        ),
+    ] {
+        let resp = client.request(
+            "tools/call",
+            json!({ "name": tool, "arguments": arguments }),
+        )?;
+        let message = resp["result"]["structuredContent"]["message"].as_str();
+        assert!(
+            message.is_some_and(|m| m.contains(expected)),
+            "{tool}: {resp}"
+        );
+    }
+    let standalone = tool_ok(
+        &mut client,
+        "jlceda_render_visuals",
+        json!({ "workcopyManifest": manifest, "outputDir": other }),
+    )?;
+    assert_eq!(standalone.get("pathsRelativeToRunDir"), None);
+    let folder = standalone["visuals"]["outputDir"]
+        .as_str()
+        .context("outputDir")?;
+    assert!(
+        Path::new(folder).is_absolute() && Path::new(folder).is_dir(),
+        "{standalone}"
+    );
+    client.shutdown()?;
+    Ok(())
+}
+
+#[test]
 fn newer_build_api_scan_runs_once_per_server_not_per_tool_call() -> Result<()> {
     // The full static `doc api` comparison of a newer build takes 12 s over the official MCP
     // server and 65 s one process per query on the real CLI; repeating it on every tool call
@@ -815,6 +944,25 @@ fn tool_ok(client: &mut McpClient, name: &str, arguments: Value) -> Result<Value
     Ok(resp["result"]["structuredContent"].clone())
 }
 
+/// A call forwarded by the host with a fresh run directory laid out like
+/// `crates/host/src/runs.rs` (`.nexteda/runs/<plugin_slug>/<runId>/`); returns it as well.
+fn tool_ok_in_run(
+    client: &mut McpClient,
+    workspace: &Path,
+    run_id: &str,
+    name: &str,
+    arguments: Value,
+) -> Result<(Value, PathBuf)> {
+    let run = workspace.join(".nexteda/runs/eda-jlceda").join(run_id);
+    std::fs::create_dir_all(&run)?;
+    let meta = json!({ "io.nexteda/runDir": run.to_string_lossy().replace('\\', "/") });
+    let resp = client.call_with_meta(name, arguments, &meta)?;
+    anyhow::ensure!(resp["result"]["isError"] == false, "{name} failed: {resp}");
+    let result = resp["result"]["structuredContent"].clone();
+    anyhow::ensure!(result["pathsRelativeToRunDir"] == true, "{result}");
+    Ok((result, run))
+}
+
 /// Lay the project out the way `nexteda-host` `create_workcopy` does: a copy under
 /// `<workspace>/.nexteda/workcopy/<runId>/`, outside every editor project root.
 fn host_style_workcopy(workspace: &Path, source_dir: &Path) -> Result<PathBuf> {
@@ -938,14 +1086,17 @@ fn live_mcp_runs_every_tool_on_a_host_style_workcopy() -> Result<()> {
                 net: "M0_LINK".into(),
             },
         ])?;
-        let applied = tool_ok(
+        // Under the host the before/after renders go into the call's run directory.
+        let (applied, apply_run) = tool_ok_in_run(
             &mut client,
+            &workspace_root,
+            "1765843200000-0000a991",
             "jlceda_apply_changes",
             json!({
                 "workcopyManifest": manifest,
                 "board": board,
                 "changes": changes,
-                "renderDir": state.join("apply-renders"),
+                "render": true,
             }),
         )?;
         eprintln!("apply: {}", applied["semanticDiff"]);
@@ -964,10 +1115,14 @@ fn live_mcp_runs_every_tool_on_a_host_style_workcopy() -> Result<()> {
         );
         assert!(applied.get("visualsWarning").is_none(), "{applied}");
         for side in ["before", "after"] {
+            let svg = applied["visuals"][side]["schematicSvg"]
+                .as_str()
+                .with_context(|| format!("{side}: {applied}"))?;
             assert!(
-                applied["visuals"][side]["schematicSvg"].is_string(),
-                "{side}: {applied}"
+                svg.starts_with(&format!("{side}/nexteda-render-")),
+                "{applied}"
             );
+            assert!(apply_run.join(svg).is_file(), "{side}: {applied}");
         }
 
         let after = tool_ok(
@@ -983,12 +1138,16 @@ fn live_mcp_runs_every_tool_on_a_host_style_workcopy() -> Result<()> {
         )?;
         assert_eq!(diff["diff"], *semantic, "{diff}");
 
-        let exported = tool_ok(
+        let (exported, export_run) = tool_ok_in_run(
             &mut client,
+            &workspace_root,
+            "1765843200000-0000e4b7",
             "jlceda_export_manufacturing",
-            json!({ "workcopyManifest": manifest, "board": board, "outputDir": state }),
+            json!({ "workcopyManifest": manifest, "board": board }),
         )?;
-        let export_dir = PathBuf::from(exported["outputDir"].as_str().context("outputDir")?);
+        let folder = exported["outputDir"].as_str().context("outputDir")?;
+        assert!(folder.starts_with("nexteda-export-"), "{exported}");
+        let export_dir = export_run.join(folder);
         assert_eq!(std::fs::read_dir(&export_dir)?.count(), 4, "{exported}");
         assert!(std::fs::read_to_string(export_dir.join("design.asc"))?.contains("R1.2 R2.1"));
         client.shutdown()?;

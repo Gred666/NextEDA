@@ -117,6 +117,8 @@ fn main() {
             ok(&format!("{{\"sessionId\":\"s1\",\"renderId\":1,\"headless\":true,\"path\":\"{}\"}}", escape(&path)));
         }
         ["invoke", ..] if action == "target" => ok(r#"{"projectId":"p1","board":"Board1","page":"pg1","pcb":"pcb1","schematic":"sch1","schematicName":"Schematic1","pageName":"Page1"}"#),
+        // "<svg></svg>"; the empty board has no outline, so no PCB PDF.
+        ["invoke", ..] if action == "render" => ok(r#"{"schematicSvg":{"base64":"PHN2Zz48L3N2Zz4=","size":11},"pcbPdfError":"no board outline"}"#),
         ["invoke", ..] if action == "read" => ok(r#"{"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}}"#),
         _ => {
             println!(r#"{{"ok":false,"error":{{"code":"EXECUTION_ERROR","message":"not mocked"}}}}"#);

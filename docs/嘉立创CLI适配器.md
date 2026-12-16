@@ -1095,6 +1095,8 @@ M30
 3. **PR 3 · 解除 M0 限制**：多图页按 `pageName` / `pageUuid` 寻址、不指定时列出图页；`mode query` 三态，离线模式禁用要联网的能力并说明；工程身份改用 `projectId` + 副本路径；取消 3 项 / 472 字节上限，动作参数写进代码文件绕开 32 KB；工程树水合分阶段有界等待。
 4. **PR 4 · 新工具**：`jlceda_search_parts`、`jlceda_apply_schematic`、`jlceda_apply_pcb`（命令组回滚）、`jlceda_read_ratlines`。每个接口先在本机复测签名与行为再进基线；改 MCP 工具面，挂 `contract`。
 
+插入一项：**运行目录接入**（`contract`，小 PR，先于 PR 2 做）。依据是主会话 2026-12-16 的决定：「运行目录接入单独提一个小的 contract PR，并且先做」。约定见 [插件规范第六节](插件规范.md#六运行目录permissionsoutput--run-dir)（#248），实现记录在本节下方。排期：milestone「v2-M1 全栈接通」12-20，「v2-M2 垂直切片 1」12-25（用户要求 12-31 前做完开发）。PR 4 是垂直切片 1 画真实原理图和 PCB 的前提；时间不够时，先做切片用得到的工具。
+
 跨平台 CLI 探测（Windows 注册表、macOS `.app`、Linux AppImage）本机只能测 Windows，排在 PR 3 之后。能力状态与 #235 的多 EDA 规范同名：本期只用 `available`、`degraded`；`unsupported`（这个版本或模式根本不提供，比如离线模式下的在线查库）随 PR 3、PR 4 引入。
 
 ### 实现记录：PR 1 按能力域门控与单进程静态比对（#247）
@@ -1144,4 +1146,59 @@ M30
 - 调试版 `nexteda-eda-jlceda mcp --cli D:/lceda-pro/lceda-pro.exe` 跑 `jlceda_probe`：第一次 15.71 s（含 MCP 比对与启动编辑器服务），同一服务进程第二次 2.92 s（复用比对结果）。`via:"mcp_stdio"`，没有回退；签名变化 0、类缺失 0，新增 7 个名字，目录少了 19 个 `IPCB_3DPreview*` 类型名；6 个域全部 `available`。改动前同一轮比对走逐次 CLI 要 65.17 s（见上文调研）。
 - 只跑 MCP 文档查询（初始化 0.68 s，一次签名查询 0.37 s）后关 stdin，服务 0.24 s 内退出码 0，没有残留进程。`jlceda_probe` 之后留下的 4 个 `lceda-pro.exe`（`--owner` 及其 GPU、网络、崩溃上报子进程）是连接检查里的 `mode query` 拉起的编辑器服务，`main` 上原来就这样；单独跑 `doctor` 不会拉起（`connected:false`）。测完 `session list` 里没有打开的会话，用官方 `lceda-pro stop` 停掉，恢复到测试前没有进程的状态。
 - `NEXTEDA_EDA_CLI=D:/lceda-pro/lceda-pro.exe cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp -- --ignored --nocapture`：夹具新建唯一命名的临时工程，复制到临时目录里的宿主式 `.nexteda/workcopy/run-1/`，经 MCP 跑全部 8 个工具（probe、读、检查、渲染、改图带前后渲染、导出等），全部通过，用时 364.90 s（PR #231 审查时 507 s，差额主要是比对改走 MCP）。各工具的 `compatibility.degraded` 都是空列表，改图语义 Diff 为新增 R1、R2 和网络 `M0_LINK`。夹具工程测后已删除，源工程字节不变，会话全部关闭。
+
+### 实现记录：运行目录接入（#232，PR #266）
+
+**调研**
+
+- rmcp 3.13 在调用 `call_tool` 之前，就把请求的 `_meta` 移进 `RequestContext.meta`（`service.rs` 里 `std::mem::swap(&mut meta, request.get_meta_mut())`）。所以要从 `context.meta` 取，`CallToolRequestParams.meta` 这时已经是空的。
+- 宿主那一侧的约定（`crates/host/src/runs.rs`，#248）：每次调用新建一个空目录，用 `/` 分隔，不带 `\\?\` 前缀；客户端自己带的同名键由宿主丢掉后重写。
+
+**做法**（`src/output.rs`，`src/mcp.rs`）
+
+- 清单 `permissions` 加 `"output": "run-dir"`。清单不在 `contentSha256` 范围内，内容哈希不变。
+- 运行目录必须是绝对路径，必须是已存在的普通目录（`symlink_metadata` 下，链接和联接点都不算目录），并且必须是空的；任何一条不满足就拒绝，什么都不写。要求是空目录，是为了防止被错指到用户目录后在里面写文件。
+- 宿主给了运行目录时：
+  - `jlceda_export_manufacturing`、`jlceda_render_visuals` 写进运行目录。
+  - `jlceda_apply_changes` 用新参数 `render: true` 请求前后渲染，分别写进 `before/`、`after/` 子目录。
+  - 调用方同时给 `outputDir` 或 `renderDir` 就拒绝，不再另写一份。参数检查在起 CLI 之前完成。
+  - 返回的路径相对运行目录，并带 `pathsRelativeToRunDir: true`。改图已经验证落盘之后，路径换算即使出错，也只在 `visuals` 里报错，不让调用方误以为没写成功而重放。
+- 没收到这个键时和以前一样：`outputDir` 必填，`renderDir` 给了才渲染，返回绝对路径。`render: true` 不带 `renderDir`，以及 `render: false` 同时带 `renderDir`，都会被拒绝。
+- 工具面的变化（所以挂 `contract`）：
+  - `jlceda_export_manufacturing`、`jlceda_render_visuals` 的 `outputDir` 不再必填，描述里写明在宿主下省略。
+  - `jlceda_apply_changes` 新增 `render`。
+- 不写文件的工具忽略这个键。`jlceda_check_design` 的结果仍内联返回，没有改成写报告文件：规范第六节没有要求，结果的体量也还没测。
+- 顺带更正 `mcp.rs` 模块注释里的「never uses `--mcp`」：#247 起只用官方 `--mcp` 查静态 `doc.api`。
+
+**测试**
+
+- `output::tests`（3 项）：
+  - 有运行目录时用它，返回的路径变成相对路径；不在运行目录下的路径会报错，包括前缀相同的兄弟目录。
+  - 不是空目录、不是目录、不存在、相对路径、不是字符串，都拒绝。
+  - 改图渲染的 7 种参数组合。
+- `mcp_server::the_host_run_dir_takes_the_place_of_caller_output_dirs`（mock CLI 新增渲染应答）：
+  - 带 `_meta` 渲染：文件只写进运行目录，返回相对路径。
+  - 运行目录用过一次后再用、与 `outputDir` 或 `renderDir` 同时给：都被拒绝，并且没有起任何 CLI 进程。
+  - 不带 `_meta` 时缺 `outputDir`、`render: true` 不带 `renderDir`：都被拒绝；独立渲染照常返回绝对路径。
+- 真机 `live_mcp_runs_every_tool_on_a_host_style_workcopy` 改为：改图（`render: true`）和导出都按宿主布局 `.nexteda/runs/eda-jlceda/<runId>/` 交运行目录；渲染工具仍用 `outputDir`，覆盖两种方式。
+
+**变异对照**：临时去掉一处检查，重新编译，跑对应测试，再改回；10 处全部被测试抓到。
+
+| 去掉的检查 | 失败的测试 |
+| --- | --- |
+| 运行目录必须为空 | `output::tests::only_a_fresh_absolute_directory_is_a_run_dir`；MCP 层另做一次，`the_host_run_dir_takes_the_place_of_caller_output_dirs` |
+| 运行目录必须是绝对路径 | `only_a_fresh_absolute_directory_is_a_run_dir` |
+| 运行目录必须是普通目录 | 同上 |
+| 同时给运行目录和 `outputDir` 时拒绝（改成调用方的目录优先） | `the_host_run_dir_takes_the_place_of_caller_output_dirs` |
+| 返回路径改成相对路径 | 同上 |
+| 相对路径换算要求 `/` 分界（改成能接受前缀相同的兄弟目录） | `the_run_dir_replaces_the_callers_directory_and_paths_become_relative` |
+| 从请求上下文取 `_meta`（改成忽略） | `the_host_run_dir_takes_the_place_of_caller_output_dirs` |
+| 独立运行时 `render: true` 必须带 `renderDir` | 同上 |
+| 渲染工具返回前换算路径 | 同上 |
+
+**真机**（Windows 11，`4.1.128.eafc08c8` 半离线）：`live_mcp_runs_every_tool_on_a_host_style_workcopy` 通过，用时 371.71 s。
+- 改图带 `render: true`：前后渲染的 SVG 落在 `<运行目录>/before|after/nexteda-render-*/` 下，返回相对路径。
+- 导出：4 个文件落在 `<运行目录>/nexteda-export-*/` 下，网表里有 `R1.2 R2.1`。
+- 夹具工程唯一命名，测后已删除；`D:\LCEDA\projects` 下原有的目录没有动。
+- 测完 `session list` 共 20 个会话，都是 CLI 自己开的，状态都是已关闭，没有用户窗口；这才用 `lceda-pro stop` 停掉这次拉起的服务。
 

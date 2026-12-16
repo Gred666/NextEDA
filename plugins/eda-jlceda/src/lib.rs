@@ -9,6 +9,7 @@ mod drift;
 mod export;
 pub mod mcp;
 mod observation;
+mod output;
 mod process;
 mod project;
 mod session;

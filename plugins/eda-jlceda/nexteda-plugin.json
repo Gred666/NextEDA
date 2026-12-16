@@ -19,6 +19,7 @@
   "contentSha256": "5954141a26a5c5eecbf0d8e835216f0a38e554ecfca81440da4df2c2d652d4e0",
   "permissions": {
     "filesystem": "workcopy-only",
+    "output": "run-dir",
     "network": "none",
     "credentials": [],
     "externalBinary": [
