@@ -1106,7 +1106,7 @@ M30
 - `src/doc_server.rs`：起一个 `lceda-pro --mcp stdio` 子进程，读线程把输出逐行送进通道，每次请求都有超时。只发 `lceda-pro.call` 的 `doc.api`，服务对象不交给任何调用方，所以碰不到 `invoke` 和编辑器会话。跳过空行和服务端通知；`serverInfo.version` 必须等于 `--help` 首行的构建；`isError`、`ok:false`、`path` 不是 `doc.api`、内容不是恰好一个文本项，都算失败，并保留官方错误码（如 `DOC_QUERY_FAILED`）。析构时关 stdin，等 2 s，还没退就杀掉。
 - `src/process.rs`：`core_session` 降级仍然拒连，错误里仍有 `breaking API drift`，后面接 `in core_session: <原因>`；其它域降级照常连接，`compatWarning` 日志带 `degraded`。新增 `capabilities()`（精确匹配基线时全部 `available`），以及 `require()`：返回 `AdapterError::Unsupported`，`operation` 取该域对应的操作。
 - 门控分两层，都在开会话、写日志之前：MCP 工具在 `open_workcopy` 之前检查（`jlceda_apply_changes` 带 `renderDir` 时还要求 `render_visuals`）；适配器的公开入口 `project_roots` / `create`、`check_design`、`apply`、`export`、`render_visuals` 再查一遍。检查放在 `read_failure`、`Failed` 包装的外面：anyhow 的 `downcast_ref` 取最外层的 `AdapterError`，放在里面会被改成 `failed`。
-- `src/mcp.rs`：`jlceda_probe`、`jlceda_inspect_api_drift` 的输出加 `capabilities`；其它工具的 `compatibility` 摘要有降级时加 `degraded`。工具名、描述、参数 schema 都没变，宿主 `mcp-pins.json` 钉的摘要不受影响，所以不挂 `contract`。
+- `src/mcp.rs`：`jlceda_probe`、`jlceda_inspect_api_drift` 的输出加 `capabilities`；其它工具的 `compatibility` 摘要在 `compatible_with_warning` 时加 `degraded` 列表（没有降级为空列表）。工具名、描述、参数 schema 都没变，宿主 `mcp-pins.json` 钉的摘要不受影响，所以不挂 `contract`。
 - 工作副本流程没变：拒绝发生在打开副本之前；能力可用时，读、核、改、导出、渲染走的是原来的代码。
 
 **取舍**
@@ -1139,8 +1139,9 @@ M30
 | MCP 层 5 处门控（改图、改图带渲染、检查、导出、渲染），逐处去掉 | `a_degraded_capability_refuses_its_tools_before_opening_the_project`（5 次都失败：适配器层仍会拒，但已经打开了副本） |
 | 适配器层 5 处门控（`check_design`、`apply`、`export`、`render_visuals`、`project_roots`），逐处去掉 | `degraded_entry_points_refuse_before_any_editor_call`（5 次都失败） |
 
-**真机**（Windows 11，`4.1.128.eafc08c8` 半离线，只读 `doc api`，没有打开任何工程）
+**真机**（Windows 11，`4.1.128.eafc08c8` 半离线；前两条只查 `doc api`，不打开工程；第三条只动夹具新建的临时工程）
 
 - 调试版 `nexteda-eda-jlceda mcp --cli D:/lceda-pro/lceda-pro.exe` 跑 `jlceda_probe`：第一次 15.71 s（含 MCP 比对与启动编辑器服务），同一服务进程第二次 2.92 s（复用比对结果）。`via:"mcp_stdio"`，没有回退；签名变化 0、类缺失 0，新增 7 个名字，目录少了 19 个 `IPCB_3DPreview*` 类型名；6 个域全部 `available`。改动前同一轮比对走逐次 CLI 要 65.17 s（见上文调研）。
-- 只跑 MCP 文档查询（初始化 0.68 s，一次签名查询 0.37 s）后关 stdin，服务 0.24 s 内退出码 0，没有残留进程。`jlceda_probe` 之后留下的 4 个 `lceda-pro.exe`（`--owner` 及其 GPU、网络、崩溃上报子进程）是连接检查里的 `mode query` 拉起的编辑器服务，`main` 上原来就这样；单独跑 `doctor` 不会拉起（`connected:false`）。测完 `session list` 为空，用官方 `lceda-pro stop` 停掉，恢复到测试前没有进程的状态。
+- 只跑 MCP 文档查询（初始化 0.68 s，一次签名查询 0.37 s）后关 stdin，服务 0.24 s 内退出码 0，没有残留进程。`jlceda_probe` 之后留下的 4 个 `lceda-pro.exe`（`--owner` 及其 GPU、网络、崩溃上报子进程）是连接检查里的 `mode query` 拉起的编辑器服务，`main` 上原来就这样；单独跑 `doctor` 不会拉起（`connected:false`）。测完 `session list` 里没有打开的会话，用官方 `lceda-pro stop` 停掉，恢复到测试前没有进程的状态。
+- `NEXTEDA_EDA_CLI=D:/lceda-pro/lceda-pro.exe cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp -- --ignored --nocapture`：夹具新建唯一命名的临时工程，复制到临时目录里的宿主式 `.nexteda/workcopy/run-1/`，经 MCP 跑全部 8 个工具（probe、读、检查、渲染、改图带前后渲染、导出等），全部通过，用时 364.90 s（PR #231 审查时 507 s，差额主要是比对改走 MCP）。各工具的 `compatibility.degraded` 都是空列表，改图语义 Diff 为新增 R1、R2 和网络 `M0_LINK`。夹具工程测后已删除，源工程字节不变，会话全部关闭。
 
