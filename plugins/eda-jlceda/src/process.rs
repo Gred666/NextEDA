@@ -490,11 +490,7 @@ impl Adapter {
     /// The official CLI without a console window; arguments are added by the caller.
     pub(crate) fn cli_command(&self) -> Command {
         let mut command = Command::new(&self.executable);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-        }
+        hide_console(&mut command);
         command
     }
 
@@ -552,6 +548,15 @@ impl Adapter {
         }
     }
 }
+
+#[cfg(windows)]
+fn hide_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+}
+
+#[cfg(not(windows))]
+fn hide_console(_: &mut Command) {}
 
 #[cfg(test)]
 mod tests {
