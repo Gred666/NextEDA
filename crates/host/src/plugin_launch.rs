@@ -356,11 +356,14 @@ mod tests {
             return;
         };
         let tmp = tempfile::tempdir().unwrap();
+        // Node matches grants as path strings, so use the long form throughout: CI temp dirs
+        // come as 8.3 short names (C:\Users\RUNNER~1\...) that the grants would not match.
+        let base = plain_path(&tmp.path().canonicalize().unwrap());
         let (plug, project, runs, outside) = (
-            tmp.path().join("plug"),
-            tmp.path().join("project"),
-            tmp.path().join("runs"),
-            tmp.path().join("outside"),
+            base.join("plug"),
+            base.join("project"),
+            base.join("runs"),
+            base.join("outside"),
         );
         for dir in [&plug, &project, &outside] {
             fs::create_dir_all(dir).unwrap();
@@ -387,7 +390,7 @@ console.log(JSON.stringify({
             json!({ "permissions": { "filesystem": "project-readonly", "output": "run-dir" } }),
         );
         let ctx = LaunchContext {
-            host_dir: tmp.path().to_path_buf(),
+            host_dir: base.clone(),
             node: Some(node),
             project_root: project.clone(),
             runs_root: runs.clone(),
