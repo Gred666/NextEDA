@@ -345,6 +345,13 @@ impl Adapter {
                 "CLI {} is older than reviewed baseline {TESTED}",
                 cli.build
             );
+            // Matching signatures say nothing about behaviour or file format, which a new major
+            // version may change; that is the point to re-review the baseline, not to warn and go on.
+            ensure!(
+                semver[0] == MIN_COMPAT_SEMVER[0],
+                "CLI {} is a new major version; the API baseline {TESTED} must be re-reviewed before use",
+                cli.build
+            );
             let refusal = format!(
                 "CLI {} has breaking API drift against reviewed baseline {TESTED}",
                 cli.build

@@ -1049,13 +1049,13 @@ M30
 
 - **Layer 2 标准 MCP 二进制（`nexteda-eda-jlceda`：`src/mcp.rs` + `src/main.rs`）**：提供 `jlceda_probe`、`jlceda_inspect_api_drift`、`jlceda_read_board`、`jlceda_check_design`、`jlceda_apply_changes`、`jlceda_export_manufacturing`、`jlceda_render_visuals`、`jlceda_diff_snapshots` 共 8 项工具，全部标注 `EvidenceSource::Tool` 与 `ToolAnnotations`（写入输出文件的 `jlceda_render_visuals` 与 `jlceda_export_manufacturing` 均为 `readOnlyHint: false`），校验参数白名单并串行化 CLI 调用；`jlceda_read_board` 复用单次 `observe()` 读取、`jlceda_apply_changes` 复用写后强制重开回读结果，错误统一以 `structured_error` 返回（`OutcomeUnknown` 保留 `status: "unknown_outcome"`、`doNotReplay: true` 与附带 `Observation` 摘要）。
 - **接入宿主工作副本并去除重复锁/账本**：新增 `Adapter::connect_ephemeral`（使用临时运行态目录，不再向用户项目写第二份 `adapter.lock` / `transactions.jsonl`）与 `Adapter::open_workcopy`（直接打开 Rust 宿主创建的隔离单清单 `.eprj3` 工作副本，严格拒绝相对路径、`..` 穿越、符号链接/重解析点祖先目录及多 `.eprj3` 混杂目录，不再向用户 `hardware/` 旁复制 `nexteda-*` 目录）。
-- **无破坏小版本兼容放宽（`src/process.rs` + `src/drift.rs` + `src/session.rs` + `templates/v1/target.js`）**：精确匹配 `4.1.123.e61f456f` 直接放行（`ExactMatch`）；遇到 `>= 4.1.123` 的新版时自动执行全量 41 项静态 `doc api` 签名比对——仅当 `changed_signatures`、`unavailable` 与已审查类方法 `unlisted` 均为空时以 `CompatibleWithWarning` 放行，并在 `session.rs` 与 `target.js` 中按点边界精确核对已验证版本（拒绝 `4.1.12` 截断前缀误匹配；写后仍强制重开回读守底线），否则阻断。
+- **无破坏小版本兼容放宽（`src/process.rs` + `src/drift.rs` + `src/session.rs` + `templates/v1/target.js`）**：精确匹配 `4.1.123.e61f456f` 直接放行（`ExactMatch`）；遇到 `>= 4.1.123` 且主版本仍为 4 的新版时自动执行全量 41 项静态 `doc api` 签名比对（主版本变化，如 `5.x`，直接拒绝：签名相同不代表行为和文件格式不变，要重新审基线，2026-12-15 定）——仅当 `changed_signatures`、`unavailable` 与已审查类方法 `unlisted` 均为空时以 `CompatibleWithWarning` 放行，并在 `session.rs` 与 `target.js` 中按点边界精确核对已验证版本（拒绝 `4.1.12` 截断前缀误匹配；写后仍强制重开回读守底线），否则阻断。
 - **双层改动对照（`src/diff.rs` + `src/export.rs` + `templates/v1/render.js`）**：`compute_semantic_diff` 输出器件（料号 `supplier_part`、`supplier`、`subPart` 与原理图坐标；回读快照不含值与封装字段，换值或换封装体现为料号变化）、放置、原理图与 PCB 网络、过孔（含 `viasModified`）的确定性语义 Diff，并对 `1e-9` 浮点抖动与非对象/非字符串异常载荷做边界保护；`Adapter::render_visuals` 通过 `openDoc` 轻量切换页签导出渲染图，建目录前先校验输出路径不落入工程树且非符号链接/重解析点，核验单页 SVG/PNG/PDF 魔数与多页 ZIP 成员后原子落盘。
 
 ### 验证范围与未验证边界
 
 - **已验证（离线 + 跨进程 stdio MCP + 本机只读 `doc api`）**：`cargo fmt --all -- --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked`（含 `diff::tests`、`process::tests`、`drift::tests`、`export::tests`、`project::tests`、`api_drift.rs` 与 `mcp_server.rs` 真实 `nexteda-eda-jlceda mcp` 子进程全链路）、`nexteda-host plugins plugins` 清单 SHA-256 校验、`node --test plugins/eda-jlceda/tests/single_units.cjs`（6 项模板单测），以及本机 `4.1.123.e61f456f` 实机只读 `current_api_matches_the_reviewed_surface`（41 项签名零漂移，73.35 s）。
-- **未验证**：国际版、macOS/Linux 真机；多图页原理图（`getSvgFile` / `getPngFile` 返回 ZIP）只经 mock CLI 覆盖；未来主版本 `5.x`。
+- **未验证**：国际版、macOS/Linux 真机；多图页原理图（`getSvgFile` / `getPngFile` 返回 ZIP）只经 mock CLI 覆盖；未来主版本 `5.x` 只验证了被拒绝（mock CLI），重新审基线的流程未做。
 
 ### 审查实测（PR #231，2026-12-15，本机已自动升级到 `4.1.128.eafc08c8`）
 
