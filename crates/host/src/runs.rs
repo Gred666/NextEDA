@@ -7,15 +7,15 @@
 //! review writes about 4 MB) and the review engine chains its steps through files.
 
 use crate::plugins::plugin_tool_slug;
-use crate::workspace::{display_path, hash_file_streaming, is_link_or_reparse};
+use crate::workspace::{display_path, hash_reader, is_link_or_reparse};
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine;
 use nexteda_plugin_sdk::{OutputScope, PluginManifest, RUN_DIR_META_KEY};
 use rmcp::model::{CallToolResult, ContentBlock, MetaObject, Resource, ResourceContents};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -51,7 +51,16 @@ impl RunDir {
     }
 
     pub fn index(&self) -> Result<RunIndex> {
-        index_run_dir(&self.path, &self.slug, &self.run_id)
+        let runs_root = self
+            .path
+            .parent()
+            .and_then(Path::parent)
+            .context("run directory has no runs root")?;
+        ensure_existing_real_dir(&self.path)?;
+        let real = fs::canonicalize(runs_root)?
+            .join(&self.slug)
+            .join(&self.run_id);
+        index_run_dir(&self.path, &real, &self.slug, &self.run_id)
     }
 }
 
@@ -139,6 +148,7 @@ pub fn read_run_resource(runs_root: &Path, uri: &str) -> Result<Option<ResourceC
         return Ok(None);
     }
     ensure_existing_real_dir(runs_root)?;
+    let canonical_root = fs::canonicalize(runs_root)?;
     let mut cursor = runs_root.to_path_buf();
     for seg in [parsed.slug.as_str(), parsed.run_id.as_str()]
         .into_iter()
@@ -155,8 +165,9 @@ pub fn read_run_resource(runs_root: &Path, uri: &str) -> Result<Option<ResourceC
             "refusing to follow a link or reparse point in {uri}"
         );
     }
+    let run_dir = canonical_root.join(&parsed.slug).join(&parsed.run_id);
     if parsed.segments.is_empty() {
-        let index = index_run_dir(&cursor, &parsed.slug, &parsed.run_id)?;
+        let index = index_run_dir(&cursor, &run_dir, &parsed.slug, &parsed.run_id)?;
         let text = serde_json::to_string_pretty(&index)?;
         return Ok(Some(
             ResourceContents::text(text, uri).with_mime_type("application/json"),
@@ -164,13 +175,26 @@ pub fn read_run_resource(runs_root: &Path, uri: &str) -> Result<Option<ResourceC
     }
     let meta = fs::symlink_metadata(&cursor)?;
     ensure!(meta.is_file(), "{uri} is not a regular file");
+    // The checks above race with a plugin that swaps in a link; this one runs on the open handle.
+    let expected = parsed
+        .segments
+        .iter()
+        .fold(run_dir, |path, seg| path.join(seg));
+    let file = open_contained(&cursor, &expected).with_context(|| format!("read {uri}"))?;
+    let len = file.metadata()?.len();
     ensure!(
-        meta.len() <= MAX_RUN_RESOURCE_BYTES,
-        "{uri} is {} bytes, over the {MAX_RUN_RESOURCE_BYTES}-byte resources/read limit; open {} instead",
-        meta.len(),
+        len <= MAX_RUN_RESOURCE_BYTES,
+        "{uri} is {len} bytes, over the {MAX_RUN_RESOURCE_BYTES}-byte resources/read limit; open {} instead",
         display_path(&cursor)
     );
-    let bytes = fs::read(&cursor).with_context(|| format!("read {uri}"))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_RUN_RESOURCE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("read {uri}"))?;
+    ensure!(
+        bytes.len() as u64 <= MAX_RUN_RESOURCE_BYTES,
+        "{uri} grew past the {MAX_RUN_RESOURCE_BYTES}-byte resources/read limit while being read"
+    );
     let (mime, textual) = run_mime(parsed.segments.last().map_or("", String::as_str));
     let contents = match String::from_utf8(bytes) {
         Ok(text) if textual => ResourceContents::text(text, uri),
@@ -187,34 +211,48 @@ pub fn read_run_resource(runs_root: &Path, uri: &str) -> Result<Option<ResourceC
     Ok(Some(contents.with_mime_type(mime)))
 }
 
-fn index_run_dir(dir: &Path, slug: &str, run_id: &str) -> Result<RunIndex> {
+/// `dir` is the run directory as reached from the runs root; `real` is where it must really be
+/// (the canonical runs root joined with slug and run id), so a file opened through a link that a
+/// plugin swapped in is caught on the handle.
+fn index_run_dir(dir: &Path, real: &Path, slug: &str, run_id: &str) -> Result<RunIndex> {
     let mut index = RunIndex {
         uri: run_index_uri(slug, run_id),
         files: Vec::new(),
         total_bytes: 0,
         rejected_links: Vec::new(),
     };
-    collect_run_files(dir, &mut Vec::new(), &mut index)?;
+    collect_run_files(dir, real, &mut Vec::new(), &mut index)?;
     index.files.sort_by(|a, b| a.path.cmp(&b.path));
     index.rejected_links.sort();
     Ok(index)
 }
 
-fn collect_run_files(dir: &Path, rel: &mut Vec<String>, index: &mut RunIndex) -> Result<()> {
+fn collect_run_files(
+    dir: &Path,
+    real: &Path,
+    rel: &mut Vec<String>,
+    index: &mut RunIndex,
+) -> Result<()> {
     let mut entries: Vec<_> = fs::read_dir(dir)
         .with_context(|| format!("list run directory {}", dir.display()))?
         .collect::<std::io::Result<_>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let name_os = entry.file_name();
+        let name = name_os.to_string_lossy().into_owned();
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)?;
         rel.push(name);
         if is_link_or_reparse(&meta) {
             index.rejected_links.push(rel.join("/"));
         } else if meta.is_dir() {
-            collect_run_files(&path, rel, index)?;
+            collect_run_files(&path, &real.join(&name_os), rel, index)?;
         } else if meta.is_file() {
+            let Ok(file) = open_contained(&path, &real.join(&name_os)) else {
+                index.rejected_links.push(rel.join("/"));
+                rel.pop();
+                continue;
+            };
             let rel_path = rel.join("/");
             index.total_bytes += meta.len();
             index.files.push(RunArtifact {
@@ -228,13 +266,109 @@ fn collect_run_files(dir: &Path, rel: &mut Vec<String>, index: &mut RunIndex) ->
                 ),
                 mime_type: run_mime(rel.last().map_or("", String::as_str)).0,
                 size_bytes: meta.len(),
-                sha256: hash_file_streaming(&path)?,
+                sha256: hash_reader(file)?,
                 path: rel_path,
             });
         }
         rel.pop();
     }
     Ok(())
+}
+
+/// Open `path` for reading and confirm, on the open handle, that it really is the regular file at
+/// `expected` (a path free of links under the canonical runs root). Checking the path first and
+/// reading it afterwards would follow a link a plugin swaps in between the two.
+fn open_contained(path: &Path, expected: &Path) -> Result<File> {
+    #[cfg(test)]
+    tests::before_open();
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
+    let file = options.open(path)?;
+    let real = final_path(&file).context("resolve the opened file")?;
+    ensure!(
+        same_path(&real, expected),
+        "refusing to follow a link or reparse point: opened {} instead of {}",
+        display_path(&real),
+        display_path(expected)
+    );
+    ensure!(
+        file.metadata()?.is_file(),
+        "{} is not a regular file",
+        display_path(expected)
+    );
+    Ok(file)
+}
+
+/// Windows and macOS file systems are case-insensitive by default; the handle reports the case on disk.
+fn same_path(a: &Path, b: &Path) -> bool {
+    if cfg!(any(windows, target_vendor = "apple")) {
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
+    } else {
+        a == b
+    }
+}
+
+#[cfg(windows)]
+fn final_path(file: &File) -> std::io::Result<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
+    };
+    let mut buf = vec![0u16; 512];
+    loop {
+        // SAFETY: `buf` holds `buf.len()` u16s and the handle stays open for the call.
+        let n = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+            )
+        } as usize;
+        if n == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if n < buf.len() {
+            return Ok(PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])));
+        }
+        buf.resize(n + 1, 0);
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn final_path(file: &File) -> std::io::Result<PathBuf> {
+    use std::os::fd::AsRawFd;
+    fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+#[cfg(target_vendor = "apple")]
+fn final_path(file: &File) -> std::io::Result<PathBuf> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: F_GETPATH writes a NUL-terminated path of at most PATH_MAX bytes into `buf`.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..len])))
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple"
+)))]
+fn final_path(_file: &File) -> std::io::Result<PathBuf> {
+    Err(std::io::Error::new(
+        ErrorKind::Unsupported,
+        "cannot verify an open file's path on this platform",
+    ))
 }
 
 struct RunUri {
@@ -412,7 +546,9 @@ fn percent_decode(segment: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nexteda_plugin_sdk::{FilesystemScope, PluginKind, PluginPermissions, PluginSignature};
+    use nexteda_plugin_sdk::{
+        FilesystemScope, PluginKind, PluginPermissions, PluginSignature, hex_sha256,
+    };
     use tempfile::tempdir;
 
     fn manifest(id: &str, output: OutputScope) -> PluginManifest {
@@ -631,6 +767,105 @@ mod tests {
         );
         let err = read_run_resource(&runs, &format!("{}leak/secret.txt", run.uri())).unwrap_err();
         assert!(format!("{err:#}").contains("link"), "{err:#}");
+        Ok(())
+    }
+
+    thread_local! {
+        static BEFORE_OPEN: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Runs between the path checks and the open in [`open_contained`]: the race window.
+    pub(super) fn before_open() {
+        BEFORE_OPEN.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook()
+            }
+        });
+    }
+
+    /// Another thread (the "plugin") swaps `swap/` from a real directory to a link to a secret
+    /// right after the host checked the path and before it opens the file, for a read and for an
+    /// index. The host must refuse the read and leave the file out of the index.
+    #[test]
+    fn a_link_swapped_in_between_check_and_open_is_caught_on_the_handle() -> Result<()> {
+        let tmp = tempdir()?;
+        let runs = tmp.path().join("runs");
+        let run = allocate_run_dir(&runs, &manifest("acme.lint", OutputScope::RunDir))?;
+        let outside = tmp.path().join("outside");
+        fs::create_dir(&outside)?;
+        fs::write(outside.join("f.txt"), "secret")?;
+        let (swap, parked, link) = (
+            run.path.join("swap"),
+            run.path.join("parked"),
+            run.path.join("link"),
+        );
+        #[cfg(windows)]
+        let linked = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&outside)
+            .output()?
+            .status
+            .success();
+        #[cfg(not(windows))]
+        let linked = std::os::unix::fs::symlink(&outside, &link).is_ok();
+        assert!(linked, "could not create a directory link for the test");
+
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let plugin = {
+            let (swap, parked, link) = (swap.clone(), parked.clone(), link.clone());
+            std::thread::spawn(move || {
+                for () in go_rx {
+                    fs::rename(&swap, &parked).unwrap();
+                    fs::rename(&link, &swap).unwrap();
+                    done_tx.send(()).unwrap();
+                }
+            })
+        };
+        let reset = || -> Result<()> {
+            if fs::symlink_metadata(&parked).is_ok() {
+                fs::rename(&swap, &link)?;
+                fs::rename(&parked, &swap)?;
+            } else {
+                fs::create_dir(&swap)?;
+                fs::write(swap.join("f.txt"), "public")?;
+            }
+            Ok(())
+        };
+        BEFORE_OPEN.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                go_tx.send(()).unwrap();
+                done_rx.recv().unwrap();
+            }))
+        });
+        let uri = format!("{}swap/f.txt", run.uri());
+
+        reset()?;
+        let Err(err) = read_run_resource(&runs, &uri) else {
+            panic!("read through a swapped-in link");
+        };
+        assert!(format!("{err:#}").contains("link"), "{err:#}");
+
+        reset()?;
+        let index = run.index()?;
+        assert!(
+            index
+                .files
+                .iter()
+                .all(|f| f.sha256 != hex_sha256(b"secret")),
+            "hashed a file through a swapped-in link"
+        );
+        assert!(
+            index.rejected_links.iter().any(|l| l == "swap/f.txt"),
+            "{index:?}"
+        );
+
+        BEFORE_OPEN.with(|hook| hook.borrow_mut().take());
+        reset()?;
+        assert_eq!(text_of(read_run_resource(&runs, &uri)?.unwrap()), "public");
+        plugin.join().unwrap();
         Ok(())
     }
 }
