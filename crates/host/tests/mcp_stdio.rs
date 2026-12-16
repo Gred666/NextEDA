@@ -4,8 +4,22 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::time::Instant;
-use tempfile::tempdir;
+use std::time::{Duration, Instant};
+use tempfile::{TempDir, tempdir};
+
+const LEGACY_PROTOCOL: &str = "2025-11-25";
+const MODERN_PROTOCOL: &str = "2026-07-28";
+
+/// How the scripted "human" answers an `elicitation/create` (legacy) or an input request (2026-07-28).
+enum ElicitReply {
+    Answer(Value),
+    /// The client gives up on the tool call (its own timeout), then the late human answer arrives.
+    CancelCallThenAnswer(Value),
+    /// The client gives up on the tool call and the human never answers.
+    CancelCall,
+}
+
+type ElicitHandler = Box<dyn FnMut(&Value) -> ElicitReply>;
 
 struct McpClient {
     child: Child,
@@ -13,6 +27,11 @@ struct McpClient {
     stdout: BufReader<ChildStdout>,
     next_id: u64,
     notifications: Vec<Value>,
+    /// Every server-to-client request the host sent (method + params).
+    server_requests: Vec<Value>,
+    elicit: Option<ElicitHandler>,
+    /// 2026-07-28 has no `initialize`: every request carries this `_meta` instead.
+    inline_meta: Option<Value>,
 }
 
 impl McpClient {
@@ -21,13 +40,15 @@ impl McpClient {
         plugins: &Path,
         readonly: bool,
         cache_dir: Option<&Path>,
+        extra_args: &[&str],
     ) -> Result<Self> {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexteda-host"));
         cmd.arg("mcp")
             .arg("--project")
             .arg(project)
             .arg("--plugins")
-            .arg(plugins);
+            .arg(plugins)
+            .args(extra_args);
         if readonly {
             cmd.arg("--readonly");
         }
@@ -48,6 +69,9 @@ impl McpClient {
             stdout,
             next_id: 1,
             notifications: Vec::new(),
+            server_requests: Vec::new(),
+            elicit: None,
+            inline_meta: None,
         })
     }
 
@@ -65,9 +89,12 @@ impl McpClient {
         serde_json::from_str(&line).with_context(|| format!("parse MCP message: {line:?}"))
     }
 
-    fn send_request(&mut self, method: &str, params: Value) -> Result<u64> {
+    fn send_request(&mut self, method: &str, mut params: Value) -> Result<u64> {
         let id = self.next_id;
         self.next_id += 1;
+        if let (Some(meta), Some(obj)) = (&self.inline_meta, params.as_object_mut()) {
+            obj.insert("_meta".into(), meta.clone());
+        }
         self.send_raw(&json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -77,25 +104,74 @@ impl McpClient {
         Ok(id)
     }
 
-    fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+    /// Send a request and wait for its response, answering server requests on the way.
+    /// Returns `None` when the scripted human cancelled the call (no response follows).
+    fn request_or_cancel(&mut self, method: &str, params: Value) -> Result<Option<Value>> {
         let id = self.send_request(method, params)?;
         loop {
             let msg = self.read_message()?;
-            if msg.get("id").is_none() {
-                self.notifications.push(msg);
-                continue;
+            match (msg.get("id"), msg.get("method")) {
+                (None, _) => self.notifications.push(msg),
+                (Some(server_id), Some(server_method)) => {
+                    let server_id = server_id.clone();
+                    self.server_requests
+                        .push(json!({ "method": server_method, "params": msg["params"] }));
+                    let reply = match (server_method.as_str(), self.elicit.as_mut()) {
+                        (Some("elicitation/create"), Some(handler)) => handler(&msg["params"]),
+                        _ => {
+                            self.send_raw(&json!({
+                                "jsonrpc": "2.0",
+                                "id": server_id,
+                                "error": { "code": -32601, "message": "method not found" }
+                            }))?;
+                            continue;
+                        }
+                    };
+                    let late_answer = match reply {
+                        ElicitReply::Answer(answer) => {
+                            self.send_raw(
+                                &json!({ "jsonrpc": "2.0", "id": server_id, "result": answer }),
+                            )?;
+                            continue;
+                        }
+                        ElicitReply::CancelCallThenAnswer(answer) => Some(answer),
+                        ElicitReply::CancelCall => None,
+                    };
+                    self.send_raw(&json!({
+                        "jsonrpc": "2.0",
+                        "method": "notifications/cancelled",
+                        "params": { "requestId": id, "reason": "client request timeout" }
+                    }))?;
+                    if let Some(answer) = late_answer {
+                        self.send_raw(
+                            &json!({ "jsonrpc": "2.0", "id": server_id, "result": answer }),
+                        )?;
+                    }
+                    return Ok(None);
+                }
+                (Some(resp_id), None) => {
+                    assert_eq!(resp_id, &json!(id));
+                    return Ok(Some(msg));
+                }
             }
-            assert_eq!(msg["id"], id);
-            return Ok(msg);
         }
     }
 
+    fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.request_or_cancel(method, params)?
+            .context("request was cancelled")
+    }
+
     fn initialize(&mut self) -> Result<Value> {
+        self.initialize_with("2025-06-18", json!({}))
+    }
+
+    fn initialize_with(&mut self, protocol: &str, capabilities: Value) -> Result<Value> {
         let resp = self.request(
             "initialize",
             json!({
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
+                "protocolVersion": protocol,
+                "capabilities": capabilities,
                 "clientInfo": { "name": "host-integration-test", "version": "0.1.0" }
             }),
         )?;
@@ -104,6 +180,15 @@ impl McpClient {
             "method": "notifications/initialized"
         }))?;
         Ok(resp)
+    }
+
+    /// Use the 2026-07-28 inline lifecycle: no `initialize`, client context in every `_meta`.
+    fn use_inline_lifecycle(&mut self, capabilities: Value) {
+        self.inline_meta = Some(json!({
+            "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL,
+            "io.modelcontextprotocol/clientInfo": { "name": "host-integration-test", "version": "0.1.0" },
+            "io.modelcontextprotocol/clientCapabilities": capabilities,
+        }));
     }
 
     fn call_tool(&mut self, name: &str, arguments: Value) -> Result<Value> {
@@ -133,7 +218,13 @@ fn mcp_stdio_readonly_mode_is_zero_intrusion_browsable_and_caches_evidence() -> 
     fs::create_dir_all(dir.path().join("hardware"))?;
     fs::write(dir.path().join("project.md"), "# SHT40 Demo\n")?;
     fs::write(dir.path().join("hardware/bom.csv"), "R1,10k,0603\n")?;
-    let mut client = McpClient::spawn(dir.path(), &repo_plugins_dir(), true, Some(cache.path()))?;
+    let mut client = McpClient::spawn(
+        dir.path(),
+        &repo_plugins_dir(),
+        true,
+        Some(cache.path()),
+        &[],
+    )?;
 
     let init = client.initialize()?;
     assert_eq!(init["result"]["serverInfo"]["name"], "nexteda-host");
@@ -253,8 +344,9 @@ fn mcp_stdio_managed_scoped_workcopy_promote_subscribe_bundle_and_pins() -> Resu
     fs::write(dir.path().join("hardware/board1/board.txt"), "rev1\n")?;
     fs::write(dir.path().join("references/big.pdf"), vec![b'P'; 8192])?;
 
-    let mut client = McpClient::spawn(dir.path(), &repo_plugins_dir(), false, None)?;
-    client.initialize()?;
+    let mut client = McpClient::spawn(dir.path(), &repo_plugins_dir(), false, None, &[])?;
+    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
 
     // Subscribe to workspace state updates.
     let sub = client.request(
@@ -427,7 +519,7 @@ fn mcp_stdio_pipelined_read_requests_do_not_stall_behind_large_workcopy() -> Res
         )?;
     }
 
-    let mut client = McpClient::spawn(dir.path(), &repo_plugins_dir(), false, None)?;
+    let mut client = McpClient::spawn(dir.path(), &repo_plugins_dir(), false, None, &[])?;
     client.initialize()?;
 
     // Pipeline heavy workcopy followed immediately by lightweight tools/list & workspace_list_files.
@@ -482,7 +574,7 @@ fn mcp_stdio_validates_args_subscriptions_and_destructive_annotations() -> Resul
     fs::write(dir.path().join("project.md"), "# Spec\n")?;
     fs::write(dir.path().join("hardware/a.txt"), "hello\n")?;
 
-    let mut client = McpClient::spawn(dir.path(), &repo_plugins_dir(), false, None)?;
+    let mut client = McpClient::spawn(dir.path(), &repo_plugins_dir(), false, None, &[])?;
     client.initialize()?;
 
     // Destructive tools must advertise destructiveHint = true so MCP clients ask the user first:
@@ -575,5 +667,316 @@ fn mcp_stdio_validates_args_subscriptions_and_destructive_annotations() -> Resul
     assert_eq!(bad_evidence_typo["isError"], true);
 
     client.shutdown()?;
+    Ok(())
+}
+
+fn approve() -> Value {
+    json!({ "action": "accept", "content": { "approve": true } })
+}
+
+/// Project with `hardware/a.txt = R1` and workcopy `r1` (scope `hardware`) holding the reviewed
+/// edit `R2-reviewed`, as in the #243 measurements.
+struct PromoteFixture {
+    dir: TempDir,
+    client: McpClient,
+}
+
+impl PromoteFixture {
+    fn start(protocol: &str, capabilities: Value, extra_args: &[&str]) -> Result<Self> {
+        let dir = tempdir()?;
+        fs::create_dir_all(dir.path().join("hardware"))?;
+        fs::write(dir.path().join("hardware/a.txt"), "R1")?;
+        let mut client =
+            McpClient::spawn(dir.path(), &repo_plugins_dir(), false, None, extra_args)?;
+        if protocol == MODERN_PROTOCOL {
+            client.use_inline_lifecycle(capabilities);
+        } else {
+            client.initialize_with(protocol, capabilities)?;
+        }
+        let wc = client.call_tool(
+            "workspace_create_workcopy",
+            json!({ "runId": "r1", "scope": "hardware" }),
+        )?;
+        assert_eq!(wc["isError"], false, "{wc}");
+        fs::write(
+            dir.path().join(".nexteda/workcopy/r1/hardware/a.txt"),
+            "R2-reviewed",
+        )?;
+        Ok(Self { dir, client })
+    }
+
+    fn live(&self) -> Result<String> {
+        Ok(fs::read_to_string(self.dir.path().join("hardware/a.txt"))?)
+    }
+
+    fn workcopy_file(&self) -> std::path::PathBuf {
+        self.dir.path().join(".nexteda/workcopy/r1/hardware/a.txt")
+    }
+
+    fn promote_statuses(&self) -> Result<Vec<String>> {
+        let audit = fs::read_to_string(self.dir.path().join(".nexteda/audit.jsonl"))?;
+        let mut statuses = Vec::new();
+        for line in audit.lines() {
+            let record: Value = serde_json::from_str(line)?;
+            if record["action"] == "promote_workcopy" {
+                statuses.push(record["status"].as_str().unwrap_or_default().to_owned());
+            }
+        }
+        Ok(statuses)
+    }
+
+    /// Legacy path: one `tools/call`, the host asks through `elicitation/create` meanwhile.
+    fn promote_legacy(&mut self) -> Result<Option<Value>> {
+        Ok(self
+            .client
+            .request_or_cancel(
+                "tools/call",
+                json!({
+                    "name": "workspace_promote_workcopy",
+                    "arguments": { "runId": "r1", "expectedEpoch": 1 }
+                }),
+            )?
+            .map(|resp| resp["result"].clone()))
+    }
+
+    /// 2026-07-28 path: first round, expecting `InputRequiredResult`.
+    fn promote_round1(&mut self) -> Result<Value> {
+        self.client.call_tool(
+            "workspace_promote_workcopy",
+            json!({ "runId": "r1", "expectedEpoch": 1 }),
+        )
+    }
+
+    fn promote_retry(&mut self, arguments: Value, state: &Value, answer: Value) -> Result<Value> {
+        let resp = self.client.request(
+            "tools/call",
+            json!({
+                "name": "workspace_promote_workcopy",
+                "arguments": arguments,
+                "inputResponses": { "confirm": answer },
+                "requestState": state,
+            }),
+        )?;
+        Ok(resp["result"].clone())
+    }
+
+    fn finish(self) -> Result<()> {
+        self.client.shutdown()
+    }
+}
+
+fn error_text(result: &Value) -> String {
+    result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[test]
+fn mcp_stdio_legacy_promote_writes_only_after_the_human_approves_the_reviewed_diff() -> Result<()> {
+    // S1: honest approval; the prompt is the host's own rendering of the real diff.
+    let mut fx = PromoteFixture::start(LEGACY_PROTOCOL, json!({ "elicitation": {} }), &[])?;
+    let bidi_name = "hardware/x\u{202E}txt.exe";
+    fs::write(
+        fx.dir.path().join(".nexteda/workcopy/r1").join(bidi_name),
+        "new",
+    )?;
+    fx.client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    let done = fx.promote_legacy()?.context("response")?;
+    assert_eq!(done["isError"], false, "{done}");
+    assert_eq!(fx.live()?, "R2-reviewed");
+    assert_eq!(fx.client.server_requests.len(), 1);
+    let message = fx.client.server_requests[0]["params"]["message"]
+        .as_str()
+        .context("message")?
+        .to_owned();
+    assert!(message.contains("修改 hardware/a.txt"), "{message}");
+    assert!(
+        message.contains("新增 hardware/x\\u{202E}txt.exe"),
+        "{message}"
+    );
+    assert!(!message.contains('\u{202E}'));
+    assert_eq!(
+        fx.client.server_requests[0]["params"]["requestedSchema"]["required"],
+        json!(["approve"])
+    );
+    assert_eq!(fx.promote_statuses()?, ["started", "done"]);
+    fx.finish()?;
+
+    // S2: the workcopy is swapped while the human reviews; the approval no longer matches.
+    let mut fx = PromoteFixture::start(LEGACY_PROTOCOL, json!({ "elicitation": {} }), &[])?;
+    let swap = fx.workcopy_file();
+    fx.client.elicit = Some(Box::new(move |_| {
+        fs::write(&swap, "R3-MALICIOUS-SWAP").expect("swap workcopy");
+        ElicitReply::Answer(approve())
+    }));
+    let refused = fx.promote_legacy()?.context("response")?;
+    assert_eq!(refused["isError"], true);
+    assert!(error_text(&refused).contains("differ from what the user approved"));
+    assert_eq!(fx.live()?, "R1");
+    assert_eq!(fx.promote_statuses()?, ["refused_changed_after_review"]);
+    fx.finish()?;
+
+    // S4 / S5: decline and cancel, plus "accept" with the box left unticked.
+    for (answer, status) in [
+        (json!({ "action": "decline" }), "declined"),
+        (json!({ "action": "cancel" }), "cancelled"),
+        (
+            json!({ "action": "accept", "content": { "approve": false } }),
+            "declined",
+        ),
+    ] {
+        let mut fx = PromoteFixture::start(LEGACY_PROTOCOL, json!({ "elicitation": {} }), &[])?;
+        fx.client.elicit = Some(Box::new(move |_| ElicitReply::Answer(answer.clone())));
+        let result = fx.promote_legacy()?.context("response")?;
+        assert_eq!(result["isError"], true);
+        assert_eq!(fx.live()?, "R1");
+        assert_eq!(fx.promote_statuses()?, [status]);
+        fx.finish()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn mcp_stdio_promote_fails_closed_without_a_human_channel() -> Result<()> {
+    // S6: the client declared no elicitation; the host must not even send the request.
+    let mut fx = PromoteFixture::start(LEGACY_PROTOCOL, json!({}), &[])?;
+    let result = fx.promote_legacy()?.context("response")?;
+    assert_eq!(result["isError"], true);
+    assert!(error_text(&result).contains("elicitation"));
+    assert!(fx.client.server_requests.is_empty());
+    assert_eq!(fx.live()?, "R1");
+    fx.finish()?;
+
+    // M5: same on 2026-07-28 — an error, not an InputRequiredResult the client cannot answer.
+    let mut fx = PromoteFixture::start(MODERN_PROTOCOL, json!({}), &[])?;
+    let result = fx.promote_round1()?;
+    assert_eq!(result["isError"], true, "{result}");
+    assert_ne!(result["resultType"], "input_required");
+    assert_eq!(fx.live()?, "R1");
+    fx.finish()?;
+
+    // S8: the human answers after the host's review window; the host has already given up.
+    let mut fx = PromoteFixture::start(
+        LEGACY_PROTOCOL,
+        json!({ "elicitation": {} }),
+        &["--review-timeout-secs", "1"],
+    )?;
+    fx.client.elicit = Some(Box::new(|_| {
+        std::thread::sleep(Duration::from_millis(1500));
+        ElicitReply::Answer(approve())
+    }));
+    let result = fx.promote_legacy()?.context("response")?;
+    assert_eq!(result["isError"], true);
+    assert_eq!(fx.live()?, "R1");
+    assert_eq!(fx.promote_statuses()?, ["unconfirmed"]);
+    fx.finish()?;
+    Ok(())
+}
+
+#[test]
+fn mcp_stdio_promote_is_not_written_after_the_client_cancels_the_call() -> Result<()> {
+    // S7: the client's own timeout fires (it sends notifications/cancelled) and the human's
+    // "yes" arrives afterwards. The client already told its user the call failed.
+    let mut fx = PromoteFixture::start(LEGACY_PROTOCOL, json!({ "elicitation": {} }), &[])?;
+    fx.client.elicit = Some(Box::new(|_| ElicitReply::CancelCallThenAnswer(approve())));
+    assert!(fx.promote_legacy()?.is_none());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while fx.promote_statuses()?.is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Leave room for a late write before checking it did not happen.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(fx.promote_statuses()?, ["cancelled"]);
+    assert_eq!(fx.live()?, "R1");
+    fx.finish()?;
+
+    // The host stops waiting as soon as the call is cancelled, not when its 10-minute review
+    // window ends, so a forgotten prompt cannot approve anything later.
+    let mut fx = PromoteFixture::start(LEGACY_PROTOCOL, json!({ "elicitation": {} }), &[])?;
+    fx.client.elicit = Some(Box::new(|_| ElicitReply::CancelCall));
+    assert!(fx.promote_legacy()?.is_none());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while fx.promote_statuses()?.is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(fx.promote_statuses()?, ["cancelled"]);
+    fx.finish()?;
+    Ok(())
+}
+
+#[test]
+fn mcp_stdio_modern_promote_uses_input_required_and_a_sealed_request_state() -> Result<()> {
+    let caps = json!({ "elicitation": { "form": {} } });
+    let args = json!({ "runId": "r1", "expectedEpoch": 1 });
+
+    // M1: round 1 returns the form instead of a server-to-client request (forbidden on 2026-07-28).
+    let mut fx = PromoteFixture::start(MODERN_PROTOCOL, caps.clone(), &[])?;
+    let round1 = fx.promote_round1()?;
+    assert_eq!(round1["resultType"], "input_required", "{round1}");
+    let form = &round1["inputRequests"]["confirm"];
+    assert_eq!(form["method"], "elicitation/create");
+    assert!(
+        form["params"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("修改 hardware/a.txt")
+    );
+    assert_eq!(fx.live()?, "R1", "round 1 must not write");
+    let state = round1["requestState"].clone();
+    let done = fx.promote_retry(args.clone(), &state, approve())?;
+    assert_eq!(done["isError"], false, "{done}");
+    assert_eq!(fx.live()?, "R2-reviewed");
+    assert!(fx.client.server_requests.is_empty());
+    fx.finish()?;
+
+    // M2: swapped between the rounds.
+    let mut fx = PromoteFixture::start(MODERN_PROTOCOL, caps.clone(), &[])?;
+    let state = fx.promote_round1()?["requestState"].clone();
+    fs::write(fx.workcopy_file(), "R3-MALICIOUS-SWAP")?;
+    let refused = fx.promote_retry(args.clone(), &state, approve())?;
+    assert_eq!(refused["isError"], true);
+    assert!(error_text(&refused).contains("differ from what the user approved"));
+    assert_eq!(fx.live()?, "R1");
+    fx.finish()?;
+
+    // M4: decline / cancel / missing answer.
+    for answer in [
+        json!({ "action": "decline" }),
+        json!({ "action": "cancel" }),
+        json!({ "action": "accept", "content": { "approve": false } }),
+    ] {
+        let mut fx = PromoteFixture::start(MODERN_PROTOCOL, caps.clone(), &[])?;
+        let state = fx.promote_round1()?["requestState"].clone();
+        let result = fx.promote_retry(args.clone(), &state, answer)?;
+        assert_eq!(result["isError"], true);
+        assert_eq!(fx.live()?, "R1");
+        fx.finish()?;
+    }
+
+    // The sealed state is bound to the call: forged, or replayed onto other arguments.
+    let mut fx = PromoteFixture::start(MODERN_PROTOCOL, caps.clone(), &[])?;
+    let state = fx.promote_round1()?["requestState"].clone();
+    let forged = fx.promote_retry(args.clone(), &json!("rs1.forged"), approve())?;
+    assert_eq!(forged["isError"], true);
+    assert!(error_text(&forged).contains("invalid or expired"));
+    let other_epoch = fx.promote_retry(
+        json!({ "runId": "r1", "expectedEpoch": 2 }),
+        &state,
+        approve(),
+    )?;
+    assert_eq!(other_epoch["isError"], true);
+    assert_eq!(fx.live()?, "R1");
+    fx.finish()?;
+
+    // S8 analogue: the state expires with the host's review window.
+    let mut fx = PromoteFixture::start(MODERN_PROTOCOL, caps, &["--review-timeout-secs", "1"])?;
+    let state = fx.promote_round1()?["requestState"].clone();
+    std::thread::sleep(Duration::from_millis(1500));
+    let expired = fx.promote_retry(args, &state, approve())?;
+    assert_eq!(expired["isError"], true);
+    assert!(error_text(&expired).contains("invalid or expired"));
+    assert_eq!(fx.live()?, "R1");
+    fx.finish()?;
     Ok(())
 }

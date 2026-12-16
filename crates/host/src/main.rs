@@ -1,6 +1,7 @@
 use anyhow::{Result, bail};
 use std::env;
 use std::path::PathBuf;
+use std::time::Duration;
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -29,7 +30,7 @@ fn main() -> Result<()> {
         }
         ["mcp", rest @ ..] => run_mcp(rest),
         _ => bail!(
-            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly]"
+            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>]"
         ),
     }
 }
@@ -38,6 +39,7 @@ fn run_mcp(args: &[&str]) -> Result<()> {
     let mut project: Option<PathBuf> = None;
     let mut plugins: Option<PathBuf> = None;
     let mut readonly = false;
+    let mut review_timeout = nexteda_host::DEFAULT_REVIEW_TIMEOUT;
     let mut idx = 0;
     while idx < args.len() {
         match args[idx] {
@@ -56,10 +58,23 @@ fn run_mcp(args: &[&str]) -> Result<()> {
                 plugins = Some(PathBuf::from(value));
             }
             "--readonly" => readonly = true,
+            "--review-timeout-secs" => {
+                idx += 1;
+                let secs: u64 = args
+                    .get(idx)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|secs| *secs > 0)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "--review-timeout-secs requires a positive number of seconds"
+                        )
+                    })?;
+                review_timeout = Duration::from_secs(secs);
+            }
             flag => bail!("unknown mcp flag {flag:?}"),
         }
         idx += 1;
     }
     let project = project.ok_or_else(|| anyhow::anyhow!("mcp requires --project <dir>"))?;
-    nexteda_host::serve_stdio(&project, plugins.as_deref(), readonly)
+    nexteda_host::serve_stdio(&project, plugins.as_deref(), readonly, review_timeout)
 }

@@ -446,6 +446,82 @@ describe("Decision card for host tools", () => {
   });
 });
 
+describe("Host-confirmed tools", () => {
+  it("does not show a second card when the host asks the person itself", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-card-"));
+    try {
+      const cards: DecisionCardRequest[] = [];
+      const calls: string[] = [];
+      let step = 0;
+      const transport: ModelTransport = {
+        async complete(): Promise<AssistantMessage> {
+          step++;
+          if (step === 1) {
+            return {
+              role: "assistant",
+              origin: "anthropic",
+              blocks: [
+                {
+                  type: "tool_call",
+                  id: "p1",
+                  name: "workspace_promote_workcopy",
+                  arguments: { runId: "run-7", expectedEpoch: 3 },
+                },
+              ],
+            };
+          }
+          return { role: "assistant", origin: "anthropic", blocks: [{ type: "text", text: "done" }] };
+        },
+      };
+      const host: HostMcpGateway = {
+        listTools: async () => [
+          {
+            name: "workspace_promote_workcopy",
+            description: "promote",
+            input_schema: { type: "object" },
+            annotations: { destructiveHint: true },
+          },
+        ],
+        callTool: async (name) => {
+          calls.push(name);
+          return { isError: false, text: "{}" };
+        },
+        hostConfirmsCall: (name) => name === "workspace_promote_workcopy",
+        listResources: async () => [],
+        readResource: async () => "",
+        close: async () => {},
+      };
+      const agent = new LeadEngineerAgent({
+        projectRoot: dir,
+        target: { provider: "anthropic", model: "claude-sonnet-4-6", effort: "medium" },
+        transport,
+        policy: new PolicyEngine({
+          approvalHandler: async (card) => {
+            cards.push(card);
+            return { approved: false };
+          },
+        }),
+        host,
+      });
+      await agent.runTurn("Promote it");
+      expect(cards).toHaveLength(0);
+      expect(calls).toEqual(["workspace_promote_workcopy"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("still blocks host-confirmed writes in readonly mode and answers no without a card handler", async () => {
+    const readonly = new PolicyEngine({ untrustedReadonlyMode: true });
+    expect(
+      readonly.evaluateToolCall("workspace_promote_workcopy", { readOnlyHint: false }, true).allowed,
+    ).toBe(false);
+    expect(
+      await new PolicyEngine().confirmHostRequest({ tool: "workspace_promote_workcopy", message: "m" }),
+    ).toBe(false);
+  });
+});
+
 describe("Working directory containment", () => {
   it("accepts a project folder whose name starts with two dots and still rejects the parent", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-cwd-"));

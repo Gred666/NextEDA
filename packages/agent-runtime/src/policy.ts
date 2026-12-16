@@ -211,7 +211,11 @@ export class PolicyEngine {
     return { allowed: true };
   }
 
-  evaluateToolCall(toolName: string, annotations?: ToolAnnotations): PolicyEvaluation {
+  /**
+   * @param hostConfirms the host asks the person itself before the call takes effect (MCP
+   * elicitation routed to {@link confirmHostRequest}); a second card here would ask twice.
+   */
+  evaluateToolCall(toolName: string, annotations?: ToolAnnotations, hostConfirms = false): PolicyEvaluation {
     if (this.untrustedReadonlyMode) {
       const isReadOnly =
         annotations?.readOnlyHint !== undefined
@@ -223,6 +227,9 @@ export class PolicyEngine {
           blockedReason: `Tool "${toolName}" is blocked in untrusted/readonly project mode.`,
         };
       }
+    }
+    if (hostConfirms) {
+      return { allowed: true };
     }
     const explicitCategory = GATED_MCP_TOOLS[toolName];
     if (explicitCategory) {
@@ -261,8 +268,9 @@ export class PolicyEngine {
     summary: string,
     approvalEpoch?: number,
     annotations?: ToolAnnotations,
+    hostConfirms = false,
   ): Promise<{ approved: boolean; category?: SideEffectCategory; reason?: string }> {
-    const evalResult = this.evaluateToolCall(toolName, annotations);
+    const evalResult = this.evaluateToolCall(toolName, annotations, hostConfirms);
     if (evalResult.allowed) {
       return { approved: true };
     }
@@ -274,6 +282,21 @@ export class PolicyEngine {
       return { approved: false, reason: "Tool call blocked by policy." };
     }
     return this.requestApproval({ category, action: toolName, summary, approvalEpoch });
+  }
+
+  /**
+   * Show a confirmation the host asked for on the decision card. The message is the host's own
+   * rendering of the real change set; it goes to the person only, never back to the model.
+   * Without an approval handler nobody can answer, so the answer is no.
+   */
+  async confirmHostRequest(request: { tool?: string; message: string }): Promise<boolean> {
+    const category = (request.tool && GATED_MCP_TOOLS[request.tool]) || "destructive_file_op";
+    const result = await this.requestApproval({
+      category,
+      action: request.tool ?? "host confirmation",
+      summary: request.message,
+    });
+    return result.approved;
   }
 
   private async requestApproval(
