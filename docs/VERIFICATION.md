@@ -12,8 +12,9 @@ cargo run --locked --quiet -p nexteda-host -- --version
 cargo run --locked --quiet -p nexteda-host -- plugins plugins
 # 跨进程标准 MCP stdio 服务（集成测试 mcp_stdio 会自动拉起真实二进制验证）：
 # nexteda-host mcp --project <dir> [--plugins plugins] [--readonly] [--review-timeout-secs <n>]
-# 转正的人工确认（#243）新旧两条协议路径都在 mcp_stdio 里跑：
+# 转正、收回交接权、钉住工具的人工确认（#243）新旧两条协议路径都在 mcp_stdio 里跑：
 cargo test --locked -p nexteda-host --test mcp_stdio promote
+cargo test --locked -p nexteda-host --test mcp_stdio need_the_human
 node --test plugins/eda-jlceda/tests/single_units.cjs
 ```
 
