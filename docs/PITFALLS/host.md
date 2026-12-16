@@ -21,3 +21,15 @@
 #233 调研时在 Windows 11 实测：`node --permission -e "require('net').connect(9,'127.0.0.1')"`，Node 24.24 得到 `ECONNREFUSED`（连接真的发了出去），Node 26.15 得到 `ERR_ACCESS_DENIED`。网络默认拒绝要 Node 25 起才有（`--allow-net` 自 v25.0.0）。另外 `apps/desktop/electron-builder.yml` 关了 `runAsNode` fuse，关掉后 `ELECTRON_RUN_AS_NODE=1` 不再生效，`child_process.fork` 直接报错，所以 Rust 宿主不能借 Electron 二进制跑 JS 插件。
 
 做法：随安装包带官方 Node 26 LTS，拉起时加 `--permission`，只放开插件目录、输入目录的读权限和本次输出目录的读写权限；输出目录要先建好，且同时给读、写权限，否则 `ERR_ACCESS_DENIED`。这是 Node 官方说的「安全带」，不是防恶意代码的沙箱。详见 [原理图审查规则包](../原理图审查规则包.md#24-运行时与形态实测)。
+
+## 2026-07-28 协议下服务端不能再向客户端发请求
+
+rmcp 3.13 的 `ProtocolVersion::LATEST` 是 `2026-07-28`，宿主的 `get_info` 没钉版本，官方 TS SDK v2 会直接用这个版本、不发 `initialize`，客户端信息和能力放在每个请求的 `_meta` 里。此时 `elicitation/create` 这类服务端请求会被 rmcp 的 `enforce_outbound_request` 拒掉（`-32600 server-to-client requests are not allowed on protocol 2026-07-28 or later`），要改成返回 `InputRequiredResult`、等客户端带 `inputResponses` 和 `requestState` 重试（SEP-2322）。能力判断也不能用 `Peer::supported_elicitation_modes`：它只读握手信息，新协议下恒为空；用 `RequestContext::client_capabilities()`。`requestState` 由客户端原样带回，必须验完整性（`RequestStateCodec`）并绑定工具名和参数。
+
+## 客户端超时后服务端仍会写盘
+
+TS SDK v1 请求默认 60 s 超时，超时后客户端发 `notifications/cancelled`、向自己的用户报失败，但服务端的处理函数照样跑完。#243 原型实测：人审 3 s、客户端 2 s 超时，不检查取消令牌时人随后点「同意」，改动照样写进工程（S7）。做法：等人时用 `ctx.ct.run_until_cancelled` 一收到取消就停等，提交在第一次写盘前再查一次取消；客户端侧给需要人审的调用放宽超时（内置运行时 15 分钟）。
+
+## 变异对照跑完要重新编译再用二进制
+
+在源码里临时去掉某个检查跑 `cargo test`，再把源码改回来，`target/debug/nexteda-host.exe` 仍是变异版，直到下一次构建。#243 实测时拿它做客户端联调，「不声明能力」一项返回了不该有的 `InputRequiredResult`。恢复源码后先 `cargo build` 再用二进制。
