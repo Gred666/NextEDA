@@ -89,6 +89,17 @@ describe("chatReducer", () => {
     expect(canSend(s)).toBe(false);
   });
 
+  it("崩溃之后队列里滞后的事件不能让失败的一轮复活：停止钮不会回来", () => {
+    const late = run([
+      ready,
+      { type: "send", turnId: "t1", text: "a" },
+      { type: "worker", state: { phase: "crashed", reason: "x" } },
+      event("t1", { kind: "text", text: "迟到的字" }),
+    ]);
+    expect(late.activeTurnId).toBeNull();
+    expect(late.items[1]).toMatchObject({ status: "failed", parts: [] });
+  });
+
   it("重启后 hello 带着对话：用它重建界面", () => {
     const crashed = run([
       ready,

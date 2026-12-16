@@ -114,6 +114,8 @@ test("杀掉 Worker：窗口不崩，出现退出提示和重新启动；重启�
   await box(page).fill("记住七");
   await box(page).press("Enter");
   await expect(pane(page).getByRole("log")).toContainText("收到：记住七");
+  // 文字出完不等于这一轮结束：会话是一轮跑完才落盘的，要等停止钮消失再杀（CI 上快，不等会赶在落盘之前）
+  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
 
   const pid = await app.evaluate(
     ({ app: a }) => a.getAppMetrics().find((m) => m.name === "NextEDA Agent Worker")?.pid,

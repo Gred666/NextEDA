@@ -100,8 +100,11 @@ function onServer(state: ChatState, message: ServerMessage): ChatState {
       cancelling: mine ? false : state.cancelling,
     };
   }
+  const current = state.items.find((i) => i.kind === "agent" && i.id === message.turnId);
+  // 这一轮已经有结局（比如 Worker 崩溃把它标成了失败）：按帧合并的队列里滞后的事件不能让它复活
+  if (current && current.kind === "agent" && current.status !== "streaming") return state;
   // 页面重载时 Worker 的一轮可能还在跑：见到不认识的 turnId 就当场建一条
-  const known = state.items.some((i) => i.kind === "agent" && i.id === message.turnId);
+  const known = current !== undefined;
   const items = known
     ? state.items
     : [
