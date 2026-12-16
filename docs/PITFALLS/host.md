@@ -22,6 +22,12 @@
 
 做法：随安装包带官方 Node 26 LTS，拉起时加 `--permission`，只放开插件目录、输入目录的读权限和本次输出目录的读写权限；输出目录要先建好，且同时给读、写权限，否则 `ERR_ACCESS_DENIED`。这是 Node 官方说的「安全带」，不是防恶意代码的沙箱。详见 [原理图审查规则包](../原理图审查规则包.md#24-运行时与形态实测)。
 
+## 每次调用的目录不能靠环境变量或工作目录传给常驻插件
+
+#233 方案初稿让宿主经环境变量 `NEXTEDA_RUN_DIR` 把运行目录传给插件，并设为插件进程的工作目录。这只在每次调用起一个进程时成立：MCP 进程插件是常驻的，环境变量和工作目录在拉起时就定了；`eda-jlceda` 还把新版 CLI 约 65 s 的签名比对缓存在进程里，不能每次重起。Windows 11 本机实测：子进程以某目录为工作目录时，父进程 `shutil.rmtree` 该目录报 `WinError 32`，子进程退出后才删得掉，所以运行目录做了工作目录，清理旧运行就会失败。Node `--permission` 的 `--allow-fs-write` 也只在拉起时给。
+
+做法：插件进程的工作目录固定为插件目录，运行目录逐次经 `tools/call` 的 `_meta["io.nexteda/runDir"]` 传（PR #248）；常驻 Node 插件的写权限因此只能放开到本插件的 `runs/<plugin_slug>/`，不是单次运行目录（#233 第 3 步实现）。
+
 ## 2026-07-28 协议下服务端不能再向客户端发请求
 
 rmcp 3.13 的 `ProtocolVersion::LATEST` 是 `2026-07-28`，宿主的 `get_info` 没钉版本，官方 TS SDK v2 会直接用这个版本、不发 `initialize`，客户端信息和能力放在每个请求的 `_meta` 里。此时 `elicitation/create` 这类服务端请求会被 rmcp 的 `enforce_outbound_request` 拒掉（`-32600 server-to-client requests are not allowed on protocol 2026-07-28 or later`），要改成返回 `InputRequiredResult`、等客户端带 `inputResponses` 和 `requestState` 重试（SEP-2322）。能力判断也不能用 `Peer::supported_elicitation_modes`：它只读握手信息，新协议下恒为空；用 `RequestContext::client_capabilities()`。`requestState` 由客户端原样带回，必须验完整性（`RequestStateCodec`）并绑定工具名和参数。
