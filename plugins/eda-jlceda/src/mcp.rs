@@ -1,19 +1,22 @@
 //! Layer 2 standard MCP stdio server for JLCEDA / EasyEDA Pro official CLI.
 //!
 //! Hard boundaries:
-//! - Operates strictly through official `lceda-pro` CLI (never hand-writes `.eprj3`, never uses `--mcp`).
+//! - Operates strictly through official `lceda-pro` CLI (never hand-writes `.eprj3`; the official
+//!   `--mcp` server is used only for static `doc.api` queries, see `doc_server`).
+//! - Writes files only into the host's per-call run directory when one is assigned (`output`).
 //! - Operates on Rust host-isolated `.nexteda/workcopy/<runId>/...` paths (`Adapter::open_workcopy`)
 //!   without creating duplicate workspace locks, sibling forks, or second audit ledgers.
 //! - Enforces mandatory post-write reopen readback (`OutcomeUnknown` preserved on any uncertainty),
 //!   drift-verified minor-version compatibility, and dual semantic + visual diff output.
 
 use crate::diff::compute_semantic_diff;
+use crate::output::Output;
 use crate::process::DriftCacheEntry;
 use crate::{
     Adapter, AdapterError, Capability, CapabilityState, Change, CompatibilityStatus, Observation,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use nexteda_plugin_sdk::EvidenceSource;
+use nexteda_plugin_sdk::{EvidenceSource, RUN_DIR_META_KEY};
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
@@ -93,7 +96,7 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_apply_changes",
-                "Apply validated schematic changes on a host-isolated .eprj3 workcopy via official CLI, enforce reopen readback, and return semantic diff + optional visual renders.",
+                "Apply validated schematic changes on a host-isolated .eprj3 workcopy via official CLI, enforce reopen readback, and return semantic diff + optional before/after visual renders. Under a NextEDA host pass render:true and the renders go into the host's run directory (paths in the result are relative to it); run standalone, pass renderDir instead.",
                 object!({
                     "type": "object",
                     "required": ["workcopyManifest", "changes"],
@@ -101,6 +104,7 @@ impl JlcedaMcpServer {
                         "workcopyManifest": { "type": "string" },
                         "board": { "type": "string" },
                         "changes": { "type": "array" },
+                        "render": { "type": "boolean" },
                         "renderDir": { "type": "string" }
                     },
                     "additionalProperties": false
@@ -110,10 +114,10 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_export_manufacturing",
-                "Export and verify PADS netlist, BOM CSV, pick-and-place CSV, and Gerber/drill ZIP from a host-isolated .eprj3 workcopy.",
+                "Export and verify PADS netlist, BOM CSV, pick-and-place CSV, and Gerber/drill ZIP from a host-isolated .eprj3 workcopy. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
                 object!({
                     "type": "object",
-                    "required": ["workcopyManifest", "outputDir"],
+                    "required": ["workcopyManifest"],
                     "properties": {
                         "workcopyManifest": { "type": "string" },
                         "board": { "type": "string" },
@@ -126,10 +130,10 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_render_visuals",
-                "Export rendered schematic SVG/PNG and optional PCB PDF from a host-isolated .eprj3 workcopy for Decision Card visual diff.",
+                "Export rendered schematic SVG/PNG and optional PCB PDF from a host-isolated .eprj3 workcopy for Decision Card visual diff. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
                 object!({
                     "type": "object",
-                    "required": ["workcopyManifest", "outputDir"],
+                    "required": ["workcopyManifest"],
                     "properties": {
                         "workcopyManifest": { "type": "string" },
                         "board": { "type": "string" },
@@ -158,7 +162,8 @@ impl JlcedaMcpServer {
         ]
     }
 
-    fn dispatch_blocking(&self, name: &str, args: Value) -> Result<Value> {
+    /// `run_dir` is the host's `_meta["io.nexteda/runDir"]` for this call, if any.
+    fn dispatch_blocking(&self, name: &str, args: Value, run_dir: Option<Value>) -> Result<Value> {
         if name == "jlceda_diff_snapshots" {
             reject_unknown_keys(&args, &["before", "after"])?;
             let before = snapshot_arg(&args, "before")?;
@@ -235,7 +240,13 @@ impl JlcedaMcpServer {
             "jlceda_apply_changes" => {
                 reject_unknown_keys(
                     &args,
-                    &["workcopyManifest", "board", "changes", "renderDir"],
+                    &[
+                        "workcopyManifest",
+                        "board",
+                        "changes",
+                        "render",
+                        "renderDir",
+                    ],
                 )?;
                 let manifest = required_str(&args, "workcopyManifest")?;
                 let board = optional_str(&args, "board")?;
@@ -245,7 +256,12 @@ impl JlcedaMcpServer {
                         .context("missing array \"changes\"")?,
                 )
                 .context("invalid JLCEDA changes array")?;
-                let render_dir = optional_str(&args, "renderDir")?;
+                let renders = Output::resolve_renders(
+                    run_dir.as_ref(),
+                    optional_bool(&args, "render")?,
+                    optional_str(&args, "renderDir")?,
+                )?;
+                let render_dir = renders.as_ref().map(|out| out.dir.as_path());
 
                 let mut cli = Adapter::connect_ephemeral_cached(exe, &mut drift_cache)?;
                 // Refuse up front: the before-read and before-render cost a session each.
@@ -255,17 +271,14 @@ impl JlcedaMcpServer {
                 }
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
                 // Validate renderDir (and both before/after subdirs) BEFORE touching disk or dispatching writes.
-                if let Some(dir) = render_dir {
-                    let base = Path::new(dir);
+                if let Some(base) = render_dir {
                     project.validate_output_path(base)?;
                     project.validate_output_path(&base.join("before"))?;
                     project.validate_output_path(&base.join("after"))?;
                 }
                 let before_snapshot = cli.read(&project)?;
                 let before_visuals = match render_dir {
-                    Some(dir) => {
-                        Some(cli.render_visuals(&project, &Path::new(dir).join("before"))?)
-                    }
+                    Some(dir) => Some(cli.render_visuals(&project, &dir.join("before"))?),
                     None => None,
                 };
 
@@ -275,7 +288,7 @@ impl JlcedaMcpServer {
                 let mut visuals_warning = None;
                 let after_visuals = match render_dir {
                     Some(dir) => {
-                        match cli.render_visuals(&updated, &Path::new(dir).join("after")) {
+                        match cli.render_visuals(&updated, &dir.join("after")) {
                             Ok(artifacts) => Some(artifacts),
                             Err(e) => {
                                 // Never fail a verified post-write edit due to optional visual rendering,
@@ -289,6 +302,13 @@ impl JlcedaMcpServer {
                     }
                     None => None,
                 };
+                // Reporting a path must not turn a verified write into an error to be retried.
+                let shown = |visuals: Option<crate::RenderArtifacts>| match (&renders, visuals) {
+                    (Some(out), Some(visuals)) => out
+                        .show_visuals(visuals)
+                        .map_or_else(|e| json!({ "error": format!("{e:#}") }), |v| json!(v)),
+                    (_, visuals) => json!(visuals),
+                };
                 let mut payload = json!({
                     "source": EvidenceSource::Tool,
                     "status": "verified",
@@ -297,10 +317,13 @@ impl JlcedaMcpServer {
                     "board": updated.board(),
                     "semanticDiff": semantic_diff,
                     "visuals": {
-                        "before": before_visuals,
-                        "after": after_visuals,
+                        "before": shown(before_visuals),
+                        "after": shown(after_visuals),
                     },
                 });
+                if renders.as_ref().is_some_and(Output::in_run_dir) {
+                    payload["pathsRelativeToRunDir"] = json!(true);
+                }
                 if let Some(warning) = visuals_warning {
                     payload["visualsWarning"] = json!(warning);
                 }
@@ -310,36 +333,52 @@ impl JlcedaMcpServer {
                 reject_unknown_keys(&args, &["workcopyManifest", "board", "outputDir"])?;
                 let manifest = required_str(&args, "workcopyManifest")?;
                 let board = optional_str(&args, "board")?;
-                let output_dir = required_str(&args, "outputDir")?;
+                let out = Output::resolve(
+                    run_dir.as_ref(),
+                    optional_str(&args, "outputDir")?,
+                    "outputDir",
+                )?;
                 let mut cli = Adapter::connect_ephemeral_cached(exe, &mut drift_cache)?;
                 cli.require(&[Capability::ExportMfg])?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
-                let exported_dir = cli.export(&project, Path::new(output_dir))?;
-                Ok(json!({
+                let exported_dir = cli.export(&project, &out.dir)?;
+                let mut payload = json!({
                     "source": EvidenceSource::Tool,
                     "build": cli.build(),
                     "compatibility": compatibility_summary(cli.compatibility()),
                     "board": project.board(),
-                    "outputDir": crate::project::cli_path(&exported_dir)?,
+                    "outputDir": out.show(&crate::project::cli_path(&exported_dir)?)?,
                     "files": ["design.asc", "bom.csv", "positions.csv", "gerber.zip"],
-                }))
+                });
+                if out.in_run_dir() {
+                    payload["pathsRelativeToRunDir"] = json!(true);
+                }
+                Ok(payload)
             }
             "jlceda_render_visuals" => {
                 reject_unknown_keys(&args, &["workcopyManifest", "board", "outputDir"])?;
                 let manifest = required_str(&args, "workcopyManifest")?;
                 let board = optional_str(&args, "board")?;
-                let output_dir = required_str(&args, "outputDir")?;
+                let out = Output::resolve(
+                    run_dir.as_ref(),
+                    optional_str(&args, "outputDir")?,
+                    "outputDir",
+                )?;
                 let mut cli = Adapter::connect_ephemeral_cached(exe, &mut drift_cache)?;
                 cli.require(&[Capability::RenderVisuals])?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
-                let visuals = cli.render_visuals(&project, Path::new(output_dir))?;
-                Ok(json!({
+                let visuals = cli.render_visuals(&project, &out.dir)?;
+                let mut payload = json!({
                     "source": EvidenceSource::Tool,
                     "build": cli.build(),
                     "compatibility": compatibility_summary(cli.compatibility()),
                     "board": project.board(),
-                    "visuals": visuals,
-                }))
+                    "visuals": out.show_visuals(visuals)?,
+                });
+                if out.in_run_dir() {
+                    payload["pathsRelativeToRunDir"] = json!(true);
+                }
+                Ok(payload)
             }
             other => bail!("unknown JLCEDA tool {other:?}"),
         }
@@ -375,10 +414,12 @@ impl ServerHandler for JlcedaMcpServer {
     fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> impl std::future::Future<Output = std::result::Result<CallToolResponse, McpError>> + Send + '_
     {
         let this = self.clone();
+        // rmcp moves the request's `_meta` into the context before calling the handler.
+        let run_dir = context.meta.get(RUN_DIR_META_KEY).cloned();
         async move {
             let name = request.name.into_owned();
             if this.get_tool(&name).is_none() {
@@ -390,7 +431,7 @@ impl ServerHandler for JlcedaMcpServer {
             let args = Value::Object(request.arguments.unwrap_or_default());
             let worker = this.clone();
             let outcome =
-                tokio::task::spawn_blocking(move || worker.dispatch_blocking(&name, args))
+                tokio::task::spawn_blocking(move || worker.dispatch_blocking(&name, args, run_dir))
                     .await
                     .map_err(|e| {
                         McpError::internal_error(format!("jlceda worker panicked: {e}"), None)
@@ -551,6 +592,14 @@ fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .with_context(|| format!("missing non-empty string parameter {key:?}"))
+}
+
+fn optional_bool(args: &Value, key: &str) -> Result<Option<bool>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => bail!("optional parameter {key:?} must be a boolean"),
+    }
 }
 
 fn optional_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>> {

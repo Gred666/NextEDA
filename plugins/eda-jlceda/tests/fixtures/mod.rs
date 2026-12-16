@@ -1,5 +1,5 @@
 //! A compiled stand-in for `lceda-pro` that answers static API queries both one process per
-//! query and over `--mcp stdio`, and opens/reads an empty board.
+//! query and over `--mcp stdio`, and opens, reads and renders an empty board.
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
