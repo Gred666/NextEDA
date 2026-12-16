@@ -45,3 +45,13 @@ TS SDK v1 请求默认 60 s 超时，超时后客户端发 `notifications/cancel
 #248 读运行文件时先逐段 `symlink_metadata` 查链接和重解析点，再 `fs::read(path)`。运行目录是插件可写的，插件可以在两步之间把一段换成指向运行目录外的联接点或符号链接，宿主就会读出、算出、交给 Agent 运行目录外的文件。随机并发压测 3000 次没有复现，用测试钩子在「检查之后、打开之前」换链接才稳定复现（`runs::tests::a_link_swapped_in_between_check_and_open_is_caught_on_the_handle`）。
 
 做法：先打开文件，再用这个句柄取最终路径（Windows `GetFinalPathNameByHandleW`、Linux `/proc/self/fd/N`、macOS `fcntl(F_GETPATH)`），与「规范化的运行目录 + URI 各段」比较，不一致就拒绝；读内容、取大小、算 SHA-256 都用同一个句柄。Unix 再加 `O_NOFOLLOW`。路径前面的检查保留，用来给出清楚的报错。
+
+## 子进程要先进 Job Object 再开跑，否则它起的子进程逃出去
+
+`eda-jlceda` 会拉起嘉立创 EDA（Electron，一串子进程），只杀插件本身会留下孤儿 EDA 进程继续占着工作副本。Windows 上用带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job Object 收整棵树，但标准库的 `Command` 只能在进程跑起来以后再 `AssignProcessToJobObject`，这中间插件起的子进程不在作业里。标准库 stable 也没有 `PROC_THREAD_ATTRIBUTE_JOB_LIST`。做法（同 `process-wrap`）：以 `CREATE_SUSPENDED` 拉起，放进作业，再用 Toolhelp 快照按 pid 找到主线程 `ResumeThread`。作业句柄随宿主进程关闭（含宿主被杀），系统会结束整棵树。Unix 用 `process_group(0)` + `killpg`，宿主被杀时不会连带结束，靠插件读到 stdin EOF 自己退出。
+
+本机实测（#228）：插件的孙进程以某目录为工作目录时删该目录报 `WinError 32`；关闭插件（或直接丢弃句柄、不做优雅关闭）后孙进程结束，目录能删。测试里等孙进程第一次写心跳再判断，别用固定的短延时：变异对照时机器忙，固定 300 ms 会误报。
+
+## 清空插件环境变量后只放官方 SDK 的白名单
+
+宿主拉起插件时 `env_clear()`，只放 MCP 官方 TypeScript SDK `DEFAULT_INHERITED_ENV_VARS` 的变量（Windows 12 个，含 `SYSTEMROOT`、`TEMP`；其他平台 6 个），值以 `()` 开头的跳过。Windows 上 Node 等程序缺 `SYSTEMROOT` 会在加密、随机数处出错，所以不能清得一个不剩。名单之外的变量（`ProgramFiles(x86)`、`NEXTEDA_EDA_CLI`、各家 API key）插件都看不到；插件需要的非密钥配置以后由清单声明，不按名字猜哪些是密钥。

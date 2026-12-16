@@ -18,6 +18,8 @@ cargo test --locked -p nexteda-host --test mcp_stdio need_the_human
 # 插件运行目录与 nexteda://run/... 资源（#233 第 2 步）：
 cargo test --locked -p nexteda-host --lib runs
 cargo test --locked -p nexteda-host --test mcp_stdio run_files
+# 进程插件的环境清理、工作目录、进程树回收（宿主拉起进程插件；PATH 上要有 node，没有就跳过）：
+cargo test --locked -p nexteda-host --lib plugin_process
 node --test plugins/eda-jlceda/tests/single_units.cjs
 ```
 
