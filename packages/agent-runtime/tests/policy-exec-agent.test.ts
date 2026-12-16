@@ -511,6 +511,15 @@ describe("Host-confirmed tools", () => {
     }
   });
 
+  it("gates reclaiming the baton like a native EDA write when the host does not confirm it", () => {
+    const policy = new PolicyEngine();
+    expect(policy.evaluateToolCall("workspace_reclaim_from_user", { destructiveHint: false })).toEqual({
+      allowed: false,
+      requiresApproval: "native_eda_write",
+    });
+    expect(policy.evaluateToolCall("workspace_reclaim_from_user", undefined, true).allowed).toBe(true);
+  });
+
   it("still blocks host-confirmed writes in readonly mode and answers no without a card handler", async () => {
     const readonly = new PolicyEngine({ untrustedReadonlyMode: true });
     expect(

@@ -58,6 +58,8 @@ const NATIVE_EDA_FILE_WRITE_VERB_RE =
 
 const GATED_MCP_TOOLS: Record<string, SideEffectCategory> = {
   workspace_promote_workcopy: "native_eda_write",
+  // Taking the baton back lets the agent overwrite the user's hand edits.
+  workspace_reclaim_from_user: "native_eda_write",
   jlceda_apply_changes: "native_eda_write",
   eda_apply_changes: "native_eda_write",
   eda_write_back: "native_eda_write",
