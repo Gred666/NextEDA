@@ -28,7 +28,8 @@ node --test plugins/eda-jlceda/tests/single_units.cjs
 cargo test --locked -p nexteda-eda-jlceda --test client -- --ignored --nocapture
 cargo test --locked -p nexteda-eda-jlceda --test partial -- --ignored --nocapture
 cargo test --locked -p nexteda-eda-jlceda --test round_trip -- --ignored --nocapture
-# 经 nexteda-eda-jlceda mcp 子进程跑全部 8 个工具，工程放在宿主式 .nexteda/workcopy/<runId>/ 布局下
+# 经 nexteda-eda-jlceda mcp 子进程跑全部 8 个工具，工程放在宿主式 .nexteda/workcopy/<runId>/ 布局下；
+# 改图渲染与导出经 _meta 交宿主式运行目录 .nexteda/runs/eda-jlceda/<runId>/（#232）
 cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp -- --ignored --nocapture
 # 只读：当前 CLI 的静态 API 与基线逐项比对（只对基线版本 4.1.123.e61f456f 断言零差异）
 cargo test --locked -p nexteda-eda-jlceda --test api_drift current_api_matches_the_reviewed_surface -- --ignored --nocapture
@@ -36,6 +37,7 @@ cargo test --locked -p nexteda-eda-jlceda --test api_drift current_api_matches_t
 
 - 比基线新的版本，每个 MCP 服务进程第一次连接要跑一遍完整静态 API 比对，之后同一进程内复用结果。比对先走单个官方 `lceda-pro --mcp stdio` 服务，出错再逐次起 CLI；`4.1.128.eafc08c8` 上第一次 `jlceda_probe` 15.71 s（原来逐次 CLI 比对 64.8 s），第二次 2.92 s，6 个能力域全部 `available`（#232）。
 - 按能力域门控的离线测试（mock CLI，不需要嘉立创）：`cargo test --locked -p nexteda-eda-jlceda --test api_drift`、`cargo test --locked -p nexteda-eda-jlceda --test mcp_server a_degraded`、`cargo test --locked -p nexteda-eda-jlceda --lib drift`。
+- 宿主运行目录交接（mock CLI，不需要嘉立创）：`cargo test --locked -p nexteda-eda-jlceda --test mcp_server the_host_run_dir`、`cargo test --locked -p nexteda-eda-jlceda --lib output`（#232）。
 
 - 临时工程统一使用 `nexteda-` 前缀并在测试后自动清理，绝不触碰用户真实工程。
 
