@@ -1,0 +1,420 @@
+//! How the host starts a `process` plugin: which program, which arguments, which directory.
+//!
+//! Two entry forms exist, and nothing is looked up on `PATH`:
+//! - a bare name (`[A-Za-z0-9_-]+`): the executable of that name next to the host, no arguments;
+//! - a `.mjs`/`.cjs`/`.js` file listed in `files`, with `externalBinary` naming `node`: run by the
+//!   host's Node (`NEXTEDA_NODE`, else `node` next to the host) under `--permission`.
+//!
+//! The working directory is always the plugin directory.
+
+use crate::plugins::{
+    LoadedPlugin, compute_plugin_content_sha256, plugin_tool_slug, verify_regular_plugin_file,
+};
+use crate::runs::plugin_runs_dir;
+use crate::workspace::display_path;
+use anyhow::{Context, Result, bail, ensure};
+use nexteda_plugin_sdk::{FilesystemScope, OutputScope, PluginKind};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+const NODE_SCRIPT_EXTENSIONS: [&str; 3] = [".mjs", ".cjs", ".js"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchSpec {
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+    pub cwd: PathBuf,
+}
+
+/// Where entries resolve and which paths a Node plugin may be granted.
+#[derive(Debug, Clone)]
+pub struct LaunchContext {
+    /// Directory of the host executable: bare-name entries resolve here and nowhere else.
+    pub host_dir: PathBuf,
+    /// `NEXTEDA_NODE`, else `node[.exe]` next to the host. `PATH` is never searched.
+    pub node: Option<PathBuf>,
+    pub project_root: PathBuf,
+    pub runs_root: PathBuf,
+}
+
+impl LaunchContext {
+    /// Paths the running host uses: its own directory and the `NEXTEDA_NODE` setting.
+    pub fn from_host_env(project_root: &Path, runs_root: &Path) -> Result<Self> {
+        let exe = std::env::current_exe().context("locate the host executable")?;
+        let host_dir = exe
+            .parent()
+            .context("host executable has no parent directory")?
+            .to_path_buf();
+        let node = match std::env::var_os("NEXTEDA_NODE").filter(|v| !v.is_empty()) {
+            Some(path) => Some(PathBuf::from(path)),
+            None => Some(host_dir.join(format!("node{}", std::env::consts::EXE_SUFFIX)))
+                .filter(|p| p.is_file()),
+        };
+        Ok(Self {
+            host_dir,
+            node,
+            project_root: project_root.to_path_buf(),
+            runs_root: runs_root.to_path_buf(),
+        })
+    }
+}
+
+/// How to start a `process` plugin (see the module docs for the entry forms). A Node entry runs
+/// under `--permission`, reading only its own directory (plus the project for
+/// `project-readonly`) and reading and writing only `runs/<pluginSlug>/` for `output: run-dir`:
+/// no child processes, workers, addons or (Node 25+) network.
+pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchSpec> {
+    let manifest = &plugin.manifest;
+    ensure!(
+        manifest.kind == PluginKind::Process,
+        "plugin {} is not a process plugin",
+        manifest.id
+    );
+    let entry = manifest
+        .entry
+        .as_deref()
+        .with_context(|| format!("process plugin {} has no entry", manifest.id))?;
+    let cwd = plain_path(
+        &plugin
+            .dir
+            .canonicalize()
+            .with_context(|| format!("resolve plugin directory {}", plugin.dir.display()))?,
+    );
+    if !entry.is_empty()
+        && entry
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        let program = ctx
+            .host_dir
+            .join(format!("{entry}{}", std::env::consts::EXE_SUFFIX));
+        ensure!(
+            program.is_file(),
+            "plugin {} executable {} not found next to the host",
+            manifest.id,
+            program.display()
+        );
+        return Ok(LaunchSpec {
+            program,
+            args: Vec::new(),
+            cwd,
+        });
+    }
+    ensure!(
+        NODE_SCRIPT_EXTENSIONS
+            .iter()
+            .any(|ext| entry.ends_with(ext)),
+        "plugin {} entry {entry:?} is neither an executable name next to the host nor a Node script",
+        manifest.id
+    );
+    ensure!(
+        manifest.files.iter().any(|f| f == entry),
+        "plugin {} entry {entry:?} is not listed in files, so contentSha256 does not cover it",
+        manifest.id
+    );
+    ensure!(
+        manifest
+            .permissions
+            .external_binary
+            .iter()
+            .any(|b| b == "node"),
+        "plugin {} runs a Node script but does not declare externalBinary \"node\"",
+        manifest.id
+    );
+    // load_plugins checked the hashes at startup; check again right before the code runs.
+    let actual = compute_plugin_content_sha256(&plugin.dir, &manifest.files)?;
+    ensure!(
+        actual == manifest.content_sha256,
+        "plugin {} contentSha256 mismatch at launch",
+        manifest.id
+    );
+    verify_regular_plugin_file(&plugin.dir, entry)?;
+    let node = ctx.node.as_ref().with_context(|| {
+        format!(
+            "plugin {} needs Node: set NEXTEDA_NODE to the absolute path of node, or ship node next to the host (PATH is not searched)",
+            manifest.id
+        )
+    })?;
+    ensure!(
+        node.is_absolute() && node.is_file(),
+        "NEXTEDA_NODE must be the absolute path of the node executable: {}",
+        node.display()
+    );
+    let mut args = vec![OsString::from("--permission"), grant("read", &cwd)];
+    match manifest.permissions.filesystem {
+        FilesystemScope::None => {}
+        FilesystemScope::ProjectReadonly => args.push(grant("read", &ctx.project_root)),
+        FilesystemScope::WorkcopyOnly => bail!(
+            "plugin {}: filesystem=workcopy-only is not supported for Node entries yet",
+            manifest.id
+        ),
+    }
+    if manifest.permissions.output == OutputScope::RunDir {
+        let runs = plugin_runs_dir(&ctx.runs_root, &plugin_tool_slug(&manifest.id)?)?;
+        args.push(grant("read", &runs));
+        args.push(grant("write", &runs));
+    }
+    args.push(cwd.join(entry).into_os_string());
+    Ok(LaunchSpec {
+        program: node.clone(),
+        args,
+        cwd,
+    })
+}
+
+/// Node's permission model does not match `\\?\` verbatim paths, so grants use the plain form.
+fn grant(kind: &str, path: &Path) -> OsString {
+    format!("--allow-fs-{kind}={}", display_path(path)).into()
+}
+
+fn plain_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(rest) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+        && !rest.starts_with(r"UNC\")
+    {
+        return PathBuf::from(rest);
+    }
+    path.to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nexteda_plugin_sdk::PluginManifest;
+    use serde_json::{Value, json};
+    use std::fs;
+    use std::process::Command;
+
+    /// Absolute path of `node` on PATH if it has a stable `--permission` (22.13+).
+    fn node_with_permission() -> Option<PathBuf> {
+        let out = Command::new("node")
+            .args(["-p", "process.execPath + '|' + process.versions.node"])
+            .output()
+            .ok()?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        let (path, version) = text.trim().split_once('|')?;
+        let v: Vec<u32> = version.split('.').filter_map(|p| p.parse().ok()).collect();
+        (v.len() >= 2 && (v[0], v[1]) >= (22, 13)).then(|| PathBuf::from(path))
+    }
+
+    fn plugin(dir: &Path, entry: &str, extra: Value) -> LoadedPlugin {
+        let files: Vec<String> = extra["files"]
+            .as_array()
+            .map(|a| a.iter().map(|v| v.as_str().unwrap().to_owned()).collect())
+            .unwrap_or_else(|| vec![entry.to_owned()]);
+        let mut manifest = json!({
+            "schemaVersion": 1,
+            "id": "test.probe",
+            "name": "probe",
+            "version": "0.0.0",
+            "kind": "process",
+            "license": "Apache-2.0",
+            "entry": entry,
+            "files": files,
+            "contentSha256": compute_plugin_content_sha256(dir, &files).unwrap_or_else(|_| "0".repeat(64)),
+            "permissions": { "filesystem": "none", "network": "none", "externalBinary": ["node"] },
+            "signature": { "publisher": "test", "status": "unsigned" }
+        });
+        if let Some(perms) = extra.get("permissions") {
+            for (k, v) in perms.as_object().unwrap() {
+                manifest["permissions"][k] = v.clone();
+            }
+        }
+        let manifest: PluginManifest = serde_json::from_value(manifest).unwrap();
+        manifest.validate().unwrap();
+        LoadedPlugin {
+            dir: dir.to_path_buf(),
+            manifest,
+        }
+    }
+
+    #[test]
+    fn entries_resolve_only_to_host_binaries_or_covered_node_scripts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host_dir, plug, project, runs) = (
+            tmp.path().join("bin"),
+            tmp.path().join("plug"),
+            tmp.path().join("project"),
+            tmp.path().join("runs"),
+        );
+        for dir in [&host_dir, &plug, &project] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let exe = format!("eda{}", std::env::consts::EXE_SUFFIX);
+        fs::write(host_dir.join(&exe), "").unwrap();
+        fs::write(host_dir.join("node.exe"), "").unwrap();
+        fs::write(plug.join("main.mjs"), "").unwrap();
+        fs::write(plug.join("eda.exe"), "").unwrap();
+        let ctx = LaunchContext {
+            host_dir: host_dir.clone(),
+            node: Some(host_dir.join("node.exe")),
+            project_root: project.clone(),
+            runs_root: runs.clone(),
+        };
+
+        let spec = launch_spec(&plugin(&plug, "eda", json!({})), &ctx).unwrap();
+        assert_eq!(spec.program, host_dir.join(&exe));
+        assert!(spec.args.is_empty());
+        assert_eq!(spec.cwd, plain_path(&plug.canonicalize().unwrap()));
+        let err = |entry: &str, extra: Value, ctx: &LaunchContext| {
+            format!(
+                "{:#}",
+                launch_spec(&plugin(&plug, entry, extra), ctx).unwrap_err()
+            )
+        };
+        assert!(err("missing", json!({}), &ctx).contains("not found next to the host"));
+        let with_files = json!({ "files": ["main.mjs"] });
+        for entry in ["../bin/eda", "bin/eda", "eda.exe", "./eda", "eda.sh"] {
+            assert!(
+                err(entry, with_files.clone(), &ctx).contains("neither"),
+                "{entry}"
+            );
+        }
+
+        let spec = launch_spec(&plugin(&plug, "main.mjs", json!({})), &ctx).unwrap();
+        let args: Vec<String> = spec
+            .args
+            .iter()
+            .map(|a| a.to_string_lossy().into())
+            .collect();
+        assert_eq!(spec.program, host_dir.join("node.exe"));
+        assert_eq!(
+            args,
+            vec![
+                "--permission".to_owned(),
+                format!("--allow-fs-read={}", display_path(&spec.cwd)),
+                spec.cwd.join("main.mjs").to_string_lossy().into_owned(),
+            ]
+        );
+        let spec = launch_spec(
+            &plugin(
+                &plug,
+                "main.mjs",
+                json!({ "permissions": { "filesystem": "project-readonly", "output": "run-dir" } }),
+            ),
+            &ctx,
+        )
+        .unwrap();
+        let slug_runs = runs.join("test_probe");
+        assert_eq!(
+            spec.args[2..5],
+            [
+                grant("read", &project),
+                grant("read", &slug_runs),
+                grant("write", &slug_runs)
+            ]
+        );
+        assert!(slug_runs.is_dir());
+
+        let workcopy = json!({ "permissions": { "filesystem": "workcopy-only" } });
+        assert!(err("main.mjs", workcopy, &ctx).contains("not supported"));
+        let other = json!({ "files": ["eda.exe"] });
+        assert!(err("main.mjs", other, &ctx).contains("not listed in files"));
+        let no_node = json!({ "permissions": { "externalBinary": [] } });
+        assert!(err("main.mjs", no_node, &ctx).contains("externalBinary"));
+        let nodeless = LaunchContext {
+            node: None,
+            ..ctx.clone()
+        };
+        assert!(err("main.mjs", json!({}), &nodeless).contains("needs Node"));
+        let relative = LaunchContext {
+            node: Some(PathBuf::from("node.exe")),
+            ..ctx.clone()
+        };
+        assert!(err("main.mjs", json!({}), &relative).contains("absolute"));
+        // A planted junction must not turn the run-dir write grant into a grant elsewhere.
+        let linked_runs = tmp.path().join("linked-runs");
+        fs::create_dir_all(&linked_runs).unwrap();
+        let link = linked_runs.join("test_probe");
+        #[cfg(windows)]
+        let linked = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&project)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        #[cfg(not(windows))]
+        let linked = std::os::unix::fs::symlink(&project, &link).is_ok();
+        assert!(linked, "could not create a directory link for the test");
+        let planted = LaunchContext {
+            runs_root: linked_runs,
+            ..ctx.clone()
+        };
+        let run_dir = json!({ "permissions": { "output": "run-dir" } });
+        assert!(err("main.mjs", run_dir, &planted).contains("symlinked"));
+        let tampered = plugin(&plug, "main.mjs", json!({}));
+        fs::write(plug.join("main.mjs"), "evil()").unwrap();
+        assert!(format!("{:#}", launch_spec(&tampered, &ctx).unwrap_err()).contains("mismatch"));
+    }
+
+    #[test]
+    fn node_entries_run_under_the_permission_model() {
+        let Some(node) = node_with_permission() else {
+            eprintln!("skipped: needs node 22.13+ on PATH");
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let (plug, project, runs, outside) = (
+            tmp.path().join("plug"),
+            tmp.path().join("project"),
+            tmp.path().join("runs"),
+            tmp.path().join("outside"),
+        );
+        for dir in [&plug, &project, &outside] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(
+            plug.join("main.mjs"),
+            r#"import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+const attempt = (f) => { try { f(); return 'ok'; } catch (e) { return e.code || String(e); } };
+const { read, write } = JSON.parse(process.argv[2]);
+console.log(JSON.stringify({
+  read: read.map((p) => attempt(() => fs.readFileSync(p))),
+  write: write.map((p) => attempt(() => fs.writeFileSync(p, 'x'))),
+  spawn: attempt(() => execFileSync(process.execPath, ['-e', '1'])),
+}));
+"#,
+        )
+        .unwrap();
+        fs::write(project.join("design.txt"), "x").unwrap();
+        fs::write(outside.join("secret.txt"), "x").unwrap();
+        let loaded = plugin(
+            &plug,
+            "main.mjs",
+            json!({ "permissions": { "filesystem": "project-readonly", "output": "run-dir" } }),
+        );
+        let ctx = LaunchContext {
+            host_dir: tmp.path().to_path_buf(),
+            node: Some(node),
+            project_root: project.clone(),
+            runs_root: runs.clone(),
+        };
+        let spec = launch_spec(&loaded, &ctx).unwrap();
+        let p = |path: PathBuf| path.to_string_lossy().into_owned();
+        let probe = json!({
+            "read": [p(plug.join("main.mjs")), p(project.join("design.txt")), p(outside.join("secret.txt"))],
+            "write": [p(runs.join("test_probe/out.txt")), p(project.join("design.txt")), p(plug.join("main.mjs"))],
+        });
+        let out = Command::new(&spec.program)
+            .args(&spec.args)
+            .arg(probe.to_string())
+            .current_dir(&spec.cwd)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let seen: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(seen["read"], json!(["ok", "ok", "ERR_ACCESS_DENIED"]));
+        assert_eq!(
+            seen["write"],
+            json!(["ok", "ERR_ACCESS_DENIED", "ERR_ACCESS_DENIED"])
+        );
+        assert_eq!(seen["spawn"], "ERR_ACCESS_DENIED");
+    }
+}

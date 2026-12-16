@@ -20,6 +20,8 @@ cargo test --locked -p nexteda-host --lib runs
 cargo test --locked -p nexteda-host --test mcp_stdio run_files
 # 进程插件的环境清理、工作目录、进程树回收（宿主拉起进程插件；PATH 上要有 node，没有就跳过）：
 cargo test --locked -p nexteda-host --lib plugin_process
+# 进程插件入口解析与 Node --permission 授权（PATH 上要有 node 22.13+，没有就跳过）：
+cargo test --locked -p nexteda-host --lib plugin_launch
 node --test plugins/eda-jlceda/tests/single_units.cjs
 ```
 

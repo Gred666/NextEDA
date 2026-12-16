@@ -94,9 +94,7 @@ pub fn allocate_run_dir(runs_root: &Path, manifest: &PluginManifest) -> Result<R
         manifest.id
     );
     let slug = plugin_tool_slug(&manifest.id)?;
-    ensure_real_dir(runs_root)?;
-    let plugin_runs = runs_root.join(&slug);
-    ensure_real_dir(&plugin_runs)?;
+    let plugin_runs = plugin_runs_dir(runs_root, &slug)?;
     let run_id = new_run_id()?;
     let path = plugin_runs.join(&run_id);
     fs::create_dir(&path).with_context(|| format!("create run directory {}", path.display()))?;
@@ -107,6 +105,15 @@ pub fn allocate_run_dir(runs_root: &Path, manifest: &PluginManifest) -> Result<R
         run_id,
         path,
     })
+}
+
+/// `runs/<pluginSlug>/`, created if missing; refuses a link or junction at either level, since a
+/// Node plugin is granted write access to this directory.
+pub(crate) fn plugin_runs_dir(runs_root: &Path, slug: &str) -> Result<PathBuf> {
+    ensure_real_dir(runs_root)?;
+    let plugin_runs = runs_root.join(slug);
+    ensure_real_dir(&plugin_runs)?;
+    Ok(plugin_runs)
 }
 
 /// Append the run index link, up to [`MAX_RUN_LINKS`] file links, and a warning about rejected

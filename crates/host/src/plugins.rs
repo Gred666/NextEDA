@@ -423,7 +423,7 @@ fn read_pin_file(pin_path: &Path) -> Result<PinFile> {
     }
 }
 
-fn verify_regular_plugin_file(plugin_dir: &Path, rel: &str) -> Result<PathBuf> {
+pub(crate) fn verify_regular_plugin_file(plugin_dir: &Path, rel: &str) -> Result<PathBuf> {
     ensure_safe_relative(rel)?;
     let mut cursor = plugin_dir.to_path_buf();
     for comp in Path::new(rel).components() {

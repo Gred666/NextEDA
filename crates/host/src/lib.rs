@@ -11,6 +11,7 @@
 pub mod bundle;
 pub mod confirm;
 pub mod mcp;
+pub mod plugin_launch;
 pub mod plugin_process;
 pub mod plugins;
 pub mod runs;
