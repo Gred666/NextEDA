@@ -1,9 +1,10 @@
 mod fixtures;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use fixtures::MockCli;
 use nexteda_eda_jlceda::{
-    Adapter, Capability, CapabilityState, CompatibilityStatus, ScanTransport,
+    Adapter, AdapterError, AdapterOperation, Capability, CapabilityState, Change,
+    CompatibilityStatus, ScanTransport,
 };
 use std::path::PathBuf;
 
@@ -193,6 +194,69 @@ fn drift_outside_the_core_degrades_only_that_capability() -> Result<()> {
             && message.contains("DMT_EditorControl.openDocument"),
         "{message}"
     );
+    Ok(())
+}
+
+#[test]
+fn degraded_entry_points_refuse_before_any_editor_call() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let mock = MockCli::build(&root, "4.1.124.compat01")?;
+    // One method only each capability's script calls; the core scripts are untouched.
+    mock.answer_with(|baseline| {
+        for key in [
+            "DMT_Project.createProject",
+            "SCH_Drc.check",
+            "PCB_Document.importChanges",
+            "PCB_ManufactureData.getGerberFile",
+            "SCH_ManufactureData.getSvgFile",
+        ] {
+            baseline["signatures"][key]["isAsync"] = false.into();
+        }
+    })?;
+    let mut adapter = Adapter::connect(&root.join("state"), Some(&mock.exe))?;
+    assert_eq!(degraded(&adapter).len(), 5);
+    let workcopy = root.join("board_wc");
+    std::fs::create_dir_all(&workcopy)?;
+    std::fs::write(workcopy.join("board_wc.eprj3"), b"{}")?;
+    let project = adapter.open_workcopy(&workcopy.join("board_wc.eprj3"), None)?;
+    let out = root.join("out");
+    let change: Change =
+        serde_json::from_value(serde_json::json!({"kind":"Place","designator":"R1",
+        "part":{"supplier_refs":[{"supplier":"LCSC","part":"C25804"}]}}))?;
+
+    mock.clear_log()?;
+    let refusals = [
+        (AdapterOperation::Open, adapter.project_roots().err()),
+        (
+            AdapterOperation::Check,
+            adapter.check_design(&project).err(),
+        ),
+        (
+            AdapterOperation::Export,
+            adapter.export(&project, &out).err(),
+        ),
+        (
+            AdapterOperation::Render,
+            adapter.render_visuals(&project, &out).err(),
+        ),
+        (
+            AdapterOperation::Apply,
+            adapter.apply(project, &[change]).err(),
+        ),
+    ];
+    for (operation, error) in refusals {
+        let error = error.with_context(|| format!("{operation:?} was not refused"))?;
+        match error.downcast_ref::<AdapterError>() {
+            Some(AdapterError::Unsupported(failure)) => {
+                assert_eq!(failure.operation, operation, "{error:#}");
+            }
+            _ => panic!("{operation:?} must be refused as unsupported: {error:#}"),
+        }
+    }
+    // Refused before any editor session or journal entry: the mock saw no process at all.
+    assert_eq!(std::fs::read_to_string(root.join("calls.log"))?, "");
+    assert!(!out.exists());
     Ok(())
 }
 

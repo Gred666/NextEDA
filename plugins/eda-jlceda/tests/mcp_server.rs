@@ -676,22 +676,24 @@ fn a_degraded_capability_refuses_its_tools_before_opening_the_project() -> Resul
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
     let mock = fixtures::MockCli::build(&root, "4.1.124.compat01")?;
+    let workcopy = root.join("board_wc");
+    std::fs::create_dir_all(&workcopy)?;
+    let manifest = workcopy.join("board_wc.eprj3");
+    std::fs::write(&manifest, b"{}")?;
+    let manifest = manifest.to_string_lossy().into_owned();
+    let out = root.join("out").to_string_lossy().into_owned();
+    let place = json!([{"kind":"Place","designator":"R1",
+        "part":{"supplier_refs":[{"supplier":"LCSC","part":"C25804"}]}}]);
+
     // importChanges is called only by edit.js, getStackup only by check.js.
     mock.answer_with(|baseline| {
         let signatures = &mut baseline["signatures"];
         signatures["PCB_Document.importChanges"]["params"][1]["required"] = true.into();
         signatures["PCB_Layer.getStackup"]["isAsync"] = false.into();
     })?;
-    let workcopy = root.join("board_wc");
-    std::fs::create_dir_all(&workcopy)?;
-    let manifest = workcopy.join("board_wc.eprj3");
-    std::fs::write(&manifest, b"{}")?;
-    let manifest = manifest.to_string_lossy().into_owned();
-
     let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
     client.init()?;
     let probe = tool_ok(&mut client, "jlceda_probe", json!({}))?;
-    let capabilities = &probe["capabilities"];
     for (name, state) in [
         ("core_session", "available"),
         ("project_create", "available"),
@@ -700,49 +702,31 @@ fn a_degraded_capability_refuses_its_tools_before_opening_the_project() -> Resul
         ("export_mfg", "available"),
         ("render_visuals", "available"),
     ] {
-        assert_eq!(capabilities[name]["state"], state, "{name}: {probe}");
+        assert_eq!(
+            probe["capabilities"][name]["state"], state,
+            "{name}: {probe}"
+        );
     }
     assert_eq!(
-        capabilities["schematic_write"]["reasons"],
+        probe["capabilities"]["schematic_write"]["reasons"],
         json!(["signature changed: PCB_Document.importChanges"])
     );
-
-    let refusals = [
-        (
-            "jlceda_apply_changes",
-            json!({
-                "workcopyManifest": manifest,
-                "changes": [{"kind":"Place","designator":"R1","part":{"supplier_refs":[{"supplier":"LCSC","part":"C25804"}]}}],
-            }),
-            "schematic_write",
-        ),
-        (
-            "jlceda_check_design",
-            json!({ "workcopyManifest": manifest }),
-            "check_design",
-        ),
-    ];
-    for (tool, arguments, capability) in refusals {
-        mock.clear_log()?;
-        let resp = client.request(
-            "tools/call",
-            json!({ "name": tool, "arguments": arguments }),
-        )?;
-        let result = &resp["result"]["structuredContent"];
-        assert_eq!(resp["result"]["isError"], true, "{resp}");
-        assert_eq!(result["status"], "unsupported", "{resp}");
-        assert_eq!(result["doNotReplay"], false, "{resp}");
-        assert!(
-            result["message"]
-                .as_str()
-                .is_some_and(|m| m.contains(capability)),
-            "{resp}"
-        );
-        // Refused before any editor session: nothing opened, nothing dispatched.
-        assert_eq!(mock.count("open|")?, 0, "{tool}");
-        assert_eq!(mock.count("invoke|edit")? + mock.count("invoke|check")?, 0);
-    }
-
+    let apply = json!({ "workcopyManifest": manifest, "changes": place });
+    assert_refused(
+        &mut client,
+        &mock,
+        "jlceda_apply_changes",
+        apply,
+        "schematic_write",
+    )?;
+    let check = json!({ "workcopyManifest": manifest });
+    assert_refused(
+        &mut client,
+        &mock,
+        "jlceda_check_design",
+        check,
+        "check_design",
+    )?;
     // Tools that use only available capabilities keep working on the same build.
     mock.clear_log()?;
     let read = tool_ok(
@@ -755,9 +739,70 @@ fn a_degraded_capability_refuses_its_tools_before_opening_the_project() -> Resul
         json!(["check_design", "schematic_write"])
     );
     assert_eq!(mock.count("invoke|read")?, 1);
+    client.shutdown()?;
 
+    // A new server scans again; now only the export and render scripts drifted.
+    mock.answer_with(|baseline| {
+        for key in [
+            "PCB_ManufactureData.getGerberFile",
+            "SCH_ManufactureData.getSvgFile",
+        ] {
+            baseline["signatures"][key]["isAsync"] = false.into();
+        }
+    })?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+    let refusals = [
+        (
+            "jlceda_apply_changes",
+            json!({ "workcopyManifest": manifest, "changes": place, "renderDir": out }),
+            "render_visuals",
+        ),
+        (
+            "jlceda_export_manufacturing",
+            json!({ "workcopyManifest": manifest, "outputDir": out }),
+            "export_mfg",
+        ),
+        (
+            "jlceda_render_visuals",
+            json!({ "workcopyManifest": manifest, "outputDir": out }),
+            "render_visuals",
+        ),
+    ];
+    for (tool, arguments, capability) in refusals {
+        assert_refused(&mut client, &mock, tool, arguments, capability)?;
+    }
+    assert!(!Path::new(&out).exists());
     mock.set_mode("")?;
     client.shutdown()?;
+    Ok(())
+}
+
+/// The tool is refused as unsupported (safe to retry on another build) before any editor
+/// session opens, so nothing was read, journaled or dispatched.
+fn assert_refused(
+    client: &mut McpClient,
+    mock: &fixtures::MockCli,
+    tool: &str,
+    arguments: Value,
+    capability: &str,
+) -> Result<()> {
+    mock.clear_log()?;
+    let resp = client.request(
+        "tools/call",
+        json!({ "name": tool, "arguments": arguments }),
+    )?;
+    let result = &resp["result"]["structuredContent"];
+    assert_eq!(resp["result"]["isError"], true, "{resp}");
+    assert_eq!(result["status"], "unsupported", "{resp}");
+    assert_eq!(result["doNotReplay"], false, "{resp}");
+    assert!(
+        result["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with(&format!("{capability} is degraded"))),
+        "{tool}: {resp}"
+    );
+    assert_eq!(mock.count("open|")?, 0, "{tool} opened the project");
     Ok(())
 }
 
