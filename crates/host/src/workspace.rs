@@ -350,6 +350,11 @@ impl ReadonlyWorkspace {
         &self.cache_dir
     }
 
+    /// Plugin run directories live in the app cache too, never in the target project.
+    pub fn runs_dir(&self) -> PathBuf {
+        self.cache_dir.join("runs")
+    }
+
     /// Compute visible file SHA-256 fingerprints with `racy-clean` incremental caching (zero writes to `root`).
     pub fn fingerprints(&mut self) -> Result<BTreeMap<String, String>> {
         let (map, next_idx, dirty) = scan_fingerprints_incremental(
@@ -615,6 +620,10 @@ impl ManagedWorkspace {
 
     pub fn runtime_dir(&self) -> &Path {
         &self.runtime_dir
+    }
+
+    pub fn runs_dir(&self) -> PathBuf {
+        self.runtime_dir.join("runs")
     }
 
     pub fn state(&self) -> &WorkspaceState {
@@ -1317,6 +1326,14 @@ impl WorkspaceSession {
         match self {
             Self::Readonly(ws) => ws.pin_path(),
             Self::Managed(ws) => Ok(ws.pin_path()),
+        }
+    }
+
+    /// Root of the per-call plugin run directories (`runs/<slug>/<runId>/`).
+    pub fn runs_dir(&self) -> PathBuf {
+        match self {
+            Self::Readonly(ws) => ws.runs_dir(),
+            Self::Managed(ws) => ws.runs_dir(),
         }
     }
 

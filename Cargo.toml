@@ -13,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1"
+base64 = "0.23"
 getrandom = "0.4"
 rmcp = { version = "3.13", default-features = false, features = ["server", "transport-io", "request-state"] }
 serde = { version = "1", features = ["derive"] }

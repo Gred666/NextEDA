@@ -46,6 +46,7 @@
   "contentSha256": "e3aa3836bf1b989690396be168893cd5df53418f790391a3bcb65fc0a1dd2f4b",
   "permissions": {
     "filesystem": "project-readonly",
+    "output": "run-dir",
     "network": "none",
     "credentials": [],
     "externalBinary": [
