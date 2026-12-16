@@ -1,8 +1,38 @@
 import { contextBridge, ipcRenderer } from "electron";
+import {
+  AGENT_CONNECT_CHANNEL,
+  AGENT_PORT_CHANNEL,
+  AGENT_PORT_WINDOW_MESSAGE,
+  AGENT_RESTART_CHANNEL,
+  AGENT_STATE_CHANNEL,
+  type WorkerState,
+} from "../shared/agent-protocol";
 import { APP_INFO_CHANNEL, type NextedaBridge } from "../shared/bridge";
+
+// 预加载的 tsconfig 没有 dom 库；这里只用到 window.postMessage 一个函数
+interface PageWindow {
+  postMessage(message: unknown, targetOrigin: string, transfer: object[]): void;
+}
 
 const bridge: NextedaBridge = {
   appInfo: () => ipcRenderer.invoke(APP_INFO_CHANNEL),
+  agent: {
+    connect: () => ipcRenderer.send(AGENT_CONNECT_CHANNEL),
+    restart: () => ipcRenderer.invoke(AGENT_RESTART_CHANNEL),
+    onState(listener) {
+      const handler = (_event: unknown, state: WorkerState) => listener(state);
+      ipcRenderer.on(AGENT_STATE_CHANNEL, handler);
+      return () => {
+        ipcRenderer.off(AGENT_STATE_CHANNEL, handler);
+      };
+    },
+  },
 };
+
+// contextIsolation 下主进程的端口只到得了预加载这个世界；转进页面主世界要走 window.postMessage（Electron MessagePort 教程）。
+// 页面一侧要核对 event.source === window，只认这条
+ipcRenderer.on(AGENT_PORT_CHANNEL, (event) => {
+  (globalThis as unknown as PageWindow).postMessage({ channel: AGENT_PORT_WINDOW_MESSAGE }, "*", event.ports);
+});
 
 contextBridge.exposeInMainWorld("nexteda", bridge);

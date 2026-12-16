@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { BAD_PARAMS, MAX_INPUT_CHARS, ownPage, turnParams } from "./guard";
+import { MAX_INPUT_CHARS, MAX_TURN_ID_CHARS, ownPage, parseClientMessage } from "./guard";
 
 const PAGE = join(__dirname, "out", "renderer", "index.html");
 const PAGE_URL = pathToFileURL(PAGE).href;
@@ -25,18 +25,41 @@ describe("本应用的页面", () => {
   });
 });
 
-describe("turn/start 参数", () => {
-  it("类型不对回参数不对，多带的字段不透传", () => {
-    expect(turnParams({ threadId: "t", input: 42 })).toBe(BAD_PARAMS);
-    expect(turnParams(null)).toBe(BAD_PARAMS);
-    expect(turnParams({ threadId: "t", input: "hi", extra: 1 })).toEqual({ threadId: "t", input: "hi" });
+describe("端口消息", () => {
+  it("格式不对的丢掉，多带的字段不透传", () => {
+    expect(parseClientMessage(null)).toBeUndefined();
+    expect(parseClientMessage({ type: "turn/start", turnId: "t", input: 42 })).toBeUndefined();
+    expect(parseClientMessage({ type: "turn/start", turnId: "", input: "hi" })).toBeUndefined();
+    expect(
+      parseClientMessage({ type: "turn/start", turnId: "x".repeat(MAX_TURN_ID_CHARS + 1), input: "hi" }),
+    ).toBeUndefined();
+    expect(parseClientMessage({ type: "unknown", turnId: "t" })).toBeUndefined();
+    expect(parseClientMessage({ type: "turn/start", turnId: "t", input: "hi", extra: 1 })).toEqual({
+      type: "turn/start",
+      turnId: "t",
+      input: "hi",
+    });
+    expect(parseClientMessage({ type: "turn/cancel", turnId: "t", extra: 1 })).toEqual({
+      type: "turn/cancel",
+      turnId: "t",
+    });
   });
 
-  it("输入正好到上限放行，超一个字回输入太长", () => {
-    expect(turnParams({ threadId: "t", input: "字".repeat(MAX_INPUT_CHARS) })).toHaveProperty("input");
-    expect(turnParams({ threadId: "t", input: "字".repeat(MAX_INPUT_CHARS + 1) })).toEqual({
-      ok: false,
+  it("输入正好到上限放行，超一个字或全是空白退回并带原因", () => {
+    expect(
+      parseClientMessage({ type: "turn/start", turnId: "t", input: "字".repeat(MAX_INPUT_CHARS) }),
+    ).toHaveProperty("input");
+    expect(
+      parseClientMessage({ type: "turn/start", turnId: "t", input: "字".repeat(MAX_INPUT_CHARS + 1) }),
+    ).toEqual({
+      type: "turn/rejected",
+      turnId: "t",
       reason: `输入太长：超过 ${MAX_INPUT_CHARS} 个字`,
+    });
+    expect(parseClientMessage({ type: "turn/start", turnId: "t", input: " \n " })).toEqual({
+      type: "turn/rejected",
+      turnId: "t",
+      reason: "输入是空的",
     });
   });
 });

@@ -92,3 +92,19 @@ e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再
 
 做法：给 mock 加一个确定的状态，而不是加重试或放宽断言。输入带「卡」字时，mock 把条目流出一半后停 60 s（可被取消打断），测试等到半截文字出现再点取消，取消必然落在流式当中。改后整套连跑 5 次都过。以后测「某个状态期间的操作」，都先让 mock 停在那个状态。
 
+
+## `AbortSignal` 传不过 `postMessage`，对面收到的是 `{}`（2026-12-16）
+
+#229 的 issue 写「经 MessagePort 推送 `AbortSignal`」。实测 Electron 45.6.1：`utilityProcess` 的 `child.postMessage({ signal })` 不报错，Worker 里收到的 `signal` 是空对象，`instanceof AbortSignal` 为 `false`，调用方以为传过去了、实际取消永远不会发生。做法：取消是一条 `turn/cancel` 消息，由 Worker 自己持有 `AbortController`；`agent-session.test.ts` 和 `e2e/agent-worker.spec.ts` 的取消用例守着（网关侧要看到连接被断开）。
+
+## 主进程多入口构建：共用模块落在哪个入口，另一个入口就得 `require` 它（2026-12-16）
+
+主进程构建两个入口（窗口 `index`、Agent Worker `agent-worker`），它们共用 `shared/agent-protocol.ts` 和 `guard.ts`。不处理时，共用模块落进 `agent-worker.js`，`index.js` 里多了一行 `require("./agent-worker.js")`：主进程启动就把 4.6 MB 的 Worker 包（含整个运行时）加载并**当场执行**，Agent 又跑回主进程里，还因为没有 `process.parentPort` 当场抛错、应用起不来（实测，4 条 e2e 全部超时）。做法：`electron.vite.config.ts` 的 `output.codeSplitting.groups` 把 `src/shared`、`guard` 单独分成 `shared` 块（`advancedChunks` 同效，但 rolldown 提示已弃用）。`e2e/agent-worker.spec.ts` 读 `out/main/index.js` 断言没有 `require("./agent-worker`，去掉分块配置时这条失败。
+
+## 构建器会解析字面量 `require("./x.js")`（2026-12-16）
+
+临时在主进程里 `require("./agent-worker.js")` 做对照时，rolldown 报 `UNRESOLVED_IMPORT`：它按源码路径找，不认构建产物的文件名。要动态加载产物，传变量（`require(WORKER_PATH)`）。
+
+## fuses 关了 `--inspect`，Playwright 的 `electron.launch` 起不来（2026-12-16）
+
+用 `@electron/fuses` 把 `RunAsNode`、`EnableNodeOptionsEnvironmentVariable`、`EnableNodeCliInspectArguments` 关掉（同 `electron-builder.yml`）的 `electron.exe` 副本，`electron.launch({ executablePath })` 跑 4 条 Agent Worker 用例全部 30 s 超时。原因按现象推断为 Playwright 靠 `--inspect` 接主进程，没有抓它的启动参数验证。验证关了 fuses 的包，改用 `--remote-debugging-port=<端口>` 启动，`chromium.connectOverCDP` 连页面，只能看页面一侧（主进程的 `app.evaluate` 不可用），杀 Worker 要先用系统工具找到 utility 进程的 pid。这条路径上 `utilityProcess` 的 fork、MessagePort 往返、密钥不外泄、重启都实测正常（也包含把应用打成 `resources/app.asar` 放进副本里跑）。

@@ -1,0 +1,111 @@
+// 本机假的 Anthropic 网关：说真的 SSE 协议，官方 SDK 照常往返。按最后一句用户话的内容决定怎么回：
+//   含「慢」：每 40 ms 吐一个字，吐不完，用来测中途取消；其余：回「收到：」加原话，分三段吐。
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+
+export interface Gateway {
+  url: string;
+  /** 收到的请求（解析过的 JSON 体） */
+  requests: { apiKey: string | undefined; body: { messages: { role: string; content: unknown }[] } }[];
+  /** 慢回复里，客户端中途断开的次数 */
+  aborted: () => number;
+  close(): Promise<void>;
+}
+
+/** SDK 把密钥放在 x-api-key 或 Authorization: Bearer，两种都收 */
+function credentialOf(req: IncomingMessage): string | undefined {
+  const key = req.headers["x-api-key"];
+  if (typeof key === "string") return key;
+  return req.headers.authorization?.replace(/^Bearer /i, "");
+}
+
+const sse = (event: string, data: object) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+
+function lastUserText(body: Gateway["requests"][number]["body"]): string {
+  const last = [...body.messages].reverse().find((m) => m.role === "user");
+  const content = last?.content;
+  if (typeof content === "string") return content;
+  return Array.isArray(content)
+    ? content.map((b: { type?: string; text?: string }) => (b.type === "text" ? b.text : "")).join("")
+    : "";
+}
+
+export async function startGateway(): Promise<Gateway> {
+  const requests: Gateway["requests"] = [];
+  let aborted = 0;
+  const server: Server = createServer((req: IncomingMessage, res) => {
+    let raw = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk) => {
+      raw += chunk;
+    });
+    req.on("end", async () => {
+      const body = JSON.parse(raw || "{}");
+      requests.push({ apiKey: credentialOf(req), body });
+      const slow = lastUserText(body).includes("慢");
+      let closed = false;
+      res.on("close", () => {
+        if (!res.writableEnded) {
+          closed = true;
+          if (slow) aborted++;
+        }
+      });
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(
+        sse("message_start", {
+          type: "message_start",
+          message: {
+            id: "msg_1",
+            type: "message",
+            role: "assistant",
+            model: "gateway-test",
+            content: [],
+            stop_reason: null,
+            stop_sequence: null,
+            usage: { input_tokens: 10, output_tokens: 1 },
+          },
+        }),
+      );
+      res.write(
+        sse("content_block_start", {
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "text", text: "" },
+        }),
+      );
+      const pieces = slow ? Array.from({ length: 600 }, () => "字") : ["收到：", lastUserText(body), "。"];
+      for (const text of pieces) {
+        if (closed) return;
+        res.write(
+          sse("content_block_delta", {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text },
+          }),
+        );
+        await new Promise((r) => setTimeout(r, slow ? 40 : 5));
+      }
+      res.write(sse("content_block_stop", { type: "content_block_stop", index: 0 }));
+      res.write(
+        sse("message_delta", {
+          type: "message_delta",
+          delta: { stop_reason: "end_turn", stop_sequence: null },
+          usage: { output_tokens: 5 },
+        }),
+      );
+      res.end(sse("message_stop", { type: "message_stop" }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    requests,
+    aborted: () => aborted,
+    close: () =>
+      new Promise((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}

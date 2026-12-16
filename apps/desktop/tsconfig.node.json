@@ -9,14 +9,15 @@
     "noUncheckedIndexedAccess": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
-    "noEmit": true
+    "noEmit": true,
+    "paths": { "@nexteda/agent-runtime": ["../../packages/agent-runtime/src/index.ts"] }
   },
   "include": [
     "electron.vite.config.ts",
     "vitest.config.mts",
     "playwright.config.ts",
     "src/main",
-    "src/mock-core",
+    "src/worker",
     "src/preload",
     "src/shared",
     "e2e"

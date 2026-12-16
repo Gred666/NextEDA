@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "electron-vite";
 import type { Plugin } from "vite";
@@ -21,8 +22,28 @@ function cspOnBuild(): Plugin {
   };
 }
 
+// 主进程构建两个入口：窗口（index）和 Agent Worker（agent-worker）。Worker 把 packages/agent-runtime 连同官方 SDK
+// 打进自己这一个文件：安装包里只带 out/**，不用处理 pnpm 的 node_modules 链接。运行时包直接用源码（JIT 内部包），
+// 不依赖它的 dist，也就没有构建顺序（docs/桌面端.md「打包」）
 export default defineConfig({
-  main: {},
+  main: {
+    resolve: {
+      alias: { "@nexteda/agent-runtime": resolve(__dirname, "../../packages/agent-runtime/src/index.ts") },
+    },
+    build: {
+      rollupOptions: {
+        input: {
+          index: resolve(__dirname, "src/main/index.ts"),
+          "agent-worker": resolve(__dirname, "src/worker/agent-worker.ts"),
+        },
+        // 两个入口共用的小模块单独成块。不分出来的话，共用模块落进 agent-worker.js，窗口入口就得 require 它，
+        // 主进程启动时把 4 MB 的 Worker 包连同整个运行时都加载一遍
+        output: {
+          codeSplitting: { groups: [{ name: "shared", test: /src[\\/](shared|main[\\/]guard)/ }] },
+        },
+      },
+    },
+  },
   preload: {},
   renderer: { plugins: [react(), cspOnBuild()] },
 });

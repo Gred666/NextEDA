@@ -1,5 +1,6 @@
-// 主进程对渲染层的把关：哪个页面算自己的、传来的参数怎么核对。纯函数，不碰 electron，好单测。
+// 对渲染层的把关：哪个页面算自己的、传来的消息怎么核对（主进程和 Agent Worker 都用）。纯函数，不碰 electron，好单测。
 import { pathToFileURL } from "node:url";
+import type { ClientMessage } from "../shared/agent-protocol";
 
 /** 请求是否来自本应用的页面：开发时只认开发服务器同源；否则只认自己的 index.html（去掉 `?`、`#` 后整串比对） */
 export function ownPage(pagePath: string, devUrl: string | undefined): (url: string | undefined) => boolean {
@@ -15,10 +16,10 @@ export function ownPage(pagePath: string, devUrl: string | undefined): (url: str
   };
 }
 
-export const BAD_PARAMS = { ok: false, reason: "参数不对" } as const;
 // 一轮输入的上限。JSON 转义最坏 6 字节一个字（控制字符写成 \u00XX），100 万字转义后约 6 MB，
 // 仍在会话单行上限 16 MiB（session.ts 的 MAX_LINE_BYTES）之内；正常对话远小于此
 export const MAX_INPUT_CHARS = 1_000_000;
+export const MAX_TURN_ID_CHARS = 64;
 
 export const isText = (value: unknown): value is string => typeof value === "string";
 
@@ -30,13 +31,30 @@ export function fields<K extends string>(value: unknown, keys: readonly K[]): Re
   return Object.fromEntries(keys.map((k) => [k, record[k]])) as Record<K, string>;
 }
 
-/** `turn/start` 的参数：核对类型和输入长度 */
-export function turnParams(
-  value: unknown,
-): { threadId: string; input: string } | { ok: false; reason: string } {
-  const p = fields(value, ["threadId", "input"]);
-  if (!p) return BAD_PARAMS;
-  if (p.input.length > MAX_INPUT_CHARS)
-    return { ok: false, reason: `输入太长：超过 ${MAX_INPUT_CHARS} 个字` };
-  return p;
+/** 一轮开始的请求格式没问题但内容不能收：要回一句原因，渲染层才不会一直等 `turn/end` */
+export interface RejectedTurn {
+  type: "turn/rejected";
+  turnId: string;
+  reason: string;
 }
+
+/** 端口上收到的消息：核对类型、编号和输入长度；不认识的返回 undefined，多带的字段不透传 */
+export function parseClientMessage(value: unknown): ClientMessage | RejectedTurn | undefined {
+  const type = isText((value as { type?: unknown } | null)?.type) ? (value as { type: string }).type : "";
+  if (type === "turn/cancel") {
+    const p = fields(value, ["turnId"]);
+    return p && validTurnId(p.turnId) ? { type, turnId: p.turnId } : undefined;
+  }
+  if (type === "turn/start") {
+    const p = fields(value, ["turnId", "input"]);
+    if (!p || !validTurnId(p.turnId)) return undefined;
+    if (p.input.length > MAX_INPUT_CHARS) {
+      return { type: "turn/rejected", turnId: p.turnId, reason: `输入太长：超过 ${MAX_INPUT_CHARS} 个字` };
+    }
+    if (p.input.trim() === "") return { type: "turn/rejected", turnId: p.turnId, reason: "输入是空的" };
+    return { type, turnId: p.turnId, input: p.input };
+  }
+  return undefined;
+}
+
+const validTurnId = (id: string) => id.length > 0 && id.length <= MAX_TURN_ID_CHARS;

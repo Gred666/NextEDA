@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - apps/desktop/**
+      # Worker 把运行时源码打进自己的包，运行时的类型错误会传到桌面端
+      - packages/agent-runtime/**
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
@@ -12,6 +14,8 @@ on:
     branches: [main]
     paths:
       - apps/desktop/**
+      # Worker 把运行时源码打进自己的包，运行时的类型错误会传到桌面端
+      - packages/agent-runtime/**
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
