@@ -12,9 +12,9 @@ const probe = () => ({
 });
 const tools = {
   probe,
-  // A grandchild that keeps `dir` as its working directory and bumps `dir/beat` every 50 ms.
+  // A grandchild that keeps `dir` as its working directory and appends a byte to `dir/beat` every 50 ms.
   spawn_beater: ({ dir }) => {
-    const code = "const fs=require('fs');let n=0;setInterval(()=>fs.writeFileSync('beat',String(++n)),50)";
+    const code = "const fs=require('fs');setInterval(()=>fs.appendFileSync('beat','.'),50)";
     const child = spawn(process.execPath, ['-e', code], { cwd: dir, stdio: 'ignore' });
     return { pid: child.pid };
   },

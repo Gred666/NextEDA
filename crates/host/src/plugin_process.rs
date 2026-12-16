@@ -389,11 +389,9 @@ mod tests {
         process.peer().call_tool(params).await.unwrap()
     }
 
+    /// Appends only, so a read never sees a half-written counter.
     fn beats(dir: &Path) -> u64 {
-        fs::read_to_string(dir.join("beat"))
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(0)
+        fs::metadata(dir.join("beat")).map_or(0, |m| m.len())
     }
 
     /// Wait (up to 10 s on a loaded machine) for the first beat.
@@ -473,7 +471,11 @@ mod tests {
                 // The plugin ignores EOF too, so only ending the tree stops it.
                 call(&process, "ignore_eof", json!({})).await;
                 first_beat(&workcopy).await;
-                assert!(beating(&workcopy).await, "grandchild stopped by itself");
+                assert!(
+                    beating(&workcopy).await,
+                    "grandchild stopped by itself (graceful={graceful}, beats={})",
+                    beats(&workcopy)
+                );
                 #[cfg(windows)]
                 assert!(fs::remove_dir_all(&workcopy).is_err(), "cwd was not locked");
                 if graceful {
@@ -482,7 +484,10 @@ mod tests {
                     drop(process);
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
-                assert!(!beating(&workcopy).await, "grandchild outlived its plugin");
+                assert!(
+                    !beating(&workcopy).await,
+                    "grandchild outlived its plugin (graceful={graceful})"
+                );
                 fs::remove_dir_all(&workcopy).unwrap();
             }
         });
@@ -508,7 +513,7 @@ mod tests {
             assert!(process.exit_status().unwrap().contains('3'));
 
             // Never answers initialize; keeps beating until something ends it.
-            let beat = "const fs=require('fs');let n=0;setInterval(()=>fs.writeFileSync('beat',String(++n)),50)";
+            let beat = "const fs=require('fs');setInterval(()=>fs.appendFileSync('beat','.'),50)";
             let err = PluginProcess::start(
                 "silent",
                 &node,
