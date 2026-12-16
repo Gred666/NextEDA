@@ -394,8 +394,9 @@ fn percent_decode(segment: &str) -> Result<String> {
     while i < bytes.len() {
         if bytes[i] == b'%' {
             let hex = bytes.get(i + 1..i + 3).context("truncated escape")?;
-            let hex = std::str::from_utf8(hex)?;
-            out.push(u8::from_str_radix(hex, 16).context("bad escape")?);
+            // `from_str_radix` alone would also take a sign, as in `%+F`.
+            ensure!(hex.iter().all(u8::is_ascii_hexdigit), "bad escape");
+            out.push(u8::from_str_radix(std::str::from_utf8(hex)?, 16)?);
             i += 3;
         } else {
             out.push(bytes[i]);
@@ -590,6 +591,8 @@ mod tests {
                 "{bad} must be rejected"
             );
         }
+        assert_eq!(percent_decode("%41%e5%bc%95")?, "A引");
+        assert!(percent_decode("%+F").is_err(), "a sign is not a hex digit");
         Ok(())
     }
 
