@@ -12,10 +12,10 @@ export const AGENT_RESTART_CHANNEL = "agent:restart";
 /** 预加载把端口转进页面主世界时用的 window 消息名 */
 export const AGENT_PORT_WINDOW_MESSAGE = "nexteda:agent-port";
 
-export type WorkerState =
-  | { phase: "starting" }
-  | { phase: "ready" }
-  | { phase: "crashed"; reason: string };
+export type WorkerState = { phase: "starting" } | { phase: "ready" } | { phase: "crashed"; reason: string };
+
+/** Worker 从这个环境变量读配置：fork 的 env 是同步给的，不用等握手 */
+export const WORKER_CONFIG_ENV = "NEXTEDA_WORKER_CONFIG";
 
 /** 主进程交给 Worker 的配置，不含任何密钥：密钥只在 Worker 自己的进程环境里 */
 export interface WorkerConfig {

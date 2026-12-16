@@ -28,9 +28,14 @@ test("安全默认、最小预加载桥、CSP 挡外网、渲染 v2 看板与右
 
   const surface = await page.evaluate(() => ({
     bridge: Object.keys((globalThis as unknown as { nexteda: object }).nexteda),
+    agent: Object.keys((globalThis as unknown as { nexteda: { agent: object } }).nexteda.agent).sort(),
     require: typeof (globalThis as { require?: unknown }).require,
   }));
-  expect(surface).toEqual({ bridge: ["appInfo"], require: "undefined" });
+  expect(surface).toEqual({
+    bridge: ["appInfo", "agent"],
+    agent: ["connect", "onState", "restart"],
+    require: "undefined",
+  });
 
   const csp = await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute("content");
   expect(csp).toContain("connect-src 'none'");

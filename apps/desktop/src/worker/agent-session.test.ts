@@ -1,0 +1,131 @@
+import type { AgentEvent } from "@nexteda/agent-runtime";
+import { describe, expect, it } from "vitest";
+import type { ServerMessage } from "../shared/agent-protocol";
+import { AgentSession, type SessionAgent, secretRedactor, toTurnEvent, transcriptOf } from "./agent-session";
+
+/** 假 Agent：runTurn 由测试控制何时结束，并能发事件 */
+function setup(redact = (t: string) => t) {
+  const sent: ServerMessage[] = [];
+  let emit: (e: AgentEvent) => void = () => {};
+  const turns: { signal: AbortSignal; finish: () => void; fail: (e: unknown) => void }[] = [];
+  const agent: SessionAgent = {
+    runTurn: (_text, _images, { signal }) =>
+      new Promise((resolve, reject) => {
+        turns.push({ signal, finish: () => resolve(undefined), fail: reject });
+        signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      }),
+    transcript: () => [{ role: "user", text: "旧的一句" }],
+  };
+  const session = new AgentSession(
+    (onEvent) => {
+      emit = onEvent;
+      return agent;
+    },
+    (m) => sent.push(m),
+    redact,
+  );
+  return { session, sent, turns, emit: (e: AgentEvent) => emit(e) };
+}
+
+const start = (turnId: string) => ({ type: "turn/start", turnId, input: "你好" });
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+describe("AgentSession", () => {
+  it("把主程的文字和工具事件带上 turnId 发出，结束发 done", async () => {
+    const { session, sent, turns, emit } = setup();
+    session.handle(start("t1"));
+    emit({ type: "text_delta", role: "lead", text: "你" });
+    emit({ type: "tool_called", role: "lead", name: "workspace_status", args: {} });
+    turns[0]?.finish();
+    await tick();
+    expect(sent).toEqual([
+      { type: "turn/event", turnId: "t1", event: { kind: "text", text: "你" } },
+      { type: "turn/event", turnId: "t1", event: { kind: "tool", name: "workspace_status" } },
+      { type: "turn/end", turnId: "t1", outcome: "done" },
+    ]);
+  });
+
+  it("子 Agent 的文字不进主对话", () => {
+    expect(toTurnEvent({ type: "text_delta", role: "reviewer", text: "x" })).toBeUndefined();
+  });
+
+  it("cancel 触发 AbortSignal，结果是 aborted 而不是 failed", async () => {
+    const { session, sent, turns } = setup();
+    session.handle(start("t1"));
+    session.handle({ type: "turn/cancel", turnId: "other" });
+    expect(turns[0]?.signal.aborted).toBe(false);
+    session.handle({ type: "turn/cancel", turnId: "t1" });
+    expect(turns[0]?.signal.aborted).toBe(true);
+    await tick();
+    expect(sent).toEqual([{ type: "turn/end", turnId: "t1", outcome: "aborted" }]);
+  });
+
+  it("出错时回 failed，错误文字先抹掉密钥", async () => {
+    const { session, sent, turns } = setup(secretRedactor({ ANTHROPIC_API_KEY: "sk-ant-12345678" }));
+    session.handle(start("t1"));
+    turns[0]?.fail(new Error("401 invalid x-api-key sk-ant-12345678"));
+    await tick();
+    expect(sent).toEqual([
+      { type: "turn/end", turnId: "t1", outcome: "failed", message: "401 invalid x-api-key [已隐藏]" },
+    ]);
+  });
+
+  it("上一轮没结束时再开一轮：新的直接 failed，旧的不受影响", async () => {
+    const { session, sent, turns } = setup();
+    session.handle(start("t1"));
+    session.handle(start("t2"));
+    await tick();
+    expect(sent).toEqual([{ type: "turn/end", turnId: "t2", outcome: "failed", message: "上一轮还没结束" }]);
+    turns[0]?.finish();
+    await tick();
+    expect(sent.at(-1)).toEqual({ type: "turn/end", turnId: "t1", outcome: "done" });
+    session.handle(start("t3"));
+    expect(turns).toHaveLength(2);
+  });
+
+  it("被拒的输入回 failed 和原因，渲染层不会一直等", () => {
+    const { session, sent, turns } = setup();
+    session.handle({ type: "turn/start", turnId: "t1", input: "   " });
+    expect(sent).toEqual([{ type: "turn/end", turnId: "t1", outcome: "failed", message: "输入是空的" }]);
+    expect(turns).toHaveLength(0);
+  });
+
+  it("乱七八糟的消息直接丢", () => {
+    const { session, sent } = setup();
+    session.handle(undefined);
+    session.handle("turn/start");
+    session.handle({ type: "turn/start" });
+    expect(sent).toEqual([]);
+  });
+
+  it("hello 带上已有对话", () => {
+    expect(setup().session.hello()).toEqual({
+      type: "hello",
+      transcript: [{ role: "user", text: "旧的一句" }],
+    });
+  });
+});
+
+describe("对话文本与密钥抹除", () => {
+  it("transcriptOf 只取文字，跳过工具往返和空消息", () => {
+    expect(
+      transcriptOf([
+        { role: "user", blocks: [{ type: "text", text: "查一下" }] },
+        { role: "assistant", blocks: [{ type: "tool_call" }, { type: "text", text: "好的" }] },
+        { role: "user", blocks: [{ type: "tool_result" }] },
+      ]),
+    ).toEqual([
+      { role: "user", text: "查一下" },
+      { role: "assistant", text: "好的" },
+    ]);
+  });
+
+  it("只抹名字像密钥且够长的值", () => {
+    const redact = secretRedactor({
+      ANTHROPIC_API_KEY: "sk-ant-12345678",
+      PATH: "C:/bin;C:/other",
+      SHORT_KEY: "abc",
+    });
+    expect(redact("key=sk-ant-12345678, abc, C:/bin;C:/other")).toBe("key=[已隐藏], abc, C:/bin;C:/other");
+  });
+});

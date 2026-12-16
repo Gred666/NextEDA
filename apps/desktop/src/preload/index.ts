@@ -9,6 +9,11 @@ import {
 } from "../shared/agent-protocol";
 import { APP_INFO_CHANNEL, type NextedaBridge } from "../shared/bridge";
 
+// 预加载的 tsconfig 没有 dom 库；这里只用到 window.postMessage 一个函数
+interface PageWindow {
+  postMessage(message: unknown, targetOrigin: string, transfer: object[]): void;
+}
+
 const bridge: NextedaBridge = {
   appInfo: () => ipcRenderer.invoke(APP_INFO_CHANNEL),
   agent: {
@@ -27,7 +32,7 @@ const bridge: NextedaBridge = {
 // contextIsolation 下主进程的端口只到得了预加载这个世界；转进页面主世界要走 window.postMessage（Electron MessagePort 教程）。
 // 页面一侧要核对 event.source === window，只认这条
 ipcRenderer.on(AGENT_PORT_CHANNEL, (event) => {
-  window.postMessage({ channel: AGENT_PORT_WINDOW_MESSAGE }, "*", event.ports);
+  (globalThis as unknown as PageWindow).postMessage({ channel: AGENT_PORT_WINDOW_MESSAGE }, "*", event.ports);
 });
 
 contextBridge.exposeInMainWorld("nexteda", bridge);

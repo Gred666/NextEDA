@@ -36,6 +36,11 @@ export default defineConfig({
           index: resolve(__dirname, "src/main/index.ts"),
           "agent-worker": resolve(__dirname, "src/worker/agent-worker.ts"),
         },
+        // 两个入口共用的小模块单独成块。不分出来的话，共用模块落进 agent-worker.js，窗口入口就得 require 它，
+        // 主进程启动时把 4 MB 的 Worker 包连同整个运行时都加载一遍
+        output: {
+          codeSplitting: { groups: [{ name: "shared", test: /src[\\/](shared|main[\\/]guard)/ }] },
+        },
       },
     },
   },
