@@ -5,7 +5,9 @@
 
 use crate::bundle::{BundleExportOptions, export_bundle};
 use crate::confirm::{self, HumanConfirmer, Refusal};
-use crate::plugins::{LoadedPlugin, McpToolDescriptor, load_plugins, verify_or_pin_plugin_tools};
+use crate::plugins::{
+    LoadedPlugin, McpToolDescriptor, commit_tool_pin, load_plugins, plan_tool_pin,
+};
 use crate::workspace::{
     DEFAULT_LIST_MAX_ENTRIES, DEFAULT_READ_MAX_BYTES, EvidenceInput, MAX_LIST_ENTRIES,
     MAX_READ_BYTES, PROJECT_DOCS, WorkspaceSession, list_visible_files, present_workspace_docs,
@@ -31,9 +33,26 @@ use std::time::Duration;
 
 const WORKSPACE_STATE_URI: &str = "nexteda://workspace/state";
 const PROMOTE_TOOL: &str = "workspace_promote_workcopy";
+const RECLAIM_TOOL: &str = "workspace_reclaim_from_user";
+const PINS_TOOL: &str = "plugins_verify_tool_pins";
 /// Tool `_meta` key telling clients the host asks the human itself, so a client-side
 /// approval card for the same call would be a second prompt for one decision.
 pub const HUMAN_CONFIRMATION_META_KEY: &str = "io.nexteda/humanConfirmation";
+
+/// A trust-class tool call that the host confirms with the human.
+struct Confirmed {
+    tool: &'static str,
+    audit_action: &'static str,
+    audit_target: String,
+    /// `Some(include_docs)` when a successful commit changes workspace state subscribers watch.
+    include_docs: Option<bool>,
+}
+
+enum Preflight {
+    /// Nothing needs approval (e.g. the tools still match their pin); this is the result.
+    Done(Value),
+    Ask(confirm::ConfirmationPrompt),
+}
 
 #[derive(Clone)]
 pub struct HostMcpServer {
@@ -125,13 +144,13 @@ impl HostMcpServer {
                 false,
                 false,
             ),
-            tool_def(
-                "workspace_reclaim_from_user",
-                "Reclaim workspace control after user editing, diff changed files, and bump approvalEpoch to invalidate prior approvals.",
+            human_confirmed(tool_def(
+                RECLAIM_TOOL,
+                "Reclaim workspace control after user editing, diff changed files, and bump approvalEpoch to invalidate prior approvals. The host itself asks the user through MCP elicitation (form), showing what they changed meanwhile, and reclaims only if the files still match; clients without elicitation support get an error. Allow the call up to 10 minutes for the human review.",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 false,
-                false,
-            ),
+                true,
+            )),
             tool_def(
                 "workspace_create_workcopy",
                 "Create an isolated verified copy of visible project files (or a scoped subpath like hardware/<board>) under .nexteda/workcopy/<runId>.",
@@ -243,9 +262,9 @@ impl HostMcpServer {
                 true,
                 false,
             ),
-            tool_def(
-                "plugins_verify_tool_pins",
-                "Verify or pin a Layer 2 MCP plugin's tools/list metadata SHA-256 and namespaced tool names against Tool Poisoning / Shadowing. approve=true overwrites the trusted pin and must come from the user.",
+            human_confirmed(tool_def(
+                PINS_TOOL,
+                "Verify a Layer 2 MCP plugin's tools/list metadata SHA-256 and namespaced tool names against Tool Poisoning / Shadowing. If the plugin is not pinned yet or its metadata changed, the host shows the user the full old and new descriptions through MCP elicitation (form) and pins only after approval; clients without elicitation support get an error. `approve` is deprecated and ignored. Allow the call up to 10 minutes for the human review.",
                 object!({
                     "type": "object",
                     "required": ["pluginId", "tools"],
@@ -264,13 +283,13 @@ impl HostMcpServer {
                                 }
                             }
                         },
-                        "approve": { "type": "boolean" }
+                        "approve": { "type": "boolean", "deprecated": true, "description": "Ignored: the host asks the user itself." }
                     },
                     "additionalProperties": false
                 }),
                 false,
                 true,
-            ),
+            )),
             tool_def(
                 "pack_read",
                 "Read a declared file from a verified Layer 1 pack plugin with live SHA-256 verification.",
@@ -376,10 +395,6 @@ impl HostMcpServer {
                 let state = ws.managed_mut()?.handover_to_user(reason)?;
                 Ok((serde_json::to_value(state)?, true))
             }
-            "workspace_reclaim_from_user" => {
-                let report = ws.managed_mut()?.reclaim_from_user()?;
-                Ok((serde_json::to_value(report)?, true))
-            }
             "workspace_create_workcopy" => {
                 let run_id = required_str(&args, "runId")?;
                 let scope = optional_str(&args, "scope")?;
@@ -416,19 +431,6 @@ impl HostMcpServer {
             }
             "workspace_list_evidence" => Ok((json!({ "evidence": ws.list_evidence()? }), false)),
             "workspace_audit_log" => Ok((json!({ "entries": ws.audit_log()? }), false)),
-            "plugins_verify_tool_pins" => {
-                let plugin_id = required_str(&args, "pluginId")?;
-                let tools: Vec<McpToolDescriptor> = serde_json::from_value(
-                    args.get("tools")
-                        .cloned()
-                        .context("missing array parameter \"tools\"")?,
-                )
-                .context("invalid tools descriptor array")?;
-                let approve = optional_bool(&args, "approve", false)?;
-                let pin_path = ws.pin_path()?;
-                let report = verify_or_pin_plugin_tools(&pin_path, plugin_id, &tools, approve)?;
-                Ok((serde_json::to_value(report)?, false))
-            }
             other => anyhow::bail!("unknown tool {other:?}"),
         }
     }
@@ -455,11 +457,10 @@ impl HostMcpServer {
         request: CallToolRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let args = request.arguments.unwrap_or_default();
+        let args = Value::Object(request.arguments.clone().unwrap_or_default());
         let parsed = (|| -> Result<(String, u64)> {
-            let value = Value::Object(args.clone());
-            let run_id = required_str(&value, "runId")?.to_owned();
-            let epoch = value
+            let run_id = required_str(&args, "runId")?.to_owned();
+            let epoch = args
                 .get("expectedEpoch")
                 .and_then(Value::as_u64)
                 .context("missing integer parameter \"expectedEpoch\"")?;
@@ -469,25 +470,20 @@ impl HostMcpServer {
             Ok(parsed) => parsed,
             Err(err) => return Ok(tool_error(format!("{err:#}"))),
         };
-        if !confirm::client_accepts_form(&ctx) {
-            let refusal = confirm::missing_capability_refusal(PROMOTE_TOOL);
-            return Ok(self.refuse("promote_workcopy", &run_id, refusal).await);
-        }
-        let modern = confirm::uses_input_required(&ctx);
-        let approved = match request.request_state.as_deref() {
-            Some(state) if modern => {
-                self.confirmer
-                    .resume(PROMOTE_TOOL, &args, state, request.input_responses.as_ref())
-            }
-            _ => {
-                let plan_run = run_id.clone();
-                let plan = match self
-                    .with_workspace(move |ws| ws.managed_mut()?.plan_promote(&plan_run, epoch))
-                    .await
-                {
-                    Ok(plan) => plan,
-                    Err(err) => return Ok(tool_error(format!("{err:#}"))),
-                };
+        let plan_run = run_id.clone();
+        let commit_run = run_id.clone();
+        let confirmed = Confirmed {
+            tool: PROMOTE_TOOL,
+            audit_action: "promote_workcopy",
+            audit_target: run_id,
+            include_docs: Some(true),
+        };
+        self.run_confirmed(
+            confirmed,
+            request,
+            ctx,
+            move |ws| {
+                let plan = ws.managed_mut()?.plan_promote(&plan_run, epoch)?;
                 let scope = plan
                     .scope
                     .as_deref()
@@ -495,39 +491,179 @@ impl HostMcpServer {
                     .unwrap_or_else(|| " ".to_owned());
                 let headline = format!(
                     "NextEDA 宿主请求确认：把工作副本 {}{scope}转正写入工程（approvalEpoch {epoch}）。",
-                    confirm::escape_for_prompt(&run_id)
+                    confirm::escape_for_prompt(&plan_run)
                 );
-                let prompt = confirm::render_prompt(&headline, &plan.changes, &plan.digest);
+                Ok(Preflight::Ask(confirm::render_prompt(
+                    &headline,
+                    &plan.changes,
+                    &plan.digest,
+                )))
+            },
+            move |ws, digest, cancelled| {
+                let report =
+                    ws.managed_mut()?
+                        .promote_workcopy(&commit_run, epoch, digest, cancelled)?;
+                Ok(serde_json::to_value(report)?)
+            },
+        )
+        .await
+    }
+
+    /// Take the baton back only after the human approved, seeing what they changed meanwhile.
+    async fn call_reclaim(
+        &self,
+        request: CallToolRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let confirmed = Confirmed {
+            tool: RECLAIM_TOOL,
+            audit_action: "reclaim_from_user",
+            audit_target: String::new(),
+            include_docs: Some(true),
+        };
+        self.run_confirmed(
+            confirmed,
+            request,
+            ctx,
+            |ws| {
+                let plan = ws.managed_mut()?.plan_reclaim()?;
+                let headline = format!(
+                    "NextEDA 宿主请求确认：收回交接权，宿主恢复写入工程（approvalEpoch {} → {}，之前的审批全部作废）。\n你手改期间的改动如下，收回后它们成为新的基线。",
+                    plan.approval_epoch,
+                    plan.approval_epoch + 1
+                );
+                Ok(Preflight::Ask(confirm::render_prompt(
+                    &headline,
+                    &plan.changes,
+                    &plan.digest,
+                )))
+            },
+            |ws, digest, cancelled| {
+                let report = ws.managed_mut()?.reclaim_from_user(digest, cancelled)?;
+                Ok(serde_json::to_value(report)?)
+            },
+        )
+        .await
+    }
+
+    /// Verify tool metadata against its pin; (re)pin only after the human saw the full old/new text.
+    async fn call_verify_pins(
+        &self,
+        request: CallToolRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let args = Value::Object(request.arguments.clone().unwrap_or_default());
+        let parsed = (|| -> Result<(String, Vec<McpToolDescriptor>)> {
+            let plugin_id = required_str(&args, "pluginId")?.to_owned();
+            let tools = serde_json::from_value(
+                args.get("tools")
+                    .cloned()
+                    .context("missing array parameter \"tools\"")?,
+            )
+            .context("invalid tools descriptor array")?;
+            // `approve` is accepted for old callers but ignored: only the human can approve.
+            optional_bool(&args, "approve", false)?;
+            Ok((plugin_id, tools))
+        })();
+        let (plugin_id, tools) = match parsed {
+            Ok(parsed) => parsed,
+            Err(err) => return Ok(tool_error(format!("{err:#}"))),
+        };
+        let (plan_id, plan_tools) = (plugin_id.clone(), tools.clone());
+        let commit_id = plugin_id.clone();
+        let confirmed = Confirmed {
+            tool: PINS_TOOL,
+            audit_action: "verify_tool_pins",
+            audit_target: plugin_id,
+            include_docs: None,
+        };
+        self.run_confirmed(
+            confirmed,
+            request,
+            ctx,
+            move |ws| {
+                let plan = plan_tool_pin(&ws.pin_path()?, &plan_id, &plan_tools)?;
+                Ok(match plan.verification() {
+                    Some(verified) => Preflight::Done(serde_json::to_value(verified)?),
+                    None => Preflight::Ask(confirm::render_pin_prompt(&plan)),
+                })
+            },
+            move |ws, digest, cancelled| {
+                let report =
+                    commit_tool_pin(&ws.pin_path()?, &commit_id, &tools, digest, cancelled)?;
+                Ok(serde_json::to_value(report)?)
+            },
+        )
+        .await
+    }
+
+    /// The shared confirmation flow (see `confirm`): preflight, ask the human through the path the
+    /// request's protocol allows, then commit against the approved digest with a cancellation check.
+    async fn run_confirmed(
+        &self,
+        confirmed: Confirmed,
+        request: CallToolRequestParams,
+        ctx: RequestContext<RoleServer>,
+        prepare: impl FnOnce(&mut WorkspaceSession) -> Result<Preflight> + Send + 'static,
+        commit: impl FnOnce(&mut WorkspaceSession, &str, &dyn Fn() -> bool) -> Result<Value>
+        + Send
+        + 'static,
+    ) -> Result<CallToolResponse, McpError> {
+        let Confirmed {
+            tool,
+            audit_action,
+            audit_target,
+            include_docs,
+        } = confirmed;
+        let args = request.arguments.unwrap_or_default();
+        let modern = confirm::uses_input_required(&ctx);
+        let approved = match request.request_state.as_deref() {
+            Some(state) if modern => {
+                if !confirm::client_accepts_form(&ctx) {
+                    let refusal = confirm::missing_capability_refusal(tool);
+                    return Ok(self.refuse(audit_action, &audit_target, refusal).await);
+                }
+                self.confirmer
+                    .resume(tool, &args, state, request.input_responses.as_ref())
+            }
+            _ => {
+                let prompt = match self.with_workspace(prepare).await {
+                    Ok(Preflight::Ask(prompt)) => prompt,
+                    Ok(Preflight::Done(value)) => {
+                        return Ok(CallToolResult::structured(value).into());
+                    }
+                    Err(err) => return Ok(tool_error(format!("{err:#}"))),
+                };
+                if !confirm::client_accepts_form(&ctx) {
+                    let refusal = confirm::missing_capability_refusal(tool);
+                    return Ok(self.refuse(audit_action, &audit_target, refusal).await);
+                }
                 if modern {
-                    return match self.confirmer.input_required(PROMOTE_TOOL, &args, &prompt) {
+                    return match self.confirmer.input_required(tool, &args, &prompt) {
                         Ok(input) => Ok(input.into()),
                         Err(err) => Ok(tool_error(format!("{err:#}"))),
                     };
                 }
                 self.confirmer
-                    .ask(PROMOTE_TOOL, &prompt, &ctx)
+                    .ask(tool, &prompt, &ctx)
                     .await
                     .map(|()| prompt.digest)
             }
         };
         let digest = match approved {
             Ok(digest) => digest,
-            Err(refusal) => return Ok(self.refuse("promote_workcopy", &run_id, refusal).await),
+            Err(refusal) => return Ok(self.refuse(audit_action, &audit_target, refusal).await),
         };
         let ct = ctx.ct.clone();
         let outcome = self
-            .with_workspace(move |ws| {
-                ws.managed_mut()?
-                    .promote_workcopy(&run_id, epoch, &digest, &|| ct.is_cancelled())
-            })
+            .with_workspace(move |ws| commit(ws, &digest, &|| ct.is_cancelled()))
             .await;
         match outcome {
-            Ok(report) => {
-                self.notify_state_subscribers(&ctx, true).await;
-                match serde_json::to_value(report) {
-                    Ok(value) => Ok(CallToolResult::structured(value).into()),
-                    Err(err) => Ok(tool_error(format!("{err:#}"))),
+            Ok(value) => {
+                if let Some(include_docs) = include_docs {
+                    self.notify_state_subscribers(&ctx, include_docs).await;
                 }
+                Ok(CallToolResult::structured(value).into())
             }
             Err(err) => Ok(tool_error(format!("{err:#}"))),
         }
@@ -639,10 +775,12 @@ impl ServerHandler for HostMcpServer {
                     None,
                 ));
             }
-            if name == PROMOTE_TOOL {
-                return this.call_promote(request, context).await;
+            match name.as_str() {
+                PROMOTE_TOOL => return this.call_promote(request, context).await,
+                RECLAIM_TOOL => return this.call_reclaim(request, context).await,
+                PINS_TOOL => return this.call_verify_pins(request, context).await,
+                _ => {}
             }
-            let include_docs = name == "workspace_reclaim_from_user";
             let args = Value::Object(request.arguments.unwrap_or_default());
             let worker = this.clone();
             let outcome =
@@ -655,7 +793,7 @@ impl ServerHandler for HostMcpServer {
             match outcome {
                 Ok((val, mutated)) => {
                     if mutated {
-                        this.notify_state_subscribers(&context, include_docs).await;
+                        this.notify_state_subscribers(&context, false).await;
                     }
                     Ok(CallToolResult::structured(val).into())
                 }

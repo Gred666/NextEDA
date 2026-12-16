@@ -14,7 +14,9 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 const RESERVED_HOST_TOOL_PREFIXES: [&str; 3] = ["workspace_", "plugins_", "pack_"];
-const PIN_FILE_VERSION: u32 = 1;
+/// v2 stores the full pinned descriptors so a re-pin prompt can show the old text; v1 (digest
+/// only) is still read.
+const PIN_FILE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone)]
 pub struct LoadedPlugin {
@@ -171,7 +173,52 @@ pub struct ToolPinVerification {
 #[serde(rename_all = "camelCase")]
 struct PinFile {
     version: u32,
-    pins: BTreeMap<String, String>,
+    pins: BTreeMap<String, PinEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum PinEntry {
+    Full {
+        sha256: String,
+        tools: Vec<McpToolDescriptor>,
+    },
+    /// v1 entry: only the digest was kept.
+    DigestOnly(String),
+}
+
+/// The pin a plugin had before this call; `tools` is `None` for v1 pins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedTools {
+    pub sha256: String,
+    pub tools: Option<Vec<McpToolDescriptor>>,
+}
+
+/// Comparison of reported `tools/list` metadata with the stored pin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolPinPlan {
+    pub plugin_id: String,
+    /// Canonical SHA-256 of the reported tools.
+    pub digest: String,
+    pub namespaced_tools: Vec<String>,
+    /// Reported tools sorted by name.
+    pub tools: Vec<McpToolDescriptor>,
+    pub pinned: Option<PinnedTools>,
+    /// What a human approves when (re)pinning; bound to both the old and the new pin.
+    pub approval_digest: String,
+}
+
+impl ToolPinPlan {
+    /// The reported tools match the pin: nothing to approve.
+    pub fn verification(&self) -> Option<ToolPinVerification> {
+        let pinned = self.pinned.as_ref()?;
+        (pinned.sha256 == self.digest).then(|| ToolPinVerification {
+            plugin_id: self.plugin_id.clone(),
+            status: "verified".to_owned(),
+            digest: self.digest.clone(),
+            namespaced_tools: self.namespaced_tools.clone(),
+        })
+    }
 }
 
 fn plugin_tool_slug(plugin_id: &str) -> Result<String> {
@@ -251,38 +298,16 @@ pub fn compute_tool_pin_sha256(
     Ok((digest, namespaced))
 }
 
-/// Verify a plugin's `tools/list` metadata against `.nexteda/mcp-pins.json` (or pin on initial trust).
-pub fn verify_or_pin_plugin_tools(
+/// Read the pin state for `plugin_id` and compare it with the reported `tools/list` metadata.
+/// Pure read: pinning a new or changed tool set needs a human approval (`commit_tool_pin`).
+pub fn plan_tool_pin(
     pin_path: &Path,
     plugin_id: &str,
     tools: &[McpToolDescriptor],
-    approve_initial_or_update: bool,
-) -> Result<ToolPinVerification> {
+) -> Result<ToolPinPlan> {
     let slug = plugin_tool_slug(plugin_id)?;
     let (digest, namespaced_tools) = compute_tool_pin_sha256(plugin_id, tools)?;
-    let mut file = match fs::symlink_metadata(pin_path) {
-        Ok(meta) => {
-            ensure!(
-                !is_link_or_reparse(&meta) && meta.is_file(),
-                "refusing to read symlinked or non-regular MCP pin file"
-            );
-            let parsed = serde_json::from_str::<PinFile>(&fs::read_to_string(pin_path)?)
-                .context("parse mcp-pins.json")?;
-            ensure!(
-                parsed.version == PIN_FILE_VERSION,
-                "unsupported mcp-pins.json version {} (expected {})",
-                parsed.version,
-                PIN_FILE_VERSION
-            );
-            parsed
-        }
-        Err(err) if err.kind() == ErrorKind::NotFound => PinFile {
-            version: PIN_FILE_VERSION,
-            pins: BTreeMap::new(),
-        },
-        Err(err) => return Err(err).context("stat mcp-pins.json"),
-    };
-
+    let file = read_pin_file(pin_path)?;
     for existing_id in file.pins.keys() {
         if existing_id != plugin_id && plugin_tool_slug(existing_id).ok().as_deref() == Some(&slug)
         {
@@ -291,57 +316,110 @@ pub fn verify_or_pin_plugin_tools(
             );
         }
     }
+    let pinned = file.pins.get(plugin_id).map(|entry| match entry {
+        PinEntry::Full { sha256, tools } => PinnedTools {
+            sha256: sha256.clone(),
+            tools: Some(tools.clone()),
+        },
+        PinEntry::DigestOnly(sha256) => PinnedTools {
+            sha256: sha256.clone(),
+            tools: None,
+        },
+    });
+    let mut sorted = tools.to_vec();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    // What the human approves: this plugin moving from exactly this old pin to exactly this new one.
+    let approval_digest = canonical_sha256(&serde_json::json!({
+        "operation": "plugins_verify_tool_pins",
+        "pluginId": plugin_id,
+        "previous": pinned.as_ref().map(|p| p.sha256.as_str()),
+        "next": digest,
+    }))?;
+    Ok(ToolPinPlan {
+        plugin_id: plugin_id.to_owned(),
+        digest,
+        namespaced_tools,
+        tools: sorted,
+        pinned,
+        approval_digest,
+    })
+}
 
-    let write_pins = |pin_file: &PinFile| -> Result<()> {
-        if let Some(parent) = pin_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            if let Ok(meta) = fs::symlink_metadata(parent) {
-                ensure!(
-                    !is_link_or_reparse(&meta) && meta.is_dir(),
-                    "refusing to write MCP pin file under symlinked or non-directory parent"
-                );
-            } else {
-                fs::create_dir_all(parent)?;
-            }
-        }
-        write_json_atomic(pin_path, pin_file)
+/// Pin the plan the human approved as `approved_digest`. Replans first, so a pin file or tool set
+/// that changed after the prompt is refused; `cancelled()` is checked right before writing.
+pub fn commit_tool_pin(
+    pin_path: &Path,
+    plugin_id: &str,
+    tools: &[McpToolDescriptor],
+    approved_digest: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<ToolPinVerification> {
+    let plan = plan_tool_pin(pin_path, plugin_id, tools)?;
+    ensure!(
+        plan.approval_digest == approved_digest,
+        "refusing to pin plugin {plugin_id:?}: the pin or tools changed after the user approved them; verify again"
+    );
+    ensure!(
+        !cancelled(),
+        "refusing to pin plugin {plugin_id:?}: the request was cancelled before writing"
+    );
+    let status = if plan.pinned.is_some() {
+        "re_pinned"
+    } else {
+        "pinned"
     };
+    let mut file = read_pin_file(pin_path)?;
+    file.version = PIN_FILE_VERSION;
+    file.pins.insert(
+        plugin_id.to_owned(),
+        PinEntry::Full {
+            sha256: plan.digest.clone(),
+            tools: plan.tools.clone(),
+        },
+    );
+    if let Some(parent) = pin_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        if let Ok(meta) = fs::symlink_metadata(parent) {
+            ensure!(
+                !is_link_or_reparse(&meta) && meta.is_dir(),
+                "refusing to write MCP pin file under symlinked or non-directory parent"
+            );
+        } else {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    write_json_atomic(pin_path, &file)?;
+    Ok(ToolPinVerification {
+        plugin_id: plugin_id.to_owned(),
+        status: status.to_owned(),
+        digest: plan.digest,
+        namespaced_tools: plan.namespaced_tools,
+    })
+}
 
-    match file.pins.get(plugin_id) {
-        Some(pinned) if pinned == &digest => Ok(ToolPinVerification {
-            plugin_id: plugin_id.to_owned(),
-            status: "verified".to_owned(),
-            digest,
-            namespaced_tools,
+fn read_pin_file(pin_path: &Path) -> Result<PinFile> {
+    match fs::symlink_metadata(pin_path) {
+        Ok(meta) => {
+            ensure!(
+                !is_link_or_reparse(&meta) && meta.is_file(),
+                "refusing to read symlinked or non-regular MCP pin file"
+            );
+            let parsed = serde_json::from_str::<PinFile>(&fs::read_to_string(pin_path)?)
+                .context("parse mcp-pins.json")?;
+            ensure!(
+                (1..=PIN_FILE_VERSION).contains(&parsed.version),
+                "unsupported mcp-pins.json version {} (expected 1..={})",
+                parsed.version,
+                PIN_FILE_VERSION
+            );
+            Ok(parsed)
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(PinFile {
+            version: PIN_FILE_VERSION,
+            pins: BTreeMap::new(),
         }),
-        Some(pinned) if approve_initial_or_update => {
-            let _ = pinned;
-            file.pins.insert(plugin_id.to_owned(), digest.clone());
-            write_pins(&file)?;
-            Ok(ToolPinVerification {
-                plugin_id: plugin_id.to_owned(),
-                status: "re_pinned".to_owned(),
-                digest,
-                namespaced_tools,
-            })
-        }
-        Some(pinned) => bail!(
-            "MCP tool metadata drift (possible Tool Poisoning / Rug Pull) for plugin {plugin_id:?}: pinned={pinned} actual={digest}; explicit user re-approval required"
-        ),
-        None if approve_initial_or_update => {
-            file.pins.insert(plugin_id.to_owned(), digest.clone());
-            write_pins(&file)?;
-            Ok(ToolPinVerification {
-                plugin_id: plugin_id.to_owned(),
-                status: "pinned".to_owned(),
-                digest,
-                namespaced_tools,
-            })
-        }
-        None => bail!(
-            "MCP plugin {plugin_id:?} tools are not pinned yet (digest={digest}); explicit user authorization required before activation"
-        ),
+        Err(err) => Err(err).context("stat mcp-pins.json"),
     }
 }
 
