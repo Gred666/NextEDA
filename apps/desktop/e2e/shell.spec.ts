@@ -8,7 +8,7 @@ test("安全默认、最小预加载桥、CSP 挡外网、渲染 v2 看板与右
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
 
   await expect(page).toHaveTitle("NextEDA");
-  await expect(page.getByRole("status")).toContainText("未连接工程宿主");
+  await expect(page.getByRole("banner").getByRole("status")).toContainText("未连接工程宿主");
   await expect(page.getByRole("main", { name: "项目交付与工程状态看板" })).toBeVisible();
   await expect(page.getByRole("complementary", { name: "主程团队对话" })).toBeVisible();
   expect(errors).toEqual([]);
@@ -58,6 +58,6 @@ test("out/ 不认 ELECTRON_RENDERER_URL：照样加载自己的页面", async ()
   });
   const page = await app.firstWindow();
   expect(page.url()).toMatch(/^file:.*\/out\/renderer\/index\.html$/);
-  await expect(page.getByRole("status")).toContainText("未连接工程宿主");
+  await expect(page.getByRole("banner").getByRole("status")).toContainText("未连接工程宿主");
   await app.close();
 });

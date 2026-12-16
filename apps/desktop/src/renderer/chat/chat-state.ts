@@ -1,0 +1,189 @@
+// 对话栏的状态：一个纯函数 reducer，端口来的消息和用户操作都从这里过。不碰 DOM，好单测。
+import type {
+  ServerMessage,
+  TranscriptEntry,
+  TurnEvent,
+  TurnOutcome,
+  WorkerState,
+} from "../../shared/agent-protocol";
+
+export type AgentPart =
+  | { type: "text"; text: string }
+  | { type: "tool"; name: string; blocked?: string }
+  | { type: "notice"; text: string };
+
+export type TurnStatus = "streaming" | TurnOutcome;
+
+export type ChatItem =
+  | { kind: "user"; id: string; text: string }
+  | {
+      kind: "agent";
+      id: string;
+      parts: AgentPart[];
+      status: TurnStatus;
+      /** 只收到思考、还没有正文：等待提示写「正在思考」 */
+      thinking: boolean;
+      error?: string;
+    }
+  | { kind: "note"; id: string; text: string };
+
+export interface ChatState {
+  items: ChatItem[];
+  worker: WorkerState;
+  /** 正在跑的一轮；同一时间只有一轮 */
+  activeTurnId: string | null;
+  /** 已点停止、等 Worker 回 aborted */
+  cancelling: boolean;
+  /** Worker 崩溃过：下一个 hello 要说明对话有没有恢复 */
+  restarted: boolean;
+  noteSeq: number;
+}
+
+export type ChatAction =
+  | { type: "worker"; state: WorkerState }
+  | { type: "server"; messages: ServerMessage[] }
+  | { type: "send"; turnId: string; text: string }
+  | { type: "cancel" };
+
+export const initialChatState: ChatState = {
+  items: [],
+  worker: { phase: "starting" },
+  activeTurnId: null,
+  cancelling: false,
+  restarted: false,
+  noteSeq: 0,
+};
+
+export function chatReducer(state: ChatState, action: ChatAction): ChatState {
+  switch (action.type) {
+    case "worker":
+      return onWorker(state, action.state);
+    case "server":
+      return action.messages.reduce(onServer, state);
+    case "send":
+      return {
+        ...state,
+        items: [
+          ...state.items,
+          { kind: "user", id: `u-${action.turnId}`, text: action.text },
+          { kind: "agent", id: action.turnId, parts: [], status: "streaming", thinking: false },
+        ],
+        activeTurnId: action.turnId,
+        cancelling: false,
+      };
+    case "cancel":
+      return state.activeTurnId ? { ...state, cancelling: true } : state;
+  }
+}
+
+/** 可以发新的一轮：Worker 就绪且没有正在跑的 */
+export const canSend = (state: ChatState) => state.worker.phase === "ready" && state.activeTurnId === null;
+
+function onWorker(state: ChatState, worker: WorkerState): ChatState {
+  if (worker.phase !== "crashed") return { ...state, worker };
+  // 进程没了，在跑的一轮不会再有结局：标成失败，原因就是进程退出
+  const items = state.activeTurnId
+    ? finishTurn(state.items, state.activeTurnId, "failed", `${worker.reason}，这一轮没有完成`)
+    : state.items;
+  return { ...state, worker, items, activeTurnId: null, cancelling: false, restarted: true };
+}
+
+function onServer(state: ChatState, message: ServerMessage): ChatState {
+  if (message.type === "hello") return onHello(state, message.transcript);
+  if (message.type === "turn/end") {
+    const items = finishTurn(state.items, message.turnId, message.outcome, message.message);
+    const mine = state.activeTurnId === message.turnId;
+    return {
+      ...state,
+      items,
+      activeTurnId: mine ? null : state.activeTurnId,
+      cancelling: mine ? false : state.cancelling,
+    };
+  }
+  // 页面重载时 Worker 的一轮可能还在跑：见到不认识的 turnId 就当场建一条
+  const known = state.items.some((i) => i.kind === "agent" && i.id === message.turnId);
+  const items = known
+    ? state.items
+    : [
+        ...state.items,
+        {
+          kind: "agent" as const,
+          id: message.turnId,
+          parts: [],
+          status: "streaming" as const,
+          thinking: false,
+        },
+      ];
+  return {
+    ...state,
+    items: items.map((i) =>
+      i.kind === "agent" && i.id === message.turnId ? applyEvent(i, message.event) : i,
+    ),
+    activeTurnId: state.activeTurnId ?? message.turnId,
+  };
+}
+
+function onHello(state: ChatState, transcript: TranscriptEntry[]): ChatState {
+  if (state.activeTurnId) return { ...state, restarted: false };
+  if (transcript.length > 0) {
+    const items = transcript.map(
+      (e, n): ChatItem =>
+        e.role === "user"
+          ? { kind: "user", id: `h-u${n}`, text: e.text }
+          : {
+              kind: "agent",
+              id: `h-a${n}`,
+              parts: [{ type: "text", text: e.text }],
+              status: "done",
+              thinking: false,
+            },
+    );
+    return { ...state, items, restarted: false };
+  }
+  if (state.restarted && state.items.length > 0) {
+    const text = "助手进程已重新启动。这次对话没有保存，之前的上下文已清空。";
+    return {
+      ...state,
+      items: [...state.items, { kind: "note", id: `n${state.noteSeq}`, text }],
+      restarted: false,
+      noteSeq: state.noteSeq + 1,
+    };
+  }
+  return { ...state, restarted: false };
+}
+
+function applyEvent(item: Extract<ChatItem, { kind: "agent" }>, event: TurnEvent): ChatItem {
+  switch (event.kind) {
+    case "thinking":
+      return { ...item, thinking: true };
+    case "usage":
+      return item;
+    case "text": {
+      const last = item.parts.at(-1);
+      const parts: AgentPart[] =
+        last?.type === "text"
+          ? [...item.parts.slice(0, -1), { type: "text", text: last.text + event.text }]
+          : [...item.parts, { type: "text", text: event.text }];
+      return { ...item, parts, thinking: false };
+    }
+    case "tool":
+      return {
+        ...item,
+        parts: [
+          ...item.parts,
+          { type: "tool", name: event.name, ...(event.blocked ? { blocked: event.blocked } : {}) },
+        ],
+        thinking: false,
+      };
+    case "notice":
+      return { ...item, parts: [...item.parts, { type: "notice", text: event.text }] };
+  }
+}
+
+function finishTurn(items: ChatItem[], turnId: string, outcome: TurnOutcome, error?: string): ChatItem[] {
+  return items.map((i) =>
+    i.kind === "agent" && i.id === turnId
+      ? { ...i, status: outcome, thinking: false, ...(error ? { error } : {}) }
+      : i,
+  );
+}

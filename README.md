@@ -24,7 +24,7 @@ NextEDA 面向真实硬件产品交付，采用**无全局 IR**的四层极简�
 - **Rust 工程宿主与插件 SDK（`crates/host`、`crates/plugin-sdk`）**：已实现非阻塞标准 MCP stdio 服务、零侵入只读模式（运行态落应用缓存）、`.nexteda/` 排他锁与人机交接球权、`racy-clean` 增量指纹、按范围工作副本四步事务、追加审计与证据日志、交付包导出、插件 `nexteda-plugin.json` 权限约束与 SHA-256 内容防篡改校验、插件工具命名空间与 `tools/list` 哈希钉住；尚不会拉起进程插件。
 - **TS Agent 编排运行时（`packages/agent-runtime`）**：已接通 Claude、OpenAI、Gemini 官方 SDK 与自定义兼容端点，统一 `usage` 口径、可选 Prompt Cache、流式与 `AbortSignal`、Doom-Loop 熔断、JSONL 会话与压缩、本机命令审批与宿主球权联动；离线测试通过，真实云端调用待补，尚未接入桌面端。
 - **嘉立创 CLI 原生适配器（`plugins/eda-jlceda`）**：已从 v0 无损迁出并剥离全局 IR 依赖，保留进程探测、会话隔离、副本写后回读、未知写入不重放与制造文件导出核对；新增标准 MCP 入口 `nexteda-eda-jlceda mcp`（8 个工具，含语义 Diff 与官方渲染图导出），新版 CLI 按能力域比对静态 API：核心域没变就告警放行，其它域变了只停用用到它的工具（#232）。Windows 国内版 `4.1.123.e61f456f` 与 `4.1.128.eafc08c8` 真机实测；宿主尚未拉起该进程插件。
-- **Electron 桌面工作台（`apps/desktop`）**：已清理旧 v0 mock 核心与孤立核验/能力页，保留「石墨 · 沉金」视觉系统与安全边界（`contextIsolation`、`sandbox`、严格 CSP），落地 v2 看板 + 右侧主程对话外壳，`packages/agent-runtime` 已接入独立的 Agent Worker 进程（崩溃不拖垮窗口、可重启，尚无对话界面），Rust MCP 宿主待接入。
+- **Electron 桌面工作台（`apps/desktop`）**：已清理旧 v0 mock 核心与孤立核验/能力页，保留「石墨 · 沉金」视觉系统与安全边界（`contextIsolation`、`sandbox`、严格 CSP），落地 v2 看板 + 右侧主程对话外壳，`packages/agent-runtime` 已接入独立的 Agent Worker 进程（崩溃不拖垮窗口、可一键重启；右侧对话栏已能流式对话、停止），Rust MCP 宿主待接入。
 - **原理图审查引擎（`plugins/review-schematic`，进行中、待合并）**：引入嘉立创官方 `easyeda-schematic-review-skill`（`9484359`，已含我们提交并被合并的 4 项修复）的离线网表审查引擎，叠加本仓库的 6 个补丁（见该目录 `PATCHES.md`）；目前只是命令行，尚未封装为 MCP 服务，也未接入桌面。
 - **测试用例（`testcases/`）**：保留 7 个真实硬件评测用例定义（`01`–`07`，尚未可运行）与离线多模型适配回归样例（`t1-model-adapter`，CI 可运行）。
 

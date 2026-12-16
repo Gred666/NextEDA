@@ -1,0 +1,150 @@
+import { describe, expect, it } from "vitest";
+import type { ServerMessage } from "../../shared/agent-protocol";
+import { type ChatAction, type ChatState, canSend, chatReducer, initialChatState } from "./chat-state";
+
+const run = (actions: ChatAction[], from: ChatState = initialChatState) => actions.reduce(chatReducer, from);
+const ready = { type: "worker", state: { phase: "ready" } } as const;
+const event = (turnId: string, e: Extract<ServerMessage, { type: "turn/event" }>["event"]): ChatAction => ({
+  type: "server",
+  messages: [{ type: "turn/event", turnId, event: e }],
+});
+const end = (turnId: string, outcome: "done" | "aborted" | "failed", message?: string): ChatAction => ({
+  type: "server",
+  messages: [{ type: "turn/end", turnId, outcome, ...(message ? { message } : {}) }],
+});
+
+describe("chatReducer", () => {
+  it("一轮：发送、流式文字拼成一段、工具另起一条、结束", () => {
+    const s = run([
+      ready,
+      { type: "send", turnId: "t1", text: "你好" },
+      event("t1", { kind: "text", text: "你" }),
+      event("t1", { kind: "text", text: "好" }),
+      event("t1", { kind: "tool", name: "workspace_status" }),
+      event("t1", { kind: "text", text: "完" }),
+      end("t1", "done"),
+    ]);
+    expect(s.items).toEqual([
+      { kind: "user", id: "u-t1", text: "你好" },
+      {
+        kind: "agent",
+        id: "t1",
+        status: "done",
+        thinking: false,
+        parts: [
+          { type: "text", text: "你好" },
+          { type: "tool", name: "workspace_status" },
+          { type: "text", text: "完" },
+        ],
+      },
+    ]);
+    expect(s.activeTurnId).toBeNull();
+    expect(canSend(s)).toBe(true);
+  });
+
+  it("有一轮在跑时不能再发；Worker 没就绪也不能发", () => {
+    expect(canSend(initialChatState)).toBe(false);
+    const s = run([ready, { type: "send", turnId: "t1", text: "a" }]);
+    expect(canSend(s)).toBe(false);
+  });
+
+  it("思考只是等待，正文一来就清掉；停止先标 cancelling，aborted 回来才结束，已有文字保留", () => {
+    let s = run([
+      ready,
+      { type: "send", turnId: "t1", text: "a" },
+      event("t1", { kind: "thinking", text: "…" }),
+    ]);
+    expect(s.items[1]).toMatchObject({ thinking: true });
+    s = run([event("t1", { kind: "text", text: "半截" }), { type: "cancel" }], s);
+    expect(s.cancelling).toBe(true);
+    expect(s.activeTurnId).toBe("t1");
+    s = run([end("t1", "aborted")], s);
+    expect(s.items[1]).toMatchObject({
+      status: "aborted",
+      thinking: false,
+      parts: [{ type: "text", text: "半截" }],
+    });
+    expect(s.cancelling).toBe(false);
+    expect(canSend(s)).toBe(true);
+  });
+
+  it("失败带原因", () => {
+    const s = run([ready, { type: "send", turnId: "t1", text: "a" }, end("t1", "failed", "401")]);
+    expect(s.items[1]).toMatchObject({ status: "failed", error: "401" });
+  });
+
+  it("Worker 崩溃：在跑的一轮标失败，下一轮之前要等重启", () => {
+    const s = run([
+      ready,
+      { type: "send", turnId: "t1", text: "a" },
+      event("t1", { kind: "text", text: "半" }),
+      { type: "worker", state: { phase: "crashed", reason: "助手进程意外退出（退出码 1）" } },
+    ]);
+    expect(s.items[1]).toMatchObject({
+      status: "failed",
+      error: "助手进程意外退出（退出码 1），这一轮没有完成",
+      parts: [{ type: "text", text: "半" }],
+    });
+    expect(s.activeTurnId).toBeNull();
+    expect(canSend(s)).toBe(false);
+  });
+
+  it("重启后 hello 带着对话：用它重建界面", () => {
+    const crashed = run([
+      ready,
+      { type: "send", turnId: "t1", text: "a" },
+      { type: "worker", state: { phase: "crashed", reason: "x" } },
+    ]);
+    const s = run(
+      [
+        {
+          type: "server",
+          messages: [
+            {
+              type: "hello",
+              transcript: [
+                { role: "user", text: "旧问" },
+                { role: "assistant", text: "旧答" },
+              ],
+            },
+          ],
+        },
+      ],
+      crashed,
+    );
+    expect(s.items.map((i) => i.kind)).toEqual(["user", "agent"]);
+    expect(s.items[1]).toMatchObject({ status: "done", parts: [{ type: "text", text: "旧答" }] });
+  });
+
+  it("重启后 hello 是空的而界面上有对话：说明上下文清空，只说一次", () => {
+    const crashed = run([
+      ready,
+      { type: "send", turnId: "t1", text: "a" },
+      { type: "worker", state: { phase: "crashed", reason: "x" } },
+    ]);
+    const hello: ChatAction = { type: "server", messages: [{ type: "hello", transcript: [] }] };
+    const s = run([hello], crashed);
+    expect(s.items.at(-1)).toMatchObject({ kind: "note" });
+    expect(run([hello], s).items).toHaveLength(s.items.length);
+  });
+
+  it("第一次连上的空 hello 什么都不加", () => {
+    expect(run([{ type: "server", messages: [{ type: "hello", transcript: [] }] }]).items).toEqual([]);
+  });
+
+  it("页面重载时 Worker 的一轮还在跑：不认识的 turnId 当场建一条并接着流", () => {
+    const s = run([event("t9", { kind: "text", text: "继续" })]);
+    expect(s.activeTurnId).toBe("t9");
+    expect(s.items[0]).toMatchObject({
+      kind: "agent",
+      id: "t9",
+      status: "streaming",
+      parts: [{ type: "text", text: "继续" }],
+    });
+  });
+
+  it("别的轮的 turn/end 不动当前这一轮", () => {
+    const s = run([ready, { type: "send", turnId: "t2", text: "a" }, end("t1", "done")]);
+    expect(s.activeTurnId).toBe("t2");
+  });
+});
