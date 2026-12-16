@@ -37,6 +37,17 @@ M0 的连线只根据双端引脚坐标生成直线或一个直角。双电阻�
 
 #77：`doc api` 有枚举值是数字，也有字符串。签名不能解成 `Map<String, String>`，也不能把文案改动或隐藏类报告成签名破坏或方法删除。只看 `catalogOnly:true` 的报告无法断言方法没变。[实测与复现](../嘉立创CLI适配器.md#cli-升级时的静态接口差异)
 
+## 官方 MCP 查静态接口与按域拒绝
+
+#232，Windows `4.1.128.eafc08c8` 实测：
+
+- `lceda-pro --mcp stdio` 输出的第一行是 `\r\n`。逐行按 JSON 解析会在第一行就失败，表现为「Windows 管道返回空」。跳过空行后就能正常通信。
+- 回答在 `content[0].text` 里，内容是 `{"ok","path","data"}`，字段叫 `data`，不是 CLI 的 `value`。出错时 `isError:true` 和 `{"ok":false,"error":{"code":"DOC_QUERY_FAILED"}}` 同时出现。只看外层，会把失败当成空答案，当成方法不存在；要两个都查，并保留官方错误码。
+- 按域拒绝要放在 `read_failure` 和 `Failed` 包装的外面。anyhow 的 `downcast_ref` 取最外层的 `AdapterError`，放在里面，`unsupported` 会变成 `failed`。
+- 连接检查里的 `mode query` 会拉起常驻编辑器服务（`--owner` 和它的子进程），用完不会自己退出；单独跑 `doctor` 不会拉起。测试机要恢复原状，先用 `session list` 确认没有用户窗口，再用官方 `lceda-pro stop` 停掉。
+
+[实现与实测](../嘉立创CLI适配器.md#实现记录pr-1-按能力域门控与单进程静态比对247)
+
 ## 投影相等不等于同一个工程版本
 
 #192 在临时存档回放 #188：没有已建模对象时，也没有对象能携带目标与修订。只改目标、只改修订、加一个未建模的过孔再改修订，均能得到相同的空投影。不能把它当工程清单或让旧授权跨项目复用。`vias.all()` 是数据不足，不是零个过孔。[对照与边界](../REVIEWS/2026-12-12-eda-evidence.md) · [#194](https://github.com/Gred666/NextEDA/issues/194)
