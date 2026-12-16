@@ -1,0 +1,51 @@
+// 模型调用失败时，把 SDK 的错误翻成用户能照着做的话（#250：填错或额度不足时给出可操作的提示）。纯函数。
+import { PROVIDER_LABELS, type ProviderId } from "../shared/settings";
+
+export interface ExplainedError {
+  message: string;
+  /** 这类错误多半要去设置里改：界面给一个「打开设置」 */
+  action?: "open-settings";
+}
+
+const statusOf = (err: unknown): number | undefined => {
+  const status = (err as { status?: unknown } | null)?.status;
+  return typeof status === "number" ? status : undefined;
+};
+
+export function explainModelError(err: unknown, provider: string, model: string): ExplainedError {
+  const original = err instanceof Error ? err.message : String(err);
+  const vendor = PROVIDER_LABELS[provider as ProviderId] ?? provider;
+  const status = statusOf(err);
+  const detail = `（原文：${original.slice(0, 300)}）`;
+  const settings = (message: string): ExplainedError => ({
+    message: `${message}${detail}`,
+    action: "open-settings",
+  });
+
+  if (/Missing API key/i.test(original)) return settings(`还没有设置 ${vendor} 的密钥。`);
+  // 额度和余额在不同厂商分别是 402、429 或 400 加文字，先看文字
+  if (
+    status === 402 ||
+    /insufficient|credit balance|billing|exceeded your current quota|余额|欠费/i.test(original)
+  ) {
+    return settings(`${vendor} 的余额或额度不足。去它的控制台充值，或在设置里换一个密钥。`);
+  }
+  if (status === 401 || status === 403) {
+    return settings(
+      `${vendor} 拒绝了这个密钥（HTTP ${status}）：密钥填错、已被撤销，或没有这个模型的权限。到设置里重新填写。`,
+    );
+  }
+  if (status === 429) {
+    return settings(`${vendor} 说请求太频繁或额度用完（429）。等一会儿再试，或在设置里换密钥或模型。`);
+  }
+  if (status === 404 || (status === 400 && /model/i.test(original))) {
+    return settings(`${vendor} 不认识模型「${model}」，或你的账号没有它。到设置里改模型名。`);
+  }
+  if (
+    status === undefined &&
+    /ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|fetch failed|connect|timed? ?out/i.test(original)
+  ) {
+    return settings(`连不上 ${vendor}。检查网络和代理；自定义端点还要核对网址。`);
+  }
+  return { message: original };
+}

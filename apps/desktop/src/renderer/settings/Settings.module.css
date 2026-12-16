@@ -1,0 +1,158 @@
+/*
+ * 设置对话框（M3 basic dialog）：模态、居中、用 scrim 压住后面的界面；用原生 <dialog>，焦点陷阱、Esc、读屏都是现成的。
+ * 控件沿用对话栏的 outlined 样式（design/设计.md 7.1.8）。
+ */
+.dialog {
+  width: min(560px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container-high);
+  color: var(--color-on-surface);
+  font: inherit;
+}
+
+.dialog::backdrop {
+  background: rgb(0 0 0 / 32%);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 24px;
+  max-height: calc(100vh - 48px);
+  box-sizing: border-box;
+  overflow-y: auto;
+}
+
+.title {
+  margin: 0;
+  font-size: var(--text-lg);
+  line-height: var(--text-lg-line);
+  font-weight: 600;
+}
+
+.group {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.legend {
+  padding: 0;
+  margin-bottom: 8px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-on-surface-variant);
+}
+
+.model,
+.keyRow {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.grow {
+  flex: 1 1 auto;
+}
+
+.label {
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.control {
+  box-sizing: border-box;
+  height: var(--control-height);
+  padding: 0 8px;
+  border: 1px solid var(--color-outline);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-container-lowest);
+  font: inherit;
+  color: var(--color-on-surface);
+}
+
+.control:disabled {
+  background: var(--color-surface-container-highest);
+  color: var(--color-on-surface-muted);
+}
+
+.control::placeholder {
+  color: var(--color-on-surface-muted);
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.hint {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  color: var(--color-on-surface-variant);
+}
+
+.error {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-fail-container);
+  color: var(--color-on-fail-container);
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* 取消是文字按钮，保存是墨色主按钮（M3 dialogs：操作靠尾端，主操作在最外侧） */
+.text,
+.primary {
+  height: var(--control-height);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  cursor: pointer;
+}
+
+.text {
+  background: none;
+  color: var(--color-on-surface);
+}
+
+.text:hover {
+  background: color-mix(in srgb, currentColor var(--state-hover), transparent);
+}
+
+.primary {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.primary:disabled {
+  background: var(--color-surface-container-highest);
+  color: var(--color-on-surface-muted);
+  cursor: default;
+}

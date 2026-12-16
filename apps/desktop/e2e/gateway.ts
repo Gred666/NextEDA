@@ -1,5 +1,5 @@
 // 本机假的 Anthropic 网关：说真的 SSE 协议，官方 SDK 照常往返。按最后一句用户话的内容决定怎么回：
-//   含「慢」：每 40 ms 吐一个字，吐不完，用来测中途取消；其余：回「收到：」加原话，分三段吐。
+//   含「欠费」或密钥为 bad-key：回错误；含「慢」：每 40 ms 吐一个字，吐不完，用来测中途取消；其余：回「收到：」加原话，分三段吐。
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -42,6 +42,22 @@ export async function startGateway(): Promise<Gateway> {
     req.on("end", async () => {
       const body = JSON.parse(raw || "{}");
       requests.push({ apiKey: credentialOf(req), body });
+      // 错误回复：密钥是 bad-key 回 401；话里有「欠费」回余额不足的 400（Anthropic 的写法）
+      const failure =
+        req.headers["x-api-key"] === "bad-key" || req.headers.authorization === "Bearer bad-key"
+          ? { status: 401, type: "authentication_error", message: "invalid x-api-key" }
+          : lastUserText(body).includes("欠费")
+            ? {
+                status: 400,
+                type: "invalid_request_error",
+                message: "Your credit balance is too low to access the API",
+              }
+            : undefined;
+      if (failure) {
+        res.writeHead(failure.status, { "content-type": "application/json" });
+        res.end(JSON.stringify({ type: "error", error: { type: failure.type, message: failure.message } }));
+        return;
+      }
       const slow = lastUserText(body).includes("慢");
       let closed = false;
       res.on("close", () => {

@@ -4,7 +4,10 @@ import type { ServerMessage } from "../shared/agent-protocol";
 import { AgentSession, type SessionAgent, secretRedactor, toTurnEvent, transcriptOf } from "./agent-session";
 
 /** 假 Agent：runTurn 由测试控制何时结束，并能发事件 */
-function setup(redact = (t: string) => t) {
+function setup(
+  redact = (t: string) => t,
+  explain?: (err: unknown) => { message: string; action?: "open-settings" },
+) {
   const sent: ServerMessage[] = [];
   let emit: (e: AgentEvent) => void = () => {};
   const turns: { signal: AbortSignal; finish: () => void; fail: (e: unknown) => void }[] = [];
@@ -23,6 +26,7 @@ function setup(redact = (t: string) => t) {
     },
     (m) => sent.push(m),
     redact,
+    explain,
   );
   return { session, sent, turns, emit: (e: AgentEvent) => emit(e) };
 }
@@ -67,6 +71,28 @@ describe("AgentSession", () => {
     await tick();
     expect(sent).toEqual([
       { type: "turn/end", turnId: "t1", outcome: "failed", message: "401 invalid x-api-key [已隐藏]" },
+    ]);
+  });
+
+  it("错误经 explain 翻成能照着做的话，带上「打开设置」，翻译后的文字也要抹密钥", async () => {
+    const { session, sent, turns } = setup(
+      secretRedactor({ ANTHROPIC_API_KEY: "sk-ant-12345678" }),
+      (err) => ({
+        message: `请检查密钥：${(err as Error).message}`,
+        action: "open-settings",
+      }),
+    );
+    session.handle(start("t1"));
+    turns[0]?.fail(new Error("401 sk-ant-12345678"));
+    await tick();
+    expect(sent).toEqual([
+      {
+        type: "turn/end",
+        turnId: "t1",
+        outcome: "failed",
+        message: "请检查密钥：401 [已隐藏]",
+        action: "open-settings",
+      },
     ]);
   });
 

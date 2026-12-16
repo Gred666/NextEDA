@@ -15,15 +15,34 @@
   flex: none;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  padding: 12px 16px;
+  padding: 8px 8px 8px 16px;
 }
 
 .title {
   margin: 0;
+  margin-inline-end: auto;
   font-size: var(--text-md);
   font-weight: 600;
+  color: var(--color-on-surface);
+}
+
+.iconButton {
+  flex: none;
+  width: var(--control-height);
+  height: var(--control-height);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-on-surface-variant);
+  cursor: pointer;
+}
+
+.iconButton:hover {
+  background: color-mix(in srgb, currentColor var(--state-hover), transparent);
   color: var(--color-on-surface);
 }
 
@@ -112,8 +131,9 @@
   overflow-wrap: anywhere;
 }
 
+/* 出错的行：标记是红的，字保持正文色——整段红字太吵，也难读（design/设计.md 7.1.8） */
 .error {
-  color: var(--color-fail);
+  color: var(--color-on-surface);
 }
 
 .note {
@@ -229,4 +249,8 @@
 
 .outlined:hover {
   background: color-mix(in srgb, currentColor var(--state-hover), transparent);
+}
+
+.agent > .outlined {
+  align-self: flex-start;
 }

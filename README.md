@@ -61,12 +61,13 @@ pnpm -C apps/desktop build
 pnpm -C apps/desktop exec electron .
 ```
 
-Agent 跑在独立的 `UtilityProcess` 里（#229），启动时读这几个环境变量（过渡入口，打开项目文件夹的界面做完后换掉）；密钥只放进程环境，渲染层拿不到：
+Agent 跑在独立的 `UtilityProcess` 里（#229）。模型和密钥在对话栏右上角的齿轮「模型与密钥」里设置，密钥用系统加密保存（Windows 是 DPAPI），渲染层拿不到。开发和测试时这些环境变量能覆盖设置页（项目目录也还只能这样给；有项目目录默认只读，设 `NEXTEDA_TRUST=1` 才放开本机命令）：
 
 ```powershell
 $env:ANTHROPIC_API_KEY = "<你的密钥>"                    # 其他厂商用各自的变量名，见 docs/Agent运行时.md
 $env:NEXTEDA_MODEL = "anthropic/claude-sonnet-5-5"      # provider/model#effort，默认即此
-$env:NEXTEDA_PROJECT_DIR = "D:\my-board"                 # 可选：有它才可写、会话落到 .nexteda/sessions
+$env:NEXTEDA_PROJECT_DIR = "D:\my-board"                 # 可选：项目目录
+$env:NEXTEDA_TRUST = "1"                                # 可选：信任这个项目，放开本机命令、会话落到 .nexteda/sessions
 $env:NEXTEDA_BASE_URL = "http://127.0.0.1:3425"         # 可选：网关
 ```
 

@@ -1,0 +1,195 @@
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type ElectronApplication, _electron as electron, expect, type Page, test } from "@playwright/test";
+import { type Gateway, startGateway } from "./gateway";
+
+// 设置页（#250）：填密钥、选模型、发一轮；密钥只用系统加密保存，哪里都搜不到明文。
+// 不给任何厂商环境变量：模型和密钥全部来自设置页，端点是本机网关（自定义兼容端点，Anthropic 协议）。
+const SHOTS = process.env.NEXTEDA_SCREENSHOTS;
+const SCHEME = process.env.NEXTEDA_SCHEME === "dark" ? "dark" : "light";
+const KEY = "sk-custom-e2e-0123456789";
+
+let gateway: Gateway;
+let userData: string;
+let projectDir: string;
+
+test.beforeEach(async () => {
+  gateway = await startGateway();
+  userData = mkdtempSync(join(tmpdir(), "nexteda-userdata-"));
+  projectDir = mkdtempSync(join(tmpdir(), "nexteda-settings-proj-"));
+});
+test.afterEach(async () => {
+  await gateway.close();
+  // Chromium 刚退出时还占着几个文件，重试几次
+  await rm(userData, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  await rm(projectDir, { recursive: true, force: true });
+});
+
+async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
+  const env = { ...process.env, NEXTEDA_PROJECT_DIR: projectDir, NEXTEDA_TRUST: "1" } as Record<
+    string,
+    string
+  >;
+  // 不让开发机上自己的密钥或模型设置混进来
+  for (const name of [
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "NEXTEDA_MODEL",
+    "NEXTEDA_BASE_URL",
+  ]) {
+    delete env[name];
+  }
+  const app = await electron.launch({
+    args: [".", `--user-data-dir=${userData}`, "--force-device-scale-factor=1"],
+    cwd: join(__dirname, ".."),
+    env,
+  });
+  const page = await app.firstWindow();
+  if (SHOTS) {
+    mkdirSync(SHOTS, { recursive: true });
+    await page.emulateMedia({ colorScheme: SCHEME });
+  }
+  return { app, page };
+}
+
+const shot = (page: Page, name: string) =>
+  SHOTS ? page.screenshot({ path: join(SHOTS, `${name}-${SCHEME}.png`) }) : Promise.resolve(undefined);
+const pane = (page: Page) => page.getByRole("complementary", { name: "主程团队对话" });
+const dialog = (page: Page) => page.getByRole("dialog", { name: "模型与密钥" });
+
+const workerPid = (app: ElectronApplication) =>
+  app.evaluate(({ app: a }) => a.getAppMetrics().find((m) => m.name === "NextEDA Agent Worker")?.pid);
+
+/** 保存设置会换一个新的 Worker 进程；等到换成了新的、并且就绪（只看状态文字会碰上换之前的旧「就绪」） */
+async function saveAndWaitForRestart(app: ElectronApplication, page: Page) {
+  const before = await workerPid(app);
+  await dialog(page).getByRole("button", { name: "保存" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  await expect.poll(() => workerPid(app)).not.toBe(before);
+  await expect(pane(page).getByRole("status").first()).toHaveText("助手就绪");
+}
+
+async function fillSettings(page: Page, key: string, model = "test-model") {
+  await page.getByRole("button", { name: "模型与密钥" }).click();
+  await expect(dialog(page)).toBeVisible();
+  await dialog(page).getByLabel("主程厂商").selectOption("custom");
+  await dialog(page).getByLabel("主程模型名").fill(model);
+  await dialog(page).getByLabel("协议").selectOption("anthropic-messages");
+  await dialog(page).getByLabel("网址").fill(gateway.url);
+  await dialog(page).getByLabel("自定义兼容端点密钥").fill(key);
+}
+
+/** 目录下所有文件的内容里有没有这段文字 */
+function filesContaining(root: string, needle: string): string[] {
+  const hits: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      let stat: ReturnType<typeof statSync>;
+      try {
+        stat = statSync(path);
+      } catch {
+        continue; // 被 Chromium 占着的临时文件
+      }
+      if (stat.isDirectory()) walk(path);
+      else if (stat.size < 20_000_000) {
+        try {
+          if (readFileSync(path).includes(needle)) hits.push(path);
+        } catch {
+          // 被占用，读不了
+        }
+      }
+    }
+  };
+  walk(root);
+  return hits;
+}
+
+test("填密钥、选模型、发一轮；密钥加密保存，哪里都搜不到明文，重开应用还在", async () => {
+  const { app, page } = await launch();
+  await expect(pane(page).getByRole("status").first()).toHaveText("助手就绪");
+  await shot(page, "settings-none");
+  await fillSettings(page, KEY);
+  await shot(page, "settings-dialog");
+  await saveAndWaitForRestart(app, page); // Worker 用新设置重启了
+
+  await page.getByRole("textbox", { name: "给 NextEDA 的话" }).fill("你好");
+  await page.keyboard.press("Enter");
+  await expect(pane(page).getByRole("log")).toContainText("收到：你好");
+  expect(gateway.requests[0]?.apiKey).toBe(KEY);
+  await shot(page, "settings-reply");
+
+  // 渲染进程：接口只给「已保存」，页面里没有密钥
+  const view = await page.evaluate(() =>
+    (globalThis as unknown as { nexteda: { settings: { get(): Promise<unknown> } } }).nexteda.settings.get(),
+  );
+  expect(JSON.stringify(view)).not.toContain(KEY);
+  expect(JSON.stringify(view)).toContain('"custom":true');
+  expect(await page.content()).not.toContain(KEY);
+  // 磁盘：用户数据目录、项目目录（含会话文件）里都搜不到明文
+  expect(filesContaining(userData, KEY)).toEqual([]);
+  expect(filesContaining(projectDir, KEY)).toEqual([]);
+  expect(readdirSync(userData)).toContain("secrets.json");
+  expect(readFileSync(join(userData, "secrets.json"), "utf8")).toContain("custom");
+  await app.close();
+
+  // 重开应用：密钥还在，不用再填
+  const second = await launch();
+  await expect(pane(second.page).getByRole("status").first()).toHaveText("助手就绪");
+  await second.page.getByRole("button", { name: "模型与密钥" }).click();
+  await expect(dialog(second.page).getByLabel("自定义兼容端点密钥")).toHaveAttribute(
+    "placeholder",
+    "已保存，留空保持不变",
+  );
+  await dialog(second.page).getByRole("button", { name: "取消" }).click();
+  await second.page.getByRole("textbox", { name: "给 NextEDA 的话" }).fill("再来");
+  await second.page.keyboard.press("Enter");
+  await expect(pane(second.page).getByRole("log")).toContainText("收到：再来");
+  expect(gateway.requests.at(-1)?.apiKey).toBe(KEY);
+  await second.app.close();
+});
+
+test("填错的密钥：说是哪家拒绝了、指到设置，点「打开设置」打开对话框", async () => {
+  const { app, page } = await launch();
+  await fillSettings(page, "bad-key");
+  await saveAndWaitForRestart(app, page);
+  await page.getByRole("textbox", { name: "给 NextEDA 的话" }).fill("你好");
+  await page.keyboard.press("Enter");
+  await expect(pane(page).getByRole("log")).toContainText("自定义兼容端点 拒绝了这个密钥（HTTP 401）");
+  await shot(page, "settings-bad-key");
+  await pane(page).getByRole("button", { name: "打开设置" }).click();
+  await expect(dialog(page)).toBeVisible();
+  // 改对密钥后能用
+  await dialog(page).getByLabel("自定义兼容端点密钥").fill(KEY);
+  await saveAndWaitForRestart(app, page);
+  await page.getByRole("textbox", { name: "给 NextEDA 的话" }).fill("好了");
+  await page.keyboard.press("Enter");
+  await expect(pane(page).getByRole("log")).toContainText("收到：好了");
+  await app.close();
+});
+
+test("额度不足：说余额不足", async () => {
+  const { app, page } = await launch();
+  await fillSettings(page, KEY);
+  await saveAndWaitForRestart(app, page);
+  await page.getByRole("textbox", { name: "给 NextEDA 的话" }).fill("欠费了");
+  await page.keyboard.press("Enter");
+  await expect(pane(page).getByRole("log")).toContainText("余额或额度不足");
+  await expect(pane(page).getByRole("button", { name: "打开设置" })).toBeVisible();
+  await app.close();
+});
+
+test("填写不合格：对话框留着并说原因，不关、不重启", async () => {
+  const { app, page } = await launch();
+  await page.getByRole("button", { name: "模型与密钥" }).click();
+  await dialog(page).getByLabel("主程厂商").selectOption("custom");
+  await dialog(page).getByLabel("主程模型名").fill("m");
+  await dialog(page).getByLabel("网址").fill("file:///etc/passwd");
+  await dialog(page).getByRole("button", { name: "保存" }).click();
+  await expect(dialog(page).getByRole("alert")).toContainText("http://");
+  await expect(dialog(page)).toBeVisible();
+  await app.close();
+});

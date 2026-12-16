@@ -5,6 +5,7 @@ import {
   ipcMain,
   MessageChannelMain,
   nativeTheme,
+  safeStorage,
   utilityProcess,
   type WebContents,
 } from "electron";
@@ -16,9 +17,18 @@ import {
   WORKER_CONFIG_ENV,
 } from "../shared/agent-protocol";
 import { APP_INFO_CHANNEL, type AppInfo } from "../shared/bridge";
+import {
+  DEFAULT_SETTINGS,
+  type SaveResult,
+  SETTINGS_GET_CHANNEL,
+  SETTINGS_SAVE_CHANNEL,
+  type Settings,
+} from "../shared/settings";
 import { ownPage } from "./guard";
+import { type SecretCrypto, SettingsStore } from "./settings-store";
+import { parseSettingsUpdate } from "./settings-validate";
 import { applyTheme, titleBarOverlay, windowBackground } from "./theme";
-import { workerConfigFromEnv } from "./worker-config";
+import { workerLaunch } from "./worker-config";
 import { type AgentClient, WorkerSupervisor } from "./worker-supervisor";
 
 // electron-vite dev 构建给出渲染层的开发服务器地址。out/ 和安装包构建时整段折掉，不读这个环境变量，
@@ -29,13 +39,42 @@ const WORKER_PATH = join(__dirname, "agent-worker.js");
 const WORKER_READY_TIMEOUT_MS = 15_000;
 const fromOwnPage = ownPage(PAGE_PATH, DEV_URL);
 
+// 密钥用系统的加密保存（Windows 是 DPAPI），异步接口：同步的那三个在 Electron 46 移除。Linux 上后端是明文（basic_text）
+// 等于没有保护，当作不能加密，设置页拒绝收密钥（docs/桌面端.md「设置与密钥」）
+const secretCrypto: SecretCrypto = {
+  async unavailableReason() {
+    if (!(await safeStorage.isAsyncEncryptionAvailable())) return "系统没有可用的密钥存储";
+    if (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text") {
+      return "没有检测到密码管理器（gnome-libsecret 或 kwallet），加密形同明文";
+    }
+    return undefined;
+  },
+  encrypt: (plain) => safeStorage.encryptStringAsync(plain),
+  async decrypt(cipher) {
+    const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(cipher);
+    return { plain: result, reEncrypt: shouldReEncrypt };
+  },
+};
+let settingsStore: SettingsStore | undefined;
+/** 启动 Worker 时才解出密钥；fork 是同步的，所以设置和密钥在重启前先读好放这里 */
+let launchSettings: { settings: Settings; keys: Awaited<ReturnType<SettingsStore["decryptKeys"]>> } = {
+  settings: DEFAULT_SETTINGS,
+  keys: {},
+};
+async function refreshLaunchSettings(): Promise<void> {
+  if (!settingsStore) return;
+  launchSettings = { settings: await settingsStore.load(), keys: await settingsStore.decryptKeys() };
+}
+
 // Agent 跑在独立的 utilityProcess 里，主进程只看管它、给窗口接端口（docs/桌面端.md）
 const worker = new WorkerSupervisor({
-  fork: () =>
-    utilityProcess.fork(WORKER_PATH, [], {
+  fork: () => {
+    const { config, env } = workerLaunch(process.env, launchSettings.settings, launchSettings.keys);
+    return utilityProcess.fork(WORKER_PATH, [], {
       serviceName: "NextEDA Agent Worker",
-      env: { ...process.env, [WORKER_CONFIG_ENV]: JSON.stringify(workerConfigFromEnv(process.env)) },
-    }),
+      env: { ...env, [WORKER_CONFIG_ENV]: JSON.stringify(config) } as Record<string, string>,
+    });
+  },
   newChannel: () => new MessageChannelMain(),
   readyTimeoutMs: WORKER_READY_TIMEOUT_MS,
 });
@@ -109,19 +148,39 @@ ipcMain.handle(AGENT_RESTART_CHANNEL, (event) => {
   worker.restart();
 });
 
+ipcMain.handle(SETTINGS_GET_CHANNEL, (event) => {
+  if (!fromOwnPage(event.senderFrame?.url)) throw new Error("拒绝：请求不是来自本应用的页面");
+  return settingsStore?.view();
+});
+
+ipcMain.handle(SETTINGS_SAVE_CHANNEL, async (event, raw: unknown): Promise<SaveResult> => {
+  if (!fromOwnPage(event.senderFrame?.url)) throw new Error("拒绝：请求不是来自本应用的页面");
+  const parsed = parseSettingsUpdate(raw);
+  if ("error" in parsed) return { ok: false, reason: parsed.error };
+  if (!settingsStore) return { ok: false, reason: "设置还没准备好" };
+  const saved = await settingsStore.save(parsed);
+  if (!saved.ok) return saved;
+  // 新设置要新进程才生效
+  await refreshLaunchSettings();
+  worker.restart();
+  return { ok: true, view: await settingsStore.view() };
+});
+
 nativeTheme.on("updated", () => {
   for (const win of BrowserWindow.getAllWindows()) applyTheme(win, nativeTheme.shouldUseDarkColors);
 });
 
-app.whenReady().then(
-  () => {
+app
+  .whenReady()
+  .then(async () => {
+    settingsStore = new SettingsStore(app.getPath("userData"), secretCrypto);
+    await refreshLaunchSettings();
     worker.start();
     createWindow();
-  },
-  (err: unknown) => {
+  })
+  .catch((err: unknown) => {
     console.error("应用启动失败", err);
     app.exit(1);
-  },
-);
+  });
 app.on("before-quit", () => worker.stop());
 app.on("window-all-closed", () => app.quit());

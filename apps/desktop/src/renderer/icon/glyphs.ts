@@ -5,9 +5,12 @@ import arrowUpwardSvg from "@material-symbols/svg-400/outlined/arrow_upward.svg?
 import blockSvg from "@material-symbols/svg-400/outlined/block.svg?raw";
 import memorySvg from "@material-symbols/svg-400/outlined/memory.svg?raw";
 import progressActivitySvg from "@material-symbols/svg-400/outlined/progress_activity.svg?raw";
+import settingsSvg from "@material-symbols/svg-400/outlined/settings.svg?raw";
 import { type Glyph, symbol } from "./Icon";
 
 export const arrowBack = /* @__PURE__ */ symbol(arrowBackSvg);
+/** 设置：齿轮 */
+export const settings = /* @__PURE__ */ symbol(settingsSvg);
 /** 发送：向上的箭头（Gemini、Claude 的对话框都是它） */
 export const arrowUpward = /* @__PURE__ */ symbol(arrowUpwardSvg);
 /** 停止：实心方块，和发送占同一个位置 */
