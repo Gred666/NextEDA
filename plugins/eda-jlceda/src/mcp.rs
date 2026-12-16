@@ -9,7 +9,9 @@
 
 use crate::diff::compute_semantic_diff;
 use crate::process::DriftCacheEntry;
-use crate::{Adapter, AdapterError, Change, CompatibilityStatus, Observation};
+use crate::{
+    Adapter, AdapterError, Capability, CapabilityState, Change, CompatibilityStatus, Observation,
+};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::EvidenceSource;
 use rmcp::handler::server::ServerHandler;
@@ -181,6 +183,7 @@ impl JlcedaMcpServer {
                 Ok(json!({
                     "source": EvidenceSource::Tool,
                     "breaking": report.is_breaking(),
+                    "capabilities": report.capabilities(),
                     "report": report,
                 }))
             }
@@ -192,6 +195,7 @@ impl JlcedaMcpServer {
                     "build": cli.build(),
                     "endpoint": cli.endpoint(),
                     "compatibility": cli.compatibility(),
+                    "capabilities": cli.capabilities(),
                 }))
             }
             "jlceda_read_board" => {
@@ -217,6 +221,7 @@ impl JlcedaMcpServer {
                 let manifest = required_str(&args, "workcopyManifest")?;
                 let board = optional_str(&args, "board")?;
                 let mut cli = Adapter::connect_ephemeral_cached(exe, &mut drift_cache)?;
+                cli.require(&[Capability::CheckDesign])?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
                 let checks = cli.check_design(&project)?;
                 Ok(json!({
@@ -243,6 +248,11 @@ impl JlcedaMcpServer {
                 let render_dir = optional_str(&args, "renderDir")?;
 
                 let mut cli = Adapter::connect_ephemeral_cached(exe, &mut drift_cache)?;
+                // Refuse up front: the before-read and before-render cost a session each.
+                cli.require(&[Capability::SchematicWrite])?;
+                if render_dir.is_some() {
+                    cli.require(&[Capability::RenderVisuals])?;
+                }
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
                 // Validate renderDir (and both before/after subdirs) BEFORE touching disk or dispatching writes.
                 if let Some(dir) = render_dir {
@@ -302,6 +312,7 @@ impl JlcedaMcpServer {
                 let board = optional_str(&args, "board")?;
                 let output_dir = required_str(&args, "outputDir")?;
                 let mut cli = Adapter::connect_ephemeral_cached(exe, &mut drift_cache)?;
+                cli.require(&[Capability::ExportMfg])?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
                 let exported_dir = cli.export(&project, Path::new(output_dir))?;
                 Ok(json!({
@@ -319,6 +330,7 @@ impl JlcedaMcpServer {
                 let board = optional_str(&args, "board")?;
                 let output_dir = required_str(&args, "outputDir")?;
                 let mut cli = Adapter::connect_ephemeral_cached(exe, &mut drift_cache)?;
+                cli.require(&[Capability::RenderVisuals])?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
                 let visuals = cli.render_visuals(&project, Path::new(output_dir))?;
                 Ok(json!({
@@ -457,6 +469,12 @@ fn compatibility_summary(compat: &CompatibilityStatus) -> Value {
             "build": build,
             "baseline": baseline,
             "addedCount": drift.added.len(),
+            "degraded": drift
+                .capabilities()
+                .into_iter()
+                .filter(|(_, state)| *state != CapabilityState::Available)
+                .map(|(cap, _)| cap)
+                .collect::<Vec<_>>(),
         }),
     }
 }

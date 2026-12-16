@@ -1,11 +1,19 @@
 //! Static CLI help is a declaration source, never evidence of runtime compatibility.
 use crate::Adapter;
+use crate::capability::{Capability, CapabilityState};
+use crate::doc_server::DocServer;
 use crate::process::{NORMAL, TESTED};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
+
+/// One MCP server answered the full comparison in 11.84 s on 4.1.128; past five times that, the
+/// per-process CLI route is the better bet.
+const MCP_SCAN: Duration = Duration::from_secs(60);
+/// The 62 one-process-per-query calls took 62 s on 4.1.123 (65.17 s for 66 on 4.1.128).
+const CLI_SCAN: Duration = Duration::from_secs(180);
 
 type Names = BTreeSet<String>;
 
@@ -41,6 +49,17 @@ struct Parameter {
     enum_values: Option<BTreeMap<String, Value>>,
 }
 
+/// How the static declarations were read.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanTransport {
+    /// One `lceda-pro --mcp stdio` server answered every `doc.api` query.
+    McpStdio,
+    /// One `lceda-pro doc api ...` process per query.
+    #[default]
+    Cli,
+}
+
 /// Differences in *listed* names. Unlisted does not imply the runtime method was removed.
 #[derive(Debug, Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,6 +71,10 @@ pub struct ApiDrift {
     pub unlisted: Names,
     pub changed_signatures: Names,
     pub unavailable: Names,
+    pub via: ScanTransport,
+    /// Why the MCP server route was given up for this scan, when it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_fallback: Option<String>,
 }
 
 fn names(value: &Value, field: &str) -> Result<Names> {
@@ -69,13 +92,42 @@ fn names(value: &Value, field: &str) -> Result<Names> {
 }
 
 impl ApiDrift {
-    /// True if any reviewed class is unavailable, any reviewed method disappeared, or any
-    /// reviewed method signature changed compared to the pinned `api.json` baseline.
+    /// True if any capability lost a method it calls; see `capability`.
     pub fn is_breaking(&self) -> bool {
-        self.catalog_only
-            || !self.changed_signatures.is_empty()
-            || !self.unavailable.is_empty()
-            || self.unlisted.iter().any(|key| key.contains('.'))
+        Capability::ALL
+            .into_iter()
+            .any(|cap| self.state_of(cap) != CapabilityState::Available)
+    }
+
+    pub fn capabilities(&self) -> BTreeMap<Capability, CapabilityState> {
+        Capability::ALL
+            .into_iter()
+            .map(|cap| (cap, self.state_of(cap)))
+            .collect()
+    }
+
+    /// Only the methods a capability calls count. Added names and unlisted methods nobody calls
+    /// stay in the report but degrade nothing.
+    pub fn state_of(&self, cap: Capability) -> CapabilityState {
+        let mut reasons = Vec::new();
+        if self.catalog_only {
+            reasons.push("only the type catalog was compared".to_owned());
+        }
+        for key in cap.methods() {
+            let class = key.split_once('.').map_or(key.as_str(), |(class, _)| class);
+            if self.unavailable.contains(class) {
+                reasons.push(format!("class no longer listed: {key}"));
+            } else if self.unlisted.contains(&key) {
+                reasons.push(format!("method no longer listed: {key}"));
+            } else if self.changed_signatures.contains(&key) {
+                reasons.push(format!("signature changed: {key}"));
+            }
+        }
+        if reasons.is_empty() {
+            CapabilityState::Available
+        } else {
+            CapabilityState::Degraded { reasons }
+        }
     }
 
     fn compare(&mut self, prefix: &str, old: &Names, new: &Names) {
@@ -134,27 +186,62 @@ fn scan(
 }
 
 impl Adapter {
+    /// Read the declarations over one MCP server; if anything about that goes wrong, read them
+    /// all again one CLI process per query. One report never mixes answers from both routes.
     pub(crate) fn api_drift(&mut self, header: String, catalog_only: bool) -> Result<ApiDrift> {
-        // The 62 static queries took 62 s locally. Bound the group of doc calls as well as each call.
-        let budget = if catalog_only {
-            NORMAL
-        } else {
-            Duration::from_secs(180)
+        let report = match self.scan_over_mcp(&header, catalog_only) {
+            Ok(report) => report,
+            Err(error) => {
+                // The chain names the query and the server's error code, never a local path.
+                let reason = format!("{error:#}");
+                self.record(json!({"event":"docMcpFallback", "error":reason}))?;
+                let mut report = self.scan_over_cli(header, catalog_only)?;
+                report.mcp_fallback = Some(reason);
+                report
+            }
         };
+        ensure!(
+            self.cli_header()? == report.client,
+            "CLI changed during API scan"
+        );
+        self.record(json!({"event":"apiDrift", "report":report}))?;
+        Ok(report)
+    }
+
+    fn scan_over_mcp(&mut self, header: &str, catalog_only: bool) -> Result<ApiDrift> {
+        let argv = ["--mcp", "stdio"];
+        self.record(json!({"event":"start", "argv":argv}))?;
         let start = Instant::now();
-        let report = scan(header, catalog_only, |args| {
+        let mut command = self.cli_command();
+        command.args(argv);
+        let report = DocServer::start(command, &self.build, NORMAL).and_then(|mut server| {
+            scan(header.to_owned(), catalog_only, |args| {
+                let remaining = MCP_SCAN
+                    .checked_sub(start.elapsed())
+                    .context("MCP API scan deadline")?;
+                server
+                    .query(args, remaining.min(NORMAL))
+                    .with_context(|| args.join(" "))
+            })
+        });
+        self.record(json!({"event":"finish", "argv":argv, "elapsedMs":start.elapsed().as_millis(), "ok":report.is_ok()}))?;
+        Ok(ApiDrift {
+            via: ScanTransport::McpStdio,
+            ..report?
+        })
+    }
+
+    fn scan_over_cli(&mut self, header: String, catalog_only: bool) -> Result<ApiDrift> {
+        // Bound the group of doc calls as well as each call.
+        let budget = if catalog_only { NORMAL } else { CLI_SCAN };
+        let start = Instant::now();
+        scan(header, catalog_only, |args| {
             let remaining = budget
                 .checked_sub(start.elapsed())
                 .context("API scan deadline")?;
             self.command(args, remaining.min(NORMAL))
                 .with_context(|| args.join(" "))
-        })?;
-        ensure!(
-            self.cli_header()? == report.client,
-            "CLI changed during API scan"
-        );
-        self.record(serde_json::json!({"event":"apiDrift", "report":report}))?;
-        Ok(report)
+        })
     }
 }
 
@@ -224,102 +311,99 @@ mod tests {
     }
 
     #[test]
-    fn api_baseline_covers_all_template_direct_eda_calls() -> Result<()> {
+    fn baseline_and_capabilities_cover_each_other() -> Result<()> {
         let baseline: Baseline = serde_json::from_str(include_str!("../templates/v1/api.json"))?;
-        let templates: &[(&str, &str)] = &[
-            ("check.js", include_str!("../templates/v1/check.js")),
-            ("common.js", include_str!("../templates/v1/common.js")),
-            ("create.js", include_str!("../templates/v1/create.js")),
-            ("edit.js", include_str!("../templates/v1/edit.js")),
-            ("export.js", include_str!("../templates/v1/export.js")),
-            ("render.js", include_str!("../templates/v1/render.js")),
-            ("target.js", include_str!("../templates/v1/target.js")),
-        ];
+        let mut used = Names::new();
         let mut missing = Vec::new();
-        for (file, source) in templates {
-            let mut rest = *source;
-            while let Some(idx) = rest.find("eda.") {
-                rest = &rest[idx + 4..];
-                let field_len = rest
-                    .bytes()
-                    .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                    .count();
-                let (field, after_field) = rest.split_at(field_len);
-                let Some(after_dot) = after_field.strip_prefix('.') else {
-                    continue;
-                };
-                let method_len = after_dot
-                    .bytes()
-                    .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                    .count();
-                let method = &after_dot[..method_len];
-                if field.is_empty() || method.is_empty() {
-                    continue;
-                }
-                let Some((prefix, tail)) = field.split_once('_') else {
-                    continue;
-                };
-                let class = format!("{}_{}", prefix.to_ascii_uppercase(), tail);
-                let key = format!("{class}.{method}");
-                if !baseline.signatures.contains_key(&key) {
-                    missing.push(format!("{file}: {key}"));
-                }
-                if !baseline
-                    .classes
-                    .get(&class)
-                    .is_some_and(|methods| methods.contains(method))
+        for cap in Capability::ALL {
+            for key in cap.methods() {
+                let (class, method) = key.split_once('.').context("invalid call key")?;
+                if !baseline.signatures.contains_key(&key)
+                    || !baseline
+                        .classes
+                        .get(class)
+                        .is_some_and(|methods| methods.contains(method))
                 {
-                    missing.push(format!("{file}: class list missing {key}"));
+                    missing.push(format!("{cap}: {key}"));
                 }
+                used.insert(key);
             }
         }
         assert!(
             missing.is_empty(),
             "api.json baseline is missing template calls: {missing:?}"
         );
-        // Every reviewed signature must belong to a class tracked in baseline.classes.
-        for key in baseline.signatures.keys() {
-            let (class, method) = key.split_once('.').context("invalid signature key")?;
-            assert!(
-                baseline
-                    .classes
-                    .get(class)
-                    .is_some_and(|methods| methods.contains(method)),
-                "signature {key} not present in baseline.classes"
-            );
-        }
+        // A reviewed signature no capability calls would never degrade anything.
+        let unused: Vec<_> = baseline
+            .signatures
+            .keys()
+            .filter(|key| !used.contains(*key))
+            .collect();
+        assert!(
+            unused.is_empty(),
+            "baseline signatures nobody calls: {unused:?}"
+        );
         Ok(())
     }
 
+    fn degraded(drift: &ApiDrift) -> Vec<Capability> {
+        drift
+            .capabilities()
+            .into_iter()
+            .filter(|(_, state)| *state != CapabilityState::Available)
+            .map(|(cap, _)| cap)
+            .collect()
+    }
+
     #[test]
-    fn is_breaking_distinguishes_catalog_only_signatures_unavailable_and_unlisted_methods() {
+    fn only_capabilities_that_call_a_drifted_method_degrade() {
         let clean = ApiDrift {
             baseline: "JLCEDA Pro 4.1.123.e61f456f".into(),
             client: "JLCEDA Pro 4.1.124.compat".into(),
             catalog_only: false,
             added: Names::from(["NewType".into(), "PCB_Document.newMethod".into()]),
-            unlisted: Names::from(["UnusedTopLevelType".into()]),
+            // Reviewed classes list methods the templates never call; losing one degrades nothing.
+            unlisted: Names::from([
+                "UnusedTopLevelType".into(),
+                "PCB_Document.getCanvasOrigin".into(),
+            ]),
             changed_signatures: Names::new(),
             unavailable: Names::new(),
+            ..Default::default()
         };
         assert!(!clean.is_breaking());
+        assert!(degraded(&clean).is_empty());
 
         let mut catalog_only = clean.clone();
         catalog_only.catalog_only = true;
         assert!(catalog_only.is_breaking());
+        assert_eq!(degraded(&catalog_only), Capability::ALL);
 
+        // `importChanges` is called only by edit.js.
         let mut changed = clean.clone();
         changed
             .changed_signatures
             .insert("PCB_Document.importChanges".into());
         assert!(changed.is_breaking());
+        assert_eq!(degraded(&changed), [Capability::SchematicWrite]);
+        assert_eq!(
+            changed.state_of(Capability::SchematicWrite),
+            CapabilityState::Degraded {
+                reasons: vec!["signature changed: PCB_Document.importChanges".into()]
+            }
+        );
 
-        let mut unavailable = clean.clone();
-        unavailable.unavailable.insert("SCH_Document".into());
-        assert!(unavailable.is_breaking());
+        // `getStackup` is called only by check.js.
+        let mut unlisted_method = clean.clone();
+        unlisted_method
+            .unlisted
+            .insert("PCB_Layer.getStackup".into());
+        assert_eq!(degraded(&unlisted_method), [Capability::CheckDesign]);
 
-        let mut unlisted_method = clean;
-        unlisted_method.unlisted.insert("PCB_Document.save".into());
-        assert!(unlisted_method.is_breaking());
+        // Every project tool opens documents through common.js.
+        let mut unavailable = clean;
+        unavailable.unavailable.insert("DMT_EditorControl".into());
+        assert!(degraded(&unavailable).contains(&Capability::CoreSession));
+        assert!(!degraded(&unavailable).contains(&Capability::ProjectCreate));
     }
 }

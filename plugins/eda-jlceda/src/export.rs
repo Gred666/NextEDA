@@ -1,7 +1,7 @@
 use crate::actions::action_args;
 use crate::process::port_failure;
 use crate::types::{AdapterError, AdapterOperation};
-use crate::{Adapter, Project};
+use crate::{Adapter, Capability, Project};
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
 use serde::Serialize;
@@ -348,11 +348,12 @@ fn verify_zip(bytes: &[u8], design: &Value) -> Result<()> {
 impl Adapter {
     /// Stage and verify all four manufacturing outputs before returning the bundle.
     pub fn export(&mut self, p: &Project, parent: &Path) -> Result<PathBuf> {
+        self.require(&[Capability::ExportMfg])?;
         let parent = p.prepare_output_dir(parent)?;
         let result = self.action(
             p,
             "export",
-            include_str!("../templates/v1/export.js"),
+            crate::capability::EXPORT_JS,
             action_args(&p.target, &[])?,
             Duration::from_secs(60),
         )?;
@@ -387,6 +388,7 @@ impl Adapter {
     /// `nexteda-render-*` folder under an output directory outside the project tree, so a render
     /// never overwrites files already there and a failed one leaves nothing behind.
     pub fn render_visuals(&mut self, p: &Project, output_dir: &Path) -> Result<RenderArtifacts> {
+        self.require(&[Capability::RenderVisuals])?;
         self.run_render_visuals(p, output_dir).map_err(|e| {
             let cause = port_failure(AdapterOperation::Render, &e, "render failed");
             e.context(AdapterError::Failed(cause))
@@ -398,7 +400,7 @@ impl Adapter {
         let result = self.action(
             p,
             "render",
-            include_str!("../templates/v1/render.js"),
+            crate::capability::RENDER_JS,
             action_args(&p.target, &[])?,
             Duration::from_secs(60),
         )?;

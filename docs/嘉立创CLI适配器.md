@@ -1037,7 +1037,7 @@ M30
 
 对应 [NextEDA v2 架构设计](架构设计.md)（L4）、[插件规范](插件规范.md)（第四节；v2 演进为 `pack` + `process` 两层活跃插件，`wasm` 保留为契约槽位）与 #228 决策 D1、D2、D5：
 
-1. **只走官方 CLI 单一入口（已本机实测 `4.1.123.e61f456f`）**：实测将 `.eprj3` 移出 `D:\LCEDA\projects` 到任意 `<project>/hardware/<board>/` 仍可经 `lceda-pro open --path`、`invoke` 写入并 `save()` 落盘（`p1.esch2` `304 B → 595 B`，原根目录零残留）；实测 `lceda-pro --mcp stdio` 在 Windows 管道返回空且缺少隔离副本/球权/回读保护，故绝不手写 `.eprj3` 源文件、绝不裸接官方 `--mcp`。
+1. **只走官方 CLI 单一入口（已本机实测 `4.1.123.e61f456f`）**：实测将 `.eprj3` 移出 `D:\LCEDA\projects` 到任意 `<project>/hardware/<board>/` 仍可经 `lceda-pro open --path`、`invoke` 写入并 `save()` 落盘（`p1.esch2` `304 B → 595 B`，原根目录零残留）；`lceda-pro --mcp stdio` 缺少隔离副本/球权/回读保护，故绝不手写 `.eprj3` 源文件、绝不裸接官方 `--mcp`。（更正，2026-12-16，`4.1.128.eafc08c8`：原文「在 Windows 管道返回空」不对。它的 stdout 第一行是一个空行 `\r\n`，跳过后正常应答，见 [#232 调研](#232-解除-m0-限制与按能力域抗改版2026-12-16)。）
 2. **常驻标准 MCP 进程通信开销实测**：采用官方 Rust SDK [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk) `3.13.0`（Apache-2.0，与 `crates/host` 共用工作区依赖），本机复测 debug 二进制经 Node.js stdio 客户端 5 轮×100 次 `jlceda_diff_snapshots` 往返中位数 **`0.285 ms`**（暖态 Rust 原生对照约 `0.092 ms`），可独立隔离外部软件而几乎无 IPC 负担。
 3. **官方渲染导出 API 实测查询（`lceda-pro doc api`，2026-12-14，`4.1.123.e61f456f`）**：以下 3 个接口在官方帮助中均标注 `visibility: "beta"`，现已一并纳入 `templates/v1/api.json` 静态签名基线（共 **41** 个已审查方法签名，已于 2026-12-14 通过本机只读 `current_api_matches_the_reviewed_surface` 全量复核，耗时 73.35 s 零漂移）：
    - `eda.sch_ManufactureData.getSvgFile(fileName?)`（自 EDA `v4.1.23`，beta）：导出原理图 SVG（多图页返回 `.zip`）；
@@ -1062,3 +1062,86 @@ M30
 - **新版兼容放行（真机）**：`jlceda_probe` 返回 `compatible_with_warning`：41 项已审签名零变化，新增 7 项（`SCH_SourcePrimitiveComponent.addCbbCircuitFromFile` 等），19 个顶层类型不再列出（全为 `IPCB_3DPreview*` 等未使用类型）。新版首次连接要跑完整静态比对，实测 **64.8 s**；同一 MCP 服务进程内第二次只需 **3.3 s**（复用比对结果，按 CLI 路径与 `--help` 首行作键）。常见 MCP 客户端默认 60 s 请求超时，首个调用仍可能超时，见 PR #231 审查评论。
 - **宿主式工作副本全流程（真机）**：`live_mcp_runs_every_tool_on_a_host_style_workcopy` 把临时工程复制到 `%TEMP%\…\.nexteda\workcopy\run-1\hardware\<name>\`（不在编辑器项目根下），经 `nexteda-eda-jlceda mcp` 子进程依次跑 probe、read、check、render、apply（两只 C25804 电阻 + `M0_LINK` 网络，带改前/改后渲染）、再读、diff、export：语义 Diff 为 `partsAdded`/`placementsAdded` = `R1,R2`、原理图与 PCB 网络各新增 `M0_LINK`，与再读后 `jlceda_diff_snapshots` 结果一致；改后原理图 PNG 2048×701、SVG 6.7 KB、PCB PDF 266 KB；空板 PNG 只有 20×20（`getPngFile` 按内容裁切）；制造导出 4 份文件且网表含 `R1.2 R2.1`；源工程逐字节未变。全程 507 s（含 fixture 的两次完整 API 比对）。
 - **渲染输出**：每次渲染写进 `outputDir` 下新建的 `nexteda-render-*` 目录，不覆盖已有文件，任一产物校验失败整个目录丢弃；PCB PDF 失败时返回编辑器给出的原因 `pcbPdfError`，不再吞掉。
+
+## #232 解除 M0 限制与按能力域抗改版（2026-12-16）
+
+用户 2026-12-16 原话：「提吧，我们这边也做好」「然后我们这边要全力推进开发了」。本机嘉立创已自动升级到 `4.1.128.eafc08c8`（半离线），下文以本机实测为准；issue 里 `4.1.123` 的数字只作参照。
+
+### 调研：issue 说法逐条核对
+
+| issue 说法 | 本机核对（Windows，`4.1.128.eafc08c8`） | 处理 |
+| --- | --- | --- |
+| `--mcp stdio` 首行多吐一个空行，跳过后可正常通信 | 属实。stdout 第一行是 `\r\n`；`initialize` 返回 `serverInfo {name:"JLCEDA Pro", version:"4.1.128.eafc08c8"}`；工具 3 个：`lceda-pro.help`、`lceda-pro.discover`、`lceda-pro.call`。本文 #228 一节「在 Windows 管道返回空」的旧结论已更正。 | 更正文档 |
+| 单进程 `--mcp stdio` 做静态 `doc api` 探测，比逐次起 CLI 快 6.5–10.3× | 同一份 66 次查询（目录 1 + 类 24 + 方法签名 41，即 `api.json` 的全部基线）：逐次 CLI 65.17 s，单进程 MCP 11.84 s（含初始化 0.7 s），快 5.5×。MCP 回的是 `content[0].text` 里的 `{"ok","path","data"}`，不是 CLI 的 `value`；65 项 `data` 与 CLI 的 `value` 序列化后逐字相同，目录那 1 项只差某条类型注释的 2 个字符，714 个类型名完全相同。 | 采纳，PR 1 |
+| 单个非核心域签名变更只降级对应工具，不全盘拒连 | 现状：`ApiDrift::is_breaking` 只要已审类里有方法不再列出（包括模板根本没调用的）、或任一签名变化，就整个拒连。 | 采纳，PR 1 |
+| 主版本跃升（如 `5.x`）默认只读保护并提示用户确认 | 与 2026-12-15 的决定不一致：主版本变化直接拒绝，等人重新审基线（#244，用户原话见 #228）。 | 不采纳，维持拒绝 |
+| Linux 启动 `lceda-pro` 要 `env_remove("ELECTRON_FORCE_IS_PACKAGED")` | Windows 上设 `ELECTRON_FORCE_IS_PACKAGED=true`（另试 `ELECTRON_RUN_AS_NODE=1`）跑 `--help`、`doc api` 均正常；没找到 issue 说的社区出处。 | 暂不加，等 Linux 复现或出处 |
+| 引入 `mode query` 识别 `OFFLINE`/`HALF_OFFLINE`/`ONLINE`，不在 `target.js` 硬要求半离线 | 本机返回 `{"mode":"HALF_OFFLINE"}`，帮助写 offline / half_offline / online。硬要求半离线的不止 `target.js`：`process.rs::checked_endpoint` 和 `create.js` 也要求。 | PR 3 一起改 |
+| `invoke --args` 受 Windows 约 32 KB 命令行上限限制 | `invoke --help` 原文写明此上限，超限在起进程时报 `ENAMETOOLONG`、没有 JSON 包络；`--args` 只能走命令行，`--code-file` 可读文件。 | PR 3：参数写进代码文件 |
+| 热会话复用把 294 器件板的读取从 14.3 s 降到 1.07 s | 未复测，需要大板夹具。 | PR 2 动手前复测 |
+| 选型、`SCH_Source*`、PCB 命令组等新接口的耗时与行为 | 未复测。 | PR 4 动手前逐项复测 |
+
+### 方案：拆成四个 PR
+
+1. **PR 1 · 按能力域门控 + 单进程静态探测**（本节下方「实现记录」）
+   - 范围：`plugins/eda-jlceda/src` 与测试；不改 JS 模板，不改 MCP `tools/list`（工具名、描述、参数不变，宿主钉住的摘要不变），工具输出只增字段。
+   - 能力域从模板文件推出，每域的方法集合是这些源码里 `eda.<字段>.<方法>(` 的直接调用，运行时从随二进制编译的模板源码解析，不另外手写清单：
+     `core_session`（`target.js` + `common.js`，所有打开工程的工具都要）、`project_create`（`create.js` + 编辑器环境查询）、`check_design`（`check.js`）、`schematic_write`（`edit.js`）、`export_mfg`（`export.js`）、`render_visuals`（`render.js`）。测试保证每个基线签名至少属于一个域、每个模板的直接调用都在基线里。
+   - 某域降级（`degraded`）的条件：它调用的方法签名变了、方法不再列出，或方法所在的类不在目录里。新增的方法、模板没调用的方法不再列出，不降级，报告里照列。
+   - `core_session` 降级：和现在一样拒连。其它域降级：照常连接，`compatibility` 带能力矩阵，用到该域的工具在开会话、写盘之前返回 `unsupported`（`doNotReplay:false`）并列出原因，其它工具照常用。精确匹配基线构建时全部可用，不跑比对。
+   - 静态比对先走单进程 `lceda-pro --mcp stdio`，只发 `doc.api` 查询；跳过空行，`serverInfo.version` 必须等于 `--help` 首行的构建。任何一步失败（起不来、超时、版本不符、`isError`、`ok:false`、解析不了）就整轮改回逐次起 CLI，不把两种来源的结果混在一次报告里。单次请求预算沿用 30 s；整轮预算 MCP 60 s（实现时定，见实现记录）、逐次 CLI 沿用 180 s。
+   - 验收：fmt、clippy、全量测试全绿；mock CLI 覆盖非核心域漂移只拒对应工具且不派发编辑、核心域漂移拒连、矩阵输出、MCP 路径不再起 `doc` 子进程、首行空行、版本不符或中途退出回退逐次 CLI、请求超时杀进程；每条新检查做变异对照；本机 4.1.128 实测首个 `jlceda_probe` 低于常见 MCP 客户端的 60 s 请求超时。
+2. **PR 2 · 热会话租约**：同一工作副本的只读调用复用一个无头会话，空闲超时回收、进程退出时关闭、崩溃后按文件锁识别孤儿租约再关。复用前核对会话仍在（`origin:"cli"`、会话 ID、renderId、路径一致）、没有别的窗口开着这个副本、副本文件清单哈希没变，任一不符就关掉重开。写入照旧关窗重开回读，不拿写入用的会话交付。先在官方 4 层参考板的临时副本上复测冷热读耗时再定是否值得。
+3. **PR 3 · 解除 M0 限制**：多图页按 `pageName` / `pageUuid` 寻址、不指定时列出图页；`mode query` 三态，离线模式禁用要联网的能力并说明；工程身份改用 `projectId` + 副本路径；取消 3 项 / 472 字节上限，动作参数写进代码文件绕开 32 KB；工程树水合分阶段有界等待。
+4. **PR 4 · 新工具**：`jlceda_search_parts`、`jlceda_apply_schematic`、`jlceda_apply_pcb`（命令组回滚）、`jlceda_read_ratlines`。每个接口先在本机复测签名与行为再进基线；改 MCP 工具面，挂 `contract`。
+
+跨平台 CLI 探测（Windows 注册表、macOS `.app`、Linux AppImage）本机只能测 Windows，排在 PR 3 之后。能力状态与 #235 的多 EDA 规范同名：本期只用 `available`、`degraded`；`unsupported`（这个版本或模式根本不提供，比如离线模式下的在线查库）随 PR 3、PR 4 引入。
+
+### 实现记录：PR 1 按能力域门控与单进程静态比对（#247）
+
+**代码**
+
+- `src/capability.rs`：6 个能力域，模板源码常量也集中在这里，调用点改用这些常量，所以比对用的源码就是实际发给编辑器的源码。`direct_calls` 提取 `eda.<字段>.<方法>` 直接调用并映射成 `CLASS.method`（`sch_Drc` → `SCH_Drc`），前面紧挨标识符或 `.` 的（`jlceda.pcb_X`、`x.eda.pcb_Y`）不算。`project_create` 除了 `create.js` 还包括 `project_roots` 的编辑器环境查询（`session.rs::ENVIRONMENT`）。`virtual_open.rs` 只在测试里编译、从不发给用户工程，不归任何域。
+- `src/drift.rs`：`ApiDrift::state_of` / `capabilities` 按域判定；`is_breaking` 改成「任一域降级」，旧调用方语义不变。报告新增 `via`（`mcp_stdio` / `cli`），改走 CLI 时另有 `mcpFallback`（完整错误链，含查询参数和官方错误码，不含本地路径）。
+- `src/doc_server.rs`：起一个 `lceda-pro --mcp stdio` 子进程，读线程把输出逐行送进通道，每次请求都有超时。只发 `lceda-pro.call` 的 `doc.api`，服务对象不交给任何调用方，所以碰不到 `invoke` 和编辑器会话。跳过空行和服务端通知；`serverInfo.version` 必须等于 `--help` 首行的构建；`isError`、`ok:false`、`path` 不是 `doc.api`、内容不是恰好一个文本项，都算失败，并保留官方错误码（如 `DOC_QUERY_FAILED`）。析构时关 stdin，等 2 s，还没退就杀掉。
+- `src/process.rs`：`core_session` 降级仍然拒连，错误里仍有 `breaking API drift`，后面接 `in core_session: <原因>`；其它域降级照常连接，`compatWarning` 日志带 `degraded`。新增 `capabilities()`（精确匹配基线时全部 `available`），以及 `require()`：返回 `AdapterError::Unsupported`，`operation` 取该域对应的操作。
+- 门控分两层，都在开会话、写日志之前：MCP 工具在 `open_workcopy` 之前检查（`jlceda_apply_changes` 带 `renderDir` 时还要求 `render_visuals`）；适配器的公开入口 `project_roots` / `create`、`check_design`、`apply`、`export`、`render_visuals` 再查一遍。检查放在 `read_failure`、`Failed` 包装的外面：anyhow 的 `downcast_ref` 取最外层的 `AdapterError`，放在里面会被改成 `failed`。
+- `src/mcp.rs`：`jlceda_probe`、`jlceda_inspect_api_drift` 的输出加 `capabilities`；其它工具的 `compatibility` 摘要在 `compatible_with_warning` 时加 `degraded` 列表（没有降级为空列表）。工具名、描述、参数 schema 都没变，宿主 `mcp-pins.json` 钉的摘要不受影响，所以不挂 `contract`。
+- 工作副本流程没变：拒绝发生在打开副本之前；能力可用时，读、核、改、导出、渲染走的是原来的代码。
+
+**取舍**
+
+- MCP 整轮预算 60 s，是本机实测 11.84 s 的 5 倍，也低于常见 MCP 客户端的 60 s 请求超时。超时或出任何错，都把 66 次查询改用逐次 CLI 全部重跑（整轮 180 s），不在 MCP 已经答过的部分上补查，一份报告只有一种来源。
+- 目录里不再列出的类型名，以及模板没有调用的方法，报告里照列，但不降级任何域。本机 4.1.128 比基线少了 19 个 `IPCB_3DPreview*` 类型名，属于这种情况。
+- 能力状态这次只有 `available` 和 `degraded`；`unsupported`（这个版本或模式根本不提供）留到 PR 3、PR 4。
+
+**测试**（`tests/fixtures/mock_lceda.rs` 是同一个 mock CLI，既按进程回答 `doc api`，也作为 `--mcp stdio` 服务回答；模式文件模拟各种故障）
+
+- `drift::tests::only_capabilities_that_call_a_drifted_method_degrade`：没人调用的方法不再列出 → 不降级；`catalog_only` → 全部降级；`importChanges` 签名变 → 只有 `schematic_write`；`getStackup` 不再列出 → 只有 `check_design`；`DMT_EditorControl` 类不在目录 → `core_session` 降级，`project_create` 不受影响。
+- `drift::tests::baseline_and_capabilities_cover_each_other`：每个域的直接调用都在基线里，每条基线签名至少被一个域用到。`capability::tests`：映射规则和每个域都有调用。`doc_server::tests::a_silent_server_times_out_and_is_killed`：100 ms 超时，总耗时低于 2.9 s（不杀进程时要等 3 s）。
+- `api_drift`：`newer_build_is_compared_over_one_mcp_server`（只起 1 个 `--mcp` 进程、0 个 `doc` 进程）；`a_misbehaving_mcp_server_falls_back_to_one_process_per_query`（起不来、版本不符、答 3 次后退出、`DOC_QUERY_FAILED` 四种，各自回退并记下原因，逐次 CLI 查询数等于基线总数）；`drift_outside_the_core_degrades_only_that_capability`；`degraded_entry_points_refuse_before_any_editor_call`（5 个公开入口各被拒为 `Unsupported`，`operation` 正确，mock 没有收到任何进程调用）。
+- `mcp_server`：`newer_build_api_scan_runs_once_per_server_not_per_tool_call`（两次 probe 只起一次 `--mcp`）；`a_degraded_capability_refuses_its_tools_before_opening_the_project`（`probe` 的能力矩阵和原因；`apply_changes`、`check_design`、带 `renderDir` 的 `apply_changes`、`export_manufacturing`、`render_visuals` 都返回 `unsupported`、`doNotReplay:false`，mock 没有 `open`；同一构建上 `read_board` 照常可用，`compatibility.degraded` 正确）。
+
+**变异对照**（临时去掉一处检查，重新编译，跑对应测试，再改回；23 处全部被测试抓到）
+
+| 去掉的检查 | 失败的测试 |
+| --- | --- |
+| MCP 跳过首行空行 | `newer_build_is_compared_over_one_mcp_server` |
+| `serverInfo.version` 必须等于 CLI 构建 | `a_misbehaving_mcp_server_falls_back_to_one_process_per_query` |
+| `isError` / `ok` / `path` 检查 | 同上（原因里没有 `DOC_QUERY_FAILED`） |
+| 析构时杀进程 | `doc_server::tests::a_silent_server_times_out_and_is_killed` |
+| 请求超时（改成无限等待） | 同上 |
+| MCP 失败回退逐次 CLI | `a_misbehaving_mcp_server_falls_back_to_one_process_per_query` |
+| 4 类降级原因（只比了目录 / 类不在目录 / 方法不再列出 / 签名变化），逐条去掉 | `drift::tests::only_capabilities_that_call_a_drifted_method_degrade`（4 次都失败） |
+| `core_session` 降级拒连 | `drift_outside_the_core_degrades_only_that_capability` |
+| `project_create` 漏算环境查询 | `drift::tests::baseline_and_capabilities_cover_each_other` |
+| `direct_calls` 跳过 `x.eda.` 前缀 | `capability::tests::direct_calls_map_fields_to_classes_and_skip_lookalikes` |
+| MCP 层 5 处门控（改图、改图带渲染、检查、导出、渲染），逐处去掉 | `a_degraded_capability_refuses_its_tools_before_opening_the_project`（5 次都失败：适配器层仍会拒，但已经打开了副本） |
+| 适配器层 5 处门控（`check_design`、`apply`、`export`、`render_visuals`、`project_roots`），逐处去掉 | `degraded_entry_points_refuse_before_any_editor_call`（5 次都失败） |
+
+**真机**（Windows 11，`4.1.128.eafc08c8` 半离线；前两条只查 `doc api`，不打开工程；第三条只动夹具新建的临时工程）
+
+- 调试版 `nexteda-eda-jlceda mcp --cli D:/lceda-pro/lceda-pro.exe` 跑 `jlceda_probe`：第一次 15.71 s（含 MCP 比对与启动编辑器服务），同一服务进程第二次 2.92 s（复用比对结果）。`via:"mcp_stdio"`，没有回退；签名变化 0、类缺失 0，新增 7 个名字，目录少了 19 个 `IPCB_3DPreview*` 类型名；6 个域全部 `available`。改动前同一轮比对走逐次 CLI 要 65.17 s（见上文调研）。
+- 只跑 MCP 文档查询（初始化 0.68 s，一次签名查询 0.37 s）后关 stdin，服务 0.24 s 内退出码 0，没有残留进程。`jlceda_probe` 之后留下的 4 个 `lceda-pro.exe`（`--owner` 及其 GPU、网络、崩溃上报子进程）是连接检查里的 `mode query` 拉起的编辑器服务，`main` 上原来就这样；单独跑 `doctor` 不会拉起（`connected:false`）。测完 `session list` 里没有打开的会话，用官方 `lceda-pro stop` 停掉，恢复到测试前没有进程的状态。
+- `NEXTEDA_EDA_CLI=D:/lceda-pro/lceda-pro.exe cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp -- --ignored --nocapture`：夹具新建唯一命名的临时工程，复制到临时目录里的宿主式 `.nexteda/workcopy/run-1/`，经 MCP 跑全部 8 个工具（probe、读、检查、渲染、改图带前后渲染、导出等），全部通过，用时 364.90 s（PR #231 审查时 507 s，差额主要是比对改走 MCP）。各工具的 `compatibility.degraded` 都是空列表，改图语义 Diff 为新增 R1、R2 和网络 `M0_LINK`。夹具工程测后已删除，源工程字节不变，会话全部关闭。
+

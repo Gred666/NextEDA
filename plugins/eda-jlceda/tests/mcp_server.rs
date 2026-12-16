@@ -1,3 +1,4 @@
+mod fixtures;
 mod support;
 
 use anyhow::{Context, Result};
@@ -642,100 +643,166 @@ fn main() {
 
 #[test]
 fn newer_build_api_scan_runs_once_per_server_not_per_tool_call() -> Result<()> {
-    // The full static `doc api` comparison of a newer build takes about a minute on the real CLI;
-    // repeating it on every tool call outlasts common MCP client request timeouts (60 s).
+    // The full static `doc api` comparison of a newer build takes 12 s over the official MCP
+    // server and 65 s one process per query on the real CLI; repeating it on every tool call
+    // still adds up against common MCP client request timeouts (60 s).
+    let dir = tempfile::tempdir()?;
+    let mock = fixtures::MockCli::build(dir.path(), "4.1.124.compat01")?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+    for _ in 0..2 {
+        let probe = tool_ok(&mut client, "jlceda_probe", json!({}))?;
+        assert_eq!(
+            probe["compatibility"]["status"], "compatible_with_warning",
+            "{probe}"
+        );
+        assert_eq!(
+            probe["compatibility"]["drift"]["via"], "mcp_stdio",
+            "{probe}"
+        );
+    }
+    assert_eq!(
+        mock.count("--mcp|")?,
+        1,
+        "second tool call rescanned the API"
+    );
+    assert_eq!(mock.count("doc|")?, 0);
+    client.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn a_degraded_capability_refuses_its_tools_before_opening_the_project() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
-    let resp_dir = root.join("responses");
-    std::fs::create_dir_all(&resp_dir)?;
-    let log_file = root.join("calls.log");
-    let baseline: Value = serde_json::from_str(include_str!("../templates/v1/api.json"))?;
-    let types: Vec<Value> = baseline["catalog"]
-        .as_array()
-        .context("catalog")?
-        .iter()
-        .map(|name| json!({ "name": name }))
-        .collect();
-    std::fs::write(
-        resp_dir.join("doc__api.json"),
-        json!({ "ok": true, "value": { "types": types } }).to_string(),
-    )?;
-    for (owner, methods) in baseline["classes"].as_object().context("classes")? {
-        let rows: Vec<Value> = methods
-            .as_array()
-            .context("methods")?
-            .iter()
-            .map(|m| json!({ "name": m }))
-            .collect();
-        std::fs::write(
-            resp_dir.join(format!("doc__api__--class-name__{owner}.json")),
-            json!({ "ok": true, "value": { "methods": rows } }).to_string(),
-        )?;
-    }
-    for (sig_key, sig_val) in baseline["signatures"].as_object().context("signatures")? {
-        let (owner, method) = sig_key.split_once('.').context("signature key")?;
-        std::fs::write(
-            resp_dir.join(format!(
-                "doc__api__--class-name__{owner}__--method-name__{method}.json"
-            )),
-            json!({ "ok": true, "value": sig_val }).to_string(),
-        )?;
-    }
-    let mock = r####"
-use std::env;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::Path;
-fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
-    let mut log = OpenOptions::new().create(true).append(true).open(r"__LOG__").unwrap();
-    writeln!(log, "{}", args.join(" ")).unwrap();
-    if args == ["--help"] {
-        println!("JLCEDA Pro 4.1.124.compat01");
-    } else if args == ["doctor"] {
-        println!("{}", r#"{"ok":true,"value":{"connected":true,"versionMatch":true,"bridgeVersion":"4.1.124.compat01","endpoint":"127.0.0.1:9011"}}"#);
-    } else if args == ["mode", "query"] {
-        println!("{}", r#"{"ok":true,"value":{"mode":"HALF_OFFLINE"}}"#);
-    } else if args == ["session", "list"] {
-        println!("{}", r#"{"ok":true,"value":[]}"#);
-    } else {
-        let key = args.join("__").replace(':', "_");
-        println!("{}", fs::read_to_string(Path::new(r"__RESP__").join(format!("{key}.json"))).unwrap());
-    }
-}
-"####
-        .replace("__LOG__", &log_file.to_string_lossy())
-        .replace("__RESP__", &resp_dir.to_string_lossy());
-    let exe = compile_mock_cli(&root, "mock_newer_build", &mock)?;
+    let mock = fixtures::MockCli::build(&root, "4.1.124.compat01")?;
+    let workcopy = root.join("board_wc");
+    std::fs::create_dir_all(&workcopy)?;
+    let manifest = workcopy.join("board_wc.eprj3");
+    std::fs::write(&manifest, b"{}")?;
+    let manifest = manifest.to_string_lossy().into_owned();
+    let out = root.join("out").to_string_lossy().into_owned();
+    let place = json!([{"kind":"Place","designator":"R1",
+        "part":{"supplier_refs":[{"supplier":"LCSC","part":"C25804"}]}}]);
 
-    let mut client = McpClient::spawn_with_cli(Some(&exe))?;
+    // importChanges is called only by edit.js, getStackup only by check.js.
+    mock.answer_with(|baseline| {
+        let signatures = &mut baseline["signatures"];
+        signatures["PCB_Document.importChanges"]["params"][1]["required"] = true.into();
+        signatures["PCB_Layer.getStackup"]["isAsync"] = false.into();
+    })?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
     client.init()?;
-    let doc_calls = || -> Result<usize> {
-        Ok(std::fs::read_to_string(&log_file)?
-            .lines()
-            .filter(|l| l.starts_with("doc "))
-            .count())
-    };
-    for round in 0..2 {
-        let probe = client.request(
-            "tools/call",
-            json!({ "name": "jlceda_probe", "arguments": {} }),
-        )?;
-        assert_eq!(probe["result"]["isError"], false, "{probe}");
+    let probe = tool_ok(&mut client, "jlceda_probe", json!({}))?;
+    for (name, state) in [
+        ("core_session", "available"),
+        ("project_create", "available"),
+        ("check_design", "degraded"),
+        ("schematic_write", "degraded"),
+        ("export_mfg", "available"),
+        ("render_visuals", "available"),
+    ] {
         assert_eq!(
-            probe["result"]["structuredContent"]["compatibility"]["status"],
-            "compatible_with_warning"
+            probe["capabilities"][name]["state"], state,
+            "{name}: {probe}"
         );
-        if round == 0 {
-            assert!(doc_calls()? > 0, "first call must scan the newer build");
-        }
     }
-    let scans = std::fs::read_to_string(&log_file)?
-        .lines()
-        .filter(|l| *l == "doc api")
-        .count();
-    assert_eq!(scans, 1, "second tool call rescanned the API catalog");
+    assert_eq!(
+        probe["capabilities"]["schematic_write"]["reasons"],
+        json!(["signature changed: PCB_Document.importChanges"])
+    );
+    let apply = json!({ "workcopyManifest": manifest, "changes": place });
+    assert_refused(
+        &mut client,
+        &mock,
+        "jlceda_apply_changes",
+        apply,
+        "schematic_write",
+    )?;
+    let check = json!({ "workcopyManifest": manifest });
+    assert_refused(
+        &mut client,
+        &mock,
+        "jlceda_check_design",
+        check,
+        "check_design",
+    )?;
+    // Tools that use only available capabilities keep working on the same build.
+    mock.clear_log()?;
+    let read = tool_ok(
+        &mut client,
+        "jlceda_read_board",
+        json!({ "workcopyManifest": manifest }),
+    )?;
+    assert_eq!(
+        read["compatibility"]["degraded"],
+        json!(["check_design", "schematic_write"])
+    );
+    assert_eq!(mock.count("invoke|read")?, 1);
     client.shutdown()?;
+
+    // A new server scans again; now only the export and render scripts drifted.
+    mock.answer_with(|baseline| {
+        for key in [
+            "PCB_ManufactureData.getGerberFile",
+            "SCH_ManufactureData.getSvgFile",
+        ] {
+            baseline["signatures"][key]["isAsync"] = false.into();
+        }
+    })?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+    let refusals = [
+        (
+            "jlceda_apply_changes",
+            json!({ "workcopyManifest": manifest, "changes": place, "renderDir": out }),
+            "render_visuals",
+        ),
+        (
+            "jlceda_export_manufacturing",
+            json!({ "workcopyManifest": manifest, "outputDir": out }),
+            "export_mfg",
+        ),
+        (
+            "jlceda_render_visuals",
+            json!({ "workcopyManifest": manifest, "outputDir": out }),
+            "render_visuals",
+        ),
+    ];
+    for (tool, arguments, capability) in refusals {
+        assert_refused(&mut client, &mock, tool, arguments, capability)?;
+    }
+    assert!(!Path::new(&out).exists());
+    mock.set_mode("")?;
+    client.shutdown()?;
+    Ok(())
+}
+
+/// The tool is refused as unsupported (safe to retry on another build) before any editor
+/// session opens, so nothing was read, journaled or dispatched.
+fn assert_refused(
+    client: &mut McpClient,
+    mock: &fixtures::MockCli,
+    tool: &str,
+    arguments: Value,
+    capability: &str,
+) -> Result<()> {
+    mock.clear_log()?;
+    let resp = client.request(
+        "tools/call",
+        json!({ "name": tool, "arguments": arguments }),
+    )?;
+    let result = &resp["result"]["structuredContent"];
+    assert_eq!(resp["result"]["isError"], true, "{resp}");
+    assert_eq!(result["status"], "unsupported", "{resp}");
+    assert_eq!(result["doNotReplay"], false, "{resp}");
+    assert!(
+        result["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with(&format!("{capability} is degraded"))),
+        "{tool}: {resp}"
+    );
+    assert_eq!(mock.count("open|")?, 0, "{tool} opened the project");
     Ok(())
 }
 

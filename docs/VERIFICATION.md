@@ -21,7 +21,7 @@ cargo test --locked -p nexteda-host --test mcp_stdio run_files
 node --test plugins/eda-jlceda/tests/single_units.cjs
 ```
 
-### 嘉立创真机隔离集成测试（需要本机安装嘉立创EDA Pro 半离线模式：`4.1.123.e61f456f`，或静态 API 签名零破坏的更新版本）
+### 嘉立创真机隔离集成测试（需要本机安装嘉立创EDA Pro 半离线模式：`4.1.123.e61f456f`，或同一主版本、核心域静态签名没变的更新版本；其它域变了只停用用到它的工具，#232）
 
 ```powershell
 # 可选指定 CLI 路径：$env:NEXTEDA_EDA_CLI = "C:\...\lceda-pro.exe"
@@ -34,7 +34,8 @@ cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp -- --ignore
 cargo test --locked -p nexteda-eda-jlceda --test api_drift current_api_matches_the_reviewed_surface -- --ignored --nocapture
 ```
 
-- 比基线新的版本，每个 MCP 服务进程第一次连接要跑一遍完整静态 API 比对（4.1.128.eafc08c8 实测 64.8 s），之后同一进程内复用结果。
+- 比基线新的版本，每个 MCP 服务进程第一次连接要跑一遍完整静态 API 比对，之后同一进程内复用结果。比对先走单个官方 `lceda-pro --mcp stdio` 服务，出错再逐次起 CLI；`4.1.128.eafc08c8` 上第一次 `jlceda_probe` 15.71 s（原来逐次 CLI 比对 64.8 s），第二次 2.92 s，6 个能力域全部 `available`（#232）。
+- 按能力域门控的离线测试（mock CLI，不需要嘉立创）：`cargo test --locked -p nexteda-eda-jlceda --test api_drift`、`cargo test --locked -p nexteda-eda-jlceda --test mcp_server a_degraded`、`cargo test --locked -p nexteda-eda-jlceda --lib drift`。
 
 - 临时工程统一使用 `nexteda-` 前缀并在测试后自动清理，绝不触碰用户真实工程。
 

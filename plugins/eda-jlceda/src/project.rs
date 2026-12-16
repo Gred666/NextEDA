@@ -437,7 +437,7 @@ impl Adapter {
                 cli.invoke(
                     id,
                     "create",
-                    include_str!("../templates/v1/create.js"),
+                    crate::capability::CREATE_JS,
                     json!({"name":name}),
                     NORMAL,
                 )
@@ -559,7 +559,7 @@ impl Adapter {
                 target = cli.invoke(
                     id,
                     "target",
-                    include_str!("../templates/v1/target.js"),
+                    crate::capability::TARGET_JS,
                     json!({
                         "name": name,
                         "board": board,
