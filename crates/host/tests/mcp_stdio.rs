@@ -1206,3 +1206,94 @@ fn mcp_stdio_tool_pins_need_the_human_on_both_protocols() -> Result<()> {
     client.shutdown()?;
     Ok(())
 }
+
+/// Plugin results the host returns as `nexteda://run/...` links must be readable through
+/// `resources/read`, in both modes, without letting a URI reach outside the run directory.
+#[test]
+fn mcp_stdio_serves_plugin_run_files_without_escaping_the_run_dir() -> Result<()> {
+    const RUN: &str = "nexteda_review_schematic/0000000001000-0000abcd";
+    let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A];
+    let seed = |runs: &Path| -> Result<()> {
+        let run = runs.join(RUN);
+        fs::create_dir_all(run.join("shots"))?;
+        fs::write(run.join("lint.json"), r#"{"findings":[]}"#)?;
+        fs::write(run.join("shots/U1.png"), png)?;
+        Ok(())
+    };
+
+    let managed = tempdir()?;
+    fs::write(managed.path().join("secret.txt"), "not a run file")?;
+    seed(&managed.path().join(".nexteda/runs"))?;
+    let readonly = tempdir()?;
+    let cache = tempdir()?;
+    let key = nexteda_plugin_sdk::hex_sha256(
+        nexteda_host::display_path(&readonly.path().canonicalize()?).as_bytes(),
+    );
+    seed(&cache.path().join("readonly").join(key).join("runs"))?;
+
+    for (project, is_readonly) in [(managed.path(), false), (readonly.path(), true)] {
+        let mut client = McpClient::spawn(
+            project,
+            &repo_plugins_dir(),
+            is_readonly,
+            Some(cache.path()),
+            &[],
+        )?;
+        client.initialize()?;
+        let templates = client.request("resources/templates/list", json!({}))?;
+        assert_eq!(
+            templates["result"]["resourceTemplates"][0]["uriTemplate"],
+            "nexteda://run/{pluginSlug}/{runId}/{+path}"
+        );
+        let read = |client: &mut McpClient, uri: &str| {
+            client.request("resources/read", json!({ "uri": uri }))
+        };
+        let base = format!("nexteda://run/{RUN}/");
+
+        let index = read(&mut client, &base)?;
+        let index: Value = serde_json::from_str(
+            index["result"]["contents"][0]["text"]
+                .as_str()
+                .context("index text")?,
+        )?;
+        let uris: Vec<&str> = index["files"]
+            .as_array()
+            .context("files")?
+            .iter()
+            .filter_map(|f| f["uri"].as_str())
+            .collect();
+        assert_eq!(
+            uris,
+            [format!("{base}lint.json"), format!("{base}shots/U1.png")]
+        );
+
+        let lint = read(&mut client, &format!("{base}lint.json"))?;
+        assert_eq!(lint["result"]["contents"][0]["text"], r#"{"findings":[]}"#);
+        assert_eq!(
+            lint["result"]["contents"][0]["mimeType"],
+            "application/json"
+        );
+        let shot = read(&mut client, &format!("{base}shots/U1.png"))?;
+        assert_eq!(shot["result"]["contents"][0]["blob"], "iVBORw0K");
+
+        for escape in [
+            format!("{base}../../../../secret.txt"),
+            format!("{base}%2E%2E/%2E%2E/%2E%2E/%2E%2E/secret.txt"),
+            "nexteda://run/nexteda_review_schematic/../../secret.txt".to_owned(),
+        ] {
+            let resp = read(&mut client, &escape)?;
+            assert_eq!(resp["error"]["code"], json!(-32602), "{escape}: {resp}");
+        }
+        let missing = read(&mut client, &format!("{base}gone.json"))?;
+        assert_eq!(missing["error"]["code"], json!(-32002), "{missing}");
+
+        // Run files are reached through links, not listed (MCP: links need not be listed).
+        let listed = client.request("resources/list", json!({}))?;
+        assert!(
+            !listed.to_string().contains("nexteda://run/"),
+            "run files are not in resources/list"
+        );
+        client.shutdown()?;
+    }
+    Ok(())
+}

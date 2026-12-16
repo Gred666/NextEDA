@@ -8,6 +8,7 @@ use crate::confirm::{self, HumanConfirmer, Refusal};
 use crate::plugins::{
     LoadedPlugin, McpToolDescriptor, commit_tool_pin, load_plugins, plan_tool_pin,
 };
+use crate::runs::{MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RUN_URI_TEMPLATE, read_run_resource};
 use crate::workspace::{
     DEFAULT_LIST_MAX_ENTRIES, DEFAULT_READ_MAX_BYTES, EvidenceInput, MAX_LIST_ENTRIES,
     MAX_READ_BYTES, PROJECT_DOCS, WorkspaceSession, list_visible_files, present_workspace_docs,
@@ -18,10 +19,11 @@ use nexteda_plugin_sdk::{EvidenceSource, PluginKind};
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    JsonObject, ListResourcesResult, ListToolsResult, MetaObject, PaginatedRequestParams,
-    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
-    ResourceContents, ResourceUpdatedNotificationParam, ServerCapabilities, ServerConfig,
-    SubscribeRequestParams, Tool, ToolAnnotations, UnsubscribeRequestParams,
+    JsonObject, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, MetaObject,
+    PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
+    Resource, ResourceContents, ResourceTemplate, ResourceUpdatedNotificationParam,
+    ServerCapabilities, ServerConfig, SubscribeRequestParams, Tool, ToolAnnotations,
+    UnsubscribeRequestParams,
 };
 use rmcp::service::{RequestContext, RoleServer, ServiceExt};
 use rmcp::{ErrorData as McpError, object};
@@ -57,6 +59,8 @@ enum Preflight {
 #[derive(Clone)]
 pub struct HostMcpServer {
     project_root: Arc<PathBuf>,
+    /// `runs/` under `.nexteda/` (managed) or the app cache (readonly); fixed for the session.
+    runs_root: Arc<PathBuf>,
     workspace: Arc<Mutex<WorkspaceSession>>,
     plugins: Arc<Vec<LoadedPlugin>>,
     tools: Arc<Vec<Tool>>,
@@ -73,12 +77,14 @@ impl HostMcpServer {
     ) -> Result<Self> {
         let workspace = WorkspaceSession::open(project_dir, readonly)?;
         let project_root = Arc::new(workspace.root().to_path_buf());
+        let runs_root = Arc::new(workspace.runs_dir());
         let plugins = match plugins_dir {
             Some(dir) => load_plugins(dir)?,
             None => Vec::new(),
         };
         Ok(Self {
             project_root,
+            runs_root,
             workspace: Arc::new(Mutex::new(workspace)),
             plugins: Arc::new(plugins),
             tools: Arc::new(Self::tools_catalog()),
@@ -884,6 +890,20 @@ impl ServerHandler for HostMcpServer {
         }
     }
 
+    fn list_resource_templates(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<
+        Output = std::result::Result<ListResourceTemplatesResult, McpError>,
+    > + Send
+    + '_ {
+        std::future::ready(Ok(ListResourceTemplatesResult::with_all_items(vec![
+            ResourceTemplate::new(RUN_URI_TEMPLATE, "plugin-run")
+                .with_description(format!("Files a plugin wrote in the run directory the host allocated for one tool call; `nexteda://run/{{pluginSlug}}/{{runId}}/` is the JSON index. Only the newest {MAX_RUNS_KEPT_PER_PLUGIN} runs per plugin are kept.")),
+        ])))
+    }
+
     fn read_resource(
         &self,
         request: ReadResourceRequestParams,
@@ -919,6 +939,17 @@ impl ServerHandler for HostMcpServer {
                         ResourceContents::text(text, uri).with_mime_type("text/markdown"),
                     ])
                     .into());
+                }
+                if uri.starts_with(RUN_URI_PREFIX) {
+                    let contents = read_run_resource(&this.runs_root, &uri)
+                        .map_err(|e| McpError::invalid_params(format!("{e:#}"), None))?
+                        .ok_or_else(|| {
+                            McpError::resource_not_found(
+                                format!("missing {uri} (never written or pruned)"),
+                                None,
+                            )
+                        })?;
+                    return Ok(ReadResourceResult::new(vec![contents]).into());
                 }
                 if let Some(rest) = uri.strip_prefix("nexteda://pack/") {
                     let (plugin_id, rel) = rest.split_once('/').ok_or_else(|| {

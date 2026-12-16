@@ -11,6 +11,13 @@ use std::fmt;
 
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 
+/// `tools/call` request `_meta` key through which the host hands a `permissions.output = run-dir`
+/// plugin the absolute path of the empty directory it created for this one call. Per call rather
+/// than an environment variable or the working directory, because a long-lived MCP process gets
+/// those once at spawn, and on Windows a working directory cannot be deleted while the process
+/// lives. The host sets this key itself and drops any value a client sent.
+pub const RUN_DIR_META_KEY: &str = "io.nexteda/runDir";
+
 /// Plugin classification enforced by the Rust host.
 /// Active layers in NextEDA v2: `Pack` (Layer 1) and `Process` (Layer 2 standard MCP).
 /// `Wasm` is retained as a reserved schema slot (deferred; host rejects loading it explicitly).
@@ -33,10 +40,22 @@ pub enum FilesystemScope {
     WorkcopyOnly,
 }
 
+/// Where a plugin may write its results, orthogonal to what it may read (`filesystem`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OutputScope {
+    #[default]
+    None,
+    /// A fresh host-allocated directory per call, announced in [`RUN_DIR_META_KEY`].
+    RunDir,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginPermissions {
     pub filesystem: FilesystemScope,
+    #[serde(default)]
+    pub output: OutputScope,
     pub network: String,
     #[serde(default)]
     pub credentials: Vec<String>,
@@ -103,6 +122,12 @@ impl PluginManifest {
                 ensure!(
                     self.permissions.filesystem == FilesystemScope::None,
                     "{:?} plugin {} must declare filesystem=none",
+                    self.kind,
+                    self.id
+                );
+                ensure!(
+                    self.permissions.output == OutputScope::None,
+                    "{:?} plugin {} must declare output=none",
                     self.kind,
                     self.id
                 );
@@ -199,6 +224,7 @@ mod tests {
             content_sha256: "0".repeat(64),
             permissions: PluginPermissions {
                 filesystem: FilesystemScope::None,
+                output: OutputScope::None,
                 network: "none".into(),
                 credentials: vec![],
                 external_binary: vec![],
@@ -214,7 +240,30 @@ mod tests {
         assert!(manifest.validate().is_err());
 
         manifest.permissions.filesystem = FilesystemScope::None;
+        manifest.permissions.output = OutputScope::RunDir;
+        assert!(manifest.validate().is_err());
+
+        manifest.permissions.output = OutputScope::None;
         manifest.permissions.network = "allowlist:example.com".into();
         assert!(manifest.validate().is_err());
+    }
+
+    #[test]
+    fn output_scope_defaults_to_none_and_rejects_unknown_values() {
+        let without: PluginPermissions =
+            serde_json::from_value(json!({ "filesystem": "project-readonly", "network": "none" }))
+                .unwrap();
+        assert_eq!(without.output, OutputScope::None);
+        let run_dir: PluginPermissions = serde_json::from_value(
+            json!({ "filesystem": "project-readonly", "output": "run-dir", "network": "none" }),
+        )
+        .unwrap();
+        assert_eq!(run_dir.output, OutputScope::RunDir);
+        assert!(
+            serde_json::from_value::<PluginPermissions>(
+                json!({ "filesystem": "none", "output": "anywhere", "network": "none" })
+            )
+            .is_err()
+        );
     }
 }

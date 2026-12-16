@@ -4,6 +4,7 @@
 //! - Zero-intrusion readonly inspection with isolated app-cache evidence/audit & path-safe file tools
 //! - Two-layer plugin discovery (`pack` + `process`; `wasm` reserved), SHA-256 content binding,
 //!   and OWASP MCP tool namespacing / metadata SHA-256 pinning
+//! - Per-call plugin run directories served as `nexteda://run/...` resource links
 //! - Non-blocking standard MCP stdio gateway shared by desktop built-in Agent and external Agents
 //! - Host-initiated human confirmation (MCP elicitation) bound to the reviewed change digest
 
@@ -11,6 +12,7 @@ pub mod bundle;
 pub mod confirm;
 pub mod mcp;
 pub mod plugins;
+pub mod runs;
 pub mod workspace;
 
 pub use bundle::{BundleExportOptions, BundleReport, export_bundle};
@@ -20,6 +22,10 @@ pub use plugins::{
     LoadedPlugin, McpToolDescriptor, PinnedTools, ToolPinPlan, ToolPinVerification,
     commit_tool_pin, compute_plugin_content_sha256, compute_tool_pin_sha256, load_plugins,
     namespace_plugin_tool, plan_tool_pin,
+};
+pub use runs::{
+    RUN_URI_PREFIX, RunArtifact, RunDir, RunIndex, allocate_run_dir, attach_run_artifacts,
+    read_run_resource,
 };
 pub use workspace::{
     AuditRecord, ChangeKind, EvidenceInput, EvidenceRecord, EvidenceView, FileFingerprintEntry,
@@ -36,8 +42,8 @@ mod tests {
     use super::*;
     use anyhow::{Context, Result};
     use nexteda_plugin_sdk::{
-        EvidenceSource, FilesystemScope, PluginKind, PluginManifest, PluginPermissions,
-        PluginSignature,
+        EvidenceSource, FilesystemScope, OutputScope, PluginKind, PluginManifest,
+        PluginPermissions, PluginSignature,
     };
     use serde_json::json;
     use std::fs;
@@ -566,6 +572,7 @@ mod tests {
             content_sha256: sha,
             permissions: PluginPermissions {
                 filesystem: FilesystemScope::None,
+                output: OutputScope::None,
                 network: "none".into(),
                 credentials: vec![],
                 external_binary: vec![],
@@ -719,6 +726,7 @@ mod tests {
                 content_sha256: sha,
                 permissions: PluginPermissions {
                     filesystem: FilesystemScope::None,
+                    output: OutputScope::None,
                     network: "none".into(),
                     credentials: vec![],
                     external_binary: vec![],
@@ -872,6 +880,7 @@ mod tests {
             content_sha256: sha,
             permissions: PluginPermissions {
                 filesystem: FilesystemScope::None,
+                output: OutputScope::None,
                 network: "none".into(),
                 credentials: vec![],
                 external_binary: vec![],
@@ -1269,6 +1278,7 @@ mod tests {
                 content_sha256: sha,
                 permissions: PluginPermissions {
                     filesystem: FilesystemScope::None,
+                    output: OutputScope::None,
                     network: "none".into(),
                     credentials: vec![],
                     external_binary: vec![],

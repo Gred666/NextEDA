@@ -221,7 +221,7 @@ impl ToolPinPlan {
     }
 }
 
-fn plugin_tool_slug(plugin_id: &str) -> Result<String> {
+pub(crate) fn plugin_tool_slug(plugin_id: &str) -> Result<String> {
     let bytes = plugin_id.as_bytes();
     ensure!(
         !bytes.is_empty()
