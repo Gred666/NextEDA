@@ -1,3 +1,4 @@
+use crate::Capability;
 use crate::process::{Adapter, NORMAL};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -6,6 +7,9 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
+
+/// Editor runtime check run by `project_roots`; its calls count toward `Capability::ProjectCreate`.
+pub(crate) const ENVIRONMENT: &str = "return {version:eda.sys_Environment.getEditorCurrentVersion(),roots:await eda.sys_FileSystem.getProjectsPaths()};";
 
 #[derive(Serialize, Deserialize)]
 struct Lease {
@@ -158,9 +162,9 @@ impl Adapter {
 
     /// Verify the editor runtime and return the local project roots it reported.
     pub fn project_roots(&mut self) -> Result<Vec<String>> {
-        self.with_session(None,|cli,id|{
-            let info=cli.invoke(id,"environment",
-               "return {version:eda.sys_Environment.getEditorCurrentVersion(),roots:await eda.sys_FileSystem.getProjectsPaths()};",json!({}),NORMAL)?;
+        self.require(&[Capability::ProjectCreate])?;
+        self.with_session(None, |cli, id| {
+            let info = cli.invoke(id, "environment", ENVIRONMENT, json!({}), NORMAL)?;
             let ver = info["version"]
                 .as_str()
                 .filter(|v| !v.is_empty())
@@ -170,8 +174,8 @@ impl Adapter {
                 "unexpected editor runtime {ver} for CLI build {}",
                 cli.build
             );
-            let roots:Vec<String>=serde_json::from_value(info["roots"].clone())?;
-            ensure!(!roots.is_empty(),"editor provided no local project roots");
+            let roots: Vec<String> = serde_json::from_value(info["roots"].clone())?;
+            ensure!(!roots.is_empty(), "editor provided no local project roots");
             Ok(roots)
         })
     }

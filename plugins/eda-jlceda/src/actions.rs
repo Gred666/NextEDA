@@ -1,6 +1,6 @@
 use crate::process::{NORMAL, port_failure, read_failure};
 use crate::types::{AdapterError, AdapterFailure, AdapterOperation, PartIdentity};
-use crate::{Adapter, Project};
+use crate::{Adapter, Capability, Project};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -114,7 +114,7 @@ impl Adapter {
         args: Value,
         budget: Duration,
     ) -> Result<Value> {
-        let script = format!("{}\n{}", include_str!("../templates/v1/common.js"), code);
+        let script = format!("{}\n{}", crate::capability::COMMON_JS, code);
         self.on_project(project, Some(project.board()), |cli, id, _| {
             cli.invoke(id, name, &script, args, budget)
         })
@@ -139,6 +139,7 @@ impl Adapter {
         Ok(value)
     }
     pub fn check_design(&mut self, project: &Project) -> Result<Value> {
+        self.require(&[Capability::CheckDesign])?;
         self.run_checks(project)
             .map_err(|e| read_failure(AdapterOperation::Check, e))
     }
@@ -147,7 +148,7 @@ impl Adapter {
         let checks = self.action(
             project,
             "check",
-            include_str!("../templates/v1/check.js"),
+            crate::capability::CHECK_JS,
             action_args(&project.target, &[])?,
             NORMAL,
         )?;
@@ -175,6 +176,7 @@ impl Adapter {
         project: Project,
         changes: &[Change],
     ) -> Result<(Project, Value)> {
+        self.require(&[Capability::SchematicWrite])?;
         let args = prepare(&project.target, changes)?;
         let op = uuid::Uuid::new_v4().to_string();
         self.record(
@@ -198,13 +200,7 @@ impl Adapter {
         args: Value,
         op: &str,
     ) -> Result<(Project, Value)> {
-        let result = self.action(
-            &project,
-            "edit",
-            include_str!("../templates/v1/edit.js"),
-            args,
-            NORMAL,
-        );
+        let result = self.action(&project, "edit", crate::capability::EDIT_JS, args, NORMAL);
         let actual = project
             .refreshed(self)
             .and_then(|()| self.read_snapshot(&project));

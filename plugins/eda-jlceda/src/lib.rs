@@ -2,7 +2,9 @@
 //! Operates strictly through official `lceda-pro` CLI on host-isolated workcopies without global IR.
 
 mod actions;
+mod capability;
 pub mod diff;
+mod doc_server;
 mod drift;
 mod export;
 pub mod mcp;
@@ -15,8 +17,9 @@ pub mod types;
 mod virtual_open;
 
 pub use actions::{Change, Endpoint};
+pub use capability::{Capability, CapabilityState};
 pub use diff::{EntityDelta, FieldDelta, NetDelta, SemanticBoardDiff, compute_semantic_diff};
-pub use drift::ApiDrift;
+pub use drift::{ApiDrift, ScanTransport};
 pub use export::RenderArtifacts;
 pub use mcp::{JlcedaMcpServer, serve_stdio};
 pub use observation::{Observation, ObservationTarget, Presence};

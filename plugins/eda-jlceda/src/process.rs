@@ -1,9 +1,10 @@
 use crate::ApiDrift;
+use crate::capability::{Capability, CapabilityState};
 use crate::types::{AdapterError, AdapterFailure, AdapterOperation};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, Write};
@@ -370,19 +371,22 @@ impl Adapter {
                     drift
                 }
             };
-            if drift.is_breaking() {
-                bail!(
-                    "{refusal}: {} changed signatures, {} unavailable classes, {} unlisted items",
-                    drift.changed_signatures.len(),
-                    drift.unavailable.len(),
-                    drift.unlisted.len()
-                );
+            // Every project tool runs the core scripts; any other capability can be refused alone.
+            if let CapabilityState::Degraded { reasons } = drift.state_of(Capability::CoreSession) {
+                bail!("{refusal} in core_session: {}", reasons.join("; "));
             }
+            let degraded: Vec<_> = drift
+                .capabilities()
+                .into_iter()
+                .filter(|(_, state)| *state != CapabilityState::Available)
+                .map(|(cap, _)| cap)
+                .collect();
             cli.record(json!({
                 "event": "compatWarning",
                 "build": cli.build,
                 "baseline": TESTED,
                 "addedCount": drift.added.len(),
+                "degraded": degraded,
             }))?;
             cli.compatibility = CompatibilityStatus::CompatibleWithWarning {
                 build: cli.build.clone(),
@@ -449,6 +453,51 @@ impl Adapter {
         &self.compatibility
     }
 
+    /// Everything is available on the reviewed build; a newer one is judged by its static drift.
+    pub fn capabilities(&self) -> BTreeMap<Capability, CapabilityState> {
+        match &self.compatibility {
+            CompatibilityStatus::ExactMatch { .. } => Capability::ALL
+                .into_iter()
+                .map(|cap| (cap, CapabilityState::Available))
+                .collect(),
+            CompatibilityStatus::CompatibleWithWarning { drift, .. } => drift.capabilities(),
+        }
+    }
+
+    /// Refuse before any session opens or any edit is journaled, so a refusal is never mistaken
+    /// for an edit of unknown outcome.
+    pub(crate) fn require(&self, needed: &[Capability]) -> Result<()> {
+        let CompatibilityStatus::CompatibleWithWarning { drift, .. } = &self.compatibility else {
+            return Ok(());
+        };
+        for &cap in needed {
+            if let CapabilityState::Degraded { reasons } = drift.state_of(cap) {
+                return Err(AdapterError::Unsupported(AdapterFailure {
+                    operation: cap.operation(),
+                    project: None,
+                    message: format!(
+                        "{cap} is degraded on CLI {}: {}",
+                        self.build,
+                        reasons.join("; ")
+                    ),
+                })
+                .into());
+            }
+        }
+        Ok(())
+    }
+
+    /// The official CLI without a console window; arguments are added by the caller.
+    pub(crate) fn cli_command(&self) -> Command {
+        let mut command = Command::new(&self.executable);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        command
+    }
+
     pub(crate) fn record(&mut self, event: Value) -> Result<()> {
         if let Some(log) = self.log.as_mut() {
             serde_json::to_writer(&mut *log, &event)?;
@@ -463,17 +512,12 @@ impl Adapter {
         let mut out = tempfile::tempfile()?;
         let mut err = tempfile::tempfile()?;
         let start = Instant::now();
-        let mut command = Command::new(&self.executable);
+        let mut command = self.cli_command();
         command
             .args(args)
             .stdin(Stdio::null())
             .stdout(out.try_clone()?)
             .stderr(err.try_clone()?);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-        }
         let mut child = command.spawn().context("start official EDA CLI")?;
         let status = child.wait_timeout(budget.saturating_sub(start.elapsed()))?;
         if status.is_none() {

@@ -1,5 +1,10 @@
+mod fixtures;
+
 use anyhow::Result;
-use nexteda_eda_jlceda::{Adapter, CompatibilityStatus};
+use fixtures::MockCli;
+use nexteda_eda_jlceda::{
+    Adapter, Capability, CapabilityState, CompatibilityStatus, ScanTransport,
+};
 use std::path::PathBuf;
 
 fn compile_mock_cli(dir: &std::path::Path, name: &str, code: &str) -> Result<PathBuf> {
@@ -80,117 +85,113 @@ fn new_major_build_is_refused_before_any_api_scan() -> Result<()> {
     Ok(())
 }
 
+fn reviewed_query_count() -> Result<usize> {
+    let baseline: serde_json::Value =
+        serde_json::from_str(include_str!("../templates/v1/api.json"))?;
+    Ok(1 + baseline["classes"].as_object().map_or(0, |c| c.len())
+        + baseline["signatures"].as_object().map_or(0, |s| s.len()))
+}
+
+fn degraded(adapter: &Adapter) -> Vec<Capability> {
+    adapter
+        .capabilities()
+        .into_iter()
+        .filter(|(_, state)| *state != CapabilityState::Available)
+        .map(|(cap, _)| cap)
+        .collect()
+}
+
 #[test]
-fn non_breaking_newer_minor_build_connects_with_warning_when_signatures_match() -> Result<()> {
+fn newer_build_is_compared_over_one_mcp_server() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let baseline_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("templates/v1/api.json");
-    let baseline_str = std::fs::read_to_string(&baseline_path)?;
-    // Write baseline JSON to temp file read by mock CLI so it replays all reviewed classes/signatures + 1 new harmless type.
-    let api_copy = dir.path().join("api_baseline.json");
-    std::fs::write(&api_copy, &baseline_str)?;
-
-    let mock_code = format!(
-        r##"
-        use std::env;
-        use std::fs;
-        fn main() {{
-            let args: Vec<_> = env::args().skip(1).collect();
-            if args == ["--help"] {{
-                println!("JLCEDA Pro 4.1.124.compat01");
-                return;
-            }}
-            if args == ["doctor"] {{
-                println!("{{}}", "{{\"ok\":true,\"value\":{{\"connected\":true,\"versionMatch\":true,\"bridgeVersion\":\"4.1.124.compat01\",\"endpoint\":\"127.0.0.1:9001\"}}}}");
-                return;
-            }}
-            if args == ["mode", "query"] {{
-                println!("{{}}", "{{\"ok\":true,\"value\":{{\"mode\":\"HALF_OFFLINE\"}}}}");
-                return;
-            }}
-            if args == ["session", "list"] {{
-                println!("{{}}", "{{\"ok\":true,\"value\":[]}}");
-                return;
-            }}
-            let key = args.join("__").replace(':', "_");
-            let resp_file = std::path::Path::new(r"{}").join(format!("{{key}}.json"));
-            let body = fs::read_to_string(&resp_file).unwrap_or_else(|e| panic!("missing {{:?}}: {{}}", resp_file, e));
-            println!("{{}}", body);
-        }}
-        "##,
-        dir.path().join("responses").display()
-    );
-    let resp_dir = dir.path().join("responses");
-    std::fs::create_dir_all(&resp_dir)?;
-    let baseline: serde_json::Value = serde_json::from_str(&baseline_str)?;
-
-    // Build mock responses for full `doc api` scan matching baseline + 1 harmless added class.
-    let mut types: Vec<serde_json::Value> = baseline["catalog"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|name| serde_json::json!({ "name": name }))
-        .collect();
-    types.push(serde_json::json!({ "name": "HarmlessFutureApiClass" }));
-    std::fs::write(
-        resp_dir.join("doc__api.json"),
-        serde_json::json!({ "ok": true, "value": { "types": types } }).to_string(),
-    )?;
-
-    for (owner, methods) in baseline["classes"].as_object().unwrap() {
-        let rows: Vec<serde_json::Value> = methods
-            .as_array()
+    let mock = MockCli::build(dir.path(), "4.1.124.compat01")?;
+    mock.answer_with(|baseline| {
+        baseline["catalog"]
+            .as_array_mut()
             .unwrap()
-            .iter()
-            .map(|m| serde_json::json!({ "name": m }))
-            .collect();
-        std::fs::write(
-            resp_dir.join(format!("doc__api__--class-name__{owner}.json")),
-            serde_json::json!({ "ok": true, "value": { "methods": rows } }).to_string(),
-        )?;
-    }
-    for (sig_key, sig_val) in baseline["signatures"].as_object().unwrap() {
-        let (owner, method) = sig_key.split_once('.').unwrap();
-        std::fs::write(
-            resp_dir.join(format!(
-                "doc__api__--class-name__{owner}__--method-name__{method}.json"
-            )),
-            serde_json::json!({ "ok": true, "value": sig_val }).to_string(),
-        )?;
-    }
-
-    let exe = compile_mock_cli(dir.path(), "fixture_compat", &mock_code)?;
-    let state = dir.path().join("state_ok");
-    let adapter = Adapter::connect(&state, Some(&exe))?;
+            .push("HarmlessFutureApiClass".into());
+    })?;
+    let adapter = Adapter::connect(&dir.path().join("state"), Some(&mock.exe))?;
     assert_eq!(adapter.build(), "4.1.124.compat01");
-    match adapter.compatibility() {
-        CompatibilityStatus::CompatibleWithWarning {
-            build,
-            baseline,
-            drift,
-        } => {
-            assert_eq!(build, "4.1.124.compat01");
-            assert_eq!(baseline, "4.1.123.e61f456f");
-            assert!(drift.added.contains("HarmlessFutureApiClass"));
-            assert!(!drift.is_breaking());
-        }
-        other => panic!("expected CompatibleWithWarning, got {other:?}"),
+    let CompatibilityStatus::CompatibleWithWarning {
+        baseline, drift, ..
+    } = adapter.compatibility()
+    else {
+        panic!(
+            "expected CompatibleWithWarning, got {:?}",
+            adapter.compatibility()
+        );
+    };
+    assert_eq!(baseline, "4.1.123.e61f456f");
+    assert!(drift.added.contains("HarmlessFutureApiClass"));
+    assert_eq!(drift.via, ScanTransport::McpStdio, "{drift:?}");
+    assert_eq!(drift.mcp_fallback, None);
+    assert!(degraded(&adapter).is_empty());
+    // One server answered every query; no `doc api` process was started.
+    assert_eq!(mock.count("--mcp|")?, 1);
+    assert_eq!(mock.count("doc|")?, 0);
+    Ok(())
+}
+
+#[test]
+fn a_misbehaving_mcp_server_falls_back_to_one_process_per_query() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = MockCli::build(dir.path(), "4.1.124.compat01")?;
+    for (mode, reason) in [
+        ("no_mcp", "closed its output"),
+        ("mcp_other_version", "reports build"),
+        ("mcp_exit_after_3", "closed its output"),
+        ("mcp_doc_failed", "DOC_QUERY_FAILED"),
+    ] {
+        mock.set_mode(mode)?;
+        mock.clear_log()?;
+        let adapter = Adapter::connect(&dir.path().join(mode), Some(&mock.exe))?;
+        let CompatibilityStatus::CompatibleWithWarning { drift, .. } = adapter.compatibility()
+        else {
+            panic!("{mode}: expected CompatibleWithWarning");
+        };
+        assert_eq!(drift.via, ScanTransport::Cli, "{mode}");
+        let why = drift.mcp_fallback.as_deref().unwrap_or_default();
+        assert!(why.contains(reason), "{mode}: fallback reason {why:?}");
+        // The whole comparison was redone per process, not patched up from the server's answers.
+        assert_eq!(mock.count("doc|")?, reviewed_query_count()?, "{mode}");
+        assert!(degraded(&adapter).is_empty(), "{mode}");
     }
+    Ok(())
+}
+
+#[test]
+fn drift_outside_the_core_degrades_only_that_capability() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = MockCli::build(dir.path(), "4.1.124.compat01")?;
+    // Only edit.js calls importChanges.
+    mock.answer_with(|baseline| {
+        baseline["signatures"]["PCB_Document.importChanges"]["params"][1]["required"] = true.into();
+    })?;
+    let adapter = Adapter::connect(&dir.path().join("edit"), Some(&mock.exe))?;
+    assert_eq!(degraded(&adapter), [Capability::SchematicWrite]);
+    assert_eq!(
+        adapter.capabilities()[&Capability::SchematicWrite],
+        CapabilityState::Degraded {
+            reasons: vec!["signature changed: PCB_Document.importChanges".into()]
+        }
+    );
     drop(adapter);
 
-    // Mutate one signature (make a parameter required) -> must now be REJECTED as breaking!
-    let sig_file =
-        resp_dir.join("doc__api__--class-name__PCB_Document__--method-name__importChanges.json");
-    let mut broken: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&sig_file)?)?;
-    broken["value"]["params"][1]["required"] = serde_json::json!(true);
-    std::fs::write(&sig_file, broken.to_string())?;
-
-    let state2 = dir.path().join("state_broken");
-    let err = Adapter::connect(&state2, Some(&exe))
+    // Every project tool opens documents through common.js; drift there still refuses to connect.
+    mock.answer_with(|baseline| {
+        baseline["signatures"]["DMT_EditorControl.openDocument"]["params"][0]["required"] =
+            false.into();
+    })?;
+    let error = Adapter::connect(&dir.path().join("core"), Some(&mock.exe))
         .err()
-        .expect("signature-breaking build must be rejected");
+        .expect("core drift must refuse the connection");
+    let message = error.to_string();
     assert!(
-        err.to_string().contains("1 changed signatures"),
-        "expected changed signatures refusal, got: {err:#}"
+        message.contains("breaking API drift")
+            && message.contains("core_session")
+            && message.contains("DMT_EditorControl.openDocument"),
+        "{message}"
     );
     Ok(())
 }
@@ -385,7 +386,12 @@ fn current_api_matches_the_reviewed_surface() -> Result<()> {
     for line in log.lines() {
         let event: serde_json::Value = serde_json::from_str(line)?;
         if let Some(args) = event["argv"].as_array() {
-            assert!(args[0] == "--help" || (args[0] == "doc" && args[1] == "api"));
+            assert!(
+                args[0] == "--help"
+                    || (args[0] == "doc" && args[1] == "api")
+                    || (args[0] == "--mcp" && args[1] == "stdio"),
+                "{args:?}"
+            );
         }
     }
     Ok(())
