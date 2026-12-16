@@ -12,7 +12,7 @@
 
 NextEDA 面向真实硬件产品交付，采用**无全局 IR**的四层极简桌面架构（详见 [docs/架构设计.md](docs/架构设计.md) 与 [docs/插件规范.md](docs/插件规范.md)）：
 
-- **L1 · Electron 桌面工作台（「石墨 · 沉金」/ Material 3）**：主画布为**项目交付与工程状态看板**（目标与硬条件、待拍板决策取舍卡、透明操作时间线、结构语义 + 渲染图改动对照、证据状态、两层插件管理），主程团队对话作为右侧辅助栏，内置 Agent 规划运行于独立 `UtilityProcess` 经 `MessagePort` 流式通讯（#229）。
+- **L1 · Electron 桌面工作台（「石墨 · 沉金」/ Material 3）**：主画布为**项目交付与工程状态看板**（目标与硬条件、待拍板决策取舍卡、透明操作时间线、结构语义 + 渲染图改动对照、证据状态、两层插件管理），主程团队对话作为右侧辅助栏，内置 Agent 运行于独立 `UtilityProcess`，经 `MessagePort` 与渲染进程直连（#229，Worker 隔离已落地，对话界面与宿主连接在后续 PR）。
 - **L2 · TS / Node Agent 编排运行时**：直接采用 Claude、OpenAI、Gemini 官方 SDK（用户自带密钥），以**主程负责制 + 按需专项/独立复核子 Agent**运作；允许受信任工程内高自由度执行本机脚本复算（只读/不可信模式彻底禁用 shell），仅对写原生 EDA 工程、联网外发、破坏性删改和下单付款强制弹决策卡。
 - **L3 · Rust 薄工程宿主（标准 MCP Server）**：内外 Agent（桌面内置团队与 Claude Code / Antigravity 等外部 Agent）共用同一标准 MCP 入口；负责开放项目目录保护（单写者锁、按范围隔离工作副本、写后重开回读、未知结果不重放、审计日志、防竞态增量 SHA-256 指纹）与**两层插件宿主**（清单验签 + MCP 防投毒）。
 - **L4 · 两层可插拔生态**：纯数据包 / Skill 包（`pack`）与受控独立进程插件（`process`，标准 MCP；嘉立创 CLI 适配器首批内置，KiCad 9 第二家，各自原生独立工作、不做跨 EDA 互审；`wasm` 保留清单枚举位暂缓启用）。
@@ -24,7 +24,7 @@ NextEDA 面向真实硬件产品交付，采用**无全局 IR**的四层极简�
 - **Rust 工程宿主与插件 SDK（`crates/host`、`crates/plugin-sdk`）**：已实现非阻塞标准 MCP stdio 服务、零侵入只读模式（运行态落应用缓存）、`.nexteda/` 排他锁与人机交接球权、`racy-clean` 增量指纹、按范围工作副本四步事务、追加审计与证据日志、交付包导出、插件 `nexteda-plugin.json` 权限约束与 SHA-256 内容防篡改校验、插件工具命名空间与 `tools/list` 哈希钉住；尚不会拉起进程插件。
 - **TS Agent 编排运行时（`packages/agent-runtime`）**：已接通 Claude、OpenAI、Gemini 官方 SDK 与自定义兼容端点，统一 `usage` 口径、可选 Prompt Cache、流式与 `AbortSignal`、Doom-Loop 熔断、JSONL 会话与压缩、本机命令审批与宿主球权联动；离线测试通过，真实云端调用待补，尚未接入桌面端。
 - **嘉立创 CLI 原生适配器（`plugins/eda-jlceda`）**：已从 v0 无损迁出并剥离全局 IR 依赖，保留进程探测、会话隔离、副本写后回读、未知写入不重放与制造文件导出核对；新增标准 MCP 入口 `nexteda-eda-jlceda mcp`（8 个工具，含语义 Diff 与官方渲染图导出），新版 CLI 按能力域比对静态 API：核心域没变就告警放行，其它域变了只停用用到它的工具（#232）。Windows 国内版 `4.1.123.e61f456f` 与 `4.1.128.eafc08c8` 真机实测；宿主尚未拉起该进程插件。
-- **Electron 桌面工作台（`apps/desktop`）**：已清理旧 v0 mock 核心与孤立核验/能力页，保留「石墨 · 沉金」视觉系统与安全边界（`contextIsolation`、`sandbox`、严格 CSP），落地 v2 看板 + 右侧主程对话外壳，待接入 `packages/agent-runtime` 与 Rust MCP 宿主。
+- **Electron 桌面工作台（`apps/desktop`）**：已清理旧 v0 mock 核心与孤立核验/能力页，保留「石墨 · 沉金」视觉系统与安全边界（`contextIsolation`、`sandbox`、严格 CSP），落地 v2 看板 + 右侧主程对话外壳，`packages/agent-runtime` 已接入独立的 Agent Worker 进程（崩溃不拖垮窗口、可重启，尚无对话界面），Rust MCP 宿主待接入。
 - **原理图审查引擎（`plugins/review-schematic`，进行中、待合并）**：引入嘉立创官方 `easyeda-schematic-review-skill`（`9484359`，已含我们提交并被合并的 4 项修复）的离线网表审查引擎，叠加本仓库的 6 个补丁（见该目录 `PATCHES.md`）；目前只是命令行，尚未封装为 MCP 服务，也未接入桌面。
 - **测试用例（`testcases/`）**：保留 7 个真实硬件评测用例定义（`01`–`07`，尚未可运行）与离线多模型适配回归样例（`t1-model-adapter`，CI 可运行）。
 
@@ -59,6 +59,15 @@ pnpm -C apps/desktop exec playwright test
 ```powershell
 pnpm -C apps/desktop build
 pnpm -C apps/desktop exec electron .
+```
+
+Agent 跑在独立的 `UtilityProcess` 里（#229），启动时读这几个环境变量（过渡入口，打开项目文件夹的界面做完后换掉）；密钥只放进程环境，渲染层拿不到：
+
+```powershell
+$env:ANTHROPIC_API_KEY = "<你的密钥>"                    # 其他厂商用各自的变量名，见 docs/Agent运行时.md
+$env:NEXTEDA_MODEL = "anthropic/claude-sonnet-5-5"      # provider/model#effort，默认即此
+$env:NEXTEDA_PROJECT_DIR = "D:\my-board"                 # 可选：有它才可写、会话落到 .nexteda/sessions
+$env:NEXTEDA_BASE_URL = "http://127.0.0.1:3425"         # 可选：网关
 ```
 
 ### 原理图审查引擎

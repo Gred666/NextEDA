@@ -78,9 +78,11 @@ describe("WorkerSupervisor", () => {
     supervisor.restart();
     expect(procs[0]?.killed).toBe(true);
     expect(procs).toHaveLength(2);
-    procs[1]?.emit("message", { type: "ready" });
     procs[0]?.emit("exit", 1);
     procs[0]?.emit("message", { type: "fatal", message: "旧的" });
+    procs[0]?.emit("message", { type: "ready" });
+    expect(supervisor.getState()).toEqual({ phase: "starting" });
+    procs[1]?.emit("message", { type: "ready" });
     expect(supervisor.getState()).toEqual({ phase: "ready" });
   });
 
@@ -136,9 +138,11 @@ describe("WorkerSupervisor", () => {
 
   it("窗口销毁后发消息抛错：丢掉它，不影响别的窗口", () => {
     const { supervisor, procs, ports, client } = setup();
+    let deadCalls = 0;
     const dead: AgentClient = {
       id: 2,
       sendState: () => {
+        deadCalls++;
         throw new Error("Object has been destroyed");
       },
       deliverPort: () => {
@@ -152,6 +156,7 @@ describe("WorkerSupervisor", () => {
     procs[0]?.emit("exit", 1);
     expect(ports).toHaveLength(1);
     expect(supervisor.getState().phase).toBe("crashed");
+    expect(deadCalls).toBe(1);
   });
 
   it("stop 杀进程且之后的 exit 不再通知窗口", () => {

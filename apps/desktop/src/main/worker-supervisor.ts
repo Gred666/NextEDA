@@ -56,10 +56,8 @@ export class WorkerSupervisor {
       if (message.type === "ready") this.becomeReady();
       else if (message.type === "fatal") this.fail(proc, message.message);
     });
-    proc.on("exit", (code: number) => {
-      if (this.proc !== proc) return;
-      this.fail(proc, `助手进程意外退出（退出码 ${code}）`);
-    });
+    // fail 自己会核对 proc 还是不是当前的，重启后旧进程迟到的 exit 到这里什么都不改
+    proc.on("exit", (code: number) => this.fail(proc, `助手进程意外退出（退出码 ${code}）`));
     this.readyTimer = setTimeout(
       () => this.fail(proc, `助手进程 ${this.deps.readyTimeoutMs / 1000} 秒内没有就绪`),
       this.deps.readyTimeoutMs,
