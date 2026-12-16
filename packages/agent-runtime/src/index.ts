@@ -17,11 +17,16 @@ export {
   resolveContainedCwd,
 } from "./exec.js";
 export {
+  HOST_CONFIRMATION_TIMEOUT_MS,
+  type HostCallOptions,
+  type HostConfirmationHandler,
+  type HostConfirmationRequest,
   type HostMcpGateway,
   type HostResourceRef,
   type HostToolResult,
   type McpServerCommand,
   StdioMcpClient,
+  type StdioMcpClientOptions,
 } from "./mcp-client.js";
 export { type ModelTransport, OfficialSdkTransport } from "./models/client.js";
 export {

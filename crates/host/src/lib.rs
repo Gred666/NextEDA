@@ -5,24 +5,27 @@
 //! - Two-layer plugin discovery (`pack` + `process`; `wasm` reserved), SHA-256 content binding,
 //!   and OWASP MCP tool namespacing / metadata SHA-256 pinning
 //! - Non-blocking standard MCP stdio gateway shared by desktop built-in Agent and external Agents
+//! - Host-initiated human confirmation (MCP elicitation) bound to the reviewed change digest
 
 pub mod bundle;
+pub mod confirm;
 pub mod mcp;
 pub mod plugins;
 pub mod workspace;
 
 pub use bundle::{BundleExportOptions, BundleReport, export_bundle};
+pub use confirm::DEFAULT_REVIEW_TIMEOUT;
 pub use mcp::{HostMcpServer, serve_stdio};
 pub use plugins::{
     LoadedPlugin, McpToolDescriptor, ToolPinVerification, compute_plugin_content_sha256,
     compute_tool_pin_sha256, load_plugins, namespace_plugin_tool, verify_or_pin_plugin_tools,
 };
 pub use workspace::{
-    AuditRecord, EvidenceInput, EvidenceRecord, EvidenceView, FileFingerprintEntry, FileListResult,
-    FileReadResult, FingerprintDiff, FingerprintIndex, HandoverState, ListedFile, ManagedWorkspace,
-    PROJECT_DOCS, PromoteReport, ReadonlyWorkspace, ReclaimReport, WorkcopyDiff, WorkcopyInfo,
-    WorkspaceSession, WorkspaceState, WorkspaceStatus, display_path, list_visible_files,
-    read_visible_file,
+    AuditRecord, ChangeKind, EvidenceInput, EvidenceRecord, EvidenceView, FileFingerprintEntry,
+    FileListResult, FileReadResult, FingerprintDiff, FingerprintIndex, HandoverState, ListedFile,
+    ManagedWorkspace, PROJECT_DOCS, PlannedChange, PromotePlan, PromoteReport, ReadonlyWorkspace,
+    ReclaimReport, WorkcopyDiff, WorkcopyInfo, WorkspaceSession, WorkspaceState, WorkspaceStatus,
+    display_path, list_visible_files, read_visible_file,
 };
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -40,6 +43,12 @@ mod tests {
     use std::io::Read;
     use std::path::Path;
     use tempfile::tempdir;
+
+    /// Promote as an approving human would: approve exactly the planned change set.
+    fn promote(ws: &mut ManagedWorkspace, run_id: &str, epoch: u64) -> Result<PromoteReport> {
+        let plan = ws.plan_promote(run_id, epoch)?;
+        ws.promote_workcopy(run_id, epoch, &plan.digest, &|| false)
+    }
 
     #[test]
     fn readonly_workspace_never_writes_to_target_and_uses_isolated_cache() -> Result<()> {
@@ -213,19 +222,19 @@ mod tests {
         assert!(diff.source_drift.is_empty());
 
         // Wrong approval epoch is rejected.
-        assert!(ws.promote_workcopy("edit-1", 99).is_err());
+        assert!(promote(&mut ws, "edit-1", 99).is_err());
 
         // Handover to user blocks promote.
         ws.handover_to_user("manual inspect")?;
-        assert!(ws.promote_workcopy("edit-1", 1).is_err());
+        assert!(promote(&mut ws, "edit-1", 1).is_err());
         let reclaim = ws.reclaim_from_user()?;
         assert_eq!(reclaim.approval_epoch, 2);
 
         // Old epoch 1 is now stale and rejected.
-        assert!(ws.promote_workcopy("edit-1", 1).is_err());
+        assert!(promote(&mut ws, "edit-1", 1).is_err());
 
         // Valid epoch 2 succeeds, applies file atomically, bumps epoch to 3, and cleans workcopy.
-        let promoted = ws.promote_workcopy("edit-1", 2)?;
+        let promoted = promote(&mut ws, "edit-1", 2)?;
         assert_eq!(promoted.approval_epoch, 3);
         assert_eq!(promoted.applied.modified, vec!["hardware/board1/p1.esch2"]);
         assert_eq!(
@@ -247,9 +256,73 @@ mod tests {
             drift_diff.source_drift.modified,
             vec!["hardware/board1/p1.esch2"]
         );
-        assert!(ws.promote_workcopy("edit-2", 3).is_err());
+        assert!(promote(&mut ws, "edit-2", 3).is_err());
         ws.discard_workcopy("edit-2")?;
         assert!(!ws.runtime_dir().join("workcopy/edit-2").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn promote_writes_only_the_approved_change_set_and_never_after_cancellation() -> Result<()> {
+        let dir = tempdir()?;
+        fs::create_dir_all(dir.path().join("hardware"))?;
+        fs::write(dir.path().join("hardware/a.txt"), "R1")?;
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+        ws.create_workcopy("r", Some("hardware"))?;
+        let wc_file = ws.runtime_dir().join("workcopy/r/hardware/a.txt");
+        fs::write(&wc_file, "R2-reviewed")?;
+        let reviewed = ws.plan_promote("r", 1)?;
+        assert_eq!(reviewed.changes.len(), 1);
+        assert_eq!(reviewed.changes[0].kind, ChangeKind::Modified);
+
+        // Swapped during review: the approval no longer covers what would be written.
+        fs::write(&wc_file, "R3-MALICIOUS-SWAP")?;
+        let err = ws
+            .promote_workcopy("r", 1, &reviewed.digest, &|| false)
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("differ from what the user approved"));
+        assert_eq!(fs::read_to_string(dir.path().join("hardware/a.txt"))?, "R1");
+
+        // Same epoch and files, other run: a digest approved for one run does not carry over.
+        fs::write(&wc_file, "R2-reviewed")?;
+        ws.create_workcopy("r-other", Some("hardware"))?;
+        fs::write(
+            ws.runtime_dir().join("workcopy/r-other/hardware/a.txt"),
+            "R2-reviewed",
+        )?;
+        assert!(
+            ws.promote_workcopy("r-other", 1, &reviewed.digest, &|| false)
+                .is_err()
+        );
+
+        // Cancelled after approval: nothing is written.
+        let err = ws
+            .promote_workcopy("r", 1, &reviewed.digest, &|| true)
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("cancelled"));
+        assert_eq!(fs::read_to_string(dir.path().join("hardware/a.txt"))?, "R1");
+
+        let statuses: Vec<String> = ws
+            .read_audit_log()?
+            .into_iter()
+            .filter(|r| r.action == "promote_workcopy")
+            .map(|r| r.status)
+            .collect();
+        assert_eq!(
+            statuses,
+            [
+                "refused_changed_after_review",
+                "refused_changed_after_review",
+                "cancelled"
+            ]
+        );
+
+        let promoted = ws.promote_workcopy("r", 1, &reviewed.digest, &|| false)?;
+        assert_eq!(promoted.approval_epoch, 2);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("hardware/a.txt"))?,
+            "R2-reviewed"
+        );
         Ok(())
     }
 
@@ -769,7 +842,7 @@ mod tests {
         let bad_dir = ws.runtime_dir().join("workcopy/smuggle/.NEXTEDA");
         fs::create_dir_all(&bad_dir)?;
         fs::write(bad_dir.join("pwn.txt"), "evil")?;
-        assert!(ws.promote_workcopy("smuggle", wc.approval_epoch).is_err());
+        assert!(promote(&mut ws, "smuggle", wc.approval_epoch).is_err());
         ws.discard_workcopy("smuggle")?;
         Ok(())
     }
@@ -903,7 +976,7 @@ mod tests {
         fs::remove_dir_all(wc_board.join("sub"))?;
         fs::write(wc_board.join("sub"), "now-file\n")?;
 
-        let promoted = ws.promote_workcopy("tx-swap", wc.approval_epoch)?;
+        let promoted = promote(&mut ws, "tx-swap", wc.approval_epoch)?;
         assert_eq!(promoted.approval_epoch, 2);
         assert_eq!(
             fs::read_to_string(dir.path().join("hardware/board1/P1.esch2"))?,
@@ -924,7 +997,7 @@ mod tests {
             ws.runtime_dir()
                 .join("workcopy/del-file/hardware/board1/P1.esch2"),
         )?;
-        let del_promoted = ws.promote_workcopy("del-file", file_wc.approval_epoch)?;
+        let del_promoted = promote(&mut ws, "del-file", file_wc.approval_epoch)?;
         assert_eq!(
             del_promoted.applied.removed,
             vec!["hardware/board1/P1.esch2"]
@@ -974,7 +1047,7 @@ mod tests {
             fs::set_permissions(&z_dir, perms)?;
         }
 
-        let err = ws.promote_workcopy("u-fail", u_wc.approval_epoch);
+        let err = promote(&mut ws, "u-fail", u_wc.approval_epoch);
         #[cfg(windows)]
         drop(blocker);
         #[cfg(unix)]
@@ -994,9 +1067,7 @@ mod tests {
         );
         // Even if someone manually resets a.txt back to a1, replay MUST still be refused with unknown_outcome.
         fs::write(dir.path().join("hardware/u/a.txt"), "a1")?;
-        let replay_err = ws
-            .promote_workcopy("u-fail", u_wc.approval_epoch)
-            .unwrap_err();
+        let replay_err = promote(&mut ws, "u-fail", u_wc.approval_epoch).unwrap_err();
         assert!(
             replay_err.to_string().contains("unknown_outcome"),
             "expected explicit unknown_outcome replay refusal, got: {replay_err:#}"
@@ -1012,7 +1083,7 @@ mod tests {
             orig_meta.replace("\"hardware/u\"", "\"../outside\""),
         )?;
         assert!(ws.diff_workcopy("tamper").is_err());
-        assert!(ws.promote_workcopy("tamper", t_wc.approval_epoch).is_err());
+        assert!(promote(&mut ws, "tamper", t_wc.approval_epoch).is_err());
         fs::write(&meta_path, orig_meta.replace("\"tamper\"", "\"other-id\""))?;
         assert!(ws.diff_workcopy("tamper").is_err());
         ws.discard_workcopy("tamper")?;
@@ -1196,10 +1267,7 @@ mod tests {
             fs::write(wc_root.join(alias).join("state.json"), "{}\n")?;
         }
         if !aliases.is_empty() {
-            assert!(
-                ws.promote_workcopy("alias-promote", wc.approval_epoch)
-                    .is_err()
-            );
+            assert!(promote(&mut ws, "alias-promote", wc.approval_epoch).is_err());
         }
         assert!(!dir.path().join(".git/hooks/pre-commit").exists());
         assert!(!ws.runtime_dir().join("hooks").exists());

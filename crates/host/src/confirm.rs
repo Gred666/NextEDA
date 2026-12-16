@@ -1,0 +1,421 @@
+//! Human confirmation for trust-class tools through MCP elicitation (#243).
+//!
+//! Tool annotations are hints a client may ignore, so an injected agent could call and
+//! "approve" a promote by itself. The host therefore asks the human itself, with text it
+//! renders from the real change set, and binds the approval to that change set's digest.
+//!
+//! Two protocol paths, chosen by the version of the request being served:
+//! - up to `2025-11-25`: a server-to-client `elicitation/create` request inside the tool call;
+//! - from `2026-07-28`: servers may not send requests (SEP-2322), so the call returns an
+//!   `InputRequiredResult` and the client retries with `inputResponses` plus the echoed
+//!   `requestState`, which carries the approved digest sealed with a per-process HMAC key and
+//!   bound to the tool name and arguments.
+//!
+//! Every path fails closed: no declared capability, decline, cancel, timeout, transport error,
+//! a cancelled request, or a forged/expired `requestState` never reaches the write.
+
+use crate::workspace::{ChangeKind, PlannedChange, short_digest};
+use anyhow::{Context, Result};
+use rmcp::model::RequestStateCodec;
+use rmcp::model::{
+    ClientResult, ElicitRequest, ElicitRequestParams, ElicitResult, ElicitationAction,
+    ElicitationSchema, InputRequest, InputRequests, InputRequiredResult, InputResponses,
+    JsonObject, MetaObject, ProtocolVersion, RequestMetaObject, SealOptions, ServerRequest,
+};
+use rmcp::service::{PeerRequestOptions, RequestContext, RoleServer};
+use serde_json::Value;
+use std::fmt::Write as _;
+use std::time::Duration;
+
+/// How long the host waits for a person. Generous because reviewing a board diff takes
+/// minutes; MCP clients must allow at least this long on the tool call (see `docs/工程宿主.md`).
+pub const DEFAULT_REVIEW_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Key of the single input request in an `InputRequiredResult`.
+pub const CONFIRM_INPUT_KEY: &str = "confirm";
+/// The one boolean field of the confirmation form.
+pub const APPROVE_FIELD: &str = "approve";
+/// `_meta` key naming the tool being confirmed, so a client can pick its decision card.
+pub const TOOL_META_KEY: &str = "io.nexteda/tool";
+/// Prompts list at most this many changes; the digest still covers all of them.
+const MAX_LISTED_CHANGES: usize = 200;
+const REQUEST_STATE_DOMAIN: &[u8] = b"nexteda-host/confirm/v1";
+
+/// What the human is asked, and the digest the later write must still match.
+#[derive(Debug, Clone)]
+pub struct ConfirmationPrompt {
+    pub digest: String,
+    pub message: String,
+}
+
+/// Why a trust operation did not proceed. `audit_status` goes into `audit.jsonl`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub audit_status: &'static str,
+    pub message: String,
+}
+
+impl Refusal {
+    fn new(audit_status: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            audit_status,
+            message: message.into(),
+        }
+    }
+}
+
+pub struct HumanConfirmer {
+    codec: RequestStateCodec,
+    review_timeout: Duration,
+}
+
+impl HumanConfirmer {
+    /// A fresh random key per process: a `requestState` cannot outlive the host that issued it.
+    pub fn new(review_timeout: Duration) -> Result<Self> {
+        let mut key = [0u8; 32];
+        getrandom::fill(&mut key).map_err(|e| anyhow::anyhow!("draw request-state key: {e}"))?;
+        let codec =
+            RequestStateCodec::try_new(key.to_vec()).context("create request-state codec")?;
+        Ok(Self {
+            codec,
+            review_timeout,
+        })
+    }
+
+    /// Legacy path: ask through `elicitation/create` and wait for the person.
+    /// Returns once the person approved; the caller still has to recheck the digest.
+    pub async fn ask(
+        &self,
+        tool: &str,
+        prompt: &ConfirmationPrompt,
+        ctx: &RequestContext<RoleServer>,
+    ) -> Result<(), Refusal> {
+        let request = ServerRequest::ElicitRequest(ElicitRequest::new(form(tool, prompt)));
+        let pending = async {
+            ctx.peer
+                .send_request_with_option(
+                    request,
+                    PeerRequestOptions::with_timeout(self.review_timeout),
+                )
+                .await?
+                .await_response()
+                .await
+        };
+        // Stop waiting as soon as the client cancels the tool call (e.g. its own timeout fired):
+        // the client has already reported failure to its user, so a late "yes" must not write.
+        let response = match ctx.ct.run_until_cancelled(pending).await {
+            None => return Err(cancelled_refusal()),
+            Some(Err(err)) => {
+                return Err(Refusal::new(
+                    "unconfirmed",
+                    format!(
+                        "not written: the human confirmation did not complete ({err}); nothing was changed"
+                    ),
+                ));
+            }
+            Some(Ok(response)) => response,
+        };
+        match response {
+            ClientResult::ElicitResult(result) => approval_of(&result),
+            _ => Err(Refusal::new(
+                "unconfirmed",
+                "not written: the client answered the confirmation with an unexpected result",
+            )),
+        }
+    }
+
+    /// `2026-07-28` path, first round: hand the form back to the client with the digest sealed.
+    pub fn input_required(
+        &self,
+        tool: &str,
+        args: &JsonObject,
+        prompt: &ConfirmationPrompt,
+    ) -> Result<InputRequiredResult> {
+        let bound = bound_call(tool, args)?;
+        let sealed = self.codec.seal_with(
+            prompt.digest.as_bytes(),
+            &SealOptions::new()
+                .associated_data(&bound)
+                .ttl(self.review_timeout),
+        );
+        let mut requests = InputRequests::new();
+        requests.insert(
+            CONFIRM_INPUT_KEY.to_owned(),
+            InputRequest::Elicitation(ElicitRequest::new(form(tool, prompt))),
+        );
+        Ok(InputRequiredResult::new(Some(requests), Some(sealed)))
+    }
+
+    /// `2026-07-28` path, retry round: the digest the person saw, if they approved it.
+    /// The seal only proves this host issued the state for this exact call; whether a human
+    /// answered is the client's responsibility, as with the legacy path.
+    pub fn resume(
+        &self,
+        tool: &str,
+        args: &JsonObject,
+        request_state: &str,
+        responses: Option<&InputResponses>,
+    ) -> Result<String, Refusal> {
+        let bound =
+            bound_call(tool, args).map_err(|e| Refusal::new("unconfirmed", format!("{e:#}")))?;
+        // All opening failures map to one message (rmcp's guidance): forged, expired, issued by
+        // an earlier host process, or replayed onto other arguments.
+        let digest = self
+            .codec
+            .open_with(request_state, &bound)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .ok_or_else(|| {
+                Refusal::new(
+                    "unconfirmed",
+                    "not written: the confirmation state is invalid or expired; call the tool again to get a new confirmation",
+                )
+            })?;
+        let answer = responses
+            .and_then(|r| r.get(CONFIRM_INPUT_KEY))
+            .cloned()
+            .and_then(|v| serde_json::from_value::<ElicitResult>(v).ok())
+            .ok_or_else(|| {
+                Refusal::new(
+                    "declined",
+                    "not written: no answer to the human confirmation was returned",
+                )
+            })?;
+        approval_of(&answer)?;
+        Ok(digest)
+    }
+}
+
+/// Whether the client handling this request can show a form elicitation.
+/// An empty `elicitation: {}` means form support (MCP 2025-11-25 backward compatibility).
+pub fn client_accepts_form(ctx: &RequestContext<RoleServer>) -> bool {
+    ctx.client_capabilities()
+        .and_then(|caps| caps.elicitation)
+        .is_some_and(|e| e.form.is_some() || e.url.is_none())
+}
+
+/// Requests on `2026-07-28` or later must use `InputRequiredResult` instead of `elicitation/create`.
+pub fn uses_input_required(ctx: &RequestContext<RoleServer>) -> bool {
+    ctx.protocol_version()
+        .is_some_and(|v| v >= ProtocolVersion::V_2026_07_28)
+}
+
+pub fn missing_capability_refusal(tool: &str) -> Refusal {
+    Refusal::new(
+        "unconfirmed",
+        format!(
+            "not written: {tool} needs a human confirmation, but this MCP client did not declare the elicitation (form) capability; run it from a client that supports elicitation, such as the NextEDA desktop, Claude Code or VS Code"
+        ),
+    )
+}
+
+pub fn cancelled_refusal() -> Refusal {
+    Refusal::new(
+        "cancelled",
+        "not written: the request was cancelled while waiting for the human confirmation",
+    )
+}
+
+/// Render the change list for a person. Paths are escaped so a crafted file name cannot
+/// hide, reorder or fake lines of the prompt.
+pub fn render_prompt(
+    headline: &str,
+    changes: &[PlannedChange],
+    digest: &str,
+) -> ConfirmationPrompt {
+    let mut message = String::new();
+    let _ = writeln!(message, "{headline}");
+    let _ = writeln!(
+        message,
+        "共 {} 处改动（摘要 {}）：",
+        changes.len(),
+        short_digest(digest)
+    );
+    for change in changes.iter().take(MAX_LISTED_CHANGES) {
+        let kind = match change.kind {
+            ChangeKind::Added => "新增",
+            ChangeKind::Modified => "修改",
+            ChangeKind::Removed => "删除",
+        };
+        let _ = write!(message, "  {kind} {}", escape_for_prompt(&change.path));
+        if let Some(sha) = &change.sha256 {
+            let _ = write!(message, "  sha256 {}", short_digest(sha));
+        }
+        message.push('\n');
+    }
+    if changes.len() > MAX_LISTED_CHANGES {
+        let _ = writeln!(
+            message,
+            "  另有 {} 处未列出，完整清单见 workspace_diff_workcopy",
+            changes.len() - MAX_LISTED_CHANGES
+        );
+    }
+    message.push_str("同意后宿主会重新核对，内容与上面不一致就不写入。");
+    ConfirmationPrompt {
+        digest: digest.to_owned(),
+        message,
+    }
+}
+
+/// Escape control characters and the Unicode format characters that can reorder or hide text
+/// (bidi embeddings/overrides/isolates, marks, zero-width characters, BOM) as `\u{XXXX}`.
+pub fn escape_for_prompt(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch == '\\' {
+            out.push_str("\\\\");
+        } else if ch.is_control() || is_invisible_format_char(ch) {
+            let _ = write!(out, "\\u{{{:04X}}}", ch as u32);
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn is_invisible_format_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+fn form(tool: &str, prompt: &ConfirmationPrompt) -> ElicitRequestParams {
+    let mut meta = MetaObject::default();
+    meta.0
+        .insert(TOOL_META_KEY.to_owned(), Value::String(tool.to_owned()));
+    ElicitRequestParams::FormElicitationParams {
+        meta: Some(RequestMetaObject(meta)),
+        message: prompt.message.clone(),
+        requested_schema: ElicitationSchema::builder()
+            .required_bool_with(APPROVE_FIELD, |b| {
+                b.title("同意以上改动").with_default(false)
+            })
+            .build_unchecked(),
+    }
+}
+
+fn approval_of(result: &ElicitResult) -> Result<(), Refusal> {
+    let approved = matches!(result.action, ElicitationAction::Accept)
+        && result
+            .content
+            .as_ref()
+            .and_then(|c| c.get(APPROVE_FIELD))
+            .and_then(Value::as_bool)
+            == Some(true);
+    if approved {
+        return Ok(());
+    }
+    let status = match result.action {
+        ElicitationAction::Cancel => "cancelled",
+        _ => "declined",
+    };
+    Err(Refusal::new(
+        status,
+        "not written: the user did not approve the change",
+    ))
+}
+
+/// Associated data for the sealed state: the tool and its exact arguments, so a state issued
+/// for one call cannot approve another (other run, epoch or plugin).
+fn bound_call(tool: &str, args: &JsonObject) -> Result<Vec<u8>> {
+    let mut bound = REQUEST_STATE_DOMAIN.to_vec();
+    bound.push(0);
+    bound.extend_from_slice(tool.as_bytes());
+    bound.push(0);
+    bound.extend_from_slice(
+        nexteda_plugin_sdk::canonical_sha256(args)
+            .context("canonicalize tool arguments")?
+            .as_bytes(),
+    );
+    Ok(bound)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_escapes_bidi_zero_width_and_control_characters_in_paths() {
+        let changes = vec![PlannedChange {
+            kind: ChangeKind::Modified,
+            // U+202E would display "gpj.exe" reversed; \n would fake a second prompt line.
+            path: "hardware/a\u{202E}gpj.exe\n  删除 nothing\u{200B}\\x".to_owned(),
+            sha256: Some("ab".repeat(32)),
+        }];
+        let prompt = render_prompt("确认", &changes, &"cd".repeat(32));
+        assert!(
+            prompt
+                .message
+                .contains("hardware/a\\u{202E}gpj.exe\\u{000A}  删除 nothing\\u{200B}\\\\x")
+        );
+        assert!(!prompt.message.contains('\u{202E}'));
+        assert_eq!(prompt.message.lines().count(), 4);
+    }
+
+    #[test]
+    fn request_state_opens_only_for_the_same_call_and_process() -> Result<()> {
+        let confirmer = HumanConfirmer::new(Duration::from_secs(60))?;
+        let mut args = JsonObject::new();
+        args.insert("runId".into(), Value::from("r1"));
+        args.insert("expectedEpoch".into(), Value::from(2));
+        let prompt = ConfirmationPrompt {
+            digest: "d".repeat(64),
+            message: "m".into(),
+        };
+        let state = confirmer
+            .input_required("workspace_promote_workcopy", &args, &prompt)?
+            .request_state
+            .context("state")?;
+        let mut accept = InputResponses::new();
+        accept.insert(
+            CONFIRM_INPUT_KEY.into(),
+            serde_json::json!({ "action": "accept", "content": { APPROVE_FIELD: true } }),
+        );
+        assert_eq!(
+            confirmer.resume("workspace_promote_workcopy", &args, &state, Some(&accept)),
+            Ok(prompt.digest.clone())
+        );
+
+        let mut other_epoch = args.clone();
+        other_epoch.insert("expectedEpoch".into(), Value::from(3));
+        let replayed = confirmer.resume(
+            "workspace_promote_workcopy",
+            &other_epoch,
+            &state,
+            Some(&accept),
+        );
+        assert_eq!(replayed.map_err(|r| r.audit_status), Err("unconfirmed"));
+
+        let other_process = HumanConfirmer::new(Duration::from_secs(60))?;
+        let foreign =
+            other_process.resume("workspace_promote_workcopy", &args, &state, Some(&accept));
+        assert_eq!(foreign.map_err(|r| r.audit_status), Err("unconfirmed"));
+
+        let mut decline = InputResponses::new();
+        decline.insert(
+            CONFIRM_INPUT_KEY.into(),
+            serde_json::json!({ "action": "decline" }),
+        );
+        let declined =
+            confirmer.resume("workspace_promote_workcopy", &args, &state, Some(&decline));
+        assert_eq!(declined.map_err(|r| r.audit_status), Err("declined"));
+
+        let mut unchecked = InputResponses::new();
+        unchecked.insert(
+            CONFIRM_INPUT_KEY.into(),
+            serde_json::json!({ "action": "accept", "content": { APPROVE_FIELD: false } }),
+        );
+        let unticked = confirmer.resume(
+            "workspace_promote_workcopy",
+            &args,
+            &state,
+            Some(&unchecked),
+        );
+        assert_eq!(unticked.map_err(|r| r.audit_status), Err("declined"));
+        Ok(())
+    }
+}

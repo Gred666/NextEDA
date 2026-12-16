@@ -1,6 +1,39 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { ElicitRequestSchema, type ElicitResult } from "@modelcontextprotocol/sdk/types.js";
 import type { ToolSpec } from "./models/types.js";
+
+/** Tool `_meta` key with which `nexteda-host` says it asks the human itself (MCP elicitation). */
+export const HUMAN_CONFIRMATION_META_KEY = "io.nexteda/humanConfirmation";
+/** Elicitation `_meta` key naming the host tool being confirmed. */
+export const CONFIRMED_TOOL_META_KEY = "io.nexteda/tool";
+/** The single boolean field of the host's confirmation form. */
+const APPROVE_FIELD = "approve";
+/**
+ * Request timeout for host-confirmed tool calls. The host waits up to 10 minutes for the person;
+ * the SDK default of 60 s would cancel the call while the decision card is still open.
+ */
+export const HOST_CONFIRMATION_TIMEOUT_MS = 15 * 60 * 1000;
+
+/** A confirmation the host asks a person for; `message` is the host's rendering of the real diff. */
+export interface HostConfirmationRequest {
+  tool?: string;
+  message: string;
+}
+
+/** Shows the request to the person (never to the model) and resolves `true` only if they approve. */
+export type HostConfirmationHandler = (request: HostConfirmationRequest) => Promise<boolean>;
+
+export interface StdioMcpClientOptions {
+  /** Declare the elicitation (form) capability and route host confirmations here. */
+  onConfirmationRequest?: HostConfirmationHandler;
+  /** Override {@link HOST_CONFIRMATION_TIMEOUT_MS}. */
+  confirmationTimeoutMs?: number;
+}
+
+export interface HostCallOptions {
+  signal?: AbortSignal;
+}
 
 export interface McpServerCommand {
   command: string;
@@ -23,7 +56,12 @@ export interface HostResourceRef {
 
 export interface HostMcpGateway {
   listTools(): Promise<ToolSpec[]>;
-  callTool(name: string, args: Record<string, unknown>): Promise<HostToolResult>;
+  callTool(name: string, args: Record<string, unknown>, options?: HostCallOptions): Promise<HostToolResult>;
+  /**
+   * True when the host will ask the person itself before this call takes effect, so an
+   * approval card from the runtime would ask the same question twice.
+   */
+  hostConfirmsCall?(name: string): boolean;
   listResources(): Promise<HostResourceRef[]>;
   readResource(uri: string): Promise<string>;
   close(): Promise<void>;
@@ -32,15 +70,21 @@ export interface HostMcpGateway {
 export class StdioMcpClient implements HostMcpGateway {
   private readonly client: Client;
   private readonly transport: StdioClientTransport;
+  private readonly answersConfirmations: boolean;
+  private readonly confirmationTimeoutMs: number;
+  private readonly hostConfirmedTools = new Set<string>();
 
-  private constructor(client: Client, transport: StdioClientTransport) {
+  private constructor(client: Client, transport: StdioClientTransport, options: StdioMcpClientOptions) {
     this.client = client;
     this.transport = transport;
+    this.answersConfirmations = options.onConfirmationRequest !== undefined;
+    this.confirmationTimeoutMs = options.confirmationTimeoutMs ?? HOST_CONFIRMATION_TIMEOUT_MS;
   }
 
   static async connect(
     server: McpServerCommand,
     clientInfo = { name: "nexteda-agent-runtime", version: "0.1.0" },
+    options: StdioMcpClientOptions = {},
   ): Promise<StdioMcpClient> {
     const transport = new StdioClientTransport({
       command: server.command,
@@ -48,9 +92,29 @@ export class StdioMcpClient implements HostMcpGateway {
       cwd: server.cwd,
       env: server.env,
     });
-    const client = new Client(clientInfo);
+    const onConfirmation = options.onConfirmationRequest;
+    const client = new Client(
+      clientInfo,
+      onConfirmation ? { capabilities: { elicitation: { form: {} } } } : undefined,
+    );
+    if (onConfirmation) {
+      client.setRequestHandler(ElicitRequestSchema, async (request): Promise<ElicitResult> => {
+        const params = request.params;
+        // Only the host's approve/decline form can be shown on a decision card; anything else
+        // (URL mode, free-form fields) is declined rather than answered by the model.
+        if (params.mode === "url" || !isConfirmationForm(params.requestedSchema)) {
+          return { action: "decline" };
+        }
+        const tool = params._meta?.[CONFIRMED_TOOL_META_KEY];
+        const approved = await onConfirmation({
+          ...(typeof tool === "string" ? { tool } : {}),
+          message: params.message,
+        });
+        return approved ? { action: "accept", content: { [APPROVE_FIELD]: true } } : { action: "decline" };
+      });
+    }
     await client.connect(transport);
-    return new StdioMcpClient(client, transport);
+    return new StdioMcpClient(client, transport, options);
   }
 
   static buildHostCommand(options: {
@@ -81,6 +145,11 @@ export class StdioMcpClient implements HostMcpGateway {
             ...(typeof ann.openWorldHint === "boolean" ? { openWorldHint: ann.openWorldHint } : {}),
           }
         : undefined;
+      if (tool._meta?.[HUMAN_CONFIRMATION_META_KEY] === "elicitation") {
+        this.hostConfirmedTools.add(tool.name);
+      } else {
+        this.hostConfirmedTools.delete(tool.name);
+      }
       return {
         name: tool.name,
         description: tool.description ?? "",
@@ -90,8 +159,19 @@ export class StdioMcpClient implements HostMcpGateway {
     });
   }
 
-  async callTool(name: string, args: Record<string, unknown>): Promise<HostToolResult> {
-    const result = await this.client.callTool({ name, arguments: args });
+  hostConfirmsCall(name: string): boolean {
+    return this.answersConfirmations && this.hostConfirmedTools.has(name);
+  }
+
+  async callTool(
+    name: string,
+    args: Record<string, unknown>,
+    options: HostCallOptions = {},
+  ): Promise<HostToolResult> {
+    const result = await this.client.callTool({ name, arguments: args }, undefined, {
+      signal: options.signal,
+      ...(this.hostConfirmsCall(name) ? { timeout: this.confirmationTimeoutMs } : {}),
+    });
     const content = Array.isArray(result.content) ? result.content : [];
     const text = content
       .filter((item): item is { type: "text"; text: string } => {
@@ -133,4 +213,12 @@ export class StdioMcpClient implements HostMcpGateway {
   async close(): Promise<void> {
     await this.transport.close();
   }
+}
+
+function isConfirmationForm(schema: unknown): boolean {
+  if (typeof schema !== "object" || schema === null) return false;
+  const properties = (schema as { properties?: Record<string, { type?: unknown }> }).properties;
+  if (!properties) return false;
+  const keys = Object.keys(properties);
+  return keys.length === 1 && keys[0] === APPROVE_FIELD && properties[APPROVE_FIELD]?.type === "boolean";
 }

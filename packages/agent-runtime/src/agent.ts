@@ -911,6 +911,7 @@ async function dispatchToolCall(options: {
     `Invoke host MCP tool "${call.name}" with arguments ${JSON.stringify(call.arguments)}`,
     undefined,
     toolSpec?.annotations,
+    host.hostConfirmsCall?.(call.name) === true,
   );
   if (!auth.approved) {
     const reason = auth.reason ?? "Tool call blocked";
@@ -924,7 +925,8 @@ async function dispatchToolCall(options: {
     return errorToolResult(call, reason);
   }
 
-  const res = await host.callTool(call.name, call.arguments);
+  // The signal reaches the host as notifications/cancelled, so an abandoned call is not written.
+  const res = await host.callTool(call.name, call.arguments, { signal });
   return {
     type: "tool_result",
     call_id: call.id,

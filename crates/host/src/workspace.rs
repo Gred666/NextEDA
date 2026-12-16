@@ -5,6 +5,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::{EvidenceSource, canonical_sha256, hex_sha256};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -182,6 +183,45 @@ pub struct PromoteReport {
     pub scope: Option<String>,
     pub approval_epoch: u64,
     pub applied: FingerprintDiff,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Removed,
+}
+
+/// One file a trust operation would change; `sha256` is the content that would land (none for removals).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlannedChange {
+    pub kind: ChangeKind,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+/// What `promote_workcopy` would write, computed by the same preflight the commit runs.
+/// A human approves `digest`; the commit recomputes it and refuses if anything moved in between.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromotePlan {
+    pub run_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    pub approval_epoch: u64,
+    pub changes: Vec<PlannedChange>,
+    pub digest: String,
+}
+
+struct PromotePreflight {
+    dest: PathBuf,
+    meta: WorkcopyMeta,
+    wc_fp: BTreeMap<String, String>,
+    applied: FingerprintDiff,
+    plan: PromotePlan,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -838,9 +878,12 @@ impl ManagedWorkspace {
         })
     }
 
-    /// Atomically verify and promote a scoped workcopy back into the workspace.
-    /// Enforces `HostControlled`, `expected_epoch`, zero external source drift, and post-promote verification.
-    pub fn promote_workcopy(&mut self, run_id: &str, expected_epoch: u64) -> Result<PromoteReport> {
+    /// Preflight a promote without writing: the change set a human is asked to approve and its digest.
+    pub fn plan_promote(&self, run_id: &str, expected_epoch: u64) -> Result<PromotePlan> {
+        Ok(self.promote_preflight(run_id, expected_epoch)?.plan)
+    }
+
+    fn promote_preflight(&self, run_id: &str, expected_epoch: u64) -> Result<PromotePreflight> {
         self.ensure_host_controlled()?;
         validate_run_id(run_id)?;
         ensure!(
@@ -849,9 +892,7 @@ impl ManagedWorkspace {
             self.state.approval_epoch
         );
 
-        let workcopy_root = self.runtime_dir.join("workcopy");
-        let meta_path = workcopy_meta_path(&workcopy_root, run_id);
-        let (dest, mut meta) = self.load_workcopy(run_id)?;
+        let (dest, meta) = self.load_workcopy(run_id)?;
         ensure!(
             !meta.promote_unknown_outcome,
             "refusing to replay workcopy {run_id:?}: a previous promote attempt ended in unknown_outcome; inspect workspace files manually and discard_workcopy after reconciliation"
@@ -887,6 +928,96 @@ impl ManagedWorkspace {
             ensure_rel_within_scope(rel, meta.scope.as_deref())?;
             validate_no_symlink_components(&self.root, rel)?;
         }
+
+        let mut changes = Vec::with_capacity(
+            applied.added.len() + applied.modified.len() + applied.removed.len(),
+        );
+        for (kind, paths) in [
+            (ChangeKind::Added, &applied.added),
+            (ChangeKind::Modified, &applied.modified),
+            (ChangeKind::Removed, &applied.removed),
+        ] {
+            for path in paths {
+                changes.push(PlannedChange {
+                    kind,
+                    path: path.clone(),
+                    sha256: wc_fp.get(path).cloned(),
+                });
+            }
+        }
+        changes.sort_by(|a, b| a.path.cmp(&b.path));
+        // The run, epoch and scope are part of what the human approves, so an approval
+        // cannot be replayed onto another workcopy or a later epoch with the same file changes.
+        let digest = canonical_sha256(&json!({
+            "operation": "workspace_promote_workcopy",
+            "runId": run_id,
+            "scope": meta.scope,
+            "approvalEpoch": expected_epoch,
+            "changes": changes,
+        }))?;
+        let plan = PromotePlan {
+            run_id: run_id.to_owned(),
+            scope: meta.scope.clone(),
+            approval_epoch: expected_epoch,
+            changes,
+            digest,
+        };
+        Ok(PromotePreflight {
+            dest,
+            meta,
+            wc_fp,
+            applied,
+            plan,
+        })
+    }
+
+    /// Promote a workcopy the user approved as `approved_digest` back into the workspace.
+    /// Reruns the full preflight (`HostControlled`, `expected_epoch`, zero source drift, no links),
+    /// refuses if the change set no longer matches the approval or `cancelled()` reports the
+    /// request is gone, then writes with post-promote verification.
+    pub fn promote_workcopy(
+        &mut self,
+        run_id: &str,
+        expected_epoch: u64,
+        approved_digest: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<PromoteReport> {
+        let PromotePreflight {
+            dest,
+            mut meta,
+            wc_fp,
+            applied,
+            plan,
+        } = self.promote_preflight(run_id, expected_epoch)?;
+        if plan.digest != approved_digest {
+            self.append_audit(
+                "host",
+                "promote_workcopy",
+                run_id,
+                "refused_changed_after_review",
+                EvidenceSource::Tool,
+            )?;
+            bail!(
+                "refusing to promote workcopy {run_id:?}: its changes differ from what the user approved (approved {}, now {}); review the diff again",
+                short_digest(approved_digest),
+                short_digest(&plan.digest)
+            );
+        }
+        // Last check before the first byte is written: a client that timed out or cancelled
+        // has already told the user the operation did not happen.
+        if cancelled() {
+            self.append_audit(
+                "host",
+                "promote_workcopy",
+                run_id,
+                "cancelled",
+                EvidenceSource::User,
+            )?;
+            bail!(
+                "refusing to promote workcopy {run_id:?}: the request was cancelled before writing"
+            );
+        }
+        let meta_path = workcopy_meta_path(&self.runtime_dir.join("workcopy"), run_id);
 
         let prune_stop_dir = match meta.scope.as_deref() {
             Some(s) if fs::symlink_metadata(self.root.join(s)).is_ok_and(|m| m.is_dir()) => {
@@ -1377,6 +1508,11 @@ pub fn read_visible_file(root: &Path, rel: &str, max_bytes: usize) -> Result<Fil
         truncated,
         content,
     })
+}
+
+/// First 12 hex digits: enough for a human to compare two digests in an error or a prompt.
+pub(crate) fn short_digest(digest: &str) -> &str {
+    digest.get(..12).unwrap_or(digest)
 }
 
 /// Format a path cleanly for cross-platform MCP JSON output, stripping Windows `\\?\` verbatim prefixes.

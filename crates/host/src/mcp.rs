@@ -4,6 +4,7 @@
 //! `tools/list`, file browsing, and `notify_resource_updated` never suffer head-of-line blocking.
 
 use crate::bundle::{BundleExportOptions, export_bundle};
+use crate::confirm::{self, HumanConfirmer, Refusal};
 use crate::plugins::{LoadedPlugin, McpToolDescriptor, load_plugins, verify_or_pin_plugin_tools};
 use crate::workspace::{
     DEFAULT_LIST_MAX_ENTRIES, DEFAULT_READ_MAX_BYTES, EvidenceInput, MAX_LIST_ENTRIES,
@@ -11,11 +12,11 @@ use crate::workspace::{
     read_visible_file, read_workspace_doc,
 };
 use anyhow::{Context, Result, anyhow, bail};
-use nexteda_plugin_sdk::PluginKind;
+use nexteda_plugin_sdk::{EvidenceSource, PluginKind};
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    JsonObject, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
+    JsonObject, ListResourcesResult, ListToolsResult, MetaObject, PaginatedRequestParams,
     ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
     ResourceContents, ResourceUpdatedNotificationParam, ServerCapabilities, ServerConfig,
     SubscribeRequestParams, Tool, ToolAnnotations, UnsubscribeRequestParams,
@@ -26,8 +27,13 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const WORKSPACE_STATE_URI: &str = "nexteda://workspace/state";
+const PROMOTE_TOOL: &str = "workspace_promote_workcopy";
+/// Tool `_meta` key telling clients the host asks the human itself, so a client-side
+/// approval card for the same call would be a second prompt for one decision.
+pub const HUMAN_CONFIRMATION_META_KEY: &str = "io.nexteda/humanConfirmation";
 
 #[derive(Clone)]
 pub struct HostMcpServer {
@@ -36,10 +42,16 @@ pub struct HostMcpServer {
     plugins: Arc<Vec<LoadedPlugin>>,
     tools: Arc<Vec<Tool>>,
     subscriptions: Arc<Mutex<BTreeSet<String>>>,
+    confirmer: Arc<HumanConfirmer>,
 }
 
 impl HostMcpServer {
-    pub fn open(project_dir: &Path, plugins_dir: Option<&Path>, readonly: bool) -> Result<Self> {
+    pub fn open(
+        project_dir: &Path,
+        plugins_dir: Option<&Path>,
+        readonly: bool,
+        review_timeout: Duration,
+    ) -> Result<Self> {
         let workspace = WorkspaceSession::open(project_dir, readonly)?;
         let project_root = Arc::new(workspace.root().to_path_buf());
         let plugins = match plugins_dir {
@@ -52,6 +64,7 @@ impl HostMcpServer {
             plugins: Arc::new(plugins),
             tools: Arc::new(Self::tools_catalog()),
             subscriptions: Arc::new(Mutex::new(BTreeSet::new())),
+            confirmer: Arc::new(HumanConfirmer::new(review_timeout)?),
         })
     }
 
@@ -146,9 +159,9 @@ impl HostMcpServer {
                 true,
                 false,
             ),
-            tool_def(
-                "workspace_promote_workcopy",
-                "Atomically verify (HostControlled, expectedEpoch, zero source drift) and promote a workcopy back into the workspace.",
+            human_confirmed(tool_def(
+                PROMOTE_TOOL,
+                "Verify (HostControlled, expectedEpoch, zero source drift) and promote a workcopy back into the workspace. The host itself asks the user to approve the exact change set through MCP elicitation (form) and writes only if the files still match what was approved; clients without elicitation support get an error and nothing is written. Allow the call up to 10 minutes for the human review.",
                 object!({
                     "type": "object",
                     "required": ["runId", "expectedEpoch"],
@@ -160,7 +173,7 @@ impl HostMcpServer {
                 }),
                 false,
                 true,
-            ),
+            )),
             tool_def(
                 "workspace_discard_workcopy",
                 "Discard an unused or rejected isolated workcopy and its metadata.",
@@ -378,15 +391,6 @@ impl HostMcpServer {
                 let diff = ws.managed_mut()?.diff_workcopy(run_id)?;
                 Ok((serde_json::to_value(diff)?, false))
             }
-            "workspace_promote_workcopy" => {
-                let run_id = required_str(&args, "runId")?;
-                let expected_epoch = args
-                    .get("expectedEpoch")
-                    .and_then(Value::as_u64)
-                    .context("missing integer parameter \"expectedEpoch\"")?;
-                let report = ws.managed_mut()?.promote_workcopy(run_id, expected_epoch)?;
-                Ok((serde_json::to_value(report)?, true))
-            }
             "workspace_discard_workcopy" => {
                 let run_id = required_str(&args, "runId")?;
                 ws.managed_mut()?.discard_workcopy(run_id)?;
@@ -427,6 +431,126 @@ impl HostMcpServer {
             }
             other => anyhow::bail!("unknown tool {other:?}"),
         }
+    }
+
+    /// Run `f` on the workspace in the blocking pool (it hashes and copies files).
+    async fn with_workspace<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut WorkspaceSession) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let workspace = Arc::clone(&self.workspace);
+        tokio::task::spawn_blocking(move || {
+            let mut ws = workspace
+                .lock()
+                .map_err(|_| anyhow!("host state lock poisoned"))?;
+            f(&mut ws)
+        })
+        .await
+        .map_err(|e| anyhow!("host worker panicked: {e}"))?
+    }
+
+    /// Promote only after the human approved this exact change set (see `confirm`).
+    async fn call_promote(
+        &self,
+        request: CallToolRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let args = request.arguments.unwrap_or_default();
+        let parsed = (|| -> Result<(String, u64)> {
+            let value = Value::Object(args.clone());
+            let run_id = required_str(&value, "runId")?.to_owned();
+            let epoch = value
+                .get("expectedEpoch")
+                .and_then(Value::as_u64)
+                .context("missing integer parameter \"expectedEpoch\"")?;
+            Ok((run_id, epoch))
+        })();
+        let (run_id, epoch) = match parsed {
+            Ok(parsed) => parsed,
+            Err(err) => return Ok(tool_error(format!("{err:#}"))),
+        };
+        if !confirm::client_accepts_form(&ctx) {
+            let refusal = confirm::missing_capability_refusal(PROMOTE_TOOL);
+            return Ok(self.refuse("promote_workcopy", &run_id, refusal).await);
+        }
+        let modern = confirm::uses_input_required(&ctx);
+        let approved = match request.request_state.as_deref() {
+            Some(state) if modern => {
+                self.confirmer
+                    .resume(PROMOTE_TOOL, &args, state, request.input_responses.as_ref())
+            }
+            _ => {
+                let plan_run = run_id.clone();
+                let plan = match self
+                    .with_workspace(move |ws| ws.managed_mut()?.plan_promote(&plan_run, epoch))
+                    .await
+                {
+                    Ok(plan) => plan,
+                    Err(err) => return Ok(tool_error(format!("{err:#}"))),
+                };
+                let scope = plan
+                    .scope
+                    .as_deref()
+                    .map(|s| format!("（范围 {}）", confirm::escape_for_prompt(s)))
+                    .unwrap_or_else(|| " ".to_owned());
+                let headline = format!(
+                    "NextEDA 宿主请求确认：把工作副本 {}{scope}转正写入工程（approvalEpoch {epoch}）。",
+                    confirm::escape_for_prompt(&run_id)
+                );
+                let prompt = confirm::render_prompt(&headline, &plan.changes, &plan.digest);
+                if modern {
+                    return match self.confirmer.input_required(PROMOTE_TOOL, &args, &prompt) {
+                        Ok(input) => Ok(input.into()),
+                        Err(err) => Ok(tool_error(format!("{err:#}"))),
+                    };
+                }
+                self.confirmer
+                    .ask(PROMOTE_TOOL, &prompt, &ctx)
+                    .await
+                    .map(|()| prompt.digest)
+            }
+        };
+        let digest = match approved {
+            Ok(digest) => digest,
+            Err(refusal) => return Ok(self.refuse("promote_workcopy", &run_id, refusal).await),
+        };
+        let ct = ctx.ct.clone();
+        let outcome = self
+            .with_workspace(move |ws| {
+                ws.managed_mut()?
+                    .promote_workcopy(&run_id, epoch, &digest, &|| ct.is_cancelled())
+            })
+            .await;
+        match outcome {
+            Ok(report) => {
+                self.notify_state_subscribers(&ctx, true).await;
+                match serde_json::to_value(report) {
+                    Ok(value) => Ok(CallToolResult::structured(value).into()),
+                    Err(err) => Ok(tool_error(format!("{err:#}"))),
+                }
+            }
+            Err(err) => Ok(tool_error(format!("{err:#}"))),
+        }
+    }
+
+    /// Record why a trust operation stopped (managed workspaces only) and report it to the caller.
+    async fn refuse(
+        &self,
+        action: &'static str,
+        target: &str,
+        refusal: Refusal,
+    ) -> CallToolResponse {
+        let target = target.to_owned();
+        let status = refusal.audit_status;
+        // Readonly sessions have no project audit log; the refusal is still returned.
+        let _ = self
+            .with_workspace(move |ws| {
+                ws.managed_mut()?
+                    .append_audit("host", action, &target, status, EvidenceSource::User)
+                    .map(|_| ())
+            })
+            .await;
+        tool_error(refusal.message)
     }
 
     fn is_known_resource_uri(&self, uri: &str) -> bool {
@@ -508,17 +632,17 @@ impl ServerHandler for HostMcpServer {
     {
         let this = self.clone();
         async move {
-            let name = request.name.into_owned();
+            let name = request.name.to_string();
             if this.get_tool(&name).is_none() {
                 return Err(McpError::invalid_params(
                     format!("unknown tool {name:?}"),
                     None,
                 ));
             }
-            let include_docs = matches!(
-                name.as_str(),
-                "workspace_reclaim_from_user" | "workspace_promote_workcopy"
-            );
+            if name == PROMOTE_TOOL {
+                return this.call_promote(request, context).await;
+            }
+            let include_docs = name == "workspace_reclaim_from_user";
             let args = Value::Object(request.arguments.unwrap_or_default());
             let worker = this.clone();
             let outcome =
@@ -690,8 +814,13 @@ impl ServerHandler for HostMcpServer {
 }
 
 /// Run the NextEDA thin engineering host as a non-blocking standard MCP stdio server until stdin closes.
-pub fn serve_stdio(project_dir: &Path, plugins_dir: Option<&Path>, readonly: bool) -> Result<()> {
-    let server = HostMcpServer::open(project_dir, plugins_dir, readonly)?;
+pub fn serve_stdio(
+    project_dir: &Path,
+    plugins_dir: Option<&Path>,
+    readonly: bool,
+    review_timeout: Duration,
+) -> Result<()> {
+    let server = HostMcpServer::open(project_dir, plugins_dir, readonly, review_timeout)?;
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -725,6 +854,19 @@ fn tool_def(
             .open_world(false),
     );
     tool
+}
+
+/// Mark a tool whose call the host confirms with the human itself (see `confirm`).
+fn human_confirmed(mut tool: Tool) -> Tool {
+    let mut meta = MetaObject::default();
+    meta.0
+        .insert(HUMAN_CONFIRMATION_META_KEY.to_owned(), json!("elicitation"));
+    tool.meta = Some(meta);
+    tool
+}
+
+fn tool_error(message: String) -> CallToolResponse {
+    CallToolResult::error(vec![ContentBlock::text(message)]).into()
 }
 
 fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
