@@ -84,3 +84,56 @@ pnpm -C packages/agent-runtime test
 - **未验证**：
   - 真实云端 API Key（Anthropic / OpenAI / Gemini / DeepSeek / Qwen / Kimi / MiniMax）或本机真实运行的 Magpie 实例的在线联调（待提供真实密钥或本地网关后实测留证）。
   - Windows 原生 Win32 Job Object（纯 Node 无原生 FFI 依赖，后续若需 OS 级孤儿进程强约束交由 Rust 宿主承载）。
+
+## 上下文与缓存引擎（[#237](https://github.com/Gred666/NextEDA/issues/237)）
+
+目标：复杂硬件工程（多页原理图、百级器件 PCB、多轮 ERC/DRC、人工审批停顿）下，让历史前缀逐字节稳定（KV-Cache 命中）、巨型工具输出不灌进对话、压缩后不丢硬约束。2026-12-16 起按 PR 逐步落地，本节随每个 PR 更新「实现记录」。
+
+### 调研（2026-12-16）
+
+资料：Anthropic 现行 Prompt Caching 文档（`claude-api` 技能内置副本，价格表缓存于 2026-11-03）与 [*Effective context engineering*](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)；OpenAI [Prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)；Google [Gemini caching](https://aistudio.google.com/docs/caching)；DeepSeek [KV cache](https://api-docs.deepseek.com/guides/kv_cache) 与 [thinking mode](https://api-docs.deepseek.com/guides/thinking_mode)；阿里云 Model Studio 显式缓存（只读到搜索摘要，未读全文，标「待核」）。
+
+| 厂商 | 官方现行做法（已读文档） | 对本实现的含义 |
+| --- | --- | --- |
+| Anthropic | 前缀顺序 `tools → system → messages`；任一字节变化使其后全部失效；最多 4 个断点；`ttl` 为 `5m`（写 1.25×）或 `1h`（写 2×），**长 TTL 必须排在短 TTL 之前**；读命中 Sonnet 5.5 为 0.05×、多数模型 0.1×；最小可缓存前缀随模型 512 / 1024 / 2048 / 4096 token，不足不报错只是不缓存；每个断点最多回看 20 个位置；`usage.cache_read_input_tokens` 与 `cache_creation_input_tokens` 是唯一实证；官方建议「固定 system、工具按名称排序、不要中途换工具或模型」 | 断点已有（system 末块、最后一个工具、末条用户消息）；缺 `ttl`；`tools` 未排序；`promptCache` 默认关 |
+| OpenAI（Responses） | 整个渲染前缀必须一致；`usage.input_tokens_details.cached_tokens` 报命中；GPT-5.6 之前 `prompt_cache_key` 影响路由（每 key 约 15 次/分钟以内），`prompt_cache_retention` 取 `in_memory` / `24h`（GPT-5.5 只认 `24h`）；**GPT-5.6 及以后**改用 `prompt_cache_options.ttl`（`30m` 默认、`12h` 仅 Responses），`prompt_cache_key` 变成可选（分账用），另有显式 `prompt_cache_breakpoint`；GPT-6.2 起顶层 `instructions` 排在 `input` 之后且每次按未缓存计价，可复用指令应放进 `input` 首条 `developer` 消息；改工具列表或顺序会改前缀 | 目前请求不带 `prompt_cache_key`；`instructions` 放系统提示在 GPT-6.2+ 上永远按未缓存价，需另议（见留待） |
+| Gemini | 2.5 及以上默认隐式缓存；最小输入 2048（2.5）/ 4096（3 及以上）token；官方要求「静态在前、动态在后、工具与 system 不变、JSON 键顺序一致」；`usageMetadata.cachedContentTokenCount`；Gemini 4 与 Interactions API 不支持显式 `cachedContent`；免费档是否隐式缓存文档未说 | 无需缓存标记，只要前缀稳定；「预留 `cachedContent` 透传」价值低，列为不做 |
+| DeepSeek | 默认磁盘缓存，必须整块前缀单元命中，字段 `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`，无最小长度说明，保留数小时到数天（尽力而为）。thinking 文档：**带 `tools` 的请求，此前所有轮次的 `reasoning_content` 都必须原样回传，否则 400** | 现有编码（同厂商一律回放）正确；见下方对 #237 的更正 |
+| Qwen / Kimi / MiniMax | Qwen 显式缓存：`cache_control: {type: ephemeral}` 标在 message content 上，最少 1024 token，TTL 5 分钟命中续期，最多 4 个标记，写 1.25× 读 0.1×；`prompt_tokens_details.cached_tokens`；Kimi、MiniMax 为隐式（本轮未读文档，待核） | Qwen 显式缓存列 P1，先看 Anthropic 兼容端点是否直接吃 `cache_control` |
+| 学术与工程 | Anthropic 的 *Effective context engineering*：压缩要先追求召回再提精度；清理旧工具结果是「最安全、最轻」的压缩；结构化笔记写到上下文外；子 Agent 只回传浓缩摘要（1000 至 2000 token）。Chroma *Context Rot*、JetBrains *Complexity Trap*、Manus 等来自 issue 正文，本轮未逐篇复读，仅作旁证 | 工具输出落盘 + 返回摘要与路径，与「观测外部化」一致 |
+
+### 对 #237 正文的核实
+
+逐条对照当前 `main`（`c09f0dd`）源码；「模拟实测表」本次未复现，下面凡写「实测」的数字都是本轮自己跑的。
+
+| #237 的说法 | 核实 | 结论 |
+| --- | --- | --- |
+| `compactHistory` 原地改写、Stage 2 截 220 字、`promptCache` / `compaction` 默认关、Anthropic 仅 `ephemeral`、OpenAI `store: false` 且无 `prompt_cache_key`、`collectTools()` 未排序、`estimateHistoryChars` 漏算工具 schema 且图片按 1000 字符 | 读 `session.ts`、`codec.ts`、`agent.ts`、`router.ts` 全部属实 | 成立（套娃失忆、击穿次数的数字待 PR 3 自己复现） |
+| 第 8 条「子 Agent 用量未汇入主程」 | **不成立**：`handleDelegation` 的 `onEvent` 已把子 Agent 的 `usage` 累加进 `totalUsage` 并 `persistUsage`，`profiles-subagent.test.ts` 有断言 | 只剩「`runSubAgent` 无压缩」成立 |
+| 落盘后可「用 `workspace_read_file` 分片读取」 | **不成立**：宿主的文件列表与读取一律拒绝 `.nexteda`（`workspace.rs` 的路径检查），工具说明里也写明「skips .git/.nexteda」；只读模式的落盘目录更在应用缓存里 | 运行时必须自带读回工具（本期 `read_tool_output`） |
+| 「跨用户轮次丢弃旧 `reasoning_content`」 | **与现行文档相反**：DeepSeek 带 `tools` 的请求必须回传此前全部 `reasoning_content`，否则 400 | 不改编码，留言更正 |
+| 「挂起等待人工决策卡前显式把消息尾断点提升为 `1h`」 | **做不到**：断点写在已经发出的那次请求上，发出时还不知道随后要等人；能做的是默认 `1h` 尾断点，或停顿前发 `max_tokens: 0` 保活（文档推荐的做法） | 方案改为可配置 TTL，见下 |
+| 「`Tools` 与 `System` 用 `1h`、`Messages` 尾用 `5m`」能防 5 至 15 分钟停顿 | 只保住几千 token 的静态前缀；停顿后整段对话历史（几万 token）仍按 1.25× 重写 | 是否把消息尾也设 `1h` 是预算取舍，见「决定」 |
+| OpenAI 缓存参数 | 比三级评论更新：GPT-5.6+ 为 `prompt_cache_options.ttl`（`30m` / `12h`）与 `prompt_cache_breakpoint` | 先只发 `prompt_cache_key`，保留期参数按用户配置才发，不在代码里猜模型版本 |
+| 真实 API 命中率 | 本轮环境只有 Gemini 的 Key（只检查了变量是否存在） | 见各 PR 的「在线实测」 |
+
+### 方案与 PR 拆分
+
+| PR | 范围（一件事） | 验收 |
+| --- | --- | --- |
+| 1 `feat(agent): spill oversized tool output to disk` | 工具输出闸门：超过阈值（默认 8 KiB）的 `tool_result` 原文落盘，历史里只留「确定性结构摘要 + 路径 + 读回指引」；新增内置只读工具 `read_tool_output`（按字符区间、可选 JSON Pointer 读回）；只读/不可信模式落到调用方给的应用缓存目录，没有就内联截断，绝不写项目目录 | 单测：阈值边界、落盘位置、符号链接与路径穿越、只读模式、摘要确定性、读回、子 Agent；变异对照 |
+| 2 `perf(agent): keep the request prefix byte-stable and cache by default` | 工具按名称排序且 schema 键规范化；`promptCache` 默认开；Anthropic `ttl`（只对官方端点发，兼容端点不发）；OpenAI `prompt_cache_key`；前缀稳定性单测（同会话多轮请求逐字节前缀不变） | 单测：1h 在 5m 之前、断点数 ≤ 4、同输入同字节；在线实测命中字段 |
+| 3 `feat(agent): compact with hysteresis and a pinned design contract` | 双水位批压缩（未到高水位严格只追加）、真实 `usage` 驱动、结构化交接摘要不套娃、`project.md` / `decisions.md` 锚定契约（指纹变才刷新）、`runSubAgent` 也压缩；自己复现套娃与击穿 | 单测 + 30/60 步前缀回归基准（本轮自己跑） |
+| 4（视额度）P1 | `ModelRouter.longContext` 粘性、MCP 图片块与 JSONL 只存路径与摘要、`handoffPhase` | 与 #238 的路由改动协调，先读 #238 |
+
+通用验收：每个新检查做变异对照（临时去掉，必有测试失败，再改回）；`typecheck`、`lint`、`test` 全绿；改动只在 `packages/agent-runtime` 与文档。
+
+### 决定
+
+- **前缀字节稳定是缓存的前提**：不做任何轮间原地改写历史（PR 3 的压缩只在越过高水位时整批发生）。
+- **断点 TTL 默认 `mixed`**（`tools` 与 `system` 为 `1h`，消息尾 `5m`），可配置为 `5m` 或 `1h`。Sonnet 5.5 的价目（输入 $2、缓存读 $0.10、5 分钟写 $2.50、1 小时写 $4 每百万 token，价目取自技能内置表）上的算术：消息尾设 `1h` 每轮多付新增 token 的 0.75 倍输入价（每轮新增约 2K token 时约 $0.003），一次超过 5 分钟的停顿则要把全部历史（6 万 token 时约 $0.14）重写一遍；约每 48 轮出现一次停顿就回本。这是预算取舍，**交用户定**；有人工审批卡的会话建议用 `1h`。
+- **Qwen 显式缓存、Gemini `cachedContent`**：前者列 P1，后者不做（官方新模型已不支持显式句柄）。
+
+### 实现记录
+
+（随各 PR 补充。）
