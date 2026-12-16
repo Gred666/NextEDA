@@ -1,7 +1,10 @@
 {
+  "nexteda.modified": "Modified by NextEDA from easyeda-schematic-review-skill@9484359 (Apache-2.0); see PATCHES.md.",
   "report.title": "Schematic Review Report",
   "report.subtitle": "{project} / {board} / {schematic} / {date}",
   "report.disclaimer": "This report does not replace manual review or EDA DRC.",
+  "report.evidenceSources": "Evidence sources: rule findings come from deterministic rules run on the netlist (tool); AI conclusions are model inference (inference) and are not verified; items without enough evidence are listed as open questions.",
+  "report.passNotice": "A passing rule only means that no known pattern fired on the netlist. It does not mean the assembled board works.",
   "report.scope": "Scope",
   "report.coverage": "Coverage",
   "report.severity.p0": "P0 Blocker",

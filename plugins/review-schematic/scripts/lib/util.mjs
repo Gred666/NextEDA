@@ -1,3 +1,4 @@
+// Modified by NextEDA from easyeda-schematic-review-skill@9484359 (Apache-2.0); see PATCHES.md.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -109,7 +110,7 @@ export function parseArgs(argv = process.argv.slice(2)) {
   };
   const booleanKeys = new Set([
     'no-ai', 'no-pins', 'pins', 'no-screenshots', 'self-contained', 'strict-exit',
-    'partial', 'fail-partial', 'resume', 'map-pages', 'start-bridge', 'help', 'version',
+    'partial', 'fail-partial', 'resume', 'help', 'version',
     'no-open', 'keep-temp',
   ]);
   for (let i = 0; i < argv.length; i++) {
@@ -295,13 +296,13 @@ export function listFiles(root, relDir, type) {
   return fs.readdirSync(dir).sort().map(f => fileEntry(root, path.join(relDir, f), type)).filter(Boolean);
 }
 
-export function skillVersion() {
-  try {
-    const text = fs.readFileSync(path.join(SKILL_DIR, 'SKILL.md'), 'utf8');
-    const m = text.match(/metadata:\s*[\s\S]*?version:\s*["']?([^"'\n]+)/);
-    return m ? m[1].trim() : 'unknown';
-  } catch { return 'unknown'; }
-}
+/**
+ * Engine version recorded in manifests and reports: the upstream release plus the NextEDA patch level.
+ * Upstream read it from SKILL.md, which this plugin does not ship.
+ */
+export const ENGINE_VERSION = '0.0.2+nexteda.1';
+
+export function skillVersion() { return ENGINE_VERSION; }
 
 export function deepClone(v) { return JSON.parse(JSON.stringify(v)); }
 

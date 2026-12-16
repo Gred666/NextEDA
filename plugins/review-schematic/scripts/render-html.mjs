@@ -1,3 +1,4 @@
+// Modified by NextEDA from easyeda-schematic-review-skill@9484359 (Apache-2.0); see PATCHES.md.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +9,13 @@ import {
 import { loadMessages, t, localizeFinding } from './lib/i18n.mjs';
 
 const ASSETS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets');
+
+/** Evidence grade of a finding in the NextEDA scheme: deterministic rule/DRC output is `tool`, model judgement is `inference`. */
+const EVIDENCE_SOURCE_BY_FINDING_SOURCE = { rule: 'tool', drc: 'tool', ai: 'inference' };
+
+export function evidenceSourceOf(finding) {
+  return EVIDENCE_SOURCE_BY_FINDING_SOURCE[finding?.source] ?? 'unverified';
+}
 
 function pct(v) {
   const n = Number(v);
@@ -325,6 +333,8 @@ export function renderReport(options = {}) {
       }))}</p>
       ${renderReviewMeta(review, messages)}
       <p class="disclaimer">${escapeHtml(t(messages, 'report.disclaimer'))}</p>
+      <p class="disclaimer">${escapeHtml(t(messages, 'report.evidenceSources'))}</p>
+      <p class="disclaimer">${escapeHtml(t(messages, 'report.passNotice'))}</p>
     </div>
     <div class="severity-summary">
       <div class="severity-card p0">P0<strong>${counts.P0 || 0}</strong></div>
@@ -394,7 +404,7 @@ export function renderReport(options = {}) {
     mode: data.mode,
     source: data.source,
     stats: data.stats,
-    findings: data.findings,
+    findings: data.findings.map(f => ({ ...f, evidenceSource: evidenceSourceOf(f) })),
     openQuestions: data.openQuestions || [],
     coverage: data.coverage,
     review,

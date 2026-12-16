@@ -1,3 +1,4 @@
+// Modified by NextEDA from easyeda-schematic-review-skill@9484359 (Apache-2.0); see PATCHES.md.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readJson, writeJson, createLogger, levenshtein, computeFindingKey, pageLabelOf } from './lib/util.mjs';
@@ -43,6 +44,17 @@ function componentNets(comp) {
 
 function findComponentsTouching(model, netName) {
   return model.components.filter(c => c.pins.some(p => p.net === netName));
+}
+
+// LED driver / matrix-scan / constant-current ICs, recognised by part family or description.
+// UNVERIFIED prototype list: each entry still has to be checked against its datasheet before it is trusted.
+const LED_DRIVER_PART_RE = /\b(HT16K\d+[A-Z]*|TM16\d\d|MAX72(19|21)|MAX6951|AS1115|IS31(FL|LT|SL)\d+|TLC59\d\d|SN3218|LP50\d\d|AW20\d+|SM16\d+|MBI5\d+|STP16\w+|ICN2\d+|AMC7135|CAT41\d\d)/i;
+const LED_DRIVER_DESC_RE = /LED\s*(驱动|控制|driver|controller|matrix)|数码管驱动|点阵驱动/i;
+
+function isLedDriverIc(comp) {
+  if (!['ic', 'regulator', 'other'].includes(comp.category)) return false;
+  const hay = [comp.name, comp.manufacturerPart, comp.lcscPartName, comp.displayValue].filter(Boolean).join(' ');
+  return LED_DRIVER_PART_RE.test(hay) || LED_DRIVER_DESC_RE.test(String(comp.description || ''));
 }
 
 function isPassiveTwoPin(comp) {
@@ -541,17 +553,35 @@ export function lintModel(model, options = {}) {
   }
 
   // R013 LED series resistor.
+  // NextEDA: LEDs whose signal net lands on a non-power pin of an LED driver IC get no P1.
+  // The driver limits the current internally, which the netlist cannot prove, so each driver
+  // becomes one open question instead of a pass.
+  const ledDriven = new Map();
   for (const comp of model.components) {
     if (comp.category !== 'led') continue;
     const nets = componentNets(comp);
     // Only a resistor on the LED's signal net can limit its current; any resistor
     // on a power or ground rail (pull-up, divider) would otherwise count.
     const signalNets = nets.filter(n => !isGroundNetName(n) && !isPowerNetName(n));
-    if (!signalNets.some(n => findSeriesResistor(model, n))) {
-      push(mkFinding('R013', 'P1', 'medium', 'component', { designator: comp.designator },
-        [{ kind: 'component', uid: comp.uid, designator: comp.designator }, ...nets.map(n => ({ kind: 'net', net: n, pins: [] }))],
-        { designators: [comp.designator], uids: [comp.uid], nets }));
+    if (signalNets.some(n => findSeriesResistor(model, n))) continue;
+    const driver = signalNets
+      .flatMap(n => findComponentsTouching(model, n)
+        .filter(c => c.uid !== comp.uid && isLedDriverIc(c) && c.pins.some(p => p.net === n && !isPowerOrGroundPin(p))))[0];
+    if (driver) {
+      if (!ledDriven.has(driver.uid)) ledDriven.set(driver.uid, { driver, leds: [] });
+      ledDriven.get(driver.uid).leds.push(comp.designator);
+      continue;
     }
+    push(mkFinding('R013', 'P1', 'medium', 'component', { designator: comp.designator },
+      [{ kind: 'component', uid: comp.uid, designator: comp.designator }, ...nets.map(n => ({ kind: 'net', net: n, pins: [] }))],
+      { designators: [comp.designator], uids: [comp.uid], nets }));
+  }
+  for (const { driver, leds } of ledDriven.values()) {
+    openQuestions.push({
+      question: `${leds.length} 颗 LED（${leds.slice(0, 3).join('、')}${leds.length > 3 ? '…' : ''}）经 ${driver.designator}（${driver.manufacturerPart || driver.name}）驱动且无外加限流电阻，未按 R013 报告；请对照数据手册确认该芯片是否内部限流/恒流。`,
+      related: [driver.designator, ...leds.slice(0, 3)],
+      why: '驱动芯片内部限流的结论来自型号/描述识别，网表无法证明。',
+    });
   }
 
   // R014 differential pairs.

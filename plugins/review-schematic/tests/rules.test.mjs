@@ -1,3 +1,4 @@
+// Modified by NextEDA from easyeda-schematic-review-skill@9484359 (Apache-2.0); see PATCHES.md.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,10 +11,6 @@ import { classifyNet, classifyPinName, classifyComponent, dnpInfo } from '../scr
 import { mergeFindings } from '../scripts/merge-findings.mjs';
 import { renderReport } from '../scripts/render-html.mjs';
 import { captureScreenshots, choosePage } from '../scripts/capture-screenshots.mjs';
-import { collectLive } from '../scripts/collect-live.mjs';
-import {
-  parseCliVersion, versionAtLeast, detectCli, openCliTransport, cliInvoke, runCliJson, CLI_MIN_VERSION,
-} from '../scripts/lib/cli-transport.mjs';
 import { readJson, writeJson, ensureDir, pageFileKeyOf, pageLabelOf, decodeText } from '../scripts/lib/util.mjs';
 
 const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'projects', 'ne555.enet');
@@ -1141,232 +1138,9 @@ test('choosePage rejects foreign same-uid parts and tolerates net neighbors', ()
   // netlist does not know that uid — only the netlist-confirmed page wins.
   const byDesignator = choosePage({ location: { pages: [], designators: ['U5'], uids: [], nets: [] } }, model);
   assert.equal(byDesignator.key, 'Schematic1__P1');
-});test('cli transport parses versions and rejects unsupported clients', async () => {
-  assert.deepEqual(parseCliVersion('JLCEDA Pro 4.1.103.abcdef01\nUsage: ...'), [4, 1, 103]);
-  assert.deepEqual(parseCliVersion('EasyEDA Pro 4.2.0'), [4, 2, 0]);
-  assert.equal(parseCliVersion('no version here'), null);
-  assert.equal(versionAtLeast([4, 1, 70], CLI_MIN_VERSION), true);
-  assert.equal(versionAtLeast([4, 1, 69], CLI_MIN_VERSION), false);
-  assert.equal(versionAtLeast([4, 2, 0], CLI_MIN_VERSION), true);
-  assert.equal(versionAtLeast([5, 0, 0], CLI_MIN_VERSION), true);
-  assert.equal(versionAtLeast(null, CLI_MIN_VERSION), false);
-
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sch-review-test-'));
-  const exe = path.join(dir, 'fake-cli.exe');
-  fs.writeFileSync(exe, '', 'utf8');
-  const spawnFn = (candidate, args) => {
-    if (args[0] === '--help') return { status: 0, stdout: 'JLCEDA Pro 4.1.103.abcdef01\n' };
-    return { status: 0, stdout: JSON.stringify({ ok: true, value: null }) };
-  };
-  const found = detectCli({ explicit: exe, spawnFn });
-  assert.equal(found.executable, exe);
-  assert.deepEqual(found.version, [4, 1, 103]);
-  // Too old: openCliTransport refuses before opening a session.
-  let opened = false;
-  const oldSpawn = (candidate, args) => {
-    if (args[0] === '--help') return { status: 0, stdout: 'JLCEDA Pro 4.1.50\n' };
-    opened = true;
-    return { status: 0, stdout: JSON.stringify({ ok: true, value: {} }) };
-  };
-  await assert.rejects(openCliTransport({ projectPath: 'x.eprj3', executable: exe, spawnFn: oldSpawn }), /版本过低/);
-  assert.equal(opened, false);
-  fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('cli transport opens a session, opens the first page, invokes with eda identity, and closes', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sch-review-test-'));
-  const exe = path.join(dir, 'fake-cli.exe');
-  fs.writeFileSync(exe, '', 'utf8');
-  const calls = [];
-  const openedPages = [];
-  const spawnFn = (candidate, args) => {
-    calls.push(args);
-    if (args[0] === '--help') return { status: 0, stdout: 'JLCEDA Pro 4.1.103\n' };
-    if (args[0] === 'open') {
-      return { status: 0, stdout: JSON.stringify({ ok: true, value: { sessionId: 'sess-1', path: args[2], headless: true } }) };
-    }
-    if (args[0] === 'invoke') {
-      const code = args[args.indexOf('--code') + 1];
-      if (code.includes('getAllSchematicPagesInfo')) {
-        return { status: 0, stdout: JSON.stringify({ ok: true, value: {
-          pages: [{ uuid: 'pg1', name: 'P1', parentSchematicUuid: 's1' }],
-          schematics: [{ uuid: 's1', name: 'Schematic1' }],
-          current: null,
-        } }) };
-      }
-      if (code.includes('openDocument')) {
-        const m = code.match(/const target = "([^"]+)"/);
-        if (m) openedPages.push(m[1]);
-        return { status: 0, stdout: JSON.stringify({ ok: true, value: { ok: true, tabId: 'tab1', doc: { uuid: m ? m[1] : null }, activated: true } }) };
-      }
-      return { status: 0, stdout: JSON.stringify({ ok: true, value: { ran: code } }) };
-    }
-    if (args[0] === 'session') return { status: 0, stdout: JSON.stringify({ ok: true, value: { closed: true } }) };
-    return { status: 0, stdout: JSON.stringify({ ok: true, value: null }) };
-  };
-  const t = await openCliTransport({ projectPath: 'C:/proj/MyBoard.eprj3', executable: exe, spawnFn });
-  assert.equal(t.transport, 'cli');
-  assert.equal(t.sessionId, 'sess-1');
-  // `open` leaves no document open in CLI sessions: the first page is opened.
-  assert.deepEqual(openedPages, ['pg1']);
-  assert.equal(t.pageInfo.opened.uuid, 'pg1');
-  assert.equal(t.pageInfo.opened.schematicName, 'Schematic1');
-  assert.equal(t.pageInfo.selectedBy, 'first');
-  const openArgs = calls.find(a => a[0] === 'open');
-  assert.ok(openArgs.includes('--path') && openArgs.includes('--headless'));
-  const value = await t.execute('return 1 + 1', { timeoutMs: 5000 });
-  assert.equal(value.ran, 'return 1 + 1');
-  const invokeArgs = calls.find(a => a[0] === 'invoke' && a.includes('return 1 + 1'));
-  assert.deepEqual(invokeArgs.slice(0, 6), ['invoke', '--session', 'sess-1', '--ext-uuid', 'eda', '--code']);
-  assert.equal(invokeArgs[invokeArgs.indexOf('--timeout') + 1], '5000');
-  t.close();
-  const closeArgs = calls.find(a => a[0] === 'session');
-  assert.deepEqual(closeArgs, ['session', 'close', '--session', 'sess-1', '--destroy']);
-  fs.rmSync(dir, { recursive: true, force: true });
-});
-
-test('cli transport surfaces ok:false envelopes as errors', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sch-review-test-'));
-  const exe = path.join(dir, 'fake-cli.exe');
-  fs.writeFileSync(exe, '', 'utf8');
-  const spawnFn = (candidate, args) => {
-    if (args[0] === '--help') return { status: 0, stdout: 'JLCEDA Pro 4.1.103\n' };
-    if (args[0] === 'invoke') {
-      return { status: 0, stdout: JSON.stringify({ ok: false, error: { code: 'EXECUTION_ERROR', message: 'boom' } }) };
-    }
-    return { status: 0, stdout: JSON.stringify({ ok: true, value: { sessionId: 's2' } }) };
-  };
-  assert.throws(() => cliInvoke(exe, 's2', 'return 1', { spawnFn }), /boom/);
-  // Non-JSON output (e.g. GUI noise) is an error, never silently ignored.
-  const badSpawn = () => ({ status: 0, stdout: 'not json' });
-  assert.throws(() => runCliJson(exe, ['invoke'], { spawnFn: badSpawn }), /不是 JSON/);
-  fs.rmSync(dir, { recursive: true, force: true });
-});
-
-test('collectLive runs the full collection over an injected executor (no Bridge)', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sch-review-test-'));
-  const enet = JSON.stringify(netlist({
-    a: comp('gge1', 'R1', { 'Add into BOM': 'yes', 'Convert to PCB': 'yes' }, [['1', '', 'N1'], ['2', '', 'N2']]),
-  }));
-  const exec = async (code) => {
-    if (code.includes('getNetlistFile')) {
-      return {
-        ok: true,
-        doc: { uuid: 'p1', name: 'P1' },
-        project: { name: 'Proj' },
-        version: '4.1.103',
-        pagesInfo: [{ uuid: 'p1', name: 'P1', pageUuid: 'p1' }],
-        schematicsInfo: [],
-        netlist: enet,
-        bom: 'Designator\tValue\nR1\t1k\n',
-        drc: [],
-        pins: [],
-        components: [{ uid: 'gge1', designator: 'R1', primitiveId: 'e1', bbox: { minX: 0, minY: 0, maxX: 10, maxY: 5 } }],
-        svg: '<svg viewBox="0 0 100 100"></svg>',
-      };
-    }
-    return { ok: true };
-  };
-  const summary = await collectLive({
-    outDir: dir,
-    executeCode: exec,
-    transportInfo: { transport: 'test', projectPath: 'C:/proj/MyBoard.eprj3' },
-  });
-  assert.equal(summary.transport, 'test');
-  assert.equal(summary.projectPath, 'C:/proj/MyBoard.eprj3');
-  assert.equal(summary.pageName, 'P1');
-  assert.ok(fs.existsSync(path.join(dir, 'design.enet')));
-  assert.ok(fs.existsSync(path.join(dir, 'bom.csv')));
-  const geo = readJson(path.join(dir, 'geometry.json'));
-  assert.ok(geo.pages.__current__);
-  assert.equal(geo.pages.P1.components.gge1.designator, 'R1');
-  assert.deepEqual(geo.pages.__current__.components.gge1.bbox, { minX: 0, minY: 0, maxX: 10, maxY: 5 });
-  const collect = readJson(path.join(dir, 'collect.json'));
-  assert.equal(collect.transport, 'test');
-  fs.rmSync(dir, { recursive: true, force: true });
-});function cliPageFake({ pages, schematics = [], current = null } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sch-review-test-'));
-  const exe = path.join(dir, 'fake-cli.exe');
-  fs.writeFileSync(exe, '', 'utf8');
-  const calls = [];
-  const openedPages = [];
-  const spawnFn = (candidate, args) => {
-    calls.push(args);
-    if (args[0] === '--help') return { status: 0, stdout: 'JLCEDA Pro 4.1.103\n' };
-    if (args[0] === 'open') return { status: 0, stdout: JSON.stringify({ ok: true, value: { sessionId: 's9', path: args[2], headless: true } }) };
-    if (args[0] === 'invoke') {
-      const code = args[args.indexOf('--code') + 1];
-      if (code.includes('getAllSchematicPagesInfo')) {
-        return { status: 0, stdout: JSON.stringify({ ok: true, value: { pages, schematics, current } }) };
-      }
-      if (code.includes('openDocument')) {
-        const m = code.match(/const target = "([^"]+)"/);
-        if (m) openedPages.push(m[1]);
-        return { status: 0, stdout: JSON.stringify({ ok: true, value: { ok: true, tabId: 'tab', doc: { uuid: m ? m[1] : null }, activated: true } }) };
-      }
-      return { status: 0, stdout: JSON.stringify({ ok: true, value: {} }) };
-    }
-    return { status: 0, stdout: JSON.stringify({ ok: true, value: { closed: true } }) };
-  };
-  return { exe, dir, spawnFn, calls, openedPages };
-}
-
-test('cli mode reuses an already-open document', async () => {
-  const fake = cliPageFake({
-    pages: [{ uuid: 'pg1', name: 'P1', parentSchematicUuid: 's1' }],
-    schematics: [{ uuid: 's1', name: 'Schematic1' }],
-    current: { uuid: 'pg1' },
-  });
-  const t = await openCliTransport({ projectPath: 'C:/proj/Board.eprj3', executable: fake.exe, spawnFn: fake.spawnFn });
-  assert.equal(t.pageInfo.selectedBy, 'already-open');
-  assert.deepEqual(fake.openedPages, []);
-  fs.rmSync(fake.dir, { recursive: true, force: true });
-});
-
-test('cli mode --page selects a page by uuid or unique name, rejects ambiguity', async () => {
-  const pages = [
-    { uuid: 'u1', name: 'P1', parentSchematicUuid: 's1' },
-    { uuid: 'u2', name: 'P1', parentSchematicUuid: 's2' },
-    { uuid: 'u3', name: 'P2', parentSchematicUuid: 's2' },
-  ];
-  const schematics = [{ uuid: 's1', name: 'Core' }, { uuid: 's2', name: 'Base' }];
-
-  const byName = cliPageFake({ pages, schematics });
-  const t = await openCliTransport({ projectPath: 'C:/proj/Board.eprj3', executable: byName.exe, pageId: 'P2', spawnFn: byName.spawnFn });
-  assert.deepEqual(byName.openedPages, ['u3']);
-  assert.equal(t.pageInfo.opened.schematicName, 'Base');
-  assert.equal(t.pageInfo.selectedBy, 'explicit');
-
-  const byUuid = cliPageFake({ pages, schematics });
-  await openCliTransport({ projectPath: 'C:/proj/Board.eprj3', executable: byUuid.exe, pageId: 'u1', spawnFn: byUuid.spawnFn });
-  assert.deepEqual(byUuid.openedPages, ['u1']);
-
-  const ambiguous = cliPageFake({ pages, schematics });
-  await assert.rejects(
-    openCliTransport({ projectPath: 'C:/proj/Board.eprj3', executable: ambiguous.exe, pageId: 'P1', spawnFn: ambiguous.spawnFn }),
-    /不唯一/,
-  );
-  assert.deepEqual(ambiguous.openedPages, []);
-
-  const missing = cliPageFake({ pages, schematics });
-  await assert.rejects(
-    openCliTransport({ projectPath: 'C:/proj/Board.eprj3', executable: missing.exe, pageId: 'nope', spawnFn: missing.spawnFn }),
-    /图页不存在/,
-  );
-  fs.rmSync(byName.dir, { recursive: true, force: true });
-  fs.rmSync(byUuid.dir, { recursive: true, force: true });
-  fs.rmSync(ambiguous.dir, { recursive: true, force: true });
-  fs.rmSync(missing.dir, { recursive: true, force: true });
-});
-
-test('cli mode fails clearly when the project has no schematic page', async () => {
-  const fake = cliPageFake({ pages: [], schematics: [] });
-  await assert.rejects(
-    openCliTransport({ projectPath: 'C:/proj/Empty.eprj3', executable: fake.exe, spawnFn: fake.spawnFn, readyPollMs: 2, readyTimeoutMs: 10 }),
-    /没有可打开的原理图图页/,
-  );
-  fs.rmSync(fake.dir, { recursive: true, force: true });
-});test('merge: a distinct AI finding sharing only components is not swallowed', () => {
+test('merge: a distinct AI finding sharing only components is not swallowed', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sch-review-merge-'));
   const model = buildModel(netlist({
     a: comp('u1', 'U1', {}, [['7', 'GND', 'GND'], ['8', 'VCC', '3V3']]),
@@ -1463,51 +1237,6 @@ test('merge: maxFindings Infinity and maxQuestions Infinity keep everything', ()
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('cli mode waits for project loading before opening a page', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sch-review-test-'));
-  const exe = path.join(dir, 'fake-cli.exe');
-  fs.writeFileSync(exe, '', 'utf8');
-  let listCalls = 0;
-  const spawnFn = (candidate, args) => {
-    if (args[0] === '--help') return { status: 0, stdout: 'JLCEDA Pro 4.1.103\n' };
-    if (args[0] === 'open') return { status: 0, stdout: JSON.stringify({ ok: true, value: { sessionId: 's7' } }) };
-    if (args[0] === 'invoke') {
-      const code = args[args.indexOf('--code') + 1];
-      if (code.includes('getAllSchematicPagesInfo')) {
-        listCalls++;
-        const pages = listCalls >= 3 ? [{ uuid: 'pg1', name: 'P1', parentSchematicUuid: 's1' }] : [];
-        return { status: 0, stdout: JSON.stringify({ ok: true, value: { pages, schematics: [{ uuid: 's1', name: 'Schematic1' }], current: null } }) };
-      }
-      if (code.includes('openDocument')) {
-        return { status: 0, stdout: JSON.stringify({ ok: true, value: { ok: true, tabId: 'tab1', doc: { uuid: 'pg1' }, activated: true } }) };
-      }
-      return { status: 0, stdout: JSON.stringify({ ok: true, value: {} }) };
-    }
-    return { status: 0, stdout: JSON.stringify({ ok: true, value: { closed: true } }) };
-  };
-  const t = await openCliTransport({ projectPath: 'C:/proj/Board.eprj3', executable: exe, spawnFn, readyPollMs: 1, readyTimeoutMs: 500 });
-  assert.equal(listCalls, 3);
-  assert.equal(t.pageInfo.opened.uuid, 'pg1');
-
-  // Never ready -> explicit timeout error mentioning the project did not load.
-  let emptyLists = 0;
-  const neverReady = (candidate, args) => {
-    if (args[0] === '--help') return { status: 0, stdout: 'JLCEDA Pro 4.1.103\n' };
-    if (args[0] === 'open') return { status: 0, stdout: JSON.stringify({ ok: true, value: { sessionId: 's8' } }) };
-    if (args[0] === 'invoke') {
-      emptyLists++;
-      return { status: 0, stdout: JSON.stringify({ ok: true, value: { pages: [], schematics: [], current: null } }) };
-    }
-    return { status: 0, stdout: JSON.stringify({ ok: true, value: { closed: true } }) };
-  };
-  await assert.rejects(
-    openCliTransport({ projectPath: 'C:/proj/Board.eprj3', executable: exe, spawnFn: neverReady, readyPollMs: 2, readyTimeoutMs: 10 }),
-    /未加载完成|没有可打开/,
-  );
-  assert.ok(emptyLists >= 2);
-  fs.rmSync(dir, { recursive: true, force: true });
-});
-
 test('decodeText decodes UTF-16 with a BOM, as exported by EasyEDA Pro getBomFile', () => {
   const text = '位号\tValue\nR1\t5.1kΩ\n';
   const le = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
@@ -1529,6 +1258,8 @@ test('BOM: a UTF-16LE tab-separated export is parsed instead of silently skippin
   assert.deepEqual(bom.rows[0].designators, ['R1', 'R2']);
   assert.equal(bom.rows[0].supplierPart, 'C23186');
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('R013 reports an LED across the rails even when other resistors touch those rails', () => {
   const ledPins = [['1', 'K', 'GND'], ['2', 'A', '3V3']];
   const model = buildModel(netlist({
@@ -1563,6 +1294,8 @@ test('R013 accepts a series resistor on either side of the LED', () => {
     r: comp('r', 'R1', { Value: '330' }, [['1', '1', '3V3'], ['2', '2', 'N1']]),
   }));
   assert.ok(!lintModel(highSide, { mode: 'standard' }).findings.some(x => x.ruleId === 'R013'));
+});
+
 test('R050 does not compare fallback text (part name, manufacturer part) as a value', () => {
   // Neither part has a Value property; displayValue falls back to the LCSC part name / manufacturer part.
   const model = buildModel(netlist({
@@ -1594,6 +1327,8 @@ test('R050 compares the BOM Value column, not the Comment column', async () => {
   assert.equal(f[0].severity, 'P1');
   assert.equal(f[0].params.part, 'C1525');
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('classification: "开关频率" (switching frequency) in a description does not make a driver IC a switch', () => {
   const driver = classifyComponent({
     designator: 'U2', name: 'HT16K33A-28SOP', description: '开关频率:-;通道数:1;拓扑结构:-;', props: {}, pins: [],

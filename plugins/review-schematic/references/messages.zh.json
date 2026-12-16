@@ -1,7 +1,10 @@
 {
+  "nexteda.modified": "NextEDA 修改版，基于 easyeda-schematic-review-skill@9484359（Apache-2.0）；改动见 PATCHES.md。",
   "report.title": "原理图审查报告",
   "report.subtitle": "{project} / {board} / {schematic} / {date}",
   "report.disclaimer": "本报告不替代人工评审与 EDA DRC",
+  "report.evidenceSources": "证据来源：规则发现来自确定性规则对网表的实跑（tool）；AI 结论是模型推断（inference），不等于已验证；证据不足的项目列在待确认问题中。",
+  "report.passNotice": "规则通过只表示网表层面没有触发已知模式，不代表整机可用。",
   "report.scope": "审查范围",
   "report.coverage": "审查覆盖",
   "report.severity.p0": "P0 阻断",

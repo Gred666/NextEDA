@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// Modified by NextEDA from easyeda-schematic-review-skill@9484359 (Apache-2.0); see PATCHES.md.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +13,6 @@ import { buildPackets, writePackets } from './build-packets.mjs';
 import { mergeFindings } from './merge-findings.mjs';
 import { captureScreenshots } from './capture-screenshots.mjs';
 import { renderReport } from './render-html.mjs';
-import { collectLive } from './collect-live.mjs';
 
 const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION = skillVersion();
@@ -25,10 +25,8 @@ function usage() {
   return `easyeda-schematic-review ${VERSION}
 
 用法:
-  review.mjs run --source live|cli|file [--mode quick|standard|strict] [--out DIR]
-  review.mjs run --source cli --project <本地工程.eprj3> --out DIR
-  review.mjs collect --source live|cli|file --netlist design.enet --out DIR
-  review.mjs collect --source cli --project <本地工程.eprj3> [--page <图页uuid|名称>] --out DIR
+  review.mjs run --netlist design.enet [--mode quick|standard|strict] [--out DIR]
+  review.mjs collect --netlist design.enet --out DIR
   review.mjs lint --out DIR
   review.mjs packets --out DIR
   review.mjs merge --out DIR [--ai-dir DIR]
@@ -38,18 +36,12 @@ function usage() {
 
 常用参数:
   --netlist <file>      离线 .enet
-  --project <file>      CLI 模式：本地工程 .eprj3 路径（请向用户确认；不解析文件格式，通过 CLI API 读取）
-  --cli <exe>           CLI 可执行文件（默认自动探测 lceda-pro / easyeda-pro）
-  --cli-show            CLI 模式显示编辑器窗口（默认 headless 打开）
-  --page <uuid|名称>    CLI 模式指定要审查的原理图图页（默认第一个图页）
-  --invoke-timeout <ms> CLI 模式单次 invoke 超时（默认按各步骤内置值，最大 30 分钟）
   --full                全量输出：不限审查包/结论/截图/开放问题，未审完的 AI 包视为失败
   --bom <file>          BOM CSV
   --drc <file>          DRC JSON
   --scope <expr>        page:P1 / net:VCC / designator:U1 / category:power
   --focus <expr>        审查焦点（传给 packets）
-  --pins/--no-pins      live 采集/跳过 pins.json（默认采集）
-  --map-pages           多页映射与页面 SVG 导出（会切换图页并恢复）
+  --pins/--no-pins      使用/忽略输出目录里已有的 pins.json（默认使用）
   --no-screenshots      跳过截图
   --image-format svg|png
   --max-findings 30     P0/P1 不截断
@@ -58,7 +50,6 @@ function usage() {
   --fail-partial        partial 视为失败（退出 6）
   --resume              standard/strict 的 AI 完成后继续
   --self-contained      报告单文件（截图 base64）
-  --start-bridge        明确同意后由本 skill 启动 Bridge
   --model <name>        审查所用模型（也可用 SCHEMATIC_REVIEW_MODEL）
   --tokens-in N         本次审查输入 Token（写入 review-context.json）
   --tokens-out N        本次审查输出 Token（写入 review-context.json）
@@ -119,13 +110,11 @@ function initManifest(outDir, opts, source) {
     runId,
     runAt: now,
     source: opts.source,
-    transport: opts.source === 'cli' ? 'cli' : (opts.source === 'live' ? 'bridge' : 'file'),
-    projectPath: opts.project || null,
+    transport: 'file',
     full: Boolean(opts.full),
     mode: opts.mode,
     noAi: opts.noAi,
     status: 'initialized',
-    windowId: opts.windowId || null,
     project: source.project || null,
     board: source.board || null,
     schematic: source.schematic || null,
@@ -142,17 +131,6 @@ function initManifest(outDir, opts, source) {
   };
   writeJson(manifestPath(outDir), manifest);
   return manifest;
-}
-
-function sourceFromCollect(collect) {
-  const doc = collect?.doc || {};
-  const project = collect?.project || {};
-  return {
-    project: project.name || project.projectName || project.title || doc.projectName || null,
-    board: project.boardName || project.board || doc.boardName || null,
-    schematic: project.schematicName || project.schematic || doc.schematicName || collect?.schematicName || doc.name || null,
-    edaVersion: collect?.version || null,
-  };
 }
 
 function readNetlistJson(file, log) {
@@ -178,53 +156,22 @@ function loadGeometry(outDir) {
 async function doCollect(opts, outDir, log) {
   initManifest(outDir, opts, {});
   updateManifest(outDir, { status: 'collecting' });
-  let collectInfo = null;
-  if (opts.source === 'live' || opts.source === 'cli') {
-    if (opts.source === 'cli') {
-      if (!opts.project) throw new CliError('CLI 模式需要 --project <本地工程.eprj3>（请先向用户确认工程路径）', 3);
-      if (!fs.existsSync(opts.project)) throw new CliError(`工程路径不存在: ${opts.project}`, 3);
-    }
-    try {
-      collectInfo = await collectLive({
-        outDir,
-        mapPages: opts.mapPages,
-        startBridge: opts.startBridge,
-        bridgeUrl: opts.bridgeUrl,
-        bridgePort: opts.bridgePort,
-        windowId: opts.windowId,
-        geometry: !opts.noScreenshots,
-        skillDir: SKILL_DIR,
-        logger: log,
-        cli: opts.source === 'cli' ? {
-          projectPath: opts.project,
-          executable: opts.cliPath,
-          headless: !opts.cliShow,
-          pageId: opts.page,
-          invokeTimeout: opts.invokeTimeout,
-        } : null,
-      });
-    } catch (err) {
-      throw new CliError(err.message || String(err), 2);
-    }
-    opts.windowId = collectInfo.windowId || null;
-  } else {
-    if (!opts.netlist) throw new CliError('离线模式需要 --netlist <design.enet>', 3);
-    if (!fs.existsSync(opts.netlist)) throw new CliError(`网表文件不存在: ${opts.netlist}`, 3);
-    if (/\.net$/i.test(opts.netlist)) {
-      throw new CliError('v1 不支持 Protel2 .net，请在 EasyEDA 中导出 .enet（JLCEDA 类型）', 3);
-    }
-    fs.copyFileSync(opts.netlist, path.join(outDir, 'design.enet'));
-    if (opts.bom && fs.existsSync(opts.bom)) fs.copyFileSync(opts.bom, path.join(outDir, 'bom.csv'));
-    if (opts.drc && fs.existsSync(opts.drc)) fs.copyFileSync(opts.drc, path.join(outDir, 'drc.json'));
+  if (!opts.netlist) throw new CliError('离线模式需要 --netlist <design.enet>', 3);
+  if (!fs.existsSync(opts.netlist)) throw new CliError(`网表文件不存在: ${opts.netlist}`, 3);
+  if (/\.net$/i.test(opts.netlist)) {
+    throw new CliError('v1 不支持 Protel2 .net，请在 EasyEDA 中导出 .enet（JLCEDA 类型）', 3);
   }
+  fs.copyFileSync(opts.netlist, path.join(outDir, 'design.enet'));
+  if (opts.bom && fs.existsSync(opts.bom)) fs.copyFileSync(opts.bom, path.join(outDir, 'bom.csv'));
+  if (opts.drc && fs.existsSync(opts.drc)) fs.copyFileSync(opts.drc, path.join(outDir, 'drc.json'));
   const netlist = readNetlistJson(path.join(outDir, 'design.enet'), log);
   const pinsFile = opts.pins && fs.existsSync(path.join(outDir, 'pins.json')) ? path.join(outDir, 'pins.json') : null;
   const drcPath = path.join(outDir, 'drc.json');
   const drcProvided = fs.existsSync(drcPath);
   const drc = drcProvided ? loadDrc(drcPath) : [];
   const geometry = loadGeometry(outDir);
-  const source = (opts.source === 'live' || opts.source === 'cli') ? sourceFromCollect(collectInfo) : {
-    project: opts.netlist ? path.basename(opts.netlist, path.extname(opts.netlist)) : null,
+  const source = {
+    project: path.basename(opts.netlist, path.extname(opts.netlist)),
     board: null, schematic: null, edaVersion: null,
   };
   let model;
@@ -250,13 +197,7 @@ async function doCollect(opts, outDir, log) {
   writeJson(path.join(outDir, 'model.json'), model);
   updateManifest(outDir, {
     status: 'collected',
-    windowId: opts.windowId || null,
-    transport: collectInfo?.transport || (opts.source === 'file' ? 'file' : null),
-    projectPath: collectInfo?.projectPath || opts.project || null,
-    cliPath: collectInfo?.cliPath || null,
-    cliVersion: collectInfo?.cliVersion || null,
-    sessionId: collectInfo?.sessionId || null,
-    openedPage: collectInfo?.openedPage || null,
+    transport: 'file',
     project: source.project,
     board: source.board,
     schematic: source.schematic,
@@ -388,18 +329,14 @@ function normalizeOpts(argv) {
   const mode = raw.mode || 'standard';
   if (!['quick', 'standard', 'strict'].includes(mode)) throw new CliError(`未知 --mode: ${mode}`, 1);
   const full = Boolean(raw.full);
-  const source = raw.source || (raw.netlist ? 'file' : (raw.project ? 'cli' : 'live'));
-  if (!['live', 'cli', 'file'].includes(source)) throw new CliError(`未知 --source: ${source}`, 1);
+  const source = raw.source || 'file';
+  if (source !== 'file') throw new CliError(`不支持 --source ${source}：本插件只审查离线 .enet 网表`, 1);
   return {
     raw,
     source,
     mode,
     out: raw.out || null,
     netlist: raw.netlist || null,
-    project: raw.project || null,
-    cliPath: raw.cli || process.env.SCHEMATIC_REVIEW_CLI || null,
-    cliShow: Boolean(raw['cli-show']),
-    page: raw.page || null,
     bom: raw.bom || null,
     drc: raw.drc || null,
     aiDir: raw['ai-dir'] || null,
@@ -410,11 +347,6 @@ function normalizeOpts(argv) {
     pins: raw['no-pins'] ? false : true,
     noScreenshots: Boolean(raw['no-screenshots']),
     selfContained: Boolean(raw['self-contained']),
-    mapPages: Boolean(raw['map-pages']),
-    startBridge: Boolean(raw['start-bridge']),
-    bridgeUrl: raw['bridge-url'] || null,
-    bridgePort: raw['bridge-port'] || null,
-    windowId: raw['window-id'] || null,
     noAi: Boolean(raw['no-ai']) || mode === 'quick',
     strictExit: Boolean(raw['strict-exit']),
     // --full：解除覆盖类上限（审查包/结论/截图/开放问题全部保留），
@@ -427,7 +359,6 @@ function normalizeOpts(argv) {
     maxScreenshots: raw['max-screenshots'] != null ? numArg(raw['max-screenshots'], 30) : (full ? Infinity : 30),
     maxPackets: raw['max-packets'] != null ? numArg(raw['max-packets'], 20) : (full ? Infinity : 20),
     maxQuestions: full ? Infinity : 15,
-    invokeTimeout: numArg(raw['invoke-timeout'], null),
     resume: Boolean(raw.resume),
     model: raw.model || process.env.SCHEMATIC_REVIEW_MODEL || null,
     tokensIn: numArg(raw['tokens-in'], null),

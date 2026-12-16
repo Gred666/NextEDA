@@ -34,6 +34,26 @@ jobs:
       - name: Verify JLCEDA single-unit helper tests
         run: node --test plugins/eda-jlceda/tests/single_units.cjs
 
+  review-schematic:
+    name: review-schematic (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        # 24 是仓库其他块在用的版本；26 是随包运行时（方案 #239 第 3.1 节）
+        node: [24, 26]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Engine tests and NextEDA regression tests
+        run: node --test "plugins/review-schematic/tests/*.test.mjs" "plugins/review-schematic/tools/*.test.mjs"
+      - name: Upstream plus patches equals the files on disk (offline chain check)
+        run: node plugins/review-schematic/tools/verify-upstream.mjs
+
   t1-fixtures:
     name: T1 模型适配离线样例
     runs-on: ubuntu-latest
