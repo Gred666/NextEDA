@@ -19,13 +19,13 @@ NextEDA 面向真实硬件产品交付，采用**无全局 IR**的四层极简�
 
 ## 当前状态
 
-**v2 架构清零重启完成，骨架已就绪，尚未接通真实模型对话与端到端出板。** 本文件只记录已实测的能力，不虚构未实现的功能：
+**v2 四层已接通：桌面端经独立的 Agent Worker 连上运行时，运行时连上工程宿主，宿主拉起并代理嘉立创与审图两个进程插件。真实云端模型对话尚未实测（还没有用 API Key 跑过），端到端出板尚未跑通。** 本文件只记录已实测的能力，不虚构未实现的功能：
 
-- **Rust 工程宿主与插件 SDK（`crates/host`、`crates/plugin-sdk`）**：已实现非阻塞标准 MCP stdio 服务、零侵入只读模式（运行态落应用缓存）、`.nexteda/` 排他锁与人机交接球权、`racy-clean` 增量指纹、按范围工作副本四步事务、追加审计与证据日志、交付包导出、插件 `nexteda-plugin.json` 权限约束与 SHA-256 内容防篡改校验、插件工具命名空间与 `tools/list` 哈希钉住；尚不会拉起进程插件。
-- **TS Agent 编排运行时（`packages/agent-runtime`）**：已接通 Claude、OpenAI、Gemini 官方 SDK 与自定义兼容端点，统一 `usage` 口径、可选 Prompt Cache、流式与 `AbortSignal`、Doom-Loop 熔断、JSONL 会话与压缩、本机命令审批与宿主球权联动；离线测试通过，真实云端调用待补，尚未接入桌面端。
-- **嘉立创 CLI 原生适配器（`plugins/eda-jlceda`）**：已从 v0 无损迁出并剥离全局 IR 依赖，保留进程探测、会话隔离、副本写后回读、未知写入不重放与制造文件导出核对；新增标准 MCP 入口 `nexteda-eda-jlceda mcp`（8 个工具，含语义 Diff 与官方渲染图导出），新版 CLI 按能力域比对静态 API：核心域没变就告警放行，其它域变了只停用用到它的工具（#232）。Windows 国内版 `4.1.123.e61f456f` 与 `4.1.128.eafc08c8` 真机实测；宿主尚未拉起该进程插件。
-- **Electron 桌面工作台（`apps/desktop`）**：已清理旧 v0 mock 核心与孤立核验/能力页，保留「石墨 · 沉金」视觉系统与安全边界（`contextIsolation`、`sandbox`、严格 CSP），落地 v2 看板 + 右侧主程对话外壳，`packages/agent-runtime` 已接入独立的 Agent Worker 进程（崩溃不拖垮窗口、可一键重启；右侧对话栏已能流式对话、停止），Rust MCP 宿主待接入。
-- **原理图审查引擎（`plugins/review-schematic`，进行中、待合并）**：引入嘉立创官方 `easyeda-schematic-review-skill`（`9484359`，已含我们提交并被合并的 4 项修复）的离线网表审查引擎，叠加本仓库的 6 个补丁（见该目录 `PATCHES.md`）；目前只是命令行，尚未封装为 MCP 服务，也未接入桌面。
+- **Rust 工程宿主与插件 SDK（`crates/host`、`crates/plugin-sdk`）**：已实现非阻塞标准 MCP stdio 服务、零侵入只读模式（运行态落应用缓存）、`.nexteda/` 排他锁与人机交接球权、`racy-clean` 增量指纹、按范围工作副本四步事务、追加审计与证据日志、交付包导出、插件 `nexteda-plugin.json` 权限约束与 SHA-256 内容防篡改校验、插件工具命名空间与 `tools/list` 哈希钉住；信任类操作（转正工作副本、收回交接权、钉住插件工具）经 MCP elicitation 由人确认（#245、#246）；拉起并代理进程插件（#265、#267、#273）：环境变量只留白名单、整棵进程树随插件回收、钉住相符才暴露和转发、每次调用分配新的运行目录、运行文件在打开后的句柄上核对位置（#248、#269）。
+- **TS Agent 编排运行时（`packages/agent-runtime`）**：已接通 Claude、OpenAI、Gemini 官方 SDK 与自定义兼容端点，统一 `usage` 口径、可选 Prompt Cache、流式与 `AbortSignal`、Doom-Loop 熔断、JSONL 会话与压缩、本机命令审批与宿主球权联动；离线测试通过，已跑在桌面端的 Agent Worker 里；真实云端调用待补。
+- **嘉立创 CLI 原生适配器（`plugins/eda-jlceda`）**：已从 v0 无损迁出并剥离全局 IR 依赖，保留进程探测、会话隔离、副本写后回读、未知写入不重放与制造文件导出核对；新增标准 MCP 入口 `nexteda-eda-jlceda mcp`（8 个工具，含语义 Diff 与官方渲染图导出），新版 CLI 按能力域比对静态 API：核心域没变就告警放行，其它域变了只停用用到它的工具（#232）。导出、渲染写进宿主分配的运行目录（#266）。Windows 国内版 `4.1.123.e61f456f` 与 `4.1.128.eafc08c8` 真机实测；宿主已能拉起并代理该插件（#273，经代理真机调用 `jlceda_probe`），经代理改图再转正的端到端尚未实测。
+- **Electron 桌面工作台（`apps/desktop`）**：已清理旧 v0 mock 核心与孤立核验/能力页，保留「石墨 · 沉金」视觉系统与安全边界（`contextIsolation`、`sandbox`、严格 CSP），落地 v2 看板 + 右侧主程对话外壳，`packages/agent-runtime` 已接入独立的 Agent Worker 进程（崩溃不拖垮窗口、可一键重启）；右侧对话栏能流式对话、停止、崩溃后恢复（#268）；模型与密钥设置，密钥用系统加密保存在本机（#270）；打开项目文件夹，默认只读、显式信任才可写，连接工程宿主，需要人确认的操作出决策卡（#274）。看板四块还没有显示真实数据，助手回复尚无 Markdown 渲染。
+- **原理图审查引擎（`plugins/review-schematic`）**：引入嘉立创官方 `easyeda-schematic-review-skill`（`9484359`，已含我们提交并被合并的 4 项修复）的离线网表审查引擎，叠加本仓库的 6 个补丁（见该目录 `PATCHES.md`）；已封装为 MCP 服务 `schreview_run`（快速模式，确定性规则），在 Node 权限模式下由宿主拉起和代理（#272、#273）；标准 / 严格模式（AI 复核）尚未做。
 - **测试用例（`testcases/`）**：保留 7 个真实硬件评测用例定义（`01`–`07`，尚未可运行）与离线多模型适配回归样例（`t1-model-adapter`，CI 可运行）。
 
 详细状态与实测证据见 [docs/验收表.md](docs/验收表.md)。
@@ -107,4 +107,4 @@ python -I testcases/t1-model-adapter/check.py all
 - **插件脚手架模板**：MIT-0
 - **知识包与参考板数据**：CC BY 4.0（使用其生成的硬件设计与制造文件不附带协议或署名义务）
 
-> 注：仓库根目录的 `LICENSE` 文本文件尚待维护者补充。
+Apache-2.0 全文见根目录 [LICENSE](LICENSE)。知识包（`plugins/pack-jlceda-basics`）在清单里声明 `CC-BY-4.0`；引入的嘉立创审图引擎保留上游的 `LICENSE` 与 `NOTICE`（`plugins/review-schematic/`）；插件脚手架模板尚未提供（#236）。
