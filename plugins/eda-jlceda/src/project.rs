@@ -1,3 +1,4 @@
+use crate::warm::Lease;
 use crate::{Adapter, process::NORMAL};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -13,7 +14,7 @@ const MAX_PROJECT_BYTES: u64 = 512 * 1024 * 1024;
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
-type Hashes = BTreeMap<PathBuf, Option<[u8; 32]>>;
+pub(crate) type Hashes = BTreeMap<PathBuf, Option<[u8; 32]>>;
 
 /// An unpublished working directory. Failures leave it intact for inspection.
 pub struct Project {
@@ -50,7 +51,7 @@ fn bounded_read(path: &Path, remaining: u64, out: &mut impl Write) -> Result<u64
     Ok(count)
 }
 
-fn inventory(root: &Path) -> Result<Hashes> {
+pub(crate) fn inventory(root: &Path) -> Result<Hashes> {
     let mut pending = vec![PathBuf::new()];
     let mut hashes = Hashes::new();
     let mut remaining = MAX_PROJECT_BYTES;
@@ -240,6 +241,11 @@ impl Project {
         nexteda_plugin_sdk::canonical_sha256(&self.baseline)
     }
 
+    /// The checked inventory of the working directory.
+    pub(crate) fn baseline(&self) -> &Hashes {
+        &self.baseline
+    }
+
     pub(crate) fn validate_output(&self, parent: &Path) -> Result<()> {
         ensure!(
             !parent.starts_with(self.manifest.parent().unwrap())
@@ -351,13 +357,16 @@ fn check_working_inventory(dir: &Path, baseline: &Hashes) -> Result<()> {
     Ok(())
 }
 
+/// `kept` is the session this server keeps open between calls: the one session allowed on
+/// these directories.
 fn session_paths_closed(
     value: &Value,
     dirs: &[&Path],
+    kept: Option<&Lease>,
     normalize: impl Fn(&Path) -> Result<PathBuf>,
 ) -> Result<()> {
     for row in value.as_array().context("invalid session list")? {
-        if row["status"] == "closed" {
+        if row["status"] == "closed" || kept.is_some_and(|lease| lease.matches(row)) {
             continue;
         }
         let p = row["path"]
@@ -452,7 +461,7 @@ impl Adapter {
             .collect::<std::io::Result<Vec<_>>>()?;
         let dirs = canonical.iter().map(PathBuf::as_path).collect::<Vec<_>>();
         let value = self.command(&["session", "list"], NORMAL)?;
-        session_paths_closed(&value, &dirs, |p| Ok(p.canonicalize()?))
+        session_paths_closed(&value, &dirs, self.warm_lease(), |p| Ok(p.canonicalize()?))
     }
 
     /// Initialize a uniquely named local project under the editor's configured roots.
@@ -513,6 +522,8 @@ impl Adapter {
         board: Option<&str>,
     ) -> Result<Project> {
         let manifest = validate_workcopy_manifest(workcopy_manifest)?;
+        // A session a crashed server kept open would otherwise make the workcopy look in use.
+        self.close_orphans()?;
         // `track` calls `refreshed` -> `ensure_closed` before opening any editor session.
         self.track(manifest, board, None)
     }
@@ -581,7 +592,7 @@ impl Adapter {
             .context("non-Unicode manifest")?;
         let expected_version = crate::process::editor_semver(&self.build)?;
         let expected_build = self.build.clone();
-        self.with_session(Some(&path), |cli, id| {
+        let body = |cli: &mut Self, id: &str| {
             let start = std::time::Instant::now();
             let mut target = Value::Null;
             for attempt in 0..3 {
@@ -633,7 +644,12 @@ impl Adapter {
                 "unexpected board identity"
             );
             f(cli, id, &target)
-        })
+        };
+        if self.reuse_sessions {
+            self.with_warm_session(p, &path, body)
+        } else {
+            self.with_session(Some(&path), body)
+        }
         .with_context(|| format!("inspect copy {path}"))
     }
     pub fn deliver(&mut self, p: Project) -> Result<PathBuf> {
@@ -682,13 +698,44 @@ mod tests {
         let dirs = [src.as_path(), work.as_path()];
         for dir in dirs {
             let row = json!([{"path": dir.join("board.eprj3")}]);
-            assert!(session_paths_closed(&row, &dirs, |p| Ok(p.to_owned())).is_err());
+            assert!(session_paths_closed(&row, &dirs, None, |p| Ok(p.to_owned())).is_err());
         }
         for row in [json!([{}]), json!([{"path":""}])] {
-            assert!(session_paths_closed(&row, &dirs, |p| Ok(p.to_owned())).is_err());
+            assert!(session_paths_closed(&row, &dirs, None, |p| Ok(p.to_owned())).is_err());
         }
         let rows = json!([{"status":"closed"}, {"path":root.join("proj-2/board.eprj3")}]);
-        session_paths_closed(&rows, &dirs, |p| Ok(p.to_owned()))?;
+        session_paths_closed(&rows, &dirs, None, |p| Ok(p.to_owned()))?;
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_kept_session_may_stay_open_on_the_workcopy() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let work = temp.path().canonicalize()?.join("work");
+        let manifest = work.join("board.eprj3");
+        let kept = Lease {
+            endpoint: "e".into(),
+            build: "b".into(),
+            id: "s7".into(),
+            render: 7,
+            path: Some(manifest.to_string_lossy().into_owned()),
+        };
+        let ours =
+            json!({"sessionId":"s7","renderId":7,"origin":"cli","status":"open","path":manifest});
+        let dirs = [work.as_path()];
+        let check =
+            |rows: Value| session_paths_closed(&rows, &dirs, Some(&kept), |p| Ok(p.to_owned()));
+        check(json!([ours]))?;
+        for (key, value) in [
+            ("origin", json!("user")),
+            ("renderId", json!(8)),
+            ("sessionId", json!("s8")),
+        ] {
+            let mut other = ours.clone();
+            other[key] = value;
+            assert!(check(json!([ours, other])).is_err(), "{key}");
+        }
+        assert!(session_paths_closed(&json!([ours]), &dirs, None, |p| Ok(p.to_owned())).is_err());
         Ok(())
     }
 

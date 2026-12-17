@@ -1,7 +1,7 @@
 use crate::Capability;
 use crate::process::{Adapter, NORMAL};
+use crate::warm::Lease;
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
@@ -28,28 +28,6 @@ pub(crate) fn code_file(source: &str, args: &Value) -> Result<String> {
     Ok(code)
 }
 pub(crate) const ENVIRONMENT: &str = "return {version:eda.sys_Environment.getEditorCurrentVersion(),roots:await eda.sys_FileSystem.getProjectsPaths()};";
-
-#[derive(Serialize, Deserialize)]
-struct Lease {
-    endpoint: String,
-    build: String,
-    id: String,
-    render: u64,
-    path: Option<String>,
-}
-
-impl Lease {
-    fn matches(&self, row: &Value) -> bool {
-        row["origin"] == "cli"
-            && row["sessionId"] == self.id
-            && row["renderId"] == self.render
-            && self.path.as_deref().is_none_or(|p| {
-                row["path"]
-                    .as_str()
-                    .is_some_and(|actual| Path::new(actual) == Path::new(p))
-            })
-    }
-}
 
 impl Adapter {
     pub(crate) fn recover(&mut self) -> Result<()> {
@@ -194,31 +172,5 @@ impl Adapter {
             ensure!(!roots.is_empty(), "editor provided no local project roots");
             Ok(roots)
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn session_must_match_the_persisted_owner() {
-        let l = Lease {
-            endpoint: "e".into(),
-            build: "b".into(),
-            id: "s".into(),
-            render: 1,
-            path: Some("test.eprj3".into()),
-        };
-        let row = json!({"sessionId":"s","renderId":1,"origin":"cli","path":"test.eprj3"});
-        assert!(l.matches(&row));
-        for (key, val) in [
-            ("origin", json!("user")),
-            ("renderId", json!(2)),
-            ("path", json!("other.eprj3")),
-        ] {
-            let mut changed = row.clone();
-            changed[key] = val;
-            assert!(!l.matches(&changed));
-        }
     }
 }

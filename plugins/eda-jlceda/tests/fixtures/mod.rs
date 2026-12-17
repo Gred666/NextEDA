@@ -27,11 +27,15 @@ impl MockCli {
         let responses = dir.join("responses");
         std::fs::create_dir_all(&responses)?;
         let (log, mode) = (dir.join("calls.log"), dir.join("mode.txt"));
+        // Read by `editor.rs` from the directory of the executable.
+        let (sessions, events) = (dir.join("sessions.tsv"), dir.join("events.log"));
         let source = include_str!("mock_lceda.rs")
             .replace("__BUILD__", build)
             .replace("__RESP__", &responses.to_string_lossy())
             .replace("__LOG__", &log.to_string_lossy())
-            .replace("__MODE__", &mode.to_string_lossy());
+            .replace("__MODE__", &mode.to_string_lossy())
+            .replace("__SESSIONS__", &sessions.to_string_lossy())
+            .replace("__EVENTS__", &events.to_string_lossy());
         let src = dir.join("mock_lceda.rs");
         let exe = dir.join(format!("mock_lceda{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&src, source)?;

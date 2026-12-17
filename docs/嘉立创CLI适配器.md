@@ -1078,7 +1078,7 @@ M30
 | Linux 启动 `lceda-pro` 要 `env_remove("ELECTRON_FORCE_IS_PACKAGED")` | Windows 上设 `ELECTRON_FORCE_IS_PACKAGED=true`（另试 `ELECTRON_RUN_AS_NODE=1`）跑 `--help`、`doc api` 均正常；没找到 issue 说的社区出处。 | 暂不加，等 Linux 复现或出处 |
 | 引入 `mode query` 识别 `OFFLINE`/`HALF_OFFLINE`/`ONLINE`，不在 `target.js` 硬要求半离线 | 本机返回 `{"mode":"HALF_OFFLINE"}`，帮助写 offline / half_offline / online。硬要求半离线的不止 `target.js`：`process.rs::checked_endpoint` 和 `create.js` 也要求。 | PR 3 一起改 |
 | `invoke --args` 受 Windows 约 32 KB 命令行上限限制 | `invoke --help` 原文写明此上限，超限在起进程时报 `ENAMETOOLONG`、没有 JSON 包络；`--args` 只能走命令行，`--code-file` 可读文件。 | PR 3：参数写进代码文件 |
-| 热会话复用把 294 器件板的读取从 14.3 s 降到 1.07 s | 未复测，需要大板夹具。 | PR 2 动手前复测 |
+| 热会话复用把 294 器件板的读取从 14.3 s 降到 1.07 s | 不符（2026-12-17 复测，官方 4 层参考板 294 器件的临时副本）：同一会话里本适配器的读模板第一次 17–19 s、之后 6–8 s（脚本本身 5.8–6.4 s），不是 1.07 s；开会话加等工程树约 12–16 s。经 MCP 的 `jlceda_read_board` 原来每次 50–52 s，见下方 PR 2 实现记录。 | PR 2 按实测做，见实现记录 |
 | 选型、`SCH_Source*`、PCB 命令组等新接口的耗时与行为 | 未复测。 | PR 4 动手前逐项复测 |
 
 ### 方案：拆成四个 PR
@@ -1092,7 +1092,9 @@ M30
    - 静态比对先走单进程 `lceda-pro --mcp stdio`，只发 `doc.api` 查询；跳过空行，`serverInfo.version` 必须等于 `--help` 首行的构建。任何一步失败（起不来、超时、版本不符、`isError`、`ok:false`、解析不了）就整轮改回逐次起 CLI，不把两种来源的结果混在一次报告里。单次请求预算沿用 30 s；整轮预算 MCP 60 s（实现时定，见实现记录）、逐次 CLI 沿用 180 s。
    - 验收：fmt、clippy、全量测试全绿；mock CLI 覆盖非核心域漂移只拒对应工具且不派发编辑、核心域漂移拒连、矩阵输出、MCP 路径不再起 `doc` 子进程、首行空行、版本不符或中途退出回退逐次 CLI、请求超时杀进程；每条新检查做变异对照；本机 4.1.128 实测首个 `jlceda_probe` 低于常见 MCP 客户端的 60 s 请求超时。
 2. **PR 2 · 热会话租约**：同一工作副本的只读调用复用一个无头会话，空闲超时回收、进程退出时关闭、崩溃后按文件锁识别孤儿租约再关。复用前核对会话仍在（`origin:"cli"`、会话 ID、renderId、路径一致）、没有别的窗口开着这个副本、副本文件清单哈希没变，任一不符就关掉重开。写入照旧关窗重开回读，不拿写入用的会话交付。先在官方 4 层参考板的临时副本上复测冷热读耗时再定是否值得。
+   - 实测后的调整（2026-12-17）：会话开着时宿主删工作副本，编辑器约 2 s 后在原路径写出一个自己占着的 SQLite 文件，所以**默认只在一次调用内共用会话、调用结束就关**；跨调用保留改为显式打开（`NEXTEDA_EDA_WARM_IDLE_SECS`），要等宿主在删副本前先通知插件关会话（需要宿主配合，另提）。
 3. **PR 3 · 解除 M0 限制**：多图页按 `pageName` / `pageUuid` 寻址、不指定时列出图页；`mode query` 三态，离线模式禁用要联网的能力并说明；工程身份改用 `projectId` + 副本路径；取消 3 项 / 472 字节上限，动作参数写进代码文件绕开 32 KB；工程树水合分阶段有界等待。按「单 PR 一件事」拆小：3a 只开宿主工作副本里的工程（#228 缺口 1，PR #279）；3b 参数改走代码文件、取消 3 项 / 472 字节上限（本节下方）；其余几项排在 PR 4 用得到的工具之后。
+   - 新增候选（PR 2 实测得出）：会话、`invoke` 等编辑器命令也改走常驻的官方 `--mcp stdio`（`lceda-pro.call`，路径如 `session.list`）。每次起 `lceda-pro` 子进程要 0.9–1.4 s，经 MCP 的 `session.list` 只要 0.06–0.07 s；参数走 JSON-RPC 也就没有 32 KB 命令行上限。要先逐个核对 `invoke`、`open`、`session.close` 的输入字段与错误信封。
 4. **PR 4 · 新工具**：`jlceda_search_parts`、`jlceda_apply_schematic`、`jlceda_apply_pcb`（命令组回滚）、`jlceda_read_ratlines`。每个接口先在本机复测签名与行为再进基线；改 MCP 工具面，挂 `contract`。
 
 插入一项：**运行目录接入**（`contract`，小 PR，先于 PR 2 做）。依据是主会话 2026-12-16 的决定：「运行目录接入单独提一个小的 contract PR，并且先做」。约定见 [插件规范第六节](插件规范.md#六运行目录permissionsoutput--run-dir)（#248），实现记录在本节下方。排期：milestone「v2-M1 全栈接通」12-20，「v2-M2 垂直切片 1」12-25（用户要求 12-31 前做完开发）。PR 4 是垂直切片 1 画真实原理图和 PCB 的前提；时间不够时，先做切片用得到的工具。
@@ -1257,3 +1259,61 @@ M30
 | 编辑预算随项数增长 | `mcp_read_apply_render_export_enforce_single_read_magic_and_outcome_unknown` |
 
 - **没做的**：这一批还是 M0 的编辑模板：放件排成一行，连线只建两端的新命名网络。多端网络、网络标签、指定坐标留给 PR 4 的 `jlceda_apply_schematic`，它会沿用这里的传参方式。
+
+### 实现记录：PR 2 会话共用与租约（#232，PR #271）
+
+**调研与实测**（2026-12-17，Windows 11，`4.1.128.eafc08c8` 半离线；只在临时目录里复制的官方 4 层参考板上测，294 器件、74 网络，源目录 `rev3-4layer` 字节未动）
+
+- 直接用 CLI 测一个会话里的各步：`open` 1.3–3.5 s；等工程树就绪 7–16 s；`target.js` 在已就绪的会话里约 2.0 s（其中脚本 0.1 s，其余是起 `lceda-pro` 子进程）；读模板第一次 17–19 s，之后 6–8 s（脚本 5.8–6.4 s）。issue 里「1.07 s」对不上，见上方调研表。
+- 起一次 `lceda-pro` 子进程本身要 0.9–1.4 s（`--help` 0.93、`doctor` 0.87、`mode query` 0.90、`session list` 1.22–1.39 s）。同样的 `session.list`、`mode.query` 经常驻的官方 `--mcp stdio`（`lceda-pro.call`）只要 0.06–0.07 s。
+- 官方 `help` 写明：`open` 打开的文件夹工程与编辑器双向同步，磁盘改动自动重载，编辑器保存自动落盘。实测会话开着时删掉工程目录，删除本身成功，约 2 s 后原路径出现一个 389,120 B 的 SQLite 文件，`session close` 或 `session abort` 都一样，编辑器服务一直占着它（`WinError 32`）。宿主 `promote_workcopy`、`discard_workcopy` 都会删工作副本，所以会话跨调用开着是有代价的。
+- 会话开着时工程目录不能重命名，里面的文件可以；关掉会话后这个限制还会持续一阵。
+
+**取舍**
+
+- 默认只在一次调用内共用会话：`open_workcopy` 的目标探测、读、检查、导出、渲染用同一个会话，调用结束时关掉，和原来一样不留到调用之外，所以宿主在调用之间删副本不受影响。
+- 跨调用保留改为显式打开：`NEXTEDA_EDA_WARM_IDLE_SECS=<秒>`（不设或 `0` 为关）。打开后空闲超过这个时间由后台检查关掉（检查周期为它的一半，0.2–10 s），服务退出时也关。只有宿主保证删副本之前先让插件关会话时才该打开；这需要宿主配合（例如删副本前调一个释放会话的工具），本 PR 不改宿主，留给主会话定。经宿主拉起时（#273），插件进程的环境变量只有 MCP 官方 SDK 的白名单，这个变量传不进来，所以宿主下总是默认行为；单独运行 `nexteda-eda-jlceda mcp` 时才能打开。租约目录用系统临时目录，Windows 上白名单里有 `TEMP`，其他平台没有 `TMPDIR` 时落在 `/tmp`。
+- 每次复用之前核对：是同一个工作副本；副本文件清单和会话打开时一样（编辑器打开时会按自己的格式重写文件，这种会话第一次用完就换掉）；`session list` 里它仍是 `origin:"cli"`、同一 ID、renderId 和路径。任一不符就关掉重开。`ensure_closed` 只放过这一个会话，别的会话（包括用户窗口）开着这个副本照旧拒绝。
+- 改图前先关掉共用的会话，并在这次调用里停用共用：改图、写后重开回读各用一个新会话，和原来一样。调用里出错的会话不再复用，当场关掉。
+- 每个共用会话有一个租约文件，放在系统临时目录 `nexteda-eda-jlceda/leases/<CLI 路径摘要>/` 下，先写临时名再改名，持有期间加文件锁。服务崩溃后锁自动释放；下一个服务在打开工作副本之前（`ensure_closed` 之前，否则副本看起来被占用）清理能加上锁的租约：编辑器仍把这个会话列为我们开的就关掉，列成别人的（如 `origin:"user"`）或读不懂的租约就留下并报出来，不动。
+- 没采用：每次复用前比较空闲时间（空闲只关乎占用资源，不关乎会话里的内容，由后台检查负责）；调用结束时再查一次文件清单（打开时的清单一直保留，下次复用时一比就知道）。
+
+**代码**：`src/warm.rs`（会话共用、租约、孤儿清理）；`src/mcp.rs`（每次调用借出、交回或关闭会话，后台空闲检查，退出时关闭）；`src/project.rs`（`on_project` 按需走共用会话，`ensure_closed` 只放过自己的会话，`open_workcopy` 先清孤儿租约）；`src/actions.rs`（改图前停用共用）；`src/session.rs` 的租约结构移到 `warm.rs`。
+
+**测试**（mock CLI 现在记录会话的开、关和每次 `invoke` 所在的会话，可以模拟用户窗口、会话被外部关掉、打开时改写文件、打开成可见窗口、某个动作失败）
+
+- `by_default_a_call_shares_one_session_and_closes_it`：不设和设成 `0` 时，一次 `read_board` 只开一个会话，目标探测和读都在里面，调用结束就关，没有留下租约。
+- `read_only_calls_share_one_session_and_edits_get_their_own`：保留时，两次读和一次渲染共用一个会话；改图的顺序是旧会话里做改前读 → 关掉 → 新会话改图 → 关掉 → 又一个新会话回读 → 关掉；之后的读再开新会话；服务退出时关掉，租约清空。
+- `a_kept_session_is_replaced_when_it_may_not_show_the_workcopy`：换了工作副本（文件名和内容都相同，只有路径不同）、副本文件变了、会话被外部关掉，都换新会话；用户窗口开着同一副本时拒绝，两个窗口都不动，用户关掉后接着复用；调用失败后会话不留；打开时被编辑器改写文件的会话用完就换，第二次起稳定复用；打开成可见窗口时当场关掉并报错。
+- `an_idle_kept_session_is_closed_without_another_call`：空闲 2 s 后，不再有调用也会被关掉，租约清空。
+- `the_next_server_closes_sessions_left_by_a_dead_one_and_only_those`：杀掉服务（不走退出清理）后，下一个服务第一次读同一副本前就把遗留会话关了；活着的服务的会话不动；遗留会话被列成用户的时，会话和租约都留下。
+- 单测：`warm::tests` 3 项（租约字段核对、持有期间别人锁不上、设置的解析与拒绝非法值），`project::tests::only_the_kept_session_may_stay_open_on_the_workcopy`。
+- `by_default_a_call_shares_one_session_and_closes_it` 另测：调用结束时关不掉会话，这次调用报 `session cleanup failed`，租约留下；下一次调用先把它关掉再继续。
+
+**变异对照**：临时去掉一处检查，重新编译，跑对应测试，再改回；18 处里 17 处被测试抓到。
+
+| 去掉的检查 | 失败的测试 |
+| --- | --- |
+| `ensure_closed` 放过自己的会话 | `project::tests::only_the_kept_session_may_stay_open_on_the_workcopy` |
+| 只放过和租约完全一致的那一行（改成有租约就全放过） | 同上 |
+| 复用要求同一工作副本 | `a_kept_session_is_replaced_when_it_may_not_show_the_workcopy`、`the_next_server_closes_sessions_left_by_a_dead_one_and_only_those` |
+| 复用要求文件清单没变 | `a_kept_session_is_replaced_when_it_may_not_show_the_workcopy` |
+| 复用要求 `session list` 里仍列着它 | 同上 |
+| 改图前停用共用 | `read_only_calls_share_one_session_and_edits_get_their_own` |
+| 调用失败时关掉会话 | `a_kept_session_is_replaced_when_it_may_not_show_the_workcopy` |
+| 打开的会话必须是无头的、路径一致 | 同上 |
+| 关会话前核对它仍是我们开的 | `the_next_server_closes_sessions_left_by_a_dead_one_and_only_those` |
+| 打开工作副本前清孤儿租约 | 同上，以及 `by_default_a_call_shares_one_session_and_closes_it` |
+| 后台按空闲关会话 | `an_idle_kept_session_is_closed_without_another_call` |
+| 服务退出时关会话 | `read_only_calls_share_one_session_and_edits_get_their_own`、`the_next_server_closes_sessions_left_by_a_dead_one_and_only_those` |
+| 调用结束交回会话 | 4 个保留会话的测试 |
+| 不保留时调用结束就关 | `by_default_a_call_shares_one_session_and_closes_it` |
+| 关不掉时让调用失败 | 同上 |
+| `0` 表示不保留 | `warm::tests::idle_setting_defaults_turns_off_and_rejects_junk` |
+| 租约文件加锁 | `warm::tests::a_lease_stays_locked_until_its_owner_lets_go` |
+| 清孤儿时跳过锁不上的租约（活着的服务的） | **没抓到**：Windows 的文件锁是强制的，不检查也读不了别人锁着的租约，只会报「unreadable lease」并留下，结果一样。Linux 的文件锁是建议性的，这一处在那里才起作用；本机没法跑 Linux，未验证 |
+
+**真机**（Windows 11，`4.1.128.eafc08c8` 半离线）
+
+- 大板读取（手动，见 `docs/VERIFICATION.md`）：同一个 MCP 服务连续 3 次 `jlceda_read_board`，改动前 50.7 / 54.4 / 56.1 s；默认（一次调用共用一个会话）44.1 / 44.5 / 51.6 s；`NEXTEDA_EDA_WARM_IDLE_SECS=120` 时 44.0 / 22.2 / 23.7 s，服务退出用了 3.4 s（关会话）。三种方式读到的都是 294 器件、74 网络；跑完 `session list` 里没有打开的会话。这块板上 `jlceda_check_design` 报 `insufficient DRC position or identity`（改动前后一样），留给 PR 4 的检查报告一起处理。
+- `live_mcp_runs_every_tool_on_a_host_style_workcopy`（默认设置）通过，用时 309.00 s（PR #266 时 371.71 s）。夹具工程唯一命名，测后已删除，`D:\LCEDA\projects` 下其它目录前后一致；测完 `session list` 共 42 个会话，都是 CLI 开的、都已关闭，没有用户窗口，这才用 `lceda-pro stop` 停掉这次拉起的服务。

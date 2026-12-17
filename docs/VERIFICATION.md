@@ -51,6 +51,8 @@ cargo test --locked -p nexteda-eda-jlceda --test api_drift current_api_matches_t
 - 比基线新的版本，每个 MCP 服务进程第一次连接要跑一遍完整静态 API 比对，之后同一进程内复用结果。比对先走单个官方 `lceda-pro --mcp stdio` 服务，出错再逐次起 CLI；`4.1.128.eafc08c8` 上第一次 `jlceda_probe` 15.71 s（原来逐次 CLI 比对 64.8 s），第二次 2.92 s，6 个能力域全部 `available`（#232）。
 - 按能力域门控的离线测试（mock CLI，不需要嘉立创）：`cargo test --locked -p nexteda-eda-jlceda --test api_drift`、`cargo test --locked -p nexteda-eda-jlceda --test mcp_server a_degraded`、`cargo test --locked -p nexteda-eda-jlceda --lib drift`。
 - 宿主运行目录交接（mock CLI，不需要嘉立创）：`cargo test --locked -p nexteda-eda-jlceda --test mcp_server the_host_run_dir`、`cargo test --locked -p nexteda-eda-jlceda --lib output`（#232）。
+- 会话共用与租约（mock CLI，不需要嘉立创，#232 PR 2）：`cargo test --locked -p nexteda-eda-jlceda --test mcp_server session`（5 项：默认一次调用一个会话、保留时的复用与改图换会话、各种换会话条件、空闲回收、崩溃后的孤儿清理）、`cargo test --locked -p nexteda-eda-jlceda --lib warm`。
+- 大板读取耗时（手动，未入夹具）：把官方 4 层参考板 `rev3-4layer` 复制进临时目录的宿主式 `.nexteda/workcopy/run-1/hardware/rev3/`，起 `nexteda-eda-jlceda mcp --cli <lceda-pro>`，同一服务里连续调 3 次 `jlceda_read_board`；设 `NEXTEDA_EDA_WARM_IDLE_SECS=120` 再跑一遍对比跨调用保留。2026-12-17 本机：改动前 50.7 / 54.4 / 56.1 s，默认 44.1 / 44.5 / 51.6 s，保留 44.0 / 22.2 / 23.7 s；退出后 `session list` 没有打开的会话。
 
 - 临时工程统一使用 `nexteda-` 前缀并在测试后自动清理，绝不触碰用户真实工程。
 

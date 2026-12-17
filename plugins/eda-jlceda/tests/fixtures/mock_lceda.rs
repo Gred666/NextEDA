@@ -1,6 +1,8 @@
 // Stand-in for the official `lceda-pro` CLI, compiled by the tests with `rustc`.
 // Placeholders: __BUILD__ (CLI build), __RESP__ (doc answers as CLI envelopes, one file per argv),
-// __LOG__ (one line per process: `<argv0>|<action>`), __MODE__ (file with space-separated switches).
+// __LOG__ (one line per process: `<argv0>|<action>`), __MODE__ (file with space-separated switches),
+// __SESSIONS__ (one editor session per line: `id\trenderId\torigin\tstatus\tpath`) and
+// __EVENTS__ (one line per invoke, open or close: `<action>|<session>`).
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -17,6 +19,28 @@ fn field(line: &str, key: &str) -> Option<String> {
 
 fn escape(text: &str) -> String {
     text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
+}
+
+fn sessions() -> Vec<Vec<String>> {
+    fs::read_to_string(r"__SESSIONS__")
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.split('\t').map(str::to_owned).collect())
+        .collect()
+}
+
+fn save(rows: &[Vec<String>]) {
+    let text: String = rows.iter().map(|r| r.join("\t") + "\n").collect();
+    fs::write(r"__SESSIONS__", text).unwrap();
+}
+
+fn event(line: &str) {
+    let mut events = OpenOptions::new().create(true).append(true).open(r"__EVENTS__").unwrap();
+    writeln!(events, "{line}").unwrap();
+}
+
+fn is_open(id: &str) -> bool {
+    sessions().iter().any(|r| r[0] == id && r[3] == "open")
 }
 
 fn doc_answer(argv: &[String]) -> String {
@@ -103,6 +127,21 @@ fn main() {
     let mut log = OpenOptions::new().create(true).append(true).open(r"__LOG__").unwrap();
     writeln!(log, "{}|{action}", args.first().cloned().unwrap_or_default()).unwrap();
     let ok = |value: &str| println!("{{\"ok\":true,\"value\":{value}}}");
+    let fail = |code: &str| -> ! {
+        println!("{{\"ok\":false,\"error\":{{\"code\":\"{code}\",\"message\":\"mock\"}}}}");
+        std::process::exit(1)
+    };
+    let flag = |name: &str| args.iter().position(|a| a == name).map(|i| args[i + 1].clone());
+    if !action.is_empty() {
+        let session = flag("--session").unwrap_or_default();
+        event(&format!("{action}|{session}"));
+        if !is_open(&session) {
+            fail("SESSION_NOT_FOUND");
+        }
+        if mode.contains(&format!("fail_{action}")) {
+            fail("EXECUTION_ERROR");
+        }
+    }
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["--help"] => println!("\r\nJLCEDA Pro __BUILD__"),
         ["--mcp", "stdio"] => mcp(&mode),
@@ -115,16 +154,46 @@ fn main() {
         }
         ["doctor"] => ok(r#"{"connected":true,"versionMatch":true,"bridgeVersion":"__BUILD__","endpoint":"mock"}"#),
         ["mode", "query"] => ok(r#"{"mode":"HALF_OFFLINE"}"#),
-        ["session", "list"] => ok("[]"),
-        ["session", "close", ..] => ok(r#"{"sessionId":"s1","status":"closed"}"#),
+        ["session", "list"] => {
+            let rows: Vec<String> = sessions()
+                .iter()
+                .map(|r| format!("{{\"sessionId\":\"{}\",\"renderId\":{},\"origin\":\"{}\",\"status\":\"{}\",\"path\":\"{}\"}}", r[0], r[1], r[2], r[3], escape(&r[4])))
+                .collect();
+            ok(&format!("[{}]", rows.join(",")));
+        }
+        ["session", "close", ..] => {
+            if mode.contains("fail_close") {
+                fail("EXECUTION_ERROR");
+            }
+            let id = flag("--session").unwrap_or_default();
+            let mut rows = sessions();
+            let Some(row) = rows.iter_mut().find(|r| r[0] == id && r[3] == "open") else {
+                fail("SESSION_NOT_FOUND")
+            };
+            row[3] = "closed".into();
+            save(&rows);
+            event(&format!("close|{id}"));
+            ok(&format!("{{\"sessionId\":\"{id}\",\"status\":\"closed\"}}"));
+        }
         ["open", ..] => {
-            let path = args.iter().skip_while(|a| *a != "--path").nth(1).cloned().unwrap_or_default();
-            ok(&format!("{{\"sessionId\":\"s1\",\"renderId\":1,\"headless\":true,\"path\":\"{}\"}}", escape(&path)));
+            let path = flag("--path").unwrap_or_default();
+            let mut rows = sessions();
+            let n = rows.len() + 1;
+            rows.push(vec![format!("s{n}"), n.to_string(), "cli".into(), "open".into(), path.clone()]);
+            save(&rows);
+            event(&format!("open|s{n}"));
+            // The real editor rewrites some project files in its own format on open.
+            if mode.contains("save_on_open") {
+                fs::write(&path, "{\"saved\":true}").unwrap();
+            }
+            let headless = !mode.contains("visible");
+            ok(&format!("{{\"sessionId\":\"s{n}\",\"renderId\":{n},\"headless\":{headless},\"path\":\"{}\"}}", escape(&path)));
         }
         ["invoke", ..] if action == "target" => ok(r#"{"projectId":"p1","board":"Board1","page":"pg1","pcb":"pcb1","schematic":"sch1","schematicName":"Schematic1","pageName":"Page1"}"#),
         // "<svg></svg>"; the empty board has no outline, so no PCB PDF.
         ["invoke", ..] if action == "render" => ok(r#"{"schematicSvg":{"base64":"PHN2Zz48L3N2Zz4=","size":11},"pcbPdfError":"no board outline"}"#),
-        ["invoke", ..] if action == "read" => ok(r#"{"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}}"#),
+        // Reads back the empty board unchanged, so an edit of it verifies.
+        ["invoke", ..] if action == "read" || action == "edit" => ok(r#"{"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}}"#),
         _ => {
             println!(r#"{{"ok":false,"error":{{"code":"EXECUTION_ERROR","message":"not mocked"}}}}"#);
             std::process::exit(1);

@@ -50,6 +50,10 @@ pub struct Adapter {
     pub(crate) build: String,
     pub(crate) endpoint: String,
     compatibility: CompatibilityStatus,
+    /// A session kept open between calls (MCP server only, see `warm`).
+    pub(crate) warm: Option<crate::warm::Warm>,
+    /// Non-writing steps share one session (MCP server only, see `warm`).
+    pub(crate) reuse_sessions: bool,
 }
 
 fn discover(explicit: Option<&Path>) -> Result<PathBuf> {
@@ -279,6 +283,8 @@ impl Adapter {
             compatibility: CompatibilityStatus::ExactMatch {
                 build: String::new(),
             },
+            warm: None,
+            reuse_sessions: false,
         };
         let header = cli.cli_header()?;
         cli.build = version(&header)?.to_owned();
@@ -302,10 +308,17 @@ impl Adapter {
             compatibility: CompatibilityStatus::ExactMatch {
                 build: String::new(),
             },
+            warm: None,
+            reuse_sessions: false,
         };
         let header = cli.cli_header()?;
         cli.build = version(&header)?.to_owned();
         Ok((cli, header))
+    }
+
+    /// Enough of a connection to list and close sessions: no editor probe or API comparison.
+    pub(crate) fn for_cleanup(executable: Option<&Path>) -> Result<Self> {
+        Ok(Self::open_cli_ephemeral(executable)?.0)
     }
 
     /// Connect for host-managed Layer 2 MCP sessions without creating duplicate `adapter.lock`
@@ -699,6 +712,8 @@ mod tests {
             compatibility: CompatibilityStatus::ExactMatch {
                 build: String::new(),
             },
+            warm: None,
+            reuse_sessions: false,
         };
         let result = adapter.raw(
             &["--ignored", "--exact", "process::tests::slow_fixture"],
