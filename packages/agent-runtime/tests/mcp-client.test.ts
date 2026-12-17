@@ -211,11 +211,9 @@ describe("StdioMcpClient host confirmations (MCP elicitation)", () => {
   it("tells the handler when the host withdraws the question, and the policy passes it to the card", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-mcp-confirm-"));
     let cardSignal: AbortSignal | undefined;
-    let asked = 0;
     const policy = new PolicyEngine({
       approvalHandler: (_card, options) =>
         new Promise((resolve) => {
-          if (++asked === 1) return resolve({ approved: true }); // the id-0 warm-up below
           cardSignal = options?.signal;
           options?.signal?.addEventListener("abort", () => resolve({ approved: false, reason: "withdrawn" }));
         }),
@@ -227,14 +225,38 @@ describe("StdioMcpClient host confirmations (MCP elicitation)", () => {
     );
     try {
       await client.listTools();
-      // The SDK's cancellation handler ignores request id 0 (`if (!requestId) return`), so spend the first
-      // elicitation on an ordinary call; the withdrawn one then has id 1.
-      await client.callTool("workspace_promote_workcopy", {}).catch(() => {});
+      // This is the server's first question, request id 0, which the SDK's own cancellation handler skips.
       const res = await client.callTool("workspace_promote_workcopy", { withdrawAfterMs: 150 });
       expect(res).toMatchObject({ isError: true, text: "not written: the question was withdrawn" });
       expect(cardSignal?.aborted).toBe(true);
     } finally {
       await client.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("aborts open questions when the connection closes", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-mcp-confirm-"));
+    let seenSignal: AbortSignal | undefined;
+    const client = await StdioMcpClient.connect(
+      { command: process.execPath, args: [writeConfirmingServer(dir)] },
+      undefined,
+      {
+        onConfirmationRequest: (_request, context) => {
+          seenSignal = context.signal;
+          return new Promise<boolean>(() => {});
+        },
+      },
+    );
+    try {
+      await client.listTools();
+      const pending = client.callTool("workspace_promote_workcopy", {}).catch(() => undefined);
+      await vi.waitFor(() => expect(seenSignal).toBeDefined());
+      expect(seenSignal?.aborted).toBe(false);
+      await client.close();
+      await vi.waitFor(() => expect(seenSignal?.aborted).toBe(true));
+      await pending;
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });

@@ -72,6 +72,15 @@ describe("workerLaunch", () => {
     expect(viaEnv.config).toMatchObject({ projectDir: "D:/other", readonly: true });
   });
 
+  it("宿主等人回答的秒数可以用环境变量调短，不是正整数就不用", () => {
+    const host = { bin: "D:/h.exe" };
+    const open = { dir: "D:/proj", trusted: true };
+    const secs = (v: string) =>
+      workerLaunch({ NEXTEDA_HOST_REVIEW_TIMEOUT_SECS: v }, DEFAULT_SETTINGS, {}, open, host).config.host;
+    expect(secs("2")).toEqual({ bin: "D:/h.exe", reviewTimeoutSecs: 2 });
+    for (const bad of ["0", "-1", "1.5", "abc", ""]) expect(secs(bad)).toEqual(host);
+  });
+
   it("密钥只进环境不进配置，且压过继承来的同名环境变量", () => {
     const { config, env } = launch({ ANTHROPIC_API_KEY: "old-from-shell" }, DEFAULT_SETTINGS, {
       anthropic: "sk-saved-123",

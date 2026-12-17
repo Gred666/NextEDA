@@ -160,3 +160,8 @@ Worker 崩溃的状态走 IPC，消息走端口并按帧合并，两条路没有
 做法分两头。测试：`host.spec.ts` 的 `andWaitForRestart` 在动作前用 `window.nexteda.agent.onState` 记下页面收到的状态，等看到「正在启动」之后又回到「就绪」再往下走。产品：状态走 IPC、端口多绕一道 `window.postMessage`，「就绪」常比新端口先到；`agent-connection.ts` 在状态离开「就绪」时作废旧端口，「就绪」到了、新端口没到时先存着要发的话，端口一到再交；监督者每发一次「就绪」紧跟着交一个端口，按次数对不上的是被换掉的进程迟到的端口，关掉不用。`chat-state.ts` 在「正在启动」时把在跑的一轮标失败、开着的决策卡标失效，不再一直转圈。
 
 `settings.spec.ts` 的 `saveAndWaitForRestart` 先等设置对话框关掉（保存的 IPC 已返回）再看 pid，没碰上过，暂时没改。
+
+## Windows CI 上冷启动宿主很慢，`expect` 默认的 5 秒不够（2026-12-17）
+
+#274 第一次 CI 里 `host.spec.ts` 两条用例在 Windows 上失败（本机 2 到 3 秒、CI 上 36 秒）：新编出来的 `nexteda-host.exe` 首次运行要过杀毒扫描，加上冷启动，随后的工具调用、决策卡出现都超过 `expect` 默认的 5 s。做法：`playwright.config.ts` 的 `expect.timeout` 设成 15 s，`host.spec.ts` 单条 90 s，失败时 `afterEach` 先把应用关掉（否则清理目录又超时，掩盖真正的失败点）并把对话栏文字打到日志。排查方法：测试失败时把页面上的文字打进 CI 日志，比猜准。
+)
