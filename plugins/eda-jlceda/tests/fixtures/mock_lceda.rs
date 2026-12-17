@@ -162,6 +162,9 @@ fn main() {
             ok(&format!("[{}]", rows.join(",")));
         }
         ["session", "close", ..] => {
+            if mode.contains("fail_close") {
+                fail("EXECUTION_ERROR");
+            }
             let id = flag("--session").unwrap_or_default();
             let mut rows = sessions();
             let Some(row) = rows.iter_mut().find(|r| r[0] == id && r[3] == "open") else {

@@ -1527,6 +1527,31 @@ fn by_default_a_call_shares_one_session_and_closes_it() -> Result<()> {
         assert_eq!(leases(&temp)?, 0);
         client.shutdown()?;
     }
+
+    // A session that cannot be closed fails the call and leaves its lease for the next one.
+    let mut client = McpClient::spawn_in(Some(&mock.exe), Some(&temp), &[])?;
+    client.init()?;
+    mock.set_mode("fail_close")?;
+    let resp = read_board(&mut client, &manifest)?;
+    assert_eq!(resp["result"]["isError"], true, "{resp}");
+    assert!(
+        resp.to_string().contains("session cleanup failed"),
+        "{resp}"
+    );
+    let stuck = mock.open_sessions()?;
+    assert_eq!((stuck.len(), leases(&temp)?), (1, 1));
+    mock.set_mode("")?;
+    tool_ok(
+        &mut client,
+        "jlceda_read_board",
+        json!({ "workcopyManifest": manifest }),
+    )?;
+    assert!(
+        mock.open_sessions()?.is_empty(),
+        "the next call closed {stuck:?}"
+    );
+    assert_eq!(leases(&temp)?, 0);
+    client.shutdown()?;
     Ok(())
 }
 
