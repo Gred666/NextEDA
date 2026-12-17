@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import type { AppInfo } from "../shared/bridge";
 import styles from "./App.module.css";
+import { Board } from "./board/Board";
 import { ChatPane } from "./chat/ChatPane";
 import { useAgentChat } from "./chat/useAgentChat";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Mark } from "./Mark";
 import { ProjectBar } from "./project/ProjectBar";
+import { useProject } from "./project/useProject";
 import { TitleBar, ViewTabs } from "./shell/TitleBar";
 
 type BoardSection = "overview" | "timeline" | "plugins";
@@ -15,29 +17,19 @@ const SECTIONS = [
   ["plugins", "三层插件"],
 ] as const;
 
-const BOARD_CARDS = [
-  {
-    title: "目标、用途与硬条件",
-    detail: "尚未打开项目目录。打开开放项目文件夹后，此处直接读取 project.md。",
-  },
-  {
-    title: "待拍板决策取舍卡",
-    detail: "涉及原生 EDA 写入、联网外发、删改原件或下单付款时，在此呈交清晰取舍。",
-  },
-  {
-    title: "原生工程改动对照",
-    detail: "所有原生改板先在 .nexteda/workcopy/ 隔离执行并重开回读对账。",
-  },
-  {
-    title: "证据与实测状态",
-    detail: "严格区分实测、原生工具、手册原页、用户确认、模型推断与未验证项。",
-  },
-] as const;
-
 export function App() {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [section, setSection] = useState<BoardSection>("overview");
   const chat = useAgentChat();
+  const projectState = useProject();
+  const project = projectState.project ?? { dir: null, trusted: false };
+  const pendingDecisions = chat.state.items.reduce(
+    (n, item) =>
+      item.kind === "agent"
+        ? n + item.parts.filter((p) => p.type === "decision" && p.state === "pending").length
+        : n,
+    0,
+  );
 
   useEffect(() => {
     let alive = true;
@@ -80,16 +72,14 @@ export function App() {
               <p className={styles.subtitle}>
                 当前视图：{SECTIONS.find(([k]) => k === section)?.[1]} · 无全局 IR，开放项目目录即真源
               </p>
-              <ProjectBar />
+              <ProjectBar {...projectState} />
             </div>
-            <div className={styles.grid}>
-              {BOARD_CARDS.map((card) => (
-                <article key={card.title} className={styles.card}>
-                  <h2 className={styles.cardTitle}>{card.title}</h2>
-                  <p className={styles.cardBody}>{card.detail}</p>
-                </article>
-              ))}
-            </div>
+            <Board
+              hasProject={project.dir !== null}
+              host={host}
+              board={chat.state.board}
+              pendingDecisions={pendingDecisions}
+            />
           </ErrorBoundary>
         </main>
 

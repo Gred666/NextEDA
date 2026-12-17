@@ -81,6 +81,13 @@ describe("workerLaunch", () => {
     for (const bad of ["0", "-1", "1.5", "abc", ""]) expect(secs(bad)).toEqual(host);
   });
 
+  it("看板核对间隔可以用环境变量调，不是正整数就不用", () => {
+    const poll = (v: string) =>
+      workerLaunch({ NEXTEDA_BOARD_POLL_MS: v }, DEFAULT_SETTINGS, {}).config.boardPollMs;
+    expect(poll("500")).toBe(500);
+    for (const bad of ["0", "-5", "1.5", "x", ""]) expect(poll(bad)).toBeUndefined();
+  });
+
   it("密钥只进环境不进配置，且压过继承来的同名环境变量", () => {
     const { config, env } = launch({ ANTHROPIC_API_KEY: "old-from-shell" }, DEFAULT_SETTINGS, {
       anthropic: "sk-saved-123",

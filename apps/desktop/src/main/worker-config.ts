@@ -32,6 +32,9 @@ export function workerLaunch(
       ...(baseUrl ? { baseUrl } : {}),
       ...(projectDir ? { projectDir } : {}),
       readonly: !projectDir || !trusted,
+      ...(positiveInt(processEnv.NEXTEDA_BOARD_POLL_MS)
+        ? { boardPollMs: positiveInt(processEnv.NEXTEDA_BOARD_POLL_MS) }
+        : {}),
       ...(projectDir && host
         ? { host: withReviewTimeout(host, processEnv.NEXTEDA_HOST_REVIEW_TIMEOUT_SECS) }
         : {}),
@@ -40,8 +43,13 @@ export function workerLaunch(
   };
 }
 
+const positiveInt = (raw: string | undefined): number | undefined => {
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : undefined;
+};
+
 /** `NEXTEDA_HOST_REVIEW_TIMEOUT_SECS`：宿主等人回答的秒数，测试里调短；不是正整数就不用 */
 function withReviewTimeout(host: HostLocation, raw: string | undefined): NonNullable<WorkerConfig["host"]> {
-  const secs = Number(raw);
-  return Number.isInteger(secs) && secs > 0 ? { ...host, reviewTimeoutSecs: secs } : host;
+  const secs = positiveInt(raw);
+  return secs ? { ...host, reviewTimeoutSecs: secs } : host;
 }
