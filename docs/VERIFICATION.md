@@ -11,7 +11,7 @@ cargo test --locked
 cargo run --locked --quiet -p nexteda-host -- --version
 cargo run --locked --quiet -p nexteda-host -- plugins plugins
 # 跨进程标准 MCP stdio 服务（集成测试 mcp_stdio 会自动拉起真实二进制验证）：
-# nexteda-host mcp --project <dir> [--plugins plugins] [--readonly] [--review-timeout-secs <n>]
+# nexteda-host mcp --project <dir> [--plugins plugins] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>]
 # 转正、收回交接权、钉住工具的人工确认（#243）新旧两条协议路径都在 mcp_stdio 里跑：
 cargo test --locked -p nexteda-host --test mcp_stdio promote
 cargo test --locked -p nexteda-host --test mcp_stdio need_the_human
@@ -22,6 +22,10 @@ cargo test --locked -p nexteda-host --test mcp_stdio run_files
 cargo test --locked -p nexteda-host --lib plugin_process
 # 进程插件入口解析与 Node --permission 授权（PATH 上要有 node 22.13+，没有就跳过）：
 cargo test --locked -p nexteda-host --lib plugin_launch
+# 宿主拉起并代理进程插件：钉住门控、转发与运行目录、崩溃重启、取消、超时、旧 Node 拒绝（PATH 上要有 node 22.13+，没有就跳过；Node 25 前测试自己设 NEXTEDA_ALLOW_NODE_NETWORK=1）：
+cargo test --locked -p nexteda-host --test mcp_stdio -- proxies cancels refuses_network
+# 经宿主代理真实调用 eda-jlceda（要本机嘉立创 CLI，先 cargo build -p nexteda-eda-jlceda）：
+cargo test --locked -p nexteda-host --test mcp_stdio live_eda -- --ignored --nocapture
 node --test plugins/eda-jlceda/tests/single_units.cjs
 ```
 
