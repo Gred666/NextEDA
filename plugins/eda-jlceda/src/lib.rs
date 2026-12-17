@@ -16,6 +16,7 @@ mod session;
 pub mod types;
 #[cfg(test)]
 mod virtual_open;
+mod warm;
 
 pub use actions::{Change, Endpoint};
 pub use capability::{Capability, CapabilityState};

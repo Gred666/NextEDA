@@ -189,6 +189,8 @@ impl Adapter {
     ) -> Result<(Project, Value)> {
         self.require(&[Capability::SchematicWrite])?;
         let args = prepare(&project.target, changes)?;
+        // The edit and its readback each get a session of their own, as without reuse.
+        self.end_reuse()?;
         let op = uuid::Uuid::new_v4().to_string();
         self.record(
             json!({"event":"beginEdit","op":op,"manifest":project.manifest,"changes":changes}),
