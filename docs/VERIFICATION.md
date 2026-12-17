@@ -86,7 +86,7 @@ bash .github/scripts/check-pr.sh paths origin/main HEAD <分支名> [标签CSV]
 ## 六、原理图审查引擎（`ci-core` 的 `review-schematic` 任务）
 
 ```powershell
-node --test "plugins/review-schematic/tests/*.test.mjs" "plugins/review-schematic/tools/*.test.mjs"
+node --test "plugins/review-schematic/tests/*.test.mjs" "plugins/review-schematic/tools/*.test.mjs" "plugins/review-schematic/mcp/*.test.mjs"
 node plugins/review-schematic/tools/verify-upstream.mjs
 ```
 
@@ -94,6 +94,7 @@ node plugins/review-schematic/tools/verify-upstream.mjs
 - 第二条命令离线核对「上游 `9484359` + `patches/*.patch` = 目录里的文件」，没有放联网的版本进 CI（理由见 [PATCHES.md](../plugins/review-schematic/PATCHES.md)）。升级上游或改补丁时手动跑联网版：`node plugins/review-schematic/tools/verify-upstream.mjs --online`。
 - 上游 `9484359` 的 `tests/rules.test.mjs` 语法错误（缺三处 `});`），原样 `node --test` 一项都跑不起来；补丁 0001 修复，修后上游 91 项全过（其中 8 项是 cli / 采集器测试，补丁 0002 随采集器一并删除）。
 - 变异对照：去掉任一处补丁的代码，对应测试都失败（记录见 PR #241）。
+- `mcp/*.test.mjs` 4 项在宿主给本插件的同一组 `--permission` 授权下拉起 MCP 入口（Node 低于 22.13 时跳过）：协议、只写本次运行目录、各种不该用的运行目录和输入被拒；同一授权下写运行目录以外、起子进程被拒，联网被拒只在 Node 25 起断言（Node 24 上记一条诊断）。
 
 ### 官方 4 层参考板（手动，未入夹具）
 

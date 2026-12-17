@@ -14,6 +14,7 @@
     "assets/report.css",
     "assets/report.js",
     "mcp/server.mjs",
+    "mcp/server.test.mjs",
     "patches/0001-repair-upstream-test-syntax.patch",
     "patches/0002-remove-bridge-cli-live-collectors.patch",
     "patches/0003-engine-version-constant.patch",
@@ -45,7 +46,7 @@
     "tools/verify-upstream.mjs",
     "tools/verify.test.mjs"
   ],
-  "contentSha256": "6e6ffc4fedcf2625234e454fab155d9b3ae3c9b877695044bed7def0f2b0bb09",
+  "contentSha256": "5c8592ff527f96fde05ddfcc4d92e0163169198f6385be4af8414df87013f8c9",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",
