@@ -1312,13 +1312,18 @@ fn live_mcp_applies_a_batch_past_the_old_m0_limits() -> Result<()> {
     })
 }
 
-/// `<root>/<folder>/board.eprj3`, an otherwise empty workcopy; returns the manifest path.
-fn mock_workcopy(root: &Path, folder: &str) -> Result<String> {
-    let dir = root.join(folder);
+/// `<root>/.nexteda/workcopy/<run>/board.eprj3`, an otherwise empty host-style workcopy (the
+/// plugin opens nothing else, #279); returns the manifest path.
+fn mock_workcopy(root: &Path, run: &str) -> Result<String> {
+    let dir = mock_workcopy_dir(root, run);
     std::fs::create_dir_all(&dir)?;
     let manifest = dir.join("board.eprj3");
     std::fs::write(&manifest, b"{}")?;
     Ok(manifest.to_string_lossy().into_owned())
+}
+
+fn mock_workcopy_dir(root: &Path, run: &str) -> PathBuf {
+    root.join(".nexteda").join("workcopy").join(run)
 }
 
 /// Session leases a server left under the temporary directory it was given.
@@ -1445,7 +1450,7 @@ fn a_kept_session_is_replaced_when_it_may_not_show_the_workcopy() -> Result<()> 
     ok(read_board(&mut client, &b)?)?;
     assert_eq!(mock.open_sessions()?, ["s2"], "another workcopy");
 
-    std::fs::write(root.join("b").join("notes.txt"), b"x")?;
+    std::fs::write(mock_workcopy_dir(&root, "b").join("notes.txt"), b"x")?;
     ok(read_board(&mut client, &b)?)?;
     assert_eq!(mock.open_sessions()?, ["s3"], "changed files");
 
