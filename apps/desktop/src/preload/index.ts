@@ -8,6 +8,7 @@ import {
   type WorkerState,
 } from "../shared/agent-protocol";
 import { APP_INFO_CHANNEL, type NextedaBridge } from "../shared/bridge";
+import { SETTINGS_GET_CHANNEL, SETTINGS_SAVE_CHANNEL } from "../shared/settings";
 
 // 预加载的 tsconfig 没有 dom 库；这里只用到 window.postMessage 一个函数
 interface PageWindow {
@@ -16,6 +17,10 @@ interface PageWindow {
 
 const bridge: NextedaBridge = {
   appInfo: () => ipcRenderer.invoke(APP_INFO_CHANNEL),
+  settings: {
+    get: () => ipcRenderer.invoke(SETTINGS_GET_CHANNEL),
+    save: (update) => ipcRenderer.invoke(SETTINGS_SAVE_CHANNEL, update),
+  },
   agent: {
     connect: () => ipcRenderer.send(AGENT_CONNECT_CHANNEL),
     restart: () => ipcRenderer.invoke(AGENT_RESTART_CHANNEL),

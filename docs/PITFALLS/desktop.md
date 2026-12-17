@@ -117,6 +117,18 @@ e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再
 
 `var(--text-base)`、`var(--text-xs)` 都不在 `tokens.css` 里，页面不报错，字号回落成继承值。新写样式只用 `tokens.css` 里有的名字（`--text-sm/md/lg/xl`）；可以 `grep -o "var(--[a-z-]*" | sort -u` 对一遍令牌表。
 
+## `safeStorage` 的同步接口已弃用；Linux 的 `basic_text` 等于明文（2026-12-16）
+
+Electron 45.6.1 的类型声明里 `encryptString` / `decryptString` / `isEncryptionAvailable` 都标了弃用（Electron 46 移除），要用 `encryptStringAsync` / `decryptStringAsync` / `isAsyncEncryptionAvailable`；`decryptStringAsync` 返回 `{ result, shouldReEncrypt }`，`shouldReEncrypt` 为真要重新加密写回。官方文档说明 Linux 在没有密码管理器、后端是 `basic_text` 时用写死的明文口令加密，所以 `isAsyncEncryptionAvailable()` 为真也不能信：还要看 `getSelectedStorageBackend()`，是 `basic_text` 就当不能加密。Windows 的 DPAPI 防其他用户，不防同一用户的其他应用，界面和文档都不能写成「绝对安全」。本机只在 Windows 上实测过加密保存和重开后读回（Linux、macOS 没测）。
+
+## 改完设置会重启 Worker，只看「助手就绪」会碰上重启前的旧状态（2026-12-16）
+
+e2e 在保存设置后立刻断言状态文字是「助手就绪」，断言在 Worker 换新之前就通过了，随后的发送被「启动中」吞掉（输入框里的话还在、没有发出）。做法：保存前记下 Worker 的 pid，等 pid 变了再等就绪（`settings.spec.ts` 的 `saveAndWaitForRestart`）。
+
+## 清理 Electron 用户数据目录要重试（2026-12-16）
+
+`app.close()` 返回后 Chromium 还占着 `declarative_performance_observer.db` 之类的文件，立刻删目录报 `EBUSY`。`fs.rm` 加 `maxRetries`、`retryDelay`。e2e 用 `--user-data-dir=<临时目录>` 隔离，才不会读到或改写开发机上自己的设置和密钥。
+
 ## 文字出完不等于这一轮结束，会话是一轮跑完才落盘的（2026-12-16）
 
 #268 的 CI（Windows）上「杀掉 Worker 后恢复对话」失败：重启后发给模型的请求里没有第一轮的话。原因是测试在流式文字出现后立刻杀 Worker，而运行时在一轮的模型调用跑完之后才把这一轮写进 `.nexteda/sessions`，CI 快，杀得比落盘早，本机慢所以碰不上（连跑 12 次都过）。这不是产品缺陷（崩溃时在跑的那一轮本来就不保存，界面上也标了失败），是测试没等结束：先等停止钮消失再杀。

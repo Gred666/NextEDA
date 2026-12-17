@@ -1,0 +1,55 @@
+import { describe, expect, it } from "vitest";
+import { explainModelError } from "./model-errors";
+
+const http = (status: number, message: string) => Object.assign(new Error(message), { status });
+
+describe("explainModelError", () => {
+  it("密钥被拒：说是哪家、指到设置", () => {
+    const r = explainModelError(http(401, "invalid x-api-key"), "anthropic", "m");
+    expect(r.message).toContain("Anthropic（Claude） 拒绝了这个密钥（HTTP 401）");
+    expect(r.message).toContain("invalid x-api-key");
+    expect(r.action).toBe("open-settings");
+    expect(explainModelError(http(403, "forbidden"), "openai", "m").message).toContain(
+      "OpenAI 拒绝了这个密钥",
+    );
+  });
+
+  it("余额不足：文字比状态码优先（Anthropic 用 400 加文字，OpenAI 用 429 加文字）", () => {
+    expect(
+      explainModelError(http(400, "Your credit balance is too low"), "anthropic", "m").message,
+    ).toContain("余额或额度不足");
+    expect(explainModelError(http(429, "You exceeded your current quota"), "openai", "m").message).toContain(
+      "余额或额度不足",
+    );
+    expect(explainModelError(http(402, "payment required"), "custom", "m").message).toContain(
+      "自定义兼容端点 的余额或额度不足",
+    );
+  });
+
+  it("普通 429 是请求太频繁", () => {
+    expect(explainModelError(http(429, "rate limit"), "gemini", "m").message).toContain("请求太频繁");
+  });
+
+  it("模型名不对：说出模型名", () => {
+    expect(explainModelError(http(404, "model not found"), "openai", "gpt-x").message).toContain(
+      "不认识模型「gpt-x」",
+    );
+    expect(explainModelError(http(400, "invalid model id"), "openai", "gpt-y").message).toContain("gpt-y");
+    expect(explainModelError(http(400, "messages: bad shape"), "openai", "m").action).toBeUndefined();
+  });
+
+  it("没配密钥、连不上", () => {
+    expect(
+      explainModelError(new Error('Missing API key for provider "anthropic".'), "anthropic", "m").message,
+    ).toContain("还没有设置 Anthropic（Claude） 的密钥");
+    const net = explainModelError(new Error("fetch failed: ECONNREFUSED 127.0.0.1:1"), "custom", "m");
+    expect(net.message).toContain("连不上");
+    expect(net.action).toBe("open-settings");
+  });
+
+  it("其他错误原样给，不带设置按钮", () => {
+    expect(explainModelError(http(500, "upstream exploded"), "anthropic", "m")).toEqual({
+      message: "upstream exploded",
+    });
+  });
+});

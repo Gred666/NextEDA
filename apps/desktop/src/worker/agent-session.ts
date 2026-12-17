@@ -24,6 +24,10 @@ export class AgentSession {
     private readonly send: SendToClients,
     /** 错误文字发给渲染进程前先过一遍：抹掉密钥 */
     private readonly redact: (text: string) => string,
+    /** 把错误翻成用户能照着做的话；不给就原样 */
+    private readonly explain: (err: unknown) => { message: string; action?: "open-settings" } = (err) => ({
+      message: err instanceof Error ? err.message : String(err),
+    }),
   ) {
     this.agent = makeAgent((event) => this.onAgentEvent(event));
   }
@@ -59,8 +63,14 @@ export class AgentSession {
       if (abort.signal.aborted) {
         this.send({ type: "turn/end", turnId, outcome: "aborted" });
       } else {
-        const text = err instanceof Error ? err.message : String(err);
-        this.send({ type: "turn/end", turnId, outcome: "failed", message: this.redact(text) });
+        const { message, action } = this.explain(err);
+        this.send({
+          type: "turn/end",
+          turnId,
+          outcome: "failed",
+          message: this.redact(message),
+          ...(action ? { action } : {}),
+        });
       }
     } finally {
       this.turn = null;

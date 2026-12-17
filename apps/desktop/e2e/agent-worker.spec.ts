@@ -27,6 +27,7 @@ async function launch(env: Record<string, string> = {}): Promise<{ app: Electron
       ANTHROPIC_API_KEY: API_KEY,
       NEXTEDA_BASE_URL: gateway.url,
       NEXTEDA_PROJECT_DIR: projectDir,
+      NEXTEDA_TRUST: "1",
       ...env,
     },
   });

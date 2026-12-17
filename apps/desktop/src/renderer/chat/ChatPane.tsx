@@ -1,21 +1,33 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ErrorBoundary } from "../ErrorBoundary";
-import { arrowUpward, stop } from "../icon/glyphs";
+import { arrowUpward, settings, stop } from "../icon/glyphs";
 import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
+import { SettingsDialog } from "../settings/SettingsDialog";
 import styles from "./Chat.module.css";
 import { type AgentPart, type ChatItem, type ChatState, canSend } from "./chat-state";
 import { useAgentChat } from "./useAgentChat";
 
 export function ChatPane() {
   const { state, send, cancel, restart } = useAgentChat();
+  const [settingsOpen, setSettingsOpen] = useState(false);
   return (
     <aside className={styles.pane} aria-label="主程团队对话">
       <ErrorBoundary>
         <header className={styles.header}>
           <h2 className={styles.title}>主程团队对话</h2>
           <WorkerStatus state={state} />
+          <button
+            type="button"
+            className={styles.iconButton}
+            aria-label="模型与密钥"
+            title="模型与密钥"
+            onClick={() => setSettingsOpen(true)}
+          >
+            <Icon glyph={settings} decorative />
+          </button>
         </header>
+        {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
         {state.worker.phase === "crashed" && (
           <div role="alert" className={styles.crashed}>
             <span className={styles.crashedText}>
@@ -27,7 +39,7 @@ export function ChatPane() {
             </button>
           </div>
         )}
-        <Transcript state={state} />
+        <Transcript state={state} onOpenSettings={() => setSettingsOpen(true)} />
         <Composer state={state} onSend={send} onCancel={cancel} />
       </ErrorBoundary>
     </aside>
@@ -49,7 +61,7 @@ function WorkerStatus({ state }: { state: ChatState }) {
   );
 }
 
-function Transcript({ state }: { state: ChatState }) {
+function Transcript({ state, onOpenSettings }: { state: ChatState; onOpenSettings: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   const stuck = useRef(true);
   // 读到底部附近才跟着滚；用户往上翻看旧内容时不拽回来
@@ -73,13 +85,13 @@ function Transcript({ state }: { state: ChatState }) {
       {state.items.length === 0 ? (
         <p className={styles.empty}>说说你要做什么：目标、用途、不能改的东西。</p>
       ) : (
-        state.items.map((item) => <Entry key={item.id} item={item} />)
+        state.items.map((item) => <Entry key={item.id} item={item} onOpenSettings={onOpenSettings} />)
       )}
     </div>
   );
 }
 
-function Entry({ item }: { item: ChatItem }) {
+function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () => void }) {
   if (item.kind === "user") return <p className={styles.user}>{item.text}</p>;
   if (item.kind === "note") return <p className={styles.note}>{item.text}</p>;
   const last = item.parts.at(-1);
@@ -103,6 +115,11 @@ function Entry({ item }: { item: ChatItem }) {
           <Mark kind="fail" />
           {item.error ?? "这一轮没有完成"}
         </p>
+      )}
+      {item.status === "failed" && item.action === "open-settings" && (
+        <button type="button" className={styles.outlined} onClick={onOpenSettings}>
+          打开设置
+        </button>
       )}
     </div>
   );

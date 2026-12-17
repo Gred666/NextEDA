@@ -24,6 +24,8 @@ export type ChatItem =
       /** 只收到思考、还没有正文：等待提示写「正在思考」 */
       thinking: boolean;
       error?: string;
+      /** 失败多半要去设置里改：界面给一个「打开设置」 */
+      action?: "open-settings";
     }
   | { kind: "note"; id: string; text: string };
 
@@ -91,7 +93,7 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
 function onServer(state: ChatState, message: ServerMessage): ChatState {
   if (message.type === "hello") return onHello(state, message.transcript);
   if (message.type === "turn/end") {
-    const items = finishTurn(state.items, message.turnId, message.outcome, message.message);
+    const items = finishTurn(state.items, message.turnId, message.outcome, message.message, message.action);
     const mine = state.activeTurnId === message.turnId;
     return {
       ...state,
@@ -183,10 +185,16 @@ function applyEvent(item: Extract<ChatItem, { kind: "agent" }>, event: TurnEvent
   }
 }
 
-function finishTurn(items: ChatItem[], turnId: string, outcome: TurnOutcome, error?: string): ChatItem[] {
+function finishTurn(
+  items: ChatItem[],
+  turnId: string,
+  outcome: TurnOutcome,
+  error?: string,
+  action?: "open-settings",
+): ChatItem[] {
   return items.map((i) =>
     i.kind === "agent" && i.id === turnId
-      ? { ...i, status: outcome, thinking: false, ...(error ? { error } : {}) }
+      ? { ...i, status: outcome, thinking: false, ...(error ? { error } : {}), ...(action ? { action } : {}) }
       : i,
   );
 }

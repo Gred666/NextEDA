@@ -19,8 +19,13 @@ export const WORKER_CONFIG_ENV = "NEXTEDA_WORKER_CONFIG";
 
 /** 主进程交给 Worker 的配置，不含任何密钥：密钥只在 Worker 自己的进程环境里 */
 export interface WorkerConfig {
-  /** `provider/model#effort`，格式同 agent-runtime 的 parseModelSpec */
+  /** 主程模型，`provider/model#effort`，格式同 agent-runtime 的 parseModelSpec */
   model: string;
+  /** 独立复核用的模型，同样的写法；不设就和主程一样 */
+  reviewer?: string;
+  /** 自定义兼容端点（厂商 id 是 `custom`）：协议和网址；密钥在 Worker 的环境变量里 */
+  custom?: { wireApi: "openai-chat-completions" | "anthropic-messages"; baseUrl: string };
+  /** 覆盖主程厂商的网址（开发和测试指向本机网关） */
   baseUrl?: string;
   /** 没有项目目录时只读：不开本机 shell、不落盘 */
   projectDir?: string;
@@ -54,4 +59,11 @@ export type ServerMessage =
   /** 端口接通时发一次：Worker 手里已有的对话（有项目目录时来自 .nexteda/sessions），重启后靠它恢复界面 */
   | { type: "hello"; transcript: TranscriptEntry[] }
   | { type: "turn/event"; turnId: string; event: TurnEvent }
-  | { type: "turn/end"; turnId: string; outcome: TurnOutcome; message?: string };
+  | {
+      type: "turn/end";
+      turnId: string;
+      outcome: TurnOutcome;
+      message?: string;
+      /** 失败多半要去设置里改（密钥、额度、模型名）：界面给一个「打开设置」 */
+      action?: "open-settings";
+    };
