@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { type CompactionOptions, compactHistory } from "./compaction.js";
 import { execProjectCommand } from "./exec.js";
 import type { HostMcpGateway } from "./mcp-client.js";
 import type { ModelTransport } from "./models/client.js";
@@ -17,7 +18,7 @@ import type {
 } from "./models/types.js";
 import { PolicyEngine, type SideEffectCategory } from "./policy.js";
 import { type AgentProfile, type AgentProfileRegistry, BUILTIN_AGENT_PROFILES } from "./profiles.js";
-import { addTokenUsage, type CompactionOptions, compactHistory, type JsonlSessionStore } from "./session.js";
+import { addTokenUsage, type JsonlSessionStore } from "./session.js";
 import {
   READ_TOOL_OUTPUT_SPEC,
   READ_TOOL_OUTPUT_TOOL_NAME,
@@ -35,7 +36,13 @@ export type AgentEvent =
   | { type: "tool_output_spilled"; role: string; name: string; id: string; bytes: number }
   | { type: "doom_loop_tripped"; role: string; toolName: string; repeats: number; reason: string }
   | { type: "turn_aborted"; role: string; step: number }
-  | { type: "context_compacted"; role: string; beforeChars: number; afterChars: number }
+  | {
+      type: "context_compacted";
+      role: string;
+      beforeTokens: number;
+      afterTokens: number;
+      foldedMessages: number;
+    }
   | { type: "subagent_started"; name: string; depth: number }
   | { type: "subagent_finished"; name: string; depth: number }
   | { type: "assistant_reply"; role: string; text: string };
@@ -114,8 +121,11 @@ export interface LeadAgentOptions {
    * conversation by a summary (default threshold 8 KiB). `false` keeps every result inline.
    */
   toolOutput?: ToolOutputOptions | false;
-  /** Optional automatic two-stage context compaction (Tool-Result Clearing + Summary Compaction). */
-  compaction?: CompactionOptions;
+  /**
+   * Context folding by water marks (default 80K / 30K tokens): the history is append-only until the high
+   * mark, then the older part is folded once into a handoff note. `false` never folds.
+   */
+  compaction?: CompactionOptions | false;
   /** Enable streaming deltas via transport `onDelta` (default false to stay compatible with non-SSE mocks). */
   streaming?: boolean;
   onEvent?: (event: AgentEvent) => void;
@@ -177,7 +187,7 @@ export class LeadEngineerAgent {
         untrustedReadonly: options.policy.isUntrustedReadonly(),
       });
     }
-    this.compaction = options.compaction;
+    this.compaction = options.compaction === false ? undefined : (options.compaction ?? {});
     this.streaming = options.streaming ?? false;
     this.onEvent = options.onEvent;
   }
@@ -271,7 +281,7 @@ export class LeadEngineerAgent {
 
       // Compute compaction on a candidate view first so step-0 failure rolls back cleanly without corrupting history or JSONL.
       const pendingCompaction = this.compaction
-        ? compactHistory(system, this.history, this.compaction)
+        ? compactHistory(system, this.history, this.compaction, tools)
         : null;
       const requestHistory = pendingCompaction?.compacted ? pendingCompaction.history : [...this.history];
 
@@ -323,10 +333,11 @@ export class LeadEngineerAgent {
         this.onEvent?.({
           type: "context_compacted",
           role: this.profile.name,
-          beforeChars: pendingCompaction.beforeChars,
-          afterChars: pendingCompaction.afterChars,
+          beforeTokens: pendingCompaction.beforeTokens,
+          afterTokens: pendingCompaction.afterTokens,
+          foldedMessages: pendingCompaction.foldedMessages,
         });
-        this.persistCompaction(pendingCompaction.beforeChars, pendingCompaction.afterChars);
+        this.persistCompaction(pendingCompaction.beforeTokens, pendingCompaction.afterTokens);
         // The compacted snapshot already includes the new user turn; never double-persist it.
         persistedUserTurn = true;
       } else if (!persistedUserTurn) {
@@ -456,9 +467,9 @@ export class LeadEngineerAgent {
     this.sessionStore.appendUsage(provider, model, usage);
   }
 
-  private persistCompaction(beforeChars: number, afterChars: number): void {
+  private persistCompaction(beforeTokens: number, afterTokens: number): void {
     if (!this.sessionStore || this.policy.isUntrustedReadonly()) return;
-    this.sessionStore.appendCompaction(beforeChars, afterChars, [...this.history]);
+    this.sessionStore.appendCompaction(beforeTokens, afterTokens, [...this.history]);
   }
 
   private async collectTools(): Promise<ToolSpec[]> {
@@ -567,6 +578,7 @@ export class LeadEngineerAgent {
       policy: this.policy,
       host: this.host,
       toolOutput: this.toolOutput,
+      compaction: this.compaction ?? false,
       depth: 1,
       maxDepth: this.maxSubagentDepth,
       doomLoopThreshold: this.doomLoopThreshold,
@@ -604,6 +616,8 @@ export interface SubAgentRunOptions {
   host?: HostMcpGateway;
   /** Shared with the lead so a subagent's oversized results are spilled to the same folder. */
   toolOutput?: ToolOutputGate;
+  /** Folds a long subagent run like the lead's (default on; `false` never folds). */
+  compaction?: CompactionOptions | false;
   artifacts?: Array<{ path: string; content: string }>;
   depth?: number;
   maxDepth?: number;
@@ -680,6 +694,22 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
     if (options.signal?.aborted) {
       options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
       throw makeAbortError(options.signal.reason);
+    }
+
+    const folded =
+      options.compaction === false
+        ? null
+        : compactHistory(systemPrompt, history, options.compaction ?? {}, allowedTools);
+    if (folded?.compacted) {
+      history.length = 0;
+      history.push(...folded.history);
+      options.onEvent?.({
+        type: "context_compacted",
+        role: options.profile.name,
+        beforeTokens: folded.beforeTokens,
+        afterTokens: folded.afterTokens,
+        foldedMessages: folded.foldedMessages,
+      });
     }
 
     options.onEvent?.({

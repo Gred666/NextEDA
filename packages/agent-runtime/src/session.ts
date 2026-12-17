@@ -1,7 +1,6 @@
 import { appendFileSync, lstatSync, mkdirSync, readFileSync, type Stats, truncateSync } from "node:fs";
 import path from "node:path";
-import { estimateHistoryChars } from "./models/router.js";
-import type { NeutralMessage, TokenUsage, UserBlock } from "./models/types.js";
+import type { NeutralMessage, TokenUsage } from "./models/types.js";
 
 export type SessionRecord =
   | { seq: number; ts: string; kind: "message"; message: NeutralMessage }
@@ -9,8 +8,11 @@ export type SessionRecord =
       seq: number;
       ts: string;
       kind: "compaction";
-      beforeChars: number;
-      afterChars: number;
+      /** Token counts; sessions written before the move from characters to tokens carry `beforeChars` / `afterChars`. */
+      beforeTokens?: number;
+      afterTokens?: number;
+      beforeChars?: number;
+      afterChars?: number;
       history: NeutralMessage[];
     }
   | { seq: number; ts: string; kind: "usage"; provider: string; model: string; usage: TokenUsage };
@@ -19,24 +21,6 @@ export interface LoadedSession {
   history: NeutralMessage[];
   totalUsage: TokenUsage;
   recordCount: number;
-}
-
-export interface CompactionOptions {
-  /** Trigger compaction when estimated system + history chars exceed this budget. */
-  maxChars: number;
-  /** Number of trailing messages kept verbatim (default 6). Never splits a tool_call/tool_result pair. */
-  keepRecentMessages?: number;
-  /** Minimum characters for an old tool_result text block to be cleared in Stage 1 (default 512). */
-  toolResultClearThresholdChars?: number;
-}
-
-export interface CompactionResult {
-  compacted: boolean;
-  beforeChars: number;
-  afterChars: number;
-  clearedToolResults: number;
-  summarizedMessages: number;
-  history: NeutralMessage[];
 }
 
 const SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -176,13 +160,13 @@ export class JsonlSessionStore {
     });
   }
 
-  appendCompaction(beforeChars: number, afterChars: number, history: NeutralMessage[]): void {
+  appendCompaction(beforeTokens: number, afterTokens: number, history: NeutralMessage[]): void {
     this.appendRecord({
       seq: this.nextSeq++,
       ts: new Date().toISOString(),
       kind: "compaction",
-      beforeChars,
-      afterChars,
+      beforeTokens,
+      afterTokens,
       history,
     });
   }
@@ -211,132 +195,6 @@ export class JsonlSessionStore {
       truncateSync(this.filePath, tailStart);
     }
   }
-}
-
-/**
- * Two-stage context compaction (Anthropic *Effective Context Engineering* pattern):
- *   Stage 1 (Tool-Result Clearing): replace bulky older tool_result payloads with concise placeholders
- *           while strictly preserving `call_id` pairing (C1) and keeping recent turns verbatim.
- *   Stage 2 (Summary Compaction): if still over `maxChars`, fold earlier turns into a single structured
- *           summary user message while never splitting an assistant tool_call from its tool_result.
- */
-export function compactHistory(
-  system: string,
-  history: readonly NeutralMessage[],
-  options: CompactionOptions,
-): CompactionResult {
-  const beforeChars = estimateHistoryChars(system, [...history]);
-  if (beforeChars <= options.maxChars || history.length <= 2) {
-    return {
-      compacted: false,
-      beforeChars,
-      afterChars: beforeChars,
-      clearedToolResults: 0,
-      summarizedMessages: 0,
-      history: [...history],
-    };
-  }
-
-  const rawKeep = options.keepRecentMessages ?? 6;
-  const keepRecent = Math.max(2, Number.isFinite(rawKeep) ? Math.floor(rawKeep) : 6);
-  const rawClear = options.toolResultClearThresholdChars ?? 512;
-  const clearThreshold = Math.max(64, Number.isFinite(rawClear) ? Math.floor(rawClear) : 512);
-  let cutIndex = Math.max(0, history.length - keepRecent);
-
-  // Move cutIndex before any user message carrying tool_result blocks so no tool_call/tool_result pair is split.
-  while (cutIndex > 0 && hasToolResult(history[cutIndex])) {
-    cutIndex--;
-  }
-
-  let clearedToolResults = 0;
-  let working: NeutralMessage[] = history.map((msg, idx) => {
-    if (idx >= cutIndex || msg.role !== "user") {
-      return msg;
-    }
-    let changed = false;
-    const nextBlocks: UserBlock[] = msg.blocks.map((block) => {
-      if (block.type !== "tool_result") return block;
-      const charCount = block.blocks.reduce((sum, b) => sum + (b.type === "text" ? b.text.length : 1_000), 0);
-      if (charCount < clearThreshold) return block;
-      changed = true;
-      clearedToolResults++;
-      return {
-        ...block,
-        blocks: [
-          {
-            type: "text",
-            text: `[cleared older tool_result: ${block.name}, original ~${charCount} chars, is_error=${block.is_error}]`,
-          },
-        ],
-      };
-    });
-    return changed ? { role: "user", blocks: nextBlocks } : msg;
-  });
-
-  let afterChars = estimateHistoryChars(system, working);
-  let summarizedMessages = 0;
-
-  if (afterChars > options.maxChars && cutIndex >= 2) {
-    // Ensure suffix starts cleanly on a non-tool_result user turn (preserving user/assistant alternation & C1).
-    let split = cutIndex;
-    while (split > 0 && (working[split]?.role !== "user" || hasToolResult(working[split]))) {
-      split--;
-    }
-    if (split >= 2) {
-      const older = working.slice(0, split);
-      const recent = working.slice(split);
-      summarizedMessages = older.length;
-      const summaryLines: string[] = [
-        `[Compacted earlier context: ${older.length} messages condensed to preserve key goals, decisions, and tool outcomes]`,
-      ];
-      for (const msg of older) {
-        if (msg.role === "user") {
-          const texts = msg.blocks
-            .filter((b) => b.type === "text")
-            .map((b) => b.text.trim())
-            .filter(Boolean);
-          if (texts.length > 0) {
-            summaryLines.push(`- User: ${truncateLine(texts.join(" "), 220)}`);
-          }
-        } else {
-          const texts = msg.blocks
-            .filter((b) => b.type === "text")
-            .map((b) => b.text.trim())
-            .filter(Boolean);
-          const tools = msg.blocks.filter((b) => b.type === "tool_call").map((b) => b.name);
-          const parts: string[] = [];
-          if (tools.length > 0) parts.push(`tools=[${tools.join(",")}]`);
-          if (texts.length > 0) parts.push(truncateLine(texts.join(" "), 220));
-          if (parts.length > 0) {
-            summaryLines.push(`- Assistant (${msg.origin}): ${parts.join(" | ")}`);
-          }
-        }
-      }
-      const summaryText = summaryLines.join("\n");
-      const firstRecent = recent[0];
-      if (firstRecent?.role === "user" && !hasToolResult(firstRecent)) {
-        working = [
-          {
-            role: "user",
-            blocks: [{ type: "text", text: summaryText }, ...firstRecent.blocks],
-          },
-          ...recent.slice(1),
-        ];
-      } else {
-        working = [{ role: "user", blocks: [{ type: "text", text: summaryText }] }, ...recent];
-      }
-      afterChars = estimateHistoryChars(system, working);
-    }
-  }
-
-  return {
-    compacted: clearedToolResults > 0 || summarizedMessages > 0,
-    beforeChars,
-    afterChars,
-    clearedToolResults,
-    summarizedMessages,
-    history: working,
-  };
 }
 
 function tryLstat(targetPath: string): Stats | null {
@@ -406,9 +264,4 @@ function isToolResultOnlyUser(
     msg.blocks.length > 0 &&
     msg.blocks.every((b) => b.type === "tool_result")
   );
-}
-
-function truncateLine(text: string, maxLen: number): string {
-  const flat = text.replace(/\s+/g, " ").trim();
-  return flat.length <= maxLen ? flat : `${flat.slice(0, maxLen - 1)}…`;
 }

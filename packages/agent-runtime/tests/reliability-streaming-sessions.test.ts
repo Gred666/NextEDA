@@ -442,7 +442,7 @@ describe("Doom-Loop circuit breaker, JSONL session persistence, compaction, and 
     expect(agent.getTotalUsage()).toEqual({ inputTokens: 300, outputTokens: 60 });
   });
 
-  it("persists and reloads 500 turns in JSONL quickly and compacts bulky older tool results", async () => {
+  it("persists and reloads 500 turns in JSONL quickly and folds a long history", async () => {
     const dir = makeTempDir();
     const store = new JsonlSessionStore(dir, "sht40-bringup");
     const bigPayload = "X".repeat(2000);
@@ -476,13 +476,13 @@ describe("Doom-Loop circuit breaker, JSONL session persistence, compaction, and 
     }
 
     const compacted = compactHistory("Lead", history, {
-      maxChars: 3000,
+      highWaterTokens: 1500,
+      lowWaterTokens: 600,
       keepRecentMessages: 4,
-      toolResultClearThresholdChars: 500,
     });
     expect(compacted.compacted).toBe(true);
-    expect(compacted.clearedToolResults).toBeGreaterThan(0);
-    expect(compacted.afterChars).toBeLessThan(compacted.beforeChars);
+    expect(compacted.foldedMessages).toBeGreaterThan(0);
+    expect(compacted.afterTokens).toBeLessThan(compacted.beforeTokens);
     expect(compacted.history[0]?.role).toBe("user");
 
     // Persist 500 turns and verify fast reload + exact count.
@@ -1208,7 +1208,7 @@ describe("Verifier Round 2 regression suite: streaming, abort, session integrity
         async close() {},
       },
       sessionStore: storeB,
-      compaction: { maxChars: 2800, keepRecentMessages: 2 },
+      compaction: { highWaterTokens: 700, lowWaterTokens: 300, keepRecentMessages: 2 },
     });
     agentB.loadSession();
     expect(agentB.getHistory()).toHaveLength(8);
@@ -1223,11 +1223,10 @@ describe("Verifier Round 2 regression suite: streaming, abort, session integrity
     // reloaded history must NOT duplicate the user turn at step 1 and must keep strict user/assistant alternation!
     await agentB.runTurn("Final prompt after compaction");
     const reloadedB = new JsonlSessionStore(dir, "compact-step0").load();
-    const userPromptCount = reloadedB.history.filter(
-      (m) =>
-        m.role === "user" &&
-        m.blocks.some((b) => b.type === "text" && b.text === "Final prompt after compaction"),
-    ).length;
+    // The prompt is either still a verbatim message or, after a later fold, quoted once in the handoff note.
+    const userPromptCount = reloadedB.history
+      .flatMap((m): Array<{ type: string; text?: string }> => m.blocks)
+      .filter((b) => b.type === "text" && b.text?.includes("Final prompt after compaction")).length;
     expect(userPromptCount).toBe(1);
     for (let i = 1; i < reloadedB.history.length; i++) {
       expect(reloadedB.history[i]?.role).not.toBe(reloadedB.history[i - 1]?.role);
@@ -1236,7 +1235,7 @@ describe("Verifier Round 2 regression suite: streaming, abort, session integrity
     expect(lastTwoRoles).toEqual(["user", "assistant"]);
   });
 
-  it("never splits tool_call from mixed [tool_result, text] user turns during Stage 2 compaction", () => {
+  it("never splits tool_call from mixed [tool_result, text] user turns during compaction", () => {
     const history: NeutralMessage[] = [
       { role: "user", blocks: [{ type: "text", text: `Turn 1 ${"A".repeat(800)}` }] },
       {
@@ -1266,7 +1265,11 @@ describe("Verifier Round 2 regression suite: streaming, abort, session integrity
       { role: "assistant", origin: "anthropic", blocks: [{ type: "text", text: "Done" }] },
     ];
 
-    const res = compactHistory("Lead", history, { maxChars: 600, keepRecentMessages: 2 });
+    const res = compactHistory("Lead", history, {
+      highWaterTokens: 300,
+      lowWaterTokens: 100,
+      keepRecentMessages: 2,
+    });
     expect(res.compacted).toBe(true);
     // Also test Stage 2 walking backward from an assistant turn onto an earlier mixed [tool_result, text] user turn!
     const walkBackHistory: NeutralMessage[] = [
@@ -1314,7 +1317,11 @@ describe("Verifier Round 2 regression suite: streaming, abort, session integrity
       },
       { role: "assistant", origin: "anthropic", blocks: [{ type: "text", text: "Final" }] },
     ];
-    const res2 = compactHistory("Lead", walkBackHistory, { maxChars: 600, keepRecentMessages: 3 });
+    const res2 = compactHistory("Lead", walkBackHistory, {
+      highWaterTokens: 300,
+      lowWaterTokens: 100,
+      keepRecentMessages: 3,
+    });
     expect(res2.compacted).toBe(true);
 
     for (const candidate of [res, res2]) {

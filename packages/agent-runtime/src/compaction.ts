@@ -1,0 +1,382 @@
+import type { NeutralMessage, ToolSpec, UserBlock } from "./models/types.js";
+
+/**
+ * Context compaction by hysteresis. Every vendor caches by exact prefix, so rewriting old messages a
+ * little on every turn (as the earlier two-stage scheme did once over its limit) rebuilds the cache
+ * each turn. Here the history is strictly append-only until it reaches `highWaterTokens`; then the
+ * older part is folded once into a single handoff note and the history drops to about
+ * `lowWaterTokens`, which leaves many turns before the next fold.
+ */
+export interface CompactionOptions {
+  /** Fold when the context reaches this many tokens (default 80_000). */
+  highWaterTokens?: number;
+  /** Fold down to about this many tokens (default 30_000, kept below the high mark). */
+  lowWaterTokens?: number;
+  /** Trailing messages that are never folded (default 4). */
+  keepRecentMessages?: number;
+}
+
+export interface CompactionResult {
+  compacted: boolean;
+  beforeTokens: number;
+  afterTokens: number;
+  foldedMessages: number;
+  history: NeutralMessage[];
+}
+
+export const HANDOFF_MARKER = "[NextEDA handoff]";
+export const DEFAULT_HIGH_WATER_TOKENS = 80_000;
+export const DEFAULT_LOW_WATER_TOKENS = 30_000;
+const DEFAULT_KEEP_RECENT_MESSAGES = 4;
+
+/** UTF-8 bytes per token for a mix of JSON, code and CJK; erring low overestimates, which folds early. */
+const BYTES_PER_TOKEN = 3;
+/** A typical image after the vendors' downscaling (Anthropic: up to ~1.6K tokens). */
+const IMAGE_TOKENS = 1_600;
+
+const USER_ITEM_MAX_CHARS = 4_000;
+const USER_SECTION_MAX_CHARS = 12_000;
+const REPLY_ITEM_MAX_CHARS = 600;
+const REPLY_SECTION_MAX_CHARS = 6_000;
+const ERROR_ITEM_MAX_CHARS = 240;
+const MAX_OPEN_ERRORS = 10;
+const OUTPUT_ITEM_MAX_CHARS = 200;
+const MAX_SAVED_OUTPUTS = 40;
+
+const SECTION_USER = "User requests";
+const SECTION_REPLIES = "Assistant conclusions";
+const SECTION_TOOLS = "Tool activity";
+const SECTION_ERRORS = "Open errors";
+const SECTION_OUTPUTS = "Saved outputs";
+const SECTION_ORDER = [SECTION_USER, SECTION_REPLIES, SECTION_TOOLS, SECTION_ERRORS, SECTION_OUTPUTS];
+
+function textTokens(text: string): number {
+  return Math.ceil(Buffer.byteLength(text, "utf8") / BYTES_PER_TOKEN);
+}
+
+export function estimateMessageTokens(message: NeutralMessage): number {
+  let total = 0;
+  for (const block of message.blocks) {
+    if (block.type === "text") {
+      total += textTokens(block.text);
+    } else if (block.type === "image") {
+      total += IMAGE_TOKENS;
+    } else if (block.type === "tool_call") {
+      total += textTokens(block.name) + textTokens(JSON.stringify(block.arguments));
+    } else if (block.type === "tool_result") {
+      total += textTokens(block.name);
+      for (const child of block.blocks) {
+        total += child.type === "text" ? textTokens(child.text) : IMAGE_TOKENS;
+      }
+    } else if (block.type === "thinking") {
+      total += textTokens(JSON.stringify(block.payload));
+    }
+  }
+  return total;
+}
+
+/** Everything a request carries besides the history: the system prompt and the tool schemas. */
+export function estimateFixedTokens(system: string, tools: readonly ToolSpec[]): number {
+  return textTokens(system) + (tools.length > 0 ? textTokens(JSON.stringify(tools)) : 0);
+}
+
+/**
+ * Context size now. After a response, the vendor's own count of the request plus the reply is exact;
+ * only what came after it (tool results, the new user turn) is estimated.
+ */
+export function measureContextTokens(
+  system: string,
+  tools: readonly ToolSpec[],
+  history: readonly NeutralMessage[],
+): number {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const msg = history[i] as NeutralMessage;
+    if (msg.role === "assistant" && msg.usage) {
+      let tail = 0;
+      for (let j = i + 1; j < history.length; j++)
+        tail += estimateMessageTokens(history[j] as NeutralMessage);
+      return msg.usage.inputTokens + msg.usage.outputTokens + tail;
+    }
+  }
+  return estimateContextTokens(system, tools, history);
+}
+
+export function estimateContextTokens(
+  system: string,
+  tools: readonly ToolSpec[],
+  history: readonly NeutralMessage[],
+): number {
+  let total = estimateFixedTokens(system, tools);
+  for (const msg of history) total += estimateMessageTokens(msg);
+  return total;
+}
+
+export function compactHistory(
+  system: string,
+  history: readonly NeutralMessage[],
+  options: CompactionOptions = {},
+  tools: readonly ToolSpec[] = [],
+): CompactionResult {
+  const before = measureContextTokens(system, tools, history);
+  const unchanged: CompactionResult = {
+    compacted: false,
+    beforeTokens: before,
+    afterTokens: before,
+    foldedMessages: 0,
+    history: [...history],
+  };
+  const high = positiveInt(options.highWaterTokens, DEFAULT_HIGH_WATER_TOKENS);
+  const low = Math.min(positiveInt(options.lowWaterTokens, DEFAULT_LOW_WATER_TOKENS), Math.floor(high / 2));
+  const keepRecent = Math.max(2, positiveInt(options.keepRecentMessages, DEFAULT_KEEP_RECENT_MESSAGES));
+  if (before < high) return unchanged;
+
+  const cut = chooseCut(system, tools, history, low, keepRecent);
+  if (cut === null) return unchanged;
+
+  const previous = parseHandoff(history[0]);
+  const rest = previous ? withoutHandoff(history[0] as NeutralMessage) : null;
+  const folded = previous ? [...(rest ? [rest] : []), ...history.slice(1, cut)] : history.slice(0, cut);
+  const handoff = renderHandoff(foldInto(previous, folded));
+
+  // The retained messages carry the pre-fold token counts, which no longer describe this context.
+  const kept = history.slice(cut).map((msg) => {
+    if (msg.role !== "assistant" || !msg.usage) return msg;
+    const { usage: _stale, ...withoutUsage } = msg;
+    return withoutUsage;
+  });
+  const first = kept[0] as NeutralMessage;
+  const next: NeutralMessage[] =
+    first.role === "user"
+      ? [{ role: "user", blocks: [{ type: "text", text: handoff }, ...first.blocks] }, ...kept.slice(1)]
+      : [{ role: "user", blocks: [{ type: "text", text: handoff }] }, ...kept];
+  return {
+    compacted: true,
+    beforeTokens: before,
+    afterTokens: estimateContextTokens(system, tools, next),
+    foldedMessages: folded.length,
+    history: next,
+  };
+}
+
+/**
+ * A fold may start the kept part at an assistant message or at a user turn that carries no tool
+ * result, so no tool_call is ever separated from its tool_result. The earliest cut whose remainder
+ * fits under the low mark keeps the most context.
+ */
+function chooseCut(
+  system: string,
+  tools: readonly ToolSpec[],
+  history: readonly NeutralMessage[],
+  low: number,
+  keepRecent: number,
+): number | null {
+  const candidates: number[] = [];
+  for (let i = 1; i <= history.length - keepRecent; i++) {
+    const msg = history[i] as NeutralMessage;
+    if (msg.role === "assistant" || !hasToolResult(msg)) candidates.push(i);
+  }
+  if (candidates.length === 0) return null;
+  const fixed = estimateFixedTokens(system, tools);
+  const suffixTokens = new Array<number>(history.length + 1).fill(0);
+  for (let i = history.length - 1; i >= 0; i--) {
+    suffixTokens[i] = (suffixTokens[i + 1] as number) + estimateMessageTokens(history[i] as NeutralMessage);
+  }
+  // The handoff note itself is bounded by its section budgets; count a typical size for the target.
+  const handoffAllowance = 1_500;
+  for (const i of candidates) {
+    if (fixed + handoffAllowance + (suffixTokens[i] as number) <= low) return i;
+  }
+  return candidates[candidates.length - 1] as number;
+}
+
+interface HandoffState {
+  folds: number;
+  messages: number;
+  sections: Map<string, string[]>;
+  toolCounts: Map<string, number>;
+  errors: Map<string, string>;
+}
+
+function emptyState(): HandoffState {
+  return { folds: 0, messages: 0, sections: new Map(), toolCounts: new Map(), errors: new Map() };
+}
+
+function foldInto(previous: HandoffState | null, folded: readonly NeutralMessage[]): HandoffState {
+  const state = previous ?? emptyState();
+  state.folds += 1;
+  state.messages += folded.length;
+  const users = state.sections.get(SECTION_USER) ?? [];
+  const replies = state.sections.get(SECTION_REPLIES) ?? [];
+  const outputs = state.sections.get(SECTION_OUTPUTS) ?? [];
+
+  for (const msg of folded) {
+    if (msg.role === "user") {
+      const text = msg.blocks
+        .filter((b): b is Extract<UserBlock, { type: "text" }> => b.type === "text")
+        .map((b) => b.text.trim())
+        .filter(Boolean)
+        .join("\n");
+      if (text) users.push(clip(text, USER_ITEM_MAX_CHARS));
+      for (const block of msg.blocks) {
+        if (block.type !== "tool_result") continue;
+        const resultText = block.blocks
+          .filter((b) => b.type === "text")
+          .map((b) => b.text)
+          .join("\n");
+        if (block.is_error) {
+          state.errors.set(block.name, clip(resultText, ERROR_ITEM_MAX_CHARS));
+        } else {
+          state.errors.delete(block.name);
+        }
+        const spill = /\[tool_output_spilled\][^\n]*?id: (\S+)\nStructure: ([^\n]*)/.exec(resultText);
+        if (spill) {
+          const item = `${spill[1]} (${block.name}): ${spill[2]}`;
+          if (!outputs.some((o) => o.startsWith(`${spill[1]} `)))
+            outputs.push(clip(item, OUTPUT_ITEM_MAX_CHARS));
+        }
+      }
+    } else {
+      let hasCall = false;
+      for (const block of msg.blocks) {
+        if (block.type === "tool_call") {
+          hasCall = true;
+          state.toolCounts.set(block.name, (state.toolCounts.get(block.name) ?? 0) + 1);
+        }
+      }
+      if (!hasCall) {
+        const text = msg.blocks
+          .filter((b) => b.type === "text")
+          .map((b) => b.text.trim())
+          .filter(Boolean)
+          .join("\n");
+        if (text) replies.push(clip(text, REPLY_ITEM_MAX_CHARS));
+      }
+    }
+  }
+  state.sections.set(SECTION_USER, trimSection(users, USER_SECTION_MAX_CHARS, true));
+  state.sections.set(SECTION_REPLIES, trimSection(replies, REPLY_SECTION_MAX_CHARS, false));
+  state.sections.set(SECTION_OUTPUTS, trimByCount(outputs, MAX_SAVED_OUTPUTS));
+  return state;
+}
+
+const DROPPED_RE = /^\((\d+) older items dropped\)$/;
+
+/** Keeps the newest items inside the budget (and the very first one if asked: the original brief). */
+function trimSection(items: string[], maxChars: number, keepFirst: boolean): string[] {
+  let dropped = 0;
+  const real: string[] = [];
+  for (const item of items) {
+    const m = DROPPED_RE.exec(item);
+    if (m) dropped += Number(m[1]);
+    else real.push(item);
+  }
+  const head = keepFirst && real.length > 0 ? [real.shift() as string] : [];
+  const size = (xs: string[]) => xs.reduce((n, x) => n + x.length + 3, 0);
+  while (real.length > 1 && size(head) + size(real) > maxChars) {
+    real.shift();
+    dropped++;
+  }
+  return [...head, ...(dropped > 0 ? [`(${dropped} older items dropped)`] : []), ...real];
+}
+
+function trimByCount(items: string[], max: number): string[] {
+  let dropped = 0;
+  const real: string[] = [];
+  for (const item of items) {
+    const m = DROPPED_RE.exec(item);
+    if (m) dropped += Number(m[1]);
+    else real.push(item);
+  }
+  while (real.length > max) {
+    real.shift();
+    dropped++;
+  }
+  return [...(dropped > 0 ? [`(${dropped} older items dropped)`] : []), ...real];
+}
+
+function renderHandoff(state: HandoffState): string {
+  const lines = [
+    `${HANDOFF_MARKER} Earlier messages were folded into this note (fold ${state.folds}, ${state.messages} messages in total). The messages after it are verbatim and newer.`,
+  ];
+  const toolLines = [...state.toolCounts.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([name, n]) => `${name} x${n}`);
+  const errorLines = [...state.errors.entries()]
+    .slice(-MAX_OPEN_ERRORS)
+    .map(([name, text]) => `${name}: ${text}`);
+  const bySection: Record<string, string[]> = {
+    [SECTION_USER]: state.sections.get(SECTION_USER) ?? [],
+    [SECTION_REPLIES]: state.sections.get(SECTION_REPLIES) ?? [],
+    [SECTION_TOOLS]: toolLines,
+    [SECTION_ERRORS]: errorLines,
+    [SECTION_OUTPUTS]: state.sections.get(SECTION_OUTPUTS) ?? [],
+  };
+  for (const name of SECTION_ORDER) {
+    const items = bySection[name] as string[];
+    if (items.length === 0) continue;
+    lines.push(`## ${name}`);
+    for (const item of items) {
+      // Continuation lines are indented so a heading can only ever start at column 0.
+      lines.push(`- ${item.replace(/\r?\n/g, "\n  ")}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Reads the previous note back into data. It is merged with what is folded now instead of being
+ * summarized again, so repeated folds never wrap or shorten the note's own text.
+ */
+function parseHandoff(first: NeutralMessage | undefined): HandoffState | null {
+  if (first?.role !== "user") return null;
+  const block = first.blocks[0];
+  if (block?.type !== "text" || !block.text.startsWith(HANDOFF_MARKER)) return null;
+  const state = emptyState();
+  const header = /\(fold (\d+), (\d+) messages/.exec(block.text.split("\n", 1)[0] as string);
+  state.folds = Number(header?.[1] ?? 1);
+  state.messages = Number(header?.[2] ?? 0);
+  let section: string | null = null;
+  let current: string[] | null = null;
+  for (const line of block.text.split("\n").slice(1)) {
+    if (line.startsWith("## ")) {
+      section = line.slice(3);
+      current = null;
+      if (!state.sections.has(section)) state.sections.set(section, []);
+    } else if (line.startsWith("- ") && section) {
+      const items = state.sections.get(section) as string[];
+      items.push(line.slice(2));
+      current = items;
+    } else if (line.startsWith("  ") && current && current.length > 0) {
+      current[current.length - 1] += `\n${line.slice(2)}`;
+    }
+  }
+  for (const item of state.sections.get(SECTION_TOOLS) ?? []) {
+    const m = /^(.*) x(\d+)$/.exec(item);
+    if (m) state.toolCounts.set(m[1] as string, Number(m[2]));
+  }
+  for (const item of state.sections.get(SECTION_ERRORS) ?? []) {
+    const idx = item.indexOf(": ");
+    if (idx > 0) state.errors.set(item.slice(0, idx), item.slice(idx + 2));
+  }
+  state.sections.delete(SECTION_TOOLS);
+  state.sections.delete(SECTION_ERRORS);
+  return state;
+}
+
+/** The user message the old note was merged into, without the note (undefined when nothing else was in it). */
+function withoutHandoff(first: NeutralMessage): NeutralMessage | null {
+  if (first.role !== "user" || first.blocks.length <= 1) return null;
+  return { role: "user", blocks: first.blocks.slice(1) };
+}
+
+function hasToolResult(msg: NeutralMessage): boolean {
+  return msg.role === "user" && msg.blocks.some((b) => b.type === "tool_result");
+}
+
+function clip(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
+
+function positiveInt(raw: number | undefined, fallback: number): number {
+  return typeof raw === "number" && Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : fallback;
+}
