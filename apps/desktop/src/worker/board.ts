@@ -77,6 +77,10 @@ const parsePlugins = (raw: Record<string, unknown>): BoardPlugin[] =>
     signature: str((p.signature as { status?: unknown } | undefined)?.status, "unknown"),
   }));
 
+/** 配置里的核对间隔（测试调短或调长）变成 BoardFeed 的选项 */
+export const boardOptions = (config: { boardPollMs?: number }): BoardOptions =>
+  config.boardPollMs ? { minIntervalMs: config.boardPollMs } : {};
+
 export class BoardFeed {
   private readonly minIntervalMs: number;
   private readonly slowFactor: number;

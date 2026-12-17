@@ -256,6 +256,15 @@ test("看板：宿主连上后显示真实状态、证据和插件；助手改�
   await expect(evidence).toContainText("原生工具");
   await expect(evidence).not.toContainText("已失效");
   await shot(page, "board-evidence");
+
+  // 页面重载：新接上的端口先收到最近一份（核对间隔是 10 分钟，等不到下一次推送）
+  await page.reload();
+  await expect(board(page).getByRole("article").filter({ hasText: "证据与实测状态" })).toContainText(
+    "上拉电阻核对",
+    {
+      timeout: 5000,
+    },
+  );
   await app.close();
 });
 

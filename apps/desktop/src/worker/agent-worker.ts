@@ -19,7 +19,7 @@ import {
 } from "../shared/agent-protocol";
 import { KEY_ENV } from "../shared/settings";
 import { AgentSession, secretRedactor, transcriptOf } from "./agent-session";
-import { BoardFeed } from "./board";
+import { BoardFeed, boardOptions } from "./board";
 import { explainModelError } from "./model-errors";
 
 /** 跨天会话的 id：一个项目目录一份对话 */
@@ -164,9 +164,7 @@ async function createSession(
   );
   // 看板：宿主连上了才有数据；不等第一份取完，免得拖慢就绪
   if (host) {
-    board = new BoardFeed(host, (m) => send({ type: "board", ...m }), {
-      ...(config.boardPollMs ? { minIntervalMs: config.boardPollMs } : {}),
-    });
+    board = new BoardFeed(host, (m) => send({ type: "board", ...m }), boardOptions(config));
     void board.start();
   }
   return { session, hostStatus, board };
