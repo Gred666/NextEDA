@@ -234,7 +234,9 @@ export class ToolOutputGate {
 
 function resolveCacheOutputsRoot(projectRoot: string, cacheDir: string): string {
   const rel = path.relative(path.resolve(projectRoot), path.resolve(cacheDir));
-  if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
+  // "..cache" is a child folder, not the parent: compare the first path segment, not a prefix
+  const outside = rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+  if (!outside) {
     throw new Error(`readonlyCacheDir must be outside the project root: ${cacheDir}`);
   }
   return path.join(path.resolve(cacheDir), "tool-outputs");

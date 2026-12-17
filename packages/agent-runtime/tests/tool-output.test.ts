@@ -237,6 +237,10 @@ describe("ToolOutputGate", () => {
       expect(() => makeGate(root, { untrustedReadonly: true, readonlyCacheDir: root })).toThrow(
         /outside the project root/,
       );
+      // A child folder whose name starts with ".." is still inside the project
+      expect(() =>
+        makeGate(root, { untrustedReadonly: true, readonlyCacheDir: path.join(root, "..cache") }),
+      ).toThrow(/outside the project root/);
     });
   });
 
