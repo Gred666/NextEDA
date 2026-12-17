@@ -158,6 +158,15 @@ export class ModelRouter implements ModelTransport {
         ...(sameProviderAsBase && input.baseTarget?.compat ? { compat: { ...input.baseTarget.compat } } : {}),
         ...(input.baseTarget?.maxTokens !== undefined ? { maxTokens: input.baseTarget.maxTokens } : {}),
         ...(input.baseTarget?.promptCache !== undefined ? { promptCache: input.baseTarget.promptCache } : {}),
+        ...(input.baseTarget?.promptCacheTtl !== undefined
+          ? { promptCacheTtl: input.baseTarget.promptCacheTtl }
+          : {}),
+        ...(sameProviderAsBase && input.baseTarget?.promptCacheKey
+          ? { promptCacheKey: input.baseTarget.promptCacheKey }
+          : {}),
+        ...(sameProviderAsBase && input.baseTarget?.openaiCacheParams
+          ? { openaiCacheParams: input.baseTarget.openaiCacheParams }
+          : {}),
       },
     };
     return this.executeWithFailover(role, turnInput, primary);
@@ -240,6 +249,15 @@ export class ModelRouter implements ModelTransport {
           ...(baseInput.target.maxTokens !== undefined ? { maxTokens: baseInput.target.maxTokens } : {}),
           ...(baseInput.target.promptCache !== undefined
             ? { promptCache: baseInput.target.promptCache }
+            : {}),
+          ...(baseInput.target.promptCacheTtl !== undefined
+            ? { promptCacheTtl: baseInput.target.promptCacheTtl }
+            : {}),
+          ...(sameProviderAsBase && baseInput.target.promptCacheKey
+            ? { promptCacheKey: baseInput.target.promptCacheKey }
+            : {}),
+          ...(sameProviderAsBase && baseInput.target.openaiCacheParams
+            ? { openaiCacheParams: baseInput.target.openaiCacheParams }
             : {}),
         };
         throwIfRouterAborted(baseInput.signal);

@@ -9,8 +9,28 @@ import type {
   TokenUsage,
   ToolCallBlock,
   ToolResultBlock,
+  ToolSpec,
   UserBlock,
 } from "./types.js";
+
+/**
+ * Tools in a fixed order with schema keys sorted: the prefix every request starts with must not depend
+ * on plugin start order or on how a server happened to serialize its schema. Arrays keep their order.
+ */
+export function canonicalTools(tools: readonly ToolSpec[]): ToolSpec[] {
+  return [...tools]
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .map((tool) => ({ ...tool, input_schema: sortKeysDeep(tool.input_schema) as Record<string, unknown> }));
+}
+
+function sortKeysDeep(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortKeysDeep);
+  if (value === null || typeof value !== "object") return value;
+  const rec = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(rec).sort()) out[key] = sortKeysDeep(rec[key]);
+  return out;
+}
 
 export const GEMINI_SKIP_THOUGHT_SIG = "skip_thought_signature_validator";
 
@@ -55,24 +75,29 @@ export function encodeAnthropicRequest(input: ModelTurnInput): Record<string, un
       }
     }
   }
-  const promptCache = input.target.promptCache === true;
+  const promptCache = input.target.promptCache !== false;
+  // Only Anthropic's own API is known to take `ttl`; its compatible endpoints (DeepSeek, Qwen, ...) might reject it.
+  const ttl = targetProvider === "anthropic" ? (input.target.promptCacheTtl ?? "mixed") : "5m";
+  const staticMark = ttl === "5m" ? { type: "ephemeral" } : { type: "ephemeral", ttl: "1h" };
+  const tailMark = ttl === "1h" ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" };
   const req: Record<string, unknown> = {
     model: input.target.model,
     max_tokens: input.target.maxTokens ?? 8192,
     system:
       promptCache && input.system.length > 0
-        ? [{ type: "text", text: input.system, cache_control: { type: "ephemeral" } }]
+        ? [{ type: "text", text: input.system, cache_control: staticMark }]
         : input.system,
     thinking: { type: "adaptive" },
     output_config: { effort: input.target.effort },
     messages,
   };
   if (input.tools.length > 0) {
-    req.tools = input.tools.map((t, idx) => ({
+    const tools = canonicalTools(input.tools);
+    req.tools = tools.map((t, idx) => ({
       name: t.name,
       description: t.description,
       input_schema: t.input_schema,
-      ...(promptCache && idx === input.tools.length - 1 ? { cache_control: { type: "ephemeral" } } : {}),
+      ...(promptCache && idx === tools.length - 1 ? { cache_control: staticMark } : {}),
     }));
   }
   if (promptCache && messages.length > 0) {
@@ -87,7 +112,7 @@ export function encodeAnthropicRequest(input: ModelTurnInput): Record<string, un
           if (rec.type === "text" && (typeof rec.text !== "string" || rec.text.length === 0)) {
             continue;
           }
-          rec.cache_control = { type: "ephemeral" };
+          rec.cache_control = tailMark;
           break outer;
         }
       }
@@ -236,12 +261,16 @@ export function encodeOpenAiRequest(input: ModelTurnInput): Record<string, unkno
   };
   if (input.tools.length > 0) {
     req.parallel_tool_calls = true;
-    req.tools = input.tools.map((t) => ({
+    req.tools = canonicalTools(input.tools).map((t) => ({
       type: "function",
       name: t.name,
       description: t.description,
       parameters: t.input_schema,
     }));
+  }
+  if (targetProvider === "openai") {
+    if (input.target.promptCacheKey) req.prompt_cache_key = input.target.promptCacheKey;
+    Object.assign(req, input.target.openaiCacheParams);
   }
   return req;
 }
@@ -411,7 +440,7 @@ export function encodeChatCompletionsRequest(
     request[maxTokensKey] = input.target.maxTokens;
   }
   if (input.tools.length > 0) {
-    request.tools = input.tools.map((t) => ({
+    request.tools = canonicalTools(input.tools).map((t) => ({
       type: "function",
       function: {
         name: t.name,
@@ -582,7 +611,7 @@ export function encodeGeminiRequest(input: ModelTurnInput): Record<string, unkno
   if (input.tools.length > 0) {
     req.tools = [
       {
-        functionDeclarations: input.tools.map((t) => ({
+        functionDeclarations: canonicalTools(input.tools).map((t) => ({
           name: t.name,
           description: t.description,
           parameters: t.input_schema,

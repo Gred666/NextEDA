@@ -30,6 +30,7 @@ export {
 } from "./mcp-client.js";
 export { type ModelTransport, OfficialSdkTransport } from "./models/client.js";
 export {
+  canonicalTools,
   decodeAnthropicResponse,
   decodeChatCompletionsResponse,
   decodeGeminiResponse,
@@ -64,6 +65,7 @@ export type {
   ImageBlock,
   ModelTurnInput,
   NeutralMessage,
+  PromptCacheTtl,
   ProviderConfig,
   ProviderName,
   ReasoningEffort,

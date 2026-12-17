@@ -114,7 +114,9 @@ describe("T1 multi-vendor model adapter invariants", () => {
             const k = idx + 1;
             const history = normalizeHistory(step.history, casePngs);
             const request = encodeProviderRequest(provider, {
-              target: step.target,
+              // T1 checks the adapters' own invariants; cache markers have their own tests and would
+              // turn the system prompt into a block list.
+              target: { ...step.target, promptCache: false },
               system: tc.system,
               tools: tc.tools,
               history,
