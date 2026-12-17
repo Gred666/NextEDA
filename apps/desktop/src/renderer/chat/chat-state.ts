@@ -93,10 +93,16 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 export const canSend = (state: ChatState) => state.worker.phase === "ready" && state.activeTurnId === null;
 
 function onWorker(state: ChatState, worker: WorkerState): ChatState {
-  if (worker.phase !== "crashed") return { ...state, worker };
-  // 进程没了，在跑的一轮不会再有结局：标成失败，原因就是进程退出
+  if (worker.phase === "ready") return { ...state, worker };
+  // 「正在启动」只在换新进程时出现（打开项目、信任、改设置、手动重启）：旧进程连同它手里的一轮都没了
+  const hasPending = state.items.some(
+    (i) => i.kind === "agent" && i.parts.some((p) => p.type === "decision" && p.state === "pending"),
+  );
+  if (worker.phase === "starting" && !state.activeTurnId && !hasPending) return { ...state, worker };
+  const reason = worker.phase === "crashed" ? worker.reason : "助手进程重新启动了";
+  // 进程没了，在跑的一轮不会再有结局：标成失败，原因就是进程退出或换了新进程
   const finished = state.activeTurnId
-    ? finishTurn(state.items, state.activeTurnId, "failed", `${worker.reason}，这一轮没有完成`)
+    ? finishTurn(state.items, state.activeTurnId, "failed", `${reason}，这一轮没有完成`)
     : state.items;
   // 开着的决策卡也没人收回答了
   const items = finished.map((i) =>
@@ -109,7 +115,14 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
         }
       : i,
   );
-  return { ...state, worker, items, activeTurnId: null, cancelling: false, restarted: true };
+  return {
+    ...state,
+    worker,
+    items,
+    activeTurnId: null,
+    cancelling: false,
+    restarted: worker.phase === "crashed" ? true : state.restarted,
+  };
 }
 
 function onServer(state: ChatState, message: ServerMessage): ChatState {

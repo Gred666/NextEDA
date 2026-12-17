@@ -152,3 +152,11 @@ Worker 崩溃的状态走 IPC，消息走端口并按帧合并，两条路没有
 ## 宿主程序要先编出来，CI 的桌面作业才能跑真宿主的用例（2026-12-17）
 
 `e2e/host.spec.ts` 找 `target/debug/nexteda-host(.exe)`，没有就整个文件跳过，本机没编宿主的人不会看到失败，但也没有覆盖。`ci-desktop` 的 Windows 作业在跑 Playwright 之前 `cargo build --locked -p nexteda-host`，路径触发也加了 `crates/host/**`。
+
+## 等 Worker 的 pid 变了还不够，页面可能还没收到「正在启动」（2026-12-17）
+
+上面「改完设置会重启 Worker」那条的做法不够：pid 是在主进程里读的，主进程刚换了进程，页面可能还没收到「正在启动」，状态栏上还是旧进程的「助手就绪」，断言照样通过。紧接着发的话落到要被杀的旧进程的端口上，没人收，界面上这一轮一直在等。#274 加的「在决策卡上拒绝」在 Windows CI 上时好时坏就是这个（main 上 7 次挂 3 次，Ubuntu 不跑真窗口）。本机在主进程里把发给页面的状态和端口都推迟 1 秒、或只把端口推迟 1.5 秒，都能稳定复现。
+
+做法分两头。测试：`host.spec.ts` 的 `andWaitForRestart` 在动作前用 `window.nexteda.agent.onState` 记下页面收到的状态，等看到「正在启动」之后又回到「就绪」再往下走。产品：状态走 IPC、端口多绕一道 `window.postMessage`，「就绪」常比新端口先到；`agent-connection.ts` 在状态离开「就绪」时作废旧端口，「就绪」到了、新端口没到时先存着要发的话，端口一到再交；监督者每发一次「就绪」紧跟着交一个端口，按次数对不上的是被换掉的进程迟到的端口，关掉不用。`chat-state.ts` 在「正在启动」时把在跑的一轮标失败、开着的决策卡标失效，不再一直转圈。
+
+`settings.spec.ts` 的 `saveAndWaitForRestart` 先等设置对话框关掉（保存的 IPC 已返回）再看 pid，没碰上过，暂时没改。

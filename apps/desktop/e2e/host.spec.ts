@@ -95,11 +95,35 @@ const titleStatus = (page: Page) => page.getByRole("banner").getByRole("status")
 const workerPid = (app: ElectronApplication) =>
   app.evaluate(({ app: a }) => a.getAppMetrics().find((m) => m.name === "NextEDA Agent Worker")?.pid);
 
-/** 点了会换 Worker 的操作：等 pid 换了、再等就绪 */
+/** 页面收到的 Worker 状态，从这次调用起记 */
+type PhaseLog = { __phases?: string[]; __unwatch?: () => void };
+const watchPhases = (page: Page) =>
+  page.evaluate(() => {
+    const w = globalThis as unknown as PhaseLog & {
+      nexteda: { agent: { onState(l: (s: { phase: string }) => void): () => void } };
+    };
+    w.__unwatch?.();
+    const phases: string[] = [];
+    w.__phases = phases;
+    w.__unwatch = w.nexteda.agent.onState((s) => phases.push(s.phase));
+  });
+const sawRestart = (page: Page) =>
+  page.evaluate(() => {
+    const phases = (globalThis as unknown as PhaseLog).__phases ?? [];
+    return phases.includes("starting") && phases.at(-1) === "ready";
+  });
+
+/**
+ * 点了会换 Worker 的操作：等 pid 换了，再等页面自己收到「正在启动 → 就绪」。
+ * 只看主进程的 pid 不够：页面可能还没收到「正在启动」，状态栏上还是旧进程的「助手就绪」，这时发的话落到要被杀的旧进程上
+ *（Windows 上常碰上，#274 起这条用例时好时坏）。
+ */
 async function andWaitForRestart(app: ElectronApplication, page: Page, action: () => Promise<void>) {
   const before = await workerPid(app);
+  await watchPhases(page);
   await action();
   await expect.poll(() => workerPid(app)).not.toBe(before);
+  await expect.poll(() => sawRestart(page)).toBe(true);
   await expect(pane(page).getByRole("status").first()).toHaveText("助手就绪");
 }
 

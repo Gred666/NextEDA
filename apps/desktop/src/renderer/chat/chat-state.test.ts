@@ -89,6 +89,42 @@ describe("chatReducer", () => {
     expect(canSend(s)).toBe(false);
   });
 
+  it("Worker 被换掉（打开项目、信任、改设置）时有一轮在跑：标失败、卡片失效，不会一直转圈", () => {
+    const s = run([
+      ready,
+      { type: "send", turnId: "t1", text: "a" },
+      {
+        type: "server",
+        messages: [
+          {
+            type: "decision/request",
+            id: "d1",
+            turnId: "t1",
+            category: "native_eda_write",
+            action: "promote",
+            summary: "改 board.txt",
+          },
+        ],
+      },
+      { type: "worker", state: { phase: "starting" } },
+    ]);
+    expect(s.items[1]).toMatchObject({
+      status: "failed",
+      error: "助手进程重新启动了，这一轮没有完成",
+      parts: [{ type: "decision", state: "expired" }],
+    });
+    expect(s.activeTurnId).toBeNull();
+    expect(canSend(s)).toBe(false);
+    expect(canSend(run([ready], s))).toBe(true);
+  });
+
+  it("没有在跑的一轮时换 Worker：界面不动", () => {
+    const idle = run([ready, { type: "send", turnId: "t1", text: "a" }, end("t1", "done")]);
+    const s = run([{ type: "worker", state: { phase: "starting" } }], idle);
+    expect(s.items).toBe(idle.items);
+    expect(s.restarted).toBe(false);
+  });
+
   it("崩溃之后队列里滞后的事件不能让失败的一轮复活：停止钮不会回来", () => {
     const late = run([
       ready,
