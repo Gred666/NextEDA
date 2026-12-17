@@ -59,7 +59,8 @@
 - `src/models/router.ts`：`ModelRouter`，开放 `default` + `overrides` + `parseModelSpec("provider/model#effort")` 路由，执行「同厂商多 Key 轮询 → 有序回退链」两级容错（遇到 `AbortError` 立即停止不烧链；流式已有增量推给调用方后不再换 Key 或回退，避免同一回复出现两遍），严格隔离跨厂商凭据/端点/头，多模态长度按块估算。
 - `src/profiles.ts`：`AgentProfileRegistry` 与 Markdown/YAML Frontmatter 解析器，按 `project > user > pack > builtin` 发现任意自定义角色。
 - `src/models/client.ts`：`OfficialSdkTransport`，按 `wireApi` 直连 4 条官方 SDK，完整支持原生 SSE 流式（`onDelta`）与 `AbortSignal` 取消。
-- `src/session.ts`：`JsonlSessionStore`（追加式 `.nexteda/sessions/<id>.jsonl`，500 轮重载 `< 5 ms`；追加中途崩溃留下的未换行末行在读取时跳过，本实例第一次追加前截掉（完整记录只补换行），文件中间的坏行仍报错）与两阶段上下文压缩 `compactHistory`（Tool-Result Clearing + Summary Compaction）。
+- `src/compaction.ts`：按水位的上下文折叠 `compactHistory`（见「上下文与缓存引擎」）。
+- `src/session.ts`：`JsonlSessionStore`（追加式 `.nexteda/sessions/<id>.jsonl`，500 轮重载 `< 5 ms`；追加中途崩溃留下的未换行末行在读取时跳过，本实例第一次追加前截掉（完整记录只补换行），文件中间的坏行仍报错）（压缩已移到 `compaction.ts`）。
 - `src/policy.ts` 与 `src/exec.ts`：项目目录本机命令执行器（路径防逃逸、UTF-8 边界字节上限、`AbortSignal` 与超时等待进程树回收；子进程设 `PYTHONIOENCODING=utf-8`，Windows 上输出不是合法 UTF-8 时按 `chcp` 报告的控制台代码页解码，中文系统下 `dir`、`echo`、PowerShell 输出不再乱码）+ 四类副作用护栏（诚实定位为防误触护栏，去引号防误报）+ 只读/不可信模式彻底停用本机 shell。
 - `src/tool-output.ts`：`ToolOutputGate` 与内置只读工具 `read_tool_output`，超过阈值的工具结果落盘，对话里只留结构摘要（见「上下文与缓存引擎」）。
 - `src/mcp-client.ts`：`StdioMcpClient`，通过标准 MCP stdio 对接 `nexteda-host` 并透传工具 `annotations`。传入 `onConfirmationRequest` 时声明 elicitation（form）能力，宿主发来的确认（只认单个布尔字段 `approve` 的表单，URL 模式和其它表单一律 decline）交给该回调，通常接 `PolicyEngine.confirmHostRequest`，即现有决策卡；确认文字是宿主按真实改动生成的，只给人看，不回传模型。工具 `_meta` 带 `io.nexteda/humanConfirmation: "elicitation"` 且本客户端能答时，`hostConfirmsCall` 为真：这类调用的请求超时放宽到 15 分钟（宿主等人 10 分钟，SDK 默认 60 s 会在决策卡还开着时就取消），`AbortSignal` 透传给 SDK，取消时宿主收到 `notifications/cancelled` 不写（见 [#243](https://github.com/Gred666/NextEDA/issues/243)）。宿主现在对转正、收回交接权、钉住工具三项都自己问人；连的宿主不支持时，`PolicyEngine` 仍把 `workspace_reclaim_from_user` 和转正一样按 `native_eda_write` 拦下要审批（收回后 Agent 可覆盖用户手改）。
@@ -160,3 +161,22 @@ pnpm -C packages/agent-runtime test
 验证：新增 `tests/cache-prefix.test.ts` 19 项——断点顺序（三种 TTL 下 5m 绝不排在 1h 之前，检查函数自身也有反例）、兼容端点不带 `ttl`、四条线路上「工具换序且 schema 键序倒置」编码字节相同、四条线路上整段会话（宿主每次返回不同工具顺序、两轮用户输入、5 次请求）每个请求相对上一个**除追加外逐字节不变**（剥掉移动的 `cache_control` 后比较）、`prompt_cache_key` 的稳定与隔离。变异对照 11 项全部被杀：去掉工具排序、去掉 schema 键排序、静态前缀降为 5m、消息尾恒为 1h、`ttl` 发给兼容端点、默认改回关、`prompt_cache_key` 发给任意厂商、丢掉 `openaiCacheParams`、路由跨厂商带 key、key 不含会话、系统提示混入随机数。
 
 在线实测：**未验证**。2026-12-17 环境里只有 `GEMINI_API_KEY` 一个变量，实际调用模型列表接口返回 `API_KEY_INVALID`（无效 Key），其余 Anthropic、OpenAI、DeepSeek、Qwen、Kimi、MiniMax 没有 Key。没有任何真实的缓存命中数字；`usage` 字段的解码仍只有离线与本地 HTTP 的覆盖。
+
+**PR 3：水位折叠与交接单**（`src/compaction.ts`，替换 `session.ts` 里原来的两阶段压缩；叠在 PR 2 之上）
+
+- 触发：`highWaterTokens`（默认 80000）。水位优先用上一次响应里厂商报的 `inputTokens + outputTokens`，再加其后新增消息的估算；没有 `usage` 时整体估算（UTF-8 字节 / 3，图片 1600 token，计入系统提示与工具 schema）。未到高水位，历史**严格只追加**，任何旧消息一个字节都不动。
+- 折叠：越线时一次把较早的部分折进一条交接单，折到 `lowWaterTokens`（默认 30000，不超过高水位的一半）附近。切点只落在助手消息或不含 `tool_result` 的用户轮之前，`tool_call` 与 `tool_result` 永不拆开，末尾至少保留 `keepRecentMessages`（默认 4）条。折叠后保留下来的助手消息去掉旧的 `usage`（那是折叠前的上下文大小），下一次响应才重新给出准确数字。
+- 交接单：确定性提取，不调用模型。五节：用户请求（逐字，每条 ≤ 4000 字符、整节 ≤ 12000，超出时留第一条原始需求与最新的，中间写「N older items dropped」）、助手结论（无工具调用的回复，每条 ≤ 600）、工具活动（按名称计数）、未解决错误（同名工具后来成功就划掉，最多 10 条）、已落盘文件索引（`read_tool_output` 的 id 与结构摘要，最多 40 条）。再次折叠时把上一份交接单**解析成数据后与新折进去的消息合并**，不再把它当作普通文本摘要，所以不会套娃，也不会被逐层截短。
+- 默认开启（`compaction: false` 关闭），主程与子 Agent（`runSubAgent`）都折叠；事件 `context_compacted` 改报 `beforeTokens` / `afterTokens` / `foldedMessages`；会话文件的折叠记录改写 token 数，旧的 `beforeChars` / `afterChars` 记录照常读取。
+- 与 #237 设想的差别（诚实记录）：五节是通用的（请求、结论、工具、错误、落盘索引），不是「阶段、设计决策、器件网络清单、ERC/DRC」——这些需要理解语义，确定性提取做不了，留给调用模型的交接摘要（后续）和锚定契约（PR 4：`project.md` / `decisions.md`）。
+- **核实 #237 的实测说法（我用同一个模拟器把旧算法与新算法各跑一遍）**：旧 `compactHistory`（`origin/main` 的 `c09f0dd` 版本，`maxChars` 36000，其余默认）与新折叠，同样 3 种负载，模拟前缀缓存取与上一次请求的最长公共前缀，数字为本机一次运行：
+
+| 负载 | 旧：前缀重建 / 命中率 / 6 条约束留存 | 新：前缀重建 / 命中率 / 6 条约束留存 |
+| --- | --- | --- |
+| 大结果（每步 2500 字符，320 步） | 19 / 96.6% / 6/6 | 12 / 93.9% / 6/6 |
+| 小结果（每步 450 字符，600 步） | 4 / 98.6% / **0/6** | 6 / 98.3% / **6/6** |
+| 中等结果（1200 字符，400 步） | 16 / 98.2% / 6/6 | 8 / 96.7% / 6/6 |
+
+  结论：**#237 说的「旧压缩每轮击穿缓存（16/16）」在本模拟里没有复现**——旧 Stage 1 一次性清掉所有旧的大结果，实际是批量发生；新方案的重建次数在两种负载里约减半，一种里略多，命中率没有提高（旧方案保留的内容更少但命中比例更高，不是缓存上的赢家）。**复现了的是失忆**：小结果负载触发 Stage 2 后，6 条约束全部丢失（0/6），新方案 6/6。所以本 PR 的收益是约束留存、有界且结构化的交接单、按厂商真实 token 触发、默认开启和子 Agent 覆盖，不是「省 60% 重建」。模拟不是真实 API，真实命中数字未验证。
+
+验证：新增 `tests/compaction.test.ts` 14 项——低于高水位逐请求只追加、折叠后落在低水位附近且不过度折叠；模拟前缀缓存里重建次数恰等于折叠次数且命中率不低于 85%；30 轮会话 4 次以上折叠后 6 条硬约束逐字留存、全历史只有一份交接单、不出现旧的「Compacted earlier context」；400 轮上百次折叠交接单有界且仍含原始需求；落盘索引与已解决/未解决错误；40 个随机历史在不同保留数下切点不拆 `tool_call` 与 `tool_result`、角色严格交替；真实 `usage` 优先、折叠后旧 `usage` 失效、工具 schema 与图片计入；主程默认开启与关闭、折叠后写入会话并可重启续接、旧会话记录兼容、子 Agent 折叠。变异对照 12 项全部被杀：低于高水位就折叠、保留过期 `usage`、不合并上一份交接单、不留第一条原始需求、切点拆开配对、不划掉已解决错误、总取最晚切点、总取最早切点、忽略 `usage`、子 Agent 不折叠、默认关闭、不限整节大小；已有的 4 处旧压缩用例改写为新的水位语义。

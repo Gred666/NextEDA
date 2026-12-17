@@ -86,6 +86,7 @@ pnpm -C packages/agent-runtime test
 
 - `test` 含 `tests/t1-adapter.test.ts`，会直接运行 `python -I testcases/t1-model-adapter/check.py verify` 核对 Anthropic / OpenAI / Gemini 三家编码与解码。
 - 工具输出落盘闸门（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/tool-output.test.ts`。文件符号链接相关用例在没有创建权限的 Windows 账号上直接跳过，Ubuntu CI 才真正执行。
+- 水位折叠与交接单（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/compaction.test.ts`。
 - 缓存前缀稳定与断点（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/cache-prefix.test.ts`。真实 API 缓存命中数据未验证（环境无有效 Key）。
 
 ## 五、PR 规范本地自查（`pr-rules`）

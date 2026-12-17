@@ -11,6 +11,16 @@ export {
   type SubAgentRunOptions,
 } from "./agent.js";
 export {
+  type CompactionOptions,
+  type CompactionResult,
+  compactHistory,
+  DEFAULT_HIGH_WATER_TOKENS,
+  DEFAULT_LOW_WATER_TOKENS,
+  estimateContextTokens,
+  HANDOFF_MARKER,
+  measureContextTokens,
+} from "./compaction.js";
+export {
   type ExecCommandOptions,
   type ExecCommandResult,
   execProjectCommand,
@@ -101,9 +111,6 @@ export {
 } from "./profiles.js";
 export {
   addTokenUsage,
-  type CompactionOptions,
-  type CompactionResult,
-  compactHistory,
   JsonlSessionStore,
   type LoadedSession,
   type SessionRecord,
