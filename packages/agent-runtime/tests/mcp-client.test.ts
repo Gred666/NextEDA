@@ -139,11 +139,23 @@ server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
   }
   lastCallCancelled = null;
   extra.signal.addEventListener("abort", () => { lastCallCancelled = true; });
-  const answer = await server.elicitInput({
-    message: "NextEDA 宿主请求确认：修改 hardware/a.txt",
-    requestedSchema: { type: "object", properties: { approve: { type: "boolean" } }, required: ["approve"] },
-    _meta: { "io.nexteda/tool": "workspace_promote_workcopy" },
-  });
+  // withdrawAfterMs: the host gives up on the question itself (its review window ran out).
+  const withdrawAfterMs = req.params.arguments?.withdrawAfterMs;
+  const withdraw = new AbortController();
+  if (typeof withdrawAfterMs === "number") setTimeout(() => withdraw.abort(), withdrawAfterMs);
+  let answer;
+  try {
+    answer = await server.elicitInput(
+      {
+        message: "NextEDA 宿主请求确认：修改 hardware/a.txt",
+        requestedSchema: { type: "object", properties: { approve: { type: "boolean" } }, required: ["approve"] },
+        _meta: { "io.nexteda/tool": "workspace_promote_workcopy" },
+      },
+      { signal: withdraw.signal },
+    );
+  } catch {
+    return { content: [{ type: "text", text: "not written: the question was withdrawn" }], isError: true };
+  }
   if (lastCallCancelled === null) lastCallCancelled = false;
   const ok = answer.action === "accept" && answer.content?.approve === true;
   return { content: [{ type: "text", text: ok ? "written" : "not written" }], isError: !ok };
@@ -190,6 +202,83 @@ describe("StdioMcpClient host confirmations (MCP elicitation)", () => {
       approve = false;
       const declined = await client.callTool("workspace_promote_workcopy", {});
       expect(declined).toMatchObject({ isError: true, text: "not written" });
+    } finally {
+      await client.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("tells the handler when the host withdraws the question, and the policy passes it to the card", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-mcp-confirm-"));
+    let cardSignal: AbortSignal | undefined;
+    const policy = new PolicyEngine({
+      approvalHandler: (_card, options) =>
+        new Promise((resolve) => {
+          cardSignal = options?.signal;
+          options?.signal?.addEventListener("abort", () => resolve({ approved: false, reason: "withdrawn" }));
+        }),
+    });
+    const client = await StdioMcpClient.connect(
+      { command: process.execPath, args: [writeConfirmingServer(dir)] },
+      undefined,
+      { onConfirmationRequest: (request, context) => policy.confirmHostRequest(request, context) },
+    );
+    try {
+      await client.listTools();
+      // This is the server's first question, request id 0, which the SDK's own cancellation handler skips.
+      const res = await client.callTool("workspace_promote_workcopy", { withdrawAfterMs: 150 });
+      expect(res).toMatchObject({ isError: true, text: "not written: the question was withdrawn" });
+      expect(cardSignal?.aborted).toBe(true);
+    } finally {
+      await client.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("aborts open questions when the connection closes", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-mcp-confirm-"));
+    let seenSignal: AbortSignal | undefined;
+    const client = await StdioMcpClient.connect(
+      { command: process.execPath, args: [writeConfirmingServer(dir)] },
+      undefined,
+      {
+        onConfirmationRequest: (_request, context) => {
+          seenSignal = context.signal;
+          return new Promise<boolean>(() => {});
+        },
+      },
+    );
+    try {
+      await client.listTools();
+      const pending = client.callTool("workspace_promote_workcopy", {}).catch(() => undefined);
+      await vi.waitFor(() => expect(seenSignal).toBeDefined());
+      expect(seenSignal?.aborted).toBe(false);
+      await client.close();
+      await vi.waitFor(() => expect(seenSignal?.aborted).toBe(true));
+      await pending;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not abort the signal while the question is still open", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-mcp-confirm-"));
+    const aborted: boolean[] = [];
+    const client = await StdioMcpClient.connect(
+      { command: process.execPath, args: [writeConfirmingServer(dir)] },
+      undefined,
+      {
+        onConfirmationRequest: async (_request, context) => {
+          await new Promise((r) => setTimeout(r, 100));
+          aborted.push(context.signal.aborted);
+          return true;
+        },
+      },
+    );
+    try {
+      await client.listTools();
+      expect(await client.callTool("workspace_promote_workcopy", {})).toMatchObject({ text: "written" });
+      expect(aborted).toEqual([false]);
     } finally {
       await client.close();
       rmSync(dir, { recursive: true, force: true });
@@ -250,6 +339,106 @@ describe("StdioMcpClient host confirmations (MCP elicitation)", () => {
       await vi.waitFor(async () => {
         expect((await client.callTool("last_call_cancelled", {})).text).toBe("true");
       });
+    } finally {
+      await client.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+/** A stand-in for the host's resource push: subscribers hear about `touch` calls. */
+function writeSubscribingServer(dir: string): string {
+  const serverScript = path.join(dir, "subscribing-server.mjs");
+  writeFileSync(
+    serverScript,
+    `
+import { Server } from ${JSON.stringify(sdkUrl("dist/esm/server/index.js"))};
+import { StdioServerTransport } from ${JSON.stringify(sdkUrl("dist/esm/server/stdio.js"))};
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  SubscribeRequestSchema,
+  UnsubscribeRequestSchema,
+} from ${JSON.stringify(sdkUrl("dist/esm/types.js"))};
+
+const server = new Server(
+  { name: "subscribing-host", version: "0.1.0" },
+  { capabilities: { tools: {}, resources: { subscribe: true } } },
+);
+const subscribed = new Set();
+
+server.setRequestHandler(SubscribeRequestSchema, async (req) => {
+  if (req.params.uri.startsWith("nope://")) throw new Error("unknown resource");
+  subscribed.add(req.params.uri);
+  return {};
+});
+server.setRequestHandler(UnsubscribeRequestSchema, async (req) => {
+  subscribed.delete(req.params.uri);
+  return {};
+});
+server.setRequestHandler(ListToolsRequestSchema, async () => ({
+  tools: [
+    { name: "touch", description: "change a resource", inputSchema: { type: "object", properties: { uri: { type: "string" } } } },
+    { name: "subscribed", description: "how many subscriptions", inputSchema: { type: "object", properties: {} } },
+  ],
+}));
+server.setRequestHandler(CallToolRequestSchema, async (req) => {
+  if (req.params.name === "subscribed") return { content: [{ type: "text", text: String(subscribed.size) }] };
+  const uri = req.params.arguments.uri;
+  if (subscribed.has(uri)) await server.sendResourceUpdated({ uri });
+  return { content: [{ type: "text", text: "touched" }] };
+});
+
+await server.connect(new StdioServerTransport());
+`,
+    "utf8",
+  );
+  return serverScript;
+}
+
+describe("StdioMcpClient resource subscriptions", () => {
+  const URI = "nexteda://workspace/state";
+
+  it("reports updates only for subscribed resources, and stops after unsubscribe", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-mcp-sub-"));
+    const updates: string[] = [];
+    const client = await StdioMcpClient.connect(
+      { command: process.execPath, args: [writeSubscribingServer(dir)] },
+      undefined,
+      { onResourceUpdated: (uri) => updates.push(uri) },
+    );
+    try {
+      await client.callTool("touch", { uri: URI });
+      expect(updates).toEqual([]); // not subscribed yet
+
+      await client.subscribeResource(URI);
+      await client.callTool("touch", { uri: URI });
+      await vi.waitFor(() => expect(updates).toEqual([URI]));
+      await client.callTool("touch", { uri: "nexteda://workspace/other" });
+      await client.callTool("touch", { uri: URI });
+      await vi.waitFor(() => expect(updates).toEqual([URI, URI]));
+
+      await client.unsubscribeResource(URI);
+      expect((await client.callTool("subscribed", {})).text).toBe("0");
+      await client.callTool("touch", { uri: URI });
+      await new Promise((r) => setTimeout(r, 100));
+      expect(updates).toEqual([URI, URI]);
+    } finally {
+      await client.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("surfaces a refused subscription, and ignores pushes when nobody listens", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-mcp-sub-"));
+    const client = await StdioMcpClient.connect({
+      command: process.execPath,
+      args: [writeSubscribingServer(dir)],
+    });
+    try {
+      await expect(client.subscribeResource("nope://x")).rejects.toThrow(/unknown resource/);
+      await client.subscribeResource(URI);
+      expect((await client.callTool("touch", { uri: URI })).text).toBe("touched"); // push has no handler, no crash
     } finally {
       await client.close();
       rmSync(dir, { recursive: true, force: true });

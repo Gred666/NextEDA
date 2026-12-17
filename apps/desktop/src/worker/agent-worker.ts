@@ -36,21 +36,24 @@ const HOST_CONNECT_TIMEOUT_MS = 10_000;
  */
 async function connectHost(
   config: WorkerConfig,
-  confirm: (request: { tool?: string; message: string }) => Promise<boolean>,
+  confirm: (
+    request: { tool?: string; message: string },
+    context: { signal: AbortSignal },
+  ) => Promise<boolean>,
 ): Promise<{ host: StdioMcpClient; status: HostStatus } | { host: undefined; status: HostStatus }> {
   if (!config.host || !config.projectDir) return { host: undefined, status: { state: "none" } };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const connecting = StdioMcpClient.connect(
-      StdioMcpClient.buildHostCommand({
-        hostBinary: config.host.bin,
-        projectDir: config.projectDir,
-        ...(config.host.pluginsDir ? { pluginsDir: config.host.pluginsDir } : {}),
-        readonly: config.readonly,
-      }),
-      undefined,
-      { onConfirmationRequest: confirm },
-    );
+    const command = StdioMcpClient.buildHostCommand({
+      hostBinary: config.host.bin,
+      projectDir: config.projectDir,
+      ...(config.host.pluginsDir ? { pluginsDir: config.host.pluginsDir } : {}),
+      readonly: config.readonly,
+    });
+    // 宿主等人回答的时间（默认 10 分钟）；测试里调短
+    if (config.host.reviewTimeoutSecs)
+      command.args.push("--review-timeout-secs", String(config.host.reviewTimeoutSecs));
+    const connecting = StdioMcpClient.connect(command, undefined, { onConfirmationRequest: confirm });
     const host = await Promise.race([
       connecting,
       new Promise<never>((_, reject) => {
@@ -106,12 +109,17 @@ async function createSession(
   });
   // 决策卡：运行时的副作用审批和宿主的确认都经这个会话发给用户
   let session: AgentSession | undefined;
-  const ask = (request: Parameters<AgentSession["requestDecision"]>[0]) => {
+  const ask = (
+    request: Parameters<AgentSession["requestDecision"]>[0],
+    options?: { signal?: AbortSignal },
+  ) => {
     if (!session) throw new Error("会话还没准备好");
-    return session.requestDecision(request);
+    return session.requestDecision(request, options);
   };
   const policy = new PolicyEngine({ untrustedReadonlyMode: config.readonly, approvalHandler: ask });
-  const { host, status: hostStatus } = await connectHost(config, (r) => policy.confirmHostRequest(r));
+  const { host, status: hostStatus } = await connectHost(config, (r, context) =>
+    policy.confirmHostRequest(r, context),
+  );
   // 项目要连宿主却没连上：宿主管的球权和写保护都没了，退回只读，不放开本机命令
   if (config.host && config.projectDir && !host) policy.setUntrustedReadonly(true);
   const sessionStore =

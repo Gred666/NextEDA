@@ -38,3 +38,7 @@ Anthropic 官方端点才有文档保证的 `cache_control.ttl`（`5m` / `1h`）
 
 #237 说旧压缩「每轮击穿缓存」。用旧算法与新算法跑同一个前缀缓存模拟（3 种负载，数字见 `docs/Agent运行时.md`）没有复现：旧 Stage 1 一次清掉所有旧的大结果，批量发生，重建次数与新方案同量级。真正复现的是 Stage 2：每条消息截 220 字符、忽略全部 `tool_result`，再次触发时把上一次的 `[Compacted earlier context ...]` 头再截一遍，小结果负载下第 1 轮的 6 条硬约束全部丢失（0/6）。做法：水位折叠把交接单解析成数据再合并，用户请求逐字保留，不把上一份摘要当文本再摘要。
 
+## MCP SDK 的取消处理跳过请求编号 0（2026-12-17）
+
+`@modelcontextprotocol/sdk` 1.32.2 的 `Protocol._oncancel` 开头是 `if (!notification.params.requestId) return`，请求编号 0 是假值，第一个被取消的请求永远收不到中止。宿主一次会话里第一个 elicitation 的编号正是 0：直连真实 `nexteda-host`（`--review-timeout-secs 2`）实测，第一个问题的 `extra.signal` 不中止，第二个问题 2 s 后中止。做法：`StdioMcpClient` 自己替换 `notifications/cancelled` 的处理，先交给 SDK 原来的 `_oncancel`（私有方法，按名字取），再按 `extra.requestId` 中止自己记着的那个问题；`mcp-client.test.ts` 的「host withdraws」用例里撤回的就是编号 0 的问题，去掉这一段会失败。SDK 修了以后可以删。
+)
