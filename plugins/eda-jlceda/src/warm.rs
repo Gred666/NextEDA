@@ -12,7 +12,7 @@
 //! directory per CLI executable. A lease whose lock can be taken belongs to a server that is
 //! gone; the next server to open a session closes it if the editor still lists it as ours.
 use crate::process::{Adapter, NORMAL};
-use crate::project::{Hashes, Project, inventory};
+use crate::project::{Hashes, Project};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -179,18 +179,19 @@ impl Adapter {
 
     /// Run `body` in the kept session for `p`, opening one if there is none or it may no longer
     /// show the files. The caller has just checked that `p`'s files match `p`'s baseline and
-    /// that no other session has the workcopy open.
+    /// that no other session has the workcopy open. The kept session's inventory is the one it
+    /// was opened on, so files changed since, by the editor saving its own format or by anyone
+    /// else, mean a new session.
     pub(crate) fn with_warm_session<T>(
         &mut self,
         p: &Project,
         path: &str,
         body: impl FnOnce(&mut Self, &str) -> Result<T>,
     ) -> Result<T> {
-        let idle = self.warm_idle.context("session reuse is off")?;
+        ensure!(self.warm_idle.is_some(), "session reuse is off");
+        // Idleness is the reaper's business: it bounds resources, not what a session shows.
         if let Some(warm) = &self.warm {
-            let current = warm.manifest == p.manifest
-                && warm.used.elapsed() <= idle
-                && warm.inventory == *p.baseline();
+            let current = warm.manifest == p.manifest && warm.inventory == *p.baseline();
             if !(current && self.warm_listed()?) {
                 self.release_warm()?;
             }
@@ -199,34 +200,21 @@ impl Adapter {
             self.open_warm(p, path)?;
         }
         let id = self.warm_lease().context("kept session")?.id.clone();
-        let value = match body(self, &id) {
-            Ok(value) => value,
+        match body(self, &id) {
+            Ok(value) => {
+                if let Some(warm) = self.warm.as_mut() {
+                    warm.used = Instant::now();
+                }
+                Ok(value)
+            }
             // A session a call failed in is not kept.
-            Err(error) => {
-                return match self.release_warm() {
-                    Ok(()) => Err(error),
-                    Err(cleanup) => {
-                        Err(error.context(format!("kept session cleanup also failed: {cleanup:#}")))
-                    }
-                };
-            }
-        };
-        // Files that changed while the session was open (the editor saving its own format,
-        // or anyone else) may no longer be what the session holds in memory.
-        let dir = p.manifest.parent().context("missing workcopy directory")?;
-        let unchanged = self
-            .warm
-            .as_ref()
-            .is_some_and(|w| inventory(dir).is_ok_and(|now| now == w.inventory));
-        if unchanged {
-            if let Some(warm) = self.warm.as_mut() {
-                warm.used = Instant::now();
-            }
-        } else {
-            self.release_warm()
-                .context("close the kept session after its files changed")?;
+            Err(error) => match self.release_warm() {
+                Ok(()) => Err(error),
+                Err(cleanup) => {
+                    Err(error.context(format!("kept session cleanup also failed: {cleanup:#}")))
+                }
+            },
         }
-        Ok(value)
     }
 
     fn warm_listed(&mut self) -> Result<bool> {
@@ -242,7 +230,6 @@ impl Adapter {
     fn open_warm(&mut self, p: &Project, path: &str) -> Result<()> {
         self.recover()?;
         let dir = lease_dir(&self.executable);
-        self.close_orphans(&dir)?;
         let opened = self.command(&["open", "--headless", "true", "--path", path], NORMAL)?;
         let id = opened["sessionId"]
             .as_str()
@@ -290,11 +277,13 @@ impl Adapter {
         Ok(())
     }
 
-    /// Close sessions leased by servers that are gone. A lease this process cannot lock
-    /// belongs to a live server and is left alone, as is one whose session the editor lists
-    /// under another owner, renderer or path.
-    fn close_orphans(&mut self, dir: &Path) -> Result<()> {
-        let entries = match fs::read_dir(dir) {
+    /// Close sessions leased by servers that are gone, before they make a workcopy look in use.
+    /// A lease this process cannot lock belongs to a live server and is left alone. One that
+    /// cannot be read, or whose session the editor lists under another owner, renderer or
+    /// path, is reported and left for inspection.
+    pub(crate) fn close_orphans(&mut self) -> Result<()> {
+        let dir = lease_dir(&self.executable);
+        let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e.into()),
@@ -313,17 +302,25 @@ impl Adapter {
             if file.try_lock().is_err() {
                 continue;
             }
-            let lease: Lease = serde_json::from_reader(&file)
-                .with_context(|| format!("read session lease {}", path.display()))?;
-            if let Err(error) = self.close_leased(&lease) {
-                self.record(
-                    json!({"event":"orphanKept","lease":path,"error":format!("{error:#}")}),
-                )?;
-                continue;
+            let closed = serde_json::from_reader::<_, Lease>(&file)
+                .context("unreadable lease")
+                .and_then(|lease| self.close_leased(&lease).map(|()| lease));
+            match closed {
+                Ok(lease) => {
+                    self.record(json!({"event":"orphanClosed","session":lease.id}))?;
+                    drop(file);
+                    fs::remove_file(&path)?;
+                }
+                Err(error) => {
+                    eprintln!(
+                        "nexteda-eda-jlceda: left session lease {} in place: {error:#}",
+                        path.display()
+                    );
+                    self.record(
+                        json!({"event":"orphanKept","lease":path,"error":format!("{error:#}")}),
+                    )?;
+                }
             }
-            self.record(json!({"event":"orphanClosed","session":lease.id}))?;
-            drop(file);
-            fs::remove_file(&path)?;
         }
         Ok(())
     }

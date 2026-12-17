@@ -522,6 +522,8 @@ impl Adapter {
         board: Option<&str>,
     ) -> Result<Project> {
         let manifest = validate_workcopy_manifest(workcopy_manifest)?;
+        // A session a crashed server kept open would otherwise make the workcopy look in use.
+        self.close_orphans()?;
         // `track` calls `refreshed` -> `ensure_closed` before opening any editor session.
         self.track(manifest, board, None)
     }
@@ -651,7 +653,6 @@ impl Adapter {
         .with_context(|| format!("inspect copy {path}"))
     }
     pub fn deliver(&mut self, p: Project) -> Result<PathBuf> {
-        self.end_reuse()?;
         p.check(self, true)?;
         self.record(json!({"event":"deliver","manifest":p.manifest,"hashes":p.baseline}))?;
         Ok(p.manifest)

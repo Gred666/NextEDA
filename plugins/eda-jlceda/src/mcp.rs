@@ -624,11 +624,15 @@ pub fn serve_stdio(cli_override: Option<PathBuf>) -> Result<()> {
             let server = server.clone();
             tokio::spawn(async move {
                 let mut tick = tokio::time::interval(server.reap_interval());
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
                     tick.tick().await;
                     let server = server.clone();
-                    // A panic is reported by the next call through the poisoned lock.
-                    let _ = tokio::task::spawn_blocking(move || server.reap(false)).await;
+                    if let Err(error) =
+                        tokio::task::spawn_blocking(move || server.reap(false)).await
+                    {
+                        eprintln!("nexteda-eda-jlceda: idle session check failed: {error}");
+                    }
                 }
             })
         };

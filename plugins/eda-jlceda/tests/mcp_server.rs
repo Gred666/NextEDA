@@ -1,8 +1,11 @@
+#[path = "fixtures/editor.rs"]
+mod editor;
 mod fixtures;
 mod support;
 
 use anyhow::{Context, Result};
 use base64::Engine;
+use editor::Editor;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -13,6 +16,7 @@ struct McpClient {
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     next_id: u64,
+    _temp: Option<tempfile::TempDir>,
 }
 
 impl McpClient {
@@ -20,12 +24,29 @@ impl McpClient {
         Self::spawn_with_cli(None)
     }
 
+    /// With a mock CLI, the server gets a temporary directory of its own, so session leases
+    /// stay out of the real one. The real CLI keeps the real one: the editor service it may
+    /// start inherits it.
     fn spawn_with_cli(cli: Option<&Path>) -> Result<Self> {
+        let Some(mock) = cli else {
+            return Self::spawn_in(None, None, &[]);
+        };
+        let temp = tempfile::tempdir()?;
+        let mut client = Self::spawn_in(Some(mock), Some(temp.path()), &[])?;
+        client._temp = Some(temp);
+        Ok(client)
+    }
+
+    fn spawn_in(cli: Option<&Path>, temp: Option<&Path>, envs: &[(&str, &str)]) -> Result<Self> {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexteda-eda-jlceda"));
         cmd.arg("mcp");
         if let Some(path) = cli {
             cmd.arg("--cli").arg(path);
         }
+        if let Some(dir) = temp {
+            cmd.env("TMP", dir).env("TEMP", dir).env("TMPDIR", dir);
+        }
+        cmd.envs(envs.iter().copied());
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -39,6 +60,7 @@ impl McpClient {
             stdin: Some(stdin),
             stdout,
             next_id: 1,
+            _temp: None,
         })
     }
 
@@ -85,6 +107,13 @@ impl McpClient {
             "tools/call",
             json!({ "name": name, "arguments": arguments, "_meta": meta }),
         )
+    }
+
+    /// End the server as a crash would: nothing it holds is released.
+    fn kill(mut self) -> Result<()> {
+        self.child.kill()?;
+        self.child.wait()?;
+        Ok(())
     }
 
     fn shutdown(mut self) -> Result<()> {
@@ -1281,4 +1310,278 @@ fn live_mcp_applies_a_batch_past_the_old_m0_limits() -> Result<()> {
         client.shutdown()?;
         Ok(None)
     })
+}
+
+/// `<root>/<folder>/board.eprj3`, an otherwise empty workcopy; returns the manifest path.
+fn mock_workcopy(root: &Path, folder: &str) -> Result<String> {
+    let dir = root.join(folder);
+    std::fs::create_dir_all(&dir)?;
+    let manifest = dir.join("board.eprj3");
+    std::fs::write(&manifest, b"{}")?;
+    Ok(manifest.to_string_lossy().into_owned())
+}
+
+/// Session leases a server left under the temporary directory it was given.
+fn leases(temp: &Path) -> Result<usize> {
+    let root = temp.join("nexteda-eda-jlceda").join("leases");
+    let mut count = 0;
+    for dir in std::fs::read_dir(&root).into_iter().flatten() {
+        for file in std::fs::read_dir(dir?.path())? {
+            count += usize::from(file?.path().extension().is_some_and(|e| e == "json"));
+        }
+    }
+    Ok(count)
+}
+
+fn read_board(client: &mut McpClient, manifest: &str) -> Result<Value> {
+    client.request(
+        "tools/call",
+        json!({ "name": "jlceda_read_board", "arguments": { "workcopyManifest": manifest } }),
+    )
+}
+
+#[test]
+fn read_only_calls_share_one_session_and_edits_get_their_own() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let mock = fixtures::MockCli::build(&root, "4.1.123.e61f456f")?;
+    let manifest = mock_workcopy(&root, "wc")?;
+    let temp = root.join("tmp");
+    std::fs::create_dir_all(&temp)?;
+    let mut client = McpClient::spawn_in(Some(&mock.exe), Some(&temp), &[])?;
+    client.init()?;
+
+    let args = json!({ "workcopyManifest": manifest });
+    tool_ok(&mut client, "jlceda_read_board", args.clone())?;
+    assert_eq!(mock.open_sessions()?, ["s1"], "the read's session is kept");
+    assert_eq!(leases(&temp)?, 1);
+    tool_ok(&mut client, "jlceda_read_board", args.clone())?;
+    let out = root.join("out").to_string_lossy().into_owned();
+    tool_ok(
+        &mut client,
+        "jlceda_render_visuals",
+        json!({ "workcopyManifest": manifest, "outputDir": out }),
+    )?;
+    assert_eq!(
+        mock.events()?,
+        [
+            "open|s1",
+            "target|s1",
+            "target|s1",
+            "read|s1", // first read
+            "target|s1",
+            "target|s1",
+            "read|s1", // second read
+            "target|s1",
+            "target|s1",
+            "render|s1",
+        ],
+        "later read-only calls reuse it"
+    );
+
+    // The before-read still uses the kept session; the edit and its readback get their own,
+    // opened only after the kept one is closed.
+    mock.clear_events()?;
+    let place = json!([{"kind":"Place","designator":"R1",
+        "part":{"supplier_refs":[{"supplier":"LCSC","part":"C25804"}]}}]);
+    let applied = tool_ok(
+        &mut client,
+        "jlceda_apply_changes",
+        json!({ "workcopyManifest": manifest, "changes": place }),
+    )?;
+    assert_eq!(applied["status"], "verified", "{applied}");
+    assert_eq!(
+        mock.events()?,
+        [
+            "target|s1",
+            "target|s1",
+            "read|s1",
+            "close|s1", // open_workcopy, before-read
+            "open|s2",
+            "target|s2",
+            "edit|s2",
+            "close|s2", // the edit
+            "open|s3",
+            "target|s3",
+            "read|s3",
+            "close|s3", // its readback
+        ]
+    );
+    assert!(mock.open_sessions()?.is_empty());
+    assert_eq!(leases(&temp)?, 0);
+
+    tool_ok(&mut client, "jlceda_read_board", args)?;
+    assert_eq!(mock.open_sessions()?, ["s4"]);
+    client.shutdown()?;
+    assert!(mock.open_sessions()?.is_empty(), "shutdown closes it");
+    assert_eq!(leases(&temp)?, 0);
+    Ok(())
+}
+
+#[test]
+fn a_kept_session_is_replaced_when_it_may_not_show_the_workcopy() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let mock = fixtures::MockCli::build(&root, "4.1.123.e61f456f")?;
+    // Same file names and bytes, so only the path tells them apart.
+    let (a, b) = (mock_workcopy(&root, "a")?, mock_workcopy(&root, "b")?);
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+    let ok = |resp: Value| -> Result<()> {
+        anyhow::ensure!(resp["result"]["isError"] == false, "{resp}");
+        Ok(())
+    };
+
+    ok(read_board(&mut client, &a)?)?;
+    ok(read_board(&mut client, &b)?)?;
+    assert_eq!(mock.open_sessions()?, ["s2"], "another workcopy");
+
+    std::fs::write(root.join("b").join("notes.txt"), b"x")?;
+    ok(read_board(&mut client, &b)?)?;
+    assert_eq!(mock.open_sessions()?, ["s3"], "changed files");
+
+    mock.edit_session("s3", "status", "closed")?;
+    ok(read_board(&mut client, &b)?)?;
+    assert_eq!(mock.open_sessions()?, ["s4"], "closed behind our back");
+
+    // A user's window on the workcopy: refused, and neither window is touched.
+    let user = mock.add_session("user", &b)?;
+    let resp = read_board(&mut client, &b)?;
+    assert_eq!(resp["result"]["isError"], true, "{resp}");
+    assert!(resp.to_string().contains("project is in use"), "{resp}");
+    assert_eq!(mock.open_sessions()?, ["s4", user.as_str()]);
+    mock.edit_session(&user, "status", "closed")?;
+    ok(read_board(&mut client, &b)?)?;
+    assert_eq!(
+        mock.open_sessions()?,
+        ["s4"],
+        "reused once the user is gone"
+    );
+
+    // A call that fails does not keep its session.
+    mock.set_mode("fail_read")?;
+    assert_eq!(read_board(&mut client, &b)?["result"]["isError"], true);
+    assert!(mock.open_sessions()?.is_empty());
+
+    // The editor rewrites the manifest on the first open: that session is not reused.
+    mock.set_mode("save_on_open")?;
+    ok(read_board(&mut client, &a)?)?;
+    let a_sessions: Vec<_> = mock.sessions()?.into_iter().skip(5).collect();
+    assert_eq!(a_sessions.len(), 2, "{a_sessions:?}");
+    assert!(!a_sessions[0].open && a_sessions[1].open, "{a_sessions:?}");
+    ok(read_board(&mut client, &a)?)?;
+    assert_eq!(mock.sessions()?.len(), 7, "the rewritten files are stable");
+
+    // A session that is not hidden is closed at once.
+    mock.set_mode("visible")?;
+    ok(read_board(&mut client, &b)?).expect_err("a visible window must not be used");
+    assert!(mock.open_sessions()?.is_empty());
+    mock.set_mode("")?;
+    client.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn an_idle_session_is_closed_without_another_call() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let mock = fixtures::MockCli::build(&root, "4.1.123.e61f456f")?;
+    let manifest = mock_workcopy(&root, "wc")?;
+    let temp = root.join("tmp");
+    std::fs::create_dir_all(&temp)?;
+    let mut client = McpClient::spawn_in(
+        Some(&mock.exe),
+        Some(&temp),
+        &[("NEXTEDA_EDA_WARM_IDLE_SECS", "2")],
+    )?;
+    client.init()?;
+    tool_ok(
+        &mut client,
+        "jlceda_read_board",
+        json!({ "workcopyManifest": manifest }),
+    )?;
+    assert_eq!(mock.open_sessions()?, ["s1"]);
+    let start = std::time::Instant::now();
+    while !mock.open_sessions()?.is_empty() {
+        assert!(start.elapsed().as_secs() < 15, "idle session still open");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(leases(&temp)?, 0);
+    client.shutdown()?;
+
+    let mut off = McpClient::spawn_in(
+        Some(&mock.exe),
+        Some(&temp),
+        &[("NEXTEDA_EDA_WARM_IDLE_SECS", "0")],
+    )?;
+    off.init()?;
+    tool_ok(
+        &mut off,
+        "jlceda_read_board",
+        json!({ "workcopyManifest": manifest }),
+    )?;
+    assert!(mock.open_sessions()?.is_empty(), "0 turns reuse off");
+    off.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn the_next_server_closes_sessions_left_by_a_dead_one_and_only_those() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let mock = fixtures::MockCli::build(&root, "4.1.123.e61f456f")?;
+    let (a, b) = (mock_workcopy(&root, "a")?, mock_workcopy(&root, "b")?);
+    let temp = root.join("tmp");
+    std::fs::create_dir_all(&temp)?;
+    let spawn = || -> Result<McpClient> {
+        let mut client = McpClient::spawn_in(Some(&mock.exe), Some(&temp), &[])?;
+        client.init()?;
+        Ok(client)
+    };
+
+    let mut first = spawn()?;
+    tool_ok(
+        &mut first,
+        "jlceda_read_board",
+        json!({ "workcopyManifest": a }),
+    )?;
+    first.kill()?;
+    assert_eq!(
+        (mock.open_sessions()?, leases(&temp)?),
+        (vec!["s1".into()], 1)
+    );
+
+    let mut second = spawn()?;
+    tool_ok(
+        &mut second,
+        "jlceda_read_board",
+        json!({ "workcopyManifest": a }),
+    )?;
+    assert_eq!(mock.open_sessions()?, ["s2"], "the orphan is closed");
+    assert_eq!(leases(&temp)?, 1);
+
+    // A live server's session is left alone.
+    let mut third = spawn()?;
+    tool_ok(
+        &mut third,
+        "jlceda_read_board",
+        json!({ "workcopyManifest": b }),
+    )?;
+    assert_eq!(mock.open_sessions()?, ["s2", "s3"]);
+
+    // An orphan whose session the editor now lists as someone else's is left for inspection.
+    third.kill()?;
+    mock.edit_session("s3", "origin", "user")?;
+    let c = mock_workcopy(&root, "c")?;
+    tool_ok(
+        &mut second,
+        "jlceda_read_board",
+        json!({ "workcopyManifest": c }),
+    )?;
+    assert_eq!(mock.open_sessions()?, ["s3", "s4"]);
+    assert_eq!(leases(&temp)?, 2);
+    second.shutdown()?;
+    assert_eq!(mock.open_sessions()?, ["s3"]);
+    assert_eq!(leases(&temp)?, 1, "the orphan's lease is kept");
+    Ok(())
 }

@@ -2,7 +2,7 @@
 // Placeholders: __BUILD__ (CLI build), __RESP__ (doc answers as CLI envelopes, one file per argv),
 // __LOG__ (one line per process: `<argv0>|<action>`), __MODE__ (file with space-separated switches),
 // __SESSIONS__ (one editor session per line: `id\trenderId\torigin\tstatus\tpath`) and
-// __INVOKES__ (one line per invoke: `<action>|<session>`).
+// __EVENTS__ (one line per invoke, open or close: `<action>|<session>`).
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -32,6 +32,11 @@ fn sessions() -> Vec<Vec<String>> {
 fn save(rows: &[Vec<String>]) {
     let text: String = rows.iter().map(|r| r.join("\t") + "\n").collect();
     fs::write(r"__SESSIONS__", text).unwrap();
+}
+
+fn event(line: &str) {
+    let mut events = OpenOptions::new().create(true).append(true).open(r"__EVENTS__").unwrap();
+    writeln!(events, "{line}").unwrap();
 }
 
 fn is_open(id: &str) -> bool {
@@ -129,8 +134,7 @@ fn main() {
     let flag = |name: &str| args.iter().position(|a| a == name).map(|i| args[i + 1].clone());
     if !action.is_empty() {
         let session = flag("--session").unwrap_or_default();
-        let mut invokes = OpenOptions::new().create(true).append(true).open(r"__INVOKES__").unwrap();
-        writeln!(invokes, "{action}|{session}").unwrap();
+        event(&format!("{action}|{session}"));
         if !is_open(&session) {
             fail("SESSION_NOT_FOUND");
         }
@@ -165,6 +169,7 @@ fn main() {
             };
             row[3] = "closed".into();
             save(&rows);
+            event(&format!("close|{id}"));
             ok(&format!("{{\"sessionId\":\"{id}\",\"status\":\"closed\"}}"));
         }
         ["open", ..] => {
@@ -173,12 +178,19 @@ fn main() {
             let n = rows.len() + 1;
             rows.push(vec![format!("s{n}"), n.to_string(), "cli".into(), "open".into(), path.clone()]);
             save(&rows);
-            ok(&format!("{{\"sessionId\":\"s{n}\",\"renderId\":{n},\"headless\":true,\"path\":\"{}\"}}", escape(&path)));
+            event(&format!("open|s{n}"));
+            // The real editor rewrites some project files in its own format on open.
+            if mode.contains("save_on_open") {
+                fs::write(&path, "{\"saved\":true}").unwrap();
+            }
+            let headless = !mode.contains("visible");
+            ok(&format!("{{\"sessionId\":\"s{n}\",\"renderId\":{n},\"headless\":{headless},\"path\":\"{}\"}}", escape(&path)));
         }
         ["invoke", ..] if action == "target" => ok(r#"{"projectId":"p1","board":"Board1","page":"pg1","pcb":"pcb1","schematic":"sch1","schematicName":"Schematic1","pageName":"Page1"}"#),
         // "<svg></svg>"; the empty board has no outline, so no PCB PDF.
         ["invoke", ..] if action == "render" => ok(r#"{"schematicSvg":{"base64":"PHN2Zz48L3N2Zz4=","size":11},"pcbPdfError":"no board outline"}"#),
-        ["invoke", ..] if action == "read" => ok(r#"{"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}}"#),
+        // Reads back the empty board unchanged, so an edit of it verifies.
+        ["invoke", ..] if action == "read" || action == "edit" => ok(r#"{"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}}"#),
         _ => {
             println!(r#"{{"ok":false,"error":{{"code":"EXECUTION_ERROR","message":"not mocked"}}}}"#);
             std::process::exit(1);
