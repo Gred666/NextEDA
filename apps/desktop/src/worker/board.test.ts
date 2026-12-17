@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BoardFeed, type BoardHost, type BoardMessage, STATE_RESOURCE_URI } from "./board";
+import { BoardFeed, type BoardHost, type BoardMessage, boardOptions, STATE_RESOURCE_URI } from "./board";
 
 /** 假宿主：状态、证据、插件可以随时改；记下每个工具被调了几次 */
 function fakeHost() {
@@ -270,6 +270,27 @@ describe("BoardFeed", () => {
     await feed.start();
     feed.stop();
     expect(out[0]?.snapshot?.evidence.map((e) => e.id)).toEqual([2, 3]);
+  });
+
+  it("报过的错恢复之后，再连续失败还会再报一次", async () => {
+    const { feed, world, out } = make({ failuresBeforeError: 2 });
+    await feed.start();
+    world.failStatus = true;
+    await feed.refresh();
+    await feed.refresh();
+    expect(out.filter((m) => m.error)).toHaveLength(1);
+    world.failStatus = false;
+    await feed.refresh();
+    world.failStatus = true;
+    await feed.refresh();
+    await feed.refresh();
+    feed.stop();
+    expect(out.filter((m) => m.error)).toHaveLength(2);
+  });
+
+  it("配置里的核对间隔变成选项，没配就不覆盖默认", () => {
+    expect(boardOptions({ boardPollMs: 700 })).toEqual({ minIntervalMs: 700 });
+    expect(boardOptions({})).toEqual({});
   });
 
   it("latest 是最近发出去的那条", async () => {
