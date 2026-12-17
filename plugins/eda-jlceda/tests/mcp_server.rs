@@ -1333,6 +1333,18 @@ fn leases(temp: &Path) -> Result<usize> {
     Ok(count)
 }
 
+/// A server that keeps its session for a minute after each call.
+fn spawn_keeping(mock: &fixtures::MockCli, temp: &Path) -> Result<McpClient> {
+    std::fs::create_dir_all(temp)?;
+    let mut client = McpClient::spawn_in(
+        Some(&mock.exe),
+        Some(temp),
+        &[("NEXTEDA_EDA_WARM_IDLE_SECS", "60")],
+    )?;
+    client.init()?;
+    Ok(client)
+}
+
 fn read_board(client: &mut McpClient, manifest: &str) -> Result<Value> {
     client.request(
         "tools/call",
@@ -1347,9 +1359,7 @@ fn read_only_calls_share_one_session_and_edits_get_their_own() -> Result<()> {
     let mock = fixtures::MockCli::build(&root, "4.1.123.e61f456f")?;
     let manifest = mock_workcopy(&root, "wc")?;
     let temp = root.join("tmp");
-    std::fs::create_dir_all(&temp)?;
-    let mut client = McpClient::spawn_in(Some(&mock.exe), Some(&temp), &[])?;
-    client.init()?;
+    let mut client = spawn_keeping(&mock, &temp)?;
 
     let args = json!({ "workcopyManifest": manifest });
     tool_ok(&mut client, "jlceda_read_board", args.clone())?;
@@ -1425,8 +1435,7 @@ fn a_kept_session_is_replaced_when_it_may_not_show_the_workcopy() -> Result<()> 
     let mock = fixtures::MockCli::build(&root, "4.1.123.e61f456f")?;
     // Same file names and bytes, so only the path tells them apart.
     let (a, b) = (mock_workcopy(&root, "a")?, mock_workcopy(&root, "b")?);
-    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
-    client.init()?;
+    let mut client = spawn_keeping(&mock, &root.join("tmp"))?;
     let ok = |resp: Value| -> Result<()> {
         anyhow::ensure!(resp["result"]["isError"] == false, "{resp}");
         Ok(())
@@ -1482,7 +1491,47 @@ fn a_kept_session_is_replaced_when_it_may_not_show_the_workcopy() -> Result<()> 
 }
 
 #[test]
-fn an_idle_session_is_closed_without_another_call() -> Result<()> {
+fn by_default_a_call_shares_one_session_and_closes_it() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let mock = fixtures::MockCli::build(&root, "4.1.123.e61f456f")?;
+    let manifest = mock_workcopy(&root, "wc")?;
+    let temp = root.join("tmp");
+    std::fs::create_dir_all(&temp)?;
+    for setting in [None, Some("0")] {
+        let envs: Vec<_> = setting
+            .map(|v| ("NEXTEDA_EDA_WARM_IDLE_SECS", v))
+            .into_iter()
+            .collect();
+        let mut client = McpClient::spawn_in(Some(&mock.exe), Some(&temp), &envs)?;
+        client.init()?;
+        mock.clear_events()?;
+        tool_ok(
+            &mut client,
+            "jlceda_read_board",
+            json!({ "workcopyManifest": manifest }),
+        )?;
+        let n = mock.sessions()?.len();
+        let id = format!("s{n}");
+        assert_eq!(
+            mock.events()?,
+            [
+                format!("open|{id}"),
+                format!("target|{id}"),
+                format!("target|{id}"),
+                format!("read|{id}"),
+                format!("close|{id}"),
+            ],
+            "{setting:?}"
+        );
+        assert_eq!(leases(&temp)?, 0);
+        client.shutdown()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_idle_kept_session_is_closed_without_another_call() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
     let mock = fixtures::MockCli::build(&root, "4.1.123.e61f456f")?;
@@ -1508,20 +1557,6 @@ fn an_idle_session_is_closed_without_another_call() -> Result<()> {
     }
     assert_eq!(leases(&temp)?, 0);
     client.shutdown()?;
-
-    let mut off = McpClient::spawn_in(
-        Some(&mock.exe),
-        Some(&temp),
-        &[("NEXTEDA_EDA_WARM_IDLE_SECS", "0")],
-    )?;
-    off.init()?;
-    tool_ok(
-        &mut off,
-        "jlceda_read_board",
-        json!({ "workcopyManifest": manifest }),
-    )?;
-    assert!(mock.open_sessions()?.is_empty(), "0 turns reuse off");
-    off.shutdown()?;
     Ok(())
 }
 
@@ -1533,11 +1568,7 @@ fn the_next_server_closes_sessions_left_by_a_dead_one_and_only_those() -> Result
     let (a, b) = (mock_workcopy(&root, "a")?, mock_workcopy(&root, "b")?);
     let temp = root.join("tmp");
     std::fs::create_dir_all(&temp)?;
-    let spawn = || -> Result<McpClient> {
-        let mut client = McpClient::spawn_in(Some(&mock.exe), Some(&temp), &[])?;
-        client.init()?;
-        Ok(client)
-    };
+    let spawn = || spawn_keeping(&mock, &temp);
 
     let mut first = spawn()?;
     tool_ok(

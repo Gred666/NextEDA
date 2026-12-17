@@ -8,8 +8,9 @@
 //!   without creating duplicate workspace locks, sibling forks, or second audit ledgers.
 //! - Enforces mandatory post-write reopen readback (`OutcomeUnknown` preserved on any uncertainty),
 //!   drift-verified minor-version compatibility, and dual semantic + visual diff output.
-//! - Keeps one headless session open between non-writing calls on the same workcopy and closes
-//!   it when idle, before any edit and at shutdown (`warm`).
+//! - Shares one headless session between a call's non-writing steps on a workcopy and closes
+//!   it before any edit and at the end of the call, or, if asked, when idle and at shutdown
+//!   (`warm`).
 
 use crate::diff::compute_semantic_diff;
 use crate::output::Output;
@@ -43,11 +44,14 @@ struct Shared {
     warm: Option<Warm>,
 }
 
-/// A connection for one tool call. It holds the server's kept session while the call runs and
-/// hands it back, whatever the outcome, when dropped.
+/// A connection for one tool call. It holds the server's kept session while the call runs and,
+/// whatever the outcome, hands it back when dropped, or closes it if sessions are not kept
+/// between calls; a failure to close is left in `closing`.
 struct Lent<'a> {
     cli: Adapter,
     home: &'a mut Option<Warm>,
+    keep: bool,
+    closing: &'a mut Option<anyhow::Error>,
 }
 
 impl Deref for Lent<'_> {
@@ -65,7 +69,11 @@ impl DerefMut for Lent<'_> {
 
 impl Drop for Lent<'_> {
     fn drop(&mut self) {
-        *self.home = self.cli.take_warm();
+        if self.keep {
+            *self.home = self.cli.take_warm();
+        } else if let Err(error) = self.cli.release_warm() {
+            *self.closing = Some(error);
+        }
     }
 }
 
@@ -73,11 +81,17 @@ fn lend<'a>(
     exe: Option<&Path>,
     drift: &mut Option<DriftCacheEntry>,
     home: &'a mut Option<Warm>,
-    idle: Option<Duration>,
+    keep: bool,
+    closing: &'a mut Option<anyhow::Error>,
 ) -> Result<Lent<'a>> {
     let mut cli = Adapter::connect_ephemeral_cached(exe, drift)?;
-    cli.adopt_warm(home.take(), idle);
-    Ok(Lent { cli, home })
+    cli.adopt_warm(home.take());
+    Ok(Lent {
+        cli,
+        home,
+        keep,
+        closing,
+    })
 }
 
 #[derive(Clone)]
@@ -87,7 +101,7 @@ pub struct JlcedaMcpServer {
     /// Serializes CLI-backed tool dispatches within this server process so concurrent
     /// MCP requests cannot collide on the same local JLCEDA daemon or workcopy.
     cli_lock: Arc<Mutex<Shared>>,
-    /// Idle time after which the kept session is closed; `None` opens a session per call.
+    /// How long a session is kept open after a call; `None` closes it at the end of the call.
     warm_idle: Option<Duration>,
 }
 
@@ -109,7 +123,7 @@ impl JlcedaMcpServer {
         // A panicked call still handed its session back; close it all the same.
         let mut shared = self.cli_lock.lock().unwrap_or_else(PoisonError::into_inner);
         let due = shared.warm.as_ref().is_some_and(|warm| {
-            shutting_down || self.warm_idle.is_none_or(|idle| warm.idle_for() > idle)
+            shutting_down || self.warm_idle.is_some_and(|idle| warm.idle_for() > idle)
         });
         if !due {
             return;
@@ -117,19 +131,12 @@ impl JlcedaMcpServer {
         let warm = shared.warm.take();
         let exe = self.cli_override.as_deref().map(PathBuf::as_path);
         let closed = Adapter::for_cleanup(exe).and_then(|mut cli| {
-            cli.adopt_warm(warm, None);
+            cli.adopt_warm(warm);
             cli.release_warm()
         });
         if let Err(error) = closed {
             eprintln!("nexteda-eda-jlceda: kept editor session not closed: {error:#}");
         }
-    }
-
-    /// How often the kept session is checked for idleness.
-    fn reap_interval(&self) -> Duration {
-        self.warm_idle.map_or(Duration::from_secs(10), |idle| {
-            (idle / 2).clamp(Duration::from_millis(200), Duration::from_secs(10))
-        })
     }
 
     fn tools_catalog() -> Vec<Tool> {
@@ -265,8 +272,28 @@ impl JlcedaMcpServer {
             .lock()
             .map_err(|_| anyhow!("JLCEDA CLI mutex poisoned after worker panic"))?;
         let Shared { drift, warm } = &mut *shared;
+        let mut closing = None;
+        let result = self.dispatch_cli(name, args, run_dir, drift, warm, &mut closing);
+        match (result, closing) {
+            (result, None) => result,
+            (Ok(_), Some(cleanup)) => Err(cleanup.context("session cleanup failed")),
+            (Err(error), Some(cleanup)) => {
+                Err(error.context(format!("session cleanup also failed: {cleanup:#}")))
+            }
+        }
+    }
+
+    fn dispatch_cli(
+        &self,
+        name: &str,
+        args: Value,
+        run_dir: Option<Value>,
+        drift: &mut Option<DriftCacheEntry>,
+        warm: &mut Option<Warm>,
+        closing: &mut Option<anyhow::Error>,
+    ) -> Result<Value> {
         let exe = self.cli_override.as_deref().map(PathBuf::as_path);
-        let idle = self.warm_idle;
+        let keep = self.warm_idle.is_some();
         match name {
             "jlceda_inspect_api_drift" => {
                 reject_unknown_keys(&args, &[])?;
@@ -280,7 +307,7 @@ impl JlcedaMcpServer {
             }
             "jlceda_probe" => {
                 reject_unknown_keys(&args, &[])?;
-                let cli = lend(exe, drift, warm, idle)?;
+                let cli = lend(exe, drift, warm, keep, closing)?;
                 Ok(json!({
                     "source": EvidenceSource::Tool,
                     "build": cli.build(),
@@ -293,7 +320,7 @@ impl JlcedaMcpServer {
                 reject_unknown_keys(&args, &["workcopyManifest", "board"])?;
                 let manifest = required_str(&args, "workcopyManifest")?;
                 let board = optional_str(&args, "board")?;
-                let mut cli = lend(exe, drift, warm, idle)?;
+                let mut cli = lend(exe, drift, warm, keep, closing)?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
                 // Single checked read provides snapshot, revision, and provenance digest together.
                 let obs = cli.observe(&project)?;
@@ -311,7 +338,7 @@ impl JlcedaMcpServer {
                 reject_unknown_keys(&args, &["workcopyManifest", "board"])?;
                 let manifest = required_str(&args, "workcopyManifest")?;
                 let board = optional_str(&args, "board")?;
-                let mut cli = lend(exe, drift, warm, idle)?;
+                let mut cli = lend(exe, drift, warm, keep, closing)?;
                 cli.require(&[Capability::CheckDesign])?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
                 let checks = cli.check_design(&project)?;
@@ -349,7 +376,7 @@ impl JlcedaMcpServer {
                 )?;
                 let render_dir = renders.as_ref().map(|out| out.dir.as_path());
 
-                let mut cli = lend(exe, drift, warm, idle)?;
+                let mut cli = lend(exe, drift, warm, keep, closing)?;
                 // Refuse up front: the before-read and before-render cost a session each.
                 cli.require(&[Capability::SchematicWrite])?;
                 if render_dir.is_some() {
@@ -424,7 +451,7 @@ impl JlcedaMcpServer {
                     optional_str(&args, "outputDir")?,
                     "outputDir",
                 )?;
-                let mut cli = lend(exe, drift, warm, idle)?;
+                let mut cli = lend(exe, drift, warm, keep, closing)?;
                 cli.require(&[Capability::ExportMfg])?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
                 let exported_dir = cli.export(&project, &out.dir)?;
@@ -450,7 +477,7 @@ impl JlcedaMcpServer {
                     optional_str(&args, "outputDir")?,
                     "outputDir",
                 )?;
-                let mut cli = lend(exe, drift, warm, idle)?;
+                let mut cli = lend(exe, drift, warm, keep, closing)?;
                 cli.require(&[Capability::RenderVisuals])?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
                 let visuals = cli.render_visuals(&project, &out.dir)?;
@@ -620,10 +647,12 @@ pub fn serve_stdio(cli_override: Option<PathBuf>) -> Result<()> {
             .serve(rmcp::transport::stdio())
             .await
             .map_err(|e| anyhow!("start JLCEDA MCP stdio server: {e}"))?;
-        let reaper = {
+        // Kept sessions are checked for idleness twice per idle period, at most every 10 s.
+        let reaper = server.warm_idle.map(|idle| {
             let server = server.clone();
             tokio::spawn(async move {
-                let mut tick = tokio::time::interval(server.reap_interval());
+                let period = (idle / 2).clamp(Duration::from_millis(200), Duration::from_secs(10));
+                let mut tick = tokio::time::interval(period);
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
                     tick.tick().await;
@@ -635,9 +664,11 @@ pub fn serve_stdio(cli_override: Option<PathBuf>) -> Result<()> {
                     }
                 }
             })
-        };
+        });
         let ended = service.waiting().await;
-        reaper.abort();
+        if let Some(reaper) = reaper {
+            reaper.abort();
+        }
         tokio::task::spawn_blocking(move || server.reap(true))
             .await
             .context("close the kept editor session at shutdown")?;

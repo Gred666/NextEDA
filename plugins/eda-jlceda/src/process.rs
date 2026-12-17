@@ -52,8 +52,8 @@ pub struct Adapter {
     compatibility: CompatibilityStatus,
     /// A session kept open between calls (MCP server only, see `warm`).
     pub(crate) warm: Option<crate::warm::Warm>,
-    /// Idle time after which a kept session is not reused; `None` opens one per call.
-    pub(crate) warm_idle: Option<Duration>,
+    /// Non-writing steps share one session (MCP server only, see `warm`).
+    pub(crate) reuse_sessions: bool,
 }
 
 fn discover(explicit: Option<&Path>) -> Result<PathBuf> {
@@ -284,7 +284,7 @@ impl Adapter {
                 build: String::new(),
             },
             warm: None,
-            warm_idle: None,
+            reuse_sessions: false,
         };
         let header = cli.cli_header()?;
         cli.build = version(&header)?.to_owned();
@@ -309,7 +309,7 @@ impl Adapter {
                 build: String::new(),
             },
             warm: None,
-            warm_idle: None,
+            reuse_sessions: false,
         };
         let header = cli.cli_header()?;
         cli.build = version(&header)?.to_owned();
@@ -713,7 +713,7 @@ mod tests {
                 build: String::new(),
             },
             warm: None,
-            warm_idle: None,
+            reuse_sessions: false,
         };
         let result = adapter.raw(
             &["--ignored", "--exact", "process::tests::slow_fixture"],

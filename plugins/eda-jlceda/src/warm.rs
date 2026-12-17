@@ -1,16 +1,22 @@
-//! A headless editor session kept open between non-writing calls on one workcopy (#232).
+//! One headless editor session shared by the non-writing steps on one workcopy (#232).
 //!
 //! On the official 294-part board, opening a session and waiting for the project tree takes
-//! about 12 s and the first read in a session 12–15 s more; a later read in the same session
-//! takes about 5 s. The MCP server keeps at most one such session, for one workcopy, and reuses
-//! it only while the editor still lists it as ours with the same renderer and path, no other
-//! session has the workcopy open, and the workcopy files are what they were when it was opened;
-//! otherwise it is closed and a new one opened. Writes close it first, so an edit always runs
-//! in, and is read back from, sessions opened for that purpose.
+//! about 12 s and the first read in a session 12–19 s more; a later read in the same session
+//! takes 6–8 s. The MCP server opens one session per workcopy for a call's target probe and
+//! reads instead of one per step, and closes it at the end of the call. Only if asked
+//! (`NEXTEDA_EDA_WARM_IDLE_SECS`) does it keep the session between calls: the editor keeps an
+//! open folder project in two-way sync with the disk, and a workcopy the host deletes while a
+//! session is open comes back within 2 s as a SQLite file the editor holds open.
 //!
-//! Each kept session has a lease file, locked for as long as its server holds the session, in a
-//! directory per CLI executable. A lease whose lock can be taken belongs to a server that is
-//! gone; the next server to open a session closes it if the editor still lists it as ours.
+//! A session is reused only while the editor still lists it as ours with the same renderer and
+//! path, no other session has the workcopy open, and the workcopy files are what they were when
+//! it was opened; otherwise it is closed and a new one opened. Writes close it first, so an edit
+//! always runs in, and is read back from, sessions opened for that purpose.
+//!
+//! Each such session has a lease file, locked for as long as its server holds the session, in
+//! a directory per CLI executable. A lease whose lock can be taken belongs to a server that is
+//! gone; the next server to open a workcopy closes the session if the editor still lists it as
+//! ours.
 use crate::process::{Adapter, NORMAL};
 use crate::project::{Hashes, Project};
 use anyhow::{Context, Result, bail, ensure};
@@ -21,14 +27,14 @@ use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// Idle seconds after which the MCP server closes a kept session; `0` turns reuse off.
+/// Seconds the MCP server keeps a session open after a call; unset or `0` closes it at the end
+/// of each call.
 pub const IDLE_ENV: &str = "NEXTEDA_EDA_WARM_IDLE_SECS";
-const DEFAULT_IDLE: Duration = Duration::from_secs(120);
 
-/// `None` turns reuse off.
+/// `None`: close the session at the end of each call.
 pub(crate) fn parse_idle(value: Option<&str>) -> Result<Option<Duration>> {
     let Some(text) = value else {
-        return Ok(Some(DEFAULT_IDLE));
+        return Ok(None);
     };
     match text.trim().parse::<u64>() {
         Ok(0) => Ok(None),
@@ -118,10 +124,11 @@ fn lease_dir(executable: &Path) -> PathBuf {
 }
 
 impl Adapter {
-    /// Lend this connection the server's kept session (and reuse setting) for one call.
-    pub(crate) fn adopt_warm(&mut self, warm: Option<Warm>, idle: Option<Duration>) {
+    /// Lend this connection the server's kept session for one call, and share sessions
+    /// between its non-writing steps.
+    pub(crate) fn adopt_warm(&mut self, warm: Option<Warm>) {
         self.warm = warm;
-        self.warm_idle = idle;
+        self.reuse_sessions = true;
     }
 
     pub(crate) fn take_warm(&mut self) -> Option<Warm> {
@@ -136,7 +143,7 @@ impl Adapter {
     /// Close the kept session and stop reusing sessions on this connection: an edit must run
     /// in, and be read back from, sessions opened for it.
     pub(crate) fn end_reuse(&mut self) -> Result<()> {
-        self.warm_idle = None;
+        self.reuse_sessions = false;
         self.release_warm()
     }
 
@@ -188,7 +195,7 @@ impl Adapter {
         path: &str,
         body: impl FnOnce(&mut Self, &str) -> Result<T>,
     ) -> Result<T> {
-        ensure!(self.warm_idle.is_some(), "session reuse is off");
+        ensure!(self.reuse_sessions, "session reuse is off");
         // Idleness is the reaper's business: it bounds resources, not what a session shows.
         if let Some(warm) = &self.warm {
             let current = warm.manifest == p.manifest && warm.inventory == *p.baseline();
@@ -380,7 +387,7 @@ mod tests {
 
     #[test]
     fn idle_setting_defaults_turns_off_and_rejects_junk() -> Result<()> {
-        assert_eq!(parse_idle(None)?, Some(DEFAULT_IDLE));
+        assert_eq!(parse_idle(None)?, None);
         assert_eq!(parse_idle(Some(" 30 "))?, Some(Duration::from_secs(30)));
         assert_eq!(parse_idle(Some("0"))?, None);
         assert!(parse_idle(Some("2m")).is_err());

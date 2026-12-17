@@ -645,7 +645,7 @@ impl Adapter {
             );
             f(cli, id, &target)
         };
-        if self.warm_idle.is_some() {
+        if self.reuse_sessions {
             self.with_warm_session(p, &path, body)
         } else {
             self.with_session(Some(&path), body)
