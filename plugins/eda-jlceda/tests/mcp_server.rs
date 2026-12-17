@@ -1215,3 +1215,70 @@ fn live_mcp_runs_every_tool_on_a_host_style_workcopy() -> Result<()> {
         Ok(None)
     })
 }
+
+/// One edit far past the old 3-change, 472-byte M0 limits. `NEXTEDA_EDA_BATCH` lists the
+/// resistor counts to try (default `12`), each on a fresh copy; the times go to stderr.
+#[test]
+#[ignore = "requires official desktop CLI, half-offline mode and component catalog"]
+fn live_mcp_applies_a_batch_past_the_old_m0_limits() -> Result<()> {
+    use nexteda_eda_jlceda::{Change, Endpoint};
+    let counts: Vec<usize> = std::env::var("NEXTEDA_EDA_BATCH")
+        .unwrap_or_else(|_| "12".into())
+        .split(',')
+        .map(str::parse)
+        .collect::<Result<_, _>>()?;
+    support::with_fixture(|cli, _| {
+        let created = cli.create()?;
+        let board = created.board().to_owned();
+        let source = cli.deliver(created)?;
+        let source_dir = source.parent().context("source folder")?;
+        let mut client = McpClient::spawn()?;
+        client.init()?;
+        for count in counts {
+            let workspace = tempfile::tempdir()?;
+            let copy = host_style_workcopy(&workspace.path().canonicalize()?, source_dir)?;
+            let manifest = copy.join(source.file_name().context("manifest name")?);
+            let mut changes: Vec<_> = (1..=count)
+                .map(|i| support::resistor(&format!("R{i}")))
+                .collect();
+            changes.extend((1..count).map(|i| Change::Connect {
+                from: Endpoint {
+                    component: format!("R{i}"),
+                    pin: "2".into(),
+                },
+                to: Endpoint {
+                    component: format!("R{}", i + 1),
+                    pin: "1".into(),
+                },
+                net: format!("LINK{i}"),
+            }));
+            let changes = serde_json::to_value(changes)?;
+            let started = std::time::Instant::now();
+            let applied = tool_ok(
+                &mut client,
+                "jlceda_apply_changes",
+                json!({ "workcopyManifest": manifest, "board": board, "changes": changes }),
+            )?;
+            eprintln!(
+                "apply {} changes ({} bytes): {:.1} s",
+                changes.as_array().map_or(0, Vec::len),
+                changes.to_string().len(),
+                started.elapsed().as_secs_f64()
+            );
+            assert_eq!(applied["status"], "verified", "{applied}");
+            let diff = &applied["semanticDiff"];
+            assert_eq!(diff["partsAdded"].as_array().map(Vec::len), Some(count));
+            assert_eq!(
+                diff["placementsAdded"].as_array().map(Vec::len),
+                Some(count)
+            );
+            assert_eq!(
+                diff["schematicNetsAdded"].as_array().map(Vec::len),
+                Some(count - 1),
+                "{applied}"
+            );
+        }
+        client.shutdown()?;
+        Ok(None)
+    })
+}
