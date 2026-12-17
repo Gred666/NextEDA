@@ -1,12 +1,17 @@
 // 产品里用到的全部图标。Material Symbols 每个图标单独 `?raw` 引入，没引入的不进包；只用 Outlined 一套（design/设计.md 第 4 节）。
 // 自绘的 EDA 图标照 Material Symbols 的规格：24 网格、方形关键线 18（3–21）、线宽 STROKE、方头线端。
 import arrowBackSvg from "@material-symbols/svg-400/outlined/arrow_back.svg?raw";
+import arrowUpwardSvg from "@material-symbols/svg-400/outlined/arrow_upward.svg?raw";
 import blockSvg from "@material-symbols/svg-400/outlined/block.svg?raw";
 import memorySvg from "@material-symbols/svg-400/outlined/memory.svg?raw";
 import progressActivitySvg from "@material-symbols/svg-400/outlined/progress_activity.svg?raw";
 import { type Glyph, symbol } from "./Icon";
 
 export const arrowBack = /* @__PURE__ */ symbol(arrowBackSvg);
+/** 发送：向上的箭头（Gemini、Claude 的对话框都是它） */
+export const arrowUpward = /* @__PURE__ */ symbol(arrowUpwardSvg);
+/** 停止：实心方块，和发送占同一个位置 */
+export const stop: Glyph = { viewBox: "0 0 24 24", fill: "M7 7h10v10H7Z" };
 /** 关闭：覆盖里「包被关了」 */
 export const block = /* @__PURE__ */ symbol(blockSvg);
 /** 进行中：M3 环形进度的那段弧 */

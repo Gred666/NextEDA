@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AppInfo } from "../shared/bridge";
 import styles from "./App.module.css";
+import { ChatPane } from "./chat/ChatPane";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Mark } from "./Mark";
 import { TitleBar, ViewTabs } from "./shell/TitleBar";
@@ -83,18 +84,7 @@ export function App() {
           </ErrorBoundary>
         </main>
 
-        <aside className={styles.chatPane} aria-label="主程团队对话">
-          <ErrorBoundary>
-            <div className={styles.chatHeader}>
-              <h2 className={styles.chatTitle}>主程团队对话</h2>
-              <span className={styles.chatMeta}>Supporting Pane</span>
-            </div>
-            <p className={styles.chatEmpty}>
-              L2 Agent 运行时（packages/agent-runtime）与 Rust MCP 宿主（crates/host）将在垂直切片 1
-              接通；此处不提供虚假 mock 回复。
-            </p>
-          </ErrorBoundary>
-        </aside>
+        <ChatPane />
       </div>
     </div>
   );

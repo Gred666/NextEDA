@@ -108,3 +108,19 @@ e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再
 ## fuses 关了 `--inspect`，Playwright 的 `electron.launch` 起不来（2026-12-16）
 
 用 `@electron/fuses` 把 `RunAsNode`、`EnableNodeOptionsEnvironmentVariable`、`EnableNodeCliInspectArguments` 关掉（同 `electron-builder.yml`）的 `electron.exe` 副本，`electron.launch({ executablePath })` 跑 4 条 Agent Worker 用例全部 30 s 超时。原因按现象推断为 Playwright 靠 `--inspect` 接主进程，没有抓它的启动参数验证。验证关了 fuses 的包，改用 `--remote-debugging-port=<端口>` 启动，`chromium.connectOverCDP` 连页面，只能看页面一侧（主进程的 `app.evaluate` 不可用），杀 Worker 要先用系统工具找到 utility 进程的 pid。这条路径上 `utilityProcess` 的 fork、MessagePort 往返、密钥不外泄、重启都实测正常（也包含把应用打成 `resources/app.asar` 放进副本里跑）。
+
+## 同一个页面里两处各自接 Agent 端口，会抢同一批消息（2026-12-16）
+
+`window.postMessage(..., event.ports)` 送进页面的端口，页面里所有 `message` 监听都收得到。对话栏上线后，原来「用例自己调 `nexteda.agent.connect()`、自己接端口」的 e2e 和界面各接一个，Worker 的消息被两边分着收、端口被对方关掉，4 条用例全部超时（实测）。做法：页面里只有一处接端口（`agent-connection.ts`）；测试要看端口上的原始消息，在页面脚本之前用 `addInitScript` 给 `MessagePort.prototype.onmessage` 的 setter 包一层抄送，不另起连接。初次加载没完成就 `page.reload()` 会 `ERR_ABORTED`，先 `waitForLoadState("load")`。
+
+## CSS 里引用了没定义的令牌，浏览器静默回落（2026-12-16）
+
+`var(--text-base)`、`var(--text-xs)` 都不在 `tokens.css` 里，页面不报错，字号回落成继承值。新写样式只用 `tokens.css` 里有的名字（`--text-sm/md/lg/xl`）；可以 `grep -o "var(--[a-z-]*" | sort -u` 对一遍令牌表。
+
+## 文字出完不等于这一轮结束，会话是一轮跑完才落盘的（2026-12-16）
+
+#268 的 CI（Windows）上「杀掉 Worker 后恢复对话」失败：重启后发给模型的请求里没有第一轮的话。原因是测试在流式文字出现后立刻杀 Worker，而运行时在一轮的模型调用跑完之后才把这一轮写进 `.nexteda/sessions`，CI 快，杀得比落盘早，本机慢所以碰不上（连跑 12 次都过）。这不是产品缺陷（崩溃时在跑的那一轮本来就不保存，界面上也标了失败），是测试没等结束：先等停止钮消失再杀。
+
+## 按帧合并的消息队列里，崩溃之后还有滞后的事件（2026-12-16）
+
+Worker 崩溃的状态走 IPC，消息走端口并按帧合并，两条路没有先后保证：崩溃把在跑的一轮标成失败后，队列里还没交出的事件才到。原来的 reducer 见到事件就把 `activeTurnId` 设回这一轮，停止钮又出现且再也没有结局（「在跑的一轮遇到 Worker 崩溃」连跑 10 次碰上 2 次）。做法：这一轮已经有结局（不是 `streaming`）时，滞后的事件直接丢；`chat-state.test.ts` 有一条。
