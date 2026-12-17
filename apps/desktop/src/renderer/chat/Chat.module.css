@@ -254,3 +254,51 @@
 .agent > .outlined {
   align-self: flex-start;
 }
+
+/* 决策卡：整列里唯一带框的东西，要你做决定（design/设计.md 7.2.5） */
+.decision {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--color-outline);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-container-low);
+}
+
+.decisionTitle {
+  margin: 0;
+  font-size: var(--text-md);
+  line-height: var(--text-md-line);
+  font-weight: 600;
+}
+
+.decisionBody {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--color-on-surface);
+}
+
+.decisionActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.solid {
+  height: var(--control-height);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}

@@ -1,0 +1,107 @@
+/* 看板顶部的项目条：一行，靠间距分组；按钮样式同对话栏（design/设计.md 7.1.9） */
+.bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-height: var(--control-height);
+}
+
+.name {
+  font-weight: 600;
+  max-width: 320px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.trust {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.text,
+.outlined,
+.solid {
+  height: var(--control-height);
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.text {
+  border: 0;
+  background: none;
+  color: var(--color-on-surface-variant);
+}
+
+.text:hover {
+  background: color-mix(in srgb, currentColor var(--state-hover), transparent);
+  color: var(--color-on-surface);
+}
+
+.outlined {
+  border: 1px solid var(--color-outline);
+  background: none;
+  color: var(--color-on-surface);
+}
+
+.outlined:hover {
+  background: color-mix(in srgb, currentColor var(--state-hover), transparent);
+}
+
+.solid {
+  border: 0;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.error {
+  font-size: var(--text-sm);
+  color: var(--color-fail);
+}
+
+.dialog {
+  width: min(440px, calc(100vw - 48px));
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container-high);
+  color: var(--color-on-surface);
+  font: inherit;
+}
+
+.dialog::backdrop {
+  background: rgb(0 0 0 / 32%);
+}
+
+.dialogForm {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 24px;
+}
+
+.dialogTitle {
+  margin: 0;
+  font-size: var(--text-lg);
+  line-height: var(--text-lg-line);
+  font-weight: 600;
+}
+
+.dialogBody {
+  margin: 0;
+  color: var(--color-on-surface-variant);
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}

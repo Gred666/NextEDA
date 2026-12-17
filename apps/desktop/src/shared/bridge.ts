@@ -8,7 +8,6 @@ export const APP_INFO_CHANNEL = "app:info";
 export interface AppInfo {
   version: string;
   architecture: "v2";
-  hostConnected: boolean;
 }
 
 export interface AgentBridge {

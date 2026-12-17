@@ -132,6 +132,65 @@ describe("AgentSession", () => {
   });
 });
 
+describe("决策卡", () => {
+  const ask = { category: "native_eda_write", action: "promote", summary: "改 board.txt" } as const;
+
+  it("发卡、等回答：同意放行，拒绝带原因；卡属于在跑的那一轮", async () => {
+    const { session, sent, turns } = setup();
+    session.handle(start("t1"));
+    const answer = session.requestDecision(ask);
+    expect(sent.at(-1)).toEqual({ type: "decision/request", id: "d1", turnId: "t1", ...ask });
+    session.handle({ type: "decision/answer", id: "d1", approved: true });
+    expect(await answer).toEqual({ approved: true });
+
+    const second = session.requestDecision(ask);
+    session.handle({ type: "decision/answer", id: "d2", approved: false });
+    expect(await second).toEqual({ approved: false, reason: "用户拒绝了" });
+    turns[0]?.finish();
+    await tick();
+  });
+
+  it("没人认的编号、重复的回答都不起作用", async () => {
+    const { session } = setup();
+    const answer = session.requestDecision(ask);
+    session.handle({ type: "decision/answer", id: "nope", approved: true });
+    session.handle({ type: "decision/answer", id: "d1", approved: false });
+    session.handle({ type: "decision/answer", id: "d1", approved: true });
+    expect(await answer).toEqual({ approved: false, reason: "用户拒绝了" });
+  });
+
+  it("停止这一轮：开着的卡当拒绝，并通知界面标失效", async () => {
+    const { session, sent, turns } = setup();
+    session.handle(start("t1"));
+    const answer = session.requestDecision(ask);
+    session.handle({ type: "turn/cancel", turnId: "t1" });
+    expect(await answer).toEqual({ approved: false, reason: "用户停止了这一轮" });
+    expect(sent).toContainEqual({ type: "decision/closed", id: "d1" });
+    expect(turns[0]?.signal.aborted).toBe(true);
+    await tick();
+  });
+
+  it("一轮结束时还开着的卡也收掉", async () => {
+    const { session, sent, turns } = setup();
+    session.handle(start("t1"));
+    const answer = session.requestDecision(ask);
+    turns[0]?.finish();
+    await tick();
+    expect(await answer).toEqual({ approved: false, reason: "这一轮已经结束" });
+    expect(sent).toContainEqual({ type: "decision/closed", id: "d1" });
+  });
+
+  it("页面重载后重连：没回答的卡可以再取一遍", () => {
+    const { session } = setup();
+    void session.requestDecision(ask);
+    expect(session.pendingDecisions()).toEqual([
+      { type: "decision/request", id: "d1", turnId: null, ...ask },
+    ]);
+    session.handle({ type: "decision/answer", id: "d1", approved: true });
+    expect(session.pendingDecisions()).toEqual([]);
+  });
+});
+
 describe("对话文本与密钥抹除", () => {
   it("transcriptOf 只取文字，跳过工具往返和空消息", () => {
     expect(

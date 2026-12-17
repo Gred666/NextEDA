@@ -2,7 +2,7 @@
 // 只引用运行时的类型（不进产物），所以单测用假 Agent 就能测取消、并发、出错的各种路径。
 import type { AgentEvent } from "@nexteda/agent-runtime";
 import { parseClientMessage } from "../main/guard";
-import type { ServerMessage, TranscriptEntry, TurnEvent } from "../shared/agent-protocol";
+import type { DecisionRequest, ServerMessage, TranscriptEntry, TurnEvent } from "../shared/agent-protocol";
 
 /** 主程的角色名；子 Agent 的文字是它们的内部工作，不进主对话 */
 const LEAD_ROLE = "lead";
@@ -14,9 +14,16 @@ export interface SessionAgent {
 
 export type SendToClients = (message: ServerMessage) => void;
 
+export type DecisionAnswer = { approved: boolean; reason?: string };
+
 export class AgentSession {
   private readonly agent: SessionAgent;
   private turn: { id: string; abort: AbortController } | null = null;
+  private readonly decisions = new Map<
+    string,
+    { request: DecisionRequest; resolve: (a: DecisionAnswer) => void }
+  >();
+  private decisionSeq = 0;
 
   /** `makeAgent` 拿到事件回调，由它交给运行时的 `onEvent` */
   constructor(
@@ -36,6 +43,31 @@ export class AgentSession {
     return { type: "hello", transcript: this.agent.transcript() };
   }
 
+  /** 还没回答的决策卡：新接上的端口（页面重载）要重新看到 */
+  pendingDecisions(): ServerMessage[] {
+    return [...this.decisions.values()].map(({ request }) => ({ type: "decision/request", ...request }));
+  }
+
+  /**
+   * 要用户拿主意：发一张决策卡，等他回答。运行时的副作用审批和宿主的 elicitation 确认都走这里。
+   * 一轮结束、被停止或 Worker 重启时没人回答的卡会被当作拒绝，卡片标成失效。
+   */
+  requestDecision(request: Omit<DecisionRequest, "id" | "turnId">): Promise<DecisionAnswer> {
+    const full: DecisionRequest = { ...request, id: `d${++this.decisionSeq}`, turnId: this.turn?.id ?? null };
+    return new Promise((resolve) => {
+      this.decisions.set(full.id, { request: full, resolve });
+      this.send({ type: "decision/request", ...full });
+    });
+  }
+
+  private closeDecisions(reason: string): void {
+    for (const [id, { resolve }] of this.decisions) {
+      resolve({ approved: false, reason });
+      this.send({ type: "decision/closed", id });
+    }
+    this.decisions.clear();
+  }
+
   /** 端口上来的原始数据，渲染进程不可信 */
   handle(raw: unknown): void {
     const message = parseClientMessage(raw);
@@ -43,7 +75,16 @@ export class AgentSession {
     if (message.type === "turn/rejected") {
       this.send({ type: "turn/end", turnId: message.turnId, outcome: "failed", message: message.reason });
     } else if (message.type === "turn/cancel") {
-      if (this.turn?.id === message.turnId) this.turn.abort.abort();
+      if (this.turn?.id === message.turnId) {
+        this.turn.abort.abort();
+        // 停止时卡片还开着：不让运行时一直等一个不会来的回答
+        this.closeDecisions("用户停止了这一轮");
+      }
+    } else if (message.type === "decision/answer") {
+      const pending = this.decisions.get(message.id);
+      if (!pending) return;
+      this.decisions.delete(message.id);
+      pending.resolve(message.approved ? { approved: true } : { approved: false, reason: "用户拒绝了" });
     } else {
       void this.runTurn(message.turnId, message.input);
     }
@@ -73,6 +114,7 @@ export class AgentSession {
         });
       }
     } finally {
+      this.closeDecisions("这一轮已经结束");
       this.turn = null;
     }
   }

@@ -42,6 +42,36 @@ describe("workerLaunch", () => {
     });
   });
 
+  it("用户打开的项目：默认只读；信任了才可写；找得到宿主才带宿主；环境变量的项目目录压过它", () => {
+    const host = { bin: "D:/h.exe", pluginsDir: "D:/plugins" };
+    const open = { dir: "D:/proj", trusted: false };
+    expect(workerLaunch({}, DEFAULT_SETTINGS, {}, open, host).config).toMatchObject({
+      projectDir: "D:/proj",
+      readonly: true,
+      host,
+    });
+    expect(workerLaunch({}, DEFAULT_SETTINGS, {}, { ...open, trusted: true }, host).config.readonly).toBe(
+      false,
+    );
+    expect(workerLaunch({}, DEFAULT_SETTINGS, {}, { ...open, trusted: true }).config.host).toBeUndefined();
+    // 没有项目目录就没有宿主可连
+    expect(workerLaunch({}, DEFAULT_SETTINGS, {}, { dir: null, trusted: true }, host).config).toMatchObject({
+      readonly: true,
+    });
+    expect(
+      workerLaunch({}, DEFAULT_SETTINGS, {}, { dir: null, trusted: true }, host).config.host,
+    ).toBeUndefined();
+    // 环境变量给了目录，信任也只看环境变量，不借用户在界面上对别的项目的信任
+    const viaEnv = workerLaunch(
+      { NEXTEDA_PROJECT_DIR: "D:/other" },
+      DEFAULT_SETTINGS,
+      {},
+      { ...open, trusted: true },
+      host,
+    );
+    expect(viaEnv.config).toMatchObject({ projectDir: "D:/other", readonly: true });
+  });
+
   it("密钥只进环境不进配置，且压过继承来的同名环境变量", () => {
     const { config, env } = launch({ ANTHROPIC_API_KEY: "old-from-shell" }, DEFAULT_SETTINGS, {
       anthropic: "sk-saved-123",

@@ -1,7 +1,7 @@
 // 看管 Agent Worker（utilityProcess）：启动、等它就绪、发现崩溃、重启，并给每个窗口接一条直通 Worker 的 MessagePort。
 // 不碰 electron：fork 和建通道由外面传入，所以能用假进程测崩溃、超时、重启的各种时序。
 import type { EventEmitter } from "node:events";
-import type { WorkerReport, WorkerState } from "../shared/agent-protocol";
+import type { HostStatus, WorkerReport, WorkerState } from "../shared/agent-protocol";
 
 export interface WorkerProcess extends EventEmitter {
   postMessage(message: unknown, transfer?: object[]): void;
@@ -53,7 +53,7 @@ export class WorkerSupervisor {
     // 下面的回调都先核对 this.proc === proc：重启换掉的旧进程，迟到的事件不能改新进程的状态
     proc.on("message", (message: unknown) => {
       if (this.proc !== proc || !isReport(message)) return;
-      if (message.type === "ready") this.becomeReady();
+      if (message.type === "ready") this.becomeReady(message.host);
       else if (message.type === "fatal") this.fail(proc, message.message);
     });
     // fail 自己会核对 proc 还是不是当前的，重启后旧进程迟到的 exit 到这里什么都不改
@@ -86,9 +86,9 @@ export class WorkerSupervisor {
     this.clients.delete(id);
   }
 
-  private becomeReady(): void {
+  private becomeReady(host: HostStatus): void {
     clearTimeout(this.readyTimer);
-    this.setState({ phase: "ready" });
+    this.setState({ phase: "ready", host });
     for (const client of [...this.clients.values()]) this.attach(client);
   }
 

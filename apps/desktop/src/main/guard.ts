@@ -45,6 +45,11 @@ export function parseClientMessage(value: unknown): ClientMessage | RejectedTurn
     const p = fields(value, ["turnId"]);
     return p && validTurnId(p.turnId) ? { type, turnId: p.turnId } : undefined;
   }
+  if (type === "decision/answer") {
+    const p = fields(value, ["id"]);
+    const approved = (value as { approved?: unknown }).approved;
+    return p && validTurnId(p.id) && typeof approved === "boolean" ? { type, id: p.id, approved } : undefined;
+  }
   if (type === "turn/start") {
     const p = fields(value, ["turnId", "input"]);
     if (!p || !validTurnId(p.turnId)) return undefined;

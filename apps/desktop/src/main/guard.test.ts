@@ -25,6 +25,20 @@ describe("本应用的页面", () => {
   });
 });
 
+describe("决策卡的回答", () => {
+  it("只认字符串编号加布尔的是否同意，多带的字段不透传", () => {
+    expect(parseClientMessage({ type: "decision/answer", id: "d1", approved: true, extra: 1 })).toEqual({
+      type: "decision/answer",
+      id: "d1",
+      approved: true,
+    });
+    expect(parseClientMessage({ type: "decision/answer", id: "d1", approved: "yes" })).toBeUndefined();
+    expect(parseClientMessage({ type: "decision/answer", id: "d1" })).toBeUndefined();
+    expect(parseClientMessage({ type: "decision/answer", id: "", approved: true })).toBeUndefined();
+    expect(parseClientMessage({ type: "decision/answer", id: 5, approved: true })).toBeUndefined();
+  });
+});
+
 describe("端口消息", () => {
   it("格式不对的丢掉，多带的字段不透传", () => {
     expect(parseClientMessage(null)).toBeUndefined();

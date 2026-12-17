@@ -73,8 +73,8 @@ describe("connectAgent", () => {
     const { calls, win, pushState, states } = setup();
     expect(win.listeners.size).toBe(1);
     expect(calls.connect).toBe(1);
-    pushState({ phase: "ready" });
-    expect(states).toEqual([{ phase: "ready" }]);
+    pushState({ phase: "ready", host: { state: "none" } });
+    expect(states).toEqual([{ phase: "ready", host: { state: "none" } }]);
   });
 
   it("一帧内的消息合成一批交出，每帧只排一次", () => {

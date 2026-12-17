@@ -1,0 +1,200 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type ElectronApplication, _electron as electron, expect, type Page, test } from "@playwright/test";
+import { type Gateway, startGateway } from "./gateway";
+
+// 打开项目文件夹、连真实的 nexteda-host、信任、决策卡（#229）。宿主程序用仓库里编出来的（cargo build -p nexteda-host），
+// 没编的话整个文件跳过；工具调用由本机假网关按「工具 <名字> <JSON>」脚本化。
+const SHOTS = process.env.NEXTEDA_SCREENSHOTS;
+const SCHEME = process.env.NEXTEDA_SCHEME === "dark" ? "dark" : "light";
+const REPO = join(__dirname, "..", "..", "..");
+const HOST_BIN =
+  process.env.NEXTEDA_HOST_BIN ??
+  join(REPO, "target", "debug", process.platform === "win32" ? "nexteda-host.exe" : "nexteda-host");
+
+test.skip(!existsSync(HOST_BIN), `没有宿主程序 ${HOST_BIN}：先 cargo build -p nexteda-host`);
+
+let gateway: Gateway;
+let userData: string;
+let project: string;
+
+test.beforeEach(async () => {
+  gateway = await startGateway();
+  userData = mkdtempSync(join(tmpdir(), "nexteda-hostud-"));
+  project = mkdtempSync(join(tmpdir(), "nexteda-hostproj-"));
+  mkdirSync(join(project, "hardware", "board1"), { recursive: true });
+  writeFileSync(join(project, "project.md"), "# 测试板\n");
+  writeFileSync(join(project, "hardware", "board1", "board.txt"), "rev1\n");
+});
+test.afterEach(async () => {
+  await gateway.close();
+  await rm(userData, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  await rm(project, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+});
+
+async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
+  const env = {
+    ...process.env,
+    ANTHROPIC_API_KEY: "sk-ant-e2e-host-0123456789",
+    NEXTEDA_BASE_URL: gateway.url,
+    NEXTEDA_HOST_BIN: HOST_BIN,
+    NEXTEDA_PLUGINS_DIR: join(REPO, "plugins"),
+  } as Record<string, string>;
+  delete env.NEXTEDA_PROJECT_DIR;
+  delete env.NEXTEDA_TRUST;
+  const app = await electron.launch({
+    args: [".", `--user-data-dir=${userData}`, "--force-device-scale-factor=1"],
+    cwd: join(__dirname, ".."),
+    env,
+  });
+  const page = await app.firstWindow();
+  if (SHOTS) {
+    mkdirSync(SHOTS, { recursive: true });
+    await page.emulateMedia({ colorScheme: SCHEME });
+  }
+  // 系统的选文件夹对话框 Playwright 点不到：在主进程里换成直接返回测试项目
+  await app.evaluate(({ dialog }, dir) => {
+    dialog.showOpenDialog = (async () => ({
+      canceled: false,
+      filePaths: [dir],
+    })) as unknown as typeof dialog.showOpenDialog;
+  }, project);
+  return { app, page };
+}
+
+const shot = (page: Page, name: string) =>
+  SHOTS ? page.screenshot({ path: join(SHOTS, `${name}-${SCHEME}.png`) }) : Promise.resolve(undefined);
+const pane = (page: Page) => page.getByRole("complementary", { name: "主程团队对话" });
+const log = (page: Page) => pane(page).getByRole("log");
+const titleStatus = (page: Page) => page.getByRole("banner").getByRole("status");
+const workerPid = (app: ElectronApplication) =>
+  app.evaluate(({ app: a }) => a.getAppMetrics().find((m) => m.name === "NextEDA Agent Worker")?.pid);
+
+/** 点了会换 Worker 的操作：等 pid 换了、再等就绪 */
+async function andWaitForRestart(app: ElectronApplication, page: Page, action: () => Promise<void>) {
+  const before = await workerPid(app);
+  await action();
+  await expect.poll(() => workerPid(app)).not.toBe(before);
+  await expect(pane(page).getByRole("status").first()).toHaveText("助手就绪");
+}
+
+const resultCount = async (page: Page) =>
+  (((await log(page).textContent()) ?? "").match(/工具结果：/g) ?? []).length;
+
+/** 发一句工具脚本并等这一轮收尾（网关在工具结果回来后念一遍「工具结果：…」），不会被前面几轮的同样文字骗过 */
+async function tool(page: Page, text: string) {
+  // 上一轮还在收尾时发不出去（输入框要等就绪），先等它结束
+  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  const before = await resultCount(page);
+  await say(page, text);
+  await expect.poll(() => resultCount(page)).toBeGreaterThan(before);
+}
+
+async function say(page: Page, text: string) {
+  await page.getByRole("textbox", { name: "给 NextEDA 的话" }).fill(text);
+  await page.keyboard.press("Enter");
+}
+
+test("打开项目：默认只读，宿主以只读连上；写工具被拦；信任后宿主可写，转正要你在决策卡上同意", async () => {
+  const { app, page } = await launch();
+  await expect(titleStatus(page)).toContainText("未连接工程宿主");
+  await shot(page, "project-none");
+
+  // 打开项目文件夹：默认只读，Worker 换新进程并连上宿主
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await expect(page.getByText("只读", { exact: true })).toBeVisible();
+  await expect(titleStatus(page)).toContainText("工程宿主已连接");
+  await shot(page, "project-readonly");
+
+  // 只读：读类工具能用，写类工具被拦
+  await tool(page, "工具 workspace_status {}");
+  await tool(page, `工具 workspace_create_workcopy {"runId":"r0","scope":"hardware/board1"}`);
+  await expect(log(page)).toContainText("已拦截 workspace_create_workcopy");
+
+  // 信任：先看懂后果
+  await page.getByRole("button", { name: "信任此项目" }).click();
+  const confirm = page.getByRole("dialog");
+  await expect(confirm).toContainText("仍然每次都先问你");
+  await shot(page, "project-trust");
+  await andWaitForRestart(app, page, () => confirm.getByRole("button", { name: "信任" }).click());
+  await expect(page.getByText("已信任", { exact: true })).toBeVisible();
+  await expect(titleStatus(page)).toContainText("工程宿主已连接");
+
+  // 建副本、改副本，再转正：宿主经 elicitation 问人，界面出一张决策卡（只有这一张，运行时不再弹第二张）
+  await tool(page, `工具 workspace_create_workcopy {"runId":"r1","scope":"hardware/board1"}`);
+  writeFileSync(join(project, ".nexteda", "workcopy", "r1", "hardware", "board1", "board.txt"), "rev3\n");
+
+  await say(page, `工具 workspace_promote_workcopy {"runId":"r1","expectedEpoch":1}`);
+  const card = log(page).getByRole("region", { name: /写入原生 EDA 工程/ });
+  await expect(card).toBeVisible();
+  await expect(card).toContainText("board.txt");
+  await expect(log(page).getByRole("region")).toHaveCount(1);
+  expect(readFileSync(join(project, "hardware", "board1", "board.txt"), "utf8")).toBe("rev1\n"); // 还没同意，没写
+  await shot(page, "decision-card");
+
+  await card.getByRole("button", { name: "同意" }).click();
+  await expect(log(page)).toContainText("你同意了");
+  await expect
+    .poll(() => readFileSync(join(project, "hardware", "board1", "board.txt"), "utf8"))
+    .toBe("rev3\n");
+  await shot(page, "decision-approved");
+  await app.close();
+});
+
+test("在决策卡上拒绝：不写，助手拿到被拒绝的结果", async () => {
+  const { app, page } = await launch();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await page.getByRole("button", { name: "信任此项目" }).click();
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
+  );
+
+  await tool(page, `工具 workspace_create_workcopy {"runId":"r2","scope":"hardware/board1"}`);
+  writeFileSync(join(project, ".nexteda", "workcopy", "r2", "hardware", "board1", "board.txt"), "rev9\n");
+  await say(page, `工具 workspace_promote_workcopy {"runId":"r2","expectedEpoch":1}`);
+  const card = log(page).getByRole("region", { name: /写入原生 EDA 工程/ });
+  await card.getByRole("button", { name: "拒绝" }).click();
+  await expect(log(page)).toContainText("你拒绝了，没有执行");
+  expect(readFileSync(join(project, "hardware", "board1", "board.txt"), "utf8")).toBe("rev1\n");
+
+  // 运行时自己的副作用审批走同一张卡：联网命令要你同意，拒绝了就不执行
+  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  await say(page, `工具 exec_project_command {"command":"curl http://127.0.0.1:1/x"}`);
+  const network = log(page).getByRole("region", { name: /把内容发到外部/ });
+  await expect(network).toBeVisible();
+  await expect(network).toContainText("curl http://127.0.0.1:1/x");
+  await network.getByRole("button", { name: "拒绝" }).click();
+  await expect(log(page)).toContainText("你拒绝了，没有执行：把内容发到外部");
+  await app.close();
+});
+
+test("信任按目录记：重开应用项目和信任都还在，宿主直接连上", async () => {
+  const first = await launch();
+  await andWaitForRestart(first.app, first.page, () =>
+    first.page.getByRole("button", { name: "打开项目文件夹" }).click(),
+  );
+  await first.page.getByRole("button", { name: "信任此项目" }).click();
+  await andWaitForRestart(first.app, first.page, () =>
+    first.page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
+  );
+  await first.app.close();
+
+  const second = await launch();
+  await expect(second.page.getByText("已信任", { exact: true })).toBeVisible();
+  await expect(titleStatus(second.page)).toContainText("工程宿主已连接");
+  await second.app.close();
+});
+
+test("信任后可以改回只读", async () => {
+  const { app, page } = await launch();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await page.getByRole("button", { name: "信任此项目" }).click();
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
+  );
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "改为只读" }).click());
+  await expect(page.getByText("只读", { exact: true })).toBeVisible();
+  await app.close();
+});

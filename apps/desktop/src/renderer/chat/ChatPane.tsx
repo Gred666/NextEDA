@@ -6,10 +6,11 @@ import { Mark } from "../Mark";
 import { SettingsDialog } from "../settings/SettingsDialog";
 import styles from "./Chat.module.css";
 import { type AgentPart, type ChatItem, type ChatState, canSend } from "./chat-state";
-import { useAgentChat } from "./useAgentChat";
+import { DecisionCard } from "./DecisionCard";
+import type { useAgentChat } from "./useAgentChat";
 
-export function ChatPane() {
-  const { state, send, cancel, restart } = useAgentChat();
+export function ChatPane({ chat }: { chat: ReturnType<typeof useAgentChat> }) {
+  const { state, send, cancel, restart, decide } = chat;
   const [settingsOpen, setSettingsOpen] = useState(false);
   return (
     <aside className={styles.pane} aria-label="主程团队对话">
@@ -39,7 +40,7 @@ export function ChatPane() {
             </button>
           </div>
         )}
-        <Transcript state={state} onOpenSettings={() => setSettingsOpen(true)} />
+        <Transcript state={state} onOpenSettings={() => setSettingsOpen(true)} onDecide={decide} />
         <Composer state={state} onSend={send} onCancel={cancel} />
       </ErrorBoundary>
     </aside>
@@ -61,7 +62,15 @@ function WorkerStatus({ state }: { state: ChatState }) {
   );
 }
 
-function Transcript({ state, onOpenSettings }: { state: ChatState; onOpenSettings: () => void }) {
+function Transcript({
+  state,
+  onOpenSettings,
+  onDecide,
+}: {
+  state: ChatState;
+  onOpenSettings: () => void;
+  onDecide: (id: string, approved: boolean) => void;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const stuck = useRef(true);
   // 读到底部附近才跟着滚；用户往上翻看旧内容时不拽回来
@@ -85,13 +94,23 @@ function Transcript({ state, onOpenSettings }: { state: ChatState; onOpenSetting
       {state.items.length === 0 ? (
         <p className={styles.empty}>说说你要做什么：目标、用途、不能改的东西。</p>
       ) : (
-        state.items.map((item) => <Entry key={item.id} item={item} onOpenSettings={onOpenSettings} />)
+        state.items.map((item) => (
+          <Entry key={item.id} item={item} onOpenSettings={onOpenSettings} onDecide={onDecide} />
+        ))
       )}
     </div>
   );
 }
 
-function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () => void }) {
+function Entry({
+  item,
+  onOpenSettings,
+  onDecide,
+}: {
+  item: ChatItem;
+  onOpenSettings: () => void;
+  onDecide: (id: string, approved: boolean) => void;
+}) {
   if (item.kind === "user") return <p className={styles.user}>{item.text}</p>;
   if (item.kind === "note") return <p className={styles.note}>{item.text}</p>;
   const last = item.parts.at(-1);
@@ -101,7 +120,7 @@ function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () =>
     <div className={styles.agent}>
       {item.parts.map((part, n) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: 片段只追加，顺序就是身份
-        <Part key={n} part={part} />
+        <Part key={n} part={part} onDecide={onDecide} />
       ))}
       {waiting && <Waiting thinking={item.thinking} />}
       {item.status === "aborted" && (
@@ -125,7 +144,15 @@ function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () =>
   );
 }
 
-function Part({ part }: { part: AgentPart }): ReactNode {
+function Part({
+  part,
+  onDecide,
+}: {
+  part: AgentPart;
+  onDecide: (id: string, approved: boolean) => void;
+}): ReactNode {
+  if (part.type === "decision")
+    return <DecisionCard decision={part} onDecide={(approved) => onDecide(part.id, approved)} />;
   if (part.type === "text") return <p className={styles.text}>{part.text}</p>;
   if (part.type === "notice") return <p className={styles.line}>{part.text}</p>;
   return (

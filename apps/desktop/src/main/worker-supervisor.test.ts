@@ -47,16 +47,25 @@ describe("WorkerSupervisor", () => {
     expect(states).toEqual([{ phase: "starting" }]);
     expect(ports).toHaveLength(0);
 
-    procs[0]?.emit("message", { type: "ready" });
-    expect(supervisor.getState()).toEqual({ phase: "ready" });
+    procs[0]?.emit("message", { type: "ready", host: { state: "none" } });
+    expect(supervisor.getState()).toEqual({ phase: "ready", host: { state: "none" } });
     expect(ports).toEqual([{ p: 2 }]);
     expect(procs[0]?.posted).toEqual([{ message: { type: "client" }, transfer: [{ p: 1 }] }]);
+  });
+
+  it("就绪时带上宿主连接状态，窗口收到", () => {
+    const { supervisor, procs, states, client } = setup();
+    supervisor.start();
+    supervisor.connect(client);
+    procs[0]?.emit("message", { type: "ready", host: { state: "connected", tools: 17 } });
+    expect(supervisor.getState()).toEqual({ phase: "ready", host: { state: "connected", tools: 17 } });
+    expect(states.at(-1)).toEqual({ phase: "ready", host: { state: "connected", tools: 17 } });
   });
 
   it("已就绪后才连上的窗口立刻拿到端口", () => {
     const { supervisor, procs, ports, client } = setup();
     supervisor.start();
-    procs[0]?.emit("message", { type: "ready" });
+    procs[0]?.emit("message", { type: "ready", host: { state: "none" } });
     supervisor.connect(client);
     expect(ports).toHaveLength(1);
   });
@@ -65,7 +74,7 @@ describe("WorkerSupervisor", () => {
     const { supervisor, procs, states, client } = setup();
     supervisor.start();
     supervisor.connect(client);
-    procs[0]?.emit("message", { type: "ready" });
+    procs[0]?.emit("message", { type: "ready", host: { state: "none" } });
     procs[0]?.emit("exit", 139);
     expect(supervisor.getState()).toEqual({ phase: "crashed", reason: "助手进程意外退出（退出码 139）" });
     expect(states.at(-1)).toEqual(supervisor.getState());
@@ -74,27 +83,27 @@ describe("WorkerSupervisor", () => {
   it("重启后旧进程迟到的 exit 不改新进程的状态", () => {
     const { supervisor, procs } = setup();
     supervisor.start();
-    procs[0]?.emit("message", { type: "ready" });
+    procs[0]?.emit("message", { type: "ready", host: { state: "none" } });
     supervisor.restart();
     expect(procs[0]?.killed).toBe(true);
     expect(procs).toHaveLength(2);
     procs[0]?.emit("exit", 1);
     procs[0]?.emit("message", { type: "fatal", message: "旧的" });
-    procs[0]?.emit("message", { type: "ready" });
+    procs[0]?.emit("message", { type: "ready", host: { state: "none" } });
     expect(supervisor.getState()).toEqual({ phase: "starting" });
-    procs[1]?.emit("message", { type: "ready" });
-    expect(supervisor.getState()).toEqual({ phase: "ready" });
+    procs[1]?.emit("message", { type: "ready", host: { state: "none" } });
+    expect(supervisor.getState()).toEqual({ phase: "ready", host: { state: "none" } });
   });
 
   it("崩溃后 restart 回到启动中，再 ready 给窗口新端口", () => {
     const { supervisor, procs, ports, client } = setup();
     supervisor.start();
     supervisor.connect(client);
-    procs[0]?.emit("message", { type: "ready" });
+    procs[0]?.emit("message", { type: "ready", host: { state: "none" } });
     procs[0]?.emit("exit", 1);
     supervisor.restart();
     expect(supervisor.getState()).toEqual({ phase: "starting" });
-    procs[1]?.emit("message", { type: "ready" });
+    procs[1]?.emit("message", { type: "ready", host: { state: "none" } });
     expect(ports).toHaveLength(2);
   });
 
@@ -111,9 +120,9 @@ describe("WorkerSupervisor", () => {
   it("ready 之后不再触发超时", () => {
     const { supervisor, procs } = setup(5000);
     supervisor.start();
-    procs[0]?.emit("message", { type: "ready" });
+    procs[0]?.emit("message", { type: "ready", host: { state: "none" } });
     vi.advanceTimersByTime(60_000);
-    expect(supervisor.getState()).toEqual({ phase: "ready" });
+    expect(supervisor.getState()).toEqual({ phase: "ready", host: { state: "none" } });
   });
 
   it("Worker 报 fatal：带原因崩溃并杀掉进程", () => {
@@ -152,7 +161,7 @@ describe("WorkerSupervisor", () => {
     supervisor.start();
     supervisor.connect(dead);
     supervisor.connect(client);
-    procs[0]?.emit("message", { type: "ready" });
+    procs[0]?.emit("message", { type: "ready", host: { state: "none" } });
     procs[0]?.emit("exit", 1);
     expect(ports).toHaveLength(1);
     expect(supervisor.getState().phase).toBe("crashed");
@@ -163,7 +172,7 @@ describe("WorkerSupervisor", () => {
     const { supervisor, procs, states, client } = setup();
     supervisor.start();
     supervisor.connect(client);
-    procs[0]?.emit("message", { type: "ready" });
+    procs[0]?.emit("message", { type: "ready", host: { state: "none" } });
     const before = states.length;
     supervisor.stop();
     procs[0]?.emit("exit", 0);
