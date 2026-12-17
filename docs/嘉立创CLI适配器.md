@@ -1202,3 +1202,20 @@ M30
 - 夹具工程唯一命名，测后已删除；`D:\LCEDA\projects` 下原有的目录没有动。
 - 测完 `session list` 共 20 个会话，都是 CLI 自己开的，状态都是已关闭，没有用户窗口；这才用 `lceda-pro stop` 停掉这次拉起的服务。
 
+### 实现记录：只开宿主工作副本里的工程（#228 缺口 1，#232 PR 3a）
+
+#228 逐条核实（[评论](https://github.com/Gred666/NextEDA/issues/228#issuecomment-7803933389)）时发现：插件只查 `workcopyManifest` 是绝对路径、不经链接、目录里只有一个 `.eprj3`，不查它是不是宿主的工作副本；宿主转发时也不查。Agent 直接把 `hardware/<板>/<板>.eprj3` 交过来，读、检查、导出、渲染会在用户的真实工程上开会话，改图工具会直接改它。[插件规范](插件规范.md) 第四节写的是「EDA 插件仅操作宿主传入的已隔离工作副本路径」，这里是把已有约定落到代码上，工具名、描述、参数都不变（宿主钉住的 `tools/list` 摘要不变），不挂 `contract`。
+
+- **只读也不安全（本机实测，4.1.128.eafc08c8）**：官方 4 层参考板的临时副本原样（LF）无头打开、跑只读脚本、关闭，5 个文件逐字节不变；同一副本先转成 CRLF 再做一遍，`.eprj3` 被改写（2,633 B → 2,538 B，换回 LF），其它 4 个文件不变。所以只读工具也不能碰用户的工程。做法：把参考板复制到临时目录，`open --headless true --path` → `invoke` 一段只读脚本 → `session close --destroy`，比较前后每个文件的大小和 SHA-256。
+- **做法**：`validate_workcopy_manifest` 在规范化路径之后加一道布局检查 `in_host_workcopy`：清单必须在某个 `.nexteda/workcopy/<runId>/` 之下，`runId` 按宿主 `validate_run_id` 的规则（1–64 个 ASCII 字母数字、`-`、`_`），所以宿主还在复制的 `.staging-*` 也不收。名字比较不分大小写（Windows、macOS 的文件系统如此）。不合格时在起任何会话之前报错，提示向宿主要工作副本。MCP 的五个开工程的工具和库接口 `open_workcopy` 都走这里。
+- **取舍**：这是布局检查，证明不了副本确实是宿主建的；要做到这一步，得由宿主经 `_meta` 交副本根目录（像运行目录那样），属于宿主接口，交主会话定。也不查宿主的 `<runId>.meta.json`：那是宿主内部的文件格式，改名就会让插件静默失效。只读模式（运行态在应用缓存、没有工作副本）下这几个工具因此用不了，要用得由宿主给只读快照，同样交主会话定。
+- **测试**：单测 `only_paths_below_a_host_workcopy_run_are_workcopies`（合格与各种不合格的布局、超长 `runId`）；跨进程 `a_project_outside_a_host_workcopy_is_never_opened`：五个工具拿用户目录里的 CRLF 工程都报错，mock CLI 一次 `open` 都没收到，文件逐字节不变、输出目录没建；同一工程放进工作副本则照常打开（证明计数看得到 `open`）。原来直接在临时目录里放 `board_wc/` 的 mock 测试改用 `fixtures::workcopy` 按宿主布局建。
+- **变异对照**（每处改完重编译再跑对应测试，跑完改回）：
+
+| 去掉的检查 | 失败的测试 |
+| --- | --- |
+| 整道布局检查 | `a_project_outside_a_host_workcopy_is_never_opened` |
+| 上级必须叫 `workcopy` | `only_paths_below_a_host_workcopy_run_are_workcopies` |
+| 再上级必须叫 `.nexteda` | 同上 |
+| `runId` 字符规则 | 同上 |
+| `runId` 长度上限 64 | 同上 |

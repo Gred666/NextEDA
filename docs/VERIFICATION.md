@@ -26,6 +26,9 @@ cargo test --locked -p nexteda-host --lib plugin_launch
 cargo test --locked -p nexteda-host --test mcp_stdio -- proxies cancels refuses_network
 # 经宿主代理真实调用 eda-jlceda（要本机嘉立创 CLI，先 cargo build -p nexteda-eda-jlceda）：
 cargo test --locked -p nexteda-host --test mcp_stdio live_eda -- --ignored --nocapture
+# eda-jlceda 只开宿主工作副本 .nexteda/workcopy/<runId>/ 下的工程，别的路径在开会话前就拒绝（#228、#232）：
+cargo test --locked -p nexteda-eda-jlceda --lib host_workcopy
+cargo test --locked -p nexteda-eda-jlceda --test mcp_server outside
 node --test plugins/eda-jlceda/tests/single_units.cjs
 ```
 

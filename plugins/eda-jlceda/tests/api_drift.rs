@@ -216,10 +216,7 @@ fn degraded_entry_points_refuse_before_any_editor_call() -> Result<()> {
     })?;
     let mut adapter = Adapter::connect(&root.join("state"), Some(&mock.exe))?;
     assert_eq!(degraded(&adapter).len(), 5);
-    let workcopy = root.join("board_wc");
-    std::fs::create_dir_all(&workcopy)?;
-    std::fs::write(workcopy.join("board_wc.eprj3"), b"{}")?;
-    let project = adapter.open_workcopy(&workcopy.join("board_wc.eprj3"), None)?;
+    let project = adapter.open_workcopy(&fixtures::workcopy(&root, "board_wc")?, None)?;
     let out = root.join("out");
     let change: Change =
         serde_json::from_value(serde_json::json!({"kind":"Place","designator":"R1",
@@ -328,8 +325,9 @@ fn open_workcopy_rejects_relative_symlink_junction_non_eprj3_and_multi_eprj3() -
     let exe = compile_mock_cli(&root, "fixture_workcopy", mock)?;
     let mut adapter = Adapter::connect_ephemeral(Some(&exe))?;
 
-    // Valid isolated workcopy directory with 1 manifest.
-    let good_dir = root.join("good_board");
+    // Valid isolated workcopy directory with 1 manifest, where the host puts workcopies.
+    let run = root.join(".nexteda/workcopy/run-1");
+    let good_dir = run.join("good_board");
     std::fs::create_dir_all(&good_dir)?;
     let good_manifest = good_dir.join("good_board.eprj3");
     std::fs::write(&good_manifest, b"{}")?;
@@ -362,17 +360,17 @@ fn open_workcopy_rejects_relative_symlink_junction_non_eprj3_and_multi_eprj3() -
     );
 
     // 3. Non-.eprj3 file must be rejected.
-    let not_eprj = root.join("other.json");
+    let not_eprj = run.join("other.json");
     std::fs::write(&not_eprj, b"{}")?;
     assert!(adapter.open_workcopy(&not_eprj, None).is_err());
 
     // 4. Directory named foo.eprj3 must be rejected.
-    let dir_eprj = root.join("dir_as.eprj3");
+    let dir_eprj = run.join("dir_as.eprj3");
     std::fs::create_dir_all(&dir_eprj)?;
     assert!(adapter.open_workcopy(&dir_eprj, None).is_err());
 
     // 5. Multiple .eprj3 manifests in same directory must be rejected.
-    let multi_dir = root.join("multi_board");
+    let multi_dir = run.join("multi_board");
     std::fs::create_dir_all(&multi_dir)?;
     let m1 = multi_dir.join("a.eprj3");
     let m2 = multi_dir.join("b.eprj3");
@@ -388,7 +386,7 @@ fn open_workcopy_rejects_relative_symlink_junction_non_eprj3_and_multi_eprj3() -
     );
 
     // 6. Parent directory is a symlink / Windows NTFS junction pointing to `good_dir` -> must be rejected!
-    let link_parent = root.join("linked_parent");
+    let link_parent = run.join("linked_parent");
     #[cfg(windows)]
     {
         let status = std::process::Command::new("cmd")
