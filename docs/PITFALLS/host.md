@@ -55,3 +55,7 @@ TS SDK v1 请求默认 60 s 超时，超时后客户端发 `notifications/cancel
 ## 清空插件环境变量后只放官方 SDK 的白名单
 
 宿主拉起插件时 `env_clear()`，只放 MCP 官方 TypeScript SDK `DEFAULT_INHERITED_ENV_VARS` 的变量（Windows 12 个，含 `SYSTEMROOT`、`TEMP`；其他平台 6 个），值以 `()` 开头的跳过。Windows 上 Node 等程序缺 `SYSTEMROOT` 会在加密、随机数处出错，所以不能清得一个不剩。名单之外的变量（`ProgramFiles(x86)`、`NEXTEDA_EDA_CLI`、各家 API key）插件都看不到；插件需要的非密钥配置以后由清单声明，不按名字猜哪些是密钥。
+
+## Node `--permission` 按路径字符串比对，8.3 短名和 `\\?\` 前缀都对不上
+
+#228 实测：授权写成 `\\?\C:\...`（Rust `canonicalize` 的结果）时，Node 24 读该目录下的文件报 `ERR_ACCESS_DENIED`；CI 的 Windows 临时目录是 8.3 短名 `C:\Users\RUNNER~1\...`，授权用长名、读取用短名，同样被拒。做法：授权一律用去掉 `\\?\` 前缀的规范长路径，宿主交给插件的路径（脚本路径、`_meta` 里的运行目录、工程根目录）也用同一种写法。
