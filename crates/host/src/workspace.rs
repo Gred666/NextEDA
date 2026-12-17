@@ -1627,7 +1627,10 @@ pub(crate) fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
 }
 
 pub(crate) fn hash_file_streaming(path: &Path) -> Result<String> {
-    let mut file = File::open(path)?;
+    hash_reader(File::open(path)?)
+}
+
+pub(crate) fn hash_reader(mut file: impl Read) -> Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; HASH_BUF_BYTES];
     loop {

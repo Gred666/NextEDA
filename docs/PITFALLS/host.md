@@ -39,3 +39,9 @@ TS SDK v1 请求默认 60 s 超时，超时后客户端发 `notifications/cancel
 ## 变异对照跑完要重新编译再用二进制
 
 在源码里临时去掉某个检查跑 `cargo test`，再把源码改回来，`target/debug/nexteda-host.exe` 仍是变异版，直到下一次构建。#243 实测时拿它做客户端联调，「不声明能力」一项返回了不该有的 `InputRequiredResult`。恢复源码后先 `cargo build` 再用二进制。
+
+## 先查路径再按路径读文件，插件可以在中间把它换成链接
+
+#248 读运行文件时先逐段 `symlink_metadata` 查链接和重解析点，再 `fs::read(path)`。运行目录是插件可写的，插件可以在两步之间把一段换成指向运行目录外的联接点或符号链接，宿主就会读出、算出、交给 Agent 运行目录外的文件。随机并发压测 3000 次没有复现，用测试钩子在「检查之后、打开之前」换链接才稳定复现（`runs::tests::a_link_swapped_in_between_check_and_open_is_caught_on_the_handle`）。
+
+做法：先打开文件，再用这个句柄取最终路径（Windows `GetFinalPathNameByHandleW`、Linux `/proc/self/fd/N`、macOS `fcntl(F_GETPATH)`），与「规范化的运行目录 + URI 各段」比较，不一致就拒绝；读内容、取大小、算 SHA-256 都用同一个句柄。Unix 再加 `O_NOFOLLOW`。路径前面的检查保留，用来给出清楚的报错。
