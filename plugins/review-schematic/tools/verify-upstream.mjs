@@ -20,7 +20,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ZERO_ID = '0'.repeat(40);
 // Files written by NextEDA rather than derived from upstream; everything else must be explained by upstream + patches.
 const OWNED_FILES = new Set(['NOTICE', 'PATCHES.md', 'UPSTREAM.json', 'nexteda-plugin.json']);
-const OWNED_DIRS = ['patches/', 'tools/'];
+const OWNED_DIRS = ['mcp/', 'patches/', 'tools/'];
 
 const posix = p => p.split(path.sep).join('/');
 const isOwned = rel => OWNED_FILES.has(rel) || OWNED_DIRS.some(d => rel.startsWith(d));
