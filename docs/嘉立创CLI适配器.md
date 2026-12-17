@@ -1348,6 +1348,7 @@ M30
     - 十种不合格参数都在开会话之前就拒绝。
   - `a_drifted_search_signature_turns_off_only_part_search`：`LIB_Device.search` 的签名变了时，只有 `part_search` 降级，工具返回 `unsupported`，也不开会话。
   - 工具列表测试核对了两个注解。
+  - `single_units.cjs` 的 `search.js reads its keywords from the code file and keeps the editor order` 直接在 Node 里跑模板：参数从 `__NEXTEDA_ARGS__` 读、每词截到 `limit` 条、`DOCUMENT_NOT_READY` 返回 `pending`、不是数组就报错。mock CLI 不执行模板，这几处只有它能抓到（审查时补，见下）。
 - **真机**（`live_mcp_searches_the_part_library`，不开工程）：查 `SHT40-AD1B-R2`、`C6186`、`ESP32-C3-WROOM-02-N4`、`TPD4E05U06`，每词 5 条，整个调用 28.5 s，其中约 15 s 是新版 CLI 首次连接时做的静态 API 比对。
   - `C2909890` 标为 `exactMpn`，`C6186` 标为 `exactLcsc`，`C2934560` 标为 `exactMpn`；`C9900000362` 标为 `communityNumber`。
   - `TPD4E05U06` 带出 `C125795`、`C5337182` 等 5 个封装或厂家不同的候选。
@@ -1364,7 +1365,10 @@ M30
 | 每词条数范围 | 同上 |
 | `part_search` 能力门控 | `a_drifted_search_signature_turns_off_only_part_search` |
 | `openWorldHint` | `jlceda_mcp_stdio_lists_tools_and_computes_semantic_diff` |
+| 模板改回读 `__CLI__.args` | `search.js reads its keywords from the code file and keeps the editor order` |
+| 伪编号规则去掉 `99` 开头 | `community_numbers_are_marked_and_real_ones_are_not`（审查时加了反例 `C100000000`） |
 
 - **没做的**：
   - 不查库存、价格和换料费：`search` 的结果里没有这些。用例 1 要的「库存及换料费信息」需要另找来源，留待后续。
   - 全离线模式下 `search` 会不会报 `UNSUPPORTED` 未验证：本机是半离线，`mode query` 三态排在后面。
+- **审查时改的**（2026-12-17，变基到 #288 之后的 `main`）：#281 合入后参数改走代码文件，`search.js` 原来读的 `__CLI__.args` 在真机上会是 `undefined`，改为读 `__NEXTEDA_ARGS__`；#271 合入后工具都经 `lend` 借会话，搜索也改用它（保留的会话照样交回，不被搜索关掉）。这两处改动之后没有在真机上重跑 `live_mcp_searches_the_part_library`，「真机」一条是改动之前的结果。

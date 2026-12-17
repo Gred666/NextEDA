@@ -17,7 +17,7 @@
     "templates/v1/search.js",
     "templates/v1/target.js"
   ],
-  "contentSha256": "112f63d15da5cf9c00362ee21a0e9f648c7f6143ebf0096b94f171ee2000bee7",
+  "contentSha256": "b64b6cfab3d5510c60d0dd3d74855f029d4a6d00f496f63d21014d459c12cd21",
   "permissions": {
     "filesystem": "workcopy-only",
     "output": "run-dir",

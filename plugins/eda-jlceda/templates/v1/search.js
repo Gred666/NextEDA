@@ -1,7 +1,7 @@
 // Keyword search of the system part library, no project needed. `batchSearchDevices` is the
 // official choice for this but fails on 4.1.128 ("result.lists" is not an array), so one
 // `search` per keyword. Fuzzy: results can be near matches or community pseudo numbers.
-const {queries, limit} = __CLI__.args;
+const {queries, limit} = __NEXTEDA_ARGS__;
 function text(value) {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }

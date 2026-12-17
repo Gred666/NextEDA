@@ -199,3 +199,31 @@ test('render.js reports why the optional PCB PDF is missing instead of dropping 
   const ok = await renderFn(editor(async () => ({ name: 'p.pdf', size: 8, bytes: '%PDF-1.4' })), cli, FakeFileReader);
   assert.equal(ok.pcbPdfError, null);
 });
+
+test('search.js reads its keywords from the code file and keeps the editor order', async () => {
+  const searchFn = new AsyncFunction('eda', '__NEXTEDA_ARGS__',
+    readFileSync(join(__dirname, '../templates/v1/search.js'), 'utf8'));
+  const calls = [];
+  const editor = (search) => ({ lib_Device: { search: async (...args) => {
+    calls.push(args);
+    return search(...args);
+  } } });
+  const item = (lcsc) => ({ supplierId: lcsc, name: ' R ', manufacturerId: '', uuid: 'u-' + lcsc,
+    otherProperty: { 'Manufacturer Part': 'RC0402', 'Supplier Footprint': '0402' },
+    classification: ['Resistors', '', 7] });
+  const found = await searchFn(editor(async (q) => [item(q + '-1'), item(q + '-2'), item(q + '-3')]),
+    { queries: ['C1', '10k'], limit: 2 });
+  assert.deepEqual(calls, [['C1', undefined, undefined, undefined, 2, 1],
+    ['10k', undefined, undefined, undefined, 2, 1]]);
+  assert.deepEqual(found.results.map(r => [r.query, r.parts.map(p => p.lcsc)]),
+    [['C1', ['C1-1', 'C1-2']], ['10k', ['10k-1', '10k-2']]]);
+  const part = found.results[0].parts[0];
+  assert.equal(part.name, 'R');
+  assert.equal(part.mpn, 'RC0402');
+  assert.equal(part.package, '0402');
+  assert.deepEqual(part.classification, ['Resistors']);
+  const loading = Object.assign(Error('loading'), { code: 'DOCUMENT_NOT_READY' });
+  assert.deepEqual(await searchFn(editor(async () => { throw loading; }), { queries: ['C1'], limit: 1 }),
+    { pending: true });
+  await assert.rejects(searchFn(editor(async () => ({})), { queries: ['C1'], limit: 1 }), /no list/);
+});

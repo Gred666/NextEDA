@@ -355,7 +355,7 @@ impl JlcedaMcpServer {
                     None | Some(Value::Null) => 5,
                     Some(v) => v.as_u64().context("\"limit\" must be an integer")?,
                 };
-                let mut cli = Adapter::connect_ephemeral_cached(exe, &mut drift_cache)?;
+                let mut cli = lend(exe, drift, warm, keep, closing)?;
                 let results = cli.search_parts(&queries, limit)?;
                 Ok(json!({
                     "source": EvidenceSource::Tool,
