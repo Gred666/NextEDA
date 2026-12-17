@@ -13,6 +13,7 @@ pub mod confirm;
 pub mod mcp;
 pub mod plugin_launch;
 pub mod plugin_process;
+pub(crate) mod plugin_proxy;
 pub mod plugins;
 pub mod runs;
 pub mod workspace;
@@ -20,6 +21,7 @@ pub mod workspace;
 pub use bundle::{BundleExportOptions, BundleReport, export_bundle};
 pub use confirm::DEFAULT_REVIEW_TIMEOUT;
 pub use mcp::{HostMcpServer, serve_stdio};
+pub use plugin_proxy::DEFAULT_PLUGIN_CALL_TIMEOUT;
 pub use plugins::{
     LoadedPlugin, McpToolDescriptor, PinnedTools, ToolPinPlan, ToolPinVerification,
     commit_tool_pin, compute_plugin_content_sha256, compute_tool_pin_sha256, load_plugins,

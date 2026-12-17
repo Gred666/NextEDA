@@ -6,6 +6,10 @@
 //!   host's Node (`NEXTEDA_NODE`, else `node` next to the host) under `--permission`.
 //!
 //! The working directory is always the plugin directory.
+//!
+//! `--permission` blocks the network only from Node 25. A Node plugin that declares
+//! `network: "none"` therefore does not start on an older Node unless the development switch
+//! `NEXTEDA_ALLOW_NODE_NETWORK=1` is set, and then the host warns about it.
 
 use crate::plugins::{
     LoadedPlugin, compute_plugin_content_sha256, plugin_tool_slug, verify_regular_plugin_file,
@@ -18,12 +22,19 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 const NODE_SCRIPT_EXTENSIONS: [&str; 3] = [".mjs", ".cjs", ".js"];
+/// First Node major version whose `--permission` denies network access (`--allow-net`).
+pub const NODE_NETWORK_DENIED_SINCE: u32 = 25;
+/// Development switch: run `network: none` Node plugins on a Node that cannot deny the network.
+pub const ALLOW_NODE_NETWORK_ENV: &str = "NEXTEDA_ALLOW_NODE_NETWORK";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchSpec {
     pub program: PathBuf,
     pub args: Vec<OsString>,
     pub cwd: PathBuf,
+    /// Something the user should know about this launch, e.g. a declared `network: none` that the
+    /// runtime cannot enforce because the development switch let it start anyway.
+    pub warning: Option<String>,
 }
 
 /// Where entries resolve and which paths a Node plugin may be granted.
@@ -35,6 +46,10 @@ pub struct LaunchContext {
     pub node: Option<PathBuf>,
     pub project_root: PathBuf,
     pub runs_root: PathBuf,
+    /// Major version `node --version` reported; `None` when it could not be read.
+    pub node_major: Option<u32>,
+    /// `NEXTEDA_ALLOW_NODE_NETWORK=1` (development only, see the module docs).
+    pub allow_node_network: bool,
 }
 
 impl LaunchContext {
@@ -50,13 +65,38 @@ impl LaunchContext {
             None => Some(host_dir.join(format!("node{}", std::env::consts::EXE_SUFFIX)))
                 .filter(|p| p.is_file()),
         };
+        let node_major = node.as_deref().and_then(node_major);
         Ok(Self {
             host_dir,
             node,
             project_root: project_root.to_path_buf(),
             runs_root: runs_root.to_path_buf(),
+            node_major,
+            allow_node_network: std::env::var_os(ALLOW_NODE_NETWORK_ENV).as_deref()
+                == Some("1".as_ref()),
         })
     }
+}
+
+/// Major version of the Node executable at `node`, from `node --version` (`v24.10.0`).
+pub fn node_major(node: &Path) -> Option<u32> {
+    let out = std::process::Command::new(node)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    parse_node_major(&String::from_utf8(out.stdout).ok()?)
+}
+
+fn parse_node_major(version: &str) -> Option<u32> {
+    version
+        .trim()
+        .strip_prefix('v')?
+        .split('.')
+        .next()?
+        .parse()
+        .ok()
 }
 
 /// How to start a `process` plugin (see the module docs for the entry forms). A Node entry runs
@@ -98,6 +138,7 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
             program,
             args: Vec::new(),
             cwd,
+            warning: None,
         });
     }
     ensure!(
@@ -140,7 +181,31 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
         "NEXTEDA_NODE must be the absolute path of the node executable: {}",
         node.display()
     );
+    let major = ctx.node_major.with_context(|| {
+        format!(
+            "plugin {}: could not read the version of {}",
+            manifest.id,
+            node.display()
+        )
+    })?;
+    let mut warning = None;
     let mut args = vec![OsString::from("--permission"), grant("read", &cwd)];
+    if manifest.permissions.network != "none" {
+        // Node cannot restrict to an allowlist; 25+ needs the grant to reach the network at all.
+        if major >= NODE_NETWORK_DENIED_SINCE {
+            args.push("--allow-net".into());
+        }
+    } else if major < NODE_NETWORK_DENIED_SINCE {
+        ensure!(
+            ctx.allow_node_network,
+            "plugin {} declares network \"none\", but Node {major} does not block the network under --permission (Node {NODE_NETWORK_DENIED_SINCE}+ does): set NEXTEDA_NODE to a Node 26 executable, or {ALLOW_NODE_NETWORK_ENV}=1 to start it anyway during development",
+            manifest.id
+        );
+        warning = Some(format!(
+            "{ALLOW_NODE_NETWORK_ENV}=1: plugin {} declares network \"none\" but runs on Node {major}, which does not block its network access",
+            manifest.id
+        ));
+    }
     match manifest.permissions.filesystem {
         FilesystemScope::None => {}
         FilesystemScope::ProjectReadonly => args.push(grant("read", &ctx.project_root)),
@@ -159,6 +224,7 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
         program: node.clone(),
         args,
         cwd,
+        warning,
     })
 }
 
@@ -250,6 +316,8 @@ mod tests {
             node: Some(host_dir.join("node.exe")),
             project_root: project.clone(),
             runs_root: runs.clone(),
+            node_major: Some(26),
+            allow_node_network: false,
         };
 
         let spec = launch_spec(&plugin(&plug, "eda", json!({})), &ctx).unwrap();
@@ -389,11 +457,15 @@ console.log(JSON.stringify({
             "main.mjs",
             json!({ "permissions": { "filesystem": "project-readonly", "output": "run-dir" } }),
         );
+        let node_major = node_major(&node);
         let ctx = LaunchContext {
             host_dir: base.clone(),
             node: Some(node),
             project_root: project.clone(),
             runs_root: runs.clone(),
+            node_major,
+            // This test checks the file grants; the network check has its own test.
+            allow_node_network: true,
         };
         let spec = launch_spec(&loaded, &ctx).unwrap();
         let p = |path: PathBuf| path.to_string_lossy().into_owned();
@@ -419,5 +491,67 @@ console.log(JSON.stringify({
             json!(["ok", "ERR_ACCESS_DENIED", "ERR_ACCESS_DENIED"])
         );
         assert_eq!(seen["spawn"], "ERR_ACCESS_DENIED");
+    }
+
+    #[test]
+    fn network_none_needs_a_node_that_denies_the_network() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plug = tmp.path().join("plug");
+        fs::create_dir_all(&plug).unwrap();
+        fs::write(plug.join("main.mjs"), "").unwrap();
+        fs::write(tmp.path().join("node.exe"), "").unwrap();
+        let ctx = |major: Option<u32>, allow: bool| LaunchContext {
+            host_dir: tmp.path().to_path_buf(),
+            node: Some(tmp.path().join("node.exe")),
+            project_root: tmp.path().join("project"),
+            runs_root: tmp.path().join("runs"),
+            node_major: major,
+            allow_node_network: allow,
+        };
+        let offline = plugin(&plug, "main.mjs", json!({}));
+        let online = plugin(
+            &plug,
+            "main.mjs",
+            json!({ "permissions": { "network": "allowlist:example.com" } }),
+        );
+        let allows_net = |spec: &LaunchSpec| spec.args.iter().any(|a| a == "--allow-net");
+
+        let refused = format!(
+            "{:#}",
+            launch_spec(&offline, &ctx(Some(24), false)).unwrap_err()
+        );
+        assert!(
+            refused.contains("does not block the network") && refused.contains("NEXTEDA_NODE"),
+            "{refused}"
+        );
+        let dev = launch_spec(&offline, &ctx(Some(24), true)).unwrap();
+        assert!(
+            dev.warning
+                .as_deref()
+                .is_some_and(|w| w.contains(ALLOW_NODE_NETWORK_ENV))
+        );
+        assert!(!allows_net(&dev));
+        for major in [25, 26] {
+            let spec = launch_spec(&offline, &ctx(Some(major), false)).unwrap();
+            assert_eq!(spec.warning, None);
+            assert!(
+                !allows_net(&spec),
+                "Node {major} must keep the network denied"
+            );
+        }
+        assert!(allows_net(
+            &launch_spec(&online, &ctx(Some(26), false)).unwrap()
+        ));
+        assert!(!allows_net(
+            &launch_spec(&online, &ctx(Some(24), false)).unwrap()
+        ));
+        let unknown = format!("{:#}", launch_spec(&offline, &ctx(None, true)).unwrap_err());
+        assert!(unknown.contains("could not read the version"), "{unknown}");
+
+        assert_eq!(parse_node_major("v24.10.0\n"), Some(24));
+        assert_eq!(parse_node_major("v26.1.0"), Some(26));
+        for bad in ["24.10.0", "", "vX.1", "node v26"] {
+            assert_eq!(parse_node_major(bad), None, "{bad:?}");
+        }
     }
 }
