@@ -139,9 +139,9 @@ fn a_misbehaving_mcp_server_falls_back_to_one_process_per_query() -> Result<()> 
     let dir = tempfile::tempdir()?;
     let mock = MockCli::build(dir.path(), "4.1.124.compat01")?;
     for (mode, reason) in [
-        ("no_mcp", "closed its output"),
+        ("no_mcp", "exited before answering initialize"),
         ("mcp_other_version", "reports build"),
-        ("mcp_exit_after_3", "closed its output"),
+        ("mcp_exit_after_3", "exited before answering tools/call"),
         ("mcp_doc_failed", "DOC_QUERY_FAILED"),
     ] {
         mock.set_mode(mode)?;
