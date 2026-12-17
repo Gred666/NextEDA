@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { execProjectCommand } from "./exec.js";
 import type { HostMcpGateway } from "./mcp-client.js";
 import type { ModelTransport } from "./models/client.js";
@@ -17,6 +18,12 @@ import type {
 import { PolicyEngine, type SideEffectCategory } from "./policy.js";
 import { type AgentProfile, type AgentProfileRegistry, BUILTIN_AGENT_PROFILES } from "./profiles.js";
 import { addTokenUsage, type CompactionOptions, compactHistory, type JsonlSessionStore } from "./session.js";
+import {
+  READ_TOOL_OUTPUT_SPEC,
+  READ_TOOL_OUTPUT_TOOL_NAME,
+  ToolOutputGate,
+  type ToolOutputOptions,
+} from "./tool-output.js";
 
 export type AgentEvent =
   | { type: "turn_started"; role: string; provider: string; model: string }
@@ -25,6 +32,7 @@ export type AgentEvent =
   | { type: "usage"; role: string; provider: string; model: string; usage: TokenUsage }
   | { type: "tool_called"; role: string; name: string; args: Record<string, unknown> }
   | { type: "tool_blocked"; role: string; name: string; category?: SideEffectCategory; reason: string }
+  | { type: "tool_output_spilled"; role: string; name: string; id: string; bytes: number }
   | { type: "doom_loop_tripped"; role: string; toolName: string; repeats: number; reason: string }
   | { type: "turn_aborted"; role: string; step: number }
   | { type: "context_compacted"; role: string; beforeChars: number; afterChars: number }
@@ -99,6 +107,13 @@ export interface LeadAgentOptions {
   doomLoopThreshold?: number;
   /** Optional append-only `.nexteda/sessions/<id>.jsonl` store (never written in untrustedReadonlyMode). */
   sessionStore?: JsonlSessionStore;
+  /** Names the folder for spilled tool outputs; defaults to the session store's id, then a random one. */
+  sessionId?: string;
+  /**
+   * Oversized tool results are saved to `.nexteda/tool-outputs/<sessionId>/` and replaced in the
+   * conversation by a summary (default threshold 8 KiB). `false` keeps every result inline.
+   */
+  toolOutput?: ToolOutputOptions | false;
   /** Optional automatic two-stage context compaction (Tool-Result Clearing + Summary Compaction). */
   compaction?: CompactionOptions;
   /** Enable streaming deltas via transport `onDelta` (default false to stay compatible with non-SSE mocks). */
@@ -126,6 +141,7 @@ export class LeadEngineerAgent {
   private readonly maxSubagentDepth: number;
   private readonly doomLoopThreshold: number;
   private readonly sessionStore?: JsonlSessionStore;
+  private readonly toolOutput?: ToolOutputGate;
   private readonly compaction?: CompactionOptions;
   private readonly streaming: boolean;
   private readonly onEvent?: (event: AgentEvent) => void;
@@ -151,6 +167,14 @@ export class LeadEngineerAgent {
       Number.isFinite(rawThreshold) ? Math.floor(rawThreshold) : DEFAULT_DOOM_LOOP_THRESHOLD,
     );
     this.sessionStore = options.sessionStore;
+    if (options.toolOutput !== false) {
+      this.toolOutput = new ToolOutputGate({
+        ...options.toolOutput,
+        projectRoot: options.projectRoot,
+        sessionId: options.sessionId ?? options.sessionStore?.sessionId ?? randomUUID(),
+        untrustedReadonly: options.policy.isUntrustedReadonly(),
+      });
+    }
     this.compaction = options.compaction;
     this.streaming = options.streaming ?? false;
     this.onEvent = options.onEvent;
@@ -431,6 +455,9 @@ export class LeadEngineerAgent {
     if (this.profiles && this.profiles.list("subagent").length > 0 && this.maxSubagentDepth >= 1) {
       base.push(DELEGATE_SUBAGENT_TOOL_SPEC);
     }
+    if (this.toolOutput) {
+      base.push(READ_TOOL_OUTPUT_SPEC);
+    }
     return filterToolsForProfile(base, this.profile);
   }
 
@@ -464,6 +491,8 @@ export class LeadEngineerAgent {
       projectRoot: this.projectRoot,
       policy: this.policy,
       host: this.host,
+      toolOutput: this.toolOutput,
+      canReadBackOutput: allowedToolMap.has(READ_TOOL_OUTPUT_TOOL_NAME),
       signal,
       onEvent: this.onEvent,
     });
@@ -516,6 +545,7 @@ export class LeadEngineerAgent {
       projectRoot: this.projectRoot,
       policy: this.policy,
       host: this.host,
+      toolOutput: this.toolOutput,
       depth: 1,
       maxDepth: this.maxSubagentDepth,
       doomLoopThreshold: this.doomLoopThreshold,
@@ -551,6 +581,8 @@ export interface SubAgentRunOptions {
   projectRoot?: string;
   policy?: PolicyEngine;
   host?: HostMcpGateway;
+  /** Shared with the lead so a subagent's oversized results are spilled to the same folder. */
+  toolOutput?: ToolOutputGate;
   artifacts?: Array<{ path: string; content: string }>;
   depth?: number;
   maxDepth?: number;
@@ -587,6 +619,9 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
   const candidateTools: ToolSpec[] = [...hostTools];
   if (!options.profile.readOnly && !effectivePolicy.isUntrustedReadonly() && options.projectRoot) {
     candidateTools.push(LOCAL_EXEC_TOOL_SPEC);
+  }
+  if (options.toolOutput) {
+    candidateTools.push(READ_TOOL_OUTPUT_SPEC);
   }
   const allowedTools = filterToolsForProfile(candidateTools, options.profile).filter((tool) => {
     if (options.profile.readOnly) {
@@ -719,6 +754,8 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
             projectRoot: options.projectRoot,
             policy: effectivePolicy,
             host: options.host,
+            toolOutput: options.toolOutput,
+            canReadBackOutput: allowedToolMap.has(READ_TOOL_OUTPUT_TOOL_NAME),
             signal: options.signal,
             onEvent: options.onEvent,
           }),
@@ -845,10 +882,36 @@ async function dispatchToolCall(options: {
   projectRoot?: string;
   policy: PolicyEngine;
   host?: HostMcpGateway;
+  toolOutput?: ToolOutputGate;
+  canReadBackOutput?: boolean;
   signal?: AbortSignal;
   onEvent?: (event: AgentEvent) => void;
 }): Promise<ToolResultBlock> {
-  const { role, call, toolSpec, projectRoot, policy, host, signal, onEvent } = options;
+  const { role, call, toolSpec, projectRoot, policy, host, toolOutput, signal, onEvent } = options;
+
+  if (call.name === READ_TOOL_OUTPUT_TOOL_NAME) {
+    if (!toolOutput) {
+      return errorToolResult(call, "Tool output storage is not enabled for this agent.");
+    }
+    const read = toolOutput.read(call.arguments);
+    return {
+      type: "tool_result",
+      call_id: call.id,
+      name: call.name,
+      is_error: read.isError,
+      blocks: [{ type: "text", text: read.text }],
+    };
+  }
+
+  // Oversized results leave the conversation here, so history, JSONL and the cached prefix stay small.
+  const gateText = (text: string): string => {
+    if (!toolOutput) return text;
+    const gated = toolOutput.apply(call, text, options.canReadBackOutput === true);
+    if (gated.spilled) {
+      onEvent?.({ type: "tool_output_spilled", role, name: call.name, ...gated.spilled });
+    }
+    return gated.text;
+  };
 
   if (call.name === LOCAL_EXEC_TOOL_NAME) {
     if (!projectRoot) {
@@ -897,7 +960,7 @@ async function dispatchToolCall(options: {
       call_id: call.id,
       name: call.name,
       is_error: result.exitCode !== 0 || result.timedOut || result.aborted === true,
-      blocks: [{ type: "text", text: JSON.stringify(result) }],
+      blocks: [{ type: "text", text: gateText(JSON.stringify(result)) }],
     };
   }
 
@@ -935,7 +998,7 @@ async function dispatchToolCall(options: {
     blocks: [
       {
         type: "text",
-        text: res.structuredContent ? JSON.stringify(res.structuredContent) : res.text,
+        text: gateText(res.structuredContent ? JSON.stringify(res.structuredContent) : res.text),
       },
     ],
   };

@@ -1,0 +1,329 @@
+import { createHash } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import type { ToolSpec } from "./models/types.js";
+
+export const READ_TOOL_OUTPUT_TOOL_NAME = "read_tool_output";
+
+/** Large enough for a normal query result to stay inline, small enough to keep ~3K tokens out of every later turn. */
+export const DEFAULT_TOOL_OUTPUT_THRESHOLD_BYTES = 8 * 1024;
+const DEFAULT_READ_LIMIT_CHARS = 8_000;
+const MAX_READ_LIMIT_CHARS = 32_000;
+const SUMMARY_MAX_CHARS = 1_800;
+const SUMMARY_MAX_KEYS = 24;
+const SUMMARY_MAX_DEPTH = 3;
+const PREVIEW_HEAD_CHARS = 1_200;
+const PREVIEW_TAIL_CHARS = 600;
+
+const SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+const OUTPUT_ID_RE = /^([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})\/([a-zA-Z0-9_-]{1,100}\.(?:json|txt))$/;
+
+export const READ_TOOL_OUTPUT_SPEC: ToolSpec = {
+  name: READ_TOOL_OUTPUT_TOOL_NAME,
+  description:
+    "Read back part of a tool result that was too large for the conversation and was saved to disk (its id appears in the [tool_output_spilled] notice). Select a JSON subtree with `pointer` (RFC 6901, e.g. /components/0) and/or a character range with `offset` and `limit`.",
+  input_schema: {
+    type: "object",
+    required: ["id"],
+    properties: {
+      id: { type: "string" },
+      pointer: { type: "string" },
+      offset: { type: "number" },
+      limit: { type: "number" },
+    },
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: true, openWorldHint: false },
+};
+
+export interface ToolOutputOptions {
+  /** Results larger than this many UTF-8 bytes leave the conversation (default 8192). */
+  thresholdBytes?: number;
+  /** Tools whose results always stay inline. */
+  exemptTools?: readonly string[];
+  /**
+   * Where untrusted/readonly sessions may write. Must be outside the project root. Without it such a
+   * session keeps only a head/tail preview, because nothing may be written into the project.
+   */
+  readonlyCacheDir?: string;
+}
+
+export interface ToolOutputGateOptions extends ToolOutputOptions {
+  projectRoot: string;
+  sessionId: string;
+  untrustedReadonly: boolean;
+}
+
+export interface GatedToolOutput {
+  text: string;
+  /** Set when the full result was written to disk. */
+  spilled?: { id: string; bytes: number };
+}
+
+export function isValidToolOutputSessionId(sessionId: string): boolean {
+  return SESSION_ID_RE.test(sessionId);
+}
+
+/**
+ * Keeps oversized tool results out of the conversation: the full text goes to disk and the model
+ * gets a deterministic structure summary plus an id for `read_tool_output`. Context size and the
+ * cached prefix then stay small, and the same bytes are never rewritten later.
+ */
+export class ToolOutputGate {
+  readonly sessionId: string;
+  private readonly thresholdBytes: number;
+  private readonly exempt: ReadonlySet<string>;
+  private readonly outputsRoot: string | null;
+  private readonly projectRoot: string;
+  private readonly untrustedReadonly: boolean;
+
+  constructor(options: ToolOutputGateOptions) {
+    if (!SESSION_ID_RE.test(options.sessionId)) {
+      throw new Error(`Invalid sessionId "${options.sessionId}": must match ${SESSION_ID_RE.source}`);
+    }
+    this.sessionId = options.sessionId;
+    this.projectRoot = options.projectRoot;
+    this.untrustedReadonly = options.untrustedReadonly;
+    const rawThreshold = options.thresholdBytes ?? DEFAULT_TOOL_OUTPUT_THRESHOLD_BYTES;
+    this.thresholdBytes = Math.max(
+      1_024,
+      Number.isFinite(rawThreshold) ? Math.floor(rawThreshold) : DEFAULT_TOOL_OUTPUT_THRESHOLD_BYTES,
+    );
+    this.exempt = new Set([READ_TOOL_OUTPUT_TOOL_NAME, ...(options.exemptTools ?? [])]);
+    if (options.untrustedReadonly) {
+      this.outputsRoot = options.readonlyCacheDir
+        ? resolveCacheOutputsRoot(options.projectRoot, options.readonlyCacheDir)
+        : null;
+    } else {
+      this.outputsRoot = path.join(options.projectRoot, ".nexteda", "tool-outputs");
+    }
+  }
+
+  /**
+   * @param canReadBack whether the caller can actually call `read_tool_output`; a result is only
+   *   moved to disk when the model can get it back.
+   */
+  apply(call: { id: string; name: string }, text: string, canReadBack: boolean): GatedToolOutput {
+    if (this.exempt.has(call.name)) return { text };
+    const bytes = Buffer.byteLength(text, "utf8");
+    if (bytes <= this.thresholdBytes) return { text };
+
+    const value = tryParseJson(text);
+    const structure = value === undefined ? textStructure(text) : describeValue(value, 0);
+    let failure: string | undefined;
+    if (!canReadBack) {
+      failure = "this agent has no way to read it back";
+    } else if (this.outputsRoot === null) {
+      failure = "this session may not write files";
+    } else {
+      try {
+        const id = this.write(call.id, text, value !== undefined);
+        return {
+          text: [
+            `[tool_output_spilled] The full result of "${call.name}" (${bytes} bytes) was too large for the conversation and was saved to disk. id: ${id}`,
+            `Structure: ${truncate(structure, SUMMARY_MAX_CHARS)}`,
+            ...(value === undefined ? [previewOf(text)] : []),
+            `Read parts with ${READ_TOOL_OUTPUT_TOOL_NAME} {"id": "${id}", "pointer": "<JSON pointer, optional>", "offset": 0, "limit": ${DEFAULT_READ_LIMIT_CHARS}}.`,
+          ].join("\n"),
+          spilled: { id, bytes },
+        };
+      } catch (err) {
+        failure = `saving it failed (${err instanceof Error ? err.message : String(err)})`;
+      }
+    }
+    return {
+      text: [
+        `[tool_output_truncated] The result of "${call.name}" (${bytes} bytes) is over the ${this.thresholdBytes}-byte inline limit and ${failure}, so only its structure and edges are shown. Call the tool again with narrower arguments to get the part you need.`,
+        `Structure: ${truncate(structure, SUMMARY_MAX_CHARS)}`,
+        previewOf(text),
+      ].join("\n"),
+    };
+  }
+
+  /** Implements the `read_tool_output` tool. Never throws: problems come back as error results. */
+  read(args: Record<string, unknown>): { text: string; isError: boolean } {
+    const fail = (message: string) => ({ text: message, isError: true });
+    const id = typeof args.id === "string" ? args.id : "";
+    const match = OUTPUT_ID_RE.exec(id);
+    if (!match || match[1] !== this.sessionId) {
+      return fail(
+        `Unknown tool output id "${id}". Use the id from a [tool_output_spilled] notice of this session.`,
+      );
+    }
+    if (this.outputsRoot === null) {
+      return fail("This session has no stored tool outputs.");
+    }
+    const filePath = path.join(this.outputsRoot, match[1], match[2] as string);
+    let content: string;
+    try {
+      const stat = lstatSync(filePath);
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        return fail(`Refusing to read non-regular file for tool output ${id}.`);
+      }
+      content = readFileSync(filePath, "utf8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+        return fail(`Tool output ${id} no longer exists.`);
+      }
+      return fail(`Could not read tool output ${id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    let selected = content;
+    let selectedValue: unknown;
+    const pointer = typeof args.pointer === "string" ? args.pointer : undefined;
+    if (pointer !== undefined && pointer !== "") {
+      const root = tryParseJson(content);
+      if (root === undefined) return fail(`Tool output ${id} is not JSON, so it has no pointer ${pointer}.`);
+      const found = resolvePointer(root, pointer);
+      if (!found.ok) return fail(found.error);
+      selectedValue = found.value;
+      selected = typeof found.value === "string" ? found.value : JSON.stringify(found.value);
+    }
+
+    const offset = clampInt(args.offset, 0, Number.MAX_SAFE_INTEGER, 0);
+    const limit = clampInt(args.limit, 1, MAX_READ_LIMIT_CHARS, DEFAULT_READ_LIMIT_CHARS);
+    const slice = selected.slice(offset, offset + limit);
+    const end = offset + slice.length;
+    const more = end < selected.length ? `; more: offset=${end}` : "";
+    const header = `[tool_output id=${id}${pointer ? ` pointer=${pointer}` : ""} chars ${offset}-${end} of ${selected.length}${more}]`;
+    const structure =
+      offset === 0 &&
+      end < selected.length &&
+      selectedValue !== undefined &&
+      typeof selectedValue === "object"
+        ? `\nStructure: ${truncate(describeValue(selectedValue, 0), SUMMARY_MAX_CHARS)}`
+        : "";
+    return { text: `${header}${structure}\n${slice}`, isError: false };
+  }
+
+  private write(callId: string, text: string, isJson: boolean): string {
+    const root = this.outputsRoot as string;
+    const sessionDir = path.join(root, this.sessionId);
+    this.ensureDirs(root, sessionDir);
+    const safeCallId = callId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 60) || "call";
+    const hash = createHash("sha256").update(text).digest("hex").slice(0, 12);
+    const fileName = `${safeCallId}-${hash}.${isJson ? "json" : "txt"}`;
+    try {
+      // `wx`: a partly written file is never replaced, and the same bytes under the same name are already stored.
+      writeFileSync(path.join(sessionDir, fileName), text, { encoding: "utf8", flag: "wx" });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+    }
+    return `${this.sessionId}/${fileName}`;
+  }
+
+  private ensureDirs(outputsRoot: string, sessionDir: string): void {
+    const chain = this.untrustedReadonly
+      ? [outputsRoot, sessionDir]
+      : [path.join(this.projectRoot, ".nexteda"), outputsRoot, sessionDir];
+    for (const dir of chain) {
+      const stat = tryLstat(dir);
+      if (stat && (stat.isSymbolicLink() || !stat.isDirectory())) {
+        throw new Error(`refusing symlinked or non-directory path ${dir}`);
+      }
+      if (!stat) {
+        mkdirSync(dir, { recursive: true });
+        const created = lstatSync(dir);
+        if (created.isSymbolicLink() || !created.isDirectory()) {
+          throw new Error(`refusing symlinked or non-directory path ${dir}`);
+        }
+      }
+    }
+  }
+}
+
+function resolveCacheOutputsRoot(projectRoot: string, cacheDir: string): string {
+  const rel = path.relative(path.resolve(projectRoot), path.resolve(cacheDir));
+  if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
+    throw new Error(`readonlyCacheDir must be outside the project root: ${cacheDir}`);
+  }
+  return path.join(path.resolve(cacheDir), "tool-outputs");
+}
+
+function tryLstat(target: string) {
+  try {
+    return lstatSync(target);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+function tryParseJson(text: string): unknown {
+  const trimmed = text.trimStart();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function clampInt(raw: unknown, min: number, max: number, fallback: number): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(raw)));
+}
+
+function truncate(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
+
+function resolvePointer(
+  root: unknown,
+  pointer: string,
+): { ok: true; value: unknown } | { ok: false; error: string } {
+  if (!pointer.startsWith("/")) {
+    return { ok: false, error: `Invalid JSON pointer "${pointer}": it must start with "/".` };
+  }
+  let current: unknown = root;
+  for (const rawToken of pointer.slice(1).split("/")) {
+    const token = rawToken.replace(/~1/g, "/").replace(/~0/g, "~");
+    if (Array.isArray(current)) {
+      const index = /^(0|[1-9][0-9]*)$/.test(token) ? Number(token) : -1;
+      if (index < 0 || index >= current.length) {
+        return {
+          ok: false,
+          error: `No element ${token} at pointer "${pointer}" (array length ${current.length}).`,
+        };
+      }
+      current = current[index];
+    } else if (current !== null && typeof current === "object" && Object.hasOwn(current, token)) {
+      current = (current as Record<string, unknown>)[token];
+    } else {
+      return { ok: false, error: `No key "${token}" at pointer "${pointer}".` };
+    }
+  }
+  return { ok: true, value: current };
+}
+
+/** Compact, deterministic shape of a JSON value: keys, types, lengths, and the shape of the first array element. */
+function describeValue(value: unknown, depth: number): string {
+  if (value === null) return "null";
+  if (typeof value === "string") {
+    return value.length <= 40 ? JSON.stringify(value) : `string(${value.length} chars)`;
+  }
+  if (typeof value !== "object") return typeof value;
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "array(0)";
+    return depth >= SUMMARY_MAX_DEPTH
+      ? `array(${value.length})`
+      : `array(${value.length}) of ${describeValue(value[0], depth + 1)}`;
+  }
+  const keys = Object.keys(value);
+  if (depth >= SUMMARY_MAX_DEPTH) return `object(${keys.length} keys)`;
+  const rec = value as Record<string, unknown>;
+  const shown = keys.slice(0, SUMMARY_MAX_KEYS).map((k) => `${k}: ${describeValue(rec[k], depth + 1)}`);
+  const more = keys.length > SUMMARY_MAX_KEYS ? `, … +${keys.length - SUMMARY_MAX_KEYS} keys` : "";
+  return `{${shown.join(", ")}${more}}`;
+}
+
+function textStructure(text: string): string {
+  let lines = 1;
+  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) lines++;
+  return `plain text, ${text.length} chars, ${lines} lines`;
+}
+
+function previewOf(text: string): string {
+  if (text.length <= PREVIEW_HEAD_CHARS + PREVIEW_TAIL_CHARS) return `Content:\n${text}`;
+  return `Head:\n${text.slice(0, PREVIEW_HEAD_CHARS)}\n…\nTail:\n${text.slice(-PREVIEW_TAIL_CHARS)}`;
+}
