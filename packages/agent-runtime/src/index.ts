@@ -93,6 +93,12 @@ export type {
   WireApi,
 } from "./models/types.js";
 export {
+  DEFAULT_PINNED_FILES,
+  loadPinnedContract,
+  type PinnedContract,
+  type PinnedContractOptions,
+} from "./pinned-contract.js";
+export {
   type ApprovalDecision,
   type ApprovalHandler,
   type DecisionCardRequest,
