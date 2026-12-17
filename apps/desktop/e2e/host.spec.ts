@@ -17,7 +17,6 @@ const HOST_BIN =
 test.skip(!existsSync(HOST_BIN), `没有宿主程序 ${HOST_BIN}：先 cargo build -p nexteda-host`);
 
 test.setTimeout(90_000); // 冷启动的宿主和 Defender 扫描在 CI 上要几秒
-test.use({ actionTimeout: 15_000 });
 const apps = new Set<ElectronApplication>();
 let gateway: Gateway;
 let userData: string;
