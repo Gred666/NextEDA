@@ -7,6 +7,8 @@ import { SettingsDialog } from "../settings/SettingsDialog";
 import styles from "./Chat.module.css";
 import { type AgentPart, type ChatItem, type ChatState, canSend } from "./chat-state";
 import { DecisionCard } from "./DecisionCard";
+import { Markdown } from "./Markdown";
+import { ToolCall } from "./ToolCall";
 import type { useAgentChat } from "./useAgentChat";
 
 export function ChatPane({ chat }: { chat: ReturnType<typeof useAgentChat> }) {
@@ -153,14 +155,15 @@ function Part({
 }): ReactNode {
   if (part.type === "decision")
     return <DecisionCard decision={part} onDecide={(approved) => onDecide(part.id, approved)} />;
-  if (part.type === "text") return <p className={styles.text}>{part.text}</p>;
+  if (part.type === "text") {
+    return (
+      <div className={styles.text}>
+        <Markdown text={part.text} />
+      </div>
+    );
+  }
   if (part.type === "notice") return <p className={styles.line}>{part.text}</p>;
-  return (
-    <p className={styles.line}>
-      <Mark kind={part.blocked ? "fail" : "none"} />
-      {part.blocked ? `已拦截 ${part.name}：${part.blocked}` : `调用 ${part.name}`}
-    </p>
-  );
+  return <ToolCall tool={part} />;
 }
 
 /** 等待提示：200 ms 内什么都不显示（CSS 延迟淡入），超过 5 s 改写成已等多少秒（design/设计.md 7.1.2） */
