@@ -42,6 +42,8 @@ cargo test --locked -p nexteda-eda-jlceda --test round_trip -- --ignored --nocap
 # 经 nexteda-eda-jlceda mcp 子进程跑全部 8 个工具，工程放在宿主式 .nexteda/workcopy/<runId>/ 布局下；
 # 改图渲染与导出经 _meta 交宿主式运行目录 .nexteda/runs/eda-jlceda/<runId>/（#232）
 cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp -- --ignored --nocapture
+# 一次改图远超旧的 3 项 / 472 字节上限（参数走代码文件，#232 PR 3b）；NEXTEDA_EDA_BATCH 可列多个电阻数，默认 12：
+NEXTEDA_EDA_BATCH=3,12,24 cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_applies -- --ignored --nocapture
 # 只读：当前 CLI 的静态 API 与基线逐项比对（只对基线版本 4.1.123.e61f456f 断言零差异）
 cargo test --locked -p nexteda-eda-jlceda --test api_drift current_api_matches_the_reviewed_surface -- --ignored --nocapture
 ```

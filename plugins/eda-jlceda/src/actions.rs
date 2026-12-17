@@ -26,26 +26,33 @@ pub enum Change {
     },
 }
 
-// Measured with the 4.1.123 M0 round-trip fixture (see docs/VERIFICATION.md).
-const MAX_BATCH_CHANGES: usize = 3;
-const MAX_ACTION_ARGS_BYTES: usize = 472;
+/// One edit runs as one `invoke`. On 4.1.128 a whole `jlceda_apply_changes` took 107–116 s for
+/// 5, 23 and 47 changes alike, so a change costs well under 0.5 s; 100 changes keep the edit
+/// budget (230 s) plus the ~110 s around it inside the host's 10 min call timeout.
+const MAX_BATCH_CHANGES: usize = 100;
+/// Edit time per change on top of `NORMAL`, about four times the measured upper bound.
+const EDIT_TIME_PER_CHANGE: Duration = Duration::from_secs(2);
 
 const READ: &str = "return {...await schematic(),...await pcb()};";
 
 pub(crate) fn action_args(target: &Value, changes: &[Change]) -> Result<Value> {
     // Resolve the entire batch before beginEdit. The journal retains the requested identity;
-    // only the CLI sees the adapter-specific encoding, including for the byte budget.
+    // only the CLI sees the adapter-specific encoding.
     let changes = changes
         .iter()
         .map(template_change)
         .collect::<Result<Vec<_>>>()?;
-    let args = json!({"target":target,"changes":changes});
-    let bytes = args.to_string().len();
-    ensure!(
-        bytes <= MAX_ACTION_ARGS_BYTES,
-        "action arguments use {bytes} bytes; M0 fixture limit is {MAX_ACTION_ARGS_BYTES}"
-    );
-    Ok(args)
+    Ok(json!({"target":target,"changes":changes}))
+}
+
+/// What `invoke` runs for a template: the shared helpers, then the template.
+fn script(code: &str) -> String {
+    format!("{}\n{}", crate::capability::COMMON_JS, code)
+}
+
+/// How long one edit of `changes` may take before its outcome is unknown.
+fn edit_budget(changes: usize) -> Duration {
+    NORMAL + EDIT_TIME_PER_CHANGE * u32::try_from(changes).unwrap_or(u32::MAX)
 }
 
 pub(crate) fn uncertain(error: anyhow::Error) -> anyhow::Error {
@@ -66,10 +73,14 @@ fn prepare(target: &Value, changes: &[Change]) -> Result<Value> {
         })
         .into());
     }
+    // Refuse here what the CLI would refuse after `beginEdit`, where it reads as unknown.
     let args = if changes.len() > MAX_BATCH_CHANGES {
         Err(anyhow::anyhow!("expected 1..={MAX_BATCH_CHANGES} changes"))
     } else {
-        action_args(target, changes)
+        action_args(target, changes).and_then(|args| {
+            crate::session::code_file(&script(crate::capability::EDIT_JS), &args)?;
+            Ok(args)
+        })
     };
     args.map_err(|e| {
         let cause = port_failure(
@@ -114,7 +125,7 @@ impl Adapter {
         args: Value,
         budget: Duration,
     ) -> Result<Value> {
-        let script = format!("{}\n{}", crate::capability::COMMON_JS, code);
+        let script = script(code);
         self.on_project(project, Some(project.board()), |cli, id, _| {
             cli.invoke(id, name, &script, args, budget)
         })
@@ -200,7 +211,9 @@ impl Adapter {
         args: Value,
         op: &str,
     ) -> Result<(Project, Value)> {
-        let result = self.action(&project, "edit", crate::capability::EDIT_JS, args, NORMAL);
+        let changes = args["changes"].as_array().map_or(0, Vec::len);
+        let budget = edit_budget(changes);
+        let result = self.action(&project, "edit", crate::capability::EDIT_JS, args, budget);
         let actual = project
             .refreshed(self)
             .and_then(|()| self.read_snapshot(&project));
@@ -288,9 +301,13 @@ mod tests {
         let batch: Vec<_> = (0..=MAX_BATCH_CHANGES)
             .map(|i| place(&format!("R{i}"), part.clone()))
             .collect();
+        // Far past the old 3-change, 472-byte M0 limits, still one edit.
+        let args = prepare(&Value::Null, &batch[1..]).unwrap();
+        assert_eq!(args["changes"].as_array().unwrap().len(), MAX_BATCH_CHANGES);
+        let huge = json!("板".repeat(crate::session::MAX_CODE_FILE_BYTES / 3));
         for err in [
             prepare(&Value::Null, &batch).unwrap_err(),
-            prepare(&json!("板".repeat(MAX_ACTION_ARGS_BYTES)), &batch[..1]).unwrap_err(),
+            prepare(&huge, &batch[..1]).unwrap_err(),
             prepare(&Value::Null, &[place("R1", json!({"mpn":"C25804"}))]).unwrap_err(),
         ] {
             assert!(matches!(
@@ -301,11 +318,40 @@ mod tests {
     }
 
     #[test]
-    fn command_budget_counts_serialized_utf8_bytes() {
-        let overhead = action_args(&json!(""), &[]).unwrap().to_string().len();
-        let target = "a".repeat(MAX_ACTION_ARGS_BYTES - overhead - "板".len()) + "板";
-        assert!(action_args(&json!(target), &[]).is_ok());
-        assert!(action_args(&json!(target + "a"), &[]).is_err());
+    fn the_code_file_cap_counts_utf8_bytes_of_the_whole_file() {
+        use crate::session::{MAX_CODE_FILE_BYTES, code_file};
+        let edit = script(crate::capability::EDIT_JS);
+        let args = |target: &str| action_args(&json!(target), &[]).unwrap();
+        let overhead = code_file(&edit, &args("")).unwrap().len();
+        let target = "a".repeat(MAX_CODE_FILE_BYTES - overhead - "板".len()) + "板";
+        assert_eq!(
+            code_file(&edit, &args(&target)).unwrap().len(),
+            MAX_CODE_FILE_BYTES
+        );
+        assert!(code_file(&edit, &args(&(target + "a"))).is_err());
+    }
+
+    #[test]
+    fn arguments_ride_in_the_code_file_as_json_text() {
+        let args = json!({"__proto__": {"x": 1}, "s": "\"\u{2028}</script>"});
+        let code = crate::session::code_file("return 1;", &args).unwrap();
+        let (head, tail) = code.split_once('\n').unwrap();
+        assert_eq!(tail, "return 1;");
+        let literal = head
+            .strip_prefix("const __NEXTEDA_ARGS__ = JSON.parse(")
+            .and_then(|h| h.strip_suffix(");"))
+            .unwrap();
+        let text: String = serde_json::from_str(literal).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), args);
+    }
+
+    #[test]
+    fn a_larger_edit_gets_more_time() {
+        assert_eq!(edit_budget(1), NORMAL + EDIT_TIME_PER_CHANGE);
+        assert_eq!(
+            edit_budget(MAX_BATCH_CHANGES) - edit_budget(1),
+            EDIT_TIME_PER_CHANGE * (MAX_BATCH_CHANGES as u32 - 1)
+        );
     }
 
     fn place(designator: &str, part: Value) -> Change {

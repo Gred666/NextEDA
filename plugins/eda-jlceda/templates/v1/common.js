@@ -1,4 +1,4 @@
-const {target, changes} = __CLI__.args;
+const {target, changes} = __NEXTEDA_ARGS__;
 const {projectId, schematicName, pageName} = target;
 const identity = {projectId, schematicName, pageName};
 function check(value, message) {

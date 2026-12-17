@@ -9,6 +9,24 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Editor runtime check run by `project_roots`; its calls count toward `Capability::ProjectCreate`.
+/// `invoke` refuses a larger code file with `CODE_TOO_LARGE` (measured on 4.1.128.eafc08c8).
+pub(crate) const MAX_CODE_FILE_BYTES: usize = 1024 * 1024;
+
+/// The code file `invoke` runs: the template behind a line defining its arguments.
+///
+/// `--args` rides on the command line, which Windows caps near 32 KB before the CLI starts
+/// (`invoke --help`), so the arguments go in the file instead, under `__NEXTEDA_ARGS__`.
+/// `JSON.parse` of a string literal, not an object literal, so a `__proto__` key stays data.
+pub(crate) fn code_file(source: &str, args: &Value) -> Result<String> {
+    let literal = serde_json::to_string(&serde_json::to_string(args)?)?;
+    let code = format!("const __NEXTEDA_ARGS__ = JSON.parse({literal});\n{source}");
+    ensure!(
+        code.len() <= MAX_CODE_FILE_BYTES,
+        "code file with arguments is {} bytes; the CLI runs at most {MAX_CODE_FILE_BYTES}",
+        code.len()
+    );
+    Ok(code)
+}
 pub(crate) const ENVIRONMENT: &str = "return {version:eda.sys_Environment.getEditorCurrentVersion(),roots:await eda.sys_FileSystem.getProjectsPaths()};";
 
 #[derive(Serialize, Deserialize)]
@@ -130,15 +148,15 @@ impl Adapter {
         args: Value,
         budget: Duration,
     ) -> Result<Value> {
+        let code = code_file(source, &args)?;
         let mut tmp = tempfile::Builder::new()
             .prefix("eda-v1-")
             .suffix(".js")
             .tempfile_in(&self.state)?;
-        tmp.write_all(source.as_bytes())?;
+        tmp.write_all(code.as_bytes())?;
         tmp.flush()?;
         let path = tmp.path().to_str().context("non-Unicode template path")?;
         self.record(json!({"event":"action","name":action,"version":1,"session":id,"args":args}))?;
-        let params = serde_json::to_string(&args)?;
         let inner = budget
             .saturating_sub(Duration::from_secs(2))
             .as_millis()
@@ -151,8 +169,6 @@ impl Adapter {
                 id,
                 "--code-file",
                 path,
-                "--args",
-                &params,
                 "--timeout",
                 &inner,
             ],
