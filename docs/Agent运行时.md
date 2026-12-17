@@ -61,6 +61,7 @@
 - `src/models/client.ts`：`OfficialSdkTransport`，按 `wireApi` 直连 4 条官方 SDK，完整支持原生 SSE 流式（`onDelta`）与 `AbortSignal` 取消。
 - `src/session.ts`：`JsonlSessionStore`（追加式 `.nexteda/sessions/<id>.jsonl`，500 轮重载 `< 5 ms`；追加中途崩溃留下的未换行末行在读取时跳过，本实例第一次追加前截掉（完整记录只补换行），文件中间的坏行仍报错）与两阶段上下文压缩 `compactHistory`（Tool-Result Clearing + Summary Compaction）。
 - `src/policy.ts` 与 `src/exec.ts`：项目目录本机命令执行器（路径防逃逸、UTF-8 边界字节上限、`AbortSignal` 与超时等待进程树回收；子进程设 `PYTHONIOENCODING=utf-8`，Windows 上输出不是合法 UTF-8 时按 `chcp` 报告的控制台代码页解码，中文系统下 `dir`、`echo`、PowerShell 输出不再乱码）+ 四类副作用护栏（诚实定位为防误触护栏，去引号防误报）+ 只读/不可信模式彻底停用本机 shell。
+- `src/tool-output.ts`：`ToolOutputGate` 与内置只读工具 `read_tool_output`，超过阈值的工具结果落盘，对话里只留结构摘要（见「上下文与缓存引擎」）。
 - `src/mcp-client.ts`：`StdioMcpClient`，通过标准 MCP stdio 对接 `nexteda-host` 并透传工具 `annotations`。传入 `onConfirmationRequest` 时声明 elicitation（form）能力，宿主发来的确认（只认单个布尔字段 `approve` 的表单，URL 模式和其它表单一律 decline）交给该回调，通常接 `PolicyEngine.confirmHostRequest`，即现有决策卡；确认文字是宿主按真实改动生成的，只给人看，不回传模型。工具 `_meta` 带 `io.nexteda/humanConfirmation: "elicitation"` 且本客户端能答时，`hostConfirmsCall` 为真：这类调用的请求超时放宽到 15 分钟（宿主等人 10 分钟，SDK 默认 60 s 会在决策卡还开着时就取消），`AbortSignal` 透传给 SDK，取消时宿主收到 `notifications/cancelled` 不写（见 [#243](https://github.com/Gred666/NextEDA/issues/243)）。宿主现在对转正、收回交接权、钉住工具三项都自己问人；连的宿主不支持时，`PolicyEngine` 仍把 `workspace_reclaim_from_user` 和转正一样按 `native_eda_write` 拦下要审批（收回后 Agent 可覆盖用户手改）。
 - `src/agent.ts`：`LeadEngineerAgent`（接入 `ModelRouter`、累计 `TokenUsage`、流式与 `AbortSignal` 取消且保持 C1 配对、Doom-Loop 熔断、JSONL 跨天会话与自动压缩、只读模式隐藏 shell、执行前查询宿主球权：只有宿主明确报告 `host_controlled` 才放行脚本，`workspace_status` 报错、抛异常或缺 `handoverMode` 一律拦截、动态委派子 Agent，子 Agent 的 token 用量计入主程累计与会话记录；宿主工具的审批卡带上调用参数；宿主自己经 elicitation 问人的工具（`hostConfirmsCall`）不再弹运行时自己的卡，避免一次决定问两遍，只读模式仍照常拦截）与通用空白上下文执行器 `runSubAgent`。
 
@@ -136,4 +137,14 @@ pnpm -C packages/agent-runtime test
 
 ### 实现记录
 
-（随各 PR 补充。）
+**PR 1：工具输出落盘闸门**（`src/tool-output.ts`）
+
+- `ToolOutputGate.apply`：结果超过 8 KiB（按 UTF-8 字节，不按字符；`toolOutput.thresholdBytes` 可调，最小 1 KiB）时，原文逐字节写入 `<项目>/.nexteda/tool-outputs/<会话>/<call_id>-<sha256 前 12 位>.json|txt`（`wx` 创建，同名同内容不重写；`call_id` 只留 `[A-Za-z0-9_-]`），对话里只留确定性摘要：JSON 给键、类型、数组长度与首元素形状（最多 3 层、24 键、1800 字符），纯文本给行数与首尾预览，外加 id 与读回指引。同一输入两次得到逐字节相同的文本，历史前缀因此稳定。
+- 内置只读工具 `read_tool_output`（`id`、可选 RFC 6901 `pointer`、`offset`、`limit`，默认 8000、上限 32000 字符）。只认本会话的 id，拒绝其它会话、`..`、绝对路径、符号链接文件；本工具自己的结果永不再落盘。主程与子 Agent 共用同一个闸门，子 Agent 的大结果也落进主程的目录。
+- **只在调用方确实能读回时才落盘**：Agent 的工具白名单（`profile.tools`）里没有 `read_tool_output` 时，退回「结构 + 首尾预览」并明说被截断，不写盘。
+- 只读/不可信模式：绝不写项目目录；调用方给 `toolOutput.readonlyCacheDir`（必须在项目根之外，否则构造时报错）就落到 `<缓存>/tool-outputs/`，没给就只留预览。写盘失败（目录是符号链接、磁盘满）同样降级为预览，并把原因写进结果。
+- 新增事件 `tool_output_spilled`（供桌面看板 #229 显示），`sessionId` 取自 `sessionId`、`sessionStore.sessionId`、随机值，三选一。JSONL 里只存摘要，不再把整块 JSON 写进会话文件。
+- **阈值与「读文件」的取舍**：8 KiB 约 2 至 3K token。宿主 `workspace_read_file` 读到的几十 KB 文档也会落盘，模型需再调一次 `read_tool_output`（上限 32000 字符/次）；这对读板这类结构化大 JSON 值得，对读文档是多一次往返。可用 `exemptTools` 豁免，默认不豁免。真实任务里的质量影响**未验证**。
+- 未做：落盘目录的清理策略（按会话保留，留待后续）、MCP 图片块（PR 4）。
+
+验证：`tests/tool-output.test.ts` 19 项（阈值边界与字节计数、落盘位置与原文、摘要确定性、分页读回无丢无重、Pointer 转义、跨会话与穿越与符号链接、只读模式、主程与子 Agent 回路、JSONL 体积）。变异对照 13 项，12 项被杀（去掉按字节计数、读回工具豁免、目录符号链接检查、会话隔离、缓存目录在项目外检查、`canReadBack`、主机结果与本机命令两处闸门、Pointer 反转义、只读写项目、读区间终点、`call_id` 清洗）；唯一未被本机杀掉的是「读取时拒绝符号链接文件」，本机 Windows 无权创建文件符号链接（EPERM），该用例在 Ubuntu CI 才会真正执行。
