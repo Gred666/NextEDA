@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execProjectCommand } from "./exec.js";
 import type { HostMcpGateway } from "./mcp-client.js";
 import type { ModelTransport } from "./models/client.js";
@@ -142,6 +142,7 @@ export class LeadEngineerAgent {
   private readonly doomLoopThreshold: number;
   private readonly sessionStore?: JsonlSessionStore;
   private readonly toolOutput?: ToolOutputGate;
+  private readonly sessionId: string;
   private readonly compaction?: CompactionOptions;
   private readonly streaming: boolean;
   private readonly onEvent?: (event: AgentEvent) => void;
@@ -167,11 +168,12 @@ export class LeadEngineerAgent {
       Number.isFinite(rawThreshold) ? Math.floor(rawThreshold) : DEFAULT_DOOM_LOOP_THRESHOLD,
     );
     this.sessionStore = options.sessionStore;
+    this.sessionId = options.sessionId ?? options.sessionStore?.sessionId ?? randomUUID();
     if (options.toolOutput !== false) {
       this.toolOutput = new ToolOutputGate({
         ...options.toolOutput,
         projectRoot: options.projectRoot,
-        sessionId: options.sessionId ?? options.sessionStore?.sessionId ?? randomUUID(),
+        sessionId: this.sessionId,
         untrustedReadonly: options.policy.isUntrustedReadonly(),
       });
     }
@@ -186,6 +188,20 @@ export class LeadEngineerAgent {
 
   getTotalUsage(): TokenUsage {
     return { ...this.totalUsage };
+  }
+
+  /** Stable per project, session and role, so a session's requests land on the same OpenAI cache. */
+  private cacheKeyFor(role: string): string {
+    return createHash("sha256")
+      .update(`${this.projectRoot}\0${this.sessionId}\0${role}`)
+      .digest("hex")
+      .slice(0, 32);
+  }
+
+  private requestTarget(): TurnTarget {
+    return this.target.promptCacheKey
+      ? this.target
+      : { ...this.target, promptCacheKey: this.cacheKeyFor(this.profile.name) };
   }
 
   setTarget(target: TurnTarget): void {
@@ -279,12 +295,12 @@ export class LeadEngineerAgent {
               history: requestHistory,
               effort: this.target.effort,
               explicitModel: this.profile.model,
-              baseTarget: this.target,
+              baseTarget: this.requestTarget(),
               ...(signal ? { signal } : {}),
               ...(deltaHandler ? { onDelta: deltaHandler } : {}),
             })
           : await this.transport.complete({
-              target: this.target,
+              target: this.requestTarget(),
               system,
               tools,
               history: requestHistory,
@@ -531,6 +547,11 @@ export class LeadEngineerAgent {
           ...(sameProviderAsLead && this.target.compat ? { compat: { ...this.target.compat } } : {}),
           ...(this.target.maxTokens !== undefined ? { maxTokens: this.target.maxTokens } : {}),
           ...(this.target.promptCache !== undefined ? { promptCache: this.target.promptCache } : {}),
+          ...(this.target.promptCacheTtl !== undefined ? { promptCacheTtl: this.target.promptCacheTtl } : {}),
+          ...(sameProviderAsLead && this.target.openaiCacheParams
+            ? { openaiCacheParams: this.target.openaiCacheParams }
+            : {}),
+          promptCacheKey: this.cacheKeyFor(profile.name),
         }
       : this.target;
 

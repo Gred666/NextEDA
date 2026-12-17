@@ -24,3 +24,13 @@ Anthropic 的 `input_tokens` 只算最后一个缓存断点之后的部分，提
 
 #237 里写「落盘后用 `workspace_read_file` 分片读」，实测不成立：宿主的文件列表与读取一律拒绝 `.nexteda`（`workspace.rs`），只读模式的落盘目录又在应用缓存里。运行时必须自带读回工具（`read_tool_output`），并且只在调用方的工具白名单里确有这个工具时才落盘，否则模型拿到路径也读不了。
 
+## Anthropic 兼容端点不要发 `ttl`，T1 夹具要关缓存标记
+
+Anthropic 官方端点才有文档保证的 `cache_control.ttl`（`5m` / `1h`），DeepSeek、Qwen 等 Anthropic 兼容端点是否接受没有文档，发了可能 400。编码器只对 provider 为 `anthropic` 发 `ttl`，其余只发无 `ttl` 的 `ephemeral`。
+
+`promptCache` 默认开之后，`system` 变成块列表、末条用户消息带移动的 `cache_control`，T1 的「system 是字符串、前缀逐项相同」检查会失败。T1 是适配器自身不变量的检查，`tests/t1-adapter.test.ts` 编码时显式关闭缓存标记；缓存标记另有 `tests/cache-prefix.test.ts` 覆盖。比较两个请求的前缀前要先剥掉 `cache_control`（Anthropic 文档也这么建议）。
+
+## 请求前缀不稳的三个来源
+
+工具列表顺序（多插件重连或服务端返回顺序漂移）、工具 schema 的键序（不同序列化器不同）、系统提示里混入随时间或随机变化的内容，都会让前缀逐字节不同，缓存整段失效而且没有任何报错。`tests/cache-prefix.test.ts` 用「宿主每次换序的工具列表 + 逐请求前缀比较」守住前两项，第三项靠同一个前缀比较（混入随机数会失败）。
+

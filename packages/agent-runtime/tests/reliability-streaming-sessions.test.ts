@@ -184,7 +184,7 @@ describe("4-provider usage accounting & optional Anthropic Prompt Cache breakpoi
     expect(decodeAnthropicResponse({ content: [{ type: "text", text: "ok" }] }).usage).toBeUndefined();
   });
 
-  it("emits Anthropic ephemeral cache_control breakpoints only when promptCache=true", () => {
+  it("emits Anthropic ephemeral cache_control breakpoints unless promptCache=false", () => {
     const baseInput: ModelTurnInput = {
       target: { provider: "anthropic", model: "claude-sonnet-4-6", effort: "medium" },
       system: "Hardware engineering lead",
@@ -199,20 +199,21 @@ describe("4-provider usage accounting & optional Anthropic Prompt Cache breakpoi
       history: [{ role: "user", blocks: [{ type: "text", text: "Check R1" }] }],
     };
 
-    const off = encodeAnthropicRequest(baseInput);
+    const off = encodeAnthropicRequest({
+      ...baseInput,
+      target: { ...baseInput.target, promptCache: false },
+    });
     expect(off.system).toBe("Hardware engineering lead");
     expect((off.tools as Array<Record<string, unknown>>)[1]?.cache_control).toBeUndefined();
 
-    const on = encodeAnthropicRequest({
-      ...baseInput,
-      target: { ...baseInput.target, promptCache: true },
-    });
+    // Default: breakpoints on, 1 hour on the static prefix and 5 minutes on the moving tail.
+    const on = encodeAnthropicRequest(baseInput);
     expect(on.system).toEqual([
-      { type: "text", text: "Hardware engineering lead", cache_control: { type: "ephemeral" } },
+      { type: "text", text: "Hardware engineering lead", cache_control: { type: "ephemeral", ttl: "1h" } },
     ]);
     const tools = on.tools as Array<Record<string, unknown>>;
     expect(tools[0]?.cache_control).toBeUndefined();
-    expect(tools[1]?.cache_control).toEqual({ type: "ephemeral" });
+    expect(tools[1]?.cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
     const msgs = on.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
     expect(msgs[0]?.content[0]?.cache_control).toEqual({ type: "ephemeral" });
   });

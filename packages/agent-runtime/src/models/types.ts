@@ -116,6 +116,8 @@ export interface AssistantMessage {
 
 export type NeutralMessage = UserMessage | AssistantMessage;
 
+export type PromptCacheTtl = "5m" | "1h" | "mixed";
+
 export interface TurnTarget {
   provider: ProviderName;
   model: string;
@@ -126,8 +128,22 @@ export interface TurnTarget {
   headers?: Record<string, string>;
   compat?: ChatCompletionsCompat;
   maxTokens?: number;
-  /** Enable Anthropic ephemeral prompt-cache breakpoints on system/tools/history tail. */
+  /** Anthropic prompt-cache breakpoints on tools, system and the history tail. On unless `false`. */
   promptCache?: boolean;
+  /**
+   * Lifetime of the Anthropic breakpoints (official `anthropic` provider only; other vendors ignore it):
+   * `5m` all short, `1h` all long, `mixed` (default) long for tools and system, short for the history tail.
+   * A 1-hour entry must come before any 5-minute one, which `mixed` and `1h` respect by construction.
+   */
+  promptCacheTtl?: PromptCacheTtl;
+  /** OpenAI `prompt_cache_key`: related requests with the same key are routed to the same cache. */
+  promptCacheKey?: string;
+  /**
+   * Extra top-level OpenAI Responses fields for cache retention, passed through as given
+   * (e.g. `{ prompt_cache_retention: "24h" }` or `{ prompt_cache_options: { ttl: "12h" } }`):
+   * which one a model takes depends on its version, so the caller decides.
+   */
+  openaiCacheParams?: Record<string, unknown>;
 }
 
 export interface ModelTurnInput {

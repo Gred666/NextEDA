@@ -42,7 +42,7 @@
 | --- | --- | --- | --- |
 | 运行时底座 | `@mariozechner/pi-ai + pi-agent-core 0.73.1`（MIT） vs `@anthropic-ai/claude-agent-sdk` vs 自研薄底座 | 实装 `pi-ai + pi-agent-core` 共 `128 包 / 85.8 MiB`（不含 MCP SDK，锁旧版官方 SDK 且引入 AWS Bedrock / Mistral，不含 JSONL 会话与压缩）；`claude-agent-sdk` 为专有协议；我方薄自研 `140 包 / 91.8 MiB`（含最新官方 SDK + MCP SDK + T1 42/42 全过） | **保留薄自研底座**，直接补齐 `usage` / Prompt Cache / 流式 / `AbortSignal` / Doom-Loop / 会话与压缩 |
 | 跨天会话存储 | 追加式 `.nexteda/sessions/<id>.jsonl` vs `node:sqlite` | Node `24.10.0` 同机实测 500 轮（`454 KiB`）JSONL 全量重载仅 **`2.10 ms`**，零外部依赖、零警告；`node:sqlite` 会触发 `ExperimentalWarning` | **采用追加式 JSONL**（防符号链接与路径穿越，只读模式下严禁落盘） |
-| 提示缓存与上下文压缩 | Anthropic [*Effective Context Engineering*](https://www.anthropic.com/engineering/effective-context-engineering) | 此前 Anthropic 请求含 `0` 个 `cache_control` 断点（长对话冷缓存单次可达 10× 成本）、4 家解码器全部丢弃 `usage`、Doom-Loop 空转耗尽 12/12 步 | **采用**：① 4 家全量保留 `usage`；② `promptCache: true` 时在 `system` / 末尾 `tool` / 末尾用户消息打 `ephemeral` 断点（默认关，零破坏 T1）；③ 两阶段压缩（Tool-Result Clearing + 摘要 Compaction，严守 C1 配对）；④ 连续 3 次同参同错 Doom-Loop 熔断 |
+| 提示缓存与上下文压缩 | Anthropic [*Effective Context Engineering*](https://www.anthropic.com/engineering/effective-context-engineering) | 此前 Anthropic 请求含 `0` 个 `cache_control` 断点（长对话冷缓存单次可达 10× 成本）、4 家解码器全部丢弃 `usage`、Doom-Loop 空转耗尽 12/12 步 | **采用**：① 4 家全量保留 `usage`；② 在 `system` / 末尾 `tool` / 末尾用户消息打 `ephemeral` 断点（#237 起默认开、可 `promptCache: false` 关闭，TTL 见「上下文与缓存引擎」；T1 夹具显式关闭它）；③ 两阶段压缩（Tool-Result Clearing + 摘要 Compaction，严守 C1 配对）；④ 连续 3 次同参同错 Doom-Loop 熔断 |
 | 本机命令安全边界 | Claude Code `sandbox-runtime` / Codex CLI / E7 对抗复现 | E7 实测 8 条单行绕过正则（`iwr`/`irm`/`ri`/`sc`/`pathlib.unlink`/`http.client`/`fs.writeFileSync`）与 1 条引号内误报（`print('check payment rail')`） | **诚实定性**：正则仅作受信任仓库下的防误触护栏（修掉引号误报并补常见别名），绝不冒充安全边界；不可信/只读模式直接从工具列表移除 `exec_project_command`；执行前联动查询宿主 `workspace_status`，`user_editing` / `readonly` 直接拦截；Windows 侧纯 Node 暂以 `AbortSignal` + 等待 `taskkill /t /f` 回收进程树（Win32 Job Object 需原生 FFI，留待 Rust 宿主层按需承载） |
 
 ### 5. 角色文件 Frontmatter 解析（2026-12-15 审查补充）
@@ -148,3 +148,15 @@ pnpm -C packages/agent-runtime test
 - 未做：落盘目录的清理策略（按会话保留，留待后续）、MCP 图片块（PR 4）。
 
 验证：`tests/tool-output.test.ts` 19 项（阈值边界与字节计数、落盘位置与原文、摘要确定性、分页读回无丢无重、Pointer 转义、跨会话与穿越与符号链接、只读模式、主程与子 Agent 回路、JSONL 体积）。变异对照 13 项，12 项被杀（去掉按字节计数、读回工具豁免、目录符号链接检查、会话隔离、缓存目录在项目外检查、`canReadBack`、主机结果与本机命令两处闸门、Pointer 反转义、只读写项目、读区间终点、`call_id` 清洗）；唯一未被本机杀掉的是「读取时拒绝符号链接文件」，本机 Windows 无权创建文件符号链接（EPERM），该用例在 Ubuntu CI 才会真正执行。
+
+**PR 2：前缀字节稳定与默认缓存**（`models/codec.ts`、`models/router.ts`、`agent.ts`；叠在 PR 1 之上）
+
+- `canonicalTools`：四条线路的编码器都先按工具名排序、再递归排序 `input_schema` 的对象键（数组如 `enum`、`required` 保持原序）。多插件重连、列表顺序漂移、服务端序列化键序不同，都不再改变请求前缀。
+- `promptCache` 默认开（`false` 关）。Anthropic 断点：最后一个工具与 `system` 用 `1h`，消息尾用 5 分钟（默认 `mixed`）；`promptCacheTtl: "5m" | "1h" | "mixed"` 可调。`ttl` 字段**只发给 provider 为 `anthropic` 的请求**：DeepSeek、Qwen 等 Anthropic 兼容端点是否接受它未验证，不冒险。断点共 3 个（上限 4），顺序天然满足「长 TTL 在短 TTL 之前」。
+- OpenAI Responses：主程按 `sha256(项目根 + 会话 + 角色)` 派生 32 位 `prompt_cache_key`（子 Agent 按各自角色另派生）；只发给 provider 为 `openai` 的请求，路由降级到别家时不带过去。保留期等随模型版本变化的参数不猜，由调用方用 `openaiCacheParams`（如 `{ prompt_cache_options: { ttl: "12h" } }`）原样透传。
+- 不做：Gemini 无需标记；DeepSeek / Kimi / MiniMax 为隐式缓存，同样只靠前缀稳定；Qwen 显式缓存留 PR 4。
+- **消息尾断点默认 5 分钟、静态前缀 1 小时，是暂定值**，尚待用户按预算决定（见上「决定」）。
+
+验证：新增 `tests/cache-prefix.test.ts` 19 项——断点顺序（三种 TTL 下 5m 绝不排在 1h 之前，检查函数自身也有反例）、兼容端点不带 `ttl`、四条线路上「工具换序且 schema 键序倒置」编码字节相同、四条线路上整段会话（宿主每次返回不同工具顺序、两轮用户输入、5 次请求）每个请求相对上一个**除追加外逐字节不变**（剥掉移动的 `cache_control` 后比较）、`prompt_cache_key` 的稳定与隔离。变异对照 11 项全部被杀：去掉工具排序、去掉 schema 键排序、静态前缀降为 5m、消息尾恒为 1h、`ttl` 发给兼容端点、默认改回关、`prompt_cache_key` 发给任意厂商、丢掉 `openaiCacheParams`、路由跨厂商带 key、key 不含会话、系统提示混入随机数。
+
+在线实测：**未验证**。2026-12-17 环境里只有 `GEMINI_API_KEY` 一个变量，实际调用模型列表接口返回 `API_KEY_INVALID`（无效 Key），其余 Anthropic、OpenAI、DeepSeek、Qwen、Kimi、MiniMax 没有 Key。没有任何真实的缓存命中数字；`usage` 字段的解码仍只有离线与本地 HTTP 的覆盖。
