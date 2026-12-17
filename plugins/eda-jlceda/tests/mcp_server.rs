@@ -240,9 +240,8 @@ fn mcp_read_apply_render_export_enforce_single_read_magic_and_outcome_unknown() 
     let state_file = root.join("mock_mode.txt");
     std::fs::write(&state_file, "ok")?;
 
-    let workcopy_dir = root.join("board_wc");
-    std::fs::create_dir_all(&workcopy_dir)?;
-    let workcopy_manifest = workcopy_dir.join("board_wc.eprj3");
+    let workcopy_manifest = fixtures::workcopy(&root, "board_wc")?;
+    let workcopy_dir = workcopy_manifest.parent().context("workcopy")?.to_owned();
     std::fs::write(&workcopy_manifest, b"{\"board\":\"Board1\"}")?;
 
     // Prepare base64 payloads for export and render responses.
@@ -654,11 +653,7 @@ fn the_host_run_dir_takes_the_place_of_caller_output_dirs() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
     let mock = fixtures::MockCli::build(&root, "4.1.123.e61f456f")?;
-    let workcopy = root.join("board_wc");
-    std::fs::create_dir_all(&workcopy)?;
-    std::fs::write(workcopy.join("board_wc.eprj3"), b"{}")?;
-    let manifest = workcopy
-        .join("board_wc.eprj3")
+    let manifest = fixtures::workcopy(&root, "board_wc")?
         .to_string_lossy()
         .into_owned();
     // As the host sends it: absolute, `/`-separated, no `\\?\` prefix, fresh and empty.
@@ -805,11 +800,9 @@ fn a_degraded_capability_refuses_its_tools_before_opening_the_project() -> Resul
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
     let mock = fixtures::MockCli::build(&root, "4.1.124.compat01")?;
-    let workcopy = root.join("board_wc");
-    std::fs::create_dir_all(&workcopy)?;
-    let manifest = workcopy.join("board_wc.eprj3");
-    std::fs::write(&manifest, b"{}")?;
-    let manifest = manifest.to_string_lossy().into_owned();
+    let manifest = fixtures::workcopy(&root, "board_wc")?
+        .to_string_lossy()
+        .into_owned();
     let out = root.join("out").to_string_lossy().into_owned();
     let place = json!([{"kind":"Place","designator":"R1",
         "part":{"supplier_refs":[{"supplier":"LCSC","part":"C25804"}]}}]);
@@ -909,6 +902,60 @@ fn a_degraded_capability_refuses_its_tools_before_opening_the_project() -> Resul
 
 /// The tool is refused as unsupported (safe to retry on another build) before any editor
 /// session opens, so nothing was read, journaled or dispatched.
+#[test]
+fn a_project_outside_a_host_workcopy_is_never_opened() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let mock = fixtures::MockCli::build(&root, "4.1.123.e61f456f")?;
+    // The user's own project, as an agent might pass it straight from `hardware/`.
+    let own = root.join("hardware/board");
+    std::fs::create_dir_all(&own)?;
+    std::fs::write(own.join("board.eprj3"), b"{}\r\n")?;
+    let own = own.join("board.eprj3").to_string_lossy().into_owned();
+    let out = root.join("out").to_string_lossy().into_owned();
+    let place = json!([{"kind":"Place","designator":"R1",
+        "part":{"supplier_refs":[{"supplier":"LCSC","part":"C25804"}]}}]);
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+    for (tool, extra) in [
+        ("jlceda_read_board", json!({})),
+        ("jlceda_check_design", json!({})),
+        ("jlceda_apply_changes", json!({ "changes": place })),
+        ("jlceda_export_manufacturing", json!({ "outputDir": out })),
+        ("jlceda_render_visuals", json!({ "outputDir": out })),
+    ] {
+        let mut arguments = json!({ "workcopyManifest": own });
+        arguments
+            .as_object_mut()
+            .context("arguments")?
+            .extend(extra.as_object().context("extra")?.clone());
+        mock.clear_log()?;
+        let resp = client.request(
+            "tools/call",
+            json!({ "name": tool, "arguments": arguments }),
+        )?;
+        assert_eq!(resp["result"]["isError"], true, "{tool}: {resp}");
+        assert!(
+            resp.to_string().contains("is not inside a host workcopy"),
+            "{tool}: {resp}"
+        );
+        assert_eq!(mock.count("open|")?, 0, "{tool} opened the user's project");
+    }
+    assert_eq!(std::fs::read(&own)?, b"{}\r\n");
+    assert!(!root.join("out").exists());
+    // The same project in a workcopy is opened, so the count above can see an open.
+    mock.clear_log()?;
+    let copy = fixtures::workcopy(&root, "board")?;
+    tool_ok(
+        &mut client,
+        "jlceda_read_board",
+        json!({ "workcopyManifest": copy.to_string_lossy() }),
+    )?;
+    assert!(mock.count("open|")? > 0);
+    client.shutdown()?;
+    Ok(())
+}
+
 fn assert_refused(
     client: &mut McpClient,
     mock: &fixtures::MockCli,

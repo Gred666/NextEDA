@@ -11,6 +11,16 @@ pub struct MockCli {
     responses: PathBuf,
 }
 
+/// An empty `<name>/<name>.eprj3` project laid out the way `nexteda-host` `create_workcopy`
+/// does, under `<root>/.nexteda/workcopy/run-1/`; returns the manifest.
+pub fn workcopy(root: &Path, name: &str) -> Result<PathBuf> {
+    let dir = root.join(".nexteda/workcopy/run-1").join(name);
+    std::fs::create_dir_all(&dir)?;
+    let manifest = dir.join(format!("{name}.eprj3"));
+    std::fs::write(&manifest, b"{}")?;
+    Ok(manifest)
+}
+
 impl MockCli {
     pub fn build(dir: &Path, build: &str) -> Result<Self> {
         let dir = dir.canonicalize()?;

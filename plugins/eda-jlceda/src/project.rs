@@ -156,6 +156,31 @@ fn ensure_ancestors_not_redirected(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether a canonical path lies below `.nexteda/workcopy/<runId>/`, where `nexteda-host`
+/// `create_workcopy` puts every copy (`crates/host/src/workspace.rs`). Opening a project can
+/// rewrite its files even without an edit (measured: a CRLF `.eprj3` comes back LF), so a path
+/// into the user's own tree is refused before any session starts. This is a layout check, not
+/// proof that the host made the copy; names compare without case, as on Windows and macOS.
+fn in_host_workcopy(path: &Path) -> bool {
+    let named = |p: Option<&Path>, name: &str| {
+        p.and_then(Path::file_name)
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    };
+    path.ancestors().skip(1).any(|run| {
+        let workcopy = run.parent();
+        named(workcopy, "workcopy")
+            && named(workcopy.and_then(Path::parent), ".nexteda")
+            && run.file_name().and_then(|n| n.to_str()).is_some_and(|id| {
+                // `validate_run_id` in the host; `.staging-*` copies are still being made.
+                (1..=64).contains(&id.len())
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            })
+    })
+}
+
 pub(crate) fn validate_workcopy_manifest(workcopy_manifest: &Path) -> Result<PathBuf> {
     ensure!(
         workcopy_manifest.is_absolute(),
@@ -183,6 +208,12 @@ pub(crate) fn validate_workcopy_manifest(workcopy_manifest: &Path) -> Result<Pat
                 .extension()
                 .is_some_and(|v| v.eq_ignore_ascii_case("eprj3")),
         "expected a host-isolated .eprj3 manifest: {}",
+        manifest.display()
+    );
+    ensure!(
+        in_host_workcopy(&manifest),
+        "{} is not inside a host workcopy (<project>/.nexteda/workcopy/<runId>/); \
+         ask the NextEDA host for a workcopy instead of opening the project itself",
         manifest.display()
     );
     let dir = manifest.parent().context("missing workcopy directory")?;
@@ -615,6 +646,33 @@ impl Adapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_paths_below_a_host_workcopy_run_are_workcopies() {
+        let ok = [
+            "/p/.nexteda/workcopy/run-1/hardware/board/board.eprj3",
+            "/p/.nexteda/workcopy/run_2/board.eprj3",
+            "/p/.NEXTEDA/Workcopy/R3/b/b.eprj3",
+        ];
+        for path in ok {
+            assert!(in_host_workcopy(Path::new(path)), "{path}");
+        }
+        let refused = [
+            "/p/hardware/board/board.eprj3",
+            "/p/.nexteda/workcopy/board.eprj3",
+            "/p/.nexteda/workcopy/.staging-run-1/board/board.eprj3",
+            "/p/.nexteda/workcopy/run.1/board/board.eprj3",
+            "/p/nexteda/workcopy/run-1/board/board.eprj3",
+            "/p/.nexteda/workcopies/run-1/board/board.eprj3",
+            "/p/.nexteda/runs/eda-jlceda/run-1/board.eprj3",
+            "/p/workcopy/run-1/board/board.eprj3",
+        ];
+        for path in refused {
+            assert!(!in_host_workcopy(Path::new(path)), "{path}");
+        }
+        let long = format!("/p/.nexteda/workcopy/{}/b.eprj3", "r".repeat(65));
+        assert!(!in_host_workcopy(Path::new(&long)));
+    }
+
     #[test]
     fn session_guard_covers_source_copy_and_unknown_windows() -> Result<()> {
         let temp = tempfile::tempdir()?;
