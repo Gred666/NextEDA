@@ -16,6 +16,7 @@ import type {
   TurnTarget,
   UserBlock,
 } from "./models/types.js";
+import { loadPinnedContract, type PinnedContractOptions } from "./pinned-contract.js";
 import { PolicyEngine, type SideEffectCategory } from "./policy.js";
 import { type AgentProfile, type AgentProfileRegistry, BUILTIN_AGENT_PROFILES } from "./profiles.js";
 import { addTokenUsage, type JsonlSessionStore } from "./session.js";
@@ -34,6 +35,7 @@ export type AgentEvent =
   | { type: "tool_called"; role: string; name: string; args: Record<string, unknown> }
   | { type: "tool_blocked"; role: string; name: string; category?: SideEffectCategory; reason: string }
   | { type: "tool_output_spilled"; role: string; name: string; id: string; bytes: number }
+  | { type: "pinned_contract_updated"; role: string; fingerprint: string; files: string[] }
   | { type: "doom_loop_tripped"; role: string; toolName: string; repeats: number; reason: string }
   | { type: "turn_aborted"; role: string; step: number }
   | {
@@ -122,6 +124,12 @@ export interface LeadAgentOptions {
    */
   toolOutput?: ToolOutputOptions | false;
   /**
+   * Pins `project.md`, `decisions.md` and `verification.md` from the project root into the system prompt
+   * (re-read at the start of each user turn, rebuilt only when their content changed). Skipped in
+   * untrusted/readonly mode, where project text must not gain system authority. `false` turns it off.
+   */
+  pinnedContract?: PinnedContractOptions | false;
+  /**
    * Context folding by water marks (default 80K / 30K tokens): the history is append-only until the high
    * mark, then the older part is folded once into a handoff note. `false` never folds.
    */
@@ -153,6 +161,9 @@ export class LeadEngineerAgent {
   private readonly sessionStore?: JsonlSessionStore;
   private readonly toolOutput?: ToolOutputGate;
   private readonly sessionId: string;
+  private readonly pinnedOptions?: PinnedContractOptions;
+  private pinnedText = "";
+  private pinnedFingerprint = "";
   private readonly compaction?: CompactionOptions;
   private readonly streaming: boolean;
   private readonly onEvent?: (event: AgentEvent) => void;
@@ -179,6 +190,9 @@ export class LeadEngineerAgent {
     );
     this.sessionStore = options.sessionStore;
     this.sessionId = options.sessionId ?? options.sessionStore?.sessionId ?? randomUUID();
+    if (options.pinnedContract !== false && !options.policy.isUntrustedReadonly()) {
+      this.pinnedOptions = options.pinnedContract ?? {};
+    }
     if (options.toolOutput !== false) {
       this.toolOutput = new ToolOutputGate({
         ...options.toolOutput,
@@ -198,6 +212,21 @@ export class LeadEngineerAgent {
 
   getTotalUsage(): TokenUsage {
     return { ...this.totalUsage };
+  }
+
+  /** Once per user turn, so the system prompt stays byte-identical across the steps of a turn. */
+  private refreshPinnedContract(): void {
+    if (!this.pinnedOptions) return;
+    const contract = loadPinnedContract(this.projectRoot, this.pinnedOptions);
+    if (contract.fingerprint === this.pinnedFingerprint) return;
+    this.pinnedText = contract.text;
+    this.pinnedFingerprint = contract.fingerprint;
+    this.onEvent?.({
+      type: "pinned_contract_updated",
+      role: this.profile.name,
+      fingerprint: contract.fingerprint,
+      files: contract.files,
+    });
   }
 
   /** Stable per project, session and role, so a session's requests land on the same OpenAI cache. */
@@ -242,7 +271,8 @@ export class LeadEngineerAgent {
     const tools = await this.collectTools();
     const allowedToolMap = new Map(tools.map((tool) => [tool.name, tool]));
     const loadedSkills = await loadProfileSkills(this.profile, this.skillsMarkdown, this.resolveSkill);
-    const system = buildSystemPrompt(this.profile, loadedSkills, this.profiles);
+    this.refreshPinnedContract();
+    const system = buildSystemPrompt(this.profile, loadedSkills, this.profiles, this.pinnedText);
 
     const rollbackLen = this.history.length;
     const userBlocks: UserBlock[] = [...images, { type: "text", text: userText }];
@@ -1130,6 +1160,7 @@ function buildSystemPrompt(
   profile: AgentProfile,
   skillsMarkdown: string,
   profiles?: AgentProfileRegistry,
+  pinnedContract = "",
 ): string {
   const sections = [profile.systemPrompt.trim()];
   if (skillsMarkdown.trim().length > 0) {
@@ -1138,6 +1169,9 @@ function buildSystemPrompt(
   const catalog = profiles?.formatDelegationCatalog() ?? "";
   if (catalog.length > 0) {
     sections.push(catalog);
+  }
+  if (pinnedContract.length > 0) {
+    sections.push(pinnedContract);
   }
   return sections.filter((s) => s.length > 0).join("\n\n");
 }

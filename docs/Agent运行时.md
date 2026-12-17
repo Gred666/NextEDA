@@ -59,6 +59,7 @@
 - `src/models/router.ts`：`ModelRouter`，开放 `default` + `overrides` + `parseModelSpec("provider/model#effort")` 路由，执行「同厂商多 Key 轮询 → 有序回退链」两级容错（遇到 `AbortError` 立即停止不烧链；流式已有增量推给调用方后不再换 Key 或回退，避免同一回复出现两遍），严格隔离跨厂商凭据/端点/头，多模态长度按块估算。
 - `src/profiles.ts`：`AgentProfileRegistry` 与 Markdown/YAML Frontmatter 解析器，按 `project > user > pack > builtin` 发现任意自定义角色。
 - `src/models/client.ts`：`OfficialSdkTransport`，按 `wireApi` 直连 4 条官方 SDK，完整支持原生 SSE 流式（`onDelta`）与 `AbortSignal` 取消。
+- `src/pinned-contract.ts`：把项目根的 `project.md`、`decisions.md`、`verification.md` 锚定进系统提示（见「上下文与缓存引擎」）。
 - `src/compaction.ts`：按水位的上下文折叠 `compactHistory`（见「上下文与缓存引擎」）。
 - `src/session.ts`：`JsonlSessionStore`（追加式 `.nexteda/sessions/<id>.jsonl`，500 轮重载 `< 5 ms`；追加中途崩溃留下的未换行末行在读取时跳过，本实例第一次追加前截掉（完整记录只补换行），文件中间的坏行仍报错）（压缩已移到 `compaction.ts`）。
 - `src/policy.ts` 与 `src/exec.ts`：项目目录本机命令执行器（路径防逃逸、UTF-8 边界字节上限、`AbortSignal` 与超时等待进程树回收；子进程设 `PYTHONIOENCODING=utf-8`，Windows 上输出不是合法 UTF-8 时按 `chcp` 报告的控制台代码页解码，中文系统下 `dir`、`echo`、PowerShell 输出不再乱码）+ 四类副作用护栏（诚实定位为防误触护栏，去引号防误报）+ 只读/不可信模式彻底停用本机 shell。
@@ -180,3 +181,12 @@ pnpm -C packages/agent-runtime test
   结论：**#237 说的「旧压缩每轮击穿缓存（16/16）」在本模拟里没有复现**——旧 Stage 1 一次性清掉所有旧的大结果，实际是批量发生；新方案的重建次数在两种负载里约减半，一种里略多，命中率没有提高（旧方案保留的内容更少但命中比例更高，不是缓存上的赢家）。**复现了的是失忆**：小结果负载触发 Stage 2 后，6 条约束全部丢失（0/6），新方案 6/6。所以本 PR 的收益是约束留存、有界且结构化的交接单、按厂商真实 token 触发、默认开启和子 Agent 覆盖，不是「省 60% 重建」。模拟不是真实 API，真实命中数字未验证。
 
 验证：新增 `tests/compaction.test.ts` 14 项——低于高水位逐请求只追加、折叠后落在低水位附近且不过度折叠；模拟前缀缓存里重建次数恰等于折叠次数且命中率不低于 85%；30 轮会话 4 次以上折叠后 6 条硬约束逐字留存、全历史只有一份交接单、不出现旧的「Compacted earlier context」；400 轮上百次折叠交接单有界且仍含原始需求；落盘索引与已解决/未解决错误；40 个随机历史在不同保留数下切点不拆 `tool_call` 与 `tool_result`、角色严格交替；真实 `usage` 优先、折叠后旧 `usage` 失效、工具 schema 与图片计入；主程默认开启与关闭、折叠后写入会话并可重启续接、旧会话记录兼容、子 Agent 折叠。变异对照 12 项全部被杀：低于高水位就折叠、保留过期 `usage`、不合并上一份交接单、不留第一条原始需求、切点拆开配对、不划掉已解决错误、总取最晚切点、总取最早切点、忽略 `usage`、子 Agent 不折叠、默认关闭、不限整节大小；已有的 4 处旧压缩用例改写为新的水位语义。
+
+**PR 4：锚定设计契约**（`src/pinned-contract.ts`；叠在 PR 3 之上）
+
+- `loadPinnedContract`：读项目根的 `project.md`、`decisions.md`、`verification.md`（按这个顺序，缺哪份跳过哪份），拼成系统提示末尾的一节「Pinned design contract」，开头声明这是项目所有者写的需求与决策、不能授予权限或改变安全规则。换行统一成 `\n` 并去掉首尾空白，所以 Windows 与 Linux 编辑、末尾多一个空行都不改变指纹；`project.md` 与 `decisions.md` 各最多 6000 字符、`verification.md` 最多 2000，超出的用一行说明被截掉了多少，指引模型用工作区工具读全文；目录、符号链接、路径里带 `/`、`\`、`..` 的名字一律不读。
+- 主程在**每个用户轮开头**重读一次，指纹（内容 SHA-256）变了才更新并发 `pinned_contract_updated`；同一轮内的各步系统提示逐字节相同，哪怕工具在中途改了文件。系统提示不参与折叠，所以长会话压缩后约束仍在。内容没变的常态轮次不动缓存前缀；用户手改或改版后，下一轮起生效并重写一次缓存。
+- 不可信/只读项目不锚定：那里的文字不能获得系统提示的权威（`policy.isUntrustedReadonly()`）。`pinnedContract: false` 关闭。子 Agent 不锚定（它的 brief 要自包含，独立复核也要保持干净上下文）。
+- 与 #237 设想的差别：指纹是运行时对拼好文本自算的 SHA-256，没有和 Rust 宿主的指纹机制对齐（宿主那套是整个工作区的增量指纹，不暴露单文件内容哈希给 MCP）；`verification.md` 只锚定开头 2000 字符，不做摘要。
+
+验证：新增 `tests/pinned-contract.test.ts` 9 项——存在才锚定且顺序固定、换行与尾部空行不改指纹但内容改了会变、截断提示、目录与路径技巧与符号链接不读（文件符号链接用例在本机 Windows 无权创建时直接跳过，Ubuntu CI 才真正执行）、同一会话各轮系统提示逐字节相同直到文档变化、同一轮内文档被改系统提示也不变、不可信项目与关闭时不锚定、折叠后仍在。变异对照 9 项里 8 项被杀：换行归一、路径技巧、截断、`verification.md` 上限、每步都重读、从不重读、不可信仍锚定、关闭开关；唯一没被本机杀掉的是「`lstat` 拒绝符号链接」，原因同上。
