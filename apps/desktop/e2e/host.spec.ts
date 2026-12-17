@@ -134,8 +134,24 @@ test("打开项目：默认只读，宿主以只读连上；写工具被拦；�
   // 只读：读类工具能用，写类工具被拦
   await tool(page, "工具 workspace_status {}");
   await expect(log(page)).toContainText('"mode":"readonly"'); // 宿主本身是以只读模式启动的，不只是运行时拦着
+
+  // 工具调用是一句话，原文折叠着，点开才看
+  const call = log(page).locator("details").first();
+  await expect(call).toContainText("查看工程状态");
+  await expect(call).toContainText(/\d+ 个文件/);
+  await expect(call.locator("pre").first()).toBeHidden();
+  await call.locator("summary").click();
+  await expect(call.locator("pre").first()).toBeVisible();
+  await expect(call).toContainText('"approvalEpoch"');
+  await shot(page, "chat-tool-call");
+  // 键盘：焦点在摘要上，回车收起、空格再展开（disclosure 模式）
+  await call.locator("summary").press("Enter");
+  await expect(call.locator("pre").first()).toBeHidden();
+  await call.locator("summary").press("Space");
+  await expect(call.locator("pre").first()).toBeVisible();
   await tool(page, `工具 workspace_create_workcopy {"runId":"r0","scope":"hardware/board1"}`);
-  await expect(log(page)).toContainText("已拦截 workspace_create_workcopy");
+  await expect(log(page)).toContainText("建工作副本「r0」（范围 hardware/board1）");
+  await expect(log(page)).toContainText("已拦截：");
 
   // 信任：先看懂后果
   await page.getByRole("button", { name: "信任此项目" }).click();

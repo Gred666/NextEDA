@@ -61,6 +61,63 @@ test("发一轮：回车发送，回复流式出现，发送钮回到可用", as
   await app.close();
 });
 
+test("助手的 Markdown：表格、代码块、列表、https 链接渲染出来；原始 HTML、javascript: 链接、图片不生效", async () => {
+  const { app, page } = await launch();
+  await expect(pane(page).getByRole("status").first()).toHaveText("助手就绪");
+  // 主进程里记下想打开的外部链接，不真的开浏览器
+  await app.evaluate(({ shell }) => {
+    const opened: string[] = [];
+    (globalThis as unknown as { __opened: string[] }).__opened = opened;
+    shell.openExternal = (async (url: string) => {
+      opened.push(url);
+    }) as unknown as typeof shell.openExternal;
+  });
+  await box(page).fill("给我一段 Markdown 的选型结论");
+  await box(page).press("Enter");
+  const log = pane(page).getByRole("log");
+  await expect(log.locator("table")).toBeVisible();
+  await expect(log.locator("td").first()).toHaveText("R1");
+  await expect(log.locator("pre code")).toContainText("int pull_up = 10000;");
+  await expect(log.locator("pre code")).toContainText("<b>不是标签</b>"); // 代码里的尖括号是文字
+  await expect(log.locator("li")).toHaveCount(2);
+  await expect(log.locator("strong")).toHaveText("STM32G0");
+  await shot(page, "chat-markdown");
+
+  // 没有任何东西生效：没有图片、没有脚本被执行、危险链接不是链接
+  await expect(log.locator("img")).toHaveCount(0);
+  await expect(log.getByText("[图片：图]")).toBeVisible();
+  await expect(log.getByText("坏链接")).toBeVisible();
+  expect(await log.locator("a").count()).toBe(1);
+  expect(await page.evaluate(() => (globalThis as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
+  await expect(log).toContainText('<img src=x onerror="window.__pwned=1">'); // 当文字显示
+
+  // 点 https 链接：页面不跳走，交给主进程用系统浏览器打开
+  await log.getByRole("link", { name: "官网" }).click();
+  await expect
+    .poll(() => app.evaluate(() => (globalThis as unknown as { __opened: string[] }).__opened))
+    .toEqual(["https://example.com/datasheet.pdf"]);
+  expect(page.url()).toMatch(/index\.html/);
+
+  // 主进程自己也核对：页面（或页面里被攻破的脚本）直接要求打开危险地址，一概不开
+  const refused = await page.evaluate(async () => {
+    const bridge = (globalThis as unknown as { nexteda: { openExternal(url: string): Promise<boolean> } })
+      .nexteda;
+    return Promise.all(
+      [
+        "javascript:alert(1)",
+        "file:///C:/Windows/System32/calc.exe",
+        "https://nexteda.com@evil.example/",
+        "ms-msdt:/id",
+      ].map((u) => bridge.openExternal(u)),
+    );
+  });
+  expect(refused).toEqual([false, false, false, false]);
+  expect(await app.evaluate(() => (globalThis as unknown as { __opened: string[] }).__opened)).toEqual([
+    "https://example.com/datasheet.pdf",
+  ]);
+  await app.close();
+});
+
 test("Shift+Enter 换行不发送；空白不能发", async () => {
   const { app, page } = await launch();
   await expect(pane(page).getByRole("status").first()).toHaveText("助手就绪");

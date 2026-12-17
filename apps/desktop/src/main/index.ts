@@ -7,6 +7,7 @@ import {
   MessageChannelMain,
   nativeTheme,
   safeStorage,
+  shell,
   utilityProcess,
   type WebContents,
 } from "electron";
@@ -17,7 +18,7 @@ import {
   AGENT_STATE_CHANNEL,
   WORKER_CONFIG_ENV,
 } from "../shared/agent-protocol";
-import { APP_INFO_CHANNEL, type AppInfo } from "../shared/bridge";
+import { APP_INFO_CHANNEL, type AppInfo, OPEN_EXTERNAL_CHANNEL } from "../shared/bridge";
 import {
   PROJECT_CLOSE_CHANNEL,
   PROJECT_GET_CHANNEL,
@@ -32,7 +33,7 @@ import {
   SETTINGS_SAVE_CHANNEL,
   type Settings,
 } from "../shared/settings";
-import { ownPage } from "./guard";
+import { externalUrl, ownPage } from "./guard";
 import { locateHost } from "./host-locate";
 import { ProjectStore } from "./project-store";
 import { type SecretCrypto, SettingsStore } from "./settings-store";
@@ -139,6 +140,14 @@ app.on("web-contents-created", (_event, contents) => {
   contents.on("will-navigate", (event) => event.preventDefault());
   contents.on("will-attach-webview", (event) => event.preventDefault());
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
+});
+
+ipcMain.handle(OPEN_EXTERNAL_CHANNEL, async (event, url: unknown): Promise<boolean> => {
+  if (!fromOwnPage(event.senderFrame?.url)) return false;
+  const safe = externalUrl(url);
+  if (!safe) return false;
+  await shell.openExternal(safe);
+  return true;
 });
 
 ipcMain.handle(APP_INFO_CHANNEL, (event): AppInfo => {

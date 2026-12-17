@@ -39,7 +39,8 @@ test("宿主连不上：聊天照常，状态说失败，信任过的项目也�
     .fill(`工具 exec_project_command {"command":"echo hi"}`);
   await page.keyboard.press("Enter");
   await expect(pane.getByRole("log")).toContainText("工具结果：");
-  await expect(pane.getByRole("log")).toContainText("已拦截 exec_project_command");
+  await expect(pane.getByRole("log")).toContainText("运行命令：echo hi");
+  await expect(pane.getByRole("log")).toContainText("已拦截：");
   await app.close();
   await gateway.close();
   await rm(project, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

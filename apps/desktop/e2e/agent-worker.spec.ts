@@ -77,6 +77,12 @@ test("Agent 跑在独立的 utility 进程；渲染进程在端口上收到的�
   await page.keyboard.press("Enter");
   await expect(page.getByRole("log")).toContainText("收到：你好。");
   expect(gateway.requests[0]?.apiKey).toBe(API_KEY);
+  // 桌面端是人在回路里，常停顿超过 5 分钟：Anthropic 的前缀缓存用 1 小时
+  // 看尾部断点：默认的 mixed 只有静态前缀是 1 小时、尾部是 5 分钟，只有显式设 1h 尾部才是 1 小时
+  const lastUser = gateway.requests[0]?.body.messages.at(-1)?.content as
+    | { cache_control?: unknown }[]
+    | undefined;
+  expect(lastUser?.at(-1)?.cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
 
   const seen = await page.evaluate(() => (globalThis as unknown as { __seen: unknown[] }).__seen);
   expect(seen.length).toBeGreaterThan(3); // hello、文字、用量、结束

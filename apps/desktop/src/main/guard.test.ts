@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { MAX_INPUT_CHARS, MAX_TURN_ID_CHARS, ownPage, parseClientMessage } from "./guard";
+import { externalUrl, MAX_INPUT_CHARS, MAX_TURN_ID_CHARS, ownPage, parseClientMessage } from "./guard";
 
 const PAGE = join(__dirname, "out", "renderer", "index.html");
 const PAGE_URL = pathToFileURL(PAGE).href;
@@ -22,6 +22,28 @@ describe("本应用的页面", () => {
     expect(own("http://localhost:5173/index.html")).toBe(true);
     expect(own("http://localhost:5174/")).toBe(false);
     expect(own(PAGE_URL)).toBe(false);
+  });
+});
+
+describe("外部链接", () => {
+  it("只放行 http(s)；别的协议、带用户名密码、过长、不是链接的都不放", () => {
+    expect(externalUrl("https://example.com/a?b=1#c")).toBe("https://example.com/a?b=1#c");
+    expect(externalUrl("http://127.0.0.1:8080/")).toBe("http://127.0.0.1:8080/");
+    for (const bad of [
+      "javascript:alert(1)",
+      "file:///C:/Windows/System32/calc.exe",
+      "ms-msdt:/id",
+      "data:text/html,x",
+      "https://nexteda.com@evil.example/",
+      "https://user:pw@example.com/",
+      `https://example.com/${"a".repeat(2100)}`,
+      "不是链接",
+      "",
+      42,
+      undefined,
+    ]) {
+      expect(externalUrl(bad)).toBeUndefined();
+    }
   });
 });
 

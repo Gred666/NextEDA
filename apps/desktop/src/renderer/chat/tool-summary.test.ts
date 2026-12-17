@@ -1,0 +1,110 @@
+import { describe, expect, it } from "vitest";
+import type { AgentPart } from "./chat-state";
+import { summarizeCall, summarizeTool } from "./tool-summary";
+
+type Tool = Extract<AgentPart, { type: "tool" }>;
+const tool = (name: string, extra: Partial<Tool> = {}): Tool => ({
+  type: "tool",
+  callId: 0,
+  name,
+  input: "{}",
+  ...extra,
+});
+
+describe("summarizeCall：做了什么、对哪个文件", () => {
+  it("宿主的工具各有一句话，带上对象", () => {
+    expect(summarizeCall(tool("workspace_read_file", { args: { path: "hardware/a.txt" } }))).toBe(
+      "读取文件：hardware/a.txt",
+    );
+    expect(
+      summarizeCall(tool("workspace_create_workcopy", { args: { runId: "r1", scope: "hardware/b" } })),
+    ).toBe("建工作副本「r1」（范围 hardware/b）");
+    expect(summarizeCall(tool("workspace_promote_workcopy", { args: { runId: "r1" } }))).toBe(
+      "把工作副本「r1」转正，写入工程",
+    );
+    expect(summarizeCall(tool("workspace_record_evidence", { args: { subject: "上拉电阻核对" } }))).toBe(
+      "记录证据「上拉电阻核对」",
+    );
+    expect(summarizeCall(tool("exec_project_command", { args: { command: "python check.py" } }))).toBe(
+      "运行命令：python check.py",
+    );
+  });
+
+  it("列文件用 prefix、读数据包用 path（宿主的参数名）", () => {
+    expect(summarizeCall(tool("workspace_list_files", { args: { prefix: "hardware/" } }))).toBe(
+      "列出文件：hardware/",
+    );
+    expect(summarizeCall(tool("pack_read", { args: { pluginId: "p", path: "skills/a.md" } }))).toBe(
+      "读取数据包文件：skills/a.md",
+    );
+  });
+
+  it("参数缺失或不全时只写动作，不写「undefined」", () => {
+    expect(summarizeCall(tool("workspace_read_file"))).toBe("读取文件");
+    expect(summarizeCall(tool("workspace_create_workcopy", { args: {} }))).toBe("建工作副本");
+    expect(summarizeCall(tool("workspace_read_file", { args: { path: 5 } }))).toBe("读取文件");
+  });
+
+  it("过长的对象名截断，命令留得长一点", () => {
+    expect(summarizeCall(tool("workspace_read_file", { args: { path: "p".repeat(200) } }))).toBe(
+      `读取文件：${"p".repeat(60)}…`,
+    );
+    expect(summarizeCall(tool("exec_project_command", { args: { command: "c".repeat(200) } }))).toBe(
+      `运行命令：${"c".repeat(80)}…`,
+    );
+  });
+
+  it("插件工具（<插件>__<工具>）和不认识的工具", () => {
+    expect(summarizeCall(tool("nexteda.eda-jlceda__jlceda_semantic_diff"))).toBe(
+      "调用插件 eda-jlceda 的 jlceda_semantic_diff",
+    );
+    expect(summarizeCall(tool("something_new"))).toBe("调用 something_new");
+  });
+});
+
+describe("summarizeTool：结果如何", () => {
+  it("还没结果是在跑；被拦下说原因；失败取第一行", () => {
+    expect(summarizeTool(tool("workspace_status")).state).toBe("running");
+    expect(
+      summarizeTool(
+        tool("workspace_promote_workcopy", { blocked: "Tool is blocked in readonly mode.\n更多" }),
+      ),
+    ).toMatchObject({
+      state: "blocked",
+      outcome: "已拦截：Tool is blocked in readonly mode.",
+    });
+    expect(
+      summarizeTool(tool("workspace_read_file", { result: { isError: true, text: "no such file\ntrace" } })),
+    ).toMatchObject({
+      state: "failed",
+      outcome: "失败：no such file",
+    });
+    expect(summarizeTool(tool("workspace_read_file", { result: { isError: true, text: "" } })).outcome).toBe(
+      "失败：没有说明",
+    );
+  });
+
+  it("读得出数就读出来", () => {
+    const done = (name: string, text: string) =>
+      summarizeTool(tool(name, { result: { isError: false, text } })).outcome;
+    expect(done("workspace_list_files", JSON.stringify({ files: [{}, {}, {}], truncated: true }))).toBe(
+      "3 个文件（列表被截断）",
+    );
+    expect(done("workspace_list_evidence", JSON.stringify({ evidence: [{}] }))).toBe("1 条证据");
+    expect(done("workspace_create_workcopy", JSON.stringify({ fileCount: 2 }))).toBe("完成，复制了 2 个文件");
+    expect(done("workspace_status", JSON.stringify({ fileCount: 9, staleEvidenceCount: 2 }))).toBe(
+      "9 个文件，2 条证据已失效",
+    );
+    expect(done("plugins_list", JSON.stringify({ plugins: [{}, {}] }))).toBe("2 个插件");
+    expect(done("exec_project_command", "hello\nworld")).toBe("完成：hello");
+    expect(done("exec_project_command", "")).toBe("完成，没有输出");
+  });
+
+  it("读不出就只说完成，不猜", () => {
+    const done = (name: string, text: string) =>
+      summarizeTool(tool(name, { result: { isError: false, text } })).outcome;
+    expect(done("workspace_list_files", "不是 JSON")).toBe("完成");
+    expect(done("workspace_list_files", JSON.stringify({ files: "x" }))).toBe("完成");
+    expect(done("anything", "{}")).toBe("完成");
+  });
+});

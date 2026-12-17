@@ -7,7 +7,7 @@ import {
   AGENT_STATE_CHANNEL,
   type WorkerState,
 } from "../shared/agent-protocol";
-import { APP_INFO_CHANNEL, type NextedaBridge } from "../shared/bridge";
+import { APP_INFO_CHANNEL, type NextedaBridge, OPEN_EXTERNAL_CHANNEL } from "../shared/bridge";
 import {
   PROJECT_CLOSE_CHANNEL,
   PROJECT_GET_CHANNEL,
@@ -23,6 +23,7 @@ interface PageWindow {
 
 const bridge: NextedaBridge = {
   appInfo: () => ipcRenderer.invoke(APP_INFO_CHANNEL),
+  openExternal: (url) => ipcRenderer.invoke(OPEN_EXTERNAL_CHANNEL, url),
   settings: {
     get: () => ipcRenderer.invoke(SETTINGS_GET_CHANNEL),
     save: (update) => ipcRenderer.invoke(SETTINGS_SAVE_CHANNEL, update),

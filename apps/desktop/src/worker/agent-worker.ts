@@ -18,8 +18,9 @@ import {
   type WorkerReport,
 } from "../shared/agent-protocol";
 import { KEY_ENV } from "../shared/settings";
-import { AgentSession, secretRedactor, transcriptOf } from "./agent-session";
+import { AgentSession, secretRedactor, ToolOutcomeCursor, transcriptOf } from "./agent-session";
 import { explainModelError } from "./model-errors";
+import { leadTarget } from "./target";
 
 /** 跨天会话的 id：一个项目目录一份对话 */
 const SESSION_ID = "desktop";
@@ -122,12 +123,7 @@ async function createSession(
     (onEvent) => {
       const agent = new LeadEngineerAgent({
         projectRoot: config.projectDir ?? "",
-        target: {
-          provider: spec.provider,
-          model: spec.model,
-          effort: spec.effort ?? "medium",
-          ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
-        },
+        target: leadTarget(config, spec),
         transport,
         router,
         policy,
@@ -137,9 +133,12 @@ async function createSession(
         onEvent,
       });
       agent.loadSession();
+      // 已有的历史（恢复的会话）里的工具结果不再发
+      const outcomes = new ToolOutcomeCursor(agent.getHistory().length);
       return {
         runTurn: (text, images, options) => agent.runTurn(text, images, options),
         transcript: () => transcriptOf(agent.getHistory()),
+        drainToolOutcomes: () => outcomes.drain(agent.getHistory()),
       };
     },
     send,
