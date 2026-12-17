@@ -1,18 +1,24 @@
 import type { WorkerConfig } from "../shared/agent-protocol";
+import type { ProjectView } from "../shared/project";
 import { KEY_ENV, modelSpec, type ProviderId, type Settings } from "../shared/settings";
+import type { HostLocation } from "./host-locate";
 
 /**
  * 启动 Worker 要的配置和环境：设置页保存的内容为底，环境变量覆盖（开发和 e2e 用）。
- * 没有项目目录一律只读，这样不会在不明目录里开 shell 或写会话文件；有项目目录也默认只读，
- * 要放开本机 shell 得显式信任（`NEXTEDA_TRUST=1`，界面上的信任选择在打开项目文件夹的 PR 里做）。
+ * 项目目录来自用户打开的文件夹（`NEXTEDA_PROJECT_DIR` 能覆盖，开发和测试用）；没有项目一律只读，
+ * 有项目也默认只读，用户在界面上信任这个项目（或开发时设 `NEXTEDA_TRUST=1`）才放开本机 shell 和写项目目录。
  * 密钥只进 Worker 的进程环境（运行时按 `$ANTHROPIC_API_KEY` 等展开），不进配置对象。
  */
 export function workerLaunch(
   processEnv: Readonly<Record<string, string | undefined>>,
   settings: Settings,
   keys: Partial<Record<ProviderId, string>>,
+  project: ProjectView = { dir: null, trusted: false },
+  host?: HostLocation,
 ): { config: WorkerConfig; env: Record<string, string | undefined> } {
-  const projectDir = processEnv.NEXTEDA_PROJECT_DIR?.trim() || undefined;
+  const envDir = processEnv.NEXTEDA_PROJECT_DIR?.trim() || undefined;
+  const projectDir = envDir ?? project.dir ?? undefined;
+  const trusted = envDir ? processEnv.NEXTEDA_TRUST === "1" : project.trusted;
   const baseUrl = processEnv.NEXTEDA_BASE_URL?.trim() || undefined;
   const lead = processEnv.NEXTEDA_MODEL?.trim() || modelSpec(settings.lead);
   const env = { ...processEnv };
@@ -25,7 +31,8 @@ export function workerLaunch(
       ...(settings.custom ? { custom: settings.custom } : {}),
       ...(baseUrl ? { baseUrl } : {}),
       ...(projectDir ? { projectDir } : {}),
-      readonly: !projectDir || processEnv.NEXTEDA_TRUST !== "1",
+      readonly: !projectDir || !trusted,
+      ...(projectDir && host ? { host } : {}),
     },
     env,
   };

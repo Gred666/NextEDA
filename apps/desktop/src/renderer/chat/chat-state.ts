@@ -1,5 +1,6 @@
 // 对话栏的状态：一个纯函数 reducer，端口来的消息和用户操作都从这里过。不碰 DOM，好单测。
 import type {
+  DecisionRequest,
   ServerMessage,
   TranscriptEntry,
   TurnEvent,
@@ -10,7 +11,11 @@ import type {
 export type AgentPart =
   | { type: "text"; text: string }
   | { type: "tool"; name: string; blocked?: string }
-  | { type: "notice"; text: string };
+  | { type: "notice"; text: string }
+  /** 要用户拿主意的一张卡；回答后留一行结果，不删（design/设计.md 7.2.5） */
+  | (Omit<DecisionRequest, "turnId"> & { type: "decision"; state: DecisionState });
+
+export type DecisionState = "pending" | "approved" | "declined" | "expired";
 
 export type TurnStatus = "streaming" | TurnOutcome;
 
@@ -45,7 +50,8 @@ export type ChatAction =
   | { type: "worker"; state: WorkerState }
   | { type: "server"; messages: ServerMessage[] }
   | { type: "send"; turnId: string; text: string }
-  | { type: "cancel" };
+  | { type: "cancel" }
+  | { type: "decide"; id: string; approved: boolean };
 
 export const initialChatState: ChatState = {
   items: [],
@@ -75,6 +81,11 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       };
     case "cancel":
       return state.activeTurnId ? { ...state, cancelling: true } : state;
+    case "decide":
+      return {
+        ...state,
+        items: setDecision(state.items, action.id, action.approved ? "approved" : "declined", true),
+      };
   }
 }
 
@@ -84,14 +95,28 @@ export const canSend = (state: ChatState) => state.worker.phase === "ready" && s
 function onWorker(state: ChatState, worker: WorkerState): ChatState {
   if (worker.phase !== "crashed") return { ...state, worker };
   // 进程没了，在跑的一轮不会再有结局：标成失败，原因就是进程退出
-  const items = state.activeTurnId
+  const finished = state.activeTurnId
     ? finishTurn(state.items, state.activeTurnId, "failed", `${worker.reason}，这一轮没有完成`)
     : state.items;
+  // 开着的决策卡也没人收回答了
+  const items = finished.map((i) =>
+    i.kind === "agent" && i.parts.some((p) => p.type === "decision" && p.state === "pending")
+      ? {
+          ...i,
+          parts: i.parts.map((p) =>
+            p.type === "decision" && p.state === "pending" ? { ...p, state: "expired" as const } : p,
+          ),
+        }
+      : i,
+  );
   return { ...state, worker, items, activeTurnId: null, cancelling: false, restarted: true };
 }
 
 function onServer(state: ChatState, message: ServerMessage): ChatState {
   if (message.type === "hello") return onHello(state, message.transcript);
+  if (message.type === "decision/request") return onDecisionRequest(state, message);
+  if (message.type === "decision/closed")
+    return { ...state, items: setDecision(state.items, message.id, "expired", false) };
   if (message.type === "turn/end") {
     const items = finishTurn(state.items, message.turnId, message.outcome, message.message, message.action);
     const mine = state.activeTurnId === message.turnId;
@@ -126,6 +151,47 @@ function onServer(state: ChatState, message: ServerMessage): ChatState {
     ),
     activeTurnId: state.activeTurnId ?? message.turnId,
   };
+}
+
+function onDecisionRequest(
+  state: ChatState,
+  request: ServerMessage & { type: "decision/request" },
+): ChatState {
+  const { type: _type, turnId, ...rest } = request;
+  const part: AgentPart = { type: "decision", ...rest, state: "pending" };
+  // 同一张卡重复到达（页面重载后 Worker 重发）不加第二张
+  if (
+    state.items.some(
+      (i) => i.kind === "agent" && i.parts.some((p) => p.type === "decision" && p.id === rest.id),
+    )
+  ) {
+    return state;
+  }
+  const id = turnId ?? `d-${rest.id}`;
+  const exists = state.items.some((i) => i.kind === "agent" && i.id === id);
+  const items = exists
+    ? state.items.map((i) => (i.kind === "agent" && i.id === id ? { ...i, parts: [...i.parts, part] } : i))
+    : [
+        ...state.items,
+        { kind: "agent" as const, id, parts: [part], status: "streaming" as const, thinking: false },
+      ];
+  return { ...state, items, activeTurnId: state.activeTurnId ?? turnId };
+}
+
+/** 改一张卡的状态；`force` 为假时只改还开着的（用户已经回答的，不被「已失效」的通知盖掉） */
+function setDecision(items: ChatItem[], id: string, next: DecisionState, force: boolean): ChatItem[] {
+  return items.map((i) =>
+    i.kind === "agent" && i.parts.some((p) => p.type === "decision" && p.id === id)
+      ? {
+          ...i,
+          parts: i.parts.map((p) =>
+            p.type === "decision" && p.id === id && (force || p.state === "pending")
+              ? { ...p, state: next }
+              : p,
+          ),
+        }
+      : i,
+  );
 }
 
 function onHello(state: ChatState, transcript: TranscriptEntry[]): ChatState {

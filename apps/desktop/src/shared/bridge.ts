@@ -1,4 +1,5 @@
 import type { WorkerState } from "./agent-protocol";
+import type { ProjectView } from "./project";
 import type { SaveResult, SettingsUpdate, SettingsView } from "./settings";
 
 // 预加载暴露给渲染层的全部接口。渲染层碰不到 Node 和子进程，只能经这里问主进程。
@@ -7,7 +8,6 @@ export const APP_INFO_CHANNEL = "app:info";
 export interface AppInfo {
   version: string;
   architecture: "v2";
-  hostConnected: boolean;
 }
 
 export interface AgentBridge {
@@ -30,8 +30,18 @@ export interface SettingsBridge {
   save(update: SettingsUpdate): Promise<SaveResult>;
 }
 
+export interface ProjectBridge {
+  get(): Promise<ProjectView>;
+  /** 弹出系统的选文件夹对话框；用户取消返回 null。路径由主进程选，渲染进程不能指定 */
+  open(): Promise<ProjectView | null>;
+  /** 信任或取消信任当前项目；会重启 Agent Worker */
+  setTrusted(trusted: boolean): Promise<ProjectView>;
+  close(): Promise<ProjectView>;
+}
+
 export interface NextedaBridge {
   appInfo(): Promise<AppInfo>;
   agent: AgentBridge;
   settings: SettingsBridge;
+  project: ProjectBridge;
 }

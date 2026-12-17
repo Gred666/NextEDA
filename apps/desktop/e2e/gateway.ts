@@ -30,6 +30,23 @@ function lastUserText(body: Gateway["requests"][number]["body"]): string {
     : "";
 }
 
+type Body = Gateway["requests"][number]["body"];
+
+/** 最后一条是工具结果时，把结果文字取出来（工具往返的第二个请求） */
+function toolResultText(body: Body): string | undefined {
+  const last = body.messages.at(-1);
+  if (last?.role !== "user" || !Array.isArray(last.content)) return undefined;
+  const results = last.content.filter((b: { type?: string }) => b.type === "tool_result");
+  if (results.length === 0) return undefined;
+  return results
+    .map((r: { content?: unknown }) =>
+      Array.isArray(r.content)
+        ? r.content.map((c: { text?: string }) => c.text ?? "").join("")
+        : String(r.content ?? ""),
+    )
+    .join("\n");
+}
+
 export async function startGateway(): Promise<Gateway> {
   const requests: Gateway["requests"] = [];
   let aborted = 0;
@@ -58,6 +75,9 @@ export async function startGateway(): Promise<Gateway> {
         res.end(JSON.stringify({ type: "error", error: { type: failure.type, message: failure.message } }));
         return;
       }
+      // 「工具 <名字> <JSON 参数>」：回一次工具调用；工具结果回来的下一个请求：把结果念一遍
+      const toolCall = /^工具 (\S+) (\{[\s\S]*\})$/.exec(lastUserText(body).trim());
+      const toolResult = toolResultText(body);
       const slow = lastUserText(body).includes("慢");
       let closed = false;
       res.on("close", () => {
@@ -89,7 +109,34 @@ export async function startGateway(): Promise<Gateway> {
           content_block: { type: "text", text: "" },
         }),
       );
-      const pieces = slow ? Array.from({ length: 600 }, () => "字") : ["收到：", lastUserText(body), "。"];
+      if (toolCall && toolResult === undefined) {
+        res.write(
+          sse("content_block_stop", { type: "content_block_stop", index: 0 }) +
+            sse("content_block_start", {
+              type: "content_block_start",
+              index: 1,
+              content_block: { type: "tool_use", id: "toolu_e2e", name: toolCall[1], input: {} },
+            }) +
+            sse("content_block_delta", {
+              type: "content_block_delta",
+              index: 1,
+              delta: { type: "input_json_delta", partial_json: toolCall[2] },
+            }) +
+            sse("content_block_stop", { type: "content_block_stop", index: 1 }) +
+            sse("message_delta", {
+              type: "message_delta",
+              delta: { stop_reason: "tool_use", stop_sequence: null },
+              usage: { output_tokens: 5 },
+            }),
+        );
+        res.end(sse("message_stop", { type: "message_stop" }));
+        return;
+      }
+      const pieces = slow
+        ? Array.from({ length: 600 }, () => "字")
+        : toolResult !== undefined
+          ? ["工具结果：", toolResult.slice(0, 300)]
+          : ["收到：", lastUserText(body), "。"];
       for (const text of pieces) {
         if (closed) return;
         res.write(

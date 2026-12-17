@@ -34,9 +34,14 @@ export function useAgentChat() {
     connection.current?.send({ type: "turn/cancel", turnId });
   }, []);
 
+  const decide = useCallback((id: string, approved: boolean) => {
+    dispatch({ type: "decide", id, approved });
+    connection.current?.send({ type: "decision/answer", id, approved });
+  }, []);
+
   const restart = useCallback(() => {
     void window.nexteda.agent.restart();
   }, []);
 
-  return { state, send, cancel, restart };
+  return { state, send, cancel, restart, decide };
 }

@@ -67,6 +67,7 @@ pnpm -C apps/desktop build
 pnpm -C apps/desktop exec playwright test
 ```
 
+- `e2e/host.spec.ts` 用真的 `nexteda-host`：先 `cargo build -p nexteda-host`（没编则整个文件跳过）；假网关按「工具 <名字> <JSON>」脚本化工具调用。
 - `e2e/agent-worker.spec.ts` 起一个本机假的 Anthropic 网关（`e2e/gateway.ts`，真 SSE），用环境变量把 Worker 指过去；用例直接经预加载桥和 MessagePort 驱动 Worker。杀 Worker 用 `process.kill`。
 - 关了 fuses（`runAsNode` 等，同 `electron-builder.yml`）的 Electron 上，Playwright 的 `electron.launch` 起不来（它靠 `--inspect`），要用 `--remote-debugging-port` 加 `connectOverCDP` 手动验，做法见 [docs/桌面端.md](桌面端.md)「验证」。
 

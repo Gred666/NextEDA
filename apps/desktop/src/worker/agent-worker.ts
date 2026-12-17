@@ -8,8 +8,10 @@ import {
   PolicyEngine,
   ProviderRegistry,
   parseModelSpec,
+  StdioMcpClient,
 } from "@nexteda/agent-runtime";
 import {
+  type HostStatus,
   type ServerMessage,
   WORKER_CONFIG_ENV,
   type WorkerConfig,
@@ -25,7 +27,58 @@ const SESSION_ID = "desktop";
 const parentPort = process.parentPort;
 const report = (message: WorkerReport) => parentPort.postMessage(message);
 
-function createSession(config: WorkerConfig, send: (message: ServerMessage) => void): AgentSession {
+/** 宿主起不来或不回应不能拖住整个 Worker：超过这个时间算连接失败，聊天照常，只是没有宿主工具 */
+const HOST_CONNECT_TIMEOUT_MS = 10_000;
+
+/**
+ * 连工程宿主（nexteda-host，标准 MCP stdio）。宿主自己经 elicitation 问人的确认，交给 `confirm`（决策卡）。
+ * 项目没有信任时宿主以只读模式启动。连不上返回失败原因，不抛错。
+ */
+async function connectHost(
+  config: WorkerConfig,
+  confirm: (request: { tool?: string; message: string }) => Promise<boolean>,
+): Promise<{ host: StdioMcpClient; status: HostStatus } | { host: undefined; status: HostStatus }> {
+  if (!config.host || !config.projectDir) return { host: undefined, status: { state: "none" } };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const connecting = StdioMcpClient.connect(
+      StdioMcpClient.buildHostCommand({
+        hostBinary: config.host.bin,
+        projectDir: config.projectDir,
+        ...(config.host.pluginsDir ? { pluginsDir: config.host.pluginsDir } : {}),
+        readonly: config.readonly,
+      }),
+      undefined,
+      { onConfirmationRequest: confirm },
+    );
+    const host = await Promise.race([
+      connecting,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          // 迟到的连接要关掉，不然宿主子进程留着
+          connecting.then(
+            (late) => late.close(),
+            () => {},
+          );
+          reject(new Error(`${HOST_CONNECT_TIMEOUT_MS / 1000} 秒内没有连上`));
+        }, HOST_CONNECT_TIMEOUT_MS);
+      }),
+    ]);
+    return { host, status: { state: "connected", tools: (await host.listTools()).length } };
+  } catch (err) {
+    return {
+      host: undefined,
+      status: { state: "failed", message: err instanceof Error ? err.message : String(err) },
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function createSession(
+  config: WorkerConfig,
+  send: (message: ServerMessage) => void,
+): Promise<{ session: AgentSession; hostStatus: HostStatus }> {
   const spec = parseModelSpec(config.model);
   if (!spec)
     throw new Error(`模型写法不对：「${config.model}」，应为 provider/model 或 provider/model#effort`);
@@ -51,9 +104,21 @@ function createSession(config: WorkerConfig, send: (message: ServerMessage) => v
     transport,
     routing: { default: spec, ...(reviewer ? { overrides: { reviewer } } : {}) },
   });
+  // 决策卡：运行时的副作用审批和宿主的确认都经这个会话发给用户
+  let session: AgentSession | undefined;
+  const ask = (request: Parameters<AgentSession["requestDecision"]>[0]) => {
+    if (!session) throw new Error("会话还没准备好");
+    return session.requestDecision(request);
+  };
+  const policy = new PolicyEngine({ untrustedReadonlyMode: config.readonly, approvalHandler: ask });
+  const { host, status: hostStatus } = await connectHost(config, (r) => policy.confirmHostRequest(r));
+  // 项目要连宿主却没连上：宿主管的球权和写保护都没了，退回只读，不放开本机命令
+  if (config.host && config.projectDir && !host) policy.setUntrustedReadonly(true);
   const sessionStore =
-    config.projectDir && !config.readonly ? new JsonlSessionStore(config.projectDir, SESSION_ID) : undefined;
-  const session = new AgentSession(
+    config.projectDir && !policy.isUntrustedReadonly()
+      ? new JsonlSessionStore(config.projectDir, SESSION_ID)
+      : undefined;
+  session = new AgentSession(
     (onEvent) => {
       const agent = new LeadEngineerAgent({
         projectRoot: config.projectDir ?? "",
@@ -65,7 +130,8 @@ function createSession(config: WorkerConfig, send: (message: ServerMessage) => v
         },
         transport,
         router,
-        policy: new PolicyEngine({ untrustedReadonlyMode: config.readonly }),
+        policy,
+        ...(host ? { host } : {}),
         sessionStore,
         streaming: true,
         onEvent,
@@ -80,17 +146,17 @@ function createSession(config: WorkerConfig, send: (message: ServerMessage) => v
     secretRedactor(process.env),
     (err) => explainModelError(err, spec.provider, spec.model),
   );
-  return session;
+  return { session, hostStatus };
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const config = JSON.parse(process.env[WORKER_CONFIG_ENV] ?? "null") as WorkerConfig | null;
   if (!config) throw new Error("缺少 Worker 配置");
   const ports = new Set<Electron.MessagePortMain>();
   const send = (message: ServerMessage) => {
     for (const port of ports) port.postMessage(message);
   };
-  const session = createSession(config, send);
+  const { session, hostStatus } = await createSession(config, send);
 
   parentPort.on("message", (event) => {
     if ((event.data as { type?: unknown } | null)?.type !== "client") return;
@@ -101,12 +167,11 @@ function main(): void {
     port.on("close", () => ports.delete(port));
     port.start();
     port.postMessage(session.hello());
+    for (const pending of session.pendingDecisions()) port.postMessage(pending);
   });
-  report({ type: "ready" });
+  report({ type: "ready", host: hostStatus });
 }
 
-try {
-  main();
-} catch (err) {
+main().catch((err: unknown) => {
   report({ type: "fatal", message: err instanceof Error ? err.message : String(err) });
-}
+});

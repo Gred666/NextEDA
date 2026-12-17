@@ -8,6 +8,12 @@ import {
   type WorkerState,
 } from "../shared/agent-protocol";
 import { APP_INFO_CHANNEL, type NextedaBridge } from "../shared/bridge";
+import {
+  PROJECT_CLOSE_CHANNEL,
+  PROJECT_GET_CHANNEL,
+  PROJECT_OPEN_CHANNEL,
+  PROJECT_TRUST_CHANNEL,
+} from "../shared/project";
 import { SETTINGS_GET_CHANNEL, SETTINGS_SAVE_CHANNEL } from "../shared/settings";
 
 // 预加载的 tsconfig 没有 dom 库；这里只用到 window.postMessage 一个函数
@@ -20,6 +26,12 @@ const bridge: NextedaBridge = {
   settings: {
     get: () => ipcRenderer.invoke(SETTINGS_GET_CHANNEL),
     save: (update) => ipcRenderer.invoke(SETTINGS_SAVE_CHANNEL, update),
+  },
+  project: {
+    get: () => ipcRenderer.invoke(PROJECT_GET_CHANNEL),
+    open: () => ipcRenderer.invoke(PROJECT_OPEN_CHANNEL),
+    setTrusted: (trusted) => ipcRenderer.invoke(PROJECT_TRUST_CHANNEL, trusted),
+    close: () => ipcRenderer.invoke(PROJECT_CLOSE_CHANNEL),
   },
   agent: {
     connect: () => ipcRenderer.send(AGENT_CONNECT_CHANNEL),

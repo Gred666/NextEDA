@@ -3,7 +3,7 @@ import type { ServerMessage } from "../../shared/agent-protocol";
 import { type ChatAction, type ChatState, canSend, chatReducer, initialChatState } from "./chat-state";
 
 const run = (actions: ChatAction[], from: ChatState = initialChatState) => actions.reduce(chatReducer, from);
-const ready = { type: "worker", state: { phase: "ready" } } as const;
+const ready = { type: "worker", state: { phase: "ready", host: { state: "none" } } } as const;
 const event = (turnId: string, e: Extract<ServerMessage, { type: "turn/event" }>["event"]): ChatAction => ({
   type: "server",
   messages: [{ type: "turn/event", turnId, event: e }],
@@ -98,6 +98,66 @@ describe("chatReducer", () => {
     ]);
     expect(late.activeTurnId).toBeNull();
     expect(late.items[1]).toMatchObject({ status: "failed", parts: [] });
+  });
+
+  describe("决策卡", () => {
+    const request = {
+      type: "decision/request" as const,
+      id: "d1",
+      turnId: "t1",
+      category: "native_eda_write" as const,
+      action: "promote",
+      summary: "改 board.txt",
+    };
+    const asked = () =>
+      run([ready, { type: "send", turnId: "t1", text: "a" }, { type: "server", messages: [request] }]);
+    const parts = (s: ChatState) => (s.items[1] as { parts: { type: string; state?: string }[] }).parts;
+
+    it("卡画在它所属的那一轮里，开着等回答", () => {
+      expect(parts(asked())).toEqual([
+        {
+          type: "decision",
+          id: "d1",
+          category: "native_eda_write",
+          action: "promote",
+          summary: "改 board.txt",
+          state: "pending",
+        },
+      ]);
+    });
+
+    it("回答后变成同意或拒绝；之后的失效通知不覆盖用户的回答", () => {
+      const approved = run([{ type: "decide", id: "d1", approved: true }], asked());
+      expect(parts(approved)[0]?.state).toBe("approved");
+      expect(
+        parts(run([{ type: "server", messages: [{ type: "decision/closed", id: "d1" }] }], approved))[0]
+          ?.state,
+      ).toBe("approved");
+      expect(parts(run([{ type: "decide", id: "d1", approved: false }], asked()))[0]?.state).toBe("declined");
+    });
+
+    it("没回答就被收掉（停止、一轮结束）：标失效", () => {
+      const s = run([{ type: "server", messages: [{ type: "decision/closed", id: "d1" }] }], asked());
+      expect(parts(s)[0]?.state).toBe("expired");
+    });
+
+    it("Worker 崩溃：开着的卡标失效", () => {
+      const s = run([{ type: "worker", state: { phase: "crashed", reason: "x" } }], asked());
+      expect(parts(s)[0]?.state).toBe("expired");
+    });
+
+    it("页面重载后 Worker 重发同一张卡：不加第二张", () => {
+      const s = run([{ type: "server", messages: [request] }], asked());
+      expect(parts(s)).toHaveLength(1);
+    });
+
+    it("没有所属的轮（turnId 为空）：单独成一条，不丢", () => {
+      const s = run([{ type: "server", messages: [{ ...request, turnId: null }] }]);
+      expect(s.items[0]).toMatchObject({
+        kind: "agent",
+        parts: [{ type: "decision", id: "d1", state: "pending" }],
+      });
+    });
   });
 
   it("重启后 hello 带着对话：用它重建界面", () => {
