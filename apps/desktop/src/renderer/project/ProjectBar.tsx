@@ -1,40 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { ProjectView } from "../../shared/project";
+import { useEffect, useRef, useState } from "react";
 import { Mark } from "../Mark";
 import styles from "./Project.module.css";
+import type { useProject } from "./useProject";
 
 const baseName = (dir: string) => dir.split(/[\\/]/).filter(Boolean).at(-1) ?? dir;
 
 /** 看板顶部的项目条：打开项目文件夹、信任或改回只读。信任是用户逐个项目做的决定，要先看懂后果 */
-export function ProjectBar() {
-  const [project, setProject] = useState<ProjectView | null>(null);
+export function ProjectBar({ project, error, run }: ReturnType<typeof useProject>) {
   const [confirming, setConfirming] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    window.nexteda.project.get().then(
-      (view) => alive && setProject(view),
-      (e: unknown) => alive && setError(String(e)),
-    );
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  const run = useCallback(async (action: () => Promise<ProjectView | null>) => {
-    setError(null);
-    try {
-      const view = await action();
-      if (view) setProject(view);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }, []);
 
   if (!project) return null;
   return (
-    <div className={styles.bar}>
+    <section className={styles.bar} aria-label="项目">
       {project.dir === null ? (
         <>
           <span className={styles.text}>还没有打开项目</span>
@@ -99,7 +76,7 @@ export function ProjectBar() {
           }}
         />
       )}
-    </div>
+    </section>
   );
 }
 

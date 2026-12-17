@@ -94,6 +94,8 @@ const shot = (page: Page, name: string) =>
   SHOTS ? page.screenshot({ path: join(SHOTS, `${name}-${SCHEME}.png`) }) : Promise.resolve(undefined);
 const pane = (page: Page) => page.getByRole("complementary", { name: "主程团队对话" });
 const log = (page: Page) => pane(page).getByRole("log");
+const projectBar = (page: Page) => page.getByRole("region", { name: "项目" });
+const board = (page: Page) => page.getByRole("main", { name: "项目交付与工程状态看板" });
 const titleStatus = (page: Page) => page.getByRole("banner").getByRole("status");
 const workerPid = (app: ElectronApplication) =>
   app.evaluate(({ app: a }) => a.getAppMetrics().find((m) => m.name === "NextEDA Agent Worker")?.pid);
@@ -130,7 +132,7 @@ test("打开项目：默认只读，宿主以只读连上；写工具被拦；�
 
   // 打开项目文件夹：默认只读，Worker 换新进程并连上宿主
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
-  await expect(page.getByText("只读", { exact: true })).toBeVisible();
+  await expect(projectBar(page).getByText("只读", { exact: true })).toBeVisible();
   await expect(titleStatus(page)).toContainText("工程宿主已连接");
   await shot(page, "project-readonly");
 
@@ -146,7 +148,7 @@ test("打开项目：默认只读，宿主以只读连上；写工具被拦；�
   await expect(confirm).toContainText("仍然每次都先问你");
   await shot(page, "project-trust");
   await andWaitForRestart(app, page, () => confirm.getByRole("button", { name: "信任" }).click());
-  await expect(page.getByText("已信任", { exact: true })).toBeVisible();
+  await expect(projectBar(page).getByText("已信任", { exact: true })).toBeVisible();
   await expect(titleStatus(page)).toContainText("工程宿主已连接");
 
   // 建副本、改副本，再转正：宿主经 elicitation 问人，界面出一张决策卡（只有这一张，运行时不再弹第二张）
@@ -202,6 +204,60 @@ test("在决策卡上拒绝：不写，助手拿到被拒绝的结果", async ()
   await app.close();
 });
 
+test("看板：宿主连上后显示真实状态、证据和插件；助手改动后立刻刷新（推送），用户手改文件后标失效（核对）", async () => {
+  // 把核对间隔调得很长：这一段里看板的更新只能来自宿主的推送
+  const { app, page } = await launch({ NEXTEDA_BOARD_POLL_MS: "600000" });
+  await expect(board(page)).toContainText("打开项目文件夹后，这里显示工程状态");
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  const status = board(page).getByRole("article").filter({ hasText: "工程状态" });
+  await expect(status).toContainText("只读");
+  await expect(status).toContainText("文件");
+  await expect(status).toContainText("project.md");
+  await expect(board(page).getByRole("article").filter({ hasText: "插件" })).toContainText("嘉立创");
+  await shot(page, "board-readonly");
+
+  await page.getByRole("button", { name: "信任此项目" }).click();
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
+  );
+  const evidence = board(page).getByRole("article").filter({ hasText: "证据与实测状态" });
+  await expect(evidence).toContainText("还没有记录证据");
+
+  // 助手记一条证据：宿主在提交后推送，看板立刻出现（核对间隔是 10 分钟，只能是推送）
+  await tool(
+    page,
+    `工具 workspace_record_evidence {"subject":"上拉电阻核对","verdict":"pass","source":"tool","reference":"calc-1","files":["hardware/board1/board.txt"]}`,
+  );
+  await expect(evidence).toContainText("上拉电阻核对", { timeout: 5000 });
+  await expect(evidence).toContainText("原生工具");
+  await expect(evidence).not.toContainText("已失效");
+  await shot(page, "board-evidence");
+  await app.close();
+});
+
+test("看板：用户手改了证据绑定的文件，核对后标黄失效", async () => {
+  const { app, page } = await launch({ NEXTEDA_BOARD_POLL_MS: "500" });
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await page.getByRole("button", { name: "信任此项目" }).click();
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
+  );
+  const evidence = board(page).getByRole("article").filter({ hasText: "证据与实测状态" });
+  await tool(
+    page,
+    `工具 workspace_record_evidence {"subject":"上拉电阻核对","verdict":"pass","source":"tool","reference":"calc-1","files":["hardware/board1/board.txt"]}`,
+  );
+  await expect(evidence).toContainText("上拉电阻核对");
+  await expect(evidence).not.toContainText("已失效");
+
+  // 用户在别的软件里手改了文件：宿主不会推送，靠核对发现
+  writeFileSync(join(project, "hardware", "board1", "board.txt"), "rev2 改过了\n");
+  await expect(evidence).toContainText("已失效：改了 hardware/board1/board.txt");
+  await expect(evidence).toContainText("1 条 · 1 条已失效");
+  await shot(page, "board-stale");
+  await app.close();
+});
+
 test("宿主等人的时间到了撤回问题：决策卡自己标失效，没写", async () => {
   const { app, page } = await launch({ NEXTEDA_HOST_REVIEW_TIMEOUT_SECS: "2" });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
@@ -232,7 +288,7 @@ test("信任按目录记：重开应用项目和信任都还在，宿主直接�
   await first.app.close();
 
   const second = await launch();
-  await expect(second.page.getByText("已信任", { exact: true })).toBeVisible();
+  await expect(projectBar(second.page).getByText("已信任", { exact: true })).toBeVisible();
   await expect(titleStatus(second.page)).toContainText("工程宿主已连接");
   await second.app.close();
 });
@@ -245,6 +301,6 @@ test("信任后可以改回只读", async () => {
     page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
   );
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "改为只读" }).click());
-  await expect(page.getByText("只读", { exact: true })).toBeVisible();
+  await expect(projectBar(page).getByText("只读", { exact: true })).toBeVisible();
   await app.close();
 });
