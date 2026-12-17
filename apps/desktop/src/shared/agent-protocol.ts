@@ -12,7 +12,16 @@ export const AGENT_RESTART_CHANNEL = "agent:restart";
 /** 预加载把端口转进页面主世界时用的 window 消息名 */
 export const AGENT_PORT_WINDOW_MESSAGE = "nexteda:agent-port";
 
-export type WorkerState = { phase: "starting" } | { phase: "ready" } | { phase: "crashed"; reason: string };
+/** 工程宿主（nexteda-host）的连接状态，Worker 就绪时一并报上来 */
+export type HostStatus =
+  | { state: "none" }
+  | { state: "connected"; tools: number }
+  | { state: "failed"; message: string };
+
+export type WorkerState =
+  | { phase: "starting" }
+  | { phase: "ready"; host: HostStatus }
+  | { phase: "crashed"; reason: string };
 
 /** Worker 从这个环境变量读配置：fork 的 env 是同步给的，不用等握手 */
 export const WORKER_CONFIG_ENV = "NEXTEDA_WORKER_CONFIG";
@@ -27,13 +36,15 @@ export interface WorkerConfig {
   custom?: { wireApi: "openai-chat-completions" | "anthropic-messages"; baseUrl: string };
   /** 覆盖主程厂商的网址（开发和测试指向本机网关） */
   baseUrl?: string;
-  /** 没有项目目录时只读：不开本机 shell、不落盘 */
   projectDir?: string;
+  /** 没有项目目录或没有信任时只读：不开本机 shell、不落盘，宿主也只读 */
   readonly: boolean;
+  /** 有项目目录又找得到宿主程序时才连宿主 */
+  host?: { bin: string; pluginsDir?: string };
 }
 
 /** Worker 通过 `process.parentPort` 发给主进程的消息 */
-export type WorkerReport = { type: "ready" } | { type: "fatal"; message: string };
+export type WorkerReport = { type: "ready"; host: HostStatus } | { type: "fatal"; message: string };
 
 export interface TranscriptEntry {
   role: "user" | "assistant";
@@ -43,7 +54,20 @@ export interface TranscriptEntry {
 /** 渲染进程 → Worker。渲染进程不可信，Worker 逐项核对（main/guard.ts 的 parseClientMessage） */
 export type ClientMessage =
   | { type: "turn/start"; turnId: string; input: string }
-  | { type: "turn/cancel"; turnId: string };
+  | { type: "turn/cancel"; turnId: string }
+  | { type: "decision/answer"; id: string; approved: boolean };
+
+/** 要用户拿主意的事（决策卡）：运行时的副作用审批，或宿主经 MCP elicitation 发来的确认 */
+export interface DecisionRequest {
+  id: string;
+  /** 在跑的那一轮；卡片画在这一轮里 */
+  turnId: string | null;
+  category: "native_eda_write" | "external_network_upload" | "destructive_file_op" | "account_order_payment";
+  /** 动作名：工具名或命令 */
+  action: string;
+  /** 宿主或运行时按真实改动生成的说明，只给人看 */
+  summary: string;
+}
 
 export type TurnEvent =
   | { kind: "text"; text: string }
@@ -58,6 +82,9 @@ export type TurnOutcome = "done" | "aborted" | "failed";
 export type ServerMessage =
   /** 端口接通时发一次：Worker 手里已有的对话（有项目目录时来自 .nexteda/sessions），重启后靠它恢复界面 */
   | { type: "hello"; transcript: TranscriptEntry[] }
+  | ({ type: "decision/request" } & DecisionRequest)
+  /** 决策已经没有意义（这一轮停了、Worker 重启）：卡片标成失效 */
+  | { type: "decision/closed"; id: string }
   | { type: "turn/event"; turnId: string; event: TurnEvent }
   | {
       type: "turn/end";
