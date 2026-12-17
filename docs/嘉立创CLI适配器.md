@@ -305,7 +305,7 @@ cargo test --locked -p nexteda-eda --test api_drift -- --include-ignored
 
 #4 的内置 Rust 适配器位于 [`crates/nexteda-eda`](../crates/nexteda-eda)。依赖顺序为 [CLI 与自有会话 #15](https://github.com/Gred666/Resonance/pull/15)、[独占工程与冲突检测 #16](https://github.com/Gred666/Resonance/pull/16)、[设计改动与重开回读 #17](https://github.com/Gred666/Resonance/pull/17)、[制造文件与实机验收 #18](https://github.com/Gred666/Resonance/pull/18)。两个独立新工程分别在 148.06 秒和 151.29 秒完成放件、连线、关闭重开、DRC 和四种文件的导出核验。源目录变化时交付被拦住；一批动作中途失败后，重开读回一个 R1，日志中该批只发出一次。实机用例在测试输出中提供原始事务日志的位置，命令见 #18 的 `docs/VERIFICATION.md`。
 
-实现先启用已实测的国内版 4.1.123.e61f456f，解析最低版本后仍需匹配此模板构建号。其他构建需另行接入和实测。M0 接口限单页板及双端命名网络，每批接受 1–3 项 `Change`，序列化的 `--args` 最多 472 个 UTF-8 字节（见 [#43 验证方法](VERIFICATION.md#嘉立创eda-写入与重开回读43)）。工程树以有界只读探测就绪，写动作超时或部分完成时保留副本并对账。开放工程回滚的处理沿用上节实验结论，交付采用新副本。
+实现先启用已实测的国内版 4.1.123.e61f456f，解析最低版本后仍需匹配此模板构建号。其他构建需另行接入和实测。M0 接口限单页板及双端命名网络，每批接受 1–3 项 `Change`，序列化的 `--args` 最多 472 个 UTF-8 字节（见 [#43 验证方法](VERIFICATION.md#嘉立创eda-写入与重开回读43)；#232 PR 3b 起参数改走代码文件，上限改为 100 项、代码文件 1 MiB，见[该节实现记录](#实现记录动作参数改走代码文件取消-m0-批量上限232-pr-3b)）。工程树以有界只读探测就绪，写动作超时或部分完成时保留副本并对账。开放工程回滚的处理沿用上节实验结论，交付采用新副本。
 
 M0 的写后核对比较编辑返回值与重开回读，不是 M1 的 IR 预期差异对账。嘉立创 `Adapter` 尚未实现 [`EdaPort`](工程数据模型IR.md#eda-适配器端口)，不能用 M0 的实机记录或内存端口的离线结果代替 M1 双适配器验收。真实端口接入排在 M1 第 ⑦ 步前，见 [#81 的进度更正](https://github.com/Gred666/NextEDA/issues/81)及 [#145](https://github.com/Gred666/NextEDA/issues/145)。
 
@@ -1092,7 +1092,7 @@ M30
    - 静态比对先走单进程 `lceda-pro --mcp stdio`，只发 `doc.api` 查询；跳过空行，`serverInfo.version` 必须等于 `--help` 首行的构建。任何一步失败（起不来、超时、版本不符、`isError`、`ok:false`、解析不了）就整轮改回逐次起 CLI，不把两种来源的结果混在一次报告里。单次请求预算沿用 30 s；整轮预算 MCP 60 s（实现时定，见实现记录）、逐次 CLI 沿用 180 s。
    - 验收：fmt、clippy、全量测试全绿；mock CLI 覆盖非核心域漂移只拒对应工具且不派发编辑、核心域漂移拒连、矩阵输出、MCP 路径不再起 `doc` 子进程、首行空行、版本不符或中途退出回退逐次 CLI、请求超时杀进程；每条新检查做变异对照；本机 4.1.128 实测首个 `jlceda_probe` 低于常见 MCP 客户端的 60 s 请求超时。
 2. **PR 2 · 热会话租约**：同一工作副本的只读调用复用一个无头会话，空闲超时回收、进程退出时关闭、崩溃后按文件锁识别孤儿租约再关。复用前核对会话仍在（`origin:"cli"`、会话 ID、renderId、路径一致）、没有别的窗口开着这个副本、副本文件清单哈希没变，任一不符就关掉重开。写入照旧关窗重开回读，不拿写入用的会话交付。先在官方 4 层参考板的临时副本上复测冷热读耗时再定是否值得。
-3. **PR 3 · 解除 M0 限制**：多图页按 `pageName` / `pageUuid` 寻址、不指定时列出图页；`mode query` 三态，离线模式禁用要联网的能力并说明；工程身份改用 `projectId` + 副本路径；取消 3 项 / 472 字节上限，动作参数写进代码文件绕开 32 KB；工程树水合分阶段有界等待。
+3. **PR 3 · 解除 M0 限制**：多图页按 `pageName` / `pageUuid` 寻址、不指定时列出图页；`mode query` 三态，离线模式禁用要联网的能力并说明；工程身份改用 `projectId` + 副本路径；取消 3 项 / 472 字节上限，动作参数写进代码文件绕开 32 KB；工程树水合分阶段有界等待。按「单 PR 一件事」拆小：3a 只开宿主工作副本里的工程（#228 缺口 1，PR #279）；3b 参数改走代码文件、取消 3 项 / 472 字节上限（本节下方）；其余几项排在 PR 4 用得到的工具之后。
 4. **PR 4 · 新工具**：`jlceda_search_parts`、`jlceda_apply_schematic`、`jlceda_apply_pcb`（命令组回滚）、`jlceda_read_ratlines`。每个接口先在本机复测签名与行为再进基线；改 MCP 工具面，挂 `contract`。
 
 插入一项：**运行目录接入**（`contract`，小 PR，先于 PR 2 做）。依据是主会话 2026-12-16 的决定：「运行目录接入单独提一个小的 contract PR，并且先做」。约定见 [插件规范第六节](插件规范.md#六运行目录permissionsoutput--run-dir)（#248），实现记录在本节下方。排期：milestone「v2-M1 全栈接通」12-20，「v2-M2 垂直切片 1」12-25（用户要求 12-31 前做完开发）。PR 4 是垂直切片 1 画真实原理图和 PCB 的前提；时间不够时，先做切片用得到的工具。
@@ -1219,3 +1219,41 @@ M30
 | 再上级必须叫 `.nexteda` | 同上 |
 | `runId` 字符规则 | 同上 |
 | `runId` 长度上限 64 | 同上 |
+
+### 实现记录：动作参数改走代码文件，取消 M0 批量上限（#232 PR 3b）
+
+- **原因**：模板参数原来走 `invoke --args`，在命令行上。官方 `invoke --help` 写明 Windows 命令行约 32 KB 的上限在 CLI 启动前就生效，超限时起进程报 `ENAMETOOLONG`，没有 JSON 包络。另外 M0 的「每批 1–3 项、`--args` 最多 472 字节」只是 4.1.123 夹具的测量值，不是协议上限（见上文 #43 的说明）。垂直切片一张小板就有几十个放件和连线，要拆成十几批，每批都要重开回读一次。
+- **调研（本机 4.1.128.eafc08c8，无头会话、不开工程）**：
+  - `--code-file` 读文件，不受命令行长度限制。参数放在文件第一行 `const __NEXTEDA_ARGS__ = JSON.parse("<JSON 文本>");`，1 KB、40 KB、400 KB 都能原样读到。
+  - 代码文件超过 1,048,576 字节时 CLI 返回 `CODE_TOO_LARGE`（`code exceeds 1048576 bytes`）。
+  - 用 `JSON.parse` 解析字符串字面量，而不是直接写对象字面量：`__proto__` 键实测仍是自有属性，没有污染原型；U+2028/2029、`"`、`\`、`</script>`、中文都原样读到。
+  - 不传 `--args` 时 `__CLI__.args` 是 `undefined`，模板不再读它。
+- **做法**：
+  - `session::code_file` 拼出完整代码文件（参数行 + 模板），超过 1 MiB 就报错。四个模板和 `virtual_open` 改读 `__NEXTEDA_ARGS__`，`invoke` 不再传 `--args`。日志里照旧记原始参数。
+  - 改图的 `prepare` 在写 `beginEdit` 之前用同一函数核对整个编辑文件的大小。否则超限要等 CLI 拒绝，而那时已经记了 `beginEdit`，会被当成「结果未知」。
+  - 每批上限改为 100 项；编辑预算改为 30 s 加每项 2 s。
+- **实测定上限**（`live_mcp_applies_a_batch_past_the_old_m0_limits`，`NEXTEDA_EDA_BATCH=3,12,24`，同一个临时工程的三份宿主式副本，每份一次 `jlceda_apply_changes`，经 MCP，不带渲染）：
+
+| 改动项数 | 参数字节 | 整个调用耗时 |
+| --- | --- | --- |
+| 5 | 501 | 107.3 s |
+| 23 | 2,320 | 115.9 s |
+| 47 | 4,780 | 109.1 s |
+
+  三次都是 `verified`，放件、PCB 摆放、网络数都对。整个测试用了 404.90 s；夹具工程测完已删除，`D:\LCEDA\projects` 的目录列表前后相同，`session list` 里 20 个会话都是 CLI 自己开的，没有打开的。耗时几乎不随项数变：每项明显少于 0.5 s，时间主要花在开会话、读、重开回读这些固定步骤上。所以每项预算取 2 s（约为测得上界的 4 倍），上限 100 项：编辑预算 230 s，加上周围约 110 s，仍在宿主单次调用的 10 分钟超时之内。
+- **测试**：
+  - 单测 `the_code_file_cap_counts_utf8_bytes_of_the_whole_file`（恰好 1 MiB 通过，多 1 字节拒绝）、`arguments_ride_in_the_code_file_as_json_text`、`a_larger_edit_gets_more_time`。
+  - `invalid_and_unsupported_batches_are_rejected_before_dispatch` 改为：100 项（远超原 472 字节）一批通过；101 项和超过 1 MiB 的批在派发前返回 `Unsupported`。
+  - 两个 mock CLI 遇到命令行带 `--args`、或代码文件不以参数行开头时，都返回 `INVALID_ARGS`，所以所有 mock 测试都会检查新的传参方式。
+  - mock 记录编辑的 `--timeout`：一项改动是 30,000 ms（32 s 减去留给 CLI 的 2 s）。
+- **变异对照**（每处改完重编译再跑，跑完改回）：
+
+| 去掉的检查 | 失败的测试 |
+| --- | --- |
+| 参数改回命令行 `--args` | `mcp_read_apply_render_export_enforce_single_read_magic_and_outcome_unknown` 等 3 个 mock 跨进程测试 |
+| 代码文件 1 MiB 上限 | `the_code_file_cap_counts_utf8_bytes_of_the_whole_file`、`invalid_and_unsupported_batches_are_rejected_before_dispatch` |
+| `beginEdit` 之前的大小核对 | `invalid_and_unsupported_batches_are_rejected_before_dispatch` |
+| 每批 100 项上限 | 同上 |
+| 编辑预算随项数增长 | `mcp_read_apply_render_export_enforce_single_read_magic_and_outcome_unknown` |
+
+- **没做的**：这一批还是 M0 的编辑模板：放件排成一行，连线只建两端的新命名网络。多端网络、网络标签、指定坐标留给 PR 4 的 `jlceda_apply_schematic`，它会沿用这里的传参方式。
