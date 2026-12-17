@@ -20,7 +20,7 @@
 
 #233 调研时在 Windows 11 实测：`node --permission -e "require('net').connect(9,'127.0.0.1')"`，Node 24.24 得到 `ECONNREFUSED`（连接真的发了出去），Node 26.15 得到 `ERR_ACCESS_DENIED`。网络默认拒绝要 Node 25 起才有（`--allow-net` 自 v25.0.0）。另外 `apps/desktop/electron-builder.yml` 关了 `runAsNode` fuse，关掉后 `ELECTRON_RUN_AS_NODE=1` 不再生效，`child_process.fork` 直接报错，所以 Rust 宿主不能借 Electron 二进制跑 JS 插件。
 
-做法：随安装包带官方 Node 26 LTS，拉起时加 `--permission`，只放开插件目录、输入目录的读权限和本次输出目录的读写权限；输出目录要先建好，且同时给读、写权限，否则 `ERR_ACCESS_DENIED`。这是 Node 官方说的「安全带」，不是防恶意代码的沙箱。详见 [原理图审查规则包](../原理图审查规则包.md#24-运行时与形态实测)。
+做法：随安装包带官方 Node 26 LTS，宿主拉起声明 `network: "none"` 的 Node 插件前读 `node --version`，低于 25 就拒绝启动（开发机可设 `NEXTEDA_ALLOW_NODE_NETWORK=1` 放行，宿主会告警，#228）；拉起时加 `--permission`，只放开插件目录、输入目录的读权限和本次输出目录的读写权限；输出目录要先建好，且同时给读、写权限，否则 `ERR_ACCESS_DENIED`。这是 Node 官方说的「安全带」，不是防恶意代码的沙箱。详见 [原理图审查规则包](../原理图审查规则包.md#24-运行时与形态实测)。
 
 ## 每次调用的目录不能靠环境变量或工作目录传给常驻插件
 
@@ -59,3 +59,11 @@ TS SDK v1 请求默认 60 s 超时，超时后客户端发 `notifications/cancel
 ## Node `--permission` 按路径字符串比对，8.3 短名和 `\\?\` 前缀都对不上
 
 #228 实测：授权写成 `\\?\C:\...`（Rust `canonicalize` 的结果）时，Node 24 读该目录下的文件报 `ERR_ACCESS_DENIED`；CI 的 Windows 临时目录是 8.3 短名 `C:\Users\RUNNER~1\...`，授权用长名、读取用短名，同样被拒。做法：授权一律用去掉 `\\?\` 前缀的规范长路径，宿主交给插件的路径（脚本路径、`_meta` 里的运行目录、工程根目录）也用同一种写法。
+
+## 宿主的 `tools/list` 不能等插件启动
+
+#228 代理初版让 `tools/list` 先等进程插件启动完（最多 15 s）再返回。已有的 `mcp_stdio_pipelined_read_requests_do_not_stall_behind_large_workcopy` 立刻失败：48 MiB 工作副本并发时，`tools/list` 要在 50 ms 内返回。做法：`tools/list` 只列此刻已在运行、且钉住相符的插件工具；插件起来后若有可暴露的工具，宿主发一次 `notifications/tools/list_changed`，客户端再列一次。调用插件工具和钉住时才等该插件启动。
+
+## 嘉立创 CLI 的后台进程不在插件的作业里
+
+经宿主代理真实调用 `eda-jlceda` 后（#228，`lceda-pro` 4.1.128），本机留着一组 `lceda-pro.exe --owner ...` 进程，父进程是 `WmiPrvSE.exe`：它是经 WMI 拉起的，天然在任何 Job Object 之外。这组进程是 CLI 自己共享的后台服务，在本次调用之前就已存在。宿主不该、也收不到它；关闭插件后要确认的是 `nexteda-eda-jlceda.exe` 及其直接子进程都已结束（实测没有残留）。

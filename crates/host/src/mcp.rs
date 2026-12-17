@@ -5,9 +5,9 @@
 
 use crate::bundle::{BundleExportOptions, export_bundle};
 use crate::confirm::{self, HumanConfirmer, Refusal};
-use crate::plugins::{
-    LoadedPlugin, McpToolDescriptor, commit_tool_pin, load_plugins, plan_tool_pin,
-};
+use crate::plugin_launch::LaunchContext;
+use crate::plugin_proxy::ProcessPlugins;
+use crate::plugins::{LoadedPlugin, commit_tool_pin, load_plugins, plan_tool_pin};
 use crate::runs::{MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RUN_URI_TEMPLATE, read_run_resource};
 use crate::workspace::{
     DEFAULT_LIST_MAX_ENTRIES, DEFAULT_READ_MAX_BYTES, EvidenceInput, MAX_LIST_ENTRIES,
@@ -63,6 +63,10 @@ pub struct HostMcpServer {
     runs_root: Arc<PathBuf>,
     workspace: Arc<Mutex<WorkspaceSession>>,
     plugins: Arc<Vec<LoadedPlugin>>,
+    /// Started by [`serve_stdio`]; empty for a server built only with [`HostMcpServer::open`].
+    processes: ProcessPlugins,
+    /// `mcp-pins.json` of this session; fixed when the workspace opens.
+    pin_path: Arc<PathBuf>,
     tools: Arc<Vec<Tool>>,
     subscriptions: Arc<Mutex<BTreeSet<String>>>,
     confirmer: Arc<HumanConfirmer>,
@@ -78,6 +82,7 @@ impl HostMcpServer {
         let workspace = WorkspaceSession::open(project_dir, readonly)?;
         let project_root = Arc::new(workspace.root().to_path_buf());
         let runs_root = Arc::new(workspace.runs_dir());
+        let pin_path = Arc::new(workspace.pin_path()?);
         let plugins = match plugins_dir {
             Some(dir) => load_plugins(dir)?,
             None => Vec::new(),
@@ -87,6 +92,8 @@ impl HostMcpServer {
             runs_root,
             workspace: Arc::new(Mutex::new(workspace)),
             plugins: Arc::new(plugins),
+            processes: ProcessPlugins::default(),
+            pin_path,
             tools: Arc::new(Self::tools_catalog()),
             subscriptions: Arc::new(Mutex::new(BTreeSet::new())),
             confirmer: Arc::new(HumanConfirmer::new(review_timeout)?),
@@ -270,10 +277,10 @@ impl HostMcpServer {
             ),
             human_confirmed(tool_def(
                 PINS_TOOL,
-                "Verify a Layer 2 MCP plugin's tools/list metadata SHA-256 and namespaced tool names against Tool Poisoning / Shadowing. If the plugin is not pinned yet or its metadata changed, the host shows the user the full old and new descriptions through MCP elicitation (form) and pins only after approval; clients without elicitation support get an error. `approve` is deprecated and ignored. Allow the call up to 10 minutes for the human review.",
+                "Verify a Layer 2 MCP plugin's tools/list metadata SHA-256 and namespaced tool names against Tool Poisoning / Shadowing. If the plugin is not pinned yet or its metadata changed, the host shows the user the full old and new descriptions through MCP elicitation (form) and pins only after approval; clients without elicitation support get an error. For a plugin the host runs (see plugins_list `process`), the host pins the tools/list it read itself and ignores `tools`; its tools appear as `<plugin_slug>__<tool>` once pinned. `approve` is deprecated and ignored. Allow the call up to 10 minutes for the human review.",
                 object!({
                     "type": "object",
-                    "required": ["pluginId", "tools"],
+                    "required": ["pluginId"],
                     "properties": {
                         "pluginId": { "type": "string" },
                         "tools": {
@@ -358,6 +365,7 @@ impl HostMcpServer {
                             "contentSha256": p.manifest.content_sha256,
                             "permissions": p.manifest.permissions,
                             "signature": p.manifest.signature,
+                            "process": self.processes.status(&p.manifest.id),
                         })
                     })
                     .collect();
@@ -559,22 +567,29 @@ impl HostMcpServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let args = Value::Object(request.arguments.clone().unwrap_or_default());
-        let parsed = (|| -> Result<(String, Vec<McpToolDescriptor>)> {
+        let parsed = async {
             let plugin_id = required_str(&args, "pluginId")?.to_owned();
+            // `approve` is accepted for old callers but ignored: only the human can approve.
+            optional_bool(&args, "approve", false)?;
+            // A plugin the host runs is pinned from what the host read, never from the caller.
+            if self.processes.is_hosted(&plugin_id) {
+                let tools = self.processes.observed_tools(&plugin_id).await?;
+                return Ok((plugin_id, tools, true));
+            }
             let tools = serde_json::from_value(
                 args.get("tools")
                     .cloned()
                     .context("missing array parameter \"tools\"")?,
             )
             .context("invalid tools descriptor array")?;
-            // `approve` is accepted for old callers but ignored: only the human can approve.
-            optional_bool(&args, "approve", false)?;
-            Ok((plugin_id, tools))
-        })();
-        let (plugin_id, tools) = match parsed {
+            Ok::<_, anyhow::Error>((plugin_id, tools, false))
+        }
+        .await;
+        let (plugin_id, tools, hosted) = match parsed {
             Ok(parsed) => parsed,
             Err(err) => return Ok(tool_error(format!("{err:#}"))),
         };
+        let peer = ctx.peer.clone();
         let (plan_id, plan_tools) = (plugin_id.clone(), tools.clone());
         let commit_id = plugin_id.clone();
         let confirmed = Confirmed {
@@ -583,24 +598,30 @@ impl HostMcpServer {
             audit_target: plugin_id,
             include_docs: None,
         };
-        self.run_confirmed(
-            confirmed,
-            request,
-            ctx,
-            move |ws| {
-                let plan = plan_tool_pin(&ws.pin_path()?, &plan_id, &plan_tools)?;
-                Ok(match plan.verification() {
-                    Some(verified) => Preflight::Done(serde_json::to_value(verified)?),
-                    None => Preflight::Ask(confirm::render_pin_prompt(&plan)),
-                })
-            },
-            move |ws, digest, cancelled| {
-                let report =
-                    commit_tool_pin(&ws.pin_path()?, &commit_id, &tools, digest, cancelled)?;
-                Ok(serde_json::to_value(report)?)
-            },
-        )
-        .await
+        let response = self
+            .run_confirmed(
+                confirmed,
+                request,
+                ctx,
+                move |ws| {
+                    let plan = plan_tool_pin(&ws.pin_path()?, &plan_id, &plan_tools)?;
+                    Ok(match plan.verification() {
+                        Some(verified) => Preflight::Done(serde_json::to_value(verified)?),
+                        None => Preflight::Ask(confirm::render_pin_prompt(&plan)),
+                    })
+                },
+                move |ws, digest, cancelled| {
+                    let report =
+                        commit_tool_pin(&ws.pin_path()?, &commit_id, &tools, digest, cancelled)?;
+                    Ok(serde_json::to_value(report)?)
+                },
+            )
+            .await;
+        if hosted {
+            // A new or changed pin changes which plugin tools the host lists.
+            let _ = peer.notify_tool_list_changed().await;
+        }
+        response
     }
 
     /// The shared confirmation flow (see `confirm`): preflight, ask the human through the path the
@@ -743,6 +764,7 @@ impl ServerHandler for HostMcpServer {
     fn get_info(&self) -> ServerConfig {
         let capabilities = ServerCapabilities::builder()
             .enable_tools()
+            .enable_tool_list_changed()
             .enable_resources()
             .enable_resources_subscribe()
             .build();
@@ -753,13 +775,14 @@ impl ServerHandler for HostMcpServer {
             )
     }
 
-    fn list_tools(
+    async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
-    ) -> impl std::future::Future<Output = std::result::Result<ListToolsResult, McpError>> + Send + '_
-    {
-        std::future::ready(Ok(ListToolsResult::with_all_items((*self.tools).clone())))
+    ) -> std::result::Result<ListToolsResult, McpError> {
+        let mut tools = (*self.tools).clone();
+        tools.extend(self.processes.exposed_tools(&self.pin_path));
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
@@ -776,10 +799,24 @@ impl ServerHandler for HostMcpServer {
         async move {
             let name = request.name.to_string();
             if this.get_tool(&name).is_none() {
-                return Err(McpError::invalid_params(
-                    format!("unknown tool {name:?}"),
-                    None,
-                ));
+                let forwarded = this
+                    .processes
+                    .call(
+                        &name,
+                        request.arguments,
+                        &this.pin_path,
+                        &this.runs_root,
+                        context.ct.cancelled(),
+                    )
+                    .await;
+                return match forwarded {
+                    Some(Ok(result)) => Ok(result.into()),
+                    Some(Err(err)) => Ok(tool_error(format!("{err:#}"))),
+                    None => Err(McpError::invalid_params(
+                        format!("unknown tool {name:?}"),
+                        None,
+                    )),
+                };
             }
             match name.as_str() {
                 PROMOTE_TOOL => return this.call_promote(request, context).await,
@@ -988,23 +1025,39 @@ pub fn serve_stdio(
     plugins_dir: Option<&Path>,
     readonly: bool,
     review_timeout: Duration,
+    plugin_call_timeout: Duration,
 ) -> Result<()> {
-    let server = HostMcpServer::open(project_dir, plugins_dir, readonly, review_timeout)?;
+    let mut server = HostMcpServer::open(project_dir, plugins_dir, readonly, review_timeout)?;
+    let launch = LaunchContext::from_host_env(&server.project_root, &server.runs_root)?;
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .context("create Tokio runtime for MCP stdio")?;
     rt.block_on(async move {
-        let service = server
-            .serve(rmcp::transport::stdio())
-            .await
-            .map_err(|e| anyhow!("start MCP stdio server: {e}"))?;
-        service
-            .waiting()
-            .await
-            .map_err(|e| anyhow!("MCP stdio server terminated with error: {e}"))?;
-        Ok(())
+        server.processes = ProcessPlugins::start_all(&server.plugins, launch, plugin_call_timeout)?;
+        let processes = server.processes.clone();
+        let pin_path = server.pin_path.clone();
+        let served = async {
+            let service = server
+                .serve(rmcp::transport::stdio())
+                .await
+                .map_err(|e| anyhow!("start MCP stdio server: {e}"))?;
+            let (peer, started) = (service.peer().clone(), processes.clone());
+            tokio::spawn(async move {
+                if started.started_with_tools(&pin_path).await {
+                    let _ = peer.notify_tool_list_changed().await;
+                }
+            });
+            service
+                .waiting()
+                .await
+                .map_err(|e| anyhow!("MCP stdio server terminated with error: {e}"))?;
+            Ok(())
+        }
+        .await;
+        processes.shutdown_all().await;
+        served
     })
 }
 
