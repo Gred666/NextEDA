@@ -39,6 +39,8 @@ export interface WorkerConfig {
   projectDir?: string;
   /** 没有项目目录或没有信任时只读：不开本机 shell、不落盘，宿主也只读 */
   readonly: boolean;
+  /** 看板核对宿主状态的最短间隔（毫秒），默认 5000；测试里调短或调长 */
+  boardPollMs?: number;
   /** 有项目目录又找得到宿主程序时才连宿主 */
   host?: { bin: string; pluginsDir?: string; reviewTimeoutSecs?: number };
 }
@@ -78,6 +80,47 @@ export type TurnEvent =
 
 export type TurnOutcome = "done" | "aborted" | "failed";
 
+/** 看板：宿主报上来的工程状态（`workspace_status`）、证据（`workspace_list_evidence`）、插件（`plugins_list`） */
+export interface BoardStatus {
+  /** `readonly` 或 `managed` */
+  mode: string;
+  /** `host_controlled`、`user_editing` 或只读时的 `readonly` */
+  handoverMode: string;
+  approvalEpoch: number;
+  docsPresent: string[];
+  fileCount: number;
+  /** 绑定的文件改了而失效的证据条数 */
+  staleEvidenceCount: number;
+}
+
+export interface BoardEvidence {
+  id: number;
+  subject: string;
+  verdict: string;
+  /** 六级证据来源：measurement、tool、datasheet、user、inference、unverified */
+  source: string;
+  reference: string;
+  stale: boolean;
+  staleReasons: string[];
+}
+
+export interface BoardPlugin {
+  id: string;
+  name: string;
+  version: string;
+  kind: string;
+  /** 清单签名状态，如 `unsigned-local` */
+  signature: string;
+}
+
+export interface BoardSnapshot {
+  /** 取到这份数据的时间（毫秒时间戳） */
+  at: number;
+  status: BoardStatus;
+  evidence: BoardEvidence[];
+  plugins: BoardPlugin[];
+}
+
 /** Worker → 渲染进程 */
 export type ServerMessage =
   /** 端口接通时发一次：Worker 手里已有的对话（有项目目录时来自 .nexteda/sessions），重启后靠它恢复界面 */
@@ -85,6 +128,8 @@ export type ServerMessage =
   | ({ type: "decision/request" } & DecisionRequest)
   /** 决策已经没有意义（这一轮停了、Worker 重启）：卡片标成失效 */
   | { type: "decision/closed"; id: string }
+  /** 看板数据变了（宿主推送，或低频核对发现用户手改了文件）；连续取不到时带 error，snapshot 仍是上一份 */
+  | { type: "board"; snapshot: BoardSnapshot | null; error?: string }
   | { type: "turn/event"; turnId: string; event: TurnEvent }
   | {
       type: "turn/end";

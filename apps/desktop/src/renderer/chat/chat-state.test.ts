@@ -160,6 +160,34 @@ describe("chatReducer", () => {
     });
   });
 
+  describe("看板数据", () => {
+    const snap = {
+      at: 1,
+      status: {
+        mode: "managed",
+        handoverMode: "host_controlled",
+        approvalEpoch: 1,
+        docsPresent: [],
+        fileCount: 0,
+        staleEvidenceCount: 0,
+      },
+      evidence: [],
+      plugins: [],
+    };
+    it("收到就换成最新的；带错误时保留上一份", () => {
+      let s = run([{ type: "server", messages: [{ type: "board", snapshot: snap }] }]);
+      expect(s.board).toEqual({ snapshot: snap });
+      s = run([{ type: "server", messages: [{ type: "board", snapshot: snap, error: "boom" }] }], s);
+      expect(s.board).toEqual({ snapshot: snap, error: "boom" });
+    });
+    it("Worker 重启或崩溃就清掉，免得看着是旧的", () => {
+      const s = run([{ type: "server", messages: [{ type: "board", snapshot: snap }] }]);
+      expect(run([{ type: "worker", state: { phase: "starting" } }], s).board).toBeNull();
+      expect(run([{ type: "worker", state: { phase: "crashed", reason: "x" } }], s).board).toBeNull();
+      expect(run([ready], s).board).not.toBeNull();
+    });
+  });
+
   it("重启后 hello 带着对话：用它重建界面", () => {
     const crashed = run([
       ready,
