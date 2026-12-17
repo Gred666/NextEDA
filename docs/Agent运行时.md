@@ -61,6 +61,7 @@
 - `src/models/client.ts`：`OfficialSdkTransport`，按 `wireApi` 直连 4 条官方 SDK，完整支持原生 SSE 流式（`onDelta`）与 `AbortSignal` 取消。
 - `src/session.ts`：`JsonlSessionStore`（追加式 `.nexteda/sessions/<id>.jsonl`，500 轮重载 `< 5 ms`；追加中途崩溃留下的未换行末行在读取时跳过，本实例第一次追加前截掉（完整记录只补换行），文件中间的坏行仍报错）与两阶段上下文压缩 `compactHistory`（Tool-Result Clearing + Summary Compaction）。
 - `src/policy.ts` 与 `src/exec.ts`：项目目录本机命令执行器（路径防逃逸、UTF-8 边界字节上限、`AbortSignal` 与超时等待进程树回收；子进程设 `PYTHONIOENCODING=utf-8`，Windows 上输出不是合法 UTF-8 时按 `chcp` 报告的控制台代码页解码，中文系统下 `dir`、`echo`、PowerShell 输出不再乱码）+ 四类副作用护栏（诚实定位为防误触护栏，去引号防误报）+ 只读/不可信模式彻底停用本机 shell。
+- `src/tool-output.ts`：`ToolOutputGate` 与内置只读工具 `read_tool_output`，超过阈值的工具结果落盘，对话里只留结构摘要（见「上下文与缓存引擎」）。
 - `src/mcp-client.ts`：`StdioMcpClient`，通过标准 MCP stdio 对接 `nexteda-host` 并透传工具 `annotations`。传入 `onConfirmationRequest` 时声明 elicitation（form）能力，宿主发来的确认（只认单个布尔字段 `approve` 的表单，URL 模式和其它表单一律 decline）交给该回调，通常接 `PolicyEngine.confirmHostRequest`，即现有决策卡；确认文字是宿主按真实改动生成的，只给人看，不回传模型。工具 `_meta` 带 `io.nexteda/humanConfirmation: "elicitation"` 且本客户端能答时，`hostConfirmsCall` 为真：这类调用的请求超时放宽到 15 分钟（宿主等人 10 分钟，SDK 默认 60 s 会在决策卡还开着时就取消），`AbortSignal` 透传给 SDK，取消时宿主收到 `notifications/cancelled` 不写（见 [#243](https://github.com/Gred666/NextEDA/issues/243)）。宿主现在对转正、收回交接权、钉住工具三项都自己问人；连的宿主不支持时，`PolicyEngine` 仍把 `workspace_reclaim_from_user` 和转正一样按 `native_eda_write` 拦下要审批（收回后 Agent 可覆盖用户手改）。
 - `src/agent.ts`：`LeadEngineerAgent`（接入 `ModelRouter`、累计 `TokenUsage`、流式与 `AbortSignal` 取消且保持 C1 配对、Doom-Loop 熔断、JSONL 跨天会话与自动压缩、只读模式隐藏 shell、执行前查询宿主球权：只有宿主明确报告 `host_controlled` 才放行脚本，`workspace_status` 报错、抛异常或缺 `handoverMode` 一律拦截、动态委派子 Agent，子 Agent 的 token 用量计入主程累计与会话记录；宿主工具的审批卡带上调用参数；宿主自己经 elicitation 问人的工具（`hostConfirmsCall`）不再弹运行时自己的卡，避免一次决定问两遍，只读模式仍照常拦截）与通用空白上下文执行器 `runSubAgent`。
 
@@ -84,3 +85,66 @@ pnpm -C packages/agent-runtime test
 - **未验证**：
   - 真实云端 API Key（Anthropic / OpenAI / Gemini / DeepSeek / Qwen / Kimi / MiniMax）或本机真实运行的 Magpie 实例的在线联调（待提供真实密钥或本地网关后实测留证）。
   - Windows 原生 Win32 Job Object（纯 Node 无原生 FFI 依赖，后续若需 OS 级孤儿进程强约束交由 Rust 宿主承载）。
+
+## 上下文与缓存引擎（[#237](https://github.com/Gred666/NextEDA/issues/237)）
+
+目标：复杂硬件工程（多页原理图、百级器件 PCB、多轮 ERC/DRC、人工审批停顿）下，让历史前缀逐字节稳定（KV-Cache 命中）、巨型工具输出不灌进对话、压缩后不丢硬约束。2026-12-16 起按 PR 逐步落地，本节随每个 PR 更新「实现记录」。
+
+### 调研（2026-12-16）
+
+资料：Anthropic 现行 Prompt Caching 文档（`claude-api` 技能内置副本，价格表缓存于 2026-11-03）与 [*Effective context engineering*](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)；OpenAI [Prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)；Google [Gemini caching](https://aistudio.google.com/docs/caching)；DeepSeek [KV cache](https://api-docs.deepseek.com/guides/kv_cache) 与 [thinking mode](https://api-docs.deepseek.com/guides/thinking_mode)；阿里云 Model Studio 显式缓存（只读到搜索摘要，未读全文，标「待核」）。
+
+| 厂商 | 官方现行做法（已读文档） | 对本实现的含义 |
+| --- | --- | --- |
+| Anthropic | 前缀顺序 `tools → system → messages`；任一字节变化使其后全部失效；最多 4 个断点；`ttl` 为 `5m`（写 1.25×）或 `1h`（写 2×），**长 TTL 必须排在短 TTL 之前**；读命中 Sonnet 5.5 为 0.05×、多数模型 0.1×；最小可缓存前缀随模型 512 / 1024 / 2048 / 4096 token，不足不报错只是不缓存；每个断点最多回看 20 个位置；`usage.cache_read_input_tokens` 与 `cache_creation_input_tokens` 是唯一实证；官方建议「固定 system、工具按名称排序、不要中途换工具或模型」 | 断点已有（system 末块、最后一个工具、末条用户消息）；缺 `ttl`；`tools` 未排序；`promptCache` 默认关 |
+| OpenAI（Responses） | 整个渲染前缀必须一致；`usage.input_tokens_details.cached_tokens` 报命中；GPT-5.6 之前 `prompt_cache_key` 影响路由（每 key 约 15 次/分钟以内），`prompt_cache_retention` 取 `in_memory` / `24h`（GPT-5.5 只认 `24h`）；**GPT-5.6 及以后**改用 `prompt_cache_options.ttl`（`30m` 默认、`12h` 仅 Responses），`prompt_cache_key` 变成可选（分账用），另有显式 `prompt_cache_breakpoint`；GPT-6.2 起顶层 `instructions` 排在 `input` 之后且每次按未缓存计价，可复用指令应放进 `input` 首条 `developer` 消息；改工具列表或顺序会改前缀 | 目前请求不带 `prompt_cache_key`；`instructions` 放系统提示在 GPT-6.2+ 上永远按未缓存价，需另议（见留待） |
+| Gemini | 2.5 及以上默认隐式缓存；最小输入 2048（2.5）/ 4096（3 及以上）token；官方要求「静态在前、动态在后、工具与 system 不变、JSON 键顺序一致」；`usageMetadata.cachedContentTokenCount`；Gemini 4 与 Interactions API 不支持显式 `cachedContent`；免费档是否隐式缓存文档未说 | 无需缓存标记，只要前缀稳定；「预留 `cachedContent` 透传」价值低，列为不做 |
+| DeepSeek | 默认磁盘缓存，必须整块前缀单元命中，字段 `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`，无最小长度说明，保留数小时到数天（尽力而为）。thinking 文档：**带 `tools` 的请求，此前所有轮次的 `reasoning_content` 都必须原样回传，否则 400** | 现有编码（同厂商一律回放）正确；见下方对 #237 的更正 |
+| Qwen / Kimi / MiniMax | Qwen 显式缓存：`cache_control: {type: ephemeral}` 标在 message content 上，最少 1024 token，TTL 5 分钟命中续期，最多 4 个标记，写 1.25× 读 0.1×；`prompt_tokens_details.cached_tokens`；Kimi、MiniMax 为隐式（本轮未读文档，待核） | Qwen 显式缓存列 P1，先看 Anthropic 兼容端点是否直接吃 `cache_control` |
+| 学术与工程 | Anthropic 的 *Effective context engineering*：压缩要先追求召回再提精度；清理旧工具结果是「最安全、最轻」的压缩；结构化笔记写到上下文外；子 Agent 只回传浓缩摘要（1000 至 2000 token）。Chroma *Context Rot*、JetBrains *Complexity Trap*、Manus 等来自 issue 正文，本轮未逐篇复读，仅作旁证 | 工具输出落盘 + 返回摘要与路径，与「观测外部化」一致 |
+
+### 对 #237 正文的核实
+
+逐条对照当前 `main`（`c09f0dd`）源码；「模拟实测表」本次未复现，下面凡写「实测」的数字都是本轮自己跑的。
+
+| #237 的说法 | 核实 | 结论 |
+| --- | --- | --- |
+| `compactHistory` 原地改写、Stage 2 截 220 字、`promptCache` / `compaction` 默认关、Anthropic 仅 `ephemeral`、OpenAI `store: false` 且无 `prompt_cache_key`、`collectTools()` 未排序、`estimateHistoryChars` 漏算工具 schema 且图片按 1000 字符 | 读 `session.ts`、`codec.ts`、`agent.ts`、`router.ts` 全部属实 | 成立（套娃失忆、击穿次数的数字待 PR 3 自己复现） |
+| 第 8 条「子 Agent 用量未汇入主程」 | **不成立**：`handleDelegation` 的 `onEvent` 已把子 Agent 的 `usage` 累加进 `totalUsage` 并 `persistUsage`，`profiles-subagent.test.ts` 有断言 | 只剩「`runSubAgent` 无压缩」成立 |
+| 落盘后可「用 `workspace_read_file` 分片读取」 | **不成立**：宿主的文件列表与读取一律拒绝 `.nexteda`（`workspace.rs` 的路径检查），工具说明里也写明「skips .git/.nexteda」；只读模式的落盘目录更在应用缓存里 | 运行时必须自带读回工具（本期 `read_tool_output`） |
+| 「跨用户轮次丢弃旧 `reasoning_content`」 | **与现行文档相反**：DeepSeek 带 `tools` 的请求必须回传此前全部 `reasoning_content`，否则 400 | 不改编码，留言更正 |
+| 「挂起等待人工决策卡前显式把消息尾断点提升为 `1h`」 | **做不到**：断点写在已经发出的那次请求上，发出时还不知道随后要等人；能做的是默认 `1h` 尾断点，或停顿前发 `max_tokens: 0` 保活（文档推荐的做法） | 方案改为可配置 TTL，见下 |
+| 「`Tools` 与 `System` 用 `1h`、`Messages` 尾用 `5m`」能防 5 至 15 分钟停顿 | 只保住几千 token 的静态前缀；停顿后整段对话历史（几万 token）仍按 1.25× 重写 | 是否把消息尾也设 `1h` 是预算取舍，见「决定」 |
+| OpenAI 缓存参数 | 比三级评论更新：GPT-5.6+ 为 `prompt_cache_options.ttl`（`30m` / `12h`）与 `prompt_cache_breakpoint` | 先只发 `prompt_cache_key`，保留期参数按用户配置才发，不在代码里猜模型版本 |
+| 真实 API 命中率 | 本轮环境只有 Gemini 的 Key（只检查了变量是否存在） | 见各 PR 的「在线实测」 |
+
+### 方案与 PR 拆分
+
+| PR | 范围（一件事） | 验收 |
+| --- | --- | --- |
+| 1 `feat(agent): spill oversized tool output to disk` | 工具输出闸门：超过阈值（默认 8 KiB）的 `tool_result` 原文落盘，历史里只留「确定性结构摘要 + 路径 + 读回指引」；新增内置只读工具 `read_tool_output`（按字符区间、可选 JSON Pointer 读回）；只读/不可信模式落到调用方给的应用缓存目录，没有就内联截断，绝不写项目目录 | 单测：阈值边界、落盘位置、符号链接与路径穿越、只读模式、摘要确定性、读回、子 Agent；变异对照 |
+| 2 `perf(agent): keep the request prefix byte-stable and cache by default` | 工具按名称排序且 schema 键规范化；`promptCache` 默认开；Anthropic `ttl`（只对官方端点发，兼容端点不发）；OpenAI `prompt_cache_key`；前缀稳定性单测（同会话多轮请求逐字节前缀不变） | 单测：1h 在 5m 之前、断点数 ≤ 4、同输入同字节；在线实测命中字段 |
+| 3 `feat(agent): compact with hysteresis and a pinned design contract` | 双水位批压缩（未到高水位严格只追加）、真实 `usage` 驱动、结构化交接摘要不套娃、`project.md` / `decisions.md` 锚定契约（指纹变才刷新）、`runSubAgent` 也压缩；自己复现套娃与击穿 | 单测 + 30/60 步前缀回归基准（本轮自己跑） |
+| 4（视额度）P1 | `ModelRouter.longContext` 粘性、MCP 图片块与 JSONL 只存路径与摘要、`handoffPhase` | 与 #238 的路由改动协调，先读 #238 |
+
+通用验收：每个新检查做变异对照（临时去掉，必有测试失败，再改回）；`typecheck`、`lint`、`test` 全绿；改动只在 `packages/agent-runtime` 与文档。
+
+### 决定
+
+- **前缀字节稳定是缓存的前提**：不做任何轮间原地改写历史（PR 3 的压缩只在越过高水位时整批发生）。
+- **断点 TTL 默认 `mixed`**（`tools` 与 `system` 为 `1h`，消息尾 `5m`），可配置为 `5m` 或 `1h`。Sonnet 5.5 的价目（输入 $2、缓存读 $0.10、5 分钟写 $2.50、1 小时写 $4 每百万 token，价目取自技能内置表）上的算术：消息尾设 `1h` 每轮多付新增 token 的 0.75 倍输入价（每轮新增约 2K token 时约 $0.003），一次超过 5 分钟的停顿则要把全部历史（6 万 token 时约 $0.14）重写一遍；约每 48 轮出现一次停顿就回本。这是预算取舍，**交用户定**；有人工审批卡的会话建议用 `1h`。
+- **Qwen 显式缓存、Gemini `cachedContent`**：前者列 P1，后者不做（官方新模型已不支持显式句柄）。
+
+### 实现记录
+
+**PR 1：工具输出落盘闸门**（`src/tool-output.ts`）
+
+- `ToolOutputGate.apply`：结果超过 8 KiB（按 UTF-8 字节，不按字符；`toolOutput.thresholdBytes` 可调，最小 1 KiB）时，原文逐字节写入 `<项目>/.nexteda/tool-outputs/<会话>/<call_id>-<sha256 前 12 位>.json|txt`（`wx` 创建，同名同内容不重写；`call_id` 只留 `[A-Za-z0-9_-]`），对话里只留确定性摘要：JSON 给键、类型、数组长度与首元素形状（最多 3 层、24 键、1800 字符），纯文本给行数与首尾预览，外加 id 与读回指引。同一输入两次得到逐字节相同的文本，历史前缀因此稳定。
+- 内置只读工具 `read_tool_output`（`id`、可选 RFC 6901 `pointer`、`offset`、`limit`，默认 8000、上限 32000 字符）。只认本会话的 id，拒绝其它会话、`..`、绝对路径、符号链接文件；本工具自己的结果永不再落盘。主程与子 Agent 共用同一个闸门，子 Agent 的大结果也落进主程的目录。
+- **只在调用方确实能读回时才落盘**：Agent 的工具白名单（`profile.tools`）里没有 `read_tool_output` 时，退回「结构 + 首尾预览」并明说被截断，不写盘。
+- 只读/不可信模式：绝不写项目目录；调用方给 `toolOutput.readonlyCacheDir`（必须在项目根之外，否则构造时报错）就落到 `<缓存>/tool-outputs/`，没给就只留预览。写盘失败（目录是符号链接、磁盘满）同样降级为预览，并把原因写进结果。
+- 新增事件 `tool_output_spilled`（供桌面看板 #229 显示），`sessionId` 取自 `sessionId`、`sessionStore.sessionId`、随机值，三选一。JSONL 里只存摘要，不再把整块 JSON 写进会话文件。
+- **阈值与「读文件」的取舍**：8 KiB 约 2 至 3K token。宿主 `workspace_read_file` 读到的几十 KB 文档也会落盘，模型需再调一次 `read_tool_output`（上限 32000 字符/次）；这对读板这类结构化大 JSON 值得，对读文档是多一次往返。可用 `exemptTools` 豁免，默认不豁免。真实任务里的质量影响**未验证**。
+- 未做：落盘目录的清理策略（按会话保留，留待后续）、MCP 图片块（PR 4）。
+
+验证：`tests/tool-output.test.ts` 19 项（阈值边界与字节计数、落盘位置与原文、摘要确定性、分页读回无丢无重、Pointer 转义、跨会话与穿越与符号链接、只读模式、主程与子 Agent 回路、JSONL 体积）。变异对照 13 项，12 项被杀（去掉按字节计数、读回工具豁免、目录符号链接检查、会话隔离、缓存目录在项目外检查、`canReadBack`、主机结果与本机命令两处闸门、Pointer 反转义、只读写项目、读区间终点、`call_id` 清洗）；唯一未被本机杀掉的是「读取时拒绝符号链接文件」，本机 Windows 无权创建文件符号链接（EPERM），该用例在 Ubuntu CI 才会真正执行。

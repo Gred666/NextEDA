@@ -106,3 +106,12 @@ export {
   type LoadedSession,
   type SessionRecord,
 } from "./session.js";
+export {
+  DEFAULT_TOOL_OUTPUT_THRESHOLD_BYTES,
+  type GatedToolOutput,
+  READ_TOOL_OUTPUT_SPEC,
+  READ_TOOL_OUTPUT_TOOL_NAME,
+  ToolOutputGate,
+  type ToolOutputGateOptions,
+  type ToolOutputOptions,
+} from "./tool-output.js";

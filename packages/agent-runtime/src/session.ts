@@ -63,6 +63,7 @@ export function addTokenUsage(acc: TokenUsage, delta?: TokenUsage): TokenUsage {
  * Benchmarked at ~2.1 ms full reload for 500 turns on Node 24 with zero external dependencies.
  */
 export class JsonlSessionStore {
+  readonly sessionId: string;
   readonly filePath: string;
   private readonly projectRoot: string;
   private readonly sessionsDir: string;
@@ -73,6 +74,7 @@ export class JsonlSessionStore {
     if (!SESSION_ID_RE.test(sessionId)) {
       throw new Error(`Invalid sessionId "${sessionId}": must match ${SESSION_ID_RE.source}`);
     }
+    this.sessionId = sessionId;
     this.projectRoot = projectRoot;
     this.sessionsDir = path.join(projectRoot, ".nexteda", "sessions");
     this.filePath = path.join(this.sessionsDir, `${sessionId}.jsonl`);
