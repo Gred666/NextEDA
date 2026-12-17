@@ -144,6 +144,11 @@ test("打开项目：默认只读，宿主以只读连上；写工具被拦；�
   await expect(call.locator("pre").first()).toBeVisible();
   await expect(call).toContainText('"approvalEpoch"');
   await shot(page, "chat-tool-call");
+  // 键盘：焦点在摘要上，回车收起、空格再展开（disclosure 模式）
+  await call.locator("summary").press("Enter");
+  await expect(call.locator("pre").first()).toBeHidden();
+  await call.locator("summary").press("Space");
+  await expect(call.locator("pre").first()).toBeVisible();
   await tool(page, `工具 workspace_create_workcopy {"runId":"r0","scope":"hardware/board1"}`);
   await expect(log(page)).toContainText("建工作副本「r0」（范围 hardware/board1）");
   await expect(log(page)).toContainText("已拦截：");
