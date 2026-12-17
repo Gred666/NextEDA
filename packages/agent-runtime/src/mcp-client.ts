@@ -1,6 +1,10 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ElicitRequestSchema, type ElicitResult } from "@modelcontextprotocol/sdk/types.js";
+import {
+  ElicitRequestSchema,
+  type ElicitResult,
+  ResourceUpdatedNotificationSchema,
+} from "@modelcontextprotocol/sdk/types.js";
 import type { ToolSpec } from "./models/types.js";
 
 /** Tool `_meta` key with which `nexteda-host` says it asks the human itself (MCP elicitation). */
@@ -21,14 +25,30 @@ export interface HostConfirmationRequest {
   message: string;
 }
 
+export interface HostConfirmationContext {
+  /**
+   * Aborted when the host withdraws the question (its review window ran out, or the call that
+   * asked was cancelled). Whatever is showing the request should close it: nobody is waiting.
+   */
+  signal: AbortSignal;
+}
+
 /** Shows the request to the person (never to the model) and resolves `true` only if they approve. */
-export type HostConfirmationHandler = (request: HostConfirmationRequest) => Promise<boolean>;
+export type HostConfirmationHandler = (
+  request: HostConfirmationRequest,
+  context: HostConfirmationContext,
+) => Promise<boolean>;
 
 export interface StdioMcpClientOptions {
   /** Declare the elicitation (form) capability and route host confirmations here. */
   onConfirmationRequest?: HostConfirmationHandler;
   /** Override {@link HOST_CONFIRMATION_TIMEOUT_MS}. */
   confirmationTimeoutMs?: number;
+  /**
+   * Called with the URI of a subscribed resource whenever the host reports it changed
+   * (`notifications/resources/updated`). The notification carries no content; read the resource.
+   */
+  onResourceUpdated?: (uri: string) => void;
 }
 
 export interface HostCallOptions {
@@ -64,6 +84,9 @@ export interface HostMcpGateway {
   hostConfirmsCall?(name: string): boolean;
   listResources(): Promise<HostResourceRef[]>;
   readResource(uri: string): Promise<string>;
+  /** Ask the host to report changes to `uri` (`resources/subscribe`); see `onResourceUpdated`. */
+  subscribeResource?(uri: string): Promise<void>;
+  unsubscribeResource?(uri: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -98,7 +121,7 @@ export class StdioMcpClient implements HostMcpGateway {
       onConfirmation ? { capabilities: { elicitation: { form: {} } } } : undefined,
     );
     if (onConfirmation) {
-      client.setRequestHandler(ElicitRequestSchema, async (request): Promise<ElicitResult> => {
+      client.setRequestHandler(ElicitRequestSchema, async (request, extra): Promise<ElicitResult> => {
         const params = request.params;
         // Only the host's approve/decline form can be shown on a decision card; anything else
         // (URL mode, free-form fields) is declined rather than answered by the model.
@@ -106,11 +129,20 @@ export class StdioMcpClient implements HostMcpGateway {
           return { action: "decline" };
         }
         const tool = params._meta?.[CONFIRMED_TOOL_META_KEY];
-        const approved = await onConfirmation({
-          ...(typeof tool === "string" ? { tool } : {}),
-          message: params.message,
-        });
+        const approved = await onConfirmation(
+          {
+            ...(typeof tool === "string" ? { tool } : {}),
+            message: params.message,
+          },
+          { signal: extra.signal },
+        );
         return approved ? { action: "accept", content: { [APPROVE_FIELD]: true } } : { action: "decline" };
+      });
+    }
+    const onResourceUpdated = options.onResourceUpdated;
+    if (onResourceUpdated) {
+      client.setNotificationHandler(ResourceUpdatedNotificationSchema, (notification) => {
+        onResourceUpdated(notification.params.uri);
       });
     }
     await client.connect(transport);
@@ -208,6 +240,14 @@ export class StdioMcpClient implements HostMcpGateway {
       throw new Error(`Resource ${uri} did not return text content`);
     }
     return first.text;
+  }
+
+  async subscribeResource(uri: string): Promise<void> {
+    await this.client.subscribeResource({ uri });
+  }
+
+  async unsubscribeResource(uri: string): Promise<void> {
+    await this.client.unsubscribeResource({ uri });
   }
 
   async close(): Promise<void> {

@@ -31,7 +31,14 @@ export interface ApprovalDecision {
   reason?: string;
 }
 
-export type ApprovalHandler = (request: DecisionCardRequest) => Promise<ApprovalDecision>;
+/**
+ * `options.signal` aborts when whoever asked withdraws the question (the host's review window ran
+ * out), so the card can be closed instead of waiting for an answer nobody needs.
+ */
+export type ApprovalHandler = (
+  request: DecisionCardRequest,
+  options?: { signal?: AbortSignal },
+) => Promise<ApprovalDecision>;
 
 export interface PolicyEvaluation {
   allowed: boolean;
@@ -291,18 +298,25 @@ export class PolicyEngine {
    * rendering of the real change set; it goes to the person only, never back to the model.
    * Without an approval handler nobody can answer, so the answer is no.
    */
-  async confirmHostRequest(request: { tool?: string; message: string }): Promise<boolean> {
+  async confirmHostRequest(
+    request: { tool?: string; message: string },
+    options?: { signal?: AbortSignal },
+  ): Promise<boolean> {
     const category = (request.tool && GATED_MCP_TOOLS[request.tool]) || "destructive_file_op";
-    const result = await this.requestApproval({
-      category,
-      action: request.tool ?? "host confirmation",
-      summary: request.message,
-    });
+    const result = await this.requestApproval(
+      {
+        category,
+        action: request.tool ?? "host confirmation",
+        summary: request.message,
+      },
+      options,
+    );
     return result.approved;
   }
 
   private async requestApproval(
     request: DecisionCardRequest,
+    options?: { signal?: AbortSignal },
   ): Promise<{ approved: boolean; category: SideEffectCategory; reason?: string }> {
     if (!this.approvalHandler) {
       return {
@@ -311,7 +325,7 @@ export class PolicyEngine {
         reason: `Side-effect "${request.category}" requires explicit user approval via decision card.`,
       };
     }
-    const decision = await this.approvalHandler(request);
+    const decision = await this.approvalHandler(request, options);
     return {
       approved: decision.approved,
       category: request.category,

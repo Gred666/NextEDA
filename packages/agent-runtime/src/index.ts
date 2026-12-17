@@ -29,6 +29,7 @@ export {
 export {
   HOST_CONFIRMATION_TIMEOUT_MS,
   type HostCallOptions,
+  type HostConfirmationContext,
   type HostConfirmationHandler,
   type HostConfirmationRequest,
   type HostMcpGateway,
