@@ -40,7 +40,7 @@ export interface WorkerConfig {
   /** 没有项目目录或没有信任时只读：不开本机 shell、不落盘，宿主也只读 */
   readonly: boolean;
   /** 有项目目录又找得到宿主程序时才连宿主 */
-  host?: { bin: string; pluginsDir?: string };
+  host?: { bin: string; pluginsDir?: string; reviewTimeoutSecs?: number };
 }
 
 /** Worker 通过 `process.parentPort` 发给主进程的消息 */

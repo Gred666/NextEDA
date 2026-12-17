@@ -180,6 +180,35 @@ describe("决策卡", () => {
     expect(sent).toContainEqual({ type: "decision/closed", id: "d1" });
   });
 
+  it("宿主撤回问题（等人的时间到了）：卡标失效，运行时拿到拒绝；已经回答过的不受影响", async () => {
+    const { session, sent } = setup();
+    const withdraw = new AbortController();
+    const answer = session.requestDecision(ask, { signal: withdraw.signal });
+    withdraw.abort();
+    expect(await answer).toEqual({ approved: false, reason: "宿主撤回了这个问题" });
+    expect(sent).toContainEqual({ type: "decision/closed", id: "d1" });
+    expect(session.pendingDecisions()).toEqual([]);
+
+    const later = new AbortController();
+    const answered = session.requestDecision(ask, { signal: later.signal });
+    session.handle({ type: "decision/answer", id: "d2", approved: true });
+    later.abort();
+    expect(await answered).toEqual({ approved: true });
+    expect(sent.filter((m) => m.type === "decision/closed")).toHaveLength(1);
+  });
+
+  it("宿主已经撤回了才来问：不发卡也不挂着", async () => {
+    const { session, sent } = setup();
+    const gone = new AbortController();
+    gone.abort();
+    expect(await session.requestDecision(ask, { signal: gone.signal })).toEqual({
+      approved: false,
+      reason: "宿主撤回了这个问题",
+    });
+    expect(session.pendingDecisions()).toEqual([]);
+    expect(sent.at(-1)).toEqual({ type: "decision/closed", id: "d1" });
+  });
+
   it("页面重载后重连：没回答的卡可以再取一遍", () => {
     const { session } = setup();
     void session.requestDecision(ask);

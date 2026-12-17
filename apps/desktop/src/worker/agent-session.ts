@@ -52,11 +52,25 @@ export class AgentSession {
    * 要用户拿主意：发一张决策卡，等他回答。运行时的副作用审批和宿主的 elicitation 确认都走这里。
    * 一轮结束、被停止或 Worker 重启时没人回答的卡会被当作拒绝，卡片标成失效。
    */
-  requestDecision(request: Omit<DecisionRequest, "id" | "turnId">): Promise<DecisionAnswer> {
+  requestDecision(
+    request: Omit<DecisionRequest, "id" | "turnId">,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<DecisionAnswer> {
     const full: DecisionRequest = { ...request, id: `d${++this.decisionSeq}`, turnId: this.turn?.id ?? null };
     return new Promise((resolve) => {
       this.decisions.set(full.id, { request: full, resolve });
       this.send({ type: "decision/request", ...full });
+      // 宿主撤回了这个问题（它等人的时间到了）：没人在等回答，卡标失效
+      options.signal?.addEventListener(
+        "abort",
+        () => {
+          if (!this.decisions.delete(full.id)) return;
+          resolve({ approved: false, reason: "宿主撤回了这个问题" });
+          this.send({ type: "decision/closed", id: full.id });
+        },
+        { once: true },
+      );
+      if (options.signal?.aborted) options.signal.dispatchEvent(new Event("abort"));
     });
   }
 

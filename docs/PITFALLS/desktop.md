@@ -152,3 +152,7 @@ Worker 崩溃的状态走 IPC，消息走端口并按帧合并，两条路没有
 ## 宿主程序要先编出来，CI 的桌面作业才能跑真宿主的用例（2026-12-17）
 
 `e2e/host.spec.ts` 找 `target/debug/nexteda-host(.exe)`，没有就整个文件跳过，本机没编宿主的人不会看到失败，但也没有覆盖。`ci-desktop` 的 Windows 作业在跑 Playwright 之前 `cargo build --locked -p nexteda-host`，路径触发也加了 `crates/host/**`。
+
+## Windows CI 上冷启动宿主很慢，`expect` 默认的 5 秒不够（2026-12-17）
+
+#274 第一次 CI 里 `host.spec.ts` 两条用例在 Windows 上失败（本机 2 到 3 秒、CI 上 36 秒）：新编出来的 `nexteda-host.exe` 首次运行要过杀毒扫描，加上冷启动，随后的工具调用、决策卡出现都超过 `expect` 默认的 5 s。做法：`playwright.config.ts` 的 `expect.timeout` 设成 15 s，`host.spec.ts` 单条 90 s，失败时 `afterEach` 先把应用关掉（否则清理目录又超时，掩盖真正的失败点）并把对话栏文字打到日志。排查方法：测试失败时把页面上的文字打进 CI 日志，比猜准。

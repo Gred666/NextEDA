@@ -56,13 +56,16 @@ test.afterEach(async ({}, testInfo) => {
   await rm(project, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
-async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
+async function launch(
+  extraEnv: Record<string, string> = {},
+): Promise<{ app: ElectronApplication; page: Page }> {
   const env = {
     ...process.env,
     ANTHROPIC_API_KEY: "sk-ant-e2e-host-0123456789",
     NEXTEDA_BASE_URL: gateway.url,
     NEXTEDA_HOST_BIN: HOST_BIN,
     NEXTEDA_PLUGINS_DIR: join(REPO, "plugins"),
+    ...extraEnv,
   } as Record<string, string>;
   delete env.NEXTEDA_PROJECT_DIR;
   delete env.NEXTEDA_TRUST;
@@ -196,6 +199,24 @@ test("在决策卡上拒绝：不写，助手拿到被拒绝的结果", async ()
   await expect(network).toContainText("curl http://127.0.0.1:1/x");
   await network.getByRole("button", { name: "拒绝" }).click();
   await expect(log(page)).toContainText("你拒绝了，没有执行：把内容发到外部");
+  await app.close();
+});
+
+test("宿主等人的时间到了撤回问题：决策卡自己标失效，没写", async () => {
+  const { app, page } = await launch({ NEXTEDA_HOST_REVIEW_TIMEOUT_SECS: "2" });
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await page.getByRole("button", { name: "信任此项目" }).click();
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
+  );
+  await tool(page, `工具 workspace_create_workcopy {"runId":"r3","scope":"hardware/board1"}`);
+  writeFileSync(join(project, ".nexteda", "workcopy", "r3", "hardware", "board1", "board.txt"), "rev5\n");
+  await say(page, `工具 workspace_promote_workcopy {"runId":"r3","expectedEpoch":1}`);
+  await expect(log(page).getByRole("region", { name: /写入原生 EDA 工程/ })).toBeVisible();
+  // 不点任何按钮，等宿主放弃
+  await expect(log(page)).toContainText("已失效，没有执行：写入原生 EDA 工程");
+  await expect(log(page).getByRole("region")).toHaveCount(0);
+  expect(readFileSync(join(project, "hardware", "board1", "board.txt"), "utf8")).toBe("rev1\n");
   await app.close();
 });
 

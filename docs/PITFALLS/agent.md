@@ -19,3 +19,7 @@ Anthropic 的 `input_tokens` 只算最后一个缓存断点之后的部分，提
 ## 流式输出开始后不能再换 Key 或回退
 
 流到一半的 `overloaded` 属于可重试错误，但前半段已经推给界面，再重试会在后面接一份完整的新回答（实测 `HelHello board`）。`ModelRouter` 一旦转发过增量就直接抛错。
+
+## MCP SDK 的取消处理跳过请求编号 0（2026-12-17）
+
+`@modelcontextprotocol/sdk` 1.32.2 的 `Protocol._oncancel` 开头是 `if (!notification.params.requestId) return`，请求编号 0 是假值，第一个被取消的请求永远收不到中止。宿主一次会话里第一个 elicitation 的编号正是 0：直连真实 `nexteda-host`（`--review-timeout-secs 2`）实测，第一个问题的 `extra.signal` 不中止，第二个问题 2 s 后中止。做法：`StdioMcpClient` 自己替换 `notifications/cancelled` 的处理，先交给 SDK 原来的 `_oncancel`（私有方法，按名字取），再按 `extra.requestId` 中止自己记着的那个问题；`mcp-client.test.ts` 的「host withdraws」用例里撤回的就是编号 0 的问题，去掉这一段会失败。SDK 修了以后可以删。

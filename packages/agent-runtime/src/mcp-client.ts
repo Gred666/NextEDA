@@ -1,6 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import {
+  CancelledNotificationSchema,
   ElicitRequestSchema,
   type ElicitResult,
   ResourceUpdatedNotificationSchema,
@@ -121,6 +122,17 @@ export class StdioMcpClient implements HostMcpGateway {
       onConfirmation ? { capabilities: { elicitation: { form: {} } } } : undefined,
     );
     if (onConfirmation) {
+      // The SDK's own cancellation handler skips `requestId` 0 (`if (!requestId) return`), and the host's
+      // first question of a session is id 0: its signal would never abort. Keep a signal per open
+      // question that also reacts to id 0, and leave everything else to the SDK.
+      const openQuestions = new Map<string | number, AbortController>();
+      const sdkCancel = (client as unknown as { _oncancel?: (n: unknown) => void })._oncancel?.bind(client);
+      client.setNotificationHandler(CancelledNotificationSchema, (notification) => {
+        sdkCancel?.(notification);
+        openQuestions
+          .get(notification.params.requestId as string | number)
+          ?.abort(notification.params.reason);
+      });
       client.setRequestHandler(ElicitRequestSchema, async (request, extra): Promise<ElicitResult> => {
         const params = request.params;
         // Only the host's approve/decline form can be shown on a decision card; anything else
@@ -129,13 +141,23 @@ export class StdioMcpClient implements HostMcpGateway {
           return { action: "decline" };
         }
         const tool = params._meta?.[CONFIRMED_TOOL_META_KEY];
-        const approved = await onConfirmation(
-          {
-            ...(typeof tool === "string" ? { tool } : {}),
-            message: params.message,
-          },
-          { signal: extra.signal },
-        );
+        const withdrawn = new AbortController();
+        openQuestions.set(extra.requestId, withdrawn);
+        const onSdkAbort = () => withdrawn.abort(extra.signal.reason);
+        extra.signal.addEventListener("abort", onSdkAbort);
+        let approved: boolean;
+        try {
+          approved = await onConfirmation(
+            {
+              ...(typeof tool === "string" ? { tool } : {}),
+              message: params.message,
+            },
+            { signal: withdrawn.signal },
+          );
+        } finally {
+          extra.signal.removeEventListener("abort", onSdkAbort);
+          openQuestions.delete(extra.requestId);
+        }
         return approved ? { action: "accept", content: { [APPROVE_FIELD]: true } } : { action: "decline" };
       });
     }
