@@ -96,6 +96,36 @@ describe("AgentSession", () => {
     ]);
   });
 
+  it("结果按工具名对上，不是按先后：两个不同的工具按调用顺序回结果也不串", async () => {
+    const { session, sent, turns, outcomes, emit } = setup();
+    session.handle(start("t1"));
+    emit({ type: "tool_called", role: "lead", name: "a", args: {} });
+    emit({ type: "tool_called", role: "lead", name: "b", args: {} });
+    outcomes.push({ name: "a", isError: false, text: "A的" }, { name: "b", isError: false, text: "B的" });
+    turns[0]?.finish();
+    await tick();
+    const results = sent.flatMap((m) =>
+      m.type === "turn/event" && m.event.kind === "tool_result" ? [m.event] : [],
+    );
+    expect(results.map((r) => [r.callId, r.text])).toEqual([
+      [0, "A的"],
+      [1, "B的"],
+    ]);
+  });
+
+  it("结果文字里的密钥也被抹掉", async () => {
+    const { session, sent, turns, outcomes, emit } = setup(
+      secretRedactor({ ANTHROPIC_API_KEY: "sk-ant-12345678" }),
+    );
+    session.handle(start("t1"));
+    emit({ type: "tool_called", role: "lead", name: "a", args: {} });
+    outcomes.push({ name: "a", isError: false, text: "token=sk-ant-12345678" });
+    turns[0]?.finish();
+    await tick();
+    expect(JSON.stringify(sent)).not.toContain("sk-ant-12345678");
+    expect(JSON.stringify(sent)).toContain("token=[已隐藏]");
+  });
+
   it("被拦下的调用也有 callId，它的错误结果照样对上", async () => {
     const { session, sent, turns, outcomes, emit } = setup();
     session.handle(start("t1"));
@@ -379,8 +409,9 @@ describe("ToolOutcomeCursor", () => {
       { name: "a", isError: false, text: "1\n2" },
       { name: "b", isError: true, text: "" },
     ]);
-    const shorter = [plain];
-    expect(cursor.drain(shorter)).toEqual([]);
+    const longer = [plain, plain, plain];
+    cursor.drain(longer); // 游标走到 3
+    expect(cursor.drain([plain])).toEqual([]); // 压缩后历史只剩 1 条，游标收回到 1
     expect(cursor.drain([plain, result("c")])).toEqual([{ name: "c", isError: false, text: "t" }]);
   });
 });

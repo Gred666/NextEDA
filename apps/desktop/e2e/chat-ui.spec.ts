@@ -97,6 +97,24 @@ test("助手的 Markdown：表格、代码块、列表、https 链接渲染出�
     .poll(() => app.evaluate(() => (globalThis as unknown as { __opened: string[] }).__opened))
     .toEqual(["https://example.com/datasheet.pdf"]);
   expect(page.url()).toMatch(/index\.html/);
+
+  // 主进程自己也核对：页面（或页面里被攻破的脚本）直接要求打开危险地址，一概不开
+  const refused = await page.evaluate(async () => {
+    const bridge = (globalThis as unknown as { nexteda: { openExternal(url: string): Promise<boolean> } })
+      .nexteda;
+    return Promise.all(
+      [
+        "javascript:alert(1)",
+        "file:///C:/Windows/System32/calc.exe",
+        "https://nexteda.com@evil.example/",
+        "ms-msdt:/id",
+      ].map((u) => bridge.openExternal(u)),
+    );
+  });
+  expect(refused).toEqual([false, false, false, false]);
+  expect(await app.evaluate(() => (globalThis as unknown as { __opened: string[] }).__opened)).toEqual([
+    "https://example.com/datasheet.pdf",
+  ]);
   await app.close();
 });
 
