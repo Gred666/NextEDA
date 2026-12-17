@@ -235,6 +235,33 @@ impl JlcedaMcpServer {
                 false,
                 false,
             ),
+            {
+                // The editor asks the online part catalog; the plugin itself has no network.
+                let mut tool = tool_def(
+                    "jlceda_search_parts",
+                    "Search the JLCEDA system part library by keyword (part number, LCSC C number or description) without opening any project. Returns up to `limit` candidates per query, ranked by the editor's fuzzy search: LCSC number, manufacturer and part number, package, JLCPCB basic/extended class, datasheet link. exactLcsc/exactMpn mark candidates that equal the query; communityNumber marks community pseudo numbers (C99xxxxxxx), which are not LCSC catalog parts. No stock or price. Confirm every choice against the datasheet before placing it.",
+                    object!({
+                        "type": "object",
+                        "required": ["queries"],
+                        "properties": {
+                            "queries": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "minItems": 1,
+                                "maxItems": crate::search::MAX_QUERIES
+                            },
+                            "limit": { "type": "integer", "minimum": 1, "maximum": crate::search::MAX_LIMIT }
+                        },
+                        "additionalProperties": false
+                    }),
+                    true,
+                    false,
+                );
+                if let Some(annotations) = tool.annotations.as_mut() {
+                    annotations.open_world_hint = Some(true);
+                }
+                tool
+            },
             tool_def(
                 "jlceda_diff_snapshots",
                 "Compute deterministic semantic structural diff (parts, placements, schematic/PCB nets, vias) between two native JLCEDA readback snapshots.",
@@ -314,6 +341,27 @@ impl JlcedaMcpServer {
                     "endpoint": cli.endpoint(),
                     "compatibility": cli.compatibility(),
                     "capabilities": cli.capabilities(),
+                }))
+            }
+            "jlceda_search_parts" => {
+                reject_unknown_keys(&args, &["queries", "limit"])?;
+                let queries: Vec<String> = serde_json::from_value(
+                    args.get("queries")
+                        .cloned()
+                        .context("missing array \"queries\"")?,
+                )
+                .context("\"queries\" must be an array of strings")?;
+                let limit = match args.get("limit") {
+                    None | Some(Value::Null) => 5,
+                    Some(v) => v.as_u64().context("\"limit\" must be an integer")?,
+                };
+                let mut cli = lend(exe, drift, warm, keep, closing)?;
+                let results = cli.search_parts(&queries, limit)?;
+                Ok(json!({
+                    "source": EvidenceSource::Tool,
+                    "build": cli.build(),
+                    "compatibility": compatibility_summary(cli.compatibility()),
+                    "results": results,
                 }))
             }
             "jlceda_read_board" => {

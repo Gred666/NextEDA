@@ -1318,6 +1318,55 @@
         }
       ]
     },
+    "LIB_Device.search": {
+      "isAsync": true,
+      "returns": {
+        "type": "Array<ILIB_DeviceSearchItem>"
+      },
+      "params": [
+        {
+          "name": "key",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "libraryUuid",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "classification",
+          "type": "ILIB_ClassificationIndex | Array<string>",
+          "required": false
+        },
+        {
+          "name": "symbolType",
+          "type": "ELIB_SymbolType",
+          "required": false,
+          "enumValues": {
+            "COMPONENT": 2,
+            "NET_FLAG": 18,
+            "NET_PORT": 19,
+            "DRAWING": 20,
+            "NON_ELECTRICAL": 21,
+            "SHORT_CIRCUIT_FLAG": 22,
+            "OFF_PAGE_CONNECTOR": 25,
+            "DIFFERENTIAL_PAIRS_FLAG": 31,
+            "CBB_SYMBOL": 17
+          }
+        },
+        {
+          "name": "itemsOfPage",
+          "type": "number",
+          "required": false
+        },
+        {
+          "name": "page",
+          "type": "number",
+          "required": false
+        }
+      ]
+    },
     "LIB_Symbol.get": {
       "isAsync": true,
       "returns": {

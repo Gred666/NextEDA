@@ -109,7 +109,9 @@ fn main() {
             println!(r#"{{"ok":false,"error":{{"code":"INVALID_ARGS","message":"arguments not in the code file"}}}}"#);
             std::process::exit(1);
         }
-        action = if code.contains("parentBoardName") {
+        action = if code.contains("lib_Device.search") {
+            "search"
+        } else if code.contains("parentBoardName") {
             "target"
         } else if code.contains("getStackup") {
             "check"
@@ -192,6 +194,18 @@ fn main() {
         ["invoke", ..] if action == "target" => ok(r#"{"projectId":"p1","board":"Board1","page":"pg1","pcb":"pcb1","schematic":"sch1","schematicName":"Schematic1","pageName":"Page1"}"#),
         // "<svg></svg>"; the empty board has no outline, so no PCB PDF.
         ["invoke", ..] if action == "render" => ok(r#"{"schematicSvg":{"base64":"PHN2Zz48L3N2Zz4=","size":11},"pcbPdfError":"no board outline"}"#),
+        // Answers the queries `SHT40-AD1B-R2` and `C6186`, in that order unless told otherwise.
+        ["invoke", ..] if action == "search" => {
+            let loading = format!("{}.loading", r"__LOG__");
+            if mode.contains("search_loading_once") && !Path::new(&loading).exists() {
+                fs::write(&loading, "").unwrap();
+                return ok(r#"{"pending":true}"#);
+            }
+            let sht = r#"{"query":"SHT40-AD1B-R2","parts":[{"lcsc":"C2909890","name":"SHT40-AD1B-R2","manufacturer":"Sensirion","mpn":"sht40-ad1b-r2","package":"DFN-4-EP(1.5x1.5)","symbol":"SHT40-AD1B-R2","footprint":"DFN-4_L1.5-W1.5-P0.8-TL-EP","jlcpcbClass":"Extended Part","description":"I2C","datasheet":null,"classification":[],"deviceUuid":"d1","libraryUuid":"l1"}]}"#;
+            let ams = r#"{"query":"C6186","parts":[{"lcsc":"C9900003397","mpn":"AMS1117-3.3-YJLTY"},{"lcsc":"C6186","mpn":"AMS1117-3.3","jlcpcbClass":"Basic Part"}]}"#;
+            let (first, second) = if mode.contains("search_swapped") { (ams, sht) } else { (sht, ams) };
+            ok(&format!(r#"{{"results":[{first},{second}]}}"#));
+        }
         // Reads back the empty board unchanged, so an edit of it verifies.
         ["invoke", ..] if action == "read" || action == "edit" => ok(r#"{"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}}"#),
         _ => {

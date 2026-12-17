@@ -142,3 +142,11 @@ M0 的连线只根据双端引脚坐标生成直线或一个直角。双电阻�
 ## 空闲会话先在编辑器里关掉、后删租约，测试要两样一起等（2026-12-17）
 
 #271 的 `an_idle_kept_session_is_closed_without_another_call` 在 #284 的 CI（Ubuntu）上挂过一次：等到假 CLI 里会话关了就立刻断言租约数为 0，而 `release_warm` 是先关会话、再删租约文件，中间有一小段两边对不上。本机连跑 30 次没碰上；在两步之间加 400 ms 停顿，原测试在同一行稳定失败。做法：循环里同时等「会话都关了」和「租约为 0」。
+
+## 官方推荐的批量选型接口在 4.1.128 上坏了
+
+#232：`LIB_Device.batchSearchDevices` 的官方说明推荐给 CLI 做自动选型，但在 4.1.128.eafc08c8 半离线下怎么调都报 `INTERNAL_ERROR`（`"result.lists" is not an array`）。用 `LIB_Device.search` 一个词查一次（每个词约 0.3 s）。`search` 是模糊搜索：会混进社区伪编号（`C99` 开头、9 位以上数字）和前缀相近的料号，也没有库存和价格。不能把第一条结果当成选定的器件；工具只给候选和「完全相同」标记，选定前要核对手册。
+
+## mock CLI 不执行模板，模板读错参数照样全绿（2026-12-17）
+
+#286 变基到 #281 之后，`search.js` 还在读 `__CLI__.args`，Rust 的 mock 测试全部通过：mock 只看代码文件是不是以 `__NEXTEDA_ARGS__` 参数行开头，不跑后面的模板，而 Rust 侧的 `code_file` 总会加上这一行。到真机上参数就是 `undefined`。新模板或改了模板读参数的地方，要在 `single_units.cjs` 里用 Node 真跑一遍模板（传 `__NEXTEDA_ARGS__`、不定义 `__CLI__`）。

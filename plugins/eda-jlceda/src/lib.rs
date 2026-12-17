@@ -12,6 +12,7 @@ mod observation;
 mod output;
 mod process;
 mod project;
+mod search;
 mod session;
 pub mod types;
 #[cfg(test)]
