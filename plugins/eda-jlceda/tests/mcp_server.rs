@@ -1580,12 +1580,16 @@ fn an_idle_kept_session_is_closed_without_another_call() -> Result<()> {
         json!({ "workcopyManifest": manifest }),
     )?;
     assert_eq!(mock.open_sessions()?, ["s1"]);
+    // The reaper closes the session in the editor first and removes its lease after, so wait for
+    // both: seeing the session closed does not mean the lease is already gone.
     let start = std::time::Instant::now();
-    while !mock.open_sessions()?.is_empty() {
-        assert!(start.elapsed().as_secs() < 15, "idle session still open");
+    while !mock.open_sessions()?.is_empty() || leases(&temp)? != 0 {
+        assert!(
+            start.elapsed().as_secs() < 15,
+            "idle session still open or leased"
+        );
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    assert_eq!(leases(&temp)?, 0);
     client.shutdown()?;
     Ok(())
 }
