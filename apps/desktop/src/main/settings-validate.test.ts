@@ -33,7 +33,7 @@ describe("parseSettingsUpdate", () => {
     expect(ok({ settings: { lead, reviewer: { provider: "openai" } } })).toHaveProperty("error");
   });
 
-  it("用到自定义端点时必须带合格的协议和网址（只收 http、https）", () => {
+  it("用到自定义端点时必须带合格的协议和网址（只收 https，http 只限本机）", () => {
     const custom = { provider: "custom", model: "m", effort: "low" };
     expect(ok({ settings: { lead: custom } })).toEqual({ error: "自定义端点没有填" });
     const gw = (baseUrl: string) =>
@@ -42,6 +42,11 @@ describe("parseSettingsUpdate", () => {
       settings: { custom: { baseUrl: "https://gw.example/v1" } },
     });
     expect(gw("not a url")).toEqual({ error: "自定义端点的网址不对" });
+    for (const local of ["http://127.0.0.1:8080/v1", "http://localhost:11434/v1", "http://[::1]:1234"])
+      expect(gw(local)).toMatchObject({ settings: { custom: { baseUrl: local } } });
+    expect(gw("http://gw.example/v1")).toEqual({
+      error: "不在本机的自定义端点要用 https://，否则密钥会明文传输",
+    });
     expect(gw("file:///etc/passwd")).toEqual({ error: "自定义端点的网址要以 http:// 或 https:// 开头" });
     expect(ok({ settings: { lead: custom, custom: { wireApi: "x", baseUrl: "https://a" } } })).toEqual({
       error: "自定义端点的协议不对",

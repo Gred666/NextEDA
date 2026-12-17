@@ -14,6 +14,7 @@ import {
 
 const isProvider = (v: unknown): v is ProviderId => PROVIDER_IDS.includes(v as ProviderId);
 const isEffort = (v: unknown): v is Effort => EFFORTS.includes(v as Effort);
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
 function parseChoice(v: unknown, label: string): ModelChoice | string {
@@ -37,6 +38,9 @@ function parseCustom(v: unknown): Settings["custom"] | string {
   const url = new URL(v.baseUrl);
   if (url.protocol !== "http:" && url.protocol !== "https:")
     return "自定义端点的网址要以 http:// 或 https:// 开头";
+  // 密钥放在请求头里：明文 http 只给本机的代理或推理服务用，发到别的主机就是明文传密钥
+  if (url.protocol === "http:" && !LOOPBACK_HOSTS.has(url.hostname))
+    return "不在本机的自定义端点要用 https://，否则密钥会明文传输";
   return { wireApi: wireApi as CustomWireApi, baseUrl: v.baseUrl.trim() };
 }
 
