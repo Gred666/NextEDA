@@ -1095,7 +1095,7 @@ M30
    - 实测后的调整（2026-12-17）：会话开着时宿主删工作副本，编辑器约 2 s 后在原路径写出一个自己占着的 SQLite 文件，所以**默认只在一次调用内共用会话、调用结束就关**；跨调用保留改为显式打开（`NEXTEDA_EDA_WARM_IDLE_SECS`），要等宿主在删副本前先通知插件关会话（需要宿主配合，另提）。
 3. **PR 3 · 解除 M0 限制**：多图页按 `pageName` / `pageUuid` 寻址、不指定时列出图页；`mode query` 三态，离线模式禁用要联网的能力并说明；工程身份改用 `projectId` + 副本路径；取消 3 项 / 472 字节上限，动作参数写进代码文件绕开 32 KB；工程树水合分阶段有界等待。按「单 PR 一件事」拆小：3a 只开宿主工作副本里的工程（#228 缺口 1，PR #279）；3b 参数改走代码文件、取消 3 项 / 472 字节上限（本节下方）；其余几项排在 PR 4 用得到的工具之后。
    - 新增候选（PR 2 实测得出）：会话、`invoke` 等编辑器命令也改走常驻的官方 `--mcp stdio`（`lceda-pro.call`，路径如 `session.list`）。每次起 `lceda-pro` 子进程要 0.9–1.4 s，经 MCP 的 `session.list` 只要 0.06–0.07 s；参数走 JSON-RPC 也就没有 32 KB 命令行上限。要先逐个核对 `invoke`、`open`、`session.close` 的输入字段与错误信封。
-4. **PR 4 · 新工具**：`jlceda_search_parts`、`jlceda_apply_schematic`、`jlceda_apply_pcb`（命令组回滚）、`jlceda_read_ratlines`。每个接口先在本机复测签名与行为再进基线；改 MCP 工具面，挂 `contract`。
+4. **PR 4 · 新工具**：`jlceda_search_parts`、`jlceda_apply_schematic`、`jlceda_apply_pcb`（命令组回滚）、`jlceda_read_ratlines`。每个接口先在本机复测签名与行为再进基线；改 MCP 工具面，挂 `contract`。一个工具一个 PR，按垂直切片用到的先后排：4a 选型搜索（本节下方），然后原理图、PCB 与飞线。
 
 插入一项：**运行目录接入**（`contract`，小 PR，先于 PR 2 做）。依据是主会话 2026-12-16 的决定：「运行目录接入单独提一个小的 contract PR，并且先做」。约定见 [插件规范第六节](插件规范.md#六运行目录permissionsoutput--run-dir)（#248），实现记录在本节下方。排期：milestone「v2-M1 全栈接通」12-20，「v2-M2 垂直切片 1」12-25（用户要求 12-31 前做完开发）。PR 4 是垂直切片 1 画真实原理图和 PCB 的前提；时间不够时，先做切片用得到的工具。
 
@@ -1317,3 +1317,54 @@ M30
 
 - 大板读取（手动，见 `docs/VERIFICATION.md`）：同一个 MCP 服务连续 3 次 `jlceda_read_board`，改动前 50.7 / 54.4 / 56.1 s；默认（一次调用共用一个会话）44.1 / 44.5 / 51.6 s；`NEXTEDA_EDA_WARM_IDLE_SECS=120` 时 44.0 / 22.2 / 23.7 s，服务退出用了 3.4 s（关会话）。三种方式读到的都是 294 器件、74 网络；跑完 `session list` 里没有打开的会话。这块板上 `jlceda_check_design` 报 `insufficient DRC position or identity`（改动前后一样），留给 PR 4 的检查报告一起处理。
 - `live_mcp_runs_every_tool_on_a_host_style_workcopy`（默认设置）通过，用时 309.00 s（PR #266 时 371.71 s）。夹具工程唯一命名，测后已删除，`D:\LCEDA\projects` 下其它目录前后一致；测完 `session list` 共 42 个会话，都是 CLI 开的、都已关闭，没有用户窗口，这才用 `lceda-pro stop` 停掉这次拉起的服务。
+
+### 实现记录：选型搜索 `jlceda_search_parts`（#232 PR 4a）
+
+垂直切片 1（`testcases/01-mcu-sht40-board`）第 2 步要按立创料号选型。这个工具让 Agent 不开任何工程就能查系统器件库，拿到候选清单，再去核对手册。
+
+- **调研（本机 4.1.128.eafc08c8，半离线，无头会话、不开工程）**：
+  - 官方推荐给 CLI 自动选型的 `LIB_Device.batchSearchDevices`（beta，v4.1.103 起）在本机无论怎么传参（默认、`uid:'lcsc'`、单个词）都报 `INTERNAL_ERROR`：`unexpected batch-search response shape: "result.lists" is not an array`，不可用。
+  - 改用 `LIB_Device.search`，一个词查一次。官方说明里写它是模糊搜索，可能返回社区伪编号（如 `C99xxxxxxx`）或近似型号。
+  - 实测每个词 0.27–0.47 s（编辑器内计时），7 个词一次 `invoke` 约 3.7–3.9 s。每条结果自带 `supplierId`、`manufacturer`、`manufacturerId` 和 `otherProperty`（`Supplier Footprint`、`JLCPCB Part Class`、`Datasheet` 等），不用再按料号取详情。
+  - 实际结果：`ESP32-C3-WROOM-02-N4` 的第二条是 `C9900000362`；`AMS1117-3.3` 的前三条里有 `C9900003397`；`10k 0402` 前三条全是不相干的器件；查 `C6186` 会带出 `C618634` 等前缀相近的料号。结果里没有库存和价格。
+  - 官方说明还提到冷启动后约 2 s 内库列表仍在初始化，会抛 `DOCUMENT_NOT_READY`。本机这次没碰到，但模板照样处理。
+- **做法**：
+  - 新模板 `search.js`，对应新能力域 `part_search`。它只调 `LIB_Device.search`，在不带工程的无头会话里跑，不经过 `common.js`。遇到 `DOCUMENT_NOT_READY` 返回 `pending`，Rust 侧每秒重试一次，最多 10 次。
+  - Rust 侧 `search.rs` 核对每个词都按顺序答了，并给每个候选标上三个字段：
+    - `exactLcsc`、`exactMpn`：料号或型号与查询词相同（不分大小写）；
+    - `communityNumber`：`C99` 开头、至少 9 位数字。这条规则来自官方说明加本机所见，现行立创料号最多 8 位。
+  - 不替 Agent 挑选。工具描述写明：结果是模糊排序，没有库存和价格，选定前要核对手册。
+  - 限额：一次最多 20 个词，每词 1–10 条（默认 5），每个词去掉首尾空白后 1–128 个字符。
+  - 工具标 `readOnlyHint: true`、`openWorldHint: true`：插件自己不联网，但编辑器会去问在线器件库。
+- **基线**：`templates/v1/api.json` 加了 `LIB_Device.search` 的签名（`LIB_Device` 的方法清单里本来就有 `search`）。签名取自本机 4.1.128 的 `doc api`，因为本机已经没有 4.1.123。4.1.123 走精确匹配，不做比对，那个版本上的这个签名「未验证」。插件清单 `files` 加了 `search.js`，`contentSha256` 也随之更新。
+- **契约**：新增 MCP 工具会改变 `tools/list`，宿主钉住的摘要会变，挂 `contract`，由用户合并。
+- **测试**：
+  - 单测 `community_numbers_are_marked_and_real_ones_are_not`、`answers_must_match_the_queries_in_order`。
+  - 跨进程 `parts_are_searched_without_opening_a_project`，覆盖：
+    - 标记字段正确、查询词会去空白；
+    - 只起一个会话，不跑工程脚本；
+    - 库列表加载中时重试；
+    - 答非所问（顺序换了）时报错；
+    - 十种不合格参数都在开会话之前就拒绝。
+  - `a_drifted_search_signature_turns_off_only_part_search`：`LIB_Device.search` 的签名变了时，只有 `part_search` 降级，工具返回 `unsupported`，也不开会话。
+  - 工具列表测试核对了两个注解。
+- **真机**（`live_mcp_searches_the_part_library`，不开工程）：查 `SHT40-AD1B-R2`、`C6186`、`ESP32-C3-WROOM-02-N4`、`TPD4E05U06`，每词 5 条，整个调用 28.5 s，其中约 15 s 是新版 CLI 首次连接时做的静态 API 比对。
+  - `C2909890` 标为 `exactMpn`，`C6186` 标为 `exactLcsc`，`C2934560` 标为 `exactMpn`；`C9900000362` 标为 `communityNumber`。
+  - `TPD4E05U06` 带出 `C125795`、`C5337182` 等 5 个封装或厂家不同的候选。
+  - 跑完没有打开的会话。
+- **变异对照**（每处改完重编译再跑，跑完改回）：
+
+| 去掉的检查 | 失败的测试 |
+| --- | --- |
+| `exactLcsc` / `exactMpn` 标记 | `parts_are_searched_without_opening_a_project` |
+| 社区伪编号标记 | `community_numbers_are_marked_and_real_ones_are_not` |
+| 答案与查询词逐个对上 | `parts_are_searched_without_opening_a_project` |
+| 库列表加载中重试 | 同上 |
+| 查询词长度上限 | 同上 |
+| 每词条数范围 | 同上 |
+| `part_search` 能力门控 | `a_drifted_search_signature_turns_off_only_part_search` |
+| `openWorldHint` | `jlceda_mcp_stdio_lists_tools_and_computes_semantic_diff` |
+
+- **没做的**：
+  - 不查库存、价格和换料费：`search` 的结果里没有这些。用例 1 要的「库存及换料费信息」需要另找来源，留待后续。
+  - 全离线模式下 `search` 会不会报 `UNSUPPORTED` 未验证：本机是半离线，`mode query` 三态排在后面。
