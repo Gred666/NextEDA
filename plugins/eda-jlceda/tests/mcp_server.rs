@@ -322,6 +322,10 @@ fn main() {
     if args.first().map(String::as_str) == Some("invoke") {
         if let Some(idx) = args.iter().position(|a| a == "--code-file") {
             let code = fs::read_to_string(&args[idx + 1]).unwrap_or_default();
+            if args.iter().any(|a| a == "--args") || !code.starts_with("const __NEXTEDA_ARGS__ = JSON.parse(\"") {
+                println!("{}", r#"{"ok":false,"error":{"code":"INVALID_ARGS","message":"arguments not in the code file"}}"#);
+                std::process::exit(1);
+            }
             if code.contains("getEditorCurrentVersion") && code.contains("parentBoardName") {
                 action = "target".into();
             } else if code.contains("getSvgFile") {
@@ -336,6 +340,10 @@ fn main() {
         }
     }
     writeln!(log, "{}|{}", args.first().cloned().unwrap_or_default(), action).unwrap();
+    if action == "edit" {
+        let budget = args.iter().skip_while(|a| *a != "--timeout").nth(1).cloned().unwrap_or_default();
+        fs::write(format!("{}.timeout", log_path.display()), budget).unwrap();
+    }
 
     if args == ["--help"] {
         println!("JLCEDA Pro 4.1.123.e61f456f");
@@ -597,6 +605,9 @@ fn main() {
         apply_reads, 2,
         "jlceda_apply_changes must reuse reopen readback (2 total reads: 1 before + 1 after), got {apply_reads}"
     );
+    // One change: 30 s for the fixed part, 2 s for the change, less the 2 s the CLI keeps.
+    let budget = std::fs::read_to_string(root.join("calls.log.timeout"))?;
+    assert_eq!(budget, "30000", "edit budget does not grow with the batch");
 
     // 6. jlceda_apply_changes on partial write failure must return structured unknown_outcome + observation provenance!
     std::fs::write(&state_file, "partial")?;

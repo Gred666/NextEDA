@@ -1,4 +1,4 @@
-const name = __CLI__.args.name;
+const name = __NEXTEDA_ARGS__.name;
 if (!eda.sys_Environment.isHalfOfflineMode()) throw Error("expected local project mode");
 const id = await eda.dmt_Project.createProject(name, name);
 if (!id || !await eda.dmt_Project.openProject(id) || !await eda.dmt_Project.waitForReady(id, 8000)) {

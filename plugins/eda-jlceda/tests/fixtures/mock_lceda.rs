@@ -80,6 +80,11 @@ fn main() {
     if args.first().map(String::as_str) == Some("invoke") {
         let file = &args[args.iter().position(|a| a == "--code-file").unwrap() + 1];
         let code = fs::read_to_string(file).unwrap_or_default();
+        // Arguments ride in the code file; the command line would cap them near 32 KB.
+        if args.iter().any(|a| a == "--args") || !code.starts_with("const __NEXTEDA_ARGS__ = JSON.parse(\"") {
+            println!(r#"{{"ok":false,"error":{{"code":"INVALID_ARGS","message":"arguments not in the code file"}}}}"#);
+            std::process::exit(1);
+        }
         action = if code.contains("parentBoardName") {
             "target"
         } else if code.contains("getStackup") {

@@ -1,4 +1,4 @@
-const args = __CLI__.args;
+const args = __NEXTEDA_ARGS__;
 const editorVer = eda.sys_Environment.getEditorCurrentVersion();
 if (typeof args.expectedVersion !== "string" || !args.expectedVersion ||
     (editorVer !== args.expectedVersion && editorVer !== args.expectedBuild) ||

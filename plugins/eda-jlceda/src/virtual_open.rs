@@ -10,7 +10,7 @@ const api = eda.dmt_SourceProject;
 if (typeof api?.virtualOpenProject !== 'function' || typeof api?.closeVirtualProject !== 'function') {
   throw Error('missing virtual project lifecycle');
 }
-const options = {cPath:__CLI__.args.path};
+const options = {cPath:__NEXTEDA_ARGS__.path};
 const start = Date.now();
 let opened;
 try {

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
-const read = new AsyncFunction('eda', '__CLI__', readFileSync(join(__dirname,
+const read = new AsyncFunction('eda', '__NEXTEDA_ARGS__', readFileSync(join(__dirname,
   '../templates/v1/common.js'), 'utf8') + '\nreturn await schematic();');
 
 const name = 'resistor.1';
@@ -38,7 +38,7 @@ function fixture() {
       },
     },
   };
-  const run = async () => (await read(editor, {args:{target:{projectId:'p',page:'sheet'}}})).singleUnits;
+  const run = async () => (await read(editor, {target:{projectId:'p',page:'sheet'}})).singleUnits;
   return {data, run, editor};
 }
 
@@ -95,7 +95,7 @@ test('a project library exception is not an empty result or an invitation to que
 });
 
 test('target.js accepts drift-compatible expectedVersion and rejects mismatched or truncated versions', async () => {
-  const targetFn = new AsyncFunction('eda', '__CLI__', readFileSync(join(__dirname,
+  const targetFn = new AsyncFunction('eda', '__NEXTEDA_ARGS__', readFileSync(join(__dirname,
     '../templates/v1/target.js'), 'utf8'));
   const makeEditor = (ver) => ({
     sys_Environment: {
@@ -117,25 +117,23 @@ test('target.js accepts drift-compatible expectedVersion and rejects mismatched 
     },
   });
 
-  const ok = await targetFn(makeEditor('4.1.124'), {
-    args: { name: 'board', board: 'Board1', expectedVersion: '4.1.124', expectedBuild: '4.1.124.compat01' },
-  });
+  const ok = await targetFn(makeEditor('4.1.124'),
+    { name: 'board', board: 'Board1', expectedVersion: '4.1.124', expectedBuild: '4.1.124.compat01' });
   assert.equal(ok.projectId, 'proj-1');
 
   await assert.rejects(
-    targetFn(makeEditor('4.1.12'), {
-      args: { name: 'board', board: 'Board1', expectedVersion: '4.1.123', expectedBuild: '4.1.123.e61f456f' },
-    }),
+    targetFn(makeEditor('4.1.12'),
+      { name: 'board', board: 'Board1', expectedVersion: '4.1.123', expectedBuild: '4.1.123.e61f456f' }),
     /editor build or mode changed/
   );
   await assert.rejects(
-    targetFn(makeEditor('4.1.123'), { args: { name: 'board', board: 'Board1' } }),
+    targetFn(makeEditor('4.1.123'), { name: 'board', board: 'Board1' }),
     /editor build or mode changed/
   );
 });
 
 test('render.js switches tabs with openDoc without running full schematic/pcb inventories', async () => {
-  const renderFn = new AsyncFunction('eda', '__CLI__', 'FileReader',
+  const renderFn = new AsyncFunction('eda', '__NEXTEDA_ARGS__', 'FileReader',
     readFileSync(join(__dirname, '../templates/v1/common.js'), 'utf8') + '\n' +
     readFileSync(join(__dirname, '../templates/v1/render.js'), 'utf8'));
   const opened = [];
@@ -162,9 +160,9 @@ test('render.js switches tabs with openDoc without running full schematic/pcb in
       getPdfFile: async () => ({ name: 'pcb-pdf.pdf', size: 8, bytes: '%PDF-1.4' }),
     },
   };
-  const out = await renderFn(editor, {
-    args: { target: { projectId: 'p', schematicName: 'S', pageName: 'P', page: 'page-1', pcb: 'pcb-1' } },
-  }, FakeFileReader);
+  const out = await renderFn(editor,
+    { target: { projectId: 'p', schematicName: 'S', pageName: 'P', page: 'page-1', pcb: 'pcb-1' } },
+    FakeFileReader);
   assert.deepEqual(opened, ['page-1', 'pcb-1']);
   assert.equal(out.schematicSvg.size, 11);
   assert.equal(out.schematicPng.size, 8);
@@ -172,7 +170,7 @@ test('render.js switches tabs with openDoc without running full schematic/pcb in
 });
 
 test('render.js reports why the optional PCB PDF is missing instead of dropping the error', async () => {
-  const renderFn = new AsyncFunction('eda', '__CLI__', 'FileReader',
+  const renderFn = new AsyncFunction('eda', '__NEXTEDA_ARGS__', 'FileReader',
     readFileSync(join(__dirname, '../templates/v1/common.js'), 'utf8') + '\n' +
     readFileSync(join(__dirname, '../templates/v1/render.js'), 'utf8'));
   class FakeFileReader {
@@ -191,7 +189,7 @@ test('render.js reports why the optional PCB PDF is missing instead of dropping 
     },
     pcb_ManufactureData: { getPdfFile },
   });
-  const cli = { args: { target: { projectId: 'p', schematicName: 'S', pageName: 'P', page: 'page-1', pcb: 'pcb-1' } } };
+  const cli = { target: { projectId: 'p', schematicName: 'S', pageName: 'P', page: 'page-1', pcb: 'pcb-1' } };
   const thrown = await renderFn(editor(async () => { throw Error('pdf engine busy'); }), cli, FakeFileReader);
   assert.equal(thrown.pcbPdf, null);
   assert.match(thrown.pcbPdfError, /pdf engine busy/);
