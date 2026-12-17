@@ -136,3 +136,19 @@ e2e 在保存设置后立刻断言状态文字是「助手就绪」，断言在 
 ## 按帧合并的消息队列里，崩溃之后还有滞后的事件（2026-12-16）
 
 Worker 崩溃的状态走 IPC，消息走端口并按帧合并，两条路没有先后保证：崩溃把在跑的一轮标成失败后，队列里还没交出的事件才到。原来的 reducer 见到事件就把 `activeTurnId` 设回这一轮，停止钮又出现且再也没有结局（「在跑的一轮遇到 Worker 崩溃」连跑 10 次碰上 2 次）。做法：这一轮已经有结局（不是 `streaming`）时，滞后的事件直接丢；`chat-state.test.ts` 有一条。
+
+## Playwright 点不到系统的选文件夹对话框，在主进程里替换它（2026-12-17）
+
+`dialog.showOpenDialog` 弹的是系统窗口，Playwright 看不见。e2e 用 `app.evaluate(({ dialog }, dir) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] }) }, 项目目录)` 在主进程里换掉它，其余（IPC、项目存储、换 Worker）都是真的。
+
+## 一轮在收尾时按回车发不出去，e2e 要先等停止钮消失（2026-12-17）
+
+对话栏在上一轮没结束时不接新的输入。「同意」之后宿主的结果回到模型、模型再说最后一句，这一段还在流式；测试紧接着 `fill` 加回车，回车被吞掉，随后上一轮的结尾文字出现，又把「等结果出现」的断言骗过去。做法：发下一句之前先断言停止钮数量为 0；统计「结果出现了几次」时，计数要在发送前取。另外，需要用户回答决策卡的那一轮，在回答之前不会有结果，不能用「等结果」当这一步的收尾，要先等卡、点了再等。
+
+## 拿 node 冒充宿主程序，可以测「宿主连不上」（2026-12-17）
+
+`NEXTEDA_HOST_BIN` 指到 `process.execPath`：Worker 以 `node mcp --project …` 启动，node 把 `mcp` 当脚本名，找不到就立刻退出，MCP 握手等不到回应，连接按失败处理（`e2e/host-failure.spec.ts`）。不需要真宿主，所以这条不会因为没编宿主而跳过。
+
+## 宿主程序要先编出来，CI 的桌面作业才能跑真宿主的用例（2026-12-17）
+
+`e2e/host.spec.ts` 找 `target/debug/nexteda-host(.exe)`，没有就整个文件跳过，本机没编宿主的人不会看到失败，但也没有覆盖。`ci-desktop` 的 Windows 作业在跑 Playwright 之前 `cargo build --locked -p nexteda-host`，路径触发也加了 `crates/host/**`。

@@ -9,8 +9,8 @@ interface ProjectFile {
   trusted?: string[];
 }
 
-/** Windows 的路径不分大小写；同一个目录写法不同（盘符大小写、末尾斜杠）算同一个 */
-const key = (dir: string) => (process.platform === "win32" ? resolve(dir).toLowerCase() : resolve(dir));
+/** 信任记录的键。目录存进来时已经 resolve 过（去掉末尾斜杠）；Windows 的路径不分大小写，盘符、目录名的大小写写法不同算同一个 */
+const key = (dir: string) => (process.platform === "win32" ? dir.toLowerCase() : dir);
 
 export class ProjectStore {
   private file: ProjectFile | undefined;

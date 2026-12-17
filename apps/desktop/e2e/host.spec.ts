@@ -110,6 +110,7 @@ test("打开项目：默认只读，宿主以只读连上；写工具被拦；�
 
   // 只读：读类工具能用，写类工具被拦
   await tool(page, "工具 workspace_status {}");
+  await expect(log(page)).toContainText('"mode":"readonly"'); // 宿主本身是以只读模式启动的，不只是运行时拦着
   await tool(page, `工具 workspace_create_workcopy {"runId":"r0","scope":"hardware/board1"}`);
   await expect(log(page)).toContainText("已拦截 workspace_create_workcopy");
 
@@ -134,7 +135,12 @@ test("打开项目：默认只读，宿主以只读连上；写工具被拦；�
   expect(readFileSync(join(project, "hardware", "board1", "board.txt"), "utf8")).toBe("rev1\n"); // 还没同意，没写
   await shot(page, "decision-card");
 
-  await card.getByRole("button", { name: "同意" }).click();
+  // 页面重载：没回答的卡在 Worker 那边还开着，重连后重新出现，照样能回答
+  await page.reload();
+  const again = log(page).getByRole("region", { name: /写入原生 EDA 工程/ });
+  await expect(again).toBeVisible();
+  await expect(again).toContainText("board.txt");
+  await again.getByRole("button", { name: "同意" }).click();
   await expect(log(page)).toContainText("你同意了");
   await expect
     .poll(() => readFileSync(join(project, "hardware", "board1", "board.txt"), "utf8"))

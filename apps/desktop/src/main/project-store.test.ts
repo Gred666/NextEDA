@@ -37,6 +37,23 @@ describe("ProjectStore", () => {
     expect((await store.open(join(dir, "a"))).trusted).toBe(true);
   });
 
+  it("信任互不覆盖：信任了 b 以后 a 的信任还在", async () => {
+    const store = new ProjectStore(dir);
+    await store.open(join(dir, "a"));
+    await store.setTrusted(true);
+    await store.open(join(dir, "b"));
+    await store.setTrusted(true);
+    expect((await store.open(join(dir, "a"))).trusted).toBe(true);
+    expect((await store.open(join(dir, "b"))).trusted).toBe(true);
+  });
+
+  it.skipIf(process.platform !== "win32")("Windows：大小写不同的写法算同一个目录", async () => {
+    const store = new ProjectStore(dir);
+    await store.open(join(dir, "Proj"));
+    await store.setTrusted(true);
+    expect((await store.open(join(dir, "PROJ"))).trusted).toBe(true);
+  });
+
   it("同一个目录的不同写法（末尾斜杠）算同一个", async () => {
     const store = new ProjectStore(dir);
     await store.open(join(dir, "a"));
@@ -55,8 +72,10 @@ describe("ProjectStore", () => {
   it("文件损坏或字段类型不对时当没有，不抛错", async () => {
     writeFileSync(join(dir, "project.json"), "{坏的");
     expect(await new ProjectStore(dir).get()).toEqual({ dir: null, trusted: false });
-    writeFileSync(join(dir, "project.json"), JSON.stringify({ dir: 5, trusted: "x" }));
+    writeFileSync(join(dir, "project.json"), JSON.stringify({ dir: 5, trusted: 5 }));
     expect(await new ProjectStore(dir).get()).toEqual({ dir: null, trusted: false });
+    writeFileSync(join(dir, "project.json"), JSON.stringify({ dir: join(dir, "a"), trusted: 5 }));
+    expect(await new ProjectStore(dir).get()).toEqual({ dir: join(dir, "a"), trusted: false });
   });
 
   it("只写 project.json，不留临时文件", async () => {
