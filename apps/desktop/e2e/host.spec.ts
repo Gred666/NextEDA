@@ -16,6 +16,9 @@ const HOST_BIN =
 
 test.skip(!existsSync(HOST_BIN), `没有宿主程序 ${HOST_BIN}：先 cargo build -p nexteda-host`);
 
+test.setTimeout(90_000); // 冷启动的宿主和 Defender 扫描在 CI 上要几秒
+test.use({ actionTimeout: 15_000 });
+const apps = new Set<ElectronApplication>();
 let gateway: Gateway;
 let userData: string;
 let project: string;
@@ -28,7 +31,27 @@ test.beforeEach(async () => {
   writeFileSync(join(project, "project.md"), "# 测试板\n");
   writeFileSync(join(project, "hardware", "board1", "board.txt"), "rev1\n");
 });
-test.afterEach(async () => {
+// biome-ignore lint/correctness/noEmptyPattern: Playwright 要求钩子的第一个参数是对象解构
+test.afterEach(async ({}, testInfo) => {
+  // 失败了把对话栏里的文字打到日志里：CI 上看不到界面，靠它判断卡在哪一步
+  if (testInfo.status !== testInfo.expectedStatus) {
+    for (const app of apps) {
+      const text = await app
+        .windows()[0]
+        ?.getByRole("complementary", { name: "主程团队对话" })
+        .textContent({ timeout: 2000 })
+        .catch(() => null);
+      const bar = await app
+        .windows()[0]
+        ?.getByRole("banner")
+        .textContent({ timeout: 2000 })
+        .catch(() => null);
+      console.log(`[${testInfo.title}] 顶栏：${bar}\n对话栏：${text}`);
+    }
+  }
+  // 测试中途失败时应用还开着，先关掉，免得清理目录时被占住
+  for (const app of apps) await app.close().catch(() => {});
+  apps.clear();
   await gateway.close();
   await rm(userData, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   await rm(project, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
@@ -49,6 +72,7 @@ async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
     cwd: join(__dirname, ".."),
     env,
   });
+  apps.add(app);
   const page = await app.firstWindow();
   if (SHOTS) {
     mkdirSync(SHOTS, { recursive: true });
