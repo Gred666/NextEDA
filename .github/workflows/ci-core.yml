@@ -50,7 +50,7 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - name: Engine tests and NextEDA regression tests
-        run: node --test "plugins/review-schematic/tests/*.test.mjs" "plugins/review-schematic/tools/*.test.mjs"
+        run: node --test "plugins/review-schematic/tests/*.test.mjs" "plugins/review-schematic/tools/*.test.mjs" "plugins/review-schematic/mcp/*.test.mjs"
       - name: Upstream plus patches equals the files on disk (offline chain check)
         run: node plugins/review-schematic/tools/verify-upstream.mjs
 

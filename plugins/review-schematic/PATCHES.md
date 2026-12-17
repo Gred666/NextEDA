@@ -6,6 +6,7 @@
 - 补丁：`patches/NNNN-*.patch`，`git diff --full-index` 生成，按编号依次 `git apply`。
 - 被补丁改过的文件，顶部有一行 `Modified by NextEDA ...`（`references/*.json` 里是 `nexteda.modified` 一项），用来满足 Apache-2.0 §4(b)。
 - 补丁里新增的 `tests/*.test.mjs` 与 `tests/helpers.mjs` 是回归测试，上游没有。
+- 本仓库自己写的文件放在 `mcp/`（MCP 入口及其测试）、`tools/`、`patches/`，以及 `NOTICE`、`PATCHES.md`、`UPSTREAM.json`、`nexteda-plugin.json`；`tools/verify-upstream.mjs` 不要求它们能由上游加补丁得出。
 
 ## 已并入上游的四项修复
 
@@ -32,6 +33,7 @@ D 是我们自己的校准取舍，其余是本仓库的形态需要，均不提
 | 0004 | D：R013 加 LED 驱动芯片名单 | 4 层板是 16×16 LED 矩阵，256 颗 LED 的行列线接在 2 颗 HT16K33 上，扫描与限流在芯片内，本来就不串电阻。上游报 256 条 P1 全是误报。名单内芯片驱动的 LED 不报 P1，改为每颗驱动芯片一条待确认问题，不静默放过。名单是原型，**没有逐项对照数据手册**。名单外的芯片、只共用电源脚的芯片仍按上游报 P1。这是严重度校准，不是 bug，不提上游 |
 | 0005 | 报告首部写明证据来源与「规则通过不等于整机可用」；`report.json` 的每条发现带 `evidenceSource` | 方案 3.5：规则与 DRC 的发现是 `tool`，模型判断是 `inference`，其余 `unverified`。规则通过只表示网表层面没有触发已知模式。中英文各一份，HTML 无外链有测试 |
 | 0006 | 召回样例与「无证据的 AI 结论被拒收」测试 | 只加测试。LED 直跨电源、GPIO 直驱 LED、缺 I2C 上拉、同一料号两种阻值、USB-C CC 缺下拉都仍报 P1，正样例不报 |
+| 0007 | `review.mjs` 导出 `commandRun`、`normalizeOpts`、`CliError`；设了 `globalThis.__nextedaReviewEmbedded` 时不跑命令行 `main()` | 宿主经 MCP 调用引擎（`mcp/server.mjs`）。`--permission` 下不给起子进程的权限，所以入口在同一进程里调用上游的流水线，而不是另起 `review.mjs`；上游模块一导入就跑 `main()` 并往 stdout 打印，会混进 MCP 消息。命令行行为不变，111 项原有测试照过 |
 
 ### 与上一版（基于 `9158d0e`）的差别
 

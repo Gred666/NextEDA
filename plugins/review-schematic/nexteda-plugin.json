@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "kind": "process",
   "license": "Apache-2.0",
-  "entry": "scripts/review.mjs",
+  "entry": "mcp/server.mjs",
   "files": [
     "LICENSE",
     "NOTICE",
@@ -13,12 +13,15 @@
     "UPSTREAM.json",
     "assets/report.css",
     "assets/report.js",
+    "mcp/server.mjs",
+    "mcp/server.test.mjs",
     "patches/0001-repair-upstream-test-syntax.patch",
     "patches/0002-remove-bridge-cli-live-collectors.patch",
     "patches/0003-engine-version-constant.patch",
     "patches/0004-r013-led-driver-open-question.patch",
     "patches/0005-report-evidence-sources-header.patch",
     "patches/0006-recall-samples.patch",
+    "patches/0007-embeddable-pipeline.patch",
     "references/messages.en.json",
     "references/messages.zh.json",
     "scripts/bom-check.mjs",
@@ -43,7 +46,7 @@
     "tools/verify-upstream.mjs",
     "tools/verify.test.mjs"
   ],
-  "contentSha256": "e3aa3836bf1b989690396be168893cd5df53418f790391a3bcb65fc0a1dd2f4b",
+  "contentSha256": "5c8592ff527f96fde05ddfcc4d92e0163169198f6385be4af8414df87013f8c9",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",

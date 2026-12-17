@@ -459,7 +459,11 @@ async function main() {
   throw new CliError(`未知命令: ${command}\n${usage()}`, 1);
 }
 
-main().then(code => {
+// NextEDA: mcp/server.mjs runs this pipeline in its own process and sets the flag before importing
+// this module, so the CLI does not run and print onto the MCP stdout.
+export { commandRun, normalizeOpts, CliError };
+
+if (!globalThis.__nextedaReviewEmbedded) main().then(code => {
   process.exitCode = code || 0;
 }).catch(err => {
   const code = err instanceof CliError ? err.code : (err?.code || 1);
