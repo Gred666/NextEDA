@@ -7,10 +7,24 @@ import type { DecisionRequest, ServerMessage, TranscriptEntry, TurnEvent } from 
 /** 主程的角色名；子 Agent 的文字是它们的内部工作，不进主对话 */
 const LEAD_ROLE = "lead";
 
+/** 工具调用的结果：运行时没有「工具结果」事件，Worker 从历史里取（agent-worker.ts） */
+export interface ToolOutcome {
+  name: string;
+  isError: boolean;
+  text: string;
+}
+
 export interface SessionAgent {
   runTurn(text: string, images: [], options: { signal: AbortSignal }): Promise<unknown>;
   transcript(): TranscriptEntry[];
+  /** 自上次取以来历史里新出现的工具结果，按出现顺序 */
+  drainToolOutcomes?(): ToolOutcome[];
 }
+
+/** 参数和结果文字发给界面前的上限，再长的在详情里也只显示开头 */
+export const MAX_TOOL_TEXT_CHARS = 4000;
+const clip = (text: string) =>
+  text.length > MAX_TOOL_TEXT_CHARS ? `${text.slice(0, MAX_TOOL_TEXT_CHARS)}…` : text;
 
 export type SendToClients = (message: ServerMessage) => void;
 
@@ -24,6 +38,9 @@ export class AgentSession {
     { request: DecisionRequest; resolve: (a: DecisionAnswer) => void }
   >();
   private decisionSeq = 0;
+  /** 这一轮里已经发出、还没等到结果的工具调用 */
+  private unresolved: { callId: number; name: string }[] = [];
+  private callSeq = 0;
 
   /** `makeAgent` 拿到事件回调，由它交给运行时的 `onEvent` */
   constructor(
@@ -111,10 +128,14 @@ export class AgentSession {
     }
     const abort = new AbortController();
     this.turn = { id: turnId, abort };
+    this.unresolved = [];
+    this.callSeq = 0;
     try {
       await this.agent.runTurn(input, [], { signal: abort.signal });
+      this.sendToolOutcomes(turnId);
       this.send({ type: "turn/end", turnId, outcome: "done" });
     } catch (err) {
+      this.sendToolOutcomes(turnId);
       if (abort.signal.aborted) {
         this.send({ type: "turn/end", turnId, outcome: "aborted" });
       } else {
@@ -135,8 +156,51 @@ export class AgentSession {
 
   private onAgentEvent(event: AgentEvent): void {
     const turnId = this.turn?.id;
-    const mapped = turnId ? toTurnEvent(event) : undefined;
-    if (turnId && mapped) this.send({ type: "turn/event", turnId, event: mapped });
+    if (!turnId) return;
+    if (event.type === "tool_called" || event.type === "tool_blocked") {
+      const callId = this.callSeq++;
+      this.unresolved.push({ callId, name: event.name });
+      const args = "args" in event ? event.args : undefined;
+      const input = args ? JSON.stringify(args, null, 2) : "";
+      // 参数里出现了密钥：文字抹掉，对象不发（对象不能原样抹），界面退回只写动作名
+      const sendable = input.length <= MAX_TOOL_TEXT_CHARS && this.redact(input) === input;
+      this.send({
+        type: "turn/event",
+        turnId,
+        event: {
+          kind: "tool",
+          callId,
+          name: event.name,
+          input: this.redact(clip(input)),
+          ...(args && sendable ? { args } : {}),
+          ...(event.type === "tool_blocked" ? { blocked: event.reason } : {}),
+        },
+      });
+      return;
+    }
+    // 新一步开始前，上一步的工具结果已经进了历史：先把它们发出去，界面上调用和结果就是挨着的
+    if (event.type === "turn_started") this.sendToolOutcomes(turnId);
+    const mapped = toTurnEvent(event);
+    if (mapped) this.send({ type: "turn/event", turnId, event: mapped });
+  }
+
+  private sendToolOutcomes(turnId: string): void {
+    for (const outcome of this.agent.drainToolOutcomes?.() ?? []) {
+      const at = this.unresolved.findIndex((c) => c.name === outcome.name);
+      if (at < 0) continue;
+      const [call] = this.unresolved.splice(at, 1);
+      if (!call) continue;
+      this.send({
+        type: "turn/event",
+        turnId,
+        event: {
+          kind: "tool_result",
+          callId: call.callId,
+          isError: outcome.isError,
+          text: this.redact(clip(outcome.text)),
+        },
+      });
+    }
   }
 }
 
@@ -146,10 +210,6 @@ export function toTurnEvent(event: AgentEvent): TurnEvent | undefined {
       return event.role === LEAD_ROLE ? { kind: "text", text: event.text } : undefined;
     case "thinking_delta":
       return event.role === LEAD_ROLE ? { kind: "thinking", text: event.text } : undefined;
-    case "tool_called":
-      return { kind: "tool", name: event.name };
-    case "tool_blocked":
-      return { kind: "tool", name: event.name, blocked: event.reason };
     case "usage":
       return { kind: "usage", inputTokens: event.usage.inputTokens, outputTokens: event.usage.outputTokens };
     case "doom_loop_tripped":
@@ -182,4 +242,37 @@ export function transcriptOf(
     if (text) entries.push({ role: message.role, text });
   }
   return entries;
+}
+
+type HistoryMessage = {
+  role: "user" | "assistant";
+  blocks: readonly {
+    type: string;
+    name?: string;
+    is_error?: boolean;
+    blocks?: readonly { type: string; text?: string }[];
+  }[];
+};
+
+/** 在历史上往前走：每次取出游标之后新出现的工具结果块。压缩会让历史变短，游标跟着收回 */
+export class ToolOutcomeCursor {
+  constructor(private at: number) {}
+
+  drain(history: readonly HistoryMessage[]): ToolOutcome[] {
+    if (this.at > history.length) this.at = history.length;
+    const out: ToolOutcome[] = [];
+    for (; this.at < history.length; this.at++) {
+      const message = history[this.at];
+      if (message?.role !== "user") continue;
+      for (const block of message.blocks) {
+        if (block.type !== "tool_result") continue;
+        const text = (block.blocks ?? [])
+          .filter((b) => b.type === "text" && typeof b.text === "string")
+          .map((b) => b.text)
+          .join("\n");
+        out.push({ name: block.name ?? "", isError: block.is_error === true, text });
+      }
+    }
+    return out;
+  }
 }

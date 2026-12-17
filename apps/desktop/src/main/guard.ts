@@ -31,6 +31,16 @@ export function fields<K extends string>(value: unknown, keys: readonly K[]): Re
   return Object.fromEntries(keys.map((k) => [k, record[k]])) as Record<K, string>;
 }
 
+/** 要交给系统浏览器的链接：只放行 http(s)，带用户名密码的不放（钓鱼写法 `https://官网@恶意站`），其余返回 undefined */
+export function externalUrl(value: unknown): string | undefined {
+  if (!isText(value) || value.length > 2048 || !URL.canParse(value)) return undefined;
+  const url = new URL(value);
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username !== "" || url.password !== "") {
+    return undefined;
+  }
+  return url.href;
+}
+
 /** 一轮开始的请求格式没问题但内容不能收：要回一句原因，渲染层才不会一直等 `turn/end` */
 export interface RejectedTurn {
   type: "turn/rejected";

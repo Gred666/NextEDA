@@ -1,0 +1,53 @@
+import { chevronRight } from "../icon/glyphs";
+import { Icon } from "../icon/Icon";
+import { Mark } from "../Mark";
+import styles from "./Chat.module.css";
+import type { AgentPart } from "./chat-state";
+import { summarizeTool } from "./tool-summary";
+
+/**
+ * 一次工具调用：一句话说做了什么、对哪个文件、结果如何；点开看参数和结果的原文。
+ * 用原生 `<details>`（WAI-ARIA 的 disclosure 模式）：键盘、读屏都是现成的。
+ */
+export function ToolCall({ tool }: { tool: Extract<AgentPart, { type: "tool" }> }) {
+  const { action, outcome, state } = summarizeTool(tool);
+  const hasDetail = tool.input.trim() !== "" || tool.result !== undefined;
+  const head = (
+    <>
+      <span className={styles.chevron}>
+        <Icon glyph={chevronRight} size={20} decorative />
+      </span>
+      <span className={styles.toolAction}>{action}</span>
+      {state === "running" && <Mark kind="progress" />}
+      {(state === "failed" || state === "blocked") && <Mark kind="fail" />}
+      {outcome && <span className={styles.toolOutcome}>{outcome}</span>}
+    </>
+  );
+  // 没有可看的详情（参数是空的、结果还没回来）就不做成可展开的
+  if (!hasDetail) return <p className={`${styles.line} ${styles.toolHead}`}>{head}</p>;
+  return (
+    <details className={styles.tool}>
+      <summary className={`${styles.line} ${styles.toolHead}`}>{head}</summary>
+      <div className={styles.toolDetail}>
+        {tool.input.trim() !== "" && tool.input.trim() !== "{}" && (
+          <>
+            <span className={styles.detailLabel}>参数</span>
+            <pre className={styles.detailBody}>{tool.input}</pre>
+          </>
+        )}
+        {tool.blocked && (
+          <>
+            <span className={styles.detailLabel}>拦截原因</span>
+            <pre className={styles.detailBody}>{tool.blocked}</pre>
+          </>
+        )}
+        {tool.result && (
+          <>
+            <span className={styles.detailLabel}>{tool.result.isError ? "错误" : "结果"}</span>
+            <pre className={styles.detailBody}>{tool.result.text || "（没有内容）"}</pre>
+          </>
+        )}
+      </div>
+    </details>
+  );
+}

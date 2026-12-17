@@ -20,7 +20,7 @@ describe("chatReducer", () => {
       { type: "send", turnId: "t1", text: "你好" },
       event("t1", { kind: "text", text: "你" }),
       event("t1", { kind: "text", text: "好" }),
-      event("t1", { kind: "tool", name: "workspace_status" }),
+      event("t1", { kind: "tool", callId: 0, name: "workspace_status", input: "{}", args: {} }),
       event("t1", { kind: "text", text: "完" }),
       end("t1", "done"),
     ]);
@@ -33,13 +33,34 @@ describe("chatReducer", () => {
         thinking: false,
         parts: [
           { type: "text", text: "你好" },
-          { type: "tool", name: "workspace_status" },
+          { type: "tool", callId: 0, name: "workspace_status", input: "{}", args: {} },
           { type: "text", text: "完" },
         ],
       },
     ]);
     expect(s.activeTurnId).toBeNull();
     expect(canSend(s)).toBe(true);
+  });
+
+  it("工具结果按 callId 回到对应的那次调用；已有结果的不被覆盖；对不上的丢掉", () => {
+    const tool = (callId: number) => event("t1", { kind: "tool", callId, name: "n", input: "{}" });
+    const result = (callId: number, text: string, isError = false) =>
+      event("t1", { kind: "tool_result", callId, isError, text });
+    const s = run([
+      ready,
+      { type: "send", turnId: "t1", text: "a" },
+      tool(0),
+      tool(1),
+      result(1, "第二个"),
+      result(0, "第一个", true),
+      result(0, "重复"),
+      result(9, "没人要"),
+    ]);
+    const parts = (s.items[1] as { parts: { callId: number; result?: unknown }[] }).parts;
+    expect(parts.map((p) => [p.callId, p.result])).toEqual([
+      [0, { isError: true, text: "第一个" }],
+      [1, { isError: false, text: "第二个" }],
+    ]);
   });
 
   it("有一轮在跑时不能再发；Worker 没就绪也不能发", () => {

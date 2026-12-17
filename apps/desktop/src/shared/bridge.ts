@@ -4,6 +4,7 @@ import type { SaveResult, SettingsUpdate, SettingsView } from "./settings";
 
 // 预加载暴露给渲染层的全部接口。渲染层碰不到 Node 和子进程，只能经这里问主进程。
 export const APP_INFO_CHANNEL = "app:info";
+export const OPEN_EXTERNAL_CHANNEL = "app:open-external";
 
 export interface AppInfo {
   version: string;
@@ -41,6 +42,8 @@ export interface ProjectBridge {
 
 export interface NextedaBridge {
   appInfo(): Promise<AppInfo>;
+  /** 用系统浏览器打开 http(s) 链接；别的协议主进程不理，返回是否真的打开了 */
+  openExternal(url: string): Promise<boolean>;
   agent: AgentBridge;
   settings: SettingsBridge;
   project: ProjectBridge;

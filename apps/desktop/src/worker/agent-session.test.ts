@@ -1,7 +1,16 @@
 import type { AgentEvent } from "@nexteda/agent-runtime";
 import { describe, expect, it } from "vitest";
 import type { ServerMessage } from "../shared/agent-protocol";
-import { AgentSession, type SessionAgent, secretRedactor, toTurnEvent, transcriptOf } from "./agent-session";
+import {
+  AgentSession,
+  MAX_TOOL_TEXT_CHARS,
+  type SessionAgent,
+  secretRedactor,
+  type ToolOutcome,
+  ToolOutcomeCursor,
+  toTurnEvent,
+  transcriptOf,
+} from "./agent-session";
 
 /** 假 Agent：runTurn 由测试控制何时结束，并能发事件 */
 function setup(
@@ -11,7 +20,10 @@ function setup(
   const sent: ServerMessage[] = [];
   let emit: (e: AgentEvent) => void = () => {};
   const turns: { signal: AbortSignal; finish: () => void; fail: (e: unknown) => void }[] = [];
+  /** 历史里新出现的工具结果：测试往里放，Agent 的 drainToolOutcomes 一次取走 */
+  const outcomes: ToolOutcome[] = [];
   const agent: SessionAgent = {
+    drainToolOutcomes: () => outcomes.splice(0),
     runTurn: (_text, _images, { signal }) =>
       new Promise((resolve, reject) => {
         turns.push({ signal, finish: () => resolve(undefined), fail: reject });
@@ -28,7 +40,7 @@ function setup(
     redact,
     explain,
   );
-  return { session, sent, turns, emit: (e: AgentEvent) => emit(e) };
+  return { session, sent, turns, outcomes, emit: (e: AgentEvent) => emit(e) };
 }
 
 const start = (turnId: string) => ({ type: "turn/start", turnId, input: "你好" });
@@ -44,9 +56,93 @@ describe("AgentSession", () => {
     await tick();
     expect(sent).toEqual([
       { type: "turn/event", turnId: "t1", event: { kind: "text", text: "你" } },
-      { type: "turn/event", turnId: "t1", event: { kind: "tool", name: "workspace_status" } },
+      {
+        type: "turn/event",
+        turnId: "t1",
+        event: { kind: "tool", callId: 0, name: "workspace_status", input: "{}", args: {} },
+      },
       { type: "turn/end", turnId: "t1", outcome: "done" },
     ]);
+  });
+
+  it("工具调用带参数和递增的 callId；结果在下一步开始前、或这一轮结束时按名字对上", async () => {
+    const { session, sent, turns, outcomes, emit } = setup();
+    session.handle(start("t1"));
+    emit({ type: "tool_called", role: "lead", name: "workspace_read_file", args: { path: "a.txt" } });
+    emit({ type: "tool_called", role: "lead", name: "workspace_status", args: {} });
+    outcomes.push(
+      { name: "workspace_status", isError: false, text: "{}" },
+      { name: "workspace_read_file", isError: true, text: "没有这个文件" },
+    );
+    emit({ type: "turn_started", role: "lead", provider: "p", model: "m" }); // 下一步开始，上一步的结果先发出
+    emit({ type: "tool_called", role: "lead", name: "workspace_status", args: {} });
+    outcomes.push({ name: "workspace_status", isError: false, text: "第二次" });
+    turns[0]?.finish(); // 这一轮结束时再取一次
+    await tick();
+    const events = sent.flatMap((m) => (m.type === "turn/event" ? [m.event] : []));
+    expect(events).toEqual([
+      {
+        kind: "tool",
+        callId: 0,
+        name: "workspace_read_file",
+        input: '{\n  "path": "a.txt"\n}',
+        args: { path: "a.txt" },
+      },
+      { kind: "tool", callId: 1, name: "workspace_status", input: "{}", args: {} },
+      { kind: "tool_result", callId: 1, isError: false, text: "{}" },
+      { kind: "tool_result", callId: 0, isError: true, text: "没有这个文件" },
+      { kind: "tool", callId: 2, name: "workspace_status", input: "{}", args: {} },
+      { kind: "tool_result", callId: 2, isError: false, text: "第二次" },
+    ]);
+  });
+
+  it("被拦下的调用也有 callId，它的错误结果照样对上", async () => {
+    const { session, sent, turns, outcomes, emit } = setup();
+    session.handle(start("t1"));
+    emit({ type: "tool_blocked", role: "lead", name: "exec_project_command", reason: "只读模式" });
+    outcomes.push({ name: "exec_project_command", isError: true, text: "blocked" });
+    turns[0]?.finish();
+    await tick();
+    const events = sent.flatMap((m) => (m.type === "turn/event" ? [m.event] : []));
+    expect(events).toEqual([
+      { kind: "tool", callId: 0, name: "exec_project_command", input: "", blocked: "只读模式" },
+      { kind: "tool_result", callId: 0, isError: true, text: "blocked" },
+    ]);
+  });
+
+  it("太长的参数和结果截断，参数过长就不发对象；密钥抹掉；对不上的结果丢掉；每轮 callId 从 0 重来", async () => {
+    const { session, sent, turns, outcomes, emit } = setup(
+      secretRedactor({ ANTHROPIC_API_KEY: "sk-ant-12345678" }),
+    );
+    session.handle(start("t1"));
+    emit({
+      type: "tool_called",
+      role: "lead",
+      name: "w",
+      args: { blob: "x".repeat(MAX_TOOL_TEXT_CHARS * 2), key: "sk-ant-12345678" },
+    });
+    outcomes.push(
+      { name: "w", isError: false, text: `${"y".repeat(MAX_TOOL_TEXT_CHARS + 10)}sk-ant-12345678` },
+      { name: "没调用过", isError: false, text: "z" },
+    );
+    turns[0]?.finish();
+    await tick();
+    const [call, result] = sent.flatMap((m) => (m.type === "turn/event" ? [m.event] : []));
+    expect(call).toMatchObject({ kind: "tool", callId: 0 });
+    expect((call as { input: string }).input.length).toBe(MAX_TOOL_TEXT_CHARS + 1);
+    expect(call).not.toHaveProperty("args");
+    expect((result as { text: string }).text.length).toBe(MAX_TOOL_TEXT_CHARS + 1);
+    expect(sent.filter((m) => m.type === "turn/event")).toHaveLength(2);
+    session.handle(start("t2"));
+    emit({ type: "tool_called", role: "lead", name: "w", args: {} });
+    expect(sent.at(-1)).toMatchObject({ turnId: "t2", event: { callId: 0 } });
+  });
+
+  it("参数里的密钥在发出去的文字里被抹掉", async () => {
+    const { session, sent, emit } = setup(secretRedactor({ ANTHROPIC_API_KEY: "sk-ant-12345678" }));
+    session.handle(start("t1"));
+    emit({ type: "tool_called", role: "lead", name: "w", args: { k: "sk-ant-12345678" } });
+    expect(JSON.stringify(sent)).not.toContain("sk-ant-12345678");
   });
 
   it("子 Agent 的文字不进主对话", () => {
@@ -241,5 +337,50 @@ describe("对话文本与密钥抹除", () => {
       SHORT_KEY: "abc",
     });
     expect(redact("key=sk-ant-12345678, abc, C:/bin;C:/other")).toBe("key=[已隐藏], abc, C:/bin;C:/other");
+  });
+});
+
+describe("ToolOutcomeCursor", () => {
+  const result = (name: string, isError = false, text = "t") => ({
+    role: "user" as const,
+    blocks: [{ type: "tool_result", name, is_error: isError, blocks: [{ type: "text", text }] }],
+  });
+  const plain = { role: "user" as const, blocks: [{ type: "text", text: "hi" }] };
+
+  it("只取游标之后新出现的工具结果，按顺序；取过的不再给", () => {
+    const history = [result("old"), plain];
+    const cursor = new ToolOutcomeCursor(history.length); // 恢复的会话里已有的不发
+    expect(cursor.drain(history)).toEqual([]);
+    history.push({ role: "assistant" as never, blocks: [] }, result("a", true, "错"), result("b"));
+    expect(cursor.drain(history)).toEqual([
+      { name: "a", isError: true, text: "错" },
+      { name: "b", isError: false, text: "t" },
+    ]);
+    expect(cursor.drain(history)).toEqual([]);
+  });
+
+  it("一条消息里有多个结果都取；文字块拼起来；历史被压缩变短时游标跟着收回", () => {
+    const cursor = new ToolOutcomeCursor(0);
+    const multi = {
+      role: "user" as const,
+      blocks: [
+        {
+          type: "tool_result",
+          name: "a",
+          blocks: [
+            { type: "text", text: "1" },
+            { type: "text", text: "2" },
+          ],
+        },
+        { type: "tool_result", name: "b", is_error: true, blocks: [] },
+      ],
+    };
+    expect(cursor.drain([multi])).toEqual([
+      { name: "a", isError: false, text: "1\n2" },
+      { name: "b", isError: true, text: "" },
+    ]);
+    const shorter = [plain];
+    expect(cursor.drain(shorter)).toEqual([]);
+    expect(cursor.drain([plain, result("c")])).toEqual([{ name: "c", isError: false, text: "t" }]);
   });
 });

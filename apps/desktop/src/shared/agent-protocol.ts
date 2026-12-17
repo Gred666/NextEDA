@@ -74,7 +74,18 @@ export interface DecisionRequest {
 export type TurnEvent =
   | { kind: "text"; text: string }
   | { kind: "thinking"; text: string }
-  | { kind: "tool"; name: string; blocked?: string }
+  /** 一次工具调用开始（或被拦下）；`callId` 在一轮里递增，结果回来时用它对上 */
+  | {
+      kind: "tool";
+      callId: number;
+      name: string;
+      /** 参数的 JSON 文本，太长会截断 */
+      input: string;
+      /** 参数没被截断时的对象，界面据此写一句话摘要 */
+      args?: Record<string, unknown>;
+      blocked?: string;
+    }
+  | { kind: "tool_result"; callId: number; isError: boolean; text: string }
   | { kind: "usage"; inputTokens: number; outputTokens: number }
   | { kind: "notice"; text: string };
 
