@@ -158,9 +158,17 @@ fn jlceda_mcp_stdio_lists_tools_and_computes_semantic_diff() -> Result<()> {
         "jlceda_export_manufacturing",
         "jlceda_render_visuals",
         "jlceda_diff_snapshots",
+        "jlceda_search_parts",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
+    // The editor asks the online catalog; nothing is written.
+    let search_tool = tools
+        .iter()
+        .find(|t| t["name"] == "jlceda_search_parts")
+        .context("missing jlceda_search_parts")?;
+    assert_eq!(search_tool["annotations"]["readOnlyHint"], true);
+    assert_eq!(search_tool["annotations"]["openWorldHint"], true);
     // jlceda_render_visuals writes files to outputDir, so readOnlyHint must be false.
     let render_tool = tools
         .iter()
@@ -1648,5 +1656,147 @@ fn the_next_server_closes_sessions_left_by_a_dead_one_and_only_those() -> Result
     second.shutdown()?;
     assert_eq!(mock.open_sessions()?, ["s3"]);
     assert_eq!(leases(&temp)?, 1, "the orphan's lease is kept");
+    Ok(())
+}
+
+#[test]
+fn parts_are_searched_without_opening_a_project() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = fixtures::MockCli::build(dir.path(), "4.1.123.e61f456f")?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+    let queries = json!({ "queries": ["SHT40-AD1B-R2", " C6186 "], "limit": 3 });
+    mock.clear_log()?;
+    let found = tool_ok(&mut client, "jlceda_search_parts", queries.clone())?;
+    let results = &found["results"];
+    assert_eq!(results[0]["query"], "SHT40-AD1B-R2", "{found}");
+    assert_eq!(results[0]["parts"][0]["lcsc"], "C2909890");
+    assert_eq!(results[0]["parts"][0]["exactMpn"], true, "case is ignored");
+    assert_eq!(results[1]["query"], "C6186", "queries are trimmed");
+    let [community, exact] = [&results[1]["parts"][0], &results[1]["parts"][1]];
+    assert_eq!(
+        (&community["communityNumber"], &community["exactLcsc"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(
+        (&exact["communityNumber"], &exact["exactLcsc"]),
+        (&json!(false), &json!(true))
+    );
+    // One session, no project: no target script ran.
+    assert_eq!(mock.count("invoke|search")?, 1);
+    assert_eq!(mock.count("invoke|target")?, 0);
+
+    // The library list may still be loading right after the editor starts.
+    mock.set_mode("search_loading_once")?;
+    mock.clear_log()?;
+    tool_ok(&mut client, "jlceda_search_parts", queries.clone())?;
+    assert_eq!(mock.count("invoke|search")?, 2);
+
+    // An answer for other queries, or in another order, is not passed on.
+    mock.set_mode("search_swapped")?;
+    let swapped = client.request(
+        "tools/call",
+        json!({ "name": "jlceda_search_parts", "arguments": queries }),
+    )?;
+    assert_eq!(swapped["result"]["isError"], true, "{swapped}");
+
+    mock.set_mode("")?;
+    let many: Vec<String> = (0..21).map(|i| format!("R{i}")).collect();
+    for bad in [
+        json!({ "queries": [] }),
+        json!({ "queries": many }),
+        json!({ "queries": ["   "] }),
+        json!({ "queries": ["x".repeat(129)] }),
+        json!({ "queries": [1] }),
+        json!({ "queries": ["SHT40"], "limit": 0 }),
+        json!({ "queries": ["SHT40"], "limit": 11 }),
+        json!({ "queries": ["SHT40"], "limit": "3" }),
+        json!({ "queries": ["SHT40"], "page": 2 }),
+        json!({}),
+    ] {
+        mock.clear_log()?;
+        let resp = client.request(
+            "tools/call",
+            json!({ "name": "jlceda_search_parts", "arguments": bad }),
+        )?;
+        assert_eq!(resp["result"]["isError"], true, "{bad}: {resp}");
+        assert_eq!(mock.count("open|")?, 0, "{bad} opened a session");
+    }
+    client.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn a_drifted_search_signature_turns_off_only_part_search() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = fixtures::MockCli::build(dir.path(), "4.1.124.compat01")?;
+    mock.answer_with(|baseline| {
+        baseline["signatures"]["LIB_Device.search"]["params"][0]["required"] = false.into();
+    })?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+    let probe = tool_ok(&mut client, "jlceda_probe", json!({}))?;
+    for (name, state) in [
+        ("core_session", "available"),
+        ("schematic_write", "available"),
+        ("part_search", "degraded"),
+    ] {
+        assert_eq!(
+            probe["capabilities"][name]["state"], state,
+            "{name}: {probe}"
+        );
+    }
+    mock.clear_log()?;
+    let resp = client.request(
+        "tools/call",
+        json!({ "name": "jlceda_search_parts", "arguments": { "queries": ["SHT40"] } }),
+    )?;
+    let result = &resp["result"]["structuredContent"];
+    assert_eq!(resp["result"]["isError"], true, "{resp}");
+    assert_eq!(result["status"], "unsupported", "{resp}");
+    assert!(
+        result["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("part_search is degraded")),
+        "{resp}"
+    );
+    assert_eq!(mock.count("open|")?, 0);
+    client.shutdown()?;
+    Ok(())
+}
+
+/// Opens no project, so it needs no fixture; the parts are the SHT40 board's reference parts.
+#[test]
+#[ignore = "requires official desktop CLI in half-offline mode and the online part catalog"]
+fn live_mcp_searches_the_part_library() -> Result<()> {
+    let mut client = McpClient::spawn()?;
+    client.init()?;
+    let queries = [
+        "SHT40-AD1B-R2",
+        "C6186",
+        "ESP32-C3-WROOM-02-N4",
+        "TPD4E05U06",
+    ];
+    let started = std::time::Instant::now();
+    let found = tool_ok(
+        &mut client,
+        "jlceda_search_parts",
+        json!({ "queries": queries, "limit": 5 }),
+    )?;
+    eprintln!(
+        "search {} queries: {:.1} s",
+        queries.len(),
+        started.elapsed().as_secs_f64()
+    );
+    eprintln!("{}", serde_json::to_string_pretty(&found["results"])?);
+    let has = |i: usize, key: &str, lcsc: &str| {
+        found["results"][i]["parts"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(|p| p["lcsc"] == lcsc && p[key] == true))
+    };
+    assert!(has(0, "exactMpn", "C2909890"), "{found}");
+    assert!(has(1, "exactLcsc", "C6186"), "{found}");
+    assert!(has(2, "exactMpn", "C2934560"), "{found}");
+    client.shutdown()?;
     Ok(())
 }

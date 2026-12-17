@@ -14,9 +14,10 @@
     "templates/v1/edit.js",
     "templates/v1/export.js",
     "templates/v1/render.js",
+    "templates/v1/search.js",
     "templates/v1/target.js"
   ],
-  "contentSha256": "7ce116c29d74f0e6a81cf36dfd5ec4f7d918a0340e1cffeb80e6334d4f44b620",
+  "contentSha256": "112f63d15da5cf9c00362ee21a0e9f648c7f6143ebf0096b94f171ee2000bee7",
   "permissions": {
     "filesystem": "workcopy-only",
     "output": "run-dir",

@@ -13,6 +13,7 @@ pub(crate) const CHECK_JS: &str = include_str!("../templates/v1/check.js");
 pub(crate) const EDIT_JS: &str = include_str!("../templates/v1/edit.js");
 pub(crate) const EXPORT_JS: &str = include_str!("../templates/v1/export.js");
 pub(crate) const RENDER_JS: &str = include_str!("../templates/v1/render.js");
+pub(crate) const SEARCH_JS: &str = include_str!("../templates/v1/search.js");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,6 +26,8 @@ pub enum Capability {
     SchematicWrite,
     ExportMfg,
     RenderVisuals,
+    /// `search.js`: keyword search of the system part library; opens no project.
+    PartSearch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -38,13 +41,14 @@ pub enum CapabilityState {
 }
 
 impl Capability {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::CoreSession,
         Self::ProjectCreate,
         Self::CheckDesign,
         Self::SchematicWrite,
         Self::ExportMfg,
         Self::RenderVisuals,
+        Self::PartSearch,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -55,6 +59,7 @@ impl Capability {
             Self::SchematicWrite => "schematic_write",
             Self::ExportMfg => "export_mfg",
             Self::RenderVisuals => "render_visuals",
+            Self::PartSearch => "part_search",
         }
     }
 
@@ -67,6 +72,7 @@ impl Capability {
             Self::SchematicWrite => &[EDIT_JS],
             Self::ExportMfg => &[EXPORT_JS],
             Self::RenderVisuals => &[RENDER_JS],
+            Self::PartSearch => &[SEARCH_JS],
         }
     }
 
@@ -86,6 +92,7 @@ impl Capability {
             Self::SchematicWrite => AdapterOperation::Apply,
             Self::ExportMfg => AdapterOperation::Export,
             Self::RenderVisuals => AdapterOperation::Render,
+            Self::PartSearch => AdapterOperation::Read,
         }
     }
 }
