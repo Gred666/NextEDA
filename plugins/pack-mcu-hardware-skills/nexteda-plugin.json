@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "nexteda.pack-mcu-hardware-skills",
+  "name": "小型 MCU 硬件工程技能包与踩坑反例库",
+  "version": "0.1.0",
+  "kind": "pack",
+  "license": "CC-BY-4.0",
+  "files": [
+    "pitfalls/mcu-antipatterns.json",
+    "skills/01-requirements-intake.md",
+    "skills/02-power-and-decoupling.md",
+    "skills/03-i2c-and-sensors.md",
+    "skills/04-usb-c-and-esd.md",
+    "skills/05-clock-and-crystal.md",
+    "skills/06-dfm-smt-jlcpcb.md"
+  ],
+  "contentSha256": "b455a85a232232e6482a88a1354aa0695c72cc588628b1f2dae52e2864fe9d41",
+  "permissions": {
+    "filesystem": "none",
+    "output": "none",
+    "network": "none",
+    "credentials": [],
+    "externalBinary": []
+  },
+  "signature": {
+    "publisher": "official",
+    "status": "unsigned-local"
+  }
+}

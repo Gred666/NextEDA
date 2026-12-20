@@ -90,7 +90,7 @@ python -I testcases/t1-model-adapter/check.py all
 | 目录 | 职责 |
 | --- | --- |
 | `crates/` | Rust 薄工程宿主（`nexteda-host`）与插件 SDK（`nexteda-plugin-sdk`） |
-| `plugins/` | 两层插件：`pack-jlceda-basics`（Layer 1）、`eda-jlceda`（Layer 2）及后续工具插件 |
+| `plugins/` | 两层插件：`pack-jlceda-basics`、`pack-mcu-hardware-skills`（Layer 1）、`eda-jlceda`（Layer 2）及后续工具插件 |
 | `packages/` | TS / Node Agent 编排运行时（`agent-runtime`） |
 | `testcases/` | 验收与回归硬件用例（用例 1–7）及多模型适配样例（T1） |
 | `apps/desktop/` | Electron 桌面工作台（主画布项目交付看板 + 右侧主程对话） |
@@ -107,4 +107,4 @@ python -I testcases/t1-model-adapter/check.py all
 - **插件脚手架模板**：MIT-0
 - **知识包与参考板数据**：CC BY 4.0（使用其生成的硬件设计与制造文件不附带协议或署名义务）
 
-Apache-2.0 全文见根目录 [LICENSE](LICENSE)。知识包（`plugins/pack-jlceda-basics`）在清单里声明 `CC-BY-4.0`；引入的嘉立创审图引擎保留上游的 `LICENSE` 与 `NOTICE`（`plugins/review-schematic/`）；插件脚手架模板尚未提供（#236）。
+Apache-2.0 全文见根目录 [LICENSE](LICENSE)。知识包（`plugins/pack-jlceda-basics`、`plugins/pack-mcu-hardware-skills`）在清单里声明 `CC-BY-4.0`；引入的嘉立创审图引擎保留上游的 `LICENSE` 与 `NOTICE`（`plugins/review-schematic/`）；插件脚手架模板尚未提供（#236）。
