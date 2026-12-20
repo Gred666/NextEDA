@@ -19,6 +19,7 @@ import {
 } from "../shared/agent-protocol";
 import { KEY_ENV } from "../shared/settings";
 import { AgentSession, secretRedactor, transcriptOf } from "./agent-session";
+import { BoardFeed, boardOptions } from "./board";
 import { explainModelError } from "./model-errors";
 
 /** 跨天会话的 id：一个项目目录一份对话 */
@@ -35,6 +36,7 @@ const HOST_CONNECT_TIMEOUT_MS = 10_000;
  * 项目没有信任时宿主以只读模式启动。连不上返回失败原因，不抛错。
  */
 async function connectHost(
+  onResourceUpdated: () => void,
   config: WorkerConfig,
   confirm: (
     request: { tool?: string; message: string },
@@ -53,7 +55,10 @@ async function connectHost(
     // 宿主等人回答的时间（默认 10 分钟）；测试里调短
     if (config.host.reviewTimeoutSecs)
       command.args.push("--review-timeout-secs", String(config.host.reviewTimeoutSecs));
-    const connecting = StdioMcpClient.connect(command, undefined, { onConfirmationRequest: confirm });
+    const connecting = StdioMcpClient.connect(command, undefined, {
+      onConfirmationRequest: confirm,
+      onResourceUpdated,
+    });
     const host = await Promise.race([
       connecting,
       new Promise<never>((_, reject) => {
@@ -81,7 +86,7 @@ async function connectHost(
 async function createSession(
   config: WorkerConfig,
   send: (message: ServerMessage) => void,
-): Promise<{ session: AgentSession; hostStatus: HostStatus }> {
+): Promise<{ session: AgentSession; hostStatus: HostStatus; board: BoardFeed | undefined }> {
   const spec = parseModelSpec(config.model);
   if (!spec)
     throw new Error(`模型写法不对：「${config.model}」，应为 provider/model 或 provider/model#effort`);
@@ -109,6 +114,7 @@ async function createSession(
   });
   // 决策卡：运行时的副作用审批和宿主的确认都经这个会话发给用户
   let session: AgentSession | undefined;
+  let board: BoardFeed | undefined;
   const ask = (
     request: Parameters<AgentSession["requestDecision"]>[0],
     options?: { signal?: AbortSignal },
@@ -117,8 +123,10 @@ async function createSession(
     return session.requestDecision(request, options);
   };
   const policy = new PolicyEngine({ untrustedReadonlyMode: config.readonly, approvalHandler: ask });
-  const { host, status: hostStatus } = await connectHost(config, (r, context) =>
-    policy.confirmHostRequest(r, context),
+  const { host, status: hostStatus } = await connectHost(
+    () => board?.notifyUpdated(),
+    config,
+    (r, context) => policy.confirmHostRequest(r, context),
   );
   // 项目要连宿主却没连上：宿主管的球权和写保护都没了，退回只读，不放开本机命令
   if (config.host && config.projectDir && !host) policy.setUntrustedReadonly(true);
@@ -154,7 +162,12 @@ async function createSession(
     secretRedactor(process.env),
     (err) => explainModelError(err, spec.provider, spec.model),
   );
-  return { session, hostStatus };
+  // 看板：宿主连上了才有数据；不等第一份取完，免得拖慢就绪
+  if (host) {
+    board = new BoardFeed(host, (m) => send({ type: "board", ...m }), boardOptions(config));
+    void board.start();
+  }
+  return { session, hostStatus, board };
 }
 
 async function main(): Promise<void> {
@@ -164,7 +177,7 @@ async function main(): Promise<void> {
   const send = (message: ServerMessage) => {
     for (const port of ports) port.postMessage(message);
   };
-  const { session, hostStatus } = await createSession(config, send);
+  const { session, hostStatus, board } = await createSession(config, send);
 
   parentPort.on("message", (event) => {
     if ((event.data as { type?: unknown } | null)?.type !== "client") return;
@@ -172,10 +185,16 @@ async function main(): Promise<void> {
     if (!port) return;
     ports.add(port);
     port.on("message", (e) => session.handle(e.data));
-    port.on("close", () => ports.delete(port));
+    port.on("close", () => {
+      ports.delete(port);
+      board?.setActive(ports.size > 0);
+    });
     port.start();
     port.postMessage(session.hello());
     for (const pending of session.pendingDecisions()) port.postMessage(pending);
+    const latest = board?.latest();
+    if (latest) port.postMessage({ type: "board", ...latest });
+    board?.setActive(true);
   });
   report({ type: "ready", host: hostStatus });
 }

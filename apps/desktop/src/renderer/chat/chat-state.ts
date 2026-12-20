@@ -1,5 +1,6 @@
 // 对话栏的状态：一个纯函数 reducer，端口来的消息和用户操作都从这里过。不碰 DOM，好单测。
 import type {
+  BoardSnapshot,
   DecisionRequest,
   ServerMessage,
   TranscriptEntry,
@@ -44,6 +45,8 @@ export interface ChatState {
   /** Worker 崩溃过：下一个 hello 要说明对话有没有恢复 */
   restarted: boolean;
   noteSeq: number;
+  /** 看板数据（宿主连上才有）；Worker 不在时清掉，免得看着是旧的 */
+  board: { snapshot: BoardSnapshot | null; error?: string } | null;
 }
 
 export type ChatAction =
@@ -60,6 +63,7 @@ export const initialChatState: ChatState = {
   cancelling: false,
   restarted: false,
   noteSeq: 0,
+  board: null,
 };
 
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
@@ -98,7 +102,9 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
   const hasPending = state.items.some(
     (i) => i.kind === "agent" && i.parts.some((p) => p.type === "decision" && p.state === "pending"),
   );
-  if (worker.phase === "starting" && !state.activeTurnId && !hasPending) return { ...state, worker };
+  // 换进程后宿主状态要重新取，旧看板不能留着当真
+  if (worker.phase === "starting" && !state.activeTurnId && !hasPending)
+    return { ...state, worker, board: null };
   const reason = worker.phase === "crashed" ? worker.reason : "助手进程重新启动了";
   // 进程没了，在跑的一轮不会再有结局：标成失败，原因就是进程退出或换了新进程
   const finished = state.activeTurnId
@@ -122,11 +128,18 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
     activeTurnId: null,
     cancelling: false,
     restarted: worker.phase === "crashed" ? true : state.restarted,
+    board: null,
   };
 }
 
 function onServer(state: ChatState, message: ServerMessage): ChatState {
   if (message.type === "hello") return onHello(state, message.transcript);
+  if (message.type === "board") {
+    return {
+      ...state,
+      board: { snapshot: message.snapshot, ...(message.error ? { error: message.error } : {}) },
+    };
+  }
   if (message.type === "decision/request") return onDecisionRequest(state, message);
   if (message.type === "decision/closed")
     return { ...state, items: setDecision(state.items, message.id, "expired", false) };
