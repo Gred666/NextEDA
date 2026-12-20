@@ -137,3 +137,13 @@ node plugins/review-schematic/scripts/review.mjs run --netlist <design.enet> --b
 | 耗时（含 Node 启动与写出报告，5 次） | | | 0.29 至 0.37 s |
 
 上游 `9484359` 已含 A、B、C、E 四项修复（上游 PR #1 至 #4），所以只剩 R013 的 256 条 LED 驱动芯片误报；本插件的 `lint.json`（发现、待确认问题、覆盖）与基于 `9158d0e` 的上一版逐字节相同。
+
+## 七、制造文件独立对账插件（`ci-core` 的 `mfg-check` 任务，#253）
+
+```powershell
+node --test "plugins/mfg-check/tests/*.test.mjs" "plugins/mfg-check/mcp/*.test.mjs"
+cargo run --locked --quiet -p nexteda-host -- plugins plugins
+```
+
+- CI 在 Ubuntu、Windows 与 Node 24、26 上各跑一次，零第三方依赖（仅 `node:` 内置模块）。
+- 覆盖：ZIP Central Directory 路径穿越/绝对路径/符号链接/重复成员/ZIP 炸弹（含伪造未压缩头）拦截；RS-274X/X2 宏、区域、空铜层与板框闭合度解析；Excellon 公制/英制/LZ/TZ/G85 槽孔；UTF-16LE/UTF-8/GB18030 BOM & CPL 与 PADS 网表；用例 1 零差异基线、用例 5 故障 #3 合法 180° 同步旋转正例（零误报）、7 类注入故障全部拦截、缺失可选字段/未知极性基准降级为 `incomplete` + `unverified`；离线零外链 `report.html` 与证据声明；以及与宿主一致的 `--permission` 跨进程沙箱（Node 26 矩阵实测断言联网被 `ERR_ACCESS_DENIED` 拦截）。

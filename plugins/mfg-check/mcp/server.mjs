@@ -1,0 +1,307 @@
+#!/usr/bin/env node
+// NextEDA MCP stdio server for independent manufacturing cross-check (plugins/mfg-check).
+// Zero-dependency newline-delimited JSON-RPC 2.0 over stdin/stdout, running under `node --permission`.
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import { format } from 'node:util';
+
+export const RUN_DIR_META_KEY = 'io.nexteda/runDir';
+const PROTOCOL_VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'];
+const TOP_FINDINGS = 20;
+
+// Keep stdout strictly for JSON-RPC frames.
+const toStderr = (...args) => process.stderr.write(`${format(...args)}\n`);
+console.log = toStderr;
+console.info = toStderr;
+console.debug = toStderr;
+
+const { inspectPack, crossCheck } = await import('../lib/crosscheck.mjs');
+const { writeReportsToRunDir } = await import('../lib/report.mjs');
+
+export const TOOLS = [
+  {
+    name: 'mfg_inspect_pack',
+    title: 'Inspect manufacturing pack (Gerber, Excellon, BOM, CPL)',
+    description:
+      'Independently parse a Gerber ZIP or directory together with optional BOM CSV, CPL CSV, and PADS netlist without needing a native board snapshot. ' +
+      'Reports layer inventory, outline closure and dimensions, drill summary, and table encodings; writes inspect.json into the host run directory.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        gerberZip: { type: 'string', description: 'Absolute path to Gerber/Excellon ZIP archive.' },
+        gerberDir: { type: 'string', description: 'Absolute path to unpacked Gerber/Excellon directory.' },
+        bomCsv: { type: 'string', description: 'Optional absolute path to BOM CSV (UTF-16LE, UTF-8, or GB18030).' },
+        cplCsv: { type: 'string', description: 'Optional absolute path to CPL pick-and-place CSV.' },
+        padsNetlist: { type: 'string', description: 'Optional absolute path to PADS ASCII .asc netlist.' },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'mfg_cross_check',
+    title: 'Cross-check manufacturing files against native board snapshot',
+    description:
+      'Cross-check Gerber/Excellon/BOM/CPL manufacturing exports against a native board snapshot (MFG-001 through MFG-025). ' +
+      'Reports missing optional inputs honestly in skippedChecks with evidenceSource="unverified" (never passes silently). ' +
+      'Writes diff.json, report.md, and offline zero-external-link report.html into the host run directory.',
+    inputSchema: {
+      type: 'object',
+      required: ['boardSnapshot'],
+      properties: {
+        gerberZip: { type: 'string', description: 'Absolute path to Gerber/Excellon ZIP archive.' },
+        gerberDir: { type: 'string', description: 'Absolute path to unpacked Gerber/Excellon directory.' },
+        boardSnapshot: {
+          oneOf: [
+            { type: 'string', description: 'Absolute path to a board snapshot JSON file.' },
+            { type: 'object', description: 'Inline board snapshot JSON object.' },
+          ],
+        },
+        bomCsv: { type: 'string', description: 'Optional absolute path to BOM CSV.' },
+        cplCsv: { type: 'string', description: 'Optional absolute path to CPL CSV.' },
+        padsNetlist: { type: 'string', description: 'Optional absolute path to PADS .asc netlist.' },
+        stackup: {
+          oneOf: [
+            { type: 'string', description: 'Absolute path to stackup JSON file.' },
+            { type: 'object', description: 'Inline stackup JSON object.' },
+          ],
+        },
+        polarityRules: {
+          oneOf: [
+            { type: 'string', description: 'Absolute path to polarity baseline overrides JSON.' },
+            { type: 'object', description: 'Inline polarity baseline overrides object.' },
+          ],
+        },
+        tolerances: { type: 'object', description: 'Optional numeric tolerances override.' },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+];
+
+class ToolError extends Error {}
+
+function assertKnownArgs(tool, args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) {
+    throw new ToolError('arguments must be a JSON object');
+  }
+  const known = new Set(Object.keys(tool.inputSchema.properties));
+  const unknown = Object.keys(args).filter(k => !known.has(k));
+  if (unknown.length) throw new ToolError(`unknown arguments: ${unknown.join(', ')}`);
+}
+
+function runDirOf(meta) {
+  const dir = meta?.[RUN_DIR_META_KEY];
+  if (typeof dir !== 'string' || !dir) {
+    throw new ToolError(`no run directory: the NextEDA host passes one in _meta["${RUN_DIR_META_KEY}"]`);
+  }
+  if (!path.isAbsolute(dir)) throw new ToolError(`run directory ${dir} is not an absolute path`);
+  let stat;
+  try {
+    stat = fs.lstatSync(dir);
+  } catch (err) {
+    throw new ToolError(`run directory ${dir}: ${err.code || err.message}`);
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new ToolError(`run directory ${dir} is not a regular directory`);
+  }
+  if (fs.readdirSync(dir).length > 0) {
+    throw new ToolError(`run directory ${dir} is not empty`);
+  }
+  return dir;
+}
+
+function requireReadablePath(value, key, expectedKind) {
+  if (value === undefined) return null;
+  if (typeof value !== 'string' || !path.isAbsolute(value)) {
+    throw new ToolError(`${key} must be an absolute path`);
+  }
+  let stat;
+  try {
+    stat = fs.lstatSync(value);
+  } catch (err) {
+    if (err.code === 'ERR_ACCESS_DENIED') {
+      throw new ToolError(`${key} ${value} is outside what this plugin may read (the project and its own directory)`);
+    }
+    throw new ToolError(`${key} ${value}: ${err.code || err.message}`);
+  }
+  if (stat.isSymbolicLink()) {
+    throw new ToolError(`${key} ${value} must not be a symbolic link`);
+  }
+  if (expectedKind === 'file' && !stat.isFile()) {
+    throw new ToolError(`${key} ${value} is not a file`);
+  }
+  if (expectedKind === 'dir' && !stat.isDirectory()) {
+    throw new ToolError(`${key} ${value} is not a directory`);
+  }
+  return value;
+}
+
+function loadJsonArg(value, key, required = false) {
+  if (value === undefined) {
+    if (required) throw new ToolError(`${key} is required`);
+    return null;
+  }
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    return value;
+  }
+  const filePath = requireReadablePath(value, key, 'file');
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch (err) {
+    if (err.code === 'ERR_ACCESS_DENIED') {
+      throw new ToolError(`${key} ${filePath} is outside what this plugin may read`);
+    }
+    throw new ToolError(`failed to read ${key} JSON: ${err.message}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new ToolError(`${key} JSON file ${filePath} must contain a JSON object`);
+  }
+  return parsed;
+}
+
+function handleInspect(args, meta) {
+  assertKnownArgs(TOOLS[0], args);
+  const gerberZip = requireReadablePath(args.gerberZip, 'gerberZip', 'file');
+  const gerberDir = requireReadablePath(args.gerberDir, 'gerberDir', 'dir');
+  if (!gerberZip && !gerberDir) throw new ToolError('either gerberZip or gerberDir is required');
+  if (gerberZip && gerberDir) throw new ToolError('specify only one of gerberZip or gerberDir');
+  const bomCsv = requireReadablePath(args.bomCsv, 'bomCsv', 'file');
+  const cplCsv = requireReadablePath(args.cplCsv, 'cplCsv', 'file');
+  const padsNetlist = requireReadablePath(args.padsNetlist, 'padsNetlist', 'file');
+  const runDir = runDirOf(meta);
+
+  const pack = inspectPack({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist });
+  const artifact = {
+    sourceType: pack.sourceType,
+    archiveFileCount: pack.archiveFileCount,
+    summary: pack.summary,
+    layers: pack.gerbers.map(g => ({
+      file: g.file,
+      role: g.role,
+      unit: g.unit,
+      hasFormatSpec: g.hasFormatSpec,
+      hasEof: g.hasEof,
+      primitiveCount: g.primitiveCount,
+      isEmpty: g.isEmpty,
+      bounds: g.bounds,
+      outline: g.outline,
+    })),
+    drills: pack.drills.map(d => ({
+      file: d.file,
+      drillRole: d.drillRole,
+      unit: d.unit,
+      zeroMode: d.zeroMode,
+      holeCount: d.holes.length,
+      slotCount: d.slots.length,
+      tools: d.tools,
+    })),
+    otherFiles: pack.otherFiles,
+  };
+
+  fs.writeFileSync(path.join(runDir, 'inspect.json'), `${JSON.stringify(artifact, null, 2)}\n`, 'utf8');
+  return {
+    ...pack.summary,
+    layers: artifact.layers.map(l => ({ file: l.file, role: l.role, isEmpty: l.isEmpty })),
+    drills: artifact.drills.map(d => ({ file: d.file, drillRole: d.drillRole, holeCount: d.holeCount, slotCount: d.slotCount })),
+    files: ['inspect.json'],
+    pathsRelativeToRunDir: true,
+  };
+}
+
+function handleCrossCheck(args, meta) {
+  assertKnownArgs(TOOLS[1], args);
+  const gerberZip = requireReadablePath(args.gerberZip, 'gerberZip', 'file');
+  const gerberDir = requireReadablePath(args.gerberDir, 'gerberDir', 'dir');
+  if (!gerberZip && !gerberDir) throw new ToolError('either gerberZip or gerberDir is required');
+  if (gerberZip && gerberDir) throw new ToolError('specify only one of gerberZip or gerberDir');
+  const bomCsv = requireReadablePath(args.bomCsv, 'bomCsv', 'file');
+  const cplCsv = requireReadablePath(args.cplCsv, 'cplCsv', 'file');
+  const padsNetlist = requireReadablePath(args.padsNetlist, 'padsNetlist', 'file');
+  const snapshot = loadJsonArg(args.boardSnapshot, 'boardSnapshot', true);
+  const stackup = loadJsonArg(args.stackup, 'stackup', false);
+  const polarityRules = loadJsonArg(args.polarityRules, 'polarityRules', false);
+  if (args.tolerances !== undefined && (typeof args.tolerances !== 'object' || args.tolerances === null || Array.isArray(args.tolerances))) {
+    throw new ToolError('tolerances must be an object');
+  }
+  const runDir = runDirOf(meta);
+
+  const pack = inspectPack({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist });
+  const result = crossCheck({ pack, snapshot, stackup, polarityRules, tolerances: args.tolerances ?? {} });
+  const files = writeReportsToRunDir(runDir, result);
+
+  return {
+    status: result.status,
+    counts: result.counts,
+    findingCount: result.findings.length,
+    topFindings: result.findings.filter(f => f.severity === 'P0' || f.severity === 'P1').slice(0, TOP_FINDINGS),
+    skippedChecks: result.skippedChecks,
+    packSummary: result.packSummary,
+    files,
+    pathsRelativeToRunDir: true,
+    notice: result.notice,
+  };
+}
+
+const send = msg => process.stdout.write(`${JSON.stringify(msg)}\n`);
+
+async function handle(msg) {
+  const reply = result => send({ jsonrpc: '2.0', id: msg.id, result });
+  const fail = (code, message) => send({ jsonrpc: '2.0', id: msg.id, error: { code, message } });
+
+  switch (msg.method) {
+    case 'initialize': {
+      const asked = msg.params?.protocolVersion;
+      return reply({
+        protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS.at(-1),
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: 'nexteda-mfg-check', version: '0.1.0' },
+      });
+    }
+    case 'ping':
+      return reply({});
+    case 'tools/list':
+      return reply({ tools: TOOLS });
+    case 'tools/call': {
+      const { name, arguments: args = {}, _meta: meta } = msg.params ?? {};
+      try {
+        let out;
+        if (name === 'mfg_inspect_pack') out = handleInspect(args ?? {}, meta);
+        else if (name === 'mfg_cross_check') out = handleCrossCheck(args ?? {}, meta);
+        else return fail(-32602, `unknown tool ${JSON.stringify(name)}`);
+        return reply({ content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out });
+      } catch (err) {
+        const text =
+          err instanceof ToolError
+            ? err.message
+            : err?.code === 'ERR_ACCESS_DENIED'
+              ? `access denied: path is outside what this plugin may read or write (${err.message})`
+              : `mfg-check failed: ${err.message || err}`;
+        return reply({ content: [{ type: 'text', text }], isError: true });
+      }
+    }
+    default:
+      return fail(-32601, `method not found: ${msg.method}`);
+  }
+}
+
+let queue = Promise.resolve();
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  if (!line.trim()) return;
+  let msg;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } });
+    return;
+  }
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+    send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'invalid request' } });
+    return;
+  }
+  if (msg.id === undefined || msg.id === null) return;
+  queue = queue.then(() => handle(msg)).catch(err => toStderr(err));
+});

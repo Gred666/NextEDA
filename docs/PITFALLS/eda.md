@@ -150,3 +150,8 @@ M0 的连线只根据双端引脚坐标生成直线或一个直角。双电阻�
 ## mock CLI 不执行模板，模板读错参数照样全绿（2026-12-17）
 
 #286 变基到 #281 之后，`search.js` 还在读 `__CLI__.args`，Rust 的 mock 测试全部通过：mock 只看代码文件是不是以 `__NEXTEDA_ARGS__` 参数行开头，不跑后面的模板，而 Rust 侧的 `code_file` 总会加上这一行。到真机上参数就是 `undefined`。新模板或改了模板读参数的地方，要在 `single_units.cjs` 里用 Node 真跑一遍模板（传 `__NEXTEDA_ARGS__`、不定义 `__CLI__`）。
+
+## 立创料号和型号的对照不能凭印象写（2026-12-20）
+
+#290 的 `plugins/mfg-check/lib/polarity-baselines.json` 首版 15 条里有 6 条料号对应错了器件（例如 `C2875244` 写成 SHT40，实际是 16 MHz 晶振），却都标了核定日期。封装规则按这张表判断，错一条就会让正确的板子报 P0。往任何表里写立创料号之前，打开立创商城的器件页或用 `jlceda_search_parts` 查一遍型号和封装，`source` 写实际查到的出处。
+
