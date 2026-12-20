@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "version": "v26.15.1",
+  "minMajor": 26,
+  "platform": "win-x64",
+  "filename": "node.exe",
+  "url": "https://nodejs.org/dist/v26.15.1/win-x64/node.exe",
+  "sha256": "b1ace379282a421fdd144e7b4b6870bec23daba268f8919e3405b307d7c5500e",
+  "sizeBytes": 100523336,
+  "authenticodeSubjectContains": "OpenJS Foundation",
+  "license": "MIT",
+  "snapshotDate": "2026-12-20"
+}

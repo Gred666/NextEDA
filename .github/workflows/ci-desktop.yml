@@ -55,6 +55,7 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      - run: pnpm run verify:stage
       - run: pnpm build
       # 真窗口只在 Windows 上跑：首发平台，也省掉 Linux 上的虚拟显示。
       - if: runner.os == 'Windows'
