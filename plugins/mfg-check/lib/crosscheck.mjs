@@ -37,9 +37,60 @@ function angularDiffDeg(a, b) {
   return d > 180 ? 360 - d : d;
 }
 
+function finiteNumber(val) {
+  if (val === undefined || val === null || val === '' || typeof val === 'boolean') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
 function toMm(val, coordUnit) {
-  if (val === undefined || val === null || !Number.isFinite(Number(val))) return null;
-  return coordUnit === 'mm' ? Number(val) : Number(val) * 0.0254;
+  const n = finiteNumber(val);
+  if (n === null) return null;
+  return coordUnit === 'mm' ? n : n * 0.0254;
+}
+
+function lookupBaseline(baselines, partId) {
+  if (!partId) return null;
+  if (Object.hasOwn(baselines, partId)) return baselines[partId];
+  const upper = partId.toUpperCase();
+  if (Object.hasOwn(baselines, upper)) return baselines[upper];
+  return null;
+}
+
+function validateTolerances(raw) {
+  const tol = { ...DEFAULT_TOLERANCES };
+  if (!raw) return tol;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('tolerances must be a plain object');
+  }
+  for (const [key, val] of Object.entries(raw)) {
+    if (!Object.hasOwn(DEFAULT_TOLERANCES, key)) {
+      throw new Error(`unknown tolerance key: ${key}`);
+    }
+    const n = finiteNumber(val);
+    if (n === null || n < 0) {
+      throw new Error(`invalid tolerance ${key}: must be a non-negative finite number`);
+    }
+    tol[key] = n;
+  }
+  return tol;
+}
+
+function buildSpatialGrid(items, cellSize) {
+  const step = Math.max(cellSize, 1e-3);
+  const cells = new Map();
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (!Number.isFinite(it.xMm) || !Number.isFinite(it.yMm)) continue;
+    const key = `${Math.floor(it.xMm / step)},${Math.floor(it.yMm / step)}`;
+    let bucket = cells.get(key);
+    if (!bucket) {
+      bucket = [];
+      cells.set(key, bucket);
+    }
+    bucket.push(i);
+  }
+  return { step, cells };
 }
 
 function isGroundNet(netName) {
@@ -125,7 +176,7 @@ export function inspectPack({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist 
       drillFileCount: drills.length,
       totalDrillHoles,
       totalDrillSlots,
-      outlineBoundsMm: outlineLayer?.bounds ?? null,
+      outlineBoundsMm: outlineLayer?.outline?.bounds ?? outlineLayer?.bounds ?? null,
       outlineClosed: outlineLayer?.outline?.closed ?? false,
       bomEncoding: bom?.encoding ?? null,
       bomRowCount: bom?.rows.length ?? 0,
@@ -178,21 +229,22 @@ function buildPinNetMaps(snapshot, padsNetlist) {
   return { schPinNets, pcbPinNets };
 }
 
-function parseSnapshotOutline(boardOutline) {
+function parseSnapshotOutline(boardOutline, coordUnit) {
   if (!boardOutline) return null;
   if (typeof boardOutline === 'object' && !Array.isArray(boardOutline)) {
-    const w = Number(boardOutline.widthMm);
-    const h = Number(boardOutline.heightMm);
-    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+    const w = finiteNumber(boardOutline.widthMm);
+    const h = finiteNumber(boardOutline.heightMm);
+    if (w !== null && h !== null && w > 0 && h > 0) {
       return { widthMm: w, heightMm: h };
     }
   }
   if (Array.isArray(boardOutline) && boardOutline.length >= 3) {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const pt of boardOutline) {
-      const x = Number(pt.xMm ?? pt.x);
-      const y = Number(pt.yMm ?? pt.y);
-      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      if (!pt || typeof pt !== 'object') continue;
+      const x = pt.xMm != null ? finiteNumber(pt.xMm) : toMm(pt.x, coordUnit);
+      const y = pt.yMm != null ? finiteNumber(pt.yMm) : toMm(pt.y, coordUnit);
+      if (x === null || y === null) continue;
       if (x < minX) minX = x;
       if (x > maxX) maxX = x;
       if (y < minY) minY = y;
@@ -210,7 +262,7 @@ function parseSnapshotOutline(boardOutline) {
  * and a board snapshot.
  */
 export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules = null, tolerances = {} }) {
-  const tol = { ...DEFAULT_TOLERANCES, ...tolerances };
+  const tol = validateTolerances(tolerances);
   const coordUnit = snapshot?.coordUnit === 'mm' ? 'mm' : 'mil';
   const baselines = {
     ...DEFAULT_BASELINES.parts,
@@ -294,6 +346,7 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
 
   // --- 2. Board outline (MFG-004, MFG-005, MFG-006) ---
   const outline = pack.outlineLayer;
+  const outlineGeomBounds = outline?.outline?.bounds ?? outline?.bounds ?? null;
   if (!outline) {
     addFinding(
       'MFG-004',
@@ -303,7 +356,7 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
       'Export the BoardOutLine / Edge.Cuts layer into the Gerber archive.',
     );
   } else {
-    if (!outline.outline?.closed || !outline.bounds || outline.bounds.widthMm <= 0 || outline.bounds.heightMm <= 0) {
+    if (!outline.outline?.closed || !outlineGeomBounds || outlineGeomBounds.widthMm <= 0 || outlineGeomBounds.heightMm <= 0) {
       addFinding(
         'MFG-005',
         'P0',
@@ -312,18 +365,18 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
         'Close all board outline gaps so the contour forms a continuous loop.',
       );
     }
-    const expectedOutline = parseSnapshotOutline(snapshot?.boardOutline);
+    const expectedOutline = parseSnapshotOutline(snapshot?.boardOutline, coordUnit);
     if (!expectedOutline) {
       addSkipped('MFG-006', 'snapshot.boardOutline not provided; outline dimensions not compared against native design');
-    } else if (outline.bounds) {
-      const dw = Math.abs(outline.bounds.widthMm - expectedOutline.widthMm);
-      const dh = Math.abs(outline.bounds.heightMm - expectedOutline.heightMm);
+    } else if (outlineGeomBounds) {
+      const dw = Math.abs(outlineGeomBounds.widthMm - expectedOutline.widthMm);
+      const dh = Math.abs(outlineGeomBounds.heightMm - expectedOutline.heightMm);
       if (dw > tol.outlineMm || dh > tol.outlineMm) {
         addFinding(
           'MFG-006',
           'P0',
           'Board outline dimensions mismatch',
-          `Gerber outline is ${outline.bounds.widthMm.toFixed(2)} x ${outline.bounds.heightMm.toFixed(2)} mm vs expected ${expectedOutline.widthMm.toFixed(2)} x ${expectedOutline.heightMm.toFixed(2)} mm (tolerance ±${tol.outlineMm} mm).`,
+          `Gerber outline is ${outlineGeomBounds.widthMm.toFixed(2)} x ${outlineGeomBounds.heightMm.toFixed(2)} mm vs expected ${expectedOutline.widthMm.toFixed(2)} x ${expectedOutline.heightMm.toFixed(2)} mm (tolerance ±${tol.outlineMm} mm).`,
           'Verify board outline layer scale, units, and mechanical dimensions.',
         );
       }
@@ -336,14 +389,17 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
     ...d.slots.map(s => ({ ...s, file: d.file, drillRole: d.drillRole })),
   ]);
 
-  if (outline?.bounds) {
-    const b = outline.bounds;
-    const outOfBounds = allDrills.filter(
-      h =>
-        h.xMm < b.minX - tol.outlineMm ||
-        h.xMm > b.maxX + tol.outlineMm ||
-        h.yMm < b.minY - tol.outlineMm ||
-        h.yMm > b.maxY + tol.outlineMm,
+  if (outlineGeomBounds) {
+    const b = outlineGeomBounds;
+    const ptOut = (x, y) =>
+      x < b.minX - tol.outlineMm ||
+      x > b.maxX + tol.outlineMm ||
+      y < b.minY - tol.outlineMm ||
+      y > b.maxY + tol.outlineMm;
+    const outOfBounds = allDrills.filter(h =>
+      h.x1Mm != null && h.x2Mm != null
+        ? ptOut(h.x1Mm, h.y1Mm) || ptOut(h.x2Mm, h.y2Mm)
+        : ptOut(h.xMm, h.yMm),
     );
     if (outOfBounds.length > 0) {
       addFinding(
@@ -366,16 +422,16 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
 
     if (Array.isArray(snapshot.holes)) {
       expectedHoles = snapshot.holes.map(h => ({
-        xMm: h.xMm != null ? Number(h.xMm) : toMm(h.x, coordUnit),
-        yMm: h.yMm != null ? Number(h.yMm) : toMm(h.y, coordUnit),
-        diameterMm: h.holeMm != null ? Number(h.holeMm) : h.diameterMm != null ? Number(h.diameterMm) : toMm(h.hole, coordUnit),
+        xMm: h.xMm != null ? finiteNumber(h.xMm) : toMm(h.x, coordUnit),
+        yMm: h.yMm != null ? finiteNumber(h.yMm) : toMm(h.y, coordUnit),
+        diameterMm: h.holeMm != null ? finiteNumber(h.holeMm) : h.diameterMm != null ? finiteNumber(h.diameterMm) : toMm(h.hole, coordUnit),
       }));
       exportedHoles = allDrills;
     } else {
       expectedHoles = snapshot.vias.map(v => ({
-        xMm: v.xMm != null ? Number(v.xMm) : toMm(v.x, coordUnit),
-        yMm: v.yMm != null ? Number(v.yMm) : toMm(v.y, coordUnit),
-        diameterMm: v.holeMm != null ? Number(v.holeMm) : v.diameterMm != null ? Number(v.diameterMm) : toMm(v.hole, coordUnit),
+        xMm: v.xMm != null ? finiteNumber(v.xMm) : toMm(v.x, coordUnit),
+        yMm: v.yMm != null ? finiteNumber(v.yMm) : toMm(v.y, coordUnit),
+        diameterMm: v.holeMm != null ? finiteNumber(v.holeMm) : v.diameterMm != null ? finiteNumber(v.diameterMm) : toMm(v.hole, coordUnit),
       }));
       if (viaFiles.length > 0) {
         exportedHoles = viaFiles.flatMap(d => d.holes.map(h => ({ ...h, file: d.file })));
@@ -400,20 +456,34 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
       );
     }
 
-    // 1-to-1 nearest match within drillPosMm
+    // 1-to-1 nearest match within drillPosMm using exact 2D spatial grid
+    const drillGrid = buildSpatialGrid(exportedHoles, tol.drillPosMm);
     const usedExp = new Uint8Array(exportedHoles.length);
     const missing = [];
     const diamMismatches = [];
 
     for (const exp of expectedHoles) {
+      if (exp.xMm === null || exp.yMm === null) {
+        missing.push(exp);
+        continue;
+      }
+      const gx = Math.floor(exp.xMm / drillGrid.step);
+      const gy = Math.floor(exp.yMm / drillGrid.step);
       let bestIdx = -1;
       let bestDist = Infinity;
-      for (let j = 0; j < exportedHoles.length; j++) {
-        if (usedExp[j]) continue;
-        const dist = Math.hypot(exportedHoles[j].xMm - exp.xMm, exportedHoles[j].yMm - exp.yMm);
-        if (dist <= tol.drillPosMm && dist < bestDist) {
-          bestDist = dist;
-          bestIdx = j;
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const bucket = drillGrid.cells.get(`${gx + dx},${gy + dy}`);
+          if (!bucket) continue;
+          for (let k = 0; k < bucket.length; k++) {
+            const j = bucket[k];
+            if (usedExp[j]) continue;
+            const dist = Math.hypot(exportedHoles[j].xMm - exp.xMm, exportedHoles[j].yMm - exp.yMm);
+            if (dist <= tol.drillPosMm && dist < bestDist) {
+              bestDist = dist;
+              bestIdx = j;
+            }
+          }
         }
       }
       if (bestIdx < 0) {
@@ -433,7 +503,10 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
     }
 
     if (missing.length > 0) {
-      const sample = missing.slice(0, 3).map(h => `(${h.xMm.toFixed(3)}, ${h.yMm.toFixed(3)}) mm`).join(', ');
+      const sample = missing
+        .slice(0, 3)
+        .map(h => (h.xMm != null && h.yMm != null ? `(${h.xMm.toFixed(3)}, ${h.yMm.toFixed(3)}) mm` : '(invalid coord)'))
+        .join(', ');
       addFinding(
         'MFG-008',
         'P0',
@@ -465,8 +538,8 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
   }
 
   // --- 4. Copper bounds & pad alignment (MFG-024, MFG-025) ---
-  if (outline?.bounds) {
-    const b = outline.bounds;
+  if (outlineGeomBounds) {
+    const b = outlineGeomBounds;
     for (const g of pack.copperLayers) {
       if (!g.bounds) continue;
       if (
@@ -488,6 +561,23 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
 
   const topCopper = pack.copperLayers.find(g => g.role === 'top_copper') || null;
   const botCopper = pack.copperLayers.find(g => g.role === 'bottom_copper') || null;
+  const topFlashGrid = topCopper ? buildSpatialGrid(topCopper.flashes, tol.padPosMm) : null;
+  const botFlashGrid = botCopper ? buildSpatialGrid(botCopper.flashes, tol.padPosMm) : null;
+  const hasFlashWithin = (layer, grid, px, py) => {
+    const gx = Math.floor(px / grid.step);
+    const gy = Math.floor(py / grid.step);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const bucket = grid.cells.get(`${gx + dx},${gy + dy}`);
+        if (!bucket) continue;
+        for (let k = 0; k < bucket.length; k++) {
+          const f = layer.flashes[bucket[k]];
+          if (Math.hypot(f.xMm - px, f.yMm - py) <= tol.padPosMm) return true;
+        }
+      }
+    }
+    return false;
+  };
   const placements = snapshot?.placements && typeof snapshot.placements === 'object' ? snapshot.placements : null;
 
   if (placements) {
@@ -496,22 +586,24 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
     for (const [ref, pl] of Object.entries(placements)) {
       const side = normalizeSide(pl.side ?? pl.layer);
       const layer = side === 'B' ? botCopper : topCopper;
+      const grid = side === 'B' ? botFlashGrid : topFlashGrid;
       if (Array.isArray(pl.pads) && pl.pads.length > 0) {
         anySnapshotPads = true;
-        if (layer) {
+        if (!layer) {
+          addSkipped(`MFG-025:${ref}`, `copper layer for side "${side ?? 'T'}" missing; pad flash alignment for ${ref} not verified`);
+        } else {
           for (const pad of pl.pads) {
-            const px = pad.xMm != null ? Number(pad.xMm) : toMm(pad.x, coordUnit);
-            const py = pad.yMm != null ? Number(pad.yMm) : toMm(pad.y, coordUnit);
-            if (px == null || py == null) continue;
-            const hit = layer.flashes.some(f => Math.hypot(f.xMm - px, f.yMm - py) <= tol.padPosMm);
-            if (!hit) missingPads.push(`${ref}.${pad.padNumber ?? '?'}`);
+            const px = pad.xMm != null ? finiteNumber(pad.xMm) : toMm(pad.x, coordUnit);
+            const py = pad.yMm != null ? finiteNumber(pad.yMm) : toMm(pad.y, coordUnit);
+            if (px === null || py === null) continue;
+            if (!hasFlashWithin(layer, grid, px, py)) missingPads.push(`${ref}.${pad.padNumber ?? '?'}`);
           }
         }
       } else if (layer?.bounds) {
-        const cx = pl.xMm != null ? Number(pl.xMm) : toMm(pl.x, coordUnit);
-        const cy = pl.yMm != null ? Number(pl.yMm) : toMm(pl.y, coordUnit);
+        const cx = pl.xMm != null ? finiteNumber(pl.xMm) : toMm(pl.x, coordUnit);
+        const cy = pl.yMm != null ? finiteNumber(pl.yMm) : toMm(pl.y, coordUnit);
         if (
-          cx != null && cy != null &&
+          cx !== null && cy !== null &&
           (cx < layer.bounds.minX - 2 || cx > layer.bounds.maxX + 2 || cy < layer.bounds.minY - 2 || cy > layer.bounds.maxY + 2)
         ) {
           addFinding(
@@ -560,6 +652,7 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
   } else {
     const bomSeen = new Map();
     let anyFootprintChecked = false;
+    let anySupplierChecked = false;
 
     for (const row of pack.bom.rows) {
       if (row.quantity !== null && row.quantity !== row.designators.length) {
@@ -587,7 +680,7 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
         }
         bomSeen.set(ref, row.rowNumber);
 
-        const part = parts[ref];
+        const part = Object.hasOwn(parts, ref) ? parts[ref] : null;
         if (!part) {
           addFinding(
             'MFG-011',
@@ -601,21 +694,25 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
         }
 
         const expectedSupplier = String(part.supplier_part ?? part.supplierPart ?? '').trim();
-        if (expectedSupplier && row.supplierPart !== expectedSupplier) {
-          addFinding(
-            'MFG-012',
-            'P0',
-            'BOM LCSC / supplier part number mismatch',
-            `${ref} has Supplier Part "${row.supplierPart || '(empty)'}" in BOM vs "${expectedSupplier}" in board snapshot.`,
-            'Reconcile LCSC part number between schematic BOM attribute and manufacturing export.',
-            [ref],
-          );
+        if (expectedSupplier) {
+          anySupplierChecked = true;
+          if (row.supplierPart.toUpperCase() !== expectedSupplier.toUpperCase()) {
+            addFinding(
+              'MFG-012',
+              'P0',
+              'BOM LCSC / supplier part number mismatch',
+              `${ref} has Supplier Part "${row.supplierPart || '(empty)'}" in BOM vs "${expectedSupplier}" in board snapshot.`,
+              'Reconcile LCSC part number between schematic BOM attribute and manufacturing export.',
+              [ref],
+            );
+          }
         }
 
-        const snapFootprint = String(part.footprint ?? placements?.[ref]?.footprint ?? '').trim();
+        const placementForRef = placements && Object.hasOwn(placements, ref) ? placements[ref] : null;
+        const snapFootprint = String(part.footprint ?? placementForRef?.footprint ?? '').trim();
         const bomFootprint = row.footprint;
         const effectivePartId = row.supplierPart || expectedSupplier;
-        const baseline = effectivePartId ? baselines[effectivePartId] : null;
+        const baseline = lookupBaseline(baselines, effectivePartId);
 
         if (bomFootprint && snapFootprint) {
           anyFootprintChecked = true;
@@ -660,6 +757,9 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
       }
     }
 
+    if (Object.keys(parts).length > 0 && !anySupplierChecked) {
+      addSkipped('MFG-012', 'snapshot.parts lacks supplier_part fields; LCSC part number comparison skipped');
+    }
     if (!anyFootprintChecked) {
       addSkipped('MFG-013', 'neither BOM nor board snapshot includes footprint fields; footprint-to-part check skipped');
     }
@@ -689,7 +789,7 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
       }
       cplSeen.set(ref, row.rowNumber);
 
-      const pl = placements[ref];
+      const pl = Object.hasOwn(placements, ref) ? placements[ref] : null;
       if (!pl) {
         addFinding(
           'MFG-015',
@@ -702,9 +802,9 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
         continue;
       }
 
-      const expX = pl.xMm != null ? Number(pl.xMm) : toMm(pl.x, coordUnit);
-      const expY = pl.yMm != null ? Number(pl.yMm) : toMm(pl.y, coordUnit);
-      if (row.xMm == null || row.yMm == null || expX == null || expY == null) {
+      const expX = pl.xMm != null ? finiteNumber(pl.xMm) : toMm(pl.x, coordUnit);
+      const expY = pl.yMm != null ? finiteNumber(pl.yMm) : toMm(pl.y, coordUnit);
+      if (row.xMm === null || row.yMm === null || expX === null || expY === null) {
         addFinding(
           'MFG-016',
           'P0',
@@ -736,9 +836,9 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
         );
       }
 
-      const part = parts?.[ref] ?? null;
+      const part = parts && Object.hasOwn(parts, ref) ? parts[ref] : null;
       const supplierPart = String(part?.supplier_part ?? part?.supplierPart ?? '').trim();
-      const baseline = supplierPart ? baselines[supplierPart] : null;
+      const baseline = lookupBaseline(baselines, supplierPart);
       const isPolarized = Boolean(
         baseline?.polarized ??
         part?.polarized ??
@@ -746,16 +846,18 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
         isLikelyPolarizedDesignator(ref),
       );
 
-      if (row.rotationDeg == null || !Number.isFinite(Number(pl.rotation))) {
+      const plRotation = finiteNumber(pl.rotation);
+      const explicitZeroOffset = pl.lcscZeroOffsetDeg !== undefined ? finiteNumber(pl.lcscZeroOffsetDeg) : null;
+      if (row.rotationDeg === null || plRotation === null) {
         addSkipped(`MFG-018:${ref}`, `missing rotation angle for ${ref}`);
-      } else if (isPolarized && !baseline && pl.lcscZeroOffsetDeg === undefined) {
+      } else if (isPolarized && !baseline && explicitZeroOffset === null) {
         addSkipped(
           `MFG-018:${ref}`,
           `polarized component ${ref} (${supplierPart || 'no LCSC part'}) has no verified LCSC zero-degree rotation baseline; verify orientation in JLCPCB 3D preview`,
         );
       } else {
-        const zeroOffset = Number(pl.lcscZeroOffsetDeg ?? baseline?.lcscZeroOffsetDeg ?? 0);
-        const expectedRot = normDeg(Number(pl.rotation) + zeroOffset);
+        const zeroOffset = explicitZeroOffset ?? finiteNumber(baseline?.lcscZeroOffsetDeg) ?? 0;
+        const expectedRot = normDeg(plRotation + zeroOffset);
         const diff = angularDiffDeg(row.rotationDeg, expectedRot);
         if (diff > tol.rotationDeg) {
           const is180 = Math.abs(diff - 180) <= tol.rotationDeg;
@@ -763,7 +865,7 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
             'MFG-018',
             'P0',
             is180 ? 'CPL 180-degree polarity rotation inversion' : 'CPL rotation angle mismatch',
-            `${ref} CPL rotation is ${row.rotationDeg}° vs expected ${expectedRot}° (placement ${pl.rotation}° + LCSC zero-offset ${zeroOffset}°; delta ${diff.toFixed(1)}°).`,
+            `${ref} CPL rotation is ${row.rotationDeg}° vs expected ${expectedRot}° (placement ${plRotation}° + LCSC zero-offset ${zeroOffset}°; delta ${diff.toFixed(1)}°).`,
             'Adjust CPL rotation or verify component pin-1 / cathode zero-degree orientation against the JLCPCB assembly preview.',
             [ref],
           );
@@ -779,16 +881,19 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
         if (!activePins || activePins.size === 0) {
           addSkipped(`MFG-019:${ref}`, `no pin-net connectivity available for polarized component ${ref}`);
         } else {
-          // 1) Schematic vs PCB pin-net disagreement (e.g., footprint pad swap)
-          if (schPins && pcbPins) {
+          let anyPolarityNetCheck = false;
+
+          // 1) Schematic vs PCB pin-net disagreement (e.g., footprint pad swap or dropped PCB connection)
+          if (schPins && schPins.size > 0 && pcbPins && pcbPins.size > 0) {
+            anyPolarityNetCheck = true;
             for (const [pin, schNet] of schPins.entries()) {
               const pcbNet = pcbPins.get(pin);
-              if (pcbNet && pcbNet !== schNet) {
+              if (pcbNet !== schNet) {
                 addFinding(
                   'MFG-019',
                   'P0',
                   'Polarized component pin-net mismatch between schematic and PCB',
-                  `${ref} pin ${pin} connects to "${schNet}" in schematic netlist but "${pcbNet}" on PCB pads.`,
+                  `${ref} pin ${pin} connects to "${schNet}" in schematic netlist but "${pcbNet ?? '(unconnected)'}" on PCB pads.`,
                   'Synchronize schematic and PCB footprint pin numbering/polarity before fabrication.',
                   [ref],
                 );
@@ -799,14 +904,15 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
           // 2) Explicit expected pin-net mapping (from part/baseline)
           const expectedPinNets = part?.expectedPinNets ?? pl?.expectedPinNets ?? null;
           if (expectedPinNets && typeof expectedPinNets === 'object') {
+            anyPolarityNetCheck = true;
             for (const [pin, expNet] of Object.entries(expectedPinNets)) {
               const gotNet = activePins.get(String(pin));
-              if (gotNet && gotNet !== expNet) {
+              if (gotNet !== expNet) {
                 addFinding(
                   'MFG-019',
                   'P0',
                   'Polarized pin connected to wrong net',
-                  `${ref} pin ${pin} is connected to "${gotNet}", expected "${expNet}".`,
+                  `${ref} pin ${pin} is connected to "${gotNet ?? '(unconnected)'}", expected "${expNet}".`,
                   'Check polarized component pinout and net assignment.',
                   [ref],
                 );
@@ -814,13 +920,14 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
             }
           }
 
-          // 3) Clamping/TVS/reverse-protection diode polarity sanity: cathode on GND + anode on +rail = dead short
+          // 3) Clamping/TVS/diode/LED polarity sanity across power rail and GND
           const cathodePin = String(part?.cathodePin ?? baseline?.cathodePin ?? '');
           const anodePin = String(part?.anodePin ?? baseline?.anodePin ?? '');
           if (cathodePin && anodePin && (baseline?.polarityRole === 'clamp_to_gnd' || baseline?.polarityRole === 'diode' || baseline?.polarityRole === 'led')) {
             const kNet = activePins.get(cathodePin);
             const aNet = activePins.get(anodePin);
             if (kNet && aNet) {
+              anyPolarityNetCheck = true;
               if (baseline?.polarityRole === 'clamp_to_gnd' && isGroundNet(kNet) && isPositivePowerNet(aNet)) {
                 addFinding(
                   'MFG-019',
@@ -839,8 +946,24 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
                   'Verify diode polarity; forward-biasing a power rail directly into GND causes an immediate short.',
                   [ref],
                 );
+              } else if (baseline?.polarityRole === 'led' && isPositivePowerNet(kNet) && isGroundNet(aNet)) {
+                addFinding(
+                  'MFG-019',
+                  'P0',
+                  'LED cathode/anode reversed across power rail and GND',
+                  `${ref} cathode (pin ${cathodePin}) connects to positive rail "${kNet}" while anode (pin ${anodePin}) connects to "${aNet}", leaving the LED permanently reverse-biased.`,
+                  'Swap LED anode and cathode orientation so anode faces the positive rail (via current-limiting resistor) and cathode faces GND.',
+                  [ref],
+                );
               }
             }
+          }
+
+          if (!anyPolarityNetCheck) {
+            addSkipped(
+              `MFG-019:${ref}`,
+              `polarized component ${ref} has only one-sided net data (missing PCB pad nets or polarity pin rules); pin-net polarity not independently verified`,
+            );
           }
         }
       }

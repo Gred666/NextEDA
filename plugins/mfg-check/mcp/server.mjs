@@ -148,14 +148,19 @@ function loadJsonArg(value, key, required = false) {
     return value;
   }
   const filePath = requireReadablePath(value, key, 'file');
+  let parsed;
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
   } catch (err) {
     if (err.code === 'ERR_ACCESS_DENIED') {
       throw new ToolError(`${key} ${filePath} is outside what this plugin may read`);
     }
     throw new ToolError(`failed to read ${key} JSON: ${err.message}`);
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new ToolError(`${key} JSON file ${filePath} must contain a JSON object`);
+  }
+  return parsed;
 }
 
 function handleInspect(args, meta) {
@@ -269,7 +274,12 @@ async function handle(msg) {
         else return fail(-32602, `unknown tool ${JSON.stringify(name)}`);
         return reply({ content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out });
       } catch (err) {
-        const text = err instanceof ToolError ? err.message : `mfg-check failed: ${err.message || err}`;
+        const text =
+          err instanceof ToolError
+            ? err.message
+            : err?.code === 'ERR_ACCESS_DENIED'
+              ? `access denied: path is outside what this plugin may read or write (${err.message})`
+              : `mfg-check failed: ${err.message || err}`;
         return reply({ content: [{ type: 'text', text }], isError: true });
       }
     }
@@ -286,6 +296,10 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     msg = JSON.parse(line);
   } catch {
     send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } });
+    return;
+  }
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+    send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'invalid request' } });
     return;
   }
   if (msg.id === undefined || msg.id === null) return;

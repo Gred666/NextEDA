@@ -7,13 +7,13 @@ import { buildZipBuffer } from '../lib/zip.mjs';
 import { inspectPack, crossCheck } from '../lib/crosscheck.mjs';
 import { writeReportsToRunDir } from '../lib/report.mjs';
 
-function rectOutlineGerber(widthMm, heightMm, { open = false } = {}) {
+function rectOutlineGerber(widthMm, heightMm, { open = false, strokeMm = 0.254 } = {}) {
   const w = Math.round(widthMm * 1e6);
   const h = Math.round(heightMm * 1e6);
   const lines = [
     '%FSLAX36Y36*%',
     '%MOMM*%',
-    '%ADD10C,0.000000*%',
+    `%ADD10C,${strokeMm.toFixed(6)}*%`,
     'G01*',
     'D10*',
     'X0Y0D02*',
@@ -323,8 +323,111 @@ test('Report writer emits diff.json, report.md, and zero-external-link report.ht
     assert.doesNotMatch(html, /https?:\/\//i, 'report.html must contain zero external URLs');
     assert.match(html, /Provenance Notice/);
     assert.match(html, /MFG-018/);
+    assert.match(html, /prefers-color-scheme:\s*dark/, 'report.html must provide dark mode styles');
+    const md = fs.readFileSync(path.join(runDir, 'report.md'), 'utf8');
+    assert.match(md, /Suggestion|Adjust CPL rotation/i, 'report.md must include actionable suggestions');
   } finally {
     fx.cleanup();
     fs.rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+test('Edge cases: mil polygon outline, NaN coords/tolerances, prototype ref, IC sch-only unverified, reversed LED, Markdown/HTML escaping', () => {
+  const fx = makeFixture();
+  try {
+    const pack = inspectPack({ gerberZip: fx.zipPath, bomCsv: fx.bomPath, cplCsv: fx.cplPath });
+
+    // 1. Snapshot with mil polygon boardOutline (50 x 30 mm in mil = 1968.5039 x 1181.1024 mil) must pass MFG-006
+    const milSnap = structuredClone(fx.snapshot);
+    milSnap.coordUnit = 'mil';
+    milSnap.boardOutline = [
+      { x: 0, y: 0 },
+      { x: 50 / 0.0254, y: 0 },
+      { x: 50 / 0.0254, y: 30 / 0.0254 },
+      { x: 0, y: 30 / 0.0254 },
+    ];
+    const milRes = crossCheck({ pack, snapshot: milSnap });
+    assert.equal(milRes.status, 'pass', JSON.stringify(milRes.findings));
+
+    // 2. Invalid/negative/NaN tolerances must throw instead of silently disabling checks
+    assert.throws(() => crossCheck({ pack, snapshot: fx.snapshot, tolerances: { outlineMm: Number.NaN } }), /tolerance/i);
+    assert.throws(() => crossCheck({ pack, snapshot: fx.snapshot, tolerances: { cplPosMm: -0.1 } }), /tolerance/i);
+
+    // 3. Corrupted NaN/empty snapshot placement coordinate must trigger MFG-016 (not silently pass)
+    const nanSnap = structuredClone(fx.snapshot);
+    nanSnap.placements.R1.xMm = 'bad';
+    const nanRes = crossCheck({ pack, snapshot: nanSnap });
+    assert.ok(nanRes.findings.some(f => f.ruleId === 'MFG-016' && f.designators.includes('R1')));
+
+    // 4. Polarized IC with ONLY schematic nets (no pcbNets, no pads) must record MFG-019:U1 as unverified
+    const schOnlySnap = structuredClone(fx.snapshot);
+    delete schOnlySnap.placements.U1.pads;
+    const schOnlyRes = crossCheck({ pack, snapshot: schOnlySnap });
+    assert.ok(
+      schOnlyRes.skippedChecks.some(s => s.checkId === 'MFG-019:U1' && s.evidenceSource === 'unverified'),
+      JSON.stringify(schOnlyRes.skippedChecks),
+    );
+
+    // 5. Reversed LED directly across VBUS (cathode) and GND (anode) must trigger MFG-019
+    const ledSnap = structuredClone(fx.snapshot);
+    ledSnap.parts.D1 = { supplier_part: 'C72043', footprint: 'LED_0603' };
+    ledSnap.placements.D1.footprint = 'LED_0603';
+    // D1.1 (cathode) is on VBUS, D1.2 (anode) is on GND -> reverse-biased LED
+    const ledRes = crossCheck({ pack, snapshot: ledSnap });
+    assert.ok(ledRes.findings.some(f => f.ruleId === 'MFG-019' && f.designators.includes('D1')));
+
+    // 6. Prototype key designator ("constructor") in BOM/CPL must be caught as unexpected (MFG-011/015), not crash or match Function
+    const protoBomPath = path.join(fx.dir, 'proto-bom.csv');
+    fs.writeFileSync(
+      protoBomPath,
+      'Designator,Quantity,Supplier Part,Footprint\nR1,1,C25804,R0603\nC1,1,C14663,C0603\nD1,1,C7839,SMB\nU1,1,C2875244,DFN-4\nconstructor,1,C25804,R0603\n',
+      'utf8',
+    );
+    const protoPack = inspectPack({ gerberZip: fx.zipPath, bomCsv: protoBomPath, cplCsv: fx.cplPath });
+    const protoRes = crossCheck({ pack: protoPack, snapshot: fx.snapshot });
+    assert.ok(protoRes.findings.some(f => f.ruleId === 'MFG-011' && f.designators.includes('constructor')));
+
+    // 7. Special HTML & Markdown characters (pipe, newline, <script>) in findings must be safely escaped
+    const xssBomPath = path.join(fx.dir, 'xss-bom.csv');
+    fs.writeFileSync(
+      xssBomPath,
+      'Designator,Quantity,Supplier Part,Footprint\n"R1",1,"<script>alert(1)</script>|pipe\nline2","R0603"\nC1,1,C14663,C0603\nD1,1,C7839,SMB\nU1,1,C2875244,DFN-4\n',
+      'utf8',
+    );
+    const xssPack = inspectPack({ gerberZip: fx.zipPath, bomCsv: xssBomPath, cplCsv: fx.cplPath });
+    const xssRes = crossCheck({ pack: xssPack, snapshot: fx.snapshot });
+    const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mfg-xss-'));
+    try {
+      writeReportsToRunDir(runDir, xssRes);
+      const html = fs.readFileSync(path.join(runDir, 'report.html'), 'utf8');
+      assert.doesNotMatch(html, /<script>/i);
+      assert.match(html, /&lt;script&gt;/);
+      const md = fs.readFileSync(path.join(runDir, 'report.md'), 'utf8');
+      const mfg12Line = md.split('\n').find(l => l.includes('MFG-012'));
+      assert.ok(mfg12Line, 'MFG-012 row present in report.md');
+      assert.match(mfg12Line, /\\\|pipe/, 'pipe must be escaped in Markdown table cell');
+      assert.ok(mfg12Line.includes('line2'), 'embedded newline must not split Markdown table row');
+    } finally {
+      fs.rmSync(runDir, { recursive: true, force: true });
+    }
+    // 8. G85 routed slot whose center is inside board outline but endpoint protrudes outside must trigger MFG-023
+    const slotZip = path.join(fx.dir, 'slot-oob.zip');
+    const slotDrl = 'M48\nMETRIC,TZ,000.000\nT01C1.000\n%\nG90\nT01\nX46000Y15000G85X52000Y15000\nM30\n';
+    fs.writeFileSync(
+      slotZip,
+      buildZipBuffer([
+        ['Gerber_TopLayer.GTL', copperGerber([[10, 10]])],
+        ['Gerber_BottomLayer.GBL', copperGerber([[15, 15]])],
+        ['Gerber_TopSolderMaskLayer.GTS', copperGerber([[10, 10]])],
+        ['Gerber_BottomSolderMaskLayer.GBS', copperGerber([[15, 15]])],
+        ['Gerber_BoardOutlineLayer.GKO', rectOutlineGerber(50, 30)],
+        ['Drill_NPTH_Through.DRL', slotDrl],
+      ]),
+    );
+    const slotPack = inspectPack({ gerberZip: slotZip });
+    const slotRes = crossCheck({ pack: slotPack, snapshot: { coordUnit: 'mm', layerCount: 2, boardOutline: { widthMm: 50, heightMm: 30 } } });
+    assert.ok(slotRes.findings.some(f => f.ruleId === 'MFG-023'), JSON.stringify(slotRes.findings));
+  } finally {
+    fx.cleanup();
   }
 });

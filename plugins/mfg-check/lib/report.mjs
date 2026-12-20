@@ -11,6 +11,12 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+function escapeMdCell(str) {
+  return String(str ?? '')
+    .replace(/\r?\n/g, ' ')
+    .replace(/\|/g, '\\|');
+}
+
 export function renderMarkdownReport(result) {
   const lines = [
     '# Manufacturing Cross-Check Report',
@@ -30,11 +36,13 @@ export function renderMarkdownReport(result) {
   if (result.findings.length === 0) {
     lines.push('No manufacturing discrepancies detected on verified checks.', '');
   } else {
-    lines.push('| ID | Rule | Severity | Evidence | Designators | Summary |');
-    lines.push('|---|---|---|---|---|---|');
+    lines.push('| ID | Rule | Severity | Evidence | Designators | Summary | Suggestion |');
+    lines.push('|---|---|---|---|---|---|---|');
     for (const f of result.findings) {
-      const des = f.designators.length ? f.designators.join(', ') : '—';
-      lines.push(`| ${f.id} | ${f.ruleId} | ${f.severity} | \`${f.evidenceSource}\` | ${des} | ${f.title}: ${f.observation} |`);
+      const des = f.designators.length ? escapeMdCell(f.designators.join(', ')) : '—';
+      const summary = escapeMdCell(`${f.title}: ${f.observation}`);
+      const suggestion = escapeMdCell(f.suggestion || '—');
+      lines.push(`| ${escapeMdCell(f.id)} | ${escapeMdCell(f.ruleId)} | ${escapeMdCell(f.severity)} | \`${escapeMdCell(f.evidenceSource)}\` | ${des} | ${summary} | ${suggestion} |`);
     }
     lines.push('');
   }
@@ -46,7 +54,7 @@ export function renderMarkdownReport(result) {
     lines.push('| Check | Evidence | Reason |');
     lines.push('|---|---|---|');
     for (const s of result.skippedChecks) {
-      lines.push(`| ${s.checkId} | \`${s.evidenceSource}\` | ${s.reason} |`);
+      lines.push(`| ${escapeMdCell(s.checkId)} | \`${escapeMdCell(s.evidenceSource)}\` | ${escapeMdCell(s.reason)} |`);
     }
     lines.push('');
   }
@@ -55,8 +63,7 @@ export function renderMarkdownReport(result) {
 }
 
 export function renderHtmlReport(result) {
-  const statusColor = result.status === 'pass' ? '#166534' : result.status === 'incomplete' ? '#92400e' : '#991b1b';
-  const statusBg = result.status === 'pass' ? '#dcfce7' : result.status === 'incomplete' ? '#fef3c7' : '#fee2e2';
+  const statusClass = result.status === 'pass' ? 'status-pass' : result.status === 'incomplete' ? 'status-incomplete' : 'status-fail';
 
   const findingRows = result.findings.length
     ? result.findings
@@ -95,24 +102,48 @@ export function renderHtmlReport(result) {
 <meta charset="utf-8">
 <title>NextEDA Manufacturing Cross-Check Report</title>
 <style>
-  :root { color-scheme: light dark; font-family: system-ui, -apple-system, Segoe UI, sans-serif; }
-  body { margin: 24px auto; max-width: 1080px; padding: 0 16px; line-height: 1.5; color: #1f2937; background: #fafafa; }
-  .notice { border-left: 4px solid #b45309; background: #fffbeb; padding: 12px 16px; margin-bottom: 20px; font-size: 0.92rem; }
-  .header { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid #e5e7eb; padding-bottom: 12px; }
-  .status { font-weight: 700; padding: 4px 12px; border-radius: 999px; color: ${statusColor}; background: ${statusBg}; text-transform: uppercase; font-size: 0.85rem; }
+  :root {
+    color-scheme: light dark;
+    font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+    --bg: #fafafa; --surface: #ffffff; --surface-muted: #f3f4f6; --border: #e5e7eb;
+    --text: #1f2937; --text-muted: #4b5563; --label: #6b7280;
+    --notice-bg: #fffbeb; --notice-border: #b45309;
+    --pass-bg: #dcfce7; --pass-fg: #166534;
+    --inc-bg: #fef3c7; --inc-fg: #92400e;
+    --fail-bg: #fee2e2; --fail-fg: #991b1b;
+    --p1-bg: #ffedd5; --p1-fg: #9a3412;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111317; --surface: #181b21; --surface-muted: #20242c; --border: #2c323d;
+      --text: #e5e7eb; --text-muted: #b0b7c3; --label: #9ca3af;
+      --notice-bg: #292214; --notice-border: #d97706;
+      --pass-bg: #143524; --pass-fg: #86efac;
+      --inc-bg: #3b2a12; --inc-fg: #fcd34d;
+      --fail-bg: #3b171b; --fail-fg: #fca5a5;
+      --p1-bg: #3c2112; --p1-fg: #fdba74;
+    }
+  }
+  body { margin: 24px auto; max-width: 1080px; padding: 0 16px; line-height: 1.5; color: var(--text); background: var(--bg); }
+  .notice { border-left: 4px solid var(--notice-border); background: var(--notice-bg); padding: 12px 16px; margin-bottom: 20px; font-size: 0.92rem; }
+  .header { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+  .status { font-weight: 700; padding: 4px 12px; border-radius: 999px; text-transform: uppercase; font-size: 0.85rem; }
+  .status-pass { color: var(--pass-fg); background: var(--pass-bg); }
+  .status-incomplete { color: var(--inc-fg); background: var(--inc-bg); }
+  .status-fail { color: var(--fail-fg); background: var(--fail-bg); }
   .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin: 16px 0 24px; }
-  .card { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px; }
-  .card .label { font-size: 0.8rem; color: #6b7280; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+  .card .label { font-size: 0.8rem; color: var(--label); }
   .card .val { font-size: 1.2rem; font-weight: 600; margin-top: 4px; }
-  table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #e5e7eb; margin-bottom: 24px; font-size: 0.9rem; }
-  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
-  th { background: #f3f4f6; font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); margin-bottom: 24px; font-size: 0.9rem; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; }
+  th { background: var(--surface-muted); font-weight: 600; }
   .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-weight: 600; font-size: 0.8rem; }
-  .sev-P0 { background: #fee2e2; color: #991b1b; }
-  .sev-P1 { background: #ffedd5; color: #9a3412; }
-  .sev-P2 { background: #fef3c7; color: #92400e; }
-  .sev-P3 { background: #e5e7eb; color: #374151; }
-  .hint { color: #4b5563; font-size: 0.85rem; margin-top: 4px; }
+  .sev-P0 { background: var(--fail-bg); color: var(--fail-fg); }
+  .sev-P1 { background: var(--p1-bg); color: var(--p1-fg); }
+  .sev-P2 { background: var(--inc-bg); color: var(--inc-fg); }
+  .sev-P3 { background: var(--surface-muted); color: var(--text-muted); }
+  .hint { color: var(--text-muted); font-size: 0.85rem; margin-top: 4px; }
   code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.85em; }
 </style>
 </head>
@@ -120,7 +151,7 @@ export function renderHtmlReport(result) {
   <div class="notice"><strong>Provenance Notice:</strong> ${escapeHtml(result.notice)}</div>
   <div class="header">
     <h1>Manufacturing Cross-Check Report</h1>
-    <span class="status">${escapeHtml(result.status)}</span>
+    <span class="status ${statusClass}">${escapeHtml(result.status)}</span>
   </div>
   <div class="cards">
     <div class="card"><div class="label">P0 / P1 Findings</div><div class="val">${result.counts.P0} / ${result.counts.P1}</div></div>

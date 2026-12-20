@@ -53,9 +53,14 @@ function detectDelimiter(headerLine) {
 /** RFC 4180 CSV/TSV parser supporting quoted fields, embedded newlines, and escaped double quotes. */
 export function parseDelimitedText(text) {
   const clean = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const firstNewline = clean.indexOf('\n');
-  const firstLine = firstNewline >= 0 ? clean.slice(0, firstNewline) : clean;
-  const delimiter = detectDelimiter(firstLine);
+  let headerLine = '';
+  for (const candidate of clean.split('\n')) {
+    if (candidate.trim().length > 0) {
+      headerLine = candidate;
+      break;
+    }
+  }
+  const delimiter = detectDelimiter(headerLine);
 
   const rows = [];
   let row = [];
@@ -75,7 +80,8 @@ export function parseDelimitedText(text) {
       } else {
         field += c;
       }
-    } else if (c === '"') {
+    } else if (c === '"' && field.trim().length === 0) {
+      field = '';
       inQuotes = true;
     } else if (c === delimiter) {
       row.push(field.trim());
@@ -116,23 +122,38 @@ function findColumn(headers, candidates) {
   return null;
 }
 
-export function parseLengthMm(raw) {
-  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+export function parseLengthMm(raw, defaultUnit = 'mm') {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (defaultUnit === 'mil') return raw * 0.0254;
+    if (defaultUnit === 'in' || defaultUnit === 'inch') return raw * 25.4;
+    return raw;
+  }
   const s = String(raw ?? '').trim();
   if (!s) return null;
   const m = s.match(/^([+-]?\d+(?:\.\d+)?)\s*(mm|mil|in|inch)?$/i);
   if (!m) return null;
   const val = Number(m[1]);
-  const unit = (m[2] || 'mm').toLowerCase();
+  const unit = (m[2] || defaultUnit || 'mm').toLowerCase();
   if (unit === 'mil') return val * 0.0254;
   if (unit === 'in' || unit === 'inch') return val * 25.4;
   return val;
 }
 
+function unitFromHeader(headerName) {
+  const s = String(headerName ?? '').toLowerCase();
+  if (/\(mil\)|\bmil\b/.test(s)) return 'mil';
+  if (/\(in\)|\(inch\)|\binch\b/.test(s)) return 'in';
+  return 'mm';
+}
+
 export function normalizeSide(raw) {
-  const s = String(raw ?? '').trim().toLowerCase();
-  if (s === 't' || s === 'top' || s === 'toplayer' || s === 'f' || s === 'front' || s === '1') return 'T';
-  if (s === 'b' || s === 'bottom' || s === 'bottomlayer' || s === 'back' || s === '2') return 'B';
+  const s = String(raw ?? '').trim().toLowerCase().replace(/\s+/g, '');
+  if (s === 't' || s === 'top' || s === 'toplayer' || s === 'f' || s === 'front' || s === 'f.cu' || s === '1' || s === '顶层' || s === '正面') {
+    return 'T';
+  }
+  if (s === 'b' || s === 'bottom' || s === 'bottomlayer' || s === 'back' || s === 'b.cu' || s === '2' || s === '底层' || s === '背面') {
+    return 'B';
+  }
   return null;
 }
 
@@ -152,7 +173,7 @@ export function parseBomBuffer(buf) {
   const rows = [];
   for (const rec of records) {
     const rawDes = rec[colDes] || '';
-    const designators = rawDes.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
+    const designators = rawDes.split(/[,;，\s]+/).map(s => s.trim()).filter(Boolean);
     const qtyRaw = colQty ? rec[colQty] : '';
     const quantity = qtyRaw === '' ? null : Number(qtyRaw);
     rows.push({
@@ -178,8 +199,8 @@ export function parseCplBuffer(buf) {
   const { text, encoding } = decodeTableBytes(buf);
   const { delimiter, headers, records } = parseDelimitedText(text);
   const colDes = findColumn(headers, ['Designator', 'RefDes', 'Ref', '位号']);
-  const colX = findColumn(headers, ['Ref X', 'Mid X', 'Center-X(mm)', 'Center-X', 'PosX', 'X']);
-  const colY = findColumn(headers, ['Ref Y', 'Mid Y', 'Center-Y(mm)', 'Center-Y', 'PosY', 'Y']);
+  const colX = findColumn(headers, ['Ref X', 'Ref X(mm)', 'Ref X(mil)', 'Mid X', 'Mid X(mm)', 'Mid X(mil)', 'Center-X(mm)', 'Center-X(mil)', 'Center-X', 'PosX', 'X']);
+  const colY = findColumn(headers, ['Ref Y', 'Ref Y(mm)', 'Ref Y(mil)', 'Mid Y', 'Mid Y(mm)', 'Mid Y(mil)', 'Center-Y(mm)', 'Center-Y(mil)', 'Center-Y', 'PosY', 'Y']);
   const colLayer = findColumn(headers, ['Layer', 'Side', '层', '正反面']);
   const colRot = findColumn(headers, ['Rotation', 'Rot', 'Angle', '角度', '旋转']);
   const colFootprint = findColumn(headers, ['Footprint', 'Package', '封装']);
@@ -190,12 +211,15 @@ export function parseCplBuffer(buf) {
     );
   }
 
+  const xUnit = unitFromHeader(colX);
+  const yUnit = unitFromHeader(colY);
+
   const rows = [];
   for (const rec of records) {
     const designator = (rec[colDes] || '').trim();
     if (!designator) continue;
-    const xMm = parseLengthMm(rec[colX]);
-    const yMm = parseLengthMm(rec[colY]);
+    const xMm = parseLengthMm(rec[colX], xUnit);
+    const yMm = parseLengthMm(rec[colY], yUnit);
     const side = normalizeSide(rec[colLayer]);
     const rotStr = String(rec[colRot] ?? '').replace(/deg|°/gi, '').trim();
     const rotationDeg = rotStr === '' ? null : Number(rotStr);

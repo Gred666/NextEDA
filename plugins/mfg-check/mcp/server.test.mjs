@@ -118,7 +118,7 @@ function startServer(box) {
       child.on('exit', resolve);
       child.stdin.end();
     });
-  return { request, call, close };
+  return { request, call, close, child };
 }
 
 test('speaks MCP and exposes two strict read-only tools', options, async () => {
@@ -138,6 +138,25 @@ test('speaks MCP and exposes two strict read-only tools', options, async () => {
     }
     assert.equal((await server.request('tools/call', { name: 'unknown_tool', arguments: {} })).error.code, -32602);
     assert.equal((await server.request('resources/list', {})).error.code, -32601);
+
+    // Non-object JSON-RPC frame (null) must return -32600 without crashing the server
+    const rawResp = await new Promise((resolve, reject) => {
+      const child = server.child;
+      let buf = '';
+      const onData = chunk => {
+        buf += chunk;
+        const nl = buf.indexOf('\n');
+        if (nl >= 0) {
+          child.stdout.off('data', onData);
+          resolve(JSON.parse(buf.slice(0, nl)));
+        }
+      };
+      child.stdout.on('data', onData);
+      child.once('exit', code => reject(new Error(`server crashed on null frame (${code})`)));
+      child.stdin.write('null\n');
+    });
+    assert.equal(rawResp.error.code, -32600);
+    assert.deepEqual((await server.request('ping', {})).result, {});
   } finally {
     await server.close();
     box.cleanup();
@@ -224,6 +243,11 @@ test('refuses missing/relative/non-empty/symlink runDirs, outside reads, and unk
     }
     await refused('mfg_inspect_pack', { gerberZip: path.join(box.outside, 'secret.zip') }, clean, /outside what this plugin may read/);
     await refused('mfg_inspect_pack', { gerberZip: zip, outDir: clean }, clean, /unknown arguments: outDir/);
+
+    // Non-object JSON snapshot file must be rejected cleanly
+    const arraySnap = path.join(box.project, 'array-snap.json');
+    fs.writeFileSync(arraySnap, '[1,2,3]', 'utf8');
+    await refused('mfg_cross_check', { gerberZip: zip, boardSnapshot: arraySnap }, clean, /JSON object/i);
     assert.deepEqual(fs.readdirSync(clean), []);
   } finally {
     await server.close();

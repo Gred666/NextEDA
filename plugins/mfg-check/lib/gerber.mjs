@@ -32,7 +32,7 @@ export function classifyLayer(filePath, fileFunction = null) {
   }
   if (ext === '.gtl' || /toplayer|f_cu|f\.cu/.test(lower)) return { role: 'top_copper', copperIndex: 1 };
   if (ext === '.gbl' || /bottomlayer|b_cu|b\.cu/.test(lower)) return { role: 'bottom_copper', copperIndex: -1 };
-  const innerExt = ext.match(/^\.g(\d+)$/);
+  const innerExt = ext.match(/^\.gp?(\d+)$/);
   if (innerExt) return { role: 'inner_copper', copperIndex: Number(innerExt[1]) };
   const innerName = lower.match(/innerlayer(\d+)|in(\d+)_cu|in(\d+)\.cu/);
   if (innerName) {
@@ -51,22 +51,81 @@ export function classifyLayer(filePath, fileFunction = null) {
   return { role: 'unknown', copperIndex: null };
 }
 
-function parseGerberCoord(raw, intDigits, decDigits, zeroMode) {
+function parseGerberCoord(raw, intDigits, decDigits, zeroMode, scaleDiv) {
   let sign = 1;
   let digits = raw;
-  if (digits.startsWith('-')) {
+  const c0 = digits.charCodeAt(0);
+  if (c0 === 45) { // '-'
     sign = -1;
     digits = digits.slice(1);
-  } else if (digits.startsWith('+')) {
+  } else if (c0 === 43) { // '+'
     digits = digits.slice(1);
   }
   const total = intDigits + decDigits;
   if (zeroMode === 'T') {
-    digits = digits.padEnd(total, '0');
-  } else {
+    if (digits.length < total) digits = digits.padEnd(total, '0');
+  } else if (digits.length < total) {
     digits = digits.padStart(total, '0');
   }
-  return sign * (Number(digits) / Math.pow(10, decDigits));
+  return sign * (Number(digits) / scaleDiv);
+}
+
+const TWO_PI = Math.PI * 2;
+const CARDINAL_ANGLES = [0, Math.PI / 2, Math.PI, (Math.PI * 3) / 2];
+
+function normRad(a) {
+  const r = a % TWO_PI;
+  return r < 0 ? r + TWO_PI : r;
+}
+
+/** Expand bounds for a G02 (CW) / G03 (CCW) circular arc in G75 (multi-quadrant) or G74 (single-quadrant) mode. */
+function expandArcBounds(bounds, x1, y1, x2, y2, iOff, jOff, isCw, multiQuadrant, r) {
+  let cx;
+  let cy;
+  let arcR;
+  if (multiQuadrant) {
+    cx = x1 + iOff;
+    cy = y1 + jOff;
+    arcR = Math.hypot(iOff, jOff);
+  } else {
+    // G74 single-quadrant: I and J are unsigned magnitudes; select the center giving <= 90 deg sweep in isCw direction.
+    const ai = Math.abs(iOff);
+    const aj = Math.abs(jOff);
+    arcR = Math.hypot(ai, aj);
+    if (!(arcR > 0)) return;
+    let bestErr = Infinity;
+    for (const sx of [-1, 1]) {
+      for (const sy of [-1, 1]) {
+        const candX = x1 + sx * ai;
+        const candY = y1 + sy * aj;
+        const rErr = Math.abs(Math.hypot(x2 - candX, y2 - candY) - arcR);
+        const a1 = normRad(Math.atan2(y1 - candY, x1 - candX));
+        const a2 = normRad(Math.atan2(y2 - candY, x2 - candX));
+        const sweep = isCw ? normRad(a1 - a2) : normRad(a2 - a1);
+        if (sweep <= Math.PI / 2 + 1e-3 && rErr < bestErr) {
+          bestErr = rErr;
+          cx = candX;
+          cy = candY;
+        }
+      }
+    }
+    if (cx === undefined) return;
+  }
+
+  if (!(arcR > 0)) return;
+  if (multiQuadrant && Math.hypot(x2 - x1, y2 - y1) < 1e-4) {
+    expandBounds(bounds, cx, cy, arcR + r);
+    return;
+  }
+  const a1 = normRad(Math.atan2(y1 - cy, x1 - cx));
+  const a2 = normRad(Math.atan2(y2 - cy, x2 - cx));
+  const sweep = isCw ? normRad(a1 - a2) : normRad(a2 - a1);
+  for (const c of CARDINAL_ANGLES) {
+    const off = isCw ? normRad(a1 - c) : normRad(c - a1);
+    if (off > 1e-9 && off < sweep - 1e-9) {
+      expandBounds(bounds, cx + arcR * Math.cos(c), cy + arcR * Math.sin(c), r);
+    }
+  }
 }
 
 function apertureRadius(def) {
@@ -155,40 +214,47 @@ export function parseGerber(text, filePath = '') {
   let zeroMode = 'L';
   let coordMode = 'A';
   let xInt = 3, xDec = 6, yInt = 3, yDec = 6;
+  let xDiv = 1e6, yDiv = 1e6;
   let unitScale = 1; // 1 for mm, 25.4 for inch
   let unit = 'mm';
   let fileFunction = null;
   let polarity = 'D';
   let inRegion = false;
   let interp = 'G01';
+  let multiQuadrant = true;
   let currentAperture = null;
   let curX = 0;
   let curY = 0;
   let lastOp = null;
+
+  const preRole = classifyLayer(filePath).role;
+  let isOutlineCandidate = preRole === 'board_outline' || preRole === 'unknown';
 
   const apertures = new Map();
   const macros = new Map();
   const flashes = [];
   const outlineSegments = [];
   const bounds = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity, empty: true };
+  const outlineBounds = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity, empty: true };
   let drawCount = 0;
   let flashCount = 0;
   let regionCount = 0;
   let regionVertexCount = 0;
+  let regionHasContour = false;
   let clearPolarityOps = 0;
 
-  // Strip CR/LF and split into extended parameter blocks (%...%) and normal command words (*).
-  const src = text.replace(/\r/g, '');
+  // Strip CR and split into extended parameter blocks (%...%) and normal command words (*).
+  const src = text.includes('\r') ? text.replace(/\r/g, '') : text;
   let i = 0;
   const n = src.length;
 
   while (i < n) {
-    const ch = src[i];
-    if (ch === '\n' || ch === ' ' || ch === '\t') {
+    const ch = src.charCodeAt(i);
+    if (ch === 10 || ch === 32 || ch === 9) { // \n, ' ', \t
       i++;
       continue;
     }
-    if (ch === '%') {
+    if (ch === 37) { // '%'
       const end = src.indexOf('%', i + 1);
       if (end < 0) break;
       const block = src.slice(i + 1, end).trim();
@@ -198,8 +264,10 @@ export function parseGerber(text, filePath = '') {
     }
     const end = src.indexOf('*', i);
     if (end < 0) break;
-    const cmd = src.slice(i, end).replace(/\n/g, '').trim();
+    let cmd = src.slice(i, end);
     i = end + 1;
+    if (cmd.includes('\n')) cmd = cmd.replace(/\n/g, '');
+    cmd = cmd.trim();
     if (cmd) processCommand(cmd);
   }
 
@@ -225,6 +293,8 @@ export function parseGerber(text, filePath = '') {
           xDec = Number(m[4]);
           yInt = Number(m[5]);
           yDec = Number(m[6]);
+          xDiv = Math.pow(10, xDec);
+          yDiv = Math.pow(10, yDec);
         }
       } else if (p === 'MOMM') {
         unit = 'mm';
@@ -248,48 +318,22 @@ export function parseGerber(text, filePath = '') {
         polarity = 'C';
       } else if (p.startsWith('TF.FileFunction,')) {
         fileFunction = p.slice('TF.FileFunction,'.length);
+        isOutlineCandidate = classifyLayer(filePath, fileFunction).role === 'board_outline';
       }
     }
   }
 
   function processCommand(cmd) {
-    if (cmd.startsWith('G04')) return; // comment
-    if (cmd === 'M02' || cmd === 'M00') {
+    const c0 = cmd.charCodeAt(0);
+    if (c0 === 71 && cmd.startsWith('G04')) return; // comment
+    if (c0 === 77 && (cmd === 'M02' || cmd === 'M00')) {
       hasEof = true;
       return;
     }
-    if (cmd === 'G36') {
-      inRegion = true;
-      regionVertexCount = 0;
-      return;
-    }
-    if (cmd === 'G37') {
-      if (inRegion && regionVertexCount >= 3) regionCount++;
-      inRegion = false;
-      return;
-    }
-    if (cmd === 'G70') {
-      unit = 'in';
-      unitScale = 25.4;
-      return;
-    }
-    if (cmd === 'G71') {
-      unit = 'mm';
-      unitScale = 1;
-      return;
-    }
-    if (cmd === 'G90') {
-      coordMode = 'A';
-      return;
-    }
-    if (cmd === 'G91') {
-      coordMode = 'I';
-      return;
-    }
 
-    // Handle leading G codes (e.g., G01X...Y...D01, G54D10)
+    // Handle leading G codes (standalone or compound, e.g., G01X...Y...D01, G91X...D01, G54D10)
     let rest = cmd;
-    while (rest.length > 0) {
+    while (rest.length > 0 && rest.charCodeAt(0) === 71) { // 'G'
       const gm = rest.match(/^G(\d{1,2})/);
       if (!gm) break;
       const gnum = Number(gm[1]);
@@ -299,18 +343,37 @@ export function parseGerber(text, filePath = '') {
       else if (gnum === 36) {
         inRegion = true;
         regionVertexCount = 0;
+        regionHasContour = false;
       } else if (gnum === 37) {
-        if (inRegion && regionVertexCount >= 3) regionCount++;
+        if (inRegion && (regionHasContour || regionVertexCount >= 3)) regionCount++;
         inRegion = false;
+        regionHasContour = false;
+      } else if (gnum === 70) {
+        unit = 'in';
+        unitScale = 25.4;
+      } else if (gnum === 71) {
+        unit = 'mm';
+        unitScale = 1;
+      } else if (gnum === 74) {
+        multiQuadrant = false;
+      } else if (gnum === 75) {
+        multiQuadrant = true;
+      } else if (gnum === 90) {
+        coordMode = 'A';
+      } else if (gnum === 91) {
+        coordMode = 'I';
       }
       rest = rest.slice(gm[0].length);
     }
+    if (!rest) return;
 
     // Aperture selection D10+
-    const apSel = rest.match(/^D(\d+)$/);
-    if (apSel && Number(apSel[1]) >= 10) {
-      currentAperture = Number(apSel[1]);
-      return;
+    if (rest.charCodeAt(0) === 68) { // 'D'
+      const apSel = rest.match(/^D(\d+)$/);
+      if (apSel && Number(apSel[1]) >= 10) {
+        currentAperture = Number(apSel[1]);
+        return;
+      }
     }
 
     // Coordinate + operation word: X..Y..I..J..D01/D02/D03
@@ -322,11 +385,11 @@ export function parseGerber(text, filePath = '') {
     const prevX = curX;
     const prevY = curY;
     if (xRaw !== undefined) {
-      const val = parseGerberCoord(xRaw, xInt, xDec, zeroMode) * unitScale;
+      const val = parseGerberCoord(xRaw, xInt, xDec, zeroMode, xDiv) * unitScale;
       curX = coordMode === 'A' ? val : curX + val;
     }
     if (yRaw !== undefined) {
-      const val = parseGerberCoord(yRaw, yInt, yDec, zeroMode) * unitScale;
+      const val = parseGerberCoord(yRaw, yInt, yDec, zeroMode, yDiv) * unitScale;
       curY = coordMode === 'A' ? val : curY + val;
     }
     const op = dRaw ? `D0${dRaw}` : lastOp;
@@ -337,27 +400,34 @@ export function parseGerber(text, filePath = '') {
 
     if (op === 'D01') {
       if (polarity === 'C') clearPolarityOps++;
+      const isArc = interp === 'G02' || interp === 'G03';
+      const hasArcCenter = isArc && (iRaw !== undefined || jRaw !== undefined);
+      const iOff = hasArcCenter && iRaw !== undefined ? parseGerberCoord(iRaw, xInt, xDec, zeroMode, xDiv) * unitScale : 0;
+      const jOff = hasArcCenter && jRaw !== undefined ? parseGerberCoord(jRaw, yInt, yDec, zeroMode, yDiv) * unitScale : 0;
+
       if (inRegion) {
         regionVertexCount++;
+        if (regionVertexCount >= 3) regionHasContour = true;
         expandBounds(bounds, prevX, prevY, 0);
         expandBounds(bounds, curX, curY, 0);
+        if (hasArcCenter) {
+          expandArcBounds(bounds, prevX, prevY, curX, curY, iOff, jOff, interp === 'G02', multiQuadrant, 0);
+        }
       } else {
         drawCount++;
         expandBounds(bounds, prevX, prevY, r);
         expandBounds(bounds, curX, curY, r);
-        // For circular arcs with I/J center offsets, include arc radius conservatively.
-        const isArc = interp === 'G02' || interp === 'G03';
-        if (isArc && (iRaw !== undefined || jRaw !== undefined)) {
-          const iOff = iRaw ? parseGerberCoord(iRaw, xInt, xDec, zeroMode) * unitScale : 0;
-          const jOff = jRaw ? parseGerberCoord(jRaw, yInt, yDec, zeroMode) * unitScale : 0;
-          const cx = prevX + iOff;
-          const cy = prevY + jOff;
-          const arcR = Math.hypot(iOff, jOff);
-          if (Math.hypot(curX - prevX, curY - prevY) < 1e-4 && arcR > 0) {
-            expandBounds(bounds, cx, cy, arcR + r);
-          }
+        if (hasArcCenter) {
+          expandArcBounds(bounds, prevX, prevY, curX, curY, iOff, jOff, interp === 'G02', multiQuadrant, r);
         }
-        outlineSegments.push({ x1: prevX, y1: prevY, x2: curX, y2: curY, isArc });
+        if (isOutlineCandidate) {
+          expandBounds(outlineBounds, prevX, prevY, 0);
+          expandBounds(outlineBounds, curX, curY, 0);
+          if (hasArcCenter) {
+            expandArcBounds(outlineBounds, prevX, prevY, curX, curY, iOff, jOff, interp === 'G02', multiQuadrant, 0);
+          }
+          outlineSegments.push({ x1: prevX, y1: prevY, x2: curX, y2: curY, isArc });
+        }
       }
     } else if (op === 'D02') {
       if (inRegion) regionVertexCount = 1;
@@ -366,17 +436,23 @@ export function parseGerber(text, filePath = '') {
       flashCount++;
       expandBounds(bounds, curX, curY, r);
       flashes.push({
-        xMm: Number(curX.toFixed(5)),
-        yMm: Number(curY.toFixed(5)),
+        xMm: Math.round(curX * 1e5) / 1e5,
+        yMm: Math.round(curY * 1e5) / 1e5,
         aperture: currentAperture,
-        radiusMm: Number(r.toFixed(5)),
+        radiusMm: Math.round(r * 1e5) / 1e5,
       });
     }
   }
 
   const classification = classifyLayer(filePath, fileFunction);
   const primitiveCount = drawCount + flashCount + regionCount;
-  const outline = classification.role === 'board_outline' ? analyzeOutlineClosure(outlineSegments) : null;
+  let outline = null;
+  if (classification.role === 'board_outline') {
+    outline = {
+      ...analyzeOutlineClosure(outlineSegments),
+      bounds: finalizeBounds(outlineBounds),
+    };
+  }
 
   return {
     file: filePath,

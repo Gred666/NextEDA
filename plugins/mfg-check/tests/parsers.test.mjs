@@ -64,6 +64,18 @@ test('ZIP reader extracts deflated and stored entries and rejects traversal, abs
   const badCd = badMethod.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
   badMethod.writeUInt16LE(99, badCd + 10);
   assert.throws(() => readZipBuffer(badMethod), err => err instanceof ZipSecurityError && /compression method/i.test(err.message));
+
+  // Corrupted payload (CRC-32 mismatch) must be rejected
+  const badCrc = Buffer.from(stored);
+  const crcCd = badCrc.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  badCrc.writeUInt32LE(0xdeadbeef, crcCd + 16);
+  assert.throws(() => readZipBuffer(badCrc), err => err instanceof ZipSecurityError && /crc/i.test(err.message));
+
+  // Sub-cap lying uncompressed size header must be rejected
+  const badSize = Buffer.from(ok);
+  const szCd = badSize.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  badSize.writeUInt32LE(5, szCd + 24);
+  assert.throws(() => readZipBuffer(badSize), err => err instanceof ZipSecurityError && /size mismatch/i.test(err.message));
   void zlib;
 });
 
@@ -144,6 +156,54 @@ test('Gerber RS-274X / X2 parser handles macros, regions, units, flashes, empty 
   const oo = parseGerber(openOutline, 'Gerber_BoardOutlineLayer.GKO');
   assert.equal(oo.outline.closed, false);
   assert.equal(oo.outline.openVertexCount, 2);
+
+  // Centerline bounds on outline with realistic 0.254 mm stroke must equal exact 25.4 x 50.8 mm
+  assert.ok(out.outline.bounds, 'outline must expose centerline bounds');
+  assert.ok(Math.abs(out.outline.bounds.widthMm - 25.4) < 0.001);
+  assert.ok(Math.abs(out.outline.bounds.heightMm - 50.8) < 0.001);
+
+  // Semicircular pill outline (50 x 30 mm): straight top/bottom (15..35), two 180-deg arcs radius 15
+  const pillOutline = [
+    '%FSLAX36Y36*%',
+    '%MOMM*%',
+    '%ADD10C,0.200000*%',
+    'G75*',
+    'D10*',
+    'X15000000Y30000000D02*',
+    'G01X35000000Y30000000D01*',
+    'G02X35000000Y0I0J-15000000D01*',
+    'G01X15000000Y0D01*',
+    'G02X15000000Y30000000I0J15000000D01*',
+    'M02*',
+  ].join('\n');
+  const pill = parseGerber(pillOutline, 'Gerber_BoardOutlineLayer.GKO');
+  assert.equal(pill.outline.closed, true);
+  assert.ok(Math.abs(pill.outline.bounds.widthMm - 50) < 0.01, `pill width=${pill.outline.bounds.widthMm}`);
+  assert.ok(Math.abs(pill.outline.bounds.heightMm - 30) < 0.01, `pill height=${pill.outline.bounds.heightMm}`);
+
+  // Compound G91 incremental move + multi-contour G36 region with trailing D02 + GP1 inner plane
+  const planeGp1 = [
+    '%FSLAX36Y36*%',
+    '%MOMM*%',
+    '%ADD10C,0.200000*%',
+    'D10*',
+    'X10000000Y10000000D02*',
+    'G91X5000000Y0D01*',
+    'G90*',
+    'G36*',
+    'X0Y0D02*',
+    'X5000000Y0D01*',
+    'X5000000Y5000000D01*',
+    'X0Y0D01*',
+    'X9000000Y9000000D02*',
+    'G37*',
+    'M02*',
+  ].join('\n');
+  const gp = parseGerber(planeGp1, 'Gerber_InnerPlane1.GP1');
+  assert.equal(gp.role, 'inner_copper');
+  assert.equal(gp.copperIndex, 1);
+  assert.equal(gp.regionCount, 1);
+  assert.ok(Math.abs(gp.bounds.maxX - 15.1) < 0.01, `incremental maxX=${gp.bounds.maxX}`);
 });
 
 test('Excellon parser handles metric/inch, LZ/TZ, explicit decimals, and G85 slots', () => {
@@ -173,13 +233,35 @@ test('Excellon parser handles metric/inch, LZ/TZ, explicit decimals, and G85 slo
   assert.equal(d.slots[0].lengthMm, 3);
   assert.equal(d.slots[0].diameterMm, 1);
 
-  // Inch + LZ
-  const inchLz = ['M48', 'INCH,LZ', 'T1C0.0118', '%', 'T1', 'X010000Y005000', 'M30'].join('\n');
+  // Inch + LZ (with actual trailing zero omission: X01 = 1.0000 in, Y005 = 0.5000 in)
+  const inchLz = ['M48', 'INCH,LZ', 'T1C0.0118', '%', 'T1', 'X01Y005', 'M30'].join('\n');
   const dIn = parseExcellon(inchLz, 'Drill_NPTH_Through.DRL');
   assert.equal(dIn.drillRole, 'npth');
   assert.ok(Math.abs(dIn.holes[0].xMm - 25.4) < 0.01);
   assert.ok(Math.abs(dIn.holes[0].yMm - 12.7) < 0.01);
   assert.ok(Math.abs(dIn.holes[0].diameterMm - 0.2997) < 0.005);
+
+  // ;FILE_FORMAT=3:4 header comment + G91 incremental G85 slot
+  const fmtAndInc = [
+    'M48',
+    ';FILE_FORMAT=3:4',
+    'METRIC,TZ',
+    'T01C0.800',
+    '%',
+    'G90',
+    'T01',
+    'X100000Y200000',
+    'G91',
+    'X50000Y0G85X30000Y0',
+    'M30',
+  ].join('\n');
+  const dFmt = parseExcellon(fmtAndInc, 'Drill_PTH_Through.DRL');
+  assert.equal(dFmt.holes[0].xMm, 10);
+  assert.equal(dFmt.holes[0].yMm, 20);
+  assert.equal(dFmt.slots.length, 1);
+  assert.equal(dFmt.slots[0].x1Mm, 15);
+  assert.equal(dFmt.slots[0].x2Mm, 18);
+  assert.equal(dFmt.slots[0].lengthMm, 3);
 });
 
 test('Table parser decodes UTF-16LE TSV, UTF-8 CSV, GB18030 CSV, and PADS netlist', () => {
@@ -225,4 +307,26 @@ test('Table parser decodes UTF-16LE TSV, UTF-8 CSV, GB18030 CSV, and PADS netlis
   assert.equal(pads.parts.get('D1'), 'SMB');
   assert.deepEqual(pads.nets.get('VBUS'), ['D1.1', 'R1.1']);
   assert.deepEqual(pads.nets.get('GND'), ['D1.2', 'R1.2']);
+
+  // Unquoted inch quote inside TSV value (e.g., 0.1" Header) + leading blank line must not corrupt subsequent rows
+  const trickyBom = Buffer.from(
+    '\nDesignator\tQuantity\tComment\tSupplier Part\nJ1\t1\tPinHeader 0.1"\tC123\nR1;R2\t2\t10k\tC25804\n',
+    'utf8',
+  );
+  const parsedTricky = parseBomBuffer(trickyBom);
+  assert.equal(parsedTricky.delimiter, 'tab');
+  assert.equal(parsedTricky.rows.length, 2);
+  assert.equal(parsedTricky.rows[0].value, 'PinHeader 0.1"');
+  assert.deepEqual(parsedTricky.rows[1].designators, ['R1', 'R2']);
+
+  // CPL with unit in header (Center-X(mil)) and Chinese / spaced layer names
+  const milCpl = Buffer.from(
+    'Designator,Center-X(mil),Center-Y(mil),Layer,Rotation\nR1,1000,500,Top Layer,0\nR2,2000,1000,底层,90\n',
+    'utf8',
+  );
+  const parsedMil = parseCplBuffer(milCpl);
+  assert.ok(Math.abs(parsedMil.rows[0].xMm - 25.4) < 0.001);
+  assert.equal(parsedMil.rows[0].side, 'T');
+  assert.ok(Math.abs(parsedMil.rows[1].yMm - 25.4) < 0.001);
+  assert.equal(parsedMil.rows[1].side, 'B');
 });

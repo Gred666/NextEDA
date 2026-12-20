@@ -50,9 +50,19 @@ export function parseExcellon(text, filePath = '') {
   const lines = text.replace(/\r/g, '').split('\n');
   for (const rawLine of lines) {
     const line = rawLine.trim();
-    if (!line || line.startsWith(';')) continue;
+    if (!line) continue;
+    if (line.startsWith(';')) {
+      // Parse KiCad / JLCEDA Excellon comment format hints like `;FILE_FORMAT=3:4` or `;FORMAT={3:4/...}`
+      const cfmt = line.match(/FILE_FORMAT\s*=\s*(\d+):(\d+)|FORMAT\s*=\s*\{\s*(\d+):(\d+)/i);
+      if (cfmt) {
+        intDigits = Number(cfmt[1] ?? cfmt[3]);
+        decDigits = Number(cfmt[2] ?? cfmt[4]);
+        hasExplicitFormat = true;
+      }
+      continue;
+    }
 
-    if (line === 'M30' || line === 'M00') {
+    if (line === 'M30' || line === 'M00' || line === 'M02') {
       hasEof = true;
       continue;
     }
@@ -123,20 +133,16 @@ export function parseExcellon(text, filePath = '') {
       const s = startPart.match(/^(?:X([+-]?[0-9.]+))?(?:Y([+-]?[0-9.]+))?$/i);
       const e = endPart.match(/^(?:X([+-]?[0-9.]+))?(?:Y([+-]?[0-9.]+))?$/i);
       if (s && e) {
-        const x1 = s[1] !== undefined
-          ? parseExcellonCoord(s[1], intDigits, decDigits, zeroMode) * unitScale
-          : curX;
-        const y1 = s[2] !== undefined
-          ? parseExcellonCoord(s[2], intDigits, decDigits, zeroMode) * unitScale
-          : curY;
-        const x2 = e[1] !== undefined
-          ? parseExcellonCoord(e[1], intDigits, decDigits, zeroMode) * unitScale
-          : x1;
-        const y2 = e[2] !== undefined
-          ? parseExcellonCoord(e[2], intDigits, decDigits, zeroMode) * unitScale
-          : y1;
-        curX = absolute ? x2 : curX + x2;
-        curY = absolute ? y2 : curY + y2;
+        const sx = s[1] !== undefined ? parseExcellonCoord(s[1], intDigits, decDigits, zeroMode) * unitScale : null;
+        const sy = s[2] !== undefined ? parseExcellonCoord(s[2], intDigits, decDigits, zeroMode) * unitScale : null;
+        const x1 = sx !== null ? (absolute ? sx : curX + sx) : curX;
+        const y1 = sy !== null ? (absolute ? sy : curY + sy) : curY;
+        const ex = e[1] !== undefined ? parseExcellonCoord(e[1], intDigits, decDigits, zeroMode) * unitScale : null;
+        const ey = e[2] !== undefined ? parseExcellonCoord(e[2], intDigits, decDigits, zeroMode) * unitScale : null;
+        const x2 = ex !== null ? (absolute ? ex : x1 + ex) : x1;
+        const y2 = ey !== null ? (absolute ? ey : y1 + ey) : y1;
+        curX = x2;
+        curY = y2;
         const tool = currentTool != null ? tools.get(currentTool) : null;
         slots.push({
           x1Mm: Number(x1.toFixed(5)),

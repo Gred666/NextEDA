@@ -11,6 +11,20 @@ const SIG_EOCD = 0x06054b50;
 const SIG_CD = 0x02014b50;
 const SIG_LFH = 0x04034b50;
 
+// Shared IEEE 802.3 CRC-32 table (used for both verification on read and archive building).
+const CRC32_TABLE = new Uint32Array(256);
+for (let i = 0; i < 256; i++) {
+  let c = i;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  CRC32_TABLE[i] = c >>> 0;
+}
+
+function crc32(data) {
+  let c = 0xffffffff;
+  for (let i = 0; i < data.length; i++) c = CRC32_TABLE[(c ^ data[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
 export class ZipSecurityError extends Error {
   constructor(message) {
     super(message);
@@ -64,10 +78,16 @@ export function readZipBuffer(buf, opts = {}) {
   }
 
   const eocdOff = findEocd(buf);
+  const diskNumber = buf.readUInt16LE(eocdOff + 4);
+  const cdStartDisk = buf.readUInt16LE(eocdOff + 6);
+  const entriesOnDisk = buf.readUInt16LE(eocdOff + 8);
   const entryCount = buf.readUInt16LE(eocdOff + 10);
   const cdSize = buf.readUInt32LE(eocdOff + 12);
   const cdOffset = buf.readUInt32LE(eocdOff + 16);
 
+  if (diskNumber !== 0 || cdStartDisk !== 0 || entriesOnDisk !== entryCount) {
+    throw new ZipSecurityError('multi-disk ZIP archives are not supported');
+  }
   if (entryCount === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
     throw new ZipSecurityError('ZIP64 archives exceed supported manufacturing pack limits');
   }
@@ -91,6 +111,7 @@ export function readZipBuffer(buf, opts = {}) {
     }
     const flags = buf.readUInt16LE(cursor + 8);
     const method = buf.readUInt16LE(cursor + 10);
+    const expectedCrc = buf.readUInt32LE(cursor + 16);
     const compSize = buf.readUInt32LE(cursor + 20);
     const uncompSize = buf.readUInt32LE(cursor + 24);
     const nameLen = buf.readUInt16LE(cursor + 28);
@@ -144,6 +165,9 @@ export function readZipBuffer(buf, opts = {}) {
     let content;
     const remainingBudget = maxBytes - totalBytes;
     if (method === 0) {
+      if (compSize !== uncompSize) {
+        throw new ZipSecurityError(`ZIP stored entry size mismatch for ${safeName}`);
+      }
       if (compressed.length > remainingBudget) {
         throw new ZipSecurityError(`ZIP uncompressed size exceeds ${maxBytes} byte cap`);
       }
@@ -161,6 +185,13 @@ export function readZipBuffer(buf, opts = {}) {
       throw new ZipSecurityError(`unsupported ZIP compression method ${method} for ${safeName}`);
     }
 
+    if (content.length !== uncompSize) {
+      throw new ZipSecurityError(`ZIP uncompressed size mismatch for ${safeName}: header=${uncompSize}, actual=${content.length}`);
+    }
+    if (crc32(content) !== expectedCrc) {
+      throw new ZipSecurityError(`ZIP CRC-32 mismatch for ${safeName}`);
+    }
+
     totalBytes += content.length;
     if (totalBytes > maxBytes) {
       throw new ZipSecurityError(`ZIP uncompressed size exceeds ${maxBytes} byte cap`);
@@ -173,8 +204,10 @@ export function readZipBuffer(buf, opts = {}) {
 
 export function readZipFile(filePath, opts = {}) {
   const maxBytes = opts.maxBytes ?? MAX_UNCOMPRESSED_BYTES;
-  const stat = fs.statSync(filePath);
-  if (!stat.isFile()) throw new ZipSecurityError(`not a regular file: ${filePath}`);
+  const stat = fs.lstatSync(filePath);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new ZipSecurityError(`not a regular file: ${filePath}`);
+  }
   if (stat.size > maxBytes) {
     throw new ZipSecurityError(`ZIP file size ${stat.size} exceeds ${maxBytes} byte cap`);
   }
@@ -226,19 +259,6 @@ export function buildZipBuffer(entries, { deflate = true } = {}) {
   const localParts = [];
   const cdParts = [];
   let offset = 0;
-
-  // Standard IEEE 802.3 CRC-32 table
-  const crcTable = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    crcTable[i] = c >>> 0;
-  }
-  const crc32 = data => {
-    let c = 0xffffffff;
-    for (let i = 0; i < data.length; i++) c = crcTable[(c ^ data[i]) & 0xff] ^ (c >>> 8);
-    return (c ^ 0xffffffff) >>> 0;
-  };
 
   for (const [name, raw] of entries) {
     const nameBuf = Buffer.from(name, 'utf8');
