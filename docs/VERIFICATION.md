@@ -161,3 +161,17 @@ cargo run --locked --quiet -p nexteda-host -- plugins plugins
 
 - CI 在 Ubuntu、Windows 与 Node 24、26 上各跑一次，零第三方依赖（仅 `node:` 内置模块）。
 - 覆盖：Layer 1 数据包 `pack-stackup-jlcpcb` 与 `impedance-check` 叠层表同步校验；6 个嘉立创 4 层参考点（`3313`/`2116`/`7628` 50 Ω 单端与 90 Ω 差分，线宽取自嘉立创在线计算器 2026-12-20，均在 −1.5% 到 +4.0% 内）；裸铜与 Hammerstad-Jensen 交叉验证（≤ 2%）；`0.008 mm` vs `0.005 mm` 网格收敛（≤ 1%）；带状线/差分带状线/CPWG 与割线线宽综合；用例 6 好板基线（0 违规）与 4 类埋错变体（L2 跨缝 `SI-001`、缺缝合地孔 `SI-002` 附 `provisional` 阈值标记、L3 天线净空入侵 `SI-003` 含直接解析 Gerber ZIP `G36`/`G37`、线宽超 ±10% `SI-004`）+ `SI-000` 平面层走线 + `SI-005` 实测 TDR 阻抗条校准（`measurement`）；缺几何字段诚实降级 `incomplete` + `unverified`；以及与宿主一致的 `--permission` 跨进程沙箱（Node 26 矩阵断言联网被拒）。
+
+## 九、ngspice 电路仿真插件（`ci-core` 的 `sim-ngspice` 任务）
+
+```powershell
+# 离线单测与跨进程 MCP stdio 协议/安全测试（无需本机安装 ngspice）：
+cargo test --locked -p nexteda-sim-ngspice --test offline_tests
+# 真机 ngspice 集成测试（需要 ngspice 在 bundled/标准安装目录/安全绝对 PATH；CI 通过 NEXTEDA_REQUIRE_LIVE_NGSPICE=1 强制要求不得跳过）：
+$env:NEXTEDA_REQUIRE_LIVE_NGSPICE = "1"
+cargo test --locked -p nexteda-sim-ngspice --test live_ngspice -- --nocapture
+```
+
+- 清单 `plugins/sim-ngspice/nexteda-plugin.json` 由 `cargo run --locked --quiet -p nexteda-host -- plugins plugins` 统一校验 SHA-256。
+- 真机 5 项覆盖：一阶 RC 低通 `-3.0103 dB / -45.000°`（守死 `set units=degrees` + 直接 `cph()`）、用例 2 12V→5V/2A Buck 瞬态 + Middlebrook AC + 4 角点（行为模型强制 `verdict: "unverified"`）、超时强杀与 Windows 运行目录立即解锁（无 `WinError 32`）、双理想电压源短路不收敛（`convergence_failed` / `unverified`）、跨进程 MCP stdio `_meta["io.nexteda/runDir"]` 真机往返。
+- 变异对照：破坏命令注入（`shell` / `!`）、加密模型拦截、`run-dir` 非空与祖先联接点校验、行为模型 `unverified` 裁决、RC 基准 `cph()*180/pi` 共 7 处，对应测试全部失败，详查 [docs/ngspice仿真插件.md](ngspice仿真插件.md)。
