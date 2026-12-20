@@ -1,0 +1,245 @@
+{
+  "schemaVersion": 1,
+  "packId": "nexteda.pack-mcu-hardware-skills",
+  "description": "Structured real-world hardware engineering antipatterns for small MCU boards, strictly distinguishing locked datasheet/tool facts from pending-verification guidelines.",
+  "antipatterns": [
+    {
+      "id": "AP-001",
+      "category": "usb-c-power",
+      "severity": "blocker",
+      "symptom": "USB-C UFP sink omits CC1/CC2 pull-down resistors or shorts CC1 and CC2 together to a single shared 5.1 kOhm resistor.",
+      "rootCause": "USB-C to USB-C e-Marked cables supply VCONN on one CC line; sharing a single Rd resistor corrupts cable detection and causes compliant sources to refuse VBUS 5V output.",
+      "ruleAnchors": ["R048", "testcase-05-fault-1"],
+      "evidenceGrade": "unverified",
+      "citations": [
+        {
+          "status": "pending_verification",
+          "source": "USB Type-C Cable and Connector Specification (Rd = 5.1 kOhm independent on CC1/CC2)",
+          "note": "Exact specification revision, section, and page are not locally SHA-256 locked yet; treat as design requirement pending clause lock rather than an automated pass gate."
+        },
+        {
+          "status": "verified_locked",
+          "source": "testcases/05-fault-injection-audit/README.md",
+          "locator": "Fault #1 (missing or shared CC1/CC2 pull-down)"
+        }
+      ],
+      "pendingVerification": true
+    },
+    {
+      "id": "AP-002",
+      "category": "smt-polarity",
+      "severity": "blocker",
+      "symptom": "Polarized component (unidirectional VBUS TVS, Schottky diode, electrolytic cap, pin-1 IC) has CPL placement rotation inverted 180 deg relative to JLCEDA zero-degree polarity reference, or schematic anode/cathode nets swapped alone.",
+      "rootCause": "Mismatch between physical pad-to-net connectivity and SMT pick-and-place orientation causes reverse conduction, short circuit, or part destruction at power-up.",
+      "positiveDistinction": "A synchronized 180-degree rotation where footprint pads, net connections, and CPL rotation all rotate together preserves physical polarity and MUST pass without false positive.",
+      "ruleAnchors": ["R037", "R038", "testcase-05-fault-3"],
+      "evidenceGrade": "tool",
+      "citations": [
+        {
+          "status": "verified_locked",
+          "source": "testcases/05-fault-injection-audit/README.md",
+          "locator": "Fault #3 (180 deg inverted placement vs synchronized legal 180 deg rotation positive control)"
+        }
+      ],
+      "pendingVerification": false
+    },
+    {
+      "id": "AP-003",
+      "category": "footprint-bom",
+      "severity": "blocker",
+      "symptom": "PCB footprint pad geometry or pin numbering conflicts with the assigned LCSC part number datasheet.",
+      "rootCause": "Selecting a generic footprint by name or pin count without verifying pad pitch, pad numbers, and mechanical drawing causes un-solderable boards or swapped signals.",
+      "ruleAnchors": ["R017", "R019", "testcase-05-fault-4"],
+      "evidenceGrade": "tool",
+      "citations": [
+        {
+          "status": "verified_locked",
+          "source": "testcases/05-fault-injection-audit/README.md",
+          "locator": "Fault #4 (footprint vs LCSC part datasheet mismatch)"
+        },
+        {
+          "status": "verified_locked",
+          "source": "plugins/pack-jlceda-basics/skills/hardware-delivery.md",
+          "locator": "Item 2 (never drop-in replace by resistance or footprint name alone)"
+        }
+      ],
+      "pendingVerification": false
+    },
+    {
+      "id": "AP-004",
+      "category": "power-decoupling",
+      "severity": "error",
+      "symptom": "Power pins lack local decoupling capacitors or decoupling capacitors are placed far from the target IC power/ground pins.",
+      "rootCause": "Long high-frequency return loops raise supply impedance during fast switching or RF TX bursts, causing brown-out resets and EMI degradation.",
+      "ruleAnchors": ["R008", "R053", "testcase-05-fault-2"],
+      "evidenceGrade": "unverified",
+      "citations": [
+        {
+          "status": "verified_locked",
+          "source": "testcases/05-fault-injection-audit/README.md",
+          "locator": "Fault #2 (decoupling capacitor placed outside target distance)"
+        },
+        {
+          "status": "pending_verification",
+          "source": "Per-IC layout guideline distance threshold (e.g. generic <= 3 mm rule of thumb)",
+          "note": "Exact millimeter distance threshold must be locked against the chosen IC layout guide page; generic <= 3 mm is unverified and must not be used as a pass gate."
+        }
+      ],
+      "pendingVerification": true
+    },
+    {
+      "id": "AP-005",
+      "category": "mcu-boot-strapping",
+      "severity": "blocker",
+      "symptom": "ESP32-C3 EN pin left floating, or GPIO9 loaded with large capacitance/pull-down causing accidental entry into Download Boot on cold reset.",
+      "rootCause": "ESP32-C3-WROOM-02 prohibits floating EN and latches GPIO8/GPIO9 at reset release (tSU >= 0 ms, tH >= 3 ms, VIH_nRST >= 0.75 * VDD); GPIO9=0 with GPIO8=1 enters Joint Download Boot instead of SPI Boot.",
+      "positiveDistinction": "Per ESP32-C3-WROOM-02 v1.7 p13 Table 4-3 Footnote 2, GPIO2 does not control SPI Boot vs Joint Download Boot (pull-up is only a glitch-prevention recommendation); leaving GPIO2 without external pull-up must not be flagged as a boot-failure blocker.",
+      "ruleAnchors": ["R010", "R011"],
+      "evidenceGrade": "datasheet",
+      "citations": [
+        {
+          "status": "verified_locked",
+          "source": "ESP32-C3-WROOM-02 Datasheet CN v1.7",
+          "sha256Prefix": "fee0ba1d3868",
+          "locator": "p11 Table 3-1 (EN must not float), p12 Table 4-1/4-2 (defaults & tSU/tH), p13 Table 4-3 + Footnote 2 (boot modes), p21 Table 6-3 (VIH_nRST >= 0.75*VDD at 3.3V/25C)"
+        },
+        {
+          "status": "pending_verification",
+          "source": "ESP32-C3 Hardware Design Guidelines (EN external RC values such as 10 kOhm + 1 uF)",
+          "note": "External RC component values are pending locked guideline PDF verification and must be checked against actual supply ramp rate."
+        }
+      ],
+      "pendingVerification": false
+    },
+    {
+      "id": "AP-006",
+      "category": "i2c-bus",
+      "severity": "error",
+      "symptom": "I2C SDA/SCL lack pull-up resistors, or a blanket 4.7 kOhm value is assumed without verifying VDD lower limit and bus capacitance rise-time bound.",
+      "rootCause": "Open-drain I2C requires pull-ups sized between sink-current/datasheet minimum Rp and rise-time maximum Rp < trise / (0.8473 * Cb); violating either bound causes logic-low failure or corrupted edges.",
+      "ruleAnchors": ["R009"],
+      "evidenceGrade": "datasheet",
+      "citations": [
+        {
+          "status": "verified_locked",
+          "source": "Sensirion SHT4x Datasheet D1 v1",
+          "sha256Prefix": "a727a4868bc9",
+          "locator": "p7 Table 3 (VDD 1.08..3.6V; Rp >= 820 Ohm for VDD < 1.62V, Rp >= 390 Ohm for VDD >= 1.62V; Cb <= 400 pF only at Fast Mode & Rp <= 820 Ohm; 340 pF at Fm+ & Rp = 390 Ohm & VDD > 1.62V; Cb < trise/(0.8473*Rp))"
+        }
+      ],
+      "pendingVerification": false
+    },
+    {
+      "id": "AP-007",
+      "category": "esd-surge",
+      "severity": "error",
+      "symptom": "Treating a TVS TLP typical VClamp (e.g. 14 V) as a guaranteed upper clamp limit, or treating IEC 61000-4-5 absolute maximum surge rating as a normal operating guarantee.",
+      "rootCause": "TPD4E05U06 specifies VClamp only as TLP typical values (no max limit) and lists IEC 61000-4-5 2.5 A / 40 W as absolute maximum ratings; over-claiming protection hides downstream IC over-voltage risk.",
+      "ruleAnchors": ["esd-clamp-check"],
+      "evidenceGrade": "datasheet",
+      "citations": [
+        {
+          "status": "verified_locked",
+          "source": "TI TPD4E05U06 Datasheet SLVSBO7O",
+          "sha256Prefix": "798ab5d3cf58",
+          "locator": "p6 Table 5.2 (Abs Max IEC 61000-4-5 2.5A/40W, EFT 80A), p7 Table 5.4 (VRWM <= 5.5V, VBR 6.5..8.5V @ 1mA, TLP typical VClamp I/O->GND 10V@1A & 14V@5A, GND->I/O 3V@1A & 7V@5A, no max specified)"
+        }
+      ],
+      "pendingVerification": false
+    },
+    {
+      "id": "AP-008",
+      "category": "ldo-thermal",
+      "severity": "error",
+      "symptom": "LDO power dissipation and junction temperature rise are ignored under realistic VIN, load current, and copper area.",
+      "rootCause": "For AMS1117 SOT-223 (phiJA = 90 C/W*, 46..>90 C/W depending on copper, TJ max 125 C), 5V->3.3V at 0.5 A dissipates 0.85 W (~76.5 C rise at 90 C/W), pushing TJ near limit in warm enclosures; higher VIN makes thermal shutdown inevitable.",
+      "ruleAnchors": ["ldo-thermal-budget"],
+      "evidenceGrade": "datasheet",
+      "citations": [
+        {
+          "status": "verified_locked",
+          "source": "AMS1117 RoHS Datasheet",
+          "sha256Prefix": "189a2651878a",
+          "locator": "p2 (VIN abs max 15V, operating TJ -40..125C, SOT-223 phiJA 90 C/W* varying 46..>90 C/W with copper), p3 (Vdrop max 1.3V @ IOUT=0.8A, current limit 900..1500mA)"
+        }
+      ],
+      "pendingVerification": false
+    },
+    {
+      "id": "AP-009",
+      "category": "bom-consistency",
+      "severity": "error",
+      "symptom": "Same LCSC part number is assigned to schematic symbols carrying conflicting electrical values (resistance/capacitance).",
+      "rootCause": "Copy-pasting schematic symbols while changing Value without updating the LCSC part number produces wrong components assembled during SMT.",
+      "positiveDistinction": "Note that review-schematic patch E checks R050 only against explicit Value columns; components with empty Value fields still require manual or BOM reconciliation.",
+      "ruleAnchors": ["R050", "R026"],
+      "evidenceGrade": "tool",
+      "citations": [
+        {
+          "status": "verified_locked",
+          "source": "docs/原理图审查规则包.md",
+          "locator": "Patch E (R050 explicit Value comparison) and R026 UTF-16LE BOM reconciliation"
+        }
+      ],
+      "pendingVerification": false
+    },
+    {
+      "id": "AP-010",
+      "category": "led-driver-triage",
+      "severity": "warning",
+      "symptom": "Discrete LED driven from voltage rail without current-limiting resistor, OR automated linter raises false P1 findings on dedicated matrix/constant-current LED drivers.",
+      "rootCause": "Voltage-driven LEDs require current limiting to avoid burnout, whereas dedicated driver ICs (e.g. HT16K33 matrix driver) regulate drive internally and must be routed to openQuestions for datasheet verification rather than hard P1 failure.",
+      "positiveDistinction": "Verify the connected driver IC datasheet before raising a blocker; do not treat constant-current or matrix driver pins as bare voltage rails.",
+      "ruleAnchors": ["R013"],
+      "evidenceGrade": "tool",
+      "citations": [
+        {
+          "status": "verified_locked",
+          "source": "docs/VERIFICATION.md",
+          "locator": "Section 6 rev3-4layer benchmark (HT16K33 matrix driver: 256 false P1 findings converted to openQuestions for U2/U3)"
+        }
+      ],
+      "pendingVerification": false
+    },
+    {
+      "id": "AP-011",
+      "category": "sensor-thermal-isolation",
+      "severity": "warning",
+      "symptom": "Temperature/humidity sensor placed near LDO, Wi-Fi module, or connected via wide solid copper pour to heat sources.",
+      "rootCause": "Board self-heating conducts through copper planes into the sensor package, biasing temperature high and relative humidity low; even SHT4x datasheet RthetaJA values (297 K/W off, 357 K/W at 200 mW heater, unsoldered exposed pad) are simulation-only baselines.",
+      "ruleAnchors": ["thermal-isolation-review"],
+      "evidenceGrade": "datasheet",
+      "citations": [
+        {
+          "status": "verified_locked",
+          "source": "Sensirion SHT4x Datasheet D1 v1",
+          "sha256Prefix": "a727a4868bc9",
+          "locator": "p13 Table 8 & p15 Table 10 (simulated RthetaJA 297 K/W heater off / 357 K/W 200 mW heater on, exposed pad unsoldered)"
+        }
+      ],
+      "pendingVerification": false
+    },
+    {
+      "id": "AP-012",
+      "category": "verification-overclaim",
+      "severity": "blocker",
+      "symptom": "Declaring a board production-ready solely because quick netlist lint rules reported zero errors.",
+      "rootCause": "Netlist-only quick rules do not inspect PCB physical clearances, decoupling loop geometry, antenna keepout, CPL polarity rotation, BOM encoding, or locked datasheet conditions.",
+      "ruleAnchors": ["R005", "R026", "schreview_run"],
+      "evidenceGrade": "tool",
+      "citations": [
+        {
+          "status": "verified_locked",
+          "source": "plugins/pack-jlceda-basics/skills/hardware-delivery.md",
+          "locator": "Item 5 (rule pass does not equal whole-board readiness; unverified stays unverified)"
+        },
+        {
+          "status": "verified_locked",
+          "source": "docs/验收表.md",
+          "locator": "review-schematic row (quick mode omits PCB screenshots, R005 DRC, and datasheet verification)"
+        }
+      ],
+      "pendingVerification": false
+    }
+  ]
+}
