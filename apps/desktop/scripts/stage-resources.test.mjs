@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import {
   authenticodeEnv,
   computePluginContentSha256,
+  NET_PROBE_SCRIPT,
   parseCliArgs,
   parseHostPluginsOutput,
   sha256File,
@@ -526,4 +527,19 @@ test("authenticode child drops an inherited PSModulePath in any case and keeps t
     "C:\\n.exe",
   );
   assert.deepEqual(env, { NEXTEDA_SIG_TARGET: "C:\\n.exe", PATH: "p" });
+});
+
+test("network probe reports the connect outcome, not a synchronous success", () => {
+  const run = spawnSync(process.execPath, ["-e", NET_PROBE_SCRIPT], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(run.status, 0, run.stderr);
+  assert.notEqual(run.stdout.trim(), "ERR_ACCESS_DENIED");
+  assert.match(run.stdout.trim(), /^(ALLOWED|ECONNREFUSED)$/);
+  const [major] = process.versions.node.split(".").map(Number);
+  if (major >= 25) {
+    const denied = spawnSync(process.execPath, ["--permission", "-e", NET_PROBE_SCRIPT], {
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    assert.equal(denied.stdout.trim(), "ERR_ACCESS_DENIED", denied.stderr);
+  }
 });

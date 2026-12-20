@@ -41,6 +41,11 @@ const KNOWN_CLI_FLAGS = new Set([
   "--skip-host-check",
 ]);
 
+// Node 25+ reports a denied connect on the socket's "error" event, not as a synchronous throw,
+// so the probe waits for the outcome. Without --permission it prints ECONNREFUSED (or ALLOWED).
+export const NET_PROBE_SCRIPT =
+  "try { const s = require('net').connect(9, '127.0.0.1'); s.on('connect', () => { s.destroy(); console.log('ALLOWED'); }); s.on('error', (e) => console.log(e.code || e.message)); } catch (e) { console.log(e.code || e.message); }";
+
 /** Stream-hash a file with a fixed 256 KiB buffer (avoids 100 MiB RAM spikes on node.exe). */
 export function sha256File(filePath) {
   const hash = crypto.createHash("sha256");
@@ -257,15 +262,10 @@ export function verifyNodeRuntimeBinary(
       throw new Error(`node major version ${major} (${verStr}) is below required ${nodeMeta.minMajor}`);
     }
 
-    const probe = spawnSync(
-      nodePath,
-      [
-        "--permission",
-        "-e",
-        "try { const s = require('net').connect(9, '127.0.0.1'); s.on('error', () => {}); s.destroy(); console.log('ALLOWED'); } catch (e) { console.log(e.code || e.message); }",
-      ],
-      { encoding: "utf8", timeout: SUBPROCESS_TIMEOUT_MS },
-    );
+    const probe = spawnSync(nodePath, ["--permission", "-e", NET_PROBE_SCRIPT], {
+      encoding: "utf8",
+      timeout: SUBPROCESS_TIMEOUT_MS,
+    });
     if (probe.error || probe.status !== 0 || probe.stdout.trim() !== "ERR_ACCESS_DENIED") {
       throw new Error(
         `bundled Node failed --permission network-denial probe: status=${probe.status} error=${probe.error?.message ?? "none"} stdout=${JSON.stringify((probe.stdout ?? "").trim())} stderr=${JSON.stringify((probe.stderr ?? "").trim())}`,
