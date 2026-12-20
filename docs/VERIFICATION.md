@@ -173,5 +173,5 @@ cargo test --locked -p nexteda-sim-ngspice --test live_ngspice -- --nocapture
 ```
 
 - 清单 `plugins/sim-ngspice/nexteda-plugin.json` 由 `cargo run --locked --quiet -p nexteda-host -- plugins plugins` 统一校验 SHA-256。
-- 真机 5 项覆盖：一阶 RC 低通 `-3.0103 dB / -45.000°`（守死 `set units=degrees` + 直接 `cph()`）、用例 2 12V→5V/2A Buck 瞬态 + Middlebrook AC + 4 角点（行为模型强制 `verdict: "unverified"`）、超时强杀与 Windows 运行目录立即解锁（无 `WinError 32`）、双理想电压源短路不收敛（`convergence_failed` / `unverified`）、跨进程 MCP stdio `_meta["io.nexteda/runDir"]` 真机往返。
-- 变异对照：破坏命令注入（`shell` / `!`）、加密模型拦截、`run-dir` 非空与祖先联接点校验、行为模型 `unverified` 裁决、RC 基准 `cph()*180/pi` 共 7 处，对应测试全部失败，详查 [docs/ngspice仿真插件.md](ngspice仿真插件.md)。
+- 离线 9 项 + 真机 6 项覆盖：SPICE 安全静态预检（含 `.control\t`/`;`、`\shell`/引号命令、反引号替换、`alias`、`$var`、`set rawfile`、`.inc`、引号绕过重定向、`filesource` 与已审批 `modelPaths` 递归扫描）、Linux `ngspice revision` 解析与非零探活拒载、Latin-1 非 UTF-8 日志/管道恢复、PADS/SPICE 网表盘点、一阶 RC 低通 `-3.0103 dB / -45.000°`（守死 `set units=degrees` + 直接 `cph()`）、用例 2 12V→5V/2A Buck 瞬态 + Middlebrook AC + 4 角点（行为模型强制 `verdict: "unverified"` 且全部 15 项落盘产物纳入 `report.files`）、真实 `ngspice-47` 失败 `.meas` 捕获、超时强杀与 Windows 运行目录立即解锁（无 `WinError 32`）、双理想电压源短路不收敛（`convergence_failed` / `unverified`）、跨进程 MCP stdio `_meta["io.nexteda/runDir"]` 真机往返。
+- 变异对照：初版 7 处 + Verifier 5 轮打磨新增 8 处（共 15 处）全部被对应测试捕获，详查 [docs/ngspice仿真插件.md](ngspice仿真插件.md) 与 [docs/REVIEWS/2026-12-20-sim-ngspice.md](REVIEWS/2026-12-20-sim-ngspice.md)。

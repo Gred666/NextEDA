@@ -518,3 +518,370 @@ fn run_dir_guards_and_cross_process_mcp_stdio_round_trip() -> Result<()> {
     assert!(status.success());
     Ok(())
 }
+
+#[test]
+fn verifier_r1_security_blocks_advanced_spice_bypasses_and_malicious_models() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let run_dir = tmp.path().join("run");
+    fs::create_dir(&run_dir)?;
+
+    // 1. .control followed by tab/comment or semicolon, backslash/quoted commands, backticks, alias, $var, set rawfile
+    let advanced_injections = [
+        "* tab after control\n.control\t*comment\nshell calc.exe\n.endc\n.end\n",
+        "* inline semicolon control\n.control; shell calc.exe\n.endc\n.end\n",
+        "* backslash escaped shell\n.control\n\\shell calc.exe\n.endc\n.end\n",
+        "* single-quoted shell\n.control\n'shell' calc.exe\n.endc\n.end\n",
+        "* double-quoted shell\n.control\n\"shell\" calc.exe\n.endc\n.end\n",
+        "* backtick command substitution\n.control\necho `whoami`\n.endc\n.end\n",
+        "* alias indirection\n.control\nalias pwn shell\npwn calc.exe\n.endc\n.end\n",
+        "* variable-expanded command\n.control\nset c = shell\n$c calc.exe\n.endc\n.end\n",
+        "* circbyline dynamic injection\n.control\ncircbyline * x\n.endc\n.end\n",
+    ];
+    for cir in advanced_injections {
+        let err = check_spice_security(cir, &[], &run_dir)
+            .expect_err(&format!("advanced injection must be blocked: {cir:?}"));
+        let sec = err
+            .downcast_ref::<SecurityError>()
+            .expect("must be SecurityError");
+        assert_eq!(sec.kind, SecurityErrorKind::CommandInjection, "for: {cir}");
+    }
+
+    // 2. .inc alias, quote-bypassed redirection, set rawfile escape, bare write, load, wrs2p, filesource external read
+    let secret_file = tmp.path().join("secret.txt");
+    fs::write(&secret_file, "0 1.23\n")?;
+    let secret_str = secret_file.to_string_lossy().replace('\\', "/");
+    let advanced_traversals = [
+        "* .inc alias traversal\n.inc ../../../secret.txt\n.end\n".to_owned(),
+        format!("* .inc abs path\n.inc \"{secret_str}\"\n.end\n"),
+        "* quote-bypassed stdout redirect\n.control\necho \"a>b\" > ../escape.txt\n.endc\n.end\n"
+            .to_owned(),
+        "* multi-redirect second target escapes\n.control\necho hi > ok.txt > ../escape.txt\n.endc\n.end\n"
+            .to_owned(),
+        "* set rawfile escape\n.control\nset rawfile=\"../evil.raw\"\nwrite\n.endc\n.end\n"
+            .to_owned(),
+        "* load outside run_dir\n.control\nload ../secret.raw\n.endc\n.end\n".to_owned(),
+        "* wrs2p outside run_dir\n.control\nwrs2p ../evil.s2p\n.endc\n.end\n".to_owned(),
+        "* quoted wrdata with traversal after space\n.control\nwrdata \"sub /../../evil.txt\" v(1)\n.endc\n.end\n"
+            .to_owned(),
+        format!(
+            "* XSPICE filesource external file read\nA1 %v([1]) fsrc\n.model fsrc filesource (file=\"{secret_str}\")\n.end\n"
+        ),
+    ];
+    for cir in &advanced_traversals {
+        let err = check_spice_security(cir, &[], &run_dir)
+            .expect_err(&format!("advanced traversal must be blocked: {cir:?}"));
+        let sec = err
+            .downcast_ref::<SecurityError>()
+            .expect("must be SecurityError");
+        assert_eq!(sec.kind, SecurityErrorKind::PathTraversal, "for: {cir}");
+    }
+
+    // 3. Legitimate comparison inside .control `let` / `if` must NOT false-positive on `>`
+    let valid_cmp = "* valid cmp\nV1 1 0 5\nR1 1 0 1k\n.control\nop\nlet flag = (v(1) > 2.5)\nprint flag\nquit\n.endc\n.end\n";
+    check_spice_security(valid_cmp, &[], &run_dir)?;
+
+    // 4. Malicious .control inside an approved modelPath MUST be rejected by run_ngspice BEFORE execution!
+    let evil_model = tmp.path().join("evil_model.lib");
+    fs::write(
+        &evil_model,
+        ".model D1 D(Is=1e-12)\n.control\nshell calc.exe\n.endc\n",
+    )?;
+    let cir_using_model = format!(
+        "* uses evil model\n.include \"{}\"\nV1 1 0 5\nD1 1 0 D1\n.op\n.end\n",
+        evil_model.to_string_lossy().replace('\\', "/")
+    );
+    let run_dir2 = tmp.path().join("run-evil-model");
+    fs::create_dir(&run_dir2)?;
+    let err = nexteda_sim_ngspice::run_ngspice(
+        &run_dir2,
+        &nexteda_sim_ngspice::RunParams {
+            inline_netlist: Some(cir_using_model),
+            model_paths: vec![evil_model],
+            model_tier: nexteda_sim_ngspice::ModelTier::VendorUnencryptedModel,
+            analysis_type: nexteda_sim_ngspice::AnalysisType::Op,
+            timeout_secs: 10,
+            max_points: 100,
+            binary_override: Some(std::path::PathBuf::from("nonexistent_ngspice")),
+            ..Default::default()
+        },
+    )
+    .expect_err("malicious .control inside approved modelPaths must be rejected before spawn");
+    let sec = err
+        .downcast_ref::<SecurityError>()
+        .expect("must return SecurityError");
+    assert_eq!(sec.kind, SecurityErrorKind::CommandInjection);
+    assert!(fs::read_dir(&run_dir2)?.next().is_none());
+    Ok(())
+}
+
+#[test]
+fn verifier_r2_parsers_linux_version_meas_failures_and_buck_validation() -> Result<()> {
+    // 1. Linux `ngspice --version` banner format ("ngspice compiled from ngspice revision 42")
+    let linux_banner =
+        "ngspice compiled from ngspice revision 42\nWritten originally by Berkeley University\n";
+    assert_eq!(
+        nexteda_sim_ngspice::discover::parse_ngspice_version(linux_banner).as_deref(),
+        Some("ngspice-42")
+    );
+
+    // 2. Broken/failing probe binary (even if it prints a banner before crashing non-zero) must NOT report found=true
+    let tmp = tempfile::tempdir()?;
+    let fake_bin = if cfg!(windows) {
+        let p = tmp.path().join("bad_ngspice.cmd");
+        fs::write(&p, "@echo off\r\necho ngspice-47\r\nexit /b 1\r\n")?;
+        p
+    } else {
+        let p = tmp.path().join("bad_ngspice.sh");
+        fs::write(&p, "#!/bin/sh\necho ngspice-47\nexit 1\n")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755))?;
+        }
+        p
+    };
+    let srv = NgspiceMcpServer::new(Some(fake_bin));
+    let probe_val = srv.dispatch_blocking("ngspice_probe", json!({}), None)?;
+    assert_eq!(
+        probe_val["found"], false,
+        "broken binary must not report found=true: {probe_val}"
+    );
+    assert_eq!(probe_val["errorKind"], "ngspice_probe_failed");
+
+    // 3. Real ngspice-47 failed .meas format and comma warning format
+    let real_ng47_log = r#"
+warning, can't find model 'no_such_diode' from line
+    d1 1 0 no_such_diode
+Error: measure  never_cross  when(WHEN) : out of interval
+ meas tran never_cross when v(1)=999 failed!
+Error: no such vector as v(nonexistent).
+ meas ac bad_v find v(nonexistent) at=100 failed!
+ok_avg              =  1.00000e+00 from=  0.00000e+00 to=  1.00000e-05
+"#;
+    let parsed = parse_sim_log(real_ng47_log, "");
+    assert!(
+        parsed
+            .failed_measurements
+            .contains(&"never_cross".to_owned()),
+        "must parse real ngspice failed meas: {:?}",
+        parsed.failed_measurements
+    );
+    assert!(
+        parsed.failed_measurements.contains(&"bad_v".to_owned()),
+        "must parse real ngspice ac failed meas: {:?}",
+        parsed.failed_measurements
+    );
+    assert!(
+        parsed
+            .warnings
+            .iter()
+            .any(|w| w.contains("can't find model")),
+        "must capture comma-style warning: {:?}",
+        parsed.warnings
+    );
+
+    // 4. Netlist parser: PADS active parts starting with L/R/C (LED1, REG1, CR1, CN1, RL1) are NOT passives!
+    let pads_active = tmp.path().join("active_refdes.asc");
+    fs::write(
+        &pads_active,
+        "*PADS-PCB*\n*PART*\nR1 0603_10K\nC1 0603_1U\nL1 IND_4U7\nLED1 LED_GREEN\nREG1 LDO_3V3\nCR1 DIODE_TVS\nCN1 USB_C\nRL1 RELAY_5V\n*NET*\n",
+    )?;
+    let rep_pads = check_netlist_models(&pads_active, &[])?;
+    assert_eq!(rep_pads.available_count, 3, "only R1/C1/L1 are passives");
+    assert_eq!(
+        rep_pads.missing_count, 5,
+        "LED1/REG1/CR1/CN1/RL1 must require models: {:?}",
+        rep_pads.components
+    );
+
+    // 5. Netlist parser: SPICE continuation lines (+), TAB in .SUBCKT, inline `;` comments, PARAMS: keyword, nested .subckt
+    let cir_complex = tmp.path().join("complex.cir");
+    fs::write(
+        &cir_complex,
+        "* Complex SPICE\n\
+         X1 vin sw gnd fb\n\
+         + en vbst MY_BUCK PARAMS: FSW=580k ; inline comment\n\
+         X2 in out MISSING_AMP ; comment after missing\n\
+         .SUBCKT\tMY_BUCK\ta b c d e f\n\
+         .SUBCKT INNER x y\n\
+         R_in x y 10\n\
+         .ENDS INNER\n\
+         X_inner a b INNER\n\
+         .ENDS MY_BUCK\n\
+         .end\n",
+    )?;
+    let rep_cir = check_netlist_models(&cir_complex, &[])?;
+    assert_eq!(
+        rep_cir.total_components, 2,
+        "must not leak nested subckt body instances: {:?}",
+        rep_cir.components
+    );
+    let x1 = rep_cir
+        .components
+        .iter()
+        .find(|c| c.designator == "X1")
+        .unwrap();
+    assert_eq!(x1.model_ref, "MY_BUCK");
+    assert_eq!(x1.status, ModelAvailability::Available);
+    let x2 = rep_cir
+        .components
+        .iter()
+        .find(|c| c.designator == "X2")
+        .unwrap();
+    assert_eq!(x2.model_ref, "MISSING_AMP");
+    assert_eq!(x2.status, ModelAvailability::MissingModel);
+
+    // 6. Empty netlist must be Unverified, not Tool
+    let empty_cir = tmp.path().join("empty.cir");
+    fs::write(&empty_cir, "* empty\n.end\n")?;
+    let rep_empty = check_netlist_models(&empty_cir, &[])?;
+    assert_eq!(rep_empty.total_components, 0);
+    assert_eq!(rep_empty.evidence_source, EvidenceSource::Unverified);
+
+    // 7. Buck verdict distinguishes missing measurement from missing threshold, and catches single-sided bound failure
+    let empty_metrics = BTreeMap::new();
+    let full_thr = BuckThresholds {
+        vout_min_v: Some(4.85),
+        vout_max_v: Some(5.15),
+        max_ripple_mvpp: Some(50.0),
+        min_efficiency: Some(0.85),
+        min_phase_margin_deg: Some(45.0),
+    };
+    let (v_mm, ev_mm, checks_mm, _) =
+        evaluate_buck_verdict(true, Some(&full_thr), &empty_metrics, &empty_metrics);
+    assert_eq!(v_mm, "unverified");
+    assert_eq!(ev_mm, EvidenceSource::Unverified);
+    assert_eq!(
+        checks_mm["voutRegulation"],
+        "unverified_missing_measurement"
+    );
+    assert_eq!(checks_mm["phaseMargin"], "unverified_missing_measurement");
+
+    // Single-sided voutMinV violated must fail!
+    let mut low_tran = BTreeMap::new();
+    low_tran.insert("vout_avg_nominal".to_owned(), 4.2);
+    let one_side_thr = BuckThresholds {
+        vout_min_v: Some(4.85),
+        ..Default::default()
+    };
+    let (v_one, _, checks_one, _) =
+        evaluate_buck_verdict(false, Some(&one_side_thr), &low_tran, &empty_metrics);
+    assert_eq!(v_one, "fail");
+    assert_eq!(checks_one["voutRegulation"], "fail");
+
+    // 8. Buck parameter validation rejects negative rdsOn, inverted thresholds, and percentage minEfficiency (>1)
+    let run_bad_buck = tmp.path().join("bad-buck");
+    fs::create_dir(&run_bad_buck)?;
+    let mut bad_p = BuckAnalyzeParams {
+        vin_v: 12.0,
+        vout_target_v: 5.0,
+        iout_nominal_a: 2.0,
+        iout_step_from_a: 1.0,
+        fsw_hz: 580_000.0,
+        l_uh: 4.7,
+        l_dcr_ohm: 0.03,
+        cout_uf: 44.0,
+        cout_esr_ohm: 0.008,
+        rds_on_high_ohm: -0.05,
+        rds_on_low_ohm: 0.057,
+        fb_r1_ohm: None,
+        fb_r2_ohm: None,
+        tolerance_corners: false,
+        vendor_model_path: None,
+        thresholds: None,
+        max_points: 1000,
+        binary_override: None,
+    };
+    assert!(
+        nexteda_sim_ngspice::analyze_buck(&run_bad_buck, &bad_p).is_err(),
+        "negative rdsOnHighOhm must be rejected"
+    );
+    bad_p.rds_on_high_ohm = 0.095;
+    bad_p.thresholds = Some(BuckThresholds {
+        min_efficiency: Some(85.0),
+        ..Default::default()
+    });
+    assert!(
+        nexteda_sim_ngspice::analyze_buck(&run_bad_buck, &bad_p).is_err(),
+        "minEfficiency > 1.0 (e.g. 85 instead of 0.85) must be rejected"
+    );
+    bad_p.thresholds = Some(BuckThresholds {
+        vout_min_v: Some(5.2),
+        vout_max_v: Some(4.8),
+        ..Default::default()
+    });
+    assert!(
+        nexteda_sim_ngspice::analyze_buck(&run_bad_buck, &bad_p).is_err(),
+        "inverted voutMinV > voutMaxV must be rejected"
+    );
+
+    // 9. SVG log_x range excludes filtered x <= 0 points
+    let svg = render_svg(
+        "Log X Filter",
+        &WaveformSeries {
+            x_label: "freq".into(),
+            y_label: "mag".into(),
+            points: vec![(0.0, 10.0), (10.0, 20.0), (1000.0, 0.0)],
+        },
+        true,
+    )?;
+    assert!(
+        !svg.contains("[0, "),
+        "log_x SVG label must not report filtered x=0 as min: {svg}"
+    );
+    Ok(())
+}
+
+#[test]
+fn verifier_r4_non_utf8_log_and_pipe_lossy_recovery() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let run_dir = tmp.path().join("run-latin1");
+    fs::create_dir(&run_dir)?;
+
+    // Write a mock executable that emits raw invalid UTF-8 (Latin-1 0xB5 'µ') to BOTH stdout and sim.log
+    let mock_bin = if cfg!(windows) {
+        let p = tmp.path().join("mock_latin1.cmd");
+        let mut bytes: Vec<u8> = b"@echo off\r\necho ngspice-47 Latin1 ".to_vec();
+        bytes.push(0xB5);
+        bytes.extend_from_slice(
+            b"F > sim.log\r\necho ok_val = 4.250000e+00 >> sim.log\r\necho stdout ",
+        );
+        bytes.push(0xB5);
+        bytes.extend_from_slice(b"F\r\nexit /b 0\r\n");
+        fs::write(&p, bytes)?;
+        p
+    } else {
+        let p = tmp.path().join("mock_latin1.sh");
+        fs::write(
+            &p,
+            "#!/bin/sh\nprintf 'ngspice-47 Latin1 \\265F\\nok_val = 4.250000e+00\\n' > sim.log\nprintf 'stdout \\265F\\n'\nexit 0\n",
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755))?;
+        }
+        p
+    };
+
+    let rep = nexteda_sim_ngspice::run_ngspice(
+        &run_dir,
+        &nexteda_sim_ngspice::RunParams {
+            inline_netlist: Some("* test\nV1 1 0 5\nR1 1 0 1k\n.op\n.end\n".to_owned()),
+            model_tier: nexteda_sim_ngspice::ModelTier::BehavioralAverage,
+            analysis_type: nexteda_sim_ngspice::AnalysisType::Op,
+            timeout_secs: 10,
+            max_points: 100,
+            binary_override: Some(mock_bin),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(rep.status, "ok");
+    assert_eq!(rep.ngspice_version.as_deref(), Some("ngspice-47"));
+    assert!(
+        (rep.measurements["ok_val"] - 4.25).abs() < 1e-6,
+        "measurements must survive Latin-1 non-UTF8 bytes in sim.log: {:?}",
+        rep.measurements
+    );
+    Ok(())
+}

@@ -49,8 +49,10 @@ pub fn downsample_min_max(points: &[(f64, f64)], max_points: usize) -> Vec<(f64,
 
     let n = interior.len();
     for b in 0..buckets {
-        let start = (b * n) / buckets;
-        let end = (((b + 1) * n) / buckets).max(start + 1).min(n);
+        let start = ((b as u128 * n as u128) / buckets as u128) as usize;
+        let end = ((((b + 1) as u128 * n as u128) / buckets as u128) as usize)
+            .max(start + 1)
+            .min(n);
         if start >= end {
             continue;
         }
@@ -104,7 +106,7 @@ pub fn render_svg(title: &str, series: &WaveformSeries, log_x: bool) -> Result<S
     let plot_w = width - pad_l - pad_r;
     let plot_h = height - pad_t - pad_b;
 
-    let mapped: Vec<(f64, f64)> = series
+    let mapped: Vec<(f64, f64, f64)> = series
         .points
         .iter()
         .filter_map(|&(x, y)| {
@@ -117,7 +119,7 @@ pub fn render_svg(title: &str, series: &WaveformSeries, log_x: bool) -> Result<S
                 x
             };
             if mx.is_finite() && y.is_finite() {
-                Some((mx, y))
+                Some((mx, y, x))
             } else {
                 None
             }
@@ -127,11 +129,14 @@ pub fn render_svg(title: &str, series: &WaveformSeries, log_x: bool) -> Result<S
 
     let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
-    for &(x, y) in &mapped {
+    let (mut raw_x_min, mut raw_x_max) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &(x, y, raw_x) in &mapped {
         min_x = min_x.min(x);
         max_x = max_x.max(x);
         min_y = min_y.min(y);
         max_y = max_y.max(y);
+        raw_x_min = raw_x_min.min(raw_x);
+        raw_x_max = raw_x_max.max(raw_x);
     }
     let dx = (max_x - min_x).abs().max(1e-12);
     let dy = (max_y - min_y).abs().max(1e-12);
@@ -141,7 +146,7 @@ pub fn render_svg(title: &str, series: &WaveformSeries, log_x: bool) -> Result<S
     let y_span = (y_hi - y_lo).max(1e-12);
 
     let mut poly = String::with_capacity(mapped.len() * 14);
-    for (i, &(x, y)) in mapped.iter().enumerate() {
+    for (i, &(x, y, _)) in mapped.iter().enumerate() {
         let px = pad_l + ((x - min_x) / dx) * plot_w;
         let py = pad_t + (1.0 - (y - y_lo) / y_span) * plot_h;
         if i > 0 {
@@ -150,8 +155,6 @@ pub fn render_svg(title: &str, series: &WaveformSeries, log_x: bool) -> Result<S
         poly.push_str(&format!("{px:.1},{py:.1}"));
     }
 
-    let raw_x_min = series.points.first().map(|p| p.0).unwrap_or(0.0);
-    let raw_x_max = series.points.last().map(|p| p.0).unwrap_or(0.0);
     let esc_title = escape_xml(title);
     let esc_x = escape_xml(&series.x_label);
     let esc_y = escape_xml(&series.y_label);
@@ -192,4 +195,5 @@ fn escape_xml(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }

@@ -199,6 +199,16 @@ fn live_case2_buck_12v_to_5v_2a_transient_ac_and_honest_unverified_verdict() -> 
             "artifact {rel} unexpectedly large"
         );
     }
+    // Every file written in run_dir must be reported in rep.files (no unlisted orphan artifacts)
+    let on_disk: std::collections::BTreeSet<String> = fs::read_dir(&run_dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let reported: std::collections::BTreeSet<String> = rep.files.iter().cloned().collect();
+    assert_eq!(
+        on_disk, reported,
+        "all run_dir artifacts must be tracked in report.files"
+    );
     Ok(())
 }
 
@@ -398,5 +408,50 @@ fn live_cross_process_mcp_stdio_rc_and_run_dir() -> Result<()> {
     drop(stdin);
     let status = child.wait()?;
     assert!(status.success());
+    Ok(())
+}
+
+#[test]
+fn live_failed_meas_and_non_utf8_log_are_parsed_reliably() -> Result<()> {
+    let Some(bin) = live_ngspice_or_skip() else {
+        return Ok(());
+    };
+    let tmp = tempfile::tempdir()?;
+    let run_dir = tmp.path().join("run-meas-fail");
+    fs::create_dir(&run_dir)?;
+
+    // Netlist with a failing WHEN measurement and a passing AVG measurement
+    let cir = "* Meas fail check\n\
+               V1 1 0 DC 1\n\
+               R1 1 0 1k\n\
+               .tran 1u 10u\n\
+               .control\n\
+               set noaskquit\n\
+               run\n\
+               meas tran never_cross WHEN v(1)=999\n\
+               meas tran ok_avg AVG v(1)\n\
+               quit\n\
+               .endc\n\
+               .end\n";
+
+    let rep = run_ngspice(
+        &run_dir,
+        &RunParams {
+            inline_netlist: Some(cir.to_owned()),
+            model_tier: ModelTier::BehavioralAverage,
+            analysis_type: AnalysisType::Tran,
+            timeout_secs: 15,
+            max_points: 100,
+            binary_override: Some(bin),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(rep.status, "ok");
+    assert!(
+        rep.failed_measurements.contains(&"never_cross".to_owned()),
+        "real ngspice failed .meas must be reported: {:?}",
+        rep.failed_measurements
+    );
+    assert!((rep.measurements["ok_avg"] - 1.0).abs() < 1e-3);
     Ok(())
 }

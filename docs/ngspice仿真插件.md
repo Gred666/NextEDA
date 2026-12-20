@@ -141,16 +141,17 @@
   - `src/buck.rs`：生成平均电流模阻尼同步 Buck 瞬态测试台（0 V `Vout_sense` / `Vin_sense` / `Vl_sense`，`.control` 内 `let pin_w`/`pout_w` 计算导通效率）与配套平均电流模 Middlebrook AC 环路测试台（`set units=degrees` + 直接 `cph(t_loop)`），支持最多 4 个容差角点（总预算 ≤ 120 s），并强制守住行为模型或缺阈值绝不输出 `pass` 的裁决底线。
   - `src/netlist.rs`：支持 PADS `.asc` 与 SPICE `.cir` 器件模型盘点（`available` / `missing_model` / `encrypted_vendor_model`）。
   - `src/mcp.rs`：基于 `rmcp` 的标准 MCP stdio 服务端（单线程 Tokio runtime + `spawn_blocking` 执行仿真），全部 4 个工具声明 `readOnlyHint: true`、`destructiveHint: false`、`openWorldHint: false`、`additionalProperties: false`。
-- **离线与真机实测结果（Windows 11 x64 + `ngspice-47`）**：
-  - `offline_tests`（6/6 通过，0.27 s）：命令注入/路径穿越/加密模型拦截、安全二进制发现优先级与防劫持、`.meas` 与收敛日志解析 + 降采样峰谷保真 + SVG + 诚实裁决、PADS/SPICE 模型盘点、子进程超时强杀与目录解锁、`run-dir` 缺失/相对/非空/联接点/祖先联接点拒载与跨进程 MCP stdio 往返。
-  - `live_ngspice`（5/5 通过，1.31 s，`NEXTEDA_REQUIRE_LIVE_NGSPICE=1`）：
-    - 一阶 RC 低通（$f_c=1.000\text{ kHz}$）：`ngspice-47` 实测 `gain_1k = -3.0103 dB`、`phase_1k = -45.000°`（耗时 `66–97 ms`）；
-    - 用例 2（12V→5V/2A Buck，含 4 角点）：`verdict = "unverified"`、`evidenceSource = "unverified"`、`metricsEvidenceSource = "tool"`，`vout_avg_1a = 4.9993 V`、`vout_avg_2a = 4.9913 V`、`vout_pp = 34.97 mVpp`、`vout_step_min = 4.7340 V`、`eff_conduction_only = 96.25%`、`dc_gain = 65.72 dB`、`f_cross = 24.29 kHz`、`phase_margin = 75.115°`（4 角点 `74.99°–75.91°`），全部 9 个产物均 `< 512 KB`；
-    - 超时强杀：24 级非线性二极管长瞬态在 `1016 ms` 被强杀，返回 `timed_out` / `unverified`，Windows 运行目录立即删除无 `WinError 32`；
+- **离线与真机实测结果（Windows 11 x64 + `ngspice-47`，含 5 轮 Verifier 打磨复验）**：
+  - `offline_tests`（9/9 通过，0.26 s）：命令注入/路径穿越/加密模型拦截（含 Verifier 补齐的 `.control\t`/`;`、`\shell`/引号命令、反引号替换、`alias`、`$var`、`set rawfile`、`.inc`、引号绕过重定向、`load`/`wrs2p`/XSPICE `filesource`、已审批 `modelPaths` 内嵌 `.control` 递归扫描）、安全二进制发现优先级与防劫持（含 bundled 目录联接点校验、Linux `ngspice revision <N>` 版本解析与非零退出拒载）、`.meas`（含 `ngspice-47` 真实 `meas ... failed!` 与 `warning,` 格式）与收敛日志解析、Latin-1 非 UTF-8 日志/管道容错恢复、降采样峰谷保真 + SVG（`log_x` 过滤轴范围准确）+ 诚实裁决（区分缺阈值与缺测值、单边越界判 `fail`、参数/阈值范围校验）、PADS/SPICE 模型盘点（修正 `LED1`/`REG1`/`CR1`/`CN1`/`RL1` 非无源判定、SPICE `+` 续行/Tab `.SUBCKT`/行内注释/`PARAMS:`/嵌套 `.subckt`、空网表强制 `unverified`）、子进程超时强杀与目录解锁、`run-dir` 缺失/相对/非空/联接点/祖先联接点拒载与跨进程 MCP stdio 往返。
+  - `live_ngspice`（6/6 通过，1.22 s，`NEXTEDA_REQUIRE_LIVE_NGSPICE=1`）：
+    - 一阶 RC 低通（$f_c=1.000\text{ kHz}$）：`ngspice-47` 实测 `gain_1k = -3.0103 dB`、`phase_1k = -45.000°`（自适应轮询优化后耗时降至 `57 ms`）；
+    - 用例 2（12V→5V/2A Buck，含 4 角点）：`verdict = "unverified"`、`evidenceSource = "unverified"`、`metricsEvidenceSource = "tool"`，`vout_avg_1a = 4.9993 V`、`vout_avg_2a = 4.9913 V`、`vout_pp = 34.97 mVpp`、`vout_step_min = 4.7340 V`、`eff_conduction_only = 96.25%`、`dc_gain = 65.72 dB`、`f_cross = 24.29 kHz`、`phase_margin = 75.115°`（4 角点 `74.99°–75.91°`），全部 15 个落盘产物（含角点 `.cir`/`.log`）均严格纳入 `report.files` 且核心产物 `< 512 KB`；
+    - 失败 `.meas` 真机实测：`WHEN v(1)=999` 触发真实 `ngspice-47` 测量失败，稳定提取进 `failed_measurements` 且保留正常测量值 `ok_avg = 1.0 V`；
+    - 超时强杀：24 级非线性二极管长瞬态在 `1003 ms` 被强杀，返回 `timed_out` / `unverified`，Windows 运行目录立即删除无 `WinError 32`；
     - 不收敛负例：双理想电压源并联短路返回 `convergence_failed` / `unverified`；
     - 跨进程 MCP stdio 真机往返：`nexteda-ngspice mcp` 经 `_meta["io.nexteda/runDir"]` 执行 `ngspice_probe` + `ngspice_run` RC 基准校验并落盘 `result.json` 与 `waveform.svg`。
-  - **变异对照（7/7 全部由测试断言捕获）**：破坏 `FORBIDDEN_CMDS`、`!` 转义、`check_encrypted_content`、`run-dir` 非空校验、`is_link_or_reparse`（祖先联接点）、`behavioral_*` `unverified` 裁决、RC 基准 `cph()*180/pi`，对应测试全部失败，恢复后重新编译复验全绿。
-  - **CI 接入**：`.github/workflows/ci-core.yml` 新增 `sim-ngspice` 任务（`ubuntu-latest` 安装 `apt` `ngspice`、`windows-latest` 下载并 SHA-256 校验 `ngspice-47_64.7z`），带 `NEXTEDA_REQUIRE_LIVE_NGSPICE=1` 执行全部 5 条真机集成测试。
+  - **变异对照（初版 7/7 + Verifier 新增 8/8 = 15/15 全部由测试断言捕获）**：详查 [docs/REVIEWS/2026-12-20-sim-ngspice.md](REVIEWS/2026-12-20-sim-ngspice.md)。
+  - **CI 接入**：`.github/workflows/ci-core.yml` 新增 `sim-ngspice` 任务（`ubuntu-latest` 安装 `apt` `ngspice`、`windows-latest` 下载并 SHA-256 校验 `ngspice-47_64.7z`），带 `NEXTEDA_REQUIRE_LIVE_NGSPICE=1` 执行全部 6 条真机集成测试。
 
 ## 7. 未验证项
 

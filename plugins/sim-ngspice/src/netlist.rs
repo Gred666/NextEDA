@@ -48,6 +48,7 @@ pub fn check_netlist_models(
     let netlist_encrypted = check_encrypted_content(&netlist_text, "netlist").is_err();
 
     let mut defined_models = BTreeSet::new();
+    let mut encrypted_model_names = BTreeSet::new();
     let mut encrypted_libraries = Vec::new();
 
     for lib_path in model_library_paths {
@@ -60,8 +61,8 @@ pub fn check_netlist_models(
                     .is_some_and(|e| e.kind == SecurityErrorKind::EncryptedVendorModel)
                 {
                     encrypted_libraries.push(canon.to_string_lossy().replace('\\', "/"));
-                    // Also collect any visible subckt/model names before encryption block so we can tag them
-                    collect_spice_definitions(&content, &mut defined_models);
+                    // Record any visible subckt/model names before encryption block as encrypted only
+                    collect_spice_definitions(&content, &mut encrypted_model_names);
                 } else {
                     return Err(err);
                 }
@@ -78,19 +79,11 @@ pub fn check_netlist_models(
     let (format, raw_parts) = if is_pads {
         ("pads_asc".to_owned(), parse_pads_parts(&netlist_text))
     } else {
-        collect_spice_definitions(&netlist_text, &mut defined_models);
+        if !netlist_encrypted {
+            collect_spice_definitions(&netlist_text, &mut defined_models);
+        }
         ("spice_cir".to_owned(), parse_spice_instances(&netlist_text))
     };
-
-    // Track names defined inside encrypted libraries specifically
-    let mut encrypted_model_names = BTreeSet::new();
-    for lib_path in model_library_paths {
-        if let Ok((canon, content)) = read_safe_text_file(lib_path)
-            && check_encrypted_content(&content, &canon.to_string_lossy()).is_err()
-        {
-            collect_spice_definitions(&content, &mut encrypted_model_names);
-        }
-    }
 
     let mut components = Vec::with_capacity(raw_parts.len());
     let mut available_count = 0usize;
@@ -111,40 +104,26 @@ pub fn check_netlist_models(
                 ModelAvailability::Available,
                 Some("built-in ideal SPICE passive/source primitive".to_owned()),
             )
-        } else if encrypted_model_names.contains(&key)
-            || (!encrypted_libraries.is_empty() && !defined_models.contains(&key))
-        {
-            if encrypted_model_names.contains(&key) {
-                encrypted_count += 1;
-                (
-                    ModelAvailability::EncryptedVendorModel,
-                    Some(
-                        "model is inside an encrypted vendor SPICE library (unusable in ngspice)"
-                            .to_owned(),
-                    ),
-                )
-            } else {
-                missing_count += 1;
-                (
-                    ModelAvailability::MissingModel,
-                    Some(
-                        "no unencrypted .model/.subckt found (note: encrypted library skipped)"
-                            .to_owned(),
-                    ),
-                )
-            }
         } else if defined_models.contains(&key) {
             available_count += 1;
             (ModelAvailability::Available, None)
-        } else {
-            missing_count += 1;
+        } else if encrypted_model_names.contains(&key) {
+            encrypted_count += 1;
             (
-                ModelAvailability::MissingModel,
+                ModelAvailability::EncryptedVendorModel,
                 Some(
-                    "no .model or .subckt definition found in netlist or modelLibraryPaths"
+                    "model is inside an encrypted vendor SPICE library (unusable in ngspice)"
                         .to_owned(),
                 ),
             )
+        } else {
+            missing_count += 1;
+            let msg = if encrypted_libraries.is_empty() {
+                "no .model or .subckt definition found in netlist or modelLibraryPaths"
+            } else {
+                "no unencrypted .model/.subckt found (note: encrypted library skipped)"
+            };
+            (ModelAvailability::MissingModel, Some(msg.to_owned()))
         };
 
         components.push(ComponentModelStatus {
@@ -155,12 +134,15 @@ pub fn check_netlist_models(
         });
     }
 
-    let evidence_source =
-        if missing_count > 0 || encrypted_count > 0 || !encrypted_libraries.is_empty() {
-            EvidenceSource::Unverified
-        } else {
-            EvidenceSource::Tool
-        };
+    let evidence_source = if components.is_empty()
+        || missing_count > 0
+        || encrypted_count > 0
+        || !encrypted_libraries.is_empty()
+    {
+        EvidenceSource::Unverified
+    } else {
+        EvidenceSource::Tool
+    };
 
     Ok(NetlistModelReport {
         format,
@@ -176,14 +158,83 @@ pub fn check_netlist_models(
 
 fn collect_spice_definitions(text: &str, out: &mut BTreeSet<String>) {
     for line in text.lines() {
-        let trimmed = line.trim();
-        let lower = trimmed.to_ascii_lowercase();
-        if (lower.starts_with(".model ") || lower.starts_with(".subckt "))
-            && let Some(name) = trimmed.split_whitespace().nth(1)
+        let trimmed = strip_spice_inline_comment(line.trim());
+        let mut toks = trimmed.split_whitespace();
+        let Some(directive) = toks.next() else {
+            continue;
+        };
+        if (directive.eq_ignore_ascii_case(".model") || directive.eq_ignore_ascii_case(".subckt"))
+            && let Some(name) = toks.next()
         {
             out.insert(name.to_ascii_lowercase());
         }
     }
+}
+
+fn strip_spice_inline_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let bytes = line.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'\'' if !in_double => in_single = !in_single,
+            b'"' if !in_single => in_double = !in_double,
+            b';' if !in_single && !in_double => return line[..i].trim_end(),
+            b'$' if !in_single
+                && !in_double
+                && (i == 0 || bytes[i - 1].is_ascii_whitespace())
+                && (i + 1 >= bytes.len() || bytes[i + 1].is_ascii_whitespace()) =>
+            {
+                return line[..i].trim_end();
+            }
+            _ => {}
+        }
+    }
+    line
+}
+
+fn join_spice_logical_lines(text: &str) -> Vec<String> {
+    let mut logical: Vec<String> = Vec::new();
+    let mut in_control = false;
+    for (idx, raw) in text.lines().enumerate() {
+        if idx == 0 {
+            continue; // SPICE title line
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('*') {
+            continue;
+        }
+        let first_tok = trimmed
+            .split(|c: char| c.is_ascii_whitespace() || c == ';')
+            .next()
+            .unwrap_or("");
+        if first_tok.eq_ignore_ascii_case(".control") {
+            in_control = true;
+            logical.push(trimmed.to_owned());
+            continue;
+        }
+        if first_tok.eq_ignore_ascii_case(".endc") {
+            in_control = false;
+            logical.push(trimmed.to_owned());
+            continue;
+        }
+        if !in_control && let Some(cont) = trimmed.strip_prefix('+') {
+            if let Some(last) = logical.last_mut() {
+                last.push(' ');
+                last.push_str(strip_spice_inline_comment(cont.trim()));
+            }
+            continue;
+        }
+        let cleaned = if in_control {
+            trimmed
+        } else {
+            strip_spice_inline_comment(trimmed)
+        };
+        if !cleaned.is_empty() {
+            logical.push(cleaned.to_owned());
+        }
+    }
+    logical
 }
 
 fn parse_pads_parts(text: &str) -> Vec<(String, String, bool)> {
@@ -215,33 +266,33 @@ fn parse_pads_parts(text: &str) -> Vec<(String, String, bool)> {
 fn parse_spice_instances(text: &str) -> Vec<(String, String, bool)> {
     let mut parts = Vec::new();
     let mut in_control = false;
-    let mut in_subckt = false;
-    for (idx, line) in text.lines().enumerate() {
-        if idx == 0 {
-            continue; // SPICE title line
-        }
+    let mut subckt_depth = 0usize;
+    for line in join_spice_logical_lines(text) {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('*') || trimmed.starts_with('+') {
+        if trimmed.is_empty() {
             continue;
         }
-        let lower = trimmed.to_ascii_lowercase();
-        if lower.starts_with(".control") {
+        let first_tok = trimmed
+            .split(|c: char| c.is_ascii_whitespace() || c == ';')
+            .next()
+            .unwrap_or("");
+        if first_tok.eq_ignore_ascii_case(".control") {
             in_control = true;
             continue;
         }
-        if lower.starts_with(".endc") {
+        if first_tok.eq_ignore_ascii_case(".endc") {
             in_control = false;
             continue;
         }
-        if lower.starts_with(".subckt") {
-            in_subckt = true;
+        if first_tok.eq_ignore_ascii_case(".subckt") {
+            subckt_depth += 1;
             continue;
         }
-        if lower.starts_with(".ends") {
-            in_subckt = false;
+        if first_tok.eq_ignore_ascii_case(".ends") {
+            subckt_depth = subckt_depth.saturating_sub(1);
             continue;
         }
-        if in_control || in_subckt || trimmed.starts_with('.') {
+        if in_control || subckt_depth > 0 || trimmed.starts_with('.') {
             continue;
         }
         let tokens: Vec<&str> = trimmed.split_whitespace().collect();
@@ -259,8 +310,12 @@ fn parse_spice_instances(text: &str) -> Vec<(String, String, bool)> {
                 ));
             }
             b'X' => {
-                // Subcircuit call: last non-param token is the subckt name
-                let model = tokens
+                // Subcircuit call: strip optional `PARAMS:` suffix, then take last non-`=` token.
+                let cutoff = tokens
+                    .iter()
+                    .position(|t| t.eq_ignore_ascii_case("params:"))
+                    .unwrap_or(tokens.len());
+                let model = tokens[1..cutoff]
                     .iter()
                     .rev()
                     .find(|t| !t.contains('='))
@@ -289,9 +344,12 @@ fn parse_spice_instances(text: &str) -> Vec<(String, String, bool)> {
 
 fn is_passive_refdes(refdes: &str) -> bool {
     let upper = refdes.to_ascii_uppercase();
-    upper.starts_with('R')
-        || upper.starts_with('C')
-        || upper.starts_with('L')
-        || upper.starts_with("FB")
-        || upper.starts_with("TP")
+    for prefix in ["FB", "TP", "R", "C", "L"] {
+        if let Some(rest) = upper.strip_prefix(prefix)
+            && rest.bytes().next().is_some_and(|b| b.is_ascii_digit())
+        {
+            return true;
+        }
+    }
+    false
 }

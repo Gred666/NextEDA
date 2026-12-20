@@ -1,7 +1,7 @@
 //! Layer 2 standard MCP stdio server for `nexteda.sim-ngspice`.
 
 use crate::buck::{BuckAnalyzeParams, BuckThresholds, analyze_buck};
-use crate::discover::probe_ngspice;
+use crate::discover::probe_ngspice_with_override;
 use crate::netlist::check_netlist_models;
 use crate::runner::{AnalysisType, ModelTier, RunParams, format_security_error, run_ngspice};
 use crate::security::validate_run_dir;
@@ -85,29 +85,29 @@ impl NgspiceMcpServer {
                     "type": "object",
                     "required": ["vinV", "voutTargetV", "ioutNominalA", "fswHz", "lUh", "lDcrOhm", "coutUf", "coutEsrOhm"],
                     "properties": {
-                        "vinV": { "type": "number" },
-                        "voutTargetV": { "type": "number" },
-                        "ioutNominalA": { "type": "number" },
-                        "ioutStepFromA": { "type": "number" },
-                        "fswHz": { "type": "number" },
-                        "lUh": { "type": "number" },
-                        "lDcrOhm": { "type": "number" },
-                        "coutUf": { "type": "number" },
-                        "coutEsrOhm": { "type": "number" },
-                        "rdsOnHighOhm": { "type": "number" },
-                        "rdsOnLowOhm": { "type": "number" },
-                        "fbR1Ohm": { "type": "number" },
-                        "fbR2Ohm": { "type": "number" },
+                        "vinV": { "type": "number", "exclusiveMinimum": 0 },
+                        "voutTargetV": { "type": "number", "exclusiveMinimum": 0 },
+                        "ioutNominalA": { "type": "number", "exclusiveMinimum": 0 },
+                        "ioutStepFromA": { "type": "number", "minimum": 0 },
+                        "fswHz": { "type": "number", "minimum": 1000, "maximum": 10000000 },
+                        "lUh": { "type": "number", "exclusiveMinimum": 0 },
+                        "lDcrOhm": { "type": "number", "minimum": 0 },
+                        "coutUf": { "type": "number", "exclusiveMinimum": 0 },
+                        "coutEsrOhm": { "type": "number", "minimum": 0 },
+                        "rdsOnHighOhm": { "type": "number", "exclusiveMinimum": 0 },
+                        "rdsOnLowOhm": { "type": "number", "exclusiveMinimum": 0 },
+                        "fbR1Ohm": { "type": "number", "exclusiveMinimum": 0 },
+                        "fbR2Ohm": { "type": "number", "exclusiveMinimum": 0 },
                         "toleranceCorners": { "type": "boolean" },
                         "vendorModelPath": { "type": "string" },
                         "thresholds": {
                             "type": "object",
                             "properties": {
-                                "voutMinV": { "type": "number" },
-                                "voutMaxV": { "type": "number" },
-                                "maxRippleMvpp": { "type": "number" },
-                                "minEfficiency": { "type": "number" },
-                                "minPhaseMarginDeg": { "type": "number" }
+                                "voutMinV": { "type": "number", "exclusiveMinimum": 0 },
+                                "voutMaxV": { "type": "number", "exclusiveMinimum": 0 },
+                                "maxRippleMvpp": { "type": "number", "exclusiveMinimum": 0 },
+                                "minEfficiency": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+                                "minPhaseMarginDeg": { "type": "number", "exclusiveMinimum": 0, "maximum": 180 }
                             },
                             "additionalProperties": false
                         }
@@ -140,7 +140,10 @@ impl NgspiceMcpServer {
         match name {
             "ngspice_probe" => {
                 reject_unknown_keys(&args, &[])?;
-                let report = probe_ngspice(&[]);
+                let report = probe_ngspice_with_override(
+                    &[],
+                    self.binary_override.as_deref().map(PathBuf::as_path),
+                );
                 Ok(serde_json::to_value(report)?)
             }
             "ngspice_run" => {

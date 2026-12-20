@@ -3,8 +3,12 @@
 //! and mandatory honest `unverified` verdicts when using behavioral models or missing thresholds.
 
 use crate::discover::{DiscoverySource, discover_ngspice, parse_ngspice_version};
-use crate::runner::{ModelTier, execute_child_with_timeout, parse_sim_log};
-use crate::security::{check_encrypted_content, read_safe_text_file, write_run_file};
+use crate::runner::{
+    MAX_LOG_READ_BYTES, ModelTier, execute_child_with_timeout, parse_sim_log, read_lossy_capped,
+};
+use crate::security::{
+    check_encrypted_content, check_spice_security, read_safe_text_file, write_run_file,
+};
 use crate::waveform::{WaveformSeries, downsample_min_max, parse_wrdata, render_svg, write_csv};
 use crate::{MAX_ALLOWED_POINTS, MAX_BUCK_TOTAL_BUDGET_SECS, MAX_TOLERANCE_CORNERS};
 use anyhow::{Result, ensure};
@@ -238,8 +242,17 @@ quit
     )
 }
 
-/// Evaluate honest verdict: NEVER returns `"pass"` if behavioral models were used or any required
-/// threshold was omitted by the caller.
+/// Normalize loop phase in degrees into `(-360.0, 0.0]` in O(1) time.
+fn normalize_loop_phase_deg(ph: f64) -> f64 {
+    let mut n = ph % 360.0;
+    if n > 0.0 {
+        n -= 360.0;
+    }
+    if n == -0.0 { 0.0 } else { n }
+}
+
+/// Evaluate honest verdict: NEVER returns `"pass"` if behavioral models were used, any required
+/// threshold was omitted by the caller, or any required measurement was missing.
 pub fn evaluate_buck_verdict(
     has_vendor_model: bool,
     thresholds: Option<&BuckThresholds>,
@@ -255,6 +268,7 @@ pub fn evaluate_buck_verdict(
     let mut limitations = Vec::new();
     let mut any_failed = false;
     let mut any_missing_threshold = false;
+    let mut any_missing_measurement = false;
 
     if !has_vendor_model {
         limitations.push(
@@ -265,31 +279,60 @@ pub fn evaluate_buck_verdict(
 
     let thr = thresholds.cloned().unwrap_or_default();
 
-    // 1. Vout range
+    // 1. Vout range (enforce single-sided bounds if supplied; both bounds required for full check)
     match (
         thr.vout_min_v,
         thr.vout_max_v,
         tran_metrics.get("vout_avg_nominal"),
     ) {
-        (Some(lo), Some(hi), Some(&v)) => {
-            if v >= lo && v <= hi {
-                checks.insert("voutRegulation".to_owned(), "within_threshold".to_owned());
-            } else {
-                checks.insert("voutRegulation".to_owned(), "fail".to_owned());
-                any_failed = true;
-            }
-        }
-        _ => {
+        (None, None, _) => {
             checks.insert(
                 "voutRegulation".to_owned(),
                 "unverified_missing_threshold".to_owned(),
             );
             any_missing_threshold = true;
         }
+        (Some(_), _, None) | (_, Some(_), None) => {
+            checks.insert(
+                "voutRegulation".to_owned(),
+                "unverified_missing_measurement".to_owned(),
+            );
+            any_missing_measurement = true;
+        }
+        (lo_opt, hi_opt, Some(&v)) => {
+            let below = lo_opt.is_some_and(|lo| v < lo);
+            let above = hi_opt.is_some_and(|hi| v > hi);
+            if below || above {
+                checks.insert("voutRegulation".to_owned(), "fail".to_owned());
+                any_failed = true;
+            } else if lo_opt.is_some() && hi_opt.is_some() {
+                checks.insert("voutRegulation".to_owned(), "within_threshold".to_owned());
+            } else {
+                checks.insert(
+                    "voutRegulation".to_owned(),
+                    "unverified_missing_threshold".to_owned(),
+                );
+                any_missing_threshold = true;
+            }
+        }
     }
 
     // 2. Ripple
     match (thr.max_ripple_mvpp, tran_metrics.get("vout_pp_mv")) {
+        (None, _) => {
+            checks.insert(
+                "outputRipple".to_owned(),
+                "unverified_missing_threshold".to_owned(),
+            );
+            any_missing_threshold = true;
+        }
+        (Some(_), None) => {
+            checks.insert(
+                "outputRipple".to_owned(),
+                "unverified_missing_measurement".to_owned(),
+            );
+            any_missing_measurement = true;
+        }
         (Some(max_mv), Some(&pp_mv)) => {
             if pp_mv <= max_mv {
                 checks.insert("outputRipple".to_owned(), "within_threshold".to_owned());
@@ -298,17 +341,24 @@ pub fn evaluate_buck_verdict(
                 any_failed = true;
             }
         }
-        _ => {
-            checks.insert(
-                "outputRipple".to_owned(),
-                "unverified_missing_threshold".to_owned(),
-            );
-            any_missing_threshold = true;
-        }
     }
 
     // 3. Efficiency
     match (thr.min_efficiency, tran_metrics.get("eff_conduction_only")) {
+        (None, _) => {
+            checks.insert(
+                "efficiency".to_owned(),
+                "unverified_missing_threshold".to_owned(),
+            );
+            any_missing_threshold = true;
+        }
+        (Some(_), None) => {
+            checks.insert(
+                "efficiency".to_owned(),
+                "unverified_missing_measurement".to_owned(),
+            );
+            any_missing_measurement = true;
+        }
         (Some(min_eff), Some(&eff)) => {
             if eff >= min_eff {
                 checks.insert(
@@ -324,17 +374,24 @@ pub fn evaluate_buck_verdict(
                 any_failed = true;
             }
         }
-        _ => {
-            checks.insert(
-                "efficiency".to_owned(),
-                "unverified_missing_threshold".to_owned(),
-            );
-            any_missing_threshold = true;
-        }
     }
 
     // 4. Phase margin
     match (thr.min_phase_margin_deg, ac_metrics.get("phase_margin_deg")) {
+        (None, _) => {
+            checks.insert(
+                "phaseMargin".to_owned(),
+                "unverified_missing_threshold".to_owned(),
+            );
+            any_missing_threshold = true;
+        }
+        (Some(_), None) => {
+            checks.insert(
+                "phaseMargin".to_owned(),
+                "unverified_missing_measurement".to_owned(),
+            );
+            any_missing_measurement = true;
+        }
         (Some(min_pm), Some(&pm)) => {
             if pm >= min_pm {
                 checks.insert("phaseMargin".to_owned(), "within_threshold".to_owned());
@@ -342,13 +399,6 @@ pub fn evaluate_buck_verdict(
                 checks.insert("phaseMargin".to_owned(), "fail".to_owned());
                 any_failed = true;
             }
-        }
-        _ => {
-            checks.insert(
-                "phaseMargin".to_owned(),
-                "unverified_missing_threshold".to_owned(),
-            );
-            any_missing_threshold = true;
         }
     }
 
@@ -358,10 +408,16 @@ pub fn evaluate_buck_verdict(
                 .to_owned(),
         );
     }
+    if any_missing_measurement {
+        limitations.push(
+            "One or more required simulation measurements were not produced; verdict remains 'unverified'."
+                .to_owned(),
+        );
+    }
 
     if any_failed {
         ("fail".to_owned(), EvidenceSource::Tool, checks, limitations)
-    } else if !has_vendor_model || any_missing_threshold {
+    } else if !has_vendor_model || any_missing_threshold || any_missing_measurement {
         (
             "unverified".to_owned(),
             EvidenceSource::Unverified,
@@ -376,10 +432,11 @@ pub fn evaluate_buck_verdict(
 pub fn analyze_buck(run_dir: &Path, params: &BuckAnalyzeParams) -> Result<BuckAnalyzeReport> {
     validate_buck_params(params)?;
 
-    // Check optional vendorModelPath for encryption / safety BEFORE spawning ngspice
+    // Check optional vendorModelPath for encryption & SPICE security BEFORE spawning ngspice
     if let Some(vpath) = &params.vendor_model_path {
         let (canon, content) = read_safe_text_file(vpath)?;
         check_encrypted_content(&content, &canon.to_string_lossy())?;
+        check_spice_security(&content, &[canon], run_dir)?;
     }
 
     let (binary, source) = if let Some(over) = &params.binary_override {
@@ -443,12 +500,28 @@ pub fn analyze_buck(run_dir: &Path, params: &BuckAnalyzeParams) -> Result<BuckAn
         run_dir,
         rem,
     )?;
-    ensure!(!tran_out.timed_out, "Buck transient simulation timed out");
-    let tran_log = fs::read_to_string(run_dir.join("buck_tran.log")).unwrap_or(tran_out.log_text);
-    files.push("buck_tran.log".to_owned());
+    let tran_log_path = run_dir.join("buck_tran.log");
+    let tran_log = if tran_log_path.is_file() {
+        files.push("buck_tran.log".to_owned());
+        read_lossy_capped(&tran_log_path, MAX_LOG_READ_BYTES).unwrap_or_default()
+    } else {
+        let combined = format!("{}\n{}", tran_out.log_text, tran_out.stderr_text);
+        files.push(write_run_file(
+            run_dir,
+            "buck_tran.log",
+            combined.as_bytes(),
+        )?);
+        combined
+    };
     ngspice_version = ngspice_version.or_else(|| parse_ngspice_version(&tran_log));
     let tran_parsed = parse_sim_log(&tran_log, &tran_out.stderr_text);
-    let tran_failed = tran_out.exit_code != Some(0) || !tran_parsed.convergence_issues.is_empty();
+    let tran_timed_out = tran_out.timed_out;
+    if tran_timed_out {
+        warnings.push("Buck transient simulation timed out".to_owned());
+    }
+    let tran_failed = tran_timed_out
+        || tran_out.exit_code != Some(0)
+        || !tran_parsed.convergence_issues.is_empty();
     warnings.extend(tran_parsed.warnings);
     warnings.extend(tran_parsed.convergence_issues);
 
@@ -475,9 +548,10 @@ pub fn analyze_buck(run_dir: &Path, params: &BuckAnalyzeParams) -> Result<BuckAn
 
     let tran_raw_path = run_dir.join("tran_raw.txt");
     if tran_raw_path.is_file() {
-        let raw = fs::read_to_string(&tran_raw_path)?;
-        let pts = parse_wrdata(&raw, 0, 1)?;
-        if !pts.is_empty() {
+        if let Ok(raw) = read_lossy_capped(&tran_raw_path, 64 * 1024 * 1024)
+            && let Ok(pts) = parse_wrdata(&raw, 0, 1)
+            && !pts.is_empty()
+        {
             let ds = downsample_min_max(&pts, params.max_points.clamp(4, MAX_ALLOWED_POINTS));
             let csv = write_csv("time_s", "vout_v", &ds);
             files.push(write_run_file(run_dir, "transient.csv", csv.as_bytes())?);
@@ -519,35 +593,39 @@ pub fn analyze_buck(run_dir: &Path, params: &BuckAnalyzeParams) -> Result<BuckAn
         run_dir,
         rem,
     )?;
-    ensure!(!ac_out.timed_out, "Buck AC simulation timed out");
-    let ac_log = fs::read_to_string(run_dir.join("buck_ac.log")).unwrap_or(ac_out.log_text);
-    files.push("buck_ac.log".to_owned());
+    let ac_log_path = run_dir.join("buck_ac.log");
+    let ac_log = if ac_log_path.is_file() {
+        files.push("buck_ac.log".to_owned());
+        read_lossy_capped(&ac_log_path, MAX_LOG_READ_BYTES).unwrap_or_default()
+    } else {
+        let combined = format!("{}\n{}", ac_out.log_text, ac_out.stderr_text);
+        files.push(write_run_file(run_dir, "buck_ac.log", combined.as_bytes())?);
+        combined
+    };
     ngspice_version = ngspice_version.or_else(|| parse_ngspice_version(&ac_log));
     let ac_parsed = parse_sim_log(&ac_log, &ac_out.stderr_text);
-    let ac_failed = ac_out.exit_code != Some(0) || !ac_parsed.convergence_issues.is_empty();
+    let ac_timed_out = ac_out.timed_out;
+    if ac_timed_out {
+        warnings.push("Buck AC simulation timed out".to_owned());
+    }
+    let ac_failed =
+        ac_timed_out || ac_out.exit_code != Some(0) || !ac_parsed.convergence_issues.is_empty();
     warnings.extend(ac_parsed.warnings);
     warnings.extend(ac_parsed.convergence_issues);
 
     let mut ac_metrics = ac_parsed.measurements;
     if let Some(&ph) = ac_metrics.get("ph_at_cross") {
-        // Normalize wrapped phase into (-360, 0] and compute PM = 180 + phase_deg
-        let mut norm_ph = ph;
-        while norm_ph > 0.0 {
-            norm_ph -= 360.0;
-        }
-        while norm_ph <= -360.0 {
-            norm_ph += 360.0;
-        }
+        let norm_ph = normalize_loop_phase_deg(ph);
         ac_metrics.insert("phase_at_cross_deg".to_owned(), norm_ph);
         ac_metrics.insert("phase_margin_deg".to_owned(), 180.0 + norm_ph);
     }
 
     let ac_raw_path = run_dir.join("ac_raw.txt");
     if ac_raw_path.is_file() {
-        let raw = fs::read_to_string(&ac_raw_path)?;
-        let mag_pts = parse_wrdata(&raw, 0, 1)?;
-        let ph_pts = parse_wrdata(&raw, 2, 3)?;
-        if !mag_pts.is_empty() {
+        if let Ok(raw) = read_lossy_capped(&ac_raw_path, 16 * 1024 * 1024)
+            && let (Ok(mag_pts), Ok(ph_pts)) = (parse_wrdata(&raw, 0, 1), parse_wrdata(&raw, 2, 3))
+            && !mag_pts.is_empty()
+        {
             let ds_mag =
                 downsample_min_max(&mag_pts, params.max_points.clamp(4, MAX_ALLOWED_POINTS));
             let mut csv = String::from("freq_hz,mag_db,phase_deg\n");
@@ -586,7 +664,7 @@ pub fn analyze_buck(run_dir: &Path, params: &BuckAnalyzeParams) -> Result<BuckAn
         phase_margin_deg: ac_metrics.get("phase_margin_deg").copied(),
     }];
 
-    if params.tolerance_corners {
+    if params.tolerance_corners && !tran_timed_out && !ac_timed_out {
         let extra = [
             (
                 "low_lc_high_esr",
@@ -611,6 +689,13 @@ pub fn analyze_buck(run_dir: &Path, params: &BuckAnalyzeParams) -> Result<BuckAn
             ),
         ];
         for (cname, c_vin, c_l, c_c, c_esr) in extra.into_iter().take(MAX_TOLERANCE_CORNERS - 1) {
+            if c_vin <= params.vout_target_v {
+                warnings.push(format!(
+                    "skipped corner {cname}: vin ({c_vin:.3}V) <= voutTargetV ({:.3}V)",
+                    params.vout_target_v
+                ));
+                continue;
+            }
             let rem = budget_deadline.saturating_duration_since(Instant::now());
             if rem < Duration::from_secs(5) {
                 warnings.push(format!(
@@ -621,26 +706,33 @@ pub fn analyze_buck(run_dir: &Path, params: &BuckAnalyzeParams) -> Result<BuckAn
             let cir_name = format!("corner_{cname}_ac.cir");
             let log_name = format!("corner_{cname}_ac.log");
             let cir = generate_buck_ac_netlist(params, c_vin, c_l, c_c, c_esr);
-            write_run_file(run_dir, &cir_name, cir.as_bytes())?;
+            files.push(write_run_file(run_dir, &cir_name, cir.as_bytes())?);
             let out = execute_child_with_timeout(
                 &binary,
                 &["-b", "-n", "-o", &log_name, &cir_name],
                 run_dir,
                 rem.min(Duration::from_secs(20)),
             )?;
-            let log = fs::read_to_string(run_dir.join(&log_name)).unwrap_or_default();
+            let corner_log_path = run_dir.join(&log_name);
+            let log = if corner_log_path.is_file() {
+                files.push(log_name.clone());
+                read_lossy_capped(&corner_log_path, MAX_LOG_READ_BYTES).unwrap_or_default()
+            } else {
+                let combined = format!("{}\n{}", out.log_text, out.stderr_text);
+                files.push(write_run_file(run_dir, &log_name, combined.as_bytes())?);
+                combined
+            };
             let _ = fs::remove_file(run_dir.join("ac_raw.txt"));
             let parsed = parse_sim_log(&log, &out.stderr_text);
-            let pm = parsed.measurements.get("ph_at_cross").map(|&ph| {
-                let mut n = ph;
-                while n > 0.0 {
-                    n -= 360.0;
-                }
-                while n <= -360.0 {
-                    n += 360.0;
-                }
-                180.0 + n
-            });
+            if out.timed_out {
+                warnings.push(format!("corner {cname} AC simulation timed out"));
+            } else if out.exit_code != Some(0) || !parsed.convergence_issues.is_empty() {
+                warnings.push(format!("corner {cname} AC simulation failed to converge"));
+            }
+            let pm = parsed
+                .measurements
+                .get("ph_at_cross")
+                .map(|&ph| 180.0 + normalize_loop_phase_deg(ph));
             corners.push(CornerSummary {
                 name: cname.to_owned(),
                 l_uh: c_l,
@@ -670,8 +762,16 @@ pub fn analyze_buck(run_dir: &Path, params: &BuckAnalyzeParams) -> Result<BuckAn
         );
     }
 
+    let any_timed_out = tran_timed_out || ac_timed_out;
     let any_sim_failed = tran_failed || ac_failed;
-    let (status, verdict, evidence_source, metrics_evidence_source) = if any_sim_failed {
+    let (status, verdict, evidence_source, metrics_evidence_source) = if any_timed_out {
+        (
+            "timed_out".to_owned(),
+            "unverified".to_owned(),
+            EvidenceSource::Unverified,
+            EvidenceSource::Unverified,
+        )
+    } else if any_sim_failed {
         (
             "convergence_failed".to_owned(),
             "unverified".to_owned(),
@@ -746,5 +846,62 @@ fn validate_buck_params(p: &BuckAnalyzeParams) -> Result<()> {
         p.cout_esr_ohm.is_finite() && p.cout_esr_ohm >= 0.0,
         "coutEsrOhm must be non-negative"
     );
+    ensure!(
+        p.rds_on_high_ohm.is_finite() && p.rds_on_high_ohm > 0.0,
+        "rdsOnHighOhm must be positive"
+    );
+    ensure!(
+        p.rds_on_low_ohm.is_finite() && p.rds_on_low_ohm > 0.0,
+        "rdsOnLowOhm must be positive"
+    );
+    if let Some(r1) = p.fb_r1_ohm {
+        ensure!(r1.is_finite() && r1 > 0.0, "fbR1Ohm must be positive");
+    }
+    if let Some(r2) = p.fb_r2_ohm {
+        ensure!(r2.is_finite() && r2 > 0.0, "fbR2Ohm must be positive");
+    }
+    ensure!(
+        (4..=MAX_ALLOWED_POINTS).contains(&p.max_points),
+        "maxPoints must be in 4..={MAX_ALLOWED_POINTS}, got {}",
+        p.max_points
+    );
+    if let Some(thr) = &p.thresholds {
+        if let Some(v) = thr.vout_min_v {
+            ensure!(
+                v.is_finite() && v > 0.0,
+                "thresholds.voutMinV must be positive"
+            );
+        }
+        if let Some(v) = thr.vout_max_v {
+            ensure!(
+                v.is_finite() && v > 0.0,
+                "thresholds.voutMaxV must be positive"
+            );
+        }
+        if let (Some(lo), Some(hi)) = (thr.vout_min_v, thr.vout_max_v) {
+            ensure!(
+                lo <= hi,
+                "thresholds.voutMinV ({lo}) must not exceed thresholds.voutMaxV ({hi})"
+            );
+        }
+        if let Some(r) = thr.max_ripple_mvpp {
+            ensure!(
+                r.is_finite() && r > 0.0,
+                "thresholds.maxRippleMvpp must be positive"
+            );
+        }
+        if let Some(eff) = thr.min_efficiency {
+            ensure!(
+                eff.is_finite() && eff > 0.0 && eff <= 1.0,
+                "thresholds.minEfficiency must be in (0, 1], got {eff} (use 0.85 for 85%)"
+            );
+        }
+        if let Some(pm) = thr.min_phase_margin_deg {
+            ensure!(
+                pm.is_finite() && pm > 0.0 && pm <= 180.0,
+                "thresholds.minPhaseMarginDeg must be in (0, 180], got {pm}"
+            );
+        }
+    }
     Ok(())
 }

@@ -221,7 +221,6 @@ pub fn check_spice_security(
         .canonicalize()
         .unwrap_or_else(|_| run_dir.to_path_buf());
 
-    // Collapse SPICE continuation lines (`+`) for directive inspection while tracking original lines.
     let mut in_control = false;
     for (idx, raw_line) in netlist.lines().enumerate() {
         let line_no = idx + 1;
@@ -229,103 +228,364 @@ pub fn check_spice_security(
         if trimmed.is_empty() {
             continue;
         }
-        // Standard SPICE comment line outside `.control`
-        if !in_control && trimmed.starts_with('*') {
+        // Standard SPICE comment line (`*`) or `.control` comment (`*`, `//`, `$ <comment>`)
+        if trimmed.starts_with('*') {
             continue;
         }
-        // Inside `.control`, `*` is also a comment in ngspice
-        if in_control && trimmed.starts_with('*') {
+        if in_control && (trimmed.starts_with("//") || trimmed == "$" || trimmed.starts_with("$ "))
+        {
             continue;
         }
 
-        let lower = trimmed.to_ascii_lowercase();
-        if lower == ".control" || lower.starts_with(".control ") {
+        let directive_end = trimmed
+            .find(|c: char| c.is_ascii_whitespace() || c == ';' || c == '*')
+            .unwrap_or(trimmed.len());
+        let directive_lower = trimmed[..directive_end].to_ascii_lowercase();
+
+        if directive_lower == ".control" {
             in_control = true;
+            if let Some(semi_pos) = trimmed[directive_end..].find(';') {
+                let tail = trimmed[directive_end + semi_pos + 1..].trim();
+                if !tail.is_empty() {
+                    check_control_line(tail, line_no)?;
+                }
+            }
             continue;
         }
-        if lower == ".endc" || lower.starts_with(".endc ") {
+        if directive_lower == ".endc" {
             in_control = false;
             continue;
         }
 
-        // Check `.include` / `.lib` anywhere
-        if lower.starts_with(".include") || lower.starts_with(".lib") {
-            let target = extract_first_path_arg(trimmed).ok_or_else(|| {
-                SecurityError::new(
-                    SecurityErrorKind::PathTraversal,
-                    format!("line {line_no}: empty .include/.lib path"),
-                )
-            })?;
-            validate_include_target(target, &approved_canon, &run_canon, line_no)?;
-            continue;
-        }
-
-        // Block shell escape `!` anywhere (including inline `;` separated statements in `.control`)
-        for stmt in split_control_statements(trimmed) {
-            let s = stmt.trim();
-            if s.is_empty() {
+        if !in_control {
+            // Check `.include` / `.inc` / `.lib` directives
+            if matches!(directive_lower.as_str(), ".include" | ".inc" | ".lib") {
+                let target = extract_first_path_arg(trimmed, directive_end).ok_or_else(|| {
+                    SecurityError::new(
+                        SecurityErrorKind::PathTraversal,
+                        format!("line {line_no}: empty {directive_lower} path"),
+                    )
+                })?;
+                validate_include_target(target, &approved_canon, &run_canon, line_no)?;
                 continue;
             }
-            if s.starts_with('!') {
-                return Err(SecurityError::new(
-                    SecurityErrorKind::CommandInjection,
-                    format!("line {line_no}: forbidden shell escape '!' command: {s:?}"),
-                )
-                .into());
-            }
-            let mut parts = s.split_whitespace();
-            let Some(cmd_raw) = parts.next() else {
-                continue;
-            };
-            let cmd = cmd_raw.to_ascii_lowercase();
 
-            if in_control {
-                const FORBIDDEN_CMDS: &[&str] = &[
-                    "shell",
-                    "system",
-                    "sysinfo",
-                    "cd",
-                    "rusage",
-                    "edit",
-                    "aspice",
-                    "rspice",
-                    "bug",
-                    "gnuplot",
-                    "hardcopy",
-                    "codeload",
-                    "codemodel",
-                    "osdi",
-                    "pre_osdi",
-                ];
-                if FORBIDDEN_CMDS.contains(&cmd.as_str()) {
+            // Check XSPICE `filesource` / `file=...` external file reads outside `.control`
+            check_external_file_params(trimmed, &approved_canon, &run_canon, line_no)?;
+
+            // Block bare shell escape `!` statements even outside `.control`
+            for stmt in split_control_statements(trimmed) {
+                let s = stmt.trim();
+                if s.starts_with('!') {
                     return Err(SecurityError::new(
                         SecurityErrorKind::CommandInjection,
-                        format!("line {line_no}: forbidden .control command {cmd:?}"),
+                        format!("line {line_no}: forbidden shell escape '!' command: {s:?}"),
                     )
                     .into());
                 }
-                if cmd == "source" {
-                    let target = parts.next().map(strip_quotes).unwrap_or("");
-                    validate_run_relative_target(target, "source", line_no)?;
+            }
+            continue;
+        }
+
+        check_control_line(trimmed, line_no)?;
+    }
+
+    Ok(())
+}
+
+fn check_control_line(trimmed: &str, line_no: usize) -> Result<()> {
+    // Reject backtick command substitution (`cp_bquote`) anywhere inside `.control`
+    if trimmed.contains('`') {
+        return Err(SecurityError::new(
+            SecurityErrorKind::CommandInjection,
+            format!("line {line_no}: forbidden backtick command substitution in .control"),
+        )
+        .into());
+    }
+
+    for stmt in split_control_statements(trimmed) {
+        let s = stmt.trim();
+        if s.is_empty()
+            || s.starts_with('*')
+            || s.starts_with("//")
+            || s == "$"
+            || s.starts_with("$ ")
+        {
+            continue;
+        }
+        if s.starts_with('!') {
+            return Err(SecurityError::new(
+                SecurityErrorKind::CommandInjection,
+                format!("line {line_no}: forbidden shell escape '!' command: {s:?}"),
+            )
+            .into());
+        }
+
+        let tokens = parse_control_tokens(s);
+        let Some(first) = tokens.first() else {
+            continue;
+        };
+        if first.raw.starts_with('$') {
+            return Err(SecurityError::new(
+                SecurityErrorKind::CommandInjection,
+                format!(
+                    "line {line_no}: variable-expanded command invocation {:?} is forbidden in .control",
+                    first.raw
+                ),
+            )
+            .into());
+        }
+        if first.raw.starts_with('\\') {
+            return Err(SecurityError::new(
+                SecurityErrorKind::CommandInjection,
+                format!(
+                    "line {line_no}: backslash-escaped command invocation {:?} is forbidden in .control",
+                    first.raw
+                ),
+            )
+            .into());
+        }
+
+        let cmd = first.unquoted.trim_start_matches('\\').to_ascii_lowercase();
+
+        const FORBIDDEN_CMDS: &[&str] = &[
+            "shell",
+            "system",
+            "sysinfo",
+            "cd",
+            "rusage",
+            "edit",
+            "aspice",
+            "rspice",
+            "bug",
+            "gnuplot",
+            "hardcopy",
+            "xgraph",
+            "plot",
+            "codeload",
+            "codemodel",
+            "osdi",
+            "pre_osdi",
+            "devload",
+            "alias",
+            "circbyline",
+            "mc_source",
+            "exec",
+            "sharedsync",
+        ];
+        if FORBIDDEN_CMDS.contains(&cmd.as_str()) {
+            return Err(SecurityError::new(
+                SecurityErrorKind::CommandInjection,
+                format!("line {line_no}: forbidden .control command {cmd:?}"),
+            )
+            .into());
+        }
+
+        if matches!(
+            cmd.as_str(),
+            "source" | "load" | "wrdata" | "write" | "wrnodev" | "wrs2p" | "write_s2p"
+        ) {
+            let target = tokens.get(1).map(|t| t.unquoted.as_str()).unwrap_or("");
+            validate_run_relative_target(target, &cmd, line_no)?;
+        }
+
+        if matches!(cmd.as_str(), "set" | "setcs") {
+            check_set_variables(&tokens[1..], line_no)?;
+        }
+
+        // Validate ALL shell redirections (`>` / `>>`) outside quotes and parentheses
+        if !matches!(cmd.as_str(), "let" | "if" | "while" | "dowhile" | "meas") {
+            check_redirections(s, line_no)?;
+        }
+    }
+    Ok(())
+}
+
+struct ControlToken {
+    raw: String,
+    unquoted: String,
+}
+
+fn parse_control_tokens(s: &str) -> Vec<ControlToken> {
+    let mut tokens = Vec::new();
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        // Stop at inline `$ ` comment inside `.control`
+        if bytes[i] == b'$' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_whitespace() {
+            break;
+        }
+        let start = i;
+        let mut unquoted = String::new();
+        let mut quote: Option<u8> = None;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if b == q {
+                    quote = None;
+                    i += 1;
+                } else {
+                    let ch = s[i..].chars().next().unwrap();
+                    unquoted.push(ch);
+                    i += ch.len_utf8();
                 }
-                if matches!(cmd.as_str(), "wrdata" | "write" | "wrnodev") {
-                    let target = parts.next().map(strip_quotes).unwrap_or("");
-                    validate_run_relative_target(target, &cmd, line_no)?;
+            } else if b == b'"' || b == b'\'' {
+                quote = Some(b);
+                i += 1;
+            } else if b.is_ascii_whitespace() {
+                break;
+            } else {
+                // Advance full UTF-8 char
+                let ch = s[i..].chars().next().unwrap();
+                unquoted.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+        tokens.push(ControlToken {
+            raw: s[start..i].to_owned(),
+            unquoted,
+        });
+    }
+    tokens
+}
+
+fn check_set_variables(args: &[ControlToken], line_no: usize) -> Result<()> {
+    const FORBIDDEN_VARS: &[&str] = &[
+        "sourcepath",
+        "editor",
+        "program",
+        "osdi_enabled",
+        "spice_scripts",
+        "spice_exec_dir",
+        "spice_lib_dir",
+        "ngspice_input_dir",
+        "ngspice_meas_dir",
+        "outputdir",
+    ];
+    let mut i = 0usize;
+    while i < args.len() {
+        let tok = &args[i].unquoted;
+        let (var_raw, val_opt) = if let Some((k, v)) = tok.split_once('=') {
+            (k, Some(v))
+        } else if args.get(i + 1).is_some_and(|t| t.unquoted == "=") {
+            let val = args.get(i + 2).map(|t| t.unquoted.as_str());
+            i += 2;
+            (tok.as_str(), val)
+        } else {
+            (tok.as_str(), None)
+        };
+        let var = var_raw.trim().to_ascii_lowercase();
+        if FORBIDDEN_VARS.contains(&var.as_str()) {
+            return Err(SecurityError::new(
+                SecurityErrorKind::CommandInjection,
+                format!("line {line_no}: modifying ngspice variable {var:?} is forbidden"),
+            )
+            .into());
+        }
+        if var == "rawfile" {
+            let target = val_opt.map(strip_quotes).unwrap_or("");
+            validate_run_relative_target(target, "set rawfile", line_no)?;
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+fn check_redirections(s: &str, line_no: usize) -> Result<()> {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut paren_depth = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        match b {
+            b'\'' if !in_double => {
+                in_single = !in_single;
+                i += 1;
+            }
+            b'"' if !in_single => {
+                in_double = !in_double;
+                i += 1;
+            }
+            b'(' if !in_single && !in_double => {
+                paren_depth += 1;
+                i += 1;
+            }
+            b')' if !in_single && !in_double => {
+                paren_depth = paren_depth.saturating_sub(1);
+                i += 1;
+            }
+            b'>' if !in_single && !in_double && paren_depth == 0 => {
+                i += 1;
+                if i < bytes.len() && bytes[i] == b'>' {
+                    i += 1;
                 }
-                // Block stdout shell redirection (`>` or `>>`) targeting outside run_dir
-                if let Some(pos) = s.find('>') {
-                    let after = s[pos..].trim_start_matches('>').trim();
-                    let target = after
-                        .split_whitespace()
-                        .next()
-                        .map(strip_quotes)
-                        .unwrap_or("");
-                    validate_run_relative_target(target, "redirect", line_no)?;
+                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                    i += 1;
                 }
+                let rest = &s[i..];
+                let parsed = parse_control_tokens(rest);
+                let target = parsed.first().map(|t| t.unquoted.as_str()).unwrap_or("");
+                validate_run_relative_target(target, "redirect", line_no)?;
+            }
+            _ => {
+                i += 1;
             }
         }
     }
+    Ok(())
+}
 
+fn check_external_file_params(
+    line: &str,
+    approved_canon: &BTreeSet<PathBuf>,
+    run_canon: &Path,
+    line_no: usize,
+) -> Result<()> {
+    let lower = line.to_ascii_lowercase();
+    let mut search_from = 0usize;
+    while let Some(rel_pos) = lower[search_from..].find("file") {
+        let pos = search_from + rel_pos;
+        search_from = pos + 4;
+        // Require word boundary before `file`
+        if pos > 0 {
+            let prev = lower.as_bytes()[pos - 1];
+            if prev.is_ascii_alphanumeric() || prev == b'_' {
+                continue;
+            }
+        }
+        let after_file = &line[pos + 4..];
+        let trimmed_after = after_file.trim_start();
+        let Some(after_eq) = trimmed_after.strip_prefix('=') else {
+            continue;
+        };
+        let rest = after_eq.trim_start();
+        let target = if let Some(after_q) = rest.strip_prefix('"') {
+            after_q.split('"').next().unwrap_or("")
+        } else if let Some(after_q) = rest.strip_prefix('\'') {
+            after_q.split('\'').next().unwrap_or("")
+        } else {
+            rest.split(|c: char| c.is_ascii_whitespace() || c == ')' || c == ',')
+                .next()
+                .unwrap_or("")
+        };
+        if target.is_empty() {
+            return Err(SecurityError::new(
+                SecurityErrorKind::PathTraversal,
+                format!("line {line_no}: empty file= path"),
+            )
+            .into());
+        }
+        validate_include_target(target, approved_canon, run_canon, line_no)?;
+    }
     Ok(())
 }
 
@@ -353,10 +613,8 @@ fn strip_quotes(s: &str) -> &str {
     s.trim().trim_matches('"').trim_matches('\'')
 }
 
-fn extract_first_path_arg(line: &str) -> Option<&str> {
-    let mut iter = line.split_whitespace();
-    let _directive = iter.next()?;
-    let rest = line[_directive.len()..].trim();
+fn extract_first_path_arg(line: &str, directive_end: usize) -> Option<&str> {
+    let rest = line[directive_end..].trim();
     if rest.is_empty() {
         return None;
     }

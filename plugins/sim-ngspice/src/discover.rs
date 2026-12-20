@@ -80,14 +80,19 @@ pub fn discover_ngspice_with_env(
     path_var: Option<&std::ffi::OsStr>,
     excluded_canon_roots: &[PathBuf],
 ) -> Option<DiscoveredNgspice> {
-    // 1. Bundled alongside host/plugin binary
+    // 1. Bundled alongside host/plugin binary (reject symlink/junction at ngspice/ or ngspice/bin/)
     if let Some(dir) = exe_dir {
+        let ngspice_dir = dir.join("ngspice");
+        let bin_dir = ngspice_dir.join("bin");
         let bundled = if cfg!(windows) {
-            dir.join("ngspice").join("bin").join("ngspice_con.exe")
+            bin_dir.join("ngspice_con.exe")
         } else {
-            dir.join("ngspice").join("bin").join("ngspice")
+            bin_dir.join("ngspice")
         };
-        if is_valid_executable(&bundled, false) {
+        let dirs_plain = fs::symlink_metadata(&ngspice_dir)
+            .is_ok_and(|m| !is_link_or_reparse(&m) && m.is_dir())
+            && fs::symlink_metadata(&bin_dir).is_ok_and(|m| !is_link_or_reparse(&m) && m.is_dir());
+        if dirs_plain && is_valid_executable(&bundled, false) {
             return Some(DiscoveredNgspice {
                 path: bundled,
                 source: DiscoverySource::Bundled,
@@ -190,19 +195,37 @@ fn is_valid_executable(path: &Path, allow_system_symlink: bool) -> bool {
 
 /// Probe the discovered `ngspice` binary (`--version`) without writing any files.
 pub fn probe_ngspice(excluded_roots: &[&Path]) -> ProbeReport {
-    let Some(found) = discover_ngspice(excluded_roots) else {
-        return ProbeReport {
-            found: false,
-            source: DiscoverySource::Missing,
-            binary_path: None,
-            version: None,
-            klu_enabled: false,
-            evidence_source: EvidenceSource::Unverified,
-            error_kind: Some("ngspice_not_found".to_owned()),
-            message: Some(
-                "ngspice executable not found in bundled directory, standard install directories, or safe absolute PATH entries".to_owned(),
-            ),
-        };
+    probe_ngspice_with_override(excluded_roots, None)
+}
+
+/// Probe `ngspice` (using an optional explicit binary override for testing) without writing files.
+pub fn probe_ngspice_with_override(
+    excluded_roots: &[&Path],
+    binary_override: Option<&Path>,
+) -> ProbeReport {
+    let found = if let Some(over) = binary_override {
+        DiscoveredNgspice {
+            path: over.to_path_buf(),
+            source: DiscoverySource::Path,
+        }
+    } else {
+        match discover_ngspice(excluded_roots) {
+            Some(d) => d,
+            None => {
+                return ProbeReport {
+                    found: false,
+                    source: DiscoverySource::Missing,
+                    binary_path: None,
+                    version: None,
+                    klu_enabled: false,
+                    evidence_source: EvidenceSource::Unverified,
+                    error_kind: Some("ngspice_not_found".to_owned()),
+                    message: Some(
+                        "ngspice executable not found in bundled directory, standard install directories, or safe absolute PATH entries".to_owned(),
+                    ),
+                };
+            }
+        }
     };
 
     match run_version_probe(&found.path, Duration::from_secs(5)) {
@@ -239,9 +262,17 @@ fn run_version_probe(binary: &Path, timeout: Duration) -> Result<(String, bool)>
     if outcome.timed_out {
         anyhow::bail!("ngspice --version timed out after {}s", timeout.as_secs());
     }
+    if outcome.exit_code != Some(0) {
+        anyhow::bail!(
+            "ngspice --version exited with {:?}: {}",
+            outcome.exit_code,
+            outcome.stderr_text.trim()
+        );
+    }
     let combined = format!("{}\n{}", outcome.log_text, outcome.stderr_text);
-    let version =
-        parse_ngspice_version(&combined).unwrap_or_else(|| "ngspice (version unknown)".to_owned());
+    let version = parse_ngspice_version(&combined).ok_or_else(|| {
+        anyhow::anyhow!("binary did not emit a recognizable ngspice version banner")
+    })?;
     let klu = combined.to_ascii_lowercase().contains("klu");
     Ok((version, klu))
 }
@@ -264,6 +295,18 @@ pub fn parse_ngspice_version(banner: &str) -> Option<String> {
                     .is_some_and(|c| c.is_ascii_digit())
             {
                 return Some(token.to_owned());
+            }
+        }
+        // Linux/source builds output: `ngspice compiled from ngspice revision 42`
+        if let Some(pos) = lower.find("ngspice revision ") {
+            let rest = trimmed[pos + "ngspice revision ".len()..].trim();
+            let rev = rest
+                .split(|c: char| c.is_whitespace() || c == ':' || c == ',')
+                .next()
+                .unwrap_or("")
+                .trim();
+            if rev.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                return Some(format!("ngspice-{rev}"));
             }
         }
     }
