@@ -143,7 +143,7 @@
 ## 4. 验收标准
 
 - [ ] `stage-resources.test.mjs` 离线单测在 Windows CI 全绿，覆盖：白名单复制剥离非清单文件、裸名 `.exe` 自动发现与缺件拒绝、1 字节篡改被 `contentSha256` 捕获、路径穿越与符号链接拒绝、Node SHA-256 不匹配拒绝，并完成变异对照。
-- [ ] `release.yml` 的 `workflow_dispatch` 预演在干净 `windows-latest` Runner 全绿：静默安装 → `nexteda-host.exe mcp` 调 `plugins_list` 确认全部内置 `process` 插件 `running`（Node 26 无断网告警）→ 卸载成功。
+- [x] `release.yml` 的 `workflow_dispatch` 预演在干净 `windows-latest` Runner 全绿：静默安装 → `nexteda-host.exe mcp` 调 `plugins_list` 确认全部内置 `process` 插件 `running`（Node 26 无断网告警）→ 卸载成功。
 - [ ] 在干净 Windows 11 真机/VM 上完成人工安装实测：安装 → 填入 API Key → 打开项目文件夹 → 确认 `plugins_list` 全 `running` 并截图留证 → 跑通演示路径；将实测安装包体积、安装后体积、冷启动耗时写入 `docs/验收表.md`。
 - [ ] 正式打 tag 触发 GitHub Release，产出 `NextEDA-Setup-<ver>-x64.exe`、`SHA256SUMS.txt` 与完整变更说明。
 - [ ] 本机测试打包后及时清理 `dist/`、`.stage/` 与临时目录，不留大体积构建残留。
@@ -178,9 +178,18 @@
   - `pnpm -C apps/desktop run verify:stage`：**18/18 通过**（含 `stage-resources.test.mjs` 13 项 + `verify-installed.test.mjs` 5 项）。
   - **Verifier 五轮打磨与变异对照**：详见 [docs/REVIEWS/2026-12-20-windows-installer.md](REVIEWS/2026-12-20-windows-installer.md)（首轮 6 项 + 打磨新增 8 项，共 14 项变异对照全部击杀；100 MiB `sha256File` 实测流式优化峰值 RSS 增量由 +96.08 MiB 降至 +1.04 MiB、中位耗时由 95.00 ms 降至 79.69 ms）。
 
+### 审查时改的（claude-code，2026-12-20）
+
+审查时在 PR 分支上临时加了一条 push 触发，让 `release.yml` 在 `windows-latest` 上真跑预演（合并前已删掉）。前三次失败，每次修一处：
+
+- 第 1 次：`pnpm -C apps/desktop run stage:win -- --node-cache …` 里的 `--` 被 pnpm 原样传给脚本，`parseCliArgs` 把它当未知参数拒掉。去掉 `--`。
+- 第 2 次：`node.exe` 验签报 `status=unknown`。工作流的 `pwsh` 7 把自己的 `PSModulePath` 传给子进程，Windows PowerShell 5.1 按它加载不了 `Microsoft.PowerShell.Security`，`Get-AuthenticodeSignature` 根本没跑。新增 `authenticodeEnv()`，给子进程去掉 `PSModulePath`（大小写不论），出错时带上子进程 stderr；单测 1 项。
+- 第 3 次：`--permission` 断网探针在官方 Node 26 上打印 `ALLOWED`。Node 25+ 拒绝联网是在 socket 的 `error` 事件里报 `ERR_ACCESS_DENIED`，不是同步抛出，原探针 `connect()` 后立刻打印。改成等 `connect` 或 `error` 的结果（`NET_PROBE_SCRIPT`）；单测 1 项（Node 25+ 上另断言 `--permission` 下得到 `ERR_ACCESS_DENIED`）。
+- 第 4 次（run `50659657414`）全绿：Rust release 编译、`ngspice-47` 双包校验、暂存（Node 26 SHA-256 + OpenJS 签名 + 断网探针）、NSIS 出包、静默安装后 `verify-installed` 见 7 个插件、4 个进程插件 `running` 且无告警、静默卸载后 `NextEDA.exe` 与 `resources/` 都已清掉、`SHA256SUMS.txt` 生成（安装包 `NextEDA Setup 0.1.0.exe` SHA-256 `2361bba6…`）。
+
 ## 7. 未验证
 
-- **完整 NSIS 安装包真实体积与安装/启动耗时**：因本机 C 盘仅剩 ~17.2 GB 且本阶段禁止运行重型 `electron-builder` 出包，安装包实际 MB 大小与冷启动毫秒数尚未实测，待 PR 3 `release.yml` 预演与干净 Windows 11 实机测试后补录。
+- **安装包体积与安装/启动耗时**：CI 预演已真出包并静默安装、卸载（见上节），但安装包 MB 数、安装后体积与冷启动耗时没有记录，干净 Windows 11 真机上的人工安装也没做。
 - **干净 Windows 11 真机上的杀毒软件与 Windows SmartScreen 反应**：未签名 `NextEDA Setup.exe` 与内置已签名 `node.exe`、未签名 `nexteda-host.exe` 组合的 Defender/SmartScreen 实际弹窗行为未验证。
 - **ARM64 Windows 安装包**：本阶段仅覆盖 `x64`（与 `apps/desktop/electron-builder.yml` 现有 `arch: [x64]` 一致），`arm64` 未验证。
 - **带新合入插件（#252/#253/#256/#257）后的联合打包实测**：当前暂存原型实测对象为 `origin/main` 现有的 3 个插件，待 M2/M3 插件合入后再随 `release.yml` 联合复验。

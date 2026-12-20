@@ -165,3 +165,15 @@ Worker 崩溃的状态走 IPC，消息走端口并按帧合并，两条路没有
 
 #274 第一次 CI 里 `host.spec.ts` 两条用例在 Windows 上失败（本机 2 到 3 秒、CI 上 36 秒）：新编出来的 `nexteda-host.exe` 首次运行要过杀毒扫描，加上冷启动，随后的工具调用、决策卡出现都超过 `expect` 默认的 5 s。做法：`playwright.config.ts` 的 `expect.timeout` 设成 15 s，`host.spec.ts` 单条 90 s，失败时 `afterEach` 先把应用关掉（否则清理目录又超时，掩盖真正的失败点）并把对话栏文字打到日志。排查方法：测试失败时把页面上的文字打进 CI 日志，比猜准。
 )
+
+## 在 pwsh 7 里调 Windows PowerShell 5.1 验签，要去掉 `PSModulePath`（2026-12-20）
+
+`release.yml` 的步骤跑在 `pwsh` 7 里，`stage-resources.mjs` 再起 `powershell.exe`（5.1）执行 `Get-AuthenticodeSignature`。子进程继承了 pwsh 7 的 `PSModulePath`，5.1 加载不了 `Microsoft.PowerShell.Security`，命令没跑，结果只剩 `status=unknown`。给子进程的环境去掉 `PSModulePath`（Windows 上环境变量名不分大小写，按小写比），5.1 用回自己的模块路径。本机在 pwsh 7 外面跑不会碰到，只有 CI 真跑才暴露。
+
+## Node 25+ 的 `--permission` 断网，要等 socket 的 `error` 事件才看得到（2026-12-20）
+
+`net.connect()` 在 `--permission` 下不同步抛错，拒绝是在随后的 `error` 事件里报 `ERR_ACCESS_DENIED`。探针若在 `connect()` 之后马上打印「通了」，在会断网的 Node 26 上也报「通了」。等 `connect` 或 `error` 二者之一再下结论；不带 `--permission` 时得到的是 `ECONNREFUSED`（端口没人听）。
+
+## 给 `pnpm run <脚本>` 传参不要加 `--`（2026-12-20）
+
+`pnpm run stage:win -- --node-cache x` 会把 `--` 也传给脚本，脚本的参数解析把它当未知参数。pnpm 直接把 `run <脚本>` 后面的参数传过去，不需要 `--`。
