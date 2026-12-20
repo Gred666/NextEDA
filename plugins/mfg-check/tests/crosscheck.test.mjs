@@ -104,8 +104,8 @@ function makeFixture(overrides = {}) {
     ['Designator', 'Quantity', 'Supplier Part', 'Footprint'],
     ['R1', '1', 'C25804', 'R0603'],
     ['C1', '1', 'C14663', 'C0603'],
-    ['D1', '1', 'C7839', 'SMB'],
-    ['U1', '1', 'C2875244', 'DFN-4'],
+    ['D1', '1', 'C83333', 'SMB'],
+    ['U1', '1', 'C2909890', 'DFN-4'],
   ];
   const bomPath = path.join(dir, 'bom.csv');
   fs.writeFileSync(bomPath, utf16Tsv(bomRows));
@@ -133,8 +133,8 @@ function makeFixture(overrides = {}) {
     parts: {
       R1: { supplier_part: 'C25804', footprint: 'R0603' },
       C1: { supplier_part: 'C14663', footprint: 'C0603' },
-      D1: { supplier_part: 'C7839', footprint: 'SMB' },
-      U1: { supplier_part: 'C2875244', footprint: 'DFN-4' },
+      D1: { supplier_part: 'C83333', footprint: 'SMB' },
+      U1: { supplier_part: 'C2909890', footprint: 'DFN-4' },
     },
     placements: {
       R1: { xMm: 10.8, yMm: 10, layer: 1, rotation: 0, footprint: 'R0603', pads: [{ padNumber: '1', xMm: 10, yMm: 10, net: 'VBUS' }, { padNumber: '2', xMm: 11.6, yMm: 10, net: 'SDA' }] },
@@ -235,7 +235,7 @@ test('Case 5 injected faults are all caught as P0/P1 with tool provenance', () =
         ['Designator', 'Quantity', 'Supplier Part', 'Footprint'],
         ['R1', '2', 'C99999', 'R0402'],
         ['C1', '1', 'C14663', 'C0603'],
-        ['D1', '1', 'C7839', 'SMA'], // SMB part with SMA footprint
+        ['D1', '1', 'C83333', 'SMA'], // SMB part with SMA footprint
         ['R99', '1', 'C25804', 'R0603'],
       ],
     },
@@ -278,7 +278,7 @@ test('Missing optional snapshot fields or unknown polarized baseline degrades ho
       parts: {
         R1: { supplier_part: 'C25804' },
         C1: { supplier_part: 'C14663' },
-        D1: { supplier_part: 'C7839' },
+        D1: { supplier_part: 'C83333' },
         U1: { supplier_part: 'C12345678' }, // unknown polarized IC
       },
       placements: {
@@ -291,7 +291,7 @@ test('Missing optional snapshot fields or unknown polarized baseline degrades ho
     const bomPath = path.join(fx.dir, 'bom-sparse.csv');
     fs.writeFileSync(
       bomPath,
-      'Designator,Quantity,Supplier Part\nR1,1,C25804\nC1,1,C14663\nD1,1,C7839\nU1,1,C12345678\n',
+      'Designator,Quantity,Supplier Part\nR1,1,C25804\nC1,1,C14663\nD1,1,C83333\nU1,1,C12345678\n',
       'utf8',
     );
     const pack = inspectPack({ gerberZip: fx.zipPath, bomCsv: bomPath, cplCsv: fx.cplPath });
@@ -380,7 +380,7 @@ test('Edge cases: mil polygon outline, NaN coords/tolerances, prototype ref, IC 
     const protoBomPath = path.join(fx.dir, 'proto-bom.csv');
     fs.writeFileSync(
       protoBomPath,
-      'Designator,Quantity,Supplier Part,Footprint\nR1,1,C25804,R0603\nC1,1,C14663,C0603\nD1,1,C7839,SMB\nU1,1,C2875244,DFN-4\nconstructor,1,C25804,R0603\n',
+      'Designator,Quantity,Supplier Part,Footprint\nR1,1,C25804,R0603\nC1,1,C14663,C0603\nD1,1,C83333,SMB\nU1,1,C2909890,DFN-4\nconstructor,1,C25804,R0603\n',
       'utf8',
     );
     const protoPack = inspectPack({ gerberZip: fx.zipPath, bomCsv: protoBomPath, cplCsv: fx.cplPath });
@@ -391,7 +391,7 @@ test('Edge cases: mil polygon outline, NaN coords/tolerances, prototype ref, IC 
     const xssBomPath = path.join(fx.dir, 'xss-bom.csv');
     fs.writeFileSync(
       xssBomPath,
-      'Designator,Quantity,Supplier Part,Footprint\n"R1",1,"<script>alert(1)</script>|pipe\nline2","R0603"\nC1,1,C14663,C0603\nD1,1,C7839,SMB\nU1,1,C2875244,DFN-4\n',
+      'Designator,Quantity,Supplier Part,Footprint\n"R1",1,"<script>alert(1)</script>|pipe\nline2","R0603"\nC1,1,C14663,C0603\nD1,1,C83333,SMB\nU1,1,C2909890,DFN-4\n',
       'utf8',
     );
     const xssPack = inspectPack({ gerberZip: fx.zipPath, bomCsv: xssBomPath, cplCsv: fx.cplPath });

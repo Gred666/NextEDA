@@ -128,24 +128,24 @@ function expandArcBounds(bounds, x1, y1, x2, y2, iOff, jOff, isCw, multiQuadrant
   }
 }
 
-function apertureRadius(def) {
-  if (!def) return 0;
+/** Half extents of a standard aperture along X and Y (rectangles and obrounds are not square). */
+function apertureExtent(def) {
+  if (!def) return { rx: 0, ry: 0 };
   const nums = def.params || [];
-  if (def.type === 'C' && nums.length >= 1) return Math.abs(nums[0]) / 2;
   if ((def.type === 'R' || def.type === 'O') && nums.length >= 2) {
-    return Math.max(Math.abs(nums[0]), Math.abs(nums[1])) / 2;
+    return { rx: Math.abs(nums[0]) / 2, ry: Math.abs(nums[1]) / 2 };
   }
-  if (def.type === 'P' && nums.length >= 1) return Math.abs(nums[0]) / 2;
-  if (nums.length >= 1) return Math.abs(nums[0]) / 2;
-  return 0;
+  // Circle and polygon: first parameter is the (outer) diameter. Macros: best effort.
+  const r = nums.length >= 1 ? Math.abs(nums[0]) / 2 : 0;
+  return { rx: r, ry: r };
 }
 
-function expandBounds(bounds, x, y, r = 0) {
+function expandBounds(bounds, x, y, r = 0, ry = r) {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return;
   if (x - r < bounds.minX) bounds.minX = x - r;
   if (x + r > bounds.maxX) bounds.maxX = x + r;
-  if (y - r < bounds.minY) bounds.minY = y - r;
-  if (y + r > bounds.maxY) bounds.maxY = y + r;
+  if (y - ry < bounds.minY) bounds.minY = y - ry;
+  if (y + ry > bounds.maxY) bounds.maxY = y + ry;
   bounds.empty = false;
 }
 
@@ -173,10 +173,17 @@ export function analyzeOutlineClosure(segments) {
   const snap = v => Math.round(v * 100); // 0.01 mm grid
   const degree = new Map();
   const coords = new Map();
+  // A line drawn twice (often back and forth) is still one edge of the contour.
+  const seen = new Set();
 
   for (const seg of segments) {
     const k1 = `${snap(seg.x1)},${snap(seg.y1)}`;
     const k2 = `${snap(seg.x2)},${snap(seg.y2)}`;
+    if (!seg.isArc && k1 !== k2) {
+      const edge = k1 < k2 ? `${k1}|${k2}` : `${k2}|${k1}`;
+      if (seen.has(edge)) continue;
+      seen.add(edge);
+    }
     // Full-circle arc (x1 == x2 && y1 == y2) is itself a closed loop of degree +2.
     if (k1 === k2) {
       if (seg.isArc) {
@@ -396,7 +403,8 @@ export function parseGerber(text, filePath = '') {
     if (dRaw) lastOp = op;
 
     const apDef = currentAperture != null ? apertures.get(currentAperture) : null;
-    const r = inRegion ? 0 : apertureRadius(apDef);
+    const { rx, ry } = inRegion ? { rx: 0, ry: 0 } : apertureExtent(apDef);
+    const r = Math.max(rx, ry);
 
     if (op === 'D01') {
       if (polarity === 'C') clearPolarityOps++;
@@ -415,8 +423,8 @@ export function parseGerber(text, filePath = '') {
         }
       } else {
         drawCount++;
-        expandBounds(bounds, prevX, prevY, r);
-        expandBounds(bounds, curX, curY, r);
+        expandBounds(bounds, prevX, prevY, rx, ry);
+        expandBounds(bounds, curX, curY, rx, ry);
         if (hasArcCenter) {
           expandArcBounds(bounds, prevX, prevY, curX, curY, iOff, jOff, interp === 'G02', multiQuadrant, r);
         }
@@ -434,7 +442,7 @@ export function parseGerber(text, filePath = '') {
     } else if (op === 'D03') {
       if (polarity === 'C') clearPolarityOps++;
       flashCount++;
-      expandBounds(bounds, curX, curY, r);
+      expandBounds(bounds, curX, curY, rx, ry);
       flashes.push({
         xMm: Math.round(curX * 1e5) / 1e5,
         yMm: Math.round(curY * 1e5) / 1e5,

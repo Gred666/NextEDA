@@ -206,6 +206,35 @@ test('Gerber RS-274X / X2 parser handles macros, regions, units, flashes, empty 
   assert.ok(Math.abs(gp.bounds.maxX - 15.1) < 0.01, `incremental maxX=${gp.bounds.maxX}`);
 });
 
+test('Gerber bounds use each axis of a rectangle or obround, and a doubled outline edge stays closed', () => {
+  // Real Eagle exports (tracespace fixtures usbvil, bus-pirate) tripped both before the fix.
+  const obround = parseGerber([
+    '%FSLAX24Y24*%', '%MOIN*%', '%ADD21O,0.1575X0.0650*%', '%ADD22R,0.0200X0.1000*%',
+    'D21*', 'X010000Y010000D03*', 'D22*', 'X020000Y010000D02*', 'X030000Y010000D01*', 'M02*',
+  ].join('\n'), 'board.GTL');
+  // O 4.0005 x 1.651 mm at (25.4, 25.4); R 0.508 x 2.54 mm drawn 50.8 -> 76.2 at y 25.4.
+  assert.equal(obround.bounds.minX, 23.39975);
+  assert.equal(obround.bounds.maxX, 76.454);
+  assert.equal(obround.bounds.minY, 24.13);
+  assert.equal(obround.bounds.maxY, 26.67);
+  assert.equal(obround.flashes[0].radiusMm, 2.00025);
+
+  const doubled = parseGerber([
+    '%FSLAX24Y24*%', '%MOMM*%', '%ADD10C,0.1*%', 'D10*',
+    // A chamfered corner drawn forth and back before the last edge, as Eagle does on rounded
+    // corners: both corner ends would otherwise have three edge ends.
+    'X0Y0D02*', 'X100000Y0D01*', 'X100000Y50000D01*', 'X10000Y50000D01*',
+    'X0Y40000D01*', 'X10000Y50000D01*', 'X0Y40000D02*', 'X0Y0D01*', 'M02*',
+  ].join('\n'), 'Gerber_BoardOutLine.GKO');
+  assert.equal(doubled.outline.closed, true);
+  assert.equal(doubled.outline.openVertexCount, 0);
+  const open = parseGerber([
+    '%FSLAX24Y24*%', '%MOMM*%', '%ADD10C,0.1*%', 'D10*',
+    'X0Y0D02*', 'X100000Y0D01*', 'X100000Y50000D01*', 'X0Y50000D01*', 'X5000Y0D01*', 'M02*',
+  ].join('\n'), 'Gerber_BoardOutLine.GKO');
+  assert.equal(open.outline.closed, false);
+});
+
 test('Excellon parser handles metric/inch, LZ/TZ, explicit decimals, and G85 slots', () => {
   const metricDrl = [
     'M48',
@@ -266,7 +295,7 @@ test('Excellon parser handles metric/inch, LZ/TZ, explicit decimals, and G85 slo
 
 test('Table parser decodes UTF-16LE TSV, UTF-8 CSV, GB18030 CSV, and PADS netlist', () => {
   // JLCEDA CLI UTF-16LE BOM + tab
-  const bomStr = 'Designator\tQuantity\tSupplier Part\tFootprint\nR1,R2\t2\tC25804\tR0603\nD1\t1\tC7839\tSMB\n';
+  const bomStr = 'Designator\tQuantity\tSupplier Part\tFootprint\nR1,R2\t2\tC25804\tR0603\nD1\t1\tC83333\tSMB\n';
   const bomUtf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(bomStr, 'utf16le')]);
   const bom = parseBomBuffer(bomUtf16);
   assert.equal(bom.encoding, 'utf-16le');

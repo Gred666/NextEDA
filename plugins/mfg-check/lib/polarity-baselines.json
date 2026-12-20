@@ -1,81 +1,103 @@
 {
   "schemaVersion": 1,
   "snapshotDate": "2026-12-20",
-  "notes": "Curated LCSC/JLCPCB SMT zero-degree polarity & footprint baseline table for NextEDA mfg-check. Unknown parts are never guessed; they are reported as unverified.",
+  "notes": "Curated LCSC/JLCPCB SMT polarity & footprint baseline table for NextEDA mfg-check. Each part's identity and package was checked on its LCSC product page; pin numbers for cathode/anode follow the usual JLCEDA footprint numbering and are not checked part by part. Unknown parts are never guessed; they are reported as unverified.",
   "parts": {
     "C81598": {
-      "name": "SS14 Schottky Diode (SMA)",
+      "name": "1N4148W switching diode (SOD-123)",
       "polarized": true,
       "polarityRole": "diode",
       "cathodePin": "1",
       "anodePin": "2",
       "lcscZeroOffsetDeg": 0,
-      "expectedFootprintPatterns": ["SMA", "DO-214AC"],
-      "source": "JLCPCB SMT library baseline (pin 1 cathode left at 0 deg)",
+      "expectedFootprintPatterns": [
+        "SOD-123",
+        "SOD123"
+      ],
+      "source": "LCSC product page checked 2026-12-20 (part identity and package); cathode = pin 1 follows the usual JLCEDA diode/LED footprint numbering and is not checked against this part's own footprint",
       "verifiedDate": "2026-12-20"
     },
     "C8678": {
-      "name": "SS34 Schottky Diode (SMA)",
+      "name": "SS34 Schottky diode (SMA)",
       "polarized": true,
       "polarityRole": "diode",
       "cathodePin": "1",
       "anodePin": "2",
       "lcscZeroOffsetDeg": 0,
-      "expectedFootprintPatterns": ["SMA", "DO-214AC"],
-      "source": "JLCPCB SMT library baseline (pin 1 cathode left at 0 deg)",
+      "expectedFootprintPatterns": [
+        "SMA",
+        "DO-214AC"
+      ],
+      "source": "LCSC product page checked 2026-12-20 (part identity and package); cathode = pin 1 follows the usual JLCEDA diode/LED footprint numbering and is not checked against this part's own footprint",
       "verifiedDate": "2026-12-20"
     },
     "C22452": {
-      "name": "B5819W Schottky Diode (SOD-123)",
+      "name": "SS54 Schottky diode (SMA)",
       "polarized": true,
       "polarityRole": "diode",
       "cathodePin": "1",
       "anodePin": "2",
       "lcscZeroOffsetDeg": 0,
-      "expectedFootprintPatterns": ["SOD-123", "SOD123"],
-      "source": "JLCPCB SMT library baseline",
+      "expectedFootprintPatterns": [
+        "SMA",
+        "DO-214AC"
+      ],
+      "source": "LCSC product page checked 2026-12-20 (part identity and package); cathode = pin 1 follows the usual JLCEDA diode/LED footprint numbering and is not checked against this part's own footprint",
       "verifiedDate": "2026-12-20"
     },
-    "C7839": {
-      "name": "SMBJ5.0A TVS Diode (SMB)",
+    "C83333": {
+      "name": "Littelfuse SMBJ5.0A unidirectional TVS (SMB)",
       "polarized": true,
       "polarityRole": "clamp_to_gnd",
       "cathodePin": "1",
       "anodePin": "2",
       "lcscZeroOffsetDeg": 0,
-      "expectedFootprintPatterns": ["SMB", "DO-214AA"],
-      "source": "JLCPCB SMT library baseline (cathode to rail, anode to GND)",
+      "expectedFootprintPatterns": [
+        "SMB",
+        "DO-214AA"
+      ],
+      "source": "LCSC product page checked 2026-12-20 (part identity and package) (cathode to rail, anode to GND); cathode = pin 1 follows the usual JLCEDA diode/LED footprint numbering and is not checked against this part's own footprint",
       "verifiedDate": "2026-12-20"
     },
     "C383211": {
-      "name": "USBLC6-2SC6 ESD Array (SOT-23-6)",
-      "polarized": true,
-      "polarityRole": "ic",
+      "name": "LESD5D5.0CT1G bidirectional ESD diode (SOD-523)",
+      "polarized": false,
       "lcscZeroOffsetDeg": 0,
-      "expectedFootprintPatterns": ["SOT-23-6", "SOT23-6"],
-      "source": "JLCPCB SMT library baseline",
+      "expectedFootprintPatterns": [
+        "SOD-523",
+        "SOD523"
+      ],
+      "source": "LCSC product page checked 2026-12-20 (part identity and package); bidirectional, so either orientation works",
       "verifiedDate": "2026-12-20"
     },
     "C72043": {
-      "name": "0603 Green LED",
+      "name": "Everlight 19-217/GHC-YR1S2/3T green LED (0603)",
       "polarized": true,
       "polarityRole": "led",
       "cathodePin": "1",
       "anodePin": "2",
       "lcscZeroOffsetDeg": 0,
-      "expectedFootprintPatterns": ["0603", "LED-0603", "LED_0603"],
-      "source": "JLCPCB SMT library baseline (pin 1 cathode)",
+      "expectedFootprintPatterns": [
+        "0603",
+        "LED-0603",
+        "LED_0603"
+      ],
+      "source": "LCSC product page checked 2026-12-20 (part identity and package); cathode = pin 1 follows the usual JLCEDA diode/LED footprint numbering and is not checked against this part's own footprint",
       "verifiedDate": "2026-12-20"
     },
     "C2286": {
-      "name": "0603 Red LED",
+      "name": "KT-0603R red LED (0603)",
       "polarized": true,
       "polarityRole": "led",
       "cathodePin": "1",
       "anodePin": "2",
       "lcscZeroOffsetDeg": 0,
-      "expectedFootprintPatterns": ["0603", "LED-0603", "LED_0603"],
-      "source": "JLCPCB SMT library baseline (pin 1 cathode)",
+      "expectedFootprintPatterns": [
+        "0603",
+        "LED-0603",
+        "LED_0603"
+      ],
+      "source": "LCSC product page checked 2026-12-20 (part identity and package); cathode = pin 1 follows the usual JLCEDA diode/LED footprint numbering and is not checked against this part's own footprint",
       "verifiedDate": "2026-12-20"
     },
     "C6186": {
@@ -83,67 +105,97 @@
       "polarized": true,
       "polarityRole": "ic",
       "lcscZeroOffsetDeg": 0,
-      "expectedFootprintPatterns": ["SOT-223", "SOT223"],
-      "source": "JLCPCB SMT library baseline",
+      "expectedFootprintPatterns": [
+        "SOT-223",
+        "SOT223"
+      ],
+      "source": "LCSC product page checked 2026-12-20 (part identity and package)",
       "verifiedDate": "2026-12-20"
     },
-    "C2875244": {
-      "name": "SHT40-AD1B-R2 Humidity/Temp Sensor (DFN-4)",
+    "C2909890": {
+      "name": "SHT40-AD1B-R2 humidity/temperature sensor (DFN-4)",
       "polarized": true,
       "polarityRole": "ic",
       "lcscZeroOffsetDeg": 0,
-      "expectedFootprintPatterns": ["DFN-4", "DFN4", "SHT4"],
-      "source": "JLCPCB SMT library baseline",
-      "verifiedDate": "2026-12-20"
+      "expectedFootprintPatterns": [
+        "DFN-4",
+        "DFN4",
+        "SHT4"
+      ],
+      "source": "JLCEDA library search on 4.1.128 (#286, exact MPN match) and docs/手册解析.md",
+      "verifiedDate": "2026-12-17"
     },
     "C2913202": {
-      "name": "ESP32-S3-WROOM-1 Module",
+      "name": "ESP32-S3-WROOM-1-N16R8 module",
       "polarized": true,
       "polarityRole": "ic",
       "lcscZeroOffsetDeg": 0,
-      "expectedFootprintPatterns": ["ESP32-S3-WROOM", "WROOM"],
-      "source": "JLCPCB SMT library baseline",
+      "expectedFootprintPatterns": [
+        "ESP32-S3-WROOM",
+        "WROOM"
+      ],
+      "source": "LCSC product page checked 2026-12-20 (part identity and package)",
       "verifiedDate": "2026-12-20"
     },
     "C2765186": {
-      "name": "TYPE-C-31-M-12 USB-C 16-pin Receptacle",
+      "name": "SHOU HAN TYPE-C 16PIN 2MD(073) USB-C receptacle",
       "polarized": true,
       "polarityRole": "connector",
       "lcscZeroOffsetDeg": 0,
-      "expectedFootprintPatterns": ["TYPE-C", "USB-C", "USB_C"],
-      "source": "JLCPCB SMT library baseline",
+      "expectedFootprintPatterns": [
+        "TYPE-C",
+        "USB-C",
+        "USB_C"
+      ],
+      "source": "LCSC product page checked 2026-12-20 (part identity and package)",
       "verifiedDate": "2026-12-20"
     },
     "C25804": {
-      "name": "10k 0603 Resistor",
+      "name": "10k 1% 0603 resistor",
       "polarized": false,
       "lcscZeroOffsetDeg": 0,
-      "expectedFootprintPatterns": ["0603", "R0603", "R_0603"],
-      "source": "Passive SMD 0603",
+      "expectedFootprintPatterns": [
+        "0603",
+        "R0603",
+        "R_0603"
+      ],
+      "source": "LCSC product page checked 2026-12-20 (part identity and package)",
       "verifiedDate": "2026-12-20"
     },
     "C21190": {
-      "name": "10k 0402 Resistor",
+      "name": "1k 1% 0603 resistor",
       "polarized": false,
       "lcscZeroOffsetDeg": 0,
-      "expectedFootprintPatterns": ["0402", "R0402", "R_0402"],
-      "source": "Passive SMD 0402",
+      "expectedFootprintPatterns": [
+        "0603",
+        "R0603",
+        "R_0603"
+      ],
+      "source": "LCSC product page checked 2026-12-20 (part identity and package)",
       "verifiedDate": "2026-12-20"
     },
     "C14663": {
-      "name": "100nF 0603 Capacitor",
+      "name": "100nF X7R 0603 capacitor",
       "polarized": false,
       "lcscZeroOffsetDeg": 0,
-      "expectedFootprintPatterns": ["0603", "C0603", "C_0603"],
-      "source": "Passive SMD 0603",
+      "expectedFootprintPatterns": [
+        "0603",
+        "C0603",
+        "C_0603"
+      ],
+      "source": "LCSC product page checked 2026-12-20 (part identity and package)",
       "verifiedDate": "2026-12-20"
     },
     "C1525": {
-      "name": "100nF 0402 Capacitor",
+      "name": "100nF X7R 0402 capacitor",
       "polarized": false,
       "lcscZeroOffsetDeg": 0,
-      "expectedFootprintPatterns": ["0402", "C0402", "C_0402"],
-      "source": "Passive SMD 0402",
+      "expectedFootprintPatterns": [
+        "0402",
+        "C0402",
+        "C_0402"
+      ],
+      "source": "LCSC product page checked 2026-12-20 (part identity and package)",
       "verifiedDate": "2026-12-20"
     }
   }
