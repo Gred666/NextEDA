@@ -3,7 +3,7 @@
 // Zero third-party dependencies (Node built-ins only).
 //
 // Stages into `<out>` (mapped to `resources/` via electron-builder extraResources):
-//   - `nexteda-host[.exe]` (verified via `--version`)
+//   - `nexteda-host[.exe]` (verified non-empty and via `--version`)
 //   - Official Node 26 LTS `node.exe` (verified via pinned SHA-256, OpenJS Authenticode signature,
 //     and `--permission` network-denial probe)
 //   - Auto-discovered bare-name `process` plugin executables from `<target-dir>` (e.g. `nexteda-eda-jlceda.exe`)
@@ -15,6 +15,8 @@ import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -22,12 +24,46 @@ const DEFAULT_REPO_ROOT = path.resolve(HERE, "..", "..", "..");
 const NODE_META = JSON.parse(fs.readFileSync(path.join(HERE, "node-runtime.json"), "utf8"));
 const NGSPICE_META = JSON.parse(fs.readFileSync(path.join(HERE, "ngspice-runtime.json"), "utf8"));
 const BARE_ENTRY_RE = /^[A-Za-z0-9_-]+$/;
+const NODE_SCRIPT_EXTS = [".mjs", ".cjs", ".js"];
 const EXE_SUFFIX = process.platform === "win32" ? ".exe" : "";
+const SUBPROCESS_TIMEOUT_MS = 30_000;
+const HASH_CHUNK_BYTES = 256 * 1024;
+const KNOWN_CLI_FLAGS = new Set([
+  "--target-dir",
+  "--out",
+  "--plugins-dir",
+  "--node-cache",
+  "--node-binary",
+  "--ngspice-dir",
+  "--with-ngspice",
+  "--skip-signature-check",
+  "--skip-net-probe",
+  "--skip-host-check",
+]);
 
+/** Stream-hash a file with a fixed 256 KiB buffer (avoids 100 MiB RAM spikes on node.exe). */
 export function sha256File(filePath) {
   const hash = crypto.createHash("sha256");
-  hash.update(fs.readFileSync(filePath));
+  const buf = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+  const fd = fs.openSync(filePath, "r");
+  try {
+    while (true) {
+      const bytesRead = fs.readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
   return hash.digest("hex");
+}
+
+/** Match crates/host/src/plugins.rs `plugin_tool_slug`. */
+export function pluginToolSlug(pluginId) {
+  if (typeof pluginId !== "string" || !/^[a-z0-9](?:[a-z0-9]|[.-](?=[a-z0-9]))*$/.test(pluginId)) {
+    throw new Error(`invalid plugin id for tool namespacing: ${JSON.stringify(pluginId)}`);
+  }
+  return pluginId.replace(/[.-]/g, "_");
 }
 
 /** Match crates/host/src/plugins.rs `compute_plugin_content_sha256` byte-for-byte. */
@@ -76,38 +112,82 @@ export function resolveSafePluginFile(rootDir, relPath) {
   return cur;
 }
 
-function copyRegularFile(src, dest) {
+function lstatOrNull(filePath) {
+  try {
+    return fs.lstatSync(filePath);
+  } catch (err) {
+    if (err && err.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+function copyRegularFile(src, dest, { requireNonEmpty = false } = {}) {
   const st = fs.lstatSync(src);
   if (st.isSymbolicLink() || !st.isFile()) {
     throw new Error(`refusing to stage non-regular file or symlink: ${src}`);
+  }
+  if (requireNonEmpty && st.size === 0) {
+    throw new Error(`refusing to stage empty binary: ${src}`);
   }
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.copyFileSync(src, dest);
 }
 
+function normalizeForComparison(p) {
+  const resolved = path.resolve(p);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function isSameOrAncestor(candidate, target) {
+  const rel = path.relative(normalizeForComparison(candidate), normalizeForComparison(target));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function assertSafeOutDir(outDir, protectedPaths) {
+  const resolvedOut = path.resolve(outDir);
+  if (path.parse(resolvedOut).root === resolvedOut) {
+    throw new Error(`refusing to wipe unsafe outDir (filesystem root): ${resolvedOut}`);
+  }
+  for (const p of protectedPaths) {
+    if (!p) continue;
+    if (isSameOrAncestor(resolvedOut, p)) {
+      throw new Error(`refusing to wipe unsafe outDir (${resolvedOut}) overlapping ${path.resolve(p)}`);
+    }
+  }
+}
+
 async function downloadFile(url, destPath) {
   fs.mkdirSync(path.dirname(destPath), { recursive: true });
-  const tmpPath = `${destPath}.tmp-${process.pid}`;
+  const tmpPath = `${destPath}.tmp-${process.pid}-${Date.now()}`;
   const res = await fetch(url);
   if (!res.ok) {
     throw new Error(`download failed (${res.status} ${res.statusText}): ${url}`);
   }
-  const buf = Buffer.from(await res.arrayBuffer());
-  fs.writeFileSync(tmpPath, buf);
-  fs.renameSync(tmpPath, destPath);
+  if (!res.body) {
+    throw new Error(`download returned empty body: ${url}`);
+  }
+  try {
+    await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(tmpPath));
+    fs.renameSync(tmpPath, destPath);
+  } catch (err) {
+    fs.rmSync(tmpPath, { force: true });
+    throw err;
+  }
 }
 
 export function verifyWindowsAuthenticode(exePath, expectedSubjectPart) {
   const psScript =
-    "$sig = Get-AuthenticodeSignature -FilePath $env:NEXTEDA_SIG_TARGET; " +
+    "$sig = Get-AuthenticodeSignature -LiteralPath $env:NEXTEDA_SIG_TARGET; " +
     'Write-Output ("STATUS=" + $sig.Status); ' +
     'Write-Output ("SUBJECT=" + ($sig.SignerCertificate.Subject))';
   const res = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", psScript], {
     env: { ...process.env, NEXTEDA_SIG_TARGET: exePath },
     encoding: "utf8",
+    timeout: SUBPROCESS_TIMEOUT_MS,
   });
-  if (res.status !== 0) {
-    throw new Error(`Get-AuthenticodeSignature failed for ${exePath}: ${res.stderr}`);
+  if (res.error || res.status !== 0) {
+    const detail = res.error?.message || res.stderr?.trim() || res.stdout?.trim() || "unknown error";
+    throw new Error(`Get-AuthenticodeSignature failed for ${exePath}: ${detail}`);
   }
   const statusMatch = res.stdout.match(/^STATUS=(.+)$/m);
   const subjectMatch = res.stdout.match(/^SUBJECT=(.*)$/m);
@@ -129,6 +209,10 @@ export function verifyNodeRuntimeBinary(
   nodeMeta,
   { skipSignatureCheck = false, skipNetProbe = false } = {},
 ) {
+  const st = fs.lstatSync(nodePath);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error(`node runtime must be a regular file (not symlink): ${nodePath}`);
+  }
   const actualSha = sha256File(nodePath);
   if (actualSha !== nodeMeta.sha256) {
     throw new Error(`node runtime SHA-256 mismatch: expected ${nodeMeta.sha256}, got ${actualSha}`);
@@ -140,9 +224,13 @@ export function verifyNodeRuntimeBinary(
   }
 
   if (!skipNetProbe) {
-    const ver = spawnSync(nodePath, ["--version"], { encoding: "utf8" });
-    if (ver.status !== 0) {
-      throw new Error(`node --version failed (${ver.status}): ${ver.stderr}`);
+    const ver = spawnSync(nodePath, ["--version"], {
+      encoding: "utf8",
+      timeout: SUBPROCESS_TIMEOUT_MS,
+    });
+    if (ver.error || ver.status !== 0) {
+      const detail = ver.error?.message || ver.stderr?.trim() || "unknown error";
+      throw new Error(`node --version failed (${ver.status}): ${detail}`);
     }
     const verStr = ver.stdout.trim();
     const majorMatch = verStr.match(/^v(\d+)\./);
@@ -156,13 +244,13 @@ export function verifyNodeRuntimeBinary(
       [
         "--permission",
         "-e",
-        "try { require('net').connect(9, '127.0.0.1'); console.log('ALLOWED'); } catch (e) { console.log(e.code || e.message); }",
+        "try { const s = require('net').connect(9, '127.0.0.1'); s.on('error', () => {}); s.destroy(); console.log('ALLOWED'); } catch (e) { console.log(e.code || e.message); }",
       ],
-      { encoding: "utf8" },
+      { encoding: "utf8", timeout: SUBPROCESS_TIMEOUT_MS },
     );
-    if (probe.status !== 0 || probe.stdout.trim() !== "ERR_ACCESS_DENIED") {
+    if (probe.error || probe.status !== 0 || probe.stdout.trim() !== "ERR_ACCESS_DENIED") {
       throw new Error(
-        `bundled Node failed --permission network-denial probe: status=${probe.status} stdout=${JSON.stringify(probe.stdout.trim())} stderr=${JSON.stringify(probe.stderr.trim())}`,
+        `bundled Node failed --permission network-denial probe: status=${probe.status} error=${probe.error?.message ?? "none"} stdout=${JSON.stringify((probe.stdout ?? "").trim())} stderr=${JSON.stringify((probe.stderr ?? "").trim())}`,
       );
     }
   }
@@ -176,16 +264,15 @@ export function stageNgspiceMinimal(ngspiceSourceDir, outNgspiceDir, meta = NGSP
     throw new Error(`ngspice source dir must be a real directory: ${ngspiceSourceDir}`);
   }
   const prefixed = path.join(ngspiceSourceDir, meta.binaryArchive.rootPrefix);
+  const prefixedStat = lstatOrNull(prefixed);
   const baseDir =
-    fs.existsSync(prefixed) &&
-    !fs.lstatSync(prefixed).isSymbolicLink() &&
-    fs.lstatSync(prefixed).isDirectory()
+    prefixedStat && !prefixedStat.isSymbolicLink() && prefixedStat.isDirectory()
       ? prefixed
       : ngspiceSourceDir;
 
   const includeRes = meta.whitelist.includePatterns.map((p) => new RegExp(p, "i"));
   const excludeRes = meta.whitelist.excludePatterns.map((p) => new RegExp(p, "i"));
-  const staged = [];
+  const staged = new Set();
 
   function walk(absDir, relPrefix) {
     const entries = fs
@@ -203,9 +290,9 @@ export function stageNgspiceMinimal(ngspiceSourceDir, outNgspiceDir, meta = NGSP
       } else if (st.isFile()) {
         if (excludeRes.some((r) => r.test(rel))) continue;
         if (!includeRes.some((r) => r.test(rel))) continue;
-        const targetRel = /^COPYING$/i.test(rel) ? "docs/COPYING" : rel;
+        const targetRel = /^(?:docs\/)?COPYING$/i.test(rel) ? "docs/COPYING" : rel;
         copyRegularFile(absPath, path.join(outNgspiceDir, targetRel));
-        staged.push(targetRel);
+        staged.add(targetRel);
       }
     }
   }
@@ -213,14 +300,25 @@ export function stageNgspiceMinimal(ngspiceSourceDir, outNgspiceDir, meta = NGSP
   walk(baseDir, "");
 
   for (const req of meta.whitelist.requiredFiles) {
-    if (!staged.includes(req)) {
+    if (!staged.has(req)) {
       throw new Error(`minimal ngspice staging missing required file: ${req}`);
     }
   }
-  if (!staged.includes("docs/COPYING")) {
+  if (!staged.has("docs/COPYING")) {
     throw new Error("minimal ngspice staging missing required license file: docs/COPYING (or root COPYING)");
   }
-  return staged.sort();
+  return [...staged].sort();
+}
+
+export function parseHostPluginsOutput(stdout) {
+  const ids = new Set();
+  for (const rawLine of String(stdout ?? "").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const id = line.split("\t")[0]?.trim();
+    if (id) ids.add(id);
+  }
+  return ids;
 }
 
 export function buildThirdPartyNotices({ stagedPlugins, nodeMeta, ngspiceMeta, withNgspice }) {
@@ -248,6 +346,7 @@ export function buildThirdPartyNotices({ stagedPlugins, nodeMeta, ngspiceMeta, w
       "   Notice File: resources/ngspice/docs/COPYING",
       `   Upstream Binary Archive: ${ngspiceMeta.binaryArchive.filename} (SHA-256: ${ngspiceMeta.binaryArchive.sha256})`,
       `   Corresponding Source Archive: ${ngspiceMeta.sourceArchive.filename} (SHA-256: ${ngspiceMeta.sourceArchive.sha256})`,
+      `   Upstream Source URL: ${ngspiceMeta.sourceArchive.url}`,
       `   Compliance: ${ngspiceMeta.sourceArchive.complianceNote}`,
       "",
     );
@@ -256,6 +355,9 @@ export function buildThirdPartyNotices({ stagedPlugins, nodeMeta, ngspiceMeta, w
   lines.push("Built-in Staged Plugins", "-----------------------");
   for (const p of stagedPlugins) {
     lines.push(`- ${p.id} v${p.version} (${p.kind}) — License: ${p.license}`);
+    if (p.licenseRel) {
+      lines.push(`  License File: resources/plugins/${p.dir}/${p.licenseRel}`);
+    }
     if (p.noticeText) {
       lines.push("  NOTICE:");
       for (const nl of p.noticeText.replace(/\r/g, "").trim().split("\n")) {
@@ -275,44 +377,81 @@ export async function stageResources(opts) {
   const exeSuffix = opts.exeSuffix ?? EXE_SUFFIX;
   const nodeMeta = opts.nodeMeta ?? NODE_META;
   const ngspiceMeta = opts.ngspiceMeta ?? NGSPICE_META;
+  const nodeCacheDir = opts.nodeBinary
+    ? null
+    : path.resolve(opts.nodeCache ?? path.join(outDir, "..", ".node-cache"));
+
+  assertSafeOutDir(outDir, [
+    repoRoot,
+    targetDir,
+    pluginsSrcRoot,
+    opts.withNgspice ? opts.ngspiceDir : null,
+    opts.nodeBinary,
+    nodeCacheDir,
+  ]);
 
   // Clean and recreate staging output directory cleanly.
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
 
-  // 1. Stage nexteda-host binary and verify --version (unless custom verifier skipped in unit mock).
+  // 1. Stage nexteda-host binary (must be a non-empty regular file) and verify --version.
   const hostName = `nexteda-host${exeSuffix}`;
   const hostSrc = path.join(targetDir, hostName);
-  if (!fs.existsSync(hostSrc)) {
+  if (!lstatOrNull(hostSrc)) {
     throw new Error(`missing host binary: ${hostSrc}`);
   }
   const hostDest = path.join(outDir, hostName);
-  copyRegularFile(hostSrc, hostDest);
+  copyRegularFile(hostSrc, hostDest, { requireNonEmpty: true });
   if (!opts.skipHostCheck) {
-    const ver = spawnSync(hostDest, ["--version"], { encoding: "utf8" });
-    if (ver.status !== 0) {
-      throw new Error(`staged ${hostName} --version failed (${ver.status}): ${ver.stderr}`);
+    const ver = spawnSync(hostDest, ["--version"], {
+      encoding: "utf8",
+      timeout: SUBPROCESS_TIMEOUT_MS,
+    });
+    if (ver.error || ver.status !== 0) {
+      const detail = ver.error?.message || ver.stderr?.trim() || "unknown error";
+      throw new Error(`staged ${hostName} --version failed (${ver.status}): ${detail}`);
     }
   }
 
-  // 2. Stage and verify pinned Node 26 LTS runtime.
+  // 2. Stage and verify pinned Node 26 LTS runtime (hashing only once on valid cache hit).
+  const verifyNodeOpts = {
+    skipSignatureCheck: Boolean(opts.skipSignatureCheck),
+    skipNetProbe: Boolean(opts.skipNetProbe),
+  };
   let nodeSrcPath = opts.nodeBinary ? path.resolve(opts.nodeBinary) : null;
-  if (!nodeSrcPath) {
-    const cacheDir = path.resolve(opts.nodeCache ?? path.join(outDir, "..", ".node-cache"));
-    const cachedFile = path.join(cacheDir, `${nodeMeta.version}-${nodeMeta.filename}`);
-    if (!fs.existsSync(cachedFile) || sha256File(cachedFile) !== nodeMeta.sha256) {
+  let nodeVerify;
+  if (nodeSrcPath) {
+    nodeVerify = verifyNodeRuntimeBinary(nodeSrcPath, nodeMeta, verifyNodeOpts);
+  } else {
+    const cachedFile = path.join(nodeCacheDir, `${nodeMeta.version}-${nodeMeta.filename}`);
+    const cachedStat = lstatOrNull(cachedFile);
+    if (cachedStat && (cachedStat.isSymbolicLink() || !cachedStat.isFile())) {
+      throw new Error(`cached node runtime must be a regular file (not symlink): ${cachedFile}`);
+    }
+    if (cachedStat) {
+      try {
+        nodeVerify = verifyNodeRuntimeBinary(cachedFile, nodeMeta, verifyNodeOpts);
+      } catch (err) {
+        if (!String(err?.message ?? "").includes("node runtime SHA-256 mismatch")) {
+          throw err;
+        }
+        await downloadFile(nodeMeta.url, cachedFile);
+        nodeVerify = verifyNodeRuntimeBinary(cachedFile, nodeMeta, verifyNodeOpts);
+      }
+    } else {
       await downloadFile(nodeMeta.url, cachedFile);
+      nodeVerify = verifyNodeRuntimeBinary(cachedFile, nodeMeta, verifyNodeOpts);
     }
     nodeSrcPath = cachedFile;
   }
-  const nodeVerify = verifyNodeRuntimeBinary(nodeSrcPath, nodeMeta, {
-    skipSignatureCheck: Boolean(opts.skipSignatureCheck),
-    skipNetProbe: Boolean(opts.skipNetProbe),
-  });
   const nodeDest = path.join(outDir, opts.nodeFilename ?? nodeMeta.filename);
-  copyRegularFile(nodeSrcPath, nodeDest);
+  copyRegularFile(nodeSrcPath, nodeDest, { requireNonEmpty: true });
 
   // 3. Whitelist-stage plugins/ and auto-discover bare-name process plugin executables.
+  const pluginsSrcStat = fs.lstatSync(pluginsSrcRoot);
+  if (pluginsSrcStat.isSymbolicLink() || !pluginsSrcStat.isDirectory()) {
+    throw new Error(`plugins source dir must be a real directory: ${pluginsSrcRoot}`);
+  }
   const pluginsOutRoot = path.join(outDir, "plugins");
   fs.mkdirSync(pluginsOutRoot, { recursive: true });
 
@@ -323,13 +462,15 @@ export async function stageResources(opts) {
     .sort();
 
   const stagedPlugins = [];
-  const bareExecutables = [];
+  const bareExecutables = new Set();
+  const seenIds = new Set();
+  const seenSlugs = new Map();
 
   for (const dirName of pluginDirs) {
     const srcPluginDir = path.join(pluginsSrcRoot, dirName);
     const manifestSrc = path.join(srcPluginDir, "nexteda-plugin.json");
-    if (!fs.existsSync(manifestSrc)) continue;
-    const manifestStat = fs.lstatSync(manifestSrc);
+    const manifestStat = lstatOrNull(manifestSrc);
+    if (!manifestStat) continue;
     if (manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
       throw new Error(`symlink or non-file manifest rejected: ${manifestSrc}`);
     }
@@ -337,9 +478,25 @@ export async function stageResources(opts) {
     if (!manifest.id || !Array.isArray(manifest.files) || typeof manifest.contentSha256 !== "string") {
       throw new Error(`invalid plugin manifest at ${manifestSrc}`);
     }
+    if (manifest.kind === "wasm") {
+      throw new Error(`plugin ${manifest.id} uses reserved kind="wasm", unsupported in NextEDA v2`);
+    }
+    if (seenIds.has(manifest.id)) {
+      throw new Error(`duplicate plugin id: ${manifest.id}`);
+    }
+    seenIds.add(manifest.id);
+    const slug = pluginToolSlug(manifest.id);
+    if (seenSlugs.has(slug)) {
+      throw new Error(
+        `tool namespace slug collision: ${manifest.id} and ${seenSlugs.get(slug)} both map to "${slug}"`,
+      );
+    }
+    seenSlugs.set(slug, manifest.id);
+
+    const uniqueFiles = [...new Set(manifest.files)];
 
     // Verify source integrity BEFORE copying.
-    const actualSrcSha = computePluginContentSha256(srcPluginDir, manifest.files);
+    const actualSrcSha = computePluginContentSha256(srcPluginDir, uniqueFiles);
     if (actualSrcSha !== manifest.contentSha256) {
       throw new Error(
         `plugin ${manifest.id} contentSha256 mismatch before staging: manifest=${manifest.contentSha256} actual=${actualSrcSha}`,
@@ -351,34 +508,58 @@ export async function stageResources(opts) {
     copyRegularFile(manifestSrc, path.join(destPluginDir, "nexteda-plugin.json"));
 
     let noticeText = null;
-    for (const rel of manifest.files) {
+    let licenseRel = null;
+    for (const rel of uniqueFiles) {
       const safeSrc = resolveSafePluginFile(srcPluginDir, rel);
       const destFile = path.join(destPluginDir, ...rel.split("/"));
       copyRegularFile(safeSrc, destFile);
-      if (rel === "NOTICE") {
+      if (rel === "NOTICE" || rel === "NOTICE.txt") {
         noticeText = fs.readFileSync(safeSrc, "utf8");
+      } else if (rel === "LICENSE" || rel === "LICENSE.txt") {
+        licenseRel = rel;
       }
     }
 
     // Re-verify staged copy integrity.
-    const stagedSha = computePluginContentSha256(destPluginDir, manifest.files);
+    const stagedSha = computePluginContentSha256(destPluginDir, uniqueFiles);
     if (stagedSha !== manifest.contentSha256) {
       throw new Error(`plugin ${manifest.id} contentSha256 mismatch after staging`);
     }
 
-    // Auto-discover bare-name native process executables (e.g. nexteda-eda-jlceda, nexteda-datasheet, nexteda-ngspice).
-    if (
-      manifest.kind === "process" &&
-      typeof manifest.entry === "string" &&
-      BARE_ENTRY_RE.test(manifest.entry)
-    ) {
-      const binName = `${manifest.entry}${exeSuffix}`;
-      const binSrc = path.join(targetDir, binName);
-      if (!fs.existsSync(binSrc)) {
-        throw new Error(`missing bare-name process plugin executable for ${manifest.id}: ${binSrc}`);
+    // Validate process plugin entry & auto-discover bare-name native executables.
+    if (manifest.kind === "process") {
+      if (typeof manifest.entry !== "string" || !manifest.entry.length) {
+        throw new Error(`process plugin ${manifest.id} has no entry`);
       }
-      copyRegularFile(binSrc, path.join(outDir, binName));
-      bareExecutables.push(binName);
+      if (BARE_ENTRY_RE.test(manifest.entry)) {
+        const binName = `${manifest.entry}${exeSuffix}`;
+        const binSrc = path.join(targetDir, binName);
+        if (!lstatOrNull(binSrc)) {
+          throw new Error(`missing bare-name process plugin executable for ${manifest.id}: ${binSrc}`);
+        }
+        if (bareExecutables.has(binName)) {
+          throw new Error(`duplicate bare-name process plugin executable claimed: ${binName}`);
+        }
+        copyRegularFile(binSrc, path.join(outDir, binName), { requireNonEmpty: true });
+        bareExecutables.add(binName);
+      } else {
+        if (!NODE_SCRIPT_EXTS.some((ext) => manifest.entry.endsWith(ext))) {
+          throw new Error(
+            `process plugin ${manifest.id} entry ${JSON.stringify(manifest.entry)} is neither a bare executable nor a Node script`,
+          );
+        }
+        if (!uniqueFiles.includes(manifest.entry)) {
+          throw new Error(
+            `process plugin ${manifest.id} entry ${JSON.stringify(manifest.entry)} is not listed in manifest.files`,
+          );
+        }
+        const extBins = manifest.permissions?.externalBinary;
+        if (!Array.isArray(extBins) || !extBins.includes("node")) {
+          throw new Error(
+            `process plugin ${manifest.id} runs a Node script without declaring externalBinary "node"`,
+          );
+        }
+      }
     }
 
     stagedPlugins.push({
@@ -387,9 +568,14 @@ export async function stageResources(opts) {
       version: manifest.version,
       kind: manifest.kind,
       license: manifest.license,
-      fileCount: manifest.files.length,
+      fileCount: uniqueFiles.length,
+      licenseRel,
       noticeText,
     });
+  }
+
+  if (stagedPlugins.length === 0) {
+    throw new Error(`no valid plugins found in ${pluginsSrcRoot}`);
   }
 
   // 4. Optional minimal ngspice-47 batch runtime staging.
@@ -407,16 +593,24 @@ export async function stageResources(opts) {
 
   // 5. Hard build gate: run staged nexteda-host plugins <out>/plugins.
   if (!opts.skipHostCheck) {
-    const check = spawnSync(hostDest, ["plugins", pluginsOutRoot], { encoding: "utf8" });
-    if (check.status !== 0) {
-      throw new Error(
-        `staged host plugin verification failed (${check.status}): ${check.stderr || check.stdout}`,
-      );
+    const check = spawnSync(hostDest, ["plugins", pluginsOutRoot], {
+      encoding: "utf8",
+      timeout: SUBPROCESS_TIMEOUT_MS,
+    });
+    if (check.error || check.status !== 0) {
+      const detail = check.error?.message || check.stderr?.trim() || check.stdout?.trim() || "unknown error";
+      throw new Error(`staged host plugin verification failed (${check.status}): ${detail}`);
     }
+    const reportedIds = parseHostPluginsOutput(check.stdout);
     for (const p of stagedPlugins) {
-      if (!check.stdout.includes(p.id)) {
+      if (!reportedIds.has(p.id)) {
         throw new Error(`staged host plugins output missing expected plugin id: ${p.id}`);
       }
+    }
+    if (reportedIds.size !== stagedPlugins.length) {
+      throw new Error(
+        `staged host plugins count mismatch: host reported ${reportedIds.size}, staged ${stagedPlugins.length}`,
+      );
     }
   }
 
@@ -433,23 +627,43 @@ export async function stageResources(opts) {
     outDir,
     hostBinary: hostName,
     nodeSha256: nodeVerify.sha256,
-    bareExecutables: bareExecutables.sort(),
-    stagedPlugins: stagedPlugins.map(({ noticeText: _n, ...rest }) => rest),
+    bareExecutables: [...bareExecutables].sort(),
+    stagedPlugins: stagedPlugins.map(({ noticeText: _n, licenseRel: _l, ...rest }) => rest),
     ngspiceFileCount: ngspiceFiles.length,
   };
 }
 
-function parseCliArgs(argv) {
+function requireArgValue(argv, index, flag) {
+  const val = argv[index + 1];
+  if (val === undefined || val === "" || KNOWN_CLI_FLAGS.has(val)) {
+    throw new Error(`${flag} requires a value`);
+  }
+  return val;
+}
+
+export function parseCliArgs(argv) {
   const opts = { withNgspice: false, skipSignatureCheck: false, skipNetProbe: false, skipHostCheck: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--target-dir") opts.targetDir = argv[++i];
-    else if (a === "--out") opts.outDir = argv[++i];
-    else if (a === "--plugins-dir") opts.pluginsDir = argv[++i];
-    else if (a === "--node-cache") opts.nodeCache = argv[++i];
-    else if (a === "--node-binary") opts.nodeBinary = argv[++i];
-    else if (a === "--ngspice-dir") opts.ngspiceDir = argv[++i];
-    else if (a === "--with-ngspice") opts.withNgspice = true;
+    if (a === "--target-dir") {
+      opts.targetDir = requireArgValue(argv, i, a);
+      i++;
+    } else if (a === "--out") {
+      opts.outDir = requireArgValue(argv, i, a);
+      i++;
+    } else if (a === "--plugins-dir") {
+      opts.pluginsDir = requireArgValue(argv, i, a);
+      i++;
+    } else if (a === "--node-cache") {
+      opts.nodeCache = requireArgValue(argv, i, a);
+      i++;
+    } else if (a === "--node-binary") {
+      opts.nodeBinary = requireArgValue(argv, i, a);
+      i++;
+    } else if (a === "--ngspice-dir") {
+      opts.ngspiceDir = requireArgValue(argv, i, a);
+      i++;
+    } else if (a === "--with-ngspice") opts.withNgspice = true;
     else if (a === "--skip-signature-check") opts.skipSignatureCheck = true;
     else if (a === "--skip-net-probe") opts.skipNetProbe = true;
     else if (a === "--skip-host-check") opts.skipHostCheck = true;

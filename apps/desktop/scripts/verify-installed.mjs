@@ -9,13 +9,27 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-function parseArgs(argv) {
+const KNOWN_FLAGS = new Set(["--install-dir", "--timeout-ms", "--expect-ngspice"]);
+
+function requireArgValue(argv, index, flag) {
+  const val = argv[index + 1];
+  if (val === undefined || val === "" || KNOWN_FLAGS.has(val)) {
+    throw new Error(`${flag} requires a value`);
+  }
+  return val;
+}
+
+export function parseArgs(argv) {
   const opts = { installDir: null, timeoutMs: 30_000, expectNgspice: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--install-dir") opts.installDir = argv[++i];
-    else if (a === "--timeout-ms") opts.timeoutMs = Number(argv[++i]);
-    else if (a === "--expect-ngspice") opts.expectNgspice = true;
+    if (a === "--install-dir") {
+      opts.installDir = requireArgValue(argv, i, a);
+      i++;
+    } else if (a === "--timeout-ms") {
+      opts.timeoutMs = Number(requireArgValue(argv, i, a));
+      i++;
+    } else if (a === "--expect-ngspice") opts.expectNgspice = true;
     else throw new Error(`unknown argument: ${a}`);
   }
   if (!opts.installDir) throw new Error("--install-dir <path> is required");
@@ -25,14 +39,52 @@ function parseArgs(argv) {
   return opts;
 }
 
-function assertExists(targetPath, label) {
-  if (!fs.existsSync(targetPath)) {
-    throw new Error(`missing required installed asset (${label}): ${targetPath}`);
+function assertFileAsset(targetPath, label) {
+  let st;
+  try {
+    st = fs.statSync(targetPath);
+  } catch (err) {
+    if (err && err.code === "ENOENT") {
+      throw new Error(`missing required installed asset (${label}): ${targetPath}`);
+    }
+    throw err;
+  }
+  if (!st.isFile() || st.size === 0) {
+    throw new Error(`empty or invalid installed asset (${label}): ${targetPath}`);
   }
 }
 
-function startHostMcp(hostExe, projectDir, pluginsDir) {
-  const child = spawn(hostExe, ["mcp", "--project", projectDir, "--plugins", pluginsDir], {
+function assertDirAsset(targetPath, label) {
+  let st;
+  try {
+    st = fs.statSync(targetPath);
+  } catch (err) {
+    if (err && err.code === "ENOENT") {
+      throw new Error(`missing required installed asset (${label}): ${targetPath}`);
+    }
+    throw err;
+  }
+  if (!st.isDirectory()) {
+    throw new Error(`invalid installed asset (${label}, expected directory): ${targetPath}`);
+  }
+}
+
+function readExpectedInstalledPlugins(pluginsDir) {
+  const expected = [];
+  for (const entry of fs.readdirSync(pluginsDir, { withFileTypes: true })) {
+    if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+    const manifestPath = path.join(pluginsDir, entry.name, "nexteda-plugin.json");
+    if (!fs.existsSync(manifestPath)) continue;
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    if (manifest.id) {
+      expected.push({ id: manifest.id, kind: String(manifest.kind ?? "").toLowerCase() });
+    }
+  }
+  return expected;
+}
+
+function startHostMcp(command, argsPrefix, projectDir, pluginsDir) {
+  const child = spawn(command, [...argsPrefix, "mcp", "--project", projectDir, "--plugins", pluginsDir], {
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   });
@@ -41,15 +93,31 @@ function startHostMcp(hostExe, projectDir, pluginsDir) {
   let stdoutBuf = "";
   let stderrLog = "";
   let nextId = 1;
-  let exited = null;
+  let closedError = null;
+  let closed = false;
 
+  const failPending = (err) => {
+    closedError = err;
+    for (const entry of waiting.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(err);
+    }
+    waiting.clear();
+  };
+
+  child.stdin.on("error", () => {
+    // Ignore EPIPE when host exits while writing; surfaced via close/error handler.
+  });
   child.stderr.setEncoding("utf8").on("data", (chunk) => {
     stderrLog += chunk;
   });
-  child.on("exit", (code, signal) => {
-    exited = new Error(`nexteda-host exited early (code=${code}, signal=${signal}): ${stderrLog.trim()}`);
-    for (const { reject } of waiting.values()) reject(exited);
-    waiting.clear();
+  child.on("error", (err) => {
+    closed = true;
+    failPending(new Error(`failed to spawn nexteda-host: ${err.message}`));
+  });
+  child.on("close", (code, signal) => {
+    closed = true;
+    failPending(new Error(`nexteda-host exited early (code=${code}, signal=${signal}): ${stderrLog.trim()}`));
   });
   child.stdout.setEncoding("utf8").on("data", (chunk) => {
     stdoutBuf += chunk;
@@ -64,42 +132,65 @@ function startHostMcp(hostExe, projectDir, pluginsDir) {
         continue;
       }
       if (msg.id !== undefined && waiting.has(msg.id)) {
-        waiting.get(msg.id).resolve(msg);
+        const entry = waiting.get(msg.id);
+        clearTimeout(entry.timer);
         waiting.delete(msg.id);
+        entry.resolve(msg);
       }
     }
   });
 
-  const request = (method, params) =>
+  const request = (method, params, timeoutMs) =>
     new Promise((resolve, reject) => {
-      if (exited) return reject(exited);
+      if (closedError) return reject(closedError);
       const id = nextId++;
-      waiting.set(id, { resolve, reject });
+      const timer = setTimeout(
+        () => {
+          if (!waiting.has(id)) return;
+          waiting.delete(id);
+          reject(new Error(`timed out waiting for MCP response to "${method}" after ${timeoutMs}ms`));
+        },
+        Math.max(1, timeoutMs),
+      );
+      waiting.set(id, { resolve, reject, timer });
       child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     });
 
   const notify = (method, params) => {
-    if (!exited) {
+    if (!closedError) {
       child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
     }
   };
 
   const close = () =>
     new Promise((resolve) => {
-      if (child.exitCode !== null || child.signalCode !== null) return resolve();
-      const timer = setTimeout(() => {
+      if (closed || child.exitCode !== null || child.signalCode !== null) return resolve();
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(graceTimer);
+        clearTimeout(forceTimer);
+        resolve();
+      };
+      const forceTimer = setTimeout(done, 7000);
+      const graceTimer = setTimeout(() => {
         try {
           child.kill("SIGKILL");
         } catch {
-          // ignore
+          done();
         }
-        resolve();
-      }, 5000);
-      child.once("exit", () => {
-        clearTimeout(timer);
-        resolve();
-      });
-      child.stdin.end();
+      }, 2000);
+      child.once("close", done);
+      try {
+        child.stdin.end();
+      } catch {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          done();
+        }
+      }
     });
 
   return { request, notify, close, getStderr: () => stderrLog };
@@ -137,31 +228,40 @@ export async function verifyInstalled(opts) {
   const pluginsDir = path.join(resourcesDir, "plugins");
   const noticesFile = path.join(resourcesDir, "THIRD-PARTY-NOTICES.txt");
 
-  assertExists(hostExe, "nexteda-host");
-  assertExists(nodeExe, "bundled Node 26 runtime");
-  assertExists(pluginsDir, "staged plugins directory");
-  assertExists(noticesFile, "THIRD-PARTY-NOTICES.txt");
+  assertFileAsset(hostExe, "nexteda-host");
+  assertFileAsset(nodeExe, "bundled Node 26 runtime");
+  assertDirAsset(pluginsDir, "staged plugins directory");
+  assertFileAsset(noticesFile, "THIRD-PARTY-NOTICES.txt");
 
   if (opts.expectNgspice) {
-    assertExists(path.join(resourcesDir, "ngspice", "bin", "ngspice_con.exe"), "ngspice_con.exe");
-    assertExists(path.join(resourcesDir, "ngspice", "docs", "COPYING"), "ngspice COPYING");
+    assertFileAsset(path.join(resourcesDir, "ngspice", "bin", "ngspice_con.exe"), "ngspice_con.exe");
+    assertFileAsset(path.join(resourcesDir, "ngspice", "docs", "COPYING"), "ngspice COPYING");
   }
 
+  const expectedInstalled = readExpectedInstalledPlugins(pluginsDir);
   const tmpProject = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "nexteda-install-smoke-")));
-  const client = startHostMcp(hostExe, tmpProject, pluginsDir);
+  const spawnCmd = opts.hostCommand?.command ?? hostExe;
+  const spawnArgsPrefix = opts.hostCommand?.argsPrefix ?? [];
+  const client = startHostMcp(spawnCmd, spawnArgsPrefix, tmpProject, pluginsDir);
+  const deadline = Date.now() + opts.timeoutMs;
+  const remainingMs = () => Math.max(1, deadline - Date.now());
+
   try {
-    const init = await client.request("initialize", {
-      protocolVersion: "2025-06-18",
-      capabilities: {},
-      clientInfo: { name: "nexteda-verify-installed", version: "0.1.0" },
-    });
+    const init = await client.request(
+      "initialize",
+      {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "nexteda-verify-installed", version: "0.1.0" },
+      },
+      remainingMs(),
+    );
     if (init.error) throw new Error(`initialize failed: ${JSON.stringify(init.error)}`);
     client.notify("notifications/initialized", {});
 
-    const deadline = Date.now() + opts.timeoutMs;
     let plugins = [];
     while (true) {
-      const resp = await client.request("tools/call", { name: "plugins_list", arguments: {} });
+      const resp = await client.request("tools/call", { name: "plugins_list", arguments: {} }, remainingMs());
       plugins = extractPluginsList(resp);
       const processPlugins = plugins.filter((p) => String(p.kind).toLowerCase() === "process");
       const anyStarting = processPlugins.some((p) => !p.process || p.process.state === "starting");
@@ -171,7 +271,14 @@ export async function verifyInstalled(opts) {
           `timed out waiting for process plugins to finish starting: ${JSON.stringify(processPlugins)}`,
         );
       }
-      await sleep(250);
+      await sleep(Math.min(250, remainingMs()));
+    }
+
+    const reportedById = new Map(plugins.map((p) => [p.id, p]));
+    for (const exp of expectedInstalled) {
+      if (!reportedById.has(exp.id)) {
+        throw new Error(`missing expected installed plugin in plugins_list: ${exp.id}`);
+      }
     }
 
     const processPlugins = plugins.filter((p) => String(p.kind).toLowerCase() === "process");
@@ -204,7 +311,7 @@ export async function verifyInstalled(opts) {
     };
   } finally {
     await client.close();
-    fs.rmSync(tmpProject, { recursive: true, force: true });
+    fs.rmSync(tmpProject, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 

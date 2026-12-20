@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -7,6 +8,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   computePluginContentSha256,
+  parseCliArgs,
+  parseHostPluginsOutput,
   sha256File,
   stageNgspiceMinimal,
   stageResources,
@@ -302,5 +305,216 @@ test("real repository plugins/ manifests all verify cleanly with computePluginCo
     const actual = computePluginContentSha256(pDir, m.files);
     assert.equal(actual, m.contentSha256, `manifest hash mismatch for ${m.id}`);
   }
-  void crypto;
+});
+
+function createDirLink(linkPath, targetDir) {
+  if (process.platform === "win32") {
+    execFileSync("cmd.exe", ["/C", "mklink", "/J", linkPath, targetDir], { stdio: "ignore" });
+  } else {
+    fs.symlinkSync(targetDir, linkPath, "dir");
+  }
+}
+
+test("parseCliArgs rejects missing option values and unknown flags", () => {
+  assert.throws(() => parseCliArgs(["--target-dir", "--out", "dist"]), /requires a value/);
+  assert.throws(() => parseCliArgs(["--target-dir", "t", "--out", "o", "--node-cache"]), /requires a value/);
+  assert.throws(
+    () => parseCliArgs(["--target-dir", "t", "--out", "o", "--ngspice-dir", "--with-ngspice"]),
+    /requires a value/,
+  );
+  assert.throws(() => parseCliArgs(["--target-dir", "t", "--out", "o", "--nope"]), /unknown argument/);
+  const parsed = parseCliArgs(["--target-dir", "t", "--out", "o", "--with-ngspice", "--ngspice-dir", "ng"]);
+  assert.equal(parsed.targetDir, "t");
+  assert.equal(parsed.outDir, "o");
+  assert.equal(parsed.withNgspice, true);
+  assert.equal(parsed.ngspiceDir, "ng");
+});
+
+test("rejects unsafe outDir (root or overlapping source/target dirs)", async () => {
+  const box = makeFakeSandbox();
+  try {
+    for (const unsafeOut of [box.base, box.targetDir, box.pluginsDir, path.parse(box.base).root]) {
+      await assert.rejects(
+        () =>
+          stageResources({
+            repoRoot: box.base,
+            targetDir: box.targetDir,
+            pluginsDir: box.pluginsDir,
+            outDir: unsafeOut,
+            exeSuffix: ".exe",
+            nodeBinary: box.fakeNode,
+            nodeMeta: box.fakeNodeMeta,
+            skipSignatureCheck: true,
+            skipNetProbe: true,
+            skipHostCheck: true,
+          }),
+        /refusing to wipe unsafe outDir/,
+      );
+    }
+    // Verify nothing in box.targetDir or box.pluginsDir was wiped!
+    assert.ok(fs.existsSync(path.join(box.targetDir, "nexteda-host.exe")));
+    assert.ok(fs.existsSync(path.join(box.pluginsDir, "eda-jlceda", "nexteda-plugin.json")));
+  } finally {
+    box.cleanup();
+  }
+});
+
+test("rejects real directory junctions/symlinks in plugin trees and ngspice source trees", async () => {
+  const box = makeFakeSandbox();
+  try {
+    const outsideDir = path.join(box.base, "outside");
+    writeFile(path.join(outsideDir, "secret.txt"), "do-not-stage\n");
+
+    // 1. Symlink/junction inside a plugin file tree
+    const pluginLink = path.join(box.pluginsDir, "review-schematic", "linked");
+    createDirLink(pluginLink, outsideDir);
+    const manifestPath = path.join(box.pluginsDir, "review-schematic", "nexteda-plugin.json");
+    const m = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    m.files = ["linked/secret.txt"];
+    fs.writeFileSync(manifestPath, JSON.stringify(m), "utf8");
+    await assert.rejects(
+      () =>
+        stageResources({
+          targetDir: box.targetDir,
+          pluginsDir: box.pluginsDir,
+          outDir: box.outDir,
+          exeSuffix: ".exe",
+          nodeBinary: box.fakeNode,
+          nodeMeta: box.fakeNodeMeta,
+          skipSignatureCheck: true,
+          skipNetProbe: true,
+          skipHostCheck: true,
+        }),
+      /symbolic link rejected in plugin tree/,
+    );
+
+    // 2. Symlink/junction inside ngspice source tree
+    const ngSrc = path.join(box.base, "ngspice-link-test");
+    writeFile(path.join(ngSrc, "Spice64/bin/ngspice_con.exe"), "con");
+    writeFile(path.join(ngSrc, "Spice64/docs/COPYING"), "copying");
+    createDirLink(path.join(ngSrc, "Spice64/share"), outsideDir);
+    assert.throws(
+      () => stageNgspiceMinimal(ngSrc, path.join(box.base, "ng-out")),
+      /symlink rejected in ngspice source tree/,
+    );
+  } finally {
+    box.cleanup();
+  }
+});
+
+test("rejects duplicate plugin IDs, tool slug collisions, empty binaries, and normalizes lowercase docs/copying", async () => {
+  const box = makeFakeSandbox();
+  try {
+    // 1. Slug collision: nexteda.eda.jlceda collides with nexteda.eda-jlceda (both -> nexteda_eda_jlceda)
+    const dupDir = path.join(box.pluginsDir, "eda-dup");
+    writeFile(path.join(dupDir, "readme.txt"), "hi\n");
+    writeFile(
+      path.join(dupDir, "nexteda-plugin.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: "nexteda.eda.jlceda",
+        name: "Colliding Plugin",
+        version: "0.1.0",
+        kind: "pack",
+        license: "Apache-2.0",
+        files: ["readme.txt"],
+        contentSha256: computePluginContentSha256(dupDir, ["readme.txt"]),
+        permissions: { filesystem: "none", output: "none", network: "none" },
+        signature: { publisher: "official", status: "unsigned-local" },
+      }),
+    );
+    await assert.rejects(
+      () =>
+        stageResources({
+          targetDir: box.targetDir,
+          pluginsDir: box.pluginsDir,
+          outDir: box.outDir,
+          exeSuffix: ".exe",
+          nodeBinary: box.fakeNode,
+          nodeMeta: box.fakeNodeMeta,
+          skipSignatureCheck: true,
+          skipNetProbe: true,
+          skipHostCheck: true,
+        }),
+      /tool namespace slug collision/,
+    );
+    fs.rmSync(dupDir, { recursive: true, force: true });
+
+    // 2. Empty (0-byte) host binary rejected
+    fs.writeFileSync(path.join(box.targetDir, "nexteda-host.exe"), "");
+    await assert.rejects(
+      () =>
+        stageResources({
+          targetDir: box.targetDir,
+          pluginsDir: box.pluginsDir,
+          outDir: box.outDir,
+          exeSuffix: ".exe",
+          nodeBinary: box.fakeNode,
+          nodeMeta: box.fakeNodeMeta,
+          skipSignatureCheck: true,
+          skipNetProbe: true,
+          skipHostCheck: true,
+        }),
+      /refusing to stage empty binary/,
+    );
+    fs.writeFileSync(path.join(box.targetDir, "nexteda-host.exe"), "fake-host-exe");
+
+    // 3. Lowercase docs/copying in ngspice normalized to docs/COPYING
+    const ngSrc = path.join(box.base, "ngspice-case");
+    writeFile(path.join(ngSrc, "Spice64/bin/ngspice_con.exe"), "con");
+    writeFile(path.join(ngSrc, "Spice64/docs/copying"), "BSD/LGPL/GPL");
+    const staged = stageNgspiceMinimal(ngSrc, path.join(box.base, "ng-case-out"));
+    assert.ok(staged.includes("docs/COPYING"));
+  } finally {
+    box.cleanup();
+  }
+});
+
+test("parseHostPluginsOutput matches exact tab-separated IDs without substring false positives", () => {
+  const out = [
+    "nexteda.eda-jlceda\tProcess\t0.1.0\tunsigned-local",
+    "nexteda.foo-bar\tPack\t0.1.0\tunsigned-local",
+  ].join("\r\n");
+  const ids = parseHostPluginsOutput(out);
+  assert.equal(ids.size, 2);
+  assert.ok(ids.has("nexteda.eda-jlceda"));
+  assert.ok(ids.has("nexteda.foo-bar"));
+  assert.ok(!ids.has("nexteda.foo"));
+});
+
+test("streaming sha256File matches reference digest across multi-chunk (>256 KiB) files and records LICENSE path in notices", async () => {
+  const box = makeFakeSandbox();
+  try {
+    const bigFile = path.join(box.base, "big.bin");
+    const data = crypto.randomBytes(600 * 1024 + 137);
+    fs.writeFileSync(bigFile, data);
+    const expected = crypto.createHash("sha256").update(data).digest("hex");
+    assert.equal(sha256File(bigFile), expected);
+
+    // Add LICENSE file to review-schematic plugin and confirm THIRD-PARTY-NOTICES.txt references it
+    const revDir = path.join(box.pluginsDir, "review-schematic");
+    writeFile(path.join(revDir, "LICENSE"), "Apache License 2.0\n");
+    const revFiles = ["LICENSE", "NOTICE", "mcp/server.mjs"];
+    const mPath = path.join(revDir, "nexteda-plugin.json");
+    const m = JSON.parse(fs.readFileSync(mPath, "utf8"));
+    m.files = revFiles;
+    m.contentSha256 = computePluginContentSha256(revDir, revFiles);
+    fs.writeFileSync(mPath, JSON.stringify(m), "utf8");
+
+    await stageResources({
+      targetDir: box.targetDir,
+      pluginsDir: box.pluginsDir,
+      outDir: box.outDir,
+      exeSuffix: ".exe",
+      nodeBinary: box.fakeNode,
+      nodeMeta: box.fakeNodeMeta,
+      skipSignatureCheck: true,
+      skipNetProbe: true,
+      skipHostCheck: true,
+    });
+    const notices = fs.readFileSync(path.join(box.outDir, "THIRD-PARTY-NOTICES.txt"), "utf8");
+    assert.match(notices, /License File: resources\/plugins\/review-schematic\/LICENSE/);
+  } finally {
+    box.cleanup();
+  }
 });
