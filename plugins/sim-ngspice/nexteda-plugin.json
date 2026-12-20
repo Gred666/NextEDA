@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "nexteda.sim-ngspice",
+  "name": "ngspice 受控电路仿真进程插件",
+  "version": "0.1.0",
+  "kind": "process",
+  "license": "Apache-2.0",
+  "entry": "nexteda-ngspice",
+  "files": [
+    "README.md"
+  ],
+  "contentSha256": "1ea5c36034795eb6955bd9663476e7505c67b5e56c1c3c7344d1c028d63d8c5d",
+  "permissions": {
+    "filesystem": "project-readonly",
+    "output": "run-dir",
+    "network": "none",
+    "credentials": [],
+    "externalBinary": [
+      "ngspice"
+    ]
+  },
+  "signature": {
+    "publisher": "official",
+    "status": "unsigned-local"
+  }
+}

@@ -219,6 +219,28 @@ impl McpClient {
     }
 }
 
+/// Wait until no process plugin reports `starting`, so a timing assertion measures the host and
+/// not the plugins it is still launching (each new process plugin in `plugins/` adds to that).
+fn wait_for_plugins_to_settle(client: &mut McpClient) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let list = client.call_tool("plugins_list", json!({}))?;
+        let starting = list["structuredContent"]["plugins"]
+            .as_array()
+            .context("plugins")?
+            .iter()
+            .any(|p| p["process"]["state"] == "starting");
+        if !starting {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "process plugins still starting after 30 s: {list}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn repo_plugins_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")
 }
@@ -555,6 +577,7 @@ fn mcp_stdio_pipelined_read_requests_do_not_stall_behind_large_workcopy() -> Res
 
     let mut client = McpClient::spawn(dir.path(), &repo_plugins_dir(), false, None, &[])?;
     client.initialize()?;
+    wait_for_plugins_to_settle(&mut client)?;
 
     // Pipeline heavy workcopy followed immediately by lightweight tools/list & workspace_list_files.
     let heavy_id = client.send_request(

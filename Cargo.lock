@@ -1000,6 +1000,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexteda-sim-ngspice"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nexteda-plugin-sdk",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "nom"
 version = "8.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

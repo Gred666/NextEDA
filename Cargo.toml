@@ -4,6 +4,7 @@ members = [
     "crates/host",
     "plugins/eda-jlceda",
     "plugins/datasheet-extract",
+    "plugins/sim-ngspice",
 ]
 resolver = "3"
 
