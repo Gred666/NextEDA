@@ -1,8 +1,8 @@
 //! Layer 2 standard MCP stdio server for `nexteda.datasheet-extract`.
 
-use crate::engine::{DualPdf, ExtractOptions};
+use crate::engine::{CancelCheck, DualPdf, ExtractOptions, validate_dpi};
 use crate::io::{load_pdf_bytes, validate_run_dir};
-use crate::{DEFAULT_DPI, MAX_DPI, MAX_EXTRACT_PAGES, MIN_DPI};
+use crate::{DEFAULT_DPI, MAX_DPI, MAX_EXTRACT_PAGES, MAX_PDF_PAGES, MIN_DPI};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::{EvidenceSource, RUN_DIR_META_KEY};
 use rmcp::handler::server::ServerHandler;
@@ -119,15 +119,28 @@ impl DatasheetMcpServer {
         args: Value,
         run_dir: Option<Value>,
     ) -> Result<Value> {
+        self.dispatch_blocking_with_cancel(name, args, run_dir, &|| false)
+    }
+
+    pub fn dispatch_blocking_with_cancel(
+        &self,
+        name: &str,
+        args: Value,
+        run_dir: Option<Value>,
+        is_cancelled: CancelCheck<'_>,
+    ) -> Result<Value> {
+        ensure!(!is_cancelled(), "request cancelled by client");
         match name {
             "datasheet_scan" => {
                 reject_unknown_keys(&args, &["pdfPath", "expectedSha256"])?;
                 let out_dir = validate_run_dir(run_dir.as_ref())?;
                 let pdf_path = required_str(&args, "pdfPath")?;
                 let expected = optional_str(&args, "expectedSha256")?;
+                ensure!(!is_cancelled(), "request cancelled by client");
                 let loaded = load_pdf_bytes(Path::new(pdf_path), expected)?;
+                ensure!(!is_cancelled(), "request cancelled by client");
                 let dual = DualPdf::open(loaded)?;
-                let report = dual.scan(&out_dir)?;
+                let report = dual.scan_with_cancel(&out_dir, is_cancelled)?;
                 Ok(serde_json::to_value(report)?)
             }
             "datasheet_extract" => {
@@ -144,18 +157,22 @@ impl DatasheetMcpServer {
                 let out_dir = validate_run_dir(run_dir.as_ref())?;
                 let pdf_path = required_str(&args, "pdfPath")?;
                 let expected = required_str(&args, "expectedSha256")?;
-                let pages = required_pages(&args, "pages")?;
+                let pages = required_pages(&args, "pages", MAX_EXTRACT_PAGES)?;
                 let crop_on_disagree = optional_bool(&args, "cropOnDisagree")?.unwrap_or(true);
                 let dpi = optional_u32(&args, "dpi")?.unwrap_or(DEFAULT_DPI);
+                validate_dpi(dpi)?;
+                ensure!(!is_cancelled(), "request cancelled by client");
                 let loaded = load_pdf_bytes(Path::new(pdf_path), Some(expected))?;
+                ensure!(!is_cancelled(), "request cancelled by client");
                 let dual = DualPdf::open(loaded)?;
-                let report = dual.extract(
+                let report = dual.extract_with_cancel(
                     &out_dir,
                     &ExtractOptions {
                         pages,
                         crop_on_disagree,
                         dpi,
                     },
+                    is_cancelled,
                 )?;
                 Ok(serde_json::to_value(report)?)
             }
@@ -167,22 +184,37 @@ impl DatasheetMcpServer {
                 let out_dir = validate_run_dir(run_dir.as_ref())?;
                 let pdf_path = required_str(&args, "pdfPath")?;
                 let expected = required_str(&args, "expectedSha256")?;
-                let page = required_usize(&args, "page")?;
+                let page = required_positive_usize(&args, "page")?;
                 let bbox_pt = optional_bbox(&args, "bboxPt")?;
                 let dpi = optional_u32(&args, "dpi")?.unwrap_or(DEFAULT_DPI);
+                validate_dpi(dpi)?;
+                if let Some([x0, y0, x1, y1]) = bbox_pt {
+                    ensure!(
+                        x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite(),
+                        "bboxPt coordinates must be finite"
+                    );
+                    ensure!(
+                        x1 > x0 && y1 > y0,
+                        "bboxPt must have positive area (x1 > x0 and y1 > y0), got [{x0}, {y0}, {x1}, {y1}]"
+                    );
+                }
+                ensure!(!is_cancelled(), "request cancelled by client");
                 let loaded = load_pdf_bytes(Path::new(pdf_path), Some(expected))?;
+                ensure!(!is_cancelled(), "request cancelled by client");
                 let dual = DualPdf::open(loaded)?;
-                let report = dual.crop(&out_dir, page, bbox_pt, dpi)?;
+                let report = dual.crop_with_cancel(&out_dir, page, bbox_pt, dpi, is_cancelled)?;
                 Ok(serde_json::to_value(report)?)
             }
             "datasheet_read_text" => {
                 reject_unknown_keys(&args, &["pdfPath", "expectedSha256", "pages"])?;
                 let pdf_path = required_str(&args, "pdfPath")?;
                 let expected = required_str(&args, "expectedSha256")?;
-                let pages = required_pages(&args, "pages")?;
+                let pages = required_pages(&args, "pages", MAX_PDF_PAGES)?;
+                ensure!(!is_cancelled(), "request cancelled by client");
                 let loaded = load_pdf_bytes(Path::new(pdf_path), Some(expected))?;
+                ensure!(!is_cancelled(), "request cancelled by client");
                 let dual = DualPdf::open(loaded)?;
-                let report = dual.read_text(&pages)?;
+                let report = dual.read_text_with_cancel(&pages, is_cancelled)?;
                 Ok(serde_json::to_value(report)?)
             }
             other => bail!("unknown datasheet tool {other:?}"),
@@ -224,6 +256,7 @@ impl ServerHandler for DatasheetMcpServer {
     {
         let this = self.clone();
         let run_dir = context.meta.get(RUN_DIR_META_KEY).cloned();
+        let ct = context.ct;
         async move {
             let name = request.name.into_owned();
             if this.get_tool(&name).is_none() {
@@ -233,12 +266,13 @@ impl ServerHandler for DatasheetMcpServer {
                 ));
             }
             let args = Value::Object(request.arguments.unwrap_or_default());
-            let outcome =
-                tokio::task::spawn_blocking(move || this.dispatch_blocking(&name, args, run_dir))
-                    .await
-                    .map_err(|e| {
-                        McpError::internal_error(format!("datasheet worker panicked: {e}"), None)
-                    })?;
+            let outcome = tokio::task::spawn_blocking(move || {
+                this.dispatch_blocking_with_cancel(&name, args, run_dir, &|| ct.is_cancelled())
+            })
+            .await
+            .map_err(|e| {
+                McpError::internal_error(format!("datasheet worker panicked: {e}"), None)
+            })?;
 
             match outcome {
                 Ok(val) => Ok(CallToolResult::structured(val).into()),
@@ -334,24 +368,41 @@ fn optional_u32(args: &Value, key: &str) -> Result<Option<u32>> {
     }
 }
 
-fn required_usize(args: &Value, key: &str) -> Result<usize> {
+fn required_positive_usize(args: &Value, key: &str) -> Result<usize> {
     let n = args
         .get(key)
         .and_then(Value::as_u64)
         .with_context(|| format!("missing positive integer parameter {key:?}"))?;
+    ensure!(
+        n >= 1,
+        "parameter {key:?} must be >= 1 (1-based page number)"
+    );
     usize::try_from(n).with_context(|| format!("parameter {key:?} exceeds usize"))
 }
 
-fn required_pages(args: &Value, key: &str) -> Result<Vec<usize>> {
+fn required_pages(args: &Value, key: &str, max_items: usize) -> Result<Vec<usize>> {
     let arr = args
         .get(key)
         .and_then(Value::as_array)
         .with_context(|| format!("missing integer array parameter {key:?}"))?;
+    ensure!(
+        !arr.is_empty(),
+        "parameter {key:?} must contain at least 1 page"
+    );
+    ensure!(
+        arr.len() <= max_items,
+        "parameter {key:?} has {} entries, exceeding per-call limit of {max_items}",
+        arr.len()
+    );
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let p = item
             .as_u64()
             .with_context(|| format!("every element of {key:?} must be a positive integer"))?;
+        ensure!(
+            p >= 1,
+            "every element of {key:?} must be >= 1 (1-based page number)"
+        );
         out.push(usize::try_from(p).context("page number exceeds usize")?);
     }
     Ok(out)

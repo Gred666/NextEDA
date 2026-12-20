@@ -14,6 +14,7 @@ use hayro::hayro_interpret::{
     ImageDrawProps, InterpreterCache, InterpreterSettings, SoftMask, interpret_page,
 };
 use hayro::hayro_syntax::Pdf as HayroPdf;
+use hayro::hayro_syntax::page::Rotation;
 use hayro::kurbo::{Affine, BezPath, Point, Rect};
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
@@ -211,6 +212,12 @@ pub struct DualPdf {
 }
 
 pub type Path2Override<'a> = &'a dyn Fn(usize, usize, usize, &str) -> Option<String>;
+pub type CancelCheck<'a> = &'a dyn Fn() -> bool;
+
+fn check_cancelled(is_cancelled: CancelCheck<'_>) -> Result<()> {
+    ensure!(!is_cancelled(), "request cancelled by client");
+    Ok(())
+}
 
 impl DualPdf {
     pub fn open(loaded: LoadedPdf) -> Result<Self> {
@@ -265,21 +272,30 @@ impl DualPdf {
 
     /// Scan all pages for text-layer health and target datasheet sections, writing `scan.json`.
     pub fn scan(&self, run_dir: &Path) -> Result<ScanReport> {
+        self.scan_with_cancel(run_dir, &|| false)
+    }
+
+    pub fn scan_with_cancel(
+        &self,
+        run_dir: &Path,
+        is_cancelled: CancelCheck<'_>,
+    ) -> Result<ScanReport> {
         let mut pages = Vec::with_capacity(self.page_count);
         let mut candidates = Vec::new();
         let interp_settings = InterpreterSettings::default();
         let interp_cache = InterpreterCache::new();
 
         for idx in 0..self.page_count {
+            check_cancelled(is_cancelled)?;
             let page_num = idx + 1;
             let p1 = self
                 .plumber
                 .pages()
                 .get(idx)
                 .map_err(|e| anyhow!("pdfplumber failed on page {page_num}: {e}"))?;
+            let hayro_page = &self.hayro.pages()[idx];
             let p1_text = p1.extract_text(&TextOptions::default());
-            let p2_glyphs =
-                collect_hayro_glyphs(&self.hayro.pages()[idx], &interp_cache, &interp_settings);
+            let p2_glyphs = collect_hayro_glyphs(hayro_page, &interp_cache, &interp_settings);
             let p2_text = glyphs_to_plain_text(&p2_glyphs.glyphs);
             let text_layer = classify_text_layer(&p1_text, &p2_text);
 
@@ -292,16 +308,18 @@ impl DualPdf {
                 });
             }
 
+            let (vis_w, vis_h) = hayro_page.render_dimensions();
             pages.push(ScanPageInfo {
                 page: page_num,
-                width_pt: round2(p1.width()),
-                height_pt: round2(p1.height()),
+                width_pt: round2(f64::from(vis_w)),
+                height_pt: round2(f64::from(vis_h)),
                 text_layer,
                 char_count: p1.chars().len().max(p2_glyphs.glyphs.len()),
                 image_count: p1.images().len().max(p2_glyphs.image_count),
             });
         }
 
+        check_cancelled(is_cancelled)?;
         let mut report = ScanReport {
             sha256: self.loaded.sha256.clone(),
             bytes: self.loaded.byte_len,
@@ -319,6 +337,14 @@ impl DualPdf {
 
     /// Read plain UTF-8 text per requested page (capped at 200 KiB/page).
     pub fn read_text(&self, requested_pages: &[usize]) -> Result<ReadTextReport> {
+        self.read_text_with_cancel(requested_pages, &|| false)
+    }
+
+    pub fn read_text_with_cancel(
+        &self,
+        requested_pages: &[usize],
+        is_cancelled: CancelCheck<'_>,
+    ) -> Result<ReadTextReport> {
         let pages_list =
             normalize_requested_pages(requested_pages, self.page_count, MAX_PDF_PAGES)?;
         let interp_settings = InterpreterSettings::default();
@@ -326,6 +352,7 @@ impl DualPdf {
         let mut out_pages = Vec::with_capacity(pages_list.len());
 
         for page_num in &pages_list {
+            check_cancelled(is_cancelled)?;
             let idx = page_num - 1;
             let p1 = self
                 .plumber
@@ -368,6 +395,18 @@ impl DualPdf {
         bbox_pt: Option<[f64; 4]>,
         dpi: u32,
     ) -> Result<CropReport> {
+        self.crop_with_cancel(run_dir, page_num, bbox_pt, dpi, &|| false)
+    }
+
+    pub fn crop_with_cancel(
+        &self,
+        run_dir: &Path,
+        page_num: usize,
+        bbox_pt: Option<[f64; 4]>,
+        dpi: u32,
+        is_cancelled: CancelCheck<'_>,
+    ) -> Result<CropReport> {
+        check_cancelled(is_cancelled)?;
         ensure!(
             (1..=self.page_count).contains(&page_num),
             "page {page_num} out of bounds (1..={})",
@@ -378,7 +417,15 @@ impl DualPdf {
         let hayro_page = &self.hayro.pages()[idx];
         let rel = format!("crops/p{page_num}.png");
         let render_cache = RenderCache::new();
-        let rendered = render_crop_to_file(hayro_page, &render_cache, bbox_pt, dpi, run_dir, &rel)?;
+        let rendered = render_crop_to_file(
+            hayro_page,
+            &render_cache,
+            bbox_pt,
+            dpi,
+            run_dir,
+            &rel,
+            is_cancelled,
+        )?;
         Ok(CropReport {
             sha256: self.loaded.sha256.clone(),
             page: page_num,
@@ -393,10 +440,27 @@ impl DualPdf {
 
     /// Dual-engine table extraction & cross-verification on 1..=8 requested pages.
     pub fn extract(&self, run_dir: &Path, opts: &ExtractOptions) -> Result<ExtractReport> {
+        self.extract_with_cancel(run_dir, opts, &|| false)
+    }
+
+    pub fn extract_with_cancel(
+        &self,
+        run_dir: &Path,
+        opts: &ExtractOptions,
+        is_cancelled: CancelCheck<'_>,
+    ) -> Result<ExtractReport> {
+        check_cancelled(is_cancelled)?;
         validate_dpi(opts.dpi)?;
         let pages_list =
             normalize_requested_pages(&opts.pages, self.page_count, MAX_EXTRACT_PAGES)?;
-        self.extract_with_override(run_dir, &pages_list, opts.crop_on_disagree, opts.dpi, None)
+        self.extract_internal(
+            run_dir,
+            &pages_list,
+            opts.crop_on_disagree,
+            opts.dpi,
+            None,
+            is_cancelled,
+        )
     }
 
     /// Internal hook allowing unit tests to inject Path 2 disagreement deterministically.
@@ -407,6 +471,27 @@ impl DualPdf {
         crop_on_disagree: bool,
         dpi: u32,
         path2_override: Option<Path2Override<'_>>,
+    ) -> Result<ExtractReport> {
+        validate_dpi(dpi)?;
+        let normalized = normalize_requested_pages(pages_list, self.page_count, MAX_EXTRACT_PAGES)?;
+        self.extract_internal(
+            run_dir,
+            &normalized,
+            crop_on_disagree,
+            dpi,
+            path2_override,
+            &|| false,
+        )
+    }
+
+    fn extract_internal(
+        &self,
+        run_dir: &Path,
+        pages_list: &[usize],
+        crop_on_disagree: bool,
+        dpi: u32,
+        path2_override: Option<Path2Override<'_>>,
+        is_cancelled: CancelCheck<'_>,
     ) -> Result<ExtractReport> {
         let interp_settings = InterpreterSettings::default();
         let interp_cache = InterpreterCache::new();
@@ -422,6 +507,7 @@ impl DualPdf {
         let mut oversize_pages = 0usize;
 
         for &page_num in pages_list {
+            check_cancelled(is_cancelled)?;
             let idx = page_num - 1;
             let p1_page = self
                 .plumber
@@ -431,9 +517,13 @@ impl DualPdf {
             let hayro_page = &self.hayro.pages()[idx];
 
             let p1_text = p1_page.extract_text(&TextOptions::default());
-            let p2_collected = collect_hayro_glyphs(hayro_page, &interp_cache, &interp_settings);
+            let mut p2_collected =
+                collect_hayro_glyphs(hayro_page, &interp_cache, &interp_settings);
             let p2_text = glyphs_to_plain_text(&p2_collected.glyphs);
             let text_layer = classify_text_layer(&p1_text, &p2_text);
+
+            // Sort Path 2 glyphs once per page by y for O(log G) Y-band queries and strict total ordering.
+            p2_collected.glyphs.sort_by(|a, b| a.y.total_cmp(&b.y));
 
             if text_layer == TextLayerState::None {
                 scanned_pages += 1;
@@ -448,8 +538,15 @@ impl DualPdf {
                 oversize_pages += 1;
                 if crop_on_disagree {
                     let rel = format!("crops/p{page_num}_oversize.png");
-                    let rendered =
-                        render_crop_to_file(hayro_page, &render_cache, None, dpi, run_dir, &rel)?;
+                    let rendered = render_crop_to_file(
+                        hayro_page,
+                        &render_cache,
+                        None,
+                        dpi,
+                        run_dir,
+                        &rel,
+                        is_cancelled,
+                    )?;
                     files.push(rendered.rel_path);
                 }
                 page_summaries.push(PageSummary {
@@ -466,17 +563,119 @@ impl DualPdf {
 
             let mut page_facts = Vec::new();
             let mut page_crops: BTreeMap<String, String> = BTreeMap::new();
+            let mut pending_crops: Vec<(String, Option<[f64; 4]>)> = Vec::new();
             let (page_w, page_h) = hayro_page.render_dimensions();
             let page_w = f64::from(page_w);
             let page_h = f64::from(page_h);
+            let (shift_x, shift_y) = plumber_to_hayro_offset(hayro_page);
 
-            if text_layer != TextLayerState::Ok && tables.is_empty() {
+            for (t_idx, table) in tables.iter().enumerate() {
+                let shifted_table_bbox = shift_bbox(table.bbox, shift_x, shift_y);
+                let headers: Vec<String> = table
+                    .rows
+                    .first()
+                    .map(|row| {
+                        row.iter()
+                            .map(|c| collapse_ws(c.text.as_deref().unwrap_or("")))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                for (r_idx, row) in table.rows.iter().enumerate() {
+                    let row_label = row
+                        .first()
+                        .and_then(|c| c.text.as_deref())
+                        .map(collapse_ws)
+                        .filter(|s| !s.is_empty());
+
+                    let row_bbox = compute_row_bbox(row, &shifted_table_bbox, shift_x, shift_y);
+
+                    for (c_idx, cell) in row.iter().enumerate() {
+                        let p1_raw = cell.text.as_deref().unwrap_or("").trim();
+                        let shifted_cell_bbox = shift_bbox(cell.bbox, shift_x, shift_y);
+                        let p2_raw = match path2_override
+                            .and_then(|f| f(page_num, t_idx, r_idx * 1000 + c_idx, p1_raw))
+                        {
+                            Some(injected) => injected,
+                            None => extract_glyphs_in_bbox(&p2_collected.glyphs, shifted_cell_bbox),
+                        };
+                        if p1_raw.is_empty() && p2_raw.trim().is_empty() {
+                            continue;
+                        }
+                        let cell_bbox = [
+                            round2(shifted_cell_bbox.x0),
+                            round2(shifted_cell_bbox.top),
+                            round2(shifted_cell_bbox.x1),
+                            round2(shifted_cell_bbox.bottom),
+                        ];
+
+                        let (agreement, text_check, evidence_source, note) =
+                            evaluate_cell_agreement(text_layer, p1_raw, &p2_raw);
+
+                        let mut crop_file = None;
+                        let mut final_note = note;
+                        if evidence_source == EvidenceSource::Unverified && crop_on_disagree {
+                            let row_key = format!("p{page_num}_t{t_idx}_r{r_idx}");
+                            if let Some(existing) = page_crops.get(&row_key) {
+                                crop_file = Some(existing.clone());
+                            } else if page_crops.len() < MAX_AUTO_CROPS_PER_PAGE {
+                                let inflated = inflate_and_clamp(row_bbox, 8.0, page_w, page_h);
+                                let crop_box =
+                                    if inflated[2] > inflated[0] && inflated[3] > inflated[1] {
+                                        Some(inflated)
+                                    } else {
+                                        None
+                                    };
+                                let rel = format!("crops/{row_key}.png");
+                                page_crops.insert(row_key, rel.clone());
+                                pending_crops.push((rel.clone(), crop_box));
+                                crop_file = Some(rel);
+                            } else {
+                                let cap_msg = format!(
+                                    "per-page auto-crop cap ({MAX_AUTO_CROPS_PER_PAGE}) reached, use datasheet_crop for this bbox"
+                                );
+                                final_note = Some(match final_note {
+                                    Some(prev) if !prev.is_empty() => format!("{prev}; {cap_msg}"),
+                                    _ => cap_msg,
+                                });
+                            }
+                        }
+
+                        let value = if p1_raw.is_empty() {
+                            collapse_ws(&p2_raw)
+                        } else {
+                            collapse_ws(p1_raw)
+                        };
+
+                        page_facts.push(FactRecord {
+                            id: format!("p{page_num}_t{t_idx}_r{r_idx}_c{c_idx}"),
+                            page: page_num,
+                            table_index: Some(t_idx),
+                            row_index: Some(r_idx),
+                            col_index: Some(c_idx),
+                            column_header: headers.get(c_idx).cloned().filter(|s| !s.is_empty()),
+                            row_label: row_label.clone(),
+                            value,
+                            path1_raw: p1_raw.to_owned(),
+                            path2_raw: p2_raw,
+                            cell_bbox_pt: Some(cell_bbox),
+                            row_bbox_pt: Some(row_bbox),
+                            text_layer,
+                            agreement,
+                            text_check,
+                            evidence_source,
+                            crop_file,
+                            note: final_note,
+                        });
+                    }
+                }
+            }
+
+            if text_layer != TextLayerState::Ok && page_facts.is_empty() {
                 let crop_file = if crop_on_disagree {
                     let rel = format!("crops/p{page_num}_full.png");
-                    let rendered =
-                        render_crop_to_file(hayro_page, &render_cache, None, dpi, run_dir, &rel)?;
-                    files.push(rendered.rel_path.clone());
-                    Some(rendered.rel_path)
+                    pending_crops.push((rel.clone(), None));
+                    Some(rel)
                 } else {
                     None
                 };
@@ -515,102 +714,22 @@ impl DualPdf {
                 });
             }
 
-            for (t_idx, table) in tables.iter().enumerate() {
-                let headers: Vec<String> = table
-                    .rows
-                    .first()
-                    .map(|row| {
-                        row.iter()
-                            .map(|c| collapse_ws(c.text.as_deref().unwrap_or("")))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-
-                for (r_idx, row) in table.rows.iter().enumerate() {
-                    let row_label = row
-                        .first()
-                        .and_then(|c| c.text.as_deref())
-                        .map(collapse_ws)
-                        .filter(|s| !s.is_empty());
-
-                    let row_bbox = compute_row_bbox(row, &table.bbox);
-
-                    for (c_idx, cell) in row.iter().enumerate() {
-                        let p1_raw = cell.text.as_deref().unwrap_or("").trim();
-                        if p1_raw.is_empty() {
-                            continue;
-                        }
-                        let cell_bbox = [
-                            round2(cell.bbox.x0),
-                            round2(cell.bbox.top),
-                            round2(cell.bbox.x1),
-                            round2(cell.bbox.bottom),
-                        ];
-                        let p2_raw = match path2_override
-                            .and_then(|f| f(page_num, t_idx, r_idx * 1000 + c_idx, p1_raw))
-                        {
-                            Some(injected) => injected,
-                            None => extract_glyphs_in_bbox(&p2_collected.glyphs, cell.bbox),
-                        };
-
-                        let (agreement, text_check, evidence_source, note) =
-                            evaluate_cell_agreement(text_layer, p1_raw, &p2_raw);
-
-                        let mut crop_file = None;
-                        let mut final_note = note;
-                        if evidence_source == EvidenceSource::Unverified && crop_on_disagree {
-                            let row_key = format!("p{page_num}_t{t_idx}_r{r_idx}");
-                            if let Some(existing) = page_crops.get(&row_key) {
-                                crop_file = Some(existing.clone());
-                            } else if page_crops.len() < MAX_AUTO_CROPS_PER_PAGE {
-                                let inflated = inflate_and_clamp(row_bbox, 8.0, page_w, page_h);
-                                let rel = format!("crops/{row_key}.png");
-                                let rendered = render_crop_to_file(
-                                    hayro_page,
-                                    &render_cache,
-                                    Some(inflated),
-                                    dpi,
-                                    run_dir,
-                                    &rel,
-                                )?;
-                                page_crops.insert(row_key, rendered.rel_path.clone());
-                                files.push(rendered.rel_path.clone());
-                                crop_file = Some(rendered.rel_path);
-                            } else {
-                                final_note = Some(format!(
-                                    "{}; per-page auto-crop cap ({MAX_AUTO_CROPS_PER_PAGE}) reached, use datasheet_crop for this bbox",
-                                    final_note.unwrap_or_default()
-                                ));
-                            }
-                        }
-
-                        page_facts.push(FactRecord {
-                            id: format!("p{page_num}_t{t_idx}_r{r_idx}_c{c_idx}"),
-                            page: page_num,
-                            table_index: Some(t_idx),
-                            row_index: Some(r_idx),
-                            col_index: Some(c_idx),
-                            column_header: headers.get(c_idx).cloned().filter(|s| !s.is_empty()),
-                            row_label: row_label.clone(),
-                            value: collapse_ws(p1_raw),
-                            path1_raw: p1_raw.to_owned(),
-                            path2_raw: p2_raw,
-                            cell_bbox_pt: Some(cell_bbox),
-                            row_bbox_pt: Some(row_bbox),
-                            text_layer,
-                            agreement,
-                            text_check,
-                            evidence_source,
-                            crop_file,
-                            note: final_note,
-                        });
-                    }
-                }
-            }
-
             let serialized_page_bytes = serde_json::to_vec(&page_facts)?.len();
             if serialized_page_bytes > MAX_PAGE_RESULT_BYTES {
                 oversize_pages += 1;
+                if crop_on_disagree {
+                    let rel = format!("crops/p{page_num}_oversize.png");
+                    let rendered = render_crop_to_file(
+                        hayro_page,
+                        &render_cache,
+                        None,
+                        dpi,
+                        run_dir,
+                        &rel,
+                        is_cancelled,
+                    )?;
+                    files.push(rendered.rel_path);
+                }
                 page_summaries.push(PageSummary {
                     page: page_num,
                     text_layer,
@@ -622,6 +741,16 @@ impl DualPdf {
                 });
                 continue;
             }
+
+            render_pending_crops(
+                hayro_page,
+                &render_cache,
+                &pending_crops,
+                dpi,
+                run_dir,
+                &mut files,
+                is_cancelled,
+            )?;
 
             let page_agreed = page_facts
                 .iter()
@@ -643,6 +772,7 @@ impl DualPdf {
             all_facts.extend(page_facts);
         }
 
+        check_cancelled(is_cancelled)?;
         let unread_count = self.page_count.saturating_sub(pages_list.len());
         let unread_notice = format!(
             "Read {} of {} pages ({:?}); {} unread pages were not extracted and contain no facts.",
@@ -762,53 +892,80 @@ fn collect_hayro_glyphs<'a>(
 
 fn glyphs_to_plain_text(glyphs: &[PositionedText]) -> String {
     let mut out = String::new();
+    let mut prev_y: Option<f64> = None;
     for g in glyphs {
+        if let Some(py) = prev_y
+            && (g.y - py).abs() > 3.5
+            && !out.ends_with('\n')
+            && !out.ends_with(' ')
+        {
+            out.push('\n');
+        }
         out.push_str(&g.text);
+        prev_y = Some(g.y);
     }
     out
 }
 
-fn extract_glyphs_in_bbox(glyphs: &[PositionedText], bbox: pdfplumber::BBox) -> String {
+/// Extract Path 2 glyphs inside `bbox` from a `y`-sorted slice using binary search and
+/// strict-total-order line clustering (eliminates O(cells * glyphs) scan and non-transitive sort).
+fn extract_glyphs_in_bbox(sorted_glyphs: &[PositionedText], bbox: pdfplumber::BBox) -> String {
     const PAD_X: f64 = 2.5;
     const PAD_Y: f64 = 3.5;
-    let mut inside: Vec<&PositionedText> = glyphs
-        .iter()
-        .filter(|g| {
-            g.x >= bbox.x0 - PAD_X
-                && g.x <= bbox.x1 + PAD_X
-                && g.y >= bbox.top - PAD_Y
-                && g.y <= bbox.bottom + PAD_Y
-        })
-        .collect();
+    const LINE_TOL_Y: f64 = 3.0;
+    let y_min = bbox.top - PAD_Y;
+    let y_max = bbox.bottom + PAD_Y;
+    let x_min = bbox.x0 - PAD_X;
+    let x_max = bbox.x1 + PAD_X;
+
+    let start = sorted_glyphs.partition_point(|g| g.y < y_min);
+    let mut inside: Vec<&PositionedText> = Vec::new();
+    for g in &sorted_glyphs[start..] {
+        if g.y > y_max {
+            break;
+        }
+        if g.x >= x_min && g.x <= x_max {
+            inside.push(g);
+        }
+    }
     if inside.is_empty() {
         return String::new();
     }
-    inside.sort_by(|a, b| {
-        if (a.y - b.y).abs() <= 3.0 {
-            a.x.total_cmp(&b.x)
-        } else {
-            a.y.total_cmp(&b.y)
-        }
-    });
+
+    // `inside` is already strictly sorted by `y`. Partition into horizontal lines anchored at
+    // each line's topmost baseline `y`, then sort each line strictly by `x`.
     let mut out = String::new();
-    let mut prev_y: Option<f64> = None;
-    for g in inside {
-        if let Some(py) = prev_y
-            && (g.y - py).abs() > 3.5
-            && !out.ends_with(' ')
-        {
+    let mut line_start = 0usize;
+    while line_start < inside.len() {
+        let base_y = inside[line_start].y;
+        let mut line_end = line_start + 1;
+        while line_end < inside.len() && (inside[line_end].y - base_y).abs() <= LINE_TOL_Y {
+            line_end += 1;
+        }
+        let line = &mut inside[line_start..line_end];
+        line.sort_by(|a, b| a.x.total_cmp(&b.x).then_with(|| a.y.total_cmp(&b.y)));
+        if !out.is_empty() && !out.ends_with(' ') {
             out.push(' ');
         }
-        out.push_str(&g.text);
-        prev_y = Some(g.y);
+        for g in line.iter() {
+            out.push_str(&g.text);
+        }
+        line_start = line_end;
     }
     collapse_ws(&out)
 }
 
 pub fn has_garbled_glyph(text: &str) -> bool {
     text.chars().any(|c| {
-        matches!(c, '\u{FFFD}' | '\u{FFFE}' | '\u{E000}'..='\u{F8FF}')
-            || (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+        matches!(
+            c,
+            '\u{FFFD}'
+                | '\u{FFFE}'
+                | '\u{FFFF}'
+                | '\u{E000}'..='\u{F8FF}'
+                | '\u{F0000}'..='\u{FFFFD}'
+                | '\u{100000}'..='\u{10FFFD}'
+        ) || (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
     })
 }
 
@@ -870,6 +1027,17 @@ pub fn evaluate_cell_agreement(
     }
     let n1 = normalize_for_compare(p1_raw);
     let n2 = normalize_for_compare(p2_raw);
+    if n1.is_empty() && !n2.is_empty() {
+        return (
+            AgreementState::Single,
+            TextCheckState::TextUnverifiable,
+            EvidenceSource::Unverified,
+            Some(
+                "Path 1 (pdfplumber) found no text inside cell bbox while Path 2 (hayro) extracted glyphs"
+                    .to_owned(),
+            ),
+        );
+    }
     if n2.is_empty() {
         return (
             AgreementState::Single,
@@ -911,12 +1079,19 @@ pub fn validate_dpi(dpi: u32) -> Result<()> {
     Ok(())
 }
 
-pub fn compute_crop_geometry(
+struct ComputedCrop {
+    raw_rect: [f64; 4],
+    reported_rect: [f64; 4],
+    width_px: u32,
+    height_px: u32,
+}
+
+fn compute_crop_geometry_raw(
     page_w: f64,
     page_h: f64,
     bbox_pt: Option<[f64; 4]>,
     dpi: u32,
-) -> Result<([f64; 4], u32, u32)> {
+) -> Result<ComputedCrop> {
     validate_dpi(dpi)?;
     ensure!(
         page_w.is_finite() && page_h.is_finite() && page_w > 0.0 && page_h > 0.0,
@@ -936,18 +1111,29 @@ pub fn compute_crop_geometry(
                 x0 >= -1.0 && y0 >= -1.0 && x1 <= page_w + 1.0 && y1 <= page_h + 1.0,
                 "bboxPt [{x0}, {y0}, {x1}, {y1}] is outside page bounds [0, 0, {page_w}, {page_h}]"
             );
-            [
+            let clamped = [
                 x0.clamp(0.0, page_w),
                 y0.clamp(0.0, page_h),
                 x1.clamp(0.0, page_w),
                 y1.clamp(0.0, page_h),
-            ]
+            ];
+            ensure!(
+                clamped[2] > clamped[0] && clamped[3] > clamped[1],
+                "bboxPt [{x0}, {y0}, {x1}, {y1}] is outside page bounds [0, 0, {page_w}, {page_h}]"
+            );
+            clamped
         }
         None => [0.0, 0.0, page_w, page_h],
     };
     let scale = f64::from(dpi) / 72.0;
-    let w_px = ((rect[2] - rect[0]) * scale).ceil() as u64;
-    let h_px = ((rect[3] - rect[1]) * scale).ceil() as u64;
+    let w_f = (rect[2] - rect[0]) * scale;
+    let h_f = (rect[3] - rect[1]) * scale;
+    ensure!(
+        w_f.is_finite() && h_f.is_finite(),
+        "computed crop dimensions overflowed"
+    );
+    let w_px = w_f.ceil() as u64;
+    let h_px = h_f.ceil() as u64;
     ensure!(
         w_px >= 1 && h_px >= 1,
         "computed crop dimensions are zero: {w_px}x{h_px}"
@@ -961,37 +1147,53 @@ pub fn compute_crop_geometry(
         total_px <= MAX_CROP_PIXELS,
         "crop exceeds {MAX_CROP_PIXELS} total pixels limit: {w_px}x{h_px} ({total_px} px)"
     );
+    let (rx0, rx1) = {
+        let a = round2(rect[0]);
+        let b = round2(rect[2]);
+        if b > a { (a, b) } else { (rect[0], rect[2]) }
+    };
+    let (ry0, ry1) = {
+        let a = round2(rect[1]);
+        let b = round2(rect[3]);
+        if b > a { (a, b) } else { (rect[1], rect[3]) }
+    };
+    Ok(ComputedCrop {
+        raw_rect: rect,
+        reported_rect: [rx0, ry0, rx1, ry1],
+        width_px: w_px as u32,
+        height_px: h_px as u32,
+    })
+}
+
+pub fn compute_crop_geometry(
+    page_w: f64,
+    page_h: f64,
+    bbox_pt: Option<[f64; 4]>,
+    dpi: u32,
+) -> Result<([f64; 4], u32, u32)> {
+    let computed = compute_crop_geometry_raw(page_w, page_h, bbox_pt, dpi)?;
     Ok((
-        [
-            round2(rect[0]),
-            round2(rect[1]),
-            round2(rect[2]),
-            round2(rect[3]),
-        ],
-        w_px as u32,
-        h_px as u32,
+        computed.reported_rect,
+        computed.width_px,
+        computed.height_px,
     ))
 }
 
-fn render_crop_to_file<'a>(
+fn render_page_pixmap<'a>(
     page: &'a hayro::hayro_syntax::page::Page<'a>,
     cache: &RenderCache<'a>,
-    bbox_pt: Option<[f64; 4]>,
+    raw_rect: [f64; 4],
+    w_px: u32,
+    h_px: u32,
     dpi: u32,
-    run_dir: &Path,
-    rel_path: &str,
-) -> Result<RenderedCrop> {
-    let (page_w, page_h) = page.render_dimensions();
-    let (rect, w_px, h_px) =
-        compute_crop_geometry(f64::from(page_w), f64::from(page_h), bbox_pt, dpi)?;
+) -> Result<Pixmap> {
     let scale = f64::from(dpi) / 72.0;
-
     let mut ctx = RenderContext::new(
         u16::try_from(w_px).context("crop width exceeds u16")?,
         u16::try_from(h_px).context("crop height exceeds u16")?,
     );
     let transform = Affine::scale(scale)
-        * Affine::translate((-rect[0], -rect[1]))
+        * Affine::translate((-raw_rect[0], -raw_rect[1]))
         * page.initial_transform(true).to_kurbo();
     render_into(
         page,
@@ -1012,16 +1214,117 @@ fn render_crop_to_file<'a>(
             ..Default::default()
         },
     );
+    pixmap.set_may_have_transparency(false);
+    Ok(pixmap)
+}
+
+fn render_crop_to_file<'a>(
+    page: &'a hayro::hayro_syntax::page::Page<'a>,
+    cache: &RenderCache<'a>,
+    bbox_pt: Option<[f64; 4]>,
+    dpi: u32,
+    run_dir: &Path,
+    rel_path: &str,
+    is_cancelled: CancelCheck<'_>,
+) -> Result<RenderedCrop> {
+    check_cancelled(is_cancelled)?;
+    let (page_w, page_h) = page.render_dimensions();
+    let geom = compute_crop_geometry_raw(f64::from(page_w), f64::from(page_h), bbox_pt, dpi)?;
+    let pixmap = render_page_pixmap(
+        page,
+        cache,
+        geom.raw_rect,
+        geom.width_px,
+        geom.height_px,
+        dpi,
+    )?;
+    check_cancelled(is_cancelled)?;
     let png_bytes = pixmap
         .into_png()
         .map_err(|e| anyhow!("encode PNG crop {rel_path}: {e}"))?;
     let written = write_run_file(run_dir, rel_path, &png_bytes)?;
     Ok(RenderedCrop {
         rel_path: written,
-        bbox_pt: rect,
-        width_px: w_px,
-        height_px: h_px,
+        bbox_pt: geom.reported_rect,
+        width_px: geom.width_px,
+        height_px: geom.height_px,
     })
+}
+
+/// Render all planned crops for a single page. When >= 2 crops are needed and the full page fits
+/// inside pixel caps, rasterize the page ONCE and slice sub-rectangles in memory instead of
+/// re-interpreting the entire PDF content stream N times.
+fn render_pending_crops<'a>(
+    page: &'a hayro::hayro_syntax::page::Page<'a>,
+    cache: &RenderCache<'a>,
+    pending: &[(String, Option<[f64; 4]>)],
+    dpi: u32,
+    run_dir: &Path,
+    files: &mut Vec<String>,
+    is_cancelled: CancelCheck<'_>,
+) -> Result<()> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let (page_w, page_h) = page.render_dimensions();
+    let page_w = f64::from(page_w);
+    let page_h = f64::from(page_h);
+
+    if pending.len() >= 4
+        && let Ok(full_geom) = compute_crop_geometry_raw(page_w, page_h, None, dpi)
+    {
+        check_cancelled(is_cancelled)?;
+        let full_pixmap = render_page_pixmap(
+            page,
+            cache,
+            full_geom.raw_rect,
+            full_geom.width_px,
+            full_geom.height_px,
+            dpi,
+        )?;
+        let full_w = usize::from(full_pixmap.width());
+        let full_h = usize::from(full_pixmap.height());
+        let src = full_pixmap.data_as_u8_slice();
+        let scale = f64::from(dpi) / 72.0;
+
+        for (rel_path, bbox_pt) in pending {
+            check_cancelled(is_cancelled)?;
+            let geom = compute_crop_geometry_raw(page_w, page_h, *bbox_pt, dpi)?;
+            let x0 = ((geom.raw_rect[0] * scale).floor().max(0.0) as usize)
+                .min(full_w.saturating_sub(1));
+            let y0 = ((geom.raw_rect[1] * scale).floor().max(0.0) as usize)
+                .min(full_h.saturating_sub(1));
+            let cw = (geom.width_px as usize).min(full_w - x0).max(1);
+            let ch = (geom.height_px as usize).min(full_h - y0).max(1);
+
+            let mut sub = Pixmap::new(
+                u16::try_from(cw).context("crop width exceeds u16")?,
+                u16::try_from(ch).context("crop height exceeds u16")?,
+            );
+            let dst = sub.data_as_u8_slice_mut();
+            let row_bytes = cw * 4;
+            for row in 0..ch {
+                let src_off = ((y0 + row) * full_w + x0) * 4;
+                let dst_off = row * row_bytes;
+                dst[dst_off..dst_off + row_bytes]
+                    .copy_from_slice(&src[src_off..src_off + row_bytes]);
+            }
+            sub.set_may_have_transparency(false);
+            let png_bytes = sub
+                .into_png()
+                .map_err(|e| anyhow!("encode PNG crop {rel_path}: {e}"))?;
+            let written = write_run_file(run_dir, rel_path, &png_bytes)?;
+            files.push(written);
+        }
+        return Ok(());
+    }
+
+    for (rel_path, bbox_pt) in pending {
+        let rendered =
+            render_crop_to_file(page, cache, *bbox_pt, dpi, run_dir, rel_path, is_cancelled)?;
+        files.push(rendered.rel_path);
+    }
+    Ok(())
 }
 
 fn normalize_requested_pages(
@@ -1033,6 +1336,11 @@ fn normalize_requested_pages(
         !pages.is_empty(),
         "pages array must contain at least 1 page"
     );
+    ensure!(
+        pages.len() <= max_pages,
+        "requested {} page entries, exceeding per-call limit of {max_pages}",
+        pages.len()
+    );
     let mut unique = BTreeSet::new();
     for &p in pages {
         ensure!(
@@ -1041,11 +1349,6 @@ fn normalize_requested_pages(
         );
         unique.insert(p);
     }
-    ensure!(
-        unique.len() <= max_pages,
-        "requested {} pages, exceeding per-call limit of {max_pages}",
-        unique.len()
-    );
     Ok(unique.into_iter().collect())
 }
 
@@ -1114,25 +1417,48 @@ fn detect_target_categories(text: &str) -> Vec<(String, Vec<String>)> {
     out
 }
 
-fn compute_row_bbox(row: &[pdfplumber::Cell], table_bbox: &pdfplumber::BBox) -> [f64; 4] {
+/// Compute display-space offset `(dx, dy)` between `pdfplumber` (MediaBox-based) and `hayro`
+/// (intersected CropBox-based) so Path 1 cell/table bboxes align with Path 2 glyphs and PNG crops.
+fn plumber_to_hayro_offset(page: &hayro::hayro_syntax::page::Page<'_>) -> (f64, f64) {
+    let mb = page.media_box();
+    let cb = page.intersected_crop_box();
+    match page.rotation() {
+        Rotation::None => (cb.x0 - mb.x0, mb.y1 - cb.y1),
+        Rotation::Horizontal => (cb.y0 - mb.y0, cb.x0 - mb.x0),
+        Rotation::Flipped => (mb.x1 - cb.x1, cb.y0 - mb.y0),
+        Rotation::FlippedHorizontal => (mb.y1 - cb.y1, mb.x1 - cb.x1),
+    }
+}
+
+fn shift_bbox(b: pdfplumber::BBox, dx: f64, dy: f64) -> pdfplumber::BBox {
+    pdfplumber::BBox::new(b.x0 - dx, b.top - dy, b.x1 - dx, b.bottom - dy)
+}
+
+fn compute_row_bbox(
+    row: &[pdfplumber::Cell],
+    shifted_table_bbox: &pdfplumber::BBox,
+    shift_x: f64,
+    shift_y: f64,
+) -> [f64; 4] {
     let mut top = f64::INFINITY;
     let mut bottom = f64::NEG_INFINITY;
     for cell in row {
-        top = top.min(cell.bbox.top);
-        bottom = bottom.max(cell.bbox.bottom);
+        let shifted = shift_bbox(cell.bbox, shift_x, shift_y);
+        top = top.min(shifted.top);
+        bottom = bottom.max(shifted.bottom);
     }
     if !top.is_finite() || !bottom.is_finite() {
         return [
-            round2(table_bbox.x0),
-            round2(table_bbox.top),
-            round2(table_bbox.x1),
-            round2(table_bbox.bottom),
+            round2(shifted_table_bbox.x0),
+            round2(shifted_table_bbox.top),
+            round2(shifted_table_bbox.x1),
+            round2(shifted_table_bbox.bottom),
         ];
     }
     [
-        round2(table_bbox.x0),
+        round2(shifted_table_bbox.x0),
         round2(top),
-        round2(table_bbox.x1),
+        round2(shifted_table_bbox.x1),
         round2(bottom),
     ]
 }

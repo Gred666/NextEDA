@@ -34,6 +34,28 @@ pub fn is_link_or_reparse(meta: &Metadata) -> bool {
     }
 }
 
+/// Verify neither `path` nor any of its existing ancestor directories is a symlink or
+/// Windows reparse point (junction / mount point).
+pub fn ensure_ancestors_not_redirected(path: &Path) -> Result<()> {
+    for ancestor in path.ancestors() {
+        if ancestor.parent().is_none() || ancestor.as_os_str().is_empty() {
+            break;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(ancestor.to_str(), Some("/var" | "/tmp" | "/etc")) {
+            continue;
+        }
+        let meta = fs::symlink_metadata(ancestor)
+            .with_context(|| format!("path component not accessible: {}", ancestor.display()))?;
+        ensure!(
+            !is_link_or_reparse(&meta),
+            "symlink or reparse point rejected at path component: {}",
+            ancestor.display()
+        );
+    }
+    Ok(())
+}
+
 /// Read a local PDF file once into memory with strict symlink/size checks and optional SHA-256 verification.
 pub fn load_pdf_bytes(pdf_path: &Path, expected_sha256: Option<&str>) -> Result<LoadedPdf> {
     if let Some(expected) = expected_sha256 {
@@ -44,13 +66,9 @@ pub fn load_pdf_bytes(pdf_path: &Path, expected_sha256: Option<&str>) -> Result<
         );
     }
 
+    ensure_ancestors_not_redirected(pdf_path)?;
     let meta = fs::symlink_metadata(pdf_path)
         .with_context(|| format!("PDF path not accessible: {}", pdf_path.display()))?;
-    ensure!(
-        !is_link_or_reparse(&meta),
-        "symlink or reparse point PDF rejected: {}",
-        pdf_path.display()
-    );
     ensure!(
         meta.is_file(),
         "PDF path is not a regular file: {}",
@@ -65,6 +83,14 @@ pub fn load_pdf_bytes(pdf_path: &Path, expected_sha256: Option<&str>) -> Result<
 
     let file =
         File::open(pdf_path).with_context(|| format!("open PDF file: {}", pdf_path.display()))?;
+    let opened_meta = file
+        .metadata()
+        .with_context(|| format!("inspect opened PDF handle: {}", pdf_path.display()))?;
+    ensure!(
+        opened_meta.is_file(),
+        "opened PDF handle is not a regular file: {}",
+        pdf_path.display()
+    );
     let mut bytes = Vec::with_capacity(meta.len().min(MAX_PDF_BYTES) as usize);
     file.take(MAX_PDF_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -104,6 +130,13 @@ pub fn validate_run_dir(meta_val: Option<&Value>) -> Result<PathBuf> {
         path.is_absolute(),
         "host run directory must be absolute: {raw}"
     );
+    ensure!(
+        !path.components().any(|c| matches!(c, Component::ParentDir)),
+        "host run directory must not contain '..' traversal segments: {raw}"
+    );
+    ensure_ancestors_not_redirected(path).with_context(|| {
+        format!("host run directory rejected (links/junctions not allowed): {raw}")
+    })?;
     let meta = fs::symlink_metadata(path)
         .with_context(|| format!("host run directory not found: {raw}"))?;
     ensure!(
