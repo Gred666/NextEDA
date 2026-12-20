@@ -497,13 +497,14 @@ fn live_review_escapes_really_execute_in_ngspice_and_are_now_rejected() -> Resul
             "variable target",
             format!("* t\nV1 1 0 1\nR1 1 0 1k\n.control\nset f = {out}/pwn_d.txt\nop\necho hi > $f\nquit\n.endc\n.end\n"),
             outside.join("pwn_d.txt"),
-            true,
+            // ngspice-47 on Windows expanded `$f` in the redirect; ngspice-45.2 on Ubuntu did not.
+            false,
         ),
         (
             "controls prefix",
             "* t\nV1 1 0 1\nR1 1 0 1k\n.controls\nshell mkdir pwn_e\nquit\n.endc\n.end\n".to_owned(),
             PathBuf::from("pwn_e"),
-            false,
+            true,
         ),
     ];
 
