@@ -11,7 +11,16 @@ import type {
 
 export type AgentPart =
   | { type: "text"; text: string }
-  | { type: "tool"; name: string; blocked?: string }
+  | {
+      type: "tool";
+      callId: number;
+      name: string;
+      input: string;
+      args?: Record<string, unknown>;
+      blocked?: string;
+      /** 结果回来之前没有；回来后界面写一句结果摘要，详情里放原文 */
+      result?: { isError: boolean; text: string };
+    }
   | { type: "notice"; text: string }
   /** 要用户拿主意的一张卡；回答后留一行结果，不删（design/设计.md 7.2.5） */
   | (Omit<DecisionRequest, "turnId"> & { type: "decision"; state: DecisionState });
@@ -268,9 +277,25 @@ function applyEvent(item: Extract<ChatItem, { kind: "agent" }>, event: TurnEvent
         ...item,
         parts: [
           ...item.parts,
-          { type: "tool", name: event.name, ...(event.blocked ? { blocked: event.blocked } : {}) },
+          {
+            type: "tool",
+            callId: event.callId,
+            name: event.name,
+            input: event.input,
+            ...(event.args ? { args: event.args } : {}),
+            ...(event.blocked ? { blocked: event.blocked } : {}),
+          },
         ],
         thinking: false,
+      };
+    case "tool_result":
+      return {
+        ...item,
+        parts: item.parts.map((p) =>
+          p.type === "tool" && p.callId === event.callId && !p.result
+            ? { ...p, result: { isError: event.isError, text: event.text } }
+            : p,
+        ),
       };
     case "notice":
       return { ...item, parts: [...item.parts, { type: "notice", text: event.text }] };

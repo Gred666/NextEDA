@@ -115,7 +115,6 @@
 
 .text {
   margin: 0;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
@@ -301,4 +300,69 @@
   font: inherit;
   font-size: var(--text-sm);
   cursor: pointer;
+}
+
+/* 工具调用：一行一句话，点开看原文。没有框，靠缩进和次要色退到背景里（design/设计.md 7.1.11） */
+.tool {
+  margin: 0;
+}
+
+.toolHead {
+  cursor: pointer;
+  list-style: none;
+  flex-wrap: wrap;
+  user-select: text;
+}
+
+.toolHead::-webkit-details-marker {
+  display: none;
+}
+
+p.toolHead {
+  cursor: default;
+}
+
+.chevron {
+  display: inline-flex;
+  flex: none;
+  margin: 0 -4px 0 -4px;
+  transition: transform var(--motion-effects);
+}
+
+.tool[open] .chevron {
+  transform: rotate(90deg);
+}
+
+.toolAction {
+  color: var(--color-on-surface);
+}
+
+.toolOutcome {
+  color: var(--color-on-surface-variant);
+}
+
+.toolDetail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 4px 0 4px 20px;
+}
+
+.detailLabel {
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-muted);
+}
+
+.detailBody {
+  margin: 0;
+  max-height: 200px;
+  overflow: auto;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-container-low);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

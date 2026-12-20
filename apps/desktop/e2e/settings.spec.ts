@@ -120,6 +120,8 @@ test("填密钥、选模型、发一轮；密钥加密保存，哪里都搜不�
   await page.keyboard.press("Enter");
   await expect(pane(page).getByRole("log")).toContainText("收到：你好");
   expect(gateway.requests[0]?.apiKey).toBe(KEY);
+  // 自定义端点不是 Anthropic 本家：缓存退回 5 分钟，不带它可能不认的 ttl
+  expect(JSON.stringify(gateway.requests[0]?.body.system)).not.toContain("ttl");
   await shot(page, "settings-reply");
 
   // 渲染进程：接口只给「已保存」，页面里没有密钥

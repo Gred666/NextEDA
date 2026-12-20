@@ -6,7 +6,10 @@ import type { AddressInfo } from "node:net";
 export interface Gateway {
   url: string;
   /** 收到的请求（解析过的 JSON 体） */
-  requests: { apiKey: string | undefined; body: { messages: { role: string; content: unknown }[] } }[];
+  requests: {
+    apiKey: string | undefined;
+    body: { messages: { role: string; content: unknown }[]; system?: unknown };
+  }[];
   /** 慢回复里，客户端中途断开的次数 */
   aborted: () => number;
   close(): Promise<void>;
@@ -31,6 +34,16 @@ function lastUserText(body: Gateway["requests"][number]["body"]): string {
 }
 
 type Body = Gateway["requests"][number]["body"];
+
+/** 话里含「Markdown」时回这一段：表格、代码块、列表、https 链接，以及一堆不该生效的东西 */
+export const MARKDOWN_REPLY = [
+  "## 选型结论\n\n",
+  "推荐 **STM32G0** 系列，理由：\n\n- 价格低\n- 引脚少\n\n",
+  "| 器件 | 阻值 |\n|---|---|\n| R1 | 10k |\n| R2 | 4.7k |\n\n",
+  "```c\nint pull_up = 10000; // <b>不是标签</b>\n```\n\n",
+  "手册见 [官网](https://example.com/datasheet.pdf)，别点 [坏链接](javascript:window.__pwned=1)。\n\n",
+  '<img src=x onerror="window.__pwned=1"> ![图](http://tracker.example/x.png)',
+];
 
 /** 最后一条是工具结果时，把结果文字取出来（工具往返的第二个请求） */
 function toolResultText(body: Body): string | undefined {
@@ -132,11 +145,13 @@ export async function startGateway(): Promise<Gateway> {
         res.end(sse("message_stop", { type: "message_stop" }));
         return;
       }
-      const pieces = slow
-        ? Array.from({ length: 600 }, () => "字")
-        : toolResult !== undefined
-          ? ["工具结果：", toolResult.slice(0, 300)]
-          : ["收到：", lastUserText(body), "。"];
+      const pieces = lastUserText(body).includes("Markdown")
+        ? MARKDOWN_REPLY
+        : slow
+          ? Array.from({ length: 600 }, () => "字")
+          : toolResult !== undefined
+            ? ["工具结果：", toolResult.slice(0, 300)]
+            : ["收到：", lastUserText(body), "。"];
       for (const text of pieces) {
         if (closed) return;
         res.write(

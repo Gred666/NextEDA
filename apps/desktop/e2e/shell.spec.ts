@@ -36,7 +36,7 @@ test("安全默认、最小预加载桥、CSP 挡外网、渲染 v2 看板与右
     require: typeof (globalThis as { require?: unknown }).require,
   }));
   expect(surface).toEqual({
-    bridge: ["appInfo", "settings", "project", "agent"],
+    bridge: ["appInfo", "openExternal", "settings", "project", "agent"],
     project: ["close", "get", "open", "setTrusted"],
     settings: ["get", "save"],
     agent: ["connect", "onState", "restart"],
