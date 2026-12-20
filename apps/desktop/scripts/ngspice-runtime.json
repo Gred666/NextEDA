@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "version": "47",
+  "platform": "win-x64",
+  "license": "BSD-3-Clause (core) + LGPL-2.1 (KLU/CUSPICE) + MPL-2.0 (OSDI) + GPL-2.0 (selected XSPICE/CIDER components); manual PDF (CC-BY-SA) explicitly excluded",
+  "binaryArchive": {
+    "filename": "ngspice-47_64.7z",
+    "url": "https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/47/ngspice-47_64.7z",
+    "sha256": "59225971bd68cdd1199443649aa4615a9e6d684933f205ab49006a3942518f5a",
+    "sizeBytes": 13814879,
+    "rootPrefix": "Spice64"
+  },
+  "sourceArchive": {
+    "filename": "ngspice-47.tar.gz",
+    "url": "https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/47/ngspice-47.tar.gz",
+    "sha256": "894e649651f1838a14095e5a5439e7d3aa63e87ede14d283173fda4fcdef675f",
+    "sizeBytes": 13105136,
+    "complianceNote": "Uploaded alongside the NSIS installer in the same GitHub Release to satisfy GPLv2 §3(a) and LGPLv2.1 §4 corresponding-source distribution requirements."
+  },
+  "whitelist": {
+    "requiredFiles": ["bin/ngspice_con.exe"],
+    "copyingCandidates": ["docs/COPYING", "COPYING"],
+    "includePatterns": [
+      "^bin/ngspice_con\\.exe$",
+      "^bin/[^/]+\\.dll$",
+      "^lib/ngspice/[^/]+\\.cm$",
+      "^share/ngspice/scripts/.+$",
+      "^(docs/)?COPYING$"
+    ],
+    "excludePatterns": ["\\.pdf$", "(^|/)examples(/|$)", "^bin/ngspice\\.exe$", "^bin/ngspice_d\\.exe$"]
+  },
+  "snapshotDate": "2026-12-20"
+}

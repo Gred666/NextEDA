@@ -1,0 +1,176 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (build, silent-install smoke test, and upload workflow artifacts without creating a GitHub Release)"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  windows-installer:
+    name: Windows x64 NSIS Installer & Smoke Verification
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Show Rust and Node toolchains
+        shell: pwsh
+        run: |
+          rustc --version --verbose
+          node --version
+          pnpm --version
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify desktop staging script unit tests
+        run: pnpm -C apps/desktop run verify:stage
+
+      - name: Build Rust workspace binaries (release)
+        run: cargo build --release --locked --workspace
+
+      - name: Fetch and verify pinned Node 26 LTS and ngspice-47 binary + source archives
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cache = Join-Path $env:RUNNER_TEMP "nexteda-release-cache"
+          $ngDir = Join-Path $cache "ngspice-47"
+          New-Item -ItemType Directory -Force -Path $cache, $ngDir | Out-Null
+
+          $ngMeta = Get-Content -Raw "apps/desktop/scripts/ngspice-runtime.json" | ConvertFrom-Json
+          $binArchive = Join-Path $cache $ngMeta.binaryArchive.filename
+          $srcArchive = Join-Path $cache $ngMeta.sourceArchive.filename
+
+          curl.exe -fsSL -o $binArchive $ngMeta.binaryArchive.url
+          $binHash = (Get-FileHash -Algorithm SHA256 $binArchive).Hash.ToLower()
+          if ($binHash -ne $ngMeta.binaryArchive.sha256) {
+            throw "ngspice binary SHA-256 mismatch: expected $($ngMeta.binaryArchive.sha256), got $binHash"
+          }
+
+          curl.exe -fsSL -o $srcArchive $ngMeta.sourceArchive.url
+          $srcHash = (Get-FileHash -Algorithm SHA256 $srcArchive).Hash.ToLower()
+          if ($srcHash -ne $ngMeta.sourceArchive.sha256) {
+            throw "ngspice source SHA-256 mismatch: expected $($ngMeta.sourceArchive.sha256), got $srcHash"
+          }
+
+          7z x $binArchive "-o$ngDir" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7z extraction failed ($LASTEXITCODE)" }
+
+          "NEXTEDA_CACHE_DIR=$cache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "NEXTEDA_NGSPICE_DIR=$ngDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "NEXTEDA_NGSPICE_SRC=$srcArchive" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Stage Windows resources (host, Node 26, bare plugin exes, whitelist plugins, minimal ngspice-47)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          pnpm -C apps/desktop run stage:win -- --node-cache "$env:NEXTEDA_CACHE_DIR" --with-ngspice --ngspice-dir "$env:NEXTEDA_NGSPICE_DIR"
+
+      - name: Build desktop app and NSIS x64 installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          node apps/desktop/node_modules/electron/install.js
+          pnpm -C apps/desktop build
+          pnpm -C apps/desktop exec electron-builder --win nsis --x64 --publish never
+
+      - name: Silent-install NSIS package, verify plugins_list (Node 26 running, zero warnings), and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = Get-ChildItem "apps/desktop/dist" -Filter "*Setup*.exe" | Select-Object -First 1
+          if (-not $installer) { throw "NSIS installer not found in apps/desktop/dist" }
+
+          $instDir = Join-Path $env:RUNNER_TEMP "nexteda-smoke-install"
+          if (Test-Path $instDir) { Remove-Item -Recurse -Force $instDir }
+
+          $proc = Start-Process -FilePath $installer.FullName -ArgumentList @("/S", "/D=$instDir") -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "silent install failed with exit code $($proc.ExitCode)" }
+
+          try {
+            node apps/desktop/scripts/verify-installed.mjs --install-dir "$instDir" --expect-ngspice
+            if ($LASTEXITCODE -ne 0) { throw "verify-installed smoke gate failed" }
+          } finally {
+            $uninstaller = Get-ChildItem $instDir -Filter "Uninstall*.exe" | Select-Object -First 1
+            if ($uninstaller) {
+              $uproc = Start-Process -FilePath $uninstaller.FullName -ArgumentList @("/S") -Wait -PassThru
+              if ($uproc.ExitCode -ne 0) { throw "silent uninstall failed with exit code $($uproc.ExitCode)" }
+            }
+          }
+
+          Start-Sleep -Seconds 3
+          if (Test-Path (Join-Path $instDir "NextEDA.exe")) {
+            throw "NextEDA.exe remained after silent uninstall"
+          }
+
+      - name: Prepare release bundle and SHA256SUMS.txt (installer + ngspice-47 corresponding source)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $out = Join-Path $env:RUNNER_TEMP "release-assets"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+
+          $installer = Get-ChildItem "apps/desktop/dist" -Filter "*Setup*.exe" | Select-Object -First 1
+          Copy-Item $installer.FullName (Join-Path $out $installer.Name)
+          Copy-Item $env:NEXTEDA_NGSPICE_SRC (Join-Path $out (Split-Path $env:NEXTEDA_NGSPICE_SRC -Leaf))
+
+          $sums = @()
+          foreach ($f in (Get-ChildItem $out | Sort-Object Name)) {
+            $h = (Get-FileHash -Algorithm SHA256 $f.FullName).Hash.ToLower()
+            $sums += "$h  $($f.Name)"
+          }
+          [System.IO.File]::WriteAllText(
+            (Join-Path $out "SHA256SUMS.txt"),
+            ($sums -join "`n") + "`n",
+            (New-Object System.Text.UTF8Encoding($false))
+          )
+          Get-Content (Join-Path $out "SHA256SUMS.txt")
+          "NEXTEDA_RELEASE_DIR=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Upload workflow artifacts (dry-run or tag build)
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexteda-windows-x64-installer
+          path: ${{ env.NEXTEDA_RELEASE_DIR }}/*
+          retention-days: 14
+
+      - name: Publish GitHub Release on tag push
+        if: startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = $env:GITHUB_REF_NAME
+          $notes = @"
+          ## NextEDA $tag (Windows x64)
+
+          ### What is bundled
+          - NextEDA Desktop (Electron) + ``nexteda-host.exe`` + built-in Rust & Node plugins
+          - Official Node 26 LTS (``node.exe``, SHA-256 & OpenJS Foundation Authenticode verified)
+          - Minimal ``ngspice-47`` batch runtime (with ``COPYING``; corresponding source ``ngspice-47.tar.gz`` uploaded alongside this release per GPLv2 §3(a) / LGPLv2.1 §4)
+
+          ### First-run SmartScreen notice (D26)
+          This preview installer is currently unsigned. Windows SmartScreen may display "Windows protected your PC" on first run: verify the installer SHA-256 against ``SHA256SUMS.txt`` (``Get-FileHash -Algorithm SHA256 "NextEDA Setup*.exe"``), then click **More info -> Run anyway**.
+          "@
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          [System.IO.File]::WriteAllText($notesFile, ($notes -replace "`r`n", "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
+          $assets = Get-ChildItem $env:NEXTEDA_RELEASE_DIR | ForEach-Object { $_.FullName }
+          gh release create $tag @assets --title "NextEDA $tag" --notes-file $notesFile --generate-notes

@@ -11,6 +11,7 @@ target/
 node_modules/
 apps/desktop/out/
 apps/desktop/dist/
+apps/desktop/.stage/
 apps/desktop/test-results/
 apps/desktop/playwright-report/
 packages/agent-runtime/dist/
