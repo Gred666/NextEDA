@@ -9,7 +9,7 @@
     "jlcpcb-4layer-stackups.json",
     "skills/multilayer-impedance.md"
   ],
-  "contentSha256": "a007b02c61dab5538f6c4a9a979e98742522e583bbef497180e3c265ba49bba8",
+  "contentSha256": "009088b9c12fba5471bdc2e42b29e35fa62728f25f6a7d856f08a8fbd286d6c5",
   "permissions": {
     "filesystem": "none",
     "network": "none",
