@@ -73,6 +73,23 @@ jobs:
       - name: Manufacturing cross-check unit, regression, and --permission tests
         run: node --test "plugins/mfg-check/tests/*.test.mjs" "plugins/mfg-check/mcp/*.test.mjs"
 
+  impedance-check:
+    name: impedance-check (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [24, 26]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - name: 2D FVM solver, SI-000..SI-005 regression, and --permission tests
+        run: node --test "plugins/impedance-check/tests/*.test.mjs" "plugins/impedance-check/mcp/*.test.mjs"
+
   t1-fixtures:
     name: T1 模型适配离线样例
     runs-on: ubuntu-latest

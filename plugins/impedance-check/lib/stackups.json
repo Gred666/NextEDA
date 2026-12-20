@@ -1,0 +1,135 @@
+{
+  "schemaVersion": 1,
+  "snapshotDate": "2026-12-20",
+  "source": "JLCPCB online impedance calculator (jlcpcb.com/pcb-impedance-calculator) and stackup page (jlcpcb.com/impedance), both read 2026-12-20 for a 4-layer 1.6 mm board, 1 oz outer / 0.5 oz inner copper",
+  "notes": "pressedDielectricMm is the prepreg thickness after lamination that JLCPCB's calculator lists for L1-L2 and uses for its widths; nominalPrepregSheetMm is the glass-cloth sheet rating it names in the material column (e.g. \"3313 RC57% 4.2mil\"). referencePoints are the widths JLCPCB's own calculator gave on 2026-12-20 (L1 over L2, 5 mil pair spacing). Final production trace widths must still be confirmed against the fab's impedance confirmation sheet and TDR coupon measurements.",
+  "common": {
+    "totalThicknessMm": 1.6,
+    "outerCopperMm": 0.035,
+    "outerCopperMil": 1.38,
+    "innerCopperMm": 0.0152,
+    "innerCopperMil": 0.6,
+    "etchFactorMm": 0.01778,
+    "etchFactorMil": 0.7,
+    "solderMask": {
+      "c1Mm": 0.03048,
+      "c2Mm": 0.01524,
+      "c3Mm": 0.03048,
+      "c1Mil": 1.2,
+      "c2Mil": 0.6,
+      "c3Mil": 1.2,
+      "erMask": 3.8
+    },
+    "defaultTolerancePct": 10
+  },
+  "stackups": {
+    "JLC04161H-3313": {
+      "id": "JLC04161H-3313",
+      "layerCount": 4,
+      "layerRoles": [
+        "signal",
+        "gnd_plane",
+        "gnd_plane",
+        "signal"
+      ],
+      "prepregType": "1x 3313",
+      "pressedDielectricMm": 0.0994,
+      "pressedDielectricMil": 3.91,
+      "nominalPrepregSheetMm": 0.10668,
+      "nominalPrepregSheetMil": 4.2,
+      "prepregDk": 4.1,
+      "coreThicknessMm": 1.265,
+      "coreDk": 4.6,
+      "referencePoints": [
+        {
+          "topology": "microstrip",
+          "targetOhm": 50,
+          "widthMil": 5.94,
+          "widthMm": 0.15088,
+          "source": "JLCPCB impedance calculator, 2026-12-20"
+        },
+        {
+          "topology": "diff_microstrip",
+          "targetOhm": 90,
+          "widthMil": 4.86,
+          "spacingMil": 5.0,
+          "widthMm": 0.12344,
+          "spacingMm": 0.127,
+          "source": "JLCPCB impedance calculator, 2026-12-20"
+        }
+      ]
+    },
+    "JLC04161H-2116": {
+      "id": "JLC04161H-2116",
+      "layerCount": 4,
+      "layerRoles": [
+        "signal",
+        "gnd_plane",
+        "gnd_plane",
+        "signal"
+      ],
+      "prepregType": "1x 2116",
+      "pressedDielectricMm": 0.1164,
+      "pressedDielectricMil": 4.58,
+      "nominalPrepregSheetMm": 0.12446,
+      "nominalPrepregSheetMil": 4.9,
+      "prepregDk": 4.16,
+      "coreThicknessMm": 1.265,
+      "coreDk": 4.6,
+      "referencePoints": [
+        {
+          "topology": "microstrip",
+          "targetOhm": 50,
+          "widthMil": 7.14,
+          "widthMm": 0.18136,
+          "source": "JLCPCB impedance calculator, 2026-12-20"
+        },
+        {
+          "topology": "diff_microstrip",
+          "targetOhm": 90,
+          "widthMil": 5.63,
+          "spacingMil": 5.0,
+          "widthMm": 0.143,
+          "spacingMm": 0.127,
+          "source": "JLCPCB impedance calculator, 2026-12-20"
+        }
+      ]
+    },
+    "JLC04161H-7628": {
+      "id": "JLC04161H-7628",
+      "layerCount": 4,
+      "layerRoles": [
+        "signal",
+        "gnd_plane",
+        "gnd_plane",
+        "signal"
+      ],
+      "prepregType": "1x 7628",
+      "pressedDielectricMm": 0.2104,
+      "pressedDielectricMil": 8.28,
+      "nominalPrepregSheetMm": 0.21844,
+      "nominalPrepregSheetMil": 8.6,
+      "prepregDk": 4.4,
+      "coreThicknessMm": 1.065,
+      "coreDk": 4.6,
+      "referencePoints": [
+        {
+          "topology": "microstrip",
+          "targetOhm": 50,
+          "widthMil": 14.12,
+          "widthMm": 0.35865,
+          "source": "JLCPCB impedance calculator, 2026-12-20"
+        },
+        {
+          "topology": "diff_microstrip",
+          "targetOhm": 90,
+          "widthMil": 8.61,
+          "spacingMil": 5.0,
+          "widthMm": 0.21869,
+          "spacingMm": 0.127,
+          "source": "JLCPCB impedance calculator, 2026-12-20"
+        }
+      ]
+    }
+  }
+}
