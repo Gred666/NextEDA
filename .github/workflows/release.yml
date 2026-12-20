@@ -88,7 +88,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
-          pnpm -C apps/desktop run stage:win -- --node-cache "$env:NEXTEDA_CACHE_DIR" --with-ngspice --ngspice-dir "$env:NEXTEDA_NGSPICE_DIR"
+          pnpm -C apps/desktop run stage:win --node-cache "$env:NEXTEDA_CACHE_DIR" --with-ngspice --ngspice-dir "$env:NEXTEDA_NGSPICE_DIR"
 
       - name: Build desktop app and NSIS x64 installer
         shell: pwsh
