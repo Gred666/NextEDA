@@ -96,6 +96,11 @@ const pane = (page: Page) => page.getByRole("complementary", { name: "主程团�
 const log = (page: Page) => pane(page).getByRole("log");
 const projectBar = (page: Page) => page.getByRole("region", { name: "项目" });
 const board = (page: Page) => page.getByRole("main", { name: "项目交付与工程状态看板" });
+// 按卡片标题找卡片：读取中每张卡都写着「正在读取工程状态…」，按文字筛会一次筛出三张
+const boardCard = (page: Page, title: string) =>
+  board(page)
+    .getByRole("article")
+    .filter({ has: page.getByRole("heading", { name: title, exact: true }) });
 const titleStatus = (page: Page) => page.getByRole("banner").getByRole("status");
 const workerPid = (app: ElectronApplication) =>
   app.evaluate(({ app: a }) => a.getAppMetrics().find((m) => m.name === "NextEDA Agent Worker")?.pid);
@@ -233,18 +238,18 @@ test("看板：宿主连上后显示真实状态、证据和插件；助手改�
   const { app, page } = await launch({ NEXTEDA_BOARD_POLL_MS: "600000" });
   await expect(board(page)).toContainText("打开项目文件夹后，这里显示工程状态");
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
-  const status = board(page).getByRole("article").filter({ hasText: "工程状态" });
+  const status = boardCard(page, "工程状态");
   await expect(status).toContainText("只读");
   await expect(status).toContainText("文件");
   await expect(status).toContainText("project.md");
-  await expect(board(page).getByRole("article").filter({ hasText: "插件" })).toContainText("嘉立创");
+  await expect(boardCard(page, "插件")).toContainText("嘉立创");
   await shot(page, "board-readonly");
 
   await page.getByRole("button", { name: "信任此项目" }).click();
   await andWaitForRestart(app, page, () =>
     page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
   );
-  const evidence = board(page).getByRole("article").filter({ hasText: "证据与实测状态" });
+  const evidence = boardCard(page, "证据与实测状态");
   await expect(evidence).toContainText("还没有记录证据");
 
   // 助手记一条证据：宿主在提交后推送，看板立刻出现（核对间隔是 10 分钟，只能是推送）
@@ -259,12 +264,9 @@ test("看板：宿主连上后显示真实状态、证据和插件；助手改�
 
   // 页面重载：新接上的端口先收到最近一份（核对间隔是 10 分钟，等不到下一次推送）
   await page.reload();
-  await expect(board(page).getByRole("article").filter({ hasText: "证据与实测状态" })).toContainText(
-    "上拉电阻核对",
-    {
-      timeout: 5000,
-    },
-  );
+  await expect(boardCard(page, "证据与实测状态")).toContainText("上拉电阻核对", {
+    timeout: 5000,
+  });
   await app.close();
 });
 
@@ -275,7 +277,7 @@ test("看板：用户手改了证据绑定的文件，核对后标黄失效", as
   await andWaitForRestart(app, page, () =>
     page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
   );
-  const evidence = board(page).getByRole("article").filter({ hasText: "证据与实测状态" });
+  const evidence = boardCard(page, "证据与实测状态");
   await tool(
     page,
     `工具 workspace_record_evidence {"subject":"上拉电阻核对","verdict":"pass","source":"tool","reference":"calc-1","files":["hardware/board1/board.txt"]}`,
