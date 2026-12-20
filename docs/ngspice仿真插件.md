@@ -153,6 +153,24 @@
   - **变异对照（初版 7/7 + Verifier 新增 8/8 = 15/15 全部由测试断言捕获）**：详查 [docs/REVIEWS/2026-12-20-sim-ngspice.md](REVIEWS/2026-12-20-sim-ngspice.md)。
   - **CI 接入**：`.github/workflows/ci-core.yml` 新增 `sim-ngspice` 任务（`ubuntu-latest` 安装 `apt` `ngspice`、`windows-latest` 下载并 SHA-256 校验 `ngspice-47_64.7z`），带 `NEXTEDA_REQUIRE_LIVE_NGSPICE=1` 执行全部 6 条真机集成测试。
 
+### 审查时改的（claude-code，2026-12-20）
+
+审查时按 ngspice 控制语言的行为逐条找静态预检漏掉的写法，再在 CI 上用真 `ngspice`（Windows `ngspice-47`、Ubuntu `ngspice-45.2`）不经预检直接跑，确认它们真能执行命令或写到运行目录外：
+
+| 写法 | 真 ngspice 上 | 原预检 |
+|---|---|---|
+| 第一行 `*ng_script`：整个文件按控制脚本执行，`.control` 外的 `shell` 也会跑 | 47、45.2 都执行了 `shell` | 放行（`*` 开头当注释跳过） |
+| `.control` 里先 `echo … > s.sp` 写出一个带 `.control`/`shell` 的文件，再 `source s.sp` | 都执行了 | 放行（`source` 的目标在运行目录里就过） |
+| `pre_shell …`：任何命令加 `pre_` 前缀都会在解析电路前执行 | 都执行了 | 放行（黑名单只有 `pre_osdi`） |
+| `set f = <绝对路径>` 后 `echo hi > $f` | 47 写到了运行目录外，45.2 没有 | 放行（`$f` 看着像相对文件名） |
+| `.controls`：按前缀开控制块 | 都执行了 | 放行（只认整词 `.control`，后面几行当网表行） |
+
+修法（`src/security.rs`）：任何一行以 `*ng_script` 开头即拒；`.control`/`.endc` 只认整词，其他以它们开头的写法一律拒；命令先去掉 `pre_` 再查黑名单；`source` 整个禁用，`snsave`/`snload`/`mdump`/`mrdump` 也禁（读写文件不经路径检查）；`altermod … file` 拒；运行目录内的文件名只允许字母、数字、`.`、`_`、`-`、`/`（挡住 `$变量`、`~`、通配符）；`.include`/`.lib` 拒绝 `~` 开头；`file=` 参数检查不再把 `_` 当词界，覆盖 XSPICE 的 `input_file=`、`state_file=`。
+
+测试：`offline_tests.rs` 新增 1 项（15 个写法全拒、正常写法不误拒）；`live_ngspice.rs` 新增 1 项（5 个写法在真 ngspice 上的效果加上预检全拒）。8 处修改（`*ng_script`、`pre_`、`source`、`.controls`、文件名字符、`input_file=`、`altermod file`、`snsave`）逐一改回，都有测试失败。
+
+**仍是黑名单**：预检靠认出危险写法，ngspice 控制语言里没想到的写法仍可能漏过；进程插件也没有操作系统级沙箱（宿主只对 Node 插件加 `--permission`）。要彻底挡住，得把 `.control` 改成白名单（只放行仿真与测量所需的命令）或给 `ngspice` 进程加系统级限制，留作后续。
+
 ## 7. 未验证项
 
 - **宿主代理端到端（`nexteda-host` → `nexteda-ngspice.exe` → `ngspice_con.exe` 嵌套 Job Object 回收）**：本 PR 已完成 `nexteda-ngspice` 独立跨进程 MCP stdio 与 `ngspice_con.exe` 超时强杀/目录解锁实测；经 `nexteda-host` 代理钉住并跨两级子进程回收与 `nexteda://run/...` 读取的联调留待后续全栈联调验证，当前标记为 `未验证`。
