@@ -1,0 +1,150 @@
+{
+  "schemaVersion": 1,
+  "snapshotDate": "2026-12-20",
+  "notes": "Curated LCSC/JLCPCB SMT zero-degree polarity & footprint baseline table for NextEDA mfg-check. Unknown parts are never guessed; they are reported as unverified.",
+  "parts": {
+    "C81598": {
+      "name": "SS14 Schottky Diode (SMA)",
+      "polarized": true,
+      "polarityRole": "diode",
+      "cathodePin": "1",
+      "anodePin": "2",
+      "lcscZeroOffsetDeg": 0,
+      "expectedFootprintPatterns": ["SMA", "DO-214AC"],
+      "source": "JLCPCB SMT library baseline (pin 1 cathode left at 0 deg)",
+      "verifiedDate": "2026-12-20"
+    },
+    "C8678": {
+      "name": "SS34 Schottky Diode (SMA)",
+      "polarized": true,
+      "polarityRole": "diode",
+      "cathodePin": "1",
+      "anodePin": "2",
+      "lcscZeroOffsetDeg": 0,
+      "expectedFootprintPatterns": ["SMA", "DO-214AC"],
+      "source": "JLCPCB SMT library baseline (pin 1 cathode left at 0 deg)",
+      "verifiedDate": "2026-12-20"
+    },
+    "C22452": {
+      "name": "B5819W Schottky Diode (SOD-123)",
+      "polarized": true,
+      "polarityRole": "diode",
+      "cathodePin": "1",
+      "anodePin": "2",
+      "lcscZeroOffsetDeg": 0,
+      "expectedFootprintPatterns": ["SOD-123", "SOD123"],
+      "source": "JLCPCB SMT library baseline",
+      "verifiedDate": "2026-12-20"
+    },
+    "C7839": {
+      "name": "SMBJ5.0A TVS Diode (SMB)",
+      "polarized": true,
+      "polarityRole": "clamp_to_gnd",
+      "cathodePin": "1",
+      "anodePin": "2",
+      "lcscZeroOffsetDeg": 0,
+      "expectedFootprintPatterns": ["SMB", "DO-214AA"],
+      "source": "JLCPCB SMT library baseline (cathode to rail, anode to GND)",
+      "verifiedDate": "2026-12-20"
+    },
+    "C383211": {
+      "name": "USBLC6-2SC6 ESD Array (SOT-23-6)",
+      "polarized": true,
+      "polarityRole": "ic",
+      "lcscZeroOffsetDeg": 0,
+      "expectedFootprintPatterns": ["SOT-23-6", "SOT23-6"],
+      "source": "JLCPCB SMT library baseline",
+      "verifiedDate": "2026-12-20"
+    },
+    "C72043": {
+      "name": "0603 Green LED",
+      "polarized": true,
+      "polarityRole": "led",
+      "cathodePin": "1",
+      "anodePin": "2",
+      "lcscZeroOffsetDeg": 0,
+      "expectedFootprintPatterns": ["0603", "LED-0603", "LED_0603"],
+      "source": "JLCPCB SMT library baseline (pin 1 cathode)",
+      "verifiedDate": "2026-12-20"
+    },
+    "C2286": {
+      "name": "0603 Red LED",
+      "polarized": true,
+      "polarityRole": "led",
+      "cathodePin": "1",
+      "anodePin": "2",
+      "lcscZeroOffsetDeg": 0,
+      "expectedFootprintPatterns": ["0603", "LED-0603", "LED_0603"],
+      "source": "JLCPCB SMT library baseline (pin 1 cathode)",
+      "verifiedDate": "2026-12-20"
+    },
+    "C6186": {
+      "name": "AMS1117-3.3 LDO (SOT-223)",
+      "polarized": true,
+      "polarityRole": "ic",
+      "lcscZeroOffsetDeg": 0,
+      "expectedFootprintPatterns": ["SOT-223", "SOT223"],
+      "source": "JLCPCB SMT library baseline",
+      "verifiedDate": "2026-12-20"
+    },
+    "C2875244": {
+      "name": "SHT40-AD1B-R2 Humidity/Temp Sensor (DFN-4)",
+      "polarized": true,
+      "polarityRole": "ic",
+      "lcscZeroOffsetDeg": 0,
+      "expectedFootprintPatterns": ["DFN-4", "DFN4", "SHT4"],
+      "source": "JLCPCB SMT library baseline",
+      "verifiedDate": "2026-12-20"
+    },
+    "C2913202": {
+      "name": "ESP32-S3-WROOM-1 Module",
+      "polarized": true,
+      "polarityRole": "ic",
+      "lcscZeroOffsetDeg": 0,
+      "expectedFootprintPatterns": ["ESP32-S3-WROOM", "WROOM"],
+      "source": "JLCPCB SMT library baseline",
+      "verifiedDate": "2026-12-20"
+    },
+    "C2765186": {
+      "name": "TYPE-C-31-M-12 USB-C 16-pin Receptacle",
+      "polarized": true,
+      "polarityRole": "connector",
+      "lcscZeroOffsetDeg": 0,
+      "expectedFootprintPatterns": ["TYPE-C", "USB-C", "USB_C"],
+      "source": "JLCPCB SMT library baseline",
+      "verifiedDate": "2026-12-20"
+    },
+    "C25804": {
+      "name": "10k 0603 Resistor",
+      "polarized": false,
+      "lcscZeroOffsetDeg": 0,
+      "expectedFootprintPatterns": ["0603", "R0603", "R_0603"],
+      "source": "Passive SMD 0603",
+      "verifiedDate": "2026-12-20"
+    },
+    "C21190": {
+      "name": "10k 0402 Resistor",
+      "polarized": false,
+      "lcscZeroOffsetDeg": 0,
+      "expectedFootprintPatterns": ["0402", "R0402", "R_0402"],
+      "source": "Passive SMD 0402",
+      "verifiedDate": "2026-12-20"
+    },
+    "C14663": {
+      "name": "100nF 0603 Capacitor",
+      "polarized": false,
+      "lcscZeroOffsetDeg": 0,
+      "expectedFootprintPatterns": ["0603", "C0603", "C_0603"],
+      "source": "Passive SMD 0603",
+      "verifiedDate": "2026-12-20"
+    },
+    "C1525": {
+      "name": "100nF 0402 Capacitor",
+      "polarized": false,
+      "lcscZeroOffsetDeg": 0,
+      "expectedFootprintPatterns": ["0402", "C0402", "C_0402"],
+      "source": "Passive SMD 0402",
+      "verifiedDate": "2026-12-20"
+    }
+  }
+}

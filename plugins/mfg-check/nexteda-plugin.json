@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "nexteda.mfg-check",
+  "name": "制造文件独立对账引擎（Gerber / Excellon / BOM / CPL）",
+  "version": "0.1.0",
+  "kind": "process",
+  "license": "Apache-2.0",
+  "entry": "mcp/server.mjs",
+  "files": [
+    "lib/crosscheck.mjs",
+    "lib/excellon.mjs",
+    "lib/gerber.mjs",
+    "lib/polarity-baselines.json",
+    "lib/report.mjs",
+    "lib/table.mjs",
+    "lib/zip.mjs",
+    "mcp/server.mjs"
+  ],
+  "contentSha256": "edcd667e85bb1280a2ffbc77e8b226d5d0d85b6108650c764b7d8b2c6e451401",
+  "permissions": {
+    "filesystem": "project-readonly",
+    "output": "run-dir",
+    "network": "none",
+    "credentials": [],
+    "externalBinary": [
+      "node"
+    ]
+  },
+  "signature": {
+    "publisher": "official",
+    "status": "unsigned-local"
+  }
+}

@@ -1,0 +1,272 @@
+// Cross-process MCP server tests under the exact Node --permission grants the host applies
+// (crates/host/src/plugin_launch.rs).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { buildZipBuffer } from '../lib/zip.mjs';
+
+const ROOT = fs.realpathSync.native(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
+const [MAJOR, MINOR] = process.versions.node.split('.').map(Number);
+const HAS_PERMISSION = MAJOR > 22 || (MAJOR === 22 && MINOR >= 13);
+const NETWORK_DENIED = MAJOR >= 25;
+const options = { skip: HAS_PERMISSION ? false : 'needs Node 22.13+ for --permission', timeout: 30_000 };
+
+function createSandbox() {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'mfg-check-mcp-')));
+  const box = {
+    base,
+    project: path.join(base, 'project'),
+    runs: path.join(base, 'runs', 'nexteda_mfg_check'),
+    outside: path.join(base, 'outside'),
+  };
+  for (const d of [box.project, box.runs, box.outside]) fs.mkdirSync(d, { recursive: true });
+
+  const zipBuf = buildZipBuffer([
+    ['Gerber_TopLayer.GTL', '%FSLAX36Y36*%\n%MOMM*%\n%ADD10C,0.500000*%\nD10*\nX10000000Y10000000D03*\nM02*\n'],
+    ['Gerber_BottomLayer.GBL', '%FSLAX36Y36*%\n%MOMM*%\n%ADD10C,0.500000*%\nD10*\nX10000000Y10000000D03*\nM02*\n'],
+    ['Gerber_TopSolderMaskLayer.GTS', '%FSLAX36Y36*%\n%MOMM*%\n%ADD10C,0.500000*%\nD10*\nX10000000Y10000000D03*\nM02*\n'],
+    ['Gerber_BottomSolderMaskLayer.GBS', '%FSLAX36Y36*%\n%MOMM*%\n%ADD10C,0.500000*%\nD10*\nX10000000Y10000000D03*\nM02*\n'],
+    ['Gerber_BoardOutlineLayer.GKO', '%FSLAX36Y36*%\n%MOMM*%\n%ADD10C,0.000000*%\nD10*\nX0Y0D02*\nX20000000Y0D01*\nX20000000Y20000000D01*\nX0Y20000000D01*\nX0Y0D01*\nM02*\n'],
+    ['Drill_PTH_Through_Via.DRL', 'M48\nMETRIC,TZ,000.000\nT01C0.300\n%\nT01\nX10000Y10000\nM30\n'],
+  ]);
+  fs.writeFileSync(path.join(box.project, 'gerber.zip'), zipBuf);
+  fs.writeFileSync(path.join(box.outside, 'secret.zip'), zipBuf);
+  fs.writeFileSync(
+    path.join(box.project, 'bom.csv'),
+    'Designator,Quantity,Supplier Part,Footprint\nR1,1,C25804,R0603\n',
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(box.project, 'cpl.csv'),
+    'Designator,Ref X,Ref Y,Layer,Rotation\nR1,10.00mm,10.00mm,T,0\n',
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(box.project, 'snapshot.json'),
+    JSON.stringify({
+      coordUnit: 'mm',
+      layerCount: 2,
+      boardOutline: { widthMm: 20, heightMm: 20 },
+      vias: [{ xMm: 10, yMm: 10, holeMm: 0.3 }],
+      parts: { R1: { supplier_part: 'C25804', footprint: 'R0603' } },
+      placements: { R1: { xMm: 10, yMm: 10, layer: 1, rotation: 0, footprint: 'R0603', pads: [{ padNumber: '1', xMm: 10, yMm: 10, net: 'N1' }] } },
+    }),
+    'utf8',
+  );
+  return { ...box, cleanup: () => fs.rmSync(base, { recursive: true, force: true }) };
+}
+
+const grants = box => [
+  '--permission',
+  `--allow-fs-read=${ROOT}`,
+  `--allow-fs-read=${box.project}`,
+  `--allow-fs-read=${box.runs}`,
+  `--allow-fs-write=${box.runs}`,
+];
+
+function startServer(box) {
+  const child = spawn(process.execPath, [...grants(box), path.join(ROOT, 'mcp', 'server.mjs')], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const waiting = new Map();
+  let buffer = '';
+  let nextId = 1;
+  let broken = null;
+  const failAll = err => {
+    broken = err;
+    for (const { reject } of waiting.values()) reject(err);
+    waiting.clear();
+  };
+  child.stderr.resume();
+  child.on('exit', code => failAll(new Error(`server exited (${code})`)));
+  child.stdout.setEncoding('utf8').on('data', chunk => {
+    buffer += chunk;
+    for (let i = buffer.indexOf('\n'); i >= 0; i = buffer.indexOf('\n')) {
+      const line = buffer.slice(0, i);
+      buffer = buffer.slice(i + 1);
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        failAll(new Error(`non-JSON-RPC line on stdout: ${line}`));
+        return;
+      }
+      waiting.get(msg.id)?.resolve(msg);
+      waiting.delete(msg.id);
+    }
+  });
+  const request = (method, params) =>
+    new Promise((resolve, reject) => {
+      if (broken) return reject(broken);
+      const id = nextId++;
+      waiting.set(id, { resolve, reject });
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+  const call = (name, args, runDir) =>
+    request('tools/call', {
+      name,
+      arguments: args,
+      ...(runDir === undefined ? {} : { _meta: { 'io.nexteda/runDir': runDir } }),
+    }).then(msg => msg.result);
+  const close = () =>
+    new Promise(resolve => {
+      if (child.exitCode !== null || child.signalCode !== null) return resolve();
+      child.on('exit', resolve);
+      child.stdin.end();
+    });
+  return { request, call, close };
+}
+
+test('speaks MCP and exposes two strict read-only tools', options, async () => {
+  const box = createSandbox();
+  const server = startServer(box);
+  try {
+    const init = await server.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+    assert.equal(init.result.protocolVersion, '2025-06-18');
+    assert.deepEqual(init.result.capabilities, { tools: { listChanged: false } });
+    assert.deepEqual((await server.request('ping', {})).result, {});
+
+    const { tools } = (await server.request('tools/list', {})).result;
+    assert.deepEqual(tools.map(t => t.name), ['mfg_inspect_pack', 'mfg_cross_check']);
+    for (const tool of tools) {
+      assert.equal(tool.annotations.readOnlyHint, true);
+      assert.equal(tool.inputSchema.additionalProperties, false);
+    }
+    assert.equal((await server.request('tools/call', { name: 'unknown_tool', arguments: {} })).error.code, -32602);
+    assert.equal((await server.request('resources/list', {})).error.code, -32601);
+  } finally {
+    await server.close();
+    box.cleanup();
+  }
+});
+
+test('mfg_inspect_pack and mfg_cross_check write only into runDir and leave project untouched', options, async () => {
+  const box = createSandbox();
+  const run1 = path.join(box.runs, 'run-1');
+  const run2 = path.join(box.runs, 'run-2');
+  fs.mkdirSync(run1);
+  fs.mkdirSync(run2);
+  const projectBefore = fs.readdirSync(box.project).sort();
+  const server = startServer(box);
+  try {
+    const ins = await server.call(
+      'mfg_inspect_pack',
+      { gerberZip: path.join(box.project, 'gerber.zip'), bomCsv: path.join(box.project, 'bom.csv') },
+      run1,
+    );
+    assert.notEqual(ins.isError, true, JSON.stringify(ins));
+    assert.equal(ins.structuredContent.copperLayerCount, 2);
+    assert.equal(ins.structuredContent.outlineClosed, true);
+    assert.equal(ins.structuredContent.pathsRelativeToRunDir, true);
+    assert.ok(fs.statSync(path.join(run1, 'inspect.json')).isFile());
+
+    const chk = await server.call(
+      'mfg_cross_check',
+      {
+        gerberZip: path.join(box.project, 'gerber.zip'),
+        boardSnapshot: path.join(box.project, 'snapshot.json'),
+        bomCsv: path.join(box.project, 'bom.csv'),
+        cplCsv: path.join(box.project, 'cpl.csv'),
+      },
+      run2,
+    );
+    assert.notEqual(chk.isError, true, JSON.stringify(chk));
+    assert.equal(chk.structuredContent.status, 'pass');
+    assert.equal(chk.structuredContent.pathsRelativeToRunDir, true);
+    for (const f of ['diff.json', 'report.md', 'report.html']) {
+      assert.ok(chk.structuredContent.files.includes(f));
+      assert.ok(fs.statSync(path.join(run2, f)).isFile());
+    }
+    assert.deepEqual(fs.readdirSync(box.project).sort(), projectBefore);
+  } finally {
+    await server.close();
+    box.cleanup();
+  }
+});
+
+test('refuses missing/relative/non-empty/symlink runDirs, outside reads, and unknown arguments', options, async () => {
+  const box = createSandbox();
+  const zip = path.join(box.project, 'gerber.zip');
+  const used = path.join(box.runs, 'used');
+  fs.mkdirSync(used);
+  fs.writeFileSync(path.join(used, 'old.txt'), 'x');
+  const clean = path.join(box.runs, 'clean');
+  fs.mkdirSync(clean);
+
+  // Attempt directory junction/symlink for runDir test (works without admin on Windows using 'junction')
+  const symTarget = path.join(box.runs, 'sym-target');
+  fs.mkdirSync(symTarget);
+  const symRun = path.join(box.runs, 'sym-run');
+  let hasSymlink = false;
+  try {
+    fs.symlinkSync(symTarget, symRun, process.platform === 'win32' ? 'junction' : 'dir');
+    hasSymlink = true;
+  } catch {
+    hasSymlink = false;
+  }
+
+  const server = startServer(box);
+  const refused = async (name, args, runDir, pat) => {
+    const res = await server.call(name, args, runDir);
+    assert.equal(res.isError, true, JSON.stringify(res));
+    assert.match(res.content[0].text, pat);
+  };
+  try {
+    await refused('mfg_inspect_pack', { gerberZip: zip }, undefined, /no run directory/);
+    await refused('mfg_inspect_pack', { gerberZip: zip }, 'runs/rel', /not an absolute path/);
+    await refused('mfg_inspect_pack', { gerberZip: zip }, used, /not empty/);
+    if (hasSymlink) {
+      await refused('mfg_inspect_pack', { gerberZip: zip }, symRun, /not a regular directory/);
+    }
+    await refused('mfg_inspect_pack', { gerberZip: path.join(box.outside, 'secret.zip') }, clean, /outside what this plugin may read/);
+    await refused('mfg_inspect_pack', { gerberZip: zip, outDir: clean }, clean, /unknown arguments: outDir/);
+    assert.deepEqual(fs.readdirSync(clean), []);
+  } finally {
+    await server.close();
+    box.cleanup();
+  }
+});
+
+test('host --permission grants block project/plugin writes, outside reads, child spawn, and Node 25+ network', options, t => {
+  const box = createSandbox();
+  try {
+    const probe = `
+      const fs = require('fs'), path = require('path');
+      const attempt = async f => { try { await f(); return 'ok'; } catch (e) { return e.code || e.message; } };
+      const connect = () => new Promise((resolve, reject) => {
+        const s = require('net').connect(9, '127.0.0.1', () => { s.destroy(); resolve(); });
+        s.on('error', reject);
+      });
+      const [project, runs, outside, plugin] = process.argv.slice(1);
+      (async () => console.log(JSON.stringify({
+        readPlugin: await attempt(() => fs.readFileSync(path.join(plugin, 'nexteda-plugin.json'))),
+        readProject: await attempt(() => fs.readFileSync(path.join(project, 'gerber.zip'))),
+        writeRun: await attempt(() => fs.writeFileSync(path.join(runs, 'ok.txt'), 'ok')),
+        writeProject: await attempt(() => fs.writeFileSync(path.join(project, 'x.txt'), 'x')),
+        writePlugin: await attempt(() => fs.writeFileSync(path.join(plugin, 'x.txt'), 'x')),
+        readOutside: await attempt(() => fs.readFileSync(path.join(outside, 'secret.zip'))),
+        childProcess: await attempt(() => require('child_process').spawnSync(process.execPath, ['-v'])),
+        network: await attempt(connect),
+      })))();
+    `;
+    const run = spawnSync(process.execPath, [...grants(box), '-e', probe, box.project, box.runs, box.outside, ROOT], {
+      encoding: 'utf8',
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const res = JSON.parse(run.stdout);
+    assert.equal(res.readPlugin, 'ok');
+    assert.equal(res.readProject, 'ok');
+    assert.equal(res.writeRun, 'ok');
+    for (const k of ['writeProject', 'writePlugin', 'readOutside', 'childProcess']) {
+      assert.equal(res[k], 'ERR_ACCESS_DENIED', k);
+    }
+    if (NETWORK_DENIED) assert.equal(res.network, 'ERR_ACCESS_DENIED');
+    else t.diagnostic(`Node ${process.versions.node} does not block network under --permission: ${res.network}`);
+  } finally {
+    box.cleanup();
+  }
+});

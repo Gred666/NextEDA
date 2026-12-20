@@ -54,6 +54,23 @@ jobs:
       - name: Upstream plus patches equals the files on disk (offline chain check)
         run: node plugins/review-schematic/tools/verify-upstream.mjs
 
+  mfg-check:
+    name: mfg-check (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [24, 26]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Manufacturing cross-check unit, regression, and --permission tests
+        run: node --test "plugins/mfg-check/tests/*.test.mjs" "plugins/mfg-check/mcp/*.test.mjs"
+
   t1-fixtures:
     name: T1 模型适配离线样例
     runs-on: ubuntu-latest
