@@ -18,18 +18,26 @@ const EVIDENCE_GRADES = new Set([
 ]);
 const SEVERITIES = new Set(["blocker", "error", "warning"]);
 const CITATION_STATUSES = new Set(["verified_locked", "pending_verification"]);
-const LOCAL_PATH_RE = /(?:[A-Za-z]:\\|\/Users\/|\/home\/)/;
+const LOCAL_PATH_RE = /(?:[A-Za-z]:[\\/]|\/Users\/|\/home\/)/;
 const EXEC_CODE_FENCE_RE =
   /^[ \t]*(?:```|~~~)[ \t]*(?:sh|shell|bash|zsh|powershell|pwsh|ps1|cmd|bat|js|mjs|cjs|javascript|node|ts|typescript|py|python)\b/im;
 const HOST_TOOL_REF_RE = /`((?:workspace|plugins|pack)_[a-z0-9_]+)(?:\(|`)/g;
+const PACK_READ_CALL_RE = /pack_read\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\)/g;
 const RULE_ID_REF_RE = /\bR0\d{2}\b/g;
 const ANTIPATTERN_ID_REF_RE = /\bAP-\d{3}\b/g;
+const ALLOWED_PACK_ROOT_ENTRIES = new Set(["nexteda-plugin.json", "pitfalls", "skills", "tests"]);
 
 function hasUtf8Bom(buf) {
   return buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
 }
 
 function collectPackDataFiles(packDir) {
+  for (const entry of fs.readdirSync(packDir, { withFileTypes: true })) {
+    assert.ok(
+      ALLOWED_PACK_ROOT_ENTRIES.has(entry.name),
+      `unexpected entry at pack root (no orphans or temp files): ${entry.name}`,
+    );
+  }
   const found = [];
   for (const sub of ["skills", "pitfalls"]) {
     const dir = path.join(packDir, sub);
@@ -40,6 +48,24 @@ function collectPackDataFiles(packDir) {
     }
   }
   return found.sort();
+}
+
+function loadRepoPacks() {
+  const pluginsRoot = path.join(REPO_ROOT, "plugins");
+  const packs = new Map();
+  for (const entry of fs.readdirSync(pluginsRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const manifestPath = path.join(pluginsRoot, entry.name, "nexteda-plugin.json");
+    if (!fs.existsSync(manifestPath)) continue;
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    if (manifest.kind === "pack") {
+      packs.set(manifest.id, {
+        dir: path.join(pluginsRoot, entry.name),
+        files: new Set(manifest.files),
+      });
+    }
+  }
+  return packs;
 }
 
 function loadHostToolNames() {
@@ -170,8 +196,10 @@ function validateAntipatterns(doc) {
     }
     if (item.evidenceGrade === "unverified") {
       assert.equal(item.pendingVerification, true, `${item.id} unverified grade requires pendingVerification=true`);
-      assert.ok(hasPendingCitation, `${item.id} unverified grade requires a pending_verification citation`);
-    } else if (!item.pendingVerification) {
+    }
+    if (item.pendingVerification) {
+      assert.ok(hasPendingCitation, `${item.id} with pendingVerification=true requires a pending_verification citation`);
+    } else {
       assert.ok(
         hasVerifiedCitation,
         `${item.id} with pendingVerification=false requires at least one verified_locked citation`,
@@ -216,18 +244,31 @@ test("mcu-antipatterns.json passes strict schema, 6-grade enum, and citation int
   const raw = fs.readFileSync(path.join(PACK_DIR, "pitfalls/mcu-antipatterns.json"));
   assert.ok(!hasUtf8Bom(raw), "mcu-antipatterns.json must not have UTF-8 BOM");
   assert.ok(!raw.includes(0x0d), "mcu-antipatterns.json must use LF line endings");
-  const doc = JSON.parse(raw.toString("utf8"));
+  const text = raw.toString("utf8");
+  assert.ok(!LOCAL_PATH_RE.test(text), "mcu-antipatterns.json must not contain local absolute paths");
+  const doc = JSON.parse(text);
   validateAntipatterns(doc);
 
+  const ap001 = doc.antipatterns.find((x) => x.id === "AP-001");
+  assert.match(ap001.rootCause, /R048/, "AP-001 must document R048 shared-CC blind spot");
   const ap002 = doc.antipatterns.find((x) => x.id === "AP-002");
   assert.match(ap002.positiveDistinction, /180/);
   const ap005 = doc.antipatterns.find((x) => x.id === "AP-005");
   assert.match(ap005.positiveDistinction, /GPIO2/);
+  const ap007 = doc.antipatterns.find((x) => x.id === "AP-007");
+  assert.doesNotMatch(
+    ap007.citations[0].locator,
+    /Table 5\.2\s*\(\s*Abs Max/i,
+    "AP-007 must not misattribute Absolute Maximum Ratings to Table 5.2 (ESD ratings)",
+  );
+  const ap012 = doc.antipatterns.find((x) => x.id === "AP-012");
+  assert.match(ap012.rootCause, /12/, "AP-012 must note that quick mode runs only 12 rules");
 });
 
-test("cross-references to host tools, review-schematic rules, antipattern IDs, and repo citation files exist", () => {
+test("cross-references to host tools, pack_read targets, review-schematic rules, antipattern IDs, and repo citation files exist", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(PACK_DIR, "nexteda-plugin.json"), "utf8"));
   const hostTools = loadHostToolNames();
+  const repoPacks = loadRepoPacks();
   const validRules = loadReviewSchematicRuleIds();
   const doc = JSON.parse(fs.readFileSync(path.join(PACK_DIR, "pitfalls/mcu-antipatterns.json"), "utf8"));
   const validAntipatternIds = new Set(doc.antipatterns.map((x) => x.id));
@@ -236,6 +277,19 @@ test("cross-references to host tools, review-schematic rules, antipattern IDs, a
     const text = fs.readFileSync(path.join(PACK_DIR, rel), "utf8");
     for (const m of text.matchAll(HOST_TOOL_REF_RE)) {
       assert.ok(hostTools.has(m[1]), `${rel} references unknown host MCP tool: ${m[1]}`);
+    }
+    for (const m of text.matchAll(PACK_READ_CALL_RE)) {
+      const [, targetPackId, targetRel] = m;
+      const targetPack = repoPacks.get(targetPackId);
+      assert.ok(targetPack, `${rel} references unknown pack_read pluginId: ${targetPackId}`);
+      assert.ok(
+        targetPack.files.has(targetRel),
+        `${rel} references undeclared pack_read file ${targetRel} in ${targetPackId}`,
+      );
+      assert.ok(
+        fs.existsSync(path.join(targetPack.dir, targetRel)),
+        `${rel} references missing pack_read file on disk: ${targetPackId}/${targetRel}`,
+      );
     }
     for (const m of text.matchAll(RULE_ID_REF_RE)) {
       assert.ok(validRules.has(m[0]), `${rel} references unknown review-schematic rule: ${m[0]}`);
@@ -271,10 +325,15 @@ test("negative: tampering 1 byte in a skill file or leaving an undeclared orphan
     fs.appendFileSync(target, " ");
     assert.throws(() => validateManifest(manifest, tmpDir), /contentSha256 mismatch/);
 
-    // Restore original skill bytes, then plant an undeclared orphan file.
+    // Restore original skill bytes, then plant an undeclared orphan file in skills/ and at pack root.
     fs.copyFileSync(path.join(PACK_DIR, "skills/01-requirements-intake.md"), target);
-    fs.writeFileSync(path.join(tmpDir, "skills/99-orphan.md"), "# orphan\n", "utf8");
+    const orphanSkill = path.join(tmpDir, "skills/99-orphan.md");
+    fs.writeFileSync(orphanSkill, "# orphan\n", "utf8");
     assert.throws(() => validateManifest(manifest, tmpDir), /no orphans/);
+
+    fs.rmSync(orphanSkill);
+    fs.writeFileSync(path.join(tmpDir, "scratch-temp.txt"), "junk\n", "utf8");
+    assert.throws(() => validateManifest(manifest, tmpDir), /unexpected entry at pack root/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -323,12 +382,20 @@ test("negative: antipattern with missing citations, invalid grade, or unbacked d
     { status: "pending_verification", source: "Unverified rumor", note: "not locked" },
   ];
   assert.throws(() => validateAntipatterns(unbackedTool), /at least one verified_locked citation/);
+
+  const pendingWithoutCitation = structuredClone(base);
+  pendingWithoutCitation.antipatterns[1].pendingVerification = true;
+  assert.throws(() => validateAntipatterns(pendingWithoutCitation), /pending_verification citation/);
 });
 
 test("negative: skill file with local absolute path or executable code fence is rejected", () => {
   const good = fs.readFileSync(path.join(PACK_DIR, "skills/01-requirements-intake.md"), "utf8");
   assert.throws(
     () => validateSkillMarkdown("skills/bad-path.md", Buffer.from(`${good}\nD:\\secret\\board.eprj3\n`, "utf8")),
+    /local absolute paths/,
+  );
+  assert.throws(
+    () => validateSkillMarkdown("skills/bad-path-fwd.md", Buffer.from(`${good}\nD:/secret/board.eprj3\n`, "utf8")),
     /local absolute paths/,
   );
   assert.throws(

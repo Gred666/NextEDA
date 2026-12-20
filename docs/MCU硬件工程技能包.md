@@ -35,7 +35,7 @@
 
 | 主题域 | 已实读并锁定出处的事实（`datasheet` / 仓库实测 `tool`） | 必须显式标为「待核定 / `unverified`」的项目（不得单独放行） |
 |---|---|---|
-| **ESP32-C3 供电与启动脚** | `ESP32-C3-WROOM-02` 中文规格书 v1.7（SHA-256 `fee0ba1d3868…`）：`VDD33` 绝对最大 `-0.3..3.6 V`、推荐 `3.0..3.6 V`、外部 3.3 V 电源供电能力 `IVDD >= 0.5 A`（p21 表 6-2）；`EN` 禁浮空（p11 表 3-1）；`CHIP_EN` 复位释放 `VIH_nRST >= 0.75 × VDD`（p21 表 6-3，3.3 V / 25 °C）；Strapping 默认 `GPIO2`/`GPIO8` 浮空、`GPIO9` 弱上拉（p12 表 4-1），时序 `tSU >= 0 ms`、`tH >= 3 ms`（p12 表 4-2）；`GPIO9=1` 进 SPI Boot、`GPIO8=1 & GPIO9=0` 进 Joint Download Boot，**脚注 2 明确 `GPIO2` 不控制这两种模式，上拉仅为防毛刺建议**（p13 表 4-3）。 | `EN` 外部 RC 推荐阻容值（如指南常见 `10 kΩ + 1 µF`）在未锁定本地官方《ESP32-C3 硬件设计指南》版本页码前仅记为「指南参考，须核对实选模组电源上升斜率」，不作放行阈值；替代模组 `ESP32-C3-MINI-1-H4X` 及 ESP32-S3 具体页码待实际选用时由手册抽取插件实读核定；天线净空区具体毫米尺寸待锁定模组手册页码。 |
+| **ESP32-C3 供电与启动脚** | `ESP32-C3-WROOM-02` 中文规格书 v1.7（SHA-256 `fee0ba1d3868…`）：`VDD33` 绝对最大 `-0.3..3.6 V`（p21 表 6-1）、推荐 `3.0..3.6 V`、外部 3.3 V 电源供电能力 `IVDD >= 0.5 A`（p21 表 6-2）；`EN` 禁浮空（p11 表 3-1）；`CHIP_EN` 复位释放 `VIH_nRST >= 0.75 × VDD`（p21 表 6-3，3.3 V / 25 °C）；Strapping 默认 `GPIO2`/`GPIO8` 浮空、`GPIO9` 弱上拉（p12 表 4-1），时序 `tSU >= 0 ms`、`tH >= 3 ms`（p12 表 4-2）；`GPIO9=1` 进 SPI Boot、`GPIO8=1 & GPIO9=0` 进 Joint Download Boot，**脚注 2 明确 `GPIO2` 不控制这两种模式，上拉仅为防毛刺建议**（p13 表 4-3）。 | `EN` 外部 RC 推荐阻容值（如指南常见 `10 kΩ + 1 µF`）在未锁定本地官方《ESP32-C3 硬件设计指南》版本页码前仅记为「指南参考，须核对实选模组电源上升斜率」，不作放行阈值；替代模组 `ESP32-C3-MINI-1-H4X` 及 ESP32-S3 具体页码待实际选用时由手册抽取插件实读核定；天线净空区具体毫米尺寸待锁定模组手册页码。 |
 | **LDO 供电与热耗散** | `AMS1117` RoHS 手册（SHA-256 `189a2651878a…`）：输入绝对最大 `15 V`、工作结温 `-40..125 °C`、SOT-223 `φJA = 90 °C/W*`（随铺铜 `46..>90 °C/W`，p2）；`Vdrop` 最大 `1.3 V`（`IOUT = 0.8 A`，p3）；电流限值 `900..1500 mA`（p3）。 | 去耦电容到电源脚的通用毫米阈值（如「≤ 3 mm」）；未核对目标 LDO 手册输出电容 ESR 稳定区间的 MLCC 直接替换（老式 1117 对输出电容 ESR 有要求，具体下限须查实选厂商手册原页）。 |
 | **I2C 总线与 SHT40** | `SHT4x` D1 v1 手册（SHA-256 `a727a4868bc9…`）：`VDD 1.08..3.6 V`（p7 表 3）；上拉电阻下限随 `VDD` 变：`VDD < 1.62 V` 时 `Rp >= 820 Ω`，`VDD >= 1.62 V` 时 `Rp >= 390 Ω`；总线电容 `Cb <= 400 pF` 仅在 Fast Mode 且 `Rp <= 820 Ω` 下成立，Fast Mode Plus / `Rp = 390 Ω` / `VDD > 1.62 V` 时为 `340 pF`，并受 `Cb < trise / (0.8473 × Rp)` 约束；地址 `0x44`（AD1B）；ESD HBM `2 kV`（p8 表 5）；`RθJA = 297 K/W`（加热器关、裸露焊盘未焊，仿真值）与 `357 K/W`（加热器 200 mW 开、未焊，仿真值，p13/p15）。 | 通用「4.7 kΩ 一刀切」经验值不可作为放行标准：须结合实际 `VDD`、目标速率（Standard/Fast/Fm+）和实测/估算总线电容按公式验算上下限。 |
 | **USB-C 与 ESD 防护** | `TPD4E05U06` SLVSBO7O（SHA-256 `798ab5d3cf58…`）：DQA 封装 `VIO 0..5.5 V`、`VRWM <= 5.5 V`（`IIO < 10 µA`）、`VBR 6.5..8.5 V`（`IIO = 1 mA`）、`CL` 典型 `0.5 pF`（`2.5 V, 1 MHz`）、IEC 61000-4-2 接触 `±12 kV`/空气 `±15 kV`（p6–p7 表 5.2/5.4）；**`VClamp` 仅有 TLP 典型值（I/O→GND: `10 V @ 1 A`、`14 V @ 5 A`），无最大值，不得把 `14 V` 当保证钳位上界**；IEC 61000-4-5 `2.5 A / 40 W` 为绝对最大额定值，非工作保证点。 | USB Type-C 规范 R2.x 具体版本号与条款页码（`CC1`/`CC2` 独立 `5.1 kΩ` `Rd` 下拉、热插拔 `VBUS` 有效电容上限 `10 µF`）、VBUS 专用 TVS 器件锁定页码：在本地规范/手册未锁定时标为 `pending_clause_lock`，提示工程核查但不冒充已核条款放行。 |
@@ -100,7 +100,7 @@ plugins/pack-mcu-hardware-skills/
 
 ### 3.3 每份 Skill 与反例条目的统一规范
 
-1. **每份 Skill 头部固定包含元数据块**：适用场景、关联检查工具/规则（如 `nexteda_review_schematic__schreview_run`、`nexteda_datasheet__...`）、证据分级说明、以及「本节未锁定/须按实选器件重读的项」。
+1. **每份 Skill 头部固定包含元数据块**：适用场景、关联检查工具/规则（如 `pack_read`、`workspace_status`、`review-schematic` 规则编号与模式边界、锁定手册原页核查）、证据分级说明、以及「本节未锁定/须按实选器件重读的项」。
 2. **反例库 `pitfalls/mcu-antipatterns.json` 首批覆盖 12 条高价值真实反例**：
    - `AP-001`：USB-C `CC1`/`CC2` 缺失下拉或两脚共用一颗 5.1 kΩ 电阻（对应 `R048` + 用例 5 故障 #1）
    - `AP-002`：有极性件贴片方向反（180° 偏差），附**正例区分规则**（焊盘+网络+贴装角同步合法旋转 180° 不得误报；对应 `R037`/`R038` + 用例 5 故障 #3）
@@ -154,10 +154,11 @@ plugins/pack-mcu-hardware-skills/
 
 ### 实现验证实测记录
 
-- `node --test "plugins/pack-mcu-hardware-skills/tests/*.test.mjs"`：**7/7 通过**（清单与 `contentSha256` 校验、6 份 Skill 元数据/LF/无本地绝对路径/无可执行代码块校验、12 条反例 schema/六级枚举/引用完整性校验、1 字节篡改负例、越权清单负例、缺引用/非法等级/无 SHA 宣称 `datasheet` 负例、非法本地路径与可执行块负例）。
+- `node --test "plugins/pack-mcu-hardware-skills/tests/*.test.mjs"`：**8/8 通过**（清单与 `contentSha256`=`b455a85a232232e6482a88a1354aa0695c72cc588628b1f2dae52e2864fe9d41` 校验、6 份 Skill 元数据/LF/无本地绝对路径/无可执行代码块校验、12 条反例 schema/六级枚举/引用完整性与规则盲区校验、宿主工具名/`pack_read` 跨包目标/`review-schematic` 规则号/`AP-*` 与仓库引用文件存在性交叉核验、1 字节篡改及孤儿文件负例、越权清单负例、缺引用/非法等级/无 SHA 宣称 `datasheet`/`pendingVerification` 无对应引用负例、非法本地绝对路径（含 `/` 与 `\`）与可执行块负例）。
 - `cargo run --locked --quiet -p nexteda-host -- plugins plugins`：正常加载 `nexteda.pack-mcu-hardware-skills	Pack	0.1.0	unsigned-local`。
 - `cargo test --locked -p nexteda-host --lib`：**45/45 通过**（含 `repo_plugins_manifests_are_valid_and_hash_verified`）。
-- 跨进程真实 `nexteda-host mcp --project <tmp> --plugins plugins --readonly` 实测：`resources/list` 返回 7 条 `nexteda://pack/nexteda.pack-mcu-hardware-skills/...` 资源；7 份文件经 `pack_read` 与 `resources/read` 全部读通；路径穿越（`../pack-jlceda-basics/process-capabilities.json`）、未声明文件（`tests/pack.test.mjs`）及临时副本 1 字节篡改全部被真实 `nexteda-host` 拒绝。
+- 跨进程真实 `nexteda-host mcp --project <tmp> --plugins plugins --readonly` 实测：`resources/list` 返回 7 条 `nexteda://pack/nexteda.pack-mcu-hardware-skills/...` 资源；7 份文件经 `pack_read` 与 `resources/read` 全部读通（5 次全量 7 文件 `pack_read` 中位数 `25.65 ms`）；路径穿越（`../pack-jlceda-basics/process-capabilities.json`）、未声明文件（`tests/pack.test.mjs`）及启动后运行期临时副本 1 字节篡改全部被真实 `nexteda-host` 拒绝。
+- 5 轮 Verifier 打磨与真实变异对照记录见 [docs/REVIEWS/2026-12-20-pack-mcu-skills.md](REVIEWS/2026-12-20-pack-mcu-skills.md)。
 
 ## 6. 未验证项
 

@@ -8,7 +8,7 @@
       "category": "usb-c-power",
       "severity": "blocker",
       "symptom": "USB-C UFP sink omits CC1/CC2 pull-down resistors or shorts CC1 and CC2 together to a single shared 5.1 kOhm resistor.",
-      "rootCause": "USB-C to USB-C e-Marked cables supply VCONN on one CC line; sharing a single Rd resistor corrupts cable detection and causes compliant sources to refuse VBUS 5V output.",
+      "rootCause": "USB-C to USB-C e-Marked cables supply VCONN on one CC line; sharing a single Rd resistor corrupts cable detection and causes compliant sources to refuse VBUS 5V output. Note: review-schematic R048 (standard/strict only) checks each CC net independently for a resistor to GND/power and does not catch CC1 and CC2 shorted together to one shared resistor.",
       "ruleAnchors": ["R048", "testcase-05-fault-1"],
       "evidenceGrade": "unverified",
       "citations": [
@@ -30,7 +30,7 @@
       "category": "smt-polarity",
       "severity": "blocker",
       "symptom": "Polarized component (unidirectional VBUS TVS, Schottky diode, electrolytic cap, pin-1 IC) has CPL placement rotation inverted 180 deg relative to JLCEDA zero-degree polarity reference, or schematic anode/cathode nets swapped alone.",
-      "rootCause": "Mismatch between physical pad-to-net connectivity and SMT pick-and-place orientation causes reverse conduction, short circuit, or part destruction at power-up.",
+      "rootCause": "Mismatch between physical pad-to-net connectivity and SMT pick-and-place orientation causes reverse conduction, short circuit, or part destruction at power-up. Note: review-schematic R037/R038 (standard/strict only) check schematic LED/electrolytic polarity only and do not inspect CPL rotation or TVS/Schottky diodes.",
       "positiveDistinction": "A synchronized 180-degree rotation where footprint pads, net connections, and CPL rotation all rotate together preserves physical polarity and MUST pass without false positive.",
       "ruleAnchors": ["R037", "R038", "testcase-05-fault-3"],
       "evidenceGrade": "tool",
@@ -48,7 +48,7 @@
       "category": "footprint-bom",
       "severity": "blocker",
       "symptom": "PCB footprint pad geometry or pin numbering conflicts with the assigned LCSC part number datasheet.",
-      "rootCause": "Selecting a generic footprint by name or pin count without verifying pad pitch, pad numbers, and mechanical drawing causes un-solderable boards or swapped signals.",
+      "rootCause": "Selecting a generic footprint by name or pin count without verifying pad pitch, pad numbers, and mechanical drawing causes un-solderable boards or swapped signals. Note: review-schematic R017/R019 only check presence of a footprint/supplier part (R019 requires standard/strict) and do not verify pad geometry or pinout against the datasheet.",
       "ruleAnchors": ["R017", "R019", "testcase-05-fault-4"],
       "evidenceGrade": "tool",
       "citations": [
@@ -142,7 +142,7 @@
           "status": "verified_locked",
           "source": "TI TPD4E05U06 Datasheet SLVSBO7O",
           "sha256Prefix": "798ab5d3cf58",
-          "locator": "p6 Table 5.2 (Abs Max IEC 61000-4-5 2.5A/40W, EFT 80A), p7 Table 5.4 (VRWM <= 5.5V, VBR 6.5..8.5V @ 1mA, TLP typical VClamp I/O->GND 10V@1A & 14V@5A, GND->I/O 3V@1A & 7V@5A, no max specified)"
+          "locator": "p6 Absolute Maximum Ratings (IEC 61000-4-5 2.5A/40W, EFT 80A), p6 Table 5.2 (IEC 61000-4-2 ESD +-12kV contact / +-15kV air), p7 Table 5.4 (VRWM <= 5.5V, VBR 6.5..8.5V @ 1mA, TLP typical VClamp I/O->GND 10V@1A & 14V@5A, GND->I/O 3V@1A & 7V@5A, no max specified)"
         }
       ],
       "pendingVerification": false
@@ -224,7 +224,7 @@
       "category": "verification-overclaim",
       "severity": "blocker",
       "symptom": "Declaring a board production-ready solely because quick netlist lint rules reported zero errors.",
-      "rootCause": "Netlist-only quick rules do not inspect PCB physical clearances, decoupling loop geometry, antenna keepout, CPL polarity rotation, BOM encoding, or locked datasheet conditions.",
+      "rootCause": "Current MCP schreview_run quick mode enables only 12 netlist rules (R001-R006, R014-R017, R026, R029), omitting R008/R009/R048/R050 (standard/strict) and R053/R055 (strict); even full netlist lint cannot inspect PCB physical clearances, decoupling loop geometry, antenna keepout, CPL polarity rotation, or locked datasheet conditions.",
       "ruleAnchors": ["R005", "R026", "schreview_run"],
       "evidenceGrade": "tool",
       "citations": [

@@ -1,7 +1,7 @@
 # 02 · 供电树、热耗散、去耦与启动脚
 
 - **适用场景**：USB 5V 转 3.3V 小型 MCU 板的 LDO/Buck 选型、热预算、去耦布置与复位/Strapping 引脚检查。
-- **关联工具 / 规则**：`review-schematic` 规则 `R008`（IC 去耦缺失）、`R010`/`R011`/`R046`（复位与启动脚）、`R036`/`R042`（稳压器输出/输入电容）、`R053`（多电源脚去耦数量不足）；反例库 `pitfalls/mcu-antipatterns.json`（`AP-004`/`AP-005`/`AP-008`）；锁定手册原页核查。
+- **关联工具 / 规则**：`review-schematic` 规则 `R008`（IC 去耦缺失）、`R010`/`R011`/`R046`（复位与启动脚）、`R036`/`R042`（稳压器输出/输入电容，以上均需 `standard`/`strict` 模式，当前 MCP `schreview_run` `quick` 模式不跑）、`R053`（多电源脚去耦数量不足，仅 `strict` 模式）；反例库 `pitfalls/mcu-antipatterns.json`（`AP-004`/`AP-005`/`AP-008`）；锁定手册原页核查。
 - **证据口径**：已锁定原页数值标 `datasheet`；物理热耗散计算标 `inference`；未锁定指南经验数标 `unverified`。
 - **须按实选器件重核项**：非基准料号（如 `ESP32-C3-MINI-1-H4X`、ESP32-S3 或其他 LDO）的供电电流、输出电容 ESR 稳定区间、`EN` 外部 RC 参数、去耦电容摆放毫米阈值。
 

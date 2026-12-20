@@ -1,7 +1,7 @@
 # 03 · I2C 总线与温湿度传感器设计
 
 - **适用场景**：MCU 与 `SHT40` 等 I2C 传感器互联、上拉电阻验算、总线电容预算与温湿度热隔离设计。
-- **关联工具 / 规则**：`review-schematic` 规则 `R009`（I2C 缺失上拉）、`R055`（疑似跨电源域直连）；反例库 `pitfalls/mcu-antipatterns.json`（`AP-006`/`AP-011`）；锁定手册原页核查。
+- **关联工具 / 规则**：`review-schematic` 规则 `R009`（I2C 缺失上拉，`standard`/`strict` 模式）、`R055`（疑似跨电源域直连，仅 `strict` 模式；两者均不在当前 MCP `quick` 模式 12 条规则内）；反例库 `pitfalls/mcu-antipatterns.json`（`AP-006`/`AP-011`）；锁定手册原页核查。
 - **证据口径**：`SHT4x` 电气与热阻参数取自已锁定手册（`datasheet`）；上拉阻值公式属工程推导（`inference`）；具体板级走线寄生电容未实测前标 `unverified`。
 - **须按实选器件重核项**：非 `SHT40-AD1B` 器件的地址位、电平域、最大灌电流 $I_{OL}$ 与目标总线速率（Standard / Fast / Fm+）。
 
