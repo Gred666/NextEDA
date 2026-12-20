@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 1,
+  "snapshotDate": "2026-12-20",
+  "source": "JLCPCB 4-layer 1.6 mm controlled impedance stackup specification (Polar Si9000 pressed-lamination model)",
+  "notes": "Stores both pressedDielectricMm (post-lamination thickness used by JLCPCB Polar Si9000 impedance modeling) and nominalPrepregSheetMm (raw glass-cloth sheet thickness). Final production trace widths must still be confirmed against the fab's impedance confirmation sheet and TDR coupon measurements.",
+  "common": {
+    "totalThicknessMm": 1.6,
+    "outerCopperMm": 0.0381,
+    "outerCopperMil": 1.5,
+    "innerCopperMm": 0.0152,
+    "innerCopperMil": 0.6,
+    "etchFactorMm": 0.01778,
+    "etchFactorMil": 0.7,
+    "solderMask": {
+      "c1Mm": 0.03048,
+      "c2Mm": 0.01524,
+      "c3Mm": 0.03048,
+      "c1Mil": 1.2,
+      "c2Mil": 0.6,
+      "c3Mil": 1.2,
+      "erMask": 3.8
+    },
+    "defaultTolerancePct": 10
+  },
+  "stackups": {
+    "JLC04161H-3313": {
+      "id": "JLC04161H-3313",
+      "layerCount": 4,
+      "layerRoles": ["signal", "gnd_plane", "gnd_plane", "signal"],
+      "prepregType": "1x 3313",
+      "pressedDielectricMm": 0.0889,
+      "pressedDielectricMil": 3.5,
+      "nominalPrepregSheetMm": 0.0994,
+      "nominalPrepregSheetMil": 3.91,
+      "prepregDk": 4.10,
+      "coreThicknessMm": 1.265,
+      "coreDk": 4.60,
+      "referencePoints": [
+        { "topology": "microstrip", "targetOhm": 50, "widthMil": 5.42, "widthMm": 0.13767 },
+        { "topology": "diff_microstrip", "targetOhm": 90, "widthMil": 4.58, "spacingMil": 5.0, "widthMm": 0.11633, "spacingMm": 0.127 }
+      ]
+    },
+    "JLC04161H-2116": {
+      "id": "JLC04161H-2116",
+      "layerCount": 4,
+      "layerRoles": ["signal", "gnd_plane", "gnd_plane", "signal"],
+      "prepregType": "1x 2116",
+      "pressedDielectricMm": 0.11633,
+      "pressedDielectricMil": 4.58,
+      "nominalPrepregSheetMm": 0.1164,
+      "nominalPrepregSheetMil": 4.58,
+      "prepregDk": 4.16,
+      "coreThicknessMm": 1.265,
+      "coreDk": 4.60,
+      "referencePoints": [
+        { "topology": "microstrip", "targetOhm": 50, "widthMil": 7.39, "widthMm": 0.18771 },
+        { "topology": "diff_microstrip", "targetOhm": 90, "widthMil": 6.19, "spacingMil": 5.0, "widthMm": 0.15723, "spacingMm": 0.127 }
+      ]
+    },
+    "JLC04161H-7628": {
+      "id": "JLC04161H-7628",
+      "layerCount": 4,
+      "layerRoles": ["signal", "gnd_plane", "gnd_plane", "signal"],
+      "prepregType": "1x 7628",
+      "pressedDielectricMm": 0.18034,
+      "pressedDielectricMil": 7.10,
+      "nominalPrepregSheetMm": 0.2104,
+      "nominalPrepregSheetMil": 8.28,
+      "prepregDk": 4.40,
+      "coreThicknessMm": 1.065,
+      "coreDk": 4.60,
+      "referencePoints": [
+        { "topology": "microstrip", "targetOhm": 50, "widthMil": 11.66, "widthMm": 0.29616 },
+        { "topology": "diff_microstrip", "targetOhm": 90, "widthMil": 7.49, "spacingMil": 5.0, "widthMm": 0.19025, "spacingMm": 0.127 }
+      ]
+    }
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "nexteda.pack-stackup-jlcpcb",
+  "name": "嘉立创 4 层受控阻抗叠层与回流设计包",
+  "version": "0.1.0",
+  "kind": "pack",
+  "license": "CC-BY-4.0",
+  "files": [
+    "jlcpcb-4layer-stackups.json",
+    "skills/multilayer-impedance.md"
+  ],
+  "contentSha256": "a007b02c61dab5538f6c4a9a979e98742522e583bbef497180e3c265ba49bba8",
+  "permissions": {
+    "filesystem": "none",
+    "network": "none",
+    "credentials": [],
+    "externalBinary": []
+  },
+  "signature": {
+    "publisher": "official",
+    "status": "unsigned-local"
+  }
+}

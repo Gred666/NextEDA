@@ -1,0 +1,105 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { solveImpedance, synthesizeWidth, closedFormEstimate, resolveStackup, STACKUP_DATA } from '../lib/solver.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const PACK_JSON = path.resolve(HERE, '..', '..', 'pack-stackup-jlcpcb', 'jlcpcb-4layer-stackups.json');
+
+test('impedance-check stackups.json stays in sync with pack-stackup-jlcpcb', () => {
+  if (!fs.existsSync(PACK_JSON)) return; // isolated plugin sandbox may not expose sibling plugin
+  const packData = JSON.parse(fs.readFileSync(PACK_JSON, 'utf8'));
+  assert.deepEqual(STACKUP_DATA, packData);
+});
+
+test('all 6 JLCPCB 4-layer reference points match within +-2.5% via half-domain 2D FVM', () => {
+  for (const [id, st] of Object.entries(STACKUP_DATA.stackups)) {
+    assert.ok(st.pressedDielectricMm > 0 && st.nominalPrepregSheetMm > 0);
+    for (const rp of st.referencePoints) {
+      const res = solveImpedance({
+        stackupId: id,
+        topology: rp.topology,
+        widthMm: rp.widthMm,
+        spacingMm: rp.spacingMm ?? 0.127,
+        mode: 'fast',
+      });
+      const got = rp.topology.startsWith('diff') ? res.zDiffOhm : res.z0Ohm;
+      const errPct = ((got - rp.targetOhm) / rp.targetOhm) * 100;
+      assert.ok(
+        Math.abs(errPct) <= 2.5,
+        `${id} ${rp.topology}: got ${got} Ohm vs target ${rp.targetOhm} Ohm (${errPct.toFixed(2)}%)`,
+      );
+      assert.equal(res.evidenceSource, 'tool');
+      assert.equal(res.snapshotDate, '2026-12-20');
+    }
+  }
+});
+
+test('bare microstrip agrees with Hammerstad-Jensen within 2% and solder mask lowers Z0', () => {
+  const bare = solveImpedance({
+    stackupId: 'JLC04161H-2116',
+    topology: 'microstrip',
+    widthMm: 0.1877,
+    solderMaskEnabled: false,
+  });
+  const hj = closedFormEstimate({
+    topology: 'microstrip',
+    widthMm: 0.1877,
+    stackup: resolveStackup('JLC04161H-2116'),
+  });
+  const diffPct = Math.abs((bare.z0Ohm - hj.z0Ohm) / hj.z0Ohm) * 100;
+  assert.ok(diffPct <= 2.0, `bare 2D FVM ${bare.z0Ohm} vs H-J ${hj.z0Ohm} (${diffPct.toFixed(2)}%)`);
+
+  const coated = solveImpedance({
+    stackupId: 'JLC04161H-2116',
+    topology: 'microstrip',
+    widthMm: 0.1877,
+    solderMaskEnabled: true,
+  });
+  assert.ok(coated.z0Ohm < bare.z0Ohm - 1.5, `expected solder mask to lower Z0: bare=${bare.z0Ohm}, coated=${coated.z0Ohm}`);
+});
+
+test('grid convergence (fast 0.008mm vs signoff 0.005mm) is within 1%', () => {
+  const fast = solveImpedance({
+    stackupId: 'JLC04161H-3313',
+    topology: 'diff_microstrip',
+    widthMm: 0.11633,
+    spacingMm: 0.127,
+    mode: 'fast',
+  });
+  const signoff = solveImpedance({
+    stackupId: 'JLC04161H-3313',
+    topology: 'diff_microstrip',
+    widthMm: 0.11633,
+    spacingMm: 0.127,
+    mode: 'signoff',
+  });
+  const driftPct = Math.abs((fast.zDiffOhm - signoff.zDiffOhm) / signoff.zDiffOhm) * 100;
+  assert.ok(driftPct <= 1.0, `fast=${fast.zDiffOhm} vs signoff=${signoff.zDiffOhm} (${driftPct.toFixed(2)}%)`);
+});
+
+test('stripline, diff_stripline, cpwg sanity and secant trace-width synthesis', () => {
+  const sl = solveImpedance({ stackupId: 'JLC04161H-3313', topology: 'stripline', widthMm: 0.10 });
+  assert.ok(sl.z0Ohm > 25 && sl.z0Ohm < 75, `stripline Z0=${sl.z0Ohm}`);
+  assert.ok(Math.abs(sl.erEff - 4.6) < 0.05, `homogeneous stripline erEff=${sl.erEff}`);
+
+  const dsl = solveImpedance({ stackupId: 'JLC04161H-3313', topology: 'diff_stripline', widthMm: 0.10, spacingMm: 0.127 });
+  assert.ok(dsl.zDiffOhm > 40 && dsl.zDiffOhm < 140, `diff_stripline Zdiff=${dsl.zDiffOhm}`);
+  assert.ok(dsl.zEvenOhm > dsl.zOddOhm);
+
+  const ms = solveImpedance({ stackupId: 'JLC04161H-3313', topology: 'microstrip', widthMm: 0.13767 });
+  const cpwg = solveImpedance({ stackupId: 'JLC04161H-3313', topology: 'cpwg', widthMm: 0.13767, gapMm: 0.10 });
+  assert.ok(cpwg.z0Ohm < ms.z0Ohm, `CPWG (${cpwg.z0Ohm}) must have lower Z0 than microstrip (${ms.z0Ohm})`);
+
+  const syn = synthesizeWidth({
+    stackupId: 'JLC04161H-3313',
+    topology: 'diff_microstrip',
+    targetOhm: 90,
+    spacingMm: 0.127,
+  });
+  assert.equal(syn.synthesized, true);
+  assert.ok(Math.abs(syn.zDiffOhm - 90) <= 0.5, `synthesized Zdiff=${syn.zDiffOhm}`);
+  assert.ok(syn.widthMil > 4.0 && syn.widthMil < 5.5, `synthesized widthMil=${syn.widthMil}`);
+});
