@@ -1,0 +1,25 @@
+[package]
+name = "nexteda-datasheet"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+
+[[bin]]
+name = "nexteda-datasheet"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+hayro = "0.10.0"
+hayro-cmap = "0.1.2"
+nexteda-plugin-sdk = { path = "../../crates/plugin-sdk" }
+pdfplumber = "0.4.1"
+rmcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

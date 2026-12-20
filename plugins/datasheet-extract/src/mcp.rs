@@ -1,0 +1,374 @@
+//! Layer 2 standard MCP stdio server for `nexteda.datasheet-extract`.
+
+use crate::engine::{DualPdf, ExtractOptions};
+use crate::io::{load_pdf_bytes, validate_run_dir};
+use crate::{DEFAULT_DPI, MAX_DPI, MAX_EXTRACT_PAGES, MIN_DPI};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use nexteda_plugin_sdk::{EvidenceSource, RUN_DIR_META_KEY};
+use rmcp::handler::server::ServerHandler;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
+    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+    ToolAnnotations,
+};
+use rmcp::service::{RequestContext, RoleServer, ServiceExt};
+use rmcp::{ErrorData as McpError, object};
+use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub struct DatasheetMcpServer {
+    tools: Arc<Vec<Tool>>,
+}
+
+impl Default for DatasheetMcpServer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DatasheetMcpServer {
+    pub fn new() -> Self {
+        Self {
+            tools: Arc::new(Self::tools_catalog()),
+        }
+    }
+
+    fn tools_catalog() -> Vec<Tool> {
+        vec![
+            tool_def(
+                "datasheet_scan",
+                "Scan a local PDF datasheet (SHA-256 byte-bound, <=50 MiB, <=500 pages) to inspect per-page textLayer status (ok/none/garbled) and locate candidate sections (absMax/electrical/thermal/pinout/package). Writes scan.json into the host run directory.",
+                object!({
+                    "type": "object",
+                    "required": ["pdfPath"],
+                    "properties": {
+                        "pdfPath": { "type": "string" },
+                        "expectedSha256": { "type": "string" }
+                    },
+                    "additionalProperties": false
+                }),
+            ),
+            tool_def(
+                "datasheet_extract",
+                "Dual-engine parameter table extraction (pdfplumber + hayro) on 1..=8 pages of a SHA-256 locked PDF datasheet. Marks evidenceSource='datasheet' ONLY on agreed clean text; marks any disagreement, missing glyph, garbled glyph, or scanned page as 'unverified' and crops 200 DPI PNGs into the host run directory.",
+                object!({
+                    "type": "object",
+                    "required": ["pdfPath", "expectedSha256", "pages"],
+                    "properties": {
+                        "pdfPath": { "type": "string" },
+                        "expectedSha256": { "type": "string" },
+                        "pages": {
+                            "type": "array",
+                            "items": { "type": "integer", "minimum": 1 },
+                            "minItems": 1,
+                            "maxItems": MAX_EXTRACT_PAGES
+                        },
+                        "cropOnDisagree": { "type": "boolean" },
+                        "dpi": { "type": "integer", "minimum": MIN_DPI, "maximum": MAX_DPI }
+                    },
+                    "additionalProperties": false
+                }),
+            ),
+            tool_def(
+                "datasheet_crop",
+                "Render a full PDF page or page-space bboxPt [x0,y0,x1,y1] at 72..=300 DPI to PNG inside the host run directory using pure-Rust hayro, enforcing pixel caps before allocation.",
+                object!({
+                    "type": "object",
+                    "required": ["pdfPath", "expectedSha256", "page"],
+                    "properties": {
+                        "pdfPath": { "type": "string" },
+                        "expectedSha256": { "type": "string" },
+                        "page": { "type": "integer", "minimum": 1 },
+                        "bboxPt": {
+                            "type": "array",
+                            "items": { "type": "number" },
+                            "minItems": 4,
+                            "maxItems": 4
+                        },
+                        "dpi": { "type": "integer", "minimum": MIN_DPI, "maximum": MAX_DPI }
+                    },
+                    "additionalProperties": false
+                }),
+            ),
+            tool_def(
+                "datasheet_read_text",
+                "Read plain UTF-8 text and textLayer status for selected pages of a SHA-256 locked PDF datasheet (capped at 200 KiB per page). Returned prose is unverified context, not dual-checked table facts.",
+                object!({
+                    "type": "object",
+                    "required": ["pdfPath", "expectedSha256", "pages"],
+                    "properties": {
+                        "pdfPath": { "type": "string" },
+                        "expectedSha256": { "type": "string" },
+                        "pages": {
+                            "type": "array",
+                            "items": { "type": "integer", "minimum": 1 },
+                            "minItems": 1
+                        }
+                    },
+                    "additionalProperties": false
+                }),
+            ),
+        ]
+    }
+
+    pub fn dispatch_blocking(
+        &self,
+        name: &str,
+        args: Value,
+        run_dir: Option<Value>,
+    ) -> Result<Value> {
+        match name {
+            "datasheet_scan" => {
+                reject_unknown_keys(&args, &["pdfPath", "expectedSha256"])?;
+                let out_dir = validate_run_dir(run_dir.as_ref())?;
+                let pdf_path = required_str(&args, "pdfPath")?;
+                let expected = optional_str(&args, "expectedSha256")?;
+                let loaded = load_pdf_bytes(Path::new(pdf_path), expected)?;
+                let dual = DualPdf::open(loaded)?;
+                let report = dual.scan(&out_dir)?;
+                Ok(serde_json::to_value(report)?)
+            }
+            "datasheet_extract" => {
+                reject_unknown_keys(
+                    &args,
+                    &[
+                        "pdfPath",
+                        "expectedSha256",
+                        "pages",
+                        "cropOnDisagree",
+                        "dpi",
+                    ],
+                )?;
+                let out_dir = validate_run_dir(run_dir.as_ref())?;
+                let pdf_path = required_str(&args, "pdfPath")?;
+                let expected = required_str(&args, "expectedSha256")?;
+                let pages = required_pages(&args, "pages")?;
+                let crop_on_disagree = optional_bool(&args, "cropOnDisagree")?.unwrap_or(true);
+                let dpi = optional_u32(&args, "dpi")?.unwrap_or(DEFAULT_DPI);
+                let loaded = load_pdf_bytes(Path::new(pdf_path), Some(expected))?;
+                let dual = DualPdf::open(loaded)?;
+                let report = dual.extract(
+                    &out_dir,
+                    &ExtractOptions {
+                        pages,
+                        crop_on_disagree,
+                        dpi,
+                    },
+                )?;
+                Ok(serde_json::to_value(report)?)
+            }
+            "datasheet_crop" => {
+                reject_unknown_keys(
+                    &args,
+                    &["pdfPath", "expectedSha256", "page", "bboxPt", "dpi"],
+                )?;
+                let out_dir = validate_run_dir(run_dir.as_ref())?;
+                let pdf_path = required_str(&args, "pdfPath")?;
+                let expected = required_str(&args, "expectedSha256")?;
+                let page = required_usize(&args, "page")?;
+                let bbox_pt = optional_bbox(&args, "bboxPt")?;
+                let dpi = optional_u32(&args, "dpi")?.unwrap_or(DEFAULT_DPI);
+                let loaded = load_pdf_bytes(Path::new(pdf_path), Some(expected))?;
+                let dual = DualPdf::open(loaded)?;
+                let report = dual.crop(&out_dir, page, bbox_pt, dpi)?;
+                Ok(serde_json::to_value(report)?)
+            }
+            "datasheet_read_text" => {
+                reject_unknown_keys(&args, &["pdfPath", "expectedSha256", "pages"])?;
+                let pdf_path = required_str(&args, "pdfPath")?;
+                let expected = required_str(&args, "expectedSha256")?;
+                let pages = required_pages(&args, "pages")?;
+                let loaded = load_pdf_bytes(Path::new(pdf_path), Some(expected))?;
+                let dual = DualPdf::open(loaded)?;
+                let report = dual.read_text(&pages)?;
+                Ok(serde_json::to_value(report)?)
+            }
+            other => bail!("unknown datasheet tool {other:?}"),
+        }
+    }
+}
+
+impl ServerHandler for DatasheetMcpServer {
+    fn get_info(&self) -> ServerConfig {
+        let capabilities = ServerCapabilities::builder().enable_tools().build();
+        ServerConfig::new(capabilities)
+            .with_server_info(Implementation::new(
+                "nexteda-datasheet",
+                env!("CARGO_PKG_VERSION"),
+            ))
+            .with_instructions(
+                "NextEDA Layer 2 pure-Rust dual-engine datasheet extractor (pdfplumber + hayro): binds every fact to file SHA-256 and page bbox, marking disagreements/garbled/scanned pages unverified with 200 DPI PNG crops.",
+            )
+    }
+
+    fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = std::result::Result<ListToolsResult, McpError>> + Send + '_
+    {
+        std::future::ready(Ok(ListToolsResult::with_all_items((*self.tools).clone())))
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        self.tools.iter().find(|t| t.name == name).cloned()
+    }
+
+    fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = std::result::Result<CallToolResponse, McpError>> + Send + '_
+    {
+        let this = self.clone();
+        let run_dir = context.meta.get(RUN_DIR_META_KEY).cloned();
+        async move {
+            let name = request.name.into_owned();
+            if this.get_tool(&name).is_none() {
+                return Err(McpError::invalid_params(
+                    format!("unknown tool {name:?}"),
+                    None,
+                ));
+            }
+            let args = Value::Object(request.arguments.unwrap_or_default());
+            let outcome =
+                tokio::task::spawn_blocking(move || this.dispatch_blocking(&name, args, run_dir))
+                    .await
+                    .map_err(|e| {
+                        McpError::internal_error(format!("datasheet worker panicked: {e}"), None)
+                    })?;
+
+            match outcome {
+                Ok(val) => Ok(CallToolResult::structured(val).into()),
+                Err(err) => Ok(CallToolResult::structured_error(json!({
+                    "evidenceSource": EvidenceSource::Unverified,
+                    "status": "failed",
+                    "message": format!("{err:#}"),
+                }))
+                .into()),
+            }
+        }
+    }
+}
+
+pub fn serve_stdio() -> Result<()> {
+    let server = DatasheetMcpServer::new();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .context("create Tokio runtime for datasheet MCP stdio")?;
+    rt.block_on(async move {
+        let service = server
+            .serve(rmcp::transport::stdio())
+            .await
+            .map_err(|e| anyhow!("start datasheet MCP stdio server: {e}"))?;
+        service
+            .waiting()
+            .await
+            .map_err(|e| anyhow!("datasheet MCP stdio server terminated with error: {e}"))?;
+        Ok(())
+    })
+}
+
+fn tool_def(name: &'static str, description: &'static str, schema: JsonObject) -> Tool {
+    let mut tool = Tool::new(name, description, schema);
+    tool.annotations = Some(
+        ToolAnnotations::new()
+            .read_only(true)
+            .destructive(false)
+            .open_world(false),
+    );
+    tool
+}
+
+fn reject_unknown_keys(args: &Value, allowed: &[&str]) -> Result<()> {
+    let map = args
+        .as_object()
+        .context("tool arguments must be a JSON object")?;
+    for key in map.keys() {
+        ensure!(
+            allowed.contains(&key.as_str()),
+            "unexpected parameter {key:?}; allowed parameters: {allowed:?}"
+        );
+    }
+    Ok(())
+}
+
+fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .with_context(|| format!("missing non-empty string parameter {key:?}"))
+}
+
+fn optional_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.as_str())),
+        Some(_) => bail!("optional parameter {key:?} must be a non-empty string"),
+    }
+}
+
+fn optional_bool(args: &Value, key: &str) -> Result<Option<bool>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => bail!("optional parameter {key:?} must be a boolean"),
+    }
+}
+
+fn optional_u32(args: &Value, key: &str) -> Result<Option<u32>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let n = v.as_u64().with_context(|| {
+                format!("optional parameter {key:?} must be a positive integer")
+            })?;
+            Ok(Some(u32::try_from(n).with_context(|| {
+                format!("parameter {key:?} exceeds u32 range")
+            })?))
+        }
+    }
+}
+
+fn required_usize(args: &Value, key: &str) -> Result<usize> {
+    let n = args
+        .get(key)
+        .and_then(Value::as_u64)
+        .with_context(|| format!("missing positive integer parameter {key:?}"))?;
+    usize::try_from(n).with_context(|| format!("parameter {key:?} exceeds usize"))
+}
+
+fn required_pages(args: &Value, key: &str) -> Result<Vec<usize>> {
+    let arr = args
+        .get(key)
+        .and_then(Value::as_array)
+        .with_context(|| format!("missing integer array parameter {key:?}"))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let p = item
+            .as_u64()
+            .with_context(|| format!("every element of {key:?} must be a positive integer"))?;
+        out.push(usize::try_from(p).context("page number exceeds usize")?);
+    }
+    Ok(out)
+}
+
+fn optional_bbox(args: &Value, key: &str) -> Result<Option<[f64; 4]>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(arr)) if arr.len() == 4 => {
+            let mut vals = [0.0; 4];
+            for (i, item) in arr.iter().enumerate() {
+                vals[i] = item
+                    .as_f64()
+                    .with_context(|| format!("{key}[{i}] must be a finite number"))?;
+            }
+            Ok(Some(vals))
+        }
+        Some(_) => bail!("{key:?} must be a 4-number array [x0, y0, x1, y1]"),
+    }
+}
