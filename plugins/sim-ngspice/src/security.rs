@@ -228,6 +228,15 @@ pub fn check_spice_security(
         if trimmed.is_empty() {
             continue;
         }
+        // A file whose first line is `*ng_script` is run by ngspice as a control script, so every
+        // later line is a command even outside `.control`. Reject the marker on any line.
+        if trimmed.to_ascii_lowercase().starts_with("*ng_script") {
+            return Err(SecurityError::new(
+                SecurityErrorKind::CommandInjection,
+                format!("line {line_no}: '*ng_script' turns the file into a control script"),
+            )
+            .into());
+        }
         // Standard SPICE comment line (`*`) or `.control` comment (`*`, `//`, `$ <comment>`)
         if trimmed.starts_with('*') {
             continue;
@@ -242,6 +251,17 @@ pub fn check_spice_security(
             .unwrap_or(trimmed.len());
         let directive_lower = trimmed[..directive_end].to_ascii_lowercase();
 
+        // ngspice may open or close a control block on a prefix match (`.controls`); refuse any
+        // spelling other than the exact keywords so this checker and ngspice cannot disagree.
+        if (directive_lower.starts_with(".control") && directive_lower != ".control")
+            || (directive_lower.starts_with(".endc") && directive_lower != ".endc")
+        {
+            return Err(SecurityError::new(
+                SecurityErrorKind::CommandInjection,
+                format!("line {line_no}: ambiguous control-block keyword {directive_lower:?}"),
+            )
+            .into());
+        }
         if directive_lower == ".control" {
             in_control = true;
             if let Some(semi_pos) = trimmed[directive_end..].find(';') {
@@ -346,7 +366,13 @@ fn check_control_line(trimmed: &str, line_no: usize) -> Result<()> {
             .into());
         }
 
-        let cmd = first.unquoted.trim_start_matches('\\').to_ascii_lowercase();
+        let cmd_full = first.unquoted.trim_start_matches('\\').to_ascii_lowercase();
+        // ngspice runs any command written as `pre_<command>` before parsing the circuit, so
+        // `pre_shell` is `shell`: judge the command without the prefix.
+        let cmd = cmd_full
+            .strip_prefix("pre_")
+            .unwrap_or(&cmd_full)
+            .to_owned();
 
         const FORBIDDEN_CMDS: &[&str] = &[
             "shell",
@@ -372,6 +398,14 @@ fn check_control_line(trimmed: &str, line_no: usize) -> Result<()> {
             "mc_source",
             "exec",
             "sharedsync",
+            // `source` runs a file as a new netlist or script whose content was never checked
+            // here (it can be written first with `echo ... > file` inside the run directory).
+            "source",
+            // Snapshot and matrix dumps read or write files that the run-dir check never sees.
+            "snsave",
+            "snload",
+            "mdump",
+            "mrdump",
         ];
         if FORBIDDEN_CMDS.contains(&cmd.as_str()) {
             return Err(SecurityError::new(
@@ -381,9 +415,23 @@ fn check_control_line(trimmed: &str, line_no: usize) -> Result<()> {
             .into());
         }
 
+        if cmd == "altermod"
+            && tokens
+                .iter()
+                .any(|t| t.unquoted.eq_ignore_ascii_case("file"))
+        {
+            return Err(SecurityError::new(
+                SecurityErrorKind::PathTraversal,
+                format!(
+                    "line {line_no}: 'altermod ... file' reads a model file outside the checks"
+                ),
+            )
+            .into());
+        }
+
         if matches!(
             cmd.as_str(),
-            "source" | "load" | "wrdata" | "write" | "wrnodev" | "wrs2p" | "write_s2p"
+            "load" | "wrdata" | "write" | "wrnodev" | "wrs2p" | "write_s2p"
         ) {
             let target = tokens.get(1).map(|t| t.unquoted.as_str()).unwrap_or("");
             validate_run_relative_target(target, &cmd, line_no)?;
@@ -558,7 +606,8 @@ fn check_external_file_params(
         // Require word boundary before `file`
         if pos > 0 {
             let prev = lower.as_bytes()[pos - 1];
-            if prev.is_ascii_alphanumeric() || prev == b'_' {
+            // `_` is not a boundary: XSPICE also reads `input_file=` (d_source) and `state_file=`.
+            if prev.is_ascii_alphanumeric() {
                 continue;
             }
         }
@@ -636,7 +685,10 @@ fn validate_run_relative_target(target: &str, cmd: &str, line_no: usize) -> Resu
         .into());
     }
     let p = Path::new(target);
-    if p.is_absolute()
+    // ngspice expands `$var`, `~` and glob characters in file names before opening them, so a
+    // name is only trusted when it is plain: letters, digits, `.`, `_`, `-` and `/`.
+    if !is_plain_file_name(target)
+        || p.is_absolute()
         || target.contains("..")
         || target.contains(':')
         || target.starts_with('/')
@@ -662,13 +714,20 @@ fn validate_run_relative_target(target: &str, cmd: &str, line_no: usize) -> Resu
     Ok(())
 }
 
+fn is_plain_file_name(target: &str) -> bool {
+    target
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+}
+
 fn validate_include_target(
     target: &str,
     approved_canon: &BTreeSet<PathBuf>,
     run_canon: &Path,
     line_no: usize,
 ) -> Result<()> {
-    if target.contains("..") {
+    // ngspice expands a leading `~` to the home directory in `.include`/`.lib`.
+    if target.contains("..") || target.starts_with('~') {
         return Err(SecurityError::new(
             SecurityErrorKind::PathTraversal,
             format!("line {line_no}: .include/.lib path traversal rejected: {target:?}"),
@@ -686,6 +745,7 @@ fn validate_include_target(
             return Ok(());
         }
     } else if !candidate.is_absolute()
+        && is_plain_file_name(target)
         && candidate
             .components()
             .all(|c| matches!(c, Component::Normal(_)))

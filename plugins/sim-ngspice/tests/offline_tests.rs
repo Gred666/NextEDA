@@ -35,6 +35,7 @@ fn spice_security_blocks_command_injection_path_traversal_and_encrypted_models()
         "* bad\n.control\ncd ..\n.endc\n.end\n",
         "* bad\n.control\nrusage all\n.endc\n.end\n",
         "* bad\n.control\ncodeload evil.cm\n.endc\n.end\n",
+        "* bad\n.control\nsource /tmp/evil.sp\n.endc\n.end\n",
     ];
     for cir in injections {
         let err = check_spice_security(cir, &[], &run_dir)
@@ -50,7 +51,6 @@ fn spice_security_blocks_command_injection_path_traversal_and_encrypted_models()
         "* bad\n.lib /etc/passwd\n.end\n",
         "* bad\n.control\nwrdata ../escape.csv v(1)\n.endc\n.end\n",
         "* bad\n.control\nwrite C:\\Windows\\Temp\\evil.raw\n.endc\n.end\n",
-        "* bad\n.control\nsource /tmp/evil.sp\n.endc\n.end\n",
     ];
     for cir in traversals {
         let err =
@@ -883,5 +883,56 @@ fn verifier_r4_non_utf8_log_and_pipe_lossy_recovery() -> Result<()> {
         "measurements must survive Latin-1 non-UTF8 bytes in sim.log: {:?}",
         rep.measurements
     );
+    Ok(())
+}
+
+/// Review 2026-12-20: escapes that slipped past the checker. The live suite runs the same
+/// netlists through real ngspice to show that each one does reach a shell or a file.
+#[test]
+fn review_escapes_via_ng_script_source_pre_prefix_variables_and_tilde_are_blocked() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let run_dir = tmp.path().join("run");
+    fs::create_dir(&run_dir)?;
+
+    let injections = [
+        "*ng_script\nshell mkdir pwn\nquit\n",
+        "* t\n*NG_SCRIPT later\n.end\n",
+        "* t\nV1 1 0 1\n.control\npre_shell mkdir pwn\n.endc\n.end\n",
+        "* t\nV1 1 0 1\n.control\necho t > s.sp\necho .control >> s.sp\necho shell mkdir pwn >> s.sp\necho .endc >> s.sp\nsource s.sp\n.endc\n.end\n",
+        "* t\n.controls\nshell mkdir pwn\n.endc\n.end\n",
+        "* t\n.control\nop\n.endcx\nshell mkdir pwn\n.endc\n.end\n",
+        "* t\n.control\nsnsave state.snp\n.endc\n.end\n",
+    ];
+    for cir in injections {
+        let err = check_spice_security(cir, &[], &run_dir)
+            .expect_err(&format!("must be blocked: {cir:?}"));
+        let sec = err.downcast_ref::<SecurityError>().expect("SecurityError");
+        assert_eq!(
+            sec.kind,
+            SecurityErrorKind::CommandInjection,
+            "for: {cir:?}"
+        );
+    }
+
+    let traversals = [
+        "* t\n.control\nset f = /tmp/out.txt\necho hi > $f\n.endc\n.end\n",
+        "* t\n.control\nset g = /tmp/out.raw\nop\nwrite $g v(1)\n.endc\n.end\n",
+        "* t\n.control\nwrdata ~/out.txt v(1)\n.endc\n.end\n",
+        "* t\n.control\nwrdata out*.txt v(1)\n.endc\n.end\n",
+        "* t\n.include ~/models.lib\n.end\n",
+        "* t\n.include $HOME/models.lib\n.end\n",
+        "* t\nA1 d_out src\n.model src d_source (input_file=\"/etc/passwd\")\n.end\n",
+        "* t\n.control\naltermod m1 file /tmp/m.mod\n.endc\n.end\n",
+    ];
+    for cir in traversals {
+        let err = check_spice_security(cir, &[], &run_dir)
+            .expect_err(&format!("must be blocked: {cir:?}"));
+        let sec = err.downcast_ref::<SecurityError>().expect("SecurityError");
+        assert_eq!(sec.kind, SecurityErrorKind::PathTraversal, "for: {cir:?}");
+    }
+
+    // Plain run-dir names, ordinary pre_ commands and a parameter called `file` stay allowed.
+    let ok = "* ok\nV1 1 0 1\nR1 1 0 1k\n.control\npre_set ngbehavior=ps\nop\nwrdata sub/raw_wave.txt v(1)\necho done > log-1.txt\naltermod m1 is=1e-14\nquit\n.endc\n.end\n";
+    check_spice_security(ok, &[], &run_dir)?;
     Ok(())
 }

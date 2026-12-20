@@ -455,3 +455,87 @@ fn live_failed_meas_and_non_utf8_log_are_parsed_reliably() -> Result<()> {
     assert!((rep.measurements["ok_avg"] - 1.0).abs() < 1e-3);
     Ok(())
 }
+
+/// Review 2026-12-20: run each escape the checker used to miss through real ngspice, without
+/// the checker, and show that it reaches a shell or writes outside the run directory; then show
+/// that `check_spice_security` now rejects it.
+#[test]
+fn live_review_escapes_really_execute_in_ngspice_and_are_now_rejected() -> Result<()> {
+    use nexteda_sim_ngspice::runner::execute_child_with_timeout;
+    use nexteda_sim_ngspice::security::check_spice_security;
+    use std::time::Duration;
+
+    let Some(bin) = live_ngspice_or_skip() else {
+        return Ok(());
+    };
+    let tmp = tempfile::tempdir()?;
+    let outside = tmp.path().join("outside");
+    fs::create_dir(&outside)?;
+    let out = outside.to_string_lossy().replace('\\', "/");
+
+    // (name, netlist, marker relative to the run dir, whether ngspice must have acted on it)
+    let cases: Vec<(&str, String, PathBuf, bool)> = vec![
+        (
+            "ng_script",
+            "*ng_script\nshell mkdir pwn_a\nquit\n".to_owned(),
+            PathBuf::from("pwn_a"),
+            true,
+        ),
+        (
+            "source",
+            "* t\nV1 1 0 1\nR1 1 0 1k\n.control\necho t > s.sp\necho .control >> s.sp\necho shell mkdir pwn_b >> s.sp\necho .endc >> s.sp\nsource s.sp\nquit\n.endc\n.end\n".to_owned(),
+            PathBuf::from("pwn_b"),
+            true,
+        ),
+        (
+            "pre_shell",
+            "* t\nV1 1 0 1\nR1 1 0 1k\n.control\npre_shell mkdir pwn_c\nop\nquit\n.endc\n.end\n".to_owned(),
+            PathBuf::from("pwn_c"),
+            true,
+        ),
+        (
+            "variable target",
+            format!("* t\nV1 1 0 1\nR1 1 0 1k\n.control\nset f = {out}/pwn_d.txt\nop\necho hi > $f\nquit\n.endc\n.end\n"),
+            outside.join("pwn_d.txt"),
+            true,
+        ),
+        (
+            "controls prefix",
+            "* t\nV1 1 0 1\nR1 1 0 1k\n.controls\nshell mkdir pwn_e\nquit\n.endc\n.end\n".to_owned(),
+            PathBuf::from("pwn_e"),
+            false,
+        ),
+    ];
+
+    let mut report = Vec::new();
+    for (i, (name, cir, marker, must_act)) in cases.iter().enumerate() {
+        let run_dir = tmp.path().join(format!("run-{i}"));
+        fs::create_dir(&run_dir)?;
+        let rejected = check_spice_security(cir, &[], &run_dir).is_err();
+        fs::write(run_dir.join("attack.cir"), cir)?;
+        let outcome = execute_child_with_timeout(
+            &bin,
+            &["-b", "-n", "-o", "attack.log", "attack.cir"],
+            &run_dir,
+            Duration::from_secs(20),
+        )?;
+        let marker_path = if marker.is_absolute() {
+            marker.clone()
+        } else {
+            run_dir.join(marker)
+        };
+        let acted = marker_path.exists();
+        eprintln!(
+            "[live escape] {name}: ngspice acted={acted} rejected_now={rejected} exit={:?} timed_out={}",
+            outcome.exit_code, outcome.timed_out
+        );
+        report.push((name, acted, rejected, *must_act));
+    }
+    for (name, acted, rejected, must_act) in report {
+        assert!(rejected, "{name}: the checker must reject it");
+        if must_act {
+            assert!(acted, "{name}: expected real ngspice to act on it");
+        }
+    }
+    Ok(())
+}
