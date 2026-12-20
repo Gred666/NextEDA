@@ -1224,3 +1224,56 @@ fn multi_row_conflict_uses_valid_single_pass_crops_and_respects_cap() -> Result<
     );
     Ok(())
 }
+
+/// A table caption printed just above the top rule (as most datasheets do) belongs to no cell:
+/// the header cells under it must still agree instead of turning unverified.
+#[test]
+fn caption_just_above_the_table_does_not_leak_into_header_cells() -> Result<()> {
+    let page = concat!(
+        "BT /F1 11 Tf 50 722 Td (Table 6-1. Absolute Maximum Ratings) Tj ET\n",
+        "0.5 w\n",
+        "50 720 m 460 720 l S\n",
+        "50 680 m 460 680 l S\n",
+        "50 640 m 460 640 l S\n",
+        "50 640 m 50 720 l S\n",
+        "220 640 m 220 720 l S\n",
+        "340 640 m 340 720 l S\n",
+        "460 640 m 460 720 l S\n",
+        "BT /F1 11 Tf 60 695 Td (Parameter) Tj ET\n",
+        "BT /F1 11 Tf 230 695 Td (Max) Tj ET\n",
+        "BT /F1 11 Tf 350 695 Td (Unit) Tj ET\n",
+        "BT /F1 11 Tf 60 655 Td (VDD33) Tj ET\n",
+        "BT /F1 11 Tf 230 655 Td (3.6) Tj ET\n",
+        "BT /F1 11 Tf 350 655 Td (V) Tj ET\n",
+    );
+    let tmp = tempfile::tempdir()?;
+    let pdf_path = write_temp_pdf(tmp.path(), "caption.pdf", &build_pdf(&[page], None));
+    let dual = DualPdf::open(load_pdf_bytes(&pdf_path, None)?)?;
+    let run = tmp.path().join("run");
+    fs::create_dir(&run)?;
+    let report = dual.extract(
+        &run,
+        &ExtractOptions {
+            pages: vec![1],
+            crop_on_disagree: true,
+            dpi: 200,
+        },
+    )?;
+    let header: Vec<_> = report
+        .facts
+        .iter()
+        .filter(|f| f.row_index == Some(0))
+        .collect();
+    assert_eq!(header.len(), 3, "{:?}", report.facts);
+    for f in header {
+        assert_eq!(
+            f.evidence_source,
+            EvidenceSource::Datasheet,
+            "header cell {:?} picked up the caption: {:?}",
+            f.value,
+            f.path2_raw
+        );
+    }
+    assert_eq!(report.summary.unverified, 0);
+    Ok(())
+}

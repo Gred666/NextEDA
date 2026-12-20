@@ -913,7 +913,9 @@ fn extract_glyphs_in_bbox(sorted_glyphs: &[PositionedText], bbox: pdfplumber::BB
     const PAD_X: f64 = 2.5;
     const PAD_Y: f64 = 3.5;
     const LINE_TOL_Y: f64 = 3.0;
-    let y_min = bbox.top - PAD_Y;
+    // A glyph's `y` is its baseline, which sits inside the cell for text in the cell. No pad above
+    // the top rule: a table caption printed just above it would otherwise join the header cells.
+    let y_min = bbox.top;
     let y_max = bbox.bottom + PAD_Y;
     let x_min = bbox.x0 - PAD_X;
     let x_max = bbox.x1 + PAD_X;
