@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "nexteda.datasheet-extract",
+  "name": "器件手册双引擎参数抽取与切片插件",
+  "version": "0.1.0",
+  "kind": "process",
+  "license": "Apache-2.0",
+  "entry": "nexteda-datasheet",
+  "files": [
+    "README.md"
+  ],
+  "contentSha256": "9f49e402cd431eb9d377ac3d89b94c3b892d12d0315801671fee72636d037d77",
+  "permissions": {
+    "filesystem": "project-readonly",
+    "output": "run-dir",
+    "network": "none",
+    "credentials": [],
+    "externalBinary": []
+  },
+  "signature": {
+    "publisher": "official",
+    "status": "unsigned-local"
+  }
+}

@@ -31,6 +31,8 @@ cargo test --locked -p nexteda-eda-jlceda --lib host_workcopy
 cargo test --locked -p nexteda-eda-jlceda --test mcp_server outside
 node --test plugins/eda-jlceda/tests/single_units.cjs
 node --test "plugins/pack-mcu-hardware-skills/tests/*.test.mjs"
+# 纯 Rust 双引擎手册参数抽取进程插件（pdfplumber + hayro，零外部 DLL，含跨进程 MCP stdio 与冲突/扫描/坏字形切图测试）：
+cargo test --locked -p nexteda-datasheet
 ```
 
 ### 嘉立创真机隔离集成测试（需要本机安装嘉立创EDA Pro 半离线模式：`4.1.123.e61f456f`，或同一主版本、核心域静态签名没变的更新版本；其它域变了只停用用到它的工具，#232）
