@@ -13,17 +13,26 @@ function isGroundNet(name) {
   return /^(a|d|p|s)?gnd\d*$|^vss\d*$|^0v$/i.test(String(name ?? '').trim());
 }
 
-function normLayer(layer) {
+function normLayer(layer, layerCount = 4) {
   const s = String(layer ?? '').trim().toUpperCase();
-  if (s === '1' || s === 'TOP' || s === 'TOPLAYER' || s === 'L1' || s === 'F.CU') return 'L1';
-  if (s === '2' || s === 'IN1' || s === 'INNER1' || s === 'L2' || s === 'IN1.CU') return 'L2';
-  if (s === '3' || s === 'IN2' || s === 'INNER2' || s === 'L3' || s === 'IN2.CU') return 'L3';
-  if (s === '4' || s === 'BOTTOM' || s === 'BOTTOMLAYER' || s === 'L4' || s === 'B.CU') return 'L4';
+  if (s === 'TOP' || s === 'TOPLAYER' || s === 'F.CU') return 'L1';
+  if (s === 'BOTTOM' || s === 'BOTTOMLAYER' || s === 'B.CU') return `L${layerCount}`;
+  if (/^\d+$/.test(s)) return `L${Number(s)}`;
+  const mIn = s.match(/^(?:IN|INNER)(\d+)(?:\.CU)?$/);
+  if (mIn) return `L${Number(mIn[1]) + 1}`;
   return s;
 }
 
 function adjacentReferenceLayer(signalLayer, stackup) {
-  const L = normLayer(signalLayer);
+  const L = normLayer(signalLayer, stackup.layerCount);
+  const m = L.match(/^L(\d+)$/);
+  if (!m) return null;
+  const idx = Number(m[1]) - 1;
+  if (Array.isArray(stackup.layerRoles) && stackup.layerRoles.length === stackup.layerCount) {
+    const isPlaneRole = r => typeof r === 'string' && (r.includes('plane') || r.includes('gnd'));
+    if (idx + 1 < stackup.layerCount && isPlaneRole(stackup.layerRoles[idx + 1])) return `L${idx + 2}`;
+    if (idx - 1 >= 0 && isPlaneRole(stackup.layerRoles[idx - 1])) return `L${idx}`;
+  }
   if (stackup.layerCount === 4) {
     if (L === 'L1') return 'L2';
     if (L === 'L4') return 'L3';
@@ -35,13 +44,86 @@ function adjacentReferenceLayer(signalLayer, stackup) {
   return null;
 }
 
-function pointInRect(x, y, rect, pad = 0) {
+function assertFinite(val, label) {
+  if (typeof val !== 'number' || !Number.isFinite(val)) {
+    throw new Error(`${label} must be a finite number`);
+  }
+  return val;
+}
+
+function assertPositive(val, label) {
+  if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) {
+    throw new Error(`${label} must be a positive finite number`);
+  }
+  return val;
+}
+
+function normalizeRect(raw, label) {
+  const r = raw?.rect ?? raw;
+  const minX = Number(r?.minX);
+  const minY = Number(r?.minY);
+  const maxX = Number(r?.maxX);
+  const maxY = Number(r?.maxY);
+  if (!Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(maxX) || !Number.isFinite(maxY)) {
+    throw new Error(`${label} must have finite minX, minY, maxX, maxY coordinates`);
+  }
+  if (minX > maxX || minY > maxY) {
+    throw new Error(`${label} has reversed bounds (minX > maxX or minY > maxY)`);
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+function rectOfShape(shape) {
+  const r = shape?.rect ?? shape;
+  if (r && r.minX !== undefined && r.maxX !== undefined && r.minY !== undefined && r.maxY !== undefined) {
+    const minX = Number(r.minX), maxX = Number(r.maxX), minY = Number(r.minY), maxY = Number(r.maxY);
+    if (Number.isFinite(minX) && Number.isFinite(maxX) && Number.isFinite(minY) && Number.isFinite(maxY)) {
+      return { minX, minY, maxX, maxY };
+    }
+  }
+  return null;
+}
+
+function pointInRect(x, y, rect, padX = 0, padY = padX) {
   return (
-    x >= rect.minX - pad &&
-    x <= rect.maxX + pad &&
-    y >= rect.minY - pad &&
-    y <= rect.maxY + pad
+    x >= rect.minX - padX &&
+    x <= rect.maxX + padX &&
+    y >= rect.minY - padY &&
+    y <= rect.maxY + padY
   );
+}
+
+function shapeCoversRect(shape, targetRect) {
+  const sr = rectOfShape(shape);
+  if (sr) {
+    return sr.minX <= targetRect.minX && sr.maxX >= targetRect.maxX && sr.minY <= targetRect.minY && sr.maxY >= targetRect.maxY;
+  }
+  const poly = Array.isArray(shape?.polygon) ? shape.polygon : Array.isArray(shape) ? shape : null;
+  if (poly && poly.length >= 3) {
+    const corners = [
+      [targetRect.minX, targetRect.minY],
+      [targetRect.maxX, targetRect.minY],
+      [targetRect.maxX, targetRect.maxY],
+      [targetRect.minX, targetRect.maxY],
+    ];
+    return corners.every(([cx, cy]) => pointInPolygon(cx, cy, poly));
+  }
+  return false;
+}
+
+function voidCenter(shape) {
+  const r = rectOfShape(shape);
+  if (r) return { x: 0.5 * (r.minX + r.maxX), y: 0.5 * (r.minY + r.maxY) };
+  const poly = Array.isArray(shape?.polygon) ? shape.polygon : Array.isArray(shape) ? shape : null;
+  if (poly && poly.length >= 3) {
+    let sx = 0, sy = 0;
+    for (const pt of poly) {
+      sx += pt.xMm ?? pt.x ?? pt[0];
+      sy += pt.yMm ?? pt.y ?? pt[1];
+    }
+    return { x: sx / poly.length, y: sy / poly.length };
+  }
+  return null;
 }
 
 /** Ray-casting point-in-polygon test. */
@@ -142,12 +224,41 @@ export function checkBoard({
   measuredCoupons = null,
   mode = 'fast',
 }) {
+  if (!constraints || typeof constraints !== 'object' || Array.isArray(constraints)) {
+    throw new Error('constraints must be a JSON object');
+  }
+  if (mode !== 'fast' && mode !== 'signoff') {
+    throw new Error(`unsupported mode "${String(mode)}"; expected "fast" or "signoff"`);
+  }
   const st = resolveStackup(stackupId, customStackup);
   const findings = [];
   const skippedChecks = [];
   const impedanceEvaluations = [];
   const couponCalibrations = [];
+  const solveCache = new Map();
   let seq = 1;
+
+  const solveMemo = params => {
+    const key = JSON.stringify([
+      params.topology,
+      Number(params.widthMm),
+      params.spacingMm ?? null,
+      params.gapMm ?? null,
+      params.solderMaskEnabled ?? true,
+      params.mode ?? mode,
+      params.calibrationOffsetPct ?? 0,
+    ]);
+    let hit = solveCache.get(key);
+    if (!hit) {
+      hit = solveImpedance({
+        stackupId: st.id,
+        stackup: customStackup,
+        ...params,
+      });
+      solveCache.set(key, hit);
+    }
+    return hit;
+  };
 
   const addFinding = (ruleId, severity, title, observation, suggestion, extra = {}) => {
     findings.push({
@@ -169,8 +280,8 @@ export function checkBoard({
   const highSpeedRules = Array.isArray(constraints.nets) ? constraints.nets : [];
   const highSpeedNetSet = new Set();
   for (const r of highSpeedRules) {
-    if (r.net) highSpeedNetSet.add(r.net);
-    if (Array.isArray(r.nets)) for (const n of r.nets) highSpeedNetSet.add(n);
+    if (r?.net) highSpeedNetSet.add(r.net);
+    if (Array.isArray(r?.nets)) for (const n of r.nets) highSpeedNetSet.add(n);
   }
 
   const traces = Array.isArray(pcbGeometry?.traces) ? pcbGeometry.traces : null;
@@ -178,7 +289,35 @@ export function checkBoard({
   const vias = Array.isArray(pcbGeometry?.vias) ? pcbGeometry.vias : null;
   const pads = Array.isArray(pcbGeometry?.pads) ? pcbGeometry.pads : null;
 
-  // Stackup consistency check if pcbGeometry declares layerCount / stackupId
+  // Validate coordinates on provided geometry primitives so NaN/malformed inputs never pass silently
+  if (traces) {
+    for (let idx = 0; idx < traces.length; idx++) {
+      const tr = traces[idx];
+      assertFinite(Number(tr?.x1Mm), `traces[${idx}].x1Mm coordinate`);
+      assertFinite(Number(tr?.y1Mm), `traces[${idx}].y1Mm coordinate`);
+      assertFinite(Number(tr?.x2Mm), `traces[${idx}].x2Mm coordinate`);
+      assertFinite(Number(tr?.y2Mm), `traces[${idx}].y2Mm coordinate`);
+    }
+  }
+  if (vias) {
+    for (let idx = 0; idx < vias.length; idx++) {
+      const v = vias[idx];
+      assertFinite(Number(v?.xMm), `vias[${idx}].xMm coordinate`);
+      assertFinite(Number(v?.yMm), `vias[${idx}].yMm coordinate`);
+    }
+  }
+  if (pads) {
+    for (let idx = 0; idx < pads.length; idx++) {
+      const p = pads[idx];
+      assertFinite(Number(p?.xMm), `pads[${idx}].xMm coordinate`);
+      assertFinite(Number(p?.yMm), `pads[${idx}].yMm coordinate`);
+    }
+  }
+
+  const tracesHaveNets = traces !== null && (traces.length === 0 || traces.some(t => t?.net != null && String(t.net).trim() !== ''));
+  const viasHaveNets = vias !== null && (vias.length === 0 || vias.some(v => v?.net != null && String(v.net).trim() !== ''));
+
+  // Stackup consistency check if pcbGeometry declares layerCount
   if (pcbGeometry?.layerCount != null && Number(pcbGeometry.layerCount) !== st.layerCount) {
     addFinding(
       'SI-004',
@@ -193,17 +332,19 @@ export function checkBoard({
   const planeLayerNames = new Set();
   if (Array.isArray(st.layerRoles)) {
     st.layerRoles.forEach((role, idx) => {
-      if (role.includes('plane') || role.includes('gnd')) planeLayerNames.add(`L${idx + 1}`);
+      if (typeof role === 'string' && (role.includes('plane') || role.includes('gnd'))) planeLayerNames.add(`L${idx + 1}`);
     });
   }
   if (!traces) {
     addSkipped('SI-000', 'pcbGeometry.traces not provided; plane-layer routing check skipped');
+  } else if (!tracesHaveNets) {
+    addSkipped('SI-000', 'pcbGeometry.traces lack net attribution; plane-layer routing check skipped');
   } else if (highSpeedNetSet.size === 0) {
     addSkipped('SI-000', 'constraints.nets is empty; no controlled-impedance nets specified');
   } else {
     for (const tr of traces) {
       if (!highSpeedNetSet.has(tr.net)) continue;
-      const layer = normLayer(tr.layer);
+      const layer = normLayer(tr.layer, st.layerCount);
       if (planeLayerNames.has(layer)) {
         addFinding(
           'SI-000',
@@ -220,32 +361,73 @@ export function checkBoard({
   // --- SI-001: Reference plane split / void crossing ---
   if (!traces || !planes) {
     addSkipped('SI-001', 'pcbGeometry.traces and pcbGeometry.planes are required for reference plane continuity check');
+  } else if (!tracesHaveNets) {
+    addSkipped('SI-001', 'pcbGeometry.traces lack net attribution; reference plane continuity check skipped');
   } else if (highSpeedNetSet.size === 0) {
     addSkipped('SI-001', 'constraints.nets is empty; reference plane continuity check skipped');
   } else {
+    // Pre-index GND reference planes and void centers by layer once (O(P) instead of O(T*P))
+    const refPlanesByLayer = new Map();
+    const voidCentersByLayer = new Map();
+    for (const pl of planes) {
+      if (pl.net && !isGroundNet(pl.net)) continue;
+      const L = normLayer(pl.layer, st.layerCount);
+      if (!refPlanesByLayer.has(L)) refPlanesByLayer.set(L, []);
+      refPlanesByLayer.get(L).push(pl);
+      if (Array.isArray(pl.voids) && pl.voids.length > 0) {
+        if (!voidCentersByLayer.has(L)) voidCentersByLayer.set(L, []);
+        const centers = voidCentersByLayer.get(L);
+        for (const v of pl.voids) {
+          const c = voidCenter(v);
+          if (c) centers.push(c);
+        }
+      }
+    }
+
+    const isCovered = (refPlanes, px, py) =>
+      refPlanes.some(pl => {
+        if (!shapeContainsPoint(pl, px, py)) return false;
+        const voids = Array.isArray(pl.voids) ? pl.voids : [];
+        return !voids.some(v => shapeContainsPoint(v, px, py));
+      });
+
     for (const tr of traces) {
       if (!highSpeedNetSet.has(tr.net)) continue;
-      const sigLayer = normLayer(tr.layer);
+      const sigLayer = normLayer(tr.layer, st.layerCount);
       const refLayer = adjacentReferenceLayer(sigLayer, st);
       if (!refLayer) continue;
-      const refPlanes = planes.filter(p => normLayer(p.layer) === refLayer && (p.net ? isGroundNet(p.net) : true));
-      const len = Math.hypot(tr.x2Mm - tr.x1Mm, tr.y2Mm - tr.y1Mm);
+      const refPlanes = refPlanesByLayer.get(refLayer) ?? [];
+      const dx = tr.x2Mm - tr.x1Mm;
+      const dy = tr.y2Mm - tr.y1Mm;
+      const lenSq = dx * dx + dy * dy;
+      const len = Math.sqrt(lenSq);
       const samples = Math.max(2, Math.ceil(len / 0.25));
       let uncoveredPt = null;
 
       for (let s = 0; s <= samples; s++) {
         const u = s / samples;
-        const px = tr.x1Mm + (tr.x2Mm - tr.x1Mm) * u;
-        const py = tr.y1Mm + (tr.y2Mm - tr.y1Mm) * u;
-        const covered = refPlanes.some(pl => {
-          const inCopper = shapeContainsPoint(pl, px, py);
-          if (!inCopper) return false;
-          const voids = Array.isArray(pl.voids) ? pl.voids : [];
-          return !voids.some(v => shapeContainsPoint(v, px, py));
-        });
-        if (!covered) {
+        const px = tr.x1Mm + dx * u;
+        const py = tr.y1Mm + dy * u;
+        if (!isCovered(refPlanes, px, py)) {
           uncoveredPt = { xMm: Number(px.toFixed(3)), yMm: Number(py.toFixed(3)) };
           break;
+        }
+      }
+
+      // Also project every void center on refLayer onto the segment so narrow splits (< 0.25 mm) cannot be jumped over
+      if (!uncoveredPt && lenSq > 1e-12) {
+        const centers = voidCentersByLayer.get(refLayer);
+        if (centers) {
+          for (const c of centers) {
+            const u = ((c.x - tr.x1Mm) * dx + (c.y - tr.y1Mm) * dy) / lenSq;
+            if (u < 0 || u > 1) continue;
+            const px = tr.x1Mm + dx * u;
+            const py = tr.y1Mm + dy * u;
+            if (!isCovered(refPlanes, px, py)) {
+              uncoveredPt = { xMm: Number(px.toFixed(3)), yMm: Number(py.toFixed(3)) };
+              break;
+            }
+          }
         }
       }
 
@@ -263,10 +445,15 @@ export function checkBoard({
   }
 
   // --- SI-002: Layer-transition stitching GND via distance ---
-  const stitchLimitMm = Number(constraints.maxStitchViaDistanceMm ?? PROVISIONAL_STITCH_VIA_MM);
+  const stitchLimitMm = assertPositive(
+    Number(constraints.maxStitchViaDistanceMm ?? PROVISIONAL_STITCH_VIA_MM),
+    'constraints.maxStitchViaDistanceMm',
+  );
   const thresholdLocked = constraints.stitchViaThresholdLocked === true;
   if (!vias) {
     addSkipped('SI-002', 'pcbGeometry.vias not provided; layer-transition stitching GND via check skipped');
+  } else if (!viasHaveNets) {
+    addSkipped('SI-002', 'pcbGeometry.vias lack net attribution; layer-transition stitching GND via check skipped');
   } else if (highSpeedNetSet.size === 0) {
     addSkipped('SI-002', 'constraints.nets is empty; stitching via check skipped');
   } else {
@@ -281,6 +468,7 @@ export function checkBoard({
         `Place a GND stitching via within ${stitchLimitMm} mm of every high-speed layer transition.`,
         {
           net: sigVias[0].net,
+          locationMm: { xMm: sigVias[0].xMm, yMm: sigVias[0].yMm },
           thresholdMm: stitchLimitMm,
           thresholdStatus: thresholdLocked ? 'locked' : 'provisional',
           thresholdEvidenceSource: thresholdLocked ? 'user' : 'unverified',
@@ -316,24 +504,29 @@ export function checkBoard({
 
   // --- SI-003: All-layer antenna keepout copper check (supports pcbGeometry OR direct gerberZip) ---
   const keepouts = Array.isArray(constraints.antennaKeepouts) ? constraints.antennaKeepouts : [];
-  if (keepouts.length === 0) {
-    addSkipped('SI-003', 'constraints.antennaKeepouts not provided; antenna keepout clearance check skipped');
-  } else if (!pcbGeometry && !gerberZip) {
-    addSkipped('SI-003', 'neither pcbGeometry nor gerberZip provided; antenna keepout clearance check skipped');
-  } else {
-    const gerberCopper = gerberZip ? extractCopperFromGerberZip(gerberZip) : null;
+  const normalizedKeepouts = keepouts.map((ko, idx) => ({
+    name: ko?.name ?? `antenna_keepout_${idx + 1}`,
+    rect: normalizeRect(ko, `antennaKeepouts[${idx}] keepout`),
+  }));
+  const gerberCopper = gerberZip && normalizedKeepouts.length > 0 ? extractCopperFromGerberZip(gerberZip, st.layerCount) : null;
+  const hasAnyCopperSource = Boolean(
+    traces !== null || planes !== null || pads !== null || vias !== null || (gerberCopper && gerberCopper.length > 0),
+  );
 
-    for (const ko of keepouts) {
-      const name = ko.name ?? 'antenna_keepout';
-      const rect = { minX: Number(ko.minX), minY: Number(ko.minY), maxX: Number(ko.maxX), maxY: Number(ko.maxY) };
+  if (normalizedKeepouts.length === 0) {
+    addSkipped('SI-003', 'constraints.antennaKeepouts not provided; antenna keepout clearance check skipped');
+  } else if (!hasAnyCopperSource) {
+    addSkipped('SI-003', 'no copper geometry (traces/planes/pads/vias) or copper Gerber layers provided; antenna keepout check skipped');
+  } else {
+    for (const { name, rect } of normalizedKeepouts) {
       const offendingLayers = new Set();
       const details = [];
 
-      // Check pcbGeometry traces, planes, and pads across ALL layers
+      // Check pcbGeometry traces, planes, pads, and vias across ALL layers
       if (traces) {
         for (const tr of traces) {
           if (segmentIntersectsRect(tr.x1Mm, tr.y1Mm, tr.x2Mm, tr.y2Mm, rect, (tr.widthMm ?? 0) * 0.5)) {
-            const L = normLayer(tr.layer);
+            const L = normLayer(tr.layer, st.layerCount);
             offendingLayers.add(L);
             details.push(`trace(${tr.net ?? '?'} on ${L})`);
           }
@@ -341,25 +534,26 @@ export function checkBoard({
       }
       if (planes) {
         for (const pl of planes) {
-          const L = normLayer(pl.layer);
+          const L = normLayer(pl.layer, st.layerCount);
+          const voids = Array.isArray(pl.voids) ? pl.voids : [];
           let intrudes = false;
-          if (pl.rect || (pl.minX !== undefined && pl.maxX !== undefined)) {
-            const pr = pl.rect ?? pl;
+          const pr = rectOfShape(pl);
+          if (pr) {
             if (rectsOverlap(pr, rect)) {
-              // Ensure the keepout isn't fully cut out by a void in this plane
-              const voids = Array.isArray(pl.voids) ? pl.voids : [];
-              const fullyVoided = voids.some(
-                v =>
-                  v.minX !== undefined &&
-                  v.minX <= rect.minX &&
-                  v.maxX >= rect.maxX &&
-                  v.minY <= rect.minY &&
-                  v.maxY >= rect.maxY,
-              );
+              const overlap = {
+                minX: Math.max(pr.minX, rect.minX),
+                maxX: Math.min(pr.maxX, rect.maxX),
+                minY: Math.max(pr.minY, rect.minY),
+                maxY: Math.min(pr.maxY, rect.maxY),
+              };
+              const fullyVoided = voids.some(v => shapeCoversRect(v, overlap));
               if (!fullyVoided) intrudes = true;
             }
           } else if (Array.isArray(pl.polygon)) {
-            intrudes = polygonIntersectsRect(pl.polygon, rect);
+            if (polygonIntersectsRect(pl.polygon, rect)) {
+              const fullyVoided = voids.some(v => shapeCoversRect(v, rect));
+              if (!fullyVoided) intrudes = true;
+            }
           }
           if (intrudes) {
             offendingLayers.add(L);
@@ -370,9 +564,18 @@ export function checkBoard({
       if (pads) {
         for (const pad of pads) {
           if (pointInRect(pad.xMm, pad.yMm, rect, pad.radiusMm ?? 0)) {
-            const L = normLayer(pad.layer);
+            const L = normLayer(pad.layer, st.layerCount);
             offendingLayers.add(L);
             details.push(`pad(${pad.ref ?? '?'} on ${L})`);
+          }
+        }
+      }
+      if (vias) {
+        for (const via of vias) {
+          const padR = via.outerDiameterMm != null ? Number(via.outerDiameterMm) * 0.5 : Number(via.radiusMm ?? 0);
+          if (pointInRect(via.xMm, via.yMm, rect, Number.isFinite(padR) ? padR : 0)) {
+            offendingLayers.add(`L1..L${st.layerCount}`);
+            details.push(`via(${via.net ?? '?'} at ${via.xMm},${via.yMm})`);
           }
         }
       }
@@ -389,7 +592,9 @@ export function checkBoard({
           }
           if (!hit) {
             for (const fl of gc.flashes) {
-              if (pointInRect(fl.xMm, fl.yMm, rect, fl.radiusMm)) {
+              const rx = fl.rxMm ?? fl.radiusMm ?? 0;
+              const ry = fl.ryMm ?? fl.radiusMm ?? 0;
+              if (pointInRect(fl.xMm, fl.yMm, rect, rx, ry)) {
                 hit = true;
                 break;
               }
@@ -430,84 +635,107 @@ export function checkBoard({
   } else {
     for (const rule of highSpeedRules) {
       const targetOhm = Number(rule.targetOhm);
-      const tolPct = Number(rule.tolerancePct ?? 10);
+      const tolPct = assertPositive(Number(rule.tolerancePct ?? 10), `constraints.nets tolerancePct`);
       const topology = rule.topology ?? (Array.isArray(rule.nets) && rule.nets.length === 2 ? 'diff_microstrip' : 'microstrip');
+      const isDiff = topology.startsWith('diff');
       const label = rule.name ?? rule.net ?? (Array.isArray(rule.nets) ? rule.nets.join('/') : 'unnamed');
 
-      // Width/spacing from rule directly OR extracted from matching pcbGeometry.traces
-      let widthMm = rule.widthMm != null ? Number(rule.widthMm) : null;
-      let spacingMm = rule.spacingMm != null ? Number(rule.spacingMm) : null;
-      if (widthMm == null && traces) {
+      // Collect candidate widths: explicit rule.widthMm OR every distinct segment width in pcbGeometry.traces
+      const widthsToCheck = [];
+      if (rule.widthMm != null) {
+        widthsToCheck.push(assertPositive(Number(rule.widthMm), `constraints.nets[${label}].widthMm`));
+      } else if (traces && tracesHaveNets) {
         const targetNets = rule.net ? [rule.net] : Array.isArray(rule.nets) ? rule.nets : [];
-        const matched = traces.filter(t => targetNets.includes(t.net) && Number.isFinite(Number(t.widthMm)));
-        if (matched.length > 0) widthMm = Number(matched[0].widthMm);
+        const seen = new Set();
+        for (const tr of traces) {
+          if (!targetNets.includes(tr.net) || tr.widthMm == null) continue;
+          const w = Number(tr.widthMm);
+          if (!Number.isFinite(w) || w <= 0) continue;
+          const k = w.toFixed(5);
+          if (!seen.has(k)) {
+            seen.add(k);
+            widthsToCheck.push(w);
+          }
+        }
       }
 
-      if (widthMm == null || !Number.isFinite(targetOhm)) {
-        addSkipped(`SI-004:${label}`, `missing trace widthMm or targetOhm for ${label}`);
+      const spacingMm = rule.spacingMm != null ? Number(rule.spacingMm) : null;
+      if (widthsToCheck.length === 0 || !Number.isFinite(targetOhm) || targetOhm <= 0) {
+        addSkipped(`SI-004:${label}`, `missing trace widthMm or positive targetOhm for ${label}`);
+        continue;
+      }
+      if (isDiff && (spacingMm == null || !Number.isFinite(spacingMm) || spacingMm <= 0)) {
+        addSkipped(`SI-004:${label}`, `missing differential spacingMm for ${label}`);
         continue;
       }
 
-      const solved = solveImpedance({
-        stackupId: st.id,
-        stackup: customStackup,
-        topology,
-        widthMm,
-        spacingMm: spacingMm ?? 0.127,
-        gapMm: rule.gapMm ?? 0.15,
-        mode,
-      });
-      const actualOhm = topology.startsWith('diff') ? solved.zDiffOhm : solved.z0Ohm;
-      const errPct = ((actualOhm - targetOhm) / targetOhm) * 100;
-      impedanceEvaluations.push({
-        label,
-        topology,
-        targetOhm,
-        tolerancePct: tolPct,
-        actualOhm,
-        errorPct: Number(errPct.toFixed(2)),
-        widthMm: solved.widthMm,
-        widthMil: solved.widthMil,
-        spacingMm: solved.spacingMm ?? null,
-        grid: solved.grid,
-        pass: Math.abs(errPct) <= tolPct,
-        evidenceSource: 'tool',
-      });
+      const calPct = Number(rule.calibrationOffsetPct ?? constraints.calibrationOffsetPct ?? 0);
+      const smEnabled = rule.solderMaskEnabled ?? true;
+      for (const widthMm of widthsToCheck) {
+        const solved = solveMemo({
+          topology,
+          widthMm,
+          spacingMm: spacingMm ?? 0.127,
+          gapMm: rule.gapMm ?? 0.15,
+          solderMaskEnabled: smEnabled,
+          calibrationOffsetPct: calPct,
+          mode,
+        });
+        const actualOhm = isDiff ? solved.zDiffOhm : solved.z0Ohm;
+        const errPct = ((actualOhm - targetOhm) / targetOhm) * 100;
+        const segLabel = widthsToCheck.length > 1 ? `${label} (W=${solved.widthMil} mil)` : label;
+        impedanceEvaluations.push({
+          label: segLabel,
+          topology,
+          targetOhm,
+          tolerancePct: tolPct,
+          actualOhm,
+          errorPct: Number(errPct.toFixed(2)),
+          widthMm: solved.widthMm,
+          widthMil: solved.widthMil,
+          spacingMm: solved.spacingMm ?? null,
+          grid: solved.grid,
+          pass: Math.abs(errPct) <= tolPct,
+          evidenceSource: 'tool',
+        });
 
-      if (Math.abs(errPct) > tolPct) {
-        addFinding(
-          'SI-004',
-          'P0',
-          'Trace impedance out of tolerance',
-          `${label} (${topology}, W=${solved.widthMil} mil${solved.spacingMil ? `, S=${solved.spacingMil} mil` : ''}) computes to ${actualOhm} Ω on ${st.id} vs target ${targetOhm} Ω (${errPct >= 0 ? '+' : ''}${errPct.toFixed(1)}%, limit ±${tolPct}%).`,
-          `Adjust trace width/spacing using imp_solve on ${st.id} to stay within ±${tolPct}% of ${targetOhm} Ω.`,
-          { label, topology, actualOhm, targetOhm, errorPct: Number(errPct.toFixed(2)) },
-        );
+        if (Math.abs(errPct) > tolPct) {
+          addFinding(
+            'SI-004',
+            'P0',
+            'Trace impedance out of tolerance',
+            `${segLabel} (${topology}, W=${solved.widthMil} mil${solved.spacingMil ? `, S=${solved.spacingMil} mil` : ''}) computes to ${actualOhm} Ω on ${st.id} vs target ${targetOhm} Ω (${errPct >= 0 ? '+' : ''}${errPct.toFixed(1)}%, limit ±${tolPct}%).`,
+            `Adjust trace width/spacing using imp_solve on ${st.id} to stay within ±${tolPct}% of ${targetOhm} Ω.`,
+            { label: segLabel, topology, actualOhm, targetOhm, errorPct: Number(errPct.toFixed(2)) },
+          );
+        }
       }
     }
   }
 
   // --- SI-005: Fab TDR coupon measurement calibration (evidenceSource: "measurement") ---
   if (Array.isArray(measuredCoupons) && measuredCoupons.length > 0) {
-    for (const c of measuredCoupons) {
-      const topology = c.topology ?? 'microstrip';
-      const solved = solveImpedance({
-        stackupId: st.id,
-        stackup: customStackup,
+    for (let idx = 0; idx < measuredCoupons.length; idx++) {
+      const c = measuredCoupons[idx];
+      const couponId = c?.id ?? `coupon_${idx + 1}`;
+      const topology = c?.topology ?? 'microstrip';
+      const measuredOhm = assertPositive(Number(c?.measuredOhm), `measuredCoupons[${couponId}].measuredOhm`);
+      const tolPct = assertPositive(Number(c?.tolerancePct ?? 10), `measuredCoupons[${couponId}].tolerancePct`);
+      const solved = solveMemo({
         topology,
-        widthMm: Number(c.widthMm),
-        spacingMm: Number(c.spacingMm ?? 0.127),
+        widthMm: assertPositive(Number(c?.widthMm), `measuredCoupons[${couponId}].widthMm`),
+        spacingMm: Number(c?.spacingMm ?? 0.127),
+        gapMm: Number(c?.gapMm ?? 0.15),
+        solderMaskEnabled: c?.solderMaskEnabled ?? true,
         mode,
       });
       const predictedOhm = topology.startsWith('diff') ? solved.zDiffOhm : solved.z0Ohm;
-      const measuredOhm = Number(c.measuredOhm);
-      const targetOhm = Number(c.targetOhm ?? predictedOhm);
-      const tolPct = Number(c.tolerancePct ?? 10);
+      const targetOhm = c?.targetOhm != null ? assertPositive(Number(c.targetOhm), `measuredCoupons[${couponId}].targetOhm`) : predictedOhm;
       const modelDeltaPct = ((measuredOhm - predictedOhm) / predictedOhm) * 100;
       const specDeltaPct = ((measuredOhm - targetOhm) / targetOhm) * 100;
 
       couponCalibrations.push({
-        id: c.id ?? 'coupon',
+        id: couponId,
         topology,
         predictedOhm,
         measuredOhm,
@@ -522,9 +750,9 @@ export function checkBoard({
           'SI-005',
           Math.abs(specDeltaPct) > tolPct ? 'P0' : 'P1',
           'TDR coupon measurement deviates beyond tolerance',
-          `Fab TDR coupon "${c.id ?? 'coupon'}" measured ${measuredOhm} Ω vs 2D FVM ${predictedOhm} Ω (${modelDeltaPct >= 0 ? '+' : ''}${modelDeltaPct.toFixed(2)}%) and target ${targetOhm} Ω (${specDeltaPct >= 0 ? '+' : ''}${specDeltaPct.toFixed(2)}%).`,
+          `Fab TDR coupon "${couponId}" measured ${measuredOhm} Ω vs 2D FVM ${predictedOhm} Ω (${modelDeltaPct >= 0 ? '+' : ''}${modelDeltaPct.toFixed(2)}%) and target ${targetOhm} Ω (${specDeltaPct >= 0 ? '+' : ''}${specDeltaPct.toFixed(2)}%).`,
           'Apply the measured calibration offset in imp_solve and confirm press lamination thickness with the fab.',
-          { evidenceSource: 'measurement', couponId: c.id ?? 'coupon', measuredOhm, predictedOhm },
+          { evidenceSource: 'measurement', couponId, measuredOhm, predictedOhm },
         );
       }
     }

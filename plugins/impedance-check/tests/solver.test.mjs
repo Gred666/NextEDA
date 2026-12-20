@@ -103,3 +103,65 @@ test('stripline, diff_stripline, cpwg sanity and secant trace-width synthesis', 
   assert.ok(Math.abs(syn.zDiffOhm - 90) <= 0.5, `synthesized Zdiff=${syn.zDiffOhm}`);
   assert.ok(syn.widthMil > 4.0 && syn.widthMil < 5.5, `synthesized widthMil=${syn.widthMil}`);
 });
+
+test('resolveStackup rejects prototype keys and malformed custom stackups, preserves upperDielectricMm', () => {
+  for (const badId of ['toString', 'constructor', '__proto__', 'valueOf']) {
+    assert.throws(() => resolveStackup(badId), /unknown stackupId/);
+  }
+  assert.throws(() => resolveStackup(null, []), /custom stackup/);
+  assert.throws(
+    () => resolveStackup(null, { pressedDielectricMm: 0.1, prepregDk: 4.1, outerCopperMm: 0 }),
+    /outerCopperMm/,
+  );
+  assert.throws(
+    () => resolveStackup(null, { pressedDielectricMm: 0.1, prepregDk: 4.1, etchFactorMm: -0.01 }),
+    /etchFactorMm/,
+  );
+  assert.throws(
+    () => resolveStackup(null, { pressedDielectricMm: 0.1, prepregDk: 4.1, solderMask: { erMask: 0.5 } }),
+    /erMask/,
+  );
+  const asym = resolveStackup(null, { pressedDielectricMm: 0.1, prepregDk: 4.1, upperDielectricMm: 0.2 });
+  assert.equal(asym.upperDielectricMm, 0.2);
+});
+
+test('solveImpedance validates topology, mode, calibrationOffsetPct, and extreme geometry bounds', () => {
+  assert.throws(() => solveImpedance({ topology: 'bogus', widthMm: 0.14 }), /unsupported topology/);
+  assert.throws(() => solveImpedance({ topology: 'microstrip', widthMm: 0.14, mode: 'ultra' }), /mode/);
+  assert.throws(
+    () => solveImpedance({ topology: 'microstrip', widthMm: 0.14, calibrationOffsetPct: -120 }),
+    /calibrationOffsetPct/,
+  );
+  assert.throws(
+    () => solveImpedance({ topology: 'microstrip', widthMm: 0.14, calibrationOffsetPct: Number.NaN }),
+    /calibrationOffsetPct/,
+  );
+  assert.throws(() => solveImpedance({ topology: 'microstrip', widthMm: 100 }), /widthMm/);
+});
+
+test('closedFormEstimate stripline stays positive and close to 2D FVM on wide traces', () => {
+  const st = resolveStackup('JLC04161H-3313');
+  const cf = closedFormEstimate({ topology: 'stripline', widthMm: 0.5, stackup: st });
+  const fvm = solveImpedance({ stackupId: 'JLC04161H-3313', topology: 'stripline', widthMm: 0.5 });
+  assert.ok(cf.z0Ohm > 0, `expected positive closed-form stripline Z0, got ${cf.z0Ohm}`);
+  const diffPct = Math.abs((cf.z0Ohm - fvm.z0Ohm) / fvm.z0Ohm) * 100;
+  assert.ok(diffPct <= 5.0, `closed-form ${cf.z0Ohm} vs 2D FVM ${fvm.z0Ohm} (${diffPct.toFixed(2)}%)`);
+});
+
+test('synthesizeWidth converges on wide 2-layer stackup (>2mm) and flags unreachable targets', () => {
+  const wide = synthesizeWidth({
+    stackup: { pressedDielectricMm: 1.55, prepregDk: 4.5 },
+    topology: 'microstrip',
+    targetOhm: 50,
+  });
+  assert.equal(wide.converged, true, JSON.stringify(wide));
+  assert.ok(Math.abs(wide.z0Ohm - 50) <= 0.5, `2-layer 50 Ohm synthesis got ${wide.z0Ohm} Ohm at W=${wide.widthMm} mm`);
+  assert.ok(wide.widthMm > 2.0 && wide.widthMm < 4.0, `expected ~2.7-3.0mm width, got ${wide.widthMm}`);
+
+  const impossible = synthesizeWidth({
+    stackupId: 'JLC04161H-3313',
+    topology: 'microstrip',
+    targetOhm: 195,
+  });
+  assert.equal(impossible.converged, false);
+});

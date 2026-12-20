@@ -87,7 +87,10 @@ function startServer(box) {
       child.on('exit', resolve);
       child.stdin.end();
     });
-  return { request, call, close };
+  const sendRaw = line => {
+    child.stdin.write(`${line}\n`);
+  };
+  return { request, call, close, sendRaw };
 }
 
 test('speaks MCP and exposes imp_solve and imp_check_board as strict read-only tools', options, async () => {
@@ -202,6 +205,42 @@ test('host --permission grants deny project/plugin writes, outside reads, child 
     if (NETWORK_DENIED) assert.equal(res.network, 'ERR_ACCESS_DENIED');
     else t.diagnostic(`Node ${process.versions.node} does not block network under --permission: ${res.network}`);
   } finally {
+    box.cleanup();
+  }
+});
+
+test('MCP server handles non-object JSON-RPC frames, invalid file-loaded JSON types, and unwritable runDir', options, async () => {
+  const box = createSandbox();
+  const emptyRoDir = path.join(box.project, 'empty-ro');
+  const cleanRun = path.join(box.runs, 'clean-err');
+  fs.mkdirSync(emptyRoDir);
+  fs.mkdirSync(cleanRun);
+  fs.writeFileSync(path.join(box.project, 'bad-constraints.json'), '[]', 'utf8');
+  const server = startServer(box);
+  try {
+    // Non-object JSON-RPC frames must NOT crash the server
+    server.sendRaw('null');
+    server.sendRaw('42');
+    server.sendRaw('[1, 2]');
+    const pong = await server.request('ping', {});
+    assert.deepEqual(pong.result, {});
+
+    // File-loaded JSON array passed for object-only constraints must return clean ToolError
+    const badFile = await server.call(
+      'imp_check_board',
+      { constraints: path.join(box.project, 'bad-constraints.json') },
+      cleanRun,
+    );
+    assert.equal(badFile.isError, true);
+    assert.match(badFile.content[0].text, /constraints must be a JSON object/i);
+    assert.deepEqual(fs.readdirSync(cleanRun), []);
+
+    // Empty readable-only directory passed as runDir must fail cleanly with access denied
+    const roRun = await server.call('imp_solve', { topology: 'microstrip', widthMm: 0.14 }, emptyRoDir);
+    assert.equal(roRun.isError, true);
+    assert.match(roRun.content[0].text, /not writable|ERR_ACCESS_DENIED/i);
+  } finally {
+    await server.close();
     box.cleanup();
   }
 });

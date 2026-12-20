@@ -103,13 +103,33 @@ function runDirOf(meta) {
   try {
     stat = fs.lstatSync(dir);
   } catch (err) {
+    if (err.code === 'ERR_ACCESS_DENIED') {
+      throw new ToolError(`run directory ${dir} is not accessible under plugin permissions (ERR_ACCESS_DENIED)`);
+    }
     throw new ToolError(`run directory ${dir}: ${err.code || err.message}`);
   }
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
     throw new ToolError(`run directory ${dir} is not a regular directory`);
   }
-  if (fs.readdirSync(dir).length > 0) throw new ToolError(`run directory ${dir} is not empty`);
+  let entries;
+  try {
+    entries = fs.readdirSync(dir);
+  } catch (err) {
+    throw new ToolError(`run directory ${dir}: ${err.code || err.message}`);
+  }
+  if (entries.length > 0) throw new ToolError(`run directory ${dir} is not empty`);
   return dir;
+}
+
+function writeReportsSafe(fn, runDir, payload) {
+  try {
+    return fn(runDir, payload);
+  } catch (err) {
+    if (err.code === 'ERR_ACCESS_DENIED' || err.code === 'EACCES' || err.code === 'EROFS') {
+      throw new ToolError(`run directory ${runDir} is not writable (${err.code})`);
+    }
+    throw err;
+  }
 }
 
 function requireFile(value, key) {
@@ -130,24 +150,37 @@ function requireFile(value, key) {
   return value;
 }
 
+function assertJsonShape(parsed, key, allowArray) {
+  if (allowArray) {
+    if (!Array.isArray(parsed)) throw new ToolError(`${key} must be a JSON array`);
+  } else if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new ToolError(`${key} must be a JSON object`);
+  }
+  return parsed;
+}
+
 function loadJsonOrInline(value, key, { allowArray = false, required = false } = {}) {
   if (value === undefined) {
     if (required) throw new ToolError(`${key} is required`);
     return null;
   }
   if (typeof value === 'object' && value !== null) {
-    if (Array.isArray(value) && !allowArray) throw new ToolError(`${key} must be a JSON object`);
-    return value;
+    return assertJsonShape(value, key, allowArray);
+  }
+  if (typeof value !== 'string') {
+    throw new ToolError(`${key} must be a JSON ${allowArray ? 'array' : 'object'} or an absolute file path`);
   }
   const fp = requireFile(value, key);
+  let parsed;
   try {
-    return JSON.parse(fs.readFileSync(fp, 'utf8'));
+    parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
   } catch (err) {
     if (err.code === 'ERR_ACCESS_DENIED') {
       throw new ToolError(`${key} ${fp} is outside what this plugin may read`);
     }
     throw new ToolError(`failed to parse ${key} JSON: ${err.message}`);
   }
+  return assertJsonShape(parsed, key, allowArray);
 }
 
 function handleSolve(args, meta) {
@@ -185,7 +218,7 @@ function handleSolve(args, meta) {
           calibrationOffsetPct: args.calibrationOffsetPct ?? 0,
         });
 
-  const files = writeSolveReports(runDir, res);
+  const files = writeReportsSafe(writeSolveReports, runDir, res);
   return { ...res, files, pathsRelativeToRunDir: true };
 }
 
@@ -207,7 +240,7 @@ function handleCheckBoard(args, meta) {
     measuredCoupons,
     mode: args.mode ?? 'fast',
   });
-  const files = writeBoardReports(runDir, res);
+  const files = writeReportsSafe(writeBoardReports, runDir, res);
   return {
     status: res.status,
     stackupId: res.stackupId,
@@ -270,6 +303,14 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } });
     return;
   }
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+    send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'invalid request' } });
+    return;
+  }
   if (msg.id === undefined || msg.id === null) return;
+  if (typeof msg.method !== 'string') {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32600, message: 'invalid request: method must be a string' } });
+    return;
+  }
   queue = queue.then(() => handle(msg)).catch(err => toStderr(err));
 });

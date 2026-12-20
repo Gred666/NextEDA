@@ -12,36 +12,93 @@ const EPS0 = 8.8541878128e-12; // F/m
 const C0 = 299792458; // m/s
 
 export const MIL_TO_MM = 0.0254;
+const VALID_TOPOLOGIES = new Set(['microstrip', 'diff_microstrip', 'stripline', 'diff_stripline', 'cpwg']);
+const VALID_MODES = new Set(['fast', 'signoff']);
+
+function assertFiniteRange(val, name, min, max, { minInclusive = true } = {}) {
+  const okMin = minInclusive ? val >= min : val > min;
+  if (typeof val !== 'number' || !Number.isFinite(val) || !okMin || val > max) {
+    const cmp = minInclusive ? `[${min}, ${max}]` : `(${min}, ${max}]`;
+    throw new Error(`${name} must be a finite number in ${cmp}`);
+  }
+}
 
 /** Resolve a stackup by ID or validate a custom stackup object. */
 export function resolveStackup(stackupId, customStackup = null) {
   const common = STACKUP_DATA.common;
-  if (customStackup && typeof customStackup === 'object') {
+  if (customStackup != null) {
+    if (typeof customStackup !== 'object' || Array.isArray(customStackup)) {
+      throw new Error('custom stackup must be a plain JSON object');
+    }
     const h = Number(customStackup.pressedDielectricMm ?? customStackup.dielectricMm);
     const er = Number(customStackup.prepregDk ?? customStackup.er);
-    if (!Number.isFinite(h) || h <= 0) throw new Error('custom stackup requires positive pressedDielectricMm');
-    if (!Number.isFinite(er) || er < 1) throw new Error('custom stackup requires prepregDk >= 1');
-    const sm = { ...common.solderMask, ...(customStackup.solderMask ?? {}) };
+    assertFiniteRange(h, 'custom stackup pressedDielectricMm', 0.01, 10);
+    assertFiniteRange(er, 'custom stackup prepregDk', 1, 50);
+
+    const layerCount = customStackup.layerCount == null ? 4 : Number(customStackup.layerCount);
+    if (!Number.isInteger(layerCount) || layerCount < 1 || layerCount > 32) {
+      throw new Error('custom stackup layerCount must be an integer between 1 and 32');
+    }
+    const layerRoles = customStackup.layerRoles ?? ['signal', 'gnd_plane', 'gnd_plane', 'signal'];
+    if (!Array.isArray(layerRoles) || !layerRoles.every(r => typeof r === 'string')) {
+      throw new Error('custom stackup layerRoles must be an array of strings');
+    }
+    const outerCopperMm = Number(customStackup.outerCopperMm ?? common.outerCopperMm);
+    const innerCopperMm = Number(customStackup.innerCopperMm ?? common.innerCopperMm);
+    const etchFactorMm = Number(customStackup.etchFactorMm ?? common.etchFactorMm);
+    const coreThicknessMm = Number(customStackup.coreThicknessMm ?? 1.2);
+    const coreDk = Number(customStackup.coreDk ?? er);
+    const nominalPrepregSheetMm = Number(customStackup.nominalPrepregSheetMm ?? h);
+    assertFiniteRange(outerCopperMm, 'custom stackup outerCopperMm', 0.001, 1.0);
+    assertFiniteRange(innerCopperMm, 'custom stackup innerCopperMm', 0.001, 1.0);
+    assertFiniteRange(etchFactorMm, 'custom stackup etchFactorMm', 0, 0.5);
+    assertFiniteRange(coreThicknessMm, 'custom stackup coreThicknessMm', 0.01, 20);
+    assertFiniteRange(coreDk, 'custom stackup coreDk', 1, 50);
+    assertFiniteRange(nominalPrepregSheetMm, 'custom stackup nominalPrepregSheetMm', 0.01, 10);
+
+    let upperDielectricMm;
+    if (customStackup.upperDielectricMm != null) {
+      upperDielectricMm = Number(customStackup.upperDielectricMm);
+      assertFiniteRange(upperDielectricMm, 'custom stackup upperDielectricMm', 0.01, 10);
+    }
+
+    if (customStackup.solderMask != null && (typeof customStackup.solderMask !== 'object' || Array.isArray(customStackup.solderMask))) {
+      throw new Error('custom stackup solderMask must be a plain object');
+    }
+    const smRaw = { ...common.solderMask, ...(customStackup.solderMask ?? {}) };
+    const sm = {
+      ...smRaw,
+      c1Mm: Number(smRaw.c1Mm),
+      c2Mm: Number(smRaw.c2Mm),
+      c3Mm: Number(smRaw.c3Mm),
+      erMask: Number(smRaw.erMask),
+    };
+    assertFiniteRange(sm.c1Mm, 'custom stackup solderMask.c1Mm', 0, 1.0);
+    assertFiniteRange(sm.c2Mm, 'custom stackup solderMask.c2Mm', 0, 1.0);
+    assertFiniteRange(sm.c3Mm, 'custom stackup solderMask.c3Mm', 0, 1.0);
+    assertFiniteRange(sm.erMask, 'custom stackup solderMask.erMask', 1, 50);
+
     return {
       id: String(customStackup.id ?? 'custom'),
-      layerCount: Number(customStackup.layerCount ?? 4),
-      layerRoles: customStackup.layerRoles ?? ['signal', 'gnd_plane', 'gnd_plane', 'signal'],
+      layerCount,
+      layerRoles,
       pressedDielectricMm: h,
-      nominalPrepregSheetMm: Number(customStackup.nominalPrepregSheetMm ?? h),
+      ...(upperDielectricMm !== undefined ? { upperDielectricMm } : {}),
+      nominalPrepregSheetMm,
       prepregDk: er,
-      coreThicknessMm: Number(customStackup.coreThicknessMm ?? 1.2),
-      coreDk: Number(customStackup.coreDk ?? er),
-      outerCopperMm: Number(customStackup.outerCopperMm ?? common.outerCopperMm),
-      innerCopperMm: Number(customStackup.innerCopperMm ?? common.innerCopperMm),
-      etchFactorMm: Number(customStackup.etchFactorMm ?? common.etchFactorMm),
+      coreThicknessMm,
+      coreDk,
+      outerCopperMm,
+      innerCopperMm,
+      etchFactorMm,
       solderMask: sm,
       snapshotDate: String(customStackup.snapshotDate ?? STACKUP_DATA.snapshotDate),
     };
   }
-  const preset = STACKUP_DATA.stackups[stackupId];
-  if (!preset) {
-    throw new Error(`unknown stackupId "${stackupId}"; available: ${Object.keys(STACKUP_DATA.stackups).join(', ')}`);
+  if (typeof stackupId !== 'string' || !Object.hasOwn(STACKUP_DATA.stackups, stackupId)) {
+    throw new Error(`unknown stackupId "${String(stackupId)}"; available: ${Object.keys(STACKUP_DATA.stackups).join(', ')}`);
   }
+  const preset = STACKUP_DATA.stackups[stackupId];
   return {
     ...preset,
     outerCopperMm: common.outerCopperMm,
@@ -90,13 +147,28 @@ export function closedFormEstimate({ topology, widthMm, spacingMm = 0.127, gapMm
     };
   }
   if (topology === 'stripline' || topology === 'diff_stripline') {
-    const b = 2 * h + t;
-    const z0 = (60 / Math.sqrt(er)) * Math.log((4 * b) / (0.67 * Math.PI * (0.8 * wAvg + t)));
+    const h2 = stackup.upperDielectricMm ?? h;
+    const b = h + t + h2;
+    const x = Math.min(0.95, t / b);
+    const wOverBmT = wAvg / Math.max(1e-6, b - t);
+    let z0;
+    if (wOverBmT >= 0.35) {
+      // Cohn wide-trace stripline formula (always positive for all w/b > 0)
+      const inv = 1 / (1 - x);
+      const cf = (2 / Math.PI) * (inv * Math.log(inv + 1) - (inv - 1) * Math.log(Math.max(1e-12, inv * inv - 1)));
+      z0 = (376.730313668 / (4 * Math.sqrt(er))) / (wOverBmT + cf);
+    } else {
+      // Cohn narrow-trace equivalent wire diameter formula
+      const d0 =
+        (wAvg / 2) *
+        (1 + (t / (Math.PI * wAvg)) * (1 + Math.log((4 * Math.PI * wAvg) / Math.max(1e-9, t))) + 0.551 * (t / wAvg) * (t / wAvg));
+      z0 = (60 / Math.sqrt(er)) * Math.log(Math.max(1.05, (4 * b) / (Math.PI * d0)));
+    }
     if (topology === 'stripline') {
-      return { z0Ohm: Number(z0.toFixed(2)), erEff: er, model: 'IPC-2141A symmetric stripline' };
+      return { z0Ohm: Number(z0.toFixed(2)), erEff: er, model: 'Cohn symmetric stripline' };
     }
     const zDiff = 2 * z0 * (1 - 0.347 * Math.exp(-2.9 * (spacingMm / b)));
-    return { zDiffOhm: Number(zDiff.toFixed(2)), zOddOhm: Number((zDiff / 2).toFixed(2)), erEff: er, model: 'IPC-2141A edge-coupled stripline' };
+    return { zDiffOhm: Number(zDiff.toFixed(2)), zOddOhm: Number((zDiff / 2).toFixed(2)), erEff: er, model: 'Cohn edge-coupled stripline' };
   }
   if (topology === 'cpwg') {
     // Grounded CPW rough closed-form using parallel microstrip + coplanar shunt
@@ -185,12 +257,12 @@ function solveHalfDomainCapacitance({ xs, ys, isDirichlet, dirichletVal, cellEps
     }
   }
 
-  // Precompute 5-point FVM stencil weights for each interior/Neumann node
+  // Precompute normalized 5-point FVM stencil weights (already divided by diag)
   const wW = new Float64Array(total);
   const wE = new Float64Array(total);
   const wS = new Float64Array(total);
   const wN = new Float64Array(total);
-  const invD = new Float64Array(total);
+  const active = new Uint8Array(total);
 
   const cxCount = nx - 1;
   const getCellEps = (ci, cj) => cellEps[cj * cxCount + ci];
@@ -233,14 +305,14 @@ function solveHalfDomainCapacitance({ xs, ys, isDirichlet, dirichletVal, cellEps
       }
 
       // On x = 0 Neumann symmetry plane, aw is 0 automatically (zero normal flux!)
-      void leftSymmetry;
       const diag = aw + ae + as + an;
       if (diag > 0) {
-        wW[idx] = aw;
-        wE[idx] = ae;
-        wS[idx] = as;
-        wN[idx] = an;
-        invD[idx] = 1 / diag;
+        const inv = 1 / diag;
+        wW[idx] = aw * inv;
+        wE[idx] = ae * inv;
+        wS[idx] = as * inv;
+        wN[idx] = an * inv;
+        active[idx] = 1;
       }
     }
   }
@@ -248,29 +320,37 @@ function solveHalfDomainCapacitance({ xs, ys, isDirichlet, dirichletVal, cellEps
   // Optimal SOR relaxation factor for (nx, ny) grid
   const rho = 0.5 * (Math.cos(Math.PI / nx) + Math.cos(Math.PI / ny));
   const omega = Math.min(1.92, 2 / (1 + Math.sqrt(Math.max(1e-6, 1 - rho * rho))));
-  const maxIter = 1200;
+  const maxIter = 2500;
   const tol = 2e-6;
+  const neumannLeft = leftSymmetry === 'neumann';
   let iterations = 0;
 
   for (let iter = 0; iter < maxIter; iter++) {
     iterations = iter + 1;
     let maxDelta = 0;
-    // Red-Black Gauss-Seidel SOR sweep
+    // Red-Black Gauss-Seidel SOR sweep: j=0, j=ny-1, i=nx-1 are always Dirichlet
     for (let parity = 0; parity < 2; parity++) {
-      for (let j = 0; j < ny; j++) {
+      for (let j = 1; j < ny - 1; j++) {
         const rowOff = j * nx;
-        const iStart = (j + parity) & 1;
-        for (let i = iStart; i < nx; i += 2) {
+        let iStart = (j + parity) & 1;
+        if (iStart === 0) {
+          if (neumannLeft && active[rowOff]) {
+            const sum = wE[rowOff] * V[rowOff + 1] + wS[rowOff] * V[rowOff - nx] + wN[rowOff] * V[rowOff + nx];
+            const vOld = V[rowOff];
+            const vNew = vOld + omega * (sum - vOld);
+            const diff = Math.abs(vNew - vOld);
+            if (diff > maxDelta) maxDelta = diff;
+            V[rowOff] = vNew;
+          }
+          iStart = 2;
+        }
+        for (let i = iStart; i < nx - 1; i += 2) {
           const idx = rowOff + i;
-          const inv = invD[idx];
-          if (inv === 0) continue;
-          let sum = 0;
-          if (i > 0) sum += wW[idx] * V[idx - 1];
-          if (i < nx - 1) sum += wE[idx] * V[idx + 1];
-          if (j > 0) sum += wS[idx] * V[idx - nx];
-          if (j < ny - 1) sum += wN[idx] * V[idx + nx];
-          const vNew = V[idx] + omega * (sum * inv - V[idx]);
-          const diff = Math.abs(vNew - V[idx]);
+          if (!active[idx]) continue;
+          const sum = wW[idx] * V[idx - 1] + wE[idx] * V[idx + 1] + wS[idx] * V[idx - nx] + wN[idx] * V[idx + nx];
+          const vOld = V[idx];
+          const vNew = vOld + omega * (sum - vOld);
+          const diff = Math.abs(vNew - vOld);
           if (diff > maxDelta) maxDelta = diff;
           V[idx] = vNew;
         }
@@ -324,25 +404,38 @@ export function solveImpedance({
   mode = 'fast',
   calibrationOffsetPct = 0,
 }) {
-  if (!Number.isFinite(widthMm) || widthMm <= 0.01) {
-    throw new Error('widthMm must be a positive number > 0.01 mm');
+  if (!VALID_TOPOLOGIES.has(topology)) {
+    throw new Error(`unsupported topology "${String(topology)}"`);
   }
+  if (!VALID_MODES.has(mode)) {
+    throw new Error(`unsupported mode "${String(mode)}"; expected "fast" or "signoff"`);
+  }
+  if (typeof solderMaskEnabled !== 'boolean') {
+    throw new Error('solderMaskEnabled must be a boolean');
+  }
+  assertFiniteRange(calibrationOffsetPct, 'calibrationOffsetPct', -50, 100);
+  assertFiniteRange(widthMm, 'widthMm', 0.01, 25, { minInclusive: false });
   const st = resolveStackup(stackupId, customStackup);
-  const fineStep = mode === 'signoff' ? 0.005 : 0.008;
+  const baseFineStep = mode === 'signoff' ? 0.005 : 0.008;
 
   const isDiff = topology === 'diff_microstrip' || topology === 'diff_stripline';
   const isStrip = topology === 'stripline' || topology === 'diff_stripline';
   const isCpwg = topology === 'cpwg';
 
-  if (isDiff && (!Number.isFinite(spacingMm) || spacingMm <= 0.01)) {
-    throw new Error('spacingMm must be positive for differential topologies');
+  if (isDiff) {
+    assertFiniteRange(spacingMm, 'spacingMm', 0.01, 25, { minInclusive: false });
   }
-  if (isCpwg && (!Number.isFinite(gapMm) || gapMm <= 0.01)) {
-    throw new Error('gapMm must be positive for cpwg topology');
+  if (isCpwg) {
+    assertFiniteRange(gapMm, 'gapMm', 0.01, 25, { minInclusive: false });
   }
 
   const h = st.pressedDielectricMm;
   const t = isStrip ? st.innerCopperMm : st.outerCopperMm;
+  // Scale fine step smoothly on thick/wide boards (e.g. 2-layer 1.6mm) while staying exact on 4-layer JLCPCB stackups
+  const div = mode === 'signoff' ? 60 : 40;
+  const xFineStep = Math.min(0.05, Math.max(baseFineStep, Math.min(widthMm, h) / div));
+  const yFineStep = Math.min(Math.max(baseFineStep, t / 2), Math.max(baseFineStep, h / div));
+  const fineStep = baseFineStep;
   const erSub = isStrip ? st.coreDk : st.prepregDk;
   const etch = st.etchFactorMm;
   const wBot = widthMm;
@@ -388,8 +481,8 @@ export function solveImpedance({
   const yFineMin = Math.max(0, h - Math.min(h * 0.5, 0.06));
   const yFineMax = Math.min(yMax, h + t + (useSm ? Math.max(c1, c2) + 0.04 : 0.06));
 
-  const xs = buildGradedAxis(xAnchors, xFineMin, xFineMax, fineStep, xMax);
-  const ys = buildGradedAxis(yAnchors, yFineMin, yFineMax, fineStep, yMax);
+  const xs = buildGradedAxis(xAnchors, xFineMin, xFineMax, xFineStep, xMax);
+  const ys = buildGradedAxis(yAnchors, yFineMin, yFineMax, yFineStep, yMax);
 
   const nx = xs.length;
   const ny = ys.length;
@@ -558,7 +651,7 @@ export function solveImpedance({
   };
 }
 
-/** Synthesize trace width (mm) to hit targetOhm using closed-form seed + bounded secant method. */
+/** Synthesize trace width (mm) to hit targetOhm using closed-form seed + bracketed secant method. */
 export function synthesizeWidth({
   stackupId = 'JLC04161H-3313',
   stackup: customStackup = null,
@@ -570,11 +663,29 @@ export function synthesizeWidth({
   mode = 'fast',
   calibrationOffsetPct = 0,
 }) {
+  if (!VALID_TOPOLOGIES.has(topology)) {
+    throw new Error(`unsupported topology "${String(topology)}"`);
+  }
+  if (!VALID_MODES.has(mode)) {
+    throw new Error(`unsupported mode "${String(mode)}"; expected "fast" or "signoff"`);
+  }
+  if (typeof solderMaskEnabled !== 'boolean') {
+    throw new Error('solderMaskEnabled must be a boolean');
+  }
+  assertFiniteRange(calibrationOffsetPct, 'calibrationOffsetPct', -50, 100);
   if (!Number.isFinite(targetOhm) || targetOhm < 15 || targetOhm > 200) {
     throw new Error('targetOhm must be between 15 and 200 Ohm');
   }
   const st = resolveStackup(stackupId, customStackup);
   const isDiff = topology === 'diff_microstrip' || topology === 'diff_stripline';
+  const isCpwg = topology === 'cpwg';
+  if (isDiff) assertFiniteRange(spacingMm, 'spacingMm', 0.01, 25, { minInclusive: false });
+  if (isCpwg) assertFiniteRange(gapMm, 'gapMm', 0.01, 25, { minInclusive: false });
+
+  const minW = 0.03;
+  const maxW = Math.min(15.0, Math.max(2.5, 6 * st.pressedDielectricMm));
+  const scale = 1 + calibrationOffsetPct / 100;
+
   const evalZ = w => {
     const r = solveImpedance({
       stackupId,
@@ -587,45 +698,74 @@ export function synthesizeWidth({
       mode,
       calibrationOffsetPct,
     });
-    return { z: isDiff ? r.zDiffOhm : r.z0Ohm, result: r };
+    return { w, z: isDiff ? r.zDiffOhm : r.z0Ohm, result: r };
   };
 
-  // Bisect closed-form for accurate initial seed w0
-  let lo = 0.05, hi = 2.0;
-  for (let k = 0; k < 20; k++) {
+  // Bisect closed-form for an accurate initial seed w0
+  let lo = minW, hi = maxW;
+  for (let k = 0; k < 24; k++) {
     const mid = 0.5 * (lo + hi);
     const cf = closedFormEstimate({ topology, widthMm: mid, spacingMm, gapMm, stackup: st });
-    const zCf = isDiff ? cf.zDiffOhm : cf.z0Ohm;
+    const zCf = (isDiff ? cf.zDiffOhm : cf.z0Ohm) * scale;
     if (zCf > targetOhm) lo = mid;
     else hi = mid;
   }
-  let w0 = Math.max(0.06, Math.min(1.5, 0.5 * (lo + hi)));
-  let f0 = evalZ(w0);
-  if (Math.abs(f0.z - targetOhm) <= 0.15) {
-    return { ...f0.result, synthesized: true, targetOhm, secantSteps: 1 };
+  let p0 = evalZ(Math.max(minW, Math.min(maxW, 0.5 * (lo + hi))));
+  let best = p0;
+  let steps = 1;
+  if (Math.abs(p0.z - targetOhm) <= 0.15) {
+    return { ...p0.result, synthesized: true, targetOhm, converged: true, secantSteps: steps };
   }
 
-  // Second point: shift in the direction of targetOhm
-  let w1 = Math.max(0.05, Math.min(1.8, f0.z > targetOhm ? w0 * 1.12 : w0 * 0.88));
-  let f1 = evalZ(w1);
-  let best = Math.abs(f1.z - targetOhm) < Math.abs(f0.z - targetOhm) ? f1 : f0;
-  let steps = 2;
+  // Track monotonic bracket [wLo (Z >= target), wHi (Z <= target)] since Z decreases with W
+  let wLo = null, wHi = null;
+  const updateBracket = pt => {
+    if (pt.z >= targetOhm && (wLo === null || pt.w > wLo)) wLo = pt.w;
+    if (pt.z <= targetOhm && (wHi === null || pt.w < wHi)) wHi = pt.w;
+  };
+  updateBracket(p0);
 
-  for (let k = 0; k < 6; k++) {
-    if (Math.abs(f1.z - targetOhm) <= 0.15) break;
-    const denom = f1.z - f0.z;
-    if (Math.abs(denom) < 1e-4) break;
-    let wNext = w1 - ((f1.z - targetOhm) * (w1 - w0)) / denom;
-    wNext = Math.max(0.05, Math.min(2.0, wNext));
-    if (Math.abs(wNext - w1) < 1e-4) break;
-    const fNext = evalZ(wNext);
+  let w1 = Math.max(minW, Math.min(maxW, p0.z > targetOhm ? p0.w * 1.15 : p0.w * 0.85));
+  if (Math.abs(w1 - p0.w) < 1e-4) {
+    w1 = p0.z > targetOhm ? maxW : minW;
+  }
+  let p1 = evalZ(w1);
+  steps++;
+  updateBracket(p1);
+  if (Math.abs(p1.z - targetOhm) < Math.abs(best.z - targetOhm)) best = p1;
+
+  for (let k = 0; k < 8; k++) {
+    if (Math.abs(best.z - targetOhm) <= 0.15) break;
+    const denom = p1.z - p0.z;
+    let wNext;
+    if (Math.abs(denom) >= 1e-4) {
+      wNext = p1.w - ((p1.z - targetOhm) * (p1.w - p0.w)) / denom;
+    } else if (wLo !== null && wHi !== null) {
+      wNext = 0.5 * (wLo + wHi);
+    } else {
+      wNext = p1.z > targetOhm ? Math.min(maxW, p1.w * 1.5) : Math.max(minW, p1.w * 0.65);
+    }
+    // Safeguard: keep secant inside bracket when bracketed, otherwise clamp to [minW, maxW]
+    if (wLo !== null && wHi !== null && (wNext <= wLo || wNext >= wHi)) {
+      wNext = 0.5 * (wLo + wHi);
+    } else {
+      wNext = Math.max(minW, Math.min(maxW, wNext));
+    }
+    if (Math.abs(wNext - p1.w) < 1e-4) {
+      if (wLo !== null && wHi !== null && wHi - wLo > 2e-4) {
+        wNext = 0.5 * (wLo + wHi);
+      } else {
+        break;
+      }
+    }
+    const pNext = evalZ(wNext);
     steps++;
-    if (Math.abs(fNext.z - targetOhm) < Math.abs(best.z - targetOhm)) best = fNext;
-    w0 = w1;
-    f0 = f1;
-    w1 = wNext;
-    f1 = fNext;
+    updateBracket(pNext);
+    if (Math.abs(pNext.z - targetOhm) < Math.abs(best.z - targetOhm)) best = pNext;
+    p0 = p1;
+    p1 = pNext;
   }
 
-  return { ...best.result, synthesized: true, targetOhm, secantSteps: steps };
+  const converged = Math.abs(best.z - targetOhm) <= 0.5;
+  return { ...best.result, synthesized: true, targetOhm, converged, secantSteps: steps };
 }
