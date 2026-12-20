@@ -175,13 +175,28 @@ async function downloadFile(url, destPath) {
   }
 }
 
+/**
+ * Environment for the Windows PowerShell 5.1 child that reads the signature. A PSModulePath
+ * inherited from PowerShell 7 (as on GitHub's Windows runners) makes 5.1 fail to load
+ * Microsoft.PowerShell.Security, so Get-AuthenticodeSignature returns nothing; drop it and
+ * let 5.1 use its own default.
+ */
+export function authenticodeEnv(baseEnv, exePath) {
+  const env = { NEXTEDA_SIG_TARGET: exePath };
+  for (const [k, v] of Object.entries(baseEnv)) {
+    if (k.toLowerCase() === "psmodulepath" || k === "NEXTEDA_SIG_TARGET") continue;
+    env[k] = v;
+  }
+  return env;
+}
+
 export function verifyWindowsAuthenticode(exePath, expectedSubjectPart) {
   const psScript =
     "$sig = Get-AuthenticodeSignature -LiteralPath $env:NEXTEDA_SIG_TARGET; " +
     'Write-Output ("STATUS=" + $sig.Status); ' +
     'Write-Output ("SUBJECT=" + ($sig.SignerCertificate.Subject))';
   const res = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", psScript], {
-    env: { ...process.env, NEXTEDA_SIG_TARGET: exePath },
+    env: authenticodeEnv(process.env, exePath),
     encoding: "utf8",
     timeout: SUBPROCESS_TIMEOUT_MS,
   });
@@ -194,7 +209,10 @@ export function verifyWindowsAuthenticode(exePath, expectedSubjectPart) {
   const status = statusMatch?.[1]?.trim();
   const subject = subjectMatch?.[1]?.trim() ?? "";
   if (status !== "Valid") {
-    throw new Error(`Authenticode signature invalid for ${exePath}: status=${status ?? "unknown"}`);
+    const stderr = res.stderr?.trim();
+    throw new Error(
+      `Authenticode signature invalid for ${exePath}: status=${status || "unknown"}${stderr ? ` (${stderr})` : ""}`,
+    );
   }
   if (expectedSubjectPart && !subject.includes(expectedSubjectPart)) {
     throw new Error(

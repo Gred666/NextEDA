@@ -7,6 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  authenticodeEnv,
   computePluginContentSha256,
   parseCliArgs,
   parseHostPluginsOutput,
@@ -517,4 +518,12 @@ test("streaming sha256File matches reference digest across multi-chunk (>256 KiB
   } finally {
     box.cleanup();
   }
+});
+
+test("authenticode child drops an inherited PSModulePath in any case and keeps the rest", () => {
+  const env = authenticodeEnv(
+    { PATH: "p", PSModulePath: "C:\\pwsh7", psmodulepath: "x", NEXTEDA_SIG_TARGET: "old" },
+    "C:\\n.exe",
+  );
+  assert.deepEqual(env, { NEXTEDA_SIG_TARGET: "C:\\n.exe", PATH: "p" });
 });
