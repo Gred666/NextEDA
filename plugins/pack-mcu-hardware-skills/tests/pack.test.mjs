@@ -7,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const PACK_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const REPO_ROOT = path.resolve(PACK_DIR, "..", "..");
 const EVIDENCE_GRADES = new Set([
   "measurement",
   "tool",
@@ -18,7 +19,51 @@ const EVIDENCE_GRADES = new Set([
 const SEVERITIES = new Set(["blocker", "error", "warning"]);
 const CITATION_STATUSES = new Set(["verified_locked", "pending_verification"]);
 const LOCAL_PATH_RE = /(?:[A-Za-z]:\\|\/Users\/|\/home\/)/;
-const EXEC_CODE_FENCE_RE = /^```(?:sh|bash|powershell|ps1|cmd|js|mjs|cjs|ts|py|python)\b/m;
+const EXEC_CODE_FENCE_RE =
+  /^[ \t]*(?:```|~~~)[ \t]*(?:sh|shell|bash|zsh|powershell|pwsh|ps1|cmd|bat|js|mjs|cjs|javascript|node|ts|typescript|py|python)\b/im;
+const HOST_TOOL_REF_RE = /`((?:workspace|plugins|pack)_[a-z0-9_]+)(?:\(|`)/g;
+const RULE_ID_REF_RE = /\bR0\d{2}\b/g;
+const ANTIPATTERN_ID_REF_RE = /\bAP-\d{3}\b/g;
+
+function hasUtf8Bom(buf) {
+  return buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
+}
+
+function collectPackDataFiles(packDir) {
+  const found = [];
+  for (const sub of ["skills", "pitfalls"]) {
+    const dir = path.join(packDir, sub);
+    if (!fs.existsSync(dir)) continue;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      assert.ok(entry.isFile(), `unexpected non-file entry under ${sub}/: ${entry.name}`);
+      found.push(`${sub}/${entry.name}`);
+    }
+  }
+  return found.sort();
+}
+
+function loadHostToolNames() {
+  const mcpPath = path.join(REPO_ROOT, "crates/host/src/mcp.rs");
+  const src = fs.readFileSync(mcpPath, "utf8");
+  const tools = new Set();
+  for (const m of src.matchAll(/"((?:workspace|plugins|pack)_[a-z0-9_]+)"/g)) {
+    tools.add(m[1]);
+  }
+  assert.ok(tools.has("pack_read") && tools.has("workspace_status"), "failed to parse host MCP tools");
+  return tools;
+}
+
+function loadReviewSchematicRuleIds() {
+  const msgPath = path.join(REPO_ROOT, "plugins/review-schematic/references/messages.zh.json");
+  const messages = JSON.parse(fs.readFileSync(msgPath, "utf8"));
+  const rules = new Set();
+  for (const key of Object.keys(messages)) {
+    const m = /^(R0\d{2})\.title$/.exec(key);
+    if (m) rules.add(m[1]);
+  }
+  assert.ok(rules.has("R008") && rules.has("R048"), "failed to parse review-schematic rules");
+  return rules;
+}
 
 function computeContentSha256(packDir, files) {
   const sorted = [...new Set(files)].sort();
@@ -45,6 +90,13 @@ function validateManifest(manifest, packDir) {
   assert.equal(manifest.license, "CC-BY-4.0", "license must be CC-BY-4.0");
   assert.equal(manifest.entry, undefined, "pack manifest must not declare entry");
   assert.ok(Array.isArray(manifest.files) && manifest.files.length === 7, "must declare 7 data files");
+  const sortedUnique = [...new Set(manifest.files)].sort();
+  assert.deepEqual(manifest.files, sortedUnique, "manifest.files must be sorted and duplicate-free");
+  assert.deepEqual(
+    manifest.files,
+    collectPackDataFiles(packDir),
+    "manifest.files must match all files under skills/ and pitfalls/ with no orphans",
+  );
 
   const perms = manifest.permissions;
   assert.ok(perms && typeof perms === "object", "permissions missing");
@@ -60,6 +112,7 @@ function validateManifest(manifest, packDir) {
 }
 
 function validateSkillMarkdown(relPath, rawBytes) {
+  assert.ok(!hasUtf8Bom(rawBytes), `${relPath} must not have UTF-8 BOM`);
   assert.ok(!rawBytes.includes(0x0d), `${relPath} must use LF line endings`);
   const text = rawBytes.toString("utf8");
   assert.ok(text.startsWith("# "), `${relPath} must start with an H1 heading`);
@@ -93,12 +146,14 @@ function validateAntipatterns(doc) {
     assert.equal(typeof item.pendingVerification, "boolean", `${item.id} pendingVerification must be boolean`);
     assert.ok(Array.isArray(item.citations) && item.citations.length > 0, `${item.id} must have non-empty citations`);
 
+    let hasVerifiedCitation = false;
     let hasLockedSha = false;
     let hasPendingCitation = false;
     for (const c of item.citations) {
       assert.ok(CITATION_STATUSES.has(c.status), `${item.id} invalid citation status: ${c.status}`);
       assert.ok(typeof c.source === "string" && c.source.trim().length > 0, `${item.id} citation missing source`);
       if (c.status === "verified_locked") {
+        hasVerifiedCitation = true;
         assert.ok(typeof c.locator === "string" && c.locator.trim().length > 0, `${item.id} verified_locked citation missing locator`);
         if (c.sha256Prefix !== undefined) {
           assert.match(c.sha256Prefix, /^[0-9a-f]{12}$/, `${item.id} sha256Prefix must be 12 lowercase hex chars`);
@@ -116,12 +171,20 @@ function validateAntipatterns(doc) {
     if (item.evidenceGrade === "unverified") {
       assert.equal(item.pendingVerification, true, `${item.id} unverified grade requires pendingVerification=true`);
       assert.ok(hasPendingCitation, `${item.id} unverified grade requires a pending_verification citation`);
+    } else if (!item.pendingVerification) {
+      assert.ok(
+        hasVerifiedCitation,
+        `${item.id} with pendingVerification=false requires at least one verified_locked citation`,
+      );
     }
   }
 }
 
 test("manifest matches Layer 1 pack contract and exact contentSha256", () => {
-  const manifest = JSON.parse(fs.readFileSync(path.join(PACK_DIR, "nexteda-plugin.json"), "utf8"));
+  const raw = fs.readFileSync(path.join(PACK_DIR, "nexteda-plugin.json"));
+  assert.ok(!hasUtf8Bom(raw), "nexteda-plugin.json must not have UTF-8 BOM");
+  assert.ok(!raw.includes(0x0d), "nexteda-plugin.json must use LF line endings");
+  const manifest = JSON.parse(raw.toString("utf8"));
   validateManifest(manifest, PACK_DIR);
 });
 
@@ -151,6 +214,7 @@ test("all 6 skill markdown files have required provenance headers and LF line en
 
 test("mcu-antipatterns.json passes strict schema, 6-grade enum, and citation integrity checks", () => {
   const raw = fs.readFileSync(path.join(PACK_DIR, "pitfalls/mcu-antipatterns.json"));
+  assert.ok(!hasUtf8Bom(raw), "mcu-antipatterns.json must not have UTF-8 BOM");
   assert.ok(!raw.includes(0x0d), "mcu-antipatterns.json must use LF line endings");
   const doc = JSON.parse(raw.toString("utf8"));
   validateAntipatterns(doc);
@@ -161,7 +225,44 @@ test("mcu-antipatterns.json passes strict schema, 6-grade enum, and citation int
   assert.match(ap005.positiveDistinction, /GPIO2/);
 });
 
-test("negative: tampering 1 byte in a skill file fails contentSha256 verification", () => {
+test("cross-references to host tools, review-schematic rules, antipattern IDs, and repo citation files exist", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(PACK_DIR, "nexteda-plugin.json"), "utf8"));
+  const hostTools = loadHostToolNames();
+  const validRules = loadReviewSchematicRuleIds();
+  const doc = JSON.parse(fs.readFileSync(path.join(PACK_DIR, "pitfalls/mcu-antipatterns.json"), "utf8"));
+  const validAntipatternIds = new Set(doc.antipatterns.map((x) => x.id));
+
+  for (const rel of manifest.files.filter((f) => f.startsWith("skills/"))) {
+    const text = fs.readFileSync(path.join(PACK_DIR, rel), "utf8");
+    for (const m of text.matchAll(HOST_TOOL_REF_RE)) {
+      assert.ok(hostTools.has(m[1]), `${rel} references unknown host MCP tool: ${m[1]}`);
+    }
+    for (const m of text.matchAll(RULE_ID_REF_RE)) {
+      assert.ok(validRules.has(m[0]), `${rel} references unknown review-schematic rule: ${m[0]}`);
+    }
+    for (const m of text.matchAll(ANTIPATTERN_ID_REF_RE)) {
+      assert.ok(validAntipatternIds.has(m[0]), `${rel} references unknown antipattern id: ${m[0]}`);
+    }
+  }
+
+  for (const item of doc.antipatterns) {
+    for (const anchor of item.ruleAnchors) {
+      if (/^R0\d{2}$/.test(anchor)) {
+        assert.ok(validRules.has(anchor), `${item.id} references unknown review-schematic rule: ${anchor}`);
+      }
+    }
+    for (const c of item.citations) {
+      if (c.status === "verified_locked" && /^(?:docs|plugins|testcases)\//.test(c.source)) {
+        assert.ok(
+          fs.existsSync(path.join(REPO_ROOT, c.source)),
+          `${item.id} verified_locked repo citation does not exist: ${c.source}`,
+        );
+      }
+    }
+  }
+});
+
+test("negative: tampering 1 byte in a skill file or leaving an undeclared orphan file fails validation", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nexteda-pack-tamper-"));
   try {
     fs.cpSync(PACK_DIR, tmpDir, { recursive: true });
@@ -169,6 +270,11 @@ test("negative: tampering 1 byte in a skill file fails contentSha256 verificatio
     const target = path.join(tmpDir, "skills/01-requirements-intake.md");
     fs.appendFileSync(target, " ");
     assert.throws(() => validateManifest(manifest, tmpDir), /contentSha256 mismatch/);
+
+    // Restore original skill bytes, then plant an undeclared orphan file.
+    fs.copyFileSync(path.join(PACK_DIR, "skills/01-requirements-intake.md"), target);
+    fs.writeFileSync(path.join(tmpDir, "skills/99-orphan.md"), "# orphan\n", "utf8");
+    assert.throws(() => validateManifest(manifest, tmpDir), /no orphans/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -211,6 +317,12 @@ test("negative: antipattern with missing citations, invalid grade, or unbacked d
   const unmarkedUnverified = structuredClone(base);
   unmarkedUnverified.antipatterns[0].pendingVerification = false;
   assert.throws(() => validateAntipatterns(unmarkedUnverified), /pendingVerification=true/);
+
+  const unbackedTool = structuredClone(base);
+  unbackedTool.antipatterns[1].citations = [
+    { status: "pending_verification", source: "Unverified rumor", note: "not locked" },
+  ];
+  assert.throws(() => validateAntipatterns(unbackedTool), /at least one verified_locked citation/);
 });
 
 test("negative: skill file with local absolute path or executable code fence is rejected", () => {
@@ -221,6 +333,10 @@ test("negative: skill file with local absolute path or executable code fence is 
   );
   assert.throws(
     () => validateSkillMarkdown("skills/bad-code.md", Buffer.from(`${good}\n\`\`\`bash\nrm -rf /\n\`\`\`\n`, "utf8")),
+    /executable code blocks/,
+  );
+  assert.throws(
+    () => validateSkillMarkdown("skills/bad-code-upper.md", Buffer.from(`${good}\n~~~PowerShell\nGet-Process\n~~~\n`, "utf8")),
     /executable code blocks/,
   );
 });

@@ -1,7 +1,7 @@
 # 06 · 嘉立创 2/4 层 DFM、SMT 与投产对账
 
 - **适用场景**：原理图定稿、选型收口、PCB 布局检查与投产前制造文件对账（面向嘉立创打样与贴片）。
-- **关联工具 / 规则**：`pack_read("nexteda.pack-jlceda-basics", "process-capabilities.json")`、`review-schematic`（`R013`/`R017`/`R019`/`R026`/`R037`/`R038`/`R050`）、`eda-jlceda` 导出回读。
+- **关联工具 / 规则**：`pack_read("nexteda.pack-jlceda-basics", "process-capabilities.json")`、`review-schematic`（`R013`/`R017`/`R019`/`R026`/`R037`/`R038`/`R050`）、反例库 `pitfalls/mcu-antipatterns.json`（`AP-002`/`AP-003`/`AP-009`/`AP-010`/`AP-012`）、`eda-jlceda` 导出回读。
 - **证据口径**：已实测的审图/导出问题标 `tool`；`pack-jlceda-basics` 工艺基准标引用包数据；嘉立创实时价格、库存、基础库/扩展库名单与换料费标 `unverified`（以下单前实时查询快照为准）。
 - **须按投产当日重核项**：立创商城料号库存、基础库/扩展库归属、经济型 vs 标准型 SMT 工艺支持范围（如某些大封装/双面贴片/无引脚器件限制）。
 

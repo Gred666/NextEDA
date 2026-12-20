@@ -94,7 +94,7 @@
       "symptom": "ESP32-C3 EN pin left floating, or GPIO9 loaded with large capacitance/pull-down causing accidental entry into Download Boot on cold reset.",
       "rootCause": "ESP32-C3-WROOM-02 prohibits floating EN and latches GPIO8/GPIO9 at reset release (tSU >= 0 ms, tH >= 3 ms, VIH_nRST >= 0.75 * VDD); GPIO9=0 with GPIO8=1 enters Joint Download Boot instead of SPI Boot.",
       "positiveDistinction": "Per ESP32-C3-WROOM-02 v1.7 p13 Table 4-3 Footnote 2, GPIO2 does not control SPI Boot vs Joint Download Boot (pull-up is only a glitch-prevention recommendation); leaving GPIO2 without external pull-up must not be flagged as a boot-failure blocker.",
-      "ruleAnchors": ["R010", "R011"],
+      "ruleAnchors": ["R010", "R011", "R046"],
       "evidenceGrade": "datasheet",
       "citations": [
         {
@@ -135,7 +135,7 @@
       "severity": "error",
       "symptom": "Treating a TVS TLP typical VClamp (e.g. 14 V) as a guaranteed upper clamp limit, or treating IEC 61000-4-5 absolute maximum surge rating as a normal operating guarantee.",
       "rootCause": "TPD4E05U06 specifies VClamp only as TLP typical values (no max limit) and lists IEC 61000-4-5 2.5 A / 40 W as absolute maximum ratings; over-claiming protection hides downstream IC over-voltage risk.",
-      "ruleAnchors": ["esd-clamp-check"],
+      "ruleAnchors": ["R023", "R054", "esd-clamp-check"],
       "evidenceGrade": "datasheet",
       "citations": [
         {
@@ -153,14 +153,14 @@
       "severity": "error",
       "symptom": "LDO power dissipation and junction temperature rise are ignored under realistic VIN, load current, and copper area.",
       "rootCause": "For AMS1117 SOT-223 (phiJA = 90 C/W*, 46..>90 C/W depending on copper, TJ max 125 C), 5V->3.3V at 0.5 A dissipates 0.85 W (~76.5 C rise at 90 C/W), pushing TJ near limit in warm enclosures; higher VIN makes thermal shutdown inevitable.",
-      "ruleAnchors": ["ldo-thermal-budget"],
+      "ruleAnchors": ["ldo-thermal-budget", "testcase-03-ldo-thermal"],
       "evidenceGrade": "datasheet",
       "citations": [
         {
           "status": "verified_locked",
           "source": "AMS1117 RoHS Datasheet",
           "sha256Prefix": "189a2651878a",
-          "locator": "p2 (VIN abs max 15V, operating TJ -40..125C, SOT-223 phiJA 90 C/W* varying 46..>90 C/W with copper), p3 (Vdrop max 1.3V @ IOUT=0.8A, current limit 900..1500mA)"
+          "locator": "p2 (VIN abs max 15V, operating TJ -40..125C, SOT-223 phiJA 90 C/W* varying 46..>90 C/W with copper), p3 (Vdrop max 1.3V @ IOUT=0.8A Note 4 higher above 0.8A, current limit 900..1500mA typ 1100mA @ VIN-VOUT=1.5V)"
         }
       ],
       "pendingVerification": false

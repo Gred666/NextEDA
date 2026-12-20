@@ -1,7 +1,7 @@
 # 01 · 小型 MCU 板需求追问与范围锁定
 
 - **适用场景**：新立项或改版小型 MCU 板（传感监测、USB 供电控制板、便携终端）的需求澄清阶段。
-- **关联工具 / 规则**：`pack_read`（先读 `nexteda.pack-jlceda-basics/skills/hardware-delivery.md`）、宿主 `workspace_get_state`。
+- **关联工具 / 规则**：`pack_read("nexteda.pack-jlceda-basics", "skills/hardware-delivery.md")`、宿主 `workspace_status`。
 - **证据口径**：用户拍板项记 `user`；未回答的硬约束保持 `unverified`，严禁替用户静默假设。
 - **须按项目重核项**：具体环境温度上限、防护等级、预算与交期、目标产量（打样 vs 小批量）。
 
