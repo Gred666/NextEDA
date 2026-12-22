@@ -58,24 +58,24 @@ check(pads.filter(p => p.ref !== null).length === owner.size, "pads missing from
 const tracks = [];
 for (const l of await eda.pcb_PrimitiveLine.getAll()) {
   if (!routed(l.getState_Layer())) continue;
-  tracks.push({net:l.getState_Net() || null, layer:l.getState_Layer(), width:l.getState_LineWidth(),
+  tracks.push({kind:"line", id:l.getState_PrimitiveId(), net:l.getState_Net() || null, layer:l.getState_Layer(), width:l.getState_LineWidth(),
     path:[l.getState_StartX(), l.getState_StartY(), "L", l.getState_EndX(), l.getState_EndY()]});
 }
 for (const a of await eda.pcb_PrimitiveArc.getAll()) {
   if (!routed(a.getState_Layer())) continue;
-  tracks.push({net:a.getState_Net() || null, layer:a.getState_Layer(), width:a.getState_LineWidth(),
+  tracks.push({kind:"arc", id:a.getState_PrimitiveId(), net:a.getState_Net() || null, layer:a.getState_Layer(), width:a.getState_LineWidth(),
     path:[a.getState_StartX(), a.getState_StartY(), "ARC", a.getState_ArcAngle(), a.getState_EndX(), a.getState_EndY()]});
 }
 for (const p of await eda.pcb_PrimitivePolyline.getAll()) {
   if (!routed(p.getState_Layer())) continue;
   for (const path of contours(p.getState_Polygon())) {
-    tracks.push({net:p.getState_Net() || null, layer:p.getState_Layer(), width:p.getState_LineWidth(), path});
+    tracks.push({kind:"polyline", id:p.getState_PrimitiveId(), net:p.getState_Net() || null, layer:p.getState_Layer(), width:p.getState_LineWidth(), path});
   }
 }
 const fills = [];
 for (const f of await eda.pcb_PrimitiveFill.getAll()) {
   if (!isCopper.has(f.getState_Layer()) && f.getState_Layer() !== MULTI) continue;
-  fills.push({net:f.getState_Net() || null, layer:f.getState_Layer(), paths:contours(f.getState_ComplexPolygon())});
+  fills.push({id:f.getState_PrimitiveId(), net:f.getState_Net() || null, layer:f.getState_Layer(), paths:contours(f.getState_ComplexPolygon())});
 }
 const pours = (await eda.pcb_PrimitivePour.getAll()).map(p => ({id:p.getState_PrimitiveId(),
   net:p.getState_Net() || null, layer:p.getState_Layer(), name:p.getState_PourName() ?? null,
@@ -83,7 +83,7 @@ const pours = (await eda.pcb_PrimitivePour.getAll()).map(p => ({id:p.getState_Pr
 const poured = (await eda.pcb_PrimitivePoured.getAll()).map(p => ({pour:p.getState_PourPrimitiveId(),
   layer:p.getState_Layer(), fills:p.getState_PourFills().map(f => ({paths:contours(f.path), solid:f.fill === true,
     width:f.lineWidth}))}));
-const regions = (await eda.pcb_PrimitiveRegion.getAll()).map(r => ({layer:r.getState_Layer(),
+const regions = (await eda.pcb_PrimitiveRegion.getAll()).map(r => ({id:r.getState_PrimitiveId(), layer:r.getState_Layer(),
   rules:r.getState_RuleType(), name:r.getState_RegionName() || null, paths:contours(r.getState_ComplexPolygon())}));
 const vias = (await eda.pcb_PrimitiveVia.getAll()).map(v => ({id:v.getState_PrimitiveId(),
   net:v.getState_Net() || null, x:v.getState_X(), y:v.getState_Y(), hole:v.getState_HoleDiameter(),

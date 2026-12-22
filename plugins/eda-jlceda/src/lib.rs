@@ -2,6 +2,7 @@
 //! Operates strictly through official `lceda-pro` CLI on host-isolated workcopies without global IR.
 
 mod actions;
+mod arrange;
 mod capability;
 pub mod diff;
 mod doc_server;
@@ -9,6 +10,7 @@ mod draw;
 mod drift;
 mod export;
 mod geometry;
+mod layout;
 pub mod mcp;
 mod observation;
 mod output;
@@ -27,6 +29,10 @@ pub use capability::{Capability, CapabilityState};
 pub use diff::{EntityDelta, FieldDelta, NetDelta, SemanticBoardDiff, compute_semantic_diff};
 pub use drift::{ApiDrift, ScanTransport};
 pub use export::RenderArtifacts;
+pub use layout::{
+    BoardShape, Keepout, LayoutEdit, NetClass, PartPose, PathPoint, PourArea, Removal, Side,
+    TrackPath, ViaSpot,
+};
 pub use mcp::{JlcedaMcpServer, serve_stdio};
 pub use observation::{Observation, ObservationTarget, Presence};
 pub use process::{Adapter, CompatibilityStatus};
