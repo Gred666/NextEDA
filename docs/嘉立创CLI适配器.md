@@ -1380,4 +1380,4 @@ M30
 - **顺带收紧**：官方类型里 `state` 还可能是 `notChecked`、`checking`、`incomplete`，`failedItems` 大于 0 表示有规则没查成。这些以前会当成正常结果返回，现在报 `incomplete DRC`。官方说明里写着这种情况会抛 `INCOMPLETE_RESULT`，真机上没有遇到过，未验证。
 - **工具描述**写明：有违规不算调用失败；`checks.erc` 为空且 `checks.drc.state` 是 `passed` 才算通过；坐标单位 mil；默认 ERC 规则查不出悬空脚。描述变了，挂 `contract`。
 - **真机**（4.1.128.eafc08c8，临时副本，经 MCP 子进程）：4 层参考板 50.2 s（含首次静态 API 比对）、画好用例 1 原理图的工程 30.9 s，都返回 1 条整板级违规、ERC 0 条；改之前两个都失败。
-- **测试**：`single_units.cjs` 的 `check.js returns board-wide violations…`，违规样例取自真机输出。
+- **测试**：`single_units.cjs` 的 `check.js returns board-wide violations…`，违规样例取自真机输出。变异对照 7 处全部被抓到。
