@@ -1315,7 +1315,7 @@ M30
 
 **真机**（Windows 11，`4.1.128.eafc08c8` 半离线）
 
-- 大板读取（手动，见 `docs/VERIFICATION.md`）：同一个 MCP 服务连续 3 次 `jlceda_read_board`，改动前 50.7 / 54.4 / 56.1 s；默认（一次调用共用一个会话）44.1 / 44.5 / 51.6 s；`NEXTEDA_EDA_WARM_IDLE_SECS=120` 时 44.0 / 22.2 / 23.7 s，服务退出用了 3.4 s（关会话）。三种方式读到的都是 294 器件、74 网络；跑完 `session list` 里没有打开的会话。这块板上 `jlceda_check_design` 报 `insufficient DRC position or identity`（改动前后一样），留给 PR 4 的检查报告一起处理。
+- 大板读取（手动，见 `docs/VERIFICATION.md`）：同一个 MCP 服务连续 3 次 `jlceda_read_board`，改动前 50.7 / 54.4 / 56.1 s；默认（一次调用共用一个会话）44.1 / 44.5 / 51.6 s；`NEXTEDA_EDA_WARM_IDLE_SECS=120` 时 44.0 / 22.2 / 23.7 s，服务退出用了 3.4 s（关会话）。三种方式读到的都是 294 器件、74 网络；跑完 `session list` 里没有打开的会话。这块板上 `jlceda_check_design` 报 `insufficient DRC position or identity`（改动前后一样），已修，见下面「整板级违规」一节。
 - `live_mcp_runs_every_tool_on_a_host_style_workcopy`（默认设置）通过，用时 309.00 s（PR #266 时 371.71 s）。夹具工程唯一命名，测后已删除，`D:\LCEDA\projects` 下其它目录前后一致；测完 `session list` 共 42 个会话，都是 CLI 开的、都已关闭，没有用户窗口，这才用 `lceda-pro stop` 停掉这次拉起的服务。
 
 ### 实现记录：选型搜索 `jlceda_search_parts`（#232 PR 4a）
@@ -1372,3 +1372,12 @@ M30
   - 不查库存、价格和换料费：`search` 的结果里没有这些。用例 1 要的「库存及换料费信息」需要另找来源，留待后续。
   - 全离线模式下 `search` 会不会报 `UNSUPPORTED` 未验证：本机是半离线，`mode query` 三态排在后面。
 - **审查时改的**（2026-12-17，变基到 #288 之后的 `main`）：#281 合入后参数改走代码文件，`search.js` 原来读的 `__CLI__.args` 在真机上会是 `undefined`，改为读 `__NEXTEDA_ARGS__`；#271 合入后工具都经 `lend` 借会话，搜索也改用它（保留的会话照样交回，不被搜索关掉）。这两处改动之后没有在真机上重跑 `live_mcp_searches_the_part_library`，「真机」一条是改动之前的结果。
+
+### 实现记录：`jlceda_check_design` 的整板级违规（#232，2026-12-22）
+
+- **原因**：原理图和 PCB 的网表不一致时，官方 DRC 给一条 `Import Changes` / `Netlist Error`，说的是整块板：`obj1` 是空串，位置填 (0,0)。`check.js` 要求每条违规都有对象名，遇到它就让整次检查失败，报 `insufficient DRC position or identity`，其余违规和叠层也一起丢了。刚画完原理图、还没更新 PCB 的工程必然碰到；官方 4 层参考板（294 器件）也是这一条。
+- **改法**：整板级违规照原样返回，`position` 改成 `null`，免得有人去 (0,0) 找问题。带对象的违规仍然必须有坐标。
+- **顺带收紧**：官方类型里 `state` 还可能是 `notChecked`、`checking`、`incomplete`，`failedItems` 大于 0 表示有规则没查成。这些以前会当成正常结果返回，现在报 `incomplete DRC`。官方说明里写着这种情况会抛 `INCOMPLETE_RESULT`，真机上没有遇到过，未验证。
+- **工具描述**写明：有违规不算调用失败；`checks.erc` 为空且 `checks.drc.state` 是 `passed` 才算通过；坐标单位 mil；默认 ERC 规则查不出悬空脚。描述变了，挂 `contract`。
+- **真机**（4.1.128.eafc08c8，临时副本，经 MCP 子进程）：4 层参考板 50.2 s（含首次静态 API 比对）、画好用例 1 原理图的工程 30.9 s，都返回 1 条整板级违规、ERC 0 条；改之前两个都失败。
+- **测试**：`single_units.cjs` 的 `check.js returns board-wide violations…`，违规样例取自真机输出。
