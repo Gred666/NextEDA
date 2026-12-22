@@ -156,6 +156,7 @@ export class ModelRouter implements ModelTransport {
       history: input.history,
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.onDelta ? { onDelta: input.onDelta } : {}),
+      ...(input.onImagesWithheld ? { onImagesWithheld: input.onImagesWithheld } : {}),
       target: {
         provider: primary.provider,
         model: primary.model,

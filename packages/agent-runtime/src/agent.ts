@@ -7,14 +7,17 @@ import {
   phaseHandoff,
 } from "./compaction.js";
 import { execProjectCommand } from "./exec.js";
-import type { HostMcpGateway } from "./mcp-client.js";
+import { decodedImageBytes, MAX_TOOL_IMAGE_BYTES } from "./images.js";
+import type { HostImage, HostMcpGateway } from "./mcp-client.js";
 import type { ModelTransport } from "./models/client.js";
 import { estimateHistoryChars, isAbortError, type ModelRouter } from "./models/router.js";
 import type {
   AssistantMessage,
   ImageBlock,
+  ImagesWithheld,
   NeutralMessage,
   StreamDelta,
+  TextBlock,
   TokenUsage,
   ToolCallBlock,
   ToolResultBlock,
@@ -41,6 +44,7 @@ export type AgentEvent =
   | { type: "tool_called"; role: string; name: string; args: Record<string, unknown> }
   | { type: "tool_blocked"; role: string; name: string; category?: SideEffectCategory; reason: string }
   | { type: "tool_output_spilled"; role: string; name: string; id: string; bytes: number }
+  | { type: "images_withheld"; role: string; provider: string; model: string; count: number }
   | { type: "pinned_contract_updated"; role: string; fingerprint: string; files: string[] }
   | { type: "doom_loop_tripped"; role: string; toolName: string; repeats: number; reason: string }
   | { type: "turn_aborted"; role: string; step: number }
@@ -398,6 +402,8 @@ export class LeadEngineerAgent {
         model: plannedTarget.model,
       });
 
+      const imagesWithheld = (info: ImagesWithheld) =>
+        this.onEvent?.({ type: "images_withheld", role: this.profile.name, ...info });
       let assistant: AssistantMessage;
       try {
         assistant = this.router
@@ -410,6 +416,7 @@ export class LeadEngineerAgent {
               baseTarget: this.requestTarget(),
               ...(signal ? { signal } : {}),
               ...(deltaHandler ? { onDelta: deltaHandler } : {}),
+              onImagesWithheld: imagesWithheld,
             })
           : await this.transport.complete({
               target: this.requestTarget(),
@@ -418,6 +425,7 @@ export class LeadEngineerAgent {
               history: requestHistory,
               ...(signal ? { signal } : {}),
               ...(deltaHandler ? { onDelta: deltaHandler } : {}),
+              onImagesWithheld: imagesWithheld,
             });
       } catch (err) {
         if (step === 0) {
@@ -831,6 +839,8 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
       model: options.target.model,
     });
 
+    const imagesWithheld = (info: ImagesWithheld) =>
+      options.onEvent?.({ type: "images_withheld", role: options.profile.name, ...info });
     let reply: AssistantMessage;
     try {
       reply = options.router
@@ -842,6 +852,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
             explicitModel: options.profile.model,
             baseTarget: options.target,
             ...(options.signal ? { signal: options.signal } : {}),
+            onImagesWithheld: imagesWithheld,
           })
         : await options.transport.complete({
             target: options.target,
@@ -849,6 +860,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
             tools: allowedTools,
             history: [...history],
             ...(options.signal ? { signal: options.signal } : {}),
+            onImagesWithheld: imagesWithheld,
           });
     } catch (err) {
       if (options.signal?.aborted || isAbortError(err)) {
@@ -1163,7 +1175,20 @@ async function dispatchToolCall(options: {
         type: "text",
         text: gateText(res.structuredContent ? JSON.stringify(res.structuredContent) : res.text),
       },
+      ...(res.images ?? []).map(toolImageBlock),
     ],
+  };
+}
+
+/** An image the host returned, or a note in its place when it is too large to send to any vendor. */
+function toolImageBlock(image: HostImage): ImageBlock | TextBlock {
+  const block: ImageBlock = { type: "image", media_type: image.mimeType, data: image.data };
+  const bytes = decodedImageBytes(block);
+  if (bytes <= MAX_TOOL_IMAGE_BYTES) return block;
+  const mib = (n: number) => (n / 1024 / 1024).toFixed(1);
+  return {
+    type: "text",
+    text: `[image not attached: ${image.mimeType}, ${mib(bytes)} MiB is over the ${mib(MAX_TOOL_IMAGE_BYTES)} MiB limit]`,
   };
 }
 

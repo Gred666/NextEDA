@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { type Content, type GenerateContentConfig, GoogleGenAI } from "@google/genai";
 import OpenAI from "openai";
+import { imageSha256, withholdImages } from "../images.js";
 import {
   decodeAnthropicResponse,
   decodeChatCompletionsResponse,
@@ -40,6 +41,20 @@ export class OfficialSdkTransport implements ModelTransport {
     this.env = options.env ?? process.env;
   }
 
+  /** Swap images for a note when the target model takes none, and say how many were swapped. */
+  private withImagesTheModelTakes(input: ModelTurnInput): ModelTurnInput {
+    const { provider, model } = input.target;
+    if (this.registry.acceptsImages(provider, model)) return input;
+    const { history, count } = withholdImages(
+      input.history,
+      (block) =>
+        `[image not sent: model ${model} takes no image input (${block.media_type}, sha256 ${imageSha256(block).slice(0, 12)})]`,
+    );
+    if (count === 0) return input;
+    input.onImagesWithheld?.({ provider, model, count });
+    return { ...input, history };
+  }
+
   private getOrCreateClient<T>(cache: Map<string, T>, key: string, factory: () => T): T {
     const existing = cache.get(key);
     if (existing) {
@@ -56,8 +71,9 @@ export class OfficialSdkTransport implements ModelTransport {
     return created;
   }
 
-  async complete(input: ModelTurnInput): Promise<AssistantMessage> {
-    throwIfSignalAborted(input.signal);
+  async complete(rawInput: ModelTurnInput): Promise<AssistantMessage> {
+    throwIfSignalAborted(rawInput.signal);
+    const input = this.withImagesTheModelTakes(rawInput);
 
     const preset = this.registry.get(input.target.provider);
     const wireApi: WireApi =

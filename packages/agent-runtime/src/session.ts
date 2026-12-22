@@ -1,7 +1,30 @@
-import { appendFileSync, lstatSync, mkdirSync, readFileSync, type Stats, truncateSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  appendFileSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  type Stats,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { isPhaseHandoffOnly } from "./compaction.js";
-import type { NeutralMessage, TokenUsage } from "./models/types.js";
+import { imageRelativePath, imageSha256, mapImages } from "./images.js";
+import type { ImageBlock, NeutralMessage, TokenUsage } from "./models/types.js";
+
+/**
+ * How an image sits in the session file: its bytes live in `.nexteda/images/`, named by their SHA-256,
+ * so the JSONL carries no base64. Sessions written earlier still hold `data` inline and load as before.
+ */
+interface StoredImageBlock {
+  type: "image";
+  media_type: string;
+  sha256: string;
+  path: string;
+}
+
+const SHA256_RE = /^[0-9a-f]{64}$/;
 
 export type SessionRecord =
   | { seq: number; ts: string; kind: "message"; message: NeutralMessage }
@@ -52,6 +75,7 @@ export class JsonlSessionStore {
   readonly filePath: string;
   private readonly projectRoot: string;
   private readonly sessionsDir: string;
+  private readonly imagesDir: string;
   private nextSeq = 1;
   private tailRepaired = false;
 
@@ -62,6 +86,7 @@ export class JsonlSessionStore {
     this.sessionId = sessionId;
     this.projectRoot = projectRoot;
     this.sessionsDir = path.join(projectRoot, ".nexteda", "sessions");
+    this.imagesDir = path.join(projectRoot, ".nexteda", "images");
     this.filePath = path.join(this.sessionsDir, `${sessionId}.jsonl`);
   }
 
@@ -121,22 +146,23 @@ export class JsonlSessionStore {
         maxSeq = rec.seq;
       }
       if (rec.kind === "message") {
+        const message = this.loadImages(rec.message);
         const prev = history[history.length - 1];
         if (
-          rec.message.role === "user" &&
-          !hasToolResult(rec.message) &&
+          message.role === "user" &&
+          !hasToolResult(message) &&
           (isToolResultOnlyUser(prev) || isPhaseHandoffOnly(prev))
         ) {
           // Re-attach continuation user blocks persisted after a mid-tool abort onto the trailing tool_result turn.
           history[history.length - 1] = {
             role: "user",
-            blocks: [...prev.blocks, ...rec.message.blocks],
+            blocks: [...prev.blocks, ...message.blocks],
           };
         } else {
-          history.push(rec.message);
+          history.push(message);
         }
       } else if (rec.kind === "compaction") {
-        history = [...rec.history];
+        history = rec.history.map((msg) => this.loadImages(msg));
       } else if (rec.kind === "usage") {
         totalUsage = addTokenUsage(totalUsage, rec.usage);
       }
@@ -150,7 +176,7 @@ export class JsonlSessionStore {
       seq: this.nextSeq++,
       ts: new Date().toISOString(),
       kind: "message",
-      message,
+      message: this.storeImages(message),
     });
   }
 
@@ -172,8 +198,63 @@ export class JsonlSessionStore {
       kind: "compaction",
       beforeTokens,
       afterTokens,
-      history,
+      history: history.map((msg) => this.storeImages(msg)),
     });
+  }
+
+  /** Write each image's bytes once under `.nexteda/images/` and keep only its path and hash in the record. */
+  private storeImages(message: NeutralMessage): NeutralMessage {
+    return mapImages(message, (block) => {
+      const sha256 = imageSha256(block);
+      const rel = imageRelativePath(block.media_type, sha256);
+      const file = path.join(this.projectRoot, ...rel.split("/"));
+      this.assertSafeImagesDir(true);
+      if (!tryLstat(file)) writeFileSync(file, Buffer.from(block.data, "base64"), { flag: "wx" });
+      const stored: StoredImageBlock = { type: "image", media_type: block.media_type, sha256, path: rel };
+      return stored as unknown as ImageBlock;
+    });
+  }
+
+  /**
+   * Read the bytes back for stored images. The file name is rebuilt from the hash (the `path` in the record
+   * is not trusted), and a missing, linked or altered file becomes a note instead of the image.
+   */
+  private loadImages(message: NeutralMessage): NeutralMessage {
+    return mapImages(message, (block) => {
+      const stored = block as unknown as Partial<StoredImageBlock> & { data?: unknown };
+      if (typeof stored.data === "string") return block;
+      const sha256 =
+        typeof stored.sha256 === "string" && SHA256_RE.test(stored.sha256) ? stored.sha256 : null;
+      const mediaType =
+        typeof stored.media_type === "string" ? stored.media_type : "application/octet-stream";
+      if (!sha256) return { type: "text", text: "[image unavailable: no file recorded]" };
+      const rel = imageRelativePath(mediaType, sha256);
+      const file = path.join(this.projectRoot, ...rel.split("/"));
+      try {
+        this.assertSafeImagesDir(false);
+        const stat = tryLstat(file);
+        if (stat?.isFile()) {
+          const bytes = readFileSync(file);
+          if (createHash("sha256").update(bytes).digest("hex") === sha256) {
+            return { type: "image", media_type: mediaType, data: bytes.toString("base64") };
+          }
+        }
+      } catch {
+        // fall through to the note
+      }
+      return { type: "text", text: `[image unavailable: ${rel}]` };
+    });
+  }
+
+  private assertSafeImagesDir(create: boolean): void {
+    const stat = tryLstat(this.imagesDir);
+    if (stat && (stat.isSymbolicLink() || !stat.isDirectory())) {
+      throw new Error(`Refusing to use symlinked or non-directory image path: ${this.imagesDir}`);
+    }
+    if (create && !stat) {
+      this.assertSafePaths(true);
+      mkdirSync(this.imagesDir, { recursive: true });
+    }
   }
 
   private appendRecord(record: SessionRecord): void {
