@@ -93,6 +93,7 @@ export type {
   UserMessage,
   WireApi,
 } from "./models/types.js";
+export { buildPackCatalog, type PackCatalogOptions } from "./pack-catalog.js";
 export {
   DEFAULT_PINNED_FILES,
   loadPinnedContract,

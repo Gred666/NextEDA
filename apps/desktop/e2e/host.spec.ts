@@ -150,8 +150,13 @@ async function tool(page: Page, text: string) {
 }
 
 async function say(page: Page, text: string) {
-  await page.getByRole("textbox", { name: "给 NextEDA 的话" }).fill(text);
-  await page.keyboard.press("Enter");
+  const field = page.getByRole("textbox", { name: "给 NextEDA 的话" });
+  await field.fill(text);
+  // 发送钮只在「助手就绪、没有一轮在跑、框里有字」时可点：先等它可点，回车才不会被吞；
+  // 回车后框要清空（话被收走了），没清空就是没发出去，在这里失败比在后面等结果超时更容易看出原因
+  await expect(page.getByRole("button", { name: "发送" })).toBeEnabled();
+  await field.press("Enter");
+  await expect(field).toHaveValue("");
 }
 
 test("打开项目：默认只读，宿主以只读连上；写工具被拦；信任后宿主可写，转正要你在决策卡上同意", async () => {
@@ -324,6 +329,47 @@ test("宿主等人的时间到了撤回问题：决策卡自己标失效，没�
   await expect(log(page)).toContainText("已失效，没有执行：写入原生 EDA 工程");
   await expect(log(page).getByRole("region")).toHaveCount(0);
   expect(readFileSync(join(project, "hardware", "board1", "board.txt"), "utf8")).toBe("rev1\n");
+  await app.close();
+});
+
+test("技能包目录进了系统提示词前缀，主程真读了一份包文件，会话记录里查得到", async () => {
+  const { app, page } = await launch();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await page.getByRole("button", { name: "信任此项目" }).click(); // 信任后会话才落盘
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
+  );
+  await tool(
+    page,
+    `工具 pack_read {"pluginId":"nexteda.pack-mcu-hardware-skills","path":"skills/03-i2c-and-sensors.md"}`,
+  );
+  await say(page, "再说一句");
+  await expect(log(page)).toContainText("收到：再说一句");
+
+  const systems = gateway.requests.map((r) => JSON.stringify(r.body.system));
+  expect(systems.length).toBeGreaterThanOrEqual(3);
+  expect(systems[0]).toContain("Hardware knowledge packs");
+  expect(systems[0]).toContain("nexteda.pack-mcu-hardware-skills");
+  expect(systems[0]).toContain("skills/03-i2c-and-sensors.md");
+  expect(systems[0]).toContain("pitfalls/mcu-antipatterns.json");
+  // 目录只有路径和一句话，不含包文件正文；每个请求的系统提示逐字节相同（不破坏提示缓存）
+  expect(systems[0]).not.toContain("SHT40-AD1B");
+  expect(new Set(systems).size).toBe(1);
+
+  const session = readFileSync(join(project, ".nexteda", "sessions", "desktop.jsonl"), "utf8");
+  const records = session
+    .trim()
+    .split("\n")
+    .map(
+      (l) =>
+        JSON.parse(l) as { message?: { blocks: { type: string; name?: string; arguments?: unknown }[] } },
+    );
+  const calls = records
+    .flatMap((r) => r.message?.blocks ?? [])
+    .filter((b) => b.type === "tool_call" && b.name === "pack_read");
+  expect(calls).toHaveLength(1);
+  expect(JSON.stringify(calls[0]?.arguments)).toContain("03-i2c-and-sensors.md");
+  expect(session).toContain("SHT40"); // 工具结果是宿主校验过的包文件原文
   await app.close();
 });
 
