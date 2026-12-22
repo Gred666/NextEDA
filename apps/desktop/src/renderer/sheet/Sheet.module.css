@@ -8,7 +8,6 @@
   cursor: grab;
   touch-action: none;
   user-select: none;
-  border-radius: var(--radius-sm);
 }
 
 .canvas:active {
@@ -42,7 +41,6 @@
   position: absolute;
   inset: 0;
   transform-origin: 0 0;
-  will-change: transform;
 }
 
 .layer {
@@ -200,7 +198,7 @@
 }
 
 .note {
-  top: 8px;
+  top: 48px;
   left: 8px;
   right: 8px;
   padding: 6px 12px;
@@ -269,7 +267,7 @@
 /* 窄的图区：缩放按钮挪到右上，给器件卡让开 */
 @container (max-width: 520px) {
   .zoom {
-    top: 8px;
+    top: 48px;
     bottom: auto;
   }
 }

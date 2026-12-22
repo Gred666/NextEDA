@@ -168,22 +168,17 @@ function useCamera(world: React.RefObject<HTMLDivElement | null>) {
     const { cam } = state.current;
     if (world.current) world.current.style.transform = `translate(${cam.x}px, ${cam.y}px) scale(${cam.s})`;
   }, [world]);
-  // 图一直是一个合成层：动的时候浏览器只搬现成的栅格。停下后撤一帧再提升，让它按新倍数栅格化一次，
-  // 这样下一次动手时层已经在了（大图上临时提升要整张重画，实测一帧几百毫秒）
   const moving = useCallback(
     (on: boolean) => {
       const s = state.current;
       clearTimeout(s.rest);
-      if (on || !world.current) return;
+      if (on) {
+        if (world.current) world.current.style.willChange = "transform";
+        return;
+      }
+      // 停稳一会儿再撤：连续滚轮之间不来回提升
       s.rest = window.setTimeout(() => {
-        const el = world.current;
-        if (!el) return;
-        el.style.willChange = "auto";
-        requestAnimationFrame(() =>
-          requestAnimationFrame(() => {
-            el.style.willChange = "";
-          }),
-        );
+        if (world.current) world.current.style.willChange = "";
       }, 400);
     },
     [world],
