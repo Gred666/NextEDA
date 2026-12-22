@@ -32,8 +32,8 @@
 | 封装热阻 `RθJA` | `92.6 °C/W` | DDC 6-Pin SOT-23 封装 | `datasheet`（SLVSD90B p5 表 5.4） |
 | 反馈参考阈值 `VFBTH` | `749 .. 787 mV`（典型 `768 mV`） | `VO = 1.05 V`、CCM；分压公式 `VOUT = 0.768 × (1 + R1/R2)`，推荐分压电阻容差 ≤ 1% | `datasheet`（SLVSD90B p6 表 5.5；p14 §7.2.2.2 与式 (2)） |
 | 开关频率 `Fsw` | 典型 `580 kHz` | 测试条件为 `VIN = 12 V`、`VO = 3.3 V`、`IO = 1 A`，**非** `5 V / 2 A` 工况保证值 | `datasheet`（SLVSD90B p6 表 5.5） |
-| 上/下管导通电阻 `RDS(on)h / RDS(on)l` | 典型 `95 mΩ` / 典型 `57 mΩ` | `TA = 25 °C`（仅给典型值，无最大值保证） | `datasheet`（SLVSD90B p6 表 5.5） |
-| 非开关静态电流 `IVIN` | 典型 `120 µA`，最大 `200 µA` | `EN = 5 V`、`VFB = 0.9 V` 不开关状态，不代表开关损耗 | `datasheet`（SLVSD90B p6 表 5.5） |
+| 上/下管导通电阻 `RDS(on)h / RDS(on)l` | 典型 `95 mΩ` / 典型 `57 mΩ` | `TA = 25 °C`（`RDS(on)h` 条件含 `VBST − SW = 5 V`；仅给典型值，无最大值保证） | `datasheet`（SLVSD90B p6 表 5.5） |
+| 非开关静态电流 `IVIN` | 典型 `120 µA`，最大 `200 µA` | `VIN = 12 V`、`TJ = -40 .. 125 °C`、`EN = 5 V`、`VFB = 0.9 V`（MIN 列空白），不开关状态，不代表开关损耗 | `datasheet`（SLVSD90B p6 表 5.5） |
 | 下管过流保护阈值 `Iocl` | `3.3 .. 5.1 A`（典型 `4.2 A`） | 测试条件为 `VO = 1.05 V`、`L1 = 1.5 µH`，不能直接当作 `5 V / 4.7 µH` 保证值 | `datasheet`（SLVSD90B p6 表 5.5） |
 | 表 7-1 纹波参数警示 | `30 mV` | 为 `VOUT = 1.05 V`、`3 A` 设计示例的输入目标，**非**手册保证值 | `datasheet`（SLVSD90B p14 表 7-1） |
 | 关键布局定性要求 | 第 1–10 条 | 输入/输出电容紧靠芯片、加足过孔、`SW` 短而宽、`VFB` Kelvin 走线远离高压开关节点 | `datasheet`（SLVSD90B p19 §7.4.1） |

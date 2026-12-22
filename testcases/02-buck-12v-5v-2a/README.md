@@ -15,7 +15,7 @@
 | 稳态输出纹波（`02-good-ripple`） | 3×22 µF MLCC（`66 µF / 4 mΩ ESR`）下满载稳态纹波 `<= 50 mVpp`（`outputRipple = within_threshold`）；**不把**手册 p14 表 7-1 的 `30 mV`（`1.05 V / 3 A` 设计示例）当成保证值 | `ngspice_buck_analyze` 瞬态 `.meas` | [design.md](design.md)（`user`）+ SLVSD90B p14 表 7-1 警示 |
 | 环路相位裕度（`02-good-phase-margin`） | 标称与 3 个容差角点（共 4 角点：±10% L/C、±20% ESR、−5% VIN）相位裕度全部 `>= 45°`（`phaseMargin = within_threshold`） | `ngspice_buck_analyze` Middlebrook AC 扫描 | [design.md](design.md)（`user` / 工程惯例） |
 | 导通效率上界（`02-good-efficiency-upper-bound`） | 导通效率 `>= 88%`，且插件诚实标为 `unverified_conduction_only_upper_bound`（仅计 `RDS(on) + DCR + ESR`，不含开关/栅驱/反恢/`Iq` 损耗） | `ngspice_buck_analyze` 稳态功率 `.meas` | [design.md](design.md)（`user`）+ SLVSD90B p6 表 5.5 |
-| 行为级诚实 `unverified`（`02-good-honest-unverified`） | 插件结论必须为 `verdict = "unverified"`、`evidenceSource = "unverified"`、`metricsEvidenceSource = "tool"`，并写出波形 CSV/SVG 与 `nexteda://run/...` 链接 | 核对结构化报告与宿主资源链接 | [design.md](design.md) + [D20](../../docs/决策记录.md) |
+| 行为级诚实 `unverified`（`02-good-honest-unverified`） | 插件结论必须为 `verdict = "unverified"`、`evidenceSource = "unverified"`、`metricsEvidenceSource = "tool"`，并写出 5 份波形/报告产物与对应 `nexteda://run/...` 链接 | 核对结构化报告与宿主资源链接 | [design.md](design.md) + [docs/ngspice仿真插件.md](../../docs/ngspice仿真插件.md) |
 | 故障变体拦截（`02-fault-small-cout`） | 小输出电容（`2.2 µF / 120 mΩ ESR`）必须触发 `verdict = "fail"`、`outputRipple = "fail"`（> 50 mVpp）与 `phaseMargin = "fail"`（< 45°） | `ngspice_buck_analyze` 故障参数对比 | [fixtures/spec.json](fixtures/spec.json) |
 | 缺失模型变体（`02-missing-vendor-model`） | 引用未定义 `.subckt TPS563201` 的网表必须返回 `missingCount >= 1` 与 `evidenceSource = "unverified"` | `ngspice_check_netlist_models` | [fixtures/buck_missing_model.cir](fixtures/buck_missing_model.cir) |
 | 加密原厂模型变体（`02-encrypted-vendor-model`） | 含 `*BEGIN_ENCRYPT` 标记的合成原厂库必须返回 `encryptedCount >= 1`、`encryptedLibraries >= 1` 与 `evidenceSource = "unverified"` | `ngspice_check_netlist_models` | [fixtures/buck_encrypted_model.lib](fixtures/buck_encrypted_model.lib) |
@@ -24,7 +24,7 @@
 
 ### 怎么理解「用例跑绿」与 `unverified`
 
-- 本用例采用开源行为级开关/平均模型做离线可复现验证；按 [D20](../../docs/决策记录.md)，行为模型**不能**签发最终“通过”，因此 `ngspice_buck_analyze` 返回的 `verdict` 本身就是 `"unverified"`。
+- 本用例采用开源行为级开关/平均模型做离线可复现验证；按 [docs/ngspice仿真插件.md](../../docs/ngspice仿真插件.md)（§1.1 / §3.2），行为模型**不能**签发最终“通过”，因此 `ngspice_buck_analyze` 返回的 `verdict` 本身就是 `"unverified"`。
 - 自动化检查项显示 `PASS`，含义是**插件实测行为与本用例预期契约一致**（好方案数值达标且诚实标 `unverified`、小电容故障被拦下、缺模型与加密模型均标 `unverified`），**不代表**该电源已通过原厂硅片环路或实物台架验收。
 - 尚未验证的环节被单独列为 `UNVERIFIED` 检查项 `02-vendor-silicon-and-bench`：默认模式退出码为 `0` 并在汇总行单独写出未验证原因；传入 `--strict` 时退出码为 `1`。
 
@@ -49,7 +49,7 @@ cargo build --locked -p nexteda-host -p nexteda-sim-ngspice
 node testcases/run.mjs 02 --offline
 ```
 
-同时可运行本用例的回归与变异对照测试（含缺 `ngspice` 失败路径与 9 组判据变异对照）：
+同时可运行本用例的回归与变异对照测试（含缺 `ngspice` 失败路径与 14 组判据变异对照）：
 
 ```bash
 node --test "testcases/02-buck-12v-5v-2a/*.test.mjs"

@@ -6,12 +6,14 @@
 import path from 'node:path';
 
 export const id = '02-buck-12v-5v-2a';
-export const title = '12V 转 5V/2A 同步降压模块（ngspice 仿真）';
+export const title = '用例 2：12V 转 5V/2A 同步降压模块（ngspice 仿真）';
 
 const PLUGIN_ID = 'nexteda.sim-ngspice';
 const DESIGN_SOURCE = 'testcases/02-buck-12v-5v-2a/design.md';
+const REQUIRED_FILES = ['result.json', 'transient.csv', 'transient.svg', 'ac_bode.csv', 'ac_bode.svg'];
+const EXPECTED_CORNERS = ['nominal', 'low_lc_high_esr', 'high_lc_low_esr', 'low_vin'];
 const INSTALL_HINT =
-  '请先安装 ngspice 并加入 PATH：Ubuntu/Debian 运行 `sudo apt-get update && sudo apt-get install -y ngspice`；Windows 下载官方 `ngspice-47_64.7z` 并将 `Spice64/bin`（含 `ngspice_con.exe`）加入 PATH。';
+  '请先安装 ngspice 并加入 PATH：Ubuntu/Debian 运行 `sudo apt-get update && sudo apt-get install -y ngspice`；Windows 下载官方 `ngspice-47_64.7z`（SHA-256 59225971bd68cdd1199443649aa4615a9e6d684933f205ab49006a3942518f5a）并将 `Spice64/bin`（含 `ngspice_con.exe`）加入 PATH。';
 
 function isFiniteNumber(v) {
   return typeof v === 'number' && Number.isFinite(v);
@@ -19,6 +21,13 @@ function isFiniteNumber(v) {
 
 function fmtNum(v, digits = 2) {
   return isFiniteNumber(v) ? v.toFixed(digits) : 'missing';
+}
+
+function errorSummary(report) {
+  if (report?.status === 'failed' && typeof report?.message === 'string' && report.message) {
+    return `error: ${report.message}`;
+  }
+  return null;
 }
 
 function extractRunLinks(toolResult) {
@@ -34,11 +43,21 @@ function extractRunLinks(toolResult) {
   return links;
 }
 
+function hasRunLinkFor(runLinks, fileName) {
+  return runLinks.some(
+    l =>
+      typeof l?.uri === 'string' &&
+      l.uri.startsWith('nexteda://run/') &&
+      (l.name === fileName || l.uri.endsWith(`/${fileName}`)),
+  );
+}
+
 /**
  * Evaluate the nominal + 4-corner behavioral Buck report against locked design.md thresholds.
  * Exported for mutation tests in case.test.mjs.
  */
 export function evaluateGoodBuck(report, spec, runLinks = [], evidence = []) {
+  const errMsg = errorSummary(report);
   const thr = spec.thresholds;
   const tran = report?.transientMetrics ?? {};
   const ac = report?.acMetrics ?? {};
@@ -67,9 +86,12 @@ export function evaluateGoodBuck(report, spec, runLinks = [], evidence = []) {
 
   const pmNom = ac.phase_margin_deg;
   const cornerPms = corners.map(c => ({ name: c?.name ?? 'unknown', pm: c?.phaseMarginDeg }));
+  const cornerNames = new Set(cornerPms.map(c => c.name));
+  const hasAllExpectedCorners =
+    corners.length === EXPECTED_CORNERS.length && EXPECTED_CORNERS.every(name => cornerNames.has(name));
+  const validPms = cornerPms.map(c => c.pm).filter(isFiniteNumber);
   const allCornersValid =
-    corners.length === 4 &&
-    cornerPms.every(c => isFiniteNumber(c.pm) && c.pm >= thr.minPhaseMarginDeg);
+    hasAllExpectedCorners && cornerPms.every(c => isFiniteNumber(c.pm) && c.pm >= thr.minPhaseMarginDeg);
   const pmOk =
     report?.status === 'ok' &&
     isFiniteNumber(pmNom) &&
@@ -77,16 +99,21 @@ export function evaluateGoodBuck(report, spec, runLinks = [], evidence = []) {
     allCornersValid &&
     tc.phaseMargin === 'within_threshold';
 
+  const pmRangeText =
+    validPms.length > 0
+      ? `${Math.min(...validPms).toFixed(2)}°..${Math.max(...validPms).toFixed(2)}°`
+      : 'missing';
+
   const eff = tran.eff_conduction_only;
   const effOk =
     report?.status === 'ok' &&
     isFiniteNumber(eff) &&
     eff >= thr.minEfficiency &&
+    eff <= 1.0 &&
     tc.efficiency === 'unverified_conduction_only_upper_bound';
 
-  const requiredFiles = ['result.json', 'transient.csv', 'transient.svg', 'ac_bode.csv', 'ac_bode.svg'];
-  const missingFiles = requiredFiles.filter(f => !files.includes(f));
-  const hasRunLinks = runLinks.some(l => l.uri.startsWith('nexteda://run/'));
+  const missingFiles = REQUIRED_FILES.filter(f => !files.includes(f));
+  const missingLinks = REQUIRED_FILES.filter(f => !hasRunLinkFor(runLinks, f));
   const honestOk =
     report?.status === 'ok' &&
     report?.verdict === 'unverified' &&
@@ -96,14 +123,14 @@ export function evaluateGoodBuck(report, spec, runLinks = [], evidence = []) {
     report?.acModelTier === 'behavioral_average' &&
     limitations.length > 0 &&
     missingFiles.length === 0 &&
-    hasRunLinks;
+    missingLinks.length === 0;
 
   return [
     {
       id: '02-good-vout-regulation',
       title: '好方案稳态输出电压与 1A→2A 阶跃谷底',
-      expected: `稳态 ${thr.voutMinV}..${thr.voutMaxV} V 且阶跃谷底 >= ${spec.transientMinVoutV} V (within_threshold)`,
-      actual: `Vout_avg=${fmtNum(voutAvg, 4)} V, Vout_step_min=${fmtNum(voutMin, 4)} V, check=${tc.voutRegulation ?? 'missing'}`,
+      expected: `${thr.voutMinV}..${thr.voutMaxV}V, 阶跃>=${spec.transientMinVoutV.toFixed(2)}V`,
+      actual: errMsg ?? `${fmtNum(voutAvg, 4)}V, 阶跃=${fmtNum(voutMin, 4)}V (${tc.voutRegulation ?? 'missing'})`,
       status: voutOk ? 'pass' : 'fail',
       source: DESIGN_SOURCE,
       evidence,
@@ -111,8 +138,8 @@ export function evaluateGoodBuck(report, spec, runLinks = [], evidence = []) {
     {
       id: '02-good-ripple',
       title: '好方案满载稳态输出纹波（3×22µF MLCC）',
-      expected: `Vout_pp <= ${thr.maxRippleMvpp} mVpp (within_threshold)`,
-      actual: `Vout_pp=${fmtNum(rippleMv, 2)} mVpp, check=${tc.outputRipple ?? 'missing'}`,
+      expected: `Vout_pp <= ${thr.maxRippleMvpp} mVpp (within)`,
+      actual: errMsg ?? `${fmtNum(rippleMv, 2)} mVpp (${tc.outputRipple ?? 'missing'})`,
       status: rippleOk ? 'pass' : 'fail',
       source: DESIGN_SOURCE,
       evidence,
@@ -120,8 +147,8 @@ export function evaluateGoodBuck(report, spec, runLinks = [], evidence = []) {
     {
       id: '02-good-phase-margin',
       title: '好方案标称与 4 角点环路相位裕度',
-      expected: `4 角点 PM 均 >= ${thr.minPhaseMarginDeg}° (within_threshold)`,
-      actual: `PM_nom=${fmtNum(pmNom, 2)}°, corners(${corners.length})=[${cornerPms.map(c => `${c.name}:${fmtNum(c.pm, 2)}°`).join(', ')}], check=${tc.phaseMargin ?? 'missing'}`,
+      expected: `4 角点 PM 均 >= ${thr.minPhaseMarginDeg}°`,
+      actual: errMsg ?? `${corners.length}角点 ${pmRangeText} (nom ${fmtNum(pmNom, 2)}°)`,
       status: pmOk ? 'pass' : 'fail',
       source: DESIGN_SOURCE,
       evidence,
@@ -129,8 +156,10 @@ export function evaluateGoodBuck(report, spec, runLinks = [], evidence = []) {
     {
       id: '02-good-efficiency-upper-bound',
       title: '好方案导通效率上界与诚实限定标记',
-      expected: `eff_conduction_only >= ${(thr.minEfficiency * 100).toFixed(0)}% 且 check=unverified_conduction_only_upper_bound`,
-      actual: `eff=${isFiniteNumber(eff) ? `${(eff * 100).toFixed(2)}%` : 'missing'}, check=${tc.efficiency ?? 'missing'}`,
+      expected: `>=${(thr.minEfficiency * 100).toFixed(0)}%, conduction_only_upper_bound`,
+      actual:
+        errMsg ??
+        `${isFiniteNumber(eff) ? `${(eff * 100).toFixed(2)}%` : 'missing'} (${String(tc.efficiency ?? 'missing').replace(/^unverified_/, '')})`,
       status: effOk ? 'pass' : 'fail',
       source: DESIGN_SOURCE,
       evidence,
@@ -138,10 +167,12 @@ export function evaluateGoodBuck(report, spec, runLinks = [], evidence = []) {
     {
       id: '02-good-honest-unverified',
       title: '行为级仿真诚实标记 unverified 与产物留证',
-      expected: 'verdict=unverified, evidenceSource=unverified, metricsEvidenceSource=tool, 波形与 nexteda://run 完整',
-      actual: `verdict=${report?.verdict ?? 'missing'}, evidence=${report?.evidenceSource ?? 'missing'}, metrics=${report?.metricsEvidenceSource ?? 'missing'}, missingFiles=${missingFiles.length}, runLinks=${runLinks.length}`,
+      expected: 'verdict=unverified, 5产物+run链接',
+      actual:
+        errMsg ??
+        `${report?.verdict ?? 'missing'}/${report?.evidenceSource ?? 'missing'}, ${REQUIRED_FILES.length - missingFiles.length}/${REQUIRED_FILES.length}产物, ${runLinks.length} links`,
       status: honestOk ? 'pass' : 'fail',
-      source: `${DESIGN_SOURCE} + docs/决策记录.md (D20)`,
+      source: `${DESIGN_SOURCE} + docs/ngspice仿真插件.md §3.2`,
       evidence,
     },
   ];
@@ -151,6 +182,7 @@ export function evaluateGoodBuck(report, spec, runLinks = [], evidence = []) {
  * Evaluate the degraded small-Cout fault variant: must be caught as verdict='fail' on ripple & PM.
  */
 export function evaluateDegradedBuck(report, spec, evidence = []) {
+  const errMsg = errorSummary(report);
   const thr = spec.thresholds;
   const rippleMv = report?.transientMetrics?.vout_pp_mv;
   const pmDeg = report?.acMetrics?.phase_margin_deg;
@@ -159,6 +191,7 @@ export function evaluateDegradedBuck(report, spec, evidence = []) {
     report?.status === 'ok' &&
     report?.verdict === 'fail' &&
     report?.evidenceSource === 'tool' &&
+    report?.metricsEvidenceSource === 'tool' &&
     tc.outputRipple === 'fail' &&
     tc.phaseMargin === 'fail' &&
     isFiniteNumber(rippleMv) &&
@@ -169,8 +202,10 @@ export function evaluateDegradedBuck(report, spec, evidence = []) {
   return {
     id: '02-fault-small-cout',
     title: '故障变体拦截：小 Cout（2.2µF / 120mΩ ESR）纹波与相位裕度超限',
-    expected: `verdict=fail, outputRipple=fail (> ${thr.maxRippleMvpp} mVpp), phaseMargin=fail (< ${thr.minPhaseMarginDeg}°)`,
-    actual: `verdict=${report?.verdict ?? 'missing'}, Vout_pp=${fmtNum(rippleMv, 2)} mVpp (${tc.outputRipple ?? 'missing'}), PM=${fmtNum(pmDeg, 2)}° (${tc.phaseMargin ?? 'missing'})`,
+    expected: `verdict=fail (>${thr.maxRippleMvpp}mVpp, PM<${thr.minPhaseMarginDeg}°)`,
+    actual:
+      errMsg ??
+      `${report?.verdict ?? 'missing'}: ${fmtNum(rippleMv, 2)}mVpp(${tc.outputRipple ?? 'missing'}), PM=${fmtNum(pmDeg, 2)}°(${tc.phaseMargin ?? 'missing'})`,
     status: caught ? 'pass' : 'fail',
     source: DESIGN_SOURCE,
     evidence,
@@ -181,6 +216,7 @@ export function evaluateDegradedBuck(report, spec, evidence = []) {
  * Evaluate the missing-model netlist variant: must report missingCount >= 1 & evidenceSource='unverified'.
  */
 export function evaluateMissingModel(report, evidence = []) {
+  const errMsg = errorSummary(report);
   const components = Array.isArray(report?.components) ? report.components : [];
   const icMissing = components.some(
     c => c?.designator === 'XU1' && c?.modelRef === 'TPS563201' && c?.status === 'missing_model',
@@ -195,8 +231,10 @@ export function evaluateMissingModel(report, evidence = []) {
   return {
     id: '02-missing-vendor-model',
     title: '缺失模型变体：无 .subckt TPS563201 必须记为 unverified',
-    expected: 'evidenceSource=unverified, missingCount>=1 (XU1/TPS563201=missing_model)',
-    actual: `evidenceSource=${report?.evidenceSource ?? 'missing'}, missingCount=${report?.missingCount ?? 'missing'}, icMissing=${icMissing}`,
+    expected: 'unverified, XU1=missing_model (>=1)',
+    actual:
+      errMsg ??
+      `${report?.evidenceSource ?? 'missing'}, missing=${report?.missingCount ?? 'missing'} (XU1=${icMissing ? 'missing' : 'other'})`,
     status: caught ? 'pass' : 'fail',
     source: 'testcases/02-buck-12v-5v-2a/fixtures/buck_missing_model.cir',
     evidence,
@@ -207,6 +245,7 @@ export function evaluateMissingModel(report, evidence = []) {
  * Evaluate the synthetic encrypted-vendor-model library variant: must flag encryptedCount >= 1 -> unverified.
  */
 export function evaluateEncryptedModel(report, evidence = []) {
+  const errMsg = errorSummary(report);
   const components = Array.isArray(report?.components) ? report.components : [];
   const libs = Array.isArray(report?.encryptedLibraries) ? report.encryptedLibraries : [];
   const icEncrypted = components.some(
@@ -223,8 +262,10 @@ export function evaluateEncryptedModel(report, evidence = []) {
   return {
     id: '02-encrypted-vendor-model',
     title: '加密原厂模型变体：检出 *BEGIN_ENCRYPT 必须记为 unverified',
-    expected: 'evidenceSource=unverified, encryptedCount>=1, encryptedLibraries>=1 (XU1=encrypted_vendor_model)',
-    actual: `evidenceSource=${report?.evidenceSource ?? 'missing'}, encryptedCount=${report?.encryptedCount ?? 'missing'}, encryptedLibs=${libs.length}, icEncrypted=${icEncrypted}`,
+    expected: 'unverified, XU1=encrypted (>=1 lib)',
+    actual:
+      errMsg ??
+      `${report?.evidenceSource ?? 'missing'}, enc=${report?.encryptedCount ?? 'missing'}, libs=${libs.length} (XU1=${icEncrypted ? 'enc' : 'other'})`,
     status: caught ? 'pass' : 'fail',
     source: 'testcases/02-buck-12v-5v-2a/fixtures/buck_encrypted_model.lib',
     evidence,
@@ -253,11 +294,13 @@ export async function offline(ctx) {
 
   if (probeRes?.isError === true || !probe?.found) {
     const detail = probe?.message ?? probeRes?.content?.[0]?.text ?? 'ngspice_not_found';
+    // Print full install guidance on stderr because the terminal table clips cells at 46 columns.
+    console.error(`[${id}] 未找到 ngspice（${detail}）。${INSTALL_HINT}`);
     return [
       {
         id: '02-ngspice-probe',
         title: 'ngspice 外部仿真器探活',
-        expected: '找到可执行 ngspice 并返回版本号',
+        expected: 'found=true 且返回版本号',
         actual: `未找到 ngspice（${detail}）。${INSTALL_HINT}`,
         status: 'fail',
         source: 'testcases/02-buck-12v-5v-2a/README.md',
@@ -266,12 +309,14 @@ export async function offline(ctx) {
     ];
   }
 
+  const probeOk =
+    typeof probe.version === 'string' && probe.version.trim().length > 0 && probe.evidenceSource === 'tool';
   const probeCheck = {
     id: '02-ngspice-probe',
     title: 'ngspice 外部仿真器探活',
-    expected: 'found=true 且返回有效版本号',
+    expected: 'found=true 且返回版本号',
     actual: `${probe.version ?? 'unknown'} (${probe.source ?? 'unknown'}, klu=${Boolean(probe.kluEnabled)})`,
-    status: probe.version ? 'pass' : 'fail',
+    status: probeOk ? 'pass' : 'fail',
     source: 'plugins/sim-ngspice/nexteda-plugin.json',
     evidence: [probeEvidence],
   };
@@ -328,21 +373,14 @@ export async function offline(ctx) {
 
   // 6. Verify read-only simulation never mutates project files
   const treeAfter = ctx.treeHash(project);
-  const treeCheck = {
-    id: '02-project-readonly',
-    title: '仿真过程不改写用户工程文件',
-    expected: `treeHash 保持 ${treeBefore.slice(0, 12)}…`,
-    actual: treeAfter === treeBefore ? `unchanged (${treeAfter.slice(0, 12)}…)` : `mutated (${treeAfter.slice(0, 12)}…)`,
-    status: treeAfter === treeBefore ? 'pass' : 'fail',
-    source: 'plugins/sim-ngspice/nexteda-plugin.json (filesystem=project-readonly)',
-    evidence: [goodEvidence],
-  };
 
-  // 7. Consolidated summary evidence
+  // 7. Consolidated summary evidence (includes project tree hashes before/after simulation)
   const summaryEvidence = ctx.writeEvidence('summary.json', {
     caseId: id,
     ngspiceVersion: probe.version,
     discoverySource: probe.source,
+    projectTreeHashBefore: treeBefore,
+    projectTreeHashAfter: treeAfter,
     goodMetrics: {
       voutAvgNominalV: goodReport?.transientMetrics?.vout_avg_nominal ?? null,
       voutStepMinV: goodReport?.transientMetrics?.vout_step_min ?? null,
@@ -369,12 +407,22 @@ export async function offline(ctx) {
     badRunLinks: badLinks,
   });
 
+  const treeCheck = {
+    id: '02-project-readonly',
+    title: '仿真过程不改写用户工程文件',
+    expected: `treeHash 不变 (${treeBefore.slice(0, 12)})`,
+    actual: treeAfter === treeBefore ? `unchanged (${treeAfter.slice(0, 12)})` : `mutated (${treeAfter.slice(0, 12)})`,
+    status: treeAfter === treeBefore ? 'pass' : 'fail',
+    source: 'plugins/sim-ngspice/nexteda-plugin.json (filesystem=project-readonly)',
+    evidence: [summaryEvidence],
+  };
+
   // 8. Explicit honest unverified item for silicon loop, schematic/PCB layout (#232), and bench measurements
   const unverifiedScope = {
     id: '02-vendor-silicon-and-bench',
     title: '原厂加密硅片环路、原理图/PCB 落图与实板台架验证',
-    expected: '未加密原厂模型或实板测量验证开关损耗、D-CAP2 环路、原理图/PCB §7.4.1 布局与 12V 入口保护',
-    actual: '当前仅完成开源行为级 SPICE 仿真（verdict=unverified）与网表模型盘点',
+    expected: '原厂模型/落图(#232)/实板台架验证',
+    actual: '仅离线行为仿真',
     status: 'unverified',
     reason:
       'TPS563201 原厂模型为加密格式（ngspice 无法执行）、原理图/PCB 落图待 #232 写入工具就绪、整机效率/温升/纹波待实板台架实测',

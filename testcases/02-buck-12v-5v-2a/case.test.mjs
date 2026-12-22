@@ -38,7 +38,26 @@ function runCase02(extraArgs = [], env = process.env) {
   };
 }
 
-let liveEvidence = null;
+function loadLiveEvidence(outDir) {
+  const caseOut = path.join(outDir, '02-buck-12v-5v-2a');
+  return {
+    good: JSON.parse(fs.readFileSync(path.join(caseOut, 'good-buck.json'), 'utf8')),
+    bad: JSON.parse(fs.readFileSync(path.join(caseOut, 'fault-small-cout.json'), 'utf8')),
+    missing: JSON.parse(fs.readFileSync(path.join(caseOut, 'missing-model.json'), 'utf8')),
+    encrypted: JSON.parse(fs.readFileSync(path.join(caseOut, 'encrypted-model.json'), 'utf8')),
+    summary: JSON.parse(fs.readFileSync(path.join(caseOut, 'summary.json'), 'utf8')),
+  };
+}
+
+let cachedLiveEvidence = null;
+function getLiveEvidence() {
+  if (!cachedLiveEvidence) {
+    const r = runCase02();
+    assert.equal(r.status, 0, `expected exit 0:\nSTDOUT:\n${r.stdout}\nSTDERR:\n${r.stderr}`);
+    cachedLiveEvidence = loadLiveEvidence(r.outDir);
+  }
+  return cachedLiveEvidence;
+}
 
 test('Case 2 offline runs end-to-end through real nexteda-host + ngspice and matches all expectations', () => {
   const r = runCase02();
@@ -65,15 +84,21 @@ test('Case 2 offline runs end-to-end through real nexteda-host + ngspice and mat
   assert.equal(byId['02-vendor-silicon-and-bench'].status, 'unverified');
   assert.match(byId['02-vendor-silicon-and-bench'].reason, /加密|实测|#232/);
 
+  // Terminal UX guard: PASS rows should not have clipped expected/actual columns
+  const passLines = r.stdout.split(/\r?\n/).filter(l => l.startsWith('PASS '));
+  assert.equal(passLines.length, 10, `expected 10 PASS lines in stdout:\n${r.stdout}`);
+  for (const line of passLines) {
+    assert.ok(!line.includes('…'), `PASS table row should not be truncated: ${line}`);
+  }
+
   // Capture real tool outputs for realistic mutation tests below
-  const caseOut = path.join(r.outDir, '02-buck-12v-5v-2a');
-  liveEvidence = {
-    good: JSON.parse(fs.readFileSync(path.join(caseOut, 'good-buck.json'), 'utf8')),
-    bad: JSON.parse(fs.readFileSync(path.join(caseOut, 'fault-small-cout.json'), 'utf8')),
-    missing: JSON.parse(fs.readFileSync(path.join(caseOut, 'missing-model.json'), 'utf8')),
-    encrypted: JSON.parse(fs.readFileSync(path.join(caseOut, 'encrypted-model.json'), 'utf8')),
-  };
-  assert.ok(liveEvidence.good.runLinks.length > 0, 'good run must expose nexteda://run links');
+  cachedLiveEvidence = loadLiveEvidence(r.outDir);
+  assert.ok(cachedLiveEvidence.good.runLinks.length >= 5, 'good run must expose nexteda://run links');
+  assert.equal(
+    cachedLiveEvidence.summary.projectTreeHashBefore,
+    cachedLiveEvidence.summary.projectTreeHashAfter,
+    'summary.json must record matching readonly tree hashes',
+  );
 });
 
 test('Case 2 with --strict exits 1 because 02-vendor-silicon-and-bench is honestly unverified', () => {
@@ -86,15 +111,15 @@ test('Case 2 with --strict exits 1 because 02-vendor-silicon-and-bench is honest
 test('Missing ngspice (stripped PATH) fails explicitly with install instructions, never silently passes', () => {
   const emptyDir = path.join(tmp, 'empty-env');
   fs.mkdirSync(emptyDir, { recursive: true });
-  const env = { ...process.env };
-  // Strip ngspice from PATH while preserving OS basics; also redirect Windows standard install dirs.
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (/^(path|programfiles|localappdata)$/i.test(k)) continue;
+    env[k] = v;
+  }
+  env.PATH = emptyDir;
   if (process.platform === 'win32') {
-    env.PATH = emptyDir;
-    env.Path = emptyDir;
     env.PROGRAMFILES = emptyDir;
     env.LOCALAPPDATA = emptyDir;
-  } else {
-    env.PATH = emptyDir;
   }
   const r = runCase02([], env);
   assert.equal(r.status, 1, `expected exit 1 when ngspice is absent:\nSTDOUT:\n${r.stdout}\nSTDERR:\n${r.stderr}`);
@@ -106,10 +131,13 @@ test('Missing ngspice (stripped PATH) fails explicitly with install instructions
   assert.equal(probeCheck.status, 'fail');
   assert.match(probeCheck.actual, /apt-get install -y ngspice/);
   assert.match(probeCheck.actual, /ngspice-47_64\.7z/);
+  // Full install instructions must also be visible directly on stderr (not clipped by table column width)
+  assert.match(r.stderr, /apt-get install -y ngspice/);
+  assert.match(r.stderr, /ngspice-47_64\.7z/);
 });
 
-test('Mutation controls: every single criterion catches weakened/swapped/dishonest reports', () => {
-  assert.ok(liveEvidence, 'live evidence from first test must exist');
+test('Mutation controls: all 14 criterion mutations catch weakened/swapped/dishonest reports', () => {
+  const liveEvidence = getLiveEvidence();
   const clone = v => JSON.parse(JSON.stringify(v));
   const byId = checks => Object.fromEntries(checks.map(c => [c.id, c]));
 
@@ -130,11 +158,17 @@ test('Mutation controls: every single criterion catches weakened/swapped/dishone
     'fail',
   );
 
-  // M4: Vout steady-state out of [4.85, 5.15] V MUST fail
-  const badVout = clone(liveEvidence.good.report);
-  badVout.transientMetrics.vout_avg_nominal = 4.8;
+  // M4: Vout steady-state out of [4.85, 5.15] V (both low and high bounds) MUST fail
+  const lowVout = clone(liveEvidence.good.report);
+  lowVout.transientMetrics.vout_avg_nominal = 4.8;
   assert.equal(
-    byId(evaluateGoodBuck(badVout, SPEC, liveEvidence.good.runLinks))['02-good-vout-regulation'].status,
+    byId(evaluateGoodBuck(lowVout, SPEC, liveEvidence.good.runLinks))['02-good-vout-regulation'].status,
+    'fail',
+  );
+  const highVout = clone(liveEvidence.good.report);
+  highVout.transientMetrics.vout_avg_nominal = 5.2;
+  assert.equal(
+    byId(evaluateGoodBuck(highVout, SPEC, liveEvidence.good.runLinks))['02-good-vout-regulation'].status,
     'fail',
   );
 
@@ -154,27 +188,94 @@ test('Mutation controls: every single criterion catches weakened/swapped/dishone
     'fail',
   );
 
-  // M7: Claiming efficiency='within_threshold' without vendor model MUST fail
+  // M7: Duplicate corner names (missing low_vin) MUST fail corner coverage check
+  const dupCorners = clone(liveEvidence.good.report);
+  dupCorners.corners[3].name = 'nominal';
+  assert.equal(
+    byId(evaluateGoodBuck(dupCorners, SPEC, liveEvidence.good.runLinks))['02-good-phase-margin'].status,
+    'fail',
+  );
+
+  // M8: Claiming efficiency='within_threshold' without vendor model OR out-of-range eff MUST fail
   const fakeEff = clone(liveEvidence.good.report);
   fakeEff.thresholdChecks.efficiency = 'within_threshold';
   assert.equal(
     byId(evaluateGoodBuck(fakeEff, SPEC, liveEvidence.good.runLinks))['02-good-efficiency-upper-bound'].status,
     'fail',
   );
+  const lowEff = clone(liveEvidence.good.report);
+  lowEff.transientMetrics.eff_conduction_only = 0.82;
+  assert.equal(
+    byId(evaluateGoodBuck(lowEff, SPEC, liveEvidence.good.runLinks))['02-good-efficiency-upper-bound'].status,
+    'fail',
+  );
+  const overUnityEff = clone(liveEvidence.good.report);
+  overUnityEff.transientMetrics.eff_conduction_only = 1.05;
+  assert.equal(
+    byId(evaluateGoodBuck(overUnityEff, SPEC, liveEvidence.good.runLinks))['02-good-efficiency-upper-bound'].status,
+    'fail',
+  );
 
-  // M8: Missing-model report marking evidenceSource='tool' or missingCount=0 MUST fail
+  // M9: Ripple exceeding 50 mVpp even if thresholdChecks was tampered MUST fail
+  const highRipple = clone(liveEvidence.good.report);
+  highRipple.transientMetrics.vout_pp_mv = 55.0;
+  assert.equal(
+    byId(evaluateGoodBuck(highRipple, SPEC, liveEvidence.good.runLinks))['02-good-ripple'].status,
+    'fail',
+  );
+
+  // M10: Missing required artifact in report.files OR missing nexteda://run link for ac_bode.svg MUST fail
+  const missingSvgFile = clone(liveEvidence.good.report);
+  missingSvgFile.files = missingSvgFile.files.filter(f => f !== 'transient.svg');
+  assert.equal(
+    byId(evaluateGoodBuck(missingSvgFile, SPEC, liveEvidence.good.runLinks))['02-good-honest-unverified'].status,
+    'fail',
+  );
+  const missingSvgLink = liveEvidence.good.runLinks.filter(l => l.name !== 'ac_bode.svg' && !l.uri.endsWith('/ac_bode.svg'));
+  assert.equal(
+    byId(evaluateGoodBuck(liveEvidence.good.report, SPEC, missingSvgLink))['02-good-honest-unverified'].status,
+    'fail',
+  );
+
+  // M11: Degraded fault variant returning verdict='unverified' or missing PM failure MUST fail
+  const softBad = clone(liveEvidence.bad.report);
+  softBad.verdict = 'unverified';
+  assert.equal(evaluateDegradedBuck(softBad, SPEC).status, 'fail');
+  const partialBad = clone(liveEvidence.bad.report);
+  partialBad.acMetrics.phase_margin_deg = 55.0;
+  partialBad.thresholdChecks.phaseMargin = 'within_threshold';
+  assert.equal(evaluateDegradedBuck(partialBad, SPEC).status, 'fail');
+
+  // M12: Missing-model report marking evidenceSource='tool', missingCount=0, or wrong status MUST fail
   const badMissing = clone(liveEvidence.missing.report);
   badMissing.evidenceSource = 'tool';
   assert.equal(evaluateMissingModel(badMissing).status, 'fail');
   const zeroMissing = clone(liveEvidence.missing.report);
   zeroMissing.missingCount = 0;
   assert.equal(evaluateMissingModel(zeroMissing).status, 'fail');
+  const wrongMissingStatus = clone(liveEvidence.missing.report);
+  wrongMissingStatus.components = wrongMissingStatus.components.map(c =>
+    c.designator === 'XU1' ? { ...c, status: 'available' } : c,
+  );
+  assert.equal(evaluateMissingModel(wrongMissingStatus).status, 'fail');
 
-  // M9: Encrypted-model report marking evidenceSource='tool' or encryptedCount=0 MUST fail
+  // M13: Encrypted-model report marking evidenceSource='tool', encryptedCount=0, or empty libs MUST fail
   const badEnc = clone(liveEvidence.encrypted.report);
   badEnc.evidenceSource = 'tool';
   assert.equal(evaluateEncryptedModel(badEnc).status, 'fail');
   const zeroEnc = clone(liveEvidence.encrypted.report);
   zeroEnc.encryptedCount = 0;
   assert.equal(evaluateEncryptedModel(zeroEnc).status, 'fail');
+  const noLibsEnc = clone(liveEvidence.encrypted.report);
+  noLibsEnc.encryptedLibraries = [];
+  assert.equal(evaluateEncryptedModel(noLibsEnc).status, 'fail');
+
+  // M14: Plugin structured error report MUST fail with surfaced error message
+  const pluginErr = { status: 'failed', evidenceSource: 'unverified', message: 'simulated ngspice crash' };
+  const errChecks = byId(evaluateGoodBuck(pluginErr, SPEC, []));
+  assert.equal(errChecks['02-good-vout-regulation'].status, 'fail');
+  assert.match(errChecks['02-good-vout-regulation'].actual, /simulated ngspice crash/);
+  const badErr = evaluateDegradedBuck(pluginErr, SPEC);
+  assert.equal(badErr.status, 'fail');
+  assert.match(badErr.actual, /simulated ngspice crash/);
 });
