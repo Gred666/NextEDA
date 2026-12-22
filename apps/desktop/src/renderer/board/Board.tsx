@@ -1,8 +1,9 @@
-import type { BoardSnapshot, HostStatus } from "../../shared/agent-protocol";
+import type { BoardSnapshot } from "../../shared/agent-protocol";
 import { Mark } from "../Mark";
 import styles from "./Board.module.css";
 import {
   evidenceMark,
+  type HostView,
   handoverLabel,
   kindLabel,
   modeLabel,
@@ -13,7 +14,7 @@ import {
 
 export interface BoardProps {
   hasProject: boolean;
-  host: HostStatus;
+  host: HostView;
   board: { snapshot: BoardSnapshot | null; error?: string } | null;
   pendingDecisions: number;
 }
@@ -26,10 +27,12 @@ export function Board({ hasProject, host, board, pendingDecisions }: BoardProps)
   const empty = !hasProject
     ? "打开项目文件夹后，这里显示工程状态。"
     : host.state === "failed"
-      ? "工程宿主连接失败，状态读不到。"
+      ? "没能读取这个项目，状态读不到。"
       : host.state === "none"
-        ? "没有找到工程宿主程序。"
-        : "正在读取工程状态…";
+        ? "没有找到读取工程的程序，请重新安装。"
+        : host.state === "stopped"
+          ? "助手已退出，状态读不到。"
+          : "正在读取工程状态…";
   return (
     <div className={styles.grid}>
       <Card title="工程状态">
@@ -45,7 +48,7 @@ export function Board({ hasProject, host, board, pendingDecisions }: BoardProps)
       <Card title="插件" aside={snapshot ? `${snapshot.plugins.length} 个` : undefined}>
         {snapshot ? <Plugins snapshot={snapshot} /> : <p className={styles.empty}>{empty}</p>}
       </Card>
-      <Card title="待拍板决策取舍卡">
+      <Card title="等你决定的事">
         <p className={styles.empty}>
           {pendingDecisions > 0
             ? `${pendingDecisions} 张决策卡在等你回答，在右侧对话里。`
@@ -76,10 +79,12 @@ function Status({ snapshot, error }: { snapshot: BoardSnapshot; error: string | 
       <dl className={styles.facts}>
         <dt>模式</dt>
         <dd>{modeLabel(status.mode)}</dd>
-        <dt>球权</dt>
+        <dt>谁在改</dt>
         <dd>{handoverLabel(status)}</dd>
-        <dt>审批纪元</dt>
-        <dd title="每次收回交接权加一，之前给过的同意作废">{status.approvalEpoch}</dd>
+        <dt>授权轮次</dt>
+        <dd title="你每次从手改切回让助手改，轮次加一，之前给过的同意全部作废">
+          第 {status.approvalEpoch} 轮
+        </dd>
         <dt>文件</dt>
         <dd>{status.fileCount} 个</dd>
         <dt>项目文档</dt>
@@ -88,7 +93,7 @@ function Status({ snapshot, error }: { snapshot: BoardSnapshot; error: string | 
       {error ? (
         <p className={styles.fail} role="alert">
           <Mark kind="fail" />
-          读不到宿主的新状态，显示的是 {clock(snapshot.at)} 的：{error}
+          读不到最新状态，显示的是 {clock(snapshot.at)} 的：{error}
         </p>
       ) : (
         <p className={styles.meta}>更新于 {clock(snapshot.at)}</p>
@@ -125,7 +130,7 @@ function Evidence({ snapshot }: { snapshot: BoardSnapshot }) {
 }
 
 function Plugins({ snapshot }: { snapshot: BoardSnapshot }) {
-  if (snapshot.plugins.length === 0) return <p className={styles.empty}>宿主没有加载插件。</p>;
+  if (snapshot.plugins.length === 0) return <p className={styles.empty}>没有加载插件。</p>;
   return (
     <ul className={styles.list}>
       {snapshot.plugins.map((p) => (

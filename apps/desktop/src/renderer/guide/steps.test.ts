@@ -43,9 +43,10 @@ describe("第一次使用的指引", () => {
     expect(guideSteps(input({ settings: view({ keys: { ...noKeys, openai: true } }) }))).not.toEqual([]);
   });
 
-  it("还没打开项目：说明加「打开项目文件夹」；嘉立创那一步说要等项目", () => {
+  it("还没打开项目：说明指向项目条上的「打开项目文件夹」（不另放同名按钮）；嘉立创那一步说要等项目", () => {
     const steps = guideSteps(input({ project: { dir: null, trusted: false }, eda: null }));
-    expect(steps[1]).toMatchObject({ id: "project", actions: [{ id: "open-project" }] });
+    expect(steps[1]).toMatchObject({ id: "project", done: false, actions: [] });
+    expect(steps[1]?.text).toContain("「打开项目文件夹」");
     expect(edaStep(steps)?.text).toContain("打开项目后");
     expect(edaStep(steps)?.actions).toEqual([]);
   });
@@ -76,7 +77,8 @@ describe("第一次使用的指引", () => {
       const readonly = edaStep(
         eda({ state: "needs_authorization" }, { project: { dir: "D:/p", trusted: false } }),
       );
-      expect(readonly?.actions.map((a) => a.id)).toEqual(["trust"]);
+      expect(readonly?.actions).toEqual([]);
+      expect(readonly?.text).toContain("「信任此项目」");
       expect(readonly?.text).toContain("先信任");
     });
 
@@ -97,8 +99,13 @@ describe("第一次使用的指引", () => {
         mark: "fail",
         actions: [],
       });
+      // 助手进程在重启：宿主的情况还不知道，不能说没有找到程序
+      expect(edaStep(eda({ state: "idle" }, { host: { state: "starting" } }))?.text ?? "").not.toContain(
+        "没有找到",
+      );
+      expect(edaStep(eda({ state: "idle" }, { host: { state: "stopped" } }))?.text).toContain("助手已退出");
       expect(edaStep(eda({ state: "idle" }, { host: { state: "none" } }))?.text).toContain(
-        "没有找到工程宿主",
+        "没有找到读取工程的程序",
       );
     });
 
