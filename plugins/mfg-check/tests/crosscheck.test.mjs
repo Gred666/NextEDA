@@ -457,6 +457,11 @@ test('a via in both the plated and the via drill file counts once, as JLCEDA exp
   // A hole repeated inside one file is still a duplicate, in the plated file or in the via file.
   assert.deepEqual(check({ snapshotHoles: holes, pthHoles: holes, exportedVias: [...vias, vias[1]] }), ['MFG-007', 'MFG-009']);
   assert.deepEqual(check({ snapshotHoles: holes, pthHoles: [...holes, pad], exportedVias: vias }), ['MFG-007', 'MFG-009']);
+  // The case 1 board from #345: 9 holes, the three 0.3048 mm vias listed in both files.
+  const case1Vias = [{ xMm: 15.748, yMm: 22.86 }, { xMm: 21.07336, yMm: 4.572 }, { xMm: 24.62611, yMm: 4.572 }].map(v => ({ ...v, holeMm: 0.3048 }));
+  const case1Pads = [5, 10, 30, 35, 40, 45].map(x => ({ xMm: x, yMm: 26, holeMm: 0.5 }));
+  const case1 = [...case1Vias, ...case1Pads];
+  assert.deepEqual(check({ snapshotHoles: case1, pthHoles: case1, exportedVias: case1Vias }), []);
   // Same place, different size: not the same hole.
   const resized = check({ snapshotHoles: holes, pthHoles: holes, exportedVias: [vias[0], { ...vias[1], holeMm: 0.5 }] });
   assert.ok(resized.includes('MFG-007') && resized.includes('MFG-009'), resized.join());
