@@ -31,7 +31,7 @@ function accentUses(): string[] {
 }
 
 describe("沉金只给图形用", () => {
-  it("只出现在焦点环、当前页指示条和首页走线上", () => {
+  it("只出现在焦点环、指示条和几处图形记号上", () => {
     expect(accentUses().sort()).toEqual(
       [
         ":focus-visible outline",
@@ -39,6 +39,9 @@ describe("沉金只给图形用", () => {
         "chat/Chat.module.css .composer:has(.field:focus-visible) box-shadow",
         // 首页那束走线里的两根（design/设计.md 第 12 节）
         "home/Home.module.css .lit stroke",
+        // 对话里的位号：悬停或正看着时下划线换色；图上器件悬停时淡淡一层（design/设计.md 12.8）
+        'chat/Markdown.module.css .ref:hover,\n.ref[aria-pressed="true"] text-decoration-color',
+        "sheet/Sheet.module.css .spot:hover fill",
         // 图那一块四页的当前页指示条（design/设计.md 第 12 节）
         "stage/Stage.module.css .indicator::after background",
       ]

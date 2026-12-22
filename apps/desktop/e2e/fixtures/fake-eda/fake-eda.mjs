@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
+import { fileURLToPath } from "node:url";
 
 const svg = (extra) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 150" width="240" height="150">` +
@@ -12,6 +13,12 @@ const svg = (extra) =>
   `<rect x="30" y="50" width="50" height="36" fill="none" stroke="#222"/><text x="38" y="72" font-size="11">U1</text>` +
   extra +
   `</svg>`;
+/** 用例想换一张图或改动说明时，把 `before.svg`、`after.svg`、`diff.json` 放在插件旁边 */
+const override = (name) => {
+  const file = path.join(path.dirname(fileURLToPath(import.meta.url)), name);
+  return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined;
+};
+const sheet = (side, fallback) => override(`${side}.svg`) ?? fallback;
 const BEFORE = svg("");
 const AFTER = svg(
   `<rect x="130" y="50" width="40" height="16" fill="none" stroke="#a2620a"/><text x="140" y="62" font-size="11">R1</text>` +
@@ -48,8 +55,11 @@ function applyChanges(_args, meta) {
   return {
     source: "tool",
     status: "verified",
-    semanticDiff: SEMANTIC_DIFF,
-    visuals: { before: write("before", BEFORE), after: write("after", AFTER) },
+    semanticDiff: override("diff.json") ? JSON.parse(override("diff.json")) : SEMANTIC_DIFF,
+    visuals: {
+      before: write("before", sheet("before", BEFORE)),
+      after: write("after", sheet("after", AFTER)),
+    },
     pathsRelativeToRunDir: true,
   };
 }

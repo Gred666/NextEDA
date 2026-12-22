@@ -124,9 +124,26 @@
   cursor: default;
 }
 
-.panel {
+.body {
+  position: relative;
   min-height: 0;
+}
+
+.panel,
+.sheet {
+  position: absolute;
+  inset: 0;
   overflow: auto;
+}
+
+.sheet {
+  overflow: hidden;
+  container-type: inline-size;
+}
+
+/* 别的页盖在图上面，图不改可见性：改了大图要整张重画（1000 个器件实测一帧上秒） */
+.panel {
+  background: var(--color-surface);
 }
 
 .panel:focus-visible {
@@ -156,19 +173,19 @@
   color: var(--color-on-surface-variant);
 }
 
+/* 画布通到四边，改前改后浮在上面（样稿的做法）：图不在一个小框里被切掉 */
 .figure {
+  position: relative;
   height: 100%;
-  box-sizing: border-box;
   margin: 0;
-  padding: 8px 16px;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr) auto;
   grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
 }
 
 .figure figcaption {
-  grid-row: 3;
+  grid-row: 2;
+  padding: 6px 16px;
   text-align: center;
   font-size: var(--text-sm);
   line-height: var(--text-sm-line);
@@ -176,8 +193,11 @@
 }
 
 .toggle {
-  grid-row: 1;
-  justify-self: center;
+  position: absolute;
+  z-index: 1;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
   display: flex;
   padding: 2px;
   border-radius: var(--radius-sm);
@@ -201,15 +221,13 @@
   font-weight: 600;
 }
 
-/* 渲染图是工具按白底画的：图本身垫白，暗色下线条才不丢（画布和暗色提亮是下一步的事） */
-.image {
-  grid-row: 2;
-  width: 100%;
-  height: 100%;
+/* 画布占说明以上的全部 */
+.canvasSlot {
+  grid-row: 1;
   min-height: 0;
-  object-fit: contain;
-  border-radius: var(--radius-sm);
-  background: #ffffff;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .checks {

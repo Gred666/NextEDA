@@ -6,6 +6,7 @@ import {
   DRAW_SCHEMATIC_TOOL,
   describeSemanticDiff,
   MAX_IMAGE_BYTES,
+  MAX_SVG_BYTES,
   PROMOTE_TOOL,
   recordOf,
   workcopyRunId,
@@ -293,7 +294,7 @@ describe("DiffCards", () => {
   });
 
   it("reports missing, unreadable, oversized and fake images instead of leaving a blank", async () => {
-    const huge = "x".repeat(MAX_IMAGE_BYTES + 1);
+    const huge = "x".repeat(MAX_SVG_BYTES + 1);
     const cases: [string, HostResourceContents | Error, string][] = [
       ["unreadable", new Error("boom"), "boom"],
       ["oversized", { text: `<svg>${huge}</svg>` }, "太大"],
@@ -315,6 +316,25 @@ describe("DiffCards", () => {
       expect(diff?.notes.join("\n"), label).toContain(expected);
       expect(diff?.sections.length, label).toBeGreaterThan(0);
     }
+  });
+
+  it("caps PNG renders lower than SVG ones", async () => {
+    const big = Buffer.concat([Buffer.from(PNG_B64, "base64"), Buffer.alloc(MAX_IMAGE_BYTES)]).toString(
+      "base64",
+    );
+    const { host } = fakeHost(
+      {
+        [`${RUN}before/r/schematic.svg`]: { text: "<svg></svg>" },
+        [`${RUN}after/r/schematic.png`]: { blob: big },
+      },
+      { ...apply, [PROMOTE_TOOL]: { isError: false, text: "{}" } },
+    );
+    const cards = new DiffCards();
+    cards.attach(host);
+    await cards.wrap(host).callTool(APPLY_TOOL, { workcopyManifest: MANIFEST });
+    const diff = await promote(cards, host, { runId: "r1" });
+    expect(diff?.after).toBeUndefined();
+    expect(diff?.notes.join("\n")).toContain("太大");
   });
 
   it("says so when the edit did not ask for renders", async () => {

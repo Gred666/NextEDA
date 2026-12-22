@@ -60,7 +60,32 @@ function toolResultText(body: Body): string | undefined {
     .join("\n");
 }
 
-export async function startGateway(): Promise<Gateway> {
+/** 照剧本回话：返回一次工具调用，或一段文字。`done` 是这句话之后已经回来了几个工具结果 */
+export type Script = (
+  said: string,
+  done: number,
+) => { tool: string; input: object; say?: string } | { say: string } | undefined;
+
+/** 最后一句用户说的话，以及它之后回来的工具结果个数 */
+function lastSaid(body: Body): { said: string; done: number } {
+  let done = 0;
+  for (const m of [...body.messages].reverse()) {
+    if (m.role !== "user") continue;
+    const blocks = Array.isArray(m.content) ? (m.content as { type?: string; text?: string }[]) : [];
+    const results = blocks.filter((b) => b.type === "tool_result").length;
+    if (results > 0) {
+      done += results;
+      continue;
+    }
+    return {
+      said: typeof m.content === "string" ? m.content : blocks.map((b) => b.text ?? "").join(""),
+      done,
+    };
+  }
+  return { said: "", done };
+}
+
+export async function startGateway(script?: Script): Promise<Gateway> {
   const requests: Gateway["requests"] = [];
   let aborted = 0;
   const server: Server = createServer((req: IncomingMessage, res) => {
@@ -88,9 +113,13 @@ export async function startGateway(): Promise<Gateway> {
         res.end(JSON.stringify({ type: "error", error: { type: failure.type, message: failure.message } }));
         return;
       }
-      // 「工具 <名字> <JSON 参数>」：回一次工具调用；工具结果回来的下一个请求：把结果念一遍
-      const toolCall = /^工具 (\S+) (\{[\s\S]*\})$/.exec(lastUserText(body).trim());
-      const toolResult = toolResultText(body);
+      // 「工具 <名字> <JSON 参数>」：回一次工具调用；工具结果回来的下一个请求：把结果念一遍。有剧本就按剧本
+      const { said, done } = lastSaid(body);
+      const scripted = script?.(said, done);
+      const asked = /^工具 (\S+) (\{[\s\S]*\})$/.exec(lastUserText(body).trim());
+      const toolCall =
+        scripted && "tool" in scripted ? [said, scripted.tool, JSON.stringify(scripted.input)] : asked;
+      const toolResult = scripted ? undefined : toolResultText(body);
       const slow = lastUserText(body).includes("慢");
       let closed = false;
       res.on("close", () => {
@@ -123,12 +152,25 @@ export async function startGateway(): Promise<Gateway> {
         }),
       );
       if (toolCall && toolResult === undefined) {
+        const preface = scripted && "say" in scripted ? scripted.say : undefined;
         res.write(
-          sse("content_block_stop", { type: "content_block_stop", index: 0 }) +
+          (preface
+            ? sse("content_block_delta", {
+                type: "content_block_delta",
+                index: 0,
+                delta: { type: "text_delta", text: preface },
+              })
+            : "") +
+            sse("content_block_stop", { type: "content_block_stop", index: 0 }) +
             sse("content_block_start", {
               type: "content_block_start",
               index: 1,
-              content_block: { type: "tool_use", id: "toolu_e2e", name: toolCall[1], input: {} },
+              content_block: {
+                type: "tool_use",
+                id: scripted ? `toolu_s${requests.length}` : "toolu_e2e",
+                name: toolCall[1],
+                input: {},
+              },
             }) +
             sse("content_block_delta", {
               type: "content_block_delta",
@@ -145,13 +187,15 @@ export async function startGateway(): Promise<Gateway> {
         res.end(sse("message_stop", { type: "message_stop" }));
         return;
       }
-      const pieces = lastUserText(body).includes("Markdown")
-        ? MARKDOWN_REPLY
-        : slow
-          ? Array.from({ length: 600 }, () => "字")
-          : toolResult !== undefined
-            ? ["工具结果：", toolResult.slice(0, 300)]
-            : ["收到：", lastUserText(body), "。"];
+      const pieces = scripted?.say
+        ? [scripted.say]
+        : lastUserText(body).includes("Markdown")
+          ? MARKDOWN_REPLY
+          : slow
+            ? Array.from({ length: 600 }, () => "字")
+            : toolResult !== undefined
+              ? ["工具结果：", toolResult.slice(0, 300)]
+              : ["收到：", lastUserText(body), "。"];
       for (const text of pieces) {
         if (closed) return;
         res.write(
