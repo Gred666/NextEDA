@@ -19,7 +19,7 @@ NextEDA 面向真实硬件产品交付，采用**无全局 IR**的四层极简�
 
 ## 当前状态
 
-**v2 四层已接通：桌面端经独立的 Agent Worker 连上运行时，运行时连上工程宿主，宿主拉起并代理 6 个进程插件（嘉立创、审图、手册抽取、制造文件对账、阻抗、仿真）和 3 个数据包。真实云端模型对话尚未实测（还没有用 API Key 跑过），端到端出板尚未跑通。** 本文件只记录已实测的能力，不虚构未实现的功能：
+**v2 四层已接通：桌面端经独立的 Agent Worker 连上运行时，运行时连上工程宿主，宿主拉起并代理 6 个进程插件（嘉立创、审图、手册抽取、制造文件对账、阻抗、仿真），并加载 3 个数据包。真实云端模型对话尚未实测（还没有用 API Key 跑过），端到端出板尚未跑通。** 本文件只记录已实测的能力，不虚构未实现的功能：
 
 - **Rust 工程宿主与插件 SDK（`crates/host`、`crates/plugin-sdk`）**：已实现非阻塞标准 MCP stdio 服务、零侵入只读模式（运行态落应用缓存）、`.nexteda/` 排他锁与人机交接球权、`racy-clean` 增量指纹、按范围工作副本四步事务、追加审计与证据日志、交付包导出、插件 `nexteda-plugin.json` 权限约束与 SHA-256 内容防篡改校验、插件工具命名空间与 `tools/list` 哈希钉住；信任类操作（转正工作副本、收回交接权、钉住插件工具）经 MCP elicitation 由人确认（#245、#246）；拉起并代理进程插件（#265、#267、#273）：环境变量只留白名单、整棵进程树随插件回收、钉住相符才暴露和转发、每次调用分配新的运行目录、运行文件在打开后的句柄上核对位置（#248、#269）。
 - **TS Agent 编排运行时（`packages/agent-runtime`）**：已接通 Claude、OpenAI、Gemini 官方 SDK 与自定义兼容端点，统一 `usage` 口径、流式与 `AbortSignal`、Doom-Loop 熔断、本机命令审批与宿主球权联动；上下文与缓存（#237）：提示缓存默认开、请求前缀逐字节稳定（#278），超过 8 KiB 的工具结果落盘只留摘要（#276），按水位折叠成交接单（#283），`project.md` / `decisions.md` / `verification.md` 锚定进系统提示（#284），技能包目录进系统提示、正文按需读（#303）；离线测试通过，已跑在桌面端的 Agent Worker 里；真实云端调用待补。
@@ -97,7 +97,7 @@ pnpm -C packages/agent-runtime test
 ```powershell
 cargo build --locked -p nexteda-host          # 运行器经真实宿主调用插件
 node --test "testcases/lib/*.test.mjs"
-node testcases/run.mjs all --offline          # 跑已接入的用例；还没有用例接入时退出码为 2
+node testcases/run.mjs all --offline          # 跑已接入用例的离线部分；有失败项退出码为 1，未验证项不算通过
 ```
 
 ### 离线模型适配回归样例（T1）
