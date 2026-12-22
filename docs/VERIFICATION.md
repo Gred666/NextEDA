@@ -50,7 +50,7 @@ node testcases/run.mjs all --offline --out testcases/.out   # 全部用例的离
 # 脚本化回放和 live 要 Agent 运行时的构建产物：pnpm install --frozen-lockfile --filter @nexteda/agent-runtime && pnpm -C packages/agent-runtime build
 ```
 
-多厂商记录（用脚本化假传输验证整条链，真实模型要 key）：`node testcases/run.mjs 3 --vendor anthropic --model <id> --fake-transport --record <dir>`，再 `node testcases/compare.mjs <dir>`；测试 `node --test testcases/lib/records.test.mjs`。
+多厂商记录（用脚本化假传输验证整条链，真实模型要 key；先要 `pnpm -C packages/agent-runtime build`）：`node testcases/run.mjs 3 --vendor deepseek --model <id> --fake-transport --record <dir>`（`qwen`、`anthropic`、`openai`、`gemini` 同样），再 `node testcases/compare.mjs <dir>`；测试 `node --test testcases/lib/records.test.mjs`。
 
 用例的写法、`unverified` 的含义和 `result.json` 字段见 [testcases/README.md](../testcases/README.md)。
 

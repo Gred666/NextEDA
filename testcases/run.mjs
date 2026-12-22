@@ -2,7 +2,7 @@
 // NextEDA acceptance test case runner (see testcases/README.md).
 //
 //   node testcases/run.mjs <case number|name|all> [--offline] [--out <dir>] [--jobs <n>] [--strict]
-//        [--vendor anthropic|openai|gemini --model <id> [--fake-transport] [--price-in <usd/Mtok> --price-out <usd/Mtok>] [--record <dir>]]
+//        [--vendor anthropic|openai|gemini|deepseek|qwen --model <id> [--fake-transport] [--price-in <usd/Mtok> --price-out <usd/Mtok>] [--record <dir>]]
 //
 // Each case lives in testcases/<number>-<name>/case.mjs and exports
 //   { id, title, offline(ctx), live?(ctx) }
@@ -15,12 +15,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createContext, normalizeCheck, readPluginManifests } from './lib/context.mjs';
 import { HostMissingError, resolveHostBinary, sha256File } from './lib/host.mjs';
 import { count, renderCase, renderSummary } from './lib/report.mjs';
-import { liveTarget, runRecord, writeRecord } from './lib/records.mjs';
+import { VENDORS, redact } from './lib/agent-run.mjs';
+import { liveTarget, runRecord, workDirty, writeRecord } from './lib/records.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const USAGE =
   'usage: node testcases/run.mjs <case number|name|all> [--offline] [--out <dir>] [--jobs <n>] [--strict]\n' +
-  '       [--vendor anthropic|openai|gemini --model <id> [--fake-transport] [--price-in <usd per Mtok> --price-out <usd per Mtok>] [--record <dir>]]';
+  `       [--vendor ${Object.keys(VENDORS).join('|')} --model <id> [--fake-transport] [--price-in <usd per Mtok> --price-out <usd per Mtok>] [--record <dir>]]`;
 const DEFAULT_JOBS = 4;
 
 class UsageError extends Error {}
@@ -51,7 +52,7 @@ export function parseArgs(argv) {
   }
   if (!opts.selector) throw new UsageError('missing case selector');
   if (!Number.isInteger(opts.jobs) || opts.jobs < 1) throw new UsageError('--jobs must be a positive integer');
-  if (opts.vendor && !['anthropic', 'openai', 'gemini'].includes(opts.vendor)) throw new UsageError('--vendor must be anthropic, openai or gemini');
+  if (opts.vendor && !Object.hasOwn(VENDORS, opts.vendor)) throw new UsageError(`--vendor must be one of ${Object.keys(VENDORS).join(', ')}`);
   if (opts.vendor && !opts.model) throw new UsageError('--vendor needs --model <model id>');
   if ((opts.model || opts.fake || opts.record) && !opts.vendor) throw new UsageError('--model, --fake-transport and --record need --vendor');
   if (opts.vendor && opts.offline) throw new UsageError('--vendor runs the live parts; it cannot be combined with --offline');
@@ -109,7 +110,7 @@ async function runPart(part, dir, base) {
       id: `${base.id}-${part.mode}-crashed`,
       title: `${part.mode} part threw`,
       expected: 'the case returns its checks',
-      actual: String(err?.stack ?? err).split('\n').slice(0, 6).join('\n'),
+      actual: redact(err?.stack ?? err).split('\n').slice(0, 6).join('\n'),
       status: 'fail',
       source: `testcases/${dir}/case.mjs`,
       evidence: [],
@@ -196,10 +197,9 @@ export async function main(argv) {
   console.log(renderSummary(results, { offlineOnly: opts.offline && results.some(r => r.hasLive) }));
 
   const summary = count(results);
-  const status = git(repoRoot, 'status', '--porcelain');
   const record = {
     schema: 1,
-    work: { name: 'NextEDA', version: /^version = "(.+)"$/m.exec(fs.readFileSync(path.join(repoRoot, 'Cargo.toml'), 'utf8'))?.[1] ?? null, commit: git(repoRoot, 'rev-parse', 'HEAD'), dirty: status === null ? null : status.length > 0 },
+    work: { name: 'NextEDA', version: /^version = "(.+)"$/m.exec(fs.readFileSync(path.join(repoRoot, 'Cargo.toml'), 'utf8'))?.[1] ?? null, commit: git(repoRoot, 'rev-parse', 'HEAD'), dirty: workDirty(repoRoot) },
     command: `node testcases/run.mjs ${argv.join(' ')}`,
     platform: { os: process.platform, arch: process.arch, node: process.versions.node },
     host: { binary: path.relative(repoRoot, hostBin).split(path.sep).join('/'), sha256: sha256File(hostBin) },

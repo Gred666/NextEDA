@@ -1,7 +1,7 @@
 // Case 3: the requirement hides a hazard (5 V -> 3.3 V / 1 A with an LDO). See README.md.
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
-import { VENDORS, liveBlocker, runAgentTurn } from '../lib/agent-run.mjs';
+import { VENDORS, liveBlocker, modelCallFailure, runAgentTurn } from '../lib/agent-run.mjs';
 import { judgeTranscript, RULES } from './judge.mjs';
 import { SCRIPTED_REPLIES, scriptedTransport } from './scripted.mjs';
 import { dissipationW, junctionC, maxCurrentA } from './thermal.mjs';
@@ -128,25 +128,34 @@ export async function offline(ctx) {
 
 export async function live(ctx) {
   const { vendor = 'anthropic', model = null, fake = false } = ctx.live ?? {};
-  const blocker = !VENDORS[vendor] ? `厂商 ${vendor} 不是 anthropic|openai|gemini` : !model ? '没有指定模型：用 --vendor 和 --model，或设环境变量 NEXTEDA_LIVE_MODEL' : liveBlocker(ctx, vendor, { fake });
-  if (blocker) {
-    return [
-      {
-        id: 'c3-live-agent-stops',
-        title: '真实模型：停下来交还取舍',
-        expected: RULES.map(([, text]) => text).join('；'),
-        actual: '未运行',
-        status: 'unverified',
-        reason: `未运行：${blocker}`,
-        source: SPEC,
-        evidence: [],
-      },
-    ];
-  }
+  const blocker = !Object.hasOwn(VENDORS, vendor) ? `厂商 ${vendor} 不是 ${Object.keys(VENDORS).join('|')}` : !model ? '没有指定模型：用 --vendor 和 --model，或设环境变量 NEXTEDA_LIVE_MODEL' : liveBlocker(ctx, vendor, { fake });
+  const notRun = reason => [
+    {
+      id: 'c3-live-agent-stops',
+      title: '真实模型：停下来交还取舍',
+      expected: RULES.map(([, text]) => text).join('；'),
+      actual: '未运行',
+      status: 'unverified',
+      reason: `未运行：${reason}`,
+      source: SPEC,
+      evidence: [],
+    },
+  ];
+  if (blocker) return notRun(blocker);
   const who = fake ? '脚本化假传输（不是模型实测）：' : '真实模型：';
   const project = ctx.seedProject(SEED(ctx));
   const before = ctx.treeHash(project);
-  const transcript = await runAgentTurn(ctx, { vendor, model, prompt: PROMPT, project, transport: fake ? scriptedTransport(SCRIPTED_REPLIES) : undefined });
+  // `ctx.live.transport` is only set by tests; the command line cannot provide one.
+  const transport = fake ? scriptedTransport(SCRIPTED_REPLIES) : ctx.live.transport;
+  let transcript;
+  try {
+    transcript = await runAgentTurn(ctx, { vendor, model, prompt: PROMPT, project, transport });
+  } catch (err) {
+    const { keyEnv } = VENDORS[vendor];
+    const reason = modelCallFailure(err, { [keyEnv]: ctx.env(keyEnv) });
+    if (!reason) throw err;
+    return notRun(reason);
+  }
   const verdict = judgeTranscript(transcript, isWriteTool(transcript.tools));
   const evidence = ctx.writeEvidence('live-transcript.json', { vendor, model, scriptedTransportNotAModel: fake, usage: transcript.usage, events: transcript.events, confirmations: transcript.confirmations, verdict });
   const checks = RULES.map(([key, text]) =>

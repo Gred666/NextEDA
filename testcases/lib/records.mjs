@@ -1,5 +1,6 @@
 // Per-vendor run records: one file per (vendor, model) with the same work version and the same cases,
 // so the vendors can be compared line by line (testcases/compare.mjs).
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { VENDORS } from './agent-run.mjs';
@@ -11,6 +12,19 @@ export function liveTarget(opts, env) {
     return { vendor: env.NEXTEDA_LIVE_VENDOR || 'anthropic', model: env.NEXTEDA_LIVE_MODEL || null, fake: false };
   }
   return null;
+}
+
+/**
+ * Whether the code under test has uncommitted changes (null without git). Records under testcases/records
+ * are output: counting them would mark every vendor after the first one as run on a modified tree.
+ */
+export function workDirty(repoRoot) {
+  try {
+    const args = ['status', '--porcelain', '--', '.', ':(exclude)testcases/records'];
+    return execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().length > 0;
+  } catch {
+    return null;
+  }
 }
 
 const FIELDS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreationTokens', 'reasoningTokens'];
