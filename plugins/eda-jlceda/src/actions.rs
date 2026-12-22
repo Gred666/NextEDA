@@ -1,5 +1,5 @@
 use crate::process::{NORMAL, port_failure, read_failure};
-use crate::types::{AdapterError, AdapterFailure, AdapterOperation, PartIdentity};
+use crate::types::{AdapterError, AdapterFailure, AdapterOperation, PartIdentity, is_lcsc_number};
 use crate::{Adapter, Capability, Project};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -46,7 +46,7 @@ pub(crate) fn action_args(target: &Value, changes: &[Change]) -> Result<Value> {
 }
 
 /// What `invoke` runs for a template: the shared helpers, then the template.
-fn script(code: &str) -> String {
+pub(crate) fn script(code: &str) -> String {
     format!("{}\n{}", crate::capability::COMMON_JS, code)
 }
 
@@ -103,10 +103,7 @@ fn template_change(change: &Change) -> Result<Value> {
     );
     let reference = part.supplier_refs.first().expect("one reference");
     ensure!(
-        reference.supplier == "LCSC"
-            && reference.part.strip_prefix('C').is_some_and(|digits| {
-                !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit())
-            }),
+        reference.supplier == "LCSC" && is_lcsc_number(&reference.part),
         "{designator}: expected an LCSC reference with a C number"
     );
     Ok(json!({"kind":"Place", "supplier_part":reference.part, "designator":designator}))
@@ -126,9 +123,12 @@ impl Adapter {
         budget: Duration,
     ) -> Result<Value> {
         let script = script(code);
-        self.on_project(project, Some(project.board()), |cli, id, _| {
-            cli.invoke(id, name, &script, args, budget)
-        })
+        self.on_project(
+            project,
+            Some(project.board()),
+            Some(project.page()),
+            |cli, id, _| cli.invoke(id, name, &script, args, budget),
+        )
     }
     pub fn read(&mut self, project: &Project) -> Result<Value> {
         self.read_snapshot(project)
@@ -250,7 +250,7 @@ impl Adapter {
 }
 
 // Preserve the original CLI code if rereading or persisting the recovery record also fails.
-fn reconcile(
+pub(crate) fn reconcile(
     write: Result<Value>,
     read: Result<Value>,
     logged: Result<()>,

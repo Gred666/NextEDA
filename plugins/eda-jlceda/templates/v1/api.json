@@ -1019,6 +1019,11 @@
       "placeSmtComponentsOrder",
       "uploadBomTemplateFile"
     ],
+    "SCH_Primitive": [
+      "getPrimitiveByPrimitiveId",
+      "getPrimitiveTypeByPrimitiveId",
+      "getPrimitivesBBox"
+    ],
     "SCH_PrimitiveComponent": [
       "create",
       "createCbbSymbol",
@@ -1769,6 +1774,19 @@
         }
       ]
     },
+    "SCH_Primitive.getPrimitivesBBox": {
+      "isAsync": true,
+      "returns": {
+        "type": "ISCH_PrimitiveBBox"
+      },
+      "params": [
+        {
+          "name": "primitiveIds",
+          "type": "Array<string | ISCH_Primitive>",
+          "required": true
+        }
+      ]
+    },
     "SCH_PrimitiveComponent.getAll": {
       "isAsync": true,
       "returns": {
@@ -1837,6 +1855,19 @@
         }
       ]
     },
+    "SCH_SourcePin.setNoConnect": {
+      "isAsync": true,
+      "returns": {
+        "type": "{ ok: true; value: T } | { ok: false; error: ISCH_SourceError }"
+      },
+      "params": [
+        {
+          "name": "options",
+          "type": "ISCH_SourcePinNoConnectOptions",
+          "required": true
+        }
+      ]
+    },
     "SCH_SourcePrimitiveComponent.add": {
       "isAsync": true,
       "returns": {
@@ -1850,6 +1881,19 @@
         }
       ]
     },
+    "SCH_SourcePrimitiveComponent.addNetFlag": {
+      "isAsync": true,
+      "returns": {
+        "type": "{ ok: true; value: T } | { ok: false; error: ISCH_SourceError }"
+      },
+      "params": [
+        {
+          "name": "options",
+          "type": "ISCH_SourcePrimitiveComponentAddNetFlagOptions",
+          "required": true
+        }
+      ]
+    },
     "SCH_SourcePrimitiveComponent.get": {
       "isAsync": true,
       "returns": {
@@ -1859,6 +1903,19 @@
         {
           "name": "options",
           "type": "ISCH_SourcePrimitiveComponentGetOptions",
+          "required": true
+        }
+      ]
+    },
+    "SCH_SourcePrimitiveComponent.update": {
+      "isAsync": true,
+      "returns": {
+        "type": "{ ok: true; value: T } | { ok: false; error: ISCH_SourceError }"
+      },
+      "params": [
+        {
+          "name": "options",
+          "type": "ISCH_SourcePrimitiveComponentUpdateOptions",
           "required": true
         }
       ]

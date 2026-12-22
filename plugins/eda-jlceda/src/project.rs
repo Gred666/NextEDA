@@ -320,6 +320,10 @@ impl Project {
     pub fn board(&self) -> &str {
         self.target["board"].as_str().unwrap()
     }
+    /// Name of the schematic page this handle reads and writes.
+    pub fn page(&self) -> &str {
+        self.target["pageName"].as_str().unwrap()
+    }
     /// Path retained on failure. A caller should publish through deliver().
     pub fn working_manifest(&self) -> &Path {
         &self.manifest
@@ -505,7 +509,7 @@ impl Adapter {
             manifest.display()
         );
         let p = self
-            .track(manifest, created["board"].as_str(), None)
+            .track(manifest, created["board"].as_str(), None, None)
             .with_context(|| format!("track new project {}", paths[0].display()))?;
         ensure!(
             p.target["projectId"] == created["id"],
@@ -521,11 +525,21 @@ impl Adapter {
         workcopy_manifest: &Path,
         board: Option<&str>,
     ) -> Result<Project> {
+        self.open_workcopy_page(workcopy_manifest, board, None)
+    }
+
+    /// Same, on the schematic page named `page`; without a name the board must have one page.
+    pub(crate) fn open_workcopy_page(
+        &mut self,
+        workcopy_manifest: &Path,
+        board: Option<&str>,
+        page: Option<&str>,
+    ) -> Result<Project> {
         let manifest = validate_workcopy_manifest(workcopy_manifest)?;
         // A session a crashed server kept open would otherwise make the workcopy look in use.
         self.close_orphans()?;
         // `track` calls `refreshed` -> `ensure_closed` before opening any editor session.
-        self.track(manifest, board, None)
+        self.track(manifest, board, page, None)
     }
 
     /// Fork a closed folder project or checkpoint, retaining the original as a baseline.
@@ -543,7 +557,7 @@ impl Adapter {
         let (dest, (manifest, hashes)) = prepare_copy(&source, |dst, hashes| {
             self.record(json!({"event":"fork","from":source,"to":dst,"hashes":hashes}))
         })?;
-        match self.track(manifest, board, Some((dir.to_owned(), hashes))) {
+        match self.track(manifest, board, None, Some((dir.to_owned(), hashes))) {
             Ok(project) => {
                 let _ = dest.keep();
                 Ok(project)
@@ -562,6 +576,7 @@ impl Adapter {
         &mut self,
         manifest: PathBuf,
         board: Option<&str>,
+        page: Option<&str>,
         source: Option<(PathBuf, Hashes)>,
     ) -> Result<Project> {
         let mut p = Project {
@@ -571,7 +586,7 @@ impl Adapter {
             baseline: Hashes::new(),
         };
         p.refreshed(self)?;
-        p.target = self.on_project(&p, board, |_, _, t| Ok(t.clone()))?;
+        p.target = self.on_project(&p, board, page, |_, _, t| Ok(t.clone()))?;
         p.refreshed(self)?;
         Ok(p)
     }
@@ -580,6 +595,7 @@ impl Adapter {
         &mut self,
         p: &Project,
         board: Option<&str>,
+        page: Option<&str>,
         f: impl FnOnce(&mut Self, &str, &Value) -> Result<T>,
     ) -> Result<T> {
         p.check(self, true)?;
@@ -605,6 +621,7 @@ impl Adapter {
                     json!({
                         "name": name,
                         "board": board,
+                        "page": page,
                         "projectId": p.target["projectId"],
                         "expectedVersion": expected_version,
                         "expectedBuild": expected_build,

@@ -18,6 +18,7 @@ use crate::process::DriftCacheEntry;
 use crate::warm::{IDLE_ENV, Warm, parse_idle};
 use crate::{
     Adapter, AdapterError, Capability, CapabilityState, Change, CompatibilityStatus, Observation,
+    Project, SchematicEdit,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::{EvidenceSource, RUN_DIR_META_KEY};
@@ -92,6 +93,72 @@ fn lend<'a>(
         keep,
         closing,
     })
+}
+
+/// Before and after renders of one edit, when the caller asked for them.
+struct EditVisuals {
+    out: Option<Output>,
+    before: Option<crate::RenderArtifacts>,
+}
+
+impl EditVisuals {
+    fn resolve(args: &Value, run_dir: Option<&Value>) -> Result<Self> {
+        let render = optional_bool(args, "render")?;
+        let dir = optional_str(args, "renderDir")?;
+        Ok(Self {
+            out: Output::resolve_renders(run_dir, render, dir)?,
+            before: None,
+        })
+    }
+
+    fn require(&self, cli: &Adapter) -> Result<()> {
+        match self.out {
+            Some(_) => cli.require(&[Capability::RenderVisuals]),
+            None => Ok(()),
+        }
+    }
+
+    fn validate(&self, project: &Project) -> Result<()> {
+        if let Some(out) = &self.out {
+            project.validate_output_path(&out.dir)?;
+            project.validate_output_path(&out.dir.join("before"))?;
+            project.validate_output_path(&out.dir.join("after"))?;
+        }
+        Ok(())
+    }
+
+    fn render_before(&mut self, cli: &mut Adapter, project: &Project) -> Result<()> {
+        if let Some(out) = &self.out {
+            self.before = Some(cli.render_visuals(project, &out.dir.join("before"))?);
+        }
+        Ok(())
+    }
+
+    /// Render the edited copy and report both renders in `payload`. The edit is verified by now,
+    /// so a failure here is a warning: an error could make the caller replay the edit.
+    fn render_after(self, cli: &mut Adapter, project: &Project, payload: &mut Value) {
+        let after = self.out.as_ref().and_then(|out| {
+            match cli.render_visuals(project, &out.dir.join("after")) {
+                Ok(artifacts) => Some(artifacts),
+                Err(e) => {
+                    payload["visualsWarning"] = json!(format!(
+                        "post-apply visual render failed after verified edit: {e:#}"
+                    ));
+                    None
+                }
+            }
+        });
+        let shown = |visuals: Option<crate::RenderArtifacts>| match (&self.out, visuals) {
+            (Some(out), Some(visuals)) => out
+                .show_visuals(visuals)
+                .map_or_else(|e| json!({ "error": format!("{e:#}") }), |v| json!(v)),
+            (_, visuals) => json!(visuals),
+        };
+        payload["visuals"] = json!({"before": shown(self.before), "after": shown(after)});
+        if self.out.as_ref().is_some_and(Output::in_run_dir) {
+            payload["pathsRelativeToRunDir"] = json!(true);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -200,6 +267,20 @@ impl JlcedaMcpServer {
                     },
                     "additionalProperties": false
                 }),
+                false,
+                true,
+            ),
+            tool_def(
+                "jlceda_plan_schematic",
+                "Work out a schematic drawing for jlceda_apply_schematic without writing anything: same arguments, checked against the page as it is now. Returns `drawable`, every problem at once (unknown or already connected pin, overlapping parts, a wire that would short two nets), and for each new part its body box and the position of every pin. Use it to learn a symbol's size and pins and to adjust positions until `drawable` is true. Coordinates are in 10 mil units, Y up, multiples of 5; an A4 page spans about x 0-1170, y 0-825 with the title block at the lower right. Rotation is counter-clockwise, then mirror flips left and right.",
+                schematic_schema(false),
+                true,
+                false,
+            ),
+            tool_def(
+                "jlceda_apply_schematic",
+                "Draw on one schematic page of a host-isolated .eprj3 workcopy in one edit: place library parts by LCSC number at coordinates, put pins on nets, draw wires, mark unused pins no-connect, set part properties. Use it for any real schematic, after jlceda_search_parts for the LCSC numbers and jlceda_plan_schematic for the layout (coordinates are explained there). A pin is \"U1.3\" or \"U1.VDD\": a pin number wins over a name, and a name takes every pin with that name. `nets` gives each pin a short wire carrying the net name (as: label) or a power/ground symbol; pins with the same net name are connected wherever they are. `wires` draws visible wires through pins and [x, y] points, adding corners where needed. Net names have no spaces or lower-case letters. status verified: the copy was closed, reopened and read back with exactly the requested parts, nets, no-connects and properties, and nothing else changed. status failed or unsupported: nothing was written, correct the request and call again. status unknown_outcome: the copy may hold part of the drawing and `detail` lists the differences; do not call again on that copy. Check `openEnds` for unconnected pins and nets with a single pin, because the official check does not report them. The PCB is not updated. Under a NextEDA host pass render:true for before/after renders in the run directory; run standalone, pass renderDir instead.",
+                schematic_schema(true),
                 false,
                 true,
             ),
@@ -417,59 +498,21 @@ impl JlcedaMcpServer {
                         .context("missing array \"changes\"")?,
                 )
                 .context("invalid JLCEDA changes array")?;
-                let renders = Output::resolve_renders(
-                    run_dir.as_ref(),
-                    optional_bool(&args, "render")?,
-                    optional_str(&args, "renderDir")?,
-                )?;
-                let render_dir = renders.as_ref().map(|out| out.dir.as_path());
+                let mut visuals = EditVisuals::resolve(&args, run_dir.as_ref())?;
 
                 let mut cli = lend(exe, drift, warm, keep, closing)?;
                 // Refuse up front: the before-read and before-render cost a session each.
                 cli.require(&[Capability::SchematicWrite])?;
-                if render_dir.is_some() {
-                    cli.require(&[Capability::RenderVisuals])?;
-                }
+                visuals.require(&cli)?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
-                // Validate renderDir (and both before/after subdirs) BEFORE touching disk or dispatching writes.
-                if let Some(base) = render_dir {
-                    project.validate_output_path(base)?;
-                    project.validate_output_path(&base.join("before"))?;
-                    project.validate_output_path(&base.join("after"))?;
-                }
+                // Validate renderDir BEFORE touching disk or dispatching writes.
+                visuals.validate(&project)?;
                 let before_snapshot = cli.read(&project)?;
-                let before_visuals = match render_dir {
-                    Some(dir) => Some(cli.render_visuals(&project, &dir.join("before"))?),
-                    None => None,
-                };
+                visuals.render_before(&mut cli, &project)?;
 
                 // Preserve AdapterError (including OutcomeUnknown) and attached Observation directly.
                 let (updated, after_snapshot) = cli.apply_with_readback(project, &changes)?;
                 let semantic_diff = compute_semantic_diff(&before_snapshot, &after_snapshot);
-                let mut visuals_warning = None;
-                let after_visuals = match render_dir {
-                    Some(dir) => {
-                        match cli.render_visuals(&updated, &dir.join("after")) {
-                            Ok(artifacts) => Some(artifacts),
-                            Err(e) => {
-                                // Never fail a verified post-write edit due to optional visual rendering,
-                                // which could mislead callers into replaying an already-applied edit.
-                                visuals_warning = Some(format!(
-                                    "post-apply visual render failed after verified edit: {e:#}"
-                                ));
-                                None
-                            }
-                        }
-                    }
-                    None => None,
-                };
-                // Reporting a path must not turn a verified write into an error to be retried.
-                let shown = |visuals: Option<crate::RenderArtifacts>| match (&renders, visuals) {
-                    (Some(out), Some(visuals)) => out
-                        .show_visuals(visuals)
-                        .map_or_else(|e| json!({ "error": format!("{e:#}") }), |v| json!(v)),
-                    (_, visuals) => json!(visuals),
-                };
                 let mut payload = json!({
                     "source": EvidenceSource::Tool,
                     "status": "verified",
@@ -477,17 +520,58 @@ impl JlcedaMcpServer {
                     "compatibility": compatibility_summary(cli.compatibility()),
                     "board": updated.board(),
                     "semanticDiff": semantic_diff,
-                    "visuals": {
-                        "before": shown(before_visuals),
-                        "after": shown(after_visuals),
-                    },
                 });
-                if renders.as_ref().is_some_and(Output::in_run_dir) {
-                    payload["pathsRelativeToRunDir"] = json!(true);
-                }
-                if let Some(warning) = visuals_warning {
-                    payload["visualsWarning"] = json!(warning);
-                }
+                visuals.render_after(&mut cli, &updated, &mut payload);
+                Ok(payload)
+            }
+            "jlceda_plan_schematic" => {
+                let (options, edit) = schematic_args(&args, &[])?;
+                let manifest = required_str(&options, "workcopyManifest")?;
+                let board = optional_str(&options, "board")?;
+                let page = optional_str(&options, "page")?;
+                let mut cli = lend(exe, drift, warm, keep, closing)?;
+                cli.require(&[Capability::SchematicDraw])?;
+                let project = cli.open_workcopy_page(Path::new(manifest), board, page)?;
+                let (_, plan) = cli.plan_schematic(&project, &edit)?;
+                let mut payload = plan.preview();
+                payload["source"] = json!(EvidenceSource::Tool);
+                payload["build"] = json!(cli.build());
+                payload["compatibility"] = compatibility_summary(cli.compatibility());
+                payload["board"] = json!(project.board());
+                payload["page"] = json!(project.page());
+                Ok(payload)
+            }
+            "jlceda_apply_schematic" => {
+                let (options, edit) = schematic_args(&args, &["render", "renderDir"])?;
+                let manifest = required_str(&options, "workcopyManifest")?;
+                let board = optional_str(&options, "board")?;
+                let page = optional_str(&options, "page")?;
+                let mut visuals = EditVisuals::resolve(&options, run_dir.as_ref())?;
+
+                let mut cli = lend(exe, drift, warm, keep, closing)?;
+                cli.require(&[Capability::SchematicDraw])?;
+                visuals.require(&cli)?;
+                let project = cli.open_workcopy_page(Path::new(manifest), board, page)?;
+                visuals.validate(&project)?;
+                let (before, plan) = cli.plan_schematic(&project, &edit)?;
+                plan.ensure_drawable().map_err(crate::draw::refused)?;
+                visuals.render_before(&mut cli, &project)?;
+                let (updated, after) = cli.draw_schematic(project, &before, &plan)?;
+                let semantic_diff = compute_semantic_diff(&before["snapshot"], &after["snapshot"]);
+                let mut payload = json!({
+                    "source": EvidenceSource::Tool,
+                    "status": "verified",
+                    "build": cli.build(),
+                    "compatibility": compatibility_summary(cli.compatibility()),
+                    "board": updated.board(),
+                    "page": updated.page(),
+                    "semanticDiff": semantic_diff,
+                    "warnings": plan.warnings(),
+                    // The write is verified: failing to list what is still open must not undo that.
+                    "openEnds": crate::schematic::open_ends(&after)
+                        .unwrap_or_else(|e| json!({ "error": format!("{e:#}") })),
+                });
+                visuals.render_after(&mut cli, &updated, &mut payload);
                 Ok(payload)
             }
             "jlceda_export_manufacturing" => {
@@ -723,6 +807,97 @@ pub fn serve_stdio(cli_override: Option<PathBuf>) -> Result<()> {
         ended.map_err(|e| anyhow!("JLCEDA MCP stdio server terminated with error: {e}"))?;
         Ok(())
     })
+}
+
+/// Arguments of `jlceda_plan_schematic`, or with the render options of `jlceda_apply_schematic`.
+fn schematic_schema(renders: bool) -> JsonObject {
+    let pins = json!({ "type": "array", "items": { "type": "string" } });
+    let mut schema = object!({
+        "type": "object",
+        "required": ["workcopyManifest"],
+        "properties": {
+            "workcopyManifest": { "type": "string" },
+            "board": { "type": "string" },
+            "page": { "type": "string", "description": "Schematic page name; needed when the board has several pages" },
+            "parts": {
+                "type": "array",
+                "maxItems": crate::schematic::MAX_PARTS,
+                "items": {
+                    "type": "object",
+                    "required": ["designator", "lcsc", "x", "y"],
+                    "properties": {
+                        "designator": { "type": "string", "pattern": "^[A-Z]+[1-9][0-9]*$" },
+                        "lcsc": { "type": "string", "pattern": "^C[0-9]+$" },
+                        "x": { "type": "number", "multipleOf": 5 },
+                        "y": { "type": "number", "multipleOf": 5 },
+                        "rotation": { "type": "integer", "enum": [0, 90, 180, 270] },
+                        "mirror": { "type": "boolean" }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "nets": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["net", "pins"],
+                    "properties": {
+                        "net": { "type": "string" },
+                        "pins": pins,
+                        "as": { "type": "string", "enum": ["label", "power", "ground", "analogGround", "protectGround"] }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "wires": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["net", "points"],
+                    "properties": {
+                        "net": { "type": "string" },
+                        "points": {
+                            "type": "array",
+                            "minItems": 2,
+                            "description": "Pins like \"U1.3\" or [x, y]",
+                            "items": { "anyOf": [
+                                { "type": "string" },
+                                { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+                            ] }
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "noConnect": pins,
+            "properties": {
+                "type": "object",
+                "description": "Property names and values by designator, like {\"R1\": {\"Tolerance\": \"1%\"}}",
+                "additionalProperties": { "type": "object", "additionalProperties": { "type": "string" } }
+            }
+        },
+        "additionalProperties": false
+    });
+    if renders && let Some(properties) = schema["properties"].as_object_mut() {
+        properties.insert("render".into(), json!({ "type": "boolean" }));
+        properties.insert("renderDir".into(), json!({ "type": "string" }));
+    }
+    schema
+}
+
+/// Split the call's own options (`extra` and the project address) from the drawing request.
+fn schematic_args(args: &Value, extra: &[&str]) -> Result<(Value, SchematicEdit)> {
+    let mut request = args
+        .as_object()
+        .cloned()
+        .context("tool arguments must be an object")?;
+    let options: JsonObject = ["workcopyManifest", "board", "page"]
+        .iter()
+        .chain(extra)
+        .filter_map(|key| request.remove_entry(*key))
+        .collect();
+    let edit = serde_json::from_value(Value::Object(request)).context("invalid drawing request")?;
+    Ok((Value::Object(options), edit))
 }
 
 fn tool_def(

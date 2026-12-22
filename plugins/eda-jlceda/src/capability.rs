@@ -8,6 +8,9 @@ use std::fmt;
 
 pub(crate) const TARGET_JS: &str = include_str!("../templates/v1/target.js");
 pub(crate) const COMMON_JS: &str = include_str!("../templates/v1/common.js");
+pub(crate) const RESOLVE_JS: &str = include_str!("../templates/v1/resolve.js");
+pub(crate) const INSPECT_JS: &str = include_str!("../templates/v1/inspect.js");
+pub(crate) const DRAW_JS: &str = include_str!("../templates/v1/draw.js");
 pub(crate) const CREATE_JS: &str = include_str!("../templates/v1/create.js");
 pub(crate) const CHECK_JS: &str = include_str!("../templates/v1/check.js");
 pub(crate) const EDIT_JS: &str = include_str!("../templates/v1/edit.js");
@@ -24,6 +27,8 @@ pub enum Capability {
     ProjectCreate,
     CheckDesign,
     SchematicWrite,
+    /// `resolve.js`, `inspect.js` and `draw.js`: draw a planned schematic.
+    SchematicDraw,
     ExportMfg,
     RenderVisuals,
     /// `search.js`: keyword search of the system part library; opens no project.
@@ -41,11 +46,12 @@ pub enum CapabilityState {
 }
 
 impl Capability {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::CoreSession,
         Self::ProjectCreate,
         Self::CheckDesign,
         Self::SchematicWrite,
+        Self::SchematicDraw,
         Self::ExportMfg,
         Self::RenderVisuals,
         Self::PartSearch,
@@ -57,6 +63,7 @@ impl Capability {
             Self::ProjectCreate => "project_create",
             Self::CheckDesign => "check_design",
             Self::SchematicWrite => "schematic_write",
+            Self::SchematicDraw => "schematic_draw",
             Self::ExportMfg => "export_mfg",
             Self::RenderVisuals => "render_visuals",
             Self::PartSearch => "part_search",
@@ -70,6 +77,7 @@ impl Capability {
             Self::ProjectCreate => &[CREATE_JS, crate::session::ENVIRONMENT],
             Self::CheckDesign => &[CHECK_JS],
             Self::SchematicWrite => &[EDIT_JS],
+            Self::SchematicDraw => &[RESOLVE_JS, INSPECT_JS, DRAW_JS],
             Self::ExportMfg => &[EXPORT_JS],
             Self::RenderVisuals => &[RENDER_JS],
             Self::PartSearch => &[SEARCH_JS],
@@ -89,7 +97,7 @@ impl Capability {
             Self::CoreSession => AdapterOperation::Read,
             Self::ProjectCreate => AdapterOperation::Open,
             Self::CheckDesign => AdapterOperation::Check,
-            Self::SchematicWrite => AdapterOperation::Apply,
+            Self::SchematicWrite | Self::SchematicDraw => AdapterOperation::Apply,
             Self::ExportMfg => AdapterOperation::Export,
             Self::RenderVisuals => AdapterOperation::Render,
             Self::PartSearch => AdapterOperation::Read,

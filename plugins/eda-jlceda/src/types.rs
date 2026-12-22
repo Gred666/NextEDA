@@ -9,6 +9,12 @@ pub struct SupplierRef {
     pub part: String,
 }
 
+/// An LCSC catalog number: `C` and digits.
+pub(crate) fn is_lcsc_number(part: &str) -> bool {
+    part.strip_prefix('C')
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()))
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartIdentity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
