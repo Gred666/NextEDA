@@ -4,6 +4,7 @@
 
 use crate::workspace::{hash_file_streaming, is_link_or_reparse, write_json_atomic};
 use anyhow::{Context, Result, bail, ensure};
+use nexteda_plugin_sdk::tool_surface::pin_digest;
 use nexteda_plugin_sdk::{PluginKind, PluginManifest, canonical_sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -147,18 +148,9 @@ pub fn compute_plugin_content_sha256(plugin_dir: &Path, files: &[String]) -> Res
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// MCP tool metadata snapshot pinned per plugin to defend against Tool Poisoning & Rug Pull.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpToolDescriptor {
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub input_schema: Value,
-    #[serde(default)]
-    pub annotations: Value,
-}
+// `McpToolDescriptor` (the pinned name, description, inputSchema, annotations) and its digest
+// recipe live in the SDK so the tool-surface snapshot gate computes the very same pin digest.
+pub use nexteda_plugin_sdk::McpToolDescriptor;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -294,7 +286,7 @@ pub fn compute_tool_pin_sha256(
         );
         namespaced.push(namespace_plugin_tool(plugin_id, &tool.name)?);
     }
-    let digest = canonical_sha256(&sorted)?;
+    let digest = pin_digest(&sorted)?;
     Ok((digest, namespaced))
 }
 

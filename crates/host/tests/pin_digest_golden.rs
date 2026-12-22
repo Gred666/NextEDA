@@ -25,5 +25,8 @@ fn pin_digest_recipe_is_frozen() {
         namespaced,
         ["nexteda_sample__alpha_tool", "nexteda_sample__zeta_tool"]
     );
-    assert_eq!(digest, "83614b94292e82ee14e3685d8cf7626057a18321fe9e5c48b35c9cd7e532941d");
+    assert_eq!(
+        digest,
+        "83614b94292e82ee14e3685d8cf7626057a18321fe9e5c48b35c9cd7e532941d"
+    );
 }
