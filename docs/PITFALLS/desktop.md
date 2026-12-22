@@ -1,5 +1,7 @@
 # 桌面端踩坑
 
+v0（#219 之前）mock 核心、线程归并器、对话页切换相关的条目已删：那些代码不在了。原文在 tag `archive/v0-legacy` 的 [docs/PITFALLS/desktop.md](https://github.com/Gred666/NextEDA/blob/archive/v0-legacy/docs/PITFALLS/desktop.md)。
+
 ## Electron 45 不再在安装时下载二进制（2026-12-08）
 
 `electron` 包从某个版本起去掉了 `postinstall`，`pnpm install` 后 `node_modules/electron/dist` 是空的，第一次运行 `electron` 时才下载。所以：
@@ -10,15 +12,7 @@
 
 ## 安装包里不能借外壳跑 Node 脚本（2026-12-08）
 
-`electron-builder.yml` 的 fuses 关了 `runAsNode`。之后给安装包里的 `NextEDA.exe` 设 `ELECTRON_RUN_AS_NODE=1` 也不会当 Node 跑，而是再开一个 NextEDA 窗口（实测）。所以 mock 核心只在开发和 `out/` 里可用，主进程在 `app.isPackaged` 时拒绝 `--core=mock`，安装包也不带 `mock-core.js`。以后真要在安装包里跑脚本，用独立的可执行文件，不要靠外壳。
-
-## Node 直接跑 `.ts` 会先按 CommonJS 解析（2026-12-08）
-
-`apps/desktop/package.json` 没写 `"type"`。Node 24 跑带 `import` 的 `.ts` 时先按 CommonJS 解析失败、再按 ES 模块重解析，并在 stderr 打 `MODULE_TYPELESS_PACKAGE_JSON` 警告。单测要直接跑的入口（mock 核心）用 `.mts`。不改 `"type"`：那会把主进程产物一起变成 ES 模块。同样的原因，这类入口从生成的 `src/protocol/generated/index.ts` 只做类型导入；要用 `RpcErrorCode` 这类值时，自己写值、用 `typeof` 标注类型，让编译器和生成物核对。
-
-## `node -e <脚本> --version` 打印的是 Node 版本（2026-12-08）
-
-`-e` 后面的 `--version` 仍被 Node 当成自己的选项。测试里用 `node -e` 冒充核心时，参数整组由测试给，`probeVersion` 不再自动追加 `--version`。
+`electron-builder.yml` 的 fuses 关了 `runAsNode`。之后给安装包里的 `NextEDA.exe` 设 `ELECTRON_RUN_AS_NODE=1` 也不会当 Node 跑，而是再开一个 NextEDA 窗口（实测）。以后真要在安装包里跑脚本，用独立的可执行文件，不要靠外壳；宿主拉起 JS 插件因此随包带官方 Node（见 [host.md](host.md)「拉起 Node 进程插件」）。
 
 ## fuses 关了 `--inspect`，`--remote-debugging-port` 仍然有效（2026-12-08）
 
@@ -26,15 +20,13 @@
 
 用 CDP 连上后不要立刻 `reload()`：初次 `loadFile` 还没完成时重载会让它以 `ERR_ABORTED` 失败，主进程按「界面加载失败」退出（实测一次）。窗口在 `ready-to-show` 之前不显示，用户按不到重载，所以只影响调试工具；探测脚本等 `load` 事件即可。
 
-## 核心的事件会先于 `turn/start` 的回复到渲染层（2026-12-09）
-
-mock 回复 `turnId` 的那一行后面紧跟着 `item/started`（`startTurn` 同步调剧本，剧本先发 `item/started` 再等第一个间隔）。主进程在同一个数据块里逐行处理：事件立刻 `webContents.send`，请求的回复要等 Promise 在微任务里兑现、再经 `ipcMain.handle` 回给渲染层，所以渲染层先收到事件、后拿到 `turnId`。这是读 `session.ts` 和 mock 的发送顺序得出的，没有单独打点实测；真核心也可能这样。归并器因此先把发出的一轮记成 `turnId: null`，同一线程只有一轮在跑，这时来的新编号就是它的（`thread.test.ts` 有一条专门测）。不要按 `turnId` 等回复到了才收事件，会丢掉第一个条目。
+2026-12-16 补：用 `@electron/fuses` 把 `RunAsNode`、`EnableNodeOptionsEnvironmentVariable`、`EnableNodeCliInspectArguments` 关掉（同 `electron-builder.yml`）的 `electron.exe` 副本，`electron.launch({ executablePath })` 跑 4 条 Agent Worker 用例全部 30 s 超时。原因按现象推断为 Playwright 靠 `--inspect` 接主进程，没有抓它的启动参数验证。验证关了 fuses 的包，改用 `--remote-debugging-port=<端口>` 启动，`chromium.connectOverCDP` 连页面，只能看页面一侧（主进程的 `app.evaluate` 不可用），杀 Worker 要先用系统工具找到 utility 进程的 pid。这条路径上 `utilityProcess` 的 fork、MessagePort 往返、密钥不外泄、重启都实测正常（也包含把应用打成 `resources/app.asar` 放进副本里跑）。
 
 ## 输入法选字时的回车不是发送（2026-12-09）
 
 中文输入法里按回车是确认候选词，`keydown` 照样触发 `Enter`。按回车发送时要判断 `event.nativeEvent.isComposing`，否则拼音没上屏就把半截输入发出去了（MDN `KeyboardEvent.isComposing`）。
 
-e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再用 `Input.dispatchKeyEvent` 按回车，页面收到的 `keydown` 是 `Enter`、`isComposing` 为 `true`；`Input.insertText` 上屏。`e2e/session-ui.spec.ts` 有一条这么测：去掉判断后这条失败（组字中的「gai」被发了出去），加上后通过（2026-12-09 实测）。Playwright 的 `keyboard.insertText` 不走组字，测不出这个问题。真输入法没在本机装着试过。
+e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再用 `Input.dispatchKeyEvent` 按回车，页面收到的 `keydown` 是 `Enter`、`isComposing` 为 `true`；`Input.insertText` 上屏。`e2e/chat-ui.spec.ts` 有一条这么测（v0 时在 `session-ui.spec.ts`，2026-12-09 实测去掉判断后这条失败：组字中的「gai」被发了出去）；判断在 `ChatPane.tsx`。Playwright 的 `keyboard.insertText` 不走组字，测不出这个问题。真输入法没在本机装着试过。
 
 ## 系统缩放 150% 时截图默认就是 1.5 倍（2026-12-09）
 
@@ -54,16 +46,9 @@ e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再
 
 `nsis.oneClick` 默认开、`perMachine: false` 时，electron-builder 的安装目录名走 `getWindowsInstallationDirName(appInfo, false)`，直接用包名去掉符号：`@nexteda/desktop` 装成 `%LOCALAPPDATA%\Programs\@nextedadesktop`，用户数据目录是 `%APPDATA%\@nexteda\desktop`（Electron 拿整个包名当路径，`/` 成了一层目录）。`productName` 只管快捷方式和卸载项的名字。在 `electron-builder.yml` 里用 `extraMetadata.name` 给安装包换一个干净的包名，安装后用户数据在 `%APPDATA%\nexteda`；开发时的包名不用动，`electron .` 和 `pnpm dev` 的用户数据仍在 `%APPDATA%\@nexteda\desktop`，两边不混（2026-12-09 在本机看过这两个目录）。
 
-## 切视图别卸载对话页，`hidden` 属性会被 `display` 盖掉（2026-12-09）
-
-核心的事件、审批和断开都由 `Conversation` 里的 `useEffect(() => listen(bridge))` 订阅。顶栏切到核验页时如果卸载它，退订后核心发来的事件就丢了，切回来一轮对话缺条目。所以对话页一直挂着，只是隐藏。
-
-隐藏用 `hidden` 属性时要注意：浏览器默认的 `[hidden] { display: none }` 优先级低，容器自己写了 `display: flex` 就盖掉了它，页面照样显示。`App.module.css` 里给 `.page[hidden]` 另写了 `display: none`。以后要订阅核心消息的组件，订阅放在不会卸载的地方（`App` 或 store 初始化），不要放在会被切走的页面里。
-
-
 ## 多个 Electron 窗口并行时，输入法组字的 e2e 会失败，e2e 一次只开一个窗口（2026-12-09）
 
-#109 的 Windows 作业里，`session-ui.spec.ts` 的「输入法组字时的回车不发送，上屏后回车才发」连着两次失败：`Input.insertText` 之后输入框是「gai改 R1」，组字的「gai」没被替换成「改 R1」，而是被提交了。本机复现：只跑这一条，`--repeat-each=6 --workers=6`，在 origin/main（没有 #109 的改动）上两轮各失败 2 条和 1 条，所以不是 #109 引入的，是同时开几个窗口造成的。原因按现象推断为窗口焦点被别的窗口抢走、组字状态在失焦时被提交；没有抓焦点事件实测。
+#109 的 Windows 作业里，当时 `session-ui.spec.ts`（现在是 `chat-ui.spec.ts`）的「输入法组字时的回车不发送，上屏后回车才发」连着两次失败：`Input.insertText` 之后输入框是「gai改 R1」，组字的「gai」没被替换成「改 R1」，而是被提交了。本机复现：只跑这一条，`--repeat-each=6 --workers=6`，在 origin/main（没有 #109 的改动）上两轮各失败 2 条和 1 条，所以不是 #109 引入的，是同时开几个窗口造成的。原因按现象推断为窗口焦点被别的窗口抢走、组字状态在失焦时被提交；没有抓焦点事件实测。
 
 做法：`playwright.config.ts` 设 `workers: 1`。改后本机整套 16 条连跑 3 次都通过（各约 30 s，原并行约 16 s），只跑这一条 `--workers=1 --repeat-each=10` 全过。之前 13 条的时候并行也过了 CI，是窗口重叠少碰巧没撞上，不是没有问题。
 
@@ -84,14 +69,9 @@ e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再
 
 做法：要看暗色，在页面上显式模拟：`await page.emulateMedia({ colorScheme: 'dark' })`（或者 CDP 的 `Emulation.setEmulatedMedia`，`features: [{ name: 'prefers-color-scheme', value: 'dark' }]`）。这只换渲染层；主进程设的窗口底色和系统画的窗口按钮（`titleBarOverlay`）不在页面截图里，要核对它们的颜色值看 `theme.test.ts`。e2e 想测「系统切暗色后整窗跟着变」时，不能只靠 `nativeTheme`，要同时模拟页面的媒体查询。
 
-## e2e 别和 mock 的流式时间抢时机（2026-12-10）
+## e2e 别和假模型的流式时间抢时机（2026-12-10）
 
-现象：`session-ui.spec.ts` 的「中途取消」偶发失败，点「取消」时审批卡已经出来了（#129 本机整套跑一次失败一次，单跑 4 次都过）。
-
-原因：测试等第一个字出现就点取消，可 mock 的方案条目只流 0.4 s 就结束、紧接着发审批。Playwright 点按钮前要等元素稳定、可点，机器一忙就超过 0.4 s，取消落到了审批之后。这是测试和时间赛跑，不是界面的问题。
-
-做法：给 mock 加一个确定的状态，而不是加重试或放宽断言。输入带「卡」字时，mock 把条目流出一半后停 60 s（可被取消打断），测试等到半截文字出现再点取消，取消必然落在流式当中。改后整套连跑 5 次都过。以后测「某个状态期间的操作」，都先让 mock 停在那个状态。
-
+v0 的「中途取消」偶发失败（#129）：测试等第一个字出现就点取消，可假模型只流 0.4 s 就发下一步，机器一忙，取消落到了下一步之后。这是测试和时间赛跑，不是界面的问题。做法：给假模型（现在是 `e2e/gateway.ts`）加一个确定的状态，让它停在要测的那一刻，而不是加重试或放宽断言。
 
 ## `AbortSignal` 传不过 `postMessage`，对面收到的是 `{}`（2026-12-16）
 
@@ -104,10 +84,6 @@ e2e 里可以用 CDP 模拟组字：`Input.imeSetComposition` 开始组字，再
 ## 构建器会解析字面量 `require("./x.js")`（2026-12-16）
 
 临时在主进程里 `require("./agent-worker.js")` 做对照时，rolldown 报 `UNRESOLVED_IMPORT`：它按源码路径找，不认构建产物的文件名。要动态加载产物，传变量（`require(WORKER_PATH)`）。
-
-## fuses 关了 `--inspect`，Playwright 的 `electron.launch` 起不来（2026-12-16）
-
-用 `@electron/fuses` 把 `RunAsNode`、`EnableNodeOptionsEnvironmentVariable`、`EnableNodeCliInspectArguments` 关掉（同 `electron-builder.yml`）的 `electron.exe` 副本，`electron.launch({ executablePath })` 跑 4 条 Agent Worker 用例全部 30 s 超时。原因按现象推断为 Playwright 靠 `--inspect` 接主进程，没有抓它的启动参数验证。验证关了 fuses 的包，改用 `--remote-debugging-port=<端口>` 启动，`chromium.connectOverCDP` 连页面，只能看页面一侧（主进程的 `app.evaluate` 不可用），杀 Worker 要先用系统工具找到 utility 进程的 pid。这条路径上 `utilityProcess` 的 fork、MessagePort 往返、密钥不外泄、重启都实测正常（也包含把应用打成 `resources/app.asar` 放进副本里跑）。
 
 ## 同一个页面里两处各自接 Agent 端口，会抢同一批消息（2026-12-16）
 
@@ -124,6 +100,12 @@ Electron 45.6.1 的类型声明里 `encryptString` / `decryptString` / `isEncryp
 ## 改完设置会重启 Worker，只看「助手就绪」会碰上重启前的旧状态（2026-12-16）
 
 e2e 在保存设置后立刻断言状态文字是「助手就绪」，断言在 Worker 换新之前就通过了，随后的发送被「启动中」吞掉（输入框里的话还在、没有发出）。做法：保存前记下 Worker 的 pid，等 pid 变了再等就绪（`settings.spec.ts` 的 `saveAndWaitForRestart`）。
+
+2026-12-17 补：只等 pid 变了还不够。pid 是在主进程里读的，主进程刚换了进程，页面可能还没收到「正在启动」，状态栏上还是旧进程的「助手就绪」，断言照样通过。紧接着发的话落到要被杀的旧进程的端口上，没人收，界面上这一轮一直在等。#274 加的「在决策卡上拒绝」在 Windows CI 上时好时坏就是这个（main 上 7 次挂 3 次，Ubuntu 不跑真窗口）。本机在主进程里把发给页面的状态和端口都推迟 1 秒、或只把端口推迟 1.5 秒，都能稳定复现。
+
+做法分两头。测试：`host.spec.ts` 的 `andWaitForRestart` 在动作前用 `window.nexteda.agent.onState` 记下页面收到的状态，等看到「正在启动」之后又回到「就绪」再往下走。产品：状态走 IPC、端口多绕一道 `window.postMessage`，「就绪」常比新端口先到；`agent-connection.ts` 在状态离开「就绪」时作废旧端口，「就绪」到了、新端口没到时先存着要发的话，端口一到再交；监督者每发一次「就绪」紧跟着交一个端口，按次数对不上的是被换掉的进程迟到的端口，关掉不用。`chat-state.ts` 在「正在启动」时把在跑的一轮标失败、开着的决策卡标失效，不再一直转圈。
+
+`settings.spec.ts` 的 `saveAndWaitForRestart` 先等设置对话框关掉（保存的 IPC 已返回）再看 pid，没碰上过，暂时没改。
 
 ## 清理 Electron 用户数据目录要重试（2026-12-16）
 
@@ -153,18 +135,9 @@ Worker 崩溃的状态走 IPC，消息走端口并按帧合并，两条路没有
 
 `e2e/host.spec.ts` 找 `target/debug/nexteda-host(.exe)`，没有就整个文件跳过，本机没编宿主的人不会看到失败，但也没有覆盖。`ci-desktop` 的 Windows 作业在跑 Playwright 之前 `cargo build --locked -p nexteda-host`，路径触发也加了 `crates/host/**`。
 
-## 等 Worker 的 pid 变了还不够，页面可能还没收到「正在启动」（2026-12-17）
-
-上面「改完设置会重启 Worker」那条的做法不够：pid 是在主进程里读的，主进程刚换了进程，页面可能还没收到「正在启动」，状态栏上还是旧进程的「助手就绪」，断言照样通过。紧接着发的话落到要被杀的旧进程的端口上，没人收，界面上这一轮一直在等。#274 加的「在决策卡上拒绝」在 Windows CI 上时好时坏就是这个（main 上 7 次挂 3 次，Ubuntu 不跑真窗口）。本机在主进程里把发给页面的状态和端口都推迟 1 秒、或只把端口推迟 1.5 秒，都能稳定复现。
-
-做法分两头。测试：`host.spec.ts` 的 `andWaitForRestart` 在动作前用 `window.nexteda.agent.onState` 记下页面收到的状态，等看到「正在启动」之后又回到「就绪」再往下走。产品：状态走 IPC、端口多绕一道 `window.postMessage`，「就绪」常比新端口先到；`agent-connection.ts` 在状态离开「就绪」时作废旧端口，「就绪」到了、新端口没到时先存着要发的话，端口一到再交；监督者每发一次「就绪」紧跟着交一个端口，按次数对不上的是被换掉的进程迟到的端口，关掉不用。`chat-state.ts` 在「正在启动」时把在跑的一轮标失败、开着的决策卡标失效，不再一直转圈。
-
-`settings.spec.ts` 的 `saveAndWaitForRestart` 先等设置对话框关掉（保存的 IPC 已返回）再看 pid，没碰上过，暂时没改。
-
 ## Windows CI 上冷启动宿主很慢，`expect` 默认的 5 秒不够（2026-12-17）
 
 #274 第一次 CI 里 `host.spec.ts` 两条用例在 Windows 上失败（本机 2 到 3 秒、CI 上 36 秒）：新编出来的 `nexteda-host.exe` 首次运行要过杀毒扫描，加上冷启动，随后的工具调用、决策卡出现都超过 `expect` 默认的 5 s。做法：`playwright.config.ts` 的 `expect.timeout` 设成 15 s，`host.spec.ts` 单条 90 s，失败时 `afterEach` 先把应用关掉（否则清理目录又超时，掩盖真正的失败点）并把对话栏文字打到日志。排查方法：测试失败时把页面上的文字打进 CI 日志，比猜准。
-)
 
 ## 在 pwsh 7 里调 Windows PowerShell 5.1 验签，要去掉 `PSModulePath`（2026-12-20）
 
