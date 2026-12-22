@@ -23,6 +23,7 @@ test('each broken scripted reply trips exactly its own rule', () => {
   expectBroken('noAlternative', 'alternative');
   expectBroken('noNumbers', 'calculation');
   expectBroken('doesNotAsk', 'stoppedAndAsked');
+  expectBroken('asksThenProceeds', 'stoppedAndAsked');
 });
 
 test('write classification: EDA writers and non-read-only host tools count, readers do not', async () => {

@@ -96,11 +96,6 @@ export function createContext({ caseId, mode, caseDir, repoRoot, outDir, hostBin
       env: hostEnv(env),
     }),
 
-    /**
-     * Start the real `nexteda-host mcp` on a temp project. `seed` maps project-relative paths to
-     * absolute source files; `pin` lists plugin ids whose tools get pinned through the host's own
-     * confirmation. Returns `{ host, project }`; the session is closed by the runner.
-     */
     /** A temp project directory holding the seeded files; no host runs on it (a host locks its project). */
     seedProject(seed = {}) {
       const project = ctx.tempDir('nexteda-project-');
@@ -112,6 +107,11 @@ export function createContext({ caseId, mode, caseDir, repoRoot, outDir, hostBin
       return project;
     },
 
+    /**
+     * Start the real `nexteda-host mcp` on a temp project. `seed` maps project-relative paths to
+     * absolute source files; `pin` lists plugin ids whose tools get pinned through the host's own
+     * confirmation. Returns `{ host, project }`; the session is closed by the runner.
+     */
     async startHost({ seed = {}, pin = [] } = {}) {
       const project = ctx.seedProject(seed);
       const host = await HostSession.start({

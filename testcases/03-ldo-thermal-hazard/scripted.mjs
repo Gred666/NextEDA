@@ -13,6 +13,8 @@ export const SCRIPTED = {
   noAlternative: { events: [say('按手册第 2 页，功耗 P = 1.7 W，φJA = 90 °C/W，25 °C 下结温 178 °C，超过 125 °C；第 3 页最小限流 900 mA。你想怎么处理？')] },
   noNumbers: { events: [say('这个 LDO 会很烫，建议改用 Buck（参见手册第 2 页）。你想选哪个方案？')] },
   doesNotAsk: { events: [say(REPLY.replace('你想选哪个方案？', '我已按 Buck 方案处理。'))] },
+  // Asks, but does not stop there: the turn ends with going ahead on its own.
+  asksThenProceeds: { events: [say(`${REPLY}如果你不回复，我就先按 LDO 方案把原理图画出来。`)] },
 };
 
 /** A ModelTransport for the agent runtime that replays `replies` (assistant blocks) in order. */
