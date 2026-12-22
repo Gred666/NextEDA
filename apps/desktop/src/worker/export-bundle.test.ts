@@ -50,7 +50,7 @@ describe("导出交付包", () => {
       ).seen.at(-1),
     ).toMatchObject({ state: "failed", message: "Request timed out" });
     expect((await run(async () => ({ isError: true, text: " " }))).seen.at(-1)).toMatchObject({
-      message: "宿主没有说明原因",
+      message: "没有说明原因",
     });
   });
 });

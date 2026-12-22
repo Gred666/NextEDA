@@ -21,10 +21,15 @@ export function ProjectBar({
 }) {
   const [opening, setOpening] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const exportBundle = async () => {
     setExporting(true);
+    setExportError(null);
     try {
-      await window.nexteda.project.exportBundle();
+      const r = await window.nexteda.project.exportBundle();
+      if (!r.started && r.reason) setExportError(r.reason);
+    } catch (e) {
+      setExportError(e instanceof Error ? e.message : String(e));
     } finally {
       setExporting(false);
     }
@@ -68,7 +73,12 @@ export function ProjectBar({
           <button type="button" className={styles.outlined} onClick={() => setOpening(true)}>
             在嘉立创打开
           </button>
-          <button type="button" className={styles.outlined} disabled={exporting} onClick={exportBundle}>
+          <button
+            type="button"
+            className={styles.outlined}
+            disabled={exporting || exportStatus?.state === "running"}
+            onClick={exportBundle}
+          >
             导出交付包
           </button>
           <button
@@ -92,7 +102,14 @@ export function ProjectBar({
           {error}
         </span>
       )}
-      {exportStatus && <ExportLine status={exportStatus} />}
+      {exportError ? (
+        <p className={styles.exportLine} role="alert">
+          <Mark kind="fail" />
+          {exportError}
+        </p>
+      ) : (
+        exportStatus && <ExportLine status={exportStatus} />
+      )}
       {opening && <OpenInEdaDialog onClose={() => setOpening(false)} />}
       {confirming && (
         <TrustDialog

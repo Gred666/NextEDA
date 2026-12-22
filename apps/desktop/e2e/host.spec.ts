@@ -699,6 +699,19 @@ test("导出交付包：用户在保存对话框选位置，才导出；结果�
   await page.getByRole("button", { name: "导出交付包" }).click();
   await page.waitForTimeout(300);
   expect(readFileSync(target).equals(before)).toBe(true);
+
+  // 选了位置但助手进程不在（这里杀掉它）：说出来，不能什么都没发生
+  await app.evaluate(({ dialog }, out) => {
+    dialog.showSaveDialog = (async () => ({
+      canceled: false,
+      filePath: out,
+    })) as unknown as typeof dialog.showSaveDialog;
+  }, target);
+  process.kill((await workerPid(app)) as number);
+  await expect(pane(page).getByRole("status").first()).toHaveText("助手已退出");
+  await page.getByRole("button", { name: "导出交付包" }).click();
+  await expect(projectBar(page).getByRole("alert")).toContainText("助手进程没在运行");
+  expect(readFileSync(target).equals(before)).toBe(true);
   await app.close();
 });
 

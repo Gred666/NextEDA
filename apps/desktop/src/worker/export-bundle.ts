@@ -27,7 +27,7 @@ export async function exportBundle(
   try {
     const result = await host.callTool(EXPORT_TOOL, { outputPath }, { timeoutMs: EXPORT_TIMEOUT_MS });
     if (result.isError) {
-      publish({ state: "failed", path: outputPath, message: result.text.trim() || "宿主没有说明原因" });
+      publish({ state: "failed", path: outputPath, message: result.text.trim() || "没有说明原因" });
       return;
     }
     const report = result.structuredContent ?? {};

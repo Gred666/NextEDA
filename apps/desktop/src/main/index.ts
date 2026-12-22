@@ -298,7 +298,13 @@ ipcMain.handle(PROJECT_EXPORT_CHANNEL, async (event): Promise<ExportStart> => {
   const outputPath = picked.filePath.toLowerCase().endsWith(".zip")
     ? picked.filePath
     : `${picked.filePath}.zip`;
-  return { started: worker.control({ type: "export-bundle", outputPath }) };
+  // 助手进程在重启或已退出时发不出去：要说出来，不然用户选完位置什么都没发生
+  return worker.control({ type: "export-bundle", outputPath })
+    ? { started: true }
+    : {
+        started: false,
+        reason: "助手进程没在运行（正在重启或已退出），没有导出。等对话栏写「助手就绪」后再导出。",
+      };
 });
 
 nativeTheme.on("updated", () => {

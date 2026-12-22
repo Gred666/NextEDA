@@ -16,5 +16,5 @@ export const PROJECT_EXPORT_CHANNEL = "project:export";
 /** 项目里的嘉立创工程文件（`.eprj3`），路径相对项目目录、用 `/` 分隔 */
 export type EdaFilesResult = { ok: true; files: string[] } | { ok: false; reason: string };
 export type EdaOpenResult = { ok: true } | { ok: false; reason: string };
-/** 导出交付包：用户在系统的保存对话框里选了位置才开始；取消是 `started: false` */
-export type ExportStart = { started: boolean };
+/** 导出交付包：用户在系统的保存对话框里选了位置才开始；取消是 `started: false` 不带原因，选了位置却没能开始的带原因 */
+export type ExportStart = { started: true } | { started: false; reason?: string };
