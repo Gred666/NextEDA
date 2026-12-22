@@ -36,7 +36,7 @@ async function launch(env: Record<string, string> = {}): Promise<{ app: Electron
 }
 
 const status = (page: Page) =>
-  page.getByRole("complementary", { name: "和 NextEDA 团队对话" }).getByRole("status").first();
+  page.getByRole("region", { name: "和 NextEDA 团队对话" }).getByRole("status", { name: "助手状态" });
 
 test("Agent 跑在独立的 utility 进程；渲染进程在端口上收到的一切里没有密钥", async () => {
   const { app, page } = await launch();

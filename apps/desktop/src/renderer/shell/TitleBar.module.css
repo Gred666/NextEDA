@@ -10,7 +10,7 @@
   min-height: var(--titlebar-height);
   display: flex;
   align-items: center;
-  gap: 20px;
+  gap: 12px;
   padding-inline-start: calc(env(titlebar-area-x, 0px) + 12px);
   padding-inline-end: calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100%) + 12px);
   background: var(--color-surface-container);
@@ -39,46 +39,11 @@
   letter-spacing: -0.01em;
 }
 
-.tabs {
-  align-self: stretch;
-  display: flex;
-}
-
-.tab {
-  position: relative;
-  padding: 0 12px;
-  border: 0;
-  background: none;
-  font: inherit;
-  color: var(--color-on-surface-variant);
-  cursor: pointer;
-  transition: color var(--motion-effects);
-}
-
-.tab:hover {
-  color: var(--color-on-surface);
-}
-
-/* 当前页：文字变成墨色，底边一条 3 px 的沉金指示条；不加粗，免得切换时字宽跳动 */
-.tab[aria-current="page"] {
-  color: var(--color-on-surface);
-}
-
-.tab::after {
+/* 标志后面一条短分隔，再往右是项目 */
+.brand::after {
   content: "";
-  position: absolute;
-  inset: auto 12px 0;
-  height: 3px;
-  border-radius: 3px 3px 0 0;
-  background: var(--color-accent);
-  transform: scaleX(0);
-  transition: transform var(--motion-spatial);
-}
-
-.tab[aria-current="page"]::after {
-  transform: scaleX(1);
-}
-
-.tab:focus-visible {
-  outline-offset: -2px;
+  width: 1px;
+  height: 16px;
+  margin-inline-start: 4px;
+  background: var(--color-outline-variant);
 }

@@ -1,49 +1,88 @@
 /*
- * 对话栏（M3 supporting pane）：和看板在同一个平面上，只靠底色和一条竖线分开，不浮起、不加阴影。
- * 只有「助手已退出」那一条有底色；用户的话是靠右的中性气泡，助手的话是正文，不加框（design/设计.md 7.1.2、7.1.4）。
+ * 对话：没有图时居中一栏 720，有图时是左边一栏。和窗口同一个底色，没有边框；只有浮起来的东西
+ * （输入框）用 --lift。用户的话是靠右的中性气泡，助手的话是正文，不加框（design/设计.md 第 12 节）。
  */
 .pane {
   min-width: 0;
   min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* 标题只给读屏 */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.pane > :global([role="alert"]) {
+  grid-row: 1 / -1;
+}
+
+.thread {
+  grid-row: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px 24px;
   display: flex;
   flex-direction: column;
-  border-inline-start: 1px solid var(--color-outline-variant);
-  background: var(--color-surface);
+  gap: 24px;
 }
 
-.header {
+/* 消息贴着输入框往上长：短对话时，问题和要你定的卡片挨在一起 */
+.thread > :first-child {
+  margin-top: auto;
+}
+
+.thread > * {
   flex: none;
+}
+
+.log {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.dock {
+  grid-row: 2;
+  display: flex;
+  flex-direction: column;
   gap: 8px;
-  padding: 8px 8px 8px 16px;
+  padding: 0 12px 12px;
 }
 
-.title {
-  margin: 0;
-  margin-inline-end: auto;
-  font-size: var(--text-md);
-  font-weight: 600;
-  color: var(--color-on-surface);
+.solo .thread > *,
+.solo .dock > * {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 720px;
+  margin-inline: auto;
 }
 
-.iconButton {
-  flex: none;
-  width: var(--control-height);
-  height: var(--control-height);
+.solo .dock {
+  padding-bottom: 24px;
+}
+
+.jump {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
+  height: var(--control-height);
   border: 0;
   border-radius: var(--radius-sm);
-  background: none;
-  color: var(--color-on-surface-variant);
-  cursor: pointer;
-}
-
-.iconButton:hover {
-  background: color-mix(in srgb, currentColor var(--state-hover), transparent);
+  background: var(--color-surface-container-high);
+  font: inherit;
+  font-size: var(--text-sm);
   color: var(--color-on-surface);
+  cursor: pointer;
 }
 
 .status {
@@ -55,12 +94,10 @@
 }
 
 .crashed {
-  flex: none;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
-  margin: 0 16px 8px;
   padding: 12px;
   border-radius: var(--radius-sm);
   background: var(--color-fail-container);
@@ -79,16 +116,6 @@
   color: var(--color-fail);
 }
 
-.transcript {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 8px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
 .empty {
   margin: 0;
   font-size: var(--text-sm);
@@ -98,13 +125,17 @@
 
 .user {
   align-self: flex-end;
-  max-width: 85%;
+  max-width: 88%;
   margin: 0;
-  padding: 8px 12px;
+  padding: 8px 14px;
   border-radius: var(--radius-md);
-  background: var(--color-surface-container-high);
+  background: var(--color-surface-container-highest);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.solo .user {
+  max-width: 560px;
 }
 
 .agent {
@@ -173,28 +204,61 @@
   }
 }
 
-/* 输入框和按钮在同一个 outlined 框里，按钮贴右下；焦点环画在外框上（design/设计.md 7.2.6） */
+/* 输入框：浮起的一块，上面写字，下面一行是模型名和发送；焦点环画在外框上（design/设计.md 7.2.6） */
 .composer {
-  flex: none;
   display: flex;
-  align-items: flex-end;
-  gap: 8px;
-  margin: 8px 16px 16px;
-  padding: 6px 6px 6px 12px;
-  border: 1px solid var(--color-outline);
+  flex-direction: column;
+  gap: 4px;
+  padding: 11px 9px 9px 15px;
   border-radius: var(--radius-md);
   background: var(--color-surface-container-lowest);
+  box-shadow: var(--lift);
 }
 
 .composer:has(.field:focus-visible) {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
+  box-shadow:
+    0 0 0 1.5px var(--color-accent),
+    0 12px 32px -12px light-dark(rgb(40 30 10 / 20%), rgb(0 0 0 / 60%));
+}
+
+.composerRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.meta {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.model {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  margin-left: -8px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+  cursor: pointer;
+}
+
+.model:hover {
+  background: color-mix(in srgb, currentColor var(--state-hover), transparent);
 }
 
 .field {
-  flex: 1 1 auto;
-  min-width: 0;
-  padding: 4px 0;
+  width: 100%;
+  padding: 0;
   border: 0;
   outline: 0;
   resize: none;
@@ -229,7 +293,7 @@
 }
 
 .action:disabled {
-  background: var(--color-surface-container-highest);
+  background: var(--color-surface-container-high);
   color: var(--color-on-surface-muted);
   cursor: default;
 }
@@ -259,12 +323,12 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  /* 比对话栏高时正文在卡内滚动，底部的「拒绝」「同意」始终看得见（对话栏上下共约 180 px 的头尾） */
-  max-height: calc(100dvh - 180px);
-  padding: 12px;
-  border: 1px solid var(--color-outline);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-container-low);
+  /* 比对话那一块高时正文在卡内滚动，底部的「拒绝」「同意」始终看得见（顶栏、输入框和留白约 220 px） */
+  max-height: calc(100dvh - 220px);
+  padding: 16px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container-lowest);
+  box-shadow: var(--lift);
 }
 
 .decisionScroll {
@@ -314,8 +378,8 @@
 
 .decisionTitle {
   margin: 0;
-  font-size: var(--text-md);
-  line-height: var(--text-md-line);
+  font-size: var(--text-lg);
+  line-height: var(--text-lg-line);
   font-weight: 600;
 }
 

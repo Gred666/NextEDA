@@ -103,15 +103,31 @@ async function launch(
 
 const shot = (page: Page, name: string) =>
   SHOTS ? page.screenshot({ path: join(SHOTS, `${name}-${SCHEME}.png`) }) : Promise.resolve(undefined);
-const pane = (page: Page) => page.getByRole("complementary", { name: "和 NextEDA 团队对话" });
+const pane = (page: Page) => page.getByRole("region", { name: "和 NextEDA 团队对话" });
 const log = (page: Page) => pane(page).getByRole("log");
-const projectBar = (page: Page) => page.getByRole("region", { name: "项目" });
-const board = (page: Page) => page.getByRole("main", { name: "项目交付与工程状态看板" });
-// 按卡片标题找卡片：读取中每张卡都写着「正在读取工程状态…」，按文字筛会一次筛出三张
-const boardCard = (page: Page, title: string) =>
-  board(page)
-    .getByRole("article")
-    .filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+/** 项目菜单（原来的项目条和看板上的工程状态、插件）：点顶栏的项目名打开 */
+const projectMenu = (page: Page) => page.getByRole("region", { name: "项目", exact: true });
+const projectButton = (page: Page) => page.getByRole("banner").getByRole("button", { name: /已信任|只读/ });
+async function openProjectMenu(page: Page) {
+  if (!(await projectMenu(page).isVisible())) await projectButton(page).click();
+  await expect(projectMenu(page)).toBeVisible();
+  return projectMenu(page);
+}
+/** 在项目菜单里点一个动作 */
+async function projectAction(page: Page, name: string) {
+  const menu = await openProjectMenu(page);
+  await menu.getByRole("button", { name, exact: true }).click();
+}
+async function trustProject(app: ElectronApplication, page: Page) {
+  await projectAction(page, "信任此项目");
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
+  );
+}
+const stage = (page: Page) => page.getByRole("region", { name: "图和检查结果" });
+const checks = (page: Page) => stage(page).getByRole("tabpanel", { name: "检查" });
+const plugins = (page: Page) => projectMenu(page).getByRole("region", { name: "插件" });
+const results = (page: Page) => page.getByRole("region", { name: "项目操作结果" });
 const titleStatus = (page: Page) => page.getByRole("banner").getByRole("status");
 const workerPid = (app: ElectronApplication) =>
   app.evaluate(({ app: a }) => a.getAppMetrics().find((m) => m.name === "NextEDA Agent Worker")?.pid);
@@ -146,7 +162,9 @@ async function andWaitForRestart(app: ElectronApplication, page: Page, action: (
   await expect.poll(() => workerPid(app)).not.toBe(before);
   await expect.poll(() => sawRestart(page)).toBe(true);
   // 进程起来了：有密钥写「助手就绪」，没密钥写「还不能回答」（两种都说明新进程已经能收话，只是后者回答不了）
-  await expect(pane(page).getByRole("status").first()).toHaveText(/^(助手就绪|还不能回答：没填密钥)$/);
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText(
+    /^(助手就绪|还不能回答：没填密钥)$/,
+  );
 }
 
 const resultCount = async (page: Page) =>
@@ -193,7 +211,7 @@ test("打开项目：默认只读，宿主以只读连上；写工具被拦；�
     }).observe(g.document.body, { subtree: true, childList: true, characterData: true });
   });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
-  await expect(projectBar(page).getByText("只读", { exact: true })).toBeVisible();
+  await expect(projectButton(page)).toContainText("只读");
   await expect(titleStatus(page)).toContainText("项目已连接");
   expect(
     await page.evaluate(() => (globalThis as unknown as { __falseMissing: string[] }).__falseMissing),
@@ -223,12 +241,12 @@ test("打开项目：默认只读，宿主以只读连上；写工具被拦；�
   await expect(log(page)).toContainText("已拦截：");
 
   // 信任：先看懂后果
-  await page.getByRole("button", { name: "信任此项目" }).click();
+  await projectAction(page, "信任此项目");
   const confirm = page.getByRole("dialog");
   await expect(confirm).toContainText("仍然每次都先问你");
   await shot(page, "project-trust");
   await andWaitForRestart(app, page, () => confirm.getByRole("button", { name: "信任" }).click());
-  await expect(projectBar(page).getByText("已信任", { exact: true })).toBeVisible();
+  await expect(projectButton(page)).toContainText("已信任");
   await expect(titleStatus(page)).toContainText("项目已连接");
 
   // 建副本、改副本，再转正：宿主经 elicitation 问人，界面出一张决策卡（只有这一张，运行时不再弹第二张）
@@ -260,10 +278,7 @@ test("打开项目：默认只读，宿主以只读连上；写工具被拦；�
 test("在决策卡上拒绝：不写，助手拿到被拒绝的结果", async () => {
   const { app, page } = await launch();
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
-  await page.getByRole("button", { name: "信任此项目" }).click();
-  await andWaitForRestart(app, page, () =>
-    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
-  );
+  await trustProject(app, page);
 
   await tool(page, `工具 workspace_create_workcopy {"runId":"r2","scope":"hardware/board1"}`);
   writeFileSync(join(project, ".nexteda", "workcopy", "r2", "hardware", "board1", "board.txt"), "rev9\n");
@@ -284,73 +299,74 @@ test("在决策卡上拒绝：不写，助手拿到被拒绝的结果", async ()
   await app.close();
 });
 
-test("看板：宿主连上后显示真实状态、证据和插件；助手改动后立刻刷新（推送），用户手改文件后标失效（核对）", async () => {
-  // 把核对间隔调得很长：这一段里看板的更新只能来自宿主的推送
+test("项目菜单和检查页：宿主连上后显示真实状态、证据和插件；助手改动后立刻刷新（推送）", async () => {
+  // 把核对间隔调得很长：这一段里的更新只能来自宿主的推送
   const { app, page } = await launch({ NEXTEDA_BOARD_POLL_MS: "600000" });
-  await expect(board(page)).toContainText("打开项目文件夹后，这里显示工程状态");
+  // 没开项目：没有项目菜单，也没有右边那一块
+  await expect(projectButton(page)).toHaveCount(0);
+  await expect(stage(page)).toHaveCount(0);
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
-  const status = boardCard(page, "工程状态");
+  const menu = await openProjectMenu(page);
+  const status = menu.getByRole("region", { name: "工程状态" });
   await expect(status).toContainText("只读");
   await expect(status).toContainText("文件");
   await expect(status).toContainText("project.md");
-  await expect(boardCard(page, "插件")).toContainText("嘉立创");
-  await shot(page, "board-readonly");
+  await expect(plugins(page)).toContainText("嘉立创");
+  await expect(stage(page)).toHaveCount(0); // 还没有图、没有结论
+  await shot(page, "menu-readonly");
+  await page.keyboard.press("Escape");
+  await expect(projectMenu(page)).toBeHidden();
 
-  await page.getByRole("button", { name: "信任此项目" }).click();
-  await andWaitForRestart(app, page, () =>
-    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
-  );
-  const evidence = boardCard(page, "证据与实测状态");
-  await expect(evidence).toContainText("还没有记录证据");
+  await trustProject(app, page);
 
-  // 助手记一条证据：宿主在提交后推送，看板立刻出现（核对间隔是 10 分钟，只能是推送）
+  // 助手记一条证据：宿主在提交后推送，右边立刻出现检查页（核对间隔是 10 分钟，只能是推送）
   await tool(
     page,
     `工具 workspace_record_evidence {"subject":"上拉电阻核对","verdict":"pass","source":"tool","reference":"calc-1","files":["hardware/board1/board.txt"]}`,
   );
-  await expect(evidence).toContainText("上拉电阻核对", { timeout: 5000 });
-  await expect(evidence).toContainText("原生工具");
-  await expect(evidence).not.toContainText("已失效");
-  await shot(page, "board-evidence");
+  await expect(checks(page)).toContainText("上拉电阻核对", { timeout: 5000 });
+  await expect(checks(page)).toContainText("原生工具");
+  await expect(checks(page)).not.toContainText("已失效");
+  await shot(page, "checks-evidence");
+
+  // 四页用方向键能换；没有数据的页照实说
+  await stage(page).getByRole("tab", { name: "检查" }).press("ArrowRight");
+  await expect(stage(page).getByRole("tab", { name: "原理图" })).toBeFocused();
+  await expect(stage(page).getByRole("tabpanel")).toContainText("还没有原理图");
+  await stage(page).getByRole("tab", { name: "PCB" }).click();
+  await expect(stage(page).getByRole("tabpanel")).toContainText("还没有 PCB 图");
+  await stage(page).getByRole("tab", { name: "物料" }).click();
+  await expect(stage(page).getByRole("tabpanel")).toContainText("还没有物料表");
 
   // 页面重载：新接上的端口先收到最近一份（核对间隔是 10 分钟，等不到下一次推送）
   await page.reload();
-  await expect(boardCard(page, "证据与实测状态")).toContainText("上拉电阻核对", {
-    timeout: 5000,
-  });
+  await expect(checks(page)).toContainText("上拉电阻核对", { timeout: 5000 });
   await app.close();
 });
 
-test("看板：用户手改了证据绑定的文件，核对后标黄失效", async () => {
+test("检查页：用户手改了证据绑定的文件，核对后标黄失效", async () => {
   const { app, page } = await launch({ NEXTEDA_BOARD_POLL_MS: "500" });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
-  await page.getByRole("button", { name: "信任此项目" }).click();
-  await andWaitForRestart(app, page, () =>
-    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
-  );
-  const evidence = boardCard(page, "证据与实测状态");
+  await trustProject(app, page);
   await tool(
     page,
     `工具 workspace_record_evidence {"subject":"上拉电阻核对","verdict":"pass","source":"tool","reference":"calc-1","files":["hardware/board1/board.txt"]}`,
   );
-  await expect(evidence).toContainText("上拉电阻核对");
-  await expect(evidence).not.toContainText("已失效");
+  await expect(checks(page)).toContainText("上拉电阻核对");
+  await expect(checks(page)).not.toContainText("已失效");
 
   // 用户在别的软件里手改了文件：宿主不会推送，靠核对发现
   writeFileSync(join(project, "hardware", "board1", "board.txt"), "rev2 改过了\n");
-  await expect(evidence).toContainText("已失效：改了 hardware/board1/board.txt");
-  await expect(evidence).toContainText("1 条 · 1 条已失效");
-  await shot(page, "board-stale");
+  await expect(checks(page)).toContainText("已失效：改了 hardware/board1/board.txt");
+  await expect(stage(page)).toContainText("1 条检查记录 · 1 条已失效");
+  await shot(page, "checks-stale");
   await app.close();
 });
 
 test("宿主等人的时间到了撤回问题：决策卡自己标失效，没写", async () => {
   const { app, page } = await launch({ NEXTEDA_HOST_REVIEW_TIMEOUT_SECS: "2" });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
-  await page.getByRole("button", { name: "信任此项目" }).click();
-  await andWaitForRestart(app, page, () =>
-    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
-  );
+  await trustProject(app, page);
   await tool(page, `工具 workspace_create_workcopy {"runId":"r3","scope":"hardware/board1"}`);
   writeFileSync(join(project, ".nexteda", "workcopy", "r3", "hardware", "board1", "board.txt"), "rev5\n");
   await say(page, `工具 workspace_promote_workcopy {"runId":"r3","expectedEpoch":1}`);
@@ -365,10 +381,7 @@ test("宿主等人的时间到了撤回问题：决策卡自己标失效，没�
 test("技能包目录进了系统提示词前缀，主程真读了一份包文件，会话记录里查得到", async () => {
   const { app, page } = await launch();
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
-  await page.getByRole("button", { name: "信任此项目" }).click(); // 信任后会话才落盘
-  await andWaitForRestart(app, page, () =>
-    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
-  );
+  await trustProject(app, page); // 信任后会话才落盘
   await tool(
     page,
     `工具 pack_read {"pluginId":"nexteda.pack-mcu-hardware-skills","path":"skills/03-i2c-and-sensors.md"}`,
@@ -460,10 +473,7 @@ test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，�
   const { pluginsDir, hostBin } = fakeEda(userData);
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
-  await page.getByRole("button", { name: "信任此项目" }).click();
-  await andWaitForRestart(app, page, () =>
-    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
-  );
+  await trustProject(app, page);
   await tool(page, `工具 workspace_create_workcopy {"runId":"r1","scope":"hardware/board1"}`);
   await tool(page, `工具 workspace_create_workcopy {"runId":"r2","scope":"hardware/board1"}`);
 
@@ -487,6 +497,14 @@ test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，�
   await say(page, `工具 workspace_promote_workcopy {"runId":"r1","expectedEpoch":1}`);
   const card = log(page).getByRole("region", { name: /写回你的工程/ });
   await expect(card).toBeVisible();
+  // 带图的卡一到，右边出现改前改后；默认看改后，说清楚还没写
+  const sheet = stage(page).getByRole("tabpanel", { name: "原理图" });
+  await expect(sheet.getByRole("img", { name: "原理图（改后）" })).toBeVisible();
+  await expect(sheet).toContainText("还没写进工程");
+  await sheet.getByRole("button", { name: "改前" }).click();
+  await expect(sheet.getByRole("img", { name: "原理图（改前）" })).toBeVisible();
+  await sheet.getByRole("button", { name: "改后" }).click();
+  // 卡滚出视线：输入框上方给回去的入口（这张卡在 1024×768 下比对话那一块高，要有别的话顶上去才滚得出）
   await expect(card).toContainText("board.txt"); // 宿主按真实文件算的清单还在
   await expect(card.getByRole("heading", { name: /改了什么/ })).toBeVisible();
   await expect(card).toContainText("新增器件：R1");
@@ -560,8 +578,20 @@ test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，�
     ),
   ).not.toBe("同意");
   await shot(page, "decision-small-window");
+  // 卡滚出视线：输入框上方给回去的入口
+  const jump = pane(page).getByRole("button", { name: /件事等你决定/ });
+  await expect(jump).toHaveCount(0);
+  await log(page).evaluate((el) => {
+    (el.parentElement as unknown as { scrollTop: number }).scrollTop = 0;
+  });
+  await jump.click();
+  await expect(jump).toHaveCount(0);
+  await expect(approve).toBeInViewport();
   await card.getByRole("button", { name: "拒绝" }).click();
   await expect(log(page)).toContainText("你拒绝了，没有执行");
+  // 拒绝后工程没改：右边回到改前
+  await expect(sheet.getByRole("img", { name: "原理图（改前）" })).toBeVisible();
+  await expect(sheet).toContainText("工程没有改");
 
   // r2 没有经过改图：卡上照实说没有，不留空白
   // 拒绝后上一轮还要收尾（助手念一遍被拒绝的结果）：等它结束再发下一句，发早了会被丢
@@ -583,7 +613,7 @@ test("第一次打开：没填密钥、没开项目，各有一句话和能点�
   const { app, page } = await launch({ ANTHROPIC_API_KEY: "" });
   await expect(guide(page)).toBeVisible();
   // 没密钥：助手进程起来了但回答不了，状态不能写「就绪」
-  await expect(pane(page).getByRole("status").first()).toHaveText("还不能回答：没填密钥");
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("还不能回答：没填密钥");
   await expect(guide(page)).toContainText("还没有 Anthropic（Claude） 的密钥");
   await expect(guide(page)).toContainText("还没有打开项目。点上面的「打开项目文件夹」");
   await expect(guide(page)).toContainText("打开项目后，这里会检查你装没装嘉立创EDA 专业版");
@@ -614,15 +644,12 @@ test("嘉立创专业版：要授权 → 授权卡 → 没装 / 版本不认识 
   await expect(guide(page)).toContainText("只读项目里也能授权");
   await expect(guide(page).getByRole("button", { name: "授权嘉立创插件" })).toBeVisible();
   await shot(page, "guide-eda-readonly");
-  await page.getByRole("button", { name: "信任此项目" }).click();
-  await andWaitForRestart(app, page, () =>
-    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
-  );
+  await trustProject(app, page);
 
   await expect(guide(page)).toContainText("嘉立创插件还没有经你授权");
   await shot(page, "guide-eda-authorize");
   await guide(page).getByRole("button", { name: "授权嘉立创插件" }).click();
-  await expect(guide(page)).toContainText("授权卡已经发到右边的对话里");
+  await expect(guide(page)).toContainText("授权卡已经发到下面的对话里");
   const card = log(page).getByRole("region").first();
   await expect(card).toBeVisible();
   await card.getByRole("button", { name: "同意" }).click();
@@ -654,47 +681,43 @@ test("只读项目里授权：项目里一个文件都不写；记在应用缓�
         : [`${path} ${statSync(join(dir, path)).mtimeMs}`];
     });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
-  await expect(projectBar(page).getByText("只读", { exact: true })).toBeVisible();
+  await expect(projectButton(page)).toContainText("只读");
   const before = files(project);
 
   await guide(page).getByRole("button", { name: "授权嘉立创插件" }).click();
   await log(page).getByRole("region").first().getByRole("button", { name: "同意" }).click();
-  const plugins = boardCard(page, "插件");
-  await expect(plugins).toContainText("已授权");
+  await openProjectMenu(page);
+  await expect(plugins(page)).toContainText("已授权");
   expect(files(project)).toEqual(before); // 零侵入：钉住表在应用缓存里
 
   // 两种模式的钉住表分开：信任后要再授权一次（指引里已经说了）
-  await page.getByRole("button", { name: "信任此项目" }).click();
-  await andWaitForRestart(app, page, () =>
-    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
-  );
+  await trustProject(app, page);
   await expect(guide(page)).toContainText("嘉立创插件还没有经你授权");
-  await expect(plugins.getByRole("button", { name: "授权" })).toBeVisible();
+  await openProjectMenu(page);
+  await expect(plugins(page).getByRole("button", { name: "授权" })).toBeVisible();
   await app.close();
 });
 
-test("插件卡上授权：没授权的插件有「授权」入口，同意后变成已授权", async () => {
+test("项目菜单里授权插件：没授权的插件有「授权」入口，同意后变成已授权", async () => {
   const { pluginsDir, hostBin } = fakeEda(userData, { dir: "fake-eda-probe", entry: "probe.mjs" });
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
-  await page.getByRole("button", { name: "信任此项目" }).first().click();
-  await andWaitForRestart(app, page, () =>
-    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
-  );
+  await trustProject(app, page);
 
-  const plugins = boardCard(page, "插件");
-  await expect(plugins).toContainText("还没有授权：授权后助手才能用它的工具");
+  await openProjectMenu(page);
+  await expect(plugins(page)).toContainText("还没有授权：授权后助手才能用它的工具");
   await shot(page, "plugin-authorize");
-  await plugins.getByRole("button", { name: "授权" }).click();
+  await plugins(page).getByRole("button", { name: "授权" }).click();
   const card = log(page).getByRole("region").first();
   await expect(card).toContainText("授权插件的工具");
   await card.getByRole("button", { name: "同意" }).click();
-  await expect(plugins).toContainText("已授权");
-  await expect(plugins.getByRole("button", { name: "授权" })).toHaveCount(0);
+  await openProjectMenu(page);
+  await expect(plugins(page)).toContainText("已授权");
+  await expect(plugins(page).getByRole("button", { name: "授权" })).toHaveCount(0);
   await app.close();
 });
 
-test("导出交付包：用户在保存对话框选位置，才导出；结果在项目条下面写清文件数和大小", async () => {
+test("导出交付包：用户在保存对话框选位置，才导出；结果在输入框上方写清文件数和大小", async () => {
   const { app, page } = await launch();
   const target = join(userData, "交付", "p.zip");
   mkdirSync(join(userData, "交付"), { recursive: true });
@@ -707,8 +730,8 @@ test("导出交付包：用户在保存对话框选位置，才导出；结果�
     }) as unknown as typeof dialog.showSaveDialog;
   }, target);
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
-  await page.getByRole("button", { name: "导出交付包" }).click();
-  const line = projectBar(page).getByRole("status");
+  await projectAction(page, "导出交付包");
+  const line = results(page).getByRole("status");
   await expect(line).toContainText("交付包已导出");
   await expect(line).toContainText(/\d+ 个文件/);
   const zip = readFileSync(target);
@@ -721,8 +744,9 @@ test("导出交付包：用户在保存对话框选位置，才导出；结果�
   expect(options.defaultPath).toMatch(/-交付包\.zip$/);
   await shot(page, "export-done");
 
-  // 插件卡里各行的「授权」按钮对齐在行尾，不跟着插件名长短跳
-  const rights = await boardCard(page, "插件")
+  // 插件各行的「授权」按钮对齐在行尾，不跟着插件名长短跳
+  await openProjectMenu(page);
+  const rights = await plugins(page)
     .getByRole("button", { name: "授权" })
     .evaluateAll((els) =>
       els.map((e) =>
@@ -742,7 +766,7 @@ test("导出交付包：用户在保存对话框选位置，才导出；结果�
     })) as unknown as typeof dialog.showSaveDialog;
   });
   const before = readFileSync(target);
-  await page.getByRole("button", { name: "导出交付包" }).click();
+  await projectAction(page, "导出交付包");
   await page.waitForTimeout(300);
   expect(readFileSync(target).equals(before)).toBe(true);
 
@@ -754,9 +778,9 @@ test("导出交付包：用户在保存对话框选位置，才导出；结果�
     })) as unknown as typeof dialog.showSaveDialog;
   }, target);
   process.kill((await workerPid(app)) as number);
-  await expect(pane(page).getByRole("status").first()).toHaveText("助手已退出");
-  await page.getByRole("button", { name: "导出交付包" }).click();
-  await expect(projectBar(page).getByRole("alert")).toContainText("助手进程没在运行");
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手已退出");
+  await projectAction(page, "导出交付包");
+  await expect(results(page).getByRole("alert")).toContainText("助手进程没在运行");
   expect(readFileSync(target).equals(before)).toBe(true);
   await app.close();
 });
@@ -779,7 +803,7 @@ test("在嘉立创打开：先说清后果再打开；只能打开项目里列�
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
 
   await stubOpen("");
-  await page.getByRole("button", { name: "在嘉立创打开" }).click();
+  await projectAction(page, "在嘉立创打开");
   const dlg = page.getByRole("dialog");
   await expect(dlg).toContainText("可见的编辑器窗口");
   await expect(dlg).toContainText("双向同步");
@@ -793,7 +817,7 @@ test("在嘉立创打开：先说清后果再打开；只能打开项目里列�
 
   // 系统打不开（没装、没关联）：说原因，对话框留着
   await stubOpen("No application is associated with the specified file");
-  await page.getByRole("button", { name: "在嘉立创打开" }).click();
+  await projectAction(page, "在嘉立创打开");
   await dlg.getByRole("button", { name: "打开" }).click();
   await expect(dlg.getByRole("alert")).toContainText("多半是这台电脑上没装嘉立创EDA");
   await dlg.getByRole("button", { name: "取消" }).click();
@@ -816,14 +840,11 @@ test("信任按目录记：重开应用项目和信任都还在，宿主直接�
   await andWaitForRestart(first.app, first.page, () =>
     first.page.getByRole("button", { name: "打开项目文件夹" }).click(),
   );
-  await first.page.getByRole("button", { name: "信任此项目" }).click();
-  await andWaitForRestart(first.app, first.page, () =>
-    first.page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
-  );
+  await trustProject(first.app, first.page);
   await first.app.close();
 
   const second = await launch();
-  await expect(projectBar(second.page).getByText("已信任", { exact: true })).toBeVisible();
+  await expect(projectButton(second.page)).toContainText("已信任");
   await expect(titleStatus(second.page)).toContainText("项目已连接");
   await second.app.close();
 });
@@ -831,11 +852,8 @@ test("信任按目录记：重开应用项目和信任都还在，宿主直接�
 test("信任后可以改回只读", async () => {
   const { app, page } = await launch();
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
-  await page.getByRole("button", { name: "信任此项目" }).click();
-  await andWaitForRestart(app, page, () =>
-    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
-  );
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "改为只读" }).click());
-  await expect(projectBar(page).getByText("只读", { exact: true })).toBeVisible();
+  await trustProject(app, page);
+  await andWaitForRestart(app, page, () => projectAction(page, "改为只读"));
+  await expect(projectButton(page)).toContainText("只读");
   await app.close();
 });

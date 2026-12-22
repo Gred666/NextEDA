@@ -235,6 +235,29 @@ describe("chatReducer", () => {
       expect((parts(expired)[0] as { diff?: unknown }).diff).toBeUndefined();
     });
 
+    it("右边的图：随卡到达，答完还在并记下结果；换进程清掉", () => {
+      const image = { name: "a.svg", mime: "image/svg+xml" as const, data: "AAAA" };
+      const diff = { applies: 1, unchanged: false, sections: [], before: image, after: image, notes: [] };
+      const sent = run([ready, { type: "send", turnId: "t1", text: "a" }]);
+      // 没带图的卡不动图那一块
+      expect(run([{ type: "server", messages: [request] }], sent).figure).toBeNull();
+      const shown = run([{ type: "server", messages: [{ ...request, diff }] }], sent);
+      expect(shown.figure).toEqual({ id: "d1", state: "pending", before: image, after: image });
+      // 之后没带图的卡不把图清掉
+      expect(run([{ type: "server", messages: [{ ...request, id: "d2" }] }], shown).figure).toBe(
+        shown.figure,
+      );
+      const approved = run([{ type: "decide", id: "d1", approved: true }], shown);
+      expect(approved.figure?.state).toBe("approved");
+      // 用户已经回答的，不被「已失效」盖掉
+      const closed = { type: "server", messages: [{ type: "decision/closed", id: "d1" }] } as const;
+      expect(run([{ ...closed, messages: [...closed.messages] }], approved).figure?.state).toBe("approved");
+      expect(run([{ ...closed, messages: [...closed.messages] }], shown).figure?.state).toBe("expired");
+      expect(run([{ type: "decide", id: "d1", approved: false }], shown).figure?.state).toBe("declined");
+      for (const state of [{ phase: "starting" as const }, { phase: "crashed" as const, reason: "x" }])
+        expect(run([{ type: "worker", state }], approved).figure).toBeNull();
+    });
+
     it("回答后变成同意或拒绝；之后的失效通知不覆盖用户的回答", () => {
       const approved = run([{ type: "decide", id: "d1", approved: true }], asked());
       expect(parts(approved)[0]?.state).toBe("approved");

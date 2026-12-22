@@ -1,4 +1,4 @@
-// 看板上宿主给的英文值翻成人话。纯函数，好单测。
+// 宿主给的英文值翻成人话（项目菜单和检查页用）。纯函数，好单测。
 import type { BoardEvidence, BoardStatus, HostStatus, WorkerState } from "../../shared/agent-protocol";
 
 /**

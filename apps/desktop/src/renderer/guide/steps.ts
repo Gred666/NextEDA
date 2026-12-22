@@ -130,7 +130,7 @@ function edaStep(input: GuideInput): GuideStep {
       return {
         ...pending,
         text: project.trusted
-          ? "嘉立创插件还没有经你授权。授权后助手才能读写嘉立创工程；会先在右边的对话里给你看插件要用的工具。"
+          ? "嘉立创插件还没有经你授权。授权后助手才能读写嘉立创工程；会先在对话里给你看插件要用的工具。"
           : "嘉立创插件还没有经你授权。只读项目里也能授权，只记在这台电脑上、不写进项目；以后信任这个项目，要再授权一次。",
         actions: [act("authorize", "授权嘉立创插件", true)],
       };
@@ -139,7 +139,7 @@ function edaStep(input: GuideInput): GuideStep {
       return {
         ...base,
         mark: "none",
-        text: "授权卡已经发到右边的对话里，等你回答。",
+        text: "授权卡已经发到下面的对话里，等你回答。",
         actions: [],
         done: false,
       };

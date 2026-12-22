@@ -1,0 +1,270 @@
+/* 图和结论：占满右边，浮在窗口底色上一层；里面不描边，只用底色分层（design/设计.md 第 12 节） */
+.stage {
+  container-type: inline-size;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) 32px;
+  grid-template-columns: minmax(0, 1fr);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--lift);
+  overflow: hidden;
+}
+
+/* 从没有图到有图：图从右边滑进来（只动 transform 和 opacity，新的输入随时能打断） */
+@media (prefers-reduced-motion: no-preference) {
+  .stage {
+    animation: enter var(--spring-duration) var(--spring);
+  }
+
+  .panel {
+    animation: rise var(--spring-duration) var(--spring);
+  }
+}
+
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translateX(64px);
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.top {
+  min-height: 48px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 16px;
+  padding: 0 8px;
+}
+
+/* 四页等宽：指示条只要平移，不用量文字宽度 */
+.tabs {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(4, 72px);
+}
+
+.tab {
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--color-on-surface-variant);
+  cursor: pointer;
+}
+
+.tab:hover {
+  color: var(--color-on-surface);
+}
+
+.tab[aria-selected="true"] {
+  color: var(--color-on-surface);
+  font-weight: 600;
+}
+
+.tab:focus-visible {
+  outline-offset: -4px;
+}
+
+.indicator {
+  position: absolute;
+  inset: auto auto 6px 0;
+  width: 72px;
+  height: 2px;
+  transition: transform var(--spring-duration) var(--spring);
+}
+
+.indicator::after {
+  content: "";
+  position: absolute;
+  inset: 0 16px;
+  border-radius: 1px;
+  background: var(--color-accent);
+}
+
+.tools {
+  display: flex;
+  gap: 4px;
+}
+
+.quiet {
+  height: var(--control-height);
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
+  color: var(--color-on-surface-variant);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.quiet:hover {
+  background: var(--color-surface-container-high);
+  color: var(--color-on-surface);
+}
+
+.quiet:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.panel {
+  min-height: 0;
+  overflow: auto;
+}
+
+.panel:focus-visible {
+  outline-offset: -2px;
+}
+
+.blank {
+  height: 100%;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  padding: 24px;
+  box-sizing: border-box;
+  text-align: center;
+}
+
+.blank h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+  line-height: var(--text-lg-line);
+  font-weight: 600;
+}
+
+.blank p {
+  margin: 0;
+  color: var(--color-on-surface-variant);
+}
+
+.figure {
+  height: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 8px 16px;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.figure figcaption {
+  grid-row: 3;
+  text-align: center;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  color: var(--color-on-surface-variant);
+}
+
+.toggle {
+  grid-row: 1;
+  justify-self: center;
+  display: flex;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-container-high);
+}
+
+.toggle button {
+  height: 28px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font: inherit;
+  color: var(--color-on-surface-variant);
+  cursor: pointer;
+}
+
+.toggle button[aria-pressed="true"] {
+  background: var(--color-surface);
+  color: var(--color-on-surface);
+  font-weight: 600;
+}
+
+/* 渲染图是工具按白底画的：图本身垫白，暗色下线条才不丢（画布和暗色提亮是下一步的事） */
+.image {
+  grid-row: 2;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  background: #ffffff;
+}
+
+.checks {
+  margin: 0;
+  padding: 8px;
+  list-style: none;
+}
+
+.checks li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+}
+
+.checks li > :first-child {
+  margin-top: 3px;
+}
+
+.checks p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.subject {
+  font-weight: 600;
+}
+
+.meta {
+  color: var(--color-on-surface-variant);
+}
+
+.stale {
+  color: var(--color-insufficient);
+}
+
+.foot {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 20px;
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* 图那一块窄（1024 宽的窗口）时，工具按钮折到第二行右边 */
+@container (max-width: 560px) {
+  .tools {
+    width: 100%;
+    justify-content: flex-end;
+    padding-bottom: 4px;
+  }
+}

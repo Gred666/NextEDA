@@ -17,7 +17,7 @@ const CATEGORY_TITLE: Record<Decision["category"], string> = {
 const IMAGE_MIME = new Set(["image/svg+xml", "image/png"]);
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
-function imageSrc(image: DiffImage): string | undefined {
+export function imageSrc(image: DiffImage): string | undefined {
   return IMAGE_MIME.has(image.mime) && BASE64.test(image.data)
     ? `data:${image.mime};base64,${image.data}`
     : undefined;
@@ -143,7 +143,7 @@ export function DecisionCard({
   // 有改动说明或对比图就先让人看那个，原文收起；否则原文就是唯一的说明，默认展开
   const plainFirst = diff !== undefined && (diff.sections.length > 0 || diff.before || diff.after);
   return (
-    <section ref={card} className={styles.decision} aria-label={title}>
+    <section ref={card} className={styles.decision} aria-label={title} data-pending-decision="">
       <div className={styles.decisionScroll}>
         <h3 className={styles.decisionTitle}>{title}</h3>
         {lead ? <p className={styles.decisionLead}>{lead}</p> : null}

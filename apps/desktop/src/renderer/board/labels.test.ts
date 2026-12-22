@@ -1,8 +1,4 @@
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { BoardSnapshot } from "../../shared/agent-protocol";
-import { Board } from "./Board";
 import {
   evidenceMark,
   handoverLabel,
@@ -52,40 +48,6 @@ describe("看板的人话", () => {
   });
 });
 
-const snapshot: BoardSnapshot = {
-  at: Date.UTC(2026, 11, 17, 4, 5, 6),
-  status: {
-    mode: "managed",
-    handoverMode: "host_controlled",
-    approvalEpoch: 3,
-    docsPresent: [],
-    fileCount: 7,
-    staleEvidenceCount: 1,
-  },
-  evidence: [
-    {
-      id: 1,
-      subject: "<b>注入</b>",
-      verdict: "pass",
-      source: "tool",
-      reference: "r",
-      stale: true,
-      staleReasons: ["bound file modified: a.txt"],
-    },
-  ],
-  plugins: [],
-};
-const render = (props: Partial<Parameters<typeof Board>[0]>) =>
-  renderToStaticMarkup(
-    createElement(Board, {
-      hasProject: true,
-      host: { state: "connected", tools: 3 },
-      board: null,
-      pendingDecisions: 0,
-      ...props,
-    }),
-  );
-
 describe("顶栏的项目状态", () => {
   it("助手进程在重启（打开、信任项目都会重启）：说正在连接，不说没有找到程序", () => {
     const starting = hostView({ phase: "starting" });
@@ -101,34 +63,5 @@ describe("顶栏的项目状态", () => {
     expect(hostLabel(ready({ state: "failed", message: "x" }), true)).toBe("项目连接失败");
     expect(hostLabel(ready({ state: "none" }), true)).toBe("没有找到读取工程的程序");
     expect(hostLabel(ready({ state: "none" }), false)).toBe("还没有打开项目");
-  });
-});
-
-describe("Board", () => {
-  it("没有项目、宿主失败、等第一份数据：各说各的", () => {
-    expect(render({ hasProject: false })).toContain("打开项目文件夹后");
-    expect(render({ host: { state: "failed", message: "x" } })).toContain("没能读取这个项目");
-    expect(render({ host: { state: "none" } })).toContain("没有找到读取工程的程序");
-    expect(render({})).toContain("正在读取工程状态");
-    expect(render({ host: { state: "starting" } })).toContain("正在读取工程状态");
-    expect(render({ host: { state: "stopped" } })).toContain("助手已退出");
-  });
-
-  it("有数据：状态、失效的证据带原因、文档缺失、待拍板条数；宿主给的文字当文本，不当 HTML", () => {
-    const html = render({ board: { snapshot }, pendingDecisions: 2 });
-    expect(html).toContain("7 个");
-    expect(html).toContain("缺 project.md");
-    expect(html).toContain("1 条 · 1 条已失效");
-    expect(html).toContain("已失效：改了 a.txt");
-    expect(html).toContain("2 张决策卡在等你回答");
-    expect(html).toContain("&lt;b&gt;注入&lt;/b&gt;");
-    expect(html).not.toContain("<b>注入</b>");
-  });
-
-  it("取不到新状态：保留上一份并说明", () => {
-    const html = render({ board: { snapshot, error: "host busy" } });
-    expect(html).toContain("读不到最新状态");
-    expect(html).toContain("host busy");
-    expect(html).toContain("7 个");
   });
 });

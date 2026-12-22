@@ -36,8 +36,9 @@ describe("沉金只给图形用", () => {
       [
         ":focus-visible outline",
         // 输入框的焦点环画在外框上（design/设计.md 7.2.6），仍是焦点环
-        "chat/Chat.module.css .composer:has(.field:focus-visible) outline",
-        "shell/TitleBar.module.css .tab::after background",
+        "chat/Chat.module.css .composer:has(.field:focus-visible) box-shadow",
+        // 图那一块四页的当前页指示条（design/设计.md 第 12 节）
+        "stage/Stage.module.css .indicator::after background",
       ]
         .map((s) => (s.startsWith(":") ? `tokens.css ${s}` : s))
         .sort(),

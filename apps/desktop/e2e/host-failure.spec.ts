@@ -25,8 +25,8 @@ test("宿主连不上：聊天照常，状态说失败，信任过的项目也�
     },
   });
   const page = await app.firstWindow();
-  const pane = page.getByRole("complementary", { name: "和 NextEDA 团队对话" });
-  await expect(pane.getByRole("status").first()).toHaveText("助手就绪", { timeout: 20_000 });
+  const pane = page.getByRole("region", { name: "和 NextEDA 团队对话" });
+  await expect(pane.getByRole("status", { name: "助手状态" })).toHaveText("助手就绪", { timeout: 20_000 });
   await expect(page.getByRole("banner").getByRole("status")).toContainText("项目连接失败");
 
   await page.getByRole("textbox", { name: "给 NextEDA 的话" }).fill("你好");

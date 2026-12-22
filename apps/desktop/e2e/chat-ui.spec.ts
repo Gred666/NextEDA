@@ -43,12 +43,12 @@ async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
 const shot = (page: Page, name: string) =>
   SHOTS ? page.screenshot({ path: join(SHOTS, `${name}-${SCHEME}.png`) }) : Promise.resolve(undefined);
 
-const pane = (page: Page) => page.getByRole("complementary", { name: "和 NextEDA 团队对话" });
+const pane = (page: Page) => page.getByRole("region", { name: "和 NextEDA 团队对话" });
 const box = (page: Page) => page.getByRole("textbox", { name: "给 NextEDA 的话" });
 
 test("发一轮：回车发送，回复流式出现，发送钮回到可用", async () => {
   const { app, page } = await launch();
-  await expect(pane(page).getByRole("status").first()).toHaveText("助手就绪");
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
   await shot(page, "chat-empty");
 
   await box(page).fill("我想做一块 SHT40 温湿度小板，3.3 V 供电，I2C 输出，尺寸不超过 20 mm");
@@ -63,7 +63,7 @@ test("发一轮：回车发送，回复流式出现，发送钮回到可用", as
 
 test("助手的 Markdown：表格、代码块、列表、https 链接渲染出来；原始 HTML、javascript: 链接、图片不生效", async () => {
   const { app, page } = await launch();
-  await expect(pane(page).getByRole("status").first()).toHaveText("助手就绪");
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
   // 主进程里记下想打开的外部链接，不真的开浏览器
   await app.evaluate(({ shell }) => {
     const opened: string[] = [];
@@ -120,7 +120,7 @@ test("助手的 Markdown：表格、代码块、列表、https 链接渲染出�
 
 test("Shift+Enter 换行不发送；空白不能发", async () => {
   const { app, page } = await launch();
-  await expect(pane(page).getByRole("status").first()).toHaveText("助手就绪");
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
   await box(page).fill("   ");
   await expect(page.getByRole("button", { name: "发送" })).toBeDisabled();
   await box(page).fill("第一行");
@@ -133,7 +133,7 @@ test("Shift+Enter 换行不发送；空白不能发", async () => {
 
 test("输入法组字时的回车不发送，上屏后回车才发（CDP 模拟组字）", async () => {
   const { app, page } = await launch();
-  await expect(pane(page).getByRole("status").first()).toHaveText("助手就绪");
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
   await box(page).focus();
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Input.imeSetComposition", { text: "gai", selectionStart: 3, selectionEnd: 3 });
@@ -148,7 +148,7 @@ test("输入法组字时的回车不发送，上屏后回车才发（CDP 模拟�
 
 test("停止：同一个位置的按钮变成停止，点了回复停在半截并标「已停止」", async () => {
   const { app, page } = await launch();
-  await expect(pane(page).getByRole("status").first()).toHaveText("助手就绪");
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
   await box(page).fill("慢慢说");
   await box(page).press("Enter");
   const stop = page.getByRole("button", { name: "停止" });
@@ -168,7 +168,7 @@ test("停止：同一个位置的按钮变成停止，点了回复停在半截�
 
 test("杀掉 Worker：窗口不崩，出现退出提示和重新启动；重启后对话恢复、能接着说", async () => {
   const { app, page } = await launch();
-  await expect(pane(page).getByRole("status").first()).toHaveText("助手就绪");
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
   await box(page).fill("记住七");
   await box(page).press("Enter");
   await expect(pane(page).getByRole("log")).toContainText("收到：记住七");
@@ -181,12 +181,12 @@ test("杀掉 Worker：窗口不崩，出现退出提示和重新启动；重启�
   process.kill(pid as number);
   const alert = pane(page).getByRole("alert");
   await expect(alert).toContainText("意外退出");
-  await expect(pane(page).getByRole("status").first()).toHaveText("助手已退出");
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手已退出");
   await expect(page.getByRole("button", { name: "发送" })).toBeDisabled();
   await shot(page, "chat-crashed");
 
   await alert.getByRole("button", { name: "重新启动" }).click();
-  await expect(pane(page).getByRole("status").first()).toHaveText("助手就绪");
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
   await expect(alert).toHaveCount(0);
   await expect(pane(page).getByRole("log")).toContainText("收到：记住七"); // 从会话文件恢复
   await box(page).fill("刚才让你记什么");
@@ -198,7 +198,7 @@ test("杀掉 Worker：窗口不崩，出现退出提示和重新启动；重启�
 
 test("在跑的一轮遇到 Worker 崩溃：这一轮标失败并说原因", async () => {
   const { app, page } = await launch();
-  await expect(pane(page).getByRole("status").first()).toHaveText("助手就绪");
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
   await box(page).fill("慢慢说");
   await box(page).press("Enter");
   await expect(pane(page).getByRole("log")).toContainText("字字字");
