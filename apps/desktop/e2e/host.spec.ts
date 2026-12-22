@@ -89,7 +89,8 @@ async function launch(
   const page = await app.firstWindow();
   if (SHOTS) {
     mkdirSync(SHOTS, { recursive: true });
-    await page.emulateMedia({ colorScheme: SCHEME });
+    // Shots are of the settled state: an entry animation caught half way reads as a washed-out panel.
+    await page.emulateMedia({ colorScheme: SCHEME, reducedMotion: "reduce" });
   }
   // 系统的选文件夹对话框 Playwright 点不到：在主进程里换成直接返回测试项目
   await app.evaluate(({ dialog }, dir) => {
