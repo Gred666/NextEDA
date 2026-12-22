@@ -99,7 +99,12 @@ export function App() {
             <div className={styles.boardHeader}>
               <h1 className={styles.heading}>项目交付与工程状态看板</h1>
               <p className={styles.subtitle}>助手的改动先在副本里做，你同意后才写进工程。</p>
-              <ProjectBar {...projectState} confirming={trustAsked} setConfirming={setTrustAsked} />
+              <ProjectBar
+                {...projectState}
+                confirming={trustAsked}
+                setConfirming={setTrustAsked}
+                exportStatus={chat.state.exportStatus}
+              />
             </div>
             <Guide steps={steps} onAction={onGuideAction} />
             <Board
@@ -107,6 +112,7 @@ export function App() {
               host={host}
               board={chat.state.board}
               pendingDecisions={pendingDecisions}
+              onAuthorize={chat.authorizePlugin}
             />
           </ErrorBoundary>
         </main>

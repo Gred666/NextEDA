@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { ExportStatus } from "../../shared/agent-protocol";
 import { Mark } from "../Mark";
 import styles from "./Project.module.css";
 import type { useProject } from "./useProject";
@@ -12,7 +13,27 @@ export function ProjectBar({
   run,
   confirming,
   setConfirming,
-}: ReturnType<typeof useProject> & { confirming: boolean; setConfirming: (open: boolean) => void }) {
+  exportStatus,
+}: ReturnType<typeof useProject> & {
+  confirming: boolean;
+  setConfirming: (open: boolean) => void;
+  exportStatus: ExportStatus | null;
+}) {
+  const [opening, setOpening] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const exportBundle = async () => {
+    setExporting(true);
+    setExportError(null);
+    try {
+      const r = await window.nexteda.project.exportBundle();
+      if (!r.started && r.reason) setExportError(r.reason);
+    } catch (e) {
+      setExportError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setExporting(false);
+    }
+  };
   if (!project) return null;
   return (
     <section className={styles.bar} aria-label="项目">
@@ -49,6 +70,17 @@ export function ProjectBar({
               信任此项目
             </button>
           )}
+          <button type="button" className={styles.outlined} onClick={() => setOpening(true)}>
+            在嘉立创打开
+          </button>
+          <button
+            type="button"
+            className={styles.outlined}
+            disabled={exporting || exportStatus?.state === "running"}
+            onClick={exportBundle}
+          >
+            导出交付包
+          </button>
           <button
             type="button"
             className={styles.text}
@@ -70,6 +102,15 @@ export function ProjectBar({
           {error}
         </span>
       )}
+      {exportError ? (
+        <p className={styles.exportLine} role="alert">
+          <Mark kind="fail" />
+          {exportError}
+        </p>
+      ) : (
+        exportStatus && <ExportLine status={exportStatus} />
+      )}
+      {opening && <OpenInEdaDialog onClose={() => setOpening(false)} />}
       {confirming && (
         <TrustDialog
           name={project.dir ? baseName(project.dir) : ""}
@@ -81,6 +122,107 @@ export function ProjectBar({
         />
       )}
     </section>
+  );
+}
+
+const mb = (bytes: number) =>
+  bytes >= 1_000_000 ? `${(bytes / 1_000_000).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1000))} KB`;
+
+/** 导出交付包的进度和结果：在项目条下面一行 */
+function ExportLine({ status }: { status: ExportStatus }) {
+  return (
+    <p className={styles.exportLine} role="status">
+      <Mark kind={status.state === "done" ? "pass" : status.state === "failed" ? "fail" : "progress"} />
+      {status.state === "running" && `正在导出交付包到 ${status.path}…`}
+      {status.state === "done" &&
+        `交付包已导出：${status.path}（${status.fileCount} 个文件，${mb(status.totalBytes)}）`}
+      {status.state === "failed" && `导出交付包没有成功：${status.message}（${status.path}）`}
+    </p>
+  );
+}
+
+/**
+ * 在嘉立创里打开项目里的工程文件。先把后果说清楚再打开：会开出可见的编辑器窗口，
+ * 并且嘉立创和磁盘上的工程文件双向同步（`lceda-pro open --help` 的原话：磁盘上的改动自动重载，编辑器里的保存自动落盘）。
+ */
+function OpenInEdaDialog({ onClose }: { onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [files, setFiles] = useState<string[] | null>(null);
+  const [chosen, setChosen] = useState<string>("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    window.nexteda.project.edaFiles().then(
+      (r) => {
+        if (r.ok) {
+          setFiles(r.files);
+          setChosen(r.files[0] ?? "");
+        } else setError(r.reason);
+      },
+      (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
+    );
+  }, []);
+  useEffect(() => {
+    const el = dialog.current;
+    if (el && !el.open) el.showModal();
+  }, []);
+  const open = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await window.nexteda.project.openInEda(chosen);
+      if (r.ok) dialog.current?.close();
+      else setError(r.reason);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <dialog ref={dialog} className={styles.dialog} aria-labelledby="eda-open-title" onClose={onClose}>
+      <form
+        className={styles.dialogForm}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void open();
+        }}
+      >
+        <h2 id="eda-open-title" className={styles.dialogTitle}>
+          在嘉立创EDA 里打开这个工程吗？
+        </h2>
+        <p className={styles.dialogBody}>会用这台电脑上的嘉立创EDA 打开它，并出现一个可见的编辑器窗口。</p>
+        <p className={styles.dialogBody}>
+          嘉立创会和磁盘上的工程文件双向同步：你在编辑器里保存，文件就跟着变；助手把改动写回工程，嘉立创也会自动重新载入。想改的话，先让助手把手头的事做完，别两边同时改。
+        </p>
+        {files === null && !error && <p className={styles.dialogBody}>正在找项目里的工程文件…</p>}
+        {files?.length === 0 && <p className={styles.dialogBody}>项目里没有找到 .eprj3 工程文件。</p>}
+        {files && files.length > 0 && (
+          <fieldset className={styles.files}>
+            <legend className={styles.dialogBody}>选一个工程文件</legend>
+            {files.map((f) => (
+              <label key={f} className={styles.fileChoice}>
+                <input type="radio" name="eda-file" checked={chosen === f} onChange={() => setChosen(f)} />
+                {f}
+              </label>
+            ))}
+          </fieldset>
+        )}
+        {error && (
+          <p role="alert" className={styles.error}>
+            {error}
+          </p>
+        )}
+        <div className={styles.actions}>
+          <button type="button" className={styles.text} onClick={() => dialog.current?.close()}>
+            取消
+          </button>
+          <button type="submit" className={styles.solid} disabled={busy || !chosen}>
+            打开
+          </button>
+        </div>
+      </form>
+    </dialog>
   );
 }
 

@@ -164,6 +164,29 @@ describe("chatReducer", () => {
     expect(run([{ type: "worker", state: { phase: "crashed", reason: "x" } }], s).eda).toBeNull();
   });
 
+  it("导出交付包的进度随消息更新，换 Worker 后仍留着最近一次结果", () => {
+    const running = { type: "export" as const, status: { state: "running" as const, path: "D:/p.zip" } };
+    const done = {
+      type: "export" as const,
+      status: { state: "done" as const, path: "D:/p.zip", fileCount: 3, totalBytes: 9 },
+    };
+    const s = run([{ type: "server", messages: [running, done] }]);
+    expect(s.exportStatus).toEqual(done.status);
+    expect(run([{ type: "worker", state: { phase: "starting" } }], s).exportStatus).toEqual(done.status);
+  });
+
+  it("导出进行中助手进程没了：不一直写「正在导出」，改成没等到结果", () => {
+    const running = { type: "export" as const, status: { state: "running" as const, path: "D:/p.zip" } };
+    const s = run([{ type: "server", messages: [running] }]);
+    for (const state of [{ phase: "starting" as const }, { phase: "crashed" as const, reason: "x" }]) {
+      expect(run([{ type: "worker", state }], s).exportStatus).toMatchObject({
+        state: "failed",
+        path: "D:/p.zip",
+        message: expect.stringContaining("没等到导出结果"),
+      });
+    }
+  });
+
   describe("决策卡", () => {
     const request = {
       type: "decision/request" as const,

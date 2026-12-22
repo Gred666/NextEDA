@@ -144,6 +144,61 @@ describe("BoardFeed", () => {
     expect(calls.filter((c) => c === "plugins_list")).toHaveLength(1); // 插件只取一次
   });
 
+  it("独立进程插件的授权状态：工具在宿主列表里才算授权；知识包不判断；列表取不到不下结论", async () => {
+    const { feed, host, world, out } = make();
+    world.plugins = [
+      {
+        id: "nexteda.eda-jlceda",
+        name: "嘉立创",
+        version: "0.1.0",
+        kind: "process",
+        signature: { status: "unsigned-local" },
+      },
+      {
+        id: "nexteda.pack-x",
+        name: "包",
+        version: "0.1.0",
+        kind: "pack",
+        signature: { status: "unsigned-local" },
+      },
+      {
+        id: "other",
+        name: "别的",
+        version: "0.1.0",
+        kind: "process",
+        signature: { status: "unsigned-local" },
+      },
+    ];
+    let tools: { name: string }[] | undefined = [
+      { name: "workspace_status" },
+      { name: "nexteda_eda_jlceda__jlceda_probe" },
+    ];
+    host.listTools = async () => {
+      if (!tools) throw new Error("busy");
+      return tools;
+    };
+    await feed.start();
+    const plugins = out[0]?.snapshot?.plugins ?? [];
+    expect(plugins.map((p) => [p.id, p.authorized])).toEqual([
+      ["nexteda.eda-jlceda", true],
+      ["nexteda.pack-x", undefined],
+      ["other", false],
+    ]);
+
+    // 授权状态变了：reloadPlugins 立刻重取，不等下一次核对
+    tools = [{ name: "workspace_status" }];
+    feed.reloadPlugins();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(out.at(-1)?.snapshot?.plugins.find((p) => p.id === "nexteda.eda-jlceda")?.authorized).toBe(false);
+
+    // 取不到工具列表：不说「没授权」，字段留空
+    tools = undefined;
+    feed.reloadPlugins();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(out.at(-1)?.snapshot?.plugins.every((p) => p.authorized === undefined)).toBe(true);
+    feed.stop();
+  });
+
   it("没有窗口在看就不核对；有窗口接上马上取一次", async () => {
     const { feed, calls, world } = make();
     await feed.start();

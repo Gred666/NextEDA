@@ -640,6 +640,144 @@ test("嘉立创专业版：要授权 → 授权卡 → 没装 / 版本不认识 
   await app.close();
 });
 
+test("插件卡上授权：没授权的插件有「授权」入口，同意后变成已授权", async () => {
+  const { pluginsDir, hostBin } = fakeEda(userData, { dir: "fake-eda-probe", entry: "probe.mjs" });
+  const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await page.getByRole("button", { name: "信任此项目" }).first().click();
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
+  );
+
+  const plugins = boardCard(page, "插件");
+  await expect(plugins).toContainText("还没有授权：授权后助手才能用它的工具");
+  await shot(page, "plugin-authorize");
+  await plugins.getByRole("button", { name: "授权" }).click();
+  const card = log(page).getByRole("region").first();
+  await expect(card).toContainText("授权插件的工具");
+  await card.getByRole("button", { name: "同意" }).click();
+  await expect(plugins).toContainText("已授权");
+  await expect(plugins.getByRole("button", { name: "授权" })).toHaveCount(0);
+  await app.close();
+});
+
+test("导出交付包：用户在保存对话框选位置，才导出；结果在项目条下面写清文件数和大小", async () => {
+  const { app, page } = await launch();
+  const target = join(userData, "交付", "p.zip");
+  mkdirSync(join(userData, "交付"), { recursive: true });
+  // 系统的保存对话框点不到：在主进程里换成直接返回；记下它被问的默认文件名
+  await app.evaluate(({ dialog }, out) => {
+    const w = globalThis as unknown as { __saveOptions?: unknown };
+    dialog.showSaveDialog = (async (...args: unknown[]) => {
+      w.__saveOptions = args.at(-1);
+      return { canceled: false, filePath: out };
+    }) as unknown as typeof dialog.showSaveDialog;
+  }, target);
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await page.getByRole("button", { name: "导出交付包" }).click();
+  const line = projectBar(page).getByRole("status");
+  await expect(line).toContainText("交付包已导出");
+  await expect(line).toContainText(/\d+ 个文件/);
+  const zip = readFileSync(target);
+  expect(zip.subarray(0, 2).toString()).toBe("PK"); // 真的是 zip
+  const options = (await app.evaluate(
+    () => (globalThis as unknown as { __saveOptions?: { defaultPath?: string } }).__saveOptions,
+  )) as {
+    defaultPath?: string;
+  };
+  expect(options.defaultPath).toMatch(/-交付包\.zip$/);
+  await shot(page, "export-done");
+
+  // 插件卡里各行的「授权」按钮对齐在行尾，不跟着插件名长短跳
+  const rights = await boardCard(page, "插件")
+    .getByRole("button", { name: "授权" })
+    .evaluateAll((els) =>
+      els.map((e) =>
+        Math.round(
+          (e as unknown as { getBoundingClientRect(): { right: number } }).getBoundingClientRect().right,
+        ),
+      ),
+    );
+  expect(rights.length).toBeGreaterThan(1);
+  expect(new Set(rights).size).toBe(1);
+
+  // 取消保存对话框：什么都不做
+  await app.evaluate(({ dialog }) => {
+    dialog.showSaveDialog = (async () => ({
+      canceled: true,
+      filePath: "",
+    })) as unknown as typeof dialog.showSaveDialog;
+  });
+  const before = readFileSync(target);
+  await page.getByRole("button", { name: "导出交付包" }).click();
+  await page.waitForTimeout(300);
+  expect(readFileSync(target).equals(before)).toBe(true);
+
+  // 选了位置但助手进程不在（这里杀掉它）：说出来，不能什么都没发生
+  await app.evaluate(({ dialog }, out) => {
+    dialog.showSaveDialog = (async () => ({
+      canceled: false,
+      filePath: out,
+    })) as unknown as typeof dialog.showSaveDialog;
+  }, target);
+  process.kill((await workerPid(app)) as number);
+  await expect(pane(page).getByRole("status").first()).toHaveText("助手已退出");
+  await page.getByRole("button", { name: "导出交付包" }).click();
+  await expect(projectBar(page).getByRole("alert")).toContainText("助手进程没在运行");
+  expect(readFileSync(target).equals(before)).toBe(true);
+  await app.close();
+});
+
+test("在嘉立创打开：先说清后果再打开；只能打开项目里列出来的 .eprj3；打不开说原因（真机未验证，系统的打开动作是换掉的）", async () => {
+  writeFileSync(join(project, "hardware", "board1", "board1.eprj3"), "x");
+  mkdirSync(join(project, ".nexteda", "workcopy", "r1", "hardware"), { recursive: true });
+  writeFileSync(join(project, ".nexteda", "workcopy", "r1", "hardware", "copy.eprj3"), "x");
+  const { app, page } = await launch();
+  const stubOpen = (result: string) =>
+    app.evaluate(({ shell }, r) => {
+      const w = globalThis as unknown as { __opened?: string[] };
+      w.__opened = [];
+      shell.openPath = (async (p: string) => {
+        w.__opened?.push(p);
+        return r;
+      }) as unknown as typeof shell.openPath;
+    }, result);
+  const opened = () => app.evaluate(() => (globalThis as unknown as { __opened?: string[] }).__opened);
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+
+  await stubOpen("");
+  await page.getByRole("button", { name: "在嘉立创打开" }).click();
+  const dlg = page.getByRole("dialog");
+  await expect(dlg).toContainText("可见的编辑器窗口");
+  await expect(dlg).toContainText("双向同步");
+  await expect(dlg.getByRole("radio")).toHaveCount(1); // 助手的工作副本不在列表里
+  await expect(dlg).toContainText("hardware/board1/board1.eprj3");
+  await expect(dlg).not.toContainText("copy.eprj3");
+  await shot(page, "open-in-eda");
+  await dlg.getByRole("button", { name: "打开" }).click();
+  await expect(dlg).toHaveCount(0);
+  expect(await opened()).toEqual([join(project, "hardware", "board1", "board1.eprj3")]);
+
+  // 系统打不开（没装、没关联）：说原因，对话框留着
+  await stubOpen("No application is associated with the specified file");
+  await page.getByRole("button", { name: "在嘉立创打开" }).click();
+  await dlg.getByRole("button", { name: "打开" }).click();
+  await expect(dlg.getByRole("alert")).toContainText("多半是这台电脑上没装嘉立创EDA");
+  await dlg.getByRole("button", { name: "取消" }).click();
+
+  // 渲染进程想打开列表以外的文件：主进程不认
+  const refused = await page.evaluate(() =>
+    (
+      globalThis as unknown as {
+        nexteda: { project: { openInEda(f: string): Promise<{ ok: boolean; reason?: string }> } };
+      }
+    ).nexteda.project.openInEda("../../Windows/system32/calc.exe"),
+  );
+  expect(refused.ok).toBe(false);
+  expect((await opened())?.length).toBe(1);
+  await app.close();
+});
+
 test("信任按目录记：重开应用项目和信任都还在，宿主直接连上", async () => {
   const first = await launch();
   await andWaitForRestart(first.app, first.page, () =>

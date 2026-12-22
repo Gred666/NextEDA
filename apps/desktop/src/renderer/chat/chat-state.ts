@@ -3,6 +3,7 @@ import type {
   BoardSnapshot,
   DecisionRequest,
   EdaStatus,
+  ExportStatus,
   ServerMessage,
   TranscriptEntry,
   TurnEvent,
@@ -59,6 +60,8 @@ export interface ChatState {
   board: { snapshot: BoardSnapshot | null; error?: string } | null;
   /** 嘉立创专业版的检查结果（宿主连上才有）；同样在 Worker 不在时清掉 */
   eda: EdaStatus | null;
+  /** 导出交付包的进度和结果（最近一次） */
+  exportStatus: ExportStatus | null;
 }
 
 export type ChatAction =
@@ -77,6 +80,7 @@ export const initialChatState: ChatState = {
   noteSeq: 0,
   board: null,
   eda: null,
+  exportStatus: null,
 };
 
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
@@ -109,6 +113,17 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 /** 可以发新的一轮：Worker 就绪且没有正在跑的 */
 export const canSend = (state: ChatState) => state.worker.phase === "ready" && state.activeTurnId === null;
 
+/** 导出进行中时助手进程没了，结果再也不会来：不能一直写「正在导出」。宿主是整份写好再改名的，不会留下半个文件 */
+function exportLost(status: ExportStatus | null): ExportStatus | null {
+  return status?.state === "running"
+    ? {
+        state: "failed",
+        path: status.path,
+        message: "助手进程重启了，没等到导出结果；导出是整份写入的，不会留下半个文件，再导出一次即可",
+      }
+    : status;
+}
+
 function onWorker(state: ChatState, worker: WorkerState): ChatState {
   if (worker.phase === "ready") return { ...state, worker };
   // 「正在启动」只在换新进程时出现（打开项目、信任、改设置、手动重启）：旧进程连同它手里的一轮都没了
@@ -117,7 +132,7 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
   );
   // 换进程后宿主状态要重新取，旧看板不能留着当真
   if (worker.phase === "starting" && !state.activeTurnId && !hasPending)
-    return { ...state, worker, board: null, eda: null };
+    return { ...state, worker, board: null, eda: null, exportStatus: exportLost(state.exportStatus) };
   const reason = worker.phase === "crashed" ? worker.reason : "助手进程重新启动了";
   // 进程没了，在跑的一轮不会再有结局：标成失败，原因就是进程退出或换了新进程
   const finished = state.activeTurnId
@@ -143,6 +158,7 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
     restarted: worker.phase === "crashed" ? true : state.restarted,
     board: null,
     eda: null,
+    exportStatus: exportLost(state.exportStatus),
   };
 }
 
@@ -155,6 +171,7 @@ function onServer(state: ChatState, message: ServerMessage): ChatState {
     };
   }
   if (message.type === "eda") return { ...state, eda: message.status };
+  if (message.type === "export") return { ...state, exportStatus: message.status };
   if (message.type === "decision/request") return onDecisionRequest(state, message);
   if (message.type === "decision/closed")
     return { ...state, items: setDecision(state.items, message.id, "expired", false) };

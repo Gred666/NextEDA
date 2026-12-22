@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   app,
   BrowserWindow,
@@ -26,7 +26,13 @@ import {
   OPEN_EXTERNAL_CHANNEL,
 } from "../shared/bridge";
 import {
+  type EdaFilesResult,
+  type EdaOpenResult,
+  type ExportStart,
   PROJECT_CLOSE_CHANNEL,
+  PROJECT_EDA_FILES_CHANNEL,
+  PROJECT_EDA_OPEN_CHANNEL,
+  PROJECT_EXPORT_CHANNEL,
   PROJECT_GET_CHANNEL,
   PROJECT_OPEN_CHANNEL,
   PROJECT_TRUST_CHANNEL,
@@ -39,6 +45,7 @@ import {
   SETTINGS_SAVE_CHANNEL,
   type Settings,
 } from "../shared/settings";
+import { findEdaFiles, resolveEdaFile } from "./eda-files";
 import { externalUrl, ownPage } from "./guard";
 import { locateHost } from "./host-locate";
 import { readNotices } from "./notices";
@@ -246,6 +253,58 @@ ipcMain.handle(
 ipcMain.handle(PROJECT_TRUST_CHANNEL, async (event, trusted: unknown) => {
   if (typeof trusted !== "boolean") throw new Error("参数不对");
   return projectHandler(async (store) => applyProject(await store.setTrusted(trusted)))(event);
+});
+
+// 在嘉立创里打开、导出交付包：路径都由主进程定（扫描项目目录、系统保存对话框），渲染进程只能从列表里选
+const fromPage = (event: Electron.IpcMainInvokeEvent) => {
+  if (!fromOwnPage(event.senderFrame?.url)) throw new Error("拒绝：请求不是来自本应用的页面");
+};
+
+ipcMain.handle(PROJECT_EDA_FILES_CHANNEL, async (event): Promise<EdaFilesResult> => {
+  fromPage(event);
+  const dir = currentProject.dir;
+  if (!dir) return { ok: false, reason: "还没有打开项目" };
+  return { ok: true, files: await findEdaFiles(dir) };
+});
+
+ipcMain.handle(PROJECT_EDA_OPEN_CHANNEL, async (event, file: unknown): Promise<EdaOpenResult> => {
+  fromPage(event);
+  const dir = currentProject.dir;
+  if (!dir) return { ok: false, reason: "还没有打开项目" };
+  const resolved = await resolveEdaFile(dir, file);
+  if (!resolved.ok) return resolved;
+  // 交给系统：用 .eprj3 关联的程序（嘉立创EDA）打开。出错时 openPath 返回原因文字
+  const failure = await shell.openPath(resolved.path);
+  return failure
+    ? {
+        ok: false,
+        reason: `系统没能打开它：${failure}。多半是这台电脑上没装嘉立创EDA，或者 .eprj3 没有关联给它。`,
+      }
+    : { ok: true };
+});
+
+ipcMain.handle(PROJECT_EXPORT_CHANNEL, async (event): Promise<ExportStart> => {
+  fromPage(event);
+  const dir = currentProject.dir;
+  if (!dir) return { started: false };
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const options = {
+    title: "导出交付包",
+    defaultPath: join(dirname(dir), `${basename(dir)}-交付包.zip`),
+    filters: [{ name: "交付包（zip）", extensions: ["zip"] }],
+  };
+  const picked = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
+  if (picked.canceled || !picked.filePath) return { started: false };
+  const outputPath = picked.filePath.toLowerCase().endsWith(".zip")
+    ? picked.filePath
+    : `${picked.filePath}.zip`;
+  // 助手进程在重启或已退出时发不出去：要说出来，不然用户选完位置什么都没发生
+  return worker.control({ type: "export-bundle", outputPath })
+    ? { started: true }
+    : {
+        started: false,
+        reason: "助手进程没在运行（正在重启或已退出），没有导出。等对话栏写「助手就绪」后再导出。",
+      };
 });
 
 nativeTheme.on("updated", () => {

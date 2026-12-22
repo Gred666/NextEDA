@@ -11,6 +11,8 @@ export interface BoardHost {
     args: Record<string, unknown>,
   ): Promise<{ isError: boolean; text: string; structuredContent?: Record<string, unknown> }>;
   subscribeResource?(uri: string): Promise<void>;
+  /** 宿主当前列出的工具：独立进程插件的工具只有授权后才在里面（用来判断授权状态） */
+  listTools?(): Promise<{ name: string }[]>;
 }
 
 export interface BoardMessage {
@@ -68,14 +70,28 @@ const parseEvidence = (raw: Record<string, unknown>): BoardEvidence[] =>
     staleReasons: strings(e.staleReasons),
   }));
 
-const parsePlugins = (raw: Record<string, unknown>): BoardPlugin[] =>
-  records(raw.plugins).map((p) => ({
-    id: str(p.id),
-    name: str(p.name),
-    version: str(p.version),
-    kind: str(p.kind),
-    signature: str((p.signature as { status?: unknown } | undefined)?.status, "unknown"),
-  }));
+/** 宿主给插件工具加的前缀：插件 id 里的 `.`、`-` 换成 `_`（`nexteda.eda-jlceda` → `nexteda_eda_jlceda__…`） */
+export const toolPrefix = (pluginId: string) => `${pluginId.replace(/[.-]/g, "_")}__`;
+
+const parsePlugins = (
+  raw: Record<string, unknown>,
+  toolNames: readonly string[] | undefined,
+): BoardPlugin[] =>
+  records(raw.plugins).map((p) => {
+    const id = str(p.id);
+    const kind = str(p.kind);
+    const base = {
+      id,
+      name: str(p.name),
+      version: str(p.version),
+      kind,
+      signature: str((p.signature as { status?: unknown } | undefined)?.status, "unknown"),
+    };
+    // 独立进程插件的工具要先经人授权才会出现在宿主的工具列表里；列表取不到时不下结论
+    return kind === "process" && toolNames
+      ? { ...base, authorized: toolNames.some((n) => n.startsWith(toolPrefix(id))) }
+      : base;
+  });
 
 /** 配置里的核对间隔（测试调短或调长）变成 BoardFeed 的选项 */
 export const boardOptions = (config: { boardPollMs?: number }): BoardOptions =>
@@ -138,6 +154,12 @@ export class BoardFeed {
   notifyUpdated(): void {
     this.forceNext = true;
     void this.refresh();
+  }
+
+  /** 插件的授权状态变了（授权卡答完）：重新取插件列表，不等下一次核对 */
+  reloadPlugins(): void {
+    this.plugins = undefined;
+    this.notifyUpdated();
   }
 
   stop(): void {
@@ -223,7 +245,12 @@ export class BoardFeed {
   private async loadPlugins(): Promise<BoardPlugin[]> {
     try {
       const result = await this.host.callTool("plugins_list", {});
-      return result.isError ? [] : parsePlugins(payload(result));
+      if (result.isError) return [];
+      const tools = await this.host.listTools?.().catch(() => undefined);
+      return parsePlugins(
+        payload(result),
+        tools?.map((t) => t.name),
+      );
     } catch {
       return [];
     }
