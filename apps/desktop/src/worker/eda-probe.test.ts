@@ -1,0 +1,228 @@
+import type { HostToolResult } from "@nexteda/agent-runtime";
+import { describe, expect, it } from "vitest";
+import type { EdaStatus } from "../shared/agent-protocol";
+import { classifyProbe, EDA_PLUGIN_ID, type EdaHost, EdaProbe, PINS_TOOL, PROBE_TOOL } from "./eda-probe";
+
+const ok = (payload: object): HostToolResult => ({
+  isError: false,
+  text: JSON.stringify(payload),
+  structuredContent: payload as Record<string, unknown>,
+});
+/** 插件出错的样子：`{ status: "failed", errorKind: "failed", message }`（plugins/eda-jlceda/src/mcp.rs 的 tool_error_result） */
+const failed = (message: string): HostToolResult => {
+  const payload = { status: "failed", errorKind: "failed", doNotReplay: false, message };
+  return { isError: true, text: JSON.stringify(payload), structuredContent: payload };
+};
+
+describe("classifyProbe：把 jlceda_probe 的结果翻成界面状态", () => {
+  it("装了、版本验证过：就绪；比基线新但接口比对通过：就绪并带提示", () => {
+    expect(
+      classifyProbe(
+        ok({
+          build: "4.1.123.e61f456f",
+          compatibility: { status: "exact_match", build: "4.1.123.e61f456f" },
+        }),
+      ),
+    ).toEqual({ state: "ready", build: "4.1.123.e61f456f", warning: false });
+    expect(
+      classifyProbe(
+        ok({
+          build: "4.1.128.eafc08c8",
+          compatibility: { status: "compatible_with_warning", build: "4.1.128.eafc08c8", baseline: "x" },
+        }),
+      ),
+    ).toEqual({ state: "ready", build: "4.1.128.eafc08c8", warning: true });
+  });
+
+  it("没找到嘉立创：未安装（插件的原话）", () => {
+    expect(
+      classifyProbe(failed("found 0 official CLI candidates; configure the absolute executable path")),
+    ).toEqual({ state: "not_installed" });
+  });
+
+  it("版本不认识：太旧、大版本变了、接口变了；带上版本号和原话", () => {
+    expect(classifyProbe(failed("CLI 4.1.99.abcd is older than reviewed baseline 4.1.123.e61f456f"))).toEqual(
+      {
+        state: "unsupported",
+        build: "4.1.99.abcd",
+        message: "CLI 4.1.99.abcd is older than reviewed baseline 4.1.123.e61f456f",
+      },
+    );
+    expect(
+      classifyProbe(
+        failed(
+          "CLI 5.0.1 is a new major version; the API baseline 4.1.123.e61f456f must be re-reviewed before use",
+        ),
+      ),
+    ).toMatchObject({ state: "unsupported", build: "5.0.1" });
+    expect(
+      classifyProbe(
+        failed(
+          "CLI 4.2.0 has breaking API drift against reviewed baseline 4.1.123.e61f456f in core_session: x",
+        ),
+      ),
+    ).toMatchObject({ state: "unsupported", build: "4.2.0" });
+  });
+
+  it("别的错误：检查没成功，带原话（超长截断）；多个候选不算没装", () => {
+    expect(
+      classifyProbe(failed("found 2 official CLI candidates; configure the absolute executable path")),
+    ).toEqual({
+      state: "failed",
+      message: "found 2 official CLI candidates; configure the absolute executable path",
+    });
+    const long = classifyProbe(failed("x".repeat(1000)));
+    expect(long.state === "failed" && long.message.length).toBeLessThan(400);
+    expect(classifyProbe({ isError: true, text: "plain text error" })).toEqual({
+      state: "failed",
+      message: "plain text error",
+    });
+    expect(classifyProbe({ isError: true, text: "" })).toEqual({ state: "failed", message: "没有说明原因" });
+  });
+
+  it("成功但没有兼容性结论：不当成就绪", () => {
+    expect(classifyProbe(ok({ build: "4.1.123" })).state).toBe("failed");
+    expect(classifyProbe({ isError: false, text: "not json" }).state).toBe("failed");
+  });
+});
+
+function fakeHost(options: {
+  plugins?: unknown[];
+  pinned?: boolean;
+  probe?: HostToolResult | Error;
+  pins?: () => Promise<HostToolResult>;
+}) {
+  const calls: { name: string; args: Record<string, unknown>; timeoutMs?: number }[] = [];
+  const state = { pinned: options.pinned ?? true, plugins: options.plugins };
+  const host: EdaHost = {
+    async listTools() {
+      return state.pinned
+        ? [{ name: PROBE_TOOL }, { name: "workspace_status" }]
+        : [{ name: "workspace_status" }];
+    },
+    async callTool(name, args, opts) {
+      calls.push({ name, args, ...(opts?.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}) });
+      if (name === "plugins_list") {
+        return ok({
+          plugins: state.plugins ?? [{ id: EDA_PLUGIN_ID, process: { state: "running", tools: 8 } }],
+        });
+      }
+      if (name === PROBE_TOOL) {
+        const r =
+          options.probe ??
+          ok({ build: "4.1.123", compatibility: { status: "exact_match", build: "4.1.123" } });
+        if (r instanceof Error) throw r;
+        return r;
+      }
+      if (name === PINS_TOOL) {
+        const r = await (options.pins?.() ?? Promise.resolve(ok({ status: "pinned" })));
+        state.pinned = true;
+        return r;
+      }
+      throw new Error(`unexpected ${name}`);
+    },
+  };
+  const seen: EdaStatus[] = [];
+  const probe = new EdaProbe(host, (s) => seen.push(s), { startupWaitMs: 50, startupPollMs: 5 });
+  return { probe, calls, seen, state };
+}
+
+describe("EdaProbe", () => {
+  it("装好了：检查中 → 就绪；探测调用带长超时", async () => {
+    const { probe, calls, seen } = fakeHost({});
+    await probe.check();
+    expect(seen.map((s) => s.state)).toEqual(["checking", "ready"]);
+    expect(calls.find((c) => c.name === PROBE_TOOL)?.timeoutMs).toBeGreaterThanOrEqual(120_000);
+    expect(probe.latest()).toMatchObject({ state: "ready" });
+  });
+
+  it("工具还没授权：不去调探测（不碰嘉立创），说要授权", async () => {
+    const { probe, calls } = fakeHost({ pinned: false });
+    await probe.check();
+    expect(probe.latest()).toEqual({ state: "needs_authorization" });
+    expect(calls.some((c) => c.name === PROBE_TOOL)).toBe(false);
+  });
+
+  it("没有嘉立创插件、插件起不来或退出了：各说各的", async () => {
+    expect(await statusWith({ plugins: [] })).toEqual({ state: "plugin_missing" });
+    expect(
+      await statusWith({
+        plugins: [{ id: EDA_PLUGIN_ID, process: { state: "failed", reason: "entry not found" } }],
+      }),
+    ).toEqual({ state: "failed", message: "嘉立创插件没有运行：entry not found" });
+    expect(
+      await statusWith({
+        plugins: [{ id: EDA_PLUGIN_ID, process: { state: "exited", reason: "exit code 3" } }],
+      }),
+    ).toMatchObject({ state: "failed" });
+  });
+
+  it("插件还在启动：等它起来再查，不误报「要授权」", async () => {
+    const { probe, state } = fakeHost({
+      plugins: [{ id: EDA_PLUGIN_ID, process: { state: "starting" } }],
+    });
+    state.plugins = [{ id: EDA_PLUGIN_ID, process: { state: "starting" } }];
+    setTimeout(() => {
+      state.plugins = [{ id: EDA_PLUGIN_ID, process: { state: "running" } }];
+    }, 20);
+    await probe.check();
+    expect(probe.latest().state).toBe("ready");
+  });
+
+  it("探测抛错（超时、宿主断了）：检查没成功，带原因", async () => {
+    expect(await statusWith({ probe: new Error("Request timed out") })).toEqual({
+      state: "failed",
+      message: "Request timed out",
+    });
+  });
+
+  it("检查中又来请求：并进同一次，只探测一回", async () => {
+    const { probe, calls } = fakeHost({});
+    await Promise.all([probe.check(), probe.check(), probe.check()]);
+    expect(calls.filter((c) => c.name === PROBE_TOOL)).toHaveLength(1);
+  });
+
+  it("授权：授权卡开着时显示「授权中」，同意后重新检查到就绪；再点不会发第二张", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { probe, calls, seen } = fakeHost({
+      pinned: false,
+      pins: async () => {
+        await gate;
+        return ok({ status: "pinned" });
+      },
+    });
+    await probe.check();
+    expect(probe.latest().state).toBe("needs_authorization");
+    const first = probe.authorize(EDA_PLUGIN_ID);
+    void probe.authorize(EDA_PLUGIN_ID);
+    await probe.check(); // 授权卡开着时的检查不改状态
+    expect(probe.latest()).toEqual({ state: "authorizing" });
+    release();
+    await first;
+    expect(calls.filter((c) => c.name === PINS_TOOL)).toEqual([
+      { name: PINS_TOOL, args: { pluginId: EDA_PLUGIN_ID }, timeoutMs: 15 * 60_000 },
+    ]);
+    expect(probe.latest().state).toBe("ready");
+    expect(seen.map((s) => s.state).slice(-3)).toEqual(["authorizing", "checking", "ready"]);
+  });
+
+  it("授权被拒（宿主回错误）：回到「要授权」，不报错", async () => {
+    const { probe } = fakeHost({
+      pinned: false,
+      pins: async () => {
+        throw new Error("user declined");
+      },
+    });
+    await probe.authorize(EDA_PLUGIN_ID);
+    expect(probe.latest()).toEqual({ state: "needs_authorization" });
+  });
+});
+
+async function statusWith(options: Parameters<typeof fakeHost>[0]): Promise<EdaStatus> {
+  const { probe } = fakeHost(options);
+  await probe.check();
+  return probe.latest();
+}

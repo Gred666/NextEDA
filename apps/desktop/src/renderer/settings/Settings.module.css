@@ -156,3 +156,22 @@
   color: var(--color-on-surface-muted);
   cursor: default;
 }
+
+/* 第三方许可声明：几十 KB 的纯文字，框内滚动、可键盘聚焦，等宽字体保持原排版 */
+.notices {
+  margin: 0;
+  max-height: 200px;
+  overflow: auto;
+  padding: 8px;
+  border-radius: var(--radius-xs);
+  background: var(--color-surface-container-low);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 0;
+  resize: none;
+  min-height: 120px;
+  color: var(--color-on-surface);
+}

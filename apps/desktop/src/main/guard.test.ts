@@ -81,6 +81,22 @@ describe("端口消息", () => {
     });
   });
 
+  it("检查嘉立创和授权插件：插件 id 只认清单里的写法，多带的字段不透传", () => {
+    expect(parseClientMessage({ type: "eda/recheck", extra: 1 })).toEqual({ type: "eda/recheck" });
+    expect(parseClientMessage({ type: "plugin/authorize", pluginId: "nexteda.eda-jlceda", x: 1 })).toEqual({
+      type: "plugin/authorize",
+      pluginId: "nexteda.eda-jlceda",
+    });
+    for (const bad of ["", " a", "a b", "../x", "a/b", "a\\b", ".hidden", "x".repeat(65), "a\n"]) {
+      expect(
+        parseClientMessage({ type: "plugin/authorize", pluginId: bad }),
+        JSON.stringify(bad),
+      ).toBeUndefined();
+    }
+    expect(parseClientMessage({ type: "plugin/authorize" })).toBeUndefined();
+    expect(parseClientMessage({ type: "plugin/authorize", pluginId: 5 })).toBeUndefined();
+  });
+
   it("输入正好到上限放行，超一个字或全是空白退回并带原因", () => {
     expect(
       parseClientMessage({ type: "turn/start", turnId: "t", input: "字".repeat(MAX_INPUT_CHARS) }),

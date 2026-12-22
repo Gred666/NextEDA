@@ -1,0 +1,176 @@
+// 第一次使用的指引：还差哪几步、每一步一句话说明和能点的下一步。纯函数，不碰界面，好单测。
+// 数据都是现成的：设置页的密钥状态、打开的项目、宿主连接状态、Worker 报上来的嘉立创检查结果（`jlceda_probe`）。
+import type { EdaStatus, HostStatus } from "../../shared/agent-protocol";
+import type { ProjectView } from "../../shared/project";
+import type { SettingsView } from "../../shared/settings";
+import { PROVIDER_LABELS } from "../../shared/settings";
+import type { MarkKind } from "../Mark";
+
+/** 官方下载页（嘉立创EDA 专业版，国内版） */
+export const EDA_DOWNLOAD_URL = "https://lceda.cn/page/download";
+
+export type GuideActionId =
+  | "open-settings"
+  | "open-project"
+  | "trust"
+  | "authorize"
+  | "recheck"
+  | "download"
+  | "dismiss-eda";
+
+export interface GuideAction {
+  id: GuideActionId;
+  label: string;
+  primary?: boolean;
+}
+
+export interface GuideStep {
+  id: "key" | "project" | "eda";
+  title: string;
+  mark: MarkKind;
+  /** 一句话：现在怎么样、为什么要紧 */
+  text: string;
+  actions: GuideAction[];
+  /** 这一步已经没事了（不用提示） */
+  done: boolean;
+}
+
+export interface GuideInput {
+  settings: SettingsView | null;
+  project: ProjectView | null;
+  host: HostStatus;
+  eda: EdaStatus | null;
+  /** 用户选了「不用嘉立创」：嘉立创这一步不再提示 */
+  edaDismissed: boolean;
+}
+
+const act = (id: GuideActionId, label: string, primary = false): GuideAction => ({
+  id,
+  label,
+  ...(primary ? { primary } : {}),
+});
+
+function keyStep(settings: SettingsView | null): GuideStep {
+  const base = { id: "key" as const, title: "模型密钥" };
+  if (!settings) return { ...base, mark: "progress", text: "正在读取设置…", actions: [], done: true };
+  const provider = settings.settings.lead.provider;
+  const name = PROVIDER_LABELS[provider];
+  if (settings.keys[provider] || settings.envKeys[provider]) {
+    return { ...base, mark: "pass", text: `已有 ${name} 的密钥。`, actions: [], done: true };
+  }
+  return {
+    ...base,
+    mark: "none",
+    text: `还没有 ${name} 的密钥，助手没法回答。密钥只加密保存在这台电脑上。`,
+    actions: [act("open-settings", "填写密钥", true)],
+    done: false,
+  };
+}
+
+function projectStep(project: ProjectView | null): GuideStep {
+  const base = { id: "project" as const, title: "项目文件夹" };
+  if (!project) return { ...base, mark: "progress", text: "正在读取项目…", actions: [], done: true };
+  if (project.dir) return { ...base, mark: "pass", text: "项目已打开。", actions: [], done: true };
+  return {
+    ...base,
+    mark: "none",
+    text: "还没有打开项目。打开你的工程文件夹，助手才能读它里面的文件。",
+    actions: [act("open-project", "选择工程文件夹", true)],
+    done: false,
+  };
+}
+
+function edaStep(input: GuideInput): GuideStep {
+  const base = { id: "eda" as const, title: "嘉立创EDA 专业版" };
+  const { project, host, eda } = input;
+  const recheck = act("recheck", "重新检查");
+  const pending = { ...base, mark: "none" as const, done: false };
+  if (!project?.dir) {
+    return { ...pending, text: "打开项目后，这里会检查你装没装嘉立创EDA 专业版。", actions: [] };
+  }
+  if (host.state === "none") {
+    return { ...pending, text: "没有找到工程宿主程序，检查不了嘉立创EDA 专业版。", actions: [] };
+  }
+  if (host.state === "failed") {
+    return { ...pending, mark: "fail", text: "工程宿主没有连上，检查不了嘉立创EDA 专业版。", actions: [] };
+  }
+  if (!eda || eda.state === "idle") {
+    return { ...base, mark: "progress", text: "正在检查嘉立创EDA 专业版…", actions: [], done: false };
+  }
+  switch (eda.state) {
+    case "checking":
+      return {
+        ...base,
+        mark: "progress",
+        text: "正在检查嘉立创EDA 专业版。第一次可能要等一两分钟。",
+        actions: [],
+        done: false,
+      };
+    case "ready":
+      return {
+        ...base,
+        mark: "pass",
+        text: `嘉立创EDA 专业版 ${eda.build}，版本认识${eda.warning ? "（比验证过的新，接口比对没发现问题）" : ""}。`,
+        actions: [],
+        done: true,
+      };
+    case "not_installed":
+      return {
+        ...pending,
+        text: "没找到嘉立创EDA 专业版。装好以后点「重新检查」；不用它的话，助手仍能读你的工程文件，只是不能读写嘉立创里的工程。",
+        actions: [act("download", "下载嘉立创EDA", true), recheck, act("dismiss-eda", "我不用嘉立创")],
+      };
+    case "unsupported":
+      return {
+        ...pending,
+        mark: "fail",
+        text: `你装的${eda.build ? `是 ${eda.build}` : "这个"}版本，NextEDA 还没有验证过，所以不会用它改你的工程。换成已验证的版本后点「重新检查」。`,
+        actions: [recheck, act("dismiss-eda", "先不管")],
+      };
+    case "needs_authorization":
+      return project.trusted
+        ? {
+            ...pending,
+            text: "嘉立创插件还没有经你授权。授权后助手才能读写嘉立创工程；会先在右边的对话里给你看插件要用的工具。",
+            actions: [act("authorize", "授权嘉立创插件", true)],
+          }
+        : {
+            ...pending,
+            text: "嘉立创插件还没有授权，而授权要先信任这个项目（只读项目不能授权插件）。",
+            actions: [act("trust", "先信任项目", true)],
+          };
+    case "authorizing":
+      // 在等人回答，不是在等机器：指引要留着，别因为「只剩进行中」而消失
+      return {
+        ...base,
+        mark: "none",
+        text: "授权卡已经发到右边的对话里，等你回答。",
+        actions: [],
+        done: false,
+      };
+    case "plugin_missing":
+      return {
+        ...pending,
+        mark: "fail",
+        text: "这份安装里没有嘉立创插件，检查不了。请重新安装。",
+        actions: [],
+      };
+    case "failed":
+      return {
+        ...pending,
+        mark: "fail",
+        text: `检查嘉立创EDA 专业版没有成功：${eda.message}`,
+        actions: [recheck],
+      };
+  }
+}
+
+/**
+ * 三步：密钥、项目、嘉立创。有一步要用户做点什么，三步都列出来（做完的打勾，让人知道进度）；
+ * 都没事，或只剩「正在检查」，返回空数组，指引整块不显示。选了「不用嘉立创」的，嘉立创那一步不列。
+ */
+export function guideSteps(input: GuideInput): GuideStep[] {
+  const steps = [keyStep(input.settings), projectStep(input.project)];
+  if (!input.edaDismissed) steps.push(edaStep(input));
+  return steps.some((s) => !s.done && s.mark !== "progress") ? steps : [];
+}

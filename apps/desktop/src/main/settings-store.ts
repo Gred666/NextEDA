@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   DEFAULT_SETTINGS,
+  KEY_ENV,
   PROVIDER_IDS,
   type ProviderId,
   type Settings,
@@ -34,13 +35,16 @@ export class SettingsStore {
     return lead?.provider && lead.model ? (raw as Settings) : DEFAULT_SETTINGS;
   }
 
-  async view(): Promise<SettingsView> {
+  async view(env: Readonly<Record<string, string | undefined>> = {}): Promise<SettingsView> {
     // 能解开才算「已保存」：换了系统账户后解不开的，界面上要显示未保存，让用户重填
     const stored = await this.decryptKeys();
     const reason = await this.crypto.unavailableReason();
     return {
       settings: await this.load(),
       keys: Object.fromEntries(PROVIDER_IDS.map((id) => [id, id in stored])) as Record<ProviderId, boolean>,
+      envKeys: Object.fromEntries(
+        PROVIDER_IDS.map((id) => [id, (env[KEY_ENV[id]] ?? "").trim() !== ""]),
+      ) as Record<ProviderId, boolean>,
       encryption: reason === undefined ? { available: true } : { available: false, reason },
     };
   }

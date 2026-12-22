@@ -81,6 +81,11 @@ function DiffView({ diff }: { diff: DecisionDiff }) {
   );
 }
 
+/** 有些宿主工具的动作名不是「删除或覆盖」，类别只是借用的：直接写它真正在做的事 */
+const ACTION_TITLE: Record<string, string> = {
+  plugins_verify_tool_pins: "授权插件的工具（同意后助手才能用它）",
+};
+
 /**
  * 决策卡：要用户拿主意的事。只有这张卡带框（design/设计.md 7.2.5）；回答后退成一行结果，不删。
  * 说明文字是宿主或运行时按真实改动生成的，原样给人看。
@@ -92,7 +97,7 @@ export function DecisionCard({
   decision: Decision;
   onDecide: (approved: boolean) => void;
 }) {
-  const title = `${CATEGORY_TITLE[decision.category]}：${decision.action}`;
+  const title = ACTION_TITLE[decision.action] ?? `${CATEGORY_TITLE[decision.category]}：${decision.action}`;
   if (decision.state !== "pending") {
     const text = {
       approved: `你同意了：${title}`,
