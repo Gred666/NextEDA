@@ -203,6 +203,68 @@ function isZeroOhmValue(value) {
   return /^(0+(\.0+)?|0R0+)(R|Ω|OHM)?$/.test(v);
 }
 
+/** NextEDA: resistance in ohms of the common ways a CC resistor value is written, or null. */
+function parseCcOhms(value) {
+  return parseResistance(String(value ?? '').replace(/\u2126/g, '').replace(/(±\s*)?\d+(\.\d+)?\s*%/g, ''));
+}
+
+/** USB Type-C R1.2 Table 4-15, resistor pull-up: [nominal ohms, tolerance] per pull-up voltage. */
+const CC_RP_OHMS = [
+  { min: 4.75, max: 5.5, values: [[56000, 0.2], [22000, 0.05], [10000, 0.05]] },
+  { min: 3.135, max: 3.465, values: [[36000, 0.2], [12000, 0.05], [4700, 0.05]] },
+];
+
+const withinTolerance = (ohms, nominal, tolerance) => Math.abs(ohms / nominal - 1) <= tolerance + 1e-9;
+const formatOhms = ohms => (ohms >= 1000 ? `${+(ohms / 1000).toFixed(2)}kΩ` : `${+ohms.toFixed(2)}Ω`);
+
+/** The voltage a rail's name states (+3V3, 3.3V, VDD_5V), 5 for VBUS, or null. */
+function ccRailVoltage(net) {
+  if (/^VBUS/i.test(net)) return 5;
+  const m = String(net).match(/(?<![\d.])(\d+(?:\.\d+)?)V(\d*)/i);
+  if (!m) return null;
+  return Number(m[2] && !m[1].includes('.') ? `${m[1]}.${m[2]}` : m[1]);
+}
+
+/** A Type-C receptacle, as opposed to a controller that also names its pins CC1 and CC2. */
+function isCcReceptacle(comp, cc1, cc2) {
+  return !['ic', 'regulator'].includes(comp.category) ||
+    (/^A5$/i.test(cc1.number) && /^B5$/i.test(cc2.number));
+}
+
+/** What terminates a CC net, following 0 Ω links: resistors to rails and ground, and controllers' CC pins. */
+function ccTermination(model, receptacle, netName) {
+  const nets = new Set([netName]);
+  const up = [];
+  const down = [];
+  const controllers = new Set();
+  for (const net of nets) {
+    for (const c of findComponentsTouching(model, net)) {
+      if (c.uid === receptacle.uid || c.dnp === true) continue;
+      if (['resistor', 'resistor_array'].includes(c.category)) {
+        // An array's pins do not say which of them form an element, so any rail on it counts and its value is not judged.
+        const other = c.pins.length === 2 ? otherPinNet(c, net)
+          : c.pins.map(p => p.net).find(n => n && (isGroundNetName(n) || isPowerNetName(n)));
+        if (!other) continue;
+        const ohms = c.pins.length === 2 ? parseCcOhms(c.rawValue) : null;
+        if (isGroundNetName(other)) down.push({ comp: c, net: other, ohms });
+        else if (isPowerNetName(other)) up.push({ comp: c, net: other, ohms });
+        else if (ohms === 0) nets.add(other);
+      } else if (!['diode', 'tvs', 'capacitor', 'testpoint'].includes(c.category) &&
+        c.pins.some(p => p.net === net && pinNameSegments(p.name).some(s => /(^|_)CC_?[12]$/i.test(s)))) {
+        controllers.add(c);
+      }
+    }
+  }
+  return { up, down, controllers: [...controllers] };
+}
+
+/** Parallel resistance of the terminations, or null when any value is unknown. */
+function parallelOhms(resistors) {
+  if (resistors.some(r => r.ohms == null)) return null;
+  if (resistors.some(r => r.ohms === 0)) return 0;
+  return 1 / resistors.reduce((sum, r) => sum + 1 / r.ohms, 0);
+}
+
 /** NC 候选引脚名：整词 NC/DNC/NO_CONNECT/RESERVED，或 `_NC`/`(NC)`/数字后缀（PRD §6.5 R002 边界）。 */
 function isNcPinName(name) {
   const n = String(name || '').trim().toUpperCase().replace(/[()]/g, '_').replace(/_+$/, '');
@@ -335,12 +397,12 @@ export function lintModel(model, options = {}) {
         'R012', 'R013', 'R014', 'R015', 'R016', 'R017', 'R018', 'R019', 'R020', 'R023', 'R025', 'R026',
         'R027', 'R028', 'R029', 'R030', 'R031', 'R032', 'R033', 'R034', 'R035', 'R036', 'R037', 'R038', 'R039',
         'R040', 'R041', 'R042', 'R043', 'R044', 'R045', 'R046', 'R047', 'R048', 'R049', 'R050', 'R051', 'R052',
-        'R053', 'R054', 'R055', 'R056', 'R058', 'R060'])
+        'R053', 'R054', 'R055', 'R056', 'R058', 'R060', 'R061', 'R062', 'R063'])
       : new Set(['R001', 'R002', 'R003', 'R004', 'R005', 'R006', 'R007', 'R008', 'R009', 'R010', 'R011',
         'R012', 'R013', 'R014', 'R015', 'R016', 'R017', 'R018', 'R019', 'R020', 'R023', 'R026', 'R029',
         'R030', 'R031', 'R032', 'R033', 'R034', 'R035', 'R036', 'R037', 'R038', 'R039',
         'R040', 'R041', 'R042', 'R043', 'R046', 'R047', 'R048', 'R049', 'R050', 'R051', 'R052',
-        'R054', 'R056', 'R058']);
+        'R054', 'R056', 'R058', 'R061', 'R062', 'R063']);
 
   // R001 single-pin nets.
   for (const net of model.nets) {
@@ -1090,21 +1152,67 @@ export function lintModel(model, options = {}) {
       { designators: sources.map(c => c.designator), uids: sources.map(c => c.uid), nets: [net.name] }));
   }
 
-  // R048 USB-C CC1/CC2 missing Rp/Rd (or floating).
+  // R048 USB-C CC1/CC2 missing Rp/Rd (or floating). NextEDA: R061 both CC pins on one net, R062/R063 Rd/Rp
+  // values. Judged on the receptacle; a controller with CC pins on the net provides its own terminations.
   for (const comp of model.components) {
     if (comp.dnp === true) continue;
     const cc1 = pinByName(comp, /^CC1$/);
     const cc2 = pinByName(comp, /^CC2$/);
-    if (!cc1 || !cc2) continue;
+    if (!cc1 || !cc2 || !isCcReceptacle(comp, cc1, cc2)) continue;
+    const tied = Boolean(cc1.net) && cc1.net === cc2.net;
+    if (tied) {
+      push(mkFinding('R061', 'P1', 'high', 'interface',
+        { designator: comp.designator, net: cc1.net },
+        [pinEvidence(comp, cc1), pinEvidence(comp, cc2)], { designators: [comp.designator], uids: [comp.uid], nets: [cc1.net] },
+        { _subjects: [`net:${cc1.net}`] }));
+    }
     for (const pin of [cc1, cc2]) {
       const floating = !pin.net;
-      const hasRp = !floating && findResistorToPower(model, pin.net);
-      const hasRd = !floating && findResistorToGround(model, pin.net);
-      if (!floating && (hasRp || hasRd)) continue;
-      push(mkFinding('R048', 'P1', 'medium', 'interface',
-        { designator: comp.designator, pin: pin.number, pinName: pin.name || '—', state: floating ? 'floating' : 'no-resistor' },
-        [pinEvidence(comp, pin)], { designators: [comp.designator], uids: [comp.uid], nets: pin.net ? [pin.net] : [] },
+      const term = floating ? null : ccTermination(model, comp, pin.net);
+      const resistors = term ? [...term.up, ...term.down] : [];
+      const found = (ruleId, params, extra = []) => push(mkFinding(ruleId, 'P1', 'medium', 'interface',
+        { designator: comp.designator, pin: pin.number, pinName: pin.name || '—', ...params },
+        [pinEvidence(comp, pin), ...extra], { designators: [comp.designator], uids: [comp.uid], nets: pin.net ? [pin.net] : [] },
         { _subjects: [`pin:${comp.uid}:${pin.number}`] }));
+      const ask = (question, why) => openQuestions.push({
+        question: `${comp.designator} 的 ${pin.name}（网络 ${pin.net}）：${question}`,
+        related: [comp.designator, ...resistors.map(r => r.comp.designator), ...(term.controllers.map(c => c.designator))],
+        why,
+      });
+      if (term?.controllers.length) {
+        ask(`接到 ${term.controllers.map(c => c.designator).join('、')} 的 CC 脚，Rp/Rd 是否由该芯片提供？${resistors.length ? '外接电阻是否按它的手册要求？' : ''}`,
+          '带 CC 脚的控制器通常内置终端电阻，需按其手册确认。');
+        continue;
+      }
+      if (floating || !resistors.length) {
+        found('R048', { state: floating ? 'floating' : 'no-resistor' });
+        continue;
+      }
+      if (tied) continue; // R061 covers it; a shared resistor has no per-pin value to judge.
+      if (term.up.length && term.down.length) {
+        ask('同时有上拉和下拉电阻，是否为分立实现的双角色端口？', '上拉和下拉并存时无法从网表判断端口角色。');
+        continue;
+      }
+      const ohms = parallelOhms(resistors);
+      if (ohms == null) {
+        ask(`终端电阻 ${resistors.map(r => `${r.comp.designator}=${r.comp.rawValue || '空'}`).join('、')} 的阻值认不出来，实际是多少？`,
+          '阻值缺失、写法无法识别或为排阻时不判定。');
+        continue;
+      }
+      const params = { resistors: resistors.map(r => r.comp.designator).join(', '), ohms: formatOhms(ohms) };
+      const evidence = resistors.map(r => ({ kind: 'component', uid: r.comp.uid, designator: r.comp.designator, property: 'Value', value: r.comp.rawValue }));
+      if (term.down.length) {
+        // USB Type-C R1.2 Table 4-16: 5.1 kΩ ±10 % to read the advertised current, ±20 % otherwise.
+        if (!withinTolerance(ohms, 5100, 0.2)) found('R062', params, evidence);
+        else if (!withinTolerance(ohms, 5100, 0.1)) ask(`下拉为 ${params.ohms}，偏离 5.1kΩ 超过 10%。本端口需要识别供电方的电流档位吗？`, '规范只允许不识别电流档位的 Sink 用 ±20%。');
+        continue;
+      }
+      const rails = [...new Set(term.up.map(r => r.net))];
+      const volts = rails.length === 1 ? ccRailVoltage(rails[0]) : null;
+      const table = volts == null ? null : CC_RP_OHMS.find(t => volts >= t.min && volts <= t.max);
+      if (volts > 5.5) found('R063', { ...params, rail: rails[0] }, evidence);
+      else if (!table) ask(`上拉到 ${rails.join('、')}，该电源电压是多少？`, 'Rp 的取值取决于上拉电压，规范只给了 5 V 和 3.3 V 的标称值。');
+      else if (!table.values.some(([nominal, tolerance]) => withinTolerance(ohms, nominal, tolerance))) found('R063', { ...params, rail: rails[0] }, evidence);
     }
   }
 

@@ -1,0 +1,369 @@
+diff --git a/references/messages.en.json b/references/messages.en.json
+index 6f8423e7b6222f611553d84da817c789e9281bdc..2d822370cd86aa7eb901eea5de7a20efc11a13e9 100644
+--- a/references/messages.en.json
++++ b/references/messages.en.json
+@@ -387,5 +387,17 @@
+   "R060.title": "Connector uses non-semantic net names: {designator}",
+   "R060.observation": "{designator} has {count} signal pins on auto-generated net names (e.g. {sample}).",
+   "R060.impact": "Non-semantic net names make review, debug, and maintenance harder.",
+-  "R060.suggestion": "Name connector signal nets by function (UART_TX, SPI_CLK, ...); internal intermediate nets may keep auto names."
++  "R060.suggestion": "Name connector signal nets by function (UART_TX, SPI_CLK, ...); internal intermediate nets may keep auto names.",
++  "R061.title": "USB-C CC1 and CC2 on one net: {designator}",
++  "R061.observation": "CC1 and CC2 of {designator} are both on net {net}.",
++  "R061.impact": "The specification terminates the two CC pins independently; tied together, an e-marked cable makes the source misdetect the device and withhold VBUS.",
++  "R061.suggestion": "Route CC1 and CC2 separately, each with its own Rd or Rp.",
++  "R062.title": "USB-C CC pull-down value out of specification: {designator}.{pin}",
++  "R062.observation": "{designator} pin {pinName} ({pin}) is pulled down with {ohms} ({resistors}).",
++  "R062.impact": "Outside 5.1kΩ ±20% the source may not detect the device and not enable VBUS.",
++  "R062.suggestion": "Use 5.1kΩ (USB Type-C R1.2 Table 4-16).",
++  "R063.title": "USB-C CC pull-up value out of specification: {designator}.{pin}",
++  "R063.observation": "{designator} pin {pinName} ({pin}) is pulled up to {rail} with {ohms} ({resistors}).",
++  "R063.impact": "The sink reads the wrong current capability or does not detect the connection.",
++  "R063.suggestion": "Choose by pull-up voltage: 56k/22k/10k at 5V, 36k/12k/4.7k at 3.3V (USB Type-C R1.2 Table 4-15)."
+ }
+diff --git a/references/messages.zh.json b/references/messages.zh.json
+index b52106f565a50692f42c7b1294f9d2b1d62ea9d7..98a4d177101cf273ffefa9fef8b906efb9bd4ef5 100644
+--- a/references/messages.zh.json
++++ b/references/messages.zh.json
+@@ -387,5 +387,17 @@
+   "R060.title": "连接器使用无语义网络名：{designator}",
+   "R060.observation": "{designator} 有 {count} 个信号引脚使用自动生成的网络名（如 {sample}）。",
+   "R060.impact": "无语义网络名使评审、调试与后期维护难以识别信号用途。",
+-  "R060.suggestion": "为连接器信号网络按功能命名（如 UART_TX、SPI_CLK）；内部中间网络可保留自动名。"
++  "R060.suggestion": "为连接器信号网络按功能命名（如 UART_TX、SPI_CLK）；内部中间网络可保留自动名。",
++  "R061.title": "USB-C 的 CC1、CC2 接在同一个网络上：{designator}",
++  "R061.observation": "{designator} 的 CC1 与 CC2 同在网络 {net}。",
++  "R061.impact": "规范要求两个 CC 脚各自独立终端；并在一起时，带电子标签的线缆会让供电方认错插入的设备，不给 VBUS。",
++  "R061.suggestion": "CC1、CC2 分开走线，各接自己的 Rd 或 Rp。",
++  "R062.title": "USB-C CC 下拉电阻阻值不合规范：{designator}.{pin}",
++  "R062.observation": "{designator} 的 {pinName}（{pin}）下拉为 {ohms}（{resistors}）。",
++  "R062.impact": "超出 5.1kΩ ±20% 时供电方可能识别不到设备，不输出 VBUS。",
++  "R062.suggestion": "改为 5.1kΩ（USB Type-C R1.2 表 4-16）。",
++  "R063.title": "USB-C CC 上拉电阻阻值不合规范：{designator}.{pin}",
++  "R063.observation": "{designator} 的 {pinName}（{pin}）以 {ohms}（{resistors}）上拉到 {rail}。",
++  "R063.impact": "受电方会读到错误的供电能力，或识别不到连接。",
++  "R063.suggestion": "按上拉电压选值：5V 用 56k/22k/10k，3.3V 用 36k/12k/4.7k（USB Type-C R1.2 表 4-15）。"
+ }
+diff --git a/references/review-checklist.md b/references/review-checklist.md
+index 325461df9a9c85c225c70c2c0cf17852d4034165..74f97a314341d456c84c0624fa266bd61ff6f61b 100644
+--- a/references/review-checklist.md
++++ b/references/review-checklist.md
+@@ -173,7 +173,7 @@
+ | --- | --- | --- | --- |
+ | C-IF-21 | D+/D- 有串联电阻/ESD 保护 | D / A | R054；串联阻值需人工确认 |
+ | C-IF-22 | VBUS 有电容、检测分压和过压保护 | A | VBUS 网络 |
+-| C-IF-23 | USB-C CC1/CC2 有正确下拉/上拉 | D / M | R048；Rp/Rd 阻值按规范 |
++| C-IF-23 | USB-C CC1/CC2 有正确下拉/上拉 | D / M | R048、R061（两脚并网）、R062（Rd 阻值）、R063（Rp 阻值） |
+ | C-IF-24 | USB 差分对完整、极性正确 | D | R014 |
+ | C-IF-25 | 屏蔽壳/地连接方式明确 | L | PCB |
+ | C-IF-26 | 设备模式/主机模式电源路径正确 | A | VBUS/ID |
+diff --git a/scripts/lib/util.mjs b/scripts/lib/util.mjs
+index 850625d981180029771c25b11529b94f494cc154..ba3f26bd5f9cdc6b263b9add90da791b7cbe0cbf 100644
+--- a/scripts/lib/util.mjs
++++ b/scripts/lib/util.mjs
+@@ -300,7 +300,7 @@ export function listFiles(root, relDir, type) {
+  * Engine version recorded in manifests and reports: the upstream release plus the NextEDA patch level.
+  * Upstream read it from SKILL.md, which this plugin does not ship.
+  */
+-export const ENGINE_VERSION = '0.0.2+nexteda.1';
++export const ENGINE_VERSION = '0.0.2+nexteda.2';
+ 
+ export function skillVersion() { return ENGINE_VERSION; }
+ 
+diff --git a/scripts/lint.mjs b/scripts/lint.mjs
+index cdf120ced028e949f245e2f37e184a8cc9bc52e1..8470de4d05c37bf8923357f424149f81960ab998 100644
+--- a/scripts/lint.mjs
++++ b/scripts/lint.mjs
+@@ -203,6 +203,68 @@ function isZeroOhmValue(value) {
+   return /^(0+(\.0+)?|0R0+)(R|Ω|OHM)?$/.test(v);
+ }
+ 
++/** NextEDA: resistance in ohms of the common ways a CC resistor value is written, or null. */
++function parseCcOhms(value) {
++  return parseResistance(String(value ?? '').replace(/\u2126/g, '').replace(/(±\s*)?\d+(\.\d+)?\s*%/g, ''));
++}
++
++/** USB Type-C R1.2 Table 4-15, resistor pull-up: [nominal ohms, tolerance] per pull-up voltage. */
++const CC_RP_OHMS = [
++  { min: 4.75, max: 5.5, values: [[56000, 0.2], [22000, 0.05], [10000, 0.05]] },
++  { min: 3.135, max: 3.465, values: [[36000, 0.2], [12000, 0.05], [4700, 0.05]] },
++];
++
++const withinTolerance = (ohms, nominal, tolerance) => Math.abs(ohms / nominal - 1) <= tolerance + 1e-9;
++const formatOhms = ohms => (ohms >= 1000 ? `${+(ohms / 1000).toFixed(2)}kΩ` : `${+ohms.toFixed(2)}Ω`);
++
++/** The voltage a rail's name states (+3V3, 3.3V, VDD_5V), 5 for VBUS, or null. */
++function ccRailVoltage(net) {
++  if (/^VBUS/i.test(net)) return 5;
++  const m = String(net).match(/(?<![\d.])(\d+(?:\.\d+)?)V(\d*)/i);
++  if (!m) return null;
++  return Number(m[2] && !m[1].includes('.') ? `${m[1]}.${m[2]}` : m[1]);
++}
++
++/** A Type-C receptacle, as opposed to a controller that also names its pins CC1 and CC2. */
++function isCcReceptacle(comp, cc1, cc2) {
++  return !['ic', 'regulator'].includes(comp.category) ||
++    (/^A5$/i.test(cc1.number) && /^B5$/i.test(cc2.number));
++}
++
++/** What terminates a CC net, following 0 Ω links: resistors to rails and ground, and controllers' CC pins. */
++function ccTermination(model, receptacle, netName) {
++  const nets = new Set([netName]);
++  const up = [];
++  const down = [];
++  const controllers = new Set();
++  for (const net of nets) {
++    for (const c of findComponentsTouching(model, net)) {
++      if (c.uid === receptacle.uid || c.dnp === true) continue;
++      if (['resistor', 'resistor_array'].includes(c.category)) {
++        // An array's pins do not say which of them form an element, so any rail on it counts and its value is not judged.
++        const other = c.pins.length === 2 ? otherPinNet(c, net)
++          : c.pins.map(p => p.net).find(n => n && (isGroundNetName(n) || isPowerNetName(n)));
++        if (!other) continue;
++        const ohms = c.pins.length === 2 ? parseCcOhms(c.rawValue) : null;
++        if (isGroundNetName(other)) down.push({ comp: c, net: other, ohms });
++        else if (isPowerNetName(other)) up.push({ comp: c, net: other, ohms });
++        else if (ohms === 0) nets.add(other);
++      } else if (!['diode', 'tvs', 'capacitor', 'testpoint'].includes(c.category) &&
++        c.pins.some(p => p.net === net && pinNameSegments(p.name).some(s => /(^|_)CC_?[12]$/i.test(s)))) {
++        controllers.add(c);
++      }
++    }
++  }
++  return { up, down, controllers: [...controllers] };
++}
++
++/** Parallel resistance of the terminations, or null when any value is unknown. */
++function parallelOhms(resistors) {
++  if (resistors.some(r => r.ohms == null)) return null;
++  if (resistors.some(r => r.ohms === 0)) return 0;
++  return 1 / resistors.reduce((sum, r) => sum + 1 / r.ohms, 0);
++}
++
+ /** NC 候选引脚名：整词 NC/DNC/NO_CONNECT/RESERVED，或 `_NC`/`(NC)`/数字后缀（PRD §6.5 R002 边界）。 */
+ function isNcPinName(name) {
+   const n = String(name || '').trim().toUpperCase().replace(/[()]/g, '_').replace(/_+$/, '');
+@@ -335,12 +397,12 @@ export function lintModel(model, options = {}) {
+         'R012', 'R013', 'R014', 'R015', 'R016', 'R017', 'R018', 'R019', 'R020', 'R023', 'R025', 'R026',
+         'R027', 'R028', 'R029', 'R030', 'R031', 'R032', 'R033', 'R034', 'R035', 'R036', 'R037', 'R038', 'R039',
+         'R040', 'R041', 'R042', 'R043', 'R044', 'R045', 'R046', 'R047', 'R048', 'R049', 'R050', 'R051', 'R052',
+-        'R053', 'R054', 'R055', 'R056', 'R058', 'R060'])
++        'R053', 'R054', 'R055', 'R056', 'R058', 'R060', 'R061', 'R062', 'R063'])
+       : new Set(['R001', 'R002', 'R003', 'R004', 'R005', 'R006', 'R007', 'R008', 'R009', 'R010', 'R011',
+         'R012', 'R013', 'R014', 'R015', 'R016', 'R017', 'R018', 'R019', 'R020', 'R023', 'R026', 'R029',
+         'R030', 'R031', 'R032', 'R033', 'R034', 'R035', 'R036', 'R037', 'R038', 'R039',
+         'R040', 'R041', 'R042', 'R043', 'R046', 'R047', 'R048', 'R049', 'R050', 'R051', 'R052',
+-        'R054', 'R056', 'R058']);
++        'R054', 'R056', 'R058', 'R061', 'R062', 'R063']);
+ 
+   // R001 single-pin nets.
+   for (const net of model.nets) {
+@@ -1090,21 +1152,67 @@ export function lintModel(model, options = {}) {
+       { designators: sources.map(c => c.designator), uids: sources.map(c => c.uid), nets: [net.name] }));
+   }
+ 
+-  // R048 USB-C CC1/CC2 missing Rp/Rd (or floating).
++  // R048 USB-C CC1/CC2 missing Rp/Rd (or floating). NextEDA: R061 both CC pins on one net, R062/R063 Rd/Rp
++  // values. Judged on the receptacle; a controller with CC pins on the net provides its own terminations.
+   for (const comp of model.components) {
+     if (comp.dnp === true) continue;
+     const cc1 = pinByName(comp, /^CC1$/);
+     const cc2 = pinByName(comp, /^CC2$/);
+-    if (!cc1 || !cc2) continue;
++    if (!cc1 || !cc2 || !isCcReceptacle(comp, cc1, cc2)) continue;
++    const tied = Boolean(cc1.net) && cc1.net === cc2.net;
++    if (tied) {
++      push(mkFinding('R061', 'P1', 'high', 'interface',
++        { designator: comp.designator, net: cc1.net },
++        [pinEvidence(comp, cc1), pinEvidence(comp, cc2)], { designators: [comp.designator], uids: [comp.uid], nets: [cc1.net] },
++        { _subjects: [`net:${cc1.net}`] }));
++    }
+     for (const pin of [cc1, cc2]) {
+       const floating = !pin.net;
+-      const hasRp = !floating && findResistorToPower(model, pin.net);
+-      const hasRd = !floating && findResistorToGround(model, pin.net);
+-      if (!floating && (hasRp || hasRd)) continue;
+-      push(mkFinding('R048', 'P1', 'medium', 'interface',
+-        { designator: comp.designator, pin: pin.number, pinName: pin.name || '—', state: floating ? 'floating' : 'no-resistor' },
+-        [pinEvidence(comp, pin)], { designators: [comp.designator], uids: [comp.uid], nets: pin.net ? [pin.net] : [] },
++      const term = floating ? null : ccTermination(model, comp, pin.net);
++      const resistors = term ? [...term.up, ...term.down] : [];
++      const found = (ruleId, params, extra = []) => push(mkFinding(ruleId, 'P1', 'medium', 'interface',
++        { designator: comp.designator, pin: pin.number, pinName: pin.name || '—', ...params },
++        [pinEvidence(comp, pin), ...extra], { designators: [comp.designator], uids: [comp.uid], nets: pin.net ? [pin.net] : [] },
+         { _subjects: [`pin:${comp.uid}:${pin.number}`] }));
++      const ask = (question, why) => openQuestions.push({
++        question: `${comp.designator} 的 ${pin.name}（网络 ${pin.net}）：${question}`,
++        related: [comp.designator, ...resistors.map(r => r.comp.designator), ...(term.controllers.map(c => c.designator))],
++        why,
++      });
++      if (term?.controllers.length) {
++        ask(`接到 ${term.controllers.map(c => c.designator).join('、')} 的 CC 脚，Rp/Rd 是否由该芯片提供？${resistors.length ? '外接电阻是否按它的手册要求？' : ''}`,
++          '带 CC 脚的控制器通常内置终端电阻，需按其手册确认。');
++        continue;
++      }
++      if (floating || !resistors.length) {
++        found('R048', { state: floating ? 'floating' : 'no-resistor' });
++        continue;
++      }
++      if (tied) continue; // R061 covers it; a shared resistor has no per-pin value to judge.
++      if (term.up.length && term.down.length) {
++        ask('同时有上拉和下拉电阻，是否为分立实现的双角色端口？', '上拉和下拉并存时无法从网表判断端口角色。');
++        continue;
++      }
++      const ohms = parallelOhms(resistors);
++      if (ohms == null) {
++        ask(`终端电阻 ${resistors.map(r => `${r.comp.designator}=${r.comp.rawValue || '空'}`).join('、')} 的阻值认不出来，实际是多少？`,
++          '阻值缺失、写法无法识别或为排阻时不判定。');
++        continue;
++      }
++      const params = { resistors: resistors.map(r => r.comp.designator).join(', '), ohms: formatOhms(ohms) };
++      const evidence = resistors.map(r => ({ kind: 'component', uid: r.comp.uid, designator: r.comp.designator, property: 'Value', value: r.comp.rawValue }));
++      if (term.down.length) {
++        // USB Type-C R1.2 Table 4-16: 5.1 kΩ ±10 % to read the advertised current, ±20 % otherwise.
++        if (!withinTolerance(ohms, 5100, 0.2)) found('R062', params, evidence);
++        else if (!withinTolerance(ohms, 5100, 0.1)) ask(`下拉为 ${params.ohms}，偏离 5.1kΩ 超过 10%。本端口需要识别供电方的电流档位吗？`, '规范只允许不识别电流档位的 Sink 用 ±20%。');
++        continue;
++      }
++      const rails = [...new Set(term.up.map(r => r.net))];
++      const volts = rails.length === 1 ? ccRailVoltage(rails[0]) : null;
++      const table = volts == null ? null : CC_RP_OHMS.find(t => volts >= t.min && volts <= t.max);
++      if (volts > 5.5) found('R063', { ...params, rail: rails[0] }, evidence);
++      else if (!table) ask(`上拉到 ${rails.join('、')}，该电源电压是多少？`, 'Rp 的取值取决于上拉电压，规范只给了 5 V 和 3.3 V 的标称值。');
++      else if (!table.values.some(([nominal, tolerance]) => withinTolerance(ohms, nominal, tolerance))) found('R063', { ...params, rail: rails[0] }, evidence);
+     }
+   }
+ 
+diff --git a/tests/recall.test.mjs b/tests/recall.test.mjs
+index 9f7de530e925cde87e207c5c2a8f617d40b00fe9..26eeeea04911aba9af7e6f827f83cdfd83370af7 100644
+--- a/tests/recall.test.mjs
++++ b/tests/recall.test.mjs
+@@ -29,7 +29,7 @@ const GOOD = {
+   a: resistor('R6', '10k', 'N6', 'N7', { 'Supplier Part': 'C25804' }),
+   b: resistor('R7', '10k', 'N8', 'N9', { 'Supplier Part': 'C25804' }),
+ };
+-const RULES = ['R013', 'R009', 'R048', 'R050'];
++const RULES = ['R013', 'R009', 'R048', 'R050', 'R061', 'R062', 'R063'];
+ 
+ function without(components, ...keys) {
+   const copy = { ...components };
+@@ -48,6 +48,9 @@ const CASES = [
+   ['R009', 'I2C bus without pull-ups', () => without(GOOD, 'scl', 'sda'), 2],
+   ['R050', 'one supplier part with two different values', () => ({ ...GOOD, b: resistor('R7', '4.7k', 'N8', 'N9', { 'Supplier Part': 'C25804' }) }), 1],
+   ['R048', 'USB-C CC pins without Rd pull-downs', () => without(GOOD, 'cc1', 'cc2'), 2],
++  ['R061', 'USB-C CC1 and CC2 on one net', () => ({ ...without(GOOD, 'cc2'), usbc: comp('usb', 'USB1', {}, [['A5', 'CC1', 'CC1'], ['B5', 'CC2', 'CC1'], ['A9', 'VBUS', '+5V']]) }), 1],
++  ['R062', 'USB-C CC pull-down of 56k instead of 5.1k', () => ({ ...GOOD, cc2: resistor('R5', '56k', 'CC2', 'GND') }), 1],
++  ['R063', 'USB-C CC pull-up of 5.1k', () => ({ ...GOOD, cc1: resistor('R4', '5.1k', 'CC1', '+5V'), cc2: resistor('R5', '5.1k', 'CC2', '+5V') }), 2],
+ ];
+ 
+ for (const [ruleId, name, build, count] of CASES) {
+diff --git a/tests/usb-cc.test.mjs b/tests/usb-cc.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..170cd9d3bec0944b54a263f69ad16845677afa1c
+--- /dev/null
++++ b/tests/usb-cc.test.mjs
+@@ -0,0 +1,104 @@
++// NextEDA: USB-C CC terminations (R048, R061-R063). Values from USB Type-C R1.2 Tables 4-15 and 4-16.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { netlist, comp, lintOf } from './helpers.mjs';
++
++const resistor = (designator, value, a, b, extra = {}) =>
++  comp(designator, designator, value == null ? extra : { Value: value, ...extra }, [['1', '1', a], ['2', '2', b]]);
++const port = (designator, cc1, cc2, numbers = ['A5', 'B5']) =>
++  comp(designator, designator, {}, [[numbers[0], 'CC1', cc1], [numbers[1], 'CC2', cc2], ['A9', 'VBUS', '+5V']]);
++const usb = port('J1', 'CC1', 'CC2');
++const sink = (v1 = '5.1k', v2 = '5.1k') => ({ usb, r1: resistor('R1', v1, 'CC1', 'GND'), r2: resistor('R2', v2, 'CC2', 'GND') });
++const source = (value, rail) => ({ usb, r1: resistor('R1', value, 'CC1', rail), r2: resistor('R2', value, 'CC2', rail) });
++const judge = components => {
++  const lint = lintOf({ v: comp('v', 'U9', {}, [['1', 'VBUS', '+5V']]), ...components });
++  return {
++    found: lint.findings.filter(f => /^R0(48|6[123])$/.test(f.ruleId)).map(f => `${f.ruleId} ${f.severity} ${f.location.designators} ${f.location.nets}`),
++    asked: lint.openQuestions.filter(q => /CC[12]/.test(q.question)).map(q => q.question),
++  };
++};
++const rules = components => judge(components).found.map(f => f.split(' ')[0]);
++const quiet = components => assert.deepEqual(judge(components), { found: [], asked: [] });
++
++test('5.1 kΩ is accepted however it is written', () => {
++  for (const value of ['5.1k', '5.1K', '5K1', '5.1kΩ', '5.1 kΩ', '5.1kOhm', '5100', '5.1k 1%', '5.1kΩ ±1%', '5.1k\u2126']) quiet(sink(value, value));
++});
++
++test('CC1 and CC2 on one net is reported, with one resistor or two', () => {
++  const tied = port('J1', 'CC', 'CC');
++  assert.deepEqual(judge({ usb: tied, r1: resistor('R1', '5.1k', 'CC', 'GND') }).found, ['R061 P1 J1 CC']);
++  assert.deepEqual(rules({ usb: tied, r1: resistor('R1', '5.1k', 'CC', 'GND'), r2: resistor('R2', '5.1k', 'CC', 'GND') }), ['R061']);
++  assert.deepEqual(rules({ usb: tied }).sort(), ['R048', 'R048', 'R061']);
++});
++
++test('a pull-down outside 5.1 kΩ ±20 % is reported, between 10 % and 20 % it is a question', () => {
++  for (const value of ['56k', '10k', '6.2k', '4k', '0R', '0']) assert.deepEqual(judge(sink('5.1k', value)).found, ['R062 P1 J1 CC2'], value);
++  for (const value of ['4.7k', '5.6k', '4.59k', '5.61k']) quiet(sink(value, value));
++  for (const value of ['4.3k', '6k']) {
++    const result = judge(sink('5.1k', value));
++    assert.deepEqual(result.found, [], value);
++    assert.match(result.asked[0], /超过 10%/);
++  }
++});
++
++test('parallel pull-downs are judged together', () => {
++  quiet({ ...sink('10k'), r1b: resistor('R3', '10k', 'CC1', 'GND') });
++  assert.deepEqual(rules({ ...sink(), r1b: resistor('R3', '5.1k', 'CC1', 'GND') }), ['R062']);
++  quiet({ ...sink(), r1b: resistor('R3', '56k', 'CC1', 'GND', { DNP: 'yes' }) });
++});
++
++test('a value that cannot be read is a question, not a finding', () => {
++  for (const value of [null, '', '0603', '0603WAF5101T5E']) {
++    const result = judge(sink('5.1k', value));
++    assert.deepEqual(result.found, [], String(value));
++    assert.match(result.asked[0], /认不出来/, String(value));
++  }
++  // A resistor marked not fitted is no termination at all.
++  assert.deepEqual(rules({ ...sink(), r2: resistor('R2', '5.1k', 'CC2', 'GND', { DNP: 'yes' }) }), ['R048']);
++  const array = comp('rn', 'RN1', { Value: '5.1k' }, [['1', '1', 'CC1'], ['2', '2', 'GND'], ['3', '3', 'CC2'], ['4', '4', 'GND']]);
++  const result = judge({ usb, rn: array });
++  assert.deepEqual(result.found, []);
++  assert.equal(result.asked.length, 2);
++});
++
++test('pull-ups are judged against the rail they go to', () => {
++  for (const value of ['56k', '22k', '10k', '50k']) quiet(source(value, '+5V'));
++  for (const value of ['36k', '12k', '4.7k']) quiet(source(value, '+3V3'));
++  quiet(source('56k', 'VBUS'));
++  for (const [value, rail] of [['5.1k', '+5V'], ['12k', '+5V'], ['56k', '+3V3'], ['24k', '+5V'], ['56k', '+12V']]) {
++    assert.deepEqual(rules(source(value, rail)), ['R063', 'R063'], `${value} to ${rail}`);
++  }
++  const unknown = judge(source('56k', 'VCC'));
++  assert.deepEqual(unknown.found, []);
++  assert.match(unknown.asked[0], /电源电压是多少/);
++});
++
++test('both a pull-up and a pull-down on one CC pin is a question (dual role)', () => {
++  const result = judge({ ...sink(), up: resistor('R3', '56k', 'CC1', '+5V') });
++  assert.deepEqual(result.found, []);
++  assert.match(result.asked[0], /双角色/);
++});
++
++test('a controller with CC pins provides the terminations', () => {
++  const pd = comp('pd', 'U1', {}, [['10', 'CC1', 'CC1'], ['11', 'CC2', 'CC2'], ['1', 'VDD', '+3V3']]);
++  const result = judge({ usb, pd });
++  assert.deepEqual(result.found, []);
++  assert.equal(result.asked.length, 2);
++  assert.match(result.asked[0], /U1/);
++  const mcu = comp('mcu', 'U2', {}, [['1', 'PB6/UCPD1_CC1', 'CC1'], ['2', 'PB4/UCPD1_CC2', 'CC2']]);
++  assert.deepEqual(rules({ usb, mcu }), []);
++  // A supply pin called VCC is not a CC pin.
++  const other = comp('o', 'U3', {}, [['1', 'VCC', 'CC1']]);
++  assert.deepEqual(rules({ usb, other }), ['R048', 'R048']);
++});
++
++test('a 0 Ω link is followed to the controller', () => {
++  const pd = comp('pd', 'U1', {}, [['10', 'CC1', 'PD_CC1'], ['11', 'CC2', 'PD_CC2']]);
++  const links = { l1: resistor('R1', '0R', 'CC1', 'PD_CC1'), l2: resistor('R2', '0R', 'CC2', 'PD_CC2') };
++  assert.deepEqual(rules({ usb, pd, ...links }), []);
++});
++
++test('a plug with one CC pin, and a receptacle numbered A5/B5 whatever its designator', () => {
++  quiet({ plug: comp('p', 'J2', {}, [['A5', 'CC', 'CC'], ['B5', 'VCONN', 'VCONN']]) });
++  assert.deepEqual(rules({ usb: port('U5', 'CC1', 'CC2') }), ['R048', 'R048']);
++});

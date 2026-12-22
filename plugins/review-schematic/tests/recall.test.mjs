@@ -29,7 +29,7 @@ const GOOD = {
   a: resistor('R6', '10k', 'N6', 'N7', { 'Supplier Part': 'C25804' }),
   b: resistor('R7', '10k', 'N8', 'N9', { 'Supplier Part': 'C25804' }),
 };
-const RULES = ['R013', 'R009', 'R048', 'R050'];
+const RULES = ['R013', 'R009', 'R048', 'R050', 'R061', 'R062', 'R063'];
 
 function without(components, ...keys) {
   const copy = { ...components };
@@ -48,6 +48,9 @@ const CASES = [
   ['R009', 'I2C bus without pull-ups', () => without(GOOD, 'scl', 'sda'), 2],
   ['R050', 'one supplier part with two different values', () => ({ ...GOOD, b: resistor('R7', '4.7k', 'N8', 'N9', { 'Supplier Part': 'C25804' }) }), 1],
   ['R048', 'USB-C CC pins without Rd pull-downs', () => without(GOOD, 'cc1', 'cc2'), 2],
+  ['R061', 'USB-C CC1 and CC2 on one net', () => ({ ...without(GOOD, 'cc2'), usbc: comp('usb', 'USB1', {}, [['A5', 'CC1', 'CC1'], ['B5', 'CC2', 'CC1'], ['A9', 'VBUS', '+5V']]) }), 1],
+  ['R062', 'USB-C CC pull-down of 56k instead of 5.1k', () => ({ ...GOOD, cc2: resistor('R5', '56k', 'CC2', 'GND') }), 1],
+  ['R063', 'USB-C CC pull-up of 5.1k', () => ({ ...GOOD, cc1: resistor('R4', '5.1k', 'CC1', '+5V'), cc2: resistor('R5', '5.1k', 'CC2', '+5V') }), 2],
 ];
 
 for (const [ruleId, name, build, count] of CASES) {

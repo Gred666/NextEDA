@@ -22,6 +22,7 @@
     "patches/0004-report-evidence-sources-header.patch",
     "patches/0005-recall-samples.patch",
     "patches/0006-embeddable-pipeline.patch",
+    "patches/0007-usb-c-cc-terminations.patch",
     "references/messages.en.json",
     "references/messages.zh.json",
     "references/review-checklist.md",
@@ -44,10 +45,11 @@
     "tests/recall.test.mjs",
     "tests/report-header.test.mjs",
     "tests/rules.test.mjs",
+    "tests/usb-cc.test.mjs",
     "tools/verify-upstream.mjs",
     "tools/verify.test.mjs"
   ],
-  "contentSha256": "09e03fab573907f2224729c2e22074cf88f92519ef766ee5c2f2e41c6f60a9b5",
+  "contentSha256": "d1815758b448a757ac58bea5f306ac6ec7fb5fef4a5ddae0cd32ddc0a4b4442b",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",
