@@ -258,7 +258,14 @@ function onDecisionRequest(
     ? state.items.map((i) => (i.kind === "agent" && i.id === id ? { ...i, parts: [...i.parts, part] } : i))
     : [
         ...state.items,
-        { kind: "agent" as const, id, parts: [part], status: "streaming" as const, thinking: false },
+        // 不属于任何一轮的卡（界面上点授权弹出的）：后面不会有结束消息，不能一直写「还在处理」
+        {
+          kind: "agent" as const,
+          id,
+          parts: [part],
+          status: turnId ? ("streaming" as const) : ("done" as const),
+          thinking: false,
+        },
       ];
   const { before, after } = rest.diff ?? {};
   const figure: Figure | null =

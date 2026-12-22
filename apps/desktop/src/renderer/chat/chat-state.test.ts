@@ -235,6 +235,12 @@ describe("chatReducer", () => {
       expect((parts(expired)[0] as { diff?: unknown }).diff).toBeUndefined();
     });
 
+    it("不属于任何一轮的卡：这一条不是「进行中」，答完不会一直等下去", () => {
+      const s = run([ready, { type: "server", messages: [{ ...request, turnId: null }] }]);
+      expect(s.items).toMatchObject([{ kind: "agent", status: "done" }]);
+      expect(s.activeTurnId).toBeNull();
+    });
+
     it("右边的图：随卡到达，答完还在并记下结果；换进程清掉", () => {
       const image = { name: "a.svg", mime: "image/svg+xml" as const, data: "AAAA" };
       const diff = { applies: 1, unchanged: false, sections: [], before: image, after: image, notes: [] };
