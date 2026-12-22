@@ -68,7 +68,7 @@ function projectStep(project: ProjectView | null): GuideStep {
   return {
     ...base,
     mark: "none",
-    text: "还没有打开项目。点上面的「打开项目文件夹」，助手才能读你工程里的文件。",
+    text: "还没有打开项目。用「打开项目文件夹」打开你的工程，助手才能读里面的文件。",
     actions: [],
     done: false,
   };

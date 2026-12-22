@@ -63,7 +63,7 @@ describe("第一次使用的指引", () => {
     expect(guideSteps(input({ settings: view({ keys: { ...noKeys, openai: true } }) }))).not.toEqual([]);
   });
 
-  it("还没打开项目：说明指向项目条上的「打开项目文件夹」（不另放同名按钮）；嘉立创那一步说要等项目", () => {
+  it("还没打开项目：说明指向「打开项目文件夹」（不另放同名按钮）；嘉立创那一步说要等项目", () => {
     const steps = guideSteps(input({ project: { dir: null, trusted: false }, eda: null }));
     expect(steps[1]).toMatchObject({ id: "project", done: false, actions: [] });
     expect(steps[1]?.text).toContain("「打开项目文件夹」");

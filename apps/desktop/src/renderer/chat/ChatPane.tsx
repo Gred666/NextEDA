@@ -1,5 +1,7 @@
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ErrorBoundary } from "../ErrorBoundary";
+import homeStyles from "../home/Home.module.css";
+import { Traces } from "../home/Traces";
 import { arrowUpward, stop } from "../icon/glyphs";
 import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
@@ -18,6 +20,7 @@ export function ChatPane({
   intro,
   notices,
   solo,
+  home,
 }: {
   chat: ReturnType<typeof useAgentChat>;
   /** 主程用的那家模型还没有密钥：助手起来了但回答不了 */
@@ -31,6 +34,8 @@ export function ChatPane({
   notices?: ReactNode;
   /** 右边没有图：对话居中一栏 */
   solo: boolean;
+  /** 首页（还没聊过、也没有图）：标题和走线；`below` 是输入框下面的内容。不是首页时是 null */
+  home: { below: ReactNode } | null;
 }) {
   const { state, send, cancel, restart, decide } = chat;
   const thread = useRef<HTMLDivElement>(null);
@@ -42,13 +47,21 @@ export function ChatPane({
     0,
   );
   return (
-    <section className={`${styles.pane} ${solo ? styles.solo : ""}`} aria-label="和 NextEDA 团队对话">
-      <h1 className={styles.srOnly}>和 NextEDA 团队对话</h1>
+    // 首页和对话中是同一棵树，只换样子：输入框不重建，打到一半的字和焦点不会丢
+    <section
+      className={`${styles.pane} ${home ? styles.home : solo ? styles.solo : ""}`}
+      aria-label="和 NextEDA 团队对话"
+    >
+      {home && <Traces />}
+      <h1 className={home ? homeStyles.title : styles.srOnly}>
+        {home ? "想做一块什么板子？" : "和 NextEDA 团队对话"}
+      </h1>
       <ErrorBoundary>
         <Transcript
           box={thread}
           state={state}
-          intro={intro}
+          hidden={home !== null}
+          intro={home ? null : intro}
           onOpenSettings={onOpenSettings}
           onDecide={decide}
         />
@@ -66,7 +79,7 @@ export function ChatPane({
             </div>
           )}
           {notices}
-          <Composer state={state} onSend={send} onCancel={cancel}>
+          <Composer state={state} onSend={send} onCancel={cancel} large={home !== null}>
             <span className={styles.meta}>
               {model !== null && (
                 <button type="button" className={styles.model} title="换模型" onClick={onOpenSettings}>
@@ -77,6 +90,12 @@ export function ChatPane({
             </span>
           </Composer>
         </div>
+        {home && (
+          <div className={styles.below}>
+            {intro}
+            {home.below}
+          </div>
+        )}
       </ErrorBoundary>
     </section>
   );
@@ -143,12 +162,15 @@ function WorkerStatus({ state, keyMissing }: { state: ChatState; keyMissing: boo
 function Transcript({
   box,
   state,
+  hidden,
   intro,
   onOpenSettings,
   onDecide,
 }: {
   box: RefObject<HTMLDivElement | null>;
   state: ChatState;
+  /** 首页上还没有话可看；区域留着给读屏，第一句话出来时它能念到 */
+  hidden: boolean;
   intro: ReactNode;
   onOpenSettings: () => void;
   onDecide: (id: string, approved: boolean) => void;
@@ -164,7 +186,7 @@ function Transcript({
   return (
     <div
       ref={box}
-      className={styles.thread}
+      className={hidden ? styles.srOnly : styles.thread}
       onScroll={(e) => {
         const el = e.currentTarget;
         stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
@@ -172,13 +194,11 @@ function Transcript({
     >
       {intro}
       <div className={styles.log} role="log" aria-label="对话记录">
-        {state.items.length === 0 ? (
-          <p className={styles.empty}>说说你要做什么：目标、用途、不能改的东西。</p>
-        ) : (
-          state.items.map((item) => (
-            <Entry key={item.id} item={item} onOpenSettings={onOpenSettings} onDecide={onDecide} />
-          ))
-        )}
+        {state.items.length === 0
+          ? !hidden && <p className={styles.empty}>说说你要做什么：目标、用途、不能改的东西。</p>
+          : state.items.map((item) => (
+              <Entry key={item.id} item={item} onOpenSettings={onOpenSettings} onDecide={onDecide} />
+            ))}
       </div>
     </div>
   );
@@ -265,15 +285,21 @@ function Waiting({ thinking }: { thinking: boolean }) {
   );
 }
 
+const HOME_PLACEHOLDER =
+  "说说用途、要用的器件、不能改的东西。比如：用 ESP32-C3 和 SHT40 做一块 USB-C 供电的温湿度小板，双层，在嘉立创贴片";
+
 function Composer({
   state,
   onSend,
   onCancel,
+  large,
   children,
 }: {
   state: ChatState;
   onSend: (text: string) => void;
   onCancel: () => void;
+  /** 首页的大输入框 */
+  large: boolean;
   /** 左下角：模型名和助手状态 */
   children: ReactNode;
 }) {
@@ -299,7 +325,7 @@ function Composer({
 
   return (
     <form
-      className={styles.composer}
+      className={`${styles.composer} ${large ? styles.large : ""}`}
       onSubmit={(e) => {
         e.preventDefault();
         submit();
@@ -309,7 +335,7 @@ function Composer({
         ref={field}
         className={styles.field}
         aria-label="给 NextEDA 的话"
-        placeholder="给 NextEDA 的话"
+        placeholder={large ? HOME_PLACEHOLDER : "给 NextEDA 的话"}
         rows={1}
         value={text}
         onChange={(e) => setText(e.target.value)}

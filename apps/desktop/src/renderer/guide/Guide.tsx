@@ -3,10 +3,19 @@ import styles from "./Guide.module.css";
 import type { GuideActionId, GuideStep } from "./steps";
 
 /** 第一次使用的指引：还差哪几步，每步一句话和能点的下一步（design/设计.md 7.1.13） */
-export function Guide({ steps, onAction }: { steps: GuideStep[]; onAction: (id: GuideActionId) => void }) {
+export function Guide({
+  steps,
+  onAction,
+  compact,
+}: {
+  steps: GuideStep[];
+  onAction: (id: GuideActionId) => void;
+  /** 首页上：不成卡片、一步一行，让输入框和最近的项目当主角 */
+  compact: boolean;
+}) {
   if (steps.length === 0) return null;
   return (
-    <section className={styles.guide} aria-label="开始之前">
+    <section className={`${styles.guide} ${compact ? styles.compact : ""}`} aria-label="开始之前">
       <h2 className={styles.title}>开始之前</h2>
       <ol className={styles.list}>
         {steps.map((s) => (

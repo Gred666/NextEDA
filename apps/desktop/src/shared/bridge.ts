@@ -1,5 +1,13 @@
 import type { WorkerState } from "./agent-protocol";
-import type { EdaFilesResult, EdaOpenResult, ExportStart, ProjectView } from "./project";
+import type {
+  EdaFilesResult,
+  EdaOpenResult,
+  ExportStart,
+  OpenRecentResult,
+  ProjectView,
+  RecentProject,
+  RecentStatus,
+} from "./project";
 import type { SaveResult, SettingsUpdate, SettingsView } from "./settings";
 
 // 预加载暴露给渲染层的全部接口。渲染层碰不到 Node 和子进程，只能经这里问主进程。
@@ -45,6 +53,14 @@ export interface ProjectBridge {
   /** 信任或取消信任当前项目；会重启 Agent Worker */
   setTrusted(trusted: boolean): Promise<ProjectView>;
   close(): Promise<ProjectView>;
+  /** 最近打开过的项目，新的在前 */
+  recent(): Promise<RecentProject[]>;
+  /** 打开列表里的一个。`dir` 必须是记过的；信任仍按目录记，没信任过的照样是只读 */
+  openRecent(dir: string): Promise<OpenRecentResult>;
+  /** 从列表里移除，并撤掉对它的信任；返回移除后的列表 */
+  forget(dir: string): Promise<RecentProject[]>;
+  /** 记下这个项目现在的状态（只改列表里已有的条目） */
+  noteStatus(dir: string, status: RecentStatus): Promise<void>;
   /** 项目里的 `.eprj3` 嘉立创工程文件（只读列出） */
   edaFiles(): Promise<EdaFilesResult>;
   /** 用本机的嘉立创EDA 打开其中一个（`file` 必须是 `edaFiles` 列出来的）；会开出可见的编辑器窗口 */

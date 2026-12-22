@@ -85,3 +85,34 @@
 .outlined:hover {
   background: color-mix(in srgb, currentColor var(--state-hover), transparent);
 }
+
+/* 首页：去掉卡片和小标题，说明跟在名字后面 */
+.compact {
+  padding: 0;
+  background: none;
+  gap: 8px;
+}
+
+.compact .title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.compact .list {
+  gap: 8px;
+}
+
+.compact .body {
+  display: block;
+}
+
+.compact .stepTitle {
+  margin-inline-end: 12px;
+}
+
+.compact .actions {
+  display: flex;
+}
