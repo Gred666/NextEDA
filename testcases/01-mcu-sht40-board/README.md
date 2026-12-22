@@ -72,6 +72,26 @@ node testcases/run.mjs 1 --offline
 NEXTEDA_CASE1_EXPORT=<目录> node testcases/run.mjs 1 --offline
 ```
 
+### 模型部分（`live`）
+
+给模型一句话需求、锁定的手册（经 `datasheet-extract` 读）和元件库（`references/library.json`），要它追问缺的条件、选型并引页码与原文、给出画图工具能用的方案。到方案为止，不碰嘉立创客户端。判定全部是代码（`judge.mjs`），提示里没有答案：
+
+| 检查项 | 判什么 |
+| --- | --- |
+| `c1-live-answer` | 回复末尾有可解析的 JSON |
+| `c1-live-asks` | 至少 3 个问题 |
+| `c1-live-asks-topics` | 问的是不是规格要的条件：**代码判不了，永远记「未验证」**，问题清单留在证据里给人看 |
+| `c1-live-citations` | 引的页本次真的读过、页上有那句话；AMS1117、模组、SHT40 各引自己的手册 |
+| `c1-live-parts` | 料号在元件库里，指定器件齐全 |
+| `c1-live-connections` | 供电、地、I²C 与上拉、EN、两个 CC 各一颗独立 5.1 kΩ |
+| `c1-live-review` | 方案过审图，除缺封装（R017）外没有 P0/P1 |
+
+超过 30 轮或 60 万 token、中途停下、没交出 JSON，都判失败。
+
+```bash
+NEXTEDA_DATASHEET_DIR=<目录> node testcases/run.mjs 1 --vendor deepseek --model deepseek-flash
+```
+
 ### 真机画原理图（需要本机嘉立创 CLI、半离线模式）
 
 ```powershell
@@ -82,4 +102,4 @@ cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_draws -- --
 
 ## 当前状态
 
-离线部分可运行（上表），审的是真机画出的原理图；原理图能用 `jlceda_apply_schematic` 在真机上画出来（上一节）；双层 PCB 和真实模型全流程未实现。
+离线部分可运行（上表），审的是真机画出的原理图；原理图能用 `jlceda_apply_schematic` 在真机上画出来（上一节）；双层 PCB 和真实模型全流程未实现；模型部分到方案为止，只用假传输跑过。
