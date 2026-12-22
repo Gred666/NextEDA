@@ -1,4 +1,4 @@
-// Modified by NextEDA from easyeda-schematic-review-skill@9484359 (Apache-2.0); see PATCHES.md.
+// Modified by NextEDA from easyeda-schematic-review-skill@e025efc (Apache-2.0); see PATCHES.md.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';

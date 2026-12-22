@@ -1,4 +1,4 @@
-// Modified by NextEDA from easyeda-schematic-review-skill@9484359 (Apache-2.0); see PATCHES.md.
+// Modified by NextEDA from easyeda-schematic-review-skill@e025efc (Apache-2.0); see PATCHES.md.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -9,6 +9,7 @@ import { buildModel } from '../scripts/parse-netlist.mjs';
 import { lintModel } from '../scripts/lint.mjs';
 import { classifyNet, classifyPinName, classifyComponent, dnpInfo } from '../scripts/lib/classify-components.mjs';
 import { mergeFindings } from '../scripts/merge-findings.mjs';
+import { buildPackets } from '../scripts/build-packets.mjs';
 import { renderReport } from '../scripts/render-html.mjs';
 import { captureScreenshots, choosePage } from '../scripts/capture-screenshots.mjs';
 import { readJson, writeJson, ensureDir, pageFileKeyOf, pageLabelOf, decodeText } from '../scripts/lib/util.mjs';
@@ -1339,4 +1340,108 @@ test('classification: "开关频率" (switching frequency) in a description does
   assert.equal(sw.category, 'switch');
   const sw2 = classifyComponent({ designator: 'S1', name: 'SS-12D00', description: '拨动开关', props: {}, pins: [] });
   assert.equal(sw2.category, 'switch');
+});
+test('report groups findings by severity, collapses P2/P3 and keeps the empty state hidden', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sch-review-test-'));
+  const model = buildModel(loadNe555(), { source: { mode: 'file', project: 'Prj', board: 'B1', schematic: 'Schematic1' } });
+  writeJson(path.join(dir, 'model.json'), model);
+  const mk = (id, severity, ruleId, category, title) => ({
+    id, source: 'rule', ruleId, messageKey: null, params: {}, severity, confidence: 'medium', category, title,
+    observation: `${title} 观察`, impact: `${title} 影响`, suggestion: `${title} 建议`,
+    evidence: [{ kind: 'component', uid: 'gge1', designator: 'U1' }],
+    location: { pages: ['P1'], designators: ['U1'], uids: ['gge1'], nets: [] },
+    screenshots: [], screenshotPlaceholder: null,
+  });
+  writeJson(path.join(dir, 'findings.final.json'), {
+    schemaVersion: '1.0', runId: 'test', skillVersion: '0.0.2', lang: 'zh', mode: 'standard',
+    source: model.source, stats: model.stats,
+    findings: [
+      mk('F-001', 'P0', 'R046', 'power', 'P0 问题'), mk('F-002', 'P1', 'R047', 'power', 'P1 问题'),
+      mk('F-003', 'P2', 'R007', 'power', 'P2 问题'), mk('F-004', 'P3', 'R020', 'readability', 'P3 问题'),
+    ],
+    openQuestions: [{ question: 'Q?', related: ['U1'], why: 'why' }],
+    coverage: { componentPercent: 1, netPercent: 1, packetsReviewed: ['a'], packetsSkipped: [], packetsFailed: [], omittedFindings: 2, omittedByRule: { R020: 2 }, omittedQuestions: 0, suppressedFindings: 1 },
+    warnings: [],
+  });
+  const { htmlFile } = renderReport({ outDir: dir, lang: 'zh' });
+  const html = fs.readFileSync(htmlFile, 'utf8');
+  // Verdict, severity bar and grouped list.
+  assert.match(html, /class="verdict p0"/);
+  assert.match(html, /发现 <b>1<\/b> 个阻断问题/);
+  assert.match(html, /class="group g-critical"/);
+  assert.match(html, /class="group g-minor"/);
+  assert.match(html, /class="group g-info"/);
+  // P0/P1 fully expanded, P2/P3 collapsed by default.
+  assert.match(html, /class="finding sev-p0" id="F-001"/);
+  assert.match(html, /class="finding sev-p2 compact" id="F-003"/);
+  assert.match(html, /class="finding sev-p3 compact" id="F-004"/);
+  // Filter empty state must stay hidden until a filter matches nothing.
+  assert.match(html, /id="filter-empty"[^>]*hidden/);
+  assert.match(html, /\[hidden\] \{ display: none !important; \}/);
+  // Matrix rows are filterable; pills, progress, status filter and jumps exist.
+  assert.match(html, /data-filter-type="category" data-filter-value="power"/);
+  assert.match(html, /data-filter-type="page" data-filter-value="P1"/);
+  assert.match(html, /class="sev-pill p0"[^>]*data-severity="P0"/);
+  assert.match(html, /id="progress-text"/);
+  assert.match(html, /id="filter-status"/);
+  assert.match(html, /id="only-shots"/);
+  assert.match(html, /class="card q-item"/);
+  // Review limitations are listed explicitly.
+  assert.match(html, /id="limits"/);
+  assert.equal((html.match(/class="card limit-item"/g) || []).length, 4);
+  // No hardcoded English table headers in the Chinese report.
+  assert.ok(!html.includes('<th>Type</th>'));
+  // English labels fit their column.
+  const en = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'references', 'messages.en.json'), 'utf8');
+  assert.ok(en.includes('"report.verdict.blocker"'));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('report i18n keys stay in sync between zh and en', () => {
+  const refDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'references');
+  const zh = JSON.parse(fs.readFileSync(path.join(refDir, 'messages.zh.json'), 'utf8'));
+  const en = JSON.parse(fs.readFileSync(path.join(refDir, 'messages.en.json'), 'utf8'));
+  const missingEn = Object.keys(zh).filter(k => !(k in en));
+  const missingZh = Object.keys(en).filter(k => !(k in zh));
+  assert.deepEqual(missingEn, []);
+  assert.deepEqual(missingZh, []);
+  for (const key of ['report.verdict.blocker', 'report.group.critical', 'report.matrix.category', 'report.filters.showing', 'report.review.progress']) {
+    assert.ok(zh[key] && en[key], `missing ${key}`);
+  }
+});test('review checklist: new coverage items exist, ids unique, packet domains resolve', () => {
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const md = fs.readFileSync(path.join(root, 'references', 'review-checklist.md'), 'utf8');
+  const ids = [...md.matchAll(/^\| (C-[A-Z]+-\d+) \|/gm)].map(m => m[1]);
+  assert.equal(new Set(ids).size, ids.length, 'duplicate checklist ids');
+  for (const id of ['C-ANA-19', 'C-ANA-20', 'C-ANA-21', 'C-PRT-17', 'C-CON-17', 'C-GND-13', 'C-MCU-19', 'C-BOM-17', 'C-TST-15', 'C-TST-16', 'C-TST-17', 'C-SAF-15', 'C-SAF-16', 'C-SI-01', 'C-SI-09']) {
+    assert.ok(ids.includes(id), `missing checklist item ${id}`);
+  }
+  const domains = new Set(ids.map(id => id.split('-').slice(0, 2).join('-')));
+  // Every domain a packet can reference must exist in the checklist.
+  const src = fs.readFileSync(path.join(root, 'scripts', 'build-packets.mjs'), 'utf8');
+  const referenced = [...new Set([...src.matchAll(/"(C-[A-Z]+)"/g)].map(m => m[1]))];
+  assert.ok(referenced.length >= 15);
+  for (const d of referenced) assert.ok(domains.has(d), `packet references unknown checklist domain ${d}`);
+});
+
+test('packets hand BOM/TST/SEN/NET/SI domains to the AI and add a consistency packet', () => {
+  const model = buildModel(netlist({
+    a: comp('u1', 'U1', { Name: 'MCU' }, [['1', 'VCC', '3V3'], ['2', 'GND', 'GND'], ['3', 'SWDIO', 'SWDIO']]),
+    b: comp('u2', 'U2', { Name: 'OPAMP' }, [['1', 'IN+', 'SIG'], ['2', 'IN-', 'FB'], ['3', 'OUT', 'AMP_OUT'], ['4', 'VCC', '3V3'], ['5', 'GND', 'GND']]),
+    c: comp('r1', 'R1', {}, [['1', '', 'SIG'], ['2', '', '3V3']]),
+  }));
+  const packets = buildPackets(model, { findings: [], openQuestions: [] }, { maxPackets: 50 });
+  const all = new Set(packets.flatMap(p => p.checklist.domains));
+  for (const d of ['C-BOM', 'C-NET', 'C-TST', 'C-SEN', 'C-SI', 'C-ANA']) assert.ok(all.has(d), `no packet covers ${d}`);
+  const consistency = packets.find(p => p.packet_id === 'consistency');
+  assert.ok(consistency, 'consistency packet missing');
+  assert.deepEqual(consistency.checklist.domains, ['C-BOM', 'C-NET', 'C-TST']);
+  assert.equal(consistency.facts.components.length, 3);
+  assert.ok(consistency.facts.components.every(c => !('pins' in c)), 'consistency rows must be pin-less');
+  assert.ok(consistency.facts.nets.length > 0);
+  const opamp = packets.find(p => p.packet_id === 'component:U2');
+  assert.ok(opamp && opamp.checklist.domains.includes('C-ANA'), 'analog IC must get C-ANA');
+  const mcu = packets.find(p => p.packet_id === 'component:U1');
+  assert.ok(mcu && !mcu.checklist.domains.includes('C-ANA'), 'digital IC must not get C-ANA');
+  assert.ok(mcu.checklist.domains.includes('C-SI'));
 });

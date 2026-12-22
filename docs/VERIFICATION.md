@@ -117,10 +117,10 @@ node --test "plugins/review-schematic/tests/*.test.mjs" "plugins/review-schemati
 node plugins/review-schematic/tools/verify-upstream.mjs
 ```
 
-- CI 在 Ubuntu、Windows 与 Node 24、26 上各跑一次，只依赖 `node:` 内置模块。本机实测 Node 24.10 与 26.15 均为 111 项全过（上游保留的 83 项 + 补丁新增 22 项 + 工具测试 6 项）。
-- 第二条命令离线核对「上游 `9484359` + `patches/*.patch` = 目录里的文件」，没有放联网的版本进 CI（理由见 [PATCHES.md](../plugins/review-schematic/PATCHES.md)）。升级上游或改补丁时手动跑联网版：`node plugins/review-schematic/tools/verify-upstream.mjs --online`。
-- 上游 `9484359` 的 `tests/rules.test.mjs` 语法错误（缺三处 `});`），原样 `node --test` 一项都跑不起来；补丁 0001 修复，修后上游 91 项全过（其中 8 项是 cli / 采集器测试，补丁 0002 随采集器一并删除）。
-- 变异对照：去掉任一处补丁的代码，对应测试都失败（记录见 PR #241）。
+- CI 在 Ubuntu、Windows 与 Node 24、26 上各跑一次，只依赖 `node:` 内置模块。基线换到上游 `e025efc` 后（2026-12-22，#300），Linux Node 24.24 实测 119 项全过（旧基线 115 项，多出的 4 项是上游新测试）。
+- 第二条命令离线核对「上游 `e025efc` + `patches/*.patch` = 目录里的文件」，没有放联网的版本进 CI（理由见 [PATCHES.md](../plugins/review-schematic/PATCHES.md)）。升级上游或改补丁时手动跑联网版：`node plugins/review-schematic/tools/verify-upstream.mjs --online`。
+- 上游 `9484359` 的 `tests/rules.test.mjs` 缺三处 `});`，我们提的修复（上游 PR #5，`9e90ea1`）已合并，原补丁 0001 随之删掉；补丁 0001（删采集器）删掉上游 8 项 cli / 采集器测试。
+- 变异对照：去掉任一处补丁的代码，对应测试都失败（记录见 [PATCHES.md](../plugins/review-schematic/PATCHES.md)「基线」一节）。
 - `mcp/*.test.mjs` 4 项在宿主给本插件的同一组 `--permission` 授权下拉起 MCP 入口（Node 低于 22.13 时跳过）：协议、只写本次运行目录、各种不该用的运行目录和输入被拒；同一授权下写运行目录以外、起子进程被拒，联网被拒只在 Node 25 起断言（Node 24 上记一条诊断）。
 
 ### 官方 4 层参考板（手动，未入夹具）
@@ -140,7 +140,7 @@ node plugins/review-schematic/scripts/review.mjs run --netlist <design.enet> --b
 | 待确认问题 | 6 | 6 | 8（新增 U2、U3 各一条：128 颗 LED 经 HT16K33 驱动、无外加限流电阻，请对照数据手册确认） |
 | 耗时（含 Node 启动与写出报告，5 次） | | | 0.29 至 0.37 s |
 
-上游 `9484359` 已含 A、B、C、E 四项修复（上游 PR #1 至 #4），所以只剩 R013 的 256 条 LED 驱动芯片误报；本插件的 `lint.json`（发现、待确认问题、覆盖）与基于 `9158d0e` 的上一版逐字节相同。
+上游 `9484359` 已含 A、B、C、E 四项修复（上游 PR #1 至 #4），所以只剩 R013 的 256 条 LED 驱动芯片误报；本插件的 `lint.json`（发现、待确认问题、覆盖）与基于 `9158d0e` 的上一版逐字节相同。基线换到 `e025efc` 后规则引擎的文件一行没变，预期结果同上，但 4 层板还没有重跑（要在 Windows 上导出 `design.enet`）。
 
 ## 七、制造文件独立对账插件（`ci-core` 的 `mfg-check` 任务，#253）
 

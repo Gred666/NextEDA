@@ -1,5 +1,5 @@
 diff --git a/scripts/lib/util.mjs b/scripts/lib/util.mjs
-index 8c8e24b38541aa11e6322b75bb96f793222a45c2..c3df7f6cb19b30aa1c825bb46a7de6dfe8e42f3d 100644
+index 57e4da2e847224ff1dbbe8b3e7a651d9741796c1..850625d981180029771c25b11529b94f494cc154 100644
 --- a/scripts/lib/util.mjs
 +++ b/scripts/lib/util.mjs
 @@ -296,13 +296,13 @@ export function listFiles(root, relDir, type) {

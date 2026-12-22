@@ -41,7 +41,7 @@ test('a file that no patch explains is reported, and so is a missing patch', () 
     fs.writeFileSync(path.join(dir, 'scripts', 'extra.mjs'), 'export {};\n');
     assert.match(verifyChain(dir).join('\n'), /extra\.mjs: not explained/);
     fs.rmSync(path.join(dir, 'scripts', 'extra.mjs'));
-    fs.rmSync(path.join(dir, 'patches', '0002-remove-bridge-cli-live-collectors.patch'));
+    fs.rmSync(path.join(dir, 'patches', '0001-remove-bridge-cli-live-collectors.patch'));
     assert.match(verifyChain(dir).join('\n'), /does not follow the previous step/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

@@ -25,7 +25,10 @@ test('the report header states the evidence sources and that a passing rule is n
     const out = runReview(lang);
     const html = fs.readFileSync(path.join(out, 'report.html'), 'utf8');
     const messages = loadMessages(lang);
-    const header = html.slice(html.indexOf('<header class="report-header">'), html.indexOf('</header>'));
+    // The overview card at the top of the report, next to the verdict and the upstream disclaimer.
+    const start = html.indexOf('<section class="hero" id="overview">');
+    assert.ok(start >= 0, `${lang} report has the overview card`);
+    const header = html.slice(start, html.indexOf('</section>', start));
     for (const key of ['report.evidenceSources', 'report.passNotice']) {
       assert.ok(messages[key], `${lang} ${key} is defined`);
       assert.ok(header.includes(messages[key]), `${lang} header contains ${key}`);

@@ -64,33 +64,45 @@ function relatedQuestions(lint, uids, nets, designators) {
 }
 
 const CHECKLIST_BY_CATEGORY = {
-  ic: ["C-MCU", "C-RST", "C-IF", "C-PWR", "C-LVL"],
+  ic: ["C-MCU", "C-RST", "C-IF", "C-PWR", "C-LVL", "C-SI"],
   regulator: ["C-PWR", "C-PRT", "C-ANA", "C-LVL"],
-  connector: ["C-CON", "C-PRT", "C-LVL", "C-GND"],
-  crystal: ["C-RST", "C-PAS"],
+  connector: ["C-CON", "C-PRT", "C-LVL", "C-GND", "C-SI"],
+  crystal: ["C-RST", "C-PAS", "C-SI"],
   mosfet: ["C-DIS", "C-PRT"],
   transistor: ["C-DIS"],
   diode: ["C-DIS"],
   led: ["C-IND", "C-DIS"],
   relay: ["C-IND", "C-PRT"],
-  optocoupler: ["C-LVL", "C-IF"],
+  optocoupler: ["C-LVL", "C-IF", "C-SI"],
   fuse: ["C-PRT"],
   tvs: ["C-PRT"],
   power_source: ["C-PWR", "C-PRT", "C-SAF"],
   switch: ["C-CON", "C-LVL"],
-  capacitor: ["C-PAS", "C-PWR"],
+  capacitor: ["C-PAS", "C-PWR", "C-SI"],
   resistor: ["C-PAS"],
   resistor_array: ["C-PAS"],
   inductor: ["C-PAS", "C-PWR"],
   ferrite: ["C-PAS", "C-PWR"],
 };
 
+const ANALOG_PIN = /^(IN[+\-]|INP|INN|VREF|AVDD|AGND|AVSS|VREFH|VREFL|VDDA|VSSA|ADC|DAC)/i;
+const ANALOG_TEXT = /op[- ]?amp|operational amplifier|comparator|\badc\b|\bdac\b|amplif|reference|sensor|运放|比较器|模数|数模|基准|传感|温度|pressure|accelerom|gyro|hall/i;
+
+/** Analog / sensor-looking parts also get the analog and sensor domains. */
+function looksAnalog(c) {
+  const text = [c.name, c.description, c.displayValue, c.deviceName, c.manufacturerPart].filter(Boolean).join(' ');
+  if (ANALOG_TEXT.test(text)) return true;
+  return (c.pins || []).some(p => ANALOG_PIN.test(String(p.name || '')));
+}
+
 function checklistFor(id, components) {
-  if (id === "power") return ["C-PWR", "C-PRT", "C-GND", "C-SAF"];
-  if (id === "passives") return ["C-PAS", "C-DIS", "C-IND"];
-  if (id.startsWith("interface:")) return ["C-IF", "C-LVL", "C-CON"];
+  if (id === "power") return ["C-PWR", "C-PRT", "C-GND", "C-SAF", "C-SI"];
+  if (id === "passives") return ["C-PAS", "C-DIS", "C-IND", "C-BOM", "C-SEN"];
+  if (id.startsWith("interface:")) return ["C-IF", "C-LVL", "C-CON", "C-SI"];
   const cats = [...new Set(components.map(c => c.category))];
-  return [...new Set(cats.flatMap(c => CHECKLIST_BY_CATEGORY[c] || ["C-BOM"]))];
+  const domains = cats.flatMap(c => CHECKLIST_BY_CATEGORY[c] || ["C-BOM"]);
+  if (components.some(looksAnalog)) domains.push("C-ANA", "C-SEN");
+  return [...new Set(domains)];
 }
 
 function makePacket(id, tier, subject, components, nets, lint, extraQuestions = [], limits = {}) {
@@ -134,6 +146,56 @@ function dedupeBy(arr, keyFn) {
   return arr.filter(x => { const k = keyFn(x); if (seen.has(k)) return false; seen.add(k); return true; });
 }
 
+// Cross-cutting packet: BOM / DFM / DFT / netlist consistency. Components are
+// listed as a compact table (no pins) so the whole design fits in one packet.
+const CONSISTENCY_RULES = new Set(['R003', 'R016', 'R017', 'R018', 'R019', 'R020', 'R025', 'R026', 'R050', 'R051', 'R060']);
+const CONSISTENCY_MAX_NETS = 400;
+
+function slimBomRow(c) {
+  return {
+    uid: c.uid,
+    designator: c.designator,
+    page: c.page || null,
+    category: c.category,
+    value: c.rawValue ?? c.displayValue,
+    footprint: c.footprint,
+    supplierPart: c.supplierPart,
+    description: c.description,
+    addIntoBom: c.addIntoBom,
+    convertToPcb: c.convertToPcb,
+    dnp: c.dnp,
+  };
+}
+
+function makeConsistencyPacket(id, subject, comps, nets, lint, limits = {}) {
+  const questionLimit = limits.questionLimit ?? 10;
+  const uids = new Set(comps.map(c => c.uid));
+  const designators = new Set(comps.map(c => c.designator));
+  const netNames = new Set(nets.map(n => n.name));
+  const packet = {
+    packet_id: id,
+    fileKey: sanitizeFileKey(id),
+    tier: 'T2',
+    subject,
+    facts: {
+      components: comps.map(slimBomRow),
+      nets: nets.slice(0, CONSISTENCY_MAX_NETS).map(n => ({
+        name: n.name, pinCount: n.pinCount, isPower: n.isPower, isGround: n.isGround, isAuto: n.isAuto,
+      })),
+      netsTruncated: nets.length > CONSISTENCY_MAX_NETS,
+      note: 'components 为跨器件简表（无引脚）；用于 BOM 归一化、DFM/DFT 与网表一致性审查',
+    },
+    neighbors: [],
+    existingRuleFindings: relatedFindings(lint, uids, netNames, designators)
+      .filter(f => CONSISTENCY_RULES.has(f.ruleId)).slice(0, 30),
+    questions: [...new Set(relatedQuestions(lint, uids, netNames, designators))].slice(0, questionLimit),
+    checklist: { domains: ["C-BOM", "C-NET", "C-TST"], file: "references/review-checklist.md" },
+    estimated_tokens: 0,
+  };
+  packet.estimated_tokens = estimateTokens(JSON.stringify(packet));
+  return packet;
+}
+
 function interfacePackets(model, lint, limits = {}) {
   const packets = [];
   const patterns = [
@@ -175,7 +237,10 @@ export function buildPackets(model, lint, options = {}) {
   const covered = new Set(packets.flatMap(p => p.facts.components.map(c => c.uid)));
   const rest = model.components.filter(c => !covered.has(c.uid));
   if (rest.length) {
-    packets.push(makePacket('passives', 'T2', '其余无源/辅助器件', rest, [], lint, [], limits));
+    packets.push(makePacket('passives', 'T2', '其余无源/辅助/传感执行器件', rest, [], lint, [], limits));
+  }
+  if (model.components.length) {
+    packets.push(makeConsistencyPacket('consistency', 'BOM 归一化、DFM/DFT 与网表一致性（跨器件表）', model.components, model.nets, lint, limits));
   }
 
   const tokenLimit = options.packetTokenLimit ?? 6000;
@@ -184,9 +249,18 @@ export function buildPackets(model, lint, options = {}) {
   const splitPackets = [];
   for (const p of packets) {
     if (p.estimated_tokens <= tokenLimit) { splitPackets.push(p); continue; }
-    const uids = p.facts.components.map(c => c.uid).filter(uid => byUid.has(uid));
     const nets = p.facts.nets.map(n => byNet.get(n.name)).filter(Boolean);
     const parts = Math.max(1, Math.ceil(p.estimated_tokens / tokenLimit));
+    if (p.packet_id.startsWith('consistency')) {
+      const comps = p.facts.components.map(r => byUid.get(r.uid)).filter(Boolean);
+      const chunkSize = Math.max(1, Math.ceil(comps.length / parts));
+      for (let i = 0; i < comps.length; i += chunkSize) {
+        const partNo = Math.floor(i / chunkSize) + 1;
+        splitPackets.push(makeConsistencyPacket(`${p.packet_id}~${partNo}`, `${p.subject} #${partNo}`, comps.slice(i, i + chunkSize), nets, lint, limits));
+      }
+      continue;
+    }
+    const uids = p.facts.components.map(c => c.uid).filter(uid => byUid.has(uid));
     const chunkSize = Math.max(1, Math.ceil(uids.length / parts));
     for (let i = 0; i < uids.length; i += chunkSize) {
       const partNo = Math.floor(i / chunkSize) + 1;

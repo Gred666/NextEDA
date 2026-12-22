@@ -1,5 +1,5 @@
 diff --git a/scripts/review.mjs b/scripts/review.mjs
-index 9bba3e0d61cbfd0951bffad6c49adafe1a0aa752..a84ff7af5994e701e0fc66b9bcd27514a2f62dee 100644
+index d52cc939c650c28f01e81ffa33b2766164322c9d..6d0f3eecd063dc84d89647b43e7f54b5c31ea964 100644
 --- a/scripts/review.mjs
 +++ b/scripts/review.mjs
 @@ -459,7 +459,11 @@ async function main() {

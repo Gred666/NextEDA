@@ -1,10 +1,10 @@
 diff --git a/references/messages.en.json b/references/messages.en.json
-index 91a45bb51085de338df6e4ca65a630ed7c2d0e71..179b1c4e84fc6a6afbf3e4a3be2661431928eb8f 100644
+index bd4dc464b22e908bdf7fb68f12556af29f327f09..6f8423e7b6222f611553d84da817c789e9281bdc 100644
 --- a/references/messages.en.json
 +++ b/references/messages.en.json
 @@ -1,7 +1,10 @@
  {
-+  "nexteda.modified": "Modified by NextEDA from easyeda-schematic-review-skill@9484359 (Apache-2.0); see PATCHES.md.",
++  "nexteda.modified": "Modified by NextEDA from easyeda-schematic-review-skill@e025efc (Apache-2.0); see PATCHES.md.",
    "report.title": "Schematic Review Report",
    "report.subtitle": "{project} / {board} / {schematic} / {date}",
    "report.disclaimer": "This report does not replace manual review or EDA DRC.",
@@ -14,12 +14,12 @@ index 91a45bb51085de338df6e4ca65a630ed7c2d0e71..179b1c4e84fc6a6afbf3e4a3be266143
    "report.coverage": "Coverage",
    "report.severity.p0": "P0 Blocker",
 diff --git a/references/messages.zh.json b/references/messages.zh.json
-index 62d4eb30da05b1e59cb13e7c6a05f3da49f60fee..ab6bdf980315e60d86cc61ab41a1aa49a76dbb19 100644
+index d84230deb0ab3843b0f9c127798ab691653f9267..b52106f565a50692f42c7b1294f9d2b1d62ea9d7 100644
 --- a/references/messages.zh.json
 +++ b/references/messages.zh.json
 @@ -1,7 +1,10 @@
  {
-+  "nexteda.modified": "NextEDA 修改版，基于 easyeda-schematic-review-skill@9484359（Apache-2.0）；改动见 PATCHES.md。",
++  "nexteda.modified": "NextEDA 修改版，基于 easyeda-schematic-review-skill@e025efc（Apache-2.0）；改动见 PATCHES.md。",
    "report.title": "原理图审查报告",
    "report.subtitle": "{project} / {board} / {schematic} / {date}",
    "report.disclaimer": "本报告不替代人工评审与 EDA DRC",
@@ -29,17 +29,17 @@ index 62d4eb30da05b1e59cb13e7c6a05f3da49f60fee..ab6bdf980315e60d86cc61ab41a1aa49
    "report.coverage": "审查覆盖",
    "report.severity.p0": "P0 阻断",
 diff --git a/scripts/render-html.mjs b/scripts/render-html.mjs
-index ba43c52446112c599919bd45ec20630e4901e10e..155e524ce9bc04f571795350393e074586f48a82 100644
+index c45d2380d851c5e88019e6790ab9ac27f766aebe..e57019c7346b44bbaa2a9c9b96ded4296eb9c956 100644
 --- a/scripts/render-html.mjs
 +++ b/scripts/render-html.mjs
 @@ -1,3 +1,4 @@
-+// Modified by NextEDA from easyeda-schematic-review-skill@9484359 (Apache-2.0); see PATCHES.md.
++// Modified by NextEDA from easyeda-schematic-review-skill@e025efc (Apache-2.0); see PATCHES.md.
  import fs from 'node:fs';
  import path from 'node:path';
  import { fileURLToPath } from 'node:url';
-@@ -9,6 +10,13 @@ import { loadMessages, t, localizeFinding } from './lib/i18n.mjs';
- 
+@@ -10,6 +11,13 @@ import { loadMessages, t, localizeFinding } from './lib/i18n.mjs';
  const ASSETS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets');
+ const SEVERITIES = ['P0', 'P1', 'P2', 'P3'];
  
 +/** Evidence grade of a finding in the NextEDA scheme: deterministic rule/DRC output is `tool`, model judgement is `inference`. */
 +const EVIDENCE_SOURCE_BY_FINDING_SOURCE = { rule: 'tool', drc: 'tool', ai: 'inference' };
@@ -51,30 +51,30 @@ index ba43c52446112c599919bd45ec20630e4901e10e..155e524ce9bc04f571795350393e0745
  function pct(v) {
    const n = Number(v);
    if (!Number.isFinite(n)) return '—';
-@@ -325,6 +333,8 @@ export function renderReport(options = {}) {
-       }))}</p>
-       ${renderReviewMeta(review, messages)}
-       <p class="disclaimer">${escapeHtml(t(messages, 'report.disclaimer'))}</p>
+@@ -489,6 +497,8 @@ export function renderReport(options = {}) {
+       <dl class="meta">${metaItems.map(([k, v]) => `<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(String(v))}</dd></div>`).join('')}</dl>
+       <nav class="jumps"><a href="#findings">${escapeHtml(t(messages, 'report.findings'))}</a><a href="#questions">${escapeHtml(t(messages, 'report.questions'))}</a><a href="#limits">${escapeHtml(t(messages, 'report.limits'))}</a><a href="#coverage">${escapeHtml(t(messages, 'report.coverage'))}</a><a href="#appendix">${escapeHtml(t(messages, 'report.appendix'))}</a></nav>
+       <p class="disclaimer">⚠ ${escapeHtml(t(messages, 'report.disclaimer'))}</p>
 +      <p class="disclaimer">${escapeHtml(t(messages, 'report.evidenceSources'))}</p>
 +      <p class="disclaimer">${escapeHtml(t(messages, 'report.passNotice'))}</p>
+       ${banners}
      </div>
-     <div class="severity-summary">
-       <div class="severity-card p0">P0<strong>${counts.P0 || 0}</strong></div>
-@@ -394,7 +404,7 @@ export function renderReport(options = {}) {
+     <aside class="card hero-side" id="coverage">${coverageHtml(data, model, messages)}</aside>
+@@ -542,7 +552,7 @@ export function renderReport(options = {}) {
      mode: data.mode,
      source: data.source,
      stats: data.stats,
 -    findings: data.findings,
 +    findings: data.findings.map(f => ({ ...f, evidenceSource: evidenceSourceOf(f) })),
-     openQuestions: data.openQuestions || [],
+     openQuestions,
      coverage: data.coverage,
      review,
 diff --git a/tests/report-header.test.mjs b/tests/report-header.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7416f8e60646221333f81131015060a4dd32221a
+index 0000000000000000000000000000000000000000..0fc1883e7a529afd8aff7c7214846ba7830c79ae
 --- /dev/null
 +++ b/tests/report-header.test.mjs
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,64 @@
 +// NextEDA: tests for the report header (evidence sources, "rules pass is not a working board") and the offline guarantee.
 +import test from 'node:test';
 +import assert from 'node:assert/strict';
@@ -102,7 +102,10 @@ index 0000000000000000000000000000000000000000..7416f8e60646221333f81131015060a4
 +    const out = runReview(lang);
 +    const html = fs.readFileSync(path.join(out, 'report.html'), 'utf8');
 +    const messages = loadMessages(lang);
-+    const header = html.slice(html.indexOf('<header class="report-header">'), html.indexOf('</header>'));
++    // The overview card at the top of the report, next to the verdict and the upstream disclaimer.
++    const start = html.indexOf('<section class="hero" id="overview">');
++    assert.ok(start >= 0, `${lang} report has the overview card`);
++    const header = html.slice(start, html.indexOf('</section>', start));
 +    for (const key of ['report.evidenceSources', 'report.passNotice']) {
 +      assert.ok(messages[key], `${lang} ${key} is defined`);
 +      assert.ok(header.includes(messages[key]), `${lang} header contains ${key}`);
