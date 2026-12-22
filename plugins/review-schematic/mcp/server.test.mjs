@@ -83,19 +83,20 @@ function startServer(box) {
       waiting.set(id, { resolve, reject });
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
     });
-  const call = (args, runDir) =>
+  const callTool = (name, args, runDir) =>
     request('tools/call', {
-      name: 'schreview_run',
+      name,
       arguments: args,
       ...(runDir === undefined ? {} : { _meta: { 'io.nexteda/runDir': runDir } }),
     }).then(msg => msg.result);
+  const call = (args, runDir) => callTool('schreview_run', args, runDir);
   const close = () =>
     new Promise(resolve => {
       if (child.exitCode !== null || child.signalCode !== null) return resolve();
       child.on('exit', resolve);
       child.stdin.end();
     });
-  return { request, call, close };
+  return { request, call, callTool, close };
 }
 
 test('speaks MCP and lists one strict, read-only tool', options, async () => {
@@ -112,10 +113,13 @@ test('speaks MCP and lists one strict, read-only tool', options, async () => {
     assert.equal(later.result.protocolVersion, '2025-11-25');
 
     const { tools } = (await server.request('tools/list', {})).result;
-    assert.deepEqual(tools.map(t => t.name), ['schreview_run']);
-    assert.equal(tools[0].annotations.readOnlyHint, true);
-    assert.equal(tools[0].inputSchema.additionalProperties, false);
+    assert.deepEqual(tools.map(t => t.name), ['schreview_run', 'schreview_merge']);
+    for (const tool of tools) {
+      assert.equal(tool.annotations.readOnlyHint, true, tool.name);
+      assert.equal(tool.inputSchema.additionalProperties, false, tool.name);
+    }
     assert.deepEqual(tools[0].inputSchema.required, ['netlist']);
+    assert.deepEqual(tools[1].inputSchema.required, ['previousRunId', 'packets']);
 
     assert.equal((await server.request('tools/call', { name: 'nope', arguments: {} })).error.code, -32602);
     assert.equal((await server.request('resources/list', {})).error.code, -32601);
@@ -177,6 +181,147 @@ test('refuses missing, relative or used run directories and inputs it may not re
     await refused({ netlist, bom: path.join(box.outside, 'secret.enet') }, denied, /outside what this plugin may read/);
     await refused({ netlist, extra: 1 }, denied, /unknown arguments: extra/);
     assert.deepEqual(fs.readdirSync(denied), []);
+  } finally {
+    await server.close();
+  }
+});
+
+// Run ids in the host's format (crates/host/src/runs.rs): 13 digits, '-', 8 hex digits.
+let runSeq = 0;
+function hostRun(box) {
+  runSeq += 1;
+  const id = `${String(1797900000000 + runSeq).padStart(13, '0')}-${runSeq.toString(16).padStart(8, '0')}`;
+  const dir = path.join(box.runs, id);
+  fs.mkdirSync(dir);
+  return { id, dir };
+}
+
+function treeDigest(dir) {
+  return listTree(dir)
+    .map(rel => {
+      const full = path.join(dir, rel);
+      return fs.lstatSync(full).isFile() ? `${rel}:${fs.readFileSync(full, 'utf8').length}` : rel;
+    })
+    .join('\n');
+}
+
+/** A standard run of the fixture, left awaiting the model. */
+async function awaitingRun(server, box) {
+  const run = hostRun(box);
+  const result = await server.call({ netlist: path.join(box.project, 'design.enet'), mode: 'standard' }, run.dir);
+  assert.notEqual(result.isError, true, JSON.stringify(result));
+  return { ...run, out: result.structuredContent };
+}
+
+test('standard mode stops at the packets, and merge continues in a fresh run by copying the earlier one', options, async () => {
+  const box = sandbox();
+  const server = startServer(box);
+  try {
+    const first = await awaitingRun(server, box);
+    assert.equal(first.out.status, 'awaiting_ai');
+    assert.equal(first.out.runId, first.id);
+    assert.ok(first.out.packets.length >= 2, JSON.stringify(first.out.packets));
+    for (const p of first.out.packets) assert.ok(first.out.files.includes(p.file), p.file);
+    assert.ok(!first.out.files.includes('findings.final.json'), 'no merge before the model answers');
+
+    const model = JSON.parse(fs.readFileSync(path.join(first.dir, 'model.json'), 'utf8'));
+    const part = model.components[0];
+    const [reviewed, failed] = first.out.packets;
+    const withEvidence = {
+      id: 'ai-1',
+      title: 'checked by the model',
+      severity: 'P2',
+      category: 'other',
+      observation: 'o',
+      suggestion: 's',
+      evidence: [{ kind: 'component', uid: part.uid, designator: part.designator }],
+    };
+    const before = treeDigest(first.dir);
+    const second = hostRun(box);
+    const result = await server.callTool(
+      'schreview_merge',
+      {
+        previousRunId: first.id,
+        packets: [
+          { fileKey: reviewed.fileKey, status: 'done', findings: [withEvidence, { id: 'ai-2', title: 'no evidence', severity: 'P1' }] },
+          { fileKey: failed.fileKey, status: 'failed' },
+        ],
+      },
+      second.dir,
+    );
+    assert.notEqual(result.isError, true, JSON.stringify(result));
+    const out = result.structuredContent;
+    assert.equal(out.mode, 'standard');
+    assert.equal(out.previousRunId, first.id);
+    assert.equal(out.aiAccepted, 1);
+    assert.equal(out.aiRejected.length, 1);
+    assert.match(out.aiRejected[0].reason, /missing evidence/);
+    assert.deepEqual(out.packetsReviewed, [reviewed.packetId]);
+    assert.deepEqual(out.packetsFailed, [failed.packetId]);
+    assert.equal(out.partial, true);
+    for (const file of ['findings.final.json', 'report.html', 'model.json', reviewed.file]) assert.ok(out.files.includes(file), file);
+
+    // The earlier run is untouched, the new one holds copies (no links), and it outlives the old one.
+    assert.equal(treeDigest(first.dir), before);
+    for (const rel of listTree(second.dir)) assert.ok(!fs.lstatSync(path.join(second.dir, rel)).isSymbolicLink(), rel);
+    const record = JSON.parse(fs.readFileSync(path.join(second.dir, 'nexteda-run.json'), 'utf8'));
+    assert.deepEqual([record.status, record.previousRunId], ['done', first.id]);
+    fs.rmSync(first.dir, { recursive: true });
+    assert.ok(JSON.parse(fs.readFileSync(path.join(second.dir, 'findings.final.json'), 'utf8')).findings.some(f => f.source === 'ai'));
+  } finally {
+    await server.close();
+  }
+});
+
+test('merge refuses run ids with paths, runs that are gone, linked runs and runs from another engine', options, async t => {
+  const box = sandbox();
+  const server = startServer(box);
+  const refused = async (args, pattern) => {
+    const run = hostRun(box);
+    const result = await server.callTool('schreview_merge', args, run.dir);
+    assert.equal(result.isError, true, JSON.stringify(result));
+    assert.match(result.content[0].text, pattern);
+    assert.deepEqual(fs.readdirSync(run.dir), [], 'a refused merge writes nothing');
+  };
+  try {
+    const first = await awaitingRun(server, box);
+    const packets = [{ fileKey: first.out.packets[0].fileKey, status: 'done', findings: [] }];
+
+    // Only the host's run id format: no separators, no "..", no other names.
+    for (const id of ['..', `../${first.id}`, `${first.id}/..`, `x/${first.id}`, `x\\${first.id}`, 'run-1', `${first.id}\n`]) {
+      await refused({ previousRunId: id, packets }, /previousRunId must be the runId/);
+    }
+    // The host keeps only the latest runs: a removed one is reported, not guessed.
+    await refused({ previousRunId: '1700000000000-deadbeef', packets }, /no longer exists/);
+    // A quick run is complete; only a standard / strict run waiting for the model can be merged.
+    const quick = hostRun(box);
+    assert.notEqual((await server.call({ netlist: path.join(box.project, 'design.enet') }, quick.dir)).isError, true);
+    await refused({ previousRunId: quick.id, packets }, /only a standard or strict run awaiting the model/);
+    // Packets the run does not have.
+    await refused({ previousRunId: first.id, packets: [{ fileKey: 'nope', status: 'done' }] }, /unknown packet "nope"/);
+
+    // Another engine version, or another patch set (plugin content hash), than this server's.
+    const recordFile = path.join(first.dir, 'nexteda-run.json');
+    const original = fs.readFileSync(recordFile, 'utf8');
+    fs.writeFileSync(recordFile, JSON.stringify({ ...JSON.parse(original), engineVersion: '0.0.1+nexteda.9' }));
+    await refused({ previousRunId: first.id, packets }, /was made by engine 0\.0\.1\+nexteda\.9/);
+    fs.writeFileSync(recordFile, JSON.stringify({ ...JSON.parse(original), contentSha256: 'f'.repeat(64) }));
+    await refused({ previousRunId: first.id, packets }, /call schreview_run again/);
+    fs.writeFileSync(recordFile, original);
+
+    // Links: a file inside the earlier run, or the run directory itself.
+    const link = path.join(first.dir, 'packets', 'linked.json');
+    try {
+      fs.symlinkSync(path.join(box.outside, 'secret.enet'), link, 'file');
+    } catch (err) {
+      t.skip(`cannot create a symlink here: ${err.code}`);
+      return;
+    }
+    await refused({ previousRunId: first.id, packets }, /contains a link \(packets\/linked\.json\)/);
+    fs.unlinkSync(link);
+    const linkedRun = `${String(1797999999999)}-0000ffff`;
+    fs.symlinkSync(first.dir, path.join(box.runs, linkedRun), 'dir');
+    await refused({ previousRunId: linkedRun, packets }, /is not a run directory/);
   } finally {
     await server.close();
   }
