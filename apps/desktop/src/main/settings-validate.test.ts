@@ -26,6 +26,20 @@ describe("parseSettingsUpdate", () => {
     expect(bad({ ...lead, effort: "max" })).toEqual({ error: "主程模型的思考强度不对" });
   });
 
+  it("上下文窗口可选：1024 到一千万之间的整数才收（#238）", () => {
+    const win = (contextWindow: unknown) => ok({ settings: { lead: { ...lead, contextWindow } } });
+    expect(win(32_768)).toEqual({ settings: { lead: { ...lead, contextWindow: 32_768 } }, keys: {} });
+    expect(win(1024)).toMatchObject({ settings: { lead: { contextWindow: 1024 } } });
+    expect(win(10_000_000)).toMatchObject({ settings: { lead: { contextWindow: 10_000_000 } } });
+    for (const bad of [1023, 10_000_001, 32_768.5, "32768", Number.NaN, -1, null])
+      expect(win(bad)).toEqual({
+        error: "主程模型的上下文窗口要是 1024 到 10000000 之间的整数（token）",
+      });
+    expect(
+      ok({ settings: { lead, reviewer: { ...lead, provider: "openai", contextWindow: 5 } } }),
+    ).toHaveProperty("error");
+  });
+
   it("复核模型可选，填了就要合格", () => {
     expect(ok({ settings: { lead, reviewer: { ...lead, provider: "openai" } } })).toMatchObject({
       settings: { reviewer: { provider: "openai" } },

@@ -200,10 +200,13 @@ export class ProviderRegistry {
     return [];
   }
 
-  /** The registered context window of a model in tokens, or undefined when none is known. */
+  /**
+   * The context window of a model in tokens: its `contextWindows` entry, else the provider's
+   * `defaultContextWindow`, else undefined when none is known.
+   */
   contextWindow(providerId: string, model: string): number | undefined {
-    const raw = this.providers.get(providerId)?.contextWindows?.[model];
-    return typeof raw === "number" && Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : undefined;
+    const provider = this.providers.get(providerId);
+    return tokenCount(provider?.contextWindows?.[model]) ?? tokenCount(provider?.defaultContextWindow);
   }
 
   /**
@@ -247,6 +250,10 @@ export class ProviderRegistry {
       .filter((id) => id.length > 0);
     return Array.from(new Set(ids)).sort();
   }
+}
+
+function tokenCount(raw: unknown): number | undefined {
+  return typeof raw === "number" && Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : undefined;
 }
 
 function expandKeyRef(raw: string, env: Record<string, string | undefined>): string {

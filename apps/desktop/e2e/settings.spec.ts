@@ -27,7 +27,7 @@ test.afterEach(async () => {
   await rm(projectDir, { recursive: true, force: true });
 });
 
-async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
+async function launch(extra: Record<string, string> = {}): Promise<{ app: ElectronApplication; page: Page }> {
   const env = { ...process.env, NEXTEDA_PROJECT_DIR: projectDir, NEXTEDA_TRUST: "1" } as Record<
     string,
     string
@@ -42,6 +42,7 @@ async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
   ]) {
     delete env[name];
   }
+  Object.assign(env, extra);
   const app = await electron.launch({
     args: [".", `--user-data-dir=${userData}`, "--force-device-scale-factor=1"],
     cwd: join(__dirname, ".."),
@@ -196,6 +197,66 @@ test("额度不足：说余额不足", async () => {
   await page.keyboard.press("Enter");
   await expect(pane(page).getByRole("log")).toContainText("余额或额度不足");
   await expect(pane(page).getByRole("button", { name: "打开设置" })).toBeVisible();
+  await app.close();
+});
+
+test("上下文窗口：自定义端点填 4k 时几轮就折叠，不填按 32K 算、同样几轮不折叠（#238）", async () => {
+  // 密钥走环境变量（这台机器能不能加密保存密钥和这里无关），窗口和端点走设置页
+  const sendLong = async (page: Page, n: number) => {
+    for (let i = 0; i < n; i++) {
+      await page
+        .getByRole("textbox", { name: "给 NextEDA 的话" })
+        .fill(`第 ${i} 段：${"电源轨核对 ".repeat(500)}`);
+      await page.keyboard.press("Enter");
+      await expect(pane(page).getByRole("log")).toContainText(`收到：第 ${i} 段`);
+    }
+  };
+  const folded = () =>
+    gateway.requests.some((r) => JSON.stringify(r.body.messages).includes("[NextEDA handoff]"));
+  const configure = async (page: Page, app: ElectronApplication, window: string) => {
+    await page.getByRole("button", { name: "模型与密钥" }).click();
+    await dialog(page).getByLabel("主要厂商").selectOption("custom");
+    await dialog(page).getByLabel("主要模型名").fill("test-model");
+    await dialog(page).getByLabel("主要上下文窗口").fill(window);
+    await dialog(page).getByLabel("协议").selectOption("anthropic-messages");
+    await dialog(page).getByLabel("网址").fill(gateway.url);
+    await shot(page, window ? "settings-window" : "settings-window-default");
+    await saveAndWaitForRestart(app, page);
+  };
+
+  const first = await launch({ NEXTEDA_CUSTOM_API_KEY: KEY });
+  await configure(first.page, first.app, "4k");
+  await sendLong(first.page, 4);
+  expect(folded()).toBe(true);
+  await first.app.close();
+
+  gateway.requests.length = 0;
+  await rm(userData, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  await rm(projectDir, { recursive: true, force: true });
+  mkdirSync(userData, { recursive: true });
+  mkdirSync(projectDir, { recursive: true });
+  const second = await launch({ NEXTEDA_CUSTOM_API_KEY: KEY });
+  await configure(second.page, second.app, "");
+  await sendLong(second.page, 4);
+  expect(gateway.requests.length).toBeGreaterThanOrEqual(4);
+  expect(folded()).toBe(false);
+  await second.app.close();
+});
+
+test("上下文窗口写得不对：框下说怎么写，保存时不带窗口（#238）", async () => {
+  const { app, page } = await launch();
+  await page.getByRole("button", { name: "模型与密钥" }).click();
+  const field = dialog(page).getByLabel("主要上下文窗口");
+  await field.fill("32kb");
+  await expect(field).toHaveAttribute("aria-invalid", "true");
+  await expect(dialog(page).getByRole("alert")).toContainText("32768、32k 或 1m");
+  await shot(page, "settings-window-bad");
+  await field.fill("128k");
+  await expect(field).toHaveAttribute("aria-invalid", "false");
+  await expect(dialog(page).getByRole("alert")).toHaveCount(0);
+  // 换厂商：上一个模型的窗口清掉
+  await dialog(page).getByLabel("主要厂商").selectOption("qwen");
+  await expect(field).toHaveValue("");
   await app.close();
 });
 

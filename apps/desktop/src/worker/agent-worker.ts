@@ -8,7 +8,6 @@ import {
   ModelRouter,
   OfficialSdkTransport,
   PolicyEngine,
-  ProviderRegistry,
   parseModelSpec,
   StdioMcpClient,
 } from "@nexteda/agent-runtime";
@@ -19,13 +18,13 @@ import {
   type WorkerConfig,
   type WorkerReport,
 } from "../shared/agent-protocol";
-import { KEY_ENV } from "../shared/settings";
 import { AgentSession, secretRedactor, ToolOutcomeCursor, transcriptOf } from "./agent-session";
 import { BoardFeed, boardOptions } from "./board";
 import { DiffCards, isDecisionDiff } from "./diff-card";
 import { AUTHORIZE_TIMEOUT_MS, EDA_PLUGIN_ID, EdaProbe, PINS_TOOL } from "./eda-probe";
 import { exportBundle } from "./export-bundle";
 import { explainModelError } from "./model-errors";
+import { providerRegistry } from "./registry";
 import { leadTarget } from "./target";
 
 /** 跨天会话的 id：一个项目目录一份对话 */
@@ -104,20 +103,7 @@ async function createSession(
     throw new Error(`模型写法不对：「${config.model}」，应为 provider/model 或 provider/model#effort`);
   const reviewer = config.reviewer ? parseModelSpec(config.reviewer) : undefined;
   if (config.reviewer && !reviewer) throw new Error(`复核模型写法不对：「${config.reviewer}」`);
-  // 自定义兼容端点登记成 id 为 custom 的厂商，密钥从环境变量读（和内置预设一样的 $ENV 写法）
-  const registry = new ProviderRegistry(
-    config.custom
-      ? [
-          {
-            id: "custom",
-            name: "自定义兼容端点",
-            wireApi: config.custom.wireApi,
-            baseUrl: config.custom.baseUrl,
-            apiKeys: [`$${KEY_ENV.custom}`],
-          },
-        ]
-      : [],
-  );
+  const registry = providerRegistry(config);
   const transport = new OfficialSdkTransport({ registry });
   const router = new ModelRouter({
     registry,

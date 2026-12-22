@@ -66,6 +66,16 @@
   min-width: 0;
 }
 
+.window {
+  flex: 0 1 7em;
+}
+
+/* 思考强度这一栏不让上下文窗口挤窄：选项和标题都要读得全 */
+.fixed {
+  flex: none;
+  white-space: nowrap;
+}
+
 .grow {
   flex: 1 1 auto;
 }

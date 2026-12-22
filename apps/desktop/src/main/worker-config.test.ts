@@ -42,6 +42,23 @@ describe("workerLaunch", () => {
     });
   });
 
+  it("设置页填的上下文窗口按厂商和模型名带进配置；环境变量换了主程模型就不带主程的（#238）", () => {
+    const settings: Settings = {
+      lead: { provider: "custom", model: "m1", effort: "low", contextWindow: 8_192 },
+      reviewer: { provider: "qwen", model: "q", effort: "high", contextWindow: 131_072 },
+      custom: { wireApi: "openai-chat-completions", baseUrl: "https://gw.example/v1" },
+    };
+    expect(launch({}, settings).config.contextWindows).toEqual([
+      { provider: "custom", model: "m1", tokens: 8_192 },
+      { provider: "qwen", model: "q", tokens: 131_072 },
+    ]);
+    expect(launch({ NEXTEDA_MODEL: "openai/x" }, settings).config.contextWindows).toEqual([
+      { provider: "qwen", model: "q", tokens: 131_072 },
+    ]);
+    // 都没填：配置里没有这一项
+    expect(launch({}, DEFAULT_SETTINGS).config).not.toHaveProperty("contextWindows");
+  });
+
   it("用户打开的项目：默认只读；信任了才可写；找得到宿主才带宿主；环境变量的项目目录压过它", () => {
     const host = { bin: "D:/h.exe", pluginsDir: "D:/plugins" };
     const open = { dir: "D:/proj", trusted: false };

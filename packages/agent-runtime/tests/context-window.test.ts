@@ -157,6 +157,26 @@ describe("context windows in the model registry", () => {
     if (copy?.contextWindows) copy.contextWindows["qwen3-32k"] = 1;
     expect(registry.contextWindow("local", "qwen3-32k")).toBe(32_768);
   });
+
+  it("falls back to the provider's default window for models without an entry", () => {
+    const registry = new ProviderRegistry([
+      {
+        id: "relay",
+        name: "Relay",
+        wireApi: "openai-chat-completions",
+        baseUrl: "https://relay.example/v1",
+        contextWindows: { "big-1m": 1_000_000, broken: 0 },
+        defaultContextWindow: 32_768,
+      },
+      { id: "bad", name: "Bad", wireApi: "openai-chat-completions", defaultContextWindow: Number.NaN },
+    ]);
+    // The model's own entry wins over the provider default.
+    expect(registry.contextWindow("relay", "big-1m")).toBe(1_000_000);
+    expect(registry.contextWindow("relay", "unknown")).toBe(32_768);
+    // An unusable entry falls through to the default instead of meaning "no window".
+    expect(registry.contextWindow("relay", "broken")).toBe(32_768);
+    expect(registry.contextWindow("bad", "anything")).toBeUndefined();
+  });
 });
 
 describe("the agents fold by the routed model's window", () => {

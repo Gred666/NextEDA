@@ -3,8 +3,10 @@ import {
   type CustomWireApi,
   EFFORTS,
   type Effort,
+  MAX_CONTEXT_WINDOW,
   MAX_KEY_CHARS,
   MAX_MODEL_CHARS,
+  MIN_CONTEXT_WINDOW,
   type ModelChoice,
   PROVIDER_IDS,
   type ProviderId,
@@ -19,14 +21,22 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 
 function parseChoice(v: unknown, label: string): ModelChoice | string {
   if (!isRecord(v)) return `${label}没有填`;
-  const { provider, model, effort } = v;
+  const { provider, model, effort, contextWindow } = v;
   if (!isProvider(provider)) return `${label}的厂商不认识`;
   if (typeof model !== "string" || model.trim() === "") return `${label}的模型名是空的`;
   // 模型名里的 / 和 # 会让 provider/model#effort 的写法歧义
   if (model.length > MAX_MODEL_CHARS || /[#\s]/.test(model))
     return `${label}的模型名不能含空格或 #，也不能超过 ${MAX_MODEL_CHARS} 个字`;
   if (!isEffort(effort)) return `${label}的思考强度不对`;
-  return { provider, model: model.trim(), effort };
+  if (contextWindow === undefined) return { provider, model: model.trim(), effort };
+  if (
+    typeof contextWindow !== "number" ||
+    !Number.isInteger(contextWindow) ||
+    contextWindow < MIN_CONTEXT_WINDOW ||
+    contextWindow > MAX_CONTEXT_WINDOW
+  )
+    return `${label}的上下文窗口要是 ${MIN_CONTEXT_WINDOW} 到 ${MAX_CONTEXT_WINDOW} 之间的整数（token）`;
+  return { provider, model: model.trim(), effort, contextWindow };
 }
 
 function parseCustom(v: unknown): Settings["custom"] | string {

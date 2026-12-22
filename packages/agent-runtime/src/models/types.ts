@@ -70,6 +70,12 @@ export interface ProviderConfig {
    * history by it (60% of the window, at most 80K); a model without an entry keeps the default marks.
    */
   contextWindows?: Record<string, number>;
+  /**
+   * Window in tokens for this provider's models that have no `contextWindows` entry. For endpoints whose
+   * models are unknown (a custom relay, a local server), a conservative guess beats the 80K default marks,
+   * which a 32K model overflows before it folds (#238).
+   */
+  defaultContextWindow?: number;
   compat?: ChatCompletionsCompat;
 }
 
