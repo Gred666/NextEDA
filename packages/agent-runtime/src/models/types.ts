@@ -53,6 +53,11 @@ export interface ProviderConfig {
   allowEmptyKey?: boolean;
   headers?: Record<string, string>;
   models?: string[];
+  /**
+   * Context window in tokens by model id, as the vendor or the user states it. The agents fold their
+   * history by it (60% of the window, at most 80K); a model without an entry keeps the default marks.
+   */
+  contextWindows?: Record<string, number>;
   compat?: ChatCompletionsCompat;
 }
 

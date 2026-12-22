@@ -14,6 +14,12 @@ export interface CompactionOptions {
   lowWaterTokens?: number;
   /** Trailing messages that are never folded (default 4). */
   keepRecentMessages?: number;
+  /**
+   * The model's context window in tokens. Without a mark set above, the high mark becomes the smaller of
+   * 80K and 60% of the window and the low mark 3/8 of the high mark, so a 4K or 32K model is folded
+   * before it overflows (#238). The handoff note shrinks with the low mark so it fits too.
+   */
+  contextWindowTokens?: number;
 }
 
 export interface CompactionResult {
@@ -27,6 +33,10 @@ export interface CompactionResult {
 export const HANDOFF_MARKER = "[NextEDA handoff]";
 export const DEFAULT_HIGH_WATER_TOKENS = 80_000;
 export const DEFAULT_LOW_WATER_TOKENS = 30_000;
+/** Share of the context window the high mark may take; the rest is room for the turns before a fold. */
+const WINDOW_HIGH_SHARE = 0.6;
+/** Low mark as a share of the high mark when it comes from the window (80K -> 30K, as the defaults). */
+const WINDOW_LOW_SHARE = 3 / 8;
 const DEFAULT_KEEP_RECENT_MESSAGES = 4;
 
 /** UTF-8 bytes per token for a mix of JSON, code and CJK; erring low overestimates, which folds early. */
@@ -42,6 +52,8 @@ const ERROR_ITEM_MAX_CHARS = 240;
 const MAX_OPEN_ERRORS = 10;
 const OUTPUT_ITEM_MAX_CHARS = 200;
 const MAX_SAVED_OUTPUTS = 40;
+/** A typical handoff note at the default budgets, counted when choosing where to cut. */
+const HANDOFF_ALLOWANCE_TOKENS = 1_500;
 
 const SECTION_USER = "User requests";
 const SECTION_REPLIES = "Assistant conclusions";
@@ -125,18 +137,21 @@ export function compactHistory(
     foldedMessages: 0,
     history: [...history],
   };
-  const high = positiveInt(options.highWaterTokens, DEFAULT_HIGH_WATER_TOKENS);
-  const low = Math.min(positiveInt(options.lowWaterTokens, DEFAULT_LOW_WATER_TOKENS), Math.floor(high / 2));
+  const { highWaterTokens: high, lowWaterTokens: low } = resolveWaterMarks(options);
   const keepRecent = Math.max(2, positiveInt(options.keepRecentMessages, DEFAULT_KEEP_RECENT_MESSAGES));
   if (before < high) return unchanged;
 
-  const cut = chooseCut(system, tools, history, low, keepRecent);
+  // Only a known window shrinks the note: marks set by hand keep the full note, as before.
+  const budget = handoffBudget(
+    positiveNumber(options.contextWindowTokens) === undefined ? DEFAULT_LOW_WATER_TOKENS : low,
+  );
+  const cut = chooseCut(system, tools, history, low, keepRecent, budget.allowanceTokens);
   if (cut === null) return unchanged;
 
   const previous = parseHandoff(history[0]);
   const rest = previous ? withoutHandoff(history[0] as NeutralMessage) : null;
   const folded = previous ? [...(rest ? [rest] : []), ...history.slice(1, cut)] : history.slice(0, cut);
-  const handoff = renderHandoff(foldInto(previous, folded));
+  const handoff = renderHandoff(foldInto(previous, folded, budget), budget);
 
   // The retained messages carry the pre-fold token counts, which no longer describe this context.
   const kept = history.slice(cut).map((msg) => {
@@ -159,6 +174,55 @@ export function compactHistory(
 }
 
 /**
+ * The fold marks for these options. Marks the caller set win; otherwise they come from the context
+ * window when it is known, and from the 80K / 30K defaults when it is not. The low mark always stays
+ * at or under half the high mark.
+ */
+export function resolveWaterMarks(options: CompactionOptions = {}): {
+  highWaterTokens: number;
+  lowWaterTokens: number;
+} {
+  const window = positiveNumber(options.contextWindowTokens);
+  const fromWindow =
+    window === undefined
+      ? undefined
+      : Math.floor(Math.min(DEFAULT_HIGH_WATER_TOKENS, window * WINDOW_HIGH_SHARE));
+  const high = positiveInt(options.highWaterTokens, fromWindow ?? DEFAULT_HIGH_WATER_TOKENS);
+  const defaultLow = window === undefined ? DEFAULT_LOW_WATER_TOKENS : Math.floor(high * WINDOW_LOW_SHARE);
+  const low = Math.min(positiveInt(options.lowWaterTokens, defaultLow), Math.floor(high / 2));
+  return { highWaterTokens: high, lowWaterTokens: Math.max(1, low) };
+}
+
+/** Character budgets of the handoff note, scaled down with the low mark of a small window (full at 30K). */
+interface HandoffBudget {
+  userItem: number;
+  userSection: number;
+  replyItem: number;
+  replySection: number;
+  errorItem: number;
+  maxErrors: number;
+  outputItem: number;
+  maxOutputs: number;
+  allowanceTokens: number;
+}
+
+function handoffBudget(low: number): HandoffBudget {
+  const scale = Math.min(1, low / DEFAULT_LOW_WATER_TOKENS);
+  const chars = (full: number, floor: number) => Math.max(floor, Math.floor(full * scale));
+  return {
+    userItem: chars(USER_ITEM_MAX_CHARS, 80),
+    userSection: chars(USER_SECTION_MAX_CHARS, 160),
+    replyItem: chars(REPLY_ITEM_MAX_CHARS, 40),
+    replySection: chars(REPLY_SECTION_MAX_CHARS, 80),
+    errorItem: chars(ERROR_ITEM_MAX_CHARS, 40),
+    maxErrors: Math.max(1, Math.floor(MAX_OPEN_ERRORS * scale)),
+    outputItem: chars(OUTPUT_ITEM_MAX_CHARS, 40),
+    maxOutputs: Math.max(1, Math.floor(MAX_SAVED_OUTPUTS * scale)),
+    allowanceTokens: Math.max(60, Math.floor(HANDOFF_ALLOWANCE_TOKENS * scale)),
+  };
+}
+
+/**
  * A fold may start the kept part at an assistant message or at a user turn that carries no tool
  * result, so no tool_call is ever separated from its tool_result. The earliest cut whose remainder
  * fits under the low mark keeps the most context.
@@ -169,6 +233,7 @@ function chooseCut(
   history: readonly NeutralMessage[],
   low: number,
   keepRecent: number,
+  handoffAllowance: number,
 ): number | null {
   const candidates: number[] = [];
   for (let i = 1; i <= history.length - keepRecent; i++) {
@@ -182,7 +247,6 @@ function chooseCut(
     suffixTokens[i] = (suffixTokens[i + 1] as number) + estimateMessageTokens(history[i] as NeutralMessage);
   }
   // The handoff note itself is bounded by its section budgets; count a typical size for the target.
-  const handoffAllowance = 1_500;
   for (const i of candidates) {
     if (fixed + handoffAllowance + (suffixTokens[i] as number) <= low) return i;
   }
@@ -201,7 +265,11 @@ function emptyState(): HandoffState {
   return { folds: 0, messages: 0, sections: new Map(), toolCounts: new Map(), errors: new Map() };
 }
 
-function foldInto(previous: HandoffState | null, folded: readonly NeutralMessage[]): HandoffState {
+function foldInto(
+  previous: HandoffState | null,
+  folded: readonly NeutralMessage[],
+  budget: HandoffBudget,
+): HandoffState {
   const state = previous ?? emptyState();
   state.folds += 1;
   state.messages += folded.length;
@@ -216,7 +284,7 @@ function foldInto(previous: HandoffState | null, folded: readonly NeutralMessage
         .map((b) => b.text.trim())
         .filter(Boolean)
         .join("\n");
-      if (text) users.push(clip(text, USER_ITEM_MAX_CHARS));
+      if (text) users.push(clip(text, budget.userItem));
       for (const block of msg.blocks) {
         if (block.type !== "tool_result") continue;
         const resultText = block.blocks
@@ -224,15 +292,14 @@ function foldInto(previous: HandoffState | null, folded: readonly NeutralMessage
           .map((b) => b.text)
           .join("\n");
         if (block.is_error) {
-          state.errors.set(block.name, clip(resultText, ERROR_ITEM_MAX_CHARS));
+          state.errors.set(block.name, clip(resultText, budget.errorItem));
         } else {
           state.errors.delete(block.name);
         }
         const spill = /\[tool_output_spilled\][^\n]*?id: (\S+)\nStructure: ([^\n]*)/.exec(resultText);
         if (spill) {
           const item = `${spill[1]} (${block.name}): ${spill[2]}`;
-          if (!outputs.some((o) => o.startsWith(`${spill[1]} `)))
-            outputs.push(clip(item, OUTPUT_ITEM_MAX_CHARS));
+          if (!outputs.some((o) => o.startsWith(`${spill[1]} `))) outputs.push(clip(item, budget.outputItem));
         }
       }
     } else {
@@ -249,13 +316,13 @@ function foldInto(previous: HandoffState | null, folded: readonly NeutralMessage
           .map((b) => b.text.trim())
           .filter(Boolean)
           .join("\n");
-        if (text) replies.push(clip(text, REPLY_ITEM_MAX_CHARS));
+        if (text) replies.push(clip(text, budget.replyItem));
       }
     }
   }
-  state.sections.set(SECTION_USER, trimSection(users, USER_SECTION_MAX_CHARS, true));
-  state.sections.set(SECTION_REPLIES, trimSection(replies, REPLY_SECTION_MAX_CHARS, false));
-  state.sections.set(SECTION_OUTPUTS, trimByCount(outputs, MAX_SAVED_OUTPUTS));
+  state.sections.set(SECTION_USER, trimSection(users, budget.userSection, true));
+  state.sections.set(SECTION_REPLIES, trimSection(replies, budget.replySection, false));
+  state.sections.set(SECTION_OUTPUTS, trimByCount(outputs, budget.maxOutputs));
   return state;
 }
 
@@ -294,7 +361,7 @@ function trimByCount(items: string[], max: number): string[] {
   return [...(dropped > 0 ? [`(${dropped} older items dropped)`] : []), ...real];
 }
 
-function renderHandoff(state: HandoffState): string {
+function renderHandoff(state: HandoffState, budget: HandoffBudget): string {
   const lines = [
     `${HANDOFF_MARKER} Earlier messages were folded into this note (fold ${state.folds}, ${state.messages} messages in total). The messages after it are verbatim and newer.`,
   ];
@@ -302,7 +369,7 @@ function renderHandoff(state: HandoffState): string {
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([name, n]) => `${name} x${n}`);
   const errorLines = [...state.errors.entries()]
-    .slice(-MAX_OPEN_ERRORS)
+    .slice(-budget.maxErrors)
     .map(([name, text]) => `${name}: ${text}`);
   const bySection: Record<string, string[]> = {
     [SECTION_USER]: state.sections.get(SECTION_USER) ?? [],
@@ -375,6 +442,10 @@ function hasToolResult(msg: NeutralMessage): boolean {
 
 function clip(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
+
+function positiveNumber(raw: number | undefined): number | undefined {
+  return typeof raw === "number" && Number.isFinite(raw) && raw >= 1 ? raw : undefined;
 }
 
 function positiveInt(raw: number | undefined, fallback: number): number {
