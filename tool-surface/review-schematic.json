@@ -76,7 +76,7 @@
     {
       "name": "schreview_run",
       "title": "Schematic review (offline netlist)",
-      "description": "Review a schematic offline from its JLCEDA .enet netlist with the official easyeda-schematic-review rules. Paths must be absolute and inside what the host lets this plugin read (the project, normally a host workcopy). mode quick (default) runs the deterministic rules only and writes findings.final.json, report.json, report.html and lint.json into the host run directory; it returns finding counts per severity, skipped rules and the first P0/P1 findings. mode standard or strict also writes review packets (packets/<fileKey>.json) and stops: read each packet, then call schreview_merge with this runId and your findings. The host links the written files. A passing rule does not mean the board works.",
+      "description": "Review a schematic offline from its JLCEDA .enet netlist with the official easyeda-schematic-review rules. Paths must be absolute and inside what the host lets this plugin read (the project, normally a host workcopy). mode rules (default) runs every deterministic rule of the standard set without a model and writes findings.final.json, report.json, report.html and lint.json into the host run directory; it returns finding counts per severity, the first P0/P1 findings, skippedRules (rules that lacked an input such as the BOM or DRC) and rulesNotRun (rules this mode leaves out). mode quick is a small subset of the rules (rulesNotRun lists the rest), for a first look only. mode standard or strict runs the rules, returns their first P0/P1 findings at once, writes review packets (packets/<fileKey>.json) and stops: read each packet, then call schreview_merge with this runId and your findings. The host links the written files. A passing rule does not mean the board works.",
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
@@ -103,8 +103,9 @@
             "type": "string"
           },
           "mode": {
-            "description": "quick: rules only (default). standard / strict: rules plus review packets for a model; finish with schreview_merge.",
+            "description": "rules (default): all standard rules, no model. quick: a subset of the rules. standard / strict: rules plus review packets for a model; finish with schreview_merge.",
             "enum": [
+              "rules",
               "quick",
               "standard",
               "strict"

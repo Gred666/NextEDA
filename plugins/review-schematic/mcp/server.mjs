@@ -11,6 +11,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { format } from 'node:util';
+import { engineMode, rulesNotRun } from './rules.mjs';
 
 export const RUN_DIR_META_KEY = 'io.nexteda/runDir';
 /** Written into every run directory this server fills; a later call continues only from a run that has it. */
@@ -18,6 +19,7 @@ export const RUN_RECORD = 'nexteda-run.json';
 /** The host's run id (crates/host/src/runs.rs `new_run_id`): 13 digits of milliseconds, '-', 8 hex digits. */
 export const RUN_ID_PATTERN = /^[0-9]{13}-[0-9a-f]{8}$/;
 const AI_MODES = ['standard', 'strict'];
+const MODES = ['rules', 'quick', ...AI_MODES];
 const PROTOCOL_VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'];
 const TOP_FINDINGS = 10;
 const PASS_NOTICE =
@@ -51,9 +53,10 @@ export const TOOLS = [
     description:
       'Review a schematic offline from its JLCEDA .enet netlist with the official easyeda-schematic-review rules. ' +
       'Paths must be absolute and inside what the host lets this plugin read (the project, normally a host workcopy). ' +
-      'mode quick (default) runs the deterministic rules only and writes findings.final.json, report.json, report.html and lint.json into the host run directory; ' +
-      'it returns finding counts per severity, skipped rules and the first P0/P1 findings. ' +
-      'mode standard or strict also writes review packets (packets/<fileKey>.json) and stops: read each packet, then call schreview_merge with this runId and your findings. ' +
+      'mode rules (default) runs every deterministic rule of the standard set without a model and writes findings.final.json, report.json, report.html and lint.json into the host run directory; ' +
+      'it returns finding counts per severity, the first P0/P1 findings, skippedRules (rules that lacked an input such as the BOM or DRC) and rulesNotRun (rules this mode leaves out). ' +
+      'mode quick is a small subset of the rules (rulesNotRun lists the rest), for a first look only. ' +
+      'mode standard or strict runs the rules, returns their first P0/P1 findings at once, writes review packets (packets/<fileKey>.json) and stops: read each packet, then call schreview_merge with this runId and your findings. ' +
       'The host links the written files. A passing rule does not mean the board works.',
     inputSchema: {
       type: 'object',
@@ -66,8 +69,8 @@ export const TOOLS = [
         lang: { type: 'string', enum: ['zh', 'en'], description: 'Report language (default zh).' },
         mode: {
           type: 'string',
-          enum: ['quick', 'standard', 'strict'],
-          description: 'quick: rules only (default). standard / strict: rules plus review packets for a model; finish with schreview_merge.',
+          enum: MODES,
+          description: 'rules (default): all standard rules, no model. quick: a subset of the rules. standard / strict: rules plus review packets for a model; finish with schreview_merge.',
         },
       },
       additionalProperties: false,
@@ -160,12 +163,9 @@ function writeRunRecord(runDir, record) {
   fs.writeFileSync(path.join(runDir, RUN_RECORD), `${JSON.stringify({ schema: 1, ...engineIdentity(), ...record }, null, 2)}\n`);
 }
 
-/** Counts, top P0/P1 findings and files of a finished run directory. */
-function summarize(runDir, exitCode) {
-  const final = JSON.parse(fs.readFileSync(path.join(runDir, 'findings.final.json'), 'utf8'));
-  const counts = { P0: 0, P1: 0, P2: 0, P3: 0 };
-  for (const f of final.findings) counts[f.severity] = (counts[f.severity] || 0) + 1;
-  const top = final.findings
+/** The first P0/P1 findings, in the engine's order, in the shape the tools return. */
+function topFindings(findings) {
+  return findings
     .filter(f => f.severity === 'P0' || f.severity === 'P1')
     .slice(0, TOP_FINDINGS)
     .map(f => ({
@@ -180,14 +180,23 @@ function summarize(runDir, exitCode) {
       designators: f.location?.designators ?? [],
       nets: f.location?.nets ?? [],
     }));
+}
+
+/** Counts, top P0/P1 findings and files of a finished run directory. */
+function summarize(runDir, exitCode, mode) {
+  const final = JSON.parse(fs.readFileSync(path.join(runDir, 'findings.final.json'), 'utf8'));
+  const counts = { P0: 0, P1: 0, P2: 0, P3: 0 };
+  for (const f of final.findings) counts[f.severity] = (counts[f.severity] || 0) + 1;
+  const top = topFindings(final.findings);
   return {
     engineVersion: final.skillVersion,
-    mode: final.mode,
+    mode: mode ?? final.mode,
     stats: final.stats,
     counts,
     findings: final.findings.length,
     openQuestions: final.openQuestions.length,
     skippedRules: final.coverage?.skippedRules ?? [],
+    ...(mode ? { rulesNotRun: rulesNotRun(mode) } : {}),
     warnings: final.warnings ?? [],
     top,
     exitCode,
@@ -201,10 +210,11 @@ async function schreviewRun(args, meta) {
   rejectUnknown(TOOLS[0], args);
   const netlist = inputFile(args, 'netlist');
   if (!netlist) throw new ToolError('netlist is required');
-  const mode = args.mode ?? 'quick';
-  if (!['quick', ...AI_MODES].includes(mode)) throw new ToolError('mode must be quick, standard or strict');
+  const mode = args.mode ?? 'rules';
+  if (!MODES.includes(mode)) throw new ToolError('mode must be rules, quick, standard or strict');
   const runDir = runDirOf(meta);
-  const argv = ['--netlist', netlist, '--mode', mode, '--out', runDir];
+  const argv = ['--netlist', netlist, '--mode', engineMode(mode), '--out', runDir];
+  if (mode === 'rules') argv.push('--no-ai');
   for (const key of ['bom', 'drc']) {
     const file = inputFile(args, key);
     if (file) argv.push(`--${key}`, file);
@@ -216,9 +226,9 @@ async function schreviewRun(args, meta) {
     argv.push(`--${key}`, args[key]);
   }
   const exitCode = await commandRun(normalizeOpts(argv), createLogger());
-  if (mode === 'quick') {
+  if (!AI_MODES.includes(mode)) {
     writeRunRecord(runDir, { mode, status: 'done' });
-    return summarize(runDir, exitCode);
+    return summarize(runDir, exitCode, mode);
   }
   writeRunRecord(runDir, { mode, status: 'awaiting_ai' });
   const manifest = JSON.parse(fs.readFileSync(path.join(runDir, 'packets', 'manifest.json'), 'utf8'));
@@ -231,6 +241,10 @@ async function schreviewRun(args, meta) {
     status: 'awaiting_ai',
     runId: path.basename(runDir),
     ruleCounts: counts,
+    // What the rules found is already certain: shown now, not only after the model's merge (which may never come).
+    ruleTop: topFindings(lint.findings ?? []),
+    skippedRules: lint.coverage?.skippedRules ?? [],
+    rulesNotRun: rulesNotRun(mode),
     packets: manifest.packets.map(p => ({
       fileKey: p.fileKey,
       packetId: p.packet_id,
@@ -348,7 +362,7 @@ async function schreviewMerge(args, meta) {
   writeRunRecord(runDir, { mode: previous.record.mode, status: 'done', previousRunId: args.previousRunId });
   const final = JSON.parse(fs.readFileSync(path.join(runDir, 'findings.final.json'), 'utf8'));
   return {
-    ...summarize(runDir, exitCode),
+    ...summarize(runDir, exitCode, previous.record.mode),
     previousRunId: args.previousRunId,
     aiAccepted: final.findings.filter(f => f.source === 'ai').length,
     aiRejected: final.coverage?.aiRejected ?? [],

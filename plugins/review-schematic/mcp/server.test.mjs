@@ -8,6 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { RULE_SETS, rulesNotRun } from './rules.mjs';
+import { comp, netlist } from '../tests/helpers.mjs';
 
 const ROOT = fs.realpathSync.native(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
 const FIXTURE = path.join(ROOT, 'tests', 'fixtures', 'projects', 'ne555.enet');
@@ -138,8 +140,9 @@ test('reviews a project netlist and writes only into the host run directory', op
     const result = await server.call({ netlist: path.join(box.project, 'design.enet') }, runDir);
     assert.notEqual(result.isError, true, JSON.stringify(result));
     const out = result.structuredContent;
-    assert.equal(out.mode, 'quick');
+    assert.equal(out.mode, 'rules');
     assert.equal(out.stats.components, 5);
+    assert.deepEqual(out.rulesNotRun.ruleIds, ['R025', 'R027', 'R028', 'R044', 'R045', 'R053', 'R055', 'R060']);
     assert.equal(out.counts.P0 + out.counts.P1 + out.counts.P2 + out.counts.P3, out.findings);
     assert.deepEqual(out.skippedRules.map(r => r.ruleId).sort(), ['R005', 'R026']);
     assert.equal(out.pathsRelativeToRunDir, true);
@@ -212,6 +215,53 @@ async function awaitingRun(server, box) {
   assert.notEqual(result.isError, true, JSON.stringify(result));
   return { ...run, out: result.structuredContent };
 }
+
+// A USB-C sink with nothing on CC1/CC2 (the recall sample for R048, which quick mode does not run).
+const NO_CC = netlist({
+  usb: comp('usb', 'USB1', {}, [['A5', 'CC1', 'CC1'], ['B5', 'CC2', 'CC2'], ['A9', 'VBUS', '+5V']]),
+  sink: comp('v', 'U3', {}, [['1', 'VBUS', '+5V']]),
+});
+
+test('the default mode runs every standard rule without a model; quick says which rules it left out', options, async () => {
+  const box = sandbox();
+  fs.writeFileSync(path.join(box.project, 'no-cc.enet'), JSON.stringify(NO_CC));
+  const server = startServer(box);
+  try {
+    const call = async args => {
+      const result = await server.call({ netlist: path.join(box.project, 'no-cc.enet'), ...args }, hostRun(box).dir);
+      assert.notEqual(result.isError, true, JSON.stringify(result));
+      return result.structuredContent;
+    };
+    const byDefault = await call({});
+    assert.equal(byDefault.mode, 'rules');
+    assert.deepEqual(byDefault.top.filter(f => f.ruleId === 'R048').map(f => f.severity), ['P1', 'P1']);
+    assert.ok(!byDefault.rulesNotRun.ruleIds.includes('R048'));
+
+    const quick = await call({ mode: 'quick' });
+    assert.equal(quick.mode, 'quick');
+    assert.equal(quick.top.filter(f => f.ruleId === 'R048').length, 0);
+    assert.ok(quick.rulesNotRun.ruleIds.includes('R048'), JSON.stringify(quick.rulesNotRun));
+    // Left out by the mode is not the same as skipped for a missing input
+    assert.ok(!quick.skippedRules.some(r => r.ruleId === 'R048'));
+
+    // Before the model answers, a standard run already shows what the rules found
+    const standard = await call({ mode: 'standard' });
+    assert.equal(standard.status, 'awaiting_ai');
+    assert.deepEqual(standard.ruleTop.filter(f => f.ruleId === 'R048').map(f => f.severity), ['P1', 'P1']);
+    assert.deepEqual(standard.rulesNotRun.ruleIds, rulesNotRun('standard').ruleIds);
+  } finally {
+    await server.close();
+  }
+});
+
+test('the rule lists the server reports match the ones the engine enables', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'scripts', 'lint.mjs'), 'utf8');
+  const block = source.slice(source.indexOf("const enabled = mode === 'quick'"), source.indexOf('// R001 single-pin nets.'));
+  const sets = [...block.matchAll(/new Set\(\[([^\]]*)\]\)/g)].map(m => [...m[1].matchAll(/'(R\d{3})'/g)].map(x => x[1]));
+  assert.equal(sets.length, 3);
+  assert.deepEqual([RULE_SETS.quick, RULE_SETS.strict, RULE_SETS.standard], sets);
+  assert.deepEqual(rulesNotRun('strict').ruleIds, []);
+});
 
 test('standard mode stops at the packets, and merge continues in a fresh run by copying the earlier one', options, async () => {
   const box = sandbox();
