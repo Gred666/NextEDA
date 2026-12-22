@@ -78,6 +78,14 @@ export interface HostToolResult {
   structuredContent?: Record<string, unknown>;
   /** Present only when the result carried `resource_link` blocks. */
   resourceLinks?: HostResourceLink[];
+  /** `image` content blocks, base64 as the host sent them. Present only when there were any. */
+  images?: HostImage[];
+}
+
+export interface HostImage {
+  mimeType: string;
+  /** Base64 of the image bytes. */
+  data: string;
 }
 
 /** What `resources/read` returned for one URI: text or a base64 blob, with its MIME type. */
@@ -269,6 +277,11 @@ export class StdioMcpClient implements HostMcpGateway {
         },
       ];
     });
+    const images = content.flatMap((item): HostImage[] => {
+      const img = item as { type?: unknown; data?: unknown; mimeType?: unknown };
+      if (img.type !== "image" || typeof img.data !== "string" || typeof img.mimeType !== "string") return [];
+      return [{ mimeType: img.mimeType, data: img.data }];
+    });
     const structured =
       result.structuredContent &&
       typeof result.structuredContent === "object" &&
@@ -280,6 +293,7 @@ export class StdioMcpClient implements HostMcpGateway {
       text,
       structuredContent: structured,
       ...(resourceLinks.length > 0 ? { resourceLinks } : {}),
+      ...(images.length > 0 ? { images } : {}),
     };
   }
 

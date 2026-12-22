@@ -1,6 +1,8 @@
 import type { ProviderConfig } from "./types.js";
 
 const LOCAL_GATEWAY_PLACEHOLDER_KEY = "nexteda-local-gateway";
+/** DeepSeek models that take images; `deepseek-v4-pro` and the rest are text only. */
+const DEEPSEEK_IMAGE_MODELS = ["deepseek-flash", "deepseek-v4-flash"];
 
 /**
  * Built-in provider presets decoupled from wire protocols (inspired by Pi & OpenCode).
@@ -33,6 +35,8 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
     // `reasoning_effort` accepts low/high/max and the server maps medium to high.
     baseUrl: "https://api.deepseek.com",
     apiKeys: ["$DEEPSEEK_API_KEY"],
+    // https://api-docs.deepseek.com/guides/vision (checked 2026-12-22): only Flash takes images.
+    imageInputModels: DEEPSEEK_IMAGE_MODELS,
     compat: {
       reasoningField: "reasoning_content",
       replayReasoning: true,
@@ -45,6 +49,7 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
     wireApi: "anthropic-messages",
     baseUrl: "https://api.deepseek.com/anthropic",
     apiKeys: ["$DEEPSEEK_API_KEY"],
+    imageInputModels: DEEPSEEK_IMAGE_MODELS,
   },
   {
     id: "qwen",
@@ -161,6 +166,12 @@ export class ProviderRegistry {
     return found ? cloneProvider(found) : undefined;
   }
 
+  /** False only when the provider lists the models that take images and this one is not among them. */
+  acceptsImages(provider: string, model: string): boolean {
+    const prefixes = this.providers.get(provider)?.imageInputModels;
+    return prefixes === undefined || prefixes.some((prefix) => model.startsWith(prefix));
+  }
+
   list(): ProviderConfig[] {
     return Array.from(this.providers.values(), cloneProvider);
   }
@@ -254,6 +265,7 @@ function cloneProvider(config: ProviderConfig): ProviderConfig {
     headers: config.headers ? { ...config.headers } : undefined,
     models: config.models ? [...config.models] : undefined,
     contextWindows: config.contextWindows ? { ...config.contextWindows } : undefined,
+    imageInputModels: config.imageInputModels ? [...config.imageInputModels] : undefined,
     compat: config.compat
       ? {
           ...config.compat,

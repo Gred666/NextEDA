@@ -53,6 +53,12 @@ export interface ProviderConfig {
   name: string;
   wireApi: WireApi;
   baseUrl?: string;
+  /**
+   * Model-name prefixes that take image input. When set, images in a request to any other model of
+   * this provider are replaced with a text note saying so (and reported through `onImagesWithheld`);
+   * when unset, every model is assumed to take images.
+   */
+  imageInputModels?: string[];
   /** One or more literal keys or "$ENV_VAR" references rotated on rate-limit retries. */
   apiKeys?: string[];
   /** Local gateways (Magpie / OrcaRouter Lite / Ollama) may work without a real cloud key. */
@@ -173,4 +179,12 @@ export interface ModelTurnInput {
   history: NeutralMessage[];
   signal?: AbortSignal;
   onDelta?: (delta: StreamDelta) => void;
+  /** Called when the target model takes no image input and `count` images were replaced with a note. */
+  onImagesWithheld?: (info: ImagesWithheld) => void;
+}
+
+export interface ImagesWithheld {
+  provider: string;
+  model: string;
+  count: number;
 }

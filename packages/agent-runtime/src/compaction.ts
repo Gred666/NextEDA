@@ -1,3 +1,4 @@
+import { replaceInspectedImages } from "./images.js";
 import type { NeutralMessage, ToolSpec, UserBlock } from "./models/types.js";
 
 /**
@@ -166,7 +167,9 @@ export function compactHistory(
   const handoff = renderHandoff(foldInto(previous, folded, budget), budget);
 
   // The retained messages carry the pre-fold token counts, which no longer describe this context.
-  const kept = history.slice(cut).map((msg) => {
+  // Images the model has already answered become a note naming their file; this happens only here,
+  // at a fold, so the prefix below the high mark never changes.
+  const kept = replaceInspectedImages(history.slice(cut)).map((msg) => {
     if (msg.role !== "assistant" || !msg.usage) return msg;
     const { usage: _stale, ...withoutUsage } = msg;
     return withoutUsage;

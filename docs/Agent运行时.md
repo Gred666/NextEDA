@@ -254,3 +254,14 @@ pnpm -C packages/agent-runtime test
 - 没有包时系统提示不出现这一节。
 
 验证：`tests/pack-catalog.test.ts` 8 项（排序与筛选、列表顺序不同字节相同而内容变了字节就变、没包/宿主失败/卡住返回空、单文件读失败、条数与字符上限、把包文字当数据、主程请求里前缀四次请求逐字节相同且会话记录里有真实的 `pack_read` 及包文件原文）；桌面端 e2e（`e2e/host.spec.ts`，真实宿主二进制）：系统提示含目录且不含正文、每个请求的系统提示相同、`.nexteda/sessions/desktop.jsonl` 里有对 `skills/03-i2c-and-sensors.md` 的 `pack_read` 和原文。变异对照：去掉排序、去掉不可见字符清洗、去掉条数/字符上限、去掉 Worker 里的 `skillsMarkdown` 传入，各自对应的测试失败。**未验证**：真实模型是否按目录主动去读（e2e 的网关是脚本化的，只证明路径通了）；这一条留给用例 1 的真模型实跑。
+
+**MCP 图片块与会话里的图片**（#313，2026-12-22）
+
+- **透传**：`StdioMcpClient.callTool` 把 MCP 的 `image` 内容块收进 `HostToolResult.images`（`mimeType` 与 base64），原先这些块被静默丢掉。主程与子 Agent 的宿主工具结果在文字后面接上对应的 `image` 块，四条线路的编码器本来就会把工具结果里的图片发出去。单张解码后超过 5 MiB（Anthropic 的单图上限，`MAX_TOOL_IMAGE_BYTES`）的不附图，换成一句「image not attached: …MiB is over the 5.0 MiB limit」。
+- **不收图的模型**：`ProviderConfig.imageInputModels` 列出收图的模型名前缀；列了而当前模型不在其中时，请求里的每张图都换成「[image not sent: model … takes no image input (image/png, sha256 …)]」，并经 `ModelTurnInput.onImagesWithheld` 发出 `images_withheld` 事件（角色、厂商、模型、张数），模型和看板都知道图没发出去，不会悄悄丢掉。没列的厂商当作都收图。内置 `deepseek` 与 `deepseek-anthropic` 只列 `deepseek-flash`、`deepseek-v4-flash`（[DeepSeek 看图文档](https://api-docs.deepseek.com/guides/vision)，2026-12-22 读：只写了 Flash 收图），所以 `deepseek-v4-pro` 走这条。换法放在传输层：路由换到备用模型时按实际发出的那个模型判断。
+- **会话文件**：`JsonlSessionStore` 写记录时把图片字节写到 `<项目>/.nexteda/images/<sha256>.<扩展名>`（同一张只写一次；先写临时文件再改名，写到一半被打断不会在正式文件名下留半截，已有文件的字节对不上哈希就重写），记录里只留 `media_type`、`sha256`、`path`，不再有 base64；读回时按哈希**重建**文件名（不信记录里的 `path`），读出后再核一次 SHA-256，文件缺失、被改、目录是符号链接都换成「[image unavailable: …]」，会话照常续上。旧会话里内联的 base64 原样读回。
+- **折叠**：只有越过高水位折叠时，保留下来的消息里**模型已经回过话的图**（后面跟着助手消息）才换成「[inspected image: .nexteda/images/<sha256>.png]」；最新一轮用户消息里还没看过的图保留。高水位以下历史照旧只追加，前缀不变。
+
+验证：新增 `tests/mcp-images.test.ts` 12 项：真实 stdio MCP 服务端返回两张图与文字；图经宿主工具结果到达模型请求、会话文件里没有 base64 而 `.nexteda/images/` 里是原字节、重启续接读回原图；超限图换成说明；同一张图写一次、压缩记录也外置、写坏的文件下次保存时重写；文件被改、缺失、记录里的 `path` 被改成项目里别的文件时都只给说明；旧会话内联图照常读；`deepseek-v4-pro` 的请求里没有图、有说明、发出事件（直接调用与经路由器各一），`deepseek-flash` 照常带图；登记表按厂商判断；高水位以下图片不动，折叠后看过的图变占位、没看过的保留。变异对照 13 项全部被杀：客户端丢图、主程丢图、不限大小、会话记录留 base64、压缩记录留 base64、不核哈希、信记录里的路径、不替换不收图模型的图、不发事件、路由器丢回调、折叠不换占位、连没看过的也换、DeepSeek 名单放宽到所有模型。
+
+没做：宿主与插件这一侧「工具优先返回文件路径与尺寸，模型按需加载」（现有插件把渲染图作为 `resource_link` 返回，运行时不会自动读进来给模型）；桌面端还没显示 `images_withheld`；`.nexteda/images/` 的清理；只读或不可信项目照旧不写会话（`sessionStore` 在那里本来就不写）。用户直接贴进来的图同样走「不收图的模型」那条，但桌面端现在没有贴图入口。

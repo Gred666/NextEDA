@@ -31,12 +31,14 @@ export {
   execProjectCommand,
   resolveContainedCwd,
 } from "./exec.js";
+export { imageRelativePath, MAX_TOOL_IMAGE_BYTES } from "./images.js";
 export {
   HOST_CONFIRMATION_TIMEOUT_MS,
   type HostCallOptions,
   type HostConfirmationContext,
   type HostConfirmationHandler,
   type HostConfirmationRequest,
+  type HostImage,
   type HostMcpGateway,
   type HostResourceContents,
   type HostResourceLink,
@@ -81,6 +83,7 @@ export type {
   BuiltinProvider,
   ChatCompletionsCompat,
   ImageBlock,
+  ImagesWithheld,
   ModelTurnInput,
   NeutralMessage,
   PromptCacheTtl,
