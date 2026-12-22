@@ -80,4 +80,7 @@ test('with the PDF: both tools are asked for the listed pages only, and no crops
   const [table] = await checkDatasheets(fake({ TESTDOC: pdf }, tool => (tool === 'datasheet_extract' ? { structuredContent: { facts: [ROW[0], cell(3, '900', 'unverified'), ROW[2]] } } : good(tool))), WANT);
   assert.equal(table.status, 'unverified');
   assert.ok(table.reason);
+  const [wrong] = await checkDatasheets(fake({ TESTDOC: pdf }, tool => (tool === 'datasheet_extract' ? { structuredContent: { facts: [ROW[0], cell(3, '800'), ROW[2]] } } : good(tool))), WANT);
+  assert.equal(wrong.status, 'fail');
+  assert.match(wrong.actual, /应为「900」，抽到「800」/);
 });
