@@ -110,11 +110,13 @@ function filesContaining(root: string, needle: string): string[] {
 
 test("填密钥、选模型、发一轮；密钥加密保存，哪里都搜不到明文，重开应用还在", async () => {
   const { app, page } = await launch();
-  await expect(pane(page).getByRole("status").first()).toHaveText("助手就绪");
+  // 这时一家的密钥都没填：助手进程起来了但回答不了，状态说实话
+  await expect(pane(page).getByRole("status").first()).toHaveText("还不能回答：没填密钥");
   await shot(page, "settings-none");
   await fillSettings(page, KEY);
   await shot(page, "settings-dialog");
   await saveAndWaitForRestart(app, page); // Worker 用新设置重启了
+  await expect(pane(page).getByRole("status").first()).toHaveText("助手就绪");
 
   await page.getByRole("textbox", { name: "给 NextEDA 的话" }).fill("你好");
   await page.keyboard.press("Enter");
