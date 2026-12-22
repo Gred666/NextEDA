@@ -9,7 +9,8 @@
 //   - Auto-discovered bare-name `process` plugin executables from `<target-dir>` (e.g. `nexteda-eda-jlceda.exe`)
 //   - Whitelist-staged `plugins/<dir>/` (strictly `nexteda-plugin.json` + `manifest.files`, no symlinks/`..`)
 //   - Optional minimal batch `ngspice-47` runtime under `ngspice/` (preserving `COPYING`, excluding CC-BY-SA manual)
-//   - Generated `THIRD-PARTY-NOTICES.txt`
+//   - Generated `THIRD-PARTY-NOTICES.txt`, including the npm packages bundled into the app and the Rust
+//     crates compiled into the staged executables (`third-party.mjs`)
 //   - Hard build gate: executes `<out>/nexteda-host[.exe] plugins <out>/plugins`
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
@@ -18,6 +19,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+import { collectThirdParty, renderPackages } from "./third-party.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(HERE, "..", "..", "..");
@@ -38,6 +40,7 @@ const KNOWN_CLI_FLAGS = new Set([
   "--with-ngspice",
   "--skip-signature-check",
   "--skip-net-probe",
+  "--skip-third-party",
   "--skip-host-check",
 ]);
 
@@ -339,7 +342,13 @@ export function parseHostPluginsOutput(stdout) {
   return ids;
 }
 
-export function buildThirdPartyNotices({ stagedPlugins, nodeMeta, ngspiceMeta, withNgspice }) {
+export function buildThirdPartyNotices({
+  stagedPlugins,
+  nodeMeta,
+  ngspiceMeta,
+  withNgspice,
+  thirdParty = null,
+}) {
   const lines = [
     "NextEDA — Third-Party Software & License Notices",
     "================================================",
@@ -351,6 +360,7 @@ export function buildThirdPartyNotices({ stagedPlugins, nodeMeta, ngspiceMeta, w
     `   License: ${nodeMeta.license}`,
     `   Source: ${nodeMeta.url}`,
     `   SHA-256: ${nodeMeta.sha256}`,
+    `   License text (including the third-party code Node.js bundles): https://github.com/nodejs/node/blob/${nodeMeta.version}/LICENSE`,
     "",
     "3. Electron / Chromium Runtime",
     "   License: MIT / BSD-3-Clause (see bundled LICENSES.chromium.html & LICENSE in application directory)",
@@ -384,6 +394,17 @@ export function buildThirdPartyNotices({ stagedPlugins, nodeMeta, ngspiceMeta, w
     }
   }
   lines.push("");
+  if (thirdParty) {
+    lines.push(
+      ...renderPackages("npm packages bundled into the application (app.asar)", thirdParty.npm),
+      ...renderPackages(`Rust crates compiled into the executables (${thirdParty.target})`, thirdParty.rust),
+    );
+  } else {
+    lines.push(
+      "npm packages and Rust crates: NOT LISTED (staged with --skip-third-party; never ship this build)",
+      "",
+    );
+  }
   return `${lines.join("\n")}\n`;
 }
 
@@ -632,12 +653,22 @@ export async function stageResources(opts) {
     }
   }
 
-  // 6. Generate THIRD-PARTY-NOTICES.txt.
+  // 6. Generate THIRD-PARTY-NOTICES.txt: our plugins, the runtimes, and the npm packages and Rust crates
+  // inside the app bundle and the staged executables (fails when one of them states no license).
+  const thirdParty =
+    opts.thirdParty ??
+    (opts.skipThirdParty
+      ? null
+      : collectThirdParty({
+          repoRoot,
+          bins: ["nexteda-host", ...[...bareExecutables].map((b) => b.slice(0, b.length - exeSuffix.length))],
+        }));
   const notices = buildThirdPartyNotices({
     stagedPlugins,
     nodeMeta,
     ngspiceMeta,
     withNgspice: Boolean(opts.withNgspice),
+    thirdParty,
   });
   fs.writeFileSync(path.join(outDir, "THIRD-PARTY-NOTICES.txt"), notices, "utf8");
 
@@ -648,6 +679,7 @@ export async function stageResources(opts) {
     bareExecutables: [...bareExecutables].sort(),
     stagedPlugins: stagedPlugins.map(({ noticeText: _n, licenseRel: _l, ...rest }) => rest),
     ngspiceFileCount: ngspiceFiles.length,
+    thirdPartyCounts: thirdParty ? { npm: thirdParty.npm.length, rust: thirdParty.rust.length } : null,
   };
 }
 
@@ -660,7 +692,13 @@ function requireArgValue(argv, index, flag) {
 }
 
 export function parseCliArgs(argv) {
-  const opts = { withNgspice: false, skipSignatureCheck: false, skipNetProbe: false, skipHostCheck: false };
+  const opts = {
+    withNgspice: false,
+    skipSignatureCheck: false,
+    skipNetProbe: false,
+    skipHostCheck: false,
+    skipThirdParty: false,
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--target-dir") {
@@ -685,6 +723,7 @@ export function parseCliArgs(argv) {
     else if (a === "--skip-signature-check") opts.skipSignatureCheck = true;
     else if (a === "--skip-net-probe") opts.skipNetProbe = true;
     else if (a === "--skip-host-check") opts.skipHostCheck = true;
+    else if (a === "--skip-third-party") opts.skipThirdParty = true;
     else throw new Error(`unknown argument: ${a}`);
   }
   if (!opts.targetDir) throw new Error("--target-dir is required");

@@ -21,6 +21,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..", "..", "..");
 const NODE_META = JSON.parse(fs.readFileSync(path.join(HERE, "node-runtime.json"), "utf8"));
 const NGSPICE_META = JSON.parse(fs.readFileSync(path.join(HERE, "ngspice-runtime.json"), "utf8"));
+// Sandboxes have fake executables; the real npm/Rust collection has its own tests in third-party.test.mjs.
+const NO_THIRD_PARTY = { npm: [], rust: [], target: "x86_64-pc-windows-msvc" };
 
 function writeFile(filePath, content) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -124,6 +126,7 @@ test("whitelist staging strips non-manifest files, auto-discovers bare .exe, and
       skipSignatureCheck: true,
       skipNetProbe: true,
       skipHostCheck: true,
+      thirdParty: NO_THIRD_PARTY,
     });
     assert.deepEqual(res.bareExecutables, ["nexteda-eda-jlceda.exe"]);
     assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-host.exe")));
@@ -159,6 +162,7 @@ test("rejects missing bare-name process plugin executable", async () => {
           skipSignatureCheck: true,
           skipNetProbe: true,
           skipHostCheck: true,
+          thirdParty: NO_THIRD_PARTY,
         }),
       /missing bare-name process plugin executable.*nexteda-eda-jlceda\.exe/,
     );
@@ -186,6 +190,7 @@ test("catches 1-byte tamper via contentSha256 mismatch and rejects Node SHA-256 
           skipSignatureCheck: true,
           skipNetProbe: true,
           skipHostCheck: true,
+          thirdParty: NO_THIRD_PARTY,
         }),
       /contentSha256 mismatch before staging/,
     );
@@ -205,6 +210,7 @@ test("catches 1-byte tamper via contentSha256 mismatch and rejects Node SHA-256 
           skipSignatureCheck: true,
           skipNetProbe: true,
           skipHostCheck: true,
+          thirdParty: NO_THIRD_PARTY,
         }),
       /node runtime SHA-256 mismatch/,
     );
@@ -232,6 +238,7 @@ test("rejects path traversal and symlinks in plugin manifests", async () => {
           skipSignatureCheck: true,
           skipNetProbe: true,
           skipHostCheck: true,
+          thirdParty: NO_THIRD_PARTY,
         }),
       /path traversal/,
     );
@@ -268,6 +275,7 @@ test("minimal ngspice-47 staging keeps batch runtime + COPYING, excludes CC-BY-S
       skipSignatureCheck: true,
       skipNetProbe: true,
       skipHostCheck: true,
+      thirdParty: NO_THIRD_PARTY,
     });
     assert.equal(res.ngspiceFileCount, 7);
     assert.ok(fs.existsSync(path.join(box.outDir, "ngspice/bin/ngspice_con.exe")));
@@ -349,6 +357,7 @@ test("rejects unsafe outDir (root or overlapping source/target dirs)", async () 
             skipSignatureCheck: true,
             skipNetProbe: true,
             skipHostCheck: true,
+            thirdParty: NO_THIRD_PARTY,
           }),
         /refusing to wipe unsafe outDir/,
       );
@@ -386,6 +395,7 @@ test("rejects real directory junctions/symlinks in plugin trees and ngspice sour
           skipSignatureCheck: true,
           skipNetProbe: true,
           skipHostCheck: true,
+          thirdParty: NO_THIRD_PARTY,
         }),
       /symbolic link rejected in plugin tree/,
     );
@@ -437,6 +447,7 @@ test("rejects duplicate plugin IDs, tool slug collisions, empty binaries, and no
           skipSignatureCheck: true,
           skipNetProbe: true,
           skipHostCheck: true,
+          thirdParty: NO_THIRD_PARTY,
         }),
       /tool namespace slug collision/,
     );
@@ -456,6 +467,7 @@ test("rejects duplicate plugin IDs, tool slug collisions, empty binaries, and no
           skipSignatureCheck: true,
           skipNetProbe: true,
           skipHostCheck: true,
+          thirdParty: NO_THIRD_PARTY,
         }),
       /refusing to stage empty binary/,
     );
@@ -513,6 +525,7 @@ test("streaming sha256File matches reference digest across multi-chunk (>256 KiB
       skipSignatureCheck: true,
       skipNetProbe: true,
       skipHostCheck: true,
+      thirdParty: NO_THIRD_PARTY,
     });
     const notices = fs.readFileSync(path.join(box.outDir, "THIRD-PARTY-NOTICES.txt"), "utf8");
     assert.match(notices, /License File: resources\/plugins\/review-schematic\/LICENSE/);
