@@ -18,7 +18,13 @@ import {
   AGENT_STATE_CHANNEL,
   WORKER_CONFIG_ENV,
 } from "../shared/agent-protocol";
-import { APP_INFO_CHANNEL, type AppInfo, OPEN_EXTERNAL_CHANNEL } from "../shared/bridge";
+import {
+  APP_INFO_CHANNEL,
+  type AppInfo,
+  NOTICES_CHANNEL,
+  type NoticesResult,
+  OPEN_EXTERNAL_CHANNEL,
+} from "../shared/bridge";
 import {
   PROJECT_CLOSE_CHANNEL,
   PROJECT_GET_CHANNEL,
@@ -35,6 +41,7 @@ import {
 } from "../shared/settings";
 import { externalUrl, ownPage } from "./guard";
 import { locateHost } from "./host-locate";
+import { readNotices } from "./notices";
 import { ProjectStore } from "./project-store";
 import { type SecretCrypto, SettingsStore } from "./settings-store";
 import { parseSettingsUpdate } from "./settings-validate";
@@ -150,6 +157,11 @@ ipcMain.handle(OPEN_EXTERNAL_CHANNEL, async (event, url: unknown): Promise<boole
   return true;
 });
 
+ipcMain.handle(NOTICES_CHANNEL, async (event): Promise<NoticesResult> => {
+  if (!fromOwnPage(event.senderFrame?.url)) throw new Error("拒绝：请求不是来自本应用的页面");
+  return readNotices({ packaged: app.isPackaged, resourcesPath: process.resourcesPath });
+});
+
 ipcMain.handle(APP_INFO_CHANNEL, (event): AppInfo => {
   if (!fromOwnPage(event.senderFrame?.url)) {
     throw new Error("拒绝：请求不是来自本应用的页面");
@@ -184,7 +196,7 @@ ipcMain.handle(AGENT_RESTART_CHANNEL, (event) => {
 
 ipcMain.handle(SETTINGS_GET_CHANNEL, (event) => {
   if (!fromOwnPage(event.senderFrame?.url)) throw new Error("拒绝：请求不是来自本应用的页面");
-  return settingsStore?.view();
+  return settingsStore?.view(process.env);
 });
 
 ipcMain.handle(SETTINGS_SAVE_CHANNEL, async (event, raw: unknown): Promise<SaveResult> => {
@@ -197,7 +209,7 @@ ipcMain.handle(SETTINGS_SAVE_CHANNEL, async (event, raw: unknown): Promise<SaveR
   // 新设置要新进程才生效
   await refreshLaunchSettings();
   worker.restart();
-  return { ok: true, view: await settingsStore.view() };
+  return { ok: true, view: await settingsStore.view(process.env) };
 });
 
 // 项目文件夹：路径由主进程的系统对话框选，渲染进程不能指定；改了项目或信任都要换新的 Worker

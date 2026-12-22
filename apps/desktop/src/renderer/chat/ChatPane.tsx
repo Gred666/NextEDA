@@ -3,7 +3,6 @@ import { ErrorBoundary } from "../ErrorBoundary";
 import { arrowUpward, settings, stop } from "../icon/glyphs";
 import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
-import { SettingsDialog } from "../settings/SettingsDialog";
 import styles from "./Chat.module.css";
 import { type AgentPart, type ChatItem, type ChatState, canSend } from "./chat-state";
 import { DecisionCard } from "./DecisionCard";
@@ -11,9 +10,14 @@ import { Markdown } from "./Markdown";
 import { ToolCall } from "./ToolCall";
 import type { useAgentChat } from "./useAgentChat";
 
-export function ChatPane({ chat }: { chat: ReturnType<typeof useAgentChat> }) {
+export function ChatPane({
+  chat,
+  onOpenSettings,
+}: {
+  chat: ReturnType<typeof useAgentChat>;
+  onOpenSettings: () => void;
+}) {
   const { state, send, cancel, restart, decide } = chat;
-  const [settingsOpen, setSettingsOpen] = useState(false);
   return (
     <aside className={styles.pane} aria-label="主程团队对话">
       <ErrorBoundary>
@@ -25,12 +29,11 @@ export function ChatPane({ chat }: { chat: ReturnType<typeof useAgentChat> }) {
             className={styles.iconButton}
             aria-label="模型与密钥"
             title="模型与密钥"
-            onClick={() => setSettingsOpen(true)}
+            onClick={onOpenSettings}
           >
             <Icon glyph={settings} decorative />
           </button>
         </header>
-        {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
         {state.worker.phase === "crashed" && (
           <div role="alert" className={styles.crashed}>
             <span className={styles.crashedText}>
@@ -42,7 +45,7 @@ export function ChatPane({ chat }: { chat: ReturnType<typeof useAgentChat> }) {
             </button>
           </div>
         )}
-        <Transcript state={state} onOpenSettings={() => setSettingsOpen(true)} onDecide={decide} />
+        <Transcript state={state} onOpenSettings={onOpenSettings} onDecide={decide} />
         <Composer state={state} onSend={send} onCancel={cancel} />
       </ErrorBoundary>
     </aside>

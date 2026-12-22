@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { Mark } from "../Mark";
 import styles from "./Project.module.css";
 import type { useProject } from "./useProject";
@@ -6,9 +6,13 @@ import type { useProject } from "./useProject";
 const baseName = (dir: string) => dir.split(/[\\/]/).filter(Boolean).at(-1) ?? dir;
 
 /** 看板顶部的项目条：打开项目文件夹、信任或改回只读。信任是用户逐个项目做的决定，要先看懂后果 */
-export function ProjectBar({ project, error, run }: ReturnType<typeof useProject>) {
-  const [confirming, setConfirming] = useState(false);
-
+export function ProjectBar({
+  project,
+  error,
+  run,
+  confirming,
+  setConfirming,
+}: ReturnType<typeof useProject> & { confirming: boolean; setConfirming: (open: boolean) => void }) {
   if (!project) return null;
   return (
     <section className={styles.bar} aria-label="项目">

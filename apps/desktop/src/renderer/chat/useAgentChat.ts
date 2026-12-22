@@ -39,9 +39,15 @@ export function useAgentChat() {
     connection.current?.send({ type: "decision/answer", id, approved });
   }, []);
 
+  const recheckEda = useCallback(() => connection.current?.send({ type: "eda/recheck" }), []);
+  const authorizePlugin = useCallback(
+    (pluginId: string) => connection.current?.send({ type: "plugin/authorize", pluginId }),
+    [],
+  );
+
   const restart = useCallback(() => {
     void window.nexteda.agent.restart();
   }, []);
 
-  return { state, send, cancel, restart, decide };
+  return { state, send, cancel, restart, decide, recheckEda, authorizePlugin };
 }

@@ -54,6 +54,8 @@ export interface StdioMcpClientOptions {
 
 export interface HostCallOptions {
   signal?: AbortSignal;
+  /** Request timeout in ms; default is the SDK's 60 s (15 min for host-confirmed tools). */
+  timeoutMs?: number;
 }
 
 export interface McpServerCommand {
@@ -243,7 +245,11 @@ export class StdioMcpClient implements HostMcpGateway {
   ): Promise<HostToolResult> {
     const result = await this.client.callTool({ name, arguments: args }, undefined, {
       signal: options.signal,
-      ...(this.hostConfirmsCall(name) ? { timeout: this.confirmationTimeoutMs } : {}),
+      ...(options.timeoutMs !== undefined
+        ? { timeout: options.timeoutMs }
+        : this.hostConfirmsCall(name)
+          ? { timeout: this.confirmationTimeoutMs }
+          : {}),
     });
     const content = Array.isArray(result.content) ? result.content : [];
     const text = content

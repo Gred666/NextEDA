@@ -57,7 +57,29 @@ export interface TranscriptEntry {
 export type ClientMessage =
   | { type: "turn/start"; turnId: string; input: string }
   | { type: "turn/cancel"; turnId: string }
-  | { type: "decision/answer"; id: string; approved: boolean };
+  | { type: "decision/answer"; id: string; approved: boolean }
+  /** 重新检查嘉立创专业版（装好或升级之后） */
+  | { type: "eda/recheck" }
+  /** 授权一个插件的工具：宿主把它读到的工具描述给人看，人同意才放行（决策卡） */
+  | { type: "plugin/authorize"; pluginId: string };
+
+/** 嘉立创专业版（官方插件 `nexteda.eda-jlceda` 的 `jlceda_probe` 结果）在界面上的状态 */
+export type EdaStatus =
+  /** 还没检查：没有宿主连接 */
+  | { state: "idle" }
+  | { state: "checking" }
+  /** 装了，版本是已验证过的（`warning` 为真表示比验证过的基线新，接口比对通过但有变化） */
+  | { state: "ready"; build: string; warning: boolean }
+  | { state: "not_installed" }
+  /** 装了但版本不认识：太旧、大版本变了或接口变了。`message` 是插件的原话 */
+  | { state: "unsupported"; build?: string; message: string }
+  /** 插件的工具还没经人授权，探测不了 */
+  | { state: "needs_authorization" }
+  /** 授权卡已经发到对话里，等人回答 */
+  | { state: "authorizing" }
+  /** 这份安装里没有嘉立创插件 */
+  | { state: "plugin_missing" }
+  | { state: "failed"; message: string };
 
 /** 决策卡里的一块改动说明：标题加几行普通话 */
 export interface DiffSection {
@@ -172,6 +194,8 @@ export type ServerMessage =
   | { type: "decision/closed"; id: string }
   /** 看板数据变了（宿主推送，或低频核对发现用户手改了文件）；连续取不到时带 error，snapshot 仍是上一份 */
   | { type: "board"; snapshot: BoardSnapshot | null; error?: string }
+  /** 嘉立创专业版的检查结果；有变化就发 */
+  | { type: "eda"; status: EdaStatus }
   | { type: "turn/event"; turnId: string; event: TurnEvent }
   | {
       type: "turn/end";

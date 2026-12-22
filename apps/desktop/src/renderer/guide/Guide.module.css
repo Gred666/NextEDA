@@ -1,0 +1,87 @@
+/* 第一次使用的指引：一张卡，三步清单，做完的打勾（design/设计.md 7.1.13） */
+.guide {
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--color-surface-container-low);
+  border: 1px solid var(--color-outline);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.title {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.step {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+}
+
+.step > :first-child {
+  margin-top: 2px;
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.stepTitle {
+  font-weight: 600;
+}
+
+.text {
+  color: var(--color-on-surface-variant);
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.solid,
+.outlined {
+  height: var(--control-height);
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.solid {
+  border: 0;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.outlined {
+  border: 1px solid var(--color-outline);
+  background: none;
+  color: var(--color-on-surface);
+}
+
+.outlined:hover {
+  background: color-mix(in srgb, currentColor var(--state-hover), transparent);
+}

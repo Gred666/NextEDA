@@ -42,7 +42,17 @@ describe("SettingsStore", () => {
     const view = await new SettingsStore(dir, fakeCrypto()).view();
     expect(view.settings).toEqual(DEFAULT_SETTINGS);
     expect(view.keys).toEqual({ anthropic: false, openai: false, gemini: false, custom: false });
+    expect(view.envKeys).toEqual({ anthropic: false, openai: false, gemini: false, custom: false });
     expect(view.encryption).toEqual({ available: true });
+  });
+
+  it("环境变量里的密钥也算有（只报有没有，不含内容）；空白不算", async () => {
+    const view = await new SettingsStore(dir, fakeCrypto()).view({
+      ANTHROPIC_API_KEY: "sk-from-env-0123",
+      OPENAI_API_KEY: "   ",
+    });
+    expect(view.envKeys).toEqual({ anthropic: true, openai: false, gemini: false, custom: false });
+    expect(JSON.stringify(view)).not.toContain("sk-from-env-0123");
   });
 
   it("保存后落盘的是密文：哪个文件里都搜不到明文；视图只说已保存，不含密钥", async () => {

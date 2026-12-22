@@ -59,6 +59,10 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
       isError: false,
     };
   }
+  if (req.params.name === "slow") {
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    return { content: [{ type: "text", text: "late" }], isError: false };
+  }
   return { content: [{ type: "text", text: "unknown tool" }], isError: true };
 });
 
@@ -100,6 +104,11 @@ await server.connect(transport);
         { uri: "nexteda://run/p/r1/before/a.png", name: "before/a.png", mimeType: "image/png" },
         { uri: "nexteda://run/p/r1/", name: "run-index.json" },
       ]);
+
+      // 慢调用：调用方给的 timeoutMs 生效（默认是 SDK 的 60 秒，嘉立创第一次探测要更久）
+      const started = Date.now();
+      await expect(client.callTool("slow", {}, { timeoutMs: 300 })).rejects.toThrow(/timed out/i);
+      expect(Date.now() - started).toBeLessThan(1000);
 
       const resources = await client.listResources();
       expect(resources[0]?.uri).toBe("nexteda://workspace/project.md");
