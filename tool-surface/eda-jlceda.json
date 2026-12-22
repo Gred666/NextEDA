@@ -1,0 +1,225 @@
+{
+  "server": "nexteda-eda-jlceda",
+  "tools": [
+    {
+      "name": "jlceda_apply_changes",
+      "description": "Apply validated schematic changes on a host-isolated .eprj3 workcopy via official CLI, enforce reopen readback, and return semantic diff + optional before/after visual renders. Under a NextEDA host pass render:true and the renders go into the host's run directory (paths in the result are relative to it); run standalone, pass renderDir instead.",
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "changes": {
+            "type": "array"
+          },
+          "render": {
+            "type": "boolean"
+          },
+          "renderDir": {
+            "type": "string"
+          },
+          "workcopyManifest": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workcopyManifest",
+          "changes"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "jlceda_check_design",
+      "description": "Run official JLCEDA ERC, DRC, and stackup checks on a host-isolated .eprj3 workcopy.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "workcopyManifest": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workcopyManifest"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "jlceda_diff_snapshots",
+      "description": "Compute deterministic semantic structural diff (parts, placements, schematic/PCB nets, vias) between two native JLCEDA readback snapshots.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "type": "object"
+          },
+          "before": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "before",
+          "after"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "jlceda_export_manufacturing",
+      "description": "Export and verify PADS netlist, BOM CSV, pick-and-place CSV, and Gerber/drill ZIP from a host-isolated .eprj3 workcopy. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "outputDir": {
+            "type": "string"
+          },
+          "workcopyManifest": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workcopyManifest"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "jlceda_inspect_api_drift",
+      "description": "Compare static CLI `doc api` declarations against the reviewed v1 baseline without opening any project.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "name": "jlceda_probe",
+      "description": "Probe installed official JLCEDA Pro CLI build, API compatibility status, and half-offline endpoint.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "name": "jlceda_read_board",
+      "description": "Read schematic and PCB inventories (parts, wires, nets, placements, vias, pcbNets) from a host-isolated .eprj3 workcopy via official CLI.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "workcopyManifest": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workcopyManifest"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "jlceda_render_visuals",
+      "description": "Export rendered schematic SVG/PNG and optional PCB PDF from a host-isolated .eprj3 workcopy for Decision Card visual diff. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "outputDir": {
+            "type": "string"
+          },
+          "workcopyManifest": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workcopyManifest"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "jlceda_search_parts",
+      "description": "Search the JLCEDA system part library by keyword (part number, LCSC C number or description) without opening any project. Returns up to `limit` candidates per query, ranked by the editor's fuzzy search: LCSC number, manufacturer and part number, package, JLCPCB basic/extended class, datasheet link. exactLcsc/exactMpn mark candidates that equal the query; communityNumber marks community pseudo numbers (C99xxxxxxx), which are not LCSC catalog parts. No stock or price. Confirm every choice against the datasheet before placing it.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 10,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "queries": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "queries"
+        ],
+        "type": "object"
+      }
+    }
+  ]
+}

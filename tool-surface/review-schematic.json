@@ -1,0 +1,49 @@
+{
+  "server": "nexteda-review-schematic",
+  "tools": [
+    {
+      "name": "schreview_run",
+      "title": "Schematic review (quick, offline netlist)",
+      "description": "Review a schematic offline from its JLCEDA .enet netlist with the official easyeda-schematic-review rules, in the deterministic quick mode (no AI step). Paths must be absolute and inside what the host lets this plugin read (the project, normally a host workcopy). Writes findings.final.json, report.json, report.html and lint.json into the host run directory and returns a summary: finding counts per severity, skipped rules and the first P0/P1 findings. The host links the written files. A passing rule does not mean the board works.",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "bom": {
+            "description": "Absolute path of a BOM CSV (UTF-8, UTF-16LE or GBK). Without it R026 is skipped.",
+            "type": "string"
+          },
+          "drc": {
+            "description": "Absolute path of a JLCEDA DRC JSON. Without it R005 is skipped.",
+            "type": "string"
+          },
+          "lang": {
+            "description": "Report language (default zh).",
+            "enum": [
+              "zh",
+              "en"
+            ],
+            "type": "string"
+          },
+          "netlist": {
+            "description": "Absolute path of the .enet netlist.",
+            "type": "string"
+          },
+          "scope": {
+            "description": "Limit the review: page:P1, net:VCC, designator:U1 or category:power.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "netlist"
+        ],
+        "type": "object"
+      }
+    }
+  ]
+}

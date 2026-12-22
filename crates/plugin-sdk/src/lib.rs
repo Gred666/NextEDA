@@ -9,6 +9,9 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub mod tool_surface;
+pub use tool_surface::McpToolDescriptor;
+
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 
 /// `tools/call` request `_meta` key through which the host hands a `permissions.output = run-dir`

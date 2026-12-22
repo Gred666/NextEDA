@@ -1,0 +1,416 @@
+{
+  "server": "nexteda-host",
+  "tools": [
+    {
+      "name": "pack_read",
+      "description": "Read a declared file from a verified Layer 1 pack plugin with live SHA-256 verification.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "pluginId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pluginId",
+          "path"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "plugins_list",
+      "description": "List verified 2-layer plugins (pack + process; wasm reserved) with manifest kind, contentSha256, permissions, and signature status.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "name": "plugins_verify_tool_pins",
+      "description": "Verify a Layer 2 MCP plugin's tools/list metadata SHA-256 and namespaced tool names against Tool Poisoning / Shadowing. If the plugin is not pinned yet or its metadata changed, the host shows the user the full old and new descriptions through MCP elicitation (form) and pins only after approval; clients without elicitation support get an error. For a plugin the host runs (see plugins_list `process`), the host pins the tools/list it read itself and ignores `tools`; its tools appear as `<plugin_slug>__<tool>` once pinned. `approve` is deprecated and ignored. Allow the call up to 10 minutes for the human review.",
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "approve": {
+            "deprecated": true,
+            "description": "Ignored: the host asks the user itself.",
+            "type": "boolean"
+          },
+          "pluginId": {
+            "type": "string"
+          },
+          "tools": {
+            "items": {
+              "properties": {
+                "annotations": {},
+                "description": {
+                  "type": "string"
+                },
+                "inputSchema": {},
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "pluginId"
+        ],
+        "type": "object"
+      },
+      "_meta": {
+        "io.nexteda/humanConfirmation": "elicitation"
+      }
+    },
+    {
+      "name": "workspace_audit_log",
+      "description": "Read the append-only audit.jsonl timeline (.nexteda/ or readonly app cache).",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "name": "workspace_create_workcopy",
+      "description": "Create an isolated verified copy of visible project files (or a scoped subpath like hardware/<board>) under .nexteda/workcopy/<runId>.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "workspace_diff_workcopy",
+      "description": "Diff an isolated workcopy against its creation baseline and detect any external source drift.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "workspace_discard_workcopy",
+      "description": "Discard an unused or rejected isolated workcopy and its metadata.",
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "workspace_export_bundle",
+      "description": "Export a self-contained delivery ZIP (hardware, docs, optional artifacts/references, and SHA-256 MANIFEST.json). Replaces any existing regular file at outputPath.",
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "includeArtifacts": {
+            "type": "boolean"
+          },
+          "includeDocs": {
+            "type": "boolean"
+          },
+          "includeHardware": {
+            "type": "boolean"
+          },
+          "includeReferences": {
+            "type": "boolean"
+          },
+          "outputPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "outputPath"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "workspace_fingerprints",
+      "description": "Compute racy-clean incremental SHA-256 fingerprints of visible project files and diff against saved baseline when managed.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "name": "workspace_handover_to_user",
+      "description": "Hand workspace write control to the user during manual native EDA editing; blocks host mutations until reclaimed.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "workspace_list_evidence",
+      "description": "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "name": "workspace_list_files",
+      "description": "List visible project files (path-safe, skips .git/.nexteda and symlinks/reparse points) without shell access.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "maxEntries": {
+            "maximum": 5000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "prefix": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "name": "workspace_promote_workcopy",
+      "description": "Verify (HostControlled, expectedEpoch, zero source drift) and promote a workcopy back into the workspace. The host itself asks the user to approve the exact change set through MCP elicitation (form) and writes only if the files still match what was approved; clients without elicitation support get an error and nothing is written. Allow the call up to 10 minutes for the human review.",
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedEpoch": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "runId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId",
+          "expectedEpoch"
+        ],
+        "type": "object"
+      },
+      "_meta": {
+        "io.nexteda/humanConfirmation": "elicitation"
+      }
+    },
+    {
+      "name": "workspace_read_file",
+      "description": "Read a visible UTF-8 project file with symlink/reparse rejection and byte cap (zero shell required).",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "maxBytes": {
+            "maximum": 524288,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "workspace_reclaim_from_user",
+      "description": "Reclaim workspace control after user editing, diff changed files, and bump approvalEpoch to invalidate prior approvals. The host itself asks the user through MCP elicitation (form), showing what they changed meanwhile, and reclaims only if the files still match; clients without elicitation support get an error. Allow the call up to 10 minutes for the human review.",
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "_meta": {
+        "io.nexteda/humanConfirmation": "elicitation"
+      }
+    },
+    {
+      "name": "workspace_record_evidence",
+      "description": "Record an engineering check conclusion with mandatory 6-grade provenance (stored in .nexteda/ or readonly app cache).",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "measurement",
+              "tool",
+              "datasheet",
+              "user",
+              "inference",
+              "unverified"
+            ],
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "verdict": {
+            "enum": [
+              "pass",
+              "fail",
+              "insufficient",
+              "unverified"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject",
+          "verdict",
+          "source",
+          "reference"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "workspace_status",
+      "description": "Inspect workspace mode (readonly/managed), handover baton, approval epoch, project docs, and stale evidence count.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    }
+  ]
+}

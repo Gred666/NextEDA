@@ -8,6 +8,8 @@
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+# MCP 工具面快照门禁（#235，随 cargo test 跑；要 PATH 上有 node；有意改工具面时更新见 插件规范.md「工具面快照门禁」）：
+# cargo test --locked -p nexteda-host --test tool_surface   以及各 Rust 插件的 --test tool_surface
 cargo run --locked --quiet -p nexteda-host -- --version
 cargo run --locked --quiet -p nexteda-host -- plugins plugins
 # 跨进程标准 MCP stdio 服务（集成测试 mcp_stdio 会自动拉起真实二进制验证）：
