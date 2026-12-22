@@ -211,6 +211,8 @@ describe("DiffCards", () => {
     expect(diff?.notes).toEqual([]);
     // 只读了宿主的运行目录资源，没有别的外联
     expect(reads.sort()).toEqual([`${RUN}after/r/schematic.png`, `${RUN}before/r/schematic.svg`]);
+    // 转正调用结束后不再认它：之后一条对不上任何进行中调用的确认，不会拿到上一次的 Diff
+    expect((await cards.forConfirmation({ tool: PROMOTE_TOOL, message: "迟到的确认" }))?.applies).toBe(0);
   });
 
   it("says plainly when the workcopy never went through a JLCEDA edit", async () => {
@@ -230,6 +232,32 @@ describe("DiffCards", () => {
     await cards.wrap(host).callTool(APPLY_TOOL, { workcopyManifest: MANIFEST });
     const diff = await promote(cards, host, { runId: "r2" });
     expect(diff?.applies).toBe(0);
+  });
+
+  it("with two promotes in flight picks the one the host's question names, and none when it cannot tell", async () => {
+    const { host } = fakeHost({}, { ...apply });
+    const cards = new DiffCards();
+    cards.attach(host);
+    await cards.wrap(host).callTool(APPLY_TOOL, { workcopyManifest: MANIFEST });
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    host.callTool = async () => {
+      await gate;
+      return { isError: false, text: "{}" };
+    };
+    const wrapped = cards.wrap(host);
+    const flights = [
+      wrapped.callTool(PROMOTE_TOOL, { runId: "r1" }),
+      wrapped.callTool(PROMOTE_TOOL, { runId: "r2" }),
+    ];
+    const ask = (message: string) => cards.forConfirmation({ tool: PROMOTE_TOOL, message });
+    expect((await ask("把工作副本 r1 转正"))?.applies).toBe(1);
+    expect((await ask("把工作副本 r2 转正"))?.applies).toBe(0);
+    expect((await ask("把工作副本 zz 转正"))?.applies).toBe(0);
+    release();
+    await Promise.all(flights);
   });
 
   it("only believes the official plugin's tool", async () => {
