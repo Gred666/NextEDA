@@ -2,6 +2,7 @@
 import type {
   BoardSnapshot,
   DecisionRequest,
+  EdaStatus,
   ServerMessage,
   TranscriptEntry,
   TurnEvent,
@@ -56,6 +57,8 @@ export interface ChatState {
   noteSeq: number;
   /** 看板数据（宿主连上才有）；Worker 不在时清掉，免得看着是旧的 */
   board: { snapshot: BoardSnapshot | null; error?: string } | null;
+  /** 嘉立创专业版的检查结果（宿主连上才有）；同样在 Worker 不在时清掉 */
+  eda: EdaStatus | null;
 }
 
 export type ChatAction =
@@ -73,6 +76,7 @@ export const initialChatState: ChatState = {
   restarted: false,
   noteSeq: 0,
   board: null,
+  eda: null,
 };
 
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
@@ -113,7 +117,7 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
   );
   // 换进程后宿主状态要重新取，旧看板不能留着当真
   if (worker.phase === "starting" && !state.activeTurnId && !hasPending)
-    return { ...state, worker, board: null };
+    return { ...state, worker, board: null, eda: null };
   const reason = worker.phase === "crashed" ? worker.reason : "助手进程重新启动了";
   // 进程没了，在跑的一轮不会再有结局：标成失败，原因就是进程退出或换了新进程
   const finished = state.activeTurnId
@@ -138,6 +142,7 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
     cancelling: false,
     restarted: worker.phase === "crashed" ? true : state.restarted,
     board: null,
+    eda: null,
   };
 }
 
@@ -149,6 +154,7 @@ function onServer(state: ChatState, message: ServerMessage): ChatState {
       board: { snapshot: message.snapshot, ...(message.error ? { error: message.error } : {}) },
     };
   }
+  if (message.type === "eda") return { ...state, eda: message.status };
   if (message.type === "decision/request") return onDecisionRequest(state, message);
   if (message.type === "decision/closed")
     return { ...state, items: setDecision(state.items, message.id, "expired", false) };

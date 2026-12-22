@@ -21,6 +21,7 @@ import {
 import { KEY_ENV } from "../shared/settings";
 import { AgentSession, secretRedactor, ToolOutcomeCursor, transcriptOf } from "./agent-session";
 import { BoardFeed, boardOptions } from "./board";
+import { AUTHORIZE_TIMEOUT_MS, EDA_PLUGIN_ID, EdaProbe, PINS_TOOL } from "./eda-probe";
 import { explainModelError } from "./model-errors";
 import { leadTarget } from "./target";
 
@@ -88,7 +89,12 @@ async function connectHost(
 async function createSession(
   config: WorkerConfig,
   send: (message: ServerMessage) => void,
-): Promise<{ session: AgentSession; hostStatus: HostStatus; board: BoardFeed | undefined }> {
+): Promise<{
+  session: AgentSession;
+  hostStatus: HostStatus;
+  board: BoardFeed | undefined;
+  eda: EdaProbe | undefined;
+}> {
   const spec = parseModelSpec(config.model);
   if (!spec)
     throw new Error(`模型写法不对：「${config.model}」，应为 provider/model 或 provider/model#effort`);
@@ -165,13 +171,27 @@ async function createSession(
     send,
     secretRedactor(process.env),
     (err) => explainModelError(err, spec.provider, spec.model),
+    {
+      recheckEda: () => void eda?.check(),
+      authorizePlugin: (pluginId) => {
+        if (!host) return;
+        if (eda && pluginId === EDA_PLUGIN_ID) return void eda.authorize(pluginId);
+        void host
+          .callTool(PINS_TOOL, { pluginId }, { timeoutMs: AUTHORIZE_TIMEOUT_MS })
+          .catch(() => {})
+          .then(() => board?.notifyUpdated());
+      },
+    },
   );
   // 看板：宿主连上了才有数据；不等第一份取完，免得拖慢就绪
   if (host) {
     board = new BoardFeed(host, (m) => send({ type: "board", ...m }), boardOptions(config));
     void board.start();
   }
-  return { session, hostStatus, board };
+  // 嘉立创专业版有没有装、版本认不认识：宿主连上了才查；不等结果，免得拖慢就绪（探测最长要一分多钟）
+  const eda = host ? new EdaProbe(host, (status) => send({ type: "eda", status })) : undefined;
+  void eda?.check();
+  return { session, hostStatus, board, eda };
 }
 
 async function main(): Promise<void> {
@@ -181,7 +201,7 @@ async function main(): Promise<void> {
   const send = (message: ServerMessage) => {
     for (const port of ports) port.postMessage(message);
   };
-  const { session, hostStatus, board } = await createSession(config, send);
+  const { session, hostStatus, board, eda } = await createSession(config, send);
 
   parentPort.on("message", (event) => {
     if ((event.data as { type?: unknown } | null)?.type !== "client") return;
@@ -198,6 +218,7 @@ async function main(): Promise<void> {
     for (const pending of session.pendingDecisions()) port.postMessage(pending);
     const latest = board?.latest();
     if (latest) port.postMessage({ type: "board", ...latest });
+    if (eda) port.postMessage({ type: "eda", status: eda.latest() });
     board?.setActive(true);
   });
   report({ type: "ready", host: hostStatus });

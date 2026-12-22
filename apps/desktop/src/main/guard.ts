@@ -60,6 +60,11 @@ export function parseClientMessage(value: unknown): ClientMessage | RejectedTurn
     const approved = (value as { approved?: unknown }).approved;
     return p && validTurnId(p.id) && typeof approved === "boolean" ? { type, id: p.id, approved } : undefined;
   }
+  if (type === "eda/recheck") return { type };
+  if (type === "plugin/authorize") {
+    const p = fields(value, ["pluginId"]);
+    return p && PLUGIN_ID.test(p.pluginId) ? { type, pluginId: p.pluginId } : undefined;
+  }
   if (type === "turn/start") {
     const p = fields(value, ["turnId", "input"]);
     if (!p || !validTurnId(p.turnId)) return undefined;
@@ -71,5 +76,8 @@ export function parseClientMessage(value: unknown): ClientMessage | RejectedTurn
   }
   return undefined;
 }
+
+/** 插件 id：字母数字开头，点、下划线、连字符，最长 64（宿主清单里的写法） */
+const PLUGIN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 const validTurnId = (id: string) => id.length > 0 && id.length <= MAX_TURN_ID_CHARS;

@@ -30,6 +30,12 @@ export type SendToClients = (message: ServerMessage) => void;
 
 export type DecisionAnswer = { approved: boolean; reason?: string };
 
+/** 不属于对话的操作：渲染进程点了按钮，由 Worker 里管宿主的那部分去做 */
+export interface SessionActions {
+  recheckEda?(): void;
+  authorizePlugin?(pluginId: string): void;
+}
+
 export class AgentSession {
   private readonly agent: SessionAgent;
   private turn: { id: string; abort: AbortController } | null = null;
@@ -52,6 +58,7 @@ export class AgentSession {
     private readonly explain: (err: unknown) => { message: string; action?: "open-settings" } = (err) => ({
       message: err instanceof Error ? err.message : String(err),
     }),
+    private readonly actions: SessionActions = {},
   ) {
     this.agent = makeAgent((event) => this.onAgentEvent(event));
   }
@@ -111,6 +118,10 @@ export class AgentSession {
         // 停止时卡片还开着：不让运行时一直等一个不会来的回答
         this.closeDecisions("用户停止了这一轮");
       }
+    } else if (message.type === "eda/recheck") {
+      this.actions.recheckEda?.();
+    } else if (message.type === "plugin/authorize") {
+      this.actions.authorizePlugin?.(message.pluginId);
     } else if (message.type === "decision/answer") {
       const pending = this.decisions.get(message.id);
       if (!pending) return;

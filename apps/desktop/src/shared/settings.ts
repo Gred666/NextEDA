@@ -48,6 +48,8 @@ export const DEFAULT_SETTINGS: Settings = {
 export interface SettingsView {
   settings: Settings;
   keys: Record<ProviderId, boolean>;
+  /** 这台机器的环境变量里有没有这家的密钥（开发或企业部署的另一条路）；设置页保存的优先 */
+  envKeys: Record<ProviderId, boolean>;
   /** 这台机器能不能加密保存密钥；不能时设置页不收密钥，说明原因 */
   encryption: { available: true } | { available: false; reason: string };
 }

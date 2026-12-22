@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { NoticesResult } from "../../shared/bridge";
 import {
   type CustomWireApi,
   EFFORTS,
@@ -49,6 +50,45 @@ function updateOf(form: Form): SettingsUpdate {
     else if (form.clear.includes(id)) keys[id] = null;
   }
   return { settings, keys };
+}
+
+/** 关于：版本，和第三方许可声明（安装包里的 resources/THIRD-PARTY-NOTICES.txt；开发环境没有，照实说） */
+function About() {
+  const [version, setVersion] = useState<string | null>(null);
+  const [notices, setNotices] = useState<NoticesResult | "loading" | null>(null);
+  useEffect(() => {
+    window.nexteda.appInfo().then(
+      (i) => setVersion(i.version),
+      () => setVersion(null),
+    );
+  }, []);
+  const show = () => {
+    setNotices("loading");
+    window.nexteda
+      .notices()
+      .then(setNotices, (e: unknown) =>
+        setNotices({ state: "missing", reason: e instanceof Error ? e.message : String(e) }),
+      );
+  };
+  return (
+    <fieldset className={styles.group}>
+      <legend className={styles.legend}>关于</legend>
+      <p className={styles.hint}>NextEDA{version ? ` v${version}` : ""}</p>
+      {notices === null ? (
+        <button type="button" className={styles.text} onClick={show}>
+          查看第三方许可声明
+        </button>
+      ) : notices === "loading" ? (
+        <p className={styles.hint}>正在读取…</p>
+      ) : notices.state === "found" ? (
+        <textarea className={styles.notices} readOnly value={notices.text} aria-label="第三方许可声明" />
+      ) : (
+        <p className={styles.hint} role="note">
+          没有找到第三方许可声明：{notices.reason}
+        </p>
+      )}
+    </fieldset>
+  );
 }
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
@@ -179,6 +219,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             {error}
           </p>
         )}
+        <About />
         <div className={styles.actions}>
           <button type="button" className={styles.text} onClick={() => dialog.current?.close()}>
             取消

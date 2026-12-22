@@ -1,0 +1,122 @@
+import { describe, expect, it } from "vitest";
+import type { EdaStatus, HostStatus } from "../../shared/agent-protocol";
+import type { SettingsView } from "../../shared/settings";
+import { DEFAULT_SETTINGS } from "../../shared/settings";
+import { EDA_DOWNLOAD_URL, type GuideInput, guideSteps } from "./steps";
+
+const noKeys = { anthropic: false, openai: false, gemini: false, custom: false };
+const view = (over: Partial<SettingsView> = {}): SettingsView => ({
+  settings: DEFAULT_SETTINGS,
+  keys: noKeys,
+  envKeys: noKeys,
+  encryption: { available: true },
+  ...over,
+});
+const connected: HostStatus = { state: "connected", tools: 17 };
+const input = (over: Partial<GuideInput> = {}): GuideInput => ({
+  settings: view({ keys: { ...noKeys, anthropic: true } }),
+  project: { dir: "D:/p", trusted: true },
+  host: connected,
+  eda: { state: "ready", build: "4.1.123.e61f456f", warning: false },
+  edaDismissed: false,
+  ...over,
+});
+const eda = (status: EdaStatus, over: Partial<GuideInput> = {}) =>
+  guideSteps(input({ eda: status, ...over }));
+const edaStep = (steps: ReturnType<typeof guideSteps>) => steps.find((s) => s.id === "eda");
+
+describe("第一次使用的指引", () => {
+  it("三步都没事：不显示", () => {
+    expect(guideSteps(input())).toEqual([]);
+  });
+
+  it("没填密钥：一句话说明加「填写密钥」；设置页保存的和环境变量里的都算有", () => {
+    const steps = guideSteps(input({ settings: view() }));
+    expect(steps[0]).toMatchObject({
+      id: "key",
+      done: false,
+      actions: [{ id: "open-settings", primary: true }],
+    });
+    expect(steps[0]?.text).toContain("Anthropic");
+    expect(guideSteps(input({ settings: view({ envKeys: { ...noKeys, anthropic: true } }) }))).toEqual([]);
+    // 看的是主程用的那一家：填了别家的不算
+    expect(guideSteps(input({ settings: view({ keys: { ...noKeys, openai: true } }) }))).not.toEqual([]);
+  });
+
+  it("还没打开项目：说明加「打开项目文件夹」；嘉立创那一步说要等项目", () => {
+    const steps = guideSteps(input({ project: { dir: null, trusted: false }, eda: null }));
+    expect(steps[1]).toMatchObject({ id: "project", actions: [{ id: "open-project" }] });
+    expect(edaStep(steps)?.text).toContain("打开项目后");
+    expect(edaStep(steps)?.actions).toEqual([]);
+  });
+
+  it("设置还没读到：不拿「没有密钥」吓人", () => {
+    expect(guideSteps(input({ settings: null }))).toEqual([]);
+  });
+
+  describe("嘉立创EDA 专业版", () => {
+    it("没装：下载（官方页）、重新检查、我不用；说明里写清不用它还能干什么", () => {
+      const step = edaStep(eda({ state: "not_installed" }));
+      expect(step?.text).toContain("没找到嘉立创EDA 专业版");
+      expect(step?.actions.map((a) => a.id)).toEqual(["download", "recheck", "dismiss-eda"]);
+      expect(EDA_DOWNLOAD_URL).toBe("https://lceda.cn/page/download");
+    });
+
+    it("版本不认识：说是哪个版本、不会用它改工程；重新检查", () => {
+      const step = edaStep(eda({ state: "unsupported", build: "4.1.99", message: "older" }));
+      expect(step).toMatchObject({ mark: "fail", actions: [{ id: "recheck" }, { id: "dismiss-eda" }] });
+      expect(step?.text).toContain("4.1.99");
+      expect(step?.text).toContain("还没有验证过");
+      expect(edaStep(eda({ state: "unsupported", message: "x" }))?.text).toContain("这个版本");
+    });
+
+    it("要授权：已信任的项目给「授权嘉立创插件」；只读项目要先信任", () => {
+      const trusted = edaStep(eda({ state: "needs_authorization" }));
+      expect(trusted?.actions).toEqual([{ id: "authorize", label: "授权嘉立创插件", primary: true }]);
+      const readonly = edaStep(
+        eda({ state: "needs_authorization" }, { project: { dir: "D:/p", trusted: false } }),
+      );
+      expect(readonly?.actions.map((a) => a.id)).toEqual(["trust"]);
+      expect(readonly?.text).toContain("先信任");
+    });
+
+    it("授权卡开着：说在右边对话里等你；检查失败带原因；插件没带：重新安装", () => {
+      expect(edaStep(eda({ state: "authorizing" }, { settings: view() }))?.text).toContain("右边的对话");
+      const failed = edaStep(eda({ state: "failed", message: "Request timed out" }));
+      expect(failed?.text).toContain("Request timed out");
+      expect(failed?.actions.map((a) => a.id)).toEqual(["recheck"]);
+      expect(edaStep(eda({ state: "plugin_missing" }))?.text).toContain("重新安装");
+    });
+
+    it("宿主没连上或没找到：检查不了，照实说，不显示按钮", () => {
+      expect(edaStep(eda({ state: "idle" }, { host: { state: "failed", message: "x" } }))).toMatchObject({
+        mark: "fail",
+        actions: [],
+      });
+      expect(edaStep(eda({ state: "idle" }, { host: { state: "none" } }))?.text).toContain(
+        "没有找到工程宿主",
+      );
+    });
+
+    it("正在检查不单独弹出指引；有别的事要做时一起显示进度", () => {
+      expect(eda({ state: "checking" })).toEqual([]);
+      expect(guideSteps(input({ eda: null }))).toEqual([]);
+      const steps = eda({ state: "checking" }, { settings: view() });
+      expect(edaStep(steps)).toMatchObject({ mark: "progress" });
+    });
+
+    it("装好了：打勾；有别的事时显示，没事就不显示", () => {
+      expect(edaStep(guideSteps(input({ settings: view() })))).toMatchObject({ mark: "pass", done: true });
+      const warned = edaStep(
+        guideSteps(input({ settings: view(), eda: { state: "ready", build: "4.1.128", warning: true } })),
+      );
+      expect(warned?.text).toContain("比验证过的新");
+    });
+
+    it("选了「不用嘉立创」：这一步不列，别的步还照常", () => {
+      expect(eda({ state: "not_installed" }, { edaDismissed: true })).toEqual([]);
+      const steps = eda({ state: "not_installed" }, { edaDismissed: true, settings: view() });
+      expect(steps.map((s) => s.id)).toEqual(["key", "project"]);
+    });
+  });
+});
