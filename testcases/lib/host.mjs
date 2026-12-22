@@ -45,7 +45,7 @@ export function pluginSlug(pluginId) {
 }
 
 /** The host needs no API key; do not hand it the ones in this shell. */
-function hostEnv(env) {
+export function hostEnv(env) {
   const out = {};
   for (const [key, value] of Object.entries(env)) if (!SECRET_ENV.test(key)) out[key] = value;
   out.NEXTEDA_NODE = process.execPath;
