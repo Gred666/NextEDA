@@ -1425,7 +1425,7 @@ M30
 
 - **两个工具**，参数相同（改图的多 `render` / `renderDir`）：
   - `jlceda_plan_schematic` 只读：返回能不能画、全部问题、每个新器件的外框和各引脚坐标。Agent 靠它知道符号多大、引脚在哪，反复调版面不用用户逐次批准。
-  - `jlceda_apply_schematic` 写入：标 `destructiveHint`，桌面端按「写原生 EDA」弹决策卡（`packages/agent-runtime/src/policy.ts`）。
+  - `jlceda_apply_schematic` 写入：标 `destructiveHint`，桌面端按「写原生 EDA」弹决策卡（`packages/agent-runtime/src/policy.ts`）；转正卡也把它的语义 Diff 和渲染图带上（`apps/desktop/src/worker/diff-card.ts`）。
 - **参数**：`parts`（位号、立创料号、坐标、旋转、镜像）、`nets`（网络名加引脚列表，画成网络标签或电源/地/模拟地/保护地符号）、`wires`（经过引脚或坐标点的线，不在一条线上时自动加拐角）、`noConnect`、`properties`，以及 `board`、`page`。引脚写 `U1.3` 或 `U1.VDD`：先按编号找，找不到再按名称，同名引脚全部连上。
 - **写之前全部算完**（`src/schematic.rs`）。`resolve.js` 查器件和符号几何，规划器算出每个引脚的位置和每段线，一次列全所有问题。有问题就返回 `failed`，工程没有动过：
   - 位号重复（含别的图页和 PCB 上已有的）、料号查不到或对应多个器件、坐标不在 5 的格点上；
@@ -1465,7 +1465,7 @@ M30
 
 - 单测 12 项（`src/schematic/tests.rs`）。`testcase_1_is_drawn_as_its_netlist_says` 用真机录下的器件几何规划整张图，再按上面实测的连通规则算出网表，与手写的目标网表比对。
 - 模板测试 4 项（`tests/schematic_templates.cjs`，在 Node 里直接跑模板）、跨进程 mock 测试 3 项。
-- 变异对照 47 处，全部被测试抓到。第一轮有两处没抓到（引脚重合、符号让开相邻标签），各补了测试。「有问题就不写」在两个地方都有检查，单独去掉一处不会失败，两处一起去掉才失败。
+- 变异对照 49 处，全部被测试抓到。第一轮有两处没抓到（引脚重合、符号让开相邻标签），各补了测试。「有问题就不写」在两个地方都有检查，单独去掉一处不会失败，两处一起去掉才失败。
 
 #### 没做的
 

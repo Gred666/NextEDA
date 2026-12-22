@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   APPLY_TOOL,
   DiffCards,
+  DRAW_SCHEMATIC_TOOL,
   describeSemanticDiff,
   MAX_IMAGE_BYTES,
   PROMOTE_TOOL,
@@ -258,6 +259,18 @@ describe("DiffCards", () => {
     expect((await ask("把工作副本 zz 转正"))?.applies).toBe(0);
     release();
     await Promise.all(flights);
+  });
+
+  it("shows a drawn schematic like any other edit", async () => {
+    const { host } = fakeHost(
+      {},
+      { ...apply, [DRAW_SCHEMATIC_TOOL]: applyResult(), [PROMOTE_TOOL]: { isError: false, text: "{}" } },
+    );
+    const cards = new DiffCards();
+    cards.attach(host);
+    await cards.wrap(host).callTool(DRAW_SCHEMATIC_TOOL, { workcopyManifest: MANIFEST });
+    await cards.wrap(host).callTool(APPLY_TOOL, { workcopyManifest: MANIFEST });
+    expect((await promote(cards, host, { runId: "r1" }))?.applies).toBe(2);
   });
 
   it("only believes the official plugin's tool", async () => {

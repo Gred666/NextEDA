@@ -1,6 +1,6 @@
 // 转正决策卡上的「改了什么」（#229 PR E）。
 //
-// 数据来源：嘉立创改图工具 `jlceda_apply_changes` 的结果里有 `semanticDiff`，以及改前、改后渲染图在运行目录里的相对路径；
+// 数据来源：嘉立创改图工具（`jlceda_apply_changes`、`jlceda_apply_schematic`）的结果里有 `semanticDiff`，以及改前、改后渲染图在运行目录里的相对路径；
 // 宿主把运行目录里的文件用 `nexteda://run/<插件>/<运行>/<路径>` 的资源读给我们（图从宿主资源读，不外连、不放宽 CSP）。
 // 转正是宿主另一次工具调用（`workspace_promote_workcopy`），要等人在卡上同意；这里把这个工作副本经过的改图记下来，
 // 宿主问人的时候附在卡上。没有记录、没有图、图读不到或太大，都在 `notes` 里照实说。
@@ -9,6 +9,8 @@ import type { DecisionDiff, DiffImage, DiffSection } from "../shared/agent-proto
 
 /** 官方嘉立创插件的改图工具（宿主给插件工具加的前缀是插件 id 的下划线写法）。只认它：别的插件的同名工具不能往卡上写 Diff */
 export const APPLY_TOOL = "nexteda_eda_jlceda__jlceda_apply_changes";
+export const DRAW_SCHEMATIC_TOOL = "nexteda_eda_jlceda__jlceda_apply_schematic";
+const EDIT_TOOLS: ReadonlySet<string> = new Set([APPLY_TOOL, DRAW_SCHEMATIC_TOOL]);
 export const PROMOTE_TOOL = "workspace_promote_workcopy";
 
 /** 一张图最大解码后字节数；超了不放进卡片（卡片经 MessagePort 发给界面，每次页面重载还会重发） */
@@ -219,7 +221,7 @@ export class DiffCards {
             if (runId) this.promoting.add(runId);
             try {
               const result = await target.callTool(name, args, options);
-              if (name === APPLY_TOOL) this.observeApply(args, result);
+              if (EDIT_TOOLS.has(name)) this.observeApply(args, result);
               return result;
             } finally {
               if (runId) this.promoting.delete(runId);
@@ -254,7 +256,7 @@ export class DiffCards {
         unchanged: false,
         sections: [],
         notes: [
-          "这个工作副本没有经过嘉立创改图工具（jlceda_apply_changes）的记录，所以没有器件、网络的改动说明，也没有改前改后的渲染图。上面的文件清单是宿主按真实文件算出的。",
+          "这个工作副本没有经过嘉立创改图工具（jlceda_apply_changes、jlceda_apply_schematic）的记录，所以没有器件、网络的改动说明，也没有改前改后的渲染图。上面的文件清单是宿主按真实文件算出的。",
         ],
       };
     }

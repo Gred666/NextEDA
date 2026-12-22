@@ -96,7 +96,7 @@ export interface DiffImage {
 }
 
 /**
- * 转正决策卡上的「改了什么」：来自嘉立创改图工具（`jlceda_apply_changes`）的语义 Diff 和改前改后的渲染图。
+ * 转正决策卡上的「改了什么」：来自嘉立创改图工具（`jlceda_apply_changes`、`jlceda_apply_schematic`）的语义 Diff 和改前改后的渲染图。
  * 没有的部分不留空，`notes` 里照实说为什么没有。
  */
 export interface DecisionDiff {
