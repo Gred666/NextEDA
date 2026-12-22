@@ -232,6 +232,19 @@ describe("session image files", () => {
     expect(JSON.stringify(missing)).not.toContain(PNG_A);
   });
 
+  it("rewrites an image file left damaged by an interrupted write, so the next save is readable", () => {
+    const root = makeTempDir();
+    const file = path.join(root, ...imageRelativePath("image/png", sha(PNG_A)).split("/"));
+    // 上次写到一半进程被关：文件名对，内容只有前几个字节
+    new JsonlSessionStore(root, "s0").appendMessage(withImage);
+    writeFileSync(file, Buffer.from(PNG_A, "base64").subarray(0, 8));
+
+    const store = new JsonlSessionStore(root, "s1");
+    store.appendMessage(withImage);
+    expect(new JsonlSessionStore(root, "s1").load().history).toEqual([withImage]);
+    expect(readFileSync(file).equals(Buffer.from(PNG_A, "base64"))).toBe(true);
+  });
+
   it("still loads sessions written with the image inline", () => {
     const root = makeTempDir();
     const store = new JsonlSessionStore(root, "s1");

@@ -1,9 +1,10 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   appendFileSync,
   lstatSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   type Stats,
   truncateSync,
   writeFileSync,
@@ -209,7 +210,13 @@ export class JsonlSessionStore {
       const rel = imageRelativePath(block.media_type, sha256);
       const file = path.join(this.projectRoot, ...rel.split("/"));
       this.assertSafeImagesDir(true);
-      if (!tryLstat(file)) writeFileSync(file, Buffer.from(block.data, "base64"), { flag: "wx" });
+      if (!holdsBytes(file, sha256)) {
+        // Through a temporary file and a rename: a write cut short (the app closed mid-way) never leaves a
+        // partial file under the final name, and a damaged one is replaced rather than kept for good.
+        const tmp = `${file}.${randomUUID()}.tmp`;
+        writeFileSync(tmp, Buffer.from(block.data, "base64"), { flag: "wx" });
+        renameSync(tmp, file);
+      }
       const stored: StoredImageBlock = { type: "image", media_type: block.media_type, sha256, path: rel };
       return stored as unknown as ImageBlock;
     });
@@ -281,6 +288,12 @@ export class JsonlSessionStore {
       truncateSync(this.filePath, tailStart);
     }
   }
+}
+
+/** Whether `file` is a regular file whose bytes hash to `sha256`. */
+function holdsBytes(file: string, sha256: string): boolean {
+  if (!tryLstat(file)?.isFile()) return false;
+  return createHash("sha256").update(readFileSync(file)).digest("hex") === sha256;
 }
 
 function tryLstat(targetPath: string): Stats | null {
