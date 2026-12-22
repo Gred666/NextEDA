@@ -15,7 +15,8 @@ const source = [
   '{"type":"PAD","ticket":2,"id":"e1"}||{"layerId":1,"centerX":-10,"centerY":5}|',
   '{"type":"FILL","ticket":3,"id":"e2"}||{"layerId":3,"path":[["CIRCLE",0,0,1]]}|',
   '{"type":"FILL","ticket":4,"id":"e3"}||{"layerId":12,"path":[["CIRCLE",7,8,12]],"note":"a||b"}|',
-  '{"type":"ATTR","ticket":5,"id":"e4"}||{"value":"last line"}',
+  '{"type":"ATTR","ticket":5,"id":"e4"}||{"value":"x"}|',
+  '{"type":"PAD","ticket":6,"id":"e5"}||{"layerId":1,"centerX":10,"centerY":5}', // no `|` at the end
 ].join('\r\n');
 
 function fixture() {
@@ -88,7 +89,7 @@ test('geometry.js returns the native shapes the Rust side converts, and nothing 
   assert.deepEqual(geometry.regions, [{layer:1, rules:[5], name:null, paths:[['CIRCLE',1,1,1]]}]);
   assert.deepEqual(geometry.vias.map(v => [v.id, v.net, v.blind]), [['v','GND',false],['w',null,true]]);
   // Holes drawn in a footprint come from its source, read once per footprint.
-  assert.deepEqual(geometry.footprints.usb, {fills:[[['CIRCLE',7,8,12]]], pads:[{id:'e1',x:-10,y:5}]});
+  assert.deepEqual(geometry.footprints.usb, {fills:[[['CIRCLE',7,8,12]]], pads:[{id:'e1',x:-10,y:5},{id:'e5',x:10,y:5}]});
   assert.equal(geometry.footprints.logo, null);
   assert.deepEqual(data.sources, [['usb','project'],['logo','project']]);
   JSON.stringify(geometry); // what the CLI does with it

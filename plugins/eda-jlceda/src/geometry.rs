@@ -856,7 +856,7 @@ mod tests {
                 "pads":[{"id":"e27","x":-68.9,"y":97.405},{"id":"e28","x":-49.21,"y":97.405}]}},
             "pads": [
                 pad("je27", "B8", 2, 289.0, 481.2, json!({"ref":"J1","rotation":30,"hole":["ROUND",14.17]})),
-                pad("je28", "A5", 2, 306.1, 491.0, json!({"ref":"J1","rotation":30})),
+                pad("je28", "A5", 2, 306.1, 491.0, json!({"ref":"J1","rotation":30,"net":null})),
                 pad("n", "1", 12, 60.0, 700.0, json!({"hole":["ROUND",50],"plated":false,"net":null})),
                 pad("s", "2", 12, 60.0, 850.0, json!({"rotation":30,"hole":["SLOT",30,60]})),
                 pad("o", "3", 12, 60.0, 1000.0, json!({"rotation":90,"hole":["ROUND",20],"offsetX":15}))
@@ -970,22 +970,19 @@ mod tests {
                 "{x} {y} {fill:?}"
             );
         }
-        // The arc bends about (1500, 1100): counter-clockwise from its start.
+        // The arc bends about (1500, 1100), counter-clockwise: right of and below that centre.
         let bend = pcb["traces"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|t| t["layer"] == "TOP");
-        let radius = |x: &Value, y: &Value| {
-            distance((x.as_f64().unwrap(), y.as_f64().unwrap()), (38.1, 27.94))
-        };
-        let bend = bend.collect::<Vec<_>>();
+            .filter(|t| t["layer"] == "TOP")
+            .map(|t| (t["x2Mm"].as_f64().unwrap(), t["y2Mm"].as_f64().unwrap()))
+            .collect::<Vec<_>>();
         assert!(bend.len() >= 6, "{bend:?}");
-        assert!(
-            bend.iter()
-                .all(|t| (radius(&t["x2Mm"], &t["y2Mm"]) - 2.54).abs() < 0.001),
-            "{bend:?}"
-        );
+        for p in &bend {
+            assert!((distance(*p, (38.1, 27.94)) - 2.54).abs() < 0.001, "{p:?}");
+            assert!(p.0 > 38.1 && p.1 <= 27.94, "{p:?}");
+        }
         // Poured copper comes in tens of mils; its second contour is a void, its stroke a spoke.
         let poured = planes
             .iter()
@@ -1017,6 +1014,7 @@ mod tests {
         }
         assert_eq!(row["footprint"], "USB-C");
         assert_eq!(row["pads"][0]["padNumber"], "B8");
+        assert_eq!(row["pads"][1]["net"], Value::Null);
         assert_eq!(
             made.snapshot["vias"]["v1"],
             json!({"x":620,"y":900,"hole":12,"net":"GND","diameter":24.0})
@@ -1030,7 +1028,7 @@ mod tests {
         );
         assert_eq!(outline["closed"], true);
         // Copper without a net must not read as a ground reference.
-        assert_eq!(made.pcb["pads"][2]["net"], NO_NET);
+        assert_eq!(made.pcb["pads"][2]["net"], "N/C");
         assert_eq!(made.snapshot["holes"][1]["net"], Value::Null);
         assert_eq!(
             made.pcb["traces"].as_array().unwrap().last().unwrap()["layer"],
@@ -1092,6 +1090,21 @@ mod tests {
             (
                 "/poured/0/fills/0/paths/0/3",
                 json!(1976.0),
+                "lies outside its pour outline",
+            ),
+            (
+                "/poured/0/fills/0/paths/0/0",
+                json!(-2.0),
+                "lies outside its pour outline",
+            ),
+            (
+                "/poured/0/fills/0/paths/0/6",
+                json!(-2.0),
+                "lies outside its pour outline",
+            ),
+            (
+                "/poured/0/fills/0/paths/0/1",
+                json!(119.0),
                 "lies outside its pour outline",
             ),
             ("/poured/0/pour", json!("q"), "without its pour"),
