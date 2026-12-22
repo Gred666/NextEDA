@@ -688,6 +688,19 @@ test("导出交付包：用户在保存对话框选位置，才导出；结果�
   expect(options.defaultPath).toMatch(/-交付包\.zip$/);
   await shot(page, "export-done");
 
+  // 插件卡里各行的「授权」按钮对齐在行尾，不跟着插件名长短跳
+  const rights = await boardCard(page, "插件")
+    .getByRole("button", { name: "授权" })
+    .evaluateAll((els) =>
+      els.map((e) =>
+        Math.round(
+          (e as unknown as { getBoundingClientRect(): { right: number } }).getBoundingClientRect().right,
+        ),
+      ),
+    );
+  expect(rights.length).toBeGreaterThan(1);
+  expect(new Set(rights).size).toBe(1);
+
   // 取消保存对话框：什么都不做
   await app.evaluate(({ dialog }) => {
     dialog.showSaveDialog = (async () => ({

@@ -127,6 +127,9 @@
 /* 插件行右侧的小按钮：授权（同意前助手用不了这个插件的工具） */
 .rowAction {
   align-self: center;
+  /* 推到行尾：各行的按钮对齐成一列，不跟着插件名的长短左右跳 */
+  margin-left: auto;
+  flex: none;
   height: var(--control-height);
   padding: 0 12px;
   border: 1px solid var(--color-outline);
