@@ -55,7 +55,7 @@ node testcases/run.mjs all --offline --out testcases/.out    # 全部用例的�
 
 多厂商记录（用脚本化假传输验证整条链，真实模型要 key；先要 `pnpm -C packages/agent-runtime build`）：`node testcases/run.mjs 3 --vendor deepseek --model <id> --fake-transport --record <dir>`（`qwen`、`anthropic`、`openai`、`gemini` 同样），再 `node testcases/compare.mjs <dir>`；测试 `node --test testcases/lib/records.test.mjs`。
 
-手册页内数值（用例 1、3）要本地 PDF（不入库，文件名与 SHA-256 见 testcases/README.md）：`cargo build --locked -p nexteda-host -p nexteda-datasheet`，再 `NEXTEDA_DATASHEET_DIR=<目录> node testcases/run.mjs all --offline`。CI 没有 PDF，这些项在 CI 里是「未验证」，只跑判定逻辑的单测（`testcases/lib/datasheet.test.mjs`）。2026-12-22 Windows 实测：用例 1 的 37 条（含 4 条正文）与用例 3 的 7 条（含 4 条正文）全部相符，通过 41、失败 0、未验证 3。
+手册页内数值（用例 1、3）要本地 PDF（不入库，文件名与 SHA-256 见 testcases/README.md）：`cargo build --locked -p nexteda-host -p nexteda-datasheet`，再 `NEXTEDA_DATASHEET_DIR=<目录> node testcases/run.mjs all --offline`。CI 没有 PDF，这些项在 CI 里是「未验证」，只跑判定逻辑的单测（`testcases/lib/datasheet.test.mjs`）。2026-12-22 Windows 实测：用例 1 的 37 条（含 4 条正文）与用例 3 的 7 条（含 4 条正文）全部相符，通过 41、失败 0、未验证 3。用例 1 改审真机画出的原理图后（同日），封装检查、制造对账、PCB 记未验证，全部用例为通过 41、失败 0、未验证 6；不给 PDF 时通过 34、未验证 13。
 
 用例的写法、`unverified` 的含义和 `result.json` 字段见 [testcases/README.md](../testcases/README.md)。
 
