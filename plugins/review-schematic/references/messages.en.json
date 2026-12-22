@@ -387,5 +387,17 @@
   "R060.title": "Connector uses non-semantic net names: {designator}",
   "R060.observation": "{designator} has {count} signal pins on auto-generated net names (e.g. {sample}).",
   "R060.impact": "Non-semantic net names make review, debug, and maintenance harder.",
-  "R060.suggestion": "Name connector signal nets by function (UART_TX, SPI_CLK, ...); internal intermediate nets may keep auto names."
+  "R060.suggestion": "Name connector signal nets by function (UART_TX, SPI_CLK, ...); internal intermediate nets may keep auto names.",
+  "R061.title": "USB-C CC1 and CC2 on one net: {designator}",
+  "R061.observation": "CC1 and CC2 of {designator} are both on net {net}.",
+  "R061.impact": "The specification terminates the two CC pins independently; tied together, an e-marked cable makes the source misdetect the device and withhold VBUS.",
+  "R061.suggestion": "Route CC1 and CC2 separately, each with its own Rd or Rp.",
+  "R062.title": "USB-C CC pull-down value out of specification: {designator}.{pin}",
+  "R062.observation": "{designator} pin {pinName} ({pin}) is pulled down with {ohms} ({resistors}).",
+  "R062.impact": "Outside 5.1kΩ ±20% the source may not detect the device and not enable VBUS.",
+  "R062.suggestion": "Use 5.1kΩ (USB Type-C R1.2 Table 4-16).",
+  "R063.title": "USB-C CC pull-up value out of specification: {designator}.{pin}",
+  "R063.observation": "{designator} pin {pinName} ({pin}) is pulled up to {rail} with {ohms} ({resistors}).",
+  "R063.impact": "The sink reads the wrong current capability or does not detect the connection.",
+  "R063.suggestion": "Choose by pull-up voltage: 56k/22k/10k at 5V, 36k/12k/4.7k at 3.3V (USB Type-C R1.2 Table 4-15)."
 }

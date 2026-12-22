@@ -387,5 +387,17 @@
   "R060.title": "连接器使用无语义网络名：{designator}",
   "R060.observation": "{designator} 有 {count} 个信号引脚使用自动生成的网络名（如 {sample}）。",
   "R060.impact": "无语义网络名使评审、调试与后期维护难以识别信号用途。",
-  "R060.suggestion": "为连接器信号网络按功能命名（如 UART_TX、SPI_CLK）；内部中间网络可保留自动名。"
+  "R060.suggestion": "为连接器信号网络按功能命名（如 UART_TX、SPI_CLK）；内部中间网络可保留自动名。",
+  "R061.title": "USB-C 的 CC1、CC2 接在同一个网络上：{designator}",
+  "R061.observation": "{designator} 的 CC1 与 CC2 同在网络 {net}。",
+  "R061.impact": "规范要求两个 CC 脚各自独立终端；并在一起时，带电子标签的线缆会让供电方认错插入的设备，不给 VBUS。",
+  "R061.suggestion": "CC1、CC2 分开走线，各接自己的 Rd 或 Rp。",
+  "R062.title": "USB-C CC 下拉电阻阻值不合规范：{designator}.{pin}",
+  "R062.observation": "{designator} 的 {pinName}（{pin}）下拉为 {ohms}（{resistors}）。",
+  "R062.impact": "超出 5.1kΩ ±20% 时供电方可能识别不到设备，不输出 VBUS。",
+  "R062.suggestion": "改为 5.1kΩ（USB Type-C R1.2 表 4-16）。",
+  "R063.title": "USB-C CC 上拉电阻阻值不合规范：{designator}.{pin}",
+  "R063.observation": "{designator} 的 {pinName}（{pin}）以 {ohms}（{resistors}）上拉到 {rail}。",
+  "R063.impact": "受电方会读到错误的供电能力，或识别不到连接。",
+  "R063.suggestion": "按上拉电压选值：5V 用 56k/22k/10k，3.3V 用 36k/12k/4.7k（USB Type-C R1.2 表 4-15）。"
 }
