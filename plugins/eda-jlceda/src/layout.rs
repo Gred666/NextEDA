@@ -1085,8 +1085,41 @@ impl Plan {
                 ),
             );
         }
+        // Setting one class rewrites the whole rule set; the other rules must survive that.
+        let (old, new) = (&before.layout, &after.layout);
+        for (what, old, new) in [
+            ("track", &old.track_rules, &new.track_rules),
+            ("clearance", &old.spacing_rules, &new.spacing_rules),
+        ] {
+            let names = old.keys().chain(new.keys()).collect::<BTreeSet<_>>();
+            for name in names {
+                let requested = self.rules.iter().any(|c| c.name == *name);
+                let kept = old.get(name).zip(new.get(name));
+                let kept = kept.is_some_and(|(a, b)| same_numbers(a, b));
+                same(requested || kept, format!("the {what} rule {name} changed"));
+            }
+        }
         differences.extend(self.drawn.differences(&after.drawn(|_| true)?));
         Ok(differences)
+    }
+}
+
+/// Equal but for the rounding of a rule table that was written back.
+fn same_numbers(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(_), Value::Number(_)) => a
+            .as_f64()
+            .zip(b.as_f64())
+            .is_some_and(|(a, b)| (a - b).abs() <= SAME_MM),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_numbers(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, a)| b.get(key).is_some_and(|b| same_numbers(a, b)))
+        }
+        _ => a == b,
     }
 }
 
@@ -1443,6 +1476,7 @@ mod tests {
         let layout = &mut after["layout"];
         layout["classes"]["PWR"] =
             json!({"nets":["GND"], "track":"PWR", "spacing":"PWR", "uniform":true});
+        layout["trackRules"]["HV"]["form"]["data"]["1"]["minValue"] = json!(0.4999999);
         layout["trackRules"]["PWR"] = json!({"form":{"data":{"1":{"minValue":0.25399999999999995, "defaultValue":0.508, "maxValue":2.54}}}});
         layout["spacingRules"]["PWR"] =
             json!({"tables":{"1":{"content":[[0.2032], [0.2032, 0.3]]}}});
@@ -1482,7 +1516,7 @@ mod tests {
         assert_eq!(plan.items(), 9);
 
         type Spoil = fn(&mut Value);
-        let cases: [(&str, Spoil); 22] = [
+        let cases: [(&str, Spoil); 27] = [
             ("3 copper layers instead of 4", |s| {
                 s["geometry"]["copper"].as_array_mut().unwrap().pop();
             }),
@@ -1525,6 +1559,18 @@ mod tests {
             ("rules of net class PWR", |s| {
                 s["layout"]["spacingRules"]["PWR"]["tables"]["1"]["content"][1][0] = json!(0.152)
             }),
+            ("the track rule HV changed", |s| {
+                s["layout"]["trackRules"]["HV"]["form"]["data"]["1"]["defaultValue"] = json!(0.501)
+            }),
+            ("the clearance rule base changed", |s| {
+                s["layout"]["spacingRules"]["base"]["tables"]["1"]["content"][1] = json!([0.152])
+            }),
+            ("the clearance rule base changed", |s| {
+                s["layout"]["spacingRules"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("base");
+            }),
             (
                 "missing track SIG 8 mil wide on layer 1 from (100.0, 100.0)",
                 |s| {
@@ -1538,6 +1584,9 @@ mod tests {
                 "unexpected track SIG 8 mil wide on layer 1 from (250.0, 100.0)",
                 |s| s["geometry"]["tracks"][2]["path"][3] = json!(420),
             ),
+            ("missing track SIG", |s| {
+                s["geometry"]["tracks"][2]["net"] = json!("GND")
+            }),
             ("missing board outline", |s| {
                 s["geometry"]["tracks"][0]["path"][0] = json!(1201)
             }),
@@ -1546,6 +1595,9 @@ mod tests {
             }),
             ("unexpected via GND", |s| {
                 s["geometry"]["vias"][0]["hole"] = json!(13)
+            }),
+            ("unexpected via GND", |s| {
+                s["geometry"]["vias"][0]["diameter"] = json!(25)
             }),
             ("missing pour GND on layer 15", |s| {
                 s["geometry"]["pours"][1]["layer"] = json!(16)
@@ -1588,6 +1640,29 @@ mod tests {
                 .extend(pieces.clone());
             assert_eq!(differences(&plan, &after).is_empty(), good, "{pieces:?}");
         }
+        // The same lengths, but beside where they belong.
+        let mut after = state();
+        let mut beside = [line("a", 10, 0, 50), line("b", 20, 50, 200)];
+        beside[1]["path"] = json!([50, 1, "L", 200, 1]);
+        let tracks = after["geometry"]["tracks"].as_array_mut().unwrap();
+        tracks.extend(beside);
+        assert_eq!(differences(&plan, &after).len(), 3);
+    }
+
+    #[test]
+    fn a_curved_track_that_was_there_must_stay_curved() {
+        let mut before = state();
+        let curve = json!({"kind":"arc", "id":"a1", "net":"SIG", "layer":1, "width":10, "path":[0,0,"ARC",90,50,50]});
+        let tracks = before["geometry"]["tracks"].as_array_mut().unwrap();
+        tracks.push(curve);
+        let plan = plan(json!({"remove":{"ids":["v1"]}}), &before).unwrap();
+        let mut after = before.clone();
+        after["geometry"]["vias"] = json!([]);
+        let check = |after: &Value| plan.differences(&board(&before), &board(after)).unwrap();
+        assert_eq!(check(&after), Vec::<String>::new());
+        after["geometry"]["tracks"][2]["path"] = json!([0, 0, "L", 50, 50]);
+        let found = check(&after).join("; ");
+        assert!(found.contains("missing track SIG 10 mil wide"), "{found}");
     }
 
     #[test]
@@ -1657,6 +1732,13 @@ mod tests {
         ] {
             assert!(refusal(request.clone()).contains(says), "{request}");
         }
+        // A class that shares its name with a default rule would change it for the whole board.
+        let mut named = state();
+        named["layout"]["classes"]["base"] = named["layout"]["classes"]["HV"].clone();
+        named["layout"]["classes"]["HV"]["nets"] = json!([]);
+        let edit = json!({"netClasses":[{"name":"base", "nets":["SIG"], "clearance":8}]});
+        let refused = plan(edit, &named).err().unwrap().to_string();
+        assert!(refused.contains("belongs to an existing rule"), "{refused}");
         let typo = plan(
             json!({"tracks":[{"net":"GND","layer":"TOP","width":5,"path":[[0,0],[1,1]],"wdith":1}]}),
             &state(),
@@ -1687,6 +1769,7 @@ mod tests {
             text.contains("joined by straight lines, not \"ARC\""),
             "{text}"
         );
+        assert_eq!(text.matches("tracks[0]").count(), 1, "{text}");
     }
 
     #[test]
@@ -1841,16 +1924,22 @@ mod tests {
         let mut other = state();
         other["layout"]["ratlines"] = json!([]);
         assert!(!before.is_same_as(&board(&other)));
+        let mut other = state();
+        other["layout"]["drc"] =
+            json!([{"error":"Netlist Error", "ids":[null, null], "types":[null, null]}]);
+        assert!(!before.is_same_as(&board(&other)));
     }
 
     #[test]
     fn a_pour_without_copper_is_a_warning() {
         let mut state = state();
         assert_eq!(board(&state).warnings().unwrap(), Vec::<String>::new());
-        state["geometry"]["poured"] = json!([]);
-        assert_eq!(
-            board(&state).warnings().unwrap(),
-            ["the GND pour on BOTTOM has no copper"]
-        );
+        for poured in [json!([]), json!([{"pour":"p1", "layer":2, "fills":[]}])] {
+            state["geometry"]["poured"] = poured;
+            assert_eq!(
+                board(&state).warnings().unwrap(),
+                ["the GND pour on BOTTOM has no copper"]
+            );
+        }
     }
 }
