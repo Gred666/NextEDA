@@ -1,0 +1,94 @@
+// e2e 用的假嘉立创插件：零依赖的 MCP stdio 服务，只有一个 `jlceda_apply_changes`。
+// 它不开编辑器，只返回固定的语义 Diff，并把前后两张 SVG 写进宿主给的运行目录（结果里的路径相对运行目录），
+// 用来在没有嘉立创的机器上跑通「转正决策卡显示改了什么」。它是测试夹具，不是插件模板。
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+
+const svg = (extra) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 150" width="240" height="150">` +
+  `<rect x="1" y="1" width="238" height="148" fill="#fff" stroke="#222"/>` +
+  `<text x="12" y="22" font-size="12" fill="#222">board1 原理图</text>` +
+  `<rect x="30" y="50" width="50" height="36" fill="none" stroke="#222"/><text x="38" y="72" font-size="11">U1</text>` +
+  extra +
+  `</svg>`;
+const BEFORE = svg("");
+const AFTER = svg(
+  `<rect x="130" y="50" width="40" height="16" fill="none" stroke="#a2620a"/><text x="140" y="62" font-size="11">R1</text>` +
+    `<path d="M80 68 L130 58" stroke="#16794f" stroke-width="2" fill="none"/><text x="92" y="100" font-size="10">M0_LINK</text>`,
+);
+
+const SEMANTIC_DIFF = {
+  partsAdded: ["R1"],
+  partsRemoved: [],
+  partsModified: [{ id: "U1", changes: [{ field: "supplier_part", before: "C100", after: "C200" }] }],
+  placementsAdded: [],
+  placementsRemoved: [],
+  placementsModified: [],
+  schematicNetsAdded: ["M0_LINK"],
+  schematicNetsRemoved: [],
+  schematicNetsModified: [{ net: "GND", addedPins: ["R1.2"], removedPins: [] }],
+  pcbNetsAdded: [],
+  pcbNetsRemoved: [],
+  pcbNetsModified: [],
+  viasAdded: [],
+  viasRemoved: [],
+  viasModified: [],
+};
+
+function applyChanges(_args, meta) {
+  const dir = meta?.["io.nexteda/runDir"];
+  if (!dir) throw new Error("no host run directory");
+  const write = (side, content) => {
+    const rel = `${side}/nexteda-render-1`;
+    fs.mkdirSync(path.join(dir, rel), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel, "schematic.svg"), content);
+    return { outputDir: rel, schematicSvg: `${rel}/schematic.svg` };
+  };
+  return {
+    source: "tool",
+    status: "verified",
+    semanticDiff: SEMANTIC_DIFF,
+    visuals: { before: write("before", BEFORE), after: write("after", AFTER) },
+    pathsRelativeToRunDir: true,
+  };
+}
+
+const send = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`);
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.id === undefined) return;
+  const reply = (result) => send({ jsonrpc: "2.0", id: msg.id, result });
+  switch (msg.method) {
+    case "initialize":
+      return reply({
+        protocolVersion: msg.params.protocolVersion,
+        capabilities: { tools: {} },
+        serverInfo: { name: "fake-eda", version: "0.0.0" },
+      });
+    case "ping":
+      return reply({});
+    case "tools/list":
+      return reply({
+        tools: [
+          {
+            name: "jlceda_apply_changes",
+            description:
+              "Fake JLCEDA edit for the desktop e2e: returns a fixed semantic diff and two renders.",
+            inputSchema: { type: "object" },
+          },
+        ],
+      });
+    case "tools/call":
+      try {
+        const out = applyChanges(msg.params.arguments ?? {}, msg.params._meta);
+        return reply({ content: [{ type: "text", text: JSON.stringify(out) }], structuredContent: out });
+      } catch (e) {
+        return reply({ content: [{ type: "text", text: String(e.message) }], isError: true });
+      }
+    default:
+      return send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "method not found" } });
+  }
+});
+rl.on("close", () => process.exit(0));

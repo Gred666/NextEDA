@@ -33,6 +33,8 @@ export {
   type HostConfirmationHandler,
   type HostConfirmationRequest,
   type HostMcpGateway,
+  type HostResourceContents,
+  type HostResourceLink,
   type HostResourceRef,
   type HostToolResult,
   type McpServerCommand,

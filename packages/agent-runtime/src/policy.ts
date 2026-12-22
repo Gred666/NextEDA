@@ -24,6 +24,11 @@ export interface DecisionCardRequest {
   action: string;
   summary: string;
   approvalEpoch?: number;
+  /**
+   * Opaque data for whatever shows the card (never sent to the model, never read by the policy):
+   * the desktop puts the semantic diff and before/after renders of a change here.
+   */
+  attachment?: unknown;
 }
 
 export interface ApprovalDecision {
@@ -299,7 +304,7 @@ export class PolicyEngine {
    * Without an approval handler nobody can answer, so the answer is no.
    */
   async confirmHostRequest(
-    request: { tool?: string; message: string },
+    request: { tool?: string; message: string; attachment?: unknown },
     options?: { signal?: AbortSignal },
   ): Promise<boolean> {
     const category = (request.tool && GATED_MCP_TOOLS[request.tool]) || "destructive_file_op";
@@ -308,6 +313,7 @@ export class PolicyEngine {
         category,
         action: request.tool ?? "host confirmation",
         summary: request.message,
+        ...(request.attachment !== undefined ? { attachment: request.attachment } : {}),
       },
       options,
     );

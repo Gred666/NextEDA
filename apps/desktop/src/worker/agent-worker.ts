@@ -2,6 +2,7 @@
 // 密钥只在这个进程的环境里（运行时按 $ANTHROPIC_API_KEY 等展开），从不发给渲染进程。
 import {
   buildPackCatalog,
+  type DecisionCardRequest,
   JsonlSessionStore,
   LeadEngineerAgent,
   ModelRouter,
@@ -21,6 +22,7 @@ import {
 import { KEY_ENV } from "../shared/settings";
 import { AgentSession, secretRedactor, ToolOutcomeCursor, transcriptOf } from "./agent-session";
 import { BoardFeed, boardOptions } from "./board";
+import { DiffCards, isDecisionDiff } from "./diff-card";
 import { explainModelError } from "./model-errors";
 import { leadTarget } from "./target";
 
@@ -117,19 +119,28 @@ async function createSession(
   // 决策卡：运行时的副作用审批和宿主的确认都经这个会话发给用户
   let session: AgentSession | undefined;
   let board: BoardFeed | undefined;
-  const ask = (
-    request: Parameters<AgentSession["requestDecision"]>[0],
-    options?: { signal?: AbortSignal },
-  ) => {
+  // 转正确认的卡上附语义 Diff 和改前改后渲染图（#229 PR E）；运行时把它当不透明的 attachment 带过来
+  const diffCards = new DiffCards();
+  const ask = (request: DecisionCardRequest, options?: { signal?: AbortSignal }) => {
     if (!session) throw new Error("会话还没准备好");
-    return session.requestDecision(request, options);
+    const { attachment, ...card } = request;
+    return session.requestDecision(
+      { ...card, ...(isDecisionDiff(attachment) ? { diff: attachment } : {}) },
+      options,
+    );
   };
   const policy = new PolicyEngine({ untrustedReadonlyMode: config.readonly, approvalHandler: ask });
-  const { host, status: hostStatus } = await connectHost(
+  const { host: rawHost, status: hostStatus } = await connectHost(
     () => board?.notifyUpdated(),
     config,
-    (r, context) => policy.confirmHostRequest(r, context),
+    async (r, context) => {
+      const diff = await diffCards.forConfirmation(r).catch(() => undefined);
+      return policy.confirmHostRequest({ ...r, ...(diff ? { attachment: diff } : {}) }, context);
+    },
   );
+  if (rawHost) diffCards.attach(rawHost);
+  // 改图结果和转正调用经这一层被记下来；看板等别的用途仍用原来的连接
+  const host = rawHost ? diffCards.wrap(rawHost) : undefined;
   // 项目要连宿主却没连上：宿主管的球权和写保护都没了，退回只读，不放开本机命令
   if (config.host && config.projectDir && !host) policy.setUntrustedReadonly(true);
   // 宿主里装了技能包：把目录放进系统提示词的静态前缀，主程按目录用 pack_read 现读正文（#254）。
@@ -167,8 +178,8 @@ async function createSession(
     (err) => explainModelError(err, spec.provider, spec.model),
   );
   // 看板：宿主连上了才有数据；不等第一份取完，免得拖慢就绪
-  if (host) {
-    board = new BoardFeed(host, (m) => send({ type: "board", ...m }), boardOptions(config));
+  if (rawHost) {
+    board = new BoardFeed(rawHost, (m) => send({ type: "board", ...m }), boardOptions(config));
     void board.start();
   }
   return { session, hostStatus, board };

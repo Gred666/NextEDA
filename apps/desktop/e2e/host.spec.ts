@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -370,6 +379,130 @@ test("技能包目录进了系统提示词前缀，主程真读了一份包文�
   expect(calls).toHaveLength(1);
   expect(JSON.stringify(calls[0]?.arguments)).toContain("03-i2c-and-sensors.md");
   expect(session).toContain("SHT40"); // 工具结果是宿主校验过的包文件原文
+  await app.close();
+});
+
+/**
+ * 假的嘉立创插件（`nexteda.eda-jlceda`，e2e/fixtures/fake-eda）和一个让宿主用本机 Node 起它的启动脚本。
+ * 宿主只在自己所在目录找 node，开发用 NEXTEDA_NODE / NEXTEDA_ALLOW_NODE_NETWORK 两个开关；Worker 起宿主时不带这些环境变量，
+ * 所以包一层脚本把它们设上再起真宿主。
+ */
+function fakeEda(root: string): { pluginsDir: string; hostBin: string } {
+  const pluginsDir = join(root, "plugins");
+  const dir = join(pluginsDir, "nexteda.eda-jlceda");
+  mkdirSync(dir, { recursive: true });
+  copyFileSync(join(__dirname, "fixtures", "fake-eda", "fake-eda.mjs"), join(dir, "fake-eda.mjs"));
+  const file = createHash("sha256")
+    .update(readFileSync(join(dir, "fake-eda.mjs")))
+    .digest("hex");
+  const contentSha256 = createHash("sha256").update(`fake-eda.mjs\0${file}\n`).digest("hex");
+  writeFileSync(
+    join(dir, "nexteda-plugin.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      id: "nexteda.eda-jlceda",
+      name: "假嘉立创（e2e）",
+      version: "0.0.0",
+      kind: "process",
+      license: "Apache-2.0",
+      entry: "fake-eda.mjs",
+      contentSha256,
+      files: ["fake-eda.mjs"],
+      permissions: { filesystem: "none", output: "run-dir", network: "none", externalBinary: ["node"] },
+      signature: { publisher: "test", status: "unsigned" },
+    }),
+  );
+  const win = process.platform === "win32";
+  const hostBin = join(root, win ? "host.cmd" : "host.sh");
+  writeFileSync(
+    hostBin,
+    win
+      ? `@echo off\r\nset NEXTEDA_NODE=${process.execPath}\r\nset NEXTEDA_ALLOW_NODE_NETWORK=1\r\n"${HOST_BIN}" %*\r\n`
+      : `#!/bin/sh\nexport NEXTEDA_NODE='${process.execPath}' NEXTEDA_ALLOW_NODE_NETWORK=1\nexec '${HOST_BIN}' "$@"\n`,
+  );
+  chmodSync(hostBin, 0o755);
+  return { pluginsDir, hostBin };
+}
+
+test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，改前改后的渲染图并排；没有记录就照实说没有", async () => {
+  const { pluginsDir, hostBin } = fakeEda(userData);
+  const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await page.getByRole("button", { name: "信任此项目" }).click();
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
+  );
+  await tool(page, `工具 workspace_create_workcopy {"runId":"r1","scope":"hardware/board1"}`);
+  await tool(page, `工具 workspace_create_workcopy {"runId":"r2","scope":"hardware/board1"}`);
+
+  // 假插件的工具要先钉住：宿主把它读到的工具描述给人看，人同意才放行
+  await say(page, `工具 plugins_verify_tool_pins {"pluginId":"nexteda.eda-jlceda"}`);
+  const pin = log(page).getByRole("region").first();
+  await expect(pin).toBeVisible();
+  await pin.getByRole("button", { name: "同意" }).click();
+  await expect(log(page)).toContainText("你同意了");
+
+  // 改图：r1 经过假插件的 apply（语义 Diff 与前后两张图在宿主的运行目录里）
+  const manifest = join(project, ".nexteda", "workcopy", "r1", "hardware", "board1", "board.txt");
+  await tool(
+    page,
+    `工具 nexteda_eda_jlceda__jlceda_apply_changes ${JSON.stringify({ workcopyManifest: manifest, render: true, changes: [] })}`,
+  );
+  await expect(log(page)).toContainText('"status":"verified"');
+  writeFileSync(manifest, "rev4\n");
+
+  await say(page, `工具 workspace_promote_workcopy {"runId":"r1","expectedEpoch":1}`);
+  const card = log(page).getByRole("region", { name: /写入原生 EDA 工程/ });
+  await expect(card).toBeVisible();
+  await expect(card).toContainText("board.txt"); // 宿主按真实文件算的清单还在
+  await expect(card.getByRole("heading", { name: /改了什么/ })).toBeVisible();
+  await expect(card).toContainText("新增器件：R1");
+  await expect(card).toContainText("改了器件 U1：料号 C100 → C200");
+  await expect(card).toContainText("新增网络：M0_LINK");
+  await expect(card).toContainText("网络 GND：接上 R1.2");
+  const before = card.getByRole("img", { name: "改前的原理图渲染图" });
+  const after = card.getByRole("img", { name: "改后的原理图渲染图" });
+  await expect(before).toBeVisible();
+  await expect(after).toBeVisible();
+  // 图真的解出来了（不是破图），并且两张是并排的两张不同的图
+  const sizes = await card.locator("img").evaluateAll((imgs) =>
+    (imgs as unknown as { naturalWidth: number; src: string }[]).map((i) => ({
+      w: i.naturalWidth,
+      src: i.src.slice(0, 26),
+    })),
+  );
+  expect(sizes).toEqual([
+    { w: 240, src: "data:image/svg+xml;base64," },
+    { w: 240, src: "data:image/svg+xml;base64," },
+  ]);
+  const [a, b] = await Promise.all([before.getAttribute("src"), after.getAttribute("src")]);
+  expect(a).not.toBe(b);
+  const [boxA, boxB] = await Promise.all([before.boundingBox(), after.boundingBox()]);
+  expect(Math.abs((boxA?.y ?? 0) - (boxB?.y ?? 1))).toBeLessThan(2);
+  expect(boxB?.x ?? 0).toBeGreaterThan(boxA?.x ?? 0);
+  await expect(card.getByText("没有改前渲染图")).toHaveCount(0);
+  await shot(page, "decision-diff");
+  // 对话栏窄，并排的图小：可以上下排开看大图，再换回来
+  await card.getByRole("button", { name: "上下排开，看大图" }).click();
+  const [stackA, stackB] = await Promise.all([before.boundingBox(), after.boundingBox()]);
+  expect(stackB?.y ?? 0).toBeGreaterThan((stackA?.y ?? 0) + (stackA?.height ?? 0) - 2);
+  expect(stackA?.width ?? 0).toBeGreaterThan((boxA?.width ?? 0) * 1.7);
+  await shot(page, "decision-diff-stacked");
+  await card.getByRole("button", { name: "并排对照" }).click();
+  await card.getByRole("button", { name: "拒绝" }).click();
+  await expect(log(page)).toContainText("你拒绝了，没有执行");
+
+  // r2 没有经过改图：卡上照实说没有，不留空白
+  // 拒绝后上一轮还要收尾（助手念一遍被拒绝的结果）：等它结束再发下一句，发早了会被丢
+  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  writeFileSync(join(project, ".nexteda", "workcopy", "r2", "hardware", "board1", "board.txt"), "rev5\n");
+  await say(page, `工具 workspace_promote_workcopy {"runId":"r2","expectedEpoch":1}`);
+  const plain = log(page).getByRole("region", { name: /写入原生 EDA 工程/ });
+  await expect(plain).toBeVisible();
+  await expect(plain).toContainText("没有经过嘉立创改图工具");
+  await expect(plain.locator("img")).toHaveCount(0);
+  await shot(page, "decision-diff-none");
+  await plain.getByRole("button", { name: "拒绝" }).click();
   await app.close();
 });
 

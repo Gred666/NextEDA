@@ -183,6 +183,28 @@ describe("chatReducer", () => {
       ]);
     });
 
+    it("卡上附的 Diff 随卡到达，答完（或失效）就丢掉：几百 KB 的图不留在内存里", () => {
+      const diff = {
+        applies: 1,
+        unchanged: false,
+        sections: [{ title: "器件", lines: ["新增器件：R1"] }],
+        before: { name: "a.svg", mime: "image/svg+xml" as const, data: "AAAA" },
+        notes: [],
+      };
+      const withDiff = run([
+        ready,
+        { type: "send", turnId: "t1", text: "a" },
+        { type: "server", messages: [{ ...request, diff }] },
+      ]);
+      expect(parts(withDiff)[0]).toMatchObject({ state: "pending", diff });
+      expect(parts(run([{ type: "decide", id: "d1", approved: true }], withDiff))[0]).not.toHaveProperty(
+        "diff",
+        expect.anything(),
+      );
+      const expired = run([{ type: "server", messages: [{ type: "decision/closed", id: "d1" }] }], withDiff);
+      expect((parts(expired)[0] as { diff?: unknown }).diff).toBeUndefined();
+    });
+
     it("回答后变成同意或拒绝；之后的失效通知不覆盖用户的回答", () => {
       const approved = run([{ type: "decide", id: "d1", approved: true }], asked());
       expect(parts(approved)[0]?.state).toBe("approved");

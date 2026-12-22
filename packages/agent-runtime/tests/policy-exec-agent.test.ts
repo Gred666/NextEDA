@@ -531,6 +531,27 @@ describe("Host-confirmed tools", () => {
   });
 });
 
+describe("Decision card attachment", () => {
+  it("hands an opaque attachment to the card handler along with the host's own message", async () => {
+    const seen: unknown[] = [];
+    const policy = new PolicyEngine({
+      approvalHandler: async (request) => {
+        seen.push(request);
+        return { approved: true };
+      },
+    });
+    const attachment = { semanticDiff: { partsAdded: ["R1"] } };
+    expect(
+      await policy.confirmHostRequest({ tool: "workspace_promote_workcopy", message: "m", attachment }),
+    ).toBe(true);
+    expect(await policy.confirmHostRequest({ tool: "workspace_promote_workcopy", message: "n" })).toBe(true);
+    expect(seen).toEqual([
+      { category: "native_eda_write", action: "workspace_promote_workcopy", summary: "m", attachment },
+      { category: "native_eda_write", action: "workspace_promote_workcopy", summary: "n" },
+    ]);
+  });
+});
+
 describe("Working directory containment", () => {
   it("accepts a project folder whose name starts with two dots and still rejects the parent", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-cwd-"));
