@@ -60,7 +60,7 @@
 - `src/profiles.ts`：`AgentProfileRegistry` 与 Markdown/YAML Frontmatter 解析器，按 `project > user > pack > builtin` 发现任意自定义角色。
 - `src/models/client.ts`：`OfficialSdkTransport`，按 `wireApi` 直连 4 条官方 SDK，完整支持原生 SSE 流式（`onDelta`）与 `AbortSignal` 取消。
 - `src/pinned-contract.ts`：把项目根的 `project.md`、`decisions.md`、`verification.md` 锚定进系统提示（见「上下文与缓存引擎」）。
-- `src/compaction.ts`：按水位的上下文折叠 `compactHistory`（见「上下文与缓存引擎」）。
+- `src/compaction.ts`：按水位的上下文折叠 `compactHistory` 与阶段交接 `phaseHandoff`（见「上下文与缓存引擎」）。
 - `src/session.ts`：`JsonlSessionStore`（追加式 `.nexteda/sessions/<id>.jsonl`，500 轮重载 `< 5 ms`；追加中途崩溃留下的未换行末行在读取时跳过，本实例第一次追加前截掉（完整记录只补换行），文件中间的坏行仍报错）（压缩已移到 `compaction.ts`）。
 - `src/policy.ts` 与 `src/exec.ts`：项目目录本机命令执行器（路径防逃逸、UTF-8 边界字节上限、`AbortSignal` 与超时等待进程树回收；子进程设 `PYTHONIOENCODING=utf-8`，Windows 上输出不是合法 UTF-8 时按 `chcp` 报告的控制台代码页解码，中文系统下 `dir`、`echo`、PowerShell 输出不再乱码）+ 四类副作用护栏（诚实定位为防误触护栏，去引号防误报）+ 只读/不可信模式彻底停用本机 shell。
 - `src/tool-output.ts`：`ToolOutputGate` 与内置只读工具 `read_tool_output`，超过阈值的工具结果落盘，对话里只留结构摘要（见「上下文与缓存引擎」）。
@@ -196,6 +196,15 @@ pnpm -C packages/agent-runtime test
 - 接线：主程和子 Agent 有路由器时，自动取本角色模型及其备用模型里**最小**的已登记窗口（`ModelRouter.contextWindowFor`），换到备用模型也装得下；调用方自己给了窗口就用调用方的。
 - 测试：`tests/context-window.test.ts`：水位换算（4K、32K、200K、显式优先、非法窗口）；4K、32K、200K 三种窗口各跑 200 轮中文会话，每次请求都不超过窗口且折叠多次、原始需求留在交接单里；登记表按模型查、给出的是副本；路由器取最小窗口；主程路由到 32K 模型时约 25K token 就折叠，1M 模型和没登记的模型不折，调用方给的窗口优先；子 Agent 按本角色路由到的模型折叠（路由到 8K 模型的子 Agent 折叠，路由到 1M 的不折）。变异对照：不按 60% 算高水位、低水位不按 3/8、交接单不缩（4K 那条失败）、主程不接窗口、子 Agent 不接窗口、路由器不按角色取模型、路由器不看备用模型，各自让测试失败。
 - 没做：桌面端还没接上：设置里没有窗口这一项，`agent-worker.ts` 登记厂商时也不带 `contextWindows`，所以桌面端现在仍按 80K / 30K 折叠，只有直接调用运行时、自己登记 `ProviderConfig` 的才用得上；长上下文路由（`routing.longContext`）换上的模型不参与取最小窗口；小窗口下交接单每条用户消息的上限随之变短（4K 约 120 字、32K 约 980 字），很长的原始需求会被截断，硬约束应写进锚定设计契约；`/v1/models` 与 Ollama `/api/show` 的窗口探测、超窗 400 后自动下调窗口，留在 #238。
+
+**阶段交接 `handoffPhase`**（[#314](https://github.com/Gred666/NextEDA/issues/314)，2026-12-22）
+
+- 用法：在硬件里程碑（需求冻结、原理图、布局、布线 / DRC、投产复核）调用 `LeadEngineerAgent.handoffPhase(phase, summary)`。到此为止的全部历史折成一条交接单，下一轮只从这条交接单开始；系统提示里的锚定契约（`project.md` / `decisions.md` / `verification.md`）不动，下一轮照常按文件内容重建，交接前后字节一致。返回并发出 `phase_handoff` 事件（`role`、`phase`、折进去的消息数、前后估算 token）。
+- 交接单：和水位折叠用同一种确定性交接单（不调模型），多一节「Completed phases」，每个阶段一条「名称: 总结」，留最新的 8 个阶段。和水位折叠一样按模型窗口缩放：窗口不明时单条 ≤ 3000 字符，小窗口按低水位等比缩短（最短 120 字符），否则 8K 窗口上八段长总结约 2.4 万 token、远超高水位且永远折不下去。之后的水位折叠和再次交接都把它读回成数据，同一窗口下阶段总结原样留存，不套娃。交接单后面跟一行 `[NextEDA phase handoff]`，说明之前的对话已不在上下文里；下一轮的用户消息接在这条消息里，保持用户 / 助手严格交替，会话重载时同样拼回去。
+- 写入会话：和折叠一样记一条压缩记录，重启后 `loadSession()` 得到同样的历史；不受信任的只读项目不写会话（与原有规则一致）。
+- 限制：轮次进行中调用直接报错（不能在工具往返中间截断历史）；阶段名为空报错；交接后的第一步如果失败，交接单原样保留。
+- 没做：不往项目目录写阶段文件（issue 里「沉淀进开放目录」那部分），阶段总结由调用方给，运行时不替它写；桌面看板上的入口属于 #229；子 Agent 没有这个入口（子 Agent 本来就一次性）。
+- 测试：`tests/phase-handoff.test.ts` 10 项：小窗口（8K）上连交八段长总结后仍低于高水位（函数与主程各一）；交接单结构、之后的水位折叠留存整条阶段总结、两次交接不套娃、超过 8 个阶段只丢最旧的；主程交接前后系统提示一致、下一次请求只有交接单和新的一轮、会话文件里有交接单且重启后历史相同；轮次中调用与空阶段名被拒；交接后第一步失败不改动交接单；只读项目不写会话。
 
 **Qwen 显式缓存**（#315，2026-12-22）
 
