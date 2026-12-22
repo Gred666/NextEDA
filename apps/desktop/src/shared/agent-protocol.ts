@@ -175,6 +175,8 @@ export interface BoardPlugin {
   kind: string;
   /** 清单签名状态，如 `unsigned-local` */
   signature: string;
+  /** 独立进程插件的工具是否已经经人授权（只有 `kind` 为 `process` 的有）；没授权助手用不了它的工具 */
+  authorized?: boolean;
 }
 
 export interface BoardSnapshot {
@@ -184,6 +186,15 @@ export interface BoardSnapshot {
   evidence: BoardEvidence[];
   plugins: BoardPlugin[];
 }
+
+/** 导出交付包的结果（Worker 调宿主 `workspace_export_bundle` 后发出） */
+export type ExportStatus =
+  | { state: "running"; path: string }
+  | { state: "done"; path: string; fileCount: number; totalBytes: number }
+  | { state: "failed"; path: string; message: string };
+
+/** 主进程 → Worker（utilityProcess 的父端口）：只有主进程能发，渲染进程碰不到 */
+export type WorkerControl = { type: "export-bundle"; outputPath: string };
 
 /** Worker → 渲染进程 */
 export type ServerMessage =
@@ -196,6 +207,8 @@ export type ServerMessage =
   | { type: "board"; snapshot: BoardSnapshot | null; error?: string }
   /** 嘉立创专业版的检查结果；有变化就发 */
   | { type: "eda"; status: EdaStatus }
+  /** 导出交付包进行到哪了 */
+  | { type: "export"; status: ExportStatus }
   | { type: "turn/event"; turnId: string; event: TurnEvent }
   | {
       type: "turn/end";

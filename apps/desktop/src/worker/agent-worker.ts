@@ -24,6 +24,7 @@ import { AgentSession, secretRedactor, ToolOutcomeCursor, transcriptOf } from ".
 import { BoardFeed, boardOptions } from "./board";
 import { DiffCards, isDecisionDiff } from "./diff-card";
 import { AUTHORIZE_TIMEOUT_MS, EDA_PLUGIN_ID, EdaProbe, PINS_TOOL } from "./eda-probe";
+import { exportBundle } from "./export-bundle";
 import { explainModelError } from "./model-errors";
 import { leadTarget } from "./target";
 
@@ -96,6 +97,7 @@ async function createSession(
   hostStatus: HostStatus;
   board: BoardFeed | undefined;
   eda: EdaProbe | undefined;
+  exportTo: (outputPath: string) => void;
 }> {
   const spec = parseModelSpec(config.model);
   if (!spec)
@@ -186,11 +188,12 @@ async function createSession(
       recheckEda: () => void eda?.check(),
       authorizePlugin: (pluginId) => {
         if (!host) return;
-        if (eda && pluginId === EDA_PLUGIN_ID) return void eda.authorize(pluginId);
+        if (eda && pluginId === EDA_PLUGIN_ID)
+          return void eda.authorize(pluginId).then(() => board?.reloadPlugins());
         void host
           .callTool(PINS_TOOL, { pluginId }, { timeoutMs: AUTHORIZE_TIMEOUT_MS })
           .catch(() => {})
-          .then(() => board?.notifyUpdated());
+          .then(() => board?.reloadPlugins());
       },
     },
   );
@@ -202,7 +205,12 @@ async function createSession(
   // 嘉立创专业版有没有装、版本认不认识：宿主连上了才查；不等结果，免得拖慢就绪（探测最长要一分多钟）
   const eda = host ? new EdaProbe(host, (status) => send({ type: "eda", status })) : undefined;
   void eda?.check();
-  return { session, hostStatus, board, eda };
+  const exportTo = (outputPath: string) => {
+    if (!host)
+      return send({ type: "export", status: { state: "failed", path: outputPath, message: "没有连上项目" } });
+    void exportBundle(host, outputPath, (status) => send({ type: "export", status }));
+  };
+  return { session, hostStatus, board, eda, exportTo };
 }
 
 async function main(): Promise<void> {
@@ -212,10 +220,16 @@ async function main(): Promise<void> {
   const send = (message: ServerMessage) => {
     for (const port of ports) port.postMessage(message);
   };
-  const { session, hostStatus, board, eda } = await createSession(config, send);
+  const { session, hostStatus, board, eda, exportTo } = await createSession(config, send);
 
   parentPort.on("message", (event) => {
-    if ((event.data as { type?: unknown } | null)?.type !== "client") return;
+    const data = event.data as { type?: unknown; outputPath?: unknown } | null;
+    // 主进程的指令（只有主进程能发）：导出路径是用户在系统保存对话框里选的
+    if (data?.type === "export-bundle") {
+      if (typeof data.outputPath === "string" && data.outputPath !== "") exportTo(data.outputPath);
+      return;
+    }
+    if (data?.type !== "client") return;
     const port = event.ports[0];
     if (!port) return;
     ports.add(port);

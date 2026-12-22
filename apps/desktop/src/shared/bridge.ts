@@ -1,5 +1,5 @@
 import type { WorkerState } from "./agent-protocol";
-import type { ProjectView } from "./project";
+import type { EdaFilesResult, EdaOpenResult, ExportStart, ProjectView } from "./project";
 import type { SaveResult, SettingsUpdate, SettingsView } from "./settings";
 
 // 预加载暴露给渲染层的全部接口。渲染层碰不到 Node 和子进程，只能经这里问主进程。
@@ -45,6 +45,12 @@ export interface ProjectBridge {
   /** 信任或取消信任当前项目；会重启 Agent Worker */
   setTrusted(trusted: boolean): Promise<ProjectView>;
   close(): Promise<ProjectView>;
+  /** 项目里的 `.eprj3` 嘉立创工程文件（只读列出） */
+  edaFiles(): Promise<EdaFilesResult>;
+  /** 用本机的嘉立创EDA 打开其中一个（`file` 必须是 `edaFiles` 列出来的）；会开出可见的编辑器窗口 */
+  openInEda(file: string): Promise<EdaOpenResult>;
+  /** 弹出系统的保存对话框选位置，选了就让助手那一侧导出交付包；结果经对话端口回来（`export` 消息） */
+  exportBundle(): Promise<ExportStart>;
 }
 
 export interface NextedaBridge {

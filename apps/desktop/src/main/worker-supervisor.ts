@@ -70,6 +70,13 @@ export class WorkerSupervisor {
     this.start();
   }
 
+  /** 给 Worker 发一条只有主进程能发的指令；Worker 没在跑返回 false */
+  control(message: unknown): boolean {
+    if (!this.proc || this.state.phase !== "ready") return false;
+    this.proc.postMessage(message);
+    return true;
+  }
+
   /** 应用退出时用，不再改状态、不通知窗口 */
   stop(): void {
     this.release()?.kill();
