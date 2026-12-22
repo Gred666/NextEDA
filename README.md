@@ -19,14 +19,17 @@ NextEDA 面向真实硬件产品交付，采用**无全局 IR**的四层极简�
 
 ## 当前状态
 
-**v2 四层已接通：桌面端经独立的 Agent Worker 连上运行时，运行时连上工程宿主，宿主拉起并代理嘉立创与审图两个进程插件。真实云端模型对话尚未实测（还没有用 API Key 跑过），端到端出板尚未跑通。** 本文件只记录已实测的能力，不虚构未实现的功能：
+**v2 四层已接通：桌面端经独立的 Agent Worker 连上运行时，运行时连上工程宿主，宿主拉起并代理 6 个进程插件（嘉立创、审图、手册抽取、制造文件对账、阻抗、仿真）和 3 个数据包。真实云端模型对话尚未实测（还没有用 API Key 跑过），端到端出板尚未跑通。** 本文件只记录已实测的能力，不虚构未实现的功能：
 
 - **Rust 工程宿主与插件 SDK（`crates/host`、`crates/plugin-sdk`）**：已实现非阻塞标准 MCP stdio 服务、零侵入只读模式（运行态落应用缓存）、`.nexteda/` 排他锁与人机交接球权、`racy-clean` 增量指纹、按范围工作副本四步事务、追加审计与证据日志、交付包导出、插件 `nexteda-plugin.json` 权限约束与 SHA-256 内容防篡改校验、插件工具命名空间与 `tools/list` 哈希钉住；信任类操作（转正工作副本、收回交接权、钉住插件工具）经 MCP elicitation 由人确认（#245、#246）；拉起并代理进程插件（#265、#267、#273）：环境变量只留白名单、整棵进程树随插件回收、钉住相符才暴露和转发、每次调用分配新的运行目录、运行文件在打开后的句柄上核对位置（#248、#269）。
-- **TS Agent 编排运行时（`packages/agent-runtime`）**：已接通 Claude、OpenAI、Gemini 官方 SDK 与自定义兼容端点，统一 `usage` 口径、可选 Prompt Cache、流式与 `AbortSignal`、Doom-Loop 熔断、JSONL 会话与压缩、本机命令审批与宿主球权联动；离线测试通过，已跑在桌面端的 Agent Worker 里；真实云端调用待补。
+- **TS Agent 编排运行时（`packages/agent-runtime`）**：已接通 Claude、OpenAI、Gemini 官方 SDK 与自定义兼容端点，统一 `usage` 口径、流式与 `AbortSignal`、Doom-Loop 熔断、本机命令审批与宿主球权联动；上下文与缓存（#237）：提示缓存默认开、请求前缀逐字节稳定（#278），超过 8 KiB 的工具结果落盘只留摘要（#276），按水位折叠成交接单（#283），`project.md` / `decisions.md` / `verification.md` 锚定进系统提示（#284），技能包目录进系统提示、正文按需读（#303）；离线测试通过，已跑在桌面端的 Agent Worker 里；真实云端调用待补。
 - **嘉立创 CLI 原生适配器（`plugins/eda-jlceda`）**：已从 v0 无损迁出并剥离全局 IR 依赖，保留进程探测、会话隔离、副本写后回读、未知写入不重放与制造文件导出核对；新增标准 MCP 入口 `nexteda-eda-jlceda mcp`（9 个工具，含语义 Diff、官方渲染图导出和不开工程的选型搜索），新版 CLI 按能力域比对静态 API：核心域没变就告警放行，其它域变了只停用用到它的工具（#232）。导出、渲染写进宿主分配的运行目录（#266）。一次调用的各步共用一个编辑器会话，设 `NEXTEDA_EDA_WARM_IDLE_SECS=<秒>` 可在调用之间保留（#271）。Windows 国内版 `4.1.123.e61f456f` 与 `4.1.128.eafc08c8` 真机实测；宿主已能拉起并代理该插件（#273，经代理真机调用 `jlceda_probe`），经代理改图再转正的端到端尚未实测。
-- **Electron 桌面工作台（`apps/desktop`）**：已清理旧 v0 mock 核心与孤立核验/能力页，保留「石墨 · 沉金」视觉系统与安全边界（`contextIsolation`、`sandbox`、严格 CSP），落地 v2 看板 + 右侧主程对话外壳，`packages/agent-runtime` 已接入独立的 Agent Worker 进程（崩溃不拖垮窗口、可一键重启）；右侧对话栏能流式对话、停止、崩溃后恢复（#268）；模型与密钥设置，密钥用系统加密保存在本机（#270）；打开项目文件夹，默认只读、显式信任才可写，连接工程宿主，需要人确认的操作出决策卡（#274）。看板四块还没有显示真实数据，助手回复尚无 Markdown 渲染。
+- **Electron 桌面工作台（`apps/desktop`）**：已清理旧 v0 mock 核心与孤立核验/能力页，保留「石墨 · 沉金」视觉系统与安全边界（`contextIsolation`、`sandbox`、严格 CSP），落地 v2 看板 + 右侧主程对话外壳，`packages/agent-runtime` 已接入独立的 Agent Worker 进程（崩溃不拖垮窗口、可一键重启）；右侧对话栏能流式对话、停止、崩溃后恢复（#268）；模型与密钥设置，密钥用系统加密保存在本机（#270）；打开项目文件夹，默认只读、显式信任才可写，连接工程宿主，需要人确认的操作出决策卡（#274）。看板显示宿主给的工程状态、证据和插件，助手记证据后推送刷新（#280）；助手回复按 Markdown 渲染，工具调用显示一句话摘要（#285）。
 - **原理图审查引擎（`plugins/review-schematic`）**：引入嘉立创官方 `easyeda-schematic-review-skill`（`e025efc`，已含我们提交并被合并的 5 项修复）的离线网表审查引擎，叠加本仓库的 6 个补丁（见该目录 `PATCHES.md`）；已封装为 MCP 服务：`schreview_run`（默认 `rules` 模式跑标准规则集的全部确定性规则，不要模型；`quick` 是其中 12 条的子集；标准 / 严格模式另出 AI 审查包）与 `schreview_merge`（按运行编号接上一次的运行，合并模型的发现并出报告），在 Node 权限模式下由宿主拉起和代理（#272、#273、#233）；模型逐包审查的真实质量还没有用真实模型跑过。
-- **测试用例（`testcases/`）**：保留 7 个真实硬件评测用例定义（`01`–`07`，尚未可运行）与离线多模型适配回归样例（`t1-model-adapter`，CI 可运行）。
+- **其他进程插件（`plugins/`）**：器件手册参数抽取 `datasheet-extract`（Rust，SHA-256 锁定的 PDF，双引擎抽表，#292）、制造文件独立对账 `mfg-check`（Gerber / 钻孔 / BOM / CPL / 网表，#290）、受控阻抗 `impedance-check`（2D 场求解与嘉立创 4 层叠层，#291）、ngspice 仿真 `sim-ngspice`（静态预检后批处理运行，#294）。2026-12-22 在 Linux（Node 26）上经真实宿主钉住并各调用一次，4 个插件都经宿主返回了自己的结果；`sim-ngspice` 在没装 ngspice 的机器上报「找不到 ngspice」，仿真本身在 CI 的真 ngspice 任务里跑。
+- **数据包（`plugins/pack-*`）**：`pack-jlceda-basics`、`pack-mcu-hardware-skills`（6 份小型 MCU 工程技能、12 条反例）、`pack-stackup-jlcpcb`（嘉立创 4 层叠层），经宿主校验加载、`pack_read` 读取（#254、#257）。
+- **Windows 安装包（`apps/desktop/scripts`、`release.yml`）**：NSIS 出包、随带宿主、插件与 Node 26，`windows-latest` 上预演过出包、静默安装与卸载（#293、#295）；干净 Windows 11 真机走查未做。
+- **测试用例（`testcases/`）**：统一运行器 `node testcases/run.mjs` 经真实宿主调用插件，输出逐项对照表与 `result.json`（#302）；7 个真实硬件评测用例（`01`–`07`）的规格在，用例 3（LDO 过热隐患）的离线部分已接进运行器、在 CI 跑（#304），其余尚未接入；离线多模型适配回归样例 `t1-model-adapter` 在 CI 运行。
 
 详细状态与实测证据见 [docs/验收表.md](docs/验收表.md)。
 
@@ -78,6 +81,25 @@ node --test "plugins/review-schematic/tests/*.test.mjs" "plugins/review-schemati
 node plugins/review-schematic/tools/verify-upstream.mjs
 ```
 
+### 其他插件、数据包与 Agent 运行时
+
+```powershell
+cargo test --locked -p nexteda-datasheet
+cargo test --locked -p nexteda-sim-ngspice --test offline_tests
+node --test "plugins/mfg-check/tests/*.test.mjs" "plugins/mfg-check/mcp/*.test.mjs"
+node --test "plugins/impedance-check/tests/*.test.mjs" "plugins/impedance-check/mcp/*.test.mjs"
+node --test "plugins/pack-mcu-hardware-skills/tests/*.test.mjs"
+pnpm -C packages/agent-runtime test
+```
+
+### 测试用例运行器
+
+```powershell
+cargo build --locked -p nexteda-host          # 运行器经真实宿主调用插件
+node --test "testcases/lib/*.test.mjs"
+node testcases/run.mjs all --offline          # 跑已接入的用例；还没有用例接入时退出码为 2
+```
+
 ### 离线模型适配回归样例（T1）
 
 ```powershell
@@ -90,9 +112,9 @@ python -I testcases/t1-model-adapter/check.py all
 | 目录 | 职责 |
 | --- | --- |
 | `crates/` | Rust 薄工程宿主（`nexteda-host`）与插件 SDK（`nexteda-plugin-sdk`） |
-| `plugins/` | 两层插件：`pack-jlceda-basics`、`pack-mcu-hardware-skills`（Layer 1）、`eda-jlceda`（Layer 2）及后续工具插件 |
+| `plugins/` | 两层插件：数据包 `pack-jlceda-basics`、`pack-mcu-hardware-skills`、`pack-stackup-jlcpcb`；进程插件 `eda-jlceda`、`review-schematic`、`datasheet-extract`、`mfg-check`、`impedance-check`、`sim-ngspice` |
 | `packages/` | TS / Node Agent 编排运行时（`agent-runtime`） |
-| `testcases/` | 验收与回归硬件用例（用例 1–7）及多模型适配样例（T1） |
+| `testcases/` | 用例运行器（`run.mjs`）、验收与回归硬件用例（用例 1–7）及多模型适配样例（T1） |
 | `apps/desktop/` | Electron 桌面工作台（主画布项目交付看板 + 右侧主程对话） |
 | `design/` | 视觉设计语言、设计令牌与 Logo |
 | `docs/` | v2 架构设计、插件规范、工程约定、验证命令、验收表与模块踩坑 |
@@ -107,4 +129,4 @@ python -I testcases/t1-model-adapter/check.py all
 - **插件脚手架模板**：MIT-0
 - **知识包与参考板数据**：CC BY 4.0（使用其生成的硬件设计与制造文件不附带协议或署名义务）
 
-Apache-2.0 全文见根目录 [LICENSE](LICENSE)。知识包（`plugins/pack-jlceda-basics`、`plugins/pack-mcu-hardware-skills`）在清单里声明 `CC-BY-4.0`；引入的嘉立创审图引擎保留上游的 `LICENSE` 与 `NOTICE`（`plugins/review-schematic/`）；插件脚手架模板尚未提供（#236）。
+Apache-2.0 全文见根目录 [LICENSE](LICENSE)。知识包（`plugins/pack-jlceda-basics`、`plugins/pack-mcu-hardware-skills`、`plugins/pack-stackup-jlcpcb`）在清单里声明 `CC-BY-4.0`；引入的嘉立创审图引擎保留上游的 `LICENSE` 与 `NOTICE`（`plugins/review-schematic/`）；插件脚手架模板尚未提供（#236）。

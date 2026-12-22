@@ -157,7 +157,7 @@
 | 1 | Node 26 LTS 获取策略 | **采用：直接下载官方 `win-x64/node.exe`（`v26.15.1`，`100,523,336 B`，SHA-256 + OpenJS 签名 + `--permission` 断网探针三验）** | 下载整包 `.zip` 解压后只取 `node.exe` | 直下免解压 npm/corepack 省 CI 时间且保留官方 OpenJS Authenticode 签名，确保运行时 Node 26 强制拦截 `network: "none"` 插件联网 |
 | 2 | 伴随原生运行库与开源合规 | **采用：零 `pdfium.dll` + 精简 `ngspice-47` 批处理运行库（保留 `docs/COPYING`、排除 CC-BY-SA 手册 PDF 与 `examples/`）+ 同 GitHub Release 同步上传官方 `ngspice-47.tar.gz` 对应源码包并写入 `SHA256SUMS.txt`** | 随包附带 `pdfium.dll` 或仅给上游源码链接而不随 Release 提供对应源码包 | 零 `pdfium.dll` 简化供应链与减小体积；同 Release 上传对应源码包满足 GPLv2 §3(a) / LGPLv2.1 §4 同地分发要求 |
 | 3 | 代码签名与 SmartScreen（延续决策 D26） | **采用：首版暂不购置 EV 代码签名证书**，在 Release 说明明确提示 SmartScreen 首次运行指引与 `SHA256SUMS.txt` 核验命令 | 接入 Azure Trusted Signing / SignPath | 首版为赛事交付（12-31 前），不阻塞发布；后续可无缝在 `release.yml` 补签 |
-| 4 | 「首次启动探测嘉立创专业版并给出指引」归属 | **采用：由 Claude Code 在 `apps/desktop/src` 侧补齐 UI**；本 PR 严格不修改 `apps/desktop/src/`，聚焦打包、暂存、合规、发布流水线与安装后 `plugins_list` 验收 | 越界修改 `apps/desktop/src` | 严格遵守分工边界，避免与 Claude Code 的桌面端分支冲突 |
+| 4 | 「首次启动探测嘉立创专业版并给出指引」归属 | **采用：由 Claude Code 在 `apps/desktop/src` 侧补齐 UI**；#293 严格不修改 `apps/desktop/src/`，聚焦打包、暂存、合规、发布流水线与安装后 `plugins_list` 验收 | 越界修改 `apps/desktop/src` | 严格遵守分工边界，避免与 Claude Code 的桌面端分支冲突 |
 
 ## 6. 实现记录
 
