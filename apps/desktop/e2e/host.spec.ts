@@ -46,7 +46,7 @@ test.afterEach(async ({}, testInfo) => {
     for (const app of apps) {
       const text = await app
         .windows()[0]
-        ?.getByRole("complementary", { name: "主程团队对话" })
+        ?.getByRole("complementary", { name: "和 NextEDA 团队对话" })
         .textContent({ timeout: 2000 })
         .catch(() => null);
       const bar = await app
@@ -101,7 +101,7 @@ async function launch(
 
 const shot = (page: Page, name: string) =>
   SHOTS ? page.screenshot({ path: join(SHOTS, `${name}-${SCHEME}.png`) }) : Promise.resolve(undefined);
-const pane = (page: Page) => page.getByRole("complementary", { name: "主程团队对话" });
+const pane = (page: Page) => page.getByRole("complementary", { name: "和 NextEDA 团队对话" });
 const log = (page: Page) => pane(page).getByRole("log");
 const projectBar = (page: Page) => page.getByRole("region", { name: "项目" });
 const board = (page: Page) => page.getByRole("main", { name: "项目交付与工程状态看板" });
@@ -170,13 +170,13 @@ async function say(page: Page, text: string) {
 
 test("打开项目：默认只读，宿主以只读连上；写工具被拦；信任后宿主可写，转正要你在决策卡上同意", async () => {
   const { app, page } = await launch();
-  await expect(titleStatus(page)).toContainText("未连接工程宿主");
+  await expect(titleStatus(page)).toContainText("还没有打开项目");
   await shot(page, "project-none");
 
   // 打开项目文件夹：默认只读，Worker 换新进程并连上宿主
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
   await expect(projectBar(page).getByText("只读", { exact: true })).toBeVisible();
-  await expect(titleStatus(page)).toContainText("工程宿主已连接");
+  await expect(titleStatus(page)).toContainText("项目已连接");
   await shot(page, "project-readonly");
 
   // 只读：读类工具能用，写类工具被拦
@@ -208,7 +208,7 @@ test("打开项目：默认只读，宿主以只读连上；写工具被拦；�
   await shot(page, "project-trust");
   await andWaitForRestart(app, page, () => confirm.getByRole("button", { name: "信任" }).click());
   await expect(projectBar(page).getByText("已信任", { exact: true })).toBeVisible();
-  await expect(titleStatus(page)).toContainText("工程宿主已连接");
+  await expect(titleStatus(page)).toContainText("项目已连接");
 
   // 建副本、改副本，再转正：宿主经 elicitation 问人，界面出一张决策卡（只有这一张，运行时不再弹第二张）
   await tool(page, `工具 workspace_create_workcopy {"runId":"r1","scope":"hardware/board1"}`);
@@ -508,7 +508,7 @@ test("信任按目录记：重开应用项目和信任都还在，宿主直接�
 
   const second = await launch();
   await expect(projectBar(second.page).getByText("已信任", { exact: true })).toBeVisible();
-  await expect(titleStatus(second.page)).toContainText("工程宿主已连接");
+  await expect(titleStatus(second.page)).toContainText("项目已连接");
   await second.app.close();
 });
 

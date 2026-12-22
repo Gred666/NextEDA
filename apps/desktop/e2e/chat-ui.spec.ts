@@ -43,7 +43,7 @@ async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
 const shot = (page: Page, name: string) =>
   SHOTS ? page.screenshot({ path: join(SHOTS, `${name}-${SCHEME}.png`) }) : Promise.resolve(undefined);
 
-const pane = (page: Page) => page.getByRole("complementary", { name: "主程团队对话" });
+const pane = (page: Page) => page.getByRole("complementary", { name: "和 NextEDA 团队对话" });
 const box = (page: Page) => page.getByRole("textbox", { name: "给 NextEDA 的话" });
 
 test("发一轮：回车发送，回复流式出现，发送钮回到可用", async () => {

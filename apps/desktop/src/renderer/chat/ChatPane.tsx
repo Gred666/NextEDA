@@ -12,18 +12,21 @@ import type { useAgentChat } from "./useAgentChat";
 
 export function ChatPane({
   chat,
+  keyMissing,
   onOpenSettings,
 }: {
   chat: ReturnType<typeof useAgentChat>;
+  /** 主程用的那家模型还没有密钥：助手起来了但回答不了 */
+  keyMissing: boolean;
   onOpenSettings: () => void;
 }) {
   const { state, send, cancel, restart, decide } = chat;
   return (
-    <aside className={styles.pane} aria-label="主程团队对话">
+    <aside className={styles.pane} aria-label="和 NextEDA 团队对话">
       <ErrorBoundary>
         <header className={styles.header}>
-          <h2 className={styles.title}>主程团队对话</h2>
-          <WorkerStatus state={state} />
+          <h2 className={styles.title}>和 NextEDA 团队对话</h2>
+          <WorkerStatus state={state} keyMissing={keyMissing} />
           <button
             type="button"
             className={styles.iconButton}
@@ -52,13 +55,18 @@ export function ChatPane({
   );
 }
 
-function WorkerStatus({ state }: { state: ChatState }) {
+function WorkerStatus({ state, keyMissing }: { state: ChatState; keyMissing: boolean }) {
   const phase = state.worker.phase;
-  const text = { starting: "正在启动", ready: "助手就绪", crashed: "助手已退出" }[phase];
-  const kind = { starting: "progress", ready: "pass", crashed: "fail" }[phase] as
+  // 助手进程起来了，但没有密钥就回答不了：状态要说实话，不能写「就绪」
+  const blocked = phase === "ready" && keyMissing;
+  const text = blocked
+    ? "还不能回答：没填密钥"
+    : { starting: "正在启动", ready: "助手就绪", crashed: "助手已退出" }[phase];
+  const kind = (blocked ? "none" : { starting: "progress", ready: "pass", crashed: "fail" }[phase]) as
     | "progress"
     | "pass"
-    | "fail";
+    | "fail"
+    | "none";
   return (
     <span role="status" className={styles.status}>
       <Mark kind={kind} />

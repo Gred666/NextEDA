@@ -153,8 +153,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         {form && view && (
           <>
             <fieldset className={styles.group}>
-              <legend className={styles.legend}>主程模型</legend>
-              <ModelFields label="主程" value={form.lead} onChange={(lead) => set({ lead })} />
+              <legend className={styles.legend}>主要模型</legend>
+              <ModelFields label="主要" value={form.lead} onChange={(lead) => set({ lead })} />
             </fieldset>
 
             <fieldset className={styles.group}>
