@@ -3,6 +3,7 @@
 // Passing checks in `offline()` mean "plugin output matched the expected contract", INCLUDING
 // verifying that behavioral SPICE models honestly report verdict="unverified" and that fault /
 // missing-model / encrypted-model variants are caught instead of slipping through.
+import fs from 'node:fs';
 import path from 'node:path';
 
 export const id = '02-buck-12v-5v-2a';
@@ -274,6 +275,22 @@ export function evaluateEncryptedModel(report, evidence = []) {
 
 export async function offline(ctx) {
   const spec = ctx.readFixtureJson('fixtures/spec.json');
+  // A tool that is not there means the case did not run (testcases/README.md): unverified, never a pass.
+  const pluginBinary = path.join(path.dirname(ctx.hostBinary), process.platform === 'win32' ? 'nexteda-ngspice.exe' : 'nexteda-ngspice');
+  if (!fs.existsSync(pluginBinary)) {
+    return [
+      {
+        id: '02-ngspice-probe',
+        title: 'ngspice 外部仿真器探活',
+        expected: 'found=true 且返回版本号',
+        actual: '没有运行',
+        status: 'unverified',
+        reason: '缺仿真插件的构建产物：cargo build --locked -p nexteda-host -p nexteda-sim-ngspice',
+        source: 'testcases/02-buck-12v-5v-2a/README.md',
+        evidence: [],
+      },
+    ];
+  }
   const { host, project } = await ctx.startHost({
     seed: {
       'design.md': ctx.fixturePath('design.md'),
@@ -284,7 +301,7 @@ export async function offline(ctx) {
   });
   const treeBefore = ctx.treeHash(project);
 
-  // 1. Probe ngspice first: missing ngspice MUST fail explicitly with install instructions.
+  // 1. Probe ngspice first: without ngspice nothing ran, so the case says so with install instructions.
   const probeRes = await host.callPlugin(PLUGIN_ID, 'ngspice_probe', {});
   const probe = probeRes?.structuredContent ?? null;
   const probeEvidence = ctx.writeEvidence('probe.json', {
@@ -302,7 +319,8 @@ export async function offline(ctx) {
         title: 'ngspice 外部仿真器探活',
         expected: 'found=true 且返回版本号',
         actual: `未找到 ngspice（${detail}）。${INSTALL_HINT}`,
-        status: 'fail',
+        status: 'unverified',
+        reason: `没有运行：未找到 ngspice。${INSTALL_HINT}`,
         source: 'testcases/02-buck-12v-5v-2a/README.md',
         evidence: [probeEvidence],
       },

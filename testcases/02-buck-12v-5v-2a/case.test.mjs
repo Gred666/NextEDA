@@ -108,7 +108,7 @@ test('Case 2 with --strict exits 1 because 02-vendor-silicon-and-bench is honest
   assert.equal(r.result.summary.unverified, 1);
 });
 
-test('Missing ngspice (stripped PATH) fails explicitly with install instructions, never silently passes', () => {
+test('Missing ngspice (stripped PATH) is reported as not run with install instructions, never a pass', () => {
   const emptyDir = path.join(tmp, 'empty-env');
   fs.mkdirSync(emptyDir, { recursive: true });
   const env = {};
@@ -122,18 +122,36 @@ test('Missing ngspice (stripped PATH) fails explicitly with install instructions
     env.LOCALAPPDATA = emptyDir;
   }
   const r = runCase02([], env);
-  assert.equal(r.status, 1, `expected exit 1 when ngspice is absent:\nSTDOUT:\n${r.stdout}\nSTDERR:\n${r.stderr}`);
+  // A missing tool is `unverified` (testcases/README.md): exit 0 without --strict, 1 with it.
+  assert.equal(r.status, 0, `expected exit 0 when ngspice is absent:\nSTDOUT:\n${r.stdout}\nSTDERR:\n${r.stderr}`);
+  assert.equal(runCase02(['--strict'], env).status, 1);
   assert.ok(r.result, 'result.json should still be written on missing ngspice');
-  assert.equal(r.result.summary.fail, 1);
+  assert.equal(r.result.summary.fail, 0);
+  assert.equal(r.result.summary.unverified, 1);
   assert.equal(r.result.summary.pass, 0);
   const probeCheck = r.result.cases[0].checks[0];
   assert.equal(probeCheck.id, '02-ngspice-probe');
-  assert.equal(probeCheck.status, 'fail');
+  assert.equal(probeCheck.status, 'unverified');
+  assert.match(probeCheck.reason, /apt-get install -y ngspice/);
   assert.match(probeCheck.actual, /apt-get install -y ngspice/);
   assert.match(probeCheck.actual, /ngspice-47_64\.7z/);
   // Full install instructions must also be visible directly on stderr (not clipped by table column width)
   assert.match(r.stderr, /apt-get install -y ngspice/);
   assert.match(r.stderr, /ngspice-47_64\.7z/);
+});
+
+test('Without the simulation plugin binary the case is not run and names the build command', () => {
+  const hostOnly = path.join(tmp, 'host-only');
+  fs.mkdirSync(hostOnly, { recursive: true });
+  const exe = process.platform === 'win32' ? 'nexteda-host.exe' : 'nexteda-host';
+  const built = ['debug', 'release'].map(p => path.resolve(CASE_DIR, '..', '..', 'target', p, exe)).find(f => fs.existsSync(f));
+  assert.ok(built, 'nexteda-host must be built');
+  fs.copyFileSync(built, path.join(hostOnly, exe));
+  const r = runCase02([], { ...process.env, NEXTEDA_HOST_BIN: path.join(hostOnly, exe) });
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  const [probeCheck] = r.result.cases[0].checks;
+  assert.equal(probeCheck.status, 'unverified');
+  assert.match(probeCheck.reason, /cargo build --locked -p nexteda-host -p nexteda-sim-ngspice/);
 });
 
 test('Mutation controls: all 14 criterion mutations catch weakened/swapped/dishonest reports', () => {

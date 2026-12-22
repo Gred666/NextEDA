@@ -10,7 +10,7 @@
 
 | 核验项 | 锁定阈值 / 预期行为 | 核验方法 | 来源 |
 | --- | --- | --- | --- |
-| 外部仿真器探活（`02-ngspice-probe`） | `ngspice_probe` 返回 `found=true` 及版本号；未安装时直接返回 `fail` 并给出安装指引，绝不静默通过 | 真实 `nexteda-host` 经 MCP 调 `ngspice_probe` | [README.md](README.md) |
+| 外部仿真器探活（`02-ngspice-probe`） | `ngspice_probe` 返回 `found=true` 及版本号；未安装时记 `unverified`（没有运行）并给出安装指引，不算通过 | 真实 `nexteda-host` 经 MCP 调 `ngspice_probe` | [README.md](README.md) |
 | 输出电压与阶跃瞬态（`02-good-vout-regulation`） | 额定 2 A 稳态平均 `4.85..5.15 V`，`1 A → 2 A` 阶跃最低电压 `>= 4.70 V`（`voutRegulation = within_threshold`） | `ngspice_buck_analyze` 瞬态 `.meas` | [design.md](design.md)（`user`）+ SLVSD90B p6 表 5.5 / p14 式 (2) |
 | 稳态输出纹波（`02-good-ripple`） | 3×22 µF MLCC（`66 µF / 4 mΩ ESR`）下满载稳态纹波 `<= 50 mVpp`（`outputRipple = within_threshold`）；**不把**手册 p14 表 7-1 的 `30 mV`（`1.05 V / 3 A` 设计示例）当成保证值 | `ngspice_buck_analyze` 瞬态 `.meas` | [design.md](design.md)（`user`）+ SLVSD90B p14 表 7-1 警示 |
 | 环路相位裕度（`02-good-phase-margin`） | 标称与 3 个容差角点（共 4 角点：±10% L/C、±20% ESR、−5% VIN）相位裕度全部 `>= 45°`（`phaseMargin = within_threshold`） | `ngspice_buck_analyze` Middlebrook AC 扫描 | [design.md](design.md)（`user` / 工程惯例） |
@@ -40,7 +40,7 @@
     ```
   - Windows：从 [ngspice SourceForge](https://sourceforge.net/projects/ngspice/files/ng-spice-rework/47/) 下载官方 `ngspice-47_64.7z`（SHA-256 `59225971bd68cdd1199443649aa4615a9e6d684933f205ab49006a3942518f5a`），解压后将 `Spice64/bin`（含 `ngspice_con.exe`）加入系统 `PATH`。
 
-> 若未安装 `ngspice`，`02-ngspice-probe` 会立即返回 `FAIL`（退出码 `1`）并打印上述安装命令，不会悄悄跳过或算作通过。
+> 若未安装 `ngspice`，`02-ngspice-probe` 记 `UNVERIFIED`（没有运行，加 `--strict` 时退出码 `1`）并在终端打印上述安装命令，不算通过；没构建 `nexteda-sim-ngspice` 同样记 `UNVERIFIED` 并给出构建命令。和其它用例一样：缺工具是「没跑」，不是「跑了不对」。
 
 ### 2. 一条命令运行（仓库根目录）
 
@@ -49,7 +49,7 @@ cargo build --locked -p nexteda-host -p nexteda-sim-ngspice
 node testcases/run.mjs 02 --offline
 ```
 
-同时可运行本用例的回归与变异对照测试（含缺 `ngspice` 失败路径与 14 组判据变异对照）：
+同时可运行本用例的回归与变异对照测试（含缺 `ngspice`、缺插件二进制时记未验证与 14 组判据变异对照）：
 
 ```bash
 node --test "testcases/02-buck-12v-5v-2a/*.test.mjs"
