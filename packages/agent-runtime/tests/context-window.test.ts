@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   type AgentEvent,
+  type AgentProfile,
   type AssistantMessage,
   compactHistory,
   estimateContextTokens,
@@ -14,6 +15,7 @@ import {
   PolicyEngine,
   ProviderRegistry,
   resolveWaterMarks,
+  runSubAgent,
   type ToolSpec,
 } from "../src/index.js";
 
@@ -224,5 +226,58 @@ describe("the agents fold by the routed model's window", () => {
     expect(await compactedOn("unknown")).toBe(false);
     // A window the caller gives wins over the registered one.
     expect(await compactedOn("small-32k", { contextWindowTokens: 1_000_000 })).toBe(false);
+  });
+
+  async function subagentCompactedOn(workerModel: string): Promise<boolean> {
+    const events: AgentEvent[] = [];
+    let n = 0;
+    const transport: ModelTransport = {
+      complete: async () => {
+        n++;
+        return n >= 14 ? reply("done") : call(`s${n}`);
+      },
+    };
+    // The lead's default model has a large window; the worker role is routed to its own model.
+    const router = new ModelRouter({
+      registry: new ProviderRegistry([local]),
+      transport,
+      routing: {
+        default: { provider: "local", model: "big-1m" },
+        overrides: { worker: { provider: "local", model: workerModel } },
+      },
+    });
+    const profile: AgentProfile = {
+      name: "worker",
+      description: "w",
+      mode: "subagent",
+      model: "inherit",
+      readOnly: true,
+      systemPrompt: "work",
+      maxTurns: 30,
+      source: "builtin",
+    };
+    const host = {
+      listTools: async () => [{ ...(tools[0] as ToolSpec), annotations: { readOnlyHint: true } }],
+      // About 830 tokens a call: 13 calls pass 60% of an 8K window but stay far under 80K.
+      callTool: async () => ({ isError: false, text: "r".repeat(2_500) }),
+      listResources: async () => [],
+      readResource: async () => "",
+      close: async () => {},
+    };
+    await runSubAgent({
+      profile,
+      brief: BRIEF,
+      target: { provider: "local", model: "big-1m", effort: "medium" },
+      transport,
+      router,
+      host,
+      onEvent: (e) => events.push(e),
+    });
+    return events.some((e) => e.type === "context_compacted");
+  }
+
+  it("folds a subagent by the window of the model its role is routed to", async () => {
+    expect(await subagentCompactedOn("tiny-8k")).toBe(true);
+    expect(await subagentCompactedOn("big-1m")).toBe(false);
   });
 });
