@@ -124,6 +124,8 @@ fn main() {
             "inspect"
         } else if code.contains("sch_SourcePrimitiveComponent.add") {
             "edit"
+        } else if code.contains("getAllPinsByPrimitiveId") {
+            "geometry"
         } else if code.contains("getGerberFile") {
             "export"
         } else if code.contains("getSvgFile") {
@@ -231,6 +233,8 @@ fn main() {
             };
             ok(&fs::read_to_string(page.join(file)).unwrap());
         }
+        // A 100 x 50 mil board with one pour that has no copper.
+        ["invoke", ..] if action == "geometry" => ok(r#"{"design":{"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}},"geometry":{"copper":[{"id":1,"plane":false},{"id":2,"plane":false}],"components":{},"footprints":{},"pads":[],"tracks":[{"net":null,"layer":11,"width":10,"path":["R",0,50,100,50,0,0]}],"fills":[],"pours":[{"id":"p","net":"GND","layer":2,"name":"G","paths":[["R",0,50,100,50,0,0]]}],"poured":[],"regions":[],"vias":[]}}"#),
         // Reads back the empty board unchanged, so an edit of it verifies.
         ["invoke", ..] if action == "read" || action == "edit" => ok(r#"{"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}}"#),
         _ => {

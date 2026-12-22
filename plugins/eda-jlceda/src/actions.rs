@@ -113,6 +113,13 @@ fn template_change(change: &Change) -> Result<Value> {
 pub(crate) const SNAPSHOT_TABLES: [&str; 6] =
     ["parts", "wires", "nets", "placements", "vias", "pcbNets"];
 
+pub(crate) fn check_tables(snapshot: &Value) -> Result<()> {
+    for key in SNAPSHOT_TABLES {
+        ensure!(snapshot[key].is_object(), "missing {key} in snapshot");
+    }
+    Ok(())
+}
+
 impl Adapter {
     pub(crate) fn action(
         &mut self,
@@ -143,9 +150,7 @@ impl Adapter {
             action_args(&project.target, &[])?,
             NORMAL,
         )?;
-        for key in SNAPSHOT_TABLES {
-            ensure!(value[key].is_object(), "missing {key} in snapshot");
-        }
+        check_tables(&value)?;
         project.check(self, true)?;
         Ok(value)
     }

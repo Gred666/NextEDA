@@ -224,13 +224,15 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_read_board",
-                "Read schematic and PCB inventories (parts, wires, nets, placements, vias, pcbNets) from a host-isolated .eprj3 workcopy via official CLI.",
+                "Read schematic and PCB inventories (parts, wires, nets, placements, vias, pcbNets) from a host-isolated .eprj3 workcopy via official CLI. Pass geometry:true before a manufacturing or impedance check: instead of the inline snapshot it then writes two files and returns their paths and a summary. `snapshot` (board-snapshot.json) goes to mfg_cross_check as boardSnapshot: the inventories plus layerCount, boardOutline, every drilled hole, and each part's footprint and pads. `pcbGeometry` (pcb-geometry.json) goes to imp_check_board as pcbGeometry: traces, copper as last poured with its voids, vias, pads and keepouts, in millimetres. A non-empty `incomplete` lists what the files lack, such as pours without copper, negative plane layers or an open outline; checks that rely on it are not evidence. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, geometry:true needs outputDir.",
                 object!({
                     "type": "object",
                     "required": ["workcopyManifest"],
                     "properties": {
                         "workcopyManifest": { "type": "string" },
-                        "board": { "type": "string" }
+                        "board": { "type": "string" },
+                        "geometry": { "type": "boolean" },
+                        "outputDir": { "type": "string" }
                     },
                     "additionalProperties": false
                 }),
@@ -446,9 +448,42 @@ impl JlcedaMcpServer {
                 }))
             }
             "jlceda_read_board" => {
-                reject_unknown_keys(&args, &["workcopyManifest", "board"])?;
+                reject_unknown_keys(
+                    &args,
+                    &["workcopyManifest", "board", "geometry", "outputDir"],
+                )?;
                 let manifest = required_str(&args, "workcopyManifest")?;
                 let board = optional_str(&args, "board")?;
+                let output_dir = optional_str(&args, "outputDir")?;
+                if optional_bool(&args, "geometry")? == Some(true) {
+                    let out = Output::resolve(run_dir.as_ref(), output_dir, "outputDir")?;
+                    let mut cli = lend(exe, drift, warm, keep, closing)?;
+                    cli.require(&[Capability::BoardGeometry])?;
+                    let project = cli.open_workcopy(Path::new(manifest), board)?;
+                    let (obs, geometry) = cli.observe_geometry(&project)?;
+                    let files = geometry.save(&project, &out.dir)?;
+                    let show = |name| out.show(&crate::project::cli_path(&files.join(name))?);
+                    let mut payload = json!({
+                        "source": EvidenceSource::Tool,
+                        "build": cli.build(),
+                        "compatibility": compatibility_summary(cli.compatibility()),
+                        "board": project.board(),
+                        "digest": obs.digest(),
+                        "revision": obs.revision(),
+                        "snapshot": show(crate::geometry::SNAPSHOT_FILE)?,
+                        "pcbGeometry": show(crate::geometry::GEOMETRY_FILE)?,
+                        "summary": geometry.summary(),
+                        "incomplete": geometry.pcb["incomplete"],
+                    });
+                    if out.in_run_dir() {
+                        payload["pathsRelativeToRunDir"] = json!(true);
+                    }
+                    return Ok(payload);
+                }
+                ensure!(
+                    output_dir.is_none(),
+                    "\"outputDir\" needs \"geometry\": true"
+                );
                 let mut cli = lend(exe, drift, warm, keep, closing)?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
                 // Single checked read provides snapshot, revision, and provenance digest together.

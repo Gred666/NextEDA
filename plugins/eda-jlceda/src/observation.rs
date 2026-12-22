@@ -34,6 +34,11 @@ impl Adapter {
     /// Read once, including normal session, target and disk checks. Queries do no I/O.
     pub fn observe(&mut self, project: &Project) -> Result<Observation> {
         let raw = self.read(project)?;
+        self.observed(project, raw)
+    }
+
+    /// Bind a snapshot that was just read and checked to the project it came from.
+    pub(crate) fn observed(&self, project: &Project, raw: Value) -> Result<Observation> {
         Observation::new(&project.target, project.revision()?, self.build(), raw)
     }
 }

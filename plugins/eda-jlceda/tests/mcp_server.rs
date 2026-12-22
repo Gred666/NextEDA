@@ -831,6 +831,100 @@ fn the_host_run_dir_takes_the_place_of_caller_output_dirs() -> Result<()> {
 }
 
 #[test]
+fn board_geometry_goes_into_files_and_the_plain_read_stays_as_it_was() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let mock = fixtures::MockCli::build(&root, "4.1.123.e61f456f")?;
+    let manifest = fixtures::workcopy(&root, "board_wc")?
+        .to_string_lossy()
+        .into_owned();
+    let run = root.join("runs").join("1765843200000-1a2b3c4d");
+    std::fs::create_dir_all(&run)?;
+    let run_meta = json!({ "io.nexteda/runDir": run.to_string_lossy().replace('\\', "/") });
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+
+    let plain = tool_ok(
+        &mut client,
+        "jlceda_read_board",
+        json!({ "workcopyManifest": manifest }),
+    )?;
+    assert!(plain["snapshot"].is_object(), "{plain}");
+    let keys = plain.as_object().context("result")?.keys();
+    assert_eq!(
+        keys.collect::<Vec<_>>(),
+        [
+            "board",
+            "build",
+            "compatibility",
+            "digest",
+            "revision",
+            "snapshot",
+            "source"
+        ]
+    );
+    mock.clear_log()?;
+
+    let resp = client.call_with_meta(
+        "jlceda_read_board",
+        json!({ "workcopyManifest": manifest, "geometry": true }),
+        &run_meta,
+    )?;
+    let read = &resp["result"]["structuredContent"];
+    assert_ne!(resp["result"]["isError"], true, "{resp}");
+    assert_eq!(read["pathsRelativeToRunDir"], true, "{resp}");
+    // One read gives both the digest of the snapshot and the shapes.
+    assert_eq!(mock.count("invoke|geometry")?, 1);
+    assert_eq!(mock.count("invoke|read")?, 0);
+    assert_eq!(read["digest"], plain["digest"], "{resp}");
+    assert_eq!(
+        read["summary"]["boardOutline"],
+        json!({"widthMm": 2.54, "heightMm": 1.27, "closed": true})
+    );
+    assert_eq!(read["incomplete"][0]["kind"], "unpouredCopper", "{resp}");
+    let load = |key: &str| -> Result<Value> {
+        let path = run.join(read[key].as_str().context("path")?);
+        Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+    };
+    let (snapshot, geometry) = (load("snapshot")?, load("pcbGeometry")?);
+    for (key, table) in plain["snapshot"].as_object().context("snapshot")? {
+        assert_eq!(snapshot[key], *table, "{key}");
+    }
+    assert_eq!(snapshot["layerCount"], 2);
+    assert_eq!(geometry["layerCount"], 2);
+    assert_eq!(geometry["incomplete"], read["incomplete"]);
+
+    // Refused before any session opens.
+    mock.clear_log()?;
+    let out = root.join("out").to_string_lossy().into_owned();
+    for (arguments, expected) in [
+        (
+            json!({ "workcopyManifest": manifest, "outputDir": out }),
+            "needs \"geometry\": true",
+        ),
+        (
+            json!({ "workcopyManifest": manifest, "geometry": true }),
+            "missing non-empty string parameter \"outputDir\"",
+        ),
+        (
+            json!({ "workcopyManifest": manifest, "geometry": "yes" }),
+            "geometry",
+        ),
+    ] {
+        let resp = client.request(
+            "tools/call",
+            json!({ "name": "jlceda_read_board", "arguments": arguments }),
+        )?;
+        let message = resp["result"]["structuredContent"]["message"].as_str();
+        assert!(message.is_some_and(|m| m.contains(expected)), "{resp}");
+    }
+    assert_eq!(mock.count("open|")?, 0);
+    assert!(!Path::new(&out).exists());
+    client.shutdown()?;
+    Ok(())
+}
+
+#[test]
 fn newer_build_api_scan_runs_once_per_server_not_per_tool_call() -> Result<()> {
     // The full static `doc api` comparison of a newer build takes 12 s over the official MCP
     // server and 65 s one process per query on the real CLI; repeating it on every tool call
@@ -928,9 +1022,10 @@ fn a_degraded_capability_refuses_its_tools_before_opening_the_project() -> Resul
     assert_eq!(mock.count("invoke|read")?, 1);
     client.shutdown()?;
 
-    // A new server scans again; now only the export and render scripts drifted.
+    // A new server scans again; now only the export, render and geometry scripts drifted.
     mock.answer_with(|baseline| {
         for key in [
+            "PCB_PrimitivePoured.getAll",
             "PCB_ManufactureData.getGerberFile",
             "SCH_ManufactureData.getSvgFile",
         ] {
@@ -954,6 +1049,11 @@ fn a_degraded_capability_refuses_its_tools_before_opening_the_project() -> Resul
             "jlceda_render_visuals",
             json!({ "workcopyManifest": manifest, "outputDir": out }),
             "render_visuals",
+        ),
+        (
+            "jlceda_read_board",
+            json!({ "workcopyManifest": manifest, "geometry": true, "outputDir": out }),
+            "board_geometry",
         ),
     ];
     for (tool, arguments, capability) in refusals {
@@ -1154,6 +1254,17 @@ fn live_mcp_runs_every_tool_on_a_host_style_workcopy() -> Result<()> {
         let before = read["snapshot"].clone();
         assert_eq!(before["parts"], json!({}), "{read}");
 
+        let shapes = tool_ok(
+            &mut client,
+            "jlceda_read_board",
+            json!({ "workcopyManifest": manifest, "geometry": true, "outputDir": workspace_root.join("geometry") }),
+        )?;
+        assert_eq!(shapes["digest"], read["digest"], "{shapes}");
+        for key in ["snapshot", "pcbGeometry"] {
+            let path = shapes[key].as_str().context(key)?;
+            let file: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+            assert_eq!(file["layerCount"], 2, "{key}");
+        }
         let checks = tool_ok(
             &mut client,
             "jlceda_check_design",
@@ -2057,6 +2168,13 @@ fn live_mcp_draws_testcase_1() -> Result<()> {
             Some(2),
             "{diff}"
         );
+
+        // The new page has no PCB yet, which the DRC reports for the whole board.
+        let address = json!({ "workcopyManifest": manifest });
+        let checked = timed(&mut client, "jlceda_check_design", address)?;
+        assert_eq!(checked["checks"]["erc"], json!([]), "{checked}");
+        let violations = &checked["checks"]["drc"]["violations"];
+        assert_eq!(violations[0]["position"], Value::Null, "{checked}");
         client.shutdown()?;
         Ok(None)
     })
