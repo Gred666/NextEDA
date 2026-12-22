@@ -543,7 +543,7 @@ test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，�
   await expect(card.getByRole("heading", { level: 2 })).toHaveText(/^把这 \d+ 处改动写进你的工程？$/);
   // 在等人：对话里写「等你决定」，不写「正在处理」、不转圈
   await expect(log(page)).toContainText("等你决定");
-  await expect(log(page)).not.toContainText("正在处理");
+  await expect(log(page).getByRole("status")).toHaveCount(0);
   await shot(page, "decision-diff");
   // 小窗口里卡内只能上下滚：没有任何东西比卡宽
   const horizontalOverflow = () =>
