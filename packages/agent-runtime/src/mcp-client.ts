@@ -63,10 +63,27 @@ export interface McpServerCommand {
   env?: Record<string, string>;
 }
 
+/** A `resource_link` content block in a tool result (the host links the files a plugin wrote in its run directory). */
+export interface HostResourceLink {
+  uri: string;
+  name?: string;
+  mimeType?: string;
+}
+
 export interface HostToolResult {
   isError: boolean;
   text: string;
   structuredContent?: Record<string, unknown>;
+  /** Present only when the result carried `resource_link` blocks. */
+  resourceLinks?: HostResourceLink[];
+}
+
+/** What `resources/read` returned for one URI: text or a base64 blob, with its MIME type. */
+export interface HostResourceContents {
+  text?: string;
+  /** Base64 of the bytes, for binary resources such as PNG. */
+  blob?: string;
+  mimeType?: string;
 }
 
 export interface HostResourceRef {
@@ -85,6 +102,8 @@ export interface HostMcpGateway {
   hostConfirmsCall?(name: string): boolean;
   listResources(): Promise<HostResourceRef[]>;
   readResource(uri: string): Promise<string>;
+  /** Like `readResource`, but also returns binary (blob) contents and the MIME type. */
+  readResourceContents?(uri: string): Promise<HostResourceContents>;
   /** Ask the host to report changes to `uri` (`resources/subscribe`); see `onResourceUpdated`. */
   subscribeResource?(uri: string): Promise<void>;
   unsubscribeResource?(uri: string): Promise<void>;
@@ -233,6 +252,17 @@ export class StdioMcpClient implements HostMcpGateway {
       })
       .map((item) => item.text)
       .join("\n");
+    const resourceLinks = content.flatMap((item): HostResourceLink[] => {
+      const link = item as { type?: unknown; uri?: unknown; name?: unknown; mimeType?: unknown };
+      if (link.type !== "resource_link" || typeof link.uri !== "string") return [];
+      return [
+        {
+          uri: link.uri,
+          ...(typeof link.name === "string" ? { name: link.name } : {}),
+          ...(typeof link.mimeType === "string" ? { mimeType: link.mimeType } : {}),
+        },
+      ];
+    });
     const structured =
       result.structuredContent &&
       typeof result.structuredContent === "object" &&
@@ -243,6 +273,7 @@ export class StdioMcpClient implements HostMcpGateway {
       isError: result.isError === true,
       text,
       structuredContent: structured,
+      ...(resourceLinks.length > 0 ? { resourceLinks } : {}),
     };
   }
 
@@ -262,6 +293,17 @@ export class StdioMcpClient implements HostMcpGateway {
       throw new Error(`Resource ${uri} did not return text content`);
     }
     return first.text;
+  }
+
+  async readResourceContents(uri: string): Promise<HostResourceContents> {
+    const result = await this.client.readResource({ uri });
+    const first = result.contents[0];
+    if (!first) throw new Error(`Resource ${uri} returned no contents`);
+    return {
+      ...("text" in first && typeof first.text === "string" ? { text: first.text } : {}),
+      ...("blob" in first && typeof first.blob === "string" ? { blob: first.blob } : {}),
+      ...(typeof first.mimeType === "string" ? { mimeType: first.mimeType } : {}),
+    };
   }
 
   async subscribeResource(uri: string): Promise<void> {

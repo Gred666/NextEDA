@@ -50,7 +50,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
 server.setRequestHandler(CallToolRequestSchema, async (req) => {
   if (req.params.name === "workspace_status") {
     return {
-      content: [{ type: "text", text: '{"mode":"readonly"}' }],
+      content: [
+        { type: "text", text: '{"mode":"readonly"}' },
+        { type: "resource_link", uri: "nexteda://run/p/r1/before/a.png", name: "before/a.png", mimeType: "image/png" },
+        { type: "resource_link", uri: "nexteda://run/p/r1/", name: "run-index.json" },
+      ],
       structuredContent: { mode: "readonly", fileCount: 3 },
       isError: false,
     };
@@ -63,7 +67,9 @@ server.setRequestHandler(ListResourcesRequestSchema, async () => ({
 }));
 
 server.setRequestHandler(ReadResourceRequestSchema, async (req) => ({
-  contents: [{ uri: req.params.uri, mimeType: "text/markdown", text: "# SHT40 Demo" }],
+  contents: req.params.uri.endsWith(".png")
+    ? [{ uri: req.params.uri, mimeType: "image/png", blob: "iVBORw==" }]
+    : [{ uri: req.params.uri, mimeType: "text/markdown", text: "# SHT40 Demo" }],
 }));
 
 const transport = new StdioServerTransport();
@@ -88,12 +94,28 @@ await server.connect(transport);
       const res = await client.callTool("workspace_status", {});
       expect(res.isError).toBe(false);
       expect(res.structuredContent).toEqual({ mode: "readonly", fileCount: 3 });
+      expect(res.text).toBe('{"mode":"readonly"}');
+      // resource_link 块（宿主把插件写在运行目录里的文件这样链回来）不进文字，单独给
+      expect(res.resourceLinks).toEqual([
+        { uri: "nexteda://run/p/r1/before/a.png", name: "before/a.png", mimeType: "image/png" },
+        { uri: "nexteda://run/p/r1/", name: "run-index.json" },
+      ]);
 
       const resources = await client.listResources();
       expect(resources[0]?.uri).toBe("nexteda://workspace/project.md");
 
       const content = await client.readResource("nexteda://workspace/project.md");
       expect(content).toBe("# SHT40 Demo");
+      expect(await client.readResourceContents("nexteda://workspace/project.md")).toEqual({
+        text: "# SHT40 Demo",
+        mimeType: "text/markdown",
+      });
+      // 二进制资源（PNG）读不成文字，readResource 报错，readResourceContents 给 base64
+      await expect(client.readResource("nexteda://run/p/r1/before/a.png")).rejects.toThrow("text content");
+      expect(await client.readResourceContents("nexteda://run/p/r1/before/a.png")).toEqual({
+        blob: "iVBORw==",
+        mimeType: "image/png",
+      });
     } finally {
       await client.close();
       rmSync(dir, { recursive: true, force: true });

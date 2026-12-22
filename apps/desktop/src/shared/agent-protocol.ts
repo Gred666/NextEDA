@@ -59,6 +59,35 @@ export type ClientMessage =
   | { type: "turn/cancel"; turnId: string }
   | { type: "decision/answer"; id: string; approved: boolean };
 
+/** 决策卡里的一块改动说明：标题加几行普通话 */
+export interface DiffSection {
+  title: string;
+  lines: string[];
+}
+
+/** 一张并排对照的渲染图。`data` 是 base64，界面自己拼 `data:` 地址，只认下面两种格式 */
+export interface DiffImage {
+  /** 文件在运行目录里的相对路径，只用来给人看 */
+  name: string;
+  mime: "image/svg+xml" | "image/png";
+  data: string;
+}
+
+/**
+ * 转正决策卡上的「改了什么」：来自嘉立创改图工具（`jlceda_apply_changes`）的语义 Diff 和改前改后的渲染图。
+ * 没有的部分不留空，`notes` 里照实说为什么没有。
+ */
+export interface DecisionDiff {
+  /** 这个工作副本经过几次改图（有记录的） */
+  applies: number;
+  /** 改图没有造成器件、网络、过孔上的变化 */
+  unchanged: boolean;
+  sections: DiffSection[];
+  before?: DiffImage;
+  after?: DiffImage;
+  notes: string[];
+}
+
 /** 要用户拿主意的事（决策卡）：运行时的副作用审批，或宿主经 MCP elicitation 发来的确认 */
 export interface DecisionRequest {
   id: string;
@@ -69,6 +98,8 @@ export interface DecisionRequest {
   action: string;
   /** 宿主或运行时按真实改动生成的说明，只给人看 */
   summary: string;
+  /** 转正确认时附上的语义 Diff 与渲染图对照 */
+  diff?: DecisionDiff;
 }
 
 export type TurnEvent =

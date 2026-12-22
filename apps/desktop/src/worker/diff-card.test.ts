@@ -1,0 +1,356 @@
+import type { HostMcpGateway, HostResourceContents, HostToolResult } from "@nexteda/agent-runtime";
+import { describe, expect, it } from "vitest";
+import {
+  APPLY_TOOL,
+  DiffCards,
+  describeSemanticDiff,
+  MAX_IMAGE_BYTES,
+  PROMOTE_TOOL,
+  recordOf,
+  workcopyRunId,
+} from "./diff-card";
+
+const RUN = "nexteda://run/nexteda_eda_jlceda/run-7/";
+const SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>';
+const PNG_B64 = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.from("x"),
+]).toString("base64");
+
+const DIFF = {
+  partsAdded: ["R1", "R2"],
+  partsRemoved: [],
+  partsModified: [{ id: "U1", changes: [{ field: "supplier_part", before: "C100", after: "C200" }] }],
+  placementsAdded: [],
+  placementsRemoved: [],
+  placementsModified: [],
+  schematicNetsAdded: ["M0_LINK"],
+  schematicNetsRemoved: [],
+  schematicNetsModified: [{ net: "GND", addedPins: ["R1.2"], removedPins: ["R5.1"] }],
+  pcbNetsAdded: [],
+  pcbNetsRemoved: [],
+  pcbNetsModified: [],
+  viasAdded: [],
+  viasRemoved: ["V3"],
+  viasModified: [],
+};
+
+function applyResult(extra: Record<string, unknown> = {}, links = true): HostToolResult {
+  const payload = {
+    status: "verified",
+    semanticDiff: DIFF,
+    pathsRelativeToRunDir: true,
+    visuals: {
+      before: { outputDir: "before/r", schematicSvg: "before/r/schematic.svg", pcbPdf: "before/r/pcb.pdf" },
+      after: { outputDir: "after/r", schematicPng: "after/r/schematic.png" },
+    },
+    ...extra,
+  };
+  return {
+    isError: false,
+    text: JSON.stringify(payload),
+    structuredContent: payload,
+    ...(links ? { resourceLinks: [{ uri: RUN, name: "run-index.json" }] } : {}),
+  };
+}
+
+function fakeHost(
+  files: Record<string, HostResourceContents | Error>,
+  results: Record<string, HostToolResult> = {},
+) {
+  const reads: string[] = [];
+  const host = {
+    async listTools() {
+      return [];
+    },
+    async callTool(name: string, _args?: Record<string, unknown>, _options?: { signal?: AbortSignal }) {
+      const r = results[name];
+      if (!r) throw new Error(`no ${name}`);
+      return r;
+    },
+    async listResources() {
+      return [];
+    },
+    async readResource() {
+      return "";
+    },
+    async readResourceContents(uri: string) {
+      reads.push(uri);
+      const f = files[uri];
+      if (!f) throw new Error(`missing ${uri}`);
+      if (f instanceof Error) throw f;
+      return f;
+    },
+    async close() {},
+  } satisfies HostMcpGateway;
+  return { host, reads };
+}
+
+const MANIFEST = "D:\\proj\\.nexteda\\workcopy\\r1\\hardware\\board1\\board1.eprj3";
+
+describe("workcopyRunId", () => {
+  it("reads the run id from a workcopy path, either slash style", () => {
+    expect(workcopyRunId(MANIFEST)).toBe("r1");
+    expect(workcopyRunId("/p/.nexteda/workcopy/run-9/hardware/a/a.eprj3")).toBe("run-9");
+    expect(workcopyRunId("/p/hardware/a/a.eprj3")).toBeUndefined();
+    expect(workcopyRunId(42)).toBeUndefined();
+  });
+});
+
+describe("describeSemanticDiff", () => {
+  it("says what changed in plain words and skips categories that did not change", () => {
+    const sections = describeSemanticDiff(DIFF);
+    expect(sections).toEqual([
+      { title: "器件", lines: ["新增器件：R1、R2", "改了器件 U1：料号 C100 → C200"] },
+      { title: "原理图网络", lines: ["新增网络：M0_LINK", "网络 GND：接上 R1.2，断开 R5.1"] },
+      { title: "过孔", lines: ["删除过孔：V3"] },
+    ]);
+    expect(describeSemanticDiff({})).toEqual([]);
+  });
+
+  it("caps long name lists and long modified lists", () => {
+    const many = Array.from({ length: 30 }, (_, i) => `R${i}`);
+    const [parts] = describeSemanticDiff({ partsAdded: many });
+    expect(parts?.lines).toEqual([`新增器件：${many.slice(0, 12).join("、")} 等共 30 个`]);
+    const mods = Array.from({ length: 15 }, (_, i) => ({
+      id: `C${i}`,
+      changes: [{ field: "x", before: 1, after: 2 }],
+    }));
+    const [placed] = describeSemanticDiff({ placementsModified: mods });
+    expect(placed?.lines).toHaveLength(13);
+    expect(placed?.lines.at(-1)).toBe("另有 3 个摆放有改动，未逐个列出");
+  });
+
+  it("shows odd values without throwing", () => {
+    const [s] = describeSemanticDiff({
+      partsModified: [
+        {
+          id: "U9",
+          changes: [
+            { field: "weird", before: null, after: { a: 1 } },
+            { field: "x", before: "", after: 2 },
+          ],
+        },
+      ],
+    });
+    expect(s?.lines).toEqual(['改了器件 U9：weird 无 → {"a":1}；x 空 → 2']);
+  });
+});
+
+describe("recordOf", () => {
+  it("keeps verified applies with their relative render paths and the run prefix", () => {
+    const r = recordOf(applyResult());
+    expect(r).toMatchObject({
+      before: "before/r/schematic.svg",
+      after: "after/r/schematic.png",
+      runPrefix: RUN,
+    });
+  });
+
+  it("ignores failures, unknown outcomes and diffs without a verified status", () => {
+    expect(recordOf({ isError: true, text: "{}" })).toBeUndefined();
+    expect(recordOf(applyResult({ status: "unknown_outcome" }))).toBeUndefined();
+    expect(recordOf({ isError: false, text: "not json" })).toBeUndefined();
+    expect(recordOf(applyResult({ semanticDiff: undefined }))).toBeUndefined();
+  });
+
+  it("refuses paths that are not plain relative paths inside the run directory", () => {
+    for (const bad of ["../x.svg", "/abs/x.svg", "C:\\x.svg", "a//b.svg", "a/%2e%2e/b.svg", "a/b.svg?x=1"]) {
+      const r = recordOf(applyResult({ visuals: { before: { schematicSvg: bad }, after: {} } }));
+      expect(r?.before, bad).toBeUndefined();
+    }
+    // 宿主没给相对路径（没有运行目录）：路径是工程里的绝对路径，读不了，不当成资源
+    expect(recordOf(applyResult({ pathsRelativeToRunDir: false }))?.before).toBeUndefined();
+  });
+});
+
+describe("DiffCards", () => {
+  const apply = { [APPLY_TOOL]: applyResult() };
+
+  async function promote(
+    cards: DiffCards,
+    host: HostMcpGateway,
+    args: Record<string, unknown>,
+    message = "m",
+  ) {
+    // 转正调用进行中，宿主发来确认：确认请求在 callTool 里到达
+    const wrapped = cards.wrap(host);
+    let seen: Awaited<ReturnType<DiffCards["forConfirmation"]>>;
+    const original = host.callTool.bind(host);
+    host.callTool = async (name, a, o) => {
+      if (name === PROMOTE_TOOL) seen = await cards.forConfirmation({ tool: PROMOTE_TOOL, message });
+      return original(name, a, o);
+    };
+    await wrapped.callTool(PROMOTE_TOOL, args);
+    return seen;
+  }
+
+  it("attaches the semantic diff and both images to a promote confirmation", async () => {
+    const { host, reads } = fakeHost(
+      {
+        [`${RUN}before/r/schematic.svg`]: { text: SVG, mimeType: "image/svg+xml" },
+        [`${RUN}after/r/schematic.png`]: { blob: PNG_B64, mimeType: "image/png" },
+      },
+      { ...apply, [PROMOTE_TOOL]: { isError: false, text: "{}" } },
+    );
+    const cards = new DiffCards();
+    cards.attach(host);
+    const wrapped = cards.wrap(host);
+    await wrapped.callTool(APPLY_TOOL, { workcopyManifest: MANIFEST, render: true });
+    const diff = await promote(cards, host, { runId: "r1" });
+    expect(diff?.applies).toBe(1);
+    expect(diff?.unchanged).toBe(false);
+    expect(diff?.sections.map((s) => s.title)).toEqual(["器件", "原理图网络", "过孔"]);
+    expect(diff?.before).toEqual({
+      name: "before/r/schematic.svg",
+      mime: "image/svg+xml",
+      data: Buffer.from(SVG).toString("base64"),
+    });
+    expect(diff?.after).toMatchObject({ mime: "image/png", data: PNG_B64 });
+    expect(diff?.notes).toEqual([]);
+    // 只读了宿主的运行目录资源，没有别的外联
+    expect(reads.sort()).toEqual([`${RUN}after/r/schematic.png`, `${RUN}before/r/schematic.svg`]);
+  });
+
+  it("says plainly when the workcopy never went through a JLCEDA edit", async () => {
+    const { host } = fakeHost({}, { [PROMOTE_TOOL]: { isError: false, text: "{}" } });
+    const cards = new DiffCards();
+    cards.attach(host);
+    const diff = await promote(cards, host, { runId: "r1" });
+    expect(diff).toMatchObject({ applies: 0, sections: [] });
+    expect(diff?.before).toBeUndefined();
+    expect(diff?.notes[0]).toContain("没有经过嘉立创改图工具");
+  });
+
+  it("keeps another workcopy's edits out of this card", async () => {
+    const { host } = fakeHost({}, { ...apply, [PROMOTE_TOOL]: { isError: false, text: "{}" } });
+    const cards = new DiffCards();
+    cards.attach(host);
+    await cards.wrap(host).callTool(APPLY_TOOL, { workcopyManifest: MANIFEST });
+    const diff = await promote(cards, host, { runId: "r2" });
+    expect(diff?.applies).toBe(0);
+  });
+
+  it("only believes the official plugin's tool", async () => {
+    const { host } = fakeHost(
+      {},
+      { other__jlceda_apply_changes: applyResult(), [PROMOTE_TOOL]: { isError: false, text: "{}" } },
+    );
+    const cards = new DiffCards();
+    cards.attach(host);
+    await cards.wrap(host).callTool("other__jlceda_apply_changes", { workcopyManifest: MANIFEST });
+    expect((await promote(cards, host, { runId: "r1" }))?.applies).toBe(0);
+  });
+
+  it("is no business of other confirmations", async () => {
+    const cards = new DiffCards();
+    expect(
+      await cards.forConfirmation({ tool: "workspace_reclaim_from_user", message: "m" }),
+    ).toBeUndefined();
+    expect(await cards.forConfirmation({ message: "m" })).toBeUndefined();
+  });
+
+  it("reports missing, unreadable, oversized and fake images instead of leaving a blank", async () => {
+    const huge = "x".repeat(MAX_IMAGE_BYTES + 1);
+    const cases: [string, HostResourceContents | Error, string][] = [
+      ["unreadable", new Error("boom"), "boom"],
+      ["oversized", { text: `<svg>${huge}</svg>` }, "太大"],
+      ["fake", { text: "<html>not a picture</html>" }, "不是它声称的图片格式"],
+      ["empty", { text: "" }, "文件是空的"],
+    ];
+    for (const [label, content, expected] of cases) {
+      const { host } = fakeHost(
+        { [`${RUN}before/r/schematic.svg`]: content, [`${RUN}after/r/schematic.png`]: { blob: PNG_B64 } },
+        { ...apply, [PROMOTE_TOOL]: { isError: false, text: "{}" } },
+      );
+      const cards = new DiffCards();
+      cards.attach(host);
+      await cards.wrap(host).callTool(APPLY_TOOL, { workcopyManifest: MANIFEST });
+      const diff = await promote(cards, host, { runId: "r1" });
+      expect(diff?.before, label).toBeUndefined();
+      expect(diff?.after, label).toBeDefined();
+      expect(diff?.notes.join("\n"), label).toContain(`没有改前渲染图：`);
+      expect(diff?.notes.join("\n"), label).toContain(expected);
+      expect(diff?.sections.length, label).toBeGreaterThan(0);
+    }
+  });
+
+  it("says so when the edit did not ask for renders", async () => {
+    const noRender = applyResult({ visuals: { before: null, after: null } });
+    const { host } = fakeHost({}, { [APPLY_TOOL]: noRender, [PROMOTE_TOOL]: { isError: false, text: "{}" } });
+    const cards = new DiffCards();
+    cards.attach(host);
+    await cards.wrap(host).callTool(APPLY_TOOL, { workcopyManifest: MANIFEST });
+    const diff = await promote(cards, host, { runId: "r1" });
+    expect(diff?.notes.join("\n")).toContain("改图时没有请求渲染图");
+    expect(diff?.sections.length).toBeGreaterThan(0);
+  });
+
+  it("gives up on images when the host does not answer in time", async () => {
+    const { host } = fakeHost({}, { ...apply, [PROMOTE_TOOL]: { isError: false, text: "{}" } });
+    host.readResourceContents = () => new Promise<never>(() => {});
+    const cards = new DiffCards();
+    cards.attach(host);
+    await cards.wrap(host).callTool(APPLY_TOOL, { workcopyManifest: MANIFEST });
+    const started = Date.now();
+    const diff = await promote(cards, host, { runId: "r1" });
+    expect(Date.now() - started).toBeLessThan(6000);
+    expect(diff?.notes.join("\n")).toContain("4 秒内没有回应");
+    expect(diff?.sections.length).toBeGreaterThan(0);
+  }, 10_000);
+
+  it("writes several edits one after another, with first before and last after", async () => {
+    const second = applyResult({
+      semanticDiff: {
+        ...DIFF,
+        partsAdded: ["R9"],
+        partsModified: [],
+        schematicNetsAdded: [],
+        schematicNetsModified: [],
+        viasRemoved: [],
+      },
+      visuals: {
+        before: { schematicSvg: "before/s2/schematic.svg" },
+        after: { schematicSvg: "after/s2/schematic.svg" },
+      },
+    });
+    const { host, reads } = fakeHost(
+      {
+        [`${RUN}before/r/schematic.svg`]: { text: SVG },
+        [`${RUN}after/s2/schematic.svg`]: { text: SVG },
+      },
+      { [APPLY_TOOL]: applyResult(), [PROMOTE_TOOL]: { isError: false, text: "{}" } },
+    );
+    const cards = new DiffCards();
+    cards.attach(host);
+    const wrapped = cards.wrap(host);
+    await wrapped.callTool(APPLY_TOOL, { workcopyManifest: MANIFEST });
+    (host as unknown as { callTool: unknown }).callTool = async (name: string) =>
+      name === APPLY_TOOL ? second : { isError: false, text: "{}" };
+    await cards.wrap(host).callTool(APPLY_TOOL, { workcopyManifest: MANIFEST });
+    const diff = await promote(cards, host, { runId: "r1" });
+    expect(diff?.applies).toBe(2);
+    expect(diff?.sections.map((s) => s.title)).toContain("第 2 次改图 · 器件");
+    expect(diff?.sections.map((s) => s.title)).toContain("第 1 次改图 · 过孔");
+    expect(diff?.notes[0]).toContain("改过 2 次图");
+    expect(reads.sort()).toEqual([`${RUN}after/s2/schematic.svg`, `${RUN}before/r/schematic.svg`]);
+  });
+
+  it("reports an edit that changed nothing", async () => {
+    const empty = applyResult({ semanticDiff: {}, visuals: { before: null, after: null } });
+    const { host } = fakeHost({}, { [APPLY_TOOL]: empty, [PROMOTE_TOOL]: { isError: false, text: "{}" } });
+    const cards = new DiffCards();
+    cards.attach(host);
+    await cards.wrap(host).callTool(APPLY_TOOL, { workcopyManifest: MANIFEST });
+    const diff = await promote(cards, host, { runId: "r1" });
+    expect(diff).toMatchObject({ applies: 1, unchanged: true, sections: [] });
+  });
+
+  it("passes every other call and property through untouched", async () => {
+    const { host } = fakeHost({}, { workspace_status: { isError: false, text: "ok" } });
+    const wrapped = new DiffCards().wrap(host);
+    expect(await wrapped.callTool("workspace_status", {})).toEqual({ isError: false, text: "ok" });
+    expect(await wrapped.listTools()).toEqual([]);
+  });
+});

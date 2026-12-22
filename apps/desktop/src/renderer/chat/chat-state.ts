@@ -221,7 +221,7 @@ function setDecision(items: ChatItem[], id: string, next: DecisionState, force: 
           ...i,
           parts: i.parts.map((p) =>
             p.type === "decision" && p.id === id && (force || p.state === "pending")
-              ? { ...p, state: next }
+              ? { ...p, state: next, diff: undefined } // 答完的卡退成一行，几百 KB 的图不留在内存里
               : p,
           ),
         }
