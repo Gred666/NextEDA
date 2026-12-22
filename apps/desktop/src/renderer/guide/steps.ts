@@ -125,17 +125,15 @@ function edaStep(input: GuideInput): GuideStep {
         actions: [recheck, act("dismiss-eda", "先不管")],
       };
     case "needs_authorization":
-      return project.trusted
-        ? {
-            ...pending,
-            text: "嘉立创插件还没有经你授权。授权后助手才能读写嘉立创工程；会先在右边的对话里给你看插件要用的工具。",
-            actions: [act("authorize", "授权嘉立创插件", true)],
-          }
-        : {
-            ...pending,
-            text: "嘉立创插件还没有授权，而授权要先信任这个项目（只读项目不能授权插件）：点上面的「信任此项目」。",
-            actions: [],
-          };
+      // 只读项目也能授权：宿主把钉住表放在应用缓存里，不写进项目（docs/工程宿主.md「零侵入只读模式」）。
+      // 但两种模式的钉住表是分开的，信任之后还要再授权一次，所以要先说清楚
+      return {
+        ...pending,
+        text: project.trusted
+          ? "嘉立创插件还没有经你授权。授权后助手才能读写嘉立创工程；会先在右边的对话里给你看插件要用的工具。"
+          : "嘉立创插件还没有经你授权。只读项目里也能授权，只记在这台电脑上、不写进项目；以后信任这个项目，要再授权一次。",
+        actions: [act("authorize", "授权嘉立创插件", true)],
+      };
     case "authorizing":
       // 在等人回答，不是在等机器：指引要留着，别因为「只剩进行中」而消失
       return {

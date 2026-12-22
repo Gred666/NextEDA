@@ -71,15 +71,17 @@ describe("第一次使用的指引", () => {
       expect(edaStep(eda({ state: "unsupported", message: "x" }))?.text).toContain("这个版本");
     });
 
-    it("要授权：已信任的项目给「授权嘉立创插件」；只读项目要先信任", () => {
+    it("要授权：已信任和只读的项目都给「授权嘉立创插件」；只读时说清只记在本机、信任后要再授权", () => {
+      const button = [{ id: "authorize", label: "授权嘉立创插件", primary: true }];
       const trusted = edaStep(eda({ state: "needs_authorization" }));
-      expect(trusted?.actions).toEqual([{ id: "authorize", label: "授权嘉立创插件", primary: true }]);
+      expect(trusted?.actions).toEqual(button);
       const readonly = edaStep(
         eda({ state: "needs_authorization" }, { project: { dir: "D:/p", trusted: false } }),
       );
-      expect(readonly?.actions).toEqual([]);
-      expect(readonly?.text).toContain("「信任此项目」");
-      expect(readonly?.text).toContain("先信任");
+      expect(readonly?.actions).toEqual(button);
+      expect(readonly?.text).toContain("不写进项目");
+      expect(readonly?.text).toContain("要再授权一次");
+      expect(readonly?.text).not.toContain("不能授权");
     });
 
     it("授权卡开着时指引仍显示（在等人，不是在等机器）", () => {

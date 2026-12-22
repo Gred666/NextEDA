@@ -5,7 +5,9 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -609,7 +611,8 @@ test("嘉立创专业版：要授权 → 授权卡 → 没装 / 版本不认识 
   await expect(guide(page)).toContainText("已有 Anthropic");
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
 
-  await expect(guide(page)).toContainText("授权要先信任这个项目");
+  await expect(guide(page)).toContainText("只读项目里也能授权");
+  await expect(guide(page).getByRole("button", { name: "授权嘉立创插件" })).toBeVisible();
   await shot(page, "guide-eda-readonly");
   await page.getByRole("button", { name: "信任此项目" }).click();
   await andWaitForRestart(app, page, () =>
@@ -637,6 +640,36 @@ test("嘉立创专业版：要授权 → 授权卡 → 没装 / 版本不认识 
   setMode("ok");
   await guide(page).getByRole("button", { name: "重新检查" }).click();
   await expect(guide(page)).toHaveCount(0);
+  await app.close();
+});
+
+test("只读项目里授权：项目里一个文件都不写；记在应用缓存里，信任后要再授权一次", async () => {
+  const { pluginsDir, hostBin } = fakeEda(userData, { dir: "fake-eda-probe", entry: "probe.mjs" });
+  const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
+  const files = (dir: string, rel = ""): string[] =>
+    readdirSync(join(dir, rel), { withFileTypes: true }).flatMap((e) => {
+      const path = rel ? `${rel}/${e.name}` : e.name;
+      return e.isDirectory()
+        ? [`${path}/`, ...files(dir, path)]
+        : [`${path} ${statSync(join(dir, path)).mtimeMs}`];
+    });
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await expect(projectBar(page).getByText("只读", { exact: true })).toBeVisible();
+  const before = files(project);
+
+  await guide(page).getByRole("button", { name: "授权嘉立创插件" }).click();
+  await log(page).getByRole("region").first().getByRole("button", { name: "同意" }).click();
+  const plugins = boardCard(page, "插件");
+  await expect(plugins).toContainText("已授权");
+  expect(files(project)).toEqual(before); // 零侵入：钉住表在应用缓存里
+
+  // 两种模式的钉住表分开：信任后要再授权一次（指引里已经说了）
+  await page.getByRole("button", { name: "信任此项目" }).click();
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
+  );
+  await expect(guide(page)).toContainText("嘉立创插件还没有经你授权");
+  await expect(plugins.getByRole("button", { name: "授权" })).toBeVisible();
   await app.close();
 });
 
