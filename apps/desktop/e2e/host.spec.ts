@@ -591,6 +591,8 @@ test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，�
   await expect(decline).toBeInViewport();
   await card.getByRole("button", { name: "不同意" }).click();
   await expect(log(page)).toContainText("你拒绝了，没有执行");
+  // 按钮跟着卡消失了：焦点回到输入框
+  await expect(page.getByLabel("给 NextEDA 的话")).toBeFocused();
   // 拒绝后工程没改：右边回到改前
   await expect(sheet.getByRole("group", { name: /原理图（改前）/ })).toBeVisible();
   await expect(sheet).toContainText("工程没有改");
