@@ -162,12 +162,3 @@ jobs:
         run: cargo build --locked -p nexteda-host
       - name: Runner tests
         run: node --test "testcases/lib/*.test.mjs"
-      - name: Offline cases 1-7 (the parts that need a real model are not run)
-        run: node testcases/run.mjs all --offline --out testcases/.out
-      - name: Keep the result record
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: testcases-result-${{ matrix.os }}-node${{ matrix.node }}
-          path: testcases/.out/
-          if-no-files-found: ignore

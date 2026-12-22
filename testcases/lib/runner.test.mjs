@@ -90,6 +90,7 @@ test('malformed checks, duplicate ids and thrown errors fail instead of vanishin
   const byCase = Object.fromEntries(r.result.cases.map(c => [c.dir, c.checks]));
   assert.equal(byCase['01-malformed'][0].status, 'fail');
   assert.equal(byCase['02-dup'][1].status, 'fail');
+  assert.equal(byCase['03-throw'][0].status, 'fail');
   assert.match(byCase['03-throw'][0].actual, /boom/);
   assert.equal(byCase['04-empty'][0].status, 'fail');
 });

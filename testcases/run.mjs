@@ -150,7 +150,9 @@ async function pool(items, jobs, work) {
 export async function main(argv) {
   const opts = parseArgs(argv);
   const repoRoot = path.resolve(HERE, '..');
-  const dirs = selectCases(discoverCases(opts.casesDir), opts.selector);
+  const found = discoverCases(opts.casesDir);
+  if (!found.length) throw new UsageError(`no case.mjs found under ${opts.casesDir}`);
+  const dirs = selectCases(found, opts.selector);
   const outDir = opts.out ?? path.join(HERE, '.out');
   fs.mkdirSync(outDir, { recursive: true });
   const plugins = readPluginManifests(repoRoot);
