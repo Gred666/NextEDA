@@ -75,7 +75,7 @@ function projectStep(project: ProjectView | null): GuideStep {
     ...base,
     mark: "none",
     text: "还没有打开项目。打开你的工程文件夹，助手才能读它里面的文件。",
-    actions: [act("open-project", "打开项目文件夹", true)],
+    actions: [act("open-project", "选择工程文件夹", true)],
     done: false,
   };
 }
@@ -137,12 +137,13 @@ function edaStep(input: GuideInput): GuideStep {
         : {
             ...pending,
             text: "嘉立创插件还没有授权，而授权要先信任这个项目（只读项目不能授权插件）。",
-            actions: [act("trust", "信任此项目", true)],
+            actions: [act("trust", "先信任项目", true)],
           };
     case "authorizing":
+      // 在等人回答，不是在等机器：指引要留着，别因为「只剩进行中」而消失
       return {
         ...base,
-        mark: "progress",
+        mark: "none",
         text: "授权卡已经发到右边的对话里，等你回答。",
         actions: [],
         done: false,

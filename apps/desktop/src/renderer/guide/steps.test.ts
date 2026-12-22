@@ -80,6 +80,10 @@ describe("第一次使用的指引", () => {
       expect(readonly?.text).toContain("先信任");
     });
 
+    it("授权卡开着时指引仍显示（在等人，不是在等机器）", () => {
+      expect(eda({ state: "authorizing" }).length).toBe(3);
+    });
+
     it("授权卡开着：说在右边对话里等你；检查失败带原因；插件没带：重新安装", () => {
       expect(edaStep(eda({ state: "authorizing" }, { settings: view() }))?.text).toContain("右边的对话");
       const failed = edaStep(eda({ state: "failed", message: "Request timed out" }));
