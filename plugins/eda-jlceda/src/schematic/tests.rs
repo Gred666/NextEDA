@@ -140,6 +140,8 @@ fn everything_wrong_is_reported_at_once_and_nothing_is_drawable() {
         part("R5", "C1", 400),
         part("R6", "C25804", 600),
         part("R7", "C25804", 605),
+        // Bodies apart, but its left pin sits on the right pin of R6.
+        part("R8", "C25804", 640),
     ]);
     let mut found = parse(LIBRARY);
     found["library"]["C1"] = json!({"error": "is not in the part library"});
@@ -167,6 +169,7 @@ fn everything_wrong_is_reported_at_once_and_nothing_is_drawable() {
         "R4: x and y must be multiples of 5",
         "R5: C1 is not in the part library",
         "R7 overlaps R6",
+        "R8.1 sits on R6.2",
         "no part R9 on this page",
         "pin \"R1\": expected DESIGNATOR.PIN",
         "R2 has no such pin; it has",
@@ -303,6 +306,26 @@ fn a_pin_number_wins_over_a_name_and_a_name_takes_every_such_pin() {
     assert_eq!(plan.problems, Vec::<String>::new());
     let expected = ["J1.A4B9", "J1.B4A9", "R1.1"].map(str::to_owned);
     assert_eq!(plan.nets["A"], BTreeSet::from(expected));
+}
+
+#[test]
+fn a_symbol_goes_beyond_the_label_of_the_next_pin() {
+    let request = json!({
+        "parts": [{"designator": "J1", "lcsc": "C165948", "x": 400, "y": 400}],
+        "nets": [
+            {"net": "VBUS", "pins": ["J1.A4B9"]},
+            {"net": "GND", "pins": ["J1.A1B12", "J1.1"], "as": "ground"}
+        ],
+    });
+    let plan = plan_on(&empty_page(), request);
+    let x: Vec<&Value> = plan.script()["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| &s["x"])
+        .collect();
+    // Pins at x 365 and 435; the VBUS label takes 40, a symbol alone 20.
+    assert_eq!(x, [&json!(365.0 - 50.0), &json!(435.0 + 20.0)]);
 }
 
 #[test]
