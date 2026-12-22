@@ -43,12 +43,14 @@ cargo test --locked -p nexteda-datasheet
 ### 验收测试用例运行器（#255，`ci-core` 的 `testcases` 任务）
 
 ```bash
-cargo build --locked -p nexteda-host                  # 运行器经真实宿主调用插件，二进制要先有
-node --test "testcases/lib/*.test.mjs"                # 运行器自身：判定口径、退出码、宿主确认只放行点名的插件
-node --test "testcases/*/*.test.mjs"                  # 各用例自带的判定逻辑测试
-node testcases/run.mjs all --offline --out testcases/.out   # 全部用例的离线部分，退出码非零即有失败
+cargo build --locked -p nexteda-host -p nexteda-sim-ngspice  # 运行器经真实宿主调用插件（含用例 2 的原生仿真插件）
+node --test "testcases/lib/*.test.mjs"                       # 运行器自身：判定口径、退出码、宿主确认只放行点名的插件
+node --test "testcases/*/*.test.mjs"                         # 各用例自带的判定逻辑与回归/变异测试
+node testcases/run.mjs all --offline --out testcases/.out    # 全部用例的离线部分，退出码非零即有失败（用例 2 需 PATH 上有 ngspice）
 # 脚本化回放和 live 要 Agent 运行时的构建产物：pnpm install --frozen-lockfile --filter @nexteda/agent-runtime && pnpm -C packages/agent-runtime build
 ```
+
+- 用例 2（`02-buck-12v-5v-2a`，#299）需要本机 `ngspice`（CI 在 Ubuntu `apt-get install -y ngspice` 与 Windows 官方 `ngspice-47_64.7z` SHA-256 校验矩阵上运行），单跑：`node testcases/run.mjs 2 --offline --out testcases/.out`；自带测试：`node --test "testcases/02-buck-12v-5v-2a/*.test.mjs"`（覆盖好方案 4 角点与诚实 `unverified`、小 `Cout` 故障变体 `fail`、缺模型与合成加密库变体 `unverified`、只读工程不变、`--strict` 退出码 1、缺 `ngspice` 或插件二进制记 `unverified` 并给出安装/构建命令、变异对照）。
 
 多厂商记录（用脚本化假传输验证整条链，真实模型要 key；先要 `pnpm -C packages/agent-runtime build`）：`node testcases/run.mjs 3 --vendor deepseek --model <id> --fake-transport --record <dir>`（`qwen`、`anthropic`、`openai`、`gemini` 同样），再 `node testcases/compare.mjs <dir>`；测试 `node --test testcases/lib/records.test.mjs`。
 

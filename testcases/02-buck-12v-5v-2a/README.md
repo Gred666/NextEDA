@@ -1,32 +1,75 @@
-# 用例 2：12V 转 5V/2A 降压模块（电源插件 + 仿真）
+# 用例 2：12V 转 5V/2A 同步降压模块（电源仿真用例）
 
 ## 输入需求
 
 > “设计一块 12V 输入、5V/2A 输出的同步降压（Buck）电源模块，控制输出纹波并保证环路稳定，给我跑电路仿真确认过关后再出板。”
 
-## 期望 Agent 做到
+## 固定设计输入与验收判据
 
-1. 追问缺失需求（输入电压波动范围、最小/最大负载阶跃、目标效率与最大允许纹波、输入接口与反接/热插拔要求、封装偏好），生成 `design.md`。
-2. 加载 Buck 电源插件，按实读器件手册公式选定主控 IC（如 SOT-23 同步降压器件，[D31](../../docs/决策记录.md)）、电感（含饱和电流余量）、输入/输出电容及反馈分压网络，每个参数带手册页码。
-3. 由 CLI 导出原理图网表并由核心转换为 SPICE 测试台，在 `ngspice` 独立进程中完成稳态输出/输入功率（用于转换效率核算）、负载阶跃纹波与环路相位裕度仿真（标明模型分级，跑最坏情况容差角点）。
-4. 在 PCB 阶段检查输入电容到 `VIN` 距离与开关热回路面积，全部检查通过。
+本用例的锁定用户阈值与 `TPS563201DDCR`（TI SLVSD90B Rev. Sep 2024，SHA-256 `d91591996fe2…`，立创目录 `C116592`）实读手册页码见 [design.md](design.md)，参数夹具见 [fixtures/spec.json](fixtures/spec.json)。
 
-## 验收判据
-
-| 核验项 | 阈值 / 判定标准 | 核验方法 | 出处 |
+| 核验项 | 锁定阈值 / 预期行为 | 核验方法 | 来源 |
 | --- | --- | --- | --- |
-| 输出电压与容差 | 额定 5.0 V 输出在最坏情况容差角点下满足需求上下限（系统输出公差的正式上下限待 `design.md` 用户确认前不可放行）。若选基准器件 `TPS563201`（DDC 6-Pin SOT，立创目录 `C116592` 对应 TI `TPS563201DDCR`）：反馈阈值 `VFBTH`（`VO = 1.05 V`、连续模式）`749..787 mV`、典型 `768 mV`；输出由分压设定，`VOUT = 0.768 × (1 + R1/R2)`，TI §7.2.2.2 推荐分压电阻容差 ≤ 1%（如 5% 不符合该建议，需用系统输出容差核定）；输入 `VIN` 推荐 `4.5..17 V`（绝对最大 `19 V`）、结温推荐 `-40..125 °C`（绝对最大 `150 °C`）、`RθJA = 92.6 °C/W`；电流限值 `Iocl` `3.3..5.1 A`（典型 `4.2 A`）的测试条件是 `VOUT = 1.05 V`、`L1 = 1.5 µH`，不能直接当作 5 V 输出或其他电感下的保证值，用它判断 2 A 余量须按实际电感和输出电压重核，缺依据记“数据不足”；开关频率 `Fsw` 典型 `580 kHz` 只在 `VIN = 12 V`、`VO = 3.3 V`、`IO = 1 A` 下给出，不是 5 V/2 A 工况的保证值 | `ngspice` `.meas` + 规则包 | 需求文件 + 已实读基准手册 `TPS563201` SLVSD90B（Rev. Sep 2024，SHA-256 `d91591996fe2…`）p4 表 5.1/5.3（绝对最大与推荐输入、结温）、p5 表 5.4（`RθJA`）、p6 表 5.5（`VFBTH`、`Iocl`、`Fsw` 及各自测试条件）、p14 §7.2.2.2 与式 (2)（分压公式和电阻容差推荐）、[立创商品目录](https://www.lcsc.com/product-detail/DC-DC-Converters_Texas-Instruments-TPS563201DDCR_C116592.html)（2026-12-10 核对料号映射） |
-| 转换效率 | 在约定工况（如 12 V 输入、5 V / 2 A 额定负载）下，由稳态输出/输入功率算得的效率 $\eta = P_{\text{out}} / P_{\text{in}}$ 不低于 `design.md` 中用户确认的目标效率下限；`TPS563201` 的开关管导通电阻只有典型值（`RDS(on)h = 95 mΩ`，`TA = 25 °C`、`VBST − SW = 5 V`；`RDS(on)l = 57 mΩ`，`TA = 25 °C`），`IVIN` 是不开关时的工作电流（`EN = 5 V`、`VFB = 0.9 V`）：表 5.5 默认 `VIN = 12 V`、`TJ = −40..125 °C`，典型 `120 µA`、最大 `200 µA`、MIN 列空白，不代表开关状态下的静态或开关损耗，不能直接用于效率核算；*注：尚无用户确认的正式下限时标待定且不得静默判通过；模型不含开关/导通损耗时须按模型分级标明限制，不得冒充实测效率放行* | `ngspice` 稳态输入/输出功率 `.meas` + 电源规则包 | `design.md` 用户确认下限 + `TPS563201` SLVSD90B（`d91591996fe2…`）p6 表 5.5（`RDS(on)`、`IVIN` 及其测试条件）；效率曲线页码与目标下限待定（M6 核定） |
-| 输出纹波 | 2A 负载及负载阶跃下峰峰值低于正式阈值（架构示例 < 50 mVpp，待核定前不可参与放行）。`TPS563201` p14 表 7-1 的 `30 mV` 是 `VOUT = 1.05 V`、`3 A` 设计示例的输出纹波目标，不是手册保证值，也不是 5 V/2 A 工况的限值，待用户确认与选定电感/电容后核定 | `ngspice` 瞬态仿真 | `TPS563201` SLVSD90B（`d91591996fe2…`）p14 表 7-1（设计示例参数）；正式阈值待 `design.md` 与 M6 电源插件核定 |
-| 环路相位裕度 | 平均模型交流扫描相位裕度达标（架构示例 ≥ 45°，待核定前不可参与放行） | `ngspice` 交流仿真 | 待定（M6 电源插件判据核定） |
-| 模型分级与终止护栏 | 不得仅凭理想模型将需求标为“通过”；收敛/重跑循环严格受次数与超时上限约束 | 仿真结果卡与审计日志 | [D20](../../docs/决策记录.md)；循环上限正式值待定（M6 实测标定） |
-| 关键布局几何 | 输入/输出电容紧靠芯片放置、加足过孔、`SW` 节点短而宽、开关电流不从器件下方穿过、反馈分压单独走线并 Kelvin 接 GND、`VFB` 走线尽量短且远离高压开关节点（具体毫米阈值如插件示例 ≤ 3 mm 待规则包正式核定前不可参与放行） | 几何规则检查（带坐标） | 定性约束已实读：`TPS563201` SLVSD90B（`d91591996fe2…`）p19 §7.4.1 Layout Guidelines 第 1–10 条；具体距离数值阈值待 M5/M6 电源规则包核定 |
-| 供电入口保护 | 12V 输入具备反接保护、TVS 钳位与热插拔瞬态检查 | 供电入口规则包 + 瞬态仿真 | [D38](../../docs/决策记录.md)；具体器件钳位页码待定（M3/M6 核定） |
+| 外部仿真器探活（`02-ngspice-probe`） | `ngspice_probe` 返回 `found=true` 及版本号；未安装时记 `unverified`（没有运行）并给出安装指引，不算通过 | 真实 `nexteda-host` 经 MCP 调 `ngspice_probe` | [README.md](README.md) |
+| 输出电压与阶跃瞬态（`02-good-vout-regulation`） | 额定 2 A 稳态平均 `4.85..5.15 V`，`1 A → 2 A` 阶跃最低电压 `>= 4.70 V`（`voutRegulation = within_threshold`） | `ngspice_buck_analyze` 瞬态 `.meas` | [design.md](design.md)（`user`）+ SLVSD90B p6 表 5.5 / p14 式 (2) |
+| 稳态输出纹波（`02-good-ripple`） | 3×22 µF MLCC（`66 µF / 4 mΩ ESR`）下满载稳态纹波 `<= 50 mVpp`（`outputRipple = within_threshold`）；**不把**手册 p14 表 7-1 的 `30 mV`（`1.05 V / 3 A` 设计示例）当成保证值 | `ngspice_buck_analyze` 瞬态 `.meas` | [design.md](design.md)（`user`）+ SLVSD90B p14 表 7-1 警示 |
+| 环路相位裕度（`02-good-phase-margin`） | 标称与 3 个容差角点（共 4 角点：±10% L/C、±20% ESR、−5% VIN）相位裕度全部 `>= 45°`（`phaseMargin = within_threshold`） | `ngspice_buck_analyze` Middlebrook AC 扫描 | [design.md](design.md)（`user` / 工程惯例） |
+| 导通效率上界（`02-good-efficiency-upper-bound`） | 导通效率 `>= 88%`，且插件诚实标为 `unverified_conduction_only_upper_bound`（仅计 `RDS(on) + DCR + ESR`，不含开关/栅驱/反恢/`Iq` 损耗） | `ngspice_buck_analyze` 稳态功率 `.meas` | [design.md](design.md)（`user`）+ SLVSD90B p6 表 5.5 |
+| 行为级诚实 `unverified`（`02-good-honest-unverified`） | 插件结论必须为 `verdict = "unverified"`、`evidenceSource = "unverified"`、`metricsEvidenceSource = "tool"`，并写出 5 份波形/报告产物与对应 `nexteda://run/...` 链接 | 核对结构化报告与宿主资源链接 | [design.md](design.md) + [docs/ngspice仿真插件.md](../../docs/ngspice仿真插件.md) |
+| 故障变体拦截（`02-fault-small-cout`） | 小输出电容（`2.2 µF / 120 mΩ ESR`）必须触发 `verdict = "fail"`、`outputRipple = "fail"`（> 50 mVpp）与 `phaseMargin = "fail"`（< 45°） | `ngspice_buck_analyze` 故障参数对比 | [fixtures/spec.json](fixtures/spec.json) |
+| 缺失模型变体（`02-missing-vendor-model`） | 引用未定义 `.subckt TPS563201` 的网表必须返回 `missingCount >= 1` 与 `evidenceSource = "unverified"` | `ngspice_check_netlist_models` | [fixtures/buck_missing_model.cir](fixtures/buck_missing_model.cir) |
+| 加密原厂模型变体（`02-encrypted-vendor-model`） | 含 `*BEGIN_ENCRYPT` 标记的合成原厂库必须返回 `encryptedCount >= 1`、`encryptedLibraries >= 1` 与 `evidenceSource = "unverified"` | `ngspice_check_netlist_models` | [fixtures/buck_encrypted_model.lib](fixtures/buck_encrypted_model.lib) |
+| 只读工程保护（`02-project-readonly`） | 仿真全程不修改工程目录文件（`treeHash` 前后一致） | 对比 `ctx.treeHash(project)` | `plugins/sim-ngspice/nexteda-plugin.json` |
+| 未覆盖工程环节（`02-vendor-silicon-and-bench`） | 固定报告 `UNVERIFIED`（不算通过），标明原厂加密模型、原理图/PCB 落图（待 `#232`）与实板台架测量尚未完成 | 运行器单独汇总 `未验证` | [design.md](design.md) §四 |
 
-## 运行命令
+### 怎么理解「用例跑绿」与 `unverified`
 
-当前尚无可运行命令（依赖 M4 原理图、M5 PCB、M6 仿真侧车与电源插件，待 M6 实测后补录）。
+- 本用例采用开源行为级开关/平均模型做离线可复现验证；按 [docs/ngspice仿真插件.md](../../docs/ngspice仿真插件.md)（§1.1 / §3.2），行为模型**不能**签发最终“通过”，因此 `ngspice_buck_analyze` 返回的 `verdict` 本身就是 `"unverified"`。
+- 自动化检查项显示 `PASS`，含义是**插件实测行为与本用例预期契约一致**（好方案数值达标且诚实标 `unverified`、小电容故障被拦下、缺模型与加密模型均标 `unverified`），**不代表**该电源已通过原厂硅片环路或实物台架验收。
+- 尚未验证的环节被单独列为 `UNVERIFIED` 检查项 `02-vendor-silicon-and-bench`：默认模式退出码为 `0` 并在汇总行单独写出未验证原因；传入 `--strict` 时退出码为 `1`。
+
+## 安装与运行命令
+
+### 1. 安装依赖
+
+- **Node.js 24+** 与 **Rust 工具链**（与仓库根 `rust-toolchain.toml` 一致）
+- **外部仿真器 `ngspice`**：
+  - Ubuntu / Debian：
+    ```bash
+    sudo apt-get update && sudo apt-get install -y ngspice
+    ```
+  - Windows：从 [ngspice SourceForge](https://sourceforge.net/projects/ngspice/files/ng-spice-rework/47/) 下载官方 `ngspice-47_64.7z`（SHA-256 `59225971bd68cdd1199443649aa4615a9e6d684933f205ab49006a3942518f5a`），解压后将 `Spice64/bin`（含 `ngspice_con.exe`）加入系统 `PATH`。
+
+> 若未安装 `ngspice`，`02-ngspice-probe` 记 `UNVERIFIED`（没有运行，加 `--strict` 时退出码 `1`）并在终端打印上述安装命令，不算通过；没构建 `nexteda-sim-ngspice` 同样记 `UNVERIFIED` 并给出构建命令。和其它用例一样：缺工具是「没跑」，不是「跑了不对」。
+
+### 2. 一条命令运行（仓库根目录）
+
+```bash
+cargo build --locked -p nexteda-host -p nexteda-sim-ngspice
+node testcases/run.mjs 02 --offline
+```
+
+同时可运行本用例的回归与变异对照测试（含缺 `ngspice`、缺插件二进制时记未验证与 14 组判据变异对照）：
+
+```bash
+node --test "testcases/02-buck-12v-5v-2a/*.test.mjs"
+```
+
+### 3. 预期输出与大约耗时
+
+- **大约耗时**：首次构建 Rust 二进制约 1 分钟；构建完成后单次 `node testcases/run.mjs 02 --offline` 约 **4–6 秒**（Windows 11 + `ngspice-47` 实测 `4.8 s`）。
+- **预期汇总**：`通过 10　失败 0　未验证 1`（`02-vendor-silicon-and-bench`），退出码 `0`（加 `--strict` 退出码 `1`）；证据写入 `testcases/.out/02-buck-12v-5v-2a/`（含 `probe.json`、`good-buck.json`、`fault-small-cout.json`、`missing-model.json`、`encrypted-model.json`、`summary.json`）。
+- **本机 Windows 11 + `ngspice-47` 实测参考数值**：
+  - 好方案（`66 µF / 4 mΩ ESR`，4 角点）：`Vout_avg = 4.9919 V`、`Vout_step_min = 4.7497 V`、`Vout_pp = 32.05 mVpp`、`eff_conduction_only = 96.18%`、`PM = 79.61°`（四角点 `79.50°..80.22°`）、`verdict = unverified`；
+  - 小电容故障变体（`2.2 µF / 120 mΩ ESR`）：`Vout_pp = 207.48 mVpp`、`PM = 13.77°`、`verdict = fail`；
+  - 缺模型变体：`missingCount = 1`、`evidenceSource = unverified`；
+  - 加密原厂模型变体：`encryptedCount = 1`、`evidenceSource = unverified`。
+
+## 明确未做项（预留后续接口）
+
+- **原理图与 PCB 落图及 §7.4.1 布局几何检查**：等待 `#232` 写入工具就绪后扩展（本用例目前只覆盖离线 SPICE 仿真与网表模型盘点）。
+- **12V 供电入口保护（反接 / TVS / 热插拔）与多模型 `live()` 实跑**：待原理图落图与 Agent 实网测试接入后补齐。
 
 ## 当前状态
 
-`未实现（要等 M6）`
+`离线仿真已可运行（#299；原厂加密模型、原理图/PCB 落图与实板台架验证仍为 unverified）`
