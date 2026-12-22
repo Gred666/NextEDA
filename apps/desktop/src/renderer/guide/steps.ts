@@ -1,9 +1,10 @@
 // 第一次使用的指引：还差哪几步、每一步一句话说明和能点的下一步。纯函数，不碰界面，好单测。
 // 数据都是现成的：设置页的密钥状态、打开的项目、宿主连接状态、Worker 报上来的嘉立创检查结果（`jlceda_probe`）。
-import type { EdaStatus, HostStatus } from "../../shared/agent-protocol";
+import type { EdaStatus } from "../../shared/agent-protocol";
 import type { ProjectView } from "../../shared/project";
 import type { SettingsView } from "../../shared/settings";
 import { PROVIDER_LABELS } from "../../shared/settings";
+import type { HostView } from "../board/labels";
 import type { MarkKind } from "../Mark";
 
 /** 官方下载页（嘉立创EDA 专业版，国内版） */
@@ -31,7 +32,7 @@ export interface GuideStep {
 export interface GuideInput {
   settings: SettingsView | null;
   project: ProjectView | null;
-  host: HostStatus;
+  host: HostView;
   eda: EdaStatus | null;
   /** 用户选了「不用嘉立创」：嘉立创这一步不再提示 */
   edaDismissed: boolean;
@@ -86,6 +87,9 @@ function edaStep(input: GuideInput): GuideStep {
   }
   if (host.state === "failed") {
     return { ...pending, mark: "fail", text: "项目没有连上，检查不了嘉立创EDA 专业版。", actions: [] };
+  }
+  if (host.state === "stopped") {
+    return { ...pending, text: "助手已退出，检查不了嘉立创EDA 专业版。", actions: [] };
   }
   if (!eda || eda.state === "idle") {
     return { ...base, mark: "progress", text: "正在检查嘉立创EDA 专业版…", actions: [], done: false };

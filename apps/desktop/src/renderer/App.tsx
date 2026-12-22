@@ -3,6 +3,7 @@ import type { AppInfo } from "../shared/bridge";
 import type { SettingsView } from "../shared/settings";
 import styles from "./App.module.css";
 import { Board } from "./board/Board";
+import { hostLabel, hostView } from "./board/labels";
 import { ChatPane } from "./chat/ChatPane";
 import { useAgentChat } from "./chat/useAgentChat";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -46,17 +47,10 @@ export function App() {
     };
   }, []);
 
-  // 宿主连接状态由 Worker 在就绪时报上来
+  // 宿主连接状态由 Worker 在就绪时报上来；Worker 没就绪时不知道
   const worker = chat.state.worker;
-  const host = worker.phase === "ready" ? worker.host : { state: "none" as const };
-  const hostText =
-    host.state === "connected"
-      ? "项目已连接"
-      : host.state === "failed"
-        ? "项目连接失败"
-        : project.dir
-          ? "没有找到读取工程的程序"
-          : "还没有打开项目";
+  const host = hostView(worker);
+  const hostText = hostLabel(host, project.dir !== null);
   const lead = settingsView?.settings.lead.provider;
   const keyMissing =
     settingsView !== null && lead !== undefined && !settingsView.keys[lead] && !settingsView.envKeys[lead];
@@ -84,7 +78,17 @@ export function App() {
     <div className={styles.shell}>
       <TitleBar>
         <span role="status" className={styles.status} title={statusTitle}>
-          <Mark kind={host.state === "connected" ? "pass" : host.state === "failed" ? "fail" : "none"} />
+          <Mark
+            kind={
+              host.state === "connected"
+                ? "pass"
+                : host.state === "failed"
+                  ? "fail"
+                  : host.state === "starting" && project.dir !== null
+                    ? "progress"
+                    : "none"
+            }
+          />
           <span className={styles.statusText}>{statusText}</span>
         </span>
       </TitleBar>

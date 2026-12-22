@@ -174,10 +174,28 @@ test("打开项目：默认只读，宿主以只读连上；写工具被拦；�
   await expect(titleStatus(page)).toContainText("还没有打开项目");
   await shot(page, "project-none");
 
-  // 打开项目文件夹：默认只读，Worker 换新进程并连上宿主
+  // 打开项目文件夹：默认只读，Worker 换新进程并连上宿主。换进程那几秒宿主状态不知道，
+  // 顶栏和看板不能闪「没有找到读取工程的程序」（那是让人重装的错误）
+  await page.evaluate(() => {
+    // e2e 按 Node 类型检查，没有 DOM 类型：用到的几样自己写出来
+    type Text = { textContent: string | null };
+    const g = globalThis as unknown as {
+      document: { body: Text };
+      MutationObserver: new (cb: () => void) => { observe(node: Text, options: object): void };
+      __falseMissing: string[];
+    };
+    g.__falseMissing = [];
+    new g.MutationObserver(() => {
+      const text = g.document.body.textContent ?? "";
+      if (text.includes("没有找到读取工程的程序")) g.__falseMissing.push(text);
+    }).observe(g.document.body, { subtree: true, childList: true, characterData: true });
+  });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
   await expect(projectBar(page).getByText("只读", { exact: true })).toBeVisible();
   await expect(titleStatus(page)).toContainText("项目已连接");
+  expect(
+    await page.evaluate(() => (globalThis as unknown as { __falseMissing: string[] }).__falseMissing),
+  ).toEqual([]);
   await shot(page, "project-readonly");
 
   // 只读：读类工具能用，写类工具被拦

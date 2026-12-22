@@ -1,8 +1,9 @@
-import type { BoardSnapshot, HostStatus } from "../../shared/agent-protocol";
+import type { BoardSnapshot } from "../../shared/agent-protocol";
 import { Mark } from "../Mark";
 import styles from "./Board.module.css";
 import {
   evidenceMark,
+  type HostView,
   handoverLabel,
   kindLabel,
   modeLabel,
@@ -13,7 +14,7 @@ import {
 
 export interface BoardProps {
   hasProject: boolean;
-  host: HostStatus;
+  host: HostView;
   board: { snapshot: BoardSnapshot | null; error?: string } | null;
   pendingDecisions: number;
 }
@@ -29,7 +30,9 @@ export function Board({ hasProject, host, board, pendingDecisions }: BoardProps)
       ? "没能读取这个项目，状态读不到。"
       : host.state === "none"
         ? "没有找到读取工程的程序，请重新安装。"
-        : "正在读取工程状态…";
+        : host.state === "stopped"
+          ? "助手已退出，状态读不到。"
+          : "正在读取工程状态…";
   return (
     <div className={styles.grid}>
       <Card title="工程状态">

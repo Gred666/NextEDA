@@ -3,7 +3,16 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { BoardSnapshot } from "../../shared/agent-protocol";
 import { Board } from "./Board";
-import { evidenceMark, handoverLabel, modeLabel, signatureLabel, sourceLabel, staleReason } from "./labels";
+import {
+  evidenceMark,
+  handoverLabel,
+  hostLabel,
+  hostView,
+  modeLabel,
+  signatureLabel,
+  sourceLabel,
+  staleReason,
+} from "./labels";
 
 describe("看板的人话", () => {
   it("六级证据来源都有中文名，没见过的原样给", () => {
@@ -77,12 +86,32 @@ const render = (props: Partial<Parameters<typeof Board>[0]>) =>
     }),
   );
 
+describe("顶栏的项目状态", () => {
+  it("助手进程在重启（打开、信任项目都会重启）：说正在连接，不说没有找到程序", () => {
+    const starting = hostView({ phase: "starting" });
+    expect(starting).toEqual({ state: "starting" });
+    expect(hostLabel(starting, true)).toBe("正在连接项目…");
+    expect(hostLabel(starting, false)).toBe("还没有打开项目");
+    expect(hostLabel(hostView({ phase: "crashed", reason: "x" }), true)).toBe("助手已退出，项目没有连上");
+  });
+
+  it("进程就绪后按宿主报的说", () => {
+    const ready = (host: Parameters<typeof hostLabel>[0]) => hostView({ phase: "ready", host } as never);
+    expect(hostLabel(ready({ state: "connected", tools: 3 }), true)).toBe("项目已连接");
+    expect(hostLabel(ready({ state: "failed", message: "x" }), true)).toBe("项目连接失败");
+    expect(hostLabel(ready({ state: "none" }), true)).toBe("没有找到读取工程的程序");
+    expect(hostLabel(ready({ state: "none" }), false)).toBe("还没有打开项目");
+  });
+});
+
 describe("Board", () => {
   it("没有项目、宿主失败、等第一份数据：各说各的", () => {
     expect(render({ hasProject: false })).toContain("打开项目文件夹后");
     expect(render({ host: { state: "failed", message: "x" } })).toContain("没能读取这个项目");
     expect(render({ host: { state: "none" } })).toContain("没有找到读取工程的程序");
     expect(render({})).toContain("正在读取工程状态");
+    expect(render({ host: { state: "starting" } })).toContain("正在读取工程状态");
+    expect(render({ host: { state: "stopped" } })).toContain("助手已退出");
   });
 
   it("有数据：状态、失效的证据带原因、文档缺失、待拍板条数；宿主给的文字当文本，不当 HTML", () => {

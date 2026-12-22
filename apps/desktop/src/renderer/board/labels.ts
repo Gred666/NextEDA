@@ -1,5 +1,24 @@
 // 看板上宿主给的英文值翻成人话。纯函数，好单测。
-import type { BoardEvidence, BoardStatus } from "../../shared/agent-protocol";
+import type { BoardEvidence, BoardStatus, HostStatus, WorkerState } from "../../shared/agent-protocol";
+
+/**
+ * 界面看到的宿主状态。宿主状态只在助手进程就绪时报上来：进程在启动（打开、信任项目后都会重启）或已退出时，
+ * 宿主的情况不知道，不能当成「没有宿主程序」，否则每次打开项目都会闪一下「没有找到…请重新安装」。
+ */
+export type HostView = HostStatus | { state: "starting" } | { state: "stopped" };
+
+export const hostView = (worker: WorkerState): HostView =>
+  worker.phase === "ready" ? worker.host : { state: worker.phase === "starting" ? "starting" : "stopped" };
+
+/** 顶栏的项目状态 */
+export function hostLabel(host: HostView, hasProject: boolean): string {
+  if (host.state === "connected") return "项目已连接";
+  if (host.state === "failed") return "项目连接失败";
+  if (!hasProject) return "还没有打开项目";
+  if (host.state === "starting") return "正在连接项目…";
+  if (host.state === "stopped") return "助手已退出，项目没有连上";
+  return "没有找到读取工程的程序";
+}
 
 export const SOURCE_LABEL: Record<string, string> = {
   measurement: "实测",

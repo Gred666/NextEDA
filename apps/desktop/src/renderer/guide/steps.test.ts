@@ -99,6 +99,11 @@ describe("第一次使用的指引", () => {
         mark: "fail",
         actions: [],
       });
+      // 助手进程在重启：宿主的情况还不知道，不能说没有找到程序
+      expect(edaStep(eda({ state: "idle" }, { host: { state: "starting" } }))?.text ?? "").not.toContain(
+        "没有找到",
+      );
+      expect(edaStep(eda({ state: "idle" }, { host: { state: "stopped" } }))?.text).toContain("助手已退出");
       expect(edaStep(eda({ state: "idle" }, { host: { state: "none" } }))?.text).toContain(
         "没有找到读取工程的程序",
       );
