@@ -84,6 +84,18 @@ async function fillSettings(page: Page, key: string, model = "test-model") {
   await dialog(page).getByLabel("自定义兼容端点密钥").fill(key);
 }
 
+/**
+ * 发一段长话，等这一轮真正结束：回复的字一出来就发下一段会撞上还没结束的这一轮，回车不起作用（停止钮还在）。
+ */
+async function sendLong(page: Page, i: number) {
+  await page
+    .getByRole("textbox", { name: "给 NextEDA 的话" })
+    .fill(`第 ${i} 段：${"电源轨核对 ".repeat(500)}`);
+  await page.keyboard.press("Enter");
+  await expect(pane(page).getByRole("log")).toContainText(`收到：第 ${i} 段`);
+  await expect(pane(page).getByRole("button", { name: "停止" })).toHaveCount(0);
+}
+
 /** 目录下所有文件的内容里有没有这段文字 */
 function filesContaining(root: string, needle: string): string[] {
   const hits: string[] = [];
@@ -202,15 +214,6 @@ test("额度不足：说余额不足", async () => {
 
 test("上下文窗口：自定义端点填 4k 时几轮就折叠，不填按 32K 算、同样几轮不折叠（#238）", async () => {
   // 密钥走环境变量（这台机器能不能加密保存密钥和这里无关），窗口和端点走设置页
-  const sendLong = async (page: Page, n: number) => {
-    for (let i = 0; i < n; i++) {
-      await page
-        .getByRole("textbox", { name: "给 NextEDA 的话" })
-        .fill(`第 ${i} 段：${"电源轨核对 ".repeat(500)}`);
-      await page.keyboard.press("Enter");
-      await expect(pane(page).getByRole("log")).toContainText(`收到：第 ${i} 段`);
-    }
-  };
   const folded = () =>
     gateway.requests.some((r) => JSON.stringify(r.body.messages).includes("[NextEDA handoff]"));
   const configure = async (page: Page, app: ElectronApplication, window: string) => {
@@ -226,7 +229,7 @@ test("上下文窗口：自定义端点填 4k 时几轮就折叠，不填按 32K
 
   const first = await launch({ NEXTEDA_CUSTOM_API_KEY: KEY });
   await configure(first.page, first.app, "4k");
-  await sendLong(first.page, 4);
+  for (let i = 0; i < 4; i++) await sendLong(first.page, i);
   expect(folded()).toBe(true);
   await first.app.close();
 
@@ -237,7 +240,7 @@ test("上下文窗口：自定义端点填 4k 时几轮就折叠，不填按 32K
   mkdirSync(projectDir, { recursive: true });
   const second = await launch({ NEXTEDA_CUSTOM_API_KEY: KEY });
   await configure(second.page, second.app, "");
-  await sendLong(second.page, 4);
+  for (let i = 0; i < 4; i++) await sendLong(second.page, i);
   expect(gateway.requests.length).toBeGreaterThanOrEqual(4);
   expect(folded()).toBe(false);
   await second.app.close();
@@ -251,13 +254,7 @@ test("上下文窗口没填时从自定义端点的 /models 读：报 4096 的�
   await dialog(page).getByLabel("协议").selectOption("anthropic-messages");
   await dialog(page).getByLabel("网址").fill(gateway.url);
   await saveAndWaitForRestart(app, page);
-  for (let i = 0; i < 4; i++) {
-    await page
-      .getByRole("textbox", { name: "给 NextEDA 的话" })
-      .fill(`第 ${i} 段：${"电源轨核对 ".repeat(500)}`);
-    await page.keyboard.press("Enter");
-    await expect(pane(page).getByRole("log")).toContainText(`收到：第 ${i} 段`);
-  }
+  for (let i = 0; i < 4; i++) await sendLong(page, i);
   expect(gateway.requests.some((r) => JSON.stringify(r.body.messages).includes("[NextEDA handoff]"))).toBe(
     true,
   );
