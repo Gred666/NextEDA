@@ -38,6 +38,9 @@ export function evidenceMark(e: Pick<BoardEvidence, "verdict" | "stale">): Evide
   return e.verdict === "pass" ? "pass" : e.verdict === "fail" ? "fail" : "none";
 }
 
-export const signatureLabel = (status: string) => (status === "unsigned-local" ? "本地未签名" : status);
+/** 清单里的签名状态：不把 `unsigned` 之类的英文原样给人看 */
+export const signatureLabel = (status: string) =>
+  ({ "unsigned-local": "本机自带，未签名", unsigned: "未签名", official: "官方签名" })[status] ??
+  "签名状态未知";
 export const kindLabel = (kind: string) =>
-  kind === "process" ? "独立进程" : kind === "pack" ? "数据包" : kind;
+  kind === "process" ? "功能插件" : kind === "pack" ? "知识包" : "插件";

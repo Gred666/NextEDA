@@ -57,7 +57,7 @@ async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
 
 const shot = (page: Page, name: string) =>
   SHOTS ? page.screenshot({ path: join(SHOTS, `${name}-${SCHEME}.png`) }) : Promise.resolve(undefined);
-const pane = (page: Page) => page.getByRole("complementary", { name: "主程团队对话" });
+const pane = (page: Page) => page.getByRole("complementary", { name: "和 NextEDA 团队对话" });
 const dialog = (page: Page) => page.getByRole("dialog", { name: "模型与密钥" });
 
 const workerPid = (app: ElectronApplication) =>
@@ -75,8 +75,8 @@ async function saveAndWaitForRestart(app: ElectronApplication, page: Page) {
 async function fillSettings(page: Page, key: string, model = "test-model") {
   await page.getByRole("button", { name: "模型与密钥" }).click();
   await expect(dialog(page)).toBeVisible();
-  await dialog(page).getByLabel("主程厂商").selectOption("custom");
-  await dialog(page).getByLabel("主程模型名").fill(model);
+  await dialog(page).getByLabel("主要厂商").selectOption("custom");
+  await dialog(page).getByLabel("主要模型名").fill(model);
   await dialog(page).getByLabel("协议").selectOption("anthropic-messages");
   await dialog(page).getByLabel("网址").fill(gateway.url);
   await dialog(page).getByLabel("自定义兼容端点密钥").fill(key);
@@ -187,8 +187,8 @@ test("额度不足：说余额不足", async () => {
 test("填写不合格：对话框留着并说原因，不关、不重启", async () => {
   const { app, page } = await launch();
   await page.getByRole("button", { name: "模型与密钥" }).click();
-  await dialog(page).getByLabel("主程厂商").selectOption("custom");
-  await dialog(page).getByLabel("主程模型名").fill("m");
+  await dialog(page).getByLabel("主要厂商").selectOption("custom");
+  await dialog(page).getByLabel("主要模型名").fill("m");
   await dialog(page).getByLabel("网址").fill("file:///etc/passwd");
   await dialog(page).getByRole("button", { name: "保存" }).click();
   await expect(dialog(page).getByRole("alert")).toContainText("http://");

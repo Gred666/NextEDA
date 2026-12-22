@@ -12,18 +12,10 @@ import { Mark } from "./Mark";
 import { ProjectBar } from "./project/ProjectBar";
 import { useProject } from "./project/useProject";
 import { SettingsDialog } from "./settings/SettingsDialog";
-import { TitleBar, ViewTabs } from "./shell/TitleBar";
-
-type BoardSection = "overview" | "timeline" | "plugins";
-const SECTIONS = [
-  ["overview", "项目看板"],
-  ["timeline", "操作时间线"],
-  ["plugins", "三层插件"],
-] as const;
+import { TitleBar } from "./shell/TitleBar";
 
 export function App() {
   const [info, setInfo] = useState<AppInfo | null>(null);
-  const [section, setSection] = useState<BoardSection>("overview");
   const chat = useAgentChat();
   const projectState = useProject();
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -59,10 +51,15 @@ export function App() {
   const host = worker.phase === "ready" ? worker.host : { state: "none" as const };
   const hostText =
     host.state === "connected"
-      ? `工程宿主已连接 · ${host.tools} 个工具`
+      ? "项目已连接"
       : host.state === "failed"
-        ? "工程宿主连接失败"
-        : "未连接工程宿主";
+        ? "项目连接失败"
+        : project.dir
+          ? "没有找到读取工程的程序"
+          : "还没有打开项目";
+  const lead = settingsView?.settings.lead.provider;
+  const keyMissing =
+    settingsView !== null && lead !== undefined && !settingsView.keys[lead] && !settingsView.envKeys[lead];
   const steps = guideSteps({
     settings: settingsView,
     project: projectState.project,
@@ -72,8 +69,6 @@ export function App() {
   });
   const onGuideAction = (id: GuideActionId) => {
     if (id === "open-settings") setSettingsOpen(true);
-    else if (id === "open-project") void projectState.run(() => window.nexteda.project.open());
-    else if (id === "trust") setTrustAsked(true);
     else if (id === "authorize") chat.authorizePlugin("nexteda.eda-jlceda");
     else if (id === "recheck") chat.recheckEda();
     else if (id === "download") void window.nexteda.openExternal(EDA_DOWNLOAD_URL);
@@ -88,7 +83,6 @@ export function App() {
   return (
     <div className={styles.shell}>
       <TitleBar>
-        <ViewTabs views={SECTIONS} current={section} onSelect={setSection} />
         <span role="status" className={styles.status} title={statusTitle}>
           <Mark kind={host.state === "connected" ? "pass" : host.state === "failed" ? "fail" : "none"} />
           <span className={styles.statusText}>{statusText}</span>
@@ -100,9 +94,7 @@ export function App() {
           <ErrorBoundary>
             <div className={styles.boardHeader}>
               <h1 className={styles.heading}>项目交付与工程状态看板</h1>
-              <p className={styles.subtitle}>
-                当前视图：{SECTIONS.find(([k]) => k === section)?.[1]} · 无全局 IR，开放项目目录即真源
-              </p>
+              <p className={styles.subtitle}>助手的改动先在副本里做，你同意后才写进工程。</p>
               <ProjectBar {...projectState} confirming={trustAsked} setConfirming={setTrustAsked} />
             </div>
             <Guide steps={steps} onAction={onGuideAction} />
@@ -115,7 +107,7 @@ export function App() {
           </ErrorBoundary>
         </main>
 
-        <ChatPane chat={chat} onOpenSettings={() => setSettingsOpen(true)} />
+        <ChatPane chat={chat} keyMissing={keyMissing} onOpenSettings={() => setSettingsOpen(true)} />
       </div>
       {settingsOpen && (
         <SettingsDialog

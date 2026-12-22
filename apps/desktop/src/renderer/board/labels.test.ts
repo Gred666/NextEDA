@@ -37,7 +37,9 @@ describe("看板的人话", () => {
     expect(evidenceMark({ verdict: "pass", stale: true })).toBe("none");
     expect(evidenceMark({ verdict: "fail", stale: false })).toBe("fail");
     expect(evidenceMark({ verdict: "unverified", stale: false })).toBe("none");
-    expect(signatureLabel("unsigned-local")).toBe("本地未签名");
+    expect(signatureLabel("unsigned-local")).toBe("本机自带，未签名");
+    expect(signatureLabel("unsigned")).toBe("未签名");
+    expect(signatureLabel("something-new")).toBe("签名状态未知"); // 不把没见过的英文原样给人看
   });
 });
 
@@ -78,8 +80,8 @@ const render = (props: Partial<Parameters<typeof Board>[0]>) =>
 describe("Board", () => {
   it("没有项目、宿主失败、等第一份数据：各说各的", () => {
     expect(render({ hasProject: false })).toContain("打开项目文件夹后");
-    expect(render({ host: { state: "failed", message: "x" } })).toContain("宿主连接失败");
-    expect(render({ host: { state: "none" } })).toContain("没有找到工程宿主程序");
+    expect(render({ host: { state: "failed", message: "x" } })).toContain("没能读取这个项目");
+    expect(render({ host: { state: "none" } })).toContain("没有找到读取工程的程序");
     expect(render({})).toContain("正在读取工程状态");
   });
 
@@ -96,7 +98,7 @@ describe("Board", () => {
 
   it("取不到新状态：保留上一份并说明", () => {
     const html = render({ board: { snapshot, error: "host busy" } });
-    expect(html).toContain("读不到宿主的新状态");
+    expect(html).toContain("读不到最新状态");
     expect(html).toContain("host busy");
     expect(html).toContain("7 个");
   });
