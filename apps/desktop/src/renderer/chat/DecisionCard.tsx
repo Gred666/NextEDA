@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState } from "react";
 import type { DecisionDiff, DiffImage } from "../../shared/agent-protocol";
-import { Mark } from "../Mark";
 import styles from "./Chat.module.css";
 import type { AgentPart } from "./chat-state";
+import { Refs } from "./Markdown";
 
 type Decision = Extract<AgentPart, { type: "decision" }>;
 
@@ -37,55 +36,21 @@ function DiffFigure({ image, caption }: { image: DiffImage | undefined; caption:
   );
 }
 
-/** 转正卡上的「改了什么」：语义 Diff 用普通话写，改前改后渲染图并排；没有的部分照实说 */
-function DiffView({ diff }: { diff: DecisionDiff }) {
-  // 对话栏窄，并排时每张图只有一半宽；要看细节就上下排，每张占满一行
-  const [stacked, setStacked] = useState(false);
-  const hasImages = diff.before !== undefined || diff.after !== undefined;
-  return (
-    <div className={styles.diff}>
-      <h4 className={styles.diffHeading}>改了什么（嘉立创改图工具回读）</h4>
-      {diff.sections.length > 0 ? (
-        <dl className={styles.diffList}>
-          {diff.sections.map((s) => (
-            <div key={s.title} className={styles.diffRow}>
-              <dt>{s.title}</dt>
-              <dd>
-                {s.lines.map((line) => (
-                  <span key={line}>{line}</span>
-                ))}
-              </dd>
-            </div>
-          ))}
-        </dl>
-      ) : diff.applies > 0 ? (
-        <p className={styles.line}>改图没有改动器件、网络或过孔。</p>
-      ) : null}
-      {hasImages ? (
-        <>
-          <div className={stacked ? styles.diffImagesStacked : styles.diffImages}>
-            <DiffFigure image={diff.before} caption="改前" />
-            <DiffFigure image={diff.after} caption="改后" />
-          </div>
-          <button type="button" className={styles.textButton} onClick={() => setStacked(!stacked)}>
-            {stacked ? "并排对照" : "上下排开，看大图"}
-          </button>
-        </>
-      ) : null}
-      {diff.notes.map((note) => (
-        <p key={note} className={styles.line}>
-          {note}
-        </p>
-      ))}
-    </div>
+/** 改动清单：一行一处。列得全时才敢在标题里写「这 N 处」 */
+function changes(diff: DecisionDiff | undefined): { lines: string[]; complete: boolean } {
+  const lines = (diff?.sections ?? []).flatMap((s) =>
+    // 「新增网络」分原理图和 PCB；改过几次图时还要说是第几次
+    s.lines.map((line) => (/PCB|第/.test(s.title) ? `${s.title}：${line}` : line)),
   );
+  return { lines, complete: !lines.some((line) => line.includes("未逐个列出")) };
 }
 
-/** 已知的宿主确认：标题写要做什么（人话），一句话说明后果；动作名这类技术说法只留在「技术细节」里 */
-const KNOWN_ACTIONS: Record<string, { title: string; lead: string }> = {
+/** 已知的宿主确认：标题写要做什么（人话）和后果；动作名这类技术说法只留在「技术细节」里 */
+const KNOWN_ACTIONS: Record<string, { title: string; lead: string; approve?: string }> = {
   workspace_promote_workcopy: {
-    title: "把改动写回你的工程",
-    lead: "助手在工作副本里改好了，现在要写回你的工程文件。写回前会再核对一次，文件和技术细节里写的不一致就不写。",
+    title: "把改动写进你的工程",
+    lead: "不同意的话，工程保持原样。写入前会再核对一次，文件和技术细节里写的不一致就不写。",
+    approve: "同意写入",
   },
   workspace_reclaim_from_user: {
     title: "收回控制权，让助手继续改",
@@ -97,75 +62,95 @@ const KNOWN_ACTIONS: Record<string, { title: string; lead: string }> = {
   },
 };
 
-/** 卡片标题和一句说明；不认识的动作退回「类别：动作名」 */
-export function cardText(decision: Pick<Decision, "category" | "action">): { title: string; lead?: string } {
+/** 卡片标题、后果和同意按钮上的字；不认识的动作退回「类别：动作名」 */
+export function cardText(decision: Pick<Decision, "category" | "action">): {
+  title: string;
+  lead?: string;
+  approve?: string;
+} {
   return (
     KNOWN_ACTIONS[decision.action] ?? { title: `${CATEGORY_TITLE[decision.category]}：${decision.action}` }
   );
 }
 
+/** 卡上问的那一句 */
+export function question(decision: Pick<Decision, "category" | "action" | "diff">): string {
+  const { title } = cardText(decision);
+  const { lines, complete } = changes(decision.diff);
+  if (decision.action !== "workspace_promote_workcopy") return title;
+  return lines.length > 0 && complete ? `把这 ${lines.length} 处改动写进你的工程？` : `${title}？`;
+}
+
 /**
- * 决策卡：要用户拿主意的事。只有这张卡带框（design/设计.md 7.2.5）；回答后退成一行结果，不删。
- * 先说人话：标题写要做什么，接着是「改了什么」和前后对比图；宿主或运行时按真实改动生成的原文
- * （路径、校验值、授权轮次）一个字不改，收在「技术细节」里——用户的同意绑定的就是这份原文。
- * 卡片比对话栏高时，正文在卡内滚动，「拒绝」「同意」始终在卡的底部看得见。
+ * 决定卡：要用户拿主意的事，固定在输入框上方（design/设计.md 12.9）。
+ * 一句问题、改了什么、两个按钮；宿主或运行时按真实改动生成的原文（路径、校验值、授权轮次）
+ * 一个字不改，收在「技术细节」里——用户的同意绑定的就是这份原文。内容长了在卡内滚动，按钮不动。
  */
 export function DecisionCard({
   decision,
+  shownBeside,
+  notBefore = 0,
   onDecide,
 }: {
   decision: Decision;
+  /** 改前改后图已经在右边，卡里不再放缩略图 */
+  shownBeside: boolean;
+  /** 上一张卡刚答完的话，这个时刻之前的「同意」不算：连点两下不能把下一张也点掉 */
+  notBefore?: number;
   onDecide: (approved: boolean) => void;
 }) {
-  const { title, lead } = cardText(decision);
-  const card = useRef<HTMLElement>(null);
-  const pending = decision.state === "pending";
-  // 卡片出现时、展开技术细节后卡变高：把整张卡（连同底部的按钮）滚进对话栏，不用用户去找
-  const keepInView = () => card.current?.scrollIntoView({ block: "nearest" });
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 只在卡出现（变成待答）时滚一次
-  useEffect(() => {
-    if (pending) keepInView();
-  }, [pending]);
-  if (decision.state !== "pending") {
-    const text = {
-      approved: `你同意了：${title}`,
-      declined: `你拒绝了，没有执行：${title}`,
-      expired: `已失效，没有执行：${title}`,
-    }[decision.state];
-    return (
-      <p className={styles.line}>
-        <Mark kind={decision.state === "approved" ? "pass" : "off"} />
-        {text}
-      </p>
-    );
-  }
+  const { title, lead, approve } = cardText(decision);
   const diff = decision.diff;
-  // 有改动说明或对比图就先让人看那个，原文收起；否则原文就是唯一的说明，默认展开
+  const { lines } = changes(diff);
+  // 有改动清单或图就先让人看那个，原文收起；否则原文就是唯一的说明，默认展开
   const plainFirst = diff !== undefined && (diff.sections.length > 0 || diff.before || diff.after);
   return (
-    <section ref={card} className={styles.decision} aria-label={title} data-pending-decision="">
+    <section className={styles.decision} aria-label={title} data-decision="">
       <div className={styles.decisionScroll}>
-        <h3 className={styles.decisionTitle}>{title}</h3>
-        {lead ? <p className={styles.decisionLead}>{lead}</p> : null}
-        {diff ? <DiffView diff={diff} /> : null}
-        <details className={styles.technical} open={!plainFirst} onToggle={keepInView}>
-          <summary className={styles.technicalSummary}>
-            技术细节：宿主给的原文（路径、校验值、授权轮次）
-          </summary>
-          <p className={styles.technicalNote}>你点「同意」，同意的就是下面这份原文，一个字没改。</p>
+        <h2 className={styles.decisionTitle}>{question(decision)}</h2>
+        {lines.length > 0 ? (
+          <>
+            <h3 className={styles.decisionSource}>改了什么（嘉立创改图工具回读）</h3>
+            <ul className={styles.changes}>
+              {lines.map((line) => (
+                <li key={line}>
+                  <Refs text={line} />
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : diff && diff.applies > 0 ? (
+          <p className={styles.decisionLead}>改图没有改动器件、网络或过孔。</p>
+        ) : null}
+        {!shownBeside && (diff?.before || diff?.after) ? (
+          <div className={styles.diffImages}>
+            <DiffFigure image={diff.before} caption="改前" />
+            <DiffFigure image={diff.after} caption="改后" />
+          </div>
+        ) : null}
+        {diff?.notes.map((note) => (
+          <p key={note} className={styles.decisionSource}>
+            {note}
+          </p>
+        ))}
+        <p className={styles.decisionSource}>{lead ?? "不同意就不执行，助手会收到被拒绝的结果。"}</p>
+        <details className={styles.technical} open={!plainFirst}>
+          <summary className={styles.technicalSummary}>技术细节，你同意的就是这份原文</summary>
+          <p className={styles.decisionSource}>宿主给的原文（路径、校验值、授权轮次），一个字没改。</p>
           <pre className={styles.decisionBody}>{decision.summary}</pre>
         </details>
       </div>
-      <div className={styles.decisionFooter}>
-        <p className={styles.line}>同意就照这样执行；拒绝则不执行，助手会收到被拒绝的结果。</p>
-        <div className={styles.decisionActions}>
-          <button type="button" className={styles.outlined} onClick={() => onDecide(false)}>
-            拒绝
-          </button>
-          <button type="button" className={styles.solid} onClick={() => onDecide(true)}>
-            同意
-          </button>
-        </div>
+      <div className={styles.decisionActions}>
+        <button type="button" className={styles.outlined} onClick={() => onDecide(false)}>
+          不同意
+        </button>
+        <button
+          type="button"
+          className={styles.solid}
+          onClick={() => performance.now() >= notBefore && onDecide(true)}
+        >
+          {approve ?? "同意"}
+        </button>
       </div>
     </section>
   );

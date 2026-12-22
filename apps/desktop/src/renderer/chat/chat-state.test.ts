@@ -385,3 +385,31 @@ describe("chatReducer", () => {
     expect(s.activeTurnId).toBe("t2");
   });
 });
+
+describe("右边的图跟着卡在问的那一张", () => {
+  const image = (data: string) => ({ name: `${data}.svg`, mime: "image/svg+xml" as const, data });
+  const card = (id: string, data: string) => ({
+    type: "decision/request" as const,
+    id,
+    turnId: "t1",
+    category: "native_eda_write" as const,
+    action: "workspace_promote_workcopy",
+    summary: id,
+    diff: { applies: 1, unchanged: false, sections: [], after: image(data), notes: [] },
+  });
+
+  it("前一张没答，后来的不抢；答完换成下一张的图", () => {
+    const both = run([
+      ready,
+      { type: "send", turnId: "t1", text: "a" },
+      { type: "server", messages: [card("d1", "AAAA"), card("d2", "BBBB")] },
+    ]);
+    expect(both.figure?.id).toBe("d1");
+    const next = run([{ type: "decide", id: "d1", approved: true }], both);
+    expect(next.figure).toMatchObject({ id: "d2", state: "pending", after: image("BBBB") });
+    expect(run([{ type: "decide", id: "d2", approved: false }], next).figure).toMatchObject({
+      id: "d2",
+      state: "declined",
+    });
+  });
+});

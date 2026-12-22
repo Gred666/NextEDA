@@ -116,12 +116,11 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       };
     case "cancel":
       return state.activeTurnId ? { ...state, cancelling: true } : state;
-    case "decide":
-      return {
-        ...state,
-        items: setDecision(state.items, action.id, action.approved ? "approved" : "declined", true),
-        figure: settle(state.figure, action.id, action.approved ? "approved" : "declined", true),
-      };
+    case "decide": {
+      const next = action.approved ? "approved" : "declined";
+      const items = setDecision(state.items, action.id, next, true);
+      return { ...state, items, figure: nextFigure(items, settle(state.figure, action.id, next, true)) };
+    }
   }
 }
 
@@ -243,7 +242,7 @@ function onDecisionRequest(
   request: ServerMessage & { type: "decision/request" },
 ): ChatState {
   const { type: _type, turnId, ...rest } = request;
-  const part: AgentPart = { type: "decision", ...rest, state: "pending" };
+  const part = { type: "decision" as const, ...rest, state: "pending" as const };
   // 同一张卡重复到达（页面重载后 Worker 重发）不加第二张
   if (
     state.items.some(
@@ -267,12 +266,27 @@ function onDecisionRequest(
           thinking: false,
         },
       ];
-  const { before, after } = rest.diff ?? {};
+  // 右边的图跟着卡在问的那一张走：前一张还没答，后来的不抢
   const figure: Figure | null =
-    before || after
-      ? { id: rest.id, state: "pending", ...(before ? { before } : {}), ...(after ? { after } : {}) }
-      : state.figure;
+    state.figure?.state === "pending" ? state.figure : (figureOf(part) ?? state.figure);
   return { ...state, items, figure, activeTurnId: state.activeTurnId ?? turnId };
+}
+
+/** 一张待答的卡带的改前改后图 */
+function figureOf(part: AgentPart): Figure | null {
+  if (part.type !== "decision" || part.state !== "pending") return null;
+  const { before, after } = part.diff ?? {};
+  return before || after
+    ? { id: part.id, state: "pending", ...(before ? { before } : {}), ...(after ? { after } : {}) }
+    : null;
+}
+
+/** 答完一张，下一张待答的卡有图就换上它的 */
+function nextFigure(items: ChatItem[], figure: Figure | null): Figure | null {
+  const first = items
+    .flatMap((i) => (i.kind === "agent" ? i.parts : []))
+    .find((p) => p.type === "decision" && p.state === "pending");
+  return (first && figureOf(first)) ?? figure;
 }
 
 /** 和 `setDecision` 同样的规则：用户已经回答的不被「已失效」盖掉 */

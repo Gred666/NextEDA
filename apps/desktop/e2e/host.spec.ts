@@ -114,6 +114,8 @@ const shot = (page: Page, name: string) =>
   SHOTS ? page.screenshot({ path: join(SHOTS, `${name}-${SCHEME}.png`) }) : Promise.resolve(undefined);
 const pane = (page: Page) => page.getByRole("region", { name: "和 NextEDA 团队对话" });
 const log = (page: Page) => pane(page).getByRole("log");
+/** 决定卡固定在输入框上方，不在对话记录里 */
+const asks = (page: Page) => pane(page).locator("[data-decision]");
 /** 项目菜单（原来的项目条和看板上的工程状态、插件）：点顶栏的项目名打开 */
 const projectMenu = (page: Page) => page.getByRole("region", { name: "项目", exact: true });
 const projectButton = (page: Page) => page.getByRole("banner").getByRole("button", { name: /已信任|只读/ });
@@ -263,19 +265,19 @@ test("打开项目：默认只读，宿主以只读连上；写工具被拦；�
   writeFileSync(join(project, ".nexteda", "workcopy", "r1", "hardware", "board1", "board.txt"), "rev3\n");
 
   await say(page, `工具 workspace_promote_workcopy {"runId":"r1","expectedEpoch":1}`);
-  const card = log(page).getByRole("region", { name: /写回你的工程/ });
+  const card = pane(page).getByRole("region", { name: /写进你的工程/ });
   await expect(card).toBeVisible();
   await expect(card).toContainText("board.txt");
-  await expect(log(page).getByRole("region")).toHaveCount(1);
+  await expect(asks(page)).toHaveCount(1);
   expect(readFileSync(join(project, "hardware", "board1", "board.txt"), "utf8")).toBe("rev1\n"); // 还没同意，没写
   await shot(page, "decision-card");
 
   // 页面重载：没回答的卡在 Worker 那边还开着，重连后重新出现，照样能回答
   await page.reload();
-  const again = log(page).getByRole("region", { name: /写回你的工程/ });
+  const again = pane(page).getByRole("region", { name: /写进你的工程/ });
   await expect(again).toBeVisible();
   await expect(again).toContainText("board.txt");
-  await again.getByRole("button", { name: "同意" }).click();
+  await again.getByRole("button", { name: /^同意/ }).click();
   await expect(log(page)).toContainText("你同意了");
   await expect
     .poll(() => readFileSync(join(project, "hardware", "board1", "board.txt"), "utf8"))
@@ -292,18 +294,18 @@ test("在决策卡上拒绝：不写，助手拿到被拒绝的结果", async ()
   await tool(page, `工具 workspace_create_workcopy {"runId":"r2","scope":"hardware/board1"}`);
   writeFileSync(join(project, ".nexteda", "workcopy", "r2", "hardware", "board1", "board.txt"), "rev9\n");
   await say(page, `工具 workspace_promote_workcopy {"runId":"r2","expectedEpoch":1}`);
-  const card = log(page).getByRole("region", { name: /写回你的工程/ });
-  await card.getByRole("button", { name: "拒绝" }).click();
+  const card = pane(page).getByRole("region", { name: /写进你的工程/ });
+  await card.getByRole("button", { name: "不同意" }).click();
   await expect(log(page)).toContainText("你拒绝了，没有执行");
   expect(readFileSync(join(project, "hardware", "board1", "board.txt"), "utf8")).toBe("rev1\n");
 
   // 运行时自己的副作用审批走同一张卡：联网命令要你同意，拒绝了就不执行
   await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
   await say(page, `工具 exec_project_command {"command":"curl http://127.0.0.1:1/x"}`);
-  const network = log(page).getByRole("region", { name: /把内容发到外部/ });
+  const network = pane(page).getByRole("region", { name: /把内容发到外部/ });
   await expect(network).toBeVisible();
   await expect(network).toContainText("curl http://127.0.0.1:1/x");
-  await network.getByRole("button", { name: "拒绝" }).click();
+  await network.getByRole("button", { name: "不同意" }).click();
   await expect(log(page)).toContainText("你拒绝了，没有执行：把内容发到外部");
   await app.close();
 });
@@ -394,10 +396,10 @@ test("宿主等人的时间到了撤回问题：决策卡自己标失效，没�
   await tool(page, `工具 workspace_create_workcopy {"runId":"r3","scope":"hardware/board1"}`);
   writeFileSync(join(project, ".nexteda", "workcopy", "r3", "hardware", "board1", "board.txt"), "rev5\n");
   await say(page, `工具 workspace_promote_workcopy {"runId":"r3","expectedEpoch":1}`);
-  await expect(log(page).getByRole("region", { name: /写回你的工程/ })).toBeVisible();
+  await expect(pane(page).getByRole("region", { name: /写进你的工程/ })).toBeVisible();
   // 不点任何按钮，等宿主放弃
-  await expect(log(page)).toContainText("已失效，没有执行：把改动写回你的工程");
-  await expect(log(page).getByRole("region")).toHaveCount(0);
+  await expect(log(page)).toContainText("已失效，没有执行：把改动写进你的工程");
+  await expect(asks(page)).toHaveCount(0);
   expect(readFileSync(join(project, "hardware", "board1", "board.txt"), "utf8")).toBe("rev1\n");
   await app.close();
 });
@@ -503,9 +505,9 @@ test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，�
 
   // 假插件的工具要先钉住：宿主把它读到的工具描述给人看，人同意才放行
   await say(page, `工具 plugins_verify_tool_pins {"pluginId":"nexteda.eda-jlceda"}`);
-  const pin = log(page).getByRole("region").first();
+  const pin = asks(page).first();
   await expect(pin).toBeVisible();
-  await pin.getByRole("button", { name: "同意" }).click();
+  await pin.getByRole("button", { name: /^同意/ }).click();
   await expect(log(page)).toContainText("你同意了");
 
   // 改图：r1 经过假插件的 apply（语义 Diff 与前后两张图在宿主的运行目录里）
@@ -519,7 +521,7 @@ test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，�
 
   await page.setViewportSize({ width: 1024, height: 768 }); // 小窗口也要成立
   await say(page, `工具 workspace_promote_workcopy {"runId":"r1","expectedEpoch":1}`);
-  const card = log(page).getByRole("region", { name: /写回你的工程/ });
+  const card = pane(page).getByRole("region", { name: /写进你的工程/ });
   await expect(card).toBeVisible();
   // 带图的卡一到，右边出现改前改后；默认看改后，说清楚还没写
   const sheet = stage(page).getByRole("tabpanel", { name: "原理图" });
@@ -530,53 +532,30 @@ test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，�
   await expect(sheet.getByRole("group", { name: /原理图（改前）/ })).toBeVisible();
   await expect(shown(sheet, "svg")).not.toContainText("M0_LINK");
   await sheet.getByRole("button", { name: "改后" }).click();
-  // 卡滚出视线：输入框上方给回去的入口（这张卡在 1024×768 下比对话那一块高，要有别的话顶上去才滚得出）
   await expect(card).toContainText("board.txt"); // 宿主按真实文件算的清单还在
   await expect(card.getByRole("heading", { name: /改了什么/ })).toBeVisible();
   await expect(card).toContainText("新增器件：R1");
   await expect(card).toContainText("改了器件 U1：料号 C100 → C200");
   await expect(card).toContainText("新增网络：M0_LINK");
   await expect(card).toContainText("网络 GND：接上 R1.2");
-  const before = card.getByRole("img", { name: "改前的原理图渲染图" });
-  const after = card.getByRole("img", { name: "改后的原理图渲染图" });
-  await expect(before).toBeVisible();
-  await expect(after).toBeVisible();
-  // 图真的解出来了（不是破图），并且两张是并排的两张不同的图
-  const sizes = await card.locator("img").evaluateAll((imgs) =>
-    (imgs as unknown as { naturalWidth: number; src: string }[]).map((i) => ({
-      w: i.naturalWidth,
-      src: i.src.slice(0, 26),
-    })),
-  );
-  expect(sizes).toEqual([
-    { w: 240, src: "data:image/svg+xml;base64," },
-    { w: 240, src: "data:image/svg+xml;base64," },
-  ]);
-  const [a, b] = await Promise.all([before.getAttribute("src"), after.getAttribute("src")]);
-  expect(a).not.toBe(b);
-  const [boxA, boxB] = await Promise.all([before.boundingBox(), after.boundingBox()]);
-  expect(Math.abs((boxA?.y ?? 0) - (boxB?.y ?? 1))).toBeLessThan(2);
-  expect(boxB?.x ?? 0).toBeGreaterThan(boxA?.x ?? 0);
-  await expect(card.getByText("没有改前渲染图")).toHaveCount(0);
+  // 改前改后已经在右边（上面切换看过，两张内容不同），卡里不再放缩略图
+  await expect(card.locator("img")).toHaveCount(0);
+  await expect(card.getByRole("heading", { level: 2 })).toHaveText(/^把这 \d+ 处改动写进你的工程？$/);
+  // 在等人：对话里写「等你决定」，不写「正在处理」、不转圈
+  await expect(log(page)).toContainText("等你决定");
+  await expect(log(page)).not.toContainText("正在处理");
   await shot(page, "decision-diff");
-  // 小窗口里卡内只能上下滚：没有任何东西比卡宽（并排的两张图曾因边框多出 2 px，出了横向滚动条）
+  // 小窗口里卡内只能上下滚：没有任何东西比卡宽
   const horizontalOverflow = () =>
     card.evaluate((el) => {
       const scroll = el.firstElementChild as unknown as { scrollWidth: number; clientWidth: number };
       return scroll.scrollWidth - scroll.clientWidth;
     });
   expect(await horizontalOverflow()).toBe(0);
-  // 对话栏窄，并排的图小：可以上下排开看大图，再换回来
-  await card.getByRole("button", { name: "上下排开，看大图" }).click();
-  const [stackA, stackB] = await Promise.all([before.boundingBox(), after.boundingBox()]);
-  expect(stackB?.y ?? 0).toBeGreaterThan((stackA?.y ?? 0) + (stackA?.height ?? 0) - 2);
-  expect(stackA?.width ?? 0).toBeGreaterThan((boxA?.width ?? 0) * 1.7);
-  await shot(page, "decision-diff-stacked");
-  await card.getByRole("button", { name: "并排对照" }).click();
 
   // 先说人话：标题是要做什么，没有内部动作名；宿主原文收在「技术细节」里，一个字没改
-  await expect(card.getByRole("heading", { name: "把改动写回你的工程" })).toBeVisible();
-  await expect(card.locator("h3")).not.toContainText("workspace_promote_workcopy");
+  await expect(card).toHaveAccessibleName("把改动写进你的工程");
+  await expect(card.locator("h2")).not.toContainText("workspace_promote_workcopy");
   const technical = card.locator("details");
   await expect(technical).not.toHaveAttribute("open", "");
   const raw = card.locator("pre");
@@ -584,12 +563,12 @@ test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，�
   await expect(raw).toContainText("hardware/board1/board.txt");
   await expect(raw).toContainText("sha256");
   await expect(raw).toContainText("approvalEpoch");
-  await expect(technical).toContainText("同意的就是下面这份原文");
+  await expect(technical).toContainText("你同意的就是这份原文");
   expect(await horizontalOverflow()).toBe(0);
 
   // 小窗口（1024×768，上面已设）里卡比对话栏高：正文在卡内滚动，「拒绝」「同意」始终在窗口里；焦点不在「同意」上
-  const approve = card.getByRole("button", { name: "同意" });
-  const decline = card.getByRole("button", { name: "拒绝" });
+  const approve = card.getByRole("button", { name: /^同意/ });
+  const decline = card.getByRole("button", { name: "不同意" });
   for (const button of [approve, decline]) {
     await expect(button).toBeVisible();
     const box = await button.boundingBox();
@@ -604,16 +583,13 @@ test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，�
     ),
   ).not.toBe("同意");
   await shot(page, "decision-small-window");
-  // 卡滚出视线：输入框上方给回去的入口
-  const jump = pane(page).getByRole("button", { name: /件事等你决定/ });
-  await expect(jump).toHaveCount(0);
+  // 对话翻到最上面，卡和按钮还在原处
   await log(page).evaluate((el) => {
     (el.parentElement as unknown as { scrollTop: number }).scrollTop = 0;
   });
-  await jump.click();
-  await expect(jump).toHaveCount(0);
   await expect(approve).toBeInViewport();
-  await card.getByRole("button", { name: "拒绝" }).click();
+  await expect(decline).toBeInViewport();
+  await card.getByRole("button", { name: "不同意" }).click();
   await expect(log(page)).toContainText("你拒绝了，没有执行");
   // 拒绝后工程没改：右边回到改前
   await expect(sheet.getByRole("group", { name: /原理图（改前）/ })).toBeVisible();
@@ -624,12 +600,12 @@ test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，�
   await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
   writeFileSync(join(project, ".nexteda", "workcopy", "r2", "hardware", "board1", "board.txt"), "rev5\n");
   await say(page, `工具 workspace_promote_workcopy {"runId":"r2","expectedEpoch":1}`);
-  const plain = log(page).getByRole("region", { name: /写回你的工程/ });
+  const plain = pane(page).getByRole("region", { name: /写进你的工程/ });
   await expect(plain).toBeVisible();
   await expect(plain).toContainText("没有经过嘉立创改图工具");
   await expect(plain.locator("img")).toHaveCount(0);
   await shot(page, "decision-diff-none");
-  await plain.getByRole("button", { name: "拒绝" }).click();
+  await plain.getByRole("button", { name: "不同意" }).click();
   await app.close();
 });
 
@@ -657,7 +633,7 @@ async function figurePending(sheets: { before: string; after: string }, talk?: s
   await trustProject(app, page);
   await tool(page, `工具 workspace_create_workcopy {"runId":"r1","scope":"hardware/board1"}`);
   await say(page, `工具 plugins_verify_tool_pins {"pluginId":"nexteda.eda-jlceda"}`);
-  await log(page).getByRole("region").first().getByRole("button", { name: "同意" }).click();
+  await asks(page).first().getByRole("button", { name: /^同意/ }).click();
   await expect(log(page)).toContainText("你同意了");
   await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
   if (talk) {
@@ -671,7 +647,7 @@ async function figurePending(sheets: { before: string; after: string }, talk?: s
   );
   writeFileSync(manifest, "rev4\n");
   await say(page, `工具 workspace_promote_workcopy {"runId":"r1","expectedEpoch":1}`);
-  await expect(log(page).getByRole("region", { name: /写回你的工程/ })).toBeVisible();
+  await expect(pane(page).getByRole("region", { name: /写进你的工程/ })).toBeVisible();
   const sheet = stage(page).getByRole("tabpanel", { name: "原理图" });
   return { app, page, sheet, outside };
 }
@@ -994,9 +970,9 @@ test("嘉立创专业版：要授权 → 授权卡 → 没装 / 版本不认识 
   await shot(page, "guide-eda-authorize");
   await guide(page).getByRole("button", { name: "授权嘉立创插件" }).click();
   await expect(guide(page)).toContainText("授权卡已经发到下面的对话里");
-  const card = log(page).getByRole("region").first();
+  const card = asks(page).first();
   await expect(card).toBeVisible();
-  await card.getByRole("button", { name: "同意" }).click();
+  await card.getByRole("button", { name: /^同意/ }).click();
 
   await expect(guide(page)).toContainText("没找到嘉立创EDA 专业版");
   await expect(guide(page).getByRole("button", { name: "下载嘉立创EDA" })).toBeVisible();
@@ -1029,7 +1005,7 @@ test("只读项目里授权：项目里一个文件都不写；记在应用缓�
   const before = files(project);
 
   await guide(page).getByRole("button", { name: "授权嘉立创插件" }).click();
-  await log(page).getByRole("region").first().getByRole("button", { name: "同意" }).click();
+  await asks(page).first().getByRole("button", { name: /^同意/ }).click();
   await openProjectMenu(page);
   await expect(plugins(page)).toContainText("已授权");
   expect(files(project)).toEqual(before); // 零侵入：钉住表在应用缓存里
@@ -1052,9 +1028,9 @@ test("项目菜单里授权插件：没授权的插件有「授权」入口，�
   await expect(plugins(page)).toContainText("还没有授权：授权后助手才能用它的工具");
   await shot(page, "plugin-authorize");
   await plugins(page).getByRole("button", { name: "授权" }).click();
-  const card = log(page).getByRole("region").first();
+  const card = asks(page).first();
   await expect(card).toContainText("授权插件的工具");
-  await card.getByRole("button", { name: "同意" }).click();
+  await card.getByRole("button", { name: /^同意/ }).click();
   await openProjectMenu(page);
   await expect(plugins(page)).toContainText("已授权");
   await expect(plugins(page).getByRole("button", { name: "授权" })).toHaveCount(0);

@@ -7,7 +7,7 @@ import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
 import styles from "./Chat.module.css";
 import { type AgentPart, type ChatItem, type ChatState, canSend } from "./chat-state";
-import { DecisionCard } from "./DecisionCard";
+import { cardText, DecisionCard } from "./DecisionCard";
 import { Markdown } from "./Markdown";
 import { ToolCall } from "./ToolCall";
 import type { useAgentChat } from "./useAgentChat";
@@ -39,13 +39,20 @@ export function ChatPane({
 }) {
   const { state, send, cancel, restart, decide } = chat;
   const thread = useRef<HTMLDivElement>(null);
-  const pending = state.items.reduce(
-    (n, item) =>
-      item.kind === "agent"
-        ? n + item.parts.filter((p) => p.type === "decision" && p.state === "pending").length
-        : n,
-    0,
+  const dock = useRef<HTMLDivElement>(null);
+  const answered = useRef(Number.NEGATIVE_INFINITY);
+  const pending = state.items.flatMap((item) =>
+    item.kind === "agent"
+      ? item.parts.filter((p) => p.type === "decision").filter((p) => p.state === "pending")
+      : [],
   );
+  const asking = pending[0];
+  const answer = (id: string, approved: boolean) => {
+    answered.current = performance.now();
+    decide(id, approved);
+    // 按钮跟着卡消失：焦点回到输入框，不掉到页面开头
+    dock.current?.querySelector("textarea")?.focus();
+  };
   return (
     // 首页和对话中是同一棵树，只换样子：输入框不重建，打到一半的字和焦点不会丢
     <section
@@ -63,10 +70,20 @@ export function ChatPane({
           hidden={home !== null}
           intro={home ? null : intro}
           onOpenSettings={onOpenSettings}
-          onDecide={decide}
         />
-        <div className={styles.dock}>
-          <PendingJump thread={thread} pending={pending} />
+        <div ref={dock} className={styles.dock}>
+          {asking && (
+            <DecisionCard
+              key={asking.id}
+              decision={asking}
+              shownBeside={state.figure?.id === asking.id}
+              notBefore={answered.current + 600}
+              onDecide={(approved) => answer(asking.id, approved)}
+            />
+          )}
+          {pending.length > 1 && (
+            <p className={styles.line}>答完这件，还有 {pending.length - 1} 件等你决定。</p>
+          )}
           {state.worker.phase === "crashed" && (
             <div role="alert" className={styles.crashed}>
               <span className={styles.crashedText}>
@@ -101,39 +118,6 @@ export function ChatPane({
   );
 }
 
-/** 等你决定的卡不在视线里时，输入框上方给一个回去的入口 */
-function PendingJump({ thread, pending }: { thread: RefObject<HTMLDivElement | null>; pending: number }) {
-  const [hidden, setHidden] = useState(false);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 卡的数目变了，要观察的元素也变了
-  useEffect(() => {
-    const cards = thread.current?.querySelectorAll("[data-pending-decision]");
-    if (!cards?.length) return setHidden(false);
-    const seen = new Set<Element>();
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const e of entries) e.isIntersecting ? seen.add(e.target) : seen.delete(e.target);
-        setHidden(seen.size === 0);
-      },
-      { root: thread.current },
-    );
-    for (const card of cards) observer.observe(card);
-    return () => observer.disconnect();
-  }, [thread, pending]);
-  if (!hidden || pending === 0) return null;
-  return (
-    <button
-      type="button"
-      className={styles.jump}
-      onClick={() =>
-        thread.current?.querySelector("[data-pending-decision]")?.scrollIntoView({ block: "nearest" })
-      }
-    >
-      <Mark kind="none" />
-      {pending} 件事等你决定，回去看
-    </button>
-  );
-}
-
 /** 助手进程的状态。就绪时只给读屏（界面上没有要说的），有事时写在输入框左下角 */
 function WorkerStatus({ state, keyMissing }: { state: ChatState; keyMissing: boolean }) {
   const phase = state.worker.phase;
@@ -165,7 +149,6 @@ function Transcript({
   hidden,
   intro,
   onOpenSettings,
-  onDecide,
 }: {
   box: RefObject<HTMLDivElement | null>;
   state: ChatState;
@@ -173,7 +156,6 @@ function Transcript({
   hidden: boolean;
   intro: ReactNode;
   onOpenSettings: () => void;
-  onDecide: (id: string, approved: boolean) => void;
 }) {
   const stuck = useRef(true);
   // 读到底部附近才跟着滚；用户往上翻看旧内容时不拽回来
@@ -182,6 +164,16 @@ function Transcript({
     const el = box.current;
     if (el && stuck.current) el.scrollTop = el.scrollHeight;
   }, [state.items]);
+  // 决定卡在下面长出来，对话那一块变矮：原来贴着底的继续贴着
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      if (stuck.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [box]);
 
   return (
     <div
@@ -196,33 +188,25 @@ function Transcript({
       <div className={styles.log} role="log" aria-label="对话记录">
         {state.items.length === 0
           ? !hidden && <p className={styles.empty}>说说你要做什么：目标、用途、不能改的东西。</p>
-          : state.items.map((item) => (
-              <Entry key={item.id} item={item} onOpenSettings={onOpenSettings} onDecide={onDecide} />
-            ))}
+          : state.items.map((item) => <Entry key={item.id} item={item} onOpenSettings={onOpenSettings} />)}
       </div>
     </div>
   );
 }
 
-function Entry({
-  item,
-  onOpenSettings,
-  onDecide,
-}: {
-  item: ChatItem;
-  onOpenSettings: () => void;
-  onDecide: (id: string, approved: boolean) => void;
-}) {
+function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () => void }) {
   if (item.kind === "user") return <p className={styles.user}>{item.text}</p>;
   if (item.kind === "note") return <p className={styles.note}>{item.text}</p>;
   const last = item.parts.at(-1);
+  // 有卡开着：这一轮在等你，不是在处理
+  const asking = item.parts.some((p) => p.type === "decision" && p.state === "pending");
   // 正文还没来、或者最后停在工具调用上：在等模型
-  const waiting = item.status === "streaming" && (item.thinking || !last || last.type !== "text");
+  const waiting = !asking && item.status === "streaming" && (item.thinking || !last || last.type !== "text");
   return (
     <div className={styles.agent}>
       {item.parts.map((part, n) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: 片段只追加，顺序就是身份
-        <Part key={n} part={part} onDecide={onDecide} />
+        <Part key={n} part={part} asking={asking} />
       ))}
       {waiting && <Waiting thinking={item.thinking} />}
       {item.status === "aborted" && (
@@ -246,15 +230,22 @@ function Entry({
   );
 }
 
-function Part({
-  part,
-  onDecide,
-}: {
-  part: AgentPart;
-  onDecide: (id: string, approved: boolean) => void;
-}): ReactNode {
+const DECIDED = {
+  pending: { mark: "none", text: "等你决定" },
+  approved: { mark: "pass", text: "你同意了" },
+  declined: { mark: "off", text: "你拒绝了，没有执行" },
+  expired: { mark: "off", text: "已失效，没有执行" },
+} as const;
+
+function Part({ part, asking }: { part: AgentPart; asking: boolean }): ReactNode {
+  // 卡本身固定在输入框上方；这里留一行，问过什么、怎么答的，随对话留下
   if (part.type === "decision")
-    return <DecisionCard decision={part} onDecide={(approved) => onDecide(part.id, approved)} />;
+    return (
+      <p className={styles.line}>
+        <Mark kind={DECIDED[part.state].mark} />
+        {DECIDED[part.state].text}：{cardText(part).title}
+      </p>
+    );
   if (part.type === "text") {
     return (
       <div className={styles.text}>
@@ -263,7 +254,7 @@ function Part({
     );
   }
   if (part.type === "notice") return <p className={styles.line}>{part.text}</p>;
-  return <ToolCall tool={part} />;
+  return <ToolCall tool={part} asking={asking} />;
 }
 
 /** 等待提示：200 ms 内什么都不显示（CSS 延迟淡入），超过 5 s 改写成已等多少秒（design/设计.md 7.1.2） */

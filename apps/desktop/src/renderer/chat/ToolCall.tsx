@@ -9,8 +9,20 @@ import { summarizeTool } from "./tool-summary";
  * 一次工具调用：一句话说做了什么、对哪个文件、结果如何；点开看参数和结果的原文。
  * 用原生 `<details>`（WAI-ARIA 的 disclosure 模式）：键盘、读屏都是现成的。
  */
-export function ToolCall({ tool }: { tool: Extract<AgentPart, { type: "tool" }> }) {
-  const { action, outcome, state } = summarizeTool(tool);
+export function ToolCall({
+  tool,
+  asking = false,
+}: {
+  tool: Extract<AgentPart, { type: "tool" }>;
+  /** 这一轮有决定卡开着：没返回的调用是在等你，不转圈 */
+  asking?: boolean;
+}) {
+  const summary = summarizeTool(tool);
+  const waits = asking && summary.state === "running";
+  const action = summary.action;
+  const state = waits ? "waiting" : summary.state;
+  // 「等你决定」写在下面那一行，这里只是不再转圈
+  const outcome = waits ? "" : summary.outcome;
   const hasDetail = tool.input.trim() !== "" || tool.result !== undefined;
   const head = (
     <>
