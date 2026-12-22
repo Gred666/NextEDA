@@ -36,6 +36,168 @@
       }
     },
     {
+      "name": "jlceda_apply_schematic",
+      "description": "Draw on one schematic page of a host-isolated .eprj3 workcopy in one edit: place library parts by LCSC number at coordinates, put pins on nets, draw wires, mark unused pins no-connect, set part properties. Use it for any real schematic, after jlceda_search_parts for the LCSC numbers and jlceda_plan_schematic for the layout (coordinates are explained there). A pin is \"U1.3\" or \"U1.VDD\": a pin number wins over a name, and a name takes every pin with that name. `nets` gives each pin a short wire carrying the net name (as: label) or a power/ground symbol; pins with the same net name are connected wherever they are. `wires` draws visible wires through pins and [x, y] points, adding corners where needed. Net names have no spaces or lower-case letters. status verified: the copy was closed, reopened and read back with exactly the requested parts, nets, no-connects and properties, and nothing else changed. status failed or unsupported: nothing was written, correct the request and call again. status unknown_outcome: the copy may hold part of the drawing and `detail` lists the differences; do not call again on that copy. Check `openEnds` for unconnected pins and nets with a single pin, because the official check does not report them. The PCB is not updated. Under a NextEDA host pass render:true for before/after renders in the run directory; run standalone, pass renderDir instead.",
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "nets": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "as": {
+                  "enum": [
+                    "label",
+                    "power",
+                    "ground",
+                    "analogGround",
+                    "protectGround"
+                  ],
+                  "type": "string"
+                },
+                "net": {
+                  "type": "string"
+                },
+                "pins": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "net",
+                "pins"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "noConnect": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "page": {
+            "description": "Schematic page name; needed when the board has several pages",
+            "type": "string"
+          },
+          "parts": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "designator": {
+                  "pattern": "^[A-Z]+[1-9][0-9]*$",
+                  "type": "string"
+                },
+                "lcsc": {
+                  "pattern": "^C[0-9]+$",
+                  "type": "string"
+                },
+                "mirror": {
+                  "type": "boolean"
+                },
+                "rotation": {
+                  "enum": [
+                    0,
+                    90,
+                    180,
+                    270
+                  ],
+                  "type": "integer"
+                },
+                "x": {
+                  "multipleOf": 5,
+                  "type": "number"
+                },
+                "y": {
+                  "multipleOf": 5,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "designator",
+                "lcsc",
+                "x",
+                "y"
+              ],
+              "type": "object"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "properties": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "description": "Property names and values by designator, like {\"R1\": {\"Tolerance\": \"1%\"}}",
+            "type": "object"
+          },
+          "render": {
+            "type": "boolean"
+          },
+          "renderDir": {
+            "type": "string"
+          },
+          "wires": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "net": {
+                  "type": "string"
+                },
+                "points": {
+                  "description": "Pins like \"U1.3\" or [x, y]",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "type": "number"
+                        },
+                        "maxItems": 2,
+                        "minItems": 2,
+                        "type": "array"
+                      }
+                    ]
+                  },
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "net",
+                "points"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "workcopyManifest": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workcopyManifest"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "name": "jlceda_check_design",
       "description": "Run the official JLCEDA ERC and DRC on a host-isolated .eprj3 workcopy; returns every finding and the layer stackup in `checks`. Findings do not fail the call: the board passes only when `checks.erc` is empty and `checks.drc.state` is \"passed\". Violation positions are in mil; `position: null` means the violation is about the whole board, for example rule \"Import Changes\": the PCB does not match the schematic yet. An empty ERC does not prove every pin is connected, because the default rules do not report unconnected pins.",
       "annotations": {
@@ -122,6 +284,162 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "name": "jlceda_plan_schematic",
+      "description": "Work out a schematic drawing for jlceda_apply_schematic without writing anything: same arguments, checked against the page as it is now. Returns `drawable`, every problem at once (unknown or already connected pin, overlapping parts, a wire that would short two nets), and for each new part its body box and the position of every pin. Use it to learn a symbol's size and pins and to adjust positions until `drawable` is true. Coordinates are in 10 mil units, Y up, multiples of 5; an A4 page spans about x 0-1170, y 0-825 with the title block at the lower right. Rotation is counter-clockwise, then mirror flips left and right.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "nets": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "as": {
+                  "enum": [
+                    "label",
+                    "power",
+                    "ground",
+                    "analogGround",
+                    "protectGround"
+                  ],
+                  "type": "string"
+                },
+                "net": {
+                  "type": "string"
+                },
+                "pins": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "net",
+                "pins"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "noConnect": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "page": {
+            "description": "Schematic page name; needed when the board has several pages",
+            "type": "string"
+          },
+          "parts": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "designator": {
+                  "pattern": "^[A-Z]+[1-9][0-9]*$",
+                  "type": "string"
+                },
+                "lcsc": {
+                  "pattern": "^C[0-9]+$",
+                  "type": "string"
+                },
+                "mirror": {
+                  "type": "boolean"
+                },
+                "rotation": {
+                  "enum": [
+                    0,
+                    90,
+                    180,
+                    270
+                  ],
+                  "type": "integer"
+                },
+                "x": {
+                  "multipleOf": 5,
+                  "type": "number"
+                },
+                "y": {
+                  "multipleOf": 5,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "designator",
+                "lcsc",
+                "x",
+                "y"
+              ],
+              "type": "object"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "properties": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "description": "Property names and values by designator, like {\"R1\": {\"Tolerance\": \"1%\"}}",
+            "type": "object"
+          },
+          "wires": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "net": {
+                  "type": "string"
+                },
+                "points": {
+                  "description": "Pins like \"U1.3\" or [x, y]",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "type": "number"
+                        },
+                        "maxItems": 2,
+                        "minItems": 2,
+                        "type": "array"
+                      }
+                    ]
+                  },
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "net",
+                "points"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "workcopyManifest": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workcopyManifest"
+        ],
         "type": "object"
       }
     },

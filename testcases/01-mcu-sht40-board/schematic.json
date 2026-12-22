@@ -1,0 +1,75 @@
+{
+  "request": {
+    "parts": [
+      {"designator": "J1", "lcsc": "C165948", "x": 120, "y": 660, "mirror": true},
+      {"designator": "R1", "lcsc": "C23186", "x": 270, "y": 650, "rotation": 270},
+      {"designator": "R2", "lcsc": "C23186", "x": 320, "y": 650, "rotation": 270},
+      {"designator": "D1", "lcsc": "C125795", "x": 480, "y": 660},
+      {"designator": "D2", "lcsc": "C2980403", "x": 590, "y": 660, "rotation": 270},
+      {"designator": "C1", "lcsc": "C19702", "x": 640, "y": 660, "rotation": 270},
+      {"designator": "U2", "lcsc": "C6186", "x": 800, "y": 670},
+      {"designator": "C2", "lcsc": "C45783", "x": 920, "y": 660, "rotation": 270},
+      {"designator": "C3", "lcsc": "C14663", "x": 980, "y": 660, "rotation": 270},
+      {"designator": "R9", "lcsc": "C21190", "x": 1050, "y": 700, "rotation": 270},
+      {"designator": "LED1", "lcsc": "C2286", "x": 1050, "y": 610, "rotation": 90},
+      {"designator": "U1", "lcsc": "C2934560", "x": 560, "y": 420},
+      {"designator": "R3", "lcsc": "C25804", "x": 80, "y": 450, "rotation": 270},
+      {"designator": "C6", "lcsc": "C15849", "x": 130, "y": 450, "rotation": 270},
+      {"designator": "SW1", "lcsc": "C318884", "x": 225, "y": 455},
+      {"designator": "C4", "lcsc": "C19702", "x": 320, "y": 450, "rotation": 270},
+      {"designator": "C5", "lcsc": "C14663", "x": 380, "y": 450, "rotation": 270},
+      {"designator": "R4", "lcsc": "C25804", "x": 720, "y": 450, "rotation": 270},
+      {"designator": "SW2", "lcsc": "C318884", "x": 810, "y": 455},
+      {"designator": "R5", "lcsc": "C25804", "x": 900, "y": 450, "rotation": 270},
+      {"designator": "R6", "lcsc": "C25804", "x": 960, "y": 450, "rotation": 270},
+      {"designator": "U3", "lcsc": "C2909890", "x": 190, "y": 250},
+      {"designator": "C7", "lcsc": "C14663", "x": 310, "y": 250, "rotation": 270},
+      {"designator": "R7", "lcsc": "C23162", "x": 370, "y": 250, "rotation": 270},
+      {"designator": "R8", "lcsc": "C23162", "x": 420, "y": 250, "rotation": 270}
+    ],
+    "nets": [
+      {"net": "VBUS", "pins": ["J1.VBUS", "U2.VIN"]},
+      {"net": "VBUS", "pins": ["D2.1", "C1.1"], "as": "power"},
+      {
+        "net": "GND",
+        "pins": ["J1.GND", "J1.1", "R1.2", "R2.2", "D1.GND", "D2.2", "C1.2", "U2.GND", "C2.2", "C3.2", "LED1.K", "U1.GND", "U1.EP", "C6.2", "SW1.4", "C4.2", "C5.2", "SW2.4", "U3.VSS", "C7.2"],
+        "as": "ground"
+      },
+      {"net": "+3V3", "pins": ["U2.VOUT", "U3.VDD"]},
+      {
+        "net": "+3V3",
+        "pins": ["C2.1", "C3.1", "R9.1", "U1.3V3", "R3.1", "C4.1", "C5.1", "R4.1", "R5.1", "R6.1", "C7.1", "R7.1", "R8.1"],
+        "as": "power"
+      },
+      {"net": "CC1", "pins": ["J1.CC1", "R1.1", "D1.D2+"]},
+      {"net": "CC2", "pins": ["J1.CC2", "R2.1", "D1.D2-"]},
+      {"net": "USB_DP", "pins": ["J1.DP1", "J1.DP2", "D1.D1+", "U1.IO19"]},
+      {"net": "USB_DN", "pins": ["J1.DN1", "J1.DN2", "D1.D1-", "U1.IO18"]},
+      {"net": "EN", "pins": ["U1.EN", "R3.2", "C6.1", "SW1.1"]},
+      {"net": "BOOT", "pins": ["U1.IO9", "R4.2", "SW2.1"]},
+      {"net": "IO8", "pins": ["U1.IO8", "R5.2"]},
+      {"net": "IO2", "pins": ["U1.IO2", "R6.2"]},
+      {"net": "I2C_SDA", "pins": ["U1.IO4", "U3.SDA", "R7.2"]},
+      {"net": "I2C_SCL", "pins": ["U1.IO5", "U3.SCL", "R8.2"]}
+    ],
+    "wires": [{"net": "GND", "points": ["J1.1", "J1.2", "J1.3", "J1.4"]}, {"net": "LED_A", "points": ["R9.2", "LED1.A"]}],
+    "noConnect": ["J1.SBU1", "J1.SBU2", "D1.NC", "U1.IO0", "U1.IO1", "U1.IO3", "U1.IO6", "U1.IO7", "U1.IO10", "U1.TXD", "U1.RXD", "SW1.2", "SW1.3", "SW2.2", "SW2.3", "U3.EP"],
+    "properties": {"C1": {"Design Note": "VBUS input capacitance stays at or below 10 uF"}}
+  },
+  "netlist": {
+    "VBUS": ["C1.1", "D2.1", "J1.A4B9", "J1.B4A9", "U2.3"],
+    "GND": ["C1.2", "C2.2", "C3.2", "C4.2", "C5.2", "C6.2", "C7.2", "D1.3", "D1.8", "D2.2", "J1.1", "J1.2", "J1.3", "J1.4", "J1.A1B12", "J1.B1A12", "LED1.2", "R1.2", "R2.2", "SW1.4", "SW2.4", "U1.19", "U1.9", "U2.1", "U3.4"],
+    "+3V3": ["C2.1", "C3.1", "C4.1", "C5.1", "C7.1", "R3.1", "R4.1", "R5.1", "R6.1", "R7.1", "R8.1", "R9.1", "U1.1", "U2.2", "U2.4", "U3.3"],
+    "CC1": ["D1.4", "J1.A5", "R1.1"],
+    "CC2": ["D1.5", "J1.B5", "R2.1"],
+    "USB_DP": ["D1.1", "J1.A6", "J1.B6", "U1.14"],
+    "USB_DN": ["D1.2", "J1.A7", "J1.B7", "U1.13"],
+    "EN": ["C6.1", "R3.2", "SW1.1", "U1.2"],
+    "BOOT": ["R4.2", "SW2.1", "U1.8"],
+    "IO8": ["R5.2", "U1.7"],
+    "IO2": ["R6.2", "U1.16"],
+    "LED_A": ["LED1.1", "R9.2"],
+    "I2C_SDA": ["R7.2", "U1.3", "U3.1"],
+    "I2C_SCL": ["R8.2", "U1.4", "U3.2"]
+  }
+}

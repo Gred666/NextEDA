@@ -31,7 +31,10 @@ cargo test --locked -p nexteda-host --test mcp_stdio live_eda -- --ignored --noc
 # eda-jlceda 只开宿主工作副本 .nexteda/workcopy/<runId>/ 下的工程，别的路径在开会话前就拒绝（#228、#232）：
 cargo test --locked -p nexteda-eda-jlceda --lib host_workcopy
 cargo test --locked -p nexteda-eda-jlceda --test mcp_server outside
-node --test plugins/eda-jlceda/tests/single_units.cjs
+node --test "plugins/eda-jlceda/tests/*.cjs"
+# 画原理图的规划、写后比对与 MCP 全链路（mock CLI，不需要嘉立创，#232 PR 4b）：
+cargo test --locked -p nexteda-eda-jlceda --lib schematic
+cargo test --locked -p nexteda-eda-jlceda --test mcp_server draw
 node --test "plugins/pack-mcu-hardware-skills/tests/*.test.mjs"
 # 纯 Rust 双引擎手册参数抽取进程插件（pdfplumber + hayro，零外部 DLL，含跨进程 MCP stdio 与冲突/扫描/坏字形切图测试）：
 cargo test --locked -p nexteda-datasheet
@@ -65,6 +68,9 @@ cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp -- --ignore
 NEXTEDA_EDA_BATCH=3,12,24 cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_applies -- --ignored --nocapture
 # 选型搜索，不开工程（#232 PR 4a；mock 覆盖见 --test mcp_server parts_are_searched drifted_search）：
 cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_searches -- --ignored --nocapture
+# 用 jlceda_apply_schematic 画出用例 1 的整张原理图，重开回读的网表要与 testcases/01-mcu-sht40-board/schematic.json 一致；
+# NEXTEDA_KEEP_RENDERS=<目录> 会把渲染图复制出来
+cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_draws -- --ignored --nocapture
 # 只读：当前 CLI 的静态 API 与基线逐项比对（只对基线版本 4.1.123.e61f456f 断言零差异）
 cargo test --locked -p nexteda-eda-jlceda --test api_drift current_api_matches_the_reviewed_surface -- --ignored --nocapture
 ```

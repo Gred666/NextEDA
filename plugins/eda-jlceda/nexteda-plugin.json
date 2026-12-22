@@ -11,13 +11,16 @@
     "templates/v1/check.js",
     "templates/v1/common.js",
     "templates/v1/create.js",
+    "templates/v1/draw.js",
     "templates/v1/edit.js",
     "templates/v1/export.js",
+    "templates/v1/inspect.js",
     "templates/v1/render.js",
+    "templates/v1/resolve.js",
     "templates/v1/search.js",
     "templates/v1/target.js"
   ],
-  "contentSha256": "536248846387f94145828c256203ccd2efb84004137363b73245eb64e7b3e2f2",
+  "contentSha256": "183e72cbdf452f2b9afe46919a132efc180915e196ad1ffdec88277be5781849",
   "permissions": {
     "filesystem": "workcopy-only",
     "output": "run-dir",

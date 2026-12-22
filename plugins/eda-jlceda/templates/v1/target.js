@@ -27,9 +27,12 @@ const boards = await eda.dmt_Pcb.getAllPcbsInfo();
 if (!project?.uuid || !schematics?.length || !boards?.length) return {pending:true};
 if (project?.friendlyName?.toLowerCase() !== args.name.toLowerCase()) throw Error("wrong project or project tree unavailable");
 const matches = schematics?.filter(s => s.parentBoardName && (!args.board || s.parentBoardName === args.board));
-if (matches?.length !== 1 || matches[0].page?.length !== 1) throw Error("select a unique single-page board");
+if (matches?.length !== 1) throw Error("select a unique board: "+schematics.map(s=>s.parentBoardName).filter(Boolean).join(", "));
 const sch = matches[0];
+const pages = sch.page?.filter(p => !args.page || p.name === args.page) ?? [];
+if (pages.length !== 1) throw Error("select one schematic page: "+(sch.page ?? []).map(p=>p.name).join(", "));
+const page = pages[0];
 const pcbs = boards.filter(b => b.parentBoardName === sch.parentBoardName);
-if (pcbs.length !== 1 || !pcbs[0].uuid || !sch.uuid || !sch.page[0].uuid) throw Error("missing or ambiguous board documents");
-return {projectId:project.uuid, schematicName:sch.name, pageName:sch.page[0].name, board:sch.parentBoardName,
-  schematic:sch.uuid, page:sch.page[0].uuid, pcb:pcbs[0].uuid};
+if (pcbs.length !== 1 || !pcbs[0].uuid || !sch.uuid || !page.uuid) throw Error("missing or ambiguous board documents");
+return {projectId:project.uuid, schematicName:sch.name, pageName:page.name, board:sch.parentBoardName,
+  schematic:sch.uuid, page:page.uuid, pcb:pcbs[0].uuid};

@@ -1,6 +1,7 @@
 // Stand-in for the official `lceda-pro` CLI, compiled by the tests with `rustc`.
 // Placeholders: __BUILD__ (CLI build), __RESP__ (doc answers as CLI envelopes, one file per argv),
 // __LOG__ (one line per process: `<argv0>|<action>`), __MODE__ (file with space-separated switches),
+// __PAGE__ (directory of the schematic page `inspect`, `resolve` and `draw` work on),
 // __SESSIONS__ (one editor session per line: `id\trenderId\torigin\tstatus\tpath`) and
 // __EVENTS__ (one line per invoke, open or close: `<action>|<session>`).
 use std::fs::{self, OpenOptions};
@@ -115,6 +116,12 @@ fn main() {
             "target"
         } else if code.contains("getStackup") {
             "check"
+        } else if code.contains("getPrimitivesBBox") {
+            "resolve"
+        } else if code.contains("sch_SourcePin.setNoConnect") {
+            "draw"
+        } else if code.contains("getState_NoConnected") {
+            "inspect"
         } else if code.contains("sch_SourcePrimitiveComponent.add") {
             "edit"
         } else if code.contains("getGerberFile") {
@@ -205,6 +212,24 @@ fn main() {
             let ams = r#"{"query":"C6186","parts":[{"lcsc":"C9900003397","mpn":"AMS1117-3.3-YJLTY"},{"lcsc":"C6186","mpn":"AMS1117-3.3","jlcpcbClass":"Basic Part"}]}"#;
             let (first, second) = if mode.contains("search_swapped") { (ams, sht) } else { (sht, ams) };
             ok(&format!(r#"{{"results":[{first},{second}]}}"#));
+        }
+        // What `MockCli::set_page` stored: the page before and, once drawn, after the edit.
+        ["invoke", ..] if ["resolve", "inspect", "draw"].contains(&action.as_str()) => {
+            let page = Path::new(r"__PAGE__");
+            let drawn = page.join("drawn");
+            let file = match action.as_str() {
+                "resolve" => "library.json",
+                "inspect" if drawn.exists() => "after.json",
+                "inspect" => "before.json",
+                _ => {
+                    fs::write(drawn, "").unwrap();
+                    if mode.contains("lose_draw_reply") {
+                        fail("EXECUTION_TIMEOUT");
+                    }
+                    return ok(r#"{"written":true}"#);
+                }
+            };
+            ok(&fs::read_to_string(page.join(file)).unwrap());
         }
         // Reads back the empty board unchanged, so an edit of it verifies.
         ["invoke", ..] if action == "read" || action == "edit" => ok(r#"{"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}}"#),

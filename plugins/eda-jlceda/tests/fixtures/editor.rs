@@ -1,6 +1,7 @@
 //! The editor sessions the mock CLI (`mock_lceda.rs`) keeps in files next to its executable.
 use crate::fixtures::MockCli;
 use anyhow::{Context, Result};
+use serde_json::Value;
 use std::path::PathBuf;
 
 /// One editor session as the mock lists it.
@@ -80,6 +81,20 @@ pub trait Editor {
             .lines()
             .map(str::to_owned)
             .collect())
+    }
+
+    /// The page `jlceda_apply_schematic` works on: what the library answers, and what the page
+    /// reads as before and after the edit. Starts undrawn.
+    fn set_page(&self, library: &Value, before: &Value, after: &Value) -> Result<()> {
+        let dir = self.file("page")?;
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)?;
+        }
+        std::fs::create_dir_all(&dir)?;
+        for (name, value) in [("library", library), ("before", before), ("after", after)] {
+            std::fs::write(dir.join(format!("{name}.json")), value.to_string())?;
+        }
+        Ok(())
     }
 
     fn clear_events(&self) -> Result<()> {

@@ -58,6 +58,14 @@ node testcases/run.mjs 1 --offline
 NEXTEDA_CASE1_EXPORT=<目录> node testcases/run.mjs 1 --offline
 ```
 
+### 真机画原理图（需要本机嘉立创 CLI、半离线模式）
+
+```powershell
+cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_draws -- --ignored --nocapture
+```
+
+预期：在临时工程的工作副本里按 [schematic.json](schematic.json) 的 `request` 画出整张原理图，关窗重开后回读的网表与其中的 `netlist` 完全一致，测完删除临时工程。`schematic.json` 是工具的测试输入，不是评审过的设计：阻容值没有逐条对手册页码，不能用来放行上面的验收判据。
+
 ## 当前状态
 
-离线部分可运行（上表）；真实模型全流程与画图未实现。
+离线部分可运行（上表）；原理图能用 `jlceda_apply_schematic` 在真机上画出来（上一节）；双层 PCB 和真实模型全流程未实现。

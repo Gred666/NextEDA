@@ -135,9 +135,12 @@ describe("PolicyEngine and local project command execution", () => {
     expect(cards[0]?.category).toBe("native_eda_write");
     expect(cards[0]?.approvalEpoch).toBe(3);
 
+    await policy.authorizeToolCall("jlceda_apply_schematic", "draw the schematic", 3);
+    expect(cards[1]?.category).toBe("native_eda_write");
+
     const pay = await policy.authorizeToolCall("place_fab_order", "submit JLCPCB order", 3);
     expect(pay.approved).toBe(false);
-    expect(cards[1]?.category).toBe("account_order_payment");
+    expect(cards[2]?.category).toBe("account_order_payment");
   });
 });
 
