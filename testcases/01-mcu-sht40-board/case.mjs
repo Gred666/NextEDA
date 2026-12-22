@@ -46,7 +46,7 @@ export async function offline(ctx) {
     }
   }
 
-  // 3. Schematic review: through the host (quick mode), then the engine's standard mode directly.
+  // 3. Schematic review: through the host (default rules mode: every standard rule, no model), then the engine's standard mode directly.
   const netlistText = JSON.stringify(board);
   const { host, project } = await ctx.startHost({
     seed: { 'project.md': ctx.fixturePath('fixtures/design.md'), 'hardware/board.enet': content(netlistText), ...Object.fromEntries(Object.entries(pack.files).map(([n, d]) => [`hardware/mfg/${n}`, content(d)])) },
@@ -54,13 +54,13 @@ export async function offline(ctx) {
   });
   const review = await host.callPlugin(REVIEW, 'schreview_run', { netlist: posix(path.join(project, 'hardware/board.enet')) });
   const reviewOut = review.structuredContent ?? {};
-  checks.push(row('c1-review-host', `审图（经宿主，quick 模式，${origin}）：没有 P0/P1`, 'P0 0、P1 0', review.isError ? `调用失败：${JSON.stringify(review.content).slice(0, 120)}` : `P0 ${reviewOut.counts?.P0}，P1 ${reviewOut.counts?.P1}，共 ${reviewOut.findings} 条`, !review.isError && reviewOut.counts?.P0 === 0 && reviewOut.counts?.P1 === 0, `${REVIEW} schreview_run`, [ctx.writeEvidence('review-host.json', reviewOut)]));
+  checks.push(row('c1-review-host', `审图（经宿主，默认 rules 模式，${origin}）：没有 P0/P1`, 'P0 0、P1 0', review.isError ? `调用失败：${JSON.stringify(review.content).slice(0, 120)}` : `P0 ${reviewOut.counts?.P0}，P1 ${reviewOut.counts?.P1}，共 ${reviewOut.findings} 条`, !review.isError && reviewOut.counts?.P0 === 0 && reviewOut.counts?.P1 === 0, `${REVIEW} schreview_run`, [ctx.writeEvidence('review-host.json', reviewOut)]));
   const base = pathToFileURL(path.join(ctx.repoRoot, 'plugins/review-schematic/scripts/')).href;
   const { buildModel } = await import(`${base}parse-netlist.mjs`);
   const { lintModel } = await import(`${base}lint.mjs`);
   const standard = lintModel(buildModel(board), { mode: 'standard' }).findings;
   const blocking = standard.filter(f => f.severity === 'P0' || f.severity === 'P1');
-  checks.push(row('c1-review-engine', `审图（引擎直接调用，标准模式，${origin}）：没有 P0/P1`, '0 个 P0/P1（R048 CC 电阻、R009 上拉、R008 去耦等都在内）', `${blocking.length} 个：${blocking.map(f => `${f.ruleId} ${f.location?.designators?.join('/')}`).join('；')}`, blocking.length === 0, 'plugins/review-schematic/scripts/lint.mjs 标准模式；经宿主的 quick 不含这些规则，见 #233 评论'));
+  checks.push(row('c1-review-engine', `审图（引擎直接调用，标准模式，${origin}）：没有 P0/P1`, '0 个 P0/P1（R048 CC 电阻、R009 上拉、R008 去耦等都在内）', `${blocking.length} 个：${blocking.map(f => `${f.ruleId} ${f.location?.designators?.join('/')}`).join('；')}`, blocking.length === 0, 'plugins/review-schematic/scripts/lint.mjs 标准模式；与经宿主的默认 rules 模式是同一规则集（#317）'));
 
   // 4. Manufacturing cross-check.
   const mfgBase = posix(path.join(project, 'hardware/mfg'));

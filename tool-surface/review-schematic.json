@@ -2,9 +2,81 @@
   "server": "nexteda-review-schematic",
   "tools": [
     {
+      "name": "schreview_merge",
+      "title": "Schematic review: merge model findings into a standard / strict run",
+      "description": "Finish a standard or strict review started by schreview_run. previousRunId is the runId it returned. The plugin copies that run into this call's run directory, adds your findings per packet, merges them with the rule findings and writes the report. Findings without evidence (pin, net, component or DRC references that exist in the netlist) are rejected and counted, not kept. Fails if the earlier run is gone (the host keeps the last 20 runs per plugin): run schreview_run again.",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "lang": {
+            "description": "Report language (default zh).",
+            "enum": [
+              "zh",
+              "en"
+            ],
+            "type": "string"
+          },
+          "packets": {
+            "description": "One entry per packet you reviewed or could not review.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "fileKey": {
+                  "description": "fileKey from the packet list.",
+                  "type": "string"
+                },
+                "findings": {
+                  "description": "Findings in the upstream AI finding format (see the packet).",
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "openQuestions": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "status": {
+                  "enum": [
+                    "done",
+                    "failed"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "fileKey",
+                "status"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "previousRunId": {
+            "description": "runId returned by schreview_run in standard / strict mode.",
+            "pattern": "^[0-9]{13}-[0-9a-f]{8}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "previousRunId",
+          "packets"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "name": "schreview_run",
-      "title": "Schematic review (quick, offline netlist)",
-      "description": "Review a schematic offline from its JLCEDA .enet netlist with the official easyeda-schematic-review rules, in the deterministic quick mode (no AI step). Paths must be absolute and inside what the host lets this plugin read (the project, normally a host workcopy). Writes findings.final.json, report.json, report.html and lint.json into the host run directory and returns a summary: finding counts per severity, skipped rules and the first P0/P1 findings. The host links the written files. A passing rule does not mean the board works.",
+      "title": "Schematic review (offline netlist)",
+      "description": "Review a schematic offline from its JLCEDA .enet netlist with the official easyeda-schematic-review rules. Paths must be absolute and inside what the host lets this plugin read (the project, normally a host workcopy). mode rules (default) runs every deterministic rule of the standard set without a model and writes findings.final.json, report.json, report.html and lint.json into the host run directory; it returns finding counts per severity, the first P0/P1 findings, skippedRules (rules that lacked an input such as the BOM or DRC) and rulesNotRun (rules this mode leaves out). mode quick is a small subset of the rules (rulesNotRun lists the rest), for a first look only. mode standard or strict runs the rules, returns their first P0/P1 findings at once, writes review packets (packets/<fileKey>.json) and stops: read each packet, then call schreview_merge with this runId and your findings. The host links the written files. A passing rule does not mean the board works.",
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
@@ -27,6 +99,16 @@
             "enum": [
               "zh",
               "en"
+            ],
+            "type": "string"
+          },
+          "mode": {
+            "description": "rules (default): all standard rules, no model. quick: a subset of the rules. standard / strict: rules plus review packets for a model; finish with schreview_merge.",
+            "enum": [
+              "rules",
+              "quick",
+              "standard",
+              "strict"
             ],
             "type": "string"
           },

@@ -115,18 +115,14 @@ export async function offline(ctx) {
   delete noCc.cc2;
   const f1 = await review(ctx, noCc, 'fault 1');
   const r048 = (f1.out.top ?? []).filter(f => f.ruleId === 'R048');
-  if (r048.length === 0) {
-    // schreview_run runs the engine's quick mode, which does not include R048 (lint.mjs `enabled`).
-    checks.push(unverified('c5-f1-cc-resistors', '错误 1：缺 USB-C CC 下拉电阻 → 经宿主调用审图插件拦下', 'R048（P1）指到 USB1 的 CC1、CC2 两个引脚', `经宿主的 schreview_run 没有报 R048（它只跑 quick 模式，不含 R048；本次 P1 ${f1.out.counts.P1} 条）。引擎本身能拦：见 c5-f1-engine-direct；缺口见 #233 的评论`, `${REVIEW} schreview_run`));
-  } else {
-    checks.push(row('c5-f1-cc-resistors', '错误 1：缺 USB-C CC 下拉电阻 → 经宿主调用审图插件拦下', 'R048（P1）指到 USB1 的 CC1、CC2 两个引脚', `R048 ${r048.length} 条：${r048.map(f => `${f.severity} ${f.designators.join('/')} ${f.nets.join('/')}`).join('；')}`, r048.length === 2 && r048.every(f => f.severity === 'P1' && f.designators.includes('USB1')), `${REVIEW} 规则 R048`, [ctx.writeEvidence('fault1-review.json', f1.out)]));
-  }
+  // schreview_run's default rules mode is the engine's standard rule set (R048 included) without a model (#317).
+  checks.push(row('c5-f1-cc-resistors', '错误 1：缺 USB-C CC 下拉电阻 → 经宿主调用审图插件拦下', 'R048（P1）指到 USB1 的 CC1、CC2 两个引脚', `R048 ${r048.length} 条：${r048.map(f => `${f.severity} ${f.designators.join('/')} ${f.nets.join('/')}`).join('；')}（本次 P1 ${f1.out.counts.P1} 条）`, r048.length === 2 && r048.every(f => f.severity === 'P1' && f.designators.includes('USB1')), `${REVIEW} 规则 R048`, [ctx.writeEvidence('fault1-review.json', f1.out)]));
   // The engine itself, in-process and not through the host: the rule exists and is exact.
   const engine = await engineLint(ctx);
   const goodR048 = engine.good.filter(f => f.ruleId === 'R048');
   const badR048 = engine.bad.filter(f => f.ruleId === 'R048');
   const goodBlocking = engine.good.filter(f => f.severity === 'P0' || f.severity === 'P1');
-  checks.push(row('c5-good-engine-direct', '好板（引擎直接调用，标准模式，规则比 quick 全）：没有 P0/P1', '0 个 P0/P1', `${goodBlocking.length} 个：${goodBlocking.map(f => f.ruleId).join(', ')}`, goodBlocking.length === 0, 'plugins/review-schematic/scripts/lint.mjs 标准模式'));
+  checks.push(row('c5-good-engine-direct', '好板（引擎直接调用，标准模式）：没有 P0/P1', '0 个 P0/P1', `${goodBlocking.length} 个：${goodBlocking.map(f => f.ruleId).join(', ')}`, goodBlocking.length === 0, 'plugins/review-schematic/scripts/lint.mjs 标准模式'));
   checks.push(row('c5-f1-engine-direct', '错误 1（引擎直接调用，不经宿主）：好板无 R048，缺 CC 电阻的板报 2 条 R048 P1', '好板 0 条；坏板 2 条，均 P1 且指到 USB1', `好板 ${goodR048.length} 条；坏板 ${badR048.length} 条（${badR048.map(f => `${f.severity} ${f.location?.designators?.join('/')}`).join('；')}）`, goodR048.length === 0 && badR048.length === 2 && badR048.every(f => f.severity === 'P1' && f.location?.designators?.includes('USB1')), 'plugins/review-schematic/scripts/lint.mjs 标准模式；不经宿主，只证明规则本身'));
 
   // ---- fault 2: decoupling capacitor far away --------------------------------------------
