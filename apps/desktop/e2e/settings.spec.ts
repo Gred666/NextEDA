@@ -113,6 +113,18 @@ test("填密钥、选模型、发一轮；密钥加密保存，哪里都搜不�
   // 这时一家的密钥都没填：助手进程起来了但回答不了，状态说实话
   await expect(pane(page).getByRole("status").first()).toHaveText("还不能回答：没填密钥");
   await shot(page, "settings-none");
+  // DeepSeek、通义千问：选了厂商就带出默认模型名和拿密钥的链接（#258）；不保存、不发请求
+  await page.getByRole("button", { name: "模型与密钥" }).click();
+  for (const [id, model, link] of [
+    ["deepseek", "deepseek-flash", "到 DeepSeek 开放平台拿密钥"],
+    ["qwen", "qwen4-max", "到阿里云百炼（华北 2 北京）拿密钥"],
+  ] as const) {
+    await dialog(page).getByLabel("主程厂商").selectOption(id);
+    await expect(dialog(page).getByLabel("主程模型名")).toHaveValue(model);
+    await expect(dialog(page).getByRole("button", { name: link })).toBeVisible();
+  }
+  await shot(page, "settings-qwen");
+  await dialog(page).getByRole("button", { name: "取消" }).click();
   await fillSettings(page, KEY);
   await shot(page, "settings-dialog");
   await saveAndWaitForRestart(app, page); // Worker 用新设置重启了

@@ -341,13 +341,15 @@ function KeyRow({
   return (
     <>
       {row}
-      <button
-        type="button"
-        className={styles.text}
-        onClick={() => void window.nexteda.openExternal(page.url)}
-      >
-        {page.label}
-      </button>
+      <p className={styles.hint}>
+        <button
+          type="button"
+          className={styles.text}
+          onClick={() => void window.nexteda.openExternal(page.url)}
+        >
+          {page.label}
+        </button>
+      </p>
     </>
   );
 }
