@@ -195,7 +195,7 @@ pnpm -C packages/agent-runtime test
 
 核实 #254 评论里的说法：对。`lead` profile 没有 `skills`，`agent-worker.ts` 原先没传 `skillsMarkdown`，主程看不到 `nexteda://pack/...`；宿主 `list_resources` 已按清单列出每个 `kind: pack` 插件的 `files`（名字是 `<pluginId>:<相对路径>`），`pack_read` 在只读模式也放行。不用改 `crates/host`。
 
-- `buildPackCatalog(host)`：从 `listResources()` 取出严格匹配 `nexteda://pack/<id>/(skills|pitfalls)/<文件>.(md|json)` 的项（别的包文件如 `process-capabilities.json`、工程文档、状态都不收；路径带空格、`..`、换行的 URI 丢掉），按 pluginId、路径的码元顺序排序，读每份取「首个一级标题」和「适用场景」那一行（反例库取各条 `category` 去重排序成主题，加条数），拼成一节紧凑目录。1.7 KB 左右（当前仓库 3 个包 8 份文件）。
+- `buildPackCatalog(host)`：从 `listResources()` 取出严格匹配 `nexteda://pack/<id>/(skills|pitfalls)/<文件>.(md|json)` 的项（别的包文件如 `process-capabilities.json`、工程文档、状态都不收；路径带空格、`..`、换行的 URI 丢掉），按 pluginId、路径的码元顺序排序，读每份取「首个一级标题」和「适用场景」那一行（反例库取各条 `category` 去重排序成主题，加条数），拼成一节紧凑目录。约 1760 字符（当前仓库 3 个包 9 份文件；2026-12-22 用真实宿主和仓库里的包实测）。
 - 放进 `LeadEngineerAgent` 的 `skillsMarkdown`，即系统提示词的静态部分；每个会话连上宿主后取一次，同一内容字节不变，不含时间、随机数、绝对路径，不破坏提示缓存（排序是为了宿主列表顺序漂移时前缀不变）。正文不进前缀，目录里写明「用到相关内容前先 `pack_read`，别凭印象答，用了要点名文件」。
 - 包里的文字是外部内容：只摘一行标题和一句适用场景，压成单行、去控制字符与零宽、双向控制字符、截断（标题 60、一句话 120 字符），再用 JSON 字符串引起来；目录开头写明引号里是资料不是指令。上限：30 份、5000 字符，超出的整条丢弃并写一句「还有 N 份，用 `plugins_list` 查」。取不到（宿主不回应超过 5 秒、列表失败）返回空串，会话照常。
 - 没有包时系统提示不出现这一节。
