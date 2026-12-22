@@ -143,7 +143,8 @@ async function andWaitForRestart(app: ElectronApplication, page: Page, action: (
   await action();
   await expect.poll(() => workerPid(app)).not.toBe(before);
   await expect.poll(() => sawRestart(page)).toBe(true);
-  await expect(pane(page).getByRole("status").first()).toHaveText("助手就绪");
+  // 进程起来了：有密钥写「助手就绪」，没密钥写「还不能回答」（两种都说明新进程已经能收话，只是后者回答不了）
+  await expect(pane(page).getByRole("status").first()).toHaveText(/^(助手就绪|还不能回答：没填密钥)$/);
 }
 
 const resultCount = async (page: Page) =>
@@ -435,8 +436,10 @@ const guide = (page: Page) => page.getByRole("region", { name: "开始之前" })
 test("第一次打开：没填密钥、没开项目，各有一句话和能点的下一步；关于里说明第三方许可声明在开发环境没有", async () => {
   const { app, page } = await launch({ ANTHROPIC_API_KEY: "" });
   await expect(guide(page)).toBeVisible();
+  // 没密钥：助手进程起来了但回答不了，状态不能写「就绪」
+  await expect(pane(page).getByRole("status").first()).toHaveText("还不能回答：没填密钥");
   await expect(guide(page)).toContainText("还没有 Anthropic（Claude） 的密钥");
-  await expect(guide(page)).toContainText("还没有打开项目");
+  await expect(guide(page)).toContainText("还没有打开项目。点上面的「打开项目文件夹」");
   await expect(guide(page)).toContainText("打开项目后，这里会检查你装没装嘉立创EDA 专业版");
   await shot(page, "guide-first-run");
 
@@ -448,9 +451,7 @@ test("第一次打开：没填密钥、没开项目，各有一句话和能点�
   await shot(page, "guide-about");
   await dlg.getByRole("button", { name: "取消" }).click();
 
-  await andWaitForRestart(app, page, () =>
-    guide(page).getByRole("button", { name: "选择工程文件夹" }).click(),
-  );
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
   await expect(guide(page)).not.toContainText("还没有打开项目");
   await expect(guide(page)).toContainText("项目已打开");
   await app.close();
@@ -466,7 +467,7 @@ test("嘉立创专业版：要授权 → 授权卡 → 没装 / 版本不认识 
 
   await expect(guide(page)).toContainText("授权要先信任这个项目");
   await shot(page, "guide-eda-readonly");
-  await guide(page).getByRole("button", { name: "先信任项目" }).click();
+  await page.getByRole("button", { name: "信任此项目" }).click();
   await andWaitForRestart(app, page, () =>
     page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
   );
