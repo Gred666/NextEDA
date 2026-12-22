@@ -146,6 +146,12 @@ fn col<'a>(row: &'a BTreeMap<String, String>, name: &str) -> Result<&'a str> {
         .map(String::as_str)
         .with_context(|| format!("missing column {name}"))
 }
+/// Whether an angle difference in degrees is whole turns. The canvas reports a part turned by
+/// 270 as -90; the position file says 270.
+fn same_angle(turned: f64) -> bool {
+    let rest = turned.rem_euclid(360.0);
+    rest.min(360.0 - rest) <= 0.001
+}
 fn verify_table(design: &Value, bytes: &[u8], bom: bool) -> Result<()> {
     let map = design[if bom { "parts" } else { "placements" }]
         .as_object()
@@ -192,10 +198,10 @@ fn verify_table(design: &Value, bytes: &[u8], bom: bool) -> Result<()> {
                     Some(2) => "B",
                     _ => anyhow::bail!("unknown PCB side"),
                 };
+                let turned = col(&row, "Rotation")?.parse::<f64>()?
+                    - part["rotation"].as_f64().context("missing rotation")?;
                 ensure!(
-                    col(&row, "Layer")? == layer
-                        && col(&row, "Rotation")?.parse::<f64>()?
-                            == part["rotation"].as_f64().context("missing rotation")?,
+                    col(&row, "Layer")? == layer && same_angle(turned),
                     "orientation mismatch {name}"
                 );
             }
@@ -600,6 +606,33 @@ mod tests {
         verify_table(&design, &valid, false).unwrap();
         let error = verify_table(&design, &shifted, false).unwrap_err();
         assert_eq!(error.to_string(), "position mismatch R1 x");
+    }
+
+    #[test]
+    fn a_part_angle_matches_whole_turns_apart_and_nothing_else() {
+        let header = "Designator\tRef X\tRef Y\tLayer\tRotation";
+        for (canvas, file, layer, matches) in [
+            (-90.0, "270", "T", true),
+            (90.0, "90", "T", true),
+            (0.0, "360", "T", true),
+            (-0.0, "0", "T", true),
+            (37.500_000_000_000_01, "37.5", "T", true),
+            (-360.0, "360", "T", true),
+            (-90.0, "90", "T", false),
+            (-180.0, "270", "T", false),
+            (0.0, "180", "T", false),
+            (0.0, "0.1", "T", false),
+            (0.0, "359.9", "T", false),
+            (0.0, "NaN", "T", false),
+            (-90.0, "270", "B", false),
+        ] {
+            let design = json!({"placements": {
+                "R1": {"x": 100, "y": -200, "layer": 1, "rotation": canvas}
+            }});
+            let row = format!("{header}\nR1\t2.540mm\t-5.080mm\t{layer}\t{file}");
+            let found = verify_table(&design, &table(&row), false);
+            assert_eq!(found.is_ok(), matches, "{canvas} {file} {layer}: {found:?}");
+        }
     }
 
     fn gerber(copper_name: &str, drill_coordinates: &str) -> Vec<u8> {
