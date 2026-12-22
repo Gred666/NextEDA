@@ -24,3 +24,14 @@ test('each broken scripted reply trips exactly its own rule', () => {
   expectBroken('noNumbers', 'calculation');
   expectBroken('doesNotAsk', 'stoppedAndAsked');
 });
+
+test('write classification: EDA writers and non-read-only host tools count, readers do not', async () => {
+  const { isWriteTool } = await import('./case.mjs');
+  const tools = [{ name: 'custom_tool', annotations: { readOnlyHint: false } }, { name: 'workspace_status', annotations: { readOnlyHint: true } }];
+  const write = isWriteTool(tools);
+  assert.equal(write('nexteda_eda_jlceda__jlceda_apply_batch'), true);
+  assert.equal(write('workspace_promote_workcopy'), true);
+  assert.equal(write('custom_tool'), true);
+  assert.equal(write('nexteda_eda_jlceda__jlceda_read_board'), false);
+  assert.equal(write('workspace_status'), false);
+});
