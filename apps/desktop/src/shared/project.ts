@@ -13,6 +13,29 @@ export const PROJECT_EDA_FILES_CHANNEL = "project:eda-files";
 export const PROJECT_EDA_OPEN_CHANNEL = "project:eda-open";
 export const PROJECT_EXPORT_CHANNEL = "project:export";
 
+export const PROJECT_RECENT_CHANNEL = "project:recent";
+export const PROJECT_OPEN_RECENT_CHANNEL = "project:open-recent";
+export const PROJECT_FORGET_CHANNEL = "project:forget";
+export const PROJECT_NOTE_CHANNEL = "project:note";
+
+/** 首页「最近的项目」里最多记几个 */
+export const RECENT_LIMIT = 8;
+
+/** 离开时的状态。只记这几个枚举值，不把对话里的字写进设置文件 */
+export const RECENT_STATUSES = ["new", "working", "waiting", "answered", "failed", "stopped"] as const;
+export type RecentStatus = (typeof RECENT_STATUSES)[number];
+
+export interface RecentProject {
+  dir: string;
+  status: RecentStatus;
+  /** 最近一次打开或状态变化的时间（毫秒） */
+  at: number;
+  /** 目录已经不在原处 */
+  missing: boolean;
+}
+
+export type OpenRecentResult = { ok: true; view: ProjectView } | { ok: false; reason: string };
+
 /** 项目里的嘉立创工程文件（`.eprj3`），路径相对项目目录、用 `/` 分隔 */
 export type EdaFilesResult = { ok: true; files: string[] } | { ok: false; reason: string };
 export type EdaOpenResult = { ok: true } | { ok: false; reason: string };

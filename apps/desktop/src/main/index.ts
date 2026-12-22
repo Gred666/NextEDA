@@ -29,14 +29,20 @@ import {
   type EdaFilesResult,
   type EdaOpenResult,
   type ExportStart,
+  type OpenRecentResult,
   PROJECT_CLOSE_CHANNEL,
   PROJECT_EDA_FILES_CHANNEL,
   PROJECT_EDA_OPEN_CHANNEL,
   PROJECT_EXPORT_CHANNEL,
+  PROJECT_FORGET_CHANNEL,
   PROJECT_GET_CHANNEL,
+  PROJECT_NOTE_CHANNEL,
   PROJECT_OPEN_CHANNEL,
+  PROJECT_OPEN_RECENT_CHANNEL,
+  PROJECT_RECENT_CHANNEL,
   PROJECT_TRUST_CHANNEL,
   type ProjectView,
+  type RecentProject,
 } from "../shared/project";
 import {
   DEFAULT_SETTINGS,
@@ -249,6 +255,26 @@ ipcMain.handle(
 ipcMain.handle(
   PROJECT_CLOSE_CHANNEL,
   projectHandler(async (store) => applyProject(await store.close())),
+);
+ipcMain.handle(
+  PROJECT_RECENT_CHANNEL,
+  projectHandler((store) => store.recent()),
+);
+ipcMain.handle(PROJECT_OPEN_RECENT_CHANNEL, (event, dir: unknown) =>
+  projectHandler(async (store): Promise<OpenRecentResult> => {
+    const opened = await store.openRecent(dir);
+    if (opened.ok) await applyProject(opened.view);
+    return opened;
+  })(event),
+);
+ipcMain.handle(PROJECT_FORGET_CHANNEL, (event, dir: unknown) =>
+  projectHandler(async (store): Promise<RecentProject[]> => {
+    if ((await store.forget(dir)).closed) await applyProject(await store.get());
+    return store.recent();
+  })(event),
+);
+ipcMain.handle(PROJECT_NOTE_CHANNEL, (event, dir: unknown, status: unknown) =>
+  projectHandler((store) => store.note(dir, status))(event),
 );
 ipcMain.handle(PROJECT_TRUST_CHANNEL, async (event, trusted: unknown) => {
   if (typeof trusted !== "boolean") throw new Error("参数不对");

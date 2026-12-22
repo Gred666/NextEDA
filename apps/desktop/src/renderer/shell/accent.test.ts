@@ -31,12 +31,14 @@ function accentUses(): string[] {
 }
 
 describe("沉金只给图形用", () => {
-  it("只出现在焦点环和当前页指示条上", () => {
+  it("只出现在焦点环、当前页指示条和首页走线上", () => {
     expect(accentUses().sort()).toEqual(
       [
         ":focus-visible outline",
         // 输入框的焦点环画在外框上（design/设计.md 7.2.6），仍是焦点环
         "chat/Chat.module.css .composer:has(.field:focus-visible) box-shadow",
+        // 首页那束走线里的两根（design/设计.md 第 12 节）
+        "home/Home.module.css .lit stroke",
         // 图那一块四页的当前页指示条（design/设计.md 第 12 节）
         "stage/Stage.module.css .indicator::after background",
       ]

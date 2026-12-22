@@ -616,7 +616,7 @@ test("第一次打开：没填密钥、没开项目，各有一句话和能点�
   // 没密钥：助手进程起来了但回答不了，状态不能写「就绪」
   await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("还不能回答：没填密钥");
   await expect(guide(page)).toContainText("还没有 Anthropic（Claude） 的密钥");
-  await expect(guide(page)).toContainText("还没有打开项目。点上面的「打开项目文件夹」");
+  await expect(guide(page)).toContainText("还没有打开项目。用「打开项目文件夹」打开你的工程");
   await expect(guide(page)).toContainText("打开项目后，这里会检查你装没装嘉立创EDA 专业版");
   await shot(page, "guide-first-run");
 

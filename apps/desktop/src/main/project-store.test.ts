@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -85,5 +85,98 @@ describe("ProjectStore", () => {
       dir: join(dir, "a"),
     });
     expect(() => readFileSync(join(dir, "project.json.tmp"))).toThrow();
+  });
+});
+
+describe("最近的项目", () => {
+  let clock = 0;
+  const make = () => new ProjectStore(dir, () => ++clock);
+  const folder = (name: string) => {
+    const path = join(dir, name);
+    mkdirSync(path, { recursive: true });
+    return path;
+  };
+  const names = async (store: ProjectStore) => (await store.recent()).map((r) => r.dir);
+
+  it("新的在前，重开的挪到最前、不重复、状态跟着走；最多 8 个", async () => {
+    const store = make();
+    await store.open(folder("a"));
+    await store.note(folder("a"), "waiting");
+    await store.open(folder("b"));
+    await store.open(`${folder("a")}/`);
+    expect(await names(store)).toEqual([folder("a"), folder("b")]);
+    expect((await store.recent())[0]?.status).toBe("waiting");
+    for (let i = 0; i < 9; i++) await store.open(folder(`p${i}`));
+    expect(await names(make())).toHaveLength(8);
+    expect((await names(store))[0]).toBe(folder("p8"));
+  });
+
+  it("状态：只改记过的目录、只收枚举值、没变不改时间", async () => {
+    const store = make();
+    await store.open(folder("a"));
+    await store.note(folder("a"), "failed");
+    const at = (await store.recent())[0]?.at;
+    await store.note(folder("a"), "failed");
+    await store.note(folder("a"), "随便写的话");
+    await store.note(folder("zzz"), "done");
+    await store.note(5, "failed");
+    expect(await make().recent()).toEqual([{ dir: folder("a"), status: "failed", at, missing: false }]);
+  });
+
+  it("打开列表里的：只认记过的；信任仍按目录记，没信任过的照样只读", async () => {
+    const store = make();
+    await store.open(folder("a"));
+    await store.setTrusted(true);
+    await store.open(folder("b"));
+    const stranger = folder("c");
+    expect((await store.openRecent(stranger)).ok).toBe(false);
+    expect((await store.openRecent(undefined)).ok).toBe(false);
+    expect((await store.get()).dir).toBe(folder("b"));
+    expect(await store.openRecent(folder("a"))).toEqual({
+      ok: true,
+      view: { dir: folder("a"), trusted: true },
+    });
+    expect(await store.openRecent(folder("b"))).toEqual({
+      ok: true,
+      view: { dir: folder("b"), trusted: false },
+    });
+  });
+
+  it("目录没了：标出来、打不开、当前项目不变；移除后信任也撤掉", async () => {
+    const store = make();
+    await store.open(folder("a"));
+    await store.setTrusted(true);
+    await store.open(folder("b"));
+    rmSync(folder("a"), { recursive: true });
+    const gone = join(dir, "a");
+    expect((await store.recent()).map((r) => r.missing)).toEqual([false, true]);
+    expect(await store.openRecent(gone)).toEqual({ ok: false, reason: `文件夹不在了：${gone}` });
+    expect((await store.get()).dir).toBe(join(dir, "b"));
+    expect(await store.forget(gone)).toEqual({ closed: false });
+    expect(await names(make())).toEqual([join(dir, "b")]);
+    expect((await make().open(folder("a"))).trusted).toBe(false);
+  });
+
+  it("移除打开着的那个：一起关掉", async () => {
+    const store = make();
+    await store.open(folder("a"));
+    expect(await store.forget(folder("a"))).toEqual({ closed: true });
+    expect(await store.get()).toEqual({ dir: null, trusted: false });
+    expect(await store.forget(folder("a"))).toEqual({ closed: false });
+  });
+
+  it("旧版本留下的文件：打开着的项目补进列表；不合格的条目丢掉", async () => {
+    writeFileSync(
+      join(dir, "project.json"),
+      JSON.stringify({ dir: folder("a"), recent: [{ dir: 1 }, { dir: "x", at: 1, status: "坏的" }, null] }),
+    );
+    expect(await names(make())).toEqual([folder("a")]);
+  });
+
+  it("同时写：打开和记状态一起发生，最后的内容完整", async () => {
+    const store = make();
+    await store.open(folder("a"));
+    await Promise.all([store.note(folder("a"), "working"), store.open(folder("b")), store.setTrusted(true)]);
+    expect(await names(make())).toEqual([folder("b"), folder("a")]);
   });
 });

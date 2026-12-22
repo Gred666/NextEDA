@@ -7,6 +7,9 @@ import { useAgentChat } from "./chat/useAgentChat";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Guide } from "./guide/Guide";
 import { EDA_DOWNLOAD_URL, type GuideActionId, guideSteps } from "./guide/steps";
+import { Recent } from "./home/Recent";
+import { chatStatus } from "./home/recent-text";
+import { useRecentProjects } from "./home/useRecentProjects";
 import { settings as settingsGlyph } from "./icon/glyphs";
 import { Icon } from "./icon/Icon";
 import { Mark } from "./Mark";
@@ -59,19 +62,35 @@ export function App() {
   // 有图或有检查结论才分出右边；都没有时只有居中的对话
   const hasStage = chat.state.figure !== null || (chat.state.board?.snapshot?.evidence.length ?? 0) > 0;
 
+  // 还没聊过、也没有图：首页
+  const home = chat.state.items.length === 0 && !hasStage;
+  const recents = useRecentProjects(projectState.project, chatStatus(chat.state), home);
+  const openProject = () => projectState.run(() => window.nexteda.project.open());
+  const openRecent = (dir: string) =>
+    projectState.run(async () => {
+      const opened = await window.nexteda.project.openRecent(dir);
+      if (opened.ok) return opened.view;
+      recents.reload();
+      throw new Error(opened.reason);
+    });
+  const forget = (dir: string) => {
+    recents.forget(dir);
+    // 移掉的可能就是打开着的那个
+    void projectState.run(() => window.nexteda.project.get());
+  };
+
   return (
     <div className={styles.shell}>
       <TitleBar>
-        {project.dir === null ? (
-          <button
-            type="button"
-            className={styles.open}
-            onClick={() => projectState.run(() => window.nexteda.project.open())}
-          >
-            打开项目文件夹
-          </button>
-        ) : (
+        {project.dir !== null ? (
           <ProjectButton dir={project.dir} trusted={project.trusted} />
+        ) : (
+          // 首页上「最近的项目」旁边已经有同名按钮
+          !home && (
+            <button type="button" className={styles.open} onClick={openProject}>
+              打开项目文件夹
+            </button>
+          )
         )}
         <HostStatus host={host} hasProject={project.dir !== null} />
         <button
@@ -104,8 +123,23 @@ export function App() {
           keyMissing={keyMissing}
           model={lead?.model ?? null}
           onOpenSettings={() => setSettingsOpen(true)}
-          intro={<Guide steps={steps} onAction={onGuideAction} />}
+          intro={<Guide steps={steps} onAction={onGuideAction} compact={home} />}
           notices={<ProjectNotices error={projectState.error} actions={actions} />}
+          home={
+            home
+              ? {
+                  below: (
+                    <Recent
+                      projects={recents.recent}
+                      current={project.dir}
+                      onPick={openProject}
+                      onOpen={openRecent}
+                      onForget={forget}
+                    />
+                  ),
+                }
+              : null
+          }
         />
         {hasStage && (
           <ErrorBoundary>
