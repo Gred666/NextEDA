@@ -107,7 +107,7 @@ pnpm -C packages/agent-runtime test
 | OpenAI（Responses） | 整个渲染前缀必须一致；`usage.input_tokens_details.cached_tokens` 报命中；GPT-5.6 之前 `prompt_cache_key` 影响路由（每 key 约 15 次/分钟以内），`prompt_cache_retention` 取 `in_memory` / `24h`（GPT-5.5 只认 `24h`）；**GPT-5.6 及以后**改用 `prompt_cache_options.ttl`（`30m` 默认、`12h` 仅 Responses），`prompt_cache_key` 变成可选（分账用），另有显式 `prompt_cache_breakpoint`；GPT-6.2 起顶层 `instructions` 排在 `input` 之后且每次按未缓存计价，可复用指令应放进 `input` 首条 `developer` 消息；改工具列表或顺序会改前缀 | 目前请求不带 `prompt_cache_key`；`instructions` 放系统提示在 GPT-6.2+ 上永远按未缓存价，需另议（见留待） |
 | Gemini | 2.5 及以上默认隐式缓存；最小输入 2048（2.5）/ 4096（3 及以上）token；官方要求「静态在前、动态在后、工具与 system 不变、JSON 键顺序一致」；`usageMetadata.cachedContentTokenCount`；Gemini 4 与 Interactions API 不支持显式 `cachedContent`；免费档是否隐式缓存文档未说 | 无需缓存标记，只要前缀稳定；「预留 `cachedContent` 透传」价值低，列为不做 |
 | DeepSeek | 默认磁盘缓存，必须整块前缀单元命中，字段 `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`，无最小长度说明，保留数小时到数天（尽力而为）。thinking 文档：**带 `tools` 的请求，此前所有轮次的 `reasoning_content` 都必须原样回传，否则 400** | 现有编码（同厂商一律回放）正确；见下方对 #237 的更正 |
-| Qwen / Kimi / MiniMax | Qwen 显式缓存：`cache_control: {type: ephemeral}` 标在 message content 上，最少 1024 token，TTL 5 分钟命中续期，最多 4 个标记，写 1.25× 读 0.1×；`prompt_tokens_details.cached_tokens`；Kimi、MiniMax 为隐式（本轮未读文档，待核） | Qwen 显式缓存列 P1，先看 Anthropic 兼容端点是否直接吃 `cache_control` |
+| Qwen / Kimi / MiniMax | Qwen 显式缓存：`cache_control: {type: ephemeral}` 标在 message content 上，最少 1024 token，TTL 5 分钟命中续期，最多 4 个标记，写 1.25× 读 0.1×；`prompt_tokens_details.cached_tokens`；Kimi、MiniMax 为隐式（本轮未读文档，待核） | Qwen 显式缓存列 P1，先看 Anthropic 兼容端点是否直接吃 `cache_control`（2026-12-22 已做，见实现记录「Qwen 显式缓存」） |
 | 学术与工程 | Anthropic 的 *Effective context engineering*：压缩要先追求召回再提精度；清理旧工具结果是「最安全、最轻」的压缩；结构化笔记写到上下文外；子 Agent 只回传浓缩摘要（1000 至 2000 token）。Chroma *Context Rot*、JetBrains *Complexity Trap*、Manus 等来自 issue 正文，本轮未逐篇复读，仅作旁证 | 工具输出落盘 + 返回摘要与路径，与「观测外部化」一致 |
 
 ### 对 #237 正文的核实
@@ -140,7 +140,7 @@ pnpm -C packages/agent-runtime test
 
 - **前缀字节稳定是缓存的前提**：不做任何轮间原地改写历史（PR 3 的压缩只在越过高水位时整批发生）。
 - **断点 TTL 默认 `mixed`**（`tools` 与 `system` 为 `1h`，消息尾 `5m`），可配置为 `5m` 或 `1h`。Sonnet 5.5 的价目（输入 $2、缓存读 $0.10、5 分钟写 $2.50、1 小时写 $4 每百万 token，价目取自技能内置表）上的算术：消息尾设 `1h` 每轮多付新增 token 的 0.75 倍输入价（每轮新增约 2K token 时约 $0.003），一次超过 5 分钟的停顿则要把全部历史（6 万 token 时约 $0.14）重写一遍；约每 48 轮出现一次停顿就回本。这是预算取舍，**交用户定**；有人工审批卡的会话建议用 `1h`。
-- **Qwen 显式缓存、Gemini `cachedContent`**：前者列 P1，后者不做（官方新模型已不支持显式句柄）。
+- **Qwen 显式缓存、Gemini `cachedContent`**：前者列 P1（2026-12-22 已做，#315），后者不做（官方新模型已不支持显式句柄）。
 
 ### 实现记录
 
@@ -196,6 +196,27 @@ pnpm -C packages/agent-runtime test
 - 接线：主程和子 Agent 有路由器时，自动取本角色模型及其备用模型里**最小**的已登记窗口（`ModelRouter.contextWindowFor`），换到备用模型也装得下；调用方自己给了窗口就用调用方的。
 - 测试：`tests/context-window.test.ts`：水位换算（4K、32K、200K、显式优先、非法窗口）；4K、32K、200K 三种窗口各跑 200 轮中文会话，每次请求都不超过窗口且折叠多次、原始需求留在交接单里；登记表按模型查、给出的是副本；路由器取最小窗口；主程路由到 32K 模型时约 25K token 就折叠，1M 模型和没登记的模型不折，调用方给的窗口优先；子 Agent 按本角色路由到的模型折叠（路由到 8K 模型的子 Agent 折叠，路由到 1M 的不折）。变异对照：不按 60% 算高水位、低水位不按 3/8、交接单不缩（4K 那条失败）、主程不接窗口、子 Agent 不接窗口、路由器不按角色取模型、路由器不看备用模型，各自让测试失败。
 - 没做：桌面端还没接上：设置里没有窗口这一项，`agent-worker.ts` 登记厂商时也不带 `contextWindows`，所以桌面端现在仍按 80K / 30K 折叠，只有直接调用运行时、自己登记 `ProviderConfig` 的才用得上；长上下文路由（`routing.longContext`）换上的模型不参与取最小窗口；小窗口下交接单每条用户消息的上限随之变短（4K 约 120 字、32K 约 980 字），很长的原始需求会被截断，硬约束应写进锚定设计契约；`/v1/models` 与 Ollama `/api/show` 的窗口探测、超窗 400 后自动下调窗口，留在 #238。
+
+**Qwen 显式缓存**（#315，2026-12-22）
+
+先对照百炼官方文档核实（2026-12-22 读）：[上下文缓存](https://help.aliyun.com/zh/model-studio/context-cache)（页面 2026-12-17 更新）、[Qwen4 的自动缓存与断点](https://help.aliyun.com/zh/model-studio/explicit-cache-qwen4)（2026-12-03）、[Chat Completions 参数](https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions)（2026-12-18）、[显式缓存最佳实践](https://help.aliyun.com/zh/model-studio/explicit-cache-guide)（2026-10-10）。要点：
+
+- 显式缓存最少 1024 token，默认 TTL 5 分钟、命中续期；一条请求最多 4 个断点，超出的只留最后 4 个；每个断点最多往前找 20 个内容块。创建一般按输入价 125%，命中一般 10%；**qwen4-max、qwen4-35b-a3b、qwen3.8-max、qwen3.8-flash 的命中价按控制台价目表**，Qwen4 的 1 小时缓存创建约 200%。
+- Chat Completions：`cache_control` 只写在 **user 消息**的内容数组上（content 必须改成数组）；tool 消息与 assistant 消息的 `content` 只能是字符串，标不了。一条请求要么显式要么隐式，二者互斥。
+- qwen4-max、qwen4-35b-a3b（加 kimi-k3.1-pro、kimi-k3）另有**自动断点**：顶层 `prompt_cache_options`，`mode: "implicit"`，系统在输入末尾设断点；`ttl` 可选 `5m` / `1h`，整条请求一个。手动断点在这几种模型上叫 `prompt_cache_breakpoint`，旧的 `cache_control` 仍接受。
+- Anthropic 兼容端点：`cache_control` 写在 `system` 或消息内容上，可带 `ttl`（Qwen4、Kimi）；工具定义上不写标记。
+- 用量：Chat Completions 的 `prompt_tokens_details.cached_tokens`（读）和 `cache_write_tokens` / `cache_creation_input_tokens`（写，**同一个数，不能相加**），旧页面写在 `prompt_tokens_details.cache_creation.cache_creation_input_tokens`；Anthropic 兼容端点是 `cache_read_input_tokens` / `cache_creation_input_tokens`。
+
+做法：
+
+- **qwen4-max、qwen4-35b-a3b（桌面端默认就是 qwen4-max）走 Chat Completions 时发自动断点**：`ChatCompletionsCompat.autoPromptCacheModels` 按模型名前缀匹配（带日期的快照也算），内置 `qwen` 厂商登记这两个。断点在输入末尾，Agent 的工具往返（tool 消息）也被覆盖，这是手动标在 user 消息上做不到的。`promptCache: false` 不发；`promptCacheTtl: "1h"` 时带 `ttl: "1h"`，`5m` / `mixed` / 不给都不带（用端点默认的 5 分钟；一条请求只能一个 TTL，所以没有 mixed）。桌面端主程给的是 `1h`，所以桌面端的 qwen4-max 用 1 小时缓存（创建约 200%）；`apps/desktop/src/worker/target.ts` 的注释还写着「兼容端点一律 5 分钟」，留给改桌面端的人顺手改。
+- **其它 Qwen 模型保持隐式缓存，不加标记**：它们的显式标记只能放在 user 消息上，Agent 一轮里大量的工具往返标不到；一加标记这条请求又不再走隐式缓存，可能比现在更贵。只靠前缀字节稳定（PR 2）。
+- **Anthropic 兼容端点（`qwen-anthropic`）复用现有断点**：`system` 与消息尾（含 `tool_result`）照旧标，**不再标工具定义**（文档没写可以标；`system` 的标记在渲染顺序上已覆盖工具），共 2 个；不带 `ttl`，和其它兼容端点一样。
+- 用量解码：Chat Completions 增加 `cacheCreationTokens`，取 `cache_write_tokens`、`cache_creation_input_tokens`、嵌套的 `cache_creation.cache_creation_input_tokens` 里第一个有的，不相加；流式与非流式都走这里。
+
+验证：新增 `tests/qwen-cache.test.ts` 16 项（经官方 SDK 打本机假百炼，流式与非流式）：qwen4-max 两次请求（用户提问、工具往返）都带自动断点且没有任何手动标记；qwen4-35b-a3b 与带日期快照；两次请求除追加的消息外逐字节相同；四种 TTL 取值；关掉缓存不发；写入量两种名字同时出现只算一次（流式、非流式各一）、只有嵌套形式也能解出；qwen3.7-plus 不加任何标记；别家厂商用同名模型不带；Anthropic 兼容端点标 `system` 与尾部 `tool_result`、不标工具、不超过 4 个、要 1h 也不带 `ttl`，Anthropic 本家仍标工具。变异对照 9 项全部被杀：不发自动断点、无视 `promptCache: false`、TTL 恒为 1h、TTL 从不带、对所有 Qwen 模型都发、写入量两个名字相加、不认嵌套形式、`qwen-anthropic` 照旧标工具、谁都不标工具。
+
+**未验证**：没有百炼密钥，真实命中率、自动断点是否真的覆盖工具往返、`cache_write_tokens` 的实际取值，都没有在线数字，记到 #258。小于 1024 token 的前缀官方说不缓存、请求照常成功（Qwen4 页面）；其它模型页没写，这里也不给它们发标记。
 
 **PR 4：锚定设计契约**（`src/pinned-contract.ts`；叠在 PR 3 之上）
 
