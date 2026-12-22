@@ -969,7 +969,8 @@ impl Plan {
             || from_schematic
             || edit.layer_count.is_some()
             || edit.outline.is_some()
-            || !edit.net_classes.is_empty();
+            || !edit.net_classes.is_empty()
+            || !check.problems.is_empty();
         check.need(something, || "the request changes nothing".into());
         check.need(items <= MAX_ITEMS, || {
             format!("{items} items in one edit, more than {MAX_ITEMS}; split it")
@@ -1747,7 +1748,9 @@ mod tests {
         ] {
             let text = refusal(request);
             assert!(
-                text.contains("Bezier") && text.contains("hangs the editor"),
+                text.contains("Bezier")
+                    && text.contains("hangs the editor")
+                    && !text.contains("changes nothing"),
                 "{text}"
             );
         }
