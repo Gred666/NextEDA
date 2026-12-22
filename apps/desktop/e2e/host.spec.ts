@@ -493,6 +493,8 @@ test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，�
   await expect(log(page)).toContainText("你拒绝了，没有执行");
 
   // r2 没有经过改图：卡上照实说没有，不留空白
+  // 拒绝后上一轮还要收尾（助手念一遍被拒绝的结果）：等它结束再发下一句，发早了会被丢
+  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
   writeFileSync(join(project, ".nexteda", "workcopy", "r2", "hardware", "board1", "board.txt"), "rev5\n");
   await say(page, `工具 workspace_promote_workcopy {"runId":"r2","expectedEpoch":1}`);
   const plain = log(page).getByRole("region", { name: /写入原生 EDA 工程/ });
