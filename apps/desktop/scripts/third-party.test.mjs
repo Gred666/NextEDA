@@ -131,7 +131,7 @@ test("npm: dependencies are followed through pnpm's layout; workspace packages a
   }
 });
 
-test("Rust: crates reached by normal dependencies of the staged executables, not build or dev dependencies, not our own", () => {
+test("Rust: crates reached by normal dependencies of the staged executables (proc macros included), not build or dev dependencies, not our own", () => {
   const dir = tempDir();
   try {
     const crate = (name, license, text = `${name} license`) => {
@@ -156,7 +156,11 @@ test("Rust: crates reached by normal dependencies of the staged executables, not
       host,
       other,
       crate("serde", "MIT OR Apache-2.0"),
-      crate("serde_derive", "MIT OR Apache-2.0"),
+      {
+        ...crate("serde_derive", "MIT OR Apache-2.0"),
+        targets: [{ kind: ["proc-macro"], name: "serde_derive" }],
+      },
+      crate("syn", "MIT OR Apache-2.0"),
       crate("cc", "MIT"),
       crate("tempfile", "MIT"),
       crate("only-other", "MIT"),
@@ -176,6 +180,8 @@ test("Rust: crates reached by normal dependencies of the staged executables, not
             ],
           },
           { id: "serde 1.0.0", deps: [{ pkg: "serde_derive 1.0.0", dep_kinds: normal }] },
+          // A proc macro runs at build time, but the code it generates is compiled in: list it and its deps.
+          { id: "serde_derive 1.0.0", deps: [{ pkg: "syn 1.0.0", dep_kinds: normal }] },
           { id: other.id, deps: [{ pkg: "only-other 1.0.0", dep_kinds: normal }] },
         ],
       },
@@ -183,12 +189,12 @@ test("Rust: crates reached by normal dependencies of the staged executables, not
     const crates = cratesFromMetadata(metadata, ["nexteda-host"]);
     assert.deepEqual(
       crates.map((c) => c.name),
-      ["serde", "serde_derive"],
+      ["serde", "serde_derive", "syn"],
     );
     assert.equal(crates[0].files[0].text, "serde license");
     assert.deepEqual(
       cratesFromMetadata(metadata, ["nexteda-host", "nexteda-other"]).map((c) => c.name),
-      ["only-other", "serde", "serde_derive"],
+      ["only-other", "serde", "serde_derive", "syn"],
     );
     assert.throws(
       () => cratesFromMetadata(metadata, ["nexteda-nope"]),

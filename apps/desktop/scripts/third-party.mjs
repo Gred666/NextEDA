@@ -6,7 +6,8 @@
 //   workspace packages it imports (`@nexteda/agent-runtime`), and their dependencies, as pnpm installed them.
 // - Rust: the crates compiled into the staged executables (`nexteda-host` and the bare-name plugin
 //   executables), taken from `cargo metadata` for the installer's target, normal dependencies only
-//   (build scripts and proc macros run at build time and are not shipped).
+//   (build- and dev-dependencies are not shipped). Proc-macro crates are normal dependencies and stay
+//   listed with what they depend on: the code they generate is compiled into the executables.
 // A package with neither a license expression nor a license file fails the collection: the notices
 // must never silently leave something out.
 import { spawnSync } from "node:child_process";
@@ -166,7 +167,8 @@ export function desktopNpmPackages(repoRoot) {
 
 /**
  * Crates compiled into the executables `bins` (bin target names), from `cargo metadata` output for the
- * installer target. Normal dependencies only; workspace members are ours and not listed.
+ * installer target. Normal dependencies only, proc-macro crates included; workspace members are ours and
+ * not listed.
  */
 export function cratesFromMetadata(metadata, bins) {
   const byId = new Map(metadata.packages.map((p) => [p.id, p]));
