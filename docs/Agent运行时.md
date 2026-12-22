@@ -201,22 +201,22 @@ pnpm -C packages/agent-runtime test
 
 先对照百炼官方文档核实（2026-12-22 读）：[上下文缓存](https://help.aliyun.com/zh/model-studio/context-cache)（页面 2026-12-17 更新）、[Qwen4 的自动缓存与断点](https://help.aliyun.com/zh/model-studio/explicit-cache-qwen4)（2026-12-03）、[Chat Completions 参数](https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions)（2026-12-18）、[显式缓存最佳实践](https://help.aliyun.com/zh/model-studio/explicit-cache-guide)（2026-10-10）。要点：
 
-- 显式缓存最少 1024 token，默认 TTL 5 分钟、命中续期；一条请求最多 4 个断点，超出的只留最后 4 个；每个断点最多往前找 20 个内容块。创建一般按输入价 125%，命中一般 10%；**qwen4-max、qwen4-35b-a3b、qwen3.8-max、qwen3.8-flash 的命中价按控制台价目表**，Qwen4 的 1 小时缓存创建约 200%。
-- Chat Completions：`cache_control` 只写在 **user 消息**的内容数组上（content 必须改成数组）；tool 消息与 assistant 消息的 `content` 只能是字符串，标不了。一条请求要么显式要么隐式，二者互斥。
+- 显式缓存最少 1024 token，默认 TTL 5 分钟、命中续期；一条请求最多 4 个断点，超出的只留最后 4 个；每个断点最多往前找 20 个内容块。创建一般按输入价 125%，命中一般 10%；**qwen4-max、qwen4-35b-a3b 的创建与命中价、qwen3.8-max 的命中价、qwen3.8-flash 的创建与命中价都按控制台价目表**，Qwen4 页另写 5 分钟创建约 125%、1 小时创建约 200%。
+- Chat Completions：**两份官方页说法不一**。参数页只在 user 消息下列了 `cache_control`（content 改成数组），并写 tool 消息的 `content`「必须为字符串」；上下文缓存页却写 system、user、assistant、tool 四种消息都能标，「并行工具调用」一节的示例就把 tool 消息的 content 写成数组、在最后一块上标 `cache_control`。没有密钥，哪份对未验证（记到 #258）。一条请求要么显式要么隐式，二者互斥（两页一致）。
 - qwen4-max、qwen4-35b-a3b（加 kimi-k3.1-pro、kimi-k3）另有**自动断点**：顶层 `prompt_cache_options`，`mode: "implicit"`，系统在输入末尾设断点；`ttl` 可选 `5m` / `1h`，整条请求一个。手动断点在这几种模型上叫 `prompt_cache_breakpoint`，旧的 `cache_control` 仍接受。
-- Anthropic 兼容端点：`cache_control` 写在 `system` 或消息内容上，可带 `ttl`（Qwen4、Kimi）；工具定义上不写标记。
-- 用量：Chat Completions 的 `prompt_tokens_details.cached_tokens`（读）和 `cache_write_tokens` / `cache_creation_input_tokens`（写，**同一个数，不能相加**），旧页面写在 `prompt_tokens_details.cache_creation.cache_creation_input_tokens`；Anthropic 兼容端点是 `cache_read_input_tokens` / `cache_creation_input_tokens`。
+- Anthropic 兼容端点：`cache_control` 写在 `system` 或消息内容上，可带 `ttl`（Qwen4、Kimi）；上下文缓存页写「在工具定义中添加缓存标记会被忽略」。
+- 用量：Chat Completions 的 `prompt_tokens_details.cached_tokens`（读）和 `cache_write_tokens` / `cache_creation_input_tokens`（写，**同一个数，不能相加**），另有 `cache_creation` 按 TTL 拆成 `ephemeral_5m_input_tokens` / `ephemeral_1h_input_tokens`，两者之和等于创建数；Anthropic 兼容端点是 `cache_read_input_tokens` / `cache_creation_input_tokens`。
 
 做法：
 
-- **qwen4-max、qwen4-35b-a3b（桌面端默认就是 qwen4-max）走 Chat Completions 时发自动断点**：`ChatCompletionsCompat.autoPromptCacheModels` 按模型名前缀匹配（带日期的快照也算），内置 `qwen` 厂商登记这两个。断点在输入末尾，Agent 的工具往返（tool 消息）也被覆盖，这是手动标在 user 消息上做不到的。`promptCache: false` 不发；`promptCacheTtl: "1h"` 时带 `ttl: "1h"`，`5m` / `mixed` / 不给都不带（用端点默认的 5 分钟；一条请求只能一个 TTL，所以没有 mixed）。桌面端主程给的是 `1h`，所以桌面端的 qwen4-max 用 1 小时缓存（创建约 200%）；`apps/desktop/src/worker/target.ts` 的注释还写着「兼容端点一律 5 分钟」，留给改桌面端的人顺手改。
-- **其它 Qwen 模型保持隐式缓存，不加标记**：它们的显式标记只能放在 user 消息上，Agent 一轮里大量的工具往返标不到；一加标记这条请求又不再走隐式缓存，可能比现在更贵。只靠前缀字节稳定（PR 2）。
-- **Anthropic 兼容端点（`qwen-anthropic`）复用现有断点**：`system` 与消息尾（含 `tool_result`）照旧标，**不再标工具定义**（文档没写可以标；`system` 的标记在渲染顺序上已覆盖工具），共 2 个；不带 `ttl`，和其它兼容端点一样。
-- 用量解码：Chat Completions 增加 `cacheCreationTokens`，取 `cache_write_tokens`、`cache_creation_input_tokens`、嵌套的 `cache_creation.cache_creation_input_tokens` 里第一个有的，不相加；流式与非流式都走这里。
+- **qwen4-max、qwen4-35b-a3b（桌面端默认就是 qwen4-max）走 Chat Completions 时发自动断点**：`ChatCompletionsCompat.autoPromptCacheModels` 按模型名前缀匹配（带日期的快照也算），内置 `qwen` 厂商登记这两个。断点在输入末尾，Agent 的工具往返（tool 消息）也被覆盖，不用管 tool 消息能不能手动标。`promptCache: false` 不发；`promptCacheTtl: "1h"` 时带 `ttl: "1h"`，`5m` / `mixed` / 不给都不带（用端点默认的 5 分钟；一条请求只能一个 TTL，所以没有 mixed）。桌面端主程给的是 `1h`，所以桌面端的 qwen4-max 用 1 小时缓存（创建约 200%）；`apps/desktop/src/worker/target.ts` 的注释还写着「兼容端点一律 5 分钟」，留给改桌面端的人顺手改。
+- **其它 Qwen 模型保持隐式缓存，不加标记**：一加标记这条请求就不再走隐式缓存；若参数页说得对、tool 消息标不到，Agent 一轮里大量的工具往返就既没显式也没隐式缓存，比现在贵。若上下文缓存页说得对、tool 消息能标，在消息尾标一个显式断点（命中 10%、写 125%）在历史超过新增量约 2.5 倍时就比隐式（命中约 20%，还不保证命中）省，值得做。两页矛盾、没有密钥实测，先不动现状，只靠前缀字节稳定（PR 2），在 #258 实测 tool 消息能不能标后再定。
+- **Anthropic 兼容端点（`qwen-anthropic`）复用现有断点**：`system` 与消息尾（含 `tool_result`）照旧标，**不再标工具定义**（文档写标了会被忽略；「`tools` 参数的内容会作为 System Prompt 的一部分参与缓存」，`system` 的标记已覆盖工具），共 2 个；不带 `ttl`，和其它兼容端点一样。
+- 用量解码：Chat Completions 增加 `cacheCreationTokens`，取 `cache_write_tokens`、`cache_creation_input_tokens` 里第一个有的，不相加；流式与非流式都走这里。
 
-验证：新增 `tests/qwen-cache.test.ts` 16 项（经官方 SDK 打本机假百炼，流式与非流式）：qwen4-max 两次请求（用户提问、工具往返）都带自动断点且没有任何手动标记；qwen4-35b-a3b 与带日期快照；两次请求除追加的消息外逐字节相同；四种 TTL 取值；关掉缓存不发；写入量两种名字同时出现只算一次（流式、非流式各一）、只有嵌套形式也能解出；qwen3.7-plus 不加任何标记；别家厂商用同名模型不带；Anthropic 兼容端点标 `system` 与尾部 `tool_result`、不标工具、不超过 4 个、要 1h 也不带 `ttl`，Anthropic 本家仍标工具。变异对照 9 项全部被杀：不发自动断点、无视 `promptCache: false`、TTL 恒为 1h、TTL 从不带、对所有 Qwen 模型都发、写入量两个名字相加、不认嵌套形式、`qwen-anthropic` 照旧标工具、谁都不标工具。
+验证：新增 `tests/qwen-cache.test.ts` 16 项（经官方 SDK 打本机假百炼，流式与非流式）：qwen4-max 两次请求（用户提问、工具往返）都带自动断点且没有任何手动标记；qwen4-35b-a3b 与带日期快照；两次请求除追加的消息外逐字节相同；四种 TTL 取值；关掉缓存不发；写入量两种名字同时出现只算一次（流式、非流式各一）、只有 `cache_creation_input_tokens`（参数页通用写法）也能解出；qwen3.7-plus 不加任何标记；别家厂商用同名模型不带；Anthropic 兼容端点标 `system` 与尾部 `tool_result`、不标工具、不超过 4 个、要 1h 也不带 `ttl`，Anthropic 本家仍标工具。变异对照 9 项全部被杀：不发自动断点、无视 `promptCache: false`、TTL 恒为 1h、TTL 从不带、对所有 Qwen 模型都发、写入量两个名字相加、只认 `cache_write_tokens`、`qwen-anthropic` 照旧标工具、谁都不标工具。
 
-**未验证**：没有百炼密钥，真实命中率、自动断点是否真的覆盖工具往返、`cache_write_tokens` 的实际取值，都没有在线数字，记到 #258。小于 1024 token 的前缀官方说不缓存、请求照常成功（Qwen4 页面）；其它模型页没写，这里也不给它们发标记。
+**未验证**：没有百炼密钥，真实命中率、自动断点是否真的覆盖工具往返、`cache_write_tokens` 的实际取值、其它 Qwen 模型的 tool 消息能不能标 `cache_control`，都没有在线数字，记到 #258。小于 1024 token 的前缀官方说不缓存、请求照常成功（Qwen4 页面）；其它模型页没写，这里也不给它们发标记。
 
 **PR 4：锚定设计契约**（`src/pinned-contract.ts`；叠在 PR 3 之上）
 

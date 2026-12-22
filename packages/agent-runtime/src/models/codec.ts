@@ -814,9 +814,7 @@ function extractChatCompletionsUsage(raw: unknown): TokenUsage | undefined {
   const cacheReadTokens = asNumber(promptDetails.cached_tokens) ?? asNumber(u.prompt_cache_hit_tokens);
   // DashScope reports the same count as `cache_write_tokens` and `cache_creation_input_tokens`; never add them.
   const cacheCreationTokens =
-    asNumber(promptDetails.cache_write_tokens) ??
-    asNumber(promptDetails.cache_creation_input_tokens) ??
-    asNumber(asRecord(promptDetails.cache_creation).cache_creation_input_tokens);
+    asNumber(promptDetails.cache_write_tokens) ?? asNumber(promptDetails.cache_creation_input_tokens);
   const reasoningTokens = asNumber(compDetails.reasoning_tokens);
   return {
     inputTokens: inputTokens ?? 0,

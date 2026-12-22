@@ -60,8 +60,8 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
       reasoningEffortModels: ["qwen3.8-", "qwen4-"],
       // Automatic cache breakpoint, documented for these two Qwen models only (same page as above,
       // and help.aliyun.com/zh/model-studio/explicit-cache-qwen4, checked 2026-12-22). Other Qwen
-      // models keep the implicit cache: their explicit markers go on user messages only, never on tool
-      // results, and a marked request turns the implicit cache off.
+      // models keep the implicit cache: a marked request turns it off, and whether their tool results can
+      // carry a marker is unsettled (the parameter page says no, the context-cache page says yes).
       autoPromptCacheModels: ["qwen4-max", "qwen4-35b-a3b"],
       extraBody: { enable_thinking: true },
     },

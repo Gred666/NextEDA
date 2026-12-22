@@ -8,9 +8,9 @@ import type { NeutralMessage, PromptCacheTtl, ToolSpec, TurnTarget } from "../sr
 
 // 通义千问的显式缓存（#315）。规则按百炼官方文档核对（2026-12-22）：
 // - Chat Completions：qwen4-max、qwen4-35b-a3b 收顶层 `prompt_cache_options`（mode `implicit` = 系统在输入末尾自动设断点），
-//   TTL 只能整条请求一个；其它 Qwen 模型的显式标记只能放在 user 消息上，tool 消息的 content 只能是字符串，
-//   而一条请求带了显式标记就不再走隐式缓存，所以它们保持隐式缓存、不加标记。
-// - Anthropic 兼容端点：`cache_control` 只能放在 system 与消息内容上，不放在工具定义上。
+//   TTL 只能整条请求一个；其它 Qwen 模型一加显式标记就不再走隐式缓存，而 tool 消息能不能标两份官方页说法不一
+//   （参数页说 content 只能是字符串，上下文缓存页的示例标了），所以它们保持隐式缓存、不加标记。
+// - Anthropic 兼容端点：`cache_control` 放在 system 与消息内容上；工具定义上的标记会被忽略，不放。
 // 真实命中率没有密钥，未验证。
 
 type Body = Record<string, unknown> & { messages: Array<Record<string, unknown>> };
@@ -109,7 +109,7 @@ describe("Qwen4 on the Chat Completions endpoint", () => {
     expect(bodies).toHaveLength(2);
     for (const body of bodies) {
       expect(body.prompt_cache_options).toEqual({ mode: "implicit" });
-      // 文档不允许标在 tool 消息上；自动断点已经覆盖，所以不再手动标
+      // 自动断点已经覆盖输入末尾，手动断点只会多占名额
       expect(JSON.stringify(body)).not.toContain("cache_control");
       expect(JSON.stringify(body)).not.toContain("prompt_cache_breakpoint");
     }
@@ -163,7 +163,7 @@ describe("Qwen4 on the Chat Completions endpoint", () => {
           cached_tokens: 1200,
           cache_write_tokens: 700,
           cache_creation_input_tokens: 700,
-          cache_creation: { ephemeral_5m_input_tokens: 700, cache_creation_input_tokens: 700 },
+          cache_creation: { ephemeral_5m_input_tokens: 700, ephemeral_1h_input_tokens: 0 },
         },
       };
       const { first, bodies } = await agentTurns({ provider: "qwen", model: "qwen4-max" }, usage, stream);
@@ -178,11 +178,17 @@ describe("Qwen4 on the Chat Completions endpoint", () => {
     },
   );
 
-  it("decodes the cache write when only the nested form is present", async () => {
+  it("decodes the cache write when only cache_creation_input_tokens is present", async () => {
+    // 参数页通用（非 Qwen4）的写法：没有 cache_write_tokens
     const usage = {
       prompt_tokens: 1500,
       completion_tokens: 10,
-      prompt_tokens_details: { cached_tokens: 0, cache_creation: { cache_creation_input_tokens: 1100 } },
+      prompt_tokens_details: {
+        cached_tokens: 0,
+        cache_creation_input_tokens: 1100,
+        cache_creation: { ephemeral_5m_input_tokens: 1100 },
+        cache_type: "ephemeral",
+      },
     };
     const { first } = await agentTurns({ provider: "qwen", model: "qwen3.7-max" }, usage);
     expect(first.usage?.cacheCreationTokens).toBe(1100);
