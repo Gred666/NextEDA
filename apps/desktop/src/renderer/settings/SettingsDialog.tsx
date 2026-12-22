@@ -4,6 +4,7 @@ import {
   type CustomWireApi,
   EFFORTS,
   type Effort,
+  KEY_PAGES,
   type ModelChoice,
   PROVIDER_IDS,
   PROVIDER_LABELS,
@@ -11,6 +12,7 @@ import {
   type Settings,
   type SettingsUpdate,
   type SettingsView,
+  switchProvider,
 } from "../../shared/settings";
 import styles from "./Settings.module.css";
 
@@ -250,7 +252,7 @@ function ModelFields({
           className={styles.control}
           aria-label={`${label}厂商`}
           value={value.provider}
-          onChange={(e) => onChange({ ...value, provider: e.target.value as ProviderId })}
+          onChange={(e) => onChange(switchProvider(value, e.target.value as ProviderId))}
         >
           {PROVIDER_IDS.map((id) => (
             <option key={id} value={id}>
@@ -305,7 +307,8 @@ function KeyRow({
   const saved = view.keys[id];
   const clearing = form.clear.includes(id);
   const name = id === "custom" ? "密钥" : PROVIDER_LABELS[id];
-  return (
+  const page = KEY_PAGES[id];
+  const row = (
     <div className={styles.keyRow}>
       <label className={`${styles.field} ${styles.grow}`}>
         <span className={styles.label}>{name}</span>
@@ -333,5 +336,18 @@ function KeyRow({
         </button>
       )}
     </div>
+  );
+  if (!page) return row;
+  return (
+    <>
+      {row}
+      <button
+        type="button"
+        className={styles.text}
+        onClick={() => void window.nexteda.openExternal(page.url)}
+      >
+        {page.label}
+      </button>
+    </>
   );
 }

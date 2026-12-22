@@ -41,8 +41,22 @@ describe("SettingsStore", () => {
   it("没有文件时是默认设置、没有密钥", async () => {
     const view = await new SettingsStore(dir, fakeCrypto()).view();
     expect(view.settings).toEqual(DEFAULT_SETTINGS);
-    expect(view.keys).toEqual({ anthropic: false, openai: false, gemini: false, custom: false });
-    expect(view.envKeys).toEqual({ anthropic: false, openai: false, gemini: false, custom: false });
+    expect(view.keys).toEqual({
+      anthropic: false,
+      openai: false,
+      gemini: false,
+      deepseek: false,
+      qwen: false,
+      custom: false,
+    });
+    expect(view.envKeys).toEqual({
+      anthropic: false,
+      openai: false,
+      gemini: false,
+      deepseek: false,
+      qwen: false,
+      custom: false,
+    });
     expect(view.encryption).toEqual({ available: true });
   });
 
@@ -51,7 +65,14 @@ describe("SettingsStore", () => {
       ANTHROPIC_API_KEY: "sk-from-env-0123",
       OPENAI_API_KEY: "   ",
     });
-    expect(view.envKeys).toEqual({ anthropic: true, openai: false, gemini: false, custom: false });
+    expect(view.envKeys).toEqual({
+      anthropic: true,
+      openai: false,
+      gemini: false,
+      deepseek: false,
+      qwen: false,
+      custom: false,
+    });
     expect(JSON.stringify(view)).not.toContain("sk-from-env-0123");
   });
 

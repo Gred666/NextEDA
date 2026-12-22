@@ -98,3 +98,16 @@ describe("workerLaunch", () => {
     expect(JSON.stringify(config)).not.toMatch(/sk-saved|sk-custom|old-from-shell/);
   });
 });
+
+it("DeepSeek 与通义千问的密钥进运行时预设读的环境变量，模型写法带厂商", () => {
+  const settings = {
+    lead: { provider: "deepseek" as const, model: "deepseek-flash", effort: "medium" as const },
+    reviewer: { provider: "qwen" as const, model: "qwen4-max", effort: "high" as const },
+  };
+  const { config, env } = workerLaunch({}, settings, { deepseek: "test-ds", qwen: "test-qw" });
+  expect(env.DEEPSEEK_API_KEY).toBe("test-ds");
+  expect(env.DASHSCOPE_API_KEY).toBe("test-qw");
+  expect(config.model).toBe("deepseek/deepseek-flash#medium");
+  expect(config.reviewer).toBe("qwen/qwen4-max#high");
+  expect(JSON.stringify(config)).not.toContain("test-ds");
+});

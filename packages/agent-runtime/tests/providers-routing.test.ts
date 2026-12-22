@@ -515,7 +515,7 @@ describe("ModelRouter role routing, multi-key rotation, and retryable vs termina
         id: "deepseek",
         name: "DeepSeek",
         wireApi: "openai-chat-completions",
-        baseUrl: "https://api.deepseek.com/v1",
+        baseUrl: "https://api.deepseek.com",
         apiKeys: ["key-1", "key-2"],
       },
       {
