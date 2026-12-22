@@ -56,7 +56,7 @@ const MAX_SAVED_OUTPUTS = 40;
 /** A typical handoff note at the default budgets, counted when choosing where to cut. */
 const HANDOFF_ALLOWANCE_TOKENS = 1_500;
 
-/** A phase summary is kept whole up to this size; the newest phases are kept, up to MAX_PHASES. */
+/** A phase summary is kept whole up to this size (scaled down with a small window); the newest MAX_PHASES are kept. */
 const PHASE_ITEM_MAX_CHARS = 3_000;
 const MAX_PHASES = 8;
 const SECTION_USER = "User requests";
@@ -215,6 +215,7 @@ interface HandoffBudget {
   maxErrors: number;
   outputItem: number;
   maxOutputs: number;
+  phaseItem: number;
   allowanceTokens: number;
 }
 
@@ -230,6 +231,7 @@ function handoffBudget(low: number): HandoffBudget {
     maxErrors: Math.max(1, Math.floor(MAX_OPEN_ERRORS * scale)),
     outputItem: chars(OUTPUT_ITEM_MAX_CHARS, 40),
     maxOutputs: Math.max(1, Math.floor(MAX_SAVED_OUTPUTS * scale)),
+    phaseItem: chars(PHASE_ITEM_MAX_CHARS, 120),
     allowanceTokens: Math.max(60, Math.floor(HANDOFF_ALLOWANCE_TOKENS * scale)),
   };
 }
@@ -384,7 +386,9 @@ function renderHandoff(state: HandoffState, budget: HandoffBudget): string {
     .slice(-budget.maxErrors)
     .map(([name, text]) => `${name}: ${text}`);
   const bySection: Record<string, string[]> = {
-    [SECTION_PHASES]: state.sections.get(SECTION_PHASES) ?? [],
+    [SECTION_PHASES]: trimByCount(state.sections.get(SECTION_PHASES) ?? [], MAX_PHASES).map((item) =>
+      clip(item, budget.phaseItem),
+    ),
     [SECTION_USER]: state.sections.get(SECTION_USER) ?? [],
     [SECTION_REPLIES]: state.sections.get(SECTION_REPLIES) ?? [],
     [SECTION_TOOLS]: toolLines,
@@ -470,26 +474,33 @@ export interface PhaseHandoffResult {
  * Close a phase (requirements frozen, schematic, layout, routing and DRC, release review): the whole
  * history goes into one handoff note and the next context starts from it alone. The note holds the usual
  * folded facts (original requests, conclusions, open errors, saved outputs) and a "Completed phases"
- * section with each phase's name and summary. Later folds read that section back as data and never trim
- * it by size, so a summary survives them whole (the newest MAX_PHASES phases are kept). A short line after
- * the note says that the earlier conversation is gone. The pinned design contract is in the system prompt
- * and is not touched.
+ * section with each phase's name and summary. The note is sized to the model's window like a fold's: each
+ * summary is clipped to the window's budget and the newest MAX_PHASES are kept. Later folds read the section
+ * back as data, so at the same window a summary comes through them unchanged. A short line after the note
+ * says that the earlier conversation is gone. The pinned design contract is in the system prompt and is not
+ * touched.
  */
 export function phaseHandoff(
   history: readonly NeutralMessage[],
   phase: string,
   summary: string,
+  options: CompactionOptions = {},
 ): PhaseHandoffResult {
   const previous = parseHandoff(history[0]);
   const rest = previous ? withoutHandoff(history[0] as NeutralMessage) : null;
   const folded = previous ? [...(rest ? [rest] : []), ...history.slice(1)] : [...history];
-  const budget = handoffBudget(DEFAULT_LOW_WATER_TOKENS);
+  // Same rule as a fold: a known window shrinks the note, so the next request fits that model.
+  const budget = handoffBudget(
+    positiveNumber(options.contextWindowTokens) === undefined
+      ? DEFAULT_LOW_WATER_TOKENS
+      : resolveWaterMarks(options).lowWaterTokens,
+  );
   const name = clip(phase.replace(/\s+/g, " ").trim(), 80);
   const state = foldInto(previous, folded, budget);
   const phases = state.sections.get(SECTION_PHASES) ?? [];
   const body = summary.trim();
-  phases.push(clip(body ? `${name}: ${body}` : name, PHASE_ITEM_MAX_CHARS));
-  state.sections.set(SECTION_PHASES, trimByCount(phases, MAX_PHASES));
+  phases.push(body ? `${name}: ${body}` : name);
+  state.sections.set(SECTION_PHASES, phases);
   const note = renderHandoff(state, budget);
   const line = `${PHASE_HANDOFF_MARKER} Phase "${name}" is complete. The conversation before this point is not in this context: the note above, the pinned design contract and the project files carry over.`;
   return {

@@ -285,7 +285,12 @@ export class LeadEngineerAgent {
     if (this.turnRunning) throw new Error("handoffPhase cannot run while a turn is running");
     if (phase.trim().length === 0) throw new Error("handoffPhase needs a phase name");
     const beforeTokens = estimateContextTokens("", [], this.history);
-    const handoff = phaseHandoff(this.history, phase, summary);
+    const handoff = phaseHandoff(
+      this.history,
+      phase,
+      summary,
+      withContextWindow(this.compaction ?? {}, this.router, this.profile.name, this.profile.model),
+    );
     this.history.length = 0;
     this.history.push(...handoff.history);
     const afterTokens = estimateContextTokens("", [], this.history);

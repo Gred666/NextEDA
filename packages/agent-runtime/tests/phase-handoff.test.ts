@@ -6,6 +6,7 @@ import {
   type AgentEvent,
   type AssistantMessage,
   compactHistory,
+  estimateContextTokens,
   HANDOFF_MARKER,
   JsonlSessionStore,
   LeadEngineerAgent,
@@ -15,6 +16,7 @@ import {
   PHASE_HANDOFF_MARKER,
   PolicyEngine,
   phaseHandoff,
+  resolveWaterMarks,
 } from "../src/index.js";
 
 // #314：在硬件里程碑上显式交接阶段，新上下文只带锚定文档与交接单。
@@ -120,6 +122,40 @@ describe("phaseHandoff", () => {
     expect(text).not.toContain("- phase 2: summary 2");
     expect(text).toContain("- phase 3: summary 3");
     expect(text).toContain("- phase 10: summary 10");
+  });
+});
+
+describe("phaseHandoff on a small context window", () => {
+  // 8K 窗口：高水位约 4.9K token。八段各 3000 字的中文阶段总结按默认预算有约 2.4 万 token，永远折不下去。
+  const window = 8_192;
+  const longSummary = (n: number) => `第${n}阶段：${"已核对网络与器件参数。".repeat(300)}`;
+
+  it("scales the note to the window, so the next request fits under the high mark", () => {
+    let history: NeutralMessage[] = [
+      { role: "user", blocks: [{ type: "text", text: "Board: ESP32-C3." }] },
+      reply("ok"),
+    ];
+    for (let n = 1; n <= 8; n++) {
+      history = phaseHandoff(history, `phase ${n}`, longSummary(n), { contextWindowTokens: window }).history;
+    }
+    const { highWaterTokens } = resolveWaterMarks({ contextWindowTokens: window });
+    expect(estimateContextTokens("", [], history)).toBeLessThan(highWaterTokens);
+    // 最新一段仍在，只是按窗口截短
+    expect(texts(history)).toContain("phase 8: 第8阶段");
+  });
+
+  it("is what the lead does when its model has a small window", () => {
+    const root = makeTempDir();
+    const lead = new LeadEngineerAgent({
+      projectRoot: root,
+      target,
+      transport: recording([]),
+      policy: new PolicyEngine(),
+      compaction: { contextWindowTokens: window },
+    });
+    for (let n = 1; n <= 8; n++) lead.handoffPhase(`phase ${n}`, longSummary(n));
+    const { highWaterTokens } = resolveWaterMarks({ contextWindowTokens: window });
+    expect(estimateContextTokens("", [], lead.getHistory())).toBeLessThan(highWaterTokens);
   });
 });
 
