@@ -1,0 +1,13 @@
+{
+  "note": "Resistor and capacitor values as printed on the real JLCEDA page render of 2026-12-22, by LCSC number. The page prints no value for C14663; 100 nF is its catalogue listing (https://jlcpcb.com/partdetail/C14663), matching the part name CC0603KRX7R9BB104.",
+  "values": {
+    "C23186": "5.1kΩ",
+    "C25804": "10kΩ",
+    "C21190": "1kΩ",
+    "C23162": "4.7kΩ",
+    "C19702": "10uF",
+    "C45783": "22uF",
+    "C15849": "1uF",
+    "C14663": "100nF"
+  }
+}

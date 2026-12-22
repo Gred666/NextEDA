@@ -173,6 +173,11 @@ export class HostSession {
     }
   }
 
+  /** Read a resource a tool result linked to (a file of its run folder). */
+  async readResource(uri) {
+    return (await this.#request('resources/read', { uri })).contents;
+  }
+
   /** Call a pinned plugin tool by its plugin id and tool name. */
   callPlugin(pluginId, tool, args) {
     return this.callTool(`${pluginSlug(pluginId)}__${tool}`, args);

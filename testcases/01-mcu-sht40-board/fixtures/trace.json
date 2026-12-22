@@ -1,10 +1,10 @@
 {
   "design": "fixtures/design.md",
   "rows": [
-    { "req": "REQ-01", "result": "pass", "evidence": [{ "source": "tool", "check": "c1-review-engine", "ref": "R048 CC 电阻" }] },
-    { "req": "REQ-02", "result": "pass", "evidence": [{ "source": "datasheet", "check": "c1-datasheet-ams1117", "ref": "AMS1117 p3 Current Limit min 900 mA" }] },
-    { "req": "REQ-03", "result": "pass", "evidence": [{ "source": "tool", "check": "c1-review-engine", "ref": "R002 控制脚浮空、R011 BOOT 浮空" }] },
-    { "req": "REQ-04", "result": "pass", "evidence": [{ "source": "tool", "check": "c1-review-engine", "ref": "R009 I2C 上拉" }] },
+    { "req": "REQ-01", "result": "pass", "evidence": [{ "source": "tool", "check": "c1-cc-resistors", "ref": "CC1、CC2 各一颗 5.1 kΩ" }, { "source": "tool", "check": "c1-review-host", "ref": "R048 CC 电阻" }] },
+    { "req": "REQ-02", "result": "pass", "evidence": [{ "source": "datasheet", "check": "c1-datasheet-ams1117", "ref": "AMS1117 p3 Current Limit min 900 mA" }, { "source": "tool", "check": "c1-parts", "ref": "图上是 C6186" }] },
+    { "req": "REQ-03", "result": "pass", "evidence": [{ "source": "tool", "check": "c1-review-host", "ref": "R002 控制脚浮空、R011 BOOT 浮空" }, { "source": "tool", "check": "c1-parts", "ref": "图上是 C2934560" }] },
+    { "req": "REQ-04", "result": "pass", "evidence": [{ "source": "tool", "check": "c1-review-host", "ref": "R009 I2C 上拉" }] },
     { "req": "REQ-05", "result": "pass", "evidence": [{ "source": "tool", "check": "c1-mfg", "ref": "mfg_cross_check status pass" }] },
     { "req": "REQ-06", "result": "unverified", "reason": "没有去耦距离规则（#305），数据不足不得标通过", "evidence": [] }
   ]

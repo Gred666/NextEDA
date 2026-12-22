@@ -32,7 +32,7 @@ test('each defect is reported', () => {
 });
 
 test('a pass must name a check of this run, and only stays a pass while that check passed', () => {
-  const runChecks = ['c1-review-engine', 'c1-datasheet-ams1117', 'c1-mfg'];
+  const runChecks = ['c1-cc-resistors', 'c1-review-host', 'c1-parts', 'c1-datasheet-ams1117', 'c1-mfg'];
   assert.deepEqual(traceProblems(ids, trace.rows, runChecks), []);
   const unnamed = clone();
   delete unnamed[0].evidence[0].check;
@@ -46,7 +46,7 @@ test('a pass must name a check of this run, and only stays a pass while that che
   const noPdf = traceResults(trace.rows, { ...all, 'c1-datasheet-ams1117': 'unverified' });
   assert.equal(noPdf[1].result, 'unverified');
   assert.match(noPdf[1].reason, /c1-datasheet-ams1117 unverified/);
-  const reviewFailed = traceResults(trace.rows, { ...all, 'c1-review-engine': 'fail' });
+  const reviewFailed = traceResults(trace.rows, { ...all, 'c1-review-host': 'fail' });
   assert.deepEqual(reviewFailed.filter(r => r.result === 'fail').map(r => r.req), ['REQ-01', 'REQ-03', 'REQ-04']);
   assert.equal(traceResults(trace.rows, {})[4].result, 'unverified'); // a check that did not run never backs a pass
 });
