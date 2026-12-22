@@ -26,6 +26,19 @@ describe("explainModelError", () => {
     );
   });
 
+  it("DeepSeek 与通义千问：余额、免费额度、密钥、限流各说各的", () => {
+    const say = (status: number, message: string, provider: string, code?: string) =>
+      explainModelError(Object.assign(http(status, message), { code }), provider, "m").message;
+    expect(say(402, "402 Insufficient Balance", "deepseek")).toContain("DeepSeek 的余额或额度不足");
+    // 百炼欠费、免费额度用完是 403 或 400，不能说成密钥填错
+    const arrears = "Access denied, please make sure your account is in good standing.";
+    expect(say(403, arrears, "qwen", "Arrearage")).toContain("通义千问 Qwen 的余额或额度不足");
+    expect(say(400, "400 Access denied", "qwen", "Arrearage")).toContain("余额或额度不足");
+    expect(say(403, "The free tier of the model has been exhausted.", "qwen")).toContain("余额或额度不足");
+    expect(say(401, "Incorrect API key provided.", "qwen", "invalid_api_key")).toContain("拒绝了这个密钥");
+    expect(say(429, "Allocated quota exceeded", "qwen", "insufficient_quota")).toContain("请求太频繁");
+  });
+
   it("普通 429 是请求太频繁", () => {
     expect(explainModelError(http(429, "rate limit"), "gemini", "m").message).toContain("请求太频繁");
   });

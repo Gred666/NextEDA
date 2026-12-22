@@ -449,6 +449,9 @@ export function encodeChatCompletionsRequest(
       },
     }));
   }
+  if (compat.reasoningEffortModels?.some((prefix) => input.target.model.startsWith(prefix))) {
+    request.reasoning_effort = input.target.effort;
+  }
   if (compat.extraBody) {
     Object.assign(request, compat.extraBody);
   }

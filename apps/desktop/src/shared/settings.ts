@@ -1,7 +1,7 @@
 // 用户设置：用哪家的模型、密钥怎么存（#250）。渲染进程只能读到「哪家已保存了密钥」，读不到密钥本身：
 // 密钥由主进程用 safeStorage 加密落盘，启动 Worker 时才解出来放进 Worker 的进程环境。
 
-export const PROVIDER_IDS = ["anthropic", "openai", "gemini", "custom"] as const;
+export const PROVIDER_IDS = ["anthropic", "openai", "gemini", "deepseek", "qwen", "custom"] as const;
 export type ProviderId = (typeof PROVIDER_IDS)[number];
 
 export const EFFORTS = ["low", "medium", "high"] as const;
@@ -12,6 +12,8 @@ export const PROVIDER_LABELS: Record<ProviderId, string> = {
   anthropic: "Anthropic（Claude）",
   openai: "OpenAI",
   gemini: "Google Gemini",
+  deepseek: "DeepSeek",
+  qwen: "通义千问 Qwen",
   custom: "自定义兼容端点",
 };
 
@@ -20,8 +22,35 @@ export const KEY_ENV: Record<ProviderId, string> = {
   anthropic: "ANTHROPIC_API_KEY",
   openai: "OPENAI_API_KEY",
   gemini: "GEMINI_API_KEY",
+  deepseek: "DEEPSEEK_API_KEY",
+  qwen: "DASHSCOPE_API_KEY",
   custom: "NEXTEDA_CUSTOM_API_KEY",
 };
+
+/**
+ * 各家默认的模型名（2026-12-22 按官方文档核对）：deepseek-flash 支持看图（deepseek-v4-pro 不支持，审图渲染图会发给模型），
+ * qwen4-max 是百炼「选择模型」页给复杂推理与编程的推荐。没写的厂商由用户自己填。
+ */
+export const DEFAULT_MODELS: Partial<Record<ProviderId, string>> = {
+  anthropic: "claude-sonnet-5-5",
+  deepseek: "deepseek-flash",
+  qwen: "qwen4-max",
+};
+
+/** 去哪里拿密钥（官方页面）；百炼的密钥分地域，内置端点是北京的 */
+export const KEY_PAGES: Partial<Record<ProviderId, { url: string; label: string }>> = {
+  deepseek: { url: "https://platform.deepseek.com/api_keys", label: "到 DeepSeek 开放平台拿密钥" },
+  qwen: {
+    url: "https://bailian.console.aliyun.com/cn-beijing/model/settings/api-key",
+    label: "到阿里云百炼（华北 2 北京）拿密钥",
+  },
+};
+
+/** 换厂商：模型名还是空的或原厂商的默认值就换成新厂商的默认值（没有就清空），用户手改过的保留 */
+export function switchProvider(choice: ModelChoice, provider: ProviderId): ModelChoice {
+  const untouched = choice.model.trim() === "" || choice.model === DEFAULT_MODELS[choice.provider];
+  return { ...choice, provider, model: untouched ? (DEFAULT_MODELS[provider] ?? "") : choice.model };
+}
 
 export interface ModelChoice {
   provider: ProviderId;

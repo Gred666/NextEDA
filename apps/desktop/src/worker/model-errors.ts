@@ -23,9 +23,13 @@ export function explainModelError(err: unknown, provider: string, model: string)
   });
 
   if (/Missing API key/i.test(original)) return settings(`还没有设置 ${vendor} 的密钥。`);
-  // 额度和余额在不同厂商分别是 402、429 或 400 加文字，先看文字
+  // 额度和余额在不同厂商分别是 402、429、403 或 400 加文字，先看文字和错误码。
+  // 百炼欠费是 Arrearage、免费额度用完是 AllocationQuota.FreeTierOnly（help.aliyun.com/zh/model-studio/error-code）
+  const code = (err as { code?: unknown } | null)?.code;
+  const overdue = /arrearage|in good standing|free.?tier/i.test(`${String(code)} ${original}`);
   if (
     status === 402 ||
+    overdue ||
     /insufficient|credit balance|billing|exceeded your current quota|余额|欠费/i.test(original)
   ) {
     return settings(`${vendor} 的余额或额度不足。去它的控制台充值，或在设置里换一个密钥。`);

@@ -29,9 +29,15 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
     id: "deepseek",
     name: "DeepSeek",
     wireApi: "openai-chat-completions",
-    baseUrl: "https://api.deepseek.com/v1",
+    // https://api-docs.deepseek.com/ (base URL) and /guides/thinking_mode: thinking is on by default,
+    // `reasoning_effort` accepts low/high/max and the server maps medium to high.
+    baseUrl: "https://api.deepseek.com",
     apiKeys: ["$DEEPSEEK_API_KEY"],
-    compat: { reasoningField: "reasoning_content", replayReasoning: true },
+    compat: {
+      reasoningField: "reasoning_content",
+      replayReasoning: true,
+      reasoningEffortModels: ["deepseek-"],
+    },
   },
   {
     id: "deepseek-anthropic",
@@ -49,6 +55,9 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
     compat: {
       reasoningField: "reasoning_content",
       replayReasoning: true,
+      // Documented for Qwen3.8 and Qwen4 only (help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions);
+      // medium is medium on 3.8 and high on 4-max, high is xhigh on 3.8.
+      reasoningEffortModels: ["qwen3.8-", "qwen4-"],
       extraBody: { enable_thinking: true },
     },
   },

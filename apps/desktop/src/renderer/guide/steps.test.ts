@@ -4,7 +4,14 @@ import type { SettingsView } from "../../shared/settings";
 import { DEFAULT_SETTINGS } from "../../shared/settings";
 import { EDA_DOWNLOAD_URL, type GuideInput, guideSteps } from "./steps";
 
-const noKeys = { anthropic: false, openai: false, gemini: false, custom: false };
+const noKeys = {
+  anthropic: false,
+  openai: false,
+  gemini: false,
+  deepseek: false,
+  qwen: false,
+  custom: false,
+};
 const view = (over: Partial<SettingsView> = {}): SettingsView => ({
   settings: DEFAULT_SETTINGS,
   keys: noKeys,
@@ -26,6 +33,19 @@ const eda = (status: EdaStatus, over: Partial<GuideInput> = {}) =>
 const edaStep = (steps: ReturnType<typeof guideSteps>) => steps.find((s) => s.id === "eda");
 
 describe("第一次使用的指引", () => {
+  it("主程是 DeepSeek 或通义千问时，指引说的是那一家", () => {
+    for (const [provider, name] of [
+      ["deepseek", "DeepSeek"],
+      ["qwen", "通义千问 Qwen"],
+    ] as const) {
+      const settings = { lead: { provider, model: "m", effort: "medium" as const } };
+      expect(guideSteps(input({ settings: view({ settings }) }))[0]?.text).toContain(`还没有 ${name} 的密钥`);
+      expect(
+        guideSteps(input({ settings: view({ settings, keys: { ...noKeys, [provider]: true } }) })),
+      ).toEqual([]);
+    }
+  });
+
   it("三步都没事：不显示", () => {
     expect(guideSteps(input())).toEqual([]);
   });

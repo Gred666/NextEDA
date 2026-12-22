@@ -31,6 +31,11 @@ export interface ChatCompletionsCompat {
   reasoningField?: "reasoning_content" | "reasoning";
   /** Echo same-provider reasoning text back on multi-turn tool-call loops. Defaults to true. */
   replayReasoning?: boolean;
+  /**
+   * Model-name prefixes that take the standard top-level `reasoning_effort` field. Other models get
+   * no effort field: endpoints only document it for the families listed here.
+   */
+  reasoningEffortModels?: string[];
   /** Optional provider-specific body fields (e.g. `{ enable_thinking: true }` for DashScope Qwen). */
   extraBody?: Record<string, unknown>;
   /** Token limit key expected by the endpoint. Defaults to "max_tokens". */
