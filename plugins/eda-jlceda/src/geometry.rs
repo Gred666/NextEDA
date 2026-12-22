@@ -1026,6 +1026,17 @@ mod tests {
         );
         assert_eq!(pcb["keepouts"][0]["layer"], "MULTI");
         assert_eq!(pcb["incomplete"], json!([]));
+        // What `jlceda_apply_pcb` can remove one by one.
+        let ids = |list: &str| -> std::collections::BTreeSet<_> {
+            let rows = pcb[list].as_array().unwrap().iter();
+            rows.map(|row| row["id"].as_str().unwrap()).collect()
+        };
+        assert_eq!(ids("traces"), ["t1", "t2"].into());
+        assert_eq!(ids("planes"), ["f", "p"].into());
+        assert_eq!(
+            (ids("vias"), ids("keepouts")),
+            (["v1"].into(), ["r"].into())
+        );
     }
 
     #[test]

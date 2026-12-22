@@ -74,6 +74,7 @@ const GATED_MCP_TOOLS: Record<string, SideEffectCategory> = {
   workspace_reclaim_from_user: "native_eda_write",
   jlceda_apply_changes: "native_eda_write",
   jlceda_apply_schematic: "native_eda_write",
+  jlceda_apply_pcb: "native_eda_write",
   eda_apply_changes: "native_eda_write",
   eda_write_back: "native_eda_write",
   upload_artifact: "external_network_upload",

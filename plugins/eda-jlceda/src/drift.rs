@@ -379,13 +379,16 @@ mod tests {
         assert!(catalog_only.is_breaking());
         assert_eq!(degraded(&catalog_only), Capability::ALL);
 
-        // `importChanges` is called only by edit.js.
+        // `importChanges` is called by edit.js and layout_edit.js.
         let mut changed = clean.clone();
         changed
             .changed_signatures
             .insert("PCB_Document.importChanges".into());
         assert!(changed.is_breaking());
-        assert_eq!(degraded(&changed), [Capability::SchematicWrite]);
+        assert_eq!(
+            degraded(&changed),
+            [Capability::SchematicWrite, Capability::PcbLayout]
+        );
         assert_eq!(
             changed.state_of(Capability::SchematicWrite),
             CapabilityState::Degraded {

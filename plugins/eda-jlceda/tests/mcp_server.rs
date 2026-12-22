@@ -161,6 +161,8 @@ fn jlceda_mcp_stdio_lists_tools_and_computes_semantic_diff() -> Result<()> {
         "jlceda_search_parts",
         "jlceda_plan_schematic",
         "jlceda_apply_schematic",
+        "jlceda_read_ratlines",
+        "jlceda_apply_pcb",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
@@ -179,6 +181,9 @@ fn jlceda_mcp_stdio_lists_tools_and_computes_semantic_diff() -> Result<()> {
         assert!(properties.remove(option).is_some(), "{option}");
     }
     assert_eq!(shared, plan["inputSchema"]);
+    let (ratlines, layout) = (tool("jlceda_read_ratlines")?, tool("jlceda_apply_pcb")?);
+    assert_eq!(ratlines["annotations"]["readOnlyHint"], true);
+    assert_eq!(layout["annotations"]["destructiveHint"], true);
     // The editor asks the online catalog; nothing is written.
     let search_tool = tools
         .iter()
@@ -966,7 +971,7 @@ fn a_degraded_capability_refuses_its_tools_before_opening_the_project() -> Resul
     let place = json!([{"kind":"Place","designator":"R1",
         "part":{"supplier_refs":[{"supplier":"LCSC","part":"C25804"}]}}]);
 
-    // importChanges is called only by edit.js, getStackup only by check.js.
+    // importChanges is called by edit.js and layout_edit.js, getStackup only by check.js.
     mock.answer_with(|baseline| {
         let signatures = &mut baseline["signatures"];
         signatures["PCB_Document.importChanges"]["params"][1]["required"] = true.into();
@@ -1017,7 +1022,7 @@ fn a_degraded_capability_refuses_its_tools_before_opening_the_project() -> Resul
     )?;
     assert_eq!(
         read["compatibility"]["degraded"],
-        json!(["check_design", "schematic_write"])
+        json!(["check_design", "schematic_write", "pcb_layout"])
     );
     assert_eq!(mock.count("invoke|read")?, 1);
     client.shutdown()?;
@@ -2084,6 +2089,224 @@ fn a_drifted_drawing_signature_turns_off_planning_and_drawing_only() -> Result<(
     for tool in ["jlceda_plan_schematic", "jlceda_apply_schematic"] {
         assert_refused(&mut client, &mock, tool, request.clone(), "schematic_draw")?;
     }
+    client.shutdown()?;
+    Ok(())
+}
+
+/// A board with R1 at (100, 100) and an edit that moves it: the request, and the board as it
+/// reads before and after.
+fn small_layout() -> (Value, Value, Value) {
+    let before = json!({
+        "design": {"parts": {"R1": {}}, "wires": {}, "nets": {"A": ["R1.1"]}, "vias": {}, "pcbNets": {"A": ["R1.1"]},
+            "placements": {"R1": {"id": "r", "x": 100, "y": 100, "rotation": 0, "layer": 1}}},
+        "geometry": {"copper": [{"id": 1, "plane": false}, {"id": 2, "plane": false}], "components": {}, "footprints": {},
+            "pads": [], "tracks": [], "fills": [], "pours": [], "poured": [], "regions": [], "vias": []},
+        "layout": {"classes": {}, "trackRules": {}, "spacingRules": {}, "pageParts": {"R1": true},
+            "ratlines": [{"net": "A"}], "drc": []}
+    });
+    let mut after = before.clone();
+    after["design"]["placements"]["R1"]["x"] = json!(150);
+    let request = json!({"parts": [{"designator": "R1", "x": 150, "y": 100}]});
+    (request, before, after)
+}
+
+fn new_short() -> Value {
+    json!([{"rule": "r", "error": "Safe Spacing", "layers": [1], "position": {"x": 1, "y": 2},
+        "ids": ["a", "b"], "types": ["Track", "Pad"], "distance": 0, "required": 0.6}])
+}
+
+#[test]
+fn a_layout_edit_is_verified_once_on_the_reopened_board() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = fixtures::MockCli::build(dir.path(), "4.1.123.e61f456f")?;
+    let manifest = mock_workcopy(dir.path(), "run-1")?;
+    let (mut request, before, mut after) = small_layout();
+    // Without rollbackOnDrcRegression a new violation is reported and the edit stays.
+    after["layout"]["drc"] = new_short();
+    after["layout"]["ratlines"] = json!([]);
+    mock.set_page(&json!({}), &before, &after)?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+    request["workcopyManifest"] = json!(manifest);
+
+    let done = tool_ok(&mut client, "jlceda_apply_pcb", request)?;
+    assert_eq!(done["status"], "verified", "{done}");
+    let moved = &done["semanticDiff"]["placementsModified"];
+    assert_eq!(moved.as_array().map(Vec::len), Some(1), "{done}");
+    assert_eq!(done["drcViolations"], json!({"before": 0, "after": 1}));
+    assert_eq!(done["newViolations"][0]["position"], json!([1.0, 2.0]));
+    assert_eq!(done["unrouted"], json!({"connections": 0, "nets": {}}));
+    // Read, edit and readback each in a session of their own, the edit exactly once.
+    let events = mock.events()?;
+    let sessions: Vec<&str> = events
+        .iter()
+        .filter_map(|e| e.strip_prefix("arrange|").or(e.strip_prefix("layout|")))
+        .collect();
+    let distinct: std::collections::BTreeSet<_> = sessions.iter().collect();
+    assert_eq!((sessions.len(), distinct.len()), (3, 3), "{events:?}");
+    assert_eq!(mock.count("invoke|arrange")?, 1);
+    assert_eq!(mock.open_sessions()?, Vec::<String>::new());
+    client.shutdown()?;
+    Ok(())
+}
+
+/// Whatever goes wrong after the first change, the copy ends up byte for byte as it was, or the
+/// answer says that this could not be confirmed.
+#[test]
+fn a_layout_edit_that_is_wrong_or_worse_is_taken_back() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = fixtures::MockCli::build(dir.path(), "4.1.123.e61f456f")?;
+    let manifest = mock_workcopy(dir.path(), "run-1")?;
+    let work = Path::new(&manifest)
+        .parent()
+        .context("workcopy")?
+        .to_owned();
+    std::fs::write(work.join("board.epcb2"), "original")?;
+    let original = tree_bytes(&work)?;
+    let (mut request, before, after) = small_layout();
+    request["workcopyManifest"] = json!(manifest);
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+    let mut lay_out = |request: &Value, after: &Value, mode: &str| -> Result<(Value, usize)> {
+        mock.set_page(&json!({}), &before, after)?;
+        mock.set_mode(mode)?;
+        mock.clear_log()?;
+        let resp = client.request(
+            "tools/call",
+            json!({ "name": "jlceda_apply_pcb", "arguments": request }),
+        )?;
+        assert_eq!(resp["result"]["isError"], true, "{resp}");
+        let result = resp["result"]["structuredContent"].clone();
+        Ok((result, mock.count("invoke|arrange")?))
+    };
+    let detail = |result: &Value| result["detail"].as_str().unwrap_or_default().to_owned();
+
+    let mut wrong = request.clone();
+    wrong["parts"][0]["designator"] = json!("R2");
+    let (refused, writes) = lay_out(&wrong, &after, "")?;
+    assert_eq!((&refused["status"], writes), (&json!("failed"), 0));
+    assert!(
+        detail(&refused).contains("R2: not on this board"),
+        "{refused}"
+    );
+    assert_eq!(tree_bytes(&work)?, original);
+
+    let mut worse = after.clone();
+    worse["layout"]["drc"] = new_short();
+    let mut guarded = request.clone();
+    guarded["rollbackOnDrcRegression"] = json!(true);
+    let (back, writes) = lay_out(&guarded, &worse, "")?;
+    assert_eq!(
+        (&back["status"], writes),
+        (&json!("rolled_back"), 1),
+        "{back}"
+    );
+    assert_eq!(back["doNotReplay"], false, "{back}");
+    assert_eq!(back["newViolations"][0]["error"], "Safe Spacing", "{back}");
+    assert_eq!(tree_bytes(&work)?, original);
+
+    // The saved board is not what was asked for; the reply was lost; the editor refused.
+    let mut elsewhere = after.clone();
+    elsewhere["design"]["placements"]["R1"]["x"] = json!(151);
+    for (after, mode, says) in [
+        (&elsewhere, "", "R1 is at"),
+        (&after, "lose_layout_reply", "EXECUTION_TIMEOUT"),
+        (&after, "fail_arrange", "EXECUTION_ERROR"),
+    ] {
+        let (failed, writes) = lay_out(&request, after, mode)?;
+        assert_eq!(
+            (&failed["status"], writes),
+            (&json!("failed"), 1),
+            "{failed}"
+        );
+        assert_eq!(failed["doNotReplay"], false, "{failed}");
+        let text = detail(&failed);
+        assert!(
+            text.contains("nothing was changed") && text.contains(says),
+            "{text}"
+        );
+        assert_eq!(tree_bytes(&work)?, original, "{mode}");
+    }
+
+    // The files are back, but the board does not read as before.
+    let (unknown, writes) = lay_out(&guarded, &worse, "remember_edit")?;
+    assert_eq!((&unknown["status"], writes), (&json!("unknown_outcome"), 1));
+    assert_eq!(unknown["doNotReplay"], true, "{unknown}");
+    assert!(detail(&unknown).contains("reads differently"), "{unknown}");
+    assert!(detail(&unknown).contains("made the DRC worse"), "{unknown}");
+    // The editing session cannot be closed, so its files are left alone.
+    let (unknown, _) = lay_out(&request, &after, "stuck_after_edit")?;
+    assert_eq!(unknown["status"], "unknown_outcome", "{unknown}");
+    assert_ne!(tree_bytes(&work)?, original);
+    mock.set_mode("")?;
+    client.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn ratlines_are_counted_in_full_and_listed_up_to_a_limit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = fixtures::MockCli::build(dir.path(), "4.1.123.e61f456f")?;
+    let manifest = mock_workcopy(dir.path(), "run-1")?;
+    mock.set_page(&json!({}), &json!({}), &json!({}))?;
+    let line = |net: &str| json!({"net": net, "start": {"x": 0, "y": 0}, "end": {"x": 9, "y": 0}, "length": 9, "from": "R1.1", "to": null});
+    let lines: Vec<Value> = (0..230)
+        .map(|i| line(if i < 3 { "SDA" } else { "GND" }))
+        .collect();
+    std::fs::write(
+        mock.file("page")?.join("ratlines.json"),
+        json!(lines).to_string(),
+    )?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+    let address = json!({ "workcopyManifest": manifest });
+    let left = tool_ok(&mut client, "jlceda_read_ratlines", address)?;
+    assert_eq!(left["connections"], 230, "{left}");
+    assert_eq!(left["nets"], json!({"GND": 227, "SDA": 3}));
+    assert_eq!(left["ratlines"].as_array().map(Vec::len), Some(200));
+    assert_eq!(left["ratlines"][0], line("SDA"));
+    client.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn a_drifted_layout_signature_turns_off_layout_only() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = fixtures::MockCli::build(dir.path(), "4.1.124.compat01")?;
+    mock.answer_with(|baseline| {
+        baseline["signatures"]["PCB_PrimitiveVia.create"]["isAsync"] = false.into();
+    })?;
+    let manifest = mock_workcopy(dir.path(), "run-1")?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+    let probe = tool_ok(&mut client, "jlceda_probe", json!({}))?;
+    for name in ["ratlines", "board_geometry", "schematic_draw"] {
+        assert_eq!(probe["capabilities"][name]["state"], "available", "{name}");
+    }
+    let (mut request, _, _) = small_layout();
+    request["workcopyManifest"] = json!(manifest);
+    assert_refused(
+        &mut client,
+        &mock,
+        "jlceda_apply_pcb",
+        request,
+        "pcb_layout",
+    )?;
+    client.shutdown()?;
+
+    mock.answer_with(|baseline| {
+        baseline["signatures"]["PCB_Document.getRatlines"]["isAsync"] = false.into();
+    })?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+    let address = json!({ "workcopyManifest": manifest });
+    assert_refused(
+        &mut client,
+        &mock,
+        "jlceda_read_ratlines",
+        address,
+        "ratlines",
+    )?;
     client.shutdown()?;
     Ok(())
 }

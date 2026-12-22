@@ -20,14 +20,12 @@ const ITEM_TIME: Duration = Duration::from_millis(100);
 /// Importing 25 parts took 7-9 s, pouring two layers 1-3 s, a DRC 2-7 s.
 const READ_TIME: Duration = Duration::from_secs(60);
 
-pub(crate) enum Arranged {
-    Verified {
-        project: Project,
-        after: Board,
-        new_violations: Vec<Value>,
-    },
-    /// The edit made the DRC worse; the copy is as it was before the call.
-    RolledBack { new_violations: Vec<Value> },
+pub(crate) struct Arranged {
+    pub(crate) project: Project,
+    /// The board as saved. `None`: the edit made the DRC worse, so it was taken back and the
+    /// copy is as it was before the call.
+    pub(crate) after: Option<Board>,
+    pub(crate) new_violations: Vec<Value>,
 }
 
 impl Adapter {
@@ -96,9 +94,9 @@ impl Adapter {
             {
                 self.record(json!({"event":"verified","op":op}))
                     .map_err(uncertain)?;
-                return Ok(Arranged::Verified {
+                return Ok(Arranged {
                     project,
-                    after,
+                    after: Some(after),
                     new_violations,
                 });
             }
@@ -117,7 +115,11 @@ impl Adapter {
                 self.record(json!({"event":"rolledBack","op":op,"reason":reason}))
             });
         match (written, restored) {
-            (Ok(new_violations), Ok(())) => Ok(Arranged::RolledBack { new_violations }),
+            (Ok(new_violations), Ok(())) => Ok(Arranged {
+                project,
+                after: None,
+                new_violations,
+            }),
             (Err(error), Ok(())) => Err(refused(
                 error.context("nothing was changed: the copy's files were put back"),
             )),
@@ -141,7 +143,7 @@ impl Adapter {
     ) -> Result<(Board, Vec<Value>)> {
         // `READ_TIME` covers the import, the pour and the save on top of the single items.
         let time = READ_TIME + budget(ITEM_TIME, plan.items());
-        self.action(project, "layoutEdit", LAYOUT_EDIT_JS, args, time)?;
+        self.action(project, "arrange", LAYOUT_EDIT_JS, args, time)?;
         project.refreshed(self)?;
         let after = self.read_layout(project)?;
         let differences = plan.differences(before, &after)?;

@@ -165,12 +165,15 @@ fn a_misbehaving_mcp_server_falls_back_to_one_process_per_query() -> Result<()> 
 fn drift_outside_the_core_degrades_only_that_capability() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mock = MockCli::build(dir.path(), "4.1.124.compat01")?;
-    // Only edit.js calls importChanges.
+    // edit.js and layout_edit.js call importChanges.
     mock.answer_with(|baseline| {
         baseline["signatures"]["PCB_Document.importChanges"]["params"][1]["required"] = true.into();
     })?;
     let adapter = Adapter::connect(&dir.path().join("edit"), Some(&mock.exe))?;
-    assert_eq!(degraded(&adapter), [Capability::SchematicWrite]);
+    assert_eq!(
+        degraded(&adapter),
+        [Capability::SchematicWrite, Capability::PcbLayout]
+    );
     assert_eq!(
         adapter.capabilities()[&Capability::SchematicWrite],
         CapabilityState::Degraded {
@@ -202,7 +205,7 @@ fn degraded_entry_points_refuse_before_any_editor_call() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
     let mock = MockCli::build(&root, "4.1.124.compat01")?;
-    // One method only each capability's script calls; the core scripts are untouched.
+    // Methods the capabilities' own scripts call, importChanges in two; the core is untouched.
     mock.answer_with(|baseline| {
         for key in [
             "DMT_Project.createProject",
@@ -215,7 +218,7 @@ fn degraded_entry_points_refuse_before_any_editor_call() -> Result<()> {
         }
     })?;
     let mut adapter = Adapter::connect(&root.join("state"), Some(&mock.exe))?;
-    assert_eq!(degraded(&adapter).len(), 5);
+    assert_eq!(degraded(&adapter).len(), 6);
     let project = adapter.open_workcopy(&fixtures::workcopy(&root, "board_wc")?, None)?;
     let out = root.join("out");
     let change: Change =

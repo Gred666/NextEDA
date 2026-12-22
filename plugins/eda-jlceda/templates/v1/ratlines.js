@@ -7,8 +7,9 @@ while (more) {
   const page = await eda.pcb_Document.getRatlines({limit:200, ...(net ? {net} : {}), ...(cursor ? {cursor} : {})});
   check(Array.isArray(page?.items) && typeof page.hasMore === "boolean", "unreadable ratlines");
   for (const {net, startId, endId, start, end, length} of page.items) {
-    check(net && startId && endId && Number.isFinite(length), "incomplete ratline");
-    ratlines.push({net, startId, endId, start, end, length});
+    check(net && startId && endId && start && end, "incomplete ratline");
+    const at = ({x, y}) => ({x:roundPcbValue(x), y:roundPcbValue(y)});
+    ratlines.push({net, startId, endId, start:at(start), end:at(end), length:roundPcbValue(length)});
   }
   more = page.hasMore;
   check(!more || (page.nextCursor && page.nextCursor !== cursor), "ratline list does not advance");

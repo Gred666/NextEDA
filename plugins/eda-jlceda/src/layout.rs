@@ -363,15 +363,16 @@ impl Board {
                 *old = None;
                 continue;
             }
-            // The editor gives these two in units of 10 mil, positions in mil.
-            let mil = |v: Option<f64>| v.map(|v| (v * 1e4).round() / 1e3);
+            // The editor gives the two distances in units of 10 mil, positions in mil.
+            let round = |v: f64| (v * 1e3).round() / 1e3;
+            let mil = |v: Option<f64>| v.map(|v| round(v * 10.0));
             new.push(json!({
                 "rule": violation.rule,
                 "error": violation.error,
                 "layers": violation.layers.iter()
                     .map(|id| layers.name(*id).unwrap_or_else(|_| id.to_string()))
                     .collect::<Vec<_>>(),
-                "position": violation.position.map(|p| [p.x, p.y]),
+                "position": violation.position.map(|p| [round(p.x), round(p.y)]),
                 "objects": objects,
                 "ids": violation.ids,
                 "distanceMil": mil(violation.distance),
@@ -1170,7 +1171,14 @@ fn removals<'a>(
             format!("remove: no track, via, pour, fill or keepout has the id {id:?}")
         });
     }
-    let nets = board.names("pcbNets");
+    // Copper can be left on a net the schematic no longer has.
+    let mut nets = board.names("pcbNets");
+    let tracks = shapes.tracks.iter().map(|t| &t.net);
+    nets.extend(
+        tracks
+            .chain(shapes.vias.iter().map(|v| &v.net))
+            .filter_map(|net| net.as_deref()),
+    );
     for net in &remove.nets {
         check.net("remove", &nets, net);
     }
@@ -1342,5 +1350,507 @@ impl Board {
             !cells.is_empty() && cells.iter().all(|cell| *cell >= mm(clearance) - SAME_MM)
         });
         widths && clearance
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// R1 and C1 joined by one track, with a via, a pour, a keepout and a net class.
+    fn state() -> Value {
+        let row = |x: i32, rotation: i32| json!({"id":"i", "x":x, "y":100, "rotation":rotation, "layer":1});
+        let nets = json!({"GND":["C1.2","R1.2"], "SIG":["C1.1","R1.1"]});
+        let pad = |id: &str, part: &str, number: &str, net: &str| {
+            json!({"id":id, "ref":part, "number":number, "net":net, "layer":1, "x":0, "y":0,
+                "rotation":0, "shape":["RECT",20,20,0], "hole":null, "offsetX":0, "offsetY":0, "plated":true})
+        };
+        let track = |width: f64| {
+            json!({"unit":"mm", "isSetDefault":width == 0.25,
+                "form":{"data":{"1":{"minValue":width, "defaultValue":width, "maxValue":2.54}}}})
+        };
+        let spacing = |gap: f64| {
+            json!({"unit":"mm", "isSetDefault":gap == 0.152,
+                "tables":{"1":{"content":[[gap], [gap, 0.3]]}}})
+        };
+        json!({
+            "design": {"parts":{"R1":{}, "C1":{}}, "wires":{}, "nets":nets, "vias":{}, "pcbNets":nets,
+                "placements":{"R1":row(100, 0), "C1":row(300, 90)}},
+            "geometry": {
+                "copper":[{"id":1,"plane":false}, {"id":2,"plane":false}], "components":{}, "footprints":{},
+                "pads":[pad("r1","R1","1","SIG"), pad("r2","R1","2","GND"), pad("c1","C1","1","SIG"), pad("c2","C1","2","GND")],
+                "tracks":[
+                    {"kind":"polyline","id":"edge","net":null,"layer":11,"width":10,"path":["R",0,500,1000,500,0,0]},
+                    {"kind":"line","id":"t1","net":"SIG","layer":1,"width":10,"path":[100,100,"L",300,100]}],
+                "fills":[], "poured":[{"pour":"p1","layer":2,"fills":[{"paths":[[0,0,"L",9,0,9,9,0,0]],"solid":true,"width":0}]}],
+                "pours":[{"id":"p1","net":"GND","layer":2,"name":"G","paths":[[0,0,"L",900,0,900,400,0,400,0,0]]}],
+                "regions":[{"id":"k1","layer":12,"rules":[7,5],"name":null,"paths":[[800,0,"L",900,0,900,100,800,0]]}],
+                "vias":[{"id":"v1","net":"GND","x":500,"y":200,"hole":12,"diameter":24,"blind":false}]},
+            "layout": {
+                "classes":{"HV":{"nets":["SIG"], "track":"HV", "spacing":"default", "uniform":true}},
+                "trackRules":{"base":track(0.25), "HV":track(0.5)}, "spacingRules":{"base":spacing(0.152)},
+                "pageParts":{"R1":true, "C1":true}, "ratlines":[{"net":"GND"}], "drc":[]}
+        })
+    }
+    fn board(state: &Value) -> Board {
+        Board::parse(state.clone()).unwrap()
+    }
+    fn plan(request: Value, state: &Value) -> Result<Plan> {
+        Plan::new(&serde_json::from_value(request)?, &board(state))
+    }
+    fn refusal(request: Value) -> String {
+        plan(request, &state()).err().unwrap().to_string()
+    }
+    fn differences(plan: &Plan, after: &Value) -> Vec<String> {
+        plan.differences(&board(&state()), &board(after)).unwrap()
+    }
+
+    /// Every kind of edit at once, and the board the editor should save for it.
+    fn full_edit() -> (Value, Value) {
+        let request = json!({
+            "layerCount": 4,
+            "outline": {"rect":[0, 0, 1200, 600]},
+            "remove": {"nets":["SIG"], "ids":["k1"]},
+            "netClasses": [{"name":"PWR", "nets":["GND"], "minTrackWidth":10, "trackWidth":20, "clearance":8}],
+            "parts": [{"designator":"C1", "x":400, "y":120, "rotation":-90, "side":"bottom"}],
+            "tracks": [{"net":"SIG", "layer":"TOP", "width":8, "path":[[100,100],[400,100],[400,120]]}],
+            "vias": [{"net":"SIG", "x":400, "y":100, "hole":12, "diameter":24}],
+            "pours": [{"net":"GND", "layer":"IN1", "path":[[0,0],[1200,0],[1200,600],[0,600]]}],
+            "keepouts": [{"layer":"MULTI", "path":[[1000,0],[1200,0],[1200,200]], "rules":["noWires","noPours"]}]
+        });
+        let mut after = state();
+        after["design"]["placements"]["C1"] =
+            json!({"id":"i", "x":400, "y":120.0001, "rotation":-90, "layer":2});
+        let shapes = &mut after["geometry"];
+        for id in [15, 16] {
+            shapes["copper"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":id, "plane":false}));
+        }
+        // The editor starts contours where it likes and splits a track where a via sits on it.
+        shapes["tracks"] = json!([
+            {"kind":"polyline","id":"e2","net":null,"layer":11,"width":10,"path":[1200,600,"L",1200,0,0,0,0,600,1200,600]},
+            {"kind":"line","id":"n1","net":"SIG","layer":1,"width":8,"path":[250,100,"L",100,100]},
+            {"kind":"line","id":"n2","net":"SIG","layer":1,"width":8,"path":[250,100,"L",400,100]},
+            {"kind":"line","id":"n3","net":"SIG","layer":1,"width":8,"path":[400,100,"L",400,120]}]);
+        let via =
+            json!({"id":"v2","net":"SIG","x":400,"y":100,"hole":12,"diameter":24,"blind":false});
+        shapes["vias"].as_array_mut().unwrap().push(via);
+        let pour = json!({"id":"p2","net":"GND","layer":15,"name":null,"paths":[[0,600,"L",1200,600,1200,0,0,0,0,600]]});
+        shapes["pours"].as_array_mut().unwrap().push(pour);
+        shapes["regions"] = json!([{"id":"k2","layer":12,"rules":[5,7],"name":null,"paths":[[1000,0,"L",1200,0,1200,200,1000,0]]}]);
+        let layout = &mut after["layout"];
+        layout["classes"]["PWR"] =
+            json!({"nets":["GND"], "track":"PWR", "spacing":"PWR", "uniform":true});
+        layout["trackRules"]["PWR"] = json!({"form":{"data":{"1":{"minValue":0.25399999999999995, "defaultValue":0.508, "maxValue":2.54}}}});
+        layout["spacingRules"]["PWR"] =
+            json!({"tables":{"1":{"content":[[0.2032], [0.2032, 0.3]]}}});
+        (request, after)
+    }
+
+    #[test]
+    fn a_plan_matches_the_board_it_makes_and_no_other() {
+        let (request, after) = full_edit();
+        let plan = plan(request, &state()).unwrap();
+        assert_eq!(differences(&plan, &after), Vec::<String>::new());
+        let script = plan.script();
+        assert_eq!(
+            script["outline"],
+            json!(["R", 0.0, 600.0, 1200.0, 600.0, 0, 0.0])
+        );
+        assert_eq!(
+            script["remove"],
+            json!({"line":["t1"], "polyline":["edge"], "region":["k1"]})
+        );
+        assert_eq!(
+            script["parts"],
+            json!([{"designator":"C1", "x":400.0, "y":120.0, "rotation":270.0, "layer":2}])
+        );
+        assert_eq!(
+            script["tracks"][1],
+            json!({"net":"SIG", "layer":1, "width":8.0, "from":[400.0,100.0], "to":[400.0,120.0]})
+        );
+        assert_eq!(
+            script["pours"][0]["path"],
+            json!([
+                0.0, 0.0, "L", 1200.0, 0.0, 1200.0, 600.0, 0.0, 600.0, 0.0, 0.0
+            ])
+        );
+        assert_eq!(script["keepouts"][0]["rules"], json!([5, 7]));
+        assert_eq!(script["netClasses"][0]["clearance"], json!(8.0 * 0.0254));
+        assert_eq!(plan.items(), 9);
+
+        type Spoil = fn(&mut Value);
+        let cases: [(&str, Spoil); 22] = [
+            ("3 copper layers instead of 4", |s| {
+                s["geometry"]["copper"].as_array_mut().unwrap().pop();
+            }),
+            ("schematic parts changed", |s| {
+                s["design"]["parts"]["R9"] = json!({})
+            }),
+            ("schematic netlist changed", |s| {
+                s["design"]["nets"]["SIG"] = json!(["R1.1"])
+            }),
+            ("PCB netlist is not", |s| {
+                s["design"]["pcbNets"]["SIG"] = json!(["R1.1"])
+            }),
+            ("missing part R1", |s| {
+                s["design"]["placements"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("R1");
+            }),
+            ("unexpected part H1", |s| {
+                s["design"]["placements"]["H1"] = json!({})
+            }),
+            ("R1 is at", |s| {
+                s["design"]["placements"]["R1"]["x"] = json!(100.1)
+            }),
+            ("C1 is at", |s| {
+                s["design"]["placements"]["C1"]["rotation"] = json!(90)
+            }),
+            ("C1 is at", |s| {
+                s["design"]["placements"]["C1"]["layer"] = json!(1)
+            }),
+            ("net class HV is", |s| {
+                s["layout"]["classes"]["HV"]["nets"] = json!([])
+            }),
+            ("net class PWR is", |s| {
+                s["layout"]["classes"]["PWR"]["uniform"] = json!(false)
+            }),
+            ("rules of net class PWR", |s| {
+                s["layout"]["trackRules"]["PWR"]["form"]["data"]["1"]["minValue"] = json!(0.2)
+            }),
+            ("rules of net class PWR", |s| {
+                s["layout"]["spacingRules"]["PWR"]["tables"]["1"]["content"][1][0] = json!(0.152)
+            }),
+            (
+                "missing track SIG 8 mil wide on layer 1 from (100.0, 100.0)",
+                |s| {
+                    s["geometry"]["tracks"].as_array_mut().unwrap().remove(1);
+                },
+            ),
+            ("missing track SIG", |s| {
+                s["geometry"]["tracks"][2]["width"] = json!(7)
+            }),
+            (
+                "unexpected track SIG 8 mil wide on layer 1 from (250.0, 100.0)",
+                |s| s["geometry"]["tracks"][2]["path"][3] = json!(420),
+            ),
+            ("missing board outline", |s| {
+                s["geometry"]["tracks"][0]["path"][0] = json!(1201)
+            }),
+            ("missing via SIG", |s| {
+                s["geometry"]["vias"][1]["net"] = json!("GND")
+            }),
+            ("unexpected via GND", |s| {
+                s["geometry"]["vias"][0]["hole"] = json!(13)
+            }),
+            ("missing pour GND on layer 15", |s| {
+                s["geometry"]["pours"][1]["layer"] = json!(16)
+            }),
+            ("missing pour GND on layer 2", |s| {
+                s["geometry"]["pours"].as_array_mut().unwrap().remove(0);
+            }),
+            ("missing keepout {5, 7}", |s| {
+                s["geometry"]["regions"][0]["rules"] = json!([5])
+            }),
+        ];
+        for (expected, spoil) in cases {
+            let mut other = after.clone();
+            spoil(&mut other);
+            let found = differences(&plan, &other);
+            assert!(
+                found.iter().any(|d| d.contains(expected)),
+                "{expected}: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wider_track_may_swallow_a_narrower_one_but_not_the_other_way_round() {
+        let edit = json!({"tracks":[
+            {"net":"SIG", "layer":"BOTTOM", "width":10, "path":[[0,0],[100,0]]},
+            {"net":"SIG", "layer":"BOTTOM", "width":20, "path":[[50,0],[200,0]]}]});
+        let plan = plan(edit, &state()).unwrap();
+        let line = |id: &str, width: i32, from: i32, to: i32| json!({"kind":"line", "id":id, "net":"SIG", "layer":2, "width":width, "path":[from,0,"L",to,0]});
+        for (pieces, good) in [
+            (vec![line("a", 10, 0, 50), line("b", 20, 50, 200)], true),
+            (vec![line("a", 10, 0, 100), line("b", 20, 100, 200)], false),
+            (vec![line("a", 20, 0, 200)], false),
+            (vec![line("a", 10, 0, 40), line("b", 20, 50, 200)], false),
+        ] {
+            let mut after = state();
+            after["geometry"]["tracks"]
+                .as_array_mut()
+                .unwrap()
+                .extend(pieces.clone());
+            assert_eq!(differences(&plan, &after).is_empty(), good, "{pieces:?}");
+        }
+    }
+
+    #[test]
+    fn one_refusal_lists_everything_wrong_with_a_request() {
+        let area = json!([[0, 0], [10, 0], [10, 10]]);
+        let text = refusal(json!({
+            "layerCount": 3,
+            "outline": {"rect":[0,0,100,50], "radius":30},
+            "remove": {"nets":["NOPE"], "ids":["zz"]},
+            "netClasses": [
+                {"name":"base", "nets":["GND"], "clearance":8},
+                {"name":"A B", "nets":["GND","SIG"], "minTrackWidth":9, "trackWidth":8}],
+            "parts": [{"designator":"R9", "x":0, "y":0}, {"designator":"R1", "x":1e9, "y":0}, {"designator":"R1", "x":0, "y":0}],
+        }));
+        for part in [
+            "nothing was written",
+            "layerCount: 3",
+            "radius does not fit",
+            "no net \"NOPE\"",
+            "has the id \"zz\"",
+            "netClasses base: this name",
+            "letters, digits",
+            "GND is listed twice",
+            "trackWidth is less",
+            "SIG is in the net class HV",
+            "parts R9: not on this board",
+            "R1: (1000000000, 0)",
+            "R1: listed twice",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        let text = refusal(json!({
+            "tracks": [
+                {"net":"X", "layer":"TOP", "width":0, "path":[[0,0],[0,0]]},
+                {"net":"GND", "layer":"IN1", "width":5, "path":[[0,0]]}],
+            "vias": [{"net":"GND", "x":500, "y":200, "hole":12, "diameter":12}],
+            "pours": [{"net":"GND", "layer":"TOP", "path":[[0,0],[10,0],[20,0]]}],
+            "keepouts": [{"layer":"MULTI", "path":area, "rules":["ownRules"]}, {"layer":"SILK", "path":area, "rules":[]}],
+        }));
+        for part in [
+            "tracks[0] X: the board has no net",
+            "width must be more than 0",
+            "the same",
+            "no copper layer \"IN1\"",
+            "at least 2 points",
+            "larger than the hole",
+            "a via at this position",
+            "encloses no area",
+            "unknown rule \"ownRules\"",
+            "no copper layer \"SILK\"",
+            "keepouts[1]: rules is empty",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        for (request, says) in [
+            (json!({}), "changes nothing"),
+            (json!({"parts":[]}), "changes nothing"),
+            (json!({"outline":{}}), "either rect or points"),
+            (
+                json!({"outline":{"points":area, "radius":5}}),
+                "radius goes with rect",
+            ),
+            (
+                json!({"outline":{"rect":[0,0,1,1], "points":area}}),
+                "either rect or points",
+            ),
+        ] {
+            assert!(refusal(request.clone()).contains(says), "{request}");
+        }
+        let typo = plan(
+            json!({"tracks":[{"net":"GND","layer":"TOP","width":5,"path":[[0,0],[1,1]],"wdith":1}]}),
+            &state(),
+        );
+        assert!(typo.is_err());
+    }
+
+    /// Creating a shape with a Bezier curve hangs the editor, so none may ever reach it.
+    #[test]
+    fn a_path_is_straight_lines_only_and_a_curve_is_refused_with_the_reason() {
+        let curve = json!([[0, 0], "C", [1, 1], [2, 2], [3, 0]]);
+        for request in [
+            json!({"tracks":[{"net":"GND","layer":"TOP","width":5,"path":curve}]}),
+            json!({"pours":[{"net":"GND","layer":"TOP","path":curve}]}),
+            json!({"keepouts":[{"layer":"TOP","path":curve,"rules":["noWires"]}]}),
+            json!({"outline":{"points":curve}}),
+        ] {
+            let text = refusal(request);
+            assert!(
+                text.contains("Bezier") && text.contains("hangs the editor"),
+                "{text}"
+            );
+        }
+        let text = refusal(
+            json!({"tracks":[{"net":"GND","layer":"TOP","width":5,"path":[[0,0],"ARC",[90,1,1]]}]}),
+        );
+        assert!(
+            text.contains("joined by straight lines, not \"ARC\""),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn an_edit_is_limited_to_what_one_call_can_finish() {
+        let path: Vec<_> = (0..=MAX_ITEMS).map(|i| json!([i, 0])).collect();
+        let edit = |path: &[Value]| json!({"tracks":[{"net":"GND", "layer":"TOP", "width":5, "path":path}]});
+        assert_eq!(plan(edit(&path), &state()).unwrap().items(), MAX_ITEMS);
+        let mut longer = path;
+        longer.push(json!([-1, 0]));
+        assert!(refusal(edit(&longer)).contains("more than 3000; split it"));
+    }
+
+    #[test]
+    fn an_update_from_the_schematic_brings_its_parts_and_nets() {
+        let mut before = state();
+        // R1 was taken out of the schematic, R2 and U1 are new; U1 is on another page and X1
+        // stays off the PCB. H1 is only on the PCB.
+        before["design"]["parts"] = json!({"C1":{}, "R2":{}, "X1":{}});
+        before["design"]["nets"] = json!({"NEW":["C1.1","U1.1"], "GND":["C1.2","R2.1"]});
+        before["layout"]["pageParts"] = json!({"C1":true, "R2":true, "X1":false});
+        before["design"]["placements"]["H1"] =
+            json!({"id":"h", "x":0, "y":0, "rotation":0, "layer":1});
+        let edit = json!({
+            "updateFromSchematic": true,
+            "parts": [{"designator":"R2", "x":50, "y":60}],
+            "tracks": [{"net":"NEW", "layer":"BOTTOM", "width":10, "path":[[0,0],[9,9]]}]
+        });
+        let plan = plan(edit, &before).unwrap();
+        let check = |after: &Value| plan.differences(&board(&before), &board(after)).unwrap();
+
+        let mut after = before.clone();
+        after["design"]["placements"] = json!({
+            "C1": before["design"]["placements"]["C1"], "H1": before["design"]["placements"]["H1"],
+            "R2": {"id":"r", "x":50, "y":60, "rotation":180, "layer":1},
+            "U1": {"id":"u", "x":2222, "y":-900, "rotation":0, "layer":1}});
+        after["design"]["pcbNets"] = json!({"NEW":["C1.1","U1.1"], "GND":["C1.2","H1.1","R2.1"]});
+        after["layout"]["classes"]["HV"]["nets"] = json!([]);
+        let track =
+            json!({"kind":"line","id":"n","net":"NEW","layer":2,"width":10,"path":[0,0,"L",9,9]});
+        after["geometry"]["tracks"]
+            .as_array_mut()
+            .unwrap()
+            .push(track);
+        assert_eq!(check(&after), Vec::<String>::new());
+
+        for (part, says) in [
+            ("U1", "missing part U1"),
+            ("R2", "missing part R2"),
+            ("H1", ""),
+        ] {
+            let mut other = after.clone();
+            other["design"]["placements"]
+                .as_object_mut()
+                .unwrap()
+                .remove(part);
+            let found = check(&other).join("; ");
+            assert_eq!(found, says, "{part}");
+        }
+        // The import answered `true` but did nothing.
+        assert!(!check(&before).is_empty());
+        let mut stray = after.clone();
+        stray["design"]["placements"]["X1"] = json!({});
+        assert_eq!(check(&stray), ["unexpected part X1"]);
+    }
+
+    #[test]
+    fn copper_on_a_net_the_schematic_dropped_can_still_be_removed_by_net() {
+        let mut old = state();
+        old["geometry"]["vias"][0]["net"] = json!("OLD");
+        let plan = plan(json!({"remove":{"nets":["OLD"]}}), &old).unwrap();
+        assert_eq!(plan.script()["remove"], json!({"via":["v1"]}));
+    }
+
+    #[test]
+    fn only_violations_the_edit_caused_are_new() {
+        let violation = |error: &str, ids: [&str; 2], kinds: [&str; 2], at: [f64; 2]| {
+            let id = |i: &str| if i.is_empty() { Value::Null } else { json!(i) };
+            json!({"rule":"r", "error":error, "layers":[1], "position":{"x":at[0],"y":at[1]},
+                "ids":[id(ids[0]), id(ids[1])], "types":kinds, "distance":0.0, "required":0.5984})
+        };
+        let pads = |at: [f64; 2]| violation("Safe Spacing", ["r1", "c2"], ["Pad", "Pad"], at);
+        let pour = |id: &str, at: [f64; 2]| {
+            violation("Safe Spacing", [id, "t1"], ["Copper Region", "Track"], at)
+        };
+        let board_wide = json!({"rule":"Import Changes", "error":"Netlist Error", "layers":[], "position":null,
+            "ids":[null,null], "types":[null,null], "distance":null, "required":null});
+        let with = |drc: Value| {
+            let mut state = state();
+            state["layout"]["drc"] = drc;
+            board(&state)
+        };
+        let before = with(json!([
+            pads([10.0, 10.0]),
+            pour("x1", [50.0, 50.0]),
+            board_wide
+        ]));
+        let new = |drc: Value| with(drc).new_violations(&before).unwrap();
+
+        // The part moved with its violation; the pour was made again under another ID.
+        let same = json!([pour("x2", [55.0, 50.0]), board_wide, pads([400.0, 10.0])]);
+        assert_eq!(new(same), Vec::<Value>::new());
+        assert_eq!(
+            new(json!([violation(
+                "No Connection",
+                ["r1", "c1"],
+                ["Pad", "Pad"],
+                [0.0, 0.0]
+            )])),
+            Vec::<Value>::new()
+        );
+
+        let found = new(json!([pour("x2", [90.0, 50.0]), pour("x3", [50.0, 50.0])]));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["position"], json!([90.0, 50.0]));
+        let found = new(json!([pads([10.0, 10.0]), pads([10.0, 10.0])]));
+        assert_eq!(
+            found,
+            [
+                json!({"rule":"r", "error":"Safe Spacing", "layers":["TOP"], "position":[10.0, 10.0],
+            "objects":["C1.2 (GND)", "R1.1 (SIG)"], "ids":["r1", "c2"], "distanceMil":0.0, "requiredMil":5.984})
+            ]
+        );
+        let via = violation(
+            "Safe Spacing",
+            ["v1", "t1"],
+            ["Via", "Track"],
+            [500.0, 200.0],
+        );
+        assert_eq!(
+            new(json!([via]))[0]["objects"],
+            json!(["track SIG", "via GND"])
+        );
+        assert_eq!(before.violations(), 3);
+    }
+
+    #[test]
+    fn a_restored_board_must_read_the_same_down_to_the_ids() {
+        let before = board(&state());
+        assert!(before.is_same_as(&board(&state())));
+        for path in [
+            "/design/placements/R1/id",
+            "/geometry/tracks/1/id",
+            "/geometry/poured/0/pour",
+            "/layout/classes/HV/track",
+            "/layout/trackRules/HV/unit",
+            "/layout/spacingRules/base/unit",
+        ] {
+            let mut other = state();
+            *other.pointer_mut(path).unwrap() = json!("other");
+            assert!(!before.is_same_as(&board(&other)), "{path}");
+        }
+        let mut other = state();
+        other["layout"]["ratlines"] = json!([]);
+        assert!(!before.is_same_as(&board(&other)));
+    }
+
+    #[test]
+    fn a_pour_without_copper_is_a_warning() {
+        let mut state = state();
+        assert_eq!(board(&state).warnings().unwrap(), Vec::<String>::new());
+        state["geometry"]["poured"] = json!([]);
+        assert_eq!(
+            board(&state).warnings().unwrap(),
+            ["the GND pour on BOTTOM has no copper"]
+        );
     }
 }

@@ -12,7 +12,6 @@
 //!   it before any edit and at the end of the call, or, if asked, when idle and at shutdown
 //!   (`warm`).
 
-use crate::arrange::Arranged;
 use crate::diff::compute_semantic_diff;
 use crate::output::Output;
 use crate::process::DriftCacheEntry;
@@ -688,35 +687,26 @@ impl JlcedaMcpServer {
                     "compatibility": compatibility_summary(cli.compatibility()),
                     "board": project.board(),
                 });
-                match cli.arrange(project, &before, &plan, rollback == Some(true))? {
-                    Arranged::RolledBack { new_violations } => {
-                        payload["status"] = json!("rolled_back");
-                        payload["doNotReplay"] = json!(false);
-                        payload["newViolations"] = json!(new_violations);
-                        payload["message"] = json!(
-                            "the edit caused new DRC violations; the copy was put back and read again as it was before this call"
-                        );
-                        Err(ErrorPayload(payload).into())
-                    }
-                    Arranged::Verified {
-                        project,
-                        after,
-                        new_violations,
-                    } => {
-                        payload["status"] = json!("verified");
-                        payload["semanticDiff"] =
-                            json!(compute_semantic_diff(before.design(), after.design()));
-                        payload["counts"] =
-                            json!({"before":before.counts(), "after":after.counts()});
-                        payload["drcViolations"] =
-                            json!({"before":before.violations(), "after":after.violations()});
-                        payload["newViolations"] = json!(new_violations);
-                        payload["unrouted"] = after.unrouted();
-                        payload["warnings"] = json!(after.warnings()?);
-                        visuals.render_after(&mut cli, &project, &mut payload);
-                        Ok(payload)
-                    }
-                }
+                let done = cli.arrange(project, &before, &plan, rollback == Some(true))?;
+                payload["newViolations"] = json!(done.new_violations);
+                let Some(after) = done.after else {
+                    payload["status"] = json!("rolled_back");
+                    payload["doNotReplay"] = json!(false);
+                    payload["message"] = json!(
+                        "the edit caused new DRC violations; the copy was put back and read again as it was before this call"
+                    );
+                    return Err(ErrorPayload(payload).into());
+                };
+                payload["status"] = json!("verified");
+                payload["semanticDiff"] =
+                    json!(compute_semantic_diff(before.design(), after.design()));
+                payload["counts"] = json!({"before":before.counts(), "after":after.counts()});
+                payload["drcViolations"] =
+                    json!({"before":before.violations(), "after":after.violations()});
+                payload["unrouted"] = after.unrouted();
+                payload["warnings"] = json!(after.warnings()?);
+                visuals.render_after(&mut cli, &done.project, &mut payload);
+                Ok(payload)
             }
             "jlceda_export_manufacturing" => {
                 reject_unknown_keys(&args, &["workcopyManifest", "board", "outputDir"])?;

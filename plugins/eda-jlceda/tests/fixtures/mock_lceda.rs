@@ -1,7 +1,7 @@
 // Stand-in for the official `lceda-pro` CLI, compiled by the tests with `rustc`.
 // Placeholders: __BUILD__ (CLI build), __RESP__ (doc answers as CLI envelopes, one file per argv),
 // __LOG__ (one line per process: `<argv0>|<action>`), __MODE__ (file with space-separated switches),
-// __PAGE__ (directory of the schematic page `inspect`, `resolve` and `draw` work on),
+// __PAGE__ (directory of what `inspect`, `resolve`, `draw`, `layout` and `ratlines` answer),
 // __SESSIONS__ (one editor session per line: `id\trenderId\torigin\tstatus\tpath`) and
 // __EVENTS__ (one line per invoke, open or close: `<action>|<session>`).
 use std::fs::{self, OpenOptions};
@@ -124,6 +124,12 @@ fn main() {
             "inspect"
         } else if code.contains("sch_SourcePrimitiveComponent.add") {
             "edit"
+        } else if code.contains("overwriteNetRules") {
+            "arrange"
+        } else if code.contains("pageParts") {
+            "layout"
+        } else if code.contains("getRatlines") {
+            "ratlines"
         } else if code.contains("getAllPinsByPrimitiveId") {
             "geometry"
         } else if code.contains("getGerberFile") {
@@ -173,7 +179,8 @@ fn main() {
             ok(&format!("[{}]", rows.join(",")));
         }
         ["session", "close", ..] => {
-            if mode.contains("fail_close") {
+            let edited = Path::new(r"__PAGE__").join("edited").exists();
+            if mode.contains("fail_close") || (edited && mode.contains("stuck_after_edit")) {
                 fail("EXECUTION_ERROR");
             }
             let id = flag("--session").unwrap_or_default();
@@ -232,6 +239,35 @@ fn main() {
                 }
             };
             ok(&fs::read_to_string(page.join(file)).unwrap());
+        }
+        // An edit changes one project file and adds another; what the board reads as follows from
+        // the files, so putting them back puts the board back.
+        ["invoke", ..] if action == "arrange" => {
+            let id = flag("--session").unwrap_or_default();
+            let manifest = sessions().iter().find(|r| r[0] == id).unwrap()[4].clone();
+            let dir = Path::new(&manifest).parent().unwrap().to_owned();
+            fs::write(dir.join("board.epcb2"), "edited").unwrap();
+            fs::create_dir_all(dir.join("new")).unwrap();
+            fs::write(dir.join("new/extra.txt"), "x").unwrap();
+            fs::write(Path::new(r"__PAGE__").join("edited"), "").unwrap();
+            if mode.contains("lose_layout_reply") {
+                fail("EXECUTION_TIMEOUT");
+            }
+            ok(r#"{"written":true}"#)
+        }
+        ["invoke", ..] if action == "layout" => {
+            let id = flag("--session").unwrap_or_default();
+            let manifest = sessions().iter().find(|r| r[0] == id).unwrap()[4].clone();
+            let page = Path::new(r"__PAGE__");
+            let file = Path::new(&manifest).parent().unwrap().join("board.epcb2");
+            let edited = fs::read_to_string(file).is_ok_and(|text| text == "edited")
+                || (mode.contains("remember_edit") && page.join("edited").exists());
+            let answer = if edited { "after.json" } else { "before.json" };
+            ok(&fs::read_to_string(page.join(answer)).unwrap());
+        }
+        ["invoke", ..] if action == "ratlines" => {
+            let lines = Path::new(r"__PAGE__").join("ratlines.json");
+            ok(&fs::read_to_string(lines).unwrap());
         }
         // A 100 x 50 mil board with one pour that has no copper.
         ["invoke", ..] if action == "geometry" => ok(r#"{"design":{"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}},"geometry":{"copper":[{"id":1,"plane":false},{"id":2,"plane":false}],"components":{},"footprints":{},"pads":[],"tracks":[{"kind":"line","id":"e1","net":null,"layer":11,"width":10,"path":["R",0,50,100,50,0,0]}],"fills":[],"pours":[{"id":"p","net":"GND","layer":2,"name":"G","paths":[["R",0,50,100,50,0,0]]}],"poured":[],"regions":[],"vias":[]}}"#),

@@ -761,6 +761,42 @@ mod tests {
     }
 
     #[test]
+    fn restoring_undoes_changed_added_removed_and_swapped_entries_only() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let work = temp.path().join("work");
+        fs::create_dir_all(work.join("a/deep"))?;
+        fs::create_dir(work.join("empty"))?;
+        for name in ["board.eprj3", "same", "a/one", "a/deep/two", "swap"] {
+            fs::write(work.join(name), name)?;
+        }
+        let hashes = inventory(&work)?;
+        let dir = tempfile::tempdir()?;
+        copy_project(&work, dir.path(), &hashes)?;
+        let saved = SavedFiles { dir, hashes };
+        let untouched = fs::metadata(work.join("same"))?.modified()?;
+
+        fs::write(work.join("board.eprj3"), "changed")?;
+        fs::remove_dir_all(work.join("a"))?;
+        fs::write(work.join("a"), "now a file")?;
+        fs::remove_dir(work.join("empty"))?;
+        fs::remove_file(work.join("swap"))?;
+        fs::create_dir_all(work.join("swap/inner"))?;
+        fs::write(work.join("swap/inner/file"), "x")?;
+        fs::write(work.join("extra"), "x")?;
+
+        restore_files(&work, &saved)?;
+        assert_eq!(inventory(&work)?, saved.hashes);
+        assert_eq!(fs::read_to_string(work.join("a/deep/two"))?, "a/deep/two");
+        assert_eq!(fs::metadata(work.join("same"))?.modified()?, untouched);
+
+        // A damaged backup is never taken for the state before.
+        fs::write(work.join("same"), "changed")?;
+        fs::write(saved.dir.path().join("same"), "damaged")?;
+        assert!(restore_files(&work, &saved).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn session_guard_covers_source_copy_and_unknown_windows() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
