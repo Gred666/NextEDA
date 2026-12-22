@@ -8,6 +8,7 @@ mod doc_server;
 mod draw;
 mod drift;
 mod export;
+mod geometry;
 pub mod mcp;
 mod observation;
 mod output;

@@ -15,6 +15,7 @@ pub(crate) const CREATE_JS: &str = include_str!("../templates/v1/create.js");
 pub(crate) const CHECK_JS: &str = include_str!("../templates/v1/check.js");
 pub(crate) const EDIT_JS: &str = include_str!("../templates/v1/edit.js");
 pub(crate) const EXPORT_JS: &str = include_str!("../templates/v1/export.js");
+pub(crate) const GEOMETRY_JS: &str = include_str!("../templates/v1/geometry.js");
 pub(crate) const RENDER_JS: &str = include_str!("../templates/v1/render.js");
 pub(crate) const SEARCH_JS: &str = include_str!("../templates/v1/search.js");
 
@@ -25,6 +26,8 @@ pub enum Capability {
     /// `target.js` and `common.js`: every tool that opens a project runs both.
     CoreSession,
     ProjectCreate,
+    /// `geometry.js`: outlines, copper, pads and holes on top of the plain board read.
+    BoardGeometry,
     CheckDesign,
     SchematicWrite,
     /// `resolve.js`, `inspect.js` and `draw.js`: draw a planned schematic.
@@ -49,6 +52,7 @@ impl Capability {
     pub const ALL: [Self; 8] = [
         Self::CoreSession,
         Self::ProjectCreate,
+        Self::BoardGeometry,
         Self::CheckDesign,
         Self::SchematicWrite,
         Self::SchematicDraw,
@@ -61,6 +65,7 @@ impl Capability {
         match self {
             Self::CoreSession => "core_session",
             Self::ProjectCreate => "project_create",
+            Self::BoardGeometry => "board_geometry",
             Self::CheckDesign => "check_design",
             Self::SchematicWrite => "schematic_write",
             Self::SchematicDraw => "schematic_draw",
@@ -75,6 +80,7 @@ impl Capability {
         match self {
             Self::CoreSession => &[TARGET_JS, COMMON_JS],
             Self::ProjectCreate => &[CREATE_JS, crate::session::ENVIRONMENT],
+            Self::BoardGeometry => &[GEOMETRY_JS],
             Self::CheckDesign => &[CHECK_JS],
             Self::SchematicWrite => &[EDIT_JS],
             Self::SchematicDraw => &[RESOLVE_JS, INSPECT_JS, DRAW_JS],
@@ -96,6 +102,7 @@ impl Capability {
         match self {
             Self::CoreSession => AdapterOperation::Read,
             Self::ProjectCreate => AdapterOperation::Open,
+            Self::BoardGeometry => AdapterOperation::Read,
             Self::CheckDesign => AdapterOperation::Check,
             Self::SchematicWrite | Self::SchematicDraw => AdapterOperation::Apply,
             Self::ExportMfg => AdapterOperation::Export,

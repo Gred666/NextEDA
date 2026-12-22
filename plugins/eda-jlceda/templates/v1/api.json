@@ -811,6 +811,21 @@
       "search",
       "searchByProperties"
     ],
+    "LIB_Footprint": [
+      "copy",
+      "create",
+      "delete",
+      "generateFootprintByWizard",
+      "get",
+      "getDocumentSource",
+      "getGeometry",
+      "getRenderImage",
+      "modify",
+      "openInEditor",
+      "search",
+      "searchByProperties",
+      "updateDocumentSource"
+    ],
     "LIB_Symbol": [
       "copy",
       "create",
@@ -967,6 +982,14 @@
       "placeSmtComponentsOrder",
       "uploadBomTemplateFile"
     ],
+    "PCB_PrimitiveArc": [
+      "create",
+      "delete",
+      "get",
+      "getAll",
+      "getAllPrimitiveId",
+      "modify"
+    ],
     "PCB_PrimitiveComponent": [
       "create",
       "delete",
@@ -978,6 +1001,64 @@
       "modify",
       "placeComponentWithMouse",
       "placeFootprintWithMouse"
+    ],
+    "PCB_PrimitiveFill": [
+      "create",
+      "delete",
+      "get",
+      "getAll",
+      "getAllPrimitiveId",
+      "modify"
+    ],
+    "PCB_PrimitiveLine": [
+      "create",
+      "delete",
+      "get",
+      "getAll",
+      "getAllPrimitiveId",
+      "modify"
+    ],
+    "PCB_PrimitivePad": [
+      "create",
+      "delete",
+      "get",
+      "getAll",
+      "getAllPrimitiveId",
+      "modify"
+    ],
+    "PCB_PrimitivePolyline": [
+      "create",
+      "delete",
+      "get",
+      "getAll",
+      "getAllPrimitiveId",
+      "modify"
+    ],
+    "PCB_PrimitivePour": [
+      "create",
+      "delete",
+      "get",
+      "getAll",
+      "getAllPrimitiveId",
+      "modify",
+      "rebuildAllCopperRegions",
+      "rebuildCopperRegionsByLayer"
+    ],
+    "PCB_PrimitivePoured": [
+      "create",
+      "delete",
+      "get",
+      "getAll",
+      "getAllPrimitiveId",
+      "modify"
+    ],
+    "PCB_PrimitiveRegion": [
+      "create",
+      "delete",
+      "get",
+      "getAll",
+      "getAllPrimitiveId",
+      "modify"
     ],
     "PCB_PrimitiveVia": [
       "create",
@@ -1372,6 +1453,24 @@
         }
       ]
     },
+    "LIB_Footprint.getDocumentSource": {
+      "isAsync": true,
+      "returns": {
+        "type": "string | undefined"
+      },
+      "params": [
+        {
+          "name": "footprintUuid",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "libraryUuid",
+          "type": "string",
+          "required": false
+        }
+      ]
+    },
     "LIB_Symbol.get": {
       "isAsync": true,
       "returns": {
@@ -1450,6 +1549,13 @@
           "required": false
         }
       ]
+    },
+    "PCB_Layer.getAllLayers": {
+      "isAsync": true,
+      "returns": {
+        "type": "Array<IPCB_LayerItem>"
+      },
+      "params": []
     },
     "PCB_Layer.getStackup": {
       "isAsync": true,
@@ -1589,6 +1695,29 @@
         }
       ]
     },
+    "PCB_PrimitiveArc.getAll": {
+      "isAsync": true,
+      "returns": {
+        "type": "Array<IPCB_PrimitiveArc>"
+      },
+      "params": [
+        {
+          "name": "net",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "layer",
+          "type": "TPCB_LayersOfLine",
+          "required": false
+        },
+        {
+          "name": "primitiveLock",
+          "type": "boolean",
+          "required": false
+        }
+      ]
+    },
     "PCB_PrimitiveComponent.getAll": {
       "isAsync": true,
       "returns": {
@@ -1598,6 +1727,174 @@
         {
           "name": "layer",
           "type": "TPCB_LayersOfComponent",
+          "required": false
+        },
+        {
+          "name": "primitiveLock",
+          "type": "boolean",
+          "required": false
+        }
+      ]
+    },
+    "PCB_PrimitiveComponent.getAllPinsByPrimitiveId": {
+      "isAsync": true,
+      "returns": {
+        "type": "Array<IPCB_PrimitiveComponentPad>"
+      },
+      "params": [
+        {
+          "name": "primitiveId",
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    "PCB_PrimitiveFill.getAll": {
+      "isAsync": true,
+      "returns": {
+        "type": "Array<IPCB_PrimitiveFill>"
+      },
+      "params": [
+        {
+          "name": "layer",
+          "type": "TPCB_LayersOfFill",
+          "required": false
+        },
+        {
+          "name": "net",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "primitiveLock",
+          "type": "boolean",
+          "required": false
+        }
+      ]
+    },
+    "PCB_PrimitiveLine.getAll": {
+      "isAsync": true,
+      "returns": {
+        "type": "Array<IPCB_PrimitiveLine>"
+      },
+      "params": [
+        {
+          "name": "net",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "layer",
+          "type": "TPCB_LayersOfLine",
+          "required": false
+        },
+        {
+          "name": "primitiveLock",
+          "type": "boolean",
+          "required": false
+        }
+      ]
+    },
+    "PCB_PrimitivePad.getAll": {
+      "isAsync": true,
+      "returns": {
+        "type": "Array<IPCB_PrimitivePad>"
+      },
+      "params": [
+        {
+          "name": "layer",
+          "type": "TPCB_LayersOfPad",
+          "required": false
+        },
+        {
+          "name": "net",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "primitiveLock",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "name": "padType",
+          "type": "EPCB_PrimitivePadType",
+          "required": false,
+          "enumValues": {
+            "NORMAL": 0,
+            "TEST": 1,
+            "MARK_POINT": 2
+          }
+        }
+      ]
+    },
+    "PCB_PrimitivePolyline.getAll": {
+      "isAsync": true,
+      "returns": {
+        "type": "Array<IPCB_PrimitivePolyline>"
+      },
+      "params": [
+        {
+          "name": "net",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "layer",
+          "type": "TPCB_LayersOfLine",
+          "required": false
+        },
+        {
+          "name": "primitiveLock",
+          "type": "boolean",
+          "required": false
+        }
+      ]
+    },
+    "PCB_PrimitivePour.getAll": {
+      "isAsync": true,
+      "returns": {
+        "type": "Array<IPCB_PrimitivePour>"
+      },
+      "params": [
+        {
+          "name": "net",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "layer",
+          "type": "TPCB_LayersOfCopper",
+          "required": false
+        },
+        {
+          "name": "primitiveLock",
+          "type": "boolean",
+          "required": false
+        }
+      ]
+    },
+    "PCB_PrimitivePoured.getAll": {
+      "isAsync": true,
+      "returns": {
+        "type": "Array<IPCB_PrimitivePoured>"
+      },
+      "params": []
+    },
+    "PCB_PrimitiveRegion.getAll": {
+      "isAsync": true,
+      "returns": {
+        "type": "Array<IPCB_PrimitiveRegion>"
+      },
+      "params": [
+        {
+          "name": "layer",
+          "type": "TPCB_LayersOfRegion",
+          "required": false
+        },
+        {
+          "name": "ruleType",
+          "type": "Array<EPCB_PrimitiveRegionRuleType>",
           "required": false
         },
         {
