@@ -19,6 +19,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 type Point = (f64, f64);
+/// An outside contour and the voids in it.
+type Island = (Vec<Point>, Vec<Vec<Point>>);
 
 const TOP: u32 = 1;
 const BOTTOM: u32 = 2;
@@ -561,8 +563,8 @@ fn polygons(paths: &[Value]) -> Result<Vec<Value>> {
 
 /// Solid copper as `{polygon, voids}`. The first contour is the outside; a later one outside it is
 /// a further island, not a void.
-fn islands(paths: &[Value], unit: f64) -> Result<Vec<(Vec<Point>, Vec<Vec<Point>>)>> {
-    let mut found: Vec<(Vec<Point>, Vec<Vec<Point>>)> = vec![];
+fn islands(paths: &[Value], unit: f64) -> Result<Vec<Island>> {
+    let mut found: Vec<Island> = vec![];
     for path in paths {
         let (points, _) = outline(path, unit)?;
         ensure!(points.len() >= 3, "copper outline without an area");

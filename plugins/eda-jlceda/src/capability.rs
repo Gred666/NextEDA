@@ -49,7 +49,7 @@ pub enum CapabilityState {
 }
 
 impl Capability {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::CoreSession,
         Self::ProjectCreate,
         Self::BoardGeometry,
