@@ -119,8 +119,8 @@ test("填密钥、选模型、发一轮；密钥加密保存，哪里都搜不�
     ["deepseek", "deepseek-flash", "到 DeepSeek 开放平台拿密钥"],
     ["qwen", "qwen4-max", "到阿里云百炼（华北 2 北京）拿密钥"],
   ] as const) {
-    await dialog(page).getByLabel("主程厂商").selectOption(id);
-    await expect(dialog(page).getByLabel("主程模型名")).toHaveValue(model);
+    await dialog(page).getByLabel("主要厂商").selectOption(id);
+    await expect(dialog(page).getByLabel("主要模型名")).toHaveValue(model);
     await expect(dialog(page).getByRole("button", { name: link })).toBeVisible();
   }
   await shot(page, "settings-qwen");
