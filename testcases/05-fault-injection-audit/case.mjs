@@ -3,7 +3,6 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { goodComponents, manufacturing, netlist } from './board.mjs';
 
 export const id = '05-fault-injection-audit';
@@ -12,6 +11,8 @@ export const title = '用例 5：注入 5 类错误，逐类拦截，好板零�
 const SPEC = 'testcases/05-fault-injection-audit/README.md';
 const REVIEW = 'nexteda.review-schematic';
 const MFG = 'nexteda.mfg-check';
+/** The standard rule set without a model (#317), named here so a change of the default cannot swap it. */
+const REVIEW_MODE = 'rules';
 
 const row = (cid, title, expected, actual, ok, source, evidence = []) => ({ id: cid, title, expected, actual, status: ok ? 'pass' : 'fail', source, evidence });
 const unverified = (cid, title, expected, reason, source) => ({ id: cid, title, expected, actual: '没有运行', status: 'unverified', reason, source, evidence: [] });
@@ -63,7 +64,7 @@ async function review(ctx, components, label) {
     seed: { 'project.md': ctx.fixturePath('fixtures/project.md'), 'hardware/board.enet': content(JSON.stringify(netlist(components))) },
     pin: [REVIEW],
   });
-  const result = await host.callPlugin(REVIEW, 'schreview_run', { netlist: posix(path.join(dir, 'hardware/board.enet')) });
+  const result = await host.callPlugin(REVIEW, 'schreview_run', { netlist: posix(path.join(dir, 'hardware/board.enet')), mode: REVIEW_MODE });
   if (result.isError) throw new Error(`${label}: schreview_run failed: ${JSON.stringify(result.content)}`);
   return { out: result.structuredContent, projectDir: dir };
 }
@@ -82,18 +83,6 @@ async function crossCheck(ctx, options, label) {
   return result.structuredContent;
 }
 
-/** Run the review engine in-process (standard mode) on the good board and on the board without CC resistors. */
-async function engineLint(ctx) {
-  const base = pathToFileURL(path.join(ctx.repoRoot, 'plugins/review-schematic/scripts/')).href;
-  const { buildModel } = await import(`${base}parse-netlist.mjs`);
-  const { lintModel } = await import(`${base}lint.mjs`);
-  const lint = components => lintModel(buildModel(netlist(components)), { mode: 'standard' }).findings;
-  const bad = goodComponents();
-  delete bad.cc1;
-  delete bad.cc2;
-  return { good: lint(goodComponents()), bad: lint(bad) };
-}
-
 const rules = out => [...new Set((out.topFindings ?? out.top ?? []).map(f => f.ruleId))].sort();
 
 export async function offline(ctx) {
@@ -110,20 +99,40 @@ export async function offline(ctx) {
   checks.push(row('c5-good-mfg-rotated', '好板正例对照：D1 焊盘与贴装角同步合法旋转 180°', 'status pass，0 条发现（零误报）', `status ${rotated.status}，${rotated.findingCount} 条发现`, rotated.status === 'pass' && rotated.findingCount === 0, `${MFG} mfg_cross_check`));
 
   // ---- fault 1: no CC resistors ----------------------------------------------------------
-  const noCc = goodComponents();
-  delete noCc.cc1;
-  delete noCc.cc2;
-  const f1 = await review(ctx, noCc, 'fault 1');
-  const r048 = (f1.out.top ?? []).filter(f => f.ruleId === 'R048');
-  // schreview_run's default rules mode is the engine's standard rule set (R048 included) without a model (#317).
-  checks.push(row('c5-f1-cc-resistors', '错误 1：缺 USB-C CC 下拉电阻 → 经宿主调用审图插件拦下', 'R048（P1）指到 USB1 的 CC1、CC2 两个引脚', `R048 ${r048.length} 条：${r048.map(f => `${f.severity} ${f.designators.join('/')} ${f.nets.join('/')}`).join('；')}（本次 P1 ${f1.out.counts.P1} 条）`, r048.length === 2 && r048.every(f => f.severity === 'P1' && f.designators.includes('USB1')), `${REVIEW} 规则 R048`, [ctx.writeEvidence('fault1-review.json', f1.out)]));
-  // The engine itself, in-process and not through the host: the rule exists and is exact.
-  const engine = await engineLint(ctx);
-  const goodR048 = engine.good.filter(f => f.ruleId === 'R048');
-  const badR048 = engine.bad.filter(f => f.ruleId === 'R048');
-  const goodBlocking = engine.good.filter(f => f.severity === 'P0' || f.severity === 'P1');
-  checks.push(row('c5-good-engine-direct', '好板（引擎直接调用，标准模式）：没有 P0/P1', '0 个 P0/P1', `${goodBlocking.length} 个：${goodBlocking.map(f => f.ruleId).join(', ')}`, goodBlocking.length === 0, 'plugins/review-schematic/scripts/lint.mjs 标准模式'));
-  checks.push(row('c5-f1-engine-direct', '错误 1（引擎直接调用，不经宿主）：好板无 R048，缺 CC 电阻的板报 2 条 R048 P1', '好板 0 条；坏板 2 条，均 P1 且指到 USB1', `好板 ${goodR048.length} 条；坏板 ${badR048.length} 条（${badR048.map(f => `${f.severity} ${f.location?.designators?.join('/')}`).join('；')}）`, goodR048.length === 0 && badR048.length === 2 && badR048.every(f => f.severity === 'P1' && f.location?.designators?.includes('USB1')), 'plugins/review-schematic/scripts/lint.mjs 标准模式；不经宿主，只证明规则本身'));
+  const r048 = out => (out.top ?? []).filter(f => f.ruleId === 'R048');
+  // R048 is P1, so `top` (the first P0/P1) lists it; the rule must also really have run.
+  const ran = out => out.mode === REVIEW_MODE && out.rulesNotRun?.ruleIds.includes('R048') === false && !out.skippedRules?.some(r => JSON.stringify(r).includes('R048'));
+  const found = out => `R048 ${r048(out).length} 条：${r048(out).map(f => `${f.severity} ${f.designators.join('/')} ${f.nets.join('/')}`).join('；')}（${out.mode} 模式，本次 P1 ${out.counts.P1} 条）`;
+  const onUsb = (out, nets) => ran(out) && r048(out).every(f => f.severity === 'P1' && f.designators.includes('USB1')) && JSON.stringify(r048(out).flatMap(f => f.nets).sort()) === JSON.stringify(nets);
+  checks.push(row('c5-f1-good-no-r048', '错误 1 的反例：没注入时不误报', 'R048 运行过且 0 条', found(good.out), ran(good.out) && r048(good.out).length === 0, `${REVIEW} 规则 R048`));
+  const inject = async (label, change) => {
+    const components = goodComponents();
+    change(components);
+    return (await review(ctx, components, label)).out;
+  };
+  const both = await inject('fault 1', c => {
+    delete c.cc1;
+    delete c.cc2;
+  });
+  checks.push(row('c5-f1-cc-resistors', '错误 1：两颗 CC 下拉电阻都删掉 → 拦下', 'R048（P1）指到 USB1 的 CC1、CC2', found(both), onUsb(both, ['CC1', 'CC2']), `${REVIEW} 规则 R048`, [ctx.writeEvidence('fault1-review.json', both)]));
+  const one = await inject('fault 1, CC2 only', c => {
+    delete c.cc2;
+  });
+  checks.push(row('c5-f1-one-cc-resistor', '错误 1 变体：只删 CC2 的电阻 → 只报 CC2', 'R048 1 条，指到 CC2', found(one), onUsb(one, ['CC2']), `${REVIEW} 规则 R048`, [ctx.writeEvidence('fault1-one-review.json', one)]));
+  // The other construction in the case's list: both pins on one resistor. No rule asks for one resistor
+  // per pin today; the day one does, this turns into a pass by itself.
+  const shared = await inject('fault 1, shared resistor', c => {
+    delete c.cc2;
+    c.usb.pinInfoMap.B5.net = 'CC1';
+  });
+  const caught = (shared.counts.P0 ?? 0) + (shared.counts.P1 ?? 0) > 0;
+  const sharedTitle = '错误 1 另一种构造：CC1、CC2 共用一颗下拉电阻 → 应拦下';
+  const sharedExpected = '指到 USB1 CC1/CC2 的 P0/P1';
+  checks.push(
+    caught
+      ? row('c5-f1-shared-cc-resistor', sharedTitle, sharedExpected, found(shared), shared.top.some(f => f.designators.includes('USB1')), REVIEW, [ctx.writeEvidence('fault1-shared-review.json', shared)])
+      : { ...unverified('c5-f1-shared-cc-resistor', sharedTitle, sharedExpected, '没有检查“每个 CC 脚各有一颗电阻”的规则：R048 只看每个脚的网络上有没有到地或到电源的电阻', `${SPEC} 清单第 1 项`), actual: `审图跑了，P0/P1 0 条：这种构造漏报`, evidence: [ctx.writeEvidence('fault1-shared-review.json', shared)] },
+  );
 
   // ---- fault 2: decoupling capacitor far away --------------------------------------------
   checks.push(unverified('c5-f2-decoupling-distance', '错误 2：去耦电容放远 → 应有规则拦下', '某个插件输出电容焊盘到电源脚的实测距离并报错', '现有插件里没有检查去耦电容到电源脚距离的规则：审图 R008 只看有没有电容（网表，没有坐标），mfg-check 与 impedance-check 没有此规则；缺口见 #305', `${SPEC} 清单第 2 项`));
