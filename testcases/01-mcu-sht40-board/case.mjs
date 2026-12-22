@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadExport, manufacturing, netlist } from './board.mjs';
-import { requirementIds, traceProblems } from './trace.mjs';
+import { requirementIds, traceProblems, traceResults } from './trace.mjs';
 
 export const id = '01-mcu-sht40-board';
 export const title = '用例 1：MCU 温湿度小板（离线部分）';
@@ -26,12 +26,7 @@ export async function offline(ctx) {
   const board = exported?.netlist ?? netlist();
   const pack = exported?.manufacturing ?? manufacturing();
 
-  // 1. Requirements and traceability.
-  const ids = requirementIds(ctx.readFixture('fixtures/design.md'));
-  const trace = ctx.readFixtureJson('fixtures/trace.json');
-  const problems = traceProblems(ids, trace.rows);
-  const open = trace.rows.filter(r => r.result === 'unverified').map(r => r.req);
-  checks.push(row('c1-trace', '需求追溯：每条需求都有结果，没有静默漏项，缺数据不标通过', `${ids.length} 条需求各有一行，pass 都带工具或手册证据`, problems.length ? problems.join('；') : `${ids.length} 条都有；未验证 ${open.join('、') || '无'}`, problems.length === 0, 'docs/决策记录 D17、D39；fixtures/design.md、fixtures/trace.json'));
+  // 1. Requirements and traceability: judged last (below), against what the other checks of this run found.
 
   // 2. Selection-table facts with pages, against the locked datasheets.
   const selection = ctx.readFixtureJson('fixtures/selection.json');
@@ -75,5 +70,14 @@ export async function offline(ctx) {
 
   // 5. The drawing step: interface left for the EDA lane.
   checks.push(unverified('c1-draw', '通过官方 CLI 画原理图与双层 PCB（每次写入回读核对）', '工程由 Agent 画出，导出 board.enet 与制造文件后，上面的审图与对账改用真实导出', '等 EDA 那一路的画图工具：出来后把导出放到一个目录（board.enet、mfg/…，见 README），设 NEXTEDA_CASE1_EXPORT 即可换掉合成板', 'issue #255、用例 1 规格'));
+  // 6. Requirements and traceability. A pass in the table stays a pass only while the checks it names
+  // passed in this run, so the table cannot claim what the run did not show. Listed first.
+  const ids = requirementIds(ctx.readFixture('fixtures/design.md'));
+  const trace = ctx.readFixtureJson('fixtures/trace.json');
+  const problems = traceProblems(ids, trace.rows, checks.map(c => c.id));
+  const results = traceResults(trace.rows, Object.fromEntries(checks.map(c => [c.id, c.status])));
+  const by = r => results.filter(x => x.result === r);
+  const summary = `${ids.length} 条都有；通过 ${by('pass').map(x => x.req).join('、') || '无'}；失败 ${by('fail').map(x => `${x.req}（${x.reason}）`).join('、') || '无'}；未验证 ${by('unverified').map(x => `${x.req}（${x.reason}）`).join('、') || '无'}`;
+  checks.unshift(row('c1-trace', '需求追溯：每条需求都有结果，没有静默漏项，缺数据不标通过', `${ids.length} 条需求各有一行，pass 都带本次运行里通过的工具或手册检查`, problems.length ? problems.join('；') : summary, problems.length === 0 && by('fail').length === 0, 'docs/决策记录 D17、D39；fixtures/design.md、fixtures/trace.json', [ctx.writeEvidence('trace.json', results)]));
   return checks;
 }

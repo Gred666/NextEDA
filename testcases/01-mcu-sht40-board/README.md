@@ -35,7 +35,7 @@ node testcases/run.mjs 1 --offline
 
 | 检查项 | 内容 | 状态 |
 | --- | --- | --- |
-| `c1-trace` | `fixtures/design.md` 的 6 条需求在 `fixtures/trace.json` 里各有一行；没有漏项、重复行、未知需求；`pass` 必须带工具/手册/实测/标准类证据（不接受推断）；`unverified` 必须写原因 | 通过（判定逻辑有正反例单测） |
+| `c1-trace` | `fixtures/design.md` 的 6 条需求在 `fixtures/trace.json` 里各有一行；没有漏项、重复行、未知需求；`pass` 必须带工具/手册/实测/标准类证据（不接受推断），且证据要指名本次运行里的一项检查（`check`），那项检查通过才算通过，失败算失败，未验证或没跑算未验证；`unverified` 必须写原因 | 通过；REQ-02 因手册检查未验证而未验证，REQ-06 缺规则（判定逻辑有正反例单测） |
 | `c1-pages-*` | 选型表三个器件的已读页码在手册页数内，并带手册 SHA-256 前缀 | 通过 |
 | `c1-datasheet-*` | 本地手册 PDF 的 SHA-256 与页内数值 | **未验证**：PDF 不入库。把本地路径放进 `NEXTEDA_DATASHEET_AMS1117`、`NEXTEDA_DATASHEET_SHT4X`、`NEXTEDA_DATASHEET_ESP32C3`，SHA-256 对上才算文件是对的；页内数值的逐项对照要 `datasheet-extract`，还没接进来，所以仍是未验证 |
 | `c1-review-host` | 经宿主调用审图插件（quick 模式）：没有 P0/P1 | 通过 |
