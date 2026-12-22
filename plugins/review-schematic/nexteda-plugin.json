@@ -23,6 +23,7 @@
     "patches/0005-recall-samples.patch",
     "patches/0006-embeddable-pipeline.patch",
     "patches/0007-usb-c-cc-terminations.patch",
+    "patches/0008-rail-voltage-parser.patch",
     "references/messages.en.json",
     "references/messages.zh.json",
     "references/review-checklist.md",
@@ -42,6 +43,7 @@
     "tests/helpers.mjs",
     "tests/no-collectors.test.mjs",
     "tests/r013-led-driver.test.mjs",
+    "tests/rail-voltage.test.mjs",
     "tests/recall.test.mjs",
     "tests/report-header.test.mjs",
     "tests/rules.test.mjs",
@@ -49,7 +51,7 @@
     "tools/verify-upstream.mjs",
     "tools/verify.test.mjs"
   ],
-  "contentSha256": "d1815758b448a757ac58bea5f306ac6ec7fb5fef4a5ddae0cd32ddc0a4b4442b",
+  "contentSha256": "33aaca738174ae9c15f45954e64e2addc1cffae36c5178b5e696892705ef8084",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",
