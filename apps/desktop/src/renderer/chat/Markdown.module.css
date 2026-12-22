@@ -99,3 +99,24 @@
 .image {
   color: var(--color-on-surface-variant);
 }
+
+/* 对话里的位号（design/设计.md 12.8）：字重加一档、细下划线，正看着时下划线换成沉金 */
+.ref {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--color-outline);
+  text-underline-offset: 3px;
+}
+
+.ref:hover,
+.ref[aria-pressed="true"] {
+  text-decoration-color: var(--color-accent);
+  text-decoration-thickness: 2px;
+}

@@ -13,8 +13,10 @@ export const DRAW_SCHEMATIC_TOOL = "nexteda_eda_jlceda__jlceda_apply_schematic";
 const EDIT_TOOLS: ReadonlySet<string> = new Set([APPLY_TOOL, DRAW_SCHEMATIC_TOOL]);
 export const PROMOTE_TOOL = "workspace_promote_workcopy";
 
-/** 一张图最大解码后字节数；超了不放进卡片（卡片经 MessagePort 发给界面，每次页面重载还会重发） */
+/** 一张 PNG 最大解码后字节数；超了不放进卡片（卡片经 MessagePort 发给界面，每次页面重载还会重发） */
 export const MAX_IMAGE_BYTES = 1_500_000;
+/** SVG 放宽：图纸画布要内联它，实测嘉立创导出图每个器件约 6 KB，上千器件的单页图有 6 MB 多 */
+export const MAX_SVG_BYTES = 8_000_000;
 /** 每类最多列几个名字，再多写「等共 N 个」 */
 const MAX_NAMES = 12;
 /** 一个工作副本最多记几次改图 */
@@ -181,7 +183,7 @@ async function loadImage(
   const svg = relative.endsWith(".svg");
   const bytes = svg ? Buffer.from(contents.text ?? "", "utf8") : Buffer.from(contents.blob ?? "", "base64");
   if (bytes.length === 0) return { reason: "文件是空的" };
-  if (bytes.length > MAX_IMAGE_BYTES) {
+  if (bytes.length > (svg ? MAX_SVG_BYTES : MAX_IMAGE_BYTES)) {
     return { reason: `文件有 ${(bytes.length / 1_000_000).toFixed(1)} MB，太大，没放进卡片` };
   }
   if (svg ? !/<svg[\s>]/.test(bytes.subarray(0, 4096).toString("utf8")) : !isPng(bytes)) {

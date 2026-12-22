@@ -2,10 +2,11 @@ import { type KeyboardEvent, useState } from "react";
 import type { BoardEvidence, ChatBoard } from "../../shared/agent-protocol";
 import { evidenceMark, sourceLabel, staleReason } from "../board/labels";
 import type { Figure } from "../chat/chat-state";
-import { imageSrc } from "../chat/DecisionCard";
 import { Mark } from "../Mark";
 import { clock } from "../project/ProjectMenu";
 import type { ProjectActions } from "../project/useProjectActions";
+import { useSheetFocus } from "../sheet/focus";
+import { SheetCanvas } from "../sheet/SheetCanvas";
 import styles from "./Stage.module.css";
 
 const TABS = [
@@ -36,6 +37,13 @@ export function Stage({
   const [seen, setSeen] = useState(figure?.id);
   if (figure && figure.id !== seen) {
     setSeen(figure.id);
+    setTab("sch");
+  }
+  // 有人点了位号：翻到原理图页
+  const asked = useSheetFocus((s) => s.asked);
+  const [heard, setHeard] = useState(asked);
+  if (asked !== heard) {
+    setHeard(asked);
     setTab("sch");
   }
   const evidence = board?.snapshot?.evidence ?? [];
@@ -75,7 +83,7 @@ export function Stage({
               role="tab"
               className={styles.tab}
               aria-selected={tab === key}
-              aria-controls="stage-panel"
+              aria-controls={`stage-panel-${key}`}
               tabIndex={tab === key ? 0 : -1}
               onClick={() => setTab(key)}
             >
@@ -102,19 +110,32 @@ export function Stage({
           </div>
         )}
       </div>
-      <div
-        key={tab}
-        id="stage-panel"
-        className={styles.panel}
-        role="tabpanel"
-        aria-labelledby={`stage-tab-${tab}`}
-        // biome-ignore lint/a11y/noNoninteractiveTabindex: ARIA tabs：面板里可能只有图和文字，要能用键盘滚到
-        tabIndex={0}
-      >
-        {tab === "sch" && <Schematic figure={figure} />}
-        {tab === "pcb" && <Blank title="还没有 PCB 图" />}
-        {tab === "bom" && <Blank title="还没有物料表" />}
-        {tab === "chk" && <Checks evidence={evidence} />}
+      <div className={styles.body}>
+        {/* 图一直留着（只是看不见）：翻页不用重新放，第一次放进页面的那一帧也不落在翻页上 */}
+        <div
+          id="stage-panel-sch"
+          className={styles.sheet}
+          role="tabpanel"
+          aria-labelledby="stage-tab-sch"
+          aria-hidden={tab !== "sch" || undefined}
+        >
+          <Schematic figure={figure} evidence={evidence} active={tab === "sch"} />
+        </div>
+        {tab !== "sch" && (
+          <div
+            key={tab}
+            id={`stage-panel-${tab}`}
+            className={styles.panel}
+            role="tabpanel"
+            aria-labelledby={`stage-tab-${tab}`}
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: ARIA tabs：面板里可能只有文字，要能用键盘滚到
+            tabIndex={0}
+          >
+            {tab === "pcb" && <Blank title="还没有 PCB 图" />}
+            {tab === "bom" && <Blank title="还没有物料表" />}
+            {tab === "chk" && <Checks evidence={evidence} />}
+          </div>
+        )}
       </div>
       <Foot board={board} />
     </section>
@@ -137,7 +158,15 @@ const FIGURE_NOTE: Record<Figure["state"], string> = {
   expired: "这张决策卡已失效，改动没有写进工程。",
 };
 
-function Schematic({ figure }: { figure: Figure | null }) {
+function Schematic({
+  figure,
+  evidence,
+  active,
+}: {
+  figure: Figure | null;
+  evidence: BoardEvidence[];
+  active: boolean;
+}) {
   // 拒绝或失效了，工程还是改前的样子
   const settled = figure?.state === "declined" || figure?.state === "expired";
   const [chosen, setChosen] = useState<{ key: string; side: "before" | "after" } | null>(null);
@@ -146,13 +175,11 @@ function Schematic({ figure }: { figure: Figure | null }) {
   const key = `${figure.id}-${figure.state}`;
   const wanted = chosen?.key === key ? chosen.side : settled ? "before" : "after";
   const side = figure[wanted] ? wanted : wanted === "after" ? "before" : "after";
-  const image = figure[side];
-  const src = image ? imageSrc(image) : undefined;
   const name = side === "before" ? "改前" : "改后";
   return (
     <figure className={styles.figure}>
       {figure.before && figure.after && (
-        <div className={styles.toggle}>
+        <div className={styles.toggle} inert={!active}>
           {(["before", "after"] as const).map((s) => (
             <button
               key={s}
@@ -165,8 +192,18 @@ function Schematic({ figure }: { figure: Figure | null }) {
           ))}
         </div>
       )}
-      {src ? (
-        <img className={styles.image} src={src} alt={`原理图（${name}）`} />
+      {figure.before || figure.after ? (
+        <div className={styles.canvasSlot}>
+          <SheetCanvas
+            key={figure.id}
+            before={figure.before}
+            after={figure.after}
+            side={side}
+            pending={figure.state === "pending"}
+            evidence={evidence}
+            active={active}
+          />
+        </div>
       ) : (
         <Blank title="这张图显示不了" />
       )}

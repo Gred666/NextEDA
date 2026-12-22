@@ -124,9 +124,26 @@
   cursor: default;
 }
 
-.panel {
+.body {
+  position: relative;
   min-height: 0;
+}
+
+.panel,
+.sheet {
+  position: absolute;
+  inset: 0;
   overflow: auto;
+}
+
+.sheet {
+  overflow: hidden;
+  container-type: inline-size;
+}
+
+/* 别的页盖在图上面，图不改可见性：改了大图要整张重画（1000 个器件实测一帧上秒） */
+.panel {
+  background: var(--color-surface);
 }
 
 .panel:focus-visible {
@@ -201,15 +218,13 @@
   font-weight: 600;
 }
 
-/* 渲染图是工具按白底画的：图本身垫白，暗色下线条才不丢（画布和暗色提亮是下一步的事） */
-.image {
+/* 画布在改前改后切换和说明之间占满 */
+.canvasSlot {
   grid-row: 2;
-  width: 100%;
-  height: 100%;
   min-height: 0;
-  object-fit: contain;
-  border-radius: var(--radius-sm);
-  background: #ffffff;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .checks {

@@ -1,5 +1,7 @@
 import { marked, type Token, type Tokens } from "marked";
 import { Fragment, memo, type ReactNode } from "react";
+import { toggleRef, useSheetFocus } from "../sheet/focus";
+import { splitRefs } from "../sheet/refs";
 import styles from "./Markdown.module.css";
 
 /**
@@ -10,16 +12,40 @@ import styles from "./Markdown.module.css";
  */
 const httpOnly = (url: string) => (/^https?:\/\//i.test(url) ? url : "");
 
-function inline(tokens: readonly Token[] | undefined, key: string): ReactNode {
+/** 图里真有的位号变成能点的链接：点了，右边的图滑到那个器件 */
+function Refs({ text }: { text: string }) {
+  const known = useSheetFocus((s) => s.refs);
+  const focus = useSheetFocus((s) => s.focus);
+  return splitRefs(text, known).map((piece, i) =>
+    typeof piece === "string" ? (
+      piece
+    ) : (
+      <button
+        // biome-ignore lint/suspicious/noArrayIndexKey: 同一段文字里的第几个
+        key={i}
+        type="button"
+        className={styles.ref}
+        aria-pressed={focus.includes(piece.ref)}
+        title={`在图上看 ${piece.ref}`}
+        onClick={() => toggleRef(piece.ref)}
+      >
+        {piece.ref}
+      </button>
+    ),
+  );
+}
+
+/** `plain`：链接里面不再放按钮 */
+function inline(tokens: readonly Token[] | undefined, key: string, plain = false): ReactNode {
   return (tokens ?? []).map((t, i) => {
     const k = `${key}.${i}`;
     switch (t.type) {
       case "strong":
-        return <strong key={k}>{inline((t as Tokens.Strong).tokens, k)}</strong>;
+        return <strong key={k}>{inline((t as Tokens.Strong).tokens, k, plain)}</strong>;
       case "em":
-        return <em key={k}>{inline((t as Tokens.Em).tokens, k)}</em>;
+        return <em key={k}>{inline((t as Tokens.Em).tokens, k, plain)}</em>;
       case "del":
-        return <del key={k}>{inline((t as Tokens.Del).tokens, k)}</del>;
+        return <del key={k}>{inline((t as Tokens.Del).tokens, k, plain)}</del>;
       case "codespan":
         return <code key={k}>{(t as Tokens.Codespan).text}</code>;
       case "br":
@@ -39,10 +65,10 @@ function inline(tokens: readonly Token[] | undefined, key: string): ReactNode {
               void window.nexteda.openExternal(href);
             }}
           >
-            {inline(link.tokens, k)}
+            {inline(link.tokens, k, true)}
           </a>
         ) : (
-          <span key={k}>{inline(link.tokens, k)}</span>
+          <span key={k}>{inline(link.tokens, k, true)}</span>
         );
       }
       case "image": {
@@ -55,7 +81,8 @@ function inline(tokens: readonly Token[] | undefined, key: string): ReactNode {
       }
       case "text": {
         const text = t as Tokens.Text;
-        return <Fragment key={k}>{text.tokens ? inline(text.tokens, k) : text.text}</Fragment>;
+        if (text.tokens) return <Fragment key={k}>{inline(text.tokens, k, plain)}</Fragment>;
+        return plain ? <Fragment key={k}>{text.text}</Fragment> : <Refs key={k} text={text.text} />;
       }
       // html 以及不认识的：当文字显示，绝不当标签
       default:
@@ -131,7 +158,7 @@ function blocks(tokens: readonly Token[], key: string, inItem = false): ReactNod
       }
       case "text": {
         const text = t as Tokens.Text;
-        const content = text.tokens ? inline(text.tokens, k) : text.text;
+        const content = text.tokens ? inline(text.tokens, k) : <Refs text={text.text} />;
         return inItem ? <Fragment key={k}>{content}</Fragment> : <p key={k}>{content}</p>;
       }
       default:

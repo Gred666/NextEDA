@@ -1,0 +1,275 @@
+/* 图纸画布（design/设计.md 12.8）。颜色用嘉立创EDA 导出的原色，暗色下只提亮、不换色相 */
+.canvas {
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+  /* clip 而不是 hidden：hidden 仍是滚动容器，聚焦或滚到某处时会把图挪走 */
+  overflow: clip;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  border-radius: var(--radius-sm);
+}
+
+.canvas:active {
+  cursor: grabbing;
+}
+
+/* 图纸底下的点阵；看某个器件时让开 */
+.canvas::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle, var(--color-surface-container-highest) 1px, transparent 1.2px) 0 0 / 20px 20px;
+  transition: opacity var(--motion-effects);
+}
+
+.canvas[data-focus]::before {
+  opacity: 0;
+}
+
+.viewport {
+  position: absolute;
+  inset: 0;
+}
+
+.viewport:focus-visible {
+  outline-offset: -2px;
+}
+
+.world {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.layer {
+  position: absolute;
+  inset: 0;
+}
+
+/* 另一面不画（大图省下一半绘制），排版和栅格的缓存留着 */
+.layer:not([data-shown]) {
+  content-visibility: hidden;
+}
+
+.layer > svg,
+.flat {
+  display: block;
+  width: 100%;
+  height: 100%;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+/* 不认得内容的图片是按白底画的：垫白，暗色下线条才不丢 */
+.flat {
+  object-fit: contain;
+  background: #ffffff;
+}
+
+.world [data-stroke="pwr"] {
+  stroke: light-dark(#880000, #f0807a);
+}
+.world [data-fill="pwr"] {
+  fill: light-dark(#880000, #f0807a);
+}
+.world [data-stroke="dot"] {
+  stroke: light-dark(#999999, #999999);
+}
+.world [data-fill="dot"] {
+  fill: light-dark(#999999, #999999);
+}
+.world [data-stroke="part"] {
+  stroke: light-dark(#a00000, #ff8f88);
+}
+.world [data-fill="part"] {
+  fill: light-dark(#a00000, #ff8f88);
+}
+.world [data-stroke="wire"] {
+  stroke: light-dark(#008800, #57c763);
+}
+.world [data-fill="wire"] {
+  fill: light-dark(#008800, #57c763);
+}
+.world [data-stroke="nc"] {
+  stroke: light-dark(#33cc33, #5fd66a);
+}
+.world [data-fill="nc"] {
+  fill: light-dark(#33cc33, #5fd66a);
+}
+.world [data-stroke="label"] {
+  stroke: light-dark(#0000ff, #9db4ff);
+}
+.world [data-fill="label"] {
+  fill: light-dark(#0000ff, #9db4ff);
+}
+.world [data-stroke="ref"] {
+  stroke: light-dark(#000080, #b9c4ff);
+}
+.world [data-fill="ref"] {
+  fill: light-dark(#000080, #b9c4ff);
+}
+.world [data-stroke="pin"] {
+  stroke: light-dark(#000000, #dddddd);
+}
+.world [data-fill="pin"] {
+  fill: light-dark(#000000, #dddddd);
+}
+.world [data-stroke="junc"] {
+  stroke: light-dark(#cc0000, #ff6b62);
+}
+.world [data-fill="junc"] {
+  fill: light-dark(#cc0000, #ff6b62);
+}
+.world [data-stroke="paper"] {
+  stroke: var(--color-surface);
+}
+.world [data-fill="paper"] {
+  fill: var(--color-surface);
+}
+
+.veil {
+  fill: var(--color-surface);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-spatial);
+}
+
+.veil.on {
+  opacity: 0.78;
+}
+
+.spot {
+  fill: transparent;
+  stroke: none;
+  pointer-events: all;
+  cursor: pointer;
+}
+
+.spot:hover {
+  fill: color-mix(in srgb, var(--color-accent) 10%, transparent);
+}
+
+.canvas[data-big] .veil {
+  transition: none;
+}
+
+.canvas[data-big] .spot {
+  fill: transparent;
+}
+
+.zoom {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-container-lowest);
+  box-shadow: var(--lift);
+  cursor: default;
+}
+
+.zoom button {
+  min-width: 32px;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
+  color: var(--color-on-surface-variant);
+  cursor: pointer;
+}
+
+.zoom button:hover {
+  background: var(--color-surface-container-high);
+  color: var(--color-on-surface);
+}
+
+.note,
+.part {
+  position: absolute;
+  margin: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container-lowest);
+  box-shadow: var(--lift);
+  cursor: default;
+}
+
+.note {
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  padding: 6px 12px;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  color: var(--color-on-surface-variant);
+}
+
+.part {
+  left: 8px;
+  bottom: 8px;
+  width: min(300px, calc(100% - 16px));
+  max-height: 45%;
+  overflow: auto;
+  box-sizing: border-box;
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  user-select: text;
+}
+
+.part h3 {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  font-size: var(--text-md);
+  line-height: var(--text-md-line);
+  font-weight: 600;
+}
+
+.part h3 span {
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.part p {
+  margin: 0;
+  color: var(--color-on-surface-variant);
+}
+
+.part .about {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 6px;
+  color: var(--color-on-surface);
+}
+
+.about > :first-child {
+  margin-top: 4px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .part {
+    animation: rise var(--spring-duration) var(--spring);
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+/* 窄的图区：缩放按钮挪到右上，给器件卡让开 */
+@container (max-width: 520px) {
+  .zoom {
+    top: 8px;
+    bottom: auto;
+  }
+}

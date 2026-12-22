@@ -13,8 +13,16 @@ import {
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ElectronApplication, _electron as electron, expect, type Page, test } from "@playwright/test";
+import {
+  type ElectronApplication,
+  _electron as electron,
+  expect,
+  type Locator,
+  type Page,
+  test,
+} from "@playwright/test";
 import { type Gateway, startGateway } from "./gateway";
+import { realSheet, tiled, withoutParts } from "./sheets";
 
 // 打开项目文件夹、连真实的 nexteda-host、信任、决策卡（#229）。宿主程序用仓库里编出来的（cargo build -p nexteda-host），
 // 没编的话整个文件跳过；工具调用由本机假网关按「工具 <名字> <JSON>」脚本化。
@@ -515,10 +523,12 @@ test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，�
   await expect(card).toBeVisible();
   // 带图的卡一到，右边出现改前改后；默认看改后，说清楚还没写
   const sheet = stage(page).getByRole("tabpanel", { name: "原理图" });
-  await expect(sheet.getByRole("img", { name: "原理图（改后）" })).toBeVisible();
+  await expect(sheet.getByRole("group", { name: /原理图（改后）/ })).toBeVisible();
+  await expect(shown(sheet, "svg")).toContainText("M0_LINK");
   await expect(sheet).toContainText("还没写进工程");
   await sheet.getByRole("button", { name: "改前" }).click();
-  await expect(sheet.getByRole("img", { name: "原理图（改前）" })).toBeVisible();
+  await expect(sheet.getByRole("group", { name: /原理图（改前）/ })).toBeVisible();
+  await expect(shown(sheet, "svg")).not.toContainText("M0_LINK");
   await sheet.getByRole("button", { name: "改后" }).click();
   // 卡滚出视线：输入框上方给回去的入口（这张卡在 1024×768 下比对话那一块高，要有别的话顶上去才滚得出）
   await expect(card).toContainText("board.txt"); // 宿主按真实文件算的清单还在
@@ -606,7 +616,7 @@ test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，�
   await card.getByRole("button", { name: "拒绝" }).click();
   await expect(log(page)).toContainText("你拒绝了，没有执行");
   // 拒绝后工程没改：右边回到改前
-  await expect(sheet.getByRole("img", { name: "原理图（改前）" })).toBeVisible();
+  await expect(sheet.getByRole("group", { name: /原理图（改前）/ })).toBeVisible();
   await expect(sheet).toContainText("工程没有改");
 
   // r2 没有经过改图：卡上照实说没有，不留空白
@@ -622,6 +632,318 @@ test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，�
   await plain.getByRole("button", { name: "拒绝" }).click();
   await app.close();
 });
+
+/** 走到「一张带改前改后图的决定卡在等人」：返回时右边已经是画布。`say` 先说一句话，留下一条能认位号的回答 */
+async function figurePending(sheets: { before: string; after: string }, talk?: string) {
+  const { pluginsDir, hostBin } = fakeEda(userData);
+  for (const [side, svg] of Object.entries(sheets)) {
+    writeFileSync(join(pluginsDir, "nexteda.eda-jlceda", `${side}.svg`), svg);
+  }
+  const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
+  // 记下界面上的策略违规和发往外面的请求
+  await page.evaluate(() => {
+    const w = globalThis as unknown as { __csp: string[]; document: EventTarget };
+    w.__csp = [];
+    w.document.addEventListener("securitypolicyviolation", (e) => {
+      const v = e as unknown as { violatedDirective: string; blockedURI: string };
+      w.__csp.push(`${v.violatedDirective} ${v.blockedURI}`);
+    });
+  });
+  const outside: string[] = [];
+  page.on("request", (r) => {
+    if (!/^(file|data|devtools|blob):/.test(r.url())) outside.push(r.url());
+  });
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await trustProject(app, page);
+  await tool(page, `工具 workspace_create_workcopy {"runId":"r1","scope":"hardware/board1"}`);
+  await say(page, `工具 plugins_verify_tool_pins {"pluginId":"nexteda.eda-jlceda"}`);
+  await log(page).getByRole("region").first().getByRole("button", { name: "同意" }).click();
+  await expect(log(page)).toContainText("你同意了");
+  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  if (talk) {
+    await say(page, talk);
+    await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  }
+  const manifest = join(project, ".nexteda", "workcopy", "r1", "hardware", "board1", "board.txt");
+  await tool(
+    page,
+    `工具 nexteda_eda_jlceda__jlceda_apply_changes ${JSON.stringify({ workcopyManifest: manifest, render: true, changes: [] })}`,
+  );
+  writeFileSync(manifest, "rev4\n");
+  await say(page, `工具 workspace_promote_workcopy {"runId":"r1","expectedEpoch":1}`);
+  await expect(log(page).getByRole("region", { name: /写回你的工程/ })).toBeVisible();
+  const sheet = stage(page).getByRole("tabpanel", { name: "原理图" });
+  return { app, page, sheet, outside };
+}
+
+/** 画布里当前这一面的 SVG 上的元素 */
+const shown = (sheet: Locator, selector: string) => sheet.locator(`[data-side][data-shown] ${selector}`);
+const cameraOf = (sheet: Locator) =>
+  sheet
+    .locator("[data-side]")
+    .first()
+    .evaluate((el) => {
+      const t = (el.parentElement as unknown as { style: { transform: string } }).style.transform;
+      const m = /translate\(([-\d.]+)px, ([-\d.]+)px\) scale\(([-\d.]+)\)/.exec(t);
+      return { x: Number(m?.[1] ?? 0), y: Number(m?.[2] ?? 0), s: Number(m?.[3] ?? 1) };
+    });
+/** 镜头停稳：两次读数一样 */
+async function settled(sheet: Locator) {
+  let last = "";
+  await expect
+    .poll(
+      async () => {
+        const now = JSON.stringify(await cameraOf(sheet));
+        const same = now === last;
+        last = now;
+        return same;
+      },
+      { intervals: [150] },
+    )
+    .toBe(true);
+  return cameraOf(sheet);
+}
+
+test("图纸画布：对准器件区、位号和器件互相指、滚轮拖动键盘、改动处原样其余变淡", async () => {
+  const after = realSheet();
+  const { app, page, sheet } = await figurePending(
+    { before: withoutParts(after, ["C7", "R7", "R8"]), after },
+    "看看 U3 和 R7，模组是 ESP32-C3",
+  );
+  // 内联的 SVG，不是一张图片
+  await expect(shown(sheet, "svg")).toHaveCount(1);
+  await expect(sheet.locator("img")).toHaveCount(0);
+  // 打开时对准有器件的区域：放大过了，器件在画布里，图框的标题栏可以在画面外
+  const home = await settled(sheet);
+  expect(home.s).toBeGreaterThan(1.02);
+  const canvas = sheet.getByRole("group", { name: /原理图（改后）/ });
+  const frame = await canvas.boundingBox();
+  for (const ref of ["J1", "U1", "U3", "R9", "LED1"]) {
+    const box = await shown(sheet, `[data-ref="${ref}"]`).boundingBox();
+    expect(box?.x ?? -1, ref).toBeGreaterThanOrEqual((frame?.x ?? 0) - 1);
+    expect((box?.x ?? 0) + (box?.width ?? 0), ref).toBeLessThanOrEqual(
+      (frame?.x ?? 0) + (frame?.width ?? 0) + 1,
+    );
+  }
+  // 等决定时：改后图上新增的三个原样，其余盖住
+  const veil = shown(sheet, "[data-overlay] > path");
+  await expect(veil).toHaveAttribute("d", /z(M[^z]+z){1,3}$/);
+  await shot(page, "canvas-pending-diff");
+
+  // 对话里只有图里真有的位号能点；ESP32-C3 里的 C3 不算
+  const answer = log(page);
+  await expect(answer.getByRole("button", { name: "C3", exact: true })).toHaveCount(0);
+  await answer.getByRole("button", { name: "U3", exact: true }).last().click();
+  const card = sheet.getByRole("complementary", { name: "器件 U3" });
+  await expect(card).toContainText("SHT40-AD1B-R2");
+  await expect(card).toContainText("5 个引脚");
+  const at = await settled(sheet);
+  expect(at.s).toBeGreaterThan(home.s);
+  await expect(answer.getByRole("button", { name: "U3", exact: true }).last()).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await shot(page, "canvas-part");
+
+  // Esc 收起，回到器件区；点图上的器件，浮出它是什么
+  await canvas.press("Escape");
+  await expect(sheet.getByRole("complementary")).toHaveCount(0);
+  await settled(sheet);
+  await shown(sheet, '[data-ref="U1"]').click({ force: true });
+  await expect(sheet.getByRole("complementary", { name: "器件 U1" })).toBeVisible();
+  await canvas.press("Escape");
+  await expect(sheet.getByRole("complementary")).toHaveCount(0);
+  const back = await settled(sheet);
+  expect(Math.abs(back.s - home.s)).toBeLessThan(0.01);
+
+  // 滚轮以指针为中心：指针底下那一点不动
+  const box = (await canvas.boundingBox()) as { x: number; y: number; width: number; height: number };
+  const point = { x: box.width * 0.3, y: box.height * 0.4 };
+  await page.mouse.move(box.x + point.x, box.y + point.y);
+  await page.mouse.wheel(0, -300);
+  const zoomed = await settled(sheet);
+  expect(zoomed.s).toBeGreaterThan(back.s * 1.5);
+  expect((point.x - zoomed.x) / zoomed.s).toBeCloseTo((point.x - back.x) / back.s, 0);
+  expect((point.y - zoomed.y) / zoomed.s).toBeCloseTo((point.y - back.y) / back.s, 0);
+
+  // 拖动 1:1 跟手
+  await page.mouse.down();
+  await page.mouse.move(box.x + point.x + 60, box.y + point.y + 30, { steps: 6 });
+  const held = await cameraOf(sheet);
+  expect(held.x - zoomed.x).toBeCloseTo(60, 0);
+  expect(held.y - zoomed.y).toBeCloseTo(30, 0);
+  await page.waitForTimeout(120); // 停住再松手：不滑
+  await page.mouse.up();
+  const dropped = await settled(sheet);
+  expect(dropped.x).toBeCloseTo(held.x, 0);
+  // 甩一下：松手后顺着方向再滑一段
+  await page.mouse.down();
+  await page.mouse.move(box.x + point.x - 120, box.y + point.y + 30, { steps: 4 });
+  const flung = await cameraOf(sheet);
+  await page.mouse.up();
+  expect((await settled(sheet)).x).toBeLessThan(flung.x - 20);
+
+  // 键盘：加减缩放、方向键移动、0 回器件区
+  await canvas.press("0");
+  const zero = await settled(sheet);
+  expect(Math.abs(zero.s - home.s)).toBeLessThan(0.01);
+  await canvas.press("+");
+  await canvas.press("ArrowRight");
+  const keyed = await settled(sheet);
+  expect(keyed.s).toBeCloseTo(zero.s * 1.4, 1);
+  expect(keyed.x).toBeLessThan(zero.x);
+  // 看整张图，再回到器件区
+  await canvas.press("0");
+  await sheet.getByRole("button", { name: "看整张图" }).click();
+  expect((await settled(sheet)).s).toBeCloseTo(1, 2);
+  await shot(page, "canvas-whole");
+  await sheet.getByRole("button", { name: "回到器件区" }).click();
+
+  // 改前图上没有新增的器件，位置不跳（镜头两面共用）
+  await sheet.getByRole("button", { name: "改前" }).click();
+  await expect(shown(sheet, '[data-ref="C7"]')).toHaveCount(0);
+  await expect(sheet.getByRole("group", { name: /原理图（改前）/ })).toBeVisible();
+  // 翻到检查页再回来，图还是原来那张（没有重新放）
+  await shown(sheet, "svg").evaluate((el) => el.setAttribute("data-kept", ""));
+  await stage(page).getByRole("tab", { name: "检查" }).click();
+  await expect(sheet).toHaveCount(0); // 被盖住的页读屏读不到
+  await stage(page).getByRole("tab", { name: "原理图" }).click();
+  await expect(shown(sheet, "svg[data-kept]")).toHaveCount(1);
+  await app.close();
+});
+
+test("图纸画布：恶意 SVG 里的脚本、事件、外链一样不生效，策略没有违规", async () => {
+  const evil =
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100" width="100" height="100" onload="window.__pwned=1">' +
+    "<script>window.__pwned=1</script><style>@import url(http://evil.example/a.css);</style>" +
+    '<foreignObject width="50" height="50"><img xmlns="http://www.w3.org/1999/xhtml" src="http://evil.example/x" onerror="window.__pwned=1"/></foreignObject>' +
+    '<image href="http://evil.example/t.png" width="9" height="9"/>' +
+    '<rect width="90" height="90" style="fill:url(http://evil.example/f);stroke:#A00000" onclick="window.__pwned=1"/>' +
+    '<a xlink:href="javascript:window.__pwned=1"><circle cx="5" cy="5" r="5"/></a>' +
+    '<rect id="ok" x="1" y="1" width="8" height="8" style="stroke:#008800;fill:none"/></svg>';
+  const { app, page, sheet, outside } = await figurePending({ before: evil, after: evil });
+  await expect(shown(sheet, "svg rect[data-stroke='wire']")).toHaveCount(1);
+  const html = await shown(sheet, "svg").evaluate((el) => el.outerHTML);
+  for (const bad of [
+    "<script",
+    "<style",
+    "foreignObject",
+    "evil.example",
+    "javascript",
+    "onload",
+    "onclick",
+    "style=",
+  ]) {
+    expect(html, bad).not.toContain(bad);
+  }
+  await shown(sheet, "svg rect").first().click({ force: true });
+  expect(
+    await page.evaluate(() => {
+      const w = globalThis as unknown as { __pwned?: number; __csp: string[] };
+      return { pwned: w.__pwned ?? 0, csp: w.__csp };
+    }),
+  ).toEqual({ pwned: 0, csp: [] });
+  expect(outside).toEqual([]);
+  await app.close();
+});
+
+/** 量一段操作期间每一帧隔了多久（真窗口里的 rAF），返回中位、95%、最长（毫秒） */
+async function frames(page: Page, act: () => Promise<unknown>) {
+  await page.evaluate(() => {
+    const w = globalThis as unknown as {
+      __f: number[];
+      __stop: boolean;
+      requestAnimationFrame(f: (t: number) => void): void;
+    };
+    w.__f = [];
+    w.__stop = false;
+    let last = 0;
+    const tick = (t: number) => {
+      if (last) w.__f.push(t - last);
+      last = t;
+      if (!w.__stop) w.requestAnimationFrame(tick);
+    };
+    w.requestAnimationFrame(tick);
+  });
+  await act();
+  return page.evaluate(() => {
+    const w = globalThis as unknown as { __f: number[]; __stop: boolean };
+    w.__stop = true;
+    const sorted = [...w.__f].sort((a, b) => a - b);
+    const at = (q: number) => Number((sorted[Math.floor((sorted.length - 1) * q)] ?? 0).toFixed(1));
+    return { n: sorted.length, p50: at(0.5), p95: at(0.95), max: at(1) };
+  });
+}
+
+// 只在量性能时跑：NEXTEDA_PERF=1，单独跑，别和别的重任务并行
+for (const [name, copies] of [
+  ["用例 1 的图（25 个器件）", 1],
+  ["合成图（200 个器件）", 8],
+  ["合成图（1000 个器件）", 40],
+] as const) {
+  test(`图纸画布帧时间：${name}`, async () => {
+    test.skip(!process.env.NEXTEDA_PERF, "量性能时设 NEXTEDA_PERF=1");
+    test.setTimeout(240_000);
+    const after = copies === 1 ? realSheet() : tiled(realSheet(), copies);
+    const start = Date.now();
+    const { app, page, sheet } = await figurePending({ before: after, after });
+    await expect(shown(sheet, "[data-overlay]")).toHaveCount(1);
+    console.log(
+      `${name}：${(after.length / 1e6).toFixed(2)} MB，器件 ${await shown(sheet, "[data-ref]").count()}，整个流程 ${Date.now() - start} ms`,
+    );
+    await settled(sheet);
+    const canvas = sheet.getByRole("group", { name: /原理图/ });
+    const box = (await canvas.boundingBox()) as { x: number; y: number; width: number; height: number };
+    const [cx, cy] = [box.x + box.width / 2, box.y + box.height / 2];
+    await page.mouse.move(cx, cy);
+    console.log(
+      "滚轮缩放",
+      await frames(page, async () => {
+        for (const dy of [-200, -200, -200, -200, 200, 200, 200, 200, -300, 300]) {
+          await page.mouse.wheel(0, dy);
+          await page.waitForTimeout(120);
+        }
+        await page.waitForTimeout(600);
+      }),
+    );
+    console.log(
+      "拖动和甩",
+      await frames(page, async () => {
+        for (let round = 0; round < 4; round++) {
+          await page.mouse.move(cx, cy);
+          await page.mouse.down();
+          const dir = round % 2 ? 1 : -1;
+          for (let i = 1; i <= 30; i++) await page.mouse.move(cx + dir * i * 8, cy + dir * i * 4);
+          await page.mouse.up();
+          await page.waitForTimeout(400);
+        }
+      }),
+    );
+    console.log(
+      "飞到器件再回来",
+      await frames(page, async () => {
+        for (let i = 0; i < 4; i++) {
+          await shown(sheet, "[data-ref]").nth(i).click({ force: true });
+          await page.waitForTimeout(700);
+          await canvas.press("Escape");
+          await page.waitForTimeout(700);
+        }
+      }),
+    );
+    console.log(
+      "翻页再回来",
+      await frames(page, async () => {
+        for (let i = 0; i < 4; i++) {
+          await stage(page).getByRole("tab", { name: "检查" }).click();
+          await page.waitForTimeout(300);
+          await stage(page).getByRole("tab", { name: "原理图" }).click();
+          await page.waitForTimeout(300);
+        }
+      }),
+    );
+    await app.close();
+  });
+}
 
 const guide = (page: Page) => page.getByRole("region", { name: "开始之前" });
 
