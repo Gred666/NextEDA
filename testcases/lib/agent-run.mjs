@@ -41,6 +41,13 @@ export function modelCallFailure(err, env = process.env) {
   return unavailable ? `模型调用失败（${status ? `HTTP ${status}` : '网络'}）：${redact(err.message, env).slice(0, 300)}` : null;
 }
 
+export class TokenBudgetError extends Error {
+  constructor(used, budget) {
+    super(`token budget exceeded: ${used} of ${budget}`);
+    this.name = 'TokenBudgetError';
+  }
+}
+
 /** Why a live run cannot start here, or null. Names the missing variable or build step. */
 export function liveBlocker(ctx, vendor, { fake = false } = {}) {
   if (!Object.hasOwn(VENDORS, vendor)) return `unknown vendor ${vendor}`;
@@ -57,15 +64,19 @@ const runtimeEntry = repoRoot => path.join(repoRoot, 'packages', 'agent-runtime'
 /**
  * `confirm(request)` answers host confirmations (a person's job): the default declines everything.
  * Reports the summed token usage to the runner (`ctx.recordUsage`) for the run record.
- * Resolves `{ events, finalText, usage, models, confirmations, tools }`; `events` is in order, each
- * `{ type: 'tool_call', name, args }` or `{ type: 'assistant_text', text }`.
+ * Resolves `{ events, finalText, usage, models, confirmations, tools, results }`; `events` is in order, each
+ * `{ type: 'tool_call', name, args }` or `{ type: 'assistant_text', text }`; `results` are the host's
+ * answers, `{ name, args, result }`. `pin` lists plugins whose tools the run approves for the model, as a
+ * person would. `maxTokens` caps one reply; past `tokenBudget` (input plus output) no further request is sent.
  */
-export async function runAgentTurn(ctx, { vendor, model, prompt, project, transport, effort = 'medium', confirm = async () => false, maxSteps = 12 }) {
+export async function runAgentTurn(ctx, { vendor, model, prompt, project, transport, effort = 'medium', confirm = async () => false, maxSteps = 12, maxTokens, tokenBudget, pin = [] }) {
   const runtime = await import(pathToFileURL(runtimeEntry(ctx.repoRoot)).href);
   const confirmations = [];
   const server = ctx.hostCommand(project);
+  let pinning = false;
   const host = await runtime.StdioMcpClient.connect(server, undefined, {
     onConfirmationRequest: async request => {
+      if (pinning) return true;
       const approved = await confirm(request);
       confirmations.push({ tool: request.tool ?? null, approved });
       return approved;
@@ -74,11 +85,34 @@ export async function runAgentTurn(ctx, { vendor, model, prompt, project, transp
   const events = [];
   const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 };
   const models = new Set();
+  const results = [];
+  const send = transport ?? new runtime.OfficialSdkTransport();
+  const capped = tokenBudget
+    ? {
+        complete: async request => {
+          const used = usage.inputTokens + usage.outputTokens;
+          if (used >= tokenBudget) throw new TokenBudgetError(used, tokenBudget);
+          return send.complete(request);
+        },
+      }
+    : send;
   try {
+    for (const pluginId of pin) {
+      pinning = true;
+      const pinned = await host.callTool('plugins_verify_tool_pins', { pluginId });
+      pinning = false;
+      if (pinned.isError) throw new Error(`pinning ${pluginId} failed: ${pinned.text}`);
+    }
+    const callTool = host.callTool.bind(host);
+    host.callTool = async (name, args, options) => {
+      const result = await callTool(name, args, options);
+      results.push({ name, args, result });
+      return result;
+    };
     const agent = new runtime.LeadEngineerAgent({
       projectRoot: project,
-      target: { provider: VENDORS[vendor]?.provider ?? vendor, model, effort },
-      transport: transport ?? new runtime.OfficialSdkTransport(),
+      target: { provider: VENDORS[vendor]?.provider ?? vendor, model, effort, ...(maxTokens ? { maxTokens } : {}) },
+      transport: capped,
       policy: new runtime.PolicyEngine({ approvalHandler: async () => false }),
       host,
       maxStepsPerTurn: maxSteps,
@@ -95,7 +129,7 @@ export async function runAgentTurn(ctx, { vendor, model, prompt, project, transp
     const reply = await agent.runTurn(prompt);
     const finalText = reply.blocks.filter(b => b.type === 'text').map(b => b.text).join('\n');
     events.push({ type: 'assistant_text', text: finalText });
-    return { events, finalText, usage, models: [...models], confirmations, tools };
+    return { events, finalText, usage, models: [...models], confirmations, tools, results };
   } finally {
     // Also when the turn failed half way: the calls that were answered were billed.
     if (models.size) ctx.recordUsage?.({ ...usage, models: [...models] });

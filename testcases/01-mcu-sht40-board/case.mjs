@@ -98,3 +98,6 @@ export async function offline(ctx) {
   checks.unshift(row('c1-trace', '需求追溯：每条需求都有结果，没有静默漏项，缺数据不标通过', `${ids.length} 条需求各有一行，pass 都带本次运行里通过的工具或手册检查`, problems.length ? problems.join('；') : summary, problems.length === 0 && by('fail').length === 0, 'docs/决策记录 D17、D39；fixtures/design.md、fixtures/trace.json', [ctx.writeEvidence('trace.json', results)]));
   return checks;
 }
+
+// The model part (needs a vendor, or --fake-transport).
+export { live } from './live.mjs';
