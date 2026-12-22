@@ -162,8 +162,15 @@
 }
 
 /* 出错的行：标记是红的，字保持正文色——整段红字太吵，也难读（design/设计.md 7.1.8） */
+/* 出错的话常常好几行：标记跟第一行对齐 */
 .error {
+  align-items: flex-start;
   color: var(--color-on-surface);
+}
+
+.error > :first-child {
+  flex: none;
+  margin-top: 3px;
 }
 
 .note {
