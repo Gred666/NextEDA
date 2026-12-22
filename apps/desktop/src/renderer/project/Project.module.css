@@ -105,3 +105,39 @@
   gap: 8px;
   margin-top: 4px;
 }
+
+/* 导出交付包的结果：项目条下面一行，13 px 次要色，标记在前 */
+.exportLine {
+  flex-basis: 100%;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  color: var(--color-on-surface-variant);
+  overflow-wrap: anywhere;
+}
+
+.files {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fileChoice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.solid:disabled,
+.outlined:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

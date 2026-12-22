@@ -37,7 +37,7 @@ test("安全默认、最小预加载桥、CSP 挡外网、渲染 v2 看板与右
   }));
   expect(surface).toEqual({
     bridge: ["appInfo", "openExternal", "notices", "settings", "project", "agent"],
-    project: ["close", "get", "open", "setTrusted"],
+    project: ["close", "edaFiles", "exportBundle", "get", "open", "openInEda", "setTrusted"],
     settings: ["get", "save"],
     agent: ["connect", "onState", "restart"],
     require: "undefined",

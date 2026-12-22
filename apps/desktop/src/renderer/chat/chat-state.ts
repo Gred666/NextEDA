@@ -3,6 +3,7 @@ import type {
   BoardSnapshot,
   DecisionRequest,
   EdaStatus,
+  ExportStatus,
   ServerMessage,
   TranscriptEntry,
   TurnEvent,
@@ -59,6 +60,8 @@ export interface ChatState {
   board: { snapshot: BoardSnapshot | null; error?: string } | null;
   /** 嘉立创专业版的检查结果（宿主连上才有）；同样在 Worker 不在时清掉 */
   eda: EdaStatus | null;
+  /** 导出交付包的进度和结果（最近一次） */
+  exportStatus: ExportStatus | null;
 }
 
 export type ChatAction =
@@ -77,6 +80,7 @@ export const initialChatState: ChatState = {
   noteSeq: 0,
   board: null,
   eda: null,
+  exportStatus: null,
 };
 
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
@@ -155,6 +159,7 @@ function onServer(state: ChatState, message: ServerMessage): ChatState {
     };
   }
   if (message.type === "eda") return { ...state, eda: message.status };
+  if (message.type === "export") return { ...state, exportStatus: message.status };
   if (message.type === "decision/request") return onDecisionRequest(state, message);
   if (message.type === "decision/closed")
     return { ...state, items: setDecision(state.items, message.id, "expired", false) };

@@ -17,12 +17,14 @@ export interface BoardProps {
   host: HostView;
   board: { snapshot: BoardSnapshot | null; error?: string } | null;
   pendingDecisions: number;
+  /** 点插件旁的「授权」：宿主给人看插件的工具，同意后助手才能用 */
+  onAuthorize?: (pluginId: string) => void;
 }
 
 const clock = (at: number) => new Date(at).toLocaleTimeString("zh-CN", { hour12: false });
 
 /** 项目交付与工程状态看板：宿主报上来的真实状态、证据和插件，推送或低频核对后自己刷新 */
-export function Board({ hasProject, host, board, pendingDecisions }: BoardProps) {
+export function Board({ hasProject, host, board, pendingDecisions, onAuthorize }: BoardProps) {
   const snapshot = board?.snapshot ?? null;
   const empty = !hasProject
     ? "打开项目文件夹后，这里显示工程状态。"
@@ -46,7 +48,11 @@ export function Board({ hasProject, host, board, pendingDecisions }: BoardProps)
         {snapshot ? <Evidence snapshot={snapshot} /> : <p className={styles.empty}>{empty}</p>}
       </Card>
       <Card title="插件" aside={snapshot ? `${snapshot.plugins.length} 个` : undefined}>
-        {snapshot ? <Plugins snapshot={snapshot} /> : <p className={styles.empty}>{empty}</p>}
+        {snapshot ? (
+          <Plugins snapshot={snapshot} onAuthorize={onAuthorize} />
+        ) : (
+          <p className={styles.empty}>{empty}</p>
+        )}
       </Card>
       <Card title="等你决定的事">
         <p className={styles.empty}>
@@ -129,7 +135,13 @@ function Evidence({ snapshot }: { snapshot: BoardSnapshot }) {
   );
 }
 
-function Plugins({ snapshot }: { snapshot: BoardSnapshot }) {
+function Plugins({
+  snapshot,
+  onAuthorize,
+}: {
+  snapshot: BoardSnapshot;
+  onAuthorize?: (pluginId: string) => void;
+}) {
   if (snapshot.plugins.length === 0) return <p className={styles.empty}>没有加载插件。</p>;
   return (
     <ul className={styles.list}>
@@ -141,8 +153,17 @@ function Plugins({ snapshot }: { snapshot: BoardSnapshot }) {
             </span>
             <span className={styles.rowMeta}>
               {kindLabel(p.kind)} · {signatureLabel(p.signature)}
+              {p.authorized === true ? " · 已授权" : ""}
             </span>
+            {p.authorized === false && (
+              <span className={styles.rowMeta}>还没有授权：授权后助手才能用它的工具。</span>
+            )}
           </div>
+          {p.authorized === false && onAuthorize && (
+            <button type="button" className={styles.rowAction} onClick={() => onAuthorize(p.id)}>
+              授权
+            </button>
+          )}
         </li>
       ))}
     </ul>

@@ -164,6 +164,17 @@ describe("chatReducer", () => {
     expect(run([{ type: "worker", state: { phase: "crashed", reason: "x" } }], s).eda).toBeNull();
   });
 
+  it("导出交付包的进度随消息更新，换 Worker 后仍留着最近一次结果", () => {
+    const running = { type: "export" as const, status: { state: "running" as const, path: "D:/p.zip" } };
+    const done = {
+      type: "export" as const,
+      status: { state: "done" as const, path: "D:/p.zip", fileCount: 3, totalBytes: 9 },
+    };
+    const s = run([{ type: "server", messages: [running, done] }]);
+    expect(s.exportStatus).toEqual(done.status);
+    expect(run([{ type: "worker", state: { phase: "starting" } }], s).exportStatus).toEqual(done.status);
+  });
+
   describe("决策卡", () => {
     const request = {
       type: "decision/request" as const,
