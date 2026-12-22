@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { HostSession, pluginSlug } from './host.mjs';
+import { HostSession, hostEnv, pluginSlug } from './host.mjs';
 
 export const STATUSES = ['pass', 'fail', 'unverified'];
 
@@ -89,18 +89,31 @@ export function createContext({ caseId, mode, caseDir, repoRoot, outDir, hostBin
 
     treeHash,
 
-    /**
-     * Start the real `nexteda-host mcp` on a temp project. `seed` maps project-relative paths to
-     * absolute source files; `pin` lists plugin ids whose tools get pinned through the host's own
-     * confirmation. Returns `{ host, project }`; the session is closed by the runner.
-     */
-    async startHost({ seed = {}, pin = [] } = {}) {
+    /** Command line that starts the host on `project`, for clients that spawn it themselves (the agent runtime). */
+    hostCommand: project => ({
+      command: hostBin,
+      args: ['mcp', '--project', project, '--plugins', path.join(repoRoot, 'plugins')],
+      env: hostEnv(env),
+    }),
+
+    /** A temp project directory holding the seeded files; no host runs on it (a host locks its project). */
+    seedProject(seed = {}) {
       const project = ctx.tempDir('nexteda-project-');
       for (const [rel, source] of Object.entries(seed)) {
         const dest = within(project, rel, 'seed path');
         fs.mkdirSync(path.dirname(dest), { recursive: true });
         fs.copyFileSync(source, dest);
       }
+      return project;
+    },
+
+    /**
+     * Start the real `nexteda-host mcp` on a temp project. `seed` maps project-relative paths to
+     * absolute source files; `pin` lists plugin ids whose tools get pinned through the host's own
+     * confirmation. Returns `{ host, project }`; the session is closed by the runner.
+     */
+    async startHost({ seed = {}, pin = [] } = {}) {
+      const project = ctx.seedProject(seed);
       const host = await HostSession.start({
         hostBin,
         project,

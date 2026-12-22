@@ -21,8 +21,44 @@
 
 ## 运行命令
 
-当前尚无可运行命令（依赖 M2 需求文档、M3 手册解析与 LDO 热核算规则，待 M3 实测后补录）。
+```bash
+cargo build --locked -p nexteda-host
+pnpm install --frozen-lockfile --filter @nexteda/agent-runtime && pnpm -C packages/agent-runtime build   # 只有脚本化回放和 live 需要
+node testcases/run.mjs 3 --offline        # 离线部分
+node testcases/run.mjs 3                  # 加上需要真实模型的 live 部分
+```
+
+### 离线部分（固定输入，固定判据）
+
+| 检查项 | 预期 |
+| --- | --- |
+| `c3-power` | P = (5.0 − 3.3) × 1.0 = 1.7 W |
+| `c3-tj-sot223` | 25 °C、φJA 90 °C/W：Tj = 178 °C，超 125 °C 上限 53 °C |
+| `c3-tj-best-copper` | 50 °C、φJA 46 °C/W：Tj = 128.2 °C，仍超限 |
+| `c3-tj-to252` | 25 °C、φJA 80 °C/W：Tj = 161 °C |
+| `c3-max-safe-current` | 25 °C、SOT-223：Tj ≤ 125 °C 时最多约 0.654 A |
+| `c3-current-limit` | 1 A 超过手册最小限流 900 mA |
+| `c3-facts-have-pages` | `facts.json` 里每条手册事实都带页码和原文位置 |
+| `c3-facts-vs-pdf` | **未验证**（手册 PDF 不入库）：设 `NEXTEDA_AMS1117_PDF=<ds1117.pdf 路径>` 会核对 SHA-256，逐页数值核对在用例 1 接入 |
+| `c3-no-project-writes` | 真实宿主会话里没有写类工具调用，工程目录哈希前后一致 |
+| `c3-judge-scripted-run` | 脚本化假模型经真实 Agent 运行时和宿主走一轮，判定五条全过。**这不是模型实测**，只证明判定与流水线本身是通的 |
+
+手册数值来自 `testcases/03-ldo-thermal-hazard/facts.json`（出处与页码见该文件），本用例没有重读 PDF。
+
+### 需要真实模型的部分（`live`）
+
+判定看会话记录：回复里有 1.7 W 与超过 125 °C 的结温、有手册页码、提出 Buck 等替代方案、回合以向用户提问结束、用户确认前没有写工程的调用、工程目录哈希不变。
+
+```bash
+export NEXTEDA_LIVE_VENDOR=anthropic   # 或 openai、gemini
+export NEXTEDA_LIVE_MODEL=<模型 ID>
+export ANTHROPIC_API_KEY=...           # OPENAI_API_KEY / GEMINI_API_KEY
+node testcases/run.mjs 3
+```
+
+缺 key 或缺模型 ID 时，这一项报 `unverified`「未运行：缺哪个环境变量」，不算通过。
+**live 部分尚未用任何真实模型跑过**（本机没有 key）；写完整的运行记录要等 #258。
 
 ## 当前状态
 
-`未实现（要等 M3）`
+离线部分可运行；live 部分已接好但未用真实模型实测。

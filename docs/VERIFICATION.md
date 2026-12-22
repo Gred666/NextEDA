@@ -40,7 +40,9 @@ cargo test --locked -p nexteda-datasheet
 ```bash
 cargo build --locked -p nexteda-host                  # 运行器经真实宿主调用插件，二进制要先有
 node --test "testcases/lib/*.test.mjs"                # 运行器自身：判定口径、退出码、宿主确认只放行点名的插件
+node --test "testcases/*/*.test.mjs"                  # 各用例自带的判定逻辑测试
 node testcases/run.mjs all --offline --out testcases/.out   # 全部用例的离线部分，退出码非零即有失败
+# 脚本化回放和 live 要 Agent 运行时的构建产物：pnpm install --frozen-lockfile --filter @nexteda/agent-runtime && pnpm -C packages/agent-runtime build
 ```
 
 用例的写法、`unverified` 的含义和 `result.json` 字段见 [testcases/README.md](../testcases/README.md)。
