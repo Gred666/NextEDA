@@ -1,0 +1,161 @@
+// What a case receives as `ctx`: fixtures, an evidence folder, temp projects and a real host.
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { HostSession, pluginSlug } from './host.mjs';
+
+export const STATUSES = ['pass', 'fail', 'unverified'];
+
+/** Plugin manifests under plugins/, keyed by id: version and the content hash the host verifies. */
+export function readPluginManifests(repoRoot) {
+  const root = path.join(repoRoot, 'plugins');
+  const out = new Map();
+  for (const name of fs.readdirSync(root)) {
+    const file = path.join(root, name, 'nexteda-plugin.json');
+    if (!fs.existsSync(file)) continue;
+    const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+    out.set(manifest.id, {
+      id: manifest.id,
+      version: manifest.version,
+      kind: manifest.kind,
+      contentSha256: manifest.contentSha256 ?? null,
+      dir: path.join(root, name),
+    });
+  }
+  return out;
+}
+
+/** SHA-256 over the sorted relative paths and bytes of every file, ignoring `skip` prefixes. */
+export function treeHash(dir, skip = ['.nexteda']) {
+  const hash = createHash('sha256');
+  const walk = rel => {
+    for (const name of fs.readdirSync(path.join(dir, rel)).sort()) {
+      const sub = rel ? `${rel}/${name}` : name;
+      if (skip.some(prefix => sub === prefix || sub.startsWith(`${prefix}/`))) continue;
+      const full = path.join(dir, sub);
+      if (fs.statSync(full).isDirectory()) walk(sub);
+      else hash.update(`${sub}\0`).update(fs.readFileSync(full)).update('\0');
+    }
+  };
+  walk('');
+  return hash.digest('hex');
+}
+
+export function createContext({ caseId, mode, caseDir, repoRoot, outDir, hostBin, plugins, env, cleanup }) {
+  const sessions = [];
+  const usedPlugins = new Set();
+  const caseOut = path.join(outDir, caseId);
+
+  const within = (base, rel, what) => {
+    const full = path.resolve(base, rel);
+    if (full !== base && !full.startsWith(base + path.sep)) throw new Error(`${what} ${rel} leaves ${base}`);
+    return full;
+  };
+
+  const ctx = {
+    caseId,
+    mode,
+    repoRoot,
+    caseDir,
+    outDir: caseOut,
+    plugins,
+
+    /** Absolute path of a file shipped with the case (fixtures live in the case directory). */
+    fixturePath: rel => within(caseDir, rel, 'fixture'),
+    readFixture: rel => fs.readFileSync(within(caseDir, rel, 'fixture'), 'utf8'),
+    readFixtureJson: rel => JSON.parse(fs.readFileSync(within(caseDir, rel, 'fixture'), 'utf8')),
+
+    /** Value of an environment variable, or undefined. Never write the value into evidence. */
+    env: name => (env[name] ? env[name] : undefined),
+
+    /** A fresh temp directory, removed when the runner finishes. */
+    tempDir(prefix = 'nexteda-case-') {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+      cleanup.push(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+      return dir;
+    },
+
+    /** Write evidence under the output directory; returns the path relative to it. */
+    writeEvidence(name, data) {
+      const file = within(caseOut, name, 'evidence');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, typeof data === 'string' || Buffer.isBuffer(data) ? data : `${JSON.stringify(data, null, 2)}\n`);
+      return path.relative(outDir, file).split(path.sep).join('/');
+    },
+
+    treeHash,
+
+    /**
+     * Start the real `nexteda-host mcp` on a temp project. `seed` maps project-relative paths to
+     * absolute source files; `pin` lists plugin ids whose tools get pinned through the host's own
+     * confirmation. Returns `{ host, project }`; the session is closed by the runner.
+     */
+    async startHost({ seed = {}, pin = [] } = {}) {
+      const project = ctx.tempDir('nexteda-project-');
+      for (const [rel, source] of Object.entries(seed)) {
+        const dest = within(project, rel, 'seed path');
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.copyFileSync(source, dest);
+      }
+      const host = await HostSession.start({
+        hostBin,
+        project,
+        pluginsDir: path.join(repoRoot, 'plugins'),
+        env,
+      });
+      sessions.push(host);
+      for (const id of pin) {
+        if (!plugins.has(id)) throw new Error(`unknown plugin ${id}`);
+        const pinned = await host.pin(id);
+        if (!['pinned', 'verified'].includes(pinned?.status)) {
+          throw new Error(`plugin ${id} was not pinned: ${JSON.stringify(pinned)}`);
+        }
+        usedPlugins.add(id);
+      }
+      return { host, project };
+    },
+  };
+
+  return {
+    ctx,
+    /** Plugins the case pinned, for result.json. */
+    usedPlugins: () => [...usedPlugins],
+    sessions: () => sessions,
+    async closeSessions() {
+      await Promise.allSettled(sessions.map(s => s.close()));
+    },
+  };
+}
+
+/** Shape-check one check item a case returned; a malformed item is itself a failure. */
+export function normalizeCheck(raw, caseId, mode) {
+  const problems = [];
+  const text = key => (typeof raw?.[key] === 'string' && raw[key] ? raw[key] : (problems.push(`${key} missing`), ''));
+  const check = {
+    id: text('id'),
+    title: text('title'),
+    expected: text('expected'),
+    actual: text('actual'),
+    status: raw?.status,
+    source: text('source'),
+    evidence: raw?.evidence ?? [],
+    mode,
+  };
+  if (!STATUSES.includes(check.status)) problems.push(`status ${JSON.stringify(check.status)} is not pass/fail/unverified`);
+  if (check.status === 'unverified') {
+    if (typeof raw.reason === 'string' && raw.reason) check.reason = raw.reason;
+    else problems.push('unverified needs a reason (what is missing)');
+  }
+  if (problems.length) {
+    return {
+      ...check,
+      id: check.id || `${caseId}-malformed`,
+      status: 'fail',
+      actual: `case returned a malformed check: ${problems.join('; ')}`,
+    };
+  }
+  return check;
+}
+
+export { pluginSlug };

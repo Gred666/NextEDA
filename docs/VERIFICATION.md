@@ -35,6 +35,16 @@ node --test "plugins/pack-mcu-hardware-skills/tests/*.test.mjs"
 cargo test --locked -p nexteda-datasheet
 ```
 
+### 验收测试用例运行器（#255，`ci-core` 的 `testcases` 任务）
+
+```bash
+cargo build --locked -p nexteda-host                  # 运行器经真实宿主调用插件，二进制要先有
+node --test "testcases/lib/*.test.mjs"                # 运行器自身：判定口径、退出码、宿主确认只放行点名的插件
+node testcases/run.mjs all --offline --out testcases/.out   # 全部用例的离线部分，退出码非零即有失败
+```
+
+用例的写法、`unverified` 的含义和 `result.json` 字段见 [testcases/README.md](../testcases/README.md)。
+
 ### 嘉立创真机隔离集成测试（需要本机安装嘉立创EDA Pro 半离线模式：`4.1.123.e61f456f`，或同一主版本、核心域静态签名没变的更新版本；其它域变了只停用用到它的工具，#232）
 
 ```powershell

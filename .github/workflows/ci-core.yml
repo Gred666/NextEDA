@@ -142,3 +142,32 @@ jobs:
         env:
           NEXTEDA_REQUIRE_LIVE_NGSPICE: "1"
         run: cargo test --locked -p nexteda-sim-ngspice --test live_ngspice -- --nocapture
+
+  testcases:
+    name: testcases offline (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [24, 26]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      # The runner drives the real host over MCP, so the binary has to exist.
+      - name: Build the host
+        run: cargo build --locked -p nexteda-host
+      - name: Runner tests
+        run: node --test "testcases/lib/*.test.mjs"
+      - name: Offline cases 1-7 (the parts that need a real model are not run)
+        run: node testcases/run.mjs all --offline --out testcases/.out
+      - name: Keep the result record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: testcases-result-${{ matrix.os }}-node${{ matrix.node }}
+          path: testcases/.out/
+          if-no-files-found: ignore

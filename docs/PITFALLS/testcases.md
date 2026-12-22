@@ -8,3 +8,11 @@
 - **官方文档地址会跳转**：Gemini 文档 `ai.google.dev` 301 到 `aistudio.google.com`，且默认展示新的 Interactions API（`function_call` 步骤、`call_id`），`generateContent` 的 `functionCall`、`thoughtSignature` 要加 `?generate-content=true`。读文档时先确认是哪一套 API。
 - **官方文档的模型名和时间会前进**：Anthropic 的手动思考（`type: "enabled"`）已标弃用，较新模型直接 400；样例一律用 `adaptive` 加 `output_config.effort`，模型 ID 全部用 `SYNTH-*-MODEL` 占位，避免把某个型号的行为写成断言。
 - **反例必须在「该违反的地方」才算应用**：Gemini 前一轮里的占位签名被丢掉不违反任何规则（只有当前轮强制），所以丢签名的反例只作用于当前轮的首个 `functionCall`；真实签名与占位值的反例也分开（挪动占位值是 G2，挪动真实签名是 G1）。反例写松了会得到「全部抓到」的假象。
+
+## 运行器（#255，2026-12-22）
+
+- **宿主已经会等还在启动的插件**：`plugins_verify_tool_pins` 对「still starting」的插件自己等，运行器不要再轮询重试（重试正则会把“启动失败”也当成还在等）。
+- **钉住的确认文字里有插件 id**，运行器据此只同意点名的那个插件；`nexteda.mfg-check` 这类没点名的 pin 请求会被拒，调用返回 `isError`。
+- **别把本机的密钥环境变量交给宿主**：宿主不需要 API key，运行器拉起它时先去掉名字含 KEY/TOKEN/SECRET/PASSWORD/CREDENTIAL 的变量；`live` 部分自己用 `ctx.env()` 读。
+- **Node 24 拦不住网络**：`--permission` 到 Node 25 才默认拒绝网络，宿主因此拒绝启动声明不联网的 Node 插件；运行器在 Node < 25 时设 `NEXTEDA_ALLOW_NODE_NETWORK=1` 并写进 `result.json` 的 `warnings`。CI 的 Node 26 那一格是真实的网络隔离。
+- **不要让一个检查项的写法错误消失**：缺字段、重复 id、`unverified` 没写原因、`offline()` 抛错或返回空数组，运行器一律记为 `fail`。

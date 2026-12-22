@@ -14,6 +14,35 @@
 | [06-esp32s3-usb-4layer](06-esp32s3-usb-4layer/README.md) | 用例 6：四层板受控阻抗 | 4 层叠层、阻抗、回流检查与埋错变体 | 尚未可运行（规格已就绪） |
 | [07-usb2-hs-6layer](07-usb2-hs-6layer/README.md) | 用例 7：六层高速板 | 6 层 USB 2.0 高速差分、含过孔按时间等长与复核 | 尚未可运行（规格已就绪） |
 
+## 怎么跑（给没看过这个仓库的人）
+
+需要：Node 24 或更新、Rust 工具链（构建宿主）、仓库根目录。
+
+```bash
+cargo build --locked -p nexteda-host          # 一次就行：运行器通过真实的宿主（MCP）调用插件
+node testcases/run.mjs all --offline          # 跑全部离线部分；也可只跑一个：node testcases/run.mjs 3 --offline
+```
+
+终端会打印每个用例的「结果 / 检查项 / 预期 / 实测」对照表，最后一行汇总**通过、失败、未验证**三个数，并把完整记录写到 `testcases/.out/result.json`（作品版本、提交号、命令、平台、每项结果、用到的插件版本与哈希）。每项的证据文件在 `testcases/.out/<用例>/`。
+
+- 有任何一项 `fail`，退出码为 1；`unverified`（缺手册文件、缺 API key、缺工具等）**不算通过**，会单独列出原因，加 `--strict` 时也让退出码为 1。
+- 不加 `--offline` 时，用例的 `live` 部分（需要真实模型）也会运行；没有对应的 API key 就报「未运行：缺哪个环境变量」，同样不算通过。
+- 宿主没构建会直接报错并告诉你构建命令，不会悄悄跳过。本机只有 Node 24 时，运行器会设 `NEXTEDA_ALLOW_NODE_NETWORK=1`（Node 25 以前拦不住网络），并在 `result.json` 的 `warnings` 里写明。
+- 其他选项：`--out <目录>` 改输出位置，`--jobs <n>` 并行度（默认 4）。
+
+### 给用例作者
+
+每个用例是 `testcases/<编号-名字>/case.mjs`，导出 `{ id, title, offline(ctx), live?(ctx) }`，返回检查项数组：
+
+```js
+{ id, title, expected, actual, status: 'pass' | 'fail' | 'unverified', source, evidence, reason? }
+// unverified 必须带 reason（缺什么）；格式不对的检查项会被记为 fail
+```
+
+`ctx` 提供：`fixturePath(rel)` / `readFixture(rel)`（用例目录下的夹具）、`writeEvidence(name, data)`、`tempDir()`、`env(name)`（只读环境变量，别把值写进证据）、`treeHash(dir)`（工程快照哈希）、`startHost({ seed, pin })`。`startHost` 在临时工程上拉起真实的 `nexteda-host mcp`，把 `seed`（工程内相对路径 → 本机文件）拷进去，并让列在 `pin` 里的插件走宿主自己的人工确认流程钉住；返回的 `host.callPlugin(插件id, 工具名, 参数)` 经 MCP 调用，`host.calls` 是调用记录。运行器扮演“人”的方式与 `crates/host/tests/mcp_stdio.rs` 相同（应答 elicitation），只同意 `pin` 里点名的那个插件，其他确认一律拒绝，不给产品开任何绕过确认的口子。
+
+运行器自身的测试：`node --test "testcases/lib/*.test.mjs"`。
+
 ## 模型适配层离线回归样例（T1，不属于用例 1–7）
 
 [t1-model-adapter](t1-model-adapter/README.md)：用于检验 Anthropic、OpenAI、Gemini 三家出站请求的思考签名回放、工具调用配对与顺序。离线可复现，不含凭据，已接入 `ci-core`；真实 API 运行记录另行留档。
