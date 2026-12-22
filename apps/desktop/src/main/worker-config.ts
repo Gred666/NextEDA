@@ -20,7 +20,12 @@ export function workerLaunch(
   const projectDir = envDir ?? project.dir ?? undefined;
   const trusted = envDir ? processEnv.NEXTEDA_TRUST === "1" : project.trusted;
   const baseUrl = processEnv.NEXTEDA_BASE_URL?.trim() || undefined;
-  const lead = processEnv.NEXTEDA_MODEL?.trim() || modelSpec(settings.lead);
+  const envModel = processEnv.NEXTEDA_MODEL?.trim() || undefined;
+  const lead = envModel ?? modelSpec(settings.lead);
+  // 环境变量换了主程模型时，设置页给原来那个模型填的窗口不算数
+  const windows = [...(envModel ? [] : [settings.lead]), ...(settings.reviewer ? [settings.reviewer] : [])]
+    .filter((c) => c.contextWindow !== undefined)
+    .map((c) => ({ provider: c.provider, model: c.model, tokens: c.contextWindow as number }));
   const env = { ...processEnv };
   // 设置页保存的密钥压过继承来的同名环境变量
   for (const [id, key] of Object.entries(keys) as [ProviderId, string][]) env[KEY_ENV[id]] = key;
@@ -29,6 +34,7 @@ export function workerLaunch(
       model: lead,
       ...(settings.reviewer ? { reviewer: modelSpec(settings.reviewer) } : {}),
       ...(settings.custom ? { custom: settings.custom } : {}),
+      ...(windows.length > 0 ? { contextWindows: windows } : {}),
       ...(baseUrl ? { baseUrl } : {}),
       ...(projectDir ? { projectDir } : {}),
       readonly: !projectDir || !trusted,

@@ -46,16 +46,49 @@ export const KEY_PAGES: Partial<Record<ProviderId, { url: string; label: string 
   },
 };
 
-/** 换厂商：模型名还是空的或原厂商的默认值就换成新厂商的默认值（没有就清空），用户手改过的保留 */
+/**
+ * 换厂商：模型名还是空的或原厂商的默认值就换成新厂商的默认值（没有就清空），用户手改过的保留。
+ * 上下文窗口是上一个模型的，换厂商就不带过去。
+ */
 export function switchProvider(choice: ModelChoice, provider: ProviderId): ModelChoice {
   const untouched = choice.model.trim() === "" || choice.model === DEFAULT_MODELS[choice.provider];
-  return { ...choice, provider, model: untouched ? (DEFAULT_MODELS[provider] ?? "") : choice.model };
+  const { contextWindow: _old, ...rest } = choice;
+  return { ...rest, provider, model: untouched ? (DEFAULT_MODELS[provider] ?? "") : choice.model };
 }
 
 export interface ModelChoice {
   provider: ProviderId;
   model: string;
   effort: Effort;
+  /**
+   * 这个模型的上下文窗口（token），用户按厂商文档填；不填时内置厂商按默认水位折叠，自定义端点按
+   * `CUSTOM_DEFAULT_WINDOW` 算（#238）。
+   */
+  contextWindow?: number;
+}
+
+/** 窗口能填的范围（token）：再小装不下系统提示和工具说明，再大没有这样的模型 */
+export const MIN_CONTEXT_WINDOW = 1024;
+export const MAX_CONTEXT_WINDOW = 10_000_000;
+/** 自定义端点的模型不知道窗口时按 32K 算：小了只是折叠得早一点，大了会在折叠前就超窗口（#238） */
+export const CUSTOM_DEFAULT_WINDOW = 32_768;
+
+/**
+ * 设置页输入框里的窗口：空的是不填；可以写 32768、32k、128K、1m 这样的写法，k 按 1000、m 按一百万算
+ * （厂商写「128K」有的指 128,000、有的指 131,072，按小的算不会高估）。不是这些写法或超出范围返回 `"invalid"`。
+ */
+export function parseContextWindow(text: string): number | undefined | "invalid" {
+  // NFKC turns what a Chinese IME types in full-width mode (１２８ｋ、３２，７６８) into ASCII
+  const t = text
+    .normalize("NFKC")
+    .trim()
+    .toLowerCase()
+    .replace(/[,_\s]/g, "");
+  if (t === "") return undefined;
+  const m = /^(\d+(?:\.\d+)?)([km]?)$/.exec(t);
+  if (!m) return "invalid";
+  const n = Math.round(Number(m[1]) * (m[2] === "k" ? 1_000 : m[2] === "m" ? 1_000_000 : 1));
+  return Number.isInteger(n) && n >= MIN_CONTEXT_WINDOW && n <= MAX_CONTEXT_WINDOW ? n : "invalid";
 }
 
 export type CustomWireApi = "openai-chat-completions" | "anthropic-messages";

@@ -9,6 +9,7 @@ import {
   PROVIDER_IDS,
   PROVIDER_LABELS,
   type ProviderId,
+  parseContextWindow,
   type Settings,
   type SettingsUpdate,
   type SettingsView,
@@ -244,50 +245,83 @@ function ModelFields({
   value: ModelChoice;
   onChange: (value: ModelChoice) => void;
 }) {
+  // 窗口框里留用户打的字，能读懂才写进设置；读不懂时设置里不带窗口，下面一行说怎么写（#238）
+  const [windowText, setWindowText] = useState(value.contextWindow?.toString() ?? "");
+  const windowBad = parseContextWindow(windowText) === "invalid";
   return (
-    <div className={styles.model}>
-      <label className={styles.field}>
-        <span className={styles.label}>厂商</span>
-        <select
-          className={styles.control}
-          aria-label={`${label}厂商`}
-          value={value.provider}
-          onChange={(e) => onChange(switchProvider(value, e.target.value as ProviderId))}
-        >
-          {PROVIDER_IDS.map((id) => (
-            <option key={id} value={id}>
-              {PROVIDER_LABELS[id]}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className={`${styles.field} ${styles.grow}`}>
-        <span className={styles.label}>模型名</span>
-        <input
-          className={styles.control}
-          aria-label={`${label}模型名`}
-          value={value.model}
-          placeholder="填写厂商提供的模型名"
-          spellCheck={false}
-          onChange={(e) => onChange({ ...value, model: e.target.value })}
-        />
-      </label>
-      <label className={styles.field}>
-        <span className={styles.label}>思考强度</span>
-        <select
-          className={styles.control}
-          aria-label={`${label}思考强度`}
-          value={value.effort}
-          onChange={(e) => onChange({ ...value, effort: e.target.value as Effort })}
-        >
-          {EFFORTS.map((effort) => (
-            <option key={effort} value={effort}>
-              {EFFORT_LABELS[effort]}
-            </option>
-          ))}
-        </select>
-      </label>
-    </div>
+    <>
+      <div className={styles.model}>
+        <label className={styles.field}>
+          <span className={styles.label}>厂商</span>
+          <select
+            className={styles.control}
+            aria-label={`${label}厂商`}
+            value={value.provider}
+            onChange={(e) => {
+              // 窗口是上一个模型的，换厂商就清掉
+              setWindowText("");
+              onChange(switchProvider(value, e.target.value as ProviderId));
+            }}
+          >
+            {PROVIDER_IDS.map((id) => (
+              <option key={id} value={id}>
+                {PROVIDER_LABELS[id]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className={`${styles.field} ${styles.grow}`}>
+          <span className={styles.label}>模型名</span>
+          <input
+            className={styles.control}
+            aria-label={`${label}模型名`}
+            value={value.model}
+            placeholder="填写厂商提供的模型名"
+            spellCheck={false}
+            onChange={(e) => onChange({ ...value, model: e.target.value })}
+          />
+        </label>
+        <label className={`${styles.field} ${styles.window}`}>
+          <span className={styles.label}>上下文窗口</span>
+          <input
+            className={styles.control}
+            aria-label={`${label}上下文窗口`}
+            aria-invalid={windowBad}
+            aria-describedby={windowBad ? `${label}-window-error` : undefined}
+            value={windowText}
+            placeholder={value.provider === "custom" ? "不填按 32k" : "不填按默认"}
+            inputMode="numeric"
+            spellCheck={false}
+            onChange={(e) => {
+              setWindowText(e.target.value);
+              const next = parseContextWindow(e.target.value);
+              const { contextWindow: _old, ...rest } = value;
+              onChange(typeof next === "number" ? { ...rest, contextWindow: next } : rest);
+            }}
+          />
+        </label>
+        <label className={`${styles.field} ${styles.fixed}`}>
+          <span className={styles.label}>思考强度</span>
+          <select
+            className={styles.control}
+            aria-label={`${label}思考强度`}
+            value={value.effort}
+            onChange={(e) => onChange({ ...value, effort: e.target.value as Effort })}
+          >
+            {EFFORTS.map((effort) => (
+              <option key={effort} value={effort}>
+                {EFFORT_LABELS[effort]}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {windowBad && (
+        <p id={`${label}-window-error`} className={styles.hint} role="alert">
+          上下文窗口写成 32768、32k 或 1m（k 按一千算），在 1024 到一千万之间；现在这样保存不会带上窗口。
+        </p>
+      )}
+    </>
   );
 }
 
