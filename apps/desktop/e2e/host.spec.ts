@@ -687,18 +687,24 @@ const cameraOf = (sheet: Locator) =>
       const m = /translate\(([-\d.]+)px, ([-\d.]+)px\) scale\(([-\d.]+)\)/.exec(t);
       return { x: Number(m?.[1] ?? 0), y: Number(m?.[2] ?? 0), s: Number(m?.[3] ?? 1) };
     });
-/** 镜头停稳：两次读数一样 */
+/** 镜头停稳：读数不再变，而且移动时挂的 `will-change` 已经撤掉（停稳 400 ms 后撤） */
 async function settled(sheet: Locator) {
   let last = "";
   await expect
     .poll(
       async () => {
+        const moving = await sheet
+          .locator("[data-side]")
+          .first()
+          .evaluate(
+            (el) => (el.parentElement as unknown as { style: { willChange: string } }).style.willChange,
+          );
         const now = JSON.stringify(await cameraOf(sheet));
-        const same = now === last;
+        const same = now === last && moving === "";
         last = now;
         return same;
       },
-      { intervals: [150] },
+      { intervals: [200] },
     )
     .toBe(true);
   return cameraOf(sheet);
