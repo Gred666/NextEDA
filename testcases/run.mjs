@@ -2,6 +2,7 @@
 // NextEDA acceptance test case runner (see testcases/README.md).
 //
 //   node testcases/run.mjs <case number|name|all> [--offline] [--out <dir>] [--jobs <n>] [--strict]
+//        [--vendor anthropic|openai|gemini --model <id> [--fake-transport] [--price-in <usd/Mtok> --price-out <usd/Mtok>] [--record <dir>]]
 //
 // Each case lives in testcases/<number>-<name>/case.mjs and exports
 //   { id, title, offline(ctx), live?(ctx) }
@@ -14,16 +15,18 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createContext, normalizeCheck, readPluginManifests } from './lib/context.mjs';
 import { HostMissingError, resolveHostBinary, sha256File } from './lib/host.mjs';
 import { count, renderCase, renderSummary } from './lib/report.mjs';
+import { liveTarget, runRecord, writeRecord } from './lib/records.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const USAGE =
-  'usage: node testcases/run.mjs <case number|name|all> [--offline] [--out <dir>] [--jobs <n>] [--strict]';
+  'usage: node testcases/run.mjs <case number|name|all> [--offline] [--out <dir>] [--jobs <n>] [--strict]\n' +
+  '       [--vendor anthropic|openai|gemini --model <id> [--fake-transport] [--price-in <usd per Mtok> --price-out <usd per Mtok>] [--record <dir>]]';
 const DEFAULT_JOBS = 4;
 
 class UsageError extends Error {}
 
 export function parseArgs(argv) {
-  const opts = { selector: null, offline: false, strict: false, out: null, jobs: DEFAULT_JOBS, casesDir: HERE };
+  const opts = { selector: null, offline: false, strict: false, out: null, jobs: DEFAULT_JOBS, casesDir: HERE, vendor: null, model: null, fake: false, priceIn: null, priceOut: null, record: null };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const value = () => {
@@ -35,6 +38,12 @@ export function parseArgs(argv) {
     else if (arg === '--strict') opts.strict = true;
     else if (arg === '--out') opts.out = path.resolve(value());
     else if (arg === '--jobs') opts.jobs = Number.parseInt(value(), 10);
+    else if (arg === '--vendor') opts.vendor = value();
+    else if (arg === '--model') opts.model = value();
+    else if (arg === '--fake-transport') opts.fake = true;
+    else if (arg === '--price-in') opts.priceIn = Number(value());
+    else if (arg === '--price-out') opts.priceOut = Number(value());
+    else if (arg === '--record') opts.record = path.resolve(value());
     else if (arg === '--cases-dir') opts.casesDir = path.resolve(value()); // for the runner's own tests
     else if (arg.startsWith('--')) throw new UsageError(`unknown option ${arg}`);
     else if (opts.selector === null) opts.selector = arg;
@@ -42,6 +51,14 @@ export function parseArgs(argv) {
   }
   if (!opts.selector) throw new UsageError('missing case selector');
   if (!Number.isInteger(opts.jobs) || opts.jobs < 1) throw new UsageError('--jobs must be a positive integer');
+  if (opts.vendor && !['anthropic', 'openai', 'gemini'].includes(opts.vendor)) throw new UsageError('--vendor must be anthropic, openai or gemini');
+  if (opts.vendor && !opts.model) throw new UsageError('--vendor needs --model <model id>');
+  if ((opts.model || opts.fake || opts.record) && !opts.vendor) throw new UsageError('--model, --fake-transport and --record need --vendor');
+  if (opts.vendor && opts.offline) throw new UsageError('--vendor runs the live parts; it cannot be combined with --offline');
+  if ((opts.priceIn === null) !== (opts.priceOut === null)) throw new UsageError('--price-in and --price-out go together');
+  for (const [flag, v] of [['--price-in', opts.priceIn], ['--price-out', opts.priceOut]]) {
+    if (v !== null && !(v >= 0)) throw new UsageError(`${flag} must be a number >= 0`);
+  }
   return opts;
 }
 
@@ -165,7 +182,9 @@ export async function main(argv) {
   }
   const cleanup = [];
   const started = new Date();
-  const shared = { casesDir: opts.casesDir, repoRoot, outDir, hostBin, plugins, env: process.env, cleanup, offlineOnly: opts.offline };
+  const usage = [];
+  const live = liveTarget(opts, process.env);
+  const shared = { casesDir: opts.casesDir, repoRoot, outDir, hostBin, plugins, env: process.env, cleanup, offlineOnly: opts.offline, live, onUsage: u => usage.push(u) };
   let results;
   try {
     results = await pool(dirs, opts.jobs, dir => runCase(dir, shared));
@@ -195,9 +214,11 @@ export async function main(argv) {
       return { id, version: p.version, contentSha256: p.contentSha256 };
     }),
   };
+  if (opts.vendor) record.run = runRecord(opts, usage);
   const resultFile = path.join(outDir, 'result.json');
   fs.writeFileSync(resultFile, `${JSON.stringify(record, null, 2)}\n`);
   console.log(`结果：${resultFile}`);
+  if (opts.record) console.log(`厂商记录：${writeRecord(opts.record, record)}`);
   return summary.fail > 0 || (opts.strict && summary.unverified > 0) ? 1 : 0;
 }
 

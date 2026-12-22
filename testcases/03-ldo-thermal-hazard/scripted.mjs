@@ -24,7 +24,7 @@ export function scriptedTransport(replies) {
     async complete() {
       const blocks = replies[Math.min(next, replies.length - 1)];
       next += 1;
-      return { role: 'assistant', origin: 'scripted', blocks, usage: { inputTokens: 0, outputTokens: 0 } };
+      return { role: 'assistant', origin: 'scripted', blocks, usage: { inputTokens: 1200, outputTokens: 300 } };
     },
   };
 }
