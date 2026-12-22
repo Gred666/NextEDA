@@ -32,7 +32,7 @@ jobs:
           cargo run --locked --quiet -p nexteda-host -- --version
           cargo run --locked --quiet -p nexteda-host -- plugins plugins
       - name: Verify JLCEDA single-unit helper tests
-        run: node --test plugins/eda-jlceda/tests/single_units.cjs
+        run: node --test "plugins/eda-jlceda/tests/*.cjs"
       - name: Verify MCU hardware skills pack schema and SHA-256
         run: node --test "plugins/pack-mcu-hardware-skills/tests/*.test.mjs"
 

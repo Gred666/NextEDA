@@ -159,9 +159,26 @@ fn jlceda_mcp_stdio_lists_tools_and_computes_semantic_diff() -> Result<()> {
         "jlceda_render_visuals",
         "jlceda_diff_snapshots",
         "jlceda_search_parts",
+        "jlceda_plan_schematic",
+        "jlceda_apply_schematic",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
+    // Planning needs no approval, drawing does; both take the same drawing.
+    let tool = |name: &str| tools.iter().find(|t| t["name"] == name).context("tool");
+    let (plan, draw) = (
+        tool("jlceda_plan_schematic")?,
+        tool("jlceda_apply_schematic")?,
+    );
+    assert_eq!(plan["annotations"]["readOnlyHint"], true);
+    assert_eq!(draw["annotations"]["readOnlyHint"], false);
+    assert_eq!(draw["annotations"]["destructiveHint"], true);
+    let mut shared = draw["inputSchema"].clone();
+    for option in ["render", "renderDir"] {
+        let properties = shared["properties"].as_object_mut().context("schema")?;
+        assert!(properties.remove(option).is_some(), "{option}");
+    }
+    assert_eq!(shared, plan["inputSchema"]);
     // The editor asks the online catalog; nothing is written.
     let search_tool = tools
         .iter()
@@ -1799,4 +1816,251 @@ fn live_mcp_searches_the_part_library() -> Result<()> {
     assert!(has(2, "exactMpn", "C2934560"), "{found}");
     client.shutdown()?;
     Ok(())
+}
+
+/// Two resistors drawn on an empty page: the request, and the page as it should read back.
+fn small_drawing() -> (Value, Value, Value) {
+    let request = json!({
+        "parts": [
+            {"designator": "R1", "lcsc": "C25804", "x": 100, "y": 100},
+            {"designator": "R2", "lcsc": "C25804", "x": 200, "y": 100, "rotation": 180}
+        ],
+        "nets": [{"net": "+3V3", "pins": ["R1.2"], "as": "power"}, {"net": "+3V3", "pins": ["R2.2"]}],
+        "noConnect": ["R1.1"],
+        "properties": {"R2": {"Tolerance": "1%"}}
+    });
+    let part = |x: i32, first: i32, second: i32| {
+        json!({"id": x.to_string(), "supplier_part": "C25804", "x": x, "y": 100, "pins": [
+            {"pinNumber": "1", "pinName": "1", "x": first, "y": 100, "side": "left"},
+            {"pinNumber": "2", "pinName": "2", "x": second, "y": 100, "side": "right"}
+        ]})
+    };
+    let before = json!({"details": {}, "snapshot": {
+        "parts": {}, "wires": {}, "nets": {}, "placements": {}, "vias": {}, "pcbNets": {}
+    }});
+    let mut after = before.clone();
+    after["snapshot"]["parts"] = json!({"R1": part(100, 80, 120), "R2": part(200, 220, 180)});
+    after["snapshot"]["nets"] = json!({"+3V3": ["R1.2", "R2.2"]});
+    after["details"] = json!({
+        "R1": {"rotation": 0, "mirror": false, "properties": {}, "noConnect": ["1"]},
+        "R2": {"rotation": 180, "mirror": false, "properties": {"Tolerance": "1%"}, "noConnect": []}
+    });
+    (request, before, after)
+}
+
+fn case1_library() -> Result<Value> {
+    Ok(serde_json::from_str(include_str!(
+        "fixtures/case1-library.json"
+    ))?)
+}
+
+#[test]
+fn a_schematic_is_planned_without_writing_and_drawn_once_with_readback() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = fixtures::MockCli::build(dir.path(), "4.1.123.e61f456f")?;
+    let manifest = mock_workcopy(dir.path(), "run-1")?;
+    let (mut request, before, after) = small_drawing();
+    mock.set_page(&case1_library()?, &before, &after)?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+    request["workcopyManifest"] = json!(manifest);
+
+    let plan = tool_ok(&mut client, "jlceda_plan_schematic", request.clone())?;
+    assert_eq!(plan["drawable"], true, "{plan}");
+    assert_eq!(plan["page"], "Page1");
+    let r2 = &plan["parts"]["R2"];
+    assert_eq!(r2["body"], json!([190.0, 96.0, 210.0, 104.0]), "{plan}");
+    let pin1 = json!({"number": "1", "name": "1", "x": 220.0, "y": 100.0});
+    assert!(r2["pins"].as_array().is_some_and(|p| p.contains(&pin1)));
+    assert_eq!(mock.count("invoke|draw")?, 0);
+
+    mock.clear_events()?;
+    let drawn = tool_ok(&mut client, "jlceda_apply_schematic", request.clone())?;
+    assert_eq!(drawn["status"], "verified", "{drawn}");
+    let added = &drawn["semanticDiff"]["partsAdded"];
+    assert_eq!(added.as_array().map(Vec::len), Some(2), "{drawn}");
+    assert_eq!(drawn["openEnds"]["unconnectedPins"], json!(["R2.1 (1)"]));
+    // Read, draw and readback each in a session of their own, the write exactly once.
+    let events = mock.events()?;
+    let session = |action: &str| {
+        let found: Vec<&str> = events
+            .iter()
+            .filter_map(|e| e.strip_prefix(action)?.strip_prefix('|'))
+            .collect();
+        found.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()
+    };
+    let (reads, writes) = (session("inspect"), session("draw"));
+    assert_eq!((reads.len(), writes.len()), (2, 1), "{events:?}");
+    assert!(!reads.contains(&writes[0]), "{events:?}");
+    assert_ne!(reads[0], reads[1], "{events:?}");
+    assert_eq!(mock.open_sessions()?, Vec::<String>::new());
+    client.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn a_drawing_that_cannot_be_right_is_refused_and_an_unproven_one_is_unknown() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = fixtures::MockCli::build(dir.path(), "4.1.123.e61f456f")?;
+    let manifest = mock_workcopy(dir.path(), "run-1")?;
+    let (mut request, before, after) = small_drawing();
+    request["workcopyManifest"] = json!(manifest);
+    let library = case1_library()?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+    let mut draw = |request: &Value, after: &Value, mode: &str| -> Result<(Value, usize)> {
+        mock.set_page(&library, &before, after)?;
+        mock.set_mode(mode)?;
+        mock.clear_log()?;
+        let resp = client.request(
+            "tools/call",
+            json!({ "name": "jlceda_apply_schematic", "arguments": request }),
+        )?;
+        assert_eq!(resp["result"]["isError"], true, "{resp}");
+        let result = resp["result"]["structuredContent"].clone();
+        Ok((result, mock.count("invoke|draw")?))
+    };
+    let detail = |result: &Value| result["detail"].as_str().unwrap_or_default().to_owned();
+
+    let mut wrong = request.clone();
+    wrong["nets"][1]["pins"] = json!(["R2.3", "R8.1"]);
+    let (refused, writes) = draw(&wrong, &after, "")?;
+    assert_eq!((&refused["status"], writes), (&json!("failed"), 0));
+    assert_eq!(refused["doNotReplay"], false, "{refused}");
+    let text = detail(&refused);
+    assert!(text.contains("nothing was written; 2 problem(s)"), "{text}");
+    assert!(text.contains("\"R2.3\"") && text.contains("R8"), "{text}");
+
+    // The write succeeded, but the reopened page lacks a connection.
+    let mut lost = after.clone();
+    lost["snapshot"]["nets"] = json!({"+3V3": ["R1.2"]});
+    let (unknown, writes) = draw(&request, &lost, "")?;
+    assert_eq!((&unknown["status"], writes), (&json!("unknown_outcome"), 1));
+    assert_eq!(unknown["doNotReplay"], true, "{unknown}");
+    assert!(detail(&unknown).contains("net +3V3: missing [R2.2]"));
+    assert!(unknown["observation"]["digest"].is_string(), "{unknown}");
+
+    // The reply was lost: never sent again, whether or not the page changed.
+    for (mode, says) in [
+        ("lose_draw_reply", "the saved page matches the request"),
+        ("fail_draw", "net +3V3: missing [R1.2 R2.2]"),
+    ] {
+        let (unknown, writes) = draw(&request, &after, mode)?;
+        assert_eq!((&unknown["status"], writes), (&json!("unknown_outcome"), 1));
+        assert!(detail(&unknown).contains(says), "{mode}: {unknown}");
+    }
+    client.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn a_drifted_drawing_signature_turns_off_planning_and_drawing_only() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = fixtures::MockCli::build(dir.path(), "4.1.124.compat01")?;
+    mock.answer_with(|baseline| {
+        baseline["signatures"]["SCH_SourcePin.setNoConnect"]["isAsync"] = false.into();
+    })?;
+    let manifest = mock_workcopy(dir.path(), "run-1")?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+    let probe = tool_ok(&mut client, "jlceda_probe", json!({}))?;
+    assert_eq!(
+        probe["capabilities"]["schematic_write"]["state"],
+        "available"
+    );
+    let (mut request, _, _) = small_drawing();
+    request["workcopyManifest"] = json!(manifest);
+    for tool in ["jlceda_plan_schematic", "jlceda_apply_schematic"] {
+        assert_refused(&mut client, &mock, tool, request.clone(), "schematic_draw")?;
+    }
+    client.shutdown()?;
+    Ok(())
+}
+
+/// Draw testcase 1 with the committed request and compare the reopened netlist with the
+/// committed one, then add to the finished page. `NEXTEDA_KEEP_RENDERS` names a directory to
+/// copy the renders to.
+#[test]
+#[ignore = "requires official desktop CLI, half-offline mode and component catalog"]
+fn live_mcp_draws_testcase_1() -> Result<()> {
+    let case: Value = serde_json::from_str(include_str!(
+        "../../../testcases/01-mcu-sht40-board/schematic.json"
+    ))?;
+    support::with_fixture(|cli, _| {
+        let created = cli.create()?;
+        let source = cli.deliver(created)?;
+        let workspace = tempfile::tempdir()?;
+        let root = workspace.path().canonicalize()?;
+        let copy = host_style_workcopy(&root, source.parent().context("source folder")?)?;
+        let manifest = copy.join(source.file_name().context("manifest name")?);
+        let mut client = McpClient::spawn()?;
+        client.init()?;
+        let started = std::time::Instant::now();
+        let mut timed = |client: &mut McpClient, name: &str, arguments: Value| {
+            let before = started.elapsed();
+            let result = tool_ok(client, name, arguments);
+            eprintln!(
+                "{name}: {:.1} s",
+                (started.elapsed() - before).as_secs_f64()
+            );
+            result
+        };
+
+        let mut request = case["request"].clone();
+        request["workcopyManifest"] = json!(manifest);
+        let plan = timed(&mut client, "jlceda_plan_schematic", request.clone())?;
+        assert_eq!(plan["drawable"], true, "{plan}");
+        assert_eq!(plan["warnings"], json!([]), "{plan}");
+        let renders = root.join("renders");
+        request["renderDir"] = json!(renders);
+        let drawn = timed(&mut client, "jlceda_apply_schematic", request)?;
+        assert_eq!(drawn["status"], "verified", "{drawn}");
+        assert_eq!(
+            drawn["openEnds"],
+            json!({"unconnectedPins": [], "singlePinNets": {}})
+        );
+        if let Some(keep) = std::env::var_os("NEXTEDA_KEEP_RENDERS") {
+            for kind in ["schematicPng", "schematicSvg"] {
+                let from = PathBuf::from(drawn["visuals"]["after"][kind].as_str().context(kind)?);
+                std::fs::copy(
+                    &from,
+                    Path::new(&keep).join(from.file_name().context(kind)?),
+                )?;
+            }
+        }
+
+        let address = json!({ "workcopyManifest": manifest });
+        let read = timed(&mut client, "jlceda_read_board", address.clone())?;
+        assert_eq!(read["snapshot"]["nets"], case["netlist"], "{read}");
+        let checks = timed(&mut client, "jlceda_check_design", address)?;
+        eprintln!("official ERC: {}", checks["checks"]["erc"]);
+        assert_eq!(checks["checks"]["erc"], json!([]));
+
+        // Drawing on a page that has content keeps all of it.
+        let more = json!({
+            "workcopyManifest": manifest,
+            "page": drawn["page"],
+            "parts": [{"designator": "C8", "lcsc": "C14663", "x": 440, "y": 450, "rotation": 270}],
+            "nets": [
+                {"net": "+3V3", "pins": ["C8.1"], "as": "power"},
+                {"net": "GND", "pins": ["C8.2"], "as": "ground"}
+            ],
+            "properties": {"C5": {"Tolerance": "10%"}}
+        });
+        let added = timed(&mut client, "jlceda_apply_schematic", more)?;
+        let diff = &added["semanticDiff"];
+        assert_eq!(
+            diff["partsAdded"].as_array().map(Vec::len),
+            Some(1),
+            "{diff}"
+        );
+        assert_eq!(diff["schematicNetsAdded"], json!([]), "{diff}");
+        assert_eq!(
+            diff["schematicNetsModified"].as_array().map(Vec::len),
+            Some(2),
+            "{diff}"
+        );
+        client.shutdown()?;
+        Ok(None)
+    })
 }

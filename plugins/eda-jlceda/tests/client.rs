@@ -19,7 +19,7 @@ fn isolated_project() -> Result<()> {
         .fork(&source, Some("missing-test-board"))
         .err()
         .expect("unknown board");
-    assert!(format!("{expected_error:#}").contains("select a unique single-page board"));
+    assert!(format!("{expected_error:#}").contains("select a unique board"));
     let log = std::fs::read_to_string(state.join("transactions.jsonl"))?;
     let events = log
         .lines()

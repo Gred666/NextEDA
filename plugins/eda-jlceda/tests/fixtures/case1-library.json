@@ -1,0 +1,165 @@
+{
+  "library": {
+    "C125795": {
+      "name": "TPD4E05U06DQAR_C125795",
+      "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+      "body": {"minX": -30, "minY": -30, "maxX": 30, "maxY": 30},
+      "pins": [
+        {"pinNumber": "1", "pinName": "D1+", "x": -40, "y": 20, "side": "left"},
+        {"pinNumber": "2", "pinName": "D1-", "x": -40, "y": 10, "side": "left"},
+        {"pinNumber": "3", "pinName": "GND", "x": -40, "y": 0, "side": "left"},
+        {"pinNumber": "4", "pinName": "D2+", "x": -40, "y": -10, "side": "left"},
+        {"pinNumber": "5", "pinName": "D2-", "x": -40, "y": -20, "side": "left"},
+        {"pinNumber": "6", "pinName": "NC", "x": 40, "y": -20, "side": "right"},
+        {"pinNumber": "7", "pinName": "NC", "x": 40, "y": -10, "side": "right"},
+        {"pinNumber": "8", "pinName": "GND", "x": 40, "y": 0, "side": "right"},
+        {"pinNumber": "9", "pinName": "NC", "x": 40, "y": 10, "side": "right"},
+        {"pinNumber": "10", "pinName": "NC", "x": 40, "y": 20, "side": "right"}
+      ]
+    },
+    "C14663": {
+      "name": "CC0603KRX7R9BB104",
+      "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+      "body": {"minX": -10.5, "minY": -8.5, "maxX": 10.5, "maxY": 8.5},
+      "pins": [{"pinNumber": "1", "pinName": "1", "x": -20, "y": 0, "side": "left"}, {"pinNumber": "2", "pinName": "2", "x": 20, "y": 0, "side": "right"}]
+    },
+    "C15849": {
+      "name": "CL10A105KB8NNNC",
+      "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+      "body": {"minX": -10.5, "minY": -8.5, "maxX": 10.5, "maxY": 8.5},
+      "pins": [{"pinNumber": "2", "pinName": "2", "x": 20, "y": 0, "side": "right"}, {"pinNumber": "1", "pinName": "1", "x": -20, "y": 0, "side": "left"}]
+    },
+    "C165948": {
+      "name": "TYPE-C-31-M-12",
+      "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+      "body": {"minX": -25, "minY": -65, "maxX": 25, "maxY": 65},
+      "pins": [
+        {"pinNumber": "A1B12", "pinName": "GND", "x": -35, "y": 55, "side": "left"},
+        {"pinNumber": "A4B9", "pinName": "VBUS", "x": -35, "y": 45, "side": "left"},
+        {"pinNumber": "B8", "pinName": "SBU2", "x": -35, "y": 35, "side": "left"},
+        {"pinNumber": "A5", "pinName": "CC1", "x": -35, "y": 25, "side": "left"},
+        {"pinNumber": "B7", "pinName": "DN2", "x": -35, "y": 15, "side": "left"},
+        {"pinNumber": "A6", "pinName": "DP1", "x": -35, "y": 5, "side": "left"},
+        {"pinNumber": "A7", "pinName": "DN1", "x": -35, "y": -5, "side": "left"},
+        {"pinNumber": "B6", "pinName": "DP2", "x": -35, "y": -15, "side": "left"},
+        {"pinNumber": "A8", "pinName": "SBU1", "x": -35, "y": -25, "side": "left"},
+        {"pinNumber": "B5", "pinName": "CC2", "x": -35, "y": -35, "side": "left"},
+        {"pinNumber": "B4A9", "pinName": "VBUS", "x": -35, "y": -45, "side": "left"},
+        {"pinNumber": "B1A12", "pinName": "GND", "x": -35, "y": -55, "side": "left"},
+        {"pinNumber": "4", "pinName": "EH", "x": 35, "y": -25, "side": "right"},
+        {"pinNumber": "3", "pinName": "EH", "x": 35, "y": -35, "side": "right"},
+        {"pinNumber": "2", "pinName": "EH", "x": 35, "y": -45, "side": "right"},
+        {"pinNumber": "1", "pinName": "EH", "x": 35, "y": -55, "side": "right"}
+      ]
+    },
+    "C19702": {
+      "name": "CL10A106KP8NNNC",
+      "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+      "body": {"minX": -10.5, "minY": -8.5, "maxX": 10.5, "maxY": 8.5},
+      "pins": [{"pinNumber": "1", "pinName": "1", "x": -20, "y": 0, "side": "left"}, {"pinNumber": "2", "pinName": "2", "x": 20, "y": 0, "side": "right"}]
+    },
+    "C21190": {
+      "name": "0603WAF1001T5E",
+      "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+      "body": {"minX": -10, "minY": -4, "maxX": 10, "maxY": 4},
+      "pins": [{"pinNumber": "2", "pinName": "2", "x": 20, "y": 0, "side": "right"}, {"pinNumber": "1", "pinName": "1", "x": -20, "y": 0, "side": "left"}]
+    },
+    "C2286": {
+      "name": "KT-0603R",
+      "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+      "body": {"minX": -15.5, "minY": -17.5, "maxX": 5.5, "maxY": 8.5},
+      "pins": [{"pinNumber": "2", "pinName": "K", "x": -20, "y": 0, "side": "left"}, {"pinNumber": "1", "pinName": "A", "x": 20, "y": 0, "side": "right"}]
+    },
+    "C23162": {
+      "name": "0603WAF4701T5E",
+      "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+      "body": {"minX": -10, "minY": -4, "maxX": 10, "maxY": 4},
+      "pins": [{"pinNumber": "2", "pinName": "2", "x": 20, "y": 0, "side": "right"}, {"pinNumber": "1", "pinName": "1", "x": -20, "y": 0, "side": "left"}]
+    },
+    "C23186": {
+      "name": "0603WAF5101T5E",
+      "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+      "body": {"minX": -10, "minY": -4, "maxX": 10, "maxY": 4},
+      "pins": [{"pinNumber": "2", "pinName": "2", "x": 20, "y": 0, "side": "right"}, {"pinNumber": "1", "pinName": "1", "x": -20, "y": 0, "side": "left"}]
+    },
+    "C25804": {
+      "name": "0603WAF1002T5E",
+      "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+      "body": {"minX": -10, "minY": -4, "maxX": 10, "maxY": 4},
+      "pins": [{"pinNumber": "2", "pinName": "2", "x": 20, "y": 0, "side": "right"}, {"pinNumber": "1", "pinName": "1", "x": -20, "y": 0, "side": "left"}]
+    },
+    "C2909890": {
+      "name": "SHT40-AD1B-R2",
+      "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+      "body": {"minX": -25, "minY": -20, "maxX": 25, "maxY": 20},
+      "pins": [
+        {"pinNumber": "1", "pinName": "SDA", "x": -35, "y": 0, "side": "left"},
+        {"pinNumber": "2", "pinName": "SCL", "x": -35, "y": -10, "side": "left"},
+        {"pinNumber": "3", "pinName": "VDD", "x": 35, "y": -10, "side": "right"},
+        {"pinNumber": "4", "pinName": "VSS", "x": 35, "y": 0, "side": "right"},
+        {"pinNumber": "5", "pinName": "EP", "x": 35, "y": 10, "side": "right"}
+      ]
+    },
+    "C2934560": {
+      "name": "ESP32-C3-WROOM-02-N4",
+      "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+      "body": {"minX": -30, "minY": -55, "maxX": 30, "maxY": 55},
+      "pins": [
+        {"pinNumber": "19", "pinName": "EP", "x": 40, "y": 45, "side": "right"},
+        {"pinNumber": "18", "pinName": "IO0", "x": 40, "y": 35, "side": "right"},
+        {"pinNumber": "17", "pinName": "IO1", "x": 40, "y": 25, "side": "right"},
+        {"pinNumber": "16", "pinName": "IO2", "x": 40, "y": 15, "side": "right"},
+        {"pinNumber": "15", "pinName": "IO3", "x": 40, "y": 5, "side": "right"},
+        {"pinNumber": "14", "pinName": "IO19", "x": 40, "y": -5, "side": "right"},
+        {"pinNumber": "13", "pinName": "IO18", "x": 40, "y": -15, "side": "right"},
+        {"pinNumber": "12", "pinName": "TXD", "x": 40, "y": -25, "side": "right"},
+        {"pinNumber": "11", "pinName": "RXD", "x": 40, "y": -35, "side": "right"},
+        {"pinNumber": "10", "pinName": "IO10", "x": 40, "y": -45, "side": "right"},
+        {"pinNumber": "9", "pinName": "GND", "x": -40, "y": -45, "side": "left"},
+        {"pinNumber": "8", "pinName": "IO9", "x": -40, "y": -35, "side": "left"},
+        {"pinNumber": "7", "pinName": "IO8", "x": -40, "y": -25, "side": "left"},
+        {"pinNumber": "6", "pinName": "IO7", "x": -40, "y": -15, "side": "left"},
+        {"pinNumber": "5", "pinName": "IO6", "x": -40, "y": -5, "side": "left"},
+        {"pinNumber": "4", "pinName": "IO5", "x": -40, "y": 5, "side": "left"},
+        {"pinNumber": "3", "pinName": "IO4", "x": -40, "y": 15, "side": "left"},
+        {"pinNumber": "2", "pinName": "EN", "x": -40, "y": 25, "side": "left"},
+        {"pinNumber": "1", "pinName": "3V3", "x": -40, "y": 35, "side": "left"}
+      ]
+    },
+    "C2980403": {
+      "name": "SMF5.0A",
+      "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+      "body": {"minX": -9.5, "minY": -9.5, "maxX": 5.5, "maxY": 9.5},
+      "pins": [{"pinNumber": "2", "pinName": "2", "x": 20, "y": 0, "side": "right"}, {"pinNumber": "1", "pinName": "1", "x": -20, "y": 0, "side": "left"}]
+    },
+    "C318884": {
+      "name": "TS-1187A-B-A-B",
+      "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+      "body": {"minX": -10.5, "minY": -10.5, "maxX": 10.5, "maxY": 20.5},
+      "pins": [
+        {"pinNumber": "2", "pinName": "B", "x": 20, "y": 10, "side": "right"},
+        {"pinNumber": "1", "pinName": "A", "x": -20, "y": 10, "side": "left"},
+        {"pinNumber": "4", "pinName": "D", "x": 20, "y": -20, "side": "right"},
+        {"pinNumber": "3", "pinName": "C", "x": -20, "y": -20, "side": "left"}
+      ]
+    },
+    "C45783": {
+      "name": "CL21A226MAQNNNE",
+      "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+      "body": {"minX": -10.5, "minY": -8.5, "maxX": 10.5, "maxY": 8.5},
+      "pins": [{"pinNumber": "1", "pinName": "1", "x": -20, "y": 0, "side": "left"}, {"pinNumber": "2", "pinName": "2", "x": 20, "y": 0, "side": "right"}]
+    },
+    "C6186": {
+      "name": "AMS1117-3.3_C6186",
+      "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+      "body": {"minX": -35, "minY": -20, "maxX": 35, "maxY": 20},
+      "pins": [
+        {"pinNumber": "1", "pinName": "GND", "x": -45, "y": 10, "side": "left"},
+        {"pinNumber": "2", "pinName": "VOUT", "x": -45, "y": 0, "side": "left"},
+        {"pinNumber": "3", "pinName": "VIN", "x": -45, "y": -10, "side": "left"},
+        {"pinNumber": "4", "pinName": "VOUT", "x": 45, "y": 0, "side": "right"}
+      ]
+    }
+  },
+  "sheet": {"minX": 0, "maxX": 1170, "minY": 0, "maxY": 825}
+}

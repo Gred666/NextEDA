@@ -35,7 +35,8 @@ impl MockCli {
             .replace("__LOG__", &log.to_string_lossy())
             .replace("__MODE__", &mode.to_string_lossy())
             .replace("__SESSIONS__", &sessions.to_string_lossy())
-            .replace("__EVENTS__", &events.to_string_lossy());
+            .replace("__EVENTS__", &events.to_string_lossy())
+            .replace("__PAGE__", &dir.join("page").to_string_lossy());
         let src = dir.join("mock_lceda.rs");
         let exe = dir.join(format!("mock_lceda{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&src, source)?;

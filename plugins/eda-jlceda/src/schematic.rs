@@ -16,6 +16,8 @@ const GRID: f64 = 5.0;
 const SAME_POINT: f64 = 0.25;
 /// Wire between a pin and its power or ground symbol. A symbol right on a pin does not connect.
 const SYMBOL_STUB: f64 = 20.0;
+/// Drawn size of a power or ground symbol, away from the wire and across it.
+const SYMBOL_SIZE: f64 = 20.0;
 /// Net name text: about 5 units per character, starting 10 units from the pin.
 const LABEL_CHAR: f64 = 5.0;
 const LABEL_MARGIN: f64 = 15.0;
@@ -228,6 +230,34 @@ impl Segment {
 
     fn ends_at(&self, p: Point) -> bool {
         same(self.from, p) || same(self.to, p)
+    }
+
+    fn same_as(&self, other: &Self) -> bool {
+        self.ends_at(other.from) && self.ends_at(other.to)
+    }
+
+    fn length(&self) -> f64 {
+        (self.to.0 - self.from.0).abs() + (self.to.1 - self.from.1).abs()
+    }
+
+    /// The pieces left when cut at those of `joints` that lie between the ends.
+    fn cut_at(&self, joints: impl Iterator<Item = Point>) -> Vec<Self> {
+        let far = |p: &Point| (p.0 - self.from.0).abs() + (p.1 - self.from.1).abs();
+        let mut points: Vec<Point> = joints
+            .filter(|p| self.contains(*p) && !self.ends_at(*p))
+            .collect();
+        points.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        points.dedup_by(|a, b| same(*a, *b));
+        points.insert(0, self.from);
+        points.push(self.to);
+        points
+            .windows(2)
+            .map(|w| Self {
+                from: w[0],
+                to: w[1],
+                net: self.net.clone(),
+            })
+            .collect()
     }
 
     fn vertical(&self) -> bool {
@@ -532,6 +562,9 @@ fn valid_designator(name: &str) -> bool {
         && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
+const NET_RULE: &str =
+    "a net name has 1-64 characters, no spaces or lower-case letters, and does not start with $";
+
 /// The editor upper-cases a wire's net name but not a symbol's, so a lower-case name would give
 /// two nets. `$` starts the names it makes up itself.
 fn valid_net(name: &str) -> bool {
@@ -551,8 +584,8 @@ struct Planner {
     /// The `existing` wires already on the page first, then the planned ones.
     segments: Vec<Segment>,
     existing: usize,
-    wires: Vec<Value>,
-    symbols: Vec<Value>,
+    /// Power and ground symbols to add, and where.
+    symbols: Vec<(Value, Point)>,
     no_connect: BTreeSet<(String, String)>,
 }
 
@@ -708,10 +741,8 @@ impl Planner {
         let mut stubs = Vec::new();
         for entry in &edit.nets {
             if !valid_net(&entry.net) {
-                self.problems.push(format!(
-                    "net {:?}: use 1-64 characters without spaces or lower-case letters, not starting with $",
-                    entry.net
-                ));
+                self.problems
+                    .push(format!("net {:?}: {NET_RULE}", entry.net));
                 continue;
             }
             for reference in &entry.pins {
@@ -736,6 +767,7 @@ impl Planner {
             .filter(|(_, _, _, mark)| *mark == NetMark::Label)
             .map(|(_, pin, net, _)| (pin.at, pin.out, label(net)))
             .collect();
+        let mut boxes = Vec::new();
         for (id, pin, net, mark) in stubs {
             if pin.out == (0.0, 0.0) {
                 self.problems.push(format!(
@@ -760,80 +792,141 @@ impl Planner {
                 pin.out.0.mul_add(length, pin.at.0),
                 pin.out.1.mul_add(length, pin.at.1),
             );
-            let name = (mark == NetMark::Label).then_some(net);
-            self.wires
-                .push(json!({"line":[pin.at.0, pin.at.1, end.0, end.1], "net":name}));
             self.segments.push(Segment {
                 from: pin.at,
                 to: end,
                 net: Some(net.to_owned()),
             });
             if let Some(kind) = mark.kind() {
-                self.symbols.push(json!({
-                    "type": kind, "net": net, "x": end.0, "y": end.1, "rotation": mark.rotation(pin.out),
-                }));
+                let rotation = mark.rotation(pin.out);
+                self.symbols.push((
+                    json!({"type":kind, "net":net, "x":end.0, "y":end.1, "rotation":rotation}),
+                    end,
+                ));
+                boxes.push((id, symbol_box(end, pin.out)));
             }
         }
+        self.warn_of_covered(&boxes);
         self.draw_wires(edit);
+        self.split_at_joints();
+    }
+
+    /// Symbols drawn over a part or over each other connect correctly but cannot be read.
+    fn warn_of_covered(&mut self, boxes: &[(String, Bounds)]) {
+        for (i, (pin, area)) in boxes.iter().enumerate() {
+            let parts = self
+                .parts
+                .iter()
+                .filter(|(_, part)| part.body.is_some_and(|body| body.overlaps(*area)))
+                .map(|(name, _)| name.clone());
+            let symbols = boxes[..i]
+                .iter()
+                .filter(|(_, other)| other.overlaps(*area))
+                .map(|(other, _)| {
+                    format!("that of {other}; join such pins with a wire and give one the symbol")
+                });
+            let covered: Vec<String> = parts.chain(symbols).collect();
+            self.warnings.extend(
+                covered
+                    .into_iter()
+                    .map(|what| format!("the symbol at {pin} covers {what}")),
+            );
+        }
     }
 
     fn draw_wires(&mut self, edit: &SchematicEdit) {
-        let mut paths = Vec::new();
         for wire in &edit.wires {
             let points = if valid_net(&wire.net) {
                 self.path(wire)
             } else {
-                Err(anyhow::anyhow!("invalid net name"))
+                Err(anyhow::anyhow!("{NET_RULE}"))
             };
             match points {
-                Ok(points) => paths.push((wire.net.as_str(), points)),
+                Ok(points) => {
+                    self.segments.extend(points.windows(2).map(|w| Segment {
+                        from: w[0],
+                        to: w[1],
+                        net: Some(wire.net.clone()),
+                    }));
+                }
                 Err(e) => self
                     .problems
                     .push(format!("wire of net {:?}: {e:#}", wire.net)),
             }
         }
-        // A join in the middle of a wire shows its dot only if the wire is written in two pieces.
-        let ends: Vec<(&str, Point)> = paths
+    }
+
+    /// Cut the planned wires wherever a pin or another planned wire of the same net joins them:
+    /// the editor connects a point in the middle of a wire only where the wire is in two pieces.
+    fn split_at_joints(&mut self) {
+        let planned = self.segments.split_off(self.existing);
+        let pins: Vec<(String, Point)> = self
+            .nets
             .iter()
-            .flat_map(|(net, points)| {
-                [points.first(), points.last()]
-                    .into_iter()
-                    .flatten()
-                    .map(|p| (*net, *p))
-            })
-            .chain(self.pins().filter_map(|(id, pin)| {
-                let net = self.net_of(&id)?;
-                edit.wires
-                    .iter()
-                    .find(|w| w.net == net)
-                    .map(|w| (w.net.as_str(), pin.at))
-            }))
+            .flat_map(|(net, pins)| pins.iter().map(move |pin| (pin, net)))
+            .filter_map(|(pin, net)| Some((net.clone(), self.pin_at(pin)?)))
             .collect();
-        for (net, points) in &paths {
-            for piece in split(
-                points,
-                ends.iter().filter(|(n, _)| n == net).map(|(_, p)| *p),
-            ) {
-                let segments: Vec<Segment> = piece
-                    .windows(2)
-                    .map(|w| Segment {
-                        from: w[0],
-                        to: w[1],
-                        net: Some((*net).to_owned()),
-                    })
-                    .collect();
-                // One name per connected drawing; a wire that touches a named one repeats nothing.
-                let named = segments.iter().any(|s| {
-                    self.segments
-                        .iter()
-                        .any(|other| other.net == s.net && s.joins(other))
-                });
-                let line: Vec<f64> = piece.iter().flat_map(|p| [p.0, p.1]).collect();
-                self.wires
-                    .push(json!({"line":line, "net":(!named).then_some(*net)}));
-                self.segments.extend(segments);
+        let mut cut: Vec<Segment> = Vec::new();
+        for wire in &planned {
+            let ends = planned
+                .iter()
+                .filter(|other| other.net == wire.net)
+                .flat_map(|other| [other.from, other.to]);
+            let pins = pins
+                .iter()
+                .filter(|(net, _)| wire.net.as_ref() == Some(net))
+                .map(|(_, at)| *at);
+            for piece in wire.cut_at(ends.chain(pins)) {
+                if !cut.iter().any(|c| c.net == piece.net && c.same_as(&piece)) {
+                    cut.push(piece);
+                }
             }
         }
+        self.segments.extend(cut);
+    }
+
+    /// One editor wire per connected drawing. The editor does not join two wire objects that
+    /// merely share an end point (measured on 4.1.128), only the pieces of one object; separate
+    /// objects of a net connect by its name, so each carries the name or has a net symbol.
+    fn wire_objects(&self) -> Vec<Value> {
+        let mut groups: Vec<Vec<&Segment>> = Vec::new();
+        for wire in &self.segments[self.existing..] {
+            let (joined, mut rest): (Vec<_>, Vec<_>) = groups.into_iter().partition(|group| {
+                group
+                    .iter()
+                    .any(|s| s.net == wire.net && (s.ends_at(wire.from) || s.ends_at(wire.to)))
+            });
+            let mut group = joined.concat();
+            group.push(wire);
+            rest.push(group);
+            groups = rest;
+        }
+        groups
+            .into_iter()
+            .map(|mut group| {
+                // The editor puts the net name on the first piece; keep it readable.
+                group.sort_by(|a, b| {
+                    a.vertical()
+                        .cmp(&b.vertical())
+                        .then(b.length().total_cmp(&a.length()))
+                });
+                let symbol = self
+                    .symbols
+                    .iter()
+                    .any(|(_, end)| group.iter().any(|s| s.ends_at(*end)));
+                let line: Vec<_> = group
+                    .iter()
+                    .map(|s| [s.from.0, s.from.1, s.to.0, s.to.1])
+                    .collect();
+                json!({"line": line, "net": group[0].net.as_ref().filter(|_| !symbol)})
+            })
+            .collect()
+    }
+
+    fn pin_at(&self, id: &str) -> Option<Point> {
+        let (part, number) = id.split_once('.')?;
+        let pins = &self.parts.get(part)?.pins;
+        Some(pins.iter().find(|p| p.number == number)?.at)
     }
 
     /// Corner points of an explicit wire, putting the pins it names on its net.
@@ -988,14 +1081,16 @@ impl Planner {
                 }))
             })
             .collect();
+        let wires = self.wire_objects();
+        let symbols: Vec<&Value> = self.symbols.iter().map(|(symbol, _)| symbol).collect();
         let script = json!({
-            "parts": parts, "wires": self.wires, "symbols": self.symbols,
+            "parts": parts, "wires": wires, "symbols": symbols,
             "noConnect": self.no_connect, "properties": edit.properties, "reserved": RESERVED,
         });
         Ok(Plan {
             operations: parts.len()
-                + self.wires.len()
-                + self.symbols.len()
+                + wires.len()
+                + symbols.len()
                 + self.no_connect.len()
                 + edit.properties.len(),
             problems: self.problems,
@@ -1014,6 +1109,21 @@ impl Planner {
     }
 }
 
+fn symbol_box(end: Point, out: Point) -> Bounds {
+    let half = SYMBOL_SIZE / 2.0;
+    let far = (
+        out.0.mul_add(SYMBOL_SIZE, end.0),
+        out.1.mul_add(SYMBOL_SIZE, end.1),
+    );
+    let (across_x, across_y) = (half * out.1.abs(), half * out.0.abs());
+    Bounds {
+        min_x: end.0.min(far.0) - across_x,
+        min_y: end.1.min(far.1) - across_y,
+        max_x: end.0.max(far.0) + across_x,
+        max_y: end.1.max(far.1) + across_y,
+    }
+}
+
 /// The area of a wire, with just enough width for `Bounds::overlaps` to notice it inside a body.
 fn padded(wire: &Segment) -> Bounds {
     let b = wire.bounds();
@@ -1024,35 +1134,6 @@ fn padded(wire: &Segment) -> Bounds {
         min_y: b.min_y - if wire.vertical() { 0.0 } else { pad },
         max_y: b.max_y + if wire.vertical() { 0.0 } else { pad },
     }
-}
-
-/// Cut a wire where one of `joints` lies between its ends.
-fn split(points: &[Point], joints: impl Iterator<Item = Point>) -> Vec<Vec<Point>> {
-    let joints: Vec<Point> = joints.collect();
-    let mut pieces = Vec::new();
-    let mut piece = vec![points[0]];
-    for pair in points.windows(2) {
-        let segment = Segment {
-            from: pair[0],
-            to: pair[1],
-            net: None,
-        };
-        let mut cuts: Vec<Point> = joints
-            .iter()
-            .copied()
-            .filter(|p| segment.contains(*p) && !segment.ends_at(*p))
-            .collect();
-        let far = |p: &Point| (p.0 - pair[0].0).abs() + (p.1 - pair[0].1).abs();
-        cuts.sort_by(|a, b| far(a).total_cmp(&far(b)));
-        cuts.dedup_by(|a, b| same(*a, *b));
-        for cut in cuts {
-            piece.push(cut);
-            pieces.push(std::mem::replace(&mut piece, vec![cut]));
-        }
-        piece.push(pair[1]);
-    }
-    pieces.push(piece);
-    pieces
 }
 
 impl NetMark {
@@ -1082,3 +1163,6 @@ impl NetMark {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
