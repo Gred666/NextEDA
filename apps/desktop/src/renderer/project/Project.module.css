@@ -1,26 +1,194 @@
-/* 看板顶部的项目条：一行，靠间距分组；按钮样式同对话栏（design/设计.md 7.1.9） */
-.bar {
-  display: flex;
+/* 顶栏里的项目按钮和它的菜单；按钮样式同对话栏（design/设计.md 7.1.9、12 节） */
+.current {
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 28px;
+  display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  min-height: var(--control-height);
+  gap: 8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
+  color: var(--color-on-surface);
+  cursor: pointer;
+}
+
+.current:hover {
+  background: color-mix(in srgb, currentColor var(--state-hover), transparent);
 }
 
 .name {
-  font-weight: 600;
-  max-width: 320px;
+  max-width: 280px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
 .trust {
+  flex: none;
+  margin: 0;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   font-size: var(--text-sm);
   color: var(--color-on-surface-variant);
+}
+
+.chevron {
+  display: inline-flex;
+  color: var(--color-on-surface-variant);
+  transform: rotate(90deg);
+}
+
+/* 菜单挂在顶栏下面、项目按钮那一侧。它在顶层，盖住正文；只用浅阴影分层，不描边 */
+.menu {
+  position: fixed;
+  inset: calc(var(--titlebar-height) + 4px) auto auto 112px;
+  box-sizing: border-box;
+  width: 360px;
+  max-height: calc(100dvh - var(--titlebar-height) - 16px);
+  overflow-y: auto;
+  margin: 0;
+  padding: 16px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container-lowest);
+  color: var(--color-on-surface);
+  box-shadow: var(--lift);
+  app-region: no-drag;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+}
+
+.menu:popover-open {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.menu p,
+.menu h2,
+.menu h3 {
+  margin: 0;
+}
+
+.menuHead {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.menuName {
+  font-size: var(--text-lg);
+  line-height: var(--text-lg-line);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.path {
+  color: var(--color-on-surface-muted);
+  overflow-wrap: anywhere;
+}
+
+.menuActions {
+  display: flex;
+  flex-direction: column;
+  margin: 0 -8px;
+}
+
+.item {
+  height: var(--control-height);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
+  font-size: var(--text-md);
+  text-align: start;
+  color: var(--color-on-surface);
+  cursor: pointer;
+}
+
+.item:hover {
+  background: var(--color-surface-container-high);
+}
+
+.item:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.groupTitle {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.quiet {
+  font-weight: 400;
+  color: var(--color-on-surface-variant);
+}
+
+.facts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 16px;
+}
+
+.facts dt {
+  color: var(--color-on-surface-variant);
+}
+
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.plugins {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plugin {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+
+.plugin > button {
+  flex: none;
+}
+
+/* 导出结果和项目出错：输入框上方的一行 */
+.notices {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.exportRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.exportRow > p {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .text,
@@ -106,9 +274,8 @@
   margin-top: 4px;
 }
 
-/* 导出交付包的结果：项目条下面一行，13 px 次要色，标记在前 */
+/* 一行结果：13 px 次要色，标记在前 */
 .exportLine {
-  flex-basis: 100%;
   margin: 0;
   display: flex;
   align-items: center;

@@ -12,20 +12,26 @@
   /* 沉金：只给图形用（标志下线、当前页指示条、焦点环），按 3:1 算；不铺面、不做按钮底、不做字色 */
   --color-accent: light-dark(#a8823a, #d2b26c);
 
-  /* 表面：正文区 surface，导航区 surface-container，卡片 low，输入框 lowest */
-  --color-surface: light-dark(#ffffff, #0e0e10);
-  --color-surface-container-lowest: light-dark(#ffffff, #09090b);
-  --color-surface-container-low: light-dark(#fafafa, #17171a);
-  --color-surface-container: light-dark(#f6f6f7, #141416);
-  --color-surface-container-high: light-dark(#efeff1, #1e1e21);
-  --color-surface-container-highest: light-dark(#e8e8eb, #28282c);
+  /* 表面（灰里加一点暖，和沉金坐得住）：窗口和对话 surface-container，图 surface，输入框 lowest */
+  --color-surface: light-dark(#fffefd, #100f0e);
+  --color-surface-container-lowest: light-dark(#ffffff, #171614);
+  --color-surface-container-low: light-dark(#faf9f8, #191816);
+  --color-surface-container: light-dark(#f5f4f2, #161513);
+  --color-surface-container-high: light-dark(#eeedea, #23211e);
+  --color-surface-container-highest: light-dark(#e7e5e1, #2d2b27);
   --color-on-surface: light-dark(#0b0b0c, #ededef);
   --color-on-surface-variant: light-dark(#56565d, #a3a3ab);
   /* 第三级字（出处、计数这类小字）：M3 没有这一级，自加；在 surface 到 low 上都过 4.5:1 */
   --color-on-surface-muted: light-dark(#6b6b73, #8a8a92);
   /* outline 给可点的边界（次按钮描边、输入框边，≥ 3:1）；outline-variant 只给分隔线和卡片边 */
-  --color-outline: light-dark(#8a8a91, #66666c);
-  --color-outline-variant: light-dark(#ececef, #222226);
+  --color-outline: light-dark(#86858a, #706f74);
+  --color-outline-variant: light-dark(#ebe9e5, #26241f);
+
+  /* 浮起来的面（输入框、图）不描边：一圈 1 px 的淡边加两层很浅的暖色阴影 */
+  --lift:
+    0 0 0 1px light-dark(rgb(40 30 10 / 9%), rgb(255 245 225 / 10%)),
+    0 1px 2px light-dark(rgb(40 30 10 / 5%), rgb(0 0 0 / 40%)),
+    0 12px 32px -12px light-dark(rgb(40 30 10 / 16%), rgb(0 0 0 / 60%));
 
   /* 核验状态：静态色，不和沉金混用；每个都配形状和文字（Mark） */
   --color-pass: light-dark(#16794f, #3fbf87);
@@ -63,6 +69,51 @@
   /* 动效：M3 standard 方案的 web 曲线，时长按 skill 收到 240 ms 以内 */
   --motion-effects: 150ms cubic-bezier(0.31, 0.94, 0.34, 1);
   --motion-spatial: 240ms cubic-bezier(0.27, 1.06, 0.18, 1);
+  /* M3 standard spatial 弹簧（阻尼 0.9，刚度 700）采样成 linear()，用在当前页指示条和图的进场 */
+  --spring-duration: 290ms;
+  --spring: linear(
+    0,
+    0.0164,
+    0.0584,
+    0.1174,
+    0.1865,
+    0.2606,
+    0.336,
+    0.41,
+    0.4807,
+    0.5468,
+    0.6077,
+    0.6629,
+    0.7125,
+    0.7565,
+    0.7952,
+    0.829,
+    0.8582,
+    0.8833,
+    0.9047,
+    0.9227,
+    0.938,
+    0.9506,
+    0.9612,
+    0.9698,
+    0.9769,
+    0.9826,
+    0.9872,
+    0.9908,
+    0.9937,
+    0.9959,
+    0.9976,
+    0.9989,
+    0.9998,
+    1.0005,
+    1.001,
+    1.0013,
+    1.0014,
+    1.0015,
+    1.0015,
+    1.0015,
+    1
+  );
 
   /* 尺寸：桌面专业工具，点击区按 WCAG 2.2 的 24 px 下限，不用 M3 的 48 dp */
   --titlebar-height: 40px;
@@ -80,6 +131,7 @@
   :root {
     --motion-effects: 0s linear;
     --motion-spatial: 0s linear;
+    --spring-duration: 0s;
   }
 }
 

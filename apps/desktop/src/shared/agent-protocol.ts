@@ -187,6 +187,12 @@ export interface BoardSnapshot {
   plugins: BoardPlugin[];
 }
 
+/** 界面手里的看板数据：最近一份，连续取不到时带 `error` */
+export interface ChatBoard {
+  snapshot: BoardSnapshot | null;
+  error?: string;
+}
+
 /** 导出交付包的结果（Worker 调宿主 `workspace_export_bundle` 后发出） */
 export type ExportStatus =
   | { state: "running"; path: string }

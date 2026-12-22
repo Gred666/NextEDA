@@ -12,7 +12,7 @@
 
 NextEDA 面向真实硬件产品交付，采用**无全局 IR**的四层极简桌面架构（详见 [docs/架构设计.md](docs/架构设计.md) 与 [docs/插件规范.md](docs/插件规范.md)）：
 
-- **L1 · Electron 桌面工作台（「石墨 · 沉金」/ Material 3）**：主画布为**项目交付与工程状态看板**（目标与硬条件、待拍板决策取舍卡、透明操作时间线、结构语义 + 渲染图改动对照、证据状态、两层插件管理），主程团队对话作为右侧辅助栏，内置 Agent 运行于独立 `UtilityProcess`，经 `MessagePort` 与渲染进程直连（#229，Worker 隔离已落地，对话界面与宿主连接在后续 PR）。
+- **L1 · Electron 桌面工作台（「石墨 · 沉金」/ Material 3）**：对话是主入口；有图或检查结论时右边分出原理图、PCB、物料、检查四页，项目信任、导出、工程状态和插件收在顶栏的项目菜单里。内置 Agent 运行于独立 `UtilityProcess`，经 `MessagePort` 与渲染进程直连（#229、#331）。
 - **L2 · TS / Node Agent 编排运行时**：直接采用 Claude、OpenAI、Gemini 官方 SDK（用户自带密钥），以**主程负责制 + 按需专项/独立复核子 Agent**运作；允许受信任工程内高自由度执行本机脚本复算（只读/不可信模式彻底禁用 shell），仅对写原生 EDA 工程、联网外发、破坏性删改和下单付款强制弹决策卡。
 - **L3 · Rust 薄工程宿主（标准 MCP Server）**：内外 Agent（桌面内置团队与 Claude Code / Antigravity 等外部 Agent）共用同一标准 MCP 入口；负责开放项目目录保护（单写者锁、按范围隔离工作副本、写后重开回读、未知结果不重放、审计日志、防竞态增量 SHA-256 指纹）与**两层插件宿主**（清单验签 + MCP 防投毒）。
 - **L4 · 两层可插拔生态**：纯数据包 / Skill 包（`pack`）与受控独立进程插件（`process`，标准 MCP；嘉立创 CLI 适配器首批内置，KiCad 9 第二家，各自原生独立工作、不做跨 EDA 互审；`wasm` 保留清单枚举位暂缓启用）。
@@ -24,7 +24,7 @@ NextEDA 面向真实硬件产品交付，采用**无全局 IR**的四层极简�
 - **Rust 工程宿主与插件 SDK（`crates/host`、`crates/plugin-sdk`）**：已实现非阻塞标准 MCP stdio 服务、零侵入只读模式（运行态落应用缓存）、`.nexteda/` 排他锁与人机交接球权、`racy-clean` 增量指纹、按范围工作副本四步事务、追加审计与证据日志、交付包导出、插件 `nexteda-plugin.json` 权限约束与 SHA-256 内容防篡改校验、插件工具命名空间与 `tools/list` 哈希钉住；信任类操作（转正工作副本、收回交接权、钉住插件工具）经 MCP elicitation 由人确认（#245、#246）；拉起并代理进程插件（#265、#267、#273）：环境变量只留白名单、整棵进程树随插件回收、钉住相符才暴露和转发、每次调用分配新的运行目录、运行文件在打开后的句柄上核对位置（#248、#269）。
 - **TS Agent 编排运行时（`packages/agent-runtime`）**：已接通 Claude、OpenAI、Gemini 官方 SDK 与自定义兼容端点，统一 `usage` 口径、流式与 `AbortSignal`、Doom-Loop 熔断、本机命令审批与宿主球权联动；上下文与缓存（#237）：提示缓存默认开、请求前缀逐字节稳定（#278），超过 8 KiB 的工具结果落盘只留摘要（#276），按水位折叠成交接单（#283），`project.md` / `decisions.md` / `verification.md` 锚定进系统提示（#284），技能包目录进系统提示、正文按需读（#303）；离线测试通过，已跑在桌面端的 Agent Worker 里；真实云端调用待补。
 - **嘉立创 CLI 原生适配器（`plugins/eda-jlceda`）**：已从 v0 无损迁出并剥离全局 IR 依赖，保留进程探测、会话隔离、副本写后回读、未知写入不重放与制造文件导出核对；新增标准 MCP 入口 `nexteda-eda-jlceda mcp`（9 个工具，含语义 Diff、官方渲染图导出和不开工程的选型搜索），新版 CLI 按能力域比对静态 API：核心域没变就告警放行，其它域变了只停用用到它的工具（#232）。导出、渲染写进宿主分配的运行目录（#266）。一次调用的各步共用一个编辑器会话，设 `NEXTEDA_EDA_WARM_IDLE_SECS=<秒>` 可在调用之间保留（#271）。Windows 国内版 `4.1.123.e61f456f` 与 `4.1.128.eafc08c8` 真机实测；宿主已能拉起并代理该插件（#273，经代理真机调用 `jlceda_probe`），经代理改图再转正的端到端尚未实测。
-- **Electron 桌面工作台（`apps/desktop`）**：已清理旧 v0 mock 核心与孤立核验/能力页，保留「石墨 · 沉金」视觉系统与安全边界（`contextIsolation`、`sandbox`、严格 CSP），落地 v2 看板 + 右侧主程对话外壳，`packages/agent-runtime` 已接入独立的 Agent Worker 进程（崩溃不拖垮窗口、可一键重启）；右侧对话栏能流式对话、停止、崩溃后恢复（#268）；模型与密钥设置，密钥用系统加密保存在本机（#270）；打开项目文件夹，默认只读、显式信任才可写，连接工程宿主，需要人确认的操作出决策卡（#274）。看板显示宿主给的工程状态、证据和插件，助手记证据后推送刷新（#280）；助手回复按 Markdown 渲染，工具调用显示一句话摘要（#285）。转正决策卡附上嘉立创改图的语义 Diff 和改前改后渲染图（#309，用假嘉立创插件验证）；第一次打开时有「开始之前」指引（缺模型密钥、没开项目、嘉立创专业版没装或版本不认识，各给下一步；嘉立创要打开项目后才检查），设置里能看第三方许可声明（#321，用假嘉立创插件验证）。
+- **Electron 桌面工作台（`apps/desktop`）**：已清理旧 v0 mock 核心与孤立核验/能力页，保留「石墨 · 沉金」视觉系统与安全边界（`contextIsolation`、`sandbox`、严格 CSP），落地 v2 外壳（对话为主，右侧图和检查结果），`packages/agent-runtime` 已接入独立的 Agent Worker 进程（崩溃不拖垮窗口、可一键重启）；右侧对话栏能流式对话、停止、崩溃后恢复（#268）；模型与密钥设置，密钥用系统加密保存在本机（#270）；打开项目文件夹，默认只读、显式信任才可写，连接工程宿主，需要人确认的操作出决策卡（#274）。界面显示宿主给的工程状态、证据和插件，助手记证据后推送刷新（#280）；助手回复按 Markdown 渲染，工具调用显示一句话摘要（#285）。转正决策卡附上嘉立创改图的语义 Diff 和改前改后渲染图（#309，用假嘉立创插件验证）；第一次打开时有「开始之前」指引（缺模型密钥、没开项目、嘉立创专业版没装或版本不认识，各给下一步；嘉立创要打开项目后才检查），设置里能看第三方许可声明（#321，用假嘉立创插件验证）。
 - **原理图审查引擎（`plugins/review-schematic`）**：引入嘉立创官方 `easyeda-schematic-review-skill`（`e025efc`，已含我们提交并被合并的 5 项修复）的离线网表审查引擎，叠加本仓库的 6 个补丁（见该目录 `PATCHES.md`）；已封装为 MCP 服务：`schreview_run`（默认 `rules` 模式跑标准规则集的全部确定性规则，不要模型；`quick` 是其中 12 条的子集；标准 / 严格模式另出 AI 审查包）与 `schreview_merge`（按运行编号接上一次的运行，合并模型的发现并出报告），在 Node 权限模式下由宿主拉起和代理（#272、#273、#233）；模型逐包审查的真实质量还没有用真实模型跑过。
 - **其他进程插件（`plugins/`）**：器件手册参数抽取 `datasheet-extract`（Rust，SHA-256 锁定的 PDF，双引擎抽表，#292）、制造文件独立对账 `mfg-check`（Gerber / 钻孔 / BOM / CPL / 网表，#290）、受控阻抗 `impedance-check`（2D 场求解与嘉立创 4 层叠层，#291）、ngspice 仿真 `sim-ngspice`（静态预检后批处理运行，#294）。2026-12-22 在 Linux（Node 26）上经真实宿主钉住并各调用一次，4 个插件都经宿主返回了自己的结果；`sim-ngspice` 在没装 ngspice 的机器上报「找不到 ngspice」，仿真本身在 CI 的真 ngspice 任务里跑。
 - **数据包（`plugins/pack-*`）**：`pack-jlceda-basics`、`pack-mcu-hardware-skills`（6 份小型 MCU 工程技能、12 条反例）、`pack-stackup-jlcpcb`（嘉立创 4 层叠层），经宿主校验加载、`pack_read` 读取（#254、#257）。
@@ -64,12 +64,12 @@ pnpm -C apps/desktop build
 pnpm -C apps/desktop exec electron .
 ```
 
-Agent 跑在独立的 `UtilityProcess` 里（#229）。模型和密钥在对话栏右上角的齿轮「模型与密钥」里设置，密钥用系统加密保存（Windows 是 DPAPI），渲染层拿不到。开发和测试时这些环境变量能覆盖设置页（项目平时在看板上「打开项目文件夹」，默认只读，信任后助手才能运行本机命令；要连工程宿主，先 `cargo build -p nexteda-host`）：
+Agent 跑在独立的 `UtilityProcess` 里（#229）。模型和密钥在顶栏右侧的齿轮「模型与密钥」里设置，密钥用系统加密保存（Windows 是 DPAPI），渲染层拿不到。开发和测试时这些环境变量能覆盖设置页（项目平时点顶栏的「打开项目文件夹」，默认只读，信任后助手才能运行本机命令；要连工程宿主，先 `cargo build -p nexteda-host`）：
 
 ```powershell
 $env:ANTHROPIC_API_KEY = "<你的密钥>"                    # 其他厂商用各自的变量名，见 docs/Agent运行时.md
 $env:NEXTEDA_MODEL = "anthropic/claude-sonnet-5-5"      # provider/model#effort，默认即此
-$env:NEXTEDA_PROJECT_DIR = "D:\my-board"                 # 可选：项目目录（平时在看板上点「打开项目文件夹」）
+$env:NEXTEDA_PROJECT_DIR = "D:\my-board"                 # 可选：项目目录（平时点顶栏的「打开项目文件夹」）
 $env:NEXTEDA_TRUST = "1"                                # 可选：信任这个项目，放开本机命令、会话落到 .nexteda/sessions
 $env:NEXTEDA_BASE_URL = "http://127.0.0.1:3425"         # 可选：网关
 ```
@@ -115,7 +115,7 @@ python -I testcases/t1-model-adapter/check.py all
 | `plugins/` | 两层插件：数据包 `pack-jlceda-basics`、`pack-mcu-hardware-skills`、`pack-stackup-jlcpcb`；进程插件 `eda-jlceda`、`review-schematic`、`datasheet-extract`、`mfg-check`、`impedance-check`、`sim-ngspice` |
 | `packages/` | TS / Node Agent 编排运行时（`agent-runtime`） |
 | `testcases/` | 用例运行器（`run.mjs`）、验收与回归硬件用例（用例 1–7）及多模型适配样例（T1） |
-| `apps/desktop/` | Electron 桌面工作台（主画布项目交付看板 + 右侧主程对话） |
+| `apps/desktop/` | Electron 桌面工作台（主程对话 + 图和检查结果） |
 | `design/` | 视觉设计语言、设计令牌与 Logo |
 | `docs/` | v2 架构设计、插件规范、工程约定、验证命令、验收表与模块踩坑 |
 

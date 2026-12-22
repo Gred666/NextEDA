@@ -15,30 +15,3 @@ export function TitleBar({ children }: { children?: ReactNode }) {
     </header>
   );
 }
-
-/** 顶栏里的视图切换：同一层级的几个页面，当前页用下划线加颜色标出（M3 tabs 的 active indicator） */
-export function ViewTabs<V extends string>({
-  views,
-  current,
-  onSelect,
-}: {
-  views: readonly (readonly [V, string])[];
-  current: V;
-  onSelect: (view: V) => void;
-}) {
-  return (
-    <nav aria-label="视图" className={styles.tabs}>
-      {views.map(([key, label]) => (
-        <button
-          key={key}
-          type="button"
-          className={styles.tab}
-          aria-current={current === key ? "page" : undefined}
-          onClick={() => onSelect(key)}
-        >
-          {label}
-        </button>
-      ))}
-    </nav>
-  );
-}

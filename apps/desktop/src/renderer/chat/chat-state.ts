@@ -2,6 +2,7 @@
 import type {
   BoardSnapshot,
   DecisionRequest,
+  DiffImage,
   EdaStatus,
   ExportStatus,
   ServerMessage,
@@ -46,8 +47,20 @@ export type ChatItem =
     }
   | { kind: "note"; id: string; text: string };
 
+/**
+ * 图那一块现在显示的图：最近一张决策卡带来的改前、改后渲染图。卡答完就丢掉卡里的图（见 `setDecision`），
+ * 这里另留一份，只留最近一组。`state` 是那张卡的结果：同意不等于已经写成功，界面的措辞照这个来
+ */
+export interface Figure {
+  id: string;
+  before?: DiffImage;
+  after?: DiffImage;
+  state: DecisionState;
+}
+
 export interface ChatState {
   items: ChatItem[];
+  figure: Figure | null;
   worker: WorkerState;
   /** 正在跑的一轮；同一时间只有一轮 */
   activeTurnId: string | null;
@@ -73,6 +86,7 @@ export type ChatAction =
 
 export const initialChatState: ChatState = {
   items: [],
+  figure: null,
   worker: { phase: "starting" },
   activeTurnId: null,
   cancelling: false,
@@ -106,6 +120,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return {
         ...state,
         items: setDecision(state.items, action.id, action.approved ? "approved" : "declined", true),
+        figure: settle(state.figure, action.id, action.approved ? "approved" : "declined", true),
       };
   }
 }
@@ -132,7 +147,14 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
   );
   // 换进程后宿主状态要重新取，旧看板不能留着当真
   if (worker.phase === "starting" && !state.activeTurnId && !hasPending)
-    return { ...state, worker, board: null, eda: null, exportStatus: exportLost(state.exportStatus) };
+    return {
+      ...state,
+      worker,
+      board: null,
+      eda: null,
+      figure: null,
+      exportStatus: exportLost(state.exportStatus),
+    };
   const reason = worker.phase === "crashed" ? worker.reason : "助手进程重新启动了";
   // 进程没了，在跑的一轮不会再有结局：标成失败，原因就是进程退出或换了新进程
   const finished = state.activeTurnId
@@ -158,6 +180,7 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
     restarted: worker.phase === "crashed" ? true : state.restarted,
     board: null,
     eda: null,
+    figure: null, // 换进程可能换了项目：旧图不能留着当这个项目的
     exportStatus: exportLost(state.exportStatus),
   };
 }
@@ -174,7 +197,11 @@ function onServer(state: ChatState, message: ServerMessage): ChatState {
   if (message.type === "export") return { ...state, exportStatus: message.status };
   if (message.type === "decision/request") return onDecisionRequest(state, message);
   if (message.type === "decision/closed")
-    return { ...state, items: setDecision(state.items, message.id, "expired", false) };
+    return {
+      ...state,
+      items: setDecision(state.items, message.id, "expired", false),
+      figure: settle(state.figure, message.id, "expired", false),
+    };
   if (message.type === "turn/end") {
     const items = finishTurn(state.items, message.turnId, message.outcome, message.message, message.action);
     const mine = state.activeTurnId === message.turnId;
@@ -231,10 +258,26 @@ function onDecisionRequest(
     ? state.items.map((i) => (i.kind === "agent" && i.id === id ? { ...i, parts: [...i.parts, part] } : i))
     : [
         ...state.items,
-        { kind: "agent" as const, id, parts: [part], status: "streaming" as const, thinking: false },
+        // 不属于任何一轮的卡（界面上点授权弹出的）：后面不会有结束消息，不能一直写「还在处理」
+        {
+          kind: "agent" as const,
+          id,
+          parts: [part],
+          status: turnId ? ("streaming" as const) : ("done" as const),
+          thinking: false,
+        },
       ];
-  return { ...state, items, activeTurnId: state.activeTurnId ?? turnId };
+  const { before, after } = rest.diff ?? {};
+  const figure: Figure | null =
+    before || after
+      ? { id: rest.id, state: "pending", ...(before ? { before } : {}), ...(after ? { after } : {}) }
+      : state.figure;
+  return { ...state, items, figure, activeTurnId: state.activeTurnId ?? turnId };
 }
+
+/** 和 `setDecision` 同样的规则：用户已经回答的不被「已失效」盖掉 */
+const settle = (figure: Figure | null, id: string, next: DecisionState, force: boolean): Figure | null =>
+  figure?.id === id && (force || figure.state === "pending") ? { ...figure, state: next } : figure;
 
 /** 改一张卡的状态；`force` 为假时只改还开着的（用户已经回答的，不被「已失效」的通知盖掉） */
 function setDecision(items: ChatItem[], id: string, next: DecisionState, force: boolean): ChatItem[] {

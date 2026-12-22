@@ -50,14 +50,15 @@ async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
   const page = await app.firstWindow();
   if (SHOTS) {
     mkdirSync(SHOTS, { recursive: true });
-    await page.emulateMedia({ colorScheme: SCHEME });
+    // Shots are of the settled state: an entry animation caught half way reads as a washed-out panel.
+    await page.emulateMedia({ colorScheme: SCHEME, reducedMotion: "reduce" });
   }
   return { app, page };
 }
 
 const shot = (page: Page, name: string) =>
   SHOTS ? page.screenshot({ path: join(SHOTS, `${name}-${SCHEME}.png`) }) : Promise.resolve(undefined);
-const pane = (page: Page) => page.getByRole("complementary", { name: "和 NextEDA 团队对话" });
+const pane = (page: Page) => page.getByRole("region", { name: "和 NextEDA 团队对话" });
 const dialog = (page: Page) => page.getByRole("dialog", { name: "模型与密钥" });
 
 const workerPid = (app: ElectronApplication) =>
@@ -69,7 +70,7 @@ async function saveAndWaitForRestart(app: ElectronApplication, page: Page) {
   await dialog(page).getByRole("button", { name: "保存" }).click();
   await expect(dialog(page)).toHaveCount(0);
   await expect.poll(() => workerPid(app)).not.toBe(before);
-  await expect(pane(page).getByRole("status").first()).toHaveText("助手就绪");
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
 }
 
 async function fillSettings(page: Page, key: string, model = "test-model") {
@@ -111,7 +112,7 @@ function filesContaining(root: string, needle: string): string[] {
 test("填密钥、选模型、发一轮；密钥加密保存，哪里都搜不到明文，重开应用还在", async () => {
   const { app, page } = await launch();
   // 这时一家的密钥都没填：助手进程起来了但回答不了，状态说实话
-  await expect(pane(page).getByRole("status").first()).toHaveText("还不能回答：没填密钥");
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("还不能回答：没填密钥");
   await shot(page, "settings-none");
   // DeepSeek、通义千问：选了厂商就带出默认模型名和拿密钥的链接（#258）；不保存、不发请求
   await page.getByRole("button", { name: "模型与密钥" }).click();
@@ -128,7 +129,7 @@ test("填密钥、选模型、发一轮；密钥加密保存，哪里都搜不�
   await fillSettings(page, KEY);
   await shot(page, "settings-dialog");
   await saveAndWaitForRestart(app, page); // Worker 用新设置重启了
-  await expect(pane(page).getByRole("status").first()).toHaveText("助手就绪");
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
 
   await page.getByRole("textbox", { name: "给 NextEDA 的话" }).fill("你好");
   await page.keyboard.press("Enter");
@@ -154,7 +155,7 @@ test("填密钥、选模型、发一轮；密钥加密保存，哪里都搜不�
 
   // 重开应用：密钥还在，不用再填
   const second = await launch();
-  await expect(pane(second.page).getByRole("status").first()).toHaveText("助手就绪");
+  await expect(pane(second.page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
   await second.page.getByRole("button", { name: "模型与密钥" }).click();
   await expect(dialog(second.page).getByLabel("自定义兼容端点密钥")).toHaveAttribute(
     "placeholder",

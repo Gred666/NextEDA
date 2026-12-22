@@ -1,9 +1,9 @@
 /* 第一次使用的指引：一张卡，三步清单，做完的打勾（design/设计.md 7.1.13） */
 .guide {
+  box-sizing: border-box;
   padding: 16px;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--color-surface-container-low);
-  border: 1px solid var(--color-outline);
   display: flex;
   flex-direction: column;
   gap: 12px;

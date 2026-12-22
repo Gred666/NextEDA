@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { _electron as electron, expect, test } from "@playwright/test";
 
-test("安全默认、最小预加载桥、CSP 挡外网、渲染 v2 看板与右侧对话栏", async () => {
+test("安全默认、最小预加载桥、CSP 挡外网、没有图时只有居中的对话", async () => {
   const app = await electron.launch({ args: ["."], cwd: join(__dirname, "..") });
   const page = await app.firstWindow();
   const errors: string[] = [];
@@ -9,8 +9,9 @@ test("安全默认、最小预加载桥、CSP 挡外网、渲染 v2 看板与右
 
   await expect(page).toHaveTitle("NextEDA");
   await expect(page.getByRole("banner").getByRole("status")).toContainText("还没有打开项目");
-  await expect(page.getByRole("main", { name: "项目交付与工程状态看板" })).toBeVisible();
-  await expect(page.getByRole("complementary", { name: "和 NextEDA 团队对话" })).toBeVisible();
+  const talk = page.getByRole("region", { name: "和 NextEDA 团队对话" });
+  await expect(talk).toBeVisible();
+  await expect(page.getByRole("region", { name: "图和检查结果" })).toHaveCount(0);
   expect(errors).toEqual([]);
 
   const prefs = await app.evaluate(({ BrowserWindow }) => {

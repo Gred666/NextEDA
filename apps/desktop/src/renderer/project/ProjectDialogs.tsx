@@ -1,106 +1,53 @@
 import { useEffect, useRef, useState } from "react";
 import type { ExportStatus } from "../../shared/agent-protocol";
+import type { ProjectView } from "../../shared/project";
 import { Mark } from "../Mark";
 import styles from "./Project.module.css";
 import type { useProject } from "./useProject";
+import type { ProjectActions } from "./useProjectActions";
 
-const baseName = (dir: string) => dir.split(/[\\/]/).filter(Boolean).at(-1) ?? dir;
+export const baseName = (dir: string) => dir.split(/[\\/]/).filter(Boolean).at(-1) ?? dir;
 
-/** 看板顶部的项目条：打开项目文件夹、信任或改回只读。信任是用户逐个项目做的决定，要先看懂后果 */
-export function ProjectBar({
+/** 信任、在嘉立创打开两个对话框。信任是用户逐个项目做的决定，要先看懂后果 */
+export function ProjectDialogs({
   project,
-  error,
   run,
-  confirming,
-  setConfirming,
-  exportStatus,
-}: ReturnType<typeof useProject> & {
-  confirming: boolean;
-  setConfirming: (open: boolean) => void;
-  exportStatus: ExportStatus | null;
+  actions,
+}: {
+  project: ProjectView;
+  run: ReturnType<typeof useProject>["run"];
+  actions: ProjectActions;
 }) {
-  const [opening, setOpening] = useState(false);
-  const [exporting, setExporting] = useState(false);
-  const [exportError, setExportError] = useState<string | null>(null);
-  const exportBundle = async () => {
-    setExporting(true);
-    setExportError(null);
-    try {
-      const r = await window.nexteda.project.exportBundle();
-      if (!r.started && r.reason) setExportError(r.reason);
-    } catch (e) {
-      setExportError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setExporting(false);
-    }
-  };
-  if (!project) return null;
   return (
-    <section className={styles.bar} aria-label="项目">
-      {project.dir === null ? (
-        <>
-          <span className={styles.text}>还没有打开项目</span>
-          <button
-            type="button"
-            className={styles.solid}
-            onClick={() => run(() => window.nexteda.project.open())}
-          >
-            打开项目文件夹
-          </button>
-        </>
-      ) : (
-        <>
-          <span className={styles.name} title={project.dir}>
-            {baseName(project.dir)}
-          </span>
-          <span className={styles.trust}>
-            <Mark kind={project.trusted ? "pass" : "none"} />
-            {project.trusted ? "已信任" : "只读"}
-          </span>
-          {project.trusted ? (
-            <button
-              type="button"
-              className={styles.outlined}
-              onClick={() => run(() => window.nexteda.project.setTrusted(false))}
-            >
-              改为只读
-            </button>
-          ) : (
-            <button type="button" className={styles.outlined} onClick={() => setConfirming(true)}>
-              信任此项目
-            </button>
-          )}
-          <button type="button" className={styles.outlined} onClick={() => setOpening(true)}>
-            在嘉立创打开
-          </button>
-          <button
-            type="button"
-            className={styles.outlined}
-            disabled={exporting || exportStatus?.state === "running"}
-            onClick={exportBundle}
-          >
-            导出交付包
-          </button>
-          <button
-            type="button"
-            className={styles.text}
-            onClick={() => run(() => window.nexteda.project.open())}
-          >
-            更换
-          </button>
-          <button
-            type="button"
-            className={styles.text}
-            onClick={() => run(() => window.nexteda.project.close())}
-          >
-            关闭
-          </button>
-        </>
+    <>
+      {actions.openInEda && <OpenInEdaDialog onClose={() => actions.setOpenInEda(false)} />}
+      {actions.trustAsked && (
+        <TrustDialog
+          name={project.dir ? baseName(project.dir) : ""}
+          onCancel={() => actions.setTrustAsked(false)}
+          onConfirm={() => {
+            actions.setTrustAsked(false);
+            void run(() => window.nexteda.project.setTrusted(true));
+          }}
+        />
       )}
+    </>
+  );
+}
+
+/** 项目动作的结果和出错：放在输入框上方，看得见、不盖住别的 */
+export function ProjectNotices({ error, actions }: { error: string | null; actions: ProjectActions }) {
+  const [dismissed, setDismissed] = useState<ExportStatus | null>(null);
+  const { exportError, exportStatus } = actions;
+  const status = exportStatus !== dismissed ? exportStatus : null;
+  if (!error && !exportError && !status) return null;
+  return (
+    <section className={styles.notices} aria-label="项目操作结果">
       {error && (
-        <span role="alert" className={styles.error}>
+        <p role="alert" className={styles.exportLine}>
+          <Mark kind="fail" />
           {error}
-        </span>
+        </p>
       )}
       {exportError ? (
         <p className={styles.exportLine} role="alert">
@@ -108,18 +55,16 @@ export function ProjectBar({
           {exportError}
         </p>
       ) : (
-        exportStatus && <ExportLine status={exportStatus} />
-      )}
-      {opening && <OpenInEdaDialog onClose={() => setOpening(false)} />}
-      {confirming && (
-        <TrustDialog
-          name={project.dir ? baseName(project.dir) : ""}
-          onCancel={() => setConfirming(false)}
-          onConfirm={() => {
-            setConfirming(false);
-            void run(() => window.nexteda.project.setTrusted(true));
-          }}
-        />
+        status && (
+          <div className={styles.exportRow}>
+            <ExportLine status={status} />
+            {status.state !== "running" && (
+              <button type="button" className={styles.text} onClick={() => setDismissed(status)}>
+                收起
+              </button>
+            )}
+          </div>
+        )
       )}
     </section>
   );
@@ -128,7 +73,7 @@ export function ProjectBar({
 const mb = (bytes: number) =>
   bytes >= 1_000_000 ? `${(bytes / 1_000_000).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1000))} KB`;
 
-/** 导出交付包的进度和结果：在项目条下面一行 */
+/** 导出交付包的进度和结果：一行 */
 function ExportLine({ status }: { status: ExportStatus }) {
   return (
     <p className={styles.exportLine} role="status">

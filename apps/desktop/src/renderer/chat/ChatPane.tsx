@@ -1,6 +1,6 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ErrorBoundary } from "../ErrorBoundary";
-import { arrowUpward, settings, stop } from "../icon/glyphs";
+import { arrowUpward, stop } from "../icon/glyphs";
 import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
 import styles from "./Chat.module.css";
@@ -13,48 +13,109 @@ import type { useAgentChat } from "./useAgentChat";
 export function ChatPane({
   chat,
   keyMissing,
+  model,
   onOpenSettings,
+  intro,
+  notices,
+  solo,
 }: {
   chat: ReturnType<typeof useAgentChat>;
   /** 主程用的那家模型还没有密钥：助手起来了但回答不了 */
   keyMissing: boolean;
+  /** 主程用的模型名，写在输入框左下角；设置还没读到时是 null */
+  model: string | null;
   onOpenSettings: () => void;
+  /** 对话上面的首次使用指引 */
+  intro?: ReactNode;
+  /** 输入框上面的项目动作结果 */
+  notices?: ReactNode;
+  /** 右边没有图：对话居中一栏 */
+  solo: boolean;
 }) {
   const { state, send, cancel, restart, decide } = chat;
+  const thread = useRef<HTMLDivElement>(null);
+  const pending = state.items.reduce(
+    (n, item) =>
+      item.kind === "agent"
+        ? n + item.parts.filter((p) => p.type === "decision" && p.state === "pending").length
+        : n,
+    0,
+  );
   return (
-    <aside className={styles.pane} aria-label="和 NextEDA 团队对话">
+    <section className={`${styles.pane} ${solo ? styles.solo : ""}`} aria-label="和 NextEDA 团队对话">
+      <h1 className={styles.srOnly}>和 NextEDA 团队对话</h1>
       <ErrorBoundary>
-        <header className={styles.header}>
-          <h2 className={styles.title}>和 NextEDA 团队对话</h2>
-          <WorkerStatus state={state} keyMissing={keyMissing} />
-          <button
-            type="button"
-            className={styles.iconButton}
-            aria-label="模型与密钥"
-            title="模型与密钥"
-            onClick={onOpenSettings}
-          >
-            <Icon glyph={settings} decorative />
-          </button>
-        </header>
-        {state.worker.phase === "crashed" && (
-          <div role="alert" className={styles.crashed}>
-            <span className={styles.crashedText}>
-              <Mark kind="fail" />
-              {state.worker.reason}
+        <Transcript
+          box={thread}
+          state={state}
+          intro={intro}
+          onOpenSettings={onOpenSettings}
+          onDecide={decide}
+        />
+        <div className={styles.dock}>
+          <PendingJump thread={thread} pending={pending} />
+          {state.worker.phase === "crashed" && (
+            <div role="alert" className={styles.crashed}>
+              <span className={styles.crashedText}>
+                <Mark kind="fail" />
+                {state.worker.reason}
+              </span>
+              <button type="button" className={styles.outlined} onClick={restart}>
+                重新启动
+              </button>
+            </div>
+          )}
+          {notices}
+          <Composer state={state} onSend={send} onCancel={cancel}>
+            <span className={styles.meta}>
+              {model !== null && (
+                <button type="button" className={styles.model} title="换模型" onClick={onOpenSettings}>
+                  {model}
+                </button>
+              )}
+              <WorkerStatus state={state} keyMissing={keyMissing} />
             </span>
-            <button type="button" className={styles.outlined} onClick={restart}>
-              重新启动
-            </button>
-          </div>
-        )}
-        <Transcript state={state} onOpenSettings={onOpenSettings} onDecide={decide} />
-        <Composer state={state} onSend={send} onCancel={cancel} />
+          </Composer>
+        </div>
       </ErrorBoundary>
-    </aside>
+    </section>
   );
 }
 
+/** 等你决定的卡不在视线里时，输入框上方给一个回去的入口 */
+function PendingJump({ thread, pending }: { thread: RefObject<HTMLDivElement | null>; pending: number }) {
+  const [hidden, setHidden] = useState(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 卡的数目变了，要观察的元素也变了
+  useEffect(() => {
+    const cards = thread.current?.querySelectorAll("[data-pending-decision]");
+    if (!cards?.length) return setHidden(false);
+    const seen = new Set<Element>();
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) e.isIntersecting ? seen.add(e.target) : seen.delete(e.target);
+        setHidden(seen.size === 0);
+      },
+      { root: thread.current },
+    );
+    for (const card of cards) observer.observe(card);
+    return () => observer.disconnect();
+  }, [thread, pending]);
+  if (!hidden || pending === 0) return null;
+  return (
+    <button
+      type="button"
+      className={styles.jump}
+      onClick={() =>
+        thread.current?.querySelector("[data-pending-decision]")?.scrollIntoView({ block: "nearest" })
+      }
+    >
+      <Mark kind="none" />
+      {pending} 件事等你决定，回去看
+    </button>
+  );
+}
+
+/** 助手进程的状态。就绪时只给读屏（界面上没有要说的），有事时写在输入框左下角 */
 function WorkerStatus({ state, keyMissing }: { state: ChatState; keyMissing: boolean }) {
   const phase = state.worker.phase;
   // 助手进程起来了，但没有密钥就回答不了：状态要说实话，不能写「就绪」
@@ -68,7 +129,11 @@ function WorkerStatus({ state, keyMissing }: { state: ChatState; keyMissing: boo
     | "fail"
     | "none";
   return (
-    <span role="status" className={styles.status}>
+    <span
+      role="status"
+      aria-label="助手状态"
+      className={phase === "ready" && !keyMissing ? styles.srOnly : styles.status}
+    >
       <Mark kind={kind} />
       {text}
     </span>
@@ -76,15 +141,18 @@ function WorkerStatus({ state, keyMissing }: { state: ChatState; keyMissing: boo
 }
 
 function Transcript({
+  box,
   state,
+  intro,
   onOpenSettings,
   onDecide,
 }: {
+  box: RefObject<HTMLDivElement | null>;
   state: ChatState;
+  intro: ReactNode;
   onOpenSettings: () => void;
   onDecide: (id: string, approved: boolean) => void;
 }) {
-  const box = useRef<HTMLDivElement>(null);
   const stuck = useRef(true);
   // 读到底部附近才跟着滚；用户往上翻看旧内容时不拽回来
   // biome-ignore lint/correctness/useExhaustiveDependencies: 内容变了就要判断是否滚到底
@@ -96,21 +164,22 @@ function Transcript({
   return (
     <div
       ref={box}
-      className={styles.transcript}
-      role="log"
-      aria-label="对话记录"
+      className={styles.thread}
       onScroll={(e) => {
         const el = e.currentTarget;
         stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
       }}
     >
-      {state.items.length === 0 ? (
-        <p className={styles.empty}>说说你要做什么：目标、用途、不能改的东西。</p>
-      ) : (
-        state.items.map((item) => (
-          <Entry key={item.id} item={item} onOpenSettings={onOpenSettings} onDecide={onDecide} />
-        ))
-      )}
+      {intro}
+      <div className={styles.log} role="log" aria-label="对话记录">
+        {state.items.length === 0 ? (
+          <p className={styles.empty}>说说你要做什么：目标、用途、不能改的东西。</p>
+        ) : (
+          state.items.map((item) => (
+            <Entry key={item.id} item={item} onOpenSettings={onOpenSettings} onDecide={onDecide} />
+          ))
+        )}
+      </div>
     </div>
   );
 }
@@ -200,10 +269,13 @@ function Composer({
   state,
   onSend,
   onCancel,
+  children,
 }: {
   state: ChatState;
   onSend: (text: string) => void;
   onCancel: () => void;
+  /** 左下角：模型名和助手状态 */
+  children: ReactNode;
 }) {
   const [text, setText] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
@@ -249,22 +321,25 @@ function Composer({
           }
         }}
       />
-      {running ? (
-        <button
-          type="button"
-          className={styles.action}
-          aria-label="停止"
-          title="停止"
-          disabled={state.cancelling}
-          onClick={onCancel}
-        >
-          <Icon glyph={stop} decorative />
-        </button>
-      ) : (
-        <button type="submit" className={styles.action} aria-label="发送" title="发送" disabled={!sendable}>
-          <Icon glyph={arrowUpward} decorative />
-        </button>
-      )}
+      <div className={styles.composerRow}>
+        {children}
+        {running ? (
+          <button
+            type="button"
+            className={styles.action}
+            aria-label="停止"
+            title="停止"
+            disabled={state.cancelling}
+            onClick={onCancel}
+          >
+            <Icon glyph={stop} decorative />
+          </button>
+        ) : (
+          <button type="submit" className={styles.action} aria-label="发送" title="发送" disabled={!sendable}>
+            <Icon glyph={arrowUpward} decorative />
+          </button>
+        )}
+      </div>
     </form>
   );
 }

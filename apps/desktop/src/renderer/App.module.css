@@ -1,13 +1,14 @@
+/* 整个窗口一个底色（surface-container），浮起来的面靠 --lift 分层（design/设计.md 第 12 节） */
 .shell {
   height: 100vh;
   display: flex;
   flex-direction: column;
-  background: var(--color-surface);
+  overflow: hidden;
+  background: var(--color-surface-container);
   color: var(--color-on-surface);
 }
 
 .status {
-  margin-inline-start: auto;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -24,69 +25,63 @@
   text-overflow: ellipsis;
 }
 
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.open,
+.settings {
+  flex: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
+  color: var(--color-on-surface-variant);
+  cursor: pointer;
+}
+
+.open {
+  height: 28px;
+  padding: 0 8px;
+  color: var(--color-on-surface);
+}
+
+/* 设置靠右，紧挨着系统的窗口按钮 */
+.settings {
+  margin-inline-start: auto;
+  width: var(--control-height);
+  height: var(--control-height);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.open:hover,
+.settings:hover {
+  background: color-mix(in srgb, currentColor var(--state-hover), transparent);
+}
+
 .workspace {
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
+  grid-template-rows: minmax(0, 1fr);
 }
 
-.board {
-  min-width: 0;
-  overflow-y: auto;
-  padding: 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
+.solo {
+  grid-template-columns: minmax(0, 1fr);
 }
 
-.boardHeader {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.heading {
-  margin: 0;
-  font-size: var(--text-lg);
-  font-weight: 600;
-  color: var(--color-on-surface);
-}
-
-.subtitle {
-  margin: 0;
-  font-size: var(--text-sm);
-  color: var(--color-on-surface-variant);
-}
-
-.grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-}
-
-.card {
-  padding: 16px;
-  border-radius: 10px;
-  background: var(--color-surface-container-low);
-  border: 1px solid var(--color-outline-variant);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.cardTitle {
-  margin: 0;
-  font-size: var(--text-md);
-  font-weight: 600;
-  color: var(--color-on-surface);
-}
-
-.cardBody {
-  margin: 0;
-  font-size: var(--text-sm);
-  line-height: 1.5;
-  color: var(--color-on-surface-variant);
+/* 对话约三成、图约七成 */
+.split {
+  grid-template-columns: clamp(340px, 30vw, 440px) minmax(0, 1fr);
+  padding: 0 8px 8px 0;
 }
 
 .crash {
