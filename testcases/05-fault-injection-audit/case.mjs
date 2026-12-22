@@ -188,3 +188,6 @@ export async function offline(ctx) {
   checks.push(row('c5-good-board-untouched', '故障只注入在临时副本上，好板夹具哈希不变', '前后一致', again === goodHash ? '一致' : '变了', again === goodHash, '工程快照哈希'));
   return checks;
 }
+
+// The model part (needs a vendor, or --fake-transport).
+export { live } from './live.mjs';
