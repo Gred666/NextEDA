@@ -48,7 +48,7 @@ test.afterEach(async ({}, testInfo) => {
     for (const app of apps) {
       const text = await app
         .windows()[0]
-        ?.getByRole("complementary", { name: "和 NextEDA 团队对话" })
+        ?.getByRole("region", { name: "和 NextEDA 团队对话" })
         .textContent({ timeout: 2000 })
         .catch(() => null);
       const bar = await app
