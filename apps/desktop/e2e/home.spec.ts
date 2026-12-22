@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -121,6 +121,15 @@ test("首页：最近的项目能点开、信任跟着目录走；目录没了�
   await expect(page.getByRole("log")).toContainText("收到：做一块小板");
   await expect(heading(page)).toHaveCount(0);
   await expect(recent(page)).toHaveCount(0);
+  // The renderer reports the status without waiting for the write: close only once it is on disk.
+  await expect
+    .poll(() => {
+      const saved = JSON.parse(readFileSync(join(root, "userData", "project.json"), "utf8")) as {
+        recent?: { dir: string; status: string }[];
+      };
+      return saved.recent?.find((r) => r.dir === second)?.status;
+    })
+    .toBe("answered");
   await app.close();
 
   // 重开：记着上次的状态；第一个目录没了
