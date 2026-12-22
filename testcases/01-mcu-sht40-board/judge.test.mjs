@@ -47,6 +47,11 @@ test('a citation counts only for a page this run read, holding the quoted words'
     assert.match(citationProblems(changed, pagesRead(results)).join(), expected);
   };
   cite(c => { c.page = 3; }, /引了没读过的 ams1117\.pdf 第 3 页/);
+  // A page written as text is the same page; a page that is not a number matches nothing.
+  const asText = scriptedAnswer();
+  asText.parts.find(p => p.lcsc === 'C6186').citations[0].page = '2';
+  assert.deepEqual(citationProblems(asText, pagesRead(results)), []);
+  cite(c => { c.page = '2a'; }, /引了没读过的 ams1117\.pdf 第 2a 页/);
   cite(c => { c.quote = 'Input Voltage 18V'; }, /页上|第 2 页上没有/);
   cite(c => { c.quote = '15V'; }, /第 2 页上没有/);
   cite(c => { c.file = 'sht4x.pdf'; c.page = 7; c.quote = 'Supply voltage'; }, /没有引自己手册/);

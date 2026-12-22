@@ -15,6 +15,8 @@ const USB = 'C165948';
 const squash = s => String(s ?? '').normalize('NFKC').replace(/\s+/g, '');
 const list = value => (Array.isArray(value) ? value : []);
 const basename = p => String(p ?? '').split(/[\\/]/).pop();
+/** A page number as a model or a tool may write it (2 or "2"); anything else matches no page. */
+const pageKey = p => (Number.isInteger(Number(p)) && String(p).trim() !== '' ? Number(p) : NaN);
 
 /** What the run really read: file name → page → text, from successful datasheet tool results. */
 export function pagesRead(results) {
@@ -23,7 +25,10 @@ export function pagesRead(results) {
     if (result.isError || !/datasheet_(read_text|extract)$/.test(name)) continue;
     const file = basename(args.pdfPath);
     const pages = read.get(file) ?? new Map();
-    const add = (page, text) => pages.set(page, `${pages.get(page) ?? ''}${squash(text)}`);
+    const add = (page, text) => {
+      const key = pageKey(page);
+      if (!Number.isNaN(key)) pages.set(key, `${pages.get(key) ?? ''}${squash(text)}`);
+    };
     for (const p of list(result.structuredContent?.pages)) if (typeof p.text === 'string') add(p.page, p.text);
     for (const f of list(result.structuredContent?.facts)) add(f.page, f.value);
     read.set(file, pages);
@@ -43,7 +48,7 @@ export function citationProblems(answer, read) {
   for (const part of list(answer?.parts)) {
     for (const c of list(part?.citations)) {
       const file = basename(c?.file);
-      const text = read.get(file)?.get(c?.page);
+      const text = read.get(file)?.get(pageKey(c?.page));
       const quote = squash(c?.quote);
       if (text === undefined) problems.push(`${part.ref}：引了没读过的 ${file} 第 ${c?.page} 页`);
       else if (quote.length < 6 || !text.includes(quote)) problems.push(`${part.ref}：${file} 第 ${c.page} 页上没有「${String(c.quote).slice(0, 40)}」`);
