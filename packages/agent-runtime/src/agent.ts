@@ -276,7 +276,8 @@ export class LeadEngineerAgent {
    * Close a hardware phase at a milestone (requirements frozen, schematic, layout, routing and DRC,
    * release review): the history so far becomes one handoff note with the phase's name and `summary`,
    * and the next turn starts from that note alone. The pinned design contract stays in the system prompt.
-   * The note is saved to the session like a fold. Not allowed while a turn is running.
+   * The note is saved to the session like a fold, and a long-context route the router holds is released.
+   * Not allowed while a turn is running.
    */
   handoffPhase(
     phase: string,
@@ -295,6 +296,8 @@ export class LeadEngineerAgent {
     this.history.push(...handoff.history);
     const afterTokens = estimateContextTokens("", [], this.history);
     this.persistCompaction(beforeTokens, afterTokens);
+    // A new phase starts small: send its turns by size again rather than holding the long-context model (#312).
+    this.router?.resetLongContextRoute();
     this.onEvent?.({
       type: "phase_handoff",
       role: this.profile.name,

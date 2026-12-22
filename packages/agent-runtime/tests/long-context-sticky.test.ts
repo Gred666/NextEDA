@@ -117,4 +117,25 @@ describe("sticky long-context routing", () => {
     expect(models.slice(firstLong).every((m) => m === "long-1m")).toBe(true);
     expect(lead.getHistory().length).toBeLessThan(8);
   });
+
+  it("a phase handoff sends the lead's turns by size again (#312: held until the next handoff)", async () => {
+    // The note keeps at most 4000 characters of a request, so it starts the next phase under 5000.
+    const { router, models } = setup({ ...long, thresholdChars: 5_000 });
+    const lead = new LeadEngineerAgent({
+      projectRoot: "",
+      target: { provider: "local", model: "short-32k", effort: "medium" },
+      transport: { complete: async () => ({ role: "assistant", origin: "openai", blocks: [] }) },
+      router,
+      policy: new PolicyEngine(),
+      pinnedContract: false,
+      toolOutput: false,
+      compaction: false,
+    });
+    await lead.runTurn(`requirements ${"y".repeat(5_000)}`);
+    expect(router.isLongContextLatched()).toBe(true);
+    lead.handoffPhase("requirements frozen", "ESP32-C3, USB-C 5 V in.");
+    expect(router.isLongContextLatched()).toBe(false);
+    await lead.runTurn("Draw the schematic.");
+    expect(models).toEqual(["long-1m", "short-32k"]);
+  });
 });
