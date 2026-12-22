@@ -78,7 +78,9 @@ export const CUSTOM_DEFAULT_WINDOW = 32_768;
  * （厂商写「128K」有的指 128,000、有的指 131,072，按小的算不会高估）。不是这些写法或超出范围返回 `"invalid"`。
  */
 export function parseContextWindow(text: string): number | undefined | "invalid" {
+  // NFKC turns what a Chinese IME types in full-width mode (１２８ｋ、３２，７６８) into ASCII
   const t = text
+    .normalize("NFKC")
     .trim()
     .toLowerCase()
     .replace(/[,_\s]/g, "");

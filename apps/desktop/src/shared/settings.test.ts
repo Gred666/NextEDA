@@ -42,6 +42,14 @@ describe("上下文窗口（#238）", () => {
     expect(parseContextWindow("10m")).toBe(10_000_000);
   });
 
+  it("中文输入法全角状态下打的字也认（＝半角）", () => {
+    expect(parseContextWindow("１２８ｋ")).toBe(128_000);
+    expect(parseContextWindow("３２７６８")).toBe(32_768);
+    expect(parseContextWindow("１．５Ｍ")).toBe(1_500_000);
+    expect(parseContextWindow("３２，７６８")).toBe(32_768);
+    expect(parseContextWindow("３２ｋｂ")).toBe("invalid");
+  });
+
   it("读不懂或超出范围的写法", () => {
     for (const bad of ["abc", "32kb", "-4096", "1023", "11m", "0", "1e5", "32 k k"])
       expect(parseContextWindow(bad)).toBe("invalid");
