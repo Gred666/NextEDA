@@ -1,0 +1,216 @@
+{
+  "server": "nexteda-ngspice",
+  "tools": [
+    {
+      "name": "ngspice_buck_analyze",
+      "description": "Run parameterized Apache-2.0 Buck transient switching (ripple, load step, conduction efficiency via 0V Vout_sense) and Middlebrook AC average loop stability (set units=degrees, direct cph()) analyses with optional <=4 tolerance corners. Always returns verdict='unverified' with limitations[] when using behavioral models or missing user thresholds.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "coutEsrOhm": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "coutUf": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "fbR1Ohm": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "fbR2Ohm": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "fswHz": {
+            "maximum": 10000000,
+            "minimum": 1000,
+            "type": "number"
+          },
+          "ioutNominalA": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "ioutStepFromA": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "lDcrOhm": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "lUh": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "rdsOnHighOhm": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "rdsOnLowOhm": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "thresholds": {
+            "additionalProperties": false,
+            "properties": {
+              "maxRippleMvpp": {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              "minEfficiency": {
+                "exclusiveMinimum": 0,
+                "maximum": 1,
+                "type": "number"
+              },
+              "minPhaseMarginDeg": {
+                "exclusiveMinimum": 0,
+                "maximum": 180,
+                "type": "number"
+              },
+              "voutMaxV": {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              "voutMinV": {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "toleranceCorners": {
+            "type": "boolean"
+          },
+          "vendorModelPath": {
+            "type": "string"
+          },
+          "vinV": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "voutTargetV": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "vinV",
+          "voutTargetV",
+          "ioutNominalA",
+          "fswHz",
+          "lUh",
+          "lDcrOhm",
+          "coutUf",
+          "coutEsrOhm"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "ngspice_check_netlist_models",
+      "description": "Parse a PADS .asc or SPICE .cir netlist and report model availability per component (available, missing_model, or encrypted_vendor_model -> unverified).",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "modelLibraryPaths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "netlistPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "netlistPath"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "ngspice_probe",
+      "description": "Probe external ngspice installation (bundled, standard install dir, or safe absolute PATH excluding cwd/project) and report version and KLU status without writing files.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "name": "ngspice_run",
+      "description": "Run a supervised batch ngspice simulation (ngspice -b -n) after static SPICE security pre-checks (blocks shell/!/system/rusage/path traversal/encrypted models), writing result.json, sim.log, downsampled waveform.csv and offline waveform.svg into the host run directory.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "analysisType": {
+            "enum": [
+              "tran",
+              "ac",
+              "dc",
+              "op"
+            ],
+            "type": "string"
+          },
+          "inlineNetlist": {
+            "type": "string"
+          },
+          "maxPoints": {
+            "maximum": 20000,
+            "minimum": 4,
+            "type": "integer"
+          },
+          "modelPaths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "modelTier": {
+            "enum": [
+              "vendor_unencrypted_model",
+              "behavioral_switching",
+              "behavioral_average"
+            ],
+            "type": "string"
+          },
+          "netlistPath": {
+            "type": "string"
+          },
+          "timeoutSecs": {
+            "maximum": 120,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "modelTier",
+          "analysisType"
+        ],
+        "type": "object"
+      }
+    }
+  ]
+}

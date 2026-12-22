@@ -7,7 +7,6 @@ use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::tool_surface::pin_digest;
 use nexteda_plugin_sdk::{PluginKind, PluginManifest, canonical_sha256};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

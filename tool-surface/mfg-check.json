@@ -1,0 +1,122 @@
+{
+  "server": "nexteda-mfg-check",
+  "tools": [
+    {
+      "name": "mfg_cross_check",
+      "title": "Cross-check manufacturing files against native board snapshot",
+      "description": "Cross-check Gerber/Excellon/BOM/CPL manufacturing exports against a native board snapshot (MFG-001 through MFG-025). Reports missing optional inputs honestly in skippedChecks with evidenceSource=\"unverified\" (never passes silently). Writes diff.json, report.md, and offline zero-external-link report.html into the host run directory.",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "boardSnapshot": {
+            "oneOf": [
+              {
+                "description": "Absolute path to a board snapshot JSON file.",
+                "type": "string"
+              },
+              {
+                "description": "Inline board snapshot JSON object.",
+                "type": "object"
+              }
+            ]
+          },
+          "bomCsv": {
+            "description": "Optional absolute path to BOM CSV.",
+            "type": "string"
+          },
+          "cplCsv": {
+            "description": "Optional absolute path to CPL CSV.",
+            "type": "string"
+          },
+          "gerberDir": {
+            "description": "Absolute path to unpacked Gerber/Excellon directory.",
+            "type": "string"
+          },
+          "gerberZip": {
+            "description": "Absolute path to Gerber/Excellon ZIP archive.",
+            "type": "string"
+          },
+          "padsNetlist": {
+            "description": "Optional absolute path to PADS .asc netlist.",
+            "type": "string"
+          },
+          "polarityRules": {
+            "oneOf": [
+              {
+                "description": "Absolute path to polarity baseline overrides JSON.",
+                "type": "string"
+              },
+              {
+                "description": "Inline polarity baseline overrides object.",
+                "type": "object"
+              }
+            ]
+          },
+          "stackup": {
+            "oneOf": [
+              {
+                "description": "Absolute path to stackup JSON file.",
+                "type": "string"
+              },
+              {
+                "description": "Inline stackup JSON object.",
+                "type": "object"
+              }
+            ]
+          },
+          "tolerances": {
+            "description": "Optional numeric tolerances override.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "boardSnapshot"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "mfg_inspect_pack",
+      "title": "Inspect manufacturing pack (Gerber, Excellon, BOM, CPL)",
+      "description": "Independently parse a Gerber ZIP or directory together with optional BOM CSV, CPL CSV, and PADS netlist without needing a native board snapshot. Reports layer inventory, outline closure and dimensions, drill summary, and table encodings; writes inspect.json into the host run directory.",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "bomCsv": {
+            "description": "Optional absolute path to BOM CSV (UTF-16LE, UTF-8, or GB18030).",
+            "type": "string"
+          },
+          "cplCsv": {
+            "description": "Optional absolute path to CPL pick-and-place CSV.",
+            "type": "string"
+          },
+          "gerberDir": {
+            "description": "Absolute path to unpacked Gerber/Excellon directory.",
+            "type": "string"
+          },
+          "gerberZip": {
+            "description": "Absolute path to Gerber/Excellon ZIP archive.",
+            "type": "string"
+          },
+          "padsNetlist": {
+            "description": "Optional absolute path to PADS ASCII .asc netlist.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    }
+  ]
+}

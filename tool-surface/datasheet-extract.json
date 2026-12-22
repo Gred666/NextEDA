@@ -1,0 +1,149 @@
+{
+  "server": "nexteda-datasheet",
+  "tools": [
+    {
+      "name": "datasheet_crop",
+      "description": "Render a full PDF page or page-space bboxPt [x0,y0,x1,y1] at 72..=300 DPI to PNG inside the host run directory using pure-Rust hayro, enforcing pixel caps before allocation.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "bboxPt": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+          },
+          "dpi": {
+            "maximum": 300,
+            "minimum": 72,
+            "type": "integer"
+          },
+          "expectedSha256": {
+            "type": "string"
+          },
+          "page": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "pdfPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pdfPath",
+          "expectedSha256",
+          "page"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "datasheet_extract",
+      "description": "Dual-engine parameter table extraction (pdfplumber + hayro) on 1..=8 pages of a SHA-256 locked PDF datasheet. Marks evidenceSource='datasheet' ONLY on agreed clean text; marks any disagreement, missing glyph, garbled glyph, or scanned page as 'unverified' and crops 200 DPI PNGs into the host run directory.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "cropOnDisagree": {
+            "type": "boolean"
+          },
+          "dpi": {
+            "maximum": 300,
+            "minimum": 72,
+            "type": "integer"
+          },
+          "expectedSha256": {
+            "type": "string"
+          },
+          "pages": {
+            "items": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "type": "array"
+          },
+          "pdfPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pdfPath",
+          "expectedSha256",
+          "pages"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "datasheet_read_text",
+      "description": "Read plain UTF-8 text and textLayer status for selected pages of a SHA-256 locked PDF datasheet (capped at 200 KiB per page). Returned prose is unverified context, not dual-checked table facts.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedSha256": {
+            "type": "string"
+          },
+          "pages": {
+            "items": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "pdfPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pdfPath",
+          "expectedSha256",
+          "pages"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "datasheet_scan",
+      "description": "Scan a local PDF datasheet (SHA-256 byte-bound, <=50 MiB, <=500 pages) to inspect per-page textLayer status (ok/none/garbled) and locate candidate sections (absMax/electrical/thermal/pinout/package). Writes scan.json into the host run directory.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedSha256": {
+            "type": "string"
+          },
+          "pdfPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pdfPath"
+        ],
+        "type": "object"
+      }
+    }
+  ]
+}
