@@ -16,8 +16,13 @@ export interface RoutingConfig {
   default: RouteTarget;
   /** Optional per-role or per-scenario overrides keyed by arbitrary agent/role name. */
   overrides?: Record<string, RouteTarget>;
-  /** Optional long-context override applied to primary turns when input exceeds thresholdChars. */
-  longContext?: RouteTarget & { thresholdChars?: number };
+  /**
+   * Optional long-context override applied to primary turns when input exceeds thresholdChars. Once a
+   * primary turn has gone to it, later primary turns stay on it (`sticky`, default true) until
+   * `resetLongContextRoute()`, so folding the history back under the threshold does not switch models
+   * and lose both prompt caches. `sticky: false` decides every turn afresh, as before.
+   */
+  longContext?: RouteTarget & { thresholdChars?: number; sticky?: boolean };
   /** Ordered failover targets tried only on retryable errors (429, 5xx, 408, network/timeout). */
   fallbacks?: RouteTarget[];
 }
@@ -80,6 +85,8 @@ export class ModelRouter implements ModelTransport {
   private readonly routing: RoutingConfig;
   private readonly env: Record<string, string | undefined>;
   private readonly onRouteEvent?: (event: RouteEvent) => void;
+  /** A primary turn went to the long-context model and `sticky` keeps the next ones there. */
+  private longContextLatched = false;
 
   constructor(options: ModelRouterOptions) {
     this.registry = options.registry;
@@ -111,6 +118,7 @@ export class ModelRouter implements ModelTransport {
     }
 
     if ((role === "lead" || role === "default") && this.routing.longContext) {
+      if (this.longContextLatched) return this.routing.longContext;
       const threshold = this.routing.longContext.thresholdChars ?? DEFAULT_LONG_CONTEXT_THRESHOLD_CHARS;
       if (estimatedChars >= threshold) {
         return this.routing.longContext;
@@ -138,6 +146,9 @@ export class ModelRouter implements ModelTransport {
   ): Promise<AssistantMessage> {
     const estimatedChars = estimateHistoryChars(input.system, input.history);
     const primary = this.resolveRoleTarget(role, estimatedChars, input.explicitModel);
+    if (primary === this.routing.longContext && this.routing.longContext.sticky !== false) {
+      this.longContextLatched = true;
+    }
     const sameProviderAsBase = input.baseTarget?.provider === primary.provider;
     const turnInput: ModelTurnInput = {
       system: input.system,
@@ -185,6 +196,19 @@ export class ModelRouter implements ModelTransport {
       if (window !== undefined && (smallest === undefined || window < smallest)) smallest = window;
     }
     return smallest;
+  }
+
+  /**
+   * Send primary turns by size again: call at a phase handoff or when a new conversation starts on this
+   * router, after which the long-context model is used only once the history is over the threshold.
+   */
+  resetLongContextRoute(): void {
+    this.longContextLatched = false;
+  }
+
+  /** Whether primary turns are held on the long-context model (see `longContext.sticky`). */
+  isLongContextLatched(): boolean {
+    return this.longContextLatched;
   }
 
   /** Look up configured fallback model id for a provider after failover attribution. */
