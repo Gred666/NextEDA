@@ -440,22 +440,13 @@ fn outline(source: &Value, unit: f64) -> Result<(Vec<Point>, bool)> {
                 arc(&mut points, from, (v[0], v[1]), number(&tokens[at])?)?;
                 at += 3;
             }
-            "C" => {
-                let v = numbers(at, 6)?;
-                const STEPS: u32 = 16;
-                for i in 1..=STEPS {
-                    let t = f64::from(i) / f64::from(STEPS);
-                    let mix = |p0: f64, p1: f64, p2: f64, p3: f64| {
-                        let u = 1.0 - t;
-                        u * u * u * p0
-                            + 3.0 * u * u * t * p1
-                            + 3.0 * u * t * t * p2
-                            + t * t * t * p3
-                    };
-                    points.push((mix(from.0, v[0], v[2], v[4]), mix(from.1, v[1], v[3], v[5])));
-                }
-                at += 6;
-            }
+            // 4.1.128 hangs on creating any shape with one, so its notation was never checked
+            // against an export; guessing would put copper or a hole in the wrong place.
+            "C" => bail!(
+                "a shape near ({:.1}, {:.1}) mil has a Bezier curve, which this tool cannot read; redraw it with lines and arcs",
+                from.0,
+                from.1
+            ),
             other => bail!("unknown outline command {other:?}"),
         }
     }
@@ -845,4 +836,287 @@ fn board_outline(
     cutouts.extend(contours.map(|polygon| json!({"ref":null, "polygon":polygon})));
     json!({"widthMm":mm(hi.0 - lo.0), "heightMm":mm(hi.1 - lo.1), "minXMm":mm(lo.0),
         "minYMm":mm(lo.1), "closed":closed, "points":points})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Shapes drawn on 4.1.128 and read back; the expected values below come from the Gerber and
+    /// drill files the editor exported from the same board (2026-12-22).
+    fn board() -> (Value, Value) {
+        let design = json!({
+            "placements": {"J1": {"id":"j", "x":300, "y":600, "rotation":30, "layer":2}},
+            "vias": {"v1": {"x":620, "y":900, "hole":12}}
+        });
+        let raw = json!({
+            "copper": [{"id":1,"plane":false},{"id":2,"plane":false},{"id":15,"plane":false},{"id":16,"plane":false}],
+            "components": {"J1": {"id":"j", "footprint":"USB-C", "footprintId":"f"}},
+            "footprints": {"f": {"fills":[[["CIRCLE",-114.17,47.465,11.811]]],
+                "pads":[{"id":"e27","x":-68.9,"y":97.405},{"id":"e28","x":-49.21,"y":97.405}]}},
+            "pads": [
+                pad("je27", "B8", 2, 289.0, 481.2, json!({"ref":"J1","rotation":30,"hole":["ROUND",14.17]})),
+                pad("je28", "A5", 2, 306.1, 491.0, json!({"ref":"J1","rotation":30})),
+                pad("n", "1", 12, 60.0, 700.0, json!({"hole":["ROUND",50],"plated":false,"net":null})),
+                pad("s", "2", 12, 60.0, 850.0, json!({"rotation":30,"hole":["SLOT",30,60]})),
+                pad("o", "3", 12, 60.0, 1000.0, json!({"rotation":90,"hole":["ROUND",20],"offsetX":15}))
+            ],
+            "tracks": [
+                {"net":null,"layer":11,"width":10,"path":[0,0,"L",0,1200,2000,1200,2000,0,0,0]},
+                {"net":"LED_A","layer":1,"width":8,"path":[1500,1000,"ARC",90,1600,1100]},
+                {"net":"LED_A","layer":16,"width":8,"path":[1500,900,"L",1600,900]}
+            ],
+            "fills": [
+                {"net":null,"layer":12,"paths":[["R",1300,1150,200,60,0,0]]},
+                {"net":null,"layer":12,"paths":[["CIRCLE",1700,1100,30]]},
+                {"net":"GND","layer":1,"paths":[["R",1300,1000,200,60,30,10]]}
+            ],
+            "pours": [{"id":"p","net":"GND","layer":2,"name":"GND2","paths":[[20,20,"L",20,1180,1980,1180,1980,20,20,20]]}],
+            "poured": [{"pour":"p","layer":2,"fills":[
+                {"solid":true,"width":0,"paths":[
+                    [2.4,117.6,"L",197.6,117.6,197.6,2.4,2.4,2.4,2.4,117.6],
+                    [172,100.41,"ARC",90,171.59,100,"L",171.59,20,180,20,180,100.41,172,100.41]]},
+                {"solid":false,"width":1,"paths":[[12.966,12,"L",15.566,12]]}]}],
+            "regions": [{"layer":12,"rules":[6,5,7],"name":"ANT","paths":[[1720,200,"L",1720,1000,2000,1000,2000,200,1720,200]]}],
+            "vias": [{"id":"v1","net":"GND","x":620,"y":900,"hole":12,"diameter":24,"blind":false}]
+        });
+        (design, raw)
+    }
+    fn pad(id: &str, number: &str, layer: u32, x: f64, y: f64, more: Value) -> Value {
+        let mut pad = json!({"id":id, "ref":null, "number":number, "net":"GND", "layer":layer,
+            "x":x, "y":y, "rotation":0, "shape":["RECT",20,60,0], "hole":null, "offsetX":0,
+            "offsetY":0, "plated":true});
+        for (key, value) in more.as_object().unwrap() {
+            pad[key] = value.clone();
+        }
+        pad
+    }
+    fn at(row: &Value) -> Point {
+        (row["xMm"].as_f64().unwrap(), row["yMm"].as_f64().unwrap())
+    }
+    fn near(a: Point, b: Point) -> bool {
+        distance(a, b) < 0.003
+    }
+    fn failure(design: &Value, raw: Value) -> String {
+        match convert(design, raw) {
+            Ok(_) => String::new(),
+            Err(e) => format!("{e:#}"),
+        }
+    }
+
+    #[test]
+    fn holes_and_cutouts_match_the_exported_drill_and_outline_files() {
+        let (design, raw) = board();
+        let made = convert(&design, raw).unwrap();
+        let holes = made.snapshot["holes"].as_array().unwrap();
+        for (x, y, size, length) in [
+            (15.748, 22.86, 0.3048, None),
+            (1.524, 17.78, 1.27, None),
+            (1.524, 21.59, 0.762, Some(1.524)),
+            (1.524, 25.781, 0.508, None),
+            (43.18, 27.94, 1.524, None),
+            (5.7114, 12.74595, 0.6, None),
+        ] {
+            let hole = holes.iter().find(|h| near(at(h), (x, y)));
+            let hole = hole.unwrap_or_else(|| panic!("no hole at {x}, {y}: {holes:?}"));
+            assert!(
+                (hole["holeMm"].as_f64().unwrap() - size).abs() < 0.0005,
+                "{hole}"
+            );
+            assert_eq!(
+                hole.get("lengthMm").and_then(Value::as_f64),
+                length,
+                "{hole}"
+            );
+        }
+        // The surface pad B8 has a hole size of its own and is not drilled.
+        assert_eq!(holes.len(), 6, "{holes:?}");
+        let plated = holes.iter().filter(|h| h["plated"] == true).count();
+        assert_eq!(plated, 3, "{holes:?}");
+        let cut = &made.snapshot["cutouts"];
+        assert_eq!(cut.as_array().unwrap().len(), 1);
+        let corners = cut[0]["polygon"].as_array().unwrap();
+        for corner in [
+            (33.02, 27.686),
+            (33.02, 29.21),
+            (38.1, 29.21),
+            (38.1, 27.686),
+        ] {
+            assert!(corners.iter().any(|p| near(at(p), corner)), "{corners:?}");
+        }
+    }
+
+    #[test]
+    fn copper_matches_the_exported_layers() {
+        let (design, raw) = board();
+        let pcb = convert(&design, raw).unwrap().pcb;
+        let planes = pcb["planes"].as_array().unwrap();
+        // A rounded rectangle turned by 30 degrees about its top-left corner, in mil.
+        let fill = planes.iter().find(|p| p["layer"] == "TOP").unwrap()["polygon"]
+            .as_array()
+            .unwrap();
+        for (x, y) in [
+            (1325.0, 956.7),
+            (1305.0, 991.3),
+            (1308.7, 1005.0),
+            (1464.5, 1095.0),
+            (1478.2, 1091.3),
+            (1498.2, 1056.7),
+            (1494.5, 1043.0),
+            (1338.7, 953.0),
+        ] {
+            assert!(
+                fill.iter().any(|p| near(at(p), (x * 0.0254, y * 0.0254))),
+                "{x} {y} {fill:?}"
+            );
+        }
+        // The arc bends about (1500, 1100): counter-clockwise from its start.
+        let bend = pcb["traces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["layer"] == "TOP");
+        let radius = |x: &Value, y: &Value| {
+            distance((x.as_f64().unwrap(), y.as_f64().unwrap()), (38.1, 27.94))
+        };
+        let bend = bend.collect::<Vec<_>>();
+        assert!(bend.len() >= 6, "{bend:?}");
+        assert!(
+            bend.iter()
+                .all(|t| (radius(&t["x2Mm"], &t["y2Mm"]) - 2.54).abs() < 0.001),
+            "{bend:?}"
+        );
+        // Poured copper comes in tens of mils; its second contour is a void, its stroke a spoke.
+        let poured = planes
+            .iter()
+            .filter(|p| p["layer"] == "BOTTOM")
+            .collect::<Vec<_>>();
+        assert_eq!(poured.len(), 2, "{poured:?}");
+        assert_eq!(
+            poured[0]["polygon"][0],
+            json!({"xMm":0.6096, "yMm":29.8704})
+        );
+        assert_eq!(poured[0]["voids"].as_array().unwrap().len(), 1);
+        let spoke = poured[1]["polygon"].as_array().unwrap();
+        assert!(near(at(&spoke[0]), (3.2934, 3.175)), "{spoke:?}");
+        assert_eq!(
+            pcb["keepouts"][0]["rules"],
+            json!(["noFills", "noWires", "noPours"])
+        );
+        assert_eq!(pcb["keepouts"][0]["layer"], "MULTI");
+        assert_eq!(pcb["incomplete"], json!([]));
+    }
+
+    #[test]
+    fn the_snapshot_keeps_the_plain_read_and_adds_to_it() {
+        let (design, raw) = board();
+        let made = convert(&design, raw).unwrap();
+        let row = &made.snapshot["placements"]["J1"];
+        for key in ["id", "x", "y", "rotation", "layer"] {
+            assert_eq!(row[key], design["placements"]["J1"][key]);
+        }
+        assert_eq!(row["footprint"], "USB-C");
+        assert_eq!(row["pads"][0]["padNumber"], "B8");
+        assert_eq!(
+            made.snapshot["vias"]["v1"],
+            json!({"x":620,"y":900,"hole":12,"net":"GND","diameter":24.0})
+        );
+        assert_eq!(made.snapshot["layerCount"], 4);
+        assert_eq!(made.snapshot["coordUnit"], "mil");
+        let outline = &made.snapshot["boardOutline"];
+        assert_eq!(
+            (&outline["widthMm"], &outline["heightMm"]),
+            (&json!(50.8), &json!(30.48))
+        );
+        assert_eq!(outline["closed"], true);
+        // Copper without a net must not read as a ground reference.
+        assert_eq!(made.pcb["pads"][2]["net"], NO_NET);
+        assert_eq!(made.snapshot["holes"][1]["net"], Value::Null);
+        assert_eq!(
+            made.pcb["traces"].as_array().unwrap().last().unwrap()["layer"],
+            "IN2"
+        );
+    }
+
+    #[test]
+    fn what_the_files_lack_is_listed() {
+        let (design, mut raw) = board();
+        raw["copper"][2]["plane"] = json!(true);
+        raw["poured"] = json!([]);
+        raw["tracks"].as_array_mut().unwrap().remove(0);
+        let made = convert(&design, raw).unwrap();
+        let kinds = made.pcb["incomplete"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["kind"].as_str().unwrap());
+        assert_eq!(
+            kinds.collect::<Vec<_>>(),
+            ["planeLayer", "unpouredCopper", "boardOutline"]
+        );
+        assert_eq!(made.snapshot["incomplete"], made.pcb["incomplete"]);
+        assert_eq!(made.snapshot["boardOutline"], Value::Null);
+    }
+
+    #[test]
+    fn an_outline_of_loose_lines_is_joined_or_called_open() {
+        let line = |a: [f64; 2], b: [f64; 2]| json!({"net":null,"layer":11,"width":10,"path":[a[0],a[1],"L",b[0],b[1]]});
+        let edges = [
+            line([0.0, 0.0], [100.0, 0.0]),
+            line([100.0, 50.0], [0.0, 50.0]),
+            line([100.0, 50.0], [100.0, 0.0]),
+            line([0.0, 50.0], [0.0, 0.0]),
+        ];
+        let hole = json!({"net":null,"layer":11,"width":10,"path":["CIRCLE",50,25,10]});
+        let (design, mut raw) = board();
+        raw["fills"] = json!([]);
+        raw["tracks"] = json!([hole, edges[0], edges[1], edges[2], edges[3]]);
+        let made = convert(&design, raw.clone()).unwrap().snapshot;
+        assert_eq!(made["boardOutline"]["closed"], true);
+        assert_eq!(made["boardOutline"]["points"].as_array().unwrap().len(), 4);
+        assert_eq!(made["cutouts"].as_array().unwrap().len(), 1);
+        raw["tracks"].as_array_mut().unwrap().pop();
+        let made = convert(&design, raw).unwrap().snapshot;
+        assert_eq!(made["boardOutline"]["closed"], false);
+        assert_eq!(made["incomplete"][0]["kind"], "boardOutline");
+        assert_eq!(made["boardOutline"]["widthMm"], 2.54);
+    }
+
+    #[test]
+    fn unexpected_geometry_is_refused_not_guessed() {
+        let (design, raw) = board();
+        for (path, value, message) in [
+            ("/pads/0/x", json!(290.0), "pads do not follow its position"),
+            ("/pads/0/id", json!("je99"), "not in its footprint"),
+            ("/poured/0/fills/0/paths/0/2", json!("L"), ""),
+            (
+                "/poured/0/fills/0/paths/0/3",
+                json!(1976.0),
+                "lies outside its pour outline",
+            ),
+            ("/poured/0/pour", json!("q"), "without its pour"),
+            ("/copper/3/id", json!(17), "unexpected copper layers"),
+            ("/tracks/1/layer", json!(17), "unexpected layer 17"),
+            (
+                "/tracks/1/path/2",
+                json!("SPLINE"),
+                "unknown outline command",
+            ),
+            (
+                "/tracks/1/path/2",
+                json!("C"),
+                "near (1500.0, 1000.0) mil has a Bezier curve",
+            ),
+            ("/tracks/1/path/3", json!(360), "unreadable arc"),
+            ("/pads/2/hole/0", json!("ROUND_RECT"), "unsupported hole"),
+            ("/regions/0/rules/0", json!(4), "unknown region rule 4"),
+            ("/pads/2/x", json!(null), "unexpected board geometry"),
+        ] {
+            let mut raw = raw.clone();
+            *raw.pointer_mut(path).unwrap() = value;
+            let found = failure(&design, raw);
+            assert_eq!(found.is_empty(), message.is_empty(), "{path}: {found}");
+            assert!(found.contains(message), "{path}: {found}");
+        }
+    }
 }
