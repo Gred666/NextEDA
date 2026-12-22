@@ -169,13 +169,26 @@ function isPowerJumper(comp) {
   return comp.pins.every(p => p.net && isPowerNetName(p.net) && !isGroundNetName(p.net));
 }
 
-/** 从网络名解析电压：+5V→5、3V3→3.3、12V→12；VCC 等无语义名返回 null。 */
-function parseRailVoltage(name) {
+/** NextEDA: a pin that powers its part (not ground, not a reference input). */
+function isSupplyPin(pin) {
+  const cls = classifyPinName(pin.name, pin.pinType);
+  return cls.isPower && !cls.isGround && cls.kind !== 'reference';
+}
+
+/**
+ * NextEDA: the voltage a rail's name states, or null: +5V→5, 3V3 and +3V3→3.3, VCC_3V3 and VDD_1V8→3.3 / 1.8,
+ * 5V0→5, 12VIN→12, VBUS→5. A number glued to letters on both sides with V and a letter after it (CH1VOUT)
+ * states no voltage, nor does a name without one (VCC). The one parser for every rule that reads a rail's voltage.
+ */
+export function parseRailVoltage(name) {
   const s = String(name ?? '').trim();
-  let m = s.match(/^(\d+)V(\d+)$/i);
-  if (m) return parseFloat(`${m[1]}.${m[2]}`);
-  m = s.match(/^[+]?(\d+(?:\.\d+)?)V/i);
-  if (m) return parseFloat(m[1]);
+  if (/^VBUS/i.test(s)) return 5;
+  for (const m of s.matchAll(/(\d+(?:\.\d+)?)V(\d*)/gi)) {
+    const before = s[m.index - 1] ?? '';
+    const after = s[m.index + m[0].length] ?? '';
+    if (!m[2] && /[A-Za-z]/.test(before) && /[A-Za-z]/.test(after)) continue;
+    return Number(m[2] && !m[1].includes('.') ? `${m[1]}.${m[2]}` : m[1]);
+  }
   return null;
 }
 
@@ -216,14 +229,6 @@ const CC_RP_OHMS = [
 
 const withinTolerance = (ohms, nominal, tolerance) => Math.abs(ohms / nominal - 1) <= tolerance + 1e-9;
 const formatOhms = ohms => (ohms >= 1000 ? `${+(ohms / 1000).toFixed(2)}kΩ` : `${+ohms.toFixed(2)}Ω`);
-
-/** The voltage a rail's name states (+3V3, 3.3V, VDD_5V), 5 for VBUS, or null. */
-function ccRailVoltage(net) {
-  if (/^VBUS/i.test(net)) return 5;
-  const m = String(net).match(/(?<![\d.])(\d+(?:\.\d+)?)V(\d*)/i);
-  if (!m) return null;
-  return Number(m[2] && !m[1].includes('.') ? `${m[1]}.${m[2]}` : m[1]);
-}
 
 /** A Type-C receptacle, as opposed to a controller that also names its pins CC1 and CC2. */
 function isCcReceptacle(comp, cc1, cc2) {
@@ -1208,7 +1213,7 @@ export function lintModel(model, options = {}) {
         continue;
       }
       const rails = [...new Set(term.up.map(r => r.net))];
-      const volts = rails.length === 1 ? ccRailVoltage(rails[0]) : null;
+      const volts = rails.length === 1 ? parseRailVoltage(rails[0]) : null;
       const table = volts == null ? null : CC_RP_OHMS.find(t => volts >= t.min && volts <= t.max);
       if (volts > 5.5) found('R063', { ...params, rail: rails[0] }, evidence);
       else if (!table) ask(`上拉到 ${rails.join('、')}，该电源电压是多少？`, 'Rp 的取值取决于上拉电压，规范只给了 5 V 和 3.3 V 的标称值。');
@@ -1400,8 +1405,9 @@ export function lintModel(model, options = {}) {
         if (isGroundNetName(n)) continue;
         for (const c of findComponentsTouching(model, n)) {
           if (!['ic', 'regulator'].includes(c.category) || c.uid === comp.uid) continue;
-          const volts = c.pins.map(p => p.net).filter(Boolean)
-            .map(pn => parseRailVoltage(pn)).filter(x => x != null);
+          // NextEDA: only the driver's supply pins; a signal net such as VIN_12V_SENSE names a voltage too.
+          const volts = c.pins.filter(p => p.net && isSupplyPin(p))
+            .map(p => parseRailVoltage(p.net)).filter(x => x != null);
           if (volts.length) { v = volts[0]; railNet = n; break; }
         }
         if (v != null) break;
