@@ -12,7 +12,7 @@
     "dist": "electron-vite build && electron-builder --win nsis --x64 --publish never",
     "stage:win": "node scripts/stage-resources.mjs --target-dir ../../target/release --out .stage/resources",
     "dist:win": "pnpm run stage:win && electron-vite build && electron-builder --win nsis --x64 --publish never",
-    "verify:stage": "node --test scripts/stage-resources.test.mjs scripts/verify-installed.test.mjs",
+    "verify:stage": "node --test scripts/stage-resources.test.mjs scripts/third-party.test.mjs scripts/verify-installed.test.mjs",
     "lint": "biome check .",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",

@@ -80,7 +80,7 @@
 │   ├── nexteda-datasheet.exe          # #252 手册参数抽取插件（纯 Rust，零 pdfium.dll，合入后自动收集）
 │   ├── nexteda-ngspice.exe            # #256 ngspice 仿真插件（Rust，合入后自动按 manifest bare entry 收集）
 │   ├── ngspice/                       # 精简 ngspice-47 批处理运行库（含 docs/COPYING，无手册 PDF 与 examples）
-│   ├── THIRD-PARTY-NOTICES.txt        # 汇总 NextEDA / Node / Electron / ngspice-47（含对应源码包指引）/ 全部暂存插件声明
+│   ├── THIRD-PARTY-NOTICES.txt        # 汇总 NextEDA / Node / Electron / ngspice-47（含对应源码包指引）/ 全部暂存插件声明 / 打进应用的 npm 包与编进可执行文件的 Rust crate
 │   └── plugins/
 │       ├── eda-jlceda/                # 仅 nexteda-plugin.json + templates/v1/* (68.7 KB)
 │       ├── pack-jlceda-basics/        # 仅 nexteda-plugin.json + files (2.4 KB)
@@ -96,7 +96,7 @@
 2. **复制宿主二进制**：复制 `nexteda-host.exe` 并校验非空且 `--version` 退出码为 0；
 3. **白名单暂存插件 + 自动发现原生插件 `.exe`**：遍历仓库根 `plugins/*`，只复制 `nexteda-plugin.json` 与 `manifest.files` 声明的普通文件（拒绝符号链接与 `..`），自动识别全部裸名 `entry` 并从 `target/release/<entry>.exe` 复制到暂存根与 `nexteda-host.exe` 同目录；
 4. **宿主权威验签**：直接执行 `<staged>/nexteda-host.exe plugins <staged>/plugins`，断言退出码为 0 且输出包含所有预期插件 ID；
-5. **生成 `THIRD-PARTY-NOTICES.txt`**：汇总各插件的 `LICENSE`、`NOTICE`、Node.js MIT 许可与 Electron/Chromium 声明入口（满足 `docs/原理图审查规则包.md` §3.6 要求）。
+5. **生成 `THIRD-PARTY-NOTICES.txt`**：汇总各插件的 `LICENSE`、`NOTICE`、Node.js MIT 许可与 Electron/Chromium 声明入口（满足 `docs/原理图审查规则包.md` §3.6 要求）。另由 `scripts/third-party.mjs` 列出打进 `app.asar` 的 npm 包（`apps/desktop/src` 运行时导入的包、它导入的工作区包的依赖，以及这些包的依赖，按 pnpm 实际装的版本）和编进 `nexteda-host` 与各裸名插件可执行文件的 Rust crate（`cargo metadata --filter-platform x86_64-pc-windows-msvc`，只算普通依赖），每个包一行（名称、版本、许可），相同的许可原文只印一次。任何一个包既没写许可、也没带许可文件，暂存直接失败；`--skip-third-party` 只给开发时用，生成的声明会写明「NOT LISTED，不能发布」。
 
 ### 3.3 `apps/desktop/electron-builder.yml` 与 `package.json` 改动范围
 

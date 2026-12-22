@@ -3,7 +3,7 @@ NextEDA review-schematic
 This plugin contains a modified copy of the engine of
   easyeda/easyeda-schematic-review-skill
   https://github.com/easyeda/easyeda-schematic-review-skill
-  commit 9484359980a6dd3aecb414023eaea65cf0cb7c18
+  commit e025efc9dae1bd7018b4184426a0ee234ba2f811
 licensed under the Apache License, Version 2.0 (the LICENSE file in this directory is the upstream text, unchanged).
 
 The upstream LICENSE still has the unfilled template line "Copyright [yyyy] [name of copyright owner]",
@@ -15,5 +15,6 @@ by the patches in patches/ (described in PATCHES.md). Modified files carry a not
 (references/*.json carry it as the "nexteda.modified" entry). Upstream's PRD, CHANGELOG, SKILL.md, the
 Bridge, CLI and live collectors and the other reference documents are not included.
 
-Four fixes found while reviewing a real board were contributed to upstream and are part of the commit above
-(pull requests #1 to #4 of the upstream repository, merged on 2026-12-16); they are not NextEDA patches.
+Five fixes contributed by NextEDA are part of the commit above: four found while reviewing a real board
+and one restoring a test file broken when the fourth was merged (pull requests #1 to #5 of the upstream
+repository, merged on 2026-12-16); they are not NextEDA patches.
