@@ -9,6 +9,13 @@ export const PROVENANCE_NOTICE =
 
 export const PROVISIONAL_STITCH_VIA_MM = 1.5;
 
+/**
+ * How far past a via's copper its clearance ring in a plane may reach and still count as that ring (#345).
+ * On the official four-layer board the USB_DP trace's points inside its own via's ring lay 0 to 0.46 mm from
+ * the via centre, and inside its partner USB_DM via's ring 0.56 to 0.59 mm; a wider void is treated as a split.
+ */
+const OWN_VIA_CLEARANCE_MM = 0.5;
+
 function isGroundNet(name) {
   return /^(a|d|p|s)?gnd\d*$|^vss\d*$|^0v$/i.test(String(name ?? '').trim());
 }
@@ -109,6 +116,15 @@ function shapeCoversRect(shape, targetRect) {
     return corners.every(([cx, cy]) => pointInPolygon(cx, cy, poly));
   }
   return false;
+}
+
+/** The corners of a rectangle or polygon shape as {x, y}, or [] for anything else. */
+function shapePoints(shape) {
+  const r = rectOfShape(shape);
+  if (r) return [{ x: r.minX, y: r.minY }, { x: r.maxX, y: r.minY }, { x: r.maxX, y: r.maxY }, { x: r.minX, y: r.maxY }];
+  const poly = Array.isArray(shape?.polygon) ? shape.polygon : Array.isArray(shape) ? shape : null;
+  if (!poly || poly.length < 3) return [];
+  return poly.map(pt => ({ x: Number(pt.xMm ?? pt.x ?? pt[0]), y: Number(pt.yMm ?? pt.y ?? pt[1]) }));
 }
 
 function voidCenter(shape) {
@@ -279,9 +295,15 @@ export function checkBoard({
 
   const highSpeedRules = Array.isArray(constraints.nets) ? constraints.nets : [];
   const highSpeedNetSet = new Set();
+  // The nets whose vias make up a net's own layer transition: the net itself and, for a differential
+  // pair, its partner (the two vias of a pair change layer side by side, often in one shared antipad).
+  const transitionNets = new Map();
   for (const r of highSpeedRules) {
     if (r?.net) highSpeedNetSet.add(r.net);
     if (Array.isArray(r?.nets)) for (const n of r.nets) highSpeedNetSet.add(n);
+    if (Array.isArray(r?.nets) && /^diff/i.test(String(r.topology ?? ''))) {
+      for (const n of r.nets) transitionNets.set(n, new Set(r.nets));
+    }
   }
 
   const traces = Array.isArray(pcbGeometry?.traces) ? pcbGeometry.traces : null;
@@ -384,11 +406,34 @@ export function checkBoard({
       }
     }
 
-    const isCovered = (refPlanes, px, py) =>
+    // A trace that changes layer ends on its own via, and the plane has a clearance ring around that via;
+    // a differential pair changes layer on two vias side by side, so each trace also passes its partner's
+    // ring, or one oval antipad shared by both (TI SSZTCM4 recommends it). Such a void is the transition,
+    // whose return path SI-002 checks through stitching vias, not a split (#345): it holds a via of the
+    // trace's own net or pair partner, and each of its points lies within OWN_VIA_CLEARANCE_MM past the
+    // copper of one of those vias. Rings around any other net's via, and wider voids, still count.
+    const transitionRing = (voidShape, net) => {
+      const nets = transitionNets.get(net) ?? new Set([net]);
+      const inside = (vias ?? []).flatMap(v => {
+        if (!nets.has(v?.net)) return [];
+        const x = Number(v.xMm);
+        const y = Number(v.yMm);
+        if (!shapeContainsPoint(voidShape, x, y)) return [];
+        const outer = Number(v.outerDiameterMm ?? (v.radiusMm != null ? 2 * v.radiusMm : NaN));
+        return [{ x, y, reach: (Number.isFinite(outer) ? outer / 2 : 0) + OWN_VIA_CLEARANCE_MM }];
+      });
+      const points = shapePoints(voidShape);
+      return (
+        inside.length > 0 &&
+        points.length > 0 &&
+        points.every(pt => inside.some(v => Math.hypot(pt.x - v.x, pt.y - v.y) <= v.reach + 1e-9))
+      );
+    };
+    const isCovered = (refPlanes, px, py, net) =>
       refPlanes.some(pl => {
         if (!shapeContainsPoint(pl, px, py)) return false;
         const voids = Array.isArray(pl.voids) ? pl.voids : [];
-        return !voids.some(v => shapeContainsPoint(v, px, py));
+        return voids.every(v => !shapeContainsPoint(v, px, py) || transitionRing(v, net));
       });
 
     for (const tr of traces) {
@@ -408,7 +453,7 @@ export function checkBoard({
         const u = s / samples;
         const px = tr.x1Mm + dx * u;
         const py = tr.y1Mm + dy * u;
-        if (!isCovered(refPlanes, px, py)) {
+        if (!isCovered(refPlanes, px, py, tr.net)) {
           uncoveredPt = { xMm: Number(px.toFixed(3)), yMm: Number(py.toFixed(3)) };
           break;
         }
@@ -423,7 +468,7 @@ export function checkBoard({
             if (u < 0 || u > 1) continue;
             const px = tr.x1Mm + dx * u;
             const py = tr.y1Mm + dy * u;
-            if (!isCovered(refPlanes, px, py)) {
+            if (!isCovered(refPlanes, px, py, tr.net)) {
               uncoveredPt = { xMm: Number(px.toFixed(3)), yMm: Number(py.toFixed(3)) };
               break;
             }

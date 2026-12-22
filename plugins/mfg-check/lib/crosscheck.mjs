@@ -76,6 +76,37 @@ function validateTolerances(raw) {
   return tol;
 }
 
+/**
+ * JLCEDA's export lists every via twice: in the plated-through file and again in the via-only file
+ * (`Drill_PTH_Through.DRL` and `Drill_PTH_Through_Via.DRL`). A hole of a via file that a plated file
+ * also has, at the same place (within drillPosMm) and size (within drillDiamMm), is the same hole and
+ * counts once. A via-file hole with no such twin still counts, and repeats inside one file are kept,
+ * so real extra or duplicated holes are still reported (#345).
+ */
+function withoutRepeatedVias(drills, tol) {
+  const plated = drills.filter(h => (h.drillRole === 'pth' || h.drillRole === 'mixed') && h.x1Mm == null);
+  if (plated.length === 0) return drills;
+  const grid = buildSpatialGrid(plated, tol.drillPosMm);
+  const taken = new Uint8Array(plated.length);
+  return drills.filter(h => {
+    if (h.drillRole !== 'via' || h.x1Mm != null || !Number.isFinite(h.xMm) || !Number.isFinite(h.yMm)) return true;
+    const gx = Math.floor(h.xMm / grid.step);
+    const gy = Math.floor(h.yMm / grid.step);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (const j of grid.cells.get(`${gx + dx},${gy + dy}`) ?? []) {
+          const twin = plated[j];
+          if (taken[j] || Math.hypot(twin.xMm - h.xMm, twin.yMm - h.yMm) > tol.drillPosMm) continue;
+          if (h.diameterMm != null && twin.diameterMm != null && Math.abs(twin.diameterMm - h.diameterMm) > tol.drillDiamMm) continue;
+          taken[j] = 1;
+          return false;
+        }
+      }
+    }
+    return true;
+  });
+}
+
 function buildSpatialGrid(items, cellSize) {
   const step = Math.max(cellSize, 1e-3);
   const cells = new Map();
@@ -426,7 +457,7 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
         yMm: h.yMm != null ? finiteNumber(h.yMm) : toMm(h.y, coordUnit),
         diameterMm: h.holeMm != null ? finiteNumber(h.holeMm) : h.diameterMm != null ? finiteNumber(h.diameterMm) : toMm(h.hole, coordUnit),
       }));
-      exportedHoles = allDrills;
+      exportedHoles = withoutRepeatedVias(allDrills, tol);
     } else {
       expectedHoles = snapshot.vias.map(v => ({
         xMm: v.xMm != null ? finiteNumber(v.xMm) : toMm(v.x, coordUnit),

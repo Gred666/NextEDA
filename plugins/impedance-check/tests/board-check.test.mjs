@@ -503,3 +503,48 @@ test('reports escape Markdown pipes/newlines, render TDR calibrations & suggesti
     fs.rmSync(runDir, { recursive: true, force: true });
   }
 });
+
+test("SI-001 does not count the clearance rings of a trace's own layer transition as a split, but still counts other rings and wide voids (#345)", () => {
+  const ring = (cx, cy, r) => ({
+    polygon: Array.from({ length: 8 }, (_, i) => ({ xMm: cx + r * Math.cos((i * Math.PI) / 4), yMm: cy + r * Math.sin((i * Math.PI) / 4) })),
+  });
+  const si001 = (voids, viaNet = 'USB_DP', outerDiameterMm = 0.6, extraVias = [], topology) => {
+    const { constraints, pcbGeometry } = makeCase6Baseline();
+    if (topology) constraints.nets[0].topology = topology;
+    pcbGeometry.vias[0] = { net: viaNet, xMm: 30, yMm: 10, outerDiameterMm };
+    pcbGeometry.vias.push(...extraVias);
+    pcbGeometry.planes[0].voids = voids;
+    const res = checkBoard({ stackupId: 'JLC04161H-3313', constraints, pcbGeometry });
+    return res.findings.filter(f => f.ruleId === 'SI-001').map(f => f.net);
+  };
+  // USB_DP ends on its own via at (30, 10); the 0.55 mm ring is that via's clearance.
+  assert.ok(!si001([ring(30, 10, 0.55)]).includes('USB_DP'));
+  // USB_DM (0.25 mm away) runs through the same ring: it is its pair partner's via, part of the pair's own
+  // layer transition, so not reported either.
+  assert.ok(!si001([ring(30, 10, 0.55)]).includes('USB_DM'));
+  // Nets grouped in one rule without a differential topology are not partners: USB_DM is reported again.
+  assert.ok(si001([ring(30, 10, 0.55)], 'USB_DP', 0.6, [], 'microstrip').includes('USB_DM'));
+  // A slot that starts at the via ring and runs away from it is a split, though part of it is ring-sized.
+  assert.ok(si001([{ minX: 29.5, minY: 9.5, maxX: 33, maxY: 10.5 }]).includes('USB_DP'));
+  // The same ring around a via of another net counts for both.
+  assert.deepEqual(si001([ring(30, 10, 0.55)], 'GND').filter(n => n.startsWith('USB')).sort(), ['USB_DM', 'USB_DP']);
+  // One oval antipad shared by the pair's two vias (DM via 0.3 mm on, 0.25 mm across) is the transition too.
+  const dmVia = { net: 'USB_DM', xMm: 30.3, yMm: 10.25, outerDiameterMm: 0.6 };
+  const shared = { polygon: [...ring(30, 10, 0.55).polygon.slice(2, 7), ...ring(30.3, 10.25, 0.55).polygon.slice(6), ...ring(30.3, 10.25, 0.55).polygon.slice(0, 3)] };
+  assert.deepEqual(si001([shared], 'USB_DP', 0.6, [dmVia]).filter(n => n.startsWith('USB')), []);
+  // A partner's ring does not cover a net that is not in a differential pair: RF_50 through USB_DP's ring is reported.
+  const rf = () => {
+    const { constraints, pcbGeometry } = makeCase6Baseline();
+    pcbGeometry.vias[0] = { net: 'USB_DP', xMm: 30, yMm: 10, outerDiameterMm: 0.6 };
+    pcbGeometry.traces[2] = { ...pcbGeometry.traces[2], x1Mm: 29, y1Mm: 10.1, x2Mm: 31, y2Mm: 10.1 };
+    pcbGeometry.planes[0].voids = [ring(30, 10, 0.55)];
+    return checkBoard({ stackupId: 'JLC04161H-3313', constraints, pcbGeometry }).findings.filter(f => f.ruleId === 'SI-001').map(f => f.net);
+  };
+  assert.ok(rf().includes('RF_50'));
+  // A void much wider than the via's clearance is a split even if the trace's own via is in it.
+  assert.ok(si001([ring(30, 10, 1.5)]).includes('USB_DP'));
+  // A small void near the via that does not hold it (like the ring of the pair's other via) is reported.
+  assert.ok(si001([ring(29.4, 10, 0.2)]).includes('USB_DP'));
+  // A real split away from the via is still reported.
+  assert.ok(si001([ring(30, 10, 0.55), { minX: 18, minY: 0, maxX: 20, maxY: 30 }]).includes('USB_DP'));
+});

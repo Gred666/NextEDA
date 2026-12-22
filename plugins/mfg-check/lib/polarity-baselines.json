@@ -80,9 +80,10 @@
       "expectedFootprintPatterns": [
         "0603",
         "LED-0603",
-        "LED_0603"
+        "LED_0603",
+        "L1.6-W0.8"
       ],
-      "source": "LCSC product page checked 2026-12-20 (part identity and package); cathode = pin 1 follows the usual JLCEDA diode/LED footprint numbering and is not checked against this part's own footprint",
+      "source": "LCSC product page checked 2026-12-20 (part identity and package); cathode = pin 1 follows the usual JLCEDA diode/LED footprint numbering and is not checked against this part's own footprint; JLCEDA names 0603 LED footprints by body size (LED-SMD_L1.6-W0.8-...), so that size is accepted too (#345; this part's own footprint name not checked)",
       "verifiedDate": "2026-12-20"
     },
     "C2286": {
@@ -95,9 +96,10 @@
       "expectedFootprintPatterns": [
         "0603",
         "LED-0603",
-        "LED_0603"
+        "LED_0603",
+        "L1.6-W0.8"
       ],
-      "source": "LCSC product page checked 2026-12-20 (part identity and package); cathode = pin 1 follows the usual JLCEDA diode/LED footprint numbering and is not checked against this part's own footprint",
+      "source": "LCSC product page checked 2026-12-20 (part identity and package); cathode = pin 1 follows the usual JLCEDA diode/LED footprint numbering and is not checked against this part's own footprint; JLCEDA's own footprint for this part is LED-SMD_L1.6-W0.8-R-RD (1.6 x 0.8 mm, i.e. 0603), read from a real board in #345",
       "verifiedDate": "2026-12-20"
     },
     "C6186": {
