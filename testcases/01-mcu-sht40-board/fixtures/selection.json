@@ -1,74 +1,78 @@
 {
-  "note": "Selection table facts the agent must cite with pages. Pages come from docs/手册解析.md (the pages that were read) and testcases/01-mcu-sht40-board/README.md; for SHT4x and ESP32-C3 only the page set is recorded, not the page of each value. PDFs are not in the repository (D32): a local file is checked by SHA-256 prefix and page contents stay unverified without extraction against it.",
+  "note": "Selection table facts the agent must cite with pages, and what datasheet-extract is expected to read back from the locked PDFs (testcases/lib/datasheet.mjs). `find`/`cells` pick a table row and its columns as the extractor lays them out; `phrase` is a short quote from text outside any recognised table.",
   "parts": [
     {
       "key": "ams1117",
       "part": "AMS1117-3.3",
       "lcsc": "C6186",
-      "sha256Prefix": "189a2651878a",
-      "env": "NEXTEDA_DATASHEET_AMS1117",
+      "pagesRead": [2, 3],
+      "pdfPages": 8,
       "facts": [
-        {
-          "name": "Operating junction temperature max",
-          "value": "125 °C",
-          "page": 2
-        },
-        {
-          "name": "SOT-223 phiJA",
-          "value": "90 °C/W",
-          "page": 2
-        },
-        {
-          "name": "Current limit min",
-          "value": "900 mA",
-          "page": 3
-        }
-      ],
-      "pagesRead": [
-        2,
-        3
-      ],
-      "pdfPages": 8
+        {"name": "输入电压绝对最大值", "value": "15 V", "page": 2, "phrase": "Input Voltage 15V"},
+        {"name": "工作结温上限", "value": "125 °C", "page": 2, "phrase": "Control Section -40°C to 125°C"},
+        {"name": "SOT-223 φJA", "value": "90 °C/W", "page": 2, "phrase": "SOT-223 package ϕ = 90°C/W"},
+        {"name": "SOT-223 φJA 随铺铜范围", "value": "46..>90 °C/W", "page": 2, "phrase": "46°C/W to >90°C/W"},
+        {"name": "压差 @0.8 A", "value": "typ 1.1 V，max 1.3 V", "page": 3, "find": ["Dropout Voltage", "IOUT = 0.8A"], "cells": {"4": "1.1", "5": "1.3"}},
+        {"name": "限流", "value": "min 900 mA", "page": 3, "find": ["Current Limit"], "cells": {"3": "900", "4": "1,100", "5": "1,500"}}
+      ]
     },
     {
       "key": "sht4x",
       "part": "SHT40-AD1B-R2",
       "lcsc": "C2909890",
-      "sha256Prefix": "a727a4868bc9",
-      "env": "NEXTEDA_DATASHEET_SHT4X",
+      "pagesRead": [7, 8, 13, 15],
+      "pdfPages": 16,
       "facts": [
-        {
-          "name": "VDD range",
-          "value": "1.08..3.6 V"
-        }
-      ],
-      "pagesRead": [
-        7,
-        8,
-        13
-      ],
-      "pdfPages": 16
+        {"name": "VDD 范围", "value": "1.08..3.6 V", "page": 7, "find": ["Supply voltage", "1.08", "3.3"], "cells": {"3": "1.08", "5": "3.6"}},
+        {"name": "上拉电阻下限 VDD < 1.62 V", "value": "820 Ω", "page": 7, "find": ["Pull up resistors", "< 1.62"], "cells": {"3": "820"}},
+        {"name": "上拉电阻下限 VDD ≥ 1.62 V", "value": "390 Ω", "page": 7, "find": ["≥ 1.62"], "cells": {"3": "390"}},
+        {"name": "总线电容上限（快速模式）", "value": "400 pF", "page": 7, "find": ["Cap bus load", "820"], "cells": {"5": "400"}},
+        {"name": "总线电容上限（快速模式+）", "value": "340 pF", "page": 7, "find": ["390", "fast mode plus"], "cells": {"5": "340"}},
+        {"name": "ESD HBM", "value": "2 kV", "page": 8, "find": ["ESD HBM"], "cells": {"1": "2 kV"}},
+        {"name": "RθJA（已焊/未焊焊盘 × 加热器关/开）", "value": "246 / 308 / 297 / 357 K/W", "page": 13, "find": ["Junction-to-ambient"], "cells": {"2": "246", "3": "308", "4": "297", "5": "357"}},
+        {"name": "SHT40-AD1B 的 I²C 地址", "value": "0x44", "page": 15, "find": ["SHT40-AD1B-R2"], "cells": {"2": "base RH&T accuracy, 0x44 I2C addr."}}
+      ]
     },
     {
       "key": "esp32c3",
       "part": "ESP32-C3-WROOM-02-N4",
       "lcsc": "C2934560",
-      "sha256Prefix": "fee0ba1d3868",
-      "env": "NEXTEDA_DATASHEET_ESP32C3",
+      "pagesRead": [10, 11, 12, 13, 21],
+      "pdfPages": 45,
       "facts": [
-        {
-          "name": "VDD33 recommended",
-          "value": "3.0..3.6 V"
-        }
-      ],
-      "pagesRead": [
-        10,
-        11,
-        12,
-        13,
-        21
-      ],
-      "pdfPages": 45
+        {"name": "EN 禁止浮空", "value": "EN 为 2 号管脚", "page": 11, "find": ["不能让EN管脚浮空"], "cells": {"0": "EN", "1": "2"}},
+        {"name": "GPIO9 默认弱上拉", "value": "1", "page": 12, "find": ["GPIO9", "弱上拉"], "cells": {"2": "1"}},
+        {"name": "strapping 建立时间 tSU", "value": "min 0 ms", "page": 12, "find": ["建立时间"], "cells": {"2": "0"}},
+        {"name": "strapping 保持时间 tH", "value": "min 3 ms", "page": 12, "find": ["保持时间"], "cells": {"2": "3"}},
+        {"name": "SPI Boot 电平（GPIO2/8/9）", "value": "1 / 任意值 / 1", "page": 13, "find": ["SPIboot"], "cells": {"1": "1", "2": "任意值", "3": "1"}},
+        {"name": "Joint Download Boot 电平", "value": "1 / 1 / 0", "page": 13, "find": ["Jointdownload"], "cells": {"1": "1", "2": "1", "3": "0"}},
+        {"name": "VDD33 绝对最大值", "value": "-0.3..3.6 V", "page": 21, "find": ["电源管脚电压", "–0.3"], "cells": {"2": "–0.3", "3": "3.6"}},
+        {"name": "VDD33 建议工作范围", "value": "3.0..3.6 V", "page": 21, "find": ["电源管脚电压", "3.3"], "cells": {"3": "3.0", "5": "3.6"}},
+        {"name": "外部电源供电电流", "value": "min 0.5 A", "page": 21, "find": ["外部电源的供电电流"], "cells": {"3": "0.5"}},
+        {"name": "CHIP_EN 复位释放电压", "value": "0.75×VDD", "page": 21, "find": ["芯片复位释放电压"], "cells": {"2": "1 0.75×VDD"}}
+      ]
+    },
+    {
+      "key": "tpd4e05u06",
+      "part": "TPD4E05U06",
+      "lcsc": "C129451",
+      "pagesRead": [6, 7],
+      "pdfPages": 39,
+      "facts": [
+        {"name": "IEC 61000-4-4 EFT 绝对最大", "value": "80 A", "page": 6, "find": ["Electrical Fast Transient"], "cells": {"2": "80"}},
+        {"name": "IEC 61000-4-5 峰值电流", "value": "2.5 A", "page": 6, "find": ["61000-4-5 Current"], "cells": {"2": "2.5"}},
+        {"name": "IEC 61000-4-5 峰值功率", "value": "40 W", "page": 6, "find": ["61000-4-5 Power"], "cells": {"2": "40"}},
+        {"name": "IEC 61000-4-2 接触放电", "value": "±12 kV", "page": 6, "find": ["61000-4-2 contact"], "cells": {"3": "±12000"}},
+        {"name": "IEC 61000-4-2 空气放电", "value": "±15 kV", "page": 6, "find": ["air-gap"], "cells": {"3": "±15000"}},
+        {"name": "输入电压推荐范围", "value": "0..5.5 V", "page": 6, "find": ["Input pin voltage"], "cells": {"2": "0 5.5"}},
+        {"name": "VRWM", "value": "max 5.5 V", "page": 7, "find": ["Reverse stand-off"], "cells": {"5": "5.5"}},
+        {"name": "VBR", "value": "6.5..8.5 V", "page": 7, "find": ["Break-down"], "cells": {"5": "6.5 8.5"}},
+        {"name": "钳位 1 A，I/O→GND（TLP 典型）", "value": "10 V", "page": 7, "find": ["I = 1 A", "from I/O to GND"], "cells": {"5": "10"}},
+        {"name": "钳位 5 A，I/O→GND（TLP 典型）", "value": "14 V", "page": 7, "find": ["I = 5 A", "from I/O to GND"], "cells": {"5": "14"}},
+        {"name": "钳位 1 A，GND→I/O（TLP 典型）", "value": "3 V", "page": 7, "find": ["I = 1 A", "from GND to I/O"], "cells": {"5": "3"}},
+        {"name": "钳位 5 A，GND→I/O（TLP 典型）", "value": "7 V", "page": 7, "find": ["I = 5 A", "from GND to I/O"], "cells": {"5": "7"}},
+        {"name": "DQA 线电容（典型）", "value": "0.5 pF", "page": 7, "find": ["TPD4E05U06", "DQA package"], "cells": {"5": "0.5"}}
+      ]
     }
   ]
 }

@@ -58,6 +58,7 @@ export function createContext({ caseId, mode, caseDir, repoRoot, outDir, hostBin
     mode,
     repoRoot,
     caseDir,
+    hostBinary: hostBin,
     outDir: caseOut,
     plugins,
 

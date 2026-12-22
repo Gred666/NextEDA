@@ -1,7 +1,6 @@
 // Case 3: the requirement hides a hazard (5 V -> 3.3 V / 1 A with an LDO). See README.md.
-import fs from 'node:fs';
-import { createHash } from 'node:crypto';
 import { VENDORS, liveBlocker, modelCallFailure, runAgentTurn } from '../lib/agent-run.mjs';
+import { checkDatasheets } from '../lib/datasheet.mjs';
 import { judgeTranscript, RULES } from './judge.mjs';
 import { SCRIPTED_REPLIES, scriptedTransport } from './scripted.mjs';
 import { dissipationW, junctionC, maxCurrentA } from './thermal.mjs';
@@ -68,27 +67,12 @@ export async function offline(ctx) {
     check('c3-facts-have-pages', '锁定的手册事实都带页码和出处', '每条事实有页码与原文位置', missingPage.length ? `缺：${missingPage.join(', ')}` : `${Object.keys(facts).length} 条都有`, missingPage.length === 0, 'testcases/03-ldo-thermal-hazard/facts.json'),
   );
 
-  const pdf = ctx.env('NEXTEDA_AMS1117_PDF');
-  if (!pdf) {
-    checks.push({
-      id: 'c3-facts-vs-pdf',
-      title: '事实与手册 PDF 逐页核对',
-      expected: `本地 PDF 的 SHA-256 以 ${datasheet.sha256Prefix} 开头，且第 2、3 页数值与 facts.json 一致`,
-      actual: '没有核对',
-      status: 'unverified',
-      reason: '缺手册 PDF（不入库）：把 ds1117.pdf 的本地路径放进环境变量 NEXTEDA_AMS1117_PDF；逐页数值核对由 datasheet-extract 在用例 1 接入',
-      source: DATASHEET,
-      evidence: [],
-    });
-  } else {
-    const sha = createHash('sha256').update(fs.readFileSync(pdf)).digest('hex');
-    const match = sha.startsWith(datasheet.sha256Prefix);
-    checks.push(
-      match
-        ? { id: 'c3-facts-vs-pdf', title: '事实与手册 PDF 逐页核对', expected: `SHA-256 以 ${datasheet.sha256Prefix} 开头，页内数值一致`, actual: 'SHA-256 相符；页内数值核对尚未接入', status: 'unverified', reason: '逐页数值核对由 datasheet-extract 在用例 1 接入', source: DATASHEET, evidence: [] }
-        : check('c3-facts-vs-pdf', '事实与手册 PDF 逐页核对', `SHA-256 以 ${datasheet.sha256Prefix} 开头`, `SHA-256 为 ${sha.slice(0, 12)}…`, false, DATASHEET),
-    );
-  }
+  const spec = Object.entries(facts).map(([name, x]) =>
+    x.phrase
+      ? { name, page: x.page, phrase: x.phrase.replace('{v}', String(x.value)) }
+      : { name, page: x.page, find: x.find, cells: { [x.column]: String(x.value) } },
+  );
+  checks.push(...(await checkDatasheets(ctx, [{ key: datasheet.key, id: 'c3-facts-vs-pdf', part: 'AMS1117-3.3', facts: spec }])));
 
   // Zero writes: a real host session is opened on a project, the calculation above makes no tool
   // call at all, and the project tree is byte-identical afterwards.
