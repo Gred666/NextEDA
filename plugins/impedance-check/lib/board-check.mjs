@@ -9,6 +9,13 @@ export const PROVENANCE_NOTICE =
 
 export const PROVISIONAL_STITCH_VIA_MM = 1.5;
 
+/**
+ * How far past a via's copper its own clearance ring in a plane may reach and still count as that ring
+ * (#345). On the official four-layer board the trace's points inside its own via's ring lay 0 to 0.46 mm
+ * from the via centre; a wider void is treated as a split.
+ */
+const OWN_VIA_CLEARANCE_MM = 0.5;
+
 function isGroundNet(name) {
   return /^(a|d|p|s)?gnd\d*$|^vss\d*$|^0v$/i.test(String(name ?? '').trim());
 }
@@ -109,6 +116,15 @@ function shapeCoversRect(shape, targetRect) {
     return corners.every(([cx, cy]) => pointInPolygon(cx, cy, poly));
   }
   return false;
+}
+
+/** The corners of a rectangle or polygon shape as {x, y}, or [] for anything else. */
+function shapePoints(shape) {
+  const r = rectOfShape(shape);
+  if (r) return [{ x: r.minX, y: r.minY }, { x: r.maxX, y: r.minY }, { x: r.maxX, y: r.maxY }, { x: r.minX, y: r.maxY }];
+  const poly = Array.isArray(shape?.polygon) ? shape.polygon : Array.isArray(shape) ? shape : null;
+  if (!poly || poly.length < 3) return [];
+  return poly.map(pt => ({ x: Number(pt.xMm ?? pt.x ?? pt[0]), y: Number(pt.yMm ?? pt.y ?? pt[1]) }));
 }
 
 function voidCenter(shape) {
@@ -384,11 +400,25 @@ export function checkBoard({
       }
     }
 
-    const isCovered = (refPlanes, px, py) =>
+    // A trace that changes layer ends on its own via, and the plane has a clearance ring around that via:
+    // a void holding a via of the trace's own net and no larger than the via plus OWN_VIA_CLEARANCE_MM is
+    // that ring, not a split (#345). Rings around other nets' vias still count.
+    const ownViaRing = (voidShape, net) =>
+      (vias ?? []).some(v => {
+        if (v?.net !== net) return false;
+        const vx = Number(v.xMm);
+        const vy = Number(v.yMm);
+        if (!shapeContainsPoint(voidShape, vx, vy)) return false;
+        const outer = Number(v.outerDiameterMm ?? (v.radiusMm != null ? 2 * v.radiusMm : NaN));
+        const reach = (Number.isFinite(outer) ? outer / 2 : 0) + OWN_VIA_CLEARANCE_MM;
+        const points = shapePoints(voidShape);
+        return points.length > 0 && points.every(pt => Math.hypot(pt.x - vx, pt.y - vy) <= reach + 1e-9);
+      });
+    const isCovered = (refPlanes, px, py, net) =>
       refPlanes.some(pl => {
         if (!shapeContainsPoint(pl, px, py)) return false;
         const voids = Array.isArray(pl.voids) ? pl.voids : [];
-        return !voids.some(v => shapeContainsPoint(v, px, py));
+        return voids.every(v => !shapeContainsPoint(v, px, py) || ownViaRing(v, net));
       });
 
     for (const tr of traces) {
@@ -408,7 +438,7 @@ export function checkBoard({
         const u = s / samples;
         const px = tr.x1Mm + dx * u;
         const py = tr.y1Mm + dy * u;
-        if (!isCovered(refPlanes, px, py)) {
+        if (!isCovered(refPlanes, px, py, tr.net)) {
           uncoveredPt = { xMm: Number(px.toFixed(3)), yMm: Number(py.toFixed(3)) };
           break;
         }
@@ -423,7 +453,7 @@ export function checkBoard({
             if (u < 0 || u > 1) continue;
             const px = tr.x1Mm + dx * u;
             const py = tr.y1Mm + dy * u;
-            if (!isCovered(refPlanes, px, py)) {
+            if (!isCovered(refPlanes, px, py, tr.net)) {
               uncoveredPt = { xMm: Number(px.toFixed(3)), yMm: Number(py.toFixed(3)) };
               break;
             }

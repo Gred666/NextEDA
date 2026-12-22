@@ -503,3 +503,28 @@ test('reports escape Markdown pipes/newlines, render TDR calibrations & suggesti
     fs.rmSync(runDir, { recursive: true, force: true });
   }
 });
+
+test("SI-001 does not count the clearance ring around a trace's own via as a split, but still counts other rings and wide voids (#345)", () => {
+  const ring = (cx, cy, r) => ({
+    polygon: Array.from({ length: 8 }, (_, i) => ({ xMm: cx + r * Math.cos((i * Math.PI) / 4), yMm: cy + r * Math.sin((i * Math.PI) / 4) })),
+  });
+  const si001 = (voids, viaNet = 'USB_DP', outerDiameterMm = 0.6) => {
+    const { constraints, pcbGeometry } = makeCase6Baseline();
+    pcbGeometry.vias[0] = { net: viaNet, xMm: 30, yMm: 10, outerDiameterMm };
+    pcbGeometry.planes[0].voids = voids;
+    const res = checkBoard({ stackupId: 'JLC04161H-3313', constraints, pcbGeometry });
+    return res.findings.filter(f => f.ruleId === 'SI-001').map(f => f.net);
+  };
+  // USB_DP ends on its own via at (30, 10); the 0.55 mm ring is that via's clearance.
+  assert.ok(!si001([ring(30, 10, 0.55)]).includes('USB_DP'));
+  // USB_DM (0.25 mm away) runs through the same ring, which is not its via: still reported.
+  assert.ok(si001([ring(30, 10, 0.55)]).includes('USB_DM'));
+  // The same ring around a via of another net counts for USB_DP too.
+  assert.ok(si001([ring(30, 10, 0.55)], 'GND').includes('USB_DP'));
+  // A void much wider than the via's clearance is a split even if the trace's own via is in it.
+  assert.ok(si001([ring(30, 10, 1.5)]).includes('USB_DP'));
+  // A small void near the via that does not hold it (like the ring of the pair's other via) is reported.
+  assert.ok(si001([ring(29.4, 10, 0.2)]).includes('USB_DP'));
+  // A real split away from the via is still reported.
+  assert.ok(si001([ring(30, 10, 0.55), { minX: 18, minY: 0, maxX: 20, maxY: 30 }]).includes('USB_DP'));
+});

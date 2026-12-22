@@ -96,6 +96,7 @@ function makeFixture(overrides = {}) {
     ['Gerber_BottomSolderMaskLayer.GBS', copperGerber(botFlashes)],
     ...(overrides.omitOutline ? [] : [['Gerber_BoardOutlineLayer.GKO', rectOutlineGerber(widthMm, heightMm, { open: overrides.openOutline })]]),
     ['Drill_PTH_Through_Via.DRL', drillFile(exportedVias)],
+    ...(overrides.pthHoles ? [['Drill_PTH_Through.DRL', drillFile(overrides.pthHoles)]] : []),
   ];
   const zipPath = path.join(dir, 'gerber.zip');
   fs.writeFileSync(zipPath, buildZipBuffer(zipEntries));
@@ -129,7 +130,7 @@ function makeFixture(overrides = {}) {
     coordUnit: 'mm',
     layerCount: 2,
     boardOutline: { widthMm: 50, heightMm: 30 },
-    vias: defaultVias,
+    ...(overrides.snapshotHoles ? { holes: overrides.snapshotHoles } : { vias: defaultVias }),
     parts: {
       R1: { supplier_part: 'C25804', footprint: 'R0603' },
       C1: { supplier_part: 'C14663', footprint: 'C0603' },
@@ -430,4 +431,59 @@ test('Edge cases: mil polygon outline, NaN coords/tolerances, prototype ref, IC 
   } finally {
     fx.cleanup();
   }
+});
+
+test('a via in both the plated and the via drill file counts once, as JLCEDA exports it (#345)', () => {
+  const check = overrides => {
+    const fx = makeFixture(overrides);
+    try {
+      const pack = inspectPack({ gerberZip: fx.zipPath, bomCsv: fx.bomPath, cplCsv: fx.cplPath });
+      return crossCheck({ pack, snapshot: fx.snapshot }).findings.map(f => f.ruleId).filter(r => /^MFG-00[789]$|^MFG-022$/.test(r)).sort();
+    } finally {
+      fx.cleanup();
+    }
+  };
+  const vias = [{ xMm: 15, yMm: 15, holeMm: 0.3 }, { xMm: 25, yMm: 15, holeMm: 0.3 }];
+  const pad = { xMm: 40, yMm: 10, holeMm: 0.5 };
+  // Plated file has every hole (pad and both vias); the via file repeats the vias.
+  const holes = [...vias, pad];
+  assert.deepEqual(check({ snapshotHoles: holes, pthHoles: holes, exportedVias: vias }), []);
+  // A via only in the via file still counts.
+  assert.deepEqual(check({ snapshotHoles: holes, pthHoles: [vias[0], pad], exportedVias: vias }), []);
+  // Real extra hole: in the via file only, not on the board.
+  assert.deepEqual(check({ snapshotHoles: holes, pthHoles: holes, exportedVias: [...vias, { xMm: 30, yMm: 20, holeMm: 0.3 }] }), ['MFG-007', 'MFG-009']);
+  // Real missing hole: on the board, in neither file.
+  assert.deepEqual(check({ snapshotHoles: [...holes, { xMm: 30, yMm: 20, holeMm: 0.3 }], pthHoles: holes, exportedVias: vias }), ['MFG-007', 'MFG-008']);
+  // A hole repeated inside one file is still a duplicate, in the plated file or in the via file.
+  assert.deepEqual(check({ snapshotHoles: holes, pthHoles: holes, exportedVias: [...vias, vias[1]] }), ['MFG-007', 'MFG-009']);
+  assert.deepEqual(check({ snapshotHoles: holes, pthHoles: [...holes, pad], exportedVias: vias }), ['MFG-007', 'MFG-009']);
+  // Same place, different size: not the same hole.
+  const resized = check({ snapshotHoles: holes, pthHoles: holes, exportedVias: [vias[0], { ...vias[1], holeMm: 0.5 }] });
+  assert.ok(resized.includes('MFG-007') && resized.includes('MFG-009'), resized.join());
+});
+
+test('the red 0603 LED C2286 takes JLCEDA\'s own footprint name, and a wrong size is still caught (#345)', () => {
+  const footprintFindings = footprint => {
+    const fx = makeFixture();
+    try {
+      const bom = [
+        ['Designator', 'Quantity', 'Supplier Part', 'Footprint'],
+        ['R1', '1', 'C25804', 'R0603'],
+        ['C1', '1', 'C14663', 'C0603'],
+        ['D1', '1', 'C83333', 'SMB'],
+        ['U1', '1', 'C2909890', 'DFN-4'],
+        ['LED1', '1', 'C2286', footprint],
+      ];
+      fs.writeFileSync(fx.bomPath, utf16Tsv(bom));
+      const snapshot = { ...fx.snapshot, parts: { ...fx.snapshot.parts, LED1: { supplier_part: 'C2286', footprint } } };
+      const pack = inspectPack({ gerberZip: fx.zipPath, bomCsv: fx.bomPath, cplCsv: fx.cplPath });
+      return crossCheck({ pack, snapshot }).findings.filter(f => f.ruleId === 'MFG-013' && JSON.stringify(f).includes('LED1'));
+    } finally {
+      fx.cleanup();
+    }
+  };
+  assert.deepEqual(footprintFindings('LED-SMD_L1.6-W0.8-R-RD'), []);
+  assert.deepEqual(footprintFindings('LED_0603'), []);
+  assert.equal(footprintFindings('LED-SMD_L1.0-W0.5-R-RD').length, 1);
+  assert.equal(footprintFindings('LED-SMD_L2.0-W1.25-R-RD').length, 1);
 });
