@@ -18,7 +18,7 @@ export interface TokenUsage {
   outputTokens: number;
   /** Part of `inputTokens` served from the prompt cache. */
   cacheReadTokens?: number;
-  /** Part of `inputTokens` written to the prompt cache (Anthropic). */
+  /** Part of `inputTokens` written to the prompt cache (Anthropic, DashScope). */
   cacheCreationTokens?: number;
   /** Part of `outputTokens` spent on reasoning or thinking. */
   reasoningTokens?: number;
@@ -40,6 +40,12 @@ export interface ChatCompletionsCompat {
   extraBody?: Record<string, unknown>;
   /** Token limit key expected by the endpoint. Defaults to "max_tokens". */
   maxTokensField?: "max_tokens" | "max_completion_tokens";
+  /**
+   * Model-name prefixes that take DashScope's automatic cache breakpoint (`prompt_cache_options`, mode
+   * `implicit`): the endpoint sets one breakpoint at the end of the input, which also covers tool rounds.
+   * Sent unless the target's `promptCache` is `false`; a `promptCacheTtl` of `1h` adds `ttl: "1h"`.
+   */
+  autoPromptCacheModels?: string[];
 }
 
 export interface ProviderConfig {
@@ -138,10 +144,14 @@ export interface TurnTarget {
   headers?: Record<string, string>;
   compat?: ChatCompletionsCompat;
   maxTokens?: number;
-  /** Anthropic prompt-cache breakpoints on tools, system and the history tail. On unless `false`. */
+  /**
+   * Prompt-cache breakpoints: Anthropic marks on tools, system and the history tail, and DashScope's
+   * automatic breakpoint for the models in `compat.autoPromptCacheModels`. On unless `false`.
+   */
   promptCache?: boolean;
   /**
-   * Lifetime of the Anthropic breakpoints (official `anthropic` provider only; other vendors ignore it):
+   * Lifetime of the Anthropic breakpoints (official `anthropic` provider only) and of DashScope's automatic
+   * breakpoint (`1h` gives one hour, anything else the endpoint's 5 minutes; one lifetime per request):
    * `5m` all short, `1h` all long, `mixed` (default) long for tools and system, short for the history tail.
    * A 1-hour entry must come before any 5-minute one, which `mixed` and `1h` respect by construction.
    */

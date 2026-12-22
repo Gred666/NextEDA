@@ -62,6 +62,9 @@ export function decodeProviderResponse(
   }
 }
 
+/** Anthropic-wire providers whose endpoint takes no cache mark on tool definitions. */
+const TOOLS_UNMARKED_PROVIDERS = new Set(["qwen-anthropic"]);
+
 export function encodeAnthropicRequest(input: ModelTurnInput): Record<string, unknown> {
   const targetProvider = input.target.provider;
   const messages: Record<string, unknown>[] = [];
@@ -80,6 +83,9 @@ export function encodeAnthropicRequest(input: ModelTurnInput): Record<string, un
   const ttl = targetProvider === "anthropic" ? (input.target.promptCacheTtl ?? "mixed") : "5m";
   const staticMark = ttl === "5m" ? { type: "ephemeral" } : { type: "ephemeral", ttl: "1h" };
   const tailMark = ttl === "1h" ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" };
+  // DashScope's Anthropic endpoint documents marks on system and message content only; the system mark
+  // already covers the tools, which render before it.
+  const markTools = promptCache && !TOOLS_UNMARKED_PROVIDERS.has(targetProvider);
   const req: Record<string, unknown> = {
     model: input.target.model,
     max_tokens: input.target.maxTokens ?? 8192,
@@ -97,7 +103,7 @@ export function encodeAnthropicRequest(input: ModelTurnInput): Record<string, un
       name: t.name,
       description: t.description,
       input_schema: t.input_schema,
-      ...(promptCache && idx === tools.length - 1 ? { cache_control: staticMark } : {}),
+      ...(markTools && idx === tools.length - 1 ? { cache_control: staticMark } : {}),
     }));
   }
   if (promptCache && messages.length > 0) {
@@ -452,6 +458,15 @@ export function encodeChatCompletionsRequest(
   if (compat.reasoningEffortModels?.some((prefix) => input.target.model.startsWith(prefix))) {
     request.reasoning_effort = input.target.effort;
   }
+  if (
+    input.target.promptCache !== false &&
+    compat.autoPromptCacheModels?.some((prefix) => input.target.model.startsWith(prefix))
+  ) {
+    request.prompt_cache_options = {
+      mode: "implicit",
+      ...(input.target.promptCacheTtl === "1h" ? { ttl: "1h" } : {}),
+    };
+  }
   if (compat.extraBody) {
     Object.assign(request, compat.extraBody);
   }
@@ -797,11 +812,15 @@ function extractChatCompletionsUsage(raw: unknown): TokenUsage | undefined {
   const promptDetails = asRecord(u.prompt_tokens_details);
   const compDetails = asRecord(u.completion_tokens_details);
   const cacheReadTokens = asNumber(promptDetails.cached_tokens) ?? asNumber(u.prompt_cache_hit_tokens);
+  // DashScope reports the same count as `cache_write_tokens` and `cache_creation_input_tokens`; never add them.
+  const cacheCreationTokens =
+    asNumber(promptDetails.cache_write_tokens) ?? asNumber(promptDetails.cache_creation_input_tokens);
   const reasoningTokens = asNumber(compDetails.reasoning_tokens);
   return {
     inputTokens: inputTokens ?? 0,
     outputTokens: outputTokens ?? 0,
     ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
     ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
   };
 }
