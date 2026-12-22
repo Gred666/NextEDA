@@ -259,10 +259,57 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  /* 比对话栏高时正文在卡内滚动，底部的「拒绝」「同意」始终看得见（对话栏上下共约 180 px 的头尾） */
+  max-height: calc(100dvh - 180px);
   padding: 12px;
   border: 1px solid var(--color-outline);
   border-radius: var(--radius-sm);
   background: var(--color-surface-container-low);
+}
+
+.decisionScroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.decisionFooter {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.decisionLead {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+}
+
+/* 技术细节：入口要明显（同意绑定的是这份原文），所以是一条带边的整行，不是小字链接 */
+.technical {
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-xs);
+  padding: 0 8px;
+}
+
+.technicalSummary {
+  min-height: var(--control-height);
+  display: flex;
+  align-items: center;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.technicalNote {
+  margin: 0 0 4px;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  color: var(--color-on-surface-variant);
 }
 
 .decisionTitle {
@@ -282,6 +329,10 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--color-on-surface);
+}
+
+.technical .decisionBody {
+  margin-bottom: 8px;
 }
 
 /* 转正卡里的「改了什么」：没有框，靠间距和次要色分开（design/设计.md 7.1.12） */
