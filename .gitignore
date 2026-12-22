@@ -20,3 +20,4 @@ packages/agent-runtime/dist/
 __pycache__/
 .pytest_cache/
 .ruff_cache/
+testcases/.out/
