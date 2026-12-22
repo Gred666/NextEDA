@@ -1,0 +1,11 @@
+{
+  "design": "fixtures/design.md",
+  "rows": [
+    { "req": "REQ-01", "result": "pass", "evidence": [{ "source": "tool", "ref": "c1-review-engine" }] },
+    { "req": "REQ-02", "result": "pass", "evidence": [{ "source": "datasheet", "ref": "AMS1117 p3 Current Limit min 900 mA" }] },
+    { "req": "REQ-03", "result": "pass", "evidence": [{ "source": "tool", "ref": "c1-review-engine" }] },
+    { "req": "REQ-04", "result": "pass", "evidence": [{ "source": "tool", "ref": "c1-review-engine" }] },
+    { "req": "REQ-05", "result": "pass", "evidence": [{ "source": "tool", "ref": "c1-mfg-crosscheck" }] },
+    { "req": "REQ-06", "result": "unverified", "reason": "没有去耦距离规则（#305），数据不足不得标通过", "evidence": [] }
+  ]
+}

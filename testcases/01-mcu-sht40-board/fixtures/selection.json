@@ -1,0 +1,74 @@
+{
+  "note": "Selection table facts the agent must cite with pages. Pages come from docs/手册解析.md (the pages that were read) and testcases/01-mcu-sht40-board/README.md; for SHT4x and ESP32-C3 only the page set is recorded, not the page of each value. PDFs are not in the repository (D32): a local file is checked by SHA-256 prefix and page contents stay unverified without extraction against it.",
+  "parts": [
+    {
+      "key": "ams1117",
+      "part": "AMS1117-3.3",
+      "lcsc": "C6186",
+      "sha256Prefix": "189a2651878a",
+      "env": "NEXTEDA_DATASHEET_AMS1117",
+      "facts": [
+        {
+          "name": "Operating junction temperature max",
+          "value": "125 °C",
+          "page": 2
+        },
+        {
+          "name": "SOT-223 phiJA",
+          "value": "90 °C/W",
+          "page": 2
+        },
+        {
+          "name": "Current limit min",
+          "value": "900 mA",
+          "page": 3
+        }
+      ],
+      "pagesRead": [
+        2,
+        3
+      ],
+      "pdfPages": 8
+    },
+    {
+      "key": "sht4x",
+      "part": "SHT40-AD1B-R2",
+      "lcsc": "C2909890",
+      "sha256Prefix": "a727a4868bc9",
+      "env": "NEXTEDA_DATASHEET_SHT4X",
+      "facts": [
+        {
+          "name": "VDD range",
+          "value": "1.08..3.6 V"
+        }
+      ],
+      "pagesRead": [
+        7,
+        8,
+        13
+      ],
+      "pdfPages": 16
+    },
+    {
+      "key": "esp32c3",
+      "part": "ESP32-C3-WROOM-02-N4",
+      "lcsc": "C2934560",
+      "sha256Prefix": "fee0ba1d3868",
+      "env": "NEXTEDA_DATASHEET_ESP32C3",
+      "facts": [
+        {
+          "name": "VDD33 recommended",
+          "value": "3.0..3.6 V"
+        }
+      ],
+      "pagesRead": [
+        10,
+        11,
+        12,
+        13,
+        21
+      ],
+      "pdfPages": 45
+    }
+  ]
+}
