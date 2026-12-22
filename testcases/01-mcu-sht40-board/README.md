@@ -39,20 +39,31 @@ node testcases/run.mjs 1 --offline
 | `c1-pages-*` | 选型表四个器件的已读页码在手册页数内，每条事实引的页都在已读页里 | 通过 |
 | `c1-datasheet-<器件>` | 经宿主用 `datasheet-extract` 从锁定手册里抽表格，逐条对 `fixtures/selection.json` 的数值与列（AMS1117 2 条、SHT40 8 条、ESP32-C3 10 条、TPD4E05U06 13 条） | 给了 PDF 时通过；没给时**未验证** |
 | `c1-datasheet-ams1117-text` | AMS1117 第 2 页无框线的 4 条（输入极限、结温、两条热阻），单路文字层 | 同上 |
-| `c1-review-host` | 经宿主调用审图插件（默认 `rules` 模式，标准规则集、不要模型）：没有 P0/P1 | 通过 |
-| `c1-review-engine` | 审图引擎标准模式直接调用：没有 P0/P1（含 CC 电阻、I²C 上拉、去耦）。与经宿主的默认 `rules` 模式是同一规则集（#317） | 通过 |
-| `c1-mfg` | 经宿主调用制造文件对账：status pass、零发现、没有被跳过的检查 | 通过 |
-| `c1-draw` | 用官方 CLI 画原理图与双层 PCB | **未验证**：等 EDA 那一路的画图工具 |
+| `c1-parts` | 选型表四个料号就是图上用的器件 | 通过 |
+| `c1-cc-resistors` | CC1、CC2 各一颗到 GND 的 5.1 kΩ，互不共用（REQ-01；审图规则 R048 查不出共用和阻值错） | 通过 |
+| `c1-review-host` | 经宿主调用审图插件（默认 `rules` 模式，标准规则集、不要模型）：除「缺封装」R017 外没有 P0/P1 | 通过 |
+| `c1-review-footprints` | R017：每个器件都有封装 | **未验证**：图纸回读的数据里没有封装名；给了真实导出才判 |
+| `c1-mfg` | 经宿主调用制造文件对账：status pass、零发现、没有被跳过的检查 | **未验证**：PCB 还没画；导出目录里有 `mfg/` 才判 |
+| `c1-draw` | 本次运行里在客户端上画原理图并回读核对 | **未验证**：运行器不驱动嘉立创客户端，跑法见下 |
+| `c1-pcb` | 画双层 PCB 并导出制造文件 | **未验证**：还没有画 PCB 的工具链 |
 
 手册 PDF 怎么给见 [testcases/README.md](../README.md) 的「手册 PDF」一节。
 
-### 现在用的是合成板，换成真实导出
+### 审的是哪张图
 
-`board.mjs` 按代码生成了一块与用例 1 同构的合成板（USB-C、TVS、AMS1117-3.3、ESP32-C3 模组、SHT40），**不是真实工程**。EDA 那一路导出真实工程后，放成下面的目录，设环境变量即可换掉，审图与对账就改用真实导出：
+默认审**画图工具在真机嘉立创上画出的那张原理图**（#325）。`board.mjs` 的 `drawnNetlist` 由三处拼出 `.enet`，三者对不上就报错：
+
+| 内容 | 来源 |
+| --- | --- |
+| 连接、料号、不连接标记 | [schematic.json](schematic.json)；其中 `netlist` 由真机测试 `live_mcp_draws_testcase_1` 回读核对 |
+| 器件名、引脚号与引脚名 | 画图工具测试用的库数据（从真实库抓取）`plugins/eda-jlceda/tests/fixtures/case1-library.json` |
+| 阻容值 | [fixtures/drawn-values.json](fixtures/drawn-values.json)：照真机页面渲染图抄录（100 nF 页面没印值，取自 C14663 的目录页） |
+
+它**不是嘉立创导出的 `.enet` 文件**：没有封装名，也还没有 PCB，所以封装和制造两项记「未验证」。有真实导出时放成下面的目录，设环境变量即整个换掉（`mfg/` 可以没有）：
 
 ```text
 <目录>/board.enet                 # JLCEDA 网表
-<目录>/mfg/<Gerber、钻孔文件>      # 制造文件
+<目录>/mfg/<Gerber、钻孔文件>      # 制造文件（有 PCB 之后）
 <目录>/mfg/bom.csv、positions.csv # BOM 与贴片坐标
 <目录>/mfg/snapshot.json          # mfg-check 用的板快照
 ```
@@ -71,4 +82,4 @@ cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_draws -- --
 
 ## 当前状态
 
-离线部分可运行（上表）；原理图能用 `jlceda_apply_schematic` 在真机上画出来（上一节）；双层 PCB 和真实模型全流程未实现。
+离线部分可运行（上表），审的是真机画出的原理图；原理图能用 `jlceda_apply_schematic` 在真机上画出来（上一节）；双层 PCB 和真实模型全流程未实现。

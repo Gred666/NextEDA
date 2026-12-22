@@ -1,9 +1,9 @@
-// Case 1 (offline part): fixed inputs, fixed criteria for traceability, datasheet pages, review and
-// manufacturing cross-check. The drawing step waits for the EDA lane. See README.md.
+// Case 1 (offline part): fixed inputs, fixed criteria for traceability, datasheet pages, the drawn
+// schematic and its review, and the manufacturing cross-check once there is a board. See README.md.
+import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { DATASHEETS, checkDatasheets } from '../lib/datasheet.mjs';
-import { loadExport, manufacturing, netlist } from './board.mjs';
+import { ccResistorProblems, drawnNetlist, loadExport } from './board.mjs';
 import { requirementIds, traceProblems, traceResults } from './trace.mjs';
 
 export const id = '01-mcu-sht40-board';
@@ -12,6 +12,8 @@ export const title = '用例 1：MCU 温湿度小板（离线部分）';
 const SPEC = 'testcases/01-mcu-sht40-board/README.md';
 const REVIEW = 'nexteda.review-schematic';
 const MFG = 'nexteda.mfg-check';
+// Device names and pins captured from the real library, shared with the drawing tool's tests.
+const LIBRARY = 'plugins/eda-jlceda/tests/fixtures/case1-library.json';
 const posix = p => p.replaceAll('\\', '/');
 const content = value => ({ content: value });
 
@@ -21,9 +23,11 @@ const unverified = (cid, title, expected, reason, source) => ({ id: cid, title, 
 export async function offline(ctx) {
   const checks = [];
   const exported = loadExport(ctx.env('NEXTEDA_CASE1_EXPORT'));
-  const origin = exported ? '真实导出（NEXTEDA_CASE1_EXPORT）' : '合成板（board.mjs，不是真实工程）';
-  const board = exported?.netlist ?? netlist();
-  const pack = exported?.manufacturing ?? manufacturing();
+  const origin = exported ? '真实导出' : '真机图纸';
+  const schematic = ctx.readFixtureJson('schematic.json');
+  const library = JSON.parse(fs.readFileSync(path.join(ctx.repoRoot, LIBRARY), 'utf8')).library;
+  const board = exported?.netlist ?? drawnNetlist(schematic, library, ctx.readFixtureJson('fixtures/drawn-values.json').values);
+  const pack = exported?.manufacturing ?? null;
 
   // 1. Requirements and traceability: judged last (below), against what the other checks of this run found.
 
@@ -38,30 +42,51 @@ export async function offline(ctx) {
   }
   checks.push(...(await checkDatasheets(ctx, selection.parts.map(p => ({ key: p.key, id: `c1-datasheet-${p.key}`, part: p.part, facts: p.facts })))));
 
-  // 3. Schematic review: through the host (default rules mode: every standard rule, no model), then the engine's standard mode directly.
+  // 3. The board carries the selected parts, and REQ-01's resistors.
+  const onBoard = Object.values(board.components).map(c => c.props);
+  const absent = selection.parts.filter(p => !onBoard.some(c => c['Supplier Part'] === p.lcsc));
+  checks.push(row('c1-parts', `图上用的就是选型表的器件（${origin}）`, selection.parts.map(p => `${p.part} ${p.lcsc}`).join('、'), absent.length ? `图上没有：${absent.map(p => `${p.part} ${p.lcsc}`).join('、')}` : `${selection.parts.length} 个料号都在`, absent.length === 0, 'fixtures/selection.json'));
+  const cc = ccResistorProblems(board);
+  checks.push(row('c1-cc-resistors', `USB-C 的 CC1、CC2 各有独立 5.1 kΩ 下拉（${origin}）`, '每个 CC 脚一颗到 GND 的 5.1 kΩ，互不共用', cc.length ? cc.join('；') : '两颗独立的 5.1 kΩ', cc.length === 0, 'fixtures/design.md REQ-01'));
+
+  // 4. Schematic review through the host (rules mode: every standard rule, no model).
   const netlistText = JSON.stringify(board);
+  const mfgSeed = Object.fromEntries(Object.entries(pack?.files ?? {}).map(([n, d]) => [`hardware/mfg/${n}`, content(d)]));
   const { host, project } = await ctx.startHost({
-    seed: { 'project.md': ctx.fixturePath('fixtures/design.md'), 'hardware/board.enet': content(netlistText), ...Object.fromEntries(Object.entries(pack.files).map(([n, d]) => [`hardware/mfg/${n}`, content(d)])) },
-    pin: [REVIEW, MFG],
+    seed: { 'project.md': ctx.fixturePath('fixtures/design.md'), 'hardware/board.enet': content(netlistText), ...mfgSeed },
+    pin: pack ? [REVIEW, MFG] : [REVIEW],
   });
-  const review = await host.callPlugin(REVIEW, 'schreview_run', { netlist: posix(path.join(project, 'hardware/board.enet')) });
-  const reviewOut = review.structuredContent ?? {};
-  checks.push(row('c1-review-host', `审图（经宿主，默认 rules 模式，${origin}）：没有 P0/P1`, 'P0 0、P1 0', review.isError ? `调用失败：${JSON.stringify(review.content).slice(0, 120)}` : `P0 ${reviewOut.counts?.P0}，P1 ${reviewOut.counts?.P1}，共 ${reviewOut.findings} 条`, !review.isError && reviewOut.counts?.P0 === 0 && reviewOut.counts?.P1 === 0, `${REVIEW} schreview_run`, [ctx.writeEvidence('review-host.json', reviewOut)]));
-  const base = pathToFileURL(path.join(ctx.repoRoot, 'plugins/review-schematic/scripts/')).href;
-  const { buildModel } = await import(`${base}parse-netlist.mjs`);
-  const { lintModel } = await import(`${base}lint.mjs`);
-  const standard = lintModel(buildModel(board), { mode: 'standard' }).findings;
-  const blocking = standard.filter(f => f.severity === 'P0' || f.severity === 'P1');
-  checks.push(row('c1-review-engine', `审图（引擎直接调用，标准模式，${origin}）：没有 P0/P1`, '0 个 P0/P1（R048 CC 电阻、R009 上拉、R008 去耦等都在内）', `${blocking.length} 个：${blocking.map(f => `${f.ruleId} ${f.location?.designators?.join('/')}`).join('；')}`, blocking.length === 0, 'plugins/review-schematic/scripts/lint.mjs 标准模式；与经宿主的默认 rules 模式是同一规则集（#317）'));
+  const review = await host.callPlugin(REVIEW, 'schreview_run', { netlist: posix(path.join(project, 'hardware/board.enet')), mode: 'rules' });
+  const uri = review.content?.find(c => c.type === 'resource_link' && c.uri.endsWith('/findings.final.json'))?.uri;
+  const findings = review.isError || !uri ? null : JSON.parse((await host.readResource(uri))[0].text).findings;
+  const list = items => items.map(f => `${f.ruleId} ${f.location?.designators?.join('/')}`).join('；');
+  const evidence = findings ? [ctx.writeEvidence('review-host.json', { summary: review.structuredContent, findings })] : [];
+  const failed = `调用失败：${JSON.stringify(review.content).slice(0, 200)}`;
+  // R017 (no footprint) needs footprints, which the drawn schematic's data does not carry: judged apart.
+  const blocking = findings?.filter(f => (f.severity === 'P0' || f.severity === 'P1') && f.ruleId !== 'R017');
+  checks.push(row('c1-review-host', `审图（经宿主，rules 模式，${origin}）：封装以外没有 P0/P1`, '0 个 P0/P1（R048 CC 电阻、R009 上拉、R008 去耦等都在内）', blocking ? `${blocking.length} 个 P0/P1${blocking.length ? `：${list(blocking)}` : `，共 ${findings.length} 条发现`}` : failed, blocking?.length === 0, `${REVIEW} schreview_run`, evidence));
+  const footprintTitle = `审图（${origin}）：每个器件都有封装（R017）`;
+  if (!exported) {
+    checks.push(unverified('c1-review-footprints', footprintTitle, 'R017 0 条', '图纸回读的数据里没有封装名：要嘉立创导出的 .enet（设 NEXTEDA_CASE1_EXPORT）', `${REVIEW} 规则 R017`));
+  } else {
+    const missing = findings?.filter(f => f.ruleId === 'R017');
+    checks.push(row('c1-review-footprints', footprintTitle, 'R017 0 条', missing ? `${missing.length} 条` : failed, missing?.length === 0, `${REVIEW} 规则 R017`, evidence));
+  }
 
-  // 4. Manufacturing cross-check.
-  const mfgBase = posix(path.join(project, 'hardware/mfg'));
-  const mfg = await host.callPlugin(MFG, 'mfg_cross_check', { gerberDir: mfgBase, bomCsv: `${mfgBase}/bom.csv`, cplCsv: `${mfgBase}/positions.csv`, boardSnapshot: pack.snapshot });
-  const mfgOut = mfg.structuredContent ?? {};
-  checks.push(row('c1-mfg', `制造文件对账（${origin}）：通过且零发现`, 'status pass，0 条发现，无被跳过的检查', mfg.isError ? `调用失败：${JSON.stringify(mfg.content).slice(0, 120)}` : `status ${mfgOut.status}，${mfgOut.findingCount} 条发现，${mfgOut.skippedChecks?.length} 项被跳过`, !mfg.isError && mfgOut.status === 'pass' && mfgOut.findingCount === 0 && mfgOut.skippedChecks?.length === 0, `${MFG} mfg_cross_check`, [ctx.writeEvidence('mfg.json', mfgOut)]));
+  // 5. Manufacturing cross-check, once there is a board.
+  const mfgTitle = `制造文件对账（${origin}）：通过且零发现`;
+  const mfgExpected = 'status pass，0 条发现，无被跳过的检查';
+  if (!pack) {
+    checks.push(unverified('c1-mfg', mfgTitle, mfgExpected, 'PCB 还没画，没有制造文件；导出后放进 NEXTEDA_CASE1_EXPORT 的 mfg/', `${MFG} mfg_cross_check`));
+  } else {
+    const mfgBase = posix(path.join(project, 'hardware/mfg'));
+    const mfg = await host.callPlugin(MFG, 'mfg_cross_check', { gerberDir: mfgBase, bomCsv: `${mfgBase}/bom.csv`, cplCsv: `${mfgBase}/positions.csv`, boardSnapshot: pack.snapshot });
+    const mfgOut = mfg.structuredContent ?? {};
+    checks.push(row('c1-mfg', mfgTitle, mfgExpected, mfg.isError ? `调用失败：${JSON.stringify(mfg.content).slice(0, 120)}` : `status ${mfgOut.status}，${mfgOut.findingCount} 条发现，${mfgOut.skippedChecks?.length} 项被跳过`, !mfg.isError && mfgOut.status === 'pass' && mfgOut.findingCount === 0 && mfgOut.skippedChecks?.length === 0, `${MFG} mfg_cross_check`, [ctx.writeEvidence('mfg.json', mfgOut)]));
+  }
 
-  // 5. The drawing step: interface left for the EDA lane.
-  checks.push(unverified('c1-draw', '通过官方 CLI 画原理图与双层 PCB（每次写入回读核对）', '工程由 Agent 画出，导出 board.enet 与制造文件后，上面的审图与对账改用真实导出', '等 EDA 那一路的画图工具：出来后把导出放到一个目录（board.enet、mfg/…，见 README），设 NEXTEDA_CASE1_EXPORT 即可换掉合成板', 'issue #255、用例 1 规格'));
+  checks.push(unverified('c1-draw', '这一次运行里在嘉立创客户端上画原理图并回读核对', '回读网表与 schematic.json 一致', '要本机嘉立创客户端，运行器不驱动它：cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_draws -- --ignored', 'plugins/eda-jlceda jlceda_apply_schematic'));
+  checks.push(unverified('c1-pcb', '画双层 PCB 并导出制造文件', '板子与原理图一致，有 Gerber、BOM、贴片坐标', '还没有画 PCB 的工具链', '用例 1 规格'));
   // 6. Requirements and traceability. A pass in the table stays a pass only while the checks it names
   // passed in this run, so the table cannot claim what the run did not show. Listed first.
   const ids = requirementIds(ctx.readFixture('fixtures/design.md'));
