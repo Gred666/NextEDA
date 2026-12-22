@@ -10,9 +10,9 @@ export const PROVENANCE_NOTICE =
 export const PROVISIONAL_STITCH_VIA_MM = 1.5;
 
 /**
- * How far past a via's copper its own clearance ring in a plane may reach and still count as that ring
- * (#345). On the official four-layer board the trace's points inside its own via's ring lay 0 to 0.46 mm
- * from the via centre; a wider void is treated as a split.
+ * How far past a via's copper its clearance ring in a plane may reach and still count as that ring (#345).
+ * On the official four-layer board the USB_DP trace's points inside its own via's ring lay 0 to 0.46 mm from
+ * the via centre, and inside its partner USB_DM via's ring 0.56 to 0.59 mm; a wider void is treated as a split.
  */
 const OWN_VIA_CLEARANCE_MM = 0.5;
 
@@ -295,9 +295,15 @@ export function checkBoard({
 
   const highSpeedRules = Array.isArray(constraints.nets) ? constraints.nets : [];
   const highSpeedNetSet = new Set();
+  // The nets whose vias make up a net's own layer transition: the net itself and, for a differential
+  // pair, its partner (the two vias of a pair change layer side by side, often in one shared antipad).
+  const transitionNets = new Map();
   for (const r of highSpeedRules) {
     if (r?.net) highSpeedNetSet.add(r.net);
     if (Array.isArray(r?.nets)) for (const n of r.nets) highSpeedNetSet.add(n);
+    if (Array.isArray(r?.nets) && /^diff/i.test(String(r.topology ?? ''))) {
+      for (const n of r.nets) transitionNets.set(n, new Set(r.nets));
+    }
   }
 
   const traces = Array.isArray(pcbGeometry?.traces) ? pcbGeometry.traces : null;
@@ -400,25 +406,34 @@ export function checkBoard({
       }
     }
 
-    // A trace that changes layer ends on its own via, and the plane has a clearance ring around that via:
-    // a void holding a via of the trace's own net and no larger than the via plus OWN_VIA_CLEARANCE_MM is
-    // that ring, not a split (#345). Rings around other nets' vias still count.
-    const ownViaRing = (voidShape, net) =>
-      (vias ?? []).some(v => {
-        if (v?.net !== net) return false;
-        const vx = Number(v.xMm);
-        const vy = Number(v.yMm);
-        if (!shapeContainsPoint(voidShape, vx, vy)) return false;
+    // A trace that changes layer ends on its own via, and the plane has a clearance ring around that via;
+    // a differential pair changes layer on two vias side by side, so each trace also passes its partner's
+    // ring, or one oval antipad shared by both (TI SSZTCM4 recommends it). Such a void is the transition,
+    // whose return path SI-002 checks through stitching vias, not a split (#345): it holds a via of the
+    // trace's own net or pair partner, and each of its points lies within OWN_VIA_CLEARANCE_MM past the
+    // copper of one of those vias. Rings around any other net's via, and wider voids, still count.
+    const transitionRing = (voidShape, net) => {
+      const nets = transitionNets.get(net) ?? new Set([net]);
+      const inside = (vias ?? []).flatMap(v => {
+        if (!nets.has(v?.net)) return [];
+        const x = Number(v.xMm);
+        const y = Number(v.yMm);
+        if (!shapeContainsPoint(voidShape, x, y)) return [];
         const outer = Number(v.outerDiameterMm ?? (v.radiusMm != null ? 2 * v.radiusMm : NaN));
-        const reach = (Number.isFinite(outer) ? outer / 2 : 0) + OWN_VIA_CLEARANCE_MM;
-        const points = shapePoints(voidShape);
-        return points.length > 0 && points.every(pt => Math.hypot(pt.x - vx, pt.y - vy) <= reach + 1e-9);
+        return [{ x, y, reach: (Number.isFinite(outer) ? outer / 2 : 0) + OWN_VIA_CLEARANCE_MM }];
       });
+      const points = shapePoints(voidShape);
+      return (
+        inside.length > 0 &&
+        points.length > 0 &&
+        points.every(pt => inside.some(v => Math.hypot(pt.x - v.x, pt.y - v.y) <= v.reach + 1e-9))
+      );
+    };
     const isCovered = (refPlanes, px, py, net) =>
       refPlanes.some(pl => {
         if (!shapeContainsPoint(pl, px, py)) return false;
         const voids = Array.isArray(pl.voids) ? pl.voids : [];
-        return voids.every(v => !shapeContainsPoint(v, px, py) || ownViaRing(v, net));
+        return voids.every(v => !shapeContainsPoint(v, px, py) || transitionRing(v, net));
       });
 
     for (const tr of traces) {
