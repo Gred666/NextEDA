@@ -42,7 +42,7 @@ export function treeHash(dir, skip = ['.nexteda']) {
   return hash.digest('hex');
 }
 
-export function createContext({ caseId, mode, caseDir, repoRoot, outDir, hostBin, plugins, env, cleanup }) {
+export function createContext({ caseId, mode, caseDir, repoRoot, outDir, hostBin, plugins, env, cleanup, live = null, onUsage = () => {} }) {
   const sessions = [];
   const usedPlugins = new Set();
   const caseOut = path.join(outDir, caseId);
@@ -65,6 +65,17 @@ export function createContext({ caseId, mode, caseDir, repoRoot, outDir, hostBin
     fixturePath: rel => within(caseDir, rel, 'fixture'),
     readFixture: rel => fs.readFileSync(within(caseDir, rel, 'fixture'), 'utf8'),
     readFixtureJson: rel => JSON.parse(fs.readFileSync(within(caseDir, rel, 'fixture'), 'utf8')),
+
+    /**
+     * The model a `live()` part should run: `{ vendor, model, fake }` from `--vendor/--model/--fake-transport`
+     * (or NEXTEDA_LIVE_VENDOR / NEXTEDA_LIVE_MODEL), or null when none was chosen. `fake` means a scripted
+     * transport: the whole chain runs, but it is not a model run and the record says so.
+     */
+    live,
+    /** Report token usage of a model run (summed into the run record). */
+    recordUsage: usage => {
+      if (mode === 'live') onUsage(usage); // the offline part's scripted runs are not the vendor's usage
+    },
 
     /** Value of an environment variable, or undefined. Never write the value into evidence. */
     env: name => (env[name] ? env[name] : undefined),

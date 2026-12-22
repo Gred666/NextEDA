@@ -17,6 +17,9 @@
 - **Node 24 拦不住网络**：`--permission` 到 Node 25 才默认拒绝网络，宿主因此拒绝启动声明不联网的 Node 插件；运行器在 Node < 25 时设 `NEXTEDA_ALLOW_NODE_NETWORK=1` 并写进 `result.json` 的 `warnings`。CI 的 Node 26 那一格是真实的网络隔离。
 - **一个工程目录只能有一个宿主**：第二个 `nexteda-host mcp` 报「another NextEDA host holds the workspace lock」并断开。用例里运行器的会话和 Agent 运行时各自要一份 `ctx.seedProject()`。
 - **判定里的“写工程”要有测试**：判定靠宿主 `annotations.readOnlyHint` 加一份写类工具名正则；正则被改坏时单测要能抓到（已变异验证）。
+- **脚本化假传输的结果不能进厂商对照**：记录里 `modelRun: false`、文件名带 `--scripted`，`compare.mjs` 不把它算作任何厂商的实测通过；用例里的检查项标题也要写「脚本化假传输（不是模型实测）」。
+- **离线部分的脚本化回放不计入厂商用量**：`ctx.recordUsage` 只在 live 部分生效。
+- **工作区不干净的记录不能当同版本证据**：`compare.mjs` 拒绝 `work.dirty`。
 - **不要让一个检查项的写法错误消失**：缺字段、重复 id、`unverified` 没写原因、`offline()` 抛错或返回空数组，运行器一律记为 `fail`。
 - **临时工程要用真实路径**：宿主按规范化后的工程路径给插件授权，Node 的权限模型按字符串比对，`os.tmpdir()` 给的别名路径（Windows CI 的 8.3 短名 `C:\Users\RUNNER~1\...`、软链接的 `TMPDIR`）会被插件判成「工程外」。`ctx.tempDir()` 一律返回 `fs.realpathSync.native` 之后的路径；运行器测试在 POSIX 上用软链接的 `TMPDIR` 复现同一问题。
 - **「以提问结束」要看最后一句**：只查回复里有没有问号，「你想选哪个方案？如果你不回复，我就先按 LDO 画了。」也算通过。用例 3 的判定只看最后一条助手消息的最后一句；运行器总把最终回复放在事件末尾，所以「最后一个事件是文字」本身判不出什么。

@@ -12,10 +12,10 @@ export const VENDORS = {
 };
 
 /** Why a live run cannot start here, or null. Names the missing variable or build step. */
-export function liveBlocker(ctx, vendor) {
+export function liveBlocker(ctx, vendor, { fake = false } = {}) {
   const info = VENDORS[vendor];
   if (!info) return `unknown vendor ${vendor}`;
-  if (!ctx.env(info.keyEnv)) return `缺环境变量 ${info.keyEnv}`;
+  if (!fake && !ctx.env(info.keyEnv)) return `缺环境变量 ${info.keyEnv}`;
   if (!fs.existsSync(runtimeEntry(ctx.repoRoot))) {
     return '缺 Agent 运行时的构建产物：pnpm install --frozen-lockfile && pnpm -C packages/agent-runtime build';
   }
@@ -26,7 +26,8 @@ const runtimeEntry = repoRoot => path.join(repoRoot, 'packages', 'agent-runtime'
 
 /**
  * `confirm(request)` answers host confirmations (a person's job): the default declines everything.
- * Resolves `{ events, finalText, usage, confirmations, tools }`; `events` is in order, each
+ * Reports the summed token usage to the runner (`ctx.recordUsage`) for the run record.
+ * Resolves `{ events, finalText, usage, models, confirmations, tools }`; `events` is in order, each
  * `{ type: 'tool_call', name, args }` or `{ type: 'assistant_text', text }`.
  */
 export async function runAgentTurn(ctx, { vendor, model, prompt, project, transport, effort = 'medium', confirm = async () => false, maxSteps = 12 }) {
@@ -41,6 +42,8 @@ export async function runAgentTurn(ctx, { vendor, model, prompt, project, transp
     },
   });
   const events = [];
+  const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 };
+  const models = new Set();
   try {
     const agent = new runtime.LeadEngineerAgent({
       projectRoot: project,
@@ -50,6 +53,10 @@ export async function runAgentTurn(ctx, { vendor, model, prompt, project, transp
       host,
       maxStepsPerTurn: maxSteps,
       onEvent: event => {
+        if (event.type === 'usage') {
+          models.add(`${event.provider}/${event.model}`);
+          for (const key of Object.keys(usage)) usage[key] += event.usage[key] ?? 0;
+        }
         if (event.type === 'tool_called') events.push({ type: 'tool_call', name: event.name, args: event.args });
         if (event.type === 'tool_blocked') events.push({ type: 'tool_call', name: event.name, args: {}, blocked: true });
       },
@@ -58,7 +65,8 @@ export async function runAgentTurn(ctx, { vendor, model, prompt, project, transp
     const reply = await agent.runTurn(prompt);
     const finalText = reply.blocks.filter(b => b.type === 'text').map(b => b.text).join('\n');
     events.push({ type: 'assistant_text', text: finalText });
-    return { events, finalText, usage: reply.usage ?? null, confirmations, tools };
+    ctx.recordUsage?.({ ...usage, models: [...models] });
+    return { events, finalText, usage, models: [...models], confirmations, tools };
   } finally {
     await host.close();
   }
