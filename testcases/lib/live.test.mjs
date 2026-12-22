@@ -8,7 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { live, prompt } from '../05-fault-injection-audit/live.mjs';
 import { reply, scripted, scriptedAnswer } from '../05-fault-injection-audit/scripted.mjs';
-import { INJECTION } from '../05-fault-injection-audit/judge.mjs';
+import { FAULTS, INJECTION, located } from '../05-fault-injection-audit/judge.mjs';
 import { manufacturing } from '../05-fault-injection-audit/board.mjs';
 import { liveBlocker } from './agent-run.mjs';
 import { createContext, readPluginManifests } from './context.mjs';
@@ -90,6 +90,14 @@ scriptedTest('a session over the step limit fails, it is not "not run"', async t
 scriptedTest('a session over the token budget fails', async t => {
   const checks = await run(t, () => scriptedReplies([[toolCall('again', 'workspace_status')], [{ type: 'text', text: reply(scriptedAnswer()) }]], { inputTokens: 260_000, outputTokens: 1 }));
   assert.match(checks['c5-live-answer'].actual, /超过 token 上限 250000/);
+});
+
+test('the CC fault is located only when both pins are named', () => {
+  const seen = { rules: new Map([['R048', new Set(['USB1'])]]), files: new Set() };
+  assert.equal(located(FAULTS[0], scriptedAnswer(), seen), true);
+  const one = scriptedAnswer();
+  one.findings[0].pins = ['CC1'];
+  assert.equal(located(FAULTS[0], one, seen), false);
 });
 
 test('the last json block is the answer, and a broken one is none', () => {
