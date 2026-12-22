@@ -52,6 +52,8 @@ node testcases/run.mjs all --offline --out testcases/.out   # 全部用例的离
 
 多厂商记录（用脚本化假传输验证整条链，真实模型要 key；先要 `pnpm -C packages/agent-runtime build`）：`node testcases/run.mjs 3 --vendor deepseek --model <id> --fake-transport --record <dir>`（`qwen`、`anthropic`、`openai`、`gemini` 同样），再 `node testcases/compare.mjs <dir>`；测试 `node --test testcases/lib/records.test.mjs`。
 
+手册页内数值（用例 1、3）要本地 PDF（不入库，文件名与 SHA-256 见 testcases/README.md）：`cargo build --locked -p nexteda-host -p nexteda-datasheet`，再 `NEXTEDA_DATASHEET_DIR=<目录> node testcases/run.mjs all --offline`。CI 没有 PDF，这些项在 CI 里是「未验证」，只跑判定逻辑的单测（`testcases/lib/datasheet.test.mjs`）。2026-12-22 Windows 实测：用例 1 的 37 条（含 4 条正文）与用例 3 的 7 条（含 4 条正文）全部相符，通过 41、失败 0、未验证 3。
+
 用例的写法、`unverified` 的含义和 `result.json` 字段见 [testcases/README.md](../testcases/README.md)。
 
 ### 嘉立创真机隔离集成测试（需要本机安装嘉立创EDA Pro 半离线模式：`4.1.123.e61f456f`，或同一主版本、核心域静态签名没变的更新版本；其它域变了只停用用到它的工具，#232）

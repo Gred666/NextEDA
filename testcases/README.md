@@ -6,7 +6,7 @@
 
 | 目录 | 用例 | 覆盖重点 | 当前状态 |
 | --- | --- | --- | --- |
-| [01-mcu-sht40-board](01-mcu-sht40-board/README.md) | 用例 1：MCU 温湿度小板 | 正常全流程（需求追问 → 选型 → 原理图 → PCB → 生产文件）；v2 垂直切片 1 首选板 | 离线部分可运行（`node testcases/run.mjs 1 --offline`）：追溯、页码、审图、对账；画图与手册页内数值未验证 |
+| [01-mcu-sht40-board](01-mcu-sht40-board/README.md) | 用例 1：MCU 温湿度小板 | 正常全流程（需求追问 → 选型 → 原理图 → PCB → 生产文件）；v2 垂直切片 1 首选板 | 离线部分可运行（`node testcases/run.mjs 1 --offline`）：追溯、页码、手册页内数值（要本地手册 PDF）、审图、对账；画图未验证 |
 | [02-buck-12v-5v-2a](02-buck-12v-5v-2a/README.md) | 用例 2：12V 转 5V/2A 降压模块 | 电源设计与 `ngspice` 仿真验证 | 尚未可运行（规格与手册出处已就绪） |
 | [03-ldo-thermal-hazard](03-ldo-thermal-hazard/README.md) | 用例 3：需求有隐患（LDO 过热） | 异常风险识别与停下交还用户做取舍 | 离线部分可运行（`node testcases/run.mjs 3 --offline`）；真实模型部分已接好，尚未用真实模型实测 |
 | [04-hardware-bringup-loop](04-hardware-bringup-loop/README.md) | 用例 4：实板闭环（用例 1 打样） | 制造文件独立对账、上电清单、自检固件与实测回填 | 尚未可运行（规格已就绪） |
@@ -29,6 +29,24 @@ node testcases/run.mjs all --offline          # 跑全部离线部分；也可�
 - 不加 `--offline` 时，用例的 `live` 部分（需要真实模型）也会运行；没有对应的 API key 就报「未运行：缺哪个环境变量」，同样不算通过。
 - 宿主没构建会直接报错并告诉你构建命令，不会悄悄跳过。本机只有 Node 24 时，运行器会设 `NEXTEDA_ALLOW_NODE_NETWORK=1`（Node 25 以前拦不住网络），并在 `result.json` 的 `warnings` 里写明。
 - 其他选项：`--out <目录>` 改输出位置，`--jobs <n>` 并行度（默认 4）。
+
+### 手册 PDF（用例 1、3 的页内数值核对）
+
+手册有版权，不进仓库。把 PDF 放进一个目录并按下表命名，设 `NEXTEDA_DATASHEET_DIR=<目录>`（或逐个设下表的变量指向文件），再构建抽取插件：
+
+| 文件名 | 单独指定的变量 | 来源 | SHA-256 |
+| --- | --- | --- | --- |
+| `ams1117.pdf` | `NEXTEDA_DATASHEET_AMS1117` | <http://www.advanced-monolithic.com/pdf/ds1117.pdf> | `189a2651878a87d590b768eaa9b44217a3fdf460352ce6ecaff127221282a3f0` |
+| `sht4x.pdf` | `NEXTEDA_DATASHEET_SHT4X` | <https://cdn-learn.adafruit.com/assets/assets/000/099/223/original/Sensirion_Humidity_Sensors_SHT4x_Datasheet.pdf> | `a727a4868bc9366717c59ed42f81778122ba838e7f76984cb9e1f9ac2a742561` |
+| `esp32c3_cn.pdf` | `NEXTEDA_DATASHEET_ESP32C3` | <https://documentation.espressif.com/esp32-c3-wroom-02_datasheet_cn.pdf> | `fee0ba1d38689fa94d3278dc60d353b22b82bf54c0bdcddc655a2b028f188017` |
+| `tpd4e05u06.pdf` | `NEXTEDA_DATASHEET_TPD4E05U06` | <https://www.ti.com/lit/ds/symlink/tpd4e05u06.pdf> | `798ab5d3cf58d18abb1de446de304b402e794f10dbdba0d04bc40ea256002df8` |
+
+```bash
+cargo build --locked -p nexteda-host -p nexteda-datasheet
+NEXTEDA_DATASHEET_DIR=<目录> node testcases/run.mjs all --offline
+```
+
+判据：表格里的数值由 `datasheet-extract` 两个解析器一致才算通过（数值对但两路没能互证记「未验证」，数值不对或抽不到记「失败」）；不在表格里的参数（如 AMS1117 第 2 页无框线的极限参数与热阻）只能核对正文里有没有那一句，单列在 `*-text` 检查项里，只是单路文字层。没给 PDF 时这些项是「未验证」，不算通过；给的文件 SHA-256 不对记「失败」。厂商网页上的文件可能换版，SHA-256 对不上就是换过了。
 
 ### 多厂商运行记录（#258）
 

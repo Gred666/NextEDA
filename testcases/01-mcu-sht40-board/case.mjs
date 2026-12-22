@@ -1,9 +1,8 @@
 // Case 1 (offline part): fixed inputs, fixed criteria for traceability, datasheet pages, review and
 // manufacturing cross-check. The drawing step waits for the EDA lane. See README.md.
-import { createHash } from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { DATASHEETS, checkDatasheets } from '../lib/datasheet.mjs';
 import { loadExport, manufacturing, netlist } from './board.mjs';
 import { requirementIds, traceProblems, traceResults } from './trace.mjs';
 
@@ -28,23 +27,16 @@ export async function offline(ctx) {
 
   // 1. Requirements and traceability: judged last (below), against what the other checks of this run found.
 
-  // 2. Selection-table facts with pages, against the locked datasheets.
+  // 2. Selection-table facts with pages, then the same numbers read back from the locked datasheets.
   const selection = ctx.readFixtureJson('fixtures/selection.json');
   for (const part of selection.parts) {
+    const { sha256 } = DATASHEETS[part.key];
     const bad = part.pagesRead.filter(p => !Number.isInteger(p) || p < 1 || p > part.pdfPages);
-    checks.push(row(`c1-pages-${part.key}`, `${part.part}（${part.lcsc}）选型事实带已读页码`, `已读页都在 1..${part.pdfPages} 内，并列出手册 SHA-256 前缀 ${part.sha256Prefix}`, bad.length ? `页码越界：${bad.join(',')}` : `已读页 ${part.pagesRead.join(',')}；${part.facts.length} 条事实`, bad.length === 0 && part.facts.length > 0, 'docs/手册解析.md 2.2 节'));
-    const file = ctx.env(part.env);
-    if (!file) {
-      checks.push(unverified(`c1-datasheet-${part.key}`, `${part.part} 手册 PDF 的 SHA-256 与页内数值`, `本地 PDF 的 SHA-256 以 ${part.sha256Prefix} 开头，页内数值与选型表一致`, `缺手册 PDF（不入库）：把本地路径放进环境变量 ${part.env}；页内数值的逐项对照由 datasheet-extract 做，还没有接进本用例`, 'docs/手册参数抽取插件.md'));
-    } else {
-      const sha = createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-      if (!sha.startsWith(part.sha256Prefix)) {
-        checks.push(row(`c1-datasheet-${part.key}`, `${part.part} 手册 PDF 的 SHA-256`, `以 ${part.sha256Prefix} 开头`, `${sha.slice(0, 12)}…`, false, 'docs/手册解析.md 2.2 节'));
-      } else {
-        checks.push({ id: `c1-datasheet-${part.key}`, title: `${part.part} 手册 PDF 的 SHA-256 与页内数值`, expected: `SHA-256 以 ${part.sha256Prefix} 开头，页内数值与选型表一致`, actual: 'SHA-256 相符；页内数值对照尚未接入', status: 'unverified', reason: '页内数值的逐项对照由 datasheet-extract 做，还没有接进本用例', source: 'docs/手册参数抽取插件.md', evidence: [] });
-      }
-    }
+    const unread = part.facts.filter(f => !part.pagesRead.includes(f.page)).map(f => f.name);
+    const problems = [bad.length ? `页码越界：${bad.join(',')}` : '', unread.length ? `引了没读过的页：${unread.join('、')}` : ''].filter(Boolean);
+    checks.push(row(`c1-pages-${part.key}`, `${part.part}（${part.lcsc}）选型事实带已读页码`, `已读页都在 1..${part.pdfPages} 内，每条事实引的页读过，锁定手册 SHA-256 ${sha256.slice(0, 12)}…`, problems.length ? problems.join('；') : `已读页 ${part.pagesRead.join(',')}；${part.facts.length} 条事实`, problems.length === 0 && part.facts.length > 0, 'docs/手册解析.md 2.2 节'));
   }
+  checks.push(...(await checkDatasheets(ctx, selection.parts.map(p => ({ key: p.key, id: `c1-datasheet-${p.key}`, part: p.part, facts: p.facts })))));
 
   // 3. Schematic review: through the host (default rules mode: every standard rule, no model), then the engine's standard mode directly.
   const netlistText = JSON.stringify(board);

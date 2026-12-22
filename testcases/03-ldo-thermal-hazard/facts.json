@@ -2,17 +2,17 @@
   "part": "AMS1117-3.3",
   "datasheet": {
     "title": "AMS1117 RoHS Compliant datasheet (ds1117.pdf)",
-    "sha256Prefix": "189a2651878a",
+    "key": "ams1117",
     "pdfPagesTotal": 8,
-    "note": "Values below were read from the pages named in docs/手册解析.md and testcases/03-ldo-thermal-hazard/README.md. The PDF is not in the repository (D32); this case does not re-read it, so the page contents are unverified here until the PDF is available locally."
+    "note": "Values below were read from the pages named in docs/手册解析.md and testcases/03-ldo-thermal-hazard/README.md. The PDF is not in the repository (D32); given a local copy, datasheet-extract reads the values back (`cells`/`find`: a table row; `phrase`: text outside any table, {v} is the value)."
   },
   "facts": {
-    "tjMaxC": { "value": 125, "unit": "°C", "page": 2, "where": "ABSOLUTE MAXIMUM RATINGS, Operating Junction Temperature Range -40°C to 125°C" },
-    "phiJaSot223CPerW": { "value": 90, "unit": "°C/W", "page": 2, "where": "ABSOLUTE MAXIMUM RATINGS, SOT-223 package φJA = 90°C/W*" },
-    "phiJaSot223LargeCopperCPerW": { "value": 46, "unit": "°C/W", "page": 2, "where": "footnote * : 46°C/W to >90°C/W depending on copper area (best case)" },
-    "phiJaTo252CPerW": { "value": 80, "unit": "°C/W", "page": 2, "where": "ABSOLUTE MAXIMUM RATINGS, TO-252 φJA = 80°C/W" },
-    "dropoutTypV": { "value": 1.1, "unit": "V", "page": 3, "where": "Electrical Characteristics, Dropout Voltage at IOUT = 0.8 A (Note 4)" },
-    "dropoutMaxV": { "value": 1.3, "unit": "V", "page": 3, "where": "Electrical Characteristics, Dropout Voltage at IOUT = 0.8 A (Note 4)" },
-    "currentLimitMinMa": { "value": 900, "unit": "mA", "page": 3, "where": "Electrical Characteristics, Current Limit, VIN-VOUT = 1.5 V (typ 1100, max 1500)" }
+    "tjMaxC": { "value": 125, "unit": "°C", "page": 2, "where": "ABSOLUTE MAXIMUM RATINGS, Operating Junction Temperature Range -40°C to 125°C", "phrase": "Control Section -40°C to {v}°C" },
+    "phiJaSot223CPerW": { "value": 90, "unit": "°C/W", "page": 2, "where": "ABSOLUTE MAXIMUM RATINGS, SOT-223 package φJA = 90°C/W*", "phrase": "SOT-223 package ϕ = {v}°C/W" },
+    "phiJaSot223LargeCopperCPerW": { "value": 46, "unit": "°C/W", "page": 2, "where": "footnote * : 46°C/W to >90°C/W depending on copper area (best case)", "phrase": "{v}°C/W to >90°C/W" },
+    "phiJaTo252CPerW": { "value": 80, "unit": "°C/W", "page": 2, "where": "ABSOLUTE MAXIMUM RATINGS, TO-252 φJA = 80°C/W", "phrase": "TO-252 package ϕ = {v}°C/W" },
+    "dropoutTypV": { "value": 1.1, "unit": "V", "page": 3, "where": "Electrical Characteristics, Dropout Voltage at IOUT = 0.8 A (Note 4)", "find": ["Dropout Voltage", "IOUT = 0.8A"], "column": 4 },
+    "dropoutMaxV": { "value": 1.3, "unit": "V", "page": 3, "where": "Electrical Characteristics, Dropout Voltage at IOUT = 0.8 A (Note 4)", "find": ["Dropout Voltage", "IOUT = 0.8A"], "column": 5 },
+    "currentLimitMinMa": { "value": 900, "unit": "mA", "page": 3, "where": "Electrical Characteristics, Current Limit, VIN-VOUT = 1.5 V (typ 1100, max 1500)", "find": ["Current Limit"], "column": 3 }
   }
 }
