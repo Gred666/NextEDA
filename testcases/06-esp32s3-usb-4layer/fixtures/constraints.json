@@ -1,0 +1,30 @@
+{
+  "nets": [
+    {
+      "name": "USB_FS",
+      "nets": ["USB_DP", "USB_DM"],
+      "topology": "diff_microstrip",
+      "targetOhm": 90,
+      "spacingMm": 0.127,
+      "tolerancePct": 10
+    },
+    {
+      "name": "RF_ANT",
+      "net": "RF_50",
+      "topology": "microstrip",
+      "targetOhm": 50,
+      "tolerancePct": 10
+    }
+  ],
+  "antennaKeepouts": [
+    {
+      "name": "ESP32S3_ANT",
+      "minX": 40,
+      "minY": 0,
+      "maxX": 55,
+      "maxY": 18
+    }
+  ],
+  "maxStitchViaDistanceMm": 1.5,
+  "stitchViaThresholdLocked": false
+}
