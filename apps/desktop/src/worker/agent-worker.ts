@@ -1,6 +1,7 @@
 // Agent Worker 入口：跑在 utilityProcess 里，承载 agent-runtime。崩了只死这一个进程，窗口和主进程不受影响。
 // 密钥只在这个进程的环境里（运行时按 $ANTHROPIC_API_KEY 等展开），从不发给渲染进程。
 import {
+  buildPackCatalog,
   JsonlSessionStore,
   LeadEngineerAgent,
   ModelRouter,
@@ -131,6 +132,9 @@ async function createSession(
   );
   // 项目要连宿主却没连上：宿主管的球权和写保护都没了，退回只读，不放开本机命令
   if (config.host && config.projectDir && !host) policy.setUntrustedReadonly(true);
+  // 宿主里装了技能包：把目录放进系统提示词的静态前缀，主程按目录用 pack_read 现读正文（#254）。
+  // 一个会话取一次，内容不变字节就不变，不破坏提示缓存
+  const packCatalog = host ? await buildPackCatalog(host) : "";
   const sessionStore =
     config.projectDir && !policy.isUntrustedReadonly()
       ? new JsonlSessionStore(config.projectDir, SESSION_ID)
@@ -144,6 +148,7 @@ async function createSession(
         router,
         policy,
         ...(host ? { host } : {}),
+        ...(packCatalog ? { skillsMarkdown: packCatalog } : {}),
         sessionStore,
         streaming: true,
         onEvent,
