@@ -183,6 +183,7 @@ struct Spot {
     y: f64,
 }
 
+/// A straight piece of a track; an arc is a row of short ones.
 #[derive(Debug, Clone, PartialEq)]
 struct Segment {
     net: String,
@@ -192,7 +193,7 @@ struct Segment {
     to: Point,
 }
 
-/// A closed area or a curved track, with whatever else must match in `tag`.
+/// A closed area, with whatever else must match in `tag`.
 #[derive(Debug, Clone)]
 struct Shape {
     tag: String,
@@ -221,7 +222,7 @@ struct Pose {
 #[derive(Default)]
 struct Drawn {
     segments: Vec<Segment>,
-    /// Curved tracks, fills, pours, regions and the board outline.
+    /// Fills, pours, regions and the board outline.
     shapes: Vec<Shape>,
     vias: Vec<Hole>,
 }
@@ -497,21 +498,9 @@ impl Drawn {
     fn add_track(&mut self, track: &Track) -> Result<()> {
         let net = track.net.clone().unwrap_or_default();
         let (points, closed) = outline(&track.path, 1.0)?;
-        let straight = track.kind == TrackKind::Line
-            || track.path.as_array().is_some_and(|path| {
-                let mut words = path.iter().filter_map(Value::as_str);
-                words.all(|w| w == "L")
-            });
-        if track.layer == EDGE || !straight {
+        if track.layer == EDGE {
             self.shapes.push(Shape {
-                tag: if track.layer == EDGE {
-                    "board outline".into()
-                } else {
-                    format!(
-                        "track {net} {} mil wide on layer {}",
-                        track.width, track.layer
-                    )
-                },
+                tag: "board outline".into(),
                 rings: vec![points],
             });
             return Ok(());
