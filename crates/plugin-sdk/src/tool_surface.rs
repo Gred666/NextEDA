@@ -223,7 +223,7 @@ pub fn compare_snapshot(
             .to_owned()
     } else {
         format!(
-            "Pin digest {before} -> {after}: anyone who pinned this plugin is asked to confirm again."
+            "Pin digest {before} -> {after}: for a plugin, everyone who pinned it in mcp-pins.json is asked to confirm again."
         )
     };
     Err(format!("{}\n{pin_note}", lines.join("\n")))
