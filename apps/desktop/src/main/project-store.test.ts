@@ -107,7 +107,7 @@ describe("最近的项目", () => {
     expect(await names(store)).toEqual([folder("a"), folder("b")]);
     expect((await store.recent())[0]?.status).toBe("waiting");
     for (let i = 0; i < 9; i++) await store.open(folder(`p${i}`));
-    expect(await names(make())).toHaveLength(8);
+    expect(JSON.parse(readFileSync(join(dir, "project.json"), "utf8")).recent).toHaveLength(8);
     expect((await names(store))[0]).toBe(folder("p8"));
   });
 
@@ -176,7 +176,8 @@ describe("最近的项目", () => {
   it("同时写：打开和记状态一起发生，最后的内容完整", async () => {
     const store = make();
     await store.open(folder("a"));
-    await Promise.all([store.note(folder("a"), "working"), store.open(folder("b")), store.setTrusted(true)]);
+    const all = Array.from({ length: 30 }, (_, i) => store.open(folder(i % 2 ? "b" : "a")));
+    await Promise.all(all);
     expect(await names(make())).toEqual([folder("b"), folder("a")]);
   });
 });

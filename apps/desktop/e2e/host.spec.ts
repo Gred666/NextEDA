@@ -361,7 +361,22 @@ test("检查页：用户手改了证据绑定的文件，核对后标黄失效",
   await expect(checks(page)).toContainText("已失效：改了 hardware/board1/board.txt");
   await expect(stage(page)).toContainText("1 条检查记录 · 1 条已失效");
   await shot(page, "checks-stale");
+
+  // 关掉项目重开应用：首页上打了一半的话，点开这个有检查记录的项目、离开首页以后还在
+  await projectAction(page, "关闭");
   await app.close();
+  const again = await launch();
+  const field = again.page.getByRole("textbox", { name: "给 NextEDA 的话" });
+  await field.fill("话打到一半");
+  await again.page
+    .getByRole("region", { name: "最近的项目" })
+    .getByRole("listitem")
+    .getByRole("button")
+    .click();
+  await expect(stage(again.page)).toBeVisible();
+  await expect(again.page.getByRole("heading", { name: "想做一块什么板子？" })).toHaveCount(0);
+  await expect(field).toHaveValue("话打到一半");
+  await again.app.close();
 });
 
 test("宿主等人的时间到了撤回问题：决策卡自己标失效，没写", async () => {
