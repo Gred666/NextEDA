@@ -99,6 +99,7 @@ pnpm -C packages/agent-runtime test
 - 工具输出落盘闸门（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/tool-output.test.ts`。文件符号链接相关用例在没有创建权限的 Windows 账号上直接跳过，Ubuntu CI 才真正执行。
 - 锚定设计契约（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/pinned-contract.test.ts`。
 - 水位折叠与交接单（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/compaction.test.ts`。
+- 技能包目录（#254）：`pnpm -C packages/agent-runtime exec vitest run tests/pack-catalog.test.ts`；桌面端 e2e 里「技能包目录」一例（真实宿主 + 假网关）验证目录进前缀、前缀逐请求不变、会话记录里有真实 `pack_read`。
 - 缓存前缀稳定与断点（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/cache-prefix.test.ts`。真实 API 缓存命中数据未验证（环境无有效 Key）。
 
 ## 五、PR 规范本地自查（`pr-rules`）

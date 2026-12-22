@@ -42,3 +42,7 @@ Anthropic 官方端点才有文档保证的 `cache_control.ttl`（`5m` / `1h`）
 
 `@modelcontextprotocol/sdk` 1.32.2 的 `Protocol._oncancel` 开头是 `if (!notification.params.requestId) return`，请求编号 0 是假值，第一个被取消的请求永远收不到中止。宿主一次会话里第一个 elicitation 的编号正是 0：直连真实 `nexteda-host`（`--review-timeout-secs 2`）实测，第一个问题的 `extra.signal` 不中止，第二个问题 2 s 后中止。做法：`StdioMcpClient` 自己替换 `notifications/cancelled` 的处理，先交给 SDK 原来的 `_oncancel`（私有方法，按名字取），再按 `extra.requestId` 中止自己记着的那个问题；`mcp-client.test.ts` 的「host withdraws」用例里撤回的就是编号 0 的问题，去掉这一段会失败。SDK 修了以后可以删。
 )
+
+## 系统提示里放外部文字：目录只摘一行、引起来，正文按需读（2026-12-22）
+
+技能包目录来自包文件的标题和「适用场景」。直接把正文拼进系统提示有三个问题：每个请求都付一遍几万字的 token；包一更新整段缓存失效；包里的文字（哪怕签过名）带上系统提示的权威。做法见 `pack-catalog.ts`：前缀只有排序后的路径、一行标题、一句话，压成单行、去控制与双向字符、截断、JSON 引号括起来；条数和总长有上限；URI 只收严格匹配。注意不要用 `localeCompare` 排序（区域设置不同字节不同），用码元比较。
