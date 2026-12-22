@@ -26,7 +26,8 @@ test('option rules', () => {
   assert.throws(() => parseArgs(['3', '--vendor', 'mistral', '--model', 'x']), /must be anthropic/);
   assert.throws(() => parseArgs(['3', '--model', 'x']), /need --vendor/);
   assert.throws(() => parseArgs(['3', '--vendor', 'openai', '--model', 'x', '--offline']), /cannot be combined/);
-  assert.throws(() => parseArgs(['3', '--vendor', 'openai', '--model', 'x', '--price-in', '-1']), />= 0/);
+  assert.throws(() => parseArgs(['3', '--vendor', 'openai', '--model', 'x', '--price-in', '-1', '--price-out', '1']), />= 0/);
+  assert.throws(() => parseArgs(['3', '--vendor', 'openai', '--model', 'x', '--price-in', '3']), /go together/);
 });
 
 test('a scripted run goes through the whole chain, is labelled as not a model run, and leaks no key', () => {
@@ -51,12 +52,18 @@ test('a scripted run goes through the whole chain, is labelled as not a model ru
 test('without a key a real run is unverified and names the variable; no cost is invented', () => {
   const env = { ...process.env };
   delete env.OPENAI_API_KEY;
-  const r = spawnSync(process.execPath, [RUN, '3', '--vendor', 'openai', '--model', 'some-model', '--out', path.join(tmp, 'out-nokey')], { encoding: 'utf8', env });
+  const r = spawnSync(process.execPath, [RUN, '3', '--vendor', 'openai', '--model', 'some-model', '--record', path.join(tmp, 'records-nokey'), '--out', path.join(tmp, 'out-nokey')], { encoding: 'utf8', env });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /未运行：缺环境变量 OPENAI_API_KEY/);
   const rec = JSON.parse(fs.readFileSync(path.join(tmp, 'out-nokey', 'result.json'), 'utf8'));
   assert.equal(rec.run.modelRun, false);
   assert.equal(rec.run.costUsd, null);
+  // Nothing ran, and nothing was scripted either: the record must not read as a scripted run.
+  assert.equal(rec.run.transport, 'official-sdk');
+  assert.deepEqual(fs.readdirSync(path.join(tmp, 'records-nokey')), ['openai--some-model--not-run.json']);
+  const c = spawnSync(process.execPath, [COMPARE, path.join(tmp, 'records-nokey')], { encoding: 'utf8' });
+  assert.match(c.stdout, /openai\/some-model \(not run\) \| 否（模型没有运行）/);
+  assert.doesNotMatch(c.stdout, /scripted|脚本化/);
 });
 
 test('compare lists scripted records but counts no vendor as passing, and refuses mixed work versions', () => {

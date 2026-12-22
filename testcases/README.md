@@ -43,7 +43,7 @@ node testcases/compare.mjs testcases/records/<提交号>
 
 每份记录（`<厂商>--<模型>.json`）是完整的 `result.json` 加一段 `run`：请求的模型与运行时报告的模型、用量（输入、输出、缓存、推理 token）、费用、`keyEnv`（只写变量名）、`modelRun`。费用要你自己给出单价（价格会变，不内置）；不给就记 `null`。`compare.mjs` 要求所有记录是同一版本、同一提交、干净工作区、同一组 live 检查项，否则退出码 1，并列出每家每项的结果和用量，只统计 `modelRun: true` 且无失败的厂商。
 
-`--fake-transport` 用脚本化的假模型把整条链（运行时 → 宿主 → 判定 → 记录）跑一遍，**记录里 `modelRun` 为 `false`，文件名带 `--scripted`，对照表里标「脚本化」，不算任何厂商的实测**。真实调用要等有 key；没有 key 时 live 项报「未运行：缺环境变量 …」，不算通过。
+`--fake-transport` 用脚本化的假模型把整条链（运行时 → 宿主 → 判定 → 记录）跑一遍，**记录里 `modelRun` 为 `false`，文件名带 `--scripted`，对照表里标「脚本化」，不算任何厂商的实测**。真实调用要等有 key；没有 key 时 live 项报「未运行：缺环境变量 …」，不算通过，记录文件名带 `--not-run`，对照表里标「模型没有运行」。`--price-in` 与 `--price-out` 要一起给。
 
 ### 给用例作者
 

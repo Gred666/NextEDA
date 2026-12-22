@@ -55,6 +55,7 @@ export function parseArgs(argv) {
   if (opts.vendor && !opts.model) throw new UsageError('--vendor needs --model <model id>');
   if ((opts.model || opts.fake || opts.record) && !opts.vendor) throw new UsageError('--model, --fake-transport and --record need --vendor');
   if (opts.vendor && opts.offline) throw new UsageError('--vendor runs the live parts; it cannot be combined with --offline');
+  if ((opts.priceIn === null) !== (opts.priceOut === null)) throw new UsageError('--price-in and --price-out go together');
   for (const [flag, v] of [['--price-in', opts.priceIn], ['--price-out', opts.priceOut]]) {
     if (v !== null && !(v >= 0)) throw new UsageError(`${flag} must be a number >= 0`);
   }

@@ -40,9 +40,16 @@ export function runRecord(opts, usages) {
 
 const safe = s => s.replace(/[^A-Za-z0-9._-]+/g, '_');
 
+/** How a record's run went, for file names and the comparison: a model run, a scripted transport, or no model ran (no key, no build). */
+export function runKind(run) {
+  if (run.transport === 'scripted') return 'scripted';
+  return run.modelRun ? 'model' : 'not-run';
+}
+
 export function writeRecord(dir, record) {
   fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `${safe(record.run.vendor)}--${safe(record.run.requestedModel)}${record.run.modelRun ? '' : '--scripted'}.json`);
+  const kind = runKind(record.run);
+  const file = path.join(dir, `${safe(record.run.vendor)}--${safe(record.run.requestedModel)}${kind === 'model' ? '' : `--${kind}`}.json`);
   fs.writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
   return file;
 }
