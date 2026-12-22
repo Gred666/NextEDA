@@ -169,6 +169,12 @@ function isPowerJumper(comp) {
   return comp.pins.every(p => p.net && isPowerNetName(p.net) && !isGroundNetName(p.net));
 }
 
+/** NextEDA: a pin that powers its part (not ground, not a reference input). */
+function isSupplyPin(pin) {
+  const cls = classifyPinName(pin.name, pin.pinType);
+  return cls.isPower && !cls.isGround && cls.kind !== 'reference';
+}
+
 /**
  * NextEDA: the voltage a rail's name states, or null: +5V→5, 3V3 and +3V3→3.3, VCC_3V3 and VDD_1V8→3.3 / 1.8,
  * 5V0→5, 12VIN→12, VBUS→5. A number glued to letters on both sides with V and a letter after it (CH1VOUT)
@@ -1399,8 +1405,9 @@ export function lintModel(model, options = {}) {
         if (isGroundNetName(n)) continue;
         for (const c of findComponentsTouching(model, n)) {
           if (!['ic', 'regulator'].includes(c.category) || c.uid === comp.uid) continue;
-          const volts = c.pins.map(p => p.net).filter(Boolean)
-            .map(pn => parseRailVoltage(pn)).filter(x => x != null);
+          // NextEDA: only the driver's supply pins; a signal net such as VIN_12V_SENSE names a voltage too.
+          const volts = c.pins.filter(p => p.net && isSupplyPin(p))
+            .map(p => parseRailVoltage(p.net)).filter(x => x != null);
           if (volts.length) { v = volts[0]; railNet = n; break; }
         }
         if (v != null) break;

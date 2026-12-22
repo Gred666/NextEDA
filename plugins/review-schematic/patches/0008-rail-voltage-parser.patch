@@ -12,15 +12,21 @@ index ba3f26bd5f9cdc6b263b9add90da791b7cbe0cbf..a7bc372d2c055965cc5588d8c797ffea
  export function skillVersion() { return ENGINE_VERSION; }
  
 diff --git a/scripts/lint.mjs b/scripts/lint.mjs
-index 8470de4d05c37bf8923357f424149f81960ab998..fd485dcf0318bfc2b87938717ce85966dcdadfe0 100644
+index 8470de4d05c37bf8923357f424149f81960ab998..62ba9805849b327427ab00df2248b6c2e5b2b667 100644
 --- a/scripts/lint.mjs
 +++ b/scripts/lint.mjs
-@@ -169,13 +169,20 @@ function isPowerJumper(comp) {
+@@ -169,13 +169,26 @@ function isPowerJumper(comp) {
    return comp.pins.every(p => p.net && isPowerNetName(p.net) && !isGroundNetName(p.net));
  }
  
 -/** 从网络名解析电压：+5V→5、3V3→3.3、12V→12；VCC 等无语义名返回 null。 */
 -function parseRailVoltage(name) {
++/** NextEDA: a pin that powers its part (not ground, not a reference input). */
++function isSupplyPin(pin) {
++  const cls = classifyPinName(pin.name, pin.pinType);
++  return cls.isPower && !cls.isGround && cls.kind !== 'reference';
++}
++
 +/**
 + * NextEDA: the voltage a rail's name states, or null: +5V→5, 3V3 and +3V3→3.3, VCC_3V3 and VDD_1V8→3.3 / 1.8,
 + * 5V0→5, 12VIN→12, VBUS→5. A number glued to letters on both sides with V and a letter after it (CH1VOUT)
@@ -42,7 +48,7 @@ index 8470de4d05c37bf8923357f424149f81960ab998..fd485dcf0318bfc2b87938717ce85966
    return null;
  }
  
-@@ -217,14 +224,6 @@ const CC_RP_OHMS = [
+@@ -217,14 +230,6 @@ const CC_RP_OHMS = [
  const withinTolerance = (ohms, nominal, tolerance) => Math.abs(ohms / nominal - 1) <= tolerance + 1e-9;
  const formatOhms = ohms => (ohms >= 1000 ? `${+(ohms / 1000).toFixed(2)}kΩ` : `${+ohms.toFixed(2)}Ω`);
  
@@ -57,7 +63,7 @@ index 8470de4d05c37bf8923357f424149f81960ab998..fd485dcf0318bfc2b87938717ce85966
  /** A Type-C receptacle, as opposed to a controller that also names its pins CC1 and CC2. */
  function isCcReceptacle(comp, cc1, cc2) {
    return !['ic', 'regulator'].includes(comp.category) ||
-@@ -1208,7 +1207,7 @@ export function lintModel(model, options = {}) {
+@@ -1208,7 +1213,7 @@ export function lintModel(model, options = {}) {
          continue;
        }
        const rails = [...new Set(term.up.map(r => r.net))];
@@ -66,12 +72,24 @@ index 8470de4d05c37bf8923357f424149f81960ab998..fd485dcf0318bfc2b87938717ce85966
        const table = volts == null ? null : CC_RP_OHMS.find(t => volts >= t.min && volts <= t.max);
        if (volts > 5.5) found('R063', { ...params, rail: rails[0] }, evidence);
        else if (!table) ask(`上拉到 ${rails.join('、')}，该电源电压是多少？`, 'Rp 的取值取决于上拉电压，规范只给了 5 V 和 3.3 V 的标称值。');
+@@ -1400,8 +1405,9 @@ export function lintModel(model, options = {}) {
+         if (isGroundNetName(n)) continue;
+         for (const c of findComponentsTouching(model, n)) {
+           if (!['ic', 'regulator'].includes(c.category) || c.uid === comp.uid) continue;
+-          const volts = c.pins.map(p => p.net).filter(Boolean)
+-            .map(pn => parseRailVoltage(pn)).filter(x => x != null);
++          // NextEDA: only the driver's supply pins; a signal net such as VIN_12V_SENSE names a voltage too.
++          const volts = c.pins.filter(p => p.net && isSupplyPin(p))
++            .map(p => parseRailVoltage(p.net)).filter(x => x != null);
+           if (volts.length) { v = volts[0]; railNet = n; break; }
+         }
+         if (v != null) break;
 diff --git a/tests/rail-voltage.test.mjs b/tests/rail-voltage.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..eeb19892867355ef39caf0459b36aa20e07deeef
+index 0000000000000000000000000000000000000000..a9ceb63eb17d12b783434fd1a1b04e377a13a33d
 --- /dev/null
 +++ b/tests/rail-voltage.test.mjs
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,65 @@
 +// NextEDA: one parser for the voltage a rail's name states (#300). Upstream read +3V3 as 3 V and VCC_3V3 as nothing.
 +import test from 'node:test';
 +import assert from 'node:assert/strict';
@@ -109,6 +127,21 @@ index 0000000000000000000000000000000000000000..eeb19892867355ef39caf0459b36aa20
 +  const [found] = findingsOf(lintOf(led('VCC_3V3', '4.7k')), 'R056');
 +  assert.equal(found?.params.designator, 'LED1');
 +  assert.deepEqual(findingsOf(lintOf(led('VCC_3V3', '330R')), 'R056'), []);
++});
++
++test('R056 takes a GPIO-driven LED\'s voltage from the driver\'s supply pins, not a signal net naming a voltage', () => {
++  // The MCU runs on +3V3; its PA0 only senses a 12 V input through a divider.
++  const gpioLed = ohms => ({
++    mcu: comp('u1', 'U1', { Category: 'ic' }, [
++      ['1', 'PA0', 'VIN_12V_SENSE'], ['2', 'VDD', '+3V3'], ['3', 'PA1', 'IO_LED'], ['4', 'VSS', 'GND'],
++    ]),
++    led: comp('led', 'LED1', { Category: 'led' }, [['1', 'A', 'IO_LED'], ['2', 'K', 'N1']]),
++    r: comp('r', 'R4', { Value: ohms }, [['1', '1', 'N1'], ['2', '2', 'GND']]),
++  });
++  // 330 Ω: under 5 mA at 3.3 V, but over 20 mA if 12 V were taken.
++  assert.deepEqual(findingsOf(lintOf(gpioLed('330')), 'R056'), []);
++  // 10 kΩ: about 0.15 mA at 3.3 V, so the supply voltage is still read.
++  assert.match(findingsOf(lintOf(gpioLed('10k')), 'R056')[0]?.params.current ?? '', /0\.15mA/);
 +});
 +
 +test('R063 judges a CC pull-up on +3V3 against the 3.3 V values', () => {

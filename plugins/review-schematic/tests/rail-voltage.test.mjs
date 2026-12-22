@@ -37,6 +37,21 @@ test('R056 estimates an LED on VCC_3V3, which upstream skipped', () => {
   assert.deepEqual(findingsOf(lintOf(led('VCC_3V3', '330R')), 'R056'), []);
 });
 
+test('R056 takes a GPIO-driven LED\'s voltage from the driver\'s supply pins, not a signal net naming a voltage', () => {
+  // The MCU runs on +3V3; its PA0 only senses a 12 V input through a divider.
+  const gpioLed = ohms => ({
+    mcu: comp('u1', 'U1', { Category: 'ic' }, [
+      ['1', 'PA0', 'VIN_12V_SENSE'], ['2', 'VDD', '+3V3'], ['3', 'PA1', 'IO_LED'], ['4', 'VSS', 'GND'],
+    ]),
+    led: comp('led', 'LED1', { Category: 'led' }, [['1', 'A', 'IO_LED'], ['2', 'K', 'N1']]),
+    r: comp('r', 'R4', { Value: ohms }, [['1', '1', 'N1'], ['2', '2', 'GND']]),
+  });
+  // 330 Ω: under 5 mA at 3.3 V, but over 20 mA if 12 V were taken.
+  assert.deepEqual(findingsOf(lintOf(gpioLed('330')), 'R056'), []);
+  // 10 kΩ: about 0.15 mA at 3.3 V, so the supply voltage is still read.
+  assert.match(findingsOf(lintOf(gpioLed('10k')), 'R056')[0]?.params.current ?? '', /0\.15mA/);
+});
+
 test('R063 judges a CC pull-up on +3V3 against the 3.3 V values', () => {
   const port = comp('J1', 'J1', {}, [['A5', 'CC1', 'CC1'], ['B5', 'CC2', 'CC2'], ['A9', 'VBUS', '+5V']]);
   const pullUps = value => ({
