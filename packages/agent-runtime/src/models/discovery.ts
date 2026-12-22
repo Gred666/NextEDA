@@ -199,8 +199,7 @@ export async function detectContextWindows(
         : mayBeOllama(provider)
           ? await ollamaContextWindow(provider.baseUrl, model, fetchFn, signal)
           : undefined;
-    if (!hit) continue;
-    registry.rememberDetectedWindow(providerId, model, hit.tokens);
+    if (!hit || !registry.rememberDetectedWindow(providerId, model, hit.tokens)) continue;
     found[model] = hit;
   }
   return found;

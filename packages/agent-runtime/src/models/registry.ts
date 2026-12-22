@@ -1,6 +1,12 @@
 import type { ProviderConfig } from "./types.js";
 
 const LOCAL_GATEWAY_PLACEHOLDER_KEY = "nexteda-local-gateway";
+/**
+ * The smallest window a listing or a refusal is believed for (the desktop settings take the same floor):
+ * the system prompt and tool schemas alone are larger, so a smaller figure is a placeholder or a misread,
+ * and acting on it would fold every turn to nothing.
+ */
+const MIN_PLAUSIBLE_WINDOW = 1_024;
 /** DeepSeek models that take images; `deepseek-v4-pro` and the rest are text only. */
 const DEEPSEEK_IMAGE_MODELS = ["deepseek-flash", "deepseek-v4-flash"];
 
@@ -222,10 +228,11 @@ export class ProviderRegistry {
 
   /**
    * Lower a model's window after the server refused a request as too long. Caps only go down: a later,
-   * larger cap is ignored. Returns the window in effect afterwards.
+   * larger cap is ignored, and so is one under MIN_PLAUSIBLE_WINDOW. Returns the window in effect afterwards.
    */
   capContextWindow(providerId: string, model: string, tokens: number): number | undefined {
-    const cap = tokenCount(tokens);
+    const raw = tokenCount(tokens);
+    const cap = raw !== undefined && raw >= MIN_PLAUSIBLE_WINDOW ? raw : undefined;
     const key = windowKey(providerId, model);
     const old = this.caps.get(key);
     if (cap !== undefined && (old === undefined || cap < old)) this.caps.set(key, cap);
@@ -234,11 +241,14 @@ export class ProviderRegistry {
 
   /**
    * Remember a window read from the provider's own endpoints (`detectContextWindows` in `discovery.ts`).
-   * It ranks below a stated `contextWindows` entry and above `defaultContextWindow`.
+   * It ranks below a stated `contextWindows` entry and above `defaultContextWindow`. A window under
+   * MIN_PLAUSIBLE_WINDOW is not believed; returns whether it was kept.
    */
-  rememberDetectedWindow(providerId: string, model: string, tokens: number): void {
+  rememberDetectedWindow(providerId: string, model: string, tokens: number): boolean {
     const n = tokenCount(tokens);
-    if (n !== undefined) this.detected.set(windowKey(providerId, model), n);
+    if (n === undefined || n < MIN_PLAUSIBLE_WINDOW) return false;
+    this.detected.set(windowKey(providerId, model), n);
+    return true;
   }
 
   /**

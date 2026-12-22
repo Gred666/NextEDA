@@ -1364,8 +1364,9 @@ function extractText(msg: AssistantMessage): string {
 /**
  * After a request failed: when the server refused it as longer than the model's window, lower the routed
  * model's window (to the limit the server states, else three quarters of what was sent) and return the
- * window now in effect, so the caller folds and retries. Undefined for any other error or without a
- * router, which holds no windows.
+ * window now in effect, so the caller folds and retries. Undefined for any other error, without a router,
+ * which holds no windows, and when the refusal lowered nothing (the limit was already in force, or is too
+ * small to believe): the same request would only be refused again.
  */
 function lowerWindowAfterOverflow(
   err: unknown,
@@ -1376,11 +1377,13 @@ function lowerWindowAfterOverflow(
   if (!router) return undefined;
   const overflow = contextOverflow(err);
   if (!overflow) return undefined;
-  return router.capContextWindow(
+  const before = router.contextWindowOf(target.provider, target.model);
+  const after = router.capContextWindow(
     target.provider,
     target.model,
     overflow.limit ?? Math.floor(sentTokens * 0.75),
   );
+  return after !== undefined && (before === undefined || after < before) ? after : undefined;
 }
 
 function withContextWindow(

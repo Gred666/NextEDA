@@ -7,6 +7,8 @@
  *   "This model's maximum context length is 32768 tokens. However, you requested 40000 tokens ...".
  * - Anthropic: "prompt is too long: 210000 tokens > 200000 maximum".
  * - Gemini: "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576)".
+ * - DashScope (Qwen), code `InternalError.Algo.InvalidParameter`: "Range of input length should be [1, 30720]"
+ *   (its error-code page; the other wording it lists comes with code `context_length_exceeded`).
  * Only client errors count (HTTP 400 or 413, or no status at all with one of these wordings): a 5xx or a
  * rate limit that happens to mention a length is not an overflow.
  */
@@ -18,6 +20,10 @@ const PATTERNS: Array<{ test: RegExp; limit?: RegExp }> = [
   {
     test: /input token count .* exceeds the maximum number of tokens allowed/i,
     limit: /maximum number of tokens allowed\s*\(?(\d+)/i,
+  },
+  {
+    test: /range of input length should be \[\s*\d+\s*,\s*\d+\s*\]/i,
+    limit: /range of input length should be \[\s*\d+\s*,\s*(\d+)\s*\]/i,
   },
   { test: /context (?:length|window) (?:exceeded|is exceeded|too long)/i },
   { test: /exceeds? (?:the )?(?:model's )?context (?:length|window)/i },

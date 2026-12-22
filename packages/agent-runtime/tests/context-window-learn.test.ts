@@ -205,6 +205,34 @@ describe("detectContextWindows", () => {
   });
 });
 
+describe("implausible windows", () => {
+  it("ignores a listed window or a stated limit under 1024 tokens, which no working setup has", async () => {
+    const registry = new ProviderRegistry([
+      {
+        id: "p",
+        name: "P",
+        wireApi: "openai-chat-completions",
+        baseUrl: "https://relay.example/v1",
+        defaultContextWindow: 32_768,
+      },
+    ]);
+    const { fn } = fakeFetch({
+      "GET https://relay.example/v1/models": {
+        data: [
+          { id: "tiny", context_length: 100 },
+          { id: "ok", max_model_len: 1_024 },
+        ],
+      },
+    });
+    expect(await detectContextWindows(registry, "p", ["tiny", "ok"], { fetchImpl: fn })).toEqual({
+      ok: { tokens: 1_024, source: "listing" },
+    });
+    expect(registry.contextWindow("p", "tiny")).toBe(32_768);
+    expect(registry.capContextWindow("p", "tiny", 300)).toBe(32_768);
+    expect(registry.capContextWindow("p", "tiny", 1_024)).toBe(1_024);
+  });
+});
+
 describe("capContextWindow", () => {
   it("only lowers, and caps a stated, detected or default window alike", () => {
     const registry = new ProviderRegistry([
@@ -258,6 +286,15 @@ describe("contextOverflow", () => {
         }),
       ),
     ).toEqual({ limit: 8_192 });
+    // DashScope (Qwen): the error code page's wording for an input over the model's limit.
+    expect(
+      contextOverflow(
+        apiError(
+          400,
+          "<400> InternalError.Algo.InvalidParameter: Range of input length should be [1, 30720]",
+        ),
+      ),
+    ).toEqual({ limit: 30_720 });
     expect(contextOverflow(apiError(413, "context length exceeded"))).toEqual({});
     expect(contextOverflow({ code: "context_length_exceeded" })).toEqual({});
   });
@@ -309,26 +346,23 @@ describe("a too-long refusal lowers the window and the agent retries folded", ()
     const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-overflow-"));
     tempDirs.push(dir);
     const events: AgentEvent[] = [];
+    const router = new ModelRouter({
+      registry: new ProviderRegistry([local]),
+      transport: server.transport,
+      routing: { default: { provider: "local", model: "m" } },
+    });
     const lead = new LeadEngineerAgent({
       projectRoot: dir,
       target: { provider: "local", model: "m", effort: "medium" },
       transport: server.transport,
-      ...(withRouter
-        ? {
-            router: new ModelRouter({
-              registry: new ProviderRegistry([local]),
-              transport: server.transport,
-              routing: { default: { provider: "local", model: "m" } },
-            }),
-          }
-        : {}),
+      ...(withRouter ? { router } : {}),
       policy: new PolicyEngine(),
       toolOutput: false,
       pinnedContract: false,
       compaction: {},
       onEvent: (e) => events.push(e),
     });
-    return { lead, events };
+    return { lead, events, router };
   }
 
   const chunk = (i: number) => `${i === 0 ? BRIEF : `第 ${i} 段`}\n${"y".repeat(30_000)}`;
@@ -363,6 +397,19 @@ describe("a too-long refusal lowers the window and the agent retries folded", ()
     expect(server.sent).toHaveLength(2);
     expect(events.filter((e) => e.type === "context_window_lowered")).toHaveLength(1);
     expect(lead.getHistory()).toEqual([]);
+  });
+
+  it("does not retry when the refusal lowers nothing: a limit already in force, or an implausible one", async () => {
+    const same = strictServer(24_000, { always: true });
+    const held = await leadOn(same);
+    held.router.capContextWindow("local", "m", 24_000);
+    await expect(held.lead.runTurn("hi")).rejects.toThrow("maximum context length");
+    expect(same.sent).toHaveLength(1);
+    const bogus = strictServer(300, { always: true });
+    const tiny = await leadOn(bogus);
+    await expect(tiny.lead.runTurn("hi")).rejects.toThrow("maximum context length is 300");
+    expect(bogus.sent).toHaveLength(1);
+    expect(tiny.events.some((e) => e.type === "context_window_lowered")).toBe(false);
   });
 
   it("without a router there is no window to lower: the error goes straight up", async () => {

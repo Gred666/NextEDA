@@ -220,6 +220,11 @@ export class ModelRouter implements ModelTransport {
     return this.registry.capContextWindow(provider, model, tokens);
   }
 
+  /** The window the registry holds for one model (stated, read, default or capped), if any. */
+  contextWindowOf(provider: string, model: string): number | undefined {
+    return this.registry.contextWindow(provider, model);
+  }
+
   /** Look up configured fallback model id for a provider after failover attribution. */
   resolveFallbackModel(provider: string): string | undefined {
     return this.routing.fallbacks?.find((fb) => fb.provider === provider)?.model;
