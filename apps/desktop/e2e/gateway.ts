@@ -95,6 +95,17 @@ export async function startGateway(script?: Script): Promise<Gateway> {
       raw += chunk;
     });
     req.on("end", async () => {
+      // 读窗口的请求（#238）：`/models` 列出一个报 4096 窗口的模型；Ollama 的原生接口这里没有。都不记进 requests
+      const path = new URL(req.url ?? "/", "http://gateway").pathname;
+      if (req.method === "GET" && path.endsWith("/models")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "test-model" }, { id: "listed-4k", context_length: 4096 }] }));
+        return;
+      }
+      if (path.startsWith("/api/")) {
+        res.writeHead(404).end();
+        return;
+      }
       const body = JSON.parse(raw || "{}");
       requests.push({ apiKey: credentialOf(req), body });
       // 错误回复：密钥是 bad-key 回 401；话里有「欠费」回余额不足的 400（Anthropic 的写法）

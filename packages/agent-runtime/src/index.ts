@@ -64,6 +64,17 @@ export {
   GEMINI_SKIP_THOUGHT_SIG,
   stripForeignThinking,
 } from "./models/codec.js";
+export {
+  type DiscoveredModel,
+  detectContextWindows,
+  discoverModelSpecs,
+  numCtxOf,
+  ollamaContextWindow,
+  ollamaRoot,
+  parseModelListing,
+  type WindowSource,
+} from "./models/discovery.js";
+export { contextOverflow } from "./models/overflow.js";
 export { BUILTIN_PROVIDER_PRESETS, ProviderRegistry } from "./models/registry.js";
 export {
   type AgentRole,

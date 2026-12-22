@@ -1,6 +1,12 @@
 import type { ProviderConfig } from "./types.js";
 
 const LOCAL_GATEWAY_PLACEHOLDER_KEY = "nexteda-local-gateway";
+/**
+ * The smallest window a listing or a refusal is believed for (the desktop settings take the same floor):
+ * the system prompt and tool schemas alone are larger, so a smaller figure is a placeholder or a misread,
+ * and acting on it would fold every turn to nothing.
+ */
+const MIN_PLAUSIBLE_WINDOW = 1_024;
 /** DeepSeek models that take images; `deepseek-v4-pro` and the rest are text only. */
 const DEEPSEEK_IMAGE_MODELS = ["deepseek-flash", "deepseek-v4-flash"];
 
@@ -144,6 +150,10 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
 
 export class ProviderRegistry {
   private readonly providers = new Map<string, ProviderConfig>();
+  /** Windows read from the provider's own endpoints (`detectContextWindows`), by `provider\u0000model`. */
+  private readonly detected = new Map<string, number>();
+  /** Upper bounds the server proved by refusing a request as too long (`capContextWindow`). */
+  private readonly caps = new Map<string, number>();
 
   constructor(customProviders: ProviderConfig[] = []) {
     for (const preset of BUILTIN_PROVIDER_PRESETS) {
@@ -201,16 +211,49 @@ export class ProviderRegistry {
   }
 
   /**
-   * The context window of a model in tokens: its `contextWindows` entry, else the provider's
-   * `defaultContextWindow`, else undefined when none is known.
+   * The context window of a model in tokens: its `contextWindows` entry (what the user or vendor states),
+   * else the window read from the provider's endpoints, else the provider's `defaultContextWindow`, else
+   * undefined when none is known. A window the server proved smaller by refusing a request caps all of them.
    */
   contextWindow(providerId: string, model: string): number | undefined {
     const provider = this.providers.get(providerId);
-    return tokenCount(provider?.contextWindows?.[model]) ?? tokenCount(provider?.defaultContextWindow);
+    const key = windowKey(providerId, model);
+    const stated =
+      tokenCount(provider?.contextWindows?.[model]) ??
+      this.detected.get(key) ??
+      tokenCount(provider?.defaultContextWindow);
+    const cap = this.caps.get(key);
+    return cap === undefined ? stated : Math.min(stated ?? cap, cap);
+  }
+
+  /**
+   * Lower a model's window after the server refused a request as too long. Caps only go down: a later,
+   * larger cap is ignored, and so is one under MIN_PLAUSIBLE_WINDOW. Returns the window in effect afterwards.
+   */
+  capContextWindow(providerId: string, model: string, tokens: number): number | undefined {
+    const raw = tokenCount(tokens);
+    const cap = raw !== undefined && raw >= MIN_PLAUSIBLE_WINDOW ? raw : undefined;
+    const key = windowKey(providerId, model);
+    const old = this.caps.get(key);
+    if (cap !== undefined && (old === undefined || cap < old)) this.caps.set(key, cap);
+    return this.contextWindow(providerId, model);
+  }
+
+  /**
+   * Remember a window read from the provider's own endpoints (`detectContextWindows` in `discovery.ts`).
+   * It ranks below a stated `contextWindows` entry and above `defaultContextWindow`. A window under
+   * MIN_PLAUSIBLE_WINDOW is not believed; returns whether it was kept.
+   */
+  rememberDetectedWindow(providerId: string, model: string, tokens: number): boolean {
+    const n = tokenCount(tokens);
+    if (n === undefined || n < MIN_PLAUSIBLE_WINDOW) return false;
+    this.detected.set(windowKey(providerId, model), n);
+    return true;
   }
 
   /**
    * Query an OpenAI-compatible gateway's `GET {baseUrl}/models` endpoint to dynamically list models.
+   * `discoverModelSpecs` in `discovery.ts` keeps what the listing says about each model as well.
    */
   async discoverModels(
     providerId: string,
@@ -227,18 +270,9 @@ export class ProviderRegistry {
     if (!provider.baseUrl) {
       throw new Error(`Provider "${providerId}" has no baseUrl configured for /models discovery.`);
     }
-    const keys = this.resolveApiKeys(provider, options.apiKey, options.env);
-    const headers: Record<string, string> = {
-      Accept: "application/json",
-      ...provider.headers,
-    };
-    if (keys[0] && keys[0] !== LOCAL_GATEWAY_PLACEHOLDER_KEY) {
-      headers.Authorization = `Bearer ${keys[0]}`;
-    }
-
     const url = `${provider.baseUrl.replace(/\/+$/, "")}/models`;
     const fetchFn = options.fetchImpl ?? fetch;
-    const response = await fetchFn(url, { method: "GET", headers });
+    const response = await fetchFn(url, { method: "GET", headers: this.discoveryHeaders(provider, options) });
     if (!response.ok) {
       throw new Error(
         `Model discovery failed for "${providerId}" (${response.status} ${response.statusText}).`,
@@ -250,7 +284,22 @@ export class ProviderRegistry {
       .filter((id) => id.length > 0);
     return Array.from(new Set(ids)).sort();
   }
+
+  /** Request headers for a provider's discovery endpoints: its own headers and its first key as bearer. */
+  discoveryHeaders(
+    provider: ProviderConfig,
+    options: { apiKey?: string; env?: Record<string, string | undefined> } = {},
+  ): Record<string, string> {
+    const keys = this.resolveApiKeys(provider, options.apiKey, options.env);
+    const headers: Record<string, string> = { Accept: "application/json", ...provider.headers };
+    if (keys[0] && keys[0] !== LOCAL_GATEWAY_PLACEHOLDER_KEY) {
+      headers.Authorization = `Bearer ${keys[0]}`;
+    }
+    return headers;
+  }
 }
+
+const windowKey = (providerId: string, model: string) => `${providerId}\u0000${model}`;
 
 function tokenCount(raw: unknown): number | undefined {
   return typeof raw === "number" && Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : undefined;

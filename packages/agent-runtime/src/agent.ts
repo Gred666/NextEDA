@@ -10,6 +10,7 @@ import { execProjectCommand } from "./exec.js";
 import { decodedImageBytes, MAX_TOOL_IMAGE_BYTES } from "./images.js";
 import type { HostImage, HostMcpGateway } from "./mcp-client.js";
 import type { ModelTransport } from "./models/client.js";
+import { contextOverflow } from "./models/overflow.js";
 import { estimateHistoryChars, isAbortError, type ModelRouter } from "./models/router.js";
 import type {
   AssistantMessage,
@@ -62,6 +63,14 @@ export type AgentEvent =
       beforeTokens: number;
       afterTokens: number;
       foldedMessages: number;
+    }
+  | {
+      /** The server refused a request as too long; the model's window was lowered and the turn retried. */
+      type: "context_window_lowered";
+      role: string;
+      provider: string;
+      model: string;
+      windowTokens: number;
     }
   | { type: "subagent_started"; name: string; depth: number }
   | { type: "subagent_finished"; name: string; depth: number }
@@ -370,6 +379,7 @@ export class LeadEngineerAgent {
     let lastFailSig: string | null = null;
     let consecutiveFailRepeats = 0;
     let persistedUserTurn = false;
+    let overflowRetried = false;
 
     for (let step = 0; step < this.maxStepsPerTurn; step++) {
       if (signal?.aborted) {
@@ -428,6 +438,28 @@ export class LeadEngineerAgent {
               onImagesWithheld: imagesWithheld,
             });
       } catch (err) {
+        // Too long for the model: lower its window and try this step once more, folded to fit (#238)
+        const lowered =
+          overflowRetried || signal?.aborted || !this.compaction
+            ? undefined
+            : lowerWindowAfterOverflow(
+                err,
+                this.router,
+                plannedTarget,
+                estimateContextTokens(system, tools, requestHistory),
+              );
+        if (lowered !== undefined) {
+          overflowRetried = true;
+          this.onEvent?.({
+            type: "context_window_lowered",
+            role: this.profile.name,
+            provider: plannedTarget.provider,
+            model: plannedTarget.model,
+            windowTokens: lowered,
+          });
+          step--;
+          continue;
+        }
         if (step === 0) {
           this.rollbackUserInput(appendedToTrailingToolResult, trailing, trailingPrevLen, rollbackLen);
         }
@@ -799,6 +831,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
   );
   let lastFailSig: string | null = null;
   let consecutiveFailRepeats = 0;
+  let overflowRetried = false;
 
   for (let step = 0; step < maxTurns; step++) {
     if (options.signal?.aborted) {
@@ -863,6 +896,33 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
             onImagesWithheld: imagesWithheld,
           });
     } catch (err) {
+      // Too long for the model: lower its window and try this step once more, folded to fit (#238)
+      const routed = options.router?.resolveRoleTarget(
+        options.profile.name,
+        estimateHistoryChars(systemPrompt, history),
+        options.profile.model,
+      );
+      const lowered =
+        overflowRetried || options.signal?.aborted || !routed || options.compaction === false
+          ? undefined
+          : lowerWindowAfterOverflow(
+              err,
+              options.router,
+              routed,
+              estimateContextTokens(systemPrompt, allowedTools, history),
+            );
+      if (routed && lowered !== undefined) {
+        overflowRetried = true;
+        options.onEvent?.({
+          type: "context_window_lowered",
+          role: options.profile.name,
+          provider: routed.provider,
+          model: routed.model,
+          windowTokens: lowered,
+        });
+        step--;
+        continue;
+      }
       if (options.signal?.aborted || isAbortError(err)) {
         options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
       }
@@ -1301,6 +1361,31 @@ function extractText(msg: AssistantMessage): string {
 }
 
 /** Folding options with the routed model's context window filled in, unless the caller gave one. */
+/**
+ * After a request failed: when the server refused it as longer than the model's window, lower the routed
+ * model's window (to the limit the server states, else three quarters of what was sent) and return the
+ * window now in effect, so the caller folds and retries. Undefined for any other error, without a router,
+ * which holds no windows, and when the refusal lowered nothing (the limit was already in force, or is too
+ * small to believe): the same request would only be refused again.
+ */
+function lowerWindowAfterOverflow(
+  err: unknown,
+  router: ModelRouter | undefined,
+  target: { provider: string; model: string },
+  sentTokens: number,
+): number | undefined {
+  if (!router) return undefined;
+  const overflow = contextOverflow(err);
+  if (!overflow) return undefined;
+  const before = router.contextWindowOf(target.provider, target.model);
+  const after = router.capContextWindow(
+    target.provider,
+    target.model,
+    overflow.limit ?? Math.floor(sentTokens * 0.75),
+  );
+  return after !== undefined && (before === undefined || after < before) ? after : undefined;
+}
+
 function withContextWindow(
   options: CompactionOptions,
   router: ModelRouter | undefined,
