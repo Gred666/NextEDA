@@ -1,9 +1,9 @@
 diff --git a/scripts/lint.mjs b/scripts/lint.mjs
-index d07d59c422f4972ccbb058bdfe81e4aac5a5bfe9..bede0f63a23cee06febae7bede24afab9dec0249 100644
+index d07d59c422f4972ccbb058bdfe81e4aac5a5bfe9..cdf120ced028e949f245e2f37e184a8cc9bc52e1 100644
 --- a/scripts/lint.mjs
 +++ b/scripts/lint.mjs
 @@ -1,3 +1,4 @@
-+// Modified by NextEDA from easyeda-schematic-review-skill@9484359 (Apache-2.0); see PATCHES.md.
++// Modified by NextEDA from easyeda-schematic-review-skill@e025efc (Apache-2.0); see PATCHES.md.
  import path from 'node:path';
  import { fileURLToPath } from 'node:url';
  import { readJson, writeJson, createLogger, levenshtein, computeFindingKey, pageLabelOf } from './lib/util.mjs';

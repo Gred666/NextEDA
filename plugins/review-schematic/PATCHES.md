@@ -1,6 +1,6 @@
 # 补丁说明
 
-本目录的引擎是 [`easyeda/easyeda-schematic-review-skill`](https://github.com/easyeda/easyeda-schematic-review-skill) `9484359980a6dd3aecb414023eaea65cf0cb7c18`（Apache-2.0）的修改版：上游文件原样取入，再按序叠加 `patches/` 里的补丁。方案与证据见 [原理图审查规则包](../../docs/原理图审查规则包.md)（#233、#239）。
+本目录的引擎是 [`easyeda/easyeda-schematic-review-skill`](https://github.com/easyeda/easyeda-schematic-review-skill) `e025efc9dae1bd7018b4184426a0ee234ba2f811`（Apache-2.0）的修改版：上游文件原样取入，再按序叠加 `patches/` 里的补丁。方案与证据见 [原理图审查规则包](../../docs/原理图审查规则包.md)（#233、#239）。
 
 - 取了哪些上游文件、各自的 git blob 号：`UPSTREAM.json`。
 - 补丁：`patches/NNNN-*.patch`，`git diff --full-index` 生成，按编号依次 `git apply`。
@@ -19,7 +19,33 @@
 | C | R013 只在 LED 的信号网络上找串联电阻 | 原实现接受 LED 任一网络上的任一电阻，LED 总有一端在电源或地上，轨上随便一颗上拉、CC 下拉，就让「LED 直跨电源」「GPIO 直驱 LED」判为有限流 | [#3](https://github.com/easyeda/easyeda-schematic-review-skill/pull/3) |
 | E | R050 只比较显式 `Value` / `值` | 网表侧 `Value` 为空时回退成 LCSC 名称或厂家型号，BOM 侧落到排在 `Value` 前面的 `Comment` 列，同一料号被当成有多个「值」；4 层板上 8 条 R050 全是这类误报 | [#4](https://github.com/easyeda/easyeda-schematic-review-skill/pull/4) |
 
+我们后来发现上游合并 #4 时把 `tests/rules.test.mjs` 弄坏了（三处 `});` 丢失，整个文件跑不起来），修复以 [#5](https://github.com/easyeda/easyeda-schematic-review-skill/pull/5) 提交，2026-12-16 合并（`9e90ea1`），原来的补丁 0001 因此删掉。
+
 它们的回归测试是上游 `tests/rules.test.mjs` 里的 8 项（A 2 项、B 1 项、C 3 项、E 2 项），不再在本目录重复。原先为 A、B、C、E 写的 `bom-utf16`、`classify-switching-frequency`、`r013-led-resistor`、`r050-explicit-value` 四个测试文件已删：断言与上游的相同，只有 E 的「网表侧两个显式值不同仍报 P1」上游没有，它已由 `recall.test.mjs` 的 R050 样例覆盖。
+
+## 基线：跟到上游 `e025efc`（2026-12-22，#300）
+
+可选的两个基线：`9e90ea1`（我们的 PR #5 合并，只多了测试文件里的三处 `});`）和其后的 `e025efc`（上游 2026-12-16 21:26 的「重做 HTML 报告、补审查覆盖缺口」）。选 `e025efc`，理由：
+
+- **规则引擎一行没动。** `e025efc` 相对 `9484359` 改的随包文件只有 `assets/report.{css,js}`、`scripts/render-html.mjs`、`scripts/build-packets.mjs`、`references/messages.{zh,en}.json`、`tests/rules.test.mjs`；`lint.mjs`、`parse-netlist.mjs`、`classify-components.mjs`、`util.mjs`、`review.mjs`、`merge-findings.mjs`、`bom-check.mjs` 的 blob 号与 `9484359` 相同。实测 `ne555.enet` 的 quick 与 standard `--no-ai`：`lint.json`、`findings.final.json`、`model.json` 与旧基线除时间戳和运行目录名外逐字节相同。
+- **AI 复核包覆盖更全。** 新增跨器件的 `consistency` 包（无引脚器件表与网络属性表，交 C-BOM / C-NET / C-TST），模拟与传感器件加 C-ANA / C-SEN，高速相关加 C-SI。`ne555` 上多出 `packets/consistency.json`，其余三个包不变。标准 / 严格模式（#233 后续）要用这些包。
+- **报告修了一个真 bug**：空状态占位文字因 `display:grid` 盖过 `hidden` 一直显示；界面文字全部走 i18n，新增「审查限制」一节。
+- 代价是两个补丁要手工重做（见下），以后跟上游会更顺：停在 `9e90ea1` 只会让下次的差距更大。
+
+随基线一起，**`references/review-checklist.md` 改为随插件分发**。审查包的 `checklist.file` 和报告「审查限制」都指向它，上游新测试也读它核对「审查包里的域都在清单里」；不随包的话，这两处指向的是不存在的文件，那条测试也跑不起来。
+
+重做的补丁：
+- 原 0001（补三处 `});`）删掉，上游已修。其余依次前移一位编号。
+- 0001（原 0002，删采集器）：`tests/rules.test.mjs` 上游加了 4 项新测试，三方合并后删掉的仍是同样 8 个 cli / 采集器测试，新测试全部保留。
+- 0004（原 0005，报告首部）：新报告没有原来的 `<header class="report-header">`，页首是工具栏。两句说明（证据来源、规则通过不等于整机可用）放到概览卡里上游那句免责声明下面，和结论、覆盖率在同一屏；测试改为在概览卡里查这两句。`report.json` 里每条发现的 `evidenceSource` 不变。
+- 各被改文件顶部的 `Modified by NextEDA from easyeda-schematic-review-skill@…` 改成 `@e025efc`。
+
+复验（2026-12-22，Linux，Node 24.24）：
+- `node tools/verify-upstream.mjs` 与 `--online --upstream-dir <上游克隆>` 都通过：上游 `e025efc` + 6 个补丁 = 本目录文件。
+- 测试 119 项全过（旧基线 115 项；多出的 4 项是上游新测试：报告结构、i18n 对齐、清单与审查包域引用、`consistency` 包）。
+- 补丁变异对照：逐个撤掉补丁里的非测试改动，`tests/` 与 `mcp/` 的测试分别失败：0001 → 10 项，0002 → 1，0003 → 2，0004 → 1，0006 → 1（0005 只加测试）。
+- **未重跑：官方 4 层板对比。** 它的 `design.enet` 要在 Windows 上用 `lceda-pro` 无头会话导出（见方案 2.3 实测二），本机没有。规则引擎的文件与上一版逐字节相同，所以预期仍是 288 条发现、P1 0 条、待确认 8 条，但这是推断，没有实跑。
+- **未在浏览器里看新报告。** 上游说明里在 headless Chrome 里看过亮暗色、390 px、英文和打印；我们只多了概览卡里的两段文字，有结构测试，没有截图。
 
 ## 补丁清单
 
@@ -27,24 +53,16 @@ D 是我们自己的校准取舍，其余是本仓库的形态需要，均不提
 
 | 编号 | 内容 | 目的与证据 |
 |---|---|---|
-| 0001 | 补上 `tests/rules.test.mjs` 里被合并弄丢的三处 `});` | **上游 `9484359` 的这个文件语法错误，`node --test` 直接报 `Unexpected end of input`，83 项测试一项都跑不起来。** 2026-12-16 把 `main` 合进 PR #4 分支的那次合并提交（`502c83c`，作者 EasyEDA@Support，提交者 GitHub，即网页上解决冲突）里，三个相邻测试块丢了结尾，此后的 `1b3b8c8`、`ef98b42`、`39972eb`、`9484359` 都带着它；我们提交的四个原始提交里该文件都能解析。补丁只补三个 `});` 和空行，不改任何断言。上游修好之后删掉本补丁即可 |
-| 0002 | 删除 Bridge、`cli`、`live` 采集 | NextEDA 只在宿主隔离副本上操作，不直连用户原工程：实测 `lceda-pro open --headless true` 之后原工程由 CRLF 变 LF，2633 B 变 2538 B（方案 2.3 实测三）。`review.mjs` 只收 `--netlist`，`--source cli` / `live` 直接报错；删去 8 个只测这些采集器的 `test()`；新增 `no-collectors.test.mjs` 守住：脚本里不出现 `bridge`、`run-api-gateway`、`lceda-pro`、`invoke` 等字样 |
-| 0003 | 引擎版本写成常量 `0.0.2+nexteda.1` | 上游从 `SKILL.md` 读版本，该文件不随包（它与知识包一起进 Layer 1 数据包）；不改的话报告和清单里的版本是 `unknown`，无法溯源 |
-| 0004 | D：R013 加 LED 驱动芯片名单 | 4 层板是 16×16 LED 矩阵，256 颗 LED 的行列线接在 2 颗 HT16K33 上，扫描与限流在芯片内，本来就不串电阻。上游报 256 条 P1 全是误报。名单内芯片驱动的 LED 不报 P1，改为每颗驱动芯片一条待确认问题，不静默放过。名单是原型，**没有逐项对照数据手册**。名单外的芯片、只共用电源脚的芯片仍按上游报 P1。这是严重度校准，不是 bug，不提上游 |
-| 0005 | 报告首部写明证据来源与「规则通过不等于整机可用」；`report.json` 的每条发现带 `evidenceSource` | 方案 3.5：规则与 DRC 的发现是 `tool`，模型判断是 `inference`，其余 `unverified`。规则通过只表示网表层面没有触发已知模式。中英文各一份，HTML 无外链有测试 |
-| 0006 | 召回样例与「无证据的 AI 结论被拒收」测试 | 只加测试。LED 直跨电源、GPIO 直驱 LED、缺 I2C 上拉、同一料号两种阻值、USB-C CC 缺下拉都仍报 P1，正样例不报 |
-| 0007 | `review.mjs` 导出 `commandRun`、`normalizeOpts`、`CliError`；设了 `globalThis.__nextedaReviewEmbedded` 时不跑命令行 `main()` | 宿主经 MCP 调用引擎（`mcp/server.mjs`）。`--permission` 下不给起子进程的权限，所以入口在同一进程里调用上游的流水线，而不是另起 `review.mjs`；上游模块一导入就跑 `main()` 并往 stdout 打印，会混进 MCP 消息。命令行行为不变，111 项原有测试照过 |
-
-### 与上一版（基于 `9158d0e`）的差别
-
-- 补丁由 9 个减到 6 个：A、B、C、E 四个补丁转为上游代码；新增 0001（上游测试文件语法修复）。
-- 重新生成的补丁在 4 层板上输出与上一版逐字节相同的 `lint.json`（288 条发现、8 条待确认问题）。
-- 上一版 0001 删采集器时，把与之粘在同一行的 `merge: a distinct AI finding sharing only components is not swallowed` 一并删掉了（说明里写删 8 项，实际删了 9 项）。这一版只删 8 个 cli / 采集器测试，该测试保留。
-- 0004 多了一项测试：驱动芯片的电源脚接在 LED 信号网络上时不能隐藏 R013（原先去掉 `!isPowerOrGroundPin` 这一判断没有任何测试失败）。
+| 0001 | 删除 Bridge、`cli`、`live` 采集 | NextEDA 只在宿主隔离副本上操作，不直连用户原工程：实测 `lceda-pro open --headless true` 之后原工程由 CRLF 变 LF，2633 B 变 2538 B（方案 2.3 实测三）。`review.mjs` 只收 `--netlist`，`--source cli` / `live` 直接报错；删去 8 个只测这些采集器的 `test()`；新增 `no-collectors.test.mjs` 守住：脚本里不出现 `bridge`、`run-api-gateway`、`lceda-pro`、`invoke` 等字样 |
+| 0002 | 引擎版本写成常量 `0.0.2+nexteda.1` | 上游从 `SKILL.md` 读版本，该文件不随包（它与知识包一起进 Layer 1 数据包）；不改的话报告和清单里的版本是 `unknown`，无法溯源 |
+| 0003 | D：R013 加 LED 驱动芯片名单 | 4 层板是 16×16 LED 矩阵，256 颗 LED 的行列线接在 2 颗 HT16K33 上，扫描与限流在芯片内，本来就不串电阻。上游报 256 条 P1 全是误报。名单内芯片驱动的 LED 不报 P1，改为每颗驱动芯片一条待确认问题，不静默放过。名单是原型，**没有逐项对照数据手册**。名单外的芯片、只共用电源脚的芯片仍按上游报 P1。这是严重度校准，不是 bug，不提上游 |
+| 0004 | 报告概览卡写明证据来源与「规则通过不等于整机可用」；`report.json` 的每条发现带 `evidenceSource` | 方案 3.5：规则与 DRC 的发现是 `tool`，模型判断是 `inference`，其余 `unverified`。规则通过只表示网表层面没有触发已知模式。中英文各一份，HTML 无外链有测试 |
+| 0005 | 召回样例与「无证据的 AI 结论被拒收」测试 | 只加测试。LED 直跨电源、GPIO 直驱 LED、缺 I2C 上拉、同一料号两种阻值、USB-C CC 缺下拉都仍报 P1，正样例不报 |
+| 0006 | `review.mjs` 导出 `commandRun`、`normalizeOpts`、`CliError`；设了 `globalThis.__nextedaReviewEmbedded` 时不跑命令行 `main()` | 宿主经 MCP 调用引擎（`mcp/server.mjs`）。`--permission` 下不给起子进程的权限，所以入口在同一进程里调用上游的流水线，而不是另起 `review.mjs`；上游模块一导入就跑 `main()` 并往 stdout 打印，会混进 MCP 消息。命令行行为不变 |
 
 ### 引擎版本常量不变
 
-`ENGINE_VERSION` 仍是 `0.0.2+nexteda.1`。上游把 A、B、C、E 合并后没有改版本号（`SKILL.md` 仍是 0.0.2），而对同一输入，本插件现在与上一版输出逐字节相同，行为没变；`nexteda.N` 表示本仓库补丁层的修订，补丁层从未发布过，所以这一版仍是第一版。以后补丁的行为有变（增删规则、改严重度）才加一。引擎来自上游哪个提交，看 `UPSTREAM.json`，不靠版本号。
+`ENGINE_VERSION` 仍是 `0.0.2+nexteda.1`。上游 `e025efc` 没有改版本号（`SKILL.md` 仍是 0.0.2，`CHANGELOG.md` 记在 Unreleased 下）；`nexteda.N` 表示本仓库补丁层的修订，这次补丁的行为没变（只是重新落位和编号），所以不加一。以后补丁的行为有变（增删规则、改严重度）才加一。引擎来自上游哪个提交，看 `UPSTREAM.json`，不靠版本号：同一个版本号下，规则结果相同，报告和审查包随上游提交变化。
 
 ## 复核「上游 + 补丁 = 当前文件」
 
@@ -66,6 +84,6 @@ node plugins/review-schematic/tools/verify-upstream.mjs --online --upstream-dir 
 
 ## 上游更新后
 
-1. 在上游新提交的检出里，按 `UPSTREAM.json` 的文件清单取文件，依次 `git apply --3way patches/*.patch`；哪个补丁冲突，说明上游改了同一处，要人工对照。上游若修了 `tests/rules.test.mjs` 的语法，0001 会冲突或变成空补丁，删掉它并重新编号。
-2. 改好后用 `git diff --full-index` 重新生成各补丁，更新 `UPSTREAM.json` 的提交号与 blob 号。
+1. 在上游新提交的检出里，按 `UPSTREAM.json` 的文件清单取文件，依次 `git apply --3way patches/*.patch`（检出里要有上游的历史，三方合并才找得到旧 blob）；哪个补丁冲突，说明上游改了同一处，要人工对照。
+2. 改好后用 `git diff --full-index` 重新生成各补丁，更新 `UPSTREAM.json` 的提交号与 blob 号，以及被改文件顶部 `Modified by NextEDA from …@<提交>` 里的提交号。
 3. 改了任何文件，都要重算 `nexteda-plugin.json` 的 `contentSha256`（`cargo run --locked --quiet -p nexteda-host -- plugins plugins` 报错时会给出实际值）。

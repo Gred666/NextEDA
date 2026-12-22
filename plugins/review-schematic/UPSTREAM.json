@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/easyeda/easyeda-schematic-review-skill",
-  "commit": "9484359980a6dd3aecb414023eaea65cf0cb7c18",
+  "commit": "e025efc9dae1bd7018b4184426a0ee234ba2f811",
   "license": "Apache-2.0",
   "merged": [
     {
@@ -22,16 +22,22 @@
       "fix": "R050 compares explicit Value entries only",
       "pr": "https://github.com/easyeda/easyeda-schematic-review-skill/pull/4",
       "mergedAt": "2026-12-16T01:34:23Z"
+    },
+    {
+      "fix": "restore three closing braces lost in tests/rules.test.mjs when merging #4",
+      "pr": "https://github.com/easyeda/easyeda-schematic-review-skill/pull/5",
+      "mergedAt": "2026-12-16T06:06:05Z"
     }
   ],
   "retained": {
     "LICENSE": "261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64",
-    "assets/report.css": "603ff0998c2297aec32f76b3a442a6467cd34d61",
-    "assets/report.js": "5508ed838de00401a9c4f1e4c8030e71641809ba",
-    "references/messages.en.json": "91a45bb51085de338df6e4ca65a630ed7c2d0e71",
-    "references/messages.zh.json": "62d4eb30da05b1e59cb13e7c6a05f3da49f60fee",
+    "assets/report.css": "33c891dd61f321ed815ba40775e3222daf1266e7",
+    "assets/report.js": "0f8acde6bf4aed244c11959ebdf8fde598fc16d0",
+    "references/messages.en.json": "bd4dc464b22e908bdf7fb68f12556af29f327f09",
+    "references/messages.zh.json": "d84230deb0ab3843b0f9c127798ab691653f9267",
+    "references/review-checklist.md": "325461df9a9c85c225c70c2c0cf17852d4034165",
     "scripts/bom-check.mjs": "e32c837067797e8d87ea03dfa3bd4dd1c8bf506d",
-    "scripts/build-packets.mjs": "3e44b01b845ca1077e39eb0cb339bd1dce691c5d",
+    "scripts/build-packets.mjs": "554c713cb93e65b56d27fd7dfb7190262aacc752",
     "scripts/capture-screenshots.mjs": "ebc42bbf544a59518e9618b0e5432fd37191ac9c",
     "scripts/lib/classify-components.mjs": "912552a8d16aeaec4dfb49c55d3c901db125381f",
     "scripts/lib/i18n.mjs": "004959831c055370963961406b8ced04de03fe03",
@@ -39,9 +45,9 @@
     "scripts/lint.mjs": "d07d59c422f4972ccbb058bdfe81e4aac5a5bfe9",
     "scripts/merge-findings.mjs": "badb6a147b8b620e78d3b5548bff5ab8ae3dcf5a",
     "scripts/parse-netlist.mjs": "5ccf438051404eba9f61284722f3a4aec390b29e",
-    "scripts/render-html.mjs": "ba43c52446112c599919bd45ec20630e4901e10e",
+    "scripts/render-html.mjs": "c45d2380d851c5e88019e6790ab9ac27f766aebe",
     "scripts/review.mjs": "0953f029fb259c0bc47360380ec25f28535ff7e7",
     "tests/fixtures/projects/ne555.enet": "0ad8d8090f65096053b8e60a86a7f1c94fa498ae",
-    "tests/rules.test.mjs": "7d220c7054f63431d6281c211ce3005757dee557"
+    "tests/rules.test.mjs": "0649f9cf35759a69c4879569eedb6209bd41bfd9"
   }
 }
