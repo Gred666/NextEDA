@@ -513,6 +513,13 @@ test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，�
   expect(boxB?.x ?? 0).toBeGreaterThan(boxA?.x ?? 0);
   await expect(card.getByText("没有改前渲染图")).toHaveCount(0);
   await shot(page, "decision-diff");
+  // 小窗口里卡内只能上下滚：没有任何东西比卡宽（并排的两张图曾因边框多出 2 px，出了横向滚动条）
+  const horizontalOverflow = () =>
+    card.evaluate((el) => {
+      const scroll = el.firstElementChild as unknown as { scrollWidth: number; clientWidth: number };
+      return scroll.scrollWidth - scroll.clientWidth;
+    });
+  expect(await horizontalOverflow()).toBe(0);
   // 对话栏窄，并排的图小：可以上下排开看大图，再换回来
   await card.getByRole("button", { name: "上下排开，看大图" }).click();
   const [stackA, stackB] = await Promise.all([before.boundingBox(), after.boundingBox()]);
@@ -532,6 +539,7 @@ test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，�
   await expect(raw).toContainText("sha256");
   await expect(raw).toContainText("approvalEpoch");
   await expect(technical).toContainText("同意的就是下面这份原文");
+  expect(await horizontalOverflow()).toBe(0);
 
   // 小窗口（1024×768，上面已设）里卡比对话栏高：正文在卡内滚动，「拒绝」「同意」始终在窗口里；焦点不在「同意」上
   const approve = card.getByRole("button", { name: "同意" });

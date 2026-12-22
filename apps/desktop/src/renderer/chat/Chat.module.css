@@ -426,6 +426,8 @@
 /* 图是工具按白底渲染出来的：底色固定为白，暗色主题下线条才不会丢 */
 .diffImage {
   display: block;
+  /* 宽 100% 要把边框算进去：否则比格子宽 2 px，卡内滚动区会多出一条横向滚动条、改后图右边被切 */
+  box-sizing: border-box;
   width: 100%;
   height: auto;
   max-height: 320px;
