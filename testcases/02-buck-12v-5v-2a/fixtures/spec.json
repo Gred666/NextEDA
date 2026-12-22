@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "caseId": "02-buck-12v-5v-2a",
+  "source": "testcases/02-buck-12v-5v-2a/design.md",
+  "datasheetRef": "TI TPS563201 SLVSD90B (Rev. Sep 2024, SHA-256 d91591996fe2...) p4/p5/p6/p14/p19",
+  "thresholds": {
+    "voutMinV": 4.85,
+    "voutMaxV": 5.15,
+    "maxRippleMvpp": 50.0,
+    "minEfficiency": 0.88,
+    "minPhaseMarginDeg": 45.0
+  },
+  "transientMinVoutV": 4.7,
+  "good": {
+    "vinV": 12.0,
+    "voutTargetV": 5.0,
+    "ioutNominalA": 2.0,
+    "ioutStepFromA": 1.0,
+    "fswHz": 580000,
+    "lUh": 4.7,
+    "lDcrOhm": 0.03,
+    "coutUf": 66.0,
+    "coutEsrOhm": 0.004,
+    "rdsOnHighOhm": 0.095,
+    "rdsOnLowOhm": 0.057,
+    "fbR1Ohm": 54900,
+    "fbR2Ohm": 10000,
+    "toleranceCorners": true
+  },
+  "degradedSmallCout": {
+    "vinV": 12.0,
+    "voutTargetV": 5.0,
+    "ioutNominalA": 2.0,
+    "ioutStepFromA": 1.0,
+    "fswHz": 580000,
+    "lUh": 4.7,
+    "lDcrOhm": 0.03,
+    "coutUf": 2.2,
+    "coutEsrOhm": 0.12,
+    "rdsOnHighOhm": 0.095,
+    "rdsOnLowOhm": 0.057,
+    "fbR1Ohm": 54900,
+    "fbR2Ohm": 10000,
+    "toleranceCorners": false
+  }
+}

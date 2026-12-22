@@ -1,0 +1,12 @@
+* NextEDA Case 2 fixture: Buck SPICE netlist referencing TPS563201 without a .subckt definition
+Vin vin_in 0 DC 12
+XU1 vin_in sw vout fb 0 en TPS563201
+R_en vin_in en 100k
+L1 sw vout 4.7u
+C1 vout 0 22u
+C2 vout 0 22u
+C3 vout 0 22u
+R1 vout fb 54.9k
+R2 fb 0 10k
+R_load vout 0 2.5
+.end

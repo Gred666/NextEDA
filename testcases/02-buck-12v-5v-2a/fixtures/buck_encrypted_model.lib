@@ -1,0 +1,7 @@
+* NextEDA Case 2 synthetic fixture (Apache-2.0, NOT a real TI file)
+* Exercises ngspice_check_netlist_models detection of encrypted vendor SPICE libraries
+.subckt TPS563201 VIN SW VOUT FB GND EN
+*BEGIN_ENCRYPT
+* Synthetic placeholder block to verify encrypted vendor model rejection -> unverified
+*END_ENCRYPT
+.ends TPS563201

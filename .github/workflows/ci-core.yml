@@ -158,14 +158,41 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
+      - name: Install ngspice (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ngspice
+          ngspice --version
+      - name: Download and verify ngspice-47 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP "ngspice-47"
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          $archive = Join-Path $work "ngspice-47_64.7z"
+          curl.exe -fSL --retry 3 -o $archive "https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/47/ngspice-47_64.7z"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLower()
+          $expected = "59225971bd68cdd1199443649aa4615a9e6d684933f205ab49006a3942518f5a"
+          if ($actual -ne $expected) {
+            throw "ngspice-47_64.7z SHA-256 mismatch: expected $expected, got $actual"
+          }
+          7z x $archive "-o$work" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $binDir = Join-Path $work "Spice64\bin"
+          if (-not (Test-Path (Join-Path $binDir "ngspice_con.exe"))) {
+            throw "ngspice_con.exe missing after extraction in $binDir"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $binDir
       # Cases that run the agent runtime with a scripted model need its build output.
       - name: Build the agent runtime
         run: |
           pnpm install --frozen-lockfile --filter @nexteda/agent-runtime
           pnpm -C packages/agent-runtime build
-      # The runner drives the real host over MCP, so the binary has to exist.
-      - name: Build the host
-        run: cargo build --locked -p nexteda-host
+      # The runner drives the real host and built-in native plugins over MCP, so the binaries have to exist.
+      - name: Build the host and native simulation plugin
+        run: cargo build --locked -p nexteda-host -p nexteda-sim-ngspice
       - name: Runner tests
         run: node --test "testcases/lib/*.test.mjs" "testcases/*/*.test.mjs"
       - name: Offline cases (parts that need a real model are not run)
