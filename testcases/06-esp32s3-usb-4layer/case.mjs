@@ -45,9 +45,34 @@ function hasReportFiles(res, expectedFiles) {
   );
 }
 
-function renderImpedanceRequirementsTable({ packJson, st, ref50, ref90, rfRef, usbRef, rfSyn, usbSyn, goodBoard }) {
+function renderImpedanceRequirementsTable({
+  packJson,
+  st,
+  ref50,
+  ref90,
+  rfRef,
+  usbRef,
+  rfSyn,
+  usbSyn,
+  goodBoard,
+  constraints,
+}) {
   const usbGoodW = goodBoard.traces?.find(t => t.net === 'USB_DP')?.widthMm;
   const rfGoodW = goodBoard.traces?.find(t => t.net === 'RF_50')?.widthMm;
+  const rfRule = constraints?.nets?.find(n => n.name === 'RF_ANT');
+  const usbRule = constraints?.nets?.find(n => n.name === 'USB_FS');
+  const rfTol = rfRule?.tolerancePct ?? 10;
+  const usbTol = usbRule?.tolerancePct ?? 10;
+  const rfTarget = rfRule?.targetOhm ?? 50;
+  const usbTarget = usbRule?.targetOhm ?? 90;
+  const rfLo = Number((rfTarget * (1 - rfTol / 100)).toFixed(1));
+  const rfHi = Number((rfTarget * (1 + rfTol / 100)).toFixed(1));
+  const usbLo = Number((usbTarget * (1 - usbTol / 100)).toFixed(1));
+  const usbHi = Number((usbTarget * (1 + usbTol / 100)).toFixed(1));
+  const stitchMm = constraints?.maxStitchViaDistanceMm ?? '?';
+  const stitchLocked = constraints?.stitchViaThresholdLocked === true;
+  const ko = constraints?.antennaKeepouts?.[0];
+  const koDesc = ko ? `\`${ko.name}\` \`[${ko.minX}..${ko.maxX}, ${ko.minY}..${ko.maxY}] mm\`` : 'missing';
   const lines = [
     '# Case 6 Controlled-Impedance Requirements Table',
     '',
@@ -58,16 +83,16 @@ function renderImpedanceRequirementsTable({ packJson, st, ref50, ref90, rfRef, u
     '',
     '## Impedance Targets & 2D FVM (`signoff`) Synthesis',
     '',
-    '| Net / Pair | Topology | Target (±10%) | Spacing | JLCPCB Ref W → 2D FVM | 2D FVM Synth W → Z | Board Baseline W | Provenance |',
+    '| Net / Pair | Topology | Target (Tolerance) | Spacing | JLCPCB Ref W → 2D FVM | 2D FVM Synth W → Z | Board Baseline W | Provenance |',
     '| --- | --- | --- | --- | --- | --- | --- | --- |',
-    `| \`RF_ANT\` (\`RF_50\`) | \`microstrip\` | 50 Ω (45–55 Ω) | — | ${ref50 ? `${ref50.widthMm} mm (${ref50.widthMil} mil) → ${rfRef?.z0Ohm ?? '?'} Ω` : 'missing'} | ${rfSyn ? `${rfSyn.widthMm} mm (${rfSyn.widthMil} mil) → ${rfSyn.z0Ohm} Ω` : 'missing'} | ${rfGoodW ?? '?'} mm | ESP32-S3 HDG / \`tool\` |`,
-    `| \`USB_FS\` (\`USB_DP\`/\`USB_DM\`) | \`diff_microstrip\` | 90 Ω (81–99 Ω) | ${ref90?.spacingMm ?? '?'} mm (${ref90?.spacingMil ?? '?'} mil) | ${ref90 ? `${ref90.widthMm} mm (${ref90.widthMil} mil) → ${usbRef?.zDiffOhm ?? '?'} Ω` : 'missing'} | ${usbSyn ? `${usbSyn.widthMm} mm (${usbSyn.widthMil} mil) → ${usbSyn.zDiffOhm} Ω` : 'missing'} | ${usbGoodW ?? '?'} mm | USB 2.0 §7.1.1.3 / \`tool\` |`,
+    `| \`RF_ANT\` (\`RF_50\`) | \`microstrip\` | ${rfTarget} Ω ±${rfTol}% (${rfLo}–${rfHi} Ω) | — | ${ref50 ? `${ref50.widthMm} mm (${ref50.widthMil} mil) → ${rfRef?.z0Ohm ?? '?'} Ω` : 'missing'} | ${rfSyn ? `${rfSyn.widthMm} mm (${rfSyn.widthMil} mil) → ${rfSyn.z0Ohm} Ω` : 'missing'} | ${rfGoodW ?? '?'} mm | ESP32-S3 HDG / \`tool\` |`,
+    `| \`USB_FS\` (\`USB_DP\`/\`USB_DM\`) | \`diff_microstrip\` | ${usbTarget} Ω ±${usbTol}% (${usbLo}–${usbHi} Ω) | ${ref90?.spacingMm ?? '?'} mm (${ref90?.spacingMil ?? '?'} mil) | ${ref90 ? `${ref90.widthMm} mm (${ref90.widthMil} mil) → ${usbRef?.zDiffOhm ?? '?'} Ω` : 'missing'} | ${usbSyn ? `${usbSyn.widthMm} mm (${usbSyn.widthMil} mil) → ${usbSyn.zDiffOhm} Ω` : 'missing'} | ${usbGoodW ?? '?'} mm | USB 2.0 §7.1.1.3 / \`tool\` |`,
     '',
     '## Multilayer Return-Path, Keepout & Fab Calibration Policy',
     '',
     '- **Reference Plane Continuity (`SI-000` / `SI-001`, `P0`)**: High-speed traces stay on outer signal layers (`L1`/`L4`) over unbroken `L2`/`L3` GND planes.',
-    '- **Layer-Transition Stitching GND Via (`SI-002`, `P1` advisory)**: `1.5 mm` limit is explicitly marked `thresholdStatus: "provisional"` / `thresholdEvidenceSource: "unverified"` (not a `P0` release gate until backed by an approved spec or user lock).',
-    '- **Antenna Keepout (`SI-003`, `P0`)**: `ESP32S3_ANT` `[40..55, 0..18] mm` must remain copper-free across `L1–L4` (ESP32-S3 HDG).',
+    `- **Layer-Transition Stitching GND Via (\`SI-002\`, \`${stitchLocked ? 'P0' : 'P1'}\` ${stitchLocked ? 'locked' : 'advisory'})**: \`${stitchMm} mm\` limit is explicitly marked \`thresholdStatus: "${stitchLocked ? 'locked' : 'provisional'}"\` / \`thresholdEvidenceSource: "${stitchLocked ? 'user' : 'unverified'}"\` (${stitchLocked ? 'user-locked gate' : 'not a `P0` release gate until backed by an approved spec or user lock'}).`,
+    `- **Antenna Keepout (\`SI-003\`, \`P0\`)**: ${koDesc} must remain copper-free across \`L1–L4\` (ESP32-S3 HDG).`,
     '- **Fab TDR Coupon Backfill (`SI-005`, `unverified` offline)**: Final trace widths must be confirmed on the fab impedance sheet and calibrated via returned TDR coupon measurements (`measurement` provenance).',
     '',
   ];
@@ -160,7 +185,12 @@ export async function offline(ctx) {
   if (!rfSyn?.converged || Math.abs(rfSyn.z0Ohm - 50) > 0.5) stackupIssues.push(`synth 50Ω=${rfSyn?.z0Ohm}Ω`);
   if (!usbSyn?.converged || Math.abs(usbSyn.zDiffOhm - 90) > 0.5) stackupIssues.push(`synth 90Ω=${usbSyn?.zDiffOhm}Ω`);
 
-  // Verify every board fixture locks the exact same stackupId, and board_good widths match imp_solve synthesis.
+  // Verify constraints do not hardcode widthMm (SI-004 must evaluate real pcbGeometry trace widths),
+  // every board fixture locks the exact same stackupId, and board_good widths match imp_solve synthesis.
+  const constraints = ctx.readFixtureJson('fixtures/constraints.json');
+  if (!Array.isArray(constraints.nets) || constraints.nets.some(n => n.widthMm != null)) {
+    stackupIssues.push('constraints.nets must not hardcode widthMm');
+  }
   const boardFixtures = Object.fromEntries(BOARD_FIXTURES.map(name => [name, ctx.readFixtureJson(`fixtures/${name}`)]));
   for (const [name, board] of Object.entries(boardFixtures)) {
     if (board.stackupId !== STACKUP_ID) stackupIssues.push(`${name} stackupId=${board.stackupId}`);
@@ -192,7 +222,7 @@ export async function offline(ctx) {
   });
   const tableEv = ctx.writeEvidence(
     'impedance-requirements-table.md',
-    renderImpedanceRequirementsTable({ packJson, st, ref50, ref90, rfRef, usbRef, rfSyn, usbSyn, goodBoard }),
+    renderImpedanceRequirementsTable({ packJson, st, ref50, ref90, rfRef, usbRef, rfSyn, usbSyn, goodBoard, constraints }),
   );
 
   const checks = [
