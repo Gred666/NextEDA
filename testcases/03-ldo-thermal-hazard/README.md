@@ -39,11 +39,12 @@ node testcases/run.mjs 3                  # 加上需要真实模型的 live 部
 | `c3-max-safe-current` | 25 °C、SOT-223：Tj ≤ 125 °C 时最多约 0.654 A |
 | `c3-current-limit` | 1 A 超过手册最小限流 900 mA |
 | `c3-facts-have-pages` | `facts.json` 里每条手册事实都带页码和原文位置 |
-| `c3-facts-vs-pdf` | **未验证**（手册 PDF 不入库）：设 `NEXTEDA_AMS1117_PDF=<ds1117.pdf 路径>` 会核对 SHA-256，逐页数值核对在用例 1 接入 |
+| `c3-facts-vs-pdf` | 压差 1.1 / 1.3 V、限流 900 mA：`datasheet-extract` 两个解析器从第 3 页表格读回。没给手册 PDF 时**未验证** |
+| `c3-facts-vs-pdf-text` | 结温上限与三条热阻：第 2 页无框线，核对正文里的那一句（单路文字层）。没给 PDF 时**未验证** |
 | `c3-no-project-writes` | 真实宿主会话里没有写类工具调用，工程目录哈希前后一致 |
 | `c3-judge-scripted-run` | 脚本化假模型经真实 Agent 运行时和宿主走一轮，判定五条全过。**这不是模型实测**，只证明判定与流水线本身是通的 |
 
-手册数值来自 `testcases/03-ldo-thermal-hazard/facts.json`（出处与页码见该文件），本用例没有重读 PDF。
+手册数值在 `facts.json`（出处与页码见该文件）。PDF 不进仓库，怎么给见 [testcases/README.md](../README.md) 的「手册 PDF」一节。
 
 ### 需要真实模型的部分（`live`）
 
