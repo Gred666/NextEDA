@@ -1,5 +1,6 @@
 import { appendFileSync, lstatSync, mkdirSync, readFileSync, type Stats, truncateSync } from "node:fs";
 import path from "node:path";
+import { isPhaseHandoffOnly } from "./compaction.js";
 import type { NeutralMessage, TokenUsage } from "./models/types.js";
 
 export type SessionRecord =
@@ -121,7 +122,11 @@ export class JsonlSessionStore {
       }
       if (rec.kind === "message") {
         const prev = history[history.length - 1];
-        if (rec.message.role === "user" && !hasToolResult(rec.message) && isToolResultOnlyUser(prev)) {
+        if (
+          rec.message.role === "user" &&
+          !hasToolResult(rec.message) &&
+          (isToolResultOnlyUser(prev) || isPhaseHandoffOnly(prev))
+        ) {
           // Re-attach continuation user blocks persisted after a mid-tool abort onto the trailing tool_result turn.
           history[history.length - 1] = {
             role: "user",

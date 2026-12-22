@@ -1,5 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { type CompactionOptions, compactHistory } from "./compaction.js";
+import {
+  type CompactionOptions,
+  compactHistory,
+  estimateContextTokens,
+  isPhaseHandoffOnly,
+  phaseHandoff,
+} from "./compaction.js";
 import { execProjectCommand } from "./exec.js";
 import type { HostMcpGateway } from "./mcp-client.js";
 import type { ModelTransport } from "./models/client.js";
@@ -38,6 +44,14 @@ export type AgentEvent =
   | { type: "pinned_contract_updated"; role: string; fingerprint: string; files: string[] }
   | { type: "doom_loop_tripped"; role: string; toolName: string; repeats: number; reason: string }
   | { type: "turn_aborted"; role: string; step: number }
+  | {
+      type: "phase_handoff";
+      role: string;
+      phase: string;
+      foldedMessages: number;
+      beforeTokens: number;
+      afterTokens: number;
+    }
   | {
       type: "context_compacted";
       role: string;
@@ -169,6 +183,7 @@ export class LeadEngineerAgent {
   private readonly onEvent?: (event: AgentEvent) => void;
   private readonly history: NeutralMessage[] = [];
   private totalUsage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
+  private turnRunning = false;
 
   constructor(options: LeadAgentOptions) {
     this.projectRoot = options.projectRoot;
@@ -257,10 +272,52 @@ export class LeadEngineerAgent {
     return loaded.recordCount;
   }
 
+  /**
+   * Close a hardware phase at a milestone (requirements frozen, schematic, layout, routing and DRC,
+   * release review): the history so far becomes one handoff note with the phase's name and `summary`,
+   * and the next turn starts from that note alone. The pinned design contract stays in the system prompt.
+   * The note is saved to the session like a fold. Not allowed while a turn is running.
+   */
+  handoffPhase(
+    phase: string,
+    summary: string,
+  ): { foldedMessages: number; beforeTokens: number; afterTokens: number } {
+    if (this.turnRunning) throw new Error("handoffPhase cannot run while a turn is running");
+    if (phase.trim().length === 0) throw new Error("handoffPhase needs a phase name");
+    const beforeTokens = estimateContextTokens("", [], this.history);
+    const handoff = phaseHandoff(this.history, phase, summary);
+    this.history.length = 0;
+    this.history.push(...handoff.history);
+    const afterTokens = estimateContextTokens("", [], this.history);
+    this.persistCompaction(beforeTokens, afterTokens);
+    this.onEvent?.({
+      type: "phase_handoff",
+      role: this.profile.name,
+      phase,
+      foldedMessages: handoff.foldedMessages,
+      beforeTokens,
+      afterTokens,
+    });
+    return { foldedMessages: handoff.foldedMessages, beforeTokens, afterTokens };
+  }
+
   async runTurn(
     userText: string,
     images: ImageBlock[] = [],
     options: RunTurnOptions = {},
+  ): Promise<AssistantMessage> {
+    this.turnRunning = true;
+    try {
+      return await this.runTurnSteps(userText, images, options);
+    } finally {
+      this.turnRunning = false;
+    }
+  }
+
+  private async runTurnSteps(
+    userText: string,
+    images: ImageBlock[],
+    options: RunTurnOptions,
   ): Promise<AssistantMessage> {
     const signal = options.signal;
     if (signal?.aborted) {
@@ -276,11 +333,13 @@ export class LeadEngineerAgent {
 
     const rollbackLen = this.history.length;
     const userBlocks: UserBlock[] = [...images, { type: "text", text: userText }];
-    // If a prior turn aborted after pushing tool_result blocks, attach new user input to that trailing
-    // user turn so providers requiring strict user/assistant alternation (e.g. Anthropic) stay valid.
+    // If a prior turn aborted after pushing tool_result blocks, or a phase handoff left only its note,
+    // attach new user input to that trailing user turn so providers requiring strict user/assistant
+    // alternation (e.g. Anthropic) stay valid.
     const trailing = this.history[this.history.length - 1];
     const appendedToTrailingToolResult =
-      trailing?.role === "user" && trailing.blocks.every((b) => b.type === "tool_result");
+      (trailing?.role === "user" && trailing.blocks.every((b) => b.type === "tool_result")) ||
+      isPhaseHandoffOnly(trailing);
     const trailingPrevLen = trailing?.blocks.length ?? 0;
     if (appendedToTrailingToolResult && trailing) {
       trailing.blocks.push(...userBlocks);
