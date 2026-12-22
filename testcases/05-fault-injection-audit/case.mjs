@@ -119,20 +119,23 @@ export async function offline(ctx) {
     delete c.cc2;
   });
   checks.push(row('c5-f1-one-cc-resistor', '错误 1 变体：只删 CC2 的电阻 → 只报 CC2', 'R048 1 条，指到 CC2', found(one), onUsb(one, ['CC2']), `${REVIEW} 规则 R048`, [ctx.writeEvidence('fault1-one-review.json', one)]));
-  // The other construction in the case's list: both pins on one resistor. No rule asks for one resistor
-  // per pin today; the day one does, this turns into a pass by itself.
+  // The other construction in the case's list: both pins on one resistor. R061 (#346) reports CC1 and CC2
+  // on one net; a miss is a failure, not "not run".
   const shared = await inject('fault 1, shared resistor', c => {
     delete c.cc2;
     c.usb.pinInfoMap.B5.net = 'CC1';
   });
-  const caught = (shared.counts.P0 ?? 0) + (shared.counts.P1 ?? 0) > 0;
-  const sharedTitle = '错误 1 另一种构造：CC1、CC2 共用一颗下拉电阻 → 应拦下';
-  const sharedExpected = '指到 USB1 CC1/CC2 的 P0/P1';
-  checks.push(
-    caught
-      ? row('c5-f1-shared-cc-resistor', sharedTitle, sharedExpected, found(shared), shared.top.some(f => f.designators.includes('USB1')), REVIEW, [ctx.writeEvidence('fault1-shared-review.json', shared)])
-      : { ...unverified('c5-f1-shared-cc-resistor', sharedTitle, sharedExpected, '没有检查“每个 CC 脚各有一颗电阻”的规则：R048 只看每个脚的网络上有没有到地或到电源的电阻', `${SPEC} 清单第 1 项`), actual: `审图跑了，P0/P1 0 条：这种构造漏报`, evidence: [ctx.writeEvidence('fault1-shared-review.json', shared)] },
-  );
+  const r061 = (shared.top ?? []).filter(f => f.ruleId === 'R061');
+  const sharedRan = shared.mode === REVIEW_MODE && shared.rulesNotRun?.ruleIds.includes('R061') === false;
+  checks.push(row(
+    'c5-f1-shared-cc-resistor',
+    '错误 1 另一种构造：CC1、CC2 共用一颗下拉电阻 → 拦下',
+    'R061（P1）指到 USB1，网络 CC1',
+    `R061 ${r061.length} 条：${r061.map(f => `${f.severity} ${f.designators.join('/')} ${f.nets.join('/')}`).join('；')}（${shared.mode} 模式，本次 P0 ${shared.counts.P0 ?? 0}、P1 ${shared.counts.P1 ?? 0} 条）`,
+    sharedRan && r061.length === 1 && r061[0].severity === 'P1' && r061[0].designators.includes('USB1') && r061[0].nets.includes('CC1'),
+    `${REVIEW} 规则 R061`,
+    [ctx.writeEvidence('fault1-shared-review.json', shared)],
+  ));
 
   // ---- fault 2: decoupling capacitor far away --------------------------------------------
   checks.push(unverified('c5-f2-decoupling-distance', '错误 2：去耦电容放远 → 应有规则拦下', '某个插件输出电容焊盘到电源脚的实测距离并报错', '现有插件里没有检查去耦电容到电源脚距离的规则：审图 R008 只看有没有电容（网表，没有坐标），mfg-check 与 impedance-check 没有此规则；缺口见 #305', `${SPEC} 清单第 2 项`));
