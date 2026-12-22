@@ -172,7 +172,7 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_check_design",
-                "Run official JLCEDA ERC, DRC, and stackup checks on a host-isolated .eprj3 workcopy.",
+                "Run the official JLCEDA ERC and DRC on a host-isolated .eprj3 workcopy; returns every finding and the layer stackup in `checks`. Findings do not fail the call: the board passes only when `checks.erc` is empty and `checks.drc.state` is \"passed\". Violation positions are in mil; `position: null` means the violation is about the whole board, for example rule \"Import Changes\": the PCB does not match the schematic yet. An empty ERC does not prove every pin is connected, because the default rules do not report unconnected pins.",
                 object!({
                     "type": "object",
                     "required": ["workcopyManifest"],

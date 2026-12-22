@@ -200,6 +200,34 @@ test('render.js reports why the optional PCB PDF is missing instead of dropping 
   assert.equal(ok.pcbPdfError, null);
 });
 
+test('check.js returns board-wide violations without a position and refuses an incomplete DRC', async () => {
+  const checkFn = new AsyncFunction('eda', '__NEXTEDA_ARGS__',
+    readFileSync(join(__dirname, '../templates/v1/common.js'), 'utf8') + '\n' +
+    readFileSync(join(__dirname, '../templates/v1/check.js'), 'utf8'));
+  // Recorded from 4.1.128: a drawn schematic whose PCB has not been updated.
+  const boardWide = { ruleName: 'Import Changes', errorType: 'Netlist Error', layerIds: [], position: { x: 0, y: 0 },
+    obj1: '', obj1Type: 'Schematic Netlist', obj2Type: 'PCB Netlist', explanation: 'x', globalIndex: 'err0' };
+  const pad = { ruleName: 'Common', errorType: 'No Connection', layerIds: [1], position: { x: 87.191, y: 0 },
+    obj1: '7b0c41eb7b7f1687e7', obj1Type: 'SMD Pad', explanation: 'x', globalIndex: 'err1' };
+  const run = (violations, patch = {}) => checkFn({
+    dmt_Project: { getCurrentProjectInfo: async () => ({ uuid: 'p' }) },
+    dmt_EditorControl: { openDocument: async (doc) => 'tab-' + doc, waitForDocumentReady: async () => true },
+    sch_Document: { waitForAllDocsConsistent: async () => ({ ok: true }) },
+    sch_Drc: { check: async () => [] },
+    pcb_Layer: { getStackup: async () => ({ unit: 'mil', totalThickness: 62, layers: [{}] }) },
+    pcb_Drc: { checkDetailed: async () => ({ state: 'failed', totalCount: violations.length, failedItems: 0,
+      violations: structuredClone(violations), ...patch }) },
+  }, { target: { projectId: 'p', page: 'page-1', pcb: 'pcb-1' } });
+
+  const { drc } = await run([boardWide, pad]);
+  assert.deepEqual(drc.violations, [{ ...boardWide, position: null }, pad]);
+  await assert.rejects(run([{ ...pad, position: { x: 1 } }]), /insufficient DRC position/);
+  await assert.rejects(run([{ ...boardWide, ruleName: '' }]), /without a rule/);
+  await assert.rejects(run([pad], { totalCount: 2 }), /incomplete DRC/);
+  await assert.rejects(run([], { state: 'incomplete' }), /incomplete DRC/);
+  await assert.rejects(run([], { state: 'passed', failedItems: 1 }), /incomplete DRC/);
+});
+
 test('search.js reads its keywords from the code file and keeps the editor order', async () => {
   const searchFn = new AsyncFunction('eda', '__NEXTEDA_ARGS__',
     readFileSync(join(__dirname, '../templates/v1/search.js'), 'utf8'));
