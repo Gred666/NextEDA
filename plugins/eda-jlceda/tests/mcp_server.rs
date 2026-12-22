@@ -2402,3 +2402,95 @@ fn live_mcp_draws_testcase_1() -> Result<()> {
         Ok(None)
     })
 }
+
+/// Lay testcase 1 out in one guarded edit, then try to short it: the second edit must be taken
+/// back with every file as it was.
+#[test]
+#[ignore = "requires official desktop CLI, half-offline mode and component catalog"]
+fn live_mcp_lays_out_testcase_1() -> Result<()> {
+    let case: Value = serde_json::from_str(include_str!(
+        "../../../testcases/01-mcu-sht40-board/schematic.json"
+    ))?;
+    let layout: Value = serde_json::from_str(include_str!("fixtures/case1-layout.json"))?;
+    support::with_fixture(|cli, _| {
+        let created = cli.create()?;
+        let source = cli.deliver(created)?;
+        let workspace = tempfile::tempdir()?;
+        let root = workspace.path().canonicalize()?;
+        let copy = host_style_workcopy(&root, source.parent().context("source folder")?)?;
+        let manifest = copy.join(source.file_name().context("manifest name")?);
+        let mut client = McpClient::spawn()?;
+        client.init()?;
+        let started = std::time::Instant::now();
+        let lap = |name: &str, before: std::time::Duration| {
+            eprintln!(
+                "{name}: {:.1} s",
+                (started.elapsed() - before).as_secs_f64()
+            );
+        };
+        let with_manifest = |request: &Value| {
+            let mut request = request.clone();
+            request["workcopyManifest"] = json!(manifest);
+            request
+        };
+        tool_ok(
+            &mut client,
+            "jlceda_apply_schematic",
+            with_manifest(&case["request"]),
+        )?;
+
+        let before = started.elapsed();
+        let laid = tool_ok(&mut client, "jlceda_apply_pcb", with_manifest(&layout))?;
+        lap("lay out", before);
+        assert_eq!(laid["status"], "verified", "{laid}");
+        assert_eq!(laid["newViolations"], json!([]), "{laid}");
+        assert_eq!(laid["warnings"], json!([]), "{laid}");
+        let placed = laid["semanticDiff"]["placementsAdded"].as_array();
+        assert_eq!(placed.map(Vec::len), Some(25), "{laid}");
+
+        let before = started.elapsed();
+        let left = tool_ok(
+            &mut client,
+            "jlceda_read_ratlines",
+            with_manifest(&json!({})),
+        )?;
+        lap("ratlines", before);
+        assert_eq!(left["connections"], laid["unrouted"]["connections"]);
+        assert_eq!(left["nets"], laid["unrouted"]["nets"]);
+        assert!(
+            left["nets"]["I2C_SDA"].as_u64().is_some_and(|n| n >= 2),
+            "{left}"
+        );
+
+        // A GND track across the board on top, along with changes of every other kind.
+        let files = tree_bytes(&copy)?;
+        let short = json!({
+            "rollbackOnDrcRegression": true,
+            "remove": {"ids": [], "nets": ["GND"]},
+            "netClasses": [{"name": "SIG", "nets": ["CC1", "CC2"], "trackWidth": 8}],
+            "parts": [{"designator": "R9", "x": 900, "y": 60, "side": "bottom"}],
+            "tracks": [{"net": "GND", "layer": "TOP", "width": 10, "path": [[100, 250], [1700, 250]]}],
+            "vias": [{"net": "GND", "x": 1150, "y": 600, "hole": 12, "diameter": 24}],
+            "keepouts": [{"layer": "BOTTOM", "path": [[50, 50], [90, 50], [90, 90]], "rules": ["noWires"]}]
+        });
+        let before = started.elapsed();
+        let resp = client.request(
+            "tools/call",
+            json!({ "name": "jlceda_apply_pcb", "arguments": with_manifest(&short) }),
+        )?;
+        lap("short and roll back", before);
+        let back = &resp["result"]["structuredContent"];
+        assert_eq!(resp["result"]["isError"], true, "{resp}");
+        assert_eq!(back["status"], "rolled_back", "{back}");
+        let shorted = back["newViolations"].as_array().context("violations")?;
+        assert!(
+            shorted
+                .iter()
+                .any(|v| v["error"] == "Safe Spacing" && v["distanceMil"] == 0.0),
+            "{back}"
+        );
+        assert!(tree_bytes(&copy)? == files, "the rolled back copy differs");
+        client.shutdown()?;
+        Ok(None)
+    })
+}
