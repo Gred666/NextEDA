@@ -102,32 +102,33 @@ export function createContext({ caseId, mode, caseDir, repoRoot, outDir, hostBin
       for (const [rel, source] of Object.entries(seed)) {
         const dest = within(project, rel, 'seed path');
         fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.copyFileSync(source, dest);
+        if (typeof source === 'string') fs.copyFileSync(source, dest);
+        else fs.writeFileSync(dest, source.content);
       }
       return project;
     },
 
     /**
      * Start the real `nexteda-host mcp` on a temp project. `seed` maps project-relative paths to
-     * absolute source files; `pin` lists plugin ids whose tools get pinned through the host's own
+     * absolute source files, or `{ content }` for generated files; `pin` lists plugin ids whose tools get pinned through the host's own
      * confirmation. Returns `{ host, project }`; the session is closed by the runner.
      */
-    async startHost({ seed = {}, pin = [] } = {}) {
+    async startHost({ seed = {}, pin = [], pluginsDir = path.join(repoRoot, 'plugins') } = {}) {
       const project = ctx.seedProject(seed);
       const host = await HostSession.start({
         hostBin,
         project,
-        pluginsDir: path.join(repoRoot, 'plugins'),
+        pluginsDir,
         env,
       });
       sessions.push(host);
       for (const id of pin) {
-        if (!plugins.has(id)) throw new Error(`unknown plugin ${id}`);
+        if (pluginsDir === path.join(repoRoot, 'plugins') && !plugins.has(id)) throw new Error(`unknown plugin ${id}`);
         const pinned = await host.pin(id);
         if (!['pinned', 'verified'].includes(pinned?.status)) {
           throw new Error(`plugin ${id} was not pinned: ${JSON.stringify(pinned)}`);
         }
-        usedPlugins.add(id);
+        if (plugins.has(id)) usedPlugins.add(id);
       }
       return { host, project };
     },
