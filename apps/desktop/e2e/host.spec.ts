@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -370,6 +379,119 @@ test("技能包目录进了系统提示词前缀，主程真读了一份包文�
   expect(calls).toHaveLength(1);
   expect(JSON.stringify(calls[0]?.arguments)).toContain("03-i2c-and-sensors.md");
   expect(session).toContain("SHT40"); // 工具结果是宿主校验过的包文件原文
+  await app.close();
+});
+
+/**
+ * 假的嘉立创插件（`nexteda.eda-jlceda`，e2e/fixtures/fake-eda-probe）：`jlceda_probe` 的结果由 mode.json 决定。
+ * 宿主只在自己所在目录找 node，开发用 NEXTEDA_NODE / NEXTEDA_ALLOW_NODE_NETWORK 两个开关；Worker 起宿主时不带这些环境变量，
+ * 所以包一层启动脚本把它们设上再起真宿主。
+ */
+function fakeEda(root: string): {
+  pluginsDir: string;
+  hostBin: string;
+  setMode: (m: "ok" | "missing" | "old") => void;
+} {
+  const pluginsDir = join(root, "plugins");
+  const dir = join(pluginsDir, "nexteda.eda-jlceda");
+  mkdirSync(dir, { recursive: true });
+  copyFileSync(join(__dirname, "fixtures", "fake-eda-probe", "probe.mjs"), join(dir, "probe.mjs"));
+  const setMode = (m: string) => writeFileSync(join(dir, "mode.json"), JSON.stringify({ mode: m }));
+  setMode("ok");
+  const file = createHash("sha256")
+    .update(readFileSync(join(dir, "probe.mjs")))
+    .digest("hex");
+  const contentSha256 = createHash("sha256").update(`probe.mjs\0${file}\n`).digest("hex");
+  writeFileSync(
+    join(dir, "nexteda-plugin.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      id: "nexteda.eda-jlceda",
+      name: "假嘉立创（e2e）",
+      version: "0.0.0",
+      kind: "process",
+      license: "Apache-2.0",
+      entry: "probe.mjs",
+      contentSha256,
+      files: ["probe.mjs"],
+      permissions: { filesystem: "none", output: "run-dir", network: "none", externalBinary: ["node"] },
+      signature: { publisher: "test", status: "unsigned" },
+    }),
+  );
+  const win = process.platform === "win32";
+  const hostBin = join(root, win ? "host.cmd" : "host.sh");
+  writeFileSync(
+    hostBin,
+    win
+      ? `@echo off\r\nset NEXTEDA_NODE=${process.execPath}\r\nset NEXTEDA_ALLOW_NODE_NETWORK=1\r\n"${HOST_BIN}" %*\r\n`
+      : `#!/bin/sh\nexport NEXTEDA_NODE='${process.execPath}' NEXTEDA_ALLOW_NODE_NETWORK=1\nexec '${HOST_BIN}' "$@"\n`,
+  );
+  chmodSync(hostBin, 0o755);
+  return { pluginsDir, hostBin, setMode };
+}
+
+const guide = (page: Page) => page.getByRole("region", { name: "开始之前" });
+
+test("第一次打开：没填密钥、没开项目，各有一句话和能点的下一步；关于里说明第三方许可声明在开发环境没有", async () => {
+  const { app, page } = await launch({ ANTHROPIC_API_KEY: "" });
+  await expect(guide(page)).toBeVisible();
+  await expect(guide(page)).toContainText("还没有 Anthropic（Claude） 的密钥");
+  await expect(guide(page)).toContainText("还没有打开项目");
+  await expect(guide(page)).toContainText("打开项目后，这里会检查你装没装嘉立创EDA 专业版");
+  await shot(page, "guide-first-run");
+
+  await guide(page).getByRole("button", { name: "填写密钥" }).click();
+  const dlg = page.getByRole("dialog");
+  await expect(dlg).toBeVisible();
+  await dlg.getByRole("button", { name: "查看第三方许可声明" }).click();
+  await expect(dlg).toContainText("开发环境里没有这份文件");
+  await shot(page, "guide-about");
+  await dlg.getByRole("button", { name: "取消" }).click();
+
+  await andWaitForRestart(app, page, () =>
+    guide(page).getByRole("button", { name: "选择工程文件夹" }).click(),
+  );
+  await expect(guide(page)).not.toContainText("还没有打开项目");
+  await expect(guide(page)).toContainText("项目已打开");
+  await app.close();
+});
+
+test("嘉立创专业版：要授权 → 授权卡 → 没装 / 版本不认识 / 就绪，每种说一句话；就绪后指引消失", async () => {
+  const { pluginsDir, hostBin, setMode } = fakeEda(userData);
+  setMode("missing");
+  const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
+  await expect(guide(page)).toContainText("还没有打开项目"); // 有密钥：密钥那一步已打勾，只差项目
+  await expect(guide(page)).toContainText("已有 Anthropic");
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+
+  await expect(guide(page)).toContainText("授权要先信任这个项目");
+  await shot(page, "guide-eda-readonly");
+  await guide(page).getByRole("button", { name: "先信任项目" }).click();
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("dialog").getByRole("button", { name: "信任" }).click(),
+  );
+
+  await expect(guide(page)).toContainText("嘉立创插件还没有经你授权");
+  await shot(page, "guide-eda-authorize");
+  await guide(page).getByRole("button", { name: "授权嘉立创插件" }).click();
+  await expect(guide(page)).toContainText("授权卡已经发到右边的对话里");
+  const card = log(page).getByRole("region").first();
+  await expect(card).toBeVisible();
+  await card.getByRole("button", { name: "同意" }).click();
+
+  await expect(guide(page)).toContainText("没找到嘉立创EDA 专业版");
+  await expect(guide(page).getByRole("button", { name: "下载嘉立创EDA" })).toBeVisible();
+  await shot(page, "guide-eda-missing");
+
+  setMode("old");
+  await guide(page).getByRole("button", { name: "重新检查" }).click();
+  await expect(guide(page)).toContainText("4.1.99.abcd");
+  await expect(guide(page)).toContainText("还没有验证过");
+  await shot(page, "guide-eda-unsupported");
+
+  setMode("ok");
+  await guide(page).getByRole("button", { name: "重新检查" }).click();
+  await expect(guide(page)).toHaveCount(0);
   await app.close();
 });
 
