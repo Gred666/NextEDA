@@ -1996,7 +1996,7 @@ fn live_mcp_draws_testcase_1() -> Result<()> {
         let mut client = McpClient::spawn()?;
         client.init()?;
         let started = std::time::Instant::now();
-        let mut timed = |client: &mut McpClient, name: &str, arguments: Value| {
+        let timed = |client: &mut McpClient, name: &str, arguments: Value| {
             let before = started.elapsed();
             let result = tool_ok(client, name, arguments);
             eprintln!(
