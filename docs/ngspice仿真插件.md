@@ -173,6 +173,6 @@
 
 ## 7. 未验证项
 
-- **宿主代理端到端（`nexteda-host` → `nexteda-ngspice.exe` → `ngspice_con.exe` 嵌套 Job Object 回收）**：本 PR 已完成 `nexteda-ngspice` 独立跨进程 MCP stdio 与 `ngspice_con.exe` 超时强杀/目录解锁实测；经 `nexteda-host` 代理钉住并跨两级子进程回收与 `nexteda://run/...` 读取的联调留待后续全栈联调验证，当前标记为 `未验证`。
+- **宿主代理端到端（`nexteda-host` → `nexteda-ngspice.exe` → `ngspice_con.exe` 嵌套 Job Object 回收）**：#294 已完成 `nexteda-ngspice` 独立跨进程 MCP stdio 与 `ngspice_con.exe` 超时强杀/目录解锁实测；经 `nexteda-host` 代理钉住并跨两级子进程回收与 `nexteda://run/...` 读取的联调留待后续全栈联调验证，当前标记为 `未验证`。
 - **真实用户本地未加密原厂 Buck SPICE 模型（`set ngbehavior=psa`）**：因 TI `TPS563201` 官方模型加密且不可再分发，本次实测使用的是原创 Apache-2.0 行为模型，未加密原厂复杂 `.subckt` 在 `ngspice-47` 下的收敛表现标记为 `未验证`。
 - **macOS 下的 `ngspice` 发现与进程组回收**：本机实测 Windows 11 x64，CI 覆盖 Ubuntu 与 Windows，macOS 标记为 `未验证`。
