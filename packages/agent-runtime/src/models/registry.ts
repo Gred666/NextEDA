@@ -184,6 +184,12 @@ export class ProviderRegistry {
     return [];
   }
 
+  /** The registered context window of a model in tokens, or undefined when none is known. */
+  contextWindow(providerId: string, model: string): number | undefined {
+    const raw = this.providers.get(providerId)?.contextWindows?.[model];
+    return typeof raw === "number" && Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : undefined;
+  }
+
   /**
    * Query an OpenAI-compatible gateway's `GET {baseUrl}/models` endpoint to dynamically list models.
    */
@@ -242,6 +248,7 @@ function cloneProvider(config: ProviderConfig): ProviderConfig {
     apiKeys: config.apiKeys ? [...config.apiKeys] : undefined,
     headers: config.headers ? { ...config.headers } : undefined,
     models: config.models ? [...config.models] : undefined,
+    contextWindows: config.contextWindows ? { ...config.contextWindows } : undefined,
     compat: config.compat
       ? {
           ...config.compat,

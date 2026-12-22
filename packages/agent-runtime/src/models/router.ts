@@ -172,6 +172,21 @@ export class ModelRouter implements ModelTransport {
     return this.executeWithFailover(role, turnInput, primary);
   }
 
+  /**
+   * The context window to fold a role's history by: the smallest registered window among the role's
+   * model and the fallbacks it may fail over to, so a turn fits whichever answers. Undefined when none
+   * of them has a window registered.
+   */
+  contextWindowFor(role: AgentRole, explicitModel?: string): number | undefined {
+    const primary = this.resolveRoleTarget(role, 0, explicitModel);
+    let smallest: number | undefined;
+    for (const target of [primary, ...(this.routing.fallbacks ?? [])]) {
+      const window = this.registry.contextWindow(target.provider, target.model);
+      if (window !== undefined && (smallest === undefined || window < smallest)) smallest = window;
+    }
+    return smallest;
+  }
+
   /** Look up configured fallback model id for a provider after failover attribution. */
   resolveFallbackModel(provider: string): string | undefined {
     return this.routing.fallbacks?.find((fb) => fb.provider === provider)?.model;

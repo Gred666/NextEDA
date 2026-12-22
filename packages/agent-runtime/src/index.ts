@@ -19,6 +19,7 @@ export {
   estimateContextTokens,
   HANDOFF_MARKER,
   measureContextTokens,
+  resolveWaterMarks,
 } from "./compaction.js";
 export {
   type ExecCommandOptions,

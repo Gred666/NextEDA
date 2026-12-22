@@ -311,7 +311,12 @@ export class LeadEngineerAgent {
 
       // Compute compaction on a candidate view first so step-0 failure rolls back cleanly without corrupting history or JSONL.
       const pendingCompaction = this.compaction
-        ? compactHistory(system, this.history, this.compaction, tools)
+        ? compactHistory(
+            system,
+            this.history,
+            withContextWindow(this.compaction, this.router, this.profile.name, this.profile.model),
+            tools,
+          )
         : null;
       const requestHistory = pendingCompaction?.compacted ? pendingCompaction.history : [...this.history];
 
@@ -729,7 +734,17 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
     const folded =
       options.compaction === false
         ? null
-        : compactHistory(systemPrompt, history, options.compaction ?? {}, allowedTools);
+        : compactHistory(
+            systemPrompt,
+            history,
+            withContextWindow(
+              options.compaction ?? {},
+              options.router,
+              options.profile.name,
+              options.profile.model,
+            ),
+            allowedTools,
+          );
     if (folded?.compacted) {
       history.length = 0;
       history.push(...folded.history);
@@ -1191,4 +1206,16 @@ function extractText(msg: AssistantMessage): string {
     .filter((b) => b.type === "text")
     .map((b) => b.text)
     .join("\n");
+}
+
+/** Folding options with the routed model's context window filled in, unless the caller gave one. */
+function withContextWindow(
+  options: CompactionOptions,
+  router: ModelRouter | undefined,
+  role: string,
+  explicitModel: string | undefined,
+): CompactionOptions {
+  if (options.contextWindowTokens !== undefined || !router) return options;
+  const window = router.contextWindowFor(role, explicitModel);
+  return window === undefined ? options : { ...options, contextWindowTokens: window };
 }
