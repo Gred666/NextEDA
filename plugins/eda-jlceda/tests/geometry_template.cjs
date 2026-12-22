@@ -28,20 +28,20 @@ function fixture() {
         Pad:['ELLIPSE',50,50], Hole:['ROUND',30], HoleOffsetX:undefined, HoleOffsetY:undefined, Metallization:false}),
     ],
     PrimitiveLine:[
-      shape({Net:'SDA', Layer:15, LineWidth:6, StartX:0, StartY:1, EndX:2, EndY:3}),
+      shape({PrimitiveId:'l', Net:'SDA', Layer:15, LineWidth:6, StartX:0, StartY:1, EndX:2, EndY:3}),
       shape({Net:'', Layer:3, LineWidth:6, StartX:0, StartY:1, EndX:2, EndY:3}),
     ],
-    PrimitiveArc:[shape({Net:'', Layer:11, LineWidth:10, StartX:0, StartY:0, EndX:5, EndY:5, ArcAngle:-90})],
-    PrimitivePolyline:[shape({Net:null, Layer:11, LineWidth:10, Polygon:polygon(['R',0,0,100,50,0,0])})],
+    PrimitiveArc:[shape({PrimitiveId:'a', Net:'', Layer:11, LineWidth:10, StartX:0, StartY:0, EndX:5, EndY:5, ArcAngle:-90})],
+    PrimitivePolyline:[shape({PrimitiveId:'o', Net:null, Layer:11, LineWidth:10, Polygon:polygon(['R',0,0,100,50,0,0])})],
     PrimitiveFill:[
-      shape({Net:'GND', Layer:2, ComplexPolygon:polygon([['CIRCLE',0,0,5],['CIRCLE',0,0,2]])}),
+      shape({PrimitiveId:'f', Net:'GND', Layer:2, ComplexPolygon:polygon([['CIRCLE',0,0,5],['CIRCLE',0,0,2]])}),
       shape({Net:null, Layer:4, ComplexPolygon:polygon(['CIRCLE',0,0,5])}),
-      shape({Net:null, Layer:12, ComplexPolygon:polygon(['CIRCLE',9,9,5])}),
+      shape({PrimitiveId:'g', Net:null, Layer:12, ComplexPolygon:polygon(['CIRCLE',9,9,5])}),
     ],
     PrimitivePour:[shape({PrimitiveId:'pr', Net:'GND', Layer:2, PourName:'G', ComplexPolygon:polygon([0,0,'L',9,0,9,9,0,0])})],
     PrimitivePoured:[shape({PourPrimitiveId:'pr', Layer:2,
       PourFills:[{path:polygon([[0,0,'L',1,0,1,1,0,0]]), fill:true, lineWidth:0}]})],
-    PrimitiveRegion:[shape({Layer:1, RuleType:[5], RegionName:'', ComplexPolygon:polygon(['CIRCLE',1,1,1])})],
+    PrimitiveRegion:[shape({PrimitiveId:'k', Layer:1, RuleType:[5], RegionName:'', ComplexPolygon:polygon(['CIRCLE',1,1,1])})],
     PrimitiveVia:[
       shape({PrimitiveId:'v', Net:'GND', X:5, Y:6, HoleDiameter:12, Diameter:24, ViaType:2}),
       shape({PrimitiveId:'w', Net:'', X:7, Y:6, HoleDiameter:12, Diameter:24, ViaType:1}),
@@ -80,13 +80,13 @@ test('geometry.js returns the native shapes the Rust side converts, and nothing 
   assert.deepEqual(geometry.components.J1, {id:'j1', footprint:'F-usb', footprintId:'usb'});
   assert.deepEqual(geometry.pads.map(p => [p.id, p.ref, p.net, p.hole, p.offsetX, p.plated]),
     [['j1e1','J1','GND',null,0,true], ['free',null,null,['ROUND',30],0,false]]);
-  assert.deepEqual(geometry.tracks.map(t => [t.layer, t.net, t.path]), [
-    [15, 'SDA', [0,1,'L',2,3]],
-    [11, null, [0,0,'ARC',-90,5,5]],
-    [11, null, ['R',0,0,100,50,0,0]]]);
-  assert.deepEqual(geometry.fills.map(f => [f.layer, f.paths.length]), [[2,2],[12,1]]);
+  assert.deepEqual(geometry.tracks.map(t => [t.kind, t.id, t.layer, t.net, t.path]), [
+    ['line', 'l', 15, 'SDA', [0,1,'L',2,3]],
+    ['arc', 'a', 11, null, [0,0,'ARC',-90,5,5]],
+    ['polyline', 'o', 11, null, ['R',0,0,100,50,0,0]]]);
+  assert.deepEqual(geometry.fills.map(f => [f.id, f.layer, f.paths.length]), [['f',2,2],['g',12,1]]);
   assert.deepEqual(geometry.poured, [{pour:'pr', layer:2, fills:[{paths:[[0,0,'L',1,0,1,1,0,0]], solid:true, width:0}]}]);
-  assert.deepEqual(geometry.regions, [{layer:1, rules:[5], name:null, paths:[['CIRCLE',1,1,1]]}]);
+  assert.deepEqual(geometry.regions, [{id:'k', layer:1, rules:[5], name:null, paths:[['CIRCLE',1,1,1]]}]);
   assert.deepEqual(geometry.vias.map(v => [v.id, v.net, v.blind]), [['v','GND',false],['w',null,true]]);
   // Holes drawn in a footprint come from its source, read once per footprint.
   assert.deepEqual(geometry.footprints.usb, {fills:[[['CIRCLE',7,8,12]]], pads:[{id:'e1',x:-10,y:5},{id:'e5',x:10,y:5}]});

@@ -23,7 +23,7 @@ pub(crate) fn refused(error: anyhow::Error) -> anyhow::Error {
     error.context(AdapterError::Failed(failure))
 }
 
-fn budget(per_item: Duration, items: usize) -> Duration {
+pub(crate) fn budget(per_item: Duration, items: usize) -> Duration {
     NORMAL + per_item * u32::try_from(items).unwrap_or(u32::MAX)
 }
 

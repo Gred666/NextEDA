@@ -36,6 +36,317 @@
       }
     },
     {
+      "name": "jlceda_apply_pcb",
+      "description": "Lay out the PCB of a host-isolated .eprj3 workcopy in one edit, all or nothing. Fields, applied in this order: updateFromSchematic (bring in new parts and nets; they land outside the board, so place them in the same call), layerCount, remove, netClasses (track width and clearance rules), outline (replaces the present one), parts, keepouts, tracks, vias, pours. Everything is in mil, Y up, the same axes as `placements` of jlceda_read_board and the positions of jlceda_check_design; rotation is in degrees counter-clockwise. Layers are TOP, BOTTOM, IN1, IN2 and so on. Paths are [x, y] points joined by straight lines; areas close themselves. A net must already be in the netlist. Pours are refilled at the end. status verified: the copy was closed, reopened and read back with exactly this result and nothing else changed; that is not a passed board. Then look at `newViolations` (DRC violations this edit caused, with positions), `unrouted` (connections left) and `warnings`. With rollbackOnDrcRegression:true an edit that causes any new violation is taken back: status rolled_back, `newViolations` says what to fix, and the board is as it was. status failed or unsupported: nothing was changed, correct the request and call again. status unknown_outcome: the copy may hold part of the edit; do not call again on that copy. IDs for `remove.ids` are the `id` of each track, via, pour and keepout in pcb-geometry.json (jlceda_read_board with geometry:true) and `ids` in newViolations. Under a NextEDA host pass render:true for before/after renders in the run directory; run standalone, pass renderDir instead.",
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "keepouts": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "layer": {
+                  "description": "A copper layer, or MULTI for all layers",
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "path": {
+                  "items": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "rules": {
+                  "items": {
+                    "enum": [
+                      "noComponents",
+                      "noWires",
+                      "noFills",
+                      "noPours",
+                      "noInnerPlanes"
+                    ],
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "layer",
+                "path",
+                "rules"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "layerCount": {
+            "maximum": 32,
+            "minimum": 2,
+            "multipleOf": 2,
+            "type": "integer"
+          },
+          "netClasses": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "clearance": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                "minTrackWidth": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "nets": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "trackWidth": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "name",
+                "nets"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "outline": {
+            "additionalProperties": false,
+            "description": "rect [x, y, width, height] from the lower left corner with an optional corner radius, or corner points",
+            "properties": {
+              "points": {
+                "items": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "minItems": 3,
+                "type": "array"
+              },
+              "radius": {
+                "minimum": 0,
+                "type": "number"
+              },
+              "rect": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 4,
+                "minItems": 4,
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "parts": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "designator": {
+                  "type": "string"
+                },
+                "rotation": {
+                  "type": "number"
+                },
+                "side": {
+                  "enum": [
+                    "top",
+                    "bottom"
+                  ],
+                  "type": "string"
+                },
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "designator",
+                "x",
+                "y"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "pours": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "layer": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "net": {
+                  "type": "string"
+                },
+                "path": {
+                  "items": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  "minItems": 3,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "net",
+                "layer",
+                "path"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "remove": {
+            "additionalProperties": false,
+            "description": "nets: every track and via on these nets. ids: single tracks, vias, pours, fills or keepouts",
+            "properties": {
+              "ids": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "nets": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "render": {
+            "type": "boolean"
+          },
+          "renderDir": {
+            "type": "string"
+          },
+          "rollbackOnDrcRegression": {
+            "type": "boolean"
+          },
+          "tracks": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "layer": {
+                  "type": "string"
+                },
+                "net": {
+                  "type": "string"
+                },
+                "path": {
+                  "items": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "net",
+                "layer",
+                "width",
+                "path"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "updateFromSchematic": {
+            "type": "boolean"
+          },
+          "vias": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "diameter": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                "hole": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                "net": {
+                  "type": "string"
+                },
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "net",
+                "x",
+                "y",
+                "hole",
+                "diameter"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "workcopyManifest": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workcopyManifest"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "name": "jlceda_apply_schematic",
       "description": "Draw on one schematic page of a host-isolated .eprj3 workcopy in one edit: place library parts by LCSC number at coordinates, put pins on nets, draw wires, mark unused pins no-connect, set part properties. Use it for any real schematic, after jlceda_search_parts for the LCSC numbers and jlceda_plan_schematic for the layout (coordinates are explained there). A pin is \"U1.3\" or \"U1.VDD\": a pin number wins over a name, and a name takes every pin with that name. `nets` gives each pin a short wire carrying the net name (as: label) or a power/ground symbol; pins with the same net name are connected wherever they are. `wires` draws visible wires through pins and [x, y] points, adding corners where needed. Net names have no spaces or lower-case letters. status verified: the copy was closed, reopened and read back with exactly the requested parts, nets, no-connects and properties, and nothing else changed. status failed or unsupported: nothing was written, correct the request and call again. status unknown_outcome: the copy may hold part of the drawing and `detail` lists the differences; do not call again on that copy. Check `openEnds` for unconnected pins and nets with a single pin, because the official check does not report them. The PCB is not updated. Under a NextEDA host pass render:true for before/after renders in the run directory; run standalone, pass renderDir instead.",
       "annotations": {
@@ -475,6 +786,33 @@
             "type": "boolean"
           },
           "outputDir": {
+            "type": "string"
+          },
+          "workcopyManifest": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workcopyManifest"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "jlceda_read_ratlines",
+      "description": "List the connections the netlist asks for and no copper makes yet on the PCB of a host-isolated .eprj3 workcopy. Use it while routing, to see what is left, and after routing: the board is fully connected only when `connections` is 0 and the PCB matches the schematic (jlceda_check_design reports \"Import Changes\" when it does not). `nets` counts them per net. `ratlines` gives the first 200 with both ends in mil and, when an end is a part's pad, its pin like \"U1.3\"; pass `net` for one net.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "net": {
             "type": "string"
           },
           "workcopyManifest": {

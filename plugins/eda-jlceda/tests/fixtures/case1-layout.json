@@ -1,0 +1,42 @@
+{
+  "updateFromSchematic": true,
+  "rollbackOnDrcRegression": true,
+  "netClasses": [
+    {"name": "PWR", "nets": ["VBUS", "+3V3"], "minTrackWidth": 10, "trackWidth": 20, "clearance": 7}
+  ],
+  "outline": {"rect": [0, 0, 2000, 1200], "radius": 40},
+  "keepouts": [
+    {"layer": "MULTI", "path": [[1830, 200], [2000, 200], [2000, 1000], [1830, 1000]], "rules": ["noWires", "noFills", "noPours"], "name": "ANT"}
+  ],
+  "parts": [
+    {"designator": "J1", "x": 205, "y": 600, "rotation": 270},
+    {"designator": "D1", "x": 470, "y": 600, "rotation": 270},
+    {"designator": "R1", "x": 470, "y": 780, "rotation": 0},
+    {"designator": "R2", "x": 470, "y": 420, "rotation": 0},
+    {"designator": "D2", "x": 330, "y": 250, "rotation": 270},
+    {"designator": "C1", "x": 480, "y": 250, "rotation": 270},
+    {"designator": "U2", "x": 720, "y": 250, "rotation": 180},
+    {"designator": "C2", "x": 1000, "y": 300, "rotation": 270},
+    {"designator": "C3", "x": 1090, "y": 300, "rotation": 270},
+    {"designator": "R9", "x": 900, "y": 60, "rotation": 0},
+    {"designator": "LED1", "x": 1050, "y": 60, "rotation": 180},
+    {"designator": "U3", "x": 700, "y": 1080, "rotation": 180},
+    {"designator": "C7", "x": 610, "y": 1080, "rotation": 270},
+    {"designator": "R7", "x": 860, "y": 1060, "rotation": 90},
+    {"designator": "R8", "x": 930, "y": 1060, "rotation": 90},
+    {"designator": "SW1", "x": 1095, "y": 1090, "rotation": 0},
+    {"designator": "SW2", "x": 1040, "y": 800, "rotation": 0},
+    {"designator": "R4", "x": 1300, "y": 1060, "rotation": 90},
+    {"designator": "R3", "x": 1370, "y": 1080, "rotation": 90},
+    {"designator": "C6", "x": 1440, "y": 1080, "rotation": 270},
+    {"designator": "R5", "x": 1520, "y": 1080, "rotation": 90},
+    {"designator": "C5", "x": 1800, "y": 1050, "rotation": 90},
+    {"designator": "C4", "x": 1900, "y": 1070, "rotation": 90},
+    {"designator": "R6", "x": 1648, "y": 110, "rotation": 90},
+    {"designator": "U1", "x": 1530, "y": 600, "rotation": 270}
+  ],
+  "pours": [
+    {"net": "GND", "layer": "TOP", "path": [[20, 20], [1980, 20], [1980, 1180], [20, 1180]], "name": "GND_TOP"},
+    {"net": "GND", "layer": "BOTTOM", "path": [[20, 20], [1980, 20], [1980, 1180], [20, 1180]], "name": "GND_BOTTOM"}
+  ]
+}

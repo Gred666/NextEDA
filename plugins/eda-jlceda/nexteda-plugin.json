@@ -16,12 +16,15 @@
     "templates/v1/export.js",
     "templates/v1/geometry.js",
     "templates/v1/inspect.js",
+    "templates/v1/layout.js",
+    "templates/v1/layout_edit.js",
+    "templates/v1/ratlines.js",
     "templates/v1/render.js",
     "templates/v1/resolve.js",
     "templates/v1/search.js",
     "templates/v1/target.js"
   ],
-  "contentSha256": "2c593d4357168e4ea5a18e4c71d84e75cd0b742fe8e53b9f562e7dde2278b7f6",
+  "contentSha256": "c3f1cdae0ec14d398be9f0aa6dd00efc000cc2b34272a9d4490e2901cac5fa1e",
   "permissions": {
     "filesystem": "workcopy-only",
     "output": "run-dir",

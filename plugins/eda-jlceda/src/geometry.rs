@@ -18,15 +18,15 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-type Point = (f64, f64);
+pub(crate) type Point = (f64, f64);
 /// An outside contour and the voids in it.
 type Island = (Vec<Point>, Vec<Vec<Point>>);
 
-const TOP: u32 = 1;
-const BOTTOM: u32 = 2;
-const EDGE: u32 = 11;
-const MULTI: u32 = 12;
-const INNER_1: u32 = 15;
+pub(crate) const TOP: u32 = 1;
+pub(crate) const BOTTOM: u32 = 2;
+pub(crate) const EDGE: u32 = 11;
+pub(crate) const MULTI: u32 = 12;
+pub(crate) const INNER_1: u32 = 15;
 const POURED_UNIT_MIL: f64 = 10.0;
 /// Largest distance between a sampled arc and the real one.
 const ARC_ERROR_MIL: f64 = 0.4;
@@ -72,108 +72,119 @@ impl Geometry {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Raw {
-    copper: Vec<Copper>,
-    components: BTreeMap<String, Component>,
-    footprints: BTreeMap<String, Option<DrawnCuts>>,
-    pads: Vec<Pad>,
-    tracks: Vec<Track>,
-    fills: Vec<Fill>,
-    pours: Vec<Pour>,
-    poured: Vec<Poured>,
-    regions: Vec<Region>,
-    vias: Vec<Via>,
+pub(crate) struct Raw {
+    pub(crate) copper: Vec<Copper>,
+    pub(crate) components: BTreeMap<String, Component>,
+    pub(crate) footprints: BTreeMap<String, Option<DrawnCuts>>,
+    pub(crate) pads: Vec<Pad>,
+    pub(crate) tracks: Vec<Track>,
+    pub(crate) fills: Vec<Fill>,
+    pub(crate) pours: Vec<Pour>,
+    pub(crate) poured: Vec<Poured>,
+    pub(crate) regions: Vec<Region>,
+    pub(crate) vias: Vec<Via>,
 }
 #[derive(Deserialize)]
-struct Copper {
-    id: u32,
-    plane: bool,
+pub(crate) struct Copper {
+    pub(crate) id: u32,
+    pub(crate) plane: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Component {
+pub(crate) struct Component {
     id: String,
     footprint: String,
     footprint_id: String,
 }
 #[derive(Deserialize)]
-struct DrawnCuts {
+pub(crate) struct DrawnCuts {
     fills: Vec<Value>,
     pads: Vec<FootprintPad>,
 }
 #[derive(Deserialize)]
-struct FootprintPad {
+pub(crate) struct FootprintPad {
     id: String,
     x: f64,
     y: f64,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Pad {
-    id: String,
+pub(crate) struct Pad {
+    pub(crate) id: String,
     #[serde(rename = "ref")]
-    component: Option<String>,
-    number: String,
-    net: Option<String>,
-    layer: u32,
-    x: f64,
-    y: f64,
-    rotation: f64,
-    shape: Vec<Value>,
-    hole: Option<Vec<Value>>,
-    offset_x: f64,
-    offset_y: f64,
-    plated: bool,
+    pub(crate) component: Option<String>,
+    pub(crate) number: String,
+    pub(crate) net: Option<String>,
+    pub(crate) layer: u32,
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) rotation: f64,
+    pub(crate) shape: Vec<Value>,
+    pub(crate) hole: Option<Vec<Value>>,
+    pub(crate) offset_x: f64,
+    pub(crate) offset_y: f64,
+    pub(crate) plated: bool,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum TrackKind {
+    Line,
+    Arc,
+    Polyline,
 }
 #[derive(Deserialize)]
-struct Track {
-    net: Option<String>,
-    layer: u32,
-    width: f64,
-    path: Value,
+pub(crate) struct Track {
+    pub(crate) kind: TrackKind,
+    pub(crate) id: String,
+    pub(crate) net: Option<String>,
+    pub(crate) layer: u32,
+    pub(crate) width: f64,
+    pub(crate) path: Value,
 }
 #[derive(Deserialize)]
-struct Fill {
-    net: Option<String>,
-    layer: u32,
-    paths: Vec<Value>,
+pub(crate) struct Fill {
+    pub(crate) id: String,
+    pub(crate) net: Option<String>,
+    pub(crate) layer: u32,
+    pub(crate) paths: Vec<Value>,
 }
 #[derive(Deserialize)]
-struct Pour {
-    id: String,
-    net: Option<String>,
-    layer: u32,
-    name: Option<String>,
-    paths: Vec<Value>,
+pub(crate) struct Pour {
+    pub(crate) id: String,
+    pub(crate) net: Option<String>,
+    pub(crate) layer: u32,
+    pub(crate) name: Option<String>,
+    pub(crate) paths: Vec<Value>,
 }
 #[derive(Deserialize)]
-struct Poured {
-    pour: String,
-    layer: u32,
-    fills: Vec<PouredFill>,
+pub(crate) struct Poured {
+    pub(crate) pour: String,
+    pub(crate) layer: u32,
+    pub(crate) fills: Vec<PouredFill>,
 }
 #[derive(Deserialize)]
-struct PouredFill {
+pub(crate) struct PouredFill {
     paths: Vec<Value>,
     solid: bool,
     width: f64,
 }
 #[derive(Deserialize)]
-struct Region {
-    layer: u32,
-    rules: Vec<u32>,
-    name: Option<String>,
-    paths: Vec<Value>,
+pub(crate) struct Region {
+    pub(crate) id: String,
+    pub(crate) layer: u32,
+    pub(crate) rules: Vec<u32>,
+    pub(crate) name: Option<String>,
+    pub(crate) paths: Vec<Value>,
 }
 #[derive(Deserialize)]
-struct Via {
-    id: String,
-    net: Option<String>,
-    x: f64,
-    y: f64,
-    hole: f64,
-    diameter: f64,
-    blind: bool,
+pub(crate) struct Via {
+    pub(crate) id: String,
+    pub(crate) net: Option<String>,
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) hole: f64,
+    pub(crate) diameter: f64,
+    pub(crate) blind: bool,
 }
 
 impl Adapter {
@@ -225,7 +236,7 @@ fn convert(design: &Value, raw: Value) -> Result<Geometry> {
         let last = closed.then(|| (&points[points.len() - 1], &points[0]));
         for (a, b) in ends.chain(last) {
             if distance(*a, *b) > 0.0 {
-                traces.push(json!({"net":net(&track.net), "layer":layer,
+                traces.push(json!({"id":track.id, "net":net(&track.net), "layer":layer,
                     "x1Mm":mm(a.0), "y1Mm":mm(a.1), "x2Mm":mm(b.0), "y2Mm":mm(b.1),
                     "widthMm":mm(track.width)}));
             }
@@ -278,7 +289,7 @@ fn convert(design: &Value, raw: Value) -> Result<Geometry> {
         .iter()
         .map(|region| {
             Ok(
-                json!({"layer":layers.name(region.layer)?, "name":region.name,
+                json!({"id":region.id, "layer":layers.name(region.layer)?, "name":region.name,
                 "rules":region.rules.iter().map(|r| rule(*r)).collect::<Result<Vec<_>>>()?,
                 "polygons":polygons(&region.paths)?}),
             )
@@ -288,7 +299,7 @@ fn convert(design: &Value, raw: Value) -> Result<Geometry> {
         .vias
         .iter()
         .map(|v| {
-            json!({"net":net(&v.net), "xMm":mm(v.x), "yMm":mm(v.y), "holeMm":mm(v.hole),
+            json!({"id":v.id, "net":net(&v.net), "xMm":mm(v.x), "yMm":mm(v.y), "holeMm":mm(v.hole),
                 "outerDiameterMm":mm(v.diameter), "blind":v.blind})
         })
         .collect::<Vec<_>>();
@@ -333,9 +344,9 @@ fn net(name: &Option<String>) -> &str {
 }
 
 /// Copper layers by the names `impedance-check` reads; a bare editor number would mean `L<n>` there.
-struct Layers(u32);
+pub(crate) struct Layers(u32);
 impl Layers {
-    fn new(copper: &[Copper]) -> Result<Self> {
+    pub(crate) fn new(copper: &[Copper]) -> Result<Self> {
         let mut inner = vec![];
         let (mut top, mut bottom) = (0, 0);
         for layer in copper {
@@ -353,7 +364,7 @@ impl Layers {
         );
         Ok(Self(u32::try_from(inner.len())?))
     }
-    fn name(&self, id: u32) -> Result<String> {
+    pub(crate) fn name(&self, id: u32) -> Result<String> {
         Ok(match id {
             TOP => "TOP".into(),
             BOTTOM => "BOTTOM".into(),
@@ -364,23 +375,28 @@ impl Layers {
     }
 }
 
+/// What a region forbids: the editor's numbers and the names tools use.
+pub(crate) const REGION_RULES: [(u32, &str); 6] = [
+    (2, "noComponents"),
+    (5, "noWires"),
+    (6, "noFills"),
+    (7, "noPours"),
+    (8, "noInnerPlanes"),
+    (9, "ownRules"),
+];
 fn rule(id: u32) -> Result<&'static str> {
-    Ok(match id {
-        2 => "noComponents",
-        5 => "noWires",
-        6 => "noFills",
-        7 => "noPours",
-        8 => "noInnerPlanes",
-        9 => "ownRules",
-        _ => bail!("unknown region rule {id}"),
-    })
+    REGION_RULES
+        .iter()
+        .find(|(known, _)| *known == id)
+        .map(|(_, name)| *name)
+        .with_context(|| format!("unknown region rule {id}"))
 }
 
 /// Millimetres to 0.1 µm; `+ 0.0` turns -0 into 0.
 fn mm(mil: f64) -> f64 {
     (mil * 0.0254 * 1e4).round() / 1e4 + 0.0
 }
-fn distance(a: Point, b: Point) -> f64 {
+pub(crate) fn distance(a: Point, b: Point) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
 fn turn((x, y): Point, degrees: f64) -> Point {
@@ -400,7 +416,7 @@ fn points_mm(points: &[Point]) -> Value {
 }
 
 /// Points of one contour in mil, and whether it closes. A closed one does not repeat its start.
-fn outline(source: &Value, unit: f64) -> Result<(Vec<Point>, bool)> {
+pub(crate) fn outline(source: &Value, unit: f64) -> Result<(Vec<Point>, bool)> {
     let tokens = source.as_array().context("unreadable PCB outline")?;
     let numbers = |from: usize, count: usize| -> Result<Vec<f64>> {
         let part = tokens.get(from..from + count).context("cut-off outline")?;
@@ -569,17 +585,24 @@ fn islands(paths: &[Value], unit: f64) -> Result<Vec<Island>> {
 
 fn planes(raw: &Raw, layers: &Layers, incomplete: &mut Vec<Value>) -> Result<Vec<Value>> {
     let mut planes = vec![];
-    let mut add = |name: &Option<String>, layer: &str, paths: &[Value], unit: f64| -> Result<()> {
-        for (edge, voids) in islands(paths, unit)? {
-            planes.push(
-                json!({"net":net(name), "layer":layer, "polygon":points_mm(&edge),
+    let mut add =
+        |id: &str, name: &Option<String>, layer: &str, paths: &[Value], unit: f64| -> Result<()> {
+            for (edge, voids) in islands(paths, unit)? {
+                planes.push(
+                    json!({"id":id, "net":net(name), "layer":layer, "polygon":points_mm(&edge),
                 "voids":voids.iter().map(|v| json!({"polygon":points_mm(v)})).collect::<Vec<_>>()}),
-            );
-        }
-        Ok(())
-    };
+                );
+            }
+            Ok(())
+        };
     for fill in raw.fills.iter().filter(|f| f.layer != MULTI) {
-        add(&fill.net, &layers.name(fill.layer)?, &fill.paths, 1.0)?;
+        add(
+            &fill.id,
+            &fill.net,
+            &layers.name(fill.layer)?,
+            &fill.paths,
+            1.0,
+        )?;
     }
     for pour in &raw.pours {
         let layer = layers.name(pour.layer)?;
@@ -616,6 +639,7 @@ fn planes(raw: &Raw, layers: &Layers, incomplete: &mut Vec<Value>) -> Result<Vec
                     // Thermal spokes and hatching: strokes rather than areas.
                     for pair in points.windows(2) {
                         add(
+                            &pour.id,
                             &pour.net,
                             &layer,
                             &[stroke(pair[0], pair[1], fill.width * POURED_UNIT_MIL)],
@@ -625,7 +649,7 @@ fn planes(raw: &Raw, layers: &Layers, incomplete: &mut Vec<Value>) -> Result<Vec
                 }
             }
             if fill.solid {
-                add(&pour.net, &layer, &fill.paths, POURED_UNIT_MIL)?;
+                add(&pour.id, &pour.net, &layer, &fill.paths, POURED_UNIT_MIL)?;
             }
         }
     }
@@ -862,14 +886,14 @@ mod tests {
                 pad("o", "3", 12, 60.0, 1000.0, json!({"rotation":90,"hole":["ROUND",20],"offsetX":15}))
             ],
             "tracks": [
-                {"net":null,"layer":11,"width":10,"path":[0,0,"L",0,1200,2000,1200,2000,0,0,0]},
-                {"net":"LED_A","layer":1,"width":8,"path":[1500,1000,"ARC",90,1600,1100]},
-                {"net":"LED_A","layer":16,"width":8,"path":[1500,900,"L",1600,900]}
+                {"kind":"line","id":"e","net":null,"layer":11,"width":10,"path":[0,0,"L",0,1200,2000,1200,2000,0,0,0]},
+                {"kind":"arc","id":"t1","net":"LED_A","layer":1,"width":8,"path":[1500,1000,"ARC",90,1600,1100]},
+                {"kind":"line","id":"t2","net":"LED_A","layer":16,"width":8,"path":[1500,900,"L",1600,900]}
             ],
             "fills": [
-                {"net":null,"layer":12,"paths":[["R",1300,1150,200,60,0,0]]},
-                {"net":null,"layer":12,"paths":[["CIRCLE",1700,1100,30]]},
-                {"net":"GND","layer":1,"paths":[["R",1300,1000,200,60,30,10]]}
+                {"id":"f","net":null,"layer":12,"paths":[["R",1300,1150,200,60,0,0]]},
+                {"id":"f","net":null,"layer":12,"paths":[["CIRCLE",1700,1100,30]]},
+                {"id":"f","net":"GND","layer":1,"paths":[["R",1300,1000,200,60,30,10]]}
             ],
             "pours": [{"id":"p","net":"GND","layer":2,"name":"GND2","paths":[[20,20,"L",20,1180,1980,1180,1980,20,20,20]]}],
             "poured": [{"pour":"p","layer":2,"fills":[
@@ -877,7 +901,7 @@ mod tests {
                     [2.4,117.6,"L",197.6,117.6,197.6,2.4,2.4,2.4,2.4,117.6],
                     [172,100.41,"ARC",90,171.59,100,"L",171.59,20,180,20,180,100.41,172,100.41]]},
                 {"solid":false,"width":1,"paths":[[12.966,12,"L",15.566,12]]}]}],
-            "regions": [{"layer":12,"rules":[6,5,7],"name":"ANT","paths":[[1720,200,"L",1720,1000,2000,1000,2000,200,1720,200]]}],
+            "regions": [{"id":"r","layer":12,"rules":[6,5,7],"name":"ANT","paths":[[1720,200,"L",1720,1000,2000,1000,2000,200,1720,200]]}],
             "vias": [{"id":"v1","net":"GND","x":620,"y":900,"hole":12,"diameter":24,"blind":false}]
         });
         (design, raw)
@@ -1002,6 +1026,17 @@ mod tests {
         );
         assert_eq!(pcb["keepouts"][0]["layer"], "MULTI");
         assert_eq!(pcb["incomplete"], json!([]));
+        // What `jlceda_apply_pcb` can remove one by one.
+        let ids = |list: &str| -> std::collections::BTreeSet<_> {
+            let rows = pcb[list].as_array().unwrap().iter();
+            rows.map(|row| row["id"].as_str().unwrap()).collect()
+        };
+        assert_eq!(ids("traces"), ["t1", "t2"].into());
+        assert_eq!(ids("planes"), ["f", "p"].into());
+        assert_eq!(
+            (ids("vias"), ids("keepouts")),
+            (["v1"].into(), ["r"].into())
+        );
     }
 
     #[test]
@@ -1058,14 +1093,14 @@ mod tests {
 
     #[test]
     fn an_outline_of_loose_lines_is_joined_or_called_open() {
-        let line = |a: [f64; 2], b: [f64; 2]| json!({"net":null,"layer":11,"width":10,"path":[a[0],a[1],"L",b[0],b[1]]});
+        let line = |a: [f64; 2], b: [f64; 2]| json!({"kind":"line","id":"e","net":null,"layer":11,"width":10,"path":[a[0],a[1],"L",b[0],b[1]]});
         let edges = [
             line([0.0, 0.0], [100.0, 0.0]),
             line([100.0, 50.0], [0.0, 50.0]),
             line([100.0, 50.0], [100.0, 0.0]),
             line([0.0, 50.0], [0.0, 0.0]),
         ];
-        let hole = json!({"net":null,"layer":11,"width":10,"path":["CIRCLE",50,25,10]});
+        let hole = json!({"kind":"line","id":"e","net":null,"layer":11,"width":10,"path":["CIRCLE",50,25,10]});
         let (design, mut raw) = board();
         raw["fills"] = json!([]);
         raw["tracks"] = json!([hole, edges[0], edges[1], edges[2], edges[3]]);

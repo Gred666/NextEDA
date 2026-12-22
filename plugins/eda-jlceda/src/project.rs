@@ -328,6 +328,27 @@ impl Project {
     pub fn working_manifest(&self) -> &Path {
         &self.manifest
     }
+    /// Copy the working files, as checked, to a temporary directory.
+    pub(crate) fn save_files(&self) -> Result<SavedFiles> {
+        let dir = tempfile::Builder::new()
+            .prefix("nexteda-before-")
+            .tempdir()?;
+        copy_project(self.manifest.parent().unwrap(), dir.path(), &self.baseline)?;
+        Ok(SavedFiles {
+            dir,
+            hashes: self.baseline.clone(),
+        })
+    }
+
+    /// Make the working directory hold exactly `saved` again. Refuses while a session is open on
+    /// it, because the editor keeps an open project in sync with the disk both ways.
+    pub(crate) fn restore_files(&mut self, cli: &mut Adapter, saved: &SavedFiles) -> Result<()> {
+        self.check(cli, false)?;
+        restore_files(self.manifest.parent().unwrap(), saved)?;
+        self.baseline = saved.hashes.clone();
+        cli.record(json!({"event":"restored","manifest":self.manifest,"hashes":self.baseline}))
+    }
+
     pub(crate) fn check(&self, cli: &mut Adapter, check_work: bool) -> Result<()> {
         let dir = self.manifest.parent().unwrap();
         let mut dirs = vec![dir];
@@ -350,6 +371,39 @@ impl Project {
         self.baseline = inventory(self.manifest.parent().unwrap())?;
         cli.record(json!({"event":"checkpoint","manifest":self.manifest,"hashes":self.baseline}))
     }
+}
+
+/// The working files as they were before an edit, gone when dropped.
+pub(crate) struct SavedFiles {
+    dir: TempDir,
+    hashes: Hashes,
+}
+
+/// Touches only entries that differ from `saved`; `dir` is a host workcopy.
+fn restore_files(dir: &Path, saved: &SavedFiles) -> Result<()> {
+    let now = inventory(dir)?;
+    // Children sort after their directory.
+    for (rel, hash) in now.iter().rev() {
+        if saved.hashes.get(rel).map(Option::is_some) != Some(hash.is_some()) {
+            let path = dir.join(rel);
+            if hash.is_some() {
+                fs::remove_file(path)?;
+            } else {
+                fs::remove_dir(path)?;
+            }
+        }
+    }
+    for (rel, hash) in &saved.hashes {
+        if now.get(rel) == Some(hash) {
+            continue;
+        }
+        if hash.is_some() {
+            fs::copy(saved.dir.path().join(rel), dir.join(rel))?;
+        } else {
+            fs::create_dir(dir.join(rel))?;
+        }
+    }
+    check_working_inventory(dir, &saved.hashes)
 }
 
 fn check_working_inventory(dir: &Path, baseline: &Hashes) -> Result<()> {
@@ -704,6 +758,42 @@ mod tests {
         }
         let long = format!("/p/.nexteda/workcopy/{}/b.eprj3", "r".repeat(65));
         assert!(!in_host_workcopy(Path::new(&long)));
+    }
+
+    #[test]
+    fn restoring_undoes_changed_added_removed_and_swapped_entries_only() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let work = temp.path().join("work");
+        fs::create_dir_all(work.join("a/deep"))?;
+        fs::create_dir(work.join("empty"))?;
+        for name in ["board.eprj3", "same", "a/one", "a/deep/two", "swap"] {
+            fs::write(work.join(name), name)?;
+        }
+        let hashes = inventory(&work)?;
+        let dir = tempfile::tempdir()?;
+        copy_project(&work, dir.path(), &hashes)?;
+        let saved = SavedFiles { dir, hashes };
+        let untouched = fs::metadata(work.join("same"))?.modified()?;
+
+        fs::write(work.join("board.eprj3"), "changed")?;
+        fs::remove_dir_all(work.join("a"))?;
+        fs::write(work.join("a"), "now a file")?;
+        fs::remove_dir(work.join("empty"))?;
+        fs::remove_file(work.join("swap"))?;
+        fs::create_dir_all(work.join("swap/inner"))?;
+        fs::write(work.join("swap/inner/file"), "x")?;
+        fs::write(work.join("extra"), "x")?;
+
+        restore_files(&work, &saved)?;
+        assert_eq!(inventory(&work)?, saved.hashes);
+        assert_eq!(fs::read_to_string(work.join("a/deep/two"))?, "a/deep/two");
+        assert_eq!(fs::metadata(work.join("same"))?.modified()?, untouched);
+
+        // A damaged backup is never taken for the state before.
+        fs::write(work.join("same"), "changed")?;
+        fs::write(saved.dir.path().join("same"), "damaged")?;
+        assert!(restore_files(&work, &saved).is_err());
+        Ok(())
     }
 
     #[test]

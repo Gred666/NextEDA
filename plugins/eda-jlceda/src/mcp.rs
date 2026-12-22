@@ -17,8 +17,8 @@ use crate::output::Output;
 use crate::process::DriftCacheEntry;
 use crate::warm::{IDLE_ENV, Warm, parse_idle};
 use crate::{
-    Adapter, AdapterError, Capability, CapabilityState, Change, CompatibilityStatus, Observation,
-    Project, SchematicEdit,
+    Adapter, AdapterError, Capability, CapabilityState, Change, CompatibilityStatus, LayoutEdit,
+    Observation, Project, SchematicEdit,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::{EvidenceSource, RUN_DIR_META_KEY};
@@ -35,6 +35,9 @@ use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+
+/// Ratlines returned in one answer; the counts cover all of them.
+const MAX_RATLINES: usize = 200;
 
 /// What one server keeps between tool calls.
 #[derive(Default)]
@@ -283,6 +286,29 @@ impl JlcedaMcpServer {
                 "jlceda_apply_schematic",
                 "Draw on one schematic page of a host-isolated .eprj3 workcopy in one edit: place library parts by LCSC number at coordinates, put pins on nets, draw wires, mark unused pins no-connect, set part properties. Use it for any real schematic, after jlceda_search_parts for the LCSC numbers and jlceda_plan_schematic for the layout (coordinates are explained there). A pin is \"U1.3\" or \"U1.VDD\": a pin number wins over a name, and a name takes every pin with that name. `nets` gives each pin a short wire carrying the net name (as: label) or a power/ground symbol; pins with the same net name are connected wherever they are. `wires` draws visible wires through pins and [x, y] points, adding corners where needed. Net names have no spaces or lower-case letters. status verified: the copy was closed, reopened and read back with exactly the requested parts, nets, no-connects and properties, and nothing else changed. status failed or unsupported: nothing was written, correct the request and call again. status unknown_outcome: the copy may hold part of the drawing and `detail` lists the differences; do not call again on that copy. Check `openEnds` for unconnected pins and nets with a single pin, because the official check does not report them. The PCB is not updated. Under a NextEDA host pass render:true for before/after renders in the run directory; run standalone, pass renderDir instead.",
                 schematic_schema(true),
+                false,
+                true,
+            ),
+            tool_def(
+                "jlceda_read_ratlines",
+                "List the connections the netlist asks for and no copper makes yet on the PCB of a host-isolated .eprj3 workcopy. Use it while routing, to see what is left, and after routing: the board is fully connected only when `connections` is 0 and the PCB matches the schematic (jlceda_check_design reports \"Import Changes\" when it does not). `nets` counts them per net. `ratlines` gives the first 200 with both ends in mil and, when an end is a part's pad, its pin like \"U1.3\"; pass `net` for one net.",
+                object!({
+                    "type": "object",
+                    "required": ["workcopyManifest"],
+                    "properties": {
+                        "workcopyManifest": { "type": "string" },
+                        "board": { "type": "string" },
+                        "net": { "type": "string" }
+                    },
+                    "additionalProperties": false
+                }),
+                true,
+                false,
+            ),
+            tool_def(
+                "jlceda_apply_pcb",
+                "Lay out the PCB of a host-isolated .eprj3 workcopy in one edit, all or nothing. Fields, applied in this order: updateFromSchematic (bring in new parts and nets; they land outside the board, so place them in the same call), layerCount, remove, netClasses (track width and clearance rules), outline (replaces the present one), parts, keepouts, tracks, vias, pours. Everything is in mil, Y up, the same axes as `placements` of jlceda_read_board and the positions of jlceda_check_design; rotation is in degrees counter-clockwise. Layers are TOP, BOTTOM, IN1, IN2 and so on. Paths are [x, y] points joined by straight lines; areas close themselves. A net must already be in the netlist. Pours are refilled at the end. status verified: the copy was closed, reopened and read back with exactly this result and nothing else changed; that is not a passed board. Then look at `newViolations` (DRC violations this edit caused, with positions), `unrouted` (connections left) and `warnings`. With rollbackOnDrcRegression:true an edit that causes any new violation is taken back: status rolled_back, `newViolations` says what to fix, and the board is as it was. status failed or unsupported: nothing was changed, correct the request and call again. status unknown_outcome: the copy may hold part of the edit; do not call again on that copy. IDs for `remove.ids` are the `id` of each track, via, pour and keepout in pcb-geometry.json (jlceda_read_board with geometry:true) and `ids` in newViolations. Under a NextEDA host pass render:true for before/after renders in the run directory; run standalone, pass renderDir instead.",
+                layout_schema(),
                 false,
                 true,
             ),
@@ -560,7 +586,11 @@ impl JlcedaMcpServer {
                 Ok(payload)
             }
             "jlceda_plan_schematic" => {
-                let (options, edit) = schematic_args(&args, &[])?;
+                let (options, edit) = split_args::<SchematicEdit>(
+                    &args,
+                    &["board", "page"],
+                    "invalid drawing request",
+                )?;
                 let manifest = required_str(&options, "workcopyManifest")?;
                 let board = optional_str(&options, "board")?;
                 let page = optional_str(&options, "page")?;
@@ -577,7 +607,11 @@ impl JlcedaMcpServer {
                 Ok(payload)
             }
             "jlceda_apply_schematic" => {
-                let (options, edit) = schematic_args(&args, &["render", "renderDir"])?;
+                let (options, edit) = split_args::<SchematicEdit>(
+                    &args,
+                    &["board", "page", "render", "renderDir"],
+                    "invalid drawing request",
+                )?;
                 let manifest = required_str(&options, "workcopyManifest")?;
                 let board = optional_str(&options, "board")?;
                 let page = optional_str(&options, "page")?;
@@ -607,6 +641,71 @@ impl JlcedaMcpServer {
                         .unwrap_or_else(|e| json!({ "error": format!("{e:#}") })),
                 });
                 visuals.render_after(&mut cli, &updated, &mut payload);
+                Ok(payload)
+            }
+            "jlceda_read_ratlines" => {
+                reject_unknown_keys(&args, &["workcopyManifest", "board", "net"])?;
+                let manifest = required_str(&args, "workcopyManifest")?;
+                let board = optional_str(&args, "board")?;
+                let net = optional_str(&args, "net")?;
+                let mut cli = lend(exe, drift, warm, keep, closing)?;
+                cli.require(&[Capability::Ratlines])?;
+                let project = cli.open_workcopy(Path::new(manifest), board)?;
+                let mut ratlines = cli.read_ratlines(&project, net)?;
+                let summary = crate::layout::unrouted(&ratlines);
+                ratlines.truncate(MAX_RATLINES);
+                Ok(json!({
+                    "source": EvidenceSource::Tool,
+                    "build": cli.build(),
+                    "compatibility": compatibility_summary(cli.compatibility()),
+                    "board": project.board(),
+                    "connections": summary["connections"],
+                    "nets": summary["nets"],
+                    "ratlines": ratlines,
+                }))
+            }
+            "jlceda_apply_pcb" => {
+                let (options, edit) = split_args::<LayoutEdit>(
+                    &args,
+                    &["board", "rollbackOnDrcRegression", "render", "renderDir"],
+                    "invalid layout request",
+                )?;
+                let manifest = required_str(&options, "workcopyManifest")?;
+                let board = optional_str(&options, "board")?;
+                let rollback = optional_bool(&options, "rollbackOnDrcRegression")?;
+                let mut visuals = EditVisuals::resolve(&options, run_dir.as_ref())?;
+                let mut cli = lend(exe, drift, warm, keep, closing)?;
+                cli.require(&[Capability::PcbLayout])?;
+                visuals.require(&cli)?;
+                let project = cli.open_workcopy(Path::new(manifest), board)?;
+                visuals.validate(&project)?;
+                let (before, plan) = cli.plan_layout(&project, &edit)?;
+                visuals.render_before(&mut cli, &project)?;
+                let mut payload = json!({
+                    "source": EvidenceSource::Tool,
+                    "build": cli.build(),
+                    "compatibility": compatibility_summary(cli.compatibility()),
+                    "board": project.board(),
+                });
+                let done = cli.arrange(project, &before, &plan, rollback == Some(true))?;
+                payload["newViolations"] = json!(done.new_violations);
+                let Some(after) = done.after else {
+                    payload["status"] = json!("rolled_back");
+                    payload["doNotReplay"] = json!(false);
+                    payload["message"] = json!(
+                        "the edit caused new DRC violations; the copy was put back and read again as it was before this call"
+                    );
+                    return Err(ErrorPayload(payload).into());
+                };
+                payload["status"] = json!("verified");
+                payload["semanticDiff"] =
+                    json!(compute_semantic_diff(before.design(), after.design()));
+                payload["counts"] = json!({"before":before.counts(), "after":after.counts()});
+                payload["drcViolations"] =
+                    json!({"before":before.violations(), "after":after.violations()});
+                payload["unrouted"] = after.unrouted();
+                payload["warnings"] = json!(after.warnings()?);
+                visuals.render_after(&mut cli, &done.project, &mut payload);
                 Ok(payload)
             }
             "jlceda_export_manufacturing" => {
@@ -725,7 +824,22 @@ impl ServerHandler for JlcedaMcpServer {
     }
 }
 
+/// A finished call that did not do what was asked, with its own account of why.
+#[derive(Debug)]
+struct ErrorPayload(Value);
+
+impl std::fmt::Display for ErrorPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for ErrorPayload {}
+
 fn tool_error_result(err: anyhow::Error) -> CallToolResult {
+    if let Some(ErrorPayload(payload)) = err.downcast_ref() {
+        return CallToolResult::structured_error(payload.clone());
+    }
     let observation = err.downcast_ref::<Observation>().map(|obs| {
         json!({
             "digest": obs.digest(),
@@ -920,19 +1034,97 @@ fn schematic_schema(renders: bool) -> JsonObject {
     schema
 }
 
-/// Split the call's own options (`extra` and the project address) from the drawing request.
-fn schematic_args(args: &Value, extra: &[&str]) -> Result<(Value, SchematicEdit)> {
+/// Split `workcopyManifest` and the call's other `options` from the edit it asks for.
+fn split_args<T: serde::de::DeserializeOwned>(
+    args: &Value,
+    options: &[&str],
+    invalid: &'static str,
+) -> Result<(Value, T)> {
     let mut request = args
         .as_object()
         .cloned()
         .context("tool arguments must be an object")?;
-    let options: JsonObject = ["workcopyManifest", "board", "page"]
+    let options: JsonObject = ["workcopyManifest"]
         .iter()
-        .chain(extra)
+        .chain(options)
         .filter_map(|key| request.remove_entry(*key))
         .collect();
-    let edit = serde_json::from_value(Value::Object(request)).context("invalid drawing request")?;
+    let edit = serde_json::from_value(Value::Object(request)).context(invalid)?;
     Ok((Value::Object(options), edit))
+}
+
+/// Arguments of `jlceda_apply_pcb`.
+fn layout_schema() -> JsonObject {
+    let text = json!({ "type": "string" });
+    let number = json!({ "type": "number" });
+    let size = json!({ "type": "number", "exclusiveMinimum": 0 });
+    let names = json!({ "type": "array", "items": text });
+    let path = |least: u32| {
+        json!({ "type": "array", "minItems": least,
+            "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 } })
+    };
+    let list = |required: Value, properties: Value| {
+        json!({ "type": "array", "items": { "type": "object", "required": required,
+            "properties": properties, "additionalProperties": false } })
+    };
+    let rules = crate::geometry::REGION_RULES
+        .iter()
+        .map(|(_, name)| *name)
+        .filter(|name| *name != "ownRules")
+        .collect::<Vec<_>>();
+    object!({
+        "type": "object",
+        "required": ["workcopyManifest"],
+        "properties": {
+            "workcopyManifest": text,
+            "board": text,
+            "updateFromSchematic": { "type": "boolean" },
+            "layerCount": { "type": "integer", "minimum": 2, "maximum": 32, "multipleOf": 2 },
+            "remove": {
+                "type": "object",
+                "description": "nets: every track and via on these nets. ids: single tracks, vias, pours, fills or keepouts",
+                "properties": { "nets": names, "ids": names },
+                "additionalProperties": false
+            },
+            "netClasses": list(json!(["name", "nets"]), json!({
+                "name": text, "nets": names,
+                "minTrackWidth": size, "trackWidth": size, "clearance": size
+            })),
+            "outline": {
+                "type": "object",
+                "description": "rect [x, y, width, height] from the lower left corner with an optional corner radius, or corner points",
+                "properties": {
+                    "rect": { "type": "array", "items": number, "minItems": 4, "maxItems": 4 },
+                    "radius": { "type": "number", "minimum": 0 },
+                    "points": path(3)
+                },
+                "additionalProperties": false
+            },
+            "parts": list(json!(["designator", "x", "y"]), json!({
+                "designator": text, "x": number, "y": number, "rotation": number,
+                "side": { "type": "string", "enum": ["top", "bottom"] }
+            })),
+            "keepouts": list(json!(["layer", "path", "rules"]), json!({
+                "layer": { "type": "string", "description": "A copper layer, or MULTI for all layers" },
+                "path": path(3),
+                "rules": { "type": "array", "minItems": 1, "items": { "type": "string", "enum": rules } },
+                "name": text
+            })),
+            "tracks": list(json!(["net", "layer", "width", "path"]), json!({
+                "net": text, "layer": text, "width": size, "path": path(2)
+            })),
+            "vias": list(json!(["net", "x", "y", "hole", "diameter"]), json!({
+                "net": text, "x": number, "y": number, "hole": size, "diameter": size
+            })),
+            "pours": list(json!(["net", "layer", "path"]), json!({
+                "net": text, "layer": text, "path": path(3), "name": text
+            })),
+            "rollbackOnDrcRegression": { "type": "boolean" },
+            "render": { "type": "boolean" },
+            "renderDir": text
+        },
+        "additionalProperties": false
+    })
 }
 
 fn tool_def(

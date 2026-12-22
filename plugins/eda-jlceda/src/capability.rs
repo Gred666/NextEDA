@@ -16,6 +16,9 @@ pub(crate) const CHECK_JS: &str = include_str!("../templates/v1/check.js");
 pub(crate) const EDIT_JS: &str = include_str!("../templates/v1/edit.js");
 pub(crate) const EXPORT_JS: &str = include_str!("../templates/v1/export.js");
 pub(crate) const GEOMETRY_JS: &str = include_str!("../templates/v1/geometry.js");
+pub(crate) const RATLINES_JS: &str = include_str!("../templates/v1/ratlines.js");
+pub(crate) const LAYOUT_JS: &str = include_str!("../templates/v1/layout.js");
+pub(crate) const LAYOUT_EDIT_JS: &str = include_str!("../templates/v1/layout_edit.js");
 pub(crate) const RENDER_JS: &str = include_str!("../templates/v1/render.js");
 pub(crate) const SEARCH_JS: &str = include_str!("../templates/v1/search.js");
 
@@ -32,6 +35,10 @@ pub enum Capability {
     SchematicWrite,
     /// `resolve.js`, `inspect.js` and `draw.js`: draw a planned schematic.
     SchematicDraw,
+    /// `ratlines.js`: connections still to be routed.
+    Ratlines,
+    /// `layout.js` and `layout_edit.js` with the two board reads they build on: lay out a PCB.
+    PcbLayout,
     ExportMfg,
     RenderVisuals,
     /// `search.js`: keyword search of the system part library; opens no project.
@@ -49,13 +56,15 @@ pub enum CapabilityState {
 }
 
 impl Capability {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::CoreSession,
         Self::ProjectCreate,
         Self::BoardGeometry,
         Self::CheckDesign,
         Self::SchematicWrite,
         Self::SchematicDraw,
+        Self::Ratlines,
+        Self::PcbLayout,
         Self::ExportMfg,
         Self::RenderVisuals,
         Self::PartSearch,
@@ -69,6 +78,8 @@ impl Capability {
             Self::CheckDesign => "check_design",
             Self::SchematicWrite => "schematic_write",
             Self::SchematicDraw => "schematic_draw",
+            Self::Ratlines => "ratlines",
+            Self::PcbLayout => "pcb_layout",
             Self::ExportMfg => "export_mfg",
             Self::RenderVisuals => "render_visuals",
             Self::PartSearch => "part_search",
@@ -84,6 +95,8 @@ impl Capability {
             Self::CheckDesign => &[CHECK_JS],
             Self::SchematicWrite => &[EDIT_JS],
             Self::SchematicDraw => &[RESOLVE_JS, INSPECT_JS, DRAW_JS],
+            Self::Ratlines => &[RATLINES_JS],
+            Self::PcbLayout => &[GEOMETRY_JS, RATLINES_JS, LAYOUT_JS, LAYOUT_EDIT_JS],
             Self::ExportMfg => &[EXPORT_JS],
             Self::RenderVisuals => &[RENDER_JS],
             Self::PartSearch => &[SEARCH_JS],
@@ -102,9 +115,9 @@ impl Capability {
         match self {
             Self::CoreSession => AdapterOperation::Read,
             Self::ProjectCreate => AdapterOperation::Open,
-            Self::BoardGeometry => AdapterOperation::Read,
+            Self::BoardGeometry | Self::Ratlines => AdapterOperation::Read,
             Self::CheckDesign => AdapterOperation::Check,
-            Self::SchematicWrite | Self::SchematicDraw => AdapterOperation::Apply,
+            Self::SchematicWrite | Self::SchematicDraw | Self::PcbLayout => AdapterOperation::Apply,
             Self::ExportMfg => AdapterOperation::Export,
             Self::RenderVisuals => AdapterOperation::Render,
             Self::PartSearch => AdapterOperation::Read,
