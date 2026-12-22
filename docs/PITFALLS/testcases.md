@@ -16,3 +16,4 @@
 - **别把本机的密钥环境变量交给宿主**：宿主不需要 API key，运行器拉起它时先去掉名字含 KEY/TOKEN/SECRET/PASSWORD/CREDENTIAL 的变量；`live` 部分自己用 `ctx.env()` 读。
 - **Node 24 拦不住网络**：`--permission` 到 Node 25 才默认拒绝网络，宿主因此拒绝启动声明不联网的 Node 插件；运行器在 Node < 25 时设 `NEXTEDA_ALLOW_NODE_NETWORK=1` 并写进 `result.json` 的 `warnings`。CI 的 Node 26 那一格是真实的网络隔离。
 - **不要让一个检查项的写法错误消失**：缺字段、重复 id、`unverified` 没写原因、`offline()` 抛错或返回空数组，运行器一律记为 `fail`。
+- **临时工程要用真实路径**：宿主按规范化后的工程路径给插件授权，Node 的权限模型按字符串比对，`os.tmpdir()` 给的别名路径（Windows CI 的 8.3 短名 `C:\Users\RUNNER~1\...`、软链接的 `TMPDIR`）会被插件判成「工程外」。`ctx.tempDir()` 一律返回 `fs.realpathSync.native` 之后的路径；运行器测试在 POSIX 上用软链接的 `TMPDIR` 复现同一问题。

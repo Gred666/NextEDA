@@ -71,7 +71,10 @@ export function createContext({ caseId, mode, caseDir, repoRoot, outDir, hostBin
 
     /** A fresh temp directory, removed when the runner finishes. */
     tempDir(prefix = 'nexteda-case-') {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+      // The host grants plugins the canonical project path and Node matches grants as strings, so
+      // an alias of it (an 8.3 short name such as C:\Users\RUNNER~1 on Windows CI, a symlinked
+      // TMPDIR elsewhere) is "outside what this plugin may read". Hand cases the real path.
+      const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
       cleanup.push(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
       return dir;
     },

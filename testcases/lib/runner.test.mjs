@@ -24,9 +24,9 @@ function makeCases(name, cases) {
   return root;
 }
 
-function run(casesDir, args) {
+function run(casesDir, args, env = process.env) {
   const out = path.join(tmp, `out-${Math.random().toString(36).slice(2)}`);
-  const r = spawnSync(process.execPath, [RUN, ...args, '--cases-dir', casesDir, '--out', out], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [RUN, ...args, '--cases-dir', casesDir, '--out', out], { encoding: 'utf8', env });
   const resultFile = path.join(out, 'result.json');
   return { ...r, result: fs.existsSync(resultFile) ? JSON.parse(fs.readFileSync(resultFile, 'utf8')) : null };
 }
@@ -119,14 +119,22 @@ export const offline = async ctx => {
   const out = await host.callPlugin('nexteda.review-schematic', 'schreview_run', { netlist: project.replace(/\\\\/g, '/') + '/hardware/ne555.enet' });
   const declined = await host.callTool('plugins_verify_tool_pins', { pluginId: 'nexteda.mfg-check' });
   return [
-    { id: 'h-review', title: 'review ran', expected: 'ok', actual: String(out.isError ?? false) + ' ' + out.structuredContent?.engineVersion, status: out.isError ? 'fail' : 'pass', source: 's', evidence: [] },
+    { id: 'h-review', title: 'review ran', expected: 'ok', actual: out.isError ? 'error: ' + out.content?.[0]?.text : 'engine ' + out.structuredContent?.engineVersion, status: out.isError ? 'fail' : 'pass', source: 's', evidence: [] },
     { id: 'h-tree', title: 'project untouched', expected: 'same', actual: ctx.treeHash(project) === before ? 'same' : 'changed', status: ctx.treeHash(project) === before ? 'pass' : 'fail', source: 's', evidence: [] },
     { id: 'h-decline', title: 'other plugin not pinned', expected: 'error', actual: String(declined.isError), status: declined.isError ? 'pass' : 'fail', source: 's', evidence: [] },
     { id: 'h-prompts', title: 'prompts', expected: '1 approved', actual: JSON.stringify(host.elicitations.map(e => e.approved)), status: host.elicitations.filter(e => e.approved).length === 1 ? 'pass' : 'fail', source: 's', evidence: [] },
   ];
 };`;
   const dir = makeCases('host', { '01-host': body });
-  const r = run(dir, ['all', '--offline']);
+  // Temp paths reach cases through an alias: Windows CI's is an 8.3 short name (RUNNER~1); give
+  // POSIX a symlinked TMPDIR so the same mistake fails here too.
+  const env = { ...process.env };
+  if (process.platform !== 'win32') {
+    const real = fs.mkdtempSync(path.join(tmp, 'real-tmp-'));
+    env.TMPDIR = path.join(tmp, 'tmp-link');
+    fs.symlinkSync(real, env.TMPDIR, 'dir');
+  }
+  const r = run(dir, ['all', '--offline'], env);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.deepEqual(r.result.plugins.map(p => p.id), ['nexteda.review-schematic']);
   assert.match(r.result.plugins[0].contentSha256, /^[0-9a-f]{64}$/);
