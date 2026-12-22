@@ -26,8 +26,38 @@
 
 ## 运行命令
 
-当前尚无可运行命令（本用例串联 M2–M7 完整链路，待对应里程碑 CLI 入口合入并实测后补录真实命令）。
+```bash
+cargo build --locked -p nexteda-host
+node testcases/run.mjs 1 --offline
+```
+
+### 离线部分现在验证什么（固定输入，固定判据）
+
+| 检查项 | 内容 | 状态 |
+| --- | --- | --- |
+| `c1-trace` | `fixtures/design.md` 的 6 条需求在 `fixtures/trace.json` 里各有一行；没有漏项、重复行、未知需求；`pass` 必须带工具/手册/实测/标准类证据（不接受推断），且证据要指名本次运行里的一项检查（`check`），那项检查通过才算通过，失败算失败，未验证或没跑算未验证；`unverified` 必须写原因 | 通过；REQ-02 因手册检查未验证而未验证，REQ-06 缺规则（判定逻辑有正反例单测） |
+| `c1-pages-*` | 选型表三个器件的已读页码在手册页数内，并带手册 SHA-256 前缀 | 通过 |
+| `c1-datasheet-*` | 本地手册 PDF 的 SHA-256 与页内数值 | **未验证**：PDF 不入库。把本地路径放进 `NEXTEDA_DATASHEET_AMS1117`、`NEXTEDA_DATASHEET_SHT4X`、`NEXTEDA_DATASHEET_ESP32C3`，SHA-256 对上才算文件是对的；页内数值的逐项对照要 `datasheet-extract`，还没接进来，所以仍是未验证 |
+| `c1-review-host` | 经宿主调用审图插件（quick 模式）：没有 P0/P1 | 通过 |
+| `c1-review-engine` | 审图引擎标准模式直接调用：没有 P0/P1（含 CC 电阻、I²C 上拉、去耦）。经宿主的 quick 不含这几条规则，见 #233 评论 | 通过 |
+| `c1-mfg` | 经宿主调用制造文件对账：status pass、零发现、没有被跳过的检查 | 通过 |
+| `c1-draw` | 用官方 CLI 画原理图与双层 PCB | **未验证**：等 EDA 那一路的画图工具 |
+
+### 现在用的是合成板，换成真实导出
+
+`board.mjs` 按代码生成了一块与用例 1 同构的合成板（USB-C、TVS、AMS1117-3.3、ESP32-C3 模组、SHT40），**不是真实工程**。EDA 那一路导出真实工程后，放成下面的目录，设环境变量即可换掉，审图与对账就改用真实导出：
+
+```text
+<目录>/board.enet                 # JLCEDA 网表
+<目录>/mfg/<Gerber、钻孔文件>      # 制造文件
+<目录>/mfg/bom.csv、positions.csv # BOM 与贴片坐标
+<目录>/mfg/snapshot.json          # mfg-check 用的板快照
+```
+
+```bash
+NEXTEDA_CASE1_EXPORT=<目录> node testcases/run.mjs 1 --offline
+```
 
 ## 当前状态
 
-`未实现（要等 M7）`
+离线部分可运行（上表）；真实模型全流程与画图未实现。
