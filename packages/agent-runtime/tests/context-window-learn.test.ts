@@ -7,6 +7,8 @@ import {
   type AgentProfile,
   type AssistantMessage,
   contextOverflow,
+  detectContextWindows,
+  discoverModelSpecs,
   estimateContextTokens,
   LeadEngineerAgent,
   ModelRouter,
@@ -107,7 +109,7 @@ describe("reading the window from a /models listing", () => {
       },
     });
     expect(await registry.discoverModels("gw", { fetchImpl: fn })).toEqual(["a", "b"]);
-    expect(await registry.discoverModelSpecs("gw", { fetchImpl: fn })).toContainEqual({
+    expect(await discoverModelSpecs(registry, "gw", { fetchImpl: fn })).toContainEqual({
       id: "b",
       contextWindow: 8_192,
     });
@@ -135,7 +137,7 @@ describe("detectContextWindows", () => {
         ],
       },
     });
-    const found = await registry.detectContextWindows("custom", ["listed", "stated", "absent"], {
+    const found = await detectContextWindows(registry, "custom", ["listed", "stated", "absent"], {
       fetchImpl: fn,
     });
     expect(found).toEqual({
@@ -171,7 +173,7 @@ describe("detectContextWindows", () => {
         model_info: { "llama.context_length": 131_072 },
       },
     });
-    const found = await registry.detectContextWindows("custom", ["qwen3", "llama3:8b"], { fetchImpl: fn });
+    const found = await detectContextWindows(registry, "custom", ["qwen3", "llama3:8b"], { fetchImpl: fn });
     expect(found).toEqual({
       qwen3: { tokens: 4_096, source: "ollama-ps" },
       "llama3:8b": { tokens: 16_384, source: "ollama-num-ctx" },
@@ -197,9 +199,9 @@ describe("detectContextWindows", () => {
         model_info: { "qwen2.context_length": 131_072 },
       },
     });
-    expect(await registry.detectContextWindows("ollama-box", ["qwen2"], { fetchImpl: fn })).toEqual({});
+    expect(await detectContextWindows(registry, "ollama-box", ["qwen2"], { fetchImpl: fn })).toEqual({});
     expect(registry.contextWindow("ollama-box", "qwen2")).toBeUndefined();
-    expect(await registry.detectContextWindows("nobody", ["x"], { fetchImpl: fn })).toEqual({});
+    expect(await detectContextWindows(registry, "nobody", ["x"], { fetchImpl: fn })).toEqual({});
   });
 });
 

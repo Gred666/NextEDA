@@ -66,6 +66,8 @@ export {
 } from "./models/codec.js";
 export {
   type DiscoveredModel,
+  detectContextWindows,
+  discoverModelSpecs,
   numCtxOf,
   ollamaContextWindow,
   ollamaRoot,

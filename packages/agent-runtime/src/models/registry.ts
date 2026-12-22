@@ -1,10 +1,3 @@
-import {
-  type DiscoveredModel,
-  getJson,
-  ollamaContextWindow,
-  parseModelListing,
-  type WindowSource,
-} from "./discovery.js";
 import type { ProviderConfig } from "./types.js";
 
 const LOCAL_GATEWAY_PLACEHOLDER_KEY = "nexteda-local-gateway";
@@ -240,51 +233,17 @@ export class ProviderRegistry {
   }
 
   /**
-   * Read the windows of `models` from the provider's own endpoints: its `/models` listing (OpenRouter,
-   * vLLM, SGLang), then, for models still unknown, Ollama's `/api/ps` and `/api/show`. What it finds is
-   * remembered for `contextWindow`, below a stated `contextWindows` entry. Best effort: unreachable or
-   * unfamiliar endpoints leave a model out of the result. See `discovery.ts` for the fields and why
-   * Ollama's trained maximum is never used.
+   * Remember a window read from the provider's own endpoints (`detectContextWindows` in `discovery.ts`).
+   * It ranks below a stated `contextWindows` entry and above `defaultContextWindow`.
    */
-  async detectContextWindows(
-    providerId: string,
-    models: string[],
-    options: {
-      apiKey?: string;
-      env?: Record<string, string | undefined>;
-      fetchImpl?: typeof fetch;
-      timeoutMs?: number;
-    } = {},
-  ): Promise<Record<string, { tokens: number; source: WindowSource }>> {
-    const provider = this.providers.get(providerId);
-    const found: Record<string, { tokens: number; source: WindowSource }> = {};
-    if (!provider?.baseUrl || models.length === 0) return found;
-    const fetchFn = options.fetchImpl ?? fetch;
-    const signal = AbortSignal.timeout(options.timeoutMs ?? 5_000);
-    const listing = parseModelListing(
-      await getJson(fetchFn, `${provider.baseUrl.replace(/\/+$/, "")}/models`, {
-        method: "GET",
-        headers: this.discoveryHeaders(provider, options),
-        signal,
-      }),
-    );
-    for (const model of new Set(models)) {
-      const listed = listing.find((m) => m.id === model)?.contextWindow;
-      const hit =
-        listed !== undefined
-          ? { tokens: listed, source: "listing" as const }
-          : mayBeOllama(provider)
-            ? await ollamaContextWindow(provider.baseUrl, model, fetchFn, signal)
-            : undefined;
-      if (!hit) continue;
-      this.detected.set(windowKey(providerId, model), hit.tokens);
-      found[model] = hit;
-    }
-    return found;
+  rememberDetectedWindow(providerId: string, model: string, tokens: number): void {
+    const n = tokenCount(tokens);
+    if (n !== undefined) this.detected.set(windowKey(providerId, model), n);
   }
 
   /**
    * Query an OpenAI-compatible gateway's `GET {baseUrl}/models` endpoint to dynamically list models.
+   * `discoverModelSpecs` in `discovery.ts` keeps what the listing says about each model as well.
    */
   async discoverModels(
     providerId: string,
@@ -294,22 +253,6 @@ export class ProviderRegistry {
       fetchImpl?: typeof fetch;
     } = {},
   ): Promise<string[]> {
-    const specs = await this.discoverModelSpecs(providerId, options);
-    return Array.from(new Set(specs.map((m) => m.id))).sort();
-  }
-
-  /**
-   * Like `discoverModels`, keeping what the listing says about each model: its context window, output
-   * limit, prices and supported parameters, where the server gives them (#238).
-   */
-  async discoverModelSpecs(
-    providerId: string,
-    options: {
-      apiKey?: string;
-      env?: Record<string, string | undefined>;
-      fetchImpl?: typeof fetch;
-    } = {},
-  ): Promise<DiscoveredModel[]> {
     const provider = this.providers.get(providerId);
     if (!provider) {
       throw new Error(`Unknown provider "${providerId}".`);
@@ -325,12 +268,17 @@ export class ProviderRegistry {
         `Model discovery failed for "${providerId}" (${response.status} ${response.statusText}).`,
       );
     }
-    return parseModelListing(await response.json());
+    const payload = (await response.json()) as { data?: Array<{ id?: unknown }> };
+    const ids = (payload.data ?? [])
+      .map((item) => (typeof item.id === "string" ? item.id : ""))
+      .filter((id) => id.length > 0);
+    return Array.from(new Set(ids)).sort();
   }
 
-  private discoveryHeaders(
+  /** Request headers for a provider's discovery endpoints: its own headers and its first key as bearer. */
+  discoveryHeaders(
     provider: ProviderConfig,
-    options: { apiKey?: string; env?: Record<string, string | undefined> },
+    options: { apiKey?: string; env?: Record<string, string | undefined> } = {},
   ): Record<string, string> {
     const keys = this.resolveApiKeys(provider, options.apiKey, options.env);
     const headers: Record<string, string> = { Accept: "application/json", ...provider.headers };
@@ -338,20 +286,6 @@ export class ProviderRegistry {
       headers.Authorization = `Bearer ${keys[0]}`;
     }
     return headers;
-  }
-}
-
-/**
- * Only ask Ollama's native API where Ollama may be listening: the `ollama` preset, its default port, or this
- * machine. A remote relay never gets requests to paths it did not offer.
- */
-function mayBeOllama(provider: ProviderConfig): boolean {
-  if (provider.id === "ollama") return true;
-  try {
-    const url = new URL(provider.baseUrl ?? "");
-    return url.port === "11434" || ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  } catch {
-    return false;
   }
 }
 

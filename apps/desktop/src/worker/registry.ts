@@ -1,4 +1,4 @@
-import { ProviderRegistry } from "@nexteda/agent-runtime";
+import { detectContextWindows, ProviderRegistry } from "@nexteda/agent-runtime";
 import type { WorkerConfig } from "../shared/agent-protocol";
 import { CUSTOM_DEFAULT_WINDOW, KEY_ENV } from "../shared/settings";
 
@@ -52,7 +52,7 @@ export function customWindowProbe(
     running ??= (async () => {
       tries++;
       try {
-        const found = await registry.detectContextWindows("custom", [...pending], {
+        const found = await detectContextWindows(registry, "custom", [...pending], {
           ...(fetchImpl ? { fetchImpl } : {}),
         });
         for (const model of Object.keys(found)) pending.delete(model);

@@ -13,6 +13,9 @@
  *   is 4K, 32K or 256K by VRAM), so it is never used: it would overstate the window.
  */
 
+import type { ProviderRegistry } from "./registry.js";
+import type { ProviderConfig } from "./types.js";
+
 export interface DiscoveredModel {
   id: string;
   /** Context window in tokens, the smallest the listing states. */
@@ -120,4 +123,85 @@ export async function getJson(fetchFn: Fetch, url: string, init: RequestInit): P
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Only ask Ollama's native API where Ollama may be listening: the `ollama` preset, its default port, or this
+ * machine. A remote relay never gets requests to paths it did not offer.
+ */
+function mayBeOllama(provider: ProviderConfig): boolean {
+  if (provider.id === "ollama") return true;
+  try {
+    const url = new URL(provider.baseUrl ?? "");
+    return url.port === "11434" || ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+type KeyOptions = { apiKey?: string; env?: Record<string, string | undefined> };
+
+/**
+ * Like `ProviderRegistry.discoverModels`, keeping what the listing says about each model: its context
+ * window, output limit, prices and supported parameters, where the server gives them (#238).
+ */
+export async function discoverModelSpecs(
+  registry: ProviderRegistry,
+  providerId: string,
+  options: KeyOptions & { fetchImpl?: typeof fetch } = {},
+): Promise<DiscoveredModel[]> {
+  const provider = registry.get(providerId);
+  if (!provider) throw new Error(`Unknown provider "${providerId}".`);
+  if (!provider.baseUrl) {
+    throw new Error(`Provider "${providerId}" has no baseUrl configured for /models discovery.`);
+  }
+  const response = await (options.fetchImpl ?? fetch)(`${provider.baseUrl.replace(/\/+$/, "")}/models`, {
+    method: "GET",
+    headers: registry.discoveryHeaders(provider, options),
+  });
+  if (!response.ok) {
+    throw new Error(
+      `Model discovery failed for "${providerId}" (${response.status} ${response.statusText}).`,
+    );
+  }
+  return parseModelListing(await response.json());
+}
+
+/**
+ * Read the windows of `models` from the provider's own endpoints: its `/models` listing (OpenRouter, vLLM,
+ * SGLang), then, for models still unknown, Ollama's `/api/ps` and `/api/show` where Ollama may be listening.
+ * What it finds is remembered in the registry, below a stated `contextWindows` entry and above the
+ * provider default. Best effort: unreachable or unfamiliar endpoints leave a model out of the result.
+ */
+export async function detectContextWindows(
+  registry: ProviderRegistry,
+  providerId: string,
+  models: string[],
+  options: KeyOptions & { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+): Promise<Record<string, { tokens: number; source: WindowSource }>> {
+  const provider = registry.get(providerId);
+  const found: Record<string, { tokens: number; source: WindowSource }> = {};
+  if (!provider?.baseUrl || models.length === 0) return found;
+  const fetchFn = options.fetchImpl ?? fetch;
+  const signal = AbortSignal.timeout(options.timeoutMs ?? 5_000);
+  const listing = parseModelListing(
+    await getJson(fetchFn, `${provider.baseUrl.replace(/\/+$/, "")}/models`, {
+      method: "GET",
+      headers: registry.discoveryHeaders(provider, options),
+      signal,
+    }),
+  );
+  for (const model of new Set(models)) {
+    const listed = listing.find((m) => m.id === model)?.contextWindow;
+    const hit =
+      listed !== undefined
+        ? { tokens: listed, source: "listing" as const }
+        : mayBeOllama(provider)
+          ? await ollamaContextWindow(provider.baseUrl, model, fetchFn, signal)
+          : undefined;
+    if (!hit) continue;
+    registry.rememberDetectedWindow(providerId, model, hit.tokens);
+    found[model] = hit;
+  }
+  return found;
 }
