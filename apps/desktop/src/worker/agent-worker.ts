@@ -24,7 +24,7 @@ import { DiffCards, isDecisionDiff } from "./diff-card";
 import { AUTHORIZE_TIMEOUT_MS, EDA_PLUGIN_ID, EdaProbe, PINS_TOOL } from "./eda-probe";
 import { exportBundle } from "./export-bundle";
 import { explainModelError } from "./model-errors";
-import { providerRegistry } from "./registry";
+import { customWindowProbe, providerRegistry } from "./registry";
 import { leadTarget } from "./target";
 
 /** 跨天会话的 id：一个项目目录一份对话 */
@@ -104,6 +104,12 @@ async function createSession(
   const reviewer = config.reviewer ? parseModelSpec(config.reviewer) : undefined;
   if (config.reviewer && !reviewer) throw new Error(`复核模型写法不对：「${config.reviewer}」`);
   const registry = providerRegistry(config);
+  const probeWindows = customWindowProbe(
+    registry,
+    config,
+    [spec, reviewer].filter((s) => s?.provider === "custom").map((s) => s?.model ?? ""),
+  );
+  void probeWindows();
   const transport = new OfficialSdkTransport({ registry });
   const router = new ModelRouter({
     registry,
@@ -162,7 +168,14 @@ async function createSession(
       // 已有的历史（恢复的会话）里的工具结果不再发
       const outcomes = new ToolOutcomeCursor(agent.getHistory().length);
       return {
-        runTurn: (text, images, options) => agent.runTurn(text, images, options),
+        runTurn: async (text, images, options) => {
+          try {
+            return await agent.runTurn(text, images, options);
+          } finally {
+            // 本机 Ollama 的模型这时才加载，能读到它真实的窗口
+            void probeWindows();
+          }
+        },
         transcript: () => transcriptOf(agent.getHistory()),
         drainToolOutcomes: () => outcomes.drain(agent.getHistory()),
       };

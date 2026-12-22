@@ -243,6 +243,27 @@ test("上下文窗口：自定义端点填 4k 时几轮就折叠，不填按 32K
   await second.app.close();
 });
 
+test("上下文窗口没填时从自定义端点的 /models 读：报 4096 的模型几轮就折叠（#238）", async () => {
+  const { app, page } = await launch({ NEXTEDA_CUSTOM_API_KEY: KEY });
+  await page.getByRole("button", { name: "模型与密钥" }).click();
+  await dialog(page).getByLabel("主要厂商").selectOption("custom");
+  await dialog(page).getByLabel("主要模型名").fill("listed-4k");
+  await dialog(page).getByLabel("协议").selectOption("anthropic-messages");
+  await dialog(page).getByLabel("网址").fill(gateway.url);
+  await saveAndWaitForRestart(app, page);
+  for (let i = 0; i < 4; i++) {
+    await page
+      .getByRole("textbox", { name: "给 NextEDA 的话" })
+      .fill(`第 ${i} 段：${"电源轨核对 ".repeat(500)}`);
+    await page.keyboard.press("Enter");
+    await expect(pane(page).getByRole("log")).toContainText(`收到：第 ${i} 段`);
+  }
+  expect(gateway.requests.some((r) => JSON.stringify(r.body.messages).includes("[NextEDA handoff]"))).toBe(
+    true,
+  );
+  await app.close();
+});
+
 test("上下文窗口写得不对：框下说怎么写，保存时不带窗口（#238）", async () => {
   const { app, page } = await launch();
   await page.getByRole("button", { name: "模型与密钥" }).click();

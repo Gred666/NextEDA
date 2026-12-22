@@ -1,3 +1,10 @@
+import {
+  type DiscoveredModel,
+  getJson,
+  ollamaContextWindow,
+  parseModelListing,
+  type WindowSource,
+} from "./discovery.js";
 import type { ProviderConfig } from "./types.js";
 
 const LOCAL_GATEWAY_PLACEHOLDER_KEY = "nexteda-local-gateway";
@@ -144,6 +151,10 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
 
 export class ProviderRegistry {
   private readonly providers = new Map<string, ProviderConfig>();
+  /** Windows read from the provider's own endpoints (`detectContextWindows`), by `provider\u0000model`. */
+  private readonly detected = new Map<string, number>();
+  /** Upper bounds the server proved by refusing a request as too long (`capContextWindow`). */
+  private readonly caps = new Map<string, number>();
 
   constructor(customProviders: ProviderConfig[] = []) {
     for (const preset of BUILTIN_PROVIDER_PRESETS) {
@@ -201,12 +212,75 @@ export class ProviderRegistry {
   }
 
   /**
-   * The context window of a model in tokens: its `contextWindows` entry, else the provider's
-   * `defaultContextWindow`, else undefined when none is known.
+   * The context window of a model in tokens: its `contextWindows` entry (what the user or vendor states),
+   * else the window read from the provider's endpoints, else the provider's `defaultContextWindow`, else
+   * undefined when none is known. A window the server proved smaller by refusing a request caps all of them.
    */
   contextWindow(providerId: string, model: string): number | undefined {
     const provider = this.providers.get(providerId);
-    return tokenCount(provider?.contextWindows?.[model]) ?? tokenCount(provider?.defaultContextWindow);
+    const key = windowKey(providerId, model);
+    const stated =
+      tokenCount(provider?.contextWindows?.[model]) ??
+      this.detected.get(key) ??
+      tokenCount(provider?.defaultContextWindow);
+    const cap = this.caps.get(key);
+    return cap === undefined ? stated : Math.min(stated ?? cap, cap);
+  }
+
+  /**
+   * Lower a model's window after the server refused a request as too long. Caps only go down: a later,
+   * larger cap is ignored. Returns the window in effect afterwards.
+   */
+  capContextWindow(providerId: string, model: string, tokens: number): number | undefined {
+    const cap = tokenCount(tokens);
+    const key = windowKey(providerId, model);
+    const old = this.caps.get(key);
+    if (cap !== undefined && (old === undefined || cap < old)) this.caps.set(key, cap);
+    return this.contextWindow(providerId, model);
+  }
+
+  /**
+   * Read the windows of `models` from the provider's own endpoints: its `/models` listing (OpenRouter,
+   * vLLM, SGLang), then, for models still unknown, Ollama's `/api/ps` and `/api/show`. What it finds is
+   * remembered for `contextWindow`, below a stated `contextWindows` entry. Best effort: unreachable or
+   * unfamiliar endpoints leave a model out of the result. See `discovery.ts` for the fields and why
+   * Ollama's trained maximum is never used.
+   */
+  async detectContextWindows(
+    providerId: string,
+    models: string[],
+    options: {
+      apiKey?: string;
+      env?: Record<string, string | undefined>;
+      fetchImpl?: typeof fetch;
+      timeoutMs?: number;
+    } = {},
+  ): Promise<Record<string, { tokens: number; source: WindowSource }>> {
+    const provider = this.providers.get(providerId);
+    const found: Record<string, { tokens: number; source: WindowSource }> = {};
+    if (!provider?.baseUrl || models.length === 0) return found;
+    const fetchFn = options.fetchImpl ?? fetch;
+    const signal = AbortSignal.timeout(options.timeoutMs ?? 5_000);
+    const listing = parseModelListing(
+      await getJson(fetchFn, `${provider.baseUrl.replace(/\/+$/, "")}/models`, {
+        method: "GET",
+        headers: this.discoveryHeaders(provider, options),
+        signal,
+      }),
+    );
+    for (const model of new Set(models)) {
+      const listed = listing.find((m) => m.id === model)?.contextWindow;
+      const hit =
+        listed !== undefined
+          ? { tokens: listed, source: "listing" as const }
+          : mayBeOllama(provider)
+            ? await ollamaContextWindow(provider.baseUrl, model, fetchFn, signal)
+            : undefined;
+      if (!hit) continue;
+      this.detected.set(windowKey(providerId, model), hit.tokens);
+      found[model] = hit;
+    }
+    return found;
   }
 
   /**
@@ -220,6 +294,22 @@ export class ProviderRegistry {
       fetchImpl?: typeof fetch;
     } = {},
   ): Promise<string[]> {
+    const specs = await this.discoverModelSpecs(providerId, options);
+    return Array.from(new Set(specs.map((m) => m.id))).sort();
+  }
+
+  /**
+   * Like `discoverModels`, keeping what the listing says about each model: its context window, output
+   * limit, prices and supported parameters, where the server gives them (#238).
+   */
+  async discoverModelSpecs(
+    providerId: string,
+    options: {
+      apiKey?: string;
+      env?: Record<string, string | undefined>;
+      fetchImpl?: typeof fetch;
+    } = {},
+  ): Promise<DiscoveredModel[]> {
     const provider = this.providers.get(providerId);
     if (!provider) {
       throw new Error(`Unknown provider "${providerId}".`);
@@ -227,30 +317,45 @@ export class ProviderRegistry {
     if (!provider.baseUrl) {
       throw new Error(`Provider "${providerId}" has no baseUrl configured for /models discovery.`);
     }
-    const keys = this.resolveApiKeys(provider, options.apiKey, options.env);
-    const headers: Record<string, string> = {
-      Accept: "application/json",
-      ...provider.headers,
-    };
-    if (keys[0] && keys[0] !== LOCAL_GATEWAY_PLACEHOLDER_KEY) {
-      headers.Authorization = `Bearer ${keys[0]}`;
-    }
-
     const url = `${provider.baseUrl.replace(/\/+$/, "")}/models`;
     const fetchFn = options.fetchImpl ?? fetch;
-    const response = await fetchFn(url, { method: "GET", headers });
+    const response = await fetchFn(url, { method: "GET", headers: this.discoveryHeaders(provider, options) });
     if (!response.ok) {
       throw new Error(
         `Model discovery failed for "${providerId}" (${response.status} ${response.statusText}).`,
       );
     }
-    const payload = (await response.json()) as { data?: Array<{ id?: unknown }> };
-    const ids = (payload.data ?? [])
-      .map((item) => (typeof item.id === "string" ? item.id : ""))
-      .filter((id) => id.length > 0);
-    return Array.from(new Set(ids)).sort();
+    return parseModelListing(await response.json());
+  }
+
+  private discoveryHeaders(
+    provider: ProviderConfig,
+    options: { apiKey?: string; env?: Record<string, string | undefined> },
+  ): Record<string, string> {
+    const keys = this.resolveApiKeys(provider, options.apiKey, options.env);
+    const headers: Record<string, string> = { Accept: "application/json", ...provider.headers };
+    if (keys[0] && keys[0] !== LOCAL_GATEWAY_PLACEHOLDER_KEY) {
+      headers.Authorization = `Bearer ${keys[0]}`;
+    }
+    return headers;
   }
 }
+
+/**
+ * Only ask Ollama's native API where Ollama may be listening: the `ollama` preset, its default port, or this
+ * machine. A remote relay never gets requests to paths it did not offer.
+ */
+function mayBeOllama(provider: ProviderConfig): boolean {
+  if (provider.id === "ollama") return true;
+  try {
+    const url = new URL(provider.baseUrl ?? "");
+    return url.port === "11434" || ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+const windowKey = (providerId: string, model: string) => `${providerId}\u0000${model}`;
 
 function tokenCount(raw: unknown): number | undefined {
   return typeof raw === "number" && Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : undefined;

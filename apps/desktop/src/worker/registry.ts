@@ -29,3 +29,37 @@ export function providerRegistry(config: Pick<WorkerConfig, "custom" | "contextW
   }
   return registry;
 }
+
+/**
+ * 自定义端点的模型窗口从端点自己的接口读（#238）：`/models` 列表（OpenRouter、vLLM、SGLang），本机 Ollama 再问
+ * `/api/ps` 和 `/api/show`。用户在设置页填了窗口的模型不读。Ollama 的模型要先加载才报真实窗口，所以启动时读一次，
+ * 之后每轮结束再读还没读到的，最多 3 次。读到的低于用户填的、高于 32K 的默认值；读不到照旧按 32K。
+ */
+export function customWindowProbe(
+  registry: ProviderRegistry,
+  config: Pick<WorkerConfig, "custom" | "contextWindows">,
+  models: string[],
+  fetchImpl?: typeof fetch,
+): () => Promise<void> {
+  const stated = new Set(
+    (config.contextWindows ?? []).filter((w) => w.provider === "custom").map((w) => w.model),
+  );
+  const pending = new Set(models.filter((m) => !stated.has(m)));
+  let tries = 0;
+  let running: Promise<void> | undefined;
+  return () => {
+    if (!config.custom || pending.size === 0 || tries >= 3) return Promise.resolve();
+    running ??= (async () => {
+      tries++;
+      try {
+        const found = await registry.detectContextWindows("custom", [...pending], {
+          ...(fetchImpl ? { fetchImpl } : {}),
+        });
+        for (const model of Object.keys(found)) pending.delete(model);
+      } finally {
+        running = undefined;
+      }
+    })();
+    return running;
+  };
+}
