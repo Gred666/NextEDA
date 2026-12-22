@@ -13,7 +13,7 @@ import styles from "./Markdown.module.css";
 const httpOnly = (url: string) => (/^https?:\/\//i.test(url) ? url : "");
 
 /** 图里真有的位号变成能点的链接：点了，右边的图滑到那个器件 */
-function Refs({ text }: { text: string }) {
+export function Refs({ text }: { text: string }) {
   const known = useSheetFocus((s) => s.refs);
   const focus = useSheetFocus((s) => s.focus);
   return splitRefs(text, known).map((piece, i) =>

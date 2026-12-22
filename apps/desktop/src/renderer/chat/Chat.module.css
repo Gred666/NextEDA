@@ -26,6 +26,8 @@
 }
 
 .thread {
+  /* 贴底由我们自己管：浏览器的滚动锚定会在换尺寸时先挪一下，让人误以为用户往上翻了 */
+  overflow-anchor: none;
   grid-row: 1;
   min-height: 0;
   overflow-y: auto;
@@ -68,21 +70,6 @@
 
 .solo .dock {
   padding-bottom: 24px;
-}
-
-.jump {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: var(--control-height);
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-container-high);
-  font: inherit;
-  font-size: var(--text-sm);
-  color: var(--color-on-surface);
-  cursor: pointer;
 }
 
 .status {
@@ -325,17 +312,25 @@
   align-self: flex-start;
 }
 
-/* 决策卡：整列里唯一带框的东西，要你做决定（design/设计.md 7.2.5） */
+/* 决定卡：整列里唯一带框的东西，固定在输入框上方（design/设计.md 12.9） */
 .decision {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  /* 比对话那一块高时正文在卡内滚动，底部的「拒绝」「同意」始终看得见（顶栏、输入框和留白约 220 px） */
-  max-height: calc(100dvh - 220px);
+  gap: 12px;
+  /* 长清单在卡内滚动，按钮不动；上面给对话留出一段 */
+  max-height: min(440px, calc(100dvh - 240px));
   padding: 16px;
   border-radius: var(--radius-md);
   background: var(--color-surface-container-lowest);
   box-shadow: var(--lift);
+  animation: rise var(--motion-spatial) both;
+}
+
+@keyframes rise {
+  from {
+    transform: translateY(16px);
+    opacity: 0;
+  }
 }
 
 .decisionScroll {
@@ -347,42 +342,6 @@
   gap: 8px;
 }
 
-.decisionFooter {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.decisionLead {
-  margin: 0;
-  font-size: var(--text-sm);
-  line-height: var(--text-sm-line);
-}
-
-/* 技术细节：入口要明显（同意绑定的是这份原文），所以是一条带边的整行，不是小字链接 */
-.technical {
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--radius-xs);
-  padding: 0 8px;
-}
-
-.technicalSummary {
-  min-height: var(--control-height);
-  display: flex;
-  align-items: center;
-  font-size: var(--text-sm);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.technicalNote {
-  margin: 0 0 4px;
-  font-size: var(--text-sm);
-  line-height: var(--text-sm-line);
-  color: var(--color-on-surface-variant);
-}
-
 .decisionTitle {
   margin: 0;
   font-size: var(--text-lg);
@@ -390,93 +349,50 @@
   font-weight: 600;
 }
 
-.decisionBody {
+.decisionLead,
+.changes {
   margin: 0;
-  max-height: 240px;
-  overflow: auto;
-  font: inherit;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+}
+
+.changes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 1.25em;
+  overflow-wrap: anywhere;
+}
+
+.decisionSource {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  font-weight: 400;
+  color: var(--color-on-surface-variant);
+}
+
+.technicalSummary {
+  min-height: var(--control-height);
+  align-content: center;
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+  cursor: pointer;
+}
+
+.decisionBody {
+  margin: 4px 0 0;
+  font-family: var(--font-mono);
   font-size: var(--text-sm);
   line-height: var(--text-sm-line);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  color: var(--color-on-surface);
-}
-
-.technical .decisionBody {
-  margin-bottom: 8px;
-}
-
-/* 转正卡里的「改了什么」：没有框，靠间距和次要色分开（design/设计.md 7.1.12） */
-.diff {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.diffHeading {
-  margin: 0;
-  font-size: var(--text-sm);
-  line-height: var(--text-sm-line);
-  font-weight: 600;
-}
-
-.diffList {
-  margin: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 200px;
-  overflow: auto;
-}
-
-.diffRow {
-  display: grid;
-  grid-template-columns: 6em 1fr;
-  gap: 8px;
-  font-size: var(--text-sm);
-  line-height: var(--text-sm-line);
-}
-
-.diffRow dt {
   color: var(--color-on-surface-variant);
-}
-
-.diffRow dd {
-  margin: 0;
-  display: flex;
-  flex-direction: column;
-  overflow-wrap: anywhere;
 }
 
 .diffImages {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-/* 文字按钮：只改版式，不做决定，所以不带框 */
-.textButton {
-  align-self: flex-start;
-  height: var(--control-height);
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: none;
-  font: inherit;
-  font-size: var(--text-sm);
-  color: var(--color-on-surface-variant);
-  text-decoration: underline;
-  cursor: pointer;
-}
-
-.textButton:hover {
-  background: color-mix(in srgb, currentColor var(--state-hover), transparent);
-  color: var(--color-on-surface);
-}
-
-.diffImagesStacked {
-  display: grid;
-  grid-template-columns: 1fr;
   gap: 8px;
 }
 
@@ -497,11 +413,10 @@
 /* 图是工具按白底渲染出来的：底色固定为白，暗色主题下线条才不会丢 */
 .diffImage {
   display: block;
-  /* 宽 100% 要把边框算进去：否则比格子宽 2 px，卡内滚动区会多出一条横向滚动条、改后图右边被切 */
   box-sizing: border-box;
   width: 100%;
   height: auto;
-  max-height: 320px;
+  max-height: 160px;
   object-fit: contain;
   border: 1px solid var(--color-outline-variant);
   border-radius: var(--radius-xs);
@@ -520,6 +435,7 @@
 }
 
 .decisionActions {
+  flex: none;
   display: flex;
   justify-content: flex-end;
   gap: 8px;
