@@ -4,18 +4,48 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+// The runtime's own vendor presets (wire protocol, endpoint, key variable), read from source:
+// Node 24+ strips the types, so this needs no build.
+import { BUILTIN_PROVIDER_PRESETS } from '../../packages/agent-runtime/src/models/registry.ts';
 
-export const VENDORS = {
-  anthropic: { provider: 'anthropic', keyEnv: 'ANTHROPIC_API_KEY' },
-  openai: { provider: 'openai', keyEnv: 'OPENAI_API_KEY' },
-  gemini: { provider: 'gemini', keyEnv: 'GEMINI_API_KEY' },
-};
+/** The vendors the desktop app offers (besides a custom endpoint). */
+const VENDOR_IDS = ['anthropic', 'openai', 'gemini', 'deepseek', 'qwen'];
+
+export const VENDORS = Object.fromEntries(
+  VENDOR_IDS.map(id => {
+    const preset = BUILTIN_PROVIDER_PRESETS.find(p => p.id === id);
+    return [id, { provider: preset.id, keyEnv: preset.apiKeys[0].replace(/^\$/, '') }];
+  }),
+);
+
+/** Text safe to print or record: no key value, and no masked key echoed back by a vendor's error. */
+export function redact(text, env = process.env) {
+  let out = String(text);
+  for (const { keyEnv } of Object.values(VENDORS)) {
+    const value = env[keyEnv]?.trim();
+    if (value) out = out.replaceAll(value, `<${keyEnv}>`);
+  }
+  return out.replace(/(api[ _-]?key(?: provided)?\s*(?:is\s*)?[:=]\s*)[^\s,.'"}]*[*][^\s,'"}]*/gi, '$1<redacted>');
+}
+
+/**
+ * A model call the vendor did not serve (key, balance, quota, rate limit, outage, network): the case did not run.
+ * Null for anything else, including a 400 for a request we built wrong, which stays a failure.
+ */
+export function modelCallFailure(err, env = process.env) {
+  const status = err?.status;
+  const unavailable =
+    status === 401 || status === 402 || status === 403 || status === 429 || status >= 500 ||
+    (status === 400 && /arrearage/i.test(`${err.code ?? ''} ${err.message}`)) ||
+    /^APIConnection/.test(err?.constructor?.name ?? '');
+  return unavailable ? `模型调用失败（${status ? `HTTP ${status}` : '网络'}）：${redact(err.message, env).slice(0, 300)}` : null;
+}
 
 /** Why a live run cannot start here, or null. Names the missing variable or build step. */
 export function liveBlocker(ctx, vendor, { fake = false } = {}) {
-  const info = VENDORS[vendor];
-  if (!info) return `unknown vendor ${vendor}`;
-  if (!fake && !ctx.env(info.keyEnv)) return `缺环境变量 ${info.keyEnv}`;
+  if (!Object.hasOwn(VENDORS, vendor)) return `unknown vendor ${vendor}`;
+  const { keyEnv } = VENDORS[vendor];
+  if (!fake && !ctx.env(keyEnv)?.trim()) return `缺环境变量 ${keyEnv}`;
   if (!fs.existsSync(runtimeEntry(ctx.repoRoot))) {
     return '缺 Agent 运行时的构建产物：pnpm install --frozen-lockfile && pnpm -C packages/agent-runtime build';
   }
@@ -65,9 +95,10 @@ export async function runAgentTurn(ctx, { vendor, model, prompt, project, transp
     const reply = await agent.runTurn(prompt);
     const finalText = reply.blocks.filter(b => b.type === 'text').map(b => b.text).join('\n');
     events.push({ type: 'assistant_text', text: finalText });
-    ctx.recordUsage?.({ ...usage, models: [...models] });
     return { events, finalText, usage, models: [...models], confirmations, tools };
   } finally {
+    // Also when the turn failed half way: the calls that were answered were billed.
+    if (models.size) ctx.recordUsage?.({ ...usage, models: [...models] });
     await host.close();
   }
 }

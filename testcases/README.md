@@ -32,18 +32,30 @@ node testcases/run.mjs all --offline          # 跑全部离线部分；也可�
 
 ### 多厂商运行记录（#258）
 
-同一作品版本、同一组用例，分别用三家模型跑 `live` 部分，每家留一份记录，再放在一起对照：
+同一作品版本、同一组用例，每家模型各跑一次 `live` 部分，各留一份记录，再放在一起对照。先做 DeepSeek 与通义千问（用户 2026-12-22：「模型先接deepseek和qwen」）。
+
+| `--vendor` | 密钥环境变量 | 端点 |
+| --- | --- | --- |
+| `deepseek` | `DEEPSEEK_API_KEY` | `https://api.deepseek.com` |
+| `qwen` | `DASHSCOPE_API_KEY` | 阿里云百炼北京地域（密钥分地域） |
+| `anthropic` / `openai` / `gemini` | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` | 各家官方 |
+
+变量名、线路协议和端点直接读运行时的内置预设（`packages/agent-runtime/src/models/registry.ts`），没有另抄一份。密钥只从环境变量读，不打印、不写进任何文件。
+
+拿到两家密钥后：设好两个环境变量，构建一次，然后跑这一条命令（`;` 在 bash 和 PowerShell 里都能用；工作区要干净）：
 
 ```bash
-export ANTHROPIC_API_KEY=...            # 或 OPENAI_API_KEY、GEMINI_API_KEY；只从环境变量读，不打印、不写进任何文件
-node testcases/run.mjs 3 --vendor anthropic --model <模型 ID> --price-in <美元/百万输入 token> --price-out <美元/百万输出 token> --record testcases/records/<提交号>
-node testcases/run.mjs 3 --vendor openai --model <模型 ID> ... --record testcases/records/<提交号>
-node testcases/compare.mjs testcases/records/<提交号>
+pnpm install --frozen-lockfile && pnpm -C packages/agent-runtime build && cargo build --locked -p nexteda-host   # 一次就行（PowerShell 5.1 里把 && 换成分号）
+node testcases/run.mjs all --vendor deepseek --model deepseek-flash --record testcases/records/run1; node testcases/run.mjs all --vendor qwen --model qwen4-max --record testcases/records/run1; node testcases/compare.mjs testcases/records/run1
 ```
 
-每份记录（`<厂商>--<模型>.json`）是完整的 `result.json` 加一段 `run`：请求的模型与运行时报告的模型、用量（输入、输出、缓存、推理 token）、费用、`keyEnv`（只写变量名）、`modelRun`。费用要你自己给出单价（价格会变，不内置）；不给就记 `null`。`compare.mjs` 要求所有记录是同一版本、同一提交、干净工作区、同一组 live 检查项，否则退出码 1，并列出每家每项的结果和用量，只统计 `modelRun: true` 且无失败的厂商。
+`deepseek-flash`、`qwen4-max` 是桌面端给两家的默认模型名。缺哪家的密钥，那家的 `live` 项报「未运行：缺环境变量 …」，不发请求；另一家照常跑。密钥被拒、余额或额度不足、限流、服务端错误、网络不通，也记为「未验证」并写明原因（错误文字里的密钥会抹掉），不算通过也不算用例失败。
 
-`--fake-transport` 用脚本化的假模型把整条链（运行时 → 宿主 → 判定 → 记录）跑一遍，**记录里 `modelRun` 为 `false`，文件名带 `--scripted`，对照表里标「脚本化」，不算任何厂商的实测**。真实调用要等有 key；没有 key 时 live 项报「未运行：缺环境变量 …」，不算通过，记录文件名带 `--not-run`，对照表里标「模型没有运行」。`--price-in` 与 `--price-out` 要一起给。
+**一次完整运行的用量（估算，没有真实记录）**：目前只有用例 3 有 `live` 部分，每家跑一轮 Agent 对话。假传输下量出每次请求的系统提示、19 个工具定义和历史约 8.8–9.3 千字符，按 DeepSeek 官方[换算比例](https://api-docs.deepseek.com/quick_start/token_usage)约 2.7–2.8 千输入 token。真实模型调几次工具由它自己定（运行器上限 12 次调用），估计每家 2–12 次调用、输入 0.6–7 万 token、输出 0.1–1 万 token（含思考）。要记费用，加 `--price-in`、`--price-out`（美元每百万 token，两个一起给，价格以官方页面为准）。
+
+每份记录（`<厂商>--<模型>.json`）是完整的 `result.json` 加一段 `run`：请求的模型与运行时报告的模型、用量（输入、输出、缓存、推理 token）、费用、`keyEnv`（只写变量名）、`modelRun`。`compare.mjs` 要求所有记录是同一版本、同一提交、干净工作区（`testcases/records/` 下的记录不算改动）、同一组 `live` 检查项，否则退出码 1；只把 `modelRun: true`、`live` 项全部通过且没有失败项的厂商算作实测通过。
+
+`--fake-transport` 用脚本化的假模型把整条链（运行时 → 宿主 → 判定 → 记录）跑一遍，**记录里 `modelRun` 为 `false`，文件名带 `--scripted`，对照表里标「脚本化」，不算任何厂商的实测**。没有密钥的记录文件名带 `--not-run`。**两家真实服务端未验证。**
 
 ### 给用例作者
 
@@ -70,4 +82,4 @@ python -I testcases/t1-model-adapter/check.py all
 ## 证据口径与多模型运行约定
 
 - **出处诚实**：用于放行的数值判据必须给出锁定版本的器件手册已读页码、标准条款或厂方工艺页；缺已核实出处一律记 `unverified`，不得编造或当作通过。
-- **多模型可复现运行记录**：每个可执行用例均须在同一版本下至少用两家模型（Claude、OpenAI、Gemini）各运行一次，记录模型名与版本号、测试样例版本、预期结果、实测输出与完整运行命令。
+- **多模型可复现运行记录**：每个可执行用例均须在同一版本下至少用两家模型（先做 DeepSeek 与通义千问，Claude、OpenAI、Gemini 等有密钥再加）各运行一次，记录模型名与版本号、测试样例版本、预期结果、实测输出与完整运行命令。

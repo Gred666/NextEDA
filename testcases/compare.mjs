@@ -40,7 +40,12 @@ for (const r of records) {
   const s = r.summary;
   console.log([name(r), KIND[runKind(r.run)][1], `${s.pass}/${s.fail}/${s.unverified}`, r.run.usage.inputTokens, r.run.usage.outputTokens, r.run.costUsd ?? '未计算'].join(' | '));
 }
-const passing = new Set(records.filter(r => r.run.modelRun && r.summary.fail === 0 && r.summary.pass > 0).map(r => r.run.vendor));
+// Offline checks pass without any model, so a vendor passes only on its live checks: all of them.
+const livePassed = r => {
+  const live = r.cases.flatMap(c => c.checks.filter(k => k.mode === 'live'));
+  return live.length > 0 && live.every(k => k.status === 'pass');
+};
+const passing = new Set(records.filter(r => r.run.modelRun && r.summary.fail === 0 && livePassed(r)).map(r => r.run.vendor));
 console.log(`\n实测通过的厂商：${passing.size ? [...passing].sort().join('、') : '无'}`);
 for (const r of records) if (r.summary.fail > 0) problems.push(`${r.file}: ${r.summary.fail} failing checks`);
 if (problems.length) {
