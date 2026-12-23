@@ -58,6 +58,11 @@ impl Geometry {
         Ok(dir.keep())
     }
 
+    /// The design snapshot with each placement's footprint and pads and each via's net filled in.
+    pub(crate) fn snapshot(&self) -> &Value {
+        &self.snapshot
+    }
+
     pub(crate) fn summary(&self) -> Value {
         let count = |key: &str| self.pcb[key].as_array().map_or(0, Vec::len);
         let outline = &self.pcb["boardOutline"];
