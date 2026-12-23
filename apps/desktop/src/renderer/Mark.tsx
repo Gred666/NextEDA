@@ -1,19 +1,30 @@
-import { block, progressActivity } from "./icon/glyphs";
+import { clock, failed, off, passed, progress, unverified, warning } from "./icon/glyphs";
 import { type Glyph, Icon, STROKE } from "./icon/Icon";
 import styles from "./Mark.module.css";
 
 // 状态的形状标记，和文字一起用（颜色 + 形状 + 文字三重区分，docs/交互原型.md「信息架构」）。
-// 同一个形状只有一种意思，见 docs/桌面端M1交互.md「共同约定」的标记表：
-// 通过 ●、失败 ▲、未完成 ◌（虚线）、进行中（环形进度的弧）；覆盖用三格条 ▰▰▰ / ▰▱▱ / ▱▱▱（虚线），关闭 ⊘
-// 都画在图标的 24 网格上（design/设计.md 7.2.1），16 px 见方，跟在 13–14 px 的字旁边；颜色由类名给 currentColor。
-export type MarkKind = "pass" | "fail" | "none" | "progress" | "full" | "partial" | "blind" | "off";
+// 同一个形状只有一种意思：通过是圈里打勾、不通过是圈里打叉、没验是虚线圈（只在检查和物料页）、要留意是三角、
+// 等你决定是钟、进行中是一段弧、关掉了是禁止号；覆盖用三格条 ▰▰▰ / ▰▱▱ / ▱▱▱（虚线）。
+export type MarkKind =
+  | "pass"
+  | "fail"
+  | "none"
+  | "warn"
+  | "wait"
+  | "progress"
+  | "full"
+  | "partial"
+  | "blind"
+  | "off";
 
-/** ● 直径 15 个单位，16 px 下 10 px；▲ 比圆宽高各多一点，面积看上去和圆相当 */
-const SHAPES: Record<"pass" | "fail" | "progress" | "off", Glyph> = {
-  pass: { viewBox: "0 0 24 24", fill: "M19.5 12a7.5 7.5 0 1 1-15 0a7.5 7.5 0 1 1 15 0Z" },
-  fail: { viewBox: "0 0 24 24", fill: "M12 4 20.5 19h-17Z" },
-  progress: progressActivity,
-  off: block,
+const SHAPES: Record<Exclude<MarkKind, "full" | "partial" | "blind">, Glyph> = {
+  pass: passed,
+  fail: failed,
+  none: unverified,
+  warn: warning,
+  wait: clock,
+  progress,
+  off,
 };
 
 const BARS = { full: 3, partial: 1, blind: 0 } as const;
@@ -33,26 +44,11 @@ export function Mark({ kind }: { kind: MarkKind }) {
             y={4.75}
             width={6.5}
             height={14.5}
+            rx={1}
             strokeWidth={STROKE}
             className={i < filled ? styles.on : styles.cell}
           />
         ))}
-      </svg>
-    );
-  }
-  if (kind === "none") {
-    // ◌：虚线圆，和 ● 一样大。虚线断开处少了墨，线比图标粗一半，16 px 下才不发虚
-    return (
-      <svg aria-hidden="true" focusable="false" className={cls} viewBox="0 0 24 24" width={16} height={16}>
-        <circle
-          cx={12}
-          cy={12}
-          r={6.75}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={STROKE * 1.5}
-          strokeDasharray="3.3 2"
-        />
       </svg>
     );
   }

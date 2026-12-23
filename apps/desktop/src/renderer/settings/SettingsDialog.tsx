@@ -354,7 +354,7 @@ function Tools({ eda, onAction }: { eda: GuideStep; onAction: (id: GuideActionId
     <section className={styles.line} aria-label={eda.title}>
       <div className={styles.top}>
         <h3>{eda.title}</h3>
-        <Mark kind={eda.mark} />
+        <Mark kind={eda.mark === "none" ? "warn" : eda.mark} />
       </div>
       <p className={styles.hint}>{eda.text}</p>
       <Technical detail={eda.detail} />

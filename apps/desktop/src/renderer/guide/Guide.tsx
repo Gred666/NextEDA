@@ -15,7 +15,7 @@ export function Guide({ steps, onAction }: { steps: GuideStep[]; onAction: (id: 
       <ol className={styles.list}>
         {shown.map((s) => (
           <li key={s.id} className={styles.step}>
-            <Mark kind={s.mark} />
+            <Mark kind={s.mark === "none" ? "warn" : s.mark} />
             <div className={styles.body}>
               <p>
                 <span className={styles.stepTitle}>{s.title}</span>

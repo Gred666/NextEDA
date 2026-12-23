@@ -77,7 +77,7 @@ export function ToolCall({
 
 /** 决定卡在对话里留下的话 */
 export const DECIDED = {
-  pending: { mark: "none", text: "等你决定" },
+  pending: { mark: "wait", text: "等你决定" },
   approved: { mark: "pass", text: "你同意了" },
   declined: { mark: "off", text: "你拒绝了，没有执行" },
   expired: { mark: "off", text: "已失效，没有执行" },

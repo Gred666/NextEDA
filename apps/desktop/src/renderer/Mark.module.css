@@ -12,7 +12,12 @@
   color: var(--color-fail);
 }
 
+.warn {
+  color: var(--color-insufficient);
+}
+
 .none,
+.wait,
 .progress,
 .off {
   color: var(--color-on-surface-variant);

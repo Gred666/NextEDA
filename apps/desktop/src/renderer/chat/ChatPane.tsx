@@ -146,11 +146,11 @@ function WorkerStatus({ state, keyMissing }: { state: ChatState; keyMissing: boo
   const text = blocked
     ? "还不能回答：没填密钥"
     : { starting: "正在启动", ready: "助手就绪", crashed: "助手已退出" }[phase];
-  const kind = (blocked ? "none" : { starting: "progress", ready: "pass", crashed: "fail" }[phase]) as
+  const kind = (blocked ? "warn" : { starting: "progress", ready: "pass", crashed: "fail" }[phase]) as
     | "progress"
     | "pass"
     | "fail"
-    | "none";
+    | "warn";
   return (
     <span
       role="status"

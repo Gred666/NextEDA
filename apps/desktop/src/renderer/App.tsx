@@ -246,7 +246,7 @@ function HostStatus({ host, hasProject }: { host: HostView; hasProject: boolean 
         ? "fail"
         : host.state === "starting" && hasProject
           ? "progress"
-          : "none";
+          : "warn";
   return (
     <span
       role="status"

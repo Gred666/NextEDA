@@ -121,7 +121,7 @@ export function Stage({
         )}
         {(figure?.outdated || board?.stale || facts?.stale) && (
           <p className={styles.outdated} role="status">
-            <Mark kind="none" />
+            <Mark kind="warn" />
             助手退出过，这里是退出前的内容，可能不是最新。
           </p>
         )}
