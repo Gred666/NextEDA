@@ -40,21 +40,26 @@ export function App() {
   useEffect(loadSettings, [loadSettings]);
   // 一次一个地存：小窗里连着点几下，后一次要盖在前一次上面
   const saving = useRef<Promise<unknown>>(Promise.resolve());
+  const unsaved = useRef(0);
   const [saveError, setSaveError] = useState<string | null>(null);
   const saveSettings = useCallback(
     (update: SettingsUpdate): Promise<SaveResult> => {
       // 选中的样子马上换，不等写盘
       setSettingsView((view) => view && { ...view, settings: update.settings });
       setSaveError(null);
+      unsaved.current++;
       const done = saving.current.then(async (): Promise<SaveResult> => {
         try {
           const result = await window.nexteda.settings.save(update);
-          if (result.ok) setSettingsView(result.view);
-          else loadSettings();
+          // 后面还排着一次时不用这次的结果盖界面，不然选好的会跳回上一个
+          if (!result.ok) loadSettings();
+          else if (unsaved.current === 1) setSettingsView(result.view);
           return result;
         } catch (e) {
           loadSettings();
           return { ok: false, reason: e instanceof Error ? e.message : String(e) };
+        } finally {
+          unsaved.current--;
         }
       });
       saving.current = done;
@@ -167,7 +172,12 @@ export function App() {
 
       <main className={`${styles.workspace} ${hasStage ? styles.split : styles.solo}`}>
         <ChatPane
-          chat={chat}
+          // 刚换的模型还没送到助手时，话等它送到再发
+          chat={{
+            ...chat,
+            send: (text) =>
+              unsaved.current === 0 ? chat.send(text) : void saving.current.then(() => chat.send(text)),
+          }}
           solo={!hasStage}
           keyMissing={keyMissing}
           onOpenSettings={openModelSettings}
