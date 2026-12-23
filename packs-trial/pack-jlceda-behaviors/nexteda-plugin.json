@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "nexteda.pack-jlceda-behaviors",
+  "name": "嘉立创各版本的实际行为（试用）",
+  "version": "0.1.0",
+  "kind": "pack",
+  "license": "CC-BY-4.0",
+  "files": [
+    "pitfalls/jlceda-actual-behaviors.json"
+  ],
+  "contentSha256": "f8e3241b91d5c35b1a6c4eaf327a05112233eb12be7dd48565fbed94547d0253",
+  "permissions": {
+    "filesystem": "none",
+    "network": "none",
+    "credentials": [],
+    "externalBinary": []
+  },
+  "signature": {
+    "publisher": "official",
+    "status": "unsigned-local"
+  }
+}
