@@ -120,9 +120,15 @@ const CONFIG: Config = {
   // DOMPurify 把 `fill:…` 这样的值当成带协议的地址；原名 `style` 在它的豁免表里，改了名要补上
   ADD_URI_SAFE_ATTR: ["nx-style"],
   NAMESPACE: "http://www.w3.org/1999/xhtml",
-  RETURN_DOM: true,
-  WHOLE_DOCUMENT: false,
+  // 节点来自惰性文档（不跑脚本、不取东西），就地删
+  IN_PLACE: true,
 };
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+/** 一次交给 DOMPurify 的元素数大约这么多，量过一批二三十毫秒 */
+const BATCH = 2000;
+/** 连着忙到这么久就让一次 */
+const SLICE_MS = 40;
 
 /** 嘉立创EDA 导出图里的颜色。认得的打上 `data-fill` / `data-stroke`，暗色下由样式表提亮；认不出的原样 */
 const PALETTE: Record<string, string> = {
@@ -206,14 +212,48 @@ function quiet(source: string): string {
     .replace(/(\s)on[a-z]+(\s*=\s*["'])/gi, "$1nx-on$2");
 }
 
-/** 净化成一个可以放进页面的 `<svg>`；解析不出来返回 null，调用方退回 `<img>` */
-export function sanitizeSheet(source: string): SVGSVGElement | null {
+/**
+ * 大图分批过 DOMPurify，整张一次过要连着忙半秒以上。根节点和每一批套的都是 `<svg>`，规则和整张过一遍相同
+ */
+async function purify(root: Element, breathe: () => Promise<void>): Promise<void> {
+  const clean = (node: Element) => purifier?.sanitize(node, CONFIG);
+  const children = [...root.childNodes];
+  root.replaceChildren();
+  root.remove();
+  clean(root);
+  for (let from = 0; from < children.length; ) {
+    const holder = root.ownerDocument.createElementNS(SVG_NS, "svg");
+    for (let size = 0; size < BATCH && from < children.length; from++) {
+      const child = children[from] as ChildNode;
+      size += 1 + (child instanceof Element ? child.getElementsByTagName("*").length : 0);
+      holder.append(child);
+    }
+    await breathe();
+    clean(holder);
+    root.append(...holder.childNodes);
+  }
+}
+
+/**
+ * 净化成一个可以放进页面的 `<svg>`；解析不出来返回 null，调用方退回 `<img>`。
+ * `pause` 让界面画一帧：大图分段做
+ */
+export async function sanitizeSheet(
+  source: string,
+  pause?: () => Promise<void>,
+): Promise<SVGSVGElement | null> {
   purifier ??= DOMPurify(window);
   if (!purifier.isSupported) return null;
+  let last = performance.now();
+  const breathe = async () => {
+    if (!pause || performance.now() - last < SLICE_MS) return;
+    await pause();
+    last = performance.now();
+  };
   let root: Element | null;
   try {
-    const body = purifier.sanitize(quiet(source), CONFIG) as unknown as Element;
-    root = body.querySelector("svg");
+    root = new DOMParser().parseFromString(quiet(source), "text/html").body.querySelector("svg");
+    if (root) await purify(root, breathe);
   } catch {
     return null;
   }
@@ -225,7 +265,10 @@ export function sanitizeSheet(source: string): SVGSVGElement | null {
   for (const id of ["gridBg", "fillBg"]) root.querySelector(`#${id}`)?.remove();
 
   const transforms: [Element, string][] = [];
-  for (const el of elements) {
+  for (let index = 0; index < elements.length; index++) {
+    // 每几百个看一次表：逐个 await 本身就要花时间
+    if (index % 500 === 0) await breathe();
+    const el = elements[index] as Element;
     const style = el.getAttribute("nx-style");
     el.removeAttribute("nx-style");
     for (const [name, value] of declarations(style ?? "")) {

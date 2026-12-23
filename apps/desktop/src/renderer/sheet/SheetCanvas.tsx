@@ -51,10 +51,10 @@ function decode(image: DiffImage): string {
   return new TextDecoder().decode(bytes);
 }
 
-function build(image: DiffImage | undefined): Sheet | null {
+async function build(image: DiffImage | undefined, pause?: () => Promise<void>): Promise<Sheet | null> {
   if (!image) return null;
   const src = imageSrc(image);
-  const svg = src && image.mime === "image/svg+xml" ? sanitizeSheet(decode(image)) : null;
+  const svg = src && image.mime === "image/svg+xml" ? await sanitizeSheet(decode(image), pause) : null;
   return {
     svg,
     src,
@@ -375,10 +375,11 @@ export function SheetCanvas({
     void (async () => {
       if (slow) await painted();
       if (!live) return;
-      const next = { after: build(after), before: null as Sheet | null };
+      const pause = slow ? painted : undefined;
+      const next = { after: await build(after, pause), before: null as Sheet | null };
       if (slow) await painted();
       if (!live) return;
-      next.before = build(before);
+      next.before = await build(before, pause);
       if (slow) await painted();
       if (live) setSheets(next);
     })();

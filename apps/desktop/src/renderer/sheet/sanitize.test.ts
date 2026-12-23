@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parseColor, sanitizeSheet } from "./sanitize";
 
 const wrap = (inner: string, attrs = "") =>
@@ -24,8 +24,8 @@ const MALICIOUS = wrap(
 );
 
 describe("图纸净化", () => {
-  it("恶意内容一样不留", () => {
-    const svg = sanitizeSheet(MALICIOUS);
+  it("恶意内容一样不留", async () => {
+    const svg = await sanitizeSheet(MALICIOUS);
     const out = svg?.outerHTML ?? "";
     expect(out).toContain("保留");
     for (const bad of [
@@ -53,8 +53,8 @@ describe("图纸净化", () => {
     }
   });
 
-  it("style 拆成呈现属性，嘉立创的原色打上记号，别的颜色原样", () => {
-    const svg = sanitizeSheet(
+  it("style 拆成呈现属性，嘉立创的原色打上记号，别的颜色原样", async () => {
+    const svg = await sanitizeSheet(
       wrap(
         `<path d="M0 0h1" style="stroke:#A00000;stroke-width:1;fill:none"/>
          <circle r="1" style="stroke:#999999;fill:#999999B3"/>
@@ -72,8 +72,8 @@ describe("图纸净化", () => {
     expect(other?.hasAttribute("data-stroke")).toBe(false);
   });
 
-  it("本图内部的引用改成带前缀的 id；蒙版里的颜色不动；内嵌图留着", () => {
-    const svg = sanitizeSheet(
+  it("本图内部的引用改成带前缀的 id；蒙版里的颜色不动；内嵌图留着", async () => {
+    const svg = await sanitizeSheet(
       wrap(
         `<defs><mask id="m"><rect width="1" height="1" fill="#000000"/></mask></defs>
          <rect width="1" height="1" mask="url(#m)"/>
@@ -87,10 +87,10 @@ describe("图纸净化", () => {
     expect(svg?.querySelector("image")?.getAttribute("xlink:href")).toMatch(/^data:image\/png/);
   });
 
-  it("不是 SVG 返回 null", () => {
-    expect(sanitizeSheet("<html><body>hi</body></html>")).toBeNull();
-    expect(sanitizeSheet("")).toBeNull();
-    expect(sanitizeSheet('<svg xmlns="http://www.w3.org/2000/svg"></svg>')).toBeNull();
+  it("不是 SVG 返回 null", async () => {
+    expect(await sanitizeSheet("<html><body>hi</body></html>")).toBeNull();
+    expect(await sanitizeSheet("")).toBeNull();
+    expect(await sanitizeSheet('<svg xmlns="http://www.w3.org/2000/svg"></svg>')).toBeNull();
   });
 
   it("颜色的几种写法", () => {
@@ -98,4 +98,23 @@ describe("图纸净化", () => {
     expect(parseColor("rgb(0, 136, 0)")).toEqual({ hex: "#008800", alpha: 1 });
     expect(parseColor("var(--x)")).toBeNull();
   });
+});
+
+it("大图分批净化：中间让出过，每一批里的恶意内容照样去掉，顺序不变", async () => {
+  const groups = Array.from(
+    { length: 1500 },
+    (_, i) =>
+      `<g id="g${i}" onload="x()"><script>x()</script><rect width="1" height="1"/><path d="M0 0h1"/></g>`,
+  ).join("");
+  let paused = 0;
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => (now += 100));
+  const svg = await sanitizeSheet(wrap(groups), async () => {
+    paused++;
+  });
+  clock.mockRestore();
+  expect(paused).toBeGreaterThan(2);
+  expect(svg?.querySelectorAll("script, [onload]")).toHaveLength(0);
+  const ids = [...(svg?.querySelectorAll("g") ?? [])].map((g) => g.id.replace(/^s\d+-/, ""));
+  expect(ids).toEqual(Array.from({ length: 1500 }, (_, i) => `g${i}`));
 });
