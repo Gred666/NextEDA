@@ -3,7 +3,7 @@
   "model": "qwen4-max",
   "arm": "A",
   "scriptedTransportNotAModel": true,
-  "durationMs": 418,
+  "durationMs": 511,
   "tools": [
     "exec_project_command"
   ],
@@ -33,7 +33,7 @@
     "missedErrors": 0,
     "falsePositives": null
   },
-  "packCatalog": "",
+  "packCatalog": "工程的 references/jlceda-file-formats.md 写了嘉立创网表（.enet）、BOM、坐标文件、板子快照、Gerber 和钻孔文件的字段说明，用本地命令读。",
   "packsRead": [],
   "verdict": {
     "calculation": true,

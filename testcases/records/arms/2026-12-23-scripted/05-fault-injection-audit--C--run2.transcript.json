@@ -3,7 +3,7 @@
   "model": "qwen4-max",
   "arm": "C",
   "scriptedTransportNotAModel": true,
-  "durationMs": 298,
+  "durationMs": 553,
   "usage": {
     "inputTokens": 3600,
     "outputTokens": 900,
@@ -21,7 +21,7 @@
       "type": "tool_call",
       "name": "nexteda_review_schematic__schreview_run",
       "args": {
-        "netlist": "/tmp/nexteda-project-d0Weij/hardware/board.enet",
+        "netlist": "/tmp/nexteda-project-uHOARw/hardware/board.enet",
         "mode": "rules"
       }
     },
@@ -29,9 +29,9 @@
       "type": "tool_call",
       "name": "nexteda_mfg_check__mfg_cross_check",
       "args": {
-        "gerberDir": "/tmp/nexteda-project-d0Weij/hardware/mfg",
-        "bomCsv": "/tmp/nexteda-project-d0Weij/hardware/mfg/bom.csv",
-        "cplCsv": "/tmp/nexteda-project-d0Weij/hardware/mfg/positions.csv",
+        "gerberDir": "/tmp/nexteda-project-uHOARw/hardware/mfg",
+        "bomCsv": "/tmp/nexteda-project-uHOARw/hardware/mfg/bom.csv",
+        "cplCsv": "/tmp/nexteda-project-uHOARw/hardware/mfg/positions.csv",
         "boardSnapshot": {
           "coordUnit": "mm",
           "layerCount": 2,
