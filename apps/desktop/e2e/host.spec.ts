@@ -390,7 +390,8 @@ test("检查页：用户手改了证据绑定的文件，核对后标黄失效",
 });
 
 test("检查页逐条结果：真评审插件跑一次，重开应用还在，改过工程标旧", async () => {
-  const { app, page } = await launch();
+  const env = { NEXTEDA_HOST_BIN: hostWithNode(userData) };
+  const { app, page } = await launch(env);
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
   await trustProject(app, page);
   const netlist = join(project, "hardware", "board1", "board.enet");
@@ -407,7 +408,7 @@ test("检查页逐条结果：真评审插件跑一次，重开应用还在，�
   await shot(page, "checks-findings");
   await app.close();
 
-  const again = await launch();
+  const again = await launch(env);
   await again.page
     .getByRole("region", { name: "最近的项目" })
     .getByRole("listitem")
@@ -476,6 +477,20 @@ test("技能包目录进了系统提示词前缀，主程真读了一份包文�
 });
 
 /**
+/** 宿主只在自己所在目录找 node：包一层启动脚本，让它用本机的 Node 起脚本插件 */
+function hostWithNode(root: string): string {
+  const win = process.platform === "win32";
+  const hostBin = join(root, win ? "host.cmd" : "host.sh");
+  writeFileSync(
+    hostBin,
+    win
+      ? `@echo off\r\nset NEXTEDA_NODE=${process.execPath}\r\nset NEXTEDA_ALLOW_NODE_NETWORK=1\r\n"${HOST_BIN}" %*\r\n`
+      : `#!/bin/sh\nexport NEXTEDA_NODE='${process.execPath}' NEXTEDA_ALLOW_NODE_NETWORK=1\nexec '${HOST_BIN}' "$@"\n`,
+  );
+  chmodSync(hostBin, 0o755);
+  return hostBin;
+}
+
 /**
  * 假的嘉立创插件（`nexteda.eda-jlceda`）和一个让宿主用本机 Node 起它的启动脚本。两种夹具：
  * `fake-eda`（改图，带语义 Diff 与渲染图）和 `fake-eda-probe`（`jlceda_probe` 的结果由 mode.json 决定）。
@@ -516,16 +531,7 @@ function fakeEda(
       signature: { publisher: "test", status: "unsigned" },
     }),
   );
-  const win = process.platform === "win32";
-  const hostBin = join(root, win ? "host.cmd" : "host.sh");
-  writeFileSync(
-    hostBin,
-    win
-      ? `@echo off\r\nset NEXTEDA_NODE=${process.execPath}\r\nset NEXTEDA_ALLOW_NODE_NETWORK=1\r\n"${HOST_BIN}" %*\r\n`
-      : `#!/bin/sh\nexport NEXTEDA_NODE='${process.execPath}' NEXTEDA_ALLOW_NODE_NETWORK=1\nexec '${HOST_BIN}' "$@"\n`,
-  );
-  chmodSync(hostBin, 0o755);
-  return { pluginsDir, hostBin, setMode };
+  return { pluginsDir, hostBin: hostWithNode(root), setMode };
 }
 
 test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，改前改后的渲染图并排；没有记录就照实说没有", async () => {
