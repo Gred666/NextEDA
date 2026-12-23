@@ -465,6 +465,20 @@ fn hosts_creating_and_writing_at_once_lose_nothing() {
 }
 
 #[test]
+fn an_open_library_holds_the_turn_until_it_is_dropped() {
+    let f = Fixture::new();
+    let store = f.store();
+    let held = store.open().unwrap();
+    let other = fs::File::options()
+        .write(true)
+        .open(store.db_path().with_file_name("experience.lock"))
+        .unwrap();
+    assert!(other.try_lock().is_err());
+    drop(held);
+    other.try_lock().unwrap();
+}
+
+#[test]
 fn an_export_restores_to_the_same_library() {
     let f = Fixture::new();
     let store = f.store();
