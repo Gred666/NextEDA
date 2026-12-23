@@ -154,6 +154,7 @@ export function effortSupport(
   model: string,
   wireApi: WireApi,
   compat: ChatCompletionsCompat = {},
+  listed?: EffortSupport,
 ): EffortSupport | undefined {
   if (wireApi === "ollama-chat") {
     return { levels: [], source: "Ollama's native chat request has no effort field." };
@@ -164,7 +165,17 @@ export function effortSupport(
   ) {
     return { levels: [], source: "No effort field is documented for this endpoint and model." };
   }
-  return TABLE[provider]?.find(([models]) => models.test(model))?.[1];
+  const known = TABLE[provider]?.find(([models]) => models.test(model))?.[1];
+  if (!listed) return known;
+  // The vendor's listing decides the levels; the table adds what listings leave out (defaults, aliases,
+  // and `none`, which DeepSeek accepts but does not list).
+  const addsNone =
+    listed.levels.length > 0 && known?.levels.includes("none") && !listed.levels.includes("none");
+  return {
+    ...known,
+    ...listed,
+    levels: addsNone ? ["none", ...listed.levels] : listed.levels,
+  };
 }
 
 /** The picked level does not exist for the model and the vendor gives it no meaning. */

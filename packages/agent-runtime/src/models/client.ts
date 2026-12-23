@@ -217,11 +217,17 @@ export class OfficialSdkTransport implements ModelTransport {
     compat: ChatCompletionsCompat,
   ): ModelTurnInput {
     const { provider, model, effort: requested, effortInherited: inherited } = input.target;
-    const { send, changed } = resolveEffort(effortSupport(provider, model, wireApi, compat), requested, {
+    const support = effortSupport(
       provider,
       model,
-      inherited,
-    });
+      wireApi,
+      compat,
+      this.registry.listedEffort(provider, model),
+    );
+    const { send, changed } = resolveEffort(support, requested, { provider, model, inherited });
+    if (support?.adaptiveThinking === false) {
+      input = { ...input, target: { ...input.target, adaptiveThinking: false } };
+    }
     if (!changed || requested === undefined) return input;
     const key = `${provider}\0${model}\0${requested}`;
     if (!this.effortsAdjusted.has(key)) {
