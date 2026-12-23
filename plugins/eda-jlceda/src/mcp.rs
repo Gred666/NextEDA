@@ -552,6 +552,14 @@ impl JlcedaMcpServer {
                     "at most 256 objects in one request"
                 );
                 let run = crate::output::host_run_dir_with_copy(run_dir.as_ref())?;
+                // The tool is listed to every client, so projectRoot may come from a model. Refuse a
+                // network share (or a relative root) before touching the file system: even looking
+                // up a `\\server\share` path makes Windows connect to that server.
+                ensure!(
+                    local_absolute(Path::new(&request.project_root)),
+                    "projectRoot must be an absolute path on a local drive: {:?}",
+                    request.project_root
+                );
                 // Checked here, before the path exists: a Windows verbatim root (`\\?\C:\...`)
                 // takes `/` literally, so `..` written with `/` would slip past a later check.
                 let mut manifest = PathBuf::from(&request.project_root);
@@ -1277,4 +1285,18 @@ fn optional_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>> {
         Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.as_str())),
         Some(_) => bail!("optional parameter {key:?} must be a non-empty string"),
     }
+}
+
+/// An absolute path on this machine's own drives: no network share or device namespace, and no
+/// `.` or `..` components.
+fn local_absolute(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    path.is_absolute()
+        && path.components().all(|c| match c {
+            Component::Prefix(prefix) => {
+                matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+            }
+            Component::CurDir | Component::ParentDir => false,
+            Component::RootDir | Component::Normal(_) => true,
+        })
 }

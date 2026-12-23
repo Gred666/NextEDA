@@ -2588,6 +2588,20 @@ fn object_fingerprints_read_only_the_hosts_copy_in_the_run_directory() -> Result
             "{file}: {resp}"
         );
     }
+    // projectRoot may come from a model: a network share or a relative root is refused before
+    // anything is looked up (on Windows, merely looking up a share path connects to that server).
+    for root in [r"\\attacker\share\copy", "relative/copy"] {
+        let resp = client.call_with_meta(
+            "jlceda_object_fingerprints",
+            request(Path::new(root), "hardware/board/board.eprj3"),
+            &meta,
+        )?;
+        assert_eq!(resp["result"]["isError"], true, "{root}: {resp}");
+        assert!(
+            resp.to_string().contains("absolute path on a local drive"),
+            "{root}: {resp}"
+        );
+    }
     // Without the host's run directory there is no copy to read.
     let resp = client.request(
         "tools/call",
