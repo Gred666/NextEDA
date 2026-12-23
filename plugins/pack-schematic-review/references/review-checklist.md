@@ -1,3 +1,4 @@
+<!-- Modified by NextEDA from easyeda-schematic-review-skill@e025efc (Apache-2.0): row C-IF-23 names the rules R061 to R063 that NextEDA added. See NOTICE. -->
 # 原理图审查清单（v1.0）
 
 > 本清单是 AI / 人工审查的**完整检查面**；确定性规则 `R001~R060` 只是其中可自动化的子集。
