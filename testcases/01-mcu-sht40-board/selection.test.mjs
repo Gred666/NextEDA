@@ -51,3 +51,9 @@ test('a what-if that comes up short is named in the result line', () => {
   assert.match(out.actual, /按假设条件算不够：热态：热态 算式$/m);
   assert.doesNotMatch(out.actual.split('按假设条件算不够')[1], /常温|压差/);
 });
+
+test('the highest ambient temperature is stated in the result line, rounded down', () => {
+  const margins = [{ name: '环境温度上限（90 ℃/W），对比室温', margin: 20.04, formula: 'e = 45.0446 ≥ ta25 = 25.0000（ta25=25 °C）' }];
+  const out = judgeReport('ams1117', { ...report(gate('worstCase', 'unverified', ['假设'])), margins });
+  assert.match(out.actual, /估算（输入未全部核实）：环境温度上限（90 ℃\/W）约 45 ℃/);
+});

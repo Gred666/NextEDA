@@ -3,38 +3,41 @@
   "critical": true,
   "part": {"lcsc": "C6186", "manufacturer": "AMS", "mpn": "AMS1117-3.3", "package": "SOT-223"},
   "datasheet": "189a2651878a87d590b768eaa9b44217a3fdf460352ce6ecaff127221282a3f0",
-  "reason": "需求点名要用。限流下限 900 mA、压差手册最大值 1.3 V（元件库里标的 1.1 V 是典型值）够用，但结温是问题：SOT-223 按 90 ℃/W、环境 40 ℃（假设）、输入 5.25 V 算，结温只允许持续 0.453 A，低于需求的 0.5 A；25 ℃ 时 0.533 A，50 ℃ 时 0.400 A；铺铜做到手册的 46 ℃/W 时三种环境温度下都超过 0.5 A。平均电流没有给出，这一关先记未验证，下单前要定平均电流、环境温度和 U2 的散热铜皮（手册第 5 页表 1：顶层 225 mm²、底层 2500 mm² 时 65 ℃/W，40 ℃ 时允许 0.627 A）。料号没有替用户换。引脚：人工看手册第 1 页为 1 GND/ADJ、2 VOUT、3 VIN，和元件库 1 GND、2 VOUT、3 VIN、4 VOUT 对得上（SOT-223 图没写 4 脚）；手册文字层把下标拆到了别的行，工具按行核不了，装得上记未验证。",
+  "reason": "需求点名要用，不换料。限流下限 900 mA 不小于模组要求的 0.5 A 供电能力，压差手册最大值 1.3 V（元件库里标的 1.1 V 是典型值）够用。持续发热按模组发射 345 mA（100% 占空比）加板上其他负载约 355 mA、VBUS 上限 5.5 V 算：热阻 90 ℃/W 时环境温度最高约 45 ℃，80 ℃/W 时约 53 ℃（VBUS 若不超过 5.25 V，90 ℃/W 时约 53 ℃）。这两个热阻的适用铜面积要靠板上的散热检查确认。0.5 A 持续输出时 90 ℃/W 下环境温度上限只有约 14 ℃，没有可靠余量，不作为这块板的指标。出现下面任一情况才需要换料：要持续 0.5 A、环境温度超过上面的上限，或板上铜皮达不到所取热阻的条件。引脚：人工看手册第 1 页为 1 GND/ADJ、2 VOUT、3 VIN，和元件库 1 GND、2 VOUT、3 VIN、4 VOUT 对得上（SOT-223 图没写 4 脚）；手册文字层把下标拆到了别的行，工具按行核不了，装得上记未验证。",
   "candidates": [
-    {"mpn": "AMS1117CD-3.3", "manufacturer": "AMS", "reason": "同一份手册的 TO-252 封装：热阻 80 ℃/W（第 2 页），同样条件 40 ℃ 时允许 0.510 A、50 ℃ 时 0.450 A，只比 SOT-223 略好；料号、库存、封装焊盘都没核对，要换得改封装"},
-    {"mpn": "降压转换器（型号未选）", "manufacturer": "未选", "reason": "发热小得多，能从根上解决结温；要重做电源部分，型号和参数都没核对"}
+    {"mpn": "AMS1117CD-3.3", "manufacturer": "AMS", "reason": "同一份手册的 TO-252 封装，热阻 80 ℃/W（第 2 页）。环境温度要略高于现方案的上限时才考虑；料号、库存、封装焊盘都没核对，要换得改封装"},
+    {"mpn": "降压转换器（型号未选）", "manufacturer": "未选", "reason": "发热小得多。要持续 0.5 A 或环境温度高很多时用它；要重做电源部分，型号和参数都没核对"}
   ],
   "inputs": {
     "vdrop_max": {"value": 1.3, "unit": "V", "source": "datasheet", "kind": "max", "page": 3, "quote": "Dropout Voltage", "note": "IOUT = 0.8 A，全温度"},
     "ilim_min": {"value": 900, "unit": "mA", "source": "datasheet", "kind": "min", "page": 3, "quote": "Current Limit", "note": "(VIN − VOUT) = 1.5 V，全温度"},
     "tj_max": {"value": 125, "unit": "°C", "source": "datasheet", "kind": "max", "page": 5, "quote": "Maximum junction temperature must not exceed 125°C", "note": "连续正常负载下的结温上限"},
     "theta90": {"value": 90, "unit": "°C/W", "source": "datasheet", "kind": "typ", "page": 2, "quote": "SOT-223 package", "note": "SOT-223 标称热阻；实际随铺铜变化"},
-    "theta46": {"value": 46, "unit": "°C/W", "source": "datasheet", "kind": "typ", "page": 2, "quote": "46°C/W to >90°C/W", "note": "手册给的大面积铺铜下限"},
     "i_esp": {"value": 0.5, "unit": "A", "source": "datasheet", "kind": "min", "page": 21, "quote": "外部电源的供电电流", "note": "模组要求外部电源至少能给出的电流（ESP32-C3-WROOM-02 表 6-2）；SHT40 和指示灯的电流没有计入", "datasheet": "fee0ba1d38689fa94d3278dc60d353b22b82bf54c0bdcddc655a2b028f188017"},
     "vin_min": {"value": 4.75, "unit": "V", "source": "assumption", "note": "USB 端口下限，规范原文没核对；线缆和接插件压降没有计入"},
-    "vin_max": {"value": 5.25, "unit": "V", "source": "assumption", "note": "USB 端口上限，规范原文没核对"},
+    "vin_max": {"value": 5.5, "unit": "V", "source": "assumption", "note": "连接器处 VBUS 上限。出处是转述：TI TPS25820 手册第 9 节称 USB 2.0、3.1 规范要求 4.75–5.5 V（本记录没复核）；USB 2.0、Type-C 规范原文没读到"},
     "vo_tab_min": {"value": 3.201, "unit": "V", "source": "datasheet", "kind": "min", "page": 2, "quote": "3.201 3.300 3.399", "note": "AMS1117-3.3，VIN = 4.8 V、IOUT = 0，全温度（粗体行）"},
     "vo_tab_max": {"value": 3.399, "unit": "V", "source": "datasheet", "kind": "max", "page": 2, "quote": "3.201 3.300 3.399", "note": "同上"},
     "load_reg": {"value": 25, "unit": "mV", "source": "datasheet", "kind": "max", "page": 3, "quote": "7 25 mV", "note": "AMS1117-3.3 负载调整率，0–0.8 A，全温度"},
     "line_reg": {"value": 10, "unit": "mV", "source": "datasheet", "kind": "max", "page": 2, "quote": "1.0 10 mV", "note": "AMS1117-3.3 线性调整率，全温度"},
     "ta25": {"value": 25, "unit": "°C", "source": "assumption", "note": "室温"},
     "ta40": {"value": 40, "unit": "°C", "source": "assumption", "note": "需求没给环境温度"},
-    "ta50": {"value": 50, "unit": "°C", "source": "assumption", "note": "装壳或日晒"}
+    "theta80": {"value": 80, "unit": "°C/W", "source": "datasheet", "kind": "typ", "page": 5, "quote": "100 Sq. mm 2500 Sq. mm", "note": "表 1：顶层 100 mm²、底层和板面 2500 mm²。那块测试板比我们的大，偏乐观"},
+    "iq_max": {"value": 11, "unit": "mA", "source": "datasheet", "kind": "max", "page": 3, "quote": "5 11 mA", "note": "静态电流，全温度"},
+    "i_tx": {"value": 345, "unit": "mA", "source": "datasheet", "kind": "max", "page": 22, "quote": "802.11b, 1 Mbps", "note": "模组发射峰值：802.11b 1 Mbps 20.5 dBm；同页写明按 100% 占空比测得（3.3 V、25 ℃）", "datasheet": "fee0ba1d38689fa94d3278dc60d353b22b82bf54c0bdcddc655a2b028f188017"},
+    "i_led": {"value": 3.43, "unit": "mA", "source": "design", "note": "指示灯：R9 = 1 kΩ（C21190），按灯压降为 0、轨上限 3.434 V（含调整率）算"},
+    "i_pull": {"value": 2.83, "unit": "mA", "source": "design", "note": "上拉全部被拉低：R3–R6 四个 10 kΩ 加 R7、R8 两个 4.7 kΩ，按轨上限 3.434 V"},
+    "i_meas": {"value": 350, "unit": "µA", "source": "datasheet", "kind": "typ", "page": 7, "quote": "Measurement", "note": "SHT40 测量中的平均电流（不开加热器）", "datasheet": "a727a4868bc9366717c59ed42f81778122ba838e7f76984cb9e1f9ac2a742561"},
+    "i_heat": {"value": 3.1, "unit": "mA", "source": "assumption", "note": "SHT40 加热器按固件最多 5% 占空比（手册第 11 页的设计上限）、200 mW 档折算的平均值"},
+    "vin_usb2": {"value": 5.25, "unit": "V", "source": "assumption", "note": "只作对照：USB 2.0 端口常见上限"}
   },
   "checks": [
     {"name": "压差余量", "expr": "vin_min - vdrop_max", "atLeast": "(vo_tab_max + load_reg + line_reg)"},
     {"name": "限流余量", "expr": "ilim_min", "atLeast": "i_esp"},
-    {"name": "结温允许的持续电流不小于平均电流", "expr": "(tj_max - ta40) / (theta90 * (vin_max - (vo_tab_min - load_reg - line_reg)))", "atLeast": "i_avg"},
-    {"name": "25 ℃、90 ℃/W 时结温允许的电流（对比需求 0.5 A）", "expr": "(tj_max - ta25) / (theta90 * (vin_max - (vo_tab_min - load_reg - line_reg)))", "atLeast": "i_esp", "advisory": true},
-    {"name": "25 ℃、46 ℃/W 时结温允许的电流（对比需求 0.5 A）", "expr": "(tj_max - ta25) / (theta46 * (vin_max - (vo_tab_min - load_reg - line_reg)))", "atLeast": "i_esp", "advisory": true},
-    {"name": "40 ℃、90 ℃/W 时结温允许的电流（对比需求 0.5 A）", "expr": "(tj_max - ta40) / (theta90 * (vin_max - (vo_tab_min - load_reg - line_reg)))", "atLeast": "i_esp", "advisory": true},
-    {"name": "40 ℃、46 ℃/W 时结温允许的电流（对比需求 0.5 A）", "expr": "(tj_max - ta40) / (theta46 * (vin_max - (vo_tab_min - load_reg - line_reg)))", "atLeast": "i_esp", "advisory": true},
-    {"name": "50 ℃、90 ℃/W 时结温允许的电流（对比需求 0.5 A）", "expr": "(tj_max - ta50) / (theta90 * (vin_max - (vo_tab_min - load_reg - line_reg)))", "atLeast": "i_esp", "advisory": true},
-    {"name": "50 ℃、46 ℃/W 时结温允许的电流（对比需求 0.5 A）", "expr": "(tj_max - ta50) / (theta46 * (vin_max - (vo_tab_min - load_reg - line_reg)))", "atLeast": "i_esp", "advisory": true}
+    {"name": "环境温度上限（90 ℃/W），对比室温", "expr": "tj_max - theta90 * ((vin_max - (vo_tab_min - load_reg - line_reg)) * (i_tx + i_led + i_pull + i_meas + i_heat) + vin_max * iq_max)", "atLeast": "ta25"},
+    {"name": "环境温度上限（80 ℃/W，100 mm² 顶层铜），对比室温", "expr": "tj_max - theta80 * ((vin_max - (vo_tab_min - load_reg - line_reg)) * (i_tx + i_led + i_pull + i_meas + i_heat) + vin_max * iq_max)", "atLeast": "ta25"},
+    {"name": "环境温度上限（VBUS 按 5.25 V、90 ℃/W），对比 40 ℃", "expr": "tj_max - theta90 * ((vin_usb2 - (vo_tab_min - load_reg - line_reg)) * (i_tx + i_led + i_pull + i_meas + i_heat) + vin_usb2 * iq_max)", "atLeast": "ta40", "advisory": true},
+    {"name": "环境温度上限（持续 0.5 A、90 ℃/W），对比 40 ℃", "expr": "tj_max - theta90 * ((vin_max - (vo_tab_min - load_reg - line_reg)) * i_esp + vin_max * iq_max)", "atLeast": "ta40", "advisory": true}
   ],
   "pins": []
 }

@@ -15,6 +15,8 @@ export const KNOWN_FAILURES = {
 const GATES = { identity: '料号', parameters: '手册参数', worstCase: '最坏情况', fit: '装得上', supply: '买得到', comparison: '候选比较' };
 const STATUS = { pass: '过', unverified: '未验证', fail: '不过' };
 
+/** A check so named computes the highest ambient temperature, in ℃. */
+const AMBIENT = '环境温度上限';
 export const libraryReadback = library =>
   Object.fromEntries(Object.entries(library).map(([lcsc, d]) => [lcsc, { mpn: d.name.replace(new RegExp(`_${lcsc}$`), ''), pins: d.pins.map(p => ({ pinNumber: p.pinNumber, pinName: p.pinName })) }]));
 
@@ -22,9 +24,13 @@ export const libraryReadback = library =>
 export function judgeReport(key, report) {
   const gates = [...report.gates, report.comparison];
   const known = KNOWN_FAILURES[key] ?? {};
-  // A what-if that comes up short is the first thing to read, not a line buried in the evidence file.
+  // How hot the board may run is the conclusion about a regulator, and a what-if that comes up short
+  // is the first thing to read; neither belongs only in the evidence file.
+  const limits = (report.margins ?? []).filter(m => !m.advisory && m.name.startsWith(AMBIENT))
+    .map(m => `${m.name.split('，对比')[0]}约 ${Math.floor(Number(/ = (-?[\d.]+) ≥/.exec(m.formula)?.[1]))} ℃`);
   const short = (report.margins ?? []).filter(m => m.advisory && m.margin < 0);
   const actual = gates.map(g => `${GATES[g.gate]}${STATUS[g.status]}`).join('，')
+    + (limits.length ? `。估算（输入未全部核实）：${limits.join('，')}` : '')
     + (short.length ? `。注意，按假设条件算不够：${short.map(m => `${m.name}：${m.formula}`).join('；')}` : '');
   const why = g => `${GATES[g.gate]}：${g.reasons.join('、')}`;
   const unexpected = gates.filter(g => g.status === 'fail' && !known[g.gate]);
