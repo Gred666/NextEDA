@@ -45,7 +45,18 @@ const menu = (board: ChatBoard | null, host: HostView = { state: "connected", to
     }),
   );
 const stage = (board: ChatBoard | null) =>
-  renderToStaticMarkup(createElement(Stage, { figure: null, board, facts: null, hasProject: true, actions }));
+  renderToStaticMarkup(
+    createElement(Stage, {
+      figure: null,
+      board,
+      facts: null,
+      experience: {},
+      onLookup: () => {},
+      offline: false,
+      hasProject: true,
+      actions,
+    }),
+  );
 
 describe("项目菜单", () => {
   it("还没有数据时按宿主状态各说各的", () => {

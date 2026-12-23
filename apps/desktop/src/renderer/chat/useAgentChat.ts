@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef } from "react";
+import type { PartQuery } from "../../shared/agent-protocol";
 import { type AgentConnection, connectAgent } from "./agent-connection";
 import { chatReducer, initialChatState } from "./chat-state";
 
@@ -45,11 +46,16 @@ export function useAgentChat() {
     connection.current?.send({ type: "plugin/authorize", pluginId });
   }, []);
 
+  const lookupPart = useCallback(
+    (query: PartQuery) => connection.current?.send({ type: "experience/query", ...query }),
+    [],
+  );
+
   const forgetStage = useCallback(() => dispatch({ type: "forget-stage" }), []);
 
   const restart = useCallback(() => {
     void window.nexteda.agent.restart();
   }, []);
 
-  return { state, send, cancel, restart, decide, recheckEda, authorizePlugin, forgetStage };
+  return { state, send, cancel, restart, decide, recheckEda, authorizePlugin, forgetStage, lookupPart };
 }

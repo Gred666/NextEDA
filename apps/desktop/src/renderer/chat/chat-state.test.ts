@@ -452,7 +452,12 @@ describe("右边的图跟着卡在问的那一张", () => {
   });
 
   it("进程崩溃后检查结果和料号留着并标旧，重启后仍在；换项目清掉；新一份顶掉旧的", () => {
-    const facts = { type: "facts" as const, checks: [], parts: { R1: { supplierPart: "C1" } } };
+    const facts = {
+      type: "facts" as const,
+      checks: [],
+      parts: { R1: { supplierPart: "C1" } },
+      selections: {},
+    };
     const crashed = run([
       ready,
       { type: "server", messages: [facts] },
@@ -463,5 +468,17 @@ describe("右边的图跟着卡在问的那一张", () => {
     expect(chatReducer(crashed, { type: "forget-stage" }).facts).toBeNull();
     const fresh = chatReducer(crashed, { type: "server", messages: [facts] });
     expect(fresh.facts?.stale).toBeUndefined();
+  });
+
+  it("经验库的查询结果按料号记；换项目清掉", () => {
+    const answer = { records: [] };
+    const known = run([ready, { type: "server", messages: [{ type: "experience", key: "C1", answer }] }]);
+    expect(known.experience).toEqual({ C1: answer });
+    const ended = chatReducer(known, {
+      type: "server",
+      messages: [{ type: "turn/end", turnId: "t", outcome: "done" }],
+    });
+    expect(ended.experience).toEqual({});
+    expect(chatReducer(known, { type: "forget-stage" }).experience).toEqual({});
   });
 });

@@ -1,7 +1,7 @@
 import type { HostToolResult } from "@nexteda/agent-runtime";
 import { describe, expect, it } from "vitest";
 import type { ServerMessage } from "../shared/agent-protocol";
-import { CHECK_DESIGN_TOOL, DesignFacts, READ_BOARD_TOOL } from "./design-facts";
+import { CHECK_DESIGN_TOOL, DesignFacts, READ_BOARD_TOOL, SELECTION_TOOL } from "./design-facts";
 import { APPLY_TOOL } from "./diff-card";
 
 const ok = (payload: unknown): HostToolResult => ({ isError: false, text: JSON.stringify(payload) });
@@ -118,5 +118,42 @@ describe("器件料号", () => {
     facts.observe(READ_BOARD_TOOL, BOARD);
     facts.observe(READ_BOARD_TOOL, ok({ pcbGeometry: "x.json" }));
     expect(sent).toHaveLength(1);
+  });
+});
+
+describe("选型检查", () => {
+  const report = {
+    lcsc: "C2909890",
+    role: "温湿度传感器",
+    status: "unverified",
+    gates: [
+      { gate: "identity", status: "pass", reasons: [] },
+      { gate: "supply", status: "unverified", reasons: ["没有这个料号的库存查询结果"] },
+      { gate: "坏的", status: "maybe", reasons: [] },
+    ],
+    comparison: { gate: "comparison", status: "fail", reasons: ["没比过"] },
+  };
+
+  it("按料号记最近一次：五关和比较都带原因，读不出状态的那条不记", () => {
+    const { facts, last } = setup();
+    facts.observe(SELECTION_TOOL, ok(report));
+    expect(last().selections.C2909890).toEqual({
+      role: "温湿度传感器",
+      gates: [
+        { gate: "identity", status: "pass", reasons: [] },
+        { gate: "supply", status: "unverified", reasons: ["没有这个料号的库存查询结果"] },
+        { gate: "comparison", status: "fail", reasons: ["没比过"] },
+      ],
+    });
+    facts.observe(SELECTION_TOOL, ok({ ...report, comparison: undefined, gates: report.gates.slice(0, 1) }));
+    expect(last().selections.C2909890?.gates).toHaveLength(1);
+  });
+
+  it("出错、没有料号、一关都读不出：什么也不记", () => {
+    const { facts, sent } = setup();
+    facts.observe(SELECTION_TOOL, failed);
+    facts.observe(SELECTION_TOOL, ok({ ...report, lcsc: "" }));
+    facts.observe(SELECTION_TOOL, ok({ lcsc: "C1", gates: [{ gate: "x" }] }));
+    expect(sent).toEqual([]);
   });
 });
