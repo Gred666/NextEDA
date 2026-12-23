@@ -511,7 +511,8 @@ describe("Host-confirmed tools", () => {
       });
       await agent.runTurn("Promote it");
       expect(cards).toHaveLength(0);
-      expect(calls).toEqual(["workspace_promote_workcopy"]);
+      // Promoting is review-gated (#238): the runtime first reads the fingerprints to compare with a review.
+      expect(calls).toEqual(["workspace_fingerprints", "workspace_promote_workcopy"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
