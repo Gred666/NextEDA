@@ -26,6 +26,7 @@ import { authorizePlugin, EDA_PLUGIN_ID, EdaProbe } from "./eda-probe";
 import { lookupExperience } from "./experience";
 import { exportBundle } from "./export-bundle";
 import { explainModelError } from "./model-errors";
+import { reportModels } from "./model-list";
 import { customWindowProbe, providerRegistry } from "./registry";
 import { leadTarget } from "./target";
 
@@ -100,6 +101,7 @@ async function createSession(
   eda: EdaProbe | undefined;
   facts: DesignFacts;
   exportTo: (outputPath: string) => void;
+  latestModels: () => ServerMessage | undefined;
 }> {
   const spec = parseModelSpec(config.model);
   if (!spec)
@@ -219,7 +221,17 @@ async function createSession(
       return send({ type: "export", status: { state: "failed", path: outputPath, message: "没有连上项目" } });
     void exportBundle(host, outputPath, (status) => send({ type: "export", status }));
   };
-  return { session, hostStatus, board, eda, facts, exportTo };
+  // 模型清单后台取，不拖慢就绪；取到了发给在的窗口，后开的窗口在连上时补发
+  let models: ServerMessage | undefined;
+  void reportModels(
+    config,
+    { registry, env: process.env, current: { lead: spec, ...(reviewer ? { reviewer } : {}) } },
+    secretRedactor(process.env),
+  ).then((report) => {
+    models = { type: "models", ...report };
+    send(models);
+  });
+  return { session, hostStatus, board, eda, facts, exportTo, latestModels: () => models };
 }
 
 async function main(): Promise<void> {
@@ -229,7 +241,10 @@ async function main(): Promise<void> {
   const send = (message: ServerMessage) => {
     for (const port of ports) port.postMessage(message);
   };
-  const { session, hostStatus, board, eda, facts, exportTo } = await createSession(config, send);
+  const { session, hostStatus, board, eda, facts, exportTo, latestModels } = await createSession(
+    config,
+    send,
+  );
 
   parentPort.on("message", (event) => {
     const data = event.data as { type?: unknown; outputPath?: unknown } | null;
@@ -255,6 +270,8 @@ async function main(): Promise<void> {
     if (eda) port.postMessage({ type: "eda", status: eda.latest() });
     const known = facts.latest();
     if (known) port.postMessage(known);
+    const listed = latestModels();
+    if (listed) port.postMessage(listed);
     board?.setActive(true);
   });
   report({ type: "ready", host: hostStatus });
