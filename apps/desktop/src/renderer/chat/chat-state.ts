@@ -5,8 +5,10 @@ import type {
   DecisionRequest,
   DiffImage,
   EdaStatus,
+  ExperienceAnswer,
   ExportStatus,
   PartFact,
+  SelectionFact,
   ServerMessage,
   TranscriptEntry,
   TurnEvent,
@@ -81,7 +83,14 @@ export interface ChatState {
   /** 看板数据（宿主连上才有）。助手进程退出后留着最后一份并标 `stale`；换项目时清掉 */
   board: ChatBoard | null;
   /** 这次打开项目后跑过的检查和读到的料号；同看板，进程崩溃后留着并标 `stale` */
-  facts: { checks: CheckRun[]; parts: Record<string, PartFact>; stale?: true } | null;
+  facts: {
+    checks: CheckRun[];
+    parts: Record<string, PartFact>;
+    selections: Record<string, SelectionFact>;
+    stale?: true;
+  } | null;
+  /** 物料页查过的经验库记录，按料号或型号 */
+  experience: Record<string, ExperienceAnswer>;
   /** 授权插件没成功的原因；再点一次授权就清掉 */
   authorizeError: string | null;
   /** 嘉立创专业版的检查结果（宿主连上才有）；同样在 Worker 不在时清掉 */
@@ -111,6 +120,7 @@ export const initialChatState: ChatState = {
   noteSeq: 0,
   board: null,
   facts: null,
+  experience: {},
   authorizeError: null,
   eda: null,
   exportStatus: null,
@@ -136,7 +146,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "authorize":
       return { ...state, authorizeError: null };
     case "forget-stage":
-      return { ...state, board: null, facts: null, figure: null };
+      return { ...state, board: null, facts: null, experience: {}, figure: null };
     case "cancel":
       return state.activeTurnId ? { ...state, cancelling: true } : state;
     case "decide": {
@@ -225,7 +235,12 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
       board: { snapshot: message.snapshot, ...(message.error ? { error: message.error } : {}) },
     };
   }
-  if (message.type === "facts") return { ...state, facts: { checks: message.checks, parts: message.parts } };
+  if (message.type === "facts") {
+    const { checks, parts, selections } = message;
+    return { ...state, facts: { checks, parts, selections } };
+  }
+  if (message.type === "experience")
+    return { ...state, experience: { ...state.experience, [message.key]: message.answer } };
   if (message.type === "plugin/authorize-failed") return { ...state, authorizeError: message.message };
   if (message.type === "eda") return { ...state, eda: message.status };
   if (message.type === "export") return { ...state, exportStatus: message.status };
@@ -244,6 +259,8 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
       items,
       activeTurnId: mine ? null : state.activeTurnId,
       cancelling: mine ? false : state.cancelling,
+      // 这一轮里可能记了、作废了经验：查过的那些不再算数，开着的面板会重新查
+      experience: {},
     };
   }
   const current = state.items.find((i) => i.kind === "agent" && i.id === message.turnId);

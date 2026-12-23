@@ -558,6 +558,21 @@ describe("Decision card attachment", () => {
   });
 });
 
+describe("Host confirmations without a category", () => {
+  it("asks neutrally instead of calling them a file deletion", async () => {
+    const seen: string[] = [];
+    const policy = new PolicyEngine({
+      approvalHandler: async (request) => {
+        seen.push(request.category);
+        return { approved: true };
+      },
+    });
+    await policy.confirmHostRequest({ tool: "experience_write", message: "m" });
+    await policy.confirmHostRequest({ message: "n" });
+    expect(seen).toEqual(["host_confirmation", "host_confirmation"]);
+  });
+});
+
 describe("Working directory containment", () => {
   it("accepts a project folder whose name starts with two dots and still rejects the parent", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-cwd-"));
