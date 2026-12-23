@@ -29,7 +29,8 @@ test('the kept export fails exactly what the README lists', async () => {
     const ids = status => checks.filter(c => c.status === status).map(c => c.id).sort();
     assert.equal(code, 1, log);
     assert.deepEqual(ids('fail'), ['c1-mfg', 'c1-trace', 'c1-usb-impedance'], log);
-    assert.deepEqual(ids('unverified').filter(id => !id.startsWith('c1-datasheet-')), ['c1-draw'], log);
+    // Without the datasheets every datasheet and selection check stays unverified (#387); none of them may fail.
+    assert.deepEqual(ids('unverified').filter(id => !/^c1-(datasheet|selection)-/.test(id)), ['c1-draw'], log);
 
     const usb = read('01-mcu-sht40-board/usb-impedance.json');
     const count = Object.fromEntries(Object.entries(Object.groupBy(usb.findings, f => `${f.ruleId} ${f.severity}`)).map(([rule, found]) => [rule, found.length]));
