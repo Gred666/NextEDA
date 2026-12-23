@@ -1718,6 +1718,14 @@ mod tests {
                 vec![line(10.0, [0.0, 0.07], [100.0, 0.07])],
                 false,
             ),
+            (
+                vec![
+                    row(10.0, 0.0, 100.0),
+                    line(6.0, [0.0, -0.05], [100.0, 0.05]),
+                ],
+                vec![line(6.0, [0.0, -0.05], [100.0, 0.05])],
+                false,
+            ),
             // Real: 15 mil of a 30 mil track lay inside the round end of a 60 mil one.
             (
                 vec![row(60.0, 0.0, 59.0), row(30.0, 59.0, 74.0)],
@@ -1743,6 +1751,12 @@ mod tests {
             (
                 vec![row(60.0, 0.0, 100.0), line(20.0, [50.0, 0.0], [50.0, 21.0])],
                 vec![row(60.0, 0.0, 100.0)],
+                false,
+            ),
+            // A track nobody asked for, even under one that was.
+            (
+                vec![row(20.0, 0.0, 100.0)],
+                vec![row(20.0, 0.0, 100.0), row(10.0, 10.0, 50.0)],
                 false,
             ),
             (vec![row(30.0, 10.0, 20.0)], vec![], false),
