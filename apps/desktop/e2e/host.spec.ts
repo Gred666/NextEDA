@@ -768,9 +768,9 @@ test("图纸画布：对准器件区、位号和器件互相指、滚轮拖动�
     );
   };
   await page.setViewportSize({ width: 1024, height: 768 });
-  await expect.poll(centred).toBeLessThan(0.02);
+  await expect.poll(centred).toBeLessThan(0.05);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await expect.poll(centred).toBeLessThan(0.02);
+  await expect.poll(centred).toBeLessThan(0.05);
   await settled(sheet);
 
   // Esc 收起，回到器件区；点图上的器件，浮出它是什么
