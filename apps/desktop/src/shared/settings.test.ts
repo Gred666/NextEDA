@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { type ModelChoice, parseContextWindow, switchProvider } from "./settings";
+import {
+  FIRST_RUN_PROVIDERS,
+  leadFor,
+  type ModelChoice,
+  parseContextWindow,
+  switchProvider,
+} from "./settings";
 
 const choice = (provider: ModelChoice["provider"], model: string): ModelChoice => ({
   provider,
@@ -53,5 +59,18 @@ describe("上下文窗口（#238）", () => {
   it("读不懂或超出范围的写法", () => {
     for (const bad of ["abc", "32kb", "-4096", "1023", "11m", "0", "1e5", "32 k k"])
       expect(parseContextWindow(bad)).toBe("invalid");
+  });
+});
+
+describe("第一次使用时选的那一家", () => {
+  it("主程改用它的默认模型，思考强度照旧，手改过的旧模型名和窗口不带过去", () => {
+    const current = {
+      provider: "anthropic" as const,
+      model: "my-model",
+      effort: "high" as const,
+      contextWindow: 9000,
+    };
+    expect(leadFor("qwen", current)).toEqual({ provider: "qwen", model: "qwen4-max", effort: "high" });
+    for (const id of FIRST_RUN_PROVIDERS) expect(leadFor(id, current).model).toBeTruthy();
   });
 });

@@ -39,7 +39,8 @@ describe("第一次使用的指引", () => {
       ["qwen", "通义千问 Qwen"],
     ] as const) {
       const settings = { lead: { provider, model: "m", effort: "medium" as const } };
-      expect(guideSteps(input({ settings: view({ settings }) }))[0]?.text).toContain(`还没有 ${name} 的密钥`);
+      const other = view({ settings, keys: { ...noKeys, anthropic: true } });
+      expect(guideSteps(input({ settings: other }))[0]?.text).toContain(`现在选的是 ${name}，还没有它的密钥`);
       expect(
         guideSteps(input({ settings: view({ settings, keys: { ...noKeys, [provider]: true } }) })),
       ).toEqual([]);
@@ -50,17 +51,21 @@ describe("第一次使用的指引", () => {
     expect(guideSteps(input())).toEqual([]);
   });
 
-  it("没填密钥：一句话说明加「填写密钥」；设置页保存的和环境变量里的都算有", () => {
-    const steps = guideSteps(input({ settings: view() }));
-    expect(steps[0]).toMatchObject({
-      id: "key",
-      done: false,
-      actions: [{ id: "open-settings", primary: true }],
-    });
-    expect(steps[0]?.text).toContain("Anthropic");
+  it("一家密钥都没有：先选厂商，不预设哪家", () => {
+    const step = guideSteps(input({ settings: view() }))[0];
+    expect(step).toMatchObject({ id: "key", done: false, choose: true, actions: [{ id: "open-settings" }] });
+    expect(`${step?.title}${step?.text}`).not.toMatch(/Anthropic|Claude|DeepSeek|Qwen/);
     expect(guideSteps(input({ settings: view({ envKeys: { ...noKeys, anthropic: true } }) }))).toEqual([]);
-    // 看的是主程用的那一家：填了别家的不算
-    expect(guideSteps(input({ settings: view({ keys: { ...noKeys, openai: true } }) }))).not.toEqual([]);
+  });
+
+  it("手里有别家的密钥：不催填新的，给「改用」；没有默认模型的那几家只能去设置", () => {
+    const step = guideSteps(input({ settings: view({ envKeys: { ...noKeys, deepseek: true } }) }))[0];
+    expect(step?.choose).toBeUndefined();
+    expect(step).toMatchObject({ switchTo: "deepseek" });
+    expect(step?.actions.map((a) => a.id)).toEqual(["switch-provider", "open-settings"]);
+    const openai = guideSteps(input({ settings: view({ keys: { ...noKeys, openai: true } }) }))[0];
+    expect(openai?.choose).toBeUndefined();
+    expect(openai?.actions.map((a) => a.id)).toEqual(["open-settings"]);
   });
 
   it("还没打开项目：说清后果，带一个选文件夹的按钮；嘉立创那一步说要等项目", () => {

@@ -21,6 +21,7 @@ import {
   type Page,
   test,
 } from "@playwright/test";
+import { KEY_ENV } from "../src/shared/settings";
 import { type Gateway, startGateway } from "./gateway";
 import { realSheet, tiled, withoutParts } from "./sheets";
 
@@ -1183,24 +1184,39 @@ for (const [name, copies] of [
 const guide = (page: Page) => page.getByRole("region", { name: "开始之前" });
 
 test("第一次打开：没填密钥、没开项目，各有一句话和能点的下一步；关于里说明第三方许可声明在开发环境没有", async () => {
-  const { app, page } = await launch({ ANTHROPIC_API_KEY: "" });
+  // 开发机上别家的密钥不能混进来
+  const { app, page } = await launch(Object.fromEntries(Object.values(KEY_ENV).map((name) => [name, ""])));
   await expect(guide(page)).toBeVisible();
   // 没密钥：助手进程起来了但回答不了，状态不能写「就绪」
   await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("还不能回答：没填密钥");
-  await expect(guide(page)).toContainText("还没有 Anthropic（Claude） 的密钥");
+  // 三家并排、一个都没预选；没选之前没有密钥框，输入框旁也不写某个模型
+  await expect(guide(page).getByRole("radio")).toHaveCount(3);
+  await expect(guide(page).getByRole("radio", { checked: true })).toHaveCount(0);
+  await expect(guide(page).locator("input[type=password]")).toHaveCount(0);
+  await expect(pane(page)).not.toContainText("Claude Sonnet");
   await expect(guide(page)).toContainText("还没有打开项目，助手读不到你的工程文件");
   await expect(guide(page)).toContainText("打开项目后，这里会检查你装没装嘉立创EDA 专业版");
   // 首页的「最近的项目」旁边已经有打开按钮，指引里不放第二个
   await expect(guide(page).getByRole("button", { name: "选项目文件夹" })).toHaveCount(0);
   await shot(page, "guide-first-run");
 
-  await guide(page).getByRole("button", { name: "填写密钥" }).click();
+  await guide(page).getByRole("button", { name: "用别的模型" }).click();
   const dlg = page.getByRole("dialog");
   await expect(dlg).toBeVisible();
   await dlg.getByRole("button", { name: "查看第三方许可声明" }).click();
   await expect(dlg).toContainText("开发环境里没有这份文件");
   await shot(page, "guide-about");
   await dlg.getByRole("button", { name: "取消" }).click();
+
+  // 选一家、填密钥，主程就用这一家，助手就绪
+  await guide(page).getByRole("radio", { name: "DeepSeek" }).check();
+  await expect(guide(page).getByRole("button", { name: "开始用" })).toBeDisabled();
+  await guide(page).getByLabel("DeepSeek密钥").fill("sk-test-first-run");
+  await shot(page, "guide-first-run-key");
+  await andWaitForRestart(app, page, () => guide(page).getByRole("button", { name: "开始用" }).click());
+  await expect(guide(page)).not.toContainText("选一家模型");
+  await expect(pane(page)).toContainText("DeepSeek Flash");
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
 
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
   // 做完的不再占地方
