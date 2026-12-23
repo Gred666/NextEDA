@@ -296,9 +296,21 @@ describe("助手在对话里做的事，提示跟着变", () => {
 
   it("授权时正好在查：查完再查一次，不停在旧结论上", async () => {
     const h = fakeHost({ pinned: false });
+    const listTools = h.host.listTools.bind(h.host);
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // 在查的那一次已经读到了授权前的工具表，还没下结论
+    h.host.listTools = async () => {
+      const before = await listTools();
+      await gate;
+      return before;
+    };
     const first = h.probe.check();
+    await settled();
     await h.probe.wrap(h.host).callTool(PINS_TOOL, { pluginId: "another" });
-    h.state.pinned = true;
+    release();
     await first;
     await settled();
     expect(h.probe.latest().state).toBe("ready");
