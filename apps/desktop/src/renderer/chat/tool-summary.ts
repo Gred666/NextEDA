@@ -68,6 +68,7 @@ const PLUGIN_ACTIONS: Record<string, string> = {
   ngspice_run: "跑电路仿真",
   ngspice_buck_analyze: "仿真降压电路",
   ngspice_check_netlist_models: "核对仿真模型",
+  datasheet_check_selection: "核对选型",
   datasheet_extract: "从器件手册里抽参数",
   datasheet_read_text: "读器件手册",
   datasheet_scan: "扫一遍器件手册",

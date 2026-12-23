@@ -873,7 +873,19 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
   const pair = bom.getByRole("row", { name: /R7、R8/ });
   await expect(pair).toContainText("C23162");
   await expect(pair).toContainText("0603WAF4701T5E");
-  await expect(pair.getByRole("cell").last()).toHaveText("2");
+  await expect(pair.getByRole("cell").nth(-2)).toHaveText("2");
+
+  // 点开一颗料：经验库经真宿主查一次，选型检查没跑过照实说
+  const more = bom.getByRole("button", { name: "R7、R8 的选型和经验" });
+  await more.focus();
+  await page.keyboard.press("Enter");
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  await expect(bom.getByRole("region", { name: "选型检查" })).toContainText("没跑过这颗料的选型检查");
+  // 宿主有没有经验库，回来的要么是记录情况、要么是没查成的原因，不能停在「正在查」
+  await expect(bom.getByRole("region", { name: "经验库" })).toContainText(/没有这颗料的记录|经验库没查成/);
+  await shot(page, "bom-part-history");
+  await more.click();
+  await expect(bom.getByRole("region", { name: "经验库" })).toHaveCount(0);
 
   await tool(
     page,
@@ -912,7 +924,7 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
 
   // 物料行用键盘选中：翻到原理图页，图上标出这两个电阻，焦点在原理图页签上
   await stage(page).getByRole("tab", { name: "物料" }).click();
-  await bom.getByRole("button", { name: "R7、R8" }).focus();
+  await bom.getByRole("button", { name: "R7、R8", exact: true }).focus();
   await page.keyboard.press("Enter");
   await expect(stage(page).getByRole("tab", { name: "原理图" })).toHaveAttribute("aria-selected", "true");
   await expect(stage(page).getByRole("tab", { name: "原理图" })).toBeFocused();
