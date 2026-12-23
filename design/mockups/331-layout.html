@@ -109,6 +109,59 @@ body {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
+
+/* 输入框下一行：上下文、模型、发送 */
+.composer .row { justify-content: flex-end; gap: 2px; }
+.ctl { height: 32px; padding: 0 9px; border-radius: var(--radius-sm); display: inline-flex; align-items: center; gap: 7px; color: var(--color-on-surface-variant); font-size: 13px; white-space: nowrap; transition: background var(--motion-effects), color var(--motion-effects); }
+.ctl:hover, .ctl[aria-expanded="true"] { background: var(--color-surface-container-high); color: var(--color-on-surface); }
+.ctl b { font-weight: 500; color: var(--color-on-surface); }
+.composer .send { margin-left: 6px; }
+.ring { width: 16px; height: 16px; transform: rotate(-90deg); }
+.ring circle { fill: none; stroke-width: 2.2; stroke: var(--color-surface-container-highest); }
+.ring circle + circle { stroke: var(--color-on-surface-variant); stroke-linecap: round; transition: stroke-dashoffset 400ms cubic-bezier(.2,.9,.2,1); }
+.pop { position: fixed; inset: auto; margin: 0; border: 0; padding: 6px; width: 320px; color: inherit; border-radius: 14px; background: var(--color-surface-container-lowest); box-shadow: var(--lift), 0 24px 56px -20px light-dark(rgb(20 20 25 / .28), rgb(0 0 0 / .7)); transform-origin: var(--ox, 90%) var(--oy, 100%); opacity: 0; transform: scale(.97) translateY(var(--from, 6px)); transition: opacity 140ms ease-out, transform 220ms cubic-bezier(.2, 1, .3, 1), overlay 140ms allow-discrete, display 140ms allow-discrete; }
+.pop:popover-open { opacity: 1; transform: none; }
+@starting-style { .pop:popover-open { opacity: 0; transform: scale(.97) translateY(var(--from, 6px)); } }
+.pop input[type=search] { width: 100%; height: 36px; padding: 0 10px; border: 0; outline: 0; background: none; }
+.pop hr { height: 1px; border: 0; margin: 6px 4px; background: var(--color-outline-variant); }
+.pop .grp { padding: 10px 10px 4px; font-size: 13px; color: var(--color-on-surface-muted); }
+.pop .scroll { max-height: 264px; overflow: auto; scrollbar-width: thin; }
+.opt { width: 100%; min-height: 34px; padding: 6px 10px; border-radius: var(--radius-sm); display: flex; align-items: center; gap: 10px; text-align: left; }
+.opt > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.opt small { font-size: 13px; color: var(--color-on-surface-muted); }
+.opt:hover, .opt:focus-visible { background: var(--color-surface-container-high); outline: 0; }
+.opt .ok { width: 16px; opacity: 0; } .opt[aria-selected="true"] .ok { opacity: 1; }
+.tune { display: grid; grid-template-columns: 72px 1fr; align-items: center; gap: 8px 10px; padding: 8px 10px; }
+.tune > span { color: var(--color-on-surface-variant); font-size: 13px; }
+.seg { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 2px; border-radius: var(--radius-sm); background: var(--color-surface-container-high); }
+.seg i { position: absolute; inset: 2px auto 2px 2px; width: calc((100% - 4px) / var(--n)); border-radius: 6px; background: var(--color-surface-container-lowest); box-shadow: 0 1px 2px rgb(0 0 0 / .12); transform: translateX(calc(100% * var(--at))); transition: transform 260ms cubic-bezier(.2, 1, .3, 1); }
+.seg button { position: relative; height: 26px; font-size: 13px; color: var(--color-on-surface-variant); }
+.seg button[aria-pressed="true"] { color: var(--color-on-surface); font-weight: 500; }
+.meter { padding: 12px 12px 10px; display: grid; gap: 12px; }
+.meter h3 { display: flex; justify-content: space-between; font-size: 14px; font-weight: 500; }
+.meter h3 span { color: var(--color-on-surface-variant); font-weight: 400; font-variant-numeric: tabular-nums; }
+.meter .gauge { height: 6px; border-radius: 3px; overflow: hidden; background: var(--color-surface-container-high); }
+.meter .gauge i { display: block; height: 100%; border-radius: 3px; background: var(--color-on-surface); }
+.meter dl { margin: 0; display: grid; grid-template-columns: 1fr auto; gap: 6px; font-size: 13px; }
+.meter dt { color: var(--color-on-surface-variant); } .meter dd { margin: 0; font-variant-numeric: tabular-nums; }
+.think summary, .turn { color: var(--color-on-surface-muted); font-size: 13px; }
+.think summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 4px; } .think summary svg { transition: transform var(--motion-spatial); } .think[open] summary svg { transform: rotate(90deg); }
+.think p { margin: 6px 0 0 20px; color: var(--color-on-surface-variant); }
+.event { display: flex; align-items: center; gap: 12px; color: var(--color-on-surface-muted); font-size: 13px; white-space: nowrap; } .event::before, .event::after { content: ""; height: 1px; flex: 1; background: var(--color-outline-variant); }
+/* 设置 */
+dialog.set { width: min(760px, calc(100vw - 48px)); height: min(560px, calc(100vh - 80px)); padding: 0; border: 0; color: inherit; border-radius: 16px; background: var(--color-surface-container-lowest); box-shadow: 0 40px 90px -30px rgb(0 0 0 / .45), var(--lift); overflow: hidden; opacity: 0; transform: scale(.98) translateY(8px); transition: opacity 160ms ease-out, transform 280ms cubic-bezier(.2, 1, .3, 1), overlay 160ms allow-discrete, display 160ms allow-discrete; }
+dialog.set[open] { opacity: 1; transform: none; } @starting-style { dialog.set[open] { opacity: 0; transform: scale(.98) translateY(8px); } }
+dialog.set::backdrop { background: light-dark(rgb(30 30 34 / .22), rgb(0 0 0 / .5)); }
+.set .cols { height: 100%; display: grid; grid-template-columns: 172px minmax(0, 1fr); }
+.set nav { padding: 14px 8px; display: grid; align-content: start; gap: 2px; background: var(--color-surface-container-low); }
+.set nav button { height: 34px; padding: 0 12px; text-align: left; border-radius: var(--radius-sm); color: var(--color-on-surface-variant); } .set nav button:hover { color: var(--color-on-surface); } .set nav [aria-current] { background: var(--color-surface-container-highest); color: var(--color-on-surface); font-weight: 500; }
+.set .pane { overflow: auto; padding: 22px 28px 28px; scrollbar-width: thin; } .set h2 { font-size: 16px; line-height: 24px; font-weight: 600; margin: 0 0 10px; } .set h2 + .line { border-top: 0; }
+.line { border-top: 1px solid var(--color-outline-variant); } .line .top { min-height: 52px; display: flex; align-items: center; gap: 12px; } .line .top > span:first-child { flex: 1; }
+.line .state { color: var(--color-on-surface-muted); font-size: 13px; }
+.line .more { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 260ms cubic-bezier(.2, 1, .3, 1); } .line .more > div { overflow: hidden; display: grid; gap: 8px; visibility: hidden; transition: visibility 260ms; } .line.open .more { grid-template-rows: 1fr; } .line.open .more > div { visibility: visible; }
+.key { display: flex; gap: 8px; padding: 2px 2px 0; } .key input { flex: 1; min-width: 0; height: 36px; padding: 0 12px; border: 0; border-radius: var(--radius-sm); background: var(--color-surface-container-high); outline: 0; } .key input:focus { box-shadow: 0 0 0 1.5px var(--color-accent); }
+.key .btn { height: 36px; } .line .hint { padding: 0 2px 14px; font-size: 13px; color: var(--color-on-surface-muted); } .line .hint a { color: var(--color-on-surface); text-underline-offset: 3px; }
+.where { max-width: 340px; overflow: hidden; text-overflow: ellipsis; }
 </style>
 <style>
 :root[data-theme="light"] { color-scheme: light; }
@@ -178,7 +231,7 @@ details[open].steps summary svg { transform: rotate(90deg); }
 .app.solo .dock { padding-bottom: 24px; }
 .composer { position: relative; display: grid; gap: 4px; padding: 11px 9px 9px 15px; box-shadow: var(--lift); border-radius: var(--radius-md); background: var(--color-surface-container-lowest); }
 .composer { transition: box-shadow var(--motion-effects); }
-.composer:focus-within { box-shadow: 0 0 0 1.5px var(--color-accent), 0 12px 32px -12px light-dark(rgb(40 30 10 / .2), rgb(0 0 0 / .6)); }
+.composer:has(textarea:focus) { box-shadow: 0 0 0 1.5px var(--color-accent), 0 12px 32px -12px light-dark(rgb(40 30 10 / .2), rgb(0 0 0 / .6)); }
 .composer textarea { width: 100%; border: 0; outline: 0; resize: none; background: none; field-sizing: content; min-height: 22px; max-height: 160px; padding: 0; }
 .composer textarea::placeholder { color: var(--color-on-surface-muted); opacity: 1; }
 .composer .row { display: flex; align-items: center; justify-content: space-between; }
@@ -296,6 +349,59 @@ td:last-child, th:last-child { text-align: right; padding-right: 0; }
 @media (prefers-reduced-motion: reduce) { .traces path, .traces circle, .signal .run { animation: none; } .ind, .veil, .added, .world path, .world rect { transition: none !important; } }
 @media (max-width: 1280px) { .traces g { transform: translate(100px, 64px); } }
 @media (max-height: 700px) { .home { align-content: start; } }
+
+/* 输入框下一行：上下文、模型、发送 */
+.composer .row { justify-content: flex-end; gap: 2px; }
+.ctl { height: 32px; padding: 0 9px; border-radius: var(--radius-sm); display: inline-flex; align-items: center; gap: 7px; color: var(--color-on-surface-variant); font-size: 13px; white-space: nowrap; transition: background var(--motion-effects), color var(--motion-effects); }
+.ctl:hover, .ctl[aria-expanded="true"] { background: var(--color-surface-container-high); color: var(--color-on-surface); }
+.ctl b { font-weight: 500; color: var(--color-on-surface); }
+.composer .send { margin-left: 6px; }
+.ring { width: 16px; height: 16px; transform: rotate(-90deg); }
+.ring circle { fill: none; stroke-width: 2.2; stroke: var(--color-surface-container-highest); }
+.ring circle + circle { stroke: var(--color-on-surface-variant); stroke-linecap: round; transition: stroke-dashoffset 400ms cubic-bezier(.2,.9,.2,1); }
+.pop { position: fixed; inset: auto; margin: 0; border: 0; padding: 6px; width: 320px; color: inherit; border-radius: 14px; background: var(--color-surface-container-lowest); box-shadow: var(--lift), 0 24px 56px -20px light-dark(rgb(20 20 25 / .28), rgb(0 0 0 / .7)); transform-origin: var(--ox, 90%) var(--oy, 100%); opacity: 0; transform: scale(.97) translateY(var(--from, 6px)); transition: opacity 140ms ease-out, transform 220ms cubic-bezier(.2, 1, .3, 1), overlay 140ms allow-discrete, display 140ms allow-discrete; }
+.pop:popover-open { opacity: 1; transform: none; }
+@starting-style { .pop:popover-open { opacity: 0; transform: scale(.97) translateY(var(--from, 6px)); } }
+.pop input[type=search] { width: 100%; height: 36px; padding: 0 10px; border: 0; outline: 0; background: none; }
+.pop hr { height: 1px; border: 0; margin: 6px 4px; background: var(--color-outline-variant); }
+.pop .grp { padding: 10px 10px 4px; font-size: 13px; color: var(--color-on-surface-muted); }
+.pop .scroll { max-height: 264px; overflow: auto; scrollbar-width: thin; }
+.opt { width: 100%; min-height: 34px; padding: 6px 10px; border-radius: var(--radius-sm); display: flex; align-items: center; gap: 10px; text-align: left; }
+.opt > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.opt small { font-size: 13px; color: var(--color-on-surface-muted); }
+.opt:hover, .opt:focus-visible { background: var(--color-surface-container-high); outline: 0; }
+.opt .ok { width: 16px; opacity: 0; } .opt[aria-selected="true"] .ok { opacity: 1; }
+.tune { display: grid; grid-template-columns: 72px 1fr; align-items: center; gap: 8px 10px; padding: 8px 10px; }
+.tune > span { color: var(--color-on-surface-variant); font-size: 13px; }
+.seg { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 2px; border-radius: var(--radius-sm); background: var(--color-surface-container-high); }
+.seg i { position: absolute; inset: 2px auto 2px 2px; width: calc((100% - 4px) / var(--n)); border-radius: 6px; background: var(--color-surface-container-lowest); box-shadow: 0 1px 2px rgb(0 0 0 / .12); transform: translateX(calc(100% * var(--at))); transition: transform 260ms cubic-bezier(.2, 1, .3, 1); }
+.seg button { position: relative; height: 26px; font-size: 13px; color: var(--color-on-surface-variant); }
+.seg button[aria-pressed="true"] { color: var(--color-on-surface); font-weight: 500; }
+.meter { padding: 12px 12px 10px; display: grid; gap: 12px; }
+.meter h3 { display: flex; justify-content: space-between; font-size: 14px; font-weight: 500; }
+.meter h3 span { color: var(--color-on-surface-variant); font-weight: 400; font-variant-numeric: tabular-nums; }
+.meter .gauge { height: 6px; border-radius: 3px; overflow: hidden; background: var(--color-surface-container-high); }
+.meter .gauge i { display: block; height: 100%; border-radius: 3px; background: var(--color-on-surface); }
+.meter dl { margin: 0; display: grid; grid-template-columns: 1fr auto; gap: 6px; font-size: 13px; }
+.meter dt { color: var(--color-on-surface-variant); } .meter dd { margin: 0; font-variant-numeric: tabular-nums; }
+.think summary, .turn { color: var(--color-on-surface-muted); font-size: 13px; }
+.think summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 4px; } .think summary svg { transition: transform var(--motion-spatial); } .think[open] summary svg { transform: rotate(90deg); }
+.think p { margin: 6px 0 0 20px; color: var(--color-on-surface-variant); }
+.event { display: flex; align-items: center; gap: 12px; color: var(--color-on-surface-muted); font-size: 13px; white-space: nowrap; } .event::before, .event::after { content: ""; height: 1px; flex: 1; background: var(--color-outline-variant); }
+/* 设置 */
+dialog.set { width: min(760px, calc(100vw - 48px)); height: min(560px, calc(100vh - 80px)); padding: 0; border: 0; color: inherit; border-radius: 16px; background: var(--color-surface-container-lowest); box-shadow: 0 40px 90px -30px rgb(0 0 0 / .45), var(--lift); overflow: hidden; opacity: 0; transform: scale(.98) translateY(8px); transition: opacity 160ms ease-out, transform 280ms cubic-bezier(.2, 1, .3, 1), overlay 160ms allow-discrete, display 160ms allow-discrete; }
+dialog.set[open] { opacity: 1; transform: none; } @starting-style { dialog.set[open] { opacity: 0; transform: scale(.98) translateY(8px); } }
+dialog.set::backdrop { background: light-dark(rgb(30 30 34 / .22), rgb(0 0 0 / .5)); }
+.set .cols { height: 100%; display: grid; grid-template-columns: 172px minmax(0, 1fr); }
+.set nav { padding: 14px 8px; display: grid; align-content: start; gap: 2px; background: var(--color-surface-container-low); }
+.set nav button { height: 34px; padding: 0 12px; text-align: left; border-radius: var(--radius-sm); color: var(--color-on-surface-variant); } .set nav button:hover { color: var(--color-on-surface); } .set nav [aria-current] { background: var(--color-surface-container-highest); color: var(--color-on-surface); font-weight: 500; }
+.set .pane { overflow: auto; padding: 22px 28px 28px; scrollbar-width: thin; } .set h2 { font-size: 16px; line-height: 24px; font-weight: 600; margin: 0 0 10px; } .set h2 + .line { border-top: 0; }
+.line { border-top: 1px solid var(--color-outline-variant); } .line .top { min-height: 52px; display: flex; align-items: center; gap: 12px; } .line .top > span:first-child { flex: 1; }
+.line .state { color: var(--color-on-surface-muted); font-size: 13px; }
+.line .more { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 260ms cubic-bezier(.2, 1, .3, 1); } .line .more > div { overflow: hidden; display: grid; gap: 8px; visibility: hidden; transition: visibility 260ms; } .line.open .more { grid-template-rows: 1fr; } .line.open .more > div { visibility: visible; }
+.key { display: flex; gap: 8px; padding: 2px 2px 0; } .key input { flex: 1; min-width: 0; height: 36px; padding: 0 12px; border: 0; border-radius: var(--radius-sm); background: var(--color-surface-container-high); outline: 0; } .key input:focus { box-shadow: 0 0 0 1.5px var(--color-accent); }
+.key .btn { height: 36px; } .line .hint { padding: 0 2px 14px; font-size: 13px; color: var(--color-on-surface-muted); } .line .hint a { color: var(--color-on-surface); text-underline-offset: 3px; }
+.where { max-width: 340px; overflow: hidden; text-overflow: ellipsis; }
 </style>
 </head>
 <body>
@@ -307,8 +413,8 @@ td:last-child, th:last-child { text-align: right; padding-right: 0; }
 <div class="app" id="app">
   <header class="bar">
     <span class="brand"><svg viewBox="0 0 16 16" width="20" height="20" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.6 8.6h4.9l3.5-3.5h4.4" stroke="currentColor"/><path d="M1.6 12.1h6.35l3.5-3.5h2.95" stroke="var(--color-accent)"/></svg>NextEDA</span>
-    <button class="project" id="project">温湿度小板<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m5 6.5 3 3 3-3"/></svg></button>
-    <button class="icon" aria-label="设置"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></svg></button>
+    <button class="project" id="project" data-pop="talk">温湿度小板<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m5 6.5 3 3 3-3"/></svg></button>
+    <button class="icon" aria-label="设置" data-set="0"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></svg></button>
     <span class="win" aria-hidden="true"><span><svg width="10" height="10" stroke="currentColor"><path d="M0 5.5h10"/></svg></span><span><svg width="10" height="10" fill="none" stroke="currentColor"><path d="M.5.5h9v9h-9z"/></svg></span><span><svg width="10" height="10" stroke="currentColor"><path d="m0 0 10 10M10 0 0 10"/></svg></span></span>
   </header>
   <main class="work">
@@ -328,7 +434,11 @@ const mk = { pass: '<svg class="mk pass" viewBox="0 0 12 12" role="img" aria-lab
 const up = '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 16V4.5M5 9.5l5-5 5 5"/></svg>';
 const chev = '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="m6.5 5 3 3-3 3"/></svg>';
 const ref = (id, t = id) => `<button class="ref" data-part="${id}">${t}</button>`;
-const composer = (ph, off) => `<form class="composer" onsubmit="return false"><textarea rows="1" aria-label="给 NextEDA 的话" placeholder="${ph}"></textarea><div class="row"><button type="button" class="model quiet sm">DeepSeek V4.1 Flash</button><button class="send" aria-label="发送" ${off ? 'disabled' : ''}>${up}</button></div></form>`;
+const MODELS = [['DeepSeek', ['DeepSeek V4.1 Flash', 'DeepSeek V4 Pro']], ['Claude', ['Claude Opus 5.6', 'Claude Sonnet 5.6', 'Claude Haiku 5.5']]];
+const LEVELS = { DeepSeek: ['关', '低', '高', '最高'], Claude: ['低', '中', '高', '更高', '最高'] }, FIRST = { DeepSeek: '高', Claude: '中' };
+const EFF = () => LEVELS[cur.name.split(' ')[0]], WIN = [['256K', 256], ['512K', 512], ['1M', 1000]], cur = { name: 'DeepSeek V4.1 Flash', eff: '高', win: 2 };
+const USED = () => !document.querySelector('.thread') ? 0 : Math.round(8620 / WIN[cur.win][1]) ;
+const composer = (ph, off) => `<form class="composer" onsubmit="return false"><textarea rows="1" aria-label="给 NextEDA 的话" placeholder="${ph}"></textarea><div class="row"><button type="button" class="ctl" data-pop="ctx" aria-label="上下文用量"><svg class="ring" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="6" pathLength="100" stroke-dasharray="100" stroke-dashoffset="${100 - USED()}"/></svg></button><button type="button" class="ctl" data-pop="model"><b>${cur.name}</b>${cur.eff}</button><button class="send" aria-label="发送" ${off ? 'disabled' : ''}>${up}</button></div></form>`;
 
 /* 导出图里的位置：PNG 像素换成 SVG 坐标 */
 const box = (a, b, c, d) => [a * .58154 - 10.5, b * .57866 - 835.5, (c - a) * .58154, (d - b) * .57866];
@@ -351,6 +461,7 @@ const FINDS = [
   ['pass', 'I²C 有上拉', '数据线和时钟线各一个 4.7 kΩ，接到 3.3 V。', ['R7', 'R8']],
   ['pass', '主控能正常启动', 'EN 不悬空，IO8、IO9 上电时是高电平。', ['U1']],
 ];
+const think = (t, p) => `<details class="think"><summary>${chev}${t}</summary><p>${p}</p></details>`;
 const ask0 = '<div class="me">做一块双层的温湿度小板：ESP32-C3 模组接一颗 SHT40，USB-C 供电，用 AMS1117 降到 3.3 V，在嘉立创打样贴片。</div>';
 const steps = `<details class="steps sm dim"><summary>${chev}画图用了 5 分 52 秒，共 5 步</summary><ol><li><span>核对 5 份手册</span></li><li><span>选料，全部有嘉立创料号</span></li><li><span>在嘉立创EDA 里放件、连线</span></li><li><span>读回来逐脚核对，79 个引脚一致</span></li><li><span>电气规则检查，0 错</span></li></ol></details>`;
 const drawn = `<div class="say">${steps}<p>原理图第一版画好了。先看这几处：</p><ul><li>USB-C 座 ${ref('J1')} 的两个 CC 脚各接了 5.1 kΩ，插普通充电器就有 5 V。</li><li>传感器 ${ref('U3')} 走 I²C，上拉是 ${ref('R7')} 和 ${ref('R8')}。</li><li>稳压器 ${ref('U2')} 满载会热，画 PCB 时我给它留散热铜皮。</li></ul><p>下一步画 PCB。板子的尺寸有限制吗？</p></div>`;
@@ -359,8 +470,8 @@ const STATES = {
   home: { name: '首页', solo: true },
   clarify: { name: '理清需求', solo: true, thread: ask0 + `<div class="say"><p>能做。动手前有一件事要你定，它决定用哪种稳压方案。</p><p>${'AMS1117'} 从 5 V 降到 3.3 V，满载 0.5 A 时发热约 0.85 W。按手册第 2 页的热阻算，环境到 50 ℃，芯片会到约 126 ℃，超过 125 ℃ 的上限。</p></div>`,
     dock: `<section class="ask"><h2>这块板会放在哪里用？</h2><div class="pick"><label><input type="radio" name="q" checked /><span><b>室内常温</b><br /><span class="dim">照你说的用 AMS1117，电路最简单。我建议这个。</span></span></label><label><input type="radio" name="q" /><span><b>机箱里或户外</b><br /><span class="dim">换成开关降压，发热小得多，多一个电感，占地方大一些。</span></span></label></div><div class="acts"><button class="btn fill">就这么定</button></div></section>` + composer('也可以直接说，比如：装在配电箱里') },
-  work: { name: '动手中', solo: true, thread: ask0 + `<div class="say"><p>室内用，就按你说的 AMS1117 来。我开始画原理图。</p><ul class="live"><li><span class="slot">${mk.pass}</span>核对 5 份手册</li><li><span class="slot">${mk.pass}</span>选料，全部有嘉立创料号</li><li><svg class="signal" viewBox="0 0 36 16" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="进行中"><path d="M1 9h13l4-4h17" stroke="var(--color-outline-variant)"/><path d="M1 13h14.6l4-4H35" stroke="var(--color-outline-variant)"/><path class="run" d="M1 13h14.6l4-4H35" stroke="var(--color-accent)"/></svg><b>在嘉立创EDA 里放件、连线</b></li><li class="todo"><span class="slot"></span>读回来逐脚核对</li><li class="todo"><span class="slot"></span>电气规则检查</li></ul></div>`, dock: composer('想到什么随时说，不用等它画完') },
-  board: { name: '看图', tab: 'sch', thread: ask0 + drawn, dock: composer('说说尺寸，或者点图上的器件问我') },
+  work: { name: '动手中', solo: true, thread: ask0 + `<div class="say">${think("想了 14 秒", "室内常温按 35 ℃ 算，SOT-223 的热阻取手册第 2 页的数，满载结温约 111 ℃，低于 125 ℃。AMS1117 能用，铜皮要留够。")}<p>室内用，就按你说的 AMS1117 来。我开始画原理图。</p><ul class="live"><li><span class="slot">${mk.pass}</span>核对 5 份手册</li><li><span class="slot">${mk.pass}</span>选料，全部有嘉立创料号</li><li><svg class="signal" viewBox="0 0 36 16" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="进行中"><path d="M1 9h13l4-4h17" stroke="var(--color-outline-variant)"/><path d="M1 13h14.6l4-4H35" stroke="var(--color-outline-variant)"/><path class="run" d="M1 13h14.6l4-4H35" stroke="var(--color-accent)"/></svg><b>在嘉立创EDA 里放件、连线</b></li><li class="todo"><span class="slot"></span>读回来逐脚核对</li><li class="todo"><span class="slot"></span>电气规则检查</li></ul></div>`, dock: composer('想到什么随时说，不用等它画完') },
+  board: { name: '看图', tab: 'sch', thread: ask0 + drawn + `<p class="event">对话较长，已整理成摘要，原文还在</p>`, dock: composer('说说尺寸，或者点图上的器件问我') },
   checks: { name: '检查结果', tab: 'chk', thread: ask0 + drawn + `<div class="me">有没有问题？</div><div class="say"><p>有一处要改：${ref('C3')}、${ref('C5')}、${ref('C7')} 没写容值，贴片厂没法备料。我建议都补成 100 nF。</p><p>稳压器的散热要等 PCB 画好才能下结论。其余都通过了。</p></div>`, dock: composer('比如：把容值补上') },
   decide: { name: '等你决定', tab: 'sch', diff: true, thread: ask0 + `<div class="say"><p>传感器这部分补好了，右边能对比改前和改后。</p></div>`,
     dock: `<section class="ask"><h2>把这 3 处改动写进你的工程？</h2><ul class="say" style="gap:4px"><li>新增 ${ref('C7')}，传感器 U3 的去耦电容</li><li>新增 ${ref('R7')}、${ref('R8')}，I²C 的上拉，4.7 kΩ</li></ul><p class="dim sm">不同意的话，工程保持原样。</p><details class="sm"><summary>技术细节，你同意的就是这份原文</summary><pre>把工作副本 r1 写回工程
@@ -439,7 +550,7 @@ function stage() {
 /* 首页的走线：一束等间距的线，按 45° 拐弯，末端落在过孔上 */
 function traces() {
   let o = '';
-  for (let i = 0; i < 9; i++) { const y = 800 - i * 15, bend = 1072 - i * 6.2, rise = 236 + i * 4, x = bend + rise, e = 1352 + ((i * 53) % 70), g = i === 3 || i === 4; const col = g ? 'var(--color-accent)' : 'var(--color-surface-container-highest)';
+  for (let i = 0; i < 9; i++) { const y = 800 - i * 15, bend = 1072 - i * 6.2, rise = 236 + i * 4, x = bend + rise, e = 1352 + ((i * 53) % 70), g = false; const col = g ? 'var(--color-accent)' : 'var(--color-surface-container-highest)';
     o += `<path pathLength="1" style="--d:${i * 45}ms" d="M-400 ${y}H${bend}L${x} ${y - rise}H${e}" stroke="${col}"/><circle pathLength="1" style="--d:${500 + i * 45}ms" cx="${e + 5}" cy="${y - rise}" r="4.5" stroke="${col}"/>`; }
   return `<svg class="traces" viewBox="0 0 1440 860" preserveAspectRatio="xMaxYMax slice" fill="none" stroke-width="1.6" aria-hidden="true"><g>${o}</g></svg>`;
 }
@@ -447,7 +558,7 @@ function talk() {
   const s = STATES[state];
   $('#app').classList.toggle('solo', !!s.solo); $('#project').style.display = state === 'home' ? 'none' : '';
   $('#talk').innerHTML = state === 'home' ? `<div class="home">${traces()}<div><h1>想做一块什么板子？</h1>
-    <form class="composer" onsubmit="return false"><textarea aria-label="想做的板子" placeholder="说说用途、要用的器件、不能改的东西。比如：用 ESP32-C3 和 SHT40 做一块 USB-C 供电的温湿度小板，双层，在嘉立创贴片"></textarea><div class="row"><button type="button" class="model quiet sm">DeepSeek V4.1 Flash</button><button class="send" aria-label="发送" data-go="clarify">${up}</button></div></form>
+    <form class="composer" onsubmit="return false"><textarea aria-label="想做的板子" placeholder="说说用途、要用的器件、不能改的东西。比如：用 ESP32-C3 和 SHT40 做一块 USB-C 供电的温湿度小板，双层，在嘉立创贴片"></textarea><div class="row"><button type="button" class="ctl" data-pop="ctx" aria-label="上下文用量"><svg class="ring" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="6" pathLength="100" stroke-dasharray="100" stroke-dashoffset="${100 - USED()}"/></svg></button><button type="button" class="ctl" data-pop="model"><b>${cur.name}</b>${cur.eff}</button><button class="send" aria-label="发送" data-go="clarify">${up}</button></div></form>
     <section class="recent"><header><h2>最近的项目</h2><button class="quiet" style="margin-right:-10px">打开文件夹</button></header><ul><li><button data-go="board"><b>温湿度小板</b><span class="dim">原理图画好了，等你看</span><span class="mute">今天 18:02</span></button></li><li><button><b>12 V 转 5 V 降压板</b><span class="dim">仿真做完，还没画 PCB</span><span class="mute">昨天</span></button></li></ul></section></div></div>`
     : `<div class="thread">${s.thread}</div><div class="dock">${s.dock}</div>`;
   const th = $('.thread'); if (th) th.scrollTop = th.scrollHeight;
@@ -491,6 +602,45 @@ const q = new URLSearchParams(location.search);
 if (q.has('bare')) document.body.classList.add('bare');
 theme(q.get('theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
 go(STATES[location.hash.slice(1)] ? location.hash.slice(1) : 'home', true);
+</script>
+
+
+<div class="pop" id="pop-model" popover aria-label="模型"></div>
+<div class="pop" id="pop-ctx" popover aria-label="上下文用量" style="width:292px"></div>
+<div class="pop" id="pop-talk" popover aria-label="项目和对话" style="--ox:10%;--oy:0;--from:-6px"></div>
+<dialog class="set" id="set" aria-label="设置"><div class="cols"><nav></nav><div class="pane"></div></div></dialog>
+<script>
+{
+const okm = '<svg class="ok" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m3.5 8.5 3 3 6-7"/></svg>';
+const seg = (k, xs, at) => '<div class="seg" style="--n:' + xs.length + ';--at:' + at + '"><i></i>' + xs.map((x, i) => '<button data-' + k + '="' + i + '" aria-pressed="' + (i === at) + '">' + x + '</button>').join('') + '</div>';
+const list = (q) => MODELS.map(([p, ms]) => { const hit = ms.filter((m) => m.toLowerCase().includes(q.toLowerCase())); return hit.length ? '<div class="grp">' + p + '</div>' + hit.map((m) => '<button class="opt" role="option" data-model="' + m + '" aria-selected="' + (m === cur.name) + '"><span>' + m + '</span>' + okm + '</button>').join('') : ''; }).join('') || '<div class="grp">没有这个模型</div>';
+const fill = {
+  model: () => '<input type="search" placeholder="搜索模型" aria-label="搜索模型" /><hr /><div class="scroll" role="listbox">' + list('') + '</div><hr /><div class="tune"><span>思考强度</span><div class="eff">' + seg('eff', EFF(), EFF().indexOf(cur.eff)) + '</div><span>上下文</span>' + seg('win', WIN.map((w) => w[0]), cur.win) + '</div><hr /><button class="opt" data-set="0"><span>连接更多模型</span></button>',
+  ctx: () => { const u = USED(), t = WIN[cur.win][0]; return '<div class="meter"><h3>上下文<span>' + (u ? '86.2K' : '0') + ' / ' + t + '</span></h3><div class="gauge"><i style="width:' + u + '%"></i></div><dl><dt>缓存命中</dt><dd>' + (u ? '91%' : '还没有') + '</dd><dt>这次对话输入</dt><dd>' + (u ? '412K' : '0') + '</dd><dt>这次对话输出</dt><dd>' + (u ? '18.4K' : '0') + '</dd></dl></div>' + (u ? '<hr /><button class="opt"><span>现在整理成摘要</span></button>' : ''); },
+  talk: () => '<button class="opt"><span>新对话</span><small>Ctrl N</small></button><hr /><div class="grp">温湿度小板</div>' + [['画原理图', '刚刚', 1], ['选稳压器', '昨天'], ['理清需求', '12 月 20 日']].map((x) => '<button class="opt" aria-selected="' + !!x[2] + '"><span>' + x[0] + '</span><small>' + x[1] + '</small></button>').join('') + '<hr /><button class="opt" data-go="home"><span>其他项目</span></button>',
+};
+const show = (btn) => { const k = btn.dataset.pop, p = document.getElementById('pop-' + k); if (p.matches(':popover-open')) return p.hidePopover(); p.innerHTML = fill[k](); p.showPopover(); const b = btn.getBoundingClientRect(), w = p.offsetWidth, h = p.offsetHeight; p.style.left = Math.max(8, k === 'talk' ? b.left : Math.min(b.right - w, innerWidth - w - 8)) + 'px'; const above = b.top - h - 8; p.style.top = (k === 'talk' || above < 8 ? Math.min(b.bottom + 8, innerHeight - h - 8) : above) + 'px'; $('input', p)?.focus(); };
+const sync = () => document.querySelectorAll('.composer').forEach((c) => { $('[data-pop=model]', c).innerHTML = '<b>' + cur.name + '</b>' + cur.eff; $('.ring circle + circle', c).setAttribute('stroke-dashoffset', 100 - USED()); });
+const go0 = go; go = (...a) => { go0(...a); sync(); }; sync();
+const PROV = [['DeepSeek', '2 个模型', 'platform.deepseek.com'], ['Claude', '3 个模型', 'console.anthropic.com'], ['通义千问', '', 'bailian.console.aliyun.com'], ['OpenAI', '', 'platform.openai.com'], ['Gemini', '', 'aistudio.google.com'], ['其他兼容接口', '', '']];
+const line = ([n, st, u], i) => '<section class="line"><div class="top"><span>' + n + '</span><span class="state">' + st + '</span><button class="quiet" data-open="' + i + '">' + (st ? '管理' : '连接') + '</button></div><div class="more"><div>' + (u || st ? '' : '<div class="key"><input placeholder="接口地址" aria-label="接口地址" /></div>') + '<div class="key"><input type="password" placeholder="' + (st ? '已保存，粘贴新的可以替换' : '粘贴密钥') + '" aria-label="' + n + ' 密钥" /><button class="btn fill">' + (st ? '替换' : '连接') + '</button></div><p class="hint">' + (u ? '在 <a href="#" onclick="return false">' + u + '</a> 拿密钥。' : '') + '只加密存在这台电脑上。</p></div></div></section>';
+const row = (a, b) => '<section class="line"><div class="top"><span>' + a + '</span>' + b + '</div></section>';
+const PAGES = [['模型', () => '<h2>模型</h2>' + PROV.map(line).join('') + '<h2 style="margin-top:28px">复核</h2>' + row('复核用的模型', '<button class="ctl">换一家自动选</button>')],
+  ['工具', () => '<h2>工具</h2>' + row('嘉立创EDA 专业版', '<span class="state">3.2.148，已连接</span>') + line(['嘉立创库存和价格', '', 'api.jlcpcb.com'], 9) + row('审图、仿真、生产检查', '<span class="state">随软件自带</span>')],
+  ['外观', () => '<h2>外观</h2>' + row('主题', '<div style="width:210px">' + seg('th', ['跟随系统', '亮', '暗'], 0) + '</div>')], ['关于', () => '<h2>关于</h2>' + row('版本', '<span class="state">0.1.0</span>')]];
+const page = (i) => { $('#set nav').innerHTML = PAGES.map((p, k) => '<button data-page="' + k + '"' + (k === i ? ' aria-current="page"' : '') + '>' + p[0] + '</button>').join(''); $('#set .pane').innerHTML = PAGES[i][1](); };
+addEventListener('click', (e) => { const t = e.target.closest('button'); if (e.target.id === 'set') return $('#set').close(); if (!t) return; const d = t.dataset;
+  if (d.pop) show(t);
+  if (d.model) { cur.name = d.model; if (!EFF().includes(cur.eff)) cur.eff = FIRST[d.model.split(' ')[0]]; sync(); $('#pop-model .eff').innerHTML = seg('eff', EFF(), EFF().indexOf(cur.eff)); $('#pop-model .scroll').innerHTML = list($('#pop-model input').value); }
+  for (const k of ['eff', 'win', 'th']) if (d[k] !== undefined) { const g = t.parentElement; g.style.setProperty('--at', d[k]); g.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', b === t)); if (k !== 'th') { cur[k] = k === 'eff' ? EFF()[+d[k]] : +d[k]; sync(); } }
+  if (d.set !== undefined) { document.querySelectorAll('.pop:popover-open').forEach((p) => p.hidePopover()); page(+d.set); $('#set').showModal(); }
+  if (d.page) page(+d.page);
+  if (d.open !== undefined) { const l = t.closest('.line'), was = l.classList.contains('open'); document.querySelectorAll('.line.open').forEach((x) => x.classList.remove('open')); if (!was) { l.classList.add('open'); $('input', l).focus({ preventScroll: true }); } }
+  if (d.go) document.querySelectorAll('.pop:popover-open').forEach((p) => p.hidePopover());
+});
+addEventListener('input', (e) => { if (e.target.matches('#pop-model input')) $('#pop-model .scroll').innerHTML = list(e.target.value); });
+document.querySelectorAll('.pop').forEach((p) => p.addEventListener('toggle', (e) => { const b = $('[data-pop="' + p.id.slice(4) + '"]'); b?.setAttribute('aria-expanded', e.newState === 'open'); }));
+}
 </script>
 </body>
 </html>
