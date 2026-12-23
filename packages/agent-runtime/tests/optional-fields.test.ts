@@ -57,6 +57,10 @@ async function gateway(refuse: (body: Body) => Body | null) {
       }
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "ok" } }] })}\n\n`);
+      // As OpenAI-compatible servers do: usage in the stream only when asked for.
+      if ((body.stream_options as { include_usage?: unknown } | undefined)?.include_usage === true) {
+        res.write(`data: ${JSON.stringify({ choices: [], usage })}\n\n`);
+      }
       res.end("data: [DONE]\n\n");
     });
   });
@@ -104,15 +108,31 @@ describe("a strict gateway that refuses optional fields", () => {
     const { bodies, baseUrl } = await gateway(strict);
     const transport = new OfficialSdkTransport({ registry: new ProviderRegistry(), env: {} });
     const dropped: OptionalFieldsDropped[] = [];
-    const first = await ask(transport, target(baseUrl), dropped);
+    const deltas: string[] = [];
+    const first = await transport.complete({
+      target: target(baseUrl),
+      system: "s",
+      tools: [],
+      history: [{ role: "user", blocks: [{ type: "text", text: "hi" }] }],
+      onDelta: (d) => {
+        if (d.type === "text_delta") deltas.push(d.text);
+      },
+      onOptionalFieldsDropped: (info) => dropped.push(info),
+    });
     expect(first.blocks).toEqual([{ type: "text", text: "ok" }]);
-    expect(bodies).toHaveLength(2);
+    // This gateway refuses `stream_options` too: the third try is not streamed, so the tokens are still counted.
+    expect(first.usage).toMatchObject({ inputTokens: 10, outputTokens: 2 });
+    expect(deltas).toEqual(["ok"]);
+    expect(bodies).toHaveLength(3);
     expect(Object.keys(bodies[0] ?? {})).toEqual(
       expect.arrayContaining(["stream_options", "reasoning_effort", "enable_thinking"]),
     );
-    for (const f of OPTIONAL) expect(bodies[1]).not.toHaveProperty(f);
+    expect(bodies[1]).toMatchObject({ stream: true, stream_options: { include_usage: true } });
+    expect(bodies[1]).not.toHaveProperty("reasoning_effort");
+    for (const f of OPTIONAL) expect(bodies[2]).not.toHaveProperty(f);
     // What the call needs stays.
-    expect(bodies[1]).toMatchObject({ model: "vendor/model-x", stream: true });
+    expect(bodies[2]).toMatchObject({ model: "vendor/model-x" });
+    expect(bodies[2]).not.toHaveProperty("stream");
     expect(dropped).toEqual([
       {
         provider: "openrouter",
@@ -122,16 +142,39 @@ describe("a strict gateway that refuses optional fields", () => {
     ]);
 
     // The next turns go straight through without them, and say nothing more.
-    await ask(transport, target(baseUrl), dropped);
+    const later = await ask(transport, target(baseUrl), dropped);
     await ask(transport, target(baseUrl), dropped, false);
-    expect(bodies).toHaveLength(4);
-    for (const body of bodies.slice(2)) for (const f of OPTIONAL) expect(body).not.toHaveProperty(f);
+    expect(later.usage).toMatchObject({ inputTokens: 10, outputTokens: 2 });
+    expect(bodies).toHaveLength(5);
+    for (const body of bodies.slice(3)) {
+      for (const f of OPTIONAL) expect(body).not.toHaveProperty(f);
+      expect(body).not.toHaveProperty("stream");
+    }
     expect(dropped).toHaveLength(1);
 
     // Another model on the same gateway is not assumed to need it.
     await ask(transport, { ...target(baseUrl), model: "vendor/model-y" }, dropped);
-    expect(bodies).toHaveLength(6);
-    expect(bodies[4]).toHaveProperty("reasoning_effort");
+    expect(bodies).toHaveLength(8);
+    expect(bodies[5]).toHaveProperty("reasoning_effort");
+  });
+
+  it("a gateway that takes stream_options keeps streaming with usage when the other fields go", async () => {
+    const { bodies, baseUrl } = await gateway((body) =>
+      "reasoning_effort" in body
+        ? { error: { message: "Unrecognized request argument supplied: reasoning_effort" } }
+        : null,
+    );
+    const transport = new OfficialSdkTransport({ registry: new ProviderRegistry(), env: {} });
+    const dropped: OptionalFieldsDropped[] = [];
+    const reply = await ask(transport, target(baseUrl), dropped);
+    expect(reply.usage).toMatchObject({ inputTokens: 10, outputTokens: 2 });
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toMatchObject({ stream: true, stream_options: { include_usage: true } });
+    expect(dropped.map((d) => d.fields)).toEqual([["reasoning_effort", "enable_thinking"]]);
+    const later = await ask(transport, target(baseUrl), dropped);
+    expect(later.usage).toMatchObject({ inputTokens: 10, outputTokens: 2 });
+    expect(bodies[2]).toMatchObject({ stream: true, stream_options: { include_usage: true } });
+    expect(bodies[2]).not.toHaveProperty("reasoning_effort");
   });
 
   it("a refusal the fields did not cause is reported as the gateway gave it, and nothing is remembered", async () => {
@@ -148,11 +191,12 @@ describe("a strict gateway that refuses optional fields", () => {
       status: 400,
       message: expect.stringContaining("invalid schema"),
     });
-    expect(bodies).toHaveLength(2);
+    // Without the fields, then also unstreamed: each time refused for something else.
+    expect(bodies).toHaveLength(3);
     expect(dropped).toEqual([]);
     // Not remembered: the next request carries the fields again.
     await expect(ask(transport, target(baseUrl), dropped)).rejects.toMatchObject({ status: 400 });
-    expect(bodies[2]).toHaveProperty("reasoning_effort");
+    expect(bodies[3]).toHaveProperty("reasoning_effort");
   });
 
   it("a second try refused for length reports the length, for the agent to fold", async () => {

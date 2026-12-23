@@ -44,7 +44,8 @@ export class OfficialSdkTransport implements ModelTransport {
   private readonly openaiClients = new Map<string, OpenAI>();
   private readonly geminiClients = new Map<string, GoogleGenAI>();
   /** (provider, model) pairs whose gateway refused optional fields this session: they are left out (#238). */
-  private readonly optionalFieldsRefused = new Set<string>();
+  /** Models a strict gateway refused optional fields for: `fields` without them, `stream` also not streamed. */
+  private readonly optionalFieldsRefused = new Map<string, "fields" | "stream">();
 
   constructor(options: { registry?: ProviderRegistry; env?: Record<string, string | undefined> } = {}) {
     this.registry = options.registry ?? new ProviderRegistry();
@@ -79,6 +80,25 @@ export class OfficialSdkTransport implements ModelTransport {
     const created = factory();
     cache.set(key, created);
     return created;
+  }
+
+  /**
+   * One call without streaming, for a gateway that refuses `stream_options` (whose streams carry no usage):
+   * the reply goes to `onDelta` whole, after it arrives.
+   */
+  private async sendChatUnstreamed(
+    client: OpenAI,
+    payload: Record<string, unknown>,
+    input: ModelTurnInput,
+    compat: ChatCompletionsCompat,
+    reqOpts: { signal: AbortSignal } | undefined,
+  ): Promise<AssistantMessage> {
+    const { onDelta, ...rest } = input;
+    const reply = await this.sendChat(client, payload, rest, compat, reqOpts, false);
+    for (const block of reply.blocks) {
+      if (block.type === "text" && block.text) onDelta?.({ type: "text_delta", text: block.text });
+    }
+    return reply;
   }
 
   /** One chat-completions call, streamed when the caller takes deltas; `streamUsage` asks for usage in the stream. */
@@ -357,35 +377,56 @@ export class OfficialSdkTransport implements ModelTransport {
         const degradable = isGatewayTarget(preset, input.target, baseUrl);
         const key = `${input.target.provider}\0${input.target.model}`;
         let payload = encodeChatCompletionsRequest(input, compat);
-        if (degradable && this.optionalFieldsRefused.has(key)) {
+        const known = degradable ? this.optionalFieldsRefused.get(key) : undefined;
+        if (known) {
           payload = withoutOptionalChatFields(payload, compat).payload;
-          return this.sendChat(client, payload, input, compat, reqOpts, false);
+          return known === "stream"
+            ? this.sendChatUnstreamed(client, payload, input, compat, reqOpts)
+            : this.sendChat(client, payload, input, compat, reqOpts, true);
         }
         try {
           return await this.sendChat(client, payload, input, compat, reqOpts, true);
         } catch (err) {
           // A strict gateway refusing an optional field (#238): send once more without the optional
           // fields, and remember it for this model. A refusal for length is the agent's to handle.
-          if (!degradable || (err as { status?: unknown })?.status !== 400 || contextOverflow(err)) throw err;
+          if (!degradable || !refusedRequest(err)) throw err;
           throwIfSignalAborted(input.signal);
           const stripped = withoutOptionalChatFields(payload, compat);
-          if (stripped.dropped.length === 0 && !input.onDelta) throw err;
-          let reply: AssistantMessage;
-          try {
-            reply = await this.sendChat(client, stripped.payload, input, compat, reqOpts, false);
-          } catch (retryErr) {
-            // Not the optional fields after all: report the first refusal, unless the retry says what is wrong now.
-            throw contextOverflow(retryErr) || (retryErr as { name?: unknown })?.name === "AbortError"
+          // Not the optional fields after all: report the first refusal, unless a retry says what is wrong now.
+          const report = (retryErr: unknown) =>
+            contextOverflow(retryErr) || (retryErr as { name?: unknown })?.name === "AbortError"
               ? retryErr
               : err;
+          const remember = (level: "fields" | "stream", fields: string[], reply: AssistantMessage) => {
+            this.optionalFieldsRefused.set(key, level);
+            input.onOptionalFieldsDropped?.({
+              provider: input.target.provider,
+              model: input.target.model,
+              fields,
+            });
+            return reply;
+          };
+          if (stripped.dropped.length > 0) {
+            try {
+              // Keep asking for usage in the stream: without it the turn's tokens would go uncounted.
+              const reply = await this.sendChat(client, stripped.payload, input, compat, reqOpts, true);
+              return remember("fields", stripped.dropped, reply);
+            } catch (retryErr) {
+              if (!input.onDelta || !refusedRequest(retryErr)) throw report(retryErr);
+              throwIfSignalAborted(input.signal);
+            }
+          } else if (!input.onDelta) {
+            throw err;
           }
-          this.optionalFieldsRefused.add(key);
-          input.onOptionalFieldsDropped?.({
-            provider: input.target.provider,
-            model: input.target.model,
-            fields: [...stripped.dropped, ...(input.onDelta ? ["stream_options"] : [])],
-          });
-          return reply;
+          // The gateway refuses `stream_options` too. A stream without it reports no usage, so the session's
+          // token budget and cost would stop counting: ask without streaming, which always reports usage, and
+          // hand the reply to `onDelta` in one piece.
+          try {
+            const reply = await this.sendChatUnstreamed(client, stripped.payload, input, compat, reqOpts);
+            return remember("stream", [...stripped.dropped, "stream_options"], reply);
+          } catch (retryErr) {
+            throw report(retryErr);
+          }
         }
       }
       case "gemini-generate-content": {
@@ -543,6 +584,11 @@ const OPTIONAL_CHAT_FIELDS = [
  * extra fields of `compat.extraBody`, and `cache_control` marks inside messages. Model, messages, tools and
  * the token limit stay. Returns what was dropped, in a stable order.
  */
+/** A 400 that is not about length: possibly an optional field the gateway does not take. */
+function refusedRequest(err: unknown): boolean {
+  return (err as { status?: unknown })?.status === 400 && !contextOverflow(err);
+}
+
 export function withoutOptionalChatFields(
   payload: Record<string, unknown>,
   compat: ChatCompletionsCompat = {},
