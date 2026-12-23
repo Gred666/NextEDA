@@ -77,8 +77,8 @@ export interface ModelChoice {
   model: string;
   effort: Effort;
   /**
-   * 这个模型的上下文窗口（token），用户按厂商文档填；不填时内置厂商按默认水位折叠，自定义端点按
-   * `CUSTOM_DEFAULT_WINDOW` 算（#238）。
+   * 上下文（token）：整理历史前最多用到多少，不超过模型窗口；模型窗口查不到时它也当窗口用。不填时取模型窗口
+   * 和 256K 里小的那个（128K 以下的小窗口按 60%），自定义端点什么都查不到时按 `CUSTOM_DEFAULT_WINDOW`（#238）。
    */
   contextWindow?: number;
 }

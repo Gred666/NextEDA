@@ -238,6 +238,15 @@ export class ModelRouter implements ModelTransport {
     return smallest;
   }
 
+  /** The smallest limit the user set among the same models as `contextWindowFor`, if any. */
+  contextLimitFor(role: AgentRole, explicitModel?: string): number | undefined {
+    const primary = this.resolveRoleTarget(role, 0, explicitModel);
+    const limits = [primary, ...(this.routing.fallbacks ?? [])]
+      .map((t) => this.registry.contextLimit(t.provider, t.model))
+      .filter((n): n is number => n !== undefined);
+    return limits.length > 0 ? Math.min(...limits) : undefined;
+  }
+
   /**
    * Send primary turns by size again: call at a phase handoff or when a new conversation starts on this
    * router, after which the long-context model is used only once the history is over the threshold.

@@ -9,18 +9,22 @@ import type { NeutralMessage, ToolSpec, UserBlock } from "./models/types.js";
  * `lowWaterTokens`, which leaves many turns before the next fold.
  */
 export interface CompactionOptions {
-  /** Fold when the context reaches this many tokens (default 80_000). */
+  /** Fold when the context reaches this many tokens. Set, it wins over the window and the limit below. */
   highWaterTokens?: number;
   /** Fold down to about this many tokens (default 30_000, kept below the high mark). */
   lowWaterTokens?: number;
   /** Trailing messages that are never folded (default 4). */
   keepRecentMessages?: number;
   /**
-   * The model's context window in tokens. Without a mark set above, the high mark becomes the smaller of
-   * 80K and 60% of the window and the low mark 3/8 of the high mark, so a 4K or 32K model is folded
-   * before it overflows (#238). The handoff note shrinks with the low mark so it fits too.
+   * The model's context window in tokens. Without a mark set above, the high mark comes from it (see
+   * `resolveWaterMarks`) and the low mark is 3/8 of the high mark. The handoff note grows and shrinks with
+   * the low mark.
    */
   contextWindowTokens?: number;
+  /** How much context the user wants used before a fold, at most what the window leaves. */
+  contextLimitTokens?: number;
+  /** The most one reply may take, kept free below the window of a large model (default 8192). */
+  maxOutputTokens?: number;
 }
 
 export interface CompactionResult {
@@ -35,7 +39,21 @@ export const HANDOFF_MARKER = "[NextEDA handoff]";
 export const PHASE_HANDOFF_MARKER = "[NextEDA phase handoff]";
 export const DEFAULT_HIGH_WATER_TOKENS = 80_000;
 export const DEFAULT_LOW_WATER_TOKENS = 30_000;
-/** Share of the context window the high mark may take; the rest is room for the turns before a fold. */
+/** From this window on, the high mark is the context limit itself; below it, 60% of the window. */
+const LARGE_WINDOW_TOKENS = 128_000;
+/**
+ * The limit of a large model when the user picks none: below Claude Code's own default of about 400K on
+ * 1M models (code.claude.com/docs/en/model-config), because users here pay per token.
+ */
+export const DEFAULT_CONTEXT_LIMIT_TOKENS = 256_000;
+/**
+ * Kept free below a large model's window besides the reply. A request is measured before it is sent, but
+ * what came after the last reply is only estimated: one step's tool results, at most 8 KiB (about 2.7K
+ * tokens) each inline. Eight of them side by side, underestimated by half, miss by about 11K tokens.
+ */
+const ESTIMATE_SLACK_TOKENS = 12_000;
+const DEFAULT_MAX_OUTPUT_TOKENS = 8_192;
+/** Share of a small window the high mark may take; the rest is room for the turns before a fold. */
 const WINDOW_HIGH_SHARE = 0.6;
 /** Low mark as a share of the high mark when it comes from the window (80K -> 30K, as the defaults). */
 const WINDOW_LOW_SHARE = 3 / 8;
@@ -154,10 +172,7 @@ export function compactHistory(
   const keepRecent = Math.max(2, positiveInt(options.keepRecentMessages, DEFAULT_KEEP_RECENT_MESSAGES));
   if (before < high) return unchanged;
 
-  // Only a known window shrinks the note: marks set by hand keep the full note, as before.
-  const budget = handoffBudget(
-    positiveNumber(options.contextWindowTokens) === undefined ? DEFAULT_LOW_WATER_TOKENS : low,
-  );
+  const budget = handoffBudget(noteMark(options, low));
   const cut = chooseCut(system, tools, history, low, keepRecent, budget.allowanceTokens);
   if (cut === null) return unchanged;
 
@@ -189,26 +204,44 @@ export function compactHistory(
 }
 
 /**
- * The fold marks for these options. Marks the caller set win; otherwise they come from the context
- * window when it is known, and from the 80K / 30K defaults when it is not. The low mark always stays
- * at or under half the high mark.
+ * The fold marks for these options. Marks the caller set win. Otherwise, for a window of 128K or more the
+ * history is folded when it reaches the user's limit (256K when they pick none), never closer to the window
+ * than a reply and the estimate's slack need; a smaller window folds at 60% of it (at most 80K), or at the
+ * limit when that is lower. With neither window nor limit known: 80K. The low mark is 3/8 of the high mark
+ * (30K by default) and always stays at or under half of it.
  */
 export function resolveWaterMarks(options: CompactionOptions = {}): {
   highWaterTokens: number;
   lowWaterTokens: number;
 } {
-  const window = positiveNumber(options.contextWindowTokens);
-  const fromWindow =
-    window === undefined
-      ? undefined
-      : Math.floor(Math.min(DEFAULT_HIGH_WATER_TOKENS, window * WINDOW_HIGH_SHARE));
-  const high = positiveInt(options.highWaterTokens, fromWindow ?? DEFAULT_HIGH_WATER_TOKENS);
-  const defaultLow = window === undefined ? DEFAULT_LOW_WATER_TOKENS : Math.floor(high * WINDOW_LOW_SHARE);
+  const derived = limitFromModel(options);
+  const high = positiveInt(options.highWaterTokens, derived ?? DEFAULT_HIGH_WATER_TOKENS);
+  const defaultLow = derived === undefined ? DEFAULT_LOW_WATER_TOKENS : Math.floor(high * WINDOW_LOW_SHARE);
   const low = Math.min(positiveInt(options.lowWaterTokens, defaultLow), Math.floor(high / 2));
   return { highWaterTokens: high, lowWaterTokens: Math.max(1, low) };
 }
 
-/** Character budgets of the handoff note, scaled down with the low mark of a small window (full at 30K). */
+/** The high mark the window and the user's limit give, when either is known. */
+function limitFromModel(options: CompactionOptions): number | undefined {
+  const window = positiveNumber(options.contextWindowTokens);
+  const chosen = positiveNumber(options.contextLimitTokens);
+  if (window === undefined) return chosen === undefined ? undefined : Math.floor(chosen);
+  if (window < LARGE_WINDOW_TOKENS) {
+    return Math.floor(Math.min(DEFAULT_HIGH_WATER_TOKENS, window * WINDOW_HIGH_SHARE, chosen ?? window));
+  }
+  const reserve = positiveInt(options.maxOutputTokens, DEFAULT_MAX_OUTPUT_TOKENS) + ESTIMATE_SLACK_TOKENS;
+  return Math.floor(Math.min(chosen ?? DEFAULT_CONTEXT_LIMIT_TOKENS, window - reserve));
+}
+
+/** The low mark the note is sized by; marks set by hand keep the full note, as before. */
+function noteMark(options: CompactionOptions, low: number): number {
+  return limitFromModel(options) === undefined ? DEFAULT_LOW_WATER_TOKENS : low;
+}
+
+/** The note of a large context holds more items, up to this many times the sections of a 30K low mark. */
+const MAX_NOTE_SCALE = 4;
+
+/** Character budgets of the handoff note, scaled with the low mark (the constants at 30K). */
 interface HandoffBudget {
   userItem: number;
   userSection: number;
@@ -223,18 +256,20 @@ interface HandoffBudget {
 }
 
 function handoffBudget(low: number): HandoffBudget {
-  const scale = Math.min(1, low / DEFAULT_LOW_WATER_TOKENS);
+  const scale = Math.min(MAX_NOTE_SCALE, low / DEFAULT_LOW_WATER_TOKENS);
   const chars = (full: number, floor: number) => Math.max(floor, Math.floor(full * scale));
+  // One item never grows past its size at 30K: a larger note keeps more of them, not longer ones.
+  const item = (full: number, floor: number) => Math.max(floor, Math.floor(full * Math.min(1, scale)));
   return {
-    userItem: chars(USER_ITEM_MAX_CHARS, 80),
+    userItem: item(USER_ITEM_MAX_CHARS, 80),
     userSection: chars(USER_SECTION_MAX_CHARS, 160),
-    replyItem: chars(REPLY_ITEM_MAX_CHARS, 40),
+    replyItem: item(REPLY_ITEM_MAX_CHARS, 40),
     replySection: chars(REPLY_SECTION_MAX_CHARS, 80),
-    errorItem: chars(ERROR_ITEM_MAX_CHARS, 40),
+    errorItem: item(ERROR_ITEM_MAX_CHARS, 40),
     maxErrors: Math.max(1, Math.floor(MAX_OPEN_ERRORS * scale)),
-    outputItem: chars(OUTPUT_ITEM_MAX_CHARS, 40),
+    outputItem: item(OUTPUT_ITEM_MAX_CHARS, 40),
     maxOutputs: Math.max(1, Math.floor(MAX_SAVED_OUTPUTS * scale)),
-    phaseItem: chars(PHASE_ITEM_MAX_CHARS, 120),
+    phaseItem: item(PHASE_ITEM_MAX_CHARS, 120),
     allowanceTokens: Math.max(60, Math.floor(HANDOFF_ALLOWANCE_TOKENS * scale)),
   };
 }
@@ -492,12 +527,8 @@ export function phaseHandoff(
   const previous = parseHandoff(history[0]);
   const rest = previous ? withoutHandoff(history[0] as NeutralMessage) : null;
   const folded = previous ? [...(rest ? [rest] : []), ...history.slice(1)] : [...history];
-  // Same rule as a fold: a known window shrinks the note, so the next request fits that model.
-  const budget = handoffBudget(
-    positiveNumber(options.contextWindowTokens) === undefined
-      ? DEFAULT_LOW_WATER_TOKENS
-      : resolveWaterMarks(options).lowWaterTokens,
-  );
+  // Same rule as a fold: the note is sized to the context, so the next request fits that model.
+  const budget = handoffBudget(noteMark(options, resolveWaterMarks(options).lowWaterTokens));
   const name = clip(phase.replace(/\s+/g, " ").trim(), 80);
   const state = foldInto(previous, folded, budget);
   const phases = state.sections.get(SECTION_PHASES) ?? [];

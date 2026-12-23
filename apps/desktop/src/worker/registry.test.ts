@@ -17,7 +17,7 @@ describe("providerRegistry（#238）", () => {
     expect(registry.contextWindow("anthropic", "claude-sonnet-5-5")).toBeUndefined();
   });
 
-  it("设置页填的窗口按厂商和模型名记上，压过 32K 的默认值，内置预设的其余字段不变", () => {
+  it("设置页选的上下文按厂商和模型名记上，没有别的出处时当窗口用，内置预设的其余字段不变", () => {
     const registry = providerRegistry({
       custom,
       contextWindows: [
@@ -30,10 +30,12 @@ describe("providerRegistry（#238）", () => {
     expect(registry.contextWindow("custom", "other")).toBe(CUSTOM_DEFAULT_WINDOW);
     expect(registry.contextWindow("qwen", "qwen-32k")).toBe(32_768);
     expect(registry.contextWindow("qwen", "qwen4-max")).toBe(262_144);
+    expect(registry.contextLimit("qwen", "qwen4-max")).toBe(262_144);
+    expect(registry.contextLimit("qwen", "other")).toBeUndefined();
     expect(registry.contextWindow("qwen", "other")).toBeUndefined();
     const before = providerRegistry({}).get("qwen");
-    const { contextWindows: _w, ...after } = registry.get("qwen") ?? {};
-    expect(after).toEqual({ ...before, contextWindows: undefined });
+    const { contextLimits: _l, ...after } = registry.get("qwen") ?? {};
+    expect(after).toEqual({ ...before, contextLimits: undefined });
   });
 
   it("没登记的厂商（没配自定义端点却填了 custom 的窗口）跳过，不凭空造一家", () => {
@@ -73,7 +75,7 @@ describe("customWindowProbe（#238）", () => {
     expect(registry.contextWindow("custom", "qwen3")).toBe(4096);
   });
 
-  it("读到就不再问；最多问 3 次；用户填了窗口的模型不问；没有自定义端点什么都不问", async () => {
+  it("读到就不再问；最多问 3 次；选了上下文的照样读窗口；没有自定义端点什么都不问", async () => {
     const config = { custom: ollama };
     const found = fakeOllama(1);
     const probe = customWindowProbe(providerRegistry(config), config, ["qwen3"], found.fn);
@@ -90,11 +92,12 @@ describe("customWindowProbe（#238）", () => {
       custom: ollama,
       contextWindows: [{ provider: "custom", model: "qwen3", tokens: 8_192 }],
     };
-    const skip = fakeOllama(1);
     const statedRegistry = providerRegistry(stated);
-    await customWindowProbe(statedRegistry, stated, ["qwen3"], skip.fn)();
-    expect(skip.urls).toEqual([]);
     expect(statedRegistry.contextWindow("custom", "qwen3")).toBe(8_192);
+    await customWindowProbe(statedRegistry, stated, ["qwen3"], fakeOllama(1).fn)();
+    // 端点说窗口是 4096：选的 8192 超不过它
+    expect(statedRegistry.contextWindow("custom", "qwen3")).toBe(4096);
+    expect(statedRegistry.contextLimit("custom", "qwen3")).toBe(8_192);
 
     const none = fakeOllama(1);
     await customWindowProbe(providerRegistry({}), {}, ["qwen3"], none.fn)();
