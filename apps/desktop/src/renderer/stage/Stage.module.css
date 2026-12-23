@@ -143,6 +143,8 @@
 
 /* 别的页盖在图上面，图不改可见性：改了大图要整张重画（1000 个器件实测一帧上秒） */
 .panel {
+  /* 盖住图上浮着的「改前 / 改后」和缩放按钮（它们自己有层级） */
+  z-index: 2;
   background: var(--color-surface);
 }
 
@@ -230,27 +232,74 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-.checks {
-  margin: 0;
+/* 检查页：图在左，清单在右（样稿 331-layout）；点一条结论图上标出器件，不用换页 */
+.withList .sheet {
+  right: 360px;
+}
+
+.withList .panel {
+  left: auto;
+  width: 360px;
+  border-left: 1px solid var(--color-outline-variant);
+}
+
+.finds {
   padding: 8px;
+}
+
+.finds h2 {
+  margin: 8px 12px 4px;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  font-weight: 600;
+  color: var(--color-on-surface-variant);
+}
+
+.finds ul {
+  margin: 0;
+  padding: 0;
   list-style: none;
 }
 
-.checks li {
+.find {
+  width: 100%;
+  box-sizing: border-box;
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
   gap: 10px;
   padding: 12px;
+  border: 0;
   border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 
-.checks li > :first-child {
+.find > :first-child {
   margin-top: 3px;
 }
 
-.checks p {
-  margin: 0;
-  overflow-wrap: anywhere;
+.find > span > span {
+  display: block;
+}
+
+button.find {
+  cursor: pointer;
+}
+
+button.find:hover {
+  background: var(--color-surface-container-low);
+}
+
+button.find[aria-pressed="true"] {
+  background: var(--color-surface-container-high);
+}
+
+button.find:focus-visible {
+  outline-offset: -2px;
 }
 
 .subject {
@@ -258,11 +307,100 @@
 }
 
 .meta {
+  display: block;
   color: var(--color-on-surface-variant);
 }
 
 .stale {
   color: var(--color-insufficient);
+}
+
+.bom {
+  padding: 0 12px 12px;
+}
+
+.bom .note {
+  margin: 12px 8px 0;
+  color: var(--color-on-surface-variant);
+}
+
+.bom table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.bom caption {
+  padding: 12px 8px 4px;
+  text-align: left;
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.bom th,
+.bom td {
+  padding: 8px;
+  border-bottom: 1px solid var(--color-outline-variant);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  font-weight: inherit;
+}
+
+/* 表头滚动时停在顶上 */
+.bom thead th {
+  position: sticky;
+  top: 0;
+  background: var(--color-surface);
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+  white-space: nowrap;
+}
+
+.bom tbody th {
+  max-width: 14em;
+}
+
+.bom :is(th, td):last-child {
+  text-align: right;
+}
+
+/* 整行都能点：按钮的热区铺满这一行 */
+.bom tbody tr {
+  position: relative;
+}
+
+.bom tbody button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.bom tbody button::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.bom tbody tr:has(button):hover {
+  background: var(--color-surface-container-low);
+}
+
+.bom tbody tr[data-picked="true"] {
+  background: var(--color-surface-container-high);
+}
+
+.bom tbody button:focus-visible {
+  outline: none;
+}
+
+.bom tbody button:focus-visible::after {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
 }
 
 .foot {
@@ -276,6 +414,22 @@
   color: var(--color-on-surface-variant);
   white-space: nowrap;
   overflow: hidden;
+}
+
+/* 右边不够宽时清单放到图下面 */
+@container (max-width: 860px) {
+  .withList .sheet {
+    right: 0;
+    bottom: 45%;
+  }
+
+  .withList .panel {
+    top: 55%;
+    width: auto;
+    left: 0;
+    border-left: 0;
+    border-top: 1px solid var(--color-outline-variant);
+  }
 }
 
 /* 图那一块窄（1024 宽的窗口）时，工具按钮折到第二行右边 */

@@ -13,12 +13,12 @@ import {
 describe("看板的人话", () => {
   it("六级证据来源都有中文名，没见过的原样给", () => {
     expect(["measurement", "tool", "datasheet", "user", "inference", "unverified"].map(sourceLabel)).toEqual([
-      "实测",
-      "原生工具",
-      "手册原页",
-      "用户确认",
-      "模型推断",
-      "未验证",
+      "用仪器或实物量过",
+      "检查程序跑出来的",
+      "对照器件手册原页核的",
+      "你确认过",
+      "AI 推断的，没有实际核过",
+      "还没有人核过",
     ]);
     expect(sourceLabel("whatever")).toBe("whatever");
   });

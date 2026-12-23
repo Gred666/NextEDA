@@ -197,6 +197,30 @@ export interface ChatBoard {
   error?: string;
 }
 
+/** 产品里能自动跑的检查 */
+export type CheckId = "erc" | "drc" | "review" | "mfg" | "impedance" | "sim";
+
+/** 某项检查这次打开项目后最近一次跑的结果（跑过的工具调用里读出来的） */
+export interface CheckRun {
+  id: CheckId;
+  at: number;
+  /** `clean` 没有问题、`issues` 有问题、`done` 跑完了但结果只在对话里、`failed` 没跑成 */
+  outcome: "clean" | "issues" | "done" | "failed";
+  /** 问题有几处（读得出时） */
+  count?: number;
+  /** 跑过之后图又改过，结果可能不对了 */
+  outdated: boolean;
+}
+
+/** 某个位号的料号和型号，来自助手读原理图时嘉立创返回的数据 */
+export interface PartFact {
+  supplierPart?: string;
+  supplier?: string;
+  model?: string;
+  /** 读过之后这个位号改过：旧料号不能再当真，要重新读原理图 */
+  changed?: true;
+}
+
 /** 导出交付包的结果（Worker 调宿主 `workspace_export_bundle` 后发出） */
 export type ExportStatus =
   | { state: "running"; path: string }
@@ -215,6 +239,8 @@ export type ServerMessage =
   | { type: "decision/closed"; id: string }
   /** 看板数据变了（宿主推送，或低频核对发现用户手改了文件）；连续取不到时带 error，snapshot 仍是上一份 */
   | { type: "board"; snapshot: BoardSnapshot | null; error?: string }
+  /** 这次打开项目后跑过的检查和读到的器件料号；有变化就发整份 */
+  | { type: "facts"; checks: CheckRun[]; parts: Record<string, PartFact> }
   /** 嘉立创专业版的检查结果；有变化就发 */
   | { type: "eda"; status: EdaStatus }
   /** 导出交付包进行到哪了 */

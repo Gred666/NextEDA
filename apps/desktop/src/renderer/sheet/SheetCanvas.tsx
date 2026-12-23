@@ -349,6 +349,7 @@ export function SheetCanvas({
   evidence,
   active,
   toggled,
+  listed = false,
 }: {
   before: DiffImage | undefined;
   after: DiffImage | undefined;
@@ -360,6 +361,8 @@ export function SheetCanvas({
   active: boolean;
   /** 上方浮着「改前 / 改后」 */
   toggled: boolean;
+  /** 旁边就有结论清单（检查页）：不盖器件卡片，它说的和清单一样 */
+  listed?: boolean;
 }) {
   // 图一到手就净化、放进页面并量好（这时可能还没翻到原理图页），翻过来时不用等。
   // 大图要做几百毫秒到几秒：分段做，段间让界面画一帧，期间写「正在准备图纸」
@@ -413,6 +416,12 @@ export function SheetCanvas({
     return () => useSheetFocus.getState().setRefs(new Set());
   }, [sheets]);
 
+  useEffect(() => {
+    const parts = [...(sheets[side]?.parts.values() ?? [])];
+    useSheetFocus.getState().setDrawn(parts.map(({ ref, value }) => ({ ref, ...(value ? { value } : {}) })));
+    return () => useSheetFocus.getState().setDrawn([]);
+  }, [sheets, side]);
+
   useLayoutEffect(() => {
     geometry.current = {};
     for (const s of SIDES) {
@@ -465,9 +474,9 @@ export function SheetCanvas({
       const box = union([...refs.flatMap((r) => g.parts.get(r) ?? []), ...around.filter(solid)]);
       if (!box || refs.every((r) => !g.parts.has(r))) return null;
       const home = contentCamera();
-      return aim(g, box, 0.6, Math.max(2.4, home.s * 2.2), refs.length === 1 ? CARD : 0);
+      return aim(g, box, 0.6, Math.max(2.4, home.s * 2.2), refs.length === 1 && !listed ? CARD : 0);
     },
-    [contentCamera, side, aim],
+    [contentCamera, side, aim, listed],
   );
 
   // 打开时和画布改大小时对准器件区（用户动过镜头就不抢）
@@ -703,7 +712,7 @@ export function SheetCanvas({
         </p>
       )}
       {sheet?.flat && <p className={styles.note}>这张图没能安全地做成可点选的图，按图片显示。</p>}
-      {only && (
+      {only && !listed && (
         <aside className={styles.part} aria-label={`器件 ${only.ref}`}>
           <h3>
             {only.ref}
