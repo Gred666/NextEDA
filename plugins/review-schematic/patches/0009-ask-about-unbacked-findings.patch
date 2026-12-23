@@ -1,0 +1,29 @@
+diff --git a/scripts/merge-findings.mjs b/scripts/merge-findings.mjs
+index badb6a147b8b620e78d3b5548bff5ab8ae3dcf5a..8ce03bd6592c5c47fedd2deb4966ae92c9d50b99 100644
+--- a/scripts/merge-findings.mjs
++++ b/scripts/merge-findings.mjs
+@@ -1,3 +1,4 @@
++// Modified by NextEDA from easyeda-schematic-review-skill@e025efc (Apache-2.0); see PATCHES.md.
+ import fs from 'node:fs';
+ import path from 'node:path';
+ import { fileURLToPath } from 'node:url';
+@@ -59,7 +60,7 @@ function addEnhancement(target, ai) {
+   target.aiEnhancement = target.aiEnhancements[0];
+ }
+ 
+-function validateEvidence(finding, model) {
++export function validateEvidence(finding, model) {
+   const uidSet = new Set(model.components.map(c => c.uid));
+   const netSet = new Set(model.nets.map(n => n.name));
+   const errors = [];
+@@ -295,6 +296,10 @@ export function mergeFindings(options = {}) {
+   for (const q of lint.openQuestions || []) addQ(q);
+   for (const q of aiOpenQuestions) addQ(q);
+   for (const f of aiFindings) for (const q of f.open_questions || f.questions || []) addQ(q);
++  // NextEDA: questions the plugin's wrapper made from unbacked model P0 / P1 findings go first, P0 before P1, so
++  // the cut below never drops them for lower-stakes questions. The sort is stable: the rest keep their order.
++  const unbackedRank = q => ({ P0: 0, P1: 1 })[q.unbackedSeverity] ?? 2;
++  questions.sort((a, b) => unbackedRank(a) - unbackedRank(b));
+   const maxQuestions = options.maxQuestions ?? 15;
+   const openQuestions = Number.isFinite(maxQuestions) ? questions.slice(0, maxQuestions) : questions;
+   const omittedQuestions = Math.max(0, questions.length - openQuestions.length);

@@ -24,6 +24,7 @@
     "patches/0006-embeddable-pipeline.patch",
     "patches/0007-usb-c-cc-terminations.patch",
     "patches/0008-rail-voltage-parser.patch",
+    "patches/0009-ask-about-unbacked-findings.patch",
     "references/messages.en.json",
     "references/messages.zh.json",
     "references/review-checklist.md",
@@ -51,7 +52,7 @@
     "tools/verify-upstream.mjs",
     "tools/verify.test.mjs"
   ],
-  "contentSha256": "68fee133ac301ba20894eed0f8b1de17a7f96cce4388a45dc3a5bb54ac35e4dd",
+  "contentSha256": "6e102745037d86da8052ad6f6b2ab530f184ecde3cf806acb06b65e96c177c53",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",
