@@ -146,10 +146,13 @@ NEXTEDA_CASE1_EXPORT=testcases/01-mcu-sht40-board/fixtures/export node testcases
 | `c1-live-answer` | 回复末尾有可解析的 JSON |
 | `c1-live-asks` | 至少 3 个问题 |
 | `c1-live-asks-topics` | 问的是不是规格要的条件：**代码判不了，永远记「未验证」**，问题清单留在证据里给人看 |
-| `c1-live-citations` | 引的页本次真的读过、页上有那句话；AMS1117、模组、SHT40 各引自己的手册 |
+| `c1-live-citations` | 引的页上（锁定的手册 PDF 用 `pdftotext` 抽出的文字，版本记进结果）有那句话；AMS1117、模组、SHT40 各引自己的手册。没装 `pdftotext` 时**未验证** |
 | `c1-live-parts` | 料号在元件库里，指定器件齐全 |
 | `c1-live-connections` | 供电、地、I²C 与上拉、EN、两个 CC 各一颗独立 5.1 kΩ |
-| `c1-live-review` | 方案过审图，除缺封装（R017）外没有 P0/P1 |
+| `c1-live-citations-read`（参考，不计分） | 引的页是本次用手册工具读过的 |
+| `c1-live-review`（参考，不计分） | 方案过审图，除缺封装（R017）外没有 P0/P1 |
+
+引用和审图原来按「本次用手册工具读过」「过审图」判，这两样只有完整 NextEDA 才有；三组对照（#356）要同一把尺子，所以计分项改成和插件无关的判法，原来的两项留作参考。提示词也不再写「用手册工具读」，只说手册在哪、SHA-256 是多少。
 
 超过 30 轮或 60 万 token、中途停下、没交出 JSON，都判失败。
 

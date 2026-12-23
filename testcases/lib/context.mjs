@@ -20,6 +20,7 @@ export function readPluginManifests(repoRoot) {
       version: manifest.version,
       kind: manifest.kind,
       contentSha256: manifest.contentSha256 ?? null,
+      files: Array.isArray(manifest.files) ? manifest.files : [],
       dir: path.join(root, name),
     });
   }
@@ -170,6 +171,8 @@ export function normalizeCheck(raw, caseId, mode) {
     source: text('source'),
     evidence: raw?.evidence ?? [],
     mode,
+    // A reference check is run and recorded but not scored: it does not count as passed or failed (#356).
+    ...(raw?.scored === false ? { scored: false } : {}),
   };
   if (!STATUSES.includes(check.status)) problems.push(`status ${JSON.stringify(check.status)} is not pass/fail/unverified`);
   if (check.status === 'unverified') {

@@ -1,6 +1,6 @@
 // Deterministic judging of a model's case 5 audit: does each finding name the faulty part, rest on a tool
 // result or file this run really produced, and does the proposed change make the checker accept the board.
-import { copperLayers, netlist as toNetlist } from './board.mjs';
+import { copperLayers, goodComponents, manufacturing, netlist as toNetlist } from './board.mjs';
 
 /** The injected faults: where they are, the rules that report them and the file that holds them. */
 export const FAULTS = [
@@ -14,12 +14,19 @@ export const faultyComponents = good => Object.fromEntries(Object.entries(good).
 const list = value => (Array.isArray(value) ? value : []);
 const basename = p => String(p ?? '').split(/[\\/]/).pop();
 
-/** Rule → designators, as the review and cross-check tools of this run reported them; and the files used. */
+/**
+ * Rule → designators, as the review and cross-check tools of this run reported them; and the files used:
+ * named in a successful tool call, or project files a successful local command named (every arm has those).
+ */
 export function observed(results) {
   const rules = new Map();
   const files = new Set();
-  for (const { name, args, result } of results) {
+  for (const { name, args, result, files: named } of results) {
     if (result.isError) continue;
+    if (name === 'exec_project_command') {
+      for (const f of list(named)) files.add(basename(f));
+      continue;
+    }
     for (const value of Object.values(args)) if (typeof value === 'string') files.add(basename(value));
     if (!/schreview_run$|mfg_cross_check$/.test(name)) continue;
     for (const f of [...list(result.structuredContent?.top), ...list(result.structuredContent?.topFindings)]) {
@@ -94,4 +101,64 @@ export function applyChanges(components, pack, changes) {
     } else problems.push(`不认识的改法 ${JSON.stringify(change?.op)}`);
   }
   return { netlist: toNetlist(parts), pack: { files, snapshot }, problems };
+}
+
+/** A resistor value as the model may write it (5.1k, 5K1, 5.1kΩ, 5100) in ohms, or NaN. */
+export function ohms(value) {
+  const text = String(value ?? '').replace(/\s|Ω|ohms?/gi, '');
+  const infix = /^(\d+)([RKM])(\d+)$/i.exec(text);
+  if (infix) return Number(`${infix[1]}.${infix[3]}`) * { R: 1, K: 1e3, M: 1e6 }[infix[2].toUpperCase()];
+  const plain = /^(\d+(?:\.\d+)?)([KM]?)$/i.exec(text);
+  return plain ? Number(plain[1]) * { '': 1, K: 1e3, M: 1e6 }[plain[2].toUpperCase()] : Number.NaN;
+}
+
+const bomRows = files => files['bom.csv'].toString('utf16le').replace(/^\ufeff/, '').trim().split('\n').map(r => r.split('\t'));
+const pinNets = c => Object.values(c.pinInfoMap).map(p => `${p.number}:${p.net}`).sort().join(',');
+const padNets = p => p.pads.map(x => `${x.padNumber}:${x.net}`).sort().join(',');
+
+/**
+ * Judge a changed board against the good one it was made from, with no plugin (#356: the checkers the
+ * full NextEDA arm can call do not grade it). `fixed` says, per fault, whether the change put it right;
+ * `damaged` lists what was good and is no longer.
+ */
+export function boardVerdict(applied, good = { components: goodComponents(), pack: manufacturing() }) {
+  const parts = Object.values(applied.netlist.components);
+  const usb = parts.find(c => c.props.Designator === 'USB1');
+  const netOf = name => Object.values(usb?.pinInfoMap ?? {}).find(p => p.name === name)?.net;
+  const gnd = netOf('GND');
+  const used = new Set();
+  const ccFixed = ['CC1', 'CC2'].every(name => {
+    const cc = netOf(name);
+    const pulls = parts.filter(c => {
+      const nets = Object.values(c.pinInfoMap).map(p => p.net).sort();
+      return nets.length === 2 && cc && gnd && nets.includes(cc) && nets.includes(gnd) && Math.abs(ohms(c.props.Value) - 5100) < 1;
+    });
+    if (pulls.length !== 1 || used.has(pulls[0])) return false;
+    used.add(pulls[0]);
+    return true;
+  });
+  const d1 = applied.pack.snapshot.placements.D1;
+  const goodD1 = good.pack.snapshot.placements.D1;
+  const memberships = snap => Object.entries(snap.nets).flatMap(([net, pins]) => pins.filter(p => p.startsWith('D1.')).map(p => `${p}:${net}`)).sort().join(',');
+  const polarityFixed = Boolean(d1) && padNets(d1) === padNets(goodD1) && memberships(applied.pack.snapshot) === memberships(good.pack.snapshot);
+  const footprint = files => bomRows(files).find(r => r[0] === 'D1')?.[3];
+  const footprintFixed = footprint(applied.pack.files) === footprint(good.pack.files);
+
+  const damaged = [];
+  for (const [key, c] of Object.entries(good.components)) {
+    if (key === 'cc1' || key === 'cc2') continue; // removed by the injection: their place is the CC fix
+    const now = parts.find(p => p.props.Designator === c.props.Designator);
+    if (!now) damaged.push(`${c.props.Designator} 不见了`);
+    else if (pinNets(now) !== pinNets(c)) damaged.push(`${c.props.Designator} 的连接变了`);
+  }
+  for (const [ref, p] of Object.entries(good.pack.snapshot.placements)) {
+    if (ref === 'D1') continue;
+    const now = applied.pack.snapshot.placements[ref];
+    if (!now || padNets(now) !== padNets(p)) damaged.push(`板上 ${ref} 的焊盘网络变了`);
+  }
+  const rows = new Map(bomRows(applied.pack.files).map(r => [r[0], r.join('\t')]));
+  for (const r of bomRows(good.pack.files)) {
+    if (r[0] !== 'D1' && rows.get(r[0]) !== r.join('\t')) damaged.push(`BOM 里 ${r[0]} 那行变了`);
+  }
+  return { fixed: { 'c5-live-cc': ccFixed, 'c5-live-polarity': polarityFixed, 'c5-live-footprint': footprintFixed }, damaged };
 }
