@@ -94,6 +94,8 @@ describe("经验库和没归类的确认", () => {
     for (const got of [
       card(`${header}做一件新的事。`),
       card("别的话"),
+      // 固定前缀不对：后面的字碰巧对上也不认
+      card(`${"别".repeat(header.length)}写入本机经验库。`),
       card(record, "some_new_tool"),
       card("m", "host confirmation"),
     ]) {
