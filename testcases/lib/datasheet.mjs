@@ -65,7 +65,7 @@ function summarize(id, title, expected, outcomes, evidence, source) {
 const notRun = (id, title, expected, reason, source) => ({ id, title, expected, actual: '没有运行', status: 'unverified', reason, source, evidence: [] });
 
 /** Where the user put this datasheet, or null. */
-function locate(ctx, sheet) {
+export function locate(ctx, sheet) {
   const own = ctx.env(sheet.env);
   if (own) return path.resolve(own);
   const dir = ctx.env('NEXTEDA_DATASHEET_DIR');
