@@ -367,16 +367,42 @@ fn check_identity(record: &Record, library: Option<&Value>) -> Gate {
     gate
 }
 
-/// Spellings that are one maker, each as its own datasheet prints it. A record cannot add to this
-/// by writing a second name: only the first name of `part.manufacturer` is looked up.
-const MAKERS: &[&[&str]] = &[
-    // AMS1117 datasheet (189a2651…), header of every page: "Advanced Monolithic Systems, Inc.".
-    &["ams", "advanced monolithic systems"],
-    // TPD4E05U06 datasheet (798ab5d3…): "Texas Instruments Incorporated", www.ti.com.
-    &["ti", "texas instruments", "德州仪器"],
-    // ESP32-C3-WROOM-02 datasheet (fee0ba1d…): "乐鑫信息科技", www.espressif.com.
-    &["乐鑫", "espressif"],
+/// A maker whose datasheets this check can recognise.
+struct Maker {
+    /// The spellings of its name. A record cannot add to these by writing a second name: only the
+    /// first name of `part.manufacturer` is looked up.
+    names: &'static [&'static str],
+    /// What only its own datasheet prints: its legal name or web domain.
+    signs: &'static [&'static str],
+}
+
+/// Each entry comes from the locked datasheet named beside it.
+const MAKERS: &[Maker] = &[
+    // AMS1117 (189a2651…), every page header.
+    Maker {
+        names: &["ams", "advanced monolithic systems"],
+        signs: &["advanced monolithic systems", "advanced-monolithic.com"],
+    },
+    // TPD4E05U06 (798ab5d3…).
+    Maker {
+        names: &["ti", "texas instruments", "德州仪器"],
+        signs: &["texas instruments incorporated", "ti.com"],
+    },
+    // ESP32-C3-WROOM-02 (fee0ba1d…).
+    Maker {
+        names: &["乐鑫", "espressif"],
+        signs: &["乐鑫信息科技", "espressif systems", "espressif.com"],
+    },
+    // SHT4x (a727a486…).
+    Maker {
+        names: &["sensirion"],
+        signs: &["sensirion ag", "sensirion.com"],
+    },
 ];
+
+fn maker_of(name: &str) -> Option<&'static Maker> {
+    MAKERS.iter().find(|m| m.names.contains(&name))
+}
 
 /// The names written in a maker string: `TI(德州仪器)` gives `ti` and `德州仪器`.
 fn written_names(manufacturer: &str) -> Vec<String> {
@@ -388,8 +414,8 @@ fn written_names(manufacturer: &str) -> Vec<String> {
 }
 
 fn aliases(name: &str) -> Vec<String> {
-    match MAKERS.iter().find(|group| group.contains(&name)) {
-        Some(group) => group.iter().map(|s| (*s).to_owned()).collect(),
+    match maker_of(name) {
+        Some(maker) => maker.names.iter().map(|s| (*s).to_owned()).collect(),
         None => vec![name.to_owned()],
     }
 }
@@ -419,6 +445,56 @@ fn mentions(text: &str, name: &str) -> bool {
         !name.is_ascii()
             || (edge(text[..at].chars().next_back())
                 && edge(text[at + name.len()..].chars().next()))
+    })
+}
+
+/// Whether a line signs the document with this name: its web domain, or a company's full name.
+/// A bare word is not enough (`ON`, `Linear` and `Diodes` are words any datasheet uses).
+fn signed(line: &str, name: &str) -> bool {
+    if !name.is_ascii() {
+        return line
+            .split_once(name)
+            .is_some_and(|(_, after)| after.contains("公司"));
+    }
+    if [".com", ".cn"]
+        .iter()
+        .any(|domain| mentions(line, &format!("{name}{domain}")))
+    {
+        return true;
+    }
+    let words: Vec<&str> = line
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let named: Vec<&str> = name.split_whitespace().collect();
+    let capital = |w: &str| w.starts_with(|c: char| c.is_ascii_uppercase());
+    let suffix = |w: &str| {
+        let w = w.to_ascii_lowercase();
+        [
+            "inc",
+            "incorporated",
+            "corporation",
+            "corp",
+            "co",
+            "ltd",
+            "llc",
+            "ag",
+            "gmbh",
+            "b.v",
+        ]
+        .contains(&w.as_str())
+    };
+    (0..words.len()).any(|at| {
+        let here = words.get(at..at + named.len());
+        let rest = || words.iter().skip(at + named.len());
+        here.is_some_and(|here| {
+            capital(here[0])
+                && here
+                    .iter()
+                    .zip(&named)
+                    .all(|(a, b)| a.eq_ignore_ascii_case(b))
+        }) && rest().take(3).take_while(|w| capital(w)).any(|w| suffix(w))
     })
 }
 
@@ -505,11 +581,15 @@ fn column_kind(lines: &[Line], row: usize, unit: &str, value: f64, kind: Kind) -
         let written = words.iter().any(|w| {
             let unit_or_stop = |c: char| c.is_alphabetic() || "°.,;:*/)".contains(c);
             let sign = |c: char| "±<>≤≥".contains(c);
-            number(
-                w.text
-                    .trim_start_matches(sign)
-                    .trim_end_matches(unit_or_stop),
-            ) == Some(value)
+            // "…150", "+-100" and "-40…150" are numbers with a range or tolerance mark on them.
+            w.text
+                .split(['…', '～', '~'])
+                .flat_map(|part| part.split(".."))
+                .any(|part| {
+                    let part = part.trim_start_matches("+-").trim_start_matches("+/-");
+                    let part = part.trim_start_matches(sign);
+                    number(part.trim_end_matches(unit_or_stop)) == Some(value)
+                })
         });
         return if written {
             Reading::Unclear
@@ -673,10 +753,28 @@ fn check_maker(
         }
     }
     let maker = &record.part.manufacturer;
-    if !maker_names(maker).iter().any(|n| mentions(&text, n)) {
+    let names = maker_names(maker);
+    let signed_by = |m: &Maker| m.signs.iter().any(|sign| mentions(&text, sign));
+    let ours = written_names(maker).first().and_then(|n| maker_of(n));
+    if ours.is_some_and(signed_by) {
+        return;
+    }
+    // A sheet that another maker signs is that maker's, whatever words it happens to contain.
+    if let Some(other) = MAKERS.iter().find(|m| signed_by(m)) {
         gate.note(
             Status::Fail,
-            format!("这份手册里找不到厂家「{maker}」：可能是别家同名料的手册"),
+            format!(
+                "这份手册是 {} 出的，不是「{maker}」：引了别家同名料的手册",
+                other.names[0]
+            ),
+        );
+    } else if !text
+        .lines()
+        .any(|line| names.iter().any(|name| signed(line, name)))
+    {
+        gate.note(
+            Status::Unverified,
+            format!("看不出这份手册是「{maker}」出的（没有它的公司全称或网址）"),
         );
     }
 }

@@ -50,7 +50,7 @@ fn sheet() -> Sheet {
     Sheet(BTreeMap::from([
         (
             1,
-            page(&["Acme Regulators", "AR1117-3.3 low dropout regulator"]),
+            page(&["Acme Regulators Inc.", "AR1117-3.3 low dropout regulator"]),
         ),
         (
             2,
@@ -160,7 +160,23 @@ fn the_same_name_from_another_maker_is_caught() {
     r["part"]["manufacturer"] = json!("OtherSemi");
     let mut lib = library();
     lib["C1"]["manufacturer"] = json!("OtherSemi");
-    assert_only_fails(&run(r, Some(lib.clone()), Some(supply())), "parameters");
+    let mut theirs = sheet();
+    theirs
+        .0
+        .insert(1, page(&["Texas Instruments Incorporated", "AR1117-3.3"]));
+    let report = selection::check(
+        &serde_json::from_value(r.clone()).unwrap(),
+        &mut theirs,
+        &Readbacks {
+            library: Some(lib.clone()),
+            supply: Some(supply()),
+        },
+        date_days("2026-12-23").unwrap(),
+    );
+    assert_only_fails(&report, "parameters");
+    // A sheet nobody known signs cannot be attributed either way, and so does not pass.
+    let report = run(r, Some(lib.clone()), Some(supply()));
+    assert_eq!(status(&report, "parameters"), Status::Unverified);
     // The record copies the maker off the datasheet, but the library part is another one.
     assert_only_fails(&run(record(), Some(lib), Some(supply())), "identity");
     let mut suffix = library();
@@ -415,6 +431,10 @@ fn an_advisory_check_reports_its_margin_without_failing_or_passing_anything() {
 #[test]
 fn punctuation_after_a_number_does_not_hide_it() {
     for (written, value) in [
+        ("Junction limit Storage range -40 …150°C", 150.0),
+        ("Junction limit range -40…150 °C", 150.0),
+        ("Junction limit latch up +-100 °C", 100.0),
+        ("Junction limit latch up +/-100 °C", 100.0),
         ("Junction limit must not exceed 125°C.", 125.0),
         ("Junction limit package = 90°C/W*", 90.0),
     ] {
@@ -691,23 +711,50 @@ fn a_maker_is_known_by_its_own_spellings_only() {
         );
         (status(&report, "parameters"), status(&report, "identity"))
     };
-    let (pass, fail) = (Status::Pass, Status::Fail);
+    let (pass, fail, unknown) = (Status::Pass, Status::Fail, Status::Unverified);
     let ams = "Advanced Monolithic Systems, Inc.";
     assert_eq!(with(ams, "AMS", "AMS(先进单晶)"), (pass, pass));
     assert_eq!(
         with(ams, "AMS", "Advanced Monolithic Systems"),
         (pass, pass)
     );
-    assert_eq!(
-        with("Texas Instruments Incorporated", "TI(德州仪器)", "德州仪器"),
-        (pass, pass)
-    );
-    // Another maker's part of the same name.
-    let umw = "UMW AMS1117 Youtai Semiconductor";
-    assert_eq!(with(umw, "AMS", "AMS"), (fail, pass));
+    let ti = "Texas Instruments Incorporated www.ti.com";
+    assert_eq!(with(ti, "TI(德州仪器)", "德州仪器"), (pass, pass));
+    let espressif = "www.espressif.com";
+    assert_eq!(with(espressif, "乐鑫", "乐鑫"), (pass, pass));
+    let sensirion = "www.sensirion.com";
+    assert_eq!(with(sensirion, "Sensirion", "Sensirion"), (pass, pass));
+
+    // Another maker's sheet, although it contains the recorded maker's name as a word.
+    let words = "Linear regulator, ON state, clamping diodes";
+    for (sheet_of, maker) in [(ams, "ON(安森美)"), (ti, "DIODES(美台)"), (ams, "Linear")] {
+        let line = format!("{words} {sheet_of}");
+        assert_eq!(with(&line, maker, maker).0, fail, "{maker}");
+    }
+    assert_eq!(with(ams, "Systems", "Systems").0, fail);
     assert_eq!(with(ams, "AMS", "UMW(友台半导体)"), (pass, fail));
-    // A second name written into the record vouches for nothing.
-    assert_eq!(with(umw, "AMS(UMW)", "AMS"), (fail, pass));
+    assert_eq!(with(ti, "UMW(AMS)", "AMS").0, fail);
+
+    // A sheet nobody known signs: the bare word proves nothing either way.
+    let umw = "UMW AMS1117 Youtai Semiconductor";
+    assert_eq!(with(umw, "AMS", "AMS"), (unknown, pass));
+    assert_eq!(with(umw, "AMS(UMW)", "AMS").0, unknown);
+    assert_eq!(with(words, "ON(安森美)", "ON(安森美)").0, unknown);
+    assert_eq!(with(words, "Linear", "Linear").0, unknown);
+    assert_eq!(
+        with("the current on Semiconductor Inc", "ON", "ON").0,
+        unknown
+    );
+    // The maker's own sign: its domain, or its company name.
+    for (line, maker) in [
+        ("www.onsemi.com www.on.com", "ON"),
+        ("Linear Technology Corporation", "Linear"),
+        ("Diodes Incorporated", "DIODES(美台)"),
+        ("Nexperia B.V.", "Nexperia"),
+        ("长晶科技股份有限公司", "长晶科技"),
+    ] {
+        assert_eq!(with(line, maker, maker).0, pass, "{line}");
+    }
 }
 
 /// The datasheets read are named the way the other datasheet tools name them (#357).
