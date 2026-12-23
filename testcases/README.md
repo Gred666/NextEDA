@@ -86,6 +86,24 @@ node testcases/run.mjs all --vendor deepseek --model deepseek-flash --record tes
 
 `--fake-transport` 用脚本化的假模型把整条链（运行时 → 宿主 → 判定 → 记录）跑一遍，**记录里 `modelRun` 为 `false`，文件名带 `--scripted`，对照表里标「脚本化」，不算任何厂商的实测**。没有密钥的记录文件名带 `--not-run`。**两家真实服务端未验证。**
 
+### 三组对照（#356）
+
+同一个模型、同一句需求、同样的上限，只换模型手里有什么：A 组只有工程目录里的本地命令（不接宿主和插件），B 组另给技能包（目录进系统提示，文件拷进工程 `references/skills/`，只作为文字），C 组是完整 NextEDA。方案和取舍见 [模型对照实验](../docs/模型对照实验.md)。
+
+```bash
+# 用假模型走通三组，不花钱，CI 的单测里也跑
+node testcases/arms.mjs --arms A,B,C --cases 1,3,5 --runs 3 --vendor qwen --model qwen4-max --fake-transport --record testcases/records/arms/<日期>
+# 真实模型：单价按厂商官网当天的写
+node testcases/arms.mjs --arms A,B,C --cases 1,3,5 --runs 3 --vendor qwen --model qwen4-max --price-in <美元/百万 token> --price-out <美元/百万 token> --record testcases/records/arms/<日期>
+# 重新汇总一个目录
+node testcases/arms.mjs --summarize testcases/records/arms/<日期>
+```
+
+- 判分标准、上限和「什么算有差别」写在 [`arms/criteria.json`](arms/criteria.json)，提示词、判分代码、标准答案所在的文件按哈希钉在里面；这些文件改了，运行直接拒绝，要先在单独的提交里重新写定。每条记录带判分标准的哈希、提交号、组别、上限。
+- 每次运行写一条记录和一份原始会话（`*.transcript.json`），没运行（缺密钥、缺手册）、超上限中断的也写，标明状态。
+- 汇总逐次列出每项检查，再按写定的规则比较每两组：一组每次都过、另一组最多过 1 次才算有差别，差 1 次以内写「样本太少，不能下结论」。不同判分标准、模型、传输方式或提交的记录拒绝合在一起汇总。
+- 真实运行要求工作区干净。用例 1 缺锁定的手册 PDF 时三组都记为未运行。
+
 ### 给用例作者
 
 每个用例是 `testcases/<编号-名字>/case.mjs`，导出 `{ id, title, offline(ctx), live?(ctx) }`，返回检查项数组：

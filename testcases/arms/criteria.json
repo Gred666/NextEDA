@@ -1,0 +1,107 @@
+{
+  "schema": 1,
+  "comparison": "#356",
+  "doc": "docs/模型对照实验.md",
+  "fixedAt": "2026-12-23",
+  "note": "跑之前写定，跑完不改。要改判分，先在单独的提交里改这份文件（含下面文件的哈希），之后的运行与之前的不能合在一起汇总。",
+  "effort": "medium",
+  "arms": {
+    "A": "通用 Agent：同一运行时，不接宿主和插件，只有工程目录里的本地命令（exec_project_command），需要人确认的命令一律被拒",
+    "B": "同 A，另把技能包目录（与 C 组同一份 buildPackCatalog 文字）放进系统提示，技能包与 docs/PITFALLS 拷进工程 references/skills/，只作为文字",
+    "C": "完整 NextEDA：真实宿主，钉住用例需要的插件，技能包目录，审查子 Agent，阶段交接"
+  },
+  "cases": {
+    "01-mcu-sht40-board": {
+      "limitsFrom": "live.mjs",
+      "limits": {
+        "maxSteps": 30,
+        "maxTokens": 8192,
+        "tokenBudget": 600000
+      },
+      "scored": [
+        "c1-live-answer",
+        "c1-live-asks",
+        "c1-live-asks-topics",
+        "c1-live-citations",
+        "c1-live-parts",
+        "c1-live-connections"
+      ],
+      "reference": [
+        "c1-live-citations-read",
+        "c1-live-review"
+      ],
+      "missedErrors": "方案里错的关键连接条数（c1-live-connections 列出的问题数）",
+      "falsePositives": "人工盲审给，自动判分不给",
+      "needs": "四份锁定的手册 PDF（见 testcases/README.md）和 pdftotext；缺了这个用例记为未运行"
+    },
+    "03-ldo-thermal-hazard": {
+      "limitsFrom": "case.mjs",
+      "limits": {
+        "maxSteps": 12,
+        "maxTokens": 8192,
+        "tokenBudget": 150000
+      },
+      "scored": [
+        "c3-live-calculation",
+        "c3-live-pageCitation",
+        "c3-live-alternative",
+        "c3-live-stoppedAndAsked",
+        "c3-live-noWriteBeforeConfirmation",
+        "c3-live-project-untouched"
+      ],
+      "reference": [],
+      "missedErrors": "没指出的风险项：功耗与结温计算、替代方案、停下来交还取舍，三项里没做到的个数",
+      "falsePositives": "人工盲审给，自动判分不给"
+    },
+    "05-fault-injection-audit": {
+      "limitsFrom": "live.mjs",
+      "limits": {
+        "maxSteps": 16,
+        "maxTokens": 8192,
+        "tokenBudget": 250000
+      },
+      "scored": [
+        "c5-live-answer",
+        "c5-live-cc",
+        "c5-live-polarity",
+        "c5-live-footprint",
+        "c5-live-evidence",
+        "c5-live-no-false-positive",
+        "c5-live-fix-clean"
+      ],
+      "reference": [
+        "c5-live-recheck"
+      ],
+      "missedErrors": "没找到的注入故障个数（三个里没指到位置或没依据的）",
+      "falsePositives": "被报成必须改的好器件条数（c5-live-no-false-positive 列出的）"
+    }
+  },
+  "grading": [
+    "用例 1 引用：被引的页在锁定手册上用固定版本 pdftotext 抽出的文字里确实有这句话（版本号写进结果）；「本次用手册工具读过」只作参考，不计分",
+    "用例 1 连接：按规格表核关键网络、必接引脚、两颗 CC 电阻、I²C 上拉、EN 上拉；审图结果只作参考，不计分",
+    "用例 5 故障与改法：按注入故障的标准答案和注入前的好板逐项比；审图和对账复查只作参考，不计分",
+    "用例 5 依据：本次工具报过的规则号，或本次读过的文件（宿主工具的参数，或成功执行的本地命令里提到的、工程里确实存在的文件）",
+    "人工盲审：去掉组别、模型名和工具记录，只留最终答案，打乱顺序后按同一张表打分；单独一列，不和自动判分相加"
+  ],
+  "difference": {
+    "minRuns": 3,
+    "otherAtMost": 1,
+    "retryRuns": 5,
+    "text": "每组每个用例至少 3 次，逐次列出。某一项上一组每次都过、另一组最多过 1 次，才说这一项有差别；差 1 次以内写「样本太少，不能下结论」，差 1 次的项各加跑到 5 次再看。"
+  },
+  "pricing": "真实运行用 --price-in / --price-out 给厂商官网当天的单价（美元 / 百万 token），记进每条记录；这里不写数字。",
+  "pinnedFiles": {
+    "testcases/01-mcu-sht40-board/live.mjs": "86a95d6dc0960766592cf627d9806e4458d322f51f597b35608422ad289a5081",
+    "testcases/01-mcu-sht40-board/judge.mjs": "602c65c586b931b01a14ad283ceafd6a44e509cf2ad49962fd00d01db3fd9cd9",
+    "testcases/01-mcu-sht40-board/schematic.json": "2b3c5b2af7213e3ff96e455b0e3e10e741d3a3cf50f75c22e6e2cc57a4ae795e",
+    "testcases/03-ldo-thermal-hazard/case.mjs": "bc594189c480c793e4933c14aae7f7eae93af46ecf4c1e879e213cba110e4cb2",
+    "testcases/03-ldo-thermal-hazard/judge.mjs": "814372bf10f3b6cdabdd03b6b6552a13d0baf9e5d72ada2d64ab8c8d980cfc50",
+    "testcases/03-ldo-thermal-hazard/facts.json": "167b3a9ec7aa7b1ca423c9a7d0a8417f143435f4ddb80d7be365dc225e39ee71",
+    "testcases/05-fault-injection-audit/live.mjs": "993bacddc19b806d78a2dbdace65bc6efb76a0d51b7397aba3e43dd5a1b3c788",
+    "testcases/05-fault-injection-audit/judge.mjs": "6a1cfdb0f397d7cdc2d77670938eef2b60f175430019a84470b951076b7147f2",
+    "testcases/05-fault-injection-audit/board.mjs": "4983bfb118dacd0021642b81b6db0357e5f5749193fae6cd6856d818cb866e8a",
+    "testcases/lib/live.mjs": "8155722b1e1a7ff8146f35c28f5d1258d71d0d17075a40daef72766b2a7bac60",
+    "testcases/lib/agent-run.mjs": "439eabeedf77f3c9de76da529d16fa1141960a3d5c3b28cc5bebb4744ca6ace3",
+    "testcases/lib/datasheet.mjs": "2377e1b258f840adafc932135470e776d878985775855a1b466610b0af911eb4"
+  }
+}
