@@ -221,6 +221,19 @@ fn an_absolute_maximum_is_not_an_operating_range() {
 }
 
 #[test]
+fn formulas_follow_arithmetic_precedence() {
+    let mut r = record();
+    r["checks"] =
+        json!([{"name": "n", "expr": "-(vin_min - 1) * load / 2 - 1 + 8 / 2 / 2", "atLeast": "0"}]);
+    let report = run(r, None, None);
+    assert!(
+        (report.margins[0].margin - 0.0625).abs() < 1e-9,
+        "{:?}",
+        report.margins
+    );
+}
+
+#[test]
 fn a_design_value_counts_once_it_says_where_it_comes_from() {
     let mut r = record();
     r["inputs"]["load"]["source"] = json!("design");
@@ -242,6 +255,9 @@ fn assumptions_and_unreadable_formulas_stay_unverified() {
         json!([{"name": "n", "expr": "load", "atLeast": "0", "atMost": "1"}]),
         json!([{"name": "n", "expr": "load load", "atLeast": "0"}]),
         json!([{"name": "n", "expr": "load / 0", "atLeast": "0"}]),
+        json!([{"name": "n", "expr": "PI", "atLeast": "0"}]),
+        json!([{"name": "n", "expr": "sin(load)", "atLeast": "0"}]),
+        json!([{"name": "n", "expr": "load ^ 2", "atLeast": "0"}]),
     ] {
         let mut r = record();
         r["checks"] = checks.clone();

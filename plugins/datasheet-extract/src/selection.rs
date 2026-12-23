@@ -5,7 +5,8 @@
 
 use crate::engine::{CancelCheck, DualPdf};
 use crate::io::load_pdf_bytes;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use exmex::{BinOp, Express, FlatEx, MakeOperators, Operator, ops_factory};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -528,90 +529,61 @@ fn to_base(value: f64, unit: &str) -> f64 {
     }
 }
 
-/// `+ - * /`, parentheses, numbers and input names. Records the names it used.
-struct Expr<'a> {
-    rest: &'a str,
-    vars: &'a BTreeMap<String, f64>,
-    used: &'a mut BTreeSet<String>,
-}
+// Only + - * / and no named constants or functions: an input called `e` or `pi` must stay an input.
+ops_factory!(
+    Arithmetic,
+    f64,
+    Operator::make_bin(
+        "+",
+        BinOp {
+            apply: |a, b| a + b,
+            prio: 0,
+            is_commutative: true
+        }
+    ),
+    Operator::make_bin_unary(
+        "-",
+        BinOp {
+            apply: |a, b| a - b,
+            prio: 1,
+            is_commutative: false
+        },
+        |a| -a
+    ),
+    Operator::make_bin(
+        "*",
+        BinOp {
+            apply: |a, b| a * b,
+            prio: 2,
+            is_commutative: true
+        }
+    ),
+    Operator::make_bin(
+        "/",
+        BinOp {
+            apply: |a, b| a / b,
+            prio: 3,
+            is_commutative: false
+        }
+    )
+);
 
-impl Expr<'_> {
-    fn eat(&mut self, c: char) -> bool {
-        self.rest = self.rest.trim_start();
-        let found = self.rest.starts_with(c);
-        if found {
-            self.rest = &self.rest[c.len_utf8()..];
-        }
-        found
-    }
-
-    fn sum(&mut self, depth: u8) -> Result<f64> {
-        let mut v = self.product(depth)?;
-        loop {
-            if self.eat('+') {
-                v += self.product(depth)?;
-            } else if self.eat('-') {
-                v -= self.product(depth)?;
-            } else {
-                return Ok(v);
-            }
-        }
-    }
-
-    fn product(&mut self, depth: u8) -> Result<f64> {
-        let mut v = self.atom(depth)?;
-        loop {
-            if self.eat('*') {
-                v *= self.atom(depth)?;
-            } else if self.eat('/') {
-                v /= self.atom(depth)?;
-            } else {
-                return Ok(v);
-            }
-        }
-    }
-
-    fn atom(&mut self, depth: u8) -> Result<f64> {
-        ensure!(depth < 32, "expression nests too deep");
-        if self.eat('(') {
-            let v = self.sum(depth + 1)?;
-            ensure!(self.eat(')'), "missing )");
-            return Ok(v);
-        }
-        if self.eat('-') {
-            return Ok(-self.atom(depth + 1)?);
-        }
-        let len = self
-            .rest
-            .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
-            .unwrap_or(self.rest.len());
-        let (token, rest) = self.rest.split_at(len);
-        self.rest = rest;
-        if token.starts_with(|c: char| c.is_ascii_digit()) {
-            return token
-                .parse()
-                .with_context(|| format!("bad number {token:?}"));
-        }
-        let v = self
-            .vars
-            .get(token)
-            .with_context(|| format!("缺输入 {token}（不知道就不算）"))?;
-        self.used.insert(token.to_string());
-        Ok(*v)
-    }
-}
-
+/// Evaluates `text` over the inputs, recording which ones it used.
 fn eval(text: &str, vars: &BTreeMap<String, f64>, used: &mut BTreeSet<String>) -> Result<f64> {
-    let mut expr = Expr {
-        rest: text,
-        vars,
-        used,
-    };
-    let v = expr.sum(0)?;
-    if !expr.rest.trim().is_empty() {
-        bail!("unexpected {:?} in expression", expr.rest);
+    let expr =
+        FlatEx::<f64, Arithmetic>::parse(text).map_err(|e| anyhow!("看不懂算式 {text:?}：{e}"))?;
+    let mut values = Vec::new();
+    for name in expr.var_names() {
+        let v = vars
+            .get(name)
+            .with_context(|| format!("缺输入 {name}（不知道就不算）"))?;
+        used.insert(name.clone());
+        values.push(*v);
     }
-    ensure!(v.is_finite(), "expression {text:?} is not a finite number");
+    let v = expr
+        .eval(&values)
+        .map_err(|e| anyhow!("算不出 {text:?}：{e}"))?;
+    ensure!(v.is_finite(), "算式 {text:?} 的结果不是有限数");
     Ok(v)
 }
 
