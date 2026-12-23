@@ -284,8 +284,9 @@ fn failures_are_reported_and_no_old_stock_is_used() {
     let (first, second) = (run.path().join("1"), run.path().join("2"));
     fs::create_dir_all(&first).unwrap();
     fs::create_dir_all(&second).unwrap();
-    let items = json!({ "items": [{ "lcsc": "C1" }] });
-    stub.answer(200, rows(vec![row("C1", json!(500), 0.2)]));
+    // A code that has a sample and an earlier live answer: neither may stand in for a failed query.
+    let items = json!({ "items": [{ "lcsc": "C138714" }] });
+    stub.answer(200, rows(vec![row("C138714", json!(500), 0.2)]));
     check(items.clone(), live(), Some(&first), &stub.url);
 
     let cases: [(u16, Value, &str); 6] = [
@@ -329,9 +330,9 @@ fn failures_are_reported_and_no_old_stock_is_used() {
             report["error"].as_str().unwrap().contains(expected),
             "{expected}: {report}"
         );
-        assert_eq!(item(&report, "C1")["status"], "unknown");
-        assert!(item(&report, "C1")["stock"].is_null());
-        assert!(item(&report, "C1")["unitPriceUsd"].is_null());
+        assert_eq!(item(&report, "C138714")["status"], "unknown");
+        assert!(item(&report, "C138714")["stock"].is_null());
+        assert!(item(&report, "C138714")["unitPriceUsd"].is_null());
         assert!(!report.to_string().contains("secret-1"));
     }
 }
