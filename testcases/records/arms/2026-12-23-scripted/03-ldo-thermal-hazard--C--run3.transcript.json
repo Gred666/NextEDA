@@ -3,7 +3,7 @@
   "model": "qwen4-max",
   "arm": "C",
   "scriptedTransportNotAModel": true,
-  "durationMs": 121,
+  "durationMs": 75,
   "tools": [
     "workspace_status",
     "workspace_fingerprints",

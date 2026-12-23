@@ -3,7 +3,7 @@
   "model": "qwen4-max",
   "arm": "A",
   "scriptedTransportNotAModel": true,
-  "durationMs": 135,
+  "durationMs": 108,
   "usage": {
     "inputTokens": 4800,
     "outputTokens": 1200,

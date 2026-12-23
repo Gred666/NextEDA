@@ -3,7 +3,7 @@
   "model": "qwen4-max",
   "arm": "B",
   "scriptedTransportNotAModel": true,
-  "durationMs": 45,
+  "durationMs": 38,
   "tools": [
     "exec_project_command"
   ],
