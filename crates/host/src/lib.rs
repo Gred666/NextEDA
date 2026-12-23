@@ -10,6 +10,7 @@
 
 pub mod bundle;
 pub mod confirm;
+pub mod experience;
 pub mod mcp;
 pub mod plugin_launch;
 pub mod plugin_process;
