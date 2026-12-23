@@ -1283,7 +1283,11 @@ fn caption_just_above_the_table_does_not_leak_into_header_cells() -> Result<()> 
 fn selection_check_reads_the_cited_page_from_the_sha_named_cache() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let pdf = build_pdf(
-        &["BT /F1 12 Tf 72 700 Td (Acme Current Limit 900 1100 1500 mA) Tj ET"],
+        &[concat!(
+            "BT /F1 10 Tf 300 720 Td (Min) Tj 40 0 Td (Typ) Tj 40 0 Td (Max) Tj 40 0 Td (Unit) Tj ET ",
+            "BT /F1 10 Tf 72 700 Td (Acme Current Limit) Tj 228 0 Td (900) Tj 40 0 Td (1100) Tj ",
+            "40 0 Td (1500) Tj 40 0 Td (mA) Tj ET"
+        )],
         None,
     );
     let sha = sha2::Sha256::digest(&pdf)

@@ -4,6 +4,7 @@
 //! query file, and margins are computed here.
 
 use crate::engine::{CancelCheck, DualPdf};
+pub use crate::engine::{Line, Word};
 use crate::io::load_pdf_bytes;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use exmex::{BinOp, Express, FlatEx, MakeOperators, Operator, ops_factory};
@@ -97,6 +98,10 @@ pub struct Check {
     /// A stress-limit check, the only kind that may use absolute maximum ratings.
     #[serde(default)]
     pub absmax: bool,
+    /// A what-if, such as a load nobody has measured. As long as it rests on something unproven, its
+    /// shortfall is reported as unverified and it proves nothing.
+    #[serde(default)]
+    pub advisory: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -145,6 +150,8 @@ pub struct Margin {
     pub formula: String,
     /// In SI base units; negative means the requirement is not met.
     pub margin: f64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub advisory: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -156,11 +163,63 @@ pub struct Report {
     pub gates: Vec<Gate>,
     pub margins: Vec<Margin>,
     pub comparison: Gate,
+    pub evidence: Vec<Evidence>,
 }
 
-/// The text of one page of the datasheet with this SHA-256; `Ok(None)` when it is not cached.
+/// The lines of one page of the datasheet with this SHA-256; `Ok(None)` when it is not cached.
 pub trait Pages {
-    fn page(&mut self, sha256: &str, page: usize) -> Result<Option<String>>;
+    fn page(&mut self, sha256: &str, page: usize) -> Result<Option<Vec<Line>>>;
+}
+
+fn line_text(line: &[Word]) -> String {
+    let words: Vec<&str> = line.iter().map(|w| w.text.as_str()).collect();
+    words.join(" ")
+}
+
+fn page_text(lines: &[Line]) -> String {
+    lines.iter().map(|l| line_text(l) + "\n").collect()
+}
+
+/// Remembers which pages a report was read from, for its evidence dependencies.
+struct Recorded<'a> {
+    pages: &'a mut dyn Pages,
+    read: BTreeMap<String, BTreeSet<usize>>,
+}
+
+impl Pages for Recorded<'_> {
+    fn page(&mut self, sha256: &str, page: usize) -> Result<Option<Vec<Line>>> {
+        let lines = self.pages.page(sha256, page)?;
+        if lines.is_some() {
+            let sha = sha256.to_ascii_lowercase();
+            self.read.entry(sha).or_default().insert(page);
+        }
+        Ok(lines)
+    }
+}
+
+/// The datasheets a report rests on, in the shape the other datasheet tools suggest (#357).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Evidence {
+    pub reference: String,
+    pub depends_on: Vec<String>,
+}
+
+fn evidence(record: &Record, read: &BTreeMap<String, BTreeSet<usize>>) -> Vec<Evidence> {
+    if read.is_empty() {
+        return Vec::new();
+    }
+    let sheets: Vec<String> = read
+        .iter()
+        .map(|(sha, pages)| {
+            let pages: Vec<String> = pages.iter().map(usize::to_string).collect();
+            format!("{sha:.12} p.{}", pages.join(","))
+        })
+        .collect();
+    vec![Evidence {
+        reference: format!("{} 选型记录，手册 {}", record.part.mpn, sheets.join("；")),
+        depends_on: read.keys().map(|sha| format!("datasheet:{sha}")).collect(),
+    }]
 }
 
 /// `<dir>/<sha256>.pdf`, hashed when it is first opened.
@@ -181,7 +240,7 @@ impl<'a> CachedDatasheets<'a> {
 }
 
 impl Pages for CachedDatasheets<'_> {
-    fn page(&mut self, sha256: &str, page: usize) -> Result<Option<String>> {
+    fn page(&mut self, sha256: &str, page: usize) -> Result<Option<Vec<Line>>> {
         ensure!(
             sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()),
             "datasheet must be a SHA-256, got {sha256:?}"
@@ -195,8 +254,7 @@ impl Pages for CachedDatasheets<'_> {
             let pdf = DualPdf::open(load_pdf_bytes(&file, Some(&sha))?)?;
             self.open.insert(sha.clone(), pdf);
         }
-        let report = self.open[&sha].read_text_with_cancel(&[page], self.is_cancelled)?;
-        Ok(report.pages.into_iter().next().map(|p| p.text))
+        Ok(Some(self.open[&sha].read_lines(page, self.is_cancelled)?))
     }
 }
 
@@ -221,6 +279,10 @@ pub fn check(record: &Record, pages: &mut dyn Pages, seen: &Readbacks, today: i6
     let library = entry(&seen.library);
     let mut margins = Vec::new();
     let mut params = Gate::new("parameters");
+    let pages = &mut Recorded {
+        pages,
+        read: BTreeMap::new(),
+    };
     let proven = check_inputs(record, pages, &mut params);
     let gates = vec![
         check_identity(record, library.as_ref()),
@@ -243,6 +305,7 @@ pub fn check(record: &Record, pages: &mut dyn Pages, seen: &Readbacks, today: i6
         gates,
         margins,
         comparison,
+        evidence: evidence(record, &pages.read),
     }
 }
 
@@ -293,6 +356,7 @@ fn check_identity(record: &Record, library: Option<&Value>) -> Gate {
     ] {
         match found.get(field).and_then(Value::as_str) {
             Some(got) if same(got, wanted) => {}
+            Some(got) if field == "manufacturer" && same_maker(wanted, got) => {}
             Some(got) => gate.note(
                 Status::Fail,
                 format!("{field} 对不上：记录是 {wanted}，元件库是 {got}"),
@@ -303,13 +367,48 @@ fn check_identity(record: &Record, library: Option<&Value>) -> Gate {
     gate
 }
 
-/// Names a maker is written under: `TI(德州仪器)` gives `ti` and `德州仪器`.
-fn maker_names(manufacturer: &str) -> Vec<String> {
+/// Spellings that are one maker, each as its own datasheet prints it. A record cannot add to this
+/// by writing a second name: only the first name of `part.manufacturer` is looked up.
+const MAKERS: &[&[&str]] = &[
+    // AMS1117 datasheet (189a2651…), header of every page: "Advanced Monolithic Systems, Inc.".
+    &["ams", "advanced monolithic systems"],
+    // TPD4E05U06 datasheet (798ab5d3…): "Texas Instruments Incorporated", www.ti.com.
+    &["ti", "texas instruments", "德州仪器"],
+    // ESP32-C3-WROOM-02 datasheet (fee0ba1d…): "乐鑫信息科技", www.espressif.com.
+    &["乐鑫", "espressif"],
+];
+
+/// The names written in a maker string: `TI(德州仪器)` gives `ti` and `德州仪器`.
+fn written_names(manufacturer: &str) -> Vec<String> {
     manufacturer
         .split(['(', ')', '（', '）', '/'])
         .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+fn aliases(name: &str) -> Vec<String> {
+    match MAKERS.iter().find(|group| group.contains(&name)) {
+        Some(group) => group.iter().map(|s| (*s).to_owned()).collect(),
+        None => vec![name.to_owned()],
+    }
+}
+
+/// The names the record's maker goes by.
+fn maker_names(manufacturer: &str) -> Vec<String> {
+    written_names(manufacturer)
+        .first()
+        .map(|first| aliases(first))
+        .unwrap_or_default()
+}
+
+/// The library's maker string, which is read rather than claimed, may name it any of these ways.
+fn same_maker(recorded: &str, in_library: &str) -> bool {
+    let names = maker_names(recorded);
+    written_names(in_library)
+        .iter()
+        .flat_map(|n| aliases(n))
+        .any(|n| names.contains(&n))
 }
 
 /// A whole-word hit for Latin names: `ti` is in `www.ti.com` but not in `ratings`.
@@ -323,10 +422,14 @@ fn mentions(text: &str, name: &str) -> bool {
     })
 }
 
-fn cited_lines<'a>(text: &'a str, quote: &str) -> Vec<&'a str> {
+/// The indexes of the lines that carry the quote.
+fn cited_lines(lines: &[Line], quote: &str) -> Vec<usize> {
     let wanted = squash(quote);
-    text.lines()
-        .filter(|line| squash(line).contains(&wanted))
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| squash(&line_text(line)).contains(&wanted))
+        .map(|(i, _)| i)
         .collect()
 }
 
@@ -340,23 +443,42 @@ fn spelled(s: &str) -> String {
     s.replace('\u{2126}', "Ω").replace(['\u{00b5}', 'u'], "μ")
 }
 
-/// The value columns of a table row: the run of numbers and dashes right before the unit.
-fn value_columns(line: &str, unit: &str) -> Vec<Option<f64>> {
-    let tokens: Vec<&str> = line.split_whitespace().collect();
-    let unit = spelled(unit);
-    let Some(end) = tokens.iter().rposition(|t| spelled(t) == unit) else {
-        return Vec::new();
-    };
-    let mut columns: Vec<Option<f64>> = tokens[..end]
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Column {
+    Min,
+    Typ,
+    Max,
+    Unit,
+}
+
+fn column_named(word: &str) -> Option<Column> {
+    match word.trim_end_matches(['.', ':']).to_lowercase().as_str() {
+        "min" | "最小值" => Some(Column::Min),
+        "typ" | "nom" | "典型值" => Some(Column::Typ),
+        "max" | "最大值" => Some(Column::Max),
+        "unit" | "units" | "uni" | "单位" => Some(Column::Unit),
+        _ => None,
+    }
+}
+
+/// The columns of the table a row sits in: the nearest line above it that names a unit or value
+/// column. A table headed otherwise (`Value`, `Rating`) ends the search too.
+fn columns_above(above: &[Line]) -> Vec<(Column, f64)> {
+    above
         .iter()
         .rev()
-        .map_while(|t| match number(t) {
-            Some(v) => Some(Some(v)),
-            None => matches!(*t, "-" | "–" | "—").then_some(None),
+        .find(|line| {
+            line.iter().any(|w| {
+                column_named(&w.text) == Some(Column::Unit)
+                    || matches!(w.text.to_lowercase().as_str(), "value" | "rating")
+            })
         })
-        .collect();
-    columns.reverse();
-    columns
+        .map(|line| {
+            line.iter()
+                .filter_map(|w| column_named(&w.text).map(|c| (c, w.x)))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// What one line of the page says about calling `value` a `kind`; a later variant wins.
@@ -364,19 +486,30 @@ fn value_columns(line: &str, unit: &str) -> Vec<Option<f64>> {
 enum Reading {
     /// The number is not on the line at all.
     Absent,
-    /// It is there, but the line does not say which column it is.
+    /// It is there, but nothing says which column it is.
     Unclear,
     Supports,
     /// It sits in another column.
     Contradicts,
 }
 
-fn column_kind(line: &str, unit: &str, value: f64, kind: Kind) -> Reading {
-    let columns = value_columns(line, unit);
-    let numbers: Vec<f64> = columns.iter().flatten().copied().collect();
-    if !numbers.contains(&value) {
-        let written = line.split_whitespace().any(|t| {
-            number(t.trim_end_matches(|c: char| c.is_alphabetic() || c == '°')) == Some(value)
+/// Which column a number belongs to is decided by where it stands under the table's own header,
+/// never by how many numbers the row has: `60 75` may be min and typ, or typ and max.
+fn column_kind(lines: &[Line], row: usize, unit: &str, value: f64, kind: Kind) -> Reading {
+    let words = &lines[row];
+    let at: Vec<usize> = (0..words.len())
+        .filter(|&i| number(&words[i].text) == Some(value))
+        .collect();
+    if at.is_empty() {
+        // "125°C." and "90°C/W*" still say the number.
+        let written = words.iter().any(|w| {
+            let unit_or_stop = |c: char| c.is_alphabetic() || "°.,;:*/)".contains(c);
+            let sign = |c: char| "±<>≤≥".contains(c);
+            number(
+                w.text
+                    .trim_start_matches(sign)
+                    .trim_end_matches(unit_or_stop),
+            ) == Some(value)
         });
         return if written {
             Reading::Unclear
@@ -384,26 +517,50 @@ fn column_kind(line: &str, unit: &str, value: f64, kind: Kind) -> Reading {
             Reading::Absent
         };
     }
-    if kind == Kind::Absmax {
-        return Reading::Supports;
-    }
-    let supported = if columns.len() == 3 {
-        // Three columns are min / typ / max, with dashes holding the empty ones.
-        let slot = match kind {
-            Kind::Min => 0,
-            Kind::Typ => 1,
-            _ => 2,
-        };
-        columns[slot] == Some(value)
-    } else if numbers.len() > 1 && kind != Kind::Typ {
-        numbers.iter().all(|&n| match kind {
-            Kind::Max => n <= value,
-            _ => n >= value,
-        })
-    } else {
+    let columns = columns_above(&lines[..row]);
+    let mut centres: Vec<f64> = columns.iter().map(|&(_, x)| x).collect();
+    centres.sort_by(f64::total_cmp);
+    // Half the narrowest column: further off than that, a word is not under the header.
+    let reach = centres
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]) / 2.0)
+        .fold(f64::INFINITY, f64::min);
+    let unit = spelled(unit);
+    let Some(unit_at) = words.iter().rposition(|w| spelled(&w.text) == unit) else {
         return Reading::Unclear;
     };
-    if supported {
+    let under_unit = columns
+        .iter()
+        .any(|&(c, x)| c == Column::Unit && (words[unit_at].x - x).abs() <= reach);
+    let values = columns.iter().filter(|(c, _)| *c != Column::Unit).count();
+    if !under_unit || values < 2 || !reach.is_finite() {
+        return Reading::Unclear;
+    }
+    let found: Vec<Column> = at
+        .into_iter()
+        .filter(|&i| i < unit_at)
+        .filter_map(|i| {
+            columns
+                .iter()
+                .filter(|&&(c, x)| c != Column::Unit && (words[i].x - x).abs() <= reach)
+                .min_by(|a, b| {
+                    (words[i].x - a.1)
+                        .abs()
+                        .total_cmp(&(words[i].x - b.1).abs())
+                })
+                .map(|&(c, _)| c)
+        })
+        .collect();
+    let fits = |c: &Column| match kind {
+        Kind::Min => *c == Column::Min,
+        Kind::Typ => *c == Column::Typ,
+        Kind::Max => *c == Column::Max,
+        // A stress rating is one of the two limits.
+        Kind::Absmax => *c != Column::Typ,
+    };
+    if found.is_empty() {
+        Reading::Unclear
+    } else if found.iter().any(fits) {
         Reading::Supports
     } else {
         Reading::Contradicts
@@ -445,8 +602,7 @@ fn check_inputs(record: &Record, pages: &mut dyn Pages, gate: &mut Gate) -> BTre
         };
         if Some(sha) == record.datasheet.as_ref() {
             cites_own = true;
-            own_pages.push_str(&text);
-            own_pages.push('\n');
+            own_pages.push_str(&page_text(&text));
         }
         let lines = cited_lines(&text, quote);
         if squash(quote).len() < 4 || lines.is_empty() {
@@ -460,7 +616,7 @@ fn check_inputs(record: &Record, pages: &mut dyn Pages, gate: &mut Gate) -> BTre
         // another column wins over one that supports it, which wins over lines that cannot tell.
         let reading = lines
             .iter()
-            .map(|l| column_kind(l, &input.unit, input.value, kind))
+            .map(|&row| column_kind(&text, row, &input.unit, input.value, kind))
             .fold(Reading::Absent, |a, b| if b > a { b } else { a });
         let (value, unit) = (input.value, &input.unit);
         let (status, why) = match reading {
@@ -474,7 +630,7 @@ fn check_inputs(record: &Record, pages: &mut dyn Pages, gate: &mut Gate) -> BTre
             ),
             Reading::Unclear => (
                 Status::Unverified,
-                format!("单看这一行分不出 {value} {unit} 是典型值还是极限值"),
+                format!("对不到表头，分不出 {value} {unit} 在哪一列"),
             ),
             Reading::Absent => (
                 Status::Fail,
@@ -511,8 +667,7 @@ fn check_maker(
     {
         match pages.page(sha, page) {
             Ok(Some(t)) => {
-                text.push_str(&t);
-                text.push('\n');
+                text.push_str(&page_text(&t));
             }
             // Not cached or unreadable: each citation above already says so.
             Ok(None) | Err(_) => return,
@@ -629,6 +784,7 @@ fn margin_of(
         .collect();
     Ok(Margin {
         name: check.name.clone(),
+        advisory: check.advisory,
         formula: format!(
             "{} = {value:.4} {sign} {bound_text} = {bound:.4}（{}）",
             check.expr,
@@ -644,7 +800,7 @@ fn margin_of(
 
 fn check_margins(record: &Record, proven: &BTreeSet<String>, margins: &mut Vec<Margin>) -> Gate {
     let mut gate = Gate::new("worstCase");
-    if record.checks.is_empty() {
+    if record.checks.iter().all(|c| c.advisory) {
         gate.note(Status::Unverified, "没有任何最坏情况算式");
     }
     let vars: BTreeMap<String, f64> = record
@@ -662,6 +818,7 @@ fn check_margins(record: &Record, proven: &BTreeSet<String>, margins: &mut Vec<M
                 continue;
             }
         };
+        let mut what_if = false;
         for k in &used {
             let input = &record.inputs[k];
             let (status, why) = match (input.source, input.kind) {
@@ -681,13 +838,22 @@ fn check_margins(record: &Record, proven: &BTreeSet<String>, margins: &mut Vec<M
                 _ if !proven.contains(k) => (Status::Unverified, "没在手册上核实"),
                 _ => continue,
             };
+            // A what-if is expected to rest on such values; misusing a stress limit still counts.
+            if check.advisory && status == Status::Unverified {
+                what_if = true;
+                continue;
+            }
             gate.note(status, format!("{name}：{k} {why}"));
         }
         // Rounding noise of decimal inputs is not a shortfall.
         if margin.margin < -1e-9 {
+            let (status, note) = match what_if {
+                true => (Status::Unverified, "（按假设条件算的，不下结论）"),
+                false => (Status::Fail, ""),
+            };
             gate.note(
-                Status::Fail,
-                format!("{name}：余量 {:.4}，不够", margin.margin),
+                status,
+                format!("{name}：余量 {:.4}，不够{note}", margin.margin),
             );
         }
         margins.push(margin);
@@ -708,8 +874,8 @@ fn check_fit(record: &Record, pages: &mut dyn Pages, library: Option<&Value>) ->
     for pin in &record.pins {
         match pages.page(sha, pin.page) {
             Ok(Some(text)) => {
-                let supported = cited_lines(&text, &pin.quote).iter().any(|line| {
-                    let tokens: Vec<String> = line.split_whitespace().map(squash).collect();
+                let supported = cited_lines(&text, &pin.quote).iter().any(|&row| {
+                    let tokens: Vec<String> = text[row].iter().map(|w| squash(&w.text)).collect();
                     let number = squash(&pin.number);
                     tokens.contains(&squash(&pin.name))
                         && tokens.iter().any(|t| t.split(',').any(|n| n == number))

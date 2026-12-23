@@ -2,44 +2,78 @@
 //! selection goes wrong that it must not let through. Page lines are shaped like real text layers.
 
 use anyhow::{Result, bail};
-use nexteda_datasheet::selection::{self, Pages, Readbacks, Record, Report, Status, date_days};
+use nexteda_datasheet::selection::{
+    self, Line, Pages, Readbacks, Record, Report, Status, Word, date_days,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 const SHEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-struct Sheet(BTreeMap<usize, &'static str>);
+struct Sheet(BTreeMap<usize, Vec<Line>>);
 
 impl Pages for Sheet {
-    fn page(&mut self, sha256: &str, page: usize) -> Result<Option<String>> {
+    fn page(&mut self, sha256: &str, page: usize) -> Result<Option<Vec<Line>>> {
         if sha256 != SHEET {
             return Ok(None);
         }
         match self.0.get(&page) {
-            Some(text) => Ok(Some((*text).to_string())),
+            Some(lines) => Ok(Some(lines.clone())),
             None => bail!("no page {page}"),
         }
     }
 }
 
+/// A line written as `word@centre word@centre`; a word without a centre stands left of any table.
+fn line(written: &str) -> Line {
+    written
+        .split_whitespace()
+        .enumerate()
+        .map(|(i, token)| match token.rsplit_once('@') {
+            Some((text, x)) if x.parse::<f64>().is_ok() => Word {
+                text: text.to_owned(),
+                x: x.parse().unwrap(),
+            },
+            _ => Word {
+                text: token.to_owned(),
+                x: 10.0 + i as f64,
+            },
+        })
+        .collect()
+}
+
+fn page(lines: &[&str]) -> Vec<Line> {
+    lines.iter().map(|l| line(l)).collect()
+}
+
 fn sheet() -> Sheet {
     Sheet(BTreeMap::from([
-        (1, "Acme Regulators\nAR1117-3.3 low dropout regulator"),
+        (
+            1,
+            page(&["Acme Regulators", "AR1117-3.3 low dropout regulator"]),
+        ),
         (
             2,
-            "Parameter Conditions Min Typ Max Units\n\
-             Dropout Voltage IOUT = 0.8A 1.1 1.3 V\n\
-             Current Limit 900 1,100 1,500 mA\n\
-             Output Voltage 3.267 3.300 3.333 V\n\
-             Input Voltage 15 V\n\
-             Supply current 0.5 — — A\n\
-             Thermal resistance 90 °C/W\n\
-             Pull up resistor 390 - - \u{2126}\n\
-             Current Limit values are measured at 0.9 A load.",
+            page(&[
+                "Parameter Conditions Min@300 Typ@340 Max@380 Units@420",
+                "Dropout Voltage IOUT = 0.8A 1.1@340 1.3@380 V@420",
+                "Current Limit 900@300 1,100@340 1,500@380 mA@420",
+                "Output Voltage 3.267@300 3.300@340 3.333@380 V@420",
+                "Input Voltage 15@380 V@420",
+                "Supply current 0.5@300 —@340 —@380 A@420",
+                "Thermal resistance 90 °C/W",
+                "Pull up resistor 390@300 -@340 -@380 \u{2126}@420",
+                "Current Limit values are measured at 0.9 A load.",
+            ]),
         ),
         (
             3,
-            "Pin Name Comments\n1 GND Ground\n2 VOUT Output\n3 VIN Input",
+            page(&[
+                "Pin Name Comments",
+                "1 GND Ground",
+                "2 VOUT Output",
+                "3 VIN Input",
+            ]),
         ),
     ]))
 }
@@ -327,4 +361,356 @@ fn an_unknown_field_is_refused_rather_than_ignored() {
     let mut r = record();
     r["inputs"]["load"]["verified"] = json!(true);
     assert!(serde_json::from_value::<Record>(r).is_err());
+}
+/// A what-if under assumed conditions: shown with its number, and never a verdict either way.
+#[test]
+fn an_advisory_check_reports_its_margin_without_failing_or_passing_anything() {
+    let advisory = |record: &mut Value, value: f64| {
+        record["inputs"]["hot_load"] =
+            json!({"value": value, "unit": "A", "source": "assumption", "note": "what if"});
+        record["checks"].as_array_mut().unwrap().push(
+            json!({"name": "假设满载", "expr": "ilim_min", "atLeast": "hot_load", "advisory": true}),
+        );
+    };
+    let worst = |report: &Report| status(report, "worstCase");
+
+    let mut enough = record();
+    advisory(&mut enough, 0.5);
+    let report = run(enough, Some(library()), Some(supply()));
+    assert_eq!(worst(&report), Status::Pass);
+    assert!(report.margins[2].advisory);
+
+    let mut short = record();
+    advisory(&mut short, 1.0);
+    let report = run(short, Some(library()), Some(supply()));
+    assert_eq!(worst(&report), Status::Unverified);
+    assert!((report.margins[2].margin - (0.9 - 1.0)).abs() < 1e-9);
+    let gate = report.gates.iter().find(|g| g.gate == "worstCase").unwrap();
+    assert!(
+        gate.reasons.iter().any(|r| r.contains("假设满载")),
+        "{:?}",
+        gate.reasons
+    );
+
+    // Nothing assumed in it: marking it advisory does not turn a shortfall into "unverified".
+    let mut proven = record();
+    proven["inputs"]["load"]["value"] = json!(1.0);
+    proven["checks"][1]["advisory"] = json!(true);
+    assert_eq!(
+        worst(&run(proven, Some(library()), Some(supply()))),
+        Status::Fail
+    );
+
+    // Only what-ifs: there is no verdict to pass on.
+    let mut only = record();
+    only["checks"] = json!([]);
+    advisory(&mut only, 0.5);
+    assert_eq!(
+        worst(&run(only, Some(library()), Some(supply()))),
+        Status::Unverified
+    );
+}
+
+/// Prose ends a sentence with the number's unit; that is "cannot tell", not "not on the line".
+#[test]
+fn punctuation_after_a_number_does_not_hide_it() {
+    for (written, value) in [
+        ("Junction limit must not exceed 125°C.", 125.0),
+        ("Junction limit package = 90°C/W*", 90.0),
+    ] {
+        let (status, reasons) = read_as(&[written], "Junction limit", value, "°C", "max");
+        assert_eq!(status, Status::Unverified, "{written}: {reasons:?}");
+    }
+}
+
+/// The parameters gate for one number cited from a page holding these lines.
+fn read_as(
+    lines: &[&str],
+    quote: &str,
+    value: f64,
+    unit: &str,
+    kind: &str,
+) -> (Status, Vec<String>) {
+    let mut sheets = sheet();
+    sheets.0.insert(4, page(lines));
+    let mut r = record();
+    r["inputs"] = json!({"x": {"value": value, "unit": unit, "source": "datasheet", "kind": kind, "page": 4, "quote": quote}});
+    r["checks"] = json!([]);
+    r["pins"] = json!([]);
+    let record: Record = serde_json::from_value(r).unwrap();
+    let seen = Readbacks {
+        library: None,
+        supply: None,
+    };
+    let report = selection::check(
+        &record,
+        &mut sheets,
+        &seen,
+        date_days("2026-12-23").unwrap(),
+    );
+    let gate = report
+        .gates
+        .iter()
+        .find(|g| g.gate == "parameters")
+        .unwrap();
+    (gate.status, gate.reasons.clone())
+}
+
+// Headers and rows of the four locked datasheets of testcase 1, as the text layer places them
+// (word@centre in points). AMS1117 pages 2 and 3:
+const AMS: &str = "Parameter@73 Device@146 Conditions@250 Min@426 Typ@463 Max@502 Units@539";
+// ESP32-C3-WROOM-02 page 21, tables 6-1 and 6-2:
+const ESP_LIMITS: &str = "符号@198 参数@241 最小值@318 最大值@360 单位@397";
+const ESP: &str = "符号@140 参数@183 最小值@334 典型值@376 最大值@418 单位@455";
+// SHT4x page 7:
+const SHT: &str =
+    "Parameter@107 Symb@167 Conditions@243 Min@320 Typ.@354 Max@388 Uni@416 Comments@484";
+// TPD4E05U06 pages 6 and 7:
+const TI_RECOMMENDED: &str = "MIN@296 NOM@377 MAX@461 UNIT@513";
+const TI: &str = "PARAMETER@159 TEST@326 CONDITION@361 MIN@458 TYP@487 MAX@515 UNIT@540";
+
+/// Every column layout on those pages, read rightly and wrongly.
+#[test]
+#[allow(clippy::type_complexity)] // one table of layouts and readings
+fn real_rows_are_read_by_the_column_they_stand_in() {
+    let (ok, no) = (Status::Pass, Status::Fail);
+    let rows: [(&str, &str, &str, &str, &[(f64, &str, Status)]); 12] = [
+        (
+            "three columns",
+            AMS,
+            "Current@62 Limit@86 900@423 1,100@460 1,500@502 mA@550",
+            "mA",
+            &[
+                (900.0, "min", ok),
+                (1100.0, "typ", ok),
+                (1500.0, "max", ok),
+                (1100.0, "max", no),
+                (1500.0, "min", no),
+            ],
+        ),
+        (
+            "typ and max",
+            AMS,
+            "Dropout@63 Voltage@91 IOUT@307 =@318 0.8A@330 1.1@461 1.3@502 V@550",
+            "V",
+            &[
+                (1.3, "max", ok),
+                (1.1, "typ", ok),
+                (1.1, "min", no),
+                (1.3, "typ", no),
+            ],
+        ),
+        (
+            "min and typ",
+            AMS,
+            "Ripple@61 Rejection@89 AMS1117@149 1A,@370 60@423 75@461 dB@550",
+            "dB",
+            &[
+                (60.0, "min", ok),
+                (75.0, "typ", ok),
+                (75.0, "max", no),
+                (60.0, "max", no),
+            ],
+        ),
+        (
+            "stacked full-temperature row",
+            AMS,
+            "3.201@423 3.300@460 3.399@502 V@550",
+            "V",
+            &[(3.201, "min", ok), (3.399, "max", ok), (3.300, "max", no)],
+        ),
+        (
+            "one maximum",
+            AMS,
+            "Thermal@63 Resistance@96 15@502 °C/W@550",
+            "°C/W",
+            &[(15.0, "max", ok), (15.0, "min", no), (15.0, "typ", no)],
+        ),
+        (
+            "one typical",
+            AMS,
+            "RMS@58 Output@80 Noise@103 0.003@460 %@550",
+            "%",
+            &[(0.003, "typ", ok), (0.003, "max", no)],
+        ),
+        (
+            "min and max under two headers",
+            ESP_LIMITS,
+            "VDD33@203 电源管脚电压@261 –0.3@323 3.6@368 V@397",
+            "V",
+            &[(3.6, "max", ok), (-0.3, "min", ok), (3.6, "min", no)],
+        ),
+        (
+            "Chinese three columns",
+            ESP,
+            "VDD33@145 电源管脚电压@203 3.0@341 3.3@384 3.6@426 V@455",
+            "V",
+            &[
+                (3.0, "min", ok),
+                (3.6, "max", ok),
+                (3.3, "max", no),
+                (3.3, "min", no),
+            ],
+        ),
+        (
+            "Chinese one minimum with dashes",
+            ESP,
+            "I@131 外部电源的供电电流@218 0.5@342 —@386 —@429 A@455",
+            "A",
+            &[(0.5, "min", ok), (0.5, "max", no)],
+        ),
+        (
+            "one minimum with dashes",
+            SHT,
+            "V@219 ≥@237 1.62@252 V@268 390@320 -@354 -@388 Ω@417 -@484",
+            "Ω",
+            &[(390.0, "min", ok), (390.0, "max", no)],
+        ),
+        (
+            "min and max with an empty middle",
+            TI_RECOMMENDED,
+            "V@61 Input@151 pin@167 voltage@188 0@302 5.5@464 V@513",
+            "V",
+            &[(5.5, "max", ok), (0.0, "min", ok), (5.5, "typ", no)],
+        ),
+        (
+            "one maximum in a narrow table",
+            TI,
+            "V@61 Reverse@103 stand-off@135 I@265 <@277 10@286 µA@298 5.5@518 V@540",
+            "V",
+            &[(5.5, "max", ok), (5.5, "min", no)],
+        ),
+    ];
+    for (layout, header, row, unit, cases) in rows {
+        let quote: String = row
+            .split_whitespace()
+            .map(|t| t.rsplit_once('@').map_or(t, |(text, _)| text))
+            .collect::<Vec<_>>()
+            .join(" ");
+        for &(value, kind, expected) in cases {
+            let (status, reasons) = read_as(&[header, row], &quote, value, unit, kind);
+            assert_eq!(status, expected, "{layout}: {value} as {kind}: {reasons:?}");
+        }
+    }
+}
+
+/// Without a header to stand under, a number is never taken as a limit.
+#[test]
+fn a_number_no_header_accounts_for_is_unverified() {
+    let cases: [(&str, &[&str], f64, &str); 5] = [
+        (
+            "no header at all",
+            &["Dropout Voltage 1.1@461 1.3@502 V@550"],
+            1.3,
+            "V",
+        ),
+        (
+            "a VALUE table between",
+            &[
+                TI_RECOMMENDED,
+                "VALUE@485 UNIT@533",
+                "Human@296 body@320 ±4000@486 V@533",
+            ],
+            4000.0,
+            "V",
+        ),
+        (
+            "a rating table under an earlier one",
+            &[
+                SHT,
+                "Parameter@184 Rating@422",
+                "Operating@142 range@236 -40@392 °C@407 …@421 125@437 °C@453",
+            ],
+            125.0,
+            "°C",
+        ),
+        (
+            "another table's unit column",
+            &[
+                SHT,
+                "Operating@142 range@236 -40@392 °C@407 …@421 125@437 °C@453",
+            ],
+            125.0,
+            "°C",
+        ),
+        (
+            "a number left of the value columns",
+            &[AMS, "Dropout@63 0.8@330 V@550"],
+            0.8,
+            "V",
+        ),
+    ];
+    for (what, lines, value, unit) in cases {
+        let quote = lines.last().unwrap();
+        let quote: String = quote
+            .split_whitespace()
+            .map(|t| t.rsplit_once('@').map_or(t, |(text, _)| text))
+            .collect::<Vec<_>>()
+            .join(" ");
+        for kind in ["min", "max"] {
+            let (status, reasons) = read_as(lines, &quote, value, unit, kind);
+            assert_eq!(status, Status::Unverified, "{what}: {reasons:?}");
+        }
+    }
+}
+
+/// The maker is looked up under the spellings its datasheets use, and under nothing a record adds.
+#[test]
+fn a_maker_is_known_by_its_own_spellings_only() {
+    let with = |first_page: &str, maker: &str, in_library: &str| {
+        let mut sheets = sheet();
+        sheets.0.insert(1, page(&[first_page]));
+        let mut r = record();
+        r["part"]["manufacturer"] = json!(maker);
+        let mut lib = library();
+        lib["C1"]["manufacturer"] = json!(in_library);
+        let record: Record = serde_json::from_value(r).unwrap();
+        let seen = Readbacks {
+            library: Some(lib),
+            supply: Some(supply()),
+        };
+        let report = selection::check(
+            &record,
+            &mut sheets,
+            &seen,
+            date_days("2026-12-23").unwrap(),
+        );
+        (status(&report, "parameters"), status(&report, "identity"))
+    };
+    let (pass, fail) = (Status::Pass, Status::Fail);
+    let ams = "Advanced Monolithic Systems, Inc.";
+    assert_eq!(with(ams, "AMS", "AMS(先进单晶)"), (pass, pass));
+    assert_eq!(
+        with(ams, "AMS", "Advanced Monolithic Systems"),
+        (pass, pass)
+    );
+    assert_eq!(
+        with("Texas Instruments Incorporated", "TI(德州仪器)", "德州仪器"),
+        (pass, pass)
+    );
+    // Another maker's part of the same name.
+    let umw = "UMW AMS1117 Youtai Semiconductor";
+    assert_eq!(with(umw, "AMS", "AMS"), (fail, pass));
+    assert_eq!(with(ams, "AMS", "UMW(友台半导体)"), (pass, fail));
+    // A second name written into the record vouches for nothing.
+    assert_eq!(with(umw, "AMS(UMW)", "AMS"), (fail, pass));
+}
+
+/// The datasheets read are named the way the other datasheet tools name them (#357).
+#[test]
+fn a_report_says_which_datasheets_it_rests_on() {
+    let report = run(record(), Some(library()), Some(supply()));
+    assert_eq!(report.evidence.len(), 1);
+    assert_eq!(
+        report.evidence[0].depends_on,
+        [format!("datasheet:{SHEET}")]
+    );
+    assert!(
+        report.evidence[0].reference.contains("p.1,2,3"),
+        "{}",
+        report.evidence[0].reference
+    );
+    let mut r = record();
+    r["datasheet"] = json!("b".repeat(64));
+    assert!(run(r, Some(library()), Some(supply())).evidence.is_empty());
 }
