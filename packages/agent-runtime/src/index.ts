@@ -122,6 +122,18 @@ export {
   type PinnedContractOptions,
 } from "./pinned-contract.js";
 export {
+  cropRgba,
+  decodePng,
+  encodePng,
+  isPng,
+  MAX_DECODED_PIXELS,
+  type PixelRegion,
+  PngError,
+  pngSize,
+  type RgbaImage,
+  shrinkRgba,
+} from "./png.js";
+export {
   type ApprovalDecision,
   type ApprovalHandler,
   type DecisionCardRequest,
@@ -138,6 +150,15 @@ export {
   type ProfileDiscoveryOptions,
   parseAgentProfileMarkdown,
 } from "./profiles.js";
+export {
+  DEFAULT_IMAGE_MAX_SIDE,
+  isRunFileUri,
+  LinkedRunFiles,
+  OPEN_IMAGE_SPEC,
+  OPEN_IMAGE_TOOL_NAME,
+  type OpenImageResult,
+  openImage,
+} from "./run-images.js";
 export {
   addTokenUsage,
   JsonlSessionStore,

@@ -64,3 +64,23 @@ test('nexteda-plugin.json lists every file of the plugin and nothing else', () =
   walk(ROOT);
   assert.deepEqual([...manifest.files].sort(), onDisk.filter(f => f !== 'nexteda-plugin.json').sort());
 });
+
+// Apache-2.0 section 4(b): a modified upstream file carries a prominent notice that NextEDA changed it, as
+// NOTICE says. Files the patches add are NextEDA's own and need none.
+test('every upstream file a patch changes says at the top that NextEDA modified it', () => {
+  const changed = new Set();
+  const added = new Set();
+  for (const name of fs.readdirSync(path.join(ROOT, 'patches')).sort()) {
+    const text = fs.readFileSync(path.join(ROOT, 'patches', name), 'utf8');
+    for (const [, file, header] of text.matchAll(/^diff --git a\/(\S+) b\/\S+\n((?:(?!diff --git|@@).*\n)*)/gm)) {
+      (/^new file mode/m.test(header) ? added : changed).add(file);
+    }
+  }
+  const missing = [];
+  for (const file of [...changed].filter(f => !added.has(f) && fs.existsSync(path.join(ROOT, f)))) {
+    const head = fs.readFileSync(path.join(ROOT, file), 'utf8').split('\n').slice(0, 3).join('\n');
+    if (!/Modified by NextEDA from easyeda-schematic-review-skill@|"nexteda\.modified"/.test(head)) missing.push(file);
+  }
+  assert.ok(changed.size >= 8, 'the patches change upstream files');
+  assert.deepEqual(missing, []);
+});

@@ -33,6 +33,7 @@ console.debug = toStderr;
 globalThis.__nextedaReviewEmbedded = true;
 const { commandRun, normalizeOpts } = await import('../scripts/review.mjs');
 const { createLogger, skillVersion } = await import('../scripts/lib/util.mjs');
+const { validateEvidence } = await import('../scripts/merge-findings.mjs');
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** What a run was made with: a later call refuses to continue from another engine or patch set. */
@@ -83,7 +84,8 @@ export const TOOLS = [
     description:
       'Finish a standard or strict review started by schreview_run. previousRunId is the runId it returned. ' +
       'The plugin copies that run into this call\'s run directory, adds your findings per packet, merges them with the rule findings and writes the report. ' +
-      'Findings without evidence (pin, net, component or DRC references that exist in the netlist) are rejected and counted, not kept. ' +
+      'Findings without evidence (pin, net, component or DRC references that exist in the netlist) are not kept as findings: ' +
+      'a P0 or P1 becomes an open question for the user to check (aiQuestioned), anything else is rejected and counted (aiRejected). ' +
       'Fails if the earlier run is gone (the host keeps the last 20 runs per plugin): run schreview_run again.',
     inputSchema: {
       type: 'object',
@@ -315,6 +317,64 @@ function previousRun(runDir, runId) {
   return { dir, entries, record };
 }
 
+/** P0 and P1 are the levels a reader acts on first, so an unbacked one is asked about rather than dropped. */
+const QUESTIONED_SEVERITIES = new Set(['P0', 'P1']);
+
+const uniqueStrings = values => [...new Set(values.filter(v => typeof v === 'string' && v))];
+const listOf = value => (Array.isArray(value) ? value : []);
+
+/**
+ * The engine puts questions carrying this field first, P0 before P1 (patch 0009), so its cut to 15 never drops
+ * them for lower-stakes rule questions. Only this wrapper sets it: a packet's own questions lose it.
+ */
+const UNBACKED = 'unbackedSeverity';
+
+/**
+ * Design 3.5: the engine rejects a model finding whose evidence the netlist does not back. A rejected P0 / P1
+ * must not vanish into a count, so it goes to the packet's open questions instead, with the reason; lower
+ * levels still go to the engine, which rejects and counts them. Uses the engine's own evidence check, so the
+ * two can never disagree about which findings are backed.
+ */
+function questionUnbacked(fileKey, findings, model, lang) {
+  const kept = [];
+  const questions = [];
+  const questioned = [];
+  for (const raw of findings) {
+    const severity = raw.severity || 'P2';
+    const errors = validateEvidence({ ...raw, evidence: raw.evidence || [] }, model);
+    if (!errors.length || !QUESTIONED_SEVERITIES.has(severity)) {
+      kept.push(raw);
+      continue;
+    }
+    const reason = errors.join('; ');
+    const title = String(raw.title || raw.observation || raw.id || (lang === 'en' ? 'untitled finding' : '未命名的发现'));
+    const related = uniqueStrings([
+      ...listOf(raw.location?.designators),
+      ...listOf(raw.location?.nets),
+      ...listOf(raw.evidence).flatMap(e => [e?.designator, e?.net]),
+    ]);
+    // The engine drops a question whose text it has seen, so the parts named go into the text: the same title on
+    // two parts is two concerns.
+    questions.push(
+      lang === 'en'
+        ? {
+            question: `The model reported "${title}" (${severity}${related.length ? `, on ${related.join(', ')}` : ''}), but its evidence does not match the netlist. Please check it against the schematic.`,
+            related,
+            why: `Not listed as a finding because the evidence did not check out: ${reason}`,
+            [UNBACKED]: severity,
+          }
+        : {
+            question: `模型认为「${title}」（${severity}${related.length ? `，涉及 ${related.join('、')}` : ''}），但它给的证据在网表里对不上，请对照原理图确认。`,
+            related,
+            why: `证据核对不上，没有列为发现：${reason}`,
+            [UNBACKED]: severity,
+          },
+    );
+    questioned.push({ fileKey, id: raw.id ?? null, severity, title, reason });
+  }
+  return { kept, questions, questioned };
+}
+
 async function schreviewMerge(args, meta) {
   rejectUnknown(TOOLS[1], args);
   if (!Array.isArray(args.packets)) throw new ToolError('packets must be an array');
@@ -347,9 +407,15 @@ async function schreviewMerge(args, meta) {
   fs.mkdirSync(path.join(runDir, 'ai'), { recursive: true });
   const progressFile = path.join(runDir, 'progress.json');
   const progress = fs.existsSync(progressFile) ? JSON.parse(fs.readFileSync(progressFile, 'utf8')) : {};
+  const model = JSON.parse(fs.readFileSync(path.join(runDir, 'model.json'), 'utf8'));
+  const aiQuestioned = [];
   for (const entry of args.packets) {
     if (entry.status === 'done') {
-      const body = { findings: entry.findings ?? [], open_questions: entry.openQuestions ?? [] };
+      const split = questionUnbacked(entry.fileKey, entry.findings ?? [], model, args.lang === 'en' ? 'en' : 'zh');
+      aiQuestioned.push(...split.questioned);
+      // Ahead of the packet's own questions; the engine also puts them ahead of the rules' (patch 0009).
+      const own = (entry.openQuestions ?? []).map(({ [UNBACKED]: _, ...q }) => q);
+      const body = { findings: split.kept, open_questions: [...split.questions, ...own] };
       fs.writeFileSync(path.join(runDir, 'ai', `findings.ai.${entry.fileKey}.json`), `${JSON.stringify(body, null, 2)}\n`);
     }
     progress[entry.fileKey] = { status: entry.status, at: new Date().toISOString() };
@@ -366,6 +432,7 @@ async function schreviewMerge(args, meta) {
     previousRunId: args.previousRunId,
     aiAccepted: final.findings.filter(f => f.source === 'ai').length,
     aiRejected: final.coverage?.aiRejected ?? [],
+    aiQuestioned,
     packetsReviewed: final.coverage?.packetsReviewed ?? [],
     packetsFailed: final.coverage?.packetsFailed ?? [],
     packetsSkipped: final.coverage?.packetsSkipped ?? [],

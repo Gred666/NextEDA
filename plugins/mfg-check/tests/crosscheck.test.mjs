@@ -492,3 +492,40 @@ test('the red 0603 LED C2286 takes JLCEDA\'s own footprint name, and a wrong siz
   assert.equal(footprintFindings('LED-SMD_L1.0-W0.5-R-RD').length, 1);
   assert.equal(footprintFindings('LED-SMD_L2.0-W1.25-R-RD').length, 1);
 });
+
+test("C2286 is read by its own symbol, where pin 2 is the cathode: a right LED is not called reversed (#373)", () => {
+  const library = JSON.parse(fs.readFileSync(new URL('../../eda-jlceda/tests/fixtures/case1-library.json', import.meta.url), 'utf8')).library;
+  const pins = Object.fromEntries(library.C2286.pins.map(p => [p.pinName, p.pinNumber]));
+  const baseline = JSON.parse(fs.readFileSync(new URL('../lib/polarity-baselines.json', import.meta.url), 'utf8')).parts.C2286;
+  assert.deepEqual([baseline.cathodePin, baseline.anodePin], [pins.K, pins.A]);
+
+  const reversed = swapped => {
+    const fx = makeFixture({ d1SwappedNets: swapped });
+    try {
+      const pack = inspectPack({ gerberZip: fx.zipPath, bomCsv: fx.bomPath, cplCsv: fx.cplPath });
+      const snapshot = structuredClone(fx.snapshot);
+      // D1.1 is on VBUS and D1.2 on GND, or the other way round when swapped.
+      snapshot.parts.D1 = { supplier_part: 'C2286', footprint: 'LED_0603' };
+      snapshot.placements.D1.footprint = 'LED_0603';
+      return crossCheck({ pack, snapshot }).findings.filter(f => f.ruleId === 'MFG-019');
+    } finally {
+      fx.cleanup();
+    }
+  };
+  assert.deepEqual(reversed(false), []);
+  const findings = reversed(true);
+  assert.equal(findings.length > 0, true);
+  // Read off the part, so not said to be assumed.
+  assert.equal(findings.some(f => /assumed/.test(f.observation)), false);
+});
+
+test('a pin assignment nobody read off the part is said to be assumed (#373)', () => {
+  const fx = makeFixture({ d1SwappedNets: true });
+  try {
+    const pack = inspectPack({ gerberZip: fx.zipPath, bomCsv: fx.bomPath, cplCsv: fx.cplPath });
+    const [finding] = crossCheck({ pack, snapshot: fx.snapshot }).findings.filter(f => f.ruleId === 'MFG-019' && f.observation.includes('cathode'));
+    assert.match(finding.observation, /assumed, not read off this part/);
+  } finally {
+    fx.cleanup();
+  }
+});

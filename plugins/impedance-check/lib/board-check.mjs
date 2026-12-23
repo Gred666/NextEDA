@@ -1,6 +1,6 @@
 // Geometric signal-integrity & controlled-impedance board checker (SI-000 through SI-005).
 // Enforces honest unverified degradation whenever required geometry fields are absent.
-import { resolveStackup, solveImpedance } from './solver.mjs';
+import { resolveStackup, solveImpedance, stackupReview } from './solver.mjs';
 import { extractCopperFromGerberZip } from './gerber-copper.mjs';
 
 export const PROVENANCE_NOTICE =
@@ -239,6 +239,7 @@ export function checkBoard({
   gerberZip = null,
   measuredCoupons = null,
   mode = 'fast',
+  today,
 }) {
   if (!constraints || typeof constraints !== 'object' || Array.isArray(constraints)) {
     throw new Error('constraints must be a JSON object');
@@ -815,6 +816,7 @@ export function checkBoard({
     status,
     stackupId: st.id,
     snapshotDate: st.snapshotDate,
+    ...stackupReview(st, today),
     counts,
     findings,
     skippedChecks,
