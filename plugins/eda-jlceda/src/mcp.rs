@@ -314,7 +314,7 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_export_manufacturing",
-                "Export and verify PADS netlist, BOM CSV, pick-and-place CSV, and Gerber/drill ZIP from a host-isolated .eprj3 workcopy. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
+                "Export and verify PADS netlist (design.asc), JLCEDA netlist (board.enet, the input of schreview_run), BOM CSV, pick-and-place CSV, and Gerber/drill ZIP from a host-isolated .eprj3 workcopy. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
                 object!({
                     "type": "object",
                     "required": ["workcopyManifest"],
@@ -371,6 +371,22 @@ impl JlcedaMcpServer {
                 }
                 tool
             },
+            tool_def(
+                "jlceda_object_fingerprints",
+                "For the NextEDA host only (objectFingerprints): fingerprint parts, placements, nets, vias, copper by net and the stackup on a copy of a board the host put in this call's run directory, so evidence expires only when the objects it rests on change. Never opens the project itself.",
+                object!({
+                    "type": "object",
+                    "required": ["projectRoot", "files", "objects"],
+                    "properties": {
+                        "projectRoot": { "type": "string" },
+                        "files": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 1 },
+                        "objects": { "type": "array", "items": { "type": "string" }, "maxItems": 256 }
+                    },
+                    "additionalProperties": false
+                }),
+                true,
+                false,
+            ),
             tool_def(
                 "jlceda_diff_snapshots",
                 "Compute deterministic semantic structural diff (parts, placements, schematic/PCB nets, vias) between two native JLCEDA readback snapshots.",
@@ -523,6 +539,81 @@ impl JlcedaMcpServer {
                     "revision": obs.revision(),
                     "snapshot": obs.raw(),
                 }))
+            }
+            "jlceda_object_fingerprints" => {
+                reject_unknown_keys(&args, &["projectRoot", "files", "objects"])?;
+                let request: nexteda_plugin_sdk::ObjectFingerprintRequest =
+                    serde_json::from_value(args).context("invalid fingerprint request")?;
+                let [file] = request.files.as_slice() else {
+                    bail!("\"files\" must name exactly one board");
+                };
+                ensure!(
+                    request.objects.len() <= 256,
+                    "at most 256 objects in one request"
+                );
+                let run = crate::output::host_run_dir_with_copy(run_dir.as_ref())?;
+                // The tool is listed to every client, so projectRoot may come from a model. Refuse a
+                // network share (or a relative root) before touching the file system: even looking
+                // up a `\\server\share` path makes Windows connect to that server.
+                ensure!(
+                    local_absolute(Path::new(&request.project_root)),
+                    "projectRoot must be an absolute path on a local drive: {:?}",
+                    request.project_root
+                );
+                // Checked here, before the path exists: a Windows verbatim root (`\\?\C:\...`)
+                // takes `/` literally, so `..` written with `/` would slip past a later check.
+                let mut manifest = PathBuf::from(&request.project_root);
+                for segment in file.split(['/', '\\']) {
+                    ensure!(
+                        !segment.is_empty()
+                            && segment != "."
+                            && segment != ".."
+                            && !segment.contains(':'),
+                        "\"files\" must be a plain relative path inside projectRoot: {file:?}"
+                    );
+                    manifest.push(segment);
+                }
+                let mut cli = lend(exe, drift, warm, keep, closing)?;
+                let project = cli.open_run_copy(&manifest, &run, None)?;
+                use crate::fingerprint::{
+                    Board, Reads, needs_geometry, needs_properties, needs_stackup,
+                };
+                let keys = &request.objects;
+                let checks = if needs_stackup(keys) {
+                    Some(cli.check_design(&project)?)
+                } else {
+                    None
+                };
+                let stack = checks.as_ref().map(|c| &c["stack"]);
+                let response = if needs_geometry(keys) {
+                    cli.require(&[Capability::BoardGeometry])?;
+                    let details = if needs_properties(keys) {
+                        Some(cli.inspect(&project)?["details"].take())
+                    } else {
+                        None
+                    };
+                    let (obs, geometry) = cli.observe_geometry(&project)?;
+                    let board = Board {
+                        snapshot: geometry.snapshot(),
+                        pcb: &geometry.pcb,
+                        details: details.as_ref(),
+                    };
+                    let reads = Reads {
+                        snapshot: obs.raw(),
+                        board: Some(board),
+                        stack,
+                    };
+                    crate::fingerprint::fingerprint(reads, keys)
+                } else {
+                    let obs = cli.observe(&project)?;
+                    let reads = Reads {
+                        snapshot: obs.raw(),
+                        board: None,
+                        stack,
+                    };
+                    crate::fingerprint::fingerprint(reads, keys)
+                };
+                Ok(serde_json::to_value(response)?)
             }
             "jlceda_check_design" => {
                 reject_unknown_keys(&args, &["workcopyManifest", "board"])?;
@@ -727,7 +818,7 @@ impl JlcedaMcpServer {
                     "compatibility": compatibility_summary(cli.compatibility()),
                     "board": project.board(),
                     "outputDir": out.show(&crate::project::cli_path(&exported_dir)?)?,
-                    "files": ["design.asc", "bom.csv", "positions.csv", "gerber.zip"],
+                    "files": crate::export::EXPORT_FILES,
                 });
                 if out.in_run_dir() {
                     payload["pathsRelativeToRunDir"] = json!(true);
@@ -1194,4 +1285,18 @@ fn optional_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>> {
         Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.as_str())),
         Some(_) => bail!("optional parameter {key:?} must be a non-empty string"),
     }
+}
+
+/// An absolute path on this machine's own drives: no network share or device namespace, and no
+/// `.` or `..` components.
+fn local_absolute(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    path.is_absolute()
+        && path.components().all(|c| match c {
+            Component::Prefix(prefix) => {
+                matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+            }
+            Component::CurDir | Component::ParentDir => false,
+            Component::RootDir | Component::Normal(_) => true,
+        })
 }

@@ -84,6 +84,27 @@ impl Output {
     }
 }
 
+/// The run directory of a call the host filled first (an `objectFingerprints` copy): the same
+/// checks as [`host_run_dir`] except that it is not empty.
+pub(crate) fn host_run_dir_with_copy(run_dir: Option<&Value>) -> Result<PathBuf> {
+    let raw = run_dir
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .context("this tool needs the host's run directory (_meta \"io.nexteda/runDir\")")?;
+    let path = Path::new(raw);
+    ensure!(
+        path.is_absolute(),
+        "host run directory must be absolute: {raw}"
+    );
+    let meta = fs::symlink_metadata(path)
+        .with_context(|| format!("host run directory not found: {raw}"))?;
+    ensure!(
+        meta.is_dir(),
+        "host run directory is not a plain directory: {raw}"
+    );
+    Ok(path.canonicalize()?)
+}
+
 /// The host makes a fresh empty directory for each call; anything else is not one of its run
 /// directories, so nothing is written into it.
 fn host_run_dir(value: &Value) -> Result<PathBuf> {
