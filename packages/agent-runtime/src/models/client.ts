@@ -214,8 +214,14 @@ export class OfficialSdkTransport implements ModelTransport {
     const wireApi: WireApi =
       input.target.wireApi ?? preset?.wireApi ?? inferDefaultWireApi(input.target.provider);
     const baseUrl = input.target.baseUrl ?? preset?.baseUrl;
-    const headers = { ...preset?.headers, ...input.target.headers };
     const compat = { ...preset?.compat, ...input.target.compat };
+    const headers: Record<string, string> = {
+      ...preset?.headers,
+      ...input.target.headers,
+      ...(compat.sessionHeader && input.target.promptCacheKey
+        ? { [compat.sessionHeader]: input.target.promptCacheKey }
+        : {}),
+    };
     const keys = preset
       ? this.registry.resolveApiKeys(preset, input.target.apiKey, this.env)
       : input.target.apiKey
@@ -224,7 +230,12 @@ export class OfficialSdkTransport implements ModelTransport {
     const apiKey = keys[0];
 
     if (!apiKey) {
-      throw new Error(`Missing API key for provider "${input.target.provider}".`);
+      // `orcarouter` was the local OrcaRouter Lite before it became the cloud API (#238).
+      const moved =
+        input.target.provider === "orcarouter"
+          ? ' OrcaRouter Lite on this machine is now the "orcarouter-local" preset.'
+          : "";
+      throw new Error(`Missing API key for provider "${input.target.provider}".${moved}`);
     }
 
     const headerKeys = Object.keys(headers).sort();
@@ -577,6 +588,8 @@ const OPTIONAL_CHAT_FIELDS = [
   "prompt_cache_key",
   "session_id",
   "parallel_tool_calls",
+  // OpenRouter's automatic cache mark for Anthropic models, at the top level of the request.
+  "cache_control",
 ];
 
 /**
@@ -617,7 +630,7 @@ export function withoutOptionalChatFields(
       return rec;
     };
     out.messages = strip(out.messages);
-    if (marks) dropped.push("cache_control");
+    if (marks && !dropped.includes("cache_control")) dropped.push("cache_control");
   }
   return { payload: out, dropped };
 }

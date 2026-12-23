@@ -53,6 +53,11 @@ export type AgentEvent =
   | { type: "pinned_contract_updated"; role: string; fingerprint: string; files: string[] }
   | { type: "doom_loop_tripped"; role: string; toolName: string; repeats: number; reason: string }
   | { type: "turn_aborted"; role: string; step: number }
+  /**
+   * The lead runs on a model that picks a different upstream provider per request (`orcarouter/auto`): every
+   * switch starts the prompt cache over. Said once per agent (#238).
+   */
+  | { type: "route_warning"; role: string; provider: string; model: string; reason: string }
   | {
       type: "phase_handoff";
       role: string;
@@ -194,6 +199,7 @@ export class LeadEngineerAgent {
   private readonly maxStepsPerTurn: number;
   private readonly maxSubagentDepth: number;
   private readonly maxConcurrentSubagents: number;
+  private routeWarned = false;
   private readonly doomLoopThreshold: number;
   private readonly sessionStore?: JsonlSessionStore;
   private readonly toolOutput?: ToolOutputGate;
@@ -425,6 +431,17 @@ export class LeadEngineerAgent {
         provider: plannedTarget.provider,
         model: plannedTarget.model,
       });
+      if (!this.routeWarned && switchesProviderPerRequest(plannedTarget.model)) {
+        this.routeWarned = true;
+        this.onEvent?.({
+          type: "route_warning",
+          role: this.profile.name,
+          provider: plannedTarget.provider,
+          model: plannedTarget.model,
+          reason:
+            "This model picks an upstream provider per request, so a long conversation keeps losing its prompt cache. Give the lead a fixed model; keep the auto router for one-off subagents.",
+        });
+      }
 
       const imagesWithheld = (info: ImagesWithheld) =>
         this.onEvent?.({ type: "images_withheld", role: this.profile.name, ...info });
@@ -748,7 +765,8 @@ export class LeadEngineerAgent {
             : {}),
           promptCacheKey: this.cacheKeyFor(profile.name),
         }
-      : this.target;
+      : // Its own session key, as on the routed path: a gateway keeps it on one provider, OpenAI caches its prefix.
+        { ...this.target, promptCacheKey: this.cacheKeyFor(profile.name) };
 
     const reply = await runSubAgent({
       profile,
@@ -1466,6 +1484,11 @@ function withContextWindow(
   if (options.contextWindowTokens !== undefined || !router) return options;
   const window = router.contextWindowFor(role, explicitModel);
   return window === undefined ? options : { ...options, contextWindowTokens: window };
+}
+
+/** A virtual router that picks an upstream provider per request (OrcaRouter's `orcarouter/auto`). */
+export function switchesProviderPerRequest(model: string): boolean {
+  return model === "orcarouter/auto";
 }
 
 /**

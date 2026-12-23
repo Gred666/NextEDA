@@ -46,6 +46,25 @@ export interface ChatCompletionsCompat {
    * Sent unless the target's `promptCache` is `false`; a `promptCacheTtl` of `1h` adds `ttl: "1h"`.
    */
   autoPromptCacheModels?: string[];
+  /**
+   * Top-level request field that carries the session's stable key (the target's `promptCacheKey`), so a
+   * gateway keeps a conversation on one upstream provider and its prompt cache (#238). OpenRouter:
+   * `session_id`, at most 256 characters; without it, it hashes the first messages, which folding changes.
+   */
+  sessionField?: "session_id";
+  /**
+   * Request header that carries the same key (#238). Magpie: `X-Magpie-Session`, which its reference names as
+   * the session header it groups requests by; it keeps a conversation on one account by itself as well.
+   */
+  sessionHeader?: string;
+  /**
+   * Model-name prefixes that take an explicit `cache_control` mark through this gateway (#238), unless the
+   * target's `promptCache` is `false`: `root` puts `{ type: "ephemeral" }` at the top of the request
+   * (OpenRouter's automatic mode for Anthropic models; `promptCacheTtl` `1h` adds `ttl: "1h"`); `lastMessage`
+   * marks the last block of the last user, tool or system message (Gemini and Qwen, which take a mark in a
+   * content block).
+   */
+  cacheControlModels?: { root?: string[]; lastMessage?: string[] };
 }
 
 export interface ProviderConfig {
