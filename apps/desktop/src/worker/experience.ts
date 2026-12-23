@@ -23,6 +23,12 @@ const DETAILS: [string, string][] = [
   ["temperature", "温度"],
 ];
 
+/** 宿主记的是真假（`pinoutChecked`、`footprintChecked`） */
+const CHECKED: [string, string][] = [
+  ["pinoutChecked", "引脚定义"],
+  ["footprintChecked", "封装尺寸"],
+];
+
 function record(mpn: string, raw: Json): ExperienceRecord {
   const at = typeof raw.recordedAtMs === "number" ? raw.recordedAtMs : undefined;
   return {
@@ -30,10 +36,16 @@ function record(mpn: string, raw: Json): ExperienceRecord {
     level: str(raw.level) ?? "",
     conditions: str(raw.conditions) ?? "",
     ...(at !== undefined ? { at } : {}),
-    details: DETAILS.flatMap(([key, label]) => {
-      const value = str(raw[key]);
-      return value ? [{ label, value }] : [];
-    }),
+    details: [
+      // 「手册核对过」这一级靠这两项说清核对了什么
+      ...CHECKED.flatMap(([key, label]) =>
+        typeof raw[key] === "boolean" ? [{ label, value: raw[key] ? "核对过" : "没核对" }] : [],
+      ),
+      ...DETAILS.flatMap(([key, label]) => {
+        const value = str(raw[key]);
+        return value ? [{ label, value }] : [];
+      }),
+    ],
   };
 }
 
@@ -41,8 +53,22 @@ export async function lookupExperience(
   host: Pick<HostMcpGateway, "callTool">,
   { lcsc, model }: PartQuery,
 ): Promise<ExperienceAnswer> {
-  const query = lcsc ?? model;
-  if (!query) return { error: "没有料号也没有型号，查不了" };
+  if (!lcsc && !model) return { error: "没有料号也没有型号，查不了" };
+  // 先按料号查；库里那颗料可能是按型号记的、没记料号，按料号搜不到，再按型号查一次
+  const queries = [lcsc, model].filter((q): q is string => q !== undefined);
+  let answer: ExperienceAnswer = { records: [] };
+  for (const query of queries) {
+    answer = await search(host, query, { lcsc, model });
+    if (answer.error !== undefined || answer.records.length > 0) return answer;
+  }
+  return answer;
+}
+
+async function search(
+  host: Pick<HostMcpGateway, "callTool">,
+  query: string,
+  { lcsc, model }: PartQuery,
+): Promise<ExperienceAnswer> {
   try {
     const result = await host.callTool(EXPERIENCE_TOOL, { query, limit: 50 });
     if (result.isError) return { error: result.text.trim() || "没有说明原因" };

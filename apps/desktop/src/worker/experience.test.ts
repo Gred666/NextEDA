@@ -55,4 +55,32 @@ describe("按料号查经验库", () => {
     expect((await lookupExperience(host("not json"), { lcsc: "C9" })).error).toBeTruthy();
     expect((await lookupExperience(host(library), {})).error).toContain("查不了");
   });
+
+  it("按料号搜不到、库里那颗是按型号记的：再按型号查一次", async () => {
+    const calls: string[] = [];
+    const byQuery = {
+      callTool: async (_: string, args: Record<string, unknown>) => {
+        calls.push(String(args.query));
+        const parts =
+          args.query === "C77" ? [] : [part("TPS5430", [], [{ level: "datasheet_checked", conditions: "" }])];
+        return { isError: false, text: JSON.stringify({ parts }) };
+      },
+    };
+    const found = await lookupExperience(byQuery, { lcsc: "C77", model: "TPS5430" });
+    expect(found.records?.map((r) => r.mpn)).toEqual(["TPS5430"]);
+    expect(calls).toEqual(["C77", "TPS5430"]);
+  });
+
+  it("引脚、封装核对过没有也写出来", async () => {
+    const checked = part(
+      "AMS1117-3.3",
+      ["C6186"],
+      [{ level: "datasheet_checked", conditions: "", pinoutChecked: true, footprintChecked: false }],
+    );
+    const found = await lookupExperience(host({ parts: [checked] }), { lcsc: "C6186" });
+    expect(found.records?.[0]?.details).toEqual([
+      { label: "引脚定义", value: "核对过" },
+      { label: "封装尺寸", value: "没核对" },
+    ]);
+  });
 });
