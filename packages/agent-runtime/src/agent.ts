@@ -17,6 +17,7 @@ import type {
   ImageBlock,
   ImagesWithheld,
   NeutralMessage,
+  OptionalFieldsDropped,
   StreamDelta,
   TextBlock,
   TokenUsage,
@@ -47,6 +48,8 @@ export type AgentEvent =
   | { type: "tool_blocked"; role: string; name: string; category?: SideEffectCategory; reason: string }
   | { type: "tool_output_spilled"; role: string; name: string; id: string; bytes: number }
   | { type: "images_withheld"; role: string; provider: string; model: string; count: number }
+  /** A gateway refused optional request fields; the request went through without them, as later ones will (#238). */
+  | { type: "optional_fields_dropped"; role: string; provider: string; model: string; fields: string[] }
   | { type: "pinned_contract_updated"; role: string; fingerprint: string; files: string[] }
   | { type: "doom_loop_tripped"; role: string; toolName: string; repeats: number; reason: string }
   | { type: "turn_aborted"; role: string; step: number }
@@ -417,6 +420,8 @@ export class LeadEngineerAgent {
 
       const imagesWithheld = (info: ImagesWithheld) =>
         this.onEvent?.({ type: "images_withheld", role: this.profile.name, ...info });
+      const fieldsDropped = (info: OptionalFieldsDropped) =>
+        this.onEvent?.({ type: "optional_fields_dropped", role: this.profile.name, ...info });
       let assistant: AssistantMessage;
       try {
         assistant = this.router
@@ -430,6 +435,7 @@ export class LeadEngineerAgent {
               ...(signal ? { signal } : {}),
               ...(deltaHandler ? { onDelta: deltaHandler } : {}),
               onImagesWithheld: imagesWithheld,
+              onOptionalFieldsDropped: fieldsDropped,
             })
           : await this.transport.complete({
               target: this.requestTarget(),
@@ -439,6 +445,7 @@ export class LeadEngineerAgent {
               ...(signal ? { signal } : {}),
               ...(deltaHandler ? { onDelta: deltaHandler } : {}),
               onImagesWithheld: imagesWithheld,
+              onOptionalFieldsDropped: fieldsDropped,
             });
       } catch (err) {
         // Too long for the model: lower its window and try this step once more, folded to fit (#238)
@@ -889,6 +896,8 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
 
     const imagesWithheld = (info: ImagesWithheld) =>
       options.onEvent?.({ type: "images_withheld", role: options.profile.name, ...info });
+    const fieldsDropped = (info: OptionalFieldsDropped) =>
+      options.onEvent?.({ type: "optional_fields_dropped", role: options.profile.name, ...info });
     let reply: AssistantMessage;
     try {
       reply = options.router
@@ -901,6 +910,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
             baseTarget: options.target,
             ...(options.signal ? { signal: options.signal } : {}),
             onImagesWithheld: imagesWithheld,
+            onOptionalFieldsDropped: fieldsDropped,
           })
         : await options.transport.complete({
             target: options.target,
@@ -909,6 +919,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
             history: [...history],
             ...(options.signal ? { signal: options.signal } : {}),
             onImagesWithheld: imagesWithheld,
+            onOptionalFieldsDropped: fieldsDropped,
           });
     } catch (err) {
       // Too long for the model: lower its window and try this step once more, folded to fit (#238)
