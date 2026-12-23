@@ -1,103 +1,29 @@
 {
   "role": "温湿度传感器（需求指定 SHT40）",
   "critical": true,
-  "part": {
-    "lcsc": "C2909890",
-    "manufacturer": "Sensirion",
-    "mpn": "SHT40-AD1B-R2",
-    "package": "DFN-4"
-  },
+  "part": {"lcsc": "C2909890", "manufacturer": "Sensirion", "mpn": "SHT40-AD1B-R2", "package": "DFN-4"},
   "datasheet": "a727a4868bc9366717c59ed42f81778122ba838e7f76984cb9e1f9ac2a742561",
   "reason": "需求点名要 SHT40。",
   "candidates": [],
   "inputs": {
-    "vdd_min": {
-      "value": 1.08,
-      "unit": "V",
-      "source": "datasheet",
-      "kind": "min",
-      "page": 7,
-      "quote": "Supply voltage",
-      "note": "表 3"
-    },
-    "vdd_max": {
-      "value": 3.6,
-      "unit": "V",
-      "source": "datasheet",
-      "kind": "max",
-      "page": 7,
-      "quote": "Supply voltage",
-      "note": "表 3"
-    },
-    "rp_min": {
-      "value": 390,
-      "unit": "Ω",
-      "source": "datasheet",
-      "kind": "min",
-      "page": 7,
-      "quote": "≥ 1.62 V 390",
-      "note": "VDD ≥ 1.62 V 时上拉电阻下限"
-    },
-    "rp": {
-      "value": 4.7,
-      "unit": "kΩ",
-      "source": "design",
-      "note": "原理图 R7、R8（C23162）"
-    },
-    "rail_min": {
-      "value": 3.234,
-      "unit": "V",
-      "source": "assumption",
-      "note": "AMS1117-3.3 输出按 3.3 V ±2% 假设，手册的输出电压行本次没读到"
-    },
-    "rail_max": {
-      "value": 3.366,
-      "unit": "V",
-      "source": "assumption",
-      "note": "AMS1117-3.3 输出按 3.3 V ±2% 假设，手册的输出电压行本次没读到"
-    }
+    "vdd_min": {"value": 1.08, "unit": "V", "source": "datasheet", "kind": "min", "page": 7, "quote": "Supply voltage", "note": "表 3"},
+    "vdd_max": {"value": 3.6, "unit": "V", "source": "datasheet", "kind": "max", "page": 7, "quote": "Supply voltage", "note": "表 3"},
+    "rp_min": {"value": 390, "unit": "Ω", "source": "datasheet", "kind": "min", "page": 7, "quote": "≥ 1.62 V 390", "note": "VDD ≥ 1.62 V 时上拉电阻下限"},
+    "rp": {"value": 4.7, "unit": "kΩ", "source": "design", "note": "原理图 R7、R8（C23162）"},
+    "vo_tab_min": {"value": 3.201, "unit": "V", "source": "datasheet", "kind": "min", "page": 2, "quote": "3.201 3.300 3.399", "note": "AMS1117-3.3，VIN = 4.8 V、IOUT = 0，全温度（粗体行）", "datasheet": "189a2651878a87d590b768eaa9b44217a3fdf460352ce6ecaff127221282a3f0"},
+    "vo_tab_max": {"value": 3.399, "unit": "V", "source": "datasheet", "kind": "max", "page": 2, "quote": "3.201 3.300 3.399", "note": "同上", "datasheet": "189a2651878a87d590b768eaa9b44217a3fdf460352ce6ecaff127221282a3f0"},
+    "load_reg": {"value": 25, "unit": "mV", "source": "datasheet", "kind": "max", "page": 3, "quote": "7 25 mV", "note": "AMS1117-3.3 负载调整率，0–0.8 A，全温度", "datasheet": "189a2651878a87d590b768eaa9b44217a3fdf460352ce6ecaff127221282a3f0"},
+    "line_reg": {"value": 10, "unit": "mV", "source": "datasheet", "kind": "max", "page": 2, "quote": "1.0 10 mV", "note": "AMS1117-3.3 线性调整率，全温度", "datasheet": "189a2651878a87d590b768eaa9b44217a3fdf460352ce6ecaff127221282a3f0"}
   },
   "checks": [
-    {
-      "name": "供电不低于下限",
-      "expr": "rail_min",
-      "atLeast": "vdd_min"
-    },
-    {
-      "name": "供电不高于上限",
-      "expr": "rail_max",
-      "atMost": "vdd_max"
-    },
-    {
-      "name": "I²C 上拉不小于下限",
-      "expr": "rp",
-      "atLeast": "rp_min"
-    }
+    {"name": "供电不低于下限", "expr": "(vo_tab_min - load_reg - line_reg)", "atLeast": "vdd_min"},
+    {"name": "供电不高于上限", "expr": "(vo_tab_max + load_reg + line_reg)", "atMost": "vdd_max"},
+    {"name": "I²C 上拉不小于下限", "expr": "rp", "atLeast": "rp_min"}
   ],
   "pins": [
-    {
-      "number": "1",
-      "name": "SDA",
-      "page": 13,
-      "quote": "1 SDA"
-    },
-    {
-      "number": "2",
-      "name": "SCL",
-      "page": 13,
-      "quote": "2 SCL"
-    },
-    {
-      "number": "3",
-      "name": "VDD",
-      "page": 13,
-      "quote": "3 VDD"
-    },
-    {
-      "number": "4",
-      "name": "VSS",
-      "page": 13,
-      "quote": "4 VSS"
-    }
+    {"number": "1", "name": "SDA", "page": 13, "quote": "1 SDA"},
+    {"number": "2", "name": "SCL", "page": 13, "quote": "2 SCL"},
+    {"number": "3", "name": "VDD", "page": 13, "quote": "3 VDD"},
+    {"number": "4", "name": "VSS", "page": 13, "quote": "4 VSS"}
   ]
 }

@@ -7,7 +7,7 @@ import { DATASHEETS, locate } from '../lib/datasheet.mjs';
 import { sha256File } from '../lib/host.mjs';
 
 const PLUGIN = 'nexteda.datasheet-extract';
-export const RECORDS = ['ams1117', 'esp32c3', 'sht4x', 'tpd4e05u06'];
+export const RECORDS = ['ams1117', 'esp32c3', 'sht4x', 'tpd4e05u06', 'usbc'];
 /** Gates known to fail, with why the board still carries the part. Anything else failing fails the case. */
 export const KNOWN_FAILURES = {
   tpd4e05u06: { supply: 'C125795 缺货；用户 2026-12-23 决定先不打样，下单前必须换料' },
@@ -22,7 +22,10 @@ export const libraryReadback = library =>
 export function judgeReport(key, report) {
   const gates = [...report.gates, report.comparison];
   const known = KNOWN_FAILURES[key] ?? {};
-  const actual = gates.map(g => `${GATES[g.gate]}${STATUS[g.status]}`).join('，');
+  // A what-if that comes up short is the first thing to read, not a line buried in the evidence file.
+  const short = (report.margins ?? []).filter(m => m.advisory && m.margin < 0);
+  const actual = gates.map(g => `${GATES[g.gate]}${STATUS[g.status]}`).join('，')
+    + (short.length ? `。注意，按假设条件算不够：${short.map(m => `${m.name}：${m.formula}`).join('；')}` : '');
   const why = g => `${GATES[g.gate]}：${g.reasons.join('、')}`;
   const unexpected = gates.filter(g => g.status === 'fail' && !known[g.gate]);
   if (unexpected.length) return { status: 'fail', actual: `${actual}。${unexpected.map(why).join('；')}` };

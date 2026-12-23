@@ -10,8 +10,14 @@ const report = (...gates) => ({ gates, comparison: gate('comparison', 'pass') })
 
 test('the records name the parts of the selection table and their locked datasheets', () => {
   const table = read('./fixtures/selection.json').parts;
-  assert.deepEqual(RECORDS.toSorted(), table.map(p => p.key).toSorted());
+  // A part outside the table has no locked datasheet yet, so its record may not cite one.
+  for (const key of RECORDS.filter(k => !table.some(p => p.key === k))) {
+    const record = read(`./fixtures/selections/${key}.json`);
+    assert.equal(record.datasheet, undefined, key);
+    assert.deepEqual([record.inputs, record.checks, record.pins], [{}, [], []], key);
+  }
   for (const { key, lcsc } of table) {
+    assert.ok(RECORDS.includes(key), `${key} has no record`);
     const record = read(`./fixtures/selections/${key}.json`);
     assert.equal(record.part.lcsc, lcsc);
     assert.equal(record.datasheet, DATASHEETS[key].sha256);
@@ -33,4 +39,15 @@ test('a failing gate fails the case unless it is a known gap, and a known gap ne
   assert.equal(judgeReport('tpd4e05u06', report(gate('fit', 'fail', ['脚错']))).status, 'fail');
   assert.equal(judgeReport('sht4x', report(gate('fit', 'pass'))).status, 'pass');
   assert.equal(judgeReport('sht4x', report(gate('fit', 'unverified', ['没读回']))).status, 'unverified');
+});
+
+test('a what-if that comes up short is named in the result line', () => {
+  const margin = (name, value, advisory) => ({ name, margin: value, advisory, formula: `${name} 算式` });
+  const out = judgeReport('ams1117', {
+    ...report(gate('worstCase', 'unverified', ['缺输入'])),
+    margins: [margin('热态', -0.05, true), margin('常温', 0.03, true), margin('压差', -0.1)],
+  });
+  assert.equal(out.status, 'unverified');
+  assert.match(out.actual, /按假设条件算不够：热态：热态 算式$/m);
+  assert.doesNotMatch(out.actual.split('按假设条件算不够')[1], /常温|压差/);
 });

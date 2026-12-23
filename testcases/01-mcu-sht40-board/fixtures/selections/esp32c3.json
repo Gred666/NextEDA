@@ -1,173 +1,41 @@
 {
   "role": "主控模组（需求指定 ESP32-C3 模组）",
   "critical": true,
-  "part": {
-    "lcsc": "C2934560",
-    "manufacturer": "乐鑫",
-    "mpn": "ESP32-C3-WROOM-02-N4",
-    "package": "SMD 模组"
-  },
+  "part": {"lcsc": "C2934560", "manufacturer": "乐鑫", "mpn": "ESP32-C3-WROOM-02-N4", "package": "SMD 模组"},
   "datasheet": "fee0ba1d38689fa94d3278dc60d353b22b82bf54c0bdcddc655a2b028f188017",
   "reason": "需求点名要 ESP32-C3 模组，沿用本仓库的参考器件。",
   "candidates": [],
   "inputs": {
-    "vdd_min": {
-      "value": 3.0,
-      "unit": "V",
-      "source": "datasheet",
-      "kind": "min",
-      "page": 21,
-      "quote": "电源管脚电压 3.0 3.3",
-      "note": "表 6-2 建议工作条件"
-    },
-    "vdd_max": {
-      "value": 3.6,
-      "unit": "V",
-      "source": "datasheet",
-      "kind": "max",
-      "page": 21,
-      "quote": "电源管脚电压 3.0 3.3",
-      "note": "表 6-2 建议工作条件"
-    },
-    "rail_min": {
-      "value": 3.234,
-      "unit": "V",
-      "source": "assumption",
-      "note": "AMS1117-3.3 输出按 3.3 V ±2% 假设，手册的输出电压行本次没读到"
-    },
-    "rail_max": {
-      "value": 3.366,
-      "unit": "V",
-      "source": "assumption",
-      "note": "AMS1117-3.3 输出按 3.3 V ±2% 假设，手册的输出电压行本次没读到"
-    }
+    "vdd_min": {"value": 3.0, "unit": "V", "source": "datasheet", "kind": "min", "page": 21, "quote": "电源管脚电压 3.0 3.3", "note": "表 6-2 建议工作条件"},
+    "vdd_max": {"value": 3.6, "unit": "V", "source": "datasheet", "kind": "max", "page": 21, "quote": "电源管脚电压 3.0 3.3", "note": "表 6-2 建议工作条件"},
+    "vo_tab_min": {"value": 3.201, "unit": "V", "source": "datasheet", "kind": "min", "page": 2, "quote": "3.201 3.300 3.399", "note": "AMS1117-3.3，VIN = 4.8 V、IOUT = 0，全温度（粗体行）", "datasheet": "189a2651878a87d590b768eaa9b44217a3fdf460352ce6ecaff127221282a3f0"},
+    "vo_tab_max": {"value": 3.399, "unit": "V", "source": "datasheet", "kind": "max", "page": 2, "quote": "3.201 3.300 3.399", "note": "同上", "datasheet": "189a2651878a87d590b768eaa9b44217a3fdf460352ce6ecaff127221282a3f0"},
+    "load_reg": {"value": 25, "unit": "mV", "source": "datasheet", "kind": "max", "page": 3, "quote": "7 25 mV", "note": "AMS1117-3.3 负载调整率，0–0.8 A，全温度", "datasheet": "189a2651878a87d590b768eaa9b44217a3fdf460352ce6ecaff127221282a3f0"},
+    "line_reg": {"value": 10, "unit": "mV", "source": "datasheet", "kind": "max", "page": 2, "quote": "1.0 10 mV", "note": "AMS1117-3.3 线性调整率，全温度", "datasheet": "189a2651878a87d590b768eaa9b44217a3fdf460352ce6ecaff127221282a3f0"}
   },
   "checks": [
-    {
-      "name": "供电不低于下限",
-      "expr": "rail_min",
-      "atLeast": "vdd_min"
-    },
-    {
-      "name": "供电不高于上限",
-      "expr": "rail_max",
-      "atMost": "vdd_max"
-    }
+    {"name": "供电不低于下限", "expr": "(vo_tab_min - load_reg - line_reg)", "atLeast": "vdd_min"},
+    {"name": "供电不高于上限", "expr": "(vo_tab_max + load_reg + line_reg)", "atMost": "vdd_max"}
   ],
   "pins": [
-    {
-      "number": "1",
-      "name": "3V3",
-      "page": 10,
-      "quote": "3V3 1 P"
-    },
-    {
-      "number": "2",
-      "name": "EN",
-      "page": 11,
-      "quote": "EN 2 I"
-    },
-    {
-      "number": "3",
-      "name": "IO4",
-      "page": 11,
-      "quote": "IO4 3 I/O/T"
-    },
-    {
-      "number": "4",
-      "name": "IO5",
-      "page": 11,
-      "quote": "IO5 4 I/O/T"
-    },
-    {
-      "number": "5",
-      "name": "IO6",
-      "page": 11,
-      "quote": "IO6 5 I/O/T"
-    },
-    {
-      "number": "6",
-      "name": "IO7",
-      "page": 11,
-      "quote": "IO7 6 I/O/T"
-    },
-    {
-      "number": "7",
-      "name": "IO8",
-      "page": 11,
-      "quote": "IO8 7 I/O/T"
-    },
-    {
-      "number": "8",
-      "name": "IO9",
-      "page": 11,
-      "quote": "IO9 8 I/O/T"
-    },
-    {
-      "number": "9",
-      "name": "GND",
-      "page": 11,
-      "quote": "GND 9,19 P"
-    },
-    {
-      "number": "10",
-      "name": "IO10",
-      "page": 11,
-      "quote": "IO10 10 I/O/T"
-    },
-    {
-      "number": "11",
-      "name": "RXD",
-      "page": 11,
-      "quote": "RXD 11 I/O/T"
-    },
-    {
-      "number": "12",
-      "name": "TXD",
-      "page": 11,
-      "quote": "TXD 12 I/O/T"
-    },
-    {
-      "number": "13",
-      "name": "IO18",
-      "page": 11,
-      "quote": "IO18 13 I/O/T"
-    },
-    {
-      "number": "14",
-      "name": "IO19",
-      "page": 11,
-      "quote": "IO19 14 I/O/T"
-    },
-    {
-      "number": "15",
-      "name": "IO3",
-      "page": 11,
-      "quote": "IO3 15 I/O/T"
-    },
-    {
-      "number": "16",
-      "name": "IO2",
-      "page": 11,
-      "quote": "IO2 16 I/O/T"
-    },
-    {
-      "number": "17",
-      "name": "IO1",
-      "page": 11,
-      "quote": "IO1 17 I/O/T"
-    },
-    {
-      "number": "18",
-      "name": "IO0",
-      "page": 11,
-      "quote": "IO0 18 I/O/T"
-    },
-    {
-      "number": "19",
-      "name": "GND",
-      "page": 11,
-      "quote": "GND 9,19 P"
-    }
+    {"number": "1", "name": "3V3", "page": 10, "quote": "3V3 1 P"},
+    {"number": "2", "name": "EN", "page": 11, "quote": "EN 2 I"},
+    {"number": "3", "name": "IO4", "page": 11, "quote": "IO4 3 I/O/T"},
+    {"number": "4", "name": "IO5", "page": 11, "quote": "IO5 4 I/O/T"},
+    {"number": "5", "name": "IO6", "page": 11, "quote": "IO6 5 I/O/T"},
+    {"number": "6", "name": "IO7", "page": 11, "quote": "IO7 6 I/O/T"},
+    {"number": "7", "name": "IO8", "page": 11, "quote": "IO8 7 I/O/T"},
+    {"number": "8", "name": "IO9", "page": 11, "quote": "IO9 8 I/O/T"},
+    {"number": "9", "name": "GND", "page": 11, "quote": "GND 9,19 P"},
+    {"number": "10", "name": "IO10", "page": 11, "quote": "IO10 10 I/O/T"},
+    {"number": "11", "name": "RXD", "page": 11, "quote": "RXD 11 I/O/T"},
+    {"number": "12", "name": "TXD", "page": 11, "quote": "TXD 12 I/O/T"},
+    {"number": "13", "name": "IO18", "page": 11, "quote": "IO18 13 I/O/T"},
+    {"number": "14", "name": "IO19", "page": 11, "quote": "IO19 14 I/O/T"},
+    {"number": "15", "name": "IO3", "page": 11, "quote": "IO3 15 I/O/T"},
+    {"number": "16", "name": "IO2", "page": 11, "quote": "IO2 16 I/O/T"},
+    {"number": "17", "name": "IO1", "page": 11, "quote": "IO1 17 I/O/T"},
+    {"number": "18", "name": "IO0", "page": 11, "quote": "IO0 18 I/O/T"},
+    {"number": "19", "name": "GND", "page": 11, "quote": "GND 9,19 P"}
   ]
 }
