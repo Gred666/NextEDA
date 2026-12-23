@@ -159,6 +159,9 @@ export function App() {
               figure={chat.state.figure}
               board={chat.state.board}
               facts={chat.state.facts}
+              experience={chat.state.experience}
+              onLookup={chat.lookupPart}
+              offline={chat.state.worker.phase !== "ready"}
               hasProject={project.dir !== null}
               actions={actions}
             />

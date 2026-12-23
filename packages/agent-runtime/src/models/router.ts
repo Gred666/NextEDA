@@ -195,6 +195,7 @@ export class ModelRouter implements ModelTransport {
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.onDelta ? { onDelta: input.onDelta } : {}),
       ...(input.onImagesWithheld ? { onImagesWithheld: input.onImagesWithheld } : {}),
+      ...(input.onOptionalFieldsDropped ? { onOptionalFieldsDropped: input.onOptionalFieldsDropped } : {}),
       target: {
         provider: primary.provider,
         model: primary.model,

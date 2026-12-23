@@ -79,7 +79,7 @@ export function selectCases(dirs, selector) {
   return picked;
 }
 
-function git(repoRoot, ...args) {
+export function git(repoRoot, ...args) {
   try {
     return execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   } catch {
@@ -120,13 +120,14 @@ async function runPart(part, dir, base) {
   return { checks, durationMs: Date.now() - started };
 }
 
-async function runCase(dir, shared) {
+/** One case: its offline part, then its live part; `shared.liveOnly` runs the live part alone (testcases/arms.mjs). */
+export async function runCase(dir, shared) {
   const caseDir = path.join(shared.casesDir, dir);
   const mod = await import(pathToFileURL(path.join(caseDir, 'case.mjs')).href);
   const id = mod.id ?? dir;
   if (typeof mod.offline !== 'function') throw new Error(`${dir}/case.mjs must export offline(ctx)`);
   fs.rmSync(path.join(shared.outDir, id), { recursive: true, force: true });
-  const parts = [{ mode: 'offline', fn: mod.offline }];
+  const parts = shared.liveOnly ? [] : [{ mode: 'offline', fn: mod.offline }];
   if (!shared.offlineOnly && typeof mod.live === 'function') parts.push({ mode: 'live', fn: mod.live });
   const checks = [];
   const used = new Set();

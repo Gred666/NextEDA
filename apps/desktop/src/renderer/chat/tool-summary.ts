@@ -24,6 +24,9 @@ const ACTIONS: Record<string, (a: Args) => string> = {
   workspace_diff_workcopy: () => "对比副本和你的工程",
   workspace_promote_workcopy: () => "把改动写进你的工程",
   workspace_discard_workcopy: () => "丢掉这份副本",
+  experience_query: () => "查经验库",
+  experience_write: (a) =>
+    a.action === "revoke" ? "撤下经验库里的内容" : a.action === "export" ? "导出经验库备份" : "记进经验库",
   workspace_handover_to_user: () => "把工程交给你手改",
   workspace_reclaim_from_user: () => "接回工程接着做",
   workspace_record_evidence: (a) => `记下结论${quoted(a.subject)}`,
@@ -59,12 +62,14 @@ const PLUGIN_ACTIONS: Record<string, string> = {
   schreview_merge: "汇总评审结果",
   mfg_inspect_pack: "查看生产文件",
   mfg_cross_check: "核对生产文件和板子",
+  mfg_pad_copper: "量焊盘连着的铜",
   imp_solve: "算走线阻抗",
   imp_check_board: "检查板子的阻抗和回流路径",
   ngspice_probe: "检查仿真器",
   ngspice_run: "跑电路仿真",
   ngspice_buck_analyze: "仿真降压电路",
   ngspice_check_netlist_models: "核对仿真模型",
+  datasheet_check_selection: "核对选型",
   datasheet_extract: "从器件手册里抽参数",
   datasheet_read_text: "读器件手册",
   datasheet_scan: "扫一遍器件手册",
@@ -134,6 +139,9 @@ export function summarizeTool(tool: Tool): ToolSummary {
     return { action, outcome: `已拦截：${why}`, state: "blocked" };
   }
   if (!tool.result) return { action, state: "running" };
+  // 用户自己在卡上点了不同意：不是出错
+  if (tool.result.isError && /the user did not approve/.test(tool.result.text))
+    return { action, outcome: "你没有同意，没有执行", state: "done" };
   if (tool.result.isError) {
     return { action, outcome: `失败：${firstLine(tool.result.text) || "没有说明"}`, state: "failed" };
   }
