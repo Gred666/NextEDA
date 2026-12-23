@@ -1,4 +1,5 @@
 import { Mark } from "../Mark";
+import { Technical } from "../Technical";
 import styles from "./Guide.module.css";
 import type { GuideActionId, GuideStep } from "./steps";
 
@@ -26,10 +27,13 @@ export function Guide({
         {shown.map((s) => (
           <li key={s.id} className={styles.step}>
             <Mark kind={s.mark} />
-            <p className={styles.body}>
-              <span className={styles.stepTitle}>{s.title}</span>
-              <span className={styles.text}>{s.text}</span>
-            </p>
+            <div className={styles.body}>
+              <p>
+                <span className={styles.stepTitle}>{s.title}</span>
+                <span className={styles.text}>{s.text}</span>
+              </p>
+              <Technical detail={s.detail} />
+            </div>
             {s.actions.length > 0 && (
               <span className={styles.actions}>
                 {/* 首页的「最近的项目」旁边已经有打开按钮，不放第二个 */}

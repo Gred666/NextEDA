@@ -9,7 +9,7 @@ const choice = (provider: ModelChoice["provider"], model: string): ModelChoice =
 
 describe("switchProvider", () => {
   it("没改过的模型名跟着换成新厂商的默认值", () => {
-    expect(switchProvider(choice("anthropic", "claude-sonnet-5-5"), "deepseek").model).toBe("deepseek-flash");
+    expect(switchProvider(choice("anthropic", "claude-sonnet-5-6"), "deepseek").model).toBe("deepseek-flash");
     expect(switchProvider(choice("deepseek", "deepseek-flash"), "qwen").model).toBe("qwen4-max");
     expect(switchProvider(choice("openai", ""), "qwen").model).toBe("qwen4-max");
     // 新厂商没有默认值：不留着别家的模型名

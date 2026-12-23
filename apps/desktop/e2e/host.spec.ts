@@ -389,6 +389,39 @@ test("检查页：用户手改了证据绑定的文件，核对后标黄失效",
   await again.app.close();
 });
 
+test("检查页逐条结果：真评审插件跑一次，重开应用还在，改过工程标旧", async () => {
+  const { app, page } = await launch();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await trustProject(app, page);
+  const netlist = join(project, "hardware", "board1", "board.enet");
+  copyFileSync(join(REPO, "testcases/01-mcu-sht40-board/fixtures/export/board.enet"), netlist);
+  await tool(page, `工具 nexteda_review_schematic__schreview_run ${JSON.stringify({ netlist })}`);
+  const review = checks(page).getByRole("listitem").filter({ hasText: "原理图评审" }).first();
+  await expect(review).toContainText(/没通过|提醒|没查/, { timeout: 30_000 });
+  await expect(review).not.toContainText("设计改过");
+  // 自动记的这条不在「结论」里再列一遍
+  await expect(checks(page).getByRole("heading", { name: "结论" })).toHaveCount(0);
+  const said = await review.locator("summary").allInnerTexts();
+  expect(said.length).toBeGreaterThan(0);
+  await review.locator("summary").first().click();
+  await shot(page, "checks-findings");
+  await app.close();
+
+  const again = await launch();
+  await again.page
+    .getByRole("region", { name: "最近的项目" })
+    .getByRole("listitem")
+    .getByRole("button")
+    .click();
+  const kept = checks(again.page).getByRole("listitem").filter({ hasText: "原理图评审" }).first();
+  await expect(kept.locator("summary")).toHaveCount(said.length);
+  await expect(kept).not.toContainText("设计改过");
+  writeFileSync(join(project, "hardware", "board1", "board.txt"), "rev2 改过了\n");
+  await again.page.reload();
+  await expect(kept).toContainText("设计改过，要重跑", { timeout: 40_000 });
+  await again.app.close();
+});
+
 test("宿主等人的时间到了撤回问题：决策卡自己标失效，没写", async () => {
   const { app, page } = await launch({ NEXTEDA_HOST_REVIEW_TIMEOUT_SECS: "2" });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
@@ -1275,7 +1308,16 @@ test("授权记录写不进去：说没有授权成功和原因，指引回到�
   const agree = asks(page).first().getByRole("button", { name: /^同意/ });
   await expect(agree.or(pane(page).getByRole("alert"))).toBeVisible();
   if (await agree.isVisible()) await agree.click();
-  await expect(pane(page).getByRole("alert")).toContainText("没有授权成功。系统的原话：");
+  const alert = pane(page).getByRole("alert");
+  await expect(alert).toContainText("没有授权成功。");
+  // 原话收着，点开能看、能复制
+  await expect(alert.locator("pre")).toBeHidden();
+  await alert.getByText("技术细节").click();
+  const raw = (await alert.locator("pre").textContent()) ?? "";
+  expect(raw.trim()).not.toBe("");
+  await alert.getByRole("button", { name: "复制" }).click();
+  await expect(alert).toContainText("已复制");
+  expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe(raw);
   await expect(guide(page).getByRole("button", { name: "授权嘉立创插件" })).toBeEnabled();
   await expect(pane(page)).not.toContainText("还在处理");
   await shot(page, "authorize-failed");
@@ -1304,6 +1346,22 @@ test("挨着的几步收成一行，点开看每一步；助手崩了右边的�
   await folded.click();
   await expect(log(page).getByText("查看工程状态")).toBeVisible();
   await expect(log(page).getByText("查看插件")).toBeVisible();
+  // 外层展开，里层每一步没展开：箭头只有外层朝下
+  const turned = (summary: typeof folded) =>
+    summary
+      .locator("span")
+      .first()
+      .evaluate((el) => {
+        const style = (
+          globalThis as unknown as { getComputedStyle: (e: unknown) => { transform: string } }
+        ).getComputedStyle(el);
+        return style.transform !== "none";
+      });
+  const inner = log(page).locator("summary").filter({ hasText: "查看插件" });
+  await expect.poll(() => turned(folded)).toBe(true);
+  expect(await turned(inner)).toBe(false);
+  await inner.click();
+  await expect.poll(() => turned(inner)).toBe(true);
   await app.close();
 });
 

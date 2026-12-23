@@ -32,11 +32,18 @@ export function Findings({ detail }: { detail: CheckDetail }) {
                 <div className={styles.refs}>
                   {f.refs.map((ref) =>
                     drawn.some((d) => d.ref === ref) ? (
-                      <button key={ref} type="button" onClick={() => show([ref], true)}>
+                      <button
+                        key={ref}
+                        type="button"
+                        className={styles.ref}
+                        onClick={() => show([ref], true)}
+                      >
                         {ref}
                       </button>
                     ) : (
-                      <span key={ref}>{ref}</span>
+                      <span key={ref} className={styles.absent}>
+                        {ref}
+                      </span>
                     ),
                   )}
                 </div>

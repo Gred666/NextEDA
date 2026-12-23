@@ -50,6 +50,7 @@ const stage = (board: ChatBoard | null) =>
       figure: null,
       board,
       facts: null,
+      findings: null,
       experience: {},
       onLookup: () => {},
       offline: false,
@@ -103,7 +104,7 @@ describe("检查页", () => {
 
   it("没跑过就写没跑，不放示例", () => {
     const html = stage({ snapshot: { ...snapshot, evidence: [] } });
-    expect(html).toContain("这次打开项目后跑过的检查");
+    expect(html).toContain(">检查</h2>");
     expect(html.match(/>没跑</g)).toHaveLength(6);
     expect(html).toContain("检查：没跑");
   });

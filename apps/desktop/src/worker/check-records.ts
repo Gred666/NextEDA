@@ -105,20 +105,17 @@ export function verdictOf(p: Parsed): "pass" | "fail" | "insufficient" {
   return p.unchecked.length > 0 ? "insufficient" : "pass";
 }
 
-/** 这次检查读了工程里的哪些文件；`copy` 是读的工作副本 */
-export function inputsOf(args: Json, projectDir: string, isFile: (path: string) => boolean) {
-  const files: string[] = [];
-  let copy = false;
-  for (const value of Object.values(args)) {
-    if (typeof value !== "string" || !value) continue;
-    const full = path.resolve(projectDir, value);
-    const rel = path.relative(projectDir, full).split(path.sep).join("/");
-    if (rel.startsWith("..") || path.isAbsolute(rel)) continue;
-    if (rel.startsWith(".nexteda/workcopy/")) copy = true;
-    else if (!rel.startsWith(".nexteda/") && isFile(full)) files.push(rel);
-  }
-  return { files, copy };
-}
+/** 这次检查读的是不是工作副本（改动还没写进工程） */
+export const readsCopy = (args: Json, projectDir: string) =>
+  Object.values(args).some(
+    (v) =>
+      typeof v === "string" &&
+      path
+        .relative(projectDir, path.resolve(projectDir, v))
+        .split(path.sep)
+        .join("/")
+        .startsWith(".nexteda/workcopy/"),
+  );
 
 export interface CheckHost {
   callTool(name: string, args: Json): Promise<{ isError: boolean; text: string }>;
@@ -135,7 +132,6 @@ export class CheckRecords {
     private readonly host: CheckHost,
     private readonly options: {
       projectDir: string;
-      isFile: (path: string) => boolean;
       publish: (checks: CheckDetail[]) => void;
       /** 记下一条之后：让看板马上重取证据 */
       recorded: () => void;
@@ -173,7 +169,7 @@ export class CheckRecords {
     const file = awaiting ? "lint.json" : tool.file;
     try {
       const parsed = await this.read(tool.id, `${run}${file}`);
-      const { files, copy } = inputsOf(args, this.options.projectDir, this.options.isFile);
+      const copy = readsCopy(args, this.options.projectDir);
       let verdict = verdictOf(parsed);
       // 宿主不收模型推断的「通过」
       const source = parsed.byModel ? "inference" : "tool";
@@ -184,10 +180,8 @@ export class CheckRecords {
         source,
         reference: `${run}${file}#check=${tool.id}${copy ? "&copy" : ""}`,
       };
-      let saved = await this.host.callTool("workspace_record_evidence", { ...record, files });
-      // 有的输入宿主不算工程文件（比如忽略掉的目录）：不绑文件，按整个工程判过期
-      if (saved.isError && files.length > 0)
-        saved = await this.host.callTool("workspace_record_evidence", record);
+      // 不绑具体文件：导出文件没变不代表设计没变，按整个工程判过期
+      const saved = await this.host.callTool("workspace_record_evidence", record);
       if (saved.isError) throw new Error(saved.text);
       this.options.recorded();
     } catch (err) {

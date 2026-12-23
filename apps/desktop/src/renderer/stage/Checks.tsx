@@ -8,6 +8,8 @@ import { Findings } from "./Findings";
 import { checkRows } from "./rows";
 import styles from "./Stage.module.css";
 
+const day = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" });
+
 /** 检查页右边的清单：记下的结论（点一条，图上标出对应器件）和各项检查跑过没有 */
 export function Checks({
   evidence,
@@ -96,6 +98,7 @@ export function Checks({
                   <span className={styles.meta}>{row.result}</span>
                   <span className={styles.meta}>
                     {row.by}
+                    {row.detail?.at !== undefined && ` · ${day.format(row.detail.at)}`}
                     {row.detail?.copy && !row.detail.stale && " · 查的是还没写进工程的版本"}
                   </span>
                 </span>

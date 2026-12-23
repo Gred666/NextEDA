@@ -552,7 +552,7 @@ button.find:focus-visible {
   margin: 0 12px 6px 38px;
 }
 
-.refs > * {
+.ref {
   padding: 1px 8px;
   border: 1px solid var(--color-outline-variant);
   border-radius: var(--radius-sm);
@@ -560,13 +560,13 @@ button.find:focus-visible {
   font: inherit;
   font-size: var(--text-sm);
   color: var(--color-on-surface);
-}
-
-.refs > button {
   cursor: pointer;
 }
 
-.refs > span {
+/* 这张图上没有的位号：点不了 */
+.absent {
+  composes: ref;
   border-style: dashed;
   color: var(--color-on-surface-variant);
+  cursor: default;
 }
