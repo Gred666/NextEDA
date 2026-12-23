@@ -3,8 +3,9 @@
 //!
 //! Measured on 4.1.128, and the reason the checks are what they are:
 //! - the editor takes any net name for a track or via, so an unknown one is refused here;
-//! - it splits tracks where they meet and lets a wider track swallow a narrower one on the same
-//!   net, so copper is compared by what it covers, not track by track;
+//! - it splits tracks where they meet, lets a wider track swallow a narrower one on the same net,
+//!   and drops a piece that is very short or lies inside the round end of another, so copper is
+//!   compared by what it covers, not track by track;
 //! - deleting an ID that does not exist answers `true`, so only IDs read from the board are sent;
 //! - creating any shape with a Bezier curve hangs it, so a path is straight lines only.
 use crate::geometry::{
@@ -22,6 +23,8 @@ pub(crate) const MAX_ITEMS: usize = 3000;
 const FAR_MIL: f64 = 100_000.0;
 /// A saved coordinate keeps four decimals.
 const SAME_MIL: f64 = 0.01;
+/// Saving drops a track piece up to this long; one of 0.15 mil stays (see PITFALLS/eda.md).
+const SLIVER_MIL: f64 = 0.1;
 /// Rule tables pass through mil on the way to the file.
 const SAME_MM: f64 = 0.0005;
 /// Two violations between the same things this close together are one violation.
@@ -520,19 +523,24 @@ impl Drawn {
     /// What of `self` is missing in `found` and what `found` has beyond it.
     fn differences(&self, found: &Self) -> Vec<String> {
         let mut differences = vec![];
-        let wide_enough = |want: f64, got: f64| got >= want - SAME_MIL;
-        let same_width = |want: f64, got: f64| (got - want).abs() <= SAME_MIL;
-        let mut segments =
-            |of: &[Segment], by: &[Segment], width: &dyn Fn(f64, f64) -> bool, what: &str| {
-                for piece in of.iter().filter(|s| !s.covered(by, width)) {
-                    differences.push(format!(
-                        "{what} track {} {} mil wide on layer {} from {:?} to {:?}",
-                        piece.net, piece.width, piece.layer, piece.from, piece.to
-                    ));
-                }
-            };
-        segments(&self.segments, &found.segments, &wide_enough, "missing");
-        segments(&found.segments, &self.segments, &same_width, "unexpected");
+        let mut segments = |of: Vec<&Segment>, what: &str| {
+            for piece in of {
+                differences.push(format!(
+                    "{what} track {} {} mil wide on layer {} from {:?} to {:?}",
+                    piece.net, piece.width, piece.layer, piece.from, piece.to
+                ));
+            }
+        };
+        let asked = self.segments.iter();
+        segments(
+            asked.filter(|s| !s.held(&found.segments)).collect(),
+            "missing",
+        );
+        let there = found.segments.iter();
+        segments(
+            there.filter(|s| !s.drawn_by(&self.segments)).collect(),
+            "unexpected",
+        );
         let mut left = |what: &str, items: Vec<String>| {
             differences.extend(items.into_iter().map(|item| format!("{what} {item}")));
         };
@@ -590,8 +598,8 @@ impl Segment {
         distance(self.from, self.to)
     }
 
-    /// How far `p` is from the straight line through this segment, and how far along it.
-    fn place(&self, p: Point) -> (f64, f64) {
+    /// Where `p` is as seen from this segment: how far along it, and how far to its side.
+    fn offset(&self, p: Point) -> (f64, f64) {
         let length = self.length();
         let along = (
             (self.to.0 - self.from.0) / length,
@@ -599,49 +607,75 @@ impl Segment {
         );
         let arm = (p.0 - self.from.0, p.1 - self.from.1);
         (
-            (arm.0 * along.1 - arm.1 * along.0).abs(),
             arm.0 * along.0 + arm.1 * along.1,
+            arm.0 * along.1 - arm.1 * along.0,
         )
     }
 
-    /// Whether the pieces in `by` with a suitable width lie on this one end to end.
-    fn covered(&self, by: &[Segment], width: &dyn Fn(f64, f64) -> bool) -> bool {
+    /// The part of this segment, as distances along it, whose copper lies within `piece`'s copper.
+    fn within(&self, piece: &Segment) -> Option<(f64, f64)> {
+        let room = (piece.width - self.width) / 2.0 + SAME_MIL;
+        if piece.net != self.net || piece.layer != self.layer || room < 0.0 {
+            return None;
+        }
         let length = self.length();
-        if length <= SAME_MIL {
+        // This segment meets the round ends of `piece` and the straight part between them; copper is
+        // convex, so the outermost of those meetings bound one unbroken part.
+        let round = |end: Point| {
+            let (along, aside) = self.offset(end);
+            let half = (room * room - aside * aside).max(0.0).sqrt();
+            (aside.abs() <= room).then_some((along - half, along + half))
+        };
+        let straight = || {
+            let span = piece.length();
+            if span <= SAME_MIL {
+                return None;
+            }
+            let (from, to) = (piece.offset(self.from), piece.offset(self.to));
+            let clip = |a: f64, b: f64, low: f64, high: f64| {
+                let slope = (b - a) / length;
+                if slope.abs() < 1e-12 {
+                    return (low <= a && a <= high).then_some((f64::MIN, f64::MAX));
+                }
+                let (p, q) = ((low - a) / slope, (high - a) / slope);
+                Some((p.min(q), p.max(q)))
+            };
+            let along = clip(from.0, to.0, 0.0, span)?;
+            let aside = clip(from.1, to.1, -room, room)?;
+            let (a, b) = (along.0.max(aside.0), along.1.min(aside.1));
+            (a <= b).then_some((a, b))
+        };
+        let spans = [round(piece.from), round(piece.to), straight()];
+        let span = (spans.into_iter().flatten()).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
+        (span.1 >= 0.0 && span.0 <= length).then_some(span)
+    }
+
+    /// Whether the copper in `by` has all of this track, in one piece or several.
+    fn held(&self, by: &[Segment]) -> bool {
+        self.spanned(by.iter(), SLIVER_MIL)
+    }
+
+    /// Whether the tracks in `by` that are as wide as this one lie along it end to end.
+    fn drawn_by(&self, by: &[Segment]) -> bool {
+        let same = |piece: &&Segment| (piece.width - self.width).abs() <= SAME_MIL;
+        self.spanned(by.iter().filter(same), SAME_MIL)
+    }
+
+    /// Whether the copper of `by` holds this track with no gap longer than `slack`.
+    fn spanned<'a>(&self, by: impl Iterator<Item = &'a Segment>, slack: f64) -> bool {
+        if self.length() <= SAME_MIL {
             return true;
         }
-        let mut spans = vec![];
-        for piece in by {
-            if piece.net != self.net
-                || piece.layer != self.layer
-                || !width(self.width, piece.width)
-                || piece.length() <= SAME_MIL
-            {
-                continue;
-            }
-            // Measure against the longer of the two: a short one gives a poor direction.
-            let (long, short) = if piece.length() > length {
-                (piece, self)
-            } else {
-                (self, piece)
-            };
-            if [short.from, short.to]
-                .iter()
-                .all(|p| long.place(*p).0 <= SAME_MIL)
-            {
-                let (a, b) = (self.place(piece.from).1, self.place(piece.to).1);
-                spans.push((a.min(b), a.max(b)));
-            }
-        }
+        let mut spans: Vec<_> = by.filter_map(|piece| self.within(piece)).collect();
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut reached = 0.0;
         for (start, end) in spans {
-            if start > reached + 2.0 * SAME_MIL {
+            if start > reached + slack {
                 break;
             }
             reached = end.max(reached);
         }
-        reached >= length - 2.0 * SAME_MIL
+        reached >= self.length() - slack
     }
 }
 
@@ -1636,7 +1670,104 @@ mod tests {
         beside[1]["path"] = json!([50, 1, "L", 200, 1]);
         let tracks = after["geometry"]["tracks"].as_array_mut().unwrap();
         tracks.extend(beside);
-        assert_eq!(differences(&plan, &after).len(), 3);
+        // The wide one still covers the narrow one's share from there, but is not where it was asked.
+        let found = differences(&plan, &after);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].contains("missing track SIG 20 mil"), "{found:?}");
+        assert!(
+            found[1].contains("unexpected track SIG 20 mil"),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_track_piece_that_other_copper_holds_may_be_gone() {
+        let line = |width: f64, from: [f64; 2], to: [f64; 2]| json!({"net":"SIG", "layer":"BOTTOM", "width":width, "path":[from, to]});
+        let read = |t: &Value| json!({"kind":"line", "id":"n", "net":t["net"], "layer":2, "width":t["width"], "path":[t["path"][0][0], t["path"][0][1], "L", t["path"][1][0], t["path"][1][1]]});
+        let row = |width: f64, from: f64, to: f64| line(width, [from, 0.0], [to, 0.0]);
+        let cases = [
+            // Real: a crossing at x = 876.928 cut a track that went on to 877; the rest was dropped.
+            (
+                vec![row(90.0, 643.0, 877.0)],
+                vec![row(90.0, 643.0, 876.928)],
+                true,
+            ),
+            (
+                vec![row(90.0, 643.0, 877.0)],
+                vec![row(90.0, 643.0, 876.8)],
+                false,
+            ),
+            (
+                vec![row(10.0, 0.0, 100.0)],
+                vec![row(10.0, 0.0, 50.0), row(10.0, 50.07, 100.0)],
+                true,
+            ),
+            (
+                vec![row(10.0, 0.0, 100.0)],
+                vec![row(10.0, 0.0, 50.0), row(10.0, 50.5, 100.0)],
+                false,
+            ),
+            // Only the length may fall short: not the width, and not to the side.
+            (
+                vec![row(10.0, 0.0, 100.0)],
+                vec![row(9.9, 0.0, 100.0)],
+                false,
+            ),
+            (
+                vec![row(10.0, 0.0, 100.0)],
+                vec![line(10.0, [0.0, 0.07], [100.0, 0.07])],
+                false,
+            ),
+            // Real: 15 mil of a 30 mil track lay inside the round end of a 60 mil one.
+            (
+                vec![row(60.0, 0.0, 59.0), row(30.0, 59.0, 74.0)],
+                vec![row(60.0, 0.0, 59.0)],
+                true,
+            ),
+            (
+                vec![row(60.0, 0.0, 59.0), row(30.0, 59.0, 75.0)],
+                vec![row(60.0, 0.0, 59.0)],
+                false,
+            ),
+            (
+                vec![row(60.0, 0.0, 59.0), row(60.0, 59.0, 74.0)],
+                vec![row(60.0, 0.0, 59.0)],
+                false,
+            ),
+            // Across a wide track, and just past its edge.
+            (
+                vec![row(60.0, 0.0, 100.0), line(20.0, [50.0, 0.0], [50.0, 20.0])],
+                vec![row(60.0, 0.0, 100.0)],
+                true,
+            ),
+            (
+                vec![row(60.0, 0.0, 100.0), line(20.0, [50.0, 0.0], [50.0, 21.0])],
+                vec![row(60.0, 0.0, 100.0)],
+                false,
+            ),
+            (vec![row(30.0, 10.0, 20.0)], vec![], false),
+        ];
+        for (asked, there, good) in cases {
+            let plan = plan(json!({"tracks": asked}), &state()).unwrap();
+            let mut after = state();
+            let tracks = after["geometry"]["tracks"].as_array_mut().unwrap();
+            tracks.extend(there.iter().map(read));
+            let found = differences(&plan, &after);
+            assert_eq!(found.is_empty(), good, "{asked:?} {there:?}: {found:?}");
+        }
+        // Copper on another layer or net holds nothing.
+        let plan = plan(json!({"tracks": [row(30.0, 10.0, 20.0)]}), &state()).unwrap();
+        for (key, value) in [("layer", json!(1)), ("net", json!("GND"))] {
+            let mut after = state();
+            let mut wide = read(&row(60.0, 0.0, 100.0));
+            wide[key] = value;
+            after["geometry"]["tracks"]
+                .as_array_mut()
+                .unwrap()
+                .push(wide);
+            let found = differences(&plan, &after).join("; ");
+            assert!(found.contains("missing track SIG 30 mil"), "{found}");
+        }
     }
 
     #[test]
