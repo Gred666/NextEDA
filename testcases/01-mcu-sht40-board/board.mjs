@@ -4,7 +4,7 @@
 //                    device names and pins from the captured library data the drawing tool is tested
 //                    with, resistor and capacitor values from fixtures/drawn-values.json. It is not an
 //                    exported .enet: it has no footprints.
-//   loadExport()   - a real export (NEXTEDA_CASE1_EXPORT), which replaces it.
+//   loadExport()   - a real export (NEXTEDA_CASE1_EXPORT), which replaces it; one is kept in fixtures/export.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -75,10 +75,30 @@ export function ccResistorProblems(netlist) {
   return problems;
 }
 
+const FILES = { 顶层铜: /\.GTL$/, 底层铜: /\.GBL$/, 板框: /\.GKO$/, 钻孔: /\.DRL$/, BOM: /^bom\.csv$/, 贴片坐标: /^positions\.csv$/ };
+
+/**
+ * What keeps an exported board from being the drawn schematic: a pin or pad on another net than
+ * schematic.json says, in the netlist or on the board, or a manufacturing file that is not there.
+ */
+export function exportProblems({ netlist, manufacturing }, schematic) {
+  const wanted = new Map(Object.entries(schematic.netlist).flatMap(([net, pins]) => pins.map(pin => [pin, net])));
+  const pins = Object.values(netlist.components).flatMap(c => Object.values(c.pinInfoMap).map(p => [`${c.props.Designator}.${p.number}`, p.net || '']));
+  const pads = Object.entries(manufacturing.snapshot.placements).flatMap(([ref, part]) => part.pads.map(p => [`${ref}.${p.padNumber}`, p.net || '']));
+  const differ = (where, found) => {
+    const seen = new Set(found.map(([pin]) => pin));
+    const wrong = found.filter(([pin, net]) => net !== (wanted.get(pin) ?? '')).map(([pin, net]) => `${where} ${pin} 在 ${net || '（没接）'}，原理图是 ${wanted.get(pin) ?? '（没接）'}`);
+    return [...new Set(wrong), ...[...wanted.keys()].filter(pin => !seen.has(pin)).map(pin => `${where}没有 ${pin}`)];
+  };
+  const names = Object.keys(manufacturing.files);
+  const missing = Object.entries(FILES).filter(([, file]) => !names.some(name => file.test(name)));
+  return [...differ('网表', pins), ...differ('板上', pads), ...missing.map(([what]) => `缺${what}文件`)];
+}
+
 /**
  * A real export laid out as `<dir>/board.enet` and, once there is a board,
- * `<dir>/mfg/{<gerber files>, bom.csv, positions.csv, snapshot.json}`. Null when `dir` is not set;
- * `manufacturing` is null without an `mfg` folder.
+ * `<dir>/mfg/{<gerber files>, bom.csv, positions.csv, snapshot.json}` and `<dir>/pcb-geometry.json`.
+ * Null when `dir` is not set; `manufacturing` is null without an `mfg` folder, `geometry` without its file.
  */
 export function loadExport(dir) {
   if (!dir) return null;
@@ -90,5 +110,6 @@ export function loadExport(dir) {
     for (const name of fs.readdirSync(mfgDir)) if (name !== 'snapshot.json') files[name] = read(path.join('mfg', name));
     manufacturing = { files, snapshot: JSON.parse(read('mfg/snapshot.json').toString('utf8')) };
   }
-  return { netlist: JSON.parse(read('board.enet').toString('utf8')), manufacturing };
+  const geometry = fs.existsSync(path.join(dir, 'pcb-geometry.json')) ? JSON.parse(read('pcb-geometry.json').toString('utf8')) : null;
+  return { netlist: JSON.parse(read('board.enet').toString('utf8')), manufacturing, geometry };
 }

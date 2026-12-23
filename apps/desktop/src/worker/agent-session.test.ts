@@ -143,6 +143,25 @@ describe("AgentSession", () => {
     ]);
   });
 
+  it("先报调用又报拦下的是同一步：同一个 callId，只占一个结果位", async () => {
+    const { session, sent, turns, outcomes, emit } = setup();
+    session.handle(start("t1"));
+    emit({ type: "tool_called", role: "lead", name: "w", args: {} });
+    emit({ type: "tool_blocked", role: "lead", name: "w", reason: "不许" });
+    emit({ type: "tool_called", role: "lead", name: "w", args: {} });
+    outcomes.push({ name: "w", isError: true, text: "blocked" }, { name: "w", isError: false, text: "ok" });
+    turns[0]?.finish();
+    await tick();
+    const events = sent.flatMap((m) => (m.type === "turn/event" ? [m.event] : []));
+    expect(events.map((e) => [e.kind, (e as { callId: number }).callId])).toEqual([
+      ["tool", 0],
+      ["tool", 0],
+      ["tool", 1],
+      ["tool_result", 0],
+      ["tool_result", 1],
+    ]);
+  });
+
   it("太长的参数和结果截断，参数过长就不发对象；密钥抹掉；对不上的结果丢掉；每轮 callId 从 0 重来", async () => {
     const { session, sent, turns, outcomes, emit } = setup(
       secretRedactor({ ANTHROPIC_API_KEY: "sk-ant-12345678" }),

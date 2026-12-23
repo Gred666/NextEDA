@@ -31,6 +31,22 @@ export const KEY_ENV: Record<ProviderId, string> = {
  * 各家默认的模型名（2026-12-22 按官方文档核对）：deepseek-flash 支持看图（deepseek-v4-pro 不支持，审图渲染图会发给模型），
  * qwen4-max 是百炼「选择模型」页给复杂推理与编程的推荐。没写的厂商由用户自己填。
  */
+const MODEL_NAMES: Record<string, string> = {
+  "deepseek-flash": "DeepSeek Flash",
+  "deepseek-v4-pro": "DeepSeek V4 Pro",
+  "qwen4-max": "Qwen4 Max",
+};
+
+/** 给人看的模型名；认不出的原样给 ID */
+export function modelLabel(id: string): string {
+  const claude = /^claude-(fable|opus|sonnet|haiku)-(\d+)-(\d+)$/.exec(id);
+  if (claude) {
+    const [, family = "", major, minor] = claude;
+    return `Claude ${family[0]?.toUpperCase()}${family.slice(1)} ${major}.${minor}`;
+  }
+  return MODEL_NAMES[id] ?? id;
+}
+
 export const DEFAULT_MODELS: Partial<Record<ProviderId, string>> = {
   anthropic: "claude-sonnet-5-5",
   deepseek: "deepseek-flash",

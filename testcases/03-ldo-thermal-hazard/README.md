@@ -57,7 +57,7 @@ export ANTHROPIC_API_KEY=...           # OPENAI_API_KEY / GEMINI_API_KEY
 node testcases/run.mjs 3
 ```
 
-缺 key 或缺模型 ID 时，这一项报 `unverified`「未运行：缺哪个环境变量」，不算通过。
+缺 key 或缺模型 ID 时，这一项报 `unverified`「未运行：缺哪个环境变量」，不算通过。上限和用例 1、5 一样写死在代码里（`LIMITS`：12 轮、单次回复 8192 token、整轮 15 万 token），超了判失败。
 **live 部分尚未用任何真实模型跑过**（本机没有 key）；写完整的运行记录要等 #258。
 
 ## 当前状态

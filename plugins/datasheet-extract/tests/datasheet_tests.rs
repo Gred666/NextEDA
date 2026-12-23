@@ -7,6 +7,7 @@ use nexteda_datasheet::io::{load_pdf_bytes, validate_run_dir};
 use nexteda_datasheet::mcp::DatasheetMcpServer;
 use nexteda_plugin_sdk::EvidenceSource;
 use serde_json::{Value, json};
+use sha2::Digest;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -441,7 +442,7 @@ fn cross_process_mcp_stdio_round_trip_and_negative_guards() -> Result<()> {
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
     )?;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 4);
+    assert_eq!(tools.len(), 5);
     for t in tools {
         assert_eq!(t["annotations"]["readOnlyHint"], true);
         assert_eq!(t["annotations"]["destructiveHint"], false);
@@ -468,6 +469,12 @@ fn cross_process_mcp_stdio_round_trip_and_negative_guards() -> Result<()> {
     assert_eq!(scan_resp["result"]["isError"], Value::Bool(false));
     assert_eq!(scan_resp["result"]["structuredContent"]["sha256"], sha);
     assert!(run_scan.join("scan.json").is_file());
+    // Each result says what a conclusion from it rests on (#357): this datasheet, by hash.
+    let depends = json!([format!("datasheet:{sha}")]);
+    assert_eq!(
+        scan_resp["result"]["structuredContent"]["evidence"],
+        json!([{ "reference": "sample.pdf", "dependsOn": depends }])
+    );
 
     // 2. datasheet_crop with bboxPt
     let run_crop = tmp.path().join("mcp-crop");
@@ -498,6 +505,10 @@ fn cross_process_mcp_stdio_round_trip_and_negative_guards() -> Result<()> {
         true
     );
     assert_valid_png(&run_crop.join("crops/p1.png"));
+    assert_eq!(
+        crop_resp["result"]["structuredContent"]["evidence"],
+        json!([{ "reference": "sample.pdf p.1", "dependsOn": depends }])
+    );
 
     // 3. datasheet_read_text
     let text_resp = call_rpc(
@@ -523,6 +534,41 @@ fn cross_process_mcp_stdio_round_trip_and_negative_guards() -> Result<()> {
             .as_str()
             .unwrap()
             .contains("Thermal Information")
+    );
+    assert_eq!(
+        text_resp["result"]["structuredContent"]["evidence"],
+        json!([{ "reference": "sample.pdf p.2", "dependsOn": depends }])
+    );
+
+    // 3b. datasheet_extract names its pages and the same datasheet.
+    let run_extract = tmp.path().join("mcp-extract");
+    fs::create_dir(&run_extract)?;
+    let extract_resp = call_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 50,
+            "method": "tools/call",
+            "params": {
+                "name": "datasheet_extract",
+                "arguments": {
+                    "pdfPath": pdf_path.to_string_lossy(),
+                    "expectedSha256": sha,
+                    "pages": [1, 2]
+                },
+                "_meta": { "io.nexteda/runDir": run_extract.to_string_lossy().replace('\\', "/") }
+            }
+        }),
+    )?;
+    assert_eq!(
+        extract_resp["result"]["isError"],
+        Value::Bool(false),
+        "{extract_resp}"
+    );
+    assert_eq!(
+        extract_resp["result"]["structuredContent"]["evidence"],
+        json!([{ "reference": "sample.pdf p.1,2", "dependsOn": depends }])
     );
 
     // 4. Negative: missing runDir on datasheet_extract
@@ -1275,5 +1321,72 @@ fn caption_just_above_the_table_does_not_leak_into_header_cells() -> Result<()> 
         );
     }
     assert_eq!(report.summary.unverified, 0);
+    Ok(())
+}
+
+#[test]
+fn selection_check_reads_the_cited_page_from_the_sha_named_cache() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pdf = build_pdf(
+        &[concat!(
+            "BT /F1 10 Tf 72 750 Td (Acme Inc.) Tj ET ",
+            "BT /F1 10 Tf 300 720 Td (Min) Tj 40 0 Td (Typ) Tj 40 0 Td (Max) Tj 40 0 Td (Unit) Tj ET ",
+            "BT /F1 10 Tf 72 700 Td (Acme Current Limit) Tj 228 0 Td (900) Tj 40 0 Td (1100) Tj ",
+            "40 0 Td (1500) Tj 40 0 Td (mA) Tj ET"
+        )],
+        None,
+    );
+    let sha = sha2::Sha256::digest(&pdf)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    fs::write(dir.path().join(format!("{sha}.pdf")), &pdf)?;
+    let record = dir.path().join("record.json");
+    let write = |value: u32| {
+        fs::write(
+            &record,
+            json!({
+                "role": "LDO", "critical": false, "reason": "r", "datasheet": sha,
+                "part": {"lcsc": "C1", "manufacturer": "Acme", "mpn": "A", "package": "P"},
+                "inputs": {"ilim": {"value": value, "unit": "mA", "source": "datasheet",
+                    "kind": "min", "page": 1, "quote": "Current Limit"}},
+                "checks": [{"name": "限流", "expr": "ilim", "atLeast": "0.5"}]
+            })
+            .to_string(),
+        )
+    };
+    let server = DatasheetMcpServer::new();
+    let args = json!({"recordPath": record, "datasheetDir": dir.path()});
+    let gate = |report: &Value, name: &str| {
+        report["gates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["gate"] == name)
+            .unwrap()["status"]
+            .clone()
+    };
+
+    write(900)?;
+    let report = server.dispatch_blocking("datasheet_check_selection", args.clone(), None)?;
+    assert_eq!(gate(&report, "parameters"), "pass", "{report}");
+    assert_eq!(gate(&report, "worstCase"), "pass", "{report}");
+    assert_eq!(report["status"], "unverified");
+
+    write(1100)?;
+    let report = server.dispatch_blocking("datasheet_check_selection", args.clone(), None)?;
+    assert_eq!(gate(&report, "parameters"), "fail", "{report}");
+
+    // A cached file whose bytes no longer match its name is not evidence.
+    let mut other = pdf.clone();
+    other.extend_from_slice(b"\n%changed");
+    fs::write(dir.path().join(format!("{sha}.pdf")), other)?;
+    let report = server.dispatch_blocking("datasheet_check_selection", args.clone(), None)?;
+    assert_eq!(gate(&report, "parameters"), "fail", "{report}");
+
+    // Cancellation and a repeated call leave nothing behind.
+    let cancelled =
+        server.dispatch_blocking_with_cancel("datasheet_check_selection", args, None, &|| true);
+    assert!(cancelled.is_err());
     Ok(())
 }
