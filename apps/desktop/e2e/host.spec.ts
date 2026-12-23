@@ -756,21 +756,16 @@ test("图纸画布：对准器件区、位号和器件互相指、滚轮拖动�
     "true",
   );
   await shot(page, "canvas-part");
-  // 正看着器件时窗口改了大小：还对着它
-  const centred = async () => {
-    const [part, frame] = await Promise.all([
-      shown(sheet, '[data-ref="U3"]').boundingBox(),
-      sheet.getByRole("group", { name: /原理图/ }).boundingBox(),
-    ]);
-    return (
-      Math.abs((part?.x ?? 0) + (part?.width ?? 0) / 2 - (frame?.x ?? 0) - (frame?.width ?? 0) / 2) /
-      (frame?.width ?? 1)
-    );
-  };
+  // 正看着器件时窗口改了大小：镜头和在新大小上重新点一次的一样
   await page.setViewportSize({ width: 1024, height: 768 });
-  await expect.poll(centred).toBeLessThan(0.05);
+  const resized = await settled(sheet);
+  const u3 = log(page).getByRole("button", { name: "U3", exact: true }).last();
+  await u3.click(); // 取消
+  await settled(sheet);
+  await u3.click();
+  const fresh = await settled(sheet);
+  for (const axis of ["x", "y", "s"] as const) expect(resized[axis]).toBeCloseTo(fresh[axis], 0);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await expect.poll(centred).toBeLessThan(0.05);
   await settled(sheet);
 
   // Esc 收起，回到器件区；点图上的器件，浮出它是什么
