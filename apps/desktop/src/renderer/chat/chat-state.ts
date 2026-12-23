@@ -1,6 +1,6 @@
 // 对话栏的状态：一个纯函数 reducer，端口来的消息和用户操作都从这里过。不碰 DOM，好单测。
 import type {
-  BoardSnapshot,
+  ChatBoard,
   CheckRun,
   DecisionRequest,
   DiffImage,
@@ -61,6 +61,10 @@ export interface Figure {
   before?: DiffImage;
   after?: DiffImage;
   state: DecisionState;
+  /** 助手进程退出前留下的：可能不是最新 */
+  outdated?: true;
+  /** 退出时还在问的那一张：写没写进去要看工程 */
+  interrupted?: true;
 }
 
 export interface ChatState {
@@ -74,10 +78,12 @@ export interface ChatState {
   /** Worker 崩溃过：下一个 hello 要说明对话有没有恢复 */
   restarted: boolean;
   noteSeq: number;
-  /** 看板数据（宿主连上才有）；Worker 不在时清掉，免得看着是旧的 */
-  board: { snapshot: BoardSnapshot | null; error?: string } | null;
-  /** 这次打开项目后跑过的检查和读到的料号 */
-  facts: { checks: CheckRun[]; parts: Record<string, PartFact> } | null;
+  /** 看板数据（宿主连上才有）。助手进程退出后留着最后一份并标 `stale`；换项目时清掉 */
+  board: ChatBoard | null;
+  /** 这次打开项目后跑过的检查和读到的料号；同看板，进程崩溃后留着并标 `stale` */
+  facts: { checks: CheckRun[]; parts: Record<string, PartFact>; stale?: true } | null;
+  /** 授权插件没成功的原因；再点一次授权就清掉 */
+  authorizeError: string | null;
   /** 嘉立创专业版的检查结果（宿主连上才有）；同样在 Worker 不在时清掉 */
   eda: EdaStatus | null;
   /** 导出交付包的进度和结果（最近一次） */
@@ -90,6 +96,9 @@ export type ChatAction =
   | { type: "server"; messages: ServerMessage[]; at?: number }
   | { type: "send"; turnId: string; text: string }
   | { type: "cancel" }
+  | { type: "authorize" }
+  /** 打开的项目换了：上一个项目的图和结论不能留着 */
+  | { type: "forget-stage" }
   | { type: "decide"; id: string; approved: boolean };
 
 export const initialChatState: ChatState = {
@@ -102,6 +111,7 @@ export const initialChatState: ChatState = {
   noteSeq: 0,
   board: null,
   facts: null,
+  authorizeError: null,
   eda: null,
   exportStatus: null,
 };
@@ -123,6 +133,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         activeTurnId: action.turnId,
         cancelling: false,
       };
+    case "authorize":
+      return { ...state, authorizeError: null };
+    case "forget-stage":
+      return { ...state, board: null, facts: null, figure: null };
     case "cancel":
       return state.activeTurnId ? { ...state, cancelling: true } : state;
     case "decide": {
@@ -153,17 +167,21 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
   const hasPending = state.items.some(
     (i) => i.kind === "agent" && i.parts.some((p) => p.type === "decision" && p.state === "pending"),
   );
-  // 换进程后宿主状态要重新取，旧看板不能留着当真
-  if (worker.phase === "starting" && !state.activeTurnId && !hasPending)
+  // 正在启动、手里没有在跑的一轮：打开项目、信任、改设置或手动重启。崩溃后的重启留着最后的图和结论（换项目另有
+  // `forget-stage`），别的情况换进程可能换了项目，清掉
+  if (worker.phase === "starting" && !state.activeTurnId && !hasPending) {
+    const keep = state.restarted;
     return {
       ...state,
       worker,
-      board: null,
-      facts: null,
+      board: keep ? state.board : null,
+      facts: keep ? state.facts : null,
       eda: null,
-      figure: null,
+      figure: keep ? state.figure : null,
+      authorizeError: null,
       exportStatus: exportLost(state.exportStatus),
     };
+  }
   const reason = worker.phase === "crashed" ? worker.reason : "助手进程重新启动了";
   // 进程没了，在跑的一轮不会再有结局：标成失败，原因就是进程退出或换了新进程
   const finished = state.activeTurnId
@@ -187,10 +205,12 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
     activeTurnId: null,
     cancelling: false,
     restarted: worker.phase === "crashed" ? true : state.restarted,
-    board: null,
-    facts: null,
+    board: worker.phase === "crashed" && state.board ? { ...state.board, stale: true } : null,
+    facts: worker.phase === "crashed" && state.facts ? { ...state.facts, stale: true } : null,
     eda: null,
-    figure: null, // 换进程可能换了项目：旧图不能留着当这个项目的
+    authorizeError: null,
+    // 进程崩了：右边的图留着，标明可能不是最新。别的换进程可能换了项目：旧图不能留着当这个项目的
+    figure: worker.phase === "crashed" && state.figure ? interrupted(state.figure) : null,
     exportStatus: exportLost(state.exportStatus),
   };
 }
@@ -198,12 +218,15 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
 function onServer(state: ChatState, message: ServerMessage, at?: number): ChatState {
   if (message.type === "hello") return onHello(state, message.transcript);
   if (message.type === "board") {
+    // 重启后第一次还没读到东西时，别把留下的那一份换成空的
+    if (message.snapshot === null && state.board?.stale) return state;
     return {
       ...state,
       board: { snapshot: message.snapshot, ...(message.error ? { error: message.error } : {}) },
     };
   }
   if (message.type === "facts") return { ...state, facts: { checks: message.checks, parts: message.parts } };
+  if (message.type === "plugin/authorize-failed") return { ...state, authorizeError: message.message };
   if (message.type === "eda") return { ...state, eda: message.status };
   if (message.type === "export") return { ...state, exportStatus: message.status };
   if (message.type === "decision/request") return onDecisionRequest(state, message);
@@ -247,6 +270,12 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
     ),
     activeTurnId: state.activeTurnId ?? message.turnId,
   };
+}
+
+function interrupted(figure: Figure): Figure {
+  return figure.state === "pending"
+    ? { ...figure, state: "expired", outdated: true, interrupted: true }
+    : { ...figure, outdated: true };
 }
 
 function onDecisionRequest(
@@ -368,7 +397,18 @@ function applyEvent(
           : [...item.parts, { type: "text", text: event.text }];
       return { ...item, parts, thinking: false };
     }
-    case "tool":
+    case "tool": {
+      // 同一个 callId 再来一次：这次调用被拦下了
+      if (item.parts.some((p) => p.type === "tool" && p.callId === event.callId))
+        return {
+          ...item,
+          parts: item.parts.map((p) =>
+            p.type === "tool" && p.callId === event.callId && event.blocked
+              ? { ...p, blocked: event.blocked }
+              : p,
+          ),
+          thinking: false,
+        };
       return {
         ...item,
         parts: [
@@ -385,6 +425,7 @@ function applyEvent(
         ],
         thinking: false,
       };
+    }
     case "tool_result":
       return {
         ...item,

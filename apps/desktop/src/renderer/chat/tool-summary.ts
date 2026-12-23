@@ -124,7 +124,13 @@ export interface ToolSummary {
 
 export function summarizeTool(tool: Tool): ToolSummary {
   const action = summarizeCall(tool);
-  if (tool.blocked) return { action, outcome: `已拦截：${firstLine(tool.blocked)}`, state: "blocked" };
+  if (tool.blocked) {
+    // 这一条是运行时的英文原话，带内部工具名；展开这一步仍能看到原文
+    const why = / is not permitted for (sub)?agent /.test(tool.blocked)
+      ? "这个工具现在不能用"
+      : firstLine(tool.blocked);
+    return { action, outcome: `已拦截：${why}`, state: "blocked" };
+  }
   if (!tool.result) return { action, state: "running" };
   if (tool.result.isError) {
     return { action, outcome: `失败：${firstLine(tool.result.text) || "没有说明"}`, state: "failed" };

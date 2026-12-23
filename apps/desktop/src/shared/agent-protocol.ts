@@ -195,6 +195,8 @@ export interface BoardSnapshot {
 export interface ChatBoard {
   snapshot: BoardSnapshot | null;
   error?: string;
+  /** 助手进程退出前的最后一份 */
+  stale?: true;
 }
 
 /** 产品里能自动跑的检查 */
@@ -243,6 +245,8 @@ export type ServerMessage =
   | { type: "facts"; checks: CheckRun[]; parts: Record<string, PartFact> }
   /** 嘉立创专业版的检查结果；有变化就发 */
   | { type: "eda"; status: EdaStatus }
+  /** 授权插件没有成功（用户拒绝不算） */
+  | { type: "plugin/authorize-failed"; message: string }
   /** 导出交付包进行到哪了 */
   | { type: "export"; status: ExportStatus }
   | { type: "turn/event"; turnId: string; event: TurnEvent }

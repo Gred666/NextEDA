@@ -110,3 +110,12 @@ describe("summarizeTool：结果如何", () => {
     expect(done("anything", "{}")).toBe("完成");
   });
 });
+
+it("运行时的「不允许」换成普通话，不带内部工具名", () => {
+  const got = summarizeTool(
+    tool("nexteda_eda_jlceda__jlceda_read_board", {
+      blocked: 'Tool "nexteda_eda_jlceda__jlceda_read_board" is not permitted for agent "lead".',
+    }),
+  );
+  expect(got.outcome).toBe("已拦截：这个工具现在不能用");
+});

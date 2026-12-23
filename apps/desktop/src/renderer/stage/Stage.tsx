@@ -32,7 +32,7 @@ export function Stage({
 }: {
   figure: Figure | null;
   board: ChatBoard | null;
-  facts: { checks: CheckRun[]; parts: Record<string, PartFact> } | null;
+  facts: { checks: CheckRun[]; parts: Record<string, PartFact>; stale?: true } | null;
   hasProject: boolean;
   actions: ProjectActions;
 }) {
@@ -111,6 +111,12 @@ export function Stage({
               导出交付包
             </button>
           </div>
+        )}
+        {(figure?.outdated || board?.stale || facts?.stale) && (
+          <p className={styles.outdated} role="status">
+            <Mark kind="none" />
+            助手退出过，这里是退出前的内容，可能不是最新。
+          </p>
         )}
       </div>
       <div className={`${styles.body} ${beside ? styles.withList : ""}`}>
@@ -215,7 +221,8 @@ function Schematic({
         <Blank title="这张图显示不了" />
       )}
       <figcaption>
-        {name}：{FIGURE_NOTE[figure.state]}
+        {name}：
+        {figure.interrupted ? "助手退出前在问的改动，写没写进去以工程里的为准。" : FIGURE_NOTE[figure.state]}
       </figcaption>
     </figure>
   );

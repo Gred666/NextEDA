@@ -49,6 +49,7 @@ export function ChatPane({
       : [],
   );
   const asking = pending[0];
+  useComposerMove(dock, home !== null);
   const answer = (id: string, approved: boolean) => {
     answered.current = performance.now();
     decide(id, approved);
@@ -92,6 +93,12 @@ export function ChatPane({
             </div>
           )}
           {notices}
+          {state.authorizeError && (
+            <p role="alert" className={`${styles.line} ${styles.error}`}>
+              <Mark kind="fail" />
+              没有授权成功：{state.authorizeError}
+            </p>
+          )}
           {guide}
           <Composer state={state} onSend={send} onCancel={cancel} large={home !== null}>
             <span className={styles.meta}>
@@ -113,6 +120,28 @@ export function ChatPane({
       </ErrorBoundary>
     </section>
   );
+}
+
+/** 首页和对话之间，输入框从原来的地方滑到新地方（样稿 331-layout），不是跳过去。减少动态效果时不动 */
+function useComposerMove(dock: RefObject<HTMLDivElement | null>, home: boolean) {
+  const last = useRef<{ home: boolean; box: DOMRect } | null>(null);
+  useLayoutEffect(() => {
+    const form = dock.current?.querySelector("form");
+    if (!form) return;
+    const box = form.getBoundingClientRect();
+    const was = last.current;
+    last.current = { home, box };
+    if (!was || was.home === home || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const style = getComputedStyle(form);
+    const x = was.box.left + was.box.width / 2 - box.left - box.width / 2;
+    form.animate(
+      [{ transform: `translate(${x}px, ${was.box.bottom - box.bottom}px)` }, { transform: "none" }],
+      {
+        duration: Number.parseFloat(style.getPropertyValue("--spring-duration")) || 0,
+        easing: style.getPropertyValue("--spring").trim() || "ease-out",
+      },
+    );
+  });
 }
 
 /** 助手进程的状态。就绪时只给读屏（界面上没有要说的），有事时写在输入框左下角 */

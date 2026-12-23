@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { SettingsView } from "../shared/settings";
 import styles from "./App.module.css";
 import { type HostView, hostLabel, hostView } from "./board/labels";
@@ -33,6 +33,14 @@ export function App() {
   }, []);
   useEffect(loadSettings, [loadSettings]);
   const project = projectState.project ?? { dir: null, trusted: false };
+  // 换了项目（包括关掉）：上一个项目的图和结论清掉。第一次读到项目不算换
+  const dir = projectState.project?.dir;
+  const lastDir = useRef(dir);
+  const { forgetStage } = chat;
+  useEffect(() => {
+    if (lastDir.current !== undefined && lastDir.current !== dir) forgetStage();
+    lastDir.current = dir;
+  }, [dir, forgetStage]);
 
   // 宿主连接状态由 Worker 在就绪时报上来；Worker 没就绪时不知道
   const host = hostView(chat.state.worker);

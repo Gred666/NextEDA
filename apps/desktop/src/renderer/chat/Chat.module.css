@@ -46,6 +46,13 @@
   flex: none;
 }
 
+/* 从首页进到对话：第一句话从下面浮上来 */
+@media (prefers-reduced-motion: no-preference) {
+  .thread .log {
+    animation: rise var(--motion-spatial) both;
+  }
+}
+
 .log {
   display: flex;
   flex-direction: column;
@@ -192,11 +199,18 @@
   box-shadow: var(--lift);
 }
 
-/* 焦点只在下边亮一条（M3 输入框的 active indicator），不整圈描 */
-.composer:has(.field:focus-visible) {
-  box-shadow:
-    inset 0 -2px 0 var(--color-accent),
-    0 12px 32px -12px light-dark(rgb(40 30 10 / 20%), rgb(0 0 0 / 60%));
+/* 焦点只在下边亮一条（M3 输入框的 active indicator），不整圈描；两头让开圆角 */
+.composer {
+  position: relative;
+}
+
+.composer:has(.field:focus-visible)::after {
+  content: "";
+  position: absolute;
+  inset: auto 14px 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--color-accent);
 }
 
 /* 系统要求高对比时描一整圈：阴影在强制配色下根本不画 */

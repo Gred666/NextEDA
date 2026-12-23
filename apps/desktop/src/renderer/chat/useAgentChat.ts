@@ -40,14 +40,16 @@ export function useAgentChat() {
   }, []);
 
   const recheckEda = useCallback(() => connection.current?.send({ type: "eda/recheck" }), []);
-  const authorizePlugin = useCallback(
-    (pluginId: string) => connection.current?.send({ type: "plugin/authorize", pluginId }),
-    [],
-  );
+  const authorizePlugin = useCallback((pluginId: string) => {
+    dispatch({ type: "authorize" });
+    connection.current?.send({ type: "plugin/authorize", pluginId });
+  }, []);
+
+  const forgetStage = useCallback(() => dispatch({ type: "forget-stage" }), []);
 
   const restart = useCallback(() => {
     void window.nexteda.agent.restart();
   }, []);
 
-  return { state, send, cancel, restart, decide, recheckEda, authorizePlugin };
+  return { state, send, cancel, restart, decide, recheckEda, authorizePlugin, forgetStage };
 }

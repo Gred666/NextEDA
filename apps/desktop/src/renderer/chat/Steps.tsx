@@ -34,7 +34,7 @@ export function Steps({ tools, live, asking }: { tools: Tool[]; live: boolean; a
           <Icon glyph={chevronRight} size={20} decorative />
         </span>
         <span className={styles.toolText}>
-          {time ? `${verb}用了 ${time}，` : ""}共 {tools.length} 步
+          {time ? `${verb}用了 ${time}，共 ${tools.length} 步` : `做了 ${tools.length} 步`}
           {bad > 0 && (
             <span className={styles.toolBad}>
               <Mark kind="fail" />
