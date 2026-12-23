@@ -333,7 +333,7 @@ pnpm -C packages/agent-runtime test
 
 没验的：真实的 `jlceda_render_visuals` 渲染结果。这要嘉立创客户端，本机（Linux 云端）跑不了，上面的真宿主验证用的是一张真实截图代替；需要在 Windows 上接嘉立创跑一次。
 
-## 模型配置数据：思考档位、模型列表、上下文、用量（方案，待确认）
+## 模型配置数据：思考档位、模型列表、上下文、用量
 
 来由（用户 2026-12-23）：模型配置「丑透了，也没有上下文选择、缓存命中、思考强度啥的，不能学Claude、pi、codex这些吗」。界面样稿另行确认；这里只定运行时给界面哪些数据。
 
@@ -350,7 +350,6 @@ pnpm -C packages/agent-runtime test
 | `qwen3.8-*`（max、flash、27b 等） | none low medium xhigh | xhigh | 同上。服务端把 high、max→xhigh |
 | `gpt-6.3-astra` | low medium high xhigh max | medium | [推理指南](https://developers.openai.com/api/docs/guides/reasoning)、[模型页](https://developers.openai.com/api/docs/models/gpt-6.3-astra) |
 | `gpt-6.1-terra`、`gpt-6-luna` | none low medium high xhigh max | medium | [terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra)、[luna](https://developers.openai.com/api/docs/models/gpt-6-luna) |
-| `gpt-6.2-sol` | low medium high xhigh max | 文档未写 | [模型页](https://developers.openai.com/api/docs/models/gpt-6.2-sol) 只写了拒绝 none；其余档来自搜索摘要 |
 | `gemini-4-carbon`、`gemini-3.8-flash` | low medium high | medium | [Thinking](https://aistudio.google.com/docs/thinking)（页面写的是 `thinking_level`，`generateContent` 的 `thinkingLevel` 同值为推断） |
 | `gemini-4-neon`、`gemini-4-hydrogen` | low medium high xhigh | high | 同上 |
 | `gemini-helium` | minimal low medium high xhigh | high | 同上 |
@@ -385,7 +384,8 @@ pnpm -C packages/agent-runtime test
 **PR 2：模型列表和上下文上限**
 - `models/discovery.ts` 增加 Anthropic、OpenAI、Gemini 官方接口；DeepSeek 读 `context_window`、`effort`、`input_modalities`。返回 `{ models, filtered, error? }`，失败写明原因（没有密钥、HTTP 状态、超时、返回格式不对），手输模型名照常可用。
 - 筛掉不能对话的：有能力字段的看字段（Gemini 要有 `generateContent`，DeepSeek、OpenRouter 要能输出 text）；没有字段的按名字去掉 embedding、tts、transcribe、whisper、audio、realtime、live、image、moderation、rerank、asr、video。Gemini 的画图和语音模型也带 `generateContent`，同样按名字去。被去掉几个记在 `filtered` 里，不是悄悄消失。
-- 上限：用户填的和接口给的都有时取小的；只有一个就用那个；接口没给的 OpenAI、百炼用表里官方模型页的数（OpenAI 写最大输入 922,000，不是总窗口 1,050,000），用户填的优先于表。
+- 上限（2026-12-24 定）：用户选的「上下文」就是整理前最多能用到多少，不超过模型窗口；界面上限、圆环分母、实际触发点是同一个数。没选时取模型窗口和 256K 里小的那个（比 Claude Code 在百万窗口上约 400K 的默认保守，用户按量付费）。触发点在上限下面留余量，余量按实测定并写明算法；128K 以下的窗口沿用现在的 60%。参照：[Claude Code 的上下文窗口与自动整理](https://code.claude.com/docs/en/model-config)、pi 的 `compaction.reserveTokens`。用现有的 200 轮模拟跑 256K 和 1M，确认不超窗口、原始需求不丢，并给出 80K 与 256K 两种设置的总输入和缓存命中对比。
+- 窗口从哪来：用户声明 > 接口给的 > 表里官方模型页的数（OpenAI 写最大输入 922,000，不是总窗口 1,050,000）。
 - 给界面：`{ limit, limitSource, usedTokens, foldAtTokens }`。`usedTokens` 是主程最近一次请求的输入加输出。
 - 桌面协议加 `models/list` 请求和 `models` 回答。Worker 里只有**已保存**密钥的厂商能列；刚输入还没保存的密钥列不了（要主进程配合，本次不做）。
 
@@ -394,6 +394,14 @@ pnpm -C packages/agent-runtime test
 - 命中率 = 缓存读 ÷ 全部输入。只把**给了缓存读数**的请求算进分子分母；一次都没给就是「未知」，不是 0。缓存写不算命中。
 - 传到界面的事件：整理摘要、上限被调低、换了模型（和上一步的厂商/模型不同时新发 `model_switched`）、图片没发出去、可选参数被去掉、档位被换、子助手开始和结束。只传字段，不带界面文字。
 
-### 要确认的
-1. 折叠水位是「窗口的 60%，最多 80K」。百万窗口的模型也在 80K 就整理，界面上的上限会显得比实际用的大得多。建议本次不改水位，把 `foldAtTokens` 一起给界面；要不要让用户调高水位由你定。
-2. `apps/desktop/src/renderer/settings/SettingsDialog.tsx` 里有 `Record<Effort, string>`。我不碰 renderer，所以设置里存的档位类型本次仍是 low/medium/high；界面改版时再放开到模型支持的档。若要现在就能选，需要你允许我加那四个标签。
+### 实现记录
+
+PR 1（思考档位），`models/effort.ts`：
+
+- 表和核对见上；`gpt-6.2-sol` 只有搜索摘要，没进表，按未知处理。Gemini 那几行的「`thinkingLevel` 与文档的 `thinking_level` 同值」是推断。
+- 「连接本身发不出档位」也算结果：Ollama 原生线路，以及没写明支持 `reasoning_effort` 的 chat-completions 端点（网关、Kimi、MiniMax、自定义端点、`qwen3.7` 等），`levels` 为空。以前是默默不发，现在每个模型说一次。
+- 别的模型接手主程的档位（子助手、备用路线、长上下文路线）时，那个档不是为它选的：没有就用它的默认档并说明，不让整轮失败。
+- 档位不对时发请求前就报错，列出能选的档；桌面端翻成中文并指到设置。
+- 行为变化：`deepseek` 和 `qwen4` 上选 medium，请求里现在写的是 `high`（厂商本来就按 high 处理），`testcases/` 的运行记录里同样如此。
+- 验证：`tests/effort.test.ts` 用本地假端点核对四种线路的请求体；全部没有用真实密钥验证。档位和默认档交给界面的数据随 PR 2 一起发。
+- 设置里能存的档位仍是 low、medium、high（界面改版时放开）。
