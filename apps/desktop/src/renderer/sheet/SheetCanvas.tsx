@@ -509,13 +509,11 @@ export function SheetCanvas({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: measured 变了要给新图重新盖一层
   useEffect(() => {
-    for (const s of SIDES) {
-      const each = sheets[s];
-      const g = geometry.current[s];
-      if (!each?.svg || !g) continue;
-      const on = light(each.svg, g, each, focus.length > 0 ? focus : pending ? changed[s] : []);
-      if (s === side) setVeiled(on);
-    }
+    // 只弄看得见的那一面：另一面翻过去时再弄
+    const each = sheets[side];
+    const g = geometry.current[side];
+    if (!each?.svg || !g) return setVeiled(false);
+    setVeiled(light(each.svg, g, each, focus.length > 0 ? focus : pending ? changed[side] : []));
   }, [sheets, focus, pending, changed, measured, side]);
 
   const center = () => ({ x: size().width / 2, y: size().height / 2 });
