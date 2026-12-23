@@ -156,16 +156,21 @@ pub fn normalize_depends_on(keys: &[String]) -> Result<Vec<String>> {
 }
 
 /// A numbered paragraph: a line that starts with `[R-3]` (optionally after a list, heading or
-/// ordered-list marker) and runs to the next blank line, heading or numbered line.
+/// ordered-list marker) and runs to the next numbered line or heading. Blank lines do not end it:
+/// a requirement often goes on after one (its own sub-list), and leaving that out would miss real
+/// changes. A paragraph that starts with a numbered heading also takes in the sub-headings under it,
+/// up to the next heading at its own level or above. Text before the first number is in no
+/// paragraph.
 ///
 /// Returns number → fingerprint of the paragraph with all whitespace and the leading marker
 /// removed, so reflowing a line or turning a list item into a paragraph changes nothing. A number
 /// that appears twice maps to `None`: which paragraph is meant cannot be told.
 fn numbered_paragraphs(text: &str, prefix: char) -> Paragraphs {
     let mut out: Paragraphs = BTreeMap::new();
-    let mut current: Option<(String, String)> = None;
-    let mut close = |current: &mut Option<(String, String)>| {
-        if let Some((number, body)) = current.take() {
+    // (number, body, heading level of the numbered line; 0 when it is not a heading)
+    let mut current: Option<(String, String, usize)> = None;
+    let mut close = |current: &mut Option<(String, String, usize)>| {
+        if let Some((number, body, _)) = current.take() {
             out.entry(number)
                 .and_modify(|seen| *seen = None)
                 .or_insert_with(|| Some(hex_sha256(body.as_bytes())));
@@ -175,10 +180,13 @@ fn numbered_paragraphs(text: &str, prefix: char) -> Paragraphs {
         let trimmed = line.trim_start();
         if let Some((number, rest)) = numbered_line(trimmed, prefix) {
             close(&mut current);
-            current = Some((number, squash(rest)));
-        } else if trimmed.is_empty() || trimmed.starts_with('#') {
-            close(&mut current);
-        } else if let Some((_, body)) = current.as_mut() {
+            current = Some((number, squash(rest), heading_level(trimmed)));
+        } else if let Some(level) = Some(heading_level(trimmed)).filter(|l| *l > 0) {
+            match current.as_mut() {
+                Some((_, body, own)) if *own > 0 && level > *own => body.push_str(&squash(line)),
+                _ => close(&mut current),
+            }
+        } else if let Some((_, body, _)) = current.as_mut() {
             body.push_str(&squash(line));
         }
     }
@@ -210,6 +218,16 @@ fn strip_marker(line: &str) -> &str {
         return line[digits + 2..].trim_start();
     }
     line
+}
+
+/// `## …` → 2; 0 when the line is not an ATX heading.
+fn heading_level(line: &str) -> usize {
+    let hashes = line.bytes().take_while(|b| *b == b'#').count();
+    if (1..=6).contains(&hashes) && line[hashes..].starts_with([' ', '\t']) {
+        hashes
+    } else {
+        0
+    }
 }
 
 fn squash(text: &str) -> String {
@@ -390,6 +408,36 @@ pub fn check_objects(
     check
 }
 
+/// Which bound files the named objects vouch for: a file change is excused only when objects that
+/// live in that file were compared and found unchanged. `project.md` for requirements,
+/// `decisions.md` for decisions, a datasheet's own file (bound with the same hash). A prototype
+/// test point vouches for every bound file: a design change never expires a reading, it only marks
+/// it `fromEarlierDesign`. Any other bound file that changed still expires the evidence.
+pub fn files_vouched_for(
+    depends_on: &[String],
+    bound_files: &BTreeMap<String, String>,
+) -> BTreeSet<String> {
+    let mut files = BTreeSet::new();
+    for key in depends_on {
+        let Ok((kind, name)) = parse_object_key(key) else {
+            continue;
+        };
+        if let Some(doc) = numbered_doc(kind) {
+            files.insert(doc.file.to_owned());
+        } else if kind == DATASHEET {
+            files.extend(
+                bound_files
+                    .iter()
+                    .filter(|(_, hash)| hash.as_str() == name)
+                    .map(|(path, _)| path.clone()),
+            );
+        } else if kind == UNIT {
+            files.extend(bound_files.keys().cloned());
+        }
+    }
+    files
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,6 +489,34 @@ mod tests {
         assert_eq!(
             fp(tight, "R-1"),
             fp(&tight.replace("客户自备", "我们出"), "R-1")
+        );
+    }
+
+    #[test]
+    fn what_follows_a_number_after_a_blank_line_still_belongs_to_it() {
+        // A requirement often goes on after a blank line: its own sub-list, or the body under a
+        // numbered heading. Leaving that out would miss real changes (宁可多标，不可漏标).
+        let list = "## 需求\n\n- [R-3] 输出 5 V，要求如下：\n\n  - 纹波小于 50 mV\n  - 效率高于 90%\n\n- [R-4] 双层板。\n";
+        assert_ne!(fp(list, "R-3"), fp(&list.replace("50 mV", "100 mV"), "R-3"));
+        assert_eq!(fp(list, "R-4"), fp(&list.replace("50 mV", "100 mV"), "R-4"));
+        let heading = "## [R-1] 电源\n\n输入 12 V。\n\n### 保护\n\n反接保护。\n\n## [R-2] 尺寸\n\n40 mm。\n\n# 附录\n\n无关。\n";
+        // The body and the sub-heading under a numbered heading are part of it …
+        assert_ne!(
+            fp(heading, "R-1"),
+            fp(&heading.replace("12 V", "24 V"), "R-1")
+        );
+        assert_ne!(
+            fp(heading, "R-1"),
+            fp(&heading.replace("反接保护", "无"), "R-1")
+        );
+        // … up to the next heading at its own level or above.
+        assert_eq!(
+            fp(heading, "R-1"),
+            fp(&heading.replace("40 mm", "50 mm"), "R-1")
+        );
+        assert_eq!(
+            fp(heading, "R-2"),
+            fp(&heading.replace("无关", "有关"), "R-2")
         );
     }
 

@@ -2381,13 +2381,22 @@ fn evaluate_evidence_staleness(
             fallback.extend(removed.iter().map(|p| format!("bound file removed: {p}")));
             view.stale_reasons = check.stale_reasons;
             if fallback.is_empty() {
-                view.files_changed_objects_unchanged = view
-                    .record
-                    .bound_files
-                    .iter()
-                    .filter(|(path, hash)| current_fp.get(*path).is_some_and(|now| now != *hash))
-                    .map(|(path, _)| path.clone())
-                    .collect();
+                // A changed bound file is excused only when objects living in it were compared;
+                // a change in any other bound file still expires the evidence.
+                let vouched = evidence_deps::files_vouched_for(
+                    &view.record.depends_on,
+                    &view.record.bound_files,
+                );
+                for (path, hash) in &view.record.bound_files {
+                    if current_fp.get(path).is_some_and(|now| now != hash) {
+                        if vouched.contains(path) {
+                            view.files_changed_objects_unchanged.push(path.clone());
+                        } else {
+                            view.stale_reasons
+                                .push(format!("bound file modified: {path}"));
+                        }
+                    }
+                }
             } else {
                 // Some object could not be compared: never miss a change, judge by whole files.
                 view.fallback_reason = Some(fallback.join("; "));
@@ -3141,6 +3150,39 @@ mod tests {
         assert_eq!(plan.items.len(), 2);
         assert_eq!(plan.items[0].evidence_ids, [1, 4]);
         assert_eq!(plan.items[0].subjects, ["ldo thermal", "ldo margin"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_bound_file_no_named_object_lives_in_still_expires_the_evidence() -> Result<()> {
+        // Objects only vouch for the files they live in. A thermal check that names [R-3] and also
+        // binds the board file rests on the board too; until a plugin fingerprints circuit
+        // objects, a change there must still expire it (宁可多标，不可漏标).
+        let dir = tempdir()?;
+        fs::write(dir.path().join("project.md"), REQS)?;
+        fs::write(dir.path().join("board.txt"), "copper 200 mm2\n")?;
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+        ws.record_evidence(depends(
+            "ldo thermal",
+            &["board.txt", "project.md"],
+            &["req:R-3"],
+        ))?;
+        rewrite(
+            dir.path(),
+            "project.md",
+            &REQS.replace("外壳由客户自备", "外壳另议"),
+        )?;
+        let views = ws.list_evidence()?;
+        let ldo = view(&views, "ldo thermal");
+        assert!(!ldo.stale, "{views:?}");
+        assert_eq!(ldo.files_changed_objects_unchanged, ["project.md"]);
+
+        rewrite(dir.path(), "board.txt", "copper 50 mm2\n")?;
+        let views = ws.list_evidence()?;
+        let ldo = view(&views, "ldo thermal");
+        assert!(ldo.stale, "{views:?}");
+        assert_eq!(ldo.stale_reasons, ["bound file modified: board.txt"]);
+        assert_eq!(ldo.files_changed_objects_unchanged, ["project.md"]);
         Ok(())
     }
 
