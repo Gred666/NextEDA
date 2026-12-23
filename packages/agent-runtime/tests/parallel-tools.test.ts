@@ -117,7 +117,7 @@ const resultsOf = (agent: LeadEngineerAgent): ToolResultBlock[] =>
 const textOf = (r: ToolResultBlock) => r.blocks.map((b) => ("text" in b ? b.text : "")).join("");
 
 describe("read-only subagents of one step", () => {
-  it("run side by side: three of 300 ms take well under the 900 ms they take in turn", async () => {
+  it("run side by side: three of 300 ms take under 450 ms, not the 900 ms they take in turn", async () => {
     const { transport, state } = transportFor(
       [delegate("a", "reader"), delegate("b", "reader"), delegate("c", "reader")],
       300,
@@ -127,7 +127,7 @@ describe("read-only subagents of one step", () => {
     await agent.runTurn("check three things");
     const elapsed = Date.now() - started;
     expect(state.maxInFlight).toBe(3);
-    expect(elapsed).toBeLessThan(600);
+    expect(elapsed).toBeLessThan(450); // #238 的验收：3 个各 300 ms 的只读子 Agent 单轮 < 450 ms
     // The results stay in the order the lead asked, whatever order they finished in.
     expect(resultsOf(agent).map((r) => [r.call_id, textOf(r)])).toEqual([
       ["a", "done a"],
