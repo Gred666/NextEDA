@@ -18,12 +18,12 @@ describe("summarizeCall：做了什么、对哪个文件", () => {
     );
     expect(
       summarizeCall(tool("workspace_create_workcopy", { args: { runId: "r1", scope: "hardware/b" } })),
-    ).toBe("建工作副本「r1」（范围 hardware/b）");
+    ).toBe("做一份副本，改动先在副本里做（hardware/b）");
     expect(summarizeCall(tool("workspace_promote_workcopy", { args: { runId: "r1" } }))).toBe(
-      "把工作副本「r1」转正，写入工程",
+      "把改动写进你的工程",
     );
     expect(summarizeCall(tool("workspace_record_evidence", { args: { subject: "上拉电阻核对" } }))).toBe(
-      "记录证据「上拉电阻核对」",
+      "记下结论「上拉电阻核对」",
     );
     expect(summarizeCall(tool("exec_project_command", { args: { command: "python check.py" } }))).toBe(
       "运行命令：python check.py",
@@ -35,13 +35,15 @@ describe("summarizeCall：做了什么、对哪个文件", () => {
       "列出文件：hardware/",
     );
     expect(summarizeCall(tool("pack_read", { args: { pluginId: "p", path: "skills/a.md" } }))).toBe(
-      "读取数据包文件：skills/a.md",
+      "查资料：skills/a.md",
     );
   });
 
   it("参数缺失或不全时只写动作，不写「undefined」", () => {
     expect(summarizeCall(tool("workspace_read_file"))).toBe("读取文件");
-    expect(summarizeCall(tool("workspace_create_workcopy", { args: {} }))).toBe("建工作副本");
+    expect(summarizeCall(tool("workspace_create_workcopy", { args: {} }))).toBe(
+      "做一份副本，改动先在副本里做",
+    );
     expect(summarizeCall(tool("workspace_read_file", { args: { path: 5 } }))).toBe("读取文件");
   });
 
@@ -56,7 +58,7 @@ describe("summarizeCall：做了什么、对哪个文件", () => {
 
   it("插件工具（<插件>__<工具>）和不认识的工具", () => {
     expect(summarizeCall(tool("nexteda.eda-jlceda__jlceda_semantic_diff"))).toBe(
-      "调用插件 eda-jlceda 的 jlceda_semantic_diff",
+      "用插件做一步（jlceda_semantic_diff）",
     );
     expect(summarizeCall(tool("something_new"))).toBe("调用 something_new");
   });

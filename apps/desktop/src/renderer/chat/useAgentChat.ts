@@ -12,7 +12,7 @@ export function useAgentChat() {
   useEffect(() => {
     const conn = connectAgent(window.nexteda.agent, window, {
       onState: (worker) => dispatch({ type: "worker", state: worker }),
-      onMessages: (messages) => dispatch({ type: "server", messages }),
+      onMessages: (messages) => dispatch({ type: "server", messages, at: Date.now() }),
     });
     connection.current = conn;
     return () => {

@@ -37,6 +37,8 @@ describe("沉金只给图形用", () => {
         ":focus-visible outline",
         // 输入框的焦点环画在外框上（design/设计.md 7.2.6），仍是焦点环
         "chat/Chat.module.css .composer:has(.field:focus-visible) box-shadow",
+        // 进行中沿走线跑的那个信号（同上）
+        "chat/Chat.module.css .run stroke",
         // 首页那束走线里的两根（design/设计.md 第 12 节）
         "home/Home.module.css .lit stroke",
         // 对话里的位号：悬停或正看着时下划线换色；图上器件悬停时淡淡一层（design/设计.md 12.8）

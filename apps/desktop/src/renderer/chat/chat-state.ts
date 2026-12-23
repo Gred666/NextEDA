@@ -25,6 +25,9 @@ export type AgentPart =
       blocked?: string;
       /** 结果回来之前没有；回来后界面写一句结果摘要，详情里放原文 */
       result?: { isError: boolean; text: string };
+      /** 调用和结果到界面的时间（毫秒） */
+      startedAt?: number;
+      endedAt?: number;
     }
   | { type: "notice"; text: string }
   /** 要用户拿主意的一张卡；回答后留一行结果，不删（design/设计.md 7.2.5） */
@@ -83,7 +86,8 @@ export interface ChatState {
 
 export type ChatAction =
   | { type: "worker"; state: WorkerState }
-  | { type: "server"; messages: ServerMessage[] }
+  /** `at`：这批消息到的时间，用来算每一步花了多久 */
+  | { type: "server"; messages: ServerMessage[]; at?: number }
   | { type: "send"; turnId: string; text: string }
   | { type: "cancel" }
   | { type: "decide"; id: string; approved: boolean };
@@ -107,7 +111,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "worker":
       return onWorker(state, action.state);
     case "server":
-      return action.messages.reduce(onServer, state);
+      return action.messages.reduce((s, m) => onServer(s, m, action.at), state);
     case "send":
       return {
         ...state,
@@ -191,7 +195,7 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
   };
 }
 
-function onServer(state: ChatState, message: ServerMessage): ChatState {
+function onServer(state: ChatState, message: ServerMessage, at?: number): ChatState {
   if (message.type === "hello") return onHello(state, message.transcript);
   if (message.type === "board") {
     return {
@@ -239,7 +243,7 @@ function onServer(state: ChatState, message: ServerMessage): ChatState {
   return {
     ...state,
     items: items.map((i) =>
-      i.kind === "agent" && i.id === message.turnId ? applyEvent(i, message.event) : i,
+      i.kind === "agent" && i.id === message.turnId ? applyEvent(i, message.event, at) : i,
     ),
     activeTurnId: state.activeTurnId ?? message.turnId,
   };
@@ -346,7 +350,11 @@ function onHello(state: ChatState, transcript: TranscriptEntry[]): ChatState {
   return { ...state, restarted: false };
 }
 
-function applyEvent(item: Extract<ChatItem, { kind: "agent" }>, event: TurnEvent): ChatItem {
+function applyEvent(
+  item: Extract<ChatItem, { kind: "agent" }>,
+  event: TurnEvent,
+  at: number | undefined,
+): ChatItem {
   switch (event.kind) {
     case "thinking":
       return { ...item, thinking: true };
@@ -372,6 +380,7 @@ function applyEvent(item: Extract<ChatItem, { kind: "agent" }>, event: TurnEvent
             input: event.input,
             ...(event.args ? { args: event.args } : {}),
             ...(event.blocked ? { blocked: event.blocked } : {}),
+            ...(at !== undefined ? { startedAt: at } : {}),
           },
         ],
         thinking: false,
@@ -381,7 +390,11 @@ function applyEvent(item: Extract<ChatItem, { kind: "agent" }>, event: TurnEvent
         ...item,
         parts: item.parts.map((p) =>
           p.type === "tool" && p.callId === event.callId && !p.result
-            ? { ...p, result: { isError: event.isError, text: event.text } }
+            ? {
+                ...p,
+                result: { isError: event.isError, text: event.text },
+                ...(at !== undefined ? { endedAt: at } : {}),
+              }
             : p,
         ),
       };

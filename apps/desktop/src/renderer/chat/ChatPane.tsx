@@ -9,7 +9,8 @@ import styles from "./Chat.module.css";
 import { type AgentPart, type ChatItem, type ChatState, canSend } from "./chat-state";
 import { cardText, DecisionCard } from "./DecisionCard";
 import { Markdown } from "./Markdown";
-import { ToolCall } from "./ToolCall";
+import { Signal } from "./Signal";
+import { Steps } from "./Steps";
 import type { useAgentChat } from "./useAgentChat";
 
 export function ChatPane({
@@ -200,14 +201,28 @@ function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () =>
   const last = item.parts.at(-1);
   // 有卡开着：这一轮在等你，不是在处理
   const asking = item.parts.some((p) => p.type === "decision" && p.state === "pending");
-  // 正文还没来、或者最后停在工具调用上：在等模型
-  const waiting = !asking && item.status === "streaming" && (item.thinking || !last || last.type !== "text");
+  // 正文还没来、或者最后停在做完的工具调用上：在等模型。有一步正在做时，那一步自己带着信号
+  const busy = last?.type === "tool" && !last.result && !last.blocked;
+  const waiting =
+    !asking && !busy && item.status === "streaming" && (item.thinking || !last || last.type !== "text");
   return (
     <div className={styles.agent}>
-      {item.parts.map((part, n) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: 片段只追加，顺序就是身份
-        <Part key={n} part={part} asking={asking} />
-      ))}
+      {grouped(item.parts).map((group, n, all) => {
+        const tools = group.filter((p) => p.type === "tool");
+        const first = group[0] as AgentPart;
+        return tools.length > 0 ? (
+          <Steps
+            // biome-ignore lint/suspicious/noArrayIndexKey: 片段只追加，顺序就是身份
+            key={n}
+            tools={tools}
+            live={item.status === "streaming" && n === all.length - 1}
+            asking={asking}
+          />
+        ) : (
+          // biome-ignore lint/suspicious/noArrayIndexKey: 同上
+          <Part key={n} part={first} />
+        );
+      })}
       {waiting && <Waiting thinking={item.thinking} />}
       {item.status === "aborted" && (
         <p className={styles.line}>
@@ -237,7 +252,18 @@ const DECIDED = {
   expired: { mark: "off", text: "已失效，没有执行" },
 } as const;
 
-function Part({ part, asking }: { part: AgentPart; asking: boolean }): ReactNode {
+/** 挨着的工具调用归成一组，别的片段各自一组 */
+function grouped(parts: AgentPart[]): AgentPart[][] {
+  const groups: AgentPart[][] = [];
+  for (const part of parts) {
+    const last = groups.at(-1);
+    if (part.type === "tool" && last?.[0]?.type === "tool") last.push(part);
+    else groups.push([part]);
+  }
+  return groups;
+}
+
+function Part({ part }: { part: AgentPart }): ReactNode {
   // 卡本身固定在输入框上方；这里留一行，问过什么、怎么答的，随对话留下
   if (part.type === "decision")
     return (
@@ -253,8 +279,7 @@ function Part({ part, asking }: { part: AgentPart; asking: boolean }): ReactNode
       </div>
     );
   }
-  if (part.type === "notice") return <p className={styles.line}>{part.text}</p>;
-  return <ToolCall tool={part} asking={asking} />;
+  return part.type === "notice" ? <p className={styles.line}>{part.text}</p> : null;
 }
 
 /** 等待提示：200 ms 内什么都不显示（CSS 延迟淡入），超过 5 s 改写成已等多少秒（design/设计.md 7.1.2） */
@@ -268,9 +293,7 @@ function Waiting({ thinking }: { thinking: boolean }) {
   const label = seconds >= 5 ? `还在处理，已等 ${seconds} 秒` : thinking ? "正在思考" : "正在处理";
   return (
     <p className={`${styles.line} ${styles.waiting}`} role="status">
-      <span className={styles.spin}>
-        <Mark kind="progress" />
-      </span>
+      <Signal />
       {label}
     </p>
   );
