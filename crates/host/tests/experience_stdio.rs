@@ -282,6 +282,8 @@ fn experience_refuses_levels_the_evidence_does_not_give() -> Result<()> {
         record(vec![part("A1"), part("a1")]),
         json!({ "action": "record", "parts": [part("A1")], "recordIds": [1] }),
         json!({ "action": "delete", "recordIds": [1] }),
+        // The caller never chooses where a backup goes.
+        json!({ "action": "export", "path": "C:/elsewhere.json" }),
     ];
     for arguments in cases {
         host.refused(WRITE, arguments.clone(), Answer::Approve)
