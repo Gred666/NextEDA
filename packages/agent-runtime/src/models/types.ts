@@ -64,6 +64,12 @@ export interface ProviderConfig {
   /** Local gateways (Magpie / OrcaRouter Lite / Ollama) may work without a real cloud key. */
   allowEmptyKey?: boolean;
   headers?: Record<string, string>;
+  /**
+   * A gateway or proxy in front of other vendors' models (OpenRouter, Magpie, OrcaRouter, Ollama…). On a
+   * chat-completions request it refuses with HTTP 400, optional fields are dropped and the request is
+   * sent once more (#238). A provider the registry does not ship counts as one.
+   */
+  gateway?: boolean;
   models?: string[];
   /**
    * Context window in tokens by model id, as the vendor or the user states it. The agents fold their
@@ -187,6 +193,18 @@ export interface ModelTurnInput {
   onDelta?: (delta: StreamDelta) => void;
   /** Called when the target model takes no image input and `count` images were replaced with a note. */
   onImagesWithheld?: (info: ImagesWithheld) => void;
+  /**
+   * Called once per (provider, model) when a gateway refused a request over optional fields and the
+   * request went through without them (#238); later requests to that model leave them out.
+   */
+  onOptionalFieldsDropped?: (info: OptionalFieldsDropped) => void;
+}
+
+export interface OptionalFieldsDropped {
+  provider: string;
+  model: string;
+  /** The request fields left out, e.g. `stream_options`, `reasoning_effort`, `enable_thinking`. */
+  fields: string[];
 }
 
 export interface ImagesWithheld {

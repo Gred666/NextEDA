@@ -12,8 +12,16 @@ import {
   encodeGeminiRequest,
   encodeOpenAiRequest,
 } from "./codec.js";
-import { ProviderRegistry } from "./registry.js";
-import type { AssistantMessage, ModelTurnInput, WireApi } from "./types.js";
+import { contextOverflow } from "./overflow.js";
+import { BUILTIN_PROVIDER_PRESETS, ProviderRegistry } from "./registry.js";
+import type {
+  AssistantMessage,
+  ChatCompletionsCompat,
+  ModelTurnInput,
+  ProviderConfig,
+  TurnTarget,
+  WireApi,
+} from "./types.js";
 
 export interface ModelTransport {
   complete(input: ModelTurnInput): Promise<AssistantMessage>;
@@ -35,6 +43,8 @@ export class OfficialSdkTransport implements ModelTransport {
   private readonly anthropicClients = new Map<string, Anthropic>();
   private readonly openaiClients = new Map<string, OpenAI>();
   private readonly geminiClients = new Map<string, GoogleGenAI>();
+  /** (provider, model) pairs whose gateway refused optional fields this session: they are left out (#238). */
+  private readonly optionalFieldsRefused = new Set<string>();
 
   constructor(options: { registry?: ProviderRegistry; env?: Record<string, string | undefined> } = {}) {
     this.registry = options.registry ?? new ProviderRegistry();
@@ -69,6 +79,111 @@ export class OfficialSdkTransport implements ModelTransport {
     const created = factory();
     cache.set(key, created);
     return created;
+  }
+
+  /** One chat-completions call, streamed when the caller takes deltas; `streamUsage` asks for usage in the stream. */
+  private async sendChat(
+    client: OpenAI,
+    payload: Record<string, unknown>,
+    input: ModelTurnInput,
+    compat: ChatCompletionsCompat,
+    reqOpts: { signal: AbortSignal } | undefined,
+    streamUsage: boolean,
+  ): Promise<AssistantMessage> {
+    if (input.onDelta) {
+      const stream = await client.chat.completions.create(
+        {
+          ...payload,
+          stream: true,
+          ...(streamUsage ? { stream_options: { include_usage: true } } : {}),
+        } as unknown as Parameters<typeof client.chat.completions.create>[0],
+        reqOpts,
+      );
+      const reasoningField = compat.reasoningField ?? "reasoning_content";
+      let content = "";
+      let reasoning = "";
+      const toolCallsByIdx = new Map<
+        number,
+        { id: string; type: "function"; function: { name: string; arguments: string } }
+      >();
+      let usage: Record<string, unknown> | undefined;
+
+      try {
+        for await (const chunk of stream as unknown as AsyncIterable<Record<string, unknown>>) {
+          if (chunk.usage && typeof chunk.usage === "object") {
+            usage = chunk.usage as Record<string, unknown>;
+          }
+          const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
+          const delta = (choices[0] as Record<string, unknown> | undefined)?.delta as
+            | Record<string, unknown>
+            | undefined;
+          if (!delta) continue;
+          const rawReasoning = delta[reasoningField] ?? delta.reasoning_content ?? delta.reasoning;
+          if (typeof rawReasoning === "string" && rawReasoning.length > 0) {
+            reasoning += rawReasoning;
+            input.onDelta({ type: "thinking_delta", text: rawReasoning });
+          }
+          if (typeof delta.content === "string" && delta.content.length > 0) {
+            content += delta.content;
+            input.onDelta({ type: "text_delta", text: delta.content });
+          }
+          if (Array.isArray(delta.tool_calls)) {
+            for (const rawTc of delta.tool_calls) {
+              if (!rawTc || typeof rawTc !== "object") continue;
+              const tc = rawTc as Record<string, unknown>;
+              const idx =
+                typeof tc.index === "number"
+                  ? tc.index
+                  : typeof tc.id === "string" && tc.id.length > 0
+                    ? toolCallsByIdx.size
+                    : Math.max(0, toolCallsByIdx.size - 1);
+              const existing = toolCallsByIdx.get(idx) ?? {
+                id: "",
+                type: "function" as const,
+                function: { name: "", arguments: "" },
+              };
+              if (typeof tc.id === "string" && tc.id.length > 0) existing.id = tc.id;
+              const fn = tc.function as Record<string, unknown> | undefined;
+              if (fn) {
+                if (typeof fn.name === "string") existing.function.name += fn.name;
+                if (typeof fn.arguments === "string") existing.function.arguments += fn.arguments;
+              }
+              toolCallsByIdx.set(idx, existing);
+            }
+          }
+        }
+      } catch (err) {
+        throwIfSignalAborted(input.signal);
+        throw err;
+      }
+      // OpenAI SDK Stream silently returns on transport abort; never return truncated output.
+      throwIfSignalAborted(input.signal);
+
+      const message: Record<string, unknown> = {
+        role: "assistant",
+        content: content.length > 0 ? content : null,
+      };
+      if (reasoning.length > 0) {
+        message[reasoningField] = reasoning;
+      }
+      if (toolCallsByIdx.size > 0) {
+        message.tool_calls = [...toolCallsByIdx.entries()].sort(([a], [b]) => a - b).map(([, tc]) => tc);
+      }
+      const synthesized: Record<string, unknown> = {
+        choices: [{ message }],
+        ...(usage ? { usage } : {}),
+      };
+      return decodeChatCompletionsResponse(synthesized, input.target.provider, compat);
+    }
+    const response = await client.chat.completions.create(
+      payload as unknown as Parameters<typeof client.chat.completions.create>[0],
+      reqOpts,
+    );
+    return decodeChatCompletionsResponse(
+      response as unknown as Record<string, unknown>,
+      input.target.provider,
+      compat,
+    );
   }
 
   async complete(rawInput: ModelTurnInput): Promise<AssistantMessage> {
@@ -239,101 +354,39 @@ export class OfficialSdkTransport implements ModelTransport {
               defaultHeaders: headerKeys.length > 0 ? headers : undefined,
             }),
         );
-        const payload = encodeChatCompletionsRequest(input, compat);
-        if (input.onDelta) {
-          const stream = await client.chat.completions.create(
-            {
-              ...payload,
-              stream: true,
-              stream_options: { include_usage: true },
-            } as unknown as Parameters<typeof client.chat.completions.create>[0],
-            reqOpts,
-          );
-          const reasoningField = compat.reasoningField ?? "reasoning_content";
-          let content = "";
-          let reasoning = "";
-          const toolCallsByIdx = new Map<
-            number,
-            { id: string; type: "function"; function: { name: string; arguments: string } }
-          >();
-          let usage: Record<string, unknown> | undefined;
-
-          try {
-            for await (const chunk of stream as unknown as AsyncIterable<Record<string, unknown>>) {
-              if (chunk.usage && typeof chunk.usage === "object") {
-                usage = chunk.usage as Record<string, unknown>;
-              }
-              const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
-              const delta = (choices[0] as Record<string, unknown> | undefined)?.delta as
-                | Record<string, unknown>
-                | undefined;
-              if (!delta) continue;
-              const rawReasoning = delta[reasoningField] ?? delta.reasoning_content ?? delta.reasoning;
-              if (typeof rawReasoning === "string" && rawReasoning.length > 0) {
-                reasoning += rawReasoning;
-                input.onDelta({ type: "thinking_delta", text: rawReasoning });
-              }
-              if (typeof delta.content === "string" && delta.content.length > 0) {
-                content += delta.content;
-                input.onDelta({ type: "text_delta", text: delta.content });
-              }
-              if (Array.isArray(delta.tool_calls)) {
-                for (const rawTc of delta.tool_calls) {
-                  if (!rawTc || typeof rawTc !== "object") continue;
-                  const tc = rawTc as Record<string, unknown>;
-                  const idx =
-                    typeof tc.index === "number"
-                      ? tc.index
-                      : typeof tc.id === "string" && tc.id.length > 0
-                        ? toolCallsByIdx.size
-                        : Math.max(0, toolCallsByIdx.size - 1);
-                  const existing = toolCallsByIdx.get(idx) ?? {
-                    id: "",
-                    type: "function" as const,
-                    function: { name: "", arguments: "" },
-                  };
-                  if (typeof tc.id === "string" && tc.id.length > 0) existing.id = tc.id;
-                  const fn = tc.function as Record<string, unknown> | undefined;
-                  if (fn) {
-                    if (typeof fn.name === "string") existing.function.name += fn.name;
-                    if (typeof fn.arguments === "string") existing.function.arguments += fn.arguments;
-                  }
-                  toolCallsByIdx.set(idx, existing);
-                }
-              }
-            }
-          } catch (err) {
-            throwIfSignalAborted(input.signal);
-            throw err;
-          }
-          // OpenAI SDK Stream silently returns on transport abort; never return truncated output.
-          throwIfSignalAborted(input.signal);
-
-          const message: Record<string, unknown> = {
-            role: "assistant",
-            content: content.length > 0 ? content : null,
-          };
-          if (reasoning.length > 0) {
-            message[reasoningField] = reasoning;
-          }
-          if (toolCallsByIdx.size > 0) {
-            message.tool_calls = [...toolCallsByIdx.entries()].sort(([a], [b]) => a - b).map(([, tc]) => tc);
-          }
-          const synthesized: Record<string, unknown> = {
-            choices: [{ message }],
-            ...(usage ? { usage } : {}),
-          };
-          return decodeChatCompletionsResponse(synthesized, input.target.provider, compat);
+        const degradable = isGatewayTarget(preset, input.target, baseUrl);
+        const key = `${input.target.provider}\0${input.target.model}`;
+        let payload = encodeChatCompletionsRequest(input, compat);
+        if (degradable && this.optionalFieldsRefused.has(key)) {
+          payload = withoutOptionalChatFields(payload, compat).payload;
+          return this.sendChat(client, payload, input, compat, reqOpts, false);
         }
-        const response = await client.chat.completions.create(
-          payload as unknown as Parameters<typeof client.chat.completions.create>[0],
-          reqOpts,
-        );
-        return decodeChatCompletionsResponse(
-          response as unknown as Record<string, unknown>,
-          input.target.provider,
-          compat,
-        );
+        try {
+          return await this.sendChat(client, payload, input, compat, reqOpts, true);
+        } catch (err) {
+          // A strict gateway refusing an optional field (#238): send once more without the optional
+          // fields, and remember it for this model. A refusal for length is the agent's to handle.
+          if (!degradable || (err as { status?: unknown })?.status !== 400 || contextOverflow(err)) throw err;
+          throwIfSignalAborted(input.signal);
+          const stripped = withoutOptionalChatFields(payload, compat);
+          if (stripped.dropped.length === 0 && !input.onDelta) throw err;
+          let reply: AssistantMessage;
+          try {
+            reply = await this.sendChat(client, stripped.payload, input, compat, reqOpts, false);
+          } catch (retryErr) {
+            // Not the optional fields after all: report the first refusal, unless the retry says what is wrong now.
+            throw contextOverflow(retryErr) || (retryErr as { name?: unknown })?.name === "AbortError"
+              ? retryErr
+              : err;
+          }
+          this.optionalFieldsRefused.add(key);
+          input.onOptionalFieldsDropped?.({
+            provider: input.target.provider,
+            model: input.target.model,
+            fields: [...stripped.dropped, ...(input.onDelta ? ["stream_options"] : [])],
+          });
+          return reply;
+        }
       }
       case "gemini-generate-content": {
         const httpOptions =
@@ -457,4 +510,68 @@ function throwIfSignalAborted(signal?: AbortSignal): void {
   );
   err.name = "AbortError";
   throw err;
+}
+
+/**
+ * Whether a chat-completions target is a gateway or proxy (#238): a preset marked `gateway`, a provider the
+ * registry does not ship, or a shipped vendor pointed at another address. A vendor's own endpoint is not:
+ * the optional fields sent there are the ones it documents.
+ */
+export function isGatewayTarget(
+  preset: ProviderConfig | undefined,
+  target: TurnTarget,
+  baseUrl: string | undefined,
+): boolean {
+  if (!preset) return true;
+  if (preset.gateway) return true;
+  const shipped = BUILTIN_PROVIDER_PRESETS.find((p) => p.id === preset.id);
+  if (!shipped) return true;
+  return (target.baseUrl ?? baseUrl) !== shipped.baseUrl;
+}
+
+/** Request fields a chat-completions request carries that the call works without. */
+const OPTIONAL_CHAT_FIELDS = [
+  "reasoning_effort",
+  "prompt_cache_options",
+  "prompt_cache_key",
+  "session_id",
+  "parallel_tool_calls",
+];
+
+/**
+ * The request without its optional fields (#238): the effort, cache and session hints, the provider-specific
+ * extra fields of `compat.extraBody`, and `cache_control` marks inside messages. Model, messages, tools and
+ * the token limit stay. Returns what was dropped, in a stable order.
+ */
+export function withoutOptionalChatFields(
+  payload: Record<string, unknown>,
+  compat: ChatCompletionsCompat = {},
+): { payload: Record<string, unknown>; dropped: string[] } {
+  const out: Record<string, unknown> = { ...payload };
+  const dropped: string[] = [];
+  for (const field of [...OPTIONAL_CHAT_FIELDS, ...Object.keys(compat.extraBody ?? {})]) {
+    if (
+      field in out &&
+      !["model", "messages", "tools", "max_tokens", "max_completion_tokens"].includes(field)
+    ) {
+      delete out[field];
+      if (!dropped.includes(field)) dropped.push(field);
+    }
+  }
+  if (Array.isArray(out.messages)) {
+    let marks = false;
+    const strip = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(strip);
+      if (!value || typeof value !== "object") return value;
+      const rec: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value)) {
+        if (k === "cache_control") marks = true;
+        else rec[k] = strip(v);
+      }
+      return rec;
+    };
+    out.messages = strip(out.messages);
+    if (marks) dropped.push("cache_control");
+  }
+  return { payload: out, dropped };
 }
