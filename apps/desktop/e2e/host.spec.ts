@@ -336,7 +336,7 @@ test("项目菜单和检查页：宿主连上后显示真实状态、证据和�
     `工具 workspace_record_evidence {"subject":"上拉电阻核对","verdict":"pass","source":"tool","reference":"calc-1","files":["hardware/board1/board.txt"]}`,
   );
   await expect(checks(page)).toContainText("上拉电阻核对", { timeout: 5000 });
-  await expect(checks(page)).toContainText("原生工具");
+  await expect(checks(page)).toContainText("检查程序跑出来的");
   await expect(checks(page)).not.toContainText("已失效");
   await shot(page, "checks-evidence");
 
@@ -843,10 +843,85 @@ test("图纸画布：对准器件区、位号和器件互相指、滚轮拖动�
   await expect(sheet.getByRole("group", { name: /原理图（改前）/ })).toBeVisible();
   // 翻到检查页再回来，图还是原来那张（没有重新放）
   await shown(sheet, "svg").evaluate((el) => el.setAttribute("data-kept", ""));
-  await stage(page).getByRole("tab", { name: "检查" }).click();
+  await stage(page).getByRole("tab", { name: "PCB" }).click();
   await expect(sheet).toHaveCount(0); // 被盖住的页读屏读不到
+  // 检查页图还看得见，清单在旁边
+  await stage(page).getByRole("tab", { name: "检查" }).click();
+  await expect(sheet).toHaveCount(1);
+  await expect(shown(sheet, "svg[data-kept]")).toHaveCount(1);
   await stage(page).getByRole("tab", { name: "原理图" }).click();
   await expect(shown(sheet, "svg[data-kept]")).toHaveCount(1);
+  await app.close();
+});
+
+test("检查页和物料页：点结论图上标出器件；没跑的写没跑；料号来自读原理图，点物料行跳到图上", async () => {
+  const after = realSheet();
+  const { app, page, sheet } = await figurePending({ before: after, after });
+  await pane(page).getByRole("button", { name: "不同意" }).click();
+  await stage(page).getByRole("tab", { name: "检查" }).click();
+  await expect(checks(page).getByText("没跑", { exact: true })).toHaveCount(6);
+  // 还没读过原理图：物料表照图列出位号，料号照实说没读到
+  await stage(page).getByRole("tab", { name: "物料" }).click();
+  const bom = stage(page).getByRole("tabpanel", { name: "物料" });
+  await expect(bom).toContainText("料号还没读到");
+  await expect(bom.getByRole("row", { name: /U3/ })).toContainText("还没读到");
+
+  await tool(page, `工具 nexteda_eda_jlceda__jlceda_read_board {"workcopyManifest":"x"}`);
+  await tool(page, `工具 nexteda_eda_jlceda__jlceda_check_design {"workcopyManifest":"x"}`);
+  await expect(bom).not.toContainText("料号还没读到");
+  // 值和料号一样的两个电阻并成一行，数量 2
+  const pair = bom.getByRole("row", { name: /R7、R8/ });
+  await expect(pair).toContainText("C23162");
+  await expect(pair).toContainText("0603WAF4701T5E");
+  await expect(pair.getByRole("cell").last()).toHaveText("2");
+
+  await tool(
+    page,
+    `工具 workspace_record_evidence {"subject":"U3 的供电去耦够不够","verdict":"fail","source":"datasheet","reference":"ESP32-C3 手册 3.2","files":["hardware/board1/board.txt"]}`,
+  );
+  await stage(page).getByRole("tab", { name: "检查" }).click();
+  await expect(checks(page)).toContainText("没通过 · 对照器件手册原页核的");
+  await expect(checks(page).getByRole("listitem").filter({ hasText: "原理图电气规则" })).toContainText(
+    "没有发现问题",
+  );
+  await expect(checks(page).getByRole("listitem").filter({ hasText: "PCB 设计规则" })).toContainText(
+    "2 处问题",
+  );
+  await expect(checks(page).getByText("没跑", { exact: true })).toHaveCount(4);
+  // 点结论：图上标出 U3，仍在检查页
+  const finding = checks(page).getByRole("button", { name: /U3 的供电去耦/ });
+  await finding.click();
+  await expect(finding).toHaveAttribute("aria-pressed", "true");
+  await expect(stage(page).getByRole("tab", { name: "检查" })).toHaveAttribute("aria-selected", "true");
+  await expect(shown(sheet, "[data-veil]")).toHaveClass(/on/);
+  await expect(shown(sheet, '[data-lit] g[c_partid="part"]')).toHaveCount(1);
+  await settled(sheet);
+  await shot(page, "checks-finding");
+  // 检查页不盖器件卡片；说同一个器件的另一条结论不跟着按下
+  await expect(sheet.getByRole("complementary")).toHaveCount(0);
+  await tool(
+    page,
+    `工具 workspace_record_evidence {"subject":"U3 离天线够远","verdict":"pass","source":"user","reference":"现场看过","files":["hardware/board1/board.txt"]}`,
+  );
+  await expect(checks(page).getByRole("button", { name: /U3 离天线/ })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+  await finding.click();
+  await expect(shown(sheet, "[data-veil]")).not.toHaveClass(/on/);
+
+  // 物料行用键盘选中：翻到原理图页，图上标出这两个电阻，焦点在原理图页签上
+  await stage(page).getByRole("tab", { name: "物料" }).click();
+  await bom.getByRole("button", { name: "R7、R8" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(stage(page).getByRole("tab", { name: "原理图" })).toHaveAttribute("aria-selected", "true");
+  await expect(stage(page).getByRole("tab", { name: "原理图" })).toBeFocused();
+  await expect(shown(sheet, '[data-lit] g[c_partid="part"]')).toHaveCount(2);
+
+  // 页面重载：新接上的端口先收到已经记下的
+  await page.reload();
+  await stage(page).getByRole("tab", { name: "物料" }).click();
+  await expect(bom.getByRole("row", { name: /R7、R8/ })).toContainText("C23162");
   await app.close();
 });
 
