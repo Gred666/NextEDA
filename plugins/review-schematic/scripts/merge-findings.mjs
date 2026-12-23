@@ -296,6 +296,10 @@ export function mergeFindings(options = {}) {
   for (const q of lint.openQuestions || []) addQ(q);
   for (const q of aiOpenQuestions) addQ(q);
   for (const f of aiFindings) for (const q of f.open_questions || f.questions || []) addQ(q);
+  // NextEDA: questions the plugin's wrapper made from unbacked model P0 / P1 findings go first, P0 before P1, so
+  // the cut below never drops them for lower-stakes questions. The sort is stable: the rest keep their order.
+  const unbackedRank = q => ({ P0: 0, P1: 1 })[q.unbackedSeverity] ?? 2;
+  questions.sort((a, b) => unbackedRank(a) - unbackedRank(b));
   const maxQuestions = options.maxQuestions ?? 15;
   const openQuestions = Number.isFinite(maxQuestions) ? questions.slice(0, maxQuestions) : questions;
   const omittedQuestions = Math.max(0, questions.length - openQuestions.length);

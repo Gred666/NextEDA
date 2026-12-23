@@ -321,6 +321,13 @@ function previousRun(runDir, runId) {
 const QUESTIONED_SEVERITIES = new Set(['P0', 'P1']);
 
 const uniqueStrings = values => [...new Set(values.filter(v => typeof v === 'string' && v))];
+const listOf = value => (Array.isArray(value) ? value : []);
+
+/**
+ * The engine puts questions carrying this field first, P0 before P1 (patch 0009), so its cut to 15 never drops
+ * them for lower-stakes rule questions. Only this wrapper sets it: a packet's own questions lose it.
+ */
+const UNBACKED = 'unbackedSeverity';
 
 /**
  * Design 3.5: the engine rejects a model finding whose evidence the netlist does not back. A rejected P0 / P1
@@ -341,23 +348,26 @@ function questionUnbacked(fileKey, findings, model, lang) {
     }
     const reason = errors.join('; ');
     const title = String(raw.title || raw.observation || raw.id || (lang === 'en' ? 'untitled finding' : '未命名的发现'));
-    const evidence = Array.isArray(raw.evidence) ? raw.evidence : [];
     const related = uniqueStrings([
-      ...(raw.location?.designators || []),
-      ...(raw.location?.nets || []),
-      ...evidence.flatMap(e => [e?.designator, e?.net]),
+      ...listOf(raw.location?.designators),
+      ...listOf(raw.location?.nets),
+      ...listOf(raw.evidence).flatMap(e => [e?.designator, e?.net]),
     ]);
+    // The engine drops a question whose text it has seen, so the parts named go into the text: the same title on
+    // two parts is two concerns.
     questions.push(
       lang === 'en'
         ? {
-            question: `The model reported "${title}" (${severity}), but its evidence does not match the netlist. Please check it against the schematic.`,
+            question: `The model reported "${title}" (${severity}${related.length ? `, on ${related.join(', ')}` : ''}), but its evidence does not match the netlist. Please check it against the schematic.`,
             related,
             why: `Not listed as a finding because the evidence did not check out: ${reason}`,
+            [UNBACKED]: severity,
           }
         : {
-            question: `模型认为「${title}」（${severity}），但它给的证据在网表里对不上，请对照原理图确认。`,
+            question: `模型认为「${title}」（${severity}${related.length ? `，涉及 ${related.join('、')}` : ''}），但它给的证据在网表里对不上，请对照原理图确认。`,
             related,
             why: `证据核对不上，没有列为发现：${reason}`,
+            [UNBACKED]: severity,
           },
     );
     questioned.push({ fileKey, id: raw.id ?? null, severity, title, reason });
@@ -403,8 +413,9 @@ async function schreviewMerge(args, meta) {
     if (entry.status === 'done') {
       const split = questionUnbacked(entry.fileKey, entry.findings ?? [], model, args.lang === 'en' ? 'en' : 'zh');
       aiQuestioned.push(...split.questioned);
-      // Ahead of the packet's own questions: the report keeps the first 15 and these are the serious ones.
-      const body = { findings: split.kept, open_questions: [...split.questions, ...(entry.openQuestions ?? [])] };
+      // Ahead of the packet's own questions; the engine also puts them ahead of the rules' (patch 0009).
+      const own = (entry.openQuestions ?? []).map(({ [UNBACKED]: _, ...q }) => q);
+      const body = { findings: split.kept, open_questions: [...split.questions, ...own] };
       fs.writeFileSync(path.join(runDir, 'ai', `findings.ai.${entry.fileKey}.json`), `${JSON.stringify(body, null, 2)}\n`);
     }
     progress[entry.fileKey] = { status: entry.status, at: new Date().toISOString() };

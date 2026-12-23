@@ -367,7 +367,7 @@ test('a model P0 or P1 the netlist does not back becomes an open question, not a
 
     const asked = final.openQuestions.filter(q => /模型认为/.test(q.question));
     assert.equal(asked.length, 2);
-    assert.match(asked[0].question, /「P0 with no evidence」（P0）/);
+    assert.match(asked[0].question, new RegExp(`「P0 with no evidence」（P0，涉及 ${part.designator}）`));
     assert.deepEqual(asked[0].related, [part.designator]);
     assert.match(asked[1].why, /unknown uid no-such-uid/);
     assert.deepEqual(asked[1].related, ['U99', net]);
@@ -377,7 +377,47 @@ test('a model P0 or P1 the netlist does not back becomes an open question, not a
     assert.ok(report.includes('P1 on a part that is not there'));
 
     const en = await run('en');
-    assert.ok(en.final.openQuestions.some(q => q.question.startsWith('The model reported "P0 with no evidence" (P0)')));
+    assert.ok(en.final.openQuestions.some(q => q.question.startsWith(`The model reported "P0 with no evidence" (P0, on ${part.designator})`)));
+  } finally {
+    await server.close();
+  }
+});
+
+test('unbacked model P0 / P1 questions survive the 15-question cut and are not merged with each other', options, async () => {
+  const box = sandbox();
+  const server = startServer(box);
+  try {
+    const first = await awaitingRun(server, box);
+    // A real board can give the rules more than 15 questions of their own (one per NC-named pin, say).
+    const lintFile = path.join(first.dir, 'lint.json');
+    const lint = JSON.parse(fs.readFileSync(lintFile, 'utf8'));
+    lint.openQuestions = Array.from({ length: 20 }, (_, i) => ({ question: `rule question ${i}`, related: [], why: '' }));
+    fs.writeFileSync(lintFile, JSON.stringify(lint));
+    const [packet] = first.out.packets;
+    // The same title on two different parts: two concerns, not one.
+    const findings = [
+      { id: 'a', title: 'missing pull-up', severity: 'P1', evidence: [{ kind: 'component', uid: 'gone-1', designator: 'U98' }] },
+      { id: 'b', title: 'missing pull-up', severity: 'P1', evidence: [{ kind: 'component', uid: 'gone-2', designator: 'U99' }] },
+      { id: 'c', title: 'shorted rail', severity: 'P0' },
+    ];
+    const second = hostRun(box);
+    const result = await server.callTool(
+      'schreview_merge',
+      // A packet cannot jump the queue by marking its own question.
+      { previousRunId: first.id, packets: [{ fileKey: packet.fileKey, status: 'done', findings, openQuestions: [{ question: 'own question', related: [], why: '', unbackedSeverity: 'P0' }] }] },
+      second.dir,
+    );
+    assert.notEqual(result.isError, true, JSON.stringify(result));
+    const final = JSON.parse(fs.readFileSync(path.join(second.dir, 'findings.final.json'), 'utf8'));
+    assert.equal(final.openQuestions.length, 15);
+    const asked = final.openQuestions.filter(q => /模型认为/.test(q.question));
+    // The P0 first, then both P1s, ahead of the rule questions; the rules' own order is kept after them.
+    assert.equal(asked.length, 3, JSON.stringify(final.openQuestions.map(q => q.question)));
+    assert.deepEqual(final.openQuestions.slice(0, 3), asked);
+    assert.match(asked[0].question, /shorted rail/);
+    assert.deepEqual(asked.slice(1).map(q => q.related), [['U98'], ['U99']]);
+    assert.deepEqual(final.openQuestions.slice(3).map(q => q.question), Array.from({ length: 12 }, (_, i) => `rule question ${i}`));
+    assert.equal(final.coverage.omittedQuestions, 9);
   } finally {
     await server.close();
   }
