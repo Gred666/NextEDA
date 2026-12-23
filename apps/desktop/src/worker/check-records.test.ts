@@ -60,27 +60,35 @@ const evidence = (id: number, reference: string, extra: Partial<BoardEvidence> =
 
 describe("读插件的结果文件", () => {
   it("没通过的排在提醒前面，位号和网络带上", () => {
-    const p = parseCheck("mfg", "diff.json", { findings: [finding("P2"), finding("P0")] });
+    const p = parseCheck("mfg", { findings: [finding("P2"), finding("P0")] });
     expect(p.findings.map((f) => f.severity)).toEqual(["fail", "warn"]);
     expect(p.findings[0]).toMatchObject({ refs: ["R1"], nets: ["SDA"], fix: "这样改", byModel: false });
     expect(verdictOf(p)).toBe("fail");
   });
 
+  it("评审跳过的原因说成话", () => {
+    const p = parseCheck("review", {
+      findings: [],
+      coverage: { skippedRules: [{ ruleId: "R005", reason: "drc unavailable" }] },
+      openQuestions: [{ question: "J1.A8 悬空，请确认。" }],
+    });
+    expect(p.unchecked).toEqual(["没给嘉立创的 DRC 结果", "J1.A8 悬空，请确认。"]);
+  });
+
   it("跳过的和没判定的不能算通过", () => {
-    const p = parseCheck("mfg", "diff.json", {
+    const p = parseCheck("mfg", {
       findings: [],
       skippedChecks: [{ checkId: "MFG-003", reason: "没给坐标文件" }],
     });
     expect(p.unchecked).toEqual(["MFG-003：没给坐标文件"]);
     expect(verdictOf(p)).toBe("insufficient");
-    expect(verdictOf(parseCheck("review", "lint.json", { findings: [] }))).toBe("insufficient");
-    expect(verdictOf(parseCheck("sim", "result.json", { verdict: "unverified" }))).toBe("insufficient");
-    expect(verdictOf(parseCheck("review", "findings.final.json", { findings: [] }))).toBe("pass");
+    expect(verdictOf(parseCheck("sim", { verdict: "unverified" }))).toBe("insufficient");
+    expect(verdictOf(parseCheck("review", { findings: [] }))).toBe("pass");
   });
 
   it("仿真不通过时至少有一条", () => {
-    expect(verdictOf(parseCheck("sim", "result.json", { verdict: "fail" }))).toBe("fail");
-    const p = parseCheck("sim", "result.json", {
+    expect(verdictOf(parseCheck("sim", { verdict: "fail" }))).toBe("fail");
+    const p = parseCheck("sim", {
       verdict: "fail",
       thresholdChecks: { vout_ripple: "fail", pm: "pass" },
     });
@@ -88,7 +96,7 @@ describe("读插件的结果文件", () => {
   });
 
   it("看不懂的文件不当成没问题", () => {
-    expect(() => parseCheck("review", "findings.final.json", { oops: 1 })).toThrow("看不懂");
+    expect(() => parseCheck("review", { oops: 1 })).toThrow("看不懂");
   });
 
   it("认得出读的是工作副本", () => {
@@ -119,10 +127,10 @@ describe("记录和读回", () => {
     expect(t.saved[0]).toMatchObject({ source: "inference", verdict: "insufficient" });
   });
 
-  it("还没复核完时读规则结果", async () => {
-    const t = setup({ [`${RUN}lint.json`]: { findings: [] } });
+  it("模型还没复核完的不记", async () => {
+    const t = setup({ [`${RUN}findings.final.json`]: { findings: [] } });
     await t.records.observe(REVIEW, {}, done(undefined, { structuredContent: { status: "awaiting_ai" } }));
-    expect(t.saved[0]).toMatchObject({ reference: `${RUN}lint.json#check=review`, verdict: "insufficient" });
+    expect(t.saved).toEqual([]);
   });
 
   it("失败的调用和别的工具不记", async () => {

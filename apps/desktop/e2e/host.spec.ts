@@ -394,6 +394,17 @@ test("检查页逐条结果：真评审插件跑一次，重开应用还在，�
   const { app, page } = await launch(env);
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
   await trustProject(app, page);
+  // 插件的工具要经你授权才给助手用
+  const menu = await openProjectMenu(page);
+  await plugins(page)
+    .getByRole("listitem")
+    .filter({ hasText: "原理图审查" })
+    .filter({ hasText: "还没有授权" })
+    .getByRole("button", { name: "授权" })
+    .click();
+  await expect(menu).toBeHidden();
+  await asks(page).first().getByRole("button", { name: /^同意/ }).click();
+  await expect(asks(page)).toHaveCount(0);
   const netlist = join(project, "hardware", "board1", "board.enet");
   copyFileSync(join(REPO, "testcases/01-mcu-sht40-board/fixtures/export/board.enet"), netlist);
   await tool(page, `工具 nexteda_review_schematic__schreview_run ${JSON.stringify({ netlist })}`);
@@ -402,10 +413,16 @@ test("检查页逐条结果：真评审插件跑一次，重开应用还在，�
   await expect(review).not.toContainText("设计改过");
   // 自动记的这条不在「结论」里再列一遍
   await expect(checks(page).getByRole("heading", { name: "结论" })).toHaveCount(0);
-  const said = await review.locator("summary").allInnerTexts();
-  expect(said.length).toBeGreaterThan(0);
-  await review.locator("summary").first().click();
+  // 提醒收成一行，点开才逐条列
+  const said = await review.locator("summary").allTextContents();
+  expect(said.length).toBeGreaterThan(1);
+  await review
+    .locator("summary")
+    .filter({ hasText: /提醒 \d+ 条/ })
+    .click();
+  await review.locator("summary").nth(1).click();
   await shot(page, "checks-findings");
+  await projectAction(page, "关闭这个项目（文件保留）");
   await app.close();
 
   const again = await launch(env);

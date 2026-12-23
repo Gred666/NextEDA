@@ -538,8 +538,14 @@ button.find:focus-visible {
   margin-top: 3px;
 }
 
+.results ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
 .result p,
-.result > ul {
+.unchecked li {
   margin: 4px 12px 4px 38px;
   color: var(--color-on-surface-variant);
   overflow-wrap: anywhere;

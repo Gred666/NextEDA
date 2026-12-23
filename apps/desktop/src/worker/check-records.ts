@@ -33,12 +33,20 @@ export const isCheckRecord = (e: Pick<BoardEvidence, "reference">) => MARK.test(
 type Parsed = Pick<CheckDetail, "findings" | "unchecked" | "byModel">;
 
 /** 插件的结果文件读成统一的样子；看不懂就抛，不当成「没有问题」 */
-export function parseCheck(id: CheckId, file: string, raw: unknown): Parsed {
+export function parseCheck(id: CheckId, raw: unknown): Parsed {
   if (!isObject(raw)) throw new Error("结果文件看不懂");
-  return id === "sim" ? parseSim(raw) : parseFindings(file, raw);
+  return id === "sim" ? parseSim(raw) : parseFindings(raw);
 }
 
-function parseFindings(file: string, raw: Json): Parsed {
+/** 评审规则跳过的原因是固定的几种，换成话；别的插件原样带上编号 */
+const SKIPPED: Record<string, string> = {
+  "drc unavailable": "没给嘉立创的 DRC 结果",
+  "bom not-provided": "没给 BOM，料号相关的没查",
+};
+const skipReason = (s: Json) =>
+  SKIPPED[text(s.reason)] ?? `${text(s.ruleId) || text(s.checkId)}：${text(s.reason)}`;
+
+function parseFindings(raw: Json): Parsed {
   if (!Array.isArray(raw.findings)) throw new Error("结果文件看不懂");
   const findings = raw.findings.filter(isObject).map((f): CheckFinding => {
     const at = isObject(f.location) ? f.location : f;
@@ -56,15 +64,13 @@ function parseFindings(file: string, raw: Json): Parsed {
   const coverage = isObject(raw.coverage) ? raw.coverage : {};
   const skipped = [...list(coverage.skippedRules), ...list(raw.skippedChecks)]
     .filter(isObject)
-    .map((s) => `${text(s.ruleId) || text(s.checkId)}：${text(s.reason)}`);
+    .map(skipReason);
   const questions = list(raw.openQuestions)
     .filter(isObject)
     .map((q) => text(q.question));
-  // 只有规则部分：模型的复核还没合进来
-  const awaiting = file === "lint.json" ? ["模型还没复核完"] : [];
   return {
     findings: findings.sort((a, b) => Number(a.severity === "warn") - Number(b.severity === "warn")),
-    unchecked: [...awaiting, ...skipped, ...questions].filter(Boolean),
+    unchecked: [...skipped, ...questions].filter(Boolean),
     byModel: findings.some((f) => f.byModel) || (text(raw.mode) !== "" && !/rules|fast/.test(text(raw.mode))),
   };
 }
@@ -165,8 +171,9 @@ export class CheckRecords {
     const tool = CHECK_TOOLS[name];
     const run = result.resourceLinks?.map((l) => RUN.exec(l.uri)?.[0]).find(Boolean);
     if (!tool || !run || result.isError) return;
-    const awaiting = result.structuredContent?.status === "awaiting_ai";
-    const file = awaiting ? "lint.json" : tool.file;
+    // 模型复核还没合进来（规则结果没有写好的文字）：等合并那次再记
+    if (result.structuredContent?.status === "awaiting_ai") return;
+    const file = tool.file;
     try {
       const parsed = await this.read(tool.id, `${run}${file}`);
       const copy = readsCopy(args, this.options.projectDir);
@@ -237,6 +244,6 @@ export class CheckRecords {
     if (!this.host.readResourceContents) throw new Error("宿主连接读不了结果文件");
     const raw = (await this.host.readResourceContents(uri)).text;
     if (raw === undefined) throw new Error("结果文件是空的");
-    return parseCheck(id, uri.slice(uri.lastIndexOf("/") + 1), JSON.parse(raw));
+    return parseCheck(id, JSON.parse(raw));
   }
 }
