@@ -47,7 +47,7 @@ export async function runLive(ctx, { checks, source, evidenceName, turn, fakeTra
     return notRun(checks, reason, source);
   }
   const outcomes = await judge(transcript);
-  const evidence = [ctx.writeEvidence(evidenceName, { vendor, model, scriptedTransportNotAModel: fake, usage: transcript.usage, events: transcript.events, finalText: transcript.finalText, outcomes: Object.fromEntries(outcomes) })];
+  const evidence = [ctx.writeEvidence(evidenceName, { vendor, model, scriptedTransportNotAModel: fake, usage: transcript.usage, events: transcript.events, finalText: transcript.finalText, packCatalog: transcript.packCatalog, packsRead: transcript.packsRead, outcomes: Object.fromEntries(outcomes) })];
   return checks.map(check => row(check, outcomes.get(check[0]) ?? { ok: false, actual: '没有判定' }, evidence));
 }
 

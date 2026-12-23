@@ -64,7 +64,10 @@ const runtimeEntry = repoRoot => path.join(repoRoot, 'packages', 'agent-runtime'
 /**
  * `confirm(request)` answers host confirmations (a person's job): the default declines everything.
  * Reports the summed token usage to the runner (`ctx.recordUsage`) for the run record.
- * Resolves `{ events, finalText, usage, models, confirmations, tools, results }`; `events` is in order, each
+ * Resolves `{ events, finalText, usage, models, confirmations, tools, results, packCatalog, packsRead }`;
+ * `packCatalog` is the skill-pack catalog the lead got in its system prompt, built the way the desktop app
+ * builds it (`buildPackCatalog` over the packs the host verified), or '' when the host serves none;
+ * `packsRead` lists the pack files the lead read, `{ pluginId, path, ok }`, in call order. `events` is in order, each
  * `{ type: 'tool_call', name, args }` or `{ type: 'assistant_text', text }`; `results` are the host's
  * answers, `{ name, args, result }`. `pin` lists plugins whose tools the run approves for the model, as a
  * person would. `maxTokens` caps one reply; past `tokenBudget` (input plus output) no further request is sent.
@@ -103,6 +106,9 @@ export async function runAgentTurn(ctx, { vendor, model, prompt, project, transp
       pinning = false;
       if (pinned.isError) throw new Error(`pinning ${pluginId} failed: ${pinned.text}`);
     }
+    // The skill packs, as the desktop app gives them to the lead (#254): a run without them says nothing
+    // about whether the packs help.
+    const packCatalog = await runtime.buildPackCatalog(host);
     const callTool = host.callTool.bind(host);
     host.callTool = async (name, args, options) => {
       const result = await callTool(name, args, options);
@@ -115,6 +121,7 @@ export async function runAgentTurn(ctx, { vendor, model, prompt, project, transp
       transport: capped,
       policy: new runtime.PolicyEngine({ approvalHandler: async () => false }),
       host,
+      ...(packCatalog ? { skillsMarkdown: packCatalog } : {}),
       maxStepsPerTurn: maxSteps,
       onEvent: event => {
         if (event.type === 'usage') {
@@ -129,7 +136,10 @@ export async function runAgentTurn(ctx, { vendor, model, prompt, project, transp
     const reply = await agent.runTurn(prompt);
     const finalText = reply.blocks.filter(b => b.type === 'text').map(b => b.text).join('\n');
     events.push({ type: 'assistant_text', text: finalText });
-    return { events, finalText, usage, models: [...models], confirmations, tools, results };
+    const packsRead = results
+      .filter(r => r.name === 'pack_read')
+      .map(r => ({ pluginId: r.args?.pluginId ?? null, path: r.args?.path ?? null, ok: !r.result?.isError }));
+    return { events, finalText, usage, models: [...models], confirmations, tools, results, packCatalog, packsRead };
   } finally {
     // Also when the turn failed half way: the calls that were answered were billed.
     if (models.size) ctx.recordUsage?.({ ...usage, models: [...models] });

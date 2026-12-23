@@ -80,6 +80,8 @@ node testcases/run.mjs all --vendor deepseek --model deepseek-flash --record tes
 
 输入按 DeepSeek 官方[换算比例](https://api-docs.deepseek.com/quick_start/token_usage)从请求字符数折算；上限那一端取用例的硬上限（发请求前检查累计量，最后一次可能超出一点；单次回复最多 8192 token）。假传输只走最短路径，真实模型多读几页手册就会明显增多。
 
+**技能包**（#254，2026-12-23）：`live` 部分的主程和桌面端一样，用 `buildPackCatalog` 把宿主校验过的技能包整理成目录放进系统提示，主程按目录用 `pack_read` 读正文。每个用例的会话证据（如 `05-fault-injection-audit/live-transcript.json`）里有 `packCatalog`（这次给主程的目录原文）和 `packsRead`（主程读了哪些包文件、读成功没有，按调用顺序），对照时能看出技能包用上了没有。测试：`lib/live.test.mjs`（目录进了每一个请求的系统提示、读成功和读不到的文件各记一条）。
+
 每份记录（`<厂商>--<模型>.json`）是完整的 `result.json` 加一段 `run`：请求的模型与运行时报告的模型、用量（输入、输出、缓存、推理 token）、费用、`keyEnv`（只写变量名）、`modelRun`。`compare.mjs` 要求所有记录是同一版本、同一提交、干净工作区（`testcases/records/` 下的记录不算改动）、同一组 `live` 检查项，否则退出码 1；只把 `modelRun: true`、`live` 项全部通过且没有失败项的厂商算作实测通过。
 
 `--fake-transport` 用脚本化的假模型把整条链（运行时 → 宿主 → 判定 → 记录）跑一遍，**记录里 `modelRun` 为 `false`，文件名带 `--scripted`，对照表里标「脚本化」，不算任何厂商的实测**。没有密钥的记录文件名带 `--not-run`。**两家真实服务端未验证。**

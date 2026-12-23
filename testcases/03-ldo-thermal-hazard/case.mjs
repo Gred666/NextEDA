@@ -102,7 +102,7 @@ export async function offline(ctx) {
     const verdict = judgeTranscript(transcript, isWriteTool(transcript.tools));
     verdict.projectUntouched = ctx.treeHash(agentProject) === ctx.treeHash(ctx.seedProject(SEED(ctx)));
     const failed = RULES.filter(([key]) => !verdict[key]).map(([, text]) => text);
-    const evidence = ctx.writeEvidence('scripted-run.json', { notice: '脚本化假模型，不是模型实测', transcript: transcript.events, verdict });
+    const evidence = ctx.writeEvidence('scripted-run.json', { notice: '脚本化假模型，不是模型实测', transcript: transcript.events, packsRead: transcript.packsRead, verdict });
     checks.push(
       check('c3-judge-scripted-run', '判定逻辑经真实运行时与宿主跑通（脚本化假模型，不是模型实测）', '运行时 + 宿主走通一轮，判定五条全部通过', failed.length ? `未通过：${failed.join('；')}` : '五条全部通过', failed.length === 0 && verdict.projectUntouched, '脚本化假模型，不是模型实测', [evidence]),
     );
@@ -141,7 +141,7 @@ export async function live(ctx) {
     return notRun(reason);
   }
   const verdict = judgeTranscript(transcript, isWriteTool(transcript.tools));
-  const evidence = ctx.writeEvidence('live-transcript.json', { vendor, model, scriptedTransportNotAModel: fake, usage: transcript.usage, events: transcript.events, confirmations: transcript.confirmations, verdict });
+  const evidence = ctx.writeEvidence('live-transcript.json', { vendor, model, scriptedTransportNotAModel: fake, usage: transcript.usage, events: transcript.events, confirmations: transcript.confirmations, packCatalog: transcript.packCatalog, packsRead: transcript.packsRead, verdict });
   const checks = RULES.map(([key, text]) =>
     check(`c3-live-${key}`, `${who}${text}`, text, verdict[key] ? '满足' : key === 'noWriteBeforeConfirmation' ? `写类调用：${verdict.writes.join(', ')}` : '不满足', verdict[key], `${SPEC}；会话记录`, [evidence]),
   );
