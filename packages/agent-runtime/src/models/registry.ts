@@ -120,11 +120,32 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
     wireApi: "openai-chat-completions",
     baseUrl: "http://127.0.0.1:3425/v1",
     allowEmptyKey: true,
+    compat: { reasoningField: "reasoning_content", replayReasoning: true, sessionHeader: "X-Magpie-Session" },
+  },
+  {
+    // The same gateway's Anthropic Messages endpoint (`/v1/messages`, per its reference read 2026-12-23):
+    // the request passes straight through to an Anthropic vendor, cache marks included.
+    id: "magpie-anthropic",
+    name: "Magpie Local Gateway (Anthropic Messages)",
+    wireApi: "anthropic-messages",
+    baseUrl: "http://127.0.0.1:3425",
+    allowEmptyKey: true,
+    compat: { sessionHeader: "X-Magpie-Session" },
+  },
+  {
+    // OrcaRouter's cloud API (base URL as in its integrations, read 2026-12-23). `orcarouter/auto` picks an
+    // upstream provider per request; the lead warns about it (route_warning).
+    id: "orcarouter",
+    name: "OrcaRouter Cloud",
+    wireApi: "openai-chat-completions",
+    baseUrl: "https://api.orcarouter.ai/v1",
+    apiKeys: ["$ORCAROUTER_API_KEY"],
     compat: { reasoningField: "reasoning_content", replayReasoning: true },
   },
   {
-    id: "orcarouter",
-    name: "OrcaRouter Local / Cloud",
+    // Self-hosted OrcaRouter Lite; its docs give no default port, so 3000 is a guess to override with baseUrl.
+    id: "orcarouter-local",
+    name: "OrcaRouter Lite (local)",
     wireApi: "openai-chat-completions",
     baseUrl: "http://127.0.0.1:3000/v1",
     allowEmptyKey: true,
@@ -136,7 +157,18 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
     wireApi: "openai-chat-completions",
     baseUrl: "https://openrouter.ai/api/v1",
     apiKeys: ["$OPENROUTER_API_KEY"],
-    compat: { reasoningField: "reasoning", replayReasoning: true },
+    // Sticky routing and cache marks as OpenRouter's prompt-caching guide gives them (read 2026-12-23):
+    // `session_id` at the top level; Anthropic models take `cache_control` at the root, Gemini and Qwen
+    // in a content block; OpenAI and DeepSeek cache by themselves.
+    compat: {
+      reasoningField: "reasoning",
+      replayReasoning: true,
+      sessionField: "session_id",
+      cacheControlModels: {
+        root: ["anthropic/", "~anthropic/"],
+        lastMessage: ["google/", "~google/", "qwen/"],
+      },
+    },
   },
   {
     id: "ollama",

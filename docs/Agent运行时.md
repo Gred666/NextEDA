@@ -23,7 +23,7 @@
 | **Pi + OpenCode** | **线路协议与厂商解耦**：底层只维护 4 条线路协议（`anthropic-messages`、`openai-responses`、`openai-chat-completions`、`gemini-generate-content`），厂商、端点、自定义头、`compat` 开关全部声明式配置，支持 `$ENV_VAR` 与 `GET {baseUrl}/models` 动态发现模型 | 不引入重型插件包管理器来托管模型适配 |
 | **Cherry Studio + OpenClaw** | **两级故障恢复**：先在同一 Provider 多个 `apiKeys` 间轮询，再沿有序 `fallbacks` 回退；严格区分 429 / 5xx / 超时才回退，400 / 401 / 403 / 422 立即停止不烧链；跨厂商自动剥离别家思考块 | 不把 API Key 明文写死在代码里 |
 | **Roo Code + CCR + OpenClaw** | **按任意角色/场景名覆写路由**：`default`（主力默认）+ `overrides: Record<string, RouteTarget>`（按角色名或场景名按需覆写，未配自动继承 `default`）+ 可选 `longContext` 阈值路由 | 不在代码里写死 4 个固定角色枚举，也不把硬件主程静默降级成弱模型 |
-| **Magpie / OrcaRouter / LiteLLM / T3 Code** | 通过内置预设与 `allowEmptyKey` + 自定义 `baseUrl` / `headers` **直接兼容**本机或云端网关（`magpie` `127.0.0.1:3425`、`orcarouter`、`openrouter`、`ollama` 及任意企业中转） | 不自研网页订阅抓包代理，不做硬件关键环节的黑盒自动省钱降级（预算控制走用量统计 + 用户决策卡） |
+| **Magpie / OrcaRouter / LiteLLM / T3 Code** | 通过内置预设与 `allowEmptyKey` + 自定义 `baseUrl` / `headers` **直接兼容**本机或云端网关（`magpie` `127.0.0.1:3425` 及其 Anthropic 端点 `magpie-anthropic`、`orcarouter` 云端与 `orcarouter-local`、`openrouter`、`ollama` 及任意企业中转） | 不自研网页订阅抓包代理，不做硬件关键环节的黑盒自动省钱降级（预算控制走用量统计 + 用户决策卡） |
 
 ### 3. 开放角色与子 Agent 调研（Claude Code / OpenCode v2 / Codex CLI / Anthropic 多 Agent 实践）
 
@@ -55,7 +55,7 @@
 ## 模块结构
 
 - `src/models/types.ts` 与 `src/models/codec.ts`：中立多轮对话格式、`TokenUsage`、`StreamDelta`、`ToolAnnotations` 与 **4 条线路协议**（Anthropic Messages 含可选 `promptCache` 断点、OpenAI Responses、OpenAI Chat Completions 含 `reasoning_content` 回放与 `extraBody`、Gemini `generateContent`），4 家解码器完整提取 `usage` / `usageMetadata` 并归一口径（`inputTokens` 为全部提示 token，含缓存读写；`outputTokens` 为全部生成 token，含推理；Anthropic 的 `input_tokens` 只算最后一个缓存断点之后的部分，Gemini 的 `thoughtsTokenCount`、`toolUsePromptTokenCount` 与提示、候选分开报，解码时相加），并守住 T1 全部不变量。
-- `src/models/registry.ts`：`ProviderRegistry` 与 15 组内置预设，支持任意自定义 Provider、`$ENV_VAR` 展开、多 Key 轮询、本地网关免密占位及 `GET {baseUrl}/models` 自动拉取。
+- `src/models/registry.ts`：`ProviderRegistry` 与 17 组内置预设，支持任意自定义 Provider、`$ENV_VAR` 展开、多 Key 轮询、本地网关免密占位及 `GET {baseUrl}/models` 自动拉取。
 - `src/models/router.ts`：`ModelRouter`，开放 `default` + `overrides` + `parseModelSpec("provider/model#effort")` 路由，执行「同厂商多 Key 轮询 → 有序回退链」两级容错（遇到 `AbortError` 立即停止不烧链；流式已有增量推给调用方后不再换 Key 或回退，避免同一回复出现两遍），严格隔离跨厂商凭据/端点/头，多模态长度按块估算。
 - `src/profiles.ts`：`AgentProfileRegistry` 与 Markdown/YAML Frontmatter 解析器，按 `project > user > pack > builtin` 发现任意自定义角色。
 - `src/models/client.ts`：`OfficialSdkTransport`，按 `wireApi` 直连 4 条官方 SDK，完整支持原生 SSE 流式（`onDelta`）与 `AbortSignal` 取消。
@@ -200,6 +200,16 @@ pnpm -C packages/agent-runtime test
 - 从厂商接口读窗口（2026-12-23）：读到的或服务端报的窗口小于 1024 一律不信（和设置页的下限一致：系统提示和工具说明本身就比它大，这么小的数是占位或读错，照着用会每轮折到只剩交接单）；`discovery.ts` 的 `detectContextWindows(registry, provider, models)` 先读 `/models` 列表（`discovery.ts` 的 `parseModelListing`：OpenRouter 的 `context_length` 与 `top_provider.context_length` 取小的、vLLM 和 SGLang 的 `max_model_len`），列表里没有的模型，若端点可能是 Ollama（`ollama` 预设、11434 端口或本机），再问 `/api/ps`（已加载模型的 `context_length`，即 `ollama ps` 显示的分配长度）和 `/api/show`（Modelfile 设了 `num_ctx` 才有）。**不用** `/api/show` 的 `model_info["<arch>.context_length"]`：那是训练时的上限，服务端默认按显存只开 4K、32K 或 256K（[官方 context-length 页](https://docs.ollama.com/context-length)），用它会高估、静默截断。读到的窗口排在用户写的 `contextWindows` 之后、厂商默认之前；接口不通、超时（5 秒）或字段不认识就当没读到，不报错。远端中转不会收到 `/api/*` 请求。`discoverModels()` 照旧返回模型名，`discoverModelSpecs(registry, provider)` 另外保留窗口、输出上限、价格、支持的参数。
 - 超窗后自动下调（2026-12-23）：服务端以「太长」拒绝请求时（`overflow.ts` 的 `contextOverflow`：只认 400 / 413 或没有状态码，认 OpenAI 系的 `context_length_exceeded` 与「maximum context length is N tokens」、Anthropic 的「prompt is too long: X tokens > N maximum」、Gemini 的「exceeds the maximum number of tokens allowed (N)」、百炼的「Range of input length should be [1, N]」（`InternalError.Algo.InvalidParameter`，见百炼错误码页；它列的另一种写法带 `context_length_exceeded`）），主程和子 Agent 把这次路由到的模型窗口压到服务端说的 N（没说就取这次发出去的估算的 3/4），发 `context_window_lowered` 事件，折叠后同一步重试一次（这次拒绝没有让窗口变小时不重试：上限已经生效过，或者小于 1024 不可信，重发只会再被拒）；还失败就照实抛出原错误，第一步失败时用户这句话照旧不进历史。压低只降不升，盖过用户写的、读到的和默认的窗口（服务端拒绝就是证据）。没有路由器（没有登记表）或关了折叠时不重试。
 - 没做：长上下文路由（`routing.longContext`）换上的模型在切过去之前不参与取最小窗口（切过去之后按它的窗口折叠，见下面的 #312）；小窗口下交接单每条用户消息的上限随之变短（4K 约 120 字、32K 约 980 字），很长的原始需求会被截断，硬约束应写进锚定设计契约。没用真实的小窗口模型或会报超窗的服务端跑过，只用假服务端。
+
+**网关会话亲和**（#238 第 3 项，2026-12-23）
+
+- 起因：网关按请求挑上游。OpenRouter 不给会话标识时按开头几条消息的哈希认会话，折叠一换开头就认不出来，换了上游，提示缓存从头写（#238 实测：粘住 91.4% 命中、不粘 75.4%、中途开 `orcarouter/auto` 0%）。
+- 会话键：沿用已有的 `promptCacheKey`（`sha256(projectRoot, sessionId, 角色)` 的前 32 位十六进制），不另起字段。主程整个会话一个键；子 Agent 按角色各一个，不经路由器派出的子 Agent 以前直接用主程的目标、没有键，现在也拿自己的。
+- OpenRouter（[官方 prompt-caching 页](https://openrouter.ai/docs/guides/best-practices/prompt-caching)，2026-12-23 读）：请求顶层带 `session_id`（官方上限 256 字符，超出截断）；body 里的值优先于 `x-session-id` 头，所以只发 body。缓存标记按模型：`anthropic/` 在请求根部放一个 `cache_control`（官方的自动模式，Claude 的四家上游都支持；`promptCacheTtl: "1h"` 时加 `ttl`）；`google/`、`qwen/` 只认内容块上的标记，就标在最后一条用户或工具消息的最后一个文字块上（Gemini 官方只用最后一个断点，所以只标一处，随对话往后移）；OpenAI、DeepSeek 自己缓存，不标。`promptCache: false` 时都不标，`session_id` 照发（它管路由不管缓存）。实现是两个通用开关：`ChatCompletionsCompat.sessionField` 和 `cacheControlModels`，自定义中转也能用。
+- Magpie（[参考文档](https://github.com/yetone/magpie/blob/main/docs/reference.md)）：两个预设都带 `X-Magpie-Session` 头（`ChatCompletionsCompat.sessionHeader`）。文档把它写成 Magpie 认的会话头（状态路由和按会话归组），没写它决定账号粘性；账号粘性 Magpie 自己做（一个账号答过的会话在缓存还值钱时留在它上面）。所以发这个头是让它按我们的会话归组，粘不粘住以它为准。新增 `magpie-anthropic`（`/v1/messages`，Anthropic Messages 线路），厂商本来就讲 Anthropic 时原样透传，缓存标记照 Anthropic 兼容端点的规则发（不带 `ttl`）。
+- OrcaRouter：`orcarouter` 改为云端 `https://api.orcarouter.ai/v1`（密钥 `$ORCAROUTER_API_KEY`，地址按它在各集成里的写法核对）；本机的 OrcaRouter Lite 改叫 `orcarouter-local`，沿用 `127.0.0.1:3000/v1`。**Lite 的文档没写默认端口，3000 是沿用旧预设，不对就在设置里改 `baseUrl`。** 主程跑在 `orcarouter/auto`（每次请求各选上游的虚拟路由，不是模型）上时，第一轮发一次 `route_warning` 事件，建议主程用固定模型、`auto` 只给一次性的子 Agent；不拦请求。
+- 测试：`tests/gateway-affinity.test.ts` 11 项，假网关抓真实 HTTP 请求：OpenRouter 两次请求 `session_id` 相同、超长截断、没键不发；Anthropic 模型根部一个标记、1h 带 `ttl`、关缓存不标；Gemini 和 Qwen 标最后一条用户或工具消息、第二次请求标记移到工具结果上且全请求只有一处、末尾是助手消息时标它前面的用户消息、关缓存不标；Magpie 两个端点都带头、不带 `session_id`、Anthropic 端点保留缓存标记；预设地址；主程三次请求同一个键、子 Agent 另一个键；`orcarouter/auto` 只警告一次、固定模型不警告。变异对照 12 处都被抓到：不截断、关缓存照标、不加 `ttl`、不跳过助手消息、不标最后一条、标了不停、Qwen 不在名单、不发 `session_id`、不发会话头、子 Agent 不拿键、每轮都警告、把别的模型也当 `auto`。
+- 没验证：没连真实的 OpenRouter、Magpie、OrcaRouter，粘住后的真实命中率没有数字；OpenRouter 对 Gemini 工具消息上的内容块标记只按文档写法发，没在线确认。
 
 **长上下文路由保持不变**（[#312](https://github.com/Gred666/NextEDA/issues/312)，2026-12-22）
 

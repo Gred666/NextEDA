@@ -79,8 +79,14 @@ export class OfficialSdkTransport implements ModelTransport {
     const wireApi: WireApi =
       input.target.wireApi ?? preset?.wireApi ?? inferDefaultWireApi(input.target.provider);
     const baseUrl = input.target.baseUrl ?? preset?.baseUrl;
-    const headers = { ...preset?.headers, ...input.target.headers };
     const compat = { ...preset?.compat, ...input.target.compat };
+    const headers: Record<string, string> = {
+      ...preset?.headers,
+      ...input.target.headers,
+      ...(compat.sessionHeader && input.target.promptCacheKey
+        ? { [compat.sessionHeader]: input.target.promptCacheKey }
+        : {}),
+    };
     const keys = preset
       ? this.registry.resolveApiKeys(preset, input.target.apiKey, this.env)
       : input.target.apiKey
