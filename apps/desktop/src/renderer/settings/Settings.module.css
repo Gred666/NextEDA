@@ -1,7 +1,7 @@
 /* 设置：左边分栏，右边一页；每家厂商一行，点开才有密钥框（样稿 design/mockups/331-layout.html） */
 .dialog {
   width: min(760px, calc(100vw - 48px));
-  height: min(560px, calc(100vh - 80px));
+  height: min(640px, calc(100vh - 80px));
   max-width: none;
   max-height: none;
   padding: 0;
@@ -73,7 +73,7 @@
 .nav button[aria-current] {
   background: var(--color-surface-container-highest);
   color: var(--color-on-surface);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .page {
@@ -115,7 +115,7 @@
   flex: 1;
   margin: 0;
   font-size: var(--text-md);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .top span {
@@ -221,6 +221,7 @@
 }
 
 .link {
+  align-self: flex-start;
   padding: 0;
   margin-right: 8px;
   background: none;

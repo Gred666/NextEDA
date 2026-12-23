@@ -123,7 +123,7 @@ function Row({
         <h3>{name}</h3>
         <span>{state}</span>
         <button type="button" className={styles.quiet} aria-expanded={open} onClick={onToggle}>
-          {action}
+          {open ? "收起" : action}
         </button>
       </div>
       <div className={`${styles.more} ${open ? styles.open : ""}`} inert={!open}>
@@ -186,7 +186,7 @@ function Models({ view, save, focus }: { view: SettingsView; save: Save; focus: 
         onToggle={() => toggle("reviewer")}
       >
         <div className={styles.picker}>
-          <button type="button" className={styles.quiet} onClick={() => setReviewer(undefined)}>
+          <button type="button" className={styles.link} onClick={() => setReviewer(undefined)}>
             和对话用的一样
           </button>
           {open === "reviewer" && PROVIDER_IDS.some((p) => isConnected(view, p)) && (
@@ -339,7 +339,7 @@ function Provider({
       {saved && (
         <button
           type="button"
-          className={styles.quiet}
+          className={styles.link}
           onClick={() => void commit({ settings, keys: { [id]: null } })}
         >
           删除保存的密钥
@@ -361,7 +361,12 @@ function Tools({ eda, onAction }: { eda: GuideStep; onAction: (id: GuideActionId
       {eda.actions.length > 0 && (
         <div className={styles.buttons}>
           {eda.actions.map((a) => (
-            <button key={a.id} type="button" className={styles.quiet} onClick={() => onAction(a.id)}>
+            <button
+              key={a.id}
+              type="button"
+              className={a.primary ? styles.primary : styles.quiet}
+              onClick={() => onAction(a.id)}
+            >
               {a.label}
             </button>
           ))}
@@ -411,7 +416,7 @@ function About() {
     <>
       <p>NextEDA{version ? ` v${version}` : ""}</p>
       {notices === null ? (
-        <button type="button" className={styles.quiet} onClick={show}>
+        <button type="button" className={styles.link} onClick={show}>
           查看第三方许可声明
         </button>
       ) : notices === "loading" ? (

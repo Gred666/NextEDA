@@ -193,3 +193,7 @@ Worker 崩溃的状态走 IPC，消息走端口并按帧合并，两条路没有
 ## 换默认模型前先看迁移指南的请求要求
 
 Claude Sonnet 5.6 起，思考块之前的 `system`、`tools`、消息变过就回 400。我们的历史折叠和中途授权插件都会变。假网关查不出这类错，单测只能查请求里带没带该带的字段。
+
+## Playwright 启动 Electron 默认把配色锁成亮色（2026-12-24）
+
+`electron.launch` 不传 `colorScheme` 时按 `light` 模拟，页面的 `prefers-color-scheme` 不跟 `nativeTheme` 走：在应用里点「暗」也不变。要验深色或验主题切换，传 `colorScheme: null`（用系统和应用自己的），或者用 `page.emulateMedia` 指定。

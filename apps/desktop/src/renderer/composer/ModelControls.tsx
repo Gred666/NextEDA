@@ -5,6 +5,7 @@ import {
   isConnected,
   type ModelChoice,
   modelLabel,
+  PROVIDER_IDS,
   PROVIDER_SHORT,
   type ProviderId,
   parseContextWindow,
@@ -135,10 +136,14 @@ function ModelButton({ view, onSave, onConnect, error }: Omit<ModelControlsProps
                 {error}
               </p>
             )}
-            <hr />
-            <button type="button" className={styles.option} onClick={() => connect()}>
-              连接更多模型
-            </button>
+            {PROVIDER_IDS.some((p) => isConnected(view, p)) && (
+              <>
+                <hr />
+                <button type="button" className={styles.option} onClick={() => connect()}>
+                  连接更多模型
+                </button>
+              </>
+            )}
           </>
         )}
       </div>
@@ -201,9 +206,9 @@ function ContextRing({ usage, window: limit }: { usage: Usage | undefined; windo
             <dd>
               {usage.cacheBase > 0 ? `${Math.round((usage.cacheRead / usage.cacheBase) * 100)}%` : "未知"}
             </dd>
-            <dt>本次输入</dt>
+            <dt>打开后累计输入</dt>
             <dd>{tokens(usage.input)}</dd>
-            <dt>本次输出</dt>
+            <dt>打开后累计输出</dt>
             <dd>{tokens(usage.output)}</dd>
           </dl>
         )}

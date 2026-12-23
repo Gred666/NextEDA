@@ -210,6 +210,7 @@ function TrustDialog({
         <p className={styles.dialogBody}>
           联网发送、删除或覆盖文件、修改原生 EDA 工程、下单付款，仍然每次都先问你。
         </p>
+        <p className={styles.dialogBody}>只读时授权过的插件，信任后要再授权一次。</p>
         <p className={styles.dialogBody}>
           只信任你自己的、来源可靠的项目：别人的文件夹里可能藏着会被运行的脚本。
         </p>

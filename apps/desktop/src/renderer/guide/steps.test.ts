@@ -67,7 +67,7 @@ describe("第一次使用的指引", () => {
     const steps = guideSteps(input({ project: { dir: null, trusted: false }, eda: null }));
     expect(steps[1]).toMatchObject({ id: "project", done: false });
     expect(steps[1]?.actions.map((a) => a.id)).toEqual(["open-project"]);
-    expect(steps[1]?.text).toContain("读不到你的工程文件");
+    expect(steps[1]?.text).toContain("还没有打开项目");
     expect(edaStep(steps)?.text).toContain("打开项目后");
     expect(edaStep(steps)?.actions).toEqual([]);
   });
@@ -92,7 +92,7 @@ describe("第一次使用的指引", () => {
       expect(edaStep(eda({ state: "unsupported", message: "x" }))?.text).toContain("这个版本");
     });
 
-    it("要授权：已信任和只读的项目都给「授权嘉立创插件」；只读时说清只记在本机、信任后要再授权", () => {
+    it("要授权：已信任和只读的项目都给「授权嘉立创插件」；一句话说清要同意", () => {
       const button = [{ id: "authorize", label: "授权嘉立创插件", primary: true }];
       const trusted = edaStep(eda({ state: "needs_authorization" }));
       expect(trusted?.actions).toEqual(button);
@@ -100,8 +100,7 @@ describe("第一次使用的指引", () => {
         eda({ state: "needs_authorization" }, { project: { dir: "D:/p", trusted: false } }),
       );
       expect(readonly?.actions).toEqual(button);
-      expect(readonly?.text).toContain("不写进项目");
-      expect(readonly?.text).toContain("要再授权一次");
+      expect(readonly?.text).toContain("要你同意");
       expect(readonly?.text).not.toContain("不能授权");
     });
 
