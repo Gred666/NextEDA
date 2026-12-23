@@ -87,6 +87,8 @@ export type EdaStatus =
 export interface DiffSection {
   title: string;
   lines: string[];
+  /** 一行是一类改动的汇总（改 PCB），不是一处：卡上不按行数报「这 N 处」 */
+  lumped?: boolean;
 }
 
 /** 一张并排对照的渲染图。`data` 是 base64，界面自己拼 `data:` 地址，只认下面两种格式 */

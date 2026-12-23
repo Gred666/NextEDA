@@ -202,6 +202,7 @@ function Schematic({
             pending={figure.state === "pending"}
             evidence={evidence}
             active={active}
+            toggled={Boolean(figure.before && figure.after)}
           />
         </div>
       ) : (

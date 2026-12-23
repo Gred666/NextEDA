@@ -17,13 +17,14 @@ import {
   fling,
   frameBox,
   HOME,
-  mergeOverlapping,
+  type Size,
   springStep,
   toView,
   union,
   zoomAt,
 } from "./camera";
 import { useSheetFocus } from "./focus";
+import { connected, type Point, type Wiring } from "./leads";
 import { changedRefs, readParts, type SheetPart } from "./model";
 import { splitRefs } from "./refs";
 import styles from "./Sheet.module.css";
@@ -43,7 +44,11 @@ interface Sheet {
 }
 
 function decode(image: DiffImage): string {
-  return new TextDecoder().decode(Uint8Array.from(atob(image.data), (c) => c.charCodeAt(0)));
+  // `Uint8Array.from(atob(…), …)` 在几 MB 上要半秒，按下标填是几十毫秒
+  const raw = atob(image.data);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
 }
 
 function build(image: DiffImage | undefined): Sheet | null {
@@ -64,6 +69,8 @@ interface Geometry {
   parts: Map<string, Box>;
   /** 器件、导线和网络标记占的范围，打开时对准它，图框和标题栏不占画面 */
   content: Box | null;
+  /** 器件和导线、网络名怎么连着：第一次要看器件时才算 */
+  wiring: () => Wiring;
 }
 
 /** 元素在整张图坐标里的框（自己或祖先带 `transform` 的也算对） */
@@ -103,25 +110,89 @@ function measure(sheet: Sheet): Geometry | null {
   const drawn = svg.querySelectorAll(
     'g[c_partid="part"], g[c_partid="netflag"], [c_partid="wire"], [c_partid="noconnect"], [c_partid="netport"]',
   );
+  let wiring: Wiring | undefined;
   return {
     viewBox: { x, y, width, height },
     parts,
     content: union([...drawn].map((el) => boxOf(svg, el)).filter(solid)),
+    wiring: () => {
+      wiring ??= readWiring(svg, sheet.parts);
+      return wiring;
+    },
   };
 }
 
-function shape(tag: "path" | "rect", attrs: Record<string, string>): SVGElement {
+/** 元素自己坐标里的点换到整张图的坐标 */
+function toRoot(svg: SVGSVGElement, el: Element): (x: number, y: number) => Point {
+  const root = svg.getScreenCTM();
+  const own = (el as SVGGraphicsElement).getScreenCTM();
+  if (!root || !own) return (x, y) => [x, y];
+  const m = root.inverse().multiply(own);
+  return (x, y) => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f];
+}
+
+function pinEnds(svg: SVGSVGElement, pin: Element): Point[] {
+  const path = pin.querySelector<SVGPathElement>("path");
+  if (!path) return [];
+  const to = toRoot(svg, path);
+  return [0, path.getTotalLength()].map((at) => {
+    const p = path.getPointAtLength(at);
+    return to(p.x, p.y);
+  });
+}
+
+function readWiring(svg: SVGSVGElement, parts: ReadonlyMap<string, SheetPart>): Wiring {
+  const all = <T extends Element>(selector: string) =>
+    [...svg.querySelectorAll<T>(selector)].filter((el) => !el.closest("[data-overlay]"));
+  const pinsOf = (group: Element) =>
+    [...group.querySelectorAll(':scope > g[c_partid="part_pin"]')].flatMap((pin) => pinEnds(svg, pin));
+  return {
+    pins: new Map([...parts.values()].map((p) => [p.ref, p.groups.flatMap(pinsOf)])),
+    wires: all<SVGPolylineElement>('polyline[c_partid="wire"]').map((el) => {
+      const to = toRoot(svg, el);
+      return { el, points: [...el.points].map((p) => to(p.x, p.y)) };
+    }),
+    flags: all('g[c_partid="netflag"], g[c_partid="netport"]').map((el) => ({ el, pins: pinsOf(el) })),
+    marks: all<SVGElement>("text, circle")
+      .filter(
+        (el) =>
+          !el.closest(
+            'g[c_partid="part"], g[c_partid="netflag"], g[c_partid="netport"], g[c_partid="sheet"], defs',
+          ),
+      )
+      .map((el) => {
+        const [x, y] = el.localName === "circle" ? ["cx", "cy"] : ["x", "y"];
+        return {
+          el,
+          at: toRoot(svg, el)(Number(el.getAttribute(x as string)), Number(el.getAttribute(y as string))),
+        };
+      }),
+  };
+}
+
+function shape(tag: "g" | "rect", attrs: Record<string, string>): SVGElement {
   const el = document.createElementNS(SVG_NS, tag);
   for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
   return el;
 }
 
-/** 点中器件用的透明块和「其余变淡」的那一层，加在图的最上面 */
+/** 点中器件用的透明块、「其余变淡」的那一层和盖在它上面的亮着的一份，加在图的最上面 */
 function addOverlay(svg: SVGSVGElement, geometry: Geometry): void {
   svg.querySelector("[data-overlay]")?.remove();
   const overlay = document.createElementNS(SVG_NS, "g");
   overlay.setAttribute("data-overlay", "");
-  overlay.append(shape("path", { class: styles.veil ?? "", "fill-rule": "evenodd" }));
+  const v = geometry.viewBox;
+  overlay.append(
+    shape("rect", {
+      class: styles.veil ?? "",
+      "data-veil": "",
+      x: String(v.x - v.width * 4),
+      y: String(v.y - v.height * 4),
+      width: String(v.width * 9),
+      height: String(v.height * 9),
+    }),
+    shape("g", { "data-lit": "", class: styles.lit ?? "" }),
+  );
   for (const [ref, b] of geometry.parts) {
     const spot = shape("rect", {
       class: styles.spot ?? "",
@@ -137,23 +208,36 @@ function addOverlay(svg: SVGSVGElement, geometry: Geometry): void {
   svg.append(overlay);
 }
 
-/** 除了 `lit` 之外都盖住 */
-function light(svg: SVGSVGElement, geometry: Geometry, lit: readonly string[]): void {
-  const veil = svg.querySelector(`[data-overlay] > path`);
-  if (!veil) return;
-  const holes = mergeOverlapping(
-    lit.flatMap((ref) => {
-      const b = geometry.parts.get(ref);
-      return b ? [{ x: b.x - 6, y: b.y - 6, width: b.width + 12, height: b.height + 12 }] : [];
-    }),
-  );
-  if (holes.length > 0) {
-    const v = geometry.viewBox;
-    const outer = `M${v.x - v.width * 4} ${v.y - v.height * 4}h${v.width * 9}v${v.height * 9}h${-v.width * 9}z`;
-    const inner = holes.map((h) => `M${h.x} ${h.y}h${h.width}v${h.height}h${-h.width}z`);
-    veil.setAttribute("d", outer + inner.join(""));
-  }
-  veil.classList.toggle(styles.on ?? "on", holes.length > 0);
+/** 复制一份放到变淡层上面，位置和原来一样 */
+function raise(svg: SVGSVGElement, el: Element): Element {
+  const copy = el.cloneNode(true) as Element;
+  for (const node of [copy, ...copy.querySelectorAll("[id]")]) node.removeAttribute("id");
+  const root = svg.getScreenCTM();
+  const parent = (el.parentElement as unknown as SVGGraphicsElement | null)?.getScreenCTM?.();
+  const m = root && parent ? root.inverse().multiply(parent) : null;
+  if (!m || m.isIdentity) return copy;
+  const holder = document.createElementNS(SVG_NS, "g");
+  holder.setAttribute("transform", `matrix(${m.a} ${m.b} ${m.c} ${m.d} ${m.e} ${m.f})`);
+  holder.append(copy);
+  return holder;
+}
+
+/**
+ * 除了 `lit` 这几个器件和连着它们的导线、网络名、电源符号，其余盖住。全部器件都要亮时不盖。
+ * 返回盖没盖：盖着时画布底下的点阵也撤掉，不然图纸范围里外一半有一半没有。
+ */
+function light(svg: SVGSVGElement, geometry: Geometry, sheet: Sheet, lit: readonly string[]): boolean {
+  const veil = svg.querySelector("[data-veil]");
+  const layer = svg.querySelector("[data-lit]");
+  if (!veil || !layer) return false;
+  const refs = lit.filter((ref) => geometry.parts.has(ref));
+  const on = refs.length > 0 && refs.length < geometry.parts.size;
+  const show = on
+    ? [...refs.flatMap((ref) => sheet.parts.get(ref)?.groups ?? []), ...connected(geometry.wiring(), refs)]
+    : [];
+  layer.replaceChildren(...show.map((el) => raise(svg, el)));
+  veil.classList.toggle(styles.on ?? "on", on);
+  return on;
 }
 
 /** 超过这么多节点算大图：变淡层不做渐变、器件不做悬停底色（它们每变一次都要整张重画） */
@@ -236,6 +320,26 @@ function useCamera(world: React.RefObject<HTMLDivElement | null>) {
 }
 
 const PAN_STEP = 80;
+/** 这么大的 base64 要净化上百毫秒以上：先写一句「正在准备图纸」再动手 */
+const SLOW_BYTES = 400_000;
+/** 让这一帧画出去再接着干活；窗口不可见时 `requestAnimationFrame` 不走，用定时器兜底 */
+const painted = () =>
+  new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, 100);
+    requestAnimationFrame(() =>
+      setTimeout(() => {
+        clearTimeout(timer);
+        resolve();
+      }, 0),
+    );
+  });
+
+/** 浮在画布上的改前改后和缩放按钮占掉的地方，对准器件时让开（和样式表里的位置一致） */
+function insets(view: Size, toggled: boolean): { top: number; bottom: number } {
+  return view.width <= 520 ? { top: 92, bottom: 8 } : { top: toggled ? 48 : 8, bottom: 48 };
+}
+/** 底下浮着器件卡时多让出的高度 */
+const CARD = 76;
 
 export function SheetCanvas({
   before,
@@ -244,6 +348,7 @@ export function SheetCanvas({
   pending,
   evidence,
   active,
+  toggled,
 }: {
   before: DiffImage | undefined;
   after: DiffImage | undefined;
@@ -253,9 +358,31 @@ export function SheetCanvas({
   evidence: BoardEvidence[];
   /** 原理图页正开着。没开着时只是被别的页盖住：不给整棵图树加 `inert` 或改可见性（大图上一次样式重算上百毫秒） */
   active: boolean;
+  /** 上方浮着「改前 / 改后」 */
+  toggled: boolean;
 }) {
-  // 图一到手就净化、放进页面并量好（这时可能还没翻到原理图页），翻过来时不用等
-  const sheets = useMemo(() => ({ before: build(before), after: build(after) }), [before, after]);
+  // 图一到手就净化、放进页面并量好（这时可能还没翻到原理图页），翻过来时不用等。
+  // 大图要做几百毫秒到几秒：分段做，段间让界面画一帧，期间写「正在准备图纸」
+  const [sheets, setSheets] = useState<Record<Side, Sheet | null>>({ before: null, after: null });
+  const [preparing, setPreparing] = useState(true);
+  const slow = (before?.data.length ?? 0) + (after?.data.length ?? 0) > SLOW_BYTES;
+  useEffect(() => {
+    let live = true;
+    setPreparing(true);
+    void (async () => {
+      if (slow) await painted();
+      if (!live) return;
+      const next = { after: build(after), before: null as Sheet | null };
+      if (slow) await painted();
+      if (!live) return;
+      next.before = build(before);
+      if (slow) await painted();
+      if (live) setSheets(next);
+    })();
+    return () => {
+      live = false;
+    };
+  }, [before, after, slow]);
   const sheet = sheets[side];
   const canvas = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
@@ -265,8 +392,11 @@ export function SheetCanvas({
   const camera = useCamera(world);
   const focus = useSheetFocus((s) => s.focus);
   const asked = useSheetFocus((s) => s.asked);
-  /** 镜头停在默认位置（器件区）还是整张图上；用户自己动过就都不是 */
-  const [view, setView] = useState<"content" | "whole" | "own">("content");
+  /** 镜头停在默认位置（器件区）、整张图还是正看着的器件上；用户自己动过就都不是 */
+  const [view, setView] = useState<"content" | "whole" | "focus" | "own">("content");
+  /** 图框和标题栏平时不画，「看整张图」时才画 */
+  const [framed, setFramed] = useState(false);
+  const [veiled, setVeiled] = useState(false);
   const viewRef = useRef(view);
   viewRef.current = view;
 
@@ -298,6 +428,7 @@ export function SheetCanvas({
     }
     setView("content");
     setMeasured((n) => n + 1);
+    if (sheets.before || sheets.after) setPreparing(false);
   }, [sheets]);
 
   const size = useCallback(() => {
@@ -305,23 +436,38 @@ export function SheetCanvas({
     return { width: el?.clientWidth ?? 0, height: el?.clientHeight ?? 0 };
   }, []);
 
+  /** 把图坐标里的框摆进没被按钮占掉的那一块 */
+  const aim = useCallback(
+    (g: Geometry, box: Box, fill: number, most?: number, card = 0): Camera => {
+      const view = size();
+      const { top, bottom } = insets(view, toggled);
+      const free = { width: view.width, height: view.height - top - bottom - card };
+      const cam = frameBox(toView(box, g.viewBox, view), free, fill, most);
+      return cam === HOME ? HOME : { ...cam, y: cam.y + top };
+    },
+    [size, toggled],
+  );
+
   /** 器件区的默认镜头 */
   const contentCamera = useCallback((): Camera => {
     const g = geometry.current[side] ?? geometry.current.after ?? geometry.current.before;
-    const box = g?.content;
-    return g && box ? frameBox(toView(box, g.viewBox, size()), size(), 0.94) : HOME;
-  }, [side, size]);
+    return g?.content ? aim(g, g.content, 0.94) : HOME;
+  }, [side, aim]);
 
   const focusCamera = useCallback(
     (refs: readonly string[]): Camera | null => {
       const g = geometry.current[side];
       if (!g) return null;
-      const box = union(refs.flatMap((r) => g.parts.get(r) ?? []));
-      if (!box) return null;
+      // 连着的导线和网络名也要进画面
+      const around = connected(g.wiring(), refs).map((el) =>
+        boxOf((el as SVGElement).ownerSVGElement as SVGSVGElement, el),
+      );
+      const box = union([...refs.flatMap((r) => g.parts.get(r) ?? []), ...around.filter(solid)]);
+      if (!box || refs.every((r) => !g.parts.has(r))) return null;
       const home = contentCamera();
-      return frameBox(toView(box, g.viewBox, size()), size(), 0.45, Math.max(2.4, home.s * 2.2));
+      return aim(g, box, 0.6, Math.max(2.4, home.s * 2.2), refs.length === 1 ? CARD : 0);
     },
-    [contentCamera, side, size],
+    [contentCamera, side, aim],
   );
 
   // 打开时和画布改大小时对准器件区（用户动过镜头就不抢）
@@ -332,12 +478,17 @@ export function SheetCanvas({
     const settle = () => {
       if (viewRef.current === "content") camera.jump(contentCamera());
       else if (viewRef.current === "whole") camera.jump(HOME);
+      else if (viewRef.current === "focus") {
+        // 窗口改了大小：还对着原来那几个器件
+        const cam = focusCamera(useSheetFocus.getState().focus);
+        if (cam) camera.jump(cam);
+      }
     };
     settle();
     const observer = new ResizeObserver(settle);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [measured]);
+  }, [measured, focusCamera]);
 
   // 有人点了位号（对话、图上、物料表）：镜头滑过去；取消了就回器件区
   const seen = useRef(asked);
@@ -346,22 +497,24 @@ export function SheetCanvas({
     seen.current = asked;
     const target = focus.length > 0 ? focusCamera(focus) : null;
     if (target) {
-      setView("own");
+      setView("focus");
+      setFramed(false);
       camera.fly(target);
     } else if (focus.length === 0) {
       setView("content");
+      setFramed(false);
       camera.fly(contentCamera());
     }
   }, [asked, focus, focusCamera, contentCamera, camera.fly]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: measured 变了要给新图重新盖一层
   useEffect(() => {
-    for (const s of SIDES) {
-      const svg = sheets[s]?.svg;
-      const g = geometry.current[s];
-      if (svg && g) light(svg, g, focus.length > 0 ? focus : pending ? changed[s] : []);
-    }
-  }, [sheets, focus, pending, changed, measured]);
+    // 只弄看得见的那一面：另一面翻过去时再弄
+    const each = sheets[side];
+    const g = geometry.current[side];
+    if (!each?.svg || !g) return setVeiled(false);
+    setVeiled(light(each.svg, g, each, focus.length > 0 ? focus : pending ? changed[side] : []));
+  }, [sheets, focus, pending, changed, measured, side]);
 
   const center = () => ({ x: size().width / 2, y: size().height / 2 });
   const zoom = (factor: number, at = center()) => {
@@ -376,6 +529,7 @@ export function SheetCanvas({
   const toggleWhole = () => {
     const next = view === "content" ? "whole" : "content";
     setView(next);
+    setFramed(next === "whole");
     camera.fly(next === "whole" ? HOME : contentCamera());
   };
 
@@ -472,6 +626,7 @@ export function SheetCanvas({
       "-": () => zoom(1 / 1.4),
       "0": () => {
         setView("content");
+        setFramed(false);
         camera.fly(contentCamera());
       },
       Escape: () => useSheetFocus.getState().show([]),
@@ -493,7 +648,8 @@ export function SheetCanvas({
     <div
       ref={canvas}
       className={styles.canvas}
-      data-focus={focus.length > 0 || undefined}
+      data-veiled={veiled || undefined}
+      data-framed={framed || undefined}
       data-big={big || undefined}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -541,6 +697,11 @@ export function SheetCanvas({
           })}
         </div>
       </div>
+      {preparing && (
+        <p className={styles.preparing} role="status">
+          正在准备图纸
+        </p>
+      )}
       {sheet?.flat && <p className={styles.note}>这张图没能安全地做成可点选的图，按图片显示。</p>}
       {only && (
         <aside className={styles.part} aria-label={`器件 ${only.ref}`}>

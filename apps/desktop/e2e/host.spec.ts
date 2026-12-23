@@ -620,8 +620,22 @@ async function figurePending(sheets: { before: string; after: string }, talk?: s
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
   // 记下界面上的策略违规和发往外面的请求
   await page.evaluate(() => {
-    const w = globalThis as unknown as { __csp: string[]; document: EventTarget };
+    const w = globalThis as unknown as {
+      __csp: string[];
+      __long: number[];
+      document: EventTarget;
+      PerformanceObserver: new (
+        cb: (list: { getEntries(): { duration: number }[] }) => void,
+      ) => {
+        observe(options: object): void;
+      };
+    };
     w.__csp = [];
+    // 主线程连着忙的最长一段（量性能时打印）
+    w.__long = [];
+    new w.PerformanceObserver((list) => {
+      w.__long.push(...list.getEntries().map((e) => e.duration));
+    }).observe({ type: "longtask" });
     w.document.addEventListener("securitypolicyviolation", (e) => {
       const v = e as unknown as { violatedDirective: string; blockedURI: string };
       w.__csp.push(`${v.violatedDirective} ${v.blockedURI}`);
@@ -709,9 +723,37 @@ test("图纸画布：对准器件区、位号和器件互相指、滚轮拖动�
       (frame?.x ?? 0) + (frame?.width ?? 0) + 1,
     );
   }
-  // 等决定时：改后图上新增的三个原样，其余盖住
-  const veil = shown(sheet, "[data-overlay] > path");
-  await expect(veil).toHaveAttribute("d", /z(M[^z]+z){1,3}$/);
+  // 等决定时：改后图上新增的三个原样（连着的导线、网络名一起），其余盖住，画布底下的点阵整面撤掉
+  await expect(shown(sheet, "[data-veil]")).toHaveClass(/on/);
+  const lit = shown(sheet, "[data-lit]");
+  await expect(lit.locator('g[c_partid="part"]')).toHaveCount(3);
+  for (const net of ["I2C_SDA", "I2C_SCL"]) await expect(lit).toContainText(net);
+  await expect(lit).not.toContainText("USB_DP");
+  expect(await lit.locator('polyline[c_partid="wire"]').count()).toBeGreaterThan(0);
+  const dots = () =>
+    sheet.getByRole("group", { name: /原理图（改后）/ }).evaluate((el) => {
+      const g = globalThis as unknown as {
+        getComputedStyle(e: unknown, pseudo: string): { opacity: string };
+      };
+      return g.getComputedStyle(el.parentElement, "::before").opacity;
+    });
+  await expect.poll(dots).toBe("0");
+  // 图框和标题栏不画
+  await expect(shown(sheet, '[c_partid="sheet"]')).toBeHidden();
+  // 矮窗口里高度是瓶颈：器件仍不钻到缩放按钮和改前改后下面
+  await page.setViewportSize({ width: 1440, height: 560 });
+  await settled(sheet);
+  const zoomBar = await sheet.getByRole("button", { name: "看整张图" }).boundingBox();
+  const toggle = await sheet.getByRole("button", { name: "改后" }).boundingBox();
+  const spots = await shown(sheet, "[data-ref]").evaluateAll((els) =>
+    els.map((el) => el.getBoundingClientRect().toJSON() as { y: number; height: number }),
+  );
+  for (const spot of spots) {
+    expect(spot.y + spot.height).toBeLessThanOrEqual((zoomBar?.y ?? 0) + 1);
+    expect(spot.y).toBeGreaterThanOrEqual((toggle?.y ?? 0) + (toggle?.height ?? 0) - 1);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await settled(sheet);
   await shot(page, "canvas-pending-diff");
 
   // 对话里只有图里真有的位号能点；ESP32-C3 里的 C3 不算
@@ -728,6 +770,17 @@ test("图纸画布：对准器件区、位号和器件互相指、滚轮拖动�
     "true",
   );
   await shot(page, "canvas-part");
+  // 正看着器件时窗口改了大小：镜头和在新大小上重新点一次的一样
+  await page.setViewportSize({ width: 1024, height: 768 });
+  const resized = await settled(sheet);
+  const u3 = log(page).getByRole("button", { name: "U3", exact: true }).last();
+  await u3.click(); // 取消
+  await settled(sheet);
+  await u3.click();
+  const fresh = await settled(sheet);
+  for (const axis of ["x", "y", "s"] as const) expect(resized[axis]).toBeCloseTo(fresh[axis], 0);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await settled(sheet);
 
   // Esc 收起，回到器件区；点图上的器件，浮出它是什么
   await canvas.press("Escape");
@@ -780,6 +833,7 @@ test("图纸画布：对准器件区、位号和器件互相指、滚轮拖动�
   await canvas.press("0");
   await sheet.getByRole("button", { name: "看整张图" }).click();
   expect((await settled(sheet)).s).toBeCloseTo(1, 2);
+  await expect(shown(sheet, '[c_partid="sheet"]')).toBeVisible();
   await shot(page, "canvas-whole");
   await sheet.getByRole("button", { name: "回到器件区" }).click();
 
@@ -831,28 +885,126 @@ test("图纸画布：恶意 SVG 里的脚本、事件、外链一样不生效，
   await app.close();
 });
 
+test("图纸画布：大图分段准备，期间写「正在准备图纸」，做完撤掉", async () => {
+  const after = tiled(realSheet(), 8);
+  const { pluginsDir, hostBin } = fakeEda(userData);
+  for (const side of ["before", "after"]) {
+    writeFileSync(join(pluginsDir, "nexteda.eda-jlceda", `${side}.svg`), after);
+  }
+  const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
+  // 这句话出现时间短：从头记着有没有出现过
+  await page.evaluate(() => {
+    const g = globalThis as unknown as {
+      __preparing: boolean;
+      document: { body: { textContent: string | null } };
+      MutationObserver: new (cb: () => void) => { observe(node: unknown, options: object): void };
+    };
+    g.__preparing = false;
+    new g.MutationObserver(() => {
+      g.__preparing ||= (g.document.body.textContent ?? "").includes("正在准备图纸");
+    }).observe(g.document.body, { childList: true, subtree: true, characterData: true });
+  });
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await trustProject(app, page);
+  await tool(page, `工具 workspace_create_workcopy {"runId":"r1","scope":"hardware/board1"}`);
+  await say(page, `工具 plugins_verify_tool_pins {"pluginId":"nexteda.eda-jlceda"}`);
+  await asks(page).first().getByRole("button", { name: /^同意/ }).click();
+  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  const manifest = join(project, ".nexteda", "workcopy", "r1", "hardware", "board1", "board.txt");
+  await tool(
+    page,
+    `工具 nexteda_eda_jlceda__jlceda_apply_changes ${JSON.stringify({ workcopyManifest: manifest, render: true, changes: [] })}`,
+  );
+  writeFileSync(manifest, "rev4\n");
+  await say(page, `工具 workspace_promote_workcopy {"runId":"r1","expectedEpoch":1}`);
+  const sheet = stage(page).getByRole("tabpanel", { name: "原理图" });
+  await expect(shown(sheet, "[data-overlay]")).toHaveCount(1);
+  await expect(sheet.getByRole("status")).toHaveCount(0);
+  expect(await page.evaluate(() => (globalThis as unknown as { __preparing: boolean }).__preparing)).toBe(
+    true,
+  );
+  await app.close();
+});
+
+test("决定卡认 PCB 的改动：普通话写改了什么，不报处数，不放原理图", async () => {
+  const { pluginsDir, hostBin } = fakeEda(userData);
+  const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await trustProject(app, page);
+  await tool(page, `工具 workspace_create_workcopy {"runId":"r1","scope":"hardware/board1"}`);
+  await say(page, `工具 plugins_verify_tool_pins {"pluginId":"nexteda.eda-jlceda"}`);
+  await asks(page).first().getByRole("button", { name: /^同意/ }).click();
+  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  const manifest = join(project, ".nexteda", "workcopy", "r1", "hardware", "board1", "board.txt");
+  await tool(
+    page,
+    `工具 nexteda_eda_jlceda__jlceda_apply_pcb ${JSON.stringify({
+      workcopyManifest: manifest,
+      tracks: [
+        {
+          net: "GND",
+          layer: "TOP",
+          width: 10,
+          path: [
+            [0, 0],
+            [1, 1],
+          ],
+        },
+      ],
+      pours: [
+        {
+          net: "GND",
+          layer: "BOTTOM",
+          path: [
+            [0, 0],
+            [1, 0],
+            [1, 1],
+          ],
+        },
+      ],
+    })}`,
+  );
+  writeFileSync(manifest, "rev4\n");
+  await say(page, `工具 workspace_promote_workcopy {"runId":"r1","expectedEpoch":1}`);
+  const card = pane(page).getByRole("region", { name: /写进你的工程/ });
+  await expect(card.getByRole("heading", { level: 2 })).toHaveText("把改动写进你的工程？");
+  await expect(card).toContainText("PCB：移动了器件：U1");
+  await expect(card).toContainText("PCB：画了 1 条走线：GND");
+  await expect(card).toContainText("PCB：铺铜：GND（底层）");
+  await expect(card).toContainText("改完读回：走线 0 → 34 段");
+  await expect(card.locator("img")).toHaveCount(0);
+  // 用户同意的还是宿主给的原文，一个字没换
+  await card.locator("details summary").click();
+  await expect(card.locator("pre")).toContainText("sha256");
+  await shot(page, "decision-pcb");
+  await card.getByRole("button", { name: "不同意" }).click();
+  await app.close();
+});
+
 /** 量一段操作期间每一帧隔了多久（真窗口里的 rAF），返回中位、95%、最长（毫秒） */
 async function frames(page: Page, act: () => Promise<unknown>) {
   await page.evaluate(() => {
     const w = globalThis as unknown as {
       __f: number[];
-      __stop: boolean;
+      __round: number;
       requestAnimationFrame(f: (t: number) => void): void;
     };
     w.__f = [];
-    w.__stop = false;
+    // 每次量换一个轮次：上一次的回调链看到轮次变了就停，不会几条链一起往里记
+    w.__round = (w.__round ?? 0) + 1;
+    const round = w.__round;
     let last = 0;
     const tick = (t: number) => {
       if (last) w.__f.push(t - last);
       last = t;
-      if (!w.__stop) w.requestAnimationFrame(tick);
+      if (w.__round === round) w.requestAnimationFrame(tick);
     };
     w.requestAnimationFrame(tick);
   });
   await act();
   return page.evaluate(() => {
-    const w = globalThis as unknown as { __f: number[]; __stop: boolean };
-    w.__stop = true;
+    const w = globalThis as unknown as { __f: number[]; __round: number };
+    w.__round++;
     const sorted = [...w.__f].sort((a, b) => a - b);
     const at = (q: number) => Number((sorted[Math.floor((sorted.length - 1) * q)] ?? 0).toFixed(1));
     return { n: sorted.length, p50: at(0.5), p95: at(0.95), max: at(1) };
@@ -871,10 +1023,15 @@ for (const [name, copies] of [
     const after = copies === 1 ? realSheet() : tiled(realSheet(), copies);
     const start = Date.now();
     const { app, page, sheet } = await figurePending({ before: after, after });
+    page.on("console", (m) => m.text().startsWith("T ") && console.log(m.text()));
     await expect(shown(sheet, "[data-overlay]")).toHaveCount(1);
     console.log(
       `${name}：${(after.length / 1e6).toFixed(2)} MB，器件 ${await shown(sheet, "[data-ref]").count()}，整个流程 ${Date.now() - start} ms`,
     );
+    const longest = await page.evaluate(() =>
+      Math.round(Math.max(0, ...(globalThis as unknown as { __long: number[] }).__long)),
+    );
+    console.log(`准备图纸时主线程最长连着忙 ${longest} ms`);
     await settled(sheet);
     const canvas = sheet.getByRole("group", { name: /原理图/ });
     const box = (await canvas.boundingBox()) as { x: number; y: number; width: number; height: number };
