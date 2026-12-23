@@ -176,8 +176,29 @@ fn numbered_paragraphs(text: &str, prefix: char) -> Paragraphs {
                 .or_insert_with(|| Some(hex_sha256(body.as_bytes())));
         }
     };
+    // Inside a fenced code block (``` or ~~~) nothing is a number or a heading: a `# comment` in
+    // a code sample must not end the requirement it belongs to.
+    let mut fence: Option<(u8, usize)> = None;
     for line in text.lines() {
         let trimmed = line.trim_start();
+        if let Some((ch, len)) = fence {
+            if fence_marker(trimmed).is_some_and(|(c, l)| c == ch && l >= len)
+                && trimmed.trim_start_matches(char::from(ch)).trim().is_empty()
+            {
+                fence = None;
+            }
+            if let Some((_, body, _)) = current.as_mut() {
+                body.push_str(&squash(line));
+            }
+            continue;
+        }
+        if let Some(open) = fence_marker(trimmed) {
+            fence = Some(open);
+            if let Some((_, body, _)) = current.as_mut() {
+                body.push_str(&squash(line));
+            }
+            continue;
+        }
         if let Some((number, rest)) = numbered_line(trimmed, prefix) {
             close(&mut current);
             current = Some((number, squash(rest), heading_level(trimmed)));
@@ -192,6 +213,16 @@ fn numbered_paragraphs(text: &str, prefix: char) -> Paragraphs {
     }
     close(&mut current);
     out
+}
+
+/// A code fence opener or closer: three or more backticks or tildes → (char, run length).
+fn fence_marker(line: &str) -> Option<(u8, usize)> {
+    let ch = *line.as_bytes().first()?;
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let len = line.bytes().take_while(|b| *b == ch).count();
+    (len >= 3).then_some((ch, len))
 }
 
 /// `[R-3] …`, `- [R-3] …`, `## [R-3] …` or `2. [R-3] …` → ("R-3", text after the marker and number).
@@ -345,7 +376,11 @@ pub fn check_objects(
             let paragraphs = match paragraphs {
                 Ok(Some(p)) => p,
                 Ok(None) => {
-                    check.stale_reasons.push(format!("{} removed", doc.file));
+                    // Once per document, however many of its numbers the evidence cites.
+                    let reason = format!("{} removed", doc.file);
+                    if !check.stale_reasons.contains(&reason) {
+                        check.stale_reasons.push(reason);
+                    }
                     continue;
                 }
                 Err(err) => {
@@ -518,6 +553,22 @@ mod tests {
             fp(heading, "R-2"),
             fp(&heading.replace("无关", "有关"), "R-2")
         );
+    }
+
+    #[test]
+    fn a_hash_comment_in_a_code_block_does_not_end_a_requirement() {
+        let doc = "- [R-3] 上电时序：\n\n  ```sh\n  # 先上 3V3\n  enable 3v3\n  ```\n\n  延时 10 ms。\n\n- [R-4] 双层板。\n";
+        // Text after the code block still belongs to R-3 …
+        assert_ne!(fp(doc, "R-3"), fp(&doc.replace("10 ms", "20 ms"), "R-3"));
+        // … and so does the code itself.
+        assert_ne!(
+            fp(doc, "R-3"),
+            fp(&doc.replace("enable 3v3", "enable 5v"), "R-3")
+        );
+        assert_eq!(fp(doc, "R-4"), fp(&doc.replace("10 ms", "20 ms"), "R-4"));
+        // A number inside a code block is not a paragraph.
+        let sample = "```\n[R-9] 示例\n```\n";
+        assert!(numbered_paragraphs(sample, 'R').is_empty());
     }
 
     #[test]

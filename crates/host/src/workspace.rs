@@ -295,6 +295,10 @@ pub struct RecheckItem {
     pub evidence_ids: Vec<u64>,
     pub subjects: Vec<String>,
     pub reasons: Vec<String>,
+    /// What the check rests on (`dependsOn` of its evidence), so the rerun knows what to look at:
+    /// which requirement, which prototype and test point …
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2431,6 +2435,7 @@ fn recheck_plan(views: &[EvidenceView]) -> RecheckPlan {
                 evidence_ids: Vec::new(),
                 subjects: Vec::new(),
                 reasons: Vec::new(),
+                objects: Vec::new(),
             });
         item.evidence_ids.push(r.id);
         if !item.subjects.contains(&r.subject) {
@@ -2439,6 +2444,11 @@ fn recheck_plan(views: &[EvidenceView]) -> RecheckPlan {
         for reason in &view.stale_reasons {
             if !item.reasons.contains(reason) {
                 item.reasons.push(reason.clone());
+            }
+        }
+        for key in &r.depends_on {
+            if !item.objects.contains(key) {
+                item.objects.push(key.clone());
             }
         }
     }
@@ -3150,6 +3160,11 @@ mod tests {
         assert_eq!(plan.items.len(), 2);
         assert_eq!(plan.items[0].evidence_ids, [1, 4]);
         assert_eq!(plan.items[0].subjects, ["ldo thermal", "ldo margin"]);
+        assert_eq!(plan.items[0].objects, ["req:R-3", "req:R-4"]);
+        assert!(
+            plan.items[1].objects.is_empty(),
+            "file-bound evidence names no objects"
+        );
         Ok(())
     }
 
@@ -3212,8 +3227,24 @@ mod tests {
             view(&ws.list_evidence()?, "ldo choice").stale_reasons,
             ["decision [D-1] removed from decisions.md"]
         );
-        rewrite(dir.path(), "decisions.md", "")?;
+        ws.record_evidence(depends(
+            "two decisions",
+            &[],
+            &["decision:D-1", "decision:D-2"],
+        ))
+        .unwrap_err();
+        rewrite(dir.path(), "decisions.md", "- [D-1] a\n- [D-2] b\n")?;
+        ws.record_evidence(depends(
+            "two decisions",
+            &[],
+            &["decision:D-1", "decision:D-2"],
+        ))?;
         fs::remove_file(dir.path().join("decisions.md"))?;
+        assert_eq!(
+            view(&ws.list_evidence()?, "two decisions").stale_reasons,
+            ["decisions.md removed"],
+            "reported once, not once per number"
+        );
         assert_eq!(
             view(&ws.list_evidence()?, "ldo choice").stale_reasons,
             ["decisions.md removed"]
