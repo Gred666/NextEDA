@@ -2,6 +2,7 @@
 //! fingerprints, handover baton, scoped workcopy transactions, readonly app-cache sessions,
 //! and 6-grade provenance evidence store.
 
+use crate::evidence_deps;
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::{EvidenceSource, canonical_sha256, hex_sha256};
 use serde::{Deserialize, Serialize};
@@ -242,6 +243,9 @@ pub struct EvidenceInput {
     pub reference: String,
     #[serde(default)]
     pub files: Vec<String>,
+    /// Objects the conclusion rests on (`req:R-3`, `part:R5`, …); see `evidence_deps`.
+    #[serde(default)]
+    pub depends_on: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,6 +259,12 @@ pub struct EvidenceRecord {
     pub bound_files: BTreeMap<String, String>,
     pub project_digest: String,
     pub approval_epoch: u64,
+    /// The `dependsOn` keys as given; absent in records written before #357.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    /// What the host-resolved objects looked like when recorded.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bound_objects: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,6 +274,39 @@ pub struct EvidenceView {
     pub record: EvidenceRecord,
     pub stale: bool,
     pub stale_reasons: Vec<String>,
+    /// Why this evidence was judged by whole files although it names objects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
+    /// Bound files that changed while every object the evidence rests on stayed the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files_changed_objects_unchanged: Vec<String>,
+    /// A test-point reading taken on a prototype of an earlier design: still valid for that
+    /// prototype, but it does not show that the current design behaves the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_earlier_design: bool,
+}
+
+/// One check to run again after a design change, with every stale conclusion it would refresh.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecheckItem {
+    pub source: EvidenceSource,
+    pub reference: String,
+    pub evidence_ids: Vec<u64>,
+    pub subjects: Vec<String>,
+    pub reasons: Vec<String>,
+    /// What the check rests on (`dependsOn` of its evidence), so the rerun knows what to look at:
+    /// which requirement, which prototype and test point …
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecheckPlan {
+    pub evidence_count: usize,
+    pub stale_count: usize,
+    pub items: Vec<RecheckItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -397,6 +440,8 @@ impl ReadonlyWorkspace {
         self.ensure_cache_dir()?;
         let current_fp = self.fingerprints()?;
         let bound_files = bind_evidence_files(input.files, &current_fp)?;
+        let depends_on = evidence_deps::normalize_depends_on(&input.depends_on)?;
+        let bound_objects = evidence_deps::bind_objects(&self.root, &depends_on, &current_fp)?;
         let project_digest = canonical_sha256(&current_fp)?;
 
         // Several readonly hosts may share this cache; ids and seqs come from read-then-append.
@@ -423,6 +468,8 @@ impl ReadonlyWorkspace {
             bound_files,
             project_digest,
             approval_epoch: 0,
+            depends_on,
+            bound_objects,
         };
         let mut evidence_file = OpenOptions::new()
             .create(true)
@@ -448,7 +495,11 @@ impl ReadonlyWorkspace {
         &self,
         current_fp: &BTreeMap<String, String>,
     ) -> Result<Vec<EvidenceView>> {
-        evaluate_evidence_staleness(&self.cache_dir.join("evidence.jsonl"), current_fp)
+        evaluate_evidence_staleness(
+            &self.cache_dir.join("evidence.jsonl"),
+            &self.root,
+            current_fp,
+        )
     }
 
     pub fn read_audit_log(&self) -> Result<Vec<AuditRecord>> {
@@ -1261,6 +1312,8 @@ impl ManagedWorkspace {
 
         let current_fp = self.fingerprints()?;
         let bound_files = bind_evidence_files(input.files, &current_fp)?;
+        let depends_on = evidence_deps::normalize_depends_on(&input.depends_on)?;
+        let bound_objects = evidence_deps::bind_objects(&self.root, &depends_on, &current_fp)?;
         let project_digest = canonical_sha256(&current_fp)?;
         let record = EvidenceRecord {
             id: self.next_evidence_id,
@@ -1271,6 +1324,8 @@ impl ManagedWorkspace {
             bound_files,
             project_digest,
             approval_epoch: self.state.approval_epoch,
+            depends_on,
+            bound_objects,
         };
         append_jsonl(&mut self.evidence_log, &record)?;
         self.next_evidence_id += 1;
@@ -1293,7 +1348,11 @@ impl ManagedWorkspace {
         &self,
         current_fp: &BTreeMap<String, String>,
     ) -> Result<Vec<EvidenceView>> {
-        evaluate_evidence_staleness(&self.runtime_dir.join("evidence.jsonl"), current_fp)
+        evaluate_evidence_staleness(
+            &self.runtime_dir.join("evidence.jsonl"),
+            &self.root,
+            current_fp,
+        )
     }
 
     fn load_workcopy(&self, run_id: &str) -> Result<(PathBuf, WorkcopyMeta)> {
@@ -1482,6 +1541,11 @@ impl WorkspaceSession {
             Self::Readonly(ws) => ws.list_evidence(),
             Self::Managed(ws) => ws.list_evidence(),
         }
+    }
+
+    /// The checks to run again: stale evidence grouped by the source and reference it came from.
+    pub fn recheck_plan(&mut self) -> Result<RecheckPlan> {
+        Ok(recheck_plan(&self.list_evidence()?))
     }
 
     pub(crate) fn is_readonly(&self) -> bool {
@@ -2269,6 +2333,7 @@ fn bind_evidence_files(
 
 fn evaluate_evidence_staleness(
     evidence_path: &Path,
+    root: &Path,
     current_fp: &BTreeMap<String, String>,
 ) -> Result<Vec<EvidenceView>> {
     let records: Vec<EvidenceRecord> = read_jsonl(evidence_path)?;
@@ -2278,30 +2343,120 @@ fn evaluate_evidence_staleness(
     let current_digest = canonical_sha256(current_fp)?;
     let mut views = Vec::with_capacity(records.len());
     for record in records {
-        let mut reasons = Vec::new();
+        let mut file_reasons = Vec::new();
+        let mut removed = Vec::new();
         if record.bound_files.is_empty() {
             if record.project_digest != current_digest {
-                reasons.push("project fingerprints changed since recording".to_owned());
+                file_reasons.push("project fingerprints changed since recording".to_owned());
             }
         } else {
             for (path, old_hash) in &record.bound_files {
                 match current_fp.get(path) {
-                    None => reasons.push(format!("bound file removed: {path}")),
+                    None => {
+                        file_reasons.push(format!("bound file removed: {path}"));
+                        removed.push(path.clone());
+                    }
                     Some(now) if now != old_hash => {
-                        reasons.push(format!("bound file modified: {path}"));
+                        file_reasons.push(format!("bound file modified: {path}"));
                     }
                     Some(_) => {}
                 }
             }
         }
-        let stale = !reasons.is_empty();
-        views.push(EvidenceView {
+        let mut view = EvidenceView {
+            stale: false,
+            stale_reasons: Vec::new(),
+            fallback_reason: None,
+            files_changed_objects_unchanged: Vec::new(),
+            from_earlier_design: false,
             record,
-            stale,
-            stale_reasons: reasons,
-        });
+        };
+        if view.record.depends_on.is_empty() {
+            // Records without objects, including every record written before #357: as before.
+            view.stale_reasons = file_reasons;
+        } else {
+            let check = evidence_deps::check_objects(
+                root,
+                &view.record.depends_on,
+                &view.record.bound_objects,
+                current_fp,
+            );
+            let mut fallback = check.fallback;
+            fallback.extend(removed.iter().map(|p| format!("bound file removed: {p}")));
+            view.stale_reasons = check.stale_reasons;
+            if fallback.is_empty() {
+                // A changed bound file is excused only when objects living in it were compared;
+                // a change in any other bound file still expires the evidence.
+                let vouched = evidence_deps::files_vouched_for(
+                    &view.record.depends_on,
+                    &view.record.bound_files,
+                );
+                for (path, hash) in &view.record.bound_files {
+                    if current_fp.get(path).is_some_and(|now| now != hash) {
+                        if vouched.contains(path) {
+                            view.files_changed_objects_unchanged.push(path.clone());
+                        } else {
+                            view.stale_reasons
+                                .push(format!("bound file modified: {path}"));
+                        }
+                    }
+                }
+            } else {
+                // Some object could not be compared: never miss a change, judge by whole files.
+                view.fallback_reason = Some(fallback.join("; "));
+                for reason in file_reasons {
+                    if !view.stale_reasons.contains(&reason) {
+                        view.stale_reasons.push(reason);
+                    }
+                }
+            }
+            view.from_earlier_design =
+                check.names_unit && view.record.project_digest != current_digest;
+        }
+        view.stale = !view.stale_reasons.is_empty();
+        views.push(view);
     }
     Ok(views)
+}
+
+fn recheck_plan(views: &[EvidenceView]) -> RecheckPlan {
+    let mut groups: BTreeMap<(String, String), RecheckItem> = BTreeMap::new();
+    for view in views.iter().filter(|v| v.stale) {
+        let r = &view.record;
+        let source = serde_json::to_value(r.source)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let item = groups
+            .entry((source, r.reference.clone()))
+            .or_insert_with(|| RecheckItem {
+                source: r.source,
+                reference: r.reference.clone(),
+                evidence_ids: Vec::new(),
+                subjects: Vec::new(),
+                reasons: Vec::new(),
+                objects: Vec::new(),
+            });
+        item.evidence_ids.push(r.id);
+        if !item.subjects.contains(&r.subject) {
+            item.subjects.push(r.subject.clone());
+        }
+        for reason in &view.stale_reasons {
+            if !item.reasons.contains(reason) {
+                item.reasons.push(reason.clone());
+            }
+        }
+        for key in &r.depends_on {
+            if !item.objects.contains(key) {
+                item.objects.push(key.clone());
+            }
+        }
+    }
+    RecheckPlan {
+        evidence_count: views.len(),
+        stale_count: views.iter().filter(|v| v.stale).count(),
+        items: groups.into_values().collect(),
+    }
 }
 
 fn validate_run_id(run_id: &str) -> Result<()> {
@@ -2680,6 +2835,7 @@ mod tests {
             source: EvidenceSource::Tool,
             reference: format!("ref-{n}"),
             files: vec!["project.md".into()],
+            depends_on: Vec::new(),
         }
     }
 
@@ -2911,6 +3067,498 @@ mod tests {
             let mut ro = ReadonlyWorkspace::open_with_cache_dir(dir.path(), &cache_dir)?;
             assert!(ro.record_evidence(evidence(2)).is_err(), "readonly {file}");
         }
+        Ok(())
+    }
+
+    // ---- #357: object-level dependencies ----
+
+    const REQS: &str = "# 小板\n\n## 需求\n\n- [R-1] 主控用 ESP32-C3 模组。\n- [R-2] 传感器 SHT40，测量 -20～60 °C。\n- [R-3] USB-C 5V 供电，最大电流 500 mA。\n- [R-4] 3.3V 由 AMS1117-3.3 线性稳压。\n\n## 备注\n\n外壳由客户自备。\n";
+
+    fn depends(subject: &str, files: &[&str], keys: &[&str]) -> EvidenceInput {
+        EvidenceInput {
+            subject: subject.into(),
+            verdict: "pass".into(),
+            source: EvidenceSource::Tool,
+            reference: format!("check {subject}"),
+            files: files.iter().map(|f| (*f).to_owned()).collect(),
+            depends_on: keys.iter().map(|k| (*k).to_owned()).collect(),
+        }
+    }
+
+    fn view<'a>(views: &'a [EvidenceView], subject: &str) -> &'a EvidenceView {
+        views
+            .iter()
+            .find(|v| v.record.subject == subject)
+            .expect(subject)
+    }
+
+    /// Rewrite a file so the fingerprint index cannot mistake it for unchanged.
+    fn rewrite(root: &Path, file: &str, text: &str) -> Result<()> {
+        fs::write(root.join(file), text)?;
+        let later = SystemTime::now() + std::time::Duration::from_secs(5);
+        File::options()
+            .write(true)
+            .open(root.join(file))?
+            .set_modified(later)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_changed_requirement_expires_only_the_evidence_that_cites_it() -> Result<()> {
+        let dir = tempdir()?;
+        fs::write(dir.path().join("project.md"), REQS)?;
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+        let rec = ws.record_evidence(depends("ldo thermal", &[], &["req:R-3", "req:R-4"]))?;
+        assert_eq!(rec.depends_on, ["req:R-3", "req:R-4"]);
+        assert_eq!(rec.bound_objects["req:*"], "R-1,R-2,R-3,R-4");
+        ws.record_evidence(depends("sensor range", &[], &["req:R-2"]))?;
+        ws.record_evidence(depends("old style", &["project.md"], &[]))?;
+
+        // Notes and layout change: nothing that cites a number expires; file-bound evidence does.
+        let relaid = REQS
+            .replace("外壳由客户自备", "外壳由我们出")
+            .replace("- [R-2] 传感器 SHT40，测量", "[R-2] 传感器\nSHT40，测量");
+        rewrite(dir.path(), "project.md", &relaid)?;
+        let views = ws.list_evidence()?;
+        assert!(!view(&views, "ldo thermal").stale, "{views:?}");
+        assert!(!view(&views, "sensor range").stale, "{views:?}");
+        assert_eq!(
+            view(&views, "old style").stale_reasons,
+            ["bound file modified: project.md"]
+        );
+
+        // Change R-3: only the LDO conclusion expires.
+        rewrite(
+            dir.path(),
+            "project.md",
+            &relaid.replace("500 mA", "800 mA"),
+        )?;
+        let views = ws.list_evidence()?;
+        let ldo = view(&views, "ldo thermal");
+        assert!(ldo.stale);
+        assert_eq!(
+            ldo.stale_reasons,
+            ["requirement [R-3] changed in project.md"]
+        );
+        assert_eq!(ldo.fallback_reason, None);
+        assert!(!view(&views, "sensor range").stale);
+
+        let plan = recheck_plan(&views);
+        assert_eq!(plan.evidence_count, 3);
+        assert_eq!(plan.stale_count, 2);
+        let refs: Vec<&str> = plan.items.iter().map(|i| i.reference.as_str()).collect();
+        assert_eq!(refs, ["check ldo thermal", "check old style"]);
+        assert_eq!(plan.items[0].evidence_ids, [1]);
+
+        // A second conclusion from the same check folds into the same item.
+        let mut again = depends("ldo margin", &[], &["req:R-3"]);
+        again.reference = "check ldo thermal".into();
+        ws.record_evidence(again)?;
+        rewrite(dir.path(), "project.md", &relaid.replace("500 mA", "1 A"))?;
+        let plan = recheck_plan(&ws.list_evidence()?);
+        assert_eq!(plan.stale_count, 3);
+        assert_eq!(plan.items.len(), 2);
+        assert_eq!(plan.items[0].evidence_ids, [1, 4]);
+        assert_eq!(plan.items[0].subjects, ["ldo thermal", "ldo margin"]);
+        assert_eq!(plan.items[0].objects, ["req:R-3", "req:R-4"]);
+        assert!(
+            plan.items[1].objects.is_empty(),
+            "file-bound evidence names no objects"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_bound_file_no_named_object_lives_in_still_expires_the_evidence() -> Result<()> {
+        // Objects only vouch for the files they live in. A thermal check that names [R-3] and also
+        // binds the board file rests on the board too; until a plugin fingerprints circuit
+        // objects, a change there must still expire it (宁可多标，不可漏标).
+        let dir = tempdir()?;
+        fs::write(dir.path().join("project.md"), REQS)?;
+        fs::write(dir.path().join("board.txt"), "copper 200 mm2\n")?;
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+        ws.record_evidence(depends(
+            "ldo thermal",
+            &["board.txt", "project.md"],
+            &["req:R-3"],
+        ))?;
+        rewrite(
+            dir.path(),
+            "project.md",
+            &REQS.replace("外壳由客户自备", "外壳另议"),
+        )?;
+        let views = ws.list_evidence()?;
+        let ldo = view(&views, "ldo thermal");
+        assert!(!ldo.stale, "{views:?}");
+        assert_eq!(ldo.files_changed_objects_unchanged, ["project.md"]);
+
+        rewrite(dir.path(), "board.txt", "copper 50 mm2\n")?;
+        let views = ws.list_evidence()?;
+        let ldo = view(&views, "ldo thermal");
+        assert!(ldo.stale, "{views:?}");
+        assert_eq!(ldo.stale_reasons, ["bound file modified: board.txt"]);
+        assert_eq!(ldo.files_changed_objects_unchanged, ["project.md"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_requirement_expires_everything_that_rests_on_requirements() -> Result<()> {
+        let dir = tempdir()?;
+        fs::write(dir.path().join("project.md"), REQS)?;
+        fs::write(
+            dir.path().join("decisions.md"),
+            "- [D-1] 用线性稳压，不用 Buck。\n",
+        )?;
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+        ws.record_evidence(depends("sensor range", &[], &["req:R-2"]))?;
+        ws.record_evidence(depends("ldo choice", &[], &["decision:D-1"]))?;
+        let more = REQS.replace("- [R-4]", "- [R-5] 加一节 18650 电池。\n- [R-4]");
+        rewrite(dir.path(), "project.md", &more)?;
+        let views = ws.list_evidence()?;
+        assert_eq!(
+            view(&views, "sensor range").stale_reasons,
+            ["new requirement added to project.md: R-5"]
+        );
+        // Decisions are numbered on their own.
+        assert!(!view(&views, "ldo choice").stale);
+        // Removing a number expires what cites it.
+        rewrite(dir.path(), "decisions.md", "外壳另议。\n")?;
+        assert_eq!(
+            view(&ws.list_evidence()?, "ldo choice").stale_reasons,
+            ["decision [D-1] removed from decisions.md"]
+        );
+        ws.record_evidence(depends(
+            "two decisions",
+            &[],
+            &["decision:D-1", "decision:D-2"],
+        ))
+        .unwrap_err();
+        rewrite(dir.path(), "decisions.md", "- [D-1] a\n- [D-2] b\n")?;
+        ws.record_evidence(depends(
+            "two decisions",
+            &[],
+            &["decision:D-1", "decision:D-2"],
+        ))?;
+        fs::remove_file(dir.path().join("decisions.md"))?;
+        assert_eq!(
+            view(&ws.list_evidence()?, "two decisions").stale_reasons,
+            ["decisions.md removed"],
+            "reported once, not once per number"
+        );
+        assert_eq!(
+            view(&ws.list_evidence()?, "ldo choice").stale_reasons,
+            ["decisions.md removed"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn objects_the_host_cannot_find_are_refused_when_recorded() -> Result<()> {
+        let dir = tempdir()?;
+        fs::write(dir.path().join("project.md"), REQS)?;
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+        for (keys, expected) in [
+            (&["req:R-9"][..], "no paragraph starting with [R-9]"),
+            (&["decision:D-1"][..], "decisions.md does not exist"),
+            (&["req:3"][..], "looks like R-3"),
+            (&["colour:red"][..], "unknown kind"),
+            (
+                &[&*format!("datasheet:{}", "0".repeat(64))][..],
+                "no project file has this SHA-256",
+            ),
+        ] {
+            let err = ws.record_evidence(depends("x", &[], keys)).unwrap_err();
+            assert!(format!("{err:#}").contains(expected), "{keys:?}: {err:#}");
+        }
+        fs::write(dir.path().join("decisions.md"), "- [D-1] a\n- [D-1] b\n")?;
+        let err = ws
+            .record_evidence(depends("x", &[], &["decision:D-1"]))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("more than once"), "{err:#}");
+        // Nothing was written by the refused calls.
+        assert!(ws.list_evidence()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn circuit_objects_fall_back_to_whole_files_until_a_plugin_fingerprints_them() -> Result<()> {
+        let dir = tempdir()?;
+        fs::create_dir_all(dir.path().join("pcb"))?;
+        fs::write(dir.path().join("project.md"), REQS)?;
+        fs::write(dir.path().join("pcb/PCB1.epcb2"), "board v1")?;
+        fs::write(dir.path().join("pcb/notes.txt"), "n1")?;
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+        ws.record_evidence(depends(
+            "r5 power",
+            &["pcb/PCB1.epcb2"],
+            &["part:R5", "req:R-3"],
+        ))?;
+        ws.record_evidence(depends("no files", &[], &["net:3V3"]))?;
+        let views = ws.list_evidence()?;
+        let r5 = view(&views, "r5 power");
+        assert!(!r5.stale);
+        assert_eq!(
+            r5.fallback_reason.as_deref(),
+            Some("part:R5: no plugin provides fingerprints for part objects yet")
+        );
+
+        // An unrelated file: the evidence bound to the board stays; the unbound one is judged by
+        // the whole project, as before.
+        rewrite(dir.path(), "pcb/notes.txt", "n2")?;
+        let views = ws.list_evidence()?;
+        assert!(!view(&views, "r5 power").stale);
+        assert_eq!(
+            view(&views, "no files").stale_reasons,
+            ["project fingerprints changed since recording"]
+        );
+
+        rewrite(dir.path(), "pcb/PCB1.epcb2", "board v2")?;
+        let views = ws.list_evidence()?;
+        assert_eq!(
+            view(&views, "r5 power").stale_reasons,
+            ["bound file modified: pcb/PCB1.epcb2"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_changed_file_whose_objects_held_is_reported_but_not_stale() -> Result<()> {
+        let dir = tempdir()?;
+        fs::write(dir.path().join("project.md"), REQS)?;
+        fs::write(dir.path().join("sheet.pdf"), "%PDF-1.7 v1")?;
+        let sheet = hex_sha256(b"%PDF-1.7 v1");
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+        assert_eq!(
+            ws.fingerprints()?["sheet.pdf"],
+            sheet,
+            "a fingerprint is the file's SHA-256"
+        );
+        let key = format!("datasheet:{sheet}");
+        ws.record_evidence(depends("thermal", &["project.md"], &["req:R-3", &key]))?;
+
+        rewrite(
+            dir.path(),
+            "project.md",
+            &REQS.replace("外壳由客户自备", "外壳另议"),
+        )?;
+        let views = ws.list_evidence()?;
+        let v = view(&views, "thermal");
+        assert!(!v.stale, "{v:?}");
+        assert_eq!(v.files_changed_objects_unchanged, ["project.md"]);
+
+        // A new datasheet version is a different file: the old one is gone.
+        rewrite(dir.path(), "sheet.pdf", "%PDF-1.7 v2")?;
+        let views = ws.list_evidence()?;
+        assert_eq!(
+            view(&views, "thermal").stale_reasons,
+            [format!(
+                "datasheet {} is no longer in the project",
+                &sheet[..12]
+            )]
+        );
+
+        // A bound file removed: objects alone cannot vouch for it any more.
+        fs::remove_file(dir.path().join("project.md"))?;
+        let views = ws.list_evidence()?;
+        let v = view(&views, "thermal");
+        assert!(
+            v.fallback_reason
+                .as_deref()
+                .unwrap()
+                .contains("bound file removed: project.md")
+        );
+        assert!(
+            v.stale_reasons
+                .contains(&"bound file removed: project.md".to_owned())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_test_point_reading_survives_a_design_change_but_says_so() -> Result<()> {
+        let dir = tempdir()?;
+        fs::create_dir_all(dir.path().join("pcb"))?;
+        fs::write(dir.path().join("project.md"), REQS)?;
+        fs::write(dir.path().join("pcb/PCB1.epcb2"), "board v1")?;
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+        let mut input = depends("3v3 rail", &["pcb/PCB1.epcb2"], &["unit:P1:TP3"]);
+        input.source = EvidenceSource::Measurement;
+        ws.record_evidence(input)?;
+        assert!(!ws.list_evidence()?[0].from_earlier_design);
+        rewrite(dir.path(), "pcb/PCB1.epcb2", "board v2")?;
+        let views = ws.list_evidence()?;
+        assert!(!views[0].stale, "{views:?}");
+        assert!(views[0].from_earlier_design);
+        assert_eq!(views[0].files_changed_objects_unchanged, ["pcb/PCB1.epcb2"]);
+        Ok(())
+    }
+
+    #[test]
+    fn records_written_before_objects_existed_read_and_judge_as_before() -> Result<()> {
+        let dir = tempdir()?;
+        fs::write(dir.path().join("project.md"), REQS)?;
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+        let fp = ws.fingerprints()?;
+        let legacy = json!({
+            "id": 1, "subject": "legacy", "verdict": "pass", "source": "tool",
+            "reference": "v0", "boundFiles": { "project.md": fp["project.md"] },
+            "projectDigest": canonical_sha256(&fp)?, "approvalEpoch": 0
+        });
+        let path = ws.runtime_dir.join("evidence.jsonl");
+        fs::write(&path, format!("{legacy}\n"))?;
+        let views = ws.list_evidence()?;
+        assert!(!views[0].stale);
+        // Serialised as before: none of the new fields appear.
+        let out = serde_json::to_value(&views[0])?;
+        for key in [
+            "dependsOn",
+            "boundObjects",
+            "fallbackReason",
+            "filesChangedObjectsUnchanged",
+            "fromEarlierDesign",
+        ] {
+            assert!(out.get(key).is_none(), "{key} in {out}");
+        }
+        rewrite(dir.path(), "project.md", &REQS.replace("500 mA", "800 mA"))?;
+        assert_eq!(
+            ws.list_evidence()?[0].stale_reasons,
+            ["bound file modified: project.md"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn readonly_sessions_resolve_objects_too() -> Result<()> {
+        let dir = tempdir()?;
+        let cache = tempdir()?;
+        fs::write(dir.path().join("project.md"), REQS)?;
+        let mut ws = ReadonlyWorkspace::open_with_cache_dir(dir.path(), cache.path().join("ro"))?;
+        ws.record_evidence(depends("sensor", &[], &["req:R-2"]))?;
+        ws.record_evidence(depends("ldo", &[], &["req:R-3"]))?;
+        rewrite(dir.path(), "project.md", &REQS.replace("500 mA", "800 mA"))?;
+        let views = ws.list_evidence()?;
+        assert!(!view(&views, "sensor").stale);
+        assert!(view(&views, "ldo").stale);
+        assert!(!dir.path().join(".nexteda").exists());
+        Ok(())
+    }
+
+    /// The comparison behind the numbering convention (#357), run on the real host: twelve
+    /// plausible edits of a requirement list, seven conclusions, each marked in advance with the
+    /// edits that truly affect it. Numbered paragraphs against binding the whole `project.md`.
+    #[test]
+    fn numbered_requirements_against_whole_file_binding() -> Result<()> {
+        const BASE: &str = "# 温湿度小板\n\n## 需求\n\n- [R-1] 主控用 ESP32-C3 模组，Wi-Fi 上报温湿度。\n- [R-2] 传感器用 SHT40，测量范围 -20～60 °C。\n- [R-3] USB-C 5V 供电，最大电流 500 mA。\n- [R-4] 3.3V 由 AMS1117-3.3 线性稳压。\n- [R-5] 双层板，板框不大于 40 mm × 30 mm。\n- [R-6] 适合嘉立创打样贴片，器件尽量用基础库。\n- [R-7] 留 USB 下载口，不另加 USB 转串口芯片。\n\n## 备注\n\n外壳由客户自备。\n";
+        const EVIDENCE: [(&str, &str); 7] = [
+            ("ldo-thermal", "R-3"),
+            ("ldo-choice", "R-4"),
+            ("sensor-range", "R-2"),
+            ("board-size", "R-5"),
+            ("bom-basic", "R-6"),
+            ("usb-download", "R-7"),
+            ("mcu-module", "R-1"),
+        ];
+        type Edit = fn(&str) -> String;
+        let scenarios: [(&str, Edit, &[&str]); 12] = [
+            (
+                "供电电流 500→800 mA",
+                |t| t.replace("500 mA", "800 mA"),
+                &["ldo-thermal"],
+            ),
+            (
+                "改板框",
+                |t| t.replace("40 mm × 30 mm", "35 mm × 25 mm"),
+                &["board-size"],
+            ),
+            (
+                "改传感器范围",
+                |t| t.replace("-20～60", "-40～85"),
+                &["sensor-range"],
+            ),
+            ("改备注", |t| t.replace("客户自备", "我们出 3D 打印件"), &[]),
+            (
+                "新增 R-8 电池供电",
+                |t| {
+                    t.replace(
+                        "- [R-7]",
+                        "- [R-8] 加一节 18650 电池，续航 8 小时。\n- [R-7]",
+                    )
+                },
+                &["ldo-thermal", "ldo-choice"],
+            ),
+            (
+                "R-5 挪到最前",
+                |t| {
+                    let line = "- [R-5] 双层板，板框不大于 40 mm × 30 mm。\n";
+                    t.replace(line, "")
+                        .replace("## 需求\n\n", &format!("## 需求\n\n{line}"))
+                },
+                &[],
+            ),
+            (
+                "列表改段落、换行",
+                |t| t.replace("- [R-4] 3.3V 由 AMS1117-3.3", "[R-4] 3.3V 由\nAMS1117-3.3"),
+                &[],
+            ),
+            (
+                "R-1 同义改写",
+                |t| t.replace("上报温湿度", "上报温度和湿度"),
+                &[],
+            ),
+            ("R-3 编号误写成 R3", |t| t.replace("[R-3]", "[R3]"), &[]),
+            (
+                "换 LDO 型号",
+                |t| t.replace("AMS1117-3.3 线性", "ME6211C33 线性"),
+                &["ldo-choice", "ldo-thermal"],
+            ),
+            (
+                "R-3 同一行加限制",
+                |t| t.replace("500 mA。", "500 mA，环境最高 60 °C。"),
+                &["ldo-thermal"],
+            ),
+            (
+                "删掉 R-7",
+                |t| t.replace("- [R-7] 留 USB 下载口，不另加 USB 转串口芯片。\n", ""),
+                &["usb-download"],
+            ),
+        ];
+        let (mut numbered, mut whole) = ((0, 0), (0, 0));
+        let mut table = String::new();
+        for (name, edit, truth) in scenarios {
+            let dir = tempdir()?;
+            fs::write(dir.path().join("project.md"), BASE)?;
+            let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+            for (subject, number) in EVIDENCE {
+                ws.record_evidence(depends(subject, &[], &[&format!("req:{number}")]))?;
+                ws.record_evidence(depends(&format!("{subject}/file"), &["project.md"], &[]))?;
+            }
+            let edited = edit(BASE);
+            assert_ne!(edited, BASE, "{name}");
+            rewrite(dir.path(), "project.md", &edited)?;
+            let views = ws.list_evidence()?;
+            let mut row = Vec::new();
+            for (suffix, total) in [("", &mut numbered), ("/file", &mut whole)] {
+                let (mut wrong, mut missed) = (0, 0);
+                for (subject, _) in EVIDENCE {
+                    let stale = view(&views, &format!("{subject}{suffix}")).stale;
+                    let affected = truth.contains(&subject);
+                    wrong += usize::from(stale && !affected);
+                    missed += usize::from(!stale && affected);
+                }
+                total.0 += wrong;
+                total.1 += missed;
+                row.push(format!("误 {wrong} / 漏 {missed}"));
+            }
+            table.push_str(&format!("| {name} | {} | {} |\n", row[0], row[1]));
+        }
+        println!("| 改动 | 编号段落 | 整份文件 |\n|---|---|---|\n{table}");
+        println!(
+            "合计：编号段落 误 {} / 漏 {}；整份文件 误 {} / 漏 {}",
+            numbered.0, numbered.1, whole.0, whole.1
+        );
+        // The only miss is a conclusion whose declared dependency was incomplete (the LDO's thermal
+        // margin also rests on R-4); whole-file binding misses nothing but expires 75 of 84.
+        assert_eq!((numbered, whole), ((8, 1), (75, 0)));
         Ok(())
     }
 }
