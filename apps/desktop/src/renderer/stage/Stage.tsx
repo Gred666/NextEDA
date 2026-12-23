@@ -1,5 +1,5 @@
 import { type KeyboardEvent, useState } from "react";
-import type { BoardEvidence, ChatBoard, CheckRun, PartQuery } from "../../shared/agent-protocol";
+import type { BoardEvidence, ChatBoard, CheckDetail, CheckRun, PartQuery } from "../../shared/agent-protocol";
 import type { ChatState, Figure } from "../chat/chat-state";
 import { Mark } from "../Mark";
 import { clock } from "../project/ProjectMenu";
@@ -27,6 +27,7 @@ export function Stage({
   figure,
   board,
   facts,
+  findings,
   experience,
   onLookup,
   offline,
@@ -36,6 +37,7 @@ export function Stage({
   figure: Figure | null;
   board: ChatBoard | null;
   facts: ChatState["facts"];
+  findings: ChatState["findings"];
   experience: ChatState["experience"];
   onLookup: (query: PartQuery) => void;
   offline: boolean;
@@ -58,7 +60,8 @@ export function Stage({
   }
   const evidence = board?.snapshot?.evidence ?? [];
   const runs = facts?.checks ?? [];
-  const worst = worstMark(evidence, runs);
+  const details = findings ?? [];
+  const worst = worstMark(evidence, runs, details);
   // 检查页左边还看得见图
   const beside = tab === "chk" && figure !== null;
   const at = TABS.findIndex(([key]) => key === tab);
@@ -156,11 +159,11 @@ export function Stage({
                 onLookup={onLookup}
               />
             )}
-            {tab === "chk" && <Checks evidence={evidence} runs={runs} />}
+            {tab === "chk" && <Checks evidence={evidence} runs={runs} details={details} />}
           </div>
         )}
       </div>
-      <Foot board={board} runs={runs} />
+      <Foot board={board} runs={runs} details={details} />
     </section>
   );
 }
@@ -242,13 +245,22 @@ function Schematic({
   );
 }
 
-function Foot({ board, runs }: { board: ChatBoard | null; runs: CheckRun[] }) {
+function Foot({
+  board,
+  runs,
+  details,
+}: {
+  board: ChatBoard | null;
+  runs: CheckRun[];
+  details: CheckDetail[];
+}) {
+  const checked = new Set([...runs, ...details].map((r) => r.id)).size;
   const snapshot = board?.snapshot;
   const evidence = snapshot?.evidence ?? [];
   const stale = evidence.filter((e) => e.stale).length;
   const summary =
     [
-      runs.length > 0 && `跑过 ${runs.length} 项检查`,
+      checked > 0 && `跑过 ${checked} 项检查`,
       evidence.length > 0 && `${evidence.length} 条检查记录`,
       stale > 0 && `${stale} 条已失效`,
     ]

@@ -1,14 +1,23 @@
 import { useState } from "react";
-import type { BoardEvidence, CheckRun } from "../../shared/agent-protocol";
+import type { BoardEvidence, CheckDetail, CheckRun } from "../../shared/agent-protocol";
 import { evidenceMark, sourceLabel, staleReason, verdictLabel } from "../board/labels";
 import { Mark } from "../Mark";
 import { useSheetFocus } from "../sheet/focus";
 import { splitRefs } from "../sheet/refs";
+import { Findings } from "./Findings";
 import { checkRows } from "./rows";
 import styles from "./Stage.module.css";
 
 /** 检查页右边的清单：记下的结论（点一条，图上标出对应器件）和各项检查跑过没有 */
-export function Checks({ evidence, runs }: { evidence: BoardEvidence[]; runs: CheckRun[] }) {
+export function Checks({
+  evidence,
+  runs,
+  details = [],
+}: {
+  evidence: BoardEvidence[];
+  runs: CheckRun[];
+  details?: CheckDetail[];
+}) {
   const known = useSheetFocus((s) => s.refs);
   const drawn = useSheetFocus((s) => s.drawn);
   const focus = useSheetFocus((s) => s.focus);
@@ -76,16 +85,22 @@ export function Checks({ evidence, runs }: { evidence: BoardEvidence[]; runs: Ch
         </section>
       )}
       <section aria-labelledby="runs-title">
-        <h2 id="runs-title">这次打开项目后跑过的检查</h2>
+        <h2 id="runs-title">检查</h2>
         <ul>
-          {checkRows(runs).map((row) => (
-            <li key={row.id} className={styles.find}>
-              <Mark kind={row.mark} />
-              <span>
-                <span className={styles.subject}>{row.name}</span>
-                <span className={styles.meta}>{row.result}</span>
-                <span className={styles.meta}>{row.by}</span>
-              </span>
+          {checkRows(runs, details).map((row) => (
+            <li key={row.id}>
+              <div className={styles.find}>
+                <Mark kind={row.mark} />
+                <span>
+                  <span className={styles.subject}>{row.name}</span>
+                  <span className={styles.meta}>{row.result}</span>
+                  <span className={styles.meta}>
+                    {row.by}
+                    {row.detail?.copy && !row.detail.stale && " · 查的是还没写进工程的版本"}
+                  </span>
+                </span>
+              </div>
+              {row.detail && <Findings detail={row.detail} />}
             </li>
           ))}
         </ul>

@@ -2,6 +2,7 @@
 // 两个触发：宿主的 `notifications/resources/updated`（助手自己的写操作提交后立刻来），和低频核对
 // `workspace_status`——宿主没有文件监听，用户在 EDA 里手改、外部脚本改文件宿主不会推送，要靠核对发现（docs/桌面端.md「看板推送」）。
 import type { BoardEvidence, BoardPlugin, BoardSnapshot, BoardStatus } from "../shared/agent-protocol";
+import { isCheckRecord } from "./check-records";
 
 export const STATE_RESOURCE_URI = "nexteda://workspace/state";
 
@@ -30,6 +31,8 @@ export interface BoardOptions {
   /** 连续几次取不到才报错，免得一次偶发失败就吓人 */
   failuresBeforeError?: number;
   now?: () => number;
+  /** 每次取到证据清单时给一份完整的（含自动记的检查记录） */
+  onEvidence?: (evidence: BoardEvidence[]) => void;
 }
 
 const str = (v: unknown, fallback = ""): string => (typeof v === "string" ? v : fallback);
@@ -103,6 +106,7 @@ export class BoardFeed {
   private readonly maxEvidence: number;
   private readonly failuresBeforeError: number;
   private readonly now: () => number;
+  private readonly onEvidence: BoardOptions["onEvidence"];
   private timer: ReturnType<typeof setTimeout> | undefined;
   private active = false;
   private stopped = false;
@@ -126,6 +130,7 @@ export class BoardFeed {
     this.maxEvidence = options.maxEvidence ?? 100;
     this.failuresBeforeError = options.failuresBeforeError ?? 3;
     this.now = options.now ?? Date.now;
+    this.onEvidence = options.onEvidence;
   }
 
   /** 订阅宿主的状态资源（订阅失败不影响核对）、取第一份数据、开始低频核对 */
@@ -219,7 +224,10 @@ export class BoardFeed {
       const evidenceResult = await this.host.callTool("workspace_list_evidence", {});
       if (evidenceResult.isError) throw new Error(evidenceResult.text);
       if (!this.plugins?.length) this.plugins = await this.loadPlugins();
-      const evidence = parseEvidence(payload(evidenceResult)).slice(-this.maxEvidence);
+      const all = parseEvidence(payload(evidenceResult));
+      this.onEvidence?.(all);
+      // 自动记的检查记录由检查页按项展开，不再在结论清单里重复列
+      const evidence = all.filter((e) => !isCheckRecord(e)).slice(-this.maxEvidence);
       const message: BoardMessage = {
         snapshot: { at: this.now(), status: parseStatus(raw), evidence, plugins: this.plugins },
       };

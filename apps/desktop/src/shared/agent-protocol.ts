@@ -209,6 +209,34 @@ export interface ChatBoard {
 /** 产品里能自动跑的检查 */
 export type CheckId = "erc" | "drc" | "review" | "mfg" | "impedance" | "sim";
 
+export interface CheckFinding {
+  /** `fail` 没通过，`warn` 提醒 */
+  severity: "fail" | "warn";
+  title: string;
+  detail: string;
+  fix: string;
+  refs: string[];
+  nets: string[];
+  byModel: boolean;
+}
+
+/** 某项检查最近一次的逐条结果，从宿主记的证据和插件的结果文件读出来，重开项目后还在 */
+export interface CheckDetail {
+  id: CheckId;
+  at?: number;
+  /** 设计在这之后改过 */
+  stale: boolean;
+  /** 查的是还没写进工程的工作副本 */
+  copy: boolean;
+  verdict: string;
+  findings: CheckFinding[];
+  /** 没查到、没判定的，不能算通过 */
+  unchecked: string[];
+  byModel: boolean;
+  /** 明细读不到的原因（运行目录只留最近 20 次） */
+  missing?: string;
+}
+
 /** 某项检查这次打开项目后最近一次跑的结果（跑过的工具调用里读出来的） */
 export interface CheckRun {
   id: CheckId;
@@ -285,6 +313,7 @@ export type ServerMessage =
       /** 按嘉立创料号 */
       selections: Record<string, SelectionFact>;
     }
+  | { type: "findings"; checks: CheckDetail[] }
   /** `key` 是查询用的料号或型号 */
   | { type: "experience"; key: string; answer: ExperienceAnswer }
   /** 嘉立创专业版的检查结果；有变化就发 */

@@ -72,6 +72,7 @@ export function App() {
   const hasStage =
     chat.state.figure !== null ||
     chat.state.facts !== null ||
+    (chat.state.findings?.length ?? 0) > 0 ||
     (chat.state.board?.snapshot?.evidence.length ?? 0) > 0;
 
   // 还没聊过、也没有图：首页
@@ -159,6 +160,7 @@ export function App() {
               figure={chat.state.figure}
               board={chat.state.board}
               facts={chat.state.facts}
+              findings={chat.state.findings}
               experience={chat.state.experience}
               onLookup={chat.lookupPart}
               offline={chat.state.worker.phase !== "ready"}

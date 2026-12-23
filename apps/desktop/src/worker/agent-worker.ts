@@ -1,5 +1,6 @@
 // Agent Worker 入口：跑在 utilityProcess 里，承载 agent-runtime。崩了只死这一个进程，窗口和主进程不受影响。
 // 密钥只在这个进程的环境里（运行时按 $ANTHROPIC_API_KEY 等展开），从不发给渲染进程。
+import { statSync } from "node:fs";
 import {
   buildPackCatalog,
   type DecisionCardRequest,
@@ -20,6 +21,7 @@ import {
 } from "../shared/agent-protocol";
 import { AgentSession, secretRedactor, ToolOutcomeCursor, transcriptOf } from "./agent-session";
 import { BoardFeed, boardOptions } from "./board";
+import { CheckRecords } from "./check-records";
 import { DesignFacts } from "./design-facts";
 import { DiffCards, isDecisionDiff } from "./diff-card";
 import { authorizePlugin, EDA_PLUGIN_ID, EdaProbe } from "./eda-probe";
@@ -99,6 +101,7 @@ async function createSession(
   board: BoardFeed | undefined;
   eda: EdaProbe | undefined;
   facts: DesignFacts;
+  checks: CheckRecords | undefined;
   exportTo: (outputPath: string) => void;
 }> {
   const spec = parseModelSpec(config.model);
@@ -144,8 +147,19 @@ async function createSession(
     },
   );
   if (rawHost) diffCards.attach(rawHost);
+  // 检查工具返回后记一条证据，逐条结果从这些记录里读
+  const checks =
+    rawHost && config.projectDir
+      ? new CheckRecords(rawHost, {
+          projectDir: config.projectDir,
+          isFile: (file) => statSync(file, { throwIfNoEntry: false })?.isFile() === true,
+          publish: (list) => send({ type: "findings", checks: list }),
+          recorded: () => board?.notifyUpdated(),
+          failed: (_id, reason) => console.error("检查结果没记下来", reason),
+        })
+      : undefined;
   // 改图结果和转正调用经这一层被记下来；看板等别的用途仍用原来的连接
-  const host = rawHost ? facts.wrap(diffCards.wrap(rawHost)) : undefined;
+  const host = rawHost ? facts.wrap(diffCards.wrap(checks ? checks.wrap(rawHost) : rawHost)) : undefined;
   // 项目要连宿主却没连上：宿主管的球权和写保护都没了，退回只读，不放开本机命令
   if (config.host && config.projectDir && !host) policy.setUntrustedReadonly(true);
   // 宿主里装了技能包：把目录放进系统提示词的静态前缀，主程按目录用 pack_read 现读正文（#254）。
@@ -208,7 +222,10 @@ async function createSession(
   );
   // 看板：宿主连上了才有数据；不等第一份取完，免得拖慢就绪
   if (rawHost) {
-    board = new BoardFeed(rawHost, (m) => send({ type: "board", ...m }), boardOptions(config));
+    board = new BoardFeed(rawHost, (m) => send({ type: "board", ...m }), {
+      ...boardOptions(config),
+      onEvidence: (evidence) => void checks?.update(evidence),
+    });
     void board.start();
   }
   // 嘉立创专业版有没有装、版本认不认识：宿主连上了才查；不等结果，免得拖慢就绪（探测最长要一分多钟）
@@ -219,7 +236,7 @@ async function createSession(
       return send({ type: "export", status: { state: "failed", path: outputPath, message: "没有连上项目" } });
     void exportBundle(host, outputPath, (status) => send({ type: "export", status }));
   };
-  return { session, hostStatus, board, eda, facts, exportTo };
+  return { session, hostStatus, board, eda, facts, checks, exportTo };
 }
 
 async function main(): Promise<void> {
@@ -229,7 +246,7 @@ async function main(): Promise<void> {
   const send = (message: ServerMessage) => {
     for (const port of ports) port.postMessage(message);
   };
-  const { session, hostStatus, board, eda, facts, exportTo } = await createSession(config, send);
+  const { session, hostStatus, board, eda, facts, checks, exportTo } = await createSession(config, send);
 
   parentPort.on("message", (event) => {
     const data = event.data as { type?: unknown; outputPath?: unknown } | null;
@@ -255,6 +272,8 @@ async function main(): Promise<void> {
     if (eda) port.postMessage({ type: "eda", status: eda.latest() });
     const known = facts.latest();
     if (known) port.postMessage(known);
+    const detailed = checks?.latest();
+    if (detailed) port.postMessage({ type: "findings", checks: detailed });
     board?.setActive(true);
   });
   report({ type: "ready", host: hostStatus });

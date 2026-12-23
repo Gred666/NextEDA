@@ -1,6 +1,7 @@
 // 对话栏的状态：一个纯函数 reducer，端口来的消息和用户操作都从这里过。不碰 DOM，好单测。
 import type {
   ChatBoard,
+  CheckDetail,
   CheckRun,
   DecisionRequest,
   DiffImage,
@@ -89,6 +90,8 @@ export interface ChatState {
     selections: Record<string, SelectionFact>;
     stale?: true;
   } | null;
+  /** 各项检查的逐条结果（重开项目后从宿主记的证据读回来） */
+  findings: CheckDetail[] | null;
   /** 物料页查过的经验库记录，按料号或型号 */
   experience: Record<string, ExperienceAnswer>;
   /** 授权插件没成功的原因；再点一次授权就清掉 */
@@ -120,6 +123,7 @@ export const initialChatState: ChatState = {
   noteSeq: 0,
   board: null,
   facts: null,
+  findings: null,
   experience: {},
   authorizeError: null,
   eda: null,
@@ -146,7 +150,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "authorize":
       return { ...state, authorizeError: null };
     case "forget-stage":
-      return { ...state, board: null, facts: null, experience: {}, figure: null };
+      return { ...state, board: null, facts: null, findings: null, experience: {}, figure: null };
     case "cancel":
       return state.activeTurnId ? { ...state, cancelling: true } : state;
     case "decide": {
@@ -186,6 +190,7 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
       worker,
       board: keep ? state.board : null,
       facts: keep ? state.facts : null,
+      findings: keep ? state.findings : null,
       eda: null,
       figure: keep ? state.figure : null,
       authorizeError: null,
@@ -217,6 +222,7 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
     restarted: worker.phase === "crashed" ? true : state.restarted,
     board: worker.phase === "crashed" && state.board ? { ...state.board, stale: true } : null,
     facts: worker.phase === "crashed" && state.facts ? { ...state.facts, stale: true } : null,
+    findings: worker.phase === "crashed" ? state.findings : null,
     eda: null,
     authorizeError: null,
     // 进程崩了：右边的图留着，标明可能不是最新。别的换进程可能换了项目：旧图不能留着当这个项目的
@@ -239,6 +245,7 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
     const { checks, parts, selections } = message;
     return { ...state, facts: { checks, parts, selections } };
   }
+  if (message.type === "findings") return { ...state, findings: message.checks };
   if (message.type === "experience")
     return { ...state, experience: { ...state.experience, [message.key]: message.answer } };
   if (message.type === "plugin/authorize-failed") return { ...state, authorizeError: message.message };

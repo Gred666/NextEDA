@@ -1,5 +1,5 @@
 // 检查页和物料页的行怎么拼：纯函数，好单测
-import type { BoardEvidence, CheckId, CheckRun, PartFact } from "../../shared/agent-protocol";
+import type { BoardEvidence, CheckDetail, CheckId, CheckRun, PartFact } from "../../shared/agent-protocol";
 import type { EvidenceMark } from "../board/labels";
 import type { DrawnPart } from "../sheet/focus";
 
@@ -19,6 +19,7 @@ export interface CheckRow {
   mark: EvidenceMark;
   result: string;
   by: string;
+  detail?: CheckDetail;
 }
 
 function resultOf(run: CheckRun | undefined): { mark: EvidenceMark; result: string } {
@@ -37,25 +38,49 @@ function resultOf(run: CheckRun | undefined): { mark: EvidenceMark; result: stri
   return run.outdated ? { mark: "none", result: `${result}。之后图又改过，要重跑` } : { mark, result };
 }
 
+/** 有逐条结果时这一项怎么说。没查到、改过图、模型判的，都不能读成通过 */
+function detailResult(d: CheckDetail, run: CheckRun | undefined): { mark: EvidenceMark; result: string } {
+  if (d.missing !== undefined) return { mark: "none", result: "明细读不到" };
+  const failed = d.findings.filter((f) => f.severity === "fail").length;
+  const warned = d.findings.length - failed;
+  const said = [
+    failed > 0 && `${failed} 处没通过`,
+    warned > 0 && `${warned} 条提醒`,
+    d.unchecked.length > 0 && `${d.unchecked.length} 项没查`,
+  ].filter(Boolean);
+  const clean = d.findings.length === 0 && d.unchecked.length === 0;
+  const result = clean ? (d.byModel ? "模型没发现问题" : "没有发现问题") : said.join(" · ");
+  if (d.stale || run?.outdated) return { mark: "none", result: `${result}。设计改过，要重跑` };
+  if (run?.outcome === "failed" && run.at > (d.at ?? 0))
+    return { mark: "none", result: `这次没跑成，下面是上一次的：${result}` };
+  return { mark: failed > 0 ? "fail" : clean && !d.byModel ? "pass" : "none", result };
+}
+
 /** 六项检查固定都列出来，没跑的写「没跑」 */
-export const checkRows = (runs: readonly CheckRun[]): CheckRow[] =>
-  (Object.keys(CHECKS) as CheckId[]).map((id) => ({
-    id,
-    ...CHECKS[id],
-    ...resultOf(runs.find((r) => r.id === id)),
-  }));
+export const checkRows = (runs: readonly CheckRun[], details: readonly CheckDetail[] = []): CheckRow[] =>
+  (Object.keys(CHECKS) as CheckId[]).map((id) => {
+    const run = runs.find((r) => r.id === id);
+    const detail = details.find((d) => d.id === id);
+    return {
+      id,
+      ...CHECKS[id],
+      ...(detail ? detailResult(detail, run) : resultOf(run)),
+      ...(detail ? { detail } : {}),
+    };
+  });
 
 /** 有问题或结果旧了时，页签上跟一个记号 */
 export function worstMark(
   evidence: readonly BoardEvidence[],
   runs: readonly CheckRun[],
+  details: readonly CheckDetail[] = [],
 ): EvidenceMark | null {
-  if (
-    evidence.some((e) => !e.stale && e.verdict === "fail") ||
-    runs.some((r) => !r.outdated && r.outcome === "issues")
-  )
+  const rows = checkRows(runs, details);
+  if (evidence.some((e) => !e.stale && e.verdict === "fail") || rows.some((r) => r.mark === "fail"))
     return "fail";
-  return evidence.some((e) => e.stale) || runs.some((r) => r.outdated) ? "none" : null;
+  return evidence.some((e) => e.stale) || runs.some((r) => r.outdated) || details.some((d) => d.stale)
+    ? "none"
+    : null;
 }
 
 export interface BomRow {
