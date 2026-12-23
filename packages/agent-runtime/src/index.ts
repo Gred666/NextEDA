@@ -49,7 +49,12 @@ export {
   StdioMcpClient,
   type StdioMcpClientOptions,
 } from "./mcp-client.js";
-export { type ModelTransport, OfficialSdkTransport } from "./models/client.js";
+export {
+  isGatewayTarget,
+  type ModelTransport,
+  OfficialSdkTransport,
+  withoutOptionalChatFields,
+} from "./models/client.js";
 export {
   canonicalTools,
   decodeAnthropicResponse,
@@ -98,6 +103,7 @@ export type {
   ImagesWithheld,
   ModelTurnInput,
   NeutralMessage,
+  OptionalFieldsDropped,
   PromptCacheTtl,
   ProviderConfig,
   ProviderName,

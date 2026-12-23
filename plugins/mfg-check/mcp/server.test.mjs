@@ -2,6 +2,7 @@
 // (crates/host/src/plugin_launch.rs).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -121,7 +122,7 @@ function startServer(box) {
   return { request, call, close, child };
 }
 
-test('speaks MCP and exposes two strict read-only tools', options, async () => {
+test('speaks MCP and exposes three strict read-only tools', options, async () => {
   const box = createSandbox();
   const server = startServer(box);
   try {
@@ -131,7 +132,7 @@ test('speaks MCP and exposes two strict read-only tools', options, async () => {
     assert.deepEqual((await server.request('ping', {})).result, {});
 
     const { tools } = (await server.request('tools/list', {})).result;
-    assert.deepEqual(tools.map(t => t.name), ['mfg_inspect_pack', 'mfg_cross_check']);
+    assert.deepEqual(tools.map(t => t.name), ['mfg_inspect_pack', 'mfg_cross_check', 'mfg_pad_copper']);
     for (const tool of tools) {
       assert.equal(tool.annotations.readOnlyHint, true);
       assert.equal(tool.inputSchema.additionalProperties, false);
@@ -163,7 +164,7 @@ test('speaks MCP and exposes two strict read-only tools', options, async () => {
   }
 });
 
-test('mfg_inspect_pack and mfg_cross_check write only into runDir and leave project untouched', options, async () => {
+test('the tools write only into runDir and leave project untouched', options, async () => {
   const box = createSandbox();
   const run1 = path.join(box.runs, 'run-1');
   const run2 = path.join(box.runs, 'run-2');
@@ -196,9 +197,33 @@ test('mfg_inspect_pack and mfg_cross_check write only into runDir and leave proj
     assert.notEqual(chk.isError, true, JSON.stringify(chk));
     assert.equal(chk.structuredContent.status, 'pass');
     assert.equal(chk.structuredContent.pathsRelativeToRunDir, true);
+    // A clean cross-check is suggested as evidence with no dependsOn: judged by whole files (#357).
+    // A clean cross-check is suggested with no dependsOn (whole files), naming the exports it read
+    // by path and hash so that binding them makes a new export expire it (#357).
+    const read = ['gerber.zip', 'bom.csv', 'cpl.csv'].map(n => path.join(box.project, n));
+    const hash = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex').slice(0, 12);
+    assert.deepEqual(chk.structuredContent.evidence, [
+      {
+        reference: `mfg_cross_check (${read.map(f => `${path.basename(f)}:${hash(f)}`).join(', ')})`,
+        files: read,
+      },
+    ]);
     for (const f of ['diff.json', 'report.md', 'report.html']) {
       assert.ok(chk.structuredContent.files.includes(f));
       assert.ok(fs.statSync(path.join(run2, f)).isFile());
+    }
+    const run3 = path.join(box.runs, 'run-3');
+    fs.mkdirSync(run3);
+    const around = await server.call('mfg_pad_copper', { gerberZip: path.join(box.project, 'gerber.zip'), boardSnapshot: path.join(box.project, 'snapshot.json'), pad: 'R1.1' }, run3);
+    assert.notEqual(around.isError, true, JSON.stringify(around));
+    assert.deepEqual([around.structuredContent.net, around.structuredContent.withinMm, around.structuredContent.joinedMm2], ['N1', 15, 0.2]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(run3, 'pad-copper.json'), 'utf8')).otherLayers, around.structuredContent.otherLayers);
+    for (const [args, message] of [[{ pad: 'R9.1' }, /no pad R9\.1/], [{ pad: '' }, /pad must be/], [{ pad: 'R1.1', withinMm: 0 }, /withinMm/]]) {
+      const run = path.join(box.runs, `run-${message.source.length}`);
+      fs.mkdirSync(run, { recursive: true });
+      const bad = await server.call('mfg_pad_copper', { gerberZip: path.join(box.project, 'gerber.zip'), boardSnapshot: path.join(box.project, 'snapshot.json'), ...args }, run);
+      assert.equal(bad.isError, true);
+      assert.match(bad.content[0].text, message);
     }
     assert.deepEqual(fs.readdirSync(box.project).sort(), projectBefore);
   } finally {

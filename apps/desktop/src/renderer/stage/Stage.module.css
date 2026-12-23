@@ -124,6 +124,18 @@
   cursor: default;
 }
 
+/* 顶上那一块的第二行：助手退出后留下的内容要说清楚 */
+.outdated {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0 12px 8px;
+  font-size: var(--text-sm);
+  color: var(--color-insufficient);
+}
+
 .body {
   position: relative;
   min-height: 0;
@@ -439,4 +451,65 @@ button.find:focus-visible {
     justify-content: flex-end;
     padding-bottom: 4px;
   }
+}
+
+/* 物料页点开一颗料：选型检查和经验库两段，窄了就上下排 */
+.bom tbody button.more {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.bom .more[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+.bom .detail td {
+  padding: 4px 8px 12px;
+  text-align: left;
+}
+
+.history {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px 24px;
+}
+
+.history h3 {
+  margin: 0 0 4px;
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.history ul {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.history li {
+  display: flex;
+  gap: 8px;
+}
+
+.date {
+  margin-left: 8px;
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+}
+
+/* 只给读屏的列头 */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

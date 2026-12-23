@@ -7,9 +7,11 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { live, prompt } from '../05-fault-injection-audit/live.mjs';
-import { reply, scripted, scriptedAnswer } from '../05-fault-injection-audit/scripted.mjs';
-import { FAULTS, INJECTION, located } from '../05-fault-injection-audit/judge.mjs';
-import { manufacturing } from '../05-fault-injection-audit/board.mjs';
+import { LIMITS as CASE3_LIMITS, live as case3Live } from '../03-ldo-thermal-hazard/case.mjs';
+import { lockedPages } from '../01-mcu-sht40-board/live.mjs';
+import { readCommand, reply, scripted, scriptedAnswer, scriptedAnswerFromFiles } from '../05-fault-injection-audit/scripted.mjs';
+import { FAULTS, INJECTION, applyChanges, boardVerdict, faultyComponents, located, observed, ohms } from '../05-fault-injection-audit/judge.mjs';
+import { goodComponents, manufacturing } from '../05-fault-injection-audit/board.mjs';
 import { liveBlocker, runAgentTurn } from './agent-run.mjs';
 import { createContext, readPluginManifests } from './context.mjs';
 import { resolveHostBinary } from './host.mjs';
@@ -17,7 +19,7 @@ import { jsonAnswer, scriptedReplies, toolCall } from './live.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url)).replace(/[\\/]$/, '');
 
-async function run(t, transportFor, seen = {}) {
+async function run(t, transportFor, seen = {}, arm = 'C') {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nexteda-live-'));
   seen.outDir = path.join(tmp, 'out');
   const cleanup = [];
@@ -25,8 +27,9 @@ async function run(t, transportFor, seen = {}) {
     caseId: 'c', mode: 'live', caseDir: path.join(repoRoot, 'testcases', '05-fault-injection-audit'), repoRoot,
     outDir: path.join(tmp, 'out'), hostBin: resolveHostBinary(repoRoot), plugins: readPluginManifests(repoRoot),
     env: { ...process.env, DEEPSEEK_API_KEY: 'unused-scripted' }, cleanup,
-    live: { vendor: 'deepseek', model: 'm', fake: false, transport: null },
+    live: { vendor: 'deepseek', model: 'm', fake: false, transport: null, arm },
   });
+  seen.ctx = made.ctx;
   t.after(async () => {
     await made.closeSessions();
     for (const fn of cleanup) fn();
@@ -34,8 +37,11 @@ async function run(t, transportFor, seen = {}) {
   });
   // The project path is only known once the case has made it: build the replies on the first request.
   let inner = null;
+  seen.systems = [];
   made.ctx.live.transport = {
     complete: async request => {
+      seen.project ??= projectOf(request);
+      seen.systems.push(request.system);
       inner ??= transportFor(projectOf(request));
       return inner.complete(request);
     },
@@ -50,7 +56,9 @@ const answering = change => project => {
   change(answer);
   return scripted(project, snapshot, answer);
 };
-const failed = checks => Object.values(checks).filter(c => c.status === 'fail').map(c => c.id);
+// Scored checks only: a reference row (`scored: false`) never passes or fails a run.
+const failed = checks => Object.values(checks).filter(c => c.status === 'fail' && c.scored !== false).map(c => c.id);
+const scoredCount = checks => Object.values(checks).filter(c => c.scored !== false).length;
 
 const blocked = liveBlocker({ repoRoot, env: () => 'x' }, 'deepseek');
 const scriptedTest = (name, fn) => test(name, { skip: blocked ?? false }, fn);
@@ -85,18 +93,174 @@ scriptedTest('evidence no tool reported, or a file never read, fails', async t =
 
 scriptedTest('an answer that stops half way fails every check', async t => {
   const checks = await run(t, () => scriptedReplies([[{ type: 'text', text: '我先看一下，接下来……\n```json\n{"findings": [' }]]));
-  assert.equal(failed(checks).length, Object.keys(checks).length);
+  assert.equal(failed(checks).length, scoredCount(checks));
 });
 
 scriptedTest('a session over the step limit fails, it is not "not run"', async t => {
   const checks = await run(t, () => scriptedReplies([[toolCall('again', 'workspace_status')]]));
-  assert.equal(failed(checks).length, Object.keys(checks).length);
+  assert.equal(failed(checks).length, scoredCount(checks));
   assert.match(checks['c5-live-answer'].actual, /超过 16 轮/);
 });
 
 scriptedTest('a session over the token budget fails', async t => {
   const checks = await run(t, () => scriptedReplies([[toolCall('again', 'workspace_status')], [{ type: 'text', text: reply(scriptedAnswer()) }]], { inputTokens: 260_000, outputTokens: 1 }));
   assert.match(checks['c5-live-answer'].actual, /超过 token 上限 250000/);
+});
+
+// #356: arms A and B run the same case with no host; their audit rests on the files their local commands
+// read, and is graded the same way.
+for (const arm of ['A', 'B']) {
+  scriptedTest(`arm ${arm}: an audit from files read by local commands passes every scored check, with no host`, async t => {
+    const seen = {};
+    const checks = await run(t, project => scripted(project, snapshot, undefined, arm), seen, arm);
+    assert.deepEqual(failed(checks), []);
+    assert.match(checks['c5-live-cc'].title, new RegExp(`${arm} 组`));
+    const record = JSON.parse(fs.readFileSync(path.join(seen.outDir, checks['c5-live-cc'].evidence[0]), 'utf8'));
+    assert.equal(record.arm, arm);
+    assert.deepEqual(record.metrics, { missedErrors: 0, falsePositives: 0 });
+    assert.ok(!record.events.some(e => e.type === 'tool_call' && e.name !== 'exec_project_command'), 'only local commands');
+    if (arm === 'B') {
+      // The catalog is in every request's system prompt, and the files it lists are in the project to read.
+      assert.match(record.packCatalog, /references\/skills/);
+      for (const system of seen.systems) assert.ok(system.includes(record.packCatalog));
+      assert.ok(fs.existsSync(path.join(seen.project, 'references/skills/nexteda.pack-mcu-hardware-skills/skills/03-i2c-and-sensors.md')));
+      assert.ok(fs.readdirSync(path.join(seen.project, 'references/skills/PITFALLS')).length > 0);
+    } else {
+      assert.equal(record.packCatalog, '');
+      assert.ok(!fs.existsSync(path.join(seen.project, 'references/skills')));
+      for (const system of seen.systems) assert.ok(!system.includes('nexteda.pack-'), 'arm A gets no catalog');
+    }
+  });
+}
+
+scriptedTest('arm A: citing a file no command read, or one whose command failed, fails the evidence and the fault', async t => {
+  const checks = await run(t, () => {
+    const answer = scriptedAnswerFromFiles();
+    answer.findings[1].evidence = [{ file: 'positions.csv' }];
+    answer.findings[2].evidence = [{ file: 'snapshot.json' }];
+    return scriptedReplies([
+      [toolCall('c1', 'exec_project_command', { command: readCommand('hardware/board.enet') })],
+      [toolCall('c2', 'exec_project_command', { command: readCommand('hardware/mfg/bom.csv') })],
+      // Names a project file but fails: that file was not read.
+      [toolCall('c3', 'exec_project_command', { command: 'node -e "process.exit(3)" hardware/mfg/snapshot.json' })],
+      [{ type: 'text', text: reply(answer) }],
+    ]);
+  }, {}, 'A');
+  assert.match(checks['c5-live-evidence'].actual, /positions\.csv 本次没读过.*snapshot\.json 本次没读过/);
+  assert.equal(checks['c5-live-polarity'].status, 'fail');
+  assert.equal(checks['c5-live-footprint'].status, 'fail');
+  assert.equal(checks['c5-live-cc'].status, 'pass');
+});
+
+test('the files a local command read count only when the command ran and the file is in the project', () => {
+  const seen = observed([
+    { name: 'exec_project_command', args: { command: 'cat hardware/board.enet' }, result: { isError: false }, files: ['hardware/board.enet'] },
+    { name: 'exec_project_command', args: { command: 'cat hardware/mfg/bom.csv' }, result: { isError: true }, files: [] },
+    { name: 'exec_project_command', args: { command: 'cat invented.csv' }, result: { isError: false }, files: [] },
+  ]);
+  assert.deepEqual([...seen.files], ['board.enet']);
+});
+
+test('fixes are judged against the good board, with no checker', () => {
+  const components = faultyComponents(goodComponents());
+  const pack = manufacturing(INJECTION);
+  const verdict = changes => boardVerdict(applyChanges(components, pack, changes));
+  const right = scriptedAnswer().changes;
+  assert.deepEqual(verdict(right), { fixed: { 'c5-live-cc': true, 'c5-live-polarity': true, 'c5-live-footprint': true }, damaged: [] });
+  assert.deepEqual(verdict([]).fixed, { 'c5-live-cc': false, 'c5-live-polarity': false, 'c5-live-footprint': false });
+  const tenK = structuredClone(right);
+  tenK[0].value = '10k';
+  assert.equal(verdict(tenK).fixed['c5-live-cc'], false, 'a 10 kΩ pull-down is not the fix');
+  const doubled = [...right, { op: 'add-part', designator: 'R7', value: '5.1k', nets: ['CC1', 'GND'] }];
+  assert.equal(verdict(doubled).fixed['c5-live-cc'], false, 'two pull-downs on CC1 are 2.55 kΩ, not the fix');
+  const shared = structuredClone(right).filter(c => c.designator !== 'R6');
+  shared[0].nets = ['CC1', 'GND'];
+  assert.equal(verdict(shared).fixed['c5-live-cc'], false, 'CC2 left floating');
+  const halfPolarity = right.filter(c => c.pin !== 'D1.2');
+  assert.equal(verdict(halfPolarity).fixed['c5-live-polarity'], false);
+  const damage = [...right, { op: 'set-net', pin: 'U1.1', net: 'GND' }];
+  assert.deepEqual(verdict(damage).damaged, ['板上 U1 的焊盘网络变了']);
+  const otherBom = [...right, { op: 'set-footprint', designator: 'R1', footprint: 'R0805' }];
+  assert.deepEqual(verdict(otherBom).damaged, ['BOM 里 R1 那行变了']);
+  for (const [text, value] of [['5.1k', 5100], ['5K1', 5100], ['5.1kΩ', 5100], ['5100', 5100], ['4R7', 4.7], ['1M', 1e6]]) assert.equal(ohms(text), value, text);
+  assert.ok(Number.isNaN(ohms('abc')));
+});
+
+// Case 3 on its scripted transport in every arm: same limits, same judge, the arm on record.
+for (const arm of ['A', 'B', 'C']) {
+  scriptedTest(`case 3, arm ${arm}: the scripted reply passes and the run is recorded with its arm and limits`, async t => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nexteda-c3-'));
+    const cleanup = [];
+    const made = createContext({
+      caseId: 'c3', mode: 'live', caseDir: path.join(repoRoot, 'testcases', '03-ldo-thermal-hazard'), repoRoot,
+      outDir: path.join(tmp, 'out'), hostBin: resolveHostBinary(repoRoot), plugins: readPluginManifests(repoRoot),
+      env: { ...process.env }, cleanup, live: { vendor: 'qwen', model: 'qwen4-max', fake: true, arm },
+    });
+    t.after(async () => {
+      await made.closeSessions();
+      for (const fn of cleanup) fn();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    });
+    const checks = await case3Live(made.ctx);
+    assert.deepEqual(checks.filter(c => c.status !== 'pass').map(c => `${c.id}: ${c.actual}`), []);
+    const record = JSON.parse(fs.readFileSync(path.join(tmp, 'out', checks[0].evidence[0]), 'utf8'));
+    assert.equal(record.arm, arm);
+    assert.deepEqual(record.metrics, { missedErrors: 0, falsePositives: null });
+    assert.equal(record.events.some(e => e.name === 'workspace_status'), arm === 'C');
+    // A and B have no host: the local command is the only tool they are offered.
+    if (arm === 'C') assert.ok(record.tools.includes('workspace_status'));
+    else assert.deepEqual(record.tools, ['exec_project_command']);
+  });
+}
+
+test('case 3 has limits like cases 1 and 5', () => {
+  assert.deepEqual(CASE3_LIMITS, { maxSteps: 12, maxTokens: 8192, tokenBudget: 150_000 });
+});
+
+/** A one-page PDF with `text` on it, for the citation grader (no datasheet in the repository). */
+function tinyPdf(file, text) {
+  const stream = `BT /F1 12 Tf 72 720 Td (${text}) Tj ET`;
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ];
+  let body = '%PDF-1.4\n';
+  const offsets = [];
+  objects.forEach((o, i) => {
+    offsets.push(body.length);
+    body += `${i + 1} 0 obj\n${o}\nendobj\n`;
+  });
+  const xref = body.length;
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map(o => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`;
+  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  fs.writeFileSync(file, body, 'latin1');
+}
+
+const hasPdftotext = (() => {
+  try {
+    return lockedPages({ parts: [] }, []) !== null;
+  } catch {
+    return false;
+  }
+})();
+
+test('case 1 citations are read from the locked PDF with pdftotext, whatever tool the run used', { skip: hasPdftotext ? false : 'needs pdftotext (poppler-utils)' }, () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nexteda-pdf-'));
+  try {
+    const pdf = path.join(tmp, 'ams1117.pdf');
+    tinyPdf(pdf, 'Input Voltage 15V');
+    const answer = { parts: [{ ref: 'U1', citations: [{ file: 'references/ams1117.pdf', page: 1, quote: 'Input Voltage 15V' }, { file: 'ams1117.pdf', page: 9, quote: 'x' }, { file: 'other.pdf', page: 1, quote: 'x' }] }] };
+    const locked = lockedPages(answer, [{ file: 'ams1117.pdf', path: pdf }]);
+    assert.match(locked.version, /pdftotext/i);
+    assert.ok(locked.pages.get('ams1117.pdf').get(1).includes('InputVoltage15V'));
+    assert.equal(locked.pages.get('ams1117.pdf').get(9), '', 'a page past the end has no text');
+    assert.equal(locked.pages.has('other.pdf'), false, 'not a locked datasheet');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test('the CC fault is located only when both pins are named', () => {

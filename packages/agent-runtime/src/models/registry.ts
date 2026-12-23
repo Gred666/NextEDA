@@ -116,6 +116,7 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
   },
   {
     id: "magpie",
+    gateway: true,
     name: "Magpie Local Gateway",
     wireApi: "openai-chat-completions",
     baseUrl: "http://127.0.0.1:3425/v1",
@@ -124,6 +125,7 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
   },
   {
     id: "orcarouter",
+    gateway: true,
     name: "OrcaRouter Local / Cloud",
     wireApi: "openai-chat-completions",
     baseUrl: "http://127.0.0.1:3000/v1",
@@ -132,6 +134,7 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
   },
   {
     id: "openrouter",
+    gateway: true,
     name: "OpenRouter",
     wireApi: "openai-chat-completions",
     baseUrl: "https://openrouter.ai/api/v1",
@@ -140,6 +143,7 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
   },
   {
     id: "ollama",
+    gateway: true,
     name: "Ollama (Local)",
     wireApi: "openai-chat-completions",
     baseUrl: "http://127.0.0.1:11434/v1",
