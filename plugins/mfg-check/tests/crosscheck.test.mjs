@@ -39,8 +39,8 @@ function tracks(leftNet) {
     : { top: [...common, [[18, 15], [18, 20]], [[22, 15], [25, 15]]], bottom: [[[15, 15], [25, 15]]] };
 }
 
-function copperGerber(flashes, { empty = false, missingEof = false, extraOutOfBounds = false } = {}, paths = []) {
-  const lines = ['%FSLAX36Y36*%', '%MOMM*%', '%ADD10C,0.800000*%', '%ADD11C,0.250000*%', 'D10*'];
+function copperGerber(flashes, { empty = false, missingEof = false, extraOutOfBounds = false, header } = {}, paths = []) {
+  const lines = ['%FSLAX36Y36*%', '%MOMM*%', ...(header ? [header] : []), '%ADD10C,0.800000*%', '%ADD11C,0.250000*%', 'D10*'];
   if (!empty) {
     for (const [x, y] of flashes) {
       lines.push(`X${Math.round(x * 1e6)}Y${Math.round(y * 1e6)}D03*`);
@@ -323,6 +323,10 @@ test('shorts, open nets and small gaps are found in the exported copper itself',
   // What cannot be checked is said, and keeps the result from passing.
   const skipped = res => [res.status, res.skippedChecks.map(s => s.checkId).filter(id => /^MFG-02[67]/.test(id))];
   assert.deepEqual(skipped(run({}, fx => { for (const p of Object.values(fx.snapshot.placements)) for (const q of p.pads) delete q.net; })), ['incomplete', ['MFG-026..028']]);
+  const odd = run({ topCopperOpts: { header: '%SRX2Y1I5J0*%' } });
+  assert.deepEqual(skipped(odd), ['incomplete', ['MFG-026..028']]);
+  assert.match(odd.skippedChecks[0].reason, /could not be rebuilt: Gerber_TopLayer\.GTL: Gerber command SRX2Y1I5J0/);
+  assert.equal(odd.copper, null);
   assert.deepEqual(skipped(run({}, fx => { delete fx.snapshot.placements.R1.pads[0].net; })), ['incomplete', ['MFG-027:nets']]);
   assert.deepEqual(skipped(run({}, fx => { fx.snapshot.placements.R1.pads.push({ padNumber: '3', xMm: 5, yMm: 5, net: 'SDA' }); })).at(1), ['MFG-027:pads']);
 });

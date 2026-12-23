@@ -371,9 +371,9 @@ function approaches({ nx, ny, cell }, image, areaOf, reachMm) {
   return best.values();
 }
 
-/** Where a plated hole meets copper: along its axis and just outside its wall. */
+/** Where a plated hole meets copper: just outside its wall, at both ends of a slot. */
 function holePoints({ a, b, d }, cell) {
-  const out = [a, b, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]];
+  const out = [];
   for (let k = 0; k < 16; k++) for (const p of [a, b]) out.push([p[0] + (d / 2 + cell) * Math.cos((k * Math.PI) / 8), p[1] + (d / 2 + cell) * Math.sin((k * Math.PI) / 8)]);
   return out;
 }
