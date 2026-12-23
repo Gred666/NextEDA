@@ -151,7 +151,7 @@ describe("选型检查", () => {
 
   it("出错、没有料号、一关都读不出：什么也不记", () => {
     const { facts, sent } = setup();
-    facts.observe(SELECTION_TOOL, failed);
+    facts.observe(SELECTION_TOOL, { ...ok(report), isError: true });
     facts.observe(SELECTION_TOOL, ok({ ...report, lcsc: "" }));
     facts.observe(SELECTION_TOOL, ok({ lcsc: "C1", gates: [{ gate: "x" }] }));
     expect(sent).toEqual([]);
