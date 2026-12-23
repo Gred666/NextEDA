@@ -53,6 +53,16 @@ function copperGerber(flashes, paths = []) {
   const draws = paths.flatMap(path => path.map(([x, y], i) => `X${mm(x)}Y${mm(y)}D0${i ? 1 : 2}*`));
   return ['%FSLAX36Y36*%', '%MOMM*%', '%ADD10C,0.800000*%', '%ADD11C,0.250000*%', 'D10*', ...flashes.map(([x, y]) => `X${mm(x)}Y${mm(y)}D03*`), 'G01*', 'D11*', ...draws, 'M02*', ''].join('\n');
 }
+/** The copper layers of a snapshot's board, routed for the nets D1 has now. */
+export function copperLayers({ placements, vias }) {
+  const left = placements.D1.pads.find(p => p.xMm < 20);
+  const { top, bottom } = tracks(left.net);
+  const at = points => points.map(p => [p.xMm, p.yMm]);
+  return {
+    'Gerber_TopLayer.GTL': copperGerber(at(Object.values(placements).flatMap(p => p.pads)), top),
+    'Gerber_BottomLayer.GBL': copperGerber(at(vias), bottom),
+  };
+}
 function drillFile(vias) {
   return ['M48', 'METRIC,TZ,000.000', 'T01C0.300', '%', 'G90', 'T01', ...vias.map(v => `X${Math.round(v.xMm * 1000)}Y${Math.round(v.yMm * 1000)}`), 'M30', ''].join('\n');
 }
@@ -71,10 +81,7 @@ export function manufacturing({ d1Rot = 0, d1CplRot = d1Rot, d1SwappedNets = fal
   const top = [[10, 10], [11.6, 10], [10, 20], [11.6, 20], [pad1.xMm, pad1.yMm], [pad2.xMm, pad2.yMm], [35, 15], [36.5, 15]];
   const bottom = [[15, 15], [25, 15]];
   const vias = [{ xMm: 15, yMm: 15, holeMm: 0.3 }, { xMm: 25, yMm: 15, holeMm: 0.3 }];
-  const copper = tracks((pad1.xMm < 20) === !d1SwappedNets ? 'VBUS' : 'GND');
   const files = {
-    'Gerber_TopLayer.GTL': copperGerber(top, copper.top),
-    'Gerber_BottomLayer.GBL': copperGerber(bottom, copper.bottom),
     'Gerber_TopSolderMaskLayer.GTS': copperGerber(top),
     'Gerber_BottomSolderMaskLayer.GBS': copperGerber(bottom),
     'Gerber_BoardOutlineLayer.GKO': outlineGerber(50, 30),
@@ -119,5 +126,5 @@ export function manufacturing({ d1Rot = 0, d1CplRot = d1Rot, d1SwappedNets = fal
       SDA: ['R1.2', 'U1.1'],
     },
   };
-  return { files, snapshot };
+  return { files: { ...copperLayers(snapshot), ...files }, snapshot };
 }
