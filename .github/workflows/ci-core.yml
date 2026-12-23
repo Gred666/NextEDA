@@ -35,6 +35,8 @@ jobs:
         run: node --test "plugins/eda-jlceda/tests/*.cjs"
       - name: Verify MCU hardware skills pack schema and SHA-256
         run: node --test "plugins/pack-mcu-hardware-skills/tests/*.test.mjs"
+      - name: Verify schematic review pack against upstream and the engine
+        run: node --test "plugins/pack-schematic-review/tests/*.test.mjs"
 
   review-schematic:
     name: review-schematic (${{ matrix.os }}, node ${{ matrix.node }})

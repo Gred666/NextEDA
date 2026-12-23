@@ -1,0 +1,18 @@
+NextEDA pack-schematic-review
+
+This pack contains material from
+  easyeda/easyeda-schematic-review-skill
+  https://github.com/easyeda/easyeda-schematic-review-skill
+  commit e025efc9dae1bd7018b4184426a0ee234ba2f811
+licensed under the Apache License, Version 2.0 (the LICENSE file in this directory is the upstream text, unchanged).
+
+The upstream LICENSE still has the unfilled template line "Copyright [yyyy] [name of copyright owner]",
+and upstream ships no NOTICE file and no per-file copyright headers. No copyright holder is named here
+because none is stated upstream.
+
+- references/rule-catalog.md, ai-prompts.md, report-schema.md, netlist-format.md and drc-rules.md are the
+  upstream files, unchanged.
+- references/review-checklist.md is the copy shipped with the NextEDA review-schematic plugin: the upstream
+  file changed by that plugin's patch 0007 (one row, C-IF-23, names the added rules R061 to R063).
+- skills/schematic-review-method.md was written by NextEDA, adapted from two sections of the upstream SKILL.md
+  ("Standard-mode workflow" and "AI review rules"); it says so at the top.

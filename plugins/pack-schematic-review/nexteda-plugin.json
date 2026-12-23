@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "nexteda.pack-schematic-review",
+  "name": "原理图审查方法与规则目录",
+  "version": "0.1.0",
+  "kind": "pack",
+  "license": "Apache-2.0",
+  "files": [
+    "LICENSE",
+    "NOTICE",
+    "references/ai-prompts.md",
+    "references/drc-rules.md",
+    "references/netlist-format.md",
+    "references/report-schema.md",
+    "references/review-checklist.md",
+    "references/rule-catalog.md",
+    "skills/schematic-review-method.md"
+  ],
+  "contentSha256": "87c981bbaf8e33bcf0126057573af409a147e6efd7b36f26dd67516725df3c35",
+  "permissions": {
+    "filesystem": "none",
+    "output": "none",
+    "network": "none",
+    "credentials": [],
+    "externalBinary": []
+  },
+  "signature": {
+    "publisher": "official",
+    "status": "unsigned-local"
+  }
+}
