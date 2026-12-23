@@ -58,7 +58,15 @@ describe("项目菜单", () => {
 
   it("有数据：项目名、信任状态、动作、工程状态、文档缺失", () => {
     const html = menu({ snapshot });
-    for (const text of ["sensor", "只读", "信任此项目", "在嘉立创打开", "导出交付包", "更换", "关闭"])
+    for (const text of [
+      "sensor",
+      "只读",
+      "信任此项目",
+      "在嘉立创打开",
+      "导出交付包",
+      "换一个项目文件夹",
+      "关闭这个项目",
+    ])
       expect(html).toContain(text);
     expect(html).toContain("7 个");
     expect(html).toContain("缺 project.md");

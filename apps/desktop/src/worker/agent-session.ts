@@ -169,8 +169,11 @@ export class AgentSession {
     const turnId = this.turn?.id;
     if (!turnId) return;
     if (event.type === "tool_called" || event.type === "tool_blocked") {
-      const callId = this.callSeq++;
-      this.unresolved.push({ callId, name: event.name });
+      // 被拦的调用先发过 `tool_called`：沿用它的 callId，界面并成一步，也不多留一个等结果的空位
+      const called =
+        event.type === "tool_blocked" ? this.unresolved.findLast((c) => c.name === event.name) : undefined;
+      const callId = called?.callId ?? this.callSeq++;
+      if (!called) this.unresolved.push({ callId, name: event.name });
       const args = "args" in event ? event.args : undefined;
       const input = args ? JSON.stringify(args, null, 2) : "";
       // 参数里出现了密钥：文字抹掉，对象不发（对象不能原样抹），界面退回只写动作名

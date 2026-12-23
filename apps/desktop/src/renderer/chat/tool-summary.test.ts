@@ -1,6 +1,8 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentPart } from "./chat-state";
-import { summarizeCall, summarizeTool } from "./tool-summary";
+import { authorizeReason, summarizeCall, summarizeTool } from "./tool-summary";
 
 type Tool = Extract<AgentPart, { type: "tool" }>;
 const tool = (name: string, extra: Partial<Tool> = {}): Tool => ({
@@ -18,12 +20,12 @@ describe("summarizeCall：做了什么、对哪个文件", () => {
     );
     expect(
       summarizeCall(tool("workspace_create_workcopy", { args: { runId: "r1", scope: "hardware/b" } })),
-    ).toBe("建工作副本「r1」（范围 hardware/b）");
+    ).toBe("做一份副本，改动先在副本里做（hardware/b）");
     expect(summarizeCall(tool("workspace_promote_workcopy", { args: { runId: "r1" } }))).toBe(
-      "把工作副本「r1」转正，写入工程",
+      "把改动写进你的工程",
     );
     expect(summarizeCall(tool("workspace_record_evidence", { args: { subject: "上拉电阻核对" } }))).toBe(
-      "记录证据「上拉电阻核对」",
+      "记下结论「上拉电阻核对」",
     );
     expect(summarizeCall(tool("exec_project_command", { args: { command: "python check.py" } }))).toBe(
       "运行命令：python check.py",
@@ -35,13 +37,15 @@ describe("summarizeCall：做了什么、对哪个文件", () => {
       "列出文件：hardware/",
     );
     expect(summarizeCall(tool("pack_read", { args: { pluginId: "p", path: "skills/a.md" } }))).toBe(
-      "读取数据包文件：skills/a.md",
+      "查资料：skills/a.md",
     );
   });
 
   it("参数缺失或不全时只写动作，不写「undefined」", () => {
     expect(summarizeCall(tool("workspace_read_file"))).toBe("读取文件");
-    expect(summarizeCall(tool("workspace_create_workcopy", { args: {} }))).toBe("建工作副本");
+    expect(summarizeCall(tool("workspace_create_workcopy", { args: {} }))).toBe(
+      "做一份副本，改动先在副本里做",
+    );
     expect(summarizeCall(tool("workspace_read_file", { args: { path: 5 } }))).toBe("读取文件");
   });
 
@@ -56,7 +60,7 @@ describe("summarizeCall：做了什么、对哪个文件", () => {
 
   it("插件工具（<插件>__<工具>）和不认识的工具", () => {
     expect(summarizeCall(tool("nexteda.eda-jlceda__jlceda_semantic_diff"))).toBe(
-      "调用插件 eda-jlceda 的 jlceda_semantic_diff",
+      "用插件做一步（jlceda_semantic_diff）",
     );
     expect(summarizeCall(tool("something_new"))).toBe("调用 something_new");
   });
@@ -106,5 +110,49 @@ describe("summarizeTool：结果如何", () => {
     expect(done("workspace_list_files", "不是 JSON")).toBe("完成");
     expect(done("workspace_list_files", JSON.stringify({ files: "x" }))).toBe("完成");
     expect(done("anything", "{}")).toBe("完成");
+  });
+});
+
+it("运行时的「不允许」换成普通话，不带内部工具名", () => {
+  const got = summarizeTool(
+    tool("nexteda_eda_jlceda__jlceda_read_board", {
+      blocked: 'Tool "nexteda_eda_jlceda__jlceda_read_board" is not permitted for agent "lead".',
+    }),
+  );
+  expect(got.outcome).toBe("已拦截：这个工具现在不能用");
+});
+
+it("授权没成功：认得出的原因说人话并带原话，认不出的只给原话", () => {
+  const raw = "系统无法将文件移到不同的磁盘驱动器。 (os error 17)";
+  expect(authorizeReason(raw)).toContain("应用数据目录写不进授权记录");
+  expect(authorizeReason(raw)).toContain(raw);
+  expect(authorizeReason("boom (os error 5)")).toBe("系统的原话：boom (os error 5)");
+});
+
+describe("工具清单里的每个工具都有一句普通话", () => {
+  // tool-surface/ 是宿主和各插件对外的工具清单（CI 拿它和实际工具比对）；新增工具没配话就会落到兜底的「调用 …」
+  const dir = join(__dirname, "../../../../../tool-surface");
+  const surfaces = readdirSync(dir)
+    .filter((f) => f.endsWith(".json"))
+    .map((f) => ({
+      file: f,
+      tools: (JSON.parse(readFileSync(join(dir, f), "utf8")) as { tools: { name: string }[] }).tools,
+    }));
+
+  it("读到了宿主和插件的清单", () => {
+    expect(surfaces.map((s) => s.file)).toContain("host.json");
+    expect(surfaces.length).toBeGreaterThan(1);
+  });
+
+  it("宿主工具不落到兜底，插件工具不落到「用插件做一步」", () => {
+    const fallback: string[] = [];
+    for (const { file, tools } of surfaces)
+      for (const { name } of tools) {
+        const host = file === "host.json";
+        const said = summarizeCall(tool(host ? name : `plugin__${name}`));
+        if (host ? said.startsWith("调用 ") : said.startsWith("用插件做一步"))
+          fallback.push(`${file}: ${name}`);
+      }
+    expect(fallback).toEqual([]);
   });
 });

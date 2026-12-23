@@ -1,4 +1,5 @@
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { modelLabel } from "../../shared/settings";
 import { ErrorBoundary } from "../ErrorBoundary";
 import homeStyles from "../home/Home.module.css";
 import { Traces } from "../home/Traces";
@@ -9,7 +10,9 @@ import styles from "./Chat.module.css";
 import { type AgentPart, type ChatItem, type ChatState, canSend } from "./chat-state";
 import { cardText, DecisionCard } from "./DecisionCard";
 import { Markdown } from "./Markdown";
-import { ToolCall } from "./ToolCall";
+import { Signal } from "./Signal";
+import { Steps } from "./Steps";
+import { authorizeReason } from "./tool-summary";
 import type { useAgentChat } from "./useAgentChat";
 
 export function ChatPane({
@@ -17,7 +20,7 @@ export function ChatPane({
   keyMissing,
   model,
   onOpenSettings,
-  intro,
+  guide,
   notices,
   solo,
   home,
@@ -28,8 +31,8 @@ export function ChatPane({
   /** 主程用的模型名，写在输入框左下角；设置还没读到时是 null */
   model: string | null;
   onOpenSettings: () => void;
-  /** 对话上面的首次使用指引 */
-  intro?: ReactNode;
+  /** 输入框上面的首次使用指引 */
+  guide?: ReactNode;
   /** 输入框上面的项目动作结果 */
   notices?: ReactNode;
   /** 右边没有图：对话居中一栏 */
@@ -47,6 +50,7 @@ export function ChatPane({
       : [],
   );
   const asking = pending[0];
+  useComposerMove(dock, home !== null);
   const answer = (id: string, approved: boolean) => {
     answered.current = performance.now();
     decide(id, approved);
@@ -64,13 +68,7 @@ export function ChatPane({
         {home ? "想做一块什么板子？" : "和 NextEDA 团队对话"}
       </h1>
       <ErrorBoundary>
-        <Transcript
-          box={thread}
-          state={state}
-          hidden={home !== null}
-          intro={home ? null : intro}
-          onOpenSettings={onOpenSettings}
-        />
+        <Transcript box={thread} state={state} hidden={home !== null} onOpenSettings={onOpenSettings} />
         <div ref={dock} className={styles.dock}>
           {asking && (
             <DecisionCard
@@ -96,26 +94,55 @@ export function ChatPane({
             </div>
           )}
           {notices}
+          {state.authorizeError && (
+            <p role="alert" className={`${styles.line} ${styles.error}`}>
+              <Mark kind="fail" />
+              没有授权成功。{authorizeReason(state.authorizeError)}
+            </p>
+          )}
+          {guide}
           <Composer state={state} onSend={send} onCancel={cancel} large={home !== null}>
             <span className={styles.meta}>
               {model !== null && (
-                <button type="button" className={styles.model} title="换模型" onClick={onOpenSettings}>
-                  {model}
+                <button
+                  type="button"
+                  className={styles.model}
+                  title={`换模型（现在是 ${model}）`}
+                  onClick={onOpenSettings}
+                >
+                  {modelLabel(model)}
                 </button>
               )}
               <WorkerStatus state={state} keyMissing={keyMissing} />
             </span>
           </Composer>
         </div>
-        {home && (
-          <div className={styles.below}>
-            {intro}
-            {home.below}
-          </div>
-        )}
+        {home && <div className={styles.below}>{home.below}</div>}
       </ErrorBoundary>
     </section>
   );
+}
+
+/** 首页和对话之间，输入框从原来的地方滑到新地方（样稿 331-layout），不是跳过去。减少动态效果时不动 */
+function useComposerMove(dock: RefObject<HTMLDivElement | null>, home: boolean) {
+  const last = useRef<{ home: boolean; box: DOMRect } | null>(null);
+  useLayoutEffect(() => {
+    const form = dock.current?.querySelector("form");
+    if (!form) return;
+    const box = form.getBoundingClientRect();
+    const was = last.current;
+    last.current = { home, box };
+    if (!was || was.home === home || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const style = getComputedStyle(form);
+    const x = was.box.left + was.box.width / 2 - box.left - box.width / 2;
+    form.animate(
+      [{ transform: `translate(${x}px, ${was.box.bottom - box.bottom}px)` }, { transform: "none" }],
+      {
+        duration: Number.parseFloat(style.getPropertyValue("--spring-duration")) || 0,
+        easing: style.getPropertyValue("--spring").trim() || "ease-out",
+      },
+    );
+  });
 }
 
 /** 助手进程的状态。就绪时只给读屏（界面上没有要说的），有事时写在输入框左下角 */
@@ -147,14 +174,12 @@ function Transcript({
   box,
   state,
   hidden,
-  intro,
   onOpenSettings,
 }: {
   box: RefObject<HTMLDivElement | null>;
   state: ChatState;
   /** 首页上还没有话可看；区域留着给读屏，第一句话出来时它能念到 */
   hidden: boolean;
-  intro: ReactNode;
   onOpenSettings: () => void;
 }) {
   const stuck = useRef(true);
@@ -184,7 +209,6 @@ function Transcript({
         stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
       }}
     >
-      {intro}
       <div className={styles.log} role="log" aria-label="对话记录">
         {state.items.length === 0
           ? !hidden && <p className={styles.empty}>说说你要做什么：目标、用途、不能改的东西。</p>
@@ -200,14 +224,28 @@ function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () =>
   const last = item.parts.at(-1);
   // 有卡开着：这一轮在等你，不是在处理
   const asking = item.parts.some((p) => p.type === "decision" && p.state === "pending");
-  // 正文还没来、或者最后停在工具调用上：在等模型
-  const waiting = !asking && item.status === "streaming" && (item.thinking || !last || last.type !== "text");
+  // 正文还没来、或者最后停在做完的工具调用上：在等模型。有一步正在做时，那一步自己带着信号
+  const busy = last?.type === "tool" && !last.result && !last.blocked;
+  const waiting =
+    !asking && !busy && item.status === "streaming" && (item.thinking || !last || last.type !== "text");
   return (
     <div className={styles.agent}>
-      {item.parts.map((part, n) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: 片段只追加，顺序就是身份
-        <Part key={n} part={part} asking={asking} />
-      ))}
+      {grouped(item.parts).map((group, n, all) => {
+        const tools = group.filter((p) => p.type === "tool");
+        const first = group[0] as AgentPart;
+        return tools.length > 0 ? (
+          <Steps
+            // biome-ignore lint/suspicious/noArrayIndexKey: 片段只追加，顺序就是身份
+            key={n}
+            tools={tools}
+            live={item.status === "streaming" && n === all.length - 1}
+            asking={asking}
+          />
+        ) : (
+          // biome-ignore lint/suspicious/noArrayIndexKey: 同上
+          <Part key={n} part={first} />
+        );
+      })}
       {waiting && <Waiting thinking={item.thinking} />}
       {item.status === "aborted" && (
         <p className={styles.line}>
@@ -237,7 +275,18 @@ const DECIDED = {
   expired: { mark: "off", text: "已失效，没有执行" },
 } as const;
 
-function Part({ part, asking }: { part: AgentPart; asking: boolean }): ReactNode {
+/** 挨着的工具调用归成一组，别的片段各自一组 */
+function grouped(parts: AgentPart[]): AgentPart[][] {
+  const groups: AgentPart[][] = [];
+  for (const part of parts) {
+    const last = groups.at(-1);
+    if (part.type === "tool" && last?.[0]?.type === "tool") last.push(part);
+    else groups.push([part]);
+  }
+  return groups;
+}
+
+function Part({ part }: { part: AgentPart }): ReactNode {
   // 卡本身固定在输入框上方；这里留一行，问过什么、怎么答的，随对话留下
   if (part.type === "decision")
     return (
@@ -253,8 +302,7 @@ function Part({ part, asking }: { part: AgentPart; asking: boolean }): ReactNode
       </div>
     );
   }
-  if (part.type === "notice") return <p className={styles.line}>{part.text}</p>;
-  return <ToolCall tool={part} asking={asking} />;
+  return part.type === "notice" ? <p className={styles.line}>{part.text}</p> : null;
 }
 
 /** 等待提示：200 ms 内什么都不显示（CSS 延迟淡入），超过 5 s 改写成已等多少秒（design/设计.md 7.1.2） */
@@ -268,9 +316,7 @@ function Waiting({ thinking }: { thinking: boolean }) {
   const label = seconds >= 5 ? `还在处理，已等 ${seconds} 秒` : thinking ? "正在思考" : "正在处理";
   return (
     <p className={`${styles.line} ${styles.waiting}`} role="status">
-      <span className={styles.spin}>
-        <Mark kind="progress" />
-      </span>
+      <Signal />
       {label}
     </p>
   );

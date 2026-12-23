@@ -13,41 +13,94 @@ const quoted = (v: unknown) => {
   return t ? `「${shorten(t)}」` : "";
 };
 
-/** 宿主工具的动作；`args` 缺失（参数太长没发）时只写动作 */
+/** 宿主和运行时工具做的事，用普通话说；`args` 缺失（参数太长没发）时只写动作 */
 const ACTIONS: Record<string, (a: Args) => string> = {
   workspace_status: () => "查看工程状态",
-  workspace_fingerprints: () => "计算文件指纹",
+  workspace_fingerprints: () => "核对文件有没有变过",
   workspace_list_files: (a) => `列出文件${text(a.prefix) ? `：${shorten(text(a.prefix) as string)}` : ""}`,
   workspace_read_file: (a) => `读取文件${text(a.path) ? `：${shorten(text(a.path) as string)}` : ""}`,
   workspace_create_workcopy: (a) =>
-    `建工作副本${quoted(a.runId)}${text(a.scope) ? `（范围 ${shorten(text(a.scope) as string)}）` : ""}`,
-  workspace_diff_workcopy: (a) => `对比工作副本${quoted(a.runId)}和工程原件`,
-  workspace_promote_workcopy: (a) => `把工作副本${quoted(a.runId)}转正，写入工程`,
-  workspace_discard_workcopy: (a) => `丢弃工作副本${quoted(a.runId)}`,
-  workspace_handover_to_user: () => "把控制权交给你手改",
-  workspace_reclaim_from_user: () => "收回控制权",
-  workspace_record_evidence: (a) => `记录证据${quoted(a.subject)}`,
-  workspace_list_evidence: () => "查看已记录的证据",
-  workspace_audit_log: () => "查看审计日志",
+    `做一份副本，改动先在副本里做${text(a.scope) ? `（${shorten(text(a.scope) as string)}）` : ""}`,
+  workspace_diff_workcopy: () => "对比副本和你的工程",
+  workspace_promote_workcopy: () => "把改动写进你的工程",
+  workspace_discard_workcopy: () => "丢掉这份副本",
+  workspace_handover_to_user: () => "把工程交给你手改",
+  workspace_reclaim_from_user: () => "接回工程接着做",
+  workspace_record_evidence: (a) => `记下结论${quoted(a.subject)}`,
+  workspace_list_evidence: () => "查看记下的结论",
+  workspace_recheck_plan: () => "列出改图后要重做的检查",
+  workspace_audit_log: () => "查看操作记录",
   workspace_export_bundle: () => "导出交付包",
   plugins_list: () => "查看插件",
-  plugins_verify_tool_pins: (a) => `核对插件工具的钉住${quoted(a.pluginId)}`,
-  pack_read: (a) => `读取数据包文件${text(a.path) ? `：${shorten(text(a.path) as string)}` : ""}`,
+  plugins_verify_tool_pins: () => "请你核对插件要用的工具",
+  pack_read: (a) => `查资料${text(a.path) ? `：${shorten(text(a.path) as string)}` : ""}`,
   exec_project_command: (a) =>
     `运行命令${text(a.command) ? `：${shorten(text(a.command) as string, 80)}` : ""}`,
-  delegate_subagent: (a) => `请子 Agent${quoted(a.agent)}做一件事`,
+  delegate_subagent: () => "请一位子助手帮忙",
 };
 
-/** 插件工具在宿主里叫 `<插件>__<工具>` */
+/** 官方插件的工具（插件清单和插件源码里的名字） */
+const PLUGIN_ACTIONS: Record<string, string> = {
+  jlceda_probe: "检查嘉立创EDA 装好没有",
+  jlceda_inspect_api_drift: "核对嘉立创的接口有没有变",
+  jlceda_read_board: "读嘉立创里的原理图和 PCB",
+  jlceda_check_design: "跑嘉立创的规则检查",
+  jlceda_apply_changes: "在嘉立创里改原理图",
+  jlceda_plan_schematic: "排原理图怎么画",
+  jlceda_apply_schematic: "在嘉立创里画原理图",
+  jlceda_read_ratlines: "看哪些线还没布",
+  jlceda_apply_pcb: "在嘉立创里摆放和布线",
+  jlceda_export_manufacturing: "导出生产文件",
+  jlceda_render_visuals: "出图",
+  jlceda_search_parts: "在嘉立创查料",
+  jlceda_diff_snapshots: "对比改前和改后",
+  jlceda_object_fingerprints: "核对器件和走线有没有改过",
+  schreview_run: "按清单评审原理图",
+  schreview_merge: "汇总评审结果",
+  mfg_inspect_pack: "查看生产文件",
+  mfg_cross_check: "核对生产文件和板子",
+  imp_solve: "算走线阻抗",
+  imp_check_board: "检查板子的阻抗和回流路径",
+  ngspice_probe: "检查仿真器",
+  ngspice_run: "跑电路仿真",
+  ngspice_buck_analyze: "仿真降压电路",
+  ngspice_check_netlist_models: "核对仿真模型",
+  datasheet_extract: "从器件手册里抽参数",
+  datasheet_read_text: "读器件手册",
+  datasheet_scan: "扫一遍器件手册",
+  datasheet_crop: "截取手册里的图表",
+};
+
+/** 插件工具在宿主里叫 `<插件>__<工具>`；不认识的说是插件做的一步，保留工具名 */
 function pluginAction(name: string): string | undefined {
   const at = name.indexOf("__");
   if (at <= 0) return undefined;
-  const plugin = name.slice(0, at).split(".").at(-1) ?? name.slice(0, at);
-  return `调用插件 ${plugin} 的 ${name.slice(at + 2)}`;
+  const tool = name.slice(at + 2);
+  return PLUGIN_ACTIONS[tool] ?? `用插件做一步（${tool}）`;
 }
 
 export function summarizeCall(tool: Pick<Tool, "name" | "args">): string {
   return ACTIONS[tool.name]?.(tool.args ?? {}) ?? pluginAction(tool.name) ?? `调用 ${tool.name}`;
+}
+
+/** 这几步合起来在做什么：有画图、改图、摆放的就说它，只是查东西就说查 */
+export function stepsVerb(tools: readonly Pick<Tool, "name">[]): string {
+  const names = tools.map((t) => t.name.split("__").at(-1));
+  if (names.includes("jlceda_apply_schematic")) return "画图";
+  if (names.includes("jlceda_apply_changes")) return "改图";
+  if (names.includes("jlceda_apply_pcb")) return "布板";
+  if (names.some((n) => n === "jlceda_check_design" || n === "mfg_cross_check" || n === "schreview_run"))
+    return "检查";
+  return "";
+}
+
+/** 毫秒写成人话；不到 1 秒不写 */
+export function spent(ms: number): string | undefined {
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 1) return undefined;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return minutes === 0 ? `${seconds} 秒` : rest === 0 ? `${minutes} 分` : `${minutes} 分 ${rest} 秒`;
 }
 
 function parseJson(raw: string): Args | undefined {
@@ -73,7 +126,13 @@ export interface ToolSummary {
 
 export function summarizeTool(tool: Tool): ToolSummary {
   const action = summarizeCall(tool);
-  if (tool.blocked) return { action, outcome: `已拦截：${firstLine(tool.blocked)}`, state: "blocked" };
+  if (tool.blocked) {
+    // 这一条是运行时的英文原话，带内部工具名；展开这一步仍能看到原文
+    const why = / is not permitted for (sub)?agent /.test(tool.blocked)
+      ? "这个工具现在不能用"
+      : firstLine(tool.blocked);
+    return { action, outcome: `已拦截：${why}`, state: "blocked" };
+  }
   if (!tool.result) return { action, state: "running" };
   if (tool.result.isError) {
     return { action, outcome: `失败：${firstLine(tool.result.text) || "没有说明"}`, state: "failed" };
@@ -102,4 +161,12 @@ function summarizeResult(name: string, raw: string): string {
   if (name === "exec_project_command")
     return raw.trim() === "" ? "完成，没有输出" : `完成：${firstLine(raw)}`;
   return "完成";
+}
+
+/** 授权没成功的原因是宿主或系统的原话；认得出的先说人话，原话留着好查 */
+export function authorizeReason(raw: string): string {
+  // Windows 的「不能跨磁盘移动」：从改过应用数据目录访问方式的程序里启动时会这样（docs/PITFALLS/desktop.md）
+  if (/os error 17\)|EXDEV|cross-device/i.test(raw))
+    return `这台电脑的应用数据目录写不进授权记录。如果是从别的程序里启动的 NextEDA，改从开始菜单或终端启动再试。原话：${raw}`;
+  return `系统的原话：${raw}`;
 }

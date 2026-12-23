@@ -15,10 +15,15 @@ export function ProjectButton({ dir, trusted }: { dir: string; trusted: boolean 
   return (
     <button type="button" className={styles.current} popoverTarget={PROJECT_MENU_ID} title={dir}>
       <span className={styles.name}>{baseName(dir)}</span>
-      <span className={styles.trust}>
-        <Mark kind={trusted ? "pass" : "none"} />
-        {trusted ? "已信任" : "只读"}
-      </span>
+      {/* 信任是常态，不用一直写；读屏仍念得到 */}
+      {trusted ? (
+        <span className={styles.srOnly}>已信任</span>
+      ) : (
+        <span className={styles.trust}>
+          <Mark kind="none" />
+          只读
+        </span>
+      )}
       <span className={styles.chevron}>
         <Icon glyph={chevronRight} size={16} decorative />
       </span>
@@ -98,7 +103,7 @@ export function ProjectMenu({
           className={styles.item}
           onClick={() => run(() => window.nexteda.project.open())}
         >
-          更换
+          换一个项目文件夹
         </button>
         <button
           {...close}
@@ -106,7 +111,7 @@ export function ProjectMenu({
           className={styles.item}
           onClick={() => run(() => window.nexteda.project.close())}
         >
-          关闭
+          关闭这个项目（文件保留）
         </button>
       </div>
       <section className={styles.group} aria-label="工程状态">
@@ -146,19 +151,24 @@ function Status({ snapshot, error }: { snapshot: BoardSnapshot; error: string | 
   return (
     <>
       <dl className={styles.facts}>
-        <dt>模式</dt>
-        <dd>{modeLabel(status.mode)}</dd>
         <dt>谁在改</dt>
         <dd>{handoverLabel(status)}</dd>
-        <dt>授权轮次</dt>
-        <dd title="你每次从手改切回让助手改，轮次加一，之前给过的同意全部作废">
-          第 {status.approvalEpoch} 轮
-        </dd>
         <dt>文件</dt>
         <dd>{status.fileCount} 个</dd>
         <dt>项目文档</dt>
         <dd>{status.docsPresent.includes("project.md") ? "project.md" : "缺 project.md"}</dd>
       </dl>
+      <details className={styles.more}>
+        <summary>内部状态</summary>
+        <dl className={styles.facts}>
+          <dt>模式</dt>
+          <dd>{modeLabel(status.mode)}</dd>
+          <dt>授权轮次</dt>
+          <dd title="你每次从手改切回让助手改，轮次加一，之前给过的同意全部作废">
+            第 {status.approvalEpoch} 轮
+          </dd>
+        </dl>
+      </details>
       {error ? (
         <p className={styles.exportLine} role="alert">
           <Mark kind="fail" />
