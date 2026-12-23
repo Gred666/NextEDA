@@ -583,11 +583,30 @@ impl ManagedWorkspace {
         let evidence_repair = repair_jsonl_tail::<EvidenceRecord>(&evidence_path)?;
         ensure_regular_file_or_absent(&audit_path)?;
         let existing_audit: Vec<AuditRecord> = read_jsonl(&audit_path)?;
-        let max_seq = existing_audit.iter().map(|r| r.seq).max().unwrap_or(0);
-        let audit_log = OpenOptions::new()
+        let mut max_seq = existing_audit.iter().map(|r| r.seq).max().unwrap_or(0);
+        let mut audit_log = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&audit_path)?;
+        // Logged now, not once the workspace is built: if a later step of this open fails, the next
+        // open finds a clean tail and the cut would go unrecorded.
+        for (file, repair) in [
+            ("audit.jsonl", audit_repair),
+            ("evidence.jsonl", evidence_repair),
+        ] {
+            if let Some(status) = repair {
+                max_seq += 1;
+                let note = AuditRecord {
+                    seq: max_seq,
+                    actor: "host".to_owned(),
+                    action: "repair_jsonl_tail".to_owned(),
+                    target: file.to_owned(),
+                    status,
+                    source: EvidenceSource::Tool,
+                };
+                append_jsonl(&mut audit_log, &note)?;
+            }
+        }
 
         ensure_regular_file_or_absent(&evidence_path)?;
         let existing_evidence: Vec<EvidenceRecord> = read_jsonl(&evidence_path)?;
@@ -621,21 +640,6 @@ impl ManagedWorkspace {
             state,
             fingerprint_index: loaded_idx,
         };
-        for (file, repair) in [
-            ("audit.jsonl", audit_repair),
-            ("evidence.jsonl", evidence_repair),
-        ] {
-            if let Some(status) = repair {
-                ws.append_audit(
-                    "host",
-                    "repair_jsonl_tail",
-                    file,
-                    &status,
-                    EvidenceSource::Tool,
-                )?;
-            }
-        }
-
         // Ensure baseline & incremental fingerprint index are initialized.
         let baseline_path = ws.baseline_path();
         if !ensure_regular_file_or_absent(&baseline_path)? {
@@ -2601,9 +2605,11 @@ fn repair_jsonl_tail<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option
             let file = OpenOptions::new().write(true).open(path)?;
             file.set_len(keep as u64)?;
             file.sync_data()?;
-            Ok(Some(format!(
-                "dropped an incomplete last line ({len} bytes), kept in {name}.torn"
-            )))
+            let status =
+                format!("dropped an incomplete last line ({len} bytes), kept in {name}.torn");
+            // Also in the host's log, for whoever reads it before the audit log.
+            eprintln!("nexteda-host warning: {}: {status}", path.display());
+            Ok(Some(status))
         }
     }
 }
@@ -2826,6 +2832,36 @@ mod tests {
                 assert_clean::<AuditRecord>(&cache_dir.join("audit.jsonl"))?;
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_repair_is_logged_even_when_the_open_then_fails() -> Result<()> {
+        // The cut happens at open; if a later step of the same open fails (here a broken state.json),
+        // the next open finds a clean tail and repairs nothing, so the record must already be written.
+        let dir = tempdir()?;
+        fs::write(dir.path().join("project.md"), "# Board\n")?;
+        let runtime = {
+            let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+            for n in 1..=3 {
+                ws.record_evidence(evidence(n))?;
+            }
+            ws.runtime_dir().to_path_buf()
+        };
+        damage(&runtime.join("evidence.jsonl"), Damage::Cut)?;
+        let state = fs::read(runtime.join("state.json"))?;
+        fs::write(runtime.join("state.json"), b"{")?;
+        assert!(ManagedWorkspace::open_or_init(dir.path()).is_err());
+        fs::write(runtime.join("state.json"), state)?;
+        let ws = ManagedWorkspace::open_or_init(dir.path())?;
+        let audit = ws.read_audit_log()?;
+        let repairs: Vec<_> = audit
+            .iter()
+            .filter(|r| r.action == "repair_jsonl_tail" && r.target == "evidence.jsonl")
+            .collect();
+        assert_eq!(repairs.len(), 1, "{audit:?}");
+        let seqs: Vec<u64> = audit.iter().map(|r| r.seq).collect();
+        assert_eq!(seqs, (1..=seqs.len() as u64).collect::<Vec<_>>());
         Ok(())
     }
 
