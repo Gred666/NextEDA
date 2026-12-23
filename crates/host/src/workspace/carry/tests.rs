@@ -159,12 +159,18 @@ fn one_more_change_to_the_copy_before_promoting_expires_the_conclusion() {
     let copy = f.copy(None, R5_CHANGED);
     f.ws.record_evidence(check("bound", Some("r1"), &["hw/main.board"], &[]))
         .unwrap();
+    f.ws.record_evidence(check("whole", Some("r1"), &[], &[]))
+        .unwrap();
     rewrite(&copy, "hw/main.board", &format!("{R5_CHANGED}\n"));
     f.promote();
-    assert!(f.view("bound").stale);
+    assert!(f.view("bound").stale && f.view("whole").stale);
+    let differs = "content_differs (from work copy r1)".to_owned();
     assert_eq!(
-        f.audit("carry_evidence")[0].1,
-        "content_differs (from work copy r1)"
+        f.audit("carry_evidence"),
+        [
+            ("#1 bound".into(), differs.clone()),
+            ("#2 whole".into(), differs)
+        ]
     );
 }
 
@@ -251,6 +257,20 @@ fn a_copy_that_is_gone_is_refused_with_what_to_do_and_nothing_is_rebound() {
     measured.source = EvidenceSource::Measurement;
     let err = f.ws.record_evidence(measured).unwrap_err().to_string();
     assert!(err.contains("prototype"), "{err}");
+}
+
+#[test]
+fn a_copy_whose_promote_ended_unknown_takes_no_conclusions() {
+    let mut f = Fixture::new();
+    f.copy(None, R5_CHANGED);
+    let path = workcopy_meta_path(&f.ws.runtime_dir.join("workcopy"), "r1");
+    let mut meta: WorkcopyMeta = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    meta.promote_unknown_outcome = true;
+    write_json_atomic(&path, &meta).unwrap();
+    let err =
+        f.ws.record_evidence(check("x", Some("r1"), &["hw/main.board"], &[]))
+            .unwrap_err();
+    assert!(err.to_string().contains("unknown result"), "{err:#}");
 }
 
 #[test]
