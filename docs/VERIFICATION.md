@@ -50,6 +50,8 @@ cargo test --locked -p nexteda-datasheet
 cargo build --locked -p nexteda-host -p nexteda-sim-ngspice  # 运行器经真实宿主调用插件（含用例 2 的原生仿真插件）
 node --test "testcases/lib/*.test.mjs"                       # 运行器自身：判定口径、退出码、宿主确认只放行点名的插件
 node --test "testcases/*/*.test.mjs"                         # 各用例自带的判定逻辑与回归/变异测试
+# 用例 1 审仓库里那份真实导出的双层板（#234）：10 PASS + 3 FAIL + 6 UNVERIFIED，退出码 1；没过的 3 项和原因见用例 1 的 README；case.test.mjs 在上一行里就会核对这个结果
+NEXTEDA_CASE1_EXPORT=testcases/01-mcu-sht40-board/fixtures/export node testcases/run.mjs 1 --offline --out testcases/.out
 node testcases/run.mjs 06 --offline --out testcases/.out    # 单跑用例 6（四层板受控阻抗，#301）：6 PASS + 1 UNVERIFIED（SI-005 实板 TDR）
 node testcases/run.mjs all --offline --out testcases/.out    # 全部用例的离线部分，退出码非零即有失败（用例 2 需 PATH 上有 ngspice）
 # 脚本化回放和 live 要 Agent 运行时的构建产物：pnpm install --frozen-lockfile --filter @nexteda/agent-runtime && pnpm -C packages/agent-runtime build
