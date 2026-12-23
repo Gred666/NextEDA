@@ -513,7 +513,10 @@ test("C2286 is read by its own symbol, where pin 2 is the cathode: a right LED i
     }
   };
   assert.deepEqual(reversed(false), []);
-  assert.equal(reversed(true).length > 0, true);
+  const findings = reversed(true);
+  assert.equal(findings.length > 0, true);
+  // Read off the part, so not said to be assumed.
+  assert.equal(findings.some(f => /assumed/.test(f.observation)), false);
 });
 
 test('a pin assignment nobody read off the part is said to be assumed (#373)', () => {
