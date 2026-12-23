@@ -176,8 +176,52 @@ export type TurnEvent =
       blocked?: string;
     }
   | { kind: "tool_result"; callId: number; isError: boolean; text: string }
-  | { kind: "usage"; inputTokens: number; outputTokens: number }
+  /** 一次模型请求的用量，连同会话累计（#238） */
+  | ({
+      kind: "usage";
+      role: string;
+      scope: "lead" | "subagent";
+      total: SessionUsage;
+      /** 主程的上下文；子助手的请求不带 */
+      context?: ContextUsage;
+    } & ModelRef &
+      TokenCounts)
   | { kind: "notice"; text: string };
+
+export interface ModelRef {
+  provider: string;
+  model: string;
+}
+
+/** 缓存和思考的数厂商没给就没有这个字段，界面写「未知」，不当 0 */
+export interface TokenCounts {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+  reasoningTokens?: number;
+}
+
+/** 会话累计，主程和子助手都算。`cacheHitRate` 是 0–1：缓存读 ÷ 给了缓存数的那些请求的全部输入 */
+export interface SessionUsage extends TokenCounts {
+  cacheHitRate?: number;
+}
+
+/** 圆环：已用 ÷ `limitTokens`（到这里就整理历史）；不整理历史时没有上限 */
+export interface ContextUsage {
+  usedTokens: number;
+  limitTokens?: number;
+}
+
+/** 运行时做了什么，只传数据，界面决定怎么说。`role` 是发生在谁身上（`lead` 或子助手名） */
+export type TurnSignal =
+  | { kind: "context_compacted"; role: string; beforeTokens: number; afterTokens: number }
+  | { kind: "phase_handoff"; role: string; phase: string; beforeTokens: number; afterTokens: number }
+  | ({ kind: "context_window_lowered"; role: string; windowTokens: number } & ModelRef)
+  | { kind: "model_switched"; role: string; from: ModelRef; to: ModelRef }
+  | ({ kind: "images_withheld"; role: string; count: number } & ModelRef)
+  | ({ kind: "optional_fields_dropped"; role: string; fields: string[] } & ModelRef)
+  | { kind: "subagent_started" | "subagent_finished"; name: string; depth: number };
 
 export type TurnOutcome = "done" | "aborted" | "failed";
 
@@ -297,7 +341,7 @@ export type WorkerControl = { type: "export-bundle"; outputPath: string };
 /** Worker → 渲染进程 */
 export type ServerMessage =
   /** 端口接通时发一次：Worker 手里已有的对话（有项目目录时来自 .nexteda/sessions），重启后靠它恢复界面 */
-  | { type: "hello"; transcript: TranscriptEntry[] }
+  | { type: "hello"; transcript: TranscriptEntry[]; usage?: SessionUsage; context?: ContextUsage }
   | ({ type: "decision/request" } & DecisionRequest)
   /** 决策已经没有意义（这一轮停了、Worker 重启）：卡片标成失效 */
   | { type: "decision/closed"; id: string }
@@ -321,6 +365,7 @@ export type ServerMessage =
   /** 导出交付包进行到哪了 */
   | { type: "export"; status: ExportStatus }
   | { type: "turn/event"; turnId: string; event: TurnEvent }
+  | { type: "turn/signal"; turnId: string; signal: TurnSignal }
   | {
       type: "turn/end";
       turnId: string;

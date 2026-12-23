@@ -25,6 +25,11 @@ export interface TokenUsage {
   cacheCreationTokens?: number;
   /** Part of `outputTokens` spent on reasoning or thinking. */
   reasoningTokens?: number;
+  /**
+   * In a sum only: the `inputTokens` of the requests that reported `cacheReadTokens`, so a hit rate is not
+   * diluted by requests whose vendor says nothing about the cache (see `cacheHitRate`).
+   */
+  cacheReportedInputTokens?: number;
 }
 
 export type StreamDelta = { type: "text_delta"; text: string } | { type: "thinking_delta"; text: string };

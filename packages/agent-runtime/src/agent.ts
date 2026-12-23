@@ -6,7 +6,9 @@ import {
   compactHistory,
   estimateContextTokens,
   isPhaseHandoffOnly,
+  measureContextTokens,
   phaseHandoff,
+  resolveWaterMarks,
 } from "./compaction.js";
 import { execProjectCommand } from "./exec.js";
 import { decodedImageBytes, MAX_TOOL_IMAGE_BYTES } from "./images.js";
@@ -42,7 +44,7 @@ import { PolicyEngine, type SideEffectCategory } from "./policy.js";
 import { type AgentProfile, type AgentProfileRegistry, BUILTIN_AGENT_PROFILES } from "./profiles.js";
 import { LinkedRunFiles, OPEN_IMAGE_SPEC, OPEN_IMAGE_TOOL_NAME, openImage } from "./run-images.js";
 import { READ_RUN_FILE_SPEC, READ_RUN_FILE_TOOL_NAME, readRunFile } from "./run-text.js";
-import { addTokenUsage, type JsonlSessionStore, type UsageAttribution } from "./session.js";
+import { addTokenUsage, cacheHitRate, type JsonlSessionStore, type UsageAttribution } from "./session.js";
 import {
   READ_TOOL_OUTPUT_SPEC,
   READ_TOOL_OUTPUT_TOOL_NAME,
@@ -54,7 +56,27 @@ export type AgentEvent =
   | { type: "turn_started"; role: string; provider: string; model: string }
   | { type: "text_delta"; role: string; text: string }
   | { type: "thinking_delta"; role: string; text: string }
-  | { type: "usage"; role: string; provider: string; model: string; usage: TokenUsage }
+  | {
+      /** One request's tokens. `total` is the session's sum so far, subagents included. */
+      type: "usage";
+      role: string;
+      scope: "lead" | "subagent";
+      provider: string;
+      model: string;
+      usage: TokenUsage;
+      total?: TokenUsage;
+      /** `cacheHitRate(total)`; absent when no vendor has reported cache reads. */
+      hitRate?: number;
+      /** For the lead: how full its context is, and where it will be folded. */
+      context?: ContextStatus;
+    }
+  /** A step was answered by another model than the one before it (long-context route or a fallback). */
+  | {
+      type: "model_switched";
+      role: string;
+      from: { provider: string; model: string };
+      to: { provider: string; model: string };
+    }
   | { type: "tool_called"; role: string; name: string; args: Record<string, unknown> }
   | { type: "tool_blocked"; role: string; name: string; category?: SideEffectCategory; reason: string }
   | { type: "tool_output_spilled"; role: string; name: string; id: string; bytes: number }
@@ -120,6 +142,13 @@ export type AgentEvent =
     }
   | { type: "subagent_finished"; name: string; depth: number }
   | { type: "assistant_reply"; role: string; text: string };
+
+export interface ContextStatus {
+  /** The last request and its reply, plus an estimate of what came after. */
+  usedTokens: number;
+  /** The history is folded on reaching this; absent when folding is off. */
+  limitTokens?: number;
+}
 
 export const LOCAL_EXEC_TOOL_NAME = "exec_project_command";
 export const DELEGATE_SUBAGENT_TOOL_NAME = "delegate_subagent";
@@ -279,6 +308,10 @@ export class LeadEngineerAgent {
   private readonly onEvent?: (event: AgentEvent) => void;
   private readonly history: NeutralMessage[] = [];
   private totalUsage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
+  /** The prompt and tools of the last turn, for counting the context where the vendor's count is gone. */
+  private fixed: { system: string; tools: ToolSpec[] } = { system: "", tools: [] };
+  /** The model that answered the lead's last step. */
+  private answeredBy: { provider: string; model: string } | undefined;
   private turnRunning = false;
 
   constructor(options: LeadAgentOptions) {
@@ -347,6 +380,20 @@ export class LeadEngineerAgent {
   }
 
   /** Stable per project, session and role, so a session's requests land on the same OpenAI cache. */
+  private usageSoFar(): { total: TokenUsage; hitRate?: number } {
+    const total = { ...this.totalUsage };
+    const hitRate = cacheHitRate(total);
+    return hitRate === undefined ? { total } : { total, hitRate };
+  }
+
+  /** How full the lead's context is and where it will be folded. */
+  getContext(): ContextStatus {
+    const usedTokens = measureContextTokens(this.fixed.system, this.fixed.tools, this.history);
+    if (!this.compaction) return { usedTokens };
+    const options = withContextWindow(this.compaction, this.router, this.profile.name, this.profile.model);
+    return { usedTokens, limitTokens: resolveWaterMarks(options).highWaterTokens };
+  }
+
   private cacheKeyFor(role: string): string {
     return createHash("sha256")
       .update(`${this.projectRoot}\0${this.sessionId}\0${role}`)
@@ -446,6 +493,7 @@ export class LeadEngineerAgent {
       this.pinnedText,
       this.modelFamiliesNote(),
     );
+    this.fixed = { system, tools };
 
     const rollbackLen = this.history.length;
     const userBlocks: UserBlock[] = [...images, { type: "text", text: userText }];
@@ -605,6 +653,21 @@ export class LeadEngineerAgent {
       this.history.push(assistant);
       this.persistMessage(assistant);
 
+      {
+        const to = {
+          provider: assistant.origin || plannedTarget.provider,
+          model:
+            !assistant.origin || assistant.origin === plannedTarget.provider
+              ? plannedTarget.model
+              : (this.router?.resolveFallbackModel(assistant.origin) ?? plannedTarget.model),
+        };
+        const from = this.answeredBy;
+        this.answeredBy = to;
+        if (from && (from.provider !== to.provider || from.model !== to.model)) {
+          this.onEvent?.({ type: "model_switched", role: this.profile.name, from, to });
+        }
+      }
+
       if (assistant.usage) {
         const actualProvider = assistant.origin || plannedTarget.provider;
         const actualModel =
@@ -615,6 +678,9 @@ export class LeadEngineerAgent {
         this.onEvent?.({
           type: "usage",
           role: this.profile.name,
+          scope: "lead",
+          ...this.usageSoFar(),
+          context: this.getContext(),
           provider: actualProvider,
           model: actualModel,
           usage: assistant.usage,
@@ -1227,6 +1293,8 @@ export class LeadEngineerAgent {
         if (event.type === "usage") {
           this.totalUsage = addTokenUsage(this.totalUsage, event.usage);
           this.persistUsage(event.provider, event.model, event.usage, { role: event.role, subagentRunId });
+          this.onEvent?.({ ...event, ...this.usageSoFar() });
+          return;
         }
         this.onEvent?.(event);
       },
@@ -1442,6 +1510,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
       options.onEvent?.({
         type: "usage",
         role: options.profile.name,
+        scope: "subagent",
         provider: actualProvider,
         model: actualModel,
         usage: reply.usage,
