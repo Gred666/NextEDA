@@ -261,6 +261,7 @@ describe("open_image", () => {
     expect(listing).toContain(`- ${BIG_PNG_URI} (image/png)`);
     expect(listing).toContain(`- ${SVG_URI} (image/svg+xml)`);
     expect(listing).toContain(OPEN_IMAGE_TOOL_NAME);
+    expect(listing).toContain("Where a plugin tool wants a path, give it a link from here");
     expect(listing).not.toContain("nexteda://workspace/project.md");
     expect(listing).not.toContain(FORGED_URI);
     expect(render.blocks.some((b) => b.type === "image")).toBe(false);

@@ -22,6 +22,8 @@ const tools = {
     if (out.runDir) fs.writeFileSync(path.join(out.runDir, 'probe.json'), JSON.stringify(out));
     return out;
   },
+  // Reads `file` and says which arguments arrived.
+  read: (args) => ({ args, text: fs.readFileSync(args.file, 'utf8') }),
   // A grandchild that keeps `dir` as its working directory and appends a byte to `dir/beat` every 50 ms.
   spawn_beater: ({ dir }) => {
     const code = "const fs=require('fs');setInterval(()=>fs.appendFileSync('beat','.'),50)";

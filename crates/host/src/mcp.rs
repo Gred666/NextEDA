@@ -14,7 +14,10 @@ const OBJECT_READ_WAIT: Duration = Duration::from_secs(90);
 use crate::plugin_launch::LaunchContext;
 use crate::plugin_proxy::ProcessPlugins;
 use crate::plugins::{LoadedPlugin, commit_tool_pin, load_plugins, plan_tool_pin};
-use crate::runs::{MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RUN_URI_TEMPLATE, read_run_resource};
+use crate::runs::{
+    MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RUN_URI_TEMPLATE, ResolvedRunLink, read_run_resource,
+    resolve_run_links,
+};
 use crate::user_plugins::{PluginProblem, load_user_plugins};
 use crate::workspace::{
     DEFAULT_LIST_MAX_ENTRIES, DEFAULT_READ_MAX_BYTES, EvidenceInput, EvidenceRecord,
@@ -904,6 +907,50 @@ impl HostMcpServer {
         tool_error(refusal.message)
     }
 
+    /// Give the plugin real paths for the run links in its arguments, and record each one. A call
+    /// whose links cannot be resolved or recorded does not reach the plugin.
+    async fn resolve_run_arguments(
+        &self,
+        tool: &str,
+        arguments: Option<JsonObject>,
+    ) -> Result<(Option<JsonObject>, Vec<ResolvedRunLink>)> {
+        let mut arguments = match arguments {
+            Some(arguments) if self.processes.owns(tool) => arguments,
+            // Nothing to resolve, or an unknown tool that `ProcessPlugins::call` turns down.
+            other => return Ok((other, Vec::new())),
+        };
+        let runs_root = Arc::clone(&self.runs_root);
+        let (arguments, resolved) = tokio::task::spawn_blocking(move || {
+            let resolved = resolve_run_links(&runs_root, &mut arguments);
+            (arguments, resolved)
+        })
+        .await
+        .map_err(|e| anyhow!("host worker panicked: {e}"))?;
+        let records: Vec<(String, String)> = match &resolved {
+            Ok(links) => links
+                .iter()
+                .map(|l| {
+                    (
+                        format!("{tool} {}", l.link),
+                        format!("resolved to {}", l.path),
+                    )
+                })
+                .collect(),
+            Err(err) => vec![(tool.to_owned(), format!("refused: {err:#}"))],
+        };
+        if !records.is_empty() {
+            self.with_workspace(move |ws| {
+                for (target, status) in &records {
+                    ws.append_host_audit("resolve_run_link", target, status)?;
+                }
+                Ok(())
+            })
+            .await
+            .context("record the run links of this call")?;
+        }
+        Ok((Some(arguments), resolved?))
+    }
+
     fn is_known_resource_uri(&self, uri: &str) -> bool {
         if uri == WORKSPACE_STATE_URI {
             return true;
@@ -959,7 +1006,7 @@ impl ServerHandler for HostMcpServer {
         ServerConfig::new(capabilities)
             .with_server_info(Implementation::new("nexteda-host", crate::VERSION))
             .with_instructions(
-                "NextEDA v2 Thin Engineering Host: non-blocking MCP gateway, racy-clean workspace protection, scoped workcopy transactions, handover baton, provenance-tracked evidence, and verified 2-layer plugins.",
+                "NextEDA v2 Thin Engineering Host: non-blocking MCP gateway, racy-clean workspace protection, scoped workcopy transactions, handover baton, provenance-tracked evidence, and verified 2-layer plugins. To give a plugin tool a file another plugin wrote, pass its nexteda://run/... link (or the link of a folder above it) as the whole path argument.",
             )
     }
 
@@ -987,11 +1034,17 @@ impl ServerHandler for HostMcpServer {
         async move {
             let name = request.name.to_string();
             if this.get_tool(&name).is_none() {
+                let (arguments, inputs) =
+                    match this.resolve_run_arguments(&name, request.arguments).await {
+                        Ok(resolved) => resolved,
+                        Err(err) => return Ok(tool_error(format!("{err:#}"))),
+                    };
                 let forwarded = this
                     .processes
                     .call(
                         &name,
-                        request.arguments,
+                        arguments,
+                        &inputs,
                         &this.pin_path,
                         &this.runs_root,
                         context.ct.cancelled(),

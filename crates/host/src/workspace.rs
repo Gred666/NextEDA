@@ -1705,6 +1705,26 @@ impl WorkspaceSession {
         }
     }
 
+    /// Add one line the host writes itself: to the project's log, or for a readonly session to the
+    /// log in its cache.
+    pub(crate) fn append_host_audit(
+        &mut self,
+        action: &str,
+        target: &str,
+        status: &str,
+    ) -> Result<()> {
+        match self {
+            Self::Readonly(ws) => {
+                let _cache_lock = ws.lock_cache()?;
+                ws.append_audit_locked("host", action, target, status, EvidenceSource::Tool)?;
+            }
+            Self::Managed(ws) => {
+                ws.append_audit("host", action, target, status, EvidenceSource::Tool)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn audit_log(&self) -> Result<Vec<AuditRecord>> {
         match self {
             Self::Readonly(ws) => ws.read_audit_log(),
