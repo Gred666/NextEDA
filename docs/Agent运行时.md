@@ -9,7 +9,7 @@
 | 能力 | 候选 | 实装版本 | 许可证 | 结论与理由 |
 | --- | --- | --- | --- | --- |
 | Anthropic 线路 | [`@anthropic-ai/sdk`](https://github.com/anthropics/anthropic-sdk-typescript) | `1.20.0` | Apache-2.0 | **采用**：原生支持 Messages API、`thinking: { type: "adaptive" }`、`redacted_thinking`、`output_config.effort`，以及 DeepSeek / Qwen / Kimi / MiniMax / Magpie 的 Anthropic 兼容端点 |
-| OpenAI 两条线路（Responses + Chat Completions） | [`openai`](https://github.com/openai/openai-node) | `7.74.0` | Apache-2.0 | **采用**：官方 SDK 同时覆盖 OpenAI Responses（`store: false`、`reasoning.encrypted_content`）与 OpenAI Chat Completions（DeepSeek / Qwen / Kimi / MiniMax / Magpie / OrcaRouter / OpenRouter / Ollama 的 `reasoning_content` 往返） |
+| OpenAI 两条线路（Responses + Chat Completions） | [`openai`](https://github.com/openai/openai-node) | `7.74.0` | Apache-2.0 | **采用**：官方 SDK 同时覆盖 OpenAI Responses（`store: false`、`reasoning.encrypted_content`）与 OpenAI Chat Completions（DeepSeek / Qwen / Kimi / MiniMax / Magpie / OrcaRouter / OpenRouter 的 `reasoning_content` 往返；`ollama` 预设走自己的原生线路，见「Ollama 原生线路」） |
 | Gemini 线路 | [`@google/genai`](https://github.com/googleapis/js-genai) | `3.9.0` | Apache-2.0 | **采用**：Google 官方新一代 SDK，直接支持 `generateContent`、`thinkingConfig.thinkingLevel`、part 级 `thoughtSignature` 与自定义 `httpOptions.baseUrl` |
 | 标准 MCP 客户端 | [`@modelcontextprotocol/sdk`](https://github.com/modelcontextprotocol/typescript-sdk) | `1.32.2` | MIT | **采用**：官方 TypeScript MCP SDK，`Client` + `StdioClientTransport` 直接对接 Rust 宿主 `nexteda-host mcp` |
 | 统一模型封装框架（Vercel AI SDK / LangChain） | — | — | Apache-2.0 | **不采用**：在多厂商思考签名回放（Anthropic `redacted_thinking`、OpenAI `encrypted_content`、Gemini part 级 `thoughtSignature`、Chat Completions `reasoning_content` 与跨厂商剥离）上容易隐藏或改写字段；由官方 SDK + 经 T1 校验器验证的薄编解码层直通，既不锁死新模型又能守住不变量 |
@@ -212,6 +212,17 @@ pnpm -C packages/agent-runtime test
 - OrcaRouter：`orcarouter` 改为云端 `https://api.orcarouter.ai/v1`（密钥 `$ORCAROUTER_API_KEY`，地址按它在各集成里的写法核对）；本机的 OrcaRouter Lite 改叫 `orcarouter-local`，沿用 `127.0.0.1:3000/v1`。**Lite 的文档没写默认端口，3000 是沿用旧预设，不对就在设置里改 `baseUrl`。**三个新预设（`orcarouter`、`orcarouter-local`、`magpie-anthropic`）都标了 `gateway`，严格网关拒收可选字段时照 #410 去掉再发，OpenRouter 根部的 `cache_control` 也算可选字段。改名会影响原先只写 `orcarouter`、靠本机 Lite 的配置：没配 `$ORCAROUTER_API_KEY` 时请求在本机就报缺密钥，报错里写明本机 Lite 已改叫 `orcarouter-local`，不会把请求发到云端（审查时补，2026-12-23）。桌面端设置页只给 anthropic、openai、gemini、deepseek、qwen 和自定义端点，用例运行器只用前五家，两处都不受这次改名影响。 主程跑在 `orcarouter/auto`（每次请求各选上游的虚拟路由，不是模型）上时，第一轮发一次 `route_warning` 事件，建议主程用固定模型、`auto` 只给一次性的子 Agent；不拦请求。
 - 测试：`tests/gateway-affinity.test.ts` 11 项，假网关抓真实 HTTP 请求：OpenRouter 两次请求 `session_id` 相同、超长截断、没键不发；Anthropic 模型根部一个标记、1h 带 `ttl`、关缓存不标；Gemini 和 Qwen 标最后一条用户或工具消息、第二次请求标记移到工具结果上且全请求只有一处、末尾是助手消息时标它前面的用户消息、关缓存不标；Magpie 两个端点都带头、不带 `session_id`、Anthropic 端点保留缓存标记；预设地址；主程三次请求同一个键、子 Agent 另一个键；`orcarouter/auto` 只警告一次、固定模型不警告。变异对照 12 处都被抓到：不截断、关缓存照标、不加 `ttl`、不跳过助手消息、不标最后一条、标了不停、Qwen 不在名单、不发 `session_id`、不发会话头、子 Agent 不拿键、每轮都警告、把别的模型也当 `auto`。
 - 没验证：没连真实的 OpenRouter、Magpie、OrcaRouter，粘住后的真实命中率没有数字；OpenRouter 对 Gemini 工具消息上的内容块标记只按文档写法发，没在线确认。
+
+**Ollama 原生线路**（#238，2026-12-23）
+
+- 起因：Ollama 的 OpenAI 兼容端点设不了上下文长度。不设时服务端按显存开 4K、32K 或 256K（[官方 context-length 页](https://docs.ollama.com/context-length)），超出的部分静默截掉、不报错，系统提示和硬件约束最先被截；空闲 5 分钟就卸载模型，提示缓存跟着没了。
+- 做法：新线路 `wireApi: "ollama-chat"`（`src/models/ollama.ts`），直接发 `POST /api/chat`（按[官方 API 参考](https://docs.ollama.com/api/chat)和[工具调用页](https://docs.ollama.com/capabilities/tool-calling)，2026-12-23 读）。`ollama` 预设改走它，`baseUrl` 仍写 `…/v1`（列模型的 `/v1/models` 照用），原生请求发到去掉 `/v1` 的根地址。
+- 每次请求带 `options.num_ctx`：取 `ProviderRegistry.contextWindow`，也就是折叠用的同一个窗口（用户写的 `contextWindows` > Modelfile 里的 `num_ctx` > 预设默认 32768），所以 Ollama 开的窗口和我们按它折叠的窗口是同一个数，不会有一截被悄悄截掉。原生线路上不再读 `/api/ps`：我们自己发 `num_ctx`，它报的已加载长度只是上一次请求（或显存默认）要的，不是上限。`maxTokens` 给了就发 `num_predict`。
+- `keep_alive` 默认 `"30m"`（Ollama 自己默认 5 分钟），`compat.ollamaKeepAlive` 可改（`-1` 一直留着，`0` 用完就卸）。
+- 消息格式：系统提示作第一条 `system` 消息；工具调用没有 id、参数是对象，回复里的每个调用另起一个不重复的 id；工具结果是 `role: "tool"` + `tool_name` + `content`；图片（用户消息和工具结果里的）是消息上的 base64 `images`；模型回的 `thinking` 存成和 Chat Completions 一样的 `reasoning_content` 思考块，只回放给同一家，`replayReasoning: false` 时不回放。流式回复是 NDJSON，思考和正文边到边发，最后一行 `done: true` 才算完，中途断了或收到 `error` 行就抛错，不返回半截。用量：`prompt_eval_count` 作输入，`prompt_eval_cached_count` 作缓存命中（官方没说前者含不含后者，输入不报得比缓存少），`eval_count` 作输出。HTTP 错误带状态码抛出，和各家 SDK 的错误一样能被重试和超窗判断认出来；不是本机占位密钥时发 `Authorization: Bearer`。
+- 测试：`tests/ollama-native.test.ts` 11 项，假 Ollama 抓真实请求：请求发到 `/api/chat` 且带系统提示、工具、`num_ctx`、`num_predict`、`keep_alive`；窗口取登记的、默认 32K、自建的原生 Provider 没有任何窗口也是 32K，`keep_alive` 可改；两路并行工具调用往返（对象参数、id 不重复且跨回复不重复、`tool_name`、用户和工具结果里的图片、思考回放）；思考只回放给同一家、关了不回放；流式 NDJSON（行被拆在两次读里、思考与正文增量、工具调用与用量）；最后一行没有换行；缓存数大于输入数时不少报；流断在最后一行之前、`error` 行；404 带状态码和服务端原话、真密钥发 Bearer；中途取消；原生线路的窗口探测跳过 `/api/ps`、保留 Modelfile 的 `num_ctx`。变异对照 16 处都被抓到。
+- 没做：桌面端的自定义端点仍只有 OpenAI 兼容和 Anthropic 两种线路，在桌面端配 Ollama 还是走 OpenAI 兼容端点、没有 `num_ctx`；要加「Ollama 原生」选项是桌面端那一路的事。`think`（开关思考）不发，按模型自己的默认。vLLM、SGLang 不需要单独线路：保持前缀只追加即可吃满它们的前缀缓存（#237 已做）。
+- 没验证：没有真机 Ollama，只用假服务端；`prompt_eval_count` 是否含缓存命中没在真机上确认。
 
 **长上下文路由保持不变**（[#312](https://github.com/Gred666/NextEDA/issues/312)，2026-12-22）
 
