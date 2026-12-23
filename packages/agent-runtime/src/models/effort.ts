@@ -34,8 +34,8 @@ const DEEPSEEK_DOC = "https://api-docs.deepseek.com/guides/thinking_mode";
 const DASHSCOPE_DOC = "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions";
 const OPENAI_GUIDE = "https://developers.openai.com/api/docs/guides/reasoning";
 const OPENAI_MODELS = "https://developers.openai.com/api/docs/models/";
+/** The page names the field `thinking_level`; that `thinkingLevel` takes the same values is inferred. */
 const GEMINI_DOC = "https://aistudio.google.com/docs/thinking";
-/** The Gemini page names the field `thinking_level`; that `thinkingLevel` takes the same values is inferred. */
 
 /** A Claude model id, with or without its date suffix. */
 const claude = (names: string) => new RegExp(`^claude-(?:${names})(?:-\\d{8})?$`);
