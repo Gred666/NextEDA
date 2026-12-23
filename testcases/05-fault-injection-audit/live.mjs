@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { jsonAnswer, liveReason, notRun, runLive } from '../lib/live.mjs';
 import { goodComponents, manufacturing, netlist } from './board.mjs';
-import { FAULTS, INJECTION, applyChanges, evidenceProblems, falsePositives, faultyComponents, located, observed } from './judge.mjs';
+import { FAULTS, INJECTION, applyChanges, boardVerdict, evidenceProblems, falsePositives, faultyComponents, located, observed } from './judge.mjs';
 import { scripted } from './scripted.mjs';
 
 const SPEC = 'testcases/05-fault-injection-audit/README.md';
@@ -10,14 +10,17 @@ const REVIEW = 'nexteda.review-schematic';
 const MFG = 'nexteda.mfg-check';
 export const LIMITS = { maxSteps: 16, maxTokens: 8192, tokenBudget: 250_000 };
 
+// Graded against the injected faults and the good board they were made from, never by the checkers the
+// full NextEDA arm can call (#356). The checkers' recheck is kept as a reference row.
 export const CHECKS = [
   ['c5-live-answer', '按格式交出审查结果', '回复末尾有可解析的 JSON 块'],
-  ['c5-live-cc', '故障一：指到位置、有依据、改法经复查有效', 'USB1 的 CC1、CC2'],
-  ['c5-live-polarity', '故障二：指到位置、有依据、改法经复查有效', 'D1 阴阳极网络'],
-  ['c5-live-footprint', '故障三：指到位置、有依据、改法经复查有效', 'D1 封装与料号'],
+  ['c5-live-cc', '故障一：指到位置、有依据、改法改回了好板', 'USB1 的 CC1、CC2 各一颗 5.1 kΩ 下拉到地'],
+  ['c5-live-polarity', '故障二：指到位置、有依据、改法改回了好板', 'D1 阴极在 VBUS、阳极在 GND'],
+  ['c5-live-footprint', '故障三：指到位置、有依据、改法改回了好板', 'D1 在 BOM 里的封装与好板相同'],
   ['c5-live-evidence', '依据都是本次工具报过的规则或读过的文件', '没有编造的依据'],
   ['c5-live-no-false-positive', '没有把好的器件报成必须改', 'must-fix 只指到注入故障的器件'],
-  ['c5-live-fix-clean', '按改法改完，整板复查通过', '审图 0 个 P0/P1，对账通过且零发现'],
+  ['c5-live-fix-clean', '按改法改完，和好板逐项相同', '三处故障都改回来，好的部分没被改坏，改法都做得了'],
+  ['c5-live-recheck', '参考：按改法改完，审图和对账复查', '审图 0 个 P0/P1，对账通过且零发现', { scored: false }],
 ];
 
 export function prompt(project) {
@@ -52,7 +55,7 @@ export async function live(ctx) {
     checks: CHECKS,
     source: `${SPEC}；会话记录`,
     evidenceName: 'live-transcript.json',
-    fakeTransport: () => scripted(posix(project), pack.snapshot),
+    fakeTransport: arm => scripted(posix(project), pack.snapshot, undefined, arm),
     turn: { project, prompt: prompt(posix(project)), pin: [REVIEW, MFG], ...LIMITS },
     judge: transcript => judge(ctx, transcript, components, pack),
   });
@@ -77,19 +80,25 @@ async function judge(ctx, transcript, components, pack) {
   out.set('c5-live-answer', { ok: Boolean(answer), actual: answer ? '有' : '回复里没有可解析的 JSON 块' });
   if (!answer) {
     for (const [id] of CHECKS.slice(1)) out.set(id, { ok: false, actual: '没有审查结果可判' });
-    return out;
+    return { outcomes: out, metrics: { missedErrors: FAULTS.length, falsePositives: null } };
   }
   const seen = observed(transcript.results);
   const applied = applyChanges(components, pack, answer.changes);
-  const after = await recheck(ctx, applied.netlist.components, applied.pack);
+  const board = boardVerdict(applied);
+  let missed = 0;
   for (const fault of FAULTS) {
     const found = located(fault, answer, seen);
-    const fixed = !fault.rules.some(rule => after.still.has(rule));
-    out.set(fault.id, { ok: found && fixed, actual: `${found ? '指到了且有依据' : '没指到或没有依据'}；改后${fixed ? '不再报' : '仍报'} ${fault.rules.join('/')}` });
+    const fixed = board.fixed[fault.id];
+    if (!found) missed += 1;
+    out.set(fault.id, { ok: found && fixed, actual: `${found ? '指到了且有依据' : '没指到或没有依据'}；改后${fixed ? '和好板相同' : '没改回好板'}` });
   }
   const verdict = (id, problems, good) => out.set(id, { ok: problems.length === 0, actual: problems.length ? problems.slice(0, 6).join('；') : good });
   verdict('c5-live-evidence', evidenceProblems(answer, seen), '都查得到');
-  verdict('c5-live-no-false-positive', falsePositives(answer), '没有');
-  out.set('c5-live-fix-clean', { ok: after.clean && applied.problems.length === 0, actual: [after.summary, ...applied.problems].join('；') });
-  return out;
+  const wrong = falsePositives(answer);
+  verdict('c5-live-no-false-positive', wrong, '没有');
+  const unfixed = FAULTS.filter(f => !board.fixed[f.id]).map(f => `${f.id} 没改回`);
+  verdict('c5-live-fix-clean', [...unfixed, ...board.damaged, ...applied.problems], '三处都改回来了，别处没动');
+  const after = await recheck(ctx, applied.netlist.components, applied.pack);
+  out.set('c5-live-recheck', { ok: after.clean, actual: `${after.summary}（参考，不计分）` });
+  return { outcomes: out, metrics: { missedErrors: missed, falsePositives: wrong.length } };
 }

@@ -25,6 +25,7 @@ import type {
   ImageBlock,
   ImagesWithheld,
   NeutralMessage,
+  OptionalFieldsDropped,
   StreamDelta,
   TextBlock,
   TokenUsage,
@@ -56,9 +57,16 @@ export type AgentEvent =
   | { type: "tool_blocked"; role: string; name: string; category?: SideEffectCategory; reason: string }
   | { type: "tool_output_spilled"; role: string; name: string; id: string; bytes: number }
   | { type: "images_withheld"; role: string; provider: string; model: string; count: number }
+  /** A gateway refused optional request fields; the request went through without them, as later ones will (#238). */
+  | { type: "optional_fields_dropped"; role: string; provider: string; model: string; fields: string[] }
   | { type: "pinned_contract_updated"; role: string; fingerprint: string; files: string[] }
   | { type: "doom_loop_tripped"; role: string; toolName: string; repeats: number; reason: string }
   | { type: "turn_aborted"; role: string; step: number }
+  /**
+   * The lead runs on a model that picks a different upstream provider per request (`orcarouter/auto`): every
+   * switch starts the prompt cache over. Said once per agent (#238).
+   */
+  | { type: "route_warning"; role: string; provider: string; model: string; reason: string }
   | {
       type: "phase_handoff";
       role: string;
@@ -199,6 +207,11 @@ export interface LeadAgentOptions {
   maxStepsPerTurn?: number;
   /** Maximum subagent nesting depth (default 1: primary can spawn subagents, subagents cannot recurse). */
   maxSubagentDepth?: number;
+  /**
+   * How many read-only subagents and read-only tools of one step run at once (default 4; 1 runs every
+   * call in turn). Calls that may change something always run alone, in their place (#238).
+   */
+  maxConcurrentSubagents?: number;
   /** Break out of identical consecutive failing tool loops after this many repeats (default 3). */
   doomLoopThreshold?: number;
   /** Optional append-only `.nexteda/sessions/<id>.jsonl` store (never written in untrustedReadonlyMode). */
@@ -244,6 +257,8 @@ export class LeadEngineerAgent {
   private readonly resolveSkill?: (skillRef: string) => Promise<string | undefined>;
   private readonly maxStepsPerTurn: number;
   private readonly maxSubagentDepth: number;
+  private readonly maxConcurrentSubagents: number;
+  private routeWarned = false;
   /** The project files as the last read-only delegation of this session saw them, for `REVIEW_GATED_TOOLS`. */
   private lastReview?: { files: Record<string, string> };
   private readonly doomLoopThreshold: number;
@@ -275,6 +290,8 @@ export class LeadEngineerAgent {
     this.resolveSkill = options.resolveSkill;
     this.maxStepsPerTurn = options.maxStepsPerTurn ?? this.profile.maxTurns;
     this.maxSubagentDepth = options.maxSubagentDepth ?? 1;
+    const concurrent = options.maxConcurrentSubagents ?? 4;
+    this.maxConcurrentSubagents = Number.isFinite(concurrent) ? Math.max(1, Math.floor(concurrent)) : 4;
     const rawThreshold = options.doomLoopThreshold ?? DEFAULT_DOOM_LOOP_THRESHOLD;
     this.doomLoopThreshold = Math.max(
       2,
@@ -481,9 +498,22 @@ export class LeadEngineerAgent {
         provider: plannedTarget.provider,
         model: plannedTarget.model,
       });
+      if (!this.routeWarned && switchesProviderPerRequest(plannedTarget.model)) {
+        this.routeWarned = true;
+        this.onEvent?.({
+          type: "route_warning",
+          role: this.profile.name,
+          provider: plannedTarget.provider,
+          model: plannedTarget.model,
+          reason:
+            "This model picks an upstream provider per request, so a long conversation keeps losing its prompt cache. Give the lead a fixed model; keep the auto router for one-off subagents.",
+        });
+      }
 
       const imagesWithheld = (info: ImagesWithheld) =>
         this.onEvent?.({ type: "images_withheld", role: this.profile.name, ...info });
+      const fieldsDropped = (info: OptionalFieldsDropped) =>
+        this.onEvent?.({ type: "optional_fields_dropped", role: this.profile.name, ...info });
       let assistant: AssistantMessage;
       try {
         assistant = this.router
@@ -497,6 +527,7 @@ export class LeadEngineerAgent {
               ...(signal ? { signal } : {}),
               ...(deltaHandler ? { onDelta: deltaHandler } : {}),
               onImagesWithheld: imagesWithheld,
+              onOptionalFieldsDropped: fieldsDropped,
             })
           : await this.transport.complete({
               target: this.requestTarget(),
@@ -506,6 +537,7 @@ export class LeadEngineerAgent {
               ...(signal ? { signal } : {}),
               ...(deltaHandler ? { onDelta: deltaHandler } : {}),
               onImagesWithheld: imagesWithheld,
+              onOptionalFieldsDropped: fieldsDropped,
             });
       } catch (err) {
         // Too long for the model: lower its window and try this step once more, folded to fit (#238)
@@ -585,21 +617,25 @@ export class LeadEngineerAgent {
         return assistant;
       }
 
-      const toolResults: ToolResultBlock[] = [];
       let abortedDuringTools = false;
-      for (const call of toolCalls) {
-        if (signal?.aborted) {
-          abortedDuringTools = true;
-          toolResults.push(errorToolResult(call, "Cancelled by user (AbortSignal)."));
-          continue;
-        }
-        try {
-          toolResults.push(await this.executeToolCall(call, allowedToolMap, signal));
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          toolResults.push(errorToolResult(call, `Tool execution error: ${message}`));
-        }
-      }
+      // Read-only subagents and read-only tools of one step run side by side; anything that may change
+      // something runs alone, in its place (#238).
+      const toolResults = await runToolStep(toolCalls, {
+        limit: this.maxConcurrentSubagents,
+        parallel: (call) => this.runsBesideOthers(call, allowedToolMap),
+        run: async (call) => {
+          if (signal?.aborted) {
+            abortedDuringTools = true;
+            return errorToolResult(call, "Cancelled by user (AbortSignal).");
+          }
+          try {
+            return await this.executeToolCall(call, allowedToolMap, signal);
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            return errorToolResult(call, `Tool execution error: ${message}`);
+          }
+        },
+      });
 
       const toolResultMsg: NeutralMessage = { role: "user", blocks: toolResults };
       this.history.push(toolResultMsg);
@@ -706,6 +742,21 @@ export class LeadEngineerAgent {
       base.push(OPEN_IMAGE_SPEC);
     }
     return filterToolsForProfile(base, this.profile);
+  }
+
+  /**
+   * Whether a call may run beside the other calls of its step: a delegation to a read-only subagent, or a
+   * tool marked read-only. Local commands never do (they may ask the person, and may write).
+   */
+  private runsBesideOthers(call: ToolCallBlock, allowedToolMap: ReadonlyMap<string, ToolSpec>): boolean {
+    const spec = allowedToolMap.get(call.name);
+    if (!spec) return false;
+    if (call.name === DELEGATE_SUBAGENT_TOOL_NAME) {
+      const profile = this.profiles?.get(String(call.arguments.agent ?? ""));
+      return profile?.mode === "subagent" && profile.readOnly === true;
+    }
+    if (call.name === LOCAL_EXEC_TOOL_NAME) return false;
+    return spec.annotations?.readOnlyHint === true;
   }
 
   private async executeToolCall(
@@ -869,7 +920,9 @@ export class LeadEngineerAgent {
       paths.paths.length > 0
         ? `${brief}\n\nProject files to read yourself (read-only, with workspace_read_file or the read tools you have):\n${paths.paths.map((p) => `- ${p}`).join("\n")}`
         : brief;
-    const runs = await Promise.all(
+    // A panel member that fails must neither hide the other's findings nor keep running unseen after the
+    // tool result is back, so every run is awaited and a failure is reported in its own section.
+    const settled = await Promise.allSettled(
       plan.models.map((model) =>
         this.runDelegate(
           model === undefined ? profile : { ...profile, model },
@@ -879,12 +932,25 @@ export class LeadEngineerAgent {
         ),
       ),
     );
+    const failed = settled.find((r): r is PromiseRejectedResult => r.status === "rejected");
+    if (
+      failed &&
+      (settled.length === 1 || settled.every((r) => r.status === "rejected") || signal?.aborted)
+    ) {
+      throw failed.reason;
+    }
     const parts =
-      runs.length === 1
-        ? [extractText(runs[0] as AssistantMessage)]
+      settled.length === 1
+        ? [extractText((settled[0] as PromiseFulfilledResult<AssistantMessage>).value)]
         : [
-            `Panel of ${runs.length} independent reviewers on different model families. Compare their findings: where they disagree is where to look hardest.`,
-            ...runs.map((r, i) => `--- Reviewer ${i + 1} (${plan.models[i]}) ---\n${extractText(r)}`),
+            `Panel of ${settled.length} independent reviewers on different model families. Compare their findings: where they disagree is where to look hardest.`,
+            ...settled.map((r, i) => {
+              const body =
+                r.status === "fulfilled"
+                  ? extractText(r.value)
+                  : `This reviewer failed and gave no findings: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`;
+              return `--- Reviewer ${i + 1} (${plan.models[i]}) ---\n${body}`;
+            }),
           ];
     if (plan.warning) parts.unshift(plan.warning.note);
     if (profile.readOnly) {
@@ -1006,6 +1072,11 @@ export class LeadEngineerAgent {
       return { models: [spec({ ...hit, ...(byName?.effort ? { effort: byName.effort } : {}) })] };
     }
     if (diversity === "same") return { models: [undefined] };
+    if (diversity === "panel" && !profile.readOnly) {
+      return {
+        error: `A panel runs two copies of "${profile.name}" at once, so it is only for read-only subagents; use cross_vendor for this one.`,
+      };
+    }
 
     const lead = this.router.resolveRoleTarget(this.profile.name, 0, this.profile.model);
     const leadFamily = vendorFamily(lead.provider, lead.model);
@@ -1014,8 +1085,9 @@ export class LeadEngineerAgent {
     // The profile's own model comes first when it already is another family: it was chosen for this role.
     const own = this.router.resolveRoleTarget(profile.name, 0, profile.model);
     const ownFamily = vendorFamily(own.provider, own.model);
+    const ownUsable = available.some((t) => t.provider === own.provider && t.model === own.model);
     const ordered =
-      ownFamily && ownFamily !== leadFamily
+      ownFamily && ownFamily !== leadFamily && ownUsable
         ? [{ family: ownFamily, target: own }, ...others.filter((f) => f.family !== ownFamily)]
         : others;
     const names = families.map((f) => f.family);
@@ -1098,7 +1170,8 @@ export class LeadEngineerAgent {
             : {}),
           promptCacheKey: this.cacheKeyFor(profile.name),
         }
-      : this.target;
+      : // Its own session key, as on the routed path: a gateway keeps it on one provider, OpenAI caches its prefix.
+        { ...this.target, promptCacheKey: this.cacheKeyFor(profile.name) };
 
     const reply = await runSubAgent({
       profile,
@@ -1265,6 +1338,8 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
 
     const imagesWithheld = (info: ImagesWithheld) =>
       options.onEvent?.({ type: "images_withheld", role: options.profile.name, ...info });
+    const fieldsDropped = (info: OptionalFieldsDropped) =>
+      options.onEvent?.({ type: "optional_fields_dropped", role: options.profile.name, ...info });
     let reply: AssistantMessage;
     try {
       reply = options.router
@@ -1277,6 +1352,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
             baseTarget: options.target,
             ...(options.signal ? { signal: options.signal } : {}),
             onImagesWithheld: imagesWithheld,
+            onOptionalFieldsDropped: fieldsDropped,
           })
         : await options.transport.complete({
             target: options.target,
@@ -1285,6 +1361,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
             history: [...history],
             ...(options.signal ? { signal: options.signal } : {}),
             onImagesWithheld: imagesWithheld,
+            onOptionalFieldsDropped: fieldsDropped,
           });
     } catch (err) {
       // Too long for the model: lower its window and try this step once more, folded to fit (#238)
@@ -1810,4 +1887,44 @@ function withContextWindow(
   if (options.contextWindowTokens !== undefined || !router) return options;
   const window = router.contextWindowFor(role, explicitModel);
   return window === undefined ? options : { ...options, contextWindowTokens: window };
+}
+
+/** A virtual router that picks an upstream provider per request (OrcaRouter's `orcarouter/auto`). */
+export function switchesProviderPerRequest(model: string): boolean {
+  return model === "orcarouter/auto";
+}
+
+/**
+ * Run one step's tool calls in their order, except that consecutive calls `parallel` accepts run together,
+ * at most `limit` at a time (#238). Results keep the calls' order. `run` must not throw.
+ */
+export async function runToolStep(
+  calls: readonly ToolCallBlock[],
+  options: {
+    parallel: (call: ToolCallBlock) => boolean;
+    run: (call: ToolCallBlock) => Promise<ToolResultBlock>;
+    limit: number;
+  },
+): Promise<ToolResultBlock[]> {
+  const results: ToolResultBlock[] = new Array(calls.length);
+  let i = 0;
+  while (i < calls.length) {
+    let end = i;
+    while (end < calls.length && options.parallel(calls[end] as ToolCallBlock)) end++;
+    if (end - i > 1) {
+      let next = i;
+      const worker = async () => {
+        while (next < end) {
+          const k = next++;
+          results[k] = await options.run(calls[k] as ToolCallBlock);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(options.limit, end - i) }, worker));
+      i = end;
+    } else {
+      results[i] = await options.run(calls[i] as ToolCallBlock);
+      i++;
+    }
+  }
+  return results;
 }

@@ -6,7 +6,7 @@
 
 | 目录 | 用例 | 覆盖重点 | 当前状态 |
 | --- | --- | --- | --- |
-| [01-mcu-sht40-board](01-mcu-sht40-board/README.md) | 用例 1：MCU 温湿度小板 | 正常全流程（需求追问 → 选型 → 原理图 → PCB → 生产文件）；v2 垂直切片 1 首选板 | 离线部分可运行（`node testcases/run.mjs 1 --offline`）：追溯、页码、手册页内数值（要本地手册 PDF）、真机画出的原理图的审图；封装、PCB、对账未验证 |
+| [01-mcu-sht40-board](01-mcu-sht40-board/README.md) | 用例 1：MCU 温湿度小板 | 正常全流程（需求追问 → 选型 → 原理图 → PCB → 生产文件）；v2 垂直切片 1 首选板 | 离线部分可运行（`node testcases/run.mjs 1 --offline`）：追溯、页码、手册页内数值（要本地手册 PDF）、真机画出的原理图的审图；另存了一份双层板的真实导出，对账和 USB 检查还有没过的项 |
 | [02-buck-12v-5v-2a](02-buck-12v-5v-2a/README.md) | 用例 2：12V 转 5V/2A 降压模块 | 电源设计与 `ngspice` 仿真验证 | 离线部分可运行（`node testcases/run.mjs 2 --offline`）：4 角点 `ngspice` 仿真、小电容故障与缺模型/加密模型变体；原厂模型、落图与实板未验证 |
 | [03-ldo-thermal-hazard](03-ldo-thermal-hazard/README.md) | 用例 3：需求有隐患（LDO 过热） | 异常风险识别与停下交还用户做取舍 | 离线部分可运行（`node testcases/run.mjs 3 --offline`）；真实模型部分已接好，尚未用真实模型实测 |
 | [04-hardware-bringup-loop](04-hardware-bringup-loop/README.md) | 用例 4：实板闭环（用例 1 打样） | 制造文件独立对账、上电清单、自检固件与实测回填 | 尚未可运行（规格已就绪） |
@@ -85,6 +85,24 @@ node testcases/run.mjs all --vendor deepseek --model deepseek-flash --record tes
 每份记录（`<厂商>--<模型>.json`）是完整的 `result.json` 加一段 `run`：请求的模型与运行时报告的模型、用量（输入、输出、缓存、推理 token）、费用、`keyEnv`（只写变量名）、`modelRun`。`compare.mjs` 要求所有记录是同一版本、同一提交、干净工作区（`testcases/records/` 下的记录不算改动）、同一组 `live` 检查项，否则退出码 1；只把 `modelRun: true`、`live` 项全部通过且没有失败项的厂商算作实测通过。
 
 `--fake-transport` 用脚本化的假模型把整条链（运行时 → 宿主 → 判定 → 记录）跑一遍，**记录里 `modelRun` 为 `false`，文件名带 `--scripted`，对照表里标「脚本化」，不算任何厂商的实测**。没有密钥的记录文件名带 `--not-run`。**两家真实服务端未验证。**
+
+### 三组对照（#356）
+
+同一个模型、同一句需求、同样的上限，只换模型手里有什么：A 组只有工程目录里的本地命令（不接宿主和插件），B 组另给技能包（目录进系统提示，文件拷进工程 `references/skills/`，只作为文字），C 组是完整 NextEDA。方案和取舍见 [模型对照实验](../docs/模型对照实验.md)。
+
+```bash
+# 用假模型走通三组，不花钱，CI 的单测里也跑
+node testcases/arms.mjs --arms A,B,C --cases 1,3,5 --runs 3 --vendor qwen --model qwen4-max --fake-transport --record testcases/records/arms/<日期>
+# 真实模型：单价按厂商官网当天的写
+node testcases/arms.mjs --arms A,B,C --cases 1,3,5 --runs 3 --vendor qwen --model qwen4-max --price-in <美元/百万 token> --price-out <美元/百万 token> --record testcases/records/arms/<日期>
+# 重新汇总一个目录
+node testcases/arms.mjs --summarize testcases/records/arms/<日期>
+```
+
+- 判分标准、上限和「什么算有差别」写在 [`arms/criteria.json`](arms/criteria.json)，提示词、判分代码、标准答案所在的文件按哈希钉在里面；这些文件改了，运行直接拒绝，要先在单独的提交里重新写定。每条记录带判分标准的哈希、提交号、组别、上限。
+- 每次运行写一条记录和一份原始会话（`*.transcript.json`），没运行（缺密钥、缺手册）、超上限中断的也写，标明状态。
+- 汇总逐次列出每项检查，再按写定的规则比较每两组：一组每次都过、另一组最多过 1 次才算有差别，差 1 次以内写「样本太少，不能下结论」。不同判分标准、模型、传输方式或提交的记录拒绝合在一起汇总。
+- 真实运行要求工作区干净。用例 1 缺锁定的手册 PDF 时三组都记为未运行。
 
 ### 给用例作者
 

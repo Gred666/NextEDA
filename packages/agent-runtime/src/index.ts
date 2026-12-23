@@ -8,6 +8,7 @@ export {
   type RunTurnOptions,
   runIndependentReview,
   runSubAgent,
+  runToolStep,
   type SubAgentRunOptions,
 } from "./agent.js";
 export {
@@ -48,7 +49,12 @@ export {
   StdioMcpClient,
   type StdioMcpClientOptions,
 } from "./mcp-client.js";
-export { type ModelTransport, OfficialSdkTransport } from "./models/client.js";
+export {
+  isGatewayTarget,
+  type ModelTransport,
+  OfficialSdkTransport,
+  withoutOptionalChatFields,
+} from "./models/client.js";
 export {
   canonicalTools,
   decodeAnthropicResponse,
@@ -74,6 +80,14 @@ export {
   parseModelListing,
   type WindowSource,
 } from "./models/discovery.js";
+export {
+  completeOllamaChat,
+  decodeOllamaChatResponse,
+  encodeOllamaChatRequest,
+  OLLAMA_DEFAULT_KEEP_ALIVE,
+  OLLAMA_DEFAULT_NUM_CTX,
+  type OllamaOptions,
+} from "./models/ollama.js";
 export { contextOverflow } from "./models/overflow.js";
 export { BUILTIN_PROVIDER_PRESETS, ProviderRegistry } from "./models/registry.js";
 export {
@@ -97,6 +111,7 @@ export type {
   ImagesWithheld,
   ModelTurnInput,
   NeutralMessage,
+  OptionalFieldsDropped,
   PromptCacheTtl,
   ProviderConfig,
   ProviderName,
