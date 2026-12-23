@@ -11,6 +11,7 @@
 pub mod bundle;
 pub mod confirm;
 pub mod evidence_deps;
+pub mod experience;
 pub mod mcp;
 pub mod plugin_launch;
 pub mod plugin_process;

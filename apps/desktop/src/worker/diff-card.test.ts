@@ -1,9 +1,11 @@
 import type { HostMcpGateway, HostResourceContents, HostToolResult } from "@nexteda/agent-runtime";
 import { describe, expect, it } from "vitest";
 import {
+  APPLY_PCB_TOOL,
   APPLY_TOOL,
   DiffCards,
   DRAW_SCHEMATIC_TOOL,
+  describePcbEdit,
   describeSemanticDiff,
   MAX_IMAGE_BYTES,
   MAX_SVG_BYTES,
@@ -413,5 +415,152 @@ describe("DiffCards", () => {
     const wrapped = new DiffCards().wrap(host);
     expect(await wrapped.callTool("workspace_status", {})).toEqual({ isError: false, text: "ok" });
     expect(await wrapped.listTools()).toEqual([]);
+  });
+});
+
+describe("改 PCB 的那一次", () => {
+  const EDIT = {
+    workcopyManifest: MANIFEST,
+    updateFromSchematic: true,
+    layerCount: 4,
+    outline: { rect: [0, 0, 1968.5, 1181.1], radius: 40 },
+    remove: { nets: ["GND"], ids: ["t1", "t2"] },
+    netClasses: [{ name: "PWR", nets: ["+3V3", "VBUS"], trackWidth: 20, clearance: 8 }],
+    tracks: [
+      {
+        net: "I2C_SDA",
+        layer: "TOP",
+        width: 10,
+        path: [
+          [0, 0],
+          [1, 1],
+        ],
+      },
+      {
+        net: "I2C_SDA",
+        layer: "TOP",
+        width: 10,
+        path: [
+          [1, 1],
+          [2, 2],
+        ],
+      },
+    ],
+    vias: [{ net: "GND", x: 1, y: 1, hole: 12, diameter: 24 }],
+    pours: [
+      {
+        net: "GND",
+        layer: "BOTTOM",
+        path: [
+          [0, 0],
+          [1, 0],
+          [1, 1],
+        ],
+      },
+    ],
+    keepouts: [
+      {
+        layer: "MULTI",
+        path: [
+          [0, 0],
+          [1, 0],
+          [1, 1],
+        ],
+        rules: ["noTracks"],
+      },
+    ],
+  };
+  const payload = {
+    status: "verified",
+    semanticDiff: {
+      placementsAdded: ["C7"],
+      placementsModified: [{ id: "U1", changes: [{ field: "x", before: 1, after: 2 }] }],
+      pcbNetsAdded: ["I2C_SDA"],
+    },
+    counts: {
+      before: { layers: 2, tracks: 0, vias: 0, pours: 0, keepouts: 0 },
+      after: { layers: 4, tracks: 34, vias: 1, pours: 1, keepouts: 0 },
+    },
+    drcViolations: { before: 0, after: 2 },
+    newViolations: [{ rule: "a" }, { rule: "b" }],
+    unrouted: { connections: 3, nets: {} },
+    warnings: ["the GND pour on BOTTOM has no copper"],
+    visuals: { before: { schematicSvg: "before/r/schematic.svg" }, after: {} },
+    pathsRelativeToRunDir: true,
+  };
+  const result: HostToolResult = {
+    isError: false,
+    text: JSON.stringify(payload),
+    structuredContent: payload,
+    resourceLinks: [{ uri: RUN, name: "run-index.json" }],
+  };
+
+  it("板框、摆放、走线、铺铜用普通话写出来，读回的数量和检查结果在说明里，不取原理图渲染图", async () => {
+    const { host, reads } = fakeHost(
+      {},
+      { [APPLY_PCB_TOOL]: result, [PROMOTE_TOOL]: { isError: false, text: "{}" } },
+    );
+    const cards = new DiffCards();
+    cards.attach(host);
+    const wrapped = cards.wrap(host);
+    await wrapped.callTool(APPLY_PCB_TOOL, EDIT);
+    let diff: Awaited<ReturnType<DiffCards["forConfirmation"]>>;
+    const original = host.callTool.bind(host);
+    host.callTool = async (name, args, options) => {
+      if (name === PROMOTE_TOOL) diff = await cards.forConfirmation({ tool: PROMOTE_TOOL, message: "r1" });
+      return original(name, args, options);
+    };
+    await wrapped.callTool(PROMOTE_TOOL, { runId: "r1" });
+    expect(diff?.applies).toBe(1);
+    expect(diff?.sections).toEqual([
+      {
+        title: "PCB",
+        lumped: true,
+        lines: [
+          "把原理图里的新器件和网络更新到 PCB",
+          "铜层改为 4 层",
+          "板框改为 50 × 30 mm",
+          "器件放上板：C7",
+          "移动了器件：U1",
+          "删掉这些网络的走线和过孔：GND",
+          "删掉 2 处走线、过孔、铺铜或禁布区",
+          "网络 +3V3、VBUS 的规则：线宽 20 mil，间距 8 mil",
+          "画了 2 条走线：I2C_SDA",
+          "打了 1 个过孔：GND",
+          "铺铜：GND（底层）",
+          "加了 1 个禁布区",
+        ],
+      },
+      { title: "PCB 网络", lines: ["新增网络：I2C_SDA"] },
+    ]);
+    expect(diff?.notes).toEqual([
+      "改完读回：铜层 2 → 4 层，走线 0 → 34 段，过孔 0 → 1 个，铺铜 0 → 1 块。",
+      "规则检查的问题 0 → 2 处，其中 2 处是这次新出现的，还有 3 处连线没接上。",
+      "注意：底层的 GND 铺铜是空的。",
+      "PCB 的改动没有能在这里看的图（嘉立创只能导出 PDF）。",
+    ]);
+    expect(diff?.before).toBeUndefined();
+    expect(reads).toEqual([]);
+  });
+
+  it("网络规则很多时，没逐条写出的也说出来，不悄悄丢掉", () => {
+    const netClasses = Array.from({ length: 14 }, (_, i) => ({
+      name: `C${i + 1}`,
+      nets: [`N${i + 1}`],
+      clearance: 6,
+    }));
+    const { sections } = describePcbEdit({ netClasses }, { status: "verified", semanticDiff: {} });
+    const lines = sections[0]?.lines ?? [];
+    expect(lines.filter((l) => l.startsWith("网络 N"))).toHaveLength(12);
+    expect(lines.at(-1)).toBe("另外还设了 2 类网络规则：C13、C14");
+  });
+
+  it("撤回了、状态未知的不记", () => {
+    for (const status of ["rolled_back", "unknown_outcome"]) {
+      const bad = { ...payload, status };
+      expect(
+        recordOf({ ...result, text: JSON.stringify(bad), structuredContent: bad }, EDIT),
+      ).toBeUndefined();
+    }
   });
 });

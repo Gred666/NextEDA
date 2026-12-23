@@ -40,5 +40,10 @@ describe("决定卡问的那一句", () => {
     expect(question(promote)).toBe("把改动写进你的工程？");
     const cut = diff(["改了器件 U1：x 1 → 2", "另有 3 个器件有改动，未逐个列出"]);
     expect(question({ ...promote, diff: cut })).toBe("把改动写进你的工程？");
+    const lumped = {
+      ...diff([]),
+      sections: [{ title: "PCB", lines: ["画了 34 条走线：GND"], lumped: true }],
+    };
+    expect(question({ ...promote, diff: lumped })).toBe("把改动写进你的工程？");
   });
 });
