@@ -1036,8 +1036,8 @@ M30
 新工具 `jlceda_object_fingerprints`，只给 NextEDA 宿主用（清单里的 `objectFingerprints`，见[插件规范](插件规范.md)第七节和[证据按对象过期](证据按对象过期.md)）：
 
 - **输入**：`{projectRoot, files: [一个 .eprj3], objects: ["part:R5", "net:3V3", ...]}`，`projectRoot` 必须是这次调用运行目录里的 `copy/`。只打开宿主放在那里的副本，工程本身、工作副本、带 `..` 的路径都拒绝；没有运行目录也拒绝。
-- **读什么**：问到 `net:`、`placement:` 时只做一次普通回读；问到 `part:`、`via:`、`vias:`、`tracks:`、`pour:` 时加读几何（封装、焊盘、过孔网络、走线、铺铜），问到 `part:` 时再读一次 `inspect` 拿原理图属性。
-- **输出**：`{objects: {键: SHA-256}, unknown: {键: 原因}}`。丝印、设计规则、叠层材料暂时都是 `unknown`（3b 再扩）。
+- **读什么**：问到 `net:`、`placement:` 时只做一次普通回读；问到 `part:`、`via:`、`vias:`、`tracks:`、`pour:` 时加读几何（封装、焊盘、过孔网络、走线、铺铜），问到 `part:` 时再读一次 `inspect` 拿原理图属性；问到 `stackup:board` 时跑一遍设计检查，用它读到的叠层。
+- **输出**：`{objects: {键: SHA-256}, unknown: {键: 原因}}`。丝印、设计规则暂时都是 `unknown`（3b 再扩）。
 - **未验证**：只在模拟 CLI 上跑过；真机上 `inspect` 属性里有没有会自己变化的项，要在 Windows 上确认。
 
 ## v2 Layer 2 标准 MCP 封装、宿主工作副本接入与视觉 Diff（#228，2026-12-14）

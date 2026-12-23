@@ -600,7 +600,7 @@
     },
     {
       "name": "jlceda_object_fingerprints",
-      "description": "For the NextEDA host only (objectFingerprints): fingerprint parts, placements, nets, vias and copper by net on a copy of a board the host put in this call's run directory, so evidence expires only when the objects it rests on change. Never opens the project itself.",
+      "description": "For the NextEDA host only (objectFingerprints): fingerprint parts, placements, nets, vias, copper by net and the stackup on a copy of a board the host put in this call's run directory, so evidence expires only when the objects it rests on change. Never opens the project itself.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,

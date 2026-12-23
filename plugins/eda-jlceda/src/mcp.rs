@@ -373,7 +373,7 @@ impl JlcedaMcpServer {
             },
             tool_def(
                 "jlceda_object_fingerprints",
-                "For the NextEDA host only (objectFingerprints): fingerprint parts, placements, nets, vias and copper by net on a copy of a board the host put in this call's run directory, so evidence expires only when the objects it rests on change. Never opens the project itself.",
+                "For the NextEDA host only (objectFingerprints): fingerprint parts, placements, nets, vias, copper by net and the stackup on a copy of a board the host put in this call's run directory, so evidence expires only when the objects it rests on change. Never opens the project itself.",
                 object!({
                     "type": "object",
                     "required": ["projectRoot", "files", "objects"],
@@ -555,23 +555,43 @@ impl JlcedaMcpServer {
                 let manifest = Path::new(&request.project_root).join(file);
                 let mut cli = lend(exe, drift, warm, keep, closing)?;
                 let project = cli.open_run_copy(&manifest, &run, None)?;
-                let response = if crate::fingerprint::needs_geometry(&request.objects) {
+                use crate::fingerprint::{
+                    Board, Reads, needs_geometry, needs_properties, needs_stackup,
+                };
+                let keys = &request.objects;
+                let checks = if needs_stackup(keys) {
+                    Some(cli.check_design(&project)?)
+                } else {
+                    None
+                };
+                let stack = checks.as_ref().map(|c| &c["stack"]);
+                let response = if needs_geometry(keys) {
                     cli.require(&[Capability::BoardGeometry])?;
-                    let details = if crate::fingerprint::needs_properties(&request.objects) {
+                    let details = if needs_properties(keys) {
                         Some(cli.inspect(&project)?["details"].take())
                     } else {
                         None
                     };
                     let (obs, geometry) = cli.observe_geometry(&project)?;
-                    let board = crate::fingerprint::Board {
+                    let board = Board {
                         snapshot: geometry.snapshot(),
                         pcb: &geometry.pcb,
                         details: details.as_ref(),
                     };
-                    crate::fingerprint::fingerprint(obs.raw(), Some(board), &request.objects)
+                    let reads = Reads {
+                        snapshot: obs.raw(),
+                        board: Some(board),
+                        stack,
+                    };
+                    crate::fingerprint::fingerprint(reads, keys)
                 } else {
                     let obs = cli.observe(&project)?;
-                    crate::fingerprint::fingerprint(obs.raw(), None, &request.objects)
+                    let reads = Reads {
+                        snapshot: obs.raw(),
+                        board: None,
+                        stack,
+                    };
+                    crate::fingerprint::fingerprint(reads, keys)
                 };
                 Ok(serde_json::to_value(response)?)
             }

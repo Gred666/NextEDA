@@ -2520,7 +2520,7 @@ fn object_fingerprints_read_only_the_hosts_copy_in_the_run_directory() -> Result
         json!({
             "projectRoot": root.to_string_lossy(),
             "files": [file],
-            "objects": ["net:GND", "part:R5", "tracks:net:GND", "pour:GND:BOTTOM", "silk:R5"]
+            "objects": ["net:GND", "part:R5", "tracks:net:GND", "pour:GND:BOTTOM", "silk:R5", "stackup:board"]
         })
     };
     let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
@@ -2537,6 +2537,14 @@ fn object_fingerprints_read_only_the_hosts_copy_in_the_run_directory() -> Result
         .as_str()
         .unwrap_or_default();
     assert_eq!(fp.len(), 64, "{answer}");
+    let stackup = answer["objects"]["stackup:board"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(
+        stackup.len(),
+        64,
+        "the stackup comes from the design check: {answer}"
+    );
     // The mock board has no GND net, no R5, an unpoured GND pour and no silkscreen readback.
     for (key, why) in [
         ("net:GND", "no net GND"),

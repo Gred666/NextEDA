@@ -16,10 +16,6 @@ const NOT_READ_BACK: &[(&str, &str)] = &[
         "rule",
         "design rules are not in the JLCEDA readback yet (#357 step 3b)",
     ),
-    (
-        "stackup",
-        "the stackup's materials and thicknesses are not in the JLCEDA readback yet (#357 step 3b)",
-    ),
 ];
 
 /// Kinds that need the board geometry readback: a part's footprint and pads, a via's net, traces
@@ -31,6 +27,11 @@ const GEOMETRY_KINDS: &[&str] = &["part", "via", "vias", "tracks", "pour"];
 /// `inspect`, which the plain readback does not carry.
 pub(crate) fn needs_properties(keys: &[String]) -> bool {
     keys.iter().any(|k| k.starts_with("part:"))
+}
+
+/// The stackup comes from the design check's read (`check.js`), which also runs ERC and DRC.
+pub(crate) fn needs_stackup(keys: &[String]) -> bool {
+    keys.iter().any(|k| k.starts_with("stackup:"))
 }
 
 pub(crate) fn needs_geometry(keys: &[String]) -> bool {
@@ -50,16 +51,21 @@ pub(crate) struct Board<'a> {
     pub(crate) details: Option<&'a Value>,
 }
 
+/// What `fingerprint` reads: the plain snapshot, the geometry readback if read, and the stackup
+/// from the design check if read.
+#[derive(Clone, Copy)]
+pub(crate) struct Reads<'a> {
+    pub(crate) snapshot: &'a Value,
+    pub(crate) board: Option<Board<'a>>,
+    pub(crate) stack: Option<&'a Value>,
+}
+
 /// Fingerprint `keys` from a snapshot (`parts`, `nets`, `placements`, `vias`, `pcbNets`) and, when
 /// read, the board geometry.
-pub(crate) fn fingerprint(
-    snapshot: &Value,
-    board: Option<Board<'_>>,
-    keys: &[String],
-) -> ObjectFingerprintResponse {
+pub(crate) fn fingerprint(reads: Reads<'_>, keys: &[String]) -> ObjectFingerprintResponse {
     let mut out = ObjectFingerprintResponse::default();
     for key in keys {
-        match one(snapshot, board, key) {
+        match one(reads, key) {
             Ok(fp) => {
                 out.objects.insert(key.clone(), fp);
             }
@@ -71,7 +77,8 @@ pub(crate) fn fingerprint(
     out
 }
 
-fn one(snapshot: &Value, board: Option<Board<'_>>, key: &str) -> Result<String, String> {
+fn one(reads: Reads<'_>, key: &str) -> Result<String, String> {
+    let (snapshot, board) = (reads.snapshot, reads.board);
     let (kind, name) = key
         .split_once(':')
         .ok_or_else(|| "not a kind:name key".to_owned())?;
@@ -97,6 +104,17 @@ fn one(snapshot: &Value, board: Option<Board<'_>>, key: &str) -> Result<String, 
         "vias" => net_rows(pcb, "vias", name, key, &["id"])?,
         "tracks" => net_rows(pcb, "traces", name, key, &["id"])?,
         "pour" => pour(pcb, name)?,
+        "stackup" => {
+            if name != "board" {
+                return Err("name the stackup as stackup:board".to_owned());
+            }
+            // Layers, materials, thicknesses and the unit, as the editor's stackup reports them.
+            reads
+                .stack
+                .filter(|s| s.is_object())
+                .cloned()
+                .ok_or_else(|| "the stackup was not read".to_owned())?
+        }
         other => return Err(format!("the JLCEDA adapter does not read {other} objects")),
     };
     canonical_sha256(&json!({ "key": key, "value": value })).map_err(|e| format!("{e:#}"))
@@ -335,7 +353,12 @@ mod tests {
             pcb,
             details: Some(details),
         };
-        fingerprint(snapshot, Some(board), &[key.to_owned()])
+        let reads = Reads {
+            snapshot,
+            board: Some(board),
+            stack: None,
+        };
+        fingerprint(reads, &[key.to_owned()])
             .objects
             .get(key)
             .cloned()
@@ -425,7 +448,12 @@ mod tests {
             pcb: &pcb,
             details: Some(&missing),
         };
-        let out = fingerprint(&base, Some(board), &["part:R5".to_owned()]);
+        let reads = Reads {
+            snapshot: &base,
+            board: Some(board),
+            stack: None,
+        };
+        let out = fingerprint(reads, &["part:R5".to_owned()]);
         assert!(out.unknown["part:R5"].contains("properties"), "{out:?}");
     }
 
@@ -506,28 +534,36 @@ mod tests {
         .into();
         let (snapshot, pcb) = (board(), geometry());
         let (filled, details) = (filled(&snapshot), details());
-        let out = fingerprint(
-            &snapshot,
-            Some(Board {
+        let reads = Reads {
+            snapshot: &snapshot,
+            board: Some(Board {
                 snapshot: &filled,
                 pcb: &pcb,
                 details: Some(&details),
             }),
-            &keys,
-        );
+            stack: None,
+        };
+        let out = fingerprint(reads, &keys);
         assert!(out.objects.is_empty(), "{out:?}");
         assert_eq!(out.unknown.len(), keys.len());
         assert!(out.unknown["pour:VCC:TOP"].contains("not poured"));
         assert!(out.unknown["pour:GND:IN1"].contains("negative plane"));
         assert!(out.unknown["silk:R5"].contains("silkscreen"));
+        assert!(out.unknown["stackup:board"].contains("not read"));
         // Without the geometry read: unknown, never a guess from half the data.
         let keys = ["tracks:net:GND", "part:R5", "via:v1"].map(str::to_owned);
-        let out = fingerprint(&board(), None, &keys);
+        let plain = |snapshot| Reads {
+            snapshot,
+            board: None,
+            stack: None,
+        };
+        let base = board();
+        let out = fingerprint(plain(&base), &keys);
         for key in &keys {
             assert!(out.unknown[key].contains("geometry was not read"), "{key}");
         }
         assert!(
-            fingerprint(&board(), None, &["net:GND".to_owned()])
+            fingerprint(plain(&base), &["net:GND".to_owned()])
                 .objects
                 .contains_key("net:GND")
         );
@@ -546,5 +582,31 @@ mod tests {
         ]));
         assert!(needs_properties(&["part:R5".to_owned()]));
         assert!(!needs_properties(&["placement:R5".to_owned()]));
+    }
+
+    #[test]
+    fn the_stackup_is_the_editors_report_of_it() {
+        let stack = json!({"unit":"mil", "totalThickness":62.99,
+            "layers":[{"name":"TOP","thickness":1.38},{"name":"Prepreg","thickness":3.91,"material":"7628"}]});
+        let fp = |stack: &Value, key: &str| {
+            let base = board();
+            let reads = Reads {
+                snapshot: &base,
+                board: None,
+                stack: Some(stack),
+            };
+            fingerprint(reads, &[key.to_owned()])
+        };
+        let before = fp(&stack, "stackup:board").objects["stackup:board"].clone();
+        let mut thicker = stack.clone();
+        thicker["layers"][1]["thickness"] = json!(4.2);
+        assert_ne!(
+            fp(&thicker, "stackup:board").objects["stackup:board"],
+            before
+        );
+        assert_eq!(fp(&stack, "stackup:board").objects["stackup:board"], before);
+        assert!(fp(&stack, "stackup:top").unknown["stackup:top"].contains("stackup:board"));
+        assert!(needs_stackup(&["stackup:board".to_owned()]));
+        assert!(!needs_stackup(&["part:R5".to_owned()]));
     }
 }
