@@ -22,7 +22,8 @@ import { AgentSession, secretRedactor, ToolOutcomeCursor, transcriptOf } from ".
 import { BoardFeed, boardOptions } from "./board";
 import { DesignFacts } from "./design-facts";
 import { DiffCards, isDecisionDiff } from "./diff-card";
-import { AUTHORIZE_TIMEOUT_MS, EDA_PLUGIN_ID, EdaProbe, PINS_TOOL } from "./eda-probe";
+import { authorizePlugin, EDA_PLUGIN_ID, EdaProbe } from "./eda-probe";
+import { lookupExperience } from "./experience";
 import { exportBundle } from "./export-bundle";
 import { explainModelError } from "./model-errors";
 import { customWindowProbe, providerRegistry } from "./registry";
@@ -189,14 +190,19 @@ async function createSession(
     (err) => explainModelError(err, spec.provider, spec.model),
     {
       recheckEda: () => void eda?.check(),
+      lookupExperience: (query) => {
+        const key = query.lcsc ?? query.model ?? "";
+        const answer = host ? lookupExperience(host, query) : Promise.resolve({ error: "没有连上项目" });
+        void answer.then((a) => send({ type: "experience", key, answer: a }));
+      },
       authorizePlugin: (pluginId) => {
         if (!host) return;
-        if (eda && pluginId === EDA_PLUGIN_ID)
-          return void eda.authorize(pluginId).then(() => board?.reloadPlugins());
-        void host
-          .callTool(PINS_TOOL, { pluginId }, { timeoutMs: AUTHORIZE_TIMEOUT_MS })
-          .catch(() => {})
-          .then(() => board?.reloadPlugins());
+        const done =
+          eda && pluginId === EDA_PLUGIN_ID ? eda.authorize(pluginId) : authorizePlugin(host, pluginId);
+        void done.then((message) => {
+          if (message) send({ type: "plugin/authorize-failed", message });
+          board?.reloadPlugins();
+        });
       },
     },
   );

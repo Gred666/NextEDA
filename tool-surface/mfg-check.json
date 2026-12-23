@@ -4,7 +4,7 @@
     {
       "name": "mfg_cross_check",
       "title": "Cross-check manufacturing files against native board snapshot",
-      "description": "Cross-check Gerber/Excellon/BOM/CPL manufacturing exports against a native board snapshot (MFG-001 through MFG-025). Reports missing optional inputs honestly in skippedChecks with evidenceSource=\"unverified\" (never passes silently). Writes diff.json, report.md, and offline zero-external-link report.html into the host run directory.",
+      "description": "Cross-check Gerber/Excellon/BOM/CPL manufacturing exports against a native board snapshot (MFG-001 through MFG-028). The nets are also rebuilt from the Gerber copper and the drill hits alone, so a short, an open net or too small a gap in the files themselves is reported. Reports missing optional inputs honestly in skippedChecks with evidenceSource=\"unverified\" (never passes silently). Writes diff.json, report.md, and offline zero-external-link report.html into the host run directory.",
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
@@ -115,6 +115,57 @@
             "type": "string"
           }
         },
+        "type": "object"
+      }
+    },
+    {
+      "name": "mfg_pad_copper",
+      "title": "Measure the copper around a pad in the Gerber files",
+      "description": "Measure how much copper a pad really has in the exported Gerber files: the copper joined to it on its own layer without passing a via, and the copper of the other layers beside it, within a radius. Use it for the heat-spreading area of a regulator tab or a power part, then read the thermal resistance for that area in the datasheet. It measures area only: narrow necks and thermal-relief spokes count as joined, and it says nothing about temperature.",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "boardSnapshot": {
+            "oneOf": [
+              {
+                "description": "Absolute path to a board snapshot JSON file.",
+                "type": "string"
+              },
+              {
+                "description": "Inline board snapshot JSON object.",
+                "type": "object"
+              }
+            ]
+          },
+          "gerberDir": {
+            "description": "Absolute path to unpacked Gerber/Excellon directory.",
+            "type": "string"
+          },
+          "gerberZip": {
+            "description": "Absolute path to Gerber/Excellon ZIP archive.",
+            "type": "string"
+          },
+          "pad": {
+            "description": "Designator and pad number, for example U2.4.",
+            "type": "string"
+          },
+          "withinMm": {
+            "description": "Radius around the pad centre in mm; default 15.",
+            "exclusiveMinimum": 0,
+            "maximum": 500,
+            "type": "number"
+          }
+        },
+        "required": [
+          "boardSnapshot",
+          "pad"
+        ],
         "type": "object"
       }
     }

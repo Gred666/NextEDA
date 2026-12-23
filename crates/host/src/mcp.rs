@@ -5,6 +5,11 @@
 
 use crate::bundle::{BundleExportOptions, export_bundle};
 use crate::confirm::{self, HumanConfirmer, Refusal};
+use crate::object_fingerprints::PluginFingerprinter;
+
+/// How long a listing, recheck plan, bundle or record waits for plugins to answer for objects
+/// before judging the rest by whole files (marked `objectsPending`).
+const OBJECT_READ_WAIT: Duration = Duration::from_secs(90);
 use crate::plugin_launch::LaunchContext;
 use crate::plugin_proxy::ProcessPlugins;
 use crate::plugins::{LoadedPlugin, commit_tool_pin, load_plugins, plan_tool_pin};
@@ -247,11 +252,24 @@ impl HostMcpServer {
                         "verdict": { "type": "string", "enum": ["pass", "fail", "insufficient", "unverified"] },
                         "source": { "type": "string", "enum": ["measurement", "tool", "datasheet", "user", "inference", "unverified"] },
                         "reference": { "type": "string" },
-                        "files": { "type": "array", "items": { "type": "string" } }
+                        "files": { "type": "array", "items": { "type": "string" } },
+                        "dependsOn": {
+                            "type": "array",
+                            "maxItems": 256,
+                            "description": "Objects the conclusion rests on, as kind:name: req:R-3 / decision:D-2 (numbered paragraph of project.md / decisions.md), datasheet:<sha256>, unit:<prototype>:<test point>, or a circuit object (part:, placement:, net:, via:, vias:, tracks:, pour:, silk:, rule:, stackup:). Only the evidence whose objects changed goes stale; objects the host cannot fingerprint fall back to the whole-file check.",
+                            "items": { "type": "string" }
+                        }
                     },
                     "additionalProperties": false
                 }),
                 false,
+                false,
+            ),
+            tool_def(
+                "workspace_recheck_plan",
+                "List the checks to run again after a change: stale evidence grouped by the source and reference it came from, each with the reasons it went stale.",
+                object!({ "type": "object", "properties": {}, "additionalProperties": false }),
+                true,
                 false,
             ),
             tool_def(
@@ -393,6 +411,28 @@ impl HostMcpServer {
             _ => {}
         }
 
+        // Reading a board through an EDA plugin takes seconds to minutes: queue what this call
+        // needs under the lock, wait for the plugin without it, then answer from the cache.
+        if matches!(
+            name,
+            "workspace_list_evidence"
+                | "workspace_recheck_plan"
+                | "workspace_record_evidence"
+                | "workspace_export_bundle"
+        ) {
+            let record = (name == "workspace_record_evidence")
+                .then(|| serde_json::from_value::<EvidenceInput>(args.clone()).ok())
+                .flatten();
+            let cache = self
+                .workspace
+                .lock()
+                .map_err(|_| anyhow!("host state lock poisoned"))?
+                .queue_object_reads(record.as_ref())?;
+            if let Some(cache) = cache {
+                cache.wait_idle(OBJECT_READ_WAIT);
+            }
+        }
+
         // Workspace-stateful operations acquire the mutex inside `spawn_blocking`.
         let mut ws = self
             .workspace
@@ -444,6 +484,7 @@ impl HostMcpServer {
                 Ok((serde_json::to_value(rec)?, true))
             }
             "workspace_list_evidence" => Ok((json!({ "evidence": ws.list_evidence()? }), false)),
+            "workspace_recheck_plan" => Ok((serde_json::to_value(ws.recheck_plan()?)?, false)),
             "workspace_audit_log" => Ok((json!({ "entries": ws.audit_log()? }), false)),
             other => anyhow::bail!("unknown tool {other:?}"),
         }
@@ -1036,6 +1077,19 @@ pub fn serve_stdio(
         .context("create Tokio runtime for MCP stdio")?;
     rt.block_on(async move {
         server.processes = ProcessPlugins::start_all(&server.plugins, launch, plugin_call_timeout)?;
+        if let Some(oracle) = PluginFingerprinter::new(
+            &server.plugins,
+            server.processes.clone(),
+            server.pin_path.clone(),
+            server.runs_root.clone(),
+            tokio::runtime::Handle::current(),
+        ) {
+            server
+                .workspace
+                .lock()
+                .map_err(|_| anyhow!("workspace lock poisoned"))?
+                .set_object_fingerprinter(Arc::new(oracle));
+        }
         let processes = server.processes.clone();
         let pin_path = server.pin_path.clone();
         let served = async {

@@ -1,6 +1,6 @@
 // Deterministic judging of a model's case 5 audit: does each finding name the faulty part, rest on a tool
 // result or file this run really produced, and does the proposed change make the checker accept the board.
-import { goodComponents, manufacturing, netlist as toNetlist } from './board.mjs';
+import { copperLayers, goodComponents, manufacturing, netlist as toNetlist } from './board.mjs';
 
 /** The injected faults: where they are, the rules that report them and the file that holds them. */
 export const FAULTS = [
@@ -88,6 +88,7 @@ export function applyChanges(components, pack, changes) {
         pad.net = change.net;
         for (const members of Object.values(snapshot.nets)) if (members.includes(change.pin)) members.splice(members.indexOf(change.pin), 1);
         (snapshot.nets[change.net] ??= []).push(change.pin);
+        Object.assign(files, copperLayers(snapshot)); // a changed board is routed and exported again
       }
     } else if (change?.op === 'set-footprint') {
       const rows = files['bom.csv'].toString('utf16le').replace(/^\ufeff/, '').split('\n').map(r => r.split('\t'));

@@ -17,6 +17,8 @@ function escapeMdCell(str) {
     .replace(/\|/g, '\\|');
 }
 
+const copperLine = c => `${c.padsChecked} pads and ${c.platedHoles} plated holes joined on a ${c.cellMm} mm grid; closest different nets ${c.closestGaps[0] ? `${c.closestGaps[0].nets.join(' / ')} at most ${c.closestGaps[0].gapMm} mm` : `more than ${2 * c.minGapMm} mm apart`}`;
+
 export function renderMarkdownReport(result) {
   const lines = [
     '# Manufacturing Cross-Check Report',
@@ -29,6 +31,7 @@ export function renderMarkdownReport(result) {
     `- **Copper Layers**: ${result.packSummary.copperLayerCount} | **Drills**: ${result.packSummary.totalDrillHoles} holes, ${result.packSummary.totalDrillSlots} slots`,
     `- **Board Outline**: ${result.packSummary.outlineBoundsMm ? `${result.packSummary.outlineBoundsMm.widthMm} x ${result.packSummary.outlineBoundsMm.heightMm} mm (closed=${result.packSummary.outlineClosed})` : 'missing'}`,
     `- **BOM / CPL**: ${result.packSummary.bomRowCount} BOM rows (${result.packSummary.bomEncoding ?? 'none'}), ${result.packSummary.cplRowCount} CPL rows (${result.packSummary.cplEncoding ?? 'none'})`,
+    `- **Copper**: ${result.copper ? copperLine(result.copper) : 'nets not rebuilt, see skipped checks'}`,
     '',
   ];
 
@@ -95,6 +98,8 @@ export function renderHtmlReport(result) {
   const outlineDesc = result.packSummary.outlineBoundsMm
     ? `${result.packSummary.outlineBoundsMm.widthMm} × ${result.packSummary.outlineBoundsMm.heightMm} mm (${result.packSummary.outlineClosed ? 'closed' : 'OPEN'})`
     : 'missing';
+  const closest = result.copper?.closestGaps[0];
+  const closestDesc = !result.copper ? 'not checked' : closest ? `at most ${closest.gapMm} mm` : `> ${2 * result.copper.minGapMm} mm`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -159,6 +164,7 @@ export function renderHtmlReport(result) {
     <div class="card"><div class="label">Copper Layers</div><div class="val">${result.packSummary.copperLayerCount}</div></div>
     <div class="card"><div class="label">Board Outline</div><div class="val">${escapeHtml(outlineDesc)}</div></div>
     <div class="card"><div class="label">Drills (Holes / Slots)</div><div class="val">${result.packSummary.totalDrillHoles} / ${result.packSummary.totalDrillSlots}</div></div>
+    <div class="card"><div class="label">Closest Different Nets</div><div class="val">${escapeHtml(closestDesc)}</div></div>
   </div>
   <h2>Findings</h2>
   <table>
