@@ -89,6 +89,124 @@ pub struct PluginManifest {
     pub content_sha256: String,
     pub permissions: PluginPermissions,
     pub signature: PluginSignature,
+    /// A read-only tool that fingerprints circuit objects in the project files it reads (#357).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_fingerprints: Option<ObjectFingerprintsDecl>,
+}
+
+/// `objectFingerprints` in a plugin manifest: which tool answers, for which project files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ObjectFingerprintsDecl {
+    /// The plugin's own tool name (not namespaced). It must be marked `readOnlyHint: true`.
+    pub tool: String,
+    /// Project-relative glob patterns (`*`, `?`, `**`) of the files the tool understands.
+    pub files: Vec<String>,
+}
+
+/// The arguments the host sends to an `objectFingerprints` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ObjectFingerprintRequest {
+    /// Absolute path of the project root; `files` are relative to it. Read only.
+    pub project_root: String,
+    pub files: Vec<String>,
+    /// Object keys such as `part:R5`, `net:3V3`, `silk:R5`.
+    pub objects: Vec<String>,
+}
+
+/// What an `objectFingerprints` tool returns (as `structuredContent`). Every requested key appears
+/// in exactly one of the two maps; the same files must always give the same fingerprints.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ObjectFingerprintResponse {
+    /// Key → lowercase hex SHA-256 of everything about the object that a conclusion could rest on.
+    #[serde(default)]
+    pub objects: std::collections::BTreeMap<String, String>,
+    /// Key → why the plugin cannot fingerprint it (not in the file, kind not read yet …).
+    #[serde(default)]
+    pub unknown: std::collections::BTreeMap<String, String>,
+}
+
+pub const MAX_OBJECT_FINGERPRINT_PATTERNS: usize = 32;
+
+impl ObjectFingerprintsDecl {
+    fn validate(&self, plugin: &PluginManifest) -> Result<()> {
+        ensure!(
+            plugin.kind == PluginKind::Process,
+            "plugin {}: only process plugins can declare objectFingerprints",
+            plugin.id
+        );
+        ensure!(
+            plugin.permissions.filesystem != FilesystemScope::None,
+            "plugin {}: objectFingerprints reads project files, so filesystem cannot be none",
+            plugin.id
+        );
+        ensure!(
+            plugin.permissions.output == OutputScope::RunDir,
+            "plugin {}: objectFingerprints reads a copy the host puts in the call's run directory, so output must be run-dir",
+            plugin.id
+        );
+        ensure!(
+            !self.tool.is_empty()
+                && self.tool.len() <= 64
+                && self
+                    .tool
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+            "plugin {}: objectFingerprints.tool {:?} must be lowercase letters, digits and _",
+            plugin.id,
+            self.tool
+        );
+        ensure!(
+            !self.files.is_empty() && self.files.len() <= MAX_OBJECT_FINGERPRINT_PATTERNS,
+            "plugin {}: objectFingerprints.files needs 1 to {MAX_OBJECT_FINGERPRINT_PATTERNS} patterns",
+            plugin.id
+        );
+        for pattern in &self.files {
+            ensure!(
+                !pattern.is_empty()
+                    && !pattern.starts_with('/')
+                    && !pattern.contains('\\')
+                    && !pattern.contains(':')
+                    && pattern
+                        .split('/')
+                        .all(|seg| !seg.is_empty() && seg != "." && seg != ".."),
+                "plugin {}: objectFingerprints.files pattern {pattern:?} must be a relative path with / separators",
+                plugin.id
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether the project-relative `path` (with `/` separators) is one of the declared files.
+    pub fn matches(&self, path: &str) -> bool {
+        self.files.iter().any(|p| glob_match(p, path))
+    }
+}
+
+/// `*` and `?` stay within one path segment; a `**` segment matches any number of segments.
+pub fn glob_match(pattern: &str, path: &str) -> bool {
+    fn segments(pat: &[&str], path: &[&str]) -> bool {
+        match pat.split_first() {
+            None => path.is_empty(),
+            Some((&"**", rest)) => (0..=path.len()).any(|i| segments(rest, &path[i..])),
+            Some((seg, rest)) => path.split_first().is_some_and(|(p, tail)| {
+                segment(seg.as_bytes(), p.as_bytes()) && segments(rest, tail)
+            }),
+        }
+    }
+    fn segment(pat: &[u8], text: &[u8]) -> bool {
+        match pat.split_first() {
+            None => text.is_empty(),
+            Some((b'*', rest)) => (0..=text.len()).any(|i| segment(rest, &text[i..])),
+            Some((b'?', rest)) => !text.is_empty() && segment(rest, &text[1..]),
+            Some((c, rest)) => text.first() == Some(c) && segment(rest, &text[1..]),
+        }
+    }
+    let pat: Vec<&str> = pattern.split('/').collect();
+    let path: Vec<&str> = path.split('/').collect();
+    segments(&pat, &path)
 }
 
 impl PluginManifest {
@@ -155,6 +273,9 @@ impl PluginManifest {
                     self.id
                 );
             }
+        }
+        if let Some(decl) = &self.object_fingerprints {
+            decl.validate(self)?;
         }
         Ok(())
     }
@@ -236,6 +357,7 @@ mod tests {
                 publisher: "official".into(),
                 status: "unsigned-local".into(),
             },
+            object_fingerprints: None,
         };
         assert!(manifest.validate().is_ok());
 
@@ -268,5 +390,65 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn process_manifest() -> PluginManifest {
+        serde_json::from_value(json!({
+            "schemaVersion": 1, "id": "nexteda.eda-x", "name": "X", "version": "0.1.0",
+            "kind": "process", "license": "Apache-2.0", "entry": "x",
+            "contentSha256": "0".repeat(64),
+            "permissions": { "filesystem": "project-readonly", "network": "none", "output": "run-dir" },
+            "signature": { "publisher": "official", "status": "unsigned-local" },
+            "objectFingerprints": { "tool": "x_object_fingerprints", "files": ["**/*.epcb2", "hardware/*.esch2"] }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn object_fingerprints_is_checked() {
+        let good = process_manifest();
+        good.validate().unwrap();
+        let decl = good.object_fingerprints.clone().unwrap();
+        assert!(decl.matches("pcb/PCB1.epcb2"));
+        assert!(decl.matches("PCB1.epcb2"));
+        assert!(decl.matches("a/b/c/x.epcb2"));
+        assert!(decl.matches("hardware/sch.esch2"));
+        assert!(!decl.matches("hardware/sub/sch.esch2"));
+        assert!(!decl.matches("pcb/PCB1.epcb2.bak"));
+
+        let broken: [fn(&mut PluginManifest); 9] = [
+            |m| m.kind = PluginKind::Pack,
+            |m| m.permissions.filesystem = FilesystemScope::None,
+            |m| m.permissions.output = OutputScope::None,
+            |m| m.object_fingerprints.as_mut().unwrap().tool = "X-Tool".into(),
+            |m| m.object_fingerprints.as_mut().unwrap().files.clear(),
+            |m| m.object_fingerprints.as_mut().unwrap().files = vec!["../x.epcb2".into()],
+            |m| m.object_fingerprints.as_mut().unwrap().files = vec!["/abs/x.epcb2".into()],
+            |m| m.object_fingerprints.as_mut().unwrap().files = vec!["a\\b.epcb2".into()],
+            |m| m.object_fingerprints.as_mut().unwrap().files = vec!["*.x".to_owned(); 33],
+        ];
+        for (i, breaking) in broken.iter().enumerate() {
+            let mut m = process_manifest();
+            breaking(&mut m);
+            if m.kind == PluginKind::Pack {
+                m.entry = None;
+                m.permissions.filesystem = FilesystemScope::None;
+            }
+            assert!(m.validate().is_err(), "case {i} must be refused");
+        }
+        // Unknown keys inside the declaration are refused when the manifest is read.
+        let mut raw = serde_json::to_value(process_manifest()).unwrap();
+        raw["objectFingerprints"]["extra"] = json!(1);
+        assert!(serde_json::from_value::<PluginManifest>(raw).is_err());
+    }
+
+    #[test]
+    fn glob_segments() {
+        assert!(glob_match("*.board", "a.board"));
+        assert!(!glob_match("*.board", "x/a.board"));
+        assert!(glob_match("**/a.board", "a.board"));
+        assert!(glob_match("x/**/y/*.b", "x/1/2/y/z.b"));
+        assert!(glob_match("x/?.b", "x/1.b"));
+        assert!(!glob_match("x/?.b", "x/12.b"));
     }
 }

@@ -3,6 +3,7 @@ import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
 import styles from "./Chat.module.css";
 import type { AgentPart } from "./chat-state";
+import { Signal } from "./Signal";
 import { summarizeTool } from "./tool-summary";
 
 /**
@@ -29,10 +30,13 @@ export function ToolCall({
       <span className={styles.chevron}>
         <Icon glyph={chevronRight} size={20} decorative />
       </span>
-      <span className={styles.toolAction}>{action}</span>
-      {state === "running" && <Mark kind="progress" />}
-      {(state === "failed" || state === "blocked") && <Mark kind="fail" />}
-      {outcome && <span className={styles.toolOutcome}>{outcome}</span>}
+      {/* 动作和结果在同一段文字里换行：窄窗口上不会把箭头、动作、结果拆成三行 */}
+      <span className={styles.toolText}>
+        <span className={styles.toolAction}>{action}</span>
+        {state === "running" && <Signal />}
+        {(state === "failed" || state === "blocked") && <Mark kind="fail" />}
+        {outcome && <span className={styles.toolOutcome}>{outcome}</span>}
+      </span>
     </>
   );
   // 没有可看的详情（参数是空的、结果还没回来）就不做成可展开的

@@ -124,6 +124,18 @@
   cursor: default;
 }
 
+/* 顶上那一块的第二行：助手退出后留下的内容要说清楚 */
+.outdated {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0 12px 8px;
+  font-size: var(--text-sm);
+  color: var(--color-insufficient);
+}
+
 .body {
   position: relative;
   min-height: 0;

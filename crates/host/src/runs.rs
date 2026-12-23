@@ -580,6 +580,7 @@ mod tests {
                 publisher: "official".into(),
                 status: "unsigned-local".into(),
             },
+            object_fingerprints: None,
         }
     }
 

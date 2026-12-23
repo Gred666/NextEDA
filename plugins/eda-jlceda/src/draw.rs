@@ -49,7 +49,9 @@ impl Adapter {
             .map_err(|e| read_failure(AdapterOperation::Read, e))
     }
 
-    fn inspect(&mut self, project: &Project) -> Result<Value> {
+    /// The checked read plus each schematic part's rotation, mirror, no-connect marks and
+    /// properties under `details`.
+    pub(crate) fn inspect(&mut self, project: &Project) -> Result<Value> {
         let args = json!({"target": project.target});
         let state = self.action(project, "inspect", INSPECT_JS, args, NORMAL)?;
         for key in SNAPSHOT_TABLES {

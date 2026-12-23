@@ -91,7 +91,7 @@ test("首页：最近的项目能点开、信任跟着目录走；目录没了�
   await page.keyboard.press("Escape");
   await pickNext(app, second);
   await projectButton(page).click();
-  await page.getByRole("button", { name: "更换", exact: true }).click();
+  await page.getByRole("button", { name: "换一个项目文件夹", exact: true }).click();
   await page.keyboard.press("Escape");
   await expect(row(page, second)).toContainText("现在打开着");
   await expect(projectButton(page)).toContainText("只读");

@@ -559,7 +559,7 @@
     },
     {
       "name": "jlceda_export_manufacturing",
-      "description": "Export and verify PADS netlist, BOM CSV, pick-and-place CSV, and Gerber/drill ZIP from a host-isolated .eprj3 workcopy. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
+      "description": "Export and verify PADS netlist (design.asc), JLCEDA netlist (board.enet, the input of schreview_run), BOM CSV, pick-and-place CSV, and Gerber/drill ZIP from a host-isolated .eprj3 workcopy. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
@@ -595,6 +595,44 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "name": "jlceda_object_fingerprints",
+      "description": "For the NextEDA host only (objectFingerprints): fingerprint parts, placements, nets, vias, copper by net and the stackup on a copy of a board the host put in this call's run directory, so evidence expires only when the objects it rests on change. Never opens the project itself.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 1,
+            "minItems": 1,
+            "type": "array"
+          },
+          "objects": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 256,
+            "type": "array"
+          },
+          "projectRoot": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "projectRoot",
+          "files",
+          "objects"
+        ],
         "type": "object"
       }
     },

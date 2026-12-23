@@ -311,9 +311,12 @@ fn mcp_read_apply_render_export_enforce_single_read_magic_and_outcome_unknown() 
     let pdf_b64 = base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.7\n%%EOF\n");
     let bad_png_b64 = base64::engine::general_purpose::STANDARD.encode(b"<html>not a png</html>");
 
-    // Prepare valid export artifacts (design.asc, bom.csv, positions.csv, gerber.zip).
+    // Prepare valid export artifacts (design.asc, board.enet, bom.csv, positions.csv, gerber.zip).
     let pads_b64 =
         base64::engine::general_purpose::STANDARD.encode(b"!PADS-POWERPCB-V9.0!\n*END*\n");
+    let enet_b64 = base64::engine::general_purpose::STANDARD.encode(
+        br#"{"version":"2.0.0","components":{"gge1":{"props":{"Designator":"R1","Supplier Part":"C25804"},"pinInfoMap":{"1":{"net":""},"2":{"net":""}}}}}"#,
+    );
     let utf16_table = |text: &str| -> String {
         let bytes: Vec<u8> = "\u{feff}"
             .encode_utf16()
@@ -352,6 +355,7 @@ fn mcp_read_apply_render_export_enforce_single_read_magic_and_outcome_unknown() 
     std::fs::write(resp_dir.join("bad_png.b64"), &bad_png_b64)?;
     std::fs::write(resp_dir.join("zip_svg.b64"), &multipage_svg_zip_b64)?;
     std::fs::write(resp_dir.join("pads.b64"), &pads_b64)?;
+    std::fs::write(resp_dir.join("enet.b64"), &enet_b64)?;
     std::fs::write(resp_dir.join("bom.b64"), &bom_b64)?;
     std::fs::write(resp_dir.join("pos.b64"), &pos_b64)?;
     std::fs::write(resp_dir.join("gerber.b64"), &gerber_b64)?;
@@ -453,10 +457,11 @@ fn main() {
         }
     } else if action == "export" {
         let pads = read_str(resp_dir, "pads.b64");
+        let enet = read_str(resp_dir, "enet.b64");
         let bom = read_str(resp_dir, "bom.b64");
         let pos = read_str(resp_dir, "pos.b64");
         let gerber = read_str(resp_dir, "gerber.b64");
-        println!("{{\"ok\":true,\"value\":{{\"design\":{{\"parts\":{{\"R1\":{{\"id\":\"c1\",\"supplier_part\":\"C25804\",\"pins\":[{{\"pinNumber\":\"1\"}},{{\"pinNumber\":\"2\"}}]}}}},\"wires\":{{}},\"nets\":{{}},\"placements\":{{\"R1\":{{\"id\":\"p1\",\"x\":100,\"y\":-200,\"layer\":1,\"rotation\":0}}}},\"vias\":{{\"V1\":{{\"x\":100,\"y\":-200,\"hole\":12}}}},\"pcbNets\":{{}}}},\"files\":{{\"design.asc\":\"{}\",\"bom.csv\":\"{}\",\"positions.csv\":\"{}\",\"gerber.zip\":\"{}\"}}}}}}", pads, bom, pos, gerber);
+        println!("{{\"ok\":true,\"value\":{{\"design\":{{\"parts\":{{\"R1\":{{\"id\":\"c1\",\"supplier_part\":\"C25804\",\"pins\":[{{\"pinNumber\":\"1\"}},{{\"pinNumber\":\"2\"}}]}}}},\"wires\":{{}},\"nets\":{{}},\"placements\":{{\"R1\":{{\"id\":\"p1\",\"x\":100,\"y\":-200,\"layer\":1,\"rotation\":0}}}},\"vias\":{{\"V1\":{{\"x\":100,\"y\":-200,\"hole\":12}}}},\"pcbNets\":{{}}}},\"files\":{{\"design.asc\":\"{}\",\"board.enet\":\"{}\",\"bom.csv\":\"{}\",\"positions.csv\":\"{}\",\"gerber.zip\":\"{}\"}}}}}}", pads, enet, bom, pos, gerber);
     } else {
         std::process::exit(1);
     }
@@ -713,6 +718,40 @@ fn main() {
         !out_dir_str.starts_with("//?/"),
         "outputDir must not leak Windows verbatim UNC prefix: {out_dir_str}"
     );
+    let listed = export_ok["result"]["structuredContent"]["files"]
+        .as_array()
+        .context("missing files")?;
+    assert!(listed.contains(&json!("board.enet")), "{export_ok}");
+    for name in listed {
+        let file = Path::new(out_dir_str).join(name.as_str().context("file name")?);
+        assert!(file.is_file(), "{}", file.display());
+    }
+
+    // 8. A netlist that does not match the schematic stops the export and leaves no folder behind.
+    std::fs::write(
+        resp_dir.join("enet.b64"),
+        base64::engine::general_purpose::STANDARD.encode(
+            br#"{"components":{"gge1":{"props":{"Designator":"R1","Supplier Part":"C25804"},"pinInfoMap":{"1":{"net":"GND"},"2":{"net":""}}}}}"#,
+        ),
+    )?;
+    let refused = root.join("refused_out");
+    std::fs::create_dir_all(&refused)?;
+    let export_bad = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_export_manufacturing",
+            "arguments": {
+                "workcopyManifest": workcopy_manifest.to_string_lossy(),
+                "outputDir": refused.to_string_lossy()
+            }
+        }),
+    )?;
+    assert_eq!(export_bad["result"]["isError"], true, "{export_bad}");
+    assert!(
+        export_bad.to_string().contains("only in the .enet netlist"),
+        "{export_bad}"
+    );
+    assert_eq!(std::fs::read_dir(&refused)?.count(), 0);
 
     client.shutdown()?;
     Ok(())
@@ -1376,7 +1415,13 @@ fn live_mcp_runs_every_tool_on_a_host_style_workcopy() -> Result<()> {
         let folder = exported["outputDir"].as_str().context("outputDir")?;
         assert!(folder.starts_with("nexteda-export-"), "{exported}");
         let export_dir = export_run.join(folder);
-        assert_eq!(std::fs::read_dir(&export_dir)?.count(), 4, "{exported}");
+        assert_eq!(std::fs::read_dir(&export_dir)?.count(), 5, "{exported}");
+        let enet: Value = serde_json::from_slice(&std::fs::read(export_dir.join("board.enet"))?)?;
+        assert_eq!(
+            enet["components"].as_object().map(|c| c.len()),
+            Some(2),
+            "{exported}"
+        );
         assert!(std::fs::read_to_string(export_dir.join("design.asc"))?.contains("R1.2 R2.1"));
         client.shutdown()?;
 
@@ -2493,4 +2538,121 @@ fn live_mcp_lays_out_testcase_1() -> Result<()> {
         client.shutdown()?;
         Ok(None)
     })
+}
+
+/// `jlceda_object_fingerprints` (#357) opens only the copy the host put in this call's run
+/// directory, answers each key with a fingerprint or a reason, and never opens anything else.
+#[test]
+fn object_fingerprints_read_only_the_hosts_copy_in_the_run_directory() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let mock = fixtures::MockCli::build(&root, "4.1.123.e61f456f")?;
+    // What the mock's `inspect` answers: the same empty board, with no parts to detail.
+    std::fs::create_dir_all(root.join("page"))?;
+    std::fs::write(
+        root.join("page/before.json"),
+        json!({"snapshot": {"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}},
+               "details": {}})
+        .to_string(),
+    )?;
+    // The host copies the board's own folder to `<runDir>/copy/<same relative path>`.
+    let run = root.join("runs").join("1765843200000-1a2b3c4d");
+    let board_dir = run.join("copy/hardware/board");
+    std::fs::create_dir_all(&board_dir)?;
+    std::fs::write(board_dir.join("board.eprj3"), b"{}")?;
+    let meta = json!({ "io.nexteda/runDir": run.to_string_lossy().replace('\\', "/") });
+    let request = |root: &Path, file: &str| {
+        json!({
+            "projectRoot": root.to_string_lossy(),
+            "files": [file],
+            "objects": ["net:GND", "part:R5", "tracks:net:GND", "pour:GND:BOTTOM", "silk:R5", "stackup:board"]
+        })
+    };
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+
+    let resp = client.call_with_meta(
+        "jlceda_object_fingerprints",
+        request(&run.join("copy"), "hardware/board/board.eprj3"),
+        &meta,
+    )?;
+    assert_ne!(resp["result"]["isError"], true, "{resp}");
+    let answer = &resp["result"]["structuredContent"];
+    let fp = answer["objects"]["tracks:net:GND"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(fp.len(), 64, "{answer}");
+    let stackup = answer["objects"]["stackup:board"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(
+        stackup.len(),
+        64,
+        "the stackup comes from the design check: {answer}"
+    );
+    // The mock board has no GND net, no R5, an unpoured GND pour and no silkscreen readback.
+    for (key, why) in [
+        ("net:GND", "no net GND"),
+        ("part:R5", "no part R5"),
+        ("pour:GND:BOTTOM", "not poured"),
+        ("silk:R5", "silkscreen"),
+    ] {
+        let reason = answer["unknown"][key].as_str().unwrap_or_default();
+        assert!(reason.contains(why), "{key}: {answer}");
+    }
+    // A fingerprint for copper means the geometry was read: without it the key is unknown.
+
+    // A board outside this call's copy is refused, even a host workcopy.
+    let workcopy = fixtures::workcopy(&root, "board_wc")?;
+    let workcopy_root = workcopy
+        .parent()
+        .and_then(Path::parent)
+        .context("workcopy root")?;
+    let resp = client.call_with_meta(
+        "jlceda_object_fingerprints",
+        request(workcopy_root, "board_wc/board_wc.eprj3"),
+        &meta,
+    )?;
+    assert_eq!(resp["result"]["isError"], true, "a host workcopy: {resp}");
+    // A path that steps out, written with either separator, or names a drive, is refused before
+    // anything is opened, on every system (a Windows verbatim root takes `/` literally).
+    for file in [
+        "../copy/hardware/board/board.eprj3",
+        r"..\copy\hardware\board\board.eprj3",
+        "hardware/./board/board.eprj3",
+        "C:board.eprj3",
+    ] {
+        let resp = client.call_with_meta(
+            "jlceda_object_fingerprints",
+            request(&run.join("copy"), file),
+            &meta,
+        )?;
+        assert_eq!(resp["result"]["isError"], true, "{file}: {resp}");
+        assert!(
+            resp.to_string().contains("plain relative path"),
+            "{file}: {resp}"
+        );
+    }
+    // projectRoot may come from a model: a network share or a relative root is refused before
+    // anything is looked up (on Windows, merely looking up a share path connects to that server).
+    for root in [r"\\attacker\share\copy", "relative/copy"] {
+        let resp = client.call_with_meta(
+            "jlceda_object_fingerprints",
+            request(Path::new(root), "hardware/board/board.eprj3"),
+            &meta,
+        )?;
+        assert_eq!(resp["result"]["isError"], true, "{root}: {resp}");
+        assert!(
+            resp.to_string().contains("absolute path on a local drive"),
+            "{root}: {resp}"
+        );
+    }
+    // Without the host's run directory there is no copy to read.
+    let resp = client.request(
+        "tools/call",
+        json!({ "name": "jlceda_object_fingerprints",
+                "arguments": request(&run.join("copy"), "hardware/board/board.eprj3") }),
+    )?;
+    assert_eq!(resp["result"]["isError"], true, "{resp}");
+    client.shutdown()
 }
