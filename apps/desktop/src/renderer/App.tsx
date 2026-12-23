@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { explainProblem } from "../shared/problem";
 import type { SettingsView } from "../shared/settings";
 import styles from "./App.module.css";
 import { type HostView, hostLabel, hostView } from "./board/labels";
@@ -72,6 +73,7 @@ export function App() {
   const hasStage =
     chat.state.figure !== null ||
     chat.state.facts !== null ||
+    (chat.state.findings?.length ?? 0) > 0 ||
     (chat.state.board?.snapshot?.evidence.length ?? 0) > 0;
 
   // 还没聊过、也没有图：首页
@@ -159,6 +161,7 @@ export function App() {
               figure={chat.state.figure}
               board={chat.state.board}
               facts={chat.state.facts}
+              findings={chat.state.findings}
               experience={chat.state.experience}
               onLookup={chat.lookupPart}
               offline={chat.state.worker.phase !== "ready"}
@@ -198,7 +201,7 @@ function HostStatus({ host, hasProject }: { host: HostView; hasProject: boolean 
     <span
       role="status"
       className={quiet ? styles.srOnly : styles.status}
-      title={host.state === "failed" ? `${text}：${host.message}` : text}
+      title={host.state === "failed" ? `${text}：${explainProblem(host.message).text}` : text}
     >
       <Mark kind={kind} />
       <span className={styles.statusText}>{text}</span>

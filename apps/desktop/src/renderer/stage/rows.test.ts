@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { BoardEvidence, CheckRun } from "../../shared/agent-protocol";
+import type { BoardEvidence, CheckDetail, CheckFinding, CheckRun } from "../../shared/agent-protocol";
 import { bomRows, checkRows, worstMark } from "./rows";
 
 const run = (over: Partial<CheckRun>): CheckRun => ({
@@ -78,5 +78,53 @@ describe("物料清单", () => {
         read: true,
       },
     ]);
+  });
+});
+
+describe("有逐条结果时的一行", () => {
+  const detail: CheckDetail = {
+    id: "mfg",
+    at: 100,
+    stale: false,
+    copy: false,
+    verdict: "pass",
+    findings: [],
+    unchecked: [],
+    byModel: false,
+  };
+  const row = (d: Partial<CheckDetail>, runs: CheckRun[] = []) =>
+    checkRows(runs, [{ ...detail, ...d }]).find((r) => r.id === "mfg");
+  const bad: CheckFinding = {
+    severity: "fail",
+    title: "",
+    detail: "",
+    fix: "",
+    refs: [],
+    nets: [],
+    byModel: false,
+  };
+
+  it("只有全查过、没问题、不是模型判的才算通过", () => {
+    expect(row({})).toMatchObject({ mark: "pass", result: "没有发现问题" });
+    expect(row({ unchecked: ["a"] })).toMatchObject({ mark: "none", result: "1 项没查" });
+    expect(row({ byModel: true })).toMatchObject({ mark: "none", result: "模型没发现问题" });
+    expect(row({ stale: true })?.mark).toBe("none");
+    expect(row({ missing: "没了" })).toMatchObject({ mark: "none", result: "明细读不到" });
+  });
+
+  it("没通过和提醒分开数", () => {
+    expect(row({ findings: [bad, { ...bad, severity: "warn" }] })).toMatchObject({
+      mark: "fail",
+      result: "1 处没通过 · 1 条提醒",
+    });
+  });
+
+  it("改过图或之后没跑成，不沿用旧结论", () => {
+    const run: CheckRun = { id: "mfg", at: 200, outcome: "failed", outdated: false };
+    expect(row({}, [run])).toMatchObject({ mark: "none" });
+    expect(row({}, [run])?.result).toContain("这次没跑成");
+    expect(row({}, [{ ...run, outcome: "clean", outdated: true }])?.mark).toBe("none");
+    // 比这份结果早的失败不算数
+    expect(row({}, [{ ...run, at: 50 }])).toMatchObject({ mark: "pass" });
   });
 });

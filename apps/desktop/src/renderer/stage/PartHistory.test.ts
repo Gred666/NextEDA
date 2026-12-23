@@ -28,7 +28,9 @@ describe("一颗料的选型和经验", () => {
     expect(html({})).toContain("正在查");
     expect(html({ experience: { records: [] } })).toContain("经验库里没有这颗料的记录");
     const failed = html({ experience: { error: "unknown tool" } });
-    expect(failed).toContain("经验库没查成：unknown tool");
+    // 原话是英文：说人话，原话收在技术细节里
+    expect(failed).toContain("经验库没查成：出了没有料到的错");
+    expect(failed).toContain("<pre>unknown tool</pre>");
     expect(failed).not.toContain("经验库里没有");
   });
 
