@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildZipBuffer } from '../lib/zip.mjs';
-import { inspectPack, crossCheck } from '../lib/crosscheck.mjs';
+import { inspectPack, crossCheck, suggestedEvidence } from '../lib/crosscheck.mjs';
 import { writeReportsToRunDir } from '../lib/report.mjs';
 
 function rectOutlineGerber(widthMm, heightMm, { open = false, strokeMm = 0.254 } = {}) {
@@ -491,4 +491,21 @@ test('the red 0603 LED C2286 takes JLCEDA\'s own footprint name, and a wrong siz
   assert.deepEqual(footprintFindings('LED_0603'), []);
   assert.equal(footprintFindings('LED-SMD_L1.0-W0.5-R-RD').length, 1);
   assert.equal(footprintFindings('LED-SMD_L2.0-W1.25-R-RD').length, 1);
+});
+
+test('a finding rests on its parts and where they sit; the whole check names nothing (#357)', () => {
+  const evidence = suggestedEvidence([
+    { ruleId: 'MFG-011', title: 'BOM quantity', designators: ['R2', 'R1', 'R1'] },
+    { ruleId: 'MFG-007', title: 'drill count', designators: [] },
+    { ruleId: 'MFG-012', title: 'too many', designators: Array.from({ length: 129 }, (_, i) => `C${i}`) },
+  ]);
+  assert.deepEqual(evidence, [
+    {
+      subject: 'BOM quantity',
+      verdict: 'fail',
+      reference: 'mfg_cross_check MFG-011',
+      dependsOn: ['part:R1', 'part:R2', 'placement:R1', 'placement:R2'],
+    },
+    { reference: 'mfg_cross_check' },
+  ]);
 });

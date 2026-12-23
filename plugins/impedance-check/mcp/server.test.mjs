@@ -143,6 +143,7 @@ test('imp_solve and imp_check_board write only into host runDir and reject bad r
     );
     assert.notEqual(b.isError, true, JSON.stringify(b));
     assert.equal(b.structuredContent.status, 'pass');
+    assert.deepEqual(b.structuredContent.evidence, [{ reference: 'imp_check_board' }]);
     for (const f of ['si-report.json', 'si-report.md', 'si-report.html']) {
       assert.ok(fs.statSync(path.join(r2, f)).isFile());
     }

@@ -196,6 +196,8 @@ test('mfg_inspect_pack and mfg_cross_check write only into runDir and leave proj
     assert.notEqual(chk.isError, true, JSON.stringify(chk));
     assert.equal(chk.structuredContent.status, 'pass');
     assert.equal(chk.structuredContent.pathsRelativeToRunDir, true);
+    // A clean cross-check is suggested as evidence with no dependsOn: judged by whole files (#357).
+    assert.deepEqual(chk.structuredContent.evidence, [{ reference: 'mfg_cross_check' }]);
     for (const f of ['diff.json', 'report.md', 'report.html']) {
       assert.ok(chk.structuredContent.files.includes(f));
       assert.ok(fs.statSync(path.join(run2, f)).isFile());

@@ -823,3 +823,22 @@ export function checkBoard({
     notice: PROVENANCE_NOTICE,
   };
 }
+
+/**
+ * Evidence to record from a board check (#357 step 4). Only a trace routed on a plane layer
+ * (SI-000) names everything it rests on: that net's traces and the stackup, which says which
+ * layers are planes. The other checks read objects no finding names (any copper on a reference
+ * layer, the ground vias nearby, all copper near an antenna, both nets of a pair), so they and the
+ * check as a whole carry no `dependsOn` and are judged by whole files, which never misses a change.
+ */
+export function suggestedEvidence(findings) {
+  const named = findings
+    .filter(f => f.ruleId === 'SI-000' && typeof f.net === 'string' && f.net.trim() !== '')
+    .map(f => ({
+      subject: f.title,
+      verdict: 'fail',
+      reference: `imp_check_board ${f.ruleId} ${f.net}`,
+      dependsOn: [`tracks:net:${f.net}`, 'stackup:board'],
+    }));
+  return [...named, { reference: 'imp_check_board' }];
+}

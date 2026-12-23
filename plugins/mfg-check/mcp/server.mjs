@@ -16,7 +16,7 @@ console.log = toStderr;
 console.info = toStderr;
 console.debug = toStderr;
 
-const { inspectPack, crossCheck } = await import('../lib/crosscheck.mjs');
+const { inspectPack, crossCheck, suggestedEvidence } = await import('../lib/crosscheck.mjs');
 const { writeReportsToRunDir } = await import('../lib/report.mjs');
 
 export const TOOLS = [
@@ -232,12 +232,14 @@ function handleCrossCheck(args, meta) {
   const pack = inspectPack({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist });
   const result = crossCheck({ pack, snapshot, stackup, polarityRules, tolerances: args.tolerances ?? {} });
   const files = writeReportsToRunDir(runDir, result);
+  const top = result.findings.filter(f => f.severity === 'P0' || f.severity === 'P1').slice(0, TOP_FINDINGS);
 
   return {
     status: result.status,
     counts: result.counts,
     findingCount: result.findings.length,
-    topFindings: result.findings.filter(f => f.severity === 'P0' || f.severity === 'P1').slice(0, TOP_FINDINGS),
+    topFindings: top,
+    evidence: suggestedEvidence(top),
     skippedChecks: result.skippedChecks,
     packSummary: result.packSummary,
     files,

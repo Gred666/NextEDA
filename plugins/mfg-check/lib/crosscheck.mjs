@@ -1033,3 +1033,24 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
     notice: PROVENANCE_NOTICE,
   };
 }
+
+/** The most objects a suggested piece of evidence may name (the host's limit). */
+const MAX_DEPENDS_ON = 256;
+
+/**
+ * Evidence to record from a cross-check (#357 step 4): one `fail` per listed finding that names
+ * its parts, resting on each part and its placement (a BOM line reads the part, a CPL line where
+ * it sits), and the cross-check as a whole with no `dependsOn`. A clean check covers parts added
+ * later too, which no list of today's objects can name, so it is judged by whole files; so is a
+ * finding with no designators (a drill count, an outline).
+ */
+export function suggestedEvidence(findings) {
+  const named = [];
+  for (const f of findings) {
+    const parts = [...new Set(f.designators ?? [])].sort();
+    const dependsOn = [...parts.map(p => `part:${p}`), ...parts.map(p => `placement:${p}`)];
+    if (dependsOn.length === 0 || dependsOn.length > MAX_DEPENDS_ON) continue;
+    named.push({ subject: f.title, verdict: 'fail', reference: `mfg_cross_check ${f.ruleId}`, dependsOn });
+  }
+  return [...named, { reference: 'mfg_cross_check' }];
+}
