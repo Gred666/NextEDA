@@ -620,8 +620,22 @@ async function figurePending(sheets: { before: string; after: string }, talk?: s
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
   // 记下界面上的策略违规和发往外面的请求
   await page.evaluate(() => {
-    const w = globalThis as unknown as { __csp: string[]; document: EventTarget };
+    const w = globalThis as unknown as {
+      __csp: string[];
+      __long: number[];
+      document: EventTarget;
+      PerformanceObserver: new (
+        cb: (list: { getEntries(): { duration: number }[] }) => void,
+      ) => {
+        observe(options: object): void;
+      };
+    };
     w.__csp = [];
+    // 主线程连着忙的最长一段（量性能时打印）
+    w.__long = [];
+    new w.PerformanceObserver((list) => {
+      w.__long.push(...list.getEntries().map((e) => e.duration));
+    }).observe({ type: "longtask" });
     w.document.addEventListener("securitypolicyviolation", (e) => {
       const v = e as unknown as { violatedDirective: string; blockedURI: string };
       w.__csp.push(`${v.violatedDirective} ${v.blockedURI}`);
@@ -1014,6 +1028,10 @@ for (const [name, copies] of [
     console.log(
       `${name}：${(after.length / 1e6).toFixed(2)} MB，器件 ${await shown(sheet, "[data-ref]").count()}，整个流程 ${Date.now() - start} ms`,
     );
+    const longest = await page.evaluate(() =>
+      Math.round(Math.max(0, ...(globalThis as unknown as { __long: number[] }).__long)),
+    );
+    console.log(`准备图纸时主线程最长连着忙 ${longest} ms`);
     await settled(sheet);
     const canvas = sheet.getByRole("group", { name: /原理图/ });
     const box = (await canvas.boundingBox()) as { x: number; y: number; width: number; height: number };
