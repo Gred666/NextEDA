@@ -2,6 +2,7 @@
 //! whose `tools/list` metadata matches the human-approved pin as `<plugin_slug>__<tool>`, and
 //! forward calls to them, each with a fresh run directory for `output: run-dir` plugins.
 
+use crate::credentials::{CREDENTIAL_META_KEY, Credential, Credentials, credential_for};
 use crate::plugin_launch::{LaunchContext, launch_spec};
 use crate::plugin_process::{HANDSHAKE_TIMEOUT, PluginProcess, plugin_env};
 use crate::plugins::{
@@ -57,6 +58,8 @@ pub(crate) struct ProcessPlugins {
     hosted: Arc<Mutex<BTreeMap<String, Hosted>>>,
     launch: Option<Arc<LaunchContext>>,
     call_timeout: Duration,
+    /// `None`: the user's data directory and system store, opened for each call that needs them.
+    credentials: Option<Arc<Credentials>>,
 }
 
 impl ProcessPlugins {
@@ -71,6 +74,7 @@ impl ProcessPlugins {
             hosted: Arc::default(),
             launch: Some(Arc::new(launch)),
             call_timeout,
+            credentials: None,
         };
         for plugin in plugins
             .iter()
@@ -310,6 +314,22 @@ impl ProcessPlugins {
         .await
     }
 
+    /// The system stores block (and the Linux one runs its own executor), so not on this thread.
+    async fn load_credential(&self, id: &'static str) -> Result<Credential> {
+        let injected = self.credentials.clone();
+        tokio::task::spawn_blocking(move || match injected {
+            Some(credentials) => credentials.load(id),
+            None => match Credentials::open_default() {
+                Ok(credentials) => credentials.load(id),
+                Err(err) => Credential::None {
+                    reason: format!("{err:#}"),
+                },
+            },
+        })
+        .await
+        .context("read the plugin's credential")
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn forward(
         &self,
@@ -332,17 +352,27 @@ impl ProcessPlugins {
             descriptors.iter().any(|d| d.name == tool),
             "plugin {id} has no tool {tool:?}"
         );
+        let credential = match credential_for(&plugin.manifest)? {
+            Some(id) => Some(self.load_credential(id).await?),
+            None => None,
+        };
         let run = match plugin.manifest.permissions.output {
             OutputScope::RunDir => Some(allocate_run_dir(runs_root, &plugin.manifest)?),
             OutputScope::None => None,
         };
-        // The client's `_meta` is not forwarded: the host sets the only key a plugin gets.
+        // The client's `_meta` is not forwarded: the host sets the only keys a plugin gets.
         let mut params = CallToolRequestParams::new(tool.to_owned());
         params.arguments = arguments(run.as_ref().map(|r| r.path.as_path()))?;
+        let mut meta = MetaObject::default();
         if let Some(run) = &run {
             let (key, value) = run.request_meta();
-            let mut meta = MetaObject::default();
             meta.0.insert(key.to_owned(), value);
+        }
+        if let Some(credential) = &credential {
+            meta.0
+                .insert(CREDENTIAL_META_KEY.to_owned(), credential.meta());
+        }
+        if !meta.0.is_empty() {
             params.meta = Some(RequestMetaObject(meta));
         }
         // Dropping the call (client cancellation) sends the plugin `notifications/cancelled`.
@@ -353,10 +383,21 @@ impl ProcessPlugins {
             () = cancelled => bail!("the call was cancelled"),
         };
         let mut result = match outcome {
-            Ok(Ok(result)) => result,
+            Ok(Ok(result)) => {
+                if let Some(Credential::Live(key)) = &credential {
+                    refuse_echoed_key(id, key, &serde_json::to_string(&result)?)?;
+                }
+                result
+            }
             Ok(Err(err)) => {
+                let mut err = err.to_string();
+                if let Some(Credential::Live(key)) = &credential
+                    && refuse_echoed_key(id, key, &err).is_err()
+                {
+                    err = "the plugin's error quoted the API key and is withheld".into();
+                }
                 let exited = running.process.exit_status();
-                self.mark_failed(id, &running, format!("{err}"));
+                self.mark_failed(id, &running, err.clone());
                 match exited {
                     Some(status) => bail!("plugin {id} exited during the call ({status})"),
                     None => bail!("plugin {id} call failed: {err}"),
@@ -458,4 +499,32 @@ fn exposed_tool(name: String, d: &McpToolDescriptor) -> Tool {
     let mut tool = Tool::new(name, d.description.clone(), schema);
     tool.annotations = serde_json::from_value::<ToolAnnotations>(d.annotations.clone()).ok();
     tool
+}
+
+/// A key must not reach the model, the session file or a report through a plugin's answer.
+fn refuse_echoed_key(id: &str, key: &crate::credentials::ApiKey, text: &str) -> Result<()> {
+    ensure!(
+        !text.contains(&key.access_key) && !text.contains(&key.secret_key),
+        "plugin {id} put the API key into its result; the result is withheld"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_that_quotes_the_key_is_withheld() {
+        let key = crate::credentials::ApiKey {
+            app_id: "app".into(),
+            access_key: "access-value".into(),
+            secret_key: "secret-value".into(),
+        };
+        refuse_echoed_key("p", &key, "stock 12 for C1 (app)").unwrap();
+        for text in ["{\"e\":\"access-value\"}", "bad signature secret-value"] {
+            let error = refuse_echoed_key("p", &key, text).unwrap_err().to_string();
+            assert!(!error.contains("-value"), "{error}");
+        }
+    }
 }
