@@ -21,10 +21,11 @@
     "templates/v1/ratlines.js",
     "templates/v1/render.js",
     "templates/v1/resolve.js",
+    "templates/v1/review.js",
     "templates/v1/search.js",
     "templates/v1/target.js"
   ],
-  "contentSha256": "c4ae32ba991c74df2edbc72cd29b8d793b439a53bd3752991ed5bec373c3cfa7",
+  "contentSha256": "14297d28c4641aaaf27c69fe05574e3ff3c00d2f00c656d1000444e0b2c0aee2",
   "permissions": {
     "filesystem": "workcopy-only",
     "output": "run-dir",

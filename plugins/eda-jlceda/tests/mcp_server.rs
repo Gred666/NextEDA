@@ -157,6 +157,7 @@ fn jlceda_mcp_stdio_lists_tools_and_computes_semantic_diff() -> Result<()> {
         "jlceda_apply_changes",
         "jlceda_export_manufacturing",
         "jlceda_render_visuals",
+        "jlceda_export_schematic",
         "jlceda_diff_snapshots",
         "jlceda_search_parts",
         "jlceda_plan_schematic",
@@ -968,6 +969,142 @@ fn board_geometry_goes_into_files_and_the_plain_read_stays_as_it_was() -> Result
     Ok(())
 }
 
+/// Two pages: J1 and R1 on the first, U1 on the second, one finding of the official check, and C9
+/// in the netlist but on no page.
+fn review_answers(page: &Path) -> Result<()> {
+    std::fs::create_dir_all(page)?;
+    let b64 = |data: &[u8]| base64::engine::general_purpose::STANDARD.encode(data);
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for name in ["SCH_S_1-Power_2026-12-23.svg", "SCH_S_2-MCU_2026-12-23.svg"] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())?;
+        write!(zip, "<svg viewBox=\"0 0 9 9\">{name}</svg>")?;
+    }
+    let enet = json!({"version":"2.0.0","components":{
+        "g1":{"props":{"Designator":"J1"}},"g2":{"props":{"Designator":"R1"}},"g3":{"props":{"Designator":"U1"}},
+        "g4":{"props":{"Designator":"C9"}}}});
+    let head = json!({"unnumbered":0,
+        "drc":[{"type":"warn","rule":"SHOWDANDLING","primitives":[{"primitiveId":"w9","sheet":"pg2","name":"EN"}]}],
+        "pages":[{"id":"pg1","name":"Power"},{"id":"pg2","name":"MCU"}],
+        "enet":b64(enet.to_string().as_bytes()), "bom":b64(b"Designator\tValue"),
+        "drawings":b64(&zip.finish()?.into_inner())});
+    let part = |uid: &str, name: &str, x: i32| {
+        json!({"id":format!("id-{uid}"),"uid":uid,"designator":name,"unit":"",
+            "pins":[{"number":"1","name":"A","pinType":"IN","noConnect":x == 0,"x":x,"y":5}]})
+    };
+    let first = json!({"parts":[part("g1", "J1", 0), part("g2", "R1", 20)],
+        "names":[{"id":"f1","uid":"","kind":"netflag","net":"GND","pins":[{"number":"1","name":"","pinType":"","noConnect":false,"x":30,"y":5}]}],
+        "links":[],"other":[],"wires":[{"id":"w1","net":"GND","line":[20,5,30,5]}],
+        "boxes":{"id-g1":{"minX":0,"minY":0,"maxX":9,"maxY":9}}});
+    let second = json!({"parts":[part("g3", "U1", 7)],"names":[],"links":[],"other":[],
+        "wires":[{"id":"w9","net":"EN","line":[7,5,9,5]}],
+        "boxes":{"w9":{"minX":7,"minY":5,"maxX":9,"maxY":5}}});
+    for (name, value) in [
+        ("review.json", head),
+        ("review-1.json", first),
+        ("review-2.json", second),
+    ] {
+        std::fs::write(page.join(name), value.to_string())?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_schematic_is_exported_for_review_as_one_folder() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let mock = fixtures::MockCli::build(&root, "4.1.123.e61f456f")?;
+    review_answers(&root.join("page"))?;
+    mock.set_mode("two_pages")?;
+    let manifest = fixtures::workcopy(&root, "board_wc")?
+        .to_string_lossy()
+        .into_owned();
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+
+    let (result, run) = tool_ok_in_run(
+        &mut client,
+        &root,
+        "1765843200000-1a2b3c4d",
+        "jlceda_export_schematic",
+        json!({ "workcopyManifest": manifest }),
+    )?;
+    let files = [
+        "board.enet",
+        "bom.csv",
+        "drc.json",
+        "pins.json",
+        "wiring.json",
+        "geometry.json",
+        "page-1.svg",
+        "page-2.svg",
+    ];
+    assert_eq!(result["files"], json!(files));
+    assert_eq!(
+        result["pages"],
+        json!([{"name":"Power","parts":2,"drawing":"page-1.svg"},{"name":"MCU","parts":1,"drawing":"page-2.svg"}])
+    );
+    assert_eq!(result["checkFindings"], 1);
+    assert_eq!(
+        result["incomplete"],
+        json!(["\"C9\" (g4) of the netlist is on no page"])
+    );
+    let folder = run.join(result["outputDir"].as_str().context("outputDir")?);
+    assert_eq!(std::fs::read_dir(&folder)?.count(), files.len());
+    let load = |name: &str| -> Result<Value> {
+        Ok(serde_json::from_slice(&std::fs::read(folder.join(name))?)?)
+    };
+    assert_eq!(std::fs::read(folder.join("bom.csv"))?, b"Designator\tValue");
+    assert!(std::fs::read_to_string(folder.join("page-2.svg"))?.contains("2-MCU"));
+    // The official check as it answered, which the review reads as a plain list.
+    assert_eq!(load("drc.json")?[0]["rule"], "SHOWDANDLING");
+    let pins = load("pins.json")?;
+    assert_eq!(pins[0]["designator"], "J1");
+    assert_eq!(pins[0]["pins"][0]["noConnect"], true);
+    let pages = load("geometry.json")?["pages"].take();
+    assert_eq!(pages["page-1"]["components"]["g1"]["bbox"]["maxX"], 9);
+    assert_eq!(pages["page-1"]["drcPrimitives"], json!({}));
+    assert_eq!(pages["page-2"]["drcPrimitives"]["w9"]["bbox"]["minX"], 7);
+    assert_eq!(pages["page-2"]["svgPath"], "page-2.svg");
+    assert_eq!(pages["page-2"]["svgViewBox"], "0 0 9 9");
+    let wiring = load("wiring.json")?;
+    assert_eq!(wiring["schemaVersion"], 1);
+    assert_eq!(
+        wiring["pages"][0]["names"],
+        json!([{"id":"f1","kind":"netflag","net":"GND","points":[[30.0,5.0]]}])
+    );
+    assert_eq!(
+        wiring["pages"][0]["pins"][1],
+        json!({"uid":"g2","designator":"R1","number":"1","point":[20.0,5.0]})
+    );
+    assert_eq!(wiring["pages"][1]["wires"][0]["net"], "EN");
+    // One session: the schematic once, then each page once.
+    assert_eq!(mock.count("open|")?, 1);
+    assert_eq!(mock.count("invoke|review")?, 1);
+    assert_eq!(mock.count("invoke|reviewPage")?, 2);
+
+    // Parts without a number: the editor would change the project, so nothing is read or written.
+    std::fs::write(root.join("page/review.json"), r#"{"unnumbered":2}"#)?;
+    mock.clear_log()?;
+    let out = root.join("out");
+    let resp = client.request(
+        "tools/call",
+        json!({ "name": "jlceda_export_schematic",
+            "arguments": { "workcopyManifest": manifest, "outputDir": out.to_string_lossy() } }),
+    )?;
+    let refused = &resp["result"]["structuredContent"];
+    assert_eq!(refused["status"], "unsupported", "{resp}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("2 parts have no number")),
+        "{resp}"
+    );
+    assert_eq!(mock.count("invoke|reviewPage")?, 0);
+    assert_eq!(std::fs::read_dir(&out)?.count(), 0);
+    client.shutdown()?;
+    Ok(())
+}
+
 #[test]
 fn newer_build_api_scan_runs_once_per_server_not_per_tool_call() -> Result<()> {
     // The full static `doc api` comparison of a newer build takes 12 s over the official MCP
@@ -1093,6 +1230,11 @@ fn a_degraded_capability_refuses_its_tools_before_opening_the_project() -> Resul
             "jlceda_render_visuals",
             json!({ "workcopyManifest": manifest, "outputDir": out }),
             "render_visuals",
+        ),
+        (
+            "jlceda_export_schematic",
+            json!({ "workcopyManifest": manifest, "outputDir": out }),
+            "schematic_review",
         ),
         (
             "jlceda_read_board",
@@ -1429,6 +1571,68 @@ fn live_mcp_runs_every_tool_on_a_host_style_workcopy() -> Result<()> {
         assert_eq!(tree_bytes(source_dir)?, source_before);
         Ok(None)
     })
+}
+
+/// `NEXTEDA_EDA_PROJECT` names a project folder (the one holding the `.eprj3`); a copy of it is read.
+#[test]
+#[ignore = "requires official desktop CLI in half-offline mode and NEXTEDA_EDA_PROJECT"]
+fn live_mcp_exports_a_schematic_for_review() -> Result<()> {
+    let source =
+        PathBuf::from(std::env::var_os("NEXTEDA_EDA_PROJECT").context("set NEXTEDA_EDA_PROJECT")?);
+    let before = tree_bytes(&source)?;
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path().canonicalize()?;
+    let dir = host_style_workcopy(&root, &source)?;
+    let manifest = std::fs::read_dir(&dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| p.extension().is_some_and(|e| e == "eprj3"))
+        .context("no .eprj3 in the project folder")?;
+    let copied = tree_bytes(&dir)?;
+    let mut client = McpClient::spawn()?;
+    client.init()?;
+    let started = std::time::Instant::now();
+    let (result, run) = tool_ok_in_run(
+        &mut client,
+        &root,
+        "1765843200000-1a2b3c4d",
+        "jlceda_export_schematic",
+        json!({ "workcopyManifest": manifest }),
+    )?;
+    eprintln!("{:?} {result}", started.elapsed());
+    client.shutdown()?;
+
+    assert_eq!(result["incomplete"], json!([]));
+    let folder = run.join(result["outputDir"].as_str().context("outputDir")?);
+    let load = |name: &str| -> Result<Value> {
+        Ok(serde_json::from_slice(&std::fs::read(folder.join(name))?)?)
+    };
+    let listed = load("board.enet")?["components"].take();
+    let listed = listed.as_object().context("components")?;
+    let pins = load("pins.json")?;
+    assert_eq!(pins.as_array().map(Vec::len), Some(listed.len()));
+    let (geometry, wiring) = (load("geometry.json")?, load("wiring.json")?);
+    let pages = result["pages"].as_array().context("pages")?;
+    assert_eq!(wiring["pages"].as_array().map(Vec::len), Some(pages.len()));
+    for (n, page) in pages.iter().enumerate() {
+        let drawn = &geometry["pages"][format!("page-{}", n + 1)];
+        assert_eq!(drawn["pageName"], page["name"]);
+        let svg = std::fs::read_to_string(folder.join(page["drawing"].as_str().context("svg")?))?;
+        assert!(svg.contains(drawn["svgViewBox"].as_str().context("svgViewBox")?));
+        for (uid, part) in drawn["components"].as_object().context("components")? {
+            assert_eq!(part["designator"], listed[uid]["props"]["Designator"]);
+            assert!(part["bbox"]["maxX"].as_f64() > part["bbox"]["minX"].as_f64());
+        }
+    }
+    assert_eq!(tree_bytes(&source)?, before);
+    // Reading must not change the copy either; the editor rewrites only its manifest on open.
+    for ((path, was), (_, now)) in copied.iter().zip(tree_bytes(&dir)?) {
+        assert!(
+            *was == now || *path == manifest,
+            "{} changed",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 /// One edit far past the old 3-change, 472-byte M0 limits. `NEXTEDA_EDA_BATCH` lists the

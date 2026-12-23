@@ -585,6 +585,33 @@
       }
     },
     {
+      "name": "jlceda_export_schematic",
+      "description": "Write everything the schematic review reads from a host-isolated .eprj3 workcopy into one folder: the netlist (board.enet), the BOM, the official schematic check (drc.json), pin types and no-connect marks (pins.json), what every wire, label, power symbol and port connects (wiring.json), and a drawing of each page with the place of every part (page-N.svg, geometry.json). Use it before schreview_run and pass the returned `outputDir` as its `exportDir`: without these files the review cannot see no-connect marks or names that lead nowhere, and shows no pictures. All pages are read; the PCB is not, so it need not match the schematic yet. `incomplete` lists parts that could not be matched between the pages and the netlist; the review misses their pins and place. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "outputDir": {
+            "type": "string"
+          },
+          "workcopyManifest": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workcopyManifest"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "name": "jlceda_inspect_api_drift",
       "description": "Compare static CLI `doc api` declarations against the reviewed v1 baseline without opening any project.",
       "annotations": {

@@ -107,9 +107,12 @@ test('target needs a page name only when the board has several pages', async () 
     dmt_Schematic:{getAllSchematicsInfo:async () => [{uuid:'s', name:'S', parentBoardName:'B', page:pages.map(name => ({name, uuid:'u' + name}))}]},
     dmt_Pcb:{getAllPcbsInfo:async () => [{uuid:'pcb', parentBoardName:'B'}]},
   });
-  const pick = (pages, page) => run(source('target.js'), project(pages), {name:'n', page, expectedVersion:'4', expectedBuild:'4'});
+  const pick = (pages, page, firstPage) => run(source('target.js'), project(pages), {name:'n', page, firstPage, expectedVersion:'4', expectedBuild:'4'});
   assert.equal((await pick(['P1'])).page, 'uP1');
   assert.equal((await pick(['P1', 'P2'], 'P2')).pageName, 'P2');
   await assert.rejects(pick(['P1', 'P2']), /select one schematic page: P1, P2/);
   await assert.rejects(pick(['P1'], 'P3'), /select one schematic page: P1/);
+  // The schematic review reads every page and needs just one to start from.
+  assert.equal((await pick(['P1', 'P2'], undefined, true)).pageName, 'P1');
+  await assert.rejects(pick([], undefined, true), /select one schematic page/);
 });

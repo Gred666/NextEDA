@@ -16,6 +16,22 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 pub(crate) type Hashes = BTreeMap<PathBuf, Option<[u8; 32]>>;
 
+/// Which page of the board's schematic a session works on.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PageChoice<'a> {
+    /// The board must have one page.
+    Only,
+    Named(&'a str),
+    /// Any page will do: the caller works on the whole schematic.
+    First,
+}
+
+impl<'a> From<Option<&'a str>> for PageChoice<'a> {
+    fn from(name: Option<&'a str>) -> Self {
+        name.map_or(Self::Only, Self::Named)
+    }
+}
+
 /// An unpublished working directory. Failures leave it intact for inspection.
 pub struct Project {
     pub(crate) manifest: PathBuf,
@@ -588,7 +604,7 @@ impl Adapter {
             manifest.display()
         );
         let p = self
-            .track(manifest, created["board"].as_str(), None, None)
+            .track(manifest, created["board"].as_str(), PageChoice::Only, None)
             .with_context(|| format!("track new project {}", paths[0].display()))?;
         ensure!(
             p.target["projectId"] == created["id"],
@@ -604,15 +620,15 @@ impl Adapter {
         workcopy_manifest: &Path,
         board: Option<&str>,
     ) -> Result<Project> {
-        self.open_workcopy_page(workcopy_manifest, board, None)
+        self.open_workcopy_page(workcopy_manifest, board, PageChoice::Only)
     }
 
-    /// Same, on the schematic page named `page`; without a name the board must have one page.
+    /// Same, on the schematic page `page` picks.
     pub(crate) fn open_workcopy_page(
         &mut self,
         workcopy_manifest: &Path,
         board: Option<&str>,
-        page: Option<&str>,
+        page: PageChoice<'_>,
     ) -> Result<Project> {
         let manifest = validate_workcopy_manifest(workcopy_manifest)?;
         // A session a crashed server kept open would otherwise make the workcopy look in use.
@@ -630,7 +646,7 @@ impl Adapter {
     ) -> Result<Project> {
         let manifest = validate_run_copy_manifest(manifest, run_dir)?;
         self.close_orphans()?;
-        self.track(manifest, board, None, None)
+        self.track(manifest, board, PageChoice::Only, None)
     }
 
     /// Fork a closed folder project or checkpoint, retaining the original as a baseline.
@@ -648,7 +664,12 @@ impl Adapter {
         let (dest, (manifest, hashes)) = prepare_copy(&source, |dst, hashes| {
             self.record(json!({"event":"fork","from":source,"to":dst,"hashes":hashes}))
         })?;
-        match self.track(manifest, board, None, Some((dir.to_owned(), hashes))) {
+        match self.track(
+            manifest,
+            board,
+            PageChoice::Only,
+            Some((dir.to_owned(), hashes)),
+        ) {
             Ok(project) => {
                 let _ = dest.keep();
                 Ok(project)
@@ -667,7 +688,7 @@ impl Adapter {
         &mut self,
         manifest: PathBuf,
         board: Option<&str>,
-        page: Option<&str>,
+        page: PageChoice<'_>,
         source: Option<(PathBuf, Hashes)>,
     ) -> Result<Project> {
         let mut p = Project {
@@ -686,10 +707,15 @@ impl Adapter {
         &mut self,
         p: &Project,
         board: Option<&str>,
-        page: Option<&str>,
+        page: PageChoice<'_>,
         f: impl FnOnce(&mut Self, &str, &Value) -> Result<T>,
     ) -> Result<T> {
         p.check(self, true)?;
+        let (page, first_page) = match page {
+            PageChoice::Only => (None, false),
+            PageChoice::Named(name) => (Some(name), false),
+            PageChoice::First => (None, true),
+        };
         let path = cli_path(&p.manifest)?;
         let name = p
             .manifest
@@ -713,6 +739,7 @@ impl Adapter {
                         "name": name,
                         "board": board,
                         "page": page,
+                        "firstPage": first_page,
                         "projectId": p.target["projectId"],
                         "expectedVersion": expected_version,
                         "expectedBuild": expected_build,

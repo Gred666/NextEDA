@@ -101,16 +101,21 @@ fn mcp(mode: &str) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = fs::read_to_string(r"__MODE__").unwrap_or_default();
-    let mut action = String::new();
+    let (mut action, mut code) = (String::new(), String::new());
     if args.first().map(String::as_str) == Some("invoke") {
         let file = &args[args.iter().position(|a| a == "--code-file").unwrap() + 1];
-        let code = fs::read_to_string(file).unwrap_or_default();
+        code = fs::read_to_string(file).unwrap_or_default();
         // Arguments ride in the code file; the command line would cap them near 32 KB.
         if args.iter().any(|a| a == "--args") || !code.starts_with("const __NEXTEDA_ARGS__ = JSON.parse(\"") {
             println!(r#"{{"ok":false,"error":{{"code":"INVALID_ARGS","message":"arguments not in the code file"}}}}"#);
             std::process::exit(1);
         }
-        action = if code.contains("lib_Device.search") {
+        let review = code.contains("getSvgFile") && code.contains("getPrimitivesBBox");
+        action = if review && code.contains(r#"\"read\":"#) {
+            "reviewPage"
+        } else if review {
+            "review"
+        } else if code.contains("lib_Device.search") {
             "search"
         } else if code.contains("parentBoardName") {
             "target"
@@ -207,6 +212,10 @@ fn main() {
             let headless = !mode.contains("visible");
             ok(&format!("{{\"sessionId\":\"s{n}\",\"renderId\":{n},\"headless\":{headless},\"path\":\"{}\"}}", escape(&path)));
         }
+        // Like the real script, which picks a page only when asked for the first one.
+        ["invoke", ..] if action == "target" && mode.contains("two_pages") && !code.contains(r#"\"firstPage\":true"#) => {
+            fail("SELECT_ONE_PAGE")
+        }
         ["invoke", ..] if action == "target" => ok(r#"{"projectId":"p1","board":"Board1","page":"pg1","pcb":"pcb1","schematic":"sch1","schematicName":"Schematic1","pageName":"Page1"}"#),
         // "<svg></svg>"; the empty board has no outline, so no PCB PDF.
         ["invoke", ..] if action == "render" => ok(r#"{"schematicSvg":{"base64":"PHN2Zz48L3N2Zz4=","size":11},"pcbPdfError":"no board outline"}"#),
@@ -264,6 +273,16 @@ fn main() {
                 || (mode.contains("remember_edit") && page.join("edited").exists());
             let answer = if edited { "after.json" } else { "before.json" };
             ok(&fs::read_to_string(page.join(answer)).unwrap());
+        }
+        // The whole schematic, then the page named in the arguments.
+        ["invoke", ..] if action == "review" => {
+            ok(&fs::read_to_string(Path::new(r"__PAGE__").join("review.json")).unwrap())
+        }
+        ["invoke", ..] if action == "reviewPage" => {
+            let file = &args[args.iter().position(|a| a == "--code-file").unwrap() + 1];
+            let code = fs::read_to_string(file).unwrap();
+            let n = if code.contains(r#"\"page\":\"pg2\""#) { 2 } else { 1 };
+            ok(&fs::read_to_string(Path::new(r"__PAGE__").join(format!("review-{n}.json"))).unwrap())
         }
         ["invoke", ..] if action == "ratlines" => {
             let lines = Path::new(r"__PAGE__").join("ratlines.json");
