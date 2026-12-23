@@ -192,10 +192,19 @@
   box-shadow: var(--lift);
 }
 
+/* 焦点只在下边亮一条（M3 输入框的 active indicator），不整圈描 */
 .composer:has(.field:focus-visible) {
   box-shadow:
-    0 0 0 1.5px var(--color-accent),
+    inset 0 -2px 0 var(--color-accent),
     0 12px 32px -12px light-dark(rgb(40 30 10 / 20%), rgb(0 0 0 / 60%));
+}
+
+/* 系统要求高对比时描一整圈：阴影在强制配色下根本不画 */
+@media (forced-colors: active), (prefers-contrast: more) {
+  .composer:has(.field:focus-visible) {
+    outline: 2px solid Highlight;
+    outline-offset: 0;
+  }
 }
 
 .composerRow {

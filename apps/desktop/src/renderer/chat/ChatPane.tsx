@@ -1,4 +1,5 @@
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { modelLabel } from "../../shared/settings";
 import { ErrorBoundary } from "../ErrorBoundary";
 import homeStyles from "../home/Home.module.css";
 import { Traces } from "../home/Traces";
@@ -18,7 +19,7 @@ export function ChatPane({
   keyMissing,
   model,
   onOpenSettings,
-  intro,
+  guide,
   notices,
   solo,
   home,
@@ -29,8 +30,8 @@ export function ChatPane({
   /** 主程用的模型名，写在输入框左下角；设置还没读到时是 null */
   model: string | null;
   onOpenSettings: () => void;
-  /** 对话上面的首次使用指引 */
-  intro?: ReactNode;
+  /** 输入框上面的首次使用指引 */
+  guide?: ReactNode;
   /** 输入框上面的项目动作结果 */
   notices?: ReactNode;
   /** 右边没有图：对话居中一栏 */
@@ -65,13 +66,7 @@ export function ChatPane({
         {home ? "想做一块什么板子？" : "和 NextEDA 团队对话"}
       </h1>
       <ErrorBoundary>
-        <Transcript
-          box={thread}
-          state={state}
-          hidden={home !== null}
-          intro={home ? null : intro}
-          onOpenSettings={onOpenSettings}
-        />
+        <Transcript box={thread} state={state} hidden={home !== null} onOpenSettings={onOpenSettings} />
         <div ref={dock} className={styles.dock}>
           {asking && (
             <DecisionCard
@@ -97,23 +92,24 @@ export function ChatPane({
             </div>
           )}
           {notices}
+          {guide}
           <Composer state={state} onSend={send} onCancel={cancel} large={home !== null}>
             <span className={styles.meta}>
               {model !== null && (
-                <button type="button" className={styles.model} title="换模型" onClick={onOpenSettings}>
-                  {model}
+                <button
+                  type="button"
+                  className={styles.model}
+                  title={`换模型（现在是 ${model}）`}
+                  onClick={onOpenSettings}
+                >
+                  {modelLabel(model)}
                 </button>
               )}
               <WorkerStatus state={state} keyMissing={keyMissing} />
             </span>
           </Composer>
         </div>
-        {home && (
-          <div className={styles.below}>
-            {intro}
-            {home.below}
-          </div>
-        )}
+        {home && <div className={styles.below}>{home.below}</div>}
       </ErrorBoundary>
     </section>
   );
@@ -148,14 +144,12 @@ function Transcript({
   box,
   state,
   hidden,
-  intro,
   onOpenSettings,
 }: {
   box: RefObject<HTMLDivElement | null>;
   state: ChatState;
   /** 首页上还没有话可看；区域留着给读屏，第一句话出来时它能念到 */
   hidden: boolean;
-  intro: ReactNode;
   onOpenSettings: () => void;
 }) {
   const stuck = useRef(true);
@@ -185,7 +179,6 @@ function Transcript({
         stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
       }}
     >
-      {intro}
       <div className={styles.log} role="log" aria-label="对话记录">
         {state.items.length === 0
           ? !hidden && <p className={styles.empty}>说说你要做什么：目标、用途、不能改的东西。</p>

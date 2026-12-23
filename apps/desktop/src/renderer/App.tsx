@@ -51,6 +51,7 @@ export function App() {
   });
   const onGuideAction = (id: GuideActionId) => {
     if (id === "open-settings") setSettingsOpen(true);
+    else if (id === "open-project") void openProject();
     else if (id === "authorize") chat.authorizePlugin("nexteda.eda-jlceda");
     else if (id === "recheck") chat.recheckEda();
     else if (id === "download") void window.nexteda.openExternal(EDA_DOWNLOAD_URL);
@@ -126,7 +127,7 @@ export function App() {
           keyMissing={keyMissing}
           model={lead?.model ?? null}
           onOpenSettings={() => setSettingsOpen(true)}
-          intro={<Guide steps={steps} onAction={onGuideAction} compact={home} />}
+          guide={<Guide steps={steps} onAction={onGuideAction} all={home} />}
           notices={<ProjectNotices error={projectState.error} actions={actions} />}
           home={
             home

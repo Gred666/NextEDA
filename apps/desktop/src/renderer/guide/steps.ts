@@ -10,7 +10,13 @@ import type { MarkKind } from "../Mark";
 /** 官方下载页（嘉立创EDA 专业版，国内版） */
 export const EDA_DOWNLOAD_URL = "https://lceda.cn/page/download";
 
-export type GuideActionId = "open-settings" | "authorize" | "recheck" | "download" | "dismiss-eda";
+export type GuideActionId =
+  | "open-settings"
+  | "open-project"
+  | "authorize"
+  | "recheck"
+  | "download"
+  | "dismiss-eda";
 
 export interface GuideAction {
   id: GuideActionId;
@@ -68,8 +74,8 @@ function projectStep(project: ProjectView | null): GuideStep {
   return {
     ...base,
     mark: "none",
-    text: "还没有打开项目。用「打开项目文件夹」打开你的工程，助手才能读里面的文件。",
-    actions: [],
+    text: "还没有打开项目，助手读不到你的工程文件。",
+    actions: [act("open-project", "选项目文件夹", true)],
     done: false,
   };
 }
