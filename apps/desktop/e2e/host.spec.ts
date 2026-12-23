@@ -1263,7 +1263,16 @@ test("授权记录写不进去：说没有授权成功和原因，指引回到�
   const agree = asks(page).first().getByRole("button", { name: /^同意/ });
   await expect(agree.or(pane(page).getByRole("alert"))).toBeVisible();
   if (await agree.isVisible()) await agree.click();
-  await expect(pane(page).getByRole("alert")).toContainText("没有授权成功。系统的原话：");
+  const alert = pane(page).getByRole("alert");
+  await expect(alert).toContainText("没有授权成功。");
+  // 原话收着，点开能看、能复制
+  await expect(alert.locator("pre")).toBeHidden();
+  await alert.getByText("技术细节").click();
+  const raw = (await alert.locator("pre").textContent()) ?? "";
+  expect(raw.trim()).not.toBe("");
+  await alert.getByRole("button", { name: "复制" }).click();
+  await expect(alert).toContainText("已复制");
+  expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe(raw);
   await expect(guide(page).getByRole("button", { name: "授权嘉立创插件" })).toBeEnabled();
   await expect(pane(page)).not.toContainText("还在处理");
   await shot(page, "authorize-failed");

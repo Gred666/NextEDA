@@ -1,4 +1,5 @@
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { explainProblem } from "../../shared/problem";
 import { modelLabel } from "../../shared/settings";
 import { ErrorBoundary } from "../ErrorBoundary";
 import homeStyles from "../home/Home.module.css";
@@ -6,6 +7,7 @@ import { Traces } from "../home/Traces";
 import { arrowUpward, stop } from "../icon/glyphs";
 import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
+import { Technical } from "../Technical";
 import styles from "./Chat.module.css";
 import { type AgentPart, type ChatItem, type ChatState, canSend } from "./chat-state";
 import { cardText, DecisionCard } from "./DecisionCard";
@@ -13,7 +15,6 @@ import { Markdown } from "./Markdown";
 import { Signal } from "./Signal";
 import { Steps } from "./Steps";
 import { DECIDED, ToolCall } from "./ToolCall";
-import { authorizeReason } from "./tool-summary";
 import type { useAgentChat } from "./useAgentChat";
 
 export function ChatPane({
@@ -87,7 +88,8 @@ export function ChatPane({
             <div role="alert" className={styles.crashed}>
               <span className={styles.crashedText}>
                 <Mark kind="fail" />
-                {state.worker.reason}
+                {explainProblem(state.worker.reason).text}
+                <Technical detail={explainProblem(state.worker.reason).detail} />
               </span>
               <button type="button" className={styles.outlined} onClick={restart}>
                 重新启动
@@ -95,12 +97,7 @@ export function ChatPane({
             </div>
           )}
           {notices}
-          {state.authorizeError && (
-            <p role="alert" className={`${styles.line} ${styles.error}`}>
-              <Mark kind="fail" />
-              没有授权成功。{authorizeReason(state.authorizeError)}
-            </p>
-          )}
+          {state.authorizeError && <Failure what="没有授权成功。" raw={state.authorizeError} />}
           {guide}
           <Composer state={state} onSend={send} onCancel={cancel} large={home !== null}>
             <span className={styles.meta}>
@@ -276,6 +273,7 @@ function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () =>
           {item.error ?? "这一轮没有完成"}
         </p>
       )}
+      <Technical detail={item.detail} />
       {item.status === "failed" && item.action === "open-settings" && (
         <button type="button" className={styles.outlined} onClick={onOpenSettings}>
           打开设置
@@ -421,5 +419,20 @@ function Composer({
         )}
       </div>
     </form>
+  );
+}
+
+/** 一件没做成的事：说出了什么事、能做什么，原话收着 */
+function Failure({ what, raw }: { what: string; raw: string }) {
+  const { text, detail } = explainProblem(raw);
+  return (
+    <div role="alert" className={`${styles.line} ${styles.error}`}>
+      <Mark kind="fail" />
+      <span>
+        {what}
+        {text}
+        <Technical detail={detail} />
+      </span>
+    </div>
   );
 }

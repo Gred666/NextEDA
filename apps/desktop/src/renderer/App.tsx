@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { explainProblem } from "../shared/problem";
 import type { SettingsView } from "../shared/settings";
 import styles from "./App.module.css";
 import { type HostView, hostLabel, hostView } from "./board/labels";
@@ -195,7 +196,7 @@ function HostStatus({ host, hasProject }: { host: HostView; hasProject: boolean 
     <span
       role="status"
       className={quiet ? styles.srOnly : styles.status}
-      title={host.state === "failed" ? `${text}：${host.message}` : text}
+      title={host.state === "failed" ? `${text}：${explainProblem(host.message).text}` : text}
     >
       <Mark kind={kind} />
       <span className={styles.statusText}>{text}</span>

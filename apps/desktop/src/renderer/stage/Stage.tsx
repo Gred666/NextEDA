@@ -1,5 +1,6 @@
 import { type KeyboardEvent, useState } from "react";
 import type { BoardEvidence, ChatBoard, CheckRun, PartFact } from "../../shared/agent-protocol";
+import { explainProblem } from "../../shared/problem";
 import type { Figure } from "../chat/chat-state";
 import { Mark } from "../Mark";
 import { clock } from "../project/ProjectMenu";
@@ -244,7 +245,7 @@ function Foot({ board, runs }: { board: ChatBoard | null; runs: CheckRun[] }) {
     <p className={styles.foot}>
       <span>{summary}</span>
       {board?.error ? (
-        <span className={styles.stale} title={board.error}>
+        <span className={styles.stale} title={explainProblem(board.error).text}>
           读不到最新状态
         </span>
       ) : (
