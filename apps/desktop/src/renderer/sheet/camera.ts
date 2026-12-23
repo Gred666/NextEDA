@@ -102,23 +102,3 @@ export const FLING_SECONDS = 0.16;
 export function fling(cam: Camera, vx: number, vy: number): Camera {
   return { s: cam.s, x: cam.x + vx * FLING_SECONDS, y: cam.y + vy * FLING_SECONDS };
 }
-
-/** 有重叠的框并成一个，直到互不相交：变淡层在这些框上开洞，洞叠在一起的地方会被重新盖住 */
-export function mergeOverlapping(boxes: readonly Box[]): Box[] {
-  const out: Box[] = [];
-  for (let box of boxes) {
-    for (;;) {
-      const at = out.findIndex(
-        (o) =>
-          box.x < o.x + o.width &&
-          o.x < box.x + box.width &&
-          box.y < o.y + o.height &&
-          o.y < box.y + box.height,
-      );
-      if (at < 0) break;
-      box = union([box, ...out.splice(at, 1)]) as Box;
-    }
-    out.push(box);
-  }
-  return out;
-}

@@ -6,6 +6,10 @@
 use crate::bundle::{BundleExportOptions, export_bundle};
 use crate::confirm::{self, HumanConfirmer, Refusal};
 use crate::object_fingerprints::PluginFingerprinter;
+
+/// How long a listing, recheck plan, bundle or record waits for plugins to answer for objects
+/// before judging the rest by whole files (marked `objectsPending`).
+const OBJECT_READ_WAIT: Duration = Duration::from_secs(90);
 use crate::plugin_launch::LaunchContext;
 use crate::plugin_proxy::ProcessPlugins;
 use crate::plugins::{LoadedPlugin, commit_tool_pin, load_plugins, plan_tool_pin};
@@ -405,6 +409,28 @@ impl HostMcpServer {
                 ));
             }
             _ => {}
+        }
+
+        // Reading a board through an EDA plugin takes seconds to minutes: queue what this call
+        // needs under the lock, wait for the plugin without it, then answer from the cache.
+        if matches!(
+            name,
+            "workspace_list_evidence"
+                | "workspace_recheck_plan"
+                | "workspace_record_evidence"
+                | "workspace_export_bundle"
+        ) {
+            let record = (name == "workspace_record_evidence")
+                .then(|| serde_json::from_value::<EvidenceInput>(args.clone()).ok())
+                .flatten();
+            let cache = self
+                .workspace
+                .lock()
+                .map_err(|_| anyhow!("host state lock poisoned"))?
+                .queue_object_reads(record.as_ref())?;
+            if let Some(cache) = cache {
+                cache.wait_idle(OBJECT_READ_WAIT);
+            }
         }
 
         // Workspace-stateful operations acquire the mutex inside `spawn_blocking`.

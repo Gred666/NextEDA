@@ -1,8 +1,9 @@
 {
   "schemaVersion": 1,
   "snapshotDate": "2026-12-20",
+  "reviewBy": "2027-03-20",
   "source": "JLCPCB online impedance calculator (jlcpcb.com/pcb-impedance-calculator) and stackup page (jlcpcb.com/impedance), both read 2026-12-20 for a 4-layer 1.6 mm board, 1 oz outer / 0.5 oz inner copper",
-  "notes": "pressedDielectricMm is the prepreg thickness after lamination that JLCPCB's calculator lists for L1-L2 and uses for its widths; nominalPrepregSheetMm is the glass-cloth sheet rating it names in the material column (e.g. \"3313 RC57% 4.2mil\"). referencePoints are the widths JLCPCB's own calculator gave on 2026-12-20 (L1 over L2, 5 mil pair spacing). Final production trace widths must still be confirmed against the fab's impedance confirmation sheet and TDR coupon measurements.",
+  "notes": "pressedDielectricMm is the prepreg thickness after lamination that JLCPCB's calculator lists for L1-L2 and uses for its widths; nominalPrepregSheetMm is the glass-cloth sheet rating it names in the material column (e.g. \"3313 RC57% 4.2mil\"). referencePoints are the widths JLCPCB's own calculator gave on 2026-12-20 (L1 over L2, 5 mil pair spacing). Final production trace widths must still be confirmed against the fab's impedance confirmation sheet and TDR coupon measurements. After reviewBy, read the figures from JLCPCB again; until then treat them as unverified.",
   "common": {
     "totalThicknessMm": 1.6,
     "outerCopperMm": 0.035,

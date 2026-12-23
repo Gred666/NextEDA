@@ -45,7 +45,7 @@ const menu = (board: ChatBoard | null, host: HostView = { state: "connected", to
     }),
   );
 const stage = (board: ChatBoard | null) =>
-  renderToStaticMarkup(createElement(Stage, { figure: null, board, hasProject: true, actions }));
+  renderToStaticMarkup(createElement(Stage, { figure: null, board, facts: null, hasProject: true, actions }));
 
 describe("项目菜单", () => {
   it("还没有数据时按宿主状态各说各的", () => {
@@ -84,7 +84,8 @@ describe("检查页", () => {
 
   it("没跑过就写没跑，不放示例", () => {
     const html = stage({ snapshot: { ...snapshot, evidence: [] } });
-    expect(html).toContain("还没有跑过检查");
+    expect(html).toContain("这次打开项目后跑过的检查");
+    expect(html.match(/>没跑</g)).toHaveLength(6);
     expect(html).toContain("检查：没跑");
   });
 

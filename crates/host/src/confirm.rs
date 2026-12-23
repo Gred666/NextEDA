@@ -40,7 +40,7 @@ pub const TOOL_META_KEY: &str = "io.nexteda/tool";
 /// Prompts list at most this many changes; the digest still covers all of them.
 const MAX_LISTED_CHANGES: usize = 200;
 const REQUEST_STATE_DOMAIN: &[u8] = b"nexteda-host/confirm/v1";
-const RECHECK_NOTE: &str = "同意后宿主会重新核对，与上面不一致就不执行。";
+pub(crate) const RECHECK_NOTE: &str = "同意后宿主会重新核对，与上面不一致就不执行。";
 
 /// What the human is asked, and the digest the later write must still match.
 #[derive(Debug, Clone)]

@@ -14,7 +14,7 @@
     "lib/stackups.json",
     "mcp/server.mjs"
   ],
-  "contentSha256": "c5e86526afce340d051add180e0a6deeacf46240150e8c08cccd63e5a1ee2b9e",
+  "contentSha256": "c2ec1df213c791d9313ee5d3cd14177f4ef2e5bdbb06d7d673853ad690344a24",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",

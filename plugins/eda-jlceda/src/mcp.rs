@@ -314,7 +314,7 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_export_manufacturing",
-                "Export and verify PADS netlist, BOM CSV, pick-and-place CSV, and Gerber/drill ZIP from a host-isolated .eprj3 workcopy. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
+                "Export and verify PADS netlist (design.asc), JLCEDA netlist (board.enet, the input of schreview_run), BOM CSV, pick-and-place CSV, and Gerber/drill ZIP from a host-isolated .eprj3 workcopy. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
                 object!({
                     "type": "object",
                     "required": ["workcopyManifest"],
@@ -818,7 +818,7 @@ impl JlcedaMcpServer {
                     "compatibility": compatibility_summary(cli.compatibility()),
                     "board": project.board(),
                     "outputDir": out.show(&crate::project::cli_path(&exported_dir)?)?,
-                    "files": ["design.asc", "bom.csv", "positions.csv", "gerber.zip"],
+                    "files": crate::export::EXPORT_FILES,
                 });
                 if out.in_run_dir() {
                     payload["pathsRelativeToRunDir"] = json!(true);

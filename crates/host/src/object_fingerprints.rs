@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub(crate) struct PluginFingerprinter {
-    /// Plugin id and declaration, in plugin load order; the first plugin that reads a file answers.
-    decls: Vec<(String, ObjectFingerprintsDecl)>,
+    /// Plugin id, `id@contentSha256` and declaration, in plugin load order; the first plugin that
+    /// reads a file answers.
+    decls: Vec<(String, String, ObjectFingerprintsDecl)>,
     processes: ProcessPlugins,
     pin_path: Arc<PathBuf>,
     runs_root: Arc<PathBuf>,
@@ -29,13 +30,13 @@ impl PluginFingerprinter {
         runs_root: Arc<PathBuf>,
         handle: tokio::runtime::Handle,
     ) -> Option<Self> {
-        let decls: Vec<(String, ObjectFingerprintsDecl)> = plugins
+        let decls: Vec<(String, String, ObjectFingerprintsDecl)> = plugins
             .iter()
             .filter_map(|p| {
-                p.manifest
-                    .object_fingerprints
-                    .clone()
-                    .map(|d| (p.manifest.id.clone(), d))
+                p.manifest.object_fingerprints.clone().map(|d| {
+                    let version = format!("{}@{}", p.manifest.id, p.manifest.content_sha256);
+                    (p.manifest.id.clone(), version, d)
+                })
             })
             .collect();
         (!decls.is_empty()).then_some(Self {
@@ -50,7 +51,22 @@ impl PluginFingerprinter {
 
 impl ObjectFingerprinter for PluginFingerprinter {
     fn handles(&self, file: &str) -> bool {
-        self.decls.iter().any(|(_, d)| d.matches(file))
+        self.decls.iter().any(|(_, _, d)| d.matches(file))
+    }
+
+    /// The plugin build and the tool pins: pinning or re-pinning can turn a refusal into an answer
+    /// (or the other way), so cached answers never outlive either.
+    fn version(&self, file: &str) -> String {
+        let build = self
+            .decls
+            .iter()
+            .find(|(_, _, d)| d.matches(file))
+            .map(|(_, v, _)| v.clone())
+            .unwrap_or_default();
+        let pins = std::fs::read(self.pin_path.as_path())
+            .map(|b| nexteda_plugin_sdk::hex_sha256(&b))
+            .unwrap_or_default();
+        format!("{build} pins:{pins}")
     }
 
     fn fingerprint(
@@ -59,10 +75,10 @@ impl ObjectFingerprinter for PluginFingerprinter {
         file: &str,
         objects: &[String],
     ) -> Result<ObjectFingerprintResponse> {
-        let (id, decl) = self
+        let (id, _, decl) = self
             .decls
             .iter()
-            .find(|(_, d)| d.matches(file))
+            .find(|(_, _, d)| d.matches(file))
             .with_context(|| format!("no plugin reads {file}"))?;
         // The plugin reads a private copy in its own run directory, never the project itself:
         // an editor may lock, upgrade or write beside the file it opens.
