@@ -57,6 +57,15 @@ function designChecks(result: HostToolResult): Pick<CheckRun, "id" | "outcome" |
   return [erc, drc];
 }
 
+/**
+ * 改图报错时多数什么都没改（failed、unsupported、rolled_back）；结果不明（unknown_outcome，插件同时标 doNotReplay）时
+ * 副本里可能已经有一部分改动，之前的检查结果就不能再当作通过
+ */
+function mayHaveChanged(result: HostToolResult): boolean {
+  const payload = payloadOf(result);
+  return payload?.status === "unknown_outcome" || payload?.doNotReplay === true;
+}
+
 export class DesignFacts {
   private readonly checks = new Map<CheckId, CheckRun>();
   private parts = new Map<string, PartFact>();
@@ -98,7 +107,7 @@ export class DesignFacts {
     if (name === CHECK_DESIGN_TOOL) for (const run of designChecks(result)) record(run);
     else if (plain) record({ id: plain, outcome: result.isError ? "failed" : "done" });
     else if (name === READ_BOARD_TOOL) changed = this.readParts(result);
-    else if (EDITS.has(name) && !result.isError) changed = this.outdate(result);
+    else if (EDITS.has(name) && (!result.isError || mayHaveChanged(result))) changed = this.outdate(result);
     if (!changed) return;
     this.sent = true;
     this.publish(this.message());

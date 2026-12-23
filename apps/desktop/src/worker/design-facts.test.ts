@@ -67,6 +67,14 @@ describe("检查跑过没有", () => {
     facts.observe(CHECK_DESIGN_TOOL, checked([], []));
     expect(last().checks.some((c) => c.outdated)).toBe(false);
   });
+
+  it("改图结果不明（副本里可能已有一部分改动）也标「改过图」，不能再读成通过", () => {
+    const { facts, last } = setup();
+    facts.observe(CHECK_DESIGN_TOOL, checked([], []));
+    const unknown = JSON.stringify({ status: "unknown_outcome", doNotReplay: true });
+    facts.observe(APPLY_TOOL, { isError: true, text: unknown });
+    expect(last().checks.every((c) => c.outdated)).toBe(true);
+  });
 });
 
 describe("器件料号", () => {
