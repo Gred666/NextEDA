@@ -294,6 +294,25 @@ test('the format notes do not hand the model the faults or the boards', () => {
     assert.ok(!text.includes(word), word);
   assert.ok(!/\bD1\b/.test(text), 'D1');
   for (const part of Object.values(snapshot.parts)) assert.ok(!text.includes(part.supplier_part));
+  // Every name the boards of cases 1 and 5 carry (designators, part numbers, values, footprints, nets),
+  // as a whole word, so an example in the notes can't echo a real part by chance.
+  const exported = path.join(repoRoot, 'testcases', '01-mcu-sht40-board', 'fixtures', 'export');
+  const enet = JSON.parse(fs.readFileSync(path.join(exported, 'board.enet'), 'utf8'));
+  const real = JSON.parse(fs.readFileSync(path.join(exported, 'mfg', 'snapshot.json'), 'utf8'));
+  const names = new Set();
+  for (const c of Object.values(enet.components)) {
+    for (const key of ['Designator', 'Value', 'Manufacturer Part', 'Supplier Part', 'FootprintName']) names.add(c.props[key]);
+    for (const pin of Object.values(c.pinInfoMap)) names.add(pin.net);
+  }
+  for (const board of [real, snapshot]) {
+    for (const [ref, part] of Object.entries(board.parts)) names.add(ref).add(part.supplier_part);
+    for (const placed of Object.values(board.placements)) names.add(placed.footprint);
+    for (const net of Object.keys(board.nets)) names.add(net);
+  }
+  const escape = w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const echoed = [...names].filter(w => typeof w === 'string' && w.length > 1 && !w.startsWith('$') && new RegExp(`(?<![\\w.])${escape(w)}(?![\\w])`).test(text));
+  assert.deepEqual(echoed, []);
+  assert.ok(names.size > 60, `read ${names.size} names from the two boards`);
 });
 
 // #254: the runner's lead gets the skill-pack catalog as the desktop app's does, and the run record says
