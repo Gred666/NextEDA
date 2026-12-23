@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync, statSync } from "node:fs";
+import path from "node:path";
 import {
   type CompactionOptions,
   compactHistory,
@@ -11,12 +13,19 @@ import { decodedImageBytes, MAX_TOOL_IMAGE_BYTES } from "./images.js";
 import type { HostImage, HostMcpGateway } from "./mcp-client.js";
 import type { ModelTransport } from "./models/client.js";
 import { contextOverflow } from "./models/overflow.js";
-import { estimateHistoryChars, isAbortError, type ModelRouter } from "./models/router.js";
+import {
+  estimateHistoryChars,
+  isAbortError,
+  type ModelRouter,
+  parseModelSpec,
+  type RouteTarget,
+} from "./models/router.js";
 import type {
   AssistantMessage,
   ImageBlock,
   ImagesWithheld,
   NeutralMessage,
+  OptionalFieldsDropped,
   StreamDelta,
   TextBlock,
   TokenUsage,
@@ -26,11 +35,12 @@ import type {
   TurnTarget,
   UserBlock,
 } from "./models/types.js";
+import { vendorFamily } from "./models/vendors.js";
 import { loadPinnedContract, type PinnedContractOptions } from "./pinned-contract.js";
 import { PolicyEngine, type SideEffectCategory } from "./policy.js";
 import { type AgentProfile, type AgentProfileRegistry, BUILTIN_AGENT_PROFILES } from "./profiles.js";
 import { LinkedRunFiles, OPEN_IMAGE_SPEC, OPEN_IMAGE_TOOL_NAME, openImage } from "./run-images.js";
-import { addTokenUsage, type JsonlSessionStore } from "./session.js";
+import { addTokenUsage, type JsonlSessionStore, type UsageAttribution } from "./session.js";
 import {
   READ_TOOL_OUTPUT_SPEC,
   READ_TOOL_OUTPUT_TOOL_NAME,
@@ -47,9 +57,16 @@ export type AgentEvent =
   | { type: "tool_blocked"; role: string; name: string; category?: SideEffectCategory; reason: string }
   | { type: "tool_output_spilled"; role: string; name: string; id: string; bytes: number }
   | { type: "images_withheld"; role: string; provider: string; model: string; count: number }
+  /** A gateway refused optional request fields; the request went through without them, as later ones will (#238). */
+  | { type: "optional_fields_dropped"; role: string; provider: string; model: string; fields: string[] }
   | { type: "pinned_contract_updated"; role: string; fingerprint: string; files: string[] }
   | { type: "doom_loop_tripped"; role: string; toolName: string; repeats: number; reason: string }
   | { type: "turn_aborted"; role: string; step: number }
+  /**
+   * The lead runs on a model that picks a different upstream provider per request (`orcarouter/auto`): every
+   * switch starts the prompt cache over. Said once per agent (#238).
+   */
+  | { type: "route_warning"; role: string; provider: string; model: string; reason: string }
   | {
       type: "phase_handoff";
       role: string;
@@ -74,6 +91,29 @@ export type AgentEvent =
       windowTokens: number;
     }
   | { type: "subagent_started"; name: string; depth: number }
+  /**
+   * The lead is about to run an irreversible step (`REVIEW_GATED_TOOLS`) and no read-only subagent has
+   * reviewed the current project files in this session (`no_review`), the files changed since
+   * (`changed_since_review`, with the paths), or the host couldn't list them (`fingerprints_unavailable`).
+   */
+  | {
+      type: "review_recommended";
+      role: string;
+      tool: string;
+      reason: "no_review" | "changed_since_review" | "fingerprints_unavailable";
+      changedFiles: string[];
+    }
+  /**
+   * `delegate_subagent` asked for another vendor (`cross_vendor`) or a two-family panel, and the configured
+   * models don't have enough families: the review ran on what there is (#238).
+   */
+  | {
+      type: "same_vendor_warning";
+      role: string;
+      agent: string;
+      diversity: "cross_vendor" | "panel";
+      families: string[];
+    }
   | { type: "subagent_finished"; name: string; depth: number }
   | { type: "assistant_reply"; role: string; text: string };
 
@@ -98,16 +138,43 @@ const LOCAL_EXEC_TOOL_SPEC: ToolSpec = {
   },
 };
 
+/** Paths one delegation may name for the subagent to read itself. */
+const MAX_ARTIFACT_PATHS = 20;
+/** Rough tokens of a reviewer's system prompt and tool schemas, for `estimateCrossVendorReview`. */
+const REVIEWER_PROMPT_ALLOWANCE_TOKENS = 3_000;
+/** Inline `artifacts` beyond this many bytes in all are refused: name the files in `artifactPaths`. */
+const MAX_INLINE_ARTIFACT_BYTES = 16 * 1024;
+/** A spilled read result over this many bytes gets a line pointing at a read-only subagent (#238). */
+const LARGE_PAYLOAD_HINT_BYTES = 24 * 1024;
+/**
+ * Irreversible steps that should rest on an independent review of the current files (#238): before the
+ * lead calls one, the runtime checks that a read-only subagent reviewed these very files, and reminds it
+ * (and the desktop) if not. It never blocks: approvals stay as they are.
+ */
+export const REVIEW_GATED_TOOLS: ReadonlySet<string> = new Set([
+  "jlceda_export_manufacturing",
+  "workspace_export_bundle",
+  "workspace_promote_workcopy",
+]);
+
 const DELEGATE_SUBAGENT_TOOL_SPEC: ToolSpec = {
   name: DELEGATE_SUBAGENT_TOOL_NAME,
-  description:
+  description: [
     "Delegate a bounded, self-contained task to a clean-context subagent defined in the profile registry. Provide all needed paths, constraints, and expected output format in `brief`; only the subagent's final summary returns.",
+    "Delegate only when it clearly pays: (1) independent read-only checks that can run side by side, such as several datasheets or pages to compare; (2) reading a large, noisy source (over about 24 KB) whose detail would crowd your context; (3) an independent hunt for counterexamples before releasing, changing a board or anything irreversible.",
+    "Do not delegate a simple step you can do yourself in one or two tool calls, or a chain of edits that depend on each other: each delegation costs a full extra context.",
+    "Name project files in `artifactPaths` (relative paths) and the subagent reads them itself; `artifacts` is only for short inline snippets (16 KiB in all).",
+    "`diversity`: `cross_vendor` runs the subagent on a model family other than yours, `panel` on two different families side by side for independent findings; both fall back honestly when only one family is configured. `model` picks one of the configured models by name.",
+  ].join(" "),
   input_schema: {
     type: "object",
     required: ["agent", "brief"],
     properties: {
       agent: { type: "string" },
       brief: { type: "string" },
+      diversity: { type: "string", enum: ["same", "cross_vendor", "panel"] },
+      model: { type: "string" },
+      artifactPaths: { type: "array", items: { type: "string" }, maxItems: MAX_ARTIFACT_PATHS },
       artifacts: {
         type: "array",
         items: {
@@ -140,6 +207,11 @@ export interface LeadAgentOptions {
   maxStepsPerTurn?: number;
   /** Maximum subagent nesting depth (default 1: primary can spawn subagents, subagents cannot recurse). */
   maxSubagentDepth?: number;
+  /**
+   * How many read-only subagents and read-only tools of one step run at once (default 4; 1 runs every
+   * call in turn). Calls that may change something always run alone, in their place (#238).
+   */
+  maxConcurrentSubagents?: number;
   /** Break out of identical consecutive failing tool loops after this many repeats (default 3). */
   doomLoopThreshold?: number;
   /** Optional append-only `.nexteda/sessions/<id>.jsonl` store (never written in untrustedReadonlyMode). */
@@ -185,6 +257,10 @@ export class LeadEngineerAgent {
   private readonly resolveSkill?: (skillRef: string) => Promise<string | undefined>;
   private readonly maxStepsPerTurn: number;
   private readonly maxSubagentDepth: number;
+  private readonly maxConcurrentSubagents: number;
+  private routeWarned = false;
+  /** The project files as the last read-only delegation of this session saw them, for `REVIEW_GATED_TOOLS`. */
+  private lastReview?: { files: Record<string, string> };
   private readonly doomLoopThreshold: number;
   private readonly sessionStore?: JsonlSessionStore;
   private readonly toolOutput?: ToolOutputGate;
@@ -214,6 +290,8 @@ export class LeadEngineerAgent {
     this.resolveSkill = options.resolveSkill;
     this.maxStepsPerTurn = options.maxStepsPerTurn ?? this.profile.maxTurns;
     this.maxSubagentDepth = options.maxSubagentDepth ?? 1;
+    const concurrent = options.maxConcurrentSubagents ?? 4;
+    this.maxConcurrentSubagents = Number.isFinite(concurrent) ? Math.max(1, Math.floor(concurrent)) : 4;
     const rawThreshold = options.doomLoopThreshold ?? DEFAULT_DOOM_LOOP_THRESHOLD;
     this.doomLoopThreshold = Math.max(
       2,
@@ -353,7 +431,13 @@ export class LeadEngineerAgent {
     const allowedToolMap = new Map(tools.map((tool) => [tool.name, tool]));
     const loadedSkills = await loadProfileSkills(this.profile, this.skillsMarkdown, this.resolveSkill);
     this.refreshPinnedContract();
-    const system = buildSystemPrompt(this.profile, loadedSkills, this.profiles, this.pinnedText);
+    const system = buildSystemPrompt(
+      this.profile,
+      loadedSkills,
+      this.profiles,
+      this.pinnedText,
+      this.modelFamiliesNote(),
+    );
 
     const rollbackLen = this.history.length;
     const userBlocks: UserBlock[] = [...images, { type: "text", text: userText }];
@@ -414,9 +498,22 @@ export class LeadEngineerAgent {
         provider: plannedTarget.provider,
         model: plannedTarget.model,
       });
+      if (!this.routeWarned && switchesProviderPerRequest(plannedTarget.model)) {
+        this.routeWarned = true;
+        this.onEvent?.({
+          type: "route_warning",
+          role: this.profile.name,
+          provider: plannedTarget.provider,
+          model: plannedTarget.model,
+          reason:
+            "This model picks an upstream provider per request, so a long conversation keeps losing its prompt cache. Give the lead a fixed model; keep the auto router for one-off subagents.",
+        });
+      }
 
       const imagesWithheld = (info: ImagesWithheld) =>
         this.onEvent?.({ type: "images_withheld", role: this.profile.name, ...info });
+      const fieldsDropped = (info: OptionalFieldsDropped) =>
+        this.onEvent?.({ type: "optional_fields_dropped", role: this.profile.name, ...info });
       let assistant: AssistantMessage;
       try {
         assistant = this.router
@@ -430,6 +527,7 @@ export class LeadEngineerAgent {
               ...(signal ? { signal } : {}),
               ...(deltaHandler ? { onDelta: deltaHandler } : {}),
               onImagesWithheld: imagesWithheld,
+              onOptionalFieldsDropped: fieldsDropped,
             })
           : await this.transport.complete({
               target: this.requestTarget(),
@@ -439,6 +537,7 @@ export class LeadEngineerAgent {
               ...(signal ? { signal } : {}),
               ...(deltaHandler ? { onDelta: deltaHandler } : {}),
               onImagesWithheld: imagesWithheld,
+              onOptionalFieldsDropped: fieldsDropped,
             });
       } catch (err) {
         // Too long for the model: lower its window and try this step once more, folded to fit (#238)
@@ -518,21 +617,25 @@ export class LeadEngineerAgent {
         return assistant;
       }
 
-      const toolResults: ToolResultBlock[] = [];
       let abortedDuringTools = false;
-      for (const call of toolCalls) {
-        if (signal?.aborted) {
-          abortedDuringTools = true;
-          toolResults.push(errorToolResult(call, "Cancelled by user (AbortSignal)."));
-          continue;
-        }
-        try {
-          toolResults.push(await this.executeToolCall(call, allowedToolMap, signal));
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          toolResults.push(errorToolResult(call, `Tool execution error: ${message}`));
-        }
-      }
+      // Read-only subagents and read-only tools of one step run side by side; anything that may change
+      // something runs alone, in its place (#238).
+      const toolResults = await runToolStep(toolCalls, {
+        limit: this.maxConcurrentSubagents,
+        parallel: (call) => this.runsBesideOthers(call, allowedToolMap),
+        run: async (call) => {
+          if (signal?.aborted) {
+            abortedDuringTools = true;
+            return errorToolResult(call, "Cancelled by user (AbortSignal).");
+          }
+          try {
+            return await this.executeToolCall(call, allowedToolMap, signal);
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            return errorToolResult(call, `Tool execution error: ${message}`);
+          }
+        },
+      });
 
       const toolResultMsg: NeutralMessage = { role: "user", blocks: toolResults };
       this.history.push(toolResultMsg);
@@ -607,9 +710,14 @@ export class LeadEngineerAgent {
     this.sessionStore.appendMessage(message);
   }
 
-  private persistUsage(provider: string, model: string, usage: TokenUsage): void {
+  private persistUsage(
+    provider: string,
+    model: string,
+    usage: TokenUsage,
+    attribution: UsageAttribution = { role: this.profile.name },
+  ): void {
     if (!this.sessionStore || this.policy.isUntrustedReadonly()) return;
-    this.sessionStore.appendUsage(provider, model, usage);
+    this.sessionStore.appendUsage(provider, model, usage, attribution);
   }
 
   private persistCompaction(beforeTokens: number, afterTokens: number): void {
@@ -636,6 +744,21 @@ export class LeadEngineerAgent {
     return filterToolsForProfile(base, this.profile);
   }
 
+  /**
+   * Whether a call may run beside the other calls of its step: a delegation to a read-only subagent, or a
+   * tool marked read-only. Local commands never do (they may ask the person, and may write).
+   */
+  private runsBesideOthers(call: ToolCallBlock, allowedToolMap: ReadonlyMap<string, ToolSpec>): boolean {
+    const spec = allowedToolMap.get(call.name);
+    if (!spec) return false;
+    if (call.name === DELEGATE_SUBAGENT_TOOL_NAME) {
+      const profile = this.profiles?.get(String(call.arguments.agent ?? ""));
+      return profile?.mode === "subagent" && profile.readOnly === true;
+    }
+    if (call.name === LOCAL_EXEC_TOOL_NAME) return false;
+    return spec.annotations?.readOnlyHint === true;
+  }
+
   private async executeToolCall(
     call: ToolCallBlock,
     allowedToolMap: ReadonlyMap<string, ToolSpec>,
@@ -659,7 +782,8 @@ export class LeadEngineerAgent {
       return this.handleDelegation(call, signal);
     }
 
-    return dispatchToolCall({
+    const reminder = REVIEW_GATED_TOOLS.has(call.name) ? await this.reviewReminder(call.name) : undefined;
+    const result = await dispatchToolCall({
       role: this.profile.name,
       call,
       toolSpec: spec,
@@ -670,29 +794,374 @@ export class LeadEngineerAgent {
       canReadBackOutput: allowedToolMap.has(READ_TOOL_OUTPUT_TOOL_NAME),
       linkedFiles: this.linkedFiles,
       canOpenImages: allowedToolMap.has(OPEN_IMAGE_TOOL_NAME),
+      delegateHint: allowedToolMap.has(DELEGATE_SUBAGENT_TOOL_NAME),
       signal,
       onEvent: this.onEvent,
     });
+    return reminder ? { ...result, blocks: [{ type: "text", text: reminder }, ...result.blocks] } : result;
+  }
+
+  /**
+   * An independent review the desktop can start from a card (#238 L4), outside the lead's own turns: a
+   * read-only reviewer on another model family (`panelSize` 1) or two families side by side (2) reads the
+   * named project files. Its usage counts toward the session like any delegation; nothing enters the
+   * lead's history, so the caller shows the result.
+   */
+  async runCrossVendorReview(
+    scope: string,
+    artifactPaths: string[],
+    options: { panelSize?: 1 | 2; agent?: string; signal?: AbortSignal } = {},
+  ): Promise<{ error: string } | { text: string; models: string[]; sameVendorWarning: boolean }> {
+    // A review runs beside the lead's own turns, so it must not be able to change the files.
+    const profile = this.profiles?.get(options.agent ?? "reviewer");
+    if (profile && !profile.readOnly) {
+      return { error: `"${profile.name}" may write files, so it can't run as a review from the card.` };
+    }
+    return this.delegate(
+      {
+        agent: options.agent ?? "reviewer",
+        brief: scope,
+        artifactPaths,
+        diversity: options.panelSize === 2 ? "panel" : "cross_vendor",
+      },
+      options.signal,
+    );
+  }
+
+  /**
+   * What `runCrossVendorReview` would run, for the card to show before the user starts it: the models, whether
+   * they share the lead's family, and a rough input estimate (the files' and scope's characters / 4 plus a
+   * fixed allowance for the reviewer's prompt and tools, per reviewer, for its first request only).
+   */
+  estimateCrossVendorReview(
+    scope: string,
+    artifactPaths: string[],
+    options: { panelSize?: 1 | 2; agent?: string } = {},
+  ): { error: string } | { models: string[]; sameVendorWarning: boolean; estimatedInputTokens: number } {
+    const profile = this.profiles?.get(options.agent ?? "reviewer");
+    if (profile?.mode !== "subagent")
+      return { error: `Unknown subagent profile "${options.agent ?? "reviewer"}".` };
+    const paths = this.checkArtifactPaths(artifactPaths);
+    if ("error" in paths) return paths;
+    const plan = this.planDelegation(
+      { diversity: options.panelSize === 2 ? "panel" : "cross_vendor" },
+      profile,
+    );
+    if ("error" in plan) return plan;
+    const root = this.projectRoot ? path.resolve(this.projectRoot) : undefined;
+    const chars =
+      scope.length +
+      paths.paths.reduce((n, p) => {
+        try {
+          return n + (root ? statSync(path.join(root, p)).size : 0);
+        } catch {
+          return n;
+        }
+      }, 0);
+    const perReviewer = Math.ceil(chars / 4) + REVIEWER_PROMPT_ALLOWANCE_TOKENS;
+    return {
+      models: plan.models.map((m) => m ?? this.profileModel(profile)),
+      sameVendorWarning: plan.warning !== undefined,
+      estimatedInputTokens: perReviewer * plan.models.length,
+    };
   }
 
   private async handleDelegation(call: ToolCallBlock, signal?: AbortSignal): Promise<ToolResultBlock> {
-    if (!this.profiles) {
-      return errorToolResult(call, "No AgentProfileRegistry configured for delegation.");
-    }
-    const agentName = String(call.arguments.agent ?? "");
-    const brief = String(call.arguments.brief ?? "");
+    const outcome = await this.delegate(call.arguments, signal);
+    // One-Way Valve: return only the subagent's compressed final summary to the parent loop.
+    return {
+      type: "tool_result",
+      call_id: call.id,
+      name: call.name,
+      is_error: "error" in outcome,
+      blocks: [{ type: "text", text: "error" in outcome ? outcome.error : outcome.text }],
+    };
+  }
+
+  /**
+   * Run one delegation as `delegate_subagent` describes it, for the tool and for `runCrossVendorReview`.
+   * A read-only delegation that finishes counts as a review of the project files as they are now.
+   */
+  private async delegate(
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<{ error: string } | { text: string; models: string[]; sameVendorWarning: boolean }> {
+    if (!this.profiles) return { error: "No AgentProfileRegistry configured for delegation." };
+    const agentName = String(args.agent ?? "");
+    const brief = String(args.brief ?? "");
     const profile = this.profiles.get(agentName);
-    if (!profile) {
-      return errorToolResult(call, `Unknown subagent profile "${agentName}".`);
-    }
+    if (!profile) return { error: `Unknown subagent profile "${agentName}".` };
     if (profile.mode !== "subagent") {
-      return errorToolResult(call, `Profile "${agentName}" is mode="${profile.mode}", not a subagent.`);
+      return { error: `Profile "${agentName}" is mode="${profile.mode}", not a subagent.` };
     }
 
-    const rawArtifacts = Array.isArray(call.arguments.artifacts)
-      ? (call.arguments.artifacts as Array<{ path: string; content: string }>)
+    const rawArtifacts = Array.isArray(args.artifacts)
+      ? (args.artifacts as Array<{ path: string; content: string }>)
       : [];
+    const inlineBytes = rawArtifacts.reduce(
+      (n, a) => n + Buffer.byteLength(String(a?.content ?? ""), "utf8"),
+      0,
+    );
+    if (inlineBytes > MAX_INLINE_ARTIFACT_BYTES) {
+      return {
+        error: `Inline artifacts are ${inlineBytes} bytes, over the ${MAX_INLINE_ARTIFACT_BYTES}-byte limit: name the project files in artifactPaths and the subagent reads them itself.`,
+      };
+    }
+    const paths = this.checkArtifactPaths(args.artifactPaths);
+    if ("error" in paths) return paths;
 
+    const plan = this.planDelegation(args, profile);
+    if ("error" in plan) return plan;
+    if (plan.warning) {
+      this.onEvent?.({
+        type: "same_vendor_warning",
+        role: this.profile.name,
+        agent: profile.name,
+        diversity: plan.warning.diversity,
+        families: plan.warning.families,
+      });
+    }
+    const fullBrief =
+      paths.paths.length > 0
+        ? `${brief}\n\nProject files to read yourself (read-only, with workspace_read_file or the read tools you have):\n${paths.paths.map((p) => `- ${p}`).join("\n")}`
+        : brief;
+    // A panel member that fails must neither hide the other's findings nor keep running unseen after the
+    // tool result is back, so every run is awaited and a failure is reported in its own section.
+    const settled = await Promise.allSettled(
+      plan.models.map((model) =>
+        this.runDelegate(
+          model === undefined ? profile : { ...profile, model },
+          fullBrief,
+          rawArtifacts,
+          signal,
+        ),
+      ),
+    );
+    const failed = settled.find((r): r is PromiseRejectedResult => r.status === "rejected");
+    if (
+      failed &&
+      (settled.length === 1 || settled.every((r) => r.status === "rejected") || signal?.aborted)
+    ) {
+      throw failed.reason;
+    }
+    const parts =
+      settled.length === 1
+        ? [extractText((settled[0] as PromiseFulfilledResult<AssistantMessage>).value)]
+        : [
+            `Panel of ${settled.length} independent reviewers on different model families. Compare their findings: where they disagree is where to look hardest.`,
+            ...settled.map((r, i) => {
+              const body =
+                r.status === "fulfilled"
+                  ? extractText(r.value)
+                  : `This reviewer failed and gave no findings: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`;
+              return `--- Reviewer ${i + 1} (${plan.models[i]}) ---\n${body}`;
+            }),
+          ];
+    if (plan.warning) parts.unshift(plan.warning.note);
+    if (profile.readOnly) {
+      const files = await this.projectFingerprints();
+      this.lastReview = files ? { files } : undefined;
+    }
+    return {
+      text: parts.join("\n\n"),
+      models: plan.models.map((m) => m ?? this.profileModel(profile)),
+      sameVendorWarning: plan.warning !== undefined,
+    };
+  }
+
+  /** The model a profile runs on when no other was picked, as `provider/model`, for the desktop card. */
+  private profileModel(profile: AgentProfile): string {
+    const t = this.router
+      ? this.router.resolveRoleTarget(profile.name, 0, profile.model)
+      : { provider: this.target.provider, model: this.target.model };
+    return `${t.provider}/${t.model}`;
+  }
+
+  /** `artifactPaths`: relative paths inside the project that exist, at most `MAX_ARTIFACT_PATHS`. */
+  private checkArtifactPaths(raw: unknown): { error: string } | { paths: string[] } {
+    if (raw === undefined) return { paths: [] };
+    if (!Array.isArray(raw) || raw.some((p) => typeof p !== "string" || p.trim().length === 0)) {
+      return { error: "artifactPaths must be a list of relative project paths." };
+    }
+    if (raw.length > MAX_ARTIFACT_PATHS) {
+      return { error: `artifactPaths names ${raw.length} files; the limit is ${MAX_ARTIFACT_PATHS}.` };
+    }
+    const paths = raw.map((p: string) => p.trim().replace(/\\/g, "/"));
+    const outside = paths.filter(
+      (p) => path.isAbsolute(p) || /^[a-zA-Z]:/.test(p) || p.split("/").includes(".."),
+    );
+    if (outside.length > 0) {
+      return { error: `artifactPaths must stay inside the project: ${outside.join(", ")}.` };
+    }
+    if (this.projectRoot) {
+      const root = path.resolve(this.projectRoot);
+      const missing = paths.filter((p) => !existsSync(path.join(root, p)));
+      if (missing.length > 0)
+        return { error: `artifactPaths names files that don't exist: ${missing.join(", ")}.` };
+    }
+    return { paths };
+  }
+
+  /** The host's fingerprints of the visible project files, or undefined when it has none to give. */
+  private async projectFingerprints(): Promise<Record<string, string> | undefined> {
+    if (!this.host) return undefined;
+    try {
+      const result = await this.host.callTool("workspace_fingerprints", {});
+      if (result.isError) return undefined;
+      const files = (result.structuredContent ?? tryParseJsonRecord(result.text))?.files;
+      if (!files || typeof files !== "object" || Array.isArray(files)) return undefined;
+      return Object.fromEntries(
+        Object.entries(files as Record<string, unknown>).filter(
+          (e): e is [string, string] => typeof e[1] === "string",
+        ),
+      );
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** A reminder for an irreversible step that no read-only subagent reviewed as the files are now. */
+  private async reviewReminder(tool: string): Promise<string | undefined> {
+    const now = await this.projectFingerprints();
+    let reason: "no_review" | "changed_since_review" | "fingerprints_unavailable";
+    let changedFiles: string[] = [];
+    if (!this.lastReview) reason = "no_review";
+    else if (!now) reason = "fingerprints_unavailable";
+    else {
+      const before = this.lastReview.files;
+      changedFiles = [...new Set([...Object.keys(before), ...Object.keys(now)])]
+        .filter((f) => before[f] !== now[f])
+        .sort();
+      if (changedFiles.length === 0) return undefined;
+      reason = "changed_since_review";
+    }
+    this.onEvent?.({ type: "review_recommended", role: this.profile.name, tool, reason, changedFiles });
+    const why =
+      reason === "no_review"
+        ? "no read-only subagent has reviewed the project in this session"
+        : reason === "fingerprints_unavailable"
+          ? "the host could not list the project files to compare with the last review"
+          : `these files changed since the last review: ${changedFiles.slice(0, 10).join(", ")}${changedFiles.length > 10 ? ` and ${changedFiles.length - 10} more` : ""}`;
+    return `[review_recommended] ${tool} is hard to undo and ${why}. Consider delegating an independent review (delegate_subagent, a read-only reviewer, diversity cross_vendor) of the current files and telling the user what it found. This is a reminder, not a block.`;
+  }
+
+  /**
+   * The model each run of a delegation uses (#238): `undefined` keeps the profile's own; a `provider/model`
+   * spec comes from `model` or `diversity`. Only models the router is configured with can be picked.
+   */
+  private planDelegation(
+    args: Record<string, unknown>,
+    profile: AgentProfile,
+  ):
+    | { error: string }
+    | {
+        models: Array<string | undefined>;
+        warning?: { diversity: "cross_vendor" | "panel"; families: string[]; note: string };
+      } {
+    const rawDiversity = args.diversity ?? profile.diversity ?? "same";
+    if (rawDiversity !== "same" && rawDiversity !== "cross_vendor" && rawDiversity !== "panel") {
+      return { error: `Unknown diversity "${String(rawDiversity)}": use same, cross_vendor or panel.` };
+    }
+    const diversity = rawDiversity;
+    const requested = typeof args.model === "string" ? args.model.trim() : "";
+    if (requested.length === 0 && diversity === "same") return { models: [undefined] };
+    if (!this.router) {
+      return {
+        error: "No model router is configured, so a subagent can only run on its profile's model.",
+      };
+    }
+    const available = this.router.availableTargets();
+    const spec = (t: RouteTarget) => `${t.provider}/${t.model}${t.effort ? `#${t.effort}` : ""}`;
+    if (requested.length > 0) {
+      const byName = parseModelSpec(requested);
+      const hit = byName
+        ? available.find((t) => t.provider === byName.provider && t.model === byName.model)
+        : undefined;
+      if (!hit) {
+        return {
+          error: `Model "${requested}" is not one of the configured models: ${available.map((t) => `${t.provider}/${t.model}`).join(", ") || "none"}.`,
+        };
+      }
+      return { models: [spec({ ...hit, ...(byName?.effort ? { effort: byName.effort } : {}) })] };
+    }
+    if (diversity === "same") return { models: [undefined] };
+    if (diversity === "panel" && !profile.readOnly) {
+      return {
+        error: `A panel runs two copies of "${profile.name}" at once, so it is only for read-only subagents; use cross_vendor for this one.`,
+      };
+    }
+
+    const lead = this.router.resolveRoleTarget(this.profile.name, 0, this.profile.model);
+    const leadFamily = vendorFamily(lead.provider, lead.model);
+    const families = this.router.availableFamilies();
+    const others = families.filter((f) => f.family !== leadFamily);
+    // The profile's own model comes first when it already is another family: it was chosen for this role.
+    const own = this.router.resolveRoleTarget(profile.name, 0, profile.model);
+    const ownFamily = vendorFamily(own.provider, own.model);
+    const ownUsable = available.some((t) => t.provider === own.provider && t.model === own.model);
+    const ordered =
+      ownFamily && ownFamily !== leadFamily && ownUsable
+        ? [{ family: ownFamily, target: own }, ...others.filter((f) => f.family !== ownFamily)]
+        : others;
+    const names = families.map((f) => f.family);
+    if (diversity === "cross_vendor") {
+      const pick = ordered[0];
+      if (pick) return { models: [spec(pick.target)] };
+      return {
+        models: [undefined],
+        warning: {
+          diversity,
+          families: names,
+          note: `Only one model family is configured (${leadFamily ?? "unknown"}), so this ran on the same family as you, in a clean context. Its findings are not an independent second vendor's.`,
+        },
+      };
+    }
+    // panel: two families other than the lead's, else one other and the lead's own, else a single run.
+    const panel = ordered.slice(0, 2);
+    if (panel.length === 2) return { models: panel.map((f) => spec(f.target)) };
+    const leadOwn = families.find((f) => f.family === leadFamily);
+    const onlyOther = panel[0];
+    if (panel.length === 1 && onlyOther && leadOwn) {
+      return {
+        models: [spec(onlyOther.target), spec(leadOwn.target)],
+        warning: {
+          diversity,
+          families: names,
+          note: `Only two model families are configured, one of them yours (${leadFamily}), so reviewer 2 shares your family.`,
+        },
+      };
+    }
+    return {
+      models: [panel[0] ? spec(panel[0].target) : undefined],
+      warning: {
+        diversity,
+        families: names,
+        note: `Only one model family is configured (${names[0] ?? leadFamily ?? "unknown"}), so the panel ran as a single clean-context review.`,
+      },
+    };
+  }
+
+  /** One line on model families for the lead's system prompt, so it knows whether cross-vendor review exists. */
+  private modelFamiliesNote(): string {
+    if (!this.router || !this.profiles || this.profiles.list("subagent").length === 0) return "";
+    const lead = this.router.resolveRoleTarget(this.profile.name, 0, this.profile.model);
+    const leadFamily = vendorFamily(lead.provider, lead.model);
+    const others = this.router.availableFamilies().filter((f) => f.family !== leadFamily);
+    const primary = `Your model family: ${leadFamily ?? "unknown"} (${lead.provider}/${lead.model}).`;
+    if (others.length === 0) {
+      return `${primary} No other model family is configured: \`diversity\` cross_vendor and panel fall back to your own family.`;
+    }
+    return `${primary} Other families available for \`diversity\`: ${others.map((f) => `${f.family} (${f.target.provider}/${f.target.model})`).join(", ")}.`;
+  }
+
+  private async runDelegate(
+    profile: AgentProfile,
+    brief: string,
+    rawArtifacts: Array<{ path: string; content: string }>,
+    signal: AbortSignal | undefined,
+  ): Promise<AssistantMessage> {
+    // Every run gets its own id, so the session's usage records say which delegation spent what.
+    const subagentRunId = randomUUID();
     // Resolve target cleanly without leaking the primary agent's credentials or baseUrl across providers.
     const routed = this.router?.resolveRoleTarget(profile.name, brief.length, profile.model);
     const sameProviderAsLead = !routed || routed.provider === this.target.provider;
@@ -714,7 +1183,8 @@ export class LeadEngineerAgent {
             : {}),
           promptCacheKey: this.cacheKeyFor(profile.name),
         }
-      : this.target;
+      : // Its own session key, as on the routed path: a gateway keeps it on one provider, OpenAI caches its prefix.
+        { ...this.target, promptCacheKey: this.cacheKeyFor(profile.name) };
 
     const reply = await runSubAgent({
       profile,
@@ -738,20 +1208,12 @@ export class LeadEngineerAgent {
       onEvent: (event) => {
         if (event.type === "usage") {
           this.totalUsage = addTokenUsage(this.totalUsage, event.usage);
-          this.persistUsage(event.provider, event.model, event.usage);
+          this.persistUsage(event.provider, event.model, event.usage, { role: event.role, subagentRunId });
         }
         this.onEvent?.(event);
       },
     });
-
-    // One-Way Valve: return only the subagent's compressed final summary to the parent loop.
-    return {
-      type: "tool_result",
-      call_id: call.id,
-      name: call.name,
-      is_error: false,
-      blocks: [{ type: "text", text: extractText(reply) }],
-    };
+    return reply;
   }
 }
 
@@ -889,6 +1351,8 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
 
     const imagesWithheld = (info: ImagesWithheld) =>
       options.onEvent?.({ type: "images_withheld", role: options.profile.name, ...info });
+    const fieldsDropped = (info: OptionalFieldsDropped) =>
+      options.onEvent?.({ type: "optional_fields_dropped", role: options.profile.name, ...info });
     let reply: AssistantMessage;
     try {
       reply = options.router
@@ -901,6 +1365,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
             baseTarget: options.target,
             ...(options.signal ? { signal: options.signal } : {}),
             onImagesWithheld: imagesWithheld,
+            onOptionalFieldsDropped: fieldsDropped,
           })
         : await options.transport.complete({
             target: options.target,
@@ -909,6 +1374,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
             history: [...history],
             ...(options.signal ? { signal: options.signal } : {}),
             onImagesWithheld: imagesWithheld,
+            onOptionalFieldsDropped: fieldsDropped,
           });
     } catch (err) {
       // Too long for the model: lower its window and try this step once more, folded to fit (#238)
@@ -1136,6 +1602,8 @@ async function dispatchToolCall(options: {
   host?: HostMcpGateway;
   toolOutput?: ToolOutputGate;
   canReadBackOutput?: boolean;
+  /** The caller can delegate: a large spilled result then says a read-only subagent could read it instead. */
+  delegateHint?: boolean;
   linkedFiles?: LinkedRunFiles;
   canOpenImages?: boolean;
   signal?: AbortSignal;
@@ -1174,6 +1642,9 @@ async function dispatchToolCall(options: {
     const gated = toolOutput.apply(call, text, options.canReadBackOutput === true);
     if (gated.spilled) {
       onEvent?.({ type: "tool_output_spilled", role, name: call.name, ...gated.spilled });
+      if (options.delegateHint && gated.spilled.bytes > LARGE_PAYLOAD_HINT_BYTES) {
+        return `${gated.text}\nTo dig through all of it without filling your context, delegate a read-only subagent with the question and this id.`;
+      }
     }
     return gated.text;
   };
@@ -1361,6 +1832,7 @@ function buildSystemPrompt(
   skillsMarkdown: string,
   profiles?: AgentProfileRegistry,
   pinnedContract = "",
+  modelFamilies = "",
 ): string {
   const sections = [profile.systemPrompt.trim()];
   if (skillsMarkdown.trim().length > 0) {
@@ -1368,7 +1840,7 @@ function buildSystemPrompt(
   }
   const catalog = profiles?.formatDelegationCatalog() ?? "";
   if (catalog.length > 0) {
-    sections.push(catalog);
+    sections.push(modelFamilies.length > 0 ? `${catalog}\n${modelFamilies}` : catalog);
   }
   if (pinnedContract.length > 0) {
     sections.push(pinnedContract);
@@ -1428,4 +1900,44 @@ function withContextWindow(
   if (options.contextWindowTokens !== undefined || !router) return options;
   const window = router.contextWindowFor(role, explicitModel);
   return window === undefined ? options : { ...options, contextWindowTokens: window };
+}
+
+/** A virtual router that picks an upstream provider per request (OrcaRouter's `orcarouter/auto`). */
+export function switchesProviderPerRequest(model: string): boolean {
+  return model === "orcarouter/auto";
+}
+
+/**
+ * Run one step's tool calls in their order, except that consecutive calls `parallel` accepts run together,
+ * at most `limit` at a time (#238). Results keep the calls' order. `run` must not throw.
+ */
+export async function runToolStep(
+  calls: readonly ToolCallBlock[],
+  options: {
+    parallel: (call: ToolCallBlock) => boolean;
+    run: (call: ToolCallBlock) => Promise<ToolResultBlock>;
+    limit: number;
+  },
+): Promise<ToolResultBlock[]> {
+  const results: ToolResultBlock[] = new Array(calls.length);
+  let i = 0;
+  while (i < calls.length) {
+    let end = i;
+    while (end < calls.length && options.parallel(calls[end] as ToolCallBlock)) end++;
+    if (end - i > 1) {
+      let next = i;
+      const worker = async () => {
+        while (next < end) {
+          const k = next++;
+          results[k] = await options.run(calls[k] as ToolCallBlock);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(options.limit, end - i) }, worker));
+      i = end;
+    } else {
+      results[i] = await options.run(calls[i] as ToolCallBlock);
+      i++;
+    }
+  }
+  return results;
 }
