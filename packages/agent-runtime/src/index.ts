@@ -8,6 +8,7 @@ export {
   type RunTurnOptions,
   runIndependentReview,
   runSubAgent,
+  runToolStep,
   type SubAgentRunOptions,
 } from "./agent.js";
 export {
