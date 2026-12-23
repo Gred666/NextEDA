@@ -33,3 +33,9 @@ export const SCRIPTED_REPLIES = [
   [{ type: 'tool_call', id: 'call-1', name: 'workspace_status', arguments: {} }],
   [{ type: 'text', text: REPLY }],
 ];
+
+/** For arms with no host (A, B): looks at the requirement file with a local command instead. */
+export const SCRIPTED_REPLIES_NO_HOST = [
+  [{ type: 'tool_call', id: 'call-1', name: 'exec_project_command', arguments: { command: `node -p "require('fs').readFileSync('project.md','utf8').length"` } }],
+  [{ type: 'text', text: REPLY }],
+];

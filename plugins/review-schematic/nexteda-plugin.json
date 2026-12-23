@@ -13,6 +13,7 @@
     "UPSTREAM.json",
     "assets/report.css",
     "assets/report.js",
+    "mcp/depends.mjs",
     "mcp/rules.mjs",
     "mcp/server.mjs",
     "mcp/server.test.mjs",
@@ -52,7 +53,7 @@
     "tools/verify-upstream.mjs",
     "tools/verify.test.mjs"
   ],
-  "contentSha256": "db3ff8380ce024db30d5c1e079778e8fcd56c0604d6f2ee4d9cb5fba1a91d0c5",
+  "contentSha256": "1f4a0353cc171ae3c16ddaa02e330f092c0df7bc3ee53a2411f0e27afb80859f",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",

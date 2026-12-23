@@ -2,7 +2,13 @@
 // 只引用运行时的类型（不进产物），所以单测用假 Agent 就能测取消、并发、出错的各种路径。
 import type { AgentEvent } from "@nexteda/agent-runtime";
 import { parseClientMessage } from "../main/guard";
-import type { DecisionRequest, ServerMessage, TranscriptEntry, TurnEvent } from "../shared/agent-protocol";
+import type {
+  DecisionRequest,
+  PartQuery,
+  ServerMessage,
+  TranscriptEntry,
+  TurnEvent,
+} from "../shared/agent-protocol";
 
 /** 主程的角色名；子 Agent 的文字是它们的内部工作，不进主对话 */
 const LEAD_ROLE = "lead";
@@ -34,6 +40,7 @@ export type DecisionAnswer = { approved: boolean; reason?: string };
 export interface SessionActions {
   recheckEda?(): void;
   authorizePlugin?(pluginId: string): void;
+  lookupExperience?(query: PartQuery): void;
 }
 
 export class AgentSession {
@@ -120,6 +127,9 @@ export class AgentSession {
       }
     } else if (message.type === "eda/recheck") {
       this.actions.recheckEda?.();
+    } else if (message.type === "experience/query") {
+      const { type: _, ...query } = message;
+      this.actions.lookupExperience?.(query);
     } else if (message.type === "plugin/authorize") {
       this.actions.authorizePlugin?.(message.pluginId);
     } else if (message.type === "decision/answer") {
@@ -169,8 +179,11 @@ export class AgentSession {
     const turnId = this.turn?.id;
     if (!turnId) return;
     if (event.type === "tool_called" || event.type === "tool_blocked") {
-      const callId = this.callSeq++;
-      this.unresolved.push({ callId, name: event.name });
+      // 被拦的调用先发过 `tool_called`：沿用它的 callId，界面并成一步，也不多留一个等结果的空位
+      const called =
+        event.type === "tool_blocked" ? this.unresolved.findLast((c) => c.name === event.name) : undefined;
+      const callId = called?.callId ?? this.callSeq++;
+      if (!called) this.unresolved.push({ callId, name: event.name });
       const args = "args" in event ? event.args : undefined;
       const input = args ? JSON.stringify(args, null, 2) : "";
       // 参数里出现了密钥：文字抹掉，对象不发（对象不能原样抹），界面退回只写动作名

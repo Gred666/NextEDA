@@ -116,7 +116,7 @@ function fakeHost(options: {
       }
       if (name === PINS_TOOL) {
         const r = await (options.pins?.() ?? Promise.resolve(ok({ status: "pinned" })));
-        state.pinned = true;
+        if (!r.isError) state.pinned = true;
         return r;
       }
       throw new Error(`unexpected ${name}`);
@@ -209,15 +209,26 @@ describe("EdaProbe", () => {
     expect(seen.map((s) => s.state).slice(-3)).toEqual(["authorizing", "checking", "ready"]);
   });
 
-  it("授权被拒（宿主回错误）：回到「要授权」，不报错", async () => {
+  it("授权被拒（宿主的原话）：回到「要授权」，不当成失败", async () => {
     const { probe } = fakeHost({
       pinned: false,
-      pins: async () => {
-        throw new Error("user declined");
-      },
+      pins: async () => ({ isError: true, text: "not written: the user did not approve the change" }),
     });
-    await probe.authorize(EDA_PLUGIN_ID);
+    await expect(probe.authorize(EDA_PLUGIN_ID)).resolves.toBeUndefined();
     expect(probe.latest()).toEqual({ state: "needs_authorization" });
+  });
+
+  it("授权写不进去：返回原因，状态回到「要授权」而不是停在授权中", async () => {
+    for (const pins of [
+      async () => ({ isError: true, text: "failed to rename pin file (os error 17)" }),
+      async () => {
+        throw new Error("failed to rename pin file (os error 17)");
+      },
+    ]) {
+      const { probe } = fakeHost({ pinned: false, pins });
+      await expect(probe.authorize(EDA_PLUGIN_ID)).resolves.toBe("failed to rename pin file (os error 17)");
+      expect(probe.latest()).toEqual({ state: "needs_authorization" });
+    }
   });
 });
 

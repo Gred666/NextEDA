@@ -32,7 +32,7 @@ test('each defect is reported', () => {
 });
 
 test('a pass must name a check of this run, and only stays a pass while that check passed', () => {
-  const runChecks = ['c1-cc-resistors', 'c1-review-host', 'c1-parts', 'c1-datasheet-ams1117', 'c1-mfg'];
+  const runChecks = ['c1-cc-resistors', 'c1-review-host', 'c1-parts', 'c1-datasheet-ams1117', 'c1-pcb', 'c1-mfg'];
   assert.deepEqual(traceProblems(ids, trace.rows, runChecks), []);
   const unnamed = clone();
   delete unnamed[0].evidence[0].check;

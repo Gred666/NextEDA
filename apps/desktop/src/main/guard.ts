@@ -61,6 +61,14 @@ export function parseClientMessage(value: unknown): ClientMessage | RejectedTurn
     return p && validTurnId(p.id) && typeof approved === "boolean" ? { type, id: p.id, approved } : undefined;
   }
   if (type === "eda/recheck") return { type };
+  if (type === "experience/query") {
+    const { lcsc, model } = value as { lcsc?: unknown; model?: unknown };
+    const query = {
+      ...(isText(lcsc) && LCSC_CODE.test(lcsc) ? { lcsc } : {}),
+      ...(isText(model) && model.trim() && model.length <= MAX_MODEL_CHARS ? { model } : {}),
+    };
+    return query.lcsc || query.model ? { type, ...query } : undefined;
+  }
   if (type === "plugin/authorize") {
     const p = fields(value, ["pluginId"]);
     return p && PLUGIN_ID.test(p.pluginId) ? { type, pluginId: p.pluginId } : undefined;
@@ -76,6 +84,10 @@ export function parseClientMessage(value: unknown): ClientMessage | RejectedTurn
   }
   return undefined;
 }
+
+/** 嘉立创料号 */
+const LCSC_CODE = /^C\d{1,12}$/;
+const MAX_MODEL_CHARS = 100;
 
 /** 插件 id：字母数字开头，点、下划线、连字符，最长 64（宿主清单里的写法） */
 const PLUGIN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;

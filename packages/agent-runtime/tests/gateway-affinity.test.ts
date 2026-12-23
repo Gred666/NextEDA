@@ -285,6 +285,72 @@ describe("presets", () => {
       baseUrl: "http://127.0.0.1:3425",
       allowEmptyKey: true,
     });
+    // All of them are gateways: a strict one that refuses an optional field gets it again without (#410).
+    for (const id of ["orcarouter", "orcarouter-local", "magpie-anthropic"]) {
+      expect(registry.get(id)?.gateway, id).toBe(true);
+    }
+  });
+
+  it("tells someone still on the old local orcarouter where it went, and sends nothing to the cloud", async () => {
+    const { seen } = await fakeGateway();
+    const t = new OfficialSdkTransport({ registry: new ProviderRegistry(), env: {} });
+    await expect(
+      t.complete({
+        target: { provider: "orcarouter", model: "m", effort: "medium" },
+        system: "s",
+        tools: [],
+        history: [{ role: "user", blocks: [{ type: "text", text: "hi" }] }],
+      }),
+    ).rejects.toThrow(/"orcarouter-local"/);
+    expect(seen).toEqual([]);
+  });
+});
+
+describe("a strict gateway that refuses the new hints", () => {
+  it("gets OpenRouter's root cache mark and session_id dropped on the retry (#410)", async () => {
+    const seen: Record<string, unknown>[] = [];
+    const server = http.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (c) => {
+        raw += c;
+      });
+      req.on("end", () => {
+        const body = JSON.parse(raw) as Record<string, unknown>;
+        seen.push(body);
+        res.writeHead("cache_control" in body ? 400 : 200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify(
+            "cache_control" in body
+              ? { error: { message: "Unrecognized request argument supplied: cache_control" } }
+              : {
+                  choices: [{ index: 0, message: { role: "assistant", content: "ok" } }],
+                  usage: { prompt_tokens: 1, completion_tokens: 1 },
+                },
+          ),
+        );
+      });
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    const reply = await transport().complete({
+      target: {
+        provider: "openrouter",
+        model: "anthropic/claude-x",
+        effort: "medium",
+        baseUrl,
+        promptCacheKey: "key",
+      },
+      system: "s",
+      tools: [],
+      history: [{ role: "user", blocks: [{ type: "text", text: "hi" }] }],
+    });
+    expect(reply.blocks).toEqual([{ type: "text", text: "ok" }]);
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toHaveProperty("cache_control");
+    expect(seen[0]).toHaveProperty("session_id", "key");
+    expect(seen[1]).not.toHaveProperty("cache_control");
+    expect(seen[1]).not.toHaveProperty("session_id");
   });
 });
 

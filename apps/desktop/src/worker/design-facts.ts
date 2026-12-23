@@ -1,11 +1,20 @@
 // 检查页和物料页的数据：从经过 Worker 的工具调用里读出哪些检查跑过、结果如何，以及嘉立创读原理图时返回的料号。
 // 只记结构清楚、读得出的东西；读不出的只说「跑过了」。换进程（换项目）就从头记。
 import type { HostMcpGateway, HostToolResult } from "@nexteda/agent-runtime";
-import type { CheckId, CheckRun, PartFact, ServerMessage } from "../shared/agent-protocol";
+import type {
+  CheckId,
+  CheckRun,
+  PartFact,
+  SelectionFact,
+  SelectionStatus,
+  ServerMessage,
+} from "../shared/agent-protocol";
 import { APPLY_PCB_TOOL, APPLY_TOOL, DRAW_SCHEMATIC_TOOL } from "./diff-card";
 
 export const CHECK_DESIGN_TOOL = "nexteda_eda_jlceda__jlceda_check_design";
 export const READ_BOARD_TOOL = "nexteda_eda_jlceda__jlceda_read_board";
+export const SELECTION_TOOL = "nexteda_datasheet_extract__datasheet_check_selection";
+const STATUSES: ReadonlySet<string> = new Set(["pass", "unverified", "fail"]);
 const EDITS: ReadonlySet<string> = new Set([APPLY_TOOL, DRAW_SCHEMATIC_TOOL, APPLY_PCB_TOOL]);
 /** 只能说跑没跑成的检查：工具名 → 哪一项 */
 const PLAIN_CHECKS: Record<string, CheckId> = {
@@ -66,9 +75,16 @@ function mayHaveChanged(result: HostToolResult): boolean {
   return payload?.status === "unknown_outcome" || payload?.doNotReplay === true;
 }
 
+function gateOf(raw: unknown): SelectionFact["gates"] {
+  if (!isObject(raw) || typeof raw.gate !== "string" || !STATUSES.has(String(raw.status))) return [];
+  const reasons = Array.isArray(raw.reasons) ? raw.reasons.map(String) : [];
+  return [{ gate: raw.gate, status: raw.status as SelectionStatus, reasons }];
+}
+
 export class DesignFacts {
   private readonly checks = new Map<CheckId, CheckRun>();
   private parts = new Map<string, PartFact>();
+  private readonly selections = new Map<string, SelectionFact>();
   private sent = false;
 
   constructor(
@@ -107,6 +123,7 @@ export class DesignFacts {
     if (name === CHECK_DESIGN_TOOL) for (const run of designChecks(result)) record(run);
     else if (plain) record({ id: plain, outcome: result.isError ? "failed" : "done" });
     else if (name === READ_BOARD_TOOL) changed = this.readParts(result);
+    else if (name === SELECTION_TOOL) changed = this.readSelection(result);
     else if (EDITS.has(name) && (!result.isError || mayHaveChanged(result))) changed = this.outdate(result);
     if (!changed) return;
     this.sent = true;
@@ -114,7 +131,23 @@ export class DesignFacts {
   }
 
   private message(): Extract<ServerMessage, { type: "facts" }> {
-    return { type: "facts", checks: [...this.checks.values()], parts: Object.fromEntries(this.parts) };
+    return {
+      type: "facts",
+      checks: [...this.checks.values()],
+      parts: Object.fromEntries(this.parts),
+      selections: Object.fromEntries(this.selections),
+    };
+  }
+
+  /** 选型检查报告：按料号记最近一次。一关都读不出的不记 */
+  private readSelection(result: HostToolResult): boolean {
+    const report = result.isError ? undefined : payloadOf(result);
+    const lcsc = text(report?.lcsc);
+    if (!report || !lcsc) return false;
+    const gates = [...(Array.isArray(report.gates) ? report.gates : []), report.comparison].flatMap(gateOf);
+    if (gates.length === 0) return false;
+    this.selections.set(lcsc, { role: text(report.role) ?? "", gates });
+    return true;
   }
 
   /** 读原理图的快照里每个位号的料号；读几何文件的那种结果没有快照，不动 */

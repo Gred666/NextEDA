@@ -116,6 +116,7 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
   },
   {
     id: "magpie",
+    gateway: true,
     name: "Magpie Local Gateway",
     wireApi: "openai-chat-completions",
     baseUrl: "http://127.0.0.1:3425/v1",
@@ -126,6 +127,7 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
     // The same gateway's Anthropic Messages endpoint (`/v1/messages`, per its reference read 2026-12-23):
     // the request passes straight through to an Anthropic vendor, cache marks included.
     id: "magpie-anthropic",
+    gateway: true,
     name: "Magpie Local Gateway (Anthropic Messages)",
     wireApi: "anthropic-messages",
     baseUrl: "http://127.0.0.1:3425",
@@ -136,6 +138,7 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
     // OrcaRouter's cloud API (base URL as in its integrations, read 2026-12-23). `orcarouter/auto` picks an
     // upstream provider per request; the lead warns about it (route_warning).
     id: "orcarouter",
+    gateway: true,
     name: "OrcaRouter Cloud",
     wireApi: "openai-chat-completions",
     baseUrl: "https://api.orcarouter.ai/v1",
@@ -145,6 +148,7 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
   {
     // Self-hosted OrcaRouter Lite; its docs give no default port, so 3000 is a guess to override with baseUrl.
     id: "orcarouter-local",
+    gateway: true,
     name: "OrcaRouter Lite (local)",
     wireApi: "openai-chat-completions",
     baseUrl: "http://127.0.0.1:3000/v1",
@@ -153,6 +157,7 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
   },
   {
     id: "openrouter",
+    gateway: true,
     name: "OpenRouter",
     wireApi: "openai-chat-completions",
     baseUrl: "https://openrouter.ai/api/v1",
@@ -172,6 +177,7 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
   },
   {
     id: "ollama",
+    gateway: true,
     name: "Ollama (Local)",
     wireApi: "openai-chat-completions",
     baseUrl: "http://127.0.0.1:11434/v1",
