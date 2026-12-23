@@ -25,6 +25,24 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_REDIRECTS: usize = 5;
 /// `%PDF-` may follow a byte-order mark or a few stray bytes.
 const HEADER_WINDOW: usize = 1024;
+/// Longer ones push the purpose off the confirmation card.
+const MAX_URL_CHARS: usize = 2048;
+/// Last labels of names that never belong to a public website: the IANA special-use names
+/// `localhost`, `local`, `test` and `arpa` (`home.arpa`, RFC 8375); `internal` (ICANN Board
+/// 2024.07.29.06) and `corp`, `home`, `mail` (2018.02.04.12), never to be delegated; and `lan`,
+/// which home routers use. They are refused by name because a fake-IP proxy resolves every name
+/// into the same reserved range, where the address check sees nothing.
+const PRIVATE_SUFFIXES: [&str; 9] = [
+    "localhost",
+    "local",
+    "internal",
+    "lan",
+    "home",
+    "corp",
+    "mail",
+    "arpa",
+    "test",
+];
 
 /// What the cache knows about one file, kept beside it as `<sha256>.json`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -56,6 +74,31 @@ pub struct DatasheetCache {
     https_only: bool,
     max_bytes: u64,
     timeout: Duration,
+    /// Only a test of the resolver switches this off.
+    check_names: bool,
+}
+
+/// A host name without a dot, or under a private suffix. Addresses written as numbers are judged
+/// as addresses.
+fn is_private_name(url: &Url) -> bool {
+    url.domain().is_some_and(|name| {
+        let name = name.trim_end_matches('.');
+        !name.contains('.')
+            || name
+                .rsplit('.')
+                .next()
+                .is_some_and(|last| PRIVATE_SUFFIXES.contains(&last))
+    })
+}
+
+/// The hash as cache files are named; anything that is not one is refused here.
+pub fn normalize_sha256(sha256: &str) -> Result<String> {
+    let sha = sha256.trim().to_ascii_lowercase();
+    ensure!(
+        sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+        "sha256 是 64 位十六进制：{sha256:?}"
+    );
+    Ok(sha)
 }
 
 impl DatasheetCache {
@@ -66,12 +109,17 @@ impl DatasheetCache {
             https_only: true,
             max_bytes: MAX_PDF_BYTES,
             timeout: FETCH_TIMEOUT,
+            check_names: true,
         }
     }
 
     /// Refuses an address before anyone is asked about it. A name is checked again when it
     /// resolves.
     pub fn check_url(&self, raw: &str) -> Result<Url> {
+        ensure!(
+            raw.len() <= MAX_URL_CHARS,
+            "网址超过 {MAX_URL_CHARS} 个字符"
+        );
         let url = Url::parse(raw.trim()).with_context(|| format!("不是网址：{raw:?}"))?;
         ensure!(
             url.scheme() == "https" || (!self.https_only && url.scheme() == "http"),
@@ -82,6 +130,10 @@ impl DatasheetCache {
             url.username().is_empty() && url.password().is_none(),
             "网址里不能带账号或密码"
         );
+        ensure!(
+            !(self.check_names && is_private_name(&url)),
+            "拒绝访问本机和内网地址：{url} 的主机名只在本机或内网里有意义"
+        );
         self.acl
             .validate_url(&url)
             .map_err(|e| anyhow!("拒绝访问本机和内网地址：{e}"))?;
@@ -91,13 +143,30 @@ impl DatasheetCache {
     /// The cached file with this hash, after checking its bytes still have it. A damaged entry is
     /// removed, so that it is fetched again rather than trusted.
     pub fn get(&self, sha256: &str) -> Result<Option<Datasheet>> {
-        ensure!(
-            sha256.len() == 64
-                && sha256
-                    .bytes()
-                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
-            "sha256 是 64 位小写十六进制：{sha256:?}"
-        );
+        let sha256 = normalize_sha256(sha256)?;
+        if !self.dir.is_dir() {
+            return Ok(None);
+        }
+        let _lock = self.lock()?;
+        self.get_locked(&sha256)
+    }
+
+    /// One lock over the cache, honoured across processes: two writers of the same file neither
+    /// collide on the rename nor drop each other's addresses. Released when the file closes.
+    fn lock(&self) -> Result<File> {
+        fs::create_dir_all(&self.dir)
+            .with_context(|| format!("建不了缓存目录 {}", self.dir.display()))?;
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.dir.join(".lock"))
+            .context("打不开缓存锁")?;
+        file.lock().context("锁不住缓存")?;
+        Ok(file)
+    }
+
+    fn get_locked(&self, sha256: &str) -> Result<Option<Datasheet>> {
         let path = self.dir.join(format!("{sha256}.pdf"));
         let mut file = match File::open(&path) {
             Ok(file) => file,
@@ -123,11 +192,12 @@ impl DatasheetCache {
 
     /// The file last fetched from this address, if it is still intact.
     pub fn from_url(&self, url: &Url) -> Result<Option<Datasheet>> {
-        let Ok(entries) = fs::read_dir(&self.dir) else {
+        if !self.dir.is_dir() {
             return Ok(None);
-        };
+        }
+        let _lock = self.lock()?;
         let mut found: Option<(u64, String)> = None;
-        for entry in entries.flatten() {
+        for entry in fs::read_dir(&self.dir).context("读缓存目录")?.flatten() {
             let name = entry.file_name();
             let Some(sha) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
                 continue;
@@ -140,7 +210,7 @@ impl DatasheetCache {
             }
         }
         match found {
-            Some((_, sha)) => self.get(&sha),
+            Some((_, sha)) => self.get_locked(&sha),
             None => Ok(None),
         }
     }
@@ -148,6 +218,13 @@ impl DatasheetCache {
     /// Download one PDF. With `expected`, any other content is discarded. Dropping the future
     /// (a cancelled call) removes the partial file.
     pub async fn fetch(&self, url: &Url, expected: Option<&str>) -> Result<Datasheet> {
+        let expected = expected.map(normalize_sha256).transpose()?;
+        self.download(url, expected.as_deref()).await.map_err(|e| {
+            anyhow!("{e:#}\n可以自己用浏览器下载这份手册放进工程，再用 datasheet_import 导入。")
+        })
+    }
+
+    async fn download(&self, url: &Url, expected: Option<&str>) -> Result<Datasheet> {
         let client = reqwest::Client::builder()
             .user_agent(concat!("NextEDA/", env!("CARGO_PKG_VERSION")))
             // A proxy would resolve names itself, out of the address check's sight.
@@ -196,6 +273,7 @@ impl DatasheetCache {
 
     /// Take in a file the user already has. It is copied, never moved.
     pub fn import(&self, source: &Path, expected: Option<&str>) -> Result<Datasheet> {
+        let expected = expected.map(normalize_sha256).transpose()?;
         let file = File::open(source).with_context(|| format!("打不开 {}", source.display()))?;
         let mut reader = file.take(self.max_bytes + 1);
         let mut sink = self.sink()?;
@@ -212,17 +290,20 @@ impl DatasheetCache {
             "文件超过 {} MB 上限",
             self.max_bytes / 1024 / 1024
         );
-        self.keep(sink, expected, None)
+        self.keep(sink, expected.as_deref(), None)
     }
 
     fn redirect_policy(&self) -> reqwest::redirect::Policy {
         let (acl, https_only) = (self.acl.clone(), self.https_only);
+        let check_names = self.check_names;
         reqwest::redirect::Policy::custom(move |attempt| {
             let url = attempt.url();
             if attempt.previous().len() > MAX_REDIRECTS {
                 attempt.error("跳转次数太多")
             } else if https_only && url.scheme() != "https" {
                 attempt.error("跳转到了非 https 地址")
+            } else if check_names && is_private_name(url) {
+                attempt.error("跳转到了本机或内网地址")
             } else if let Err(e) = acl.validate_url(url) {
                 attempt.error(format!("跳转到了本机或内网地址：{e}"))
             } else {
@@ -252,7 +333,8 @@ impl DatasheetCache {
         if let Some(expected) = expected.filter(|e| *e != sha256) {
             bail!("哈希不符：要的是 {expected}，下到的是 {sha256}；没有入库");
         }
-        let existed = self.get(&sha256)?.is_some();
+        let _lock = self.lock()?;
+        let existed = self.get_locked(&sha256)?.is_some();
         let path = self.dir.join(format!("{sha256}.pdf"));
         if !existed {
             sink.out.as_file().sync_all().context("写盘")?;

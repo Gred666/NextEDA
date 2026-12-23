@@ -2320,7 +2320,7 @@ fn mcp_stdio_datasheet_download_asks_first_and_import_takes_a_project_file() -> 
         ElicitReply::Answer(json!({ "action": "decline" }))
     }));
     let declined = client.call_tool("datasheet_fetch", wanted.clone())?;
-    assert_eq!(declined["isError"], true, "{declined}");
+    assert!(error_text(&declined).contains("没有下载"), "{declined}");
     let asked = client.server_requests[0].to_string();
     assert!(
         asked.contains("https://datasheets.invalid/a.pdf"),
@@ -2328,11 +2328,17 @@ fn mcp_stdio_datasheet_download_asks_first_and_import_takes_a_project_file() -> 
     );
     assert!(asked.contains("LDO 限流"), "{asked}");
 
-    for url in [
-        "http://datasheets.invalid/a.pdf",
-        "https://192.168.0.1/a.pdf",
+    for (url, sha) in [
+        ("http://datasheets.invalid/a.pdf", None),
+        ("https://192.168.0.1/a.pdf", None),
+        ("https://localhost/a.pdf", None),
+        ("https://datasheets.invalid/b.pdf", Some("not-a-hash")),
     ] {
-        let out = client.call_tool("datasheet_fetch", json!({ "url": url, "purpose": "p" }))?;
+        let mut args = json!({ "url": url, "purpose": "p", "refresh": true });
+        if let Some(sha) = sha {
+            args["sha256"] = json!(sha);
+        }
+        let out = client.call_tool("datasheet_fetch", args)?;
         assert_eq!(out["isError"], true, "{url}: {out}");
     }
     assert_eq!(

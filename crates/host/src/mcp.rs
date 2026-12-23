@@ -709,7 +709,9 @@ impl HostMcpServer {
             let cache = self.datasheet_cache()?;
             let url = cache.check_url(required_str(&args, "url")?)?;
             let purpose = required_str(&args, "purpose")?.to_owned();
-            let expected = optional_str(&args, "sha256")?.map(str::to_owned);
+            let expected = optional_str(&args, "sha256")?
+                .map(datasheets::normalize_sha256)
+                .transpose()?;
             let cached = match (optional_bool(&args, "refresh", false)?, &expected) {
                 (true, _) => None,
                 (false, Some(sha)) => cache.get(sha)?,
@@ -1037,9 +1039,15 @@ impl HostMcpServer {
         };
         match approved {
             Ok(digest) => Ok(Ok(digest)),
-            Err(refusal) => Ok(Err(self
-                .refuse(audit_action, audit_target, refused(refusal))
-                .await)),
+            Err(refusal) => {
+                let refusal = refused(refusal);
+                let refusal = if tool == FETCH_TOOL {
+                    not_downloaded(refusal)
+                } else {
+                    refusal
+                };
+                Ok(Err(self.refuse(audit_action, audit_target, refusal).await))
+            }
         }
     }
 
@@ -1508,6 +1516,20 @@ pub(crate) fn human_confirmed(mut tool: Tool) -> Tool {
         .insert(HUMAN_CONFIRMATION_META_KEY.to_owned(), json!("elicitation"));
     tool.meta = Some(meta);
     tool
+}
+
+/// The refusals are worded for writes; a refused download says what did not happen.
+fn not_downloaded(refusal: Refusal) -> Refusal {
+    let why = if refusal.audit_status == "declined" {
+        "用户没有同意这次下载"
+    } else {
+        refusal
+            .message
+            .strip_prefix("not written: ")
+            .unwrap_or(&refusal.message)
+    };
+    let message = format!("没有下载：{why}");
+    Refusal { message, ..refusal }
 }
 
 /// One record stays the answer of a single call; a batch comes back as a list.
