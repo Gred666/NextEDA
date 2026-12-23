@@ -370,7 +370,11 @@ impl ExperienceStore {
             "replaced": replaced,
             "stillValid": affected,
         }))?;
-        Ok(ConfirmationPrompt { digest, message })
+        Ok(ConfirmationPrompt {
+            digest,
+            message,
+            card: None,
+        })
     }
 
     /// Write exactly the approved entries, all or nothing.
@@ -753,7 +757,11 @@ fn revoke_prompt(conn: &Connection, revocation: &Revocation) -> Result<Confirmat
         "reason": reason,
         "targets": targets,
     }))?;
-    Ok(ConfirmationPrompt { digest, message })
+    Ok(ConfirmationPrompt {
+        digest,
+        message,
+        card: None,
+    })
 }
 
 fn now_ms() -> i64 {

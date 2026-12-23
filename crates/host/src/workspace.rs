@@ -15,6 +15,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub(crate) mod attest;
 mod carry;
 
 pub const PROJECT_DOCS: [&str; 3] = ["project.md", "decisions.md", "verification.md"];
@@ -257,6 +258,15 @@ pub struct EvidenceInput {
     /// The work copy the check ran on; `files` then name the copy's content.
     #[serde(default)]
     pub run_id: Option<String>,
+    /// What measured it (`measurement` only).
+    #[serde(default)]
+    pub instrument: Option<String>,
+    /// The value with its unit (`measurement` only).
+    #[serde(default)]
+    pub reading: Option<String>,
+    /// More conclusions of the same source in one call.
+    #[serde(default)]
+    pub also: Vec<attest::AlsoInput>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,6 +289,13 @@ pub struct EvidenceRecord {
     /// The work copy this was checked on; the hashes are of its content.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workcopy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<String>,
+    /// The client through which a person confirmed this (`measurement` and `user`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_via: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -458,7 +475,19 @@ impl ReadonlyWorkspace {
         present_workspace_docs(&self.root)
     }
 
+    /// One conclusion that needs nobody's confirmation.
     pub fn record_evidence(&mut self, input: EvidenceInput) -> Result<EvidenceRecord> {
+        validate_evidence_input(&input)?;
+        attest::unconfirmed(input.source)?;
+        ensure!(input.also.is_empty(), "record a batch with record_batch");
+        let record = self.draft_evidence(input)?;
+        self.write_evidence(vec![record])?
+            .pop()
+            .context("no conclusion was written")
+    }
+
+    /// The record this input would become; nothing is written.
+    fn draft_evidence(&mut self, input: EvidenceInput) -> Result<EvidenceRecord> {
         validate_evidence_input(&input)?;
         ensure!(
             input.run_id.is_none(),
@@ -482,8 +511,30 @@ impl ReadonlyWorkspace {
                 )
             },
         )?;
-        let project_digest = canonical_sha256(&current_fp)?;
+        if input.source == EvidenceSource::Measurement {
+            for file in bound_files.keys() {
+                attest::refuse_simulated(&self.root.join(file), file)?;
+            }
+        }
+        Ok(EvidenceRecord {
+            id: 0,
+            subject: input.subject,
+            verdict: input.verdict,
+            source: input.source,
+            reference: input.reference,
+            bound_files,
+            project_digest: canonical_sha256(&current_fp)?,
+            approval_epoch: 0,
+            depends_on,
+            bound_objects,
+            workcopy: None,
+            instrument: input.instrument,
+            reading: input.reading,
+            confirmed_via: None,
+        })
+    }
 
+    fn write_evidence(&mut self, mut records: Vec<EvidenceRecord>) -> Result<Vec<EvidenceRecord>> {
         // Several readonly hosts may share this cache; ids and seqs come from read-then-append.
         let _cache_lock = self.lock_cache()?;
         let evidence_path = self.cache_dir.join("evidence.jsonl");
@@ -499,32 +550,22 @@ impl ReadonlyWorkspace {
         ensure_regular_file_or_absent(&evidence_path)?;
         let existing: Vec<EvidenceRecord> = read_jsonl(&evidence_path)?;
         let next_id = existing.iter().map(|r| r.id).max().unwrap_or(0) + 1;
-        let record = EvidenceRecord {
-            id: next_id,
-            subject: input.subject,
-            verdict: input.verdict,
-            source: input.source,
-            reference: input.reference,
-            bound_files,
-            project_digest,
-            approval_epoch: 0,
-            depends_on,
-            bound_objects,
-            workcopy: None,
-        };
         let mut evidence_file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&evidence_path)?;
-        append_jsonl(&mut evidence_file, &record)?;
-        self.append_audit_locked(
-            "host",
-            "record_evidence_readonly",
-            &record.subject,
-            &record.verdict,
-            record.source,
-        )?;
-        Ok(record)
+        for (record, id) in records.iter_mut().zip(next_id..) {
+            record.id = id;
+            append_jsonl(&mut evidence_file, record)?;
+            self.append_audit_locked(
+                "host",
+                "record_evidence_readonly",
+                &record.subject,
+                &audit_status(record),
+                record.source,
+            )?;
+        }
+        Ok(records)
     }
 
     pub fn list_evidence(&mut self) -> Result<Vec<EvidenceView>> {
@@ -1360,7 +1401,19 @@ impl ManagedWorkspace {
         Ok(())
     }
 
+    /// One conclusion that needs nobody's confirmation.
     pub fn record_evidence(&mut self, input: EvidenceInput) -> Result<EvidenceRecord> {
+        validate_evidence_input(&input)?;
+        attest::unconfirmed(input.source)?;
+        ensure!(input.also.is_empty(), "record a batch with record_batch");
+        let record = self.draft_evidence(input)?;
+        self.write_evidence(vec![record])?
+            .pop()
+            .context("no conclusion was written")
+    }
+
+    /// The record this input would become; nothing is written.
+    fn draft_evidence(&mut self, input: EvidenceInput) -> Result<EvidenceRecord> {
         self.ensure_host_controlled()?;
         validate_evidence_input(&input)?;
 
@@ -1383,34 +1436,43 @@ impl ManagedWorkspace {
                 )
             },
         )?;
-        let project_digest = canonical_sha256(current_fp)?;
-        let record = EvidenceRecord {
-            id: self.next_evidence_id,
+        if input.source == EvidenceSource::Measurement {
+            for file in bound_files.keys() {
+                attest::refuse_simulated(&tree.root_of(file).join(file), file)?;
+            }
+        }
+        Ok(EvidenceRecord {
+            id: 0,
             subject: input.subject,
             verdict: input.verdict,
             source: input.source,
             reference: input.reference,
             bound_files,
-            project_digest,
+            project_digest: canonical_sha256(current_fp)?,
             approval_epoch: self.state.approval_epoch,
             depends_on,
             bound_objects,
             workcopy: input.run_id,
-        };
-        append_jsonl(&mut self.evidence_log, &record)?;
-        self.next_evidence_id += 1;
-        let status = match &record.workcopy {
-            Some(run_id) => format!("{} (on work copy {run_id})", record.verdict),
-            None => record.verdict.clone(),
-        };
-        self.append_audit(
-            "host",
-            "record_evidence",
-            &record.subject,
-            &status,
-            record.source,
-        )?;
-        Ok(record)
+            instrument: input.instrument,
+            reading: input.reading,
+            confirmed_via: None,
+        })
+    }
+
+    fn write_evidence(&mut self, mut records: Vec<EvidenceRecord>) -> Result<Vec<EvidenceRecord>> {
+        for record in &mut records {
+            record.id = self.next_evidence_id;
+            append_jsonl(&mut self.evidence_log, record)?;
+            self.next_evidence_id += 1;
+            self.append_audit(
+                "host",
+                "record_evidence",
+                &record.subject,
+                &audit_status(record),
+                record.source,
+            )?;
+        }
+        Ok(records)
     }
 
     pub fn list_evidence(&mut self) -> Result<Vec<EvidenceView>> {
@@ -1610,10 +1672,36 @@ impl WorkspaceSession {
         }
     }
 
+    /// Record conclusions that need nobody's confirmation. `measurement` and `user` are refused
+    /// here: they are written only through the confirmed path in [`attest`].
     pub fn record_evidence(&mut self, input: EvidenceInput) -> Result<EvidenceRecord> {
         match self {
             Self::Readonly(ws) => ws.record_evidence(input),
             Self::Managed(ws) => ws.record_evidence(input),
+        }
+    }
+
+    pub(crate) fn record_batch(&mut self, input: EvidenceInput) -> Result<Vec<EvidenceRecord>> {
+        let inputs = attest::split(input)?;
+        attest::unconfirmed(inputs[0].source)?;
+        let records = self.draft_evidence(inputs)?;
+        self.write_evidence(records)
+    }
+
+    fn draft_evidence(&mut self, inputs: Vec<EvidenceInput>) -> Result<Vec<EvidenceRecord>> {
+        inputs
+            .into_iter()
+            .map(|input| match self {
+                Self::Readonly(ws) => ws.draft_evidence(input),
+                Self::Managed(ws) => ws.draft_evidence(input),
+            })
+            .collect()
+    }
+
+    fn write_evidence(&mut self, records: Vec<EvidenceRecord>) -> Result<Vec<EvidenceRecord>> {
+        match self {
+            Self::Readonly(ws) => ws.write_evidence(records),
+            Self::Managed(ws) => ws.write_evidence(records),
         }
     }
 
@@ -2453,6 +2541,17 @@ fn collect_listed_files(
     Ok(())
 }
 
+fn audit_status(record: &EvidenceRecord) -> String {
+    let mut status = record.verdict.clone();
+    if let Some(run_id) = &record.workcopy {
+        status.push_str(&format!(" (on work copy {run_id})"));
+    }
+    if let Some(via) = &record.confirmed_via {
+        status.push_str(&format!(" (confirmed by the person via {via})"));
+    }
+    status
+}
+
 fn validate_evidence_input(input: &EvidenceInput) -> Result<()> {
     ensure!(
         !input.subject.trim().is_empty(),
@@ -2471,6 +2570,7 @@ fn validate_evidence_input(input: &EvidenceInput) -> Result<()> {
         input.run_id.is_none() || input.source != EvidenceSource::Measurement,
         "a measurement is of a prototype, not of a work copy; record it without runId"
     );
+    attest::validate_grade(input)?;
     if matches!(
         input.source,
         EvidenceSource::Inference | EvidenceSource::Unverified
@@ -3070,6 +3170,9 @@ mod tests {
             files: vec!["project.md".into()],
             depends_on: Vec::new(),
             run_id: None,
+            instrument: None,
+            reading: None,
+            also: Vec::new(),
         }
     }
 
@@ -3317,6 +3420,9 @@ mod tests {
             files: files.iter().map(|f| (*f).to_owned()).collect(),
             depends_on: keys.iter().map(|k| (*k).to_owned()).collect(),
             run_id: None,
+            instrument: None,
+            reading: None,
+            also: Vec::new(),
         }
     }
 
@@ -3618,7 +3724,10 @@ mod tests {
         let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
         let mut input = depends("3v3 rail", &["pcb/PCB1.epcb2"], &["unit:P1:TP3"]);
         input.source = EvidenceSource::Measurement;
-        ws.record_evidence(input)?;
+        input.instrument = Some("DMM".into());
+        input.reading = Some("3.29 V".into());
+        let record = ws.draft_evidence(input)?;
+        ws.write_evidence(vec![record])?;
         assert!(!ws.list_evidence()?[0].from_earlier_design);
         rewrite(dir.path(), "pcb/PCB1.epcb2", "board v2")?;
         let views = ws.list_evidence()?;

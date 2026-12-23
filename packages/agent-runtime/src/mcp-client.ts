@@ -12,6 +12,8 @@ import type { ToolSpec } from "./models/types.js";
 export const HUMAN_CONFIRMATION_META_KEY = "io.nexteda/humanConfirmation";
 /** Elicitation `_meta` key naming the host tool being confirmed. */
 export const CONFIRMED_TOOL_META_KEY = "io.nexteda/tool";
+/** `_meta` key with the structured fields of a confirmation card, when the host sends them. */
+export const CONFIRMATION_CARD_META_KEY = "io.nexteda/card";
 /** The single boolean field of the host's confirmation form. */
 const APPROVE_FIELD = "approve";
 /**
@@ -24,6 +26,8 @@ export const HOST_CONFIRMATION_TIMEOUT_MS = 15 * 60 * 1000;
 export interface HostConfirmationRequest {
   tool?: string;
   message: string;
+  /** The host's card as fields (`io.nexteda/card`); `message` says the same as text. */
+  card?: unknown;
 }
 
 export interface HostConfirmationContext {
@@ -170,6 +174,7 @@ export class StdioMcpClient implements HostMcpGateway {
           return { action: "decline" };
         }
         const tool = params._meta?.[CONFIRMED_TOOL_META_KEY];
+        const card = params._meta?.[CONFIRMATION_CARD_META_KEY];
         const withdrawn = new AbortController();
         openQuestions.set(extra.requestId, withdrawn);
         const onSdkAbort = () => withdrawn.abort(extra.signal.reason);
@@ -180,6 +185,7 @@ export class StdioMcpClient implements HostMcpGateway {
             {
               ...(typeof tool === "string" ? { tool } : {}),
               message: params.message,
+              ...(card !== undefined ? { card } : {}),
             },
             { signal: withdrawn.signal },
           );
