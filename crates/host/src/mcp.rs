@@ -253,6 +253,10 @@ impl HostMcpServer {
                         "source": { "type": "string", "enum": ["measurement", "tool", "datasheet", "user", "inference", "unverified"] },
                         "reference": { "type": "string" },
                         "files": { "type": "array", "items": { "type": "string" } },
+                        "runId": {
+                            "type": "string",
+                            "description": "The work copy the check ran on. `files` stay project-relative and take the copy's content; the conclusion holds once exactly that content is promoted."
+                        },
                         "dependsOn": {
                             "type": "array",
                             "maxItems": 256,

@@ -1,0 +1,346 @@
+use super::*;
+use std::sync::Arc;
+use tempfile::{TempDir, tempdir};
+
+/// A `*.board` file is JSON `{ "R5": "10k" }`; `part:R5` hashes the value.
+struct Board;
+
+impl evidence_deps::ObjectFingerprinter for Board {
+    fn handles(&self, file: &str) -> bool {
+        file.ends_with(".board")
+    }
+    fn fingerprint(
+        &self,
+        root: &Path,
+        file: &str,
+        objects: &[String],
+    ) -> Result<nexteda_plugin_sdk::ObjectFingerprintResponse> {
+        let board: BTreeMap<String, String> = serde_json::from_slice(&fs::read(root.join(file))?)?;
+        let mut out = nexteda_plugin_sdk::ObjectFingerprintResponse::default();
+        for o in objects {
+            if let Some(v) = board.get(o.trim_start_matches("part:")) {
+                out.objects.insert(o.clone(), hex_sha256(v.as_bytes()));
+            }
+        }
+        Ok(out)
+    }
+}
+
+const BOARD: &str = r#"{"R5":"10k","R6":"5k1"}"#;
+const R6_CHANGED: &str = r#"{"R5":"10k","R6":"4k7"}"#;
+const R5_CHANGED: &str = r#"{"R5":"22k","R6":"5k1"}"#;
+
+struct Fixture {
+    dir: TempDir,
+    ws: ManagedWorkspace,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("hw")).unwrap();
+        fs::write(dir.path().join("hw/main.board"), BOARD).unwrap();
+        fs::write(dir.path().join("project.md"), "- [R-1] USB 5V。\n").unwrap();
+        let mut ws = ManagedWorkspace::open_or_init(dir.path()).unwrap();
+        ws.fingerprinter = evidence_deps::FingerprinterSlot::new(Arc::new(Board));
+        Self { dir, ws }
+    }
+
+    /// A work copy `r1` of `scope` whose board holds `board`.
+    fn copy(&mut self, scope: Option<&str>, board: &str) -> PathBuf {
+        let info = self.ws.create_workcopy("r1", scope).unwrap();
+        // Joined by part: `mklink` reads a forward slash as a switch.
+        let copy = self.dir.path().join(".nexteda").join("workcopy").join("r1");
+        assert!(!info.path.is_empty());
+        rewrite(&copy, "hw/main.board", board);
+        copy
+    }
+
+    fn promote(&mut self) -> PromoteReport {
+        let epoch = self.ws.state.approval_epoch;
+        let plan = self.ws.plan_promote("r1", epoch).unwrap();
+        self.ws
+            .promote_workcopy("r1", epoch, &plan.digest, &|| false)
+            .unwrap()
+    }
+
+    fn view(&mut self, subject: &str) -> EvidenceView {
+        self.ws
+            .list_evidence()
+            .unwrap()
+            .into_iter()
+            .find(|v| v.record.subject == subject)
+            .unwrap()
+    }
+
+    fn audit(&self, action: &str) -> Vec<(String, String)> {
+        self.ws
+            .read_audit_log()
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.action == action)
+            .map(|r| (r.target, r.status))
+            .collect()
+    }
+}
+
+/// Also moves the modification time, so the fingerprint index cannot take the file as unchanged.
+fn rewrite(root: &Path, file: &str, text: &str) {
+    fs::write(root.join(file), text).unwrap();
+    File::options()
+        .write(true)
+        .open(root.join(file))
+        .unwrap()
+        .set_modified(SystemTime::now() + std::time::Duration::from_secs(5))
+        .unwrap();
+}
+
+fn check(subject: &str, run_id: Option<&str>, files: &[&str], keys: &[&str]) -> EvidenceInput {
+    EvidenceInput {
+        subject: subject.into(),
+        verdict: "pass".into(),
+        source: EvidenceSource::Tool,
+        reference: "check".into(),
+        files: files.iter().map(|f| (*f).to_owned()).collect(),
+        depends_on: keys.iter().map(|k| (*k).to_owned()).collect(),
+        run_id: run_id.map(str::to_owned),
+    }
+}
+
+#[test]
+fn a_conclusion_on_a_copy_holds_after_exactly_that_content_is_promoted() {
+    let mut f = Fixture::new();
+    f.copy(None, R5_CHANGED);
+    let record =
+        f.ws.record_evidence(check("bound", Some("r1"), &["hw/main.board"], &[]))
+            .unwrap();
+    assert_eq!(record.workcopy.as_deref(), Some("r1"));
+    assert_eq!(
+        record.bound_files["hw/main.board"],
+        hex_sha256(R5_CHANGED.as_bytes())
+    );
+    f.ws.record_evidence(check("whole", Some("r1"), &[], &[]))
+        .unwrap();
+
+    // Not promoted yet: stale, and it says where it was checked.
+    for subject in ["bound", "whole"] {
+        let view = f.view(subject);
+        assert!(view.stale, "{view:?}");
+        assert!(view.stale_reasons[0].contains("work copy r1"), "{view:?}");
+    }
+    let report = f.promote();
+    assert_eq!(report.evidence_audit_error, None);
+    for subject in ["bound", "whole"] {
+        let view = f.view(subject);
+        assert!(!view.stale, "{view:?}");
+        assert_eq!(view.record.workcopy.as_deref(), Some("r1"));
+    }
+    assert_eq!(
+        f.audit("carry_evidence"),
+        [
+            ("#1 bound".into(), "applies (from work copy r1)".into()),
+            ("#2 whole".into(), "applies (from work copy r1)".into()),
+        ]
+    );
+    assert!(
+        f.audit("record_evidence")[0]
+            .1
+            .contains("(on work copy r1)")
+    );
+
+    // A later change to the project expires both.
+    rewrite(f.dir.path(), "hw/main.board", R6_CHANGED);
+    assert!(f.view("bound").stale && f.view("whole").stale);
+}
+
+#[test]
+fn one_more_change_to_the_copy_before_promoting_expires_the_conclusion() {
+    let mut f = Fixture::new();
+    let copy = f.copy(None, R5_CHANGED);
+    f.ws.record_evidence(check("bound", Some("r1"), &["hw/main.board"], &[]))
+        .unwrap();
+    rewrite(&copy, "hw/main.board", &format!("{R5_CHANGED}\n"));
+    f.promote();
+    assert!(f.view("bound").stale);
+    assert_eq!(
+        f.audit("carry_evidence")[0].1,
+        "content_differs (from work copy r1)"
+    );
+}
+
+#[test]
+fn a_scoped_copy_takes_the_rest_from_the_project() {
+    let mut f = Fixture::new();
+    f.copy(Some("hw"), R5_CHANGED);
+    let record =
+        f.ws.record_evidence(check(
+            "both",
+            Some("r1"),
+            &["hw/main.board", "project.md"],
+            &["req:R-1"],
+        ))
+        .unwrap();
+    assert_eq!(record.bound_files.len(), 2);
+    f.ws.record_evidence(check("whole", Some("r1"), &[], &[]))
+        .unwrap();
+    f.promote();
+    assert!(!f.view("both").stale, "{:?}", f.view("both"));
+    assert!(!f.view("whole").stale);
+    // Outside the copy's scope the project's own file counts, and a change there expires.
+    rewrite(f.dir.path(), "project.md", "- [R-1] USB 9V。\n");
+    assert!(f.view("both").stale && f.view("whole").stale);
+}
+
+#[test]
+fn a_conclusion_on_objects_holds_wherever_those_objects_are_the_same() {
+    let mut f = Fixture::new();
+    f.copy(None, R6_CHANGED);
+    for (subject, key) in [("r5", "part:R5"), ("r6", "part:R6")] {
+        f.ws.record_evidence(check(subject, Some("r1"), &["hw/main.board"], &[key]))
+            .unwrap();
+    }
+    // Before the promote: R5 is the same in the project, R6 is not.
+    assert!(!f.view("r5").stale, "{:?}", f.view("r5"));
+    assert!(f.view("r6").stale);
+    // The same after the copy is thrown away instead.
+    f.ws.discard_workcopy("r1").unwrap();
+    assert!(!f.view("r5").stale);
+    assert!(f.view("r6").stale);
+    assert_eq!(f.view("r5").record.workcopy.as_deref(), Some("r1"));
+
+    let mut f = Fixture::new();
+    f.copy(None, R6_CHANGED);
+    f.ws.record_evidence(check("r6", Some("r1"), &["hw/main.board"], &["part:R6"]))
+        .unwrap();
+    f.promote();
+    assert!(!f.view("r6").stale, "{:?}", f.view("r6"));
+}
+
+#[test]
+fn requirements_in_the_copy_are_read_from_the_copy() {
+    let mut f = Fixture::new();
+    let copy = f.copy(None, BOARD);
+    rewrite(&copy, "project.md", "- [R-1] USB 9V。\n");
+    f.ws.record_evidence(check("volts", Some("r1"), &[], &["req:R-1"]))
+        .unwrap();
+    assert!(f.view("volts").stale);
+    f.promote();
+    assert!(!f.view("volts").stale, "{:?}", f.view("volts"));
+}
+
+#[test]
+fn a_copy_that_is_gone_is_refused_with_what_to_do_and_nothing_is_rebound() {
+    let mut f = Fixture::new();
+    let refuse = |f: &mut Fixture, run: &str| {
+        let err =
+            f.ws.record_evidence(check("late", Some(run), &["hw/main.board"], &[]))
+                .unwrap_err();
+        assert!(f.ws.list_evidence().unwrap().is_empty());
+        format!("{err:#}")
+    };
+    assert!(refuse(&mut f, "nope").contains("there is no work copy"));
+    f.copy(Some("hw"), R5_CHANGED);
+    f.promote();
+    assert!(refuse(&mut f, "r1").contains("already been promoted"));
+    f.copy(Some("hw"), R6_CHANGED);
+    f.ws.discard_workcopy("r1").unwrap();
+    let message = refuse(&mut f, "r1");
+    assert!(message.contains("was discarded"), "{message}");
+
+    let mut measured = check("volts", Some("r1"), &[], &[]);
+    measured.source = EvidenceSource::Measurement;
+    let err = f.ws.record_evidence(measured).unwrap_err().to_string();
+    assert!(err.contains("prototype"), "{err}");
+}
+
+#[test]
+fn only_the_evidence_of_this_copy_is_reported_when_its_name_is_used_again() {
+    let mut f = Fixture::new();
+    f.copy(None, R5_CHANGED);
+    f.ws.record_evidence(check("old", Some("r1"), &["hw/main.board"], &[]))
+        .unwrap();
+    f.ws.discard_workcopy("r1").unwrap();
+    f.copy(None, R6_CHANGED);
+    f.ws.record_evidence(check("new", Some("r1"), &["hw/main.board"], &[]))
+        .unwrap();
+    f.promote();
+    assert_eq!(
+        f.audit("carry_evidence"),
+        [("#2 new".into(), "applies (from work copy r1)".into())]
+    );
+}
+
+#[test]
+fn a_promote_still_succeeds_and_says_so_when_the_evidence_cannot_be_read() {
+    let mut f = Fixture::new();
+    f.copy(None, R5_CHANGED);
+    fs::write(f.dir.path().join(".nexteda/evidence.jsonl"), "not json\n").unwrap();
+    let report = f.promote();
+    assert!(report.evidence_audit_error.is_some());
+    assert_eq!(
+        fs::read_to_string(f.dir.path().join("hw/main.board")).unwrap(),
+        R5_CHANGED
+    );
+}
+
+/// A directory link that needs no special right on Windows.
+fn link_dir(target: &Path, at: &Path) {
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(at)
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    );
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, at).unwrap();
+}
+
+#[test]
+fn paths_in_a_copy_cannot_leave_it() {
+    let mut f = Fixture::new();
+    let copy = f.copy(None, R5_CHANGED);
+    let outside = tempdir().unwrap();
+    fs::write(outside.path().join("secret.board"), BOARD).unwrap();
+    let mut refused = |file: &str, expected: &str| {
+        let err =
+            f.ws.record_evidence(check("x", Some("r1"), &[file], &[]))
+                .unwrap_err();
+        let message = format!("{err:#}");
+        assert!(message.contains(expected), "{file}: {message}");
+    };
+    refused("../../state.json", "path traversal");
+    refused("hw/../../r1/hw/main.board", "path traversal");
+    refused(
+        &outside.path().join("secret.board").to_string_lossy(),
+        "invalid project-relative path",
+    );
+    refused(".nexteda/workcopy/r1/hw/main.board", "pass runId");
+    refused(".NEXTEDA/state.json", "pass runId");
+    // A junction (or symlink) planted in the copy refuses the whole record.
+    link_dir(outside.path(), &copy.join("out"));
+    refused("out/secret.board", "symlink or reparse point");
+    refused("hw/main.board", "symlink or reparse point");
+}
+
+#[test]
+fn a_copy_that_is_itself_a_link_is_refused() {
+    let mut f = Fixture::new();
+    let copy = f.copy(None, R5_CHANGED);
+    let outside = tempdir().unwrap();
+    fs::create_dir_all(outside.path().join("hw")).unwrap();
+    fs::write(outside.path().join("hw/main.board"), BOARD).unwrap();
+    fs::remove_dir_all(&copy).unwrap();
+    link_dir(outside.path(), &copy);
+    let err =
+        f.ws.record_evidence(check("x", Some("r1"), &["hw/main.board"], &[]))
+            .unwrap_err();
+    assert!(
+        format!("{err:#}").contains("not a regular directory"),
+        "{err:#}"
+    );
+}
