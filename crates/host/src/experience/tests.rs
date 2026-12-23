@@ -320,7 +320,24 @@ fn a_damaged_emptied_missing_or_newer_library_is_reported_and_left_as_it_is() {
         fs::write(&db, &good).unwrap();
         bytes
     };
+    // One bad page in an index that a plain listing never reads.
+    let bad_page = {
+        let (page, size): (i64, i64) = store
+            .open()
+            .unwrap()
+            .query_row(
+                "SELECT rootpage, (SELECT page_size FROM pragma_page_size)
+                 FROM sqlite_schema WHERE name = 'records_live'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let mut bytes = good.clone();
+        bytes[((page - 1) * size) as usize..(page * size) as usize].fill(0xA5);
+        bytes
+    };
     for (name, bytes) in [
+        ("bad page", bad_page),
         ("damaged", damaged),
         ("truncated", truncated),
         ("emptied", Vec::new()),
