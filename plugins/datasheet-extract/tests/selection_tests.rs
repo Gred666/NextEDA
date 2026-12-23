@@ -745,6 +745,15 @@ fn a_maker_is_known_by_its_own_spellings_only() {
         with("the current on Semiconductor Inc", "ON", "ON").0,
         unknown
     );
+    // Capitals without a company suffix, a suffix further on in a sentence, a Chinese name
+    // that no company line carries: none of them signs the sheet.
+    for (line, maker) in [
+        ("Linear Regulator Family", "Linear"),
+        ("Linear regulators from Co", "Linear"),
+        ("长晶科技的替代料", "长晶科技"),
+    ] {
+        assert_eq!(with(line, maker, maker).0, unknown, "{line}");
+    }
     // The maker's own sign: its domain, or its company name.
     for (line, maker) in [
         ("www.onsemi.com www.on.com", "ON"),
