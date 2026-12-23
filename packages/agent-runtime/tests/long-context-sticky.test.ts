@@ -5,6 +5,7 @@ import { ProviderRegistry } from "../src/models/registry.js";
 import { ModelRouter, type RoutingConfig } from "../src/models/router.js";
 import type { AssistantMessage, ModelTurnInput, NeutralMessage } from "../src/models/types.js";
 import { PolicyEngine } from "../src/policy.js";
+import { BUILTIN_AGENT_PROFILES } from "../src/profiles.js";
 
 // #312: once a primary turn goes to the long-context model, later turns stay there, so a fold that
 // brings the history back under the threshold does not switch models and lose both caches.
@@ -119,9 +120,13 @@ describe("sticky long-context routing", () => {
   });
 
   it("a phase handoff sends the lead's turns by size again (#312: held until the next handoff)", async () => {
-    // The note keeps at most 4000 characters of a request, so with the lead's system prompt (under
-    // 2000) it starts the next phase under 6000.
-    const { router, models } = setup({ ...long, thresholdChars: 6_000 });
+    // The note keeps at most 4000 characters of a request, so with the lead's system prompt the next
+    // phase starts under this threshold. Counted from the prompt itself, so a longer prompt neither
+    // breaks the test nor needs a cap of its own.
+    const prompt = BUILTIN_AGENT_PROFILES.find((p) => p.name === "lead")?.systemPrompt ?? "";
+    expect(prompt.length).toBeGreaterThan(0);
+    const threshold = 4_000 + prompt.length + 1_000;
+    const { router, models } = setup({ ...long, thresholdChars: threshold });
     const lead = new LeadEngineerAgent({
       projectRoot: "",
       target: { provider: "local", model: "short-32k", effort: "medium" },
@@ -132,7 +137,7 @@ describe("sticky long-context routing", () => {
       toolOutput: false,
       compaction: false,
     });
-    await lead.runTurn(`requirements ${"y".repeat(6_000)}`);
+    await lead.runTurn(`requirements ${"y".repeat(threshold)}`);
     expect(router.isLongContextLatched()).toBe(true);
     lead.handoffPhase("requirements frozen", "ESP32-C3, USB-C 5 V in.");
     expect(router.isLongContextLatched()).toBe(false);

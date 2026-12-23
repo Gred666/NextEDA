@@ -10,7 +10,5 @@ describe("the lead records the dependencies a tool gave", () => {
     expect(lead?.systemPrompt).toContain("copy each suggestion's `dependsOn` and `reference` exactly");
     expect(lead?.systemPrompt).toContain("the design file it was exported from");
     expect(lead?.systemPrompt).toContain("Never write a `dependsOn` that no tool gave you");
-    // tests/long-context-sticky.test.ts counts on the lead's prompt staying under 2000 characters.
-    expect(lead?.systemPrompt.length).toBeLessThan(2_000);
   });
 });
