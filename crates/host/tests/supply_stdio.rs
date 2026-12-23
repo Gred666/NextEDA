@@ -92,16 +92,22 @@ fn plugins_dir(root: &Path) -> std::path::PathBuf {
     root.join("plugins")
 }
 
+/// The host starts the plugin from its own directory. `cargo test -p nexteda-host` alone does not
+/// build it there, and an older build would test the wrong program.
+fn build_the_plugin() {
+    let mut cargo = Command::new(env!("CARGO"));
+    cargo
+        .args(["build", "--locked", "-p", "nexteda-supply-jlcpcb"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"));
+    if !cfg!(debug_assertions) {
+        cargo.arg("--release");
+    }
+    assert!(cargo.status().unwrap().success(), "cannot build the plugin");
+}
+
 #[test]
 fn the_stock_plugin_answers_through_the_host() {
-    let built = Path::new(env!("CARGO_BIN_EXE_nexteda-host")).with_file_name(format!(
-        "nexteda-supply-jlcpcb{}",
-        std::env::consts::EXE_SUFFIX
-    ));
-    assert!(
-        built.is_file(),
-        "build it first: cargo build -p nexteda-supply-jlcpcb"
-    );
+    build_the_plugin();
     let dir = tempfile::tempdir().unwrap();
     let plugins = plugins_dir(dir.path());
     let (project, data) = (dir.path().join("project"), dir.path().join("data"));
