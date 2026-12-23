@@ -164,4 +164,4 @@ plugins/pack-mcu-hardware-skills/
 
 - **用例 1 真实模型实跑引用**：依赖 3.4 节 `agent-runtime` / `agent-worker.ts` 的 `pack` 目录索引注入接口及垂直切片 1（#251）联调，当前标记为 `未验证`。
 - **USB Type-C Spec R2.x 精确章节页码与 ESP32-C3 硬件设计指南本地锁定版**：目前仅核对了网页摘要，未在本地核对锁定 SHA-256 PDF 原页，对应具体条款号标记为 `未验证`。
-- **多模型对同一技能包的遵循度差异**（Claude / GPT / Gemini 在用例 1 下是否稳定调用 `pack_read`）：待 `v2-M3` 多模型实跑记录验证，当前标记为 `未验证`。
+- **多模型对同一技能包的遵循度差异**（Claude / GPT / Gemini 在用例 1 下是否稳定调用 `pack_read`）：待多模型实跑记录（#258）验证，当前标记为 `未验证`。
