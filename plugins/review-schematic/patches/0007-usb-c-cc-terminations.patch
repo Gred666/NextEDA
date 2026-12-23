@@ -45,10 +45,15 @@ index b52106f565a50692f42c7b1294f9d2b1d62ea9d7..98a4d177101cf273ffefa9fef8b906ef
 +  "R063.suggestion": "按上拉电压选值：5V 用 56k/22k/10k，3.3V 用 36k/12k/4.7k（USB Type-C R1.2 表 4-15）。"
  }
 diff --git a/references/review-checklist.md b/references/review-checklist.md
-index 325461df9a9c85c225c70c2c0cf17852d4034165..74f97a314341d456c84c0624fa266bd61ff6f61b 100644
+index 325461df9a9c85c225c70c2c0cf17852d4034165..6303c2f465476a155a15d8f4a86d60302739accd 100644
 --- a/references/review-checklist.md
 +++ b/references/review-checklist.md
-@@ -173,7 +173,7 @@
+@@ -1,3 +1,4 @@
++<!-- Modified by NextEDA from easyeda-schematic-review-skill@e025efc (Apache-2.0): row C-IF-23 names the rules R061 to R063 that NextEDA added. See NOTICE. -->
+ # 原理图审查清单（v1.0）
+ 
+ > 本清单是 AI / 人工审查的**完整检查面**；确定性规则 `R001~R060` 只是其中可自动化的子集。
+@@ -173,7 +174,7 @@
  | --- | --- | --- | --- |
  | C-IF-21 | D+/D- 有串联电阻/ESD 保护 | D / A | R054；串联阻值需人工确认 |
  | C-IF-22 | VBUS 有电容、检测分压和过压保护 | A | VBUS 网络 |
