@@ -75,6 +75,10 @@ describe("读插件的结果文件", () => {
     expect(p.unchecked).toEqual(["没给嘉立创的 DRC 结果", "J1.A8 悬空，请确认。"]);
   });
 
+  it("P1 也算没通过", () => {
+    expect(verdictOf(parseCheck("mfg", { findings: [finding("P1")] }))).toBe("fail");
+  });
+
   it("跳过的和没判定的不能算通过", () => {
     const p = parseCheck("mfg", {
       findings: [],

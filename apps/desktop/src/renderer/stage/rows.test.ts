@@ -124,5 +124,7 @@ describe("有逐条结果时的一行", () => {
     expect(row({}, [run])).toMatchObject({ mark: "none" });
     expect(row({}, [run])?.result).toContain("这次没跑成");
     expect(row({}, [{ ...run, outcome: "clean", outdated: true }])?.mark).toBe("none");
+    // 比这份结果早的失败不算数
+    expect(row({}, [{ ...run, at: 50 }])).toMatchObject({ mark: "pass" });
   });
 });
