@@ -5,6 +5,7 @@ import {
   APPLY_TOOL,
   DiffCards,
   DRAW_SCHEMATIC_TOOL,
+  describePcbEdit,
   describeSemanticDiff,
   MAX_IMAGE_BYTES,
   MAX_SVG_BYTES,
@@ -540,6 +541,18 @@ describe("改 PCB 的那一次", () => {
     ]);
     expect(diff?.before).toBeUndefined();
     expect(reads).toEqual([]);
+  });
+
+  it("网络规则很多时，没逐条写出的也说出来，不悄悄丢掉", () => {
+    const netClasses = Array.from({ length: 14 }, (_, i) => ({
+      name: `C${i + 1}`,
+      nets: [`N${i + 1}`],
+      clearance: 6,
+    }));
+    const { sections } = describePcbEdit({ netClasses }, { status: "verified", semanticDiff: {} });
+    const lines = sections[0]?.lines ?? [];
+    expect(lines.filter((l) => l.startsWith("网络 N"))).toHaveLength(12);
+    expect(lines.at(-1)).toBe("另外还设了 2 类网络规则：C13、C14");
   });
 
   it("撤回了、状态未知的不记", () => {

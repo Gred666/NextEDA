@@ -197,13 +197,19 @@ export function describePcbEdit(edit: Json, payload: Json): { sections: DiffSect
     if (nets.length > 0) lines.push(`删掉这些网络的走线和过孔：${names(nets)}`);
     if (ids.length > 0) lines.push(`删掉 ${ids.length} 处走线、过孔、铺铜或禁布区`);
   }
-  for (const rule of records(edit.netClasses).slice(0, MAX_NAMES)) {
+  const classes = records(edit.netClasses);
+  for (const rule of classes.slice(0, MAX_NAMES)) {
     const set = [
       typeof rule.trackWidth === "number" ? `线宽 ${rule.trackWidth} mil` : "",
       typeof rule.minTrackWidth === "number" ? `最细 ${rule.minTrackWidth} mil` : "",
       typeof rule.clearance === "number" ? `间距 ${rule.clearance} mil` : "",
     ].filter(Boolean);
     lines.push(`网络 ${names(strings(rule.nets))} 的规则：${set.join("，") || "归为一类"}`);
+  }
+  // 这是确认卡：没逐条写出的规则也要说有，不能悄悄少掉
+  const unlisted = classes.slice(MAX_NAMES);
+  if (unlisted.length > 0) {
+    lines.push(`另外还设了 ${unlisted.length} 类网络规则：${names(unlisted.map((r) => String(r.name)))}`);
   }
   const tracks = records(edit.tracks);
   if (tracks.length > 0) {
