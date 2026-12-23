@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { ccResistorProblems, drawnNetlist, loadExport } from './board.mjs';
+import { fileURLToPath } from 'node:url';
+import { ccResistorProblems, drawnNetlist, exportProblems, loadExport } from './board.mjs';
 
 const read = rel => JSON.parse(fs.readFileSync(new URL(rel, import.meta.url), 'utf8'));
 const schematic = read('schematic.json');
@@ -59,15 +60,37 @@ test('an export without a board gives a netlist and no manufacturing files', () 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexteda-case1-'));
   try {
     fs.writeFileSync(path.join(dir, 'board.enet'), '{"components":{}}');
-    assert.deepEqual(loadExport(dir), { netlist: { components: {} }, manufacturing: null });
+    assert.deepEqual(loadExport(dir), { netlist: { components: {} }, manufacturing: null, geometry: null });
     fs.mkdirSync(path.join(dir, 'mfg'));
     fs.writeFileSync(path.join(dir, 'mfg/bom.csv'), 'a');
     fs.writeFileSync(path.join(dir, 'mfg/snapshot.json'), '{"x":1}');
     const { manufacturing } = loadExport(dir);
     assert.deepEqual(Object.keys(manufacturing.files), ['bom.csv']);
     assert.deepEqual(manufacturing.snapshot, { x: 1 });
+    fs.writeFileSync(path.join(dir, 'pcb-geometry.json'), '{"traces":[]}');
+    assert.deepEqual(loadExport(dir).geometry, { traces: [] });
     assert.equal(loadExport(''), null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('the kept export is the drawn schematic, pin by pin', () => {
+  const dir = new URL('fixtures/export', import.meta.url);
+  const problems = change => {
+    const kept = loadExport(fileURLToPath(dir));
+    change(kept);
+    return exportProblems(kept, schematic);
+  };
+  assert.deepEqual(problems(() => {}), []);
+  const pad = kept => kept.manufacturing.snapshot.placements.R1.pads.find(p => p.padNumber === '1');
+  assert.deepEqual(problems(kept => (pad(kept).net = 'GND')), ['板上 R1.1 在 GND，原理图是 CC1']);
+  assert.deepEqual(problems(kept => delete pad(kept).net), ['板上 R1.1 在 （没接），原理图是 CC1']);
+  assert.deepEqual(problems(kept => delete kept.manufacturing.snapshot.placements.LED1), ['板上没有 LED1.2', '板上没有 LED1.1']);
+  const j1 = kept => Object.values(kept.netlist.components).find(c => c.props.Designator === 'J1').pinInfoMap;
+  const loose = Object.values(j1(loadExport(fileURLToPath(dir)))).find(p => !p.net).number;
+  assert.deepEqual(problems(kept => (j1(kept)[loose].net = 'GND')), [`网表 J1.${loose} 在 GND，原理图是 （没接）`]);
+  const { files } = loadExport(fileURLToPath(dir)).manufacturing;
+  const gerber = Object.keys(files).find(name => name.endsWith('.GBL'));
+  assert.deepEqual(problems(kept => delete kept.manufacturing.files[gerber]), ['缺底层铜文件']);
 });

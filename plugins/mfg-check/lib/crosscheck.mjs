@@ -1,12 +1,14 @@
-// Independent manufacturing cross-check engine (MFG-001 through MFG-025).
+// Independent manufacturing cross-check engine (MFG-001 through MFG-028).
 // Every check emits explicit 6-grade provenance ("tool" or "unverified"). Missing optional inputs
 // are recorded in skippedChecks as "unverified" and prevent the overall status from being "pass".
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readZipFile, readGerberDirectory } from './zip.mjs';
 import { parseGerber, classifyLayer } from './gerber.mjs';
 import { parseExcellon } from './excellon.mjs';
+import { CopperUnsupported, checkCopper, drawCopper, padCopper } from './copper.mjs';
 import { parseBomBuffer, parseCplBuffer, parsePadsNetlist, normalizeSide } from './table.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -24,6 +26,9 @@ export const DEFAULT_TOLERANCES = {
   rotationDeg: 2.0,
   copperMarginMm: 0.25,
   padPosMm: 0.20,
+  // JLCPCB's smallest spacing for 1 oz copper: 0.10 mm on 1 and 2 layers, 0.09 mm on more
+  // (jlcpcb.com/capabilities/pcb-capabilities, read 2026-12-23). Null picks by layer count.
+  minGapMm: null,
 };
 
 function normDeg(deg) {
@@ -159,6 +164,7 @@ export function inspectPack({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist 
 
   const rawFiles = gerberZip ? readZipFile(gerberZip) : readGerberDirectory(gerberDir);
   const gerbers = [];
+  const copperSources = []; // copper layers as text, drawn again when nets are rebuilt (copper.mjs)
   const drills = [];
   const otherFiles = [];
 
@@ -173,7 +179,9 @@ export function inspectPack({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist 
       text.includes('%MO') ||
       /\.gbr$/i.test(relPath)
     ) {
-      gerbers.push(parseGerber(text, relPath));
+      const g = parseGerber(text, relPath);
+      gerbers.push(g);
+      if (/_copper$/.test(g.role)) copperSources.push({ file: relPath, role: g.role, copperIndex: g.copperIndex, text });
     } else {
       otherFiles.push(relPath);
     }
@@ -195,6 +203,7 @@ export function inspectPack({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist 
     archiveFileCount: rawFiles.size,
     gerbers,
     copperLayers,
+    copperSources,
     outlineLayer,
     drills,
     otherFiles,
@@ -216,6 +225,35 @@ export function inspectPack({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist 
       padsNetCount: pads?.nets.size ?? 0,
     },
   };
+}
+
+/**
+ * Pads of the snapshot with their nets on the board: `net` is null for a pad that must stay unconnected
+ * and undefined when the snapshot does not say.
+ */
+function snapshotPads(snapshot) {
+  const coordUnit = snapshot?.coordUnit === 'mm' ? 'mm' : 'mil';
+  return Object.entries(snapshot?.placements ?? {}).flatMap(([ref, pl]) => (Array.isArray(pl?.pads) ? pl.pads : []).map(pad => ({
+    name: `${ref}.${pad.padNumber ?? '?'}`,
+    ref,
+    net: pad.net === undefined ? undefined : pad.net || null,
+    layer: pad.layer ?? (normalizeSide(pl.side ?? pl.layer) === 'B' ? 'BOTTOM' : 'TOP'),
+    xMm: pad.xMm != null ? finiteNumber(pad.xMm) : toMm(pad.x, coordUnit),
+    yMm: pad.yMm != null ? finiteNumber(pad.yMm) : toMm(pad.y, coordUnit),
+  }))).filter(p => p.xMm !== null && p.yMm !== null);
+}
+
+/** Copper around one pad, measured in the Gerber files. Throws when the pad or the copper cannot be read. */
+export function measurePadCopper({ pack, snapshot, pad: name, withinMm }) {
+  const found = snapshotPads(snapshot).filter(p => p.name === name);
+  if (found.length !== 1) throw new Error(found.length ? `the snapshot has ${found.length} pads called ${name}` : `the snapshot has no pad ${name} with coordinates`);
+  const { bounds, areaMm2 } = boardBox(pack);
+  return { pad: name, net: found[0].net ?? null, ...padCopper(drawCopper(pack), found[0], withinMm), boardAreaMm2: areaMm2, boardSizeMm: bounds };
+}
+
+function boardBox(pack) {
+  const b = pack.summary.outlineBoundsMm;
+  return b ? { bounds: [b.widthMm, b.heightMm], areaMm2: Number((b.widthMm * b.heightMm).toFixed(1)) } : { bounds: null, areaMm2: null };
 }
 
 /** Build pin -> net lookup for a designator from snapshot nets / pcbNets / pads / PADS netlist. */
@@ -289,7 +327,7 @@ function parseSnapshotOutline(boardOutline, coordUnit) {
 }
 
 /**
- * Execute full MFG-001 through MFG-025 cross-check between a parsed manufacturing pack
+ * Execute full MFG-001 through MFG-028 cross-check between a parsed manufacturing pack
  * and a board snapshot.
  */
 export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules = null, tolerances = {} }) {
@@ -1016,6 +1054,37 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
     }
   }
 
+  // --- 7. Nets rebuilt from the copper and the drills alone (MFG-026, MFG-027, MFG-028) ---
+  const allPads = snapshotPads(snapshot);
+  const pads = allPads.filter(p => p.net !== undefined);
+  const NET_CHECKS = 'MFG-026..028';
+  let copper = null;
+  if (!pads.some(p => p.net)) {
+    addSkipped(NET_CHECKS, 'snapshot.placements has no pads with nets; shorts, open nets and spacing were not checked in the copper');
+  } else {
+    try {
+      const minGapMm = tol.minGapMm ?? (pack.copperLayers.length > 2 ? 0.09 : 0.10);
+      const result = checkCopper(drawCopper(pack), pads, { minGapMm });
+      const refsOf = names => [...new Set(names.map(n => n.slice(0, n.lastIndexOf('.'))))];
+      const list = names => names.slice(0, 6).join(', ') + (names.length > 6 ? ` and ${names.length - 6} more` : '');
+      for (const s of result.shorts) {
+        addFinding('MFG-026', 'P0', 'Copper joins different nets', `The exported copper and plated holes join ${s.nets.join(' and ')} (pads ${list(s.pads)}).`, 'Find where the copper of these nets meets on the board, separate it, run DRC and export again.', refsOf(s.pads));
+      }
+      for (const o of result.opens) {
+        addFinding('MFG-027', 'P0', 'Net is not joined in the exported copper', `${o.net} is in ${o.pieces.length} separate pieces: ${o.pieces.slice(0, 4).map(p => list(p)).join(' | ')}.`, 'Finish the routing of this net, or check that its vias and copper pours were exported.', refsOf(o.pieces.slice(1).flat()).slice(0, 5));
+      }
+      for (const g of result.gaps.filter(g => g.gapMm < minGapMm)) {
+        addFinding('MFG-028', 'P1', 'Copper of different nets is closer than the board house can make', `${g.nets.join(' and ')} are at most ${g.gapMm} mm apart on ${g.file} at (${g.xMm}, ${g.yMm}) mm; the limit is ${minGapMm} mm.`, 'Move the copper apart and export again.');
+      }
+      if (result.bare.length) addSkipped('MFG-027:pads', `no copper at the centre of ${list(result.bare)}: an odd-shaped pad or missing copper; their connections were not checked`);
+      if (pads.length < allPads.length) addSkipped('MFG-027:nets', `${allPads.length - pads.length} pad(s) without net data were not checked`);
+      copper = { cellMm: result.cellMm, minGapMm, padsChecked: result.padsChecked, platedHoles: result.platedHoles, closestGaps: result.gaps.slice(0, 5), floatingCopper: result.floating.slice(0, 5), floatingCopperCount: result.floating.length };
+    } catch (err) {
+      if (!(err instanceof CopperUnsupported)) throw err;
+      addSkipped(NET_CHECKS, `the copper could not be rebuilt: ${err.message}`);
+    }
+  }
+
   const counts = { P0: 0, P1: 0, P2: 0, P3: 0 };
   for (const f of findings) counts[f.severity] = (counts[f.severity] || 0) + 1;
 
@@ -1030,8 +1099,50 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
     findings,
     skippedChecks,
     packSummary: pack.summary,
+    copper,
     tolerances: tol,
     baselineSnapshotDate: DEFAULT_BASELINES.snapshotDate,
     notice: PROVENANCE_NOTICE,
   };
+}
+
+/** The most objects a suggested piece of evidence may name (the host's limit). */
+const MAX_DEPENDS_ON = 256;
+
+/**
+ * Evidence to record from a cross-check (#357 step 4). Every conclusion here compares exported
+ * files with the design, so each suggestion lists the exports it read in `files` (bind the ones
+ * inside the project, and a new export then expires it) and names them by hash in `reference`.
+ * On top of that, one `fail` per listed finding that names its parts rests on each part and its
+ * placement (a BOM line reads the part, a CPL line where it sits); the cross-check as a whole
+ * carries no `dependsOn`, since a clean check also covers parts added later, which no list of
+ * today's objects can name, and neither does a finding with no designators (a drill count).
+ * `exports` is `[{ path, sha256 }]`.
+ */
+export function suggestedEvidence(findings, exports = []) {
+  const read = exports.map(e => `${e.path.split(/[\\/]/).pop()}:${String(e.sha256).slice(0, 12)}`).join(', ');
+  const of = reference => (read ? `${reference} (${read})` : reference);
+  const files = exports.map(e => e.path);
+  const named = [];
+  for (const f of findings) {
+    const parts = [...new Set(f.designators ?? [])].sort();
+    const dependsOn = [...parts.map(p => `part:${p}`), ...parts.map(p => `placement:${p}`)];
+    if (dependsOn.length === 0 || dependsOn.length > MAX_DEPENDS_ON) continue;
+    named.push({ subject: f.title, verdict: 'fail', reference: of(`mfg_cross_check ${f.ruleId}`), files, dependsOn });
+  }
+  return [...named, { reference: of('mfg_cross_check'), files }];
+}
+
+/** The export files a cross-check read, each with its SHA-256; a Gerber directory gives its files. */
+export function exportsRead(inputs) {
+  const out = [];
+  const add = file => out.push({ path: file, sha256: crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') });
+  for (const [key, value] of Object.entries(inputs)) {
+    if (!value) continue;
+    if (key !== 'gerberDir') add(value);
+    else for (const entry of fs.readdirSync(value, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.isFile()) add(path.join(value, entry.name));
+    }
+  }
+  return out;
 }

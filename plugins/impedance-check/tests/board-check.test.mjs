@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { checkBoard, PROVISIONAL_STITCH_VIA_MM } from '../lib/board-check.mjs';
+import { checkBoard, PROVISIONAL_STITCH_VIA_MM, suggestedEvidence } from '../lib/board-check.mjs';
 import { buildTestZip, extractCopperFromGerberZip } from '../lib/gerber-copper.mjs';
 import { writeBoardReports, writeSolveReports } from '../lib/report.mjs';
 
@@ -99,6 +99,15 @@ test('Case 6 all 4 fault variants plus SI-000 plane-layer routing are 100% caugh
     const res = checkBoard({ stackupId: 'JLC04161H-3313', constraints, pcbGeometry });
     assert.equal(res.status, 'fail');
     assert.ok(res.findings.some(f => f.ruleId === 'SI-000'));
+    // #357: the routing finding rests on that net's traces and the stackup; the rest name nothing.
+    const evidence = suggestedEvidence(res.findings);
+    const si000 = res.findings.filter(f => f.ruleId === 'SI-000');
+    assert.equal(evidence.length, si000.length + 1);
+    for (const [i, f] of si000.entries()) {
+      assert.deepEqual(evidence[i].dependsOn, [`tracks:net:${f.net}`, 'stackup:board']);
+      assert.equal(evidence[i].verdict, 'fail');
+    }
+    assert.deepEqual(evidence.at(-1), { reference: 'imp_check_board' });
   }
 });
 
@@ -547,4 +556,22 @@ test("SI-001 does not count the clearance rings of a trace's own layer transitio
   assert.ok(si001([ring(29.4, 10, 0.2)]).includes('USB_DP'));
   // A real split away from the via is still reported.
   assert.ok(si001([ring(30, 10, 0.55), { minX: 18, minY: 0, maxX: 20, maxY: 30 }]).includes('USB_DP'));
+});
+
+test('only a plane-layer routing finding names its objects (#357)', () => {
+  const evidence = suggestedEvidence([
+    { ruleId: 'SI-000', title: 'on a plane layer', net: 'USB_DP' },
+    { ruleId: 'SI-001', title: 'split under the trace', net: 'USB_DP' },
+    { ruleId: 'SI-002', title: 'no stitching via', net: 'USB_DP' },
+    { ruleId: 'SI-000', title: 'no net', net: ' ' },
+  ]);
+  assert.deepEqual(evidence, [
+    {
+      subject: 'on a plane layer',
+      verdict: 'fail',
+      reference: 'imp_check_board SI-000 USB_DP',
+      dependsOn: ['tracks:net:USB_DP', 'stackup:board'],
+    },
+    { reference: 'imp_check_board' },
+  ]);
 });

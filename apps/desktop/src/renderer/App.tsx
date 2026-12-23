@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { explainProblem } from "../shared/problem";
-import { type FirstRunProvider, leadFor, type SettingsView } from "../shared/settings";
+import type { SettingsView } from "../shared/settings";
 import styles from "./App.module.css";
 import { type HostView, hostLabel, hostView } from "./board/labels";
 import { ChatPane } from "./chat/ChatPane";
@@ -58,18 +58,8 @@ export function App() {
     eda: chat.state.eda,
     edaDismissed,
   });
-  const switchProviderTo = async (to: FirstRunProvider | undefined) => {
-    if (!to || !settingsView) return;
-    const { settings } = settingsView;
-    await window.nexteda.settings.save({
-      settings: { ...settings, lead: leadFor(to, settings.lead) },
-      keys: {},
-    });
-    loadSettings();
-  };
   const onGuideAction = (id: GuideActionId) => {
     if (id === "open-settings") setSettingsOpen(true);
-    else if (id === "switch-provider") void switchProviderTo(steps.find((s) => s.switchTo)?.switchTo);
     else if (id === "open-project") void openProject();
     else if (id === "authorize") chat.authorizePlugin("nexteda.eda-jlceda");
     else if (id === "recheck") chat.recheckEda();
@@ -144,17 +134,9 @@ export function App() {
           chat={chat}
           solo={!hasStage}
           keyMissing={keyMissing}
-          // 一家密钥都没有时还没选模型：不写默认的那个
-          model={steps.some((s) => s.choose) ? null : (lead?.model ?? null)}
+          model={lead?.model ?? null}
           onOpenSettings={() => setSettingsOpen(true)}
-          guide={
-            <Guide
-              steps={steps}
-              onAction={onGuideAction}
-              all={home}
-              setup={settingsView ? { view: settingsView, onSaved: loadSettings } : undefined}
-            />
-          }
+          guide={<Guide steps={steps} onAction={onGuideAction} all={home} />}
           notices={<ProjectNotices error={projectState.error} actions={actions} />}
           home={
             home
@@ -178,6 +160,9 @@ export function App() {
               figure={chat.state.figure}
               board={chat.state.board}
               facts={chat.state.facts}
+              experience={chat.state.experience}
+              onLookup={chat.lookupPart}
+              offline={chat.state.worker.phase !== "ready"}
               hasProject={project.dir !== null}
               actions={actions}
             />

@@ -14,13 +14,16 @@ const reply = {
 
 async function send(target: Partial<ModelTurnInput["target"]>, provider = "anthropic") {
   let seen: { beta: string | null; thinking: unknown } | undefined;
-  vi.stubGlobal("fetch", async (_url: unknown, init: { headers: ConstructorParameters<typeof Headers>[0]; body: string }) => {
-    seen = {
-      beta: new Headers(init.headers).get("anthropic-beta"),
-      thinking: JSON.parse(init.body).thinking,
-    };
-    return new Response(JSON.stringify(reply), { headers: { "content-type": "application/json" } });
-  });
+  vi.stubGlobal(
+    "fetch",
+    async (_url: unknown, init: { headers: ConstructorParameters<typeof Headers>[0]; body: string }) => {
+      seen = {
+        beta: new Headers(init.headers).get("anthropic-beta"),
+        thinking: JSON.parse(init.body).thinking,
+      };
+      return new Response(JSON.stringify(reply), { headers: { "content-type": "application/json" } });
+    },
+  );
   await new OfficialSdkTransport({ env: { ANTHROPIC_API_KEY: "test", DEEPSEEK_API_KEY: "test" } }).complete({
     target: { provider, model: "claude-sonnet-5-6", effort: "medium", ...target },
     system: "s",

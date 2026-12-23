@@ -21,7 +21,6 @@ import {
   type Page,
   test,
 } from "@playwright/test";
-import { KEY_ENV } from "../src/shared/settings";
 import { type Gateway, startGateway } from "./gateway";
 import { realSheet, tiled, withoutParts } from "./sheets";
 
@@ -874,7 +873,19 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
   const pair = bom.getByRole("row", { name: /R7、R8/ });
   await expect(pair).toContainText("C23162");
   await expect(pair).toContainText("0603WAF4701T5E");
-  await expect(pair.getByRole("cell").last()).toHaveText("2");
+  await expect(pair.getByRole("cell").nth(-2)).toHaveText("2");
+
+  // 点开一颗料：经验库经真宿主查一次，选型检查没跑过照实说
+  const more = bom.getByRole("button", { name: "R7、R8 的选型和经验" });
+  await more.focus();
+  await page.keyboard.press("Enter");
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  await expect(bom.getByRole("region", { name: "选型检查" })).toContainText("没跑过这颗料的选型检查");
+  // 宿主有没有经验库，回来的要么是记录情况、要么是没查成的原因，不能停在「正在查」
+  await expect(bom.getByRole("region", { name: "经验库" })).toContainText(/没有这颗料的记录|经验库没查成/);
+  await shot(page, "bom-part-history");
+  await more.click();
+  await expect(bom.getByRole("region", { name: "经验库" })).toHaveCount(0);
 
   await tool(
     page,
@@ -913,7 +924,7 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
 
   // 物料行用键盘选中：翻到原理图页，图上标出这两个电阻，焦点在原理图页签上
   await stage(page).getByRole("tab", { name: "物料" }).click();
-  await bom.getByRole("button", { name: "R7、R8" }).focus();
+  await bom.getByRole("button", { name: "R7、R8", exact: true }).focus();
   await page.keyboard.press("Enter");
   await expect(stage(page).getByRole("tab", { name: "原理图" })).toHaveAttribute("aria-selected", "true");
   await expect(stage(page).getByRole("tab", { name: "原理图" })).toBeFocused();
@@ -1184,39 +1195,24 @@ for (const [name, copies] of [
 const guide = (page: Page) => page.getByRole("region", { name: "开始之前" });
 
 test("第一次打开：没填密钥、没开项目，各有一句话和能点的下一步；关于里说明第三方许可声明在开发环境没有", async () => {
-  // 开发机上别家的密钥不能混进来
-  const { app, page } = await launch(Object.fromEntries(Object.values(KEY_ENV).map((name) => [name, ""])));
+  const { app, page } = await launch({ ANTHROPIC_API_KEY: "" });
   await expect(guide(page)).toBeVisible();
   // 没密钥：助手进程起来了但回答不了，状态不能写「就绪」
   await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("还不能回答：没填密钥");
-  // 三家并排、一个都没预选；没选之前没有密钥框，输入框旁也不写某个模型
-  await expect(guide(page).getByRole("radio")).toHaveCount(3);
-  await expect(guide(page).getByRole("radio", { checked: true })).toHaveCount(0);
-  await expect(guide(page).locator("input[type=password]")).toHaveCount(0);
-  await expect(pane(page)).not.toContainText("Claude Sonnet");
+  await expect(guide(page)).toContainText("还没有 Anthropic（Claude） 的密钥");
   await expect(guide(page)).toContainText("还没有打开项目，助手读不到你的工程文件");
   await expect(guide(page)).toContainText("打开项目后，这里会检查你装没装嘉立创EDA 专业版");
   // 首页的「最近的项目」旁边已经有打开按钮，指引里不放第二个
   await expect(guide(page).getByRole("button", { name: "选项目文件夹" })).toHaveCount(0);
   await shot(page, "guide-first-run");
 
-  await guide(page).getByRole("button", { name: "用别的模型" }).click();
+  await guide(page).getByRole("button", { name: "填写密钥" }).click();
   const dlg = page.getByRole("dialog");
   await expect(dlg).toBeVisible();
   await dlg.getByRole("button", { name: "查看第三方许可声明" }).click();
   await expect(dlg).toContainText("开发环境里没有这份文件");
   await shot(page, "guide-about");
   await dlg.getByRole("button", { name: "取消" }).click();
-
-  // 选一家、填密钥，主程就用这一家，助手就绪
-  await guide(page).getByRole("radio", { name: "DeepSeek" }).check();
-  await expect(guide(page).getByRole("button", { name: "开始用" })).toBeDisabled();
-  await guide(page).getByLabel("DeepSeek密钥").fill("sk-test-first-run");
-  await shot(page, "guide-first-run-key");
-  await andWaitForRestart(app, page, () => guide(page).getByRole("button", { name: "开始用" }).click());
-  await expect(guide(page)).not.toContainText("选一家模型");
-  await expect(pane(page)).toContainText("DeepSeek Flash");
-  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
 
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
   // 做完的不再占地方
@@ -1240,7 +1236,7 @@ test("嘉立创专业版：要授权 → 授权卡 → 没装 / 版本不认识 
   await expect(guide(page)).toContainText("嘉立创插件还没有经你授权");
   await shot(page, "guide-eda-authorize");
   await guide(page).getByRole("button", { name: "授权嘉立创插件" }).click();
-  await expect(guide(page)).toContainText("授权卡已经发到对话里");
+  await expect(guide(page)).toContainText("授权卡已经发到下面的对话里");
   const card = asks(page).first();
   await expect(card).toBeVisible();
   await card.getByRole("button", { name: /^同意/ }).click();

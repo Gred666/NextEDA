@@ -4,14 +4,8 @@
 import type { EdaStatus } from "../../shared/agent-protocol";
 import { explainProblem } from "../../shared/problem";
 import type { ProjectView } from "../../shared/project";
-import {
-  FIRST_RUN_PROVIDERS,
-  type FirstRunProvider,
-  PROVIDER_IDS,
-  PROVIDER_LABELS,
-  type ProviderId,
-  type SettingsView,
-} from "../../shared/settings";
+import type { SettingsView } from "../../shared/settings";
+import { PROVIDER_LABELS } from "../../shared/settings";
 import type { HostView } from "../board/labels";
 import type { MarkKind } from "../Mark";
 
@@ -20,7 +14,6 @@ export const EDA_DOWNLOAD_URL = "https://lceda.cn/page/download";
 
 export type GuideActionId =
   | "open-settings"
-  | "switch-provider"
   | "open-project"
   | "authorize"
   | "recheck"
@@ -44,10 +37,6 @@ export interface GuideStep {
   done: boolean;
   /** 错误的原话，收在「技术细节」里 */
   detail?: string;
-  /** 一家密钥都没有：这一步里选厂商、填密钥 */
-  choose?: true;
-  /** 「改用」按钮指的那一家 */
-  switchTo?: FirstRunProvider;
 }
 
 export interface GuideInput {
@@ -65,34 +54,20 @@ const act = (id: GuideActionId, label: string, primary = false): GuideAction => 
   ...(primary ? { primary } : {}),
 });
 
-function keyStep(view: SettingsView | null): GuideStep {
+function keyStep(settings: SettingsView | null): GuideStep {
   const base = { id: "key" as const, title: "模型密钥" };
-  if (!view) return { ...base, mark: "progress", text: "正在读取设置…", actions: [], done: true };
-  const has = (p: ProviderId) => view.keys[p] || view.envKeys[p];
-  const provider = view.settings.lead.provider;
+  if (!settings) return { ...base, mark: "progress", text: "正在读取设置…", actions: [], done: true };
+  const provider = settings.settings.lead.provider;
   const name = PROVIDER_LABELS[provider];
-  if (has(provider)) return { ...base, mark: "pass", text: `已有 ${name} 的密钥。`, actions: [], done: true };
-  const pending = { ...base, mark: "none" as const, done: false };
-  // 一家密钥都没有：先选一家，不预设
-  if (!PROVIDER_IDS.some(has)) {
-    return {
-      ...pending,
-      title: "选一家模型",
-      text: "选哪家就用哪家，填上它的密钥就能说话。密钥只加密保存在这台电脑上。",
-      choose: true,
-      actions: [act("open-settings", "用别的模型")],
-    };
+  if (settings.keys[provider] || settings.envKeys[provider]) {
+    return { ...base, mark: "pass", text: `已有 ${name} 的密钥。`, actions: [], done: true };
   }
-  // 手里有别家的密钥：不催填新的，给一个改用
-  const other = FIRST_RUN_PROVIDERS.find(has);
   return {
-    ...pending,
-    text: `现在选的是 ${name}，还没有它的密钥。`,
-    ...(other ? { switchTo: other } : {}),
-    actions: [
-      ...(other ? [act("switch-provider", `改用 ${PROVIDER_LABELS[other]}`, true)] : []),
-      act("open-settings", "打开设置", !other),
-    ],
+    ...base,
+    mark: "none",
+    text: `还没有 ${name} 的密钥，助手没法回答。密钥只加密保存在这台电脑上。`,
+    actions: [act("open-settings", "填写密钥", true)],
+    done: false,
   };
 }
 
@@ -175,7 +150,7 @@ function edaStep(input: GuideInput): GuideStep {
       return {
         ...base,
         mark: "none",
-        text: "授权卡已经发到对话里，等你回答。",
+        text: "授权卡已经发到下面的对话里，等你回答。",
         actions: [],
         done: false,
       };

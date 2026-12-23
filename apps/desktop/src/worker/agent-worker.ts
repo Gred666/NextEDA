@@ -23,6 +23,7 @@ import { BoardFeed, boardOptions } from "./board";
 import { DesignFacts } from "./design-facts";
 import { DiffCards, isDecisionDiff } from "./diff-card";
 import { authorizePlugin, EDA_PLUGIN_ID, EdaProbe } from "./eda-probe";
+import { lookupExperience } from "./experience";
 import { exportBundle } from "./export-bundle";
 import { explainModelError } from "./model-errors";
 import { customWindowProbe, providerRegistry } from "./registry";
@@ -194,6 +195,11 @@ async function createSession(
     (err) => explainModelError(err, spec.provider, spec.model),
     {
       recheckEda: () => void eda?.check(),
+      lookupExperience: (query) => {
+        const key = query.lcsc ?? query.model ?? "";
+        const answer = host ? lookupExperience(host, query) : Promise.resolve({ error: "没有连上项目" });
+        void answer.then((a) => send({ type: "experience", key, answer: a }));
+      },
       authorizePlugin: (pluginId) => {
         if (!host) return;
         const done =

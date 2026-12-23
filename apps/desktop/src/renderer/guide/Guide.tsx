@@ -1,8 +1,6 @@
-import type { SettingsView } from "../../shared/settings";
 import { Mark } from "../Mark";
 import { Technical } from "../Technical";
 import styles from "./Guide.module.css";
-import { KeySetup } from "./KeySetup";
 import type { GuideActionId, GuideStep } from "./steps";
 
 /**
@@ -13,11 +11,8 @@ export function Guide({
   steps,
   onAction,
   all,
-  setup,
 }: {
   steps: GuideStep[];
-  /** 选厂商填密钥要用的设置和存好后的回调 */
-  setup?: { view: SettingsView; onSaved: () => void } | undefined;
   onAction: (id: GuideActionId) => void;
   /** 首页：列出全部没做完的 */
   all: boolean;
@@ -48,8 +43,7 @@ export function Guide({
                     <button
                       key={a.id}
                       type="button"
-                      // 选厂商时「用别的模型」是旁路，不抢眼
-                      className={n > 0 || s.choose ? styles.link : a.primary ? styles.solid : styles.outlined}
+                      className={n > 0 ? styles.link : a.primary ? styles.solid : styles.outlined}
                       onClick={() => onAction(a.id)}
                     >
                       {a.label}
@@ -57,7 +51,6 @@ export function Guide({
                   ))}
               </span>
             )}
-            {s.choose && setup && <KeySetup view={setup.view} onSaved={setup.onSaved} />}
           </li>
         ))}
       </ol>

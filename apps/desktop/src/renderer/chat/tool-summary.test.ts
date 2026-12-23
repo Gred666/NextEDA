@@ -130,6 +130,18 @@ it("授权没成功：认得出的原因说人话并带原话，认不出的只�
   expect(explainProblem("boom (os error 5)").text).toContain("没有权限");
 });
 
+it("经验库的步骤用普通话；用户不同意不算出错", () => {
+  expect(summarizeCall(tool("experience_query", { args: { query: "SHT40" } }))).toBe("查经验库");
+  expect(summarizeCall(tool("experience_write", { args: { action: "record" } }))).toBe("记进经验库");
+  expect(summarizeCall(tool("experience_write", { args: { action: "revoke" } }))).toBe("撤下经验库里的内容");
+  const declined = summarizeTool(
+    tool("experience_write", {
+      result: { isError: true, text: "not written: the user did not approve the change" },
+    }),
+  );
+  expect(declined).toMatchObject({ outcome: "你没有同意，没有执行", state: "done" });
+});
+
 describe("工具清单里的每个工具都有一句普通话", () => {
   // tool-surface/ 是宿主和各插件对外的工具清单（CI 拿它和实际工具比对）；新增工具没配话就会落到兜底的「调用 …」
   const dir = join(__dirname, "../../../../../tool-surface");

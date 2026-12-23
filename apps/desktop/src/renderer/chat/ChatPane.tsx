@@ -7,7 +7,7 @@ import { Traces } from "../home/Traces";
 import { arrowUpward, stop } from "../icon/glyphs";
 import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
-import { Technical } from "../Technical";
+import { Explained, Technical } from "../Technical";
 import styles from "./Chat.module.css";
 import { type AgentPart, type ChatItem, type ChatState, canSend } from "./chat-state";
 import { cardText, DecisionCard } from "./DecisionCard";
@@ -97,7 +97,12 @@ export function ChatPane({
             </div>
           )}
           {notices}
-          {state.authorizeError && <Failure what="没有授权成功。" raw={state.authorizeError} />}
+          {state.authorizeError && (
+            <div role="alert" className={`${styles.line} ${styles.error}`}>
+              <Mark kind="fail" />
+              <Explained what="没有授权成功。" raw={state.authorizeError} />
+            </div>
+          )}
           {guide}
           <Composer state={state} onSend={send} onCancel={cancel} large={home !== null}>
             <span className={styles.meta}>
@@ -419,20 +424,5 @@ function Composer({
         )}
       </div>
     </form>
-  );
-}
-
-/** 一件没做成的事：说出了什么事、能做什么，原话收着 */
-function Failure({ what, raw }: { what: string; raw: string }) {
-  const { text, detail } = explainProblem(raw);
-  return (
-    <div role="alert" className={`${styles.line} ${styles.error}`}>
-      <Mark kind="fail" />
-      <span>
-        {what}
-        {text}
-        <Technical detail={detail} />
-      </span>
-    </div>
   );
 }

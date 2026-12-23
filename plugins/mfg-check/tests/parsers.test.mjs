@@ -293,6 +293,40 @@ test('Excellon parser handles metric/inch, LZ/TZ, explicit decimals, and G85 slo
   assert.equal(dFmt.slots[0].lengthMm, 3);
 });
 
+test('Excellon parser reads holes on whole millimetres the way JLCEDA writes them', () => {
+  // Cut from a real export of 4.1.128.eafc08c8; the first two holes were put at (10, 10) and (13, 7.5) mm.
+  const drl = [
+    ';TYPE=PLATED',
+    ';Layer: PTH_Through_Via',
+    'M48',
+    'METRIC,LZ,0000.00000',
+    ';Hole size 1 = 0.30000 METRIC',
+    'T01C0.30000',
+    ';Hole size 2 = 0.30480 METRIC',
+    'T02C0.30480',
+    '%',
+    'G05',
+    'G90',
+    'T01',
+    'X10.0Y10.0',
+    'X13.0Y7.5',
+    'T02',
+    'X8.9408Y17.78',
+    'M30',
+  ].join('\n');
+  const { holes, unit, hasEof } = parseExcellon(drl, 'Drill_PTH_Through_Via.DRL');
+  assert.equal(unit, 'mm');
+  assert.equal(hasEof, true);
+  assert.deepEqual(
+    holes.map((h) => [h.xMm, h.yMm, h.diameterMm]),
+    [
+      [10, 10, 0.3],
+      [13, 7.5, 0.3],
+      [8.9408, 17.78, 0.3048],
+    ],
+  );
+});
+
 test('Table parser decodes UTF-16LE TSV, UTF-8 CSV, GB18030 CSV, and PADS netlist', () => {
   // JLCEDA CLI UTF-16LE BOM + tab
   const bomStr = 'Designator\tQuantity\tSupplier Part\tFootprint\nR1,R2\t2\tC25804\tR0603\nD1\t1\tC83333\tSMB\n';

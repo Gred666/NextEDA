@@ -214,8 +214,12 @@ export function analyzeOutlineClosure(segments) {
   };
 }
 
-/** Parse a single Gerber RS-274X / X2 text file. */
-export function parseGerber(text, filePath = '') {
+/**
+ * Parse a single Gerber RS-274X / X2 text file. `sink`, when given, receives what is drawn, in order:
+ * `shape({ op: 'draw' | 'move' | 'flash' | 'region', ... })` (`region` ends a G36 region) and
+ * `unsupported(what)` for syntax that would change the picture but is not modelled.
+ */
+export function parseGerber(text, filePath = '', sink = null) {
   let hasFormatSpec = false;
   let hasEof = false;
   let zeroMode = 'L';
@@ -314,10 +318,9 @@ export function parseGerber(text, filePath = '') {
         if (m) {
           const code = Number(m[1]);
           const type = m[2];
-          const params = m[3]
-            ? m[3].split('X').map(v => Number(v) * unitScale).filter(Number.isFinite)
-            : [];
-          apertures.set(code, { code, type, params, isMacro: macros.has(type) });
+          const raw = m[3] ? m[3].split('X').map(Number).filter(Number.isFinite) : [];
+          // `params` scales every number as a length; `raw` keeps counts and angles as written.
+          apertures.set(code, { code, type, params: raw.map(v => v * unitScale), raw, scale: unitScale, isMacro: macros.has(type) });
         }
       } else if (p === 'LPD') {
         polarity = 'D';
@@ -326,6 +329,8 @@ export function parseGerber(text, filePath = '') {
       } else if (p.startsWith('TF.FileFunction,')) {
         fileFunction = p.slice('TF.FileFunction,'.length);
         isOutlineCandidate = classifyLayer(filePath, fileFunction).role === 'board_outline';
+      } else if (/^(SR(?!X1Y1(I0(\.0*)?J0(\.0*)?)?$)(?=X)|AB|LM[XY]|LR(?![-+]?0*(\.0*)?$)|LS(?!0*1(\.0*)?$)|IPNEG)/.test(p)) {
+        sink?.unsupported(`Gerber command ${p}`);
       }
     }
   }
@@ -355,6 +360,7 @@ export function parseGerber(text, filePath = '') {
         if (inRegion && (regionHasContour || regionVertexCount >= 3)) regionCount++;
         inRegion = false;
         regionHasContour = false;
+        sink?.shape({ op: 'region', polarity });
       } else if (gnum === 70) {
         unit = 'in';
         unitScale = 25.4;
@@ -405,6 +411,16 @@ export function parseGerber(text, filePath = '') {
     const apDef = currentAperture != null ? apertures.get(currentAperture) : null;
     const { rx, ry } = inRegion ? { rx: 0, ry: 0 } : apertureExtent(apDef);
     const r = Math.max(rx, ry);
+    if (sink && op) {
+      const i = iRaw === undefined ? 0 : parseGerberCoord(iRaw, xInt, xDec, zeroMode, xDiv) * unitScale;
+      const j = jRaw === undefined ? 0 : parseGerberCoord(jRaw, yInt, yDec, zeroMode, yDiv) * unitScale;
+      sink.shape({
+        op: op === 'D01' ? 'draw' : op === 'D02' ? 'move' : 'flash',
+        x0: prevX, y0: prevY, x: curX, y: curY, i, j,
+        arc: interp !== 'G01' && (iRaw !== undefined || jRaw !== undefined),
+        clockwise: interp === 'G02', multiQuadrant, inRegion, polarity, aperture: apDef, macros,
+      });
+    }
 
     if (op === 'D01') {
       if (polarity === 'C') clearPolarityOps++;

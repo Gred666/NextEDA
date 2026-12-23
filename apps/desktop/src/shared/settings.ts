@@ -53,18 +53,8 @@ export const DEFAULT_MODELS: Partial<Record<ProviderId, string>> = {
   qwen: "qwen4-max",
 };
 
-/** 第一次使用时并排给人选的几家：都有默认模型名，填了密钥就能说话 */
-export const FIRST_RUN_PROVIDERS = ["deepseek", "qwen", "anthropic"] as const;
-export type FirstRunProvider = (typeof FIRST_RUN_PROVIDERS)[number];
-
-/** 让主程改用这一家：模型名用它的默认值，思考强度照旧 */
-export function leadFor(provider: FirstRunProvider, current: ModelChoice): ModelChoice {
-  return { provider, model: DEFAULT_MODELS[provider] as string, effort: current.effort };
-}
-
 /** 去哪里拿密钥（官方页面）；百炼的密钥分地域，内置端点是北京的 */
 export const KEY_PAGES: Partial<Record<ProviderId, { url: string; label: string }>> = {
-  anthropic: { url: "https://platform.claude.com/keys/api-keys", label: "到 Claude Console 拿密钥" },
   deepseek: { url: "https://platform.deepseek.com/api_keys", label: "到 DeepSeek 开放平台拿密钥" },
   qwen: {
     url: "https://bailian.console.aliyun.com/cn-beijing/model/settings/api-key",

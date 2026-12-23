@@ -39,8 +39,7 @@ describe("第一次使用的指引", () => {
       ["qwen", "通义千问 Qwen"],
     ] as const) {
       const settings = { lead: { provider, model: "m", effort: "medium" as const } };
-      const other = view({ settings, keys: { ...noKeys, anthropic: true } });
-      expect(guideSteps(input({ settings: other }))[0]?.text).toContain(`现在选的是 ${name}，还没有它的密钥`);
+      expect(guideSteps(input({ settings: view({ settings }) }))[0]?.text).toContain(`还没有 ${name} 的密钥`);
       expect(
         guideSteps(input({ settings: view({ settings, keys: { ...noKeys, [provider]: true } }) })),
       ).toEqual([]);
@@ -51,21 +50,17 @@ describe("第一次使用的指引", () => {
     expect(guideSteps(input())).toEqual([]);
   });
 
-  it("一家密钥都没有：先选厂商，不预设哪家", () => {
-    const step = guideSteps(input({ settings: view() }))[0];
-    expect(step).toMatchObject({ id: "key", done: false, choose: true, actions: [{ id: "open-settings" }] });
-    expect(`${step?.title}${step?.text}`).not.toMatch(/Anthropic|Claude|DeepSeek|Qwen/);
+  it("没填密钥：一句话说明加「填写密钥」；设置页保存的和环境变量里的都算有", () => {
+    const steps = guideSteps(input({ settings: view() }));
+    expect(steps[0]).toMatchObject({
+      id: "key",
+      done: false,
+      actions: [{ id: "open-settings", primary: true }],
+    });
+    expect(steps[0]?.text).toContain("Anthropic");
     expect(guideSteps(input({ settings: view({ envKeys: { ...noKeys, anthropic: true } }) }))).toEqual([]);
-  });
-
-  it("手里有别家的密钥：不催填新的，给「改用」；没有默认模型的那几家只能去设置", () => {
-    const step = guideSteps(input({ settings: view({ envKeys: { ...noKeys, deepseek: true } }) }))[0];
-    expect(step?.choose).toBeUndefined();
-    expect(step).toMatchObject({ switchTo: "deepseek" });
-    expect(step?.actions.map((a) => a.id)).toEqual(["switch-provider", "open-settings"]);
-    const openai = guideSteps(input({ settings: view({ keys: { ...noKeys, openai: true } }) }))[0];
-    expect(openai?.choose).toBeUndefined();
-    expect(openai?.actions.map((a) => a.id)).toEqual(["open-settings"]);
+    // 看的是主程用的那一家：填了别家的不算
+    expect(guideSteps(input({ settings: view({ keys: { ...noKeys, openai: true } }) }))).not.toEqual([]);
   });
 
   it("还没打开项目：说清后果，带一个选文件夹的按钮；嘉立创那一步说要等项目", () => {
@@ -114,10 +109,8 @@ describe("第一次使用的指引", () => {
       expect(eda({ state: "authorizing" }).length).toBe(3);
     });
 
-    it("授权卡开着：说卡在对话里等你；检查失败带原因；插件没带：重新安装", () => {
-      expect(edaStep(eda({ state: "authorizing" }, { settings: view() }))?.text).toContain(
-        "授权卡已经发到对话里",
-      );
+    it("授权卡开着：说在下面的对话里等你；检查失败带原因；插件没带：重新安装", () => {
+      expect(edaStep(eda({ state: "authorizing" }, { settings: view() }))?.text).toContain("下面的对话");
       const failed = edaStep(eda({ state: "failed", message: "Request timed out" }));
       expect(failed?.text).toContain("等了太久没有回应");
       expect(failed?.text).not.toContain("Request");
