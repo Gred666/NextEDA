@@ -1,6 +1,6 @@
 import { type KeyboardEvent, useState } from "react";
-import type { BoardEvidence, ChatBoard, CheckRun, PartFact } from "../../shared/agent-protocol";
-import type { Figure } from "../chat/chat-state";
+import type { BoardEvidence, ChatBoard, CheckRun, PartQuery } from "../../shared/agent-protocol";
+import type { ChatState, Figure } from "../chat/chat-state";
 import { Mark } from "../Mark";
 import { clock } from "../project/ProjectMenu";
 import type { ProjectActions } from "../project/useProjectActions";
@@ -27,12 +27,18 @@ export function Stage({
   figure,
   board,
   facts,
+  experience,
+  onLookup,
+  offline,
   hasProject,
   actions,
 }: {
   figure: Figure | null;
   board: ChatBoard | null;
-  facts: { checks: CheckRun[]; parts: Record<string, PartFact>; stale?: true } | null;
+  facts: ChatState["facts"];
+  experience: ChatState["experience"];
+  onLookup: (query: PartQuery) => void;
+  offline: boolean;
   hasProject: boolean;
   actions: ProjectActions;
 }) {
@@ -141,7 +147,15 @@ export function Stage({
             tabIndex={0}
           >
             {tab === "pcb" && <Blank title="还没有 PCB 图" />}
-            {tab === "bom" && <Bom figure={figure} parts={facts?.parts ?? {}} />}
+            {tab === "bom" && (
+              <Bom
+                figure={figure}
+                facts={facts}
+                experience={experience}
+                offline={offline}
+                onLookup={onLookup}
+              />
+            )}
             {tab === "chk" && <Checks evidence={evidence} runs={runs} />}
           </div>
         )}
