@@ -5,12 +5,16 @@ import test from 'node:test';
 
 const repo = new URL('../../../', import.meta.url);
 const read = path => fs.readFileSync(new URL(path, repo), 'utf8').replace(/\r\n/g, '\n');
-const pack = JSON.parse(read('plugins/pack-jlceda-behaviors/pitfalls/jlceda-actual-behaviors.json'));
+const pack = JSON.parse(read('packs-trial/pack-jlceda-behaviors/pitfalls/jlceda-actual-behaviors.json'));
 const DAY = 24 * 60 * 60 * 1000;
 
 test('it is marked as a trial until a with/without comparison says it helps', () => {
   assert.equal(pack.status, 'trial');
-  assert.match(JSON.parse(read('plugins/pack-jlceda-behaviors/nexteda-plugin.json')).name, /试用/);
+  // A trial pack is not in plugins/, so neither the host's default plugin directory nor the
+  // desktop package loads it into every session's catalog before it has shown it helps (#373).
+  assert.equal(fs.existsSync(new URL('plugins/pack-jlceda-behaviors', repo)), false);
+  assert.equal(fs.existsSync(new URL('plugins/nexteda.pack-jlceda-behaviors', repo)), false);
+  assert.match(JSON.parse(read('packs-trial/pack-jlceda-behaviors/nexteda-plugin.json')).name, /试用/);
 });
 
 test('each entry has its evidence in the repository, the versions it holds for and a review date', () => {
