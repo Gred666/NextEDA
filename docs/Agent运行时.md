@@ -224,6 +224,18 @@ pnpm -C packages/agent-runtime test
 - 没做：桌面端的自定义端点仍只有 OpenAI 兼容和 Anthropic 两种线路，在桌面端配 Ollama 还是走 OpenAI 兼容端点、没有 `num_ctx`；要加「Ollama 原生」选项是桌面端那一路的事。`think`（开关思考）不发，按模型自己的默认。vLLM、SGLang 不需要单独线路：保持前缀只追加即可吃满它们的前缀缓存（#237 已做）。
 - 没验证：没有真机 Ollama，只用假服务端；`prompt_eval_count` 是否含缓存命中没在真机上确认。
 
+**按厂商择优派子 Agent**（#238 第 5 项，2026-12-23）
+
+- 起因：同一家族的模型审自己的产物有系统性的偏爱（Panickssery、Bowman、Feng，NeurIPS 2024，`arXiv:2404.13076`），投产前的复核要能换一家；主程原来只能用子 Agent 档案里写死的模型，也不知道有哪些家族可用。
+- 家族：`models/vendors.ts` 的 `vendorFamily(provider, model)` 先看模型名（网关的 `vendor/` 前缀、再按名字认 claude、gemini、deepseek、qwen、kimi、minimax、glm、llama、mistral、grok、gpt/o 系），再看只出一家的内置 Provider。认不出的（`orcarouter/auto` 这类路由、网关上的自定义名字）不算第二家。`hasSameVendorWarning()` 改成比家族（经 OpenRouter 的 `deepseek/…` 和官方 `deepseek` 算同一家）。
+- 能挑的模型：`ModelRouter.availableTargets()` 只列路由器里配置了的路由（角色覆盖、备用、默认、长上下文，各一次），而且 Provider 有密钥或本机免密；`availableFamilies()` 每个家族取第一个。主程不能编出不存在的模型名。
+- `delegate_subagent` 新参数：`diversity`（`same` 照旧；`cross_vendor` 换一个和主程不同的家族，子 Agent 自己的路由已经是别家就用它；`panel` 并行跑两家不同家族、都不是主程那家，结果合在一起标明各是哪个模型，提示主程看分歧）和 `model`（点名一个已配置的模型，可带 `#effort`，没配置的或没密钥的拒绝并列出可选的）。没写 `diversity` 时用档案 frontmatter 的 `diversity`，都没写就是 `same`；内置 `reviewer` 没设，默认不换家族，换不换由主程按需要决定（换家族要多一份钱）。
+- 家族不够时照实降级，不报错：`cross_vendor` 只有一家时在主程自己的家族上跑干净上下文复核；`panel` 只有一个别家时第二路用主程那家；只有一家时只跑一路。这三种情况结果开头写明，并发 `same_vendor_warning` 事件（角色、档案、要的 `diversity`、已有的家族）。
+- 主程系统提示在子 Agent 目录后面加一行：主程自己的家族和模型，以及 `diversity` 能用的其它家族（或「没有别的家族」），配置不变就逐字节不变。工具说明和 `reviewer` 的描述写明三类该派的情况（可并行的独立只读查证、超过约 24 KB 的大块原文、投产或不可逆操作前的反例复核）和不该派的（一两步能做完的、前后依赖的修改）。
+- 测试：`tests/cross-vendor.test.ts` 17 项：家族识别（前缀、名字、只出一家的 Provider、认不出的）；可挑模型的顺序、去重、没密钥的排除；同家族判断按家族；`cross_vendor` 换家族、优先子 Agent 自己的别家路由、只有一家时照跑加说明加事件；`same` 不动；`panel` 两家并行（同时在跑 2 个）、结果分别标明、只有一个别家时补主程那家并警告、只有一家时一路；档案的 `diversity` 生效、调用里写的优先；`model` 点名带 effort、没配置或没密钥的拒绝并列出可选、没有路由器时拒绝、未知 `diversity` 拒绝；系统提示里的家族行（多家、一家、没有路由器）；frontmatter 读 `diversity`、拒绝未知值。变异对照 16 处都被抓到。
+- 没做：#238 的 L4（桌面看板「用第二家模型复核」入口和 Token 预估）、L2 的高危导出前复核提醒和大载荷提示、`artifactPaths`，另开 PR。没用真实的多家模型跑过，只用假传输层。
+- 审查时补（2026-12-23）：`panel` 同时跑两份同一个子 Agent，只给只读子 Agent，可写的报错、让主程改用 `cross_vendor`（两份可写的同时改同一批文件会互相覆盖）；会审里一路失败时另一路的结论照常交回，失败那路单列原因，两路都失败才整个报错（原先 `Promise.all` 一路失败就丢掉另一路的结论，另一路还在后台接着跑、接着花钱）；`cross_vendor` 优先子 Agent 自己的路由时先确认它的厂商有密钥，没有就按别家顺序挑。
+
 **长上下文路由保持不变**（[#312](https://github.com/Gred666/NextEDA/issues/312)，2026-12-22）
 
 - 问题：`routing.longContext` 每轮按当前历史字数决定走不走长上下文模型。历史刚过阈值时切过去，折叠把它拉回阈值以下，下一轮又切回原模型，两个模型的提示缓存都打不中。
