@@ -12,7 +12,8 @@ import {
   encodeGeminiRequest,
   encodeOpenAiRequest,
 } from "./codec.js";
-import { ProviderRegistry } from "./registry.js";
+import { completeOllamaChat, OLLAMA_DEFAULT_KEEP_ALIVE, OLLAMA_DEFAULT_NUM_CTX } from "./ollama.js";
+import { LOCAL_GATEWAY_PLACEHOLDER_KEY, ProviderRegistry } from "./registry.js";
 import type { AssistantMessage, ModelTurnInput, WireApi } from "./types.js";
 
 export interface ModelTransport {
@@ -333,6 +334,21 @@ export class OfficialSdkTransport implements ModelTransport {
           response as unknown as Record<string, unknown>,
           input.target.provider,
           compat,
+        );
+      }
+      case "ollama-chat": {
+        if (!baseUrl) throw new Error(`Provider "${input.target.provider}" has no base URL for Ollama.`);
+        // The window the agent folds to is the window Ollama gets, so nothing is cut off unseen.
+        const numCtx =
+          this.registry.contextWindow(input.target.provider, input.target.model) ?? OLLAMA_DEFAULT_NUM_CTX;
+        return completeOllamaChat(
+          input,
+          baseUrl,
+          apiKey === LOCAL_GATEWAY_PLACEHOLDER_KEY
+            ? headers
+            : { authorization: `Bearer ${apiKey}`, ...headers },
+          { numCtx, keepAlive: compat.ollamaKeepAlive ?? OLLAMA_DEFAULT_KEEP_ALIVE },
+          compat.replayReasoning ?? true,
         );
       }
       case "gemini-generate-content": {

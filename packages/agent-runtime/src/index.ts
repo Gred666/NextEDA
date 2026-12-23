@@ -74,6 +74,14 @@ export {
   parseModelListing,
   type WindowSource,
 } from "./models/discovery.js";
+export {
+  completeOllamaChat,
+  decodeOllamaChatResponse,
+  encodeOllamaChatRequest,
+  OLLAMA_DEFAULT_KEEP_ALIVE,
+  OLLAMA_DEFAULT_NUM_CTX,
+  type OllamaOptions,
+} from "./models/ollama.js";
 export { contextOverflow } from "./models/overflow.js";
 export { BUILTIN_PROVIDER_PRESETS, ProviderRegistry } from "./models/registry.js";
 export {
