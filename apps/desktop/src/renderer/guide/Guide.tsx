@@ -48,7 +48,8 @@ export function Guide({
                     <button
                       key={a.id}
                       type="button"
-                      className={n > 0 ? styles.link : a.primary ? styles.solid : styles.outlined}
+                      // 选厂商时「用别的模型」是旁路，不抢眼
+                      className={n > 0 || s.choose ? styles.link : a.primary ? styles.solid : styles.outlined}
                       onClick={() => onAction(a.id)}
                     >
                       {a.label}

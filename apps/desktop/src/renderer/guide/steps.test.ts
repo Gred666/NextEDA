@@ -114,8 +114,10 @@ describe("第一次使用的指引", () => {
       expect(eda({ state: "authorizing" }).length).toBe(3);
     });
 
-    it("授权卡开着：说在下面的对话里等你；检查失败带原因；插件没带：重新安装", () => {
-      expect(edaStep(eda({ state: "authorizing" }, { settings: view() }))?.text).toContain("下面的对话");
+    it("授权卡开着：说卡在对话里等你；检查失败带原因；插件没带：重新安装", () => {
+      expect(edaStep(eda({ state: "authorizing" }, { settings: view() }))?.text).toContain(
+        "授权卡已经发到对话里",
+      );
       const failed = edaStep(eda({ state: "failed", message: "Request timed out" }));
       expect(failed?.text).toContain("等了太久没有回应");
       expect(failed?.text).not.toContain("Request");

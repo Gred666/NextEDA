@@ -32,11 +32,24 @@
   flex: none;
 }
 
+/* 底下还有内容（技术细节）时记号对着第一行，不吊在中间 */
+.step:has(details) {
+  align-items: flex-start;
+}
+
+.step:has(details) > :first-child {
+  margin-top: 3px;
+}
+
 .body {
   flex: 1 1 200px;
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+.body > p {
+  margin: 0;
 }
 
 .stepTitle {

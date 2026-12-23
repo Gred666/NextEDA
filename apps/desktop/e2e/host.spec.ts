@@ -1240,7 +1240,7 @@ test("嘉立创专业版：要授权 → 授权卡 → 没装 / 版本不认识 
   await expect(guide(page)).toContainText("嘉立创插件还没有经你授权");
   await shot(page, "guide-eda-authorize");
   await guide(page).getByRole("button", { name: "授权嘉立创插件" }).click();
-  await expect(guide(page)).toContainText("授权卡已经发到下面的对话里");
+  await expect(guide(page)).toContainText("授权卡已经发到对话里");
   const card = asks(page).first();
   await expect(card).toBeVisible();
   await card.getByRole("button", { name: /^同意/ }).click();

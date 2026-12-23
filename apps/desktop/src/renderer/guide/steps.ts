@@ -175,7 +175,7 @@ function edaStep(input: GuideInput): GuideStep {
       return {
         ...base,
         mark: "none",
-        text: "授权卡已经发到下面的对话里，等你回答。",
+        text: "授权卡已经发到对话里，等你回答。",
         actions: [],
         done: false,
       };
