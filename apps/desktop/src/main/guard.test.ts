@@ -82,6 +82,20 @@ describe("端口消息", () => {
   });
 
   it("检查嘉立创和授权插件：插件 id 只认清单里的写法，多带的字段不透传", () => {
+    expect(parseClientMessage({ type: "experience/query", lcsc: "C25804", model: "0603WAF", x: 1 })).toEqual({
+      type: "experience/query",
+      lcsc: "C25804",
+      model: "0603WAF",
+    });
+    // 料号格式不对、型号太长或空白的丢掉；两个都没有就整条不认
+    expect(
+      parseClientMessage({ type: "experience/query", lcsc: "25804", model: "x".repeat(101) }),
+    ).toBeUndefined();
+    expect(parseClientMessage({ type: "experience/query", model: "  " })).toBeUndefined();
+    expect(parseClientMessage({ type: "experience/query", lcsc: 1, model: "m" })).toEqual({
+      type: "experience/query",
+      model: "m",
+    });
     expect(parseClientMessage({ type: "eda/recheck", extra: 1 })).toEqual({ type: "eda/recheck" });
     expect(parseClientMessage({ type: "plugin/authorize", pluginId: "nexteda.eda-jlceda", x: 1 })).toEqual({
       type: "plugin/authorize",

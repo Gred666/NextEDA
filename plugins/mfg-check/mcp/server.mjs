@@ -16,8 +16,9 @@ console.log = toStderr;
 console.info = toStderr;
 console.debug = toStderr;
 
-const { inspectPack, crossCheck } = await import('../lib/crosscheck.mjs');
+const { inspectPack, crossCheck, measurePadCopper } = await import('../lib/crosscheck.mjs');
 const { writeReportsToRunDir } = await import('../lib/report.mjs');
+const { CopperUnsupported } = await import('../lib/copper.mjs');
 
 export const TOOLS = [
   {
@@ -43,7 +44,8 @@ export const TOOLS = [
     name: 'mfg_cross_check',
     title: 'Cross-check manufacturing files against native board snapshot',
     description:
-      'Cross-check Gerber/Excellon/BOM/CPL manufacturing exports against a native board snapshot (MFG-001 through MFG-025). ' +
+      'Cross-check Gerber/Excellon/BOM/CPL manufacturing exports against a native board snapshot (MFG-001 through MFG-028). ' +
+      'The nets are also rebuilt from the Gerber copper and the drill hits alone, so a short, an open net or too small a gap in the files themselves is reported. ' +
       'Reports missing optional inputs honestly in skippedChecks with evidenceSource="unverified" (never passes silently). ' +
       'Writes diff.json, report.md, and offline zero-external-link report.html into the host run directory.',
     inputSchema: {
@@ -74,6 +76,31 @@ export const TOOLS = [
           ],
         },
         tolerances: { type: 'object', description: 'Optional numeric tolerances override.' },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'mfg_pad_copper',
+    title: 'Measure the copper around a pad in the Gerber files',
+    description:
+      'Measure how much copper a pad really has in the exported Gerber files: the copper joined to it on its own layer without passing a via, and the copper of the other layers beside it, within a radius. ' +
+      'Use it for the heat-spreading area of a regulator tab or a power part, then read the thermal resistance for that area in the datasheet. It measures area only: narrow necks and thermal-relief spokes count as joined, and it says nothing about temperature.',
+    inputSchema: {
+      type: 'object',
+      required: ['boardSnapshot', 'pad'],
+      properties: {
+        gerberZip: { type: 'string', description: 'Absolute path to Gerber/Excellon ZIP archive.' },
+        gerberDir: { type: 'string', description: 'Absolute path to unpacked Gerber/Excellon directory.' },
+        boardSnapshot: {
+          oneOf: [
+            { type: 'string', description: 'Absolute path to a board snapshot JSON file.' },
+            { type: 'object', description: 'Inline board snapshot JSON object.' },
+          ],
+        },
+        pad: { type: 'string', description: 'Designator and pad number, for example U2.4.' },
+        withinMm: { type: 'number', exclusiveMinimum: 0, maximum: 500, description: 'Radius around the pad centre in mm; default 15.' },
       },
       additionalProperties: false,
     },
@@ -240,10 +267,33 @@ function handleCrossCheck(args, meta) {
     topFindings: result.findings.filter(f => f.severity === 'P0' || f.severity === 'P1').slice(0, TOP_FINDINGS),
     skippedChecks: result.skippedChecks,
     packSummary: result.packSummary,
+    copper: result.copper,
     files,
     pathsRelativeToRunDir: true,
     notice: result.notice,
   };
+}
+
+function handlePadCopper(args, meta) {
+  assertKnownArgs(TOOLS[2], args);
+  const gerberZip = requireReadablePath(args.gerberZip, 'gerberZip', 'file');
+  const gerberDir = requireReadablePath(args.gerberDir, 'gerberDir', 'dir');
+  if (!gerberZip && !gerberDir) throw new ToolError('either gerberZip or gerberDir is required');
+  if (gerberZip && gerberDir) throw new ToolError('specify only one of gerberZip or gerberDir');
+  const snapshot = loadJsonArg(args.boardSnapshot, 'boardSnapshot', true);
+  if (typeof args.pad !== 'string' || !args.pad) throw new ToolError('pad must be a designator and pad number, for example U2.4');
+  const withinMm = args.withinMm ?? 15;
+  if (typeof withinMm !== 'number' || !(withinMm > 0 && withinMm <= 500)) throw new ToolError('withinMm must be a number above 0 and at most 500');
+  const runDir = runDirOf(meta);
+  let out;
+  try {
+    out = measurePadCopper({ pack: inspectPack({ gerberZip, gerberDir }), snapshot, pad: args.pad, withinMm });
+  } catch (err) {
+    if (err instanceof CopperUnsupported) throw new ToolError(`the copper could not be measured: ${err.message}`);
+    throw err;
+  }
+  fs.writeFileSync(path.join(runDir, 'pad-copper.json'), `${JSON.stringify(out, null, 2)}\n`, 'utf8');
+  return { ...out, files: ['pad-copper.json'], pathsRelativeToRunDir: true };
 }
 
 const send = msg => process.stdout.write(`${JSON.stringify(msg)}\n`);
@@ -271,6 +321,7 @@ async function handle(msg) {
         let out;
         if (name === 'mfg_inspect_pack') out = handleInspect(args ?? {}, meta);
         else if (name === 'mfg_cross_check') out = handleCrossCheck(args ?? {}, meta);
+        else if (name === 'mfg_pad_copper') out = handlePadCopper(args ?? {}, meta);
         else return fail(-32602, `unknown tool ${JSON.stringify(name)}`);
         return reply({ content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out });
       } catch (err) {

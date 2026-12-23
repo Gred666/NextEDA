@@ -195,3 +195,12 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 ## `getNetlistFile("board","JLCEDA")` 要先打开原理图页（2026-12-23）
 
 #365：当前页是 PCB 时它返回 `undefined`，不报错。先 `openDocument` 原理图页并等它就绪再调。
+
+## 焊盘的「直连」设了会丢，要整块铜就建填充区（2026-12-23）
+
+#234，`4.1.128.eafc08c8`：稳压器的焊片要整块接到铺铜上散热，铺铜默认走十字连接。
+
+- 对已摆好的器件，焊盘的 `setState_HeatWelding({connectionMethod:"Direct-connected"})` 加 `done()` 当场有效，重新铺铜后十字缝也没了；但工程文件里没有写进去，关窗重开再铺一次又变回十字连接。`PCB_PrimitivePad.modify` 一样。
+- 设计规则里也有铺铜连接方式（`Copper Zone`），能按网络类指定，没有试：+3V3 改成直连，C2、C3 这些小焊盘也会跟着变，两端散热差太多，不好焊。
+- 建一块同网络的填充区（`PCB_PrimitiveFill.create`，直线轮廓）盖住焊盘，保存重开还在，导出的 Gerber 里是整块铜。填充区不会自动避让别的网络，轮廓要自己留够间距。
+- 拿几段粗走线叠出来也能散热，但网络类规则的最大线宽会报「Track Error」（`PWR` 是 2.54 mm），圆头还会露在外面。

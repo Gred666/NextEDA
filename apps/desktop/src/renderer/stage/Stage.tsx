@@ -1,6 +1,6 @@
 import { type KeyboardEvent, useState } from "react";
-import type { BoardEvidence, ChatBoard, CheckRun, PartFact } from "../../shared/agent-protocol";
-import type { Figure } from "../chat/chat-state";
+import type { BoardEvidence, ChatBoard, CheckRun, PartQuery } from "../../shared/agent-protocol";
+import type { ChatState, Figure } from "../chat/chat-state";
 import { Mark } from "../Mark";
 import { clock } from "../project/ProjectMenu";
 import type { ProjectActions } from "../project/useProjectActions";
@@ -27,12 +27,18 @@ export function Stage({
   figure,
   board,
   facts,
+  experience,
+  onLookup,
+  offline,
   hasProject,
   actions,
 }: {
   figure: Figure | null;
   board: ChatBoard | null;
-  facts: { checks: CheckRun[]; parts: Record<string, PartFact> } | null;
+  facts: ChatState["facts"];
+  experience: ChatState["experience"];
+  onLookup: (query: PartQuery) => void;
+  offline: boolean;
   hasProject: boolean;
   actions: ProjectActions;
 }) {
@@ -112,6 +118,12 @@ export function Stage({
             </button>
           </div>
         )}
+        {(figure?.outdated || board?.stale || facts?.stale) && (
+          <p className={styles.outdated} role="status">
+            <Mark kind="none" />
+            助手退出过，这里是退出前的内容，可能不是最新。
+          </p>
+        )}
       </div>
       <div className={`${styles.body} ${beside ? styles.withList : ""}`}>
         {/* 图一直留着（只是看不见）：翻页不用重新放，第一次放进页面的那一帧也不落在翻页上 */}
@@ -135,7 +147,15 @@ export function Stage({
             tabIndex={0}
           >
             {tab === "pcb" && <Blank title="还没有 PCB 图" />}
-            {tab === "bom" && <Bom figure={figure} parts={facts?.parts ?? {}} />}
+            {tab === "bom" && (
+              <Bom
+                figure={figure}
+                facts={facts}
+                experience={experience}
+                offline={offline}
+                onLookup={onLookup}
+              />
+            )}
             {tab === "chk" && <Checks evidence={evidence} runs={runs} />}
           </div>
         )}
@@ -215,7 +235,8 @@ function Schematic({
         <Blank title="这张图显示不了" />
       )}
       <figcaption>
-        {name}：{FIGURE_NOTE[figure.state]}
+        {name}：
+        {figure.interrupted ? "助手退出前在问的改动，写没写进去以工程里的为准。" : FIGURE_NOTE[figure.state]}
       </figcaption>
     </figure>
   );

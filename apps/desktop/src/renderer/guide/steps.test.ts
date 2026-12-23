@@ -63,10 +63,11 @@ describe("第一次使用的指引", () => {
     expect(guideSteps(input({ settings: view({ keys: { ...noKeys, openai: true } }) }))).not.toEqual([]);
   });
 
-  it("还没打开项目：说明指向「打开项目文件夹」（不另放同名按钮）；嘉立创那一步说要等项目", () => {
+  it("还没打开项目：说清后果，带一个选文件夹的按钮；嘉立创那一步说要等项目", () => {
     const steps = guideSteps(input({ project: { dir: null, trusted: false }, eda: null }));
-    expect(steps[1]).toMatchObject({ id: "project", done: false, actions: [] });
-    expect(steps[1]?.text).toContain("「打开项目文件夹」");
+    expect(steps[1]).toMatchObject({ id: "project", done: false });
+    expect(steps[1]?.actions.map((a) => a.id)).toEqual(["open-project"]);
+    expect(steps[1]?.text).toContain("读不到你的工程文件");
     expect(edaStep(steps)?.text).toContain("打开项目后");
     expect(edaStep(steps)?.actions).toEqual([]);
   });
@@ -125,7 +126,8 @@ describe("第一次使用的指引", () => {
       expect(edaStep(eda({ state: "idle" }, { host: { state: "starting" } }))?.text ?? "").not.toContain(
         "没有找到",
       );
-      expect(edaStep(eda({ state: "idle" }, { host: { state: "stopped" } }))?.text).toContain("助手已退出");
+      // 崩溃卡已经说了并给了重启按钮，指引整个不出现
+      expect(eda({ state: "idle" }, { host: { state: "stopped" } })).toEqual([]);
       expect(edaStep(eda({ state: "idle" }, { host: { state: "none" } }))?.text).toContain(
         "没有找到读取工程的程序",
       );
