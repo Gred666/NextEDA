@@ -98,6 +98,8 @@ export function renderHtmlReport(result) {
   const outlineDesc = result.packSummary.outlineBoundsMm
     ? `${result.packSummary.outlineBoundsMm.widthMm} × ${result.packSummary.outlineBoundsMm.heightMm} mm (${result.packSummary.outlineClosed ? 'closed' : 'OPEN'})`
     : 'missing';
+  const closest = result.copper?.closestGaps[0];
+  const closestDesc = !result.copper ? 'not checked' : closest ? `at most ${closest.gapMm} mm` : `> ${2 * result.copper.minGapMm} mm`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -162,6 +164,7 @@ export function renderHtmlReport(result) {
     <div class="card"><div class="label">Copper Layers</div><div class="val">${result.packSummary.copperLayerCount}</div></div>
     <div class="card"><div class="label">Board Outline</div><div class="val">${escapeHtml(outlineDesc)}</div></div>
     <div class="card"><div class="label">Drills (Holes / Slots)</div><div class="val">${result.packSummary.totalDrillHoles} / ${result.packSummary.totalDrillSlots}</div></div>
+    <div class="card"><div class="label">Closest Different Nets</div><div class="val">${escapeHtml(closestDesc)}</div></div>
   </div>
   <h2>Findings</h2>
   <table>

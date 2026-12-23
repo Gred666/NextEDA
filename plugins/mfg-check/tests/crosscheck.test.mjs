@@ -400,6 +400,7 @@ test('Report writer emits diff.json, report.md, and zero-external-link report.ht
     assert.doesNotMatch(html, /https?:\/\//i, 'report.html must contain zero external URLs');
     assert.match(html, /Provenance Notice/);
     assert.match(html, /MFG-018/);
+    assert.match(html, /Closest Different Nets<\/div><div class="val">(at most [\d.]+ mm|&gt; 0\.2 mm)</);
     assert.match(html, /prefers-color-scheme:\s*dark/, 'report.html must provide dark mode styles');
     const md = fs.readFileSync(path.join(runDir, 'report.md'), 'utf8');
     assert.match(md, /Suggestion|Adjust CPL rotation/i, 'report.md must include actionable suggestions');

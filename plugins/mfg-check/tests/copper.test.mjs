@@ -148,10 +148,10 @@ test('the gap between nets is measured and floating copper listed', () => {
     // Never below the real gap, and less than two cells above it.
     assert.ok(found.gapMm >= gap - 1e-3 && found.gapMm < gap + 0.041, `${found.gapMm} for ${gap}`);
   }
-  // The closest place counts, not the first one met.
-  const wedge = gerber(`D10*${line([2, 2], [8, 2])}${line([2, 2.38], [8, 2.3])}`, { apertures: '%ADD10C,0.2*%' });
-  const closest = check(pack(wedge), [pad('R1.1', 'A', 2, 2), pad('R2.1', 'B', 8, 2.3)]).gaps[0];
-  assert.ok(closest.gapMm < 0.121 && closest.xMm > 7.5, JSON.stringify(closest));
+  // The closest place counts, not the first one met: corners 0.08 mm apart each way (0.11 mm), sides 0.10 mm.
+  const corner = gerber(`D11*${at(2, 2, 3)}${at(2, 6, 3)}${at(3.08, 3.08, 3)}${at(3.1, 6, 3)}D10*${line([1.7, 2], [1.7, 6])}${line([3.4, 3.08], [3.4, 6])}`, { apertures: '%ADD10C,0.2*%\n%ADD11R,1X1*%' });
+  const closest = check(pack(corner), [pad('R1.1', 'A', 2, 2), pad('R2.1', 'B', 3.1, 6)]).gaps[0];
+  assert.ok(closest.gapMm < 0.121 && closest.yMm > 5, JSON.stringify(closest));
   const wide = check(pack(two(0.5)), pads(0.5));
   assert.deepEqual(wide.gaps, []);
   assert.deepEqual(wide.floating.map(f => [f.layer, f.areaMm2]), [['Gerber_TopLayer.GTL', 0.03]]);
