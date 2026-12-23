@@ -97,7 +97,7 @@ describe("ModelRouter.availableTargets", () => {
 });
 
 /** Lead asks once for `args`, every subagent answers with its model, then the lead closes. */
-function scripted(args: Record<string, unknown>) {
+function scripted(args: Record<string, unknown>, failModels: readonly string[] = []) {
   const seen: ModelTurnInput[] = [];
   let leadCalls = 0;
   let inFlight = 0;
@@ -111,6 +111,7 @@ function scripted(args: Record<string, unknown>) {
         maxInFlight = Math.max(maxInFlight, inFlight);
         await new Promise((r) => setTimeout(r, 30));
         inFlight--;
+        if (failModels.includes(input.target.model)) throw new Error(`${input.target.model} is down`);
         return {
           role: "assistant",
           origin: input.target.provider,
@@ -146,11 +147,11 @@ afterEach(() => {
 async function delegate(
   routing: RoutingConfig,
   args: Record<string, unknown>,
-  options: { profiles?: AgentProfileRegistry; noRouter?: boolean } = {},
+  options: { profiles?: AgentProfileRegistry; noRouter?: boolean; failModels?: string[] } = {},
 ) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-xvendor-"));
   dirs.push(dir);
-  const s = scripted(args);
+  const s = scripted(args, options.failModels);
   const events: AgentEvent[] = [];
   const lead = new LeadEngineerAgent({
     projectRoot: dir,
@@ -273,6 +274,56 @@ describe("delegate_subagent diversity", () => {
     expect(subs).toHaveLength(1);
     expect(text).toMatch(/so the panel ran as a single clean-context review/);
     expect(text).not.toContain("Panel of");
+  });
+
+  it("cross_vendor passes over the reviewer's own route when its provider has no key", async () => {
+    const { subs } = await delegate(
+      {
+        default: lead,
+        // kimi has no key in this environment, so the reviewer's own route could not run.
+        overrides: { reviewer: { provider: "kimi", model: "kimi-k3" } },
+        fallbacks: [{ provider: "qwen", model: "qwen4-max" }],
+      },
+      { diversity: "cross_vendor" },
+    );
+    expect(subs.map((s) => s.target.model)).toEqual(["qwen4-max"]);
+  });
+
+  it("panel keeps one reviewer's findings when the other fails, and fails only when both do", async () => {
+    const routing: RoutingConfig = {
+      default: lead,
+      fallbacks: [
+        { provider: "qwen", model: "qwen4-max" },
+        { provider: "openrouter", model: "anthropic/claude-sonnet-5.5" },
+      ],
+    };
+    const one = await delegate(routing, { diversity: "panel" }, { failModels: ["qwen4-max"] });
+    expect(one.result?.is_error).toBe(false);
+    expect(one.text).toContain(
+      "--- Reviewer 1 (qwen/qwen4-max) ---\nThis reviewer failed and gave no findings: qwen4-max is down",
+    );
+    expect(one.text).toContain("finding from anthropic/claude-sonnet-5.5");
+    const both = await delegate(
+      routing,
+      { diversity: "panel" },
+      { failModels: ["qwen4-max", "anthropic/claude-sonnet-5.5"] },
+    );
+    expect(both.result?.is_error).toBe(true);
+  });
+
+  it("panel is refused for a read-write subagent, which must not run twice at once", async () => {
+    const profiles = new AgentProfileRegistry();
+    const builtin = profiles.get("reviewer");
+    if (!builtin) throw new Error("expected the builtin reviewer");
+    profiles.register({ ...builtin, readOnly: false });
+    const { subs, result, text } = await delegate(
+      { default: lead, fallbacks: [{ provider: "qwen", model: "qwen4-max" }] },
+      { diversity: "panel" },
+      { profiles },
+    );
+    expect(subs).toEqual([]);
+    expect(result?.is_error).toBe(true);
+    expect(text).toContain("only for read-only subagents");
   });
 
   it("a profile's own diversity applies when the call names none, and the call's wins", async () => {

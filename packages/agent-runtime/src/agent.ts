@@ -785,17 +785,32 @@ export class LeadEngineerAgent {
         families: plan.warning.families,
       });
     }
-    const runs = await Promise.all(
+    // A panel member that fails must neither hide the other's findings nor keep running unseen after the
+    // tool result is back, so every run is awaited and a failure is reported in its own section.
+    const settled = await Promise.allSettled(
       plan.models.map((model) =>
         this.runDelegate(model === undefined ? profile : { ...profile, model }, brief, rawArtifacts, signal),
       ),
     );
+    const failed = settled.find((r): r is PromiseRejectedResult => r.status === "rejected");
+    if (
+      failed &&
+      (settled.length === 1 || settled.every((r) => r.status === "rejected") || signal?.aborted)
+    ) {
+      throw failed.reason;
+    }
     const parts =
-      runs.length === 1
-        ? [extractText(runs[0] as AssistantMessage)]
+      settled.length === 1
+        ? [extractText((settled[0] as PromiseFulfilledResult<AssistantMessage>).value)]
         : [
-            `Panel of ${runs.length} independent reviewers on different model families. Compare their findings: where they disagree is where to look hardest.`,
-            ...runs.map((r, i) => `--- Reviewer ${i + 1} (${plan.models[i]}) ---\n${extractText(r)}`),
+            `Panel of ${settled.length} independent reviewers on different model families. Compare their findings: where they disagree is where to look hardest.`,
+            ...settled.map((r, i) => {
+              const body =
+                r.status === "fulfilled"
+                  ? extractText(r.value)
+                  : `This reviewer failed and gave no findings: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`;
+              return `--- Reviewer ${i + 1} (${plan.models[i]}) ---\n${body}`;
+            }),
           ];
     if (plan.warning) parts.unshift(plan.warning.note);
 
@@ -849,6 +864,11 @@ export class LeadEngineerAgent {
       return { models: [spec({ ...hit, ...(byName?.effort ? { effort: byName.effort } : {}) })] };
     }
     if (diversity === "same") return { models: [undefined] };
+    if (diversity === "panel" && !profile.readOnly) {
+      return {
+        error: `A panel runs two copies of "${profile.name}" at once, so it is only for read-only subagents; use cross_vendor for this one.`,
+      };
+    }
 
     const lead = this.router.resolveRoleTarget(this.profile.name, 0, this.profile.model);
     const leadFamily = vendorFamily(lead.provider, lead.model);
@@ -857,8 +877,9 @@ export class LeadEngineerAgent {
     // The profile's own model comes first when it already is another family: it was chosen for this role.
     const own = this.router.resolveRoleTarget(profile.name, 0, profile.model);
     const ownFamily = vendorFamily(own.provider, own.model);
+    const ownUsable = available.some((t) => t.provider === own.provider && t.model === own.model);
     const ordered =
-      ownFamily && ownFamily !== leadFamily
+      ownFamily && ownFamily !== leadFamily && ownUsable
         ? [{ family: ownFamily, target: own }, ...others.filter((f) => f.family !== ownFamily)]
         : others;
     const names = families.map((f) => f.family);
