@@ -14,7 +14,7 @@
   cursor: grabbing;
 }
 
-/* 图纸底下的点阵；看某个器件时让开 */
+/* 图纸底下的点阵。盖上变淡层时整面撤掉：那一层只盖得到图纸范围，留着就是外面有点、里面没有 */
 .canvas::before {
   content: "";
   position: absolute;
@@ -24,7 +24,7 @@
   transition: opacity var(--motion-effects);
 }
 
-.canvas[data-focus]::before {
+.canvas[data-veiled]::before {
   opacity: 0;
 }
 
@@ -129,15 +129,28 @@
   fill: var(--color-surface);
 }
 
+/* 图框和标题栏不画；「看整张图」时才画 */
+.canvas:not([data-framed]) .world [c_partid="sheet"] {
+  display: none;
+}
+
 .veil {
-  fill: var(--color-surface);
+  /* 暗色下线条本来就暗，盖得浅一些，没改的器件还认得出 */
+  fill: light-dark(
+    color-mix(in srgb, var(--color-surface) 78%, transparent),
+    color-mix(in srgb, var(--color-surface) 58%, transparent)
+  );
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--motion-spatial);
 }
 
 .veil.on {
-  opacity: 0.78;
+  opacity: 1;
+}
+
+.lit {
+  pointer-events: none;
 }
 
 .spot {
@@ -185,6 +198,20 @@
 .zoom button:hover {
   background: var(--color-surface-container-high);
   color: var(--color-on-surface);
+}
+
+.preparing {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  margin: 0;
+  transform: translate(-50%, -50%);
+  padding: 6px 14px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container-lowest);
+  box-shadow: var(--lift);
+  white-space: nowrap;
+  color: var(--color-on-surface-variant);
 }
 
 .note,

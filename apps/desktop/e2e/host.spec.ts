@@ -709,9 +709,30 @@ test("图纸画布：对准器件区、位号和器件互相指、滚轮拖动�
       (frame?.x ?? 0) + (frame?.width ?? 0) + 1,
     );
   }
-  // 等决定时：改后图上新增的三个原样，其余盖住
-  const veil = shown(sheet, "[data-overlay] > path");
-  await expect(veil).toHaveAttribute("d", /z(M[^z]+z){1,3}$/);
+  // 等决定时：改后图上新增的三个原样（连着的导线、网络名一起），其余盖住，画布底下的点阵整面撤掉
+  await expect(shown(sheet, "[data-veil]")).toHaveClass(/on/);
+  const lit = shown(sheet, "[data-lit]");
+  await expect(lit.locator('g[c_partid="part"]')).toHaveCount(3);
+  for (const net of ["I2C_SDA", "I2C_SCL"]) await expect(lit).toContainText(net);
+  await expect(lit).not.toContainText("USB_DP");
+  expect(await lit.locator('polyline[c_partid="wire"]').count()).toBeGreaterThan(0);
+  const dots = () =>
+    sheet.getByRole("group", { name: /原理图（改后）/ }).evaluate((el) => {
+      const g = globalThis as unknown as {
+        getComputedStyle(e: unknown, pseudo: string): { opacity: string };
+      };
+      return g.getComputedStyle(el.parentElement, "::before").opacity;
+    });
+  await expect.poll(dots).toBe("0");
+  // 图框和标题栏不画；缩放按钮不压在器件上
+  await expect(shown(sheet, '[c_partid="sheet"]')).toBeHidden();
+  const zoomBar = await sheet.getByRole("button", { name: "看整张图" }).boundingBox();
+  const spots = await shown(sheet, "[data-ref]").evaluateAll((els) =>
+    els.map(
+      (el) => el.getBoundingClientRect().toJSON() as { x: number; y: number; width: number; height: number },
+    ),
+  );
+  for (const spot of spots) expect(spot.y + spot.height).toBeLessThanOrEqual(zoomBar?.y ?? 0);
   await shot(page, "canvas-pending-diff");
 
   // 对话里只有图里真有的位号能点；ESP32-C3 里的 C3 不算
@@ -780,6 +801,7 @@ test("图纸画布：对准器件区、位号和器件互相指、滚轮拖动�
   await canvas.press("0");
   await sheet.getByRole("button", { name: "看整张图" }).click();
   expect((await settled(sheet)).s).toBeCloseTo(1, 2);
+  await expect(shown(sheet, '[c_partid="sheet"]')).toBeVisible();
   await shot(page, "canvas-whole");
   await sheet.getByRole("button", { name: "回到器件区" }).click();
 

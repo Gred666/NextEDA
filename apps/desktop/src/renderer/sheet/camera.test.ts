@@ -6,7 +6,6 @@ import {
   MAX_SCALE,
   MIN_SCALE,
   type Motion,
-  mergeOverlapping,
   springStep,
   toView,
   union,
@@ -79,20 +78,5 @@ describe("画布镜头", () => {
 
   it("松手后顺着速度滑", () => {
     expect(fling({ x: 10, y: 10, s: 1 }, 1000, -500)).toEqual({ x: 170, y: -70, s: 1 });
-  });
-});
-
-describe("重叠的框", () => {
-  it("并成互不相交的几个，连锁重叠也并到底", () => {
-    const merged = mergeOverlapping([
-      { x: 0, y: 0, width: 2, height: 2 },
-      { x: 5, y: 0, width: 2, height: 2 },
-      { x: 1, y: 1, width: 5, height: 2 },
-      { x: 20, y: 0, width: 1, height: 1 },
-    ]);
-    expect(merged).toEqual([
-      { x: 0, y: 0, width: 7, height: 3 },
-      { x: 20, y: 0, width: 1, height: 1 },
-    ]);
   });
 });
