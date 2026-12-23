@@ -2291,3 +2291,82 @@ fn mcp_stdio_runs_plugins_installed_from_folder_zip_and_git() -> Result<()> {
     }
     client.shutdown()
 }
+
+/// Nothing is fetched without a person, and nothing at all from a private address. `.invalid`
+/// never resolves, so an approved call gets as far as the network and no further.
+#[test]
+fn mcp_stdio_datasheet_download_asks_first_and_import_takes_a_project_file() -> Result<()> {
+    let dir = tempdir()?;
+    let data = tempdir()?;
+    fs::write(dir.path().join("mine.pdf"), b"%PDF-1.7\n%%EOF\n")?;
+    fs::write(dir.path().join("page.pdf"), b"<html></html>")?;
+    let envs = [(
+        "NEXTEDA_DATA_DIR",
+        data.path().to_str().context("data dir")?,
+    )];
+    let spawn =
+        || McpClient::spawn_with_env(dir.path(), &repo_plugins_dir(), false, None, &[], &envs);
+    let wanted = json!({ "url": "https://datasheets.invalid/a.pdf", "purpose": "LDO 限流" });
+
+    let mut deaf = spawn()?;
+    deaf.initialize_with(LEGACY_PROTOCOL, json!({}))?;
+    let refused = deaf.call_tool("datasheet_fetch", wanted.clone())?;
+    assert!(error_text(&refused).contains("elicitation"), "{refused}");
+    deaf.shutdown()?;
+
+    let mut client = spawn()?;
+    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    client.elicit = Some(Box::new(|_| {
+        ElicitReply::Answer(json!({ "action": "decline" }))
+    }));
+    let declined = client.call_tool("datasheet_fetch", wanted.clone())?;
+    assert_eq!(declined["isError"], true, "{declined}");
+    let asked = client.server_requests[0].to_string();
+    assert!(
+        asked.contains("https://datasheets.invalid/a.pdf"),
+        "{asked}"
+    );
+    assert!(asked.contains("LDO 限流"), "{asked}");
+
+    for url in [
+        "http://datasheets.invalid/a.pdf",
+        "https://192.168.0.1/a.pdf",
+    ] {
+        let out = client.call_tool("datasheet_fetch", json!({ "url": url, "purpose": "p" }))?;
+        assert_eq!(out["isError"], true, "{url}: {out}");
+    }
+    assert_eq!(
+        client.server_requests.len(),
+        1,
+        "a refused address is never asked about"
+    );
+
+    client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    let failed = client.call_tool("datasheet_fetch", wanted)?;
+    assert!(error_text(&failed).contains("下载失败"), "{failed}");
+    let log = client.call_tool("workspace_audit_log", json!({}))?;
+    assert!(log.to_string().contains("fetch_datasheet"), "{log}");
+
+    let imported = client.call_tool("datasheet_import", json!({ "path": "mine.pdf" }))?;
+    let sheet = &imported["structuredContent"];
+    let sha = sheet["sha256"].as_str().context("sha256")?;
+    assert!(
+        data.path()
+            .join("datasheets")
+            .join(format!("{sha}.pdf"))
+            .is_file()
+    );
+    for path in ["page.pdf", "../mine.pdf", ".nexteda/audit.jsonl"] {
+        let out = client.call_tool("datasheet_import", json!({ "path": path }))?;
+        assert_eq!(out["isError"], true, "{path}: {out}");
+    }
+    // Already cached: answered without a question or a connection.
+    let asked_before = client.server_requests.len();
+    let cached = client.call_tool(
+        "datasheet_fetch",
+        json!({ "url": "https://datasheets.invalid/a.pdf", "purpose": "p", "sha256": sha }),
+    )?;
+    assert_eq!(cached["structuredContent"]["cached"], true, "{cached}");
+    assert_eq!(client.server_requests.len(), asked_before);
+    client.shutdown()
+}

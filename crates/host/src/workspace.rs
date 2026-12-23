@@ -1908,6 +1908,25 @@ pub fn list_visible_files(
     Ok(FileListResult { files, truncated })
 }
 
+/// The full path of a regular file the project shows, for a caller that reads it as bytes.
+pub(crate) fn visible_file(root: &Path, rel: &str) -> Result<PathBuf> {
+    let norm = normalize_rel_path(rel)?;
+    ensure!(
+        !is_reserved_top_level(&norm),
+        "refusing to read reserved directory path {norm:?}"
+    );
+    validate_no_symlink_components(root, &norm)?;
+    let full = root.join(&norm);
+    let meta =
+        fs::symlink_metadata(&full).with_context(|| format!("project file not found: {norm}"))?;
+    ensure!(
+        !is_link_or_reparse(&meta),
+        "symlink or reparse point rejected at {norm:?}"
+    );
+    ensure!(meta.is_file(), "path is not a regular file: {norm}");
+    Ok(full)
+}
+
 /// Path-safe, symlink-rejecting UTF-8 read of any visible project file with hard byte cap.
 pub fn read_visible_file(root: &Path, rel: &str, max_bytes: usize) -> Result<FileReadResult> {
     let cap = max_bytes.clamp(1, MAX_READ_BYTES);

@@ -2,6 +2,69 @@
   "server": "nexteda-host",
   "tools": [
     {
+      "name": "datasheet_fetch",
+      "description": "Download a part's datasheet PDF into the local cache, after the user confirms the address. Public https only. Answers from the cache without asking when the file (by sha256, or by the same url) is already there. Returns sha256 and datasheetDir for datasheet_check_selection, and path for the other datasheet tools.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "description": "Which part this is for and what you need from it; shown to the user.",
+            "type": "string"
+          },
+          "refresh": {
+            "description": "Download again although the address is cached.",
+            "type": "boolean"
+          },
+          "sha256": {
+            "description": "Expected hash, when a record already names one; any other content is discarded.",
+            "type": "string"
+          },
+          "url": {
+            "description": "https address of the PDF itself, preferably on the maker's site.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "purpose"
+        ],
+        "type": "object"
+      },
+      "_meta": {
+        "io.nexteda/humanConfirmation": "elicitation"
+      }
+    },
+    {
+      "name": "datasheet_import",
+      "description": "Take a datasheet PDF the user put into the project into the local cache, under its sha256. Offline; the project file is left as it is.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "Project-relative path of the PDF.",
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "name": "experience_query",
       "description": "Search the user's local library of parts verified on real boards and preferences they stated, shared across projects. Check it before choosing parts. A level only holds within its `conditions`; still compare critical parts with one outside the library. Preferences never override safety or electrical requirements. Without `query` it lists everything.",
       "annotations": {
@@ -654,10 +717,6 @@
           },
           "reference": {
             "description": "What backs it. For `user`: the person's own words, verbatim.",
-            "type": "string"
-          },
-          "runId": {
-            "description": "The work copy the check ran on. `files` stay project-relative and take the copy's content; the conclusion holds once exactly that content is promoted.",
             "type": "string"
           },
           "runId": {

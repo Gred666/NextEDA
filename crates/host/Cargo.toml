@@ -12,12 +12,16 @@ getrandom.workspace = true
 git2.workspace = true
 keyring-core = "1.1"
 nexteda-plugin-sdk = { path = "../plugin-sdk" }
+# TLS by rustls (aws-lc-rs), server certificates verified against the system's roots.
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+reqwest-ssrf-guard = "0.3"
 rmcp.workspace = true
 rpassword = "7"
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 zip.workspace = true
 
@@ -42,4 +46,4 @@ apple-native-keyring-store = { version = "1.0", features = ["keychain"] }
 zbus-secret-service-keyring-store = { version = "2.0", features = ["crypto-rust"] }
 
 [dev-dependencies]
-tempfile.workspace = true
+ipnet = "2"

@@ -29,6 +29,8 @@ cargo test --locked -p nexteda-host --test mcp_stdio installed_from
 cargo run --locked -q -p nexteda-host -- plugin-check <文件夹|zip|https 地址>
 # 插件运行目录与 nexteda://run/... 资源（#233 第 2 步）：
 cargo test --locked -p nexteda-host --lib runs
+cargo test --locked -p nexteda-host --lib datasheets      # 手册下载：本机假服务器，不访问外网
+cargo test --locked -p nexteda-host --test mcp_stdio datasheet
 cargo test --locked -p nexteda-host --test mcp_stdio run_files
 # 工作副本上的结论随转正生效（#357）
 cargo test --locked -p nexteda-host --lib carry
