@@ -402,6 +402,15 @@ impl ReadonlyWorkspace {
         // Several readonly hosts may share this cache; ids and seqs come from read-then-append.
         let _cache_lock = self.lock_cache()?;
         let evidence_path = self.cache_dir.join("evidence.jsonl");
+        if let Some(status) = repair_jsonl_tail::<EvidenceRecord>(&evidence_path)? {
+            self.append_audit_locked(
+                "host",
+                "repair_jsonl_tail",
+                "evidence.jsonl",
+                &status,
+                EvidenceSource::Tool,
+            )?;
+        }
         ensure_regular_file_or_absent(&evidence_path)?;
         let existing: Vec<EvidenceRecord> = read_jsonl(&evidence_path)?;
         let next_id = existing.iter().map(|r| r.id).max().unwrap_or(0) + 1;
@@ -461,9 +470,26 @@ impl ReadonlyWorkspace {
         source: EvidenceSource,
     ) -> Result<AuditRecord> {
         let audit_path = self.cache_dir.join("audit.jsonl");
+        let repair = repair_jsonl_tail::<AuditRecord>(&audit_path)?;
         ensure_regular_file_or_absent(&audit_path)?;
         let existing: Vec<AuditRecord> = read_jsonl(&audit_path)?;
-        let next_seq = existing.iter().map(|r| r.seq).max().unwrap_or(0) + 1;
+        let mut next_seq = existing.iter().map(|r| r.seq).max().unwrap_or(0) + 1;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&audit_path)?;
+        if let Some(status) = repair {
+            let note = AuditRecord {
+                seq: next_seq,
+                actor: "host".to_owned(),
+                action: "repair_jsonl_tail".to_owned(),
+                target: "audit.jsonl".to_owned(),
+                status,
+                source: EvidenceSource::Tool,
+            };
+            append_jsonl(&mut file, &note)?;
+            next_seq += 1;
+        }
         let record = AuditRecord {
             seq: next_seq,
             actor: actor.to_owned(),
@@ -472,10 +498,6 @@ impl ReadonlyWorkspace {
             status: status.to_owned(),
             source,
         };
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&audit_path)?;
         append_jsonl(&mut file, &record)?;
         Ok(record)
     }
@@ -556,6 +578,9 @@ impl ManagedWorkspace {
         ensure_runtime_gitignore(&runtime_dir)?;
 
         let audit_path = runtime_dir.join("audit.jsonl");
+        let evidence_path = runtime_dir.join("evidence.jsonl");
+        let audit_repair = repair_jsonl_tail::<AuditRecord>(&audit_path)?;
+        let evidence_repair = repair_jsonl_tail::<EvidenceRecord>(&evidence_path)?;
         ensure_regular_file_or_absent(&audit_path)?;
         let existing_audit: Vec<AuditRecord> = read_jsonl(&audit_path)?;
         let max_seq = existing_audit.iter().map(|r| r.seq).max().unwrap_or(0);
@@ -564,7 +589,6 @@ impl ManagedWorkspace {
             .append(true)
             .open(&audit_path)?;
 
-        let evidence_path = runtime_dir.join("evidence.jsonl");
         ensure_regular_file_or_absent(&evidence_path)?;
         let existing_evidence: Vec<EvidenceRecord> = read_jsonl(&evidence_path)?;
         let max_evidence_id = existing_evidence.iter().map(|r| r.id).max().unwrap_or(0);
@@ -597,6 +621,20 @@ impl ManagedWorkspace {
             state,
             fingerprint_index: loaded_idx,
         };
+        for (file, repair) in [
+            ("audit.jsonl", audit_repair),
+            ("evidence.jsonl", evidence_repair),
+        ] {
+            if let Some(status) = repair {
+                ws.append_audit(
+                    "host",
+                    "repair_jsonl_tail",
+                    file,
+                    &status,
+                    EvidenceSource::Tool,
+                )?;
+            }
+        }
 
         // Ensure baseline & incremental fingerprint index are initialized.
         let baseline_path = ws.baseline_path();
@@ -2482,15 +2520,92 @@ fn append_jsonl<T: Serialize>(file: &mut File, record: &T) -> Result<()> {
     Ok(())
 }
 
+/// What follows the last newline of an append-only JSONL file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JsonlTail {
+    /// Nothing, or only blanks.
+    Clean,
+    /// A whole record whose newline was never written: keep it, add the newline before appending.
+    MissingNewline,
+    /// A record cut short by a crash, power cut or full disk (#368), `len` bytes long.
+    Torn { len: usize },
+}
+
+/// Parses an append-only log. Every newline-terminated line must parse; the bytes after the last
+/// newline may be a torn record, which is left out (reading never changes the file: another host
+/// may be appending that line right now).
+fn parse_jsonl<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<(Vec<T>, JsonlTail)> {
+    let body_end = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    let (body, tail) = bytes.split_at(body_end);
+    let body = std::str::from_utf8(body).context("parse jsonl record: not UTF-8")?;
+    let mut records = body
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).context("parse jsonl record"))
+        .collect::<Result<Vec<T>>>()?;
+    if tail.iter().all(u8::is_ascii_whitespace) {
+        return Ok((records, JsonlTail::Clean));
+    }
+    match std::str::from_utf8(tail)
+        .ok()
+        .and_then(|t| serde_json::from_str::<T>(t).ok())
+    {
+        Some(record) => {
+            records.push(record);
+            Ok((records, JsonlTail::MissingNewline))
+        }
+        None => Ok((records, JsonlTail::Torn { len: tail.len() })),
+    }
+}
+
 fn read_jsonl<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Vec<T>> {
     if !ensure_regular_file_or_absent(path)? {
         return Ok(Vec::new());
     }
-    let raw = fs::read_to_string(path)?;
-    raw.lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str(line).context("parse jsonl record"))
-        .collect()
+    Ok(parse_jsonl(&fs::read(path)?)?.0)
+}
+
+/// Before the first append: cut a torn last line off `path` (keeping its bytes in `<file>.torn`
+/// beside it, which the runtime `.gitignore` keeps out of git), or add the missing newline after a
+/// whole last record. Returns the audit status to record when bytes were dropped, so the cut is
+/// never silent. The caller holds the workspace or cache lock.
+fn repair_jsonl_tail<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<String>> {
+    if !ensure_regular_file_or_absent(path)? {
+        return Ok(None);
+    }
+    let bytes = fs::read(path)?;
+    let (_, tail) = parse_jsonl::<T>(&bytes)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("jsonl path has no file name")?;
+    match tail {
+        JsonlTail::Clean => Ok(None),
+        JsonlTail::MissingNewline => {
+            let mut file = OpenOptions::new().append(true).open(path)?;
+            file.write_all(b"\n")?;
+            file.sync_data()?;
+            Ok(None)
+        }
+        JsonlTail::Torn { len } => {
+            let keep = bytes.len() - len;
+            let torn_path = path.with_file_name(format!("{name}.torn"));
+            ensure_regular_file_or_absent(&torn_path)?;
+            let mut torn = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&torn_path)?;
+            torn.write_all(&bytes[keep..])?;
+            torn.write_all(b"\n")?;
+            torn.sync_data()?;
+            let file = OpenOptions::new().write(true).open(path)?;
+            file.set_len(keep as u64)?;
+            file.sync_data()?;
+            Ok(Some(format!(
+                "dropped an incomplete last line ({len} bytes), kept in {name}.torn"
+            )))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2520,6 +2635,246 @@ mod tests {
         let actual = hex_sha256(b"swapped after review\n");
         copy_file_atomic_verified(&src, &dst, &actual)?;
         assert_eq!(fs::read_to_string(&dst)?, "swapped after review\n");
+        Ok(())
+    }
+
+    // #368: a crash, a power cut or a full disk can leave the last line of an append-only log half
+    // written. The project must still open, the torn bytes must be kept and logged, the next record
+    // must start on its own line, and a bad line in the middle must still be an error.
+    #[derive(Clone, Copy, Debug)]
+    enum Damage {
+        /// The last 60 bytes are gone: the last record is cut mid-string.
+        Cut,
+        /// 64 NUL bytes after the last full record, as some file systems leave after a power cut.
+        Nuls,
+        /// The last record is whole, only its newline is missing.
+        NoNewline,
+    }
+
+    /// Returns the bytes after the last newline: what a repair must keep in `<file>.torn`.
+    fn damage(path: &Path, how: Damage) -> Result<Vec<u8>> {
+        let mut bytes = fs::read(path)?;
+        assert_eq!(bytes.last(), Some(&b'\n'));
+        match how {
+            Damage::Cut => bytes.truncate(bytes.len() - 60),
+            Damage::Nuls => bytes.extend_from_slice(&[0u8; 64]),
+            Damage::NoNewline => {
+                bytes.pop();
+            }
+        }
+        fs::write(path, &bytes)?;
+        let tail = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        Ok(bytes[tail..].to_vec())
+    }
+
+    fn evidence(n: u64) -> EvidenceInput {
+        EvidenceInput {
+            subject: format!("check {n}"),
+            verdict: "pass".into(),
+            source: EvidenceSource::Tool,
+            reference: format!("ref-{n}"),
+            files: vec!["project.md".into()],
+        }
+    }
+
+    /// Every line ends with a newline and parses: nothing was appended after a torn line.
+    fn assert_clean<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<usize> {
+        let raw = fs::read_to_string(path)?;
+        assert!(
+            raw.ends_with('\n'),
+            "{} must end with a newline",
+            path.display()
+        );
+        let mut n = 0;
+        for line in raw.lines() {
+            serde_json::from_str::<T>(line)
+                .with_context(|| format!("{}: {line:?}", path.display()))?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    fn lost(how: Damage) -> usize {
+        usize::from(matches!(how, Damage::Cut))
+    }
+
+    fn check_repair_trace(
+        dir: &Path,
+        file: &str,
+        how: Damage,
+        tail: &[u8],
+        audit: &[AuditRecord],
+    ) -> Result<()> {
+        let torn = dir.join(format!("{file}.torn"));
+        let repairs: Vec<_> = audit
+            .iter()
+            .filter(|r| r.action == "repair_jsonl_tail" && r.target == file)
+            .collect();
+        match how {
+            Damage::Cut | Damage::Nuls => {
+                assert!(torn.is_file(), "{file}: the dropped bytes are kept");
+                assert_eq!(fs::read(&torn)?, [tail, b"\n"].concat(), "{file} {how:?}");
+                assert_eq!(
+                    repairs.len(),
+                    1,
+                    "{file}: {how:?} is logged once: {audit:?}"
+                );
+                assert!(repairs[0].status.contains(&format!("{file}.torn")));
+            }
+            Damage::NoNewline => {
+                assert!(!torn.exists(), "{file}: nothing was dropped");
+                assert!(repairs.is_empty(), "{file}: nothing to log: {audit:?}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn managed_workspace_opens_with_a_torn_last_line_and_appends_after_it() -> Result<()> {
+        for how in [Damage::Cut, Damage::Nuls, Damage::NoNewline] {
+            for file in ["evidence.jsonl", "audit.jsonl"] {
+                let dir = tempdir()?;
+                fs::write(dir.path().join("project.md"), "# Board\n")?;
+                let runtime = {
+                    let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+                    for n in 1..=5 {
+                        ws.record_evidence(evidence(n))?;
+                    }
+                    ws.runtime_dir().to_path_buf()
+                };
+                let tail = damage(&runtime.join(file), how)?;
+
+                let mut ws = ManagedWorkspace::open_or_init(dir.path())
+                    .with_context(|| format!("{file} {how:?}"))?;
+                let evidence_before = ws.list_evidence()?.len();
+                let audit_before = ws.read_audit_log()?;
+                if file == "evidence.jsonl" {
+                    assert_eq!(evidence_before, 5 - lost(how), "{how:?}");
+                } else {
+                    assert_eq!(evidence_before, 5);
+                }
+                let rec = ws.record_evidence(evidence(6))?;
+                assert_eq!(
+                    rec.id,
+                    evidence_before as u64 + 1,
+                    "{file} {how:?}: ids stay contiguous"
+                );
+                let audit = ws.read_audit_log()?;
+                let seqs: Vec<u64> = audit.iter().map(|r| r.seq).collect();
+                assert_eq!(
+                    seqs,
+                    (1..=seqs.len() as u64).collect::<Vec<_>>(),
+                    "{file} {how:?}"
+                );
+                assert!(audit.len() > audit_before.len());
+                check_repair_trace(&runtime, file, how, &tail, &audit)?;
+                drop(ws);
+
+                assert_eq!(
+                    assert_clean::<EvidenceRecord>(&runtime.join("evidence.jsonl"))?,
+                    evidence_before + 1
+                );
+                assert_clean::<AuditRecord>(&runtime.join("audit.jsonl"))?;
+                ManagedWorkspace::open_or_init(dir.path())?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn readonly_workspace_skips_a_torn_last_line_and_repairs_it_before_appending() -> Result<()> {
+        for how in [Damage::Cut, Damage::Nuls, Damage::NoNewline] {
+            for file in ["evidence.jsonl", "audit.jsonl"] {
+                let dir = tempdir()?;
+                let cache = tempdir()?;
+                fs::write(dir.path().join("project.md"), "# Board\n")?;
+                let cache_dir = cache.path().join("ro");
+                {
+                    let mut ws = ReadonlyWorkspace::open_with_cache_dir(dir.path(), &cache_dir)?;
+                    for n in 1..=5 {
+                        ws.record_evidence(evidence(n))?;
+                    }
+                }
+                let tail = damage(&cache_dir.join(file), how)?;
+
+                let mut ws = ReadonlyWorkspace::open_with_cache_dir(dir.path(), &cache_dir)?;
+                // Reading never changes the file: another host may be writing that line right now.
+                let damaged = fs::read(cache_dir.join(file))?;
+                let evidence_before = ws.list_evidence()?.len();
+                let audit_before = ws.read_audit_log()?.len();
+                assert_eq!(fs::read(cache_dir.join(file))?, damaged, "{file} {how:?}");
+                if file == "evidence.jsonl" {
+                    assert_eq!(evidence_before, 5 - lost(how), "{how:?}");
+                } else {
+                    assert_eq!(audit_before, 5 - lost(how), "{how:?}");
+                }
+
+                let rec = ws.record_evidence(evidence(6))?;
+                assert_eq!(rec.id, evidence_before as u64 + 1, "{file} {how:?}");
+                let audit = ws.read_audit_log()?;
+                let seqs: Vec<u64> = audit.iter().map(|r| r.seq).collect();
+                assert_eq!(
+                    seqs,
+                    (1..=seqs.len() as u64).collect::<Vec<_>>(),
+                    "{file} {how:?}"
+                );
+                check_repair_trace(&cache_dir, file, how, &tail, &audit)?;
+                assert_eq!(
+                    assert_clean::<EvidenceRecord>(&cache_dir.join("evidence.jsonl"))?,
+                    evidence_before + 1
+                );
+                assert_clean::<AuditRecord>(&cache_dir.join("audit.jsonl"))?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_bad_line_in_the_middle_of_a_log_is_still_an_error() -> Result<()> {
+        for file in ["evidence.jsonl", "audit.jsonl"] {
+            let dir = tempdir()?;
+            fs::write(dir.path().join("project.md"), "# Board\n")?;
+            let runtime = {
+                let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+                for n in 1..=3 {
+                    ws.record_evidence(evidence(n))?;
+                }
+                ws.runtime_dir().to_path_buf()
+            };
+            let path = runtime.join(file);
+            let raw = fs::read_to_string(&path)?;
+            let mut lines: Vec<&str> = raw.lines().collect();
+            lines.insert(1, "{\"id\":2,\"subj");
+            fs::write(&path, format!("{}\n", lines.join("\n")))?;
+            let Err(err) = ManagedWorkspace::open_or_init(dir.path()) else {
+                panic!("{file}: a bad middle line must not open");
+            };
+            assert!(
+                format!("{err:#}").contains("parse jsonl record"),
+                "{file}: {err:#}"
+            );
+            // A torn line followed by later records is a middle line too: nothing is dropped.
+            fs::write(&path, format!("{}{}\n", raw, "{\"id\":9,\"su"))?;
+            let mut with_tail = fs::read(&path)?;
+            with_tail.extend_from_slice(raw.lines().next().unwrap().as_bytes());
+            with_tail.push(b'\n');
+            fs::write(&path, &with_tail)?;
+            assert!(
+                ManagedWorkspace::open_or_init(dir.path()).is_err(),
+                "{file}"
+            );
+            assert!(!runtime.join(format!("{file}.torn")).exists(), "{file}");
+
+            let cache = tempdir()?;
+            let cache_dir = cache.path().join("ro");
+            {
+                let mut ro = ReadonlyWorkspace::open_with_cache_dir(dir.path(), &cache_dir)?;
+                ro.record_evidence(evidence(1))?;
+            }
+            fs::write(cache_dir.join(file), &with_tail)?;
+            let mut ro = ReadonlyWorkspace::open_with_cache_dir(dir.path(), &cache_dir)?;
+            assert!(ro.record_evidence(evidence(2)).is_err(), "readonly {file}");
+        }
         Ok(())
     }
 }
