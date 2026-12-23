@@ -248,7 +248,7 @@ test("打开项目：默认只读，宿主以只读连上；写工具被拦；�
   await call.locator("summary").press("Space");
   await expect(call.locator("pre").first()).toBeVisible();
   await tool(page, `工具 workspace_create_workcopy {"runId":"r0","scope":"hardware/board1"}`);
-  await expect(log(page)).toContainText("建工作副本「r0」（范围 hardware/board1）");
+  await expect(log(page)).toContainText("做一份副本，改动先在副本里做（hardware/board1）");
   await expect(log(page)).toContainText("已拦截：");
 
   // 信任：先看懂后果
@@ -373,7 +373,7 @@ test("检查页：用户手改了证据绑定的文件，核对后标黄失效",
   await shot(page, "checks-stale");
 
   // 关掉项目重开应用：首页上打了一半的话，点开这个有检查记录的项目、离开首页以后还在
-  await projectAction(page, "关闭");
+  await projectAction(page, "关闭这个项目（文件保留）");
   await app.close();
   const again = await launch();
   const field = again.page.getByRole("textbox", { name: "给 NextEDA 的话" });
@@ -873,7 +873,19 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
   const pair = bom.getByRole("row", { name: /R7、R8/ });
   await expect(pair).toContainText("C23162");
   await expect(pair).toContainText("0603WAF4701T5E");
-  await expect(pair.getByRole("cell").last()).toHaveText("2");
+  await expect(pair.getByRole("cell").nth(-2)).toHaveText("2");
+
+  // 点开一颗料：经验库经真宿主查一次，选型检查没跑过照实说
+  const more = bom.getByRole("button", { name: "R7、R8 的选型和经验" });
+  await more.focus();
+  await page.keyboard.press("Enter");
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  await expect(bom.getByRole("region", { name: "选型检查" })).toContainText("没跑过这颗料的选型检查");
+  // 宿主有没有经验库，回来的要么是记录情况、要么是没查成的原因，不能停在「正在查」
+  await expect(bom.getByRole("region", { name: "经验库" })).toContainText(/没有这颗料的记录|经验库没查成/);
+  await shot(page, "bom-part-history");
+  await more.click();
+  await expect(bom.getByRole("region", { name: "经验库" })).toHaveCount(0);
 
   await tool(
     page,
@@ -912,7 +924,7 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
 
   // 物料行用键盘选中：翻到原理图页，图上标出这两个电阻，焦点在原理图页签上
   await stage(page).getByRole("tab", { name: "物料" }).click();
-  await bom.getByRole("button", { name: "R7、R8" }).focus();
+  await bom.getByRole("button", { name: "R7、R8", exact: true }).focus();
   await page.keyboard.press("Enter");
   await expect(stage(page).getByRole("tab", { name: "原理图" })).toHaveAttribute("aria-selected", "true");
   await expect(stage(page).getByRole("tab", { name: "原理图" })).toBeFocused();
@@ -922,6 +934,25 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
   await page.reload();
   await stage(page).getByRole("tab", { name: "物料" }).click();
   await expect(bom.getByRole("row", { name: /R7、R8/ })).toContainText("C23162");
+  await app.close();
+});
+
+test("助手崩了：右边的图留着并标明可能不是最新，重启后仍在", async () => {
+  const sheet = realSheet();
+  const { app, page } = await figurePending({ before: sheet, after: sheet });
+  const pid = await app.evaluate(
+    ({ app: a }) => a.getAppMetrics().find((m) => m.name === "NextEDA Agent Worker")?.pid,
+  );
+  process.kill(pid as number);
+  await expect(stage(page)).toContainText("可能不是最新");
+  await expect(stage(page)).toContainText("写没写进去以工程里的为准");
+  // 对话里只留「重新启动」那一块，指引不重复说助手退出了
+  await expect(guide(page)).toHaveCount(0);
+  await expect(stage(page).locator("[data-side][data-shown] svg")).toHaveCount(1);
+  await shot(page, "stage-crashed");
+  await andWaitForRestart(app, page, () => pane(page).getByRole("button", { name: "重新启动" }).click());
+  await expect(stage(page)).toContainText("可能不是最新");
+  await expect(stage(page).locator("[data-side][data-shown] svg")).toHaveCount(1);
   await app.close();
 });
 
@@ -1169,8 +1200,10 @@ test("第一次打开：没填密钥、没开项目，各有一句话和能点�
   // 没密钥：助手进程起来了但回答不了，状态不能写「就绪」
   await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("还不能回答：没填密钥");
   await expect(guide(page)).toContainText("还没有 Anthropic（Claude） 的密钥");
-  await expect(guide(page)).toContainText("还没有打开项目。用「打开项目文件夹」打开你的工程");
+  await expect(guide(page)).toContainText("还没有打开项目，助手读不到你的工程文件");
   await expect(guide(page)).toContainText("打开项目后，这里会检查你装没装嘉立创EDA 专业版");
+  // 首页的「最近的项目」旁边已经有打开按钮，指引里不放第二个
+  await expect(guide(page).getByRole("button", { name: "选项目文件夹" })).toHaveCount(0);
   await shot(page, "guide-first-run");
 
   await guide(page).getByRole("button", { name: "填写密钥" }).click();
@@ -1182,8 +1215,8 @@ test("第一次打开：没填密钥、没开项目，各有一句话和能点�
   await dlg.getByRole("button", { name: "取消" }).click();
 
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
-  await expect(guide(page)).not.toContainText("还没有打开项目");
-  await expect(guide(page)).toContainText("项目已打开");
+  // 做完的不再占地方
+  await expect(guide(page)).not.toContainText("项目文件夹");
   await app.close();
 });
 
@@ -1191,8 +1224,8 @@ test("嘉立创专业版：要授权 → 授权卡 → 没装 / 版本不认识 
   const { pluginsDir, hostBin, setMode } = fakeEda(userData, { dir: "fake-eda-probe", entry: "probe.mjs" });
   setMode("missing");
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
-  await expect(guide(page)).toContainText("还没有打开项目"); // 有密钥：密钥那一步已打勾，只差项目
-  await expect(guide(page)).toContainText("已有 Anthropic");
+  await expect(guide(page)).toContainText("还没有打开项目"); // 有密钥：只列没做完的
+  await expect(guide(page)).not.toContainText("模型密钥");
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
 
   await expect(guide(page)).toContainText("只读项目里也能授权");
@@ -1224,6 +1257,56 @@ test("嘉立创专业版：要授权 → 授权卡 → 没装 / 版本不认识 
   await app.close();
 });
 
+test("授权记录写不进去：说没有授权成功和原因，指引回到可以再点的样子", async () => {
+  const { pluginsDir, hostBin } = fakeEda(userData, { dir: "fake-eda-probe", entry: "probe.mjs" });
+  const appData = mkdtempSync(join(tmpdir(), "nexteda-blocked-"));
+  const { app, page } = await launch({
+    NEXTEDA_PLUGINS_DIR: pluginsDir,
+    NEXTEDA_HOST_BIN: hostBin,
+    LOCALAPPDATA: appData,
+  });
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await expect(guide(page).getByRole("button", { name: "授权嘉立创插件" })).toBeVisible();
+  // 授权记录要写的位置被一个同名目录占住
+  const [key] = readdirSync(join(appData, "NextEDA", "readonly"));
+  mkdirSync(join(appData, "NextEDA", "readonly", key as string, "mcp-pins.json"), { recursive: true });
+  await guide(page).getByRole("button", { name: "授权嘉立创插件" }).click();
+  // 宿主可能先问人、写的时候才失败，也可能查记录时就失败
+  const agree = asks(page).first().getByRole("button", { name: /^同意/ });
+  await expect(agree.or(pane(page).getByRole("alert"))).toBeVisible();
+  if (await agree.isVisible()) await agree.click();
+  await expect(pane(page).getByRole("alert")).toContainText("没有授权成功。系统的原话：");
+  await expect(guide(page).getByRole("button", { name: "授权嘉立创插件" })).toBeEnabled();
+  await expect(pane(page)).not.toContainText("还在处理");
+  await shot(page, "authorize-failed");
+  await app.close();
+});
+
+test("挨着的几步收成一行，点开看每一步；助手崩了右边的图留着并标明", async () => {
+  const calls = ["workspace_status", "workspace_list_files", "plugins_list"];
+  await gateway.close();
+  gateway = await startGateway((said, done) =>
+    said.includes("看看工程")
+      ? done < calls.length
+        ? { tool: calls[done] as string, input: {} }
+        : { say: "看完了。" }
+      : undefined,
+  );
+  const { app, page } = await launch();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await say(page, "看看工程");
+  await expect(log(page)).toContainText("看完了");
+  const folded = log(page)
+    .locator("summary")
+    .filter({ hasText: /做了 3 步|共 3 步/ });
+  await expect(folded).toBeVisible();
+  await expect(log(page).getByText("查看工程状态")).toBeHidden();
+  await folded.click();
+  await expect(log(page).getByText("查看工程状态")).toBeVisible();
+  await expect(log(page).getByText("查看插件")).toBeVisible();
+  await app.close();
+});
+
 test("只读项目里授权：项目里一个文件都不写；记在应用缓存里，信任后要再授权一次", async () => {
   const { pluginsDir, hostBin } = fakeEda(userData, { dir: "fake-eda-probe", entry: "probe.mjs" });
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
@@ -1249,6 +1332,10 @@ test("只读项目里授权：项目里一个文件都不写；记在应用缓�
   await expect(guide(page)).toContainText("嘉立创插件还没有经你授权");
   await openProjectMenu(page);
   await expect(plugins(page).getByRole("button", { name: "授权" })).toBeVisible();
+  // 授权记录写在本次测试的目录里，不是用户真实的 %LOCALAPPDATA%（playwright.config.ts）
+  const appData = process.env.LOCALAPPDATA as string;
+  expect(appData.startsWith(tmpdir())).toBe(true);
+  expect(existsSync(join(appData, "NextEDA", "readonly"))).toBe(true);
   await app.close();
 });
 

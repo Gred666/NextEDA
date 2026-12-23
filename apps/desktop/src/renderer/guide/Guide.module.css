@@ -1,63 +1,58 @@
-/* 第一次使用的指引：一张卡，三步清单，做完的打勾（design/设计.md 7.1.13） */
+/* 第一次使用的指引：输入框上面一行一件事，不成卡片（design/设计.md 12.12） */
 .guide {
-  box-sizing: border-box;
-  padding: 16px;
-  border-radius: var(--radius-md);
-  background: var(--color-surface-container-low);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.title {
-  margin: 0;
-  font-size: var(--text-md);
-  font-weight: 600;
-}
-
-.list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.step {
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr);
-  gap: 8px;
-  align-items: start;
   font-size: var(--text-sm);
   line-height: var(--text-sm-line);
 }
 
+.title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.list {
+  margin: 0;
+  padding: 0 4px;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+
+/* 放得下时按钮在右边；放不下时换到下一行、仍靠右 */
+.step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
 .step > :first-child {
-  margin-top: 2px;
+  flex: none;
 }
 
 .body {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  flex: 1 1 200px;
   min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .stepTitle {
+  margin-inline-end: 8px;
   font-weight: 600;
 }
 
 .text {
   color: var(--color-on-surface-variant);
-  overflow-wrap: anywhere;
 }
 
 .actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 4px;
+  gap: 4px;
+  margin-inline-start: auto;
 }
 
 .solid,
@@ -86,33 +81,17 @@
   background: color-mix(in srgb, currentColor var(--state-hover), transparent);
 }
 
-/* 首页：去掉卡片和小标题，说明跟在名字后面 */
-.compact {
-  padding: 0;
+.link {
+  height: var(--control-height);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
   background: none;
-  gap: 8px;
+  font: inherit;
+  color: var(--color-on-surface-variant);
+  cursor: pointer;
 }
 
-.compact .title {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
-
-.compact .list {
-  gap: 8px;
-}
-
-.compact .body {
-  display: block;
-}
-
-.compact .stepTitle {
-  margin-inline-end: 12px;
-}
-
-.compact .actions {
-  display: flex;
+.link:hover {
+  background: color-mix(in srgb, currentColor var(--state-hover), transparent);
 }

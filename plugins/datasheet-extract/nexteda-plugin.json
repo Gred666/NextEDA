@@ -9,7 +9,7 @@
   "files": [
     "README.md"
   ],
-  "contentSha256": "9f49e402cd431eb9d377ac3d89b94c3b892d12d0315801671fee72636d037d77",
+  "contentSha256": "96ce79d4c8b860ca9d7d76fcdc81d29a86834a23c4233151dbd0badd7711ca7c",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",
