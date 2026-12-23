@@ -2372,6 +2372,12 @@ fn evaluate_evidence_staleness(
         return Ok(Vec::new());
     }
     let current_digest = canonical_sha256(current_fp)?;
+    let memo = oracle.map(|o| {
+        evidence_deps::FingerprintMemo::new(o, records.iter().map(|r| r.depends_on.as_slice()))
+    });
+    let oracle = memo
+        .as_ref()
+        .map(|m| m as &dyn evidence_deps::ObjectFingerprinter);
     let mut views = Vec::with_capacity(records.len());
     for record in records {
         let mut file_reasons = Vec::new();
@@ -3680,6 +3686,11 @@ mod tests {
             r#"{"R5":"10k 0603 VCC/RST","R6":"5.1k CC1/GND"}"#,
         )?;
         let views = ws.list_evidence()?;
+        assert_eq!(
+            fake.calls.load(Ordering::SeqCst),
+            3,
+            "one plugin call answers every record bound to the changed board"
+        );
         let r5 = view(&views, "r5");
         assert_eq!(r5.stale_reasons, ["object changed: part:R5"]);
         assert_eq!(r5.fallback_reason, None);

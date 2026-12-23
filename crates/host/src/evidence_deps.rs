@@ -326,6 +326,81 @@ impl std::fmt::Debug for FingerprinterSlot {
     }
 }
 
+/// Serves every record of one evidence listing from one plugin call per file. Without it a listing
+/// asks the plugin once for every record bound to a changed board, and the board stays changed
+/// until the evidence is recorded again, so each listing repeats them all. The first request for a
+/// file asks for every circuit key any record of the listing names; later requests are answered
+/// from that reply, failures included.
+pub struct FingerprintMemo<'a> {
+    inner: &'a dyn ObjectFingerprinter,
+    keys: Vec<String>,
+    answers: std::sync::Mutex<BTreeMap<String, Result<ObjectFingerprintResponse, String>>>,
+}
+
+impl<'a> FingerprintMemo<'a> {
+    pub fn new<'k>(
+        inner: &'a dyn ObjectFingerprinter,
+        depends_on: impl IntoIterator<Item = &'k [String]>,
+    ) -> Self {
+        let keys: BTreeSet<String> = depends_on
+            .into_iter()
+            .flatten()
+            .filter(|k| is_circuit_key(k))
+            .cloned()
+            .collect();
+        Self {
+            inner,
+            keys: keys.into_iter().collect(),
+            answers: Default::default(),
+        }
+    }
+}
+
+impl ObjectFingerprinter for FingerprintMemo<'_> {
+    fn handles(&self, file: &str) -> bool {
+        self.inner.handles(file)
+    }
+
+    fn fingerprint(
+        &self,
+        root: &Path,
+        file: &str,
+        objects: &[String],
+    ) -> Result<ObjectFingerprintResponse> {
+        let mut answers = self
+            .answers
+            .lock()
+            .map_err(|_| anyhow::anyhow!("fingerprint memo poisoned"))?;
+        if !answers.contains_key(file) {
+            let mut wanted: BTreeSet<String> = self.keys.iter().cloned().collect();
+            wanted.extend(objects.iter().cloned());
+            let wanted: Vec<String> = wanted.into_iter().collect();
+            let answer = self
+                .inner
+                .fingerprint(root, file, &wanted)
+                .map_err(|err| format!("{err:#}"));
+            answers.insert(file.to_owned(), answer);
+        }
+        match &answers[file] {
+            Err(err) => Err(anyhow::anyhow!("{err}")),
+            Ok(all) => Ok(ObjectFingerprintResponse {
+                objects: all
+                    .objects
+                    .iter()
+                    .filter(|(k, _)| objects.contains(k))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+                unknown: all
+                    .unknown
+                    .iter()
+                    .filter(|(k, _)| objects.contains(k))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+            }),
+        }
+    }
+}
+
 fn is_circuit_key(key: &str) -> bool {
     parse_object_key(key).is_ok_and(|(kind, _)| CIRCUIT_KINDS.contains(&kind))
 }
