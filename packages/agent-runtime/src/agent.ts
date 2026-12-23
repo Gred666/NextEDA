@@ -1256,7 +1256,7 @@ async function dispatchToolCall(options: {
   // The signal reaches the host as notifications/cancelled, so an abandoned call is not written.
   const res = await host.callTool(call.name, call.arguments, { signal });
   // The links stay out of the gate: they are short, and the model needs them to open a picture.
-  const linked = options.linkedFiles?.add(res.resourceLinks, options.canOpenImages === true) ?? "";
+  const linked = options.linkedFiles?.add(res.resourceLinks, options.canOpenImages === true, call.name) ?? "";
   return {
     type: "tool_result",
     call_id: call.id,

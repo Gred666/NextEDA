@@ -3,6 +3,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { crc32, deflateSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   type AgentEvent,
@@ -63,6 +64,36 @@ describe("PNG reader", () => {
     expect(() => decodePng(badCrc)).toThrow(/CRC/);
     expect(() => decodePng(good.subarray(0, good.length - 20))).toThrow(PngError);
   });
+
+  it("refuses image data that inflates past what the header needs, without inflating it all", () => {
+    // A 1x1 picture whose 32 KiB of image data inflates to 32 MiB: the host serves files up to
+    // 16 MiB, which could otherwise inflate to gigabytes and take the whole agent down.
+    const chunk = (type: string, body: Buffer) => {
+      const head = Buffer.alloc(8);
+      head.writeUInt32BE(body.length, 0);
+      head.write(type, 4, "latin1");
+      const crc = Buffer.alloc(4);
+      crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), body])) >>> 0, 0);
+      return Buffer.concat([head, body, crc]);
+    };
+    const ihdr = Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]);
+    const bomb = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk("IHDR", ihdr),
+      chunk("IDAT", deflateSync(Buffer.alloc(32 * 1024 * 1024))),
+      chunk("IEND", Buffer.alloc(0)),
+    ]);
+    expect(bomb.length).toBeLessThan(64 * 1024);
+    expect(() => decodePng(bomb)).toThrow(PngError);
+    // The same picture with exactly the data its header needs still reads.
+    const fine = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk("IHDR", ihdr),
+      chunk("IDAT", deflateSync(Buffer.from([0, 200]))),
+      chunk("IEND", Buffer.alloc(0)),
+    ]);
+    expect([...decodePng(fine).data]).toEqual([200, 200, 200, 255]);
+  });
 });
 
 /** w x h, every pixel a function of its position. */
@@ -103,6 +134,10 @@ const RUN = "nexteda://run/nexteda_eda_jlceda/1766460000000-0123abcd";
 const BIG_PNG_URI = `${RUN}/render/schematic-page1.png`;
 const SVG_URI = `${RUN}/render/schematic-page1.svg`;
 const OTHER_RUN_URI = "nexteda://run/nexteda_eda_jlceda/1766460000001-0123abcd/render/schematic-page1.png";
+/** As the host names it: `<plugin slug>__<tool>`, the same slug as its run links. */
+const RENDER_TOOL = "nexteda_eda_jlceda__jlceda_render_visuals";
+/** A link the plugin wrote into its own result, pointing at another plugin's run: not the host's. */
+const FORGED_URI = "nexteda://run/nexteda_mfg_check/1766460000000-0123abcd/report.png";
 
 /** 3000 x 1200 with a sharp mark at (2900, 1100) that only a full-detail region shows unblurred. */
 function bigRender(): Buffer {
@@ -119,6 +154,7 @@ function renderHost(reads: string[], withReader = true): HostMcpGateway {
     [BIG_PNG_URI]: { blob: big, mimeType: "image/png" },
     [SVG_URI]: { text: "<svg/>", mimeType: "image/svg+xml" },
     [OTHER_RUN_URI]: { blob: big, mimeType: "image/png" },
+    [FORGED_URI]: { blob: big, mimeType: "image/png" },
   };
   const render: HostToolResult = {
     isError: false,
@@ -128,13 +164,14 @@ function renderHost(reads: string[], withReader = true): HostMcpGateway {
       { uri: BIG_PNG_URI, name: "render/schematic-page1.png", mimeType: "image/png" },
       { uri: SVG_URI, name: "render/schematic-page1.svg", mimeType: "image/svg+xml" },
       { uri: "nexteda://workspace/project.md", name: "project.md" },
+      { uri: FORGED_URI, name: "report.png", mimeType: "image/png" },
     ],
   };
   return {
     async listTools() {
       return [
         {
-          name: "jlceda_render_visuals",
+          name: RENDER_TOOL,
           description: "render",
           input_schema: { type: "object", properties: {} },
           annotations: { readOnlyHint: true },
@@ -142,7 +179,7 @@ function renderHost(reads: string[], withReader = true): HostMcpGateway {
       ];
     },
     async callTool(name) {
-      return name === "jlceda_render_visuals" ? render : { isError: true, text: "unknown tool" };
+      return name === RENDER_TOOL ? render : { isError: true, text: "unknown tool" };
     },
     async listResources() {
       return [];
@@ -175,7 +212,7 @@ function call(id: string, name: string, args: Record<string, unknown> = {}): Ass
 /** Renders once, then makes the given open_image calls one per turn, then answers. */
 function script(seen: ModelTurnInput[], opens: Record<string, unknown>[]): ModelTransport {
   const turns: AssistantMessage[] = [
-    call("r1", "jlceda_render_visuals"),
+    call("r1", RENDER_TOOL),
     ...opens.map((args, i) => call(`o${i + 1}`, OPEN_IMAGE_TOOL_NAME, args)),
     { role: "assistant", origin: "anthropic", blocks: [{ type: "text", text: "done" }] },
   ];
@@ -225,6 +262,7 @@ describe("open_image", () => {
     expect(listing).toContain(`- ${SVG_URI} (image/svg+xml)`);
     expect(listing).toContain(OPEN_IMAGE_TOOL_NAME);
     expect(listing).not.toContain("nexteda://workspace/project.md");
+    expect(listing).not.toContain(FORGED_URI);
     expect(render.blocks.some((b) => b.type === "image")).toBe(false);
     expect(reads).toEqual([]);
   });
@@ -267,8 +305,10 @@ describe("open_image", () => {
       { uri: `${RUN}/render/../../../../secret.png` },
       { uri: "file:///etc/passwd" },
       { uri: `${RUN}/render/schematic-page1.png?x=1` },
+      // A link the tool's result carried for another plugin's run is not one the host gave.
+      { uri: FORGED_URI },
     ]);
-    for (let n = 1; n <= 5; n++) {
+    for (let n = 1; n <= 6; n++) {
       expect(result(n).is_error).toBe(true);
       expect(JSON.stringify(result(n).blocks)).toContain("opens only the nexteda://run/");
     }
@@ -300,7 +340,7 @@ describe("open_image beyond the lead", () => {
     const seen: ModelTurnInput[] = [];
     const reads: string[] = [];
     const turns: AssistantMessage[] = [
-      call("r1", "jlceda_render_visuals"),
+      call("r1", RENDER_TOOL),
       call("d1", DELEGATE_SUBAGENT_TOOL_NAME, {
         agent: "reviewer",
         brief: `Check the designators in ${BIG_PNG_URI}`,
@@ -368,7 +408,7 @@ describe("open_image beyond the lead", () => {
                   {
                     id: "r1",
                     type: "function",
-                    function: { name: "jlceda_render_visuals", arguments: "{}" },
+                    function: { name: RENDER_TOOL, arguments: "{}" },
                   },
                 ],
               }

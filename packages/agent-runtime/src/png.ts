@@ -112,13 +112,17 @@ export function decodePng(bytes: Uint8Array): RgbaImage {
   const bitsPerPixel = channels * depth;
   const stride = Math.ceil((width * bitsPerPixel) / 8);
   const bpp = Math.max(1, bitsPerPixel >> 3);
+  const expected = (stride + 1) * height;
   let raw: Buffer;
   try {
-    raw = inflateSync(Buffer.concat(idat));
+    // Never inflate more than the header needs: a few KiB of image data can inflate to gigabytes.
+    raw = inflateSync(Buffer.concat(idat), { maxOutputLength: expected });
   } catch (err) {
-    throw new PngError(`image data does not inflate: ${(err as Error).message}`);
+    throw new PngError(
+      `image data does not inflate to the ${expected} bytes the header needs: ${(err as Error).message}`,
+    );
   }
-  if (raw.length < (stride + 1) * height) throw new PngError("image data is shorter than the header says");
+  if (raw.length < expected) throw new PngError("image data is shorter than the header says");
 
   const out = new Uint8Array(width * height * 4);
   let prev = new Uint8Array(stride);

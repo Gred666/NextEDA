@@ -66,9 +66,15 @@ export const OPEN_IMAGE_SPEC: ToolSpec = {
 export class LinkedRunFiles {
   private readonly links = new Map<string, HostResourceLink>();
 
-  /** Records the run-file links of one tool result and returns the text that lists them for the model. */
-  add(links: readonly HostResourceLink[] | undefined, canOpen: boolean): string {
-    const runLinks = (links ?? []).filter((l) => isRunFileUri(l.uri));
+  /**
+   * Records the run-file links of one tool result and returns the text that lists them for the model.
+   * The host names a plugin's tools `<plugin slug>__<tool>` and links that plugin's runs under the
+   * same slug; a link to any other run came from the plugin's own text, not from the host, and is
+   * left out, so one plugin cannot point the model at another plugin's files.
+   */
+  add(links: readonly HostResourceLink[] | undefined, canOpen: boolean, toolName: string): string {
+    const slug = pluginSlugOf(toolName);
+    const runLinks = (links ?? []).filter((l) => isRunFileUri(l.uri) && runSlugOf(l.uri) === slug);
     if (runLinks.length === 0) return "";
     for (const link of runLinks) this.links.set(link.uri, link);
     const lines = runLinks.slice(0, MAX_LISTED_LINKS).map((l) => {
@@ -90,6 +96,18 @@ export class LinkedRunFiles {
     return this.links.size;
   }
 }
+
+/** `nexteda_eda_jlceda` for `nexteda_eda_jlceda__jlceda_render_visuals`; undefined for a host tool. */
+function pluginSlugOf(toolName: string): string | undefined {
+  const at = toolName.indexOf("__");
+  return at > 0 ? toolName.slice(0, at) : undefined;
+}
+
+function runSlugOf(uri: string): string {
+  return uri.slice(RUN_URI_PREFIX.length).split("/", 1)[0] ?? "";
+}
+
+const RUN_URI_PREFIX = "nexteda://run/";
 
 export function isRunFileUri(uri: string): boolean {
   return RUN_FILE_URI.test(uri) && !uri.split("/").some((seg) => seg === ".." || seg === ".");
