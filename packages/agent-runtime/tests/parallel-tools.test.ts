@@ -61,6 +61,10 @@ function transportFor(calls: ToolCallBlock[], delayMs: number) {
       const text = brief && "text" in brief ? brief.text : "";
       const task = /task (\w+)/.exec(text)?.[1];
       // A subagent's first message is the brief the lead wrote; the lead's is the person's request.
+      if (task?.startsWith("fail")) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs / 2));
+        throw new Error(`vendor refused ${task}`);
+      }
       if (task) {
         state.inFlight++;
         state.maxInFlight = Math.max(state.maxInFlight, state.inFlight);
@@ -292,5 +296,22 @@ describe("runToolStep", () => {
     expect(together.some((g) => g.includes("s") && g.length > 1)).toBe(false);
     expect(Math.max(...together.map((g) => g.length))).toBe(2);
     expect(await runToolStep([], { parallel: () => true, run, limit: 4 })).toEqual([]);
+  });
+});
+
+describe("one failing call among parallel ones", () => {
+  it("comes back as its own error result; the others finish and keep their places", async () => {
+    const calls = [delegate("a", "reader"), delegate("fail1", "reader"), delegate("c", "reader")];
+    const { transport, state } = transportFor(calls, 200);
+    const { agent } = lead(transport);
+    await agent.runTurn("go");
+    expect(state.maxInFlight).toBe(2);
+    const results = resultsOf(agent);
+    expect(results.map((r) => r.call_id)).toEqual(["a", "fail1", "c"]);
+    expect(results[0]?.is_error).toBeFalsy();
+    expect(textOf(results[0] as ToolResultBlock)).toContain("done a");
+    expect(results[1]?.is_error).toBe(true);
+    expect(textOf(results[1] as ToolResultBlock)).toContain("vendor refused fail1");
+    expect(textOf(results[2] as ToolResultBlock)).toContain("done c");
   });
 });
