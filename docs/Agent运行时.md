@@ -201,6 +201,17 @@ pnpm -C packages/agent-runtime test
 - 超窗后自动下调（2026-12-23）：服务端以「太长」拒绝请求时（`overflow.ts` 的 `contextOverflow`：只认 400 / 413 或没有状态码，认 OpenAI 系的 `context_length_exceeded` 与「maximum context length is N tokens」、Anthropic 的「prompt is too long: X tokens > N maximum」、Gemini 的「exceeds the maximum number of tokens allowed (N)」、百炼的「Range of input length should be [1, N]」（`InternalError.Algo.InvalidParameter`，见百炼错误码页；它列的另一种写法带 `context_length_exceeded`）），主程和子 Agent 把这次路由到的模型窗口压到服务端说的 N（没说就取这次发出去的估算的 3/4），发 `context_window_lowered` 事件，折叠后同一步重试一次（这次拒绝没有让窗口变小时不重试：上限已经生效过，或者小于 1024 不可信，重发只会再被拒）；还失败就照实抛出原错误，第一步失败时用户这句话照旧不进历史。压低只降不升，盖过用户写的、读到的和默认的窗口（服务端拒绝就是证据）。没有路由器（没有登记表）或关了折叠时不重试。
 - 没做：长上下文路由（`routing.longContext`）换上的模型在切过去之前不参与取最小窗口（切过去之后按它的窗口折叠，见下面的 #312）；小窗口下交接单每条用户消息的上限随之变短（4K 约 120 字、32K 约 980 字），很长的原始需求会被截断，硬约束应写进锚定设计契约。没用真实的小窗口模型或会报超窗的服务端跑过，只用假服务端。
 
+**按厂商择优派子 Agent**（#238 第 5 项，2026-12-23）
+
+- 起因：同一家族的模型审自己的产物有系统性的偏爱（Panickssery、Bowman、Feng，NeurIPS 2024，`arXiv:2404.13076`），投产前的复核要能换一家；主程原来只能用子 Agent 档案里写死的模型，也不知道有哪些家族可用。
+- 家族：`models/vendors.ts` 的 `vendorFamily(provider, model)` 先看模型名（网关的 `vendor/` 前缀、再按名字认 claude、gemini、deepseek、qwen、kimi、minimax、glm、llama、mistral、grok、gpt/o 系），再看只出一家的内置 Provider。认不出的（`orcarouter/auto` 这类路由、网关上的自定义名字）不算第二家。`hasSameVendorWarning()` 改成比家族（经 OpenRouter 的 `deepseek/…` 和官方 `deepseek` 算同一家）。
+- 能挑的模型：`ModelRouter.availableTargets()` 只列路由器里配置了的路由（角色覆盖、备用、默认、长上下文，各一次），而且 Provider 有密钥或本机免密；`availableFamilies()` 每个家族取第一个。主程不能编出不存在的模型名。
+- `delegate_subagent` 新参数：`diversity`（`same` 照旧；`cross_vendor` 换一个和主程不同的家族，子 Agent 自己的路由已经是别家就用它；`panel` 并行跑两家不同家族、都不是主程那家，结果合在一起标明各是哪个模型，提示主程看分歧）和 `model`（点名一个已配置的模型，可带 `#effort`，没配置的或没密钥的拒绝并列出可选的）。没写 `diversity` 时用档案 frontmatter 的 `diversity`，都没写就是 `same`；内置 `reviewer` 没设，默认不换家族，换不换由主程按需要决定（换家族要多一份钱）。
+- 家族不够时照实降级，不报错：`cross_vendor` 只有一家时在主程自己的家族上跑干净上下文复核；`panel` 只有一个别家时第二路用主程那家；只有一家时只跑一路。这三种情况结果开头写明，并发 `same_vendor_warning` 事件（角色、档案、要的 `diversity`、已有的家族）。
+- 主程系统提示在子 Agent 目录后面加一行：主程自己的家族和模型，以及 `diversity` 能用的其它家族（或「没有别的家族」），配置不变就逐字节不变。工具说明和 `reviewer` 的描述写明三类该派的情况（可并行的独立只读查证、超过约 24 KB 的大块原文、投产或不可逆操作前的反例复核）和不该派的（一两步能做完的、前后依赖的修改）。
+- 测试：`tests/cross-vendor.test.ts` 17 项：家族识别（前缀、名字、只出一家的 Provider、认不出的）；可挑模型的顺序、去重、没密钥的排除；同家族判断按家族；`cross_vendor` 换家族、优先子 Agent 自己的别家路由、只有一家时照跑加说明加事件；`same` 不动；`panel` 两家并行（同时在跑 2 个）、结果分别标明、只有一个别家时补主程那家并警告、只有一家时一路；档案的 `diversity` 生效、调用里写的优先；`model` 点名带 effort、没配置或没密钥的拒绝并列出可选、没有路由器时拒绝、未知 `diversity` 拒绝；系统提示里的家族行（多家、一家、没有路由器）；frontmatter 读 `diversity`、拒绝未知值。变异对照 16 处都被抓到。
+- 没做：#238 的 L4（桌面看板「用第二家模型复核」入口和 Token 预估）、L2 的高危导出前复核提醒和大载荷提示、`artifactPaths`，另开 PR。没用真实的多家模型跑过，只用假传输层。
+
 **长上下文路由保持不变**（[#312](https://github.com/Gred666/NextEDA/issues/312)，2026-12-22）
 
 - 问题：`routing.longContext` 每轮按当前历史字数决定走不走长上下文模型。历史刚过阈值时切过去，折叠把它拉回阈值以下，下一轮又切回原模型，两个模型的提示缓存都打不中。
