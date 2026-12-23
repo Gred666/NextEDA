@@ -72,6 +72,8 @@ pub struct Input {
 pub enum Source {
     Datasheet,
     Requirement,
+    /// A value the design itself chose, such as a resistor on the schematic.
+    Design,
     Assumption,
 }
 
@@ -593,7 +595,7 @@ impl Expr<'_> {
         let v = self
             .vars
             .get(token)
-            .with_context(|| format!("unknown input {token:?}"))?;
+            .with_context(|| format!("缺输入 {token}（不知道就不算）"))?;
         self.used.insert(token.to_string());
         Ok(*v)
     }
@@ -671,12 +673,14 @@ fn check_margins(record: &Record, proven: &BTreeSet<String>, margins: &mut Vec<M
         for k in &used {
             let input = &record.inputs[k];
             let (status, why) = match (input.source, input.kind) {
-                (Source::Requirement, _)
+                (Source::Requirement | Source::Design, _)
                     if input.note.as_deref().is_some_and(|n| !n.trim().is_empty()) =>
                 {
                     continue;
                 }
-                (Source::Requirement, _) => (Status::Unverified, "是需求值但没写出处（note）"),
+                (Source::Requirement | Source::Design, _) => {
+                    (Status::Unverified, "是需求值或设计值但没写出处（note）")
+                }
                 (Source::Assumption, _) => (Status::Unverified, "是假设值"),
                 (_, Some(Kind::Typ)) => (Status::Unverified, "只是典型值"),
                 (_, Some(Kind::Absmax)) if !check.absmax => {

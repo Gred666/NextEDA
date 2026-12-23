@@ -221,6 +221,14 @@ fn an_absolute_maximum_is_not_an_operating_range() {
 }
 
 #[test]
+fn a_design_value_counts_once_it_says_where_it_comes_from() {
+    let mut r = record();
+    r["inputs"]["load"]["source"] = json!("design");
+    let report = run(r, Some(library()), Some(supply()));
+    assert_eq!(report.status, Status::Pass);
+}
+
+#[test]
 fn assumptions_and_unreadable_formulas_stay_unverified() {
     for (field, value) in [("source", "assumption"), ("note", " ")] {
         let mut r = record();
