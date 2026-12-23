@@ -372,6 +372,22 @@ impl JlcedaMcpServer {
                 tool
             },
             tool_def(
+                "jlceda_object_fingerprints",
+                "For the NextEDA host only (objectFingerprints): fingerprint parts, placements, nets, vias and copper by net on a copy of a board the host put in this call's run directory, so evidence expires only when the objects it rests on change. Never opens the project itself.",
+                object!({
+                    "type": "object",
+                    "required": ["projectRoot", "files", "objects"],
+                    "properties": {
+                        "projectRoot": { "type": "string" },
+                        "files": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 1 },
+                        "objects": { "type": "array", "items": { "type": "string" }, "maxItems": 256 }
+                    },
+                    "additionalProperties": false
+                }),
+                true,
+                false,
+            ),
+            tool_def(
                 "jlceda_diff_snapshots",
                 "Compute deterministic semantic structural diff (parts, placements, schematic/PCB nets, vias) between two native JLCEDA readback snapshots.",
                 object!({
@@ -523,6 +539,41 @@ impl JlcedaMcpServer {
                     "revision": obs.revision(),
                     "snapshot": obs.raw(),
                 }))
+            }
+            "jlceda_object_fingerprints" => {
+                reject_unknown_keys(&args, &["projectRoot", "files", "objects"])?;
+                let request: nexteda_plugin_sdk::ObjectFingerprintRequest =
+                    serde_json::from_value(args).context("invalid fingerprint request")?;
+                let [file] = request.files.as_slice() else {
+                    bail!("\"files\" must name exactly one board");
+                };
+                ensure!(
+                    request.objects.len() <= 256,
+                    "at most 256 objects in one request"
+                );
+                let run = crate::output::host_run_dir_with_copy(run_dir.as_ref())?;
+                let manifest = Path::new(&request.project_root).join(file);
+                let mut cli = lend(exe, drift, warm, keep, closing)?;
+                let project = cli.open_run_copy(&manifest, &run, None)?;
+                let response = if crate::fingerprint::needs_geometry(&request.objects) {
+                    cli.require(&[Capability::BoardGeometry])?;
+                    let details = if crate::fingerprint::needs_properties(&request.objects) {
+                        Some(cli.inspect(&project)?["details"].take())
+                    } else {
+                        None
+                    };
+                    let (obs, geometry) = cli.observe_geometry(&project)?;
+                    let board = crate::fingerprint::Board {
+                        snapshot: geometry.snapshot(),
+                        pcb: &geometry.pcb,
+                        details: details.as_ref(),
+                    };
+                    crate::fingerprint::fingerprint(obs.raw(), Some(board), &request.objects)
+                } else {
+                    let obs = cli.observe(&project)?;
+                    crate::fingerprint::fingerprint(obs.raw(), None, &request.objects)
+                };
+                Ok(serde_json::to_value(response)?)
             }
             "jlceda_check_design" => {
                 reject_unknown_keys(&args, &["workcopyManifest", "board"])?;

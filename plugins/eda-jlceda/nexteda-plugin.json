@@ -38,5 +38,11 @@
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"
+  },
+  "objectFingerprints": {
+    "tool": "jlceda_object_fingerprints",
+    "files": [
+      "**/*.eprj3"
+    ]
   }
 }

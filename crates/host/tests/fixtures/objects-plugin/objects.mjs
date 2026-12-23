@@ -6,7 +6,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 
-const fingerprint = ({ projectRoot, files, objects }) => {
+// Like a real editor plugin, it opens only the private copy the host made in this call's run
+// directory, never the project itself.
+const fingerprint = ({ projectRoot, files, objects }, runDir) => {
+  if (!runDir || path.resolve(projectRoot) !== path.resolve(runDir, 'copy')) {
+    throw new Error(`projectRoot ${projectRoot} is not this call's copy`);
+  }
   const objectsOut = {};
   const unknown = {};
   const board = JSON.parse(fs.readFileSync(path.join(projectRoot, files[0]), 'utf8'));
@@ -43,7 +48,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       return reply({ tools });
     case 'tools/call':
       try {
-        const out = fingerprint(msg.params.arguments ?? {});
+        const out = fingerprint(msg.params.arguments ?? {}, msg.params._meta?.['io.nexteda/runDir']);
         return reply({ content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out });
       } catch (e) {
         return reply({ content: [{ type: 'text', text: String(e.code || e.message) }], isError: true });

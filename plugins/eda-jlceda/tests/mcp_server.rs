@@ -2494,3 +2494,90 @@ fn live_mcp_lays_out_testcase_1() -> Result<()> {
         Ok(None)
     })
 }
+
+/// `jlceda_object_fingerprints` (#357) opens only the copy the host put in this call's run
+/// directory, answers each key with a fingerprint or a reason, and never opens anything else.
+#[test]
+fn object_fingerprints_read_only_the_hosts_copy_in_the_run_directory() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let mock = fixtures::MockCli::build(&root, "4.1.123.e61f456f")?;
+    // What the mock's `inspect` answers: the same empty board, with no parts to detail.
+    std::fs::create_dir_all(root.join("page"))?;
+    std::fs::write(
+        root.join("page/before.json"),
+        json!({"snapshot": {"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}},
+               "details": {}})
+        .to_string(),
+    )?;
+    // The host copies the board's own folder to `<runDir>/copy/<same relative path>`.
+    let run = root.join("runs").join("1765843200000-1a2b3c4d");
+    let board_dir = run.join("copy/hardware/board");
+    std::fs::create_dir_all(&board_dir)?;
+    std::fs::write(board_dir.join("board.eprj3"), b"{}")?;
+    let meta = json!({ "io.nexteda/runDir": run.to_string_lossy().replace('\\', "/") });
+    let request = |root: &Path, file: &str| {
+        json!({
+            "projectRoot": root.to_string_lossy(),
+            "files": [file],
+            "objects": ["net:GND", "part:R5", "tracks:net:GND", "pour:GND:BOTTOM", "silk:R5"]
+        })
+    };
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+
+    let resp = client.call_with_meta(
+        "jlceda_object_fingerprints",
+        request(&run.join("copy"), "hardware/board/board.eprj3"),
+        &meta,
+    )?;
+    assert_ne!(resp["result"]["isError"], true, "{resp}");
+    let answer = &resp["result"]["structuredContent"];
+    let fp = answer["objects"]["tracks:net:GND"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(fp.len(), 64, "{answer}");
+    // The mock board has no GND net, no R5, an unpoured GND pour and no silkscreen readback.
+    for (key, why) in [
+        ("net:GND", "no net GND"),
+        ("part:R5", "no part R5"),
+        ("pour:GND:BOTTOM", "not poured"),
+        ("silk:R5", "silkscreen"),
+    ] {
+        let reason = answer["unknown"][key].as_str().unwrap_or_default();
+        assert!(reason.contains(why), "{key}: {answer}");
+    }
+    // A fingerprint for copper means the geometry was read: without it the key is unknown.
+
+    // A board outside this call's copy is refused, even a host workcopy.
+    let workcopy = fixtures::workcopy(&root, "board_wc")?;
+    let workcopy_root = workcopy
+        .parent()
+        .and_then(Path::parent)
+        .context("workcopy root")?;
+    for (root_dir, file) in [
+        (
+            workcopy_root.to_owned(),
+            "board_wc/board_wc.eprj3".to_owned(),
+        ),
+        (
+            run.join("copy"),
+            "../copy/hardware/board/board.eprj3".to_owned(),
+        ),
+    ] {
+        let resp = client.call_with_meta(
+            "jlceda_object_fingerprints",
+            request(&root_dir, &file),
+            &meta,
+        )?;
+        assert_eq!(resp["result"]["isError"], true, "{file}: {resp}");
+    }
+    // Without the host's run directory there is no copy to read.
+    let resp = client.request(
+        "tools/call",
+        json!({ "name": "jlceda_object_fingerprints",
+                "arguments": request(&run.join("copy"), "hardware/board/board.eprj3") }),
+    )?;
+    assert_eq!(resp["result"]["isError"], true, "{resp}");
+    client.shutdown()
+}

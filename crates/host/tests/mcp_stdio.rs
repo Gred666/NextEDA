@@ -1816,7 +1816,7 @@ fn mcp_stdio_plugin_fingerprints_expire_only_the_changed_part() -> Result<()> {
             "kind": "process", "license": "Apache-2.0", "entry": "objects.mjs",
             "contentSha256": nexteda_host::compute_plugin_content_sha256(&dir, &files)?,
             "files": files,
-            "permissions": { "filesystem": "project-readonly", "network": "none", "externalBinary": ["node"] },
+            "permissions": { "filesystem": "project-readonly", "network": "none", "output": "run-dir", "externalBinary": ["node"] },
             "signature": { "publisher": "test", "status": "unsigned" },
             "objectFingerprints": { "tool": tool, "files": [pattern] }
         });
