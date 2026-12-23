@@ -354,6 +354,7 @@ pub struct ReadonlyWorkspace {
     root: PathBuf,
     cache_dir: PathBuf,
     fingerprint_index: FingerprintIndex,
+    fingerprinter: evidence_deps::FingerprinterSlot,
 }
 
 impl ReadonlyWorkspace {
@@ -382,6 +383,7 @@ impl ReadonlyWorkspace {
             root,
             cache_dir,
             fingerprint_index,
+            fingerprinter: Default::default(),
         })
     }
 
@@ -441,7 +443,13 @@ impl ReadonlyWorkspace {
         let current_fp = self.fingerprints()?;
         let bound_files = bind_evidence_files(input.files, &current_fp)?;
         let depends_on = evidence_deps::normalize_depends_on(&input.depends_on)?;
-        let bound_objects = evidence_deps::bind_objects(&self.root, &depends_on, &current_fp)?;
+        let bound_objects = evidence_deps::bind_objects(
+            &self.root,
+            &depends_on,
+            &current_fp,
+            &bound_files,
+            self.fingerprinter.get(),
+        )?;
         let project_digest = canonical_sha256(&current_fp)?;
 
         // Several readonly hosts may share this cache; ids and seqs come from read-then-append.
@@ -499,6 +507,7 @@ impl ReadonlyWorkspace {
             &self.cache_dir.join("evidence.jsonl"),
             &self.root,
             current_fp,
+            self.fingerprinter.get(),
         )
     }
 
@@ -593,6 +602,7 @@ pub struct ManagedWorkspace {
     next_evidence_id: u64,
     state: WorkspaceState,
     fingerprint_index: FingerprintIndex,
+    fingerprinter: evidence_deps::FingerprinterSlot,
 }
 
 impl ManagedWorkspace {
@@ -690,6 +700,7 @@ impl ManagedWorkspace {
             next_evidence_id: max_evidence_id + 1,
             state,
             fingerprint_index: loaded_idx,
+            fingerprinter: Default::default(),
         };
         // Ensure baseline & incremental fingerprint index are initialized.
         let baseline_path = ws.baseline_path();
@@ -1313,7 +1324,13 @@ impl ManagedWorkspace {
         let current_fp = self.fingerprints()?;
         let bound_files = bind_evidence_files(input.files, &current_fp)?;
         let depends_on = evidence_deps::normalize_depends_on(&input.depends_on)?;
-        let bound_objects = evidence_deps::bind_objects(&self.root, &depends_on, &current_fp)?;
+        let bound_objects = evidence_deps::bind_objects(
+            &self.root,
+            &depends_on,
+            &current_fp,
+            &bound_files,
+            self.fingerprinter.get(),
+        )?;
         let project_digest = canonical_sha256(&current_fp)?;
         let record = EvidenceRecord {
             id: self.next_evidence_id,
@@ -1352,6 +1369,7 @@ impl ManagedWorkspace {
             &self.runtime_dir.join("evidence.jsonl"),
             &self.root,
             current_fp,
+            self.fingerprinter.get(),
         )
     }
 
@@ -1540,6 +1558,18 @@ impl WorkspaceSession {
         match self {
             Self::Readonly(ws) => ws.list_evidence(),
             Self::Managed(ws) => ws.list_evidence(),
+        }
+    }
+
+    /// Let plugins that declare `objectFingerprints` vouch for circuit objects (#357).
+    pub fn set_object_fingerprinter(
+        &mut self,
+        oracle: std::sync::Arc<dyn evidence_deps::ObjectFingerprinter>,
+    ) {
+        let slot = evidence_deps::FingerprinterSlot::new(oracle);
+        match self {
+            Self::Readonly(ws) => ws.fingerprinter = slot,
+            Self::Managed(ws) => ws.fingerprinter = slot,
         }
     }
 
@@ -2335,6 +2365,7 @@ fn evaluate_evidence_staleness(
     evidence_path: &Path,
     root: &Path,
     current_fp: &BTreeMap<String, String>,
+    oracle: Option<&dyn evidence_deps::ObjectFingerprinter>,
 ) -> Result<Vec<EvidenceView>> {
     let records: Vec<EvidenceRecord> = read_jsonl(evidence_path)?;
     if records.is_empty() {
@@ -2379,7 +2410,9 @@ fn evaluate_evidence_staleness(
                 root,
                 &view.record.depends_on,
                 &view.record.bound_objects,
+                &view.record.bound_files,
                 current_fp,
+                oracle,
             );
             let mut fallback = check.fallback;
             fallback.extend(removed.iter().map(|p| format!("bound file removed: {p}")));
@@ -2387,10 +2420,12 @@ fn evaluate_evidence_staleness(
             if fallback.is_empty() {
                 // A changed bound file is excused only when objects living in it were compared;
                 // a change in any other bound file still expires the evidence.
-                let vouched = evidence_deps::files_vouched_for(
+                let mut vouched = evidence_deps::files_vouched_for(
                     &view.record.depends_on,
                     &view.record.bound_files,
                 );
+                // A board a plugin compared object by object is vouched for too.
+                vouched.extend(check.plugin_files);
                 for (path, hash) in &view.record.bound_files {
                     if current_fp.get(path).is_some_and(|now| now != hash) {
                         if vouched.contains(path) {
@@ -3299,7 +3334,7 @@ mod tests {
         assert!(!r5.stale);
         assert_eq!(
             r5.fallback_reason.as_deref(),
-            Some("part:R5: no plugin provides fingerprints for part objects yet")
+            Some("part:R5: no plugin fingerprints part objects in this session")
         );
 
         // An unrelated file: the evidence bound to the board stays; the unbound one is judged by
@@ -3559,6 +3594,148 @@ mod tests {
         // The only miss is a conclusion whose declared dependency was incomplete (the LDO's thermal
         // margin also rests on R-4); whole-file binding misses nothing but expires 75 of 84.
         assert_eq!((numbered, whole), ((8, 1), (75, 0)));
+        Ok(())
+    }
+
+    /// Stands in for a plugin: a `*.board` file is JSON `{ "R5": "..." }`; the fingerprint of
+    /// `part:R5` is the SHA-256 of its value. Counts calls; `fail` makes every call an error.
+    struct FakeBoardPlugin {
+        calls: std::sync::atomic::AtomicUsize,
+        fail: std::sync::atomic::AtomicBool,
+    }
+
+    impl evidence_deps::ObjectFingerprinter for FakeBoardPlugin {
+        fn handles(&self, file: &str) -> bool {
+            file.ends_with(".board")
+        }
+
+        fn fingerprint(
+            &self,
+            root: &Path,
+            file: &str,
+            objects: &[String],
+        ) -> Result<nexteda_plugin_sdk::ObjectFingerprintResponse> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            ensure!(!self.fail.load(Ordering::SeqCst), "plugin crashed");
+            let board: BTreeMap<String, String> =
+                serde_json::from_slice(&fs::read(root.join(file))?)?;
+            let mut resp = nexteda_plugin_sdk::ObjectFingerprintResponse::default();
+            for key in objects {
+                let name = key.split_once(':').map_or("", |(_, n)| n);
+                match board.get(name) {
+                    Some(v) if v == "bad" => {
+                        resp.objects.insert(key.clone(), "not-a-hash".into());
+                    }
+                    Some(v) => {
+                        resp.objects.insert(key.clone(), hex_sha256(v.as_bytes()));
+                    }
+                    None => {
+                        resp.unknown.insert(key.clone(), "not on this board".into());
+                    }
+                }
+            }
+            Ok(resp)
+        }
+    }
+
+    fn with_fake_plugin(ws: &mut ManagedWorkspace) -> std::sync::Arc<FakeBoardPlugin> {
+        let fake = std::sync::Arc::new(FakeBoardPlugin {
+            calls: Default::default(),
+            fail: Default::default(),
+        });
+        ws.fingerprinter = evidence_deps::FingerprinterSlot::new(fake.clone());
+        fake
+    }
+
+    #[test]
+    fn a_plugin_fingerprint_expires_only_the_part_that_changed() -> Result<()> {
+        let dir = tempdir()?;
+        fs::write(dir.path().join("project.md"), REQS)?;
+        fs::write(
+            dir.path().join("main.board"),
+            r#"{"R5":"10k 0603 VCC/EN","R6":"5.1k CC1/GND"}"#,
+        )?;
+        fs::write(dir.path().join("other.txt"), "x")?;
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+        let fake = with_fake_plugin(&mut ws);
+        let r5 = ws.record_evidence(depends("r5", &["main.board"], &["part:R5"]))?;
+        assert!(r5.bound_objects.contains_key("part:R5"));
+        ws.record_evidence(depends("r6", &["main.board"], &["part:R6"]))?;
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
+
+        // Nothing the plugin reads changed: no call, nothing stale.
+        rewrite(dir.path(), "other.txt", "y")?;
+        let views = ws.list_evidence()?;
+        assert!(views.iter().all(|v| !v.stale), "{views:?}");
+        assert_eq!(
+            fake.calls.load(Ordering::SeqCst),
+            2,
+            "an unchanged board needs no plugin call"
+        );
+
+        // R5 moves to another net: only its conclusion expires.
+        rewrite(
+            dir.path(),
+            "main.board",
+            r#"{"R5":"10k 0603 VCC/RST","R6":"5.1k CC1/GND"}"#,
+        )?;
+        let views = ws.list_evidence()?;
+        let r5 = view(&views, "r5");
+        assert_eq!(r5.stale_reasons, ["object changed: part:R5"]);
+        assert_eq!(r5.fallback_reason, None);
+        let r6 = view(&views, "r6");
+        assert!(!r6.stale, "{r6:?}");
+        assert_eq!(r6.files_changed_objects_unchanged, ["main.board"]);
+        Ok(())
+    }
+
+    #[test]
+    fn what_a_plugin_cannot_vouch_for_is_judged_by_whole_files() -> Result<()> {
+        let dir = tempdir()?;
+        fs::write(dir.path().join("project.md"), REQS)?;
+        fs::write(dir.path().join("main.board"), r#"{"R5":"a","R7":"bad"}"#)?;
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+        let fake = with_fake_plugin(&mut ws);
+        ws.record_evidence(depends("r5", &["main.board"], &["part:R5"]))?;
+        ws.record_evidence(depends("ghost", &["main.board"], &["part:R9"]))?;
+        ws.record_evidence(depends("bad hash", &["main.board"], &["part:R7"]))?;
+        ws.record_evidence(depends("unread", &["project.md"], &["net:3V3"]))?;
+        let views = ws.list_evidence()?;
+        assert_eq!(
+            view(&views, "ghost").fallback_reason.as_deref(),
+            Some("part:R9: was not fingerprinted when recorded")
+        );
+        assert_eq!(
+            view(&views, "bad hash").fallback_reason.as_deref(),
+            Some("part:R7: was not fingerprinted when recorded")
+        );
+        assert_eq!(
+            view(&views, "unread").fallback_reason.as_deref(),
+            Some("net:3V3: no bound file is read by a plugin that fingerprints objects")
+        );
+        assert!(views.iter().all(|v| !v.stale), "{views:?}");
+
+        // The board changes and the plugin fails: the change is not missed.
+        fake.fail.store(true, Ordering::SeqCst);
+        rewrite(
+            dir.path(),
+            "main.board",
+            r#"{"R5":"a","R7":"bad","R8":"new"}"#,
+        )?;
+        let views = ws.list_evidence()?;
+        let r5 = view(&views, "r5");
+        assert!(
+            r5.fallback_reason
+                .as_deref()
+                .unwrap()
+                .starts_with("part:R5: main.board: plugin crashed"),
+            "{r5:?}"
+        );
+        assert_eq!(r5.stale_reasons, ["bound file modified: main.board"]);
+        for v in views.iter().filter(|v| v.record.subject != "unread") {
+            assert!(v.stale, "{v:?}");
+        }
+        assert!(!view(&views, "unread").stale, "project.md did not change");
         Ok(())
     }
 }

@@ -1784,3 +1784,120 @@ fn mcp_stdio_evidence_expires_by_object_and_lists_checks_to_rerun() -> Result<()
     assert!(tools.contains(&"workspace_recheck_plan".to_owned()));
     Ok(())
 }
+
+/// A plugin that declares `objectFingerprints` vouches for circuit objects once pinned: a part that
+/// changes expires its conclusion, the other part's stays, and before pinning the host judges by
+/// whole files. A tool not marked read-only is never called for fingerprints.
+#[test]
+fn mcp_stdio_plugin_fingerprints_expire_only_the_changed_part() -> Result<()> {
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let project = tempdir()?;
+    let plugins = tempdir()?;
+    for (id, tool, pattern) in [
+        ("test.objects", "board_object_fingerprints", "**/*.board"),
+        (
+            "test.unmarked",
+            "board_object_fingerprints_unmarked",
+            "**/*.rwboard",
+        ),
+    ] {
+        let dir = plugins.path().join(id);
+        fs::create_dir_all(&dir)?;
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/objects-plugin/objects.mjs"),
+            dir.join("objects.mjs"),
+        )?;
+        let files = vec!["objects.mjs".to_owned()];
+        let manifest = json!({
+            "schemaVersion": 1, "id": id, "name": id, "version": "0.0.0",
+            "kind": "process", "license": "Apache-2.0", "entry": "objects.mjs",
+            "contentSha256": nexteda_host::compute_plugin_content_sha256(&dir, &files)?,
+            "files": files,
+            "permissions": { "filesystem": "project-readonly", "network": "none", "externalBinary": ["node"] },
+            "signature": { "publisher": "test", "status": "unsigned" },
+            "objectFingerprints": { "tool": tool, "files": [pattern] }
+        });
+        fs::write(
+            dir.join("nexteda-plugin.json"),
+            serde_json::to_vec(&manifest)?,
+        )?;
+    }
+    fs::create_dir_all(project.path().join("pcb"))?;
+    let board = project.path().join("pcb/main.board");
+    fs::write(&board, r#"{"R5":"10k VCC/EN","R6":"5.1k CC1/GND"}"#)?;
+    fs::write(project.path().join("pcb/other.rwboard"), r#"{"R5":"x"}"#)?;
+
+    let mut client = McpClient::spawn_with_env(
+        project.path(),
+        plugins.path(),
+        false,
+        None,
+        &[],
+        &node_env(&node, major),
+    )?;
+    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    let record = |client: &mut McpClient, subject: &str, file: &str, key: &str| -> Result<Value> {
+        let ev = client.call_tool(
+            "workspace_record_evidence",
+            json!({ "subject": subject, "verdict": "pass", "source": "tool",
+                    "reference": format!("check {subject}"), "files": [file],
+                    "dependsOn": [key] }),
+        )?;
+        assert_eq!(ev["isError"], false, "{ev}");
+        Ok(ev["structuredContent"].clone())
+    };
+    let main = "pcb/main.board";
+
+    // Not pinned: the plugin is not asked, the part stays unbound.
+    let early = record(&mut client, "early", main, "part:R5")?;
+    assert!(early.get("boundObjects").is_none(), "{early}");
+
+    client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    for id in ["test.objects", "test.unmarked"] {
+        let pinned = client.call_tool("plugins_verify_tool_pins", json!({ "pluginId": id }))?;
+        assert_eq!(pinned["structuredContent"]["status"], "pinned", "{pinned}");
+    }
+    let unmarked = record(&mut client, "unmarked", "pcb/other.rwboard", "part:R5")?;
+    assert!(unmarked.get("boundObjects").is_none(), "{unmarked}");
+
+    let r5 = record(&mut client, "r5", main, "part:R5")?;
+    assert!(r5["boundObjects"]["part:R5"].is_string(), "{r5}");
+    record(&mut client, "r6", main, "part:R6")?;
+
+    fs::write(&board, r#"{"R5":"10k VCC/RST","R6":"5.1k CC1/GND"}"#)?;
+    fs::File::options()
+        .write(true)
+        .open(&board)?
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))?;
+    let listed = client.call_tool("workspace_list_evidence", json!({}))?;
+    let evidence = listed["structuredContent"]["evidence"]
+        .as_array()
+        .context("evidence")?
+        .clone();
+    let by = |s: &str| {
+        evidence
+            .iter()
+            .find(|e| e["subject"] == s)
+            .cloned()
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        by("r5")["staleReasons"],
+        json!(["object changed: part:R5"]),
+        "{evidence:?}"
+    );
+    assert_eq!(by("r6")["stale"], false, "{evidence:?}");
+    assert_eq!(
+        by("r6")["filesChangedObjectsUnchanged"],
+        json!(["pcb/main.board"])
+    );
+    assert_eq!(by("early")["stale"], true, "{evidence:?}");
+    assert_eq!(
+        by("early")["fallbackReason"],
+        "part:R5: was not fingerprinted when recorded"
+    );
+    Ok(())
+}

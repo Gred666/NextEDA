@@ -5,6 +5,7 @@
 
 use crate::bundle::{BundleExportOptions, export_bundle};
 use crate::confirm::{self, HumanConfirmer, Refusal};
+use crate::object_fingerprints::PluginFingerprinter;
 use crate::plugin_launch::LaunchContext;
 use crate::plugin_proxy::ProcessPlugins;
 use crate::plugins::{LoadedPlugin, commit_tool_pin, load_plugins, plan_tool_pin};
@@ -1050,6 +1051,19 @@ pub fn serve_stdio(
         .context("create Tokio runtime for MCP stdio")?;
     rt.block_on(async move {
         server.processes = ProcessPlugins::start_all(&server.plugins, launch, plugin_call_timeout)?;
+        if let Some(oracle) = PluginFingerprinter::new(
+            &server.plugins,
+            server.processes.clone(),
+            server.pin_path.clone(),
+            server.runs_root.clone(),
+            tokio::runtime::Handle::current(),
+        ) {
+            server
+                .workspace
+                .lock()
+                .map_err(|_| anyhow!("workspace lock poisoned"))?
+                .set_object_fingerprinter(Arc::new(oracle));
+        }
         let processes = server.processes.clone();
         let pin_path = server.pin_path.clone();
         let served = async {

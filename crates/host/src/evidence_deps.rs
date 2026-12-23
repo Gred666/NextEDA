@@ -9,10 +9,11 @@
 //! The host resolves four kinds itself: numbered requirement and decision paragraphs in
 //! `project.md` / `decisions.md`, datasheets by content hash, and prototype test points (which a
 //! design change never expires). Circuit objects (parts, nets, tracks …) need the EDA adapter that
-//! reads the board; until a plugin provides their fingerprints they always fall back.
+//! reads the board: a plugin that declares `objectFingerprints` fingerprints them in the bound files
+//! it understands. Without such a plugin, or for a file no plugin reads, they fall back.
 
 use anyhow::{Result, bail, ensure};
-use nexteda_plugin_sdk::hex_sha256;
+use nexteda_plugin_sdk::{ObjectFingerprintResponse, hex_sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -287,6 +288,119 @@ fn read_doc(root: &Path, file: &str) -> Result<Option<String>> {
     ))
 }
 
+/// Fingerprints circuit objects in project files: the host's view of the plugins that declare
+/// `objectFingerprints`. Called from blocking code (workspace operations run on the blocking pool).
+pub trait ObjectFingerprinter: Send + Sync {
+    /// Whether some plugin reads this project-relative file.
+    fn handles(&self, file: &str) -> bool;
+    /// The plugin's answer for `objects` in `file`.
+    fn fingerprint(
+        &self,
+        root: &Path,
+        file: &str,
+        objects: &[String],
+    ) -> Result<ObjectFingerprintResponse>;
+}
+
+/// The session's fingerprinter, if any; a slot so workspaces stay `Debug` and `Clone`.
+#[derive(Clone, Default)]
+pub struct FingerprinterSlot(Option<std::sync::Arc<dyn ObjectFingerprinter>>);
+
+impl FingerprinterSlot {
+    pub fn new(oracle: std::sync::Arc<dyn ObjectFingerprinter>) -> Self {
+        Self(Some(oracle))
+    }
+
+    pub fn get(&self) -> Option<&dyn ObjectFingerprinter> {
+        self.0.as_deref()
+    }
+}
+
+impl std::fmt::Debug for FingerprinterSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "FingerprinterSlot(set)"
+        } else {
+            "FingerprinterSlot(none)"
+        })
+    }
+}
+
+fn is_circuit_key(key: &str) -> bool {
+    parse_object_key(key).is_ok_and(|(kind, _)| CIRCUIT_KINDS.contains(&kind))
+}
+
+/// The files of `bound_files` a plugin reads, sorted.
+fn plugin_files<'a>(
+    bound_files: &'a BTreeMap<String, String>,
+    oracle: &dyn ObjectFingerprinter,
+) -> Vec<&'a str> {
+    bound_files
+        .keys()
+        .map(String::as_str)
+        .filter(|f| oracle.handles(f))
+        .collect()
+}
+
+/// Ask the plugin once per file for every circuit key; key → combined fingerprint over all the
+/// files, or the reason one file could not give it.
+fn circuit_fingerprints(
+    root: &Path,
+    files: &[&str],
+    keys: &[&str],
+    oracle: &dyn ObjectFingerprinter,
+) -> BTreeMap<String, Result<String, String>> {
+    let owned: Vec<String> = keys.iter().map(|k| (*k).to_owned()).collect();
+    let answers: Vec<(&str, Result<ObjectFingerprintResponse, String>)> = files
+        .iter()
+        .map(|f| {
+            (
+                *f,
+                oracle
+                    .fingerprint(root, f, &owned)
+                    .map_err(|err| format!("{err:#}")),
+            )
+        })
+        .collect();
+    let mut out = BTreeMap::new();
+    for key in keys {
+        let mut lines = String::new();
+        let mut failure = None;
+        for (file, answer) in &answers {
+            let part = match answer {
+                Err(err) => Err(format!("{file}: {err}")),
+                Ok(resp) => match (resp.objects.get(*key), resp.unknown.get(*key)) {
+                    (Some(fp), None) if is_hex_sha256(fp) => Ok(fp.clone()),
+                    (Some(_), None) => Err(format!("{file}: not a SHA-256 fingerprint")),
+                    (_, Some(reason)) => Err(format!("{file}: {reason}")),
+                    (None, None) => Err(format!("{file}: the plugin did not answer")),
+                },
+            };
+            match part {
+                Ok(fp) => lines.push_str(&format!("{file}\0{fp}\n")),
+                Err(err) => {
+                    failure = Some(err);
+                    break;
+                }
+            }
+        }
+        out.insert(
+            (*key).to_owned(),
+            match failure {
+                Some(err) => Err(err),
+                None => Ok(hex_sha256(lines.as_bytes())),
+            },
+        );
+    }
+    out
+}
+
+fn is_hex_sha256(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
 /// What the evidence's host-resolved objects look like now: key → fingerprint. Circuit objects are
 /// left out (the caller falls back for them). Fails when an object the caller named cannot be
 /// found, so a typo is caught at record time instead of being silently judged by whole files.
@@ -294,8 +408,29 @@ pub fn bind_objects(
     root: &Path,
     depends_on: &[String],
     current_fp: &BTreeMap<String, String>,
+    bound_files: &BTreeMap<String, String>,
+    oracle: Option<&dyn ObjectFingerprinter>,
 ) -> Result<BTreeMap<String, String>> {
     let mut bound = BTreeMap::new();
+    // Circuit objects: whatever the plugins can fingerprint now. One they cannot is left unbound
+    // and judged by whole files later; recording never fails for it.
+    let circuit: Vec<&str> = depends_on
+        .iter()
+        .map(String::as_str)
+        .filter(|k| is_circuit_key(k))
+        .collect();
+    if let Some(oracle) = oracle
+        && !circuit.is_empty()
+    {
+        let files = plugin_files(bound_files, oracle);
+        if !files.is_empty() {
+            for (key, fp) in circuit_fingerprints(root, &files, &circuit, oracle) {
+                if let Ok(fp) = fp {
+                    bound.insert(key, fp);
+                }
+            }
+        }
+    }
     let mut docs: BTreeMap<&str, Paragraphs> = BTreeMap::new();
     for key in depends_on {
         let (kind, name) = parse_object_key(key)?;
@@ -351,15 +486,28 @@ pub struct ObjectCheck {
     pub fallback: Vec<String>,
     /// Whether the evidence names a prototype test point.
     pub names_unit: bool,
+    /// Bound files whose circuit objects a plugin compared (only meaningful without fallback).
+    pub plugin_files: BTreeSet<String>,
 }
 
 pub fn check_objects(
     root: &Path,
     depends_on: &[String],
     bound: &BTreeMap<String, String>,
+    bound_files: &BTreeMap<String, String>,
     current_fp: &BTreeMap<String, String>,
+    oracle: Option<&dyn ObjectFingerprinter>,
 ) -> ObjectCheck {
     let mut check = ObjectCheck::default();
+    check_circuit(
+        &mut check,
+        root,
+        depends_on,
+        bound,
+        bound_files,
+        current_fp,
+        oracle,
+    );
     let mut docs: BTreeMap<&str, Result<Option<Paragraphs>, String>> = BTreeMap::new();
     let mut rostered = BTreeSet::new();
     for key in depends_on {
@@ -434,13 +582,75 @@ pub fn check_objects(
             }
         } else if kind == UNIT {
             check.names_unit = true;
-        } else {
-            check.fallback.push(format!(
-                "{key}: no plugin provides fingerprints for {kind} objects yet"
-            ));
         }
     }
     check
+}
+
+fn check_circuit(
+    check: &mut ObjectCheck,
+    root: &Path,
+    depends_on: &[String],
+    bound: &BTreeMap<String, String>,
+    bound_files: &BTreeMap<String, String>,
+    current_fp: &BTreeMap<String, String>,
+    oracle: Option<&dyn ObjectFingerprinter>,
+) {
+    let circuit: Vec<&str> = depends_on
+        .iter()
+        .map(String::as_str)
+        .filter(|k| is_circuit_key(k))
+        .collect();
+    if circuit.is_empty() {
+        return;
+    }
+    let Some(oracle) = oracle else {
+        for key in circuit {
+            let kind = key.split(':').next().unwrap_or_default();
+            check.fallback.push(format!(
+                "{key}: no plugin fingerprints {kind} objects in this session"
+            ));
+        }
+        return;
+    };
+    let files = plugin_files(bound_files, oracle);
+    if files.is_empty() {
+        for key in circuit {
+            check.fallback.push(format!(
+                "{key}: no bound file is read by a plugin that fingerprints objects"
+            ));
+        }
+        return;
+    }
+    let (recorded, unrecorded): (Vec<&str>, Vec<&str>) =
+        circuit.into_iter().partition(|k| bound.contains_key(*k));
+    for key in unrecorded {
+        check
+            .fallback
+            .push(format!("{key}: was not fingerprinted when recorded"));
+    }
+    if recorded.is_empty() {
+        return;
+    }
+    check
+        .plugin_files
+        .extend(files.iter().map(|f| (*f).to_owned()));
+    // Same file content, same objects: only ask the plugin when a file it reads changed.
+    let changed = files
+        .iter()
+        .any(|f| current_fp.get(*f) != bound_files.get(*f));
+    if !changed {
+        return;
+    }
+    for (key, now) in circuit_fingerprints(root, &files, &recorded, oracle) {
+        match now {
+            Err(err) => check.fallback.push(format!("{key}: {err}")),
+            Ok(now) if Some(&now) != bound.get(&key) => {
+                check.stale_reasons.push(format!("object changed: {key}"));
+            }
+            Ok(_) => {}
+        }
+    }
 }
 
 /// Which bound files the named objects vouch for: a file change is excused only when objects that
