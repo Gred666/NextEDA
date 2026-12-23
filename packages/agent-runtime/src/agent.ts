@@ -812,6 +812,11 @@ export class LeadEngineerAgent {
     artifactPaths: string[],
     options: { panelSize?: 1 | 2; agent?: string; signal?: AbortSignal } = {},
   ): Promise<{ error: string } | { text: string; models: string[]; sameVendorWarning: boolean }> {
+    // A review runs beside the lead's own turns, so it must not be able to change the files.
+    const profile = this.profiles?.get(options.agent ?? "reviewer");
+    if (profile && !profile.readOnly) {
+      return { error: `"${profile.name}" may write files, so it can't run as a review from the card.` };
+    }
     return this.delegate(
       {
         agent: options.agent ?? "reviewer",
@@ -855,7 +860,7 @@ export class LeadEngineerAgent {
       }, 0);
     const perReviewer = Math.ceil(chars / 4) + REVIEWER_PROMPT_ALLOWANCE_TOKENS;
     return {
-      models: plan.models.map((m) => m ?? profile.model),
+      models: plan.models.map((m) => m ?? this.profileModel(profile)),
       sameVendorWarning: plan.warning !== undefined,
       estimatedInputTokens: perReviewer * plan.models.length,
     };
@@ -959,9 +964,17 @@ export class LeadEngineerAgent {
     }
     return {
       text: parts.join("\n\n"),
-      models: plan.models.map((m) => m ?? profile.model),
+      models: plan.models.map((m) => m ?? this.profileModel(profile)),
       sameVendorWarning: plan.warning !== undefined,
     };
+  }
+
+  /** The model a profile runs on when no other was picked, as `provider/model`, for the desktop card. */
+  private profileModel(profile: AgentProfile): string {
+    const t = this.router
+      ? this.router.resolveRoleTarget(profile.name, 0, profile.model)
+      : { provider: this.target.provider, model: this.target.model };
+    return `${t.provider}/${t.model}`;
   }
 
   /** `artifactPaths`: relative paths inside the project that exist, at most `MAX_ARTIFACT_PATHS`. */

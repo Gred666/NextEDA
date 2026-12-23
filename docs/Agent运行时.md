@@ -331,3 +331,4 @@ pnpm -C packages/agent-runtime test
 经真宿主（debug 构建，Node 26 拉起插件）：一个临时进程插件把一张真实的 2160×1350 截图写进运行目录，钉住后由主程调用，结果里列出 `nexteda://run/test_render/<运行编号>/render/page1.png`；`open_image` 拿到缩成 1568×980 的图，`region` 0,0,400×300 原样给出；把运行编号换成伪造的，运行时拒绝，直接问宿主也被拒。
 
 没验的：真实的 `jlceda_render_visuals` 渲染结果。这要嘉立创客户端，本机（Linux 云端）跑不了，上面的真宿主验证用的是一张真实截图代替；需要在 Windows 上接嘉立创跑一次。
+- 审查时补（2026-12-23）：看板发起的复核和主程的轮次同时跑，所以只许只读子 Agent，能写的直接报错；返回和估算里的 `models` 写实际要用的 `provider/model`，不再是档案的别名（如 `reviewer`）。

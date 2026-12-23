@@ -445,6 +445,21 @@ describe("review from a desktop card", () => {
       sameVendorWarning: true,
     });
     const r = await agent.runCrossVendorReview("x", [], { panelSize: 2 });
-    expect(r).toMatchObject({ sameVendorWarning: true, models: ["reviewer"] });
+    // The card shows the model the review ran on, not the profile's alias.
+    expect(r).toMatchObject({ sameVendorWarning: true, models: ["deepseek/deepseek-chat"] });
+  });
+
+  it("refuses a review by a subagent that may write, which would run beside the lead's turns", async () => {
+    const dir = project();
+    const s = scripted([]);
+    const profiles = new AgentProfileRegistry();
+    const reviewer = profiles.get("reviewer");
+    if (!reviewer) throw new Error("expected reviewer");
+    profiles.register({ ...reviewer, name: "fixer", readOnly: false });
+    const { agent } = lead(dir, s.transport, undefined, { profiles });
+    expect(await agent.runCrossVendorReview("x", [], { agent: "fixer" })).toEqual({
+      error: '"fixer" may write files, so it can\'t run as a review from the card.',
+    });
+    expect(s.seen).toHaveLength(0);
   });
 });
