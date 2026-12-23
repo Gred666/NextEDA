@@ -264,6 +264,8 @@ impl FingerprintCache {
             } else {
                 Some(self.ask(&root, &key, &wanted))
             };
+            // `Some(None)`: the file no longer has this content.
+            let current_content = !matches!(outcome, Some(None));
             let mut state = self.lock();
             if let Some(outcome) = outcome
                 && let Some(entry) = state.entries.get_mut(&key)
@@ -294,8 +296,19 @@ impl FingerprintCache {
                     }
                 }
             }
-            if let Some(entry) = state.entries.get_mut(&key) {
-                entry.queued = false;
+            // Keys asked for while this read was running were added to `wanted` but not queued
+            // again (the entry was still queued): read them now, so a caller waiting for the queue
+            // to empty gets them. Not after a failure (that waits out its pause) or when the content
+            // changed mid-read (callers then ask under the new hash).
+            let again = state.entries.get_mut(&key).is_some_and(|entry| {
+                let missing = entry.failure.is_none()
+                    && current_content
+                    && entry.wanted.iter().any(|o| !entry.answers.contains_key(o));
+                entry.queued = missing;
+                missing
+            });
+            if again {
+                state.queue.push_back((root, key));
             }
             state.busy = false;
             self.changed.notify_all();

@@ -3802,6 +3802,46 @@ mod tests {
 
     /// The review of #396: a board that changed is read once, however often the status is polled,
     /// and the status never waits for the plugin.
+    /// As the MCP server runs a record: queue the reads, wait outside the lock, then record with no
+    /// wait of its own. A key asked for while the board is already being read for other keys must be
+    /// read too, or the evidence is recorded without it and never judged by objects.
+    #[test]
+    fn a_key_asked_while_the_board_is_being_read_is_read_before_the_wait_ends() -> Result<()> {
+        let dir = tempdir()?;
+        fs::write(dir.path().join("main.board"), r#"{"R5":"10k","R6":"5k1"}"#)?;
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+        let fake = with_fake_plugin(&mut ws);
+        let cache = cache_of(&ws);
+        ws.record_evidence(depends("r5", &["main.board"], &["part:R5"]))?;
+        // From here on as under the MCP server: the workspace itself never waits for the plugin.
+        ws.fingerprinter =
+            evidence_deps::FingerprinterSlot::from_cache(cache.clone(), std::time::Duration::ZERO);
+        rewrite(dir.path(), "main.board", r#"{"R5":"10k","R6":"4k7"}"#)?;
+        fake.delay_ms.store(300, Ordering::SeqCst);
+        let mut session = WorkspaceSession::Managed(ws);
+        // The status poll starts reading the new board for part:R5 and does not wait.
+        let status = session.status()?;
+        assert_eq!(status.objects_pending_count, 1);
+        // Wait until the plugin is reading (it counts the call before it sleeps).
+        let started = std::time::Instant::now();
+        while fake.calls.load(Ordering::SeqCst) < 2 {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(5),
+                "the read never started"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let input = depends("r6", &["main.board"], &["part:R6"]);
+        session.queue_object_reads(Some(&input))?;
+        assert!(cache.wait_idle(std::time::Duration::from_secs(10)));
+        let record = session.record_evidence(input)?;
+        assert!(
+            record.bound_objects.contains_key("part:R6"),
+            "part:R6 was asked for during the read and not read: {record:?}"
+        );
+        Ok(())
+    }
+
     #[test]
     fn polling_a_changed_board_reads_it_once_and_status_never_waits() -> Result<()> {
         let dir = tempdir()?;
