@@ -13,7 +13,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
-const RESERVED_HOST_TOOL_PREFIXES: [&str; 3] = ["workspace_", "plugins_", "pack_"];
+const RESERVED_HOST_TOOL_PREFIXES: [&str; 4] = ["workspace_", "plugins_", "pack_", "experience_"];
 /// v2 stores the full pinned descriptors so a re-pin prompt can show the old text; v1 (digest
 /// only) is still read.
 const PIN_FILE_VERSION: u32 = 2;

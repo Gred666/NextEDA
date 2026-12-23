@@ -108,6 +108,10 @@ impl ExperienceStore {
         })
     }
 
+    pub fn exports_dir(&self) -> PathBuf {
+        self.dir.join("exports")
+    }
+
     pub fn db_path(&self) -> PathBuf {
         self.dir.join("experience.db")
     }
@@ -145,7 +149,7 @@ impl ExperienceStore {
             format!(
                 "experience library {} cannot be used and was left untouched (backups made by export are in {})",
                 path.display(),
-                self.dir.join("exports").display()
+                self.exports_dir().display()
             )
         })?;
         if !existed {
@@ -158,7 +162,7 @@ impl ExperienceStore {
         format!(
             "the experience library {} {what}; it is not recreated over lost data. Restore a copy from {}, or delete {} to start a new one",
             self.db_path().display(),
-            self.dir.join("exports").display(),
+            self.exports_dir().display(),
             self.marker_path().display()
         )
     }
@@ -479,7 +483,7 @@ impl ExperienceStore {
             "the library is empty; nothing to export"
         );
         let conn = self.open()?;
-        let exports = self.dir.join("exports");
+        let exports = self.exports_dir();
         fs::create_dir_all(&exports)?;
         let stem = format!("experience-{}-{}", now_ms(), std::process::id());
         let db = exports.join(format!("{stem}.db"));
