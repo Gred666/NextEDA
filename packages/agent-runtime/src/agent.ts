@@ -11,7 +11,13 @@ import { decodedImageBytes, MAX_TOOL_IMAGE_BYTES } from "./images.js";
 import type { HostImage, HostMcpGateway } from "./mcp-client.js";
 import type { ModelTransport } from "./models/client.js";
 import { contextOverflow } from "./models/overflow.js";
-import { estimateHistoryChars, isAbortError, type ModelRouter } from "./models/router.js";
+import {
+  estimateHistoryChars,
+  isAbortError,
+  type ModelRouter,
+  parseModelSpec,
+  type RouteTarget,
+} from "./models/router.js";
 import type {
   AssistantMessage,
   ImageBlock,
@@ -27,6 +33,7 @@ import type {
   TurnTarget,
   UserBlock,
 } from "./models/types.js";
+import { vendorFamily } from "./models/vendors.js";
 import { loadPinnedContract, type PinnedContractOptions } from "./pinned-contract.js";
 import { PolicyEngine, type SideEffectCategory } from "./policy.js";
 import { type AgentProfile, type AgentProfileRegistry, BUILTIN_AGENT_PROFILES } from "./profiles.js";
@@ -82,6 +89,17 @@ export type AgentEvent =
       windowTokens: number;
     }
   | { type: "subagent_started"; name: string; depth: number }
+  /**
+   * `delegate_subagent` asked for another vendor (`cross_vendor`) or a two-family panel, and the configured
+   * models don't have enough families: the review ran on what there is (#238).
+   */
+  | {
+      type: "same_vendor_warning";
+      role: string;
+      agent: string;
+      diversity: "cross_vendor" | "panel";
+      families: string[];
+    }
   | { type: "subagent_finished"; name: string; depth: number }
   | { type: "assistant_reply"; role: string; text: string };
 
@@ -108,14 +126,20 @@ const LOCAL_EXEC_TOOL_SPEC: ToolSpec = {
 
 const DELEGATE_SUBAGENT_TOOL_SPEC: ToolSpec = {
   name: DELEGATE_SUBAGENT_TOOL_NAME,
-  description:
+  description: [
     "Delegate a bounded, self-contained task to a clean-context subagent defined in the profile registry. Provide all needed paths, constraints, and expected output format in `brief`; only the subagent's final summary returns.",
+    "Delegate only when it clearly pays: (1) independent read-only checks that can run side by side, such as several datasheets or pages to compare; (2) reading a large, noisy source (over about 24 KB) whose detail would crowd your context; (3) an independent hunt for counterexamples before releasing, changing a board or anything irreversible.",
+    "Do not delegate a simple step you can do yourself in one or two tool calls, or a chain of edits that depend on each other: each delegation costs a full extra context.",
+    "`diversity`: `cross_vendor` runs the subagent on a model family other than yours, `panel` on two different families side by side for independent findings; both fall back honestly when only one family is configured. `model` picks one of the configured models by name.",
+  ].join(" "),
   input_schema: {
     type: "object",
     required: ["agent", "brief"],
     properties: {
       agent: { type: "string" },
       brief: { type: "string" },
+      diversity: { type: "string", enum: ["same", "cross_vendor", "panel"] },
+      model: { type: "string" },
       artifacts: {
         type: "array",
         items: {
@@ -370,7 +394,13 @@ export class LeadEngineerAgent {
     const allowedToolMap = new Map(tools.map((tool) => [tool.name, tool]));
     const loadedSkills = await loadProfileSkills(this.profile, this.skillsMarkdown, this.resolveSkill);
     this.refreshPinnedContract();
-    const system = buildSystemPrompt(this.profile, loadedSkills, this.profiles, this.pinnedText);
+    const system = buildSystemPrompt(
+      this.profile,
+      loadedSkills,
+      this.profiles,
+      this.pinnedText,
+      this.modelFamiliesNote(),
+    );
 
     const rollbackLen = this.history.length;
     const userBlocks: UserBlock[] = [...images, { type: "text", text: userText }];
@@ -744,6 +774,171 @@ export class LeadEngineerAgent {
       ? (call.arguments.artifacts as Array<{ path: string; content: string }>)
       : [];
 
+    const plan = this.planDelegation(call, profile);
+    if ("error" in plan) return errorToolResult(call, plan.error);
+    if (plan.warning) {
+      this.onEvent?.({
+        type: "same_vendor_warning",
+        role: this.profile.name,
+        agent: profile.name,
+        diversity: plan.warning.diversity,
+        families: plan.warning.families,
+      });
+    }
+    // A panel member that fails must neither hide the other's findings nor keep running unseen after the
+    // tool result is back, so every run is awaited and a failure is reported in its own section.
+    const settled = await Promise.allSettled(
+      plan.models.map((model) =>
+        this.runDelegate(model === undefined ? profile : { ...profile, model }, brief, rawArtifacts, signal),
+      ),
+    );
+    const failed = settled.find((r): r is PromiseRejectedResult => r.status === "rejected");
+    if (
+      failed &&
+      (settled.length === 1 || settled.every((r) => r.status === "rejected") || signal?.aborted)
+    ) {
+      throw failed.reason;
+    }
+    const parts =
+      settled.length === 1
+        ? [extractText((settled[0] as PromiseFulfilledResult<AssistantMessage>).value)]
+        : [
+            `Panel of ${settled.length} independent reviewers on different model families. Compare their findings: where they disagree is where to look hardest.`,
+            ...settled.map((r, i) => {
+              const body =
+                r.status === "fulfilled"
+                  ? extractText(r.value)
+                  : `This reviewer failed and gave no findings: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`;
+              return `--- Reviewer ${i + 1} (${plan.models[i]}) ---\n${body}`;
+            }),
+          ];
+    if (plan.warning) parts.unshift(plan.warning.note);
+
+    // One-Way Valve: return only the subagent's compressed final summary to the parent loop.
+    return {
+      type: "tool_result",
+      call_id: call.id,
+      name: call.name,
+      is_error: false,
+      blocks: [{ type: "text", text: parts.join("\n\n") }],
+    };
+  }
+
+  /**
+   * The model each run of a delegation uses (#238): `undefined` keeps the profile's own; a `provider/model`
+   * spec comes from `model` or `diversity`. Only models the router is configured with can be picked.
+   */
+  private planDelegation(
+    call: ToolCallBlock,
+    profile: AgentProfile,
+  ):
+    | { error: string }
+    | {
+        models: Array<string | undefined>;
+        warning?: { diversity: "cross_vendor" | "panel"; families: string[]; note: string };
+      } {
+    const rawDiversity = call.arguments.diversity ?? profile.diversity ?? "same";
+    if (rawDiversity !== "same" && rawDiversity !== "cross_vendor" && rawDiversity !== "panel") {
+      return { error: `Unknown diversity "${String(rawDiversity)}": use same, cross_vendor or panel.` };
+    }
+    const diversity = rawDiversity;
+    const requested = typeof call.arguments.model === "string" ? call.arguments.model.trim() : "";
+    if (requested.length === 0 && diversity === "same") return { models: [undefined] };
+    if (!this.router) {
+      return {
+        error: "No model router is configured, so a subagent can only run on its profile's model.",
+      };
+    }
+    const available = this.router.availableTargets();
+    const spec = (t: RouteTarget) => `${t.provider}/${t.model}${t.effort ? `#${t.effort}` : ""}`;
+    if (requested.length > 0) {
+      const byName = parseModelSpec(requested);
+      const hit = byName
+        ? available.find((t) => t.provider === byName.provider && t.model === byName.model)
+        : undefined;
+      if (!hit) {
+        return {
+          error: `Model "${requested}" is not one of the configured models: ${available.map((t) => `${t.provider}/${t.model}`).join(", ") || "none"}.`,
+        };
+      }
+      return { models: [spec({ ...hit, ...(byName?.effort ? { effort: byName.effort } : {}) })] };
+    }
+    if (diversity === "same") return { models: [undefined] };
+    if (diversity === "panel" && !profile.readOnly) {
+      return {
+        error: `A panel runs two copies of "${profile.name}" at once, so it is only for read-only subagents; use cross_vendor for this one.`,
+      };
+    }
+
+    const lead = this.router.resolveRoleTarget(this.profile.name, 0, this.profile.model);
+    const leadFamily = vendorFamily(lead.provider, lead.model);
+    const families = this.router.availableFamilies();
+    const others = families.filter((f) => f.family !== leadFamily);
+    // The profile's own model comes first when it already is another family: it was chosen for this role.
+    const own = this.router.resolveRoleTarget(profile.name, 0, profile.model);
+    const ownFamily = vendorFamily(own.provider, own.model);
+    const ownUsable = available.some((t) => t.provider === own.provider && t.model === own.model);
+    const ordered =
+      ownFamily && ownFamily !== leadFamily && ownUsable
+        ? [{ family: ownFamily, target: own }, ...others.filter((f) => f.family !== ownFamily)]
+        : others;
+    const names = families.map((f) => f.family);
+    if (diversity === "cross_vendor") {
+      const pick = ordered[0];
+      if (pick) return { models: [spec(pick.target)] };
+      return {
+        models: [undefined],
+        warning: {
+          diversity,
+          families: names,
+          note: `Only one model family is configured (${leadFamily ?? "unknown"}), so this ran on the same family as you, in a clean context. Its findings are not an independent second vendor's.`,
+        },
+      };
+    }
+    // panel: two families other than the lead's, else one other and the lead's own, else a single run.
+    const panel = ordered.slice(0, 2);
+    if (panel.length === 2) return { models: panel.map((f) => spec(f.target)) };
+    const leadOwn = families.find((f) => f.family === leadFamily);
+    const onlyOther = panel[0];
+    if (panel.length === 1 && onlyOther && leadOwn) {
+      return {
+        models: [spec(onlyOther.target), spec(leadOwn.target)],
+        warning: {
+          diversity,
+          families: names,
+          note: `Only two model families are configured, one of them yours (${leadFamily}), so reviewer 2 shares your family.`,
+        },
+      };
+    }
+    return {
+      models: [panel[0] ? spec(panel[0].target) : undefined],
+      warning: {
+        diversity,
+        families: names,
+        note: `Only one model family is configured (${names[0] ?? leadFamily ?? "unknown"}), so the panel ran as a single clean-context review.`,
+      },
+    };
+  }
+
+  /** One line on model families for the lead's system prompt, so it knows whether cross-vendor review exists. */
+  private modelFamiliesNote(): string {
+    if (!this.router || !this.profiles || this.profiles.list("subagent").length === 0) return "";
+    const lead = this.router.resolveRoleTarget(this.profile.name, 0, this.profile.model);
+    const leadFamily = vendorFamily(lead.provider, lead.model);
+    const others = this.router.availableFamilies().filter((f) => f.family !== leadFamily);
+    const primary = `Your model family: ${leadFamily ?? "unknown"} (${lead.provider}/${lead.model}).`;
+    if (others.length === 0) {
+      return `${primary} No other model family is configured: \`diversity\` cross_vendor and panel fall back to your own family.`;
+    }
+    return `${primary} Other families available for \`diversity\`: ${others.map((f) => `${f.family} (${f.target.provider}/${f.target.model})`).join(", ")}.`;
+  }
+
+  private async runDelegate(
+    profile: AgentProfile,
+    brief: string,
+    rawArtifacts: Array<{ path: string; content: string }>,
+    signal: AbortSignal | undefined,
+  ): Promise<AssistantMessage> {
     // Resolve target cleanly without leaking the primary agent's credentials or baseUrl across providers.
     const routed = this.router?.resolveRoleTarget(profile.name, brief.length, profile.model);
     const sameProviderAsLead = !routed || routed.provider === this.target.provider;
@@ -795,15 +990,7 @@ export class LeadEngineerAgent {
         this.onEvent?.(event);
       },
     });
-
-    // One-Way Valve: return only the subagent's compressed final summary to the parent loop.
-    return {
-      type: "tool_result",
-      call_id: call.id,
-      name: call.name,
-      is_error: false,
-      blocks: [{ type: "text", text: extractText(reply) }],
-    };
+    return reply;
   }
 }
 
@@ -1417,6 +1604,7 @@ function buildSystemPrompt(
   skillsMarkdown: string,
   profiles?: AgentProfileRegistry,
   pinnedContract = "",
+  modelFamilies = "",
 ): string {
   const sections = [profile.systemPrompt.trim()];
   if (skillsMarkdown.trim().length > 0) {
@@ -1424,7 +1612,7 @@ function buildSystemPrompt(
   }
   const catalog = profiles?.formatDelegationCatalog() ?? "";
   if (catalog.length > 0) {
-    sections.push(catalog);
+    sections.push(modelFamilies.length > 0 ? `${catalog}\n${modelFamilies}` : catalog);
   }
   if (pinnedContract.length > 0) {
     sections.push(pinnedContract);
