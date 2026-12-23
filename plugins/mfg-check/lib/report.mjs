@@ -17,6 +17,8 @@ function escapeMdCell(str) {
     .replace(/\|/g, '\\|');
 }
 
+const copperLine = c => `${c.padsChecked} pads and ${c.platedHoles} plated hole hits joined on a ${c.cellMm} mm grid; closest different nets ${c.closestGaps[0] ? `${c.closestGaps[0].nets.join(' / ')} at most ${c.closestGaps[0].gapMm} mm` : `more than ${2 * c.minGapMm} mm apart`}`;
+
 export function renderMarkdownReport(result) {
   const lines = [
     '# Manufacturing Cross-Check Report',
@@ -29,6 +31,7 @@ export function renderMarkdownReport(result) {
     `- **Copper Layers**: ${result.packSummary.copperLayerCount} | **Drills**: ${result.packSummary.totalDrillHoles} holes, ${result.packSummary.totalDrillSlots} slots`,
     `- **Board Outline**: ${result.packSummary.outlineBoundsMm ? `${result.packSummary.outlineBoundsMm.widthMm} x ${result.packSummary.outlineBoundsMm.heightMm} mm (closed=${result.packSummary.outlineClosed})` : 'missing'}`,
     `- **BOM / CPL**: ${result.packSummary.bomRowCount} BOM rows (${result.packSummary.bomEncoding ?? 'none'}), ${result.packSummary.cplRowCount} CPL rows (${result.packSummary.cplEncoding ?? 'none'})`,
+    `- **Copper**: ${result.copper ? copperLine(result.copper) : 'nets not rebuilt, see skipped checks'}`,
     '',
   ];
 

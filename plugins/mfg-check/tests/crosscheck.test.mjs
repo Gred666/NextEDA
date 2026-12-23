@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildZipBuffer } from '../lib/zip.mjs';
-import { inspectPack, crossCheck } from '../lib/crosscheck.mjs';
+import { inspectPack, crossCheck, measurePadCopper } from '../lib/crosscheck.mjs';
 import { writeReportsToRunDir } from '../lib/report.mjs';
 
 function rectOutlineGerber(widthMm, heightMm, { open = false, strokeMm = 0.254 } = {}) {
@@ -26,8 +26,21 @@ function rectOutlineGerber(widthMm, heightMm, { open = false, strokeMm = 0.254 }
   return `${lines.join('\n')}\n`;
 }
 
-function copperGerber(flashes, { empty = false, missingEof = false, extraOutOfBounds = false } = {}) {
-  const lines = ['%FSLAX36Y36*%', '%MOMM*%', '%ADD10C,0.800000*%', 'D10*'];
+/** Tracks of the 50 x 30 mm board, by which net D1's left pad (18, 15) is on. No two nets cross. */
+function tracks(leftNet) {
+  const common = [
+    [[10, 10], [10, 20]], // VBUS: R1.1, C1.1
+    [[11.6, 20], [36.5, 20], [36.5, 15]], // GND: C1.2, U1.2
+    [[11.6, 10], [35, 10], [35, 15]], // SDA: R1.2, U1.1
+    [[10, 15], [15, 15]], // VBUS to the left via
+  ];
+  return leftNet === 'VBUS'
+    ? { top: [...common, [[15, 15], [18, 15]], [[22, 15], [25, 15], [25, 20]]], bottom: [] }
+    : { top: [...common, [[18, 15], [18, 20]], [[22, 15], [25, 15]]], bottom: [[[15, 15], [25, 15]]] };
+}
+
+function copperGerber(flashes, { empty = false, missingEof = false, extraOutOfBounds = false } = {}, paths = []) {
+  const lines = ['%FSLAX36Y36*%', '%MOMM*%', '%ADD10C,0.800000*%', '%ADD11C,0.250000*%', 'D10*'];
   if (!empty) {
     for (const [x, y] of flashes) {
       lines.push(`X${Math.round(x * 1e6)}Y${Math.round(y * 1e6)}D03*`);
@@ -35,6 +48,8 @@ function copperGerber(flashes, { empty = false, missingEof = false, extraOutOfBo
     if (extraOutOfBounds) {
       lines.push('X65000000Y15000000D03*');
     }
+    if (paths.length) lines.push('G01*', 'D11*');
+    for (const path of paths) path.forEach(([x, y], i) => lines.push(`X${Math.round(x * 1e6)}Y${Math.round(y * 1e6)}D0${i ? 1 : 2}*`));
   }
   if (!missingEof) lines.push('M02*');
   return `${lines.join('\n')}\n`;
@@ -89,9 +104,13 @@ function makeFixture(overrides = {}) {
   ];
   const exportedVias = overrides.exportedVias ?? defaultVias;
 
+  // The copper follows the board: the net each pad of D1 is on there, wherever that pad sits.
+  const pad1Net = (d1PadSwapOnly || d1SwappedNets) ? 'GND' : 'VBUS';
+  const copper = tracks((d1Pad1.xMm < 20) === (pad1Net === 'VBUS') ? 'VBUS' : 'GND');
+  overrides.spoilCopper?.(copper);
   const zipEntries = [
-    ['Gerber_TopLayer.GTL', copperGerber(topFlashes, overrides.topCopperOpts)],
-    ...(overrides.omitBottomCopper ? [] : [['Gerber_BottomLayer.GBL', copperGerber(botFlashes, overrides.botCopperOpts)]]),
+    ['Gerber_TopLayer.GTL', copperGerber(topFlashes, overrides.topCopperOpts, copper.top)],
+    ...(overrides.omitBottomCopper ? [] : [['Gerber_BottomLayer.GBL', copperGerber(botFlashes, overrides.botCopperOpts, copper.bottom)]]),
     ...(overrides.omitTopMask ? [] : [['Gerber_TopSolderMaskLayer.GTS', copperGerber(topFlashes)]]),
     ['Gerber_BottomSolderMaskLayer.GBS', copperGerber(botFlashes)],
     ...(overrides.omitOutline ? [] : [['Gerber_BoardOutlineLayer.GKO', rectOutlineGerber(widthMm, heightMm, { open: overrides.openOutline })]]),
@@ -267,6 +286,59 @@ test('Case 5 injected faults are all caught as P0/P1 with tool provenance', () =
     },
     ['MFG-024', 'MFG-015', 'MFG-016', 'MFG-017', 'MFG-020'],
   );
+});
+
+test('shorts, open nets and small gaps are found in the exported copper itself', () => {
+  const run = (overrides, spoil = () => {}) => {
+    const fx = makeFixture(overrides);
+    try {
+      spoil(fx);
+      const res = crossCheck({ pack: inspectPack({ gerberZip: fx.zipPath, bomCsv: fx.bomPath, cplCsv: fx.cplPath }), snapshot: fx.snapshot });
+      return { ...res, nets: res.findings.filter(f => /^MFG-02[678]$/.test(f.ruleId)) };
+    } finally {
+      fx.cleanup();
+    }
+  };
+  const good = run({});
+  assert.deepEqual(good.nets, []);
+  assert.deepEqual([good.copper.padsChecked, good.copper.platedHoles, good.copper.minGapMm, good.copper.floatingCopperCount], [8, 2, 0.1, 0]);
+
+  const short = run({ spoilCopper: c => c.top.push([[30, 10], [30, 20]]) }).nets;
+  assert.deepEqual(short.map(f => [f.ruleId, f.severity]), [['MFG-026', 'P0']]);
+  assert.match(short[0].observation, /join GND and SDA/);
+  assert.deepEqual([...short[0].designators].sort(), ['C1', 'R1']);
+
+  const open = run({ spoilCopper: c => c.top.splice(2, 1, [[11.6, 10], [35, 10]]) }).nets;
+  assert.deepEqual(open.map(f => [f.ruleId, f.severity]), [['MFG-027', 'P0']]);
+  assert.match(open[0].observation, /SDA is in 2 separate pieces: R1\.2 \| U1\.1/);
+  // With D1 the other way round VBUS changes layer through both vias: losing one drill hit opens it.
+  assert.deepEqual(run({ d1SwappedNets: true }).nets, []);
+  assert.deepEqual(run({ d1SwappedNets: true, exportedVias: [{ xMm: 15, yMm: 15, holeMm: 0.3 }] }).nets.map(f => f.ruleId), ['MFG-027']);
+
+  // SDA runs at y = 10 with a 0.25 mm track; a GND stub that ends at 10.32 leaves 0.07 mm.
+  const close = run({ spoilCopper: c => c.top.push([[30, 20], [30, 10.32]]) }).nets;
+  assert.deepEqual(close.map(f => [f.ruleId, f.severity]), [['MFG-028', 'P1']]);
+  assert.match(close[0].observation, /GND and SDA are at most 0\.0[789]\d* mm apart on Gerber_TopLayer\.GTL at \(\d+\.?\d*, \d+\.?\d*\) mm; the limit is 0\.1 mm/);
+
+  // What cannot be checked is said, and keeps the result from passing.
+  const skipped = res => [res.status, res.skippedChecks.map(s => s.checkId).filter(id => /^MFG-02[67]/.test(id))];
+  assert.deepEqual(skipped(run({}, fx => { for (const p of Object.values(fx.snapshot.placements)) for (const q of p.pads) delete q.net; })), ['incomplete', ['MFG-026..028']]);
+  assert.deepEqual(skipped(run({}, fx => { delete fx.snapshot.placements.R1.pads[0].net; })), ['incomplete', ['MFG-027:nets']]);
+  assert.deepEqual(skipped(run({}, fx => { fx.snapshot.placements.R1.pads.push({ padNumber: '3', xMm: 5, yMm: 5, net: 'SDA' }); })).at(1), ['MFG-027:pads']);
+});
+
+test('the copper around a pad is measured from the pack, by the pad\'s name', () => {
+  const fx = makeFixture();
+  try {
+    const pack = inspectPack({ gerberZip: fx.zipPath });
+    const out = measurePadCopper({ pack, snapshot: fx.snapshot, pad: 'U1.1', withinMm: 50 });
+    // Two 0.8 mm pads and 23.4 + 5 mm of 0.25 mm track, less what the pads already cover; the track is 13 cells wide.
+    assert.ok(Math.abs(out.joinedMm2 - (2 * Math.PI * 0.16 + 0.26 * (28.4 - 0.8))) < 0.1, JSON.stringify(out));
+    assert.deepEqual([out.net, out.layer, out.boardSizeMm, out.boardAreaMm2], ['SDA', 'Gerber_TopLayer.GTL', [50, 30], 1500]);
+    assert.throws(() => measurePadCopper({ pack, snapshot: fx.snapshot, pad: 'U9.1', withinMm: 5 }), /no pad U9\.1/);
+  } finally {
+    fx.cleanup();
+  }
 });
 
 test('Missing optional snapshot fields or unknown polarized baseline degrades honestly to incomplete/unverified', () => {

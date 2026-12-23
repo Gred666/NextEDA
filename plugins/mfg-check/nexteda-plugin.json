@@ -7,6 +7,7 @@
   "license": "Apache-2.0",
   "entry": "mcp/server.mjs",
   "files": [
+    "lib/copper.mjs",
     "lib/crosscheck.mjs",
     "lib/excellon.mjs",
     "lib/gerber.mjs",
@@ -16,7 +17,7 @@
     "lib/zip.mjs",
     "mcp/server.mjs"
   ],
-  "contentSha256": "2a3525defb9b9b32e0fef0049185867cd0eedff617262f0ef7948a8c34102ffe",
+  "contentSha256": "f9605f8979a442c42268d0af4177e15b3cd265151cb18f2cc0876f61cd5646b1",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",

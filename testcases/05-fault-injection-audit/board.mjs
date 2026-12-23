@@ -36,8 +36,22 @@ const mm = n => Math.round(n * 1e6);
 function outlineGerber(w, h) {
   return ['%FSLAX36Y36*%', '%MOMM*%', '%ADD10C,0.254000*%', 'G01*', 'D10*', 'X0Y0D02*', `X${mm(w)}Y0D01*`, `X${mm(w)}Y${mm(h)}D01*`, `X0Y${mm(h)}D01*`, 'X0Y0D01*', 'M02*', ''].join('\n');
 }
-function copperGerber(flashes) {
-  return ['%FSLAX36Y36*%', '%MOMM*%', '%ADD10C,0.800000*%', 'D10*', ...flashes.map(([x, y]) => `X${mm(x)}Y${mm(y)}D03*`), 'M02*', ''].join('\n');
+/** Tracks of the 50 x 30 mm board, by which net D1's left pad (18, 15) is on. No two nets cross. */
+function tracks(leftNet) {
+  const common = [
+    [[10, 10], [10, 20]], // VBUS: R1.1, C1.1
+    [[11.6, 20], [36.5, 20], [36.5, 15]], // GND: C1.2, U1.2
+    [[11.6, 10], [35, 10], [35, 15]], // SDA: R1.2, U1.1
+    [[10, 15], [15, 15]], // VBUS to the left via
+  ];
+  return leftNet === 'VBUS'
+    ? { top: [...common, [[15, 15], [18, 15]], [[22, 15], [25, 15], [25, 20]]], bottom: [] }
+    : { top: [...common, [[18, 15], [18, 20]], [[22, 15], [25, 15]]], bottom: [[[15, 15], [25, 15]]] };
+}
+
+function copperGerber(flashes, paths = []) {
+  const draws = paths.flatMap(path => path.map(([x, y], i) => `X${mm(x)}Y${mm(y)}D0${i ? 1 : 2}*`));
+  return ['%FSLAX36Y36*%', '%MOMM*%', '%ADD10C,0.800000*%', '%ADD11C,0.250000*%', 'D10*', ...flashes.map(([x, y]) => `X${mm(x)}Y${mm(y)}D03*`), 'G01*', 'D11*', ...draws, 'M02*', ''].join('\n');
 }
 function drillFile(vias) {
   return ['M48', 'METRIC,TZ,000.000', 'T01C0.300', '%', 'G90', 'T01', ...vias.map(v => `X${Math.round(v.xMm * 1000)}Y${Math.round(v.yMm * 1000)}`), 'M30', ''].join('\n');
@@ -57,9 +71,10 @@ export function manufacturing({ d1Rot = 0, d1CplRot = d1Rot, d1SwappedNets = fal
   const top = [[10, 10], [11.6, 10], [10, 20], [11.6, 20], [pad1.xMm, pad1.yMm], [pad2.xMm, pad2.yMm], [35, 15], [36.5, 15]];
   const bottom = [[15, 15], [25, 15]];
   const vias = [{ xMm: 15, yMm: 15, holeMm: 0.3 }, { xMm: 25, yMm: 15, holeMm: 0.3 }];
+  const copper = tracks((pad1.xMm < 20) === !d1SwappedNets ? 'VBUS' : 'GND');
   const files = {
-    'Gerber_TopLayer.GTL': copperGerber(top),
-    'Gerber_BottomLayer.GBL': copperGerber(bottom),
+    'Gerber_TopLayer.GTL': copperGerber(top, copper.top),
+    'Gerber_BottomLayer.GBL': copperGerber(bottom, copper.bottom),
     'Gerber_TopSolderMaskLayer.GTS': copperGerber(top),
     'Gerber_BottomSolderMaskLayer.GBS': copperGerber(bottom),
     'Gerber_BoardOutlineLayer.GKO': outlineGerber(50, 30),
