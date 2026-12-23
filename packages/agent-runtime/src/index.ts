@@ -50,6 +50,8 @@ export {
   StdioMcpClient,
   type StdioMcpClientOptions,
 } from "./mcp-client.js";
+// Importing the catalog installs the models.dev snapshot as every registry's default catalog (#238).
+export { modelsDevWindow } from "./models/catalog.js";
 export {
   isGatewayTarget,
   type ModelTransport,
@@ -81,6 +83,7 @@ export {
   parseModelListing,
   type WindowSource,
 } from "./models/discovery.js";
+export { MODELS_DEV_LICENSE, MODELS_DEV_SOURCE } from "./models/models-dev-snapshot.js";
 export {
   type EffortSupport,
   effortSupport,
@@ -105,7 +108,13 @@ export {
   type OllamaOptions,
 } from "./models/ollama.js";
 export { contextOverflow } from "./models/overflow.js";
-export { BUILTIN_PROVIDER_PRESETS, ProviderRegistry } from "./models/registry.js";
+export {
+  BUILTIN_PROVIDER_PRESETS,
+  type ModelCatalog,
+  ProviderRegistry,
+  setDefaultModelCatalog,
+  UNKNOWN_MODEL_WINDOW,
+} from "./models/registry.js";
 export {
   type AgentRole,
   estimateHistoryChars,

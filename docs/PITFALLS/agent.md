@@ -50,6 +50,10 @@ Anthropic 官方端点才有文档保证的 `cache_control.ttl`（`5m` / `1h`）
 
 Ollama 的 OpenAI 兼容端点设不了上下文长度，服务端按显存只开 4K、32K 或 256K（官方 context-length 页），超出的部分不报错直接截掉，最先没的是系统提示和硬件约束；空闲 5 分钟卸载模型，提示缓存跟着没了。做法：`ollama` 预设走原生 `/api/chat`（`src/models/ollama.ts`），每次请求带 `options.num_ctx`（就是折叠用的窗口，默认 32768）和 `keep_alive: "30m"`。注意 `num_ctx` 一变 Ollama 就重新加载模型，窗口别在会话中途来回改；用户把窗口写得很大（如 1m）会按这个数开 KV 缓存，显存不够就加载失败。桌面端的自定义端点还走 OpenAI 兼容线路，在那里配 Ollama 仍没有 `num_ctx`。
 
+## 让主程在工具参数里抄文件，花的是最贵的输出 token（2026-12-23，#238）
+
+`delegate_subagent` 原来只有内联 `artifacts: [{ path, content }]`：主程要把文件内容写进工具调用的参数，参数是模型生成的，按输出 token 计费。#238 按 PR #223 估算：抄一份 30 KB 的文件约 1 万个输出 token，改成只传路径约 28 个，差约 357 倍；抄的过程还可能抄错，子 Agent 看到的就不是原文件。做法：`artifactPaths` 只传工程里的相对路径，子 Agent 自己读；内联的 `artifacts` 只留给小片段，合计超过 16 KiB 直接报错，请主程改传路径。同理，任何「让模型把已有的内容原样再写一遍」的接口都该改成传引用。
+
 ## `orcarouter/auto` 当主程，长会话缓存命中掉到 0（2026-12-23，#238）
 
 `orcarouter/auto` 不是模型，是每次请求各选上游的虚拟路由。主程一轮一轮发下去，上游一换，前面写的提示缓存全作废（#238 实测中途开 `auto` 命中 0%，输入费约 6 倍）。做法：主程跑在它上面时第一轮发一次 `route_warning`，建议主程用固定模型、`auto` 只给一次性的子 Agent；不拦请求。同理，OpenRouter 不给 `session_id` 时按开头几条消息认会话，折叠一换开头就换上游，所以每次请求都带同一个 `session_id`。
