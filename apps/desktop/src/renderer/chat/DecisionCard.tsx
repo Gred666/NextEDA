@@ -42,7 +42,9 @@ function changes(diff: DecisionDiff | undefined): { lines: string[]; complete: b
     // 「新增网络」分原理图和 PCB；改过几次图时还要说是第几次
     s.lines.map((line) => (/PCB|第/.test(s.title) ? `${s.title}：${line}` : line)),
   );
-  return { lines, complete: !lines.some((line) => line.includes("未逐个列出")) };
+  const complete =
+    !diff?.sections.some((s) => s.lumped) && !lines.some((line) => line.includes("未逐个列出"));
+  return { lines, complete };
 }
 
 /** 已知的宿主确认：标题写要做什么（人话）和后果；动作名这类技术说法只留在「技术细节」里 */

@@ -392,8 +392,8 @@ export function SheetCanvas({
   const camera = useCamera(world);
   const focus = useSheetFocus((s) => s.focus);
   const asked = useSheetFocus((s) => s.asked);
-  /** 镜头停在默认位置（器件区）还是整张图上；用户自己动过就都不是 */
-  const [view, setView] = useState<"content" | "whole" | "own">("content");
+  /** 镜头停在默认位置（器件区）、整张图还是正看着的器件上；用户自己动过就都不是 */
+  const [view, setView] = useState<"content" | "whole" | "focus" | "own">("content");
   /** 图框和标题栏平时不画，「看整张图」时才画 */
   const [framed, setFramed] = useState(false);
   const [veiled, setVeiled] = useState(false);
@@ -478,12 +478,17 @@ export function SheetCanvas({
     const settle = () => {
       if (viewRef.current === "content") camera.jump(contentCamera());
       else if (viewRef.current === "whole") camera.jump(HOME);
+      else if (viewRef.current === "focus") {
+        // 窗口改了大小：还对着原来那几个器件
+        const cam = focusCamera(useSheetFocus.getState().focus);
+        if (cam) camera.jump(cam);
+      }
     };
     settle();
     const observer = new ResizeObserver(settle);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [measured]);
+  }, [measured, focusCamera]);
 
   // 有人点了位号（对话、图上、物料表）：镜头滑过去；取消了就回器件区
   const seen = useRef(asked);
@@ -492,7 +497,7 @@ export function SheetCanvas({
     seen.current = asked;
     const target = focus.length > 0 ? focusCamera(focus) : null;
     if (target) {
-      setView("own");
+      setView("focus");
       setFramed(false);
       camera.fly(target);
     } else if (focus.length === 0) {

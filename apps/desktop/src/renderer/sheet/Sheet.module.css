@@ -138,7 +138,7 @@
   /* 暗色下线条本来就暗，盖得浅一些，没改的器件还认得出 */
   fill: light-dark(
     color-mix(in srgb, var(--color-surface) 78%, transparent),
-    color-mix(in srgb, var(--color-surface) 58%, transparent)
+    color-mix(in srgb, var(--color-surface) 52%, transparent)
   );
   opacity: 0;
   pointer-events: none;
