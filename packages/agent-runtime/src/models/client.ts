@@ -29,6 +29,11 @@ export interface ModelTransport {
  */
 const MAX_CACHED_CLIENTS = 32;
 
+/** 会核对思考块前缀的模型（platform.claude.com「Prefix checks on thinking blocks」，2026-12-23 核对） */
+const PREFIX_CHECKED_MODELS = /^claude-(?:(?:fable|mythos)-5-[12]|(?:opus|sonnet)-5-[56]|haiku-5-5)\b/;
+const BINDING_BETA = "thinking-binding-controls-2026-08-01";
+const withBeta = (existing: string | undefined, beta: string) => (existing ? `${existing},${beta}` : beta);
+
 export class OfficialSdkTransport implements ModelTransport {
   private readonly registry: ProviderRegistry;
   private readonly env: Record<string, string | undefined>;
@@ -95,7 +100,9 @@ export class OfficialSdkTransport implements ModelTransport {
     const headerKeys = Object.keys(headers).sort();
     const sortedHeaders = headerKeys.map((k) => `${k}:${headers[k]}`).join("\n");
     const clientKey = `${wireApi}\0${baseUrl ?? ""}\0${apiKey}\0${sortedHeaders}`;
-    const reqOpts = input.signal ? { signal: input.signal } : undefined;
+    const reqOpts: { signal?: AbortSignal; headers?: Record<string, string> } = input.signal
+      ? { signal: input.signal }
+      : {};
 
     switch (wireApi) {
       case "anthropic-messages": {
@@ -110,6 +117,12 @@ export class OfficialSdkTransport implements ModelTransport {
             }),
         );
         const payload = encodeAnthropicRequest(input);
+        // 我们的历史不是只追加的：折叠会换掉旧轮次，授权插件会换掉工具表。这几个模型默认把因此对不上的
+        // 思考块判成 400；让接口丢掉它们。只对官方地址发：网关可能只转正文不转 beta 头
+        if (baseUrl === undefined && PREFIX_CHECKED_MODELS.test(input.target.model)) {
+          payload.thinking = { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } };
+          reqOpts.headers = { "anthropic-beta": withBeta(headers["anthropic-beta"], BINDING_BETA) };
+        }
         if (input.onDelta) {
           const onDelta = input.onDelta;
           const stream = client.messages.stream(

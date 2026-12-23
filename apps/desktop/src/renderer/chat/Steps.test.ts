@@ -78,6 +78,6 @@ describe("开始之前", () => {
 });
 
 it("模型写给人看的名字，认不出的写 ID", () => {
-  expect(modelLabel("claude-sonnet-5-5")).toBe("Claude Sonnet 5.5");
+  expect(modelLabel("claude-sonnet-5-6")).toBe("Claude Sonnet 5.6");
   expect(modelLabel("my-local-model")).toBe("my-local-model");
 });
