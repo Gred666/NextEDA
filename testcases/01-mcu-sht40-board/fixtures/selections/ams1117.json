@@ -1,0 +1,109 @@
+{
+  "role": "3.3 V 稳压（需求指定 AMS1117-3.3）",
+  "critical": true,
+  "part": {
+    "lcsc": "C6186",
+    "manufacturer": "AMS",
+    "mpn": "AMS1117-3.3",
+    "package": "SOT-223"
+  },
+  "datasheet": "189a2651878a87d590b768eaa9b44217a3fdf460352ce6ecaff127221282a3f0",
+  "reason": "需求点名要用。限流下限够模组要求的 0.5 A；持续电流没有给出，结温没有算出结论，要用户确认平均电流后补算。",
+  "candidates": [],
+  "inputs": {
+    "vdrop_max": {
+      "value": 1.3,
+      "unit": "V",
+      "source": "datasheet",
+      "kind": "max",
+      "page": 3,
+      "quote": "Dropout Voltage",
+      "note": "IOUT = 0.8 A；取自本仓库 2026-12-22 对同一 SHA-256 手册的抽取记录（selection.json）；本次没拿到 PDF，行文字未重读"
+    },
+    "ilim_min": {
+      "value": 900,
+      "unit": "mA",
+      "source": "datasheet",
+      "kind": "min",
+      "page": 3,
+      "quote": "Current Limit",
+      "note": "取自本仓库 2026-12-22 对同一 SHA-256 手册的抽取记录（selection.json）；本次没拿到 PDF，行文字未重读"
+    },
+    "tj_max": {
+      "value": 125,
+      "unit": "°C",
+      "source": "datasheet",
+      "kind": "max",
+      "page": 2,
+      "quote": "-40°C to 125°C",
+      "note": "控制部分工作结温；取自本仓库 2026-12-22 对同一 SHA-256 手册的抽取记录（selection.json）；本次没拿到 PDF，行文字未重读"
+    },
+    "theta_ja": {
+      "value": 90,
+      "unit": "°C/W",
+      "source": "datasheet",
+      "kind": "typ",
+      "page": 2,
+      "quote": "SOT-223 package",
+      "note": "SOT-223，随铺铜 46 到大于 90；取自本仓库 2026-12-22 对同一 SHA-256 手册的抽取记录（selection.json）；本次没拿到 PDF，行文字未重读"
+    },
+    "i_esp": {
+      "value": 0.5,
+      "unit": "A",
+      "source": "datasheet",
+      "kind": "min",
+      "page": 21,
+      "quote": "外部电源的供电电流",
+      "note": "模组要求外部电源至少能给出的电流（ESP32-C3-WROOM-02 表 6-2）；SHT40 和指示灯的电流没有计入",
+      "datasheet": "fee0ba1d38689fa94d3278dc60d353b22b82bf54c0bdcddc655a2b028f188017"
+    },
+    "vin_min": {
+      "value": 4.75,
+      "unit": "V",
+      "source": "assumption",
+      "note": "USB 端口下限，规范原文没核对；线缆和接插件压降没有计入"
+    },
+    "vin_max": {
+      "value": 5.25,
+      "unit": "V",
+      "source": "assumption",
+      "note": "USB 端口上限，规范原文没核对"
+    },
+    "vout_min": {
+      "value": 3.234,
+      "unit": "V",
+      "source": "assumption",
+      "note": "AMS1117-3.3 输出按 3.3 V ±2% 假设，手册的输出电压行本次没读到"
+    },
+    "vout_max": {
+      "value": 3.366,
+      "unit": "V",
+      "source": "assumption",
+      "note": "AMS1117-3.3 输出按 3.3 V ±2% 假设，手册的输出电压行本次没读到"
+    },
+    "ta": {
+      "value": 40,
+      "unit": "°C",
+      "source": "assumption",
+      "note": "环境温度上限，需求没有给"
+    }
+  },
+  "checks": [
+    {
+      "name": "压差余量",
+      "expr": "vin_min - vdrop_max",
+      "atLeast": "vout_max"
+    },
+    {
+      "name": "限流余量",
+      "expr": "ilim_min",
+      "atLeast": "i_esp"
+    },
+    {
+      "name": "结温允许的持续电流",
+      "expr": "(tj_max - ta) / (theta_ja * (vin_max - vout_min))",
+      "atLeast": "i_avg"
+    }
+  ],
+  "pins": []
+}

@@ -1,0 +1,103 @@
+{
+  "role": "温湿度传感器（需求指定 SHT40）",
+  "critical": true,
+  "part": {
+    "lcsc": "C2909890",
+    "manufacturer": "Sensirion",
+    "mpn": "SHT40-AD1B-R2",
+    "package": "DFN-4"
+  },
+  "datasheet": "a727a4868bc9366717c59ed42f81778122ba838e7f76984cb9e1f9ac2a742561",
+  "reason": "需求点名要 SHT40。",
+  "candidates": [],
+  "inputs": {
+    "vdd_min": {
+      "value": 1.08,
+      "unit": "V",
+      "source": "datasheet",
+      "kind": "min",
+      "page": 7,
+      "quote": "Supply voltage",
+      "note": "表 3"
+    },
+    "vdd_max": {
+      "value": 3.6,
+      "unit": "V",
+      "source": "datasheet",
+      "kind": "max",
+      "page": 7,
+      "quote": "Supply voltage",
+      "note": "表 3"
+    },
+    "rp_min": {
+      "value": 390,
+      "unit": "Ω",
+      "source": "datasheet",
+      "kind": "min",
+      "page": 7,
+      "quote": "≥ 1.62 V 390",
+      "note": "VDD ≥ 1.62 V 时上拉电阻下限"
+    },
+    "rp": {
+      "value": 4.7,
+      "unit": "kΩ",
+      "source": "design",
+      "note": "原理图 R7、R8（C23162）"
+    },
+    "rail_min": {
+      "value": 3.234,
+      "unit": "V",
+      "source": "assumption",
+      "note": "AMS1117-3.3 输出按 3.3 V ±2% 假设，手册的输出电压行本次没读到"
+    },
+    "rail_max": {
+      "value": 3.366,
+      "unit": "V",
+      "source": "assumption",
+      "note": "AMS1117-3.3 输出按 3.3 V ±2% 假设，手册的输出电压行本次没读到"
+    }
+  },
+  "checks": [
+    {
+      "name": "供电不低于下限",
+      "expr": "rail_min",
+      "atLeast": "vdd_min"
+    },
+    {
+      "name": "供电不高于上限",
+      "expr": "rail_max",
+      "atMost": "vdd_max"
+    },
+    {
+      "name": "I²C 上拉不小于下限",
+      "expr": "rp",
+      "atLeast": "rp_min"
+    }
+  ],
+  "pins": [
+    {
+      "number": "1",
+      "name": "SDA",
+      "page": 13,
+      "quote": "1 SDA"
+    },
+    {
+      "number": "2",
+      "name": "SCL",
+      "page": 13,
+      "quote": "2 SCL"
+    },
+    {
+      "number": "3",
+      "name": "VDD",
+      "page": 13,
+      "quote": "3 VDD"
+    },
+    {
+      "number": "4",
+      "name": "VSS",
+      "page": 13,
+      "quote": "4 VSS"
+    }
+  ]
+}

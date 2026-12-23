@@ -1,0 +1,173 @@
+{
+  "role": "主控模组（需求指定 ESP32-C3 模组）",
+  "critical": true,
+  "part": {
+    "lcsc": "C2934560",
+    "manufacturer": "乐鑫",
+    "mpn": "ESP32-C3-WROOM-02-N4",
+    "package": "SMD 模组"
+  },
+  "datasheet": "fee0ba1d38689fa94d3278dc60d353b22b82bf54c0bdcddc655a2b028f188017",
+  "reason": "需求点名要 ESP32-C3 模组，沿用本仓库的参考器件。",
+  "candidates": [],
+  "inputs": {
+    "vdd_min": {
+      "value": 3.0,
+      "unit": "V",
+      "source": "datasheet",
+      "kind": "min",
+      "page": 21,
+      "quote": "电源管脚电压 3.0 3.3",
+      "note": "表 6-2 建议工作条件"
+    },
+    "vdd_max": {
+      "value": 3.6,
+      "unit": "V",
+      "source": "datasheet",
+      "kind": "max",
+      "page": 21,
+      "quote": "电源管脚电压 3.0 3.3",
+      "note": "表 6-2 建议工作条件"
+    },
+    "rail_min": {
+      "value": 3.234,
+      "unit": "V",
+      "source": "assumption",
+      "note": "AMS1117-3.3 输出按 3.3 V ±2% 假设，手册的输出电压行本次没读到"
+    },
+    "rail_max": {
+      "value": 3.366,
+      "unit": "V",
+      "source": "assumption",
+      "note": "AMS1117-3.3 输出按 3.3 V ±2% 假设，手册的输出电压行本次没读到"
+    }
+  },
+  "checks": [
+    {
+      "name": "供电不低于下限",
+      "expr": "rail_min",
+      "atLeast": "vdd_min"
+    },
+    {
+      "name": "供电不高于上限",
+      "expr": "rail_max",
+      "atMost": "vdd_max"
+    }
+  ],
+  "pins": [
+    {
+      "number": "1",
+      "name": "3V3",
+      "page": 10,
+      "quote": "3V3 1 P"
+    },
+    {
+      "number": "2",
+      "name": "EN",
+      "page": 11,
+      "quote": "EN 2 I"
+    },
+    {
+      "number": "3",
+      "name": "IO4",
+      "page": 11,
+      "quote": "IO4 3 I/O/T"
+    },
+    {
+      "number": "4",
+      "name": "IO5",
+      "page": 11,
+      "quote": "IO5 4 I/O/T"
+    },
+    {
+      "number": "5",
+      "name": "IO6",
+      "page": 11,
+      "quote": "IO6 5 I/O/T"
+    },
+    {
+      "number": "6",
+      "name": "IO7",
+      "page": 11,
+      "quote": "IO7 6 I/O/T"
+    },
+    {
+      "number": "7",
+      "name": "IO8",
+      "page": 11,
+      "quote": "IO8 7 I/O/T"
+    },
+    {
+      "number": "8",
+      "name": "IO9",
+      "page": 11,
+      "quote": "IO9 8 I/O/T"
+    },
+    {
+      "number": "9",
+      "name": "GND",
+      "page": 11,
+      "quote": "GND 9,19 P"
+    },
+    {
+      "number": "10",
+      "name": "IO10",
+      "page": 11,
+      "quote": "IO10 10 I/O/T"
+    },
+    {
+      "number": "11",
+      "name": "RXD",
+      "page": 11,
+      "quote": "RXD 11 I/O/T"
+    },
+    {
+      "number": "12",
+      "name": "TXD",
+      "page": 11,
+      "quote": "TXD 12 I/O/T"
+    },
+    {
+      "number": "13",
+      "name": "IO18",
+      "page": 11,
+      "quote": "IO18 13 I/O/T"
+    },
+    {
+      "number": "14",
+      "name": "IO19",
+      "page": 11,
+      "quote": "IO19 14 I/O/T"
+    },
+    {
+      "number": "15",
+      "name": "IO3",
+      "page": 11,
+      "quote": "IO3 15 I/O/T"
+    },
+    {
+      "number": "16",
+      "name": "IO2",
+      "page": 11,
+      "quote": "IO2 16 I/O/T"
+    },
+    {
+      "number": "17",
+      "name": "IO1",
+      "page": 11,
+      "quote": "IO1 17 I/O/T"
+    },
+    {
+      "number": "18",
+      "name": "IO0",
+      "page": 11,
+      "quote": "IO0 18 I/O/T"
+    },
+    {
+      "number": "19",
+      "name": "GND",
+      "page": 11,
+      "quote": "GND 9,19 P"
+    }
+  ]
+}
