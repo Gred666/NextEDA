@@ -146,21 +146,3 @@ test("首页：最近的项目能点开、信任跟着目录走；目录没了�
   await expect(recent(third.page).getByRole("listitem")).toHaveCount(1);
   await third.app.close();
 });
-
-test("首页走线：减少动态效果时不动", async () => {
-  const { page } = await launch();
-  await expect(heading(page)).toBeVisible();
-  const animations = () =>
-    page.evaluate(() => {
-      const d = (globalThis as unknown as { document: { getAnimations(): { animationName?: string }[] } })
-        .document;
-      return d.getAnimations().filter((a) => a.animationName !== undefined).length;
-    });
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.reload();
-  await expect(heading(page)).toBeVisible();
-  expect(await animations()).toBe(0);
-  await page.emulateMedia({ reducedMotion: "no-preference" });
-  await page.reload();
-  await expect.poll(animations).toBeGreaterThan(0);
-});

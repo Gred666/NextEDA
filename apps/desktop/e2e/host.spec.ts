@@ -1194,37 +1194,43 @@ for (const [name, copies] of [
 
 const guide = (page: Page) => page.getByRole("region", { name: "开始之前" });
 
-test("第一次打开：没填密钥、没开项目，各有一句话和能点的下一步；关于里说明第三方许可声明在开发环境没有", async () => {
+test("第一次打开：首页不列没做完的事；话发出去以后在对话里说卡住的那一件；设置里有许可声明", async () => {
   const { app, page } = await launch({ ANTHROPIC_API_KEY: "" });
-  await expect(guide(page)).toBeVisible();
+  await expect(pane(page).getByRole("button", { name: "选择模型" })).toBeVisible();
+  await expect(guide(page)).toHaveCount(0);
   // 没密钥：助手进程起来了但回答不了，状态不能写「就绪」
   await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("还不能回答：没填密钥");
-  await expect(guide(page)).toContainText("还没有 Anthropic（Claude） 的密钥");
-  await expect(guide(page)).toContainText("还没有打开项目，助手读不到你的工程文件");
-  await expect(guide(page)).toContainText("打开项目后，这里会检查你装没装嘉立创EDA 专业版");
-  // 首页的「最近的项目」旁边已经有打开按钮，指引里不放第二个
-  await expect(guide(page).getByRole("button", { name: "选项目文件夹" })).toHaveCount(0);
   await shot(page, "guide-first-run");
 
-  await guide(page).getByRole("button", { name: "填写密钥" }).click();
-  const dlg = page.getByRole("dialog");
-  await expect(dlg).toBeVisible();
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const dlg = page.getByRole("dialog", { name: "设置" });
+  await dlg.getByRole("button", { name: "关于" }).click();
   await dlg.getByRole("button", { name: "查看第三方许可声明" }).click();
   await expect(dlg).toContainText("开发环境里没有这份文件");
   await shot(page, "guide-about");
-  await dlg.getByRole("button", { name: "取消" }).click();
+  await dlg.getByRole("button", { name: "关闭" }).click();
 
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
-  // 做完的不再占地方
-  await expect(guide(page)).not.toContainText("项目文件夹");
+  await say(page, "看看工程");
+  await expect(guide(page)).toContainText("还没有 Anthropic（Claude） 的密钥");
+  // 只说现在卡住的那一件
+  await expect(guide(page).getByRole("listitem")).toHaveCount(1);
+  await guide(page).getByRole("button", { name: "填写密钥" }).click();
+  await expect(dlg).toBeVisible();
   await app.close();
 });
+
+/** 首页不放指引：说一句话进到对话里，再看卡在哪一步 */
+async function leaveHome(page: Page) {
+  await say(page, "看看工程");
+  await expect(log(page)).toContainText("收到：看看工程");
+}
 
 test("嘉立创专业版：要授权 → 授权卡 → 没装 / 版本不认识 / 就绪，每种说一句话；就绪后指引消失", async () => {
   const { pluginsDir, hostBin, setMode } = fakeEda(userData, { dir: "fake-eda-probe", entry: "probe.mjs" });
   setMode("missing");
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
-  await expect(guide(page)).toContainText("还没有打开项目"); // 有密钥：只列没做完的
+  await leaveHome(page);
+  await expect(guide(page)).toContainText("还没有打开项目"); // 有密钥：跳到下一件
   await expect(guide(page)).not.toContainText("模型密钥");
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
 
@@ -1266,6 +1272,7 @@ test("授权记录写不进去：说没有授权成功和原因，指引回到�
     LOCALAPPDATA: appData,
   });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await leaveHome(page);
   await expect(guide(page).getByRole("button", { name: "授权嘉立创插件" })).toBeVisible();
   // 授权记录要写的位置被一个同名目录占住
   const [key] = readdirSync(join(appData, "NextEDA", "readonly"));
@@ -1344,6 +1351,7 @@ test("只读项目里授权：项目里一个文件都不写；记在应用缓�
     });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
   await expect(projectButton(page)).toContainText("只读");
+  await leaveHome(page);
   const before = files(project);
 
   await guide(page).getByRole("button", { name: "授权嘉立创插件" }).click();
