@@ -6,7 +6,7 @@
 //! Sample mode replaces the key with recorded sample data. It is a marker file in the data
 //! directory, so only the user can switch it on, and results say they are samples.
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::PluginManifest;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -112,6 +112,17 @@ pub trait SecretStore: Send + Sync {
 /// Windows Credential Manager, the macOS keychain, or the Secret Service on Linux.
 pub struct OsStore;
 
+/// Two of the store's errors carry the stored bytes, which `{:?}` would print.
+fn store_error(err: keyring_core::Error) -> anyhow::Error {
+    use keyring_core::Error;
+    match err {
+        Error::BadEncoding(_) | Error::BadDataFormat(..) => {
+            anyhow!("the saved secret is unreadable")
+        }
+        other => anyhow!("{other}"),
+    }
+}
+
 impl OsStore {
     fn entry(account: &str) -> Result<keyring_core::Entry> {
         use keyring_core::api::CredentialStoreApi;
@@ -123,6 +134,7 @@ impl OsStore {
         let store = zbus_secret_service_keyring_store::Store::new();
         store
             .and_then(|store| store.build(SERVICE, account, None))
+            .map_err(store_error)
             .context("open the system credential store")
     }
 }
@@ -132,13 +144,14 @@ impl SecretStore for OsStore {
         match Self::entry(account)?.get_password() {
             Ok(secret) => Ok(Some(secret)),
             Err(keyring_core::Error::NoEntry) => Ok(None),
-            Err(err) => Err(err).context("read the system credential store"),
+            Err(err) => Err(store_error(err)).context("read the system credential store"),
         }
     }
 
     fn set(&self, account: &str, secret: &str) -> Result<()> {
         Self::entry(account)?
             .set_password(secret)
+            .map_err(store_error)
             .context("write the system credential store")
     }
 
@@ -146,7 +159,7 @@ impl SecretStore for OsStore {
         match Self::entry(account)?.delete_credential() {
             Ok(()) => Ok(true),
             Err(keyring_core::Error::NoEntry) => Ok(false),
-            Err(err) => Err(err).context("delete from the system credential store"),
+            Err(err) => Err(store_error(err)).context("delete from the system credential store"),
         }
     }
 }

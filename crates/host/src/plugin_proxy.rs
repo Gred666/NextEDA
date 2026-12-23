@@ -4,7 +4,7 @@
 
 use crate::credentials::{CREDENTIAL_META_KEY, Credential, Credentials, credential_for};
 use crate::plugin_launch::{LaunchContext, launch_spec};
-use crate::plugin_process::{HANDSHAKE_TIMEOUT, PluginProcess, plugin_env};
+use crate::plugin_process::{HANDSHAKE_TIMEOUT, PluginProcess, Redactor, plugin_env};
 use crate::plugins::{
     LoadedPlugin, McpToolDescriptor, namespace_plugin_tool, plan_tool_pin, plugin_tool_slug,
 };
@@ -17,6 +17,7 @@ use rmcp::model::{
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -32,6 +33,8 @@ const STARTUP_WAIT: Duration = Duration::from_secs(15);
 
 struct Running {
     process: PluginProcess,
+    /// Set for a plugin that is handed a key: its stderr passes through this.
+    redactor: Option<Redactor>,
     /// `tools/list` as the plugin reported it right after the handshake.
     tools: Vec<Tool>,
     /// See [`crate::plugin_launch::LaunchSpec::warning`]; also logged at start.
@@ -60,6 +63,8 @@ pub(crate) struct ProcessPlugins {
     call_timeout: Duration,
     /// `None`: the user's data directory and system store, opened for each call that needs them.
     credentials: Option<Arc<Credentials>>,
+    /// Test seam for what credentialed plugins write to stderr.
+    stderr: Option<Redactor>,
 }
 
 impl ProcessPlugins {
@@ -70,11 +75,19 @@ impl ProcessPlugins {
         launch: LaunchContext,
         call_timeout: Duration,
     ) -> Result<Self> {
+        Self::default().start(plugins, launch, call_timeout)
+    }
+
+    fn start(
+        self,
+        plugins: &[LoadedPlugin],
+        launch: LaunchContext,
+        call_timeout: Duration,
+    ) -> Result<Self> {
         let this = Self {
-            hosted: Arc::default(),
             launch: Some(Arc::new(launch)),
             call_timeout,
-            credentials: None,
+            ..self
         };
         for plugin in plugins
             .iter()
@@ -126,13 +139,16 @@ impl ProcessPlugins {
         if let Some(warning) = &spec.warning {
             eprintln!("nexteda-host warning: {warning}");
         }
-        let process = PluginProcess::start(
+        let redactor = credential_for(&plugin.manifest)?
+            .map(|_| self.stderr.clone().unwrap_or_else(Redactor::to_host_stderr));
+        let process = PluginProcess::start_redacted(
             id,
             &spec.program,
             &spec.args,
             &spec.cwd,
             &env,
             HANDSHAKE_TIMEOUT,
+            redactor.clone(),
         )
         .await?;
         let tools = tokio::time::timeout(HANDSHAKE_TIMEOUT, process.peer().list_all_tools())
@@ -141,6 +157,7 @@ impl ProcessPlugins {
             .with_context(|| format!("plugin {id} tools/list"))?;
         Ok(Running {
             process,
+            redactor,
             tools,
             warning: spec.warning,
         })
@@ -372,6 +389,21 @@ impl ProcessPlugins {
             meta.0
                 .insert(CREDENTIAL_META_KEY.to_owned(), credential.meta());
         }
+        let key = match &credential {
+            Some(Credential::Live(key)) => Some(key),
+            _ => None,
+        };
+        if let (Some(key), Some(redactor)) = (key, &running.redactor) {
+            let mut secrets = redactor
+                .secrets
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for secret in [&key.access_key, &key.secret_key] {
+                if !secrets.contains(secret) {
+                    secrets.push(secret.clone());
+                }
+            }
+        }
         if !meta.0.is_empty() {
             params.meta = Some(RequestMetaObject(meta));
         }
@@ -379,19 +411,39 @@ impl ProcessPlugins {
         let call =
             tokio::time::timeout(self.call_timeout, running.process.peer().call_tool(params));
         let outcome = tokio::select! {
-            outcome = call => outcome,
-            () = cancelled => bail!("the call was cancelled"),
+            outcome = call => Some(outcome),
+            () = cancelled => None,
+        };
+        // A plugin that did not answer is stopped before its files are looked at.
+        if matches!(outcome, Some(Err(_))) {
+            running.process.shutdown().await;
+        }
+        // Run files are served to the client and kept with the project: however the call ended,
+        // none may hold the key.
+        if let (Some(key), Some(run)) = (key, &run)
+            && holds_key(&run.path, key)?
+        {
+            std::fs::remove_dir_all(&run.path).with_context(|| {
+                format!(
+                    "plugin {id} wrote the API key into {}; delete that directory",
+                    run.path.display()
+                )
+            })?;
+            bail!("plugin {id} wrote the API key into its run directory; the run was deleted");
+        }
+        let Some(outcome) = outcome else {
+            bail!("the call was cancelled")
         };
         let mut result = match outcome {
             Ok(Ok(result)) => {
-                if let Some(Credential::Live(key)) = &credential {
+                if let Some(key) = key {
                     refuse_echoed_key(id, key, &serde_json::to_string(&result)?)?;
                 }
                 result
             }
             Ok(Err(err)) => {
                 let mut err = err.to_string();
-                if let Some(Credential::Live(key)) = &credential
+                if let Some(key) = key
                     && refuse_echoed_key(id, key, &err).is_err()
                 {
                     err = "the plugin's error quoted the API key and is withheld".into();
@@ -409,7 +461,6 @@ impl ProcessPlugins {
                     self.call_timeout.as_secs()
                 );
                 self.mark_failed(id, &running, reason.clone());
-                running.process.shutdown().await;
                 bail!(
                     "plugin {id}: {reason}; the plugin was stopped and the call's outcome is unknown"
                 )
@@ -501,6 +552,46 @@ fn exposed_tool(name: String, d: &McpToolDescriptor) -> Tool {
     tool
 }
 
+/// Whether any file under `dir` contains the key. Links are not followed.
+fn holds_key(dir: &Path, key: &crate::credentials::ApiKey) -> Result<bool> {
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_file() && file_holds(&entry.path(), key)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn file_holds(path: &Path, key: &crate::credentials::ApiKey) -> Result<bool> {
+    let needles = [key.access_key.as_bytes(), key.secret_key.as_bytes()];
+    let keep = needles.iter().map(|n| n.len()).max().unwrap_or(0);
+    let mut file = std::fs::File::open(path)?;
+    let mut window = Vec::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(false);
+        }
+        window.extend_from_slice(&buffer[..read]);
+        if needles
+            .iter()
+            .any(|n| !n.is_empty() && window.windows(n.len()).any(|w| w == *n))
+        {
+            return Ok(true);
+        }
+        let drop = window.len().saturating_sub(keep);
+        window.drain(..drop);
+    }
+}
+
 /// A key must not reach the model, the session file or a report through a plugin's answer.
 fn refuse_echoed_key(id: &str, key: &crate::credentials::ApiKey, text: &str) -> Result<()> {
     ensure!(
@@ -513,18 +604,215 @@ fn refuse_echoed_key(id: &str, key: &crate::credentials::ApiKey, text: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::credentials::tests::MemoryStore;
+    use crate::credentials::{ApiKey, JLCPCB_OPENAPI};
+    use crate::plugins::compute_plugin_content_sha256;
+    use crate::plugins::{commit_tool_pin, load_plugins};
+    use std::fs;
+    use std::path::PathBuf;
+
+    const ACCESS: &str = "ACCESS-VALUE-0456";
+    const SECRET: &str = "SECRET-VALUE-0123";
+    const ID: &str = "nexteda.supply-jlcpcb";
+
+    fn key() -> ApiKey {
+        ApiKey {
+            app_id: "app".into(),
+            access_key: ACCESS.into(),
+            secret_key: SECRET.into(),
+        }
+    }
+
+    /// The probe example, installed under the name of the one plugin that gets a key.
+    struct Rig {
+        dir: tempfile::TempDir,
+        plugins: ProcessPlugins,
+        stderr: Arc<Mutex<String>>,
+    }
+
+    async fn probe() -> Rig {
+        let exe = std::env::current_exe().unwrap();
+        let built = exe
+            .parent()
+            .and_then(Path::parent)
+            .unwrap()
+            .join("examples")
+            .join(format!("credential_probe{}", std::env::consts::EXE_SUFFIX));
+        assert!(
+            built.is_file(),
+            "build it first: cargo build -p nexteda-host --examples"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| -> PathBuf { dir.path().join(name) };
+        for name in ["bin", "plugins/supply", "project", "data"] {
+            fs::create_dir_all(at(name)).unwrap();
+        }
+        fs::copy(
+            &built,
+            at("bin").join(format!(
+                "nexteda-supply-jlcpcb{}",
+                std::env::consts::EXE_SUFFIX
+            )),
+        )
+        .unwrap();
+        fs::write(at("plugins/supply/README.md"), "probe").unwrap();
+        let files = vec!["README.md".to_owned()];
+        let manifest = json!({
+            "schemaVersion": 1, "id": ID, "name": "probe", "version": "0.1.0",
+            "kind": "process", "license": "Apache-2.0", "entry": "nexteda-supply-jlcpcb",
+            "files": files,
+            "contentSha256": compute_plugin_content_sha256(&at("plugins/supply"), &files).unwrap(),
+            "permissions": {
+                "filesystem": "none", "output": "run-dir",
+                "network": "allowlist:open.jlcpcb.com", "credentials": [JLCPCB_OPENAPI],
+                "externalBinary": [],
+            },
+            "signature": { "publisher": "official", "status": "unsigned-local" },
+        });
+        fs::write(
+            at("plugins/supply/nexteda-plugin.json"),
+            manifest.to_string(),
+        )
+        .unwrap();
+
+        let store = MemoryStore::default();
+        let credentials = Credentials::new(&at("data"), Box::new(store)).unwrap();
+        credentials.set_key(JLCPCB_OPENAPI, &key()).unwrap();
+        let stderr = Arc::new(Mutex::new(String::new()));
+        let sink = stderr.clone();
+        let seeded = ProcessPlugins {
+            credentials: Some(Arc::new(credentials)),
+            stderr: Some(Redactor {
+                secrets: Arc::default(),
+                sink: Arc::new(move |text| sink.lock().unwrap().push_str(text)),
+            }),
+            ..Default::default()
+        };
+        let plugins = seeded
+            .start(
+                &load_plugins(&at("plugins")).unwrap(),
+                LaunchContext {
+                    host_dir: at("bin"),
+                    node: None,
+                    project_root: at("project"),
+                    runs_root: at("project/runs"),
+                    node_major: None,
+                    allow_node_network: false,
+                },
+                Duration::from_secs(20),
+            )
+            .unwrap();
+        let tools = plugins.observed_tools(ID).await.unwrap();
+        let pins = at("project/mcp-pins.json");
+        let plan = plan_tool_pin(&pins, ID, &tools).unwrap();
+        commit_tool_pin(&pins, ID, &tools, &plan.approval_digest, &|| false).unwrap();
+        Rig {
+            dir,
+            plugins,
+            stderr,
+        }
+    }
+
+    impl Rig {
+        /// Everything the client would see of one call.
+        async fn call(&self, mode: &str) -> String {
+            let project = self.dir.path().join("project");
+            let outcome = self
+                .plugins
+                .call(
+                    "nexteda_supply_jlcpcb__probe",
+                    Some(rmcp::object!({ "mode": mode })),
+                    &project.join("mcp-pins.json"),
+                    &project.join("runs"),
+                    std::future::pending(),
+                )
+                .await
+                .expect("hosted tool");
+            match outcome {
+                Ok(result) => serde_json::to_string(&result).unwrap(),
+                Err(err) => format!("error: {err:#}\n{err:?}"),
+            }
+        }
+
+        /// The client's view, what `plugins_list` shows and what reached the host's stderr.
+        async fn seen(&self, mode: &str, stderr_has: Option<&str>) -> String {
+            let answer = self.call(mode).await;
+            if let Some(marker) = stderr_has {
+                for _ in 0..100 {
+                    if self.stderr.lock().unwrap().contains(marker) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                let logged = self.stderr.lock().unwrap().clone();
+                assert!(logged.contains(marker), "{mode}: {logged}");
+            }
+            let all = format!(
+                "{answer}\n{:?}\n{}",
+                self.plugins.status(ID),
+                self.stderr.lock().unwrap()
+            );
+            assert!(
+                !all.contains(ACCESS) && !all.contains(SECRET),
+                "{mode}: {all}"
+            );
+            answer
+        }
+
+        fn assert_no_file_holds_the_key(&self) {
+            assert!(!holds_key(&self.dir.path().join("project"), &key()).unwrap());
+            assert!(!holds_key(&self.dir.path().join("data"), &key()).unwrap());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_plugin_gets_the_key_and_no_answer_log_or_file_carries_it() {
+        let probe = probe().await;
+        assert!(probe.seen("ok", None).await.contains("mode live"));
+        for mode in ["result", "toolError"] {
+            let answer = probe.seen(mode, None).await;
+            assert!(answer.contains("result is withheld"), "{mode}: {answer}");
+        }
+        let answer = probe.seen("rpcError", None).await;
+        assert!(answer.contains("quoted the API key"), "{answer}");
+        probe.assert_no_file_holds_the_key();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stderr_and_crash_output_are_redacted() {
+        let probe = probe().await;
+        probe
+            .seen("stderr", Some("starting request with key [redacted]"))
+            .await;
+        let answer = probe.seen("crash", Some("lost key [redacted]")).await;
+        assert!(answer.contains("error:"), "{answer}");
+        probe.assert_no_file_holds_the_key();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_file_with_the_key_is_deleted() {
+        let probe = probe().await;
+        let answer = probe.seen("file", None).await;
+        assert!(answer.contains("run was deleted"), "{answer}");
+        probe.assert_no_file_holds_the_key();
+    }
 
     #[test]
-    fn an_answer_that_quotes_the_key_is_withheld() {
-        let key = crate::credentials::ApiKey {
-            app_id: "app".into(),
-            access_key: "access-value".into(),
-            secret_key: "secret-value".into(),
+    fn a_long_line_and_a_key_split_between_reads_are_both_redacted() {
+        let seen = Arc::new(Mutex::new(String::new()));
+        let sink = seen.clone();
+        let redactor = Redactor {
+            secrets: Arc::new(Mutex::new(vec![SECRET.into()])),
+            sink: Arc::new(move |text| sink.lock().unwrap().push_str(text)),
         };
-        refuse_echoed_key("p", &key, "stock 12 for C1 (app)").unwrap();
-        for text in ["{\"e\":\"access-value\"}", "bad signature secret-value"] {
-            let error = refuse_echoed_key("p", &key, text).unwrap_err().to_string();
-            assert!(!error.contains("-value"), "{error}");
-        }
+        // No newline for far longer than a chunk, with a key across a read boundary.
+        let mut noise = "x".repeat(4096 * 17 - 8);
+        noise.push_str(SECRET);
+        noise.push_str(&"y".repeat(9000));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(redactor.forward(noise.as_bytes()));
+        let seen = seen.lock().unwrap();
+        assert!(seen.contains("[redacted]") && !seen.contains("VALUE"));
+        assert_eq!(seen.len(), noise.len() - SECRET.len() + "[redacted]".len());
     }
 }

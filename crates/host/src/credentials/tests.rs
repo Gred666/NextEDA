@@ -173,3 +173,18 @@ fn the_system_store_round_trips_a_key() {
     assert_eq!(meta["secretKey"], "test-secret");
     assert_eq!(mode(&credentials), "none");
 }
+
+#[test]
+fn a_store_error_never_prints_the_stored_bytes() {
+    let platform = || Box::new(std::io::Error::other("leaky-bytes"));
+    for err in [
+        keyring_core::Error::BadEncoding(b"leaky-bytes".to_vec()),
+        keyring_core::Error::BadDataFormat(b"leaky-bytes".to_vec(), platform()),
+    ] {
+        let printed = format!("{:?}", store_error(err));
+        assert!(
+            !printed.contains("leaky") && !printed.contains("108, 101"),
+            "{printed}"
+        );
+    }
+}
