@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATASHEETS, checkDatasheets } from '../lib/datasheet.mjs';
-import { ccResistorProblems, drawnNetlist, loadExport } from './board.mjs';
+import { ccResistorProblems, drawnNetlist, exportProblems, loadExport } from './board.mjs';
 import { requirementIds, traceProblems, traceResults } from './trace.mjs';
 
 export const id = '01-mcu-sht40-board';
@@ -12,6 +12,7 @@ export const title = '用例 1：MCU 温湿度小板（离线部分）';
 const SPEC = 'testcases/01-mcu-sht40-board/README.md';
 const REVIEW = 'nexteda.review-schematic';
 const MFG = 'nexteda.mfg-check';
+const IMPEDANCE = 'nexteda.impedance-check';
 // Device names and pins captured from the real library, shared with the drawing tool's tests.
 const LIBRARY = 'plugins/eda-jlceda/tests/fixtures/case1-library.json';
 const posix = p => p.replaceAll('\\', '/');
@@ -28,6 +29,7 @@ export async function offline(ctx) {
   const library = JSON.parse(fs.readFileSync(path.join(ctx.repoRoot, LIBRARY), 'utf8')).library;
   const board = exported?.netlist ?? drawnNetlist(schematic, library, ctx.readFixtureJson('fixtures/drawn-values.json').values);
   const pack = exported?.manufacturing ?? null;
+  const geometry = pack && exported.geometry;
 
   // 1. Requirements and traceability: judged last (below), against what the other checks of this run found.
 
@@ -54,7 +56,7 @@ export async function offline(ctx) {
   const mfgSeed = Object.fromEntries(Object.entries(pack?.files ?? {}).map(([n, d]) => [`hardware/mfg/${n}`, content(d)]));
   const { host, project } = await ctx.startHost({
     seed: { 'project.md': ctx.fixturePath('fixtures/design.md'), 'hardware/board.enet': content(netlistText), ...mfgSeed },
-    pin: pack ? [REVIEW, MFG] : [REVIEW],
+    pin: [REVIEW, ...(pack ? [MFG] : []), ...(geometry ? [IMPEDANCE] : [])],
   });
   const review = await host.callPlugin(REVIEW, 'schreview_run', { netlist: posix(path.join(project, 'hardware/board.enet')), mode: 'rules' });
   const uri = review.content?.find(c => c.type === 'resource_link' && c.uri.endsWith('/findings.final.json'))?.uri;
@@ -73,20 +75,45 @@ export async function offline(ctx) {
     checks.push(row('c1-review-footprints', footprintTitle, 'R017 0 条', missing ? `${missing.length} 条` : failed, missing?.length === 0, `${REVIEW} 规则 R017`, evidence));
   }
 
-  // 5. Manufacturing cross-check, once there is a board.
+  // 5. The board itself, once there is one: the schematic's nets, the files, heat copper, USB pair.
   const mfgTitle = `制造文件对账（${origin}）：通过且零发现`;
   const mfgExpected = 'status pass，0 条发现，无被跳过的检查';
+  const boardChecks = ctx.readFixtureJson('fixtures/board-checks.json');
+  const { heatCopper } = boardChecks;
+  const pcbTitle = '双层板和原理图逐脚一致，制造文件齐全（真实导出）';
+  const pcbExpected = '网表和板上每个引脚的网络都等于 schematic.json；有两层铜、板框、钻孔、BOM、贴片坐标';
+  const heatTitle = `${heatCopper.pad} 焊片 ${heatCopper.withinMm} mm 内连着的顶层铜（从 Gerber 量）`;
+  const heatExpected = `不少于 ${heatCopper.minJoinedMm2} mm²`;
+  const usbTitle = 'USB 差分对：阻抗、回流路径、过孔（真实导出）';
+  const usbExpected = '90 Ω ±10%，参考地连续，换层处有地过孔，0 条发现';
+  const noBoard = '默认审的是原理图，没有板；用仓库里的真实导出跑：NEXTEDA_CASE1_EXPORT=testcases/01-mcu-sht40-board/fixtures/export';
   if (!pack) {
-    checks.push(unverified('c1-mfg', mfgTitle, mfgExpected, 'PCB 还没画，没有制造文件；导出后放进 NEXTEDA_CASE1_EXPORT 的 mfg/', `${MFG} mfg_cross_check`));
+    checks.push(unverified('c1-pcb', pcbTitle, pcbExpected, noBoard, 'schematic.json'));
+    checks.push(unverified('c1-mfg', mfgTitle, mfgExpected, noBoard, `${MFG} mfg_cross_check`));
+    checks.push(unverified('c1-heat-copper', heatTitle, heatExpected, noBoard, heatCopper.source));
   } else {
+    const wrong = exportProblems(exported, schematic);
+    checks.push(row('c1-pcb', pcbTitle, pcbExpected, wrong.length ? wrong.join('；') : `${Object.keys(pack.snapshot.placements).length} 个器件的引脚都一致，${Object.keys(pack.files).length} 个文件`, wrong.length === 0, 'schematic.json'));
     const mfgBase = posix(path.join(project, 'hardware/mfg'));
     const mfg = await host.callPlugin(MFG, 'mfg_cross_check', { gerberDir: mfgBase, bomCsv: `${mfgBase}/bom.csv`, cplCsv: `${mfgBase}/positions.csv`, boardSnapshot: pack.snapshot });
     const mfgOut = mfg.structuredContent ?? {};
-    checks.push(row('c1-mfg', mfgTitle, mfgExpected, mfg.isError ? `调用失败：${JSON.stringify(mfg.content).slice(0, 120)}` : `status ${mfgOut.status}，${mfgOut.findingCount} 条发现，${mfgOut.skippedChecks?.length} 项被跳过`, !mfg.isError && mfgOut.status === 'pass' && mfgOut.findingCount === 0 && mfgOut.skippedChecks?.length === 0, `${MFG} mfg_cross_check`, [ctx.writeEvidence('mfg.json', mfgOut)]));
+    checks.push(row('c1-mfg', mfgTitle, mfgExpected, mfg.isError ? `调用失败：${JSON.stringify(mfg.content).slice(0, 120)}` : `status ${mfgOut.status}，${mfgOut.findingCount} 条发现，${mfgOut.skippedChecks?.length} 项被跳过${mfgOut.skippedChecks?.length ? `：${mfgOut.skippedChecks.map(s => s.checkId).join('、')}` : ''}`, !mfg.isError && mfgOut.status === 'pass' && mfgOut.findingCount === 0 && mfgOut.skippedChecks?.length === 0, `${MFG} mfg_cross_check`, [ctx.writeEvidence('mfg.json', mfgOut)]));
+    const heat = await host.callPlugin(MFG, 'mfg_pad_copper', { gerberDir: mfgBase, boardSnapshot: pack.snapshot, pad: heatCopper.pad, withinMm: heatCopper.withinMm });
+    const copper = heat.structuredContent ?? {};
+    checks.push(row('c1-heat-copper', heatTitle, heatExpected, heat.isError ? `调用失败：${JSON.stringify(heat.content).slice(0, 120)}` : `${copper.joinedMm2} mm²（这块铜共 ${copper.joinedTotalMm2} mm²）`, !heat.isError && copper.joinedMm2 >= heatCopper.minJoinedMm2, heatCopper.source));
+  }
+  if (!geometry) {
+    checks.push(unverified('c1-usb-impedance', usbTitle, usbExpected, pack ? '导出目录里没有 pcb-geometry.json' : noBoard, `${IMPEDANCE} imp_check_board`));
+  } else {
+    const { stackup, constraints } = boardChecks.impedance;
+    const usb = await host.callPlugin(IMPEDANCE, 'imp_check_board', { stackup, mode: 'signoff', constraints, pcbGeometry: geometry });
+    const out = usb.structuredContent ?? {};
+    const tally = Object.entries(Object.groupBy(out.findings ?? [], f => `${f.ruleId}（${f.severity}）`)).map(([rule, items]) => `${rule} ${items.length} 条`);
+    const ohms = (out.impedanceEvaluations ?? []).map(e => `${e.actualOhm} Ω（偏 ${e.errorPct}%）`);
+    checks.push(row('c1-usb-impedance', usbTitle, usbExpected, usb.isError ? `调用失败：${JSON.stringify(usb.content).slice(0, 120)}` : `status ${out.status}：${[...ohms, ...tally].join('，')}`, !usb.isError && out.status === 'pass' && ohms.length > 0 && out.findingCount === 0, `${IMPEDANCE} imp_check_board`, [ctx.writeEvidence('usb-impedance.json', out)]));
   }
 
   checks.push(unverified('c1-draw', '这一次运行里在嘉立创客户端上画原理图并回读核对', '回读网表与 schematic.json 一致', '要本机嘉立创客户端，运行器不驱动它：cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_draws -- --ignored', 'plugins/eda-jlceda jlceda_apply_schematic'));
-  checks.push(unverified('c1-pcb', '画双层 PCB 并导出制造文件', '板子与原理图一致，有 Gerber、BOM、贴片坐标', '还没有画 PCB 的工具链', '用例 1 规格'));
   // 6. Requirements and traceability. A pass in the table stays a pass only while the checks it names
   // passed in this run, so the table cannot claim what the run did not show. Listed first.
   const ids = requirementIds(ctx.readFixture('fixtures/design.md'));
