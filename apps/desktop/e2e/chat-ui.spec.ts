@@ -211,3 +211,28 @@ test("在跑的一轮遇到 Worker 崩溃：这一轮标失败并说原因", asy
   await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
   await app.close();
 });
+
+test("首页到对话：输入框滑过去；减少动态效果时直接换位置", async () => {
+  for (const reducedMotion of ["no-preference", "reduce"] as const) {
+    const { app, page } = await launch();
+    await page.emulateMedia({ reducedMotion });
+    await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
+    // 动画只有几百毫秒：记下谁调过，不靠赶时间去看
+    await page.evaluate(() => {
+      const w = globalThis as unknown as { __moves: number; Element: typeof Element };
+      w.__moves = 0;
+      const animate = w.Element.prototype.animate;
+      w.Element.prototype.animate = function (...args: Parameters<typeof animate>) {
+        if ((this as Element).tagName === "FORM") w.__moves += 1;
+        return animate.apply(this, args);
+      };
+    });
+    await box(page).fill("做一块板");
+    await box(page).press("Enter");
+    await expect(pane(page).getByRole("log")).toContainText("收到：做一块板");
+    expect(await page.evaluate(() => (globalThis as unknown as { __moves: number }).__moves)).toBe(
+      reducedMotion === "reduce" ? 0 : 1,
+    );
+    await app.close();
+  }
+});
