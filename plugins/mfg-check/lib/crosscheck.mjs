@@ -1,6 +1,7 @@
 // Independent manufacturing cross-check engine (MFG-001 through MFG-025).
 // Every check emits explicit 6-grade provenance ("tool" or "unverified"). Missing optional inputs
 // are recorded in skippedChecks as "unverified" and prevent the overall status from being "pass".
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1038,19 +1039,39 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
 const MAX_DEPENDS_ON = 256;
 
 /**
- * Evidence to record from a cross-check (#357 step 4): one `fail` per listed finding that names
- * its parts, resting on each part and its placement (a BOM line reads the part, a CPL line where
- * it sits), and the cross-check as a whole with no `dependsOn`. A clean check covers parts added
- * later too, which no list of today's objects can name, so it is judged by whole files; so is a
- * finding with no designators (a drill count, an outline).
+ * Evidence to record from a cross-check (#357 step 4). Every conclusion here compares exported
+ * files with the design, so each suggestion lists the exports it read in `files` (bind the ones
+ * inside the project, and a new export then expires it) and names them by hash in `reference`.
+ * On top of that, one `fail` per listed finding that names its parts rests on each part and its
+ * placement (a BOM line reads the part, a CPL line where it sits); the cross-check as a whole
+ * carries no `dependsOn`, since a clean check also covers parts added later, which no list of
+ * today's objects can name, and neither does a finding with no designators (a drill count).
+ * `exports` is `[{ path, sha256 }]`.
  */
-export function suggestedEvidence(findings) {
+export function suggestedEvidence(findings, exports = []) {
+  const read = exports.map(e => `${e.path.split(/[\\/]/).pop()}:${String(e.sha256).slice(0, 12)}`).join(', ');
+  const of = reference => (read ? `${reference} (${read})` : reference);
+  const files = exports.map(e => e.path);
   const named = [];
   for (const f of findings) {
     const parts = [...new Set(f.designators ?? [])].sort();
     const dependsOn = [...parts.map(p => `part:${p}`), ...parts.map(p => `placement:${p}`)];
     if (dependsOn.length === 0 || dependsOn.length > MAX_DEPENDS_ON) continue;
-    named.push({ subject: f.title, verdict: 'fail', reference: `mfg_cross_check ${f.ruleId}`, dependsOn });
+    named.push({ subject: f.title, verdict: 'fail', reference: of(`mfg_cross_check ${f.ruleId}`), files, dependsOn });
   }
-  return [...named, { reference: 'mfg_cross_check' }];
+  return [...named, { reference: of('mfg_cross_check'), files }];
+}
+
+/** The export files a cross-check read, each with its SHA-256; a Gerber directory gives its files. */
+export function exportsRead(inputs) {
+  const out = [];
+  const add = file => out.push({ path: file, sha256: crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') });
+  for (const [key, value] of Object.entries(inputs)) {
+    if (!value) continue;
+    if (key !== 'gerberDir') add(value);
+    else for (const entry of fs.readdirSync(value, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.isFile()) add(path.join(value, entry.name));
+    }
+  }
+  return out;
 }

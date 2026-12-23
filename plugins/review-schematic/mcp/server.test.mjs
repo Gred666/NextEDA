@@ -550,3 +550,25 @@ test('a finding rests on its parts, its nets and the parts on those nets (#357)'
   assert.equal(findingDependsOn(at({ nets: ['NOPE'] }), model), null);
   assert.equal(findingDependsOn(at({ designators: ['J1'] }), null), null);
 });
+
+test('a model finding rests on the evidence it cites, not on where it points (#357)', () => {
+  const model = {
+    components: [{ uid: 'u-j1', designator: 'J1' }, { uid: 'u-r6', designator: 'R6' }, { uid: 'u-u2', designator: 'U2' }],
+    nets: [
+      { name: 'CC1', pins: [{ designator: 'J1' }, { designator: 'R6' }] },
+      { name: 'VBUS', pins: [{ designator: 'J1' }, { designator: 'U2' }] },
+    ],
+  };
+  const ai = (evidence, location = { designators: ['J1'], nets: [] }) => ({ source: 'ai', evidence, location });
+  // The model followed VBUS to U2: U2 and the parts on VBUS count, though the finding points at J1 only.
+  assert.deepEqual(
+    findingDependsOn(ai([{ kind: 'pin', uid: 'u-j1', pin: 'A4', net: 'VBUS' }, { kind: 'component', uid: 'u-u2' }]), model),
+    ['part:J1', 'part:U2', 'net:VBUS'],
+  );
+  assert.deepEqual(findingDependsOn(ai([{ kind: 'net', net: 'CC1' }]), model), ['part:J1', 'part:R6', 'net:CC1']);
+  // Evidence it cannot name as parts and nets, an unknown part or none at all: whole files.
+  assert.equal(findingDependsOn(ai([{ kind: 'drc', primitiveId: 'p1' }]), model), null);
+  assert.equal(findingDependsOn(ai([{ kind: 'component', uid: 'u-j1' }, { kind: 'drc', primitiveId: 'p1' }]), model), null);
+  assert.equal(findingDependsOn(ai([{ kind: 'component', uid: 'nope' }]), model), null);
+  assert.equal(findingDependsOn(ai([]), model), null);
+});

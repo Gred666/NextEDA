@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildZipBuffer } from '../lib/zip.mjs';
-import { inspectPack, crossCheck, suggestedEvidence } from '../lib/crosscheck.mjs';
+import { inspectPack, crossCheck, suggestedEvidence, exportsRead } from '../lib/crosscheck.mjs';
 import { writeReportsToRunDir } from '../lib/report.mjs';
 
 function rectOutlineGerber(widthMm, heightMm, { open = false, strokeMm = 0.254 } = {}) {
@@ -504,8 +505,41 @@ test('a finding rests on its parts and where they sit; the whole check names not
       subject: 'BOM quantity',
       verdict: 'fail',
       reference: 'mfg_cross_check MFG-011',
+      files: [],
       dependsOn: ['part:R1', 'part:R2', 'placement:R1', 'placement:R2'],
     },
-    { reference: 'mfg_cross_check' },
+    { reference: 'mfg_cross_check', files: [] },
   ]);
+});
+
+test('every suggestion names the exports it read, so a new export expires it (#357)', () => {
+  const exports = [
+    { path: '/p/fab/gerber.zip', sha256: 'a'.repeat(64) },
+    { path: 'C:\\p\\fab\\bom.csv', sha256: 'b'.repeat(64) },
+  ];
+  const evidence = suggestedEvidence([{ ruleId: 'MFG-011', title: 'BOM quantity', designators: ['R1'] }], exports);
+  const files = ['/p/fab/gerber.zip', 'C:\\p\\fab\\bom.csv'];
+  const read = `gerber.zip:${'a'.repeat(12)}, bom.csv:${'b'.repeat(12)}`;
+  assert.deepEqual(evidence[0].files, files);
+  assert.equal(evidence[0].reference, `mfg_cross_check MFG-011 (${read})`);
+  assert.deepEqual(evidence[1], { reference: `mfg_cross_check (${read})`, files });
+});
+
+test('the exports read are hashed, a Gerber directory file by file (#357)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mfg-exports-'));
+  try {
+    const gerbers = path.join(dir, 'gerber');
+    fs.mkdirSync(path.join(gerbers, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(gerbers, 'b.GTL'), 'top');
+    fs.writeFileSync(path.join(gerbers, 'a.GBL'), 'bottom');
+    fs.writeFileSync(path.join(dir, 'bom.csv'), 'Designator');
+    const sha = text => crypto.createHash('sha256').update(text).digest('hex');
+    assert.deepEqual(exportsRead({ gerberDir: gerbers, bomCsv: path.join(dir, 'bom.csv'), cplCsv: null }), [
+      { path: path.join(gerbers, 'a.GBL'), sha256: sha('bottom') },
+      { path: path.join(gerbers, 'b.GTL'), sha256: sha('top') },
+      { path: path.join(dir, 'bom.csv'), sha256: sha('Designator') },
+    ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

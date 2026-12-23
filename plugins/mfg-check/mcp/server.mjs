@@ -16,7 +16,7 @@ console.log = toStderr;
 console.info = toStderr;
 console.debug = toStderr;
 
-const { inspectPack, crossCheck, suggestedEvidence } = await import('../lib/crosscheck.mjs');
+const { inspectPack, crossCheck, suggestedEvidence, exportsRead } = await import('../lib/crosscheck.mjs');
 const { writeReportsToRunDir } = await import('../lib/report.mjs');
 
 export const TOOLS = [
@@ -239,7 +239,7 @@ function handleCrossCheck(args, meta) {
     counts: result.counts,
     findingCount: result.findings.length,
     topFindings: top,
-    evidence: suggestedEvidence(top),
+    evidence: suggestedEvidence(top, exportsRead({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist })),
     skippedChecks: result.skippedChecks,
     packSummary: result.packSummary,
     files,
