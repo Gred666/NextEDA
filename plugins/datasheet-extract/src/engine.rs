@@ -211,6 +211,15 @@ pub struct DualPdf {
     page_count: usize,
 }
 
+/// One word of a text line and where its middle is.
+#[derive(Debug, Clone)]
+pub struct Word {
+    pub text: String,
+    pub x: f64,
+}
+
+pub type Line = Vec<Word>;
+
 pub type Path2Override<'a> = &'a dyn Fn(usize, usize, usize, &str) -> Option<String>;
 pub type CancelCheck<'a> = &'a dyn Fn() -> bool;
 
@@ -385,6 +394,49 @@ impl DualPdf {
             evidence_source: EvidenceSource::Unverified,
             pages: out_pages,
         })
+    }
+
+    /// The text of one page as lines of words, each with its horizontal centre in points, so that a
+    /// table value can be read against the column headers above it. A page only the second parser
+    /// can read has no positions (`NaN`).
+    pub fn read_lines(&self, page: usize, is_cancelled: CancelCheck<'_>) -> Result<Vec<Line>> {
+        check_cancelled(is_cancelled)?;
+        normalize_requested_pages(&[page], self.page_count, 1)?;
+        let parsed = self
+            .plumber
+            .pages()
+            .get(page - 1)
+            .map_err(|e| anyhow!("pdfplumber failed on page {page}: {e}"))?;
+        let lines: Vec<Line> = parsed
+            .extract_text_lines(&TextOptions::default())
+            .into_iter()
+            .map(|l| {
+                l.words
+                    .into_iter()
+                    .map(|w| Word {
+                        x: (w.bbox.x0 + w.bbox.x1) / 2.0,
+                        text: w.text,
+                    })
+                    .collect()
+            })
+            .collect();
+        if !lines.is_empty() {
+            return Ok(lines);
+        }
+        let text = self.read_text_with_cancel(&[page], is_cancelled)?;
+        Ok(text
+            .pages
+            .iter()
+            .flat_map(|p| p.text.lines())
+            .map(|line| {
+                line.split_whitespace()
+                    .map(|w| Word {
+                        x: f64::NAN,
+                        text: w.to_owned(),
+                    })
+                    .collect()
+            })
+            .collect())
     }
 
     /// Render a full page or cropped bbox to PNG at `dpi` into `run_dir/crops/p<page>.png`.

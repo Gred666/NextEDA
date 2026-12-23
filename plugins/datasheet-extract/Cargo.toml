@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+exmex = { version = "0.22.0", default-features = false }
 hayro = "0.10.0"
 hayro-cmap = "0.1.2"
 nexteda-plugin-sdk = { path = "../../crates/plugin-sdk" }
