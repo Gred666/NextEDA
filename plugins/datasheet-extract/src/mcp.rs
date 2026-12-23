@@ -1,8 +1,11 @@
 //! Layer 2 standard MCP stdio server for `nexteda.datasheet-extract`.
 
 use crate::engine::{CancelCheck, DualPdf, ExtractOptions, validate_dpi};
-use crate::io::{load_pdf_bytes, validate_run_dir};
-use crate::{DEFAULT_DPI, MAX_DPI, MAX_EXTRACT_PAGES, MAX_PDF_PAGES, MIN_DPI};
+use crate::io::{
+    ensure_ancestors_not_redirected, is_link_or_reparse, load_pdf_bytes, validate_run_dir,
+};
+use crate::selection::{self, CachedDatasheets, Readbacks, Record};
+use crate::{DEFAULT_DPI, MAX_DPI, MAX_EXTRACT_PAGES, MAX_PDF_PAGES, MAX_RECORD_BYTES, MIN_DPI};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::{EvidenceSource, RUN_DIR_META_KEY};
 use rmcp::handler::server::ServerHandler;
@@ -106,6 +109,21 @@ impl DatasheetMcpServer {
                             "items": { "type": "integer", "minimum": 1 },
                             "minItems": 1
                         }
+                    },
+                    "additionalProperties": false
+                }),
+            ),
+            tool_def(
+                "datasheet_check_selection",
+                "Check one part-selection record (JSON) against the datasheets it cites. Five gates, each pass / unverified / fail with reasons: identity (against the library read), datasheet parameters (each number must sit in the right min/typ/max column of the quoted row), worst-case margins computed here, pinout, stock. Run it on every critical part before drawing, fix every fail, and report unverified as unverified. Record: {role, critical, part:{lcsc,manufacturer,mpn,package}, datasheet:<sha256>, reason, candidates:[{mpn,manufacturer,reason}] (the rejected ones too), inputs:{<name>:{value, unit (as printed), source:datasheet|requirement|assumption, kind:min|typ|max|absmax, page, quote:<text from that table row>, datasheet?:<another part's sha256>, note?:<test conditions>}}, checks:[{name, expr:<+ - * / () over input names>, atLeast|atMost:<expr>, absmax?:true only for stress limits}], pins:[{number,name,page,quote}]}. datasheetDir holds the PDFs named <sha256>.pdf. libraryPath: JSON {<lcsc>:{manufacturer,mpn,package,pins:[{pinNumber,pinName}]}} copied from component-library reads; supplyPath: JSON {<lcsc>:{stock,queriedAt:YYYY-MM-DD,source,lifecycle?}} from a stock query. Never write either from memory; leave out what you have not read.",
+                object!({
+                    "type": "object",
+                    "required": ["recordPath", "datasheetDir"],
+                    "properties": {
+                        "recordPath": { "type": "string" },
+                        "datasheetDir": { "type": "string" },
+                        "libraryPath": { "type": "string" },
+                        "supplyPath": { "type": "string" }
                     },
                     "additionalProperties": false
                 }),
@@ -217,6 +235,30 @@ impl DatasheetMcpServer {
                 let report = dual.read_text_with_cancel(&pages, is_cancelled)?;
                 Ok(serde_json::to_value(report)?)
             }
+            "datasheet_check_selection" => {
+                reject_unknown_keys(
+                    &args,
+                    &["recordPath", "datasheetDir", "libraryPath", "supplyPath"],
+                )?;
+                let record: Record =
+                    serde_json::from_value(read_json(required_str(&args, "recordPath")?)?)
+                        .context("selection record does not match the format")?;
+                let optional = |key| optional_str(&args, key)?.map(read_json).transpose();
+                let seen = Readbacks {
+                    library: optional("libraryPath")?,
+                    supply: optional("supplyPath")?,
+                };
+                let dir = Path::new(required_str(&args, "datasheetDir")?);
+                ensure!(
+                    dir.is_dir(),
+                    "datasheetDir is not a directory: {}",
+                    dir.display()
+                );
+                let mut pages = CachedDatasheets::new(dir, is_cancelled);
+                let report = selection::check(&record, &mut pages, &seen, selection::today_days());
+                ensure!(!is_cancelled(), "request cancelled by client");
+                Ok(serde_json::to_value(report)?)
+            }
             other => bail!("unknown datasheet tool {other:?}"),
         }
     }
@@ -305,6 +347,20 @@ pub fn serve_stdio() -> Result<()> {
             .map_err(|e| anyhow!("datasheet MCP stdio server terminated with error: {e}"))?;
         Ok(())
     })
+}
+
+fn read_json(path: &str) -> Result<Value> {
+    let path = Path::new(path);
+    let meta = std::fs::symlink_metadata(path)
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    ensure!(
+        meta.is_file() && !is_link_or_reparse(&meta) && meta.len() <= MAX_RECORD_BYTES,
+        "{} must be a regular file of at most {MAX_RECORD_BYTES} bytes",
+        path.display()
+    );
+    ensure_ancestors_not_redirected(path)?;
+    let bytes = std::fs::read(path)?;
+    serde_json::from_slice(&bytes).with_context(|| format!("{} is not JSON", path.display()))
 }
 
 fn tool_def(name: &'static str, description: &'static str, schema: JsonObject) -> Tool {

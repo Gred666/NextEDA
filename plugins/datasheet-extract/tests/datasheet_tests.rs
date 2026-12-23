@@ -7,6 +7,7 @@ use nexteda_datasheet::io::{load_pdf_bytes, validate_run_dir};
 use nexteda_datasheet::mcp::DatasheetMcpServer;
 use nexteda_plugin_sdk::EvidenceSource;
 use serde_json::{Value, json};
+use sha2::Digest;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -441,7 +442,7 @@ fn cross_process_mcp_stdio_round_trip_and_negative_guards() -> Result<()> {
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
     )?;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 4);
+    assert_eq!(tools.len(), 5);
     for t in tools {
         assert_eq!(t["annotations"]["readOnlyHint"], true);
         assert_eq!(t["annotations"]["destructiveHint"], false);
@@ -1275,5 +1276,67 @@ fn caption_just_above_the_table_does_not_leak_into_header_cells() -> Result<()> 
         );
     }
     assert_eq!(report.summary.unverified, 0);
+    Ok(())
+}
+
+#[test]
+fn selection_check_reads_the_cited_page_from_the_sha_named_cache() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pdf = build_pdf(
+        &["BT /F1 12 Tf 72 700 Td (Acme Current Limit 900 1100 1500 mA) Tj ET"],
+        None,
+    );
+    let sha = sha2::Sha256::digest(&pdf)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    fs::write(dir.path().join(format!("{sha}.pdf")), &pdf)?;
+    let record = dir.path().join("record.json");
+    let write = |value: u32| {
+        fs::write(
+            &record,
+            json!({
+                "role": "LDO", "critical": false, "reason": "r", "datasheet": sha,
+                "part": {"lcsc": "C1", "manufacturer": "Acme", "mpn": "A", "package": "P"},
+                "inputs": {"ilim": {"value": value, "unit": "mA", "source": "datasheet",
+                    "kind": "min", "page": 1, "quote": "Current Limit"}},
+                "checks": [{"name": "限流", "expr": "ilim", "atLeast": "0.5"}]
+            })
+            .to_string(),
+        )
+    };
+    let server = DatasheetMcpServer::new();
+    let args = json!({"recordPath": record, "datasheetDir": dir.path()});
+    let gate = |report: &Value, name: &str| {
+        report["gates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["gate"] == name)
+            .unwrap()["status"]
+            .clone()
+    };
+
+    write(900)?;
+    let report = server.dispatch_blocking("datasheet_check_selection", args.clone(), None)?;
+    assert_eq!(gate(&report, "parameters"), "pass", "{report}");
+    assert_eq!(gate(&report, "worstCase"), "pass", "{report}");
+    assert_eq!(report["status"], "unverified");
+
+    write(1100)?;
+    let report = server.dispatch_blocking("datasheet_check_selection", args.clone(), None)?;
+    assert_eq!(gate(&report, "parameters"), "fail", "{report}");
+
+    // A cached file whose bytes no longer match its name is not evidence.
+    let mut other = pdf.clone();
+    other.extend_from_slice(b"\n%changed");
+    fs::write(dir.path().join(format!("{sha}.pdf")), other)?;
+    let report = server.dispatch_blocking("datasheet_check_selection", args.clone(), None)?;
+    assert_eq!(gate(&report, "parameters"), "fail", "{report}");
+
+    // Cancellation and a repeated call leave nothing behind.
+    let cancelled =
+        server.dispatch_blocking_with_cancel("datasheet_check_selection", args, None, &|| true);
+    assert!(cancelled.is_err());
     Ok(())
 }
