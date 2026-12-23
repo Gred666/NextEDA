@@ -24,7 +24,7 @@
     "templates/v1/search.js",
     "templates/v1/target.js"
   ],
-  "contentSha256": "c3f1cdae0ec14d398be9f0aa6dd00efc000cc2b34272a9d4490e2901cac5fa1e",
+  "contentSha256": "c4ae32ba991c74df2edbc72cd29b8d793b439a53bd3752991ed5bec373c3cfa7",
   "permissions": {
     "filesystem": "workcopy-only",
     "output": "run-dir",
@@ -38,5 +38,11 @@
   "signature": {
     "publisher": "official",
     "status": "unsigned-local"
+  },
+  "objectFingerprints": {
+    "tool": "jlceda_object_fingerprints",
+    "files": [
+      "**/*.eprj3"
+    ]
   }
 }

@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentPart } from "./chat-state";
 import { authorizeReason, summarizeCall, summarizeTool } from "./tool-summary";
@@ -137,4 +139,32 @@ it("经验库的步骤用普通话；用户不同意不算出错", () => {
     }),
   );
   expect(declined).toMatchObject({ outcome: "你没有同意，没有执行", state: "done" });
+});
+
+describe("工具清单里的每个工具都有一句普通话", () => {
+  // tool-surface/ 是宿主和各插件对外的工具清单（CI 拿它和实际工具比对）；新增工具没配话就会落到兜底的「调用 …」
+  const dir = join(__dirname, "../../../../../tool-surface");
+  const surfaces = readdirSync(dir)
+    .filter((f) => f.endsWith(".json"))
+    .map((f) => ({
+      file: f,
+      tools: (JSON.parse(readFileSync(join(dir, f), "utf8")) as { tools: { name: string }[] }).tools,
+    }));
+
+  it("读到了宿主和插件的清单", () => {
+    expect(surfaces.map((s) => s.file)).toContain("host.json");
+    expect(surfaces.length).toBeGreaterThan(1);
+  });
+
+  it("宿主工具不落到兜底，插件工具不落到「用插件做一步」", () => {
+    const fallback: string[] = [];
+    for (const { file, tools } of surfaces)
+      for (const { name } of tools) {
+        const host = file === "host.json";
+        const said = summarizeCall(tool(host ? name : `plugin__${name}`));
+        if (host ? said.startsWith("调用 ") : said.startsWith("用插件做一步"))
+          fallback.push(`${file}: ${name}`);
+      }
+    expect(fallback).toEqual([]);
+  });
 });
