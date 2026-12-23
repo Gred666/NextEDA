@@ -1,0 +1,56 @@
+{
+  "server": "nexteda-supply-jlcpcb",
+  "tools": [
+    {
+      "name": "stock_check",
+      "description": "Stock and USD unit price of LCSC parts at JLCPCB, for single codes or a whole BOM. Run it before an order. Lists short, out-of-stock, price-increased and unknown parts; never read unknown or sample data as in stock.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "boards": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "bomFile": {
+            "description": "absolute path of an exported BOM (CSV/TSV), instead of items",
+            "type": "string"
+          },
+          "candidates": {
+            "description": "other LCSC codes of the same model, offered when a part is short",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "lcsc": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "description": "per board",
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "lcsc"
+              ],
+              "type": "object"
+            },
+            "maxItems": 1000,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    }
+  ]
+}

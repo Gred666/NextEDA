@@ -1,0 +1,29 @@
+{
+  "recordedOn": "2026-12-23",
+  "from": "JLCPCB part pages, read by hand; not live data",
+  "parts": [
+    {
+      "componentCode": "C125795",
+      "componentModel": "TPD4E05U06DQAR",
+      "componentSpecification": "USON-10",
+      "manufacturer": "Texas Instruments",
+      "stockCount": 0,
+      "priceRanges": [{ "startQuantity": 1, "endQuantity": -1, "unitPrice": 0.5974 }]
+    },
+    {
+      "componentCode": "C138714",
+      "componentModel": "TPD4E05U06DQAR",
+      "componentSpecification": "USON-10(1x2.5)",
+      "manufacturer": "Texas Instruments",
+      "stockCount": 43774,
+      "priceRanges": [
+        { "startQuantity": 1, "endQuantity": 49, "unitPrice": 0.0989 },
+        { "startQuantity": 50, "endQuantity": 149, "unitPrice": 0.0808 },
+        { "startQuantity": 150, "endQuantity": 499, "unitPrice": 0.0715 },
+        { "startQuantity": 500, "endQuantity": 2999, "unitPrice": 0.0639 },
+        { "startQuantity": 3000, "endQuantity": 5999, "unitPrice": 0.0613 },
+        { "startQuantity": 6000, "endQuantity": -1, "unitPrice": 0.0595 }
+      ]
+    }
+  ]
+}
