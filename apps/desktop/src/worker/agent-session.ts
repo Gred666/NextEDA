@@ -9,6 +9,7 @@ import type {
   TranscriptEntry,
   TurnEvent,
 } from "../shared/agent-protocol";
+import { effortNotice } from "./effort-text";
 
 /** 主程的角色名；子 Agent 的文字是它们的内部工作，不进主对话 */
 const LEAD_ROLE = "lead";
@@ -236,6 +237,8 @@ export function toTurnEvent(event: AgentEvent): TurnEvent | undefined {
       return event.role === LEAD_ROLE ? { kind: "thinking", text: event.text } : undefined;
     case "usage":
       return { kind: "usage", inputTokens: event.usage.inputTokens, outputTokens: event.usage.outputTokens };
+    case "effort_adjusted":
+      return { kind: "notice", text: effortNotice(event.model, event.requested, event.sent) };
     case "doom_loop_tripped":
       return { kind: "notice", text: event.reason };
     default:
