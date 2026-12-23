@@ -9,6 +9,7 @@ mod doc_server;
 mod draw;
 mod drift;
 mod export;
+mod fingerprint;
 mod geometry;
 mod layout;
 pub mod mcp;

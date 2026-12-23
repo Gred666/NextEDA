@@ -16,6 +16,19 @@ const MAX_RENDER_BYTES: usize = 32 * 1024 * 1024;
 const MAX_RENDER_ZIP_EXPANSION_BYTES: u64 = 64 * 1024 * 1024;
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const ZIP_MAGIC: &[u8; 4] = b"PK\x03\x04";
+/// What the export writes, in the order it is checked.
+pub(crate) const EXPORT_FILES: [&str; 5] = [
+    "design.asc",
+    "board.enet",
+    "bom.csv",
+    "positions.csv",
+    "gerber.zip",
+];
+/// Coordinates in the drill file have five decimals of a millimetre.
+const DRILL_MM: f64 = 0.000051;
+/// The PCB API rounds a via's hole to 0.1 mil. The drill file keeps the real size: the official
+/// router's default via is 0.305 mm (12.008 mil) and reads back as 12 mil.
+const HOLE_ROUNDING_MM: f64 = 0.05 * 0.0254;
 
 #[derive(Clone, Copy)]
 enum RenderKind {
@@ -287,6 +300,62 @@ fn verify_connectivity(design: &Value) -> Result<()> {
     Ok(())
 }
 
+/// The schematic netlist in the editor's own format, which the schematic review reads. Its parts,
+/// part numbers and connections must be those of the schematic read in the same call.
+fn verify_enet(design: &Value, bytes: &[u8]) -> Result<()> {
+    let file: Value = serde_json::from_slice(bytes).context("the .enet netlist is not JSON")?;
+    let components = file["components"]
+        .as_object()
+        .context("the .enet netlist lists no components")?;
+    let parts = design["parts"].as_object().context("missing parts")?;
+    let mut seen = BTreeSet::new();
+    let mut nets: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for (id, component) in components {
+        let props = &component["props"];
+        let name = props["Designator"]
+            .as_str()
+            .with_context(|| format!("no designator for {id} in the .enet netlist"))?;
+        let part = parts
+            .get(name)
+            .with_context(|| format!("{name} is only in the .enet netlist"))?;
+        ensure!(seen.insert(name), "{name} is twice in the .enet netlist");
+        ensure!(
+            part["supplier_part"].as_str().unwrap_or_default()
+                == props["Supplier Part"].as_str().unwrap_or_default(),
+            "the .enet netlist has another supplier part for {name}"
+        );
+        let pins = component["pinInfoMap"]
+            .as_object()
+            .with_context(|| format!("no pins for {name} in the .enet netlist"))?;
+        for (number, pin) in pins {
+            let net = pin["net"]
+                .as_str()
+                .with_context(|| format!("no net for {name}.{number} in the .enet netlist"))?;
+            if !net.is_empty() {
+                nets.entry(net)
+                    .or_default()
+                    .insert(format!("{name}.{number}"));
+            }
+        }
+    }
+    if let Some(name) = parts.keys().find(|name| !seen.contains(name.as_str())) {
+        anyhow::bail!("{name} is missing in the .enet netlist");
+    }
+    let expected = design["nets"].as_object().context("missing nets")?;
+    for (net, row) in expected {
+        let pins = members(row, net)?;
+        let listed = nets.remove(net.as_str()).unwrap_or_default();
+        ensure!(
+            listed.iter().map(String::as_str).eq(pins.iter().copied()),
+            "the .enet netlist connects other pins to {net:?}"
+        );
+    }
+    if let Some(net) = nets.keys().next() {
+        anyhow::bail!("network {net:?} is only in the .enet netlist");
+    }
+    Ok(())
+}
+
 fn verify_zip(bytes: &[u8], design: &Value) -> Result<()> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
     let mut copper = false;
@@ -339,10 +408,17 @@ fn verify_zip(bytes: &[u8], design: &Value) -> Result<()> {
         let index = drills
             .iter()
             .position(|d| {
-                ["x", "y", "hole"].iter().zip(d).all(|(k, n)| {
+                [
+                    ("x", DRILL_MM),
+                    ("y", DRILL_MM),
+                    ("hole", HOLE_ROUNDING_MM + DRILL_MM),
+                ]
+                .iter()
+                .zip(d)
+                .all(|((k, slack), n)| {
                     via[*k]
                         .as_f64()
-                        .is_some_and(|v| (v * 0.0254 - n).abs() <= 0.000051)
+                        .is_some_and(|v| (v * 0.0254 - n).abs() <= *slack)
                 })
             })
             .context("missing via drill")?;
@@ -352,7 +428,7 @@ fn verify_zip(bytes: &[u8], design: &Value) -> Result<()> {
 }
 
 impl Adapter {
-    /// Stage and verify all four manufacturing outputs before returning the bundle.
+    /// Stage and verify every output before returning the bundle.
     pub fn export(&mut self, p: &Project, parent: &Path) -> Result<PathBuf> {
         self.require(&[Capability::ExportMfg])?;
         let parent = p.prepare_output_dir(parent)?;
@@ -368,7 +444,7 @@ impl Adapter {
         let dir = tempfile::Builder::new()
             .prefix("nexteda-export-")
             .tempdir_in(parent)?;
-        for name in ["design.asc", "bom.csv", "positions.csv", "gerber.zip"] {
+        for name in EXPORT_FILES {
             let data = base64::engine::general_purpose::STANDARD
                 .decode(result["files"][name].as_str().context("missing export")?)?;
             let path = dir.path().join(name);
@@ -379,6 +455,7 @@ impl Adapter {
                 "disk verification failed: {name}"
             );
             match name {
+                "board.enet" => verify_enet(design, &actual)?,
                 "bom.csv" => verify_table(design, &actual, true)?,
                 "positions.csv" => verify_table(design, &actual, false)?,
                 "gerber.zip" => verify_zip(&actual, design)?,
@@ -635,8 +712,92 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_editor_netlist_must_match_the_schematic() {
+        let pin = |net: &str| json!({ "net": net });
+        let mut design = divider();
+        for name in ["R1", "R2"] {
+            design["parts"][name]["supplier_part"] = json!("C1");
+        }
+        let good = json!({"version": "2.0.0", "components": {
+            "gge1": {"props": {"Designator": "R1", "Supplier Part": "C1"},
+                "pinInfoMap": {"1": pin(""), "2": pin("M0_LINK")}},
+            "gge2": {"props": {"Designator": "R2", "Supplier Part": "C1"},
+                "pinInfoMap": {"1": pin("M0_LINK"), "2": pin("")}}
+        }});
+        let check = |file: &Value| verify_enet(&design, file.to_string().as_bytes());
+        check(&good).unwrap();
+        // A part without a number is null in the schematic read and left out or empty in the file.
+        let mut unnumbered = design.clone();
+        unnumbered["parts"]["R1"]["supplier_part"] = json!(null);
+        for blank in [json!(null), json!("")] {
+            let mut file = good.clone();
+            file["components"]["gge1"]["props"]["Supplier Part"] = blank;
+            verify_enet(&unnumbered, file.to_string().as_bytes()).unwrap();
+        }
+
+        for (path, value, message) in [
+            (
+                "/components/gge1/props/Designator",
+                json!("R9"),
+                "R9 is only in",
+            ),
+            (
+                "/components/gge1/props/Designator",
+                json!("R2"),
+                "R2 is twice",
+            ),
+            (
+                "/components/gge1/props/Designator",
+                json!(null),
+                "no designator for gge1",
+            ),
+            (
+                "/components/gge1/props/Supplier Part",
+                json!("C2"),
+                "another supplier part for R1",
+            ),
+            (
+                "/components/gge1/pinInfoMap/2/net",
+                json!(""),
+                "connects other pins to \"M0_LINK\"",
+            ),
+            (
+                "/components/gge1/pinInfoMap/1/net",
+                json!("M0_LINK"),
+                "connects other pins to",
+            ),
+            (
+                "/components/gge1/pinInfoMap/1/net",
+                json!("GND"),
+                "\"GND\" is only in",
+            ),
+            (
+                "/components/gge1/pinInfoMap/1/net",
+                json!(null),
+                "no net for R1.1",
+            ),
+            ("/components/gge1/pinInfoMap", json!(null), "no pins for R1"),
+            ("/components", json!(null), "lists no components"),
+        ] {
+            let mut file = good.clone();
+            *file.pointer_mut(path).unwrap() = value;
+            let error = check(&file).unwrap_err().to_string();
+            assert!(error.contains(message), "{path}: {error}");
+        }
+        let mut short = good.clone();
+        short["components"].as_object_mut().unwrap().remove("gge2");
+        let error = check(&short).unwrap_err().to_string();
+        assert!(error.contains("R2 is missing"), "{error}");
+        assert!(verify_enet(&design, b"!PADS-").is_err());
+    }
+
     fn gerber(copper_name: &str, drill_coordinates: &str) -> Vec<u8> {
-        let drill = format!("M48\nMETRIC\nT01C0.3048\n%\nT01\n{drill_coordinates}M30\n");
+        drilled(copper_name, "0.3048", drill_coordinates)
+    }
+
+    fn drilled(copper_name: &str, tool: &str, drill_coordinates: &str) -> Vec<u8> {
+        let drill = format!("M48\nMETRIC\nT01C{tool}\n%\nT01\n{drill_coordinates}M30\n");
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (name, bytes) in [
             (copper_name, &b"%FSLAX46Y46*%\nM02*\n"[..]),
@@ -673,6 +834,28 @@ mod tests {
             let error = verify_zip(&gerber(copper_name, coordinates), &design).unwrap_err();
             assert_eq!(error.to_string(), message);
         }
+    }
+
+    /// The official router's vias are 0.305 mm; the PCB API reports their hole as 12 mil.
+    #[test]
+    fn a_via_hole_may_differ_by_the_rounding_of_the_pcb_api_and_no_more() {
+        let design = json!({"vias": {"V1": {"x": 100, "y": -200, "hole": 12}}});
+        for (tool, matches) in [
+            ("0.3048", true),
+            ("0.305", true),
+            ("0.30607", true),
+            ("0.30353", true),
+            ("0.3062", false),
+            ("0.3034", false),
+            ("0.3", false),
+        ] {
+            let file = drilled("Gerber_TopLayer.GTL", tool, "X2.5400Y-5.0800\n");
+            let found = verify_zip(&file, &design);
+            assert_eq!(found.is_ok(), matches, "{tool}: {found:?}");
+        }
+        // The position is not rounded: 0.001 mm off is another via.
+        let file = drilled("Gerber_TopLayer.GTL", "0.305", "X2.5410Y-5.0800\n");
+        assert!(verify_zip(&file, &design).is_err());
     }
 
     #[test]

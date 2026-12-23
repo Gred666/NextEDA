@@ -249,10 +249,65 @@ impl ProcessPlugins {
             .map(|(id, h)| (id.clone(), h.plugin.clone()))?;
         Some(
             self.forward(
-                &id, &plugin, tool, arguments, pin_path, runs_root, cancelled,
+                &id,
+                &plugin,
+                tool,
+                move |_| Ok(arguments),
+                pin_path,
+                runs_root,
+                cancelled,
             )
             .await,
         )
+    }
+
+    /// Call a plugin's own (not namespaced) read-only tool for the host itself, as for
+    /// `objectFingerprints`: the same pin check and run directory as a client's call, and the tool
+    /// must be marked `readOnlyHint: true` in what the plugin reported.
+    /// `arguments` gets this call's run directory (the plugin must declare `output: run-dir`), so
+    /// the caller can put files there for the plugin to read before the call goes out.
+    pub(crate) async fn call_read_only(
+        &self,
+        id: &str,
+        tool: &str,
+        arguments: impl FnOnce(&Path) -> Result<JsonObject>,
+        pin_path: &Path,
+        runs_root: &Path,
+    ) -> Result<CallToolResult> {
+        let plugin = self
+            .lock()
+            .get(id)
+            .map(|h| h.plugin.clone())
+            .with_context(|| format!("plugin {id} is not hosted"))?;
+        let running = self.ensure_running(id).await?;
+        let read_only = running.tools.iter().any(|t| {
+            t.name == tool
+                && t.annotations
+                    .as_ref()
+                    .and_then(|a| a.read_only_hint)
+                    .unwrap_or(false)
+        });
+        ensure!(
+            read_only,
+            "plugin {id} tool {tool:?} is missing or not marked readOnlyHint: true"
+        );
+        ensure!(
+            plugin.manifest.permissions.output == OutputScope::RunDir,
+            "plugin {id} does not declare output: run-dir"
+        );
+        self.forward(
+            id,
+            &plugin,
+            tool,
+            |run: Option<&Path>| -> Result<Option<JsonObject>> {
+                let run = run.context("no run directory was allocated")?;
+                arguments(run).map(Some)
+            },
+            pin_path,
+            runs_root,
+            std::future::pending(),
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -261,7 +316,7 @@ impl ProcessPlugins {
         id: &str,
         plugin: &LoadedPlugin,
         tool: &str,
-        arguments: Option<JsonObject>,
+        arguments: impl FnOnce(Option<&Path>) -> Result<Option<JsonObject>>,
         pin_path: &Path,
         runs_root: &Path,
         cancelled: impl Future<Output = ()>,
@@ -283,7 +338,7 @@ impl ProcessPlugins {
         };
         // The client's `_meta` is not forwarded: the host sets the only key a plugin gets.
         let mut params = CallToolRequestParams::new(tool.to_owned());
-        params.arguments = arguments;
+        params.arguments = arguments(run.as_ref().map(|r| r.path.as_path()))?;
         if let Some(run) = &run {
             let (key, value) = run.request_meta();
             let mut meta = MetaObject::default();

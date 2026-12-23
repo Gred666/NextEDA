@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentPart } from "./chat-state";
 import { authorizeReason, summarizeCall, summarizeTool } from "./tool-summary";
@@ -125,4 +127,44 @@ it("授权没成功：认得出的原因说人话并带原话，认不出的只�
   expect(authorizeReason(raw)).toContain("应用数据目录写不进授权记录");
   expect(authorizeReason(raw)).toContain(raw);
   expect(authorizeReason("boom (os error 5)")).toBe("系统的原话：boom (os error 5)");
+});
+
+it("经验库的步骤用普通话；用户不同意不算出错", () => {
+  expect(summarizeCall(tool("experience_query", { args: { query: "SHT40" } }))).toBe("查经验库");
+  expect(summarizeCall(tool("experience_write", { args: { action: "record" } }))).toBe("记进经验库");
+  expect(summarizeCall(tool("experience_write", { args: { action: "revoke" } }))).toBe("撤下经验库里的内容");
+  const declined = summarizeTool(
+    tool("experience_write", {
+      result: { isError: true, text: "not written: the user did not approve the change" },
+    }),
+  );
+  expect(declined).toMatchObject({ outcome: "你没有同意，没有执行", state: "done" });
+});
+
+describe("工具清单里的每个工具都有一句普通话", () => {
+  // tool-surface/ 是宿主和各插件对外的工具清单（CI 拿它和实际工具比对）；新增工具没配话就会落到兜底的「调用 …」
+  const dir = join(__dirname, "../../../../../tool-surface");
+  const surfaces = readdirSync(dir)
+    .filter((f) => f.endsWith(".json"))
+    .map((f) => ({
+      file: f,
+      tools: (JSON.parse(readFileSync(join(dir, f), "utf8")) as { tools: { name: string }[] }).tools,
+    }));
+
+  it("读到了宿主和插件的清单", () => {
+    expect(surfaces.map((s) => s.file)).toContain("host.json");
+    expect(surfaces.length).toBeGreaterThan(1);
+  });
+
+  it("宿主工具不落到兜底，插件工具不落到「用插件做一步」", () => {
+    const fallback: string[] = [];
+    for (const { file, tools } of surfaces)
+      for (const { name } of tools) {
+        const host = file === "host.json";
+        const said = summarizeCall(tool(host ? name : `plugin__${name}`));
+        if (host ? said.startsWith("调用 ") : said.startsWith("用插件做一步"))
+          fallback.push(`${file}: ${name}`);
+      }
+    expect(fallback).toEqual([]);
+  });
 });

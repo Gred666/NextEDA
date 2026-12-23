@@ -24,10 +24,14 @@ const ACTIONS: Record<string, (a: Args) => string> = {
   workspace_diff_workcopy: () => "对比副本和你的工程",
   workspace_promote_workcopy: () => "把改动写进你的工程",
   workspace_discard_workcopy: () => "丢掉这份副本",
+  experience_query: () => "查经验库",
+  experience_write: (a) =>
+    a.action === "revoke" ? "撤下经验库里的内容" : a.action === "export" ? "导出经验库备份" : "记进经验库",
   workspace_handover_to_user: () => "把工程交给你手改",
   workspace_reclaim_from_user: () => "接回工程接着做",
   workspace_record_evidence: (a) => `记下结论${quoted(a.subject)}`,
   workspace_list_evidence: () => "查看记下的结论",
+  workspace_recheck_plan: () => "列出改图后要重做的检查",
   workspace_audit_log: () => "查看操作记录",
   workspace_export_bundle: () => "导出交付包",
   plugins_list: () => "查看插件",
@@ -53,6 +57,7 @@ const PLUGIN_ACTIONS: Record<string, string> = {
   jlceda_render_visuals: "出图",
   jlceda_search_parts: "在嘉立创查料",
   jlceda_diff_snapshots: "对比改前和改后",
+  jlceda_object_fingerprints: "核对器件和走线有没有改过",
   schreview_run: "按清单评审原理图",
   schreview_merge: "汇总评审结果",
   mfg_inspect_pack: "查看生产文件",
@@ -133,6 +138,9 @@ export function summarizeTool(tool: Tool): ToolSummary {
     return { action, outcome: `已拦截：${why}`, state: "blocked" };
   }
   if (!tool.result) return { action, state: "running" };
+  // 用户自己在卡上点了不同意：不是出错
+  if (tool.result.isError && /the user did not approve/.test(tool.result.text))
+    return { action, outcome: "你没有同意，没有执行", state: "done" };
   if (tool.result.isError) {
     return { action, outcome: `失败：${firstLine(tool.result.text) || "没有说明"}`, state: "failed" };
   }

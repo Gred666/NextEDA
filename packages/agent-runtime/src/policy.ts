@@ -17,6 +17,8 @@ export type SideEffectCategory =
   | "native_eda_write"
   | "external_network_upload"
   | "destructive_file_op"
+  /** A confirmation the host asked for that has no category here: ask neutrally. */
+  | "host_confirmation"
   | "account_order_payment";
 
 export interface DecisionCardRequest {
@@ -88,6 +90,7 @@ const FALLBACK_READONLY_MCP_TOOLS = new Set([
   "workspace_read_file",
   "workspace_diff_workcopy",
   "workspace_list_evidence",
+  "workspace_recheck_plan",
   "workspace_audit_log",
   "plugins_list",
   "pack_read",
@@ -309,7 +312,7 @@ export class PolicyEngine {
     request: { tool?: string; message: string; attachment?: unknown },
     options?: { signal?: AbortSignal },
   ): Promise<boolean> {
-    const category = (request.tool && GATED_MCP_TOOLS[request.tool]) || "destructive_file_op";
+    const category = (request.tool && GATED_MCP_TOOLS[request.tool]) || "host_confirmation";
     const result = await this.requestApproval(
       {
         category,
