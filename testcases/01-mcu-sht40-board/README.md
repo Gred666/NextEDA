@@ -39,6 +39,7 @@ node testcases/run.mjs 1 --offline
 | `c1-pages-*` | 选型表四个器件的已读页码在手册页数内，每条事实引的页都在已读页里 | 通过 |
 | `c1-datasheet-<器件>` | 经宿主用 `datasheet-extract` 从锁定手册里抽表格，逐条对 `fixtures/selection.json` 的数值与列（AMS1117 2 条、SHT40 8 条、ESP32-C3 10 条、TPD4E05U06 13 条） | 给了 PDF 时通过；没给时**未验证** |
 | `c1-datasheet-ams1117-text` | AMS1117 第 2 页无框线的 4 条（输入极限、结温、两条热阻），单路文字层 | 同上 |
+| `c1-selection-<器件>` | 四份选型记录（`fixtures/selections/`，格式见 [docs/器件选型.md](../../docs/器件选型.md)）经宿主过五关；除已知缺口（`C125795` 缺货）外有任何一关不过就失败 | 目前都是**未验证**：元件库读回没有厂家和封装，在线库存没查过，轨电压是假设值 |
 | `c1-parts` | 选型表四个料号就是图上用的器件 | 通过 |
 | `c1-cc-resistors` | CC1、CC2 各一颗到 GND 的 5.1 kΩ，互不共用（REQ-01；审图规则 R048 查不出共用和阻值错） | 通过 |
 | `c1-review-host` | 经宿主调用审图插件（默认 `rules` 模式，标准规则集、不要模型）：除「缺封装」R017 外没有 P0/P1 | 通过 |

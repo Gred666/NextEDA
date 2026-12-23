@@ -1,0 +1,99 @@
+{
+  "role": "USB 数据线和 CC 线 ESD 阵列",
+  "critical": true,
+  "part": {
+    "lcsc": "C125795",
+    "manufacturer": "TI",
+    "mpn": "TPD4E05U06DQAR",
+    "package": "USON-10"
+  },
+  "datasheet": "798ab5d3cf58d18abb1de446de304b402e794f10dbdba0d04bc40ea256002df8",
+  "reason": "四路、超低电容，沿用本仓库的参考器件。这个编号缺货：C138714 是同厂同型号的另一个编号，换之前要核对焊盘。",
+  "candidates": [],
+  "inputs": {
+    "vio_max": {
+      "value": 5.5,
+      "unit": "V",
+      "source": "datasheet",
+      "kind": "max",
+      "page": 6,
+      "quote": "Input pin voltage",
+      "note": "推荐工作条件"
+    },
+    "vline": {
+      "value": 3.6,
+      "unit": "V",
+      "source": "assumption",
+      "note": "D+/D−、CC 线上的最高电平，USB 规范原文没核对"
+    }
+  },
+  "checks": [
+    {
+      "name": "信号电压不超过推荐输入",
+      "expr": "vline",
+      "atMost": "vio_max"
+    }
+  ],
+  "pins": [
+    {
+      "number": "1",
+      "name": "D1+",
+      "page": 4,
+      "quote": "D1+ 1"
+    },
+    {
+      "number": "2",
+      "name": "D1-",
+      "page": 4,
+      "quote": "D1– 2"
+    },
+    {
+      "number": "3",
+      "name": "GND",
+      "page": 4,
+      "quote": "GND 3"
+    },
+    {
+      "number": "4",
+      "name": "D2+",
+      "page": 4,
+      "quote": "D2+ 4"
+    },
+    {
+      "number": "5",
+      "name": "D2-",
+      "page": 4,
+      "quote": "D2– 5"
+    },
+    {
+      "number": "6",
+      "name": "NC",
+      "page": 4,
+      "quote": "NC 6"
+    },
+    {
+      "number": "7",
+      "name": "NC",
+      "page": 4,
+      "quote": "NC 7"
+    },
+    {
+      "number": "8",
+      "name": "GND",
+      "page": 4,
+      "quote": "GND 8"
+    },
+    {
+      "number": "9",
+      "name": "NC",
+      "page": 4,
+      "quote": "NC 9"
+    },
+    {
+      "number": "10",
+      "name": "NC",
+      "page": 4,
+      "quote": "NC 10"
+    }
+  ]
+}

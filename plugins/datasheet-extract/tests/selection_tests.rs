@@ -784,3 +784,34 @@ fn a_report_says_which_datasheets_it_rests_on() {
     r["datasheet"] = json!("b".repeat(64));
     assert!(run(r, Some(library()), Some(supply())).evidence.is_empty());
 }
+
+#[test]
+fn case_1_records_parse_and_nothing_fails_but_the_known_shortage() {
+    let case = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testcases/01-mcu-sht40-board/fixtures");
+    let read = |file: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(case.join(file)).expect(file)).expect(file)
+    };
+    for key in ["ams1117", "esp32c3", "sht4x", "tpd4e05u06", "usbc"] {
+        let record: Record =
+            serde_json::from_value(read(&format!("selections/{key}.json"))).expect(key);
+        let seen = Readbacks {
+            library: None,
+            supply: Some(read("supply.json")),
+        };
+        let today = date_days("2026-12-23").unwrap();
+        // No datasheet cached: every page-backed gate must stay unverified rather than pass or fail.
+        let report = selection::check(&record, &mut sheet(), &seen, today);
+        for g in &report.gates {
+            let short = key == "tpd4e05u06" && g.gate == "supply";
+            assert_eq!(
+                g.status == Status::Fail,
+                short,
+                "{key} {}: {:?}",
+                g.gate,
+                g.reasons
+            );
+        }
+        assert_ne!(report.status, Status::Pass, "{key}");
+    }
+}

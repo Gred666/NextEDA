@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATASHEETS, checkDatasheets } from '../lib/datasheet.mjs';
 import { ccResistorProblems, drawnNetlist, loadExport } from './board.mjs';
+import { selectionChecks } from './selection.mjs';
 import { requirementIds, traceProblems, traceResults } from './trace.mjs';
 
 export const id = '01-mcu-sht40-board';
@@ -41,6 +42,8 @@ export async function offline(ctx) {
     checks.push(row(`c1-pages-${part.key}`, `${part.part}（${part.lcsc}）选型事实带已读页码`, `已读页都在 1..${part.pdfPages} 内，每条事实引的页读过，锁定手册 SHA-256 ${sha256.slice(0, 12)}…`, problems.length ? problems.join('；') : `已读页 ${part.pagesRead.join(',')}；${part.facts.length} 条事实`, problems.length === 0 && part.facts.length > 0, 'docs/手册解析.md 2.2 节'));
   }
   checks.push(...(await checkDatasheets(ctx, selection.parts.map(p => ({ key: p.key, id: `c1-datasheet-${p.key}`, part: p.part, facts: p.facts })))));
+
+  checks.push(...(await selectionChecks(ctx, library)));
 
   // 3. The board carries the selected parts, and REQ-01's resistors.
   const onBoard = Object.values(board.components).map(c => c.props);
