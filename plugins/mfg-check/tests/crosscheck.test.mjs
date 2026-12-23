@@ -114,6 +114,8 @@ function makeFixture(overrides = {}) {
     ...(overrides.omitTopMask ? [] : [['Gerber_TopSolderMaskLayer.GTS', copperGerber(topFlashes)]]),
     ['Gerber_BottomSolderMaskLayer.GBS', copperGerber(botFlashes)],
     ...(overrides.omitOutline ? [] : [['Gerber_BoardOutlineLayer.GKO', rectOutlineGerber(widthMm, heightMm, { open: overrides.openOutline })]]),
+    // Plain inner layers make it a multilayer pack (JLC: 0.09 mm spacing instead of 0.10)
+    ...Array.from({ length: overrides.innerLayers ?? 0 }, (_, i) => [`Gerber_InnerLayer${i + 1}.G${i + 1}`, copperGerber([], {}, [])]),
     ['Drill_PTH_Through_Via.DRL', drillFile(exportedVias)],
     ...(overrides.pthHoles ? [['Drill_PTH_Through.DRL', drillFile(overrides.pthHoles)]] : []),
   ];
@@ -302,6 +304,11 @@ test('shorts, open nets and small gaps are found in the exported copper itself',
   const good = run({});
   assert.deepEqual(good.nets, []);
   assert.deepEqual([good.copper.padsChecked, good.copper.platedHoles, good.copper.minGapMm, good.copper.floatingCopperCount], [8, 2, 0.1, 0]);
+
+  // More than two copper layers: JLCPCB's 0.09 mm, said in the summary and in the finding.
+  const multilayer = run({ innerLayers: 2, spoilCopper: c => c.top.push([[30, 20], [30, 10.32]]) });
+  assert.equal(multilayer.copper.minGapMm, 0.09);
+  assert.match(multilayer.nets.find(f => f.ruleId === 'MFG-028')?.observation ?? '', /the limit is 0\.09 mm/);
 
   const short = run({ spoilCopper: c => c.top.push([[30, 10], [30, 20]]) }).nets;
   assert.deepEqual(short.map(f => [f.ruleId, f.severity]), [['MFG-026', 'P0']]);
