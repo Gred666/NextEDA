@@ -33,6 +33,7 @@ export function writeSolveReports(runDir, solveResult) {
     '# Controlled Impedance Solution',
     '',
     `- **Stackup**: \`${mdCell(solveResult.stackupId)}\` (snapshot ${mdCell(solveResult.snapshotDate)})`,
+    ...(solveResult.stackupOverdue ? [`- **Stackup review overdue**: ${mdCell(solveResult.stackupOverdue)}`] : []),
     `- **Topology**: \`${mdCell(solveResult.topology)}\` (${solveResult.solderMaskEnabled ? 'with solder mask' : 'bare copper'})`,
     `- **Trace Width**: ${geomParts.join(' | ')}`,
     ...(solveResult.synthesized
@@ -110,6 +111,7 @@ export function writeBoardReports(runDir, result) {
     `> **Provenance Notice**: ${result.notice}`,
     '',
     `- **Status**: \`${result.status}\` | **Stackup**: \`${mdCell(result.stackupId)}\` (snapshot ${mdCell(result.snapshotDate)})`,
+    ...(result.stackupOverdue ? [`- **Stackup review overdue**: ${mdCell(result.stackupOverdue)}`] : []),
     `- **Findings**: P0=${result.counts.P0}, P1=${result.counts.P1} | **Skipped (unverified)**: ${result.skippedChecks.length}`,
     '',
     '## Impedance Evaluations',
@@ -202,6 +204,7 @@ export function writeBoardReports(runDir, result) {
   <div class="notice"><strong>Provenance Notice:</strong> ${esc(result.notice)}</div>
   <h1>Controlled Impedance &amp; Return-Path Report</h1>
   <p>Status: <span class="badge st-${esc(result.status)}">${esc(result.status)}</span> · Stackup: <code>${esc(result.stackupId)}</code> (${esc(result.snapshotDate)}) · P0=${result.counts.P0}, P1=${result.counts.P1}, Skipped=${result.skippedChecks.length}</p>
+  ${result.stackupOverdue ? `<p><strong>Stackup review overdue:</strong> ${esc(result.stackupOverdue)}</p>` : ''}
   <h2>Spatial Summary</h2>
   ${renderKeepoutSvg(result)}
   <h2>Impedance Evaluations</h2>
