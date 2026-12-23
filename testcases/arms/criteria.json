@@ -103,6 +103,6 @@
     "testcases/lib/live.mjs": "8155722b1e1a7ff8146f35c28f5d1258d71d0d17075a40daef72766b2a7bac60",
     "testcases/lib/agent-run.mjs": "908156bb1cb32bdcb3957292ceaf87e661160c7d3dbd823ee8a498ad0b1497a0",
     "testcases/lib/datasheet.mjs": "1cad1cae5eaa5dbd121c08fd568c08f740efb4e3b55e8adafe5a97d5b4ec89c2",
-    "testcases/arms/references/jlceda-file-formats.md": "6a0de0af98127c73cb52546dcbb1dec48595c0193b24015c1ce0e42d3c64b382"
+    "testcases/arms/references/jlceda-file-formats.md": "ef57d49437654aafe9f18d0d7fe1a9b316007acda47231674cd235c61ea1b22e"
   }
 }
