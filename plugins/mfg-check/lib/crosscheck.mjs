@@ -954,6 +954,8 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
           // 3) Clamping/TVS/diode/LED polarity sanity across power rail and GND
           const cathodePin = String(part?.cathodePin ?? baseline?.cathodePin ?? '');
           const anodePin = String(part?.anodePin ?? baseline?.anodePin ?? '');
+          // Which number is the cathode is only known where it was read off the part or given by the caller.
+          const assumed = baseline?.pinsChecked || part?.cathodePin ? '' : ' Pin numbering is assumed, not read off this part.';
           if (cathodePin && anodePin && (baseline?.polarityRole === 'clamp_to_gnd' || baseline?.polarityRole === 'diode' || baseline?.polarityRole === 'led')) {
             const kNet = activePins.get(cathodePin);
             const aNet = activePins.get(anodePin);
@@ -964,7 +966,7 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
                   'MFG-019',
                   'P0',
                   'Polarized clamp/TVS diode reversed between power rail and GND',
-                  `${ref} cathode (pin ${cathodePin}) is on "${kNet}" while anode (pin ${anodePin}) is on positive rail "${aNet}", creating a direct forward-biased short.`,
+                  `${ref} cathode (pin ${cathodePin}) is on "${kNet}" while anode (pin ${anodePin}) is on positive rail "${aNet}", creating a direct forward-biased short.` + assumed,
                   'Swap cathode to the positive rail and anode to GND (or rotate schematic symbol + update PCB).',
                   [ref],
                 );
@@ -973,7 +975,7 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
                   'MFG-019',
                   'P0',
                   'Polarized diode anode/cathode reversed across power and GND',
-                  `${ref} cathode (pin ${cathodePin}) connects to "${kNet}" and anode (pin ${anodePin}) connects to "${aNet}".`,
+                  `${ref} cathode (pin ${cathodePin}) connects to "${kNet}" and anode (pin ${anodePin}) connects to "${aNet}".` + assumed,
                   'Verify diode polarity; forward-biasing a power rail directly into GND causes an immediate short.',
                   [ref],
                 );
@@ -982,7 +984,7 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
                   'MFG-019',
                   'P0',
                   'LED cathode/anode reversed across power rail and GND',
-                  `${ref} cathode (pin ${cathodePin}) connects to positive rail "${kNet}" while anode (pin ${anodePin}) connects to "${aNet}", leaving the LED permanently reverse-biased.`,
+                  `${ref} cathode (pin ${cathodePin}) connects to positive rail "${kNet}" while anode (pin ${anodePin}) connects to "${aNet}", leaving the LED permanently reverse-biased.` + assumed,
                   'Swap LED anode and cathode orientation so anode faces the positive rail (via current-limiting resistor) and cathode faces GND.',
                   [ref],
                 );
