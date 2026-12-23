@@ -12,6 +12,7 @@ describe("the lead records the dependencies a tool gave", () => {
     expect(lead?.systemPrompt).toContain("the design file it was exported from");
     // A check of the exports themselves (the manufacturing cross-check) lists them; they are bound too.
     expect(lead?.systemPrompt).toContain("every file a suggestion lists in its own `files`");
+    expect(lead?.systemPrompt).toContain("written relative to the project root");
     expect(lead?.systemPrompt).toContain("Never write a `dependsOn` that no tool gave you");
   });
 });
