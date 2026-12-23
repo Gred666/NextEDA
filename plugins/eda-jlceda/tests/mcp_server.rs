@@ -2563,22 +2563,30 @@ fn object_fingerprints_read_only_the_hosts_copy_in_the_run_directory() -> Result
         .parent()
         .and_then(Path::parent)
         .context("workcopy root")?;
-    for (root_dir, file) in [
-        (
-            workcopy_root.to_owned(),
-            "board_wc/board_wc.eprj3".to_owned(),
-        ),
-        (
-            run.join("copy"),
-            "../copy/hardware/board/board.eprj3".to_owned(),
-        ),
+    let resp = client.call_with_meta(
+        "jlceda_object_fingerprints",
+        request(workcopy_root, "board_wc/board_wc.eprj3"),
+        &meta,
+    )?;
+    assert_eq!(resp["result"]["isError"], true, "a host workcopy: {resp}");
+    // A path that steps out, written with either separator, or names a drive, is refused before
+    // anything is opened, on every system (a Windows verbatim root takes `/` literally).
+    for file in [
+        "../copy/hardware/board/board.eprj3",
+        r"..\copy\hardware\board\board.eprj3",
+        "hardware/./board/board.eprj3",
+        "C:board.eprj3",
     ] {
         let resp = client.call_with_meta(
             "jlceda_object_fingerprints",
-            request(&root_dir, &file),
+            request(&run.join("copy"), file),
             &meta,
         )?;
         assert_eq!(resp["result"]["isError"], true, "{file}: {resp}");
+        assert!(
+            resp.to_string().contains("plain relative path"),
+            "{file}: {resp}"
+        );
     }
     // Without the host's run directory there is no copy to read.
     let resp = client.request(

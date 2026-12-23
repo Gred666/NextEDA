@@ -552,7 +552,19 @@ impl JlcedaMcpServer {
                     "at most 256 objects in one request"
                 );
                 let run = crate::output::host_run_dir_with_copy(run_dir.as_ref())?;
-                let manifest = Path::new(&request.project_root).join(file);
+                // Checked here, before the path exists: a Windows verbatim root (`\\?\C:\...`)
+                // takes `/` literally, so `..` written with `/` would slip past a later check.
+                let mut manifest = PathBuf::from(&request.project_root);
+                for segment in file.split(['/', '\\']) {
+                    ensure!(
+                        !segment.is_empty()
+                            && segment != "."
+                            && segment != ".."
+                            && !segment.contains(':'),
+                        "\"files\" must be a plain relative path inside projectRoot: {file:?}"
+                    );
+                    manifest.push(segment);
+                }
                 let mut cli = lend(exe, drift, warm, keep, closing)?;
                 let project = cli.open_run_copy(&manifest, &run, None)?;
                 use crate::fingerprint::{
