@@ -263,6 +263,8 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
       experience: {},
     };
   }
+  // 界面还没用到的消息只忽略，别当成对话事件处理
+  if (message.type !== "turn/event") return state;
   const current = state.items.find((i) => i.kind === "agent" && i.id === message.turnId);
   // 这一轮已经有结局（比如 Worker 崩溃把它标成了失败）：按帧合并的队列里滞后的事件不能让它复活
   if (current && current.kind === "agent" && current.status !== "streaming") return state;

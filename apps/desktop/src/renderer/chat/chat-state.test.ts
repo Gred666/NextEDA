@@ -409,6 +409,14 @@ describe("chatReducer", () => {
   });
 });
 
+describe("还没用到的消息", () => {
+  it("不改动对话状态", () => {
+    const before = run([ready]);
+    const message = { type: "models", providers: [] } as unknown as ServerMessage;
+    expect(chatReducer(before, { type: "server", messages: [message] })).toBe(before);
+  });
+});
+
 describe("右边的图跟着卡在问的那一张", () => {
   const image = (data: string) => ({ name: `${data}.svg`, mime: "image/svg+xml" as const, data });
   const card = (id: string, data: string) => ({
