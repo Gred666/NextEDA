@@ -727,6 +727,32 @@ fn main() {
         assert!(file.is_file(), "{}", file.display());
     }
 
+    // 8. A netlist that does not match the schematic stops the export and leaves no folder behind.
+    std::fs::write(
+        resp_dir.join("enet.b64"),
+        base64::engine::general_purpose::STANDARD.encode(
+            br#"{"components":{"gge1":{"props":{"Designator":"R1","Supplier Part":"C25804"},"pinInfoMap":{"1":{"net":"GND"},"2":{"net":""}}}}}"#,
+        ),
+    )?;
+    let refused = root.join("refused_out");
+    std::fs::create_dir_all(&refused)?;
+    let export_bad = client.request(
+        "tools/call",
+        json!({
+            "name": "jlceda_export_manufacturing",
+            "arguments": {
+                "workcopyManifest": workcopy_manifest.to_string_lossy(),
+                "outputDir": refused.to_string_lossy()
+            }
+        }),
+    )?;
+    assert_eq!(export_bad["result"]["isError"], true, "{export_bad}");
+    assert!(
+        export_bad.to_string().contains("only in the .enet netlist"),
+        "{export_bad}"
+    );
+    assert_eq!(std::fs::read_dir(&refused)?.count(), 0);
+
     client.shutdown()?;
     Ok(())
 }
