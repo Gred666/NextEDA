@@ -329,6 +329,20 @@
       }
     },
     {
+      "name": "workspace_recheck_plan",
+      "description": "List the checks to run again after a change: stale evidence grouped by the source and reference it came from, each with the reasons it went stale.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
       "name": "workspace_reclaim_from_user",
       "description": "Reclaim workspace control after user editing, diff changed files, and bump approvalEpoch to invalidate prior approvals. The host itself asks the user through MCP elicitation (form), showing what they changed meanwhile, and reclaims only if the files still match; clients without elicitation support get an error. Allow the call up to 10 minutes for the human review.",
       "annotations": {
@@ -356,6 +370,14 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "dependsOn": {
+            "description": "Objects the conclusion rests on, as kind:name: req:R-3 / decision:D-2 (numbered paragraph of project.md / decisions.md), datasheet:<sha256>, unit:<prototype>:<test point>, or a circuit object (part:, placement:, net:, via:, vias:, tracks:, pour:, silk:, rule:, stackup:). Only the evidence whose objects changed goes stale; objects the host cannot fingerprint fall back to the whole-file check.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 256,
+            "type": "array"
+          },
           "files": {
             "items": {
               "type": "string"

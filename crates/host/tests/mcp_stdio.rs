@@ -1738,3 +1738,49 @@ fn mcp_stdio_refuses_network_none_node_plugins_on_node_before_25() -> Result<()>
     );
     Ok(())
 }
+
+#[test]
+fn mcp_stdio_evidence_expires_by_object_and_lists_checks_to_rerun() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let reqs = "## 需求\n\n- [R-1] 传感器 SHT40。\n- [R-2] USB-C 5V，最大 500 mA。\n";
+    fs::write(dir.path().join("project.md"), reqs)?;
+    let mut client = McpClient::spawn(dir.path(), &repo_plugins_dir(), false, None, &[])?;
+    client.initialize()?;
+    for (subject, key) in [("sensor", "req:R-1"), ("ldo", "req:R-2")] {
+        let ev = client.call_tool(
+            "workspace_record_evidence",
+            json!({ "subject": subject, "verdict": "pass", "source": "tool",
+                    "reference": format!("check {subject}"), "dependsOn": [key] }),
+        )?;
+        assert_eq!(ev["isError"], false, "{ev}");
+        assert_eq!(ev["structuredContent"]["dependsOn"][0], key);
+    }
+    let typo = client.call_tool(
+        "workspace_record_evidence",
+        json!({ "subject": "x", "verdict": "pass", "source": "tool", "reference": "x",
+                "dependsOn": ["req:R-9"] }),
+    )?;
+    assert_eq!(typo["isError"], true);
+    assert!(error_text(&typo).contains("[R-9]"), "{typo}");
+
+    let path = dir.path().join("project.md");
+    fs::write(&path, reqs.replace("500 mA", "800 mA"))?;
+    fs::File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))?;
+
+    let plan = client.call_tool("workspace_recheck_plan", json!({}))?;
+    assert_eq!(plan["isError"], false, "{plan}");
+    let plan = &plan["structuredContent"];
+    assert_eq!(plan["evidenceCount"], 2);
+    assert_eq!(plan["staleCount"], 1);
+    assert_eq!(plan["items"][0]["reference"], "check ldo");
+    assert_eq!(
+        plan["items"][0]["reasons"][0],
+        "requirement [R-2] changed in project.md"
+    );
+    let tools = tool_names(&mut client)?;
+    assert!(tools.contains(&"workspace_recheck_plan".to_owned()));
+    Ok(())
+}
