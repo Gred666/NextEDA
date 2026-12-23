@@ -45,7 +45,18 @@ const menu = (board: ChatBoard | null, host: HostView = { state: "connected", to
     }),
   );
 const stage = (board: ChatBoard | null) =>
-  renderToStaticMarkup(createElement(Stage, { figure: null, board, hasProject: true, actions }));
+  renderToStaticMarkup(
+    createElement(Stage, {
+      figure: null,
+      board,
+      facts: null,
+      experience: {},
+      onLookup: () => {},
+      offline: false,
+      hasProject: true,
+      actions,
+    }),
+  );
 
 describe("项目菜单", () => {
   it("还没有数据时按宿主状态各说各的", () => {
@@ -58,7 +69,15 @@ describe("项目菜单", () => {
 
   it("有数据：项目名、信任状态、动作、工程状态、文档缺失", () => {
     const html = menu({ snapshot });
-    for (const text of ["sensor", "只读", "信任此项目", "在嘉立创打开", "导出交付包", "更换", "关闭"])
+    for (const text of [
+      "sensor",
+      "只读",
+      "信任此项目",
+      "在嘉立创打开",
+      "导出交付包",
+      "换一个项目文件夹",
+      "关闭这个项目",
+    ])
       expect(html).toContain(text);
     expect(html).toContain("7 个");
     expect(html).toContain("缺 project.md");
@@ -84,7 +103,8 @@ describe("检查页", () => {
 
   it("没跑过就写没跑，不放示例", () => {
     const html = stage({ snapshot: { ...snapshot, evidence: [] } });
-    expect(html).toContain("还没有跑过检查");
+    expect(html).toContain("这次打开项目后跑过的检查");
+    expect(html.match(/>没跑</g)).toHaveLength(6);
     expect(html).toContain("检查：没跑");
   });
 

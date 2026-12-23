@@ -73,6 +73,17 @@ export function classifyProbe(result: HostToolResult): EdaStatus {
   return { state: "failed", message };
 }
 
+/** 让宿主给插件授权。没做成返回原因；用户不同意（或把卡关掉）是他的决定，不算失败 */
+export async function authorizePlugin(host: EdaHost, pluginId: string): Promise<string | undefined> {
+  try {
+    const result = await host.callTool(PINS_TOOL, { pluginId }, { timeoutMs: AUTHORIZE_TIMEOUT_MS });
+    if (!result.isError || /the user did not approve/.test(result.text)) return;
+    return clip(result.text.trim() || "没有说明原因");
+  } catch (err) {
+    return clip(err instanceof Error ? err.message : String(err));
+  }
+}
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export class EdaProbe {
@@ -142,17 +153,17 @@ export class EdaProbe {
    * 让宿主把插件的工具描述给人看：同意了工具才进列表。宿主自己经确认请求发卡（决策卡），
    * 这里只等结果；结束后不管同意与否都重新检查，状态以检查为准。
    */
-  async authorize(pluginId: string): Promise<void> {
+  async authorize(pluginId: string): Promise<string | undefined> {
     if (this.authorizing) return;
     this.authorizing = true;
     this.set({ state: "authorizing" });
+    let failure: string | undefined;
     try {
-      await this.host.callTool(PINS_TOOL, { pluginId }, { timeoutMs: AUTHORIZE_TIMEOUT_MS });
-    } catch {
-      // 被拒、超时、被撤回、宿主只读：都以重新检查的结果为准
+      failure = await authorizePlugin(this.host, pluginId);
     } finally {
       this.authorizing = false;
     }
     await this.check();
+    return failure;
   }
 }

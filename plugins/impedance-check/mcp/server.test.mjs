@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = fs.realpathSync.native(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
 const [MAJOR, MINOR] = process.versions.node.split('.').map(Number);
@@ -42,8 +42,8 @@ const grants = box => [
   `--allow-fs-write=${box.runs}`,
 ];
 
-function startServer(box) {
-  const child = spawn(process.execPath, [...grants(box), path.join(ROOT, 'mcp', 'server.mjs')], {
+function startServer(box, nodeArgs = []) {
+  const child = spawn(process.execPath, [...grants(box), ...nodeArgs, path.join(ROOT, 'mcp', 'server.mjs')], {
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   const waiting = new Map();
@@ -241,6 +241,32 @@ test('MCP server handles non-object JSON-RPC frames, invalid file-loaded JSON ty
     const roRun = await server.call('imp_solve', { topology: 'microstrip', widthMm: 0.14 }, emptyRoDir);
     assert.equal(roRun.isError, true);
     assert.match(roRun.content[0].text, /not writable|ERR_ACCESS_DENIED/i);
+  } finally {
+    await server.close();
+    box.cleanup();
+  }
+});
+
+test('past the review date every tool result says the factory stackup is overdue (#373)', options, async () => {
+  const box = createSandbox();
+  const run = path.join(box.runs, 'late');
+  fs.mkdirSync(run);
+  const clock = pathToFileURL(path.join(ROOT, 'tests', 'fixtures', 'clock-2099.mjs')).href;
+  const server = startServer(box, [`--import=${clock}`]);
+  try {
+    const overdue = async (name, args) => {
+      const dir = fs.mkdtempSync(path.join(run, `${name}-`));
+      const res = await server.call(name, args, dir);
+      assert.notEqual(res.isError, true, JSON.stringify(res));
+      assert.match(res.structuredContent.stackupOverdue ?? '', /due for review by .*unverified/, name);
+    };
+    await overdue('imp_solve', { stackupId: 'JLC04161H-3313', topology: 'microstrip', widthMm: 0.15 });
+    await overdue('imp_solve', { stackupId: 'JLC04161H-3313', topology: 'microstrip', targetOhm: 50 });
+    await overdue('imp_check_board', {
+      stackupId: 'JLC04161H-3313',
+      constraints: { nets: [{ name: 'RF_50', net: 'RF_50', topology: 'microstrip', targetOhm: 50, widthMm: 0.13767 }] },
+      pcbGeometry: path.join(box.project, 'geometry.json'),
+    });
   } finally {
     await server.close();
     box.cleanup();

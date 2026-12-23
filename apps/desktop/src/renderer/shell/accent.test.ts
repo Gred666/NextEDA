@@ -36,7 +36,9 @@ describe("沉金只给图形用", () => {
       [
         ":focus-visible outline",
         // 输入框的焦点环画在外框上（design/设计.md 7.2.6），仍是焦点环
-        "chat/Chat.module.css .composer:has(.field:focus-visible) box-shadow",
+        "chat/Chat.module.css .composer:has(.field:focus-visible)::after background",
+        // 进行中沿走线跑的那个信号（同上）
+        "chat/Chat.module.css .run stroke",
         // 首页那束走线里的两根（design/设计.md 第 12 节）
         "home/Home.module.css .lit stroke",
         // 对话里的位号：悬停或正看着时下划线换色；图上器件悬停时淡淡一层（design/设计.md 12.8）
@@ -44,6 +46,8 @@ describe("沉金只给图形用", () => {
         "sheet/Sheet.module.css .spot:hover fill",
         // 图那一块四页的当前页指示条（design/设计.md 第 12 节）
         "stage/Stage.module.css .indicator::after background",
+        // 物料行整行能点，焦点环画在铺满这一行的热区上
+        "stage/Stage.module.css .bom tbody button:focus-visible::after outline",
       ]
         .map((s) => (s.startsWith(":") ? `tokens.css ${s}` : s))
         .sort(),

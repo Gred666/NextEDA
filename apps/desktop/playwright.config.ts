@@ -1,4 +1,11 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { defineConfig } from "@playwright/test";
+
+// 宿主把只读项目的授权记录放在 `%LOCALAPPDATA%\NextEDA`：测试不能写进用户真实的目录（docs/PITFALLS/desktop.md）。
+// 这里改掉的环境变量被每个启动的应用继承
+process.env.LOCALAPPDATA = mkdtempSync(join(tmpdir(), "nexteda-e2e-localappdata-"));
 
 // 一次只开一个窗口：输入法组字的 e2e 依赖窗口焦点，多个 Electron 窗口并行时焦点被抢走，组字文字被提交（session-ui.spec.ts，
 // 见 docs/PITFALLS/desktop.md）。16 条从并行的 16 s 变成 30 s

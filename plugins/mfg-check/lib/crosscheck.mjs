@@ -1,4 +1,4 @@
-// Independent manufacturing cross-check engine (MFG-001 through MFG-025).
+// Independent manufacturing cross-check engine (MFG-001 through MFG-028).
 // Every check emits explicit 6-grade provenance ("tool" or "unverified"). Missing optional inputs
 // are recorded in skippedChecks as "unverified" and prevent the overall status from being "pass".
 import crypto from 'node:crypto';
@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { readZipFile, readGerberDirectory } from './zip.mjs';
 import { parseGerber, classifyLayer } from './gerber.mjs';
 import { parseExcellon } from './excellon.mjs';
+import { CopperUnsupported, checkCopper, drawCopper, padCopper } from './copper.mjs';
 import { parseBomBuffer, parseCplBuffer, parsePadsNetlist, normalizeSide } from './table.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -25,6 +26,9 @@ export const DEFAULT_TOLERANCES = {
   rotationDeg: 2.0,
   copperMarginMm: 0.25,
   padPosMm: 0.20,
+  // JLCPCB's smallest spacing for 1 oz copper: 0.10 mm on 1 and 2 layers, 0.09 mm on more
+  // (jlcpcb.com/capabilities/pcb-capabilities, read 2026-12-23). Null picks by layer count.
+  minGapMm: null,
 };
 
 function normDeg(deg) {
@@ -160,6 +164,7 @@ export function inspectPack({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist 
 
   const rawFiles = gerberZip ? readZipFile(gerberZip) : readGerberDirectory(gerberDir);
   const gerbers = [];
+  const copperSources = []; // copper layers as text, drawn again when nets are rebuilt (copper.mjs)
   const drills = [];
   const otherFiles = [];
 
@@ -174,7 +179,9 @@ export function inspectPack({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist 
       text.includes('%MO') ||
       /\.gbr$/i.test(relPath)
     ) {
-      gerbers.push(parseGerber(text, relPath));
+      const g = parseGerber(text, relPath);
+      gerbers.push(g);
+      if (/_copper$/.test(g.role)) copperSources.push({ file: relPath, role: g.role, copperIndex: g.copperIndex, text });
     } else {
       otherFiles.push(relPath);
     }
@@ -196,6 +203,7 @@ export function inspectPack({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist 
     archiveFileCount: rawFiles.size,
     gerbers,
     copperLayers,
+    copperSources,
     outlineLayer,
     drills,
     otherFiles,
@@ -217,6 +225,35 @@ export function inspectPack({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist 
       padsNetCount: pads?.nets.size ?? 0,
     },
   };
+}
+
+/**
+ * Pads of the snapshot with their nets on the board: `net` is null for a pad that must stay unconnected
+ * and undefined when the snapshot does not say.
+ */
+function snapshotPads(snapshot) {
+  const coordUnit = snapshot?.coordUnit === 'mm' ? 'mm' : 'mil';
+  return Object.entries(snapshot?.placements ?? {}).flatMap(([ref, pl]) => (Array.isArray(pl?.pads) ? pl.pads : []).map(pad => ({
+    name: `${ref}.${pad.padNumber ?? '?'}`,
+    ref,
+    net: pad.net === undefined ? undefined : pad.net || null,
+    layer: pad.layer ?? (normalizeSide(pl.side ?? pl.layer) === 'B' ? 'BOTTOM' : 'TOP'),
+    xMm: pad.xMm != null ? finiteNumber(pad.xMm) : toMm(pad.x, coordUnit),
+    yMm: pad.yMm != null ? finiteNumber(pad.yMm) : toMm(pad.y, coordUnit),
+  }))).filter(p => p.xMm !== null && p.yMm !== null);
+}
+
+/** Copper around one pad, measured in the Gerber files. Throws when the pad or the copper cannot be read. */
+export function measurePadCopper({ pack, snapshot, pad: name, withinMm }) {
+  const found = snapshotPads(snapshot).filter(p => p.name === name);
+  if (found.length !== 1) throw new Error(found.length ? `the snapshot has ${found.length} pads called ${name}` : `the snapshot has no pad ${name} with coordinates`);
+  const { bounds, areaMm2 } = boardBox(pack);
+  return { pad: name, net: found[0].net ?? null, ...padCopper(drawCopper(pack), found[0], withinMm), boardAreaMm2: areaMm2, boardSizeMm: bounds };
+}
+
+function boardBox(pack) {
+  const b = pack.summary.outlineBoundsMm;
+  return b ? { bounds: [b.widthMm, b.heightMm], areaMm2: Number((b.widthMm * b.heightMm).toFixed(1)) } : { bounds: null, areaMm2: null };
 }
 
 /** Build pin -> net lookup for a designator from snapshot nets / pcbNets / pads / PADS netlist. */
@@ -290,7 +327,7 @@ function parseSnapshotOutline(boardOutline, coordUnit) {
 }
 
 /**
- * Execute full MFG-001 through MFG-025 cross-check between a parsed manufacturing pack
+ * Execute full MFG-001 through MFG-028 cross-check between a parsed manufacturing pack
  * and a board snapshot.
  */
 export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules = null, tolerances = {} }) {
@@ -955,6 +992,8 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
           // 3) Clamping/TVS/diode/LED polarity sanity across power rail and GND
           const cathodePin = String(part?.cathodePin ?? baseline?.cathodePin ?? '');
           const anodePin = String(part?.anodePin ?? baseline?.anodePin ?? '');
+          // Which number is the cathode is only known where it was read off the part or given by the caller.
+          const assumed = baseline?.pinsChecked || part?.cathodePin ? '' : ' Pin numbering is assumed, not read off this part.';
           if (cathodePin && anodePin && (baseline?.polarityRole === 'clamp_to_gnd' || baseline?.polarityRole === 'diode' || baseline?.polarityRole === 'led')) {
             const kNet = activePins.get(cathodePin);
             const aNet = activePins.get(anodePin);
@@ -965,7 +1004,7 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
                   'MFG-019',
                   'P0',
                   'Polarized clamp/TVS diode reversed between power rail and GND',
-                  `${ref} cathode (pin ${cathodePin}) is on "${kNet}" while anode (pin ${anodePin}) is on positive rail "${aNet}", creating a direct forward-biased short.`,
+                  `${ref} cathode (pin ${cathodePin}) is on "${kNet}" while anode (pin ${anodePin}) is on positive rail "${aNet}", creating a direct forward-biased short.` + assumed,
                   'Swap cathode to the positive rail and anode to GND (or rotate schematic symbol + update PCB).',
                   [ref],
                 );
@@ -974,7 +1013,7 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
                   'MFG-019',
                   'P0',
                   'Polarized diode anode/cathode reversed across power and GND',
-                  `${ref} cathode (pin ${cathodePin}) connects to "${kNet}" and anode (pin ${anodePin}) connects to "${aNet}".`,
+                  `${ref} cathode (pin ${cathodePin}) connects to "${kNet}" and anode (pin ${anodePin}) connects to "${aNet}".` + assumed,
                   'Verify diode polarity; forward-biasing a power rail directly into GND causes an immediate short.',
                   [ref],
                 );
@@ -983,7 +1022,7 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
                   'MFG-019',
                   'P0',
                   'LED cathode/anode reversed across power rail and GND',
-                  `${ref} cathode (pin ${cathodePin}) connects to positive rail "${kNet}" while anode (pin ${anodePin}) connects to "${aNet}", leaving the LED permanently reverse-biased.`,
+                  `${ref} cathode (pin ${cathodePin}) connects to positive rail "${kNet}" while anode (pin ${anodePin}) connects to "${aNet}", leaving the LED permanently reverse-biased.` + assumed,
                   'Swap LED anode and cathode orientation so anode faces the positive rail (via current-limiting resistor) and cathode faces GND.',
                   [ref],
                 );
@@ -1015,6 +1054,37 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
     }
   }
 
+  // --- 7. Nets rebuilt from the copper and the drills alone (MFG-026, MFG-027, MFG-028) ---
+  const allPads = snapshotPads(snapshot);
+  const pads = allPads.filter(p => p.net !== undefined);
+  const NET_CHECKS = 'MFG-026..028';
+  let copper = null;
+  if (!pads.some(p => p.net)) {
+    addSkipped(NET_CHECKS, 'snapshot.placements has no pads with nets; shorts, open nets and spacing were not checked in the copper');
+  } else {
+    try {
+      const minGapMm = tol.minGapMm ?? (pack.copperLayers.length > 2 ? 0.09 : 0.10);
+      const result = checkCopper(drawCopper(pack), pads, { minGapMm });
+      const refsOf = names => [...new Set(names.map(n => n.slice(0, n.lastIndexOf('.'))))];
+      const list = names => names.slice(0, 6).join(', ') + (names.length > 6 ? ` and ${names.length - 6} more` : '');
+      for (const s of result.shorts) {
+        addFinding('MFG-026', 'P0', 'Copper joins different nets', `The exported copper and plated holes join ${s.nets.join(' and ')} (pads ${list(s.pads)}).`, 'Find where the copper of these nets meets on the board, separate it, run DRC and export again.', refsOf(s.pads));
+      }
+      for (const o of result.opens) {
+        addFinding('MFG-027', 'P0', 'Net is not joined in the exported copper', `${o.net} is in ${o.pieces.length} separate pieces: ${o.pieces.slice(0, 4).map(p => list(p)).join(' | ')}.`, 'Finish the routing of this net, or check that its vias and copper pours were exported.', refsOf(o.pieces.slice(1).flat()).slice(0, 5));
+      }
+      for (const g of result.gaps.filter(g => g.gapMm < minGapMm)) {
+        addFinding('MFG-028', 'P1', 'Copper of different nets is closer than the board house can make', `${g.nets.join(' and ')} are at most ${g.gapMm} mm apart on ${g.file} at (${g.xMm}, ${g.yMm}) mm; the limit is ${minGapMm} mm.`, 'Move the copper apart and export again.');
+      }
+      if (result.bare.length) addSkipped('MFG-027:pads', `no copper at the centre of ${list(result.bare)}: an odd-shaped pad or missing copper; their connections were not checked`);
+      if (pads.length < allPads.length) addSkipped('MFG-027:nets', `${allPads.length - pads.length} pad(s) without net data were not checked`);
+      copper = { cellMm: result.cellMm, minGapMm, padsChecked: result.padsChecked, platedHoles: result.platedHoles, closestGaps: result.gaps.slice(0, 5), floatingCopper: result.floating.slice(0, 5), floatingCopperCount: result.floating.length };
+    } catch (err) {
+      if (!(err instanceof CopperUnsupported)) throw err;
+      addSkipped(NET_CHECKS, `the copper could not be rebuilt: ${err.message}`);
+    }
+  }
+
   const counts = { P0: 0, P1: 0, P2: 0, P3: 0 };
   for (const f of findings) counts[f.severity] = (counts[f.severity] || 0) + 1;
 
@@ -1029,6 +1099,7 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
     findings,
     skippedChecks,
     packSummary: pack.summary,
+    copper,
     tolerances: tol,
     baselineSnapshotDate: DEFAULT_BASELINES.snapshotDate,
     notice: PROVENANCE_NOTICE,

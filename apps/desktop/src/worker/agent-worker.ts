@@ -20,8 +20,10 @@ import {
 } from "../shared/agent-protocol";
 import { AgentSession, secretRedactor, ToolOutcomeCursor, transcriptOf } from "./agent-session";
 import { BoardFeed, boardOptions } from "./board";
+import { DesignFacts } from "./design-facts";
 import { DiffCards, isDecisionDiff } from "./diff-card";
-import { AUTHORIZE_TIMEOUT_MS, EDA_PLUGIN_ID, EdaProbe, PINS_TOOL } from "./eda-probe";
+import { authorizePlugin, EDA_PLUGIN_ID, EdaProbe } from "./eda-probe";
+import { lookupExperience } from "./experience";
 import { exportBundle } from "./export-bundle";
 import { explainModelError } from "./model-errors";
 import { customWindowProbe, providerRegistry } from "./registry";
@@ -96,6 +98,7 @@ async function createSession(
   hostStatus: HostStatus;
   board: BoardFeed | undefined;
   eda: EdaProbe | undefined;
+  facts: DesignFacts;
   exportTo: (outputPath: string) => void;
 }> {
   const spec = parseModelSpec(config.model);
@@ -121,6 +124,8 @@ async function createSession(
   let board: BoardFeed | undefined;
   // 转正确认的卡上附语义 Diff 和改前改后渲染图（#229 PR E）；运行时把它当不透明的 attachment 带过来
   const diffCards = new DiffCards();
+  // 检查页和物料页的数据从工具调用里读
+  const facts = new DesignFacts(send);
   const ask = (request: DecisionCardRequest, options?: { signal?: AbortSignal }) => {
     if (!session) throw new Error("会话还没准备好");
     const { attachment, ...card } = request;
@@ -140,7 +145,7 @@ async function createSession(
   );
   if (rawHost) diffCards.attach(rawHost);
   // 改图结果和转正调用经这一层被记下来；看板等别的用途仍用原来的连接
-  const host = rawHost ? diffCards.wrap(rawHost) : undefined;
+  const host = rawHost ? facts.wrap(diffCards.wrap(rawHost)) : undefined;
   // 项目要连宿主却没连上：宿主管的球权和写保护都没了，退回只读，不放开本机命令
   if (config.host && config.projectDir && !host) policy.setUntrustedReadonly(true);
   // 宿主里装了技能包：把目录放进系统提示词的静态前缀，主程按目录用 pack_read 现读正文（#254）。
@@ -185,14 +190,19 @@ async function createSession(
     (err) => explainModelError(err, spec.provider, spec.model),
     {
       recheckEda: () => void eda?.check(),
+      lookupExperience: (query) => {
+        const key = query.lcsc ?? query.model ?? "";
+        const answer = host ? lookupExperience(host, query) : Promise.resolve({ error: "没有连上项目" });
+        void answer.then((a) => send({ type: "experience", key, answer: a }));
+      },
       authorizePlugin: (pluginId) => {
         if (!host) return;
-        if (eda && pluginId === EDA_PLUGIN_ID)
-          return void eda.authorize(pluginId).then(() => board?.reloadPlugins());
-        void host
-          .callTool(PINS_TOOL, { pluginId }, { timeoutMs: AUTHORIZE_TIMEOUT_MS })
-          .catch(() => {})
-          .then(() => board?.reloadPlugins());
+        const done =
+          eda && pluginId === EDA_PLUGIN_ID ? eda.authorize(pluginId) : authorizePlugin(host, pluginId);
+        void done.then((message) => {
+          if (message) send({ type: "plugin/authorize-failed", message });
+          board?.reloadPlugins();
+        });
       },
     },
   );
@@ -209,7 +219,7 @@ async function createSession(
       return send({ type: "export", status: { state: "failed", path: outputPath, message: "没有连上项目" } });
     void exportBundle(host, outputPath, (status) => send({ type: "export", status }));
   };
-  return { session, hostStatus, board, eda, exportTo };
+  return { session, hostStatus, board, eda, facts, exportTo };
 }
 
 async function main(): Promise<void> {
@@ -219,7 +229,7 @@ async function main(): Promise<void> {
   const send = (message: ServerMessage) => {
     for (const port of ports) port.postMessage(message);
   };
-  const { session, hostStatus, board, eda, exportTo } = await createSession(config, send);
+  const { session, hostStatus, board, eda, facts, exportTo } = await createSession(config, send);
 
   parentPort.on("message", (event) => {
     const data = event.data as { type?: unknown; outputPath?: unknown } | null;
@@ -243,6 +253,8 @@ async function main(): Promise<void> {
     const latest = board?.latest();
     if (latest) port.postMessage({ type: "board", ...latest });
     if (eda) port.postMessage({ type: "eda", status: eda.latest() });
+    const known = facts.latest();
+    if (known) port.postMessage(known);
     board?.setActive(true);
   });
   report({ type: "ready", host: hostStatus });

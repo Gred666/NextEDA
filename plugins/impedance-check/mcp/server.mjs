@@ -244,6 +244,7 @@ function handleCheckBoard(args, meta) {
   return {
     status: res.status,
     stackupId: res.stackupId,
+    ...(res.stackupOverdue ? { stackupOverdue: res.stackupOverdue } : {}),
     counts: res.counts,
     findingCount: res.findings.length,
     findings: res.findings,

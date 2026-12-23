@@ -10,7 +10,13 @@ import type { MarkKind } from "../Mark";
 /** 官方下载页（嘉立创EDA 专业版，国内版） */
 export const EDA_DOWNLOAD_URL = "https://lceda.cn/page/download";
 
-export type GuideActionId = "open-settings" | "authorize" | "recheck" | "download" | "dismiss-eda";
+export type GuideActionId =
+  | "open-settings"
+  | "open-project"
+  | "authorize"
+  | "recheck"
+  | "download"
+  | "dismiss-eda";
 
 export interface GuideAction {
   id: GuideActionId;
@@ -68,8 +74,8 @@ function projectStep(project: ProjectView | null): GuideStep {
   return {
     ...base,
     mark: "none",
-    text: "还没有打开项目。用「打开项目文件夹」打开你的工程，助手才能读里面的文件。",
-    actions: [],
+    text: "还没有打开项目，助手读不到你的工程文件。",
+    actions: [act("open-project", "选项目文件夹", true)],
     done: false,
   };
 }
@@ -89,7 +95,8 @@ function edaStep(input: GuideInput): GuideStep {
     return { ...pending, mark: "fail", text: "项目没有连上，检查不了嘉立创EDA 专业版。", actions: [] };
   }
   if (host.state === "stopped") {
-    return { ...pending, text: "助手已退出，检查不了嘉立创EDA 专业版。", actions: [] };
+    // 上面已经有「助手进程意外退出 · 重新启动」那一块，这里不再说第二遍
+    return { ...pending, text: "助手已退出，检查不了嘉立创EDA 专业版。", actions: [], done: true };
   }
   if (!eda || eda.state === "idle") {
     return { ...base, mark: "progress", text: "正在检查嘉立创EDA 专业版…", actions: [], done: false };

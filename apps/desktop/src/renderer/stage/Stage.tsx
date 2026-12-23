@@ -1,12 +1,14 @@
 import { type KeyboardEvent, useState } from "react";
-import type { BoardEvidence, ChatBoard } from "../../shared/agent-protocol";
-import { evidenceMark, sourceLabel, staleReason } from "../board/labels";
-import type { Figure } from "../chat/chat-state";
+import type { BoardEvidence, ChatBoard, CheckRun, PartQuery } from "../../shared/agent-protocol";
+import type { ChatState, Figure } from "../chat/chat-state";
 import { Mark } from "../Mark";
 import { clock } from "../project/ProjectMenu";
 import type { ProjectActions } from "../project/useProjectActions";
 import { useSheetFocus } from "../sheet/focus";
 import { SheetCanvas } from "../sheet/SheetCanvas";
+import { Bom } from "./Bom";
+import { Checks } from "./Checks";
+import { worstMark } from "./rows";
 import styles from "./Stage.module.css";
 
 const TABS = [
@@ -24,11 +26,19 @@ type Tab = (typeof TABS)[number][0];
 export function Stage({
   figure,
   board,
+  facts,
+  experience,
+  onLookup,
+  offline,
   hasProject,
   actions,
 }: {
   figure: Figure | null;
   board: ChatBoard | null;
+  facts: ChatState["facts"];
+  experience: ChatState["experience"];
+  onLookup: (query: PartQuery) => void;
+  offline: boolean;
   hasProject: boolean;
   actions: ProjectActions;
 }) {
@@ -40,18 +50,17 @@ export function Stage({
     setTab("sch");
   }
   // 有人点了位号：翻到原理图页
-  const asked = useSheetFocus((s) => s.asked);
-  const [heard, setHeard] = useState(asked);
-  if (asked !== heard) {
-    setHeard(asked);
+  const turn = useSheetFocus((s) => s.turn);
+  const [heard, setHeard] = useState(turn);
+  if (turn !== heard) {
+    setHeard(turn);
     setTab("sch");
   }
   const evidence = board?.snapshot?.evidence ?? [];
-  const worst = evidence.some((e) => !e.stale && e.verdict === "fail")
-    ? "fail"
-    : evidence.some((e) => e.stale)
-      ? "none"
-      : null;
+  const runs = facts?.checks ?? [];
+  const worst = worstMark(evidence, runs);
+  // 检查页左边还看得见图
+  const beside = tab === "chk" && figure !== null;
   const at = TABS.findIndex(([key]) => key === tab);
   // M3 / ARIA tabs：左右键换页，焦点跟着走
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -109,17 +118,23 @@ export function Stage({
             </button>
           </div>
         )}
+        {(figure?.outdated || board?.stale || facts?.stale) && (
+          <p className={styles.outdated} role="status">
+            <Mark kind="none" />
+            助手退出过，这里是退出前的内容，可能不是最新。
+          </p>
+        )}
       </div>
-      <div className={styles.body}>
+      <div className={`${styles.body} ${beside ? styles.withList : ""}`}>
         {/* 图一直留着（只是看不见）：翻页不用重新放，第一次放进页面的那一帧也不落在翻页上 */}
         <div
           id="stage-panel-sch"
           className={styles.sheet}
           role="tabpanel"
           aria-labelledby="stage-tab-sch"
-          aria-hidden={tab !== "sch" || undefined}
+          aria-hidden={(tab !== "sch" && !beside) || undefined}
         >
-          <Schematic figure={figure} evidence={evidence} active={tab === "sch"} />
+          <Schematic figure={figure} evidence={evidence} active={tab === "sch" || beside} listed={beside} />
         </div>
         {tab !== "sch" && (
           <div
@@ -132,12 +147,20 @@ export function Stage({
             tabIndex={0}
           >
             {tab === "pcb" && <Blank title="还没有 PCB 图" />}
-            {tab === "bom" && <Blank title="还没有物料表" />}
-            {tab === "chk" && <Checks evidence={evidence} />}
+            {tab === "bom" && (
+              <Bom
+                figure={figure}
+                facts={facts}
+                experience={experience}
+                offline={offline}
+                onLookup={onLookup}
+              />
+            )}
+            {tab === "chk" && <Checks evidence={evidence} runs={runs} />}
           </div>
         )}
       </div>
-      <Foot board={board} />
+      <Foot board={board} runs={runs} />
     </section>
   );
 }
@@ -162,10 +185,12 @@ function Schematic({
   figure,
   evidence,
   active,
+  listed,
 }: {
   figure: Figure | null;
   evidence: BoardEvidence[];
   active: boolean;
+  listed: boolean;
 }) {
   // 拒绝或失效了，工程还是改前的样子
   const settled = figure?.state === "declined" || figure?.state === "expired";
@@ -202,48 +227,33 @@ function Schematic({
             pending={figure.state === "pending"}
             evidence={evidence}
             active={active}
+            listed={listed}
+            toggled={Boolean(figure.before && figure.after)}
           />
         </div>
       ) : (
         <Blank title="这张图显示不了" />
       )}
       <figcaption>
-        {name}：{FIGURE_NOTE[figure.state]}
+        {name}：
+        {figure.interrupted ? "助手退出前在问的改动，写没写进去以工程里的为准。" : FIGURE_NOTE[figure.state]}
       </figcaption>
     </figure>
   );
 }
 
-function Checks({ evidence }: { evidence: BoardEvidence[] }) {
-  if (evidence.length === 0) return <Blank title="还没有跑过检查">还没有记录证据。</Blank>;
-  return (
-    <ul className={styles.checks}>
-      {evidence.map((e) => (
-        <li key={e.id}>
-          <Mark kind={evidenceMark(e)} />
-          <div>
-            <p className={styles.subject}>{e.subject}</p>
-            <p className={styles.meta}>{sourceLabel(e.source)}</p>
-            {e.stale && (
-              <p className={styles.stale}>
-                已失效：{e.staleReasons.map(staleReason).join("；") || "绑定的文件变了"}
-              </p>
-            )}
-          </div>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function Foot({ board }: { board: ChatBoard | null }) {
+function Foot({ board, runs }: { board: ChatBoard | null; runs: CheckRun[] }) {
   const snapshot = board?.snapshot;
   const evidence = snapshot?.evidence ?? [];
   const stale = evidence.filter((e) => e.stale).length;
   const summary =
-    evidence.length === 0
-      ? "检查：没跑"
-      : `${evidence.length} 条检查记录${stale > 0 ? ` · ${stale} 条已失效` : ""}`;
+    [
+      runs.length > 0 && `跑过 ${runs.length} 项检查`,
+      evidence.length > 0 && `${evidence.length} 条检查记录`,
+      stale > 0 && `${stale} 条已失效`,
+    ]
+      .filter(Boolean)
+      .join(" · ") || "检查：没跑";
   return (
     <p className={styles.foot}>
       <span>{summary}</span>

@@ -106,7 +106,15 @@ export function resolveStackup(stackupId, customStackup = null) {
     etchFactorMm: common.etchFactorMm,
     solderMask: { ...common.solderMask },
     snapshotDate: STACKUP_DATA.snapshotDate,
+    reviewBy: STACKUP_DATA.reviewBy,
   };
+}
+
+/** Says so when the built-in factory data is past its review date; a caller's own stackup has none. */
+export function stackupReview(st, today = new Date().toISOString().slice(0, 10)) {
+  return st.reviewBy && today > st.reviewBy
+    ? { stackupOverdue: `JLCPCB stackup data read ${st.snapshotDate} was due for review by ${st.reviewBy}: treat it as unverified until read again` }
+    : {};
 }
 
 /** Hammerstad-Jensen closed-form bare microstrip Z0 & erEff. */
@@ -400,6 +408,7 @@ export function solveImpedance({
   widthMm,
   spacingMm = 0.127,
   gapMm = 0.15,
+  today,
   solderMaskEnabled = true,
   mode = 'fast',
   calibrationOffsetPct = 0,
@@ -589,6 +598,7 @@ export function solveImpedance({
     return {
       stackupId: st.id,
       snapshotDate: st.snapshotDate,
+      ...stackupReview(st, today),
       topology,
       widthMm: Number(widthMm.toFixed(5)),
       widthMil: Number((widthMm / MIL_TO_MM).toFixed(3)),
@@ -628,6 +638,7 @@ export function solveImpedance({
   return {
     stackupId: st.id,
     snapshotDate: st.snapshotDate,
+    ...stackupReview(st, today),
     topology,
     widthMm: Number(widthMm.toFixed(5)),
     widthMil: Number((widthMm / MIL_TO_MM).toFixed(3)),

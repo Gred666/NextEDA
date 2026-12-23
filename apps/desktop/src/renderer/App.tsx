@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { SettingsView } from "../shared/settings";
 import styles from "./App.module.css";
 import { type HostView, hostLabel, hostView } from "./board/labels";
@@ -33,6 +33,14 @@ export function App() {
   }, []);
   useEffect(loadSettings, [loadSettings]);
   const project = projectState.project ?? { dir: null, trusted: false };
+  // 换了项目（包括关掉）：上一个项目的图和结论清掉。第一次读到项目不算换
+  const dir = projectState.project?.dir;
+  const lastDir = useRef(dir);
+  const { forgetStage } = chat;
+  useEffect(() => {
+    if (lastDir.current !== undefined && lastDir.current !== dir) forgetStage();
+    lastDir.current = dir;
+  }, [dir, forgetStage]);
 
   // 宿主连接状态由 Worker 在就绪时报上来；Worker 没就绪时不知道
   const host = hostView(chat.state.worker);
@@ -51,6 +59,7 @@ export function App() {
   });
   const onGuideAction = (id: GuideActionId) => {
     if (id === "open-settings") setSettingsOpen(true);
+    else if (id === "open-project") void openProject();
     else if (id === "authorize") chat.authorizePlugin("nexteda.eda-jlceda");
     else if (id === "recheck") chat.recheckEda();
     else if (id === "download") void window.nexteda.openExternal(EDA_DOWNLOAD_URL);
@@ -60,7 +69,10 @@ export function App() {
     }
   };
   // 有图或有检查结论才分出右边；都没有时只有居中的对话
-  const hasStage = chat.state.figure !== null || (chat.state.board?.snapshot?.evidence.length ?? 0) > 0;
+  const hasStage =
+    chat.state.figure !== null ||
+    chat.state.facts !== null ||
+    (chat.state.board?.snapshot?.evidence.length ?? 0) > 0;
 
   // 还没聊过、也没有图：首页
   const home = chat.state.items.length === 0 && !hasStage;
@@ -123,7 +135,7 @@ export function App() {
           keyMissing={keyMissing}
           model={lead?.model ?? null}
           onOpenSettings={() => setSettingsOpen(true)}
-          intro={<Guide steps={steps} onAction={onGuideAction} compact={home} />}
+          guide={<Guide steps={steps} onAction={onGuideAction} all={home} />}
           notices={<ProjectNotices error={projectState.error} actions={actions} />}
           home={
             home
@@ -146,6 +158,10 @@ export function App() {
             <Stage
               figure={chat.state.figure}
               board={chat.state.board}
+              facts={chat.state.facts}
+              experience={chat.state.experience}
+              onLookup={chat.lookupPart}
+              offline={chat.state.worker.phase !== "ready"}
               hasProject={project.dir !== null}
               actions={actions}
             />
