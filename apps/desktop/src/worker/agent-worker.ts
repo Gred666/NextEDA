@@ -150,6 +150,11 @@ async function createSession(
   // 宿主里装了技能包：把目录放进系统提示词的静态前缀，主程按目录用 pack_read 现读正文（#254）。
   // 一个会话取一次，内容不变字节就不变，不破坏提示缓存
   const packCatalog = host ? await buildPackCatalog(host) : "";
+  // 嘉立创专业版有没有装、版本认不认识：宿主连上了才查；不等结果，免得拖慢就绪（探测最长要一分多钟）
+  const eda = host ? new EdaProbe(host, (status) => send({ type: "eda", status })) : undefined;
+  void eda?.check();
+  // 助手用的连接：它在对话里授权、或插件出错时，提示和项目菜单跟着更新
+  const agentHost = host && eda ? eda.wrap(host, () => board?.reloadPlugins()) : host;
   const sessionStore =
     config.projectDir && !policy.isUntrustedReadonly()
       ? new JsonlSessionStore(config.projectDir, SESSION_ID)
@@ -162,7 +167,7 @@ async function createSession(
         transport,
         router,
         policy,
-        ...(host ? { host } : {}),
+        ...(agentHost ? { host: agentHost } : {}),
         ...(packCatalog ? { skillsMarkdown: packCatalog } : {}),
         sessionStore,
         streaming: true,
@@ -205,9 +210,6 @@ async function createSession(
     board = new BoardFeed(rawHost, (m) => send({ type: "board", ...m }), boardOptions(config));
     void board.start();
   }
-  // 嘉立创专业版有没有装、版本认不认识：宿主连上了才查；不等结果，免得拖慢就绪（探测最长要一分多钟）
-  const eda = host ? new EdaProbe(host, (status) => send({ type: "eda", status })) : undefined;
-  void eda?.check();
   const exportTo = (outputPath: string) => {
     if (!host)
       return send({ type: "export", status: { state: "failed", path: outputPath, message: "没有连上项目" } });

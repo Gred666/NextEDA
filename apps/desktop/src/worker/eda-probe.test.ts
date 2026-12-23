@@ -124,7 +124,7 @@ function fakeHost(options: {
   };
   const seen: EdaStatus[] = [];
   const probe = new EdaProbe(host, (s) => seen.push(s), { startupWaitMs: 50, startupPollMs: 5 });
-  return { probe, calls, seen, state };
+  return { probe, calls, seen, state, host };
 }
 
 describe("EdaProbe", () => {
@@ -237,3 +237,70 @@ async function statusWith(options: Parameters<typeof fakeHost>[0]): Promise<EdaS
   await probe.check();
   return probe.latest();
 }
+
+describe("助手在对话里做的事，提示跟着变", () => {
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  it("对话里授权成功：先写在等你回答，做完重新查，提示消失；项目菜单也重读", async () => {
+    let reloads = 0;
+    const host = fakeHost({ pinned: false });
+    await host.probe.check();
+    const wrapped = host.probe.wrap(host.host, () => reloads++);
+    await wrapped.callTool(PINS_TOOL, { pluginId: EDA_PLUGIN_ID });
+    await settled();
+    expect(host.seen.map((s) => s.state)).toEqual([
+      "checking",
+      "needs_authorization",
+      "authorizing",
+      "checking",
+      "ready",
+    ]);
+    expect(reloads).toBe(1);
+  });
+
+  it("不同意、授权出错：还是要授权", async () => {
+    for (const pins of [
+      async () => ({ isError: true, text: "the user did not approve" }),
+      async () => Promise.reject(new Error("boom")),
+    ]) {
+      const h = fakeHost({ pinned: false, pins });
+      await h.probe.check();
+      await h.probe
+        .wrap(h.host)
+        .callTool(PINS_TOOL, { pluginId: EDA_PLUGIN_ID })
+        .catch(() => undefined);
+      await settled();
+      expect(h.probe.latest()).toEqual({ state: "needs_authorization" });
+    }
+  });
+
+  it("就绪后插件调用出错（撤销授权、换了版本）：重新查出要授权；成功的调用不重查", async () => {
+    const h = fakeHost({});
+    await h.probe.check();
+    const raw = h.host.callTool.bind(h.host);
+    let fail = false;
+    h.host.callTool = async (name, args, opts) =>
+      name === "nexteda_eda_jlceda__jlceda_read_board"
+        ? { isError: fail, text: "tool pins do not match" }
+        : raw(name, args, opts);
+    const wrapped = h.probe.wrap(h.host);
+    await wrapped.callTool("nexteda_eda_jlceda__jlceda_read_board", {});
+    await settled();
+    expect(h.seen).toHaveLength(2);
+    fail = true;
+    h.state.pinned = false;
+    await wrapped.callTool("nexteda_eda_jlceda__jlceda_read_board", {});
+    await settled();
+    expect(h.probe.latest()).toEqual({ state: "needs_authorization" });
+  });
+
+  it("授权时正好在查：查完再查一次，不停在旧结论上", async () => {
+    const h = fakeHost({ pinned: false });
+    const first = h.probe.check();
+    await h.probe.wrap(h.host).callTool(PINS_TOOL, { pluginId: "another" });
+    h.state.pinned = true;
+    await first;
+    await settled();
+    expect(h.probe.latest().state).toBe("ready");
+  });
+});
