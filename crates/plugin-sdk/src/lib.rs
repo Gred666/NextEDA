@@ -143,6 +143,11 @@ impl ObjectFingerprintsDecl {
             plugin.id
         );
         ensure!(
+            plugin.permissions.output == OutputScope::RunDir,
+            "plugin {}: objectFingerprints reads a copy the host puts in the call's run directory, so output must be run-dir",
+            plugin.id
+        );
+        ensure!(
             !self.tool.is_empty()
                 && self.tool.len() <= 64
                 && self
@@ -392,7 +397,7 @@ mod tests {
             "schemaVersion": 1, "id": "nexteda.eda-x", "name": "X", "version": "0.1.0",
             "kind": "process", "license": "Apache-2.0", "entry": "x",
             "contentSha256": "0".repeat(64),
-            "permissions": { "filesystem": "project-readonly", "network": "none" },
+            "permissions": { "filesystem": "project-readonly", "network": "none", "output": "run-dir" },
             "signature": { "publisher": "official", "status": "unsigned-local" },
             "objectFingerprints": { "tool": "x_object_fingerprints", "files": ["**/*.epcb2", "hardware/*.esch2"] }
         }))
@@ -411,9 +416,10 @@ mod tests {
         assert!(!decl.matches("hardware/sub/sch.esch2"));
         assert!(!decl.matches("pcb/PCB1.epcb2.bak"));
 
-        let broken: [fn(&mut PluginManifest); 8] = [
+        let broken: [fn(&mut PluginManifest); 9] = [
             |m| m.kind = PluginKind::Pack,
             |m| m.permissions.filesystem = FilesystemScope::None,
+            |m| m.permissions.output = OutputScope::None,
             |m| m.object_fingerprints.as_mut().unwrap().tool = "X-Tool".into(),
             |m| m.object_fingerprints.as_mut().unwrap().files.clear(),
             |m| m.object_fingerprints.as_mut().unwrap().files = vec!["../x.epcb2".into()],

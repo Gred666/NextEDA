@@ -293,6 +293,11 @@ fn read_doc(root: &Path, file: &str) -> Result<Option<String>> {
 pub trait ObjectFingerprinter: Send + Sync {
     /// Whether some plugin reads this project-relative file.
     fn handles(&self, file: &str) -> bool;
+    /// Which build of the plugin that reads `file` answers: a new build may fingerprint the same
+    /// content differently, so cached answers are kept per version.
+    fn version(&self, _file: &str) -> String {
+        String::new()
+    }
     /// The plugin's answer for `objects` in `file`.
     fn fingerprint(
         &self,
@@ -302,23 +307,49 @@ pub trait ObjectFingerprinter: Send + Sync {
     ) -> Result<ObjectFingerprintResponse>;
 }
 
-/// The session's fingerprinter, if any; a slot so workspaces stay `Debug` and `Clone`.
+/// The session's fingerprinter, if any, behind the cache that keeps its answers across calls; a
+/// slot so workspaces stay `Debug` and `Clone`.
 #[derive(Clone, Default)]
-pub struct FingerprinterSlot(Option<std::sync::Arc<dyn ObjectFingerprinter>>);
+pub struct FingerprinterSlot {
+    cache: Option<std::sync::Arc<crate::fingerprint_cache::FingerprintCache>>,
+    /// How long a listing or a record called directly waits for the plugin before judging by whole
+    /// files. The MCP server waits outside the workspace lock itself and sets zero.
+    wait: std::time::Duration,
+}
 
 impl FingerprinterSlot {
+    /// Long enough for one board read through an EDA plugin.
+    pub const DEFAULT_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
+
     pub fn new(oracle: std::sync::Arc<dyn ObjectFingerprinter>) -> Self {
-        Self(Some(oracle))
+        Self::from_cache(
+            crate::fingerprint_cache::FingerprintCache::new(oracle),
+            Self::DEFAULT_WAIT,
+        )
     }
 
-    pub fn get(&self) -> Option<&dyn ObjectFingerprinter> {
-        self.0.as_deref()
+    pub fn from_cache(
+        cache: std::sync::Arc<crate::fingerprint_cache::FingerprintCache>,
+        wait: std::time::Duration,
+    ) -> Self {
+        Self {
+            cache: Some(cache),
+            wait,
+        }
+    }
+
+    pub fn cache(&self) -> Option<&std::sync::Arc<crate::fingerprint_cache::FingerprintCache>> {
+        self.cache.as_ref()
+    }
+
+    pub fn wait(&self) -> std::time::Duration {
+        self.wait
     }
 }
 
 impl std::fmt::Debug for FingerprinterSlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.0.is_some() {
+        f.write_str(if self.cache.is_some() {
             "FingerprinterSlot(set)"
         } else {
             "FingerprinterSlot(none)"

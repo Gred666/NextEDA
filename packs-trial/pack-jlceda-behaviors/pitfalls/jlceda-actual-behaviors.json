@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "packId": "nexteda.pack-jlceda-behaviors",
+  "status": "trial",
+  "description": "嘉立创EDA 各版本的实际行为（试用）：和画图直接有关、工具说明里没写、凭通用经验会弄错的几条。版本不在适用范围、或过了复查日期的条目按未验证对待。",
+  "antipatterns": [
+    {
+      "id": "JB-001",
+      "category": "led-and-diode-pins",
+      "when": "给二极管、LED 接线，或判断它装没装反。",
+      "actual": "引脚编号和阴阳极没有统一对应：系统库里红色 0603 LED C2286 的 2 脚是阴极 K、1 脚是阳极 A。按「1 脚是阴极」接，这颗灯就反了。",
+      "do": "先读这颗料号自己的引脚名（jlceda_plan_schematic 返回每个新器件的引脚），按名字接，如 D1.K、D1.A。引脚名只是数字时查手册的引脚图，查不到就写未验证。",
+      "evidence": {
+        "grade": "tool",
+        "source": "plugins/eda-jlceda/tests/fixtures/case1-library.json",
+        "quote": "\"pinName\": \"K\""
+      },
+      "appliesTo": "系统库 C2286 的符号，2026-12-22 用 4.1.128.eafc08c8 读出；库更新后要重读。",
+      "checkedDate": "2026-12-23",
+      "reviewBy": "2027-03-23"
+    },
+    {
+      "id": "JB-002",
+      "category": "footprint-names",
+      "when": "凭封装名判断尺寸对不对。",
+      "actual": "嘉立创的封装名常按本体尺寸命名：C2286 是 0603，封装叫 LED-SMD_L1.6-W0.8-R-RD，名字里没有 0603。",
+      "do": "名字里没有封装代号时，换算尺寸再比（L1.6-W0.8 即 1.6 × 0.8 mm）。只凭名字不能判成封装错。",
+      "evidence": {
+        "grade": "tool",
+        "source": "docs/制造文件独立对账插件.md",
+        "quote": "LED-SMD_L1.6-W0.8-R-RD"
+      },
+      "appliesTo": "系统库封装名，4.1.128.eafc08c8 读真板读到。",
+      "checkedDate": "2026-12-23",
+      "reviewBy": "2027-03-23"
+    },
+    {
+      "id": "JB-003",
+      "category": "connectivity",
+      "when": "看渲染图、或看图元还在，判断线接没接上。",
+      "actual": "画面上接着不等于接上了：两段导线对象只共用端点并不连通，电源、地符号直接压在引脚上也不连通。挪动符号后，符号、引脚、导线的 ID 都不变，原来的连接却可能断了。",
+      "do": "连接只看回读网表和 openEnds。用户在编辑器里挪过东西后，重新读网表再下结论。",
+      "evidence": {
+        "grade": "tool",
+        "source": "docs/PITFALLS/eda.md",
+        "quote": "两根线端点重合也可能不连通"
+      },
+      "appliesTo": "端点与压脚：4.1.128.eafc08c8；挪动符号：4.1.123.e61f456f。",
+      "checkedDate": "2026-12-23",
+      "reviewBy": "2027-03-23"
+    },
+    {
+      "id": "JB-004",
+      "category": "routing-readback",
+      "when": "布线后回读走线，根数或分段和发出去的对不上。",
+      "actual": "存盘时，同一网络相交或端点落在中间的走线会被切成几段，被宽线压着的窄线会消失。根数对不上不代表没写进去。",
+      "do": "按铜有没有盖住原来的路径判断，以 jlceda_apply_pcb 的 status 和 unrouted 为准；不要看到少了一根就补画。要删走线时用本次回读到的 id，不用写之前记下的。",
+      "evidence": {
+        "grade": "tool",
+        "source": "docs/PITFALLS/eda.md",
+        "quote": "走线会被切开、吃掉，不能按根数核对"
+      },
+      "appliesTo": "4.1.128.eafc08c8。",
+      "checkedDate": "2026-12-23",
+      "reviewBy": "2027-03-23"
+    },
+    {
+      "id": "JB-005",
+      "category": "rotation-angles",
+      "when": "拿读板结果里的角度和坐标文件（贴片表）对比。",
+      "actual": "画布把转了 270° 的器件读成 -90，官方坐标文件写 270；任意角度还带浮点尾数（30° 读成 29.999999999999996）。",
+      "do": "先把角度折算到 0–360 再带容差比较，不要直接比两个数。这类差异不是极性问题。",
+      "evidence": {
+        "grade": "tool",
+        "source": "docs/PITFALLS/eda.md",
+        "quote": "画布的 -90° 就是坐标文件的 270°"
+      },
+      "appliesTo": "4.1.128.eafc08c8。",
+      "checkedDate": "2026-12-23",
+      "reviewBy": "2027-03-23"
+    }
+  ]
+}

@@ -1,10 +1,12 @@
 // 对话栏的状态：一个纯函数 reducer，端口来的消息和用户操作都从这里过。不碰 DOM，好单测。
 import type {
   BoardSnapshot,
+  CheckRun,
   DecisionRequest,
   DiffImage,
   EdaStatus,
   ExportStatus,
+  PartFact,
   ServerMessage,
   TranscriptEntry,
   TurnEvent,
@@ -71,6 +73,8 @@ export interface ChatState {
   noteSeq: number;
   /** 看板数据（宿主连上才有）；Worker 不在时清掉，免得看着是旧的 */
   board: { snapshot: BoardSnapshot | null; error?: string } | null;
+  /** 这次打开项目后跑过的检查和读到的料号 */
+  facts: { checks: CheckRun[]; parts: Record<string, PartFact> } | null;
   /** 嘉立创专业版的检查结果（宿主连上才有）；同样在 Worker 不在时清掉 */
   eda: EdaStatus | null;
   /** 导出交付包的进度和结果（最近一次） */
@@ -93,6 +97,7 @@ export const initialChatState: ChatState = {
   restarted: false,
   noteSeq: 0,
   board: null,
+  facts: null,
   eda: null,
   exportStatus: null,
 };
@@ -150,6 +155,7 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
       ...state,
       worker,
       board: null,
+      facts: null,
       eda: null,
       figure: null,
       exportStatus: exportLost(state.exportStatus),
@@ -178,6 +184,7 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
     cancelling: false,
     restarted: worker.phase === "crashed" ? true : state.restarted,
     board: null,
+    facts: null,
     eda: null,
     figure: null, // 换进程可能换了项目：旧图不能留着当这个项目的
     exportStatus: exportLost(state.exportStatus),
@@ -192,6 +199,7 @@ function onServer(state: ChatState, message: ServerMessage): ChatState {
       board: { snapshot: message.snapshot, ...(message.error ? { error: message.error } : {}) },
     };
   }
+  if (message.type === "facts") return { ...state, facts: { checks: message.checks, parts: message.parts } };
   if (message.type === "eda") return { ...state, eda: message.status };
   if (message.type === "export") return { ...state, exportStatus: message.status };
   if (message.type === "decision/request") return onDecisionRequest(state, message);

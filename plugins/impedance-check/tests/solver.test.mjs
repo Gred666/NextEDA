@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { solveImpedance, synthesizeWidth, closedFormEstimate, resolveStackup, STACKUP_DATA } from '../lib/solver.mjs';
+import { checkBoard } from '../lib/board-check.mjs';
+import { writeBoardReports } from '../lib/report.mjs';
+import os from 'node:os';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PACK_JSON = path.resolve(HERE, '..', '..', 'pack-stackup-jlcpcb', 'jlcpcb-4layer-stackups.json');
@@ -166,4 +169,30 @@ test('synthesizeWidth converges on wide 2-layer stackup (>2mm) and flags unreach
     targetOhm: 195,
   });
   assert.equal(impossible.converged, false);
+});
+
+test('factory stackup data past its review date is said to be, and a caller\'s own stackup is not (#373)', () => {
+  const span = (Date.parse(STACKUP_DATA.reviewBy) - Date.parse(STACKUP_DATA.snapshotDate)) / 86_400_000;
+  assert.ok(span > 0 && span <= 92, 'reviewBy within three months of the snapshot');
+  const solve = (today, extra = {}) => solveImpedance({ widthMm: 0.15, today, ...extra });
+  assert.equal(solve(STACKUP_DATA.reviewBy).stackupOverdue, undefined);
+  const late = new Date(Date.parse(STACKUP_DATA.reviewBy) + 86_400_000).toISOString().slice(0, 10);
+  assert.match(solve(late).stackupOverdue, new RegExp(`read ${STACKUP_DATA.snapshotDate}.*${STACKUP_DATA.reviewBy}.*unverified`));
+  assert.match(solve(late, { topology: 'diff_microstrip' }).stackupOverdue, /unverified/);
+  const own = { ...STACKUP_DATA.stackups['JLC04161H-3313'], ...STACKUP_DATA.common, id: 'mine' };
+  assert.equal(solve(late, { stackup: own }).stackupOverdue, undefined);
+});
+
+test('an overdue board check says so in its report without changing its verdict (#373)', () => {
+  const run = today => checkBoard({ constraints: {}, today });
+  const late = run('2099-01-01');
+  assert.match(late.stackupOverdue, /unverified/);
+  assert.equal(late.status, run(STACKUP_DATA.reviewBy).status);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stackup-review-'));
+  try {
+    writeBoardReports(dir, late);
+    for (const name of ['si-report.md', 'si-report.html']) assert.match(fs.readFileSync(path.join(dir, name), 'utf8'), /Stackup review overdue/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
