@@ -1,6 +1,7 @@
 import type { DecisionDiff, DiffImage } from "../../shared/agent-protocol";
 import styles from "./Chat.module.css";
 import type { AgentPart } from "./chat-state";
+import { experienceList } from "./host-confirm";
 import { Refs } from "./Markdown";
 
 type Decision = Extract<AgentPart, { type: "decision" }>;
@@ -10,6 +11,8 @@ const CATEGORY_TITLE: Record<Decision["category"], string> = {
   external_network_upload: "把内容发到外部",
   destructive_file_op: "删除或覆盖文件",
   account_order_payment: "账号、下单或付款",
+  // 宿主要问、运行时还没归类的：不猜它是哪一类
+  host_confirmation: "需要你确认",
 };
 
 /** `data:` 地址只由这两种图片格式拼出，渲染图放进 `<img>` 里不会执行脚本、也不会再去加载别的东西 */
@@ -64,19 +67,24 @@ const KNOWN_ACTIONS: Record<string, { title: string; lead: string; approve?: str
   },
 };
 
-/** 卡片标题、后果和同意按钮上的字；不认识的动作退回「类别：动作名」 */
-export function cardText(decision: Pick<Decision, "category" | "action">): {
+/**
+ * 卡片标题、后果和同意按钮上的字；不认识的动作退回「类别：动作名」，没归类的宿主确认只说「需要你确认」
+ */
+export function cardText(decision: Pick<Decision, "category" | "action" | "summary">): {
   title: string;
   lead?: string;
   approve?: string;
 } {
-  return (
-    KNOWN_ACTIONS[decision.action] ?? { title: `${CATEGORY_TITLE[decision.category]}：${decision.action}` }
-  );
+  const list = experienceList(decision.action, decision.summary);
+  if (list) return { title: list.title, lead: list.lead, approve: list.approve };
+  const known = KNOWN_ACTIONS[decision.action];
+  if (known) return known;
+  const kind = CATEGORY_TITLE[decision.category];
+  return { title: decision.category === "host_confirmation" ? kind : `${kind}：${decision.action}` };
 }
 
 /** 卡上问的那一句 */
-export function question(decision: Pick<Decision, "category" | "action" | "diff">): string {
+export function question(decision: Pick<Decision, "category" | "action" | "summary" | "diff">): string {
   const { title } = cardText(decision);
   const { lines, complete } = changes(decision.diff);
   if (decision.action !== "workspace_promote_workcopy") return title;
@@ -104,8 +112,10 @@ export function DecisionCard({
   const { title, lead, approve } = cardText(decision);
   const diff = decision.diff;
   const { lines } = changes(diff);
-  // 有改动清单或图就先让人看那个，原文收起；否则原文就是唯一的说明，默认展开
-  const plainFirst = diff !== undefined && (diff.sections.length > 0 || diff.before || diff.after);
+  const list = experienceList(decision.action, decision.summary);
+  // 有改动清单、图或排好的条目就先让人看那个，原文收起；否则原文就是唯一的说明，默认展开
+  const plainFirst =
+    list !== undefined || (diff !== undefined && (diff.sections.length > 0 || diff.before || diff.after));
   return (
     <section className={styles.decision} aria-label={title} data-decision="">
       <div className={styles.decisionScroll}>
@@ -124,6 +134,20 @@ export function DecisionCard({
         ) : diff && diff.applies > 0 ? (
           <p className={styles.decisionLead}>改图没有改动器件、网络或过孔。</p>
         ) : null}
+        {list && (
+          <ul className={styles.changes}>
+            {list.items.map((item) => (
+              <li key={item.text}>
+                {item.text}
+                {item.sub.map((line) => (
+                  <span key={line} className={styles.subLine}>
+                    {line}
+                  </span>
+                ))}
+              </li>
+            ))}
+          </ul>
+        )}
         {!shownBeside && (diff?.before || diff?.after) ? (
           <div className={styles.diffImages}>
             <DiffFigure image={diff.before} caption="改前" />

@@ -370,6 +370,11 @@
   overflow-wrap: anywhere;
 }
 
+.subLine {
+  display: block;
+  color: var(--color-on-surface-variant);
+}
+
 .decisionSource {
   margin: 0;
   font-size: var(--text-sm);

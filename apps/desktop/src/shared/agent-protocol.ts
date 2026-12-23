@@ -119,7 +119,12 @@ export interface DecisionRequest {
   id: string;
   /** 在跑的那一轮；卡片画在这一轮里 */
   turnId: string | null;
-  category: "native_eda_write" | "external_network_upload" | "destructive_file_op" | "account_order_payment";
+  category:
+    | "native_eda_write"
+    | "external_network_upload"
+    | "destructive_file_op"
+    | "account_order_payment"
+    | "host_confirmation";
   /** 动作名：工具名或命令 */
   action: string;
   /** 宿主或运行时按真实改动生成的说明，只给人看 */

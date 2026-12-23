@@ -17,6 +17,8 @@ export type SideEffectCategory =
   | "native_eda_write"
   | "external_network_upload"
   | "destructive_file_op"
+  /** A confirmation the host asked for that has no category here: ask neutrally. */
+  | "host_confirmation"
   | "account_order_payment";
 
 export interface DecisionCardRequest {
@@ -309,7 +311,7 @@ export class PolicyEngine {
     request: { tool?: string; message: string; attachment?: unknown },
     options?: { signal?: AbortSignal },
   ): Promise<boolean> {
-    const category = (request.tool && GATED_MCP_TOOLS[request.tool]) || "destructive_file_op";
+    const category = (request.tool && GATED_MCP_TOOLS[request.tool]) || "host_confirmation";
     const result = await this.requestApproval(
       {
         category,
