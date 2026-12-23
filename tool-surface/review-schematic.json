@@ -4,7 +4,7 @@
     {
       "name": "schreview_merge",
       "title": "Schematic review: merge model findings into a standard / strict run",
-      "description": "Finish a standard or strict review started by schreview_run. previousRunId is the runId it returned. The plugin copies that run into this call's run directory, adds your findings per packet, merges them with the rule findings and writes the report. Findings without evidence (pin, net, component or DRC references that exist in the netlist) are rejected and counted, not kept. Fails if the earlier run is gone (the host keeps the last 20 runs per plugin): run schreview_run again.",
+      "description": "Finish a standard or strict review started by schreview_run. previousRunId is the runId it returned. The plugin copies that run into this call's run directory, adds your findings per packet, merges them with the rule findings and writes the report. Findings without evidence (pin, net, component or DRC references that exist in the netlist) are not kept as findings: a P0 or P1 becomes an open question for the user to check (aiQuestioned), anything else is rejected and counted (aiRejected). Fails if the earlier run is gone (the host keeps the last 20 runs per plugin): run schreview_run again.",
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,

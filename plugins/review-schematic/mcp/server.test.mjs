@@ -293,7 +293,7 @@ test('standard mode stops at the packets, and merge continues in a fresh run by 
       {
         previousRunId: first.id,
         packets: [
-          { fileKey: reviewed.fileKey, status: 'done', findings: [withEvidence, { id: 'ai-2', title: 'no evidence', severity: 'P1' }] },
+          { fileKey: reviewed.fileKey, status: 'done', findings: [withEvidence, { id: 'ai-2', title: 'no evidence', severity: 'P2' }] },
           { fileKey: failed.fileKey, status: 'failed' },
         ],
       },
@@ -306,6 +306,7 @@ test('standard mode stops at the packets, and merge continues in a fresh run by 
     assert.equal(out.aiAccepted, 1);
     assert.equal(out.aiRejected.length, 1);
     assert.match(out.aiRejected[0].reason, /missing evidence/);
+    assert.deepEqual(out.aiQuestioned, []);
     assert.deepEqual(out.packetsReviewed, [reviewed.packetId]);
     assert.deepEqual(out.packetsFailed, [failed.packetId]);
     assert.equal(out.partial, true);
@@ -318,6 +319,65 @@ test('standard mode stops at the packets, and merge continues in a fresh run by 
     assert.deepEqual([record.status, record.previousRunId], ['done', first.id]);
     fs.rmSync(first.dir, { recursive: true });
     assert.ok(JSON.parse(fs.readFileSync(path.join(second.dir, 'findings.final.json'), 'utf8')).findings.some(f => f.source === 'ai'));
+  } finally {
+    await server.close();
+  }
+});
+
+test('a model P0 or P1 the netlist does not back becomes an open question, not a finding and not just a count', options, async () => {
+  const box = sandbox();
+  const server = startServer(box);
+  try {
+    const first = await awaitingRun(server, box);
+    const model = JSON.parse(fs.readFileSync(path.join(first.dir, 'model.json'), 'utf8'));
+    const part = model.components[0];
+    const net = model.nets[0].name;
+    const [packet] = first.out.packets;
+    const findings = [
+      { id: 'backed', title: 'backed P1', severity: 'P1', category: 'other', observation: 'o', suggestion: 's',
+        evidence: [{ kind: 'component', uid: part.uid, designator: part.designator }] },
+      { id: 'none', title: 'P0 with no evidence', severity: 'P0', location: { designators: [part.designator], nets: [] } },
+      { id: 'wrong', title: 'P1 on a part that is not there', severity: 'P1',
+        evidence: [{ kind: 'component', uid: 'no-such-uid', designator: 'U99' }, { kind: 'net', net }] },
+      { id: 'low', title: 'P2 with no evidence', severity: 'P2' },
+      { id: 'default', title: 'no severity, no evidence' },
+    ];
+    const run = async lang => {
+      const second = hostRun(box);
+      const result = await server.callTool(
+        'schreview_merge',
+        { previousRunId: first.id, packets: [{ fileKey: packet.fileKey, status: 'done', findings, openQuestions: [{ question: 'own question', related: [], why: '' }] }], ...(lang ? { lang } : {}) },
+        second.dir,
+      );
+      assert.notEqual(result.isError, true, JSON.stringify(result));
+      const final = JSON.parse(fs.readFileSync(path.join(second.dir, 'findings.final.json'), 'utf8'));
+      const report = fs.readFileSync(path.join(second.dir, 'report.html'), 'utf8');
+      return { out: result.structuredContent, final, report };
+    };
+
+    const { out, final, report } = await run();
+    // Only the backed finding is kept; the P2 and the one without a severity (P2 by default) are still rejected.
+    assert.equal(out.aiAccepted, 1);
+    assert.deepEqual(out.aiRejected.map(r => r.id).sort(), ['default', 'low']);
+    assert.deepEqual(out.aiQuestioned.map(q => [q.id, q.severity]), [['none', 'P0'], ['wrong', 'P1']]);
+    assert.match(out.aiQuestioned[0].reason, /missing evidence/);
+    assert.match(out.aiQuestioned[1].reason, /unknown uid no-such-uid/);
+    const titles = final.findings.map(f => f.title);
+    for (const t of ['P0 with no evidence', 'P1 on a part that is not there']) assert.ok(!titles.includes(t), t);
+
+    const asked = final.openQuestions.filter(q => /模型认为/.test(q.question));
+    assert.equal(asked.length, 2);
+    assert.match(asked[0].question, /「P0 with no evidence」（P0）/);
+    assert.deepEqual(asked[0].related, [part.designator]);
+    assert.match(asked[1].why, /unknown uid no-such-uid/);
+    assert.deepEqual(asked[1].related, ['U99', net]);
+    // Ahead of the packet's own question, and in the report the user reads.
+    const texts = final.openQuestions.map(q => q.question);
+    assert.ok(texts.indexOf(asked[1].question) < texts.indexOf('own question'));
+    assert.ok(report.includes('P1 on a part that is not there'));
+
+    const en = await run('en');
+    assert.ok(en.final.openQuestions.some(q => q.question.startsWith('The model reported "P0 with no evidence" (P0)')));
   } finally {
     await server.close();
   }

@@ -1,3 +1,4 @@
+// Modified by NextEDA from easyeda-schematic-review-skill@e025efc (Apache-2.0); see PATCHES.md.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,7 +60,7 @@ function addEnhancement(target, ai) {
   target.aiEnhancement = target.aiEnhancements[0];
 }
 
-function validateEvidence(finding, model) {
+export function validateEvidence(finding, model) {
   const uidSet = new Set(model.components.map(c => c.uid));
   const netSet = new Set(model.nets.map(n => n.name));
   const errors = [];
