@@ -46,6 +46,8 @@ import {
 } from "../shared/project";
 import {
   DEFAULT_SETTINGS,
+  KEY_ENV,
+  MODEL_CONTROL,
   type SaveResult,
   SETTINGS_GET_CHANNEL,
   SETTINGS_SAVE_CHANNEL,
@@ -101,22 +103,21 @@ async function refreshLaunchSettings(): Promise<void> {
 }
 
 // Agent 跑在独立的 utilityProcess 里，主进程只看管它、给窗口接端口（docs/桌面端.md）
+/** 现在的设置和项目下，Worker 该拿到的配置和环境 */
+function launch() {
+  const host = locateHost({
+    env: process.env,
+    appPath: app.getAppPath(),
+    resourcesPath: process.resourcesPath,
+    packaged: app.isPackaged,
+    platform: process.platform,
+  });
+  return workerLaunch(process.env, launchSettings.settings, launchSettings.keys, currentProject, host);
+}
+
 const worker = new WorkerSupervisor({
   fork: () => {
-    const host = locateHost({
-      env: process.env,
-      appPath: app.getAppPath(),
-      resourcesPath: process.resourcesPath,
-      packaged: app.isPackaged,
-      platform: process.platform,
-    });
-    const { config, env } = workerLaunch(
-      process.env,
-      launchSettings.settings,
-      launchSettings.keys,
-      currentProject,
-      host,
-    );
+    const { config, env } = launch();
     return utilityProcess.fork(WORKER_PATH, [], {
       serviceName: "NextEDA Agent Worker",
       env: { ...env, [WORKER_CONFIG_ENV]: JSON.stringify(config) } as Record<string, string>,
@@ -219,9 +220,12 @@ ipcMain.handle(SETTINGS_SAVE_CHANNEL, async (event, raw: unknown): Promise<SaveR
   if (!settingsStore) return { ok: false, reason: "设置还没准备好" };
   const saved = await settingsStore.save(parsed);
   if (!saved.ok) return saved;
-  // 新设置要新进程才生效
+  nativeTheme.themeSource = parsed.settings.theme ?? "system";
+  // 在跑的助手直接换模型，对话不丢；没在跑（起不来、崩了）就用新设置重起
   await refreshLaunchSettings();
-  worker.restart();
+  const next = launch();
+  const keys = Object.fromEntries(Object.values(KEY_ENV).map((name) => [name, next.env[name]]));
+  if (!worker.control({ type: MODEL_CONTROL, config: next.config, keys })) worker.restart();
   return { ok: true, view: await settingsStore.view(process.env) };
 });
 
@@ -343,6 +347,7 @@ app
     settingsStore = new SettingsStore(app.getPath("userData"), secretCrypto);
     projectStore = new ProjectStore(app.getPath("userData"));
     await refreshLaunchSettings();
+    nativeTheme.themeSource = launchSettings.settings.theme ?? "system";
     worker.start();
     createWindow();
   })

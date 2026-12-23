@@ -3,6 +3,7 @@
 import arrowBackSvg from "@material-symbols/svg-400/outlined/arrow_back.svg?raw";
 import arrowUpwardSvg from "@material-symbols/svg-400/outlined/arrow_upward.svg?raw";
 import blockSvg from "@material-symbols/svg-400/outlined/block.svg?raw";
+import checkSvg from "@material-symbols/svg-400/outlined/check.svg?raw";
 import chevronRightSvg from "@material-symbols/svg-400/outlined/chevron_right.svg?raw";
 import memorySvg from "@material-symbols/svg-400/outlined/memory.svg?raw";
 import progressActivitySvg from "@material-symbols/svg-400/outlined/progress_activity.svg?raw";
@@ -10,6 +11,8 @@ import settingsSvg from "@material-symbols/svg-400/outlined/settings.svg?raw";
 import { type Glyph, symbol } from "./Icon";
 
 export const arrowBack = /* @__PURE__ */ symbol(arrowBackSvg);
+/** 选中的那一项 */
+export const check = /* @__PURE__ */ symbol(checkSvg);
 /** 展开：指向右，展开时转 90° */
 export const chevronRight = /* @__PURE__ */ symbol(chevronRightSvg);
 /** 设置：齿轮 */

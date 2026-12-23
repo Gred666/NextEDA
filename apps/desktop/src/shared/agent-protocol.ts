@@ -150,7 +150,15 @@ export type TurnEvent =
       blocked?: string;
     }
   | { kind: "tool_result"; callId: number; isError: boolean; text: string }
-  | { kind: "usage"; inputTokens: number; outputTokens: number }
+  | {
+      kind: "usage";
+      inputTokens: number;
+      outputTokens: number;
+      /** 输入里从缓存读的部分；厂商没给就没有这个字段 */
+      cacheReadTokens?: number;
+      /** 子助手或复核的用量：计入累计，不代表主对话占了多少上下文 */
+      subagent?: true;
+    }
   | { kind: "notice"; text: string };
 
 export type TurnOutcome = "done" | "aborted" | "failed";

@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { explainProblem } from "../shared/problem";
-import type { SettingsView } from "../shared/settings";
+import type { ProviderId, SaveResult, SettingsUpdate, SettingsView } from "../shared/settings";
 import styles from "./App.module.css";
 import { type HostView, hostLabel, hostView } from "./board/labels";
 import { ChatPane } from "./chat/ChatPane";
 import { useAgentChat } from "./chat/useAgentChat";
+import { ModelControls } from "./composer/ModelControls";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Guide } from "./guide/Guide";
-import { EDA_DOWNLOAD_URL, type GuideActionId, guideSteps } from "./guide/steps";
+import { EDA_DOWNLOAD_URL, edaStep, type GuideActionId, guideSteps } from "./guide/steps";
 import { Recent } from "./home/Recent";
 import { chatStatus } from "./home/recent-text";
 import { useRecentProjects } from "./home/useRecentProjects";
@@ -26,13 +27,39 @@ export function App() {
   const chat = useAgentChat();
   const projectState = useProject();
   const actions = useProjectActions(chat.state.exportStatus);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  // null 是没开；开着时可以指明展开哪一家
+  const [settingsOpen, setSettingsOpen] = useState<{ provider?: ProviderId | undefined } | null>(null);
+  const openSettings = (provider?: ProviderId) => setSettingsOpen({ provider });
   const [settingsView, setSettingsView] = useState<SettingsView | null>(null);
   const [edaDismissed, setEdaDismissed] = useState(() => localStorage.getItem(EDA_DISMISSED_KEY) === "1");
   const loadSettings = useCallback(() => {
     window.nexteda.settings.get().then(setSettingsView, () => setSettingsView(null));
   }, []);
   useEffect(loadSettings, [loadSettings]);
+  // 一次一个地存：小窗里连着点几下，后一次要盖在前一次上面
+  const saving = useRef<Promise<unknown>>(Promise.resolve());
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const saveSettings = useCallback(
+    (update: SettingsUpdate): Promise<SaveResult> => {
+      // 选中的样子马上换，不等写盘
+      setSettingsView((view) => view && { ...view, settings: update.settings });
+      setSaveError(null);
+      const done = saving.current.then(async (): Promise<SaveResult> => {
+        try {
+          const result = await window.nexteda.settings.save(update);
+          if (result.ok) setSettingsView(result.view);
+          else loadSettings();
+          return result;
+        } catch (e) {
+          loadSettings();
+          return { ok: false, reason: e instanceof Error ? e.message : String(e) };
+        }
+      });
+      saving.current = done;
+      return done;
+    },
+    [loadSettings],
+  );
   const project = projectState.project ?? { dir: null, trusted: false };
   // 换了项目（包括关掉）：上一个项目的图和结论清掉。第一次读到项目不算换
   const dir = projectState.project?.dir;
@@ -51,6 +78,13 @@ export function App() {
     lead !== undefined &&
     !settingsView.keys[lead.provider] &&
     !settingsView.envKeys[lead.provider];
+  const edaGuide = edaStep({
+    settings: settingsView,
+    project: projectState.project,
+    host,
+    eda: chat.state.eda,
+    edaDismissed,
+  });
   const steps = guideSteps({
     settings: settingsView,
     project: projectState.project,
@@ -59,7 +93,7 @@ export function App() {
     edaDismissed,
   });
   const onGuideAction = (id: GuideActionId) => {
-    if (id === "open-settings") setSettingsOpen(true);
+    if (id === "open-settings") openSettings();
     else if (id === "open-project") void openProject();
     else if (id === "authorize") chat.authorizePlugin("nexteda.eda-jlceda");
     else if (id === "recheck") chat.recheckEda();
@@ -109,9 +143,9 @@ export function App() {
         <button
           type="button"
           className={styles.settings}
-          aria-label="模型与密钥"
-          title="模型与密钥"
-          onClick={() => setSettingsOpen(true)}
+          aria-label="设置"
+          title="设置"
+          onClick={() => openSettings()}
         >
           <Icon glyph={settingsGlyph} decorative />
         </button>
@@ -134,9 +168,20 @@ export function App() {
           chat={chat}
           solo={!hasStage}
           keyMissing={keyMissing}
-          model={lead?.model ?? null}
-          onOpenSettings={() => setSettingsOpen(true)}
-          guide={<Guide steps={steps} onAction={onGuideAction} all={home} />}
+          onOpenSettings={() => openSettings()}
+          controls={
+            <ModelControls
+              view={settingsView}
+              usage={chat.state.usage}
+              onSave={(settings) =>
+                void saveSettings({ settings, keys: {} }).then((r) => r.ok || setSaveError(r.reason))
+              }
+              onConnect={openSettings}
+              error={saveError}
+            />
+          }
+          // 首页不列没做完的事：用到的时候在对话里说那一句
+          guide={home ? null : <Guide steps={steps} onAction={onGuideAction} />}
           notices={<ProjectNotices error={projectState.error} actions={actions} />}
           home={
             home
@@ -171,10 +216,15 @@ export function App() {
       </main>
 
       <ProjectDialogs project={project} run={projectState.run} actions={actions} />
-      {settingsOpen && (
+      {settingsOpen && settingsView && (
         <SettingsDialog
+          view={settingsView}
+          save={saveSettings}
+          focus={settingsOpen.provider}
+          eda={edaGuide}
+          onEdaAction={onGuideAction}
           onClose={() => {
-            setSettingsOpen(false);
+            setSettingsOpen(null);
             loadSettings();
           }}
         />

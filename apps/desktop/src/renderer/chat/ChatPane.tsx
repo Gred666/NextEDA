@@ -1,10 +1,8 @@
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { explainProblem } from "../../shared/problem";
-import { modelLabel } from "../../shared/settings";
 import { ErrorBoundary } from "../ErrorBoundary";
 import homeStyles from "../home/Home.module.css";
-import { Traces } from "../home/Traces";
-import { arrowUpward, stop } from "../icon/glyphs";
+import { arrowUpward, chevronRight, stop } from "../icon/glyphs";
 import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
 import { Explained, Technical } from "../Technical";
@@ -20,7 +18,7 @@ import type { useAgentChat } from "./useAgentChat";
 export function ChatPane({
   chat,
   keyMissing,
-  model,
+  controls,
   onOpenSettings,
   guide,
   notices,
@@ -30,8 +28,8 @@ export function ChatPane({
   chat: ReturnType<typeof useAgentChat>;
   /** 主程用的那家模型还没有密钥：助手起来了但回答不了 */
   keyMissing: boolean;
-  /** 主程用的模型名，写在输入框左下角；设置还没读到时是 null */
-  model: string | null;
+  /** 发送按钮左边的上下文圆环和模型按钮 */
+  controls: ReactNode;
   onOpenSettings: () => void;
   /** 输入框上面的首次使用指引 */
   guide?: ReactNode;
@@ -65,7 +63,6 @@ export function ChatPane({
       className={`${styles.pane} ${home ? styles.home : solo ? styles.solo : ""}`}
       aria-label="和 NextEDA 团队对话"
     >
-      {home && <Traces />}
       <h1 className={home ? homeStyles.title : styles.srOnly}>
         {home ? "想做一块什么板子？" : "和 NextEDA 团队对话"}
       </h1>
@@ -106,18 +103,9 @@ export function ChatPane({
           {guide}
           <Composer state={state} onSend={send} onCancel={cancel} large={home !== null}>
             <span className={styles.meta}>
-              {model !== null && (
-                <button
-                  type="button"
-                  className={styles.model}
-                  title={`换模型（现在是 ${model}）`}
-                  onClick={onOpenSettings}
-                >
-                  {modelLabel(model)}
-                </button>
-              )}
               <WorkerStatus state={state} keyMissing={keyMissing} />
             </span>
+            {controls}
           </Composer>
         </div>
         {home && <div className={styles.below}>{home.below}</div>}
@@ -148,7 +136,7 @@ function useComposerMove(dock: RefObject<HTMLDivElement | null>, home: boolean) 
   });
 }
 
-/** 助手进程的状态。就绪时只给读屏（界面上没有要说的），有事时写在输入框左下角 */
+/** 助手进程的状态。就绪时只给读屏（界面上没有要说的），起不来、退出时写在输入框左下角 */
 function WorkerStatus({ state, keyMissing }: { state: ChatState; keyMissing: boolean }) {
   const phase = state.worker.phase;
   // 助手进程起来了，但没有密钥就回答不了：状态要说实话，不能写「就绪」
@@ -165,7 +153,8 @@ function WorkerStatus({ state, keyMissing }: { state: ChatState; keyMissing: boo
     <span
       role="status"
       aria-label="助手状态"
-      className={phase === "ready" && !keyMissing ? styles.srOnly : styles.status}
+      // 缺密钥由模型按钮和对话里那一行说，这里只给读屏
+      className={phase === "ready" ? styles.srOnly : styles.status}
     >
       <Mark kind={kind} />
       {text}
@@ -234,6 +223,7 @@ function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () =>
     !asking && !busy && item.status === "streaming" && (item.thinking || !last || last.type !== "text");
   return (
     <div className={styles.agent}>
+      {item.thought && item.thought.since === undefined && <Thought {...item.thought} />}
       {grouped(item.parts).map((group, n, all) => {
         const tools = group.filter((p) => p.type === "tool");
         const first = group[0] as AgentPart;
@@ -323,6 +313,21 @@ function Part({ part }: { part: AgentPart }): ReactNode {
     );
   }
   return part.type === "notice" ? <p className={styles.line}>{part.text}</p> : null;
+}
+
+/** 「想了 14 秒」，点开看想了什么；厂商不给内容时只有这一行 */
+function Thought({ text, ms }: { text: string; ms: number }) {
+  const label = `想了 ${Math.max(1, Math.round(ms / 1000))} 秒`;
+  if (!text.trim()) return <p className={styles.think}>{label}</p>;
+  return (
+    <details className={styles.think}>
+      <summary>
+        <Icon glyph={chevronRight} size={16} decorative />
+        {label}
+      </summary>
+      <p>{text}</p>
+    </details>
+  );
 }
 
 /** 等待提示：200 ms 内什么都不显示（CSS 延迟淡入），超过 5 s 改写成已等多少秒（design/设计.md 7.1.2） */

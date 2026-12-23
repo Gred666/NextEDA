@@ -40,7 +40,6 @@ describe("沉金只给图形用", () => {
         // 进行中沿走线跑的那个信号（同上）
         "chat/Chat.module.css .run stroke",
         // 首页那束走线里的两根（design/设计.md 第 12 节）
-        "home/Home.module.css .lit stroke",
         // 对话里的位号：悬停或正看着时下划线换色；图上器件悬停时淡淡一层（design/设计.md 12.8）
         'chat/Markdown.module.css .ref:hover,\n.ref[aria-pressed="true"] text-decoration-color',
         "sheet/Sheet.module.css .spot:hover fill",

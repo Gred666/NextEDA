@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { type ElectronApplication, _electron as electron, expect, type Page, test } from "@playwright/test";
 import { type Gateway, startGateway } from "./gateway";
 
-// 设置页（#250）：填密钥、选模型、发一轮；密钥只用系统加密保存，哪里都搜不到明文。
+// 设置和模型小窗（#250、#331）：填密钥、选模型、发一轮；密钥只用系统加密保存，哪里都搜不到明文。
 // 不给任何厂商环境变量：模型和密钥全部来自设置页，端点是本机网关（自定义兼容端点，Anthropic 协议）。
 const SHOTS = process.env.NEXTEDA_SCREENSHOTS;
 const SCHEME = process.env.NEXTEDA_SCHEME === "dark" ? "dark" : "light";
@@ -60,28 +60,48 @@ async function launch(extra: Record<string, string> = {}): Promise<{ app: Electr
 const shot = (page: Page, name: string) =>
   SHOTS ? page.screenshot({ path: join(SHOTS, `${name}-${SCHEME}.png`) }) : Promise.resolve(undefined);
 const pane = (page: Page) => page.getByRole("region", { name: "和 NextEDA 团队对话" });
-const dialog = (page: Page) => page.getByRole("dialog", { name: "模型与密钥" });
+const dialog = (page: Page) => page.getByRole("dialog", { name: "设置" });
+/** 设置里一家厂商的那一行 */
+const row = (page: Page, name: string) => dialog(page).getByRole("region", { name, exact: true });
+const status = (page: Page) => pane(page).getByRole("status", { name: "助手状态" });
+const modelButton = (page: Page) => pane(page).getByRole("button", { name: /^(模型：|选择模型)/ });
+const modelPop = (page: Page) => page.getByRole("dialog", { name: "模型", exact: true });
 
 const workerPid = (app: ElectronApplication) =>
   app.evaluate(({ app: a }) => a.getAppMetrics().find((m) => m.name === "NextEDA Agent Worker")?.pid);
 
-/** 保存设置会换一个新的 Worker 进程；等到换成了新的、并且就绪（只看状态文字会碰上换之前的旧「就绪」） */
-async function saveAndWaitForRestart(app: ElectronApplication, page: Page) {
-  const before = await workerPid(app);
-  await dialog(page).getByRole("button", { name: "保存" }).click();
-  await expect(dialog(page)).toHaveCount(0);
-  await expect.poll(() => workerPid(app)).not.toBe(before);
-  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
+async function openSettings(page: Page) {
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await expect(dialog(page)).toBeVisible();
 }
 
-async function fillSettings(page: Page, key: string, model = "test-model") {
-  await page.getByRole("button", { name: "模型与密钥" }).click();
-  await expect(dialog(page)).toBeVisible();
-  await dialog(page).getByLabel("主要厂商").selectOption("custom");
-  await dialog(page).getByLabel("主要模型名").fill(model);
-  await dialog(page).getByLabel("协议").selectOption("anthropic-messages");
-  await dialog(page).getByLabel("网址").fill(gateway.url);
-  await dialog(page).getByLabel("自定义兼容端点密钥").fill(key);
+/** 展开「其他兼容接口」那一行，填地址、模型和密钥；不点保存 */
+async function fillCustom(page: Page, { key, model = "test-model" }: { key?: string; model?: string } = {}) {
+  await openSettings(page);
+  const custom = row(page, "其他兼容接口");
+  await custom.getByRole("button", { name: /^(连接|管理)$/ }).click();
+  await custom.getByLabel("协议").selectOption("anthropic-messages");
+  await custom.getByLabel("接口地址").fill(gateway.url);
+  await custom.getByLabel("模型名").fill(model);
+  if (key !== undefined) await custom.getByLabel("自定义兼容端点密钥").fill(key);
+  return custom;
+}
+
+/** 保存成功后那一行收起来；对话框关掉。助手进程不换 */
+async function saveCustom(app: ElectronApplication, page: Page) {
+  const before = await workerPid(app);
+  const custom = row(page, "其他兼容接口");
+  await custom.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(custom.getByRole("button", { name: "管理" })).toHaveAttribute("aria-expanded", "false");
+  await dialog(page).getByRole("button", { name: "关闭" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(status(page)).toHaveText("助手就绪");
+  expect(await workerPid(app)).toBe(before);
+}
+
+async function send(page: Page, text: string) {
+  await page.getByRole("textbox", { name: "给 NextEDA 的话" }).fill(text);
+  await page.keyboard.press("Enter");
 }
 
 /**
@@ -124,28 +144,26 @@ function filesContaining(root: string, needle: string): string[] {
 
 test("填密钥、选模型、发一轮；密钥加密保存，哪里都搜不到明文，重开应用还在", async () => {
   const { app, page } = await launch();
-  // 这时一家的密钥都没填：助手进程起来了但回答不了，状态说实话
-  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("还不能回答：没填密钥");
+  // 这时一家的密钥都没填：助手进程起来了但回答不了
+  await expect(status(page)).toHaveText("还不能回答：没填密钥");
+  await expect(modelButton(page)).toHaveText("选择模型");
   await shot(page, "settings-none");
-  // DeepSeek、通义千问：选了厂商就带出默认模型名和拿密钥的链接（#258）；不保存、不发请求
-  await page.getByRole("button", { name: "模型与密钥" }).click();
-  for (const [id, model, link] of [
-    ["deepseek", "deepseek-flash", "到 DeepSeek 开放平台拿密钥"],
-    ["qwen", "qwen4-max", "到阿里云百炼（华北 2 北京）拿密钥"],
+  // 一家都没连接：小窗直接列厂商，点哪家就在设置里展开哪家，带拿密钥的链接（#258）
+  for (const [name, link] of [
+    ["DeepSeek", "到 DeepSeek 开放平台拿密钥"],
+    ["通义千问", "到阿里云百炼（华北 2 北京）拿密钥"],
   ] as const) {
-    await dialog(page).getByLabel("主要厂商").selectOption(id);
-    await expect(dialog(page).getByLabel("主要模型名")).toHaveValue(model);
-    await expect(dialog(page).getByRole("button", { name: link })).toBeVisible();
+    await modelButton(page).click();
+    await modelPop(page).getByRole("button", { name, exact: true }).click();
+    await expect(row(page, name).getByRole("button", { name: link })).toBeVisible();
+    await dialog(page).getByRole("button", { name: "关闭" }).click();
   }
-  await shot(page, "settings-qwen");
-  await dialog(page).getByRole("button", { name: "取消" }).click();
-  await fillSettings(page, KEY);
+  await fillCustom(page, { key: KEY });
   await shot(page, "settings-dialog");
-  await saveAndWaitForRestart(app, page); // Worker 用新设置重启了
-  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
+  await saveCustom(app, page);
+  await expect(modelButton(page)).toContainText("test-model");
 
-  await page.getByRole("textbox", { name: "给 NextEDA 的话" }).fill("你好");
-  await page.keyboard.press("Enter");
+  await send(page, "你好");
   await expect(pane(page).getByRole("log")).toContainText("收到：你好");
   expect(gateway.requests[0]?.apiKey).toBe(KEY);
   // 自定义端点不是 Anthropic 本家：缓存退回 5 分钟，不带它可能不认的 ttl
@@ -166,45 +184,87 @@ test("填密钥、选模型、发一轮；密钥加密保存，哪里都搜不�
   expect(readFileSync(join(userData, "secrets.json"), "utf8")).toContain("custom");
   await app.close();
 
-  // 重开应用：密钥还在，不用再填
+  // 重开应用：密钥和选的模型都还在
   const second = await launch();
-  await expect(pane(second.page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
-  await second.page.getByRole("button", { name: "模型与密钥" }).click();
-  await expect(dialog(second.page).getByLabel("自定义兼容端点密钥")).toHaveAttribute(
+  await expect(status(second.page)).toHaveText("助手就绪");
+  await expect(modelButton(second.page)).toContainText("test-model");
+  await openSettings(second.page);
+  const custom = row(second.page, "其他兼容接口");
+  await custom.getByRole("button", { name: "管理" }).click();
+  await expect(custom.getByLabel("自定义兼容端点密钥")).toHaveAttribute(
     "placeholder",
-    "已保存，留空保持不变",
+    "已保存，粘贴新的可以替换",
   );
-  await dialog(second.page).getByRole("button", { name: "取消" }).click();
-  await second.page.getByRole("textbox", { name: "给 NextEDA 的话" }).fill("再来");
-  await second.page.keyboard.press("Enter");
+  await dialog(second.page).getByRole("button", { name: "关闭" }).click();
+  await send(second.page, "再来");
   await expect(pane(second.page).getByRole("log")).toContainText("收到：再来");
   expect(gateway.requests.at(-1)?.apiKey).toBe(KEY);
   await second.app.close();
 });
 
-test("填错的密钥：说是哪家拒绝了、指到设置，点「打开设置」打开对话框", async () => {
+test("小窗里换模型和强度马上生效：助手不重启、对话不丢，一轮中途换的下一轮才用", async () => {
+  const env = { ANTHROPIC_API_KEY: KEY, NEXTEDA_BASE_URL: gateway.url };
+  const { app, page } = await launch(env);
+  await expect(status(page)).toHaveText("助手就绪");
+  const before = await workerPid(app);
+  await send(page, "第一句");
+  await expect(pane(page).getByRole("log")).toContainText("收到：第一句");
+  expect(gateway.requests.at(-1)?.body.model).toBe("claude-sonnet-5-6");
+
+  await modelButton(page).click();
+  await modelPop(page).getByRole("button", { name: "Claude Opus 5.6" }).click();
+  await modelPop(page).getByRole("button", { name: "高", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(modelButton(page)).toHaveText("Claude Opus 5.6高");
+  await send(page, "第二句");
+  await expect(pane(page).getByRole("log")).toContainText("收到：第二句");
+  const second = gateway.requests.at(-1)?.body;
+  expect(second?.model).toBe("claude-opus-5-6");
+  expect(JSON.stringify(second)).toContain('"effort":"high"');
+  // 换之前说过的话还在发给模型的历史里
+  expect(JSON.stringify(second?.messages)).toContain("第一句");
+  expect(await workerPid(app)).toBe(before);
+
+  // 一轮中途换：这一轮照旧，停下以后的下一轮用新的
+  await send(page, "慢慢说");
+  await expect(pane(page).getByRole("button", { name: "停止" })).toBeVisible();
+  await modelButton(page).click();
+  await modelPop(page).getByRole("button", { name: "Claude Haiku 5.5" }).click();
+  await page.keyboard.press("Escape");
+  await pane(page).getByRole("button", { name: "停止" }).click();
+  await expect(pane(page).getByRole("button", { name: "停止" })).toHaveCount(0);
+  await send(page, "第四句");
+  await expect(pane(page).getByRole("log")).toContainText("收到：第四句");
+  expect(gateway.requests.at(-1)?.body.model).toBe("claude-haiku-5-5");
+  await app.close();
+
+  const again = await launch(env);
+  await expect(modelButton(again.page)).toHaveText("Claude Haiku 5.5高");
+  await again.app.close();
+});
+
+test("填错的密钥：说是哪家拒绝了、指到设置，点「打开设置」改对后能用", async () => {
   const { app, page } = await launch();
-  await fillSettings(page, "bad-key");
-  await saveAndWaitForRestart(app, page);
-  await page.getByRole("textbox", { name: "给 NextEDA 的话" }).fill("你好");
-  await page.keyboard.press("Enter");
+  await fillCustom(page, { key: "bad-key" });
+  await saveCustom(app, page);
+  await send(page, "你好");
   await expect(pane(page).getByRole("log")).toContainText("自定义兼容端点 拒绝了这个密钥（HTTP 401）");
   await shot(page, "settings-bad-key");
   await pane(page).getByRole("button", { name: "打开设置" }).click();
   await expect(dialog(page)).toBeVisible();
-  // 改对密钥后能用
-  await dialog(page).getByLabel("自定义兼容端点密钥").fill(KEY);
-  await saveAndWaitForRestart(app, page);
-  await page.getByRole("textbox", { name: "给 NextEDA 的话" }).fill("好了");
-  await page.keyboard.press("Enter");
+  const custom = row(page, "其他兼容接口");
+  await custom.getByRole("button", { name: "管理" }).click();
+  await custom.getByLabel("自定义兼容端点密钥").fill(KEY);
+  await saveCustom(app, page);
+  await send(page, "好了");
   await expect(pane(page).getByRole("log")).toContainText("收到：好了");
   await app.close();
 });
 
 test("额度不足：说余额不足", async () => {
   const { app, page } = await launch();
-  await fillSettings(page, KEY);
-  await saveAndWaitForRestart(app, page);
+  await fillCustom(page, { key: KEY });
+  await saveCustom(app, page);
   await page.getByRole("textbox", { name: "给 NextEDA 的话" }).fill("欠费了");
   await page.keyboard.press("Enter");
   await expect(pane(page).getByRole("log")).toContainText("余额或额度不足");
@@ -217,14 +277,10 @@ test("上下文窗口：自定义端点填 4k 时几轮就折叠，不填按 32K
   const folded = () =>
     gateway.requests.some((r) => JSON.stringify(r.body.messages).includes("[NextEDA handoff]"));
   const configure = async (page: Page, app: ElectronApplication, window: string) => {
-    await page.getByRole("button", { name: "模型与密钥" }).click();
-    await dialog(page).getByLabel("主要厂商").selectOption("custom");
-    await dialog(page).getByLabel("主要模型名").fill("test-model");
-    await dialog(page).getByLabel("主要上下文窗口").fill(window);
-    await dialog(page).getByLabel("协议").selectOption("anthropic-messages");
-    await dialog(page).getByLabel("网址").fill(gateway.url);
+    const custom = await fillCustom(page);
+    await custom.getByLabel("上下文窗口").fill(window);
     await shot(page, window ? "settings-window" : "settings-window-default");
-    await saveAndWaitForRestart(app, page);
+    await saveCustom(app, page);
   };
 
   const first = await launch({ NEXTEDA_CUSTOM_API_KEY: KEY });
@@ -248,12 +304,8 @@ test("上下文窗口：自定义端点填 4k 时几轮就折叠，不填按 32K
 
 test("上下文窗口没填时从自定义端点的 /models 读：报 4096 的模型几轮就折叠（#238）", async () => {
   const { app, page } = await launch({ NEXTEDA_CUSTOM_API_KEY: KEY });
-  await page.getByRole("button", { name: "模型与密钥" }).click();
-  await dialog(page).getByLabel("主要厂商").selectOption("custom");
-  await dialog(page).getByLabel("主要模型名").fill("listed-4k");
-  await dialog(page).getByLabel("协议").selectOption("anthropic-messages");
-  await dialog(page).getByLabel("网址").fill(gateway.url);
-  await saveAndWaitForRestart(app, page);
+  await fillCustom(page, { model: "listed-4k" });
+  await saveCustom(app, page);
   for (let i = 0; i < 4; i++) await sendLong(page, i);
   expect(gateway.requests.some((r) => JSON.stringify(r.body.messages).includes("[NextEDA handoff]"))).toBe(
     true,
@@ -261,31 +313,28 @@ test("上下文窗口没填时从自定义端点的 /models 读：报 4096 的�
   await app.close();
 });
 
-test("上下文窗口写得不对：框下说怎么写，保存时不带窗口（#238）", async () => {
+test("上下文窗口写得不对：框下说怎么写，不让保存（#238）", async () => {
   const { app, page } = await launch();
-  await page.getByRole("button", { name: "模型与密钥" }).click();
-  const field = dialog(page).getByLabel("主要上下文窗口");
+  const custom = await fillCustom(page, { key: KEY });
+  const field = custom.getByLabel("上下文窗口");
   await field.fill("32kb");
   await expect(field).toHaveAttribute("aria-invalid", "true");
-  await expect(dialog(page).getByRole("alert")).toContainText("32768、32k 或 1m");
+  await expect(custom.getByRole("alert")).toContainText("32768、32k 或 1m");
+  await expect(custom.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
   await shot(page, "settings-window-bad");
   await field.fill("128k");
   await expect(field).toHaveAttribute("aria-invalid", "false");
-  await expect(dialog(page).getByRole("alert")).toHaveCount(0);
-  // 换厂商：上一个模型的窗口清掉
-  await dialog(page).getByLabel("主要厂商").selectOption("qwen");
-  await expect(field).toHaveValue("");
+  await expect(custom.getByRole("alert")).toHaveCount(0);
+  await expect(custom.getByRole("button", { name: "保存", exact: true })).toBeEnabled();
   await app.close();
 });
 
-test("填写不合格：对话框留着并说原因，不关、不重启", async () => {
+test("填写不合格：那一行留着并说原因", async () => {
   const { app, page } = await launch();
-  await page.getByRole("button", { name: "模型与密钥" }).click();
-  await dialog(page).getByLabel("主要厂商").selectOption("custom");
-  await dialog(page).getByLabel("主要模型名").fill("m");
-  await dialog(page).getByLabel("网址").fill("file:///etc/passwd");
-  await dialog(page).getByRole("button", { name: "保存" }).click();
-  await expect(dialog(page).getByRole("alert")).toContainText("http://");
-  await expect(dialog(page)).toBeVisible();
+  const custom = await fillCustom(page, { model: "m" });
+  await custom.getByLabel("接口地址").fill("file:///etc/passwd");
+  await custom.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(custom.getByRole("alert")).toContainText("http://");
+  await expect(custom.getByLabel("接口地址")).toHaveValue("file:///etc/passwd");
   await app.close();
 });

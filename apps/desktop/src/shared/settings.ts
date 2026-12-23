@@ -17,6 +17,32 @@ export const PROVIDER_LABELS: Record<ProviderId, string> = {
   custom: "自定义兼容端点",
 };
 
+/** 模型小窗和设置页里的短名字 */
+export const PROVIDER_SHORT: Record<ProviderId, string> = {
+  anthropic: "Claude",
+  openai: "OpenAI",
+  gemini: "Gemini",
+  deepseek: "DeepSeek",
+  qwen: "通义千问",
+  custom: "其他兼容接口",
+};
+
+export const EFFORT_LABELS: Record<Effort, string> = { low: "低", medium: "中", high: "高" };
+
+/** 小窗里直接能点的模型；别的在搜索框里输型号。各家的完整列表等运行时从厂商接口取 */
+export const BUILTIN_MODELS: Record<ProviderId, string[]> = {
+  anthropic: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
+  openai: [],
+  gemini: [],
+  deepseek: ["deepseek-flash", "deepseek-v4-pro"],
+  qwen: ["qwen4-max"],
+  custom: [],
+};
+
+/** 这家能用了没有：设置里存了密钥或环境变量里有；兼容接口还得有地址 */
+export const isConnected = (view: SettingsView, id: ProviderId) =>
+  (view.keys[id] || view.envKeys[id]) && (id !== "custom" || view.settings.custom !== undefined);
+
 /** 运行时的内置预设从这些环境变量读密钥（`$ANTHROPIC_API_KEY` 等）；custom 是我们自己登记的 */
 export const KEY_ENV: Record<ProviderId, string> = {
   anthropic: "ANTHROPIC_API_KEY",
@@ -109,6 +135,8 @@ export function parseContextWindow(text: string): number | undefined | "invalid"
 
 export type CustomWireApi = "openai-chat-completions" | "anthropic-messages";
 
+export type Theme = "system" | "light" | "dark";
+
 export interface Settings {
   /** 主程用的模型 */
   lead: ModelChoice;
@@ -116,6 +144,8 @@ export interface Settings {
   reviewer?: ModelChoice;
   /** 自定义兼容端点（企业中转、本机网关）：协议和网址 */
   custom?: { wireApi: CustomWireApi; baseUrl: string };
+  /** 不写就是跟随系统 */
+  theme?: Theme;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -145,6 +175,9 @@ export const SETTINGS_SAVE_CHANNEL = "settings:save";
 
 export const MAX_MODEL_CHARS = 200;
 export const MAX_KEY_CHARS = 4096;
+
+/** 主进程发给在跑的 Worker：换模型、强度、窗口或密钥，不重启、不丢对话 */
+export const MODEL_CONTROL = "model";
 
 /** 配置里 `provider/model#effort` 的写法（agent-runtime 的 parseModelSpec 认的格式） */
 export const modelSpec = (c: ModelChoice) => `${c.provider}/${c.model}#${c.effort}`;

@@ -84,7 +84,7 @@ function projectStep(project: ProjectView | null): GuideStep {
   };
 }
 
-function edaStep(input: GuideInput): GuideStep {
+export function edaStep(input: GuideInput): GuideStep {
   const base = { id: "eda" as const, title: "嘉立创EDA 专业版" };
   const { project, host, eda } = input;
   const recheck = act("recheck", "重新检查");
