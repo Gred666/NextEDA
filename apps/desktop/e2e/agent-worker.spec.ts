@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ElectronApplication, _electron as electron, expect, type Page, test } from "@playwright/test";
 import { type Gateway, startGateway } from "./gateway";
+import { freshUserData } from "./user-data";
 
 // Agent Worker 的进程与安全属性。对话界面本身（发送、停止、崩溃恢复）在 chat-ui.spec.ts。
 const API_KEY = "sk-ant-e2e-secret-0123456789";
@@ -20,7 +21,7 @@ test.afterEach(async () => {
 
 async function launch(env: Record<string, string> = {}): Promise<{ app: ElectronApplication; page: Page }> {
   const app = await electron.launch({
-    args: ["."],
+    args: [".", freshUserData()],
     cwd: join(__dirname, ".."),
     env: {
       ...process.env,

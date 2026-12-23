@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ElectronApplication, _electron as electron, expect, type Page, test } from "@playwright/test";
 import { type Gateway, startGateway } from "./gateway";
+import { freshUserData } from "./user-data";
 
 // 设 NEXTEDA_SCREENSHOTS=<目录> 时，关键状态顺手截图（design/设计.md 第 9 节）；亮暗靠模拟页面的 prefers-color-scheme
 const SHOTS = process.env.NEXTEDA_SCREENSHOTS;
@@ -22,7 +23,7 @@ test.afterEach(async () => {
 
 async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
   const app = await electron.launch({
-    args: SHOTS ? [".", "--force-device-scale-factor=1"] : ["."],
+    args: SHOTS ? [".", freshUserData(), "--force-device-scale-factor=1"] : [".", freshUserData()],
     cwd: join(__dirname, ".."),
     env: {
       ...process.env,
