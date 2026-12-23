@@ -13,6 +13,11 @@ const quoted = (v: unknown) => {
   return t ? `「${shorten(t)}」` : "";
 };
 
+/** 网址里的域名；不是网址就不写 */
+function hostname(url: unknown): string | undefined {
+  return typeof url === "string" && URL.canParse(url) ? new URL(url).hostname : undefined;
+}
+
 /** 宿主和运行时工具做的事，用普通话说；`args` 缺失（参数太长没发）时只写动作 */
 const ACTIONS: Record<string, (a: Args) => string> = {
   workspace_status: () => "查看工程状态",
@@ -39,6 +44,8 @@ const ACTIONS: Record<string, (a: Args) => string> = {
   pack_read: (a) => `查资料${text(a.path) ? `：${shorten(text(a.path) as string)}` : ""}`,
   exec_project_command: (a) =>
     `运行命令${text(a.command) ? `：${shorten(text(a.command) as string, 80)}` : ""}`,
+  datasheet_fetch: (a) => `下载手册${hostname(a.url) ? `：${shorten(hostname(a.url) as string)}` : ""}`,
+  datasheet_import: () => "收进一份手册",
   delegate_subagent: () => "请一位子助手帮忙",
 };
 
