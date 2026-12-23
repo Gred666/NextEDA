@@ -1,7 +1,12 @@
-import { OLLAMA_DEFAULT_NUM_CTX } from "./ollama.js";
 import type { ProviderConfig } from "./types.js";
 
 export const LOCAL_GATEWAY_PLACEHOLDER_KEY = "nexteda-local-gateway";
+/**
+ * `num_ctx` sent on Ollama's native route when nothing states a window (#238): big enough for the system
+ * prompt and tools, small enough for most GPUs. Here and not in `ollama.ts`, because the testcases load this
+ * file straight from source, where a value import of another module would not resolve.
+ */
+export const OLLAMA_DEFAULT_NUM_CTX = 32_768;
 /**
  * The smallest window a listing or a refusal is believed for (the desktop settings take the same floor):
  * the system prompt and tool schemas alone are larger, so a smaller figure is a placeholder or a misread,

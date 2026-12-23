@@ -22,8 +22,7 @@ import type {
  * and a streamed reply is NDJSON, one object per line, the last with `done: true` and the counts.
  */
 
-/** Window sent when nothing states one: big enough for the system prompt and tools, small enough for most GPUs. */
-export const OLLAMA_DEFAULT_NUM_CTX = 32_768;
+export { OLLAMA_DEFAULT_NUM_CTX } from "./registry.js";
 /** How long the model stays loaded after a request; Ollama's own default is five minutes. */
 export const OLLAMA_DEFAULT_KEEP_ALIVE = "30m";
 
