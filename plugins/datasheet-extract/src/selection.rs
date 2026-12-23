@@ -335,10 +335,16 @@ fn number(token: &str) -> Option<f64> {
     token.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
+/// PDFs spell ohm and micro with either of two code points.
+fn spelled(s: &str) -> String {
+    s.replace('\u{2126}', "Ω").replace(['\u{00b5}', 'u'], "μ")
+}
+
 /// The value columns of a table row: the run of numbers and dashes right before the unit.
 fn value_columns(line: &str, unit: &str) -> Vec<Option<f64>> {
     let tokens: Vec<&str> = line.split_whitespace().collect();
-    let Some(end) = tokens.iter().rposition(|t| *t == unit) else {
+    let unit = spelled(unit);
+    let Some(end) = tokens.iter().rposition(|t| spelled(t) == unit) else {
         return Vec::new();
     };
     let mut columns: Vec<Option<f64>> = tokens[..end]
@@ -353,32 +359,34 @@ fn value_columns(line: &str, unit: &str) -> Vec<Option<f64>> {
     columns
 }
 
-/// Does the row support calling `value` a `kind`? `Err` says why it does not or cannot tell.
-fn column_kind(line: &str, unit: &str, value: f64, kind: Kind) -> Result<(), (Status, String)> {
+/// What one line of the page says about calling `value` a `kind`; a later variant wins.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+enum Reading {
+    /// The number is not on the line at all.
+    Absent,
+    /// It is there, but the line does not say which column it is.
+    Unclear,
+    Supports,
+    /// It sits in another column.
+    Contradicts,
+}
+
+fn column_kind(line: &str, unit: &str, value: f64, kind: Kind) -> Reading {
     let columns = value_columns(line, unit);
     let numbers: Vec<f64> = columns.iter().flatten().copied().collect();
     if !numbers.contains(&value) {
-        // A number that is nowhere on the line was not read from it.
         let written = line.split_whitespace().any(|t| {
             number(t.trim_end_matches(|c: char| c.is_alphabetic() || c == '°')) == Some(value)
         });
-        let status = if written {
-            Status::Unverified
+        return if written {
+            Reading::Unclear
         } else {
-            Status::Fail
+            Reading::Absent
         };
-        return Err((
-            status,
-            format!("引的这一行认不出 {value} {unit} 在哪个数值列（原文要引带数值的那一行）"),
-        ));
     }
     if kind == Kind::Absmax {
-        return Ok(());
+        return Reading::Supports;
     }
-    let unclear = Err((
-        Status::Unverified,
-        format!("单看这一行分不出 {value} {unit} 是典型值还是极限值"),
-    ));
     let supported = if columns.len() == 3 {
         // Three columns are min / typ / max, with dashes holding the empty ones.
         let slot = match kind {
@@ -393,15 +401,12 @@ fn column_kind(line: &str, unit: &str, value: f64, kind: Kind) -> Result<(), (St
             _ => n >= value,
         })
     } else {
-        return unclear;
+        return Reading::Unclear;
     };
     if supported {
-        Ok(())
+        Reading::Supports
     } else {
-        Err((
-            Status::Fail,
-            format!("{value} {unit} 在这一行里不在 {kind:?} 列（多半把典型值当成了极限值）"),
-        ))
+        Reading::Contradicts
     }
 }
 
@@ -451,17 +456,32 @@ fn check_inputs(record: &Record, pages: &mut dyn Pages, gate: &mut Gate) -> BTre
             );
             continue;
         }
-        // A short quote may sit on several lines: one that contradicts wins over one that supports.
-        let worst = lines
+        // A short quote may sit on several lines, prose included. A row that puts the number in
+        // another column wins over one that supports it, which wins over lines that cannot tell.
+        let reading = lines
             .iter()
-            .filter_map(|l| column_kind(l, &input.unit, input.value, kind).err())
-            .max_by_key(|(status, _)| *status);
-        match worst {
-            None => {
+            .map(|l| column_kind(l, &input.unit, input.value, kind))
+            .fold(Reading::Absent, |a, b| if b > a { b } else { a });
+        let (value, unit) = (input.value, &input.unit);
+        let (status, why) = match reading {
+            Reading::Supports => {
                 proven.insert(name.clone());
+                continue;
             }
-            Some((status, why)) => gate.note(status, format!("{name}（第 {page} 页）：{why}")),
-        }
+            Reading::Contradicts => (
+                Status::Fail,
+                format!("{value} {unit} 在这一行里不在 {kind:?} 列（多半把典型值当成了极限值）"),
+            ),
+            Reading::Unclear => (
+                Status::Unverified,
+                format!("单看这一行分不出 {value} {unit} 是典型值还是极限值"),
+            ),
+            Reading::Absent => (
+                Status::Fail,
+                format!("引的这一行里没有 {value}（原文要引带数值的那一行）"),
+            ),
+        };
+        gate.note(status, format!("{name}（第 {page} 页）：{why}"));
     }
     check_maker(
         record,

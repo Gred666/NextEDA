@@ -33,7 +33,9 @@ fn sheet() -> Sheet {
              Output Voltage 3.267 3.300 3.333 V\n\
              Input Voltage 15 V\n\
              Supply current 0.5 — — A\n\
-             Thermal resistance 90 °C/W",
+             Thermal resistance 90 °C/W\n\
+             Pull up resistor 390 - - \u{2126}\n\
+             Current Limit values are measured at 0.9 A load.",
         ),
         (
             3,
@@ -203,6 +205,21 @@ fn what_cannot_be_told_from_the_line_is_unverified_not_passed() {
     assert_eq!(
         status(&run(r, None, None), "parameters"),
         Status::Unverified
+    );
+}
+
+#[test]
+fn prose_that_repeats_the_quote_and_the_other_ohm_sign_do_not_hide_the_row() {
+    // The fixture page also says "Current Limit" in a sentence, and prints ohm as U+2126.
+    let mut r = record();
+    r["inputs"]["rp_min"] = json!({"value": 390, "unit": "Ω", "source": "datasheet",
+        "kind": "min", "page": 2, "quote": "Pull up resistor"});
+    let report = run(r, Some(library()), Some(supply()));
+    assert_eq!(
+        status(&report, "parameters"),
+        Status::Pass,
+        "{:?}",
+        report.gates[1].reasons
     );
 }
 
