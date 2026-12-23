@@ -160,3 +160,11 @@ function summarizeResult(name: string, raw: string): string {
     return raw.trim() === "" ? "完成，没有输出" : `完成：${firstLine(raw)}`;
   return "完成";
 }
+
+/** 授权没成功的原因是宿主或系统的原话；认得出的先说人话，原话留着好查 */
+export function authorizeReason(raw: string): string {
+  // Windows 的「不能跨磁盘移动」：从改过应用数据目录访问方式的程序里启动时会这样（docs/PITFALLS/desktop.md）
+  if (/os error 17\)|EXDEV|cross-device/i.test(raw))
+    return `这台电脑的应用数据目录写不进授权记录。如果是从别的程序里启动的 NextEDA，改从开始菜单或终端启动再试。原话：${raw}`;
+  return `系统的原话：${raw}`;
+}

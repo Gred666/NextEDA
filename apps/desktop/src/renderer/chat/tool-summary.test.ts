@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentPart } from "./chat-state";
-import { summarizeCall, summarizeTool } from "./tool-summary";
+import { authorizeReason, summarizeCall, summarizeTool } from "./tool-summary";
 
 type Tool = Extract<AgentPart, { type: "tool" }>;
 const tool = (name: string, extra: Partial<Tool> = {}): Tool => ({
@@ -118,4 +118,11 @@ it("运行时的「不允许」换成普通话，不带内部工具名", () => {
     }),
   );
   expect(got.outcome).toBe("已拦截：这个工具现在不能用");
+});
+
+it("授权没成功：认得出的原因说人话并带原话，认不出的只给原话", () => {
+  const raw = "系统无法将文件移到不同的磁盘驱动器。 (os error 17)";
+  expect(authorizeReason(raw)).toContain("应用数据目录写不进授权记录");
+  expect(authorizeReason(raw)).toContain(raw);
+  expect(authorizeReason("boom (os error 5)")).toBe("系统的原话：boom (os error 5)");
 });

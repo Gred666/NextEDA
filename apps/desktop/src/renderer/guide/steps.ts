@@ -95,7 +95,8 @@ function edaStep(input: GuideInput): GuideStep {
     return { ...pending, mark: "fail", text: "项目没有连上，检查不了嘉立创EDA 专业版。", actions: [] };
   }
   if (host.state === "stopped") {
-    return { ...pending, text: "助手已退出，检查不了嘉立创EDA 专业版。", actions: [] };
+    // 上面已经有「助手进程意外退出 · 重新启动」那一块，这里不再说第二遍
+    return { ...pending, text: "助手已退出，检查不了嘉立创EDA 专业版。", actions: [], done: true };
   }
   if (!eda || eda.state === "idle") {
     return { ...base, mark: "progress", text: "正在检查嘉立创EDA 专业版…", actions: [], done: false };

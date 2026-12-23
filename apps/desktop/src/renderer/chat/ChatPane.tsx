@@ -12,6 +12,7 @@ import { cardText, DecisionCard } from "./DecisionCard";
 import { Markdown } from "./Markdown";
 import { Signal } from "./Signal";
 import { Steps } from "./Steps";
+import { authorizeReason } from "./tool-summary";
 import type { useAgentChat } from "./useAgentChat";
 
 export function ChatPane({
@@ -96,7 +97,7 @@ export function ChatPane({
           {state.authorizeError && (
             <p role="alert" className={`${styles.line} ${styles.error}`}>
               <Mark kind="fail" />
-              没有授权成功：{state.authorizeError}
+              没有授权成功。{authorizeReason(state.authorizeError)}
             </p>
           )}
           {guide}

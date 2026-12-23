@@ -224,11 +224,12 @@ for (const [reducedMotion, moves, name] of [
     await expect(pane(page).getByRole("heading", { name: "想做一块什么板子？" })).toBeVisible();
     // 动画只有几百毫秒：记下谁调过，不靠赶时间去看
     await page.evaluate(() => {
-      const w = globalThis as unknown as { __moves: number; Element: typeof Element };
+      type Animate = (this: { tagName: string }, ...args: unknown[]) => unknown;
+      const w = globalThis as unknown as { __moves: number; Element: { prototype: { animate: Animate } } };
       w.__moves = 0;
       const animate = w.Element.prototype.animate;
-      w.Element.prototype.animate = function (...args: Parameters<typeof animate>) {
-        if ((this as Element).tagName === "FORM") w.__moves += 1;
+      w.Element.prototype.animate = function (...args) {
+        if (this.tagName === "FORM") w.__moves += 1;
         return animate.apply(this, args);
       };
     });

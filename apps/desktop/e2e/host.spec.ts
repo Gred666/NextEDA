@@ -934,6 +934,8 @@ test("助手崩了：右边的图留着并标明可能不是最新，重启后�
   process.kill(pid as number);
   await expect(stage(page)).toContainText("可能不是最新");
   await expect(stage(page)).toContainText("写没写进去以工程里的为准");
+  // 对话里只留「重新启动」那一块，指引不重复说助手退出了
+  await expect(guide(page)).toHaveCount(0);
   await expect(stage(page).locator("[data-side][data-shown] svg")).toHaveCount(1);
   await shot(page, "stage-crashed");
   await andWaitForRestart(app, page, () => pane(page).getByRole("button", { name: "重新启动" }).click());
@@ -1261,7 +1263,7 @@ test("授权记录写不进去：说没有授权成功和原因，指引回到�
   const agree = asks(page).first().getByRole("button", { name: /^同意/ });
   await expect(agree.or(pane(page).getByRole("alert"))).toBeVisible();
   if (await agree.isVisible()) await agree.click();
-  await expect(pane(page).getByRole("alert")).toContainText("没有授权成功：");
+  await expect(pane(page).getByRole("alert")).toContainText("没有授权成功。系统的原话：");
   await expect(guide(page).getByRole("button", { name: "授权嘉立创插件" })).toBeEnabled();
   await expect(pane(page)).not.toContainText("还在处理");
   await shot(page, "authorize-failed");

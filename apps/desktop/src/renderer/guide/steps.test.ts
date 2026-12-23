@@ -126,7 +126,8 @@ describe("第一次使用的指引", () => {
       expect(edaStep(eda({ state: "idle" }, { host: { state: "starting" } }))?.text ?? "").not.toContain(
         "没有找到",
       );
-      expect(edaStep(eda({ state: "idle" }, { host: { state: "stopped" } }))?.text).toContain("助手已退出");
+      // 崩溃卡已经说了并给了重启按钮，指引整个不出现
+      expect(eda({ state: "idle" }, { host: { state: "stopped" } })).toEqual([]);
       expect(edaStep(eda({ state: "idle" }, { host: { state: "none" } }))?.text).toContain(
         "没有找到读取工程的程序",
       );
