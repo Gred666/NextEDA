@@ -1,3 +1,4 @@
+use super::search::MAX_MISSES_KEPT;
 use super::*;
 use tempfile::{TempDir, tempdir};
 
@@ -492,4 +493,74 @@ fn the_library_cannot_live_inside_the_project() {
     let inside = f.project.path().join("data");
     assert!(ExperienceStore::new(&inside, f.project.path()).is_err());
     assert!(ExperienceStore::new(Path::new("relative"), f.project.path()).is_err());
+}
+
+#[test]
+fn a_revocation_needs_the_approved_digest_and_a_live_request() {
+    let f = Fixture::new();
+    let store = f.store();
+    let written = record(&store, json!({ "parts": [measured("A1"), measured("B2")] })).unwrap();
+    let ids: Vec<i64> = written["recordIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect();
+    let revoke = |id: i64| Revocation {
+        record_ids: vec![id],
+        preference_ids: vec![],
+        reason: Some("手册改版".into()),
+    };
+    let plan = store.plan_revoke(&revoke(ids[0])).unwrap();
+    // Approved for A1, asked for B2: nothing is revoked.
+    assert!(
+        store
+            .commit_revoke(&revoke(ids[1]), &plan.digest, &|| false)
+            .is_err()
+    );
+    // Cancelled after approval: nothing is revoked.
+    assert!(
+        store
+            .commit_revoke(&revoke(ids[0]), &plan.digest, &|| true)
+            .is_err()
+    );
+    assert_eq!(all(&store)["parts"].as_array().unwrap().len(), 2);
+    store
+        .commit_revoke(&revoke(ids[0]), &plan.digest, &|| false)
+        .unwrap();
+    assert_eq!(all(&store)["parts"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn only_the_latest_misses_are_kept() {
+    let f = Fixture::new();
+    let store = f.store();
+    record(&store, json!({ "parts": [measured("X1")] })).unwrap();
+    let conn = store.open().unwrap();
+    for i in 0..MAX_MISSES_KEPT + 5 {
+        search::log_miss(&conn, &format!("没有 {i}")).unwrap();
+    }
+    let (count, oldest): (i64, String) = conn
+        .query_row(
+            "SELECT count(*), (SELECT query FROM misses ORDER BY id LIMIT 1) FROM misses",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(count, MAX_MISSES_KEPT);
+    assert_eq!(oldest, "没有 5");
+}
+
+#[test]
+fn a_lone_digit_in_a_query_does_not_match_everything() {
+    let f = Fixture::new();
+    let store = f.store();
+    record(&store, json!({ "parts": [measured("TPS54331")] })).unwrap();
+    // "3.3 V" splits into "3", "3", "v": single characters next to a real word are dropped,
+    // otherwise "3" alone would match every part with a 3 anywhere in it.
+    assert_eq!(query(&store, "3 降压")["parts"], json!([]));
+    assert_eq!(
+        query(&store, "TPS54331")["parts"].as_array().unwrap().len(),
+        1
+    );
 }

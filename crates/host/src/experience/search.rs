@@ -5,7 +5,7 @@ use rusqlite::{Connection, params};
 
 use super::{MAX_TEXT_CHARS, now_ms};
 
-const MAX_MISSES_KEPT: i64 = 500;
+pub(super) const MAX_MISSES_KEPT: i64 = 500;
 
 pub(super) fn index(conn: &Connection, kind: &str, id: i64, text: &str) -> Result<()> {
     unindex(conn, kind, id)?;
