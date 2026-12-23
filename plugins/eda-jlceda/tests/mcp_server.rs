@@ -311,9 +311,12 @@ fn mcp_read_apply_render_export_enforce_single_read_magic_and_outcome_unknown() 
     let pdf_b64 = base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.7\n%%EOF\n");
     let bad_png_b64 = base64::engine::general_purpose::STANDARD.encode(b"<html>not a png</html>");
 
-    // Prepare valid export artifacts (design.asc, bom.csv, positions.csv, gerber.zip).
+    // Prepare valid export artifacts (design.asc, board.enet, bom.csv, positions.csv, gerber.zip).
     let pads_b64 =
         base64::engine::general_purpose::STANDARD.encode(b"!PADS-POWERPCB-V9.0!\n*END*\n");
+    let enet_b64 = base64::engine::general_purpose::STANDARD.encode(
+        br#"{"version":"2.0.0","components":{"gge1":{"props":{"Designator":"R1","Supplier Part":"C25804"},"pinInfoMap":{"1":{"net":""},"2":{"net":""}}}}}"#,
+    );
     let utf16_table = |text: &str| -> String {
         let bytes: Vec<u8> = "\u{feff}"
             .encode_utf16()
@@ -352,6 +355,7 @@ fn mcp_read_apply_render_export_enforce_single_read_magic_and_outcome_unknown() 
     std::fs::write(resp_dir.join("bad_png.b64"), &bad_png_b64)?;
     std::fs::write(resp_dir.join("zip_svg.b64"), &multipage_svg_zip_b64)?;
     std::fs::write(resp_dir.join("pads.b64"), &pads_b64)?;
+    std::fs::write(resp_dir.join("enet.b64"), &enet_b64)?;
     std::fs::write(resp_dir.join("bom.b64"), &bom_b64)?;
     std::fs::write(resp_dir.join("pos.b64"), &pos_b64)?;
     std::fs::write(resp_dir.join("gerber.b64"), &gerber_b64)?;
@@ -453,10 +457,11 @@ fn main() {
         }
     } else if action == "export" {
         let pads = read_str(resp_dir, "pads.b64");
+        let enet = read_str(resp_dir, "enet.b64");
         let bom = read_str(resp_dir, "bom.b64");
         let pos = read_str(resp_dir, "pos.b64");
         let gerber = read_str(resp_dir, "gerber.b64");
-        println!("{{\"ok\":true,\"value\":{{\"design\":{{\"parts\":{{\"R1\":{{\"id\":\"c1\",\"supplier_part\":\"C25804\",\"pins\":[{{\"pinNumber\":\"1\"}},{{\"pinNumber\":\"2\"}}]}}}},\"wires\":{{}},\"nets\":{{}},\"placements\":{{\"R1\":{{\"id\":\"p1\",\"x\":100,\"y\":-200,\"layer\":1,\"rotation\":0}}}},\"vias\":{{\"V1\":{{\"x\":100,\"y\":-200,\"hole\":12}}}},\"pcbNets\":{{}}}},\"files\":{{\"design.asc\":\"{}\",\"bom.csv\":\"{}\",\"positions.csv\":\"{}\",\"gerber.zip\":\"{}\"}}}}}}", pads, bom, pos, gerber);
+        println!("{{\"ok\":true,\"value\":{{\"design\":{{\"parts\":{{\"R1\":{{\"id\":\"c1\",\"supplier_part\":\"C25804\",\"pins\":[{{\"pinNumber\":\"1\"}},{{\"pinNumber\":\"2\"}}]}}}},\"wires\":{{}},\"nets\":{{}},\"placements\":{{\"R1\":{{\"id\":\"p1\",\"x\":100,\"y\":-200,\"layer\":1,\"rotation\":0}}}},\"vias\":{{\"V1\":{{\"x\":100,\"y\":-200,\"hole\":12}}}},\"pcbNets\":{{}}}},\"files\":{{\"design.asc\":\"{}\",\"board.enet\":\"{}\",\"bom.csv\":\"{}\",\"positions.csv\":\"{}\",\"gerber.zip\":\"{}\"}}}}}}", pads, enet, bom, pos, gerber);
     } else {
         std::process::exit(1);
     }
@@ -713,6 +718,14 @@ fn main() {
         !out_dir_str.starts_with("//?/"),
         "outputDir must not leak Windows verbatim UNC prefix: {out_dir_str}"
     );
+    let listed = export_ok["result"]["structuredContent"]["files"]
+        .as_array()
+        .context("missing files")?;
+    assert!(listed.contains(&json!("board.enet")), "{export_ok}");
+    for name in listed {
+        let file = Path::new(out_dir_str).join(name.as_str().context("file name")?);
+        assert!(file.is_file(), "{}", file.display());
+    }
 
     client.shutdown()?;
     Ok(())
@@ -1376,7 +1389,13 @@ fn live_mcp_runs_every_tool_on_a_host_style_workcopy() -> Result<()> {
         let folder = exported["outputDir"].as_str().context("outputDir")?;
         assert!(folder.starts_with("nexteda-export-"), "{exported}");
         let export_dir = export_run.join(folder);
-        assert_eq!(std::fs::read_dir(&export_dir)?.count(), 4, "{exported}");
+        assert_eq!(std::fs::read_dir(&export_dir)?.count(), 5, "{exported}");
+        let enet: Value = serde_json::from_slice(&std::fs::read(export_dir.join("board.enet"))?)?;
+        assert_eq!(
+            enet["components"].as_object().map(|c| c.len()),
+            Some(2),
+            "{exported}"
+        );
         assert!(std::fs::read_to_string(export_dir.join("design.asc"))?.contains("R1.2 R2.1"));
         client.shutdown()?;
 
