@@ -44,6 +44,8 @@ describe("沉金只给图形用", () => {
         "sheet/Sheet.module.css .spot:hover fill",
         // 图那一块四页的当前页指示条（design/设计.md 第 12 节）
         "stage/Stage.module.css .indicator::after background",
+        // 物料行整行能点，焦点环画在铺满这一行的热区上
+        "stage/Stage.module.css .bom tbody button:focus-visible::after outline",
       ]
         .map((s) => (s.startsWith(":") ? `tokens.css ${s}` : s))
         .sort(),

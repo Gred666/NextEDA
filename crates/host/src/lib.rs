@@ -11,6 +11,7 @@
 pub mod bundle;
 pub mod confirm;
 pub mod evidence_deps;
+pub mod experience;
 pub mod fingerprint_cache;
 pub mod mcp;
 pub(crate) mod object_fingerprints;

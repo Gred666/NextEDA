@@ -21,15 +21,19 @@ export function hostLabel(host: HostView, hasProject: boolean): string {
 }
 
 export const SOURCE_LABEL: Record<string, string> = {
-  measurement: "实测",
-  tool: "原生工具",
-  datasheet: "手册原页",
-  user: "用户确认",
-  inference: "模型推断",
-  unverified: "未验证",
+  measurement: "用仪器或实物量过",
+  tool: "检查程序跑出来的",
+  datasheet: "对照器件手册原页核的",
+  user: "你确认过",
+  inference: "AI 推断的，没有实际核过",
+  unverified: "还没有人核过",
 };
 
 export const sourceLabel = (source: string) => SOURCE_LABEL[source] ?? source;
+
+export const verdictLabel = (verdict: string) =>
+  ({ pass: "通过", fail: "没通过", insufficient: "资料不够，下不了结论", unverified: "还没核" })[verdict] ??
+  verdict;
 
 export function handoverLabel(status: Pick<BoardStatus, "mode" | "handoverMode">): string {
   if (status.mode === "readonly" || status.handoverMode === "readonly") return "只读，助手不写";

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "snapshotDate": "2026-12-20",
-  "notes": "Curated LCSC/JLCPCB SMT polarity & footprint baseline table for NextEDA mfg-check. Each part's identity and package was checked on its LCSC product page; pin numbers for cathode/anode follow the usual JLCEDA footprint numbering and are not checked part by part. Unknown parts are never guessed; they are reported as unverified.",
+  "notes": "Curated LCSC/JLCPCB SMT polarity & footprint baseline table for NextEDA mfg-check. Each part's identity and package was checked on its LCSC product page; pin numbers for cathode/anode follow the usual JLCEDA footprint numbering unless the entry says pinsChecked (read off that part), because the usual numbering is not universal. Unknown parts are never guessed; they are reported as unverified.",
   "parts": {
     "C81598": {
       "name": "1N4148W switching diode (SOD-123)",
@@ -90,8 +90,9 @@
       "name": "KT-0603R red LED (0603)",
       "polarized": true,
       "polarityRole": "led",
-      "cathodePin": "1",
-      "anodePin": "2",
+      "cathodePin": "2",
+      "anodePin": "1",
+      "pinsChecked": true,
       "lcscZeroOffsetDeg": 0,
       "expectedFootprintPatterns": [
         "0603",
@@ -99,8 +100,8 @@
         "LED_0603",
         "L1.6-W0.8"
       ],
-      "source": "LCSC product page checked 2026-12-20 (part identity and package); cathode = pin 1 follows the usual JLCEDA diode/LED footprint numbering and is not checked against this part's own footprint; JLCEDA's own footprint for this part is LED-SMD_L1.6-W0.8-R-RD (1.6 x 0.8 mm, i.e. 0603), read from a real board in #345",
-      "verifiedDate": "2026-12-20"
+      "source": "LCSC product page checked 2026-12-20 (part identity and package); cathode = pin 2 (K) and anode = pin 1 (A) as read from the JLCEDA library symbol (plugins/eda-jlceda/tests/fixtures/case1-library.json); JLCEDA's own footprint for this part is LED-SMD_L1.6-W0.8-R-RD (1.6 x 0.8 mm, i.e. 0603), read from a real board in #345",
+      "verifiedDate": "2026-12-23"
     },
     "C6186": {
       "name": "AMS1117-3.3 LDO (SOT-223)",
