@@ -311,7 +311,8 @@ export function drawCopper(pack) {
   if (drills.some(h => !(h.d > 0))) throw new CopperUnsupported('a drill hit without a tool size');
   return {
     grid,
-    holes: drills.filter(h => h.role !== 'npth'),
+    // JLCEDA lists every via in two files, Drill_PTH_Through and Drill_PTH_Through_Via: one hole each.
+    holes: [...new Map(drills.filter(h => h.role !== 'npth').map(h => [[h.d, ...h.a, ...h.b].join(), h])).values()],
     layers: sources.map((l, k) => {
       const image = drawLayer(grid, drawn[k]);
       for (const h of drills) if (h.role === 'npth') fillStroke(grid, image, h.a, h.b, h.d / 2, 0);

@@ -17,7 +17,7 @@ function escapeMdCell(str) {
     .replace(/\|/g, '\\|');
 }
 
-const copperLine = c => `${c.padsChecked} pads and ${c.platedHoles} plated hole hits joined on a ${c.cellMm} mm grid; closest different nets ${c.closestGaps[0] ? `${c.closestGaps[0].nets.join(' / ')} at most ${c.closestGaps[0].gapMm} mm` : `more than ${2 * c.minGapMm} mm apart`}`;
+const copperLine = c => `${c.padsChecked} pads and ${c.platedHoles} plated holes joined on a ${c.cellMm} mm grid; closest different nets ${c.closestGaps[0] ? `${c.closestGaps[0].nets.join(' / ')} at most ${c.closestGaps[0].gapMm} mm` : `more than ${2 * c.minGapMm} mm apart`}`;
 
 export function renderMarkdownReport(result) {
   const lines = [

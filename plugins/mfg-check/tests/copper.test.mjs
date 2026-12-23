@@ -99,6 +99,8 @@ test('nets are what the copper and the plated holes join', () => {
   const good = check(pack(top, bottom, [drill([[5, 2], [9, 2]])]), pads);
   assert.deepEqual([good.shorts, good.opens, good.bare, good.padsChecked], [[], [], [], 2]);
 
+  const twice = check(pack(top, bottom, [drill([[5, 2], [9, 2]]), drill([[5, 2], [9, 2]], 'Drill_PTH_Through_Via.DRL')]), pads);
+  assert.deepEqual([good.platedHoles, twice.platedHoles], [2, 2]);
   const lost = check(pack(top, bottom, [drill([[5, 2]])]), pads);
   assert.deepEqual(lost.opens, [{ net: 'A', pieces: [['R1.1'], ['R2.1']] }], 'a missing drill hit leaves the net open');
   const unplated = check(pack(top, bottom, [drill([[5, 2], [9, 2]], 'Drill_NPTH_Through.DRL')]), pads);
