@@ -1292,6 +1292,22 @@ test("挨着的几步收成一行，点开看每一步；助手崩了右边的�
   await folded.click();
   await expect(log(page).getByText("查看工程状态")).toBeVisible();
   await expect(log(page).getByText("查看插件")).toBeVisible();
+  // 外层展开，里层每一步没展开：箭头只有外层朝下
+  const turned = (summary: typeof folded) =>
+    summary
+      .locator("span")
+      .first()
+      .evaluate((el) => {
+        const style = (
+          globalThis as unknown as { getComputedStyle: (e: unknown) => { transform: string } }
+        ).getComputedStyle(el);
+        return style.transform !== "none";
+      });
+  const inner = log(page).locator("summary").filter({ hasText: "查看插件" });
+  await expect.poll(() => turned(folded)).toBe(true);
+  expect(await turned(inner)).toBe(false);
+  await inner.click();
+  await expect.poll(() => turned(inner)).toBe(true);
   await app.close();
 });
 

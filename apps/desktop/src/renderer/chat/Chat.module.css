@@ -504,7 +504,8 @@ p.toolHead {
   transition: transform var(--motion-effects);
 }
 
-.tool[open] .chevron {
+/* 只转自己这一层：外层展开时，里面没展开的步骤箭头还朝右 */
+.tool[open] > summary .chevron {
   transform: rotate(90deg);
 }
 
