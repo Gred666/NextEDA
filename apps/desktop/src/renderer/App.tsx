@@ -29,7 +29,9 @@ export function App() {
   const actions = useProjectActions(chat.state.exportStatus);
   // null 是没开；开着时可以指明展开哪一家
   const [settingsOpen, setSettingsOpen] = useState<{ provider?: ProviderId | undefined } | null>(null);
-  const openSettings = (provider?: ProviderId) => setSettingsOpen({ provider });
+  // 引用要稳：对话里每一条都拿着它，换了就全部重画
+  const openSettings = useCallback((provider?: ProviderId) => setSettingsOpen({ provider }), []);
+  const openModelSettings = useCallback(() => openSettings(), [openSettings]);
   const [settingsView, setSettingsView] = useState<SettingsView | null>(null);
   const [edaDismissed, setEdaDismissed] = useState(() => localStorage.getItem(EDA_DISMISSED_KEY) === "1");
   const loadSettings = useCallback(() => {
@@ -168,7 +170,7 @@ export function App() {
           chat={chat}
           solo={!hasStage}
           keyMissing={keyMissing}
-          onOpenSettings={() => openSettings()}
+          onOpenSettings={openModelSettings}
           controls={
             <ModelControls
               view={settingsView}

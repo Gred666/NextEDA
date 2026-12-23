@@ -245,6 +245,9 @@
   font: inherit;
   color: var(--color-on-surface);
   line-height: var(--text-md-line);
+  /* 高度随内容长高、封顶：交给排版做，不用每按一个键量一次（量一次要重排整段对话） */
+  field-sizing: content;
+  max-height: 160px;
 }
 
 /* 焦点环画在外框上（上面的 .composer:has），输入框自己不画 */

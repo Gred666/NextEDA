@@ -1,4 +1,4 @@
-import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { explainProblem } from "../../shared/problem";
 import { ErrorBoundary } from "../ErrorBoundary";
 import homeStyles from "../home/Home.module.css";
@@ -118,6 +118,8 @@ export function ChatPane({
 function useComposerMove(dock: RefObject<HTMLDivElement | null>, home: boolean) {
   const last = useRef<{ home: boolean; box: DOMRect } | null>(null);
   useLayoutEffect(() => {
+    // 量位置会逼浏览器当场排版：对话中用不着，只在首页上和刚离开首页时量
+    if (!home && !last.current?.home) return;
     const form = dock.current?.querySelector("form");
     if (!form) return;
     const box = form.getBoundingClientRect();
@@ -210,7 +212,8 @@ function Transcript({
   );
 }
 
-function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () => void }) {
+/** 只有变了的那一条重画：对话长了以后，出字时每帧重画几百条会卡 */
+const Entry = memo(function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () => void }) {
   if (item.kind === "user") return <p className={styles.user}>{item.text}</p>;
   if (item.kind === "note") return <p className={styles.note}>{item.text}</p>;
   const last = item.parts.at(-1);
@@ -276,7 +279,7 @@ function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () =>
       )}
     </div>
   );
-}
+});
 
 /** 挨着的工具调用归成一组，别的片段各自一组。问过你的那一步从组里拿出来，和问它的决定并在一起 */
 export function grouped(parts: AgentPart[]): AgentPart[][] {
@@ -369,15 +372,6 @@ function Composer({
   const field = useRef<HTMLTextAreaElement>(null);
   const running = state.activeTurnId !== null;
   const sendable = canSend(state) && text.trim() !== "";
-
-  // 高度随内容长高，到 160 封顶
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 文字变了就要量高度
-  useLayoutEffect(() => {
-    const el = field.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
-  }, [text]);
 
   const submit = () => {
     if (!sendable) return;
