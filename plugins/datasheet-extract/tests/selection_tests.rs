@@ -498,6 +498,8 @@ fn real_rows_are_read_by_the_column_they_stand_in() {
                 (1.1, "typ", ok),
                 (1.1, "min", no),
                 (1.3, "typ", no),
+                (1.3, "absmax", ok),
+                (1.1, "absmax", no),
             ],
         ),
         (
@@ -597,7 +599,7 @@ fn real_rows_are_read_by_the_column_they_stand_in() {
 /// Without a header to stand under, a number is never taken as a limit.
 #[test]
 fn a_number_no_header_accounts_for_is_unverified() {
-    let cases: [(&str, &[&str], f64, &str); 5] = [
+    let cases: [(&str, &[&str], f64, &str); 7] = [
         (
             "no header at all",
             &["Dropout Voltage 1.1@461 1.3@502 V@550"],
@@ -632,6 +634,18 @@ fn a_number_no_header_accounts_for_is_unverified() {
             ],
             125.0,
             "°C",
+        ),
+        (
+            "a unit outside the unit column",
+            &[AMS, "Dropout@63 1.3@502 V@300"],
+            1.3,
+            "V",
+        ),
+        (
+            "a rating table aligned with the table above",
+            &[SHT, "Parameter@184 Rating@422", "Supply@142 3.6@388 V@416"],
+            3.6,
+            "V",
         ),
         (
             "a number left of the value columns",

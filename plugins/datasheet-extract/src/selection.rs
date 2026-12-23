@@ -532,8 +532,7 @@ fn column_kind(lines: &[Line], row: usize, unit: &str, value: f64, kind: Kind) -
     let under_unit = columns
         .iter()
         .any(|&(c, x)| c == Column::Unit && (words[unit_at].x - x).abs() <= reach);
-    let values = columns.iter().filter(|(c, _)| *c != Column::Unit).count();
-    if !under_unit || values < 2 || !reach.is_finite() {
+    if !under_unit {
         return Reading::Unclear;
     }
     let found: Vec<Column> = at
