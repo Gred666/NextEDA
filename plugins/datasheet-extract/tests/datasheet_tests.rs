@@ -468,6 +468,12 @@ fn cross_process_mcp_stdio_round_trip_and_negative_guards() -> Result<()> {
     assert_eq!(scan_resp["result"]["isError"], Value::Bool(false));
     assert_eq!(scan_resp["result"]["structuredContent"]["sha256"], sha);
     assert!(run_scan.join("scan.json").is_file());
+    // Each result says what a conclusion from it rests on (#357): this datasheet, by hash.
+    let depends = json!([format!("datasheet:{sha}")]);
+    assert_eq!(
+        scan_resp["result"]["structuredContent"]["evidence"],
+        json!([{ "reference": "sample.pdf", "dependsOn": depends }])
+    );
 
     // 2. datasheet_crop with bboxPt
     let run_crop = tmp.path().join("mcp-crop");
@@ -498,6 +504,10 @@ fn cross_process_mcp_stdio_round_trip_and_negative_guards() -> Result<()> {
         true
     );
     assert_valid_png(&run_crop.join("crops/p1.png"));
+    assert_eq!(
+        crop_resp["result"]["structuredContent"]["evidence"],
+        json!([{ "reference": "sample.pdf p.1", "dependsOn": depends }])
+    );
 
     // 3. datasheet_read_text
     let text_resp = call_rpc(
@@ -523,6 +533,41 @@ fn cross_process_mcp_stdio_round_trip_and_negative_guards() -> Result<()> {
             .as_str()
             .unwrap()
             .contains("Thermal Information")
+    );
+    assert_eq!(
+        text_resp["result"]["structuredContent"]["evidence"],
+        json!([{ "reference": "sample.pdf p.2", "dependsOn": depends }])
+    );
+
+    // 3b. datasheet_extract names its pages and the same datasheet.
+    let run_extract = tmp.path().join("mcp-extract");
+    fs::create_dir(&run_extract)?;
+    let extract_resp = call_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 50,
+            "method": "tools/call",
+            "params": {
+                "name": "datasheet_extract",
+                "arguments": {
+                    "pdfPath": pdf_path.to_string_lossy(),
+                    "expectedSha256": sha,
+                    "pages": [1, 2]
+                },
+                "_meta": { "io.nexteda/runDir": run_extract.to_string_lossy().replace('\\', "/") }
+            }
+        }),
+    )?;
+    assert_eq!(
+        extract_resp["result"]["isError"],
+        Value::Bool(false),
+        "{extract_resp}"
+    );
+    assert_eq!(
+        extract_resp["result"]["structuredContent"]["evidence"],
+        json!([{ "reference": "sample.pdf p.1,2", "dependsOn": depends }])
     );
 
     // 4. Negative: missing runDir on datasheet_extract

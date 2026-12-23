@@ -141,7 +141,8 @@ impl DatasheetMcpServer {
                 ensure!(!is_cancelled(), "request cancelled by client");
                 let dual = DualPdf::open(loaded)?;
                 let report = dual.scan_with_cancel(&out_dir, is_cancelled)?;
-                Ok(serde_json::to_value(report)?)
+                let evidence = suggested_evidence(&report.sha256, pdf_path, None);
+                with_evidence(serde_json::to_value(report)?, evidence)
             }
             "datasheet_extract" => {
                 reject_unknown_keys(
@@ -168,13 +169,14 @@ impl DatasheetMcpServer {
                 let report = dual.extract_with_cancel(
                     &out_dir,
                     &ExtractOptions {
-                        pages,
+                        pages: pages.clone(),
                         crop_on_disagree,
                         dpi,
                     },
                     is_cancelled,
                 )?;
-                Ok(serde_json::to_value(report)?)
+                let evidence = suggested_evidence(&report.sha256, pdf_path, Some(&pages));
+                with_evidence(serde_json::to_value(report)?, evidence)
             }
             "datasheet_crop" => {
                 reject_unknown_keys(
@@ -203,7 +205,8 @@ impl DatasheetMcpServer {
                 ensure!(!is_cancelled(), "request cancelled by client");
                 let dual = DualPdf::open(loaded)?;
                 let report = dual.crop_with_cancel(&out_dir, page, bbox_pt, dpi, is_cancelled)?;
-                Ok(serde_json::to_value(report)?)
+                let evidence = suggested_evidence(&report.sha256, pdf_path, Some(&[page]));
+                with_evidence(serde_json::to_value(report)?, evidence)
             }
             "datasheet_read_text" => {
                 reject_unknown_keys(&args, &["pdfPath", "expectedSha256", "pages"])?;
@@ -215,7 +218,8 @@ impl DatasheetMcpServer {
                 ensure!(!is_cancelled(), "request cancelled by client");
                 let dual = DualPdf::open(loaded)?;
                 let report = dual.read_text_with_cancel(&pages, is_cancelled)?;
-                Ok(serde_json::to_value(report)?)
+                let evidence = suggested_evidence(&report.sha256, pdf_path, Some(&pages));
+                with_evidence(serde_json::to_value(report)?, evidence)
             }
             other => bail!("unknown datasheet tool {other:?}"),
         }
@@ -305,6 +309,31 @@ pub fn serve_stdio() -> Result<()> {
             .map_err(|e| anyhow!("datasheet MCP stdio server terminated with error: {e}"))?;
         Ok(())
     })
+}
+
+/// What a conclusion drawn from this datasheet rests on (#357 step 4): the file itself, by hash,
+/// so the evidence expires when the datasheet is replaced and stays valid when the board changes.
+/// A datasheet gives facts, not verdicts, so there is no `subject` or `verdict` to suggest.
+fn suggested_evidence(sha256: &str, pdf_path: &str, pages: Option<&[usize]>) -> Value {
+    let name = Path::new(pdf_path)
+        .file_name()
+        .map_or_else(|| pdf_path.to_owned(), |n| n.to_string_lossy().into_owned());
+    let reference = match pages {
+        Some(pages) => {
+            let pages: Vec<String> = pages.iter().map(usize::to_string).collect();
+            format!("{name} p.{}", pages.join(","))
+        }
+        None => name,
+    };
+    json!([{ "reference": reference, "dependsOn": [format!("datasheet:{}", sha256.to_ascii_lowercase())] }])
+}
+
+fn with_evidence(mut value: Value, evidence: Value) -> Result<Value> {
+    value
+        .as_object_mut()
+        .context("datasheet report is not an object")?
+        .insert("evidence".into(), evidence);
+    Ok(value)
 }
 
 fn tool_def(name: &'static str, description: &'static str, schema: JsonObject) -> Tool {
