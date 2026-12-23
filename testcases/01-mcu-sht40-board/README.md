@@ -77,7 +77,7 @@ node testcases/run.mjs 1 --offline
 NEXTEDA_CASE1_EXPORT=testcases/01-mcu-sht40-board/fixtures/export node testcases/run.mjs 1 --offline
 ```
 
-预期：通过 10、失败 3、未验证 6（没给手册 PDF 时），退出码 1。失败的是 `c1-mfg`、`c1-usb-impedance`，以及因 REQ-05 不过而失败的 `c1-trace`。默认不用这份导出，CI 才不会因为这几项已知没过的一直红着。
+预期：通过 10、失败 3、未验证 6（没给手册 PDF 时），退出码 1。失败的是 `c1-mfg`、`c1-usb-impedance`，以及因 REQ-05 不过而失败的 `c1-trace`。默认不用这份导出，CI 才不会因为这几项已知没过的一直红着。`case.test.mjs` 每次 CI 都用它整跑一遍（约 3 秒），核对没过的恰好是这三项、`SI-001` 21 条、`SI-002` 2 条、4 个器件没核实方向、散热铜不少于 100 mm²。多一条少一条都算失败：修好一项，就同时改这个测试和本页的表。
 
 ### 真实导出的板（2026-12-23）
 
