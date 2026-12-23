@@ -2,6 +2,7 @@
 // (crates/host/src/plugin_launch.rs).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -196,6 +197,17 @@ test('the tools write only into runDir and leave project untouched', options, as
     assert.notEqual(chk.isError, true, JSON.stringify(chk));
     assert.equal(chk.structuredContent.status, 'pass');
     assert.equal(chk.structuredContent.pathsRelativeToRunDir, true);
+    // A clean cross-check is suggested as evidence with no dependsOn: judged by whole files (#357).
+    // A clean cross-check is suggested with no dependsOn (whole files), naming the exports it read
+    // by path and hash so that binding them makes a new export expire it (#357).
+    const read = ['gerber.zip', 'bom.csv', 'cpl.csv'].map(n => path.join(box.project, n));
+    const hash = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex').slice(0, 12);
+    assert.deepEqual(chk.structuredContent.evidence, [
+      {
+        reference: `mfg_cross_check (${read.map(f => `${path.basename(f)}:${hash(f)}`).join(', ')})`,
+        files: read,
+      },
+    ]);
     for (const f of ['diff.json', 'report.md', 'report.html']) {
       assert.ok(chk.structuredContent.files.includes(f));
       assert.ok(fs.statSync(path.join(run2, f)).isFile());

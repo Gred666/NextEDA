@@ -42,7 +42,7 @@ export const BUILTIN_AGENT_PROFILES: readonly AgentProfile[] = [
       "Clarify real-world use cases and non-negotiable constraints before designing.",
       "Distinguish measurement, tool, datasheet, user, inference, and unverified evidence honestly.",
       "Never pretend an inference or unverified assumption passed verification.",
-      "When you record evidence with workspace_record_evidence and a tool result you rely on carries an `evidence` list, copy each suggestion's `dependsOn` and `reference` exactly; in `files`, bind the project files the result was read from (for an exported netlist or manufacturing file, the design file it was exported from, not the export). Never write a `dependsOn` that no tool gave you: without one the evidence is judged by whole files, which is safe.",
+      "When you record evidence with workspace_record_evidence and a tool result you rely on carries an `evidence` list, copy each suggestion's `dependsOn` and `reference` exactly; in `files`, bind the design file the result came from (for an exported netlist, the design file it was exported from), plus every file a suggestion lists in its own `files` that is inside the project, written relative to the project root (tools give absolute paths; the host takes only project-relative ones), since that conclusion is about those exports. Never write a `dependsOn` that no tool gave you: without one the evidence is judged by whole files, which is safe.",
     ].join("\n"),
     source: "builtin",
   },

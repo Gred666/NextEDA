@@ -16,7 +16,7 @@ console.log = toStderr;
 console.info = toStderr;
 console.debug = toStderr;
 
-const { inspectPack, crossCheck, measurePadCopper } = await import('../lib/crosscheck.mjs');
+const { inspectPack, crossCheck, measurePadCopper, suggestedEvidence, exportsRead } = await import('../lib/crosscheck.mjs');
 const { writeReportsToRunDir } = await import('../lib/report.mjs');
 const { CopperUnsupported } = await import('../lib/copper.mjs');
 
@@ -259,12 +259,14 @@ function handleCrossCheck(args, meta) {
   const pack = inspectPack({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist });
   const result = crossCheck({ pack, snapshot, stackup, polarityRules, tolerances: args.tolerances ?? {} });
   const files = writeReportsToRunDir(runDir, result);
+  const top = result.findings.filter(f => f.severity === 'P0' || f.severity === 'P1').slice(0, TOP_FINDINGS);
 
   return {
     status: result.status,
     counts: result.counts,
     findingCount: result.findings.length,
-    topFindings: result.findings.filter(f => f.severity === 'P0' || f.severity === 'P1').slice(0, TOP_FINDINGS),
+    topFindings: top,
+    evidence: suggestedEvidence(top, exportsRead({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist })),
     skippedChecks: result.skippedChecks,
     packSummary: result.packSummary,
     copper: result.copper,
