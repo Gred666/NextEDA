@@ -271,6 +271,8 @@ fn main() {
         }
         // A 100 x 50 mil board with one pour that has no copper.
         ["invoke", ..] if action == "geometry" => ok(r#"{"design":{"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}},"geometry":{"copper":[{"id":1,"plane":false},{"id":2,"plane":false}],"components":{},"footprints":{},"pads":[],"tracks":[{"kind":"line","id":"e1","net":null,"layer":11,"width":10,"path":["R",0,50,100,50,0,0]}],"fills":[],"pours":[{"id":"p","net":"GND","layer":2,"name":"G","paths":[["R",0,50,100,50,0,0]]}],"poured":[],"regions":[],"vias":[]}}"#),
+        // A clean two-layer board: no ERC or DRC findings, a 1.6 mm stackup.
+        ["invoke", ..] if action == "check" => ok(r#"{"erc":[],"stack":{"unit":"mil","totalThickness":62.99,"layers":[{"name":"TOP","thickness":1.38},{"name":"Core","thickness":60.23},{"name":"BOTTOM","thickness":1.38}]},"drc":{"violations":[],"totalCount":0,"state":"passed"}}"#),
         // Reads back the empty board unchanged, so an edit of it verifies.
         ["invoke", ..] if action == "read" || action == "edit" => ok(r#"{"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}}"#),
         _ => {

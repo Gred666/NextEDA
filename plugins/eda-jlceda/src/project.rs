@@ -183,6 +183,36 @@ fn in_host_workcopy(path: &Path) -> bool {
 }
 
 pub(crate) fn validate_workcopy_manifest(workcopy_manifest: &Path) -> Result<PathBuf> {
+    validate_isolated_manifest(workcopy_manifest, |manifest| {
+        ensure!(
+            in_host_workcopy(manifest),
+            "{} is not inside a host workcopy (<project>/.nexteda/workcopy/<runId>/); \
+             ask the NextEDA host for a workcopy instead of opening the project itself",
+            manifest.display()
+        );
+        Ok(())
+    })
+}
+
+/// A copy the host made for an `objectFingerprints` call in this call's own run directory
+/// (`<runDir>/copy/...`): private to the call, so opening it touches nothing of the project.
+pub(crate) fn validate_run_copy_manifest(manifest: &Path, run_dir: &Path) -> Result<PathBuf> {
+    let copies = run_dir.canonicalize()?.join("copy");
+    validate_isolated_manifest(manifest, |manifest| {
+        ensure!(
+            manifest.starts_with(&copies),
+            "{} is not inside this call's copy ({}); the host copies the board there",
+            manifest.display(),
+            copies.display()
+        );
+        Ok(())
+    })
+}
+
+fn validate_isolated_manifest(
+    workcopy_manifest: &Path,
+    located: impl FnOnce(&Path) -> Result<()>,
+) -> Result<PathBuf> {
     ensure!(
         workcopy_manifest.is_absolute(),
         "workcopy manifest path must be absolute: {}",
@@ -211,12 +241,7 @@ pub(crate) fn validate_workcopy_manifest(workcopy_manifest: &Path) -> Result<Pat
         "expected a host-isolated .eprj3 manifest: {}",
         manifest.display()
     );
-    ensure!(
-        in_host_workcopy(&manifest),
-        "{} is not inside a host workcopy (<project>/.nexteda/workcopy/<runId>/); \
-         ask the NextEDA host for a workcopy instead of opening the project itself",
-        manifest.display()
-    );
+    located(&manifest)?;
     let dir = manifest.parent().context("missing workcopy directory")?;
     let hashes = inventory(dir)?;
     let eprj3_count = hashes
@@ -594,6 +619,18 @@ impl Adapter {
         self.close_orphans()?;
         // `track` calls `refreshed` -> `ensure_closed` before opening any editor session.
         self.track(manifest, board, page, None)
+    }
+
+    /// Open the copy the host put in this call's run directory, for object fingerprints.
+    pub(crate) fn open_run_copy(
+        &mut self,
+        manifest: &Path,
+        run_dir: &Path,
+        board: Option<&str>,
+    ) -> Result<Project> {
+        let manifest = validate_run_copy_manifest(manifest, run_dir)?;
+        self.close_orphans()?;
+        self.track(manifest, board, None, None)
     }
 
     /// Fork a closed folder project or checkpoint, retaining the original as a baseline.

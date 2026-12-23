@@ -241,7 +241,7 @@ describe("chatReducer", () => {
       expect(s.activeTurnId).toBeNull();
     });
 
-    it("右边的图：随卡到达，答完还在并记下结果；换进程清掉", () => {
+    it("右边的图：随卡到达，答完还在并记下结果；换进程清掉，崩溃时留着并标明", () => {
       const image = { name: "a.svg", mime: "image/svg+xml" as const, data: "AAAA" };
       const diff = { applies: 1, unchanged: false, sections: [], before: image, after: image, notes: [] };
       const sent = run([ready, { type: "send", turnId: "t1", text: "a" }]);
@@ -260,8 +260,16 @@ describe("chatReducer", () => {
       expect(run([{ ...closed, messages: [...closed.messages] }], approved).figure?.state).toBe("approved");
       expect(run([{ ...closed, messages: [...closed.messages] }], shown).figure?.state).toBe("expired");
       expect(run([{ type: "decide", id: "d1", approved: false }], shown).figure?.state).toBe("declined");
-      for (const state of [{ phase: "starting" as const }, { phase: "crashed" as const, reason: "x" }])
-        expect(run([{ type: "worker", state }], approved).figure).toBeNull();
+      expect(run([{ type: "worker", state: { phase: "starting" } }], approved).figure).toBeNull();
+      const crash = { type: "worker", state: { phase: "crashed", reason: "x" } } as const;
+      // 崩溃：图留着标旧；重启的进程起来时仍留着
+      const crashed = run([crash], approved);
+      expect(crashed.figure).toEqual({ ...approved.figure, outdated: true });
+      expect(run([{ type: "worker", state: { phase: "starting" } }], crashed).figure?.outdated).toBe(true);
+      // 还在问的那一张：改动写没写进去要看工程
+      expect(run([crash], shown).figure).toMatchObject({ state: "expired", interrupted: true });
+      // 换项目清掉
+      expect(run([{ type: "forget-stage" }], crashed)).toMatchObject({ figure: null, board: null });
     });
 
     it("回答后变成同意或拒绝；之后的失效通知不覆盖用户的回答", () => {
@@ -318,11 +326,26 @@ describe("chatReducer", () => {
       s = run([{ type: "server", messages: [{ type: "board", snapshot: snap, error: "boom" }] }], s);
       expect(s.board).toEqual({ snapshot: snap, error: "boom" });
     });
-    it("Worker 重启或崩溃就清掉，免得看着是旧的", () => {
+    it("换进程清掉；崩溃时留着标旧，新数据来了换掉，空的不顶掉它", () => {
       const s = run([{ type: "server", messages: [{ type: "board", snapshot: snap }] }]);
       expect(run([{ type: "worker", state: { phase: "starting" } }], s).board).toBeNull();
-      expect(run([{ type: "worker", state: { phase: "crashed", reason: "x" } }], s).board).toBeNull();
       expect(run([ready], s).board).not.toBeNull();
+      const crashed = run([{ type: "worker", state: { phase: "crashed", reason: "x" } }], s);
+      expect(crashed.board).toMatchObject({ snapshot: snap, stale: true });
+      const starting = run([{ type: "worker", state: { phase: "starting" } }, ready], crashed);
+      expect(starting.board?.stale).toBe(true);
+      const empty = run([{ type: "server", messages: [{ type: "board", snapshot: null }] }], starting);
+      expect(empty.board?.stale).toBe(true);
+      const fresh = run([{ type: "server", messages: [{ type: "board", snapshot: snap }] }], starting);
+      expect(fresh.board).toEqual({ snapshot: snap });
+    });
+
+    it("授权没成功的原因记下来；再点一次授权清掉", () => {
+      const failed = run([
+        { type: "server", messages: [{ type: "plugin/authorize-failed", message: "os error 17" }] },
+      ]);
+      expect(failed.authorizeError).toBe("os error 17");
+      expect(run([{ type: "authorize" }], failed).authorizeError).toBeNull();
     });
   });
 
@@ -411,5 +434,51 @@ describe("右边的图跟着卡在问的那一张", () => {
       id: "d2",
       state: "declined",
     });
+  });
+
+  it("同一个 callId 的拦下并到原来那一步", () => {
+    const event = (blocked?: string) => ({
+      type: "turn/event" as const,
+      turnId: "t1",
+      event: { kind: "tool" as const, callId: 0, name: "w", input: "{}", ...(blocked ? { blocked } : {}) },
+    });
+    const s = run([
+      ready,
+      { type: "send", turnId: "t1", text: "a" },
+      { type: "server", messages: [event(), event("不许")] },
+    ]);
+    const agent = s.items[1];
+    expect(agent?.kind === "agent" && agent.parts).toMatchObject([{ type: "tool", blocked: "不许" }]);
+  });
+
+  it("进程崩溃后检查结果和料号留着并标旧，重启后仍在；换项目清掉；新一份顶掉旧的", () => {
+    const facts = {
+      type: "facts" as const,
+      checks: [],
+      parts: { R1: { supplierPart: "C1" } },
+      selections: {},
+    };
+    const crashed = run([
+      ready,
+      { type: "server", messages: [facts] },
+      { type: "worker", state: { phase: "crashed", reason: "退出" } },
+      { type: "worker", state: { phase: "starting" } },
+    ]);
+    expect(crashed.facts).toMatchObject({ parts: facts.parts, stale: true });
+    expect(chatReducer(crashed, { type: "forget-stage" }).facts).toBeNull();
+    const fresh = chatReducer(crashed, { type: "server", messages: [facts] });
+    expect(fresh.facts?.stale).toBeUndefined();
+  });
+
+  it("经验库的查询结果按料号记；换项目清掉", () => {
+    const answer = { records: [] };
+    const known = run([ready, { type: "server", messages: [{ type: "experience", key: "C1", answer }] }]);
+    expect(known.experience).toEqual({ C1: answer });
+    const ended = chatReducer(known, {
+      type: "server",
+      messages: [{ type: "turn/end", turnId: "t", outcome: "done" }],
+    });
+    expect(ended.experience).toEqual({});
+    expect(chatReducer(known, { type: "forget-stage" }).experience).toEqual({});
   });
 });

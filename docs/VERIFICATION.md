@@ -41,6 +41,7 @@ node --test "packs-trial/pack-jlceda-behaviors/tests/*.test.mjs"
 cargo run --locked -q -p nexteda-host -- plugins packs-trial   # 试用包清单与哈希；不在 plugins/，默认不加载
 # 纯 Rust 双引擎手册参数抽取进程插件（pdfplumber + hayro，零外部 DLL，含跨进程 MCP stdio 与冲突/扫描/坏字形切图测试）：
 cargo test --locked -p nexteda-datasheet
+# 器件选型检查（#372，docs/器件选型.md）在上一条里：tests/selection_tests.rs 覆盖四类选型错误与正确记录不误报
 ```
 
 ### 验收测试用例运行器（#255，`ci-core` 的 `testcases` 任务）

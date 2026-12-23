@@ -141,11 +141,24 @@ body {
 
 /*
  * 滚动条：细的、无箭头，滑块用可点边界的 outline 色，轨道透明，亮暗跟着 light-dark() 走。
- * scrollbar-color 会继承、scrollbar-width 不会，所以给所有元素设一次，全局只有这一处。
+ * 只给 Electron 用，走 `::-webkit-scrollbar`：标准的 `scrollbar-width: thin` 在 Windows 上仍带两头的小箭头，
+ * 而且一设就盖掉这组伪元素。全局只有这一处。
  */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: var(--color-outline) transparent;
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 4px;
+  background: var(--color-outline);
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-button,
+::-webkit-scrollbar-corner {
+  display: none;
 }
 
 /* 键盘焦点：全局一个样子，沉金描边，鼠标点击不出框 */

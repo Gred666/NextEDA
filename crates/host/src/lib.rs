@@ -12,7 +12,9 @@ pub mod bundle;
 pub mod confirm;
 pub mod evidence_deps;
 pub mod experience;
+pub mod fingerprint_cache;
 pub mod mcp;
+pub(crate) mod object_fingerprints;
 pub mod plugin_launch;
 pub mod plugin_process;
 pub(crate) mod plugin_proxy;
@@ -589,6 +591,7 @@ mod tests {
                 publisher: "official".into(),
                 status: "unsigned-local".into(),
             },
+            object_fingerprints: None,
         };
         fs::write(
             d.join("nexteda-plugin.json"),
@@ -747,6 +750,7 @@ mod tests {
                     publisher: "official".into(),
                     status: "unsigned-local".into(),
                 },
+                object_fingerprints: None,
             };
             fs::write(
                 d.join("nexteda-plugin.json"),
@@ -901,6 +905,7 @@ mod tests {
                 publisher: "official".into(),
                 status: "unsigned-local".into(),
             },
+            object_fingerprints: None,
         };
         fs::write(
             pack_dir.join("nexteda-plugin.json"),
@@ -1299,6 +1304,7 @@ mod tests {
                     publisher: "official".into(),
                     status: "unsigned-local".into(),
                 },
+                object_fingerprints: None,
             };
             fs::write(
                 d.join("nexteda-plugin.json"),

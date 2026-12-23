@@ -46,6 +46,13 @@
   flex: none;
 }
 
+/* 从首页进到对话：第一句话从下面浮上来 */
+@media (prefers-reduced-motion: no-preference) {
+  .thread .log {
+    animation: rise var(--motion-spatial) both;
+  }
+}
+
 .log {
   display: flex;
   flex-direction: column;
@@ -175,26 +182,9 @@
   animation: appear var(--motion-effects) 200ms forwards;
 }
 
-.spin {
-  display: inline-flex;
-  animation: spin 1s linear infinite;
-}
-
 @keyframes appear {
   to {
     opacity: 1;
-  }
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .spin {
-    animation: none;
   }
 }
 
@@ -209,10 +199,26 @@
   box-shadow: var(--lift);
 }
 
-.composer:has(.field:focus-visible) {
-  box-shadow:
-    0 0 0 1.5px var(--color-accent),
-    0 12px 32px -12px light-dark(rgb(40 30 10 / 20%), rgb(0 0 0 / 60%));
+/* 焦点只在下边亮一条（M3 输入框的 active indicator），不整圈描；两头让开圆角 */
+.composer {
+  position: relative;
+}
+
+.composer:has(.field:focus-visible)::after {
+  content: "";
+  position: absolute;
+  inset: auto 14px 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--color-accent);
+}
+
+/* 系统要求高对比时描一整圈：阴影在强制配色下根本不画 */
+@media (forced-colors: active), (prefers-contrast: more) {
+  .composer:has(.field:focus-visible) {
+    outline: 2px solid Highlight;
+    outline-offset: 0;
+  }
 }
 
 .composerRow {
@@ -364,6 +370,24 @@
   overflow-wrap: anywhere;
 }
 
+/* 经验库的条目：正文自带编号，不再加圆点 */
+.entries {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  overflow-wrap: anywhere;
+}
+
+.subLine {
+  display: block;
+  color: var(--color-on-surface-variant);
+}
+
 .decisionSource {
   margin: 0;
   font-size: var(--text-sm);
@@ -461,8 +485,26 @@
 .toolHead {
   cursor: pointer;
   list-style: none;
-  flex-wrap: wrap;
+  align-items: flex-start;
   user-select: text;
+}
+
+.toolText {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.toolText svg {
+  margin-inline-end: 6px;
+  vertical-align: middle;
+}
+
+.toolBad {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: 8px;
 }
 
 .toolHead::-webkit-details-marker {
@@ -484,7 +526,62 @@ p.toolHead {
   transform: rotate(90deg);
 }
 
+.steps,
+.stepList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+
+/* 点开后的步骤缩进一级，左边一条线标出它们属于上面那一行 */
+.stepList {
+  margin: 8px 0 0 7px;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--color-outline-variant);
+}
+
+/* 进行中：一个信号沿标志那对走线跑过去 */
+.signal {
+  display: inline-block;
+  width: 36px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.trace {
+  stroke: var(--color-outline-variant);
+}
+
+.run {
+  stroke: var(--color-accent);
+  stroke-dasharray: 9 60;
+  animation: run 1400ms linear infinite;
+}
+
+@keyframes run {
+  from {
+    stroke-dashoffset: 9;
+  }
+  to {
+    stroke-dashoffset: -44;
+  }
+}
+
+/* 减少动态效果：信号停在走线上，只说明在进行 */
+@media (prefers-reduced-motion: reduce) {
+  .run {
+    animation: none;
+  }
+}
+
 .toolAction {
+  margin-inline-end: 6px;
   color: var(--color-on-surface);
 }
 
