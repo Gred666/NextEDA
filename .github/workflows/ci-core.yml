@@ -37,6 +37,8 @@ jobs:
         run: node --test "plugins/pack-mcu-hardware-skills/tests/*.test.mjs"
       - name: Verify schematic review pack against upstream and the engine
         run: node --test "plugins/pack-schematic-review/tests/*.test.mjs"
+      - name: Verify JLCEDA behaviors pack evidence
+        run: node --test "plugins/pack-jlceda-behaviors/tests/*.test.mjs"
 
   review-schematic:
     name: review-schematic (${{ matrix.os }}, node ${{ matrix.node }})

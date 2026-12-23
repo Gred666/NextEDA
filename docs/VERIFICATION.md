@@ -37,6 +37,7 @@ cargo test --locked -p nexteda-eda-jlceda --lib schematic
 cargo test --locked -p nexteda-eda-jlceda --test mcp_server draw
 node --test "plugins/pack-mcu-hardware-skills/tests/*.test.mjs"
 node --test "plugins/pack-schematic-review/tests/*.test.mjs"
+node --test "plugins/pack-jlceda-behaviors/tests/*.test.mjs"
 # 纯 Rust 双引擎手册参数抽取进程插件（pdfplumber + hayro，零外部 DLL，含跨进程 MCP stdio 与冲突/扫描/坏字形切图测试）：
 cargo test --locked -p nexteda-datasheet
 ```
