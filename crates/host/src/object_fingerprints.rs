@@ -70,7 +70,9 @@ impl ObjectFingerprinter for PluginFingerprinter {
             let copy_root = run.join("copy");
             copy_for_plugin(root, file, &copy_root)?;
             let request = ObjectFingerprintRequest {
-                project_root: copy_root.to_string_lossy().into_owned(),
+                // The same spelling as the run directory in `_meta`: no Windows `\\?\` prefix,
+                // which Node's permission grants and many tools do not take.
+                project_root: crate::workspace::display_path(&copy_root),
                 files: vec![file.to_owned()],
                 objects: objects.to_vec(),
             };
