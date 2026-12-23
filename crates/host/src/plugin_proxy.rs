@@ -255,6 +255,46 @@ impl ProcessPlugins {
         )
     }
 
+    /// Call a plugin's own (not namespaced) read-only tool for the host itself, as for
+    /// `objectFingerprints`: the same pin check and run directory as a client's call, and the tool
+    /// must be marked `readOnlyHint: true` in what the plugin reported.
+    pub(crate) async fn call_read_only(
+        &self,
+        id: &str,
+        tool: &str,
+        arguments: JsonObject,
+        pin_path: &Path,
+        runs_root: &Path,
+    ) -> Result<CallToolResult> {
+        let plugin = self
+            .lock()
+            .get(id)
+            .map(|h| h.plugin.clone())
+            .with_context(|| format!("plugin {id} is not hosted"))?;
+        let running = self.ensure_running(id).await?;
+        let read_only = running.tools.iter().any(|t| {
+            t.name == tool
+                && t.annotations
+                    .as_ref()
+                    .and_then(|a| a.read_only_hint)
+                    .unwrap_or(false)
+        });
+        ensure!(
+            read_only,
+            "plugin {id} tool {tool:?} is missing or not marked readOnlyHint: true"
+        );
+        self.forward(
+            id,
+            &plugin,
+            tool,
+            Some(arguments),
+            pin_path,
+            runs_root,
+            std::future::pending(),
+        )
+        .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn forward(
         &self,
