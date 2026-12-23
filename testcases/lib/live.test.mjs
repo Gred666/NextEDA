@@ -17,8 +17,9 @@ import { jsonAnswer, scriptedReplies, toolCall } from './live.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url)).replace(/[\\/]$/, '');
 
-async function run(t, transportFor) {
+async function run(t, transportFor, seen = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nexteda-live-'));
+  seen.outDir = path.join(tmp, 'out');
   const cleanup = [];
   const made = createContext({
     caseId: 'c', mode: 'live', caseDir: path.join(repoRoot, 'testcases', '05-fault-injection-audit'), repoRoot,
@@ -55,7 +56,13 @@ const blocked = liveBlocker({ repoRoot, env: () => 'x' }, 'deepseek');
 const scriptedTest = (name, fn) => test(name, { skip: blocked ?? false }, fn);
 
 scriptedTest('a complete and correct audit passes every check', async t => {
-  assert.deepEqual(failed(await run(t, answering(() => {}))), []);
+  const seen = {};
+  const checks = await run(t, answering(() => {}), seen);
+  assert.deepEqual(failed(checks), []);
+  // The session evidence says which pack catalog the lead got and which pack files it read (#254).
+  const record = JSON.parse(fs.readFileSync(path.join(seen.outDir, checks['c5-live-cc'].evidence[0]), 'utf8'));
+  assert.match(record.packCatalog, /nexteda\.pack-mcu-hardware-skills/);
+  assert.deepEqual(record.packsRead, []);
 });
 
 scriptedTest('a missed fault, a wrong fix and a healthy part called faulty are each caught', async t => {
