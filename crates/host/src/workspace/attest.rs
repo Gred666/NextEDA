@@ -38,7 +38,8 @@ pub(super) fn unconfirmed(source: EvidenceSource) -> Result<()> {
     Ok(())
 }
 
-/// The conclusions of one call, each validated; one bad entry refuses the whole batch.
+/// The conclusions of one call. Each is validated when drafted, and all are drafted before any is
+/// written, so one bad entry refuses the whole batch.
 pub(crate) fn split(mut input: EvidenceInput) -> Result<Vec<EvidenceInput>> {
     let also = std::mem::take(&mut input.also);
     ensure!(
@@ -61,9 +62,6 @@ pub(crate) fn split(mut input: EvidenceInput) -> Result<Vec<EvidenceInput>> {
             reading: more.reading,
             also: Vec::new(),
         });
-    }
-    for item in &all {
-        validate_evidence_input(item)?;
     }
     Ok(all)
 }
