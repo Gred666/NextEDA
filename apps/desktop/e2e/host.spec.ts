@@ -724,15 +724,22 @@ test("图纸画布：对准器件区、位号和器件互相指、滚轮拖动�
       return g.getComputedStyle(el.parentElement, "::before").opacity;
     });
   await expect.poll(dots).toBe("0");
-  // 图框和标题栏不画；缩放按钮不压在器件上
+  // 图框和标题栏不画
   await expect(shown(sheet, '[c_partid="sheet"]')).toBeHidden();
+  // 矮窗口里高度是瓶颈：器件仍不钻到缩放按钮和改前改后下面
+  await page.setViewportSize({ width: 1440, height: 560 });
+  await settled(sheet);
   const zoomBar = await sheet.getByRole("button", { name: "看整张图" }).boundingBox();
+  const toggle = await sheet.getByRole("button", { name: "改后" }).boundingBox();
   const spots = await shown(sheet, "[data-ref]").evaluateAll((els) =>
-    els.map(
-      (el) => el.getBoundingClientRect().toJSON() as { x: number; y: number; width: number; height: number },
-    ),
+    els.map((el) => el.getBoundingClientRect().toJSON() as { y: number; height: number }),
   );
-  for (const spot of spots) expect(spot.y + spot.height).toBeLessThanOrEqual(zoomBar?.y ?? 0);
+  for (const spot of spots) {
+    expect(spot.y + spot.height).toBeLessThanOrEqual((zoomBar?.y ?? 0) + 1);
+    expect(spot.y).toBeGreaterThanOrEqual((toggle?.y ?? 0) + (toggle?.height ?? 0) - 1);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await settled(sheet);
   await shot(page, "canvas-pending-diff");
 
   // 对话里只有图里真有的位号能点；ESP32-C3 里的 C3 不算
@@ -761,9 +768,9 @@ test("图纸画布：对准器件区、位号和器件互相指、滚轮拖动�
     );
   };
   await page.setViewportSize({ width: 1024, height: 768 });
-  await expect.poll(centred).toBeLessThan(0.15);
+  await expect.poll(centred).toBeLessThan(0.02);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await expect.poll(centred).toBeLessThan(0.15);
+  await expect.poll(centred).toBeLessThan(0.02);
   await settled(sheet);
 
   // Esc 收起，回到器件区；点图上的器件，浮出它是什么
