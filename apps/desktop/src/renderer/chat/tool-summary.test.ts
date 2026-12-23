@@ -126,3 +126,15 @@ it("授权没成功：认得出的原因说人话并带原话，认不出的只�
   expect(authorizeReason(raw)).toContain(raw);
   expect(authorizeReason("boom (os error 5)")).toBe("系统的原话：boom (os error 5)");
 });
+
+it("经验库的步骤用普通话；用户不同意不算出错", () => {
+  expect(summarizeCall(tool("experience_query", { args: { query: "SHT40" } }))).toBe("查经验库");
+  expect(summarizeCall(tool("experience_write", { args: { action: "record" } }))).toBe("记进经验库");
+  expect(summarizeCall(tool("experience_write", { args: { action: "revoke" } }))).toBe("撤下经验库里的内容");
+  const declined = summarizeTool(
+    tool("experience_write", {
+      result: { isError: true, text: "not written: the user did not approve the change" },
+    }),
+  );
+  expect(declined).toMatchObject({ outcome: "你没有同意，没有执行", state: "done" });
+});

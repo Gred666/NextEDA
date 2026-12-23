@@ -76,7 +76,7 @@ export function cardText(decision: Pick<Decision, "category" | "action" | "summa
   approve?: string;
 } {
   const list = experienceList(decision.action, decision.summary);
-  if (list) return { title: list.title, lead: list.lead, approve: list.approve };
+  if (list) return { title: list.title, approve: list.approve };
   const known = KNOWN_ACTIONS[decision.action];
   if (known) return known;
   const kind = CATEGORY_TITLE[decision.category];
@@ -134,8 +134,9 @@ export function DecisionCard({
         ) : diff && diff.applies > 0 ? (
           <p className={styles.decisionLead}>改图没有改动器件、网络或过孔。</p>
         ) : null}
+        {list && <p className={styles.decisionLead}>{list.lead}</p>}
         {list && (
-          <ul className={styles.changes}>
+          <ul className={styles.entries}>
             {list.items.map((item) => (
               <li key={item.text}>
                 {item.text}
@@ -159,7 +160,9 @@ export function DecisionCard({
             {note}
           </p>
         ))}
-        <p className={styles.decisionSource}>{lead ?? "不同意就不执行，助手会收到被拒绝的结果。"}</p>
+        <p className={styles.decisionSource}>
+          {list ? (list.note ?? "不同意就不写。") : (lead ?? "不同意就不执行，助手会收到被拒绝的结果。")}
+        </p>
         <details className={styles.technical} open={!plainFirst}>
           <summary className={styles.technicalSummary}>技术细节，你同意的就是这份原文</summary>
           <p className={styles.decisionSource}>宿主给的原文（路径、校验值、授权轮次），一个字没改。</p>

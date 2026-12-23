@@ -73,9 +73,9 @@ describe("经验库和没归类的确认", () => {
     expect(list?.items.map((i) => [i.text.slice(0, 4), i.sub.length])).toEqual([
       ["1. 器", 1],
       ["2. 偏", 1],
-      ["同意后宿", 0],
     ]);
-    const shown = [header + list?.lead, ...(list?.items.flatMap((i) => [i.text, ...i.sub]) ?? [])];
+    const body = list?.items.flatMap((i) => [i.text, ...i.sub]) ?? [];
+    const shown = [header + list?.lead, ...body, list?.note];
     expect(shown).toEqual(record.split("\n").map((l) => l.trim()));
   });
 

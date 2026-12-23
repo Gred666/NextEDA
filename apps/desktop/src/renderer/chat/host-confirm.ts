@@ -2,6 +2,7 @@
 // 这里只按行排版、按开头几个字起标题，一个字不删不改：用户同意的就是这份原文。认不出的开头不猜。
 
 const HEADER = "NextEDA 宿主请求确认：";
+const TAIL = "同意后宿主会重新核对";
 
 export interface HostList {
   title: string;
@@ -10,6 +11,8 @@ export interface HostList {
   lead: string;
   /** 一条一项；缩进更深的行挂在它上面那一项下面 */
   items: { text: string; sub: string[] }[];
+  /** 结尾「同意后宿主会重新核对」那句：不是要记的内容，单独写 */
+  note?: string;
 }
 
 function headline(rest: string, lines: string[]): { title: string; approve: string } | undefined {
@@ -34,10 +37,11 @@ export function experienceList(action: string, summary: string): HostList | unde
   const head = headline(lead, rest);
   if (!head) return undefined;
   const items: HostList["items"] = [];
-  for (const line of rest) {
+  const note = rest.at(-1)?.startsWith(TAIL) ? rest.at(-1) : undefined;
+  for (const line of note ? rest.slice(0, -1) : rest) {
     const last = items.at(-1);
     if (line.startsWith("   ") && last) last.sub.push(line.trim());
     else items.push({ text: line.trim(), sub: [] });
   }
-  return { ...head, lead, items };
+  return { ...head, lead, items, ...(note ? { note } : {}) };
 }

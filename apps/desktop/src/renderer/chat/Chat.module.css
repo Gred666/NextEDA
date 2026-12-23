@@ -370,6 +370,19 @@
   overflow-wrap: anywhere;
 }
 
+/* 经验库的条目：正文自带编号，不再加圆点 */
+.entries {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  overflow-wrap: anywhere;
+}
+
 .subLine {
   display: block;
   color: var(--color-on-surface-variant);
