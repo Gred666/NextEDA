@@ -202,10 +202,10 @@
 
 .preparing {
   position: absolute;
-  top: 50%;
-  left: 50%;
-  margin: 0;
-  transform: translate(-50%, -50%);
+  inset: 0;
+  width: fit-content;
+  height: fit-content;
+  margin: auto;
   padding: 6px 14px;
   border-radius: var(--radius-md);
   background: var(--color-surface-container-lowest);
@@ -287,7 +287,6 @@
 @keyframes rise {
   from {
     opacity: 0;
-    transform: translateY(8px);
   }
 }
 

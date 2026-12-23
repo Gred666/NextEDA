@@ -12,7 +12,7 @@
   overflow: hidden;
 }
 
-/* 从没有图到有图：图从右边滑进来（只动 transform 和 opacity，新的输入随时能打断） */
+/* 从没有图到有图：淡入（里面有字，不位移；新的输入随时能打断） */
 @media (prefers-reduced-motion: no-preference) {
   .stage {
     animation: enter var(--spring-duration) var(--spring);
@@ -26,14 +26,12 @@
 @keyframes enter {
   from {
     opacity: 0;
-    transform: translateX(64px);
   }
 }
 
 @keyframes rise {
   from {
     opacity: 0;
-    transform: translateY(6px);
   }
 }
 
@@ -210,8 +208,10 @@
   position: absolute;
   z-index: 1;
   top: 8px;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 0;
+  right: 0;
+  width: fit-content;
+  margin-inline: auto;
   display: flex;
   padding: 2px;
   border-radius: var(--radius-sm);

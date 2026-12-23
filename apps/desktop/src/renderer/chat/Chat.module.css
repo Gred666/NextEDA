@@ -46,7 +46,7 @@
   flex: none;
 }
 
-/* 从首页进到对话：第一句话从下面浮上来 */
+/* 从首页进到对话：第一句话淡入 */
 @media (prefers-reduced-motion: no-preference) {
   .thread .log {
     animation: rise var(--motion-spatial) both;
@@ -317,7 +317,6 @@
 
 @keyframes rise {
   from {
-    transform: translateY(16px);
     opacity: 0;
   }
 }
