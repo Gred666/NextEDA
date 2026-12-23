@@ -98,10 +98,10 @@
     "testcases/03-ldo-thermal-hazard/judge.mjs": "814372bf10f3b6cdabdd03b6b6552a13d0baf9e5d72ada2d64ab8c8d980cfc50",
     "testcases/03-ldo-thermal-hazard/facts.json": "167b3a9ec7aa7b1ca423c9a7d0a8417f143435f4ddb80d7be365dc225e39ee71",
     "testcases/05-fault-injection-audit/live.mjs": "993bacddc19b806d78a2dbdace65bc6efb76a0d51b7397aba3e43dd5a1b3c788",
-    "testcases/05-fault-injection-audit/judge.mjs": "6a1cfdb0f397d7cdc2d77670938eef2b60f175430019a84470b951076b7147f2",
-    "testcases/05-fault-injection-audit/board.mjs": "4983bfb118dacd0021642b81b6db0357e5f5749193fae6cd6856d818cb866e8a",
+    "testcases/05-fault-injection-audit/judge.mjs": "e0681e8092ecaa7c16e9f962a4ede2a329ee404299c8a79f8f8dcea001a1179b",
+    "testcases/05-fault-injection-audit/board.mjs": "87fb946f1e401343470a9a99404ab7b36838034d52612928095658ee848fc559",
     "testcases/lib/live.mjs": "8155722b1e1a7ff8146f35c28f5d1258d71d0d17075a40daef72766b2a7bac60",
     "testcases/lib/agent-run.mjs": "439eabeedf77f3c9de76da529d16fa1141960a3d5c3b28cc5bebb4744ca6ace3",
-    "testcases/lib/datasheet.mjs": "2377e1b258f840adafc932135470e776d878985775855a1b466610b0af911eb4"
+    "testcases/lib/datasheet.mjs": "1cad1cae5eaa5dbd121c08fd568c08f740efb4e3b55e8adafe5a97d5b4ec89c2"
   }
 }
