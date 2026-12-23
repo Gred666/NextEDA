@@ -148,6 +148,11 @@ export interface LeadAgentOptions {
   maxStepsPerTurn?: number;
   /** Maximum subagent nesting depth (default 1: primary can spawn subagents, subagents cannot recurse). */
   maxSubagentDepth?: number;
+  /**
+   * How many read-only subagents and read-only tools of one step run at once (default 4; 1 runs every
+   * call in turn). Calls that may change something always run alone, in their place (#238).
+   */
+  maxConcurrentSubagents?: number;
   /** Break out of identical consecutive failing tool loops after this many repeats (default 3). */
   doomLoopThreshold?: number;
   /** Optional append-only `.nexteda/sessions/<id>.jsonl` store (never written in untrustedReadonlyMode). */
@@ -193,6 +198,7 @@ export class LeadEngineerAgent {
   private readonly resolveSkill?: (skillRef: string) => Promise<string | undefined>;
   private readonly maxStepsPerTurn: number;
   private readonly maxSubagentDepth: number;
+  private readonly maxConcurrentSubagents: number;
   private routeWarned = false;
   private readonly doomLoopThreshold: number;
   private readonly sessionStore?: JsonlSessionStore;
@@ -223,6 +229,8 @@ export class LeadEngineerAgent {
     this.resolveSkill = options.resolveSkill;
     this.maxStepsPerTurn = options.maxStepsPerTurn ?? this.profile.maxTurns;
     this.maxSubagentDepth = options.maxSubagentDepth ?? 1;
+    const concurrent = options.maxConcurrentSubagents ?? 4;
+    this.maxConcurrentSubagents = Number.isFinite(concurrent) ? Math.max(1, Math.floor(concurrent)) : 4;
     const rawThreshold = options.doomLoopThreshold ?? DEFAULT_DOOM_LOOP_THRESHOLD;
     this.doomLoopThreshold = Math.max(
       2,
@@ -542,21 +550,25 @@ export class LeadEngineerAgent {
         return assistant;
       }
 
-      const toolResults: ToolResultBlock[] = [];
       let abortedDuringTools = false;
-      for (const call of toolCalls) {
-        if (signal?.aborted) {
-          abortedDuringTools = true;
-          toolResults.push(errorToolResult(call, "Cancelled by user (AbortSignal)."));
-          continue;
-        }
-        try {
-          toolResults.push(await this.executeToolCall(call, allowedToolMap, signal));
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          toolResults.push(errorToolResult(call, `Tool execution error: ${message}`));
-        }
-      }
+      // Read-only subagents and read-only tools of one step run side by side; anything that may change
+      // something runs alone, in its place (#238).
+      const toolResults = await runToolStep(toolCalls, {
+        limit: this.maxConcurrentSubagents,
+        parallel: (call) => this.runsBesideOthers(call, allowedToolMap),
+        run: async (call) => {
+          if (signal?.aborted) {
+            abortedDuringTools = true;
+            return errorToolResult(call, "Cancelled by user (AbortSignal).");
+          }
+          try {
+            return await this.executeToolCall(call, allowedToolMap, signal);
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            return errorToolResult(call, `Tool execution error: ${message}`);
+          }
+        },
+      });
 
       const toolResultMsg: NeutralMessage = { role: "user", blocks: toolResults };
       this.history.push(toolResultMsg);
@@ -658,6 +670,21 @@ export class LeadEngineerAgent {
       base.push(OPEN_IMAGE_SPEC);
     }
     return filterToolsForProfile(base, this.profile);
+  }
+
+  /**
+   * Whether a call may run beside the other calls of its step: a delegation to a read-only subagent, or a
+   * tool marked read-only. Local commands never do (they may ask the person, and may write).
+   */
+  private runsBesideOthers(call: ToolCallBlock, allowedToolMap: ReadonlyMap<string, ToolSpec>): boolean {
+    const spec = allowedToolMap.get(call.name);
+    if (!spec) return false;
+    if (call.name === DELEGATE_SUBAGENT_TOOL_NAME) {
+      const profile = this.profiles?.get(String(call.arguments.agent ?? ""));
+      return profile?.mode === "subagent" && profile.readOnly === true;
+    }
+    if (call.name === LOCAL_EXEC_TOOL_NAME) return false;
+    return spec.annotations?.readOnlyHint === true;
   }
 
   private async executeToolCall(
@@ -1462,4 +1489,39 @@ function withContextWindow(
 /** A virtual router that picks an upstream provider per request (OrcaRouter's `orcarouter/auto`). */
 export function switchesProviderPerRequest(model: string): boolean {
   return model === "orcarouter/auto";
+}
+
+/**
+ * Run one step's tool calls in their order, except that consecutive calls `parallel` accepts run together,
+ * at most `limit` at a time (#238). Results keep the calls' order. `run` must not throw.
+ */
+export async function runToolStep(
+  calls: readonly ToolCallBlock[],
+  options: {
+    parallel: (call: ToolCallBlock) => boolean;
+    run: (call: ToolCallBlock) => Promise<ToolResultBlock>;
+    limit: number;
+  },
+): Promise<ToolResultBlock[]> {
+  const results: ToolResultBlock[] = new Array(calls.length);
+  let i = 0;
+  while (i < calls.length) {
+    let end = i;
+    while (end < calls.length && options.parallel(calls[end] as ToolCallBlock)) end++;
+    if (end - i > 1) {
+      let next = i;
+      const worker = async () => {
+        while (next < end) {
+          const k = next++;
+          results[k] = await options.run(calls[k] as ToolCallBlock);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(options.limit, end - i) }, worker));
+      i = end;
+    } else {
+      results[i] = await options.run(calls[i] as ToolCallBlock);
+      i++;
+    }
+  }
+  return results;
 }
