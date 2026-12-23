@@ -12,6 +12,7 @@ import {
   encodeGeminiRequest,
   encodeOpenAiRequest,
 } from "./codec.js";
+import { effortSupport, resolveEffort } from "./effort.js";
 import { completeOllamaChat, OLLAMA_DEFAULT_KEEP_ALIVE, OLLAMA_DEFAULT_NUM_CTX } from "./ollama.js";
 import { contextOverflow } from "./overflow.js";
 import { BUILTIN_PROVIDER_PRESETS, LOCAL_GATEWAY_PLACEHOLDER_KEY, ProviderRegistry } from "./registry.js";
@@ -47,6 +48,8 @@ export class OfficialSdkTransport implements ModelTransport {
   /** (provider, model) pairs whose gateway refused optional fields this session: they are left out (#238). */
   /** Models a strict gateway refused optional fields for: `fields` without them, `stream` also not streamed. */
   private readonly optionalFieldsRefused = new Map<string, "fields" | "stream">();
+  /** (provider, model, level) already reported as sent differently. */
+  private readonly effortsAdjusted = new Set<string>();
 
   constructor(options: { registry?: ProviderRegistry; env?: Record<string, string | undefined> } = {}) {
     this.registry = options.registry ?? new ProviderRegistry();
@@ -207,15 +210,37 @@ export class OfficialSdkTransport implements ModelTransport {
     );
   }
 
+  /** The request with the effort the model takes; says once when that is not the one asked for. */
+  private withEffortTheModelTakes(
+    input: ModelTurnInput,
+    wireApi: WireApi,
+    compat: ChatCompletionsCompat,
+  ): ModelTurnInput {
+    const { provider, model, effort: requested, effortInherited: inherited } = input.target;
+    const { send, changed } = resolveEffort(effortSupport(provider, model, wireApi, compat), requested, {
+      provider,
+      model,
+      inherited,
+    });
+    if (!changed || requested === undefined) return input;
+    const key = `${provider}\0${model}\0${requested}`;
+    if (!this.effortsAdjusted.has(key)) {
+      this.effortsAdjusted.add(key);
+      input.onEffortAdjusted?.({ provider, model, requested, ...(send ? { sent: send } : {}) });
+    }
+    return { ...input, target: { ...input.target, effort: send } };
+  }
+
   async complete(rawInput: ModelTurnInput): Promise<AssistantMessage> {
     throwIfSignalAborted(rawInput.signal);
-    const input = this.withImagesTheModelTakes(rawInput);
+    let input = this.withImagesTheModelTakes(rawInput);
 
     const preset = this.registry.get(input.target.provider);
     const wireApi: WireApi =
       input.target.wireApi ?? preset?.wireApi ?? inferDefaultWireApi(input.target.provider);
     const baseUrl = input.target.baseUrl ?? preset?.baseUrl;
     const compat = { ...preset?.compat, ...input.target.compat };
+    input = this.withEffortTheModelTakes(input, wireApi, compat);
     const headers: Record<string, string> = {
       ...preset?.headers,
       ...input.target.headers,

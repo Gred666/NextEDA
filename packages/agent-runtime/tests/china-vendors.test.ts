@@ -102,6 +102,7 @@ describe.each([
   },
 ])("$provider wire", ({ provider, model, usage, thinking }) => {
   it("streams thinking and a tool call, then replays reasoning_content on the next turn", async () => {
+    // Both vendors document `medium` as standing for `high` on these models, which is what is sent.
     const { bodies, first, second, deltas } = await twoTurns(provider, model, "medium", usage);
     expect(first.blocks).toEqual([
       { type: "thinking", payload: { kind: "reasoning_content", text: "Need the file first." } },
@@ -111,7 +112,7 @@ describe.each([
     expect(second.blocks).toEqual([{ type: "text", text: "Done." }]);
     expect(deltas.map((d) => d.type)).toEqual(["thinking_delta", "thinking_delta", "text_delta"]);
     for (const body of bodies) {
-      expect(body.reasoning_effort).toBe("medium");
+      expect(body.reasoning_effort).toBe("high");
       expect(body.enable_thinking).toBe(thinking);
       expect(body.stream_options).toEqual({ include_usage: true });
     }
