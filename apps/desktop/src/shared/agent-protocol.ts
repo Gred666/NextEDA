@@ -62,6 +62,8 @@ export type ClientMessage =
   | { type: "decision/answer"; id: string; approved: boolean }
   /** 重新检查嘉立创专业版（装好或升级之后） */
   | { type: "eda/recheck" }
+  /** 物料页点开一颗料：查经验库 */
+  | ({ type: "experience/query" } & PartQuery)
   /** 授权一个插件的工具：宿主把它读到的工具描述给人看，人同意才放行（决策卡） */
   | { type: "plugin/authorize"; pluginId: string };
 
@@ -228,6 +230,35 @@ export interface PartFact {
   changed?: true;
 }
 
+/** 按什么查一颗料：嘉立创料号优先，没有就用完整型号 */
+export interface PartQuery {
+  lcsc?: string;
+  model?: string;
+}
+
+export interface ExperienceRecord {
+  mpn: string;
+  /** 等级：手册核对过、上过板、实测合格、有问题 */
+  level: string;
+  conditions: string;
+  at?: number;
+  details: { label: string; value: string }[];
+}
+
+/** 查到的记录（没有就是空的），或没查成的原因 */
+export type ExperienceAnswer =
+  | { records: ExperienceRecord[]; error?: undefined }
+  | { records?: undefined; error: string };
+
+export type SelectionStatus = "pass" | "unverified" | "fail";
+
+/** `datasheet_check_selection` 对一颗料的结论（`docs/器件选型.md`） */
+export interface SelectionFact {
+  role: string;
+  /** 五关加「和别的料比过」，按插件给的顺序 */
+  gates: { gate: string; status: SelectionStatus; reasons: string[] }[];
+}
+
 /** 导出交付包的结果（Worker 调宿主 `workspace_export_bundle` 后发出） */
 export type ExportStatus =
   | { state: "running"; path: string }
@@ -247,7 +278,15 @@ export type ServerMessage =
   /** 看板数据变了（宿主推送，或低频核对发现用户手改了文件）；连续取不到时带 error，snapshot 仍是上一份 */
   | { type: "board"; snapshot: BoardSnapshot | null; error?: string }
   /** 这次打开项目后跑过的检查和读到的器件料号；有变化就发整份 */
-  | { type: "facts"; checks: CheckRun[]; parts: Record<string, PartFact> }
+  | {
+      type: "facts";
+      checks: CheckRun[];
+      parts: Record<string, PartFact>;
+      /** 按嘉立创料号 */
+      selections: Record<string, SelectionFact>;
+    }
+  /** `key` 是查询用的料号或型号 */
+  | { type: "experience"; key: string; answer: ExperienceAnswer }
   /** 嘉立创专业版的检查结果；有变化就发 */
   | { type: "eda"; status: EdaStatus }
   /** 授权插件没有成功（用户拒绝不算） */
