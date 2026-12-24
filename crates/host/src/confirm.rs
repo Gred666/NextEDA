@@ -512,6 +512,7 @@ mod tests {
         args.insert("expectedEpoch".into(), Value::from(2));
         let prompt = ConfirmationPrompt {
             digest: "d".repeat(64),
+            card: None,
             message: "m".into(),
             card: None,
         };
