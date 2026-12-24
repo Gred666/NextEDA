@@ -9,7 +9,8 @@ describe("explainModelError", () => {
   it("密钥被拒：说是哪家、指到设置", () => {
     const r = explainModelError(http(401, "invalid x-api-key"), "anthropic", "m");
     expect(r.message).toContain("Anthropic（Claude） 拒绝了这个密钥（HTTP 401）");
-    expect(r.message).toContain("invalid x-api-key");
+    expect(r.detail).toContain("invalid x-api-key");
+    expect(r.message).not.toContain("invalid x-api-key");
     expect(r.action).toBe("open-settings");
     expect(explainModelError(http(403, "forbidden"), "openai", "m").message).toContain(
       "OpenAI 拒绝了这个密钥",
@@ -62,10 +63,12 @@ describe("explainModelError", () => {
     expect(net.action).toBe("open-settings");
   });
 
-  it("其他错误原样给，不带设置按钮", () => {
-    expect(explainModelError(http(500, "upstream exploded"), "anthropic", "m")).toEqual({
-      message: "upstream exploded",
-    });
+  it("其他错误：说人话，原话进细节，不带设置按钮", () => {
+    const r = explainModelError(http(500, "upstream exploded"), "anthropic", "m");
+    expect(r.message).toContain("这一轮没有做完");
+    expect(r.message).not.toContain("upstream");
+    expect(r).toMatchObject({ detail: "upstream exploded" });
+    expect(r.action).toBeUndefined();
   });
 });
 

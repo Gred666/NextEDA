@@ -1,4 +1,5 @@
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { explainProblem } from "../../shared/problem";
 import { modelLabel } from "../../shared/settings";
 import { ErrorBoundary } from "../ErrorBoundary";
 import homeStyles from "../home/Home.module.css";
@@ -6,13 +7,14 @@ import { Traces } from "../home/Traces";
 import { arrowUpward, stop } from "../icon/glyphs";
 import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
+import { Explained, Technical } from "../Technical";
 import styles from "./Chat.module.css";
 import { type AgentPart, type ChatItem, type ChatState, canSend } from "./chat-state";
 import { cardText, DecisionCard } from "./DecisionCard";
 import { Markdown } from "./Markdown";
 import { Signal } from "./Signal";
 import { Steps } from "./Steps";
-import { authorizeReason } from "./tool-summary";
+import { DECIDED, ToolCall } from "./ToolCall";
 import type { useAgentChat } from "./useAgentChat";
 
 export function ChatPane({
@@ -86,7 +88,8 @@ export function ChatPane({
             <div role="alert" className={styles.crashed}>
               <span className={styles.crashedText}>
                 <Mark kind="fail" />
-                {state.worker.reason}
+                {explainProblem(state.worker.reason).text}
+                <Technical detail={explainProblem(state.worker.reason).detail} />
               </span>
               <button type="button" className={styles.outlined} onClick={restart}>
                 重新启动
@@ -95,10 +98,10 @@ export function ChatPane({
           )}
           {notices}
           {state.authorizeError && (
-            <p role="alert" className={`${styles.line} ${styles.error}`}>
+            <div role="alert" className={`${styles.line} ${styles.error}`}>
               <Mark kind="fail" />
-              没有授权成功。{authorizeReason(state.authorizeError)}
-            </p>
+              <Explained what="没有授权成功。" raw={state.authorizeError} />
+            </div>
           )}
           {guide}
           <Composer state={state} onSend={send} onCancel={cancel} large={home !== null}>
@@ -225,7 +228,8 @@ function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () =>
   // 有卡开着：这一轮在等你，不是在处理
   const asking = item.parts.some((p) => p.type === "decision" && p.state === "pending");
   // 正文还没来、或者最后停在做完的工具调用上：在等模型。有一步正在做时，那一步自己带着信号
-  const busy = last?.type === "tool" && !last.result && !last.blocked;
+  const step = last?.type === "decision" ? item.parts.at(-2) : last;
+  const busy = step?.type === "tool" && !step.result && !step.blocked;
   const waiting =
     !asking && !busy && item.status === "streaming" && (item.thinking || !last || last.type !== "text");
   return (
@@ -233,6 +237,21 @@ function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () =>
       {grouped(item.parts).map((group, n, all) => {
         const tools = group.filter((p) => p.type === "tool");
         const first = group[0] as AgentPart;
+        const second = group[1];
+        if (first.type === "tool" && second?.type === "decision")
+          return (
+            <ToolCall
+              // biome-ignore lint/suspicious/noArrayIndexKey: 片段只追加，顺序就是身份
+              key={n}
+              tool={first}
+              asking={asking}
+              decision={{
+                state: second.state,
+                title: cardText(second).title,
+                live: item.status === "streaming",
+              }}
+            />
+          );
         return tools.length > 0 ? (
           <Steps
             // biome-ignore lint/suspicious/noArrayIndexKey: 片段只追加，顺序就是身份
@@ -259,6 +278,7 @@ function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () =>
           {item.error ?? "这一轮没有完成"}
         </p>
       )}
+      <Technical detail={item.detail} />
       {item.status === "failed" && item.action === "open-settings" && (
         <button type="button" className={styles.outlined} onClick={onOpenSettings}>
           打开设置
@@ -268,19 +288,19 @@ function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () =>
   );
 }
 
-const DECIDED = {
-  pending: { mark: "none", text: "等你决定" },
-  approved: { mark: "pass", text: "你同意了" },
-  declined: { mark: "off", text: "你拒绝了，没有执行" },
-  expired: { mark: "off", text: "已失效，没有执行" },
-} as const;
-
-/** 挨着的工具调用归成一组，别的片段各自一组 */
-function grouped(parts: AgentPart[]): AgentPart[][] {
+/** 挨着的工具调用归成一组，别的片段各自一组。问过你的那一步从组里拿出来，和问它的决定并在一起 */
+export function grouped(parts: AgentPart[]): AgentPart[][] {
   const groups: AgentPart[][] = [];
   for (const part of parts) {
     const last = groups.at(-1);
-    if (part.type === "tool" && last?.[0]?.type === "tool") last.push(part);
+    const asked = part.type === "decision" ? last?.at(-1) : undefined;
+    if (last && asked?.type === "tool") {
+      last.pop();
+      if (last.length === 0) groups.pop();
+      groups.push([asked, part]);
+      continue;
+    }
+    if (part.type === "tool" && last?.at(-1)?.type === "tool") last.push(part);
     else groups.push([part]);
   }
   return groups;

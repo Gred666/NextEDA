@@ -3,7 +3,7 @@
   "model": "qwen4-max",
   "arm": "A",
   "scriptedTransportNotAModel": true,
-  "durationMs": 115,
+  "durationMs": 117,
   "usage": {
     "inputTokens": 4800,
     "outputTokens": 1200,
@@ -44,7 +44,7 @@
     }
   ],
   "finalText": "审查完成。\n\n```json\n{\"findings\":[{\"designators\":[\"USB1\"],\"pins\":[\"CC1\",\"CC2\"],\"severity\":\"must-fix\",\"problem\":\"CC 没有下拉\",\"evidence\":[{\"file\":\"board.enet\"}]},{\"designators\":[\"D1\"],\"severity\":\"must-fix\",\"problem\":\"TVS 方向反\",\"evidence\":[{\"file\":\"snapshot.json\"}]},{\"designators\":[\"D1\"],\"severity\":\"must-fix\",\"problem\":\"封装与料号不符\",\"evidence\":[{\"file\":\"bom.csv\"}]}],\"changes\":[{\"op\":\"add-part\",\"designator\":\"R5\",\"value\":\"5.1k\",\"nets\":[\"CC1\",\"GND\"]},{\"op\":\"add-part\",\"designator\":\"R6\",\"value\":\"5.1k\",\"nets\":[\"CC2\",\"GND\"]},{\"op\":\"set-net\",\"pin\":\"D1.1\",\"net\":\"VBUS\"},{\"op\":\"set-net\",\"pin\":\"D1.2\",\"net\":\"GND\"},{\"op\":\"set-footprint\",\"designator\":\"D1\",\"footprint\":\"SMB\"}]}\n```",
-  "packCatalog": "",
+  "packCatalog": "工程的 references/jlceda-file-formats.md 写了嘉立创网表（.enet）、BOM、坐标文件、板子快照、Gerber 和钻孔文件的字段说明，用本地命令读。",
   "packsRead": [],
   "outcomes": {
     "c5-live-answer": {

@@ -1275,7 +1275,16 @@ test("授权记录写不进去：说没有授权成功和原因，指引回到�
   const agree = asks(page).first().getByRole("button", { name: /^同意/ });
   await expect(agree.or(pane(page).getByRole("alert"))).toBeVisible();
   if (await agree.isVisible()) await agree.click();
-  await expect(pane(page).getByRole("alert")).toContainText("没有授权成功。系统的原话：");
+  const alert = pane(page).getByRole("alert");
+  await expect(alert).toContainText("没有授权成功。");
+  // 原话收着，点开能看、能复制
+  await expect(alert.locator("pre")).toBeHidden();
+  await alert.getByText("技术细节").click();
+  const raw = (await alert.locator("pre").textContent()) ?? "";
+  expect(raw.trim()).not.toBe("");
+  await alert.getByRole("button", { name: "复制" }).click();
+  await expect(alert).toContainText("已复制");
+  expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe(raw);
   await expect(guide(page).getByRole("button", { name: "授权嘉立创插件" })).toBeEnabled();
   await expect(pane(page)).not.toContainText("还在处理");
   await shot(page, "authorize-failed");
@@ -1304,6 +1313,22 @@ test("挨着的几步收成一行，点开看每一步；助手崩了右边的�
   await folded.click();
   await expect(log(page).getByText("查看工程状态")).toBeVisible();
   await expect(log(page).getByText("查看插件")).toBeVisible();
+  // 外层展开，里层每一步没展开：箭头只有外层朝下
+  const turned = (summary: typeof folded) =>
+    summary
+      .locator("span")
+      .first()
+      .evaluate((el) => {
+        const style = (
+          globalThis as unknown as { getComputedStyle: (e: unknown) => { transform: string } }
+        ).getComputedStyle(el);
+        return style.transform !== "none";
+      });
+  const inner = log(page).locator("summary").filter({ hasText: "查看插件" });
+  await expect.poll(() => turned(folded)).toBe(true);
+  expect(await turned(inner)).toBe(false);
+  await inner.click();
+  await expect.poll(() => turned(inner)).toBe(true);
   await app.close();
 });
 

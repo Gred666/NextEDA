@@ -1,8 +1,10 @@
 import type { BoardPlugin, BoardSnapshot, ChatBoard } from "../../shared/agent-protocol";
+import { explainProblem } from "../../shared/problem";
 import { type HostView, handoverLabel, kindLabel, modeLabel, signatureLabel } from "../board/labels";
 import { chevronRight } from "../icon/glyphs";
 import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
+import { Technical } from "../Technical";
 import styles from "./Project.module.css";
 import { baseName } from "./ProjectDialogs";
 import type { useProject } from "./useProject";
@@ -137,7 +139,7 @@ export function ProjectMenu({
 
 const emptyStatus = (host: HostView) =>
   host.state === "failed"
-    ? `没能读取这个项目，状态读不到：${host.message}`
+    ? `没能读取这个项目，状态读不到。${explainProblem(host.message).text}`
     : host.state === "none"
       ? "没有找到读取工程的程序，请重新安装。"
       : host.state === "stopped"
@@ -172,11 +174,12 @@ function Status({ snapshot, error }: { snapshot: BoardSnapshot; error: string | 
       {error ? (
         <p className={styles.exportLine} role="alert">
           <Mark kind="fail" />
-          读不到最新状态，显示的是 {clock(snapshot.at)} 的：{error}
+          读不到最新状态，显示的是 {clock(snapshot.at)} 的。{explainProblem(error).text}
         </p>
       ) : (
         <p className={styles.quiet}>更新于 {clock(snapshot.at)}</p>
       )}
+      <Technical detail={error ? explainProblem(error).detail : undefined} />
     </>
   );
 }

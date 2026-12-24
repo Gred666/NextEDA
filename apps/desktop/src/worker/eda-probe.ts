@@ -8,6 +8,7 @@ import type { HostToolResult } from "@nexteda/agent-runtime";
 import type { EdaStatus } from "../shared/agent-protocol";
 
 export const EDA_PLUGIN_ID = "nexteda.eda-jlceda";
+const EDA_TOOL_PREFIX = "nexteda_eda_jlceda__";
 /** 宿主给插件工具加的前缀是插件 id 的下划线写法 */
 export const PROBE_TOOL = "nexteda_eda_jlceda__jlceda_probe";
 export const PINS_TOOL = "plugins_verify_tool_pins";
@@ -112,6 +113,47 @@ export class EdaProbe {
       this.running = undefined;
     });
     return this.running;
+  }
+
+  /** 情况变了（授权过、插件报错）：正在查的那一次可能读的是旧情况，等它结束再查一次 */
+  private async recheck(): Promise<void> {
+    await this.running;
+    await this.check();
+  }
+
+  /**
+   * 助手自己发的调用经过这里：它在对话里要授权时提示跟着换；授权完（同意、拒绝、没做成）重新查；
+   * 原来就绪、嘉立创插件的调用却出错了，也重新查（撤销授权、插件换了版本、进程退出都走这条）。
+   */
+  wrap<T extends EdaHost>(host: T, pinned?: () => void): T {
+    return new Proxy(host, {
+      get: (target, prop) => {
+        const value = Reflect.get(target, prop, target) as unknown;
+        if (prop !== "callTool")
+          return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+        return async (...args: Parameters<EdaHost["callTool"]>) => {
+          const [name, input] = args;
+          if (name !== PINS_TOOL) {
+            const result = await target.callTool(...args);
+            if (result.isError && name.startsWith(EDA_TOOL_PREFIX) && this.status.state === "ready")
+              void this.recheck();
+            return result;
+          }
+          const ours = input.pluginId === EDA_PLUGIN_ID && !this.authorizing;
+          if (ours) {
+            this.authorizing = true;
+            this.set({ state: "authorizing" });
+          }
+          try {
+            return await target.callTool(...args);
+          } finally {
+            if (ours) this.authorizing = false;
+            pinned?.();
+            void this.recheck();
+          }
+        };
+      },
+    });
   }
 
   private async run(): Promise<void> {

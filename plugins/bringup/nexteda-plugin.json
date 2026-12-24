@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "nexteda.bringup",
+  "name": "首次上电清单与实测回填",
+  "version": "0.1.0",
+  "kind": "process",
+  "license": "Apache-2.0",
+  "entry": "mcp/server.mjs",
+  "files": [
+    "lib/checklist.mjs",
+    "lib/readings.mjs",
+    "mcp/server.mjs"
+  ],
+  "contentSha256": "80a66e6fed546f0faab4f832bad3e2815d344291ee979f701d52878eff937634",
+  "permissions": {
+    "filesystem": "project-readonly",
+    "output": "run-dir",
+    "network": "none",
+    "credentials": [],
+    "externalBinary": [
+      "node"
+    ]
+  },
+  "signature": {
+    "publisher": "official",
+    "status": "unsigned-local"
+  }
+}

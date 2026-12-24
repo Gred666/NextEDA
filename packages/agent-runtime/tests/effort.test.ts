@@ -101,6 +101,16 @@ describe("effort support", () => {
     expect(of("anthropic", "claude-opus-5")?.default).toBe("high");
     expect(of("anthropic", "claude-opus-4-5-20251101")?.levels).toEqual(["low", "medium", "high"]);
     expect(of("anthropic", "claude-sonnet-4-6")?.levels).not.toContain("xhigh");
+    // Before 4.6 only Opus 4.5 takes effort, and none takes adaptive thinking.
+    for (const old of [
+      "claude-sonnet-4-5-20250929",
+      "claude-opus-4-1",
+      "claude-opus-4-20250514",
+      "claude-sonnet-4",
+    ]) {
+      expect(of("anthropic", old)).toMatchObject({ levels: [], adaptiveThinking: false });
+    }
+    expect(of("anthropic", "claude-opus-4-8")?.levels).toContain("xhigh");
     expect(of("deepseek", "deepseek-flash")).toMatchObject({
       levels: ["none", "low", "high", "max"],
       default: "high",
