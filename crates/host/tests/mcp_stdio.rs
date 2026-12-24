@@ -1522,6 +1522,32 @@ fn mcp_stdio_proxies_pinned_process_plugin_tools() -> Result<()> {
         .context("text")?;
     assert!(text.contains("--permission"), "{text}");
 
+    // A link to a file an earlier call wrote reaches the next tool as that file's path.
+    let linked = client.call_tool(
+        "test_probe__probe",
+        json!({ "file": link["uri"], "list": [link["uri"], "nexteda://other"] }),
+    )?;
+    let args = &linked["structuredContent"]["args"];
+    let written = fs::canonicalize(run_dir)?.join("probe.json");
+    for path in [&args["file"], &args["list"][0]] {
+        assert_eq!(
+            fs::canonicalize(path.as_str().context("a path")?)?,
+            written,
+            "{linked}"
+        );
+    }
+    assert_eq!(args["list"][1], "nexteda://other");
+    let uri = link["uri"].as_str().context("uri")?;
+    let run_uri = uri.strip_suffix("probe.json").context("run uri")?;
+    for bad in [
+        run_uri.to_owned(),
+        format!("{run_uri}missing.json"),
+        format!("{run_uri}../../../secret.txt"),
+    ] {
+        let refused = client.call_tool("test_probe__probe", json!({ "file": bad }))?;
+        assert_eq!(refused["isError"], true, "{bad}: {refused}");
+    }
+
     // A crash fails the call at once; the next call restarts the plugin, once.
     let crashed = client.call_tool("test_probe__crash", json!({}))?;
     assert_eq!(crashed["isError"], true, "{crashed}");

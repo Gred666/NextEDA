@@ -99,7 +99,7 @@ export class LinkedRunFiles {
         ? ` Read a text file with read_run_file {"uri": "<one of these>"}; a path the tool named that is not listed is ${runOf((runLinks[0] as HostResourceLink).uri)}/<path>.`
         : "",
     ];
-    return `[linked files] The tool wrote these files.${hints.join("")}\n${lines.join("\n")}`;
+    return `[linked files] The tool wrote these files.${hints.join("")} A tool that takes a file path accepts one of these links as that argument.\n${lines.join("\n")}`;
   }
 
   get(uri: string): HostResourceLink | undefined {

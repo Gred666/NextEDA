@@ -8,7 +8,7 @@ use crate::plugin_process::{HANDSHAKE_TIMEOUT, PluginProcess, Redactor, plugin_e
 use crate::plugins::{
     LoadedPlugin, McpToolDescriptor, namespace_plugin_tool, plan_tool_pin, plugin_tool_slug,
 };
-use crate::runs::{allocate_run_dir, attach_run_artifacts};
+use crate::runs::{allocate_run_dir, attach_run_artifacts, resolve_run_links};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::{OutputScope, PluginKind};
 use rmcp::model::{
@@ -273,7 +273,16 @@ impl ProcessPlugins {
                 &id,
                 &plugin,
                 tool,
-                move |_| Ok(arguments),
+                move |_| {
+                    let mut arguments = arguments.map(Value::Object);
+                    if let Some(arguments) = &mut arguments {
+                        resolve_run_links(runs_root, arguments)?;
+                    }
+                    Ok(match arguments {
+                        Some(Value::Object(object)) => Some(object),
+                        _ => None,
+                    })
+                },
                 pin_path,
                 runs_root,
                 cancelled,

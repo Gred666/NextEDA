@@ -151,28 +151,9 @@ pub fn attach_run_artifacts(result: &mut CallToolResult, index: &RunIndex) {
 /// (never created or already pruned); malformed or unsafe URIs are errors.
 pub fn read_run_resource(runs_root: &Path, uri: &str) -> Result<Option<ResourceContents>> {
     let parsed = parse_run_uri(uri)?;
-    if fs::symlink_metadata(runs_root).is_err() {
+    let Some((cursor, run_dir)) = locate(runs_root, &parsed, uri)? else {
         return Ok(None);
-    }
-    ensure_existing_real_dir(runs_root)?;
-    let canonical_root = fs::canonicalize(runs_root)?;
-    let mut cursor = runs_root.to_path_buf();
-    for seg in [parsed.slug.as_str(), parsed.run_id.as_str()]
-        .into_iter()
-        .chain(parsed.segments.iter().map(String::as_str))
-    {
-        cursor.push(seg);
-        let meta = match fs::symlink_metadata(&cursor) {
-            Ok(meta) => meta,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(err).with_context(|| format!("inspect {uri}")),
-        };
-        ensure!(
-            !is_link_or_reparse(&meta),
-            "refusing to follow a link or reparse point in {uri}"
-        );
-    }
-    let run_dir = canonical_root.join(&parsed.slug).join(&parsed.run_id);
+    };
     if parsed.segments.is_empty() {
         let index = index_run_dir(&cursor, &run_dir, &parsed.slug, &parsed.run_id)?;
         let text = serde_json::to_string_pretty(&index)?;
@@ -216,6 +197,64 @@ pub fn read_run_resource(runs_root: &Path, uri: &str) -> Result<Option<ResourceC
         ),
     };
     Ok(Some(contents.with_mime_type(mime)))
+}
+
+/// Walk a parsed run URI from the runs root, refusing links on the way. Returns the path reached
+/// and where the run directory really is; `None` when a part of it does not exist.
+fn locate(runs_root: &Path, parsed: &RunUri, uri: &str) -> Result<Option<(PathBuf, PathBuf)>> {
+    if fs::symlink_metadata(runs_root).is_err() {
+        return Ok(None);
+    }
+    ensure_existing_real_dir(runs_root)?;
+    let canonical_root = fs::canonicalize(runs_root)?;
+    let mut cursor = runs_root.to_path_buf();
+    for seg in [parsed.slug.as_str(), parsed.run_id.as_str()]
+        .into_iter()
+        .chain(parsed.segments.iter().map(String::as_str))
+    {
+        cursor.push(seg);
+        let meta = match fs::symlink_metadata(&cursor) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err).with_context(|| format!("inspect {uri}")),
+        };
+        ensure!(
+            !is_link_or_reparse(&meta),
+            "refusing to follow a link or reparse point in {uri}"
+        );
+    }
+    let run_dir = canonical_root.join(&parsed.slug).join(&parsed.run_id);
+    Ok(Some((cursor, run_dir)))
+}
+
+/// A plugin tool argument that is wholly a run link becomes the local path of that file, so one
+/// tool's output can be another's input without anyone retyping it. Only files that exist: a run
+/// directory is never handed out, or a later call could be told to write into an earlier run.
+pub(crate) fn resolve_run_links(runs_root: &Path, value: &mut Value) -> Result<()> {
+    match value {
+        Value::String(text) if text.starts_with(RUN_URI_PREFIX) => {
+            let parsed = parse_run_uri(text)?;
+            let path = match locate(runs_root, &parsed, text)? {
+                Some((path, _)) if !parsed.segments.is_empty() && path.is_file() => path,
+                _ => bail!(
+                    "{text} is not a file of a kept run (only the newest {MAX_RUNS_KEPT_PER_PLUGIN} runs per plugin are kept); run the tool that wrote it again"
+                ),
+            };
+            *text = display_path(&fs::canonicalize(path)?);
+        }
+        Value::Array(items) => {
+            for item in items {
+                resolve_run_links(runs_root, item)?;
+            }
+        }
+        Value::Object(entries) => {
+            for item in entries.values_mut() {
+                resolve_run_links(runs_root, item)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// `dir` is the run directory as reached from the runs root; `real` is where it must really be

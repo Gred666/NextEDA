@@ -17,8 +17,8 @@ const probe = () => ({
 });
 const tools = {
   // With a host run directory (`_meta["io.nexteda/runDir"]`), also leaves probe.json there.
-  probe: (_args, meta) => {
-    const out = { ...probe(), runDir: meta?.['io.nexteda/runDir'] ?? null };
+  probe: (args, meta) => {
+    const out = { ...probe(), args, runDir: meta?.['io.nexteda/runDir'] ?? null };
     if (out.runDir) fs.writeFileSync(path.join(out.runDir, 'probe.json'), JSON.stringify(out));
     return out;
   },
