@@ -5,8 +5,8 @@
 //! is recorded without a run too, and shown as not checked.
 
 use crate::receipts::{Outcome, Receipt, ReceiptInput, load_receipt};
-use crate::runs::{RunUri, index_run, is_valid_run_id, parse_run_uri};
-use crate::workspace::EvidenceInput;
+use crate::runs::{RunUri, index_run, is_valid_run_id, locate, parse_run_uri};
+use crate::workspace::{EvidenceInput, hash_file_streaming};
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::EvidenceSource;
 use serde::{Deserialize, Serialize};
@@ -242,6 +242,19 @@ fn from_run(
         named(receipt),
         input.path
     );
+    // A run that is gone cannot be compared; its receipt still says what the file was.
+    let file = RunUri {
+        segments: input.path.split('/').map(str::to_owned).collect(),
+        ..parse_run_uri(from)?
+    };
+    if let Some((path, _)) = locate(runs_root, &file, from)? {
+        ensure!(
+            hash_file_streaming(&path)? == input.sha256,
+            "{} of {from} was edited after {} read it, so nobody can see any more what was checked; {again}",
+            input.path,
+            named(receipt)
+        );
+    }
     if visited.insert(earlier.run.clone()) {
         files_read(runs_root, &earlier, visited, out)?;
     }

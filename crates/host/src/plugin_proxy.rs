@@ -479,7 +479,8 @@ impl ProcessPlugins {
                 };
                 let (manifest, tool) = (plugin.manifest.clone(), tool.to_owned());
                 let opened = blocking(move || {
-                    let open = book.open(uri, &manifest, &tool, read_only, asked.as_ref(), &links)?;
+                    let open =
+                        book.open(uri, &manifest, &tool, read_only, asked.as_ref(), &links)?;
                     Ok((book, open))
                 });
                 Some(opened.await?)

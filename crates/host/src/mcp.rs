@@ -16,9 +16,7 @@ use crate::plugin_launch::LaunchContext;
 use crate::plugin_proxy::{CallArguments, ProcessPlugins};
 use crate::plugins::{LoadedPlugin, commit_tool_pin, load_plugins, plan_tool_pin};
 use crate::receipts::read_run;
-use crate::runs::{
-    MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RUN_URI_TEMPLATE, resolve_run_links,
-};
+use crate::runs::{MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RUN_URI_TEMPLATE, resolve_run_links};
 use crate::user_plugins::{PluginProblem, load_user_plugins};
 use crate::workspace::{
     DEFAULT_LIST_MAX_ENTRIES, DEFAULT_READ_MAX_BYTES, EvidenceInput, EvidenceRecord,

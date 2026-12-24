@@ -1,5 +1,5 @@
 use super::*;
-use crate::runs::{RunArtifact, new_run_id, run_index_uri};
+use crate::runs::{RunArtifact, new_run_id, resolve_run_links, run_index_uri};
 use nexteda_plugin_sdk::{
     FilesystemScope, OutputScope, PluginKind, PluginPermissions, PluginSignature,
 };
@@ -36,9 +36,10 @@ impl Project {
 
     fn open(&self, arguments: Value) -> Result<OpenReceipt> {
         let uri = run_index_uri("acme_check", &new_run_id()?);
-        let arguments = arguments.as_object().cloned();
+        let asked = arguments.as_object().context("arguments")?;
+        let links = resolve_run_links(&self.runs(), &mut asked.clone())?;
         self.book
-            .open(uri, &manifest(), "check", true, arguments.as_ref(), &[])
+            .open(uri, &manifest(), "check", true, Some(asked), &links)
     }
 
     fn close(&self, open: OpenReceipt, result: &CallToolResult) -> Result<Receipt> {
@@ -64,6 +65,7 @@ pub(crate) fn manifest() -> PluginManifest {
         schema_version: 1,
         id: "acme.check".into(),
         name: "Receipt test".into(),
+        description: None,
         version: "1.2.3".into(),
         kind: PluginKind::Process,
         license: "Apache-2.0".into(),
@@ -163,6 +165,46 @@ fn work_copies_and_runs_are_told_apart_and_outside_files_are_only_named() -> Res
         skipped.iter().all(|s| !s.path.contains('/')),
         "no outside paths"
     );
+    Ok(())
+}
+
+/// The plugin gets a local path for a run link; the receipt keeps the link, so the same call hashes
+/// the same wherever the project lies, and says what each linked file held.
+#[test]
+fn a_run_link_in_the_arguments_is_an_input_and_hashes_the_same_anywhere() -> Result<()> {
+    let run = "nexteda://run/acme_check/0000000001000-00000000";
+    let link = format!("{run}/out/n%20et.net");
+    let open_at = |text: &str| -> Result<Receipt> {
+        let p = Project::new(&["a/a.sch"])?;
+        let dir = p.runs().join("acme_check/0000000001000-00000000");
+        put(&dir.join("out/n et.net"), text)?;
+        put(&dir.join("shots/1.png"), "1")?;
+        put(&dir.join("shots/deep/2.png"), "2")?;
+        put(&dir.join("other.net"), "o")?;
+        let arguments = json!({
+            "netlists": [link],
+            "shots": format!("{run}/shots/"),
+            "note": format!("see {link}"),
+        });
+        Ok(p.open(arguments)?.receipt)
+    };
+    let (one, two) = (open_at("n")?, open_at("N")?);
+    assert_eq!(one.arguments_sha256, two.arguments_sha256);
+    assert_eq!(one.arguments.context("arguments")?["netlists"][0], link);
+    let input = |path: &str, content: &str| ReceiptInput {
+        path: path.into(),
+        workcopy: None,
+        run: Some(format!("{run}/")),
+        named: true,
+        sha256: hex_sha256(content.as_bytes()),
+        sha256_after: None,
+    };
+    let shots = [input("shots/1.png", "1"), input("shots/deep/2.png", "2")];
+    for (receipt, content) in [(&one.inputs, "n"), (&two.inputs, "N")] {
+        assert_eq!(receipt[0], input("out/n et.net", content));
+        assert_eq!(receipt[1..], shots);
+    }
+    assert_eq!(one.inputs_skipped, []);
     Ok(())
 }
 

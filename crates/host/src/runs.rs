@@ -210,7 +210,11 @@ pub fn read_run_resource(runs_root: &Path, uri: &str) -> Result<Option<ResourceC
 
 /// Where a run URI points: the path as reached from the runs root, and the path under the canonical
 /// runs root it must really be. `None` when nothing is there; a link on the way is refused.
-fn locate(runs_root: &Path, parsed: &RunUri, uri: &str) -> Result<Option<(PathBuf, PathBuf)>> {
+pub(crate) fn locate(
+    runs_root: &Path,
+    parsed: &RunUri,
+    uri: &str,
+) -> Result<Option<(PathBuf, PathBuf)>> {
     if fs::symlink_metadata(runs_root).is_err() {
         return Ok(None);
     }

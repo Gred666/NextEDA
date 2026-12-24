@@ -50,7 +50,7 @@ impl Lab {
         let arguments = arguments.as_object();
         let open = self
             .book
-            .open(dir.uri(), &plugin, "check", read_only, arguments)?;
+            .open(dir.uri(), &plugin, "check", read_only, arguments, &[])?;
         Ok(Call { open, dir })
     }
 
@@ -322,6 +322,16 @@ fn a_check_of_an_export_reaches_back_to_the_design() -> Result<()> {
         lab.pass(&review, &["hw/a.sch"], &[]),
         "not what that run produced",
     );
+
+    // Edited after the check: the hash the receipt keeps shows it.
+    let (_, net) = lab.export("NET2")?;
+    let review = lab.run(json!({ "netlist": net }))?;
+    fs::write(&net, "NET2 as someone wishes")?;
+    refused(
+        lab.pass(&review, &["hw/a.sch"], &[]),
+        "a.net of nexteda://run/acme_check/",
+    );
+    refused(lab.pass(&review, &["hw/a.sch"], &[]), "was edited after");
 
     // An export from before receipts existed.
     let (export, net) = lab.export("NET3")?;

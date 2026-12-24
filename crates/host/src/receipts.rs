@@ -6,8 +6,8 @@
 //! directory, which the plugin can write.
 
 use crate::runs::{
-    MAX_RUNS_KEPT_PER_PLUGIN, ResolvedRunLink, RunIndex, RunUri, is_valid_run_id, parse_run_uri, plugin_runs_dir,
-    read_run_resource,
+    MAX_RUNS_KEPT_PER_PLUGIN, ResolvedRunLink, RunIndex, RunUri, is_valid_run_id, parse_run_uri,
+    plugin_runs_dir, read_run_resource,
 };
 use crate::workspace::{
     ALLOWED_VERDICTS, hash_file_streaming, hash_settled, is_link_or_reparse, is_reserved_dir_name,
@@ -63,6 +63,8 @@ pub struct Receipt {
     pub tool: String,
     /// The tool was marked `readOnlyHint: true` in what the plugin reported.
     pub read_only: bool,
+    /// The arguments as the client gave them, before the host puts local paths for run links: the
+    /// same call has the same hash wherever the project lies.
     pub arguments_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arguments: Option<Value>,
