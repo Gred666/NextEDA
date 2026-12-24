@@ -29,8 +29,8 @@ test('components of the board without pads are printed, unless the schematic has
     sch_PrimitiveComponent:{getAll:async () => [
       {...placed('R1', 'c1'), getState_SubPartName:() => 'r.1', getState_Symbol:() => undefined}]},
     sch_SourcePrimitiveComponent:{get:async () => ({ok:true, value:{
-      primitiveId:'c1', designator:'R1', subPartName:'r.1', x:0, y:0, properties:{}}})},
-    sch_SourcePin:{getGeometry:async () => ({ok:true, value:[{pinNumber:'1', pinName:'A'}]})},
+      primitiveId:'c1', designator:'R1', subPartName:'r.1', x:0, y:0, properties:{}, pins:[{pinId:'p1'}]}})},
+    sch_SourcePin:{getGeometry:async () => ({ok:true, value:[{pinId:'p1', pinNumber:'1', pinName:'A'}]})},
     sch_PrimitiveWire:{getAll:async () => []},
     sch_ManufactureData:{getNetlistFile:file, getBomFile:file},
     pcb_PrimitiveComponent:{
