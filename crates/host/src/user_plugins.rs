@@ -1,0 +1,428 @@
+//! Plugins the user installed (`<data dir>/plugins/`), as opposed to the ones that ship with the
+//! program. Only what `state.json` records is loaded, and only while the files still hash to what
+//! the user agreed to. Unlike a built-in one, a broken plugin here stops only itself and says
+//! which file and line to fix. See `docs/用户插件.md`.
+
+use crate::confirm::is_invisible_format_char;
+use crate::plugins::{
+    LoadedPlugin, RESERVED_HOST_TOOL_PREFIXES, content_sha256_of, plugin_tool_slug,
+    verify_regular_plugin_file,
+};
+use crate::workspace::{display_path, hash_file_streaming, is_link_or_reparse};
+use nexteda_plugin_sdk::{FilesystemScope, PluginKind, PluginManifest, hex_sha256};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::Path;
+
+pub const MANIFEST_FILE: &str = "nexteda-plugin.json";
+const STATE_FILE: &str = "state.json";
+const STATE_VERSION: u32 = 1;
+const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+const MAX_NAME_CHARS: usize = 40;
+const MAX_DESCRIPTION_CHARS: usize = 80;
+const SCRIPT_EXTENSIONS: [&str; 3] = [".mjs", ".cjs", ".js"];
+
+/// Why an installed plugin did not load: which plugin, which file and line, and what to do.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginProblem {
+    pub plugin: Option<String>,
+    pub file: String,
+    pub line: Option<usize>,
+    pub message: String,
+    pub fix: String,
+}
+
+impl fmt::Display for PluginProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = self.plugin.as_deref().unwrap_or("(unknown)");
+        write!(f, "plugin {name} not loaded: {}", self.file)?;
+        if let Some(line) = self.line {
+            write!(f, ":{line}")?;
+        }
+        write!(f, ": {} ({})", self.message, self.fix)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StateFile {
+    pub version: u32,
+    pub plugins: BTreeMap<String, Installed>,
+}
+
+/// One installed plugin. This record is also the user's consent: `digest` is what they agreed to.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Installed {
+    /// Directory name under `store/`.
+    pub dir: String,
+    pub digest: String,
+    /// SHA-256 of the manifest and of each listed file, to say which one changed.
+    pub file_hashes: BTreeMap<String, String>,
+    pub enabled: bool,
+    pub installed_at_ms: u64,
+    pub source: Source,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Source {
+    Folder { location: String },
+    Archive { location: String, sha256: String },
+    Git { location: String, commit: String },
+}
+
+/// A plugin directory that passed the rules for user plugins.
+#[derive(Debug)]
+pub struct Inspected {
+    /// `content_sha256` is filled in by the host.
+    pub manifest: PluginManifest,
+    pub file_hashes: BTreeMap<String, String>,
+    /// Binds the manifest and every listed file.
+    pub digest: String,
+}
+
+/// The first line of `raw` that names `key`.
+fn line_of(raw: &str, key: &str) -> Option<usize> {
+    let quoted = format!("\"{key}\"");
+    raw.lines().position(|l| l.contains(&quoted)).map(|i| i + 1)
+}
+
+fn parse_problem(file: &str, err: &serde_json::Error) -> PluginProblem {
+    let text = err.to_string();
+    let quoted = text.split('`').nth(1).unwrap_or_default();
+    let fix = if err.is_syntax() || err.is_eof() {
+        "检查这一行附近的逗号、引号和括号".to_owned()
+    } else if text.starts_with("missing field") {
+        format!("在清单里补上 \"{quoted}\"")
+    } else if text.starts_with("unknown field") {
+        format!("删掉 \"{quoted}\"，或改成 docs/插件规范.md 第二节里的字段名")
+    } else {
+        "按 docs/插件规范.md 第二节改这一行的值".to_owned()
+    };
+    PluginProblem {
+        file: file.to_owned(),
+        line: Some(err.line()),
+        message: format!("清单读不懂：{text}"),
+        fix,
+        ..Default::default()
+    }
+}
+
+fn plain_text(text: &str, max: usize) -> bool {
+    !text.trim().is_empty()
+        && text.chars().count() <= max
+        && !text
+            .chars()
+            .any(|c| c.is_control() || is_invisible_format_char(c))
+}
+
+/// What a plugin the user installs may be: `(key in the manifest, what is wrong, how to fix)`.
+/// Everything here is either impossible to confine or would let it pass for one of ours.
+fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'static str)> {
+    let p = &m.permissions;
+    let slug = plugin_tool_slug(&m.id).ok();
+    let id = m.id.as_str();
+    let publisher = m.signature.publisher.trim().to_lowercase();
+    if id == "nexteda" || id.starts_with("nexteda.") || id.starts_with("nexteda-") {
+        return Some((
+            "id",
+            "nexteda 开头的 id 留给自带插件",
+            "换成你自己的前缀，如 liwei.power-check",
+        ));
+    }
+    let Some(slug) = slug else {
+        return Some((
+            "id",
+            "id 只能用小写字母、数字和单个的 . -",
+            "如 liwei.power-check",
+        ));
+    };
+    if ["official", "nexteda", "官方"].contains(&publisher.as_str()) {
+        return Some((
+            "publisher",
+            "自己装的插件不能自称官方",
+            "publisher 写你自己的名字",
+        ));
+    }
+    if !plain_text(&m.name, MAX_NAME_CHARS) {
+        return Some((
+            "name",
+            "name 为空、过长或含看不见的字符",
+            "写 40 字以内的普通文字",
+        ));
+    }
+    if !m
+        .description
+        .as_deref()
+        .is_some_and(|d| plain_text(d, MAX_DESCRIPTION_CHARS))
+    {
+        return Some((
+            "description",
+            "缺少一句话说明",
+            "加 \"description\": \"装了能做什么\"，80 字以内",
+        ));
+    }
+    if !p.credentials.is_empty() {
+        return Some(("credentials", "自己装的插件拿不到密钥", "改成 []"));
+    }
+    if p.network != "none" {
+        return Some((
+            "network",
+            "暂时只收不联网的插件：Node 只能整个放开网络，限不住域名",
+            "改成 \"none\"",
+        ));
+    }
+    if p.filesystem == FilesystemScope::WorkcopyOnly {
+        return Some((
+            "filesystem",
+            "Node 插件还不支持 workcopy-only",
+            "改成 \"none\" 或 \"project-readonly\"",
+        ));
+    }
+    if m.object_fingerprints.is_some() {
+        return Some((
+            "objectFingerprints",
+            "它决定证据过没过期，只接受自带插件声明",
+            "删掉这一项",
+        ));
+    }
+    match m.kind {
+        PluginKind::Pack => None,
+        PluginKind::Wasm => Some((
+            "kind",
+            "wasm 插件还不能运行",
+            "改用 \"pack\" 或 \"process\"",
+        )),
+        PluginKind::Process => {
+            let entry = m.entry.as_deref().unwrap_or_default();
+            if !SCRIPT_EXTENSIONS.iter().any(|ext| entry.ends_with(ext)) {
+                Some((
+                    "entry",
+                    "只收 Node 脚本：exe、Python 等程序没法限制它读写和联网",
+                    "entry 写 .mjs、.cjs 或 .js 文件",
+                ))
+            } else if !m.files.iter().any(|f| f == entry) {
+                Some(("entry", "entry 没有列在 files 里", "把它加进 files"))
+            } else if p.external_binary != ["node"] {
+                Some(("externalBinary", "只能声明 node", "改成 [\"node\"]"))
+            } else if RESERVED_HOST_TOOL_PREFIXES
+                .iter()
+                .any(|r| format!("{slug}__").starts_with(r))
+            {
+                Some((
+                    "id",
+                    "这个 id 生成的工具名会和宿主工具撞上",
+                    "换一个不以 workspace、plugins、pack 开头的 id",
+                ))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Read the plugin in `dir` and check it against the rules for user plugins. Nothing is run.
+pub fn inspect_plugin(dir: &Path) -> Result<Inspected, Box<PluginProblem>> {
+    let path = dir.join(MANIFEST_FILE);
+    let file = display_path(&path);
+    let at = |line: Option<usize>, message: String, fix: &str| {
+        Box::new(PluginProblem {
+            file: file.clone(),
+            line,
+            message,
+            fix: fix.to_owned(),
+            ..Default::default()
+        })
+    };
+    let raw = fs::symlink_metadata(&path)
+        .ok()
+        .filter(|meta| {
+            !is_link_or_reparse(meta) && meta.is_file() && meta.len() <= MAX_MANIFEST_BYTES
+        })
+        .and_then(|_| fs::read_to_string(&path).ok())
+        .ok_or_else(|| {
+            at(
+                None,
+                "没有可读的清单文件".to_owned(),
+                "目录根下要有 UTF-8 的 nexteda-plugin.json，不超过 256 KB，不能是链接",
+            )
+        })?;
+    let mut manifest: PluginManifest =
+        serde_json::from_str(&raw).map_err(|e| Box::new(parse_problem(&file, &e)))?;
+    let named = |mut problem: Box<PluginProblem>| {
+        problem.plugin = Some(manifest.id.clone());
+        problem
+    };
+    if let Some((key, message, fix)) = broken_rule(&manifest) {
+        return Err(named(at(line_of(&raw, key), message.to_owned(), fix)));
+    }
+    manifest.validate().map_err(|e| {
+        named(at(
+            None,
+            format!("{e:#}"),
+            "按 docs/插件规范.md 第二节改清单",
+        ))
+    })?;
+    let mut file_hashes = BTreeMap::new();
+    for rel in &manifest.files {
+        let hash = verify_regular_plugin_file(dir, rel)
+            .and_then(|p| hash_file_streaming(&p))
+            .map_err(|e| {
+                let name = rel.rsplit('/').next().unwrap_or(rel);
+                let line = raw.lines().position(|l| l.contains(name)).map(|i| i + 1);
+                named(at(
+                    line,
+                    format!("files 里的 {rel} 用不了：{e:#}"),
+                    "放回这个文件，或从 files 里删掉",
+                ))
+            })?;
+        file_hashes.insert(rel.clone(), hash);
+    }
+    let content = content_sha256_of(&file_hashes);
+    if !manifest.content_sha256.is_empty() && manifest.content_sha256 != content {
+        return Err(named(at(
+            line_of(&raw, "contentSha256"),
+            "contentSha256 和文件对不上".to_owned(),
+            "删掉 contentSha256（宿主会自己算），或者换一份完整的插件",
+        )));
+    }
+    let manifest_hash = hex_sha256(raw.as_bytes());
+    let digest = hex_sha256(format!("{manifest_hash}\n{content}\n").as_bytes());
+    file_hashes.insert(MANIFEST_FILE.to_owned(), manifest_hash);
+    manifest.content_sha256 = content;
+    Ok(Inspected {
+        manifest,
+        file_hashes,
+        digest,
+    })
+}
+
+/// Why `manifest` cannot sit next to the plugins already loaded.
+pub fn conflict(
+    manifest: &PluginManifest,
+    others: &[LoadedPlugin],
+) -> Option<(&'static str, String)> {
+    let squash = |s: &str| s.split_whitespace().collect::<String>().to_lowercase();
+    let slug = plugin_tool_slug(&manifest.id).ok();
+    others.iter().find_map(|other| {
+        let theirs = &other.manifest;
+        if theirs.id == manifest.id || plugin_tool_slug(&theirs.id).ok() == slug {
+            Some(("id", format!("id 和已有的插件 {} 撞了", theirs.id)))
+        } else if squash(&theirs.name) == squash(&manifest.name) {
+            Some(("name", format!("名字和已有的插件 {} 一样", theirs.id)))
+        } else {
+            None
+        }
+    })
+}
+
+/// `state.json` under `plugins_dir`; a missing file means nothing was installed. A file that
+/// cannot be understood is reported and left alone.
+pub fn read_state(plugins_dir: &Path) -> Result<StateFile, Box<PluginProblem>> {
+    let path = plugins_dir.join(STATE_FILE);
+    let problem = |line: Option<usize>, message: String| {
+        Box::new(PluginProblem {
+            file: display_path(&path),
+            line,
+            message,
+            fix: "从备份恢复这个文件；确认不要原来装的插件了，删掉它再重新安装".to_owned(),
+            ..Default::default()
+        })
+    };
+    let raw = match fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            return Ok(StateFile {
+                version: STATE_VERSION,
+                ..Default::default()
+            });
+        }
+        Err(e) => return Err(problem(None, format!("装过的插件记录读不出来：{e}"))),
+    };
+    let state: StateFile = serde_json::from_str(&raw)
+        .map_err(|e| problem(Some(e.line()), format!("装过的插件记录读不懂：{e}")))?;
+    if state.version != STATE_VERSION {
+        return Err(problem(
+            None,
+            format!("记录版本 {} 这个程序不认识", state.version),
+        ));
+    }
+    Ok(state)
+}
+
+fn load_one(
+    plugins_dir: &Path,
+    id: &str,
+    record: &Installed,
+    loaded: &[LoadedPlugin],
+) -> Result<LoadedPlugin, Box<PluginProblem>> {
+    let dir = plugins_dir.join("store").join(&record.dir);
+    let problem = |file: &Path, message: String, fix: &str| {
+        Box::new(PluginProblem {
+            plugin: Some(id.to_owned()),
+            file: display_path(file),
+            message,
+            fix: fix.to_owned(),
+            ..Default::default()
+        })
+    };
+    let reinstall = "重新安装一次，看过确认卡再同意";
+    let real_dir = !record.dir.contains(['/', '\\', ':'])
+        && record.dir != ".."
+        && fs::symlink_metadata(&dir).is_ok_and(|m| !is_link_or_reparse(&m) && m.is_dir());
+    if !real_dir {
+        return Err(problem(&dir, "装好的文件不见了".to_owned(), reinstall));
+    }
+    let found = inspect_plugin(&dir)?;
+    if found.digest != record.digest || found.manifest.id != id {
+        let changed = found
+            .file_hashes
+            .iter()
+            .find(|(rel, hash)| record.file_hashes.get(*rel) != Some(*hash))
+            .map_or(MANIFEST_FILE, |(rel, _)| rel);
+        let message = "装好之后内容变了，和你同意时不一样".to_owned();
+        return Err(problem(&dir.join(changed), message, reinstall));
+    }
+    if let Some((_, message)) = conflict(&found.manifest, loaded) {
+        return Err(problem(
+            &dir.join(MANIFEST_FILE),
+            message,
+            "卸掉它，或换个 id、名字再装",
+        ));
+    }
+    Ok(LoadedPlugin {
+        dir,
+        manifest: found.manifest,
+    })
+}
+
+/// The enabled user plugins under `data_dir`, and why any others did not load. Never fails: the
+/// program has to start whatever a user plugin looks like.
+pub fn load_user_plugins(
+    data_dir: &Path,
+    builtins: &[LoadedPlugin],
+) -> (Vec<LoadedPlugin>, Vec<PluginProblem>) {
+    let plugins_dir = data_dir.join("plugins");
+    let state = match read_state(&plugins_dir) {
+        Ok(state) => state,
+        Err(problem) => return (Vec::new(), vec![*problem]),
+    };
+    let mut taken = builtins.to_vec();
+    let mut problems = Vec::new();
+    for (id, record) in state.plugins.iter().filter(|(_, r)| r.enabled) {
+        match load_one(&plugins_dir, id, record, &taken) {
+            Ok(plugin) => taken.push(plugin),
+            Err(mut problem) => {
+                // An unreadable manifest names nobody; the record says whose it is.
+                problem.plugin.get_or_insert_with(|| id.clone());
+                problems.push(*problem);
+            }
+        }
+    }
+    (taken.split_off(builtins.len()), problems)
+}

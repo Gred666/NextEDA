@@ -129,9 +129,12 @@ fn run_mcp(args: &[&str]) -> Result<()> {
         idx += 1;
     }
     let project = project.ok_or_else(|| anyhow::anyhow!("mcp requires --project <dir>"))?;
+    // Without a user data directory there is nowhere plugins could have been installed.
+    let data_dir = nexteda_host::experience::default_data_dir().ok();
     nexteda_host::serve_stdio(
         &project,
         plugins.as_deref(),
+        data_dir.as_deref(),
         readonly,
         review_timeout,
         plugin_call_timeout,

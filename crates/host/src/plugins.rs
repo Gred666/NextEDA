@@ -13,7 +13,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
-const RESERVED_HOST_TOOL_PREFIXES: [&str; 4] = ["workspace_", "plugins_", "pack_", "experience_"];
+pub(crate) const RESERVED_HOST_TOOL_PREFIXES: [&str; 4] = ["workspace_", "plugins_", "pack_", "experience_"];
 /// v2 stores the full pinned descriptors so a re-pin prompt can show the old text; v1 (digest
 /// only) is still read.
 const PIN_FILE_VERSION: u32 = 2;
@@ -132,19 +132,24 @@ pub fn load_plugins(plugins_root: &Path) -> Result<Vec<LoadedPlugin>> {
 
 /// Deterministic SHA-256 over the sorted `(relative_path, file_sha256)` pairs of declared plugin files.
 pub fn compute_plugin_content_sha256(plugin_dir: &Path, files: &[String]) -> Result<String> {
-    let mut sorted: Vec<&str> = files.iter().map(String::as_str).collect();
-    sorted.sort_unstable();
-    sorted.dedup();
-    let mut hasher = Sha256::new();
-    for rel in sorted {
+    let mut digests = BTreeMap::new();
+    for rel in files {
         let path = verify_regular_plugin_file(plugin_dir, rel)?;
-        let file_digest = hash_file_streaming(&path)?;
+        digests.insert(rel.clone(), hash_file_streaming(&path)?);
+    }
+    Ok(content_sha256_of(&digests))
+}
+
+/// The content hash of files already hashed one by one.
+pub(crate) fn content_sha256_of(digests: &BTreeMap<String, String>) -> String {
+    let mut hasher = Sha256::new();
+    for (rel, file_digest) in digests {
         hasher.update(rel.as_bytes());
         hasher.update(b"\0");
         hasher.update(file_digest.as_bytes());
         hasher.update(b"\n");
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    format!("{:x}", hasher.finalize())
 }
 
 // `McpToolDescriptor` (the pinned name, description, inputSchema, annotations) and its digest

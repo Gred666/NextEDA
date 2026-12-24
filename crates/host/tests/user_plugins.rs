@@ -1,0 +1,430 @@
+//! Plugins the user installed, through the real host binary.
+
+use nexteda_host::user_plugins::{Installed, Source, StateFile, inspect_plugin};
+use serde_json::{Value, json};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+struct Host {
+    child: Child,
+    lines: std::io::Lines<BufReader<std::process::ChildStdout>>,
+    id: u64,
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Host {
+    fn start(root: &Path) -> Self {
+        Self::spawn(root, &[])
+    }
+
+    fn start_with_node(root: &Path, node: &Path) -> Self {
+        // Node 24 cannot deny the network; the host refuses it without this development switch.
+        Self::spawn(
+            root,
+            &[
+                ("NEXTEDA_NODE", node.as_os_str()),
+                ("NEXTEDA_ALLOW_NODE_NETWORK", "1".as_ref()),
+            ],
+        )
+    }
+
+    fn spawn(root: &Path, envs: &[(&str, &std::ffi::OsStr)]) -> Self {
+        let project = root.join("工程 project");
+        fs::create_dir_all(&project).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
+            .args(["mcp", "--readonly", "--project"])
+            .arg(&project)
+            .arg("--plugins")
+            .arg(root.join("builtin"))
+            .env("NEXTEDA_DATA_DIR", root.join("数据 data"))
+            .env("NEXTEDA_CACHE_DIR", root.join("cache"))
+            .envs(envs.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        Self {
+            child,
+            lines,
+            id: 0,
+        }
+    }
+
+    /// `None` when the host exited instead of answering.
+    fn request(&mut self, method: &str, params: Value) -> Option<Value> {
+        self.id += 1;
+        let message =
+            json!({ "jsonrpc": "2.0", "id": self.id, "method": method, "params": params });
+        writeln!(self.child.stdin.as_mut()?, "{message}").ok()?;
+        loop {
+            let reply: Value = serde_json::from_str(&self.lines.next()?.ok()?).unwrap();
+            if reply["id"] == self.id {
+                return Some(reply);
+            }
+        }
+    }
+
+    fn call(&mut self, tool: &str, arguments: Value) -> Option<Value> {
+        if self.id == 0 {
+            self.request(
+                "initialize",
+                json!({ "protocolVersion": "2025-06-18", "capabilities": {},
+                        "clientInfo": { "name": "test", "version": "0" } }),
+            )?;
+        }
+        let reply = self.request(
+            "tools/call",
+            json!({ "name": tool, "arguments": arguments }),
+        )?;
+        Some(reply["result"].clone())
+    }
+}
+
+fn manifest(id: &str, name: &str) -> Value {
+    json!({
+        "schemaVersion": 1, "id": id, "name": name, "description": "选料时先看公司清单",
+        "version": "1.0.0", "kind": "pack", "license": "MIT", "files": ["skills/parts.md"],
+        "permissions": { "filesystem": "none", "network": "none" },
+        "signature": { "publisher": "liwei", "status": "unsigned" }
+    })
+}
+
+fn write_plugin(dir: &Path, manifest: &Value) {
+    fs::create_dir_all(dir.join("skills")).unwrap();
+    fs::write(dir.join("skills/parts.md"), "# 公司常用料\n").unwrap();
+    let text = serde_json::to_string_pretty(manifest).unwrap();
+    fs::write(dir.join("nexteda-plugin.json"), text).unwrap();
+}
+
+fn builtin(root: &Path) {
+    let dir = root.join("builtin/basics");
+    let mut m = manifest("nexteda.basics", "自带基础包");
+    m["signature"]["publisher"] = json!("official");
+    m["contentSha256"] = json!("");
+    write_plugin(&dir, &m);
+    m["contentSha256"] = json!(
+        nexteda_host::compute_plugin_content_sha256(&dir, &["skills/parts.md".into()]).unwrap()
+    );
+    write_plugin(&dir, &m);
+}
+
+fn store(root: &Path, id: &str) -> PathBuf {
+    root.join("数据 data/plugins/store").join(id)
+}
+
+/// What installing writes: the copy in the store and the record of what was agreed to.
+fn install(root: &Path, ids: &[&str]) {
+    let plugins = ids
+        .iter()
+        .map(|id| {
+            let found = inspect_plugin(&store(root, id)).unwrap();
+            let record = Installed {
+                dir: (*id).to_owned(),
+                digest: found.digest,
+                file_hashes: found.file_hashes,
+                enabled: true,
+                installed_at_ms: 0,
+                source: Source::Folder {
+                    location: "D:/插件".into(),
+                },
+            };
+            ((*id).to_owned(), record)
+        })
+        .collect();
+    let state = StateFile {
+        version: 1,
+        plugins,
+    };
+    let path = root.join("数据 data/plugins/state.json");
+    fs::write(path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+}
+
+/// `(loaded ids with their source, problems)` as `plugins_list` reports them.
+fn listed(root: &Path) -> (Vec<String>, Vec<Value>) {
+    let mut host = Host::start(root);
+    let result = host
+        .call("plugins_list", json!({}))
+        .expect("the host must start");
+    let body = &result["structuredContent"];
+    let ids = body["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            format!(
+                "{} {}",
+                p["id"].as_str().unwrap(),
+                p["source"].as_str().unwrap()
+            )
+        })
+        .collect();
+    (ids, body["problems"].as_array().unwrap().clone())
+}
+
+#[test]
+fn a_broken_user_plugin_stops_only_itself_and_says_what_to_fix() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    builtin(root);
+    for (id, name) in [
+        ("a.good", "好的"),
+        ("b.changed", "会被改的"),
+        ("c.broken", "会写坏的"),
+    ] {
+        write_plugin(&store(root, id), &manifest(id, name));
+    }
+    install(root, &["a.good", "b.changed", "c.broken"]);
+
+    let (ids, problems) = listed(root);
+    assert_eq!(
+        ids,
+        [
+            "nexteda.basics builtin",
+            "a.good user",
+            "b.changed user",
+            "c.broken user"
+        ]
+    );
+    assert_eq!(problems, Vec::<Value>::new());
+
+    // A file changed after install, and a manifest that lost its "kind".
+    fs::write(
+        store(root, "b.changed").join("skills/parts.md"),
+        "# 换过了\n",
+    )
+    .unwrap();
+    let mut broken = manifest("c.broken", "会写坏的");
+    broken.as_object_mut().unwrap().remove("kind");
+    write_plugin(&store(root, "c.broken"), &broken);
+
+    let (ids, problems) = listed(root);
+    assert_eq!(ids, ["nexteda.basics builtin", "a.good user"]);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert_eq!(problems[0]["plugin"], "b.changed");
+    let file = problems[0]["file"].as_str().unwrap();
+    assert!(file.ends_with("b.changed/skills/parts.md"), "{file}");
+    assert!(problems[0]["fix"].as_str().unwrap().contains("重新安装"));
+    assert_eq!(problems[1]["plugin"], "c.broken");
+    let file = problems[1]["file"].as_str().unwrap();
+    assert!(file.ends_with("c.broken/nexteda-plugin.json"), "{file}");
+    assert!(problems[1]["line"].as_u64().is_some());
+    assert!(
+        problems[1]["fix"].as_str().unwrap().contains("\"kind\""),
+        "{problems:?}"
+    );
+
+    // The content of the good one is served; the stopped ones are not.
+    let mut host = Host::start(root);
+    let read = |host: &mut Host, id: &str| {
+        host.call(
+            "pack_read",
+            json!({ "pluginId": id, "path": "skills/parts.md" }),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        read(&mut host, "a.good")["structuredContent"]["content"],
+        "# 公司常用料\n"
+    );
+    assert_eq!(read(&mut host, "b.changed")["isError"], true);
+}
+
+#[test]
+fn an_unreadable_record_keeps_the_builtins_and_a_broken_builtin_still_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    builtin(root);
+    let state = root.join("数据 data/plugins/state.json");
+    fs::create_dir_all(state.parent().unwrap()).unwrap();
+    fs::write(&state, "{\n  not json").unwrap();
+    let (ids, problems) = listed(root);
+    assert_eq!(ids, ["nexteda.basics builtin"]);
+    assert_eq!(problems[0]["line"], 2);
+    assert!(
+        problems[0]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("plugins/state.json")
+    );
+    assert_eq!(fs::read_to_string(&state).unwrap(), "{\n  not json");
+
+    fs::write(root.join("builtin/basics/skills/parts.md"), "tampered").unwrap();
+    let mut host = Host::start(root);
+    assert!(
+        host.call("plugins_list", json!({})).is_none(),
+        "a broken built-in plugin must still stop the host"
+    );
+}
+
+/// Every rule for user plugins, one violation at a time against a manifest that passes.
+#[test]
+fn what_a_user_plugin_may_not_be() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("p");
+    let script = |m: &mut Value| {
+        m["kind"] = json!("process");
+        m["entry"] = json!("main.mjs");
+        m["files"] = json!(["main.mjs"]);
+        m["permissions"] = json!({ "filesystem": "project-readonly", "network": "none", "externalBinary": ["node"] });
+    };
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("main.mjs"), "").unwrap();
+    let check = |edit: &dyn Fn(&mut Value)| {
+        let mut m = manifest("liwei.check", "检查");
+        edit(&mut m);
+        write_plugin(&dir, &m);
+        inspect_plugin(&dir).map(|_| ()).map_err(|p| p.message)
+    };
+    assert_eq!(check(&|_| {}), Ok(()));
+    assert_eq!(check(&script), Ok(()));
+    let refused = |edit: &dyn Fn(&mut Value), word: &str| {
+        let message = check(edit).expect_err(word);
+        assert!(message.contains(word), "{word}: {message}");
+    };
+    for id in ["nexteda.x", "nexteda", "nexteda-x"] {
+        refused(&|m| m["id"] = json!(id), "留给自带插件");
+    }
+    refused(&|m| m["id"] = json!("a..b"), "id 只能用");
+    for publisher in ["official", " Official ", "NextEDA", "官方"] {
+        refused(
+            &|m| m["signature"]["publisher"] = json!(publisher),
+            "自称官方",
+        );
+    }
+    refused(&|m| m["name"] = json!("a\u{202E}b"), "看不见");
+    refused(&|m| m["description"] = json!(null), "说明");
+    refused(&|m| m["description"] = json!("长".repeat(81)), "说明");
+    refused(&|m| m["contentSha256"] = json!("0".repeat(64)), "对不上");
+    refused(&|m| m["files"] = json!(["skills/nothing.md"]), "nothing.md");
+    refused(&|m| m["files"] = json!(["../p/main.mjs"]), "main.mjs");
+    let process = |key: &'static str, value: Value| {
+        move |m: &mut Value| {
+            script(m);
+            match key {
+                "entry" | "objectFingerprints" | "kind" | "id" => m[key] = value.clone(),
+                _ => m["permissions"][key] = value.clone(),
+            }
+        }
+    };
+    refused(&process("entry", json!("nexteda-eda-jlceda")), "只收 Node");
+    refused(&process("entry", json!("main.py")), "只收 Node");
+    refused(&process("entry", json!("other.mjs")), "没有列在 files");
+    refused(
+        &process("externalBinary", json!(["node", "python"])),
+        "只能声明 node",
+    );
+    refused(&process("externalBinary", json!([])), "只能声明 node");
+    refused(&process("credentials", json!(["jlcpcb-openapi"])), "密钥");
+    refused(
+        &process("network", json!("allowlist:example.com")),
+        "不联网",
+    );
+    refused(
+        &process("filesystem", json!("workcopy-only")),
+        "workcopy-only",
+    );
+    refused(&process("kind", json!("wasm")), "wasm");
+    refused(&process("id", json!("pack-tools")), "撞上");
+    refused(
+        &process("objectFingerprints", json!({ "tool": "t", "files": ["a"] })),
+        "证据",
+    );
+}
+
+#[test]
+fn a_user_plugin_cannot_take_the_place_of_another() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    builtin(root);
+    // Same tool prefix as the built-in (`nexteda_basics`) is already refused by the id rule, so
+    // the clashes left are its name and each other.
+    write_plugin(&store(root, "a.b"), &manifest("a.b", "第一个"));
+    write_plugin(&store(root, "a-b"), &manifest("a-b", "同一个工具前缀"));
+    write_plugin(&store(root, "z.copy"), &manifest("z.copy", "自带 基础包"));
+    install(root, &["a.b", "a-b", "z.copy"]);
+    let (ids, problems) = listed(root);
+    assert_eq!(ids, ["nexteda.basics builtin", "a-b user"]);
+    assert!(
+        problems[0]["message"].as_str().unwrap().contains("a-b"),
+        "{problems:?}"
+    );
+    assert!(
+        problems[1]["message"]
+            .as_str()
+            .unwrap()
+            .contains("nexteda.basics"),
+        "{problems:?}"
+    );
+}
+
+/// A user's Node plugin runs under the same permission model and pin gate as a built-in one.
+#[test]
+fn a_user_script_plugin_starts_and_a_broken_script_does_not_affect_it() {
+    let Some(node) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    builtin(root);
+    let probe = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/probe-plugin/probe.mjs");
+    for (id, name, source) in [
+        ("a.probe", "探针", fs::read_to_string(probe).unwrap()),
+        ("b.crash", "一启动就退出", "process.exit(3)".to_owned()),
+    ] {
+        let dir = store(root, id);
+        let mut m = manifest(id, name);
+        m["kind"] = json!("process");
+        m["entry"] = json!("main.mjs");
+        m["files"] = json!(["main.mjs"]);
+        m["permissions"]["externalBinary"] = json!(["node"]);
+        write_plugin(&dir, &m);
+        fs::write(dir.join("main.mjs"), source).unwrap();
+    }
+    install(root, &["a.probe", "b.crash"]);
+
+    let mut host = Host::start_with_node(root, &node);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let states = loop {
+        let listed = host.call("plugins_list", json!({})).unwrap();
+        let plugins = listed["structuredContent"]["plugins"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let states: Vec<Value> = plugins[1..]
+            .iter()
+            .map(|p| p["process"]["state"].clone())
+            .collect();
+        if states.iter().all(|s| s != "starting") || std::time::Instant::now() > deadline {
+            break (states, plugins);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    assert_eq!(
+        states.0,
+        [json!("running"), json!("failed")],
+        "{:?}",
+        states.1
+    );
+}
+
+/// Absolute path of `node` on PATH if it has a stable `--permission` (22.13+).
+fn node_with_permission() -> Option<PathBuf> {
+    let out = Command::new("node")
+        .args(["-p", "process.execPath + '|' + process.versions.node"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let (path, version) = text.trim().split_once('|')?;
+    let v: Vec<u32> = version.split('.').filter_map(|p| p.parse().ok()).collect();
+    (v.len() >= 2 && (v[0], v[1]) >= (22, 13)).then(|| PathBuf::from(path))
+}
