@@ -2188,3 +2188,106 @@ fn mcp_stdio_plugin_fingerprints_expire_only_the_changed_part() -> Result<()> {
     );
     Ok(())
 }
+
+/// Install the probe script from a folder, a zip and a git repository, then pin and call each one
+/// through the real host, in a data directory with Chinese and spaces in its path (#447).
+#[test]
+fn mcp_stdio_runs_plugins_installed_from_folder_zip_and_git() -> Result<()> {
+    use nexteda_host::plugin_install::Installer;
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let (builtins, project, scratch) = (tempdir()?, tempdir()?, tempdir()?);
+    let data = scratch.path().join("应用 数据");
+    let probe = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/probe-plugin/probe.mjs"),
+    )?;
+    let files = |id: &str| {
+        let manifest = json!({
+            "schemaVersion": 1, "id": id, "name": id, "description": "探针", "version": "1.0.0",
+            "kind": "process", "license": "MIT", "entry": "脚本 目录/probe.mjs",
+            "files": ["脚本 目录/probe.mjs"],
+            "permissions": { "filesystem": "none", "network": "none", "externalBinary": ["node"] },
+            "signature": { "publisher": "test", "status": "unsigned" }
+        });
+        [
+            ("nexteda-plugin.json", manifest.to_string().into_bytes()),
+            ("脚本 目录/probe.mjs", probe.clone()),
+        ]
+    };
+
+    let folder = scratch.path().join("源 文件夹");
+    for (name, bytes) in files("c.folder") {
+        fs::create_dir_all(folder.join("脚本 目录"))?;
+        fs::write(folder.join(name), bytes)?;
+    }
+    let archive = scratch.path().join("插件.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&archive)?);
+    for (name, bytes) in files("c.zip") {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())?;
+        zip.write_all(&bytes)?;
+    }
+    zip.finish()?;
+    let repo = git2::Repository::init(scratch.path().join("repo"))?;
+    let mut index = repo.index()?;
+    for (name, bytes) in files("c.git") {
+        fs::create_dir_all(scratch.path().join("repo/脚本 目录"))?;
+        fs::write(scratch.path().join("repo").join(name), bytes)?;
+        index.add_path(Path::new(name))?;
+    }
+    let who = git2::Signature::now("t", "t@example.invalid")?;
+    let tree = repo.find_tree(index.write_tree()?)?;
+    repo.commit(Some("HEAD"), &who, &who, "c", &tree, &[])?;
+    let repo_path = scratch
+        .path()
+        .join("repo")
+        .to_string_lossy()
+        .replace('\\', "/");
+    let url = format!("file:///{}", repo_path.trim_start_matches('/'));
+
+    let installer = Installer {
+        data_dir: &data,
+        builtins: &[],
+        cancelled: &|| false,
+        allow_local_git: true,
+    };
+    for source in [
+        folder.to_str().context("folder")?,
+        archive.to_str().context("zip")?,
+        &url,
+    ] {
+        let staged = installer
+            .stage(source)
+            .map_err(|p| anyhow::anyhow!("{p}"))?;
+        let digest = staged.inspected.digest.clone();
+        installer
+            .commit(staged, &digest)
+            .map_err(|p| anyhow::anyhow!("{p}"))?;
+    }
+    // What was installed from can go away.
+    fs::remove_dir_all(&folder)?;
+    fs::remove_file(&archive)?;
+
+    let mut envs = node_env(&node, major);
+    envs.push(("NEXTEDA_DATA_DIR", data.to_str().context("data dir")?));
+    let mut client =
+        McpClient::spawn_with_env(project.path(), builtins.path(), false, None, &[], &envs)?;
+    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    wait_for_plugins_to_settle(&mut client)?;
+    client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    for (id, tool) in [
+        ("c.folder", "c_folder__probe"),
+        ("c.zip", "c_zip__probe"),
+        ("c.git", "c_git__probe"),
+    ] {
+        let pinned = client.call_tool("plugins_verify_tool_pins", json!({ "pluginId": id }))?;
+        assert_eq!(pinned["structuredContent"]["status"], "pinned", "{pinned}");
+        let call = client.call_tool(tool, json!({}))?;
+        assert_ne!(call["isError"], true, "{call}");
+        assert_eq!(call["structuredContent"]["execArgv"][0], "--permission");
+        let cwd = call["structuredContent"]["cwd"].as_str().context("cwd")?;
+        assert!(cwd.contains("应用 数据"), "{cwd}");
+    }
+    client.shutdown()
+}

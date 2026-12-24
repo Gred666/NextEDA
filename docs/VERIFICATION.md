@@ -23,6 +23,10 @@ cargo test --locked -p nexteda-host --test experience_stdio -- --nocapture
 
 # 用户装的插件：两个来源、坏一个只停它自己、限制规则（#447，跑真宿主）：
 cargo test --locked -p nexteda-host --test user_plugins
+# 从文件夹、zip、git 仓库安装（拒绝项、取消、重复、同时装两个；装好的经真宿主调用要 node 22.13+）：
+cargo test --locked -p nexteda-host --test plugin_install
+cargo test --locked -p nexteda-host --test mcp_stdio installed_from
+cargo run --locked -q -p nexteda-host -- plugin-check <文件夹|zip|https 地址>
 # 插件运行目录与 nexteda://run/... 资源（#233 第 2 步）：
 cargo test --locked -p nexteda-host --lib runs
 cargo test --locked -p nexteda-host --test mcp_stdio run_files

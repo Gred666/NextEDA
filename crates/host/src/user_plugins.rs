@@ -11,7 +11,7 @@ use crate::plugins::{
 use crate::workspace::{display_path, hash_file_streaming, is_link_or_reparse};
 use nexteda_plugin_sdk::{FilesystemScope, PluginKind, PluginManifest, hex_sha256};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
@@ -20,7 +20,11 @@ use std::path::Path;
 pub const MANIFEST_FILE: &str = "nexteda-plugin.json";
 const STATE_FILE: &str = "state.json";
 const STATE_VERSION: u32 = 1;
-const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+pub(crate) const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+pub(crate) const MAX_ENTRIES: usize = 2000;
+pub(crate) const MAX_FILE_BYTES: u64 = 16 << 20;
+pub(crate) const MAX_TOTAL_BYTES: u64 = 64 << 20;
+const MAX_PATH_CHARS: usize = 180;
 const MAX_NAME_CHARS: usize = 40;
 const MAX_DESCRIPTION_CHARS: usize = 80;
 const SCRIPT_EXTENSIONS: [&str; 3] = [".mjs", ".cjs", ".js"];
@@ -38,8 +42,10 @@ pub struct PluginProblem {
 
 impl fmt::Display for PluginProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let name = self.plugin.as_deref().unwrap_or("(unknown)");
-        write!(f, "plugin {name} not loaded: {}", self.file)?;
+        if let Some(plugin) = &self.plugin {
+            write!(f, "{plugin}: ")?;
+        }
+        write!(f, "{}", self.file)?;
         if let Some(line) = self.line {
             write!(f, ":{line}")?;
         }
@@ -84,6 +90,60 @@ pub struct Inspected {
     pub file_hashes: BTreeMap<String, String>,
     /// Binds the manifest and every listed file.
     pub digest: String,
+}
+
+/// Why `rel` (with `/` separators) may not be a file inside a plugin on any platform.
+pub(crate) fn bad_path(rel: &str) -> Option<&'static str> {
+    if rel.chars().count() > MAX_PATH_CHARS {
+        return Some("路径太长");
+    }
+    if rel
+        .chars()
+        .any(|c| c.is_control() || r#"\:*?"<>|"#.contains(c))
+    {
+        return Some("名字里有不能用的字符");
+    }
+    rel.split('/').find_map(|part| {
+        let stem = part.split('.').next().unwrap_or_default().trim_end();
+        let stem = stem.to_ascii_uppercase();
+        let numbered = stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.ends_with(|c: char| c.is_ascii_digit());
+        if part.is_empty() {
+            Some("不能是绝对路径，也不能有空的一段")
+        } else if part.ends_with(['.', ' ']) {
+            Some("不能带 . 或 ..，名字不能以点或空格结尾")
+        } else if numbered || ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str()) {
+            Some("是 Windows 保留的设备名")
+        } else {
+            None
+        }
+    })
+}
+
+/// A file list that no platform can be trusted to hold, before any file is opened.
+fn bad_files(dir: &Path, files: &[String]) -> Option<String> {
+    if files.len() > MAX_ENTRIES {
+        return Some(format!("files 最多列 {MAX_ENTRIES} 个"));
+    }
+    let mut seen = BTreeSet::new();
+    let mut total = 0;
+    for rel in files {
+        if let Some(why) = bad_path(rel) {
+            return Some(format!("files 里的 {}：{why}", rel.escape_debug()));
+        }
+        if !seen.insert(rel.to_lowercase()) {
+            return Some(format!("files 里的 {rel} 重复了（大小写不同也算）"));
+        }
+        let size = fs::metadata(dir.join(rel)).map_or(0, |m| m.len());
+        total += size;
+        if size > MAX_FILE_BYTES || total > MAX_TOTAL_BYTES {
+            return Some(format!(
+                "{rel} 太大：单个文件不超过 16 MB，整个插件不超过 64 MB"
+            ));
+        }
+    }
+    None
 }
 
 /// The first line of `raw` that names `key`.
@@ -268,6 +328,9 @@ pub fn inspect_plugin(dir: &Path) -> Result<Inspected, Box<PluginProblem>> {
             "按 docs/插件规范.md 第二节改清单",
         ))
     })?;
+    if let Some(why) = bad_files(dir, &manifest.files) {
+        return Err(named(at(line_of(&raw, "files"), why, "改 files 列表")));
+    }
     let mut file_hashes = BTreeMap::new();
     for rel in &manifest.files {
         let hash = verify_regular_plugin_file(dir, rel)

@@ -87,3 +87,10 @@ TS SDK v1 请求默认 60 s 超时，超时后客户端发 `notifications/cancel
 ## 逐段查过没有链接，路径仍可能不是写的那个（2026-12-24）
 
 #365 把运行链接换成路径交给插件。Windows 会丢掉名字末尾的点和空格，`report.json.` 打开的是 `report.json`，`.. ` 等于 `..`；逐段 `symlink_metadata` 都查得到、也都不是链接。做法：解析出真实路径，和「规范化的运行根目录 + 链接各段」比较，不一致就拒绝。只查「在不在目录里」不够，因为那样仍会接受改写过的名字。
+
+## 装插件时的压缩包和仓库（#447）
+
+- Windows PowerShell 5.1 的 `Compress-Archive` 用 `\` 作压缩包里的分隔符；中文 Windows 上一些工具写 GBK 文件名且不置 UTF-8 标志。解压要两样都认，再做路径检查。
+- libgit2 的 WinHTTP 传输没有凭据回调时，会对内网和受信任站点自动用 Windows 登录身份。取用户给的地址必须装一个总是拒绝的回调。
+- libgit2 默认永远等；要设 `set_server_connect_timeout_in_milliseconds` 和 `set_server_timeout_in_milliseconds`。
+- libgit2 的本地传输不支持浅抓取（`depth`）；抓不存在的提交号或分支时可能不报错，只是没有 `FETCH_HEAD`。
