@@ -8,7 +8,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { buildChecklist, evaluate, ohms, renderChecklist, sourced } from '../lib/checklist.mjs';
-import { checkReadings, evidenceOf, renderReport } from '../lib/readings.mjs';
+import { MAX_PER_CALL, checkReadings, evidenceOf, renderReport } from '../lib/readings.mjs';
 
 /** A regulator from VIN to V33, a pulled-up line, a divider to ground, two resistors in parallel, an LED. */
 function netlist() {
@@ -121,10 +121,30 @@ test('only real readings become measurement evidence', () => {
   assert.deepEqual(evidenceOf(checkReadings(list, readings(values)), 'r.json'), []);
   const real = checkReadings(list, readings(values, { simulated: false, instrument: { model: 'UT61E+' } }));
   const evidence = evidenceOf(real, 'r.json sha256:1');
-  assert.deepEqual(evidence.map(e => [e.verdict, e.source, e.dependsOn[0]]), [
-    ['pass', 'measurement', 'unit:P1:C1.1'],
-    ['fail', 'measurement', 'unit:P1:R1.2'],
-  ]);
+  // One call, so one card: the first reading on top, the rest in `also`.
+  assert.equal(evidence.length, 1);
+  const [{ also, ...first }] = evidence;
+  assert.deepEqual(
+    [first.source, first.instrument, first.reference, first.verdict, first.reading, first.dependsOn],
+    ['measurement', 'UT61E+', 'r.json sha256:1', 'pass', '3.3 V', ['unit:P1:C1.1']],
+  );
+  assert.deepEqual(also.map(e => [e.verdict, e.reading, e.dependsOn]), [['fail', '0 V', ['unit:P1:R1.2']]]);
+});
+
+test('open and short are said in words, and more than one call takes is split', () => {
+  const results = Array.from({ length: MAX_PER_CALL + 1 }, (_, i) => ({
+    id: `R:N${i}`,
+    testPoint: `R${i}.1`,
+    detail: 'd',
+    verdict: 'fail',
+    reading: i ? { value: 'short', unit: 'Ω', statistic: 'single' } : { value: 'open', unit: 'Ω', statistic: 'min' },
+  }));
+  const instrument = { model: 'DM', serial: 'S1', firmware: '2' };
+  const calls = evidenceOf({ simulated: false, prototype: 'P1', instrument, results }, 'r.json');
+  assert.deepEqual(calls.map(c => 1 + (c.also?.length ?? 0)), [MAX_PER_CALL, 1]);
+  assert.deepEqual([calls[0].instrument, calls[0].reading, calls[0].also[0].reading], ['DM / S1 / 2', '开路，min', '对地短路']);
+  assert.ok(!('also' in calls[1]));
+  assert.equal(calls[1].instrument, 'DM / S1 / 2');
 });
 
 test('a readings file that could mislead is refused', () => {

@@ -53,18 +53,35 @@ export function checkReadings(list, data) {
   };
 }
 
-/** What `workspace_record_evidence` takes, one per judged reading of a real board. */
+/** The most conclusions one `workspace_record_evidence` call takes: the top one and `also`. */
+export const MAX_PER_CALL = 50;
+
+// A single reading is the plain case; min, max or an average is worth saying on the card.
+const readingText = ({ value, unit, statistic }) =>
+  [value === 'open' ? '开路' : value === 'short' ? '对地短路' : `${value} ${unit}`, statistic !== 'single' && statistic].filter(Boolean).join('，');
+
+/**
+ * The calls to `workspace_record_evidence` for the judged readings of a real board: each entry is one
+ * whole call (the caller only adds `files`), so a session of readings is one card for the person.
+ */
 export function evidenceOf(report, reference) {
   if (report.simulated) return [];
-  return report.results
+  const { model, serial, firmware } = report.instrument;
+  const instrument = [model, serial, firmware].filter(Boolean).join(' / ');
+  const judged = report.results
     .filter(r => r.reading && r.verdict !== 'unverified')
     .map(r => ({
       subject: `${report.prototype} ${r.id} @ ${r.testPoint}：${r.detail}`,
       verdict: r.verdict,
-      source: 'measurement',
-      reference,
+      reading: readingText(r.reading),
       dependsOn: [`unit:${report.prototype}:${r.testPoint}`],
     }));
+  const calls = [];
+  for (let i = 0; i < judged.length; i += MAX_PER_CALL) {
+    const [first, ...also] = judged.slice(i, i + MAX_PER_CALL);
+    calls.push({ source: 'measurement', instrument, reference, ...first, ...(also.length && { also }) });
+  }
+  return calls;
 }
 
 const VERDICT = { pass: '过', fail: '不过', unverified: '未验证' };

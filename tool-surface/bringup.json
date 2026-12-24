@@ -4,7 +4,7 @@
     {
       "name": "bringup_check_readings",
       "title": "Compare readings with the checklist",
-      "description": "Compare readings off a prototype with the checklist of the same netlist and facts; each failure names the net, its pins, the deciding parts and the requirements. readings is a JSON file: {\"simulated\":false,\"prototype\":\"P1\",\"instrument\":{\"model\":\"...\",\"serial\":\"...\",\"firmware\":\"...\"},\"readings\":[{\"item\":\"V:+3V3\",\"value\":3.29,\"unit\":\"V\",\"statistic\":\"single\"}]}; value may be \"open\" or \"short\" for resistance. Simulated readings are labelled and give no evidence. For real ones, pass each entry of evidence to workspace_record_evidence with files set to the project-relative readings file.",
+      "description": "Compare readings off a prototype with the checklist of the same netlist and facts; each failure names the net, its pins, the deciding parts and the requirements. readings is a JSON file: {\"simulated\":false,\"prototype\":\"P1\",\"instrument\":{\"model\":\"...\",\"serial\":\"...\",\"firmware\":\"...\"},\"readings\":[{\"item\":\"V:+3V3\",\"value\":3.29,\"unit\":\"V\",\"statistic\":\"single\"}]}; value may be \"open\" or \"short\" for resistance. Simulated readings are labelled and give no evidence. For real ones, each entry of evidence is one whole workspace_record_evidence call: pass it as is, adding only files with the project-relative readings file. It records that batch of readings with one card for the person to confirm.",
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
