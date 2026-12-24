@@ -174,6 +174,22 @@ fn an_approval_covers_only_what_was_shown() {
 }
 
 #[test]
+fn an_approval_still_holds_when_the_epoch_moves_while_the_card_is_open() {
+    let (_dir, mut ws) = project();
+    let prompt = ws.attest_prompt(input(said())).unwrap();
+    // A promote or a reclaim can finish while the person reads the card.
+    let WorkspaceSession::Managed(m) = &mut ws else {
+        unreachable!()
+    };
+    m.state.approval_epoch += 1;
+    let epoch = m.state.approval_epoch;
+    let written = ws
+        .record_attested(input(said()), &prompt.digest, "desk", &|| false)
+        .unwrap();
+    assert_eq!(written[0].approval_epoch, epoch);
+}
+
+#[test]
 fn a_measurement_names_its_instrument_and_every_reading() {
     let (_dir, mut ws) = project();
     for (path, field) in [
