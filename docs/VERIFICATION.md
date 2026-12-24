@@ -26,6 +26,8 @@ cargo test --locked -p nexteda-host --test carry_stdio
 # measurement / user 证据要人确认（#434）
 cargo test --locked -p nexteda-host --lib attest
 cargo test --locked -p nexteda-host --test attest_stdio
+# 桌面端检查页用例里点确认卡（先 cargo build -p nexteda-host；在 apps/desktop 下跑）：
+pnpm exec electron-vite build && pnpm exec playwright test host.spec -g 检查页和物料页
 # 进程插件的环境清理、工作目录、进程树回收（宿主拉起进程插件；PATH 上要有 node，没有就跳过）：
 cargo test --locked -p nexteda-host --lib plugin_process
 # 进程插件入口解析与 Node --permission 授权（PATH 上要有 node 22.13+，没有就跳过）：
