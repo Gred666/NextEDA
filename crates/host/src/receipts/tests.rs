@@ -144,11 +144,11 @@ fn work_copies_and_runs_are_told_apart_and_outside_files_are_only_named() -> Res
     let inputs = &open.receipt.inputs;
     assert_eq!(
         seen(&open),
-        ["out/n.net*", "a/a.sch*"],
+        ["a/a.sch*", "out/n.net*"],
         "a run file comes alone"
     );
-    assert_eq!(inputs[0].run.as_deref(), Some(earlier));
-    assert_eq!(inputs[1].workcopy.as_deref(), Some("w1"));
+    assert_eq!(inputs[0].workcopy.as_deref(), Some("w1"));
+    assert_eq!(inputs[1].run.as_deref(), Some(earlier));
     let skipped: Vec<_> = open.receipt.inputs_skipped.iter().collect();
     assert_eq!(skipped.len(), 2, "{skipped:?}");
     assert!(skipped.iter().any(|s| s.path == "private.pdf"));
@@ -162,9 +162,18 @@ fn work_copies_and_runs_are_told_apart_and_outside_files_are_only_named() -> Res
 #[test]
 fn a_file_that_changes_while_the_tool_runs_shows_both_contents() -> Result<()> {
     let p = Project::new(&["a/a.sch", "a/b.sch", "a/c.sch"])?;
+    // A file system with whole-second times: two writes in one second look the same from outside.
+    let second = UNIX_EPOCH + Duration::from_secs(unix_ms() / 1_000);
+    let write = |text: &str| -> Result<()> {
+        fs::write(p.root.join("a/a.sch"), text)?;
+        let file = fs::File::options()
+            .write(true)
+            .open(p.root.join("a/a.sch"))?;
+        Ok(file.set_modified(second)?)
+    };
+    write("a/a.sch")?;
     let open = p.open(json!({ "project": "a/a.sch" }))?;
-    // Same length, same moment: size and mtime alone cannot tell.
-    fs::write(p.root.join("a/a.sch"), "A/A.SCH")?;
+    write("A/A.SCH")?;
     fs::remove_file(p.root.join("a/b.sch"))?;
     let receipt = p.close(open, &CallToolResult::default())?;
     let after: Vec<_> = receipt
