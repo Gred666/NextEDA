@@ -23,6 +23,7 @@ pub mod mcp;
 pub(crate) mod object_fingerprints;
 pub mod plugin_install;
 pub mod plugin_launch;
+pub mod plugin_manager;
 pub mod plugin_process;
 pub(crate) mod plugin_proxy;
 pub mod plugins;

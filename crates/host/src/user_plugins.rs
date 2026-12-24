@@ -77,9 +77,20 @@ pub struct Installed {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Source {
-    Folder { location: String },
-    Archive { location: String, sha256: String },
-    Git { location: String, commit: String },
+    Folder {
+        location: String,
+    },
+    Archive {
+        location: String,
+        sha256: String,
+    },
+    Git {
+        location: String,
+        commit: String,
+        /// The branch, tag or commit asked for after `#`; absent for the default branch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+    },
 }
 
 /// A plugin directory that passed the rules for user plugins.

@@ -527,6 +527,7 @@ impl Installer<'_> {
         })?;
         Ok(Source::Git {
             location: url.to_owned(),
+            reference: (!wanted.is_empty()).then(|| wanted.to_owned()),
             commit: commit.id().to_string(),
         })
     }

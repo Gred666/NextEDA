@@ -32,8 +32,10 @@ fn main() -> Result<()> {
         ["mcp", rest @ ..] => run_mcp(rest),
         ["credentials", action, id] => run_credentials(action, id),
         ["plugin-check", source] => check_plugin(source),
+        ["plugin-manager"] => manage_plugins(None),
+        ["plugin-manager", "--plugins", dir] => manage_plugins(Some(PathBuf::from(dir))),
         _ => bail!(
-            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | plugin-check <folder|zip|https url> | credentials set|sample|status|remove jlcpcb-openapi"
+            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | credentials set|sample|status|remove jlcpcb-openapi"
         ),
     }
 }

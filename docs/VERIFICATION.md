@@ -26,6 +26,8 @@ cargo test --locked -p nexteda-host --test user_plugins
 # 从文件夹、zip、git 仓库安装（拒绝项、取消、重复、同时装两个；装好的经真宿主调用要 node 22.13+）：
 cargo test --locked -p nexteda-host --test plugin_install
 cargo test --locked -p nexteda-host --test mcp_stdio installed_from
+# 确认卡：插件管理服务只在人同意后安装和更新（新旧两条 elicitation 协议）：
+cargo test --locked -p nexteda-host --test mcp_stdio plugin_manager
 cargo run --locked -q -p nexteda-host -- plugin-check <文件夹|zip|https 地址>
 # 插件运行目录与 nexteda://run/... 资源（#233 第 2 步）：
 cargo test --locked -p nexteda-host --lib runs

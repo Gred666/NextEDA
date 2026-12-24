@@ -203,7 +203,9 @@ fn folder_zip_and_repository_install_a_copy() {
         assert!(!dir.join("unlisted.txt").exists());
     }
     match &state.plugins["c.git"].source {
-        Source::Git { commit, location } => {
+        Source::Git {
+            commit, location, ..
+        } => {
             assert_eq!(commit, &first);
             assert_ne!(commit, &second);
             assert_eq!(location, &url);
