@@ -1101,6 +1101,21 @@ fn a_schematic_is_exported_for_review_as_one_folder() -> Result<()> {
     );
     assert_eq!(mock.count("invoke|reviewPage")?, 0);
     assert_eq!(std::fs::read_dir(&out)?.count(), 0);
+
+    // The editor wrote into the work copy while it was read: nothing is written out.
+    review_answers(&root.join("page"))?;
+    mock.set_mode("two_pages review_saves")?;
+    let saved = root.join("saved");
+    let resp = client.request(
+        "tools/call",
+        json!({ "name": "jlceda_export_schematic",
+            "arguments": { "workcopyManifest": manifest, "outputDir": saved.to_string_lossy() } }),
+    )?;
+    assert!(
+        resp.to_string().contains("working project changed"),
+        "{resp}"
+    );
+    assert!(!saved.exists() || std::fs::read_dir(&saved)?.count() == 0);
     client.shutdown()?;
     Ok(())
 }

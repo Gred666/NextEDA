@@ -276,6 +276,11 @@ fn main() {
         }
         // The whole schematic, then the page named in the arguments.
         ["invoke", ..] if action == "review" => {
+            // An editor that writes into the project while it reads it.
+            if mode.contains("review_saves") {
+                let open = sessions().into_iter().rev().find(|r| r[3] == "open").unwrap();
+                fs::write(Path::new(&open[4]).with_file_name("cache.json"), "{}").unwrap();
+            }
             ok(&fs::read_to_string(Path::new(r"__PAGE__").join("review.json")).unwrap())
         }
         ["invoke", ..] if action == "reviewPage" => {
