@@ -31,6 +31,8 @@
   grid-row: 1;
   min-height: 0;
   overflow-y: auto;
+  cursor: auto;
+  user-select: text;
   padding: 16px 20px 24px;
   display: flex;
   flex-direction: column;

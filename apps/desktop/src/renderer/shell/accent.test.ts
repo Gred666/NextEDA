@@ -35,6 +35,8 @@ describe("沉金只给图形用", () => {
     expect(accentUses().sort()).toEqual(
       [
         ":focus-visible outline",
+        // 选中的文字底下淡淡一层
+        "::selection background",
         // 输入框的焦点环画在外框上（design/设计.md 7.2.6），仍是焦点环
         "chat/Chat.module.css .composer:has(.field:focus-visible)::after background",
         // 进行中沿走线跑的那个信号（同上）

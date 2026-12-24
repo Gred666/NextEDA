@@ -90,6 +90,8 @@
 .path {
   color: var(--color-on-surface-muted);
   overflow-wrap: anywhere;
+  cursor: auto;
+  user-select: text;
 }
 
 .menuActions {
