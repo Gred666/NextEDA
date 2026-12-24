@@ -9,6 +9,8 @@
   "files": [
     "lib/copper.mjs",
     "lib/crosscheck.mjs",
+    "lib/decoupling-limits.json",
+    "lib/decoupling.mjs",
     "lib/excellon.mjs",
     "lib/gerber.mjs",
     "lib/polarity-baselines.json",
@@ -17,7 +19,7 @@
     "lib/zip.mjs",
     "mcp/server.mjs"
   ],
-  "contentSha256": "13df607755fe161408aafdca342e0919798429e4aff50ba1fb8432d6a95c5cf4",
+  "contentSha256": "9c7b0f3746e05966c3a240f413e5e37dd5560d97a14fe0d232425939d00e0b09",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",

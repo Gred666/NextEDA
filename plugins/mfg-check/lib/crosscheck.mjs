@@ -1,4 +1,4 @@
-// Independent manufacturing cross-check engine (MFG-001 through MFG-028).
+// Independent manufacturing cross-check engine (MFG-001 through MFG-029).
 // Every check emits explicit 6-grade provenance ("tool" or "unverified"). Missing optional inputs
 // are recorded in skippedChecks as "unverified" and prevent the overall status from being "pass".
 import crypto from 'node:crypto';
@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { readZipFile, readGerberDirectory } from './zip.mjs';
 import { parseGerber, classifyLayer } from './gerber.mjs';
 import { parseExcellon } from './excellon.mjs';
+import { checkDecoupling } from './decoupling.mjs';
 import { CopperUnsupported, checkCopper, drawCopper, padCopper } from './copper.mjs';
 import { parseBomBuffer, parseCplBuffer, parsePadsNetlist, normalizeSide } from './table.mjs';
 
@@ -327,10 +328,10 @@ function parseSnapshotOutline(boardOutline, coordUnit) {
 }
 
 /**
- * Execute full MFG-001 through MFG-028 cross-check between a parsed manufacturing pack
+ * Execute full MFG-001 through MFG-029 cross-check between a parsed manufacturing pack
  * and a board snapshot.
  */
-export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules = null, tolerances = {} }) {
+export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules = null, tolerances = {}, decouplingLimits = [] }) {
   const tol = validateTolerances(tolerances);
   const coordUnit = snapshot?.coordUnit === 'mm' ? 'mm' : 'mil';
   const baselines = {
@@ -1085,6 +1086,21 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
     }
   }
 
+  // --- 8. Decoupling capacitor distance (MFG-029) ---
+  let decoupling = [];
+  if (!pads.some(p => p.net)) {
+    addSkipped('MFG-029', 'snapshot.placements has no pads with nets; decoupling capacitor distances were not measured');
+  } else {
+    const checked = checkDecoupling({ pads: allPads, parts: snapshot.parts ?? {}, limits: decouplingLimits });
+    decoupling = checked.pins;
+    for (const f of checked.findings) {
+      addFinding('MFG-029', f.severity, f.title, f.observation, f.suggestion, f.designators);
+      // The distance is measured; a provisional limit is not a fact about this part.
+      if (f.provisional) findings.at(-1).evidenceSource = 'unverified';
+    }
+    for (const s of checked.skipped) addSkipped(s.checkId, s.reason);
+  }
+
   const counts = { P0: 0, P1: 0, P2: 0, P3: 0 };
   for (const f of findings) counts[f.severity] = (counts[f.severity] || 0) + 1;
 
@@ -1100,6 +1116,7 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
     skippedChecks,
     packSummary: pack.summary,
     copper,
+    decoupling,
     tolerances: tol,
     baselineSnapshotDate: DEFAULT_BASELINES.snapshotDate,
     notice: PROVENANCE_NOTICE,

@@ -4,7 +4,7 @@
     {
       "name": "mfg_cross_check",
       "title": "Cross-check manufacturing files against native board snapshot",
-      "description": "Cross-check Gerber/Excellon/BOM/CPL manufacturing exports against a native board snapshot (MFG-001 through MFG-028). The nets are also rebuilt from the Gerber copper and the drill hits alone, so a short, an open net or too small a gap in the files themselves is reported. Reports missing optional inputs honestly in skippedChecks with evidenceSource=\"unverified\" (never passes silently). Writes diff.json, report.md, and offline zero-external-link report.html into the host run directory.",
+      "description": "Cross-check Gerber/Excellon/BOM/CPL manufacturing exports against a native board snapshot (MFG-001 through MFG-029). The nets are also rebuilt from the Gerber copper and the drill hits alone, so a short, an open net or too small a gap in the files themselves is reported. For each power pin of an IC it measures the straight-line distance to the nearest capacitor to ground (MFG-029, the `decoupling` table). A pin over a limit read from a datasheet or given in decouplingLimits is P1; over the provisional fallback it is a P2 warning that does not count against release. Reports missing optional inputs honestly in skippedChecks with evidenceSource=\"unverified\" (never passes silently). Writes diff.json, report.md, and offline zero-external-link report.html into the host run directory.",
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
@@ -33,6 +33,37 @@
           "cplCsv": {
             "description": "Optional absolute path to CPL CSV.",
             "type": "string"
+          },
+          "decouplingLimits": {
+            "description": "Capacitor distance limits read from datasheets or set by the project. Each names one power pin or one IC.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "maxMm": {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                "part": {
+                  "description": "Every power pin of one IC, for example U1. Give pin or part, not both.",
+                  "type": "string"
+                },
+                "pin": {
+                  "description": "One power pin, for example U1.3.",
+                  "type": "string"
+                },
+                "source": {
+                  "description": "Where the number comes from: document and page.",
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "maxMm",
+                "source"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           },
           "gerberDir": {
             "description": "Absolute path to unpacked Gerber/Excellon directory.",

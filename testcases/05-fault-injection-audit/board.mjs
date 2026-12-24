@@ -48,6 +48,8 @@ function tracks(leftNet) {
     ? { top: [...common, [[15, 15], [18, 15]], [[22, 15], [25, 15], [25, 20]]], bottom: [] }
     : { top: [...common, [[18, 15], [18, 20]], [[22, 15], [25, 15]]], bottom: [[[15, 15], [25, 15]]] };
 }
+/** The tracks of U2 and its decoupling capacitor C2: 3V3 from the pin up to the capacitor, and ground. */
+const supplyTracks = c2y => [[[42, 8], [42, c2y]], [[43.6, 8], [43.6, c2y]], [[36.5, 15], [36.5, 5], [43.6, 5], [43.6, 8]]];
 
 function copperGerber(flashes, paths = []) {
   const draws = paths.flatMap(path => path.map(([x, y], i) => `X${mm(x)}Y${mm(y)}D0${i ? 1 : 2}*`));
@@ -58,8 +60,9 @@ export function copperLayers({ placements, vias }) {
   const left = placements.D1.pads.find(p => p.xMm < 20);
   const { top, bottom } = tracks(left.net);
   const at = points => points.map(p => [p.xMm, p.yMm]);
+  const c2y = placements.C2.pads[0].yMm;
   return {
-    'Gerber_TopLayer.GTL': copperGerber(at(Object.values(placements).flatMap(p => p.pads)), top),
+    'Gerber_TopLayer.GTL': copperGerber(at(Object.values(placements).flatMap(p => p.pads)), [...top, ...supplyTracks(c2y)]),
     'Gerber_BottomLayer.GBL': copperGerber(at(vias), bottom),
   };
 }
@@ -69,16 +72,19 @@ function drillFile(vias) {
 const utf16Tsv = rows => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`${rows.map(r => r.join('\t')).join('\n')}\n`, 'utf16le')]);
 
 /**
- * 50 x 30 mm two-layer board with R1, C1, a polarized TVS D1 (pad 1 cathode on VBUS, pad 2 anode on GND) and U1.
+ * 50 x 30 mm two-layer board with R1, C1, a polarized TVS D1 (pad 1 cathode on VBUS, pad 2 anode on GND), U1, and a
+ * microcontroller U2 (PIC32MX170F256B, only its supply pins) with its decoupling capacitor C2 3 mm away.
  * Options inject manufacturing-side faults: `d1CplRot` (placement angle in the pick-and-place file),
- * `d1SwappedNets` (cathode/anode nets exchanged), `d1Footprint` (BOM footprint of D1), `d1Rot` (legal rotation of pads and CPL together).
+ * `d1SwappedNets` (cathode/anode nets exchanged), `d1Footprint` (BOM footprint of D1), `d1Rot` (legal rotation of pads and CPL together),
+ * `c2FarMm` (C2 that many mm above U2's VDD pin instead of 3).
  */
-export function manufacturing({ d1Rot = 0, d1CplRot = d1Rot, d1SwappedNets = false, d1Footprint = 'SMB' } = {}) {
+export function manufacturing({ d1Rot = 0, d1CplRot = d1Rot, d1SwappedNets = false, d1Footprint = 'SMB', c2FarMm = 3 } = {}) {
   const rad = (d1Rot * Math.PI) / 180;
   const rot = (dx, dy) => ({ xMm: Number((20 + dx * Math.cos(rad) - dy * Math.sin(rad)).toFixed(4)), yMm: Number((15 + dx * Math.sin(rad) + dy * Math.cos(rad)).toFixed(4)) });
   const pad1 = rot(-2, 0);
   const pad2 = rot(2, 0);
-  const top = [[10, 10], [11.6, 10], [10, 20], [11.6, 20], [pad1.xMm, pad1.yMm], [pad2.xMm, pad2.yMm], [35, 15], [36.5, 15]];
+  const c2y = 8 + c2FarMm;
+  const top = [[10, 10], [11.6, 10], [10, 20], [11.6, 20], [pad1.xMm, pad1.yMm], [pad2.xMm, pad2.yMm], [35, 15], [36.5, 15], [42, 8], [43.6, 8], [42, c2y], [43.6, c2y]];
   const bottom = [[15, 15], [25, 15]];
   const vias = [{ xMm: 15, yMm: 15, holeMm: 0.3 }, { xMm: 25, yMm: 15, holeMm: 0.3 }];
   const files = {
@@ -92,6 +98,8 @@ export function manufacturing({ d1Rot = 0, d1CplRot = d1Rot, d1SwappedNets = fal
       ['C1', '1', 'C14663', 'C0603'],
       ['D1', '1', 'C83333', d1Footprint],
       ['U1', '1', 'C2909890', 'DFN-4'],
+      ['U2', '1', 'C000002', 'SOIC-28'],
+      ['C2', '1', 'C14663', 'C0603'],
     ]),
     'positions.csv': utf16Tsv([
       ['Designator', 'Ref X', 'Ref Y', 'Layer', 'Rotation'],
@@ -99,6 +107,8 @@ export function manufacturing({ d1Rot = 0, d1CplRot = d1Rot, d1SwappedNets = fal
       ['C1', '10.80mm', '20.00mm', 'T', '0'],
       ['D1', '20.00mm', '15.00mm', 'T', String(d1CplRot)],
       ['U1', '35.75mm', '15.00mm', 'T', '0'],
+      ['U2', '42.80mm', '8.00mm', 'T', '0'],
+      ['C2', '42.80mm', `${c2y.toFixed(2)}mm`, 'T', '0'],
     ]),
   };
   const n1 = d1SwappedNets ? 'GND' : 'VBUS';
@@ -113,16 +123,21 @@ export function manufacturing({ d1Rot = 0, d1CplRot = d1Rot, d1SwappedNets = fal
       C1: { supplier_part: 'C14663', footprint: 'C0603' },
       D1: { supplier_part: 'C83333', footprint: 'SMB' },
       U1: { supplier_part: 'C2909890', footprint: 'DFN-4' },
+      U2: { supplier_part: 'C000002', footprint: 'SOIC-28', subPart: 'PIC32MX170F256B.1', pins: [{ pinNumber: '13', pinName: 'VDD' }, { pinNumber: '8', pinName: 'VSS' }] },
+      C2: { supplier_part: 'C14663', footprint: 'C0603' },
     },
     placements: {
       R1: { xMm: 10.8, yMm: 10, layer: 1, rotation: 0, footprint: 'R0603', pads: [{ padNumber: '1', xMm: 10, yMm: 10, net: 'VBUS' }, { padNumber: '2', xMm: 11.6, yMm: 10, net: 'SDA' }] },
       C1: { xMm: 10.8, yMm: 20, layer: 1, rotation: 0, footprint: 'C0603', pads: [{ padNumber: '1', xMm: 10, yMm: 20, net: 'VBUS' }, { padNumber: '2', xMm: 11.6, yMm: 20, net: 'GND' }] },
       D1: { xMm: 20, yMm: 15, layer: 1, rotation: d1Rot, footprint: 'SMB', pads: [{ padNumber: '1', xMm: pad1.xMm, yMm: pad1.yMm, net: n1 }, { padNumber: '2', xMm: pad2.xMm, yMm: pad2.yMm, net: n2 }] },
       U1: { xMm: 35.75, yMm: 15, layer: 1, rotation: 0, footprint: 'DFN-4', pads: [{ padNumber: '1', xMm: 35, yMm: 15, net: 'SDA' }, { padNumber: '2', xMm: 36.5, yMm: 15, net: 'GND' }] },
+      U2: { xMm: 42.8, yMm: 8, layer: 1, rotation: 0, lcscZeroOffsetDeg: 0, footprint: 'SOIC-28', pads: [{ padNumber: '13', xMm: 42, yMm: 8, net: '3V3' }, { padNumber: '8', xMm: 43.6, yMm: 8, net: 'GND' }] },
+      C2: { xMm: 42.8, yMm: c2y, layer: 1, rotation: 0, footprint: 'C0603', pads: [{ padNumber: '1', xMm: 42, yMm: c2y, net: '3V3' }, { padNumber: '2', xMm: 43.6, yMm: c2y, net: 'GND' }] },
     },
     nets: {
       VBUS: ['R1.1', 'C1.1', d1SwappedNets ? 'D1.2' : 'D1.1'],
-      GND: ['C1.2', 'U1.2', d1SwappedNets ? 'D1.1' : 'D1.2'],
+      GND: ['C1.2', 'U1.2', d1SwappedNets ? 'D1.1' : 'D1.2', 'C2.2', 'U2.8'],
+      '3V3': ['U2.13', 'C2.1'],
       SDA: ['R1.2', 'U1.1'],
     },
   };
