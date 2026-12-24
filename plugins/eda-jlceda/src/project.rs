@@ -456,27 +456,40 @@ fn check_working_inventory(dir: &Path, baseline: &Hashes) -> Result<()> {
     Ok(())
 }
 
+/// Whether a path or a window title of the editor names something inside `dir`.
+fn names_inside(text: &str, dir: &Path) -> Result<bool> {
+    let plain = |text: &str| text.replace('\\', "/").to_lowercase();
+    Ok(plain(text).contains(&format!("{}/", plain(&cli_path(dir)?))))
+}
+
 /// `kept` is the session this server keeps open between calls: the one session allowed on
-/// these directories.
-fn session_paths_closed(
-    value: &Value,
-    dirs: &[&Path],
-    kept: Option<&Lease>,
-    normalize: impl Fn(&Path) -> Result<PathBuf>,
-) -> Result<()> {
+/// these directories. A session without a path has no project open, such as a part search or the
+/// start page: one opened on a project carries the path from the first moment, and shows it in its
+/// title once loaded (measured on 4.1.128).
+fn session_paths_closed(value: &Value, dirs: &[&Path], kept: Option<&Lease>) -> Result<()> {
     for row in value.as_array().context("invalid session list")? {
         if row["status"] == "closed" || kept.is_some_and(|lease| lease.matches(row)) {
             continue;
         }
-        let p = row["path"]
-            .as_str()
-            .filter(|v| !v.is_empty())
-            .context("cannot identify project in another open editor session")?;
-        let path = normalize(Path::new(p))?;
+        let shown = |key: &str| row[key].as_str().filter(|v| !v.is_empty());
+        let (path, title) = (shown("path"), shown("title"));
         ensure!(
-            !dirs.iter().any(|dir| path.starts_with(dir)),
-            "project is in use: {p}"
+            path.is_some() || title.is_some(),
+            "cannot identify project in another open editor session"
         );
+        // The same file can be named in two ways, and one that is gone has only its name.
+        let file = path.and_then(|p| Path::new(p).canonicalize().ok());
+        for dir in dirs {
+            let mut used = file.as_ref().is_some_and(|file| file.starts_with(dir));
+            for text in [path, title].into_iter().flatten() {
+                used |= names_inside(text, dir)?;
+            }
+            ensure!(
+                !used,
+                "project is in use: {}",
+                path.or(title).unwrap_or_default()
+            );
+        }
     }
     Ok(())
 }
@@ -560,7 +573,7 @@ impl Adapter {
             .collect::<std::io::Result<Vec<_>>>()?;
         let dirs = canonical.iter().map(PathBuf::as_path).collect::<Vec<_>>();
         let value = self.command(&["session", "list"], NORMAL)?;
-        session_paths_closed(&value, &dirs, self.warm_lease(), |p| Ok(p.canonicalize()?))
+        session_paths_closed(&value, &dirs, self.warm_lease())
     }
 
     /// Initialize a uniquely named local project under the editor's configured roots.
@@ -864,18 +877,50 @@ mod tests {
     fn session_guard_covers_source_copy_and_unknown_windows() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
-        let src = root.join("proj");
-        let work = root.join("work");
+        let (src, work, other) = (root.join("proj"), root.join("work"), root.join("proj-2"));
+        for dir in [&src, &work, &other] {
+            fs::create_dir(dir)?;
+            fs::write(dir.join("board.eprj3"), "")?;
+        }
         let dirs = [src.as_path(), work.as_path()];
+        let check = |row: Value| session_paths_closed(&json!([row]), &dirs, None);
+        let manifest = |dir: &Path| cli_path(&dir.join("board.eprj3"));
+        let title = |dir: &Path| -> Result<String> {
+            Ok(format!("{} | EDA - V4", cli_path(&dir.join("board"))?))
+        };
         for dir in dirs {
-            let row = json!([{"path": dir.join("board.eprj3")}]);
-            assert!(session_paths_closed(&row, &dirs, None, |p| Ok(p.to_owned())).is_err());
+            // One way or the other, in any spelling, also when the file is gone.
+            for row in [
+                json!({"path": manifest(dir)?}),
+                json!({"path": format!("{}/../{}/board.eprj3", cli_path(&other)?, dir.file_name().unwrap().display())}),
+                json!({"path": manifest(dir)?.to_uppercase()}),
+                json!({"path": cli_path(&dir.join("gone.eprj3"))?}),
+                json!({"path": cli_path(&dir.join("gone.eprj3"))?.to_uppercase()}),
+                json!({"path": null, "title": title(dir)?}),
+                json!({"path": "", "title": format!("P1 | {}", title(dir)?.replace('/', "\\"))}),
+                json!({"path": manifest(&other)?, "title": title(dir)?}),
+            ] {
+                let error = check(row.clone()).expect_err(&row.to_string());
+                let named = ["path", "title"].map(|key| row[key].as_str().unwrap_or_default());
+                let named = named.into_iter().find(|v| !v.is_empty()).unwrap();
+                assert_eq!(error.to_string(), format!("project is in use: {named}"));
+            }
         }
-        for row in [json!([{}]), json!([{"path":""}])] {
-            assert!(session_paths_closed(&row, &dirs, None, |p| Ok(p.to_owned())).is_err());
+        for row in [
+            json!({}),
+            json!({"path": "", "title": ""}),
+            json!({"path": null}),
+        ] {
+            assert!(check(row.clone()).is_err(), "{row}");
         }
-        let rows = json!([{"status":"closed"}, {"path":root.join("proj-2/board.eprj3")}]);
-        session_paths_closed(&rows, &dirs, None, |p| Ok(p.to_owned()))?;
+        for row in [
+            json!({"status": "closed"}),
+            json!({"path": null, "title": "EDA - V4"}),
+            json!({"path": manifest(&other)?, "title": title(&other)?}),
+            json!({"path": cli_path(&root.join("deleted/board.eprj3"))?}),
+        ] {
+            check(row.clone()).with_context(|| row.to_string())?;
+        }
         Ok(())
     }
 
@@ -894,8 +939,7 @@ mod tests {
         let ours =
             json!({"sessionId":"s7","renderId":7,"origin":"cli","status":"open","path":manifest});
         let dirs = [work.as_path()];
-        let check =
-            |rows: Value| session_paths_closed(&rows, &dirs, Some(&kept), |p| Ok(p.to_owned()));
+        let check = |rows: Value| session_paths_closed(&rows, &dirs, Some(&kept));
         check(json!([ours]))?;
         for (key, value) in [
             ("origin", json!("user")),
@@ -906,7 +950,7 @@ mod tests {
             other[key] = value;
             assert!(check(json!([ours, other])).is_err(), "{key}");
         }
-        assert!(session_paths_closed(&json!([ours]), &dirs, None, |p| Ok(p.to_owned())).is_err());
+        assert!(session_paths_closed(&json!([ours]), &dirs, None).is_err());
         Ok(())
     }
 
