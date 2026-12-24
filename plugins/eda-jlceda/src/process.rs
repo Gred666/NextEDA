@@ -374,9 +374,13 @@ impl Adapter {
             let drift = match drift_cache {
                 Some(entry) if entry.key == key => entry.drift.clone(),
                 _ => {
-                    let drift = cli
-                        .api_drift(key.1.clone(), false)
-                        .with_context(|| format!("{refusal}; full static API comparison failed"))?;
+                    let drift = cli.api_drift(key.1.clone(), false).with_context(|| {
+                        format!(
+                            "could not compare the API of CLI {} with the reviewed {TESTED}, \
+                                 so nothing was run; try again",
+                            cli.build
+                        )
+                    })?;
                     *drift_cache = Some(DriftCacheEntry {
                         key,
                         drift: drift.clone(),

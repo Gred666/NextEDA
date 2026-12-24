@@ -142,7 +142,9 @@ fn part(snapshot: &Value, board: Option<Board<'_>>, name: &str) -> Result<Value,
     // A part that is only on the PCB has no schematic properties.
     let properties = match (sch, details.get(name)) {
         (None, _) => Value::Null,
-        (Some(_), Some(d)) if d["properties"].is_object() => d["properties"].clone(),
+        (Some(_), Some(d)) if d["properties"].is_object() => {
+            d.get("unitProperties").unwrap_or(&d["properties"]).clone()
+        }
         (Some(_), _) => return Err(format!("the properties of {name} were not read")),
     };
     let pins: Vec<Value> = sch
@@ -153,7 +155,7 @@ fn part(snapshot: &Value, board: Option<Board<'_>>, name: &str) -> Result<Value,
                 .collect()
         })
         .unwrap_or_default();
-    Ok(json!({
+    let mut value = json!({
         "supplierPart": sch.map(|p| p["supplier_part"].clone()),
         "supplier": sch.map(|p| p["supplier"].clone()),
         "subPart": sch.map(|p| p["subPart"].clone()),
@@ -163,7 +165,15 @@ fn part(snapshot: &Value, board: Option<Board<'_>>, name: &str) -> Result<Value,
         "onPcb": pcb.is_some(),
         "footprint": board.map(|b| footprint(&b.snapshot["placements"], name)),
         "properties": properties,
-    }))
+    });
+    // Only for a part drawn as several units, so that every other fingerprint stays as it was.
+    if let Some(units) = sch.and_then(|p| p["units"].as_array()) {
+        value["units"] = units
+            .iter()
+            .map(|u| json!({"subPart":u["subPart"], "pins":u["pins"]}))
+            .collect();
+    }
+    Ok(value)
 }
 
 fn footprint(placements: &Value, name: &str) -> Value {
@@ -441,6 +451,26 @@ mod tests {
             fp_full(&base, &fill, &pcb, &revalued, "part:R6"),
             fp(&base, "part:R6")
         );
+        // A part drawn as two units: what the second one is and carries counts, where it sits does not.
+        let mut split = base.clone();
+        split["parts"]["R5"]["units"] = json!([
+            {"id":"p1","x":100,"y":200,"subPart":"A.1","pins":["1"]},
+            {"id":"p9","x":500,"y":200,"subPart":"A.2","pins":["2"]}]);
+        let mut both = details();
+        both["R5"]["unitProperties"] = json!([both["R5"]["properties"], {"Value":"22k"}]);
+        let of = |snapshot: &Value, details: &Value| {
+            fp_full(snapshot, &fill, &pcb, details, "part:R5").unwrap()
+        };
+        let whole = of(&split, &both);
+        assert_ne!(whole, r5);
+        let mut dragged = split.clone();
+        dragged["parts"]["R5"]["units"][1]["x"] = json!(700);
+        assert_eq!(of(&dragged, &both), whole);
+        let mut swapped = split.clone();
+        swapped["parts"]["R5"]["units"][1]["subPart"] = json!("A.3");
+        assert_ne!(of(&swapped, &both), whole);
+        both["R5"]["unitProperties"][1]["Value"] = json!("10k");
+        assert_ne!(of(&split, &both), whole);
         let mut missing = details();
         missing.as_object_mut().unwrap().remove("R5");
         let board = Board {

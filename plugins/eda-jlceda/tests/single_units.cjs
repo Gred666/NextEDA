@@ -8,7 +8,7 @@ const read = new AsyncFunction('eda', '__NEXTEDA_ARGS__', readFileSync(join(__di
   '../templates/v1/common.js'), 'utf8') + '\nreturn await schematic();');
 
 const name = 'resistor.1';
-const pins = [{pinNumber:'1', pinName:'A'}, {pinNumber:'2', pinName:'B'}];
+const pins = [{pinId:'e1', pinNumber:'1', pinName:'A'}, {pinId:'e2', pinNumber:'2', pinName:'B'}];
 function fixture() {
   const data = {names:[name], symbol:'s', geometry:'s', source:name, canvas:name,
     geometryPins:pins, componentPins:pins.toReversed(), calls:[]};
@@ -23,6 +23,7 @@ function fixture() {
     }))},
     sch_SourcePrimitiveComponent:{get:async ({primitiveId:id}) => ({ok:true, value:{
       primitiveId:id, designator:id, subPartName:data.source, x:0, y:0, properties:{},
+      pins:data.componentPins,
     }})},
     sch_SourcePin:{getGeometry:async () => ({ok:true, value:data.componentPins})},
     sch_PrimitiveWire:{getAll:async () => []},
@@ -86,6 +87,97 @@ test('an inconsistent first instance cannot poison or certify a second instance'
     return result;
   };
   assert.deepEqual(Object.keys(await run()), ['R2']);
+});
+
+// The two halves of an LM358 as 4.1.128 reports them: one designator, one symbol, two units, and
+// every symbol answering with the pins of both halves placed as if they were its own.
+function amplifier() {
+  const {editor} = fixture();
+  const halves = [
+    {id:'b', x:500, unit:'LM358.2', own:['7', '5', '6'], part:'C7950', noConnect:['7']},
+    {id:'a', x:300, unit:'LM358.1', own:['4', '8', '1', '2', '3'], part:'C2059153', noConnect:['1']},
+  ];
+  const data = {halves, designator:'U4', symbol:() => 'lm358'};
+  const offset = {4:0, 8:0, 1:40, 2:-40, 3:-40, 7:40, 5:-40, 6:-40};
+  const half = id => data.halves.find(h => h.id === id);
+  editor.sch_PrimitiveComponent.getAll = async () => data.halves.map(h => ({
+    getState_Designator:() => data.designator, getState_PrimitiveId:() => h.id, getState_SubPartName:() => h.unit,
+    getState_Symbol:() => ({uuid:data.symbol(h)}),
+    getAllPins:async () => h.own.map(n => ({getState_PinNumber:() => n, getState_NoConnected:() => h.noConnect.includes(n)})),
+  }));
+  editor.sch_SourcePrimitiveComponent.get = async ({primitiveId:id}) => ({ok:true, value:{
+    primitiveId:id, designator:data.designator, subPartName:half(id).unit, x:half(id).x, y:700, rotation:id === 'a' ? 0 : 90, mirror:false,
+    properties:{'Supplier Part':half(id).part, Supplier:'LCSC'}, pins:half(id).own.map(n => ({pinId:`${id}-${n}`, pinNumber:n})),
+  }});
+  editor.sch_SourcePin.getGeometry = async ({primitiveId:id}) => ({ok:true, value:['4', '8', '1', '2', '3', '7', '5', '6']
+    .map(n => ({pinId:`${id}-${n}`, pinNumber:n, pinName:`P${n}`, x:half(id).x + offset[n], y:700}))});
+  editor.lib_Symbol.get = async uuid => ({uuid, subPartNames:['LM358.1', 'LM358.2']});
+  return {data, editor};
+}
+const readAll = editor => read(editor, {target:{projectId:'p',page:'sheet'}});
+
+test('a part drawn as several units is one part, each pin where its own unit is', async () => {
+  const {editor} = amplifier();
+  const {parts, singleUnits} = await readAll(editor);
+  assert.deepEqual(Object.keys(parts), ['U4']);
+  const {pins, units, ...first} = parts.U4;
+  assert.deepEqual(first, {id:'a', x:300, y:700, supplier_part:'C2059153', supplier:'LCSC', subPart:'LM358.1'});
+  assert.deepEqual(pins.map(p => [p.pinNumber, p.pinId, p.x]), [['4', 'a-4', 300], ['8', 'a-8', 300], ['1', 'a-1', 340],
+    ['2', 'a-2', 260], ['3', 'a-3', 260], ['7', 'b-7', 540], ['5', 'b-5', 460], ['6', 'b-6', 460]]);
+  assert.deepEqual(units, [
+    {id:'a', x:300, y:700, subPart:'LM358.1', supplier_part:'C2059153', pins:['4', '8', '1', '2', '3']},
+    {id:'b', x:500, y:700, subPart:'LM358.2', supplier_part:'C7950', pins:['7', '5', '6']},
+  ]);
+  assert.deepEqual(Object.keys(singleUnits), []);
+});
+
+test('one unit placed alone has only its own pins', async () => {
+  const {data, editor} = amplifier();
+  data.halves = data.halves.slice(0, 1);
+  const {U4} = (await readAll(editor)).parts;
+  assert.deepEqual(U4.pins.map(p => p.pinNumber), ['7', '5', '6']);
+  assert.equal(U4.units, undefined);
+});
+
+test('units are in order of their number, and a pin on several of them counts once', async () => {
+  const {data, editor} = amplifier();
+  data.halves[0].unit = 'LM358.10';
+  data.halves[0].own.push('8');
+  const {U4} = (await readAll(editor)).parts;
+  assert.deepEqual(U4.units.map(u => u.subPart), ['LM358.1', 'LM358.10']);
+  data.halves[1].unit = 'LM358.9';
+  assert.deepEqual((await readAll(editor)).parts.U4.units.map(u => u.id), ['a', 'b']);
+  assert.deepEqual(U4.pins.filter(p => p.pinNumber === '8').map(p => p.pinId), ['a-8']);
+  assert.deepEqual(U4.units[1].pins, ['8', '7', '5', '6']);
+});
+
+test('parts that only share a designator are refused by name', async () => {
+  const cases = [
+    [d => { d.symbol = h => h.id; }, /different parts are all called U4/],
+    [d => { d.symbol = () => undefined; }, /different parts are all called U4/],
+    [d => { d.halves[0].unit = 'LM358.1'; }, /more than one part is called U4/],
+    [d => { d.halves[0].unit = ''; }, /more than one part is called U4/],
+    [d => { d.designator = ''; }, /a part has no designator/],
+  ];
+  for (const [change, message] of cases) {
+    const {data, editor} = amplifier();
+    change(data);
+    await assert.rejects(readAll(editor), message);
+  }
+});
+
+test('pins the editor lists for a part but gives no position for stop the read', async () => {
+  const {editor} = fixture();
+  editor.sch_SourcePin.getGeometry = async () => ({ok:true, value:pins.slice(1)});
+  await assert.rejects(readAll(editor), /incomplete component/);
+});
+
+test('inspect takes the marks and properties of every unit', async () => {
+  const inspect = new AsyncFunction('eda', '__NEXTEDA_ARGS__', readFileSync(join(__dirname, '../templates/v1/common.js'), 'utf8')
+    + '\nasync function pcb() { return {}; }\n' + readFileSync(join(__dirname, '../templates/v1/inspect.js'), 'utf8'));
+  const {U4} = (await inspect(amplifier().editor, {target:{projectId:'p',page:'sheet'}})).details;
+  assert.deepEqual(U4, {rotation:0, mirror:false, properties:{'Supplier Part':'C2059153', Supplier:'LCSC'}, noConnect:['1', '7'],
+    unitProperties:[{'Supplier Part':'C2059153', Supplier:'LCSC'}, {'Supplier Part':'C7950', Supplier:'LCSC'}]});
 });
 
 test('a project library exception is not an empty result or an invitation to query another library', async () => {

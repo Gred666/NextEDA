@@ -56,6 +56,30 @@ fn breaking_new_build_is_rejected_without_connecting_or_writing() -> Result<()> 
 }
 
 #[test]
+fn a_comparison_that_fails_is_not_called_drift() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let exe = compile_mock_cli(
+        dir.path(),
+        "fixture_silent",
+        r##"fn main() {
+            let args: Vec<_> = std::env::args().skip(1).collect();
+            if args == ["--help"] { println!("JLCEDA Pro 4.1.124.silent"); }
+            else { std::process::exit(1); }
+        }"##,
+    )?;
+    let error = Adapter::connect(dir.path(), Some(&exe))
+        .err()
+        .expect("an editor that cannot be compared must not be used");
+    let message = error.to_string();
+    assert!(
+        message.contains("could not compare the API of CLI 4.1.124.silent")
+            && !message.contains("breaking API drift"),
+        "{message}"
+    );
+    Ok(())
+}
+
+#[test]
 fn new_major_build_is_refused_before_any_api_scan() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let marker = dir.path().join("scanned");
