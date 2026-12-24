@@ -428,3 +428,34 @@ fn node_with_permission() -> Option<PathBuf> {
     let v: Vec<u32> = version.split('.').filter_map(|p| p.parse().ok()).collect();
     (v.len() >= 2 && (v[0], v[1]) >= (22, 13)).then(|| PathBuf::from(path))
 }
+
+/// What the record says is checked too: a switched-off plugin stays off, a directory name cannot
+/// point outside the store, and a record from another version is not guessed at.
+#[test]
+fn the_record_is_not_trusted_blindly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    builtin(root);
+    for id in ["a.off", "b.outside"] {
+        write_plugin(&store(root, id), &manifest(id, id));
+    }
+    install(root, &["a.off", "b.outside"]);
+    let path = root.join("数据 data/plugins/state.json");
+    let mut state: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    state["plugins"]["a.off"]["enabled"] = json!(false);
+    // The same files, reached through a path that leaves `store/`.
+    state["plugins"]["b.outside"]["dir"] = json!("../store/b.outside");
+    fs::write(&path, state.to_string()).unwrap();
+    let (ids, problems) = listed(root);
+    assert_eq!(ids, ["nexteda.basics builtin"]);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0]["plugin"], "b.outside");
+
+    state["version"] = json!(2);
+    fs::write(&path, state.to_string()).unwrap();
+    let (_, problems) = listed(root);
+    assert!(
+        problems[0]["message"].as_str().unwrap().contains("版本 2"),
+        "{problems:?}"
+    );
+}
