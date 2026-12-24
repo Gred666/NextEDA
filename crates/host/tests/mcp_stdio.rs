@@ -2622,10 +2622,10 @@ fn mcp_stdio_a_receipt_keeps_the_run_links_it_was_given() -> Result<()> {
     let exported = client.call_tool("test_probe__probe", json!({ "project": "board.sch" }))?;
     let (export, index) = run_index(&mut client, &exported)?;
     let made = &index["receipt"]["outputs"][0];
-    let arguments = json!({ "netlist": format!("{export}probe.json"), "strict": true });
+    let arguments = json!({ "file": format!("{export}probe.json"), "strict": true });
     let check = |client: &mut McpClient| -> Result<(String, Value)> {
-        let checked = client.call_tool("test_probe__probe", arguments.clone())?;
-        let handed = &checked["structuredContent"]["args"]["netlist"];
+        let checked = client.call_tool("test_probe__read", arguments.clone())?;
+        let handed = &checked["structuredContent"]["args"]["file"];
         let handed = Path::new(handed.as_str().context("a path")?);
         anyhow::ensure!(handed.is_absolute() && handed.is_file(), "{checked}");
         let (run, index) = run_index(client, &checked)?;
