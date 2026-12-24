@@ -1,0 +1,67 @@
+{
+  "note": "模拟数据：没有实板（#355）。假设 R8 没焊上，SCL 没有上拉。",
+  "simulated": true,
+  "prototype": "SIM1",
+  "readings": [
+    {
+      "item": "R:CC1",
+      "value": 5.09,
+      "unit": "kΩ",
+      "statistic": "single"
+    },
+    {
+      "item": "R:CC2",
+      "value": 5.11,
+      "unit": "kΩ",
+      "statistic": "single"
+    },
+    {
+      "item": "V:VBUS",
+      "value": 5.06,
+      "unit": "V",
+      "statistic": "single"
+    },
+    {
+      "item": "V:+3V3",
+      "value": 3.29,
+      "unit": "V",
+      "statistic": "single"
+    },
+    {
+      "item": "V:BOOT",
+      "value": 3.29,
+      "unit": "V",
+      "statistic": "single"
+    },
+    {
+      "item": "V:EN",
+      "value": 3.28,
+      "unit": "V",
+      "statistic": "single"
+    },
+    {
+      "item": "V:I2C_SCL",
+      "value": 0.02,
+      "unit": "V",
+      "statistic": "single"
+    },
+    {
+      "item": "V:I2C_SDA",
+      "value": 3.29,
+      "unit": "V",
+      "statistic": "single"
+    },
+    {
+      "item": "V:IO2",
+      "value": 3.29,
+      "unit": "V",
+      "statistic": "single"
+    },
+    {
+      "item": "V:IO8",
+      "value": 3.29,
+      "unit": "V",
+      "statistic": "single"
+    }
+  ]
+}

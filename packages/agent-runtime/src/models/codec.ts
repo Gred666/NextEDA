@@ -1,3 +1,4 @@
+import { effortSupport } from "./effort.js";
 import type {
   AssistantBlock,
   AssistantMessage,
@@ -93,8 +94,10 @@ export function encodeAnthropicRequest(input: ModelTurnInput): Record<string, un
       promptCache && input.system.length > 0
         ? [{ type: "text", text: input.system, cache_control: staticMark }]
         : input.system,
-    thinking: { type: "adaptive" },
-    output_config: { effort: input.target.effort },
+    ...(effortSupport(targetProvider, input.target.model, "anthropic-messages")?.adaptiveThinking === false
+      ? {}
+      : { thinking: { type: "adaptive" } }),
+    ...(input.target.effort ? { output_config: { effort: input.target.effort } } : {}),
     messages,
   };
   if (input.tools.length > 0) {
@@ -261,7 +264,7 @@ export function encodeOpenAiRequest(input: ModelTurnInput): Record<string, unkno
     model: input.target.model,
     store: false,
     instructions: input.system,
-    reasoning: { effort: input.target.effort, summary: "auto" },
+    reasoning: { ...(input.target.effort ? { effort: input.target.effort } : {}), summary: "auto" },
     include: ["reasoning.encrypted_content"],
     input: items,
   };
@@ -455,7 +458,10 @@ export function encodeChatCompletionsRequest(
       },
     }));
   }
-  if (compat.reasoningEffortModels?.some((prefix) => input.target.model.startsWith(prefix))) {
+  const takesEffort = compat.reasoningEffortModels?.some((prefix) => input.target.model.startsWith(prefix));
+  // A vendor with its own switch turns thinking off by it, not by a `reasoning_effort` of `none`.
+  const thinkingOff = takesEffort && input.target.effort === "none" ? compat.thinkingOffBody : undefined;
+  if (takesEffort && input.target.effort && !thinkingOff) {
     request.reasoning_effort = input.target.effort;
   }
   if (
@@ -482,6 +488,8 @@ export function encodeChatCompletionsRequest(
   if (compat.extraBody) {
     Object.assign(request, compat.extraBody);
   }
+  // Last: it overrides what `extraBody` sets for every request (DashScope's `enable_thinking: true`).
+  Object.assign(request, thinkingOff);
   return request;
 }
 
@@ -654,7 +662,7 @@ export function encodeGeminiRequest(input: ModelTurnInput): Record<string, unkno
   const req: Record<string, unknown> = {
     systemInstruction: { parts: [{ text: input.system }] },
     generationConfig: {
-      thinkingConfig: { thinkingLevel: input.target.effort },
+      ...(input.target.effort ? { thinkingConfig: { thinkingLevel: input.target.effort } } : {}),
     },
     contents,
   };

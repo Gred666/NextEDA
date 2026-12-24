@@ -1,4 +1,6 @@
+import { UnsupportedEffortError } from "@nexteda/agent-runtime";
 import { describe, expect, it } from "vitest";
+import { toTurnEvent } from "./agent-session";
 import { explainModelError } from "./model-errors";
 
 const http = (status: number, message: string) => Object.assign(new Error(message), { status });
@@ -67,5 +69,26 @@ describe("explainModelError", () => {
     expect(r.message).not.toContain("upstream");
     expect(r).toMatchObject({ detail: "upstream exploded" });
     expect(r.action).toBeUndefined();
+  });
+});
+
+describe("思考强度", () => {
+  it("模型没有的档位：说清能选哪几档，指到设置", () => {
+    const err = new UnsupportedEffortError("gemini", "gemini-3-pro-preview", "medium", ["low", "high"]);
+    const r = explainModelError(err, "gemini", "gemini-3-pro-preview");
+    expect(r.message).toBe("gemini-3-pro-preview 没有思考强度「中」。它能选：低、高。到设置里改。");
+    expect(r.action).toBe("open-settings");
+  });
+
+  it("换了档或没发：界面收到一句说明", () => {
+    const base = { type: "effort_adjusted", role: "lead", provider: "deepseek", model: "m" } as const;
+    expect(toTurnEvent({ ...base, requested: "medium", sent: "high" })).toEqual({
+      kind: "notice",
+      text: "m 的思考强度「中」按厂商说明等同「高」，实际发的是「高」。",
+    });
+    expect(toTurnEvent({ ...base, requested: "medium" })).toEqual({
+      kind: "notice",
+      text: "没有把思考强度「中」发给 m：这个连接或这个模型不接受，用的是它的默认档。",
+    });
   });
 });
