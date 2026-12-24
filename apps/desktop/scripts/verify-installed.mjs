@@ -242,6 +242,9 @@ export async function verifyInstalled(opts) {
   const tmpProject = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "nexteda-install-smoke-")));
   const spawnCmd = opts.hostCommand?.command ?? hostExe;
   const spawnArgsPrefix = opts.hostCommand?.argsPrefix ?? [];
+  // From spawning the host: to its `initialize` answer, and to the last plugin having started.
+  const spawned = performance.now();
+  const sinceSpawn = () => Math.round(performance.now() - spawned);
   const client = startHostMcp(spawnCmd, spawnArgsPrefix, tmpProject, pluginsDir);
   const deadline = Date.now() + opts.timeoutMs;
   const remainingMs = () => Math.max(1, deadline - Date.now());
@@ -257,6 +260,7 @@ export async function verifyInstalled(opts) {
       remainingMs(),
     );
     if (init.error) throw new Error(`initialize failed: ${JSON.stringify(init.error)}`);
+    const initializeMs = sinceSpawn();
     client.notify("notifications/initialized", {});
 
     let plugins = [];
@@ -273,6 +277,7 @@ export async function verifyInstalled(opts) {
       }
       await sleep(Math.min(250, remainingMs()));
     }
+    const pluginsStartedMs = sinceSpawn();
 
     const reportedById = new Map(plugins.map((p) => [p.id, p]));
     for (const exp of expectedInstalled) {
@@ -303,6 +308,7 @@ export async function verifyInstalled(opts) {
 
     return {
       totalPlugins: plugins.length,
+      timings: { initializeMs, pluginsStartedMs },
       runningProcessPlugins: processPlugins.map((p) => ({
         id: p.id,
         pid: p.process.pid,

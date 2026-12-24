@@ -116,6 +116,42 @@ jobs:
 
           $uninstallerFound = $false
           try {
+            # Sizes and start times, recorded in docs/Windows安装包与发布.md (#259).
+            $installed = (Get-ChildItem $instDir -Recurse -File | Measure-Object Length -Sum).Sum
+            $hostExe = Join-Path $instDir "resources/nexteda-host.exe"
+            $hostMs = (Measure-Command { & $hostExe --version | Out-Null }).TotalMilliseconds
+
+            # Time until the app has a window on screen; the first run is the cold one.
+            $windowMs = @()
+            foreach ($run in 1..3) {
+              $watch = [Diagnostics.Stopwatch]::StartNew()
+              $app = Start-Process -FilePath (Join-Path $instDir "NextEDA.exe") -PassThru
+              try {
+                while ($true) {
+                  $app.Refresh()
+                  if ($app.HasExited) { throw "NextEDA.exe exited with code $($app.ExitCode) before showing a window" }
+                  if ($app.MainWindowHandle -ne 0) { break }
+                  if ($watch.Elapsed.TotalSeconds -gt 90) { throw "NextEDA.exe showed no window within 90 s" }
+                  Start-Sleep -Milliseconds 20
+                }
+                $windowMs += [int]$watch.Elapsed.TotalMilliseconds
+              } finally {
+                # The app and its helper processes, which we started here.
+                if (-not $app.HasExited) { & taskkill.exe /PID $app.Id /T /F | Out-Null }
+                $app.WaitForExit()
+              }
+              Start-Sleep -Seconds 3
+            }
+
+            $report = @(
+              "installer bytes: $($installer.Length)",
+              "installed bytes: $installed",
+              "nexteda-host --version ms: $([int]$hostMs)",
+              "NextEDA.exe to window ms (3 runs): $($windowMs -join ', ')"
+            )
+            $report | Write-Host
+            $report | ForEach-Object { "- $_" } | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
             node apps/desktop/scripts/verify-installed.mjs --install-dir "$instDir" --expect-ngspice
             if ($LASTEXITCODE -ne 0) { throw "verify-installed smoke gate failed" }
           } finally {
