@@ -7,6 +7,7 @@
 //! digest; the MCP layer puts the human confirmation between the two.
 
 mod entry;
+mod pack;
 mod schema;
 mod search;
 
@@ -18,6 +19,7 @@ use entry::{
     MAX_TEXT_CHARS, check_text, evidence_digest, key, level_label, part_keys, part_lines,
     validate_entries,
 };
+pub use pack::PACK_ID;
 use schema::{MIGRATIONS, backup, dump, migrate, user_version};
 use search::{index, log_miss, match_expression, unindex};
 

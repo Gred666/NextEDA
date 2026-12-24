@@ -34,7 +34,7 @@
     },
     {
       "name": "experience_write",
-      "description": "Change the experience library. The host shows the user every entry and writes only what they approve. `record`: facts with evidence (the level follows from the evidence given) and preferences the user actually said, quoted verbatim; draft a whole tested board in one call. Never record prices, stock or your own conclusions. `revoke`: retire part records (kept, hidden) or delete preferences. `export`: back up the library.",
+      "description": "Change the experience library. The host shows the user every entry and writes only what they approve. `record`: facts with evidence (the level follows from the evidence given) and preferences the user actually said, quoted verbatim; draft a whole tested board in one call. Never record prices, stock or your own conclusions. `revoke`: retire part records (kept, hidden) or delete preferences. `export`: back up the library. `pack`: turn the recordIds the user picked into an experience pack without their project names, for them to review and share.",
       "annotations": {
         "destructiveHint": true,
         "openWorldHint": false,
@@ -47,7 +47,8 @@
             "enum": [
               "record",
               "revoke",
-              "export"
+              "export",
+              "pack"
             ],
             "type": "string"
           },
@@ -654,10 +655,6 @@
           },
           "reference": {
             "description": "What backs it. For `user`: the person's own words, verbatim.",
-            "type": "string"
-          },
-          "runId": {
-            "description": "The work copy the check ran on. `files` stay project-relative and take the copy's content; the conclusion holds once exactly that content is promoted.",
             "type": "string"
           },
           "runId": {
