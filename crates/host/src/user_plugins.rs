@@ -428,6 +428,11 @@ pub fn conflict(
     })
 }
 
+/// The bytes of the record, to tell whether it changed.
+pub(crate) fn state_record(data_dir: &Path) -> Option<Vec<u8>> {
+    fs::read(data_dir.join("plugins").join(STATE_FILE)).ok()
+}
+
 /// `state.json` under `plugins_dir`; a missing file means nothing was installed. A file that
 /// cannot be understood is reported and left alone.
 pub fn read_state(plugins_dir: &Path) -> Result<StateFile, Box<PluginProblem>> {

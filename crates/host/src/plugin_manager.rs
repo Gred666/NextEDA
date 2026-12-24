@@ -29,6 +29,8 @@ const UPDATE: &str = "plugin_update";
 const MARKETS: &str = "market_list";
 const MARKET_ADD: &str = "market_add";
 const MARKET_REMOVE: &str = "market_remove";
+const SET_ENABLED: &str = "plugin_set_enabled";
+const UNINSTALL: &str = "plugin_uninstall";
 
 type Refused = Box<PluginProblem>;
 
@@ -548,6 +550,29 @@ impl PluginManager {
         }))
     }
 
+    /// Switching and removing need no card: they only take away, or give back what the person
+    /// already agreed to. Only the application can call them.
+    fn change(&self, tool: &str, args: &JsonObject) -> Result<Value, McpError> {
+        let invalid = |what: &str| McpError::invalid_params(format!("{tool} needs {what:?}"), None);
+        let id = args
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("id"))?;
+        let builtins = self.builtins().unwrap_or_default();
+        let installer = self.installer(&builtins, &|| false);
+        let outcome = match tool {
+            SET_ENABLED => {
+                let enabled = args.get("enabled").and_then(Value::as_bool);
+                installer.set_enabled(id, enabled.ok_or_else(|| invalid("enabled"))?)
+            }
+            _ => installer.uninstall(id),
+        };
+        Ok(match outcome {
+            Ok(()) => json!({ "status": "done" }),
+            Err(problem) => refused(&problem),
+        })
+    }
+
     fn tools() -> Vec<Tool> {
         let text = |name: &str| {
             json!({ "type": "object", "properties": { name: { "type": "string" } },
@@ -586,6 +611,18 @@ impl PluginManager {
                 MARKET_REMOVE,
                 "Remove an added plugin market. Plugins already installed stay.",
                 text("location"),
+            ),
+            (
+                SET_ENABLED,
+                "Switch an installed plugin on or off.",
+                json!({ "type": "object",
+                    "properties": { "id": { "type": "string" }, "enabled": { "type": "boolean" } },
+                    "required": ["id", "enabled"], "additionalProperties": false }),
+            ),
+            (
+                UNINSTALL,
+                "Remove an installed plugin and its files.",
+                text("id"),
             ),
         ]
         .into_iter()
@@ -664,6 +701,10 @@ impl ServerHandler for PluginManager {
             }
             INSTALL => self.install(INSTALL, args, state, responses, context).await,
             UPDATE => self.install(UPDATE, args, state, responses, context).await,
+            tool @ (SET_ENABLED | UNINSTALL) => {
+                let (this, tool) = (self.clone(), tool.to_owned());
+                blocking(move || this.change(&tool, &args)).await?.map(done)
+            }
             name => Err(McpError::invalid_params(
                 format!("unknown tool {name:?}"),
                 None,

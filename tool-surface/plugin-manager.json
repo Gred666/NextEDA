@@ -71,6 +71,42 @@
       }
     },
     {
+      "name": "plugin_set_enabled",
+      "description": "Switch an installed plugin on or off.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "enabled"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "plugin_uninstall",
+      "description": "Remove an installed plugin and its files.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "name": "plugin_update",
       "description": "Fetch an installed plugin again from where it came and install it after the person agrees.",
       "inputSchema": {

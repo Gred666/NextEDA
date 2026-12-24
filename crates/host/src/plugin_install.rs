@@ -8,8 +8,8 @@
 use crate::plugins::LoadedPlugin;
 use crate::user_plugins::{
     Inspected, Installed, MANIFEST_FILE, MAX_ENTRIES, MAX_FILE_BYTES, MAX_MANIFEST_BYTES,
-    MAX_TOTAL_BYTES, PluginProblem, Source, bad_path, conflict, inspect_plugin, load_user_plugins,
-    read_state,
+    MAX_TOTAL_BYTES, PluginProblem, Source, StateFile, bad_path, conflict, inspect_plugin,
+    load_user_plugins, read_state,
 };
 use crate::workspace::{display_path, hash_file_streaming, is_link_or_reparse, write_json_atomic};
 use serde_json::Value;
@@ -40,6 +40,15 @@ fn problem(file: impl Into<String>, message: impl Into<String>, fix: &str) -> Bo
 }
 
 const CANCELLED: &str = "安装取消了";
+
+fn not_installed(id: &str) -> Box<PluginProblem> {
+    Box::new(PluginProblem {
+        plugin: Some(id.escape_debug().to_string()),
+        message: "没有装过这个插件（自带插件不能停用或卸载）".to_owned(),
+        fix: "刷新插件列表".to_owned(),
+        ..Default::default()
+    })
+}
 
 pub struct Installer<'a> {
     pub data_dir: &'a Path,
@@ -214,12 +223,11 @@ impl Installer<'_> {
             market: staged.market.clone(),
         };
         state.plugins.insert(id, record.clone());
-        let state_path = plugins_dir.join("state.json");
-        if let Err(e) = write_json_atomic(&state_path, &state) {
+        if let Err(problem) = self.write_state(&state) {
             if !reused {
                 let _ = fs::remove_dir_all(&dest);
             }
-            return Err(self.unwritable(&state_path, format!("{e:#}")));
+            return Err(problem);
         }
         Ok(record)
     }
@@ -238,6 +246,48 @@ impl Installer<'_> {
             .map_err(|e| self.unwritable(&path, e))?;
         lock.lock().map_err(|e| self.unwritable(&path, e))?;
         Ok(lock)
+    }
+
+    /// Switch an installed plugin on or off.
+    pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<()> {
+        let _lock = self.lock()?;
+        let plugins_dir = self.plugins_dir();
+        let mut state = read_state(&plugins_dir)?;
+        let record = state.plugins.get_mut(id).ok_or_else(|| not_installed(id))?;
+        if enabled {
+            // Something installed while it was off may have taken its name.
+            let dir = plugins_dir.join("store").join(&record.dir);
+            let found = inspect_plugin(&dir)?;
+            if let Some((_, message)) = conflict(&found.manifest, &self.others(&found)) {
+                return Err(problem(
+                    display_path(&dir),
+                    message,
+                    "先停用或卸掉撞上的那个",
+                ));
+            }
+        }
+        record.enabled = enabled;
+        self.write_state(&state)
+    }
+
+    /// Remove an installed plugin: first from the record, from then on it is never loaded, then
+    /// its files. Files a running host still holds are swept up later.
+    pub fn uninstall(&self, id: &str) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut state = read_state(&self.plugins_dir())?;
+        let record = state.plugins.remove(id).ok_or_else(|| not_installed(id))?;
+        self.write_state(&state)?;
+        let dir = self.plugins_dir().join("store").join(record.dir);
+        // The record may have been edited by hand; only ever delete inside the store.
+        if dir.parent() == Some(&self.plugins_dir().join("store")) && dir.file_name().is_some() {
+            let _ = fs::remove_dir_all(dir);
+        }
+        Ok(())
+    }
+
+    fn write_state(&self, state: &StateFile) -> Result<()> {
+        let path = self.plugins_dir().join("state.json");
+        write_json_atomic(&path, state).map_err(|e| self.unwritable(&path, format!("{e:#}")))
     }
 
     pub(crate) fn unwritable(

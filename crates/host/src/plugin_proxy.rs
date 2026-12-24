@@ -22,6 +22,7 @@ use rmcp::model::{
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -86,6 +87,9 @@ pub(crate) struct Target {
     pub(crate) devices: Vec<String>,
 }
 
+/// How often a host looks for plugins switched off, removed or installed.
+pub(crate) const PLUGIN_POLL: Duration = Duration::from_millis(500);
+
 /// The `process` plugins of one host session.
 #[derive(Clone, Default)]
 pub(crate) struct ProcessPlugins {
@@ -106,6 +110,58 @@ struct Unanswered {
 }
 
 impl ProcessPlugins {
+    /// Stop what is no longer in `plugins` and start what is new or was replaced. A call in
+    /// flight on a stopped plugin fails. Does nothing when no plugins are hosted.
+    pub(crate) fn sync(&self, plugins: &[LoadedPlugin]) {
+        if self.launch.is_none() {
+            return;
+        }
+        let wanted: BTreeMap<&str, &LoadedPlugin> = plugins
+            .iter()
+            .filter(|p| p.manifest.kind == PluginKind::Process)
+            .map(|p| (p.manifest.id.as_str(), p))
+            .collect();
+        let mut stopped = Vec::new();
+        self.lock().retain(|id, hosted| {
+            let keep = wanted
+                .get(id.as_str())
+                .is_some_and(|p| p.dir == hosted.plugin.dir);
+            if !keep && let State::Running(running) = &hosted.state {
+                stopped.push(running.clone());
+            }
+            keep
+        });
+        for running in stopped {
+            tokio::spawn(async move { running.process.shutdown().await });
+        }
+        for plugin in wanted.into_values() {
+            if let Err(err) = self.host_one(plugin) {
+                eprintln!(
+                    "nexteda-host warning: plugin {}: {err:#}",
+                    plugin.manifest.id
+                );
+            }
+        }
+    }
+
+    /// Start `plugin` in the background unless it is already hosted.
+    fn host_one(&self, plugin: &LoadedPlugin) -> Result<()> {
+        let id = plugin.manifest.id.clone();
+        let hosted = Hosted {
+            plugin: plugin.clone(),
+            slug: plugin_tool_slug(&id)?,
+            state: State::Starting,
+            restarts: 0,
+        };
+        match self.lock().entry(id.clone()) {
+            Entry::Occupied(_) => return Ok(()),
+            Entry::Vacant(slot) => slot.insert(hosted),
+        };
+        let this = self.clone();
+        tokio::spawn(async move { this.boot(&id).await });
+        Ok(())
+    }
+
     /// Start every `process` plugin in the background; one that fails is reported and does not
     /// affect the others. Must run inside a Tokio runtime.
     pub(crate) fn start_all(
@@ -135,16 +191,7 @@ impl ProcessPlugins {
             .iter()
             .filter(|p| p.manifest.kind == PluginKind::Process)
         {
-            let id = plugin.manifest.id.clone();
-            let hosted = Hosted {
-                plugin: plugin.clone(),
-                slug: plugin_tool_slug(&id)?,
-                state: State::Starting,
-                restarts: 0,
-            };
-            this.lock().insert(id.clone(), hosted);
-            let this2 = this.clone();
-            tokio::spawn(async move { this2.boot(&id).await });
+            this.host_one(plugin)?;
         }
         Ok(this)
     }
@@ -165,7 +212,10 @@ impl ProcessPlugins {
             Ok(running) => State::Running(Arc::new(running)),
             Err(err) => State::Failed(format!("{err:#}")),
         };
-        if let Some(hosted) = self.lock().get_mut(id) {
+        // Replaced or removed while starting: this process belongs to nobody and is dropped.
+        if let Some(hosted) = self.lock().get_mut(id)
+            && hosted.plugin.dir == plugin.dir
+        {
             hosted.state = state;
         }
     }
@@ -596,7 +646,7 @@ impl ProcessPlugins {
             }
         };
         let answer = self
-            .exchange(id, tool, &running, params, run.as_ref(), key, cancelled)
+            .exchange(id, &plugin.dir, tool, &running, params, run.as_ref(), key, cancelled)
             .await;
         blocking(move || {
             let mut result = match answer {
@@ -653,6 +703,7 @@ impl ProcessPlugins {
     async fn exchange(
         &self,
         id: &str,
+        dir: &Path,
         tool: &str,
         running: &Arc<Running>,
         params: CallToolRequestParams,
@@ -695,6 +746,11 @@ impl ProcessPlugins {
                 Ok(result)
             }
             Ok(Err(err)) => {
+                if !self.lock().get(id).is_some_and(|h| h.plugin.dir == dir) {
+                    return Err(failed(anyhow!(
+                        "plugin {id} was switched off, removed or updated during the call; the call's outcome is unknown"
+                    )));
+                }
                 let mut err = err.to_string();
                 if let Some(key) = key
                     && refuse_echoed_key(id, key, &err).is_err()

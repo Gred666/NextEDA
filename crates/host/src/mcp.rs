@@ -16,11 +16,11 @@ use crate::object_fingerprints::PluginFingerprinter;
 /// before judging the rest by whole files (marked `objectsPending`).
 const OBJECT_READ_WAIT: Duration = Duration::from_secs(90);
 use crate::plugin_launch::LaunchContext;
-use crate::plugin_proxy::{CallArguments, ProcessPlugins, blocking};
-use crate::plugins::{LoadedPlugin, commit_tool_pin, load_plugins, plan_tool_pin};
+use crate::plugin_proxy::{CallArguments, PLUGIN_POLL, ProcessPlugins, blocking};
+use crate::plugin_set::PluginSet;
+use crate::plugins::{commit_tool_pin, plan_tool_pin};
 use crate::receipts::read_run;
 use crate::runs::{MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RUN_URI_TEMPLATE, resolve_run_links};
-use crate::user_plugins::{PluginProblem, load_user_plugins};
 use crate::views::{
     VIEW_CSP, VIEW_CSP_META_KEY, VIEW_MIME_TYPE, VIEW_URI_PREFIX, read_view, view_list,
 };
@@ -40,11 +40,12 @@ use rmcp::model::{
     ServerCapabilities, ServerConfig, SubscribeRequestParams, Tool, ToolAnnotations,
     UnsubscribeRequestParams,
 };
-use rmcp::service::{RequestContext, RoleServer, ServiceExt};
+use rmcp::service::{Peer, RequestContext, RoleServer, ServiceExt};
 use rmcp::{ErrorData as McpError, object};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -81,11 +82,9 @@ pub struct HostMcpServer {
     /// `runs/` under `.nexteda/` (managed) or the app cache (readonly); fixed for the session.
     runs_root: Arc<PathBuf>,
     workspace: Arc<Mutex<WorkspaceSession>>,
-    plugins: Arc<Vec<LoadedPlugin>>,
-    /// Ids of the plugins above that the user installed; the rest ship with the program.
-    user_ids: Arc<BTreeSet<String>>,
-    /// Installed plugins that did not load, and how to fix each.
-    problems: Arc<Vec<PluginProblem>>,
+    plugins: PluginSet,
+    /// Set when the plugins changed and the client has not been told yet.
+    plugins_changed: Arc<AtomicBool>,
     /// Started by [`serve_stdio`]; empty for a server built only with [`HostMcpServer::open`].
     processes: ProcessPlugins,
     /// `mcp-pins.json` of this session; fixed when the workspace opens.
@@ -111,28 +110,13 @@ impl HostMcpServer {
         let project_root = Arc::new(workspace.root().to_path_buf());
         let runs_root = Arc::new(workspace.runs_dir());
         let pin_path = Arc::new(workspace.pin_path()?);
-        // A broken built-in plugin is a broken install and fails; a broken one the user added
-        // only stops itself.
-        let mut plugins = match plugins_dir {
-            Some(dir) => load_plugins(dir)?,
-            None => Vec::new(),
-        };
-        let (user, problems) = match data_dir {
-            Some(dir) => load_user_plugins(dir, &plugins),
-            None => Default::default(),
-        };
-        for problem in &problems {
-            eprintln!("nexteda-host warning: plugin not loaded: {problem}");
-        }
-        let user_ids = user.iter().map(|p| p.manifest.id.clone()).collect();
-        plugins.extend(user);
+        let plugins = PluginSet::open(plugins_dir, data_dir)?;
         Ok(Self {
             project_root,
             runs_root,
             workspace: Arc::new(Mutex::new(workspace)),
-            plugins: Arc::new(plugins),
-            user_ids: Arc::new(user_ids),
-            problems: Arc::new(problems),
+            plugins,
+            plugins_changed: Arc::default(),
             processes: ProcessPlugins::default(),
             pin_path,
             tools: Arc::new(
@@ -154,6 +138,15 @@ impl HostMcpServer {
 
     pub(crate) fn project_root(&self) -> &Path {
         &self.project_root
+    }
+
+    /// Take up what was installed, switched off or removed since the last look.
+    fn follow_plugin_changes(&self) {
+        let (processes, changed) = (&self.processes, &self.plugins_changed);
+        self.plugins.refresh(|loaded| {
+            processes.sync(&loaded.plugins);
+            changed.store(true, Ordering::SeqCst);
+        });
     }
 
     fn tools_catalog() -> Vec<Tool> {
@@ -489,7 +482,8 @@ impl HostMcpServer {
                 return Ok((serde_json::to_value(sheet)?, false));
             }
             "plugins_list" => {
-                let items: Vec<Value> = self
+                let loaded = self.plugins.get();
+                let items: Vec<Value> = loaded
                     .plugins
                     .iter()
                     .map(|p| {
@@ -497,7 +491,7 @@ impl HostMcpServer {
                             "id": p.manifest.id,
                             "name": p.manifest.name,
                             "description": p.manifest.description,
-                            "source": if self.user_ids.contains(&p.manifest.id) { "user" } else { "builtin" },
+                            "source": if loaded.user_ids.contains(&p.manifest.id) { "user" } else { "builtin" },
                             "version": p.manifest.version,
                             "kind": p.manifest.kind,
                             "license": p.manifest.license,
@@ -511,14 +505,15 @@ impl HostMcpServer {
                     })
                     .collect();
                 return Ok((
-                    json!({ "plugins": items, "problems": *self.problems }),
+                    json!({ "plugins": items, "problems": loaded.problems }),
                     false,
                 ));
             }
             "pack_read" => {
                 let plugin_id = required_str(&args, "pluginId")?;
                 let rel_path = required_str(&args, "path")?;
-                let plugin = self
+                let loaded = self.plugins.get();
+                let plugin = loaded
                     .plugins
                     .iter()
                     .find(|p| p.manifest.id == plugin_id)
@@ -973,6 +968,8 @@ impl HostMcpServer {
         // What the manifest says about hardware goes on the same card as the tools.
         let hardware = self
             .plugins
+            .get()
+            .plugins
             .iter()
             .find(|p| p.manifest.id == plugin_id)
             .and_then(|p| confirm::hardware_note(&p.manifest));
@@ -1208,7 +1205,7 @@ impl HostMcpServer {
         if let Some(rest) = uri.strip_prefix("nexteda://pack/")
             && let Some((plugin_id, rel)) = rest.split_once('/')
         {
-            return self.plugins.iter().any(|p| {
+            return self.plugins.get().plugins.iter().any(|p| {
                 p.manifest.kind == PluginKind::Pack
                     && p.manifest.id == plugin_id
                     && p.manifest.files.iter().any(|f| f == rel)
@@ -1262,6 +1259,7 @@ impl ServerHandler for HostMcpServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> std::result::Result<ListToolsResult, McpError> {
+        self.follow_plugin_changes();
         let mut tools = (*self.tools).clone();
         tools.extend(self.processes.exposed_tools(&self.pin_path));
         Ok(ListToolsResult::with_all_items(tools))
@@ -1279,6 +1277,7 @@ impl ServerHandler for HostMcpServer {
     {
         let this = self.clone();
         async move {
+            this.follow_plugin_changes();
             let name = request.name.to_string();
             if this.get_tool(&name).is_none() {
                 // Run links become paths before the gate; cards and audit show what was asked.
@@ -1389,7 +1388,8 @@ impl ServerHandler for HostMcpServer {
     ) -> impl std::future::Future<Output = std::result::Result<ListResourcesResult, McpError>> + Send + '_
     {
         let root = Arc::clone(&self.project_root);
-        let plugins = Arc::clone(&self.plugins);
+        self.follow_plugin_changes();
+        let plugins = self.plugins.get();
         async move {
             tokio::task::spawn_blocking(move || {
                 let mut resources = vec![
@@ -1402,7 +1402,7 @@ impl ServerHandler for HostMcpServer {
                             .with_mime_type("text/markdown"),
                     );
                 }
-                for plugin in plugins.iter() {
+                for plugin in plugins.plugins.iter() {
                     for view in view_list(plugin) {
                         let (uri, title) = (view["uri"].as_str(), view["title"].as_str());
                         if let (Some(uri), Some(title)) = (uri, title) {
@@ -1453,6 +1453,7 @@ impl ServerHandler for HostMcpServer {
         let this = self.clone();
         let uri = request.uri;
         async move {
+            this.follow_plugin_changes();
             tokio::task::spawn_blocking(move || {
                 if uri == WORKSPACE_STATE_URI {
                     let mut ws = this
@@ -1492,7 +1493,7 @@ impl ServerHandler for HostMcpServer {
                     return Ok(ReadResourceResult::new(vec![contents]).into());
                 }
                 if uri.starts_with(VIEW_URI_PREFIX) {
-                    let html = read_view(&this.plugins, &uri)
+                    let html = read_view(&this.plugins.get().plugins, &uri)
                         .map_err(|e| McpError::resource_not_found(format!("{e:#}"), None))?;
                     let mut meta = MetaObject::default();
                     meta.0.insert(VIEW_CSP_META_KEY.to_owned(), json!(VIEW_CSP));
@@ -1505,7 +1506,8 @@ impl ServerHandler for HostMcpServer {
                     let (plugin_id, rel) = rest.split_once('/').ok_or_else(|| {
                         McpError::invalid_params(format!("invalid URI {uri}"), None)
                     })?;
-                    let plugin = this
+                    let loaded = this.plugins.get();
+                    let plugin = loaded
                         .plugins
                         .iter()
                         .find(|p| p.manifest.id == plugin_id)
@@ -1532,6 +1534,30 @@ impl ServerHandler for HostMcpServer {
     }
 }
 
+/// Notice plugin changes while nothing is being called, and tell the client when the tools it
+/// was shown are no longer the tools there are.
+async fn watch_plugins(server: HostMcpServer, peer: Peer<RoleServer>) {
+    let names = |server: &HostMcpServer| -> Vec<String> {
+        let tools = server.processes.exposed_tools(&server.pin_path);
+        tools.iter().map(|t| t.name.to_string()).collect()
+    };
+    let mut shown = names(&server);
+    loop {
+        tokio::time::sleep(PLUGIN_POLL).await;
+        if peer.is_transport_closed() {
+            return;
+        }
+        server.follow_plugin_changes();
+        let current = names(&server);
+        // The names alone would miss a change that came and went between two looks, or a tool
+        // the client saw before this loop did.
+        if server.plugins_changed.swap(false, Ordering::SeqCst) || current != shown {
+            shown = current;
+            let _ = peer.notify_tool_list_changed().await;
+        }
+    }
+}
+
 /// Run the NextEDA thin engineering host as a non-blocking standard MCP stdio server until stdin closes.
 pub fn serve_stdio(
     project_dir: &Path,
@@ -1550,9 +1576,10 @@ pub fn serve_stdio(
         .build()
         .context("create Tokio runtime for MCP stdio")?;
     rt.block_on(async move {
-        server.processes = ProcessPlugins::start_all(&server.plugins, launch, plugin_call_timeout)?;
+        let loaded = server.plugins.get();
+        server.processes = ProcessPlugins::start_all(&loaded.plugins, launch, plugin_call_timeout)?;
         if let Some(oracle) = PluginFingerprinter::new(
-            &server.plugins,
+            &loaded.plugins,
             server.processes.clone(),
             server.pin_path.clone(),
             server.runs_root.clone(),
@@ -1566,6 +1593,7 @@ pub fn serve_stdio(
         }
         let processes = server.processes.clone();
         let pin_path = server.pin_path.clone();
+        let watched = server.clone();
         let served = async {
             let service = server
                 .serve(rmcp::transport::stdio())
@@ -1576,6 +1604,7 @@ pub fn serve_stdio(
                 if started.started_with_tools(&pin_path).await {
                     let _ = peer.notify_tool_list_changed().await;
                 }
+                watch_plugins(watched, peer).await;
             });
             service
                 .waiting()
