@@ -514,7 +514,6 @@ mod tests {
             digest: "d".repeat(64),
             card: None,
             message: "m".into(),
-            card: None,
         };
         let state = confirmer
             .input_required("workspace_promote_workcopy", &args, &prompt)?

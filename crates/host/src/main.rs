@@ -88,6 +88,15 @@ fn read_secret(name: &str) -> Result<String> {
     Ok(line.trim().to_owned())
 }
 
+/// The MCP server the application (never the model) installs plugins through.
+fn manage_plugins(builtin_dir: Option<PathBuf>) -> Result<()> {
+    nexteda_host::plugin_manager::serve_stdio(
+        builtin_dir,
+        nexteda_host::experience::default_data_dir()?,
+        nexteda_host::DEFAULT_REVIEW_TIMEOUT,
+    )
+}
+
 /// Fetch and check a plugin the way installing would, then throw the copy away. Installs nothing.
 fn check_plugin(source: &str) -> Result<()> {
     let data_dir = nexteda_host::experience::default_data_dir()?;
