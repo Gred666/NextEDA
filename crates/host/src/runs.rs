@@ -581,6 +581,7 @@ mod tests {
                 status: "unsigned-local".into(),
             },
             object_fingerprints: None,
+            description: None,
         }
     }
 

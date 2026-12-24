@@ -79,6 +79,9 @@ pub struct PluginManifest {
     pub schema_version: u32,
     pub id: String,
     pub name: String,
+    /// One sentence saying what installing it gives the user; required for plugins they install.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub version: String,
     pub kind: PluginKind,
     pub license: String,
@@ -86,6 +89,8 @@ pub struct PluginManifest {
     pub entry: Option<String>,
     #[serde(default)]
     pub files: Vec<String>,
+    /// Empty only in a plugin the user installs: the host computes and records it then.
+    #[serde(default)]
     pub content_sha256: String,
     pub permissions: PluginPermissions,
     pub signature: PluginSignature,
@@ -231,11 +236,12 @@ impl PluginManifest {
             "plugin version cannot be empty"
         );
         ensure!(
-            self.content_sha256.len() == 64
-                && self
-                    .content_sha256
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+            self.content_sha256.is_empty()
+                || self.content_sha256.len() == 64
+                    && self
+                        .content_sha256
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
             "contentSha256 must be 64 lowercase hex chars"
         );
         match self.kind {
@@ -358,6 +364,7 @@ mod tests {
                 status: "unsigned-local".into(),
             },
             object_fingerprints: None,
+            description: None,
         };
         assert!(manifest.validate().is_ok());
 

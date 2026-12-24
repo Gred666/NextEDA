@@ -20,6 +20,9 @@ cargo test --locked -p nexteda-host --test mcp_stdio need_the_human
 # 本机经验库（#371）：存储层单测，和经真实宿主的确认、并发、强杀、备份恢复、损坏测试（测试自己用临时的 NEXTEDA_DATA_DIR，不碰本机的库）：
 cargo test --locked -p nexteda-host --lib experience
 cargo test --locked -p nexteda-host --test experience_stdio -- --nocapture
+
+# 用户装的插件：两个来源、坏一个只停它自己、限制规则（#447，跑真宿主）：
+cargo test --locked -p nexteda-host --test user_plugins
 # 插件运行目录与 nexteda://run/... 资源（#233 第 2 步）：
 cargo test --locked -p nexteda-host --lib runs
 cargo test --locked -p nexteda-host --test mcp_stdio run_files

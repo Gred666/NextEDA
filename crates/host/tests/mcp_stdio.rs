@@ -60,6 +60,8 @@ impl McpClient {
             .arg("--plugins")
             .arg(plugins)
             .args(extra_args)
+            // Never the developer's own installed plugins.
+            .env("NEXTEDA_DATA_DIR", project.join(".no-user-plugins"))
             .envs(envs.iter().copied());
         if readonly {
             cmd.arg("--readonly");

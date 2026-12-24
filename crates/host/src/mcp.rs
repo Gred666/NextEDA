@@ -15,6 +15,7 @@ use crate::plugin_launch::LaunchContext;
 use crate::plugin_proxy::ProcessPlugins;
 use crate::plugins::{LoadedPlugin, commit_tool_pin, load_plugins, plan_tool_pin};
 use crate::runs::{MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RUN_URI_TEMPLATE, read_run_resource};
+use crate::user_plugins::{PluginProblem, load_user_plugins};
 use crate::workspace::{
     DEFAULT_LIST_MAX_ENTRIES, DEFAULT_READ_MAX_BYTES, EvidenceInput, EvidenceRecord,
     MAX_LIST_ENTRIES, MAX_READ_BYTES, PROJECT_DOCS, WorkspaceSession, attest, list_visible_files,
@@ -72,6 +73,10 @@ pub struct HostMcpServer {
     runs_root: Arc<PathBuf>,
     workspace: Arc<Mutex<WorkspaceSession>>,
     plugins: Arc<Vec<LoadedPlugin>>,
+    /// Ids of the plugins above that the user installed; the rest ship with the program.
+    user_ids: Arc<BTreeSet<String>>,
+    /// Installed plugins that did not load, and how to fix each.
+    problems: Arc<Vec<PluginProblem>>,
     /// Started by [`serve_stdio`]; empty for a server built only with [`HostMcpServer::open`].
     processes: ProcessPlugins,
     /// `mcp-pins.json` of this session; fixed when the workspace opens.
@@ -85,6 +90,7 @@ impl HostMcpServer {
     pub fn open(
         project_dir: &Path,
         plugins_dir: Option<&Path>,
+        data_dir: Option<&Path>,
         readonly: bool,
         review_timeout: Duration,
     ) -> Result<Self> {
@@ -92,15 +98,28 @@ impl HostMcpServer {
         let project_root = Arc::new(workspace.root().to_path_buf());
         let runs_root = Arc::new(workspace.runs_dir());
         let pin_path = Arc::new(workspace.pin_path()?);
-        let plugins = match plugins_dir {
+        // A broken built-in plugin is a broken install and fails; a broken one the user added
+        // only stops itself.
+        let mut plugins = match plugins_dir {
             Some(dir) => load_plugins(dir)?,
             None => Vec::new(),
         };
+        let (user, problems) = match data_dir {
+            Some(dir) => load_user_plugins(dir, &plugins),
+            None => Default::default(),
+        };
+        for problem in &problems {
+            eprintln!("nexteda-host warning: {problem}");
+        }
+        let user_ids = user.iter().map(|p| p.manifest.id.clone()).collect();
+        plugins.extend(user);
         Ok(Self {
             project_root,
             runs_root,
             workspace: Arc::new(Mutex::new(workspace)),
             plugins: Arc::new(plugins),
+            user_ids: Arc::new(user_ids),
+            problems: Arc::new(problems),
             processes: ProcessPlugins::default(),
             pin_path,
             tools: Arc::new(
@@ -413,6 +432,8 @@ impl HostMcpServer {
                         json!({
                             "id": p.manifest.id,
                             "name": p.manifest.name,
+                            "description": p.manifest.description,
+                            "source": if self.user_ids.contains(&p.manifest.id) { "user" } else { "builtin" },
                             "version": p.manifest.version,
                             "kind": p.manifest.kind,
                             "license": p.manifest.license,
@@ -424,7 +445,10 @@ impl HostMcpServer {
                         })
                     })
                     .collect();
-                return Ok((json!({ "plugins": items }), false));
+                return Ok((
+                    json!({ "plugins": items, "problems": *self.problems }),
+                    false,
+                ));
             }
             "pack_read" => {
                 let plugin_id = required_str(&args, "pluginId")?;
@@ -1197,11 +1221,13 @@ impl ServerHandler for HostMcpServer {
 pub fn serve_stdio(
     project_dir: &Path,
     plugins_dir: Option<&Path>,
+    data_dir: Option<&Path>,
     readonly: bool,
     review_timeout: Duration,
     plugin_call_timeout: Duration,
 ) -> Result<()> {
-    let mut server = HostMcpServer::open(project_dir, plugins_dir, readonly, review_timeout)?;
+    let mut server =
+        HostMcpServer::open(project_dir, plugins_dir, data_dir, readonly, review_timeout)?;
     let launch = LaunchContext::from_host_env(&server.project_root, &server.runs_root)?;
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

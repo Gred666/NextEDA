@@ -23,6 +23,7 @@ pub mod plugin_process;
 pub(crate) mod plugin_proxy;
 pub mod plugins;
 pub mod runs;
+pub mod user_plugins;
 pub mod workspace;
 
 pub use bundle::{BundleExportOptions, BundleReport, export_bundle};
@@ -604,6 +605,7 @@ mod tests {
                 status: "unsigned-local".into(),
             },
             object_fingerprints: None,
+            description: None,
         };
         fs::write(
             d.join("nexteda-plugin.json"),
@@ -779,6 +781,7 @@ mod tests {
                     status: "unsigned-local".into(),
                 },
                 object_fingerprints: None,
+                description: None,
             };
             fs::write(
                 d.join("nexteda-plugin.json"),
@@ -934,6 +937,7 @@ mod tests {
                 status: "unsigned-local".into(),
             },
             object_fingerprints: None,
+            description: None,
         };
         fs::write(
             pack_dir.join("nexteda-plugin.json"),
@@ -1333,6 +1337,7 @@ mod tests {
                     status: "unsigned-local".into(),
                 },
                 object_fingerprints: None,
+                description: None,
             };
             fs::write(
                 d.join("nexteda-plugin.json"),
