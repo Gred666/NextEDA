@@ -2,7 +2,7 @@
 
 - **适用场景**：新立项或改版小型 MCU 板（传感监测、USB 供电控制板、便携终端）的需求澄清阶段。
 - **关联工具 / 规则**：`pack_read("nexteda.pack-jlceda-basics", "skills/hardware-delivery.md")`、宿主 `workspace_status`。
-- **证据口径**：用户拍板项记 `user`；未回答的硬约束保持 `unverified`，严禁替用户静默假设。
+- **证据口径**：用户拍板项写进 `project.md`；只有某个结论要靠用户的话成立时才记 `user`（原话照抄，同一轮的放进一次 `workspace_record_evidence` 的 `also`，用户会看到一张确认卡）；未回答的硬约束保持 `unverified`，严禁替用户静默假设。
 - **须按项目重核项**：具体环境温度上限、防护等级、预算与交期、目标产量（打样 vs 小批量）。
 
 ## 1. 追问顺序：先真实场景与不可改项，再电气与生产

@@ -16,9 +16,9 @@ use crate::plugin_proxy::ProcessPlugins;
 use crate::plugins::{LoadedPlugin, commit_tool_pin, load_plugins, plan_tool_pin};
 use crate::runs::{MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RUN_URI_TEMPLATE, read_run_resource};
 use crate::workspace::{
-    DEFAULT_LIST_MAX_ENTRIES, DEFAULT_READ_MAX_BYTES, EvidenceInput, MAX_LIST_ENTRIES,
-    MAX_READ_BYTES, PROJECT_DOCS, WorkspaceSession, list_visible_files, present_workspace_docs,
-    read_visible_file, read_workspace_doc,
+    DEFAULT_LIST_MAX_ENTRIES, DEFAULT_READ_MAX_BYTES, EvidenceInput, EvidenceRecord,
+    MAX_LIST_ENTRIES, MAX_READ_BYTES, PROJECT_DOCS, WorkspaceSession, attest, list_visible_files,
+    present_workspace_docs, read_visible_file, read_workspace_doc,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use nexteda_plugin_sdk::{EvidenceSource, PluginKind};
@@ -41,6 +41,7 @@ use std::time::Duration;
 
 const WORKSPACE_STATE_URI: &str = "nexteda://workspace/state";
 const PROMOTE_TOOL: &str = "workspace_promote_workcopy";
+const RECORD_TOOL: &str = "workspace_record_evidence";
 const RECLAIM_TOOL: &str = "workspace_reclaim_from_user";
 const PINS_TOOL: &str = "plugins_verify_tool_pins";
 /// Tool `_meta` key telling clients the host asks the human itself, so a client-side
@@ -54,6 +55,8 @@ pub(crate) struct Confirmed {
     pub(crate) audit_target: String,
     /// `Some(include_docs)` when a successful commit changes workspace state subscribers watch.
     pub(crate) include_docs: Option<bool>,
+    /// Added to the answer when the person did not approve.
+    pub(crate) refusal_note: Option<&'static str>,
 }
 
 pub(crate) enum Preflight {
@@ -251,9 +254,9 @@ impl HostMcpServer {
                 false,
                 true,
             ),
-            tool_def(
+            human_confirmed(tool_def(
                 "workspace_record_evidence",
-                "Record an engineering check conclusion with mandatory 6-grade provenance (stored in .nexteda/ or readonly app cache).",
+                "Record engineering check conclusions with mandatory 6-grade provenance (stored in .nexteda/ or readonly app cache). `measurement` and `user` are written only after the person confirms a card the host shows, so put a whole session of readings, or one round of the person's decisions, into one call with `also`.",
                 object!({
                     "type": "object",
                     "required": ["subject", "verdict", "source", "reference"],
@@ -261,7 +264,26 @@ impl HostMcpServer {
                         "subject": { "type": "string" },
                         "verdict": { "type": "string", "enum": ["pass", "fail", "insufficient", "unverified"] },
                         "source": { "type": "string", "enum": ["measurement", "tool", "datasheet", "user", "inference", "unverified"] },
-                        "reference": { "type": "string" },
+                        "reference": { "type": "string", "description": "What backs it. For `user`: the person's own words, verbatim." },
+                        "instrument": { "type": "string", "description": "Required for `measurement`: what measured it." },
+                        "reading": { "type": "string", "description": "Required for `measurement`: the value with its unit." },
+                        "also": {
+                            "type": "array",
+                            "maxItems": 49,
+                            "description": "More conclusions with the same source, files, runId and instrument; all are recorded or none.",
+                            "items": {
+                                "type": "object",
+                                "required": ["subject", "verdict"],
+                                "properties": {
+                                    "subject": { "type": "string" },
+                                    "verdict": { "type": "string", "enum": ["pass", "fail", "insufficient", "unverified"] },
+                                    "reference": { "type": "string" },
+                                    "reading": { "type": "string" },
+                                    "dependsOn": { "type": "array", "items": { "type": "string" } }
+                                },
+                                "additionalProperties": false
+                            }
+                        },
                         "files": { "type": "array", "items": { "type": "string" } },
                         "runId": {
                             "type": "string",
@@ -278,7 +300,7 @@ impl HostMcpServer {
                 }),
                 false,
                 false,
-            ),
+            )),
             tool_def(
                 "workspace_recheck_plan",
                 "List the checks to run again after a change: stale evidence grouped by the source and reference it came from, each with the reasons it went stale.",
@@ -435,17 +457,13 @@ impl HostMcpServer {
                 | "workspace_record_evidence"
                 | "workspace_export_bundle"
         ) {
-            let record = (name == "workspace_record_evidence")
+            // Errors in the input are the record's to report; this only queues.
+            let records = (name == "workspace_record_evidence")
                 .then(|| serde_json::from_value::<EvidenceInput>(args.clone()).ok())
-                .flatten();
-            let cache = self
-                .workspace
-                .lock()
-                .map_err(|_| anyhow!("host state lock poisoned"))?
-                .queue_object_reads(record.as_ref())?;
-            if let Some(cache) = cache {
-                cache.wait_idle(OBJECT_READ_WAIT);
-            }
+                .flatten()
+                .and_then(|input| attest::split(input).ok())
+                .unwrap_or_default();
+            self.wait_for_objects(&records)?;
         }
 
         // Workspace-stateful operations acquire the mutex inside `spawn_blocking`.
@@ -495,14 +513,90 @@ impl HostMcpServer {
             "workspace_record_evidence" => {
                 let input: EvidenceInput = serde_json::from_value(args)
                     .context("invalid workspace_record_evidence args")?;
-                let rec = ws.record_evidence(input)?;
-                Ok((serde_json::to_value(rec)?, true))
+                Ok((recorded(ws.record_batch(input)?)?, true))
             }
             "workspace_list_evidence" => Ok((json!({ "evidence": ws.list_evidence()? }), false)),
             "workspace_recheck_plan" => Ok((serde_json::to_value(ws.recheck_plan()?)?, false)),
             "workspace_audit_log" => Ok((json!({ "entries": ws.audit_log()? }), false)),
             other => anyhow::bail!("unknown tool {other:?}"),
         }
+    }
+
+    /// Queue the board reads these records and the existing evidence need, and wait for them
+    /// without holding the workspace.
+    fn wait_for_objects(&self, records: &[EvidenceInput]) -> Result<()> {
+        let mut cache = None;
+        {
+            let mut ws = self
+                .workspace
+                .lock()
+                .map_err(|_| anyhow!("host state lock poisoned"))?;
+            for record in records
+                .iter()
+                .map(Some)
+                .chain(records.is_empty().then_some(None))
+            {
+                cache = ws.queue_object_reads(record)?;
+            }
+        }
+        if let Some(cache) = cache {
+            cache.wait_idle(OBJECT_READ_WAIT);
+        }
+        Ok(())
+    }
+
+    /// `measurement` and `user`: written only after the person approved the card (see `attest`).
+    async fn call_attest(
+        &self,
+        input: EvidenceInput,
+        request: CallToolRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let queued = input.clone();
+        let this = self.clone();
+        let waited =
+            tokio::task::spawn_blocking(move || this.wait_for_objects(&attest::split(queued)?))
+                .await
+                .map_err(|e| {
+                    McpError::internal_error(format!("host worker panicked: {e}"), None)
+                })?;
+        if let Err(err) = waited {
+            return Ok(tool_error(format!("{err:#}")));
+        }
+        let via = ctx.client_info().map_or_else(
+            || "an unnamed client".to_owned(),
+            |c| {
+                let name = format!("{} {}", c.name, c.version);
+                confirm::escape_for_prompt(&name.chars().take(80).collect::<String>())
+            },
+        );
+        let more = input.also.len();
+        let confirmed = Confirmed {
+            tool: RECORD_TOOL,
+            audit_action: "record_evidence",
+            audit_target: if more == 0 {
+                input.subject.clone()
+            } else {
+                format!("{} (+{more} more)", input.subject)
+            },
+            include_docs: Some(false),
+            refusal_note: Some(if input.source == EvidenceSource::Measurement {
+                "用户没有确认，这些读数不能作为任何等级的证据。Do not record them again under another source."
+            } else {
+                "用户没有确认，这些话不能作为任何等级的证据。Do not record them again under another source."
+            }),
+        };
+        let proposed = input.clone();
+        self.run_confirmed(
+            confirmed,
+            request,
+            ctx,
+            move |ws| Ok(Preflight::Ask(ws.attest_prompt(proposed)?)),
+            move |ws, digest, cancelled| {
+                recorded(ws.record_attested(input, digest, &via, cancelled)?)
+            },
+        )
+        .await
     }
 
     /// Run `f` on the workspace in the blocking pool (it hashes and copies files).
@@ -547,6 +641,7 @@ impl HostMcpServer {
             audit_action: "promote_workcopy",
             audit_target: run_id,
             include_docs: Some(true),
+            refusal_note: None,
         };
         self.run_confirmed(
             confirmed,
@@ -590,6 +685,7 @@ impl HostMcpServer {
             audit_action: "reclaim_from_user",
             audit_target: String::new(),
             include_docs: Some(true),
+            refusal_note: None,
         };
         self.run_confirmed(
             confirmed,
@@ -653,6 +749,7 @@ impl HostMcpServer {
             audit_action: "verify_tool_pins",
             audit_target: plugin_id,
             include_docs: None,
+            refusal_note: None,
         };
         let response = self
             .run_confirmed(
@@ -697,13 +794,20 @@ impl HostMcpServer {
             audit_action,
             audit_target,
             include_docs,
+            refusal_note,
         } = confirmed;
+        let refused = |mut refusal: confirm::Refusal| {
+            if let Some(note) = refusal_note {
+                refusal.message = format!("{}. {note}", refusal.message);
+            }
+            refusal
+        };
         let args = request.arguments.unwrap_or_default();
         let modern = confirm::uses_input_required(&ctx);
         let approved = match request.request_state.as_deref() {
             Some(state) if modern => {
                 if !confirm::client_accepts_form(&ctx) {
-                    let refusal = confirm::missing_capability_refusal(tool);
+                    let refusal = refused(confirm::missing_capability_refusal(tool));
                     return Ok(self.refuse(audit_action, &audit_target, refusal).await);
                 }
                 self.confirmer
@@ -718,7 +822,7 @@ impl HostMcpServer {
                     Err(err) => return Ok(tool_error(format!("{err:#}"))),
                 };
                 if !confirm::client_accepts_form(&ctx) {
-                    let refusal = confirm::missing_capability_refusal(tool);
+                    let refusal = refused(confirm::missing_capability_refusal(tool));
                     return Ok(self.refuse(audit_action, &audit_target, refusal).await);
                 }
                 if modern {
@@ -735,7 +839,11 @@ impl HostMcpServer {
         };
         let digest = match approved {
             Ok(digest) => digest,
-            Err(refusal) => return Ok(self.refuse(audit_action, &audit_target, refusal).await),
+            Err(refusal) => {
+                return Ok(self
+                    .refuse(audit_action, &audit_target, refused(refusal))
+                    .await);
+            }
         };
         let ct = ctx.ct.clone();
         let outcome = self
@@ -879,6 +987,15 @@ impl ServerHandler for HostMcpServer {
                 RECLAIM_TOOL => return this.call_reclaim(request, context).await,
                 PINS_TOOL => return this.call_verify_pins(request, context).await,
                 WRITE_TOOL => return this.call_experience_write(request, context).await,
+                RECORD_TOOL => {
+                    // Anything that does not parse is refused by the ordinary path below.
+                    let args = Value::Object(request.arguments.clone().unwrap_or_default());
+                    if let Ok(input) = serde_json::from_value::<EvidenceInput>(args)
+                        && attest::needs_person(input.source)
+                    {
+                        return this.call_attest(input, request, context).await;
+                    }
+                }
                 _ => {}
             }
             let args = Value::Object(request.arguments.unwrap_or_default());
@@ -1155,6 +1272,15 @@ pub(crate) fn human_confirmed(mut tool: Tool) -> Tool {
         .insert(HUMAN_CONFIRMATION_META_KEY.to_owned(), json!("elicitation"));
     tool.meta = Some(meta);
     tool
+}
+
+/// One record stays the answer of a single call; a batch comes back as a list.
+fn recorded(mut records: Vec<EvidenceRecord>) -> Result<Value> {
+    Ok(if records.len() == 1 {
+        serde_json::to_value(records.pop())?
+    } else {
+        json!({ "records": records })
+    })
 }
 
 pub(crate) fn tool_error(message: String) -> CallToolResponse {

@@ -180,7 +180,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
       {
         message: "NextEDA 宿主请求确认：修改 hardware/a.txt",
         requestedSchema: { type: "object", properties: { approve: { type: "boolean" } }, required: ["approve"] },
-        _meta: { "io.nexteda/tool": "workspace_promote_workcopy" },
+        _meta: { "io.nexteda/tool": "workspace_promote_workcopy", ...req.params.arguments?.meta },
       },
       { signal: withdraw.signal },
     );
@@ -229,6 +229,18 @@ describe("StdioMcpClient host confirmations (MCP elicitation)", () => {
           summary: "NextEDA 宿主请求确认：修改 hardware/a.txt",
         },
       ]);
+
+      // Structured card fields reach the handler as they were sent.
+      const seen: unknown[] = [];
+      const other = await StdioMcpClient.connect(
+        { command: process.execPath, args: [writeConfirmingServer(dir)] },
+        undefined,
+        { onConfirmationRequest: async (request) => seen.push(request.card) > 0 },
+      );
+      const fields = { kind: "measurement", items: [{ reading: "3.29 V" }] };
+      await other.callTool("workspace_promote_workcopy", { meta: { "io.nexteda/card": fields } });
+      await other.close();
+      expect(seen).toEqual([fields]);
 
       approve = false;
       const declined = await client.callTool("workspace_promote_workcopy", {});

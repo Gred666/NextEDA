@@ -37,6 +37,8 @@ pub const CONFIRM_INPUT_KEY: &str = "confirm";
 pub const APPROVE_FIELD: &str = "approve";
 /// `_meta` key naming the tool being confirmed, so a client can pick its decision card.
 pub const TOOL_META_KEY: &str = "io.nexteda/tool";
+/// `_meta` key with the card's structured fields, when the tool provides them.
+pub const CARD_META_KEY: &str = "io.nexteda/card";
 /// Prompts list at most this many changes; the digest still covers all of them.
 const MAX_LISTED_CHANGES: usize = 200;
 const REQUEST_STATE_DOMAIN: &[u8] = b"nexteda-host/confirm/v1";
@@ -47,6 +49,8 @@ pub(crate) const RECHECK_NOTE: &str = "同意后宿主会重新核对，与上�
 pub struct ConfirmationPrompt {
     pub digest: String,
     pub message: String,
+    /// The same content as fields, for a client that lays the card out (`CARD_META_KEY`).
+    pub card: Option<Value>,
 }
 
 /// Why a trust operation did not proceed. `audit_status` goes into `audit.jsonl`.
@@ -255,6 +259,7 @@ pub fn render_prompt(
     ConfirmationPrompt {
         digest: digest.to_owned(),
         message,
+        card: None,
     }
 }
 
@@ -340,6 +345,7 @@ pub fn render_pin_prompt(plan: &ToolPinPlan) -> ConfirmationPrompt {
     ConfirmationPrompt {
         digest: plan.approval_digest.clone(),
         message,
+        card: None,
     }
 }
 
@@ -389,12 +395,15 @@ fn form(tool: &str, prompt: &ConfirmationPrompt) -> ElicitRequestParams {
     let mut meta = MetaObject::default();
     meta.0
         .insert(TOOL_META_KEY.to_owned(), Value::String(tool.to_owned()));
+    if let Some(card) = &prompt.card {
+        meta.0.insert(CARD_META_KEY.to_owned(), card.clone());
+    }
     ElicitRequestParams::FormElicitationParams {
         meta: Some(RequestMetaObject(meta)),
         message: prompt.message.clone(),
         requested_schema: ElicitationSchema::builder()
             .required_bool_with(APPROVE_FIELD, |b| {
-                b.title("同意以上改动").with_default(false)
+                b.title("同意以上内容").with_default(false)
             })
             .build_unchecked(),
     }
@@ -504,6 +513,7 @@ mod tests {
         let prompt = ConfirmationPrompt {
             digest: "d".repeat(64),
             message: "m".into(),
+            card: None,
         };
         let state = confirmer
             .input_required("workspace_promote_workcopy", &args, &prompt)?

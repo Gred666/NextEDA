@@ -911,10 +911,17 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
   await shot(page, "checks-finding");
   // 检查页不盖器件卡片；说同一个器件的另一条结论不跟着按下
   await expect(sheet.getByRole("complementary")).toHaveCount(0);
-  await tool(
+  // `user` 级要人确认（#434）：宿主经决策卡问，同意了这一轮才有结果
+  const before = await resultCount(page);
+  await say(
     page,
     `工具 workspace_record_evidence {"subject":"U3 离天线够远","verdict":"pass","source":"user","reference":"现场看过","files":["hardware/board1/board.txt"]}`,
   );
+  const card = pane(page).locator("[data-decision]");
+  await expect(card).toContainText("下面这些是你说过的吗");
+  await expect(card).toContainText("原话：现场看过");
+  await card.getByRole("button", { name: "同意", exact: true }).click();
+  await expect.poll(() => resultCount(page)).toBeGreaterThan(before);
   await expect(checks(page).getByRole("button", { name: /U3 离天线/ })).toHaveAttribute(
     "aria-pressed",
     "false",

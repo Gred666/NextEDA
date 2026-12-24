@@ -104,6 +104,9 @@ fn check(subject: &str, run_id: Option<&str>, files: &[&str], keys: &[&str]) -> 
         files: files.iter().map(|f| (*f).to_owned()).collect(),
         depends_on: keys.iter().map(|k| (*k).to_owned()).collect(),
         run_id: run_id.map(str::to_owned),
+        instrument: None,
+        reading: None,
+        also: Vec::new(),
     }
 }
 

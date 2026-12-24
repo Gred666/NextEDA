@@ -77,3 +77,9 @@ TS SDK v1 请求默认 60 s 超时，超时后客户端发 `notifications/cancel
 - 第一次追加之前（受管模式在打开时，只读缓存在持锁写入前）把半行截掉，原样存进同目录的 `<文件名>.torn`（运行目录的 `.gitignore` 不让它进 git），并在审计日志里记一条 `repair_jsonl_tail`，写明丢了多少字节、存在哪，宿主的 stderr 也打一行 `nexteda-host warning`。受管模式截完马上记审计，不等整个工作区打开：打开时后面的步骤（如 `state.json` 坏了）失败的话，下次打开末行已经干净，不会再记，这次的截断就没了记录（审查时补，2026-12-23）。`evidence.jsonl` 会进用户的 git，所以不能悄悄截。
 - 末行是完整记录、只缺换行时，补上换行，不截。
 - 以换行结尾的坏行（文件中间的坏行，包括半行后面又追加了记录的情况）仍然报错，不静默跳过。
+
+## 给工具加确认，桌面端 e2e 里调它的地方会一直等
+
+#434 给 `user` 级证据加确认卡后，CI 的 `desktop (windows-latest)` 超时：`e2e/host.spec.ts` 的检查页用例用 `tool()` 记一条 `source: user`，`tool()` 只等工具结果，卡没人点就永远没有结果。当时本地只跑了 `cargo test` 和桌面端单测，没跑 Electron e2e（`desktop (ubuntu-latest)` 也不跑）。
+
+做法：改宿主工具的确认条件时，搜 `apps/desktop/e2e/` 里对这个工具的调用，改成发出去、核对卡片文字、点同意，再等结果；宿主改动也要跑一遍 `pnpm e2e`（`ci-desktop.yml` 在 `crates/host/**` 变化时会跑）。
