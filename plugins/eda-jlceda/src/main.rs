@@ -31,24 +31,29 @@ fn main() -> Result<()> {
                     .map(PathBuf::from),
                 None,
             );
+            let mut fresh = false;
             let mut rest = rest.iter();
             while let Some(flag) = rest.next() {
+                if *flag == "--fresh" {
+                    fresh = true;
+                    continue;
+                }
                 let value = rest.next().map(PathBuf::from);
                 match (*flag, value) {
                     ("--cli", Some(path)) => cli = Some(path),
                     ("--seed", Some(path)) => seed = Some(path),
                     _ => bail!(
-                        "usage: nexteda-eda-jlceda self-test [--cli <path>] [--seed <manifest.eprj3>]"
+                        "usage: nexteda-eda-jlceda self-test [--cli <path>] [--seed <manifest.eprj3>] [--fresh]"
                     ),
                 }
             }
-            if !nexteda_eda_jlceda::selftest::run(cli, seed.as_deref())? {
+            if !nexteda_eda_jlceda::selftest::run(cli, seed.as_deref(), fresh)? {
                 std::process::exit(1);
             }
             Ok(())
         }
         _ => bail!(
-            "usage: nexteda-eda-jlceda [--version | mcp [--cli <path>] | self-test [--cli <path>] [--seed <manifest.eprj3>]]"
+            "usage: nexteda-eda-jlceda [--version | mcp [--cli <path>] | self-test [--cli <path>] [--seed <manifest.eprj3>] [--fresh]]"
         ),
     }
 }
