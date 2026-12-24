@@ -165,6 +165,21 @@ fn use_case_1_with_the_samples_reports_the_empty_part_and_finds_the_other_code()
 }
 
 #[test]
+fn samples_never_become_the_file_the_selection_check_reads() {
+    let run = tempfile::tempdir().unwrap();
+    let (report, failed) = check(
+        json!({ "items": use_case_1_items() }),
+        sample(),
+        Some(&run.path().to_path_buf()),
+        "http://127.0.0.1:1",
+    );
+    assert!(!failed);
+    assert!(report["supplyFile"].is_null(), "{report}");
+    assert!(run.path().join("report.json").exists());
+    assert!(!run.path().join("supply.json").exists());
+}
+
+#[test]
 fn without_a_key_everything_is_unknown() {
     for credential in [
         Some(json!({ "mode": "none", "reason": "no key saved" })),
@@ -203,13 +218,26 @@ fn a_live_answer_is_signed_counted_and_never_guessed() {
     let items: Vec<Value> = (1..=6)
         .map(|n| json!({ "lcsc": format!("C{n}"), "quantity": 2 }))
         .collect();
+    let run = tempfile::tempdir().unwrap();
     let (report, failed) = check(
         json!({ "items": items, "boards": 5 }),
         live(),
-        None,
+        Some(&run.path().to_path_buf()),
         &stub.url,
     );
     assert!(!failed, "{report}");
+    // The file the selection check reads: only the codes whose stock was answered.
+    assert_eq!(report["supplyFile"], "supply.json");
+    assert_eq!(report["pathsRelativeToRunDir"], true);
+    let supply: Value =
+        serde_json::from_slice(&fs::read(run.path().join("supply.json")).unwrap()).unwrap();
+    let date = &report["checkedAt"].as_str().unwrap()[..10];
+    let entry =
+        |stock: u64| json!({ "stock": stock, "queriedAt": date, "source": "jlcpcb-openapi" });
+    assert_eq!(
+        supply,
+        json!({ "C1": entry(500), "C2": entry(3), "C3": entry(0) })
+    );
     assert_eq!(report["source"], "jlcpcb-openapi");
     assert_eq!(item(&report, "C1")["status"], "ok");
     assert_eq!(item(&report, "C1")["need"], 10);
