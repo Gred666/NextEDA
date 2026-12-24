@@ -26,7 +26,7 @@ pub(crate) const MAX_FILE_BYTES: u64 = 16 << 20;
 pub(crate) const MAX_TOTAL_BYTES: u64 = 64 << 20;
 const MAX_PATH_CHARS: usize = 180;
 const MAX_NAME_CHARS: usize = 40;
-const MAX_DESCRIPTION_CHARS: usize = 80;
+pub(crate) const MAX_DESCRIPTION_CHARS: usize = 80;
 const SCRIPT_EXTENSIONS: [&str; 3] = [".mjs", ".cjs", ".js"];
 
 /// Why an installed plugin did not load: which plugin, which file and line, and what to do.

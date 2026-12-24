@@ -24,6 +24,7 @@ pub mod instrument;
 pub mod market;
 pub mod mcp;
 pub(crate) mod object_fingerprints;
+pub mod plugin_import;
 pub mod plugin_install;
 pub mod plugin_launch;
 pub mod plugin_manager;
