@@ -529,6 +529,8 @@ impl ProcessPlugins {
         cancelled: impl Future<Output = ()>,
     ) -> Result<CallToolResult> {
         let running = self.ensure_running(id).await?;
+        // What the plugin is told about the instrument also goes into the receipt.
+        let seen = instrument.clone();
         check_pin(id, tool, &running, pin_path)?;
         let read_only = running
             .tools
@@ -588,8 +590,9 @@ impl ProcessPlugins {
                 };
                 let (manifest, tool) = (plugin.manifest.clone(), tool.to_owned());
                 let opened = blocking(move || {
-                    let open =
+                    let mut open =
                         book.open(uri, &manifest, &tool, read_only, asked.as_ref(), &links)?;
+                    open.set_instrument(seen);
                     Ok((book, open))
                 });
                 Some(opened.await?)

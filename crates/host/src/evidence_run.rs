@@ -134,7 +134,7 @@ pub(crate) fn cited_run(
     }))
 }
 
-fn outputs_unchanged(runs_root: &Path, run: &RunUri, receipt: &Receipt) -> Result<()> {
+pub(crate) fn outputs_unchanged(runs_root: &Path, run: &RunUri, receipt: &Receipt) -> Result<()> {
     if receipt.outputs.is_empty() {
         return Ok(());
     }

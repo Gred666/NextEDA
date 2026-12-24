@@ -202,7 +202,7 @@ fn rig() -> Rig {
         "kind": "process", "license": "Apache-2.0", "entry": "driver.mjs",
         "contentSha256": nexteda_host::compute_plugin_content_sha256(&plugin, &files).unwrap(),
         "files": files,
-        "permissions": { "filesystem": "none", "output": "none", "network": "none",
+        "permissions": { "filesystem": "none", "output": "run-dir", "network": "none",
                          "externalBinary": ["node"], "devices": ["tcp"] },
         "outputTools": ["set_output"],
         "signature": { "publisher": "test", "status": "unsigned" }
@@ -636,4 +636,125 @@ fn on_2026_07_28_the_card_comes_back_as_a_result_and_binds_the_call() {
     let out = answer(&mut client, set(3.3, 0.1));
     assert_ne!(out["isError"], true, "{out}");
     assert_eq!(client.received().len(), 1);
+}
+
+const VALUE: &str = "test_supply__read_value";
+const RECORD: &str = "workspace_record_evidence";
+
+fn run_link(result: &Value) -> String {
+    result["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "run-index.json")
+        .and_then(|c| c["uri"].as_str())
+        .unwrap_or_else(|| panic!("{result}"))
+        .to_owned()
+}
+
+fn measured(run: &str, test_point: &str) -> Value {
+    json!({ "subject": "P1 3V3", "verdict": "pass", "source": "measurement",
+            "reference": "probe on TP3, black on GND", "reading": "3.29 V",
+            "measurement": { "run": run, "testPoint": test_point } })
+}
+
+#[test]
+fn a_measurement_takes_the_instrument_and_the_exchange_from_the_host() {
+    let rig = rig();
+    let mut client = Client::pinned(&rig);
+    let read = client.call(VALUE, json!({ "instrument": "psu1" }));
+    let run = run_link(&read);
+    client.cards.clear();
+
+    let out = client.call(RECORD, measured(&run, "TP3"));
+    assert_ne!(out["isError"], true, "{out}");
+    let card = &client.cards[0]["message"].as_str().unwrap().to_owned();
+    for shown in [
+        "样机 P1 测点 TP3",
+        "仪器记录：ACME M1 SN SN7",
+        "均值 3.293 V（3 次",
+        "读数 3.29 V",
+    ] {
+        assert!(card.contains(shown), "{shown}: {card}");
+    }
+    let log = rig.project.join(".nexteda/evidence.jsonl");
+    let record: Value =
+        serde_json::from_str(fs::read_to_string(log).unwrap().lines().last().unwrap()).unwrap();
+    assert_eq!(record["instrument"], "ACME M1 SN SN7");
+    assert_eq!(record["dependsOn"], json!(["unit:P1:TP3"]));
+    let measurement = &record["measurement"];
+    assert_eq!(measurement["prototype"], "P1");
+    assert_eq!(measurement["testPoint"], "TP3");
+    assert_eq!(measurement["instrument"], "psu1");
+    assert_eq!(measurement["identity"]["serial"], "SN7");
+    assert_eq!(measurement["samples"], 3);
+    assert_eq!(
+        measurement["exchangeSha256"],
+        nexteda_plugin_sdk::hex_sha256(b">> MEAS?\n<< 3.29\n")
+    );
+    // The exchange can be read back through the link, and is the content that was hashed.
+    let stored = client.request(
+        "resources/read",
+        json!({ "uri": format!("{run}exchange.log") }),
+    );
+    assert_eq!(
+        stored["contents"][0]["text"], ">> MEAS?\n<< 3.29\n",
+        "{stored}"
+    );
+}
+
+#[test]
+fn a_measurement_is_not_taken_from_anything_but_a_good_reading() {
+    let rig = rig();
+    let mut client = Client::pinned(&rig);
+    let good = run_link(&client.call(VALUE, json!({ "instrument": "psu1" })));
+    // A call that named no instrument, and one whose answer is not a reading.
+    let other = run_link(&client.call(READ, json!({})));
+    let not_a_reading = run_link(&client.call(READ, json!({ "instrument": "psu1" })));
+    let path = rig.project.join("workbench.json");
+    let dead = workbench(5.5, "tcp:127.0.0.1:5025").replace("\"P1\"", "\"P-dead\"");
+    fs::write(path, dead).unwrap();
+    let failed = client.call(VALUE, json!({ "instrument": "psu1" }));
+    assert_eq!(failed["isError"], true, "{failed}");
+    let failed = run_link(&failed);
+    client.cards.clear();
+
+    let mut as_tool = measured(&good, "TP3");
+    as_tool["source"] = json!("tool");
+    for (args, why) in [
+        (measured(&other, "TP3"), "not a reading of an instrument"),
+        (measured(&not_a_reading, "TP3"), "exchange.log"),
+        (
+            measured(&failed, "TP3"),
+            "failed, so it is not a measurement",
+        ),
+        (measured(&good, "TP:3"), "testPoint"),
+        (
+            measured("nexteda://run/test_supply/1700000000000-00000000/", "TP3"),
+            "no record",
+        ),
+        (as_tool, "leave it out unless source"),
+    ] {
+        let out = client.call(RECORD, args);
+        assert_eq!(out["isError"], true, "{why}: {out}");
+        assert!(text(&out).contains(why), "{why}: {out}");
+    }
+    // The exchange edited after the reading.
+    let log = client.request(
+        "resources/read",
+        json!({ "uri": format!("{good}exchange.log") }),
+    );
+    assert!(log["contents"][0]["text"].is_string());
+    let dir = rig.project.join(".nexteda/runs/test_supply");
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        let file = entry.path().join("exchange.log");
+        if file.exists() {
+            fs::write(file, ">> MEAS?\n<< 5.00\n").unwrap();
+        }
+    }
+    let out = client.call(RECORD, measured(&good, "TP3"));
+    assert!(text(&out).contains("not as the tool left them"), "{out}");
+    assert!(client.cards.is_empty(), "{:?}", client.cards);
+    let log = fs::read_to_string(rig.project.join(".nexteda/evidence.jsonl")).unwrap_or_default();
+    assert!(log.trim().is_empty(), "{log}");
 }

@@ -25,6 +25,8 @@ pub struct AlsoInput {
     pub reading: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quotes: Vec<QuoteInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measurement: Option<MeasurementInput>,
 }
 
 pub fn needs_person(source: EvidenceSource) -> bool {
@@ -62,6 +64,7 @@ pub(crate) fn split(mut input: EvidenceInput) -> Result<Vec<EvidenceInput>> {
             run_id: first.run_id.clone(),
             instrument: first.instrument.clone(),
             reading: more.reading,
+            measurement: more.measurement,
             also: Vec::new(),
             run: first.run.clone(),
             quotes: more.quotes,
@@ -140,13 +143,17 @@ pub(super) fn prompt(records: &[EvidenceRecord]) -> Result<ConfirmationPrompt> {
                     json!({ "prototype": prototype, "testPoint": test_point })
                 })
                 .collect();
-            json!({
+            let mut item = json!({
                 "subject": r.subject,
                 "verdict": r.verdict,
                 "reading": r.reading,
                 "reference": r.reference,
                 "units": units,
-            })
+            });
+            if let Some(measured) = &r.measurement {
+                item["measurement"] = json!(measured);
+            }
+            item
         })
         .collect();
     let files: Vec<Value> = first
@@ -194,6 +201,14 @@ pub(super) fn prompt(records: &[EvidenceRecord]) -> Result<ConfirmationPrompt> {
                 e(&r.subject),
             );
             let _ = writeln!(message, "     依据：{}", e(&r.reference));
+            if let Some(m) = &r.measurement {
+                let _ = writeln!(
+                    message,
+                    "     仪器记录：{}，{}",
+                    e(&m.instrument_name()),
+                    e(&m.summary())
+                );
+            }
         } else {
             let _ = writeln!(message, "原话：{}", e(&r.reference));
             let _ = writeln!(message, "     记为：{}｜{}", e(&r.subject), e(&r.verdict));

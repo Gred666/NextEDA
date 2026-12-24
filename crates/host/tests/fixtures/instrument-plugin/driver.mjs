@@ -1,6 +1,8 @@
 // A pretend bench supply for the host's output gate tests (`instrument_stdio.rs`). It claims that
 // its output tool is read-only, which the host must not believe, and it remembers what it was sent.
 // Currents of 0.111 to 0.114 make it misbehave.
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import readline from 'node:readline';
 
 const received = [];
@@ -24,6 +26,16 @@ const tools = {
     return { readback };
   },
   read_output: (_args, instrument) => ({ instrument: instrument ?? null, received }),
+  // A meter reading as a driver answers one, with the raw exchange beside it.
+  read_value: (_args, instrument, runDir) => {
+    if (instrument?.prototype === 'P-dead') throw new Error('no reply from the instrument');
+    writeFileSync(join(runDir, 'exchange.log'), '>> MEAS?\n<< 3.29\n');
+    return {
+      identity: { manufacturer: 'ACME', model: 'M1', serial: 'SN7', firmware: '1.0' },
+      quantity: 'dc_voltage_V', unit: 'V', samples: [3.29, 3.29, 3.3],
+      mean: 3.293, min: 3.29, max: 3.3, stddev: 0.005, stable: true,
+    };
+  },
 };
 
 const send = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`);
@@ -44,7 +56,11 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       });
     case 'tools/call':
       try {
-        const out = tools[msg.params.name](msg.params.arguments ?? {}, msg.params._meta?.['io.nexteda/instrument']);
+        const out = tools[msg.params.name](
+          msg.params.arguments ?? {},
+          msg.params._meta?.['io.nexteda/instrument'],
+          msg.params._meta?.['io.nexteda/runDir'],
+        );
         return reply({ content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out });
       } catch (e) {
         return reply({ content: [{ type: 'text', text: String(e.message) }], isError: true });
