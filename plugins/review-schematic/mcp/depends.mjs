@@ -1,5 +1,5 @@
-// The circuit objects a review finding rests on (#357 step 4). No side effects, so tests can
-// import it (server.mjs starts serving when it is loaded).
+// What a review suggests to record, and the circuit objects each finding rests on (#357 step 4). No
+// side effects, so tests can import it (server.mjs starts serving when it is loaded).
 
 /** The most objects a suggested piece of evidence may name (the host's limit). */
 const MAX_DEPENDS_ON = 256;
@@ -46,4 +46,31 @@ export function findingDependsOn(finding, model) {
   }
   const keys = [...[...parts].sort().map(p => `part:${p}`), ...[...nets].sort().map(n => `net:${n}`)];
   return keys.length > 0 && keys.length <= MAX_DEPENDS_ON ? keys : null;
+}
+
+export const isSevere = f => f.severity === 'P0' || f.severity === 'P1';
+
+/**
+ * Evidence to record from a run: one `fail` per listed P0/P1 finding, and the review as a whole
+ * with no `dependsOn`. A clean review covers parts added later too, which no list of today's
+ * objects can name, so it is judged by whole files. The host takes no "pass" from this run that an
+ * entry here speaks against (#452): a finding whose objects are not known and the ones left out of
+ * the list speak against everything, what was not looked at only against the whole (`dependsOn: []`).
+ */
+export function suggestedEvidence(top, mode, { findings, skippedRules = [], awaitingModel = false }) {
+  const whole = { reference: `schreview_run mode=${mode}` };
+  const entries = top.map(f => ({
+    subject: f.title,
+    verdict: 'fail',
+    reference: `schreview ${f.ruleId} ${f.findingKey}`,
+    ...(f.dependsOn ? { dependsOn: f.dependsOn } : {}),
+  }));
+  const unlisted = findings.filter(isSevere).length - top.length;
+  if (unlisted > 0) entries.push({ subject: `另有 ${unlisted} 条 P0/P1 发现没列在这里`, verdict: 'fail', ...whole });
+  const open = [
+    ...(awaitingModel ? ['模型部分还没合并'] : []),
+    ...(skippedRules.length > 0 ? [`没查的规则：${skippedRules.map(r => `${r.ruleId}（${r.reason}）`).join('、')}`] : []),
+  ];
+  if (open.length > 0) entries.push({ subject: open.join('；'), verdict: 'unverified', ...whole, dependsOn: [] });
+  return awaitingModel ? entries : [...entries, whole];
 }

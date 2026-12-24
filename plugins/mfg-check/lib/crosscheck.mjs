@@ -1137,24 +1137,30 @@ const MAX_DEPENDS_ON = 256;
  * Evidence to record from a cross-check (#357 step 4). Every conclusion here compares exported
  * files with the design, so each suggestion lists the exports it read in `files` (bind the ones
  * inside the project, and a new export then expires it) and names them by hash in `reference`.
- * On top of that, one `fail` per listed finding that names its parts rests on each part and its
- * placement (a BOM line reads the part, a CPL line where it sits); the cross-check as a whole
- * carries no `dependsOn`, since a clean check also covers parts added later, which no list of
- * today's objects can name, and neither does a finding with no designators (a drill count).
- * `exports` is `[{ path, sha256 }]`.
+ * On top of that, one `fail` per listed finding rests on each part it names and its placement (a
+ * BOM line reads the part, a CPL line where it sits); the cross-check as a whole carries no
+ * `dependsOn`, since a clean check also covers parts added later, which no list of today's objects
+ * can name. The host takes no "pass" from this run that an entry here speaks against (#452): a
+ * finding with no designators (a drill count) and the `unlisted` ones speak against everything, a
+ * check in `skipped` only against the whole (`dependsOn: []`). `exports` is `[{ path, sha256 }]`.
  */
-export function suggestedEvidence(findings, exports = []) {
+export function suggestedEvidence(findings, exports = [], { unlisted = 0, skipped = [] } = {}) {
   const read = exports.map(e => `${e.path.split(/[\\/]/).pop()}:${String(e.sha256).slice(0, 12)}`).join(', ');
   const of = reference => (read ? `${reference} (${read})` : reference);
   const files = exports.map(e => e.path);
-  const named = [];
-  for (const f of findings) {
+  const whole = { reference: of('mfg_cross_check'), files };
+  const entries = findings.map(f => {
     const parts = [...new Set(f.designators ?? [])].sort();
     const dependsOn = [...parts.map(p => `part:${p}`), ...parts.map(p => `placement:${p}`)];
-    if (dependsOn.length === 0 || dependsOn.length > MAX_DEPENDS_ON) continue;
-    named.push({ subject: f.title, verdict: 'fail', reference: of(`mfg_cross_check ${f.ruleId}`), files, dependsOn });
+    const named = dependsOn.length > 0 && dependsOn.length <= MAX_DEPENDS_ON;
+    return { subject: f.title, verdict: 'fail', reference: of(`mfg_cross_check ${f.ruleId}`), files, ...(named ? { dependsOn } : {}) };
+  });
+  if (unlisted > 0) entries.push({ subject: `另有 ${unlisted} 条 P0/P1 发现没列在这里，见 diff.json`, verdict: 'fail', ...whole });
+  if (skipped.length > 0) {
+    const ids = [...new Set(skipped.map(s => s.checkId))].join('、');
+    entries.push({ subject: `没做的检查：${ids}`, verdict: 'unverified', ...whole, dependsOn: [] });
   }
-  return [...named, { reference: of('mfg_cross_check'), files }];
+  return [...entries, whole];
 }
 
 /** The export files a cross-check read, each with its SHA-256; a Gerber directory gives its files. */

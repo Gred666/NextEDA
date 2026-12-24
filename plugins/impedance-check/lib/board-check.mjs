@@ -834,15 +834,25 @@ export function checkBoard({
  * expires the evidence sooner. The other checks read objects no finding names (any copper on a reference
  * layer, the ground vias nearby, all copper near an antenna, both nets of a pair), so they and the
  * check as a whole carry no `dependsOn` and are judged by whole files, which never misses a change.
+ * The host takes no "pass" from this run that an entry here speaks against (#452): a P0/P1 finding
+ * without `dependsOn` speaks against everything, a skipped check only against the whole
+ * (`dependsOn: []`).
  */
-export function suggestedEvidence(findings) {
-  const named = findings
-    .filter(f => f.ruleId === 'SI-000' && typeof f.net === 'string' && f.net.trim() !== '')
-    .map(f => ({
-      subject: f.title,
-      verdict: 'fail',
-      reference: `imp_check_board ${f.ruleId} ${f.net}`,
-      dependsOn: [`tracks:net:${f.net}`, 'stackup:board'],
-    }));
-  return [...named, { reference: 'imp_check_board' }];
+export function suggestedEvidence(findings, skippedChecks = []) {
+  const entries = findings
+    .filter(f => f.ruleId === 'SI-000' || f.severity === 'P0' || f.severity === 'P1')
+    .map(f => {
+      const net = typeof f.net === 'string' ? f.net.trim() : '';
+      return {
+        subject: f.title,
+        verdict: 'fail',
+        reference: ['imp_check_board', f.ruleId, net].filter(Boolean).join(' '),
+        ...(f.ruleId === 'SI-000' && net ? { dependsOn: [`tracks:net:${net}`, 'stackup:board'] } : {}),
+      };
+    });
+  if (skippedChecks.length > 0) {
+    const ids = [...new Set(skippedChecks.map(s => s.checkId))].join('、');
+    entries.push({ subject: `没做的检查：${ids}`, verdict: 'unverified', reference: 'imp_check_board', dependsOn: [] });
+  }
+  return [...entries, { reference: 'imp_check_board' }];
 }

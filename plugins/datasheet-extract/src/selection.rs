@@ -201,12 +201,25 @@ impl Pages for Recorded<'_> {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Evidence {
+    /// With `verdict`, only when the selection did not pass: the host then takes no "pass" about it
+    /// from this run (`docs/插件规范.md` section 5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Status>,
     pub reference: String,
+    /// Empty when no page could be read.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
 }
 
-fn evidence(record: &Record, read: &BTreeMap<String, BTreeSet<usize>>) -> Vec<Evidence> {
-    if read.is_empty() {
+fn evidence(
+    record: &Record,
+    status: Status,
+    read: &BTreeMap<String, BTreeSet<usize>>,
+) -> Vec<Evidence> {
+    let withheld = (status != Status::Pass).then_some(status);
+    if read.is_empty() && withheld.is_none() {
         return Vec::new();
     }
     let sheets: Vec<String> = read
@@ -216,8 +229,15 @@ fn evidence(record: &Record, read: &BTreeMap<String, BTreeSet<usize>>) -> Vec<Ev
             format!("{sha:.12} p.{}", pages.join(","))
         })
         .collect();
+    let mpn = &record.part.mpn;
     vec![Evidence {
-        reference: format!("{} 选型记录，手册 {}", record.part.mpn, sheets.join("；")),
+        subject: withheld.map(|_| format!("{mpn} 的选型证明没有全部通过")),
+        verdict: withheld,
+        reference: if sheets.is_empty() {
+            format!("{mpn} 选型记录")
+        } else {
+            format!("{mpn} 选型记录，手册 {}", sheets.join("；"))
+        },
         depends_on: read.keys().map(|sha| format!("datasheet:{sha}")).collect(),
     }]
 }
@@ -305,7 +325,7 @@ pub fn check(record: &Record, pages: &mut dyn Pages, seen: &Readbacks, today: i6
         gates,
         margins,
         comparison,
-        evidence: evidence(record, &pages.read),
+        evidence: evidence(record, status, &pages.read),
     }
 }
 

@@ -782,7 +782,26 @@ fn a_report_says_which_datasheets_it_rests_on() {
     );
     let mut r = record();
     r["datasheet"] = json!("b".repeat(64));
-    assert!(run(r, Some(library()), Some(supply())).evidence.is_empty());
+    // Nothing was read, so nothing was proven; saying so keeps the host from taking a "pass" (#452).
+    let unread = run(r, Some(library()), Some(supply()));
+    let entry = serde_json::to_value(&unread.evidence).expect("json");
+    assert_eq!(entry[0]["verdict"], "unverified", "{entry}");
+    assert!(entry[0].get("dependsOn").is_none(), "{entry}");
+    assert_eq!(entry.as_array().map(Vec::len), Some(1));
+}
+
+#[test]
+fn only_a_selection_that_did_not_pass_says_so_in_its_evidence() {
+    let passed = run(record(), Some(library()), Some(supply()));
+    assert_eq!(passed.status, Status::Pass);
+    let entry = serde_json::to_value(&passed.evidence[0]).expect("json");
+    assert!(entry.get("verdict").is_none() && entry.get("subject").is_none());
+
+    let open = run(record(), Some(library()), None);
+    assert_eq!(open.status, Status::Unverified);
+    let entry = serde_json::to_value(&open.evidence[0]).expect("json");
+    assert_eq!(entry["verdict"], "unverified");
+    assert_eq!(entry["dependsOn"], json!([format!("datasheet:{SHEET}")]));
 }
 
 #[test]

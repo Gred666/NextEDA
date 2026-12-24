@@ -592,6 +592,19 @@ test('a finding rests on its parts and where they sit; the whole check names not
       files: [],
       dependsOn: ['part:R1', 'part:R2', 'placement:R1', 'placement:R2'],
     },
+    // Without dependsOn the host lets no "pass" of this run through (#452).
+    { subject: 'drill count', verdict: 'fail', reference: 'mfg_cross_check MFG-007', files: [] },
+    { subject: 'too many', verdict: 'fail', reference: 'mfg_cross_check MFG-012', files: [] },
+    { reference: 'mfg_cross_check', files: [] },
+  ]);
+});
+
+test('what the list leaves out and what was not checked is said (#452)', () => {
+  const skipped = [{ checkId: 'MFG-014', reason: 'no BOM' }, { checkId: 'MFG-014', reason: 'no CPL' }, { checkId: 'MFG-020', reason: 'x' }];
+  const evidence = suggestedEvidence([], [], { unlisted: 3, skipped });
+  assert.deepEqual(evidence, [
+    { subject: '另有 3 条 P0/P1 发现没列在这里，见 diff.json', verdict: 'fail', reference: 'mfg_cross_check', files: [] },
+    { subject: '没做的检查：MFG-014、MFG-020', verdict: 'unverified', reference: 'mfg_cross_check', files: [], dependsOn: [] },
     { reference: 'mfg_cross_check', files: [] },
   ]);
 });

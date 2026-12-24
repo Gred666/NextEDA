@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { findingDependsOn } from './depends.mjs';
+import { findingDependsOn, suggestedEvidence } from './depends.mjs';
 import { RULE_SETS, rulesNotRun } from './rules.mjs';
 import { comp, drawn, netlist } from '../tests/helpers.mjs';
 
@@ -156,11 +156,17 @@ test('reviews a project netlist and writes only into the host run directory', op
     }
     assert.deepEqual(JSON.parse(result.content[0].text), out);
     // #357: each listed finding names the objects it rests on; the whole review names none.
+    // #452: what the review did not look at is said, or the host would take a "pass" for it.
     const model = JSON.parse(fs.readFileSync(path.join(runDir, 'model.json'), 'utf8'));
     assert.deepEqual(out.evidence.at(-1), { reference: 'schreview_run mode=rules' });
     const named = out.top.filter(f => f.dependsOn);
     assert.ok(named.length > 0, 'the fixture has a P0/P1 finding that names its objects');
-    assert.equal(out.evidence.length, named.length + 1);
+    assert.equal(named.length, out.top.length);
+    assert.ok(out.skippedRules.some(r => r.ruleId === 'R005'), 'no DRC file was given');
+    const open = out.evidence.at(-2);
+    assert.deepEqual([open.verdict, open.dependsOn], ['unverified', []]);
+    for (const r of out.skippedRules) assert.ok(open.subject.includes(`${r.ruleId}（${r.reason}）`), open.subject);
+    assert.equal(out.evidence.length, named.length + 2);
     for (const [i, f] of named.entries()) {
       for (const d of f.designators) assert.ok(f.dependsOn.includes(`part:${d}`), JSON.stringify(f));
       for (const n of f.nets) {
@@ -248,6 +254,7 @@ test('reviews a whole export folder: nothing is skipped, no-connect marks count,
     assert.notEqual(result.isError, true, JSON.stringify(result));
     const out = result.structuredContent;
     assert.deepEqual(out.skippedRules, []);
+    assert.ok(!out.evidence.some(e => e.verdict === 'unverified'), JSON.stringify(out.evidence));
     const final = JSON.parse(fs.readFileSync(path.join(run.dir, 'findings.final.json'), 'utf8'));
     const at = id => final.findings.filter(f => f.ruleId === id).map(f => f.evidence[0]);
     // Pin 2 carries the mark, pin 3 does not.
@@ -263,6 +270,8 @@ test('reviews a whole export folder: nothing is skipped, no-connect marks count,
     const first = hostRun(box);
     const waiting = (await server.call({ exportDir, mode: 'standard' }, first.dir)).structuredContent;
     assert.equal(waiting.status, 'awaiting_ai');
+    const open = waiting.evidence.at(-1);
+    assert.deepEqual([open.subject, open.verdict, open.dependsOn], ['模型部分还没合并', 'unverified', []]);
     const second = hostRun(box);
     const merged = await server.callTool('schreview_merge', {
       previousRunId: first.id,
@@ -727,4 +736,17 @@ test('a model finding rests on the evidence it cites, not on where it points (#3
   assert.equal(findingDependsOn(ai([{ kind: 'component', uid: 'u-j1' }, { kind: 'drc', primitiveId: 'p1' }]), model), null);
   assert.equal(findingDependsOn(ai([{ kind: 'component', uid: 'nope' }]), model), null);
   assert.equal(findingDependsOn(ai([]), model), null);
+});
+
+test('findings without known objects and findings left out of the list are suggested too (#452)', () => {
+  const at = (title, dependsOn) => ({ title, ruleId: 'R001', findingKey: title, severity: 'P0', ...(dependsOn ? { dependsOn } : {}) });
+  const top = [at('a', ['part:R1']), at('b')];
+  const findings = [...top, at('c'), { severity: 'P2' }];
+  assert.deepEqual(suggestedEvidence(top, 'rules', { findings }), [
+    { subject: 'a', verdict: 'fail', reference: 'schreview R001 a', dependsOn: ['part:R1'] },
+    { subject: 'b', verdict: 'fail', reference: 'schreview R001 b' },
+    { subject: '另有 1 条 P0/P1 发现没列在这里', verdict: 'fail', reference: 'schreview_run mode=rules' },
+    { reference: 'schreview_run mode=rules' },
+  ]);
+  assert.deepEqual(suggestedEvidence([], 'rules', { findings: [{ severity: 'P2' }] }), [{ reference: 'schreview_run mode=rules' }]);
 });

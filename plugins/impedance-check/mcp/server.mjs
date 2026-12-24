@@ -248,7 +248,7 @@ function handleCheckBoard(args, meta) {
     counts: res.counts,
     findingCount: res.findings.length,
     findings: res.findings,
-    evidence: suggestedEvidence(res.findings),
+    evidence: suggestedEvidence(res.findings, res.skippedChecks),
     skippedChecks: res.skippedChecks,
     impedanceEvaluations: res.impedanceEvaluations,
     couponCalibrations: res.couponCalibrations,

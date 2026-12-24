@@ -38,7 +38,7 @@ globalThis.__nextedaReviewEmbedded = true;
 const { commandRun, normalizeOpts } = await import('../scripts/review.mjs');
 const { createLogger, skillVersion } = await import('../scripts/lib/util.mjs');
 const { validateEvidence } = await import('../scripts/merge-findings.mjs');
-const { findingDependsOn } = await import('./depends.mjs');
+const { findingDependsOn, isSevere, suggestedEvidence } = await import('./depends.mjs');
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** What a run was made with: a later call refuses to continue from another engine or patch set. */
@@ -215,27 +215,10 @@ function readModel(runDir) {
   }
 }
 
-/**
- * Evidence to record from a run: one `fail` per listed P0/P1 finding that names its objects, and
- * the review as a whole with no `dependsOn`. A clean review covers parts added later too, which no
- * list of today's objects can name, so it is judged by whole files.
- */
-function suggestedEvidence(top, mode) {
-  const findings = top
-    .filter(f => f.dependsOn)
-    .map(f => ({
-      subject: f.title,
-      verdict: 'fail',
-      reference: `schreview ${f.ruleId} ${f.findingKey}`,
-      dependsOn: f.dependsOn,
-    }));
-  return [...findings, { reference: `schreview_run mode=${mode}` }];
-}
-
 /** The first P0/P1 findings, in the engine's order, in the shape the tools return. */
 function topFindings(findings, model) {
   return findings
-    .filter(f => f.severity === 'P0' || f.severity === 'P1')
+    .filter(isSevere)
     .slice(0, TOP_FINDINGS)
     .map(f => ({
       id: f.id,
@@ -283,7 +266,7 @@ function summarize(runDir, exitCode, mode) {
     ...(mode ? { rulesNotRun: rulesNotRun(mode) } : {}),
     warnings: final.warnings ?? [],
     top,
-    evidence: suggestedEvidence(top, mode ?? final.mode),
+    evidence: suggestedEvidence(top, mode ?? final.mode, { findings: final.findings, skippedRules: final.coverage?.skippedRules }),
     exitCode,
     files: fs.readdirSync(runDir, { recursive: true }).map(f => String(f).split(path.sep).join('/')).sort(),
     pathsRelativeToRunDir: true,
@@ -329,7 +312,11 @@ async function schreviewRun(args, meta) {
     // What the rules found is already certain: shown now, not only after the model's merge (which may never come).
     ruleTop,
     // The rule findings stand on their own; the review as a whole is not finished yet.
-    evidence: suggestedEvidence(ruleTop, mode).filter(e => e.dependsOn),
+    evidence: suggestedEvidence(ruleTop, mode, {
+      findings: lint.findings ?? [],
+      skippedRules: lint.coverage?.skippedRules,
+      awaitingModel: true,
+    }),
     skippedRules: lint.coverage?.skippedRules ?? [],
     rulesNotRun: rulesNotRun(mode),
     packets: manifest.packets.map(p => ({

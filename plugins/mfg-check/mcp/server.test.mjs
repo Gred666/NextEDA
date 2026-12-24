@@ -355,6 +355,42 @@ test('host --permission grants block project/plugin writes, outside reads, child
   }
 });
 
+test('a run that finds or leaves out more than it lists says so in evidence (#452)', options, async () => {
+  const box = createSandbox();
+  const run = path.join(box.runs, 'run');
+  fs.mkdirSync(run);
+  const server = startServer(box);
+  try {
+    const size = { widthMm: 0.5, heightMm: 0.5, rotation: 0 };
+    const pins = Array.from({ length: 22 }, (_, i) => String(i + 1));
+    const out = await server.call('mfg_cross_check', {
+      gerberZip: path.join(box.project, 'gerber.zip'),
+      boardSnapshot: {
+        coordUnit: 'mm',
+        parts: { U1: { pins: pins.map(n => ({ pinNumber: n, pinName: 'VDD' })) } },
+        placements: {
+          U1: { pads: pins.map((n, i) => ({ padNumber: n, xMm: 10 + i, yMm: 10, net: '3V3', ...size })) },
+          C1: { pads: [{ padNumber: '1', xMm: 10, yMm: 60, net: '3V3', ...size }, { padNumber: '2', xMm: 11, yMm: 60, net: 'GND', ...size }] },
+        },
+      },
+      decouplingLimits: pins.map(n => ({ pin: `U1.${n}`, maxMm: 3, source: 'layout guide p. 7' })),
+    }, run);
+    assert.notEqual(out.isError, true, JSON.stringify(out));
+    const { counts, topFindings, evidence, skippedChecks } = out.structuredContent;
+    const severe = counts.P0 + counts.P1;
+    assert.ok(severe >= 22 && topFindings.length === 20, JSON.stringify(counts));
+    assert.equal(evidence.filter(e => e.verdict === 'fail').length, 21);
+    assert.match(evidence[20].subject, new RegExp(`另有 ${severe - 20} 条`));
+    assert.ok(skippedChecks.length > 0);
+    const left = evidence.find(e => e.verdict === 'unverified');
+    assert.ok(left.subject.includes(skippedChecks[0].checkId));
+    assert.deepEqual(left.dependsOn, []);
+  } finally {
+    await server.close();
+    box.cleanup();
+  }
+});
+
 test('decouplingLimits reach the rule, and one without a source is refused before anything is written', options, async () => {
   const box = createSandbox();
   const [bad, good, unsourced] = ['bad', 'good', 'unsourced'].map(name => path.join(box.runs, name));

@@ -148,6 +148,15 @@ test('imp_solve and imp_check_board write only into host runDir and reject bad r
       assert.ok(fs.statSync(path.join(r2, f)).isFile());
     }
 
+    // Nothing to measure on: the checks left out keep the run from carrying a pass (#452).
+    const r3 = path.join(box.runs, 'r3');
+    fs.mkdirSync(r3);
+    const bare = await server.call('imp_check_board', { stackupId: 'JLC04161H-3313', constraints: { nets: [] } }, r3);
+    assert.notEqual(bare.isError, true, JSON.stringify(bare));
+    const [left] = bare.structuredContent.evidence;
+    assert.ok(bare.structuredContent.skippedChecks.every(s => left.subject.includes(s.checkId)));
+    assert.deepEqual([left.verdict, left.dependsOn], ['unverified', []]);
+
     // Negative cases
     const noRun = await server.call('imp_solve', { topology: 'microstrip', widthMm: 0.14 }, undefined);
     assert.equal(noRun.isError, true);
