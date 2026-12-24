@@ -241,6 +241,9 @@ function snapshotPads(snapshot) {
     layer: pad.layer ?? (normalizeSide(pl.side ?? pl.layer) === 'B' ? 'BOTTOM' : 'TOP'),
     xMm: pad.xMm != null ? finiteNumber(pad.xMm) : toMm(pad.x, coordUnit),
     yMm: pad.yMm != null ? finiteNumber(pad.yMm) : toMm(pad.y, coordUnit),
+    widthMm: finiteNumber(pad.widthMm),
+    heightMm: finiteNumber(pad.heightMm),
+    rotation: finiteNumber(pad.rotation),
   }))).filter(p => p.xMm !== null && p.yMm !== null);
 }
 

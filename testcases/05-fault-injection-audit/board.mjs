@@ -32,6 +32,8 @@ export function goodComponents() {
 export const netlist = components => ({ version: '2.0.0', components, designRule: { netRule: {} } });
 
 const mm = n => Math.round(n * 1e6);
+/** The size of the 0.8 mm pads of U2 and C2, which the capacitor distance is measured between. */
+const PAD = { widthMm: 0.8, heightMm: 0.8, rotation: 0 };
 
 function outlineGerber(w, h) {
   return ['%FSLAX36Y36*%', '%MOMM*%', '%ADD10C,0.254000*%', 'G01*', 'D10*', 'X0Y0D02*', `X${mm(w)}Y0D01*`, `X${mm(w)}Y${mm(h)}D01*`, `X0Y${mm(h)}D01*`, 'X0Y0D01*', 'M02*', ''].join('\n');
@@ -131,8 +133,8 @@ export function manufacturing({ d1Rot = 0, d1CplRot = d1Rot, d1SwappedNets = fal
       C1: { xMm: 10.8, yMm: 20, layer: 1, rotation: 0, footprint: 'C0603', pads: [{ padNumber: '1', xMm: 10, yMm: 20, net: 'VBUS' }, { padNumber: '2', xMm: 11.6, yMm: 20, net: 'GND' }] },
       D1: { xMm: 20, yMm: 15, layer: 1, rotation: d1Rot, footprint: 'SMB', pads: [{ padNumber: '1', xMm: pad1.xMm, yMm: pad1.yMm, net: n1 }, { padNumber: '2', xMm: pad2.xMm, yMm: pad2.yMm, net: n2 }] },
       U1: { xMm: 35.75, yMm: 15, layer: 1, rotation: 0, footprint: 'DFN-4', pads: [{ padNumber: '1', xMm: 35, yMm: 15, net: 'SDA' }, { padNumber: '2', xMm: 36.5, yMm: 15, net: 'GND' }] },
-      U2: { xMm: 42.8, yMm: 8, layer: 1, rotation: 0, lcscZeroOffsetDeg: 0, footprint: 'SOIC-28', pads: [{ padNumber: '13', xMm: 42, yMm: 8, net: '3V3' }, { padNumber: '8', xMm: 43.6, yMm: 8, net: 'GND' }] },
-      C2: { xMm: 42.8, yMm: c2y, layer: 1, rotation: 0, footprint: 'C0603', pads: [{ padNumber: '1', xMm: 42, yMm: c2y, net: '3V3' }, { padNumber: '2', xMm: 43.6, yMm: c2y, net: 'GND' }] },
+      U2: { xMm: 42.8, yMm: 8, layer: 1, rotation: 0, lcscZeroOffsetDeg: 0, footprint: 'SOIC-28', pads: [{ padNumber: '13', xMm: 42, yMm: 8, net: '3V3', ...PAD }, { padNumber: '8', xMm: 43.6, yMm: 8, net: 'GND', ...PAD }] },
+      C2: { xMm: 42.8, yMm: c2y, layer: 1, rotation: 0, footprint: 'C0603', pads: [{ padNumber: '1', xMm: 42, yMm: c2y, net: '3V3', ...PAD }, { padNumber: '2', xMm: 43.6, yMm: c2y, net: 'GND', ...PAD }] },
     },
     nets: {
       VBUS: ['R1.1', 'C1.1', d1SwappedNets ? 'D1.2' : 'D1.1'],

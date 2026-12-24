@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { checkDecoupling, readLimits } from '../lib/decoupling.mjs';
 
-const pad = (name, net, xMm, yMm = 0, layer = 'TOP') => ({ name, ref: name.split('.')[0], net, xMm, yMm, layer });
+/** Sizes default to a point, so that edge and centre distances agree in the tests that are not about them. */
+const pad = (name, net, xMm, yMm = 0, layer = 'TOP', size = [0.0001, 0.0001, 0]) => ({ name, ref: name.split('.')[0], net, xMm, yMm, layer, widthMm: size[0], heightMm: size[1], rotation: size[2] });
 /** U1.1 is the pin under test at the origin; C1 joins its net to ground `mm` away. */
 const board = (mm, { net = '3V3', ground = 'GND' } = {}) => [pad('U1.1', net, 0), pad('U1.2', 'GND', 1), pad('C1.1', net, mm), pad('C1.2', ground, mm + 1)];
 const part = (pinName, subPart) => ({ U1: { subPart, pins: [{ pinNumber: '1', pinName }, { pinNumber: '2', pinName: 'GND' }] } });
@@ -17,7 +18,7 @@ test('a pin of a listed part over its datasheet limit is a P1 with both position
   assert.equal(f.severity, 'P1');
   assert.equal(f.provisional, false);
   assert.deepEqual(f.designators, ['U1', 'C1']);
-  assert.match(f.observation, /U1\.1 \(VDD\) on 3V3 at \(0, 0\) mm.*C1\.1 at \(6\.01, 0\) mm, is 6\.01 mm.*limit is 6 mm \(Microchip DS60001168L.*page 27/);
+  assert.match(f.observation, /U1\.1 \(VDD\) on 3V3 at \(0, 0\) mm.*C1\.1 at \(6\.01, 0\) mm, is 6\.01 mm away from pad edge.*limit is 6 mm \(Microchip DS60001168L.*page 27/);
   assert.equal(out.pins[0].basis, 'datasheet');
 });
 
@@ -125,4 +126,48 @@ test('a limit that cannot be read is refused', () => {
     [[{ ...ok, source: '  ' }], /source must say/],
     [[{ pin: 'U1.1', maxMm: 3 }], /source must say/],
   ]) assert.throws(() => readLimits(bad), why);
+});
+
+/** U1.1 is a SOIC pad 2 mm long, C1.1 a 1 x 1 mm pad, their centres `mm` apart along the long axis. */
+const sized = (mm, { pin = [2, 0.6, 0], cap = [1, 1, 0] } = {}) => checkDecoupling({
+  pads: [pad('U1.1', '3V3', 0, 0, 'TOP', pin), pad('C1.1', '3V3', mm, 0, 'TOP', cap), pad('C1.2', 'GND', mm + 2)],
+  parts: part('VDD', 'PIC32MX170F256B'),
+});
+
+test('the distance judged is between pad outlines: centres over the limit alone do not block', () => {
+  const near = sized(6.5);
+  assert.deepEqual([near.pins[0].edgeMm, near.pins[0].centreMm, near.pins[0].distanceMm, near.pins[0].measured], [5, 6.5, 5, 'edge']);
+  assert.deepEqual(near.findings, []);
+  const far = sized(7.6);
+  assert.equal(far.pins[0].edgeMm, 6.1);
+  assert.deepEqual(far.findings.map(f => f.severity), ['P1']);
+  assert.match(far.findings[0].observation, /6\.1 mm away from pad edge to pad edge \(7\.6 mm between centres\)/);
+});
+
+test('a turned pad is measured as it lies', () => {
+  // Turned 90 degrees the pin pad reaches only 0.3 mm towards the capacitor, not 1 mm.
+  assert.equal(sized(7.5, { pin: [2, 0.6, 90] }).pins[0].edgeMm, 6.7);
+  assert.equal(sized(7.5, { pin: [2, 0.6, 0] }).pins[0].edgeMm, 6);
+  assert.equal(sized(7.5, { cap: [3, 1, -90] }).pins[0].edgeMm, 6);
+  // Diagonal: a corner is the closest point.
+  assert.ok(Math.abs(sized(5, { pin: [2, 2, 45] }).pins[0].edgeMm - (5 - Math.SQRT2 - 0.5)) < 0.01);
+  assert.equal(sized(0.5).pins[0].edgeMm, 0);
+  // One outline wholly inside the other, and two crossed bars with no corner inside either.
+  assert.equal(sized(0, { pin: [2, 2, 0], cap: [0.2, 0.2, 0] }).pins[0].edgeMm, 0);
+  assert.equal(sized(0, { pin: [4, 0.2, 0], cap: [0.2, 4, 0] }).pins[0].edgeMm, 0);
+});
+
+test('without the sizes of both pads a pin over its limit is only warned about', () => {
+  for (const missing of [{ pin: [] }, { cap: [] }, { cap: [1, 1, undefined] }]) {
+    const out = sized(7, missing);
+    assert.deepEqual([out.pins[0].measured, out.pins[0].edgeMm, out.pins[0].distanceMm], ['centre', null, 7]);
+    assert.deepEqual(out.findings.map(f => [f.severity, f.provisional]), [['P2', true]]);
+    assert.match(out.findings[0].title, /pad sizes unknown/);
+    assert.match(out.findings[0].observation, /the trace could be shorter/);
+  }
+  assert.deepEqual(sized(5, { cap: [] }).findings, []);
+  // A second capacitor without a size, farther by centres, may still be the closer one.
+  const pads = [pad('U1.1', '3V3', 0), pad('C1.1', '3V3', 7), pad('C1.2', 'GND', 8), pad('C2.1', '3V3', 7.2, 0, 'TOP', []), pad('C2.2', 'GND', 9)];
+  const out = checkDecoupling({ pads, parts: part('VDD', 'PIC32MX170F256B') });
+  assert.deepEqual(out.findings.map(f => f.severity), ['P2']);
 });

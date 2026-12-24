@@ -326,14 +326,15 @@ test('decouplingLimits reach the rule, and one without a source is refused befor
   for (const dir of [bad, good, unsourced]) fs.mkdirSync(dir);
   const server = startServer(box);
   try {
+    const size = { widthMm: 0.5, heightMm: 0.5, rotation: 0 };
     const args = limits => ({
       gerberZip: path.join(box.project, 'gerber.zip'),
       boardSnapshot: {
         coordUnit: 'mm',
         parts: { U1: { pins: [{ pinNumber: '1', pinName: 'VDD' }] } },
         placements: {
-          U1: { pads: [{ padNumber: '1', xMm: 10, yMm: 10, net: '3V3' }] },
-          C1: { pads: [{ padNumber: '1', xMm: 14, yMm: 10, net: '3V3' }, { padNumber: '2', xMm: 15, yMm: 10, net: 'GND' }] },
+          U1: { pads: [{ padNumber: '1', xMm: 10, yMm: 10, net: '3V3', ...size }] },
+          C1: { pads: [{ padNumber: '1', xMm: 14, yMm: 10, net: '3V3', ...size }, { padNumber: '2', xMm: 15, yMm: 10, net: 'GND', ...size }] },
         },
       },
       decouplingLimits: limits,
@@ -345,7 +346,7 @@ test('decouplingLimits reach the rule, and one without a source is refused befor
     const out = await server.call('mfg_cross_check', args([{ pin: 'U1.1', maxMm: 3, source: 'layout guide p. 7' }]), good);
     assert.notEqual(out.isError, true, JSON.stringify(out));
     const { decoupling, topFindings } = out.structuredContent;
-    assert.deepEqual([decoupling.pinsMeasured, decoupling.pinsOver, decoupling.omitted, decoupling.pins[0].distanceMm], [1, 1, 0, 4]);
+    assert.deepEqual([decoupling.pinsMeasured, decoupling.pinsOver, decoupling.omitted, decoupling.pins[0].distanceMm, decoupling.pins[0].centreMm], [1, 1, 0, 3.5, 4]);
     assert.ok(topFindings.some(f => f.ruleId === 'MFG-029' && f.severity === 'P1' && f.observation.includes('layout guide p. 7')));
     // With no sourced limit the same pin, 9 mm away, is only warned about.
     const far = args(undefined);

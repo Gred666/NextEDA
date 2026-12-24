@@ -144,10 +144,10 @@ export async function offline(ctx) {
   checks.push(row(
     'c5-f2-decoupling-distance',
     '错误 2：去耦电容放远 → 对账拦下',
-    'MFG-029（P1）指到 U2.13 与 C2，输出两者坐标、实测 17 mm、限值 6 mm 与出处（DS60001168L 第 27 页）',
+    'MFG-029（P1）指到 U2.13 与 C2，输出两者坐标、焊盘边到边 16.2 mm（中心距 17 mm）、限值 6 mm 与出处（DS60001168L 第 27 页）',
     `${f2.status}：${far.map(f => `${f.severity} ${f.observation}`).join('；') || '没有 MFG-029'}`,
     f2.status === 'fail' && far.length === 1 && far[0].severity === 'P1' && far[0].designators.includes('U2') && far[0].designators.includes('C2')
-      && measured?.distanceMm === 17 && measured.limitMm === 6 && measured.basis === 'datasheet' && /page 27/.test(measured.source),
+      && measured?.distanceMm === 16.2 && measured.measured === 'edge' && measured.centreMm === 17 && measured.limitMm === 6 && measured.basis === 'datasheet' && /page 27/.test(measured.source),
     `${MFG} 规则 MFG-029`,
     [ctx.writeEvidence('fault2-mfg.json', f2)],
   ));
