@@ -52,6 +52,12 @@ fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<&'static str> {
         (code(new) && !code(old), "运行插件自带的脚本"),
         (project(new) && !project(old), "读这个项目里的文件"),
         (output(new) && !output(old), "在项目里保存结果文件"),
+        (
+            new.views
+                .iter()
+                .any(|v| old.views.iter().all(|o| o.id != v.id)),
+            "在项目上方加新的页面",
+        ),
     ]
     .into_iter()
     .filter_map(|(more, words)| more.then_some(words))
@@ -199,6 +205,7 @@ impl PluginManager {
             "id": m.id, "name": m.name, "description": description, "version": m.version,
             "previousVersion": old.as_ref().map(|o| o.version.clone()),
             "reads": reads, "wont": wont, "adds": adds,
+            "views": m.views.iter().map(|v| v.title.as_str()).collect::<Vec<_>>(),
             "source": staged.source, "reviewed": false, "digest": staged.inspected.digest,
             "unusedFiles": staged.unused_files,
         });
@@ -210,6 +217,17 @@ impl PluginManager {
             escape_for_prompt(&description),
             wont.join("、"),
         );
+        if !m.views.is_empty() {
+            let titles: Vec<String> = m
+                .views
+                .iter()
+                .map(|v| escape_for_prompt(&v.title))
+                .collect();
+            message.push_str(&format!(
+                "项目上方多出页面：{}（插件自己画的，关在隔离框里）\n",
+                titles.join("、")
+            ));
+        }
         if !adds.is_empty() {
             message.push_str(&format!("比原来多要：{}\n", adds.join("、")));
         }

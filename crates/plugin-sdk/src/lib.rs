@@ -106,6 +106,22 @@ pub struct PluginManifest {
     /// checks them against the workbench limits and asks the person before each call.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub output_tools: Vec<String>,
+    /// Pages the plugin adds above a project (#448).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<ViewDecl>,
+}
+
+pub const MAX_VIEWS: usize = 4;
+pub const MAX_VIEW_TITLE_CHARS: usize = 12;
+
+/// One page: a self-contained HTML file listed in `files`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ViewDecl {
+    pub id: String,
+    /// The tab's label.
+    pub title: String,
+    pub file: String,
 }
 
 /// `objectFingerprints` in a plugin manifest: which tool answers, for which project files.
@@ -292,7 +308,8 @@ impl PluginManifest {
         if let Some(decl) = &self.object_fingerprints {
             decl.validate(self)?;
         }
-        self.validate_instruments()
+        self.validate_instruments()?;
+        self.validate_views()
     }
 
     fn validate_instruments(&self) -> Result<()> {
@@ -329,6 +346,40 @@ impl PluginManifest {
                     .is_none_or(|d| d.tool != *tool),
                 "plugin {}: {tool:?} cannot be both an output tool and objectFingerprints.tool",
                 self.id
+            );
+        }
+        Ok(())
+    }
+
+    fn validate_views(&self) -> Result<()> {
+        ensure!(
+            self.views.len() <= MAX_VIEWS,
+            "plugin {} declares more than {MAX_VIEWS} views",
+            self.id
+        );
+        for (index, view) in self.views.iter().enumerate() {
+            let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+            ensure!(
+                (1..=32).contains(&view.id.len())
+                    && view.id.bytes().all(plain)
+                    && self.views[..index].iter().all(|other| other.id != view.id),
+                "plugin {}: view id {:?} must be unique, lowercase letters, digits and -",
+                self.id,
+                view.id
+            );
+            ensure!(
+                !view.title.trim().is_empty()
+                    && view.title.chars().count() <= MAX_VIEW_TITLE_CHARS
+                    && !view.title.chars().any(char::is_control),
+                "plugin {}: view title {:?} must be 1 to {MAX_VIEW_TITLE_CHARS} characters",
+                self.id,
+                view.title
+            );
+            ensure!(
+                view.file.ends_with(".html") && self.files.contains(&view.file),
+                "plugin {}: view file {:?} must be an .html file listed in files",
+                self.id,
+                view.file
             );
         }
         Ok(())
@@ -414,6 +465,7 @@ mod tests {
             },
             object_fingerprints: None,
             output_tools: Vec::new(),
+            views: Vec::new(),
             description: None,
         };
         assert!(manifest.validate().is_ok());

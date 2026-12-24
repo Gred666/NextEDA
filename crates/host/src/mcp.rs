@@ -20,6 +20,9 @@ use crate::plugins::{LoadedPlugin, commit_tool_pin, load_plugins, plan_tool_pin}
 use crate::receipts::read_run;
 use crate::runs::{MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RUN_URI_TEMPLATE, resolve_run_links};
 use crate::user_plugins::{PluginProblem, load_user_plugins};
+use crate::views::{
+    VIEW_CSP, VIEW_CSP_META_KEY, VIEW_MIME_TYPE, VIEW_URI_PREFIX, read_view, view_list,
+};
 use crate::workspace::{
     DEFAULT_LIST_MAX_ENTRIES, DEFAULT_READ_MAX_BYTES, EvidenceInput, EvidenceRecord,
     MAX_LIST_ENTRIES, MAX_READ_BYTES, PROJECT_DOCS, WorkspaceSession, attest, list_visible_files,
@@ -499,6 +502,7 @@ impl HostMcpServer {
                             "contentSha256": p.manifest.content_sha256,
                             "permissions": p.manifest.permissions,
                             "signature": p.manifest.signature,
+                            "views": view_list(p),
                             "process": self.processes.status(&p.manifest.id),
                         })
                     })
@@ -1348,6 +1352,13 @@ impl ServerHandler for HostMcpServer {
                     );
                 }
                 for plugin in plugins.iter() {
+                    for view in view_list(plugin) {
+                        let (uri, title) = (view["uri"].as_str(), view["title"].as_str());
+                        if let (Some(uri), Some(title)) = (uri, title) {
+                            resources
+                                .push(Resource::new(uri, title).with_mime_type(VIEW_MIME_TYPE));
+                        }
+                    }
                     if plugin.manifest.kind != PluginKind::Pack {
                         continue;
                     }
@@ -1427,6 +1438,16 @@ impl ServerHandler for HostMcpServer {
                                 None,
                             )
                         })?;
+                    return Ok(ReadResourceResult::new(vec![contents]).into());
+                }
+                if uri.starts_with(VIEW_URI_PREFIX) {
+                    let html = read_view(&this.plugins, &uri)
+                        .map_err(|e| McpError::resource_not_found(format!("{e:#}"), None))?;
+                    let mut meta = MetaObject::default();
+                    meta.0.insert(VIEW_CSP_META_KEY.to_owned(), json!(VIEW_CSP));
+                    let contents = ResourceContents::text(html, uri)
+                        .with_mime_type(VIEW_MIME_TYPE)
+                        .with_meta(meta);
                     return Ok(ReadResourceResult::new(vec![contents]).into());
                 }
                 if let Some(rest) = uri.strip_prefix("nexteda://pack/") {

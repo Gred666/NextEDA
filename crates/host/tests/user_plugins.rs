@@ -300,6 +300,15 @@ fn what_a_user_plugin_may_not_be() {
             "自称官方",
         );
     }
+    for title in ["官方", "a\u{202E}b"] {
+        refused(
+            &|m| {
+                m["views"] = json!([{ "id": "v", "title": title, "file": "v.html" }]);
+                m["files"].as_array_mut().unwrap().push(json!("v.html"));
+            },
+            "页面标题",
+        );
+    }
     refused(&|m| m["name"] = json!("a\u{202E}b"), "看不见");
     refused(&|m| m["description"] = json!(null), "说明");
     refused(&|m| m["description"] = json!("长".repeat(81)), "太长");
