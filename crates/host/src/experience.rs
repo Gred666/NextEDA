@@ -29,8 +29,28 @@ use serde_json::{Map, Value, json};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// The open library and this process's turn at it; fields drop in this order.
+struct Library {
+    conn: Connection,
+    _lock: fs::File,
+}
+
+impl Deref for Library {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+impl DerefMut for Library {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+}
 
 /// Other hosts (desktop, external agents) write the same file; wait for them instead of failing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -102,8 +122,18 @@ impl ExperienceStore {
     }
 
     /// Every failure names the file and leaves it untouched: the library is never rebuilt.
-    fn open(&self) -> Result<Connection> {
+    fn open(&self) -> Result<Library> {
         fs::create_dir_all(&self.dir).with_context(|| format!("create {}", self.dir.display()))?;
+        // SQLite's busy wait polls with growing pauses, so a host that keeps writing can starve
+        // another past any timeout. The operating system's lock queues them.
+        let lock_path = self.dir.join("experience.lock");
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .and_then(|file| file.lock().map(|()| file))
+            .with_context(|| format!("lock {}", lock_path.display()))?;
         let path = self.db_path();
         let existed = self.marker_path().exists();
         ensure!(
@@ -135,7 +165,7 @@ impl ExperienceStore {
         if !existed {
             fs::write(self.marker_path(), b"")?;
         }
-        Ok(conn)
+        Ok(Library { conn, _lock: lock })
     }
 
     fn missing_message(&self, what: &str) -> String {
@@ -369,7 +399,8 @@ impl ExperienceStore {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Value> {
         validate_entries(entries)?;
-        self.write_entries(&mut self.open()?, entries, approved, cancelled)
+        let mut library = self.open()?;
+        self.write_entries(&mut library, entries, approved, cancelled)
     }
 
     fn write_entries(
