@@ -9,7 +9,7 @@
 | 能力 | 候选 | 实装版本 | 许可证 | 结论与理由 |
 | --- | --- | --- | --- | --- |
 | Anthropic 线路 | [`@anthropic-ai/sdk`](https://github.com/anthropics/anthropic-sdk-typescript) | `1.20.0` | Apache-2.0 | **采用**：原生支持 Messages API、`thinking: { type: "adaptive" }`、`redacted_thinking`、`output_config.effort`，以及 DeepSeek / Qwen / Kimi / MiniMax / Magpie 的 Anthropic 兼容端点 |
-| OpenAI 两条线路（Responses + Chat Completions） | [`openai`](https://github.com/openai/openai-node) | `7.74.0` | Apache-2.0 | **采用**：官方 SDK 同时覆盖 OpenAI Responses（`store: false`、`reasoning.encrypted_content`）与 OpenAI Chat Completions（DeepSeek / Qwen / Kimi / MiniMax / Magpie / OrcaRouter / OpenRouter / Ollama 的 `reasoning_content` 往返） |
+| OpenAI 两条线路（Responses + Chat Completions） | [`openai`](https://github.com/openai/openai-node) | `7.74.0` | Apache-2.0 | **采用**：官方 SDK 同时覆盖 OpenAI Responses（`store: false`、`reasoning.encrypted_content`）与 OpenAI Chat Completions（DeepSeek / Qwen / Kimi / MiniMax / Magpie / OrcaRouter / OpenRouter 的 `reasoning_content` 往返；`ollama` 预设走自己的原生线路，见「Ollama 原生线路」） |
 | Gemini 线路 | [`@google/genai`](https://github.com/googleapis/js-genai) | `3.9.0` | Apache-2.0 | **采用**：Google 官方新一代 SDK，直接支持 `generateContent`、`thinkingConfig.thinkingLevel`、part 级 `thoughtSignature` 与自定义 `httpOptions.baseUrl` |
 | 标准 MCP 客户端 | [`@modelcontextprotocol/sdk`](https://github.com/modelcontextprotocol/typescript-sdk) | `1.32.2` | MIT | **采用**：官方 TypeScript MCP SDK，`Client` + `StdioClientTransport` 直接对接 Rust 宿主 `nexteda-host mcp` |
 | 统一模型封装框架（Vercel AI SDK / LangChain） | — | — | Apache-2.0 | **不采用**：在多厂商思考签名回放（Anthropic `redacted_thinking`、OpenAI `encrypted_content`、Gemini part 级 `thoughtSignature`、Chat Completions `reasoning_content` 与跨厂商剥离）上容易隐藏或改写字段；由官方 SDK + 经 T1 校验器验证的薄编解码层直通，既不锁死新模型又能守住不变量 |
@@ -212,6 +212,40 @@ pnpm -C packages/agent-runtime test
 - OrcaRouter：`orcarouter` 改为云端 `https://api.orcarouter.ai/v1`（密钥 `$ORCAROUTER_API_KEY`，地址按它在各集成里的写法核对）；本机的 OrcaRouter Lite 改叫 `orcarouter-local`，沿用 `127.0.0.1:3000/v1`。**Lite 的文档没写默认端口，3000 是沿用旧预设，不对就在设置里改 `baseUrl`。**三个新预设（`orcarouter`、`orcarouter-local`、`magpie-anthropic`）都标了 `gateway`，严格网关拒收可选字段时照 #410 去掉再发，OpenRouter 根部的 `cache_control` 也算可选字段。改名会影响原先只写 `orcarouter`、靠本机 Lite 的配置：没配 `$ORCAROUTER_API_KEY` 时请求在本机就报缺密钥，报错里写明本机 Lite 已改叫 `orcarouter-local`，不会把请求发到云端（审查时补，2026-12-23）。桌面端设置页只给 anthropic、openai、gemini、deepseek、qwen 和自定义端点，用例运行器只用前五家，两处都不受这次改名影响。 主程跑在 `orcarouter/auto`（每次请求各选上游的虚拟路由，不是模型）上时，第一轮发一次 `route_warning` 事件，建议主程用固定模型、`auto` 只给一次性的子 Agent；不拦请求。
 - 测试：`tests/gateway-affinity.test.ts` 11 项，假网关抓真实 HTTP 请求：OpenRouter 两次请求 `session_id` 相同、超长截断、没键不发；Anthropic 模型根部一个标记、1h 带 `ttl`、关缓存不标；Gemini 和 Qwen 标最后一条用户或工具消息、第二次请求标记移到工具结果上且全请求只有一处、末尾是助手消息时标它前面的用户消息、关缓存不标；Magpie 两个端点都带头、不带 `session_id`、Anthropic 端点保留缓存标记；预设地址；主程三次请求同一个键、子 Agent 另一个键；`orcarouter/auto` 只警告一次、固定模型不警告。变异对照 12 处都被抓到：不截断、关缓存照标、不加 `ttl`、不跳过助手消息、不标最后一条、标了不停、Qwen 不在名单、不发 `session_id`、不发会话头、子 Agent 不拿键、每轮都警告、把别的模型也当 `auto`。
 - 没验证：没连真实的 OpenRouter、Magpie、OrcaRouter，粘住后的真实命中率没有数字；OpenRouter 对 Gemini 工具消息上的内容块标记只按文档写法发，没在线确认。
+
+**Ollama 原生线路**（#238，2026-12-23）
+
+- 起因：Ollama 的 OpenAI 兼容端点设不了上下文长度。不设时服务端按显存开 4K、32K 或 256K（[官方 context-length 页](https://docs.ollama.com/context-length)），超出的部分静默截掉、不报错，系统提示和硬件约束最先被截；空闲 5 分钟就卸载模型，提示缓存跟着没了。
+- 做法：新线路 `wireApi: "ollama-chat"`（`src/models/ollama.ts`），直接发 `POST /api/chat`（按[官方 API 参考](https://docs.ollama.com/api/chat)和[工具调用页](https://docs.ollama.com/capabilities/tool-calling)，2026-12-23 读）。`ollama` 预设改走它，`baseUrl` 仍写 `…/v1`（列模型的 `/v1/models` 照用），原生请求发到去掉 `/v1` 的根地址。
+- 每次请求带 `options.num_ctx`：取 `ProviderRegistry.contextWindow`，也就是折叠用的同一个窗口（用户写的 `contextWindows` > Modelfile 里的 `num_ctx` > 预设默认 32768），所以 Ollama 开的窗口和我们按它折叠的窗口是同一个数，不会有一截被悄悄截掉。原生线路上不再读 `/api/ps`：我们自己发 `num_ctx`，它报的已加载长度只是上一次请求（或显存默认）要的，不是上限。`maxTokens` 给了就发 `num_predict`。
+- `keep_alive` 默认 `"30m"`（Ollama 自己默认 5 分钟），`compat.ollamaKeepAlive` 可改（`-1` 一直留着，`0` 用完就卸）。
+- 消息格式：系统提示作第一条 `system` 消息；工具调用没有 id、参数是对象，回复里的每个调用另起一个不重复的 id；工具结果是 `role: "tool"` + `tool_name` + `content`；图片（用户消息和工具结果里的）是消息上的 base64 `images`；模型回的 `thinking` 存成和 Chat Completions 一样的 `reasoning_content` 思考块，只回放给同一家，`replayReasoning: false` 时不回放。流式回复是 NDJSON，思考和正文边到边发，最后一行 `done: true` 才算完，中途断了或收到 `error` 行就抛错，不返回半截。用量：`prompt_eval_count` 作输入，`prompt_eval_cached_count` 作缓存命中（官方没说前者含不含后者，输入不报得比缓存少），`eval_count` 作输出。HTTP 错误带状态码抛出，和各家 SDK 的错误一样能被重试和超窗判断认出来；不是本机占位密钥时发 `Authorization: Bearer`。
+- 测试：`tests/ollama-native.test.ts` 11 项，假 Ollama 抓真实请求：请求发到 `/api/chat` 且带系统提示、工具、`num_ctx`、`num_predict`、`keep_alive`；窗口取登记的、默认 32K、自建的原生 Provider 没有任何窗口也是 32K，`keep_alive` 可改；两路并行工具调用往返（对象参数、id 不重复且跨回复不重复、`tool_name`、用户和工具结果里的图片、思考回放）；思考只回放给同一家、关了不回放；流式 NDJSON（行被拆在两次读里、思考与正文增量、工具调用与用量）；最后一行没有换行；缓存数大于输入数时不少报；流断在最后一行之前、`error` 行；404 带状态码和服务端原话、真密钥发 Bearer；中途取消；原生线路的窗口探测跳过 `/api/ps`、保留 Modelfile 的 `num_ctx`。变异对照 16 处都被抓到。
+- 没做：桌面端的自定义端点仍只有 OpenAI 兼容和 Anthropic 两种线路，在桌面端配 Ollama 还是走 OpenAI 兼容端点、没有 `num_ctx`；要加「Ollama 原生」选项是桌面端那一路的事。`think`（开关思考）不发，按模型自己的默认。vLLM、SGLang 不需要单独线路：保持前缀只追加即可吃满它们的前缀缓存（#237 已做）。
+- 没验证：没有真机 Ollama，只用假服务端；`prompt_eval_count` 是否含缓存命中没在真机上确认。
+
+**按厂商择优派子 Agent**（#238 第 5 项，2026-12-23）
+
+- 起因：同一家族的模型审自己的产物有系统性的偏爱（Panickssery、Bowman、Feng，NeurIPS 2024，`arXiv:2404.13076`），投产前的复核要能换一家；主程原来只能用子 Agent 档案里写死的模型，也不知道有哪些家族可用。
+- 家族：`models/vendors.ts` 的 `vendorFamily(provider, model)` 先看模型名（网关的 `vendor/` 前缀、再按名字认 claude、gemini、deepseek、qwen、kimi、minimax、glm、llama、mistral、grok、gpt/o 系），再看只出一家的内置 Provider。认不出的（`orcarouter/auto` 这类路由、网关上的自定义名字）不算第二家。`hasSameVendorWarning()` 改成比家族（经 OpenRouter 的 `deepseek/…` 和官方 `deepseek` 算同一家）。
+- 能挑的模型：`ModelRouter.availableTargets()` 只列路由器里配置了的路由（角色覆盖、备用、默认、长上下文，各一次），而且 Provider 有密钥或本机免密；`availableFamilies()` 每个家族取第一个。主程不能编出不存在的模型名。
+- `delegate_subagent` 新参数：`diversity`（`same` 照旧；`cross_vendor` 换一个和主程不同的家族，子 Agent 自己的路由已经是别家就用它；`panel` 并行跑两家不同家族、都不是主程那家，结果合在一起标明各是哪个模型，提示主程看分歧）和 `model`（点名一个已配置的模型，可带 `#effort`，没配置的或没密钥的拒绝并列出可选的）。没写 `diversity` 时用档案 frontmatter 的 `diversity`，都没写就是 `same`；内置 `reviewer` 没设，默认不换家族，换不换由主程按需要决定（换家族要多一份钱）。
+- 家族不够时照实降级，不报错：`cross_vendor` 只有一家时在主程自己的家族上跑干净上下文复核；`panel` 只有一个别家时第二路用主程那家；只有一家时只跑一路。这三种情况结果开头写明，并发 `same_vendor_warning` 事件（角色、档案、要的 `diversity`、已有的家族）。
+- 主程系统提示在子 Agent 目录后面加一行：主程自己的家族和模型，以及 `diversity` 能用的其它家族（或「没有别的家族」），配置不变就逐字节不变。工具说明和 `reviewer` 的描述写明三类该派的情况（可并行的独立只读查证、超过约 24 KB 的大块原文、投产或不可逆操作前的反例复核）和不该派的（一两步能做完的、前后依赖的修改）。
+- 测试：`tests/cross-vendor.test.ts` 17 项：家族识别（前缀、名字、只出一家的 Provider、认不出的）；可挑模型的顺序、去重、没密钥的排除；同家族判断按家族；`cross_vendor` 换家族、优先子 Agent 自己的别家路由、只有一家时照跑加说明加事件；`same` 不动；`panel` 两家并行（同时在跑 2 个）、结果分别标明、只有一个别家时补主程那家并警告、只有一家时一路；档案的 `diversity` 生效、调用里写的优先；`model` 点名带 effort、没配置或没密钥的拒绝并列出可选、没有路由器时拒绝、未知 `diversity` 拒绝；系统提示里的家族行（多家、一家、没有路由器）；frontmatter 读 `diversity`、拒绝未知值。变异对照 16 处都被抓到。
+- 没做：#238 的 L4（桌面看板「用第二家模型复核」入口和 Token 预估）、L2 的高危导出前复核提醒和大载荷提示、`artifactPaths`，在下面一节（#420）。没用真实的多家模型跑过，只用假传输层。
+- 审查时补（2026-12-23）：`panel` 同时跑两份同一个子 Agent，只给只读子 Agent，可写的报错、让主程改用 `cross_vendor`（两份可写的同时改同一批文件会互相覆盖）；会审里一路失败时另一路的结论照常交回，失败那路单列原因，两路都失败才整个报错（原先 `Promise.all` 一路失败就丢掉另一路的结论，另一路还在后台接着跑、接着花钱）；`cross_vendor` 优先子 Agent 自己的路由时先确认它的厂商有密钥，没有就按别家顺序挑。
+
+**复核提醒、按路径传文件、用量归因、看板复核接口**（#238 Part B 剩下的，2026-12-23）
+
+- `artifactPaths`（L3）：`delegate_subagent` 可以列工程里的相对路径（最多 20 个），子 Agent 的 brief 末尾写明这些文件让它自己读，内容不进主程和 brief。绝对路径、盘符、`..`、不存在的文件、非字符串直接报错。旧的内联 `artifacts` 保留，但合计超过 16 KiB 报错并请主程改用 `artifactPaths`（#238：「保留原有 `artifacts` 仅作向后兼容且限制小内联片段」）。
+- 用量归因（L3）：会话文件里每条用量记录多了 `role`（主程的角色或子 Agent 的档案名），子 Agent 的还有 `subagentRunId`（每次委派、`panel` 的每一路各一个）。旧记录没有这两个字段照常读，合计不变。子 Agent 的用量本来就计入主程合计（#237 已核实），这里补的是「谁花的」。
+- 高危节点提醒（L2）：主程要调 `jlceda_export_manufacturing`、`workspace_export_bundle`、`workspace_promote_workcopy`（`REVIEW_GATED_TOOLS`）之前，先向宿主要 `workspace_fingerprints`，和本会话最近一次只读子 Agent 委派结束时记下的指纹比：没有复核（`no_review`）、复核后文件变了（`changed_since_review`，列出增、删、改的文件）、宿主给不出指纹（`fingerprints_unavailable`）时，发 `review_recommended` 事件，并在这次工具结果前加一行提醒（建议派只读、`cross_vendor` 的复核并把结论告诉用户）。不拦调用，审批照旧。**和 #238 原文不一样**：原文要查 `workspace_list_evidence` 里「针对当前文件指纹的未过期独立复核记录」，但宿主的证据记录没有标「独立复核」的字段（来源只有测量、工具、手册、用户、推断、未验证六种），所以改为运行时按本会话记：只读子 Agent 委派结束算一次复核，记下当时的文件指纹。会话重启后没有这份记录，会再提醒一次（宁可多提醒）。能写文件的子 Agent 不算复核。
+- 大载荷提示（L2）：主程能委派时，落盘的工具结果超过 24 KiB，摘要末尾加一句「要通读可以派只读子 Agent 带着问题和这个 id 去读」；8–24 KiB 的落盘结果和不能委派时不加。
+- 看板复核接口（L4）：`LeadEngineerAgent.runCrossVendorReview(scope, artifactPaths, { panelSize: 1 | 2, agent?, signal? })` 在主程的轮次之外跑一次复核（1 = `cross_vendor`，2 = `panel`），返回文字、用到的模型和是否同家族降级；不进主程历史，用量照常计入会话；跑完也算一次复核（之后导出不再提醒）。`estimateCrossVendorReview(...)` 在开跑前给卡片看：会用哪些模型、是否同家族降级、粗估输入 token（范围说明和文件的字符数 / 4，加每路 3000 的系统提示和工具说明，乘以路数；只算第一次请求）。桌面端卡片和接线是桌面端那一路的事，这里只给接口和事件。
+- 审查时补（2026-12-23）：看板发起的复核和主程的轮次同时跑，所以只许只读子 Agent，能写的直接报错；返回和估算里的 `models` 写实际要用的 `provider/model`，不再是档案的别名（如 `reviewer`）。
+- 测试：`tests/review-hooks.test.ts` 12 项：brief 里列出路径、不拷贝内容、反斜杠改正斜杠；各类坏路径；内联超 16 KiB 拒收、小片段照旧；没有复核时提醒、事件、调用照常执行；同样文件复核后不提醒；复核后文件变了列出增删改；宿主给不出指纹时提醒；能写的子 Agent 不算复核、别的工具不查指纹；大载荷提示（超 24 KiB 有、20 KB 没有、不能委派时没有）；用量记录带角色、`panel` 两路两个不同的 run id、合计和重新载入不变；看板接口的估算（单路、两路、坏路径、未知档案）、单路和两路复核、不进历史、算作复核、同家族降级报给卡片。另有两处已有测试的宿主调用列表多了 `workspace_fingerprints`（提升前比对、只读委派后记录）。变异对照 21 处都被抓到。
+- 没验证：没用真实宿主和真实模型跑；指纹比对用的是宿主 `workspace_fingerprints` 的 `files`（可见工程文件），`.nexteda` 里的东西不在其中。
 
 **长上下文路由保持不变**（[#312](https://github.com/Gred666/NextEDA/issues/312)，2026-12-22）
 

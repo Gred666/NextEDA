@@ -1,6 +1,7 @@
 import type { ModelTransport } from "./client.js";
 import type { ProviderRegistry } from "./registry.js";
 import type { AssistantMessage, ModelTurnInput, ReasoningEffort, TurnTarget } from "./types.js";
+import { type VendorFamily, vendorFamily } from "./vendors.js";
 
 /** Open role identifier (e.g. "lead", "reviewer", "datasheet-auditor", "power-thermal"). */
 export type AgentRole = string;
@@ -102,7 +103,44 @@ export class ModelRouter implements ModelTransport {
   hasSameVendorWarning(primaryRole = "lead", reviewRole = "reviewer"): boolean {
     const primary = this.resolveRoleTarget(primaryRole);
     const reviewer = this.resolveRoleTarget(reviewRole);
-    return primary.provider === reviewer.provider;
+    const a = vendorFamily(primary.provider, primary.model);
+    const b = vendorFamily(reviewer.provider, reviewer.model);
+    return a !== undefined && b !== undefined ? a === b : primary.provider === reviewer.provider;
+  }
+
+  /**
+   * The models this router may send to: every route it is configured with (role overrides first, then the
+   * fallbacks, the default and the long-context route), once each, keeping only providers that have a key or
+   * take none. The only models `delegate_subagent` may pick by name or by family (#238).
+   */
+  availableTargets(): RouteTarget[] {
+    const routes = [
+      ...Object.values(this.routing.overrides ?? {}),
+      ...(this.routing.fallbacks ?? []),
+      this.routing.default,
+      ...(this.routing.longContext ? [this.routing.longContext] : []),
+    ];
+    const seen = new Set<string>();
+    const out: RouteTarget[] = [];
+    for (const r of routes) {
+      const key = `${r.provider}/${r.model}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const preset = this.registry.get(r.provider);
+      if (!preset || this.registry.resolveApiKeys(preset, undefined, this.env).length === 0) continue;
+      out.push({ provider: r.provider, model: r.model, ...(r.effort ? { effort: r.effort } : {}) });
+    }
+    return out;
+  }
+
+  /** The families among `availableTargets()`, each with its first model, in the same order. */
+  availableFamilies(): Array<{ family: VendorFamily; target: RouteTarget }> {
+    const out: Array<{ family: VendorFamily; target: RouteTarget }> = [];
+    for (const target of this.availableTargets()) {
+      const family = vendorFamily(target.provider, target.model);
+      if (family && !out.some((f) => f.family === family)) out.push({ family, target });
+    }
+    return out;
   }
 
   resolveRoleTarget(role: AgentRole, estimatedChars = 0, explicitModel?: string): RouteTarget {

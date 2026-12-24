@@ -6,7 +6,9 @@ export type WireApi =
   | "anthropic-messages"
   | "openai-responses"
   | "openai-chat-completions"
-  | "gemini-generate-content";
+  | "gemini-generate-content"
+  /** Ollama's native `POST /api/chat`, which takes `options.num_ctx` and `keep_alive` (#238). */
+  | "ollama-chat";
 
 /**
  * Token counts normalized across vendors so totals and costs add up the same way for every provider.
@@ -65,6 +67,11 @@ export interface ChatCompletionsCompat {
    * content block).
    */
   cacheControlModels?: { root?: string[]; lastMessage?: string[] };
+  /**
+   * `ollama-chat` only: how long Ollama keeps the model loaded after a request (`keep_alive`, e.g. `"30m"`,
+   * `-1` for always, `0` to unload). Defaults to 30 minutes, so the model and its cache outlast a pause.
+   */
+  ollamaKeepAlive?: string | number;
 }
 
 export interface ProviderConfig {
