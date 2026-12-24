@@ -94,7 +94,8 @@ export function encodeAnthropicRequest(input: ModelTurnInput): Record<string, un
       promptCache && input.system.length > 0
         ? [{ type: "text", text: input.system, cache_control: staticMark }]
         : input.system,
-    ...(effortSupport(targetProvider, input.target.model, "anthropic-messages")?.adaptiveThinking === false
+    ...((input.target.adaptiveThinking ??
+      effortSupport(targetProvider, input.target.model, "anthropic-messages")?.adaptiveThinking) === false
       ? {}
       : { thinking: { type: "adaptive" } }),
     ...(input.target.effort ? { output_config: { effort: input.target.effort } } : {}),

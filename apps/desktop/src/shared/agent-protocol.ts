@@ -50,6 +50,32 @@ export interface WorkerConfig {
 /** Worker 通过 `process.parentPort` 发给主进程的消息 */
 export type WorkerReport = { type: "ready"; host: HostStatus } | { type: "fatal"; message: string };
 
+/** 一个模型能告诉界面的事实；不知道的字段不带 */
+export interface ModelInfo {
+  id: string;
+  name?: string;
+  /** 一次请求最长能带多少 token */
+  contextWindow?: number;
+  /** 不带 `effort` 就是没有出处：界面照原样让用户选，服务端不认会报错。`levels` 是空的就是发不出档位 */
+  effort?: { levels: string[]; default?: string };
+}
+
+export interface ProviderModels {
+  provider: string;
+  /** 能对话的模型；列不出来时是空的，仍可以手输名字 */
+  models: ModelInfo[];
+  /** 列表里因为不能对话被去掉的个数 */
+  filtered: number;
+  /** 列表没读到或没读完的原因（厂商接口的原话或状态码） */
+  error?: string;
+}
+
+export interface ModelsReport {
+  providers: ProviderModels[];
+  lead: ModelInfo & { provider: string };
+  reviewer?: ModelInfo & { provider: string };
+}
+
 export interface TranscriptEntry {
   role: "user" | "assistant";
   text: string;
@@ -291,6 +317,7 @@ export type ServerMessage =
   | { type: "eda"; status: EdaStatus }
   /** 授权插件没有成功（用户拒绝不算） */
   | { type: "plugin/authorize-failed"; message: string }
+  | ({ type: "models" } & ModelsReport)
   /** 导出交付包进行到哪了 */
   | { type: "export"; status: ExportStatus }
   | { type: "turn/event"; turnId: string; event: TurnEvent }

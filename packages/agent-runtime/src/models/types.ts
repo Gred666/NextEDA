@@ -188,6 +188,8 @@ export interface TurnTarget {
   effort?: ReasoningEffort;
   /** `effort` was taken over from another model, not picked for this one (see `resolveEffort`). */
   effortInherited?: boolean;
+  /** `false`: the model's listing says it takes no adaptive thinking (Anthropic). */
+  adaptiveThinking?: boolean;
   wireApi?: WireApi;
   apiKey?: string;
   baseUrl?: string;
