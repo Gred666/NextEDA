@@ -267,7 +267,11 @@ export class OfficialSdkTransport implements ModelTransport {
         // 我们的历史不是只追加的：折叠会换掉旧轮次，授权插件会换掉工具表。这几个模型默认把因此对不上的
         // 思考块判成 400；让接口丢掉它们。只对官方地址发：网关可能只转正文不转 beta 头
         if (baseUrl === undefined && PREFIX_CHECKED_MODELS.test(input.target.model)) {
-          payload.thinking = { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } };
+          payload.thinking = {
+            ...(payload.thinking as Record<string, unknown> | undefined),
+            type: "adaptive",
+            block_binding: { prefix_mismatch_behavior: "drop_block" },
+          };
           reqOpts.headers = { "anthropic-beta": withBeta(headers["anthropic-beta"], BINDING_BETA) };
         }
         if (input.onDelta) {
