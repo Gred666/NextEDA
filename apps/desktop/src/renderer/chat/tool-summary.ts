@@ -74,6 +74,7 @@ const PLUGIN_ACTIONS: Record<string, string> = {
   mfg_inspect_pack: "查看生产文件",
   mfg_cross_check: "核对生产文件和板子",
   mfg_pad_copper: "量焊盘连着的铜",
+  mfg_draw_board: "画出板子的样子",
   imp_solve: "算走线阻抗",
   imp_check_board: "检查板子的阻抗和回流路径",
   ngspice_probe: "检查仿真器",

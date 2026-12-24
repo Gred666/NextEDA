@@ -43,13 +43,13 @@ function angularDiffDeg(a, b) {
   return d > 180 ? 360 - d : d;
 }
 
-function finiteNumber(val) {
+export function finiteNumber(val) {
   if (val === undefined || val === null || val === '' || typeof val === 'boolean') return null;
   const n = Number(val);
   return Number.isFinite(n) ? n : null;
 }
 
-function toMm(val, coordUnit) {
+export function toMm(val, coordUnit) {
   const n = finiteNumber(val);
   if (n === null) return null;
   return coordUnit === 'mm' ? n : n * 0.0254;
@@ -165,7 +165,8 @@ export function inspectPack({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist 
 
   const rawFiles = gerberZip ? readZipFile(gerberZip) : readGerberDirectory(gerberDir);
   const gerbers = [];
-  const copperSources = []; // copper layers as text, drawn again when nets are rebuilt (copper.mjs)
+  const layerSources = []; // layers as text, read again to rebuild nets (copper.mjs) and to draw (draw.mjs)
+  let probeText = null;
   const drills = [];
   const otherFiles = [];
 
@@ -182,8 +183,9 @@ export function inspectPack({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist 
     ) {
       const g = parseGerber(text, relPath);
       gerbers.push(g);
-      if (/_copper$/.test(g.role)) copperSources.push({ file: relPath, role: g.role, copperIndex: g.copperIndex, text });
+      if (g.role !== 'unknown') layerSources.push({ file: relPath, role: g.role, copperIndex: g.copperIndex, text });
     } else {
+      if (/(^|\/)FlyingProbeTesting\.json$/i.test(relPath)) probeText = text;
       otherFiles.push(relPath);
     }
   }
@@ -204,7 +206,9 @@ export function inspectPack({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist 
     archiveFileCount: rawFiles.size,
     gerbers,
     copperLayers,
-    copperSources,
+    layerSources,
+    copperSources: layerSources.filter(l => /_copper$/.test(l.role)),
+    probeText,
     outlineLayer,
     drills,
     otherFiles,
@@ -232,7 +236,7 @@ export function inspectPack({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist 
  * Pads of the snapshot with their nets on the board: `net` is null for a pad that must stay unconnected
  * and undefined when the snapshot does not say.
  */
-function snapshotPads(snapshot) {
+export function snapshotPads(snapshot) {
   const coordUnit = snapshot?.coordUnit === 'mm' ? 'mm' : 'mil';
   return Object.entries(snapshot?.placements ?? {}).flatMap(([ref, pl]) => (Array.isArray(pl?.pads) ? pl.pads : []).map(pad => ({
     name: `${ref}.${pad.padNumber ?? '?'}`,
@@ -302,7 +306,7 @@ function buildPinNetMaps(snapshot, padsNetlist) {
   return { schPinNets, pcbPinNets };
 }
 
-function parseSnapshotOutline(boardOutline, coordUnit) {
+export function parseSnapshotOutline(boardOutline, coordUnit) {
   if (!boardOutline) return null;
   if (typeof boardOutline === 'object' && !Array.isArray(boardOutline)) {
     const w = finiteNumber(boardOutline.widthMm);

@@ -340,7 +340,7 @@ pnpm -C packages/agent-runtime test
 
 经真宿主（debug 构建，Node 26 拉起插件）：一个临时进程插件把一张真实的 2160×1350 截图写进运行目录，钉住后由主程调用，结果里列出 `nexteda://run/test_render/<运行编号>/render/page1.png`；`open_image` 拿到缩成 1568×980 的图，`region` 0,0,400×300 原样给出；把运行编号换成伪造的，运行时拒绝，直接问宿主也被拒。
 
-没验的：真实的 `jlceda_render_visuals` 渲染结果。这要嘉立创客户端，本机（Linux 云端）跑不了，上面的真宿主验证用的是一张真实截图代替；需要在 Windows 上接嘉立创跑一次。
+真实的 `jlceda_render_visuals`（2026-12-24 补验，Windows 11，嘉立创 4.1.128 隐藏运行，用例 1 的临时副本，debug 宿主，模型是脚本）：主程调渲染工具，结果里列出 `pcb-pdf.pdf`、`schematic-png.png`、`schematic-svg.svg` 三个运行链接。`open_image` 打开原理图 PNG（2048×1145，311 KB），拿到缩成 1568×877 的图；`region` 600,300,500×400 原样给出，位号、引脚名和网络名都看得清。
 
 ## 模型配置数据：思考档位、模型列表、上下文、用量
 

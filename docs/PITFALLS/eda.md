@@ -224,3 +224,11 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 ## 原理图接口默认只看当前页（2026-12-23）
 
 #365：`sch_PrimitiveComponent.getAll()` 和 `sch_PrimitiveWire.getAll()` 不带参数只给当前页；网表、BOM、`sch_Drc.check` 和 `getSvgFile` 是整张原理图。多页工程的 `getSvgFile` 给的是 ZIP，不是 SVG。
+
+## 编辑器截图里铺铜是黑的，不等于没有铜（2026-12-24）
+
+#446，`4.1.128.eafc08c8`：工程给网络设了颜色时，`getCurrentRenderedAreaImage` 的画面里，这些网络的走线变成网络的颜色，铺铜不填。用例 1 的 `HEAT_U2`（+3V3）看着是空的，几何回读和 Gerber 里都是实心的。逐层截图做对照前，先在临时副本里把网络颜色清掉（`PCB_Net.setNetColor(net, null)`），不保存。
+
+## 飞针文件里没有不带焊盘的器件（2026-12-24）
+
+#446：Gerber ZIP 里的 `FlyingProbeTesting.json` 只列带焊盘的器件。官方四层板的 `U6`（封装 `JLC-QRCODE-5x5`，印在底面的二维码）不在里面，也不在原理图里。拿它和读板快照对器件时，没有焊盘的器件不算少。

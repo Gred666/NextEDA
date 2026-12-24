@@ -58,8 +58,9 @@ function fixture() {
     sch_PrimitiveWire:{getAll:async () => []},
     pcb_ManufactureData:{getNetlistFile:async () => ({text:async () => '!PADS-\n*END*'})},
     pcb_Layer:{getAllLayers:async () => [
-      {id:1,type:'SIGNAL',layerStatus:1}, {id:2,type:'SIGNAL',layerStatus:2}, {id:3,type:'SILKSCREEN',layerStatus:1},
+      {id:1,type:'SIGNAL',layerStatus:1,name:'Top Layer',color:'#ff0000'}, {id:2,type:'SIGNAL',layerStatus:2}, {id:3,type:'SILKSCREEN',layerStatus:1},
       {id:15,type:'SIGNAL',layerStatus:1}, {id:16,type:'PLANE',layerStatus:1}, {id:17,type:'SIGNAL',layerStatus:0}]},
+    pcb_Primitive:{getPrimitivesBBox:async ([id]) => id === 'h1' ? undefined : {minX:1, minY:2, maxX:3, maxY:id.length}},
     lib_Footprint:{getDocumentSource:async (id, library) => {
       data.sources.push([id, library]);
       return id === 'usb' ? data.source : '{"type":"FILL","ticket":1,"id":"e1"}||{"layerId":3,"path":[]}|';
@@ -77,7 +78,11 @@ test('geometry.js returns the native shapes the Rust side converts, and nothing 
   const {design, geometry} = await run();
   assert.equal(design.placements.J1.id, 'j1');
   assert.deepEqual(geometry.copper, [{id:1,plane:false},{id:2,plane:false},{id:15,plane:false},{id:16,plane:true}]);
-  assert.deepEqual(geometry.components.J1, {id:'j1', footprint:'F-usb', footprintId:'usb'});
+  assert.deepEqual(geometry.components.J1, {id:'j1', footprint:'F-usb', footprintId:'usb', box:{minX:1, minY:2, maxX:3, maxY:2}});
+  assert.equal(geometry.components.H1.box, null);
+  assert.deepEqual(geometry.layers.map(l => l.id), [1, 2, 3, 15, 16]);
+  assert.deepEqual(geometry.layers[0], {id:1, name:'Top Layer', color:'#ff0000'});
+  assert.equal(geometry.layers[1].color, null);
   assert.deepEqual(geometry.pads.map(p => [p.id, p.ref, p.net, p.hole, p.offsetX, p.plated]),
     [['j1e1','J1','GND',null,0,true], ['free',null,null,['ROUND',30],0,false]]);
   assert.deepEqual(geometry.tracks.map(t => [t.kind, t.id, t.layer, t.net, t.path]), [

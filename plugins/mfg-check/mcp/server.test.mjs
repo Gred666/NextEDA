@@ -122,7 +122,7 @@ function startServer(box) {
   return { request, call, close, child };
 }
 
-test('speaks MCP and exposes three strict read-only tools', options, async () => {
+test('speaks MCP and exposes four strict read-only tools', options, async () => {
   const box = createSandbox();
   const server = startServer(box);
   try {
@@ -132,7 +132,7 @@ test('speaks MCP and exposes three strict read-only tools', options, async () =>
     assert.deepEqual((await server.request('ping', {})).result, {});
 
     const { tools } = (await server.request('tools/list', {})).result;
-    assert.deepEqual(tools.map(t => t.name), ['mfg_inspect_pack', 'mfg_cross_check', 'mfg_pad_copper']);
+    assert.deepEqual(tools.map(t => t.name), ['mfg_inspect_pack', 'mfg_cross_check', 'mfg_pad_copper', 'mfg_draw_board']);
     for (const tool of tools) {
       assert.equal(tool.annotations.readOnlyHint, true);
       assert.equal(tool.inputSchema.additionalProperties, false);
@@ -225,6 +225,41 @@ test('the tools write only into runDir and leave project untouched', options, as
       assert.equal(bad.isError, true);
       assert.match(bad.content[0].text, message);
     }
+    const drawnIn = path.join(box.runs, 'run-drawn');
+    fs.mkdirSync(drawnIn);
+    const pack = { gerberZip: path.join(box.project, 'gerber.zip') };
+    const drawn = await server.call('mfg_draw_board', { ...pack, boardSnapshot: path.join(box.project, 'snapshot.json'), maskColor: 'blue' }, drawnIn);
+    assert.notEqual(drawn.isError, true, JSON.stringify(drawn));
+    assert.deepEqual(drawn.structuredContent, {
+      views: { pcb: 'pcb.svg', top: 'board-top.svg', bottom: 'board-bottom.svg' },
+      sizeMm: { width: 20, height: 20 },
+      copperLayers: 2,
+      partCount: 1,
+      partsFrom: 'snapshot',
+      maskColor: 'blue',
+      maskColorFrom: 'argument',
+      finish: 'gold',
+      finishFrom: 'default',
+      warnings: [],
+      files: ['pcb.svg', 'board-top.svg', 'board-bottom.svg', 'board.json'],
+      pathsRelativeToRunDir: true,
+    });
+    assert.deepEqual(fs.readdirSync(drawnIn).sort(), [...drawn.structuredContent.files].sort());
+    const board = JSON.parse(fs.readFileSync(path.join(drawnIn, 'board.json'), 'utf8'));
+    assert.deepEqual(board.sources, [{ file: 'gerber.zip', sha256: crypto.createHash('sha256').update(fs.readFileSync(pack.gerberZip)).digest('hex') }]);
+    const other = path.join(box.runs, 'run-refused');
+    fs.mkdirSync(other);
+    for (const [args, message] of [
+      [{ ...pack, maskColor: 'pink' }, /maskColor must be one of green, /],
+      [{ ...pack, finish: 'toString' }, /finish must be one of gold, silver/],
+      [{ ...pack, boardSnapshot: { boardOutline: { widthMm: 5, heightMm: 5 } } }, /^the board snapshot and the Gerber files are of different versions/],
+      [{}, /either gerberZip or gerberDir is required/],
+    ]) {
+      const bad = await server.call('mfg_draw_board', args, other);
+      assert.equal(bad.isError, true);
+      assert.match(bad.content[0].text, message);
+    }
+    assert.deepEqual(fs.readdirSync(other), []);
     assert.deepEqual(fs.readdirSync(box.project).sort(), projectBefore);
   } finally {
     await server.close();

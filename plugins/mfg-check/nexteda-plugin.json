@@ -11,6 +11,7 @@
     "lib/crosscheck.mjs",
     "lib/decoupling-limits.json",
     "lib/decoupling.mjs",
+    "lib/draw.mjs",
     "lib/excellon.mjs",
     "lib/gerber.mjs",
     "lib/polarity-baselines.json",
@@ -19,7 +20,7 @@
     "lib/zip.mjs",
     "mcp/server.mjs"
   ],
-  "contentSha256": "3c6eb86f89fb4602359edd8ce01f743e0c2241942f4e56dd4f2e8f2e21e44899",
+  "contentSha256": "be1a376698f7d1a0bf3a27576582c78a4ea682bc19e9caa57210ca208d0644ed",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",

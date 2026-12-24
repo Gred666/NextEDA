@@ -110,7 +110,7 @@ fn main() {
             println!(r#"{{"ok":false,"error":{{"code":"INVALID_ARGS","message":"arguments not in the code file"}}}}"#);
             std::process::exit(1);
         }
-        let review = code.contains("getSvgFile") && code.contains("getPrimitivesBBox");
+        let review = code.contains("getSvgFile") && code.contains("sch_Primitive.getPrimitivesBBox");
         action = if review && code.contains(r#"\"read\":"#) {
             "reviewPage"
         } else if review {
@@ -123,7 +123,7 @@ fn main() {
             "check"
         } else if code.contains("pinsError") && code.contains("return {parts:") {
             "parts"
-        } else if code.contains("getPrimitivesBBox") {
+        } else if code.contains("sch_Primitive.getPrimitivesBBox") {
             "resolve"
         } else if code.contains("sch_SourcePin.setNoConnect") {
             "draw"
@@ -302,7 +302,7 @@ fn main() {
             ok(&fs::read_to_string(lines).unwrap());
         }
         // A 100 x 50 mil board with one pour that has no copper.
-        ["invoke", ..] if action == "geometry" => ok(r#"{"design":{"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}},"geometry":{"copper":[{"id":1,"plane":false},{"id":2,"plane":false}],"components":{},"footprints":{},"pads":[],"tracks":[{"kind":"line","id":"e1","net":null,"layer":11,"width":10,"path":["R",0,50,100,50,0,0]}],"fills":[],"pours":[{"id":"p","net":"GND","layer":2,"name":"G","paths":[["R",0,50,100,50,0,0]]}],"poured":[],"regions":[],"vias":[]}}"#),
+        ["invoke", ..] if action == "geometry" => ok(r#"{"design":{"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}},"geometry":{"copper":[{"id":1,"plane":false},{"id":2,"plane":false}],"layers":[],"components":{},"footprints":{},"pads":[],"tracks":[{"kind":"line","id":"e1","net":null,"layer":11,"width":10,"path":["R",0,50,100,50,0,0]}],"fills":[],"pours":[{"id":"p","net":"GND","layer":2,"name":"G","paths":[["R",0,50,100,50,0,0]]}],"poured":[],"regions":[],"vias":[]}}"#),
         // A clean two-layer board: no ERC or DRC findings, a 1.6 mm stackup.
         ["invoke", ..] if action == "check" => ok(r#"{"erc":[],"stack":{"unit":"mil","totalThickness":62.99,"layers":[{"name":"TOP","thickness":1.38},{"name":"Core","thickness":60.23},{"name":"BOTTOM","thickness":1.38}]},"drc":{"violations":[],"totalCount":0,"state":"passed"}}"#),
         // Reads back the empty board unchanged, so an edit of it verifies.

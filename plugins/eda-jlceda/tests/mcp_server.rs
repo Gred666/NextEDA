@@ -2413,7 +2413,7 @@ fn small_layout() -> (Value, Value, Value) {
     let before = json!({
         "design": {"parts": {"R1": {}}, "wires": {}, "nets": {"A": ["R1.1"]}, "vias": {}, "pcbNets": {"A": ["R1.1"]},
             "placements": {"R1": {"id": "r", "x": 100, "y": 100, "rotation": 0, "layer": 1}}},
-        "geometry": {"copper": [{"id": 1, "plane": false}, {"id": 2, "plane": false}], "components": {}, "footprints": {},
+        "geometry": {"copper": [{"id": 1, "plane": false}, {"id": 2, "plane": false}], "layers": [], "components": {}, "footprints": {},
             "pads": [], "tracks": [], "fills": [], "pours": [], "poured": [], "regions": [], "vias": []},
         "layout": {"classes": {}, "trackRules": {}, "spacingRules": {}, "pageParts": {"R1": true},
             "ratlines": [{"net": "A"}], "drc": []}

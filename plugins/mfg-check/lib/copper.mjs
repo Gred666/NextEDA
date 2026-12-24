@@ -184,10 +184,10 @@ function fillStroke(grid, image, a, b, r, value) {
 }
 
 /**
- * What one copper layer draws, in order: `{ dark, parts }`, a part being `{ poly }` or `{ from, to, r }`.
- * Parts with `dark: false` erase only within their own flash.
+ * What one layer draws, in order: `{ dark, parts }`, a part being `{ poly }` or `{ from, to, r }`; a flash
+ * also has its centre `at`. Parts with `dark: false` erase only within their own flash.
  */
-function readLayer({ text, file }) {
+export function readLayer({ text, file }) {
   const drawn = [];
   const apertures = new Map();
   let contour = null;
@@ -207,7 +207,7 @@ function readLayer({ text, file }) {
     if (s.op === 'flash') {
       if (!apertures.has(s.aperture)) apertures.set(s.aperture, apertureShapes(s.aperture, s.macros));
       const move = ([x, y]) => [x + s.x, y + s.y];
-      drawn.push({ dark, parts: apertures.get(s.aperture).map(p => (p.poly ? { ...p, poly: p.poly.map(move) } : { ...p, from: move(p.from), to: move(p.to) })) });
+      drawn.push({ dark, at: [s.x, s.y], parts: apertures.get(s.aperture).map(p => (p.poly ? { ...p, poly: p.poly.map(move) } : { ...p, from: move(p.from), to: move(p.to) })) });
       return;
     }
     if (s.aperture.type !== 'C') throw new CopperUnsupported(`${file}: a line drawn with a ${s.aperture.type} aperture`);

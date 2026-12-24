@@ -992,6 +992,11 @@
       "discretize",
       "splitPolygon"
     ],
+    "PCB_Primitive": [
+      "findPrimitives",
+      "getPrimitiveBoardLine",
+      "getPrimitivesBBox"
+    ],
     "PCB_PrimitiveArc": [
       "create",
       "delete",
@@ -1823,6 +1828,19 @@
         {
           "name": "polygon",
           "type": "TPCB_PolygonSourceArray",
+          "required": true
+        }
+      ]
+    },
+    "PCB_Primitive.getPrimitivesBBox": {
+      "isAsync": true,
+      "returns": {
+        "type": "IPCB_PrimitiveBBox"
+      },
+      "params": [
+        {
+          "name": "primitiveIds",
+          "type": "Array<string | IPCB_Primitive>",
           "required": true
         }
       ]

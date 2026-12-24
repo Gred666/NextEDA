@@ -6,8 +6,10 @@ function contours(polygon) {
   check(Array.isArray(source) && source.length, "unreadable PCB outline");
   return Array.isArray(source[0]) ? source : [source];
 }
-const copper = (await eda.pcb_Layer.getAllLayers())
-  .filter(l => (l.type === "SIGNAL" || l.type === "PLANE") && l.layerStatus !== 0)
+const present = (await eda.pcb_Layer.getAllLayers()).filter(l => l.layerStatus !== 0);
+const layers = present.map(l => ({id:l.id, name:l.name, color:l.color ?? null}));
+const copper = present
+  .filter(l => l.type === "SIGNAL" || l.type === "PLANE")
   .map(l => ({id:l.id, plane:l.type === "PLANE"}));
 const isCopper = new Set(copper.map(l => l.id));
 const EDGE = 11, MULTI = 12;
@@ -35,7 +37,8 @@ const components = Object.create(null), footprints = Object.create(null), owner 
 for (const c of await eda.pcb_PrimitiveComponent.getAll()) {
   const ref = c.getState_Designator(), id = c.getState_PrimitiveId(), footprint = c.getState_Footprint();
   check(design.placements[ref]?.id === id && footprint?.uuid, "component changed while reading");
-  components[ref] = {id, footprint:footprint.name, footprintId:footprint.uuid};
+  const box = await eda.pcb_Primitive.getPrimitivesBBox([id]) ?? null; // pads and drawing, without the texts
+  components[ref] = {id, footprint:footprint.name, footprintId:footprint.uuid, box};
   // A part without pads (a logo, a bare hole) answers undefined.
   for (const pad of await eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(id) ?? []) {
     owner.set(pad.getState_PrimitiveId(), ref);
@@ -88,4 +91,4 @@ const regions = (await eda.pcb_PrimitiveRegion.getAll()).map(r => ({id:r.getStat
 const vias = (await eda.pcb_PrimitiveVia.getAll()).map(v => ({id:v.getState_PrimitiveId(),
   net:v.getState_Net() || null, x:v.getState_X(), y:v.getState_Y(), hole:v.getState_HoleDiameter(),
   diameter:v.getState_Diameter(), blind:v.getState_ViaType() === 1}));
-return {design, geometry:{copper, components, footprints, pads, tracks, fills, pours, poured, regions, vias}};
+return {design, geometry:{copper, layers, components, footprints, pads, tracks, fills, pours, poured, regions, vias}};
