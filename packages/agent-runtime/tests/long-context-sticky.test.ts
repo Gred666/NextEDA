@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { LeadEngineerAgent } from "../src/agent.js";
+import { estimateContextTokens } from "../src/compaction.js";
 import type { ModelTransport } from "../src/models/client.js";
 import { ProviderRegistry } from "../src/models/registry.js";
 import { ModelRouter, type RoutingConfig } from "../src/models/router.js";
@@ -110,16 +111,17 @@ describe("sticky long-context routing", () => {
       policy: new PolicyEngine(),
       pinnedContract: false,
       toolOutput: false,
-      compaction: { highWaterTokens: 1_500, lowWaterTokens: 400 },
+      // Also counted from the prompt: a few of the turns below fit on top of it, twelve do not.
+      compaction: { highWaterTokens: estimateContextTokens(leadPrompt, [], []) + 1_500, lowWaterTokens: 400 },
     });
-    for (let i = 0; i < 6; i++) await lead.runTurn(`turn ${i} ${"y".repeat(700)}`);
+    for (let i = 0; i < 12; i++) await lead.runTurn(`turn ${i} ${"y".repeat(700)}`);
     const shortTurns = models.filter((m) => m === "short-32k").length;
     expect(shortTurns).toBeGreaterThan(0);
     // After the first long turn every later one stays long, folds included.
     const firstLong = models.indexOf("long-1m");
     expect(firstLong).toBeGreaterThan(0);
     expect(models.slice(firstLong).every((m) => m === "long-1m")).toBe(true);
-    expect(lead.getHistory().length).toBeLessThan(8);
+    expect(lead.getHistory().length).toBeLessThan(16);
   });
 
   it("a phase handoff sends the lead's turns by size again (#312: held until the next handoff)", async () => {
