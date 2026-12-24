@@ -15,7 +15,7 @@
         "additionalProperties": false,
         "properties": {
           "constraints": {
-            "description": "SI constraints JSON path or inline object (nets, antennaKeepouts, maxStitchViaDistanceMm). Give a USB net rule its signal speed, as read from the device datasheet or the interface specification: nets[].speed = { name: \"usb-low-speed\" | \"usb-full-speed\" | \"usb-high-speed\", source: { document, page } }. Reference plane gaps (SI-001) under low and full speed are graded by how much of the signal edge they take, P2 below 10% and P1 from there; high speed, no speed, or a speed without its document and page is P0.",
+            "description": "SI constraints JSON path or inline object (nets, antennaKeepouts, maxStitchViaDistanceMm). Give a USB net rule its signal speed, as read from the device datasheet or the interface specification: nets[].speed = { name: \"usb-low-speed\" | \"usb-full-speed\" | \"usb-high-speed\", source: { document, page } }. Reference plane gaps (SI-001) and layer changes far from a ground via (SI-002) under low and full speed are graded by how much of the signal edge they take, P2 below 10% and P1 from there. At high speed, without a speed, or with a speed that lacks its document and page, SI-001 is P0 and SI-002 is P1. maxStitchViaDistanceMm is P0 at any speed once stitchViaThresholdLocked is true.",
             "oneOf": [
               {
                 "type": "string"

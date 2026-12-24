@@ -2,13 +2,18 @@
 // Enforces honest unverified degradation whenever required geometry fields are absent.
 import { resolveStackup, solveImpedance, stackupReview } from './solver.mjs';
 import { extractCopperFromGerberZip } from './gerber-copper.mjs';
-import { planeGaps, roundTripPs, severityOf, statedSpeed } from './plane-gaps.mjs';
+import { planeGaps } from './plane-gaps.mjs';
+import { describeGrade, gradeBreak } from './signal-speed.mjs';
 
 export const PROVENANCE_NOTICE =
   'Controlled-impedance calculations and geometric return-path checks are deterministic tool outputs based on the referenced stackup snapshot; ' +
   'confirm final trace widths with the fabrication house and calibrate against physical TDR coupon measurements (SI-005).';
 
 export const PROVISIONAL_STITCH_VIA_MM = 1.5;
+/** What the sources that do give a distance ask for, center to center. */
+const PUBLISHED_STITCH_VIA =
+  'TI asks for 5.08 mm (200 mil) in SPRAAR7J section 2.4, and for 1.27 mm (50 mil) with its DS320PR redrivers in SNLA426 section 19';
+const SPEED_HINT = ' If the signal is slower, give constraints.nets[].speed with the document and page that say so.';
 
 /**
  * How far past a via's copper its clearance ring in a plane may reach and still count as that ring (#345).
@@ -343,6 +348,10 @@ export function checkBoard({
     );
   }
 
+  /** The net rules that name a net, and the slower of the materials around a trace: how SI-001 and SI-002 are graded. */
+  const rulesOf = net => highSpeedRules.filter(r => r?.net === net || (Array.isArray(r?.nets) && r.nets.includes(net)));
+  const dielectricConstant = Math.max(...[st.prepregDk, st.coreDk].filter(Number.isFinite));
+
   // --- SI-000: High-speed trace routed on internal reference plane layer ---
   const planeLayerNames = new Set();
   if (Array.isArray(st.layerRoles)) {
@@ -426,25 +435,15 @@ export function checkBoard({
       }
       return outlines.get(refLayer);
     };
-    const dielectricConstant = Math.max(...[st.prepregDk, st.coreDk].filter(Number.isFinite));
     const mm = value => Number(value.toFixed(2));
     for (const place of planeGaps({
       traces, nets: highSpeedNetSet, outlinesOf, isCovered,
       referenceOf: trace => adjacentReferenceLayer(normLayer(trace.layer, st.layerCount), st),
     })) {
-      const gaps = place.gaps.map(gap => {
-        // Every rule that names the net counts: one that states no speed is not overruled by one that does.
-        const judged = highSpeedRules.filter(r => r?.net === gap.net || (Array.isArray(r?.nets) && r.nets.includes(gap.net))).map(rule => {
-          const stated = statedSpeed(rule);
-          const edgeShare = stated.speed ? roundTripPs(gap.longestMm, dielectricConstant) / stated.speed.fastestEdgePs : null;
-          return { ...stated, edgeShare, severity: severityOf(stated, edgeShare) };
-        });
-        return { ...gap, ...judged.sort((x, y) => (x.severity < y.severity ? -1 : x.severity > y.severity ? 1 : 0))[0] };
-      });
+      const gaps = place.gaps.map(gap => ({ ...gap, ...gradeBreak(rulesOf(gap.net), gap.longestMm, dielectricConstant, 'P0') }));
       const worst = gaps.reduce((x, y) => (y.severity < x.severity || (y.severity === x.severity && y.longestMm > x.longestMm) ? y : x));
       const refLayer = place.layers.join(' and ');
-      const roundTrip = Math.ceil(roundTripPs(worst.longestMm, dielectricConstant));
-      const share = worst.speed ? `${(worst.edgeShare * 100).toFixed(1)}%` : null;
+      const grade = describeGrade(worst, worst.net, 'Along the longest gap');
       const { minX, minY, maxX, maxY } = place.box;
       addFinding(
         'SI-001',
@@ -452,23 +451,20 @@ export function checkBoard({
         'High-speed trace crosses reference plane split or void',
         `Between (${mm(minX)}, ${mm(minY)}) and (${mm(maxX)}, ${mm(maxY)}) mm there is no GND reference copper on ${place.layers.join(' or ')} under ` +
           `${gaps.map(g => `"${g.net}" (longest gap ${mm(g.longestMm)} mm, ${mm(g.totalMm)} mm in all)`).join(' and ')}. ` +
-          (worst.speed
-            ? `Along the longest gap and back a signal takes at most ${roundTrip} ps, ${share} of the fastest edge of ${worst.speed.label} ` +
-              `(${worst.speed.fastestEdgePs} ps, USB 2.0 specification ${worst.speed.table}). Speed from ${worst.source}.` +
-              (worst.severity === 'P2'
-                ? ' That is a small part of the edge, but not a clean result: layout guides such as the Espressif ESP32-C3 hardware design guidelines ' +
-                  'ask for a continuous reference plane under USB, and what the gap does to radiated emission has not been verified.'
-                : '')
-            : `Judged as high speed for "${worst.net}": ${worst.reason}.`),
+          grade.text +
+          (worst.severity === 'P2'
+            ? ' That is a small part of the edge, but not a clean result: layout guides such as the Espressif ESP32-C3 hardware design guidelines ' +
+              'ask for a continuous reference plane under USB, and what the gap does to radiated emission has not been verified.'
+            : ''),
         `Bridge the split or reroute so that ${gaps.map(g => `"${g.net}"`).join(' and ')} stay continuously over solid GND copper on ${refLayer}.` +
-          (worst.speed ? '' : ` If the signal is slower, give constraints.nets[].speed with the document and page that say so.`),
+          (worst.speed ? '' : SPEED_HINT),
         {
           net: gaps.map(g => g.net).join(', '),
           refLayer,
           locationMm: { xMm: Number(worst.middle.x.toFixed(3)), yMm: Number(worst.middle.y.toFixed(3)) },
           boxMm: { minX: mm(minX), minY: mm(minY), maxX: mm(maxX), maxY: mm(maxY) },
           gaps: gaps.map(g => ({ net: g.net, longestMm: mm(g.longestMm), totalMm: mm(g.totalMm) })),
-          ...(worst.speed ? { speed: worst.speed.label, speedSource: worst.source, roundTripPs: roundTrip, edgeSharePct: Number((worst.edgeShare * 100).toFixed(1)) } : {}),
+          ...grade.fields,
         },
       );
     }
@@ -480,6 +476,13 @@ export function checkBoard({
     'constraints.maxStitchViaDistanceMm',
   );
   const thresholdLocked = constraints.stitchViaThresholdLocked === true;
+  const stitchLimit =
+    `limit ${stitchLimitMm} mm, ` +
+    (thresholdLocked
+      ? 'locked in the constraints'
+      : constraints.maxStitchViaDistanceMm != null
+        ? 'provisional: given in the constraints without being locked'
+        : `provisional: no source gives this number. ${PUBLISHED_STITCH_VIA}`);
   if (!vias) {
     addSkipped('SI-002', 'pcbGeometry.vias not provided; layer-transition stitching GND via check skipped');
   } else if (!viasHaveNets) {
@@ -512,12 +515,22 @@ export function checkBoard({
           if (d < minDist) minDist = d;
         }
         if (minDist > stitchLimitMm) {
+          // The return current goes to the ground via on one plane and comes back on the other. A limit the user locked
+          // is theirs to set; one nobody locked does not make a finding P1 where the speed says the detour is short.
+          const judged = gradeBreak(rulesOf(sv.net), minDist, dielectricConstant, 'P1');
+          const grade = describeGrade(judged, sv.net, 'Over the detour to that via');
+          const severity = thresholdLocked ? 'P0' : judged.severity;
           addFinding(
             'SI-002',
-            thresholdLocked ? 'P0' : 'P1',
+            severity,
             'High-speed layer transition lacks nearby GND stitching via',
-            `Signal via on "${sv.net}" at (${sv.xMm}, ${sv.yMm}) mm is ${minDist.toFixed(2)} mm from the nearest GND via (limit ${stitchLimitMm} mm${thresholdLocked ? '' : ', provisional'}).`,
-            `Add a GND stitching via within ${stitchLimitMm} mm, so that the return current can change layers with the signal.`,
+            `Signal via on "${sv.net}" at (${sv.xMm}, ${sv.yMm}) mm is ${minDist.toFixed(2)} mm from the nearest GND via (${stitchLimit}). ${grade.text}` +
+              (severity === 'P2'
+                ? ' That is a small part of the edge, but not a clean result: the Espressif ESP32-C3 hardware design guidelines ask for a pair of ' +
+                  'ground return vias at every layer change of a USB pair, and what the detour does to radiated emission has not been verified.'
+                : ''),
+            `Add a GND stitching via within ${stitchLimitMm} mm, so that the return current can change layers with the signal.` +
+              (judged.speed || thresholdLocked ? '' : SPEED_HINT),
             {
               net: sv.net,
               locationMm: { xMm: sv.xMm, yMm: sv.yMm },
@@ -525,6 +538,7 @@ export function checkBoard({
               thresholdMm: stitchLimitMm,
               thresholdStatus: thresholdLocked ? 'locked' : 'provisional',
               thresholdEvidenceSource: thresholdLocked ? 'user' : 'unverified',
+              ...grade.fields,
             },
           );
         }

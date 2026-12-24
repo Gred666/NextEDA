@@ -1,47 +1,13 @@
-// Where a trace runs over no reference copper, how far that goes on, and how much of the signal's edge it takes.
+// Where a trace runs over no reference copper, and how far that goes on.
 
-/** The fastest edge a transmitter may have at each USB 2.0 speed (USB 2.0 specification, section 7.3.2). */
-export const SIGNAL_SPEEDS = {
-  'usb-low-speed': { label: 'USB low speed, 1.5 Mbit/s', fastestEdgePs: 75_000, table: 'Table 7-10' },
-  'usb-full-speed': { label: 'USB full speed, 12 Mbit/s', fastestEdgePs: 4_000, table: 'Table 7-9' },
-  'usb-high-speed': { label: 'USB high speed, 480 Mbit/s', fastestEdgePs: 500, table: 'Table 7-8', alwaysP0: true },
-};
-/** From this share of the edge on, a gap under a low- or full-speed trace is P1 instead of P2 (decided 2026-12-25). */
-export const EDGE_SHARE_LIMIT = 0.1;
 /** A gap shorter than this is a trace grazing the rim of a void: 0.7 ps there and back on FR-4, 0.14% of a high-speed edge. */
 const SHORTEST_GAP_MM = 0.05;
 /** Gaps no farther apart than this are one place on the board, whichever trace they are under. */
 const SAME_PLACE_MM = 2;
 /** Ends of traces this close are joined. */
 const JOINT_MM = 0.01;
-const LIGHT_MM_PER_PS = 0.299792458;
 
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-
-/**
- * The speed a net rule states, as far as it counts: `{ speed, source }`, or `{ reason }` when there is none that does.
- * A speed lowers the severity, so it has to say where it was read.
- */
-export function statedSpeed(rule) {
-  const stated = rule?.speed;
-  if (stated == null) return { reason: 'the constraints give no signal speed' };
-  const speed = Object.hasOwn(SIGNAL_SPEEDS, stated.name ?? '') ? SIGNAL_SPEEDS[stated.name] : null;
-  if (!speed) return { reason: `the constraints give the speed ${JSON.stringify(stated.name ?? null)}, which is none of ${Object.keys(SIGNAL_SPEEDS).join(', ')}` };
-  const document = typeof stated.source?.document === 'string' ? stated.source.document.trim() : '';
-  const page = stated.source?.page;
-  if (!document || !Number.isInteger(page) || page < 1) {
-    return { reason: `the constraints give ${speed.label} without the document and page it was read from` };
-  }
-  return { speed, source: `${document}, page ${page}` };
-}
-
-/** How long a signal takes over `lengthMm` and back, at most: as slow as if the board surrounded the trace. */
-export const roundTripPs = (lengthMm, dielectricConstant) => (2 * lengthMm * Math.sqrt(dielectricConstant)) / LIGHT_MM_PER_PS;
-
-export function severityOf(stated, edgeShare) {
-  if (!stated.speed || stated.speed.alwaysP0) return 'P0';
-  return edgeShare < EDGE_SHARE_LIMIT ? 'P2' : 'P1';
-}
 
 /** The parts of a trace over no copper, cut wherever another trace of the net joins it. */
 function bareParts(trace, outlines, joints, isCovered) {

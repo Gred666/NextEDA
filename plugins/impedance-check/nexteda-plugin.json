@@ -11,11 +11,12 @@
     "lib/gerber-copper.mjs",
     "lib/plane-gaps.mjs",
     "lib/report.mjs",
+    "lib/signal-speed.mjs",
     "lib/solver.mjs",
     "lib/stackups.json",
     "mcp/server.mjs"
   ],
-  "contentSha256": "34b21b34a74eb2be1e0da5a323acfb4c8bd964f58e2af5dfada2ea335f8fdb67",
+  "contentSha256": "b165d83253a1e3ae638a315f64a1f991ad969f00e95e3c0fe712e8f658601103",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",
