@@ -49,6 +49,7 @@ function setup(longContext: RoutingConfig["longContext"]) {
 }
 
 const long = { provider: "local", model: "long-1m", thresholdChars: 1_000 };
+const leadPrompt = BUILTIN_AGENT_PROFILES.find((p) => p.name === "lead")?.systemPrompt ?? "";
 
 describe("sticky long-context routing", () => {
   it("switches once while the history goes back and forth across the threshold", async () => {
@@ -98,7 +99,9 @@ describe("sticky long-context routing", () => {
   });
 
   it("keeps the lead agent on the long-context model after its history is folded", async () => {
-    const { router, models } = setup({ ...long, thresholdChars: 3_000 });
+    // The first turns fit under the threshold on top of the lead's own prompt, and so does a folded history:
+    // without the latch the turn after a fold would go back to the short model.
+    const { router, models } = setup({ ...long, thresholdChars: leadPrompt.length + 2_000 });
     const lead = new LeadEngineerAgent({
       projectRoot: "",
       target: { provider: "local", model: "short-32k", effort: "medium" },
@@ -109,7 +112,7 @@ describe("sticky long-context routing", () => {
       toolOutput: false,
       compaction: { highWaterTokens: 1_500, lowWaterTokens: 400 },
     });
-    for (let i = 0; i < 4; i++) await lead.runTurn(`turn ${i} ${"y".repeat(1_400)}`);
+    for (let i = 0; i < 6; i++) await lead.runTurn(`turn ${i} ${"y".repeat(700)}`);
     const shortTurns = models.filter((m) => m === "short-32k").length;
     expect(shortTurns).toBeGreaterThan(0);
     // After the first long turn every later one stays long, folds included.
@@ -123,9 +126,8 @@ describe("sticky long-context routing", () => {
     // The note keeps at most 4000 characters of a request, so with the lead's system prompt the next
     // phase starts under this threshold. Counted from the prompt itself, so a longer prompt neither
     // breaks the test nor needs a cap of its own.
-    const prompt = BUILTIN_AGENT_PROFILES.find((p) => p.name === "lead")?.systemPrompt ?? "";
-    expect(prompt.length).toBeGreaterThan(0);
-    const threshold = 4_000 + prompt.length + 1_000;
+    expect(leadPrompt.length).toBeGreaterThan(0);
+    const threshold = 4_000 + leadPrompt.length + 1_000;
     const { router, models } = setup({ ...long, thresholdChars: threshold });
     const lead = new LeadEngineerAgent({
       projectRoot: "",
