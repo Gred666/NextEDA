@@ -53,6 +53,11 @@
   content-visibility: hidden;
 }
 
+/* 变淡层比图纸大几倍，要能画到图纸框外面，不然画布上是一块带直边的色块（画布自己会裁） */
+.layer > svg {
+  overflow: visible;
+}
+
 .layer > svg,
 .flat {
   display: block;
@@ -136,9 +141,10 @@
 
 .veil {
   /* 暗色下线条本来就暗，盖得浅一些，没改的器件还认得出 */
+  /* 用画布自己的底色 */
   fill: light-dark(
-    color-mix(in srgb, var(--color-surface) 78%, transparent),
-    color-mix(in srgb, var(--color-surface) 52%, transparent)
+    color-mix(in srgb, var(--color-surface-container) 78%, transparent),
+    color-mix(in srgb, var(--color-surface-container) 52%, transparent)
   );
   opacity: 0;
   pointer-events: none;

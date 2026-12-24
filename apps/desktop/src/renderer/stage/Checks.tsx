@@ -8,13 +8,26 @@ import { checkRows } from "./rows";
 import styles from "./Stage.module.css";
 
 /** 检查页右边的清单：记下的结论（点一条，图上标出对应器件）和各项检查跑过没有 */
-export function Checks({ evidence, runs }: { evidence: BoardEvidence[]; runs: CheckRun[] }) {
+export function Checks({
+  evidence,
+  runs,
+  onRunAll,
+}: {
+  evidence: BoardEvidence[];
+  runs: CheckRun[];
+  /** 现在不能发话时没有 */
+  onRunAll: (() => void) | undefined;
+}) {
   const known = useSheetFocus((s) => s.refs);
   const drawn = useSheetFocus((s) => s.drawn);
   const focus = useSheetFocus((s) => s.focus);
   const show = useSheetFocus((s) => s.show);
   // 几条结论可能说的是同一个器件：只有点过的那条算按下
   const [chosen, setChosen] = useState<number | null>(null);
+  const rows = checkRows(runs);
+  // 有问题的排前面
+  const ran = rows.filter((r) => r.ran).sort((a, b) => Number(b.mark === "fail") - Number(a.mark === "fail"));
+  const rest = rows.filter((r) => !r.ran).map((r) => r.name);
   return (
     <div className={styles.finds}>
       {evidence.length > 0 && (
@@ -76,9 +89,17 @@ export function Checks({ evidence, runs }: { evidence: BoardEvidence[]; runs: Ch
         </section>
       )}
       <section aria-labelledby="runs-title">
-        <h2 id="runs-title">这次打开项目后跑过的检查</h2>
+        <h2 id="runs-title">检查</h2>
+        {ran.length === 0 && (
+          <div className={styles.none}>
+            <p>打开项目后还没跑过检查。</p>
+            <button type="button" className={styles.ask} disabled={!onRunAll} onClick={onRunAll}>
+              全部检查一遍
+            </button>
+          </div>
+        )}
         <ul>
-          {checkRows(runs).map((row) => (
+          {ran.map((row) => (
             <li key={row.id} className={styles.find}>
               <Mark kind={row.mark} />
               <span>
@@ -89,6 +110,7 @@ export function Checks({ evidence, runs }: { evidence: BoardEvidence[]; runs: Ch
             </li>
           ))}
         </ul>
+        {rest.length > 0 && <p className={styles.rest}>没跑：{rest.join("、")}</p>}
       </section>
     </div>
   );

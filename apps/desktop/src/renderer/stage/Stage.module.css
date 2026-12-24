@@ -507,3 +507,21 @@ button.find:focus-visible {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+.none {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding: 4px 12px 12px;
+}
+
+.none p {
+  margin: 0;
+}
+
+.rest {
+  margin: 8px 12px;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+  color: var(--color-on-surface-muted);
+}

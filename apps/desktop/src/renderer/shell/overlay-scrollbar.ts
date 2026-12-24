@@ -39,7 +39,13 @@ function createBar(axis: Axis) {
   };
   const place = () => {
     frame = 0;
-    if (!target?.isConnected) return hide();
+    // 切了页、滚动区被收起来了：滑块跟着走
+    if (
+      !target?.isConnected ||
+      !target.checkVisibility({ visibilityProperty: true }) ||
+      target.clientWidth < 2
+    )
+      return hide();
     const view = axis === "y" ? target.clientHeight : target.clientWidth;
     const content = axis === "y" ? target.scrollHeight : target.scrollWidth;
     const g = thumbGeometry(view, content, axis === "y" ? target.scrollTop : target.scrollLeft);
@@ -54,7 +60,15 @@ function createBar(axis: Axis) {
     s.height = `${axis === "y" ? g.size : HIT}px`;
     thumb.setAttribute("data-on", "");
   };
+  // 滚动区换了尺寸（收起、换页）就重新量
+  const resized = new ResizeObserver(() => {
+    if (thumb.hasAttribute("data-on")) place();
+  });
   const show = (el: Element) => {
+    if (el !== target) {
+      resized.disconnect();
+      resized.observe(el);
+    }
     target = el;
     // 弹层和对话框在浏览器的最上层，挂在 body 上会被它们盖住
     const host = el.closest("dialog, [popover]") ?? document.body;
@@ -86,12 +100,18 @@ function createBar(axis: Axis) {
     later();
   });
 
-  return { thumb, show, axis };
+  return { thumb, show, hide, axis };
 }
 
 export function installScrollbars(): void {
   const bars = [createBar("y"), createBar("x")];
   const last = new WeakMap<Element, { top: number; left: number }>();
+  // 点别处、按键多半会换掉眼前的东西：先收起，接着滚自然又出来
+  const dismiss = (e: Event) => {
+    for (const bar of bars) if (e.target !== bar.thumb) bar.hide();
+  };
+  document.addEventListener("pointerdown", dismiss, { capture: true, passive: true });
+  document.addEventListener("keydown", dismiss, { capture: true, passive: true });
   document.addEventListener(
     "scroll",
     (e) => {

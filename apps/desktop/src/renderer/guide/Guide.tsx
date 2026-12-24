@@ -29,7 +29,7 @@ export function Guide({ steps, onAction }: { steps: GuideStep[]; onAction: (id: 
                   <button
                     key={a.id}
                     type="button"
-                    className={n > 0 ? styles.link : a.primary ? styles.solid : styles.outlined}
+                    className={n > 0 ? styles.link : styles.outlined}
                     onClick={() => onAction(a.id)}
                   >
                     {a.label}

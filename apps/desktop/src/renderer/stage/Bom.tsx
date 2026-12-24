@@ -15,6 +15,7 @@ export function Bom({
   experience,
   offline,
   onLookup,
+  onRead,
 }: {
   figure: Figure | null;
   facts: ChatState["facts"];
@@ -22,6 +23,8 @@ export function Bom({
   /** 助手进程没就绪：这时查不了 */
   offline: boolean;
   onLookup: (query: PartQuery) => void;
+  /** 让团队读原理图；现在不能发话时没有 */
+  onRead: (() => void) | undefined;
 }) {
   const parts = facts?.parts ?? {};
   // 点开看选型和经验的那一行
@@ -43,12 +46,13 @@ export function Bom({
     return (
       <div className={styles.blank}>
         <h2>还没有物料表</h2>
-        <p>让助手读一次原理图，这里列出位号、型号和嘉立创料号。</p>
+        <button type="button" className={styles.ask} disabled={!onRead} onClick={onRead}>
+          读一次原理图
+        </button>
       </div>
     );
   const read = Object.keys(parts).length > 0;
   const notes = [
-    !read && "料号还没读到：让助手读一次原理图就有了。",
     rows.some((r) => r.changed) && "读过料号之后改过的器件，要让助手重新读一次原理图。",
     figure?.state === "pending" && "按还没写进工程的那张图列出。",
     drawn.length === 0 && "现在没有图可对照，下面是上次读原理图时的器件。",
@@ -61,6 +65,11 @@ export function Bom({
   };
   return (
     <div className={styles.bom}>
+      {!read && (
+        <button type="button" className={styles.ask} disabled={!onRead} onClick={onRead}>
+          读一次原理图
+        </button>
+      )}
       {notes.map((n) => (
         <p key={n} className={styles.note}>
           {n}
@@ -74,7 +83,7 @@ export function Bom({
           <tr>
             <th scope="col">位号</th>
             <th scope="col">器件</th>
-            <th scope="col">嘉立创料号</th>
+            {read && <th scope="col">嘉立创料号</th>}
             <th scope="col">数量</th>
             <th scope="col">
               <span className={styles.srOnly}>选型和经验</span>
@@ -109,13 +118,15 @@ export function Bom({
                     {main ?? <span className={styles.meta}>图上没写</span>}
                     {row.model && row.model !== main && <span className={styles.meta}>{row.model}</span>}
                   </td>
-                  <td>
-                    {row.supplierPart ?? (
-                      <span className={styles.meta}>
-                        {row.changed ? "改过，待重读" : row.read ? "没有料号" : read ? "没读到" : "还没读到"}
-                      </span>
-                    )}
-                  </td>
+                  {read && (
+                    <td>
+                      {row.supplierPart ?? (
+                        <span className={styles.meta}>
+                          {row.changed ? "改过，待重读" : row.read ? "没有料号" : "没读到"}
+                        </span>
+                      )}
+                    </td>
+                  )}
                   <td>{row.refs.length}</td>
                   <td>
                     <button
@@ -132,7 +143,7 @@ export function Bom({
                 </tr>
                 {open_ && (
                   <tr className={styles.detail}>
-                    <td colSpan={5}>
+                    <td colSpan={read ? 5 : 4}>
                       <PartHistory
                         known={key !== undefined}
                         selection={row.supplierPart ? facts?.selections[row.supplierPart] : undefined}

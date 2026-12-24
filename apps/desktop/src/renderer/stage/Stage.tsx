@@ -17,6 +17,8 @@ export function Stage({
   tab,
   onPick,
   onAsk,
+  onRun,
+  canRun,
   figure,
   board,
   facts,
@@ -29,6 +31,10 @@ export function Stage({
   onPick: (tab: StageTab) => void;
   /** 空页上的那个动作：把一句话放进输入框，发不发由人定 */
   onAsk: (text: string) => void;
+  /** 页面上的动作按钮：点了就把这句话发给团队 */
+  onRun: (text: string) => void;
+  /** 现在能不能发（助手没就绪、正在干活时不能） */
+  canRun: boolean;
   figure: Figure | null;
   board: ChatBoard | null;
   facts: ChatState["facts"];
@@ -100,9 +106,16 @@ export function Stage({
                 experience={experience}
                 offline={offline}
                 onLookup={onLookup}
+                onRead={canRun ? () => onRun("读一次原理图。") : undefined}
               />
             )}
-            {tab === "chk" && <Checks evidence={evidence} runs={runs} />}
+            {tab === "chk" && (
+              <Checks
+                evidence={evidence}
+                runs={runs}
+                onRunAll={canRun ? () => onRun("把能做的检查都跑一遍。") : undefined}
+              />
+            )}
           </div>
         )}
       </div>
@@ -119,13 +132,6 @@ function Blank({ title, children }: { title: string; children?: ReactNode }) {
     </div>
   );
 }
-
-const FIGURE_NOTE: Record<Figure["state"], string> = {
-  pending: "这处改动在等你决定，还没写进工程。",
-  approved: "你同意了这处改动。",
-  declined: "你拒绝了这处改动，工程没有改。",
-  expired: "这张决策卡已失效，改动没有写进工程。",
-};
 
 function Schematic({
   figure,
@@ -150,10 +156,11 @@ function Schematic({
   const key = `${figure.id}-${figure.state}`;
   const wanted = chosen?.key === key ? chosen.side : settled ? "before" : "after";
   const side = figure[wanted] ? wanted : wanted === "after" ? "before" : "after";
-  const name = side === "before" ? "改前" : "改后";
+  // 决定完，图回到平常的样子：改前改后只在等你拿主意时给
+  const comparing = figure.state === "pending" && Boolean(figure.before && figure.after);
   return (
     <figure className={styles.figure}>
-      {figure.before && figure.after && (
+      {comparing && (
         <div className={styles.toggle} inert={!active}>
           {(["before", "after"] as const).map((s) => (
             <button
@@ -178,16 +185,13 @@ function Schematic({
             evidence={evidence}
             active={active}
             listed={listed}
-            toggled={Boolean(figure.before && figure.after)}
+            toggled={comparing}
           />
         </div>
       ) : (
         <Blank title="这张图显示不了" />
       )}
-      <figcaption>
-        {name}：
-        {figure.interrupted ? "助手退出前在问的改动，写没写进去以工程里的为准。" : FIGURE_NOTE[figure.state]}
-      </figcaption>
+      {figure.interrupted && <figcaption>助手退出前在问的改动，写没写进去以工程里的为准。</figcaption>}
     </figure>
   );
 }

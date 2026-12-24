@@ -50,6 +50,8 @@ const stage = (board: ChatBoard | null, tab: "sch" | "chk" = "chk") =>
       tab,
       onPick: () => {},
       onAsk: () => {},
+      onRun: () => {},
+      canRun: true,
       figure: null,
       board,
       facts: null,
@@ -61,15 +63,14 @@ const stage = (board: ChatBoard | null, tab: "sch" | "chk" = "chk") =>
   );
 
 describe("项目菜单", () => {
-  it("还没有数据时按宿主状态各说各的", () => {
+  it("读不到工程时说一句；读得到就没什么要说的", () => {
     expect(menu(null, { state: "failed", message: "x" })).toContain("没能读取这个项目");
     expect(menu(null, { state: "none" })).toContain("没有找到读取工程的程序");
-    expect(menu(null)).toContain("正在读取工程状态");
-    expect(menu(null, { state: "starting" })).toContain("正在读取工程状态");
     expect(menu(null, { state: "stopped" })).toContain("助手已退出");
+    expect(menu({ snapshot })).not.toContain('role="alert"');
   });
 
-  it("有数据：项目名、信任状态、动作、工程状态、文档缺失", () => {
+  it("只放用户会点的动作，不写内部状态", () => {
     const html = menu({ snapshot });
     for (const text of [
       "sensor",
@@ -81,16 +82,13 @@ describe("项目菜单", () => {
       "关闭这个项目",
     ])
       expect(html).toContain(text);
-    expect(html).toContain("7 个");
-    expect(html).toContain("缺 project.md");
-    expect(html).toContain("第 3 轮");
+    for (const text of ["授权轮次", "谁在改", "更新于"]) expect(html).not.toContain(text);
   });
 
-  it("取不到新状态：保留上一份并说明", () => {
+  it("取不到新状态：说明显示的是旧的", () => {
     const html = menu({ snapshot, error: "host busy" });
     expect(html).toContain("读不到最新状态");
     expect(html).toContain("host busy");
-    expect(html).toContain("7 个");
   });
 });
 
@@ -105,8 +103,9 @@ describe("检查页", () => {
 
   it("没跑过就写没跑，不放示例", () => {
     const html = stage({ snapshot: { ...snapshot, evidence: [] } });
-    expect(html).toContain("这次打开项目后跑过的检查");
-    expect(html.match(/>没跑</g)).toHaveLength(6);
+    expect(html).toContain("打开项目后还没跑过检查。");
+    expect(html).toContain("全部检查一遍");
+    expect(html).toContain("没跑：原理图电气规则、");
     expect(stage({ snapshot: { ...snapshot, evidence: [] } }, "sch")).toContain(
       "<small>检查</small><span>没跑",
     );

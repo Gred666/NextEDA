@@ -37,6 +37,8 @@
   display: flex;
   flex-direction: column;
   gap: 24px;
+  /* 滚上去的字在标题栏下沿淡掉，不露半截 */
+  mask-image: linear-gradient(transparent, #000 24px);
 }
 
 /* 消息贴着输入框往上长：短对话时，问题和要你定的卡片挨在一起 */

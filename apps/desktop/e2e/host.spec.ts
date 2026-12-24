@@ -326,11 +326,8 @@ test("项目菜单和检查页：宿主连上后显示真实状态、证据和�
     page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ }).click(),
   );
   const menu = await openProjectMenu(page);
-  const status = menu.getByRole("region", { name: "工程状态" });
-  await expect(status).toContainText("只读");
-  await expect(status).toContainText("文件");
-  await expect(status).toContainText("project.md");
-  await expect(plugins(page)).toContainText("嘉立创");
+  await expect(menu).toContainText("只读");
+  await expect(menu.getByRole("button", { name: /^授权「.*嘉立创.*」$/ })).toBeVisible();
   await expect(stage(page)).toHaveCount(0); // 还没有图、没有结论
   await shot(page, "menu-readonly");
   await page.keyboard.press("Escape");
@@ -879,16 +876,16 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
   const { app, page, sheet } = await figurePending({ before: after, after });
   await pane(page).getByRole("button", { name: "不同意" }).click();
   await page.getByRole("tab", { name: "检查" }).click();
-  await expect(checks(page).getByText("没跑", { exact: true })).toHaveCount(6);
+  await expect(checks(page)).toContainText("打开项目后还没跑过检查。");
   // 还没读过原理图：物料表照图列出位号，料号照实说没读到
   await page.getByRole("tab", { name: "物料" }).click();
   const bom = stage(page).getByRole("tabpanel", { name: "物料" });
-  await expect(bom).toContainText("料号还没读到");
-  await expect(bom.getByRole("row", { name: /U3/ })).toContainText("还没读到");
+  await expect(bom.getByRole("button", { name: "读一次原理图" })).toBeVisible();
+  await expect(bom.getByRole("columnheader", { name: "嘉立创料号" })).toHaveCount(0);
 
   await tool(page, `工具 nexteda_eda_jlceda__jlceda_read_board {"workcopyManifest":"x"}`);
   await tool(page, `工具 nexteda_eda_jlceda__jlceda_check_design {"workcopyManifest":"x"}`);
-  await expect(bom).not.toContainText("料号还没读到");
+  await expect(bom.getByRole("button", { name: "读一次原理图" })).toHaveCount(0);
   // 值和料号一样的两个电阻并成一行，数量 2
   const pair = bom.getByRole("row", { name: /R7、R8/ });
   await expect(pair).toContainText("C23162");
@@ -919,7 +916,7 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
   await expect(checks(page).getByRole("listitem").filter({ hasText: "PCB 设计规则" })).toContainText(
     "2 处问题",
   );
-  await expect(checks(page).getByText("没跑", { exact: true })).toHaveCount(4);
+  await expect(checks(page)).toContainText("没跑：原理图评审、生产文件核对、走线阻抗、电路仿真");
   // 点结论：图上标出 U3，仍在检查页
   const finding = checks(page).getByRole("button", { name: /U3 的供电去耦/ });
   await finding.click();

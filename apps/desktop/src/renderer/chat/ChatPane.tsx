@@ -112,7 +112,8 @@ export function ChatPane({
               <Explained what="没有授权成功。" raw={state.authorizeError} />
             </div>
           )}
-          {guide}
+          {/* 有决定在等时，别的提醒先收起来 */}
+          {!asking && guide}
           {busy && (
             <p className={styles.line} role="status">
               <Signal />

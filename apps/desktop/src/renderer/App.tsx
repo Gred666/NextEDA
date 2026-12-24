@@ -4,6 +4,7 @@ import type { ProviderId, SaveResult, SettingsUpdate, SettingsView } from "../sh
 import styles from "./App.module.css";
 import { type HostView, hostLabel, hostView } from "./board/labels";
 import { ChatPane } from "./chat/ChatPane";
+import { canSend } from "./chat/chat-state";
 import { useAgentChat } from "./chat/useAgentChat";
 import { ModelControls } from "./composer/ModelControls";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -344,6 +345,8 @@ export function App() {
               <Stage
                 tab={tab}
                 onPick={setTab}
+                onRun={(text) => void chat.send(text)}
+                canRun={canSend(chat.state)}
                 onAsk={(text) => setDraft({ text })}
                 figure={chat.state.figure}
                 board={chat.state.board}

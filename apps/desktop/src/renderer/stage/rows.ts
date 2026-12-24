@@ -19,6 +19,7 @@ export interface CheckRow {
   mark: EvidenceMark;
   result: string;
   by: string;
+  ran: boolean;
 }
 
 function resultOf(run: CheckRun | undefined): { mark: EvidenceMark; result: string } {
@@ -43,6 +44,7 @@ export const checkRows = (runs: readonly CheckRun[]): CheckRow[] =>
     id,
     ...CHECKS[id],
     ...resultOf(runs.find((r) => r.id === id)),
+    ran: runs.some((r) => r.id === id),
   }));
 
 /** 有问题或结果旧了时，页签上跟一个记号 */
