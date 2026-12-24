@@ -322,9 +322,8 @@ test('host --permission grants block project/plugin writes, outside reads, child
 
 test('decouplingLimits reach the rule, and one without a source is refused before anything is written', options, async () => {
   const box = createSandbox();
-  const [bad, good] = ['bad', 'good'].map(name => path.join(box.runs, name));
-  fs.mkdirSync(bad);
-  fs.mkdirSync(good);
+  const [bad, good, unsourced] = ['bad', 'good', 'unsourced'].map(name => path.join(box.runs, name));
+  for (const dir of [bad, good, unsourced]) fs.mkdirSync(dir);
   const server = startServer(box);
   try {
     const args = limits => ({
@@ -348,6 +347,12 @@ test('decouplingLimits reach the rule, and one without a source is refused befor
     const { decoupling, topFindings } = out.structuredContent;
     assert.deepEqual([decoupling.pinsMeasured, decoupling.pinsOver, decoupling.omitted, decoupling.pins[0].distanceMm], [1, 1, 0, 4]);
     assert.ok(topFindings.some(f => f.ruleId === 'MFG-029' && f.severity === 'P1' && f.observation.includes('layout guide p. 7')));
+    // With no sourced limit the same pin, 9 mm away, is only warned about.
+    const far = args(undefined);
+    far.boardSnapshot.placements.C1.pads[0].xMm = 19;
+    const warned = await server.call('mfg_cross_check', far, unsourced);
+    const [warning] = JSON.parse(fs.readFileSync(path.join(unsourced, 'diff.json'), 'utf8')).findings.filter(f => f.ruleId === 'MFG-029');
+    assert.deepEqual([warning.severity, warning.evidenceSource], ['P2', 'unverified']);
   } finally {
     await server.close();
     box.cleanup();
