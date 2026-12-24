@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "nexteda.supply-jlcpcb",
+  "name": "库存和价格（JLCPCB 官方接口）",
+  "version": "0.1.0",
+  "kind": "process",
+  "license": "Apache-2.0",
+  "entry": "nexteda-supply-jlcpcb",
+  "files": [
+    "README.md"
+  ],
+  "contentSha256": "5a65bd7c144cda5a1b984fa4adf03f8545721d8b415c073195edb65b03d86072",
+  "permissions": {
+    "filesystem": "project-readonly",
+    "output": "run-dir",
+    "network": "allowlist:open.jlcpcb.com",
+    "credentials": [
+      "jlcpcb-openapi"
+    ],
+    "externalBinary": []
+  },
+  "signature": {
+    "publisher": "official",
+    "status": "unsigned-local"
+  }
+}

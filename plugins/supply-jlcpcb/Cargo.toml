@@ -1,0 +1,27 @@
+[package]
+name = "nexteda-supply-jlcpcb"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+
+[[bin]]
+name = "nexteda-supply-jlcpcb"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+csv = "1.4"
+getrandom.workspace = true
+hmac = "0.13"
+nexteda-plugin-sdk = { path = "../../crates/plugin-sdk" }
+rmcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2_011 = { package = "sha2", version = "0.11" }
+tokio.workspace = true
+ureq = { version = "3.3", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+tempfile.workspace = true
