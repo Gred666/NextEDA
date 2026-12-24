@@ -201,6 +201,11 @@ jobs:
         run: cargo build --locked -p nexteda-host -p nexteda-sim-ngspice
       - name: Plugin conformance command and the example plugin
         run: cargo test --locked -p nexteda-host --test plugin_test -- --nocapture
+      # What an installed plugin can and cannot reach; only Node 25+ can prove the network part.
+      - name: Installed plugin permission tests
+        env:
+          NEXTEDA_REQUIRE_NETWORK_BLOCK: ${{ matrix.node == 26 && '1' || '' }}
+        run: cargo test --locked -p nexteda-host --test mcp_stdio cannot_get_out -- --nocapture
       - name: Runner tests
         run: node --test "testcases/lib/*.test.mjs" "testcases/*/*.test.mjs"
       - name: Offline cases (parts that need a real model are not run)
