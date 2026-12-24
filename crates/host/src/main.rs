@@ -31,8 +31,9 @@ fn main() -> Result<()> {
         }
         ["mcp", rest @ ..] => run_mcp(rest),
         ["credentials", action, id] => run_credentials(action, id),
+        ["plugin-check", source] => check_plugin(source),
         _ => bail!(
-            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | credentials set|sample|status|remove jlcpcb-openapi"
+            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | plugin-check <folder|zip|https url> | credentials set|sample|status|remove jlcpcb-openapi"
         ),
     }
 }
@@ -83,6 +84,28 @@ fn read_secret(name: &str) -> Result<String> {
         line
     };
     Ok(line.trim().to_owned())
+}
+
+/// Fetch and check a plugin the way installing would, then throw the copy away. Installs nothing.
+fn check_plugin(source: &str) -> Result<()> {
+    let data_dir = nexteda_host::experience::default_data_dir()?;
+    let installer = nexteda_host::plugin_install::Installer {
+        data_dir: &data_dir,
+        builtins: &[],
+        cancelled: &|| false,
+        allow_local_git: false,
+    };
+    match installer.stage(source) {
+        Ok(staged) => {
+            let found = &staged.inspected;
+            println!(
+                "{}",
+                serde_json::json!({ "manifest": found.manifest, "digest": found.digest, "source": staged.source })
+            );
+            Ok(())
+        }
+        Err(problem) => bail!("{problem}"),
+    }
 }
 
 fn run_mcp(args: &[&str]) -> Result<()> {

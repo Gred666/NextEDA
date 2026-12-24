@@ -112,7 +112,7 @@ impl HostMcpServer {
             None => Default::default(),
         };
         for problem in &problems {
-            eprintln!("nexteda-host warning: {problem}");
+            eprintln!("nexteda-host warning: plugin not loaded: {problem}");
         }
         let user_ids = user.iter().map(|p| p.manifest.id.clone()).collect();
         plugins.extend(user);
