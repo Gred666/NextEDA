@@ -23,6 +23,8 @@ pub struct AlsoInput {
     pub reference: Option<String>,
     #[serde(default)]
     pub reading: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quotes: Vec<QuoteInput>,
 }
 
 pub fn needs_person(source: EvidenceSource) -> bool {
@@ -62,6 +64,8 @@ pub(crate) fn split(mut input: EvidenceInput) -> Result<Vec<EvidenceInput>> {
             reading: more.reading,
             also: Vec::new(),
             run: first.run.clone(),
+            quotes: more.quotes,
+            found: first.found.clone(),
         });
     }
     Ok(all)

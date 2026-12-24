@@ -3,6 +3,7 @@
 //! and 6-grade provenance evidence store.
 
 use crate::evidence_deps;
+use crate::evidence_quote::{self, EvidenceQuote, QuoteInput};
 use crate::evidence_run::{EvidenceRun, cited_run};
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::{EvidenceSource, canonical_sha256, hex_sha256};
@@ -272,6 +273,12 @@ pub struct EvidenceInput {
     /// A run link in `reference` counts as well.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
+    /// The words of a datasheet this rests on (`datasheet` only); see `evidence_quote`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quotes: Vec<QuoteInput>,
+    /// What the host found of the datasheets named here. It fills this in itself; a client cannot.
+    #[serde(skip)]
+    pub found: evidence_quote::Found,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -304,6 +311,9 @@ pub struct EvidenceRecord {
     /// The plugin call the host found behind this conclusion; absent before #452.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<EvidenceRun>,
+    /// The words the host found in the datasheet; absent before #452.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quotes: Vec<EvidenceQuote>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -326,8 +336,8 @@ pub struct EvidenceView {
     /// Judged by whole files only because a plugin has not answered for its objects yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub objects_pending: bool,
-    /// Says a tool found this, but the host saw no such plugin call (also every tool conclusion
-    /// recorded before #452).
+    /// Says a tool found this, but the host saw no such plugin call; or says a datasheet has it,
+    /// but the host was given nothing to look up there (also every such record before #452).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub source_unverified: bool,
 }
@@ -509,7 +519,11 @@ impl ReadonlyWorkspace {
         let current_fp = self.fingerprints()?;
         let bound_files = bind_evidence_files(&input.files, &current_fp)?;
         let run = cited_run(&self.runs_dir(), &input, &bound_files, &current_fp)?;
-        let depends_on = evidence_deps::normalize_depends_on(&input.depends_on)?;
+        let quotes = evidence_quote::backing(&input)?;
+        let depends_on = evidence_deps::normalize_depends_on(&evidence_quote::with_sheets(
+            &input.depends_on,
+            &quotes,
+        ))?;
         let bound_objects = with_object_oracle(
             &self.fingerprinter,
             &current_fp,
@@ -520,6 +534,7 @@ impl ReadonlyWorkspace {
                     &depends_on,
                     &current_fp,
                     &bound_files,
+                    &input.found.cached,
                     oracle,
                 )
             },
@@ -545,6 +560,7 @@ impl ReadonlyWorkspace {
             reading: input.reading,
             confirmed_via: None,
             run,
+            quotes,
         })
     }
 
@@ -1436,7 +1452,11 @@ impl ManagedWorkspace {
         let current_fp = &tree.fp;
         let bound_files = bind_evidence_files(&input.files, current_fp)?;
         let run = cited_run(&self.runs_dir(), &input, &bound_files, current_fp)?;
-        let depends_on = evidence_deps::normalize_depends_on(&input.depends_on)?;
+        let quotes = evidence_quote::backing(&input)?;
+        let depends_on = evidence_deps::normalize_depends_on(&evidence_quote::with_sheets(
+            &input.depends_on,
+            &quotes,
+        ))?;
         let bound_objects = with_object_oracle(
             &self.fingerprinter,
             current_fp,
@@ -1447,6 +1467,7 @@ impl ManagedWorkspace {
                     &depends_on,
                     current_fp,
                     &bound_files,
+                    &input.found.cached,
                     oracle,
                 )
             },
@@ -1472,6 +1493,7 @@ impl ManagedWorkspace {
             reading: input.reading,
             confirmed_via: None,
             run,
+            quotes,
         })
     }
 
@@ -1852,6 +1874,7 @@ impl WorkspaceSession {
                         &depends_on,
                         &tree.fp,
                         &bound_files,
+                        &input.found.cached,
                         oracle,
                     )
                 });
@@ -2753,7 +2776,11 @@ fn evaluate_evidence_staleness(
             files_changed_objects_unchanged: Vec::new(),
             from_earlier_design: false,
             objects_pending: false,
-            source_unverified: record.source == EvidenceSource::Tool && record.run.is_none(),
+            source_unverified: match record.source {
+                EvidenceSource::Tool => record.run.is_none(),
+                EvidenceSource::Datasheet => record.quotes.is_empty(),
+                _ => false,
+            },
             record,
         };
         if view.record.depends_on.is_empty() {
@@ -3240,6 +3267,8 @@ mod tests {
             instrument: None,
             reading: None,
             also: Vec::new(),
+            quotes: Vec::new(),
+            found: Default::default(),
             run: None,
         }
     }
@@ -3491,6 +3520,8 @@ mod tests {
             instrument: None,
             reading: None,
             also: Vec::new(),
+            quotes: Vec::new(),
+            found: Default::default(),
             run: None,
         }
     }

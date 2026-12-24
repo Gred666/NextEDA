@@ -393,6 +393,7 @@ impl ProcessPlugins {
     /// must be marked `readOnlyHint: true` in what the plugin reported.
     /// `arguments` gets this call's run directory (the plugin must declare `output: run-dir`), so
     /// the caller can put files there for the plugin to read before the call goes out.
+    /// It leaves no receipt: the host's own question, not a check anyone can cite.
     pub(crate) async fn call_read_only(
         &self,
         id: &str,
@@ -400,6 +401,61 @@ impl ProcessPlugins {
         arguments: impl FnOnce(&Path) -> Result<JsonObject>,
         pin_path: &Path,
         runs_root: &Path,
+    ) -> Result<CallToolResult> {
+        let cancelled = std::future::pending();
+        self.read_only(id, tool, arguments, pin_path, runs_root, None, cancelled)
+            .await
+    }
+
+    /// The same for a read that a record will name: it leaves a receipt. Returns the run's link with
+    /// the answer.
+    pub(crate) async fn call_read_only_witnessed(
+        &self,
+        id: &str,
+        tool: &str,
+        arguments: CallArguments,
+        pin_path: &Path,
+        runs_root: &Path,
+        cancelled: impl Future<Output = ()>,
+    ) -> Result<(String, CallToolResult)> {
+        let book = self.receipts.clone().context("no receipts are kept")?;
+        let witness = Witness {
+            book,
+            asked: arguments.asked,
+            links: arguments.links,
+        };
+        let handed = arguments.handed.unwrap_or_default();
+        let slug = plugin_tool_slug(id)?;
+        let mut uri = String::new();
+        let arguments = |run: &Path| {
+            let run_id = run.file_name().context("run directory has no name")?;
+            uri = run_index_uri(&slug, &run_id.to_string_lossy());
+            Ok(handed)
+        };
+        let answer = self
+            .read_only(
+                id,
+                tool,
+                arguments,
+                pin_path,
+                runs_root,
+                Some(witness),
+                cancelled,
+            )
+            .await?;
+        Ok((uri, answer))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn read_only(
+        &self,
+        id: &str,
+        tool: &str,
+        arguments: impl FnOnce(&Path) -> Result<JsonObject>,
+        pin_path: &Path,
+        runs_root: &Path,
+        witness: Option<Witness>,
+        cancelled: impl Future<Output = ()>,
     ) -> Result<CallToolResult> {
         let plugin = self
             .lock()
@@ -437,9 +493,8 @@ impl ProcessPlugins {
             None,
             pin_path,
             runs_root,
-            // The host's own question, not a check anyone can cite.
-            None,
-            std::future::pending(),
+            witness,
+            cancelled,
         )
         .await
     }
@@ -722,7 +777,7 @@ impl ProcessPlugins {
 }
 
 /// Hashing inputs and outputs takes disk time; the two async workers must stay free for it.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
     tokio::task::spawn_blocking(work)

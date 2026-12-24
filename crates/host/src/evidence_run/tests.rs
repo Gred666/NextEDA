@@ -112,6 +112,8 @@ impl Lab {
             instrument: None,
             reading: None,
             also: vec![],
+            quotes: vec![],
+            found: Default::default(),
         })
     }
 }
@@ -175,6 +177,8 @@ fn a_link_in_reference_counts_and_other_sources_take_no_run() -> Result<()> {
         instrument: None,
         reading: None,
         also: vec![],
+        quotes: vec![],
+        found: Default::default(),
     };
     let record = lab.ws.record_evidence(input.clone())?;
     assert_eq!(record.run.expect("run").uri, run);

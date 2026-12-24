@@ -1010,17 +1010,7 @@ fn extract_glyphs_in_bbox(sorted_glyphs: &[PositionedText], bbox: pdfplumber::BB
 }
 
 pub fn has_garbled_glyph(text: &str) -> bool {
-    text.chars().any(|c| {
-        matches!(
-            c,
-            '\u{FFFD}'
-                | '\u{FFFE}'
-                | '\u{FFFF}'
-                | '\u{E000}'..='\u{F8FF}'
-                | '\u{F0000}'..='\u{FFFFD}'
-                | '\u{100000}'..='\u{10FFFD}'
-        ) || (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
-    })
+    text.chars().any(nexteda_plugin_sdk::quote::is_unreadable)
 }
 
 pub fn classify_text_layer(p1_text: &str, p2_text: &str) -> TextLayerState {

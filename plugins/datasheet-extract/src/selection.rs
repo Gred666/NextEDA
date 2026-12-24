@@ -347,15 +347,9 @@ fn check_comparison(record: &Record) -> Gate {
     gate
 }
 
-/// Whitespace-free, upper case, every dash alike: PDF text layers differ in exactly these.
+/// Free of white space and of how a PDF spells a character, and upper case.
 fn squash(s: &str) -> String {
-    s.chars()
-        .filter(|c| !c.is_whitespace())
-        .map(|c| match c {
-            '–' | '—' | '−' => '-',
-            c => c.to_ascii_uppercase(),
-        })
-        .collect()
+    nexteda_plugin_sdk::quote::squash(s).to_ascii_uppercase()
 }
 
 fn same(a: &str, b: &str) -> bool {

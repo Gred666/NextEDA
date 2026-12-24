@@ -666,6 +666,33 @@
                   },
                   "type": "array"
                 },
+                "quotes": {
+                  "description": "As above, for this conclusion.",
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "datasheet": {
+                        "description": "SHA-256 of the PDF. Leave out when dependsOn names exactly one datasheet.",
+                        "type": "string"
+                      },
+                      "page": {
+                        "description": "Page of the PDF, counted from 1; often not the number printed on it.",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "page",
+                      "text"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 100,
+                  "type": "array"
+                },
                 "reading": {
                   "type": "string"
                 },
@@ -711,6 +738,33 @@
           "instrument": {
             "description": "Required for `measurement`: what measured it.",
             "type": "string"
+          },
+          "quotes": {
+            "description": "The words of the datasheet this rests on (source datasheet only), for every datasheet it rests on. Required for verdict pass: the host reads that page of the PDF itself and refuses words that are not on it. Copy a whole table row or sentence from datasheet_read_text.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "datasheet": {
+                  "description": "SHA-256 of the PDF. Leave out when dependsOn names exactly one datasheet.",
+                  "type": "string"
+                },
+                "page": {
+                  "description": "Page of the PDF, counted from 1; often not the number printed on it.",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "page",
+                "text"
+              ],
+              "type": "object"
+            },
+            "maxItems": 100,
+            "type": "array"
           },
           "reading": {
             "description": "Required for `measurement`: the value with its unit.",
