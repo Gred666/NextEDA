@@ -6,14 +6,54 @@ use crate::process::{NORMAL, TESTED};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
-/// One MCP server answered the full comparison in 11.84 s on 4.1.128; past five times that, the
+/// One MCP server answered the full comparison in 11.84 s on 4.1.128; past ten times that, the
 /// per-process CLI route is the better bet.
-const MCP_SCAN: Duration = Duration::from_secs(60);
-/// The 62 one-process-per-query calls took 62 s on 4.1.123 (65.17 s for 66 on 4.1.128).
-const CLI_SCAN: Duration = Duration::from_secs(180);
+const MCP_SCAN: Duration = Duration::from_secs(120);
+/// The 62 one-process-per-query calls took 62 s on 4.1.123 (65.17 s for 66 on 4.1.128), and past
+/// 180 s on a cold, busy machine. Both routes together stay inside the host's 10 minutes.
+const CLI_SCAN: Duration = Duration::from_secs(360);
+
+/// Answers already read for one build, by route and query. A comparison that ran out of time goes
+/// on from here when it is tried again.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Answers(HashMap<(ScanTransport, Vec<String>), Value>);
+
+impl Answers {
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Compare with `query`, asking only what is not answered yet.
+    fn scan(
+        &mut self,
+        route: ScanTransport,
+        client: String,
+        catalog_only: bool,
+        mut query: impl FnMut(&[&str]) -> Result<Value>,
+    ) -> Result<ApiDrift> {
+        let mut last = None;
+        let report = scan(client, catalog_only, |args| {
+            let key = (route, args.iter().map(|a| (*a).to_owned()).collect());
+            if let Some(answer) = self.0.get(&key) {
+                return Ok(answer.clone());
+            }
+            let answer = query(args)?;
+            self.0.insert(key.clone(), answer.clone());
+            last = Some(key);
+            Ok(answer)
+        });
+        // An answer the comparison could not read is the latest one; do not keep it.
+        if report.is_err()
+            && let Some(key) = last
+        {
+            self.0.remove(&key);
+        }
+        report
+    }
+}
 
 type Names = BTreeSet<String>;
 
@@ -50,7 +90,7 @@ struct Parameter {
 }
 
 /// How the static declarations were read.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanTransport {
     /// One `lceda-pro --mcp stdio` server answered every `doc.api` query.
@@ -188,14 +228,19 @@ fn scan(
 impl Adapter {
     /// Read the declarations over one MCP server; if anything about that goes wrong, read them
     /// all again one CLI process per query. One report never mixes answers from both routes.
-    pub(crate) fn api_drift(&mut self, header: String, catalog_only: bool) -> Result<ApiDrift> {
-        let report = match self.scan_over_mcp(&header, catalog_only) {
+    pub(crate) fn api_drift(
+        &mut self,
+        header: String,
+        catalog_only: bool,
+        answers: &mut Answers,
+    ) -> Result<ApiDrift> {
+        let report = match self.scan_over_mcp(&header, catalog_only, answers) {
             Ok(report) => report,
             Err(error) => {
                 // The chain names the query and the server's error code, never a local path.
                 let reason = format!("{error:#}");
                 self.record(json!({"event":"docMcpFallback", "error":reason}))?;
-                let mut report = self.scan_over_cli(header, catalog_only)?;
+                let mut report = self.scan_over_cli(header, catalog_only, answers)?;
                 report.mcp_fallback = Some(reason);
                 report
             }
@@ -208,14 +253,20 @@ impl Adapter {
         Ok(report)
     }
 
-    fn scan_over_mcp(&mut self, header: &str, catalog_only: bool) -> Result<ApiDrift> {
+    fn scan_over_mcp(
+        &mut self,
+        header: &str,
+        catalog_only: bool,
+        answers: &mut Answers,
+    ) -> Result<ApiDrift> {
         let argv = ["--mcp", "stdio"];
         self.record(json!({"event":"start", "argv":argv}))?;
         let start = Instant::now();
         let mut command = self.cli_command();
         command.args(argv);
         let report = DocServer::start(command, &self.build, NORMAL).and_then(|mut server| {
-            scan(header.to_owned(), catalog_only, |args| {
+            let client = header.to_owned();
+            answers.scan(ScanTransport::McpStdio, client, catalog_only, |args| {
                 let remaining = MCP_SCAN
                     .checked_sub(start.elapsed())
                     .context("MCP API scan deadline")?;
@@ -231,11 +282,16 @@ impl Adapter {
         })
     }
 
-    fn scan_over_cli(&mut self, header: String, catalog_only: bool) -> Result<ApiDrift> {
+    fn scan_over_cli(
+        &mut self,
+        header: String,
+        catalog_only: bool,
+        answers: &mut Answers,
+    ) -> Result<ApiDrift> {
         // Bound the group of doc calls as well as each call.
         let budget = if catalog_only { NORMAL } else { CLI_SCAN };
         let start = Instant::now();
-        scan(header, catalog_only, |args| {
+        answers.scan(ScanTransport::Cli, header, catalog_only, |args| {
             let remaining = budget
                 .checked_sub(start.elapsed())
                 .context("API scan deadline")?;
@@ -264,6 +320,64 @@ mod tests {
             _ => anyhow::bail!("DOC_QUERY_FAILED"),
         });
         assert_eq!(failed.unwrap_err().to_string(), "DOC_QUERY_FAILED");
+    }
+
+    #[test]
+    fn a_comparison_cut_short_goes_on_where_it_stopped() -> Result<()> {
+        let baseline: Value = serde_json::from_str(include_str!("../templates/v1/api.json"))?;
+        // The reviewed surface as it is, except that `changed` reports other return types.
+        let answer = |args: &[&str], changed: bool| -> Value {
+            let listing = |names: Vec<&String>| -> Vec<Value> {
+                names.into_iter().map(|n| json!({"name": n})).collect()
+            };
+            match args {
+                ["doc", "api"] => {
+                    json!({"types": listing(baseline["catalog"].as_array().unwrap().iter().map(|v| match v { Value::String(s) => s, _ => panic!() }).collect())})
+                }
+                ["doc", "api", "--class-name", class] => {
+                    json!({"methods": baseline["classes"][*class].as_array().unwrap().iter().map(|n| json!({"name": n})).collect::<Vec<_>>()})
+                }
+                [.., class, "--method-name", method] => {
+                    let mut detail = baseline["signatures"][format!("{class}.{method}")].clone();
+                    if changed {
+                        detail["returns"]["type"] = json!("something else");
+                    }
+                    detail
+                }
+                _ => panic!("unexpected call: {args:?}"),
+            }
+        };
+        let mut answers = Answers::default();
+        let mut asked = 0;
+        let cut = answers.scan(ScanTransport::Cli, "v2".into(), false, |args| {
+            ensure!(asked < 5, "API scan deadline");
+            asked += 1;
+            Ok(answer(args, false))
+        });
+        assert_eq!(cut.unwrap_err().to_string(), "API scan deadline");
+        assert!(answers.len() >= 4, "{}", answers.len());
+
+        let kept = answers.len();
+        let mut again = 0;
+        let report = answers.scan(ScanTransport::Cli, "v2".into(), false, |args| {
+            again += 1;
+            Ok(answer(args, false))
+        })?;
+        assert!(!report.is_breaking());
+        assert_eq!(kept + again, answers.len());
+
+        // A real change is still drift.
+        let changed = Answers::default().scan(ScanTransport::Cli, "v2".into(), false, |args| {
+            Ok(answer(args, true))
+        })?;
+        assert!(changed.is_breaking());
+
+        // An unreadable answer is asked again, not replayed.
+        let mut answers = Answers::default();
+        let bad = answers.scan(ScanTransport::Cli, "v2".into(), true, |_| Ok(json!({})));
+        assert!(bad.is_err());
+        assert_eq!(answers.len(), 0);
+        Ok(())
     }
 
     #[test]
