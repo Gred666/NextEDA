@@ -12,6 +12,7 @@ import {
   type NextedaBridge,
   NOTICES_CHANNEL,
   OPEN_EXTERNAL_CHANNEL,
+  PAINTED_CHANNEL,
 } from "../shared/bridge";
 import {
   PROJECT_CLOSE_CHANNEL,
@@ -36,6 +37,7 @@ interface PageWindow {
 const bridge: NextedaBridge = {
   appInfo: () => ipcRenderer.invoke(APP_INFO_CHANNEL),
   openExternal: (url) => ipcRenderer.invoke(OPEN_EXTERNAL_CHANNEL, url),
+  painted: () => ipcRenderer.send(PAINTED_CHANNEL),
   notices: () => ipcRenderer.invoke(NOTICES_CHANNEL),
   settings: {
     get: () => ipcRenderer.invoke(SETTINGS_GET_CHANNEL),

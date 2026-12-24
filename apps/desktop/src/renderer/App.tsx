@@ -9,6 +9,7 @@ import { ModelControls } from "./composer/ModelControls";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { Guide } from "./guide/Guide";
 import { EDA_DOWNLOAD_URL, edaStep, type GuideActionId, guideSteps } from "./guide/steps";
+import { type Prompt, pickPrompt } from "./home/prompts";
 import { Recent } from "./home/Recent";
 import { chatStatus } from "./home/recent-text";
 import { useRecentProjects } from "./home/useRecentProjects";
@@ -34,8 +35,13 @@ export function App() {
   const openModelSettings = useCallback(() => openSettings(), [openSettings]);
   const [settingsView, setSettingsView] = useState<SettingsView | null>(null);
   const [edaDismissed, setEdaDismissed] = useState(() => localStorage.getItem(EDA_DISMISSED_KEY) === "1");
+  // 读过一次了（成不成都算）：首页等它
+  const [settingsRead, setSettingsRead] = useState(false);
   const loadSettings = useCallback(() => {
-    window.nexteda.settings.get().then(setSettingsView, () => setSettingsView(null));
+    window.nexteda.settings
+      .get()
+      .then(setSettingsView, () => setSettingsView(null))
+      .finally(() => setSettingsRead(true));
   }, []);
   useEffect(loadSettings, [loadSettings]);
   // 一次一个地存：小窗里连着点几下，后一次要盖在前一次上面
@@ -119,6 +125,23 @@ export function App() {
   // 还没聊过、也没有图：首页
   const home = chat.state.items.length === 0 && !hasStage;
   const recents = useRecentProjects(projectState.project, chatStatus(chat.state), home);
+  // 状态没读齐前只画底色，读齐了一次画好：不然输入框先在中间、几毫秒后又挪走
+  const loaded =
+    settingsRead && recents.recent !== null && (projectState.project !== null || projectState.error !== null);
+  // 画过一次就不回到底色：读项目失败时，下一个操作会清掉报错，整页卸掉的话打到一半的话就丢了
+  const shown = useRef(false);
+  shown.current ||= loaded;
+  const ready = shown.current;
+  useEffect(() => {
+    // 画出来了才让主进程把窗口亮出来
+    if (ready) window.nexteda.painted();
+  }, [ready]);
+  const prompt = useRef<Prompt | null>(null);
+  if (ready && !prompt.current)
+    prompt.current = pickPrompt({
+      hasProject: project.dir !== null || (recents.recent?.length ?? 0) > 0,
+      hour: new Date().getHours(),
+    });
   const openProject = () => projectState.run(() => window.nexteda.project.open());
   const openRecent = (dir: string) =>
     projectState.run(async () => {
@@ -132,6 +155,8 @@ export function App() {
     // 移掉的可能就是打开着的那个
     void projectState.run(() => window.nexteda.project.get());
   };
+
+  if (!ready) return <div className={styles.shell} />;
 
   return (
     <div className={styles.shell}>
@@ -196,11 +221,12 @@ export function App() {
           guide={home ? null : <Guide steps={steps} onAction={onGuideAction} />}
           notices={<ProjectNotices error={projectState.error} actions={actions} />}
           home={
-            home
+            home && prompt.current
               ? {
+                  prompt: prompt.current,
                   below: (
                     <Recent
-                      projects={recents.recent}
+                      projects={recents.recent ?? []}
                       current={project.dir}
                       onPick={openProject}
                       onOpen={openRecent}

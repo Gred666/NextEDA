@@ -24,6 +24,7 @@ import {
   NOTICES_CHANNEL,
   type NoticesResult,
   OPEN_EXTERNAL_CHANNEL,
+  PAINTED_CHANNEL,
 } from "../shared/bridge";
 import {
   type EdaFilesResult,
@@ -70,6 +71,7 @@ const DEV_URL = import.meta.env.DEV ? process.env.ELECTRON_RENDERER_URL : undefi
 const PAGE_PATH = join(__dirname, "../renderer/index.html");
 const WORKER_PATH = join(__dirname, "agent-worker.js");
 const WORKER_READY_TIMEOUT_MS = 15_000;
+const SHOW_AT_LATEST_MS = 3000;
 const fromOwnPage = ownPage(PAGE_PATH, DEV_URL);
 
 // 密钥用系统的加密保存（Windows 是 DPAPI），异步接口：同步的那三个在 Electron 46 移除。Linux 上后端是明文（basic_text）
@@ -127,6 +129,9 @@ const worker = new WorkerSupervisor({
   readyTimeoutMs: WORKER_READY_TIMEOUT_MS,
 });
 
+/** 端到端测试时窗口放在屏幕外：不闪，也不抢正在用电脑的人的焦点（`playwright.config.ts` 设）。安装包不认这个变量 */
+const OFFSCREEN = !app.isPackaged && process.env.NEXTEDA_OFFSCREEN_WINDOW === "1";
+
 function createWindow(): void {
   const dark = nativeTheme.shouldUseDarkColors;
   const win = new BrowserWindow({
@@ -135,6 +140,7 @@ function createWindow(): void {
     minWidth: 1024,
     minHeight: 640,
     show: false,
+    ...(OFFSCREEN && { x: -20_000, y: 0, skipTaskbar: true }),
     title: "NextEDA",
     backgroundColor: windowBackground(dark),
     titleBarStyle: "hidden",
@@ -146,9 +152,19 @@ function createWindow(): void {
       nodeIntegration: false,
       webviewTag: false,
       spellcheck: false,
+      // 屏幕外的窗口可能被当成后台页，动画和定时器会被限制
+      backgroundThrottling: !OFFSCREEN,
     },
   });
-  win.once("ready-to-show", () => win.show());
+  // 页面读齐了状态、画好首页才亮出窗口，不让人看到控件挪位。页面出了事没报上来时，过几秒照样亮，好看到报错
+  const show = () => {
+    clearTimeout(fallback);
+    if (win.isDestroyed() || win.isVisible()) return;
+    if (OFFSCREEN) win.showInactive();
+    else win.show();
+  };
+  const fallback = setTimeout(show, SHOW_AT_LATEST_MS);
+  win.webContents.ipc.once(PAINTED_CHANNEL, show);
   const loading = DEV_URL ? win.loadURL(DEV_URL) : win.loadFile(PAGE_PATH);
   loading.catch((err: unknown) => {
     console.error("界面加载失败", err);

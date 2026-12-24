@@ -386,7 +386,7 @@ test("检查页：用户手改了证据绑定的文件，核对后标黄失效",
     .getByRole("button")
     .click();
   await expect(stage(again.page)).toBeVisible();
-  await expect(again.page.getByRole("heading", { name: "想做一块什么板子？" })).toHaveCount(0);
+  await expect(again.page.getByRole("heading", { level: 1, name: /？$/ })).toHaveCount(0);
   await expect(field).toHaveValue("话打到一半");
   await again.app.close();
 });

@@ -2,6 +2,7 @@ import { memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRe
 import { explainProblem } from "../../shared/problem";
 import { ErrorBoundary } from "../ErrorBoundary";
 import homeStyles from "../home/Home.module.css";
+import type { Prompt } from "../home/prompts";
 import { arrowUpward, chevronRight, stop } from "../icon/glyphs";
 import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
@@ -37,8 +38,8 @@ export function ChatPane({
   notices?: ReactNode;
   /** 右边没有图：对话居中一栏 */
   solo: boolean;
-  /** 首页（还没聊过、也没有图）：标题和走线；`below` 是输入框下面的内容。不是首页时是 null */
-  home: { below: ReactNode } | null;
+  /** 首页（还没聊过、也没有图）：问题和例子；`below` 是输入框下面的内容。不是首页时是 null */
+  home: { prompt: Prompt; below: ReactNode } | null;
 }) {
   const { state, send, cancel, restart, decide } = chat;
   const thread = useRef<HTMLDivElement>(null);
@@ -63,7 +64,7 @@ export function ChatPane({
       aria-label="和 NextEDA 团队对话"
     >
       <h1 className={home ? homeStyles.title : styles.srOnly}>
-        {home ? "想做一块什么板子？" : "和 NextEDA 团队对话"}
+        {home ? home.prompt.title : "和 NextEDA 团队对话"}
       </h1>
       <ErrorBoundary>
         <Transcript box={thread} state={state} hidden={home !== null} onOpenSettings={onOpenSettings} />
@@ -100,7 +101,7 @@ export function ChatPane({
             </div>
           )}
           {guide}
-          <Composer state={state} onSend={send} onCancel={cancel} large={home !== null}>
+          <Composer state={state} onSend={send} onCancel={cancel} example={home?.prompt.example}>
             <span className={styles.meta}>
               <WorkerStatus state={state} keyMissing={keyMissing} />
             </span>
@@ -325,21 +326,18 @@ function Waiting({ thinking }: { thinking: boolean }) {
   );
 }
 
-const HOME_PLACEHOLDER =
-  "说说用途、要用的器件、不能改的东西。比如：用 ESP32-C3 和 SHT40 做一块 USB-C 供电的温湿度小板，双层，在嘉立创贴片";
-
 function Composer({
   state,
   onSend,
   onCancel,
-  large,
+  example,
   children,
 }: {
   state: ChatState;
   onSend: (text: string) => void;
   onCancel: () => void;
-  /** 首页的大输入框 */
-  large: boolean;
+  /** 首页的大输入框里示范怎么说；对话中的输入框没有 */
+  example: string | undefined;
   /** 左下角：模型名和助手状态 */
   children: ReactNode;
 }) {
@@ -356,7 +354,7 @@ function Composer({
 
   return (
     <form
-      className={`${styles.composer} ${large ? styles.large : ""}`}
+      className={`${styles.composer} ${example ? styles.large : ""}`}
       onSubmit={(e) => {
         e.preventDefault();
         submit();
@@ -366,7 +364,7 @@ function Composer({
         ref={field}
         className={styles.field}
         aria-label="给 NextEDA 的话"
-        placeholder={large ? HOME_PLACEHOLDER : "给 NextEDA 的话"}
+        placeholder={example ? `说说用途、要用的器件、不能改的东西。比如：${example}` : "给 NextEDA 的话"}
         rows={1}
         value={text}
         onChange={(e) => setText(e.target.value)}

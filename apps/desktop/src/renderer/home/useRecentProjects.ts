@@ -6,7 +6,7 @@ import type { ProjectView, RecentProject, RecentStatus } from "../../shared/proj
  * 顺手把当前项目的对话状态记下来。换项目的那一下只记基准、不上报：屏幕上还是上一个项目的对话。
  */
 export function useRecentProjects(project: ProjectView | null, status: RecentStatus | null, home: boolean) {
-  const [recent, setRecent] = useState<RecentProject[]>([]);
+  const [recent, setRecent] = useState<RecentProject[] | null>(null);
   const dir = project?.dir ?? null;
   const reload = useCallback(() => {
     window.nexteda.project.recent().then(setRecent, () => setRecent([]));
@@ -27,5 +27,6 @@ export function useRecentProjects(project: ProjectView | null, status: RecentSta
     window.nexteda.project.forget(target).then(setRecent, () => {});
   }, []);
 
+  /** `recent` 是 null：还没读到 */
   return { recent, reload, forget };
 }
