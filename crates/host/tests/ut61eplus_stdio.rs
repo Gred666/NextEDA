@@ -301,6 +301,18 @@ fn a_reading_has_its_unit_and_flags_and_stays_unverified() {
         );
     }
 
+    // HOLD: the digits may be from another range, so no value is given; the display still is.
+    meter.lock().unwrap().flags = [2, 0, 0];
+    let out = client.call(READ, ask.clone());
+    let data = body(&out);
+    assert_eq!(data["onDisplay"]["value"], Value::Null, "{out}");
+    assert_eq!(data["parts"][0]["display"][0], "3.299");
+    assert_eq!(data["flags"]["hold"], true);
+    assert!(
+        data["reasons"].to_string().contains("release HOLD"),
+        "{out}"
+    );
+
     // Held, a low battery and over range, each said.
     {
         let mut m = meter.lock().unwrap();

@@ -142,6 +142,14 @@ fn describe(frames: &[Frame]) -> Value {
     if let Some(why) = flags.iter().find_map(|f| f.not_current()) {
         reasons.push(format!("the display is {why}"));
     }
+    // A range change under way when HOLD is pressed freezes the old digits while the range byte
+    // moves on, and no waiting cures it.
+    let held = any(|f| f.hold);
+    if held {
+        reasons.push(
+            "the frozen number may not match the unit: release HOLD and read again".to_owned(),
+        );
+    }
     if any(|f| f.low_battery) {
         reasons.push("the meter reports a low battery".to_owned());
     }
@@ -180,7 +188,7 @@ fn describe(frames: &[Frame]) -> Value {
         "onDisplay": {
             "kind": if first.mode == meter::NCV { None } else { unit.map(|u| u.0) },
             "unit": if first.mode == meter::NCV { None } else { unit.map(|u| u.1) },
-            "value": if parts.len() == 1 && over.is_none() && first.mode != meter::NCV {
+            "value": if parts.len() == 1 && !held && over.is_none() && first.mode != meter::NCV {
                 number(&parts[0]).unwrap_or_default()
             } else {
                 Value::Null
