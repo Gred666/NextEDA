@@ -63,7 +63,11 @@ export class AgentSession {
     /** 错误文字发给渲染进程前先过一遍：抹掉密钥 */
     private readonly redact: (text: string) => string,
     /** 把错误翻成用户能照着做的话；不给就原样 */
-    private readonly explain: (err: unknown) => { message: string; action?: "open-settings" } = (err) => ({
+    private readonly explain: (err: unknown) => {
+      message: string;
+      detail?: string;
+      action?: "open-settings";
+    } = (err) => ({
       message: err instanceof Error ? err.message : String(err),
     }),
     private readonly actions: SessionActions = {},
@@ -161,12 +165,13 @@ export class AgentSession {
       if (abort.signal.aborted) {
         this.send({ type: "turn/end", turnId, outcome: "aborted" });
       } else {
-        const { message, action } = this.explain(err);
+        const { message, detail, action } = this.explain(err);
         this.send({
           type: "turn/end",
           turnId,
           outcome: "failed",
           message: this.redact(message),
+          ...(detail ? { detail: this.redact(detail) } : {}),
           ...(action ? { action } : {}),
         });
       }

@@ -244,6 +244,17 @@ describe("AgentSession", () => {
     ]);
   });
 
+  it("原话单独带上，同样抹掉密钥", async () => {
+    const { session, sent, turns } = setup(
+      secretRedactor({ ANTHROPIC_API_KEY: "sk-ant-12345678" }),
+      () => ({ message: "这一轮没有做完", detail: "raw sk-ant-12345678" }) as { message: string },
+    );
+    session.handle(start("t1"));
+    turns[0]?.fail(new Error("x"));
+    await tick();
+    expect(sent[0]).toMatchObject({ message: "这一轮没有做完", detail: "raw [已隐藏]" });
+  });
+
   it("上一轮没结束时再开一轮：新的直接 failed，旧的不受影响", async () => {
     const { session, sent, turns } = setup();
     session.handle(start("t1"));

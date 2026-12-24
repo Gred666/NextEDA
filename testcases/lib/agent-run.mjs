@@ -67,13 +67,21 @@ const runtimeEntry = repoRoot => path.join(repoRoot, 'packages', 'agent-runtime'
  * packs as text (catalog in the system prompt, files under references/skills/). C: the full NextEDA.
  */
 export const ARMS = {
-  A: '通用 Agent：不接宿主和插件，只有工程目录里的本地命令',
+  A: '通用 Agent：不接宿主和插件，只有工程目录里的本地命令，另给嘉立创文件的格式说明',
   B: 'Agent 加技能：同 A，另给技能包目录和技能包、踩坑库文件（只作为文字）',
   C: '完整 NextEDA：宿主、插件、技能包、审查子 Agent',
 };
 
 /** Where arm B finds the packs' files in its project. */
 export const SKILLS_DIR = 'references/skills';
+
+/**
+ * The format notes arms A and B get in place of the official CLI and documents the plan gave arm A
+ * (#356): what the fields of a JLCEDA netlist, BOM, placement file, board snapshot, Gerber and drill file
+ * mean. Arm C reads the same files through its plugins, which know these formats.
+ */
+export const FORMAT_NOTES = { source: 'testcases/arms/references/jlceda-file-formats.md', dest: 'references/jlceda-file-formats.md' };
+const FORMAT_NOTE_LINE = `工程的 ${FORMAT_NOTES.dest} 写了嘉立创网表（.enet）、BOM、坐标文件、板子快照、Gerber 和钻孔文件的字段说明，用本地命令读。`;
 
 /** The Layer 1 packs and the repository's pitfall notes, as files arm B gets to read: relative path → source. */
 export function skillFiles(repoRoot, plugins) {
@@ -90,12 +98,16 @@ export function skillFiles(repoRoot, plugins) {
 }
 
 /**
- * Set the project up for an arm, before the run is timed or the tree hashed: arm B gets the pack files
- * copied in. Returns what the lead's system prompt gets for that arm, or null.
+ * Set the project up for an arm, before the run is timed or the tree hashed: arms A and B get the format
+ * notes, arm B the pack files too. Returns what the lead's system prompt gets for that arm, or null (C).
  */
 export async function prepareArm(ctx, project, arm = 'C') {
   if (!Object.hasOwn(ARMS, arm)) throw new Error(`unknown arm ${arm}`);
-  if (arm !== 'B') return null;
+  if (arm === 'C') return null;
+  const notes = path.join(project, ...FORMAT_NOTES.dest.split('/'));
+  fs.mkdirSync(path.dirname(notes), { recursive: true });
+  fs.copyFileSync(path.join(ctx.repoRoot, ...FORMAT_NOTES.source.split('/')), notes);
+  if (arm === 'A') return FORMAT_NOTE_LINE;
   const files = skillFiles(ctx.repoRoot, ctx.plugins);
   for (const [rel, src] of Object.entries(files)) {
     const dest = path.join(project, ...rel.split('/'));
@@ -108,7 +120,7 @@ export async function prepareArm(ctx, project, arm = 'C') {
   const host = await runtime.StdioMcpClient.connect(ctx.hostCommand(project), undefined, { onConfirmationRequest: async () => false });
   try {
     const catalog = await runtime.buildPackCatalog(host);
-    return `${catalog}\n\n这些技能包文件已拷到工程的 ${SKILLS_DIR}/<插件 id>/ 下（踩坑记录在 ${SKILLS_DIR}/PITFALLS/），没有 pack_read 工具，用本地命令读。`;
+    return `${catalog}\n\n这些技能包文件已拷到工程的 ${SKILLS_DIR}/<插件 id>/ 下（踩坑记录在 ${SKILLS_DIR}/PITFALLS/），没有 pack_read 工具，用本地命令读。\n${FORMAT_NOTE_LINE}`;
   } finally {
     await host.close();
   }
@@ -254,14 +266,14 @@ async function runWithoutHost(runtime, ctx, { vendor, model, prompt, project, tr
         },
       }
     : send;
-  if (arm === 'B' && !skills) throw new Error('arm B needs the skill catalog from prepareArm');
+  if (!skills) throw new Error(`arm ${arm} needs what prepareArm returns (the format notes, and for B the skill catalog)`);
   try {
     const agent = new runtime.LeadEngineerAgent({
       projectRoot: project,
       target: { provider: VENDORS[vendor]?.provider ?? vendor, model, effort, ...(maxTokens ? { maxTokens } : {}) },
       transport: capped,
       policy: new runtime.PolicyEngine({ approvalHandler: async () => false }),
-      ...(arm === 'B' ? { skillsMarkdown: skills } : {}),
+      skillsMarkdown: skills,
       maxStepsPerTurn: maxSteps,
       onEvent: event => {
         if (event.type === 'usage') {
@@ -279,7 +291,7 @@ async function runWithoutHost(runtime, ctx, { vendor, model, prompt, project, tr
     // Declined commands are the arms' confirmations: the policy asks the person (who says no) the way the host does in C.
     const confirmations = events.filter(e => e.blocked).map(e => ({ tool: e.name, approved: false }));
     const tools = [{ name: 'exec_project_command', annotations: null }];
-    return { events, finalText, usage, models: [...models], confirmations, tools, results, packCatalog: arm === 'B' ? skills : '', packsRead: [] };
+    return { events, finalText, usage, models: [...models], confirmations, tools, results, packCatalog: skills, packsRead: [] };
   } finally {
     if (models.size) ctx.recordUsage?.({ ...usage, models: [...models] });
   }
