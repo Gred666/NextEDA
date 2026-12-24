@@ -78,12 +78,14 @@ pub(crate) fn manifest() -> PluginManifest {
             network: "none".into(),
             credentials: vec![],
             external_binary: vec![],
+            devices: Vec::new(),
         },
         signature: PluginSignature {
             publisher: "test".into(),
             status: "unsigned-local".into(),
         },
         object_fingerprints: None,
+        output_tools: Vec::new(),
     }
 }
 

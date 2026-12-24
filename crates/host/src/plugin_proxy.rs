@@ -14,6 +14,7 @@ use crate::runs::{
     run_index_uri,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use nexteda_plugin_sdk::instrument::{INSTRUMENT_META_KEY, InstrumentCall};
 use nexteda_plugin_sdk::{OutputScope, PluginKind};
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ContentBlock, JsonObject, MetaObject, RequestMetaObject,
@@ -73,6 +74,16 @@ struct Hosted {
     slug: String,
     state: State,
     restarts: u32,
+}
+
+/// The hosted tool a `<plugin_slug>__<tool>` name stands for, with what its manifest says about it.
+#[derive(Clone)]
+pub(crate) struct Target {
+    pub(crate) id: String,
+    pub(crate) tool: String,
+    /// Listed in `outputTools`.
+    pub(crate) output: bool,
+    pub(crate) devices: Vec<String>,
 }
 
 /// The `process` plugins of one host session.
@@ -268,6 +279,11 @@ impl ProcessPlugins {
             .collect();
         let mut tools = Vec::new();
         for (id, r) in running {
+            let outputs = self
+                .lock()
+                .get(&id)
+                .map(|h| h.plugin.manifest.output_tools.clone())
+                .unwrap_or_default();
             let descriptors: Vec<McpToolDescriptor> = r.tools.iter().map(descriptor).collect();
             let verified = plan_tool_pin(pin_path, &id, &descriptors)
                 .ok()
@@ -277,7 +293,11 @@ impl ProcessPlugins {
             }
             for d in descriptors {
                 if let Ok(name) = namespace_plugin_tool(&id, &d.name) {
-                    tools.push(exposed_tool(name, &d));
+                    let mut tool = exposed_tool(name, &d);
+                    if outputs.contains(&d.name) {
+                        tool = output_tool(tool);
+                    }
+                    tools.push(tool);
                 }
             }
         }
@@ -290,54 +310,82 @@ impl ProcessPlugins {
             .is_some_and(|(slug, _)| self.lock().values().any(|h| h.slug == slug))
     }
 
-    /// Forward a `<plugin_slug>__<tool>` call and leave the host's receipt of it, which evidence
-    /// can cite. `None` when no hosted plugin owns the name.
+    /// `None` when no hosted plugin owns the name.
+    pub(crate) fn target(&self, name: &str) -> Option<Target> {
+        let (slug, tool) = name.split_once("__")?;
+        let hosted = self.lock();
+        let (id, h) = hosted.iter().find(|(_, h)| h.slug == slug)?;
+        Some(Target {
+            id: id.clone(),
+            tool: tool.to_owned(),
+            output: h.plugin.manifest.output_tools.iter().any(|t| t == tool),
+            devices: h.plugin.manifest.permissions.devices.clone(),
+        })
+    }
+
+    /// The digest of the plugin's pinned tools, when they are still what was approved and hold `tool`.
+    pub(crate) async fn pinned(&self, id: &str, tool: &str, pin_path: &Path) -> Result<String> {
+        let running = self.ensure_running(id).await?;
+        check_pin(id, tool, &running, pin_path)
+    }
+
+    /// Forward a client's call. An output tool is only forwarded with the values the person approved.
+    /// A call that is not a change leaves the host's receipt of it, which evidence can cite.
     pub(crate) async fn call(
         &self,
-        name: &str,
+        target: &Target,
         arguments: CallArguments,
+        instrument: Option<InstrumentCall>,
         pin_path: &Path,
         runs_root: &Path,
         cancelled: impl Future<Output = ()>,
-    ) -> Option<Result<CallToolResult>> {
-        let (slug, tool) = name.split_once("__")?;
-        let (id, plugin) = self
+    ) -> Result<CallToolResult> {
+        let plugin = self
             .lock()
-            .iter()
-            .find(|(_, h)| h.slug == slug)
-            .map(|(id, h)| (id.clone(), h.plugin.clone()))?;
+            .get(&target.id)
+            .map(|h| h.plugin.clone())
+            .with_context(|| format!("plugin {} is not hosted", target.id))?;
+        ensure!(
+            !target.output || instrument.as_ref().is_some_and(|i| i.action.is_some()),
+            "an output tool is only called through the confirmation gate"
+        );
         let CallArguments {
             asked,
             handed,
             links,
         } = arguments;
-        let witness = self.receipts.clone().map(|book| Witness {
-            book,
-            asked,
-            links: links.clone(),
-        });
-        Some(
-            self.forward(
-                &id,
-                &plugin,
-                tool,
-                move |_| {
-                    // Making this call's run directory may have pruned the run an input is in.
-                    if let Some(gone) = links.iter().find(|l| !Path::new(&l.path).exists()) {
-                        bail!(
-                            "{} was in the plugin's oldest run, which the host removed to make room for this call; run the tool that wrote it again",
-                            gone.link
-                        );
-                    }
-                    Ok(handed)
-                },
-                pin_path,
-                runs_root,
-                witness,
-                cancelled,
-            )
-            .await,
+        // A change to an instrument is not a check: the host judges it by the readback after the
+        // plugin answered, and no evidence may cite the plugin's answer alone.
+        let witness = self
+            .receipts
+            .clone()
+            .filter(|_| !target.output)
+            .map(|book| Witness {
+                book,
+                asked,
+                links: links.clone(),
+            });
+        self.forward(
+            &target.id,
+            &plugin,
+            &target.tool,
+            move |_| {
+                // Making this call's run directory may have pruned the run an input is in.
+                if let Some(gone) = links.iter().find(|l| !Path::new(&l.path).exists()) {
+                    bail!(
+                        "{} was in the plugin's oldest run, which the host removed to make room for this call; run the tool that wrote it again",
+                        gone.link
+                    );
+                }
+                Ok(handed)
+            },
+            instrument,
+            pin_path,
+            runs_root,
+            witness,
+            cancelled,
         )
+        .await
     }
 
     /// Call a plugin's own (not namespaced) read-only tool for the host itself, as for
@@ -358,6 +406,10 @@ impl ProcessPlugins {
             .get(id)
             .map(|h| h.plugin.clone())
             .with_context(|| format!("plugin {id} is not hosted"))?;
+        ensure!(
+            !plugin.manifest.output_tools.iter().any(|t| t == tool),
+            "plugin {id} tool {tool:?} is an output tool; the host does not call it for itself"
+        );
         let running = self.ensure_running(id).await?;
         let read_only = running.tools.iter().any(|t| {
             t.name == tool
@@ -382,6 +434,7 @@ impl ProcessPlugins {
                 let run = run.context("no run directory was allocated")?;
                 arguments(run).map(Some)
             },
+            None,
             pin_path,
             runs_root,
             // The host's own question, not a check anyone can cite.
@@ -414,24 +467,19 @@ impl ProcessPlugins {
         plugin: &LoadedPlugin,
         tool: &str,
         arguments: impl FnOnce(Option<&Path>) -> Result<Option<JsonObject>>,
+        instrument: Option<InstrumentCall>,
         pin_path: &Path,
         runs_root: &Path,
         witness: Option<Witness>,
         cancelled: impl Future<Output = ()>,
     ) -> Result<CallToolResult> {
         let running = self.ensure_running(id).await?;
-        let descriptors: Vec<McpToolDescriptor> = running.tools.iter().map(descriptor).collect();
-        let plan = plan_tool_pin(pin_path, id, &descriptors)?;
-        ensure!(
-            plan.verification().is_some(),
-            "plugin {id} tools are not pinned or changed since they were pinned; call plugins_verify_tool_pins"
-        );
-        let read_only = descriptors
+        check_pin(id, tool, &running, pin_path)?;
+        let read_only = running
+            .tools
             .iter()
-            .find(|d| d.name == tool)
-            .with_context(|| format!("plugin {id} has no tool {tool:?}"))?
-            .annotations["readOnlyHint"]
-            == true;
+            .map(descriptor)
+            .any(|d| d.name == tool && d.annotations["readOnlyHint"] == true);
         let credential = match credential_for(&plugin.manifest)? {
             Some(id) => Some(self.load_credential(id).await?),
             None => None,
@@ -466,6 +514,12 @@ impl ProcessPlugins {
                     secrets.push(secret.clone());
                 }
             }
+        }
+        if let Some(instrument) = &instrument {
+            meta.0.insert(
+                INSTRUMENT_META_KEY.to_owned(),
+                serde_json::to_value(instrument)?,
+            );
         }
         if !meta.0.is_empty() {
             params.meta = Some(RequestMetaObject(meta));
@@ -676,6 +730,32 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| anyhow!("host worker panicked: {e}"))?
 }
 
+fn check_pin(id: &str, tool: &str, running: &Running, pin_path: &Path) -> Result<String> {
+    let descriptors: Vec<McpToolDescriptor> = running.tools.iter().map(descriptor).collect();
+    let plan = plan_tool_pin(pin_path, id, &descriptors)?;
+    ensure!(
+        plan.verification().is_some(),
+        "plugin {id} tools are not pinned or changed since they were pinned; call plugins_verify_tool_pins"
+    );
+    ensure!(
+        descriptors.iter().any(|d| d.name == tool),
+        "plugin {id} has no tool {tool:?}"
+    );
+    Ok(plan.digest)
+}
+
+/// What the client is told about an output tool, over whatever the plugin said: it changes
+/// something, and the host itself asks the person.
+fn output_tool(mut tool: Tool) -> Tool {
+    tool.annotations = Some(
+        ToolAnnotations::new()
+            .read_only(false)
+            .destructive(true)
+            .open_world(false),
+    );
+    crate::mcp::human_confirmed(tool)
+}
+
 fn descriptor(tool: &Tool) -> McpToolDescriptor {
     McpToolDescriptor {
         name: tool.name.to_string(),
@@ -880,17 +960,20 @@ mod tests {
             let outcome = self
                 .plugins
                 .call(
-                    "nexteda_supply_jlcpcb__probe",
+                    &self
+                        .plugins
+                        .target("nexteda_supply_jlcpcb__probe")
+                        .expect("hosted tool"),
                     CallArguments {
                         handed: Some(rmcp::object!({ "mode": mode })),
                         ..CallArguments::default()
                     },
+                    None,
                     &project.join("mcp-pins.json"),
                     &project.join("runs"),
                     std::future::pending(),
                 )
-                .await
-                .expect("hosted tool");
+                .await;
             match outcome {
                 Ok(result) => serde_json::to_string(&result).unwrap(),
                 Err(err) => format!("error: {err:#}\n{err:?}"),
@@ -974,6 +1057,49 @@ mod tests {
         let answer = probe.seen("crash", Some("lost key [redacted]")).await;
         assert!(answer.contains("error:"), "{answer}");
         probe.assert_no_file_holds_the_key();
+    }
+
+    /// The gate is in `mcp/instrument_call.rs`; these hold should another path reach an output tool.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_output_tool_is_not_forwarded_around_the_gate() {
+        let rig = probe().await;
+        let at = |p: &str| rig.dir.path().join(p);
+        let mut target = rig
+            .plugins
+            .target("nexteda_supply_jlcpcb__probe")
+            .expect("hosted tool");
+        target.output = true;
+        let err = rig
+            .plugins
+            .call(
+                &target,
+                CallArguments::default(),
+                None,
+                &at("project/mcp-pins.json"),
+                &at("project/runs"),
+                std::future::pending(),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("confirmation gate"), "{err:#}");
+
+        {
+            let mut hosted = rig.plugins.lock();
+            let manifest = &mut hosted.get_mut(ID).unwrap().plugin.manifest;
+            manifest.output_tools.push("probe".into());
+        }
+        let err = rig
+            .plugins
+            .call_read_only(
+                ID,
+                "probe",
+                |_| Ok(Default::default()),
+                &at("project/mcp-pins.json"),
+                &at("project/runs"),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("is an output tool"), "{err:#}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

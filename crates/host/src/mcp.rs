@@ -3,6 +3,8 @@
 //! Heavy disk I/O runs via `tokio::task::spawn_blocking`, decoupled from read-only metadata so
 //! `tools/list`, file browsing, and `notify_resource_updated` never suffer head-of-line blocking.
 
+mod instrument_call;
+
 use crate::bundle::{BundleExportOptions, export_bundle};
 use crate::confirm::{self, HumanConfirmer, Refusal};
 use crate::datasheets::{self, DatasheetCache};
@@ -89,6 +91,8 @@ pub struct HostMcpServer {
     confirmer: Arc<HumanConfirmer>,
     /// Missing only when the user data directory cannot be found; the datasheet tools say why.
     datasheets: Arc<std::result::Result<DatasheetCache, String>>,
+    /// Instruments already written to the audit log as read in this session.
+    instruments_seen: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl HostMcpServer {
@@ -140,6 +144,7 @@ impl HostMcpServer {
                     .map(|dir| DatasheetCache::new(&dir))
                     .map_err(|e| format!("{e:#}")),
             ),
+            instruments_seen: Arc::default(),
         })
     }
 
@@ -916,12 +921,22 @@ impl HostMcpServer {
             Err(err) => return Ok(tool_error(format!("{err:#}"))),
         };
         let peer = ctx.peer.clone();
+        // What the manifest says about hardware goes on the same card as the tools.
+        let hardware = self
+            .plugins
+            .iter()
+            .find(|p| p.manifest.id == plugin_id)
+            .and_then(|p| confirm::hardware_note(&p.manifest));
+        let audit_target = match &hardware {
+            Some(_) => format!("{plugin_id} (declares devices)"),
+            None => plugin_id.clone(),
+        };
         let (plan_id, plan_tools) = (plugin_id.clone(), tools.clone());
         let commit_id = plugin_id.clone();
         let confirmed = Confirmed {
             tool: PINS_TOOL,
             audit_action: "verify_tool_pins",
-            audit_target: plugin_id,
+            audit_target,
             include_docs: None,
             refusal_note: None,
         };
@@ -934,7 +949,13 @@ impl HostMcpServer {
                     let plan = plan_tool_pin(&ws.pin_path()?, &plan_id, &plan_tools)?;
                     Ok(match plan.verification() {
                         Some(verified) => Preflight::Done(serde_json::to_value(verified)?),
-                        None => Preflight::Ask(confirm::render_pin_prompt(&plan)),
+                        None => {
+                            let mut prompt = confirm::render_pin_prompt(&plan);
+                            if let Some(note) = &hardware {
+                                prompt.message = format!("{note}\n{}", prompt.message);
+                            }
+                            Preflight::Ask(prompt)
+                        }
                     })
                 },
                 move |ws, digest, cancelled| {
@@ -1211,23 +1232,16 @@ impl ServerHandler for HostMcpServer {
         async move {
             let name = request.name.to_string();
             if this.get_tool(&name).is_none() {
-                let arguments = match this.resolve_run_arguments(&name, request.arguments).await {
+                // Run links become paths before the gate; cards and audit show what was asked.
+                let arguments = match this
+                    .resolve_run_arguments(&name, request.arguments.clone())
+                    .await
+                {
                     Ok(arguments) => arguments,
                     Err(err) => return Ok(tool_error(format!("{err:#}"))),
                 };
-                let forwarded = this
-                    .processes
-                    .call(
-                        &name,
-                        arguments,
-                        &this.pin_path,
-                        &this.runs_root,
-                        context.ct.cancelled(),
-                    )
-                    .await;
-                return match forwarded {
-                    Some(Ok(result)) => Ok(result.into()),
-                    Some(Err(err)) => Ok(tool_error(format!("{err:#}"))),
+                return match this.processes.target(&name) {
+                    Some(target) => this.call_plugin(target, request, arguments, context).await,
                     None => Err(McpError::invalid_params(
                         format!("unknown tool {name:?}"),
                         None,
