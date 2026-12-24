@@ -2558,7 +2558,8 @@ fn mcp_stdio_a_tool_pass_must_cite_a_run_that_read_the_current_file() -> Result<
     approve_probe(&mut client)?;
     let record = |client: &mut McpClient, run: Option<&str>| {
         let mut evidence = json!({ "subject": "DRC", "verdict": "pass", "source": "tool",
-                                   "reference": "DRC 0 errors", "files": ["board.sch"] });
+                                   "reference": "DRC 0 errors", "files": ["board.sch"],
+                                   "also": [{ "subject": "clearance", "verdict": "pass" }] });
         if let Some(run) = run {
             evidence["run"] = json!(run);
         }
@@ -2580,7 +2581,6 @@ fn mcp_stdio_a_tool_pass_must_cite_a_run_that_read_the_current_file() -> Result<
     let (run, _) = run_index(&mut client, &checked)?;
     let recorded = record(&mut client, Some(&run))?;
     assert_eq!(recorded["isError"], false, "{recorded}");
-    assert_eq!(recorded["structuredContent"]["run"]["uri"], run);
     client.shutdown()?;
 
     let mut client =
@@ -2588,8 +2588,11 @@ fn mcp_stdio_a_tool_pass_must_cite_a_run_that_read_the_current_file() -> Result<
     client.initialize()?;
     let listed = client.call_tool("workspace_list_evidence", json!({}))?;
     let evidence = &listed["structuredContent"]["evidence"];
-    assert_eq!(evidence.as_array().map(Vec::len), Some(1), "{listed}");
-    assert_eq!(evidence[0]["run"]["plugin"], "test.probe");
-    assert_eq!(evidence[0]["stale"], false);
+    assert_eq!(evidence.as_array().map(Vec::len), Some(2), "{listed}");
+    for conclusion in evidence.as_array().into_iter().flatten() {
+        assert_eq!(conclusion["run"]["uri"], run);
+        assert_eq!(conclusion["run"]["plugin"], "test.probe");
+        assert_eq!(conclusion["stale"], false);
+    }
     client.shutdown()
 }
