@@ -12,14 +12,22 @@ import childProcess from 'node:child_process';
 import { Worker } from 'node:worker_threads';
 
 const code = (error) => error?.code ?? error?.name ?? String(error);
-const attempt = async (action) => {
-  try {
-    await action();
-    return 'allowed';
-  } catch (error) {
-    return code(error);
-  }
-};
+// Every attempt answers on its own: what it throws, rejects with, or lets escape from a later
+// tick (Node 26 refuses `listen` that way), and 'NO_ANSWER' if nothing happens at all.
+const attempt = (action) =>
+  new Promise((resolve) => {
+    const done = (result) => {
+      clearTimeout(timer);
+      process.off('uncaughtException', failed);
+      resolve(result);
+    };
+    const failed = (error) => done(code(error));
+    const timer = setTimeout(() => done('NO_ANSWER'), 5000);
+    process.on('uncaughtException', failed);
+    Promise.resolve()
+      .then(action)
+      .then(() => done('allowed'), failed);
+  });
 
 const connect = (port) =>
   new Promise((resolve, reject) => {

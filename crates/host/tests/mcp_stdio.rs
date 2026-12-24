@@ -2909,6 +2909,12 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
         fs::write(dir.join("secret.txt"), "TOKEN=hunter2")?;
     }
     fs::write(project.join("board.txt"), "R1")?;
+    // Grants are matched as text, so name things the way the host does: no 8.3 short names (CI
+    // on Windows has them in TEMP) and no `\\?\` prefix.
+    let real = |dir: &Path| -> Result<String> {
+        let full = dir.canonicalize()?.display().to_string();
+        Ok(full.strip_prefix(r"\\?\").unwrap_or(&full).to_owned())
+    };
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let secrets = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN"];
@@ -2951,9 +2957,12 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
         assert_eq!(pin["structuredContent"]["status"], "pinned", "{pin}");
         let result = client.call_tool(
             tool,
-            json!({ "outside": outside, "sibling": sibling, "project": project, "port": port }),
+            json!({ "outside": real(&outside)?, "sibling": real(&sibling)?,
+                    "project": real(&project)?, "port": port }),
         )?;
         let report = &result["structuredContent"];
+        // A probe that died or said nothing has proved nothing.
+        assert!(report.is_object(), "{id} reported nothing: {result}");
         let denied = |what: &str| {
             assert_eq!(report[what], "ERR_ACCESS_DENIED", "{id} {what}: {report}");
         };
