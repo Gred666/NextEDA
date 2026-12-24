@@ -113,6 +113,13 @@ mod tests {
             scan(&[0xAB, 0xCD, 0x02, 0x01, 0x7B]),
             Scan::Bad(_)
         ));
+        // A whole, correctly summed frame of another length is not a reading.
+        let mut long = encode(2, 1, "3.299");
+        long[2] = 0x11;
+        long.insert(17, 0);
+        let sum: u16 = long[..18].iter().map(|b| u16::from(*b)).sum();
+        long[18..].copy_from_slice(&sum.to_be_bytes());
+        assert!(matches!(scan(&long), Scan::Bad(why) if why.contains("not a reading")));
         let mut binary = encode(2, 1, "3.299");
         binary[5] = 0x07;
         let sum: u16 = binary[..17].iter().map(|b| u16::from(*b)).sum();
