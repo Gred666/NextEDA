@@ -399,5 +399,13 @@
   "R063.title": "USB-C CC pull-up value out of specification: {designator}.{pin}",
   "R063.observation": "{designator} pin {pinName} ({pin}) is pulled up to {rail} with {ohms} ({resistors}).",
   "R063.impact": "The sink reads the wrong current capability or does not detect the connection.",
-  "R063.suggestion": "Choose by pull-up voltage: 56k/22k/10k at 5V, 36k/12k/4.7k at 3.3V (USB Type-C R1.2 Table 4-15)."
+  "R063.suggestion": "Choose by pull-up voltage: 56k/22k/10k at 5V, 36k/12k/4.7k at 3.3V (USB Type-C R1.2 Table 4-15).",
+  "R064.title": "Name used in one place only: {net}",
+  "R064.observation": "{net} is written on {page} and nowhere else in the schematic. Pins connected there: {pins}.",
+  "R064.impact": "Only places with the same name are joined. With a single place the name connects it to nothing else; if it was meant to reach something, that connection is open.",
+  "R064.suggestion": "Check whether the other end lacks its label or spells the name differently. A name that only documents a wire already drawn from pin to pin can stay. With no pins connected, check that it sits on the end of a wire: on the middle of one it looks connected and is not.",
+  "R065.title": "Power symbol used in one place only: {net}",
+  "R065.observation": "The power symbol {net} is on {page} and nowhere else in the schematic. Pins connected there: {pins}.",
+  "R065.impact": "Power symbols join by name. With a single one it reaches no source and no load, unless both already sit on the same wire.",
+  "R065.suggestion": "Check the spelling of the rail (3V3 and +3V3 are two nets) and whether a second power symbol is missing. With no pins connected, check that it sits on the end of a wire: on the middle of one it looks connected and is not."
 }

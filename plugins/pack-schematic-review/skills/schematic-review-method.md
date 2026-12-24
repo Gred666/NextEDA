@@ -6,7 +6,9 @@
 
 ## 一、用哪个模式
 
-原理图审查插件 `nexteda.review-schematic` 只读 `.enet` 网表，不打开、不改写用户工程。工具 `schreview_run` 的 `mode`：
+原理图审查插件 `nexteda.review-schematic` 只读导出的文件，不打开、不改写用户工程。先用 `jlceda_export_schematic` 把整张原理图导出来，再把那个文件夹填进 `schreview_run` 的 `exportDir`（取结果里任一文件的 `nexteda://run/…` 链接，去掉文件名）：不接标记、悬空的名字、官方检查和截图都靠这套文件。只有一个 `.enet` 时填 `netlist`，这几项就查不了。
+
+工具 `schreview_run` 的 `mode`：
 
 | 模式 | 做什么 | 什么时候用 |
 |---|---|---|
@@ -14,7 +16,7 @@
 | `quick` | 只跑一小部分规则，返回里 `rulesNotRun` 列出没跑的 | 只想先看一眼；不能当作交付前的审查 |
 | `standard` / `strict` | 规则之外，再写出审查包交给你逐包审 | 用户要求深入审查；`strict` 多跑 strict-only 规则 |
 
-- 没给 BOM 时 R026 跳过，没给 DRC 时 R005 跳过，返回的 `skippedRules` 会写明。跳过的规则不等于通过，向用户说清楚。
+- 给了 `exportDir` 一般没有规则被跳过。只给网表时，没给 BOM 跳过 R026，没给 DRC 跳过 R005，没有导线信息跳过 R064、R065，返回的 `skippedRules` 会写明。跳过的规则不等于通过，向用户说清楚。
 - 规则通过只表示网表层面没有触发已知模式，不代表整机可用。
 - 用户要求不用模型或注重隐私时，用 `rules` 或 `quick`，并且只报告各级条数，不去读 `model.json`、`lint.json` 或报告正文，除非用户明确要细节。
 
@@ -47,6 +49,8 @@
 | R061 | 新增：USB-C 的 CC1、CC2 接在同一个网络上，P1 |
 | R062 | 新增：CC 下拉电阻（Rd）阻值偏离 5.1 kΩ 超过 20%，P1 |
 | R063 | 新增：CC 上拉电阻（Rp）阻值与所接电压不符合 USB Type-C 规范表，P1 |
+| R064 | 新增：标签或端口的名字在整张原理图里只出现在一处，没有接到别处。连着 0 或 1 个引脚、或是端口，P2；贴在已经直连两个以上引脚的导线上，P3，多半只是给导线起名 |
+| R065 | 新增：电源符号的名字只出现在一处（如 `3V3` 写成 `3.3V`），P2。同一个网络报了 R064 或 R065，就不再重复报 R001、R004、R005 |
 | R055、R056、R063 | 电源网络名读电压改为认名字里任意位置的「数字 V 数字」（如 `VCC_3V3`、`+3V3` 都是 3.3 V），`VBUS` 记 5 V；R056 估 GPIO 驱动 LED 的电流时只看驱动芯片电源脚的电压 |
 
 ## 五、本包里的参考资料
@@ -56,8 +60,8 @@
 | 文件 | 内容 |
 |---|---|
 | `references/rule-catalog.md` | 确定性规则目录、级别、模式和误报边界（上游原文） |
-| `references/review-checklist.md` | 约 280 项的完整审查面，审查包按域引用它（与插件随带的一份逐字节相同，含 NextEDA 补丁 0007 的一处改动） |
+| `references/review-checklist.md` | 约 280 项的完整审查面，审查包按域引用它（与插件随带的一份逐字节相同，含 NextEDA 补丁 0007、0010 的两处改动） |
 | `references/ai-prompts.md` | 模型审查的系统提示词、用户提示词和发现的 JSON 格式（上游原文） |
-| `references/report-schema.md` | `model.json`、`findings.final.json` 与报告 JSON 的字段（上游原文；其中 `source.mode` 的 `live`、截图相关字段在 NextEDA 里不会出现） |
+| `references/report-schema.md` | `model.json`、`findings.final.json` 与报告 JSON 的字段（上游原文；其中 `source.mode` 的 `live` 在 NextEDA 里不会出现；截图要给了 `exportDir` 才有） |
 | `references/netlist-format.md` | 嘉立创 `.enet` 网表的结构（上游原文） |
 | `references/drc-rules.md` | 嘉立创 DRC 结果里的规则名映射，R005 用它（上游原文） |

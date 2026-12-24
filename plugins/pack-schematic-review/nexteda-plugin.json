@@ -16,7 +16,7 @@
     "references/rule-catalog.md",
     "skills/schematic-review-method.md"
   ],
-  "contentSha256": "19f6bc1a4e08dee15d476790b6b2839fc8ce7cb24b58d34d10efa9740466d052",
+  "contentSha256": "cb9d7dbca1e68cbd55a790c856389c76e48bcd7f8136d638ea75b9ab5d3cabf9",
   "permissions": {
     "filesystem": "none",
     "output": "none",

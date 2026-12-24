@@ -75,8 +75,8 @@
     },
     {
       "name": "schreview_run",
-      "title": "Schematic review (offline netlist)",
-      "description": "Review a schematic offline from its JLCEDA .enet netlist with the official easyeda-schematic-review rules. Paths must be absolute and inside what the host lets this plugin read (the project, normally a host workcopy). mode rules (default) runs every deterministic rule of the standard set without a model and writes findings.final.json, report.json, report.html and lint.json into the host run directory; it returns finding counts per severity, the first P0/P1 findings, skippedRules (rules that lacked an input such as the BOM or DRC) and rulesNotRun (rules this mode leaves out). mode quick is a small subset of the rules (rulesNotRun lists the rest), for a first look only. mode standard or strict runs the rules, returns their first P0/P1 findings at once, writes review packets (packets/<fileKey>.json) and stops: read each packet, then call schreview_merge with this runId and your findings. The host links the written files. A passing rule does not mean the board works.",
+      "title": "Schematic review (offline)",
+      "description": "Review a schematic offline with the official easyeda-schematic-review rules. Give exportDir, the folder jlceda_export_schematic wrote: then no-connect marks and names that lead nowhere are judged and the report shows each finding on the drawing. With only a .enet netlist, give netlist instead (plus bom and drc if you have them). Paths must be absolute and inside what the host lets this plugin read (the project, normally a host workcopy); a nexteda://run/ link from an earlier tool result works as a path. mode rules (default) runs every deterministic rule of the standard set without a model and writes findings.final.json, report.json, report.html and lint.json into the host run directory; it returns finding counts per severity, the first P0/P1 findings, skippedRules (rules that lacked an input such as the BOM, the DRC result or the wiring) and rulesNotRun (rules this mode leaves out). mode quick is a small subset of the rules (rulesNotRun lists the rest), for a first look only. mode standard or strict runs the rules, returns their first P0/P1 findings at once, writes review packets (packets/<fileKey>.json) and stops: read each packet, then call schreview_merge with this runId and your findings. The host links the written files. A passing rule does not mean the board works.",
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
@@ -92,6 +92,10 @@
           },
           "drc": {
             "description": "Absolute path of a JLCEDA DRC JSON. Without it R005 is skipped.",
+            "type": "string"
+          },
+          "exportDir": {
+            "description": "The folder jlceda_export_schematic wrote: an absolute path, or the nexteda://run/ link of a file in it without the file name (nexteda://run/nexteda_eda_jlceda/<runId>/<outputDir>). Brings the netlist, the BOM and the DRC result, so leave those out.",
             "type": "string"
           },
           "lang": {
@@ -113,7 +117,7 @@
             "type": "string"
           },
           "netlist": {
-            "description": "Absolute path of the .enet netlist.",
+            "description": "Absolute path of the .enet netlist, when there is no exportDir. R064 and R065 are then skipped.",
             "type": "string"
           },
           "scope": {
@@ -121,9 +125,6 @@
             "type": "string"
           }
         },
-        "required": [
-          "netlist"
-        ],
         "type": "object"
       }
     }

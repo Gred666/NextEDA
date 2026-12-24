@@ -22,6 +22,10 @@ const AI_MODES = ['standard', 'strict'];
 const MODES = ['rules', 'quick', ...AI_MODES];
 const PROTOCOL_VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'];
 const TOP_FINDINGS = 10;
+/** What the engine takes as arguments, and what it looks for in the run directory under the same name. */
+const EXPORT_ARGS = { netlist: 'board.enet', bom: 'bom.csv', drc: 'drc.json' };
+const EXPORT_COPIES = ['pins.json', 'wiring.json', 'geometry.json'];
+const PAGE_DRAWING = /^page-[0-9]+\.svg$/;
 const PASS_NOTICE =
   'A passing rule only means that no known pattern fired on the netlist; it does not mean the assembled board works.';
 
@@ -51,20 +55,22 @@ function engineIdentity() {
 export const TOOLS = [
   {
     name: 'schreview_run',
-    title: 'Schematic review (offline netlist)',
+    title: 'Schematic review (offline)',
     description:
-      'Review a schematic offline from its JLCEDA .enet netlist with the official easyeda-schematic-review rules. ' +
-      'Paths must be absolute and inside what the host lets this plugin read (the project, normally a host workcopy). ' +
+      'Review a schematic offline with the official easyeda-schematic-review rules. ' +
+      'Give exportDir, the folder jlceda_export_schematic wrote: then no-connect marks and names that lead nowhere are judged and the report shows each finding on the drawing. ' +
+      'With only a .enet netlist, give netlist instead (plus bom and drc if you have them). ' +
+      'Paths must be absolute and inside what the host lets this plugin read (the project, normally a host workcopy); a nexteda://run/ link from an earlier tool result works as a path. ' +
       'mode rules (default) runs every deterministic rule of the standard set without a model and writes findings.final.json, report.json, report.html and lint.json into the host run directory; ' +
-      'it returns finding counts per severity, the first P0/P1 findings, skippedRules (rules that lacked an input such as the BOM or DRC) and rulesNotRun (rules this mode leaves out). ' +
+      'it returns finding counts per severity, the first P0/P1 findings, skippedRules (rules that lacked an input such as the BOM, the DRC result or the wiring) and rulesNotRun (rules this mode leaves out). ' +
       'mode quick is a small subset of the rules (rulesNotRun lists the rest), for a first look only. ' +
       'mode standard or strict runs the rules, returns their first P0/P1 findings at once, writes review packets (packets/<fileKey>.json) and stops: read each packet, then call schreview_merge with this runId and your findings. ' +
       'The host links the written files. A passing rule does not mean the board works.',
     inputSchema: {
       type: 'object',
-      required: ['netlist'],
       properties: {
-        netlist: { type: 'string', description: 'Absolute path of the .enet netlist.' },
+        exportDir: { type: 'string', description: 'The folder jlceda_export_schematic wrote: an absolute path, or the nexteda://run/ link of a file in it without the file name (nexteda://run/nexteda_eda_jlceda/<runId>/<outputDir>). Brings the netlist, the BOM and the DRC result, so leave those out.' },
+        netlist: { type: 'string', description: 'Absolute path of the .enet netlist, when there is no exportDir. R064 and R065 are then skipped.' },
         bom: { type: 'string', description: 'Absolute path of a BOM CSV (UTF-8, UTF-16LE or GBK). Without it R026 is skipped.' },
         drc: { type: 'string', description: 'Absolute path of a JLCEDA DRC JSON. Without it R005 is skipped.' },
         scope: { type: 'string', description: 'Limit the review: page:P1, net:VCC, designator:U1 or category:power.' },
@@ -136,24 +142,58 @@ function runDirOf(meta) {
   return dir;
 }
 
-/** An optional input file: an absolute path this process may read. */
-function inputFile(args, key) {
+/** An optional input: an absolute path this process may read, and what is there. */
+function inputPath(args, key) {
   const file = args[key];
   if (file === undefined) return null;
   if (typeof file !== 'string' || !path.isAbsolute(file)) {
-    throw new ToolError(`${key} must be an absolute path`);
+    throw new ToolError(`${key} must be an absolute path or the nexteda://run/ link an earlier tool result gave`);
   }
-  let stat;
   try {
-    stat = fs.statSync(file);
+    return { file, stat: fs.statSync(file) };
   } catch (err) {
     if (err.code === 'ERR_ACCESS_DENIED') {
       throw new ToolError(`${key} ${file} is outside what this plugin may read (the project and its own directory)`);
     }
     throw new ToolError(`${key} ${file}: ${err.code || err.message}`);
   }
-  if (!stat.isFile()) throw new ToolError(`${key} ${file} is not a file`);
-  return file;
+}
+
+function inputFile(args, key) {
+  const input = inputPath(args, key);
+  if (input && !input.stat.isFile()) throw new ToolError(`${key} ${input.file} is not a file`);
+  return input?.file ?? null;
+}
+
+/**
+ * The folder jlceda_export_schematic wrote, as the engine's inputs and the files it finds in its run directory.
+ * It is taken whole: with a file missing, the rules that need it would be left out of a review that looks complete.
+ */
+function exportFolder(args) {
+  const input = inputPath(args, 'exportDir');
+  if (!input) return null;
+  const twice = Object.keys(EXPORT_ARGS).filter(k => args[k] !== undefined);
+  if (twice.length) throw new ToolError(`exportDir already brings the netlist, the BOM and the DRC result; leave out ${twice.join(', ')}`);
+  if (!input.stat.isDirectory()) throw new ToolError(`exportDir ${input.file} is not a folder`);
+  const dir = input.file;
+  const missing = names => names.filter(name => !fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false })?.isFile());
+  const refuse = names => {
+    if (names.length) throw new ToolError(`exportDir ${dir} is not a complete jlceda_export_schematic folder: ${names.join(', ')} missing; export the schematic again`);
+  };
+  refuse(missing([...Object.values(EXPORT_ARGS), ...EXPORT_COPIES]));
+  let drawings;
+  try {
+    drawings = Object.values(JSON.parse(fs.readFileSync(path.join(dir, 'geometry.json'), 'utf8')).pages).map(p => p.svgPath);
+  } catch (err) {
+    throw new ToolError(`exportDir ${dir}: geometry.json is not readable (${err.message}); export the schematic again`);
+  }
+  const strange = drawings.filter(name => !PAGE_DRAWING.test(name));
+  if (strange.length) throw new ToolError(`exportDir ${dir}: geometry.json names a drawing ${JSON.stringify(strange[0])} outside the folder's own page-N.svg files`);
+  refuse(missing(drawings));
+  return {
+    args: Object.fromEntries(Object.entries(EXPORT_ARGS).map(([key, name]) => [key, path.join(dir, name)])),
+    copies: [...EXPORT_COPIES, ...drawings].map(name => ({ from: path.join(dir, name), name })),
+  };
 }
 
 function rejectUnknown(tool, args) {
@@ -238,23 +278,22 @@ function summarize(runDir, exitCode, mode) {
 
 async function schreviewRun(args, meta) {
   rejectUnknown(TOOLS[0], args);
-  const netlist = inputFile(args, 'netlist');
-  if (!netlist) throw new ToolError('netlist is required');
+  const exported = exportFolder(args);
+  const files = exported?.args ?? { netlist: inputFile(args, 'netlist'), bom: inputFile(args, 'bom'), drc: inputFile(args, 'drc') };
+  if (!files.netlist) throw new ToolError('give exportDir (the folder jlceda_export_schematic wrote) or netlist');
   const mode = args.mode ?? 'rules';
   if (!MODES.includes(mode)) throw new ToolError('mode must be rules, quick, standard or strict');
   const runDir = runDirOf(meta);
-  const argv = ['--netlist', netlist, '--mode', engineMode(mode), '--out', runDir];
+  const argv = ['--mode', engineMode(mode), '--out', runDir];
   if (mode === 'rules') argv.push('--no-ai');
-  for (const key of ['bom', 'drc']) {
-    const file = inputFile(args, key);
-    if (file) argv.push(`--${key}`, file);
-  }
+  for (const [key, file] of Object.entries(files)) if (file) argv.push(`--${key}`, file);
   for (const key of ['scope', 'lang']) {
     if (args[key] === undefined) continue;
     if (typeof args[key] !== 'string') throw new ToolError(`${key} must be a string`);
     if (key === 'lang' && !['zh', 'en'].includes(args.lang)) throw new ToolError('lang must be zh or en');
     argv.push(`--${key}`, args[key]);
   }
+  for (const { from, name } of exported?.copies ?? []) fs.copyFileSync(from, path.join(runDir, name), fs.constants.COPYFILE_EXCL);
   const exitCode = await commandRun(normalizeOpts(argv), createLogger());
   if (!AI_MODES.includes(mode)) {
     writeRunRecord(runDir, { mode, status: 'done' });
