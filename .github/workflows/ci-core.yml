@@ -199,6 +199,8 @@ jobs:
       # The runner drives the real host and built-in native plugins over MCP, so the binaries have to exist.
       - name: Build the host and native simulation plugin
         run: cargo build --locked -p nexteda-host -p nexteda-sim-ngspice
+      - name: Plugin conformance command and the example plugin
+        run: cargo test --locked -p nexteda-host --test plugin_test -- --nocapture
       - name: Runner tests
         run: node --test "testcases/lib/*.test.mjs" "testcases/*/*.test.mjs"
       - name: Offline cases (parts that need a real model are not run)

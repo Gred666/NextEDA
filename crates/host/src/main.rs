@@ -34,8 +34,14 @@ fn main() -> Result<()> {
         ["plugin-check", source] => check_plugin(source),
         ["plugin-manager"] => manage_plugins(None),
         ["plugin-manager", "--plugins", dir] => manage_plugins(Some(PathBuf::from(dir))),
+        ["plugin", "test", dir] => test_plugin(&PathBuf::from(dir), 60),
+        ["plugin", "test", dir, "--timeout-secs", secs] => {
+            let secs = secs.parse().ok().filter(|s| *s > 0);
+            let secs = secs.ok_or_else(|| anyhow::anyhow!("--timeout-secs 要一个正整数"))?;
+            test_plugin(&PathBuf::from(dir), secs)
+        }
         _ => bail!(
-            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | credentials set|sample|status|remove jlcpcb-openapi"
+            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | plugin test <dir> [--timeout-secs <n>] | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | credentials set|sample|status|remove jlcpcb-openapi"
         ),
     }
 }
@@ -95,6 +101,20 @@ fn manage_plugins(builtin_dir: Option<PathBuf>) -> Result<()> {
         nexteda_host::experience::default_data_dir()?,
         nexteda_host::DEFAULT_REVIEW_TIMEOUT,
     )
+}
+
+/// Conformance check for plugin authors; exits non-zero when a check fails.
+fn test_plugin(dir: &std::path::Path, timeout_secs: u64) -> Result<()> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let report = runtime.block_on(nexteda_host::plugin_test::test_plugin(
+        dir,
+        Duration::from_secs(timeout_secs),
+    ));
+    println!("{report}");
+    if report.failed() {
+        std::process::exit(1);
+    }
+    Ok(())
 }
 
 /// Fetch and check a plugin the way installing would, then throw the copy away. Installs nothing.

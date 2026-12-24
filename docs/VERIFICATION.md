@@ -28,6 +28,8 @@ cargo test --locked -p nexteda-host --test plugin_install
 cargo test --locked -p nexteda-host --test mcp_stdio installed_from
 # 确认卡：插件管理服务只在人同意后安装和更新（新旧两条 elicitation 协议）：
 cargo test --locked -p nexteda-host --test mcp_stdio plugin_manager
+# 插件合规命令与样例插件（#236）；给任意插件目录单独跑：nexteda-host plugin test <目录>
+cargo test --locked -p nexteda-host --test plugin_test
 cargo run --locked -q -p nexteda-host -- plugin-check <文件夹|zip|https 地址>
 # 插件运行目录与 nexteda://run/... 资源（#233 第 2 步）：
 cargo test --locked -p nexteda-host --lib runs

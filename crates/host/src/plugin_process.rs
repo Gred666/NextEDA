@@ -260,7 +260,7 @@ impl PluginProcess {
 }
 
 #[cfg(windows)]
-mod tree {
+pub(crate) mod tree {
     use anyhow::{Context, Result, ensure};
     use std::io::Error;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
@@ -278,7 +278,7 @@ mod tree {
 
     /// A Job Object that ends every process in it when terminated or when its last handle closes
     /// (including when the host itself dies).
-    pub(super) struct ProcessTree(HANDLE);
+    pub(crate) struct ProcessTree(HANDLE);
 
     // SAFETY: a job handle is a kernel object reference usable from any thread.
     unsafe impl Send for ProcessTree {}
@@ -286,12 +286,12 @@ mod tree {
 
     /// Start suspended so the plugin cannot start a child before it is in the job, and without a
     /// console window when the host runs under a GUI.
-    pub(super) fn prepare(cmd: &mut tokio::process::Command) {
+    pub(crate) fn prepare(cmd: &mut tokio::process::Command) {
         cmd.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
     }
 
     impl ProcessTree {
-        pub(super) fn adopt(child: &tokio::process::Child) -> Result<Self> {
+        pub(crate) fn adopt(child: &tokio::process::Child) -> Result<Self> {
             let process = child.raw_handle().context("plugin has no process handle")?;
             let pid = child.id().context("plugin has no pid")?;
             // SAFETY: plain Win32 calls on handles this function owns or borrows from `child`.
@@ -325,7 +325,7 @@ mod tree {
             }
         }
 
-        pub(super) fn kill(&self) {
+        pub(crate) fn kill(&self) {
             // SAFETY: the job handle is open until drop.
             unsafe { TerminateJobObject(self.0, 1) };
         }
@@ -373,23 +373,23 @@ mod tree {
 }
 
 #[cfg(unix)]
-mod tree {
+pub(crate) mod tree {
     use anyhow::{Context, Result};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// The plugin's process group (`pgid == pid`). Unlike a Windows job it does not end with the
     /// host; a plugin that outlives a crashed host sees EOF on stdin and should exit.
-    pub(super) struct ProcessTree {
+    pub(crate) struct ProcessTree {
         pgid: libc::pid_t,
         killed: AtomicBool,
     }
 
-    pub(super) fn prepare(cmd: &mut tokio::process::Command) {
+    pub(crate) fn prepare(cmd: &mut tokio::process::Command) {
         cmd.process_group(0);
     }
 
     impl ProcessTree {
-        pub(super) fn adopt(child: &tokio::process::Child) -> Result<Self> {
+        pub(crate) fn adopt(child: &tokio::process::Child) -> Result<Self> {
             let pid = child.id().context("plugin has no pid")?;
             Ok(Self {
                 pgid: libc::pid_t::try_from(pid).context("pid out of range")?,
@@ -397,7 +397,7 @@ mod tree {
             })
         }
 
-        pub(super) fn kill(&self) {
+        pub(crate) fn kill(&self) {
             self.killed.store(true, Ordering::SeqCst);
             // SAFETY: plain syscall; ESRCH (group already gone) is fine.
             unsafe { libc::killpg(self.pgid, libc::SIGKILL) };
