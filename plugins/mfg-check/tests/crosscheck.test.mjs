@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildZipBuffer } from '../lib/zip.mjs';
-import { inspectPack, crossCheck } from '../lib/crosscheck.mjs';
+import { inspectPack, crossCheck, measurePadCopper, suggestedEvidence, exportsRead } from '../lib/crosscheck.mjs';
 import { writeReportsToRunDir } from '../lib/report.mjs';
 
 function rectOutlineGerber(widthMm, heightMm, { open = false, strokeMm = 0.254 } = {}) {
@@ -26,8 +27,21 @@ function rectOutlineGerber(widthMm, heightMm, { open = false, strokeMm = 0.254 }
   return `${lines.join('\n')}\n`;
 }
 
-function copperGerber(flashes, { empty = false, missingEof = false, extraOutOfBounds = false } = {}) {
-  const lines = ['%FSLAX36Y36*%', '%MOMM*%', '%ADD10C,0.800000*%', 'D10*'];
+/** Tracks of the 50 x 30 mm board, by which net D1's left pad (18, 15) is on. No two nets cross. */
+function tracks(leftNet) {
+  const common = [
+    [[10, 10], [10, 20]], // VBUS: R1.1, C1.1
+    [[11.6, 20], [36.5, 20], [36.5, 15]], // GND: C1.2, U1.2
+    [[11.6, 10], [35, 10], [35, 15]], // SDA: R1.2, U1.1
+    [[10, 15], [15, 15]], // VBUS to the left via
+  ];
+  return leftNet === 'VBUS'
+    ? { top: [...common, [[15, 15], [18, 15]], [[22, 15], [25, 15], [25, 20]]], bottom: [] }
+    : { top: [...common, [[18, 15], [18, 20]], [[22, 15], [25, 15]]], bottom: [[[15, 15], [25, 15]]] };
+}
+
+function copperGerber(flashes, { empty = false, missingEof = false, extraOutOfBounds = false, header } = {}, paths = []) {
+  const lines = ['%FSLAX36Y36*%', '%MOMM*%', ...(header ? [header] : []), '%ADD10C,0.800000*%', '%ADD11C,0.250000*%', 'D10*'];
   if (!empty) {
     for (const [x, y] of flashes) {
       lines.push(`X${Math.round(x * 1e6)}Y${Math.round(y * 1e6)}D03*`);
@@ -35,6 +49,8 @@ function copperGerber(flashes, { empty = false, missingEof = false, extraOutOfBo
     if (extraOutOfBounds) {
       lines.push('X65000000Y15000000D03*');
     }
+    if (paths.length) lines.push('G01*', 'D11*');
+    for (const path of paths) path.forEach(([x, y], i) => lines.push(`X${Math.round(x * 1e6)}Y${Math.round(y * 1e6)}D0${i ? 1 : 2}*`));
   }
   if (!missingEof) lines.push('M02*');
   return `${lines.join('\n')}\n`;
@@ -89,12 +105,18 @@ function makeFixture(overrides = {}) {
   ];
   const exportedVias = overrides.exportedVias ?? defaultVias;
 
+  // The copper follows the board: the net each pad of D1 is on there, wherever that pad sits.
+  const pad1Net = (d1PadSwapOnly || d1SwappedNets) ? 'GND' : 'VBUS';
+  const copper = tracks((d1Pad1.xMm < 20) === (pad1Net === 'VBUS') ? 'VBUS' : 'GND');
+  overrides.spoilCopper?.(copper);
   const zipEntries = [
-    ['Gerber_TopLayer.GTL', copperGerber(topFlashes, overrides.topCopperOpts)],
-    ...(overrides.omitBottomCopper ? [] : [['Gerber_BottomLayer.GBL', copperGerber(botFlashes, overrides.botCopperOpts)]]),
+    ['Gerber_TopLayer.GTL', copperGerber(topFlashes, overrides.topCopperOpts, copper.top)],
+    ...(overrides.omitBottomCopper ? [] : [['Gerber_BottomLayer.GBL', copperGerber(botFlashes, overrides.botCopperOpts, copper.bottom)]]),
     ...(overrides.omitTopMask ? [] : [['Gerber_TopSolderMaskLayer.GTS', copperGerber(topFlashes)]]),
     ['Gerber_BottomSolderMaskLayer.GBS', copperGerber(botFlashes)],
     ...(overrides.omitOutline ? [] : [['Gerber_BoardOutlineLayer.GKO', rectOutlineGerber(widthMm, heightMm, { open: overrides.openOutline })]]),
+    // Plain inner layers make it a multilayer pack (JLC: 0.09 mm spacing instead of 0.10)
+    ...Array.from({ length: overrides.innerLayers ?? 0 }, (_, i) => [`Gerber_InnerLayer${i + 1}.G${i + 1}`, copperGerber([], {}, [])]),
     ['Drill_PTH_Through_Via.DRL', drillFile(exportedVias)],
     ...(overrides.pthHoles ? [['Drill_PTH_Through.DRL', drillFile(overrides.pthHoles)]] : []),
   ];
@@ -269,6 +291,68 @@ test('Case 5 injected faults are all caught as P0/P1 with tool provenance', () =
   );
 });
 
+test('shorts, open nets and small gaps are found in the exported copper itself', () => {
+  const run = (overrides, spoil = () => {}) => {
+    const fx = makeFixture(overrides);
+    try {
+      spoil(fx);
+      const res = crossCheck({ pack: inspectPack({ gerberZip: fx.zipPath, bomCsv: fx.bomPath, cplCsv: fx.cplPath }), snapshot: fx.snapshot });
+      return { ...res, nets: res.findings.filter(f => /^MFG-02[678]$/.test(f.ruleId)) };
+    } finally {
+      fx.cleanup();
+    }
+  };
+  const good = run({});
+  assert.deepEqual(good.nets, []);
+  assert.deepEqual([good.copper.padsChecked, good.copper.platedHoles, good.copper.minGapMm, good.copper.floatingCopperCount], [8, 2, 0.1, 0]);
+
+  // More than two copper layers: JLCPCB's 0.09 mm, said in the summary and in the finding.
+  const multilayer = run({ innerLayers: 2, spoilCopper: c => c.top.push([[30, 20], [30, 10.32]]) });
+  assert.equal(multilayer.copper.minGapMm, 0.09);
+  assert.match(multilayer.nets.find(f => f.ruleId === 'MFG-028')?.observation ?? '', /the limit is 0\.09 mm/);
+
+  const short = run({ spoilCopper: c => c.top.push([[30, 10], [30, 20]]) }).nets;
+  assert.deepEqual(short.map(f => [f.ruleId, f.severity]), [['MFG-026', 'P0']]);
+  assert.match(short[0].observation, /join GND and SDA/);
+  assert.deepEqual([...short[0].designators].sort(), ['C1', 'R1']);
+
+  const open = run({ spoilCopper: c => c.top.splice(2, 1, [[11.6, 10], [35, 10]]) }).nets;
+  assert.deepEqual(open.map(f => [f.ruleId, f.severity]), [['MFG-027', 'P0']]);
+  assert.match(open[0].observation, /SDA is in 2 separate pieces: R1\.2 \| U1\.1/);
+  // With D1 the other way round VBUS changes layer through both vias: losing one drill hit opens it.
+  assert.deepEqual(run({ d1SwappedNets: true }).nets, []);
+  assert.deepEqual(run({ d1SwappedNets: true, exportedVias: [{ xMm: 15, yMm: 15, holeMm: 0.3 }] }).nets.map(f => f.ruleId), ['MFG-027']);
+
+  // SDA runs at y = 10 with a 0.25 mm track; a GND stub that ends at 10.32 leaves 0.07 mm.
+  const close = run({ spoilCopper: c => c.top.push([[30, 20], [30, 10.32]]) }).nets;
+  assert.deepEqual(close.map(f => [f.ruleId, f.severity]), [['MFG-028', 'P1']]);
+  assert.match(close[0].observation, /GND and SDA are at most 0\.0[789]\d* mm apart on Gerber_TopLayer\.GTL at \(\d+\.?\d*, \d+\.?\d*\) mm; the limit is 0\.1 mm/);
+
+  // What cannot be checked is said, and keeps the result from passing.
+  const skipped = res => [res.status, res.skippedChecks.map(s => s.checkId).filter(id => /^MFG-02[67]/.test(id))];
+  assert.deepEqual(skipped(run({}, fx => { for (const p of Object.values(fx.snapshot.placements)) for (const q of p.pads) delete q.net; })), ['incomplete', ['MFG-026..028']]);
+  const odd = run({ topCopperOpts: { header: '%SRX2Y1I5J0*%' } });
+  assert.deepEqual(skipped(odd), ['incomplete', ['MFG-026..028']]);
+  assert.match(odd.skippedChecks[0].reason, /could not be rebuilt: Gerber_TopLayer\.GTL: Gerber command SRX2Y1I5J0/);
+  assert.equal(odd.copper, null);
+  assert.deepEqual(skipped(run({}, fx => { delete fx.snapshot.placements.R1.pads[0].net; })), ['incomplete', ['MFG-027:nets']]);
+  assert.deepEqual(skipped(run({}, fx => { fx.snapshot.placements.R1.pads.push({ padNumber: '3', xMm: 5, yMm: 5, net: 'SDA' }); })).at(1), ['MFG-027:pads']);
+});
+
+test('the copper around a pad is measured from the pack, by the pad\'s name', () => {
+  const fx = makeFixture();
+  try {
+    const pack = inspectPack({ gerberZip: fx.zipPath });
+    const out = measurePadCopper({ pack, snapshot: fx.snapshot, pad: 'U1.1', withinMm: 50 });
+    // Two 0.8 mm pads and 23.4 + 5 mm of 0.25 mm track, less what the pads already cover; the track is 13 cells wide.
+    assert.ok(Math.abs(out.joinedMm2 - (2 * Math.PI * 0.16 + 0.26 * (28.4 - 0.8))) < 0.1, JSON.stringify(out));
+    assert.deepEqual([out.net, out.layer, out.boardSizeMm, out.boardAreaMm2], ['SDA', 'Gerber_TopLayer.GTL', [50, 30], 1500]);
+    assert.throws(() => measurePadCopper({ pack, snapshot: fx.snapshot, pad: 'U9.1', withinMm: 5 }), /no pad U9\.1/);
+  } finally {
+    fx.cleanup();
+  }
+});
+
 test('Missing optional snapshot fields or unknown polarized baseline degrades honestly to incomplete/unverified', () => {
   const fx = makeFixture();
   try {
@@ -324,6 +408,7 @@ test('Report writer emits diff.json, report.md, and zero-external-link report.ht
     assert.doesNotMatch(html, /https?:\/\//i, 'report.html must contain zero external URLs');
     assert.match(html, /Provenance Notice/);
     assert.match(html, /MFG-018/);
+    assert.match(html, /Closest Different Nets<\/div><div class="val">(at most [\d.]+ mm|&gt; 0\.2 mm)</);
     assert.match(html, /prefers-color-scheme:\s*dark/, 'report.html must provide dark mode styles');
     const md = fs.readFileSync(path.join(runDir, 'report.md'), 'utf8');
     assert.match(md, /Suggestion|Adjust CPL rotation/i, 'report.md must include actionable suggestions');
@@ -491,6 +576,56 @@ test('the red 0603 LED C2286 takes JLCEDA\'s own footprint name, and a wrong siz
   assert.deepEqual(footprintFindings('LED_0603'), []);
   assert.equal(footprintFindings('LED-SMD_L1.0-W0.5-R-RD').length, 1);
   assert.equal(footprintFindings('LED-SMD_L2.0-W1.25-R-RD').length, 1);
+});
+
+test('a finding rests on its parts and where they sit; the whole check names nothing (#357)', () => {
+  const evidence = suggestedEvidence([
+    { ruleId: 'MFG-011', title: 'BOM quantity', designators: ['R2', 'R1', 'R1'] },
+    { ruleId: 'MFG-007', title: 'drill count', designators: [] },
+    { ruleId: 'MFG-012', title: 'too many', designators: Array.from({ length: 129 }, (_, i) => `C${i}`) },
+  ]);
+  assert.deepEqual(evidence, [
+    {
+      subject: 'BOM quantity',
+      verdict: 'fail',
+      reference: 'mfg_cross_check MFG-011',
+      files: [],
+      dependsOn: ['part:R1', 'part:R2', 'placement:R1', 'placement:R2'],
+    },
+    { reference: 'mfg_cross_check', files: [] },
+  ]);
+});
+
+test('every suggestion names the exports it read, so a new export expires it (#357)', () => {
+  const exports = [
+    { path: '/p/fab/gerber.zip', sha256: 'a'.repeat(64) },
+    { path: 'C:\\p\\fab\\bom.csv', sha256: 'b'.repeat(64) },
+  ];
+  const evidence = suggestedEvidence([{ ruleId: 'MFG-011', title: 'BOM quantity', designators: ['R1'] }], exports);
+  const files = ['/p/fab/gerber.zip', 'C:\\p\\fab\\bom.csv'];
+  const read = `gerber.zip:${'a'.repeat(12)}, bom.csv:${'b'.repeat(12)}`;
+  assert.deepEqual(evidence[0].files, files);
+  assert.equal(evidence[0].reference, `mfg_cross_check MFG-011 (${read})`);
+  assert.deepEqual(evidence[1], { reference: `mfg_cross_check (${read})`, files });
+});
+
+test('the exports read are hashed, a Gerber directory file by file (#357)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mfg-exports-'));
+  try {
+    const gerbers = path.join(dir, 'gerber');
+    fs.mkdirSync(path.join(gerbers, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(gerbers, 'b.GTL'), 'top');
+    fs.writeFileSync(path.join(gerbers, 'a.GBL'), 'bottom');
+    fs.writeFileSync(path.join(dir, 'bom.csv'), 'Designator');
+    const sha = text => crypto.createHash('sha256').update(text).digest('hex');
+    assert.deepEqual(exportsRead({ gerberDir: gerbers, bomCsv: path.join(dir, 'bom.csv'), cplCsv: null }), [
+      { path: path.join(gerbers, 'a.GBL'), sha256: sha('bottom') },
+      { path: path.join(gerbers, 'b.GTL'), sha256: sha('top') },
+      { path: path.join(dir, 'bom.csv'), sha256: sha('Designator') },
+    ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("C2286 is read by its own symbol, where pin 2 is the cathode: a right LED is not called reversed (#373)", () => {

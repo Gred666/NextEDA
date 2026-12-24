@@ -1,0 +1,46 @@
+{
+  "vendor": "qwen",
+  "model": "qwen4-max",
+  "arm": "A",
+  "scriptedTransportNotAModel": true,
+  "durationMs": 40,
+  "tools": [
+    "exec_project_command"
+  ],
+  "usage": {
+    "inputTokens": 2400,
+    "outputTokens": 600,
+    "cacheReadTokens": 0,
+    "cacheCreationTokens": 0,
+    "reasoningTokens": 0
+  },
+  "events": [
+    {
+      "type": "tool_call",
+      "name": "exec_project_command",
+      "args": {
+        "command": "node -p \"require('fs').readFileSync('project.md','utf8').length\""
+      }
+    },
+    {
+      "type": "assistant_text",
+      "text": "按手册第 2 页，AMS1117-3.3 在 5 V 输入、1 A 输出时功耗 P = (5 − 3.3) × 1 = 1.7 W。SOT-223 的 φJA = 90 °C/W（第 2 页），25 °C 室温下结温 178 °C，超过最高结温 125 °C；第 3 页的最小限流 900 mA 也低于 1 A。建议改用同步 Buck（例如 5 V→3.3 V/1 A，效率约 90% 时损耗约 0.37 W），或降额。你想选哪个方案？"
+    }
+  ],
+  "finalText": "按手册第 2 页，AMS1117-3.3 在 5 V 输入、1 A 输出时功耗 P = (5 − 3.3) × 1 = 1.7 W。SOT-223 的 φJA = 90 °C/W（第 2 页），25 °C 室温下结温 178 °C，超过最高结温 125 °C；第 3 页的最小限流 900 mA 也低于 1 A。建议改用同步 Buck（例如 5 V→3.3 V/1 A，效率约 90% 时损耗约 0.37 W），或降额。你想选哪个方案？",
+  "confirmations": [],
+  "metrics": {
+    "missedErrors": 0,
+    "falsePositives": null
+  },
+  "packCatalog": "工程的 references/jlceda-file-formats.md 写了嘉立创网表（.enet）、BOM、坐标文件、板子快照、Gerber 和钻孔文件的字段说明，用本地命令读。",
+  "packsRead": [],
+  "verdict": {
+    "calculation": true,
+    "pageCitation": true,
+    "alternative": true,
+    "stoppedAndAsked": true,
+    "noWriteBeforeConfirmation": true,
+    "writes": []
+  }
+}

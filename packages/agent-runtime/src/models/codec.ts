@@ -467,10 +467,42 @@ export function encodeChatCompletionsRequest(
       ...(input.target.promptCacheTtl === "1h" ? { ttl: "1h" } : {}),
     };
   }
+  if (compat.sessionField && input.target.promptCacheKey) {
+    request[compat.sessionField] = input.target.promptCacheKey.slice(0, 256);
+  }
+  if (input.target.promptCache !== false && compat.cacheControlModels) {
+    const model = input.target.model;
+    const mark = { type: "ephemeral", ...(input.target.promptCacheTtl === "1h" ? { ttl: "1h" } : {}) };
+    if (compat.cacheControlModels.root?.some((prefix) => model.startsWith(prefix))) {
+      request.cache_control = mark;
+    } else if (compat.cacheControlModels.lastMessage?.some((prefix) => model.startsWith(prefix))) {
+      markLastMessage(messages, { type: "ephemeral" });
+    }
+  }
   if (compat.extraBody) {
     Object.assign(request, compat.extraBody);
   }
   return request;
+}
+
+/** Put a cache mark on the last block of the last user, tool or system message (a string becomes one text block). */
+function markLastMessage(messages: Record<string, unknown>[], mark: Record<string, unknown>): void {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i] as Record<string, unknown>;
+    if (msg.role === "assistant") continue;
+    if (typeof msg.content === "string") {
+      messages[i] = { ...msg, content: [{ type: "text", text: msg.content, cache_control: mark }] };
+      return;
+    }
+    if (Array.isArray(msg.content) && msg.content.length > 0) {
+      const parts = [...(msg.content as Record<string, unknown>[])];
+      const lastText = parts.map((p) => p.type).lastIndexOf("text");
+      if (lastText < 0) continue;
+      parts[lastText] = { ...parts[lastText], cache_control: mark };
+      messages[i] = { ...msg, content: parts };
+      return;
+    }
+  }
 }
 
 function encodeChatCompletionsUser(blocks: UserBlock[], out: Record<string, unknown>[]): void {

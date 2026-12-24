@@ -1,6 +1,12 @@
 import type { ProviderConfig } from "./types.js";
 
-const LOCAL_GATEWAY_PLACEHOLDER_KEY = "nexteda-local-gateway";
+export const LOCAL_GATEWAY_PLACEHOLDER_KEY = "nexteda-local-gateway";
+/**
+ * `num_ctx` sent on Ollama's native route when nothing states a window (#238): big enough for the system
+ * prompt and tools, small enough for most GPUs. Here and not in `ollama.ts`, because the testcases load this
+ * file straight from source, where a value import of another module would not resolve.
+ */
+export const OLLAMA_DEFAULT_NUM_CTX = 32_768;
 /**
  * The smallest window a listing or a refusal is believed for (the desktop settings take the same floor):
  * the system prompt and tool schemas alone are larger, so a smaller figure is a placeholder or a misread,
@@ -116,15 +122,40 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
   },
   {
     id: "magpie",
+    gateway: true,
     name: "Magpie Local Gateway",
     wireApi: "openai-chat-completions",
     baseUrl: "http://127.0.0.1:3425/v1",
     allowEmptyKey: true,
+    compat: { reasoningField: "reasoning_content", replayReasoning: true, sessionHeader: "X-Magpie-Session" },
+  },
+  {
+    // The same gateway's Anthropic Messages endpoint (`/v1/messages`, per its reference read 2026-12-23):
+    // the request passes straight through to an Anthropic vendor, cache marks included.
+    id: "magpie-anthropic",
+    gateway: true,
+    name: "Magpie Local Gateway (Anthropic Messages)",
+    wireApi: "anthropic-messages",
+    baseUrl: "http://127.0.0.1:3425",
+    allowEmptyKey: true,
+    compat: { sessionHeader: "X-Magpie-Session" },
+  },
+  {
+    // OrcaRouter's cloud API (base URL as in its integrations, read 2026-12-23). `orcarouter/auto` picks an
+    // upstream provider per request; the lead warns about it (route_warning).
+    id: "orcarouter",
+    gateway: true,
+    name: "OrcaRouter Cloud",
+    wireApi: "openai-chat-completions",
+    baseUrl: "https://api.orcarouter.ai/v1",
+    apiKeys: ["$ORCAROUTER_API_KEY"],
     compat: { reasoningField: "reasoning_content", replayReasoning: true },
   },
   {
-    id: "orcarouter",
-    name: "OrcaRouter Local / Cloud",
+    // Self-hosted OrcaRouter Lite; its docs give no default port, so 3000 is a guess to override with baseUrl.
+    id: "orcarouter-local",
+    gateway: true,
+    name: "OrcaRouter Lite (local)",
     wireApi: "openai-chat-completions",
     baseUrl: "http://127.0.0.1:3000/v1",
     allowEmptyKey: true,
@@ -132,18 +163,34 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
   },
   {
     id: "openrouter",
+    gateway: true,
     name: "OpenRouter",
     wireApi: "openai-chat-completions",
     baseUrl: "https://openrouter.ai/api/v1",
     apiKeys: ["$OPENROUTER_API_KEY"],
-    compat: { reasoningField: "reasoning", replayReasoning: true },
+    // Sticky routing and cache marks as OpenRouter's prompt-caching guide gives them (read 2026-12-23):
+    // `session_id` at the top level; Anthropic models take `cache_control` at the root, Gemini and Qwen
+    // in a content block; OpenAI and DeepSeek cache by themselves.
+    compat: {
+      reasoningField: "reasoning",
+      replayReasoning: true,
+      sessionField: "session_id",
+      cacheControlModels: {
+        root: ["anthropic/", "~anthropic/"],
+        lastMessage: ["google/", "~google/", "qwen/"],
+      },
+    },
   },
   {
     id: "ollama",
+    gateway: true,
     name: "Ollama (Local)",
-    wireApi: "openai-chat-completions",
+    // Native /api/chat (#238): it carries num_ctx, which the OpenAI-compatible endpoint can't. The base URL
+    // keeps `/v1` so model listing (`/v1/models`) works; the native calls go to its root.
+    wireApi: "ollama-chat",
     baseUrl: "http://127.0.0.1:11434/v1",
     allowEmptyKey: true,
+    defaultContextWindow: OLLAMA_DEFAULT_NUM_CTX,
     compat: { reasoningField: "reasoning_content", replayReasoning: true },
   },
 ];

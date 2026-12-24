@@ -511,7 +511,8 @@ describe("Host-confirmed tools", () => {
       });
       await agent.runTurn("Promote it");
       expect(cards).toHaveLength(0);
-      expect(calls).toEqual(["workspace_promote_workcopy"]);
+      // Promoting is review-gated (#238): the runtime first reads the fingerprints to compare with a review.
+      expect(calls).toEqual(["workspace_fingerprints", "workspace_promote_workcopy"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -555,6 +556,21 @@ describe("Decision card attachment", () => {
       { category: "native_eda_write", action: "workspace_promote_workcopy", summary: "m", attachment },
       { category: "native_eda_write", action: "workspace_promote_workcopy", summary: "n" },
     ]);
+  });
+});
+
+describe("Host confirmations without a category", () => {
+  it("asks neutrally instead of calling them a file deletion", async () => {
+    const seen: string[] = [];
+    const policy = new PolicyEngine({
+      approvalHandler: async (request) => {
+        seen.push(request.category);
+        return { approved: true };
+      },
+    });
+    await policy.confirmHostRequest({ tool: "experience_write", message: "m" });
+    await policy.confirmHostRequest({ message: "n" });
+    expect(seen).toEqual(["host_confirmation", "host_confirmation"]);
   });
 });
 
