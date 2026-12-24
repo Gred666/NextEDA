@@ -105,10 +105,22 @@ await server.connect(transport);
         { uri: "nexteda://run/p/r1/", name: "run-index.json" },
       ]);
 
-      // 慢调用：调用方给的 timeoutMs 生效（默认是 SDK 的 60 秒，嘉立创第一次探测要更久）
+      // 慢调用：调用方给的 timeoutMs 生效（不给时按宿主自己的上限放宽，嘉立创冷启动超过 SDK 的 60 秒）
       const started = Date.now();
       await expect(client.callTool("slow", {}, { timeoutMs: 300 })).rejects.toThrow(/timed out/i);
       expect(Date.now() - started).toBeLessThan(1000);
+
+      // 没给 timeoutMs 时用客户端的上限，没确认的工具也一样
+      const patient = await StdioMcpClient.connect(
+        { command: process.execPath, args: [serverScript] },
+        undefined,
+        { confirmationTimeoutMs: 300 },
+      );
+      try {
+        await expect(patient.callTool("slow", {})).rejects.toThrow(/timed out/i);
+      } finally {
+        await patient.close();
+      }
 
       const resources = await client.listResources();
       expect(resources[0]?.uri).toBe("nexteda://workspace/project.md");
