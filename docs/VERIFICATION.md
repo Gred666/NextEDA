@@ -119,6 +119,7 @@ pnpm -C apps/desktop build
 pnpm -C apps/desktop exec playwright test
 ```
 
+- e2e 的窗口放在屏幕外，不闪、不抢焦点，动画和截图照常。要看着跑就设 `NEXTEDA_OFFSCREEN_WINDOW=0`。不经 `playwright.config.ts` 自己起 Electron 的脚本，要自己设 `NEXTEDA_OFFSCREEN_WINDOW=1`。
 - `e2e/host.spec.ts` 用真的 `nexteda-host`：先 `cargo build -p nexteda-host`（没编则整个文件跳过）；假网关按「工具 <名字> <JSON>」脚本化工具调用。转正决策卡的 Diff 一例还要本机有 `node`（宿主用 `NEXTEDA_NODE` 起假嘉立创插件 `e2e/fixtures/fake-eda`）；图是夹具写的，真机嘉立创的渲染图未验证。
 - 图纸画布的帧时间只在设了 `NEXTEDA_PERF=1` 时量（单独跑）：`NEXTEDA_PERF=1 pnpm -C apps/desktop exec playwright test e2e/host.spec.ts -g 帧时间`。
 - `e2e/agent-worker.spec.ts` 起一个本机假的 Anthropic 网关（`e2e/gateway.ts`，真 SSE），用环境变量把 Worker 指过去；用例直接经预加载桥和 MessagePort 驱动 Worker。杀 Worker 用 `process.kill`。
@@ -199,6 +200,12 @@ cargo run --locked --quiet -p nexteda-host -- plugins plugins
 - CI 在 Ubuntu、Windows 与 Node 24、26 上各跑一次，零第三方依赖（仅 `node:` 内置模块）。
 - 覆盖：ZIP Central Directory 路径穿越/绝对路径/符号链接/重复成员/ZIP 炸弹（含伪造未压缩头）拦截；RS-274X/X2 宏、区域、空铜层与板框闭合度解析；Excellon 公制/英制/LZ/TZ/G85 槽孔；UTF-16LE/UTF-8/GB18030 BOM & CPL 与 PADS 网表；用例 1 零差异基线、用例 5 故障 #3 合法 180° 同步旋转正例（零误报）、7 类注入故障全部拦截、缺失可选字段/未知极性基准降级为 `incomplete` + `unverified`；离线零外链 `report.html` 与证据声明；以及与宿主一致的 `--permission` 跨进程沙箱（Node 26 矩阵实测断言联网被 `ERR_ACCESS_DENIED` 拦截）。
 - 铜皮还原（#234）：各种焊盘、宏、圆弧、负片画出来的面积，跨层短路、断路、间距，非金属化孔和槽孔，不支持的写法和过大的板子如实跳过，`mfg_pad_copper` 的面积。真板结果和用时见 [制造文件独立对账插件](制造文件独立对账插件.md) 第 8 节。
+
+### 上电清单插件（`ci-core`，#378）
+
+```bash
+node --test "plugins/bringup/tests/*.test.mjs"
+```
 
 ## 八、叠层包与受控阻抗/回流路径插件（`ci-core` 的 `impedance-check` 任务，#257）
 
