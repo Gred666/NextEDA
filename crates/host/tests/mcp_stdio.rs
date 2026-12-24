@@ -2239,14 +2239,12 @@ fn mcp_stdio_runs_plugins_installed_from_folder_zip_and_git() -> Result<()> {
     let who = git2::Signature::now("t", "t@example.invalid")?;
     let tree = repo.find_tree(index.write_tree()?)?;
     repo.commit(Some("HEAD"), &who, &who, "c", &tree, &[])?;
-    let url = format!(
-        "file:///{}",
-        scratch
-            .path()
-            .join("repo")
-            .to_string_lossy()
-            .replace('\\', "/")
-    );
+    let repo_path = scratch
+        .path()
+        .join("repo")
+        .to_string_lossy()
+        .replace('\\', "/");
+    let url = format!("file:///{}", repo_path.trim_start_matches('/'));
 
     let installer = Installer {
         data_dir: &data,
