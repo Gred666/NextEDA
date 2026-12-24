@@ -60,6 +60,8 @@ const PLUGIN_ACTIONS: Record<string, string> = {
   jlceda_object_fingerprints: "核对器件和走线有没有改过",
   schreview_run: "按清单评审原理图",
   schreview_merge: "汇总评审结果",
+  bringup_checklist: "列出首次上电要量什么",
+  bringup_check_readings: "比对实测读数",
   mfg_inspect_pack: "查看生产文件",
   mfg_cross_check: "核对生产文件和板子",
   mfg_pad_copper: "量焊盘连着的铜",

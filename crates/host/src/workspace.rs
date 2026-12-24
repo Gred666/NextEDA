@@ -4090,11 +4090,9 @@ mod tests {
         fs::write(dir.path().join("main.board"), r#"{"R5":"10k","R6":"5k1"}"#)?;
         let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
         let fake = with_fake_plugin(&mut ws);
-        let cache = crate::fingerprint_cache::FingerprintCache::with_backoff(
-            fake.clone(),
-            std::time::Duration::from_millis(300),
-            std::time::Duration::from_secs(2),
-        );
+        let pause = std::time::Duration::from_secs(30);
+        let (cache, pass) =
+            crate::fingerprint_cache::with_test_clock(fake.clone(), pause, pause * 4);
         ws.fingerprinter =
             evidence_deps::FingerprinterSlot::from_cache(cache.clone(), std::time::Duration::ZERO);
         // Record, waiting outside as the MCP server does.
@@ -4128,7 +4126,7 @@ mod tests {
         );
 
         fake.fail.store(false, Ordering::SeqCst);
-        std::thread::sleep(std::time::Duration::from_millis(350));
+        pass(pause);
         session.status()?;
         assert!(cache.wait_idle(std::time::Duration::from_secs(5)));
         let status = session.status()?;

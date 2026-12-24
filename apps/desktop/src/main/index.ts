@@ -126,6 +126,9 @@ const worker = new WorkerSupervisor({
   readyTimeoutMs: WORKER_READY_TIMEOUT_MS,
 });
 
+/** 端到端测试时窗口放在屏幕外：不闪，也不抢正在用电脑的人的焦点（`playwright.config.ts` 设）。安装包不认这个变量 */
+const OFFSCREEN = !app.isPackaged && process.env.NEXTEDA_OFFSCREEN_WINDOW === "1";
+
 function createWindow(): void {
   const dark = nativeTheme.shouldUseDarkColors;
   const win = new BrowserWindow({
@@ -134,6 +137,7 @@ function createWindow(): void {
     minWidth: 1024,
     minHeight: 640,
     show: false,
+    ...(OFFSCREEN && { x: -20_000, y: 0, skipTaskbar: true }),
     title: "NextEDA",
     backgroundColor: windowBackground(dark),
     titleBarStyle: "hidden",
@@ -145,9 +149,14 @@ function createWindow(): void {
       nodeIntegration: false,
       webviewTag: false,
       spellcheck: false,
+      // 屏幕外的窗口可能被当成后台页，动画和定时器会被限制
+      backgroundThrottling: !OFFSCREEN,
     },
   });
-  win.once("ready-to-show", () => win.show());
+  win.once("ready-to-show", () => {
+    if (OFFSCREEN) win.showInactive();
+    else win.show();
+  });
   const loading = DEV_URL ? win.loadURL(DEV_URL) : win.loadFile(PAGE_PATH);
   loading.catch((err: unknown) => {
     console.error("界面加载失败", err);
