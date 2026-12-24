@@ -13,6 +13,8 @@ import {
 
 interface ProjectFile {
   dir?: string;
+  /** 新项目建在哪；没改过就是「文档/NextEDA」 */
+  root?: string;
   trusted?: string[];
   recent?: Recent[];
 }
@@ -107,6 +109,16 @@ export class ProjectStore {
     return (file.recent ?? []).find((r) => key(r.dir) === wanted);
   }
 
+  async root(): Promise<string | undefined> {
+    return (await this.load()).root;
+  }
+
+  async setRoot(root: string): Promise<void> {
+    const file = await this.load();
+    file.root = resolve(root);
+    await this.save(file);
+  }
+
   async setTrusted(trusted: boolean): Promise<ProjectView> {
     const file = await this.load();
     if (file.dir === undefined) return { dir: null, trusted: false };
@@ -127,6 +139,7 @@ export class ProjectStore {
       const raw = JSON.parse(await readFile(join(this.dir, "project.json"), "utf8")) as ProjectFile;
       this.file = {
         ...(typeof raw.dir === "string" ? { dir: raw.dir } : {}),
+        ...(typeof raw.root === "string" ? { root: raw.root } : {}),
         trusted: Array.isArray(raw.trusted) ? raw.trusted.filter((k) => typeof k === "string") : [],
         recent: Array.isArray(raw.recent) ? raw.recent.filter(isRecent).slice(0, RECENT_LIMIT) : [],
       };

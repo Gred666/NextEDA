@@ -32,6 +32,7 @@ import {
   type EdaOpenResult,
   type ExportStart,
   type OpenRecentResult,
+  PROJECT_CHOOSE_ROOT_CHANNEL,
   PROJECT_CLOSE_CHANNEL,
   PROJECT_CREATE_CHANNEL,
   PROJECT_EDA_FILES_CHANNEL,
@@ -39,10 +40,12 @@ import {
   PROJECT_EXPORT_CHANNEL,
   PROJECT_FORGET_CHANNEL,
   PROJECT_GET_CHANNEL,
+  PROJECT_KEEP_DRAWING_CHANNEL,
   PROJECT_NOTE_CHANNEL,
   PROJECT_OPEN_CHANNEL,
   PROJECT_OPEN_RECENT_CHANNEL,
   PROJECT_RECENT_CHANNEL,
+  PROJECT_ROOT_CHANNEL,
   PROJECT_TRUST_CHANNEL,
   type ProjectView,
   type RecentProject,
@@ -56,6 +59,7 @@ import {
   SETTINGS_SAVE_CHANNEL,
   type Settings,
 } from "../shared/settings";
+import { DrawingStore } from "./drawing-store";
 import { findEdaFiles, resolveEdaFile } from "./eda-files";
 import { externalUrl, ownPage } from "./guard";
 import { locateHost } from "./host-locate";
@@ -95,6 +99,7 @@ const secretCrypto: SecretCrypto = {
 };
 let settingsStore: SettingsStore | undefined;
 let projectStore: ProjectStore | undefined;
+let drawingStore: DrawingStore | undefined;
 let currentProject: ProjectView = { dir: null, trusted: false };
 /** 启动 Worker 时才解出密钥；fork 是同步的，所以设置和密钥在重启前先读好放这里 */
 let launchSettings: { settings: Settings; keys: Awaited<ReturnType<SettingsStore["decryptKeys"]>> } = {
@@ -275,14 +280,39 @@ ipcMain.handle(
     return picked.canceled || !dir ? null : applyProject(await store.open(dir));
   }),
 );
+/** 新项目建在哪：设置里改过的，否则「文档/NextEDA」。安装包不认环境变量，它只给端到端测试用 */
+async function projectsRoot(store: ProjectStore): Promise<string> {
+  const override = app.isPackaged ? undefined : process.env.NEXTEDA_PROJECTS_ROOT;
+  return override || (await store.root()) || join(app.getPath("documents"), "NextEDA");
+}
+ipcMain.handle(PROJECT_ROOT_CHANNEL, projectHandler(projectsRoot));
+ipcMain.handle(
+  PROJECT_CHOOSE_ROOT_CHANNEL,
+  projectHandler(async (store, event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const options = {
+      title: "新项目建在哪个文件夹里",
+      properties: ["openDirectory" as const, "createDirectory" as const],
+    };
+    const picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    const dir = picked.filePaths[0];
+    if (!picked.canceled && dir) await store.setRoot(dir);
+    return projectsRoot(store);
+  }),
+);
+ipcMain.handle(PROJECT_KEEP_DRAWING_CHANNEL, (event, image: unknown) =>
+  projectHandler(async () => {
+    const dir = currentProject.dir;
+    return dir !== null && ((await drawingStore?.keep(dir, image)) ?? false);
+  })(event),
+);
+
 // 新项目：渲染进程只给那句话，位置和名字由主进程定。刚建的空文件夹里没有别人的东西，直接可写；
 // 只有这一条路会不问就信任，打开已有文件夹仍是只读起步
 ipcMain.handle(PROJECT_CREATE_CHANNEL, (event, said: unknown) =>
   projectHandler(async (store): Promise<OpenRecentResult> => {
     if (typeof said !== "string") return { ok: false, reason: "参数不对" };
-    // 安装包不认这个变量：端到端测试拿它把新项目建在临时目录里，不碰用户的「文档」
-    const override = app.isPackaged ? undefined : process.env.NEXTEDA_PROJECTS_ROOT;
-    const root = override || join(app.getPath("documents"), "NextEDA");
+    const root = await projectsRoot(store);
     let dir: string;
     try {
       dir = await createProjectDir(root, said.slice(0, CREATE_TEXT_LIMIT));
@@ -300,10 +330,14 @@ ipcMain.handle(
   PROJECT_CLOSE_CHANNEL,
   projectHandler(async (store) => applyProject(await store.close())),
 );
-ipcMain.handle(
-  PROJECT_RECENT_CHANNEL,
-  projectHandler((store) => store.recent()),
-);
+const boards = async (store: ProjectStore): Promise<RecentProject[]> =>
+  Promise.all(
+    (await store.recent()).map(async (r) => {
+      const drawing = await drawingStore?.read(r.dir);
+      return drawing ? { ...r, drawing } : r;
+    }),
+  );
+ipcMain.handle(PROJECT_RECENT_CHANNEL, projectHandler(boards));
 ipcMain.handle(PROJECT_OPEN_RECENT_CHANNEL, (event, dir: unknown) =>
   projectHandler(async (store): Promise<OpenRecentResult> => {
     const opened = await store.openRecent(dir);
@@ -313,8 +347,10 @@ ipcMain.handle(PROJECT_OPEN_RECENT_CHANNEL, (event, dir: unknown) =>
 );
 ipcMain.handle(PROJECT_FORGET_CHANNEL, (event, dir: unknown) =>
   projectHandler(async (store): Promise<RecentProject[]> => {
-    if ((await store.forget(dir)).closed) await applyProject(await store.get());
-    return store.recent();
+    const gone = await store.forget(dir);
+    if (gone.closed) await applyProject(await store.get());
+    if (typeof dir === "string") await drawingStore?.forget(dir);
+    return boards(store);
   })(event),
 );
 ipcMain.handle(PROJECT_NOTE_CHANNEL, (event, dir: unknown, status: unknown) =>
@@ -386,6 +422,7 @@ app
   .then(async () => {
     settingsStore = new SettingsStore(app.getPath("userData"), secretCrypto);
     projectStore = new ProjectStore(app.getPath("userData"));
+    drawingStore = new DrawingStore(app.getPath("userData"));
     await refreshLaunchSettings();
     nativeTheme.themeSource = launchSettings.settings.theme ?? "system";
     worker.start();

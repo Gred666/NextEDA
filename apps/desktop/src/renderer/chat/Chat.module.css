@@ -618,10 +618,10 @@ p.toolHead {
 }
 
 .home > .below {
-  width: min(712px, 100%);
+  width: min(1100px, 100%);
   display: grid;
   gap: 32px;
-  padding: 8px 16px;
+  padding: 24px 0 8px;
 }
 
 /* 输入框压在下面那块虚边的上面 */

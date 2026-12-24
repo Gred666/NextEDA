@@ -18,6 +18,9 @@ export const PROJECT_RECENT_CHANNEL = "project:recent";
 export const PROJECT_OPEN_RECENT_CHANNEL = "project:open-recent";
 export const PROJECT_FORGET_CHANNEL = "project:forget";
 export const PROJECT_NOTE_CHANNEL = "project:note";
+export const PROJECT_KEEP_DRAWING_CHANNEL = "project:keep-drawing";
+export const PROJECT_ROOT_CHANNEL = "project:root";
+export const PROJECT_CHOOSE_ROOT_CHANNEL = "project:choose-root";
 
 /** 首页「最近的项目」里最多记几个 */
 export const RECENT_LIMIT = 8;
@@ -33,6 +36,8 @@ export interface RecentProject {
   at: number;
   /** 目录已经不在原处 */
   missing: boolean;
+  /** 最近一次同意过的原理图（`data:` 地址）；还没有就没有 */
+  drawing?: string;
 }
 
 /** 渲染进程给的那句话最多看这么长 */

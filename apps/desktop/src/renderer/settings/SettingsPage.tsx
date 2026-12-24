@@ -26,12 +26,12 @@ import { Mark } from "../Mark";
 import { Technical } from "../Technical";
 import styles from "./Settings.module.css";
 
-const PAGES = ["模型", "工具", "外观", "关于"] as const;
+const PAGES = ["模型", "工具", "外观", "项目", "关于"] as const;
 type Page = (typeof PAGES)[number];
 
 type Save = (update: SettingsUpdate) => Promise<SaveResult>;
 
-export function SettingsDialog({
+export function SettingsPage({
   view,
   save,
   focus,
@@ -47,22 +47,19 @@ export function SettingsDialog({
   onEdaAction: (id: GuideActionId) => void;
   onClose: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [page, setPage] = useState<Page>("模型");
-  // 模态：焦点留在对话框里，Esc 关闭
+  const back = useRef<HTMLButtonElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  // 整页：焦点进来落在「返回」上，Esc 回去
   useEffect(() => {
-    const el = dialog.current;
-    if (el && !el.open) el.showModal();
+    back.current?.focus();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && close.current();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
   return (
-    // biome-ignore lint/a11y/useKeyWithClickEvents: 点遮罩关闭；键盘用 Esc，是 <dialog> 自带的
-    <dialog
-      ref={dialog}
-      className={styles.dialog}
-      aria-label="设置"
-      onClose={onClose}
-      onClick={(e) => e.target === e.currentTarget && e.currentTarget.close()}
-    >
+    <section className={styles.screen} aria-label="设置">
       <div className={styles.frame}>
         <nav className={styles.nav} aria-label="设置分类">
           {PAGES.map((name) => (
@@ -79,8 +76,8 @@ export function SettingsDialog({
         <div className={styles.page}>
           <header className={styles.head}>
             <h2>{page}</h2>
-            <button type="button" className={styles.quiet} onClick={() => dialog.current?.close()}>
-              关闭
+            <button ref={back} type="button" className={styles.quiet} onClick={onClose}>
+              返回
             </button>
           </header>
           {page === "模型" && <Models view={view} save={save} focus={focus} />}
@@ -90,15 +87,39 @@ export function SettingsDialog({
               onAction={(id) => {
                 onEdaAction(id);
                 // 授权卡发在对话里，对话框挡着就看不见
-                if (id === "authorize") dialog.current?.close();
+                if (id === "authorize") onClose();
               }}
             />
           )}
           {page === "外观" && <Appearance view={view} save={save} />}
+          {page === "项目" && <Projects />}
           {page === "关于" && <About />}
         </div>
       </div>
-    </dialog>
+    </section>
+  );
+}
+
+function Projects() {
+  const [root, setRoot] = useState("");
+  useEffect(() => {
+    void window.nexteda.project.root().then(setRoot);
+  }, []);
+  return (
+    <section className={styles.line} aria-label="默认位置">
+      <div className={styles.top}>
+        <h3>默认位置</h3>
+        <span />
+        <button
+          type="button"
+          className={styles.quiet}
+          onClick={() => void window.nexteda.project.chooseRoot().then(setRoot)}
+        >
+          换一个
+        </button>
+      </div>
+      <p className={styles.path}>{root}</p>
+    </section>
   );
 }
 

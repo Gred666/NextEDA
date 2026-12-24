@@ -53,6 +53,12 @@ export interface ProjectBridge {
   open(): Promise<ProjectView | null>;
   /** 用第一句话建一个新项目并打开：位置和名字由主进程定，刚建的空文件夹直接可写；会重启 Agent Worker */
   create(said: string): Promise<OpenRecentResult>;
+  /** 把这张同意过的原理图记成当前项目的缩略图 */
+  keepDrawing(image: { mime: string; data: string }): Promise<boolean>;
+  /** 新项目建在哪个文件夹里 */
+  root(): Promise<string>;
+  /** 弹系统对话框换位置；返回换完（或没换）的位置 */
+  chooseRoot(): Promise<string>;
   /** 信任或取消信任当前项目；会重启 Agent Worker */
   setTrusted(trusted: boolean): Promise<ProjectView>;
   close(): Promise<ProjectView>;

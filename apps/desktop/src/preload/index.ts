@@ -15,6 +15,7 @@ import {
   PAINTED_CHANNEL,
 } from "../shared/bridge";
 import {
+  PROJECT_CHOOSE_ROOT_CHANNEL,
   PROJECT_CLOSE_CHANNEL,
   PROJECT_CREATE_CHANNEL,
   PROJECT_EDA_FILES_CHANNEL,
@@ -22,10 +23,12 @@ import {
   PROJECT_EXPORT_CHANNEL,
   PROJECT_FORGET_CHANNEL,
   PROJECT_GET_CHANNEL,
+  PROJECT_KEEP_DRAWING_CHANNEL,
   PROJECT_NOTE_CHANNEL,
   PROJECT_OPEN_CHANNEL,
   PROJECT_OPEN_RECENT_CHANNEL,
   PROJECT_RECENT_CHANNEL,
+  PROJECT_ROOT_CHANNEL,
   PROJECT_TRUST_CHANNEL,
 } from "../shared/project";
 import { SETTINGS_GET_CHANNEL, SETTINGS_SAVE_CHANNEL } from "../shared/settings";
@@ -48,6 +51,9 @@ const bridge: NextedaBridge = {
     get: () => ipcRenderer.invoke(PROJECT_GET_CHANNEL),
     open: () => ipcRenderer.invoke(PROJECT_OPEN_CHANNEL),
     create: (said) => ipcRenderer.invoke(PROJECT_CREATE_CHANNEL, said),
+    keepDrawing: (image) => ipcRenderer.invoke(PROJECT_KEEP_DRAWING_CHANNEL, image),
+    root: () => ipcRenderer.invoke(PROJECT_ROOT_CHANNEL),
+    chooseRoot: () => ipcRenderer.invoke(PROJECT_CHOOSE_ROOT_CHANNEL),
     setTrusted: (trusted) => ipcRenderer.invoke(PROJECT_TRUST_CHANNEL, trusted),
     close: () => ipcRenderer.invoke(PROJECT_CLOSE_CHANNEL),
     recent: () => ipcRenderer.invoke(PROJECT_RECENT_CHANNEL),

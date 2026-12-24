@@ -61,7 +61,7 @@ async function launch(extra: Record<string, string> = {}): Promise<{ app: Electr
 const shot = (page: Page, name: string) =>
   SHOTS ? page.screenshot({ path: join(SHOTS, `${name}-${SCHEME}.png`) }) : Promise.resolve(undefined);
 const pane = (page: Page) => page.getByRole("region", { name: "和 NextEDA 团队对话" });
-const dialog = (page: Page) => page.getByRole("dialog", { name: "设置" });
+const dialog = (page: Page) => page.getByRole("region", { name: "设置" });
 /** 设置里一家厂商的那一行 */
 const row = (page: Page, name: string) => dialog(page).getByRole("region", { name, exact: true });
 const status = (page: Page) => pane(page).getByRole("status", { name: "助手状态" });
@@ -99,7 +99,7 @@ async function saveCustom(app: ElectronApplication, page: Page) {
   const custom = row(page, "其他兼容接口");
   await custom.getByRole("button", { name: "保存", exact: true }).click();
   await expect(custom.getByRole("button", { name: "管理" })).toHaveAttribute("aria-expanded", "false");
-  await dialog(page).getByRole("button", { name: "关闭" }).click();
+  await dialog(page).getByRole("button", { name: "返回" }).click();
   await expect(dialog(page)).toHaveCount(0);
   await expect(status(page)).toHaveText("助手就绪");
   expect(await workerPid(app)).toBe(before);
@@ -162,7 +162,7 @@ test("填密钥、选模型、发一轮；密钥加密保存，哪里都搜不�
     await modelButton(page).click();
     await modelPop(page).getByRole("button", { name, exact: true }).click();
     await expect(row(page, name).getByRole("button", { name: link })).toBeVisible();
-    await dialog(page).getByRole("button", { name: "关闭" }).click();
+    await dialog(page).getByRole("button", { name: "返回" }).click();
   }
   await fillCustom(page, { key: KEY });
   await shot(page, "settings-dialog");
@@ -201,7 +201,7 @@ test("填密钥、选模型、发一轮；密钥加密保存，哪里都搜不�
     "placeholder",
     "已保存，粘贴新的可以替换",
   );
-  await dialog(second.page).getByRole("button", { name: "关闭" }).click();
+  await dialog(second.page).getByRole("button", { name: "返回" }).click();
   await send(second.page, "再来");
   await expect(pane(second.page).getByRole("log")).toContainText("收到：再来");
   expect(gateway.requests.at(-1)?.apiKey).toBe(KEY);

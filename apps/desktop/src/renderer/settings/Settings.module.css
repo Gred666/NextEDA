@@ -1,41 +1,15 @@
-/* 设置：左边分栏，右边一页；每家厂商一行，点开才有密钥框（样稿 design/mockups/331-layout.html） */
-.dialog {
-  width: min(760px, calc(100vw - 48px));
-  height: min(640px, calc(100vh - 80px));
-  max-width: none;
-  max-height: none;
-  padding: 0;
-  border: 0;
-  border-radius: 16px;
-  background: var(--color-surface-container-lowest);
-  color: var(--color-on-surface);
-  font: inherit;
+/* 设置：整页，盖在工作区上（不压暗）。左边分栏，右边一页；每家厂商一行，点开才有密钥框 */
+.screen {
+  position: absolute;
+  inset: var(--titlebar-height) 0 0;
+  z-index: 5;
   overflow: hidden;
-  box-shadow:
-    var(--lift),
-    0 32px 80px -24px light-dark(rgb(20 20 25 / 30%), rgb(0 0 0 / 70%));
-  opacity: 0;
-  transition:
-    opacity 160ms ease-out,
-    overlay 160ms allow-discrete,
-    display 160ms allow-discrete;
-}
-
-.dialog[open] {
-  opacity: 1;
-}
-
-@starting-style {
-  .dialog[open] {
-    opacity: 0;
-  }
-}
-
-.dialog::backdrop {
-  background: light-dark(rgb(30 30 34 / 22%), rgb(0 0 0 / 50%));
+  background: var(--color-surface-container);
 }
 
 .frame {
+  width: min(860px, 100%);
+  margin-inline: auto;
   height: 100%;
   display: grid;
   grid-template-columns: 172px minmax(0, 1fr);
@@ -296,4 +270,13 @@
   .more {
     transition: none;
   }
+}
+
+.path {
+  margin: 0 0 12px;
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-muted);
+  overflow-wrap: anywhere;
+  user-select: text;
+  cursor: auto;
 }

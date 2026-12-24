@@ -9,28 +9,98 @@
   letter-spacing: -0.02em;
 }
 
-.recent {
-  display: grid;
-  gap: 4px;
+/* 我的板子：几列排开、底边对齐。图是同意过的原理图；没有图的只写名字和状态 */
+.boards {
+  width: 100%;
 }
 
-.recentHead {
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.list {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 24px 32px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.recentTitle {
-  margin: 0;
-  font-size: var(--text-lg);
-  line-height: var(--text-lg-line);
+.board {
+  box-sizing: border-box;
+  width: 240px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px;
+  text-align: center;
+}
+
+.pick {
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.pick:hover {
+  background: var(--color-surface-container-high);
+}
+
+.picture {
+  width: 100%;
+  height: 150px;
+  margin-bottom: 8px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+/* 原理图的颜色是按白纸设计的 */
+.picture img {
+  max-width: 100%;
+  max-height: 100%;
+  padding: 6px;
+  box-sizing: border-box;
+  border-radius: 3px;
+  background: #ffffff;
+  box-shadow: var(--lift);
+}
+
+.name {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-weight: 600;
+}
+
+.state,
+.missing {
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+
+.missing {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .quiet {
   height: var(--control-height);
-  margin-inline-end: -10px;
   padding: 0 10px;
   border: 0;
   border-radius: var(--radius-sm);
@@ -42,67 +112,4 @@
 
 .quiet:hover {
   background: color-mix(in srgb, currentColor var(--state-hover), transparent);
-}
-
-.none {
-  margin: 0;
-  color: var(--color-on-surface-muted);
-}
-
-.list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-/* 行比标题左右各宽 12，悬停底色出血、文字对齐 */
-.row {
-  box-sizing: border-box;
-  width: calc(100% + 24px);
-  min-height: 44px;
-  margin: 0 -12px;
-  padding: 6px 12px;
-  display: grid;
-  grid-template-columns: 180px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 16px;
-  text-align: start;
-}
-
-.pick {
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: none;
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-}
-
-.pick:hover {
-  background: var(--color-surface-container-high);
-}
-
-.name {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-weight: 600;
-}
-
-.state,
-.missing {
-  min-width: 0;
-  color: var(--color-on-surface-variant);
-}
-
-.missing {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-/* 悬停时底色变深，第三级灰在上面不够 4.5:1，用次级灰 */
-.when {
-  color: var(--color-on-surface-variant);
-  font-variant-numeric: tabular-nums;
 }

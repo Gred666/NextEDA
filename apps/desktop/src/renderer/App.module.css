@@ -1,5 +1,6 @@
 /* 整个窗口一个底色（surface-container），浮起来的面靠 --lift 分层（design/设计.md 第 12 节） */
 .shell {
+  position: relative;
   height: 100vh;
   display: flex;
   flex-direction: column;

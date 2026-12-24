@@ -58,7 +58,7 @@ const pickNext = (app: ElectronApplication, dir: string) =>
     })) as unknown as typeof dialog.showOpenDialog;
   }, dir);
 
-const recent = (page: Page) => page.getByRole("region", { name: "最近的项目" });
+const recent = (page: Page) => page.getByRole("region", { name: "我的板子" });
 const row = (page: Page, dir: string) =>
   recent(page)
     .getByRole("listitem")
@@ -72,16 +72,16 @@ test("首页：最近的项目能点开、信任跟着目录走；目录没了�
   const { app, page } = await launch();
 
   await expect(heading(page)).toBeVisible();
-  await expect(recent(page)).toContainText("还没有打开过项目。");
+  await expect(recent(page)).toHaveCount(0);
   // 首页上只有一个打开按钮
-  await expect(page.getByRole("button", { name: "打开项目文件夹" })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ })).toHaveCount(1);
 
   // 打到一半的话，换项目、重启助手进程都还在
   const field = page.getByRole("textbox", { name: "给 NextEDA 的话" });
   await field.fill("做一块小板");
 
   await pickNext(app, first);
-  await recent(page).getByRole("button", { name: "打开项目文件夹" }).click();
+  await page.getByRole("button", { name: "打开已有的工程" }).click();
   await expect(row(page, first)).toContainText("现在打开着");
   await expect(row(page, first).getByRole("button")).toHaveCount(0);
   await expect(projectButton(page)).toContainText("只读");
@@ -139,10 +139,10 @@ test("首页：最近的项目能点开、信任跟着目录走；目录没了�
   // 重开：记着上次的状态；第一个目录没了
   await rm(first, { recursive: true, force: true });
   const again = await launch();
-  await expect(row(again.page, second)).toContainText("现在打开着 · 聊过，没有等你的事");
+  await expect(row(again.page, second)).toContainText("现在打开着");
   await expect(row(again.page, second)).toContainText("今天");
   await expect(row(again.page, first)).toContainText("文件夹不在了");
-  await row(again.page, first).getByRole("button", { name: "从最近的项目里移除 温湿度小板" }).click();
+  await row(again.page, first).getByRole("button", { name: "从我的板子里移除 温湿度小板" }).click();
   await expect(recent(again.page).getByRole("listitem")).toHaveCount(1);
   await again.app.close();
 
@@ -156,6 +156,7 @@ test("首页直接说话就建项目：名字取自第一句，重名不覆盖�
   const field = page.getByRole("textbox", { name: "给 NextEDA 的话" });
   const say = async (text: string) => {
     await field.fill(text);
+    await expect(page.getByRole("button", { name: "发送" })).toBeEnabled();
     await field.press("Enter");
   };
   await say("做一块温湿度小板，USB-C 供电");
@@ -180,6 +181,7 @@ test("首页直接说话就建项目：名字取自第一句，重名不覆盖�
   await again.page.getByRole("button", { name: "回首页" }).click();
   const box = again.page.getByRole("textbox", { name: "给 NextEDA 的话" });
   await box.fill("这句话不能丢");
+  await expect(again.page.getByRole("button", { name: "发送" })).toBeEnabled();
   await box.press("Enter");
   await expect(again.page.getByRole("alert")).toContainText("建项目文件夹");
   await expect(box).toHaveValue("这句话不能丢");

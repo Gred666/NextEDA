@@ -223,7 +223,9 @@ test("打开项目：默认只读，宿主以只读连上；写工具被拦；�
       if (text.includes("没有找到读取工程的程序")) g.__falseMissing.push(text);
     }).observe(g.document.body, { subtree: true, childList: true, characterData: true });
   });
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ }).click(),
+  );
   await expect(projectButton(page)).toContainText("只读");
   await expect(titleStatus(page)).toContainText("项目已连接");
   expect(
@@ -290,7 +292,9 @@ test("打开项目：默认只读，宿主以只读连上；写工具被拦；�
 
 test("在决策卡上拒绝：不写，助手拿到被拒绝的结果", async () => {
   const { app, page } = await launch();
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ }).click(),
+  );
   await trustProject(app, page);
 
   await tool(page, `工具 workspace_create_workcopy {"runId":"r2","scope":"hardware/board1"}`);
@@ -318,7 +322,9 @@ test("项目菜单和检查页：宿主连上后显示真实状态、证据和�
   // 没开项目：没有项目菜单，也没有右边那一块
   await expect(projectButton(page)).toHaveCount(0);
   await expect(stage(page)).toHaveCount(0);
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ }).click(),
+  );
   const menu = await openProjectMenu(page);
   const status = menu.getByRole("region", { name: "工程状态" });
   await expect(status).toContainText("只读");
@@ -359,7 +365,9 @@ test("项目菜单和检查页：宿主连上后显示真实状态、证据和�
 
 test("检查页：用户手改了证据绑定的文件，核对后标黄失效", async () => {
   const { app, page } = await launch({ NEXTEDA_BOARD_POLL_MS: "500" });
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ }).click(),
+  );
   await trustProject(app, page);
   await tool(
     page,
@@ -383,7 +391,7 @@ test("检查页：用户手改了证据绑定的文件，核对后标黄失效",
   const field = again.page.getByRole("textbox", { name: "给 NextEDA 的话" });
   await field.fill("话打到一半");
   await again.page
-    .getByRole("region", { name: "最近的项目" })
+    .getByRole("region", { name: "我的板子" })
     .getByRole("listitem")
     .getByRole("button")
     .click();
@@ -395,7 +403,9 @@ test("检查页：用户手改了证据绑定的文件，核对后标黄失效",
 
 test("宿主等人的时间到了撤回问题：决策卡自己标失效，没写", async () => {
   const { app, page } = await launch({ NEXTEDA_HOST_REVIEW_TIMEOUT_SECS: "2" });
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ }).click(),
+  );
   await trustProject(app, page);
   await tool(page, `工具 workspace_create_workcopy {"runId":"r3","scope":"hardware/board1"}`);
   writeFileSync(join(project, ".nexteda", "workcopy", "r3", "hardware", "board1", "board.txt"), "rev5\n");
@@ -410,7 +420,9 @@ test("宿主等人的时间到了撤回问题：决策卡自己标失效，没�
 
 test("技能包目录进了系统提示词前缀，主程真读了一份包文件，会话记录里查得到", async () => {
   const { app, page } = await launch();
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ }).click(),
+  );
   await trustProject(app, page); // 信任后会话才落盘
   await tool(
     page,
@@ -502,7 +514,9 @@ function fakeEda(
 test("转正决策卡：嘉立创改图的语义 Diff 用普通话写出来，改前改后的渲染图并排；没有记录就照实说没有", async () => {
   const { pluginsDir, hostBin } = fakeEda(userData);
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ }).click(),
+  );
   await trustProject(app, page);
   await tool(page, `工具 workspace_create_workcopy {"runId":"r1","scope":"hardware/board1"}`);
   await tool(page, `工具 workspace_create_workcopy {"runId":"r2","scope":"hardware/board1"}`);
@@ -649,7 +663,9 @@ async function figurePending(sheets: { before: string; after: string }, talk?: s
   page.on("request", (r) => {
     if (!/^(file|data|devtools|blob):/.test(r.url())) outside.push(r.url());
   });
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ }).click(),
+  );
   await trustProject(app, page);
   await tool(page, `工具 workspace_create_workcopy {"runId":"r1","scope":"hardware/board1"}`);
   await say(page, `工具 plugins_verify_tool_pins {"pluginId":"nexteda.eda-jlceda"}`);
@@ -1014,7 +1030,9 @@ test("图纸画布：大图分段准备，期间写「正在准备图纸」，�
       g.__preparing ||= (g.document.body.textContent ?? "").includes("正在准备图纸");
     }).observe(g.document.body, { childList: true, subtree: true, characterData: true });
   });
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ }).click(),
+  );
   await trustProject(app, page);
   await tool(page, `工具 workspace_create_workcopy {"runId":"r1","scope":"hardware/board1"}`);
   await say(page, `工具 plugins_verify_tool_pins {"pluginId":"nexteda.eda-jlceda"}`);
@@ -1039,7 +1057,9 @@ test("图纸画布：大图分段准备，期间写「正在准备图纸」，�
 test("决定卡认 PCB 的改动：普通话写改了什么，不报处数，不放原理图", async () => {
   const { pluginsDir, hostBin } = fakeEda(userData);
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ }).click(),
+  );
   await trustProject(app, page);
   await tool(page, `工具 workspace_create_workcopy {"runId":"r1","scope":"hardware/board1"}`);
   await say(page, `工具 plugins_verify_tool_pins {"pluginId":"nexteda.eda-jlceda"}`);
@@ -1177,12 +1197,12 @@ test("第一次打开：首页不列没做完的事；话发出去以后在对�
   await shot(page, "guide-first-run");
 
   await page.getByRole("button", { name: "设置", exact: true }).click();
-  const dlg = page.getByRole("dialog", { name: "设置" });
+  const dlg = page.getByRole("region", { name: "设置" });
   await dlg.getByRole("button", { name: "关于" }).click();
   await dlg.getByRole("button", { name: "查看第三方许可声明" }).click();
   await expect(dlg).toContainText("开发环境里没有这份文件");
   await shot(page, "guide-about");
-  await dlg.getByRole("button", { name: "关闭" }).click();
+  await dlg.getByRole("button", { name: "返回" }).click();
 
   await say(page, "看看工程");
   await expect(guide(page)).toContainText("还没有 Anthropic（Claude） 的密钥");
@@ -1204,7 +1224,9 @@ test("嘉立创专业版：要授权 → 授权卡 → 没装 / 版本不认识 
   setMode("missing");
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
   // 打开已有的文件夹（直接说话会建一个新项目），再离开首页看指引
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ }).click(),
+  );
   await leaveHome(page);
   await expect(guide(page)).not.toContainText("模型密钥");
 
@@ -1245,7 +1267,9 @@ test("授权记录写不进去：说没有授权成功和原因，指引回到�
     NEXTEDA_HOST_BIN: hostBin,
     LOCALAPPDATA: appData,
   });
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ }).click(),
+  );
   await leaveHome(page);
   await expect(guide(page).getByRole("button", { name: "授权嘉立创插件" })).toBeVisible();
   // 授权记录要写的位置被一个同名目录占住
@@ -1283,7 +1307,9 @@ test("挨着的几步收成一行，点开看每一步；助手崩了右边的�
       : undefined,
   );
   const { app, page } = await launch();
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ }).click(),
+  );
   await say(page, "看看工程");
   await expect(log(page)).toContainText("看完了");
   const folded = log(page)
@@ -1323,7 +1349,9 @@ test("只读项目里授权：项目里一个文件都不写；记在应用缓�
         ? [`${path}/`, ...files(dir, path)]
         : [`${path} ${statSync(join(dir, path)).mtimeMs}`];
     });
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ }).click(),
+  );
   await expect(projectButton(page)).toContainText("只读");
   await leaveHome(page);
   const before = files(project);
@@ -1349,7 +1377,9 @@ test("只读项目里授权：项目里一个文件都不写；记在应用缓�
 test("项目菜单里授权插件：没授权的插件有「授权」入口，同意后变成已授权", async () => {
   const { pluginsDir, hostBin } = fakeEda(userData, { dir: "fake-eda-probe", entry: "probe.mjs" });
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ }).click(),
+  );
   await trustProject(app, page);
 
   await openProjectMenu(page);
@@ -1377,7 +1407,9 @@ test("导出交付包：用户在保存对话框选位置，才导出；结果�
       return { canceled: false, filePath: out };
     }) as unknown as typeof dialog.showSaveDialog;
   }, target);
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ }).click(),
+  );
   await projectAction(page, "导出交付包");
   const line = results(page).getByRole("status");
   await expect(line).toContainText("交付包已导出");
@@ -1448,7 +1480,9 @@ test("在嘉立创打开：先说清后果再打开；只能打开项目里列�
       }) as unknown as typeof shell.openPath;
     }, result);
   const opened = () => app.evaluate(() => (globalThis as unknown as { __opened?: string[] }).__opened);
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ }).click(),
+  );
 
   await stubOpen("");
   await projectAction(page, "在嘉立创打开");
@@ -1486,7 +1520,7 @@ test("在嘉立创打开：先说清后果再打开；只能打开项目里列�
 test("信任按目录记：重开应用项目和信任都还在，宿主直接连上", async () => {
   const first = await launch();
   await andWaitForRestart(first.app, first.page, () =>
-    first.page.getByRole("button", { name: "打开项目文件夹" }).click(),
+    first.page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ }).click(),
   );
   await trustProject(first.app, first.page);
   await first.app.close();
@@ -1499,7 +1533,9 @@ test("信任按目录记：重开应用项目和信任都还在，宿主直接�
 
 test("信任后可以改回只读", async () => {
   const { app, page } = await launch();
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await andWaitForRestart(app, page, () =>
+    page.getByRole("button", { name: /打开项目文件夹|打开已有的工程/ }).click(),
+  );
   await trustProject(app, page);
   await andWaitForRestart(app, page, () => projectAction(page, "改为只读"));
   await expect(projectButton(page)).toContainText("只读");

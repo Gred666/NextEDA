@@ -18,7 +18,7 @@ import { ProjectDialogs, ProjectNotices } from "./project/ProjectDialogs";
 import { ProjectButton, ProjectMenu } from "./project/ProjectMenu";
 import { useProject } from "./project/useProject";
 import { useProjectActions } from "./project/useProjectActions";
-import { SettingsDialog } from "./settings/SettingsDialog";
+import { SettingsPage } from "./settings/SettingsPage";
 import { TitleBar } from "./shell/TitleBar";
 import { worstMark } from "./stage/rows";
 import { Stage } from "./stage/Stage";
@@ -74,6 +74,10 @@ export function App() {
     },
     [loadSettings],
   );
+  const closeSettings = () => {
+    setSettingsOpen(null);
+    loadSettings();
+  };
   const project = projectState.project ?? { dir: null, trusted: false };
   // 换了项目（包括关掉）：上一个项目的图和结论清掉。第一次读到项目不算换
   const dir = projectState.project?.dir;
@@ -133,6 +137,11 @@ export function App() {
   const started = chat.state.items.length > 0 || hasStage;
   const home = atHome || !started;
   const [tab, setTab] = useStageTab(chat.state.figure);
+  // 同意过的原理图记下来当首页的缩略图
+  const approved = chat.state.figure?.state === "approved" ? chat.state.figure.after : undefined;
+  useEffect(() => {
+    if (approved) void window.nexteda.project.keepDrawing({ mime: approved.mime, data: approved.data });
+  }, [approved]);
   const talk = chat.state.items.find((i) => i.kind === "user");
   // 图上那几页的动作：把话放进输入框
   const [draft, setDraft] = useState<{ text: string; replace?: boolean } | null>(null);
@@ -214,7 +223,14 @@ export function App() {
   return (
     <div className={styles.shell}>
       <TitleBar
-        onHome={home ? undefined : () => setAtHome(true)}
+        onHome={
+          home && !settingsOpen
+            ? undefined
+            : () => {
+                closeSettings();
+                setAtHome(true);
+              }
+        }
         center={
           !home && hasStage ? (
             <StageTabs
@@ -225,7 +241,7 @@ export function App() {
           ) : undefined
         }
       >
-        {project.dir !== null ? (
+        {project.dir !== null && !(home && started) ? (
           <ProjectButton dir={project.dir} trusted={project.trusted} talk={home ? undefined : talk?.text} />
         ) : (
           // 首页上「最近的项目」旁边已经有同名按钮
@@ -236,12 +252,13 @@ export function App() {
           )
         )}
         <HostStatus host={host} hasProject={project.dir !== null} />
-        {home && started && (
+        {/* 没开项目就聊起来的：没有板子可点，单给一个回去的按钮 */}
+        {home && started && project.dir === null && (
           <button type="button" className={styles.open} onClick={() => setAtHome(false)}>
             回到对话
           </button>
         )}
-        {home && (
+        {home && !settingsOpen && (
           <button type="button" className={styles.settings} onClick={() => openSettings()}>
             设置
           </button>
@@ -260,7 +277,10 @@ export function App() {
         />
       )}
 
-      <main className={`${styles.workspace} ${hasStage && !home ? styles.split : styles.solo}`}>
+      <main
+        inert={settingsOpen !== null}
+        className={`${styles.workspace} ${hasStage && !home ? styles.split : styles.solo}`}
+      >
         <ChatPane
           chat={chat}
           // 刚换的模型还没送到助手时，话等它送到再发
@@ -278,6 +298,13 @@ export function App() {
           solo={!hasStage}
           draft={draft}
           busy={first ? "正在建项目…" : null}
+          tools={
+            home && (
+              <button type="button" className={styles.open} onClick={openProject}>
+                打开已有的工程
+              </button>
+            )
+          }
           keyMissing={keyMissing}
           onOpenSettings={openModelSettings}
           controls={
@@ -302,7 +329,7 @@ export function App() {
                     <Recent
                       projects={recents.recent ?? []}
                       current={project.dir}
-                      onPick={openProject}
+                      onResume={started ? () => setAtHome(false) : undefined}
                       onOpen={openRecent}
                       onForget={forget}
                     />
@@ -333,16 +360,13 @@ export function App() {
 
       <ProjectDialogs project={project} run={projectState.run} actions={actions} />
       {settingsOpen && settingsView && (
-        <SettingsDialog
+        <SettingsPage
           view={settingsView}
           save={saveSettings}
           focus={settingsOpen.provider}
           eda={edaGuide}
           onEdaAction={onGuideAction}
-          onClose={() => {
-            setSettingsOpen(null);
-            loadSettings();
-          }}
+          onClose={closeSettings}
         />
       )}
     </div>
