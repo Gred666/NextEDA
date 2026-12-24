@@ -865,7 +865,7 @@
     },
     {
       "name": "jlceda_read_parts",
-      "description": "Read parts from the JLCEDA system library by LCSC number, without opening any project: manufacturer, part number, package, datasheet link and every symbol pin. Writes library.json, which datasheet_check_selection takes as libraryPath: pass that file (under a host, its nexteda://run/ link from the result), never retype these values. Under a NextEDA host the file goes into the host's run directory (omit outputDir); run standalone, outputDir is required. A part the library does not have is reported with `error` and is left out of the file.",
+      "description": "Read parts from the JLCEDA system library by LCSC number, without opening any project: manufacturer, part number, package, value (resistance, capacitance) when the library gives one, datasheet link and every symbol pin. Writes library.json, which datasheet_check_selection takes as libraryPath: pass that file (under a host, its nexteda://run/ link from the result), never retype these values. Under a NextEDA host the file goes into the host's run directory (omit outputDir); run standalone, outputDir is required. A part the library does not have is reported with `error` and is left out of the file.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": true,

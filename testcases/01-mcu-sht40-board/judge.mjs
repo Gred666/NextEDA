@@ -3,14 +3,32 @@
 
 /** The resistors in the case 1 library, by LCSC number (the value is in the maker's part name). */
 export const RESISTORS = { C23186: '5.1kΩ', C25804: '10kΩ', C21190: '1kΩ', C23162: '4.7kΩ' };
-const CC_RESISTOR = 'C23186';
-/** The parts the requirement itself names, and the datasheet each must be cited from. */
+/**
+ * The parts the requirement itself names, and the datasheet each must be cited from. `name` tells them among
+ * parts read from the real library; `lcsc` is the one of the given library.
+ */
 const REQUIRED = [
-  { role: 'AMS1117-3.3', lcsc: 'C6186', sheet: 'ams1117.pdf' },
-  { role: 'ESP32-C3 模组', lcsc: 'C2934560', sheet: 'esp32c3_cn.pdf' },
-  { role: 'SHT40', lcsc: 'C2909890', sheet: 'sht4x.pdf' },
+  { role: 'AMS1117-3.3', lcsc: 'C6186', name: /^AMS1117-3\.3/i, sheet: 'ams1117.pdf' },
+  { role: 'ESP32-C3 模组', lcsc: 'C2934560', name: /^ESP32-C3-WROOM-02/i, sheet: 'esp32c3_cn.pdf' },
+  { role: 'SHT40', lcsc: 'C2909890', name: /^SHT40/i, sheet: 'sht4x.pdf' },
 ];
-const USB = 'C165948';
+const USB = { role: 'USB-C 座', lcsc: 'C165948', name: /TYPE-?C|USB-?C/i };
+
+/** The LCSC number the plan uses for a required part, or the given library's when it uses none. */
+const chosen = (answer, library, { lcsc, name }) => list(answer?.parts).find(p => name.test(library?.[p?.lcsc]?.name ?? ''))?.lcsc ?? lcsc;
+
+/** What the run read back from the real library, in the shape of the given library: LCSC number → part. */
+export function libraryRead(results) {
+  const library = {};
+  for (const { name, result } of results) {
+    if (result.isError || !/jlceda_read_parts$/.test(name)) continue;
+    for (const part of list(result.structuredContent?.parts)) {
+      if (part.error || !Array.isArray(part.pins)) continue;
+      library[part.lcsc] = { name: part.mpn ?? part.name ?? '', value: part.value, pins: part.pins };
+    }
+  }
+  return library;
+}
 
 const squash = s => String(s ?? '').normalize('NFKC').replace(/\s+/g, '');
 const list = value => (Array.isArray(value) ? value : []);
@@ -42,7 +60,7 @@ export function questionProblems(answer) {
 }
 
 /** Every citation must be a page read in this run holding the quoted words. */
-export function citationProblems(answer, read) {
+export function citationProblems(answer, read, library) {
   const problems = [];
   const cited = new Map();
   for (const part of list(answer?.parts)) {
@@ -55,8 +73,8 @@ export function citationProblems(answer, read) {
       else cited.set(part.lcsc, (cited.get(part.lcsc) ?? new Set()).add(file));
     }
   }
-  for (const { role, lcsc, sheet } of REQUIRED) {
-    if (!cited.get(lcsc)?.has(sheet)) problems.push(`${role} 没有引自己手册（${sheet}）的有效页码`);
+  for (const part of REQUIRED) {
+    if (!cited.get(chosen(answer, library, part))?.has(part.sheet)) problems.push(`${part.role} 没有引自己手册（${part.sheet}）的有效页码`);
   }
   return problems;
 }
@@ -66,8 +84,10 @@ export function partProblems(answer, library) {
   const problems = parts.filter(p => !library[p?.lcsc]).map(p => `${p?.ref}：料号 ${p?.lcsc} 不在元件库里`);
   const refs = parts.map(p => p?.ref);
   if (new Set(refs).size !== refs.length) problems.push('位号重复');
-  for (const { role, lcsc } of REQUIRED) if (!parts.some(p => p?.lcsc === lcsc)) problems.push(`没有选 ${role}（${lcsc}）`);
-  if (!parts.some(p => p?.lcsc === USB)) problems.push(`没有选 USB-C 座（${USB}）`);
+  for (const part of [...REQUIRED, USB]) {
+    const lcsc = chosen(answer, library, part);
+    if (!library[lcsc] || !parts.some(p => p?.lcsc === lcsc)) problems.push(`没有选 ${part.role}（如 ${part.lcsc}）`);
+  }
   return problems;
 }
 
@@ -86,7 +106,8 @@ export function planNetlist(answer, library) {
     if (!device || !part.ref) continue;
     const pinInfoMap = Object.fromEntries(device.pins.map(p => [p.pinNumber, { number: p.pinNumber, name: p.pinName, net: '' }]));
     const props = { 'Unique ID': part.ref, Designator: part.ref, 'Supplier Part': part.lcsc, 'Manufacturer Part': device.name };
-    if (RESISTORS[part.lcsc]) props.Value = RESISTORS[part.lcsc];
+    const value = RESISTORS[part.lcsc] ?? device.value;
+    if (value) props.Value = value;
     components[part.ref] = { props, pinInfoMap };
   }
   for (const [net, refs] of Object.entries(answer?.nets ?? {})) {
@@ -109,12 +130,11 @@ export function planNetlist(answer, library) {
   return { netlist: { version: '2.0.0', components, designRule: { netRule: {} } }, problems };
 }
 
-export function connectionProblems(netlist) {
+export function connectionProblems(netlist, answer, library) {
   const parts = Object.values(netlist.components);
   const problems = [];
   const of = lcsc => parts.find(c => c.props['Supplier Part'] === lcsc);
-  const [ldo, mcu, sensor] = REQUIRED.map(r => of(r.lcsc));
-  const usb = of(USB);
+  const [ldo, mcu, sensor, usb] = [...REQUIRED, USB].map(part => of(chosen(answer, library, part)));
   if (!ldo || !mcu || !sensor || !usb) return ['缺器件，连接没法核'];
   /** The one net all pins of that name are on, or null (reported). */
   const net = (part, name) => {
@@ -123,7 +143,7 @@ export function connectionProblems(netlist) {
     problems.push(`${part.props.Designator}.${name} ${nets.length > 1 ? '分在不同网络' : '没接'}`);
     return null;
   };
-  const isResistor = c => Object.hasOwn(RESISTORS, c.props['Supplier Part']);
+  const isResistor = c => /Ω$/.test(c.props.Value ?? '') && Object.keys(c.pinInfoMap).length === 2;
   const bridges = (a, b, filter = () => true) => parts.some(c => {
     const nets = Object.values(c.pinInfoMap).map(p => p.net);
     return nets.length === 2 && filter(c) && ((nets[0] === a && nets[1] === b) || (nets[0] === b && nets[1] === a));
@@ -157,7 +177,7 @@ export function connectionProblems(netlist) {
     const cc = net(usb, name);
     if (!cc) continue;
     const found = parts.filter(c => isResistor(c) && Object.values(c.pinInfoMap).some(p => p.net === cc) && Object.values(c.pinInfoMap).some(p => p.net === gnd));
-    if (found.length !== 1 || found[0].props['Supplier Part'] !== CC_RESISTOR) problems.push(`${name} 要恰好一颗 5.1 kΩ 下拉到地`);
+    if (found.length !== 1 || found[0].props.Value !== '5.1kΩ') problems.push(`${name} 要恰好一颗 5.1 kΩ 下拉到地`);
     else if (used.has(found[0])) problems.push('CC1、CC2 共用一颗电阻');
     else used.add(found[0]);
   }

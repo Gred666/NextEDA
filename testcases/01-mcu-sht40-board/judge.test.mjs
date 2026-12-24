@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { citationProblems, connectionProblems, pagesRead, partProblems, planNetlist, questionProblems } from './judge.mjs';
+import { citationProblems, connectionProblems, libraryRead, pagesRead, partProblems, planNetlist, questionProblems } from './judge.mjs';
 import { prompt } from './live.mjs';
 import { scriptedAnswer } from './scripted.mjs';
 
@@ -10,7 +10,7 @@ const wiring = change => {
   const answer = scriptedAnswer();
   change(answer);
   const plan = planNetlist(answer, library);
-  return [...plan.problems, ...connectionProblems(plan.netlist)].join('；');
+  return [...plan.problems, ...connectionProblems(plan.netlist, answer, library)].join('；');
 };
 const move = (answer, ref, from, to) => {
   answer.nets[from].splice(answer.nets[from].indexOf(ref), 1);
@@ -68,4 +68,26 @@ test('fewer than three questions is not asking', () => {
 test('the prompt does not hand the model the answer', () => {
   const text = prompt('/p');
   for (const word of ['C6186', 'C2934560', 'C2909890', 'C23186', '5.1k', 'CC1', '上拉', '15V', '板框', '温度范围']) assert.ok(!text.includes(word), word);
+});
+
+test('parts read from the real library are judged by what they are, not by the given numbers', () => {
+  // The same parts under other numbers, with resistor values as the library states them.
+  const renumber = lcsc => `${lcsc}0`;
+  const values = { C23186: '5.1kΩ', C25804: '10kΩ', C21190: '1kΩ', C23162: '4.7kΩ' };
+  const parts = Object.entries(library).map(([lcsc, d]) => ({ lcsc: renumber(lcsc), mpn: d.name, value: values[lcsc] ?? null, pins: d.pins }));
+  const result = { isError: false, structuredContent: { parts: [...parts, { lcsc: 'C1', error: 'is not in the part library' }, { lcsc: 'C2', mpn: 'no pins', pinsError: 'x' }] } };
+  const read = libraryRead([{ name: 'nexteda_eda_jlceda__jlceda_read_parts', result }, { name: 'nexteda_eda_jlceda__jlceda_search_parts', result: { structuredContent: { parts: [{ lcsc: 'C3', pins: [] }] } } }]);
+  assert.deepEqual(Object.keys(read).sort(), parts.map(p => p.lcsc).sort());
+  const answer = scriptedAnswer();
+  for (const part of answer.parts) part.lcsc = renumber(part.lcsc);
+  assert.deepEqual(partProblems(answer, read), []);
+  const judge = () => {
+    const plan = planNetlist(answer, read);
+    return [...plan.problems, ...connectionProblems(plan.netlist, answer, read)].join('；');
+  };
+  assert.equal(judge(), '');
+  answer.parts.find(p => p.ref === 'R1').lcsc = renumber('C25804');
+  assert.match(judge(), /CC1 要恰好一颗 5\.1 kΩ/);
+  answer.parts.find(p => p.lcsc === renumber('C2909890')).lcsc = 'C2909890';
+  assert.match(partProblems(answer, read).join(), /C2909890 不在元件库里.*没有选 SHT40/);
 });

@@ -24,6 +24,7 @@ async function read(number) {
     mpn:text(d.manufacturerId) ?? text(p["Manufacturer Part"]),
     package:text(p["Supplier Footprint"]),
     datasheet:text(p.Datasheet),
+    value:text(p.Value),
   };
   const symbol = d.symbol;
   const units = (await eda.lib_Symbol.get(symbol.uuid,symbol.libraryUuid))?.subPartNames;

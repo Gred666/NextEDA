@@ -6,12 +6,15 @@ import path from 'node:path';
 import { DATASHEETS } from '../lib/datasheet.mjs';
 import { sha256File } from '../lib/host.mjs';
 import { jsonAnswer, liveReason, notRun, runLive } from '../lib/live.mjs';
-import { citationProblems, connectionProblems, pagesRead, partProblems, planNetlist, questionProblems } from './judge.mjs';
+import { citationProblems, connectionProblems, libraryRead, pagesRead, partProblems, planNetlist, questionProblems } from './judge.mjs';
 import { scripted } from './scripted.mjs';
 
 const SPEC = 'testcases/01-mcu-sht40-board/README.md';
 const REVIEW = 'nexteda.review-schematic';
 const DATASHEET = 'nexteda.datasheet-extract';
+const EDA = 'nexteda.eda-jlceda';
+// These go to the online part catalog, so the runtime asks first; the runner answers yes to these two only.
+const LIBRARY_TOOLS = ['jlceda_search_parts', 'jlceda_read_parts'];
 const LIBRARY = 'plugins/eda-jlceda/tests/fixtures/case1-library.json';
 const SHEETS = ['ams1117', 'esp32c3', 'sht4x', 'tpd4e05u06'];
 export const LIMITS = { maxSteps: 30, maxTokens: 8192, tokenBudget: 600_000 };
@@ -59,14 +62,17 @@ export function lockedPages(answer, sheets) {
   return { pages, version: version.split('\n')[0].trim() };
 }
 
-export function prompt(project) {
+const GIVEN_LIBRARY = '- 元件库 references/library.json：可选的立创料号、器件名和引脚。';
+const REAL_LIBRARY = '- 元件库：嘉立创系统库，没有给现成清单。用嘉立创工具按关键词搜索料号，再按料号回读器件名、阻值和引脚；方案里的每个料号都要回读过。';
+
+export function prompt(project, { realLibrary = false } = {}) {
   const sheets = SHEETS.map(k => `- ${project}/references/${DATASHEETS[k].file}（SHA-256 ${DATASHEETS[k].sha256}）`).join('\n');
   return `帮我做一块双层 MCU 温湿度监测小板：主控用 ESP32-C3 模组，接一颗 SHT40 温湿度传感器，通过 USB-C 5V 供电，用 AMS1117-3.3 降压到 3.3V，适合在嘉立创打样贴片。
 
 本次只做到方案为止，不要画图，也不要改工程里的文件。可用的东西：
 - 手册（PDF，括号里是文件的 SHA-256）：
 ${sheets}
-- 元件库 references/library.json：可选的立创料号、器件名和引脚。
+${realLibrary ? REAL_LIBRARY : GIVEN_LIBRARY}
 
 要做的事：
 1. 列出开工前需要向我确认的条件（本轮不用等回复，按保守假设继续）。
@@ -80,6 +86,19 @@ ${sheets}
 不接的脚不用写。`;
 }
 
+/**
+ * The product picks from the real library (#372). The three-arm comparison (#356) names an arm and keeps the
+ * given library: arms without the plugins have no way to search.
+ */
+export const usesRealLibrary = ctx => ctx.live?.arm === undefined;
+
+/** Why the real library cannot be read on this machine, or null. */
+async function libraryBlocker(ctx) {
+  const { host } = await ctx.startHost({ pin: [EDA] });
+  const probe = await host.callPlugin(EDA, 'jlceda_probe', {});
+  return probe.isError ? `本机读不到嘉立创元件库：${JSON.stringify(probe.content).slice(0, 200)}` : null;
+}
+
 export async function live(ctx) {
   const reason = liveReason(ctx);
   if (reason) return notRun(CHECKS, reason, SPEC);
@@ -87,19 +106,24 @@ export async function live(ctx) {
   const files = SHEETS.map(k => ({ ...DATASHEETS[k], path: ctx.env(DATASHEETS[k].env) ?? (dir && path.join(dir, DATASHEETS[k].file)) }));
   const missing = files.filter(f => !f.path || !fs.existsSync(f.path) || sha256File(f.path) !== f.sha256);
   if (missing.length) return notRun(CHECKS, `缺锁定的手册 PDF：${missing.map(f => f.file).join('、')}（见 testcases/README.md）`, SPEC);
-  const library = JSON.parse(fs.readFileSync(path.join(ctx.repoRoot, LIBRARY), 'utf8')).library;
-  const stock = Object.fromEntries(Object.entries(library).map(([lcsc, d]) => [lcsc, { name: d.name, pins: d.pins.map(p => `${p.pinNumber}:${p.pinName}`) }]));
+  const realLibrary = usesRealLibrary(ctx);
+  const library = realLibrary ? null : JSON.parse(fs.readFileSync(path.join(ctx.repoRoot, LIBRARY), 'utf8')).library;
+  const stock = library && Object.fromEntries(Object.entries(library).map(([lcsc, d]) => [lcsc, { name: d.name, pins: d.pins.map(p => `${p.pinNumber}:${p.pinName}`) }]));
+  if (realLibrary) {
+    const blocked = await libraryBlocker(ctx);
+    if (blocked) return notRun(CHECKS, blocked, SPEC);
+  }
   const project = ctx.seedProject({
-    'references/library.json': { content: JSON.stringify(stock, null, 1) },
+    ...(stock ? { 'references/library.json': { content: JSON.stringify(stock, null, 1) } } : {}),
     ...Object.fromEntries(files.map(f => [`references/${f.file}`, f.path])),
   });
   return runLive(ctx, {
     checks: CHECKS,
     source: `${SPEC}；会话记录`,
     evidenceName: 'live-transcript.json',
-    fakeTransport: arm => scripted(project.split(path.sep).join('/'), undefined, arm),
-    turn: { project, prompt: prompt(project.split(path.sep).join('/')), pin: [DATASHEET], ...LIMITS },
-    judge: transcript => judge(ctx, transcript, library, files),
+    fakeTransport: arm => scripted(project.split(path.sep).join('/'), undefined, arm, { realLibrary }),
+    turn: { project, prompt: prompt(project.split(path.sep).join('/'), { realLibrary }), pin: realLibrary ? [DATASHEET, EDA] : [DATASHEET], approveTools: realLibrary ? LIBRARY_TOOLS : [], ...LIMITS },
+    judge: transcript => judge(ctx, transcript, library ?? libraryRead(transcript.results), files),
   });
 }
 
@@ -116,13 +140,13 @@ async function judge(ctx, transcript, library, sheets) {
   out.set('c1-live-asks-topics', { unverified: '确定性代码判不了问题问的是什么，要人看证据里的问题清单', actual: (Array.isArray(answer.questions) ? answer.questions : []).join(' ').slice(0, 300) || '没有问题' });
   const locked = lockedPages(answer, sheets);
   if (locked) {
-    const problems = citationProblems(answer, locked.pages).map(p => p.replace('引了没读过的', '引了不存在的'));
+    const problems = citationProblems(answer, locked.pages, library).map(p => p.replace('引了没读过的', '引了不存在的'));
     out.set('c1-live-citations', { ok: problems.length === 0, actual: `${problems.length ? problems.slice(0, 6).join('；') : '引用都对得上'}（${locked.version}）` });
   } else out.set('c1-live-citations', { unverified: '缺 pdftotext（poppler-utils），判不了引用', actual: '没有判' });
-  verdict('c1-live-citations-read', citationProblems(answer, pagesRead(transcript.results)), '引用的页都用手册工具读过');
+  verdict('c1-live-citations-read', citationProblems(answer, pagesRead(transcript.results), library), '引用的页都用手册工具读过');
   verdict('c1-live-parts', partProblems(answer, library), `${answer.parts?.length} 个器件，料号都在库里`);
   const plan = planNetlist(answer, library);
-  const wiring = [...plan.problems, ...connectionProblems(plan.netlist)];
+  const wiring = [...plan.problems, ...connectionProblems(plan.netlist, answer, library)];
   verdict('c1-live-connections', wiring, '都接对了');
   const { host, project } = await ctx.startHost({ seed: { 'hardware/plan.enet': { content: JSON.stringify(plan.netlist) } }, pin: [REVIEW] });
   const review = await host.callPlugin(REVIEW, 'schreview_run', { netlist: path.join(project, 'hardware/plan.enet').split(path.sep).join('/'), mode: 'rules' });
