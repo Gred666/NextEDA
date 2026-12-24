@@ -105,6 +105,14 @@ describe("workerLaunch", () => {
     for (const bad of ["0", "-5", "1.5", "x", ""]) expect(poll(bad)).toBeUndefined();
   });
 
+  it("环境变量里现成的密钥，用户没点「使用」就不给 Worker，大小写不同的同名变量也一样", () => {
+    const env = { GEMINI_API_KEY: "g", Anthropic_Api_Key: "a", PATH: "p" };
+    expect(workerLaunch(env, DEFAULT_SETTINGS, {}).env).toEqual({ PATH: "p" });
+    const used = workerLaunch(env, { ...DEFAULT_SETTINGS, useEnvKeys: ["gemini"] }, {}).env;
+    expect(used).toEqual({ PATH: "p", GEMINI_API_KEY: "g" });
+    expect(workerLaunch({ ...env, NEXTEDA_USE_ENV_KEYS: "1" }, DEFAULT_SETTINGS, {}).env).toMatchObject(env);
+  });
+
   it("密钥只进环境不进配置，且压过继承来的同名环境变量", () => {
     const { config, env } = launch({ ANTHROPIC_API_KEY: "old-from-shell" }, DEFAULT_SETTINGS, {
       anthropic: "sk-saved-123",

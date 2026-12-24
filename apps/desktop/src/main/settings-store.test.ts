@@ -61,7 +61,8 @@ describe("SettingsStore", () => {
   });
 
   it("环境变量里的密钥也算有（只报有没有，不含内容）；空白不算", async () => {
-    const view = await new SettingsStore(dir, fakeCrypto()).view({
+    const store = new SettingsStore(dir, fakeCrypto());
+    const view = await store.view({
       ANTHROPIC_API_KEY: "sk-from-env-0123",
       OPENAI_API_KEY: "   ",
     });
@@ -73,6 +74,11 @@ describe("SettingsStore", () => {
       qwen: false,
       custom: false,
     });
+    // 有不等于在用：要点过「使用」
+    expect(Object.values(view.envInUse).some(Boolean)).toBe(false);
+    await store.save({ settings: { ...DEFAULT_SETTINGS, useEnvKeys: ["anthropic", "openai"] }, keys: {} });
+    const used = await store.view({ ANTHROPIC_API_KEY: "sk-x", OPENAI_API_KEY: "   " });
+    expect(used.envInUse).toMatchObject({ anthropic: true, openai: false });
     expect(JSON.stringify(view)).not.toContain("sk-from-env-0123");
   });
 

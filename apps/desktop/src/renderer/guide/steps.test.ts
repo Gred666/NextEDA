@@ -16,6 +16,7 @@ const view = (over: Partial<SettingsView> = {}): SettingsView => ({
   settings: DEFAULT_SETTINGS,
   keys: noKeys,
   envKeys: noKeys,
+  envInUse: noKeys,
   encryption: { available: true },
   ...over,
 });
@@ -58,7 +59,7 @@ describe("第一次使用的指引", () => {
       actions: [{ id: "open-settings", primary: true }],
     });
     expect(steps[0]?.text).toContain("Anthropic");
-    expect(guideSteps(input({ settings: view({ envKeys: { ...noKeys, anthropic: true } }) }))).toEqual([]);
+    expect(guideSteps(input({ settings: view({ envInUse: { ...noKeys, anthropic: true } }) }))).toEqual([]);
     // 看的是主程用的那一家：填了别家的不算
     expect(guideSteps(input({ settings: view({ keys: { ...noKeys, openai: true } }) }))).not.toEqual([]);
   });

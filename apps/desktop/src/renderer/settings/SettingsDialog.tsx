@@ -4,6 +4,7 @@ import {
   type CustomWireApi,
   DEFAULT_MODELS,
   isConnected,
+  KEY_ENV,
   KEY_PAGES,
   type ModelChoice,
   modelLabel,
@@ -153,6 +154,18 @@ function Models({ view, save, focus }: { view: SettingsView; save: Save; focus: 
     void commit({ settings: next ? { ...rest, reviewer: next } : rest, keys: {} });
     setOpen(null);
   };
+  // 电脑里现成的密钥：点了才用。现在选着的那家没法用时，顺便换到这一家
+  const enableEnv = (id: ProviderId) => {
+    const { settings } = view;
+    const lead =
+      !isConnected(view, settings.lead.provider) && DEFAULT_MODELS[id]
+        ? switchProvider(settings.lead, id)
+        : settings.lead;
+    const useEnvKeys = [...(settings.useEnvKeys ?? []), id];
+    void commit({ settings: { ...settings, lead, useEnvKeys }, keys: {} });
+  };
+  const offered = (id: ProviderId) =>
+    view.envKeys[id] && !view.envInUse[id] && !view.keys[id] && id !== "custom";
   return (
     <>
       {!view.encryption.available && (
@@ -164,10 +177,10 @@ function Models({ view, save, focus }: { view: SettingsView; save: Save; focus: 
         <Row
           key={id}
           name={PROVIDER_SHORT[id]}
-          state={isConnected(view, id) ? "已连接" : ""}
-          action={isConnected(view, id) ? "管理" : "连接"}
+          state={isConnected(view, id) ? "已连接" : offered(id) ? `电脑里有 ${KEY_ENV[id]}` : ""}
+          action={isConnected(view, id) ? "管理" : offered(id) ? "使用" : "连接"}
           open={open === id}
-          onToggle={() => toggle(id)}
+          onToggle={() => (offered(id) ? enableEnv(id) : toggle(id))}
         >
           <Provider id={id} view={view} commit={commit} onDone={() => setOpen(null)} />
           {open === id && error && (
@@ -336,6 +349,18 @@ function Provider({
         )}
         密钥只加密存在这台电脑上。
       </p>
+      {view.envInUse[id] && !saved && (
+        <button
+          type="button"
+          className={styles.link}
+          onClick={() => {
+            const useEnvKeys = (settings.useEnvKeys ?? []).filter((p) => p !== id);
+            void commit({ settings: { ...settings, useEnvKeys }, keys: {} });
+          }}
+        >
+          不再使用电脑里的 {KEY_ENV[id]}
+        </button>
+      )}
       {saved && (
         <button
           type="button"

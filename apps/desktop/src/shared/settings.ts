@@ -39,9 +39,19 @@ export const BUILTIN_MODELS: Record<ProviderId, string[]> = {
   custom: [],
 };
 
-/** 这家能用了没有：设置里存了密钥或环境变量里有；兼容接口还得有地址 */
+/** 这家能用了没有：设置里存了密钥，或用户点过「使用」电脑里的那个；兼容接口还得有地址 */
 export const isConnected = (view: SettingsView, id: ProviderId) =>
-  (view.keys[id] || view.envKeys[id]) && (id !== "custom" || view.settings.custom !== undefined);
+  (view.keys[id] || view.envInUse[id]) && (id !== "custom" || view.settings.custom !== undefined);
+
+/**
+ * 电脑环境变量里现成的密钥要用户点过「使用」才算：很多人的电脑上早就设了别的工具用的密钥。
+ * `NEXTEDA_USE_ENV_KEYS=1` 是开发和端到端测试的路（同 `NEXTEDA_MODEL`），全部直接用。
+ */
+export const envKeyAllowed = (
+  settings: Settings,
+  env: Readonly<Record<string, string | undefined>>,
+  id: ProviderId,
+) => env.NEXTEDA_USE_ENV_KEYS === "1" || (settings.useEnvKeys?.includes(id) ?? false);
 
 /** 运行时的内置预设从这些环境变量读密钥（`$ANTHROPIC_API_KEY` 等）；custom 是我们自己登记的 */
 export const KEY_ENV: Record<ProviderId, string> = {
@@ -146,6 +156,8 @@ export interface Settings {
   custom?: { wireApi: CustomWireApi; baseUrl: string };
   /** 不写就是跟随系统 */
   theme?: Theme;
+  /** 用户同意用电脑环境变量里密钥的厂商 */
+  useEnvKeys?: ProviderId[];
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -158,6 +170,8 @@ export interface SettingsView {
   keys: Record<ProviderId, boolean>;
   /** 这台机器的环境变量里有没有这家的密钥（开发或企业部署的另一条路）；设置页保存的优先 */
   envKeys: Record<ProviderId, boolean>;
+  /** 环境变量里有、用户也同意用 */
+  envInUse: Record<ProviderId, boolean>;
   /** 这台机器能不能加密保存密钥；不能时设置页不收密钥，说明原因 */
   encryption: { available: true } | { available: false; reason: string };
 }

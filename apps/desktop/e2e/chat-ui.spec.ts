@@ -28,6 +28,7 @@ async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
     env: {
       ...process.env,
       ANTHROPIC_API_KEY: "sk-ant-e2e-secret-0123456789",
+      NEXTEDA_USE_ENV_KEYS: "1",
       NEXTEDA_BASE_URL: gateway.url,
       NEXTEDA_PROJECT_DIR: projectDir,
       NEXTEDA_TRUST: "1",

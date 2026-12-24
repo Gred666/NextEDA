@@ -50,6 +50,7 @@ test(`对话有 ${TURNS} 轮时：打开、滚动、打字和出字都不卡`, a
       NEXTEDA_PROJECT_DIR: project,
       NEXTEDA_TRUST: "1",
       ANTHROPIC_API_KEY: "sk-ant-e2e-long-0123456789",
+      NEXTEDA_USE_ENV_KEYS: "1",
       NEXTEDA_BASE_URL: gateway.url,
     } as Record<string, string>,
   });

@@ -74,7 +74,7 @@ export function ModelList({
       <hr />
       <div className={styles.scroll}>
         {groups.map(({ provider, models, typed: offer }) =>
-          models.length === 0 && !offer && typed !== "" ? null : (
+          models.length === 0 && !offer ? null : (
             <fieldset key={provider} className={styles.models}>
               <legend className={styles.group}>{PROVIDER_SHORT[provider]}</legend>
               {models.map((model) => {

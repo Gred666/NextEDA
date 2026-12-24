@@ -59,7 +59,7 @@ function keyStep(settings: SettingsView | null): GuideStep {
   if (!settings) return { ...base, mark: "progress", text: "正在读取设置…", actions: [], done: true };
   const provider = settings.settings.lead.provider;
   const name = PROVIDER_LABELS[provider];
-  if (settings.keys[provider] || settings.envKeys[provider]) {
+  if (settings.keys[provider] || settings.envInUse[provider]) {
     return { ...base, mark: "pass", text: `已有 ${name} 的密钥。`, actions: [], done: true };
   }
   return {

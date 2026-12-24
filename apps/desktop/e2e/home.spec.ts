@@ -31,6 +31,7 @@ async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
   const env = {
     ...process.env,
     ANTHROPIC_API_KEY: "sk-ant-e2e-home-0123456789",
+    NEXTEDA_USE_ENV_KEYS: "1",
     NEXTEDA_BASE_URL: gateway.url,
     NEXTEDA_HOST_BIN: join(root, "没有这个程序"),
   } as Record<string, string>;

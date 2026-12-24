@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   DEFAULT_SETTINGS,
+  envKeyAllowed,
   KEY_ENV,
   PROVIDER_IDS,
   type ProviderId,
@@ -39,12 +40,15 @@ export class SettingsStore {
     // 能解开才算「已保存」：换了系统账户后解不开的，界面上要显示未保存，让用户重填
     const stored = await this.decryptKeys();
     const reason = await this.crypto.unavailableReason();
+    const settings = await this.load();
+    const present = (id: ProviderId) => (env[KEY_ENV[id]] ?? "").trim() !== "";
+    const perProvider = (test: (id: ProviderId) => boolean) =>
+      Object.fromEntries(PROVIDER_IDS.map((id) => [id, test(id)])) as Record<ProviderId, boolean>;
     return {
-      settings: await this.load(),
+      settings,
       keys: Object.fromEntries(PROVIDER_IDS.map((id) => [id, id in stored])) as Record<ProviderId, boolean>,
-      envKeys: Object.fromEntries(
-        PROVIDER_IDS.map((id) => [id, (env[KEY_ENV[id]] ?? "").trim() !== ""]),
-      ) as Record<ProviderId, boolean>,
+      envKeys: perProvider(present),
+      envInUse: perProvider((id) => present(id) && envKeyAllowed(settings, env, id)),
       encryption: reason === undefined ? { available: true } : { available: false, reason },
     };
   }

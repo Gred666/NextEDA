@@ -42,7 +42,8 @@ async function launch(extra: Record<string, string> = {}): Promise<{ app: Electr
   ]) {
     delete env[name];
   }
-  Object.assign(env, extra);
+  // 传进去的密钥直接用，不用先在设置里点「使用」
+  Object.assign(env, { NEXTEDA_USE_ENV_KEYS: "1" }, extra);
   const app = await electron.launch({
     args: [".", `--user-data-dir=${userData}`, "--force-device-scale-factor=1"],
     cwd: join(__dirname, ".."),

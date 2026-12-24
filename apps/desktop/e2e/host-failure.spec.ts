@@ -19,6 +19,7 @@ test("宿主连不上：聊天照常，状态说失败，信任过的项目也�
     env: {
       ...process.env,
       ANTHROPIC_API_KEY: "sk-ant-e2e-nohost-0123456789",
+      NEXTEDA_USE_ENV_KEYS: "1",
       NEXTEDA_BASE_URL: gateway.url,
       NEXTEDA_PROJECT_DIR: project,
       NEXTEDA_TRUST: "1",

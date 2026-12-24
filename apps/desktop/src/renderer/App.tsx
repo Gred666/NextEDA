@@ -84,7 +84,7 @@ export function App() {
     settingsView !== null &&
     lead !== undefined &&
     !settingsView.keys[lead.provider] &&
-    !settingsView.envKeys[lead.provider];
+    !settingsView.envInUse[lead.provider];
   const edaGuide = edaStep({
     settings: settingsView,
     project: projectState.project,
