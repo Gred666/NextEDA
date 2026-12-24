@@ -2525,7 +2525,12 @@ fn mcp_stdio_receipts_cover_plugins_without_a_run_dir_and_parallel_calls() -> Re
     for result in &runs {
         let (_, index) = run_index(&mut client, result)?;
         assert_eq!(index["files"], json!([]));
-        let input = &index["receipt"]["inputs"][0];
+        let inputs = index["receipt"]["inputs"].as_array().context("inputs")?;
+        assert_eq!(inputs.len(), CALLS, "the files beside it are noted too");
+        let named: Vec<_> = inputs.iter().filter(|i| i["named"] == true).collect();
+        let [input] = named[..] else {
+            anyhow::bail!("one file was named, not {named:?}");
+        };
         let name = input["path"].as_str().context("path")?;
         let content = name.trim_end_matches(".sch");
         assert_eq!(
@@ -2594,5 +2599,69 @@ fn mcp_stdio_a_tool_pass_must_cite_a_run_that_read_the_current_file() -> Result<
         assert_eq!(conclusion["run"]["plugin"], "test.probe");
         assert_eq!(conclusion["stale"], false);
     }
+    client.shutdown()
+}
+
+/// The plugin gets a local path for a run link, the receipt keeps the link: a project that moved
+/// still shows the same call, and leads from one run to the file of the one before.
+#[test]
+fn mcp_stdio_a_receipt_keeps_the_run_links_it_was_given() -> Result<()> {
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let home = tempdir()?;
+    let plugins = tempdir()?;
+    let (before, after) = (home.path().join("before"), home.path().join("after"));
+    fs::create_dir(&before)?;
+    fs::write(before.join("board.sch"), "v1")?;
+    write_probe_plugin(plugins.path(), "test.probe", &["probe.mjs"])?;
+    let envs = node_env(&node, major);
+    let mut client = McpClient::spawn_with_env(&before, plugins.path(), false, None, &[], &envs)?;
+    approve_probe(&mut client)?;
+    let exported = client.call_tool("test_probe__probe", json!({ "project": "board.sch" }))?;
+    let (export, index) = run_index(&mut client, &exported)?;
+    let made = &index["receipt"]["outputs"][0];
+    let arguments = json!({ "netlist": format!("{export}probe.json"), "strict": true });
+    let check = |client: &mut McpClient| -> Result<(String, Value)> {
+        let checked = client.call_tool("test_probe__probe", arguments.clone())?;
+        let handed = &checked["structuredContent"]["args"]["netlist"];
+        let handed = Path::new(handed.as_str().context("a path")?);
+        anyhow::ensure!(handed.is_absolute() && handed.is_file(), "{checked}");
+        let (run, index) = run_index(client, &checked)?;
+        Ok((run, index["receipt"].clone()))
+    };
+    let (_, first) = check(&mut client)?;
+    client.shutdown()?;
+    fs::rename(&before, &after)?;
+
+    let mut client = McpClient::spawn_with_env(&after, plugins.path(), false, None, &[], &envs)?;
+    client.initialize()?;
+    let (run, second) = check(&mut client)?;
+    assert_eq!(first["argumentsSha256"], second["argumentsSha256"]);
+    assert_eq!(second["arguments"], arguments);
+    for receipt in [&first, &second] {
+        assert_eq!(
+            receipt["inputs"],
+            json!([{ "path": "probe.json", "run": export, "named": true, "sha256": made["sha256"] }])
+        );
+    }
+
+    let evidence = json!({ "subject": "DRC", "verdict": "pass", "source": "tool", "run": run,
+                           "reference": "DRC 0 errors", "files": ["board.sch"] });
+    let run_dir = after.join(".nexteda/runs/test_probe");
+    let id = export.trim_end_matches('/').rsplit('/').next();
+    let earlier = run_dir.join(id.context("run id")?).join("probe.json");
+    let original = fs::read(&earlier)?;
+    fs::write(&earlier, "edited")?;
+    let refused = client.call_tool("workspace_record_evidence", evidence.clone())?;
+    let why = error_text(&refused);
+    assert!(
+        why.contains("probe.json") && why.contains("was edited after"),
+        "{why}"
+    );
+    fs::write(&earlier, original)?;
+    let recorded = client.call_tool("workspace_record_evidence", evidence)?;
+    assert_eq!(recorded["isError"], false, "{recorded}");
     client.shutdown()
 }
