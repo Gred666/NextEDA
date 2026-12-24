@@ -168,7 +168,7 @@ fn outputs_unchanged(runs_root: &Path, run: &RunUri, receipt: &Receipt) -> Resul
 /// demonstrably do not touch.
 fn nothing_reported_against(receipt: &Receipt, input: &EvidenceInput) -> Result<()> {
     let about: BTreeSet<&str> = input.depends_on.iter().map(|k| k.trim()).collect();
-    let against: Vec<&String> = receipt
+    let against: Vec<String> = receipt
         .reported_failures
         .iter()
         .filter(|f| {
@@ -176,11 +176,11 @@ fn nothing_reported_against(receipt: &Receipt, input: &EvidenceInput) -> Result<
                 || f.depends_on.is_empty()
                 || f.depends_on.iter().any(|k| about.contains(k.trim()))
         })
-        .map(|f| &f.subject)
+        .map(|f| format!("{} ({})", f.subject, f.verdict))
         .collect();
     ensure!(
         against.is_empty(),
-        "{} itself reported problems: {}. Record those as \"fail\". A \"pass\" from this run must name, in `dependsOn`, only objects none of its findings touch.",
+        "{} did not pass everything itself: {}. Record those with the tool's own verdict. A \"pass\" from this run must name, in `dependsOn`, only objects none of them touch.",
         named(receipt),
         list(against)
     );

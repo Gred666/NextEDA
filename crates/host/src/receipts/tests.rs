@@ -194,7 +194,9 @@ fn the_receipt_says_who_ran_what_and_what_came_out() -> Result<()> {
     let uri = open.run().to_owned();
     let mut result = CallToolResult::structured(json!({ "evidence": [
         { "subject": "U1 供电", "verdict": "fail", "dependsOn": ["ref:U1"] },
-        { "subject": "其余", "verdict": "inconclusive" },
+        { "subject": "效率", "verdict": "unverified" },
+        { "subject": "U2 供电", "verdict": "pass" },
+        { "reference": "整次检查" },
     ]}));
     result.content = vec![ContentBlock::text("2 checks")];
     let files = RunIndex {
@@ -231,7 +233,12 @@ fn the_receipt_says_who_ran_what_and_what_came_out() -> Result<()> {
     assert_eq!(receipt.arguments, Some(arguments));
     assert!(receipt.ended_unix_ms >= receipt.started_unix_ms);
     assert_eq!(receipt.outputs[0].sha256, hex_sha256(b"{}"));
-    assert_eq!(receipt.reported_failures.len(), 1);
+    let against: Vec<_> = receipt
+        .reported_failures
+        .iter()
+        .map(|f| (f.subject.as_str(), f.verdict.as_str()))
+        .collect();
+    assert_eq!(against, [("U1 供电", "fail"), ("效率", "unverified")]);
     assert_eq!(receipt.reported_failures[0].depends_on, ["ref:U1"]);
     let on_disk = p
         .root

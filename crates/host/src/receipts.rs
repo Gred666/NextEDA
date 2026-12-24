@@ -79,7 +79,8 @@ pub struct Receipt {
     pub outputs: Vec<ReceiptOutput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<ReceiptResult>,
-    /// What the tool itself said did not pass (`verdict: "fail"` in its result's `evidence`).
+    /// What the tool itself did not pass: every suggestion in its result's `evidence` with a
+    /// `verdict` other than "pass".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reported_failures: Vec<ReportedFailure>,
 }
@@ -137,6 +138,7 @@ pub struct ReceiptResult {
 #[serde(rename_all = "camelCase")]
 pub struct ReportedFailure {
     pub subject: String,
+    pub verdict: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
 }
@@ -592,11 +594,12 @@ fn reported_failures(structured: Option<&Value>) -> Vec<ReportedFailure> {
     let failed = suggestions
         .into_iter()
         .flatten()
-        .filter(|e| e["verdict"] == "fail");
+        .filter_map(|e| Some((e, e["verdict"].as_str().filter(|v| *v != "pass")?)));
     failed
         .take(MAX_REPORTED_FAILURES)
-        .map(|e| ReportedFailure {
+        .map(|(e, verdict)| ReportedFailure {
             subject: clip(e["subject"].as_str().unwrap_or_default()),
+            verdict: clip(verdict),
             depends_on: e["dependsOn"]
                 .as_array()
                 .into_iter()

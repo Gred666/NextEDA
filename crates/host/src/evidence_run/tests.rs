@@ -288,6 +288,14 @@ fn a_work_copy_that_differs_from_the_project_is_not_the_project() -> Result<()> 
         .promote_workcopy("w1", 1, &reviewed.digest, &|| false)?;
     assert!(!lab.ws.list_evidence()?.last().expect("record").stale);
     lab.pass(&run, &["hw/a.sch"], &[])?;
+
+    // A part of the design that exists only in a work copy so far.
+    let copy = lab.ws.create_workcopy("w2", Some("hw"))?;
+    let new = Path::new(&copy.path).join("hw/new.sch");
+    fs::write(&new, "R9 1k")?;
+    let run = lab.run(json!({ "project": new }))?;
+    refused(lab.pass(&run, &[], &[]), "read hw/new.sch in work copy w2");
+    lab.record_on(Some("w2"), "pass", Some(&run), &[], &[])?;
     Ok(())
 }
 
@@ -346,18 +354,21 @@ fn edited_or_missing_results_carry_no_pass() -> Result<()> {
 #[test]
 fn a_tool_that_found_problems_passes_only_what_they_do_not_touch() -> Result<()> {
     let mut lab = Lab::new()?;
-    let run_with = |evidence: Value| -> Result<String> {
+    let run_with = |lab: &Lab, evidence: Value| -> Result<String> {
         let call = lab.start(true, json!({ "project": "hw/a.sch" }))?;
         lab.answer(
             call,
             &CallToolResult::structured(json!({ "evidence": evidence })),
         )
     };
-    let on_r1 = run_with(json!([
-        { "subject": "R1 too low", "verdict": "fail", "dependsOn": ["part:R1"] },
-        { "reference": "check" },
-    ]))?;
-    let somewhere = run_with(json!([{ "subject": "DRC", "verdict": "fail" }]))?;
+    let on_r1 = run_with(
+        &lab,
+        json!([
+            { "subject": "R1 too low", "verdict": "fail", "dependsOn": ["part:R1"] },
+            { "reference": "check" },
+        ]),
+    )?;
+    let somewhere = run_with(&lab, json!([{ "subject": "DRC", "verdict": "fail" }]))?;
     refused(lab.pass(&on_r1, &["hw/a.sch"], &[]), "R1 too low");
     refused(
         lab.pass(&on_r1, &["hw/a.sch"], &["part:R1", "part:R9"]),
@@ -365,6 +376,14 @@ fn a_tool_that_found_problems_passes_only_what_they_do_not_touch() -> Result<()>
     );
     lab.pass(&on_r1, &["hw/a.sch"], &["part:R9"])?;
     refused(lab.pass(&somewhere, &["hw/a.sch"], &["part:R9"]), "DRC");
+    let unsure = run_with(
+        &lab,
+        json!([{ "subject": "loop gain", "verdict": "unverified" }]),
+    )?;
+    refused(
+        lab.pass(&unsure, &["hw/a.sch"], &[]),
+        "loop gain (unverified)",
+    );
     lab.record("fail", Some(&on_r1), &["hw/a.sch"], &["part:R1"])?;
     Ok(())
 }
