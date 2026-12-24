@@ -2753,6 +2753,7 @@ fn plugin_manager_installs_and_updates_only_what_the_human_approves() -> Result<
     );
     assert!(installed_versions(&mut client)?.is_empty());
 
+    fs::write(source.join("extra.mjs"), "")?;
     client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
     let done = client.call_tool("plugin_install", install.clone())?;
     assert_eq!(done["structuredContent"]["status"], "installed", "{done}");
@@ -2768,6 +2769,7 @@ fn plugin_manager_installs_and_updates_only_what_the_human_approves() -> Result<
         json!(["看你的项目", "联网", "改你的文件", "运行别的程序"])
     );
     assert_eq!(card["reviewed"], false);
+    assert_eq!(card["unusedFiles"], 1);
     assert_eq!(card["source"]["kind"], "folder");
     assert_eq!(card["digest"].as_str().context("digest")?.len(), 64);
     let text = shown["message"].as_str().context("message")?;
@@ -2775,6 +2777,7 @@ fn plugin_manager_installs_and_updates_only_what_the_human_approves() -> Result<
         text.contains("没有人审过") && text.contains("公司常用料"),
         "{text}"
     );
+    assert!(text.contains("有 1 个文件没用上"), "{text}");
 
     // Nothing new: no second question.
     let prompts = client.server_requests.len();

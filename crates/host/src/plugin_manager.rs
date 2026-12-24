@@ -200,6 +200,7 @@ impl PluginManager {
             "previousVersion": old.as_ref().map(|o| o.version.clone()),
             "reads": reads, "wont": wont, "adds": adds,
             "source": staged.source, "reviewed": false, "digest": staged.inspected.digest,
+            "unusedFiles": staged.unused_files,
         });
         let title = if update { "更新" } else { "加上" };
         let mut message = format!(
@@ -211,6 +212,12 @@ impl PluginManager {
         );
         if !adds.is_empty() {
             message.push_str(&format!("比原来多要：{}\n", adds.join("、")));
+        }
+        if staged.unused_files > 0 {
+            message.push_str(&format!(
+                "有 {} 个文件没用上（没写进 files，不会装）\n",
+                staged.unused_files
+            ));
         }
         message.push_str(&format!(
             "来源：{}，没有人审过",

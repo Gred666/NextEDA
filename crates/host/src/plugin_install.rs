@@ -23,6 +23,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// Staging directories a crashed host left behind are removed after this long.
 const STALE_STAGING: Duration = Duration::from_secs(24 * 60 * 60);
+/// Counting the files a folder holds beyond the listed ones stops here.
+const MAX_UNUSED_COUNTED: usize = 10_000;
 const SYMLINK_MODE: u32 = 0o120000;
 const FILE_TYPE_MASK: u32 = 0o170000;
 
@@ -55,6 +57,8 @@ pub struct Staged {
     pub source: Source,
     /// What is installed under this id now, if this is an update.
     pub replaces: Option<Installed>,
+    /// Files in the source that the manifest does not list; they are not copied.
+    pub unused_files: usize,
 }
 
 #[derive(Debug)]
@@ -86,31 +90,35 @@ impl Installer<'_> {
         let copy = staging.0.join("plugin");
         fs::create_dir(&copy).map_err(|e| self.unwritable(&copy, e))?;
         let path = Path::new(source);
-        let origin = if source.contains("://") || source.starts_with("git@") {
+        // Each also says how many files the source holds.
+        let (origin, found) = if source.contains("://") || source.starts_with("git@") {
             self.fetch_git(source, &staging.0, &copy)?
         } else if path.is_dir() {
             self.copy_folder(path, &copy)?
         } else {
             self.extract_zip(path, &copy)?
         };
+        // What comes before a file name when pointing at the source: the person knows their zip
+        // or repository, not the staging copy that is about to disappear.
         let shown = match &origin {
-            Source::Folder { location } => location.clone(),
-            Source::Archive { location, .. } | Source::Git { location, .. } => {
-                format!("{location}!")
-            }
+            Source::Folder { location } => format!("{location}/"),
+            Source::Archive { location, .. } => format!("{} 里的 ", file_name(location)),
+            Source::Git { location, .. } => format!("{location} 里的 "),
         };
-        // Point at the source, not at a staging copy that is about to disappear.
+        let staged_at = format!("{}/", display_path(&copy));
         let inspected = inspect_plugin(&copy).map_err(|mut p| {
-            p.file = p.file.replace(&display_path(&copy), &shown);
+            p.file = p.file.replace(&staged_at, &shown);
+            p.message = p.message.replace(&staged_at, &shown);
             p
         })?;
         if let Some((_, message)) = conflict(&inspected.manifest, &self.others(&inspected)) {
             return Err(problem(
-                format!("{shown}/{MANIFEST_FILE}"),
+                format!("{shown}{MANIFEST_FILE}"),
                 message,
                 "换一个 id 和名字，或先卸掉撞上的那个",
             ));
         }
+        let unused_files = found.saturating_sub(inspected.manifest.files.len() + 1);
         let replaces = read_state(&self.plugins_dir())?
             .plugins
             .remove(&inspected.manifest.id);
@@ -119,6 +127,7 @@ impl Installer<'_> {
             inspected,
             source: origin,
             replaces,
+            unused_files,
         })
     }
 
@@ -302,7 +311,7 @@ impl Installer<'_> {
         Ok(())
     }
 
-    fn copy_folder(&self, from: &Path, copy: &Path) -> Result<Source> {
+    fn copy_folder(&self, from: &Path, copy: &Path) -> Result<(Source, usize)> {
         // Check in place first: it refuses links and oversized files, and names real paths.
         let first = inspect_plugin(from)?;
         self.copy_listed(copy, &mut |rel, limit| {
@@ -324,16 +333,41 @@ impl Installer<'_> {
             ));
         }
         let location = std::path::absolute(from).unwrap_or_else(|_| from.to_path_buf());
-        Ok(Source::Folder {
+        let source = Source::Folder {
             location: display_path(&location),
-        })
+        };
+        Ok((source, self.count_files(from)?))
     }
 
-    fn extract_zip(&self, path: &Path, copy: &Path) -> Result<Source> {
-        let shown = display_path(path);
+    /// Files under `dir`, not following links and not counting git's own.
+    fn count_files(&self, dir: &Path) -> Result<usize> {
+        let mut count = 0;
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            self.check_cancelled(&display_path(&dir))?;
+            for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => {
+                        if entry.file_name() != ".git" {
+                            pending.push(entry.path());
+                        }
+                    }
+                    _ => count += 1,
+                }
+            }
+            // Someone pointed at a whole drive: the number stops mattering long before that.
+            if count > MAX_UNUSED_COUNTED {
+                break;
+            }
+        }
+        Ok(count)
+    }
+
+    fn extract_zip(&self, path: &Path, copy: &Path) -> Result<(Source, usize)> {
+        let shown = file_name(&display_path(path));
         let bad = |message: String, fix: &str| problem(shown.clone(), message, fix);
         let meta = fs::symlink_metadata(path)
-            .map_err(|_| bad("找不到这个文件夹或压缩包".into(), "检查路径"))?;
+            .map_err(|_| problem(display_path(path), "找不到这个文件夹或压缩包", "检查路径"))?;
         if is_link_or_reparse(&meta) || !meta.is_file() || meta.len() > MAX_PACKAGE_BYTES {
             return Err(bad(
                 "只能装文件夹，或不超过 64 MB 的 zip 压缩包".into(),
@@ -364,7 +398,7 @@ impl Installer<'_> {
             let name = name.replace('\\', "/");
             let is_dir = name.ends_with('/');
             let name = name.trim_end_matches('/').to_owned();
-            let inside = format!("{shown}!/{}", name.escape_debug());
+            let inside = format!("{shown} 里的 {}", name.escape_debug());
             if let Some(why) = bad_path(&name) {
                 return Err(problem(
                     inside,
@@ -388,7 +422,9 @@ impl Installer<'_> {
                     "改名后重新打包",
                 ));
             }
-            if !is_dir {
+            // What macOS adds to every zip it makes is not part of the plugin.
+            let mac_noise = name.starts_with("__MACOSX/") || name.ends_with(".DS_Store");
+            if !is_dir && !mac_noise {
                 entries.insert(name, index);
             }
         }
@@ -431,15 +467,16 @@ impl Installer<'_> {
             self.write_file(copy, rel, &mut entry, limit)
         })?;
         let location = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        Ok(Source::Archive {
+        let source = Source::Archive {
             location: display_path(&location),
             sha256,
-        })
+        };
+        Ok((source, entries.len()))
     }
 
     /// Fetch one commit and read the listed files straight from its objects. There is no
     /// checkout, so no hook, filter or script of the repository has a chance to run.
-    fn fetch_git(&self, address: &str, staging: &Path, copy: &Path) -> Result<Source> {
+    fn fetch_git(&self, address: &str, staging: &Path, copy: &Path) -> Result<(Source, usize)> {
         let (url, wanted) = address.split_once('#').unwrap_or((address, ""));
         let shown = url.to_owned();
         let bad = |message: String, fix: &str| problem(shown.clone(), message, fix);
@@ -525,12 +562,24 @@ impl Installer<'_> {
             let blob = repo.find_blob(entry.id()).map_err(network)?;
             self.write_file(copy, rel, &mut blob.content(), limit)
         })?;
-        Ok(Source::Git {
+        let mut found = 0;
+        tree.walk(git2::TreeWalkMode::PreOrder, |_, entry| {
+            found += usize::from(entry.kind() != Some(git2::ObjectType::Tree));
+            git2::TreeWalkResult::Ok
+        })
+        .map_err(network)?;
+        let source = Source::Git {
             location: url.to_owned(),
             reference: (!wanted.is_empty()).then(|| wanted.to_owned()),
             commit: commit.id().to_string(),
-        })
+        };
+        Ok((source, found))
     }
+}
+
+/// The last part of a `/`-separated path.
+fn file_name(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or(path).to_owned()
 }
 
 /// libgit2 waits for ever by default.

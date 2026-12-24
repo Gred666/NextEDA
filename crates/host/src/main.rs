@@ -102,7 +102,7 @@ fn check_plugin(source: &str) -> Result<()> {
             let found = &staged.inspected;
             println!(
                 "{}",
-                serde_json::json!({ "manifest": found.manifest, "digest": found.digest, "source": staged.source })
+                serde_json::json!({ "manifest": found.manifest, "digest": found.digest, "source": staged.source, "unusedFiles": staged.unused_files })
             );
             Ok(())
         }

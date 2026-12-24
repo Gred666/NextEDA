@@ -184,12 +184,24 @@ fn parse_problem(file: &str, err: &serde_json::Error) -> PluginProblem {
     }
 }
 
-fn plain_text(text: &str, max: usize) -> bool {
-    !text.trim().is_empty()
-        && text.chars().count() <= max
-        && !text
-            .chars()
-            .any(|c| c.is_control() || is_invisible_format_char(c))
+/// What keeps `text` from being shown to a person as the author seems to have written it.
+fn not_plain(text: &str, max: usize) -> Option<TextFault> {
+    if text
+        .chars()
+        .any(|c| c.is_control() || is_invisible_format_char(c))
+    {
+        Some(TextFault::Hidden)
+    } else if text.trim().is_empty() {
+        Some(TextFault::Missing)
+    } else {
+        (text.chars().count() > max).then_some(TextFault::TooLong)
+    }
+}
+
+enum TextFault {
+    Missing,
+    TooLong,
+    Hidden,
 }
 
 /// What a plugin the user installs may be: `(key in the manifest, what is wrong, how to fix)`.
@@ -220,23 +232,31 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
             "publisher 写你自己的名字",
         ));
     }
-    if !plain_text(&m.name, MAX_NAME_CHARS) {
-        return Some((
-            "name",
-            "name 为空、过长或含看不见的字符",
-            "写 40 字以内的普通文字",
-        ));
+    if let Some(fault) = not_plain(&m.name, MAX_NAME_CHARS) {
+        let (message, fix) = match fault {
+            TextFault::Missing => ("name 是空的", "写 40 字以内的名字"),
+            TextFault::TooLong => ("name 太长", "缩到 40 字以内"),
+            TextFault::Hidden => (
+                "name 含看不见的字符",
+                "删掉换行、方向控制符这类字符，重新打一遍",
+            ),
+        };
+        return Some(("name", message, fix));
     }
-    if !m
-        .description
-        .as_deref()
-        .is_some_and(|d| plain_text(d, MAX_DESCRIPTION_CHARS))
-    {
-        return Some((
-            "description",
-            "缺少一句话说明",
-            "加 \"description\": \"装了能做什么\"，80 字以内",
-        ));
+    let description = m.description.as_deref().unwrap_or_default();
+    if let Some(fault) = not_plain(description, MAX_DESCRIPTION_CHARS) {
+        let (message, fix) = match fault {
+            TextFault::Missing => (
+                "缺少一句话说明",
+                "加 \"description\": \"装了能做什么\"，80 字以内",
+            ),
+            TextFault::TooLong => ("description 太长", "缩到 80 字以内"),
+            TextFault::Hidden => (
+                "description 含看不见的字符",
+                "删掉换行、方向控制符这类字符，重新打一遍",
+            ),
+        };
+        return Some(("description", message, fix));
     }
     if !p.credentials.is_empty() {
         return Some(("credentials", "自己装的插件拿不到密钥", "改成 []"));
