@@ -104,6 +104,21 @@ export function licenseFiles(dir) {
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/**
+ * License files in a crate's subdirectories: the code it vendors (libgit2 inside libgit2-sys, zlib inside
+ * libz-sys, Unicode tables inside regex-syntax) keeps its license next to itself. Named by relative path.
+ */
+function vendoredLicenseFiles(dir, prefix = "") {
+  const out = [];
+  for (const entry of fs.readdirSync(path.join(dir, prefix), { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const at = prefix ? `${prefix}/${entry.name}` : entry.name;
+    for (const f of licenseFiles(path.join(dir, at))) out.push({ name: `${at}/${f.name}`, text: f.text });
+    out.push(...vendoredLicenseFiles(dir, at));
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
 function npmLicense(pkg) {
   if (typeof pkg.license === "string") return pkg.license;
   if (pkg.license && typeof pkg.license.type === "string") return pkg.license.type;
@@ -205,6 +220,8 @@ export function cratesFromMetadata(metadata, bins) {
       }
       if (!pkg.license && files.length === 0)
         throw new Error(`crate ${pkg.name} ${pkg.version} states no license and ships no license file`);
+      if (fs.existsSync(dir))
+        files.push(...vendoredLicenseFiles(dir).filter((v) => !files.some((f) => f.name === v.name)));
       crates.push({
         name: pkg.name,
         version: pkg.version,

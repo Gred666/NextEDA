@@ -186,7 +186,15 @@ test("Rust: crates reached by normal dependencies of the staged executables (pro
         ],
       },
     };
+    writeFile(path.join(dir, "serde-1.0.0", "libfoo", "deps", "zed", "COPYING"), "vendored license");
     const crates = cratesFromMetadata(metadata, ["nexteda-host"]);
+    assert.deepEqual(
+      crates[0].files.map((f) => [f.name, f.text]),
+      [
+        ["LICENSE-MIT", "serde license"],
+        ["libfoo/deps/zed/COPYING", "vendored license"],
+      ],
+    );
     assert.deepEqual(
       crates.map((c) => c.name),
       ["serde", "serde_derive", "syn"],
@@ -316,4 +324,7 @@ test("this repository: the crates of every executable the installer stages have 
       `${name} missing`,
     );
   for (const c of crates) assert.ok(c.license || c.files.length, `${c.name} ${c.version}`);
+  // libgit2 is GPLv2 with a linking exception; only the file inside the crate says so.
+  const git = crates.find((c) => c.name === "libgit2-sys")?.files.find((f) => f.name === "libgit2/COPYING");
+  assert.match(git?.text ?? "", /LINKING EXCEPTION/);
 });
