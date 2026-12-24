@@ -1,10 +1,12 @@
 {
   "role": "主控模组（需求指定 ESP32-C3 模组）",
   "critical": true,
-  "part": {"lcsc": "C2934560", "manufacturer": "乐鑫", "mpn": "ESP32-C3-WROOM-02-N4", "package": "SMD 模组"},
+  "part": {"lcsc": "C2934560", "manufacturer": "乐鑫", "mpn": "ESP32-C3-WROOM-02-N4", "package": "SMD,20x18mm"},
   "datasheet": "fee0ba1d38689fa94d3278dc60d353b22b82bf54c0bdcddc655a2b028f188017",
   "reason": "需求点名要 ESP32-C3 模组，沿用本仓库的参考器件。",
-  "candidates": [],
+  "candidates": [
+    {"mpn": "ESP32-C3-MINI-1-H4X", "manufacturer": "乐鑫", "reason": "C41349510，元件库读回封装 SMD,16.6x13.2mm，比现方案小。需求文档把它列为经济型贴片不收 WROOM 模组时的替换（D29、D31）。它的手册没读过，引脚排列、启动脚和供电要求都没核对，现在不用"}
+  ],
   "inputs": {
     "vdd_min": {"value": 3.0, "unit": "V", "source": "datasheet", "kind": "min", "page": 21, "quote": "电源管脚电压 3.0 3.3", "note": "表 6-2 建议工作条件"},
     "vdd_max": {"value": 3.6, "unit": "V", "source": "datasheet", "kind": "max", "page": 21, "quote": "电源管脚电压 3.0 3.3", "note": "表 6-2 建议工作条件"},

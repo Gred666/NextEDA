@@ -22,6 +22,7 @@ pub(crate) const LAYOUT_EDIT_JS: &str = include_str!("../templates/v1/layout_edi
 pub(crate) const REVIEW_JS: &str = include_str!("../templates/v1/review.js");
 pub(crate) const RENDER_JS: &str = include_str!("../templates/v1/render.js");
 pub(crate) const SEARCH_JS: &str = include_str!("../templates/v1/search.js");
+pub(crate) const PARTS_JS: &str = include_str!("../templates/v1/parts.js");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -46,6 +47,8 @@ pub enum Capability {
     SchematicReview,
     /// `search.js`: keyword search of the system part library; opens no project.
     PartSearch,
+    /// `parts.js`: library parts by LCSC number with their pins; opens no project.
+    PartRead,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -59,7 +62,7 @@ pub enum CapabilityState {
 }
 
 impl Capability {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::CoreSession,
         Self::ProjectCreate,
         Self::BoardGeometry,
@@ -72,6 +75,7 @@ impl Capability {
         Self::RenderVisuals,
         Self::SchematicReview,
         Self::PartSearch,
+        Self::PartRead,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -88,6 +92,7 @@ impl Capability {
             Self::RenderVisuals => "render_visuals",
             Self::SchematicReview => "schematic_review",
             Self::PartSearch => "part_search",
+            Self::PartRead => "part_read",
         }
     }
 
@@ -106,6 +111,7 @@ impl Capability {
             Self::RenderVisuals => &[RENDER_JS],
             Self::SchematicReview => &[REVIEW_JS],
             Self::PartSearch => &[SEARCH_JS],
+            Self::PartRead => &[PARTS_JS],
         }
     }
 
@@ -126,7 +132,7 @@ impl Capability {
             Self::SchematicWrite | Self::SchematicDraw | Self::PcbLayout => AdapterOperation::Apply,
             Self::ExportMfg | Self::SchematicReview => AdapterOperation::Export,
             Self::RenderVisuals => AdapterOperation::Render,
-            Self::PartSearch => AdapterOperation::Read,
+            Self::PartSearch | Self::PartRead => AdapterOperation::Read,
         }
     }
 }

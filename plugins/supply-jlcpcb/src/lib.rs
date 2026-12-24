@@ -24,6 +24,7 @@ pub const CREDENTIAL_META_KEY: &str = "io.nexteda/credential";
 /// BOM codes and candidates together.
 const MAX_CODES: usize = 1000;
 const MAX_BOARDS: u64 = 1_000_000;
+const SUPPLY_FILE: &str = "supply.json";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -99,6 +100,21 @@ fn utc(seconds: u64) -> String {
         time / 60 % 60,
         time % 60
     )
+}
+
+/// What `datasheet_check_selection` takes as `supplyPath`: the codes whose stock the answer gave.
+fn supply_entries<'a>(
+    found: &'a BTreeMap<String, source::Part>,
+    date: &str,
+) -> BTreeMap<&'a str, Value> {
+    found
+        .iter()
+        .filter_map(|(code, part)| {
+            let entry =
+                json!({ "stock": part.stock?, "queriedAt": date, "source": "jlcpcb-openapi" });
+            Some((code.as_str(), entry))
+        })
+        .collect()
 }
 
 /// The whole call. A failed query is an error result that names no stock at all.
@@ -212,6 +228,19 @@ pub fn stock_check(
     if let Some(dir) = run_dir {
         std::fs::write(dir.join("report.json"), serde_json::to_vec_pretty(&report)?)
             .context("write report.json")?;
+        // Only live answers: recorded samples would read as a current query to the check.
+        let supply = match &access {
+            Access::Live(_) => supply_entries(&found, &utc(now)[..10]),
+            _ => BTreeMap::new(),
+        };
+        if !supply.is_empty() {
+            std::fs::write(dir.join(SUPPLY_FILE), serde_json::to_vec_pretty(&supply)?)
+                .context("write supply.json")?;
+            if let Some(object) = report.as_object_mut() {
+                object.insert("supplyFile".to_owned(), json!(SUPPLY_FILE));
+                object.insert("pathsRelativeToRunDir".to_owned(), json!(true));
+            }
+        }
     }
     // The stored price tiers are for the next comparison, not for the reader.
     if let Some(object) = report.as_object_mut() {
@@ -227,7 +256,7 @@ pub struct SupplyServer;
 fn tool() -> Tool {
     let mut tool = Tool::new(
         "stock_check",
-        "Stock and USD unit price of LCSC parts at JLCPCB, for single codes or a whole BOM. Run it before an order. Lists short, out-of-stock, price-increased and unknown parts; never read unknown or sample data as in stock.",
+        "Stock and USD unit price of LCSC parts at JLCPCB, for single codes or a whole BOM. Run it before an order. Lists short, out-of-stock, price-increased and unknown parts; never read unknown or sample data as in stock. A live answer also writes supply.json (`supplyFile`), which datasheet_check_selection takes as supplyPath: pass that file (under a host, its nexteda://run/ link from the result), never retype stock numbers.",
         object!({
             "type": "object",
             "properties": {

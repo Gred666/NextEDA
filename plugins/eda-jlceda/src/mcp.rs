@@ -32,6 +32,7 @@ use rmcp::model::{
 use rmcp::service::{RequestContext, RoleServer, ServiceExt};
 use rmcp::{ErrorData as McpError, object};
 use serde_json::{Value, json};
+use std::io::Write as _;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -388,6 +389,33 @@ impl JlcedaMcpServer {
                 }
                 tool
             },
+            {
+                // As for the search: the editor asks the online catalog, the plugin has no network.
+                let mut tool = tool_def(
+                    "jlceda_read_parts",
+                    "Read parts from the JLCEDA system library by LCSC number, without opening any project: manufacturer, part number, package, datasheet link and every symbol pin. Writes library.json, which datasheet_check_selection takes as libraryPath: pass that file (under a host, its nexteda://run/ link from the result), never retype these values. Under a NextEDA host the file goes into the host's run directory (omit outputDir); run standalone, outputDir is required. A part the library does not have is reported with `error` and is left out of the file.",
+                    object!({
+                        "type": "object",
+                        "required": ["lcsc"],
+                        "properties": {
+                            "lcsc": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "minItems": 1,
+                                "maxItems": crate::search::MAX_PARTS
+                            },
+                            "outputDir": { "type": "string" }
+                        },
+                        "additionalProperties": false
+                    }),
+                    true,
+                    false,
+                );
+                if let Some(annotations) = tool.annotations.as_mut() {
+                    annotations.open_world_hint = Some(true);
+                }
+                tool
+            },
             tool_def(
                 "jlceda_object_fingerprints",
                 "For the NextEDA host only (objectFingerprints): fingerprint parts, placements, nets, vias, copper by net and the stackup on a copy of a board the host put in this call's run directory, so evidence expires only when the objects it rests on change. Never opens the project itself.",
@@ -505,6 +533,46 @@ impl JlcedaMcpServer {
                     "compatibility": compatibility_summary(cli.compatibility()),
                     "results": results,
                 }))
+            }
+            "jlceda_read_parts" => {
+                reject_unknown_keys(&args, &["lcsc", "outputDir"])?;
+                let lcsc: Vec<String> = serde_json::from_value(
+                    args.get("lcsc")
+                        .cloned()
+                        .context("missing array \"lcsc\"")?,
+                )
+                .context("\"lcsc\" must be an array of strings")?;
+                let lcsc = crate::search::part_numbers(&lcsc)?;
+                let out = Output::resolve(
+                    run_dir.as_ref(),
+                    optional_str(&args, "outputDir")?,
+                    "outputDir",
+                )?;
+                let mut cli = lend(exe, drift, warm, keep, closing)?;
+                let parts = cli.read_parts(&lcsc)?;
+                let library = crate::project::cli_path(&out.dir.join(crate::search::LIBRARY_FILE))?;
+                // Never over an earlier read: a standalone caller may name a used directory.
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&library)
+                    .and_then(|mut file| {
+                        file.write_all(&serde_json::to_vec_pretty(
+                            &crate::search::library_entries(&parts),
+                        )?)
+                    })
+                    .with_context(|| format!("cannot write {library}"))?;
+                let mut payload = json!({
+                    "source": EvidenceSource::Tool,
+                    "build": cli.build(),
+                    "compatibility": compatibility_summary(cli.compatibility()),
+                    "parts": parts,
+                    "library": out.show(&library)?,
+                });
+                if out.in_run_dir() {
+                    payload["pathsRelativeToRunDir"] = json!(true);
+                }
+                Ok(payload)
             }
             "jlceda_read_board" => {
                 reject_unknown_keys(

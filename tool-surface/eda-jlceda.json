@@ -864,6 +864,35 @@
       }
     },
     {
+      "name": "jlceda_read_parts",
+      "description": "Read parts from the JLCEDA system library by LCSC number, without opening any project: manufacturer, part number, package, datasheet link and every symbol pin. Writes library.json, which datasheet_check_selection takes as libraryPath: pass that file (under a host, its nexteda://run/ link from the result), never retype these values. Under a NextEDA host the file goes into the host's run directory (omit outputDir); run standalone, outputDir is required. A part the library does not have is reported with `error` and is left out of the file.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "lcsc": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": "array"
+          },
+          "outputDir": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "lcsc"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "name": "jlceda_read_ratlines",
       "description": "List the connections the netlist asks for and no copper makes yet on the PCB of a host-isolated .eprj3 workcopy. Use it while routing, to see what is left, and after routing: the board is fully connected only when `connections` is 0 and the PCB matches the schematic (jlceda_check_design reports \"Import Changes\" when it does not). `nets` counts them per net. `ratlines` gives the first 200 with both ends in mil and, when an end is a part's pad, its pin like \"U1.3\"; pass `net` for one net.",
       "annotations": {

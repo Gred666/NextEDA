@@ -1,6 +1,7 @@
 // Run each selection record of the case through datasheet_check_selection on the real host, and report the
-// five gates of each. The records are docs/器件选型.md's format; the library readback is the capture the
-// drawing tool's tests use, which has pins and part names but no maker or package.
+// five gates of each. The records are docs/器件选型.md's format; the library readback is library.json as
+// jlceda_read_parts wrote it from the real library (4.1.128, 2026-12-24), unedited apart from leaving out
+// a number that was asked only to see a miss.
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATASHEETS, locate } from '../lib/datasheet.mjs';
@@ -17,9 +18,6 @@ const STATUS = { pass: '过', unverified: '未验证', fail: '不过' };
 
 /** A check so named computes the highest ambient temperature, in ℃. */
 const AMBIENT = '环境温度上限';
-export const libraryReadback = library =>
-  Object.fromEntries(Object.entries(library).map(([lcsc, d]) => [lcsc, { mpn: d.name.replace(new RegExp(`_${lcsc}$`), ''), pins: d.pins.map(p => ({ pinNumber: p.pinNumber, pinName: p.pinName })) }]));
-
 /** One report of the plugin as a case verdict. */
 export function judgeReport(key, report) {
   const gates = [...report.gates, report.comparison];
@@ -40,7 +38,7 @@ export function judgeReport(key, report) {
   return { status: 'unverified', actual, reason: open.map(g => known[g.gate] ?? why(g)).join('；') };
 }
 
-export async function selectionChecks(ctx, library) {
+export async function selectionChecks(ctx) {
   const records = RECORDS.map(key => ({ key, record: ctx.readFixtureJson(`fixtures/selections/${key}.json`) }));
   const shared = { expected: '五关逐项写过 / 未验证 / 不过；已知缺口以外没有不过', source: 'docs/器件选型.md', evidence: [] };
   const head = ({ key, record }) => ({ id: `c1-selection-${key}`, title: `${record.part.mpn}（${record.part.lcsc}）选型记录过五关` });
@@ -49,7 +47,7 @@ export async function selectionChecks(ctx, library) {
     return records.map(r => ({ ...head(r), ...shared, actual: '没有运行', status: 'unverified', reason: '缺抽取插件的构建产物：cargo build --locked -p nexteda-datasheet -p nexteda-host' }));
   }
   const seed = {
-    'selections/library.json': { content: JSON.stringify(libraryReadback(library)) },
+    'selections/library.json': ctx.fixturePath('fixtures/library-readback.json'),
     'selections/supply.json': ctx.fixturePath('fixtures/supply.json'),
   };
   for (const { key } of records) seed[`selections/${key}.json`] = ctx.fixturePath(`fixtures/selections/${key}.json`);

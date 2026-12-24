@@ -255,3 +255,31 @@ test('search.js reads its keywords from the code file and keeps the editor order
     { pending: true });
   await assert.rejects(searchFn(editor(async () => ({})), { queries: ['C1'], limit: 1 }), /no list/);
 });
+
+test('parts.js takes only the exact number and reports what the library does not give', async () => {
+  const partsFn = new AsyncFunction('eda', '__NEXTEDA_ARGS__',
+    readFileSync(join(__dirname, '../templates/v1/parts.js'), 'utf8'));
+  const device = (lcsc, extra = {}) => ({name:' n ', manufacturerId:'', manufacturer:'',
+    symbol:{uuid:lcsc, libraryUuid:'lib'},
+    otherProperty:{'Supplier Part':lcsc, Manufacturer:'AMS', 'Manufacturer Part':' A-1 '}, ...extra});
+  const found = [device('C1'), device('C10'), device('C2'), device('C3'), device('C3'), device('C4')];
+  const units = {C1:['one'], C2:['one','two'], C4:[]};
+  const eda = (lookup) => ({lib_Device:{getByLcscIds:lookup}, lib_Symbol:{
+    get:async (uuid) => ({subPartNames:units[uuid]}),
+    getGeometry:async () => ({pins:[{pinNumber:'1', pinName:'GND', x:3}]}),
+  }});
+  const lcsc = ['C1','C2','C3','C4','C5'];
+  const calls = [];
+  const {parts} = await partsFn(eda(async (...args) => {calls.push(args); return [found];}), {lcsc});
+  assert.deepEqual(calls, [[lcsc, undefined, true]]);
+  assert.deepEqual(parts[0], {lcsc:'C1', name:'n', manufacturer:'AMS', mpn:'A-1', package:null,
+    datasheet:null, pins:[{pinNumber:'1', pinName:'GND'}]});
+  assert.match(parts[1].pinsError, /2 units/);
+  assert.equal(parts[2].error, 'matches 2 library devices');
+  assert.match(parts[3].pinsError, /no usable symbol/);
+  assert.deepEqual(parts[4], {lcsc:'C5', error:'is not in the part library'});
+  assert.ok(parts.every((p, i) => i === 0 || p.pins === undefined));
+  const loading = Object.assign(Error('loading'), {code:'DOCUMENT_NOT_READY'});
+  assert.deepEqual(await partsFn(eda(async () => {throw loading;}), {lcsc}), {pending:true});
+  await assert.rejects(partsFn(eda(async () => {throw Error('boom');}), {lcsc}), /boom/);
+});
