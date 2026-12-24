@@ -298,21 +298,22 @@ export async function offline(ctx) {
     evidence: [goodEv],
   });
 
-  // 3. Fault 1: L2 GND plane split beneath USB differential pair -> exact 2 P0 SI-001 findings
+  // 3. Fault 1: L2 GND plane split beneath USB differential pair -> exactly 1 P0 SI-001 finding naming both nets
   const { res: splitRes, commonIssues: splitCommon } = await runCheck('fault_plane_split.json', 'fault_plane_split');
   const splitEv = ctx.writeEvidence('fault-plane-split.json', splitRes);
   const si001 = splitRes.findings.filter(f => f.ruleId === 'SI-001');
-  const splitNets = new Set(si001.map(f => f.net));
+  const splitNets = new Set(si001.flatMap(f => (f.gaps ?? []).map(gap => gap.net)));
   const splitIssues = [...splitCommon];
   if (splitRes.status !== 'fail') splitIssues.push(`status=${splitRes.status}`);
-  if (splitRes.findings.length !== 2) {
+  if (splitRes.findings.length !== 1) {
     splitIssues.push(`totalFindings=${splitRes.findings.length}(${splitRes.findings.map(f => f.ruleId).join(',')})`);
   }
   if (
-    si001.length !== 2 ||
-    splitRes.counts?.P0 !== 2 ||
+    si001.length !== 1 ||
+    splitRes.counts?.P0 !== 1 ||
     splitRes.counts?.P1 !== 0 ||
     !si001.every(f => f.severity === 'P0' && f.evidenceSource === 'tool' && f.refLayer === 'L2') ||
+    splitNets.size !== 2 ||
     !splitNets.has('USB_DP') ||
     !splitNets.has('USB_DM')
   ) {
@@ -322,10 +323,10 @@ export async function offline(ctx) {
   checks.push({
     id: '06-fault-plane-split',
     title: 'Fault injection: L2 GND plane split caught by SI-001 (P0)',
-    expected: '2 P0 SI-001 only (USB_DP, USB_DM)',
+    expected: '1 P0 SI-001 only (USB_DP, USB_DM)',
     actual:
       splitIssues.length === 0
-        ? `2 P0 SI-001 (${[...splitNets].sort().join(',')}), extra=0`
+        ? `1 P0 SI-001 (${[...splitNets].sort().join(',')}), extra=0`
         : splitIssues.join('; '),
     status: splitIssues.length === 0 ? 'pass' : 'fail',
     source: 'tool',

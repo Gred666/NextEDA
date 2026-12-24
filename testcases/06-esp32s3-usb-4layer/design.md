@@ -35,7 +35,7 @@
 | 夹具文件 | 与好板基线的唯一差异 | 预期触发规则与口径 |
 | --- | --- | --- |
 | `fixtures/board_good.json` | 4 层 ESP32-S3 + USB-C + Buck 好板基线（`55 × 35 mm`，USB `L1→L4` 换层旁 `0.81 mm` 缝合地孔，天线区 `[40..55, 0..18]` 全层无铜） | `status: "pass"`，0 违规，0 `skippedChecks`，2 项阻抗均通过 |
-| `fixtures/fault_plane_split.json` | `L2` 地平面在 `x = [16..18] mm` 开 2 mm 割缝，横穿 `USB_DP`/`USB_DM` 下方 | 仅 `SI-001`（`P0`，2 条，命中 `USB_DP` 与 `USB_DM`，无额外误报） |
+| `fixtures/fault_plane_split.json` | `L2` 地平面在 `x = [16..18] mm` 开 2 mm 割缝，横穿 `USB_DP`/`USB_DM` 下方 | 仅 `SI-001`（`P0`，1 条，同时列出 `USB_DP` 与 `USB_DM`，无额外误报；约束里没写信号速度，按高速判） |
 | `fixtures/fault_missing_stitch_via.json` | 将换层旁 GND 缝合孔移至 `5.502 mm` 外（`(33.5, 12.13)`） | 仅 `SI-002`（`P1`，2 条，命中 `USB_DP`/`USB_DM`，`P0=0`，`thresholdStatus: "provisional"`，`thresholdEvidenceSource: "unverified"`，`thresholdMm: 1.5`） |
 | `fixtures/fault_antenna_keepout.json` | `L3` 地平面右边界延展至 `x = 46 mm`，侵入天线净空框 `6 mm` | 仅 `SI-003`（`P0`，1 条，`layers: ["L3"]`，无额外层或规则误报） |
 | `fixtures/fault_impedance_out_of_spec.json` | `USB_DP`/`USB_DM` 线宽改为 `0.26 mm`（2D FVM `signoff` 实算 `66.37 Ω`，`-26.26%`）、`RF_50` 线宽改为 `0.30 mm`（实算 `35.25 Ω`，`-29.50%`） | 仅 `SI-004`（`P0`，2 条，均超 ±10% 容差，无额外误报） |

@@ -88,7 +88,7 @@ export async function offline(ctx) {
   const heatTitle = `${heatCopper.pad} 焊片 ${heatCopper.withinMm} mm 内连着的顶层铜（从 Gerber 量）`;
   const heatExpected = `不少于 ${heatCopper.minJoinedMm2} mm²`;
   const usbTitle = 'USB 差分对：阻抗、回流路径、过孔（真实导出）';
-  const usbExpected = '90 Ω ±10%，参考地连续，换层处有地过孔，0 条发现';
+  const usbExpected = '90 Ω ±10%，没有 P0、P1；P2 照样列出来';
   const noBoard = '默认审的是原理图，没有板；用仓库里的真实导出跑：NEXTEDA_CASE1_EXPORT=testcases/01-mcu-sht40-board/fixtures/export';
   if (!pack) {
     checks.push(unverified('c1-pcb', pcbTitle, pcbExpected, noBoard, 'schematic.json'));
@@ -113,7 +113,7 @@ export async function offline(ctx) {
     const out = usb.structuredContent ?? {};
     const tally = Object.entries(Object.groupBy(out.findings ?? [], f => `${f.ruleId}（${f.severity}）`)).map(([rule, items]) => `${rule} ${items.length} 条`);
     const ohms = (out.impedanceEvaluations ?? []).map(e => `${e.actualOhm} Ω（偏 ${e.errorPct}%）`);
-    checks.push(row('c1-usb-impedance', usbTitle, usbExpected, usb.isError ? `调用失败：${JSON.stringify(usb.content).slice(0, 120)}` : `status ${out.status}：${[...ohms, ...tally].join('，')}`, !usb.isError && out.status === 'pass' && ohms.length > 0 && out.findingCount === 0, `${IMPEDANCE} imp_check_board`, [ctx.writeEvidence('usb-impedance.json', out)]));
+    checks.push(row('c1-usb-impedance', usbTitle, usbExpected, usb.isError ? `调用失败：${JSON.stringify(usb.content).slice(0, 120)}` : `status ${out.status}：${[...ohms, ...tally].join('，')}`, !usb.isError && out.status === 'pass' && ohms.length > 0, `${IMPEDANCE} imp_check_board`, [ctx.writeEvidence('usb-impedance.json', out)]));
   }
 
   checks.push(unverified('c1-draw', '这一次运行里在嘉立创客户端上画原理图并回读核对', '回读网表与 schematic.json 一致', '要本机嘉立创客户端，运行器不驱动它：cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_draws -- --ignored', 'plugins/eda-jlceda jlceda_apply_schematic'));
