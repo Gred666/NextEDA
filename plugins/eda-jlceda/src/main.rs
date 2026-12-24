@@ -24,6 +24,31 @@ fn main() -> Result<()> {
             ensure!(!path.trim().is_empty(), "--cli path cannot be empty");
             nexteda_eda_jlceda::serve_stdio(Some(PathBuf::from(path)))
         }
-        _ => bail!("usage: nexteda-eda-jlceda [--version | mcp [--cli <path>]]"),
+        ["self-test", rest @ ..] => {
+            let (mut cli, mut seed) = (
+                env::var_os("NEXTEDA_EDA_CLI")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from),
+                None,
+            );
+            let mut rest = rest.iter();
+            while let Some(flag) = rest.next() {
+                let value = rest.next().map(PathBuf::from);
+                match (*flag, value) {
+                    ("--cli", Some(path)) => cli = Some(path),
+                    ("--seed", Some(path)) => seed = Some(path),
+                    _ => bail!(
+                        "usage: nexteda-eda-jlceda self-test [--cli <path>] [--seed <manifest.eprj3>]"
+                    ),
+                }
+            }
+            if !nexteda_eda_jlceda::selftest::run(cli, seed.as_deref())? {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        _ => bail!(
+            "usage: nexteda-eda-jlceda [--version | mcp [--cli <path>] | self-test [--cli <path>] [--seed <manifest.eprj3>]]"
+        ),
     }
 }

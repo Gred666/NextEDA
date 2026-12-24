@@ -4,6 +4,7 @@
 mod actions;
 mod arrange;
 mod capability;
+mod detect;
 pub mod diff;
 mod doc_server;
 mod draw;
@@ -21,6 +22,7 @@ mod project;
 mod review;
 mod schematic;
 mod search;
+pub mod selftest;
 mod session;
 pub mod types;
 #[cfg(test)]

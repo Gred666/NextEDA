@@ -1704,3 +1704,19 @@ M30
 顺带改了一处说法：静态接口比对没做完（例如机器太忙超时）时，原来的错误开头是「has breaking API drift」，桌面端按这句判成版本不兼容。现在写 `could not compare the API of CLI …, so nothing was run; try again`。
 
 没做：放置多单元的新器件；同一个引脚号画在几个单元上（例如每个单元都画电源脚）按一个引脚算，这种符号没有真机样例，未验证。
+
+## 自检与跨平台探测（#376，2026-12-25）
+
+```bash
+nexteda-eda-jlceda self-test [--cli <可执行文件>] [--seed <工程.eprj3>]
+```
+
+打印一份 JSON：客户端版本与接口比对（带各能力域状态）、按料号读元件库、读板、改图并关闭重开回读、DRC、导出原理图，逐项 `pass` / `fail` / `unverified`，带秒数；有 `fail` 时退出码 1。
+
+- 后四项只在 `--seed` 工程的**临时副本**上跑，原工程不打开、不写。种子工程要是单图页的文件夹工程（在编辑器里新建一个空工程即可）。没给就记 `unverified`。
+- 不让自检自己建工程：CLI 只能建在编辑器配置的工程目录里。
+- 导出只验原理图那一路，制造文件导出没验。
+
+**实测**（Windows，4.1.128，真客户端，机器上同时有别的编译和编辑器任务）：六项全过，种子逐字节未变，跑完没有残留会话；总共 9 分 28 秒，其中改图 245 秒。**issue 要的「约 1 分钟」没达到**：单是一次读板就 88 秒，时间花在编辑器冷启动、接口比对（4.1.128 不在基线上时约 70 秒）和每一步的开关会话上。
+
+**探测**（`src/detect.rs`）：Windows 查 `PATH`、`ProgramFiles`、`%LOCALAPPDATA%\Programs`；macOS 查 `/Applications`、`~/Applications` 里每个 `.app` 的 `Contents/MacOS`（按可执行文件名认，大陆版的应用名是中文）和 `/usr/local/bin`、`/opt/homebrew/bin`；Linux 查 `/opt`、`/usr/lib`、`/usr/bin`、`/usr/local/bin`、`~/.local/bin`、`/opt` 与 `~/Applications` 里的 AppImage。位置依据官方技能仓库的[探测脚本](https://github.com/easyeda/easyeda-cli-skill)。**macOS、Linux 没有实机，未验证**；Linux 的 `.desktop` 文件没读；离线测试 `detect::tests`。
