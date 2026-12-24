@@ -41,6 +41,7 @@ node --test "packs-trial/pack-jlceda-behaviors/tests/*.test.mjs"
 cargo run --locked -q -p nexteda-host -- plugins packs-trial   # 试用包清单与哈希；不在 plugins/，默认不加载
 # 纯 Rust 双引擎手册参数抽取进程插件（pdfplumber + hayro，零外部 DLL，含跨进程 MCP stdio 与冲突/扫描/坏字形切图测试）：
 cargo test --locked -p nexteda-datasheet
+# 器件选型检查（#372，docs/器件选型.md）在上一条里：tests/selection_tests.rs 覆盖四类选型错误与正确记录不误报
 ```
 
 ### 验收测试用例运行器（#255，`ci-core` 的 `testcases` 任务）
@@ -49,6 +50,8 @@ cargo test --locked -p nexteda-datasheet
 cargo build --locked -p nexteda-host -p nexteda-sim-ngspice  # 运行器经真实宿主调用插件（含用例 2 的原生仿真插件）
 node --test "testcases/lib/*.test.mjs"                       # 运行器自身：判定口径、退出码、宿主确认只放行点名的插件
 node --test "testcases/*/*.test.mjs"                         # 各用例自带的判定逻辑与回归/变异测试
+# 用例 1 审仓库里那份真实导出的双层板（#234）：10 PASS + 3 FAIL + 6 UNVERIFIED，退出码 1；没过的 3 项和原因见用例 1 的 README；case.test.mjs 在上一行里就会核对这个结果
+NEXTEDA_CASE1_EXPORT=testcases/01-mcu-sht40-board/fixtures/export node testcases/run.mjs 1 --offline --out testcases/.out
 node testcases/run.mjs 06 --offline --out testcases/.out    # 单跑用例 6（四层板受控阻抗，#301）：6 PASS + 1 UNVERIFIED（SI-005 实板 TDR）
 node testcases/run.mjs all --offline --out testcases/.out    # 全部用例的离线部分，退出码非零即有失败（用例 2 需 PATH 上有 ngspice）
 # 脚本化回放和 live 要 Agent 运行时的构建产物：pnpm install --frozen-lockfile --filter @nexteda/agent-runtime && pnpm -C packages/agent-runtime build
@@ -137,6 +140,8 @@ pnpm -C packages/agent-runtime test
 - 技能包目录（#254）：`pnpm -C packages/agent-runtime exec vitest run tests/pack-catalog.test.ts`；桌面端 e2e 里「技能包目录」一例（真实宿主 + 假网关）验证目录进前缀、前缀逐请求不变、会话记录里有真实 `pack_read`。
 - 缓存前缀稳定与断点（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/cache-prefix.test.ts`。真实 API 缓存命中数据未验证（环境无有效 Key）。
 
+- 自定义模型与第三方网关（#238）：`pnpm -C packages/agent-runtime exec vitest run tests/optional-fields.test.ts tests/gateway-affinity.test.ts tests/ollama-native.test.ts`（都是本机假网关抓真实 HTTP 请求：严格网关拒收可选字段后去掉再发；OpenRouter `session_id` 与缓存标记、Magpie 会话头、OrcaRouter 预设与 `auto` 警告；Ollama 原生线路的 `num_ctx`、`keep_alive`、工具往返与 NDJSON 流）。**没连真实的 OpenRouter、Magpie、OrcaRouter 和本机 Ollama，真实回包与缓存命中率未验证。**
+
 DeepSeek / 通义千问接入（#258）：`pnpm -C packages/agent-runtime exec vitest run tests/china-vendors.test.ts`（本机假服务端），`NEXTEDA_SCREENSHOTS=<目录> pnpm -C apps/desktop e2e settings`（真窗口选这两家、默认模型名与拿密钥链接）。变异对照（2026-12-22）：去掉 `reasoning_content` 回传、去掉 `reasoning_effort`、去掉百炼欠费判断、让换厂商覆盖手改的模型名，各有测试失败，改回后全过。**没有两家的密钥，真实服务端未验证。**
 
 ## 五、PR 规范本地自查（`pr-rules`）
@@ -190,6 +195,7 @@ cargo run --locked --quiet -p nexteda-host -- plugins plugins
 
 - CI 在 Ubuntu、Windows 与 Node 24、26 上各跑一次，零第三方依赖（仅 `node:` 内置模块）。
 - 覆盖：ZIP Central Directory 路径穿越/绝对路径/符号链接/重复成员/ZIP 炸弹（含伪造未压缩头）拦截；RS-274X/X2 宏、区域、空铜层与板框闭合度解析；Excellon 公制/英制/LZ/TZ/G85 槽孔；UTF-16LE/UTF-8/GB18030 BOM & CPL 与 PADS 网表；用例 1 零差异基线、用例 5 故障 #3 合法 180° 同步旋转正例（零误报）、7 类注入故障全部拦截、缺失可选字段/未知极性基准降级为 `incomplete` + `unverified`；离线零外链 `report.html` 与证据声明；以及与宿主一致的 `--permission` 跨进程沙箱（Node 26 矩阵实测断言联网被 `ERR_ACCESS_DENIED` 拦截）。
+- 铜皮还原（#234）：各种焊盘、宏、圆弧、负片画出来的面积，跨层短路、断路、间距，非金属化孔和槽孔，不支持的写法和过大的板子如实跳过，`mfg_pad_copper` 的面积。真板结果和用时见 [制造文件独立对账插件](制造文件独立对账插件.md) 第 8 节。
 
 ## 八、叠层包与受控阻抗/回流路径插件（`ci-core` 的 `impedance-check` 任务，#257）
 

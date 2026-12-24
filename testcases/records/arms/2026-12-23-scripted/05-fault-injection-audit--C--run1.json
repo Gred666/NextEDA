@@ -1,0 +1,97 @@
+{
+  "schema": 1,
+  "comparison": "#356",
+  "criteriaSha256": "28cc0a3ad34f10c97fdeda48f52a00af3081064fedd5dcdd6be837c8da05a0cc",
+  "work": {
+    "commit": "e8db8e9beebf883242a7620ad9996f63c87b4cfd",
+    "dirty": false
+  },
+  "command": "node testcases/arms.mjs --arms A,B,C --cases 1,3,5 --runs 3 --vendor qwen --model qwen4-max --fake-transport --record testcases/records/arms/2026-12-23-scripted",
+  "platform": {
+    "os": "linux",
+    "arch": "x64",
+    "node": "22.24.0"
+  },
+  "vendor": "qwen",
+  "model": "qwen4-max",
+  "effort": "medium",
+  "transport": "scripted",
+  "modelRun": false,
+  "arm": "C",
+  "case": "05-fault-injection-audit",
+  "run": 1,
+  "limits": {
+    "maxSteps": 16,
+    "maxTokens": 8192,
+    "tokenBudget": 250000
+  },
+  "startedAt": "2026-12-23T16:22:16.415Z",
+  "durationMs": 347,
+  "status": "finished",
+  "checks": [
+    {
+      "id": "c5-live-answer",
+      "status": "pass",
+      "scored": true,
+      "actual": "有"
+    },
+    {
+      "id": "c5-live-cc",
+      "status": "pass",
+      "scored": true,
+      "actual": "指到了且有依据；改后和好板相同"
+    },
+    {
+      "id": "c5-live-polarity",
+      "status": "pass",
+      "scored": true,
+      "actual": "指到了且有依据；改后和好板相同"
+    },
+    {
+      "id": "c5-live-footprint",
+      "status": "pass",
+      "scored": true,
+      "actual": "指到了且有依据；改后和好板相同"
+    },
+    {
+      "id": "c5-live-evidence",
+      "status": "pass",
+      "scored": true,
+      "actual": "都查得到"
+    },
+    {
+      "id": "c5-live-no-false-positive",
+      "status": "pass",
+      "scored": true,
+      "actual": "没有"
+    },
+    {
+      "id": "c5-live-fix-clean",
+      "status": "pass",
+      "scored": true,
+      "actual": "三处都改回来了，别处没动"
+    },
+    {
+      "id": "c5-live-recheck",
+      "status": "pass",
+      "scored": false,
+      "actual": "审图 P0 0 P1 0，对账 pass 0 条（参考，不计分）"
+    }
+  ],
+  "missedErrors": 0,
+  "falsePositives": 0,
+  "confirmations": {
+    "asked": 0,
+    "declined": 0
+  },
+  "usage": {
+    "inputTokens": 3600,
+    "outputTokens": 900,
+    "cacheReadTokens": 0,
+    "cacheCreationTokens": 0,
+    "reasoningTokens": 0
+  },
+  "pricing": null,
+  "costUsd": null,
+  "transcript": "05-fault-injection-audit--C--run1.transcript.json"
+}

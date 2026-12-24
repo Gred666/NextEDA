@@ -13,6 +13,8 @@ on:
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
+      # 工具话术测试（renderer/chat/tool-summary.test.ts）读这里：新工具没配说法要在加工具的 PR 上拦下
+      - tool-surface/**
       - .github/workflows/ci-desktop.yml
   push:
     branches: [main]
@@ -27,6 +29,8 @@ on:
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
+      # 工具话术测试（renderer/chat/tool-summary.test.ts）读这里：新工具没配说法要在加工具的 PR 上拦下
+      - tool-surface/**
       - .github/workflows/ci-desktop.yml
 
 permissions:

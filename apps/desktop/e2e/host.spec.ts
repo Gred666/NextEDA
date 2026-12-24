@@ -873,7 +873,19 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
   const pair = bom.getByRole("row", { name: /R7、R8/ });
   await expect(pair).toContainText("C23162");
   await expect(pair).toContainText("0603WAF4701T5E");
-  await expect(pair.getByRole("cell").last()).toHaveText("2");
+  await expect(pair.getByRole("cell").nth(-2)).toHaveText("2");
+
+  // 点开一颗料：经验库经真宿主查一次，选型检查没跑过照实说
+  const more = bom.getByRole("button", { name: "R7、R8 的选型和经验" });
+  await more.focus();
+  await page.keyboard.press("Enter");
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  await expect(bom.getByRole("region", { name: "选型检查" })).toContainText("没跑过这颗料的选型检查");
+  // 宿主有没有经验库，回来的要么是记录情况、要么是没查成的原因，不能停在「正在查」
+  await expect(bom.getByRole("region", { name: "经验库" })).toContainText(/没有这颗料的记录|经验库没查成/);
+  await shot(page, "bom-part-history");
+  await more.click();
+  await expect(bom.getByRole("region", { name: "经验库" })).toHaveCount(0);
 
   await tool(
     page,
@@ -912,7 +924,7 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
 
   // 物料行用键盘选中：翻到原理图页，图上标出这两个电阻，焦点在原理图页签上
   await stage(page).getByRole("tab", { name: "物料" }).click();
-  await bom.getByRole("button", { name: "R7、R8" }).focus();
+  await bom.getByRole("button", { name: "R7、R8", exact: true }).focus();
   await page.keyboard.press("Enter");
   await expect(stage(page).getByRole("tab", { name: "原理图" })).toHaveAttribute("aria-selected", "true");
   await expect(stage(page).getByRole("tab", { name: "原理图" })).toBeFocused();
@@ -1263,7 +1275,16 @@ test("授权记录写不进去：说没有授权成功和原因，指引回到�
   const agree = asks(page).first().getByRole("button", { name: /^同意/ });
   await expect(agree.or(pane(page).getByRole("alert"))).toBeVisible();
   if (await agree.isVisible()) await agree.click();
-  await expect(pane(page).getByRole("alert")).toContainText("没有授权成功。系统的原话：");
+  const alert = pane(page).getByRole("alert");
+  await expect(alert).toContainText("没有授权成功。");
+  // 原话收着，点开能看、能复制
+  await expect(alert.locator("pre")).toBeHidden();
+  await alert.getByText("技术细节").click();
+  const raw = (await alert.locator("pre").textContent()) ?? "";
+  expect(raw.trim()).not.toBe("");
+  await alert.getByRole("button", { name: "复制" }).click();
+  await expect(alert).toContainText("已复制");
+  expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe(raw);
   await expect(guide(page).getByRole("button", { name: "授权嘉立创插件" })).toBeEnabled();
   await expect(pane(page)).not.toContainText("还在处理");
   await shot(page, "authorize-failed");
@@ -1292,6 +1313,22 @@ test("挨着的几步收成一行，点开看每一步；助手崩了右边的�
   await folded.click();
   await expect(log(page).getByText("查看工程状态")).toBeVisible();
   await expect(log(page).getByText("查看插件")).toBeVisible();
+  // 外层展开，里层每一步没展开：箭头只有外层朝下
+  const turned = (summary: typeof folded) =>
+    summary
+      .locator("span")
+      .first()
+      .evaluate((el) => {
+        const style = (
+          globalThis as unknown as { getComputedStyle: (e: unknown) => { transform: string } }
+        ).getComputedStyle(el);
+        return style.transform !== "none";
+      });
+  const inner = log(page).locator("summary").filter({ hasText: "查看插件" });
+  await expect.poll(() => turned(folded)).toBe(true);
+  expect(await turned(inner)).toBe(false);
+  await inner.click();
+  await expect.poll(() => turned(inner)).toBe(true);
   await app.close();
 });
 

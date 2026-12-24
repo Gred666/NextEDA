@@ -62,6 +62,105 @@ export function liveBlocker(ctx, vendor, { fake = false } = {}) {
 const runtimeEntry = repoRoot => path.join(repoRoot, 'packages', 'agent-runtime', 'dist', 'index.js');
 
 /**
+ * The three arms of the comparison (#356, docs/模型对照实验.md): the same runtime, model, limits and prompt;
+ * only what the model gets differs. A: no host, no packs, only the local command tool. B: A plus the skill
+ * packs as text (catalog in the system prompt, files under references/skills/). C: the full NextEDA.
+ */
+export const ARMS = {
+  A: '通用 Agent：不接宿主和插件，只有工程目录里的本地命令，另给嘉立创文件的格式说明',
+  B: 'Agent 加技能：同 A，另给技能包目录和技能包、踩坑库文件（只作为文字）',
+  C: '完整 NextEDA：宿主、插件、技能包、审查子 Agent',
+};
+
+/** Where arm B finds the packs' files in its project. */
+export const SKILLS_DIR = 'references/skills';
+
+/**
+ * The format notes arms A and B get in place of the official CLI and documents the plan gave arm A
+ * (#356): what the fields of a JLCEDA netlist, BOM, placement file, board snapshot, Gerber and drill file
+ * mean. Arm C reads the same files through its plugins, which know these formats.
+ */
+export const FORMAT_NOTES = { source: 'testcases/arms/references/jlceda-file-formats.md', dest: 'references/jlceda-file-formats.md' };
+const FORMAT_NOTE_LINE = `工程的 ${FORMAT_NOTES.dest} 写了嘉立创网表（.enet）、BOM、坐标文件、板子快照、Gerber 和钻孔文件的字段说明，用本地命令读。`;
+
+/** The Layer 1 packs and the repository's pitfall notes, as files arm B gets to read: relative path → source. */
+export function skillFiles(repoRoot, plugins) {
+  const files = {};
+  for (const [id, p] of plugins) {
+    if (p.kind !== 'pack') continue;
+    for (const rel of p.files) files[`${SKILLS_DIR}/${id}/${rel}`] = path.join(p.dir, ...rel.split('/'));
+  }
+  const pitfalls = path.join(repoRoot, 'docs', 'PITFALLS');
+  for (const name of fs.readdirSync(pitfalls).filter(n => n.endsWith('.md')).sort()) {
+    files[`${SKILLS_DIR}/PITFALLS/${name}`] = path.join(pitfalls, name);
+  }
+  return files;
+}
+
+/**
+ * Set the project up for an arm, before the run is timed or the tree hashed: arms A and B get the format
+ * notes, arm B the pack files too. Returns what the lead's system prompt gets for that arm, or null (C).
+ */
+export async function prepareArm(ctx, project, arm = 'C') {
+  if (!Object.hasOwn(ARMS, arm)) throw new Error(`unknown arm ${arm}`);
+  if (arm === 'C') return null;
+  const notes = path.join(project, ...FORMAT_NOTES.dest.split('/'));
+  fs.mkdirSync(path.dirname(notes), { recursive: true });
+  fs.copyFileSync(path.join(ctx.repoRoot, ...FORMAT_NOTES.source.split('/')), notes);
+  if (arm === 'A') return FORMAT_NOTE_LINE;
+  const files = skillFiles(ctx.repoRoot, ctx.plugins);
+  for (const [rel, src] of Object.entries(files)) {
+    const dest = path.join(project, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(src, dest);
+  }
+  // The same catalog text arm C gets, built the same way through a host that is closed before the run,
+  // plus where the files are: B has no pack_read.
+  const runtime = await import(pathToFileURL(runtimeEntry(ctx.repoRoot)).href);
+  const host = await runtime.StdioMcpClient.connect(ctx.hostCommand(project), undefined, { onConfirmationRequest: async () => false });
+  try {
+    const catalog = await runtime.buildPackCatalog(host);
+    return `${catalog}\n\n这些技能包文件已拷到工程的 ${SKILLS_DIR}/<插件 id>/ 下（踩坑记录在 ${SKILLS_DIR}/PITFALLS/），没有 pack_read 工具，用本地命令读。\n${FORMAT_NOTE_LINE}`;
+  } finally {
+    await host.close();
+  }
+}
+
+/** Project files a command names (by relative path or file name), for the files a run read. */
+function filesNamed(project, command) {
+  const found = [];
+  const walk = dir => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (e.name.startsWith('.')) continue;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) walk(full);
+      else {
+        const rel = path.relative(project, full).split(path.sep).join('/');
+        if (command.includes(rel) || command.includes(e.name)) found.push(rel);
+      }
+    }
+  };
+  walk(project);
+  return found;
+}
+
+/** The local commands of a finished turn, from the agent's history: `{ name, args, result: { isError }, files }`. */
+function localCommands(history, project) {
+  const calls = new Map();
+  const out = [];
+  for (const message of history) {
+    for (const block of message.blocks ?? []) {
+      if (block.type === 'tool_call' && block.name === 'exec_project_command') calls.set(block.id, block.arguments ?? {});
+      if (block.type === 'tool_result' && block.name === 'exec_project_command' && calls.has(block.call_id)) {
+        const args = calls.get(block.call_id);
+        out.push({ name: 'exec_project_command', args, result: { isError: block.is_error === true }, files: block.is_error ? [] : filesNamed(project, String(args.command ?? '')) });
+      }
+    }
+  }
+  return out;
+}
+
+/**
  * `confirm(request)` answers host confirmations (a person's job): the default declines everything.
  * Reports the summed token usage to the runner (`ctx.recordUsage`) for the run record.
  * Resolves `{ events, finalText, usage, models, confirmations, tools, results, packCatalog, packsRead }`;
@@ -71,9 +170,13 @@ const runtimeEntry = repoRoot => path.join(repoRoot, 'packages', 'agent-runtime'
  * `{ type: 'tool_call', name, args }` or `{ type: 'assistant_text', text }`; `results` are the host's
  * answers, `{ name, args, result }`. `pin` lists plugins whose tools the run approves for the model, as a
  * person would. `maxTokens` caps one reply; past `tokenBudget` (input plus output) no further request is sent.
+ * `arm` picks what the model gets (ARMS); A and B run with no host, `skills` is arm B's catalog from
+ * `prepareArm`. Local commands are in `results` too (`name: 'exec_project_command'`, with the project
+ * `files` a successful command named), for every arm.
  */
-export async function runAgentTurn(ctx, { vendor, model, prompt, project, transport, effort = 'medium', confirm = async () => false, maxSteps = 12, maxTokens, tokenBudget, pin = [] }) {
+export async function runAgentTurn(ctx, { vendor, model, prompt, project, transport, effort = 'medium', confirm = async () => false, maxSteps = 12, maxTokens, tokenBudget, pin = [], arm = 'C', skills = null }) {
   const runtime = await import(pathToFileURL(runtimeEntry(ctx.repoRoot)).href);
+  if (arm !== 'C') return runWithoutHost(runtime, ctx, { vendor, model, prompt, project, transport, effort, maxSteps, maxTokens, tokenBudget, arm, skills });
   const confirmations = [];
   const server = ctx.hostCommand(project);
   let pinning = false;
@@ -136,6 +239,7 @@ export async function runAgentTurn(ctx, { vendor, model, prompt, project, transp
     const reply = await agent.runTurn(prompt);
     const finalText = reply.blocks.filter(b => b.type === 'text').map(b => b.text).join('\n');
     events.push({ type: 'assistant_text', text: finalText });
+    results.push(...localCommands(agent.getHistory(), project));
     const packsRead = results
       .filter(r => r.name === 'pack_read')
       .map(r => ({ pluginId: r.args?.pluginId ?? null, path: r.args?.path ?? null, ok: !r.result?.isError }));
@@ -144,5 +248,51 @@ export async function runAgentTurn(ctx, { vendor, model, prompt, project, transp
     // Also when the turn failed half way: the calls that were answered were billed.
     if (models.size) ctx.recordUsage?.({ ...usage, models: [...models] });
     await host.close();
+  }
+}
+
+/** Arms A and B: the same runtime and policy, with no host attached (only the local command tool). */
+async function runWithoutHost(runtime, ctx, { vendor, model, prompt, project, transport, effort, maxSteps, maxTokens, tokenBudget, arm, skills }) {
+  const events = [];
+  const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 };
+  const models = new Set();
+  const send = transport ?? new runtime.OfficialSdkTransport();
+  const capped = tokenBudget
+    ? {
+        complete: async request => {
+          const used = usage.inputTokens + usage.outputTokens;
+          if (used >= tokenBudget) throw new TokenBudgetError(used, tokenBudget);
+          return send.complete(request);
+        },
+      }
+    : send;
+  if (!skills) throw new Error(`arm ${arm} needs what prepareArm returns (the format notes, and for B the skill catalog)`);
+  try {
+    const agent = new runtime.LeadEngineerAgent({
+      projectRoot: project,
+      target: { provider: VENDORS[vendor]?.provider ?? vendor, model, effort, ...(maxTokens ? { maxTokens } : {}) },
+      transport: capped,
+      policy: new runtime.PolicyEngine({ approvalHandler: async () => false }),
+      skillsMarkdown: skills,
+      maxStepsPerTurn: maxSteps,
+      onEvent: event => {
+        if (event.type === 'usage') {
+          models.add(`${event.provider}/${event.model}`);
+          for (const key of Object.keys(usage)) usage[key] += event.usage[key] ?? 0;
+        }
+        if (event.type === 'tool_called') events.push({ type: 'tool_call', name: event.name, args: event.args });
+        if (event.type === 'tool_blocked') events.push({ type: 'tool_call', name: event.name, args: {}, blocked: true });
+      },
+    });
+    const reply = await agent.runTurn(prompt);
+    const finalText = reply.blocks.filter(b => b.type === 'text').map(b => b.text).join('\n');
+    events.push({ type: 'assistant_text', text: finalText });
+    const results = localCommands(agent.getHistory(), project);
+    // Declined commands are the arms' confirmations: the policy asks the person (who says no) the way the host does in C.
+    const confirmations = events.filter(e => e.blocked).map(e => ({ tool: e.name, approved: false }));
+    const tools = [{ name: 'exec_project_command', annotations: null }];
+    return { events, finalText, usage, models: [...models], confirmations, tools, results, packCatalog: skills, packsRead: [] };
+  } finally {
+    if (models.size) ctx.recordUsage?.({ ...usage, models: [...models] });
   }
 }
