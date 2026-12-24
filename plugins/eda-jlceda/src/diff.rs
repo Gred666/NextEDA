@@ -175,6 +175,36 @@ fn object_map(val: Option<&Value>) -> BTreeMap<&str, &Value> {
         .unwrap_or_default()
 }
 
+/// A part drawn as several units: what changed on the others than the first, whose fields are the
+/// part's own. The field is the unit's name and what changed, like `LM358.2 x`.
+fn unit_changes(before: &Value, after: &Value) -> Vec<FieldDelta> {
+    let units = |part: &Value| -> BTreeMap<String, Value> {
+        let listed = part["units"].as_array().into_iter().flatten().skip(1);
+        listed
+            .filter_map(|u| Some((u["subPart"].as_str()?.to_owned(), u.clone())))
+            .collect()
+    };
+    let (old, new) = (units(before), units(after));
+    let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    let mut changes = Vec::new();
+    for name in names {
+        for field in ["supplier_part", "x", "y"] {
+            let value = |of: &BTreeMap<String, Value>| {
+                of.get(name).map_or(Value::Null, |unit| unit[field].clone())
+            };
+            let (b, a) = (value(&old), value(&new));
+            if !values_equivalent(&b, &a) {
+                changes.push(FieldDelta {
+                    field: format!("{name} {field}"),
+                    before: b,
+                    after: a,
+                });
+            }
+        }
+    }
+    changes
+}
+
 fn diff_entity_table(
     before: Option<&Value>,
     after: Option<&Value>,
@@ -211,6 +241,7 @@ fn diff_entity_table(
                             });
                         }
                     }
+                    changes.extend(unit_changes(old_val, new_val));
                 }
                 if !changes.is_empty() {
                     modified.push(EntityDelta {
@@ -346,6 +377,37 @@ mod tests {
             .map(|c| c.field.as_str())
             .collect();
         assert_eq!(part_fields, vec!["supplier", "subPart"]);
+
+        let part = |units: Value| json!({"parts": {"U4": {"subPart": "A.1", "x": 300, "y": 700, "units": units}}});
+        let first = json!({"subPart": "A.1", "x": 300, "y": 700, "supplier_part": "C1"});
+        let both =
+            part(json!([first, {"subPart": "A.2", "x": 500, "y": 700, "supplier_part": "C1"}]));
+        let changes = |after: &Value| -> Vec<(String, Value, Value)> {
+            compute_semantic_diff(&both, after)
+                .parts_modified
+                .into_iter()
+                .flat_map(|part| part.changes)
+                .map(|c| (c.field, c.before, c.after))
+                .collect()
+        };
+        assert_eq!(changes(&both), vec![]);
+        assert_eq!(
+            changes(&part(
+                json!([first, {"subPart": "A.2", "x": 520, "y": 700, "supplier_part": "C1"}])
+            )),
+            [("A.2 x".to_owned(), json!(500), json!(520))]
+        );
+        // The first unit is the part itself: its move is one change, not two.
+        let mut moved = both.clone();
+        moved["parts"]["U4"]["x"] = json!(310);
+        moved["parts"]["U4"]["units"][0]["x"] = json!(310);
+        assert_eq!(changes(&moved), [("x".to_owned(), json!(300), json!(310))]);
+        let gone = changes(&part(json!([first])));
+        assert_eq!(gone.len(), 3, "{gone:?}");
+        assert_eq!(
+            gone[0],
+            ("A.2 supplier_part".to_owned(), json!("C1"), Value::Null)
+        );
 
         let via_only = compute_semantic_diff(
             &json!({ "vias": { "V1": { "x": 50.0, "y": 50.0, "hole": 12.0 } } }),

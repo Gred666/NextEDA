@@ -143,7 +143,8 @@ struct Pin {
 
 #[derive(Debug, Clone)]
 struct Part {
-    body: Option<Bounds>,
+    /// One per unit drawn on the page.
+    bodies: Vec<Bounds>,
     pins: Vec<Pin>,
     new: bool,
 }
@@ -207,6 +208,12 @@ impl Bounds {
 
     fn json(self) -> Value {
         json!([self.min_x, self.min_y, self.max_x, self.max_y])
+    }
+}
+
+impl Part {
+    fn covers(&self, area: Bounds) -> bool {
+        self.bodies.iter().any(|body| body.overlaps(area))
     }
 }
 
@@ -333,6 +340,7 @@ impl Plan {
         let mut planner = Planner {
             parts: existing_parts(snapshot)?,
             nets: net_table(&snapshot["nets"])?,
+            units: units(snapshot)?,
             ..Planner::default()
         };
         planner.segments = existing_segments(snapshot, &planner)?;
@@ -438,10 +446,14 @@ impl Plan {
             }
         }
         for (name, wanted) in &self.properties {
+            let detail = &after["details"][name];
+            let units = match detail["unitProperties"].as_array() {
+                Some(units) => units.iter().collect(),
+                None => vec![&detail["properties"]],
+            };
             for (key, value) in wanted {
-                let got = &after["details"][name]["properties"][key];
-                if got != value {
-                    found.push(format!("{name} property {key:?}: saved {got}"));
+                if let Some(unit) = units.iter().find(|unit| unit[key] != *value) {
+                    found.push(format!("{name} property {key:?}: saved {}", unit[key]));
                 }
             }
         }
@@ -493,10 +505,12 @@ fn existing_parts(snapshot: &Value) -> Result<BTreeMap<String, Part>> {
     let mut parts = BTreeMap::new();
     for (name, part) in object(&snapshot["parts"])? {
         let raw = raw_pins(part, name)?;
+        let mut bodies: Vec<Bounds> = raw.iter().filter_map(|p| p.body_b_box).collect();
+        bodies.dedup();
         parts.insert(
             name.clone(),
             Part {
-                body: raw.first().and_then(|p| p.body_b_box),
+                bodies,
                 pins: raw
                     .into_iter()
                     .map(|p| Pin {
@@ -511,6 +525,23 @@ fn existing_parts(snapshot: &Value) -> Result<BTreeMap<String, Part>> {
         );
     }
     Ok(parts)
+}
+
+/// The symbol IDs of every part drawn as several units, as `common.js` joined them.
+fn units(snapshot: &Value) -> Result<BTreeMap<String, Vec<String>>> {
+    #[derive(Deserialize)]
+    struct Unit {
+        id: String,
+    }
+    let mut found = BTreeMap::new();
+    for (name, part) in object(&snapshot["parts"])? {
+        if let Some(units) = part.get("units") {
+            let units: Vec<Unit> = serde_json::from_value(units.clone())
+                .with_context(|| format!("units of {name}"))?;
+            found.insert(name.clone(), units.into_iter().map(|u| u.id).collect());
+        }
+    }
+    Ok(found)
 }
 
 /// The canvas lists a wire as `[x1,y1,x2,y2, ...]`, four numbers per straight piece.
@@ -587,6 +618,8 @@ struct Planner {
     /// Power and ground symbols to add, and where.
     symbols: Vec<(Value, Point)>,
     no_connect: BTreeSet<(String, String)>,
+    /// The symbols of each part on the page that is drawn as several units.
+    units: BTreeMap<String, Vec<String>>,
 }
 
 impl Planner {
@@ -661,7 +694,7 @@ impl Planner {
             added.push((
                 name.clone(),
                 Part {
-                    body: Some(body),
+                    bodies: vec![body],
                     pins,
                     new: true,
                 },
@@ -669,9 +702,7 @@ impl Planner {
         }
         for (name, part) in added {
             for (other, placed) in &self.parts {
-                if let (Some(a), Some(b)) = (part.body, placed.body)
-                    && a.overlaps(b)
-                {
+                if part.bodies.iter().any(|body| placed.covers(*body)) {
                     self.problems.push(format!("{name} overlaps {other}"));
                 }
                 for pin in &part.pins {
@@ -817,7 +848,7 @@ impl Planner {
             let parts = self
                 .parts
                 .iter()
-                .filter(|(_, part)| part.body.is_some_and(|body| body.overlaps(*area)))
+                .filter(|(_, part)| part.covers(*area))
                 .map(|(name, _)| name.clone());
             let symbols = boxes[..i]
                 .iter()
@@ -1023,7 +1054,7 @@ impl Planner {
                 }
             }
             for (name, part) in &self.parts {
-                if part.body.is_some_and(|body| body.overlaps(padded(wire))) {
+                if part.covers(padded(wire)) {
                     problems.insert(format!("wire {place} of {net} runs through {name}"));
                 }
             }
@@ -1035,7 +1066,7 @@ impl Planner {
         // The page frame, when the page has one.
         if let Ok(sheet) = serde_json::from_value::<Bounds>(found["sheet"].clone()) {
             for (name, part) in self.parts.iter().filter(|(_, p)| p.new) {
-                if part.body.is_some_and(|b| {
+                if part.bodies.iter().any(|b| {
                     b.min_x < sheet.min_x
                         || b.min_y < sheet.min_y
                         || b.max_x > sheet.max_x
@@ -1059,7 +1090,7 @@ impl Planner {
                     .collect();
                 Some((
                     p.designator.clone(),
-                    json!({"body": part.body.map(Bounds::json), "pins": pins}),
+                    json!({"body": part.bodies.first().map(|b| b.json()), "pins": pins}),
                 ))
             })
             .collect();
@@ -1086,6 +1117,7 @@ impl Planner {
         let script = json!({
             "parts": parts, "wires": wires, "symbols": symbols,
             "noConnect": self.no_connect, "properties": edit.properties, "reserved": RESERVED,
+            "units": self.units,
         });
         Ok(Plan {
             operations: parts.len()

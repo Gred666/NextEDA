@@ -13,7 +13,7 @@ const ok = value => ({ok:true, value});
 function editor(calls = []) {
   const parts = new Map([['old', {primitiveId:'old', designator:'C1',
     pins:[{pinId:'old-1', pinNumber:'1'}, {pinId:'old-2', pinNumber:'2'}],
-    properties:{Value:'1uF', Note:'keep', 'Unique ID':'u', Footprint:'f', 'Supplier Part':'C1'}}]]);
+    properties:{Value:'1uF', Note:'keep', Designator:'C1', 'Unique ID':'u', Footprint:'f', 'Supplier Part':'C1'}}]]);
   const log = (name, answer) => async options => { calls.push([name, options]); return answer(options); };
   return {
     dmt_Project:{getCurrentProjectInfo:async () => ({uuid:'p'})},
@@ -35,7 +35,7 @@ function editor(calls = []) {
 }
 
 const drawing = () => ({
-  target, reserved:['Footprint', 'Unique ID'],
+  target, reserved:['Footprint', 'Unique ID'], units:{},
   parts:[{designator:'R1', libraryUuid:'l', name:'n', x:0, y:0, rotation:0, mirror:false, pins:[['1', -20, 0], ['2', 20, 0]]}],
   wires:[{line:[[20, 0, 60, 0]], net:'A'}, {line:[[-20, 0, -40, 0]], net:null}],
   symbols:[{type:'Ground', net:'GND', x:-40, y:0, rotation:270}],
@@ -56,9 +56,27 @@ test('draw sends the plan to the target page and saves it', async () => {
     ['setNoConnect', {...page, primitiveId:'old', pinId:'old-2', noConnect:true}],
     // `update` replaces the whole table, so the others must be sent along.
     ['update', {...page, primitiveId:'old',
-      properties:{Value:'1uF', Note:'new', 'Supplier Part':'C1', Tolerance:'10%'}}],
+      properties:{Value:'1uF', Note:'new', Designator:'C1', 'Supplier Part':'C1', Tolerance:'10%'}}],
     ['save', undefined],
   ]);
+});
+
+test('draw reaches every unit of a part by its ID', async () => {
+  const calls = [], eda = editor(calls);
+  const half = (id, pin) => ({primitiveId:id, pins:[{pinId:`${id}-${pin}`, pinNumber:pin}], properties:{Of:id, Footprint:'f', Designator:'U4'}});
+  const halves = {a:half('a', '1'), b:half('b', '7')};
+  eda.sch_SourcePrimitiveComponent.get = async o =>
+    o.designator ? {ok:false, error:{code:'DUPLICATE_DESIGNATOR'}} : ok(halves[o.primitiveId]);
+  const plan = {...drawing(), parts:[], wires:[], symbols:[], units:{U4:['a', 'b']}, noConnect:[['U4', '7']], properties:{U4:{Note:'n'}}};
+  await draw(eda, plan);
+  const page = {projectId:'p', schematicName:'S', pageName:'P1'};
+  assert.deepEqual(calls, [
+    ['setNoConnect', {...page, primitiveId:'b', pinId:'b-7', noConnect:true}],
+    ['update', {...page, primitiveId:'a', properties:{Of:'a', Note:'n'}}],
+    ['update', {...page, primitiveId:'b', properties:{Of:'b', Note:'n'}}],
+    ['save', undefined],
+  ]);
+  await assert.rejects(draw(eda, {...plan, noConnect:[['U4', '9']]}), /no single pin U4\.9/);
 });
 
 test('draw stops at the first answer that is not the plan', async () => {

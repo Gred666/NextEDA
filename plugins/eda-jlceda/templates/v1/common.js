@@ -55,8 +55,11 @@ async function singleUnit(canvas, source, pins, symbols) {
 async function part(id, observe) {
   const ref = {...identity,primitiveId:id};
   const v = inner(await eda.sch_SourcePrimitiveComponent.get(ref));
-  const pins = inner(await eda.sch_SourcePin.getGeometry(ref));
-  check(v.primitiveId===id && Number.isFinite(v.x) && Number.isFinite(v.y) && pins.length>0, "incomplete component");
+  // getGeometry gives the pins of every unit of the symbol, all placed as if they were on this one.
+  const own = (v.pins ?? []).map(p => p.pinId);
+  const pins = inner(await eda.sch_SourcePin.getGeometry(ref)).filter(p => own.includes(p.pinId));
+  check(v.primitiveId===id && Number.isFinite(v.x) && Number.isFinite(v.y) && pins.length>0
+    && pins.length===own.length, "incomplete component");
   if (observe) await observe(v, pins);
   return {id, x:v.x, y:v.y, pins, supplier_part:v.properties['Supplier Part'] ?? null,
     supplier:v.properties.Supplier ?? null, subPart:v.subPartName ?? null};
@@ -86,19 +89,39 @@ function nets(text) {
   for (const pins of Object.values(result)) pins.sort();
   return result;
 }
+// A part can be drawn as several symbols: the two halves of an LM358 share the designator and the
+// symbol and differ in the unit. Such a part is its first unit with the pins of all of them, and
+// `units` says where each one stands.
+function joined(ref, drawn) {
+  if (drawn.length === 1) return drawn[0].row;
+  const symbol = drawn[0].symbol, names = drawn.map(d => d.row.subPart);
+  check(symbol && drawn.every(d => d.symbol === symbol), "different parts are all called "+ref);
+  check(names.every(Boolean) && new Set(names).size === names.length, "more than one part is called "+ref);
+  const rows = drawn.map(d => d.row)
+    .sort((a, b) => a.subPart.localeCompare(b.subPart, "en", {numeric:true}));
+  const pins = new Map();
+  for (const pin of rows.flatMap(row => row.pins)) {
+    if (!pins.has(pin.pinNumber)) pins.set(pin.pinNumber, pin); // a supply pin may be on every unit
+  }
+  // Each unit has properties of its own; the editor's BOM takes the part number of the first.
+  return {...rows[0], pins:[...pins.values()], units:rows.map(({id, x, y, subPart, supplier_part, pins}) =>
+    ({id, x, y, subPart, supplier_part, pins:pins.map(p => p.pinNumber)}))};
+}
 async function schematic() {
   await openDoc(target.page);
-  const parts = Object.create(null), singleUnits = Object.create(null);
+  const parts = Object.create(null), singleUnits = Object.create(null), drawn = new Map();
   const symbols = new Map(); // scope to this read, not even the next read in the same session
   for (const v of await eda.sch_PrimitiveComponent.getAll("part")) {
     const ref = v.getState_Designator();
-    check(ref && !parts[ref],"missing or duplicate designator");
-    parts[ref] = await part(v.getState_PrimitiveId(), async (source, pins) => {
+    check(ref, "a part has no designator");
+    const row = await part(v.getState_PrimitiveId(), async (source, pins) => {
       check(source.designator === ref, "source and canvas designators differ");
       const unit = await singleUnit(v, source, pins, symbols);
       if (unit) singleUnits[ref] = unit;
     });
+    drawn.set(ref, [...drawn.get(ref) ?? [], {row, symbol:v.getState_Symbol()?.uuid}]);
   }
+  for (const [ref, units] of drawn) parts[ref] = joined(ref, units);
   const wires = Object.create(null);
   for (const w of await eda.sch_PrimitiveWire.getAll()) {
     wires[w.getState_PrimitiveId()] = {line:w.getState_Line(),net:w.getState_Net()};

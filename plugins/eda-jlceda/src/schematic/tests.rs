@@ -418,6 +418,64 @@ fn any_difference_from_the_saved_page_is_named() {
     }
 }
 
+/// An LM358 already on the page: unit 1 at (300, 700), unit 2 at (500, 700), as `inspect.js` gives it.
+fn amplifier() -> Value {
+    let pin = |number: &str, x: f64, y: f64, side: &str, unit: f64| {
+        json!({"pinNumber": number, "pinName": format!("P{number}"), "x": x, "y": y, "side": side,
+            "bodyBBox": {"minX": unit - 20.5, "minY": 679.5, "maxX": unit + 20.5, "maxY": 720.5}})
+    };
+    let mut page = empty_page();
+    page["snapshot"]["parts"]["U4"] = json!({
+        "id": "a", "x": 300, "y": 700, "supplier_part": "C2059153", "subPart": "LM358.1",
+        "pins": [pin("1", 340.0, 700.0, "right", 300.0), pin("3", 260.0, 690.0, "left", 300.0),
+            pin("7", 540.0, 700.0, "right", 500.0), pin("5", 460.0, 690.0, "left", 500.0)],
+        "units": [{"id": "a", "x": 300, "y": 700, "subPart": "LM358.1", "pins": ["1", "3"]},
+            {"id": "b", "x": 500, "y": 700, "subPart": "LM358.2", "pins": ["7", "5"]}],
+    });
+    page["details"]["U4"] = json!({"rotation": 0, "mirror": false, "noConnect": [],
+        "properties": {"Note": "old"}, "unitProperties": [{"Note": "old"}, {"Note": "old"}]});
+    page
+}
+
+#[test]
+fn every_unit_of_a_part_on_the_page_is_kept_clear() {
+    let page = amplifier();
+    let problems = |request: Value| plan_on(&page, request).problems;
+    let at = |x: i32| json!({"parts": [{"designator": "R1", "lcsc": "C25804", "x": x, "y": 700}]});
+    let hits = |found: &[String]| found.iter().any(|p| p.contains("R1 overlaps U4"));
+    assert!(hits(&problems(at(300))));
+    assert!(hits(&problems(at(500))));
+    assert!(!hits(&problems(at(400)))); // between them there is room
+    let wire = |y: i32| json!({"wires": [{"net": "A", "points": [[475, y], [525, y]]}]});
+    let through = problems(wire(705));
+    assert!(
+        through.iter().any(|p| p.contains("runs through U4")),
+        "{through:?}"
+    );
+    assert_eq!(problems(wire(800)), Vec::<String>::new());
+}
+
+#[test]
+fn marks_and_properties_reach_every_unit() {
+    let page = amplifier();
+    let request = json!({"noConnect": ["U4.7"], "properties": {"U4": {"Note": "new"}}});
+    let plan = plan_on(&page, request);
+    assert_eq!(plan.problems, Vec::<String>::new());
+    assert_eq!(plan.script()["units"], json!({"U4": ["a", "b"]}));
+    let mut after = page.clone();
+    after["details"]["U4"] = json!({"rotation": 0, "mirror": false, "noConnect": ["7"],
+        "properties": {"Note": "new"}, "unitProperties": [{"Note": "new"}, {"Note": "new"}]});
+    assert_eq!(
+        plan.differences(&page, &after).unwrap(),
+        Vec::<String>::new()
+    );
+    after["details"]["U4"]["unitProperties"][1]["Note"] = json!("old");
+    assert_eq!(
+        plan.differences(&page, &after).unwrap(),
+        ["U4 property \"Note\": saved \"old\""]
+    );
+}
+
 #[test]
 fn pins_left_open_are_listed() {
     let request = json!({

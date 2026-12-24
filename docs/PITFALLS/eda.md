@@ -232,3 +232,12 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 ## 飞针文件里没有不带焊盘的器件（2026-12-24）
 
 #446：Gerber ZIP 里的 `FlyingProbeTesting.json` 只列带焊盘的器件。官方四层板的 `U6`（封装 `JLC-QRCODE-5x5`，印在底面的二维码）不在里面，也不在原理图里。拿它和读板快照对器件时，没有焊盘的器件不算少。
+
+## 多单元符号的引脚接口给的是整个符号的脚（2026-12-24）
+
+双运放 LM358（`C2059153`）的两半各画一个符号，`4.1.128.eafc08c8` 实测：
+
+- `sch_SourcePin.getGeometry({primitiveId})` 对**每一半**都返回全部 8 个脚，另一半的脚按这一半的位置算坐标：第一半里 7 脚和 1 脚坐标完全重合。属于这一半的脚看 `sch_SourcePrimitiveComponent.get` 的 `pins`，或画布的 `getAllPins()`。用错了会把线接到别的脚上。
+- `sch_SourcePrimitiveComponent.get({designator})` 报 `DUPLICATE_DESIGNATOR`，要用图元 ID 取。
+- 属性每一半各存一份，改一半另一半不变；BOM 的料号取第一半的。`update` 的属性表里带着 `Designator` 会被当成重名拒绝，不带它位号照样保留。
+- `sch_SourcePin.setNoConnect` 按图元 ID 和引脚 ID 标，两半都能标。

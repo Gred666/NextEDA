@@ -66,6 +66,13 @@ describe("classifyProbe：把 jlceda_probe 的结果翻成界面状态", () => {
 
   it("别的错误：检查没成功，带原话（超长截断）；多个候选不算没装", () => {
     expect(
+      classifyProbe(
+        failed(
+          "could not compare the API of CLI 4.1.128.ab with the reviewed 4.1.123.e61f456f, so nothing was run; try again",
+        ),
+      ),
+    ).toMatchObject({ state: "failed" });
+    expect(
       classifyProbe(failed("found 2 official CLI candidates; configure the absolute executable path")),
     ).toEqual({
       state: "failed",
