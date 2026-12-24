@@ -17,6 +17,7 @@ import {
   resolveWaterMarks,
   runSubAgent,
   type ToolSpec,
+  UNKNOWN_MODEL_WINDOW,
 } from "../src/index.js";
 
 const tempDirs: string[] = [];
@@ -158,7 +159,7 @@ describe("a long session never outgrows the window", () => {
 });
 
 describe("context windows in the model registry", () => {
-  it("keeps a window per model and gives none for models it does not know", () => {
+  it("keeps a window per model and gives the unknown-endpoint default for models it does not know", () => {
     const registry = new ProviderRegistry([
       {
         id: "local",
@@ -170,9 +171,10 @@ describe("context windows in the model registry", () => {
       },
     ]);
     expect(registry.contextWindow("local", "qwen3-32k")).toBe(32_768);
-    expect(registry.contextWindow("local", "other")).toBeUndefined();
-    expect(registry.contextWindow("local", "broken")).toBeUndefined();
-    expect(registry.contextWindow("nobody", "qwen3-32k")).toBeUndefined();
+    // A custom endpoint's unknown model, an unusable entry and an unregistered provider all get 32K (#238).
+    expect(registry.contextWindow("local", "other")).toBe(UNKNOWN_MODEL_WINDOW);
+    expect(registry.contextWindow("local", "broken")).toBe(UNKNOWN_MODEL_WINDOW);
+    expect(registry.contextWindow("nobody", "qwen3-32k")).toBe(UNKNOWN_MODEL_WINDOW);
     // The registry hands out copies: changing one does not change what it holds.
     const copy = registry.get("local");
     if (copy?.contextWindows) copy.contextWindows["qwen3-32k"] = 1;
@@ -196,7 +198,7 @@ describe("context windows in the model registry", () => {
     expect(registry.contextWindow("relay", "unknown")).toBe(32_768);
     // An unusable entry falls through to the default instead of meaning "no window".
     expect(registry.contextWindow("relay", "broken")).toBe(32_768);
-    expect(registry.contextWindow("bad", "anything")).toBeUndefined();
+    expect(registry.contextWindow("bad", "anything")).toBe(UNKNOWN_MODEL_WINDOW);
   });
 });
 
@@ -226,7 +228,7 @@ describe("the agents fold by the routed model's window", () => {
       });
     expect(route("small-32k").contextWindowFor("lead")).toBe(32_768);
     expect(route("big-1m", ["tiny-8k"]).contextWindowFor("lead")).toBe(8_192);
-    expect(route("unknown").contextWindowFor("lead")).toBeUndefined();
+    expect(route("unknown").contextWindowFor("lead")).toBe(UNKNOWN_MODEL_WINDOW);
     expect(route("unknown", ["small-32k"]).contextWindowFor("lead")).toBe(32_768);
     expect(route("big-1m").contextWindowFor("lead", "local/small-32k")).toBe(32_768);
   });
@@ -286,7 +288,8 @@ describe("the agents fold by the routed model's window", () => {
   it("folds a 32K model at 60% of its window, which the default 80K mark would not", async () => {
     expect(await compactedOn("small-32k")).toBe(true);
     expect(await compactedOn("big-1m")).toBe(false);
-    expect(await compactedOn("unknown")).toBe(false);
+    // An unknown model on a custom endpoint folds as a 32K one (#238).
+    expect(await compactedOn("unknown")).toBe(true);
     // A window the caller gives wins over the registered one.
     expect(await compactedOn("small-32k", { contextWindowTokens: 1_000_000 })).toBe(false);
   });

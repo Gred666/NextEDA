@@ -13,8 +13,9 @@ describe("providerRegistry（#238）", () => {
       apiKeys: ["$NEXTEDA_CUSTOM_API_KEY"],
     });
     expect(registry.contextWindow("custom", "anything")).toBe(CUSTOM_DEFAULT_WINDOW);
-    // 内置厂商没填的不记窗口，运行时照旧按默认水位
-    expect(registry.contextWindow("anthropic", "claude-sonnet-5-6")).toBeUndefined();
+    // 内置厂商没填的不记窗口：运行时按 models.dev 快照（#238），快照里也没有的照旧按默认水位
+    expect(registry.contextWindow("anthropic", "claude-sonnet-5-5")).toBe(1_000_000);
+    expect(registry.contextWindow("anthropic", "claude-next")).toBeUndefined();
   });
 
   it("设置页选的上下文按厂商和模型名记上，没有别的出处时当窗口用，内置预设的其余字段不变", () => {
@@ -29,7 +30,8 @@ describe("providerRegistry（#238）", () => {
     expect(registry.contextWindow("custom", "big")).toBe(200_000);
     expect(registry.contextWindow("custom", "other")).toBe(CUSTOM_DEFAULT_WINDOW);
     expect(registry.contextWindow("qwen", "qwen-32k")).toBe(32_768);
-    expect(registry.contextWindow("qwen", "qwen4-max")).toBe(262_144);
+    // 模型快照知道窗口时，选的值只是整理前最多用到多少
+    expect(registry.contextWindow("qwen", "qwen4-max")).toBe(1_000_000);
     expect(registry.contextLimit("qwen", "qwen4-max")).toBe(262_144);
     expect(registry.contextLimit("qwen", "other")).toBeUndefined();
     expect(registry.contextWindow("qwen", "other")).toBeUndefined();

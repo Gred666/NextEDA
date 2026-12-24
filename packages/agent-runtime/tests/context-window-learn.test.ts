@@ -20,6 +20,7 @@ import {
   parseModelListing,
   runSubAgent,
   type ToolSpec,
+  UNKNOWN_MODEL_WINDOW,
 } from "../src/index.js";
 
 // #238: a model's window can be read from the provider's own endpoints, and a server that refuses a
@@ -200,7 +201,8 @@ describe("detectContextWindows", () => {
       },
     });
     expect(await detectContextWindows(registry, "ollama-box", ["qwen2"], { fetchImpl: fn })).toEqual({});
-    expect(registry.contextWindow("ollama-box", "qwen2")).toBeUndefined();
+    // Nothing read: the endpoint we don't ship gets the conservative default, not the trained maximum.
+    expect(registry.contextWindow("ollama-box", "qwen2")).toBe(UNKNOWN_MODEL_WINDOW);
     expect(await detectContextWindows(registry, "nobody", ["x"], { fetchImpl: fn })).toEqual({});
   });
 });
@@ -315,6 +317,9 @@ describe("a too-long refusal lowers the window and the agent retries folded", ()
     wireApi: "openai-chat-completions" as const,
     baseUrl: "http://127.0.0.1:8000/v1",
     allowEmptyKey: true,
+    // Believed far larger than the server takes, so only its refusal shows the real limit (#238: a custom
+    // endpoint with no window would otherwise get the 32K unknown-endpoint default and never be refused).
+    defaultContextWindow: 200_000,
   };
 
   /** A server that refuses any request over `limit` tokens, the way vLLM words it. */
@@ -486,7 +491,7 @@ describe("a too-long refusal lowers the window and the agent retries folded", ()
       windowTokens: 6_000,
     });
     expect(registry.contextWindow("local", "small")).toBe(6_000);
-    expect(registry.contextWindow("local", "big")).toBeUndefined();
+    expect(registry.contextWindow("local", "big")).toBe(200_000);
     expect(sent.at(-1)).toBeLessThanOrEqual(6_000);
   });
 });

@@ -5,7 +5,8 @@ import { CUSTOM_DEFAULT_WINDOW, KEY_ENV } from "../shared/settings";
 /**
  * Worker 用的厂商登记表：内置预设，加上自定义兼容端点（厂商 id 为 custom，密钥从环境变量读，和内置预设一样的
  * $ENV 写法），再把用户在设置页选的上下文按厂商和模型名记上（#238）：它是整理历史前最多用到多少，不超过
- * 模型窗口；模型的窗口什么都没说时，它也当窗口用。自定义端点两样都没有时按 `CUSTOM_DEFAULT_WINDOW` 算。
+ * 模型窗口；模型的窗口什么都没说时，它也当窗口用。自定义端点两样都没有时按 `CUSTOM_DEFAULT_WINDOW` 算。内置厂商没选的不记，运行时按厂商公布的数和 models.dev
+ * 快照的窗口，都没有的按默认水位折叠。
  */
 export function providerRegistry(config: Pick<WorkerConfig, "custom" | "contextWindows">): ProviderRegistry {
   const registry = new ProviderRegistry(

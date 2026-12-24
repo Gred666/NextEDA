@@ -8,6 +8,31 @@ export const LOCAL_GATEWAY_PLACEHOLDER_KEY = "nexteda-local-gateway";
  * file straight from source, where a value import of another module would not resolve.
  */
 export const OLLAMA_DEFAULT_NUM_CTX = 32_768;
+
+/**
+ * The window assumed for a model nothing else knows on an endpoint we don't ship or a gateway (#238): a
+ * custom relay or local server, a shipped vendor pointed at another address, an unlisted gateway model.
+ * Too small only folds early; too large lets the server cut the prompt or refuse it.
+ */
+export const UNKNOWN_MODEL_WINDOW = 32_768;
+
+/**
+ * A static table of model windows, asked after a stated and a read window and before the provider's
+ * `defaultContextWindow` (#238). `catalog.ts` installs the models.dev snapshot as the default; this module
+ * imports nothing, because the test-case runner loads it straight from source.
+ */
+export type ModelCatalog = (
+  providerId: string,
+  model: string,
+  provider: ProviderConfig | undefined,
+) => number | undefined;
+
+let defaultModelCatalog: ModelCatalog | undefined;
+
+/** Set the catalog every registry asks unless it was given its own (`ProviderRegistry.useCatalog`). */
+export function setDefaultModelCatalog(catalog: ModelCatalog | undefined): void {
+  defaultModelCatalog = catalog;
+}
 /**
  * The smallest window a listing or a refusal is believed for (the desktop settings take the same floor):
  * the system prompt and tool schemas alone are larger, so a smaller figure is a placeholder or a misread,
@@ -218,6 +243,8 @@ export class ProviderRegistry {
   private readonly listedEfforts = new Map<string, EffortSupport>();
   /** Upper bounds the server proved by refusing a request as too long (`capContextWindow`). */
   private readonly caps = new Map<string, number>();
+  /** This registry's catalog; undefined asks the default one, null asks none. */
+  private catalog: ModelCatalog | null | undefined;
 
   constructor(customProviders: ProviderConfig[] = []) {
     for (const preset of BUILTIN_PROVIDER_PRESETS) {
@@ -274,22 +301,31 @@ export class ProviderRegistry {
     return [];
   }
 
+  /** Ask this catalog instead of the default one; null asks none (tests, or to rely on stated windows only). */
+  useCatalog(catalog: ModelCatalog | null): void {
+    this.catalog = catalog;
+  }
+
   /**
-   * The context window of a model in tokens: its `contextWindows` entry (what the user or vendor states),
-   * else the window read from the provider's endpoints, else the vendor's published window, else the limit
-   * the user set for it (they know the model better than a default guess), else the provider's
-   * `defaultContextWindow`, else
-   * undefined when none is known. A window the server proved smaller by refusing a request caps all of them.
+   * The context window of a model in tokens (#238), first found of: its `contextWindows` entry (what the
+   * user states), the window read from the provider's endpoints, the vendor's published window, the catalog
+   * (the models.dev snapshot), the limit the user set for it (they know the model better than a default
+   * guess), the provider's `defaultContextWindow`, and `UNKNOWN_MODEL_WINDOW` on an endpoint we don't ship
+   * or a gateway. Undefined for a shipped vendor's own endpoint with a model none of these know (the 80K /
+   * 30K fold marks apply). A window the server proved smaller by refusing a request caps all of them.
    */
   contextWindow(providerId: string, model: string): number | undefined {
     const provider = this.providers.get(providerId);
     const key = windowKey(providerId, model);
+    const catalog = this.catalog === undefined ? defaultModelCatalog : this.catalog;
     const stated =
       tokenCount(provider?.contextWindows?.[model]) ??
       this.detected.get(key) ??
       PUBLISHED_WINDOWS[providerId]?.[model] ??
+      tokenCount(catalog?.(providerId, model, provider)) ??
       this.contextLimit(providerId, model) ??
-      tokenCount(provider?.defaultContextWindow);
+      tokenCount(provider?.defaultContextWindow) ??
+      (provider && !isUnknownEndpoint(provider) ? undefined : UNKNOWN_MODEL_WINDOW);
     const cap = this.caps.get(key);
     return cap === undefined ? stated : Math.min(stated ?? cap, cap);
   }
@@ -381,6 +417,15 @@ export class ProviderRegistry {
 }
 
 const windowKey = (providerId: string, model: string) => `${providerId}\u0000${model}`;
+
+/**
+ * Whether nothing we ship vouches for a provider's models: a provider we don't ship, a shipped one pointed
+ * at another address, or a gateway preset (whose models are whatever it relays).
+ */
+export function isUnknownEndpoint(provider: ProviderConfig): boolean {
+  const shipped = BUILTIN_PROVIDER_PRESETS.find((p) => p.id === provider.id);
+  return !shipped || provider.gateway === true || provider.baseUrl !== shipped.baseUrl;
+}
 
 function tokenCount(raw: unknown): number | undefined {
   return typeof raw === "number" && Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : undefined;
