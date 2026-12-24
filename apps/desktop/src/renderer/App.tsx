@@ -153,6 +153,7 @@ export function App() {
     prompt.current = pickPrompt({
       hasProject: project.dir !== null || (recents.recent?.length ?? 0) > 0,
       hour: new Date().getHours(),
+      last: recents.recent?.[0]?.status,
     });
   // 等新项目的助手起来再把第一句话交给它
   const [first, setFirst] = useState<{ text: string; boots: number; ready: boolean } | null>(null);

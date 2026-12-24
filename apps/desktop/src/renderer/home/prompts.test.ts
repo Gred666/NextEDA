@@ -16,4 +16,17 @@ describe("pickPrompt", () => {
     expect(reachable(true, 2)).not.toContain("今天从哪块板开始？");
     expect(pickPrompt({ hasProject: true, hour: 10 }, () => 0.999999).title).toMatch(/？$/);
   });
+
+  it("新用户不问已经做过的板子；有项目的先跟上次停在哪对得上", () => {
+    const fresh = reachable(false, 10);
+    for (const title of ["这版敢直接下单吗？", "板子回来了，哪里不对？", "现在卡在哪一步？"])
+      expect(fresh).not.toContain(title);
+    const stuck = () => 0;
+    expect(pickPrompt({ hasProject: true, hour: 10, last: "failed" }, stuck).title).toBe("现在卡在哪一步？");
+    expect(pickPrompt({ hasProject: true, hour: 10, last: "new" }, stuck).title).toBe("想做一块什么板子？");
+  });
+
+  it("例子一行放得下", () => {
+    for (const p of PROMPTS) expect([...p.example].length).toBeLessThanOrEqual(28);
+  });
 });

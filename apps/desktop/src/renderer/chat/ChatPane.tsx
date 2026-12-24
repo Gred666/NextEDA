@@ -400,7 +400,7 @@ function Composer({
         ref={field}
         className={styles.field}
         aria-label="给 NextEDA 的话"
-        placeholder={example ? `说说用途、要用的器件、不能改的东西。比如：${example}` : "给 NextEDA 的话"}
+        placeholder={example ?? "给 NextEDA 的话"}
         rows={1}
         value={text}
         onChange={(e) => setText(e.target.value)}
