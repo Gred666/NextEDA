@@ -90,6 +90,13 @@ export {
   UnsupportedEffortError,
 } from "./models/effort.js";
 export {
+  type ListedModel,
+  type ListModelsOptions,
+  listModels,
+  type ModelListing,
+  modelEffort,
+} from "./models/listing.js";
+export {
   completeOllamaChat,
   decodeOllamaChatResponse,
   encodeOllamaChatRequest,

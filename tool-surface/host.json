@@ -582,7 +582,7 @@
     },
     {
       "name": "workspace_record_evidence",
-      "description": "Record an engineering check conclusion with mandatory 6-grade provenance (stored in .nexteda/ or readonly app cache).",
+      "description": "Record engineering check conclusions with mandatory 6-grade provenance (stored in .nexteda/ or readonly app cache). `measurement` and `user` are written only after the person confirms a card the host shows, so put a whole session of readings, or one round of the person's decisions, into one call with `also`.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
@@ -591,6 +591,45 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "also": {
+            "description": "More conclusions with the same source, files, runId and instrument; all are recorded or none.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "dependsOn": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "reading": {
+                  "type": "string"
+                },
+                "reference": {
+                  "type": "string"
+                },
+                "subject": {
+                  "type": "string"
+                },
+                "verdict": {
+                  "enum": [
+                    "pass",
+                    "fail",
+                    "insufficient",
+                    "unverified"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "subject",
+                "verdict"
+              ],
+              "type": "object"
+            },
+            "maxItems": 49,
+            "type": "array"
+          },
           "dependsOn": {
             "description": "Objects the conclusion rests on, as kind:name: req:R-3 / decision:D-2 (numbered paragraph of project.md / decisions.md), datasheet:<sha256>, unit:<prototype>:<test point>, or a circuit object (part:, placement:, net:, via:, vias:, tracks:, pour:, silk:, rule:, stackup:). Only the evidence whose objects changed goes stale; objects the host cannot fingerprint fall back to the whole-file check.",
             "items": {
@@ -605,7 +644,24 @@
             },
             "type": "array"
           },
+          "instrument": {
+            "description": "Required for `measurement`: what measured it.",
+            "type": "string"
+          },
+          "reading": {
+            "description": "Required for `measurement`: the value with its unit.",
+            "type": "string"
+          },
           "reference": {
+            "description": "What backs it. For `user`: the person's own words, verbatim.",
+            "type": "string"
+          },
+          "runId": {
+            "description": "The work copy the check ran on. `files` stay project-relative and take the copy's content; the conclusion holds once exactly that content is promoted.",
+            "type": "string"
+          },
+          "runId": {
+            "description": "The work copy the check ran on. `files` stay project-relative and take the copy's content; the conclusion holds once exactly that content is promoted.",
             "type": "string"
           },
           "source": {
@@ -639,6 +695,9 @@
           "reference"
         ],
         "type": "object"
+      },
+      "_meta": {
+        "io.nexteda/humanConfirmation": "elicitation"
       }
     },
     {

@@ -1,3 +1,4 @@
+import type { EffortSupport } from "./effort.js";
 import type { ProviderConfig } from "./types.js";
 
 export const LOCAL_GATEWAY_PLACEHOLDER_KEY = "nexteda-local-gateway";
@@ -13,6 +14,18 @@ export const OLLAMA_DEFAULT_NUM_CTX = 32_768;
  * and acting on it would fold every turn to nothing.
  */
 const MIN_PLAUSIBLE_WINDOW = 1_024;
+/**
+ * Longest prompts from the vendors' model pages (developers.openai.com/api/docs/models, read 2026-12-24),
+ * for the vendor whose listing gives none. A stated or listed window comes before these.
+ */
+const PUBLISHED_WINDOWS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
+  openai: {
+    "gpt-6.3-astra": 922_000,
+    "gpt-6.2-sol": 922_000,
+    "gpt-6.1-terra": 922_000,
+    "gpt-6-luna": 922_000,
+  },
+};
 /** DeepSeek models that take images; `deepseek-v4-pro` and the rest are text only. */
 const DEEPSEEK_IMAGE_MODELS = ["deepseek-flash", "deepseek-v4-flash"];
 
@@ -201,6 +214,8 @@ export class ProviderRegistry {
   private readonly providers = new Map<string, ProviderConfig>();
   /** Windows read from the provider's own endpoints (`detectContextWindows`), by `provider\u0000model`. */
   private readonly detected = new Map<string, number>();
+  /** Thinking levels read from the provider's listing, by the same key. */
+  private readonly listedEfforts = new Map<string, EffortSupport>();
   /** Upper bounds the server proved by refusing a request as too long (`capContextWindow`). */
   private readonly caps = new Map<string, number>();
 
@@ -261,8 +276,9 @@ export class ProviderRegistry {
 
   /**
    * The context window of a model in tokens: its `contextWindows` entry (what the user or vendor states),
-   * else the window read from the provider's endpoints, else the limit the user set for it (they know the
-   * model better than a default guess), else the provider's `defaultContextWindow`, else
+   * else the window read from the provider's endpoints, else the vendor's published window, else the limit
+   * the user set for it (they know the model better than a default guess), else the provider's
+   * `defaultContextWindow`, else
    * undefined when none is known. A window the server proved smaller by refusing a request caps all of them.
    */
   contextWindow(providerId: string, model: string): number | undefined {
@@ -271,6 +287,7 @@ export class ProviderRegistry {
     const stated =
       tokenCount(provider?.contextWindows?.[model]) ??
       this.detected.get(key) ??
+      PUBLISHED_WINDOWS[providerId]?.[model] ??
       this.contextLimit(providerId, model) ??
       tokenCount(provider?.defaultContextWindow);
     const cap = this.caps.get(key);
@@ -305,6 +322,14 @@ export class ProviderRegistry {
     if (n === undefined || n < MIN_PLAUSIBLE_WINDOW) return false;
     this.detected.set(windowKey(providerId, model), n);
     return true;
+  }
+
+  rememberListedEffort(providerId: string, model: string, support: EffortSupport): void {
+    this.listedEfforts.set(windowKey(providerId, model), support);
+  }
+
+  listedEffort(providerId: string, model: string): EffortSupport | undefined {
+    return this.listedEfforts.get(windowKey(providerId, model));
   }
 
   /**

@@ -23,6 +23,14 @@ cargo test --locked -p nexteda-host --test experience_stdio -- --nocapture
 # 插件运行目录与 nexteda://run/... 资源（#233 第 2 步）：
 cargo test --locked -p nexteda-host --lib runs
 cargo test --locked -p nexteda-host --test mcp_stdio run_files
+# 工作副本上的结论随转正生效（#357）
+cargo test --locked -p nexteda-host --lib carry
+cargo test --locked -p nexteda-host --test carry_stdio
+# measurement / user 证据要人确认（#434）
+cargo test --locked -p nexteda-host --lib attest
+cargo test --locked -p nexteda-host --test attest_stdio
+# 桌面端检查页用例里点确认卡（先 cargo build -p nexteda-host；在 apps/desktop 下跑）：
+pnpm exec electron-vite build && pnpm exec playwright test host.spec -g 检查页和物料页
 # 进程插件的环境清理、工作目录、进程树回收（宿主拉起进程插件；PATH 上要有 node，没有就跳过）：
 cargo test --locked -p nexteda-host --lib plugin_process
 # 进程插件入口解析与 Node --permission 授权（PATH 上要有 node 22.13+，没有就跳过）：
@@ -87,6 +95,8 @@ cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_searches --
 cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_draws -- --ignored --nocapture
 # 接着用 jlceda_apply_pcb 摆件、铺铜，再故意短路一次：要返回 rolled_back，副本每个文件和短路前逐字节相同（#234）
 cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_lays_out -- --ignored --nocapture
+# 导出整张原理图给审图用（#365）：NEXTEDA_EDA_PROJECT 指向放 .eprj3 的文件夹，只读它的临时副本
+NEXTEDA_EDA_PROJECT=<工程文件夹> cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_exports -- --ignored --nocapture
 # 只读：当前 CLI 的静态 API 与基线逐项比对（只对基线版本 4.1.123.e61f456f 断言零差异）
 cargo test --locked -p nexteda-eda-jlceda --test api_drift current_api_matches_the_reviewed_surface -- --ignored --nocapture
 ```
@@ -95,6 +105,7 @@ cargo test --locked -p nexteda-eda-jlceda --test api_drift current_api_matches_t
 - 按能力域门控的离线测试（mock CLI，不需要嘉立创）：`cargo test --locked -p nexteda-eda-jlceda --test api_drift`、`cargo test --locked -p nexteda-eda-jlceda --test mcp_server a_degraded`、`cargo test --locked -p nexteda-eda-jlceda --lib drift`。
 - 宿主运行目录交接（mock CLI，不需要嘉立创）：`cargo test --locked -p nexteda-eda-jlceda --test mcp_server the_host_run_dir`、`cargo test --locked -p nexteda-eda-jlceda --lib output`（#232）。
 - 会话共用与租约（mock CLI，不需要嘉立创，#232 PR 2）：`cargo test --locked -p nexteda-eda-jlceda --test mcp_server session`（5 项：默认一次调用一个会话、保留时的复用与改图换会话、各种换会话条件、空闲回收、崩溃后的孤儿清理）、`cargo test --locked -p nexteda-eda-jlceda --lib warm`。
+- 审图导出（离线，#365）：`cargo test --locked -p nexteda-eda-jlceda --lib review`、`node --test "plugins/eda-jlceda/tests/review_template.cjs"`、`cargo test --locked -p nexteda-eda-jlceda --test mcp_server a_schematic_is_exported`。
 - 板子几何（离线，#232）：`cargo test --locked -p nexteda-eda-jlceda --lib geometry`、`node --test "plugins/eda-jlceda/tests/geometry_template.cjs"`、`cargo test --locked -p nexteda-eda-jlceda --test mcp_server board_geometry`；真机在 `live_mcp_runs_every_tool…` 里读一次空板。带走线和铺铜的板与 Gerber、钻孔文件的逐点比对是手动做的，数据见 [嘉立创CLI适配器.md](嘉立创CLI适配器.md)。
 - 画 PCB 与撤回（离线，#234）：`cargo test --locked -p nexteda-eda-jlceda --lib layout`、`cargo test --locked -p nexteda-eda-jlceda --lib restoring`、`cargo test --locked -p nexteda-eda-jlceda --test mcp_server layout`、`node --test "plugins/eda-jlceda/tests/layout_templates.cjs"`。
 - 大板读取耗时（手动，未入夹具）：把官方 4 层参考板 `rev3-4layer` 复制进临时目录的宿主式 `.nexteda/workcopy/run-1/hardware/rev3/`，起 `nexteda-eda-jlceda mcp --cli <lceda-pro>`，同一服务里连续调 3 次 `jlceda_read_board`；设 `NEXTEDA_EDA_WARM_IDLE_SECS=120` 再跑一遍对比跨调用保留。2026-12-17 本机：改动前 50.7 / 54.4 / 56.1 s，默认 44.1 / 44.5 / 51.6 s，保留 44.0 / 22.2 / 23.7 s；退出后 `session list` 没有打开的会话。

@@ -29,7 +29,8 @@ if (project?.friendlyName?.toLowerCase() !== args.name.toLowerCase()) throw Erro
 const matches = schematics?.filter(s => s.parentBoardName && (!args.board || s.parentBoardName === args.board));
 if (matches?.length !== 1) throw Error("select a unique board: "+schematics.map(s=>s.parentBoardName).filter(Boolean).join(", "));
 const sch = matches[0];
-const pages = sch.page?.filter(p => !args.page || p.name === args.page) ?? [];
+const named = sch.page?.filter(p => !args.page || p.name === args.page) ?? [];
+const pages = args.firstPage ? named.slice(0,1) : named;
 if (pages.length !== 1) throw Error("select one schematic page: "+(sch.page ?? []).map(p=>p.name).join(", "));
 const page = pages[0];
 const pcbs = boards.filter(b => b.parentBoardName === sch.parentBoardName);

@@ -157,6 +157,7 @@ impl Change {
                     "NextEDA 宿主请求确认：把本机经验库导出备份（含偏好原话和没搜到的问题）到 {}。",
                     escape_for_prompt(&crate::workspace::display_path(&store.exports_dir()))
                 ),
+                card: None,
             }),
         }
     }
@@ -216,6 +217,7 @@ impl HostMcpServer {
             audit_action: change.name(),
             audit_target: String::new(),
             include_docs: None,
+            refusal_note: None,
         };
         self.run_confirmed(
             confirmed,

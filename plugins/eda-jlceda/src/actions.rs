@@ -1,4 +1,5 @@
 use crate::process::{NORMAL, port_failure, read_failure};
+use crate::project::PageChoice;
 use crate::types::{AdapterError, AdapterFailure, AdapterOperation, PartIdentity, is_lcsc_number};
 use crate::{Adapter, Capability, Project};
 use anyhow::{Result, ensure};
@@ -133,7 +134,7 @@ impl Adapter {
         self.on_project(
             project,
             Some(project.board()),
-            Some(project.page()),
+            PageChoice::Named(project.page()),
             |cli, id, _| cli.invoke(id, name, &script, args, budget),
         )
     }

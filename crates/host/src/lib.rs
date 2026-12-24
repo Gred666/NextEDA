@@ -106,6 +106,10 @@ mod tests {
             reference: "readonly-audit".into(),
             files: vec!["hardware/bom.csv".into()],
             depends_on: Vec::new(),
+            run_id: None,
+            instrument: None,
+            reading: None,
+            also: Vec::new(),
         })?;
         assert_eq!(rec.id, 1);
         assert_eq!(ws.list_evidence()?.len(), 1);
@@ -461,6 +465,10 @@ mod tests {
             reference: "jlceda-cli".into(),
             files: vec!["hardware/sch.esch2".into()],
             depends_on: Vec::new(),
+            run_id: None,
+            instrument: None,
+            reading: None,
+            also: Vec::new(),
         })?;
 
         let zip_path = out_dir.path().join("delivery.zip");
@@ -621,6 +629,10 @@ mod tests {
             reference: "model guess".into(),
             files: vec!["project.md".into()],
             depends_on: Vec::new(),
+            run_id: None,
+            instrument: None,
+            reading: None,
+            also: Vec::new(),
         });
         assert!(bad.is_err());
 
@@ -632,6 +644,10 @@ mod tests {
             reference: "host-check v1".into(),
             files: vec!["project.md".into()],
             depends_on: Vec::new(),
+            run_id: None,
+            instrument: None,
+            reading: None,
+            also: Vec::new(),
         })?;
         assert_eq!(rec.id, 1);
         assert!(!ws.list_evidence()?[0].stale);
@@ -688,6 +704,10 @@ mod tests {
             reference: "unit".into(),
             files: vec!["./project.md".into()],
             depends_on: Vec::new(),
+            run_id: None,
+            instrument: None,
+            reading: None,
+            also: Vec::new(),
         })?;
         assert!(rec.bound_files.contains_key("project.md"));
         let traversal = ws.record_evidence(EvidenceInput {
@@ -697,6 +717,10 @@ mod tests {
             reference: "unit".into(),
             files: vec!["../project.md".into()],
             depends_on: Vec::new(),
+            run_id: None,
+            instrument: None,
+            reading: None,
+            also: Vec::new(),
         });
         assert!(traversal.is_err());
         Ok(())
@@ -1429,6 +1453,10 @@ mod tests {
                             reference: "race".into(),
                             files: vec![],
                             depends_on: Vec::new(),
+                            run_id: None,
+                            instrument: None,
+                            reading: None,
+                            also: Vec::new(),
                         })?;
                     }
                     Ok(())

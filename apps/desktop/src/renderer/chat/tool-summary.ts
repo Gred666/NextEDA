@@ -54,6 +54,7 @@ const PLUGIN_ACTIONS: Record<string, string> = {
   jlceda_read_ratlines: "看哪些线还没布",
   jlceda_apply_pcb: "在嘉立创里摆放和布线",
   jlceda_export_manufacturing: "导出生产文件",
+  jlceda_export_schematic: "导出原理图准备审查",
   jlceda_render_visuals: "出图",
   jlceda_search_parts: "在嘉立创查料",
   jlceda_diff_snapshots: "对比改前和改后",

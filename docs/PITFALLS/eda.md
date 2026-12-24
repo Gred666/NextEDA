@@ -204,3 +204,15 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 - 设计规则里也有铺铜连接方式（`Copper Zone`），能按网络类指定，没有试：+3V3 改成直连，C2、C3 这些小焊盘也会跟着变，两端散热差太多，不好焊。
 - 建一块同网络的填充区（`PCB_PrimitiveFill.create`，直线轮廓）盖住焊盘，保存重开还在，导出的 Gerber 里是整块铜。填充区不会自动避让别的网络，轮廓要自己留够间距。
 - 拿几段粗走线叠出来也能散热，但网络类规则的最大线宽会报「Track Error」（`PWR` 是 2.54 mm），圆头还会露在外面。
+
+## 写网表会替没编号的器件编号并存盘（2026-12-23）
+
+#365，`4.1.128.eafc08c8`：图上有 `R?`、`?` 这类位号，或器件没有唯一 ID 时，`sch_ManufactureData.getNetlistFile("board","JLCEDA")` 会替它们编号、补 ID，并把原理图存盘。所以只读的检查也会报「working project changed」，再调一次又好了。`ANT`、`R1?` 不会被改。只读的工具要先查位号和 ID，有这样的器件就先说清楚，不去写网表。
+
+## 一个器件画成几个符号时，位号和唯一 ID 都相同（2026-12-23）
+
+#365：双运放 LM358 的两半都叫 `U4`，唯一 ID 都是 `gge26`，只有子部件名不同（`….1`、`….2`）。拿 ID 判重会误报，按 ID 存引脚会互相覆盖；先按 ID 合并，再看子部件名有没有重复。
+
+## 原理图接口默认只看当前页（2026-12-23）
+
+#365：`sch_PrimitiveComponent.getAll()` 和 `sch_PrimitiveWire.getAll()` 不带参数只给当前页；网表、BOM、`sch_Drc.check` 和 `getSvgFile` 是整张原理图。多页工程的 `getSvgFile` 给的是 ZIP，不是 SVG。

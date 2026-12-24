@@ -19,6 +19,7 @@ pub(crate) const GEOMETRY_JS: &str = include_str!("../templates/v1/geometry.js")
 pub(crate) const RATLINES_JS: &str = include_str!("../templates/v1/ratlines.js");
 pub(crate) const LAYOUT_JS: &str = include_str!("../templates/v1/layout.js");
 pub(crate) const LAYOUT_EDIT_JS: &str = include_str!("../templates/v1/layout_edit.js");
+pub(crate) const REVIEW_JS: &str = include_str!("../templates/v1/review.js");
 pub(crate) const RENDER_JS: &str = include_str!("../templates/v1/render.js");
 pub(crate) const SEARCH_JS: &str = include_str!("../templates/v1/search.js");
 
@@ -41,6 +42,8 @@ pub enum Capability {
     PcbLayout,
     ExportMfg,
     RenderVisuals,
+    /// `review.js`: every schematic page as files for the schematic review.
+    SchematicReview,
     /// `search.js`: keyword search of the system part library; opens no project.
     PartSearch,
 }
@@ -56,7 +59,7 @@ pub enum CapabilityState {
 }
 
 impl Capability {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::CoreSession,
         Self::ProjectCreate,
         Self::BoardGeometry,
@@ -67,6 +70,7 @@ impl Capability {
         Self::PcbLayout,
         Self::ExportMfg,
         Self::RenderVisuals,
+        Self::SchematicReview,
         Self::PartSearch,
     ];
 
@@ -82,6 +86,7 @@ impl Capability {
             Self::PcbLayout => "pcb_layout",
             Self::ExportMfg => "export_mfg",
             Self::RenderVisuals => "render_visuals",
+            Self::SchematicReview => "schematic_review",
             Self::PartSearch => "part_search",
         }
     }
@@ -99,6 +104,7 @@ impl Capability {
             Self::PcbLayout => &[GEOMETRY_JS, RATLINES_JS, LAYOUT_JS, LAYOUT_EDIT_JS],
             Self::ExportMfg => &[EXPORT_JS],
             Self::RenderVisuals => &[RENDER_JS],
+            Self::SchematicReview => &[REVIEW_JS],
             Self::PartSearch => &[SEARCH_JS],
         }
     }
@@ -118,7 +124,7 @@ impl Capability {
             Self::BoardGeometry | Self::Ratlines => AdapterOperation::Read,
             Self::CheckDesign => AdapterOperation::Check,
             Self::SchematicWrite | Self::SchematicDraw | Self::PcbLayout => AdapterOperation::Apply,
-            Self::ExportMfg => AdapterOperation::Export,
+            Self::ExportMfg | Self::SchematicReview => AdapterOperation::Export,
             Self::RenderVisuals => AdapterOperation::Render,
             Self::PartSearch => AdapterOperation::Read,
         }

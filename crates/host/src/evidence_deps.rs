@@ -450,8 +450,11 @@ fn plugin_files<'a>(
 
 /// Ask the plugin once per file for every circuit key; key → combined fingerprint over all the
 /// files, or the reason one file could not give it.
-fn circuit_fingerprints(
-    root: &Path,
+/// Where each project file's content is read from: the project, or a work copy laid over it.
+pub(crate) type RootOf<'a, 'r> = dyn Fn(&str) -> &'r Path + 'a;
+
+fn circuit_fingerprints<'r>(
+    root_of: &RootOf<'_, 'r>,
     files: &[&str],
     keys: &[&str],
     oracle: &dyn ObjectFingerprinter,
@@ -463,7 +466,7 @@ fn circuit_fingerprints(
             (
                 *f,
                 oracle
-                    .fingerprint(root, f, &owned)
+                    .fingerprint(root_of(f), f, &owned)
                     .map_err(|err| format!("{err:#}")),
             )
         })
@@ -510,8 +513,8 @@ fn is_hex_sha256(s: &str) -> bool {
 /// What the evidence's host-resolved objects look like now: key → fingerprint. Circuit objects are
 /// left out (the caller falls back for them). Fails when an object the caller named cannot be
 /// found, so a typo is caught at record time instead of being silently judged by whole files.
-pub fn bind_objects(
-    root: &Path,
+pub(crate) fn bind_objects<'r>(
+    root_of: &RootOf<'_, 'r>,
     depends_on: &[String],
     current_fp: &BTreeMap<String, String>,
     bound_files: &BTreeMap<String, String>,
@@ -530,7 +533,7 @@ pub fn bind_objects(
     {
         let files = plugin_files(bound_files, oracle);
         if !files.is_empty() {
-            for (key, fp) in circuit_fingerprints(root, &files, &circuit, oracle) {
+            for (key, fp) in circuit_fingerprints(root_of, &files, &circuit, oracle) {
                 if let Ok(fp) = fp {
                     bound.insert(key, fp);
                 }
@@ -542,7 +545,7 @@ pub fn bind_objects(
         let (kind, name) = parse_object_key(key)?;
         if let Some(doc) = numbered_doc(kind) {
             if !docs.contains_key(kind) {
-                let Some(text) = read_doc(root, doc.file)? else {
+                let Some(text) = read_doc(root_of(doc.file), doc.file)? else {
                     bail!(
                         "dependsOn {key}: {} does not exist; bind the file with `files` instead",
                         doc.file
@@ -748,7 +751,7 @@ fn check_circuit(
     if !changed {
         return;
     }
-    for (key, now) in circuit_fingerprints(root, &files, &recorded, oracle) {
+    for (key, now) in circuit_fingerprints(&|_| root, &files, &recorded, oracle) {
         match now {
             Err(err) => check.fallback.push(format!("{key}: {err}")),
             Ok(now) if Some(&now) != bound.get(&key) => {

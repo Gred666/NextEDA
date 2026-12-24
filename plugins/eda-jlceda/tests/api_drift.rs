@@ -218,7 +218,7 @@ fn degraded_entry_points_refuse_before_any_editor_call() -> Result<()> {
         }
     })?;
     let mut adapter = Adapter::connect(&root.join("state"), Some(&mock.exe))?;
-    assert_eq!(degraded(&adapter).len(), 6);
+    assert_eq!(degraded(&adapter).len(), 7);
     let project = adapter.open_workcopy(&fixtures::workcopy(&root, "board_wc")?, None)?;
     let out = root.join("out");
     let change: Change =
