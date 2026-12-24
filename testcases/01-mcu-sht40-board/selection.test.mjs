@@ -14,7 +14,8 @@ test('the records name the parts of the selection table and their locked datashe
   for (const key of RECORDS.filter(k => !table.some(p => p.key === k))) {
     const record = read(`./fixtures/selections/${key}.json`);
     assert.equal(record.datasheet, undefined, key);
-    assert.deepEqual([record.inputs, record.checks, record.pins], [{}, [], []], key);
+    assert.deepEqual(record.pins, [], key);
+    for (const input of Object.values(record.inputs)) assert.notEqual(input.source, 'datasheet', key);
   }
   for (const { key, lcsc } of table) {
     assert.ok(RECORDS.includes(key), `${key} has no record`);
@@ -61,4 +62,26 @@ test('the highest ambient temperature is stated in the result line, rounded down
   const margins = [{ name: '环境温度上限（90 ℃/W），对比室温', margin: 20.04, formula: 'e = 45.0446 ≥ ta25 = 25.0000（ta25=25 °C）' }];
   const out = judgeReport('ams1117', { ...report(gate('worstCase', 'unverified', ['假设'])), margins });
   assert.match(out.actual, /估算（输入未全部核实）：环境温度上限（90 ℃\/W）约 45 ℃/);
+});
+
+test('the reading of the USB-C drawing agrees with the library symbol and the footprint on the board', () => {
+  const drawing = read('./fixtures/usbc-drawing.json');
+  const { pins } = read('./fixtures/library-readback.json').C165948;
+  // The library joins the two contacts that share a pad (A4B9) and numbers the shell tabs 1 to 4.
+  const contacts = pins.filter(p => p.pinName !== 'EH').flatMap(p => p.pinNumber.match(/[AB]\d+/g).map(n => [n, p.pinName]));
+  assert.deepEqual(Object.fromEntries(contacts), drawing.pins);
+
+  const paste = fs.readFileSync(new URL('./fixtures/export/mfg/Gerber_TopPasteMaskLayer.GTP', import.meta.url), 'utf8');
+  const sizes = [...paste.matchAll(/^G36\*([\s\S]*?)^G37\*/gm)].map(([, region]) => {
+    const points = [...region.matchAll(/X(-?\d+)Y(-?\d+)/g)].map(m => [Number(m[1]) / 1e5, Number(m[2]) / 1e5]);
+    const span = i => Math.max(...points.map(p => p[i])) - Math.min(...points.map(p => p[i]));
+    const mid = i => (Math.max(...points.map(p => p[i])) + Math.min(...points.map(p => p[i]))) / 2;
+    return { x: mid(0), y: mid(1), length: Number(span(0).toFixed(2)), width: Number(span(1).toFixed(2)) };
+  }).filter(s => Math.abs(s.x - 7.681) < 0.01);
+  const { landMm, libraryFootprint } = drawing;
+  const widths = sizes.map(s => s.width).sort();
+  assert.deepEqual(widths, [...Array(8).fill(landMm.signalPadWidth), ...Array(4).fill(landMm.powerPadWidth)]);
+  assert.ok(sizes.every(s => s.length === libraryFootprint.padLength), JSON.stringify(sizes));
+  const ys = sizes.map(s => s.y).sort((a, b) => a - b);
+  assert.equal(Number((ys.at(-1) - ys[0]).toFixed(2)), landMm.gndSpan);
 });

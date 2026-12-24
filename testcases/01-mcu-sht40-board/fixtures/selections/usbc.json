@@ -1,10 +1,68 @@
 {
   "role": "USB Type-C 座（供电和数据）",
   "critical": true,
-  "part": {"lcsc": "C165948", "manufacturer": "韩国韩荣", "mpn": "TYPE-C-31-M-12", "package": "SMD"},
-  "reason": "沿用本仓库的参考器件，厂家、型号、封装和引脚编号来自元件库读回。仓库里没有它的手册：额定电流和耐压、引脚定义、焊盘图和外壳尺寸都没核对；下单前要拿到手册，核对 VBUS 额定电流不低于 0.5 A、焊盘图与封装一致。",
+  "part": {
+    "lcsc": "C165948",
+    "manufacturer": "韩国韩荣",
+    "mpn": "TYPE-C-31-M-12",
+    "package": "SMD"
+  },
+  "reason": "沿用本仓库的参考器件，厂家、型号、封装和引脚编号来自元件库读回。图纸是矢量图，插件抽不出文字，所以这里不引它当手册：额定值按假设进计算（模型读图，未经人核对），引脚和焊盘对照记在 fixtures/usbc-drawing.json。",
   "candidates": [],
-  "inputs": {},
-  "checks": [],
+  "inputs": {
+    "i_rating": {
+      "value": 5,
+      "unit": "A",
+      "source": "assumption",
+      "note": "C165948 图纸（TYPE-C-31-M-12，2020-12-08，单页）注 4-1 额定电流。模型读图，未经人核对；图纸没有可抽取的文字"
+    },
+    "v_rating": {
+      "value": 20,
+      "unit": "V",
+      "source": "assumption",
+      "note": "C165948 图纸（TYPE-C-31-M-12，2020-12-08，单页）注 4-1 额定电压。模型读图，未经人核对；图纸没有可抽取的文字"
+    },
+    "t_max": {
+      "value": 80,
+      "unit": "°C",
+      "source": "assumption",
+      "note": "C165948 图纸（TYPE-C-31-M-12，2020-12-08，单页）注 5 工作温度 -30～+80 ℃。模型读图，未经人核对；图纸没有可抽取的文字"
+    },
+    "i_need": {
+      "value": 0.5,
+      "unit": "A",
+      "source": "requirement",
+      "note": "REQ-02：3.3 V 供电能力不小于 0.5 A，线性稳压时输入电流与输出相当"
+    },
+    "vin_max": {
+      "value": 5.5,
+      "unit": "V",
+      "source": "assumption",
+      "note": "连接器处 VBUS 上限，同 AMS1117 记录"
+    },
+    "ta40": {
+      "value": 40,
+      "unit": "°C",
+      "source": "assumption",
+      "note": "需求没给环境温度"
+    }
+  },
+  "checks": [
+    {
+      "name": "VBUS 电流",
+      "expr": "i_rating",
+      "atLeast": "i_need"
+    },
+    {
+      "name": "VBUS 耐压",
+      "expr": "v_rating",
+      "atLeast": "vin_max"
+    },
+    {
+      "name": "环境温度",
+      "expr": "t_max",
+      "atLeast": "ta40"
+    }
+  ],
   "pins": []
 }

@@ -1,0 +1,86 @@
+{
+  "lcsc": "C165948",
+  "source": "https://datasheet.lcsc.com/datasheet/pdf/9e56b777c022540fcce7c7f67825f55e.pdf",
+  "sha256": "6ae33d50ac47820114661138dc4e4659f40fdc5d4f485b46685dfec338da1a9e",
+  "bytes": 118176,
+  "reading": "模型读图，未经人核对（两次独立看图一致）",
+  "pins": {
+    "A1": "GND",
+    "A4": "VBUS",
+    "A5": "CC1",
+    "A6": "DP1",
+    "A7": "DN1",
+    "A8": "SBU1",
+    "A9": "VBUS",
+    "A12": "GND",
+    "B1": "GND",
+    "B4": "VBUS",
+    "B5": "CC2",
+    "B6": "DP2",
+    "B7": "DN2",
+    "B8": "SBU2",
+    "B9": "VBUS",
+    "B12": "GND"
+  },
+  "landMm": {
+    "powerPadWidth": 0.6,
+    "signalPadWidth": 0.3,
+    "signalPitch": 0.5,
+    "padLength": 1.14,
+    "signalSpan": 3.5,
+    "vbusSpan": 4.8,
+    "gndSpan": 6.4,
+    "locatingHole": 0.6,
+    "locatingSpan": 5.78,
+    "holeToFrontSlot": 0.5,
+    "slotRows": 4.18,
+    "slotSpan": 8.65,
+    "frontSlot": {
+      "pad": [
+        2.0,
+        0.9
+      ],
+      "drill": [
+        1.7,
+        0.6
+      ]
+    },
+    "rearSlot": {
+      "pad": [
+        1.7,
+        0.9
+      ],
+      "drill": [
+        1.4,
+        0.6
+      ]
+    },
+    "tolerance": 0.05
+  },
+  "libraryFootprint": {
+    "name": "USB-C_SMD-TYPE-C-31-M-12_1",
+    "readFrom": "fixtures/export/mfg 的锡膏层、顶层和钻孔文件",
+    "padLength": 1.3,
+    "frontSlot": {
+      "pad": [
+        2.0,
+        1.2
+      ],
+      "drill": [
+        1.5,
+        0.8
+      ]
+    },
+    "rearSlot": {
+      "pad": [
+        1.8,
+        1.2
+      ],
+      "drill": [
+        1.2,
+        0.8
+      ]
+    },
+    "locatingSpan": 5.8
+  }
+}
