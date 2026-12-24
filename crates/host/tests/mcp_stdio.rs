@@ -69,6 +69,20 @@ impl McpClient {
         if let Some(cache) = cache_dir {
             cmd.env("NEXTEDA_CACHE_DIR", cache);
         }
+        Self::start(cmd)
+    }
+
+    /// The server the application installs plugins through.
+    fn spawn_manager(data: &Path, builtins: &Path) -> Result<Self> {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexteda-host"));
+        cmd.arg("plugin-manager")
+            .arg("--plugins")
+            .arg(builtins)
+            .env("NEXTEDA_DATA_DIR", data);
+        Self::start(cmd)
+    }
+
+    fn start(mut cmd: Command) -> Result<Self> {
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -2663,5 +2677,209 @@ fn mcp_stdio_a_receipt_keeps_the_run_links_it_was_given() -> Result<()> {
     fs::write(&earlier, original)?;
     let recorded = client.call_tool("workspace_record_evidence", evidence)?;
     assert_eq!(recorded["isError"], false, "{recorded}");
+    client.shutdown()
+}
+
+fn pack_source(dir: &Path, version: &str, extra: Value) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    fs::write(dir.join("parts.md"), format!("# {version}\n"))?;
+    let mut manifest = json!({
+        "schemaVersion": 1, "id": "liwei.parts", "name": "公司常用料", "description": "选料时先看这份清单",
+        "version": version, "kind": "pack", "license": "MIT", "files": ["parts.md"],
+        "permissions": { "filesystem": "none", "network": "none" },
+        "signature": { "publisher": "liwei", "status": "unsigned" }
+    });
+    if let Some(extra) = extra.as_object() {
+        for (key, value) in extra {
+            manifest[key] = value.clone();
+        }
+    }
+    fs::write(dir.join("nexteda-plugin.json"), manifest.to_string())?;
+    Ok(())
+}
+
+fn installed_versions(client: &mut McpClient) -> Result<Vec<String>> {
+    let list = client.call_tool("plugin_list", json!({}))?;
+    Ok(list["structuredContent"]["plugins"]
+        .as_array()
+        .context("plugins")?
+        .iter()
+        .filter(|p| p["origin"] == "user")
+        .map(|p| p["version"].as_str().unwrap_or_default().to_owned())
+        .collect())
+}
+
+/// Installing and updating happen only after the person approves the card (#447).
+#[test]
+fn plugin_manager_installs_and_updates_only_what_the_human_approves() -> Result<()> {
+    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let (data, source) = (scratch.path().join("data"), scratch.path().join("常用料"));
+    pack_source(&source, "1.0.0", json!({}))?;
+    let install = json!({ "source": source });
+
+    // A client that cannot ask a person installs nothing.
+    let mut client = McpClient::spawn_manager(&data, builtins.path())?;
+    client.initialize()?;
+    let refused = client.call_tool("plugin_install", install.clone())?;
+    assert_eq!(
+        refused["structuredContent"]["status"], "declined",
+        "{refused}"
+    );
+    assert!(installed_versions(&mut client)?.is_empty());
+    client.shutdown()?;
+
+    let mut client = McpClient::spawn_manager(&data, builtins.path())?;
+    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    for answer in [
+        json!({ "action": "decline" }),
+        json!({ "action": "cancel" }),
+        json!({ "action": "accept", "content": { "approve": false } }),
+    ] {
+        client.elicit = Some(Box::new(move |_| ElicitReply::Answer(answer.clone())));
+        let result = client.call_tool("plugin_install", install.clone())?;
+        assert_eq!(
+            result["structuredContent"]["status"], "declined",
+            "{result}"
+        );
+    }
+    client.elicit = Some(Box::new(|_| ElicitReply::CancelCall));
+    assert!(
+        client
+            .request_or_cancel(
+                "tools/call",
+                json!({ "name": "plugin_install", "arguments": install })
+            )?
+            .is_none()
+    );
+    assert!(installed_versions(&mut client)?.is_empty());
+
+    fs::write(source.join("extra.mjs"), "")?;
+    client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    let done = client.call_tool("plugin_install", install.clone())?;
+    assert_eq!(done["structuredContent"]["status"], "installed", "{done}");
+    let shown = &client.server_requests.last().context("prompt")?["params"];
+    assert_eq!(shown["_meta"]["io.nexteda/tool"], "plugin_install");
+    let card = &shown["_meta"]["io.nexteda/card"];
+    assert_eq!(card["change"], "install");
+    assert_eq!(card["name"], "公司常用料");
+    assert_eq!(card["description"], "选料时先看这份清单");
+    assert_eq!(card["reads"], "插件自己的文件夹");
+    assert_eq!(
+        card["wont"],
+        json!(["看你的项目", "联网", "改你的文件", "运行别的程序"])
+    );
+    assert_eq!(card["reviewed"], false);
+    assert_eq!(card["unusedFiles"], 1);
+    assert_eq!(card["source"]["kind"], "folder");
+    assert_eq!(card["digest"].as_str().context("digest")?.len(), 64);
+    let text = shown["message"].as_str().context("message")?;
+    assert!(
+        text.contains("没有人审过") && text.contains("公司常用料"),
+        "{text}"
+    );
+    assert!(text.contains("有 1 个文件没用上"), "{text}");
+
+    // Nothing new: no second question.
+    let prompts = client.server_requests.len();
+    let again = client.call_tool("plugin_update", json!({ "id": "liwei.parts" }))?;
+    assert_eq!(again["structuredContent"]["status"], "unchanged", "{again}");
+    assert_eq!(client.server_requests.len(), prompts);
+
+    // A new version that asks for more says what more, and declining keeps the old one.
+    fs::write(source.join("main.mjs"), "")?;
+    pack_source(
+        &source,
+        "1.1.0",
+        json!({
+            "kind": "process", "entry": "main.mjs", "files": ["parts.md", "main.mjs"],
+            "permissions": { "filesystem": "project-readonly", "network": "none",
+                             "externalBinary": ["node"] }
+        }),
+    )?;
+    client.elicit = Some(Box::new(|_| {
+        ElicitReply::Answer(json!({ "action": "decline" }))
+    }));
+    client.call_tool("plugin_update", json!({ "id": "liwei.parts" }))?;
+    let card =
+        client.server_requests.last().context("prompt")?["params"]["_meta"]["io.nexteda/card"]
+            .clone();
+    assert_eq!(card["change"], "update");
+    assert_eq!(card["previousVersion"], "1.0.0");
+    assert_eq!(
+        card["adds"],
+        json!(["运行插件自带的脚本", "读这个项目里的文件"])
+    );
+    assert_eq!(installed_versions(&mut client)?, ["1.0.0"]);
+
+    // Swapped while the person was looking: what is installed is what was shown.
+    let swapped = source.clone();
+    client.elicit = Some(Box::new(move |_| {
+        fs::write(swapped.join("parts.md"), "# swapped\n").unwrap();
+        ElicitReply::Answer(approve())
+    }));
+    let done = client.call_tool("plugin_update", json!({ "id": "liwei.parts" }))?;
+    assert_eq!(done["structuredContent"]["status"], "installed", "{done}");
+    let store = data.join("plugins/store");
+    let newest = fs::read_dir(&store)?
+        .map(|e| fs::read_to_string(e?.path().join("parts.md")))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    assert!(
+        !newest.iter().any(|text| text.contains("swapped")),
+        "{newest:?}"
+    );
+
+    // The id changed under an installed source: not an update of this plugin.
+    pack_source(
+        &source,
+        "2.0.0",
+        json!({ "id": "liwei.other", "name": "别的插件" }),
+    )?;
+    let other = client.call_tool("plugin_update", json!({ "id": "liwei.parts" }))?;
+    assert_eq!(other["structuredContent"]["status"], "refused", "{other}");
+    let missing = client.call_tool("plugin_update", json!({ "id": "nobody.here" }))?;
+    assert_eq!(
+        missing["structuredContent"]["status"], "refused",
+        "{missing}"
+    );
+    client.shutdown()
+}
+
+/// On 2026-07-28 the card comes back as a result and the answer is bound to what it showed.
+#[test]
+fn plugin_manager_binds_the_approval_to_what_the_modern_card_showed() -> Result<()> {
+    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let (data, source) = (scratch.path().join("data"), scratch.path().join("src"));
+    pack_source(&source, "1.0.0", json!({}))?;
+    let mut client = McpClient::spawn_manager(&data, builtins.path())?;
+    client.use_inline_lifecycle(json!({ "elicitation": { "form": {} } }));
+    let args = json!({ "source": source });
+
+    // Without the capability no form is handed back to be "answered".
+    let mut silent = McpClient::spawn_manager(&data, builtins.path())?;
+    silent.use_inline_lifecycle(json!({}));
+    let declined = silent.call_tool("plugin_install", args.clone())?;
+    assert_eq!(
+        declined["structuredContent"]["status"], "declined",
+        "{declined}"
+    );
+    silent.shutdown()?;
+
+    let (_, refused) = modern_confirm(
+        &mut client,
+        "plugin_install",
+        args.clone(),
+        || pack_source(&source, "1.0.1", json!({})).unwrap(),
+        approve(),
+    )?;
+    assert_eq!(
+        refused["structuredContent"]["status"], "refused",
+        "{refused}"
+    );
+    assert!(installed_versions(&mut client)?.is_empty());
+
+    let (message, done) = modern_confirm(&mut client, "plugin_install", args, || {}, approve())?;
+    assert!(message.contains("1.0.1"), "{message}");
+    assert_eq!(done["structuredContent"]["status"], "installed", "{done}");
+    assert_eq!(installed_versions(&mut client)?, ["1.0.1"]);
     client.shutdown()
 }

@@ -30,6 +30,23 @@ fn host_tool_surface_matches_the_snapshot() {
     assert_tool_surface(&snapshot("host"), "nexteda-host", &tools, UPDATE);
 }
 
+/// The manager is a server of its own: none of its tools is on the host the model talks to.
+#[test]
+fn plugin_manager_tool_surface_matches_the_snapshot() {
+    let data = tempfile::tempdir().unwrap();
+    let mut server = Command::new(env!("CARGO_BIN_EXE_nexteda-host"));
+    server
+        .arg("plugin-manager")
+        .env("NEXTEDA_DATA_DIR", data.path());
+    let tools = list_tools_over_stdio(server, Duration::from_secs(60)).expect("tools/list");
+    assert_tool_surface(
+        &snapshot("plugin-manager"),
+        "nexteda-plugin-manager",
+        &tools,
+        UPDATE,
+    );
+}
+
 fn node_plugin_surface(plugin: &str, server_name: &str) {
     let dir = repo_root().join("plugins").join(plugin);
     let node = std::env::var("NEXTEDA_NODE").unwrap_or_else(|_| "node".to_owned());
@@ -72,7 +89,7 @@ fn bringup_tool_surface_matches_the_snapshot() {
 /// A new `process` plugin must come with a snapshot, and a snapshot must belong to a plugin.
 #[test]
 fn every_process_plugin_has_a_snapshot_and_no_snapshot_is_orphaned() {
-    let mut expected: Vec<String> = vec!["host".to_owned()];
+    let mut expected: Vec<String> = vec!["host".to_owned(), "plugin-manager".to_owned()];
     for entry in std::fs::read_dir(repo_root().join("plugins")).unwrap() {
         let dir = entry.unwrap().path();
         let Ok(raw) = std::fs::read_to_string(dir.join("nexteda-plugin.json")) else {
@@ -93,6 +110,6 @@ fn every_process_plugin_has_a_snapshot_and_no_snapshot_is_orphaned() {
     present.sort();
     assert_eq!(
         expected, present,
-        "tool-surface/ must hold exactly one <plugin directory>.json per process plugin, plus host.json"
+        "tool-surface/ must hold exactly one <plugin directory>.json per process plugin, plus host.json and plugin-manager.json"
     );
 }

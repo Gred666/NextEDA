@@ -302,7 +302,10 @@ fn what_a_user_plugin_may_not_be() {
     }
     refused(&|m| m["name"] = json!("a\u{202E}b"), "看不见");
     refused(&|m| m["description"] = json!(null), "说明");
-    refused(&|m| m["description"] = json!("长".repeat(81)), "说明");
+    refused(&|m| m["description"] = json!("长".repeat(81)), "太长");
+    refused(&|m| m["description"] = json!("好\u{202E}的"), "看不见");
+    refused(&|m| m["name"] = json!("长".repeat(41)), "太长");
+    refused(&|m| m["name"] = json!("  "), "是空的");
     refused(&|m| m["contentSha256"] = json!("0".repeat(64)), "对不上");
     refused(&|m| m["files"] = json!(["skills/nothing.md"]), "nothing.md");
     refused(&|m| m["files"] = json!(["../p/main.mjs"]), "main.mjs");

@@ -203,7 +203,9 @@ fn folder_zip_and_repository_install_a_copy() {
         assert!(!dir.join("unlisted.txt").exists());
     }
     match &state.plugins["c.git"].source {
-        Source::Git { commit, location } => {
+        Source::Git {
+            commit, location, ..
+        } => {
             assert_eq!(commit, &first);
             assert_ne!(commit, &second);
             assert_eq!(location, &url);
@@ -227,6 +229,37 @@ fn folder_zip_and_repository_install_a_copy() {
 }
 
 #[test]
+fn files_the_manifest_does_not_list_are_counted_and_not_copied() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, data) = (tmp.path(), tmp.path().join("data"));
+    let mut files = plugin("a.extra");
+    files.push(("extra.mjs".into(), "process.exit(1)".into()));
+    files.push(("sub/more.txt".into(), "x".into()));
+    let source = folder(&root.join("src"), &files);
+    fs::create_dir_all(source.join(".git")).unwrap();
+    fs::write(source.join(".git/config"), "").unwrap();
+    // A zip as macOS makes it, and a repository.
+    let mut mac = files.clone();
+    mac.push(("__MACOSX/._extra.mjs".into(), vec![0]));
+    mac.push((".DS_Store".into(), vec![0]));
+    let archive = zip_file(&root.join("mac.zip"), &mac);
+    let (url, _) = repository(&root.join("repo"), &files, &[]);
+    for from in [
+        source.to_str().unwrap(),
+        archive.to_str().unwrap(),
+        url.as_str(),
+    ] {
+        let installer = installer(&data, &never);
+        let staged = installer.stage(from).unwrap();
+        assert_eq!(staged.unused_files, 2, "{from}");
+        let digest = staged.inspected.digest.clone();
+        let record = installer.commit(staged, &digest).unwrap();
+        let dir = data.join("plugins/store").join(record.dir);
+        assert!(!dir.join("extra.mjs").exists() && !dir.join("sub").exists());
+    }
+}
+
+#[test]
 fn hostile_and_broken_zips_are_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let (root, data) = (tmp.path(), tmp.path().join("data"));
@@ -236,6 +269,12 @@ fn hostile_and_broken_zips_are_refused() {
         assert!(
             problem.message.contains(word) && !problem.fix.is_empty(),
             "{word}: {problem}"
+        );
+        // The person sees their zip and the file in it, not where the host unpacked it.
+        assert!(
+            !problem.to_string().contains(root.to_str().unwrap())
+                && !problem.to_string().contains("staging"),
+            "{problem}"
         );
         nothing_installed(&data);
     };
@@ -297,6 +336,7 @@ fn hostile_and_broken_zips_are_refused() {
     zip.finish().unwrap();
     let problem = install(&data, link.to_str().unwrap()).unwrap_err();
     assert!(problem.message.contains("链接"), "{problem}");
+    assert_eq!(problem.file, "link.zip 里的 skills/parts.md");
 
     let junk = root.join("junk.zip");
     fs::write(&junk, "not a zip").unwrap();

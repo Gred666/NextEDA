@@ -32,8 +32,10 @@ fn main() -> Result<()> {
         ["mcp", rest @ ..] => run_mcp(rest),
         ["credentials", action, id] => run_credentials(action, id),
         ["plugin-check", source] => check_plugin(source),
+        ["plugin-manager"] => manage_plugins(None),
+        ["plugin-manager", "--plugins", dir] => manage_plugins(Some(PathBuf::from(dir))),
         _ => bail!(
-            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | plugin-check <folder|zip|https url> | credentials set|sample|status|remove jlcpcb-openapi"
+            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | credentials set|sample|status|remove jlcpcb-openapi"
         ),
     }
 }
@@ -86,6 +88,15 @@ fn read_secret(name: &str) -> Result<String> {
     Ok(line.trim().to_owned())
 }
 
+/// The MCP server the application (never the model) installs plugins through.
+fn manage_plugins(builtin_dir: Option<PathBuf>) -> Result<()> {
+    nexteda_host::plugin_manager::serve_stdio(
+        builtin_dir,
+        nexteda_host::experience::default_data_dir()?,
+        nexteda_host::DEFAULT_REVIEW_TIMEOUT,
+    )
+}
+
 /// Fetch and check a plugin the way installing would, then throw the copy away. Installs nothing.
 fn check_plugin(source: &str) -> Result<()> {
     let data_dir = nexteda_host::experience::default_data_dir()?;
@@ -100,7 +111,7 @@ fn check_plugin(source: &str) -> Result<()> {
             let found = &staged.inspected;
             println!(
                 "{}",
-                serde_json::json!({ "manifest": found.manifest, "digest": found.digest, "source": staged.source })
+                serde_json::json!({ "manifest": found.manifest, "digest": found.digest, "source": staged.source, "unusedFiles": staged.unused_files })
             );
             Ok(())
         }

@@ -512,8 +512,8 @@ mod tests {
         args.insert("expectedEpoch".into(), Value::from(2));
         let prompt = ConfirmationPrompt {
             digest: "d".repeat(64),
-            message: "m".into(),
             card: None,
+            message: "m".into(),
         };
         let state = confirmer
             .input_required("workspace_promote_workcopy", &args, &prompt)?

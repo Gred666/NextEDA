@@ -4091,12 +4091,12 @@ mod tests {
 
         // R6 changes; the plugin now takes 300 ms per read.
         rewrite(dir.path(), "main.board", r#"{"R5":"10k","R6":"4k7"}"#)?;
-        fake.delay_ms.store(300, Ordering::SeqCst);
+        fake.delay_ms.store(3000, Ordering::SeqCst);
         let mut session = WorkspaceSession::Managed(ws);
         let started = std::time::Instant::now();
         let status = session.status()?;
         assert!(
-            started.elapsed() < std::time::Duration::from_millis(250),
+            started.elapsed() < std::time::Duration::from_millis(1500),
             "status waited for the plugin: {:?}",
             started.elapsed()
         );
@@ -4210,11 +4210,11 @@ mod tests {
         let cache = ro.fingerprinter.cache().cloned().unwrap();
         ro.record_evidence(depends("r5", &["main.board"], &["part:R5"]))?;
         rewrite(dir.path(), "main.board", r#"{"R5":"10k","R6":"4k7"}"#)?;
-        fake.delay_ms.store(300, Ordering::SeqCst);
+        fake.delay_ms.store(3000, Ordering::SeqCst);
         let mut session = WorkspaceSession::Readonly(ro);
         let started = std::time::Instant::now();
         assert_eq!(session.status()?.objects_pending_count, 1);
-        assert!(started.elapsed() < std::time::Duration::from_millis(250));
+        assert!(started.elapsed() < std::time::Duration::from_millis(1500));
         assert!(cache.wait_idle(std::time::Duration::from_secs(5)));
         let status = session.status()?;
         assert_eq!(

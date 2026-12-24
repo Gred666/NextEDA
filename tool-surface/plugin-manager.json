@@ -1,0 +1,46 @@
+{
+  "server": "nexteda-plugin-manager",
+  "tools": [
+    {
+      "name": "plugin_install",
+      "description": "Install a plugin from a folder, a zip or an https repository, after the person agrees.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "plugin_list",
+      "description": "List built-in and user-installed plugins, and why any did not load.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "name": "plugin_update",
+      "description": "Fetch an installed plugin again from where it came and install it after the person agrees.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      }
+    }
+  ]
+}
