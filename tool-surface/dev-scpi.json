@@ -1,0 +1,103 @@
+{
+  "server": "nexteda-dev-scpi",
+  "tools": [
+    {
+      "name": "device_apply",
+      "description": "Change a supply channel: action set, output_on (both need values voltage_V and current_A, and ovp_V / ocp_A when workbench.json limits them) or output_off (no values). The host checks the values against workbench.json and asks the person before anything is sent, except for output_off, which goes at once; the setpoints are read back. If anything does not match, a channel this session switched on is switched off; one that was already on is left as it is and reported.",
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "set",
+              "output_on",
+              "output_off"
+            ],
+            "type": "string"
+          },
+          "channel": {
+            "type": "string"
+          },
+          "instrument": {
+            "description": "Name in workbench.json",
+            "type": "string"
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "instrument",
+          "channel",
+          "action"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "device_identify",
+      "description": "Ask a bench instrument listed in workbench.json who it is (*IDN?), and list the quantities its profile offers and, on a supply, whether each channel is on and what it is set to. Changes nothing. Errors left in its queue by other software are reported in residualErrors.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "instrument": {
+            "description": "Name in workbench.json",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instrument"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "device_read",
+      "description": "Read a quantity from a SCPI meter or supply several times. Returns the samples, mean, spread, whether they agree (stable), the unit and the raw exchange log. Meter quantities: dc_voltage_V, ac_voltage_V. Supply quantities: voltage_V, current_A (needs channel). Profiles are untried on real instruments (verificationStatus: simulated): say so when reporting a reading.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "channel": {
+            "description": "Supply channel such as CH1",
+            "type": "string"
+          },
+          "instrument": {
+            "description": "Name in workbench.json",
+            "type": "string"
+          },
+          "quantity": {
+            "type": "string"
+          },
+          "samples": {
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "instrument",
+          "quantity"
+        ],
+        "type": "object"
+      }
+    }
+  ]
+}

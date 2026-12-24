@@ -87,6 +87,9 @@ const PLUGIN_ACTIONS: Record<string, string> = {
   datasheet_scan: "扫一遍器件手册",
   datasheet_crop: "截取手册里的图表",
   stock_check: "查库存和价格",
+  device_identify: "认一认台面上的仪器",
+  device_read: "读仪器的数",
+  device_apply: "改电源的输出",
 };
 
 /** 插件工具在宿主里叫 `<插件>__<工具>`；不认识的说是插件做的一步，保留工具名 */

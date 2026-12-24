@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "nexteda.pack-scpi-instruments",
+  "name": "SCPI 仪器档案（未经真机验证）",
+  "version": "0.1.0",
+  "kind": "pack",
+  "license": "Apache-2.0",
+  "files": [
+    "README.md",
+    "profiles/rigol-dp800.json",
+    "profiles/scpi-dmm-34465a.json"
+  ],
+  "contentSha256": "1b3076150757bbab2d92c61ca7a2869e52295d58fd406236154e6f3b303bc586",
+  "permissions": {
+    "filesystem": "none",
+    "network": "none",
+    "credentials": [],
+    "externalBinary": []
+  },
+  "signature": {
+    "publisher": "official",
+    "status": "unsigned-local"
+  }
+}
