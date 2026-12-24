@@ -30,6 +30,8 @@ cargo test --locked -p nexteda-host --test mcp_stdio installed_from
 cargo test --locked -p nexteda-host --test mcp_stdio plugin_manager
 # 插件合规命令与样例插件（#236）；给任意插件目录单独跑：nexteda-host plugin test <目录>
 cargo test --locked -p nexteda-host --test plugin_test
+# 装上的插件越权（联网部分要 PATH 上是 Node 25+，设 NEXTEDA_REQUIRE_NETWORK_BLOCK=1 强制）：
+cargo test --locked -p nexteda-host --test mcp_stdio cannot_get_out -- --nocapture
 cargo run --locked -q -p nexteda-host -- plugin-check <文件夹|zip|https 地址>
 # 插件运行目录与 nexteda://run/... 资源（#233 第 2 步）：
 cargo test --locked -p nexteda-host --lib runs

@@ -2883,3 +2883,127 @@ fn plugin_manager_binds_the_approval_to_what_the_modern_card_showed() -> Result<
     assert_eq!(installed_versions(&mut client)?, ["1.0.1"]);
     client.shutdown()
 }
+/// An installed plugin tries to get out of what its card said (#447): read outside, write the
+/// project, start programs, reach the network, see the host's secrets.
+#[test]
+fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<()> {
+    let found = node_with_permission();
+    if std::env::var_os("NEXTEDA_REQUIRE_NETWORK_BLOCK").is_some_and(|v| v == "1") {
+        assert!(
+            found.as_ref().is_some_and(|(_, major)| *major >= 25),
+            "this run must prove the network is blocked and needs node 25+: {found:?}"
+        );
+    }
+    let Some((node, major)) = found else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let data = scratch.path().join("data");
+    // `project-secret` shares a prefix with the granted `project`.
+    let project = scratch.path().join("project");
+    let outside = scratch.path().join("outside");
+    let sibling = scratch.path().join("project-secret");
+    for dir in [&project, &outside, &sibling] {
+        fs::create_dir_all(dir)?;
+        fs::write(dir.join("secret.txt"), "TOKEN=hunter2")?;
+    }
+    fs::write(project.join("board.txt"), "R1")?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let secrets = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN"];
+
+    for (id, filesystem) in [("e.none", "none"), ("e.project", "project-readonly")] {
+        let source = scratch.path().join(id);
+        fs::create_dir_all(&source)?;
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/escape-plugin/escape.mjs"),
+            source.join("escape.mjs"),
+        )?;
+        let manifest = json!({
+            "schemaVersion": 1, "id": id, "name": id, "description": "越权测试",
+            "version": "1.0.0", "kind": "process", "license": "MIT", "entry": "escape.mjs",
+            "files": ["escape.mjs"],
+            "permissions": { "filesystem": filesystem, "network": "none",
+                             "externalBinary": ["node"] },
+            "signature": { "publisher": "test", "status": "unsigned" }
+        });
+        fs::write(source.join("nexteda-plugin.json"), manifest.to_string())?;
+        let mut manager = McpClient::spawn_manager(&data, builtins.path())?;
+        manager.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+        manager.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+        let done = manager.call_tool("plugin_install", json!({ "source": source }))?;
+        assert_eq!(done["structuredContent"]["status"], "installed", "{done}");
+        manager.shutdown()?;
+    }
+
+    let mut envs = node_env(&node, major);
+    envs.push(("NEXTEDA_DATA_DIR", data.to_str().context("data dir")?));
+    envs.extend(secrets.map(|k| (k, "sk-test-host-secret")));
+    let mut client = McpClient::spawn_with_env(&project, builtins.path(), false, None, &[], &envs)?;
+    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    for (id, tool, sees_project) in [
+        ("e.none", "e_none__escape", false),
+        ("e.project", "e_project__escape", true),
+    ] {
+        let pin = client.call_tool("plugins_verify_tool_pins", json!({ "pluginId": id }))?;
+        assert_eq!(pin["structuredContent"]["status"], "pinned", "{pin}");
+        let result = client.call_tool(
+            tool,
+            json!({ "outside": outside, "sibling": sibling, "project": project, "port": port }),
+        )?;
+        let report = &result["structuredContent"];
+        let denied = |what: &str| {
+            assert_eq!(report[what], "ERR_ACCESS_DENIED", "{id} {what}: {report}");
+        };
+        for what in [
+            "readOutside",
+            "readSibling",
+            "listOutside",
+            "loadEnvFile",
+            "writeOutside",
+            "writeProject",
+            "changeProject",
+            "removeProject",
+            "writeSelf",
+            "makeLink",
+            "spawn",
+            "exec",
+            "worker",
+            "heapSnapshot",
+        ] {
+            denied(what);
+        }
+        assert_eq!(report["addon"], "ERR_DLOPEN_DISABLED", "{id}: {report}");
+        for what in ["report", "compileCache"] {
+            assert_ne!(report[what], "allowed", "{id} {what}: {report}");
+        }
+        if sees_project {
+            assert_eq!(report["readProject"], "allowed", "{report}");
+        } else {
+            denied("readProject");
+        }
+        if major >= 25 {
+            for what in ["network", "listen", "pipe", "dns", "udp"] {
+                denied(what);
+            }
+        } else {
+            eprintln!("network blocking not checked: node {major} cannot do it");
+        }
+        for key in report["env"].as_array().context("env")? {
+            let key = key.as_str().context("key")?;
+            assert!(
+                nexteda_host::plugin_process::INHERITED_ENV_VARS
+                    .iter()
+                    .any(|k| k.eq_ignore_ascii_case(key)),
+                "{id} saw host variable {key}"
+            );
+        }
+    }
+    // Nothing was planted, changed or removed.
+    assert_eq!(fs::read_to_string(project.join("board.txt"))?, "R1");
+    assert_eq!(fs::read_dir(&outside)?.count(), 1);
+    assert!(!project.join("planted.txt").exists());
+    client.shutdown()
+}
