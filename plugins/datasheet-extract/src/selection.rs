@@ -690,7 +690,7 @@ fn check_inputs(record: &Record, pages: &mut dyn Pages, gate: &mut Gate) -> BTre
             Ok(None) => {
                 gate.note(
                     Status::Unverified,
-                    format!("{name}：手册缓存里没有 {sha:.12}"),
+                    format!("{name}：手册缓存里没有 {sha:.12}（用 datasheet_fetch 或 datasheet_import 放进去）"),
                 );
                 continue;
             }
@@ -1008,7 +1008,7 @@ fn check_fit(record: &Record, pages: &mut dyn Pages, library: Option<&Value>) ->
                 }
             }
             Ok(None) => {
-                gate.note(Status::Unverified, "手册缓存里没有这份手册，引脚没核");
+                gate.note(Status::Unverified, "手册缓存里没有这份手册（用 datasheet_fetch 或 datasheet_import 放进去），引脚没核");
                 return gate;
             }
             Err(e) => gate.note(Status::Fail, format!("{e:#}")),
