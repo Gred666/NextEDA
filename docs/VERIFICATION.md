@@ -17,6 +17,9 @@ cargo run --locked --quiet -p nexteda-host -- plugins plugins
 # 转正、收回交接权、钉住工具的人工确认（#243）新旧两条协议路径都在 mcp_stdio 里跑：
 cargo test --locked -p nexteda-host --test mcp_stdio promote
 cargo test --locked -p nexteda-host --test mcp_stdio need_the_human
+# 本机经验库（#371）：存储层单测，和经真实宿主的确认、并发、强杀、备份恢复、损坏测试（测试自己用临时的 NEXTEDA_DATA_DIR，不碰本机的库）：
+cargo test --locked -p nexteda-host --lib experience
+cargo test --locked -p nexteda-host --test experience_stdio -- --nocapture
 # 插件运行目录与 nexteda://run/... 资源（#233 第 2 步）：
 cargo test --locked -p nexteda-host --lib runs
 cargo test --locked -p nexteda-host --test mcp_stdio run_files
@@ -116,6 +119,7 @@ pnpm -C apps/desktop build
 pnpm -C apps/desktop exec playwright test
 ```
 
+- e2e 的窗口放在屏幕外，不闪、不抢焦点，动画和截图照常。要看着跑就设 `NEXTEDA_OFFSCREEN_WINDOW=0`。不经 `playwright.config.ts` 自己起 Electron 的脚本，要自己设 `NEXTEDA_OFFSCREEN_WINDOW=1`。
 - `e2e/host.spec.ts` 用真的 `nexteda-host`：先 `cargo build -p nexteda-host`（没编则整个文件跳过）；假网关按「工具 <名字> <JSON>」脚本化工具调用。转正决策卡的 Diff 一例还要本机有 `node`（宿主用 `NEXTEDA_NODE` 起假嘉立创插件 `e2e/fixtures/fake-eda`）；图是夹具写的，真机嘉立创的渲染图未验证。
 - 图纸画布的帧时间只在设了 `NEXTEDA_PERF=1` 时量（单独跑）：`NEXTEDA_PERF=1 pnpm -C apps/desktop exec playwright test e2e/host.spec.ts -g 帧时间`。
 - `e2e/agent-worker.spec.ts` 起一个本机假的 Anthropic 网关（`e2e/gateway.ts`，真 SSE），用环境变量把 Worker 指过去；用例直接经预加载桥和 MessagePort 驱动 Worker。杀 Worker 用 `process.kill`。

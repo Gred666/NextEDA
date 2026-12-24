@@ -2,6 +2,227 @@
   "server": "nexteda-host",
   "tools": [
     {
+      "name": "experience_query",
+      "description": "Search the user's local library of parts verified on real boards and preferences they stated, shared across projects. Check it before choosing parts. A level only holds within its `conditions`; still compare critical parts with one outside the library. Preferences never override safety or electrical requirements. Without `query` it lists everything.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "allProjects": {
+            "description": "Also show other projects' own preferences",
+            "type": "boolean"
+          },
+          "includeRevoked": {
+            "type": "boolean"
+          },
+          "limit": {
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "query": {
+            "description": "Part number, C-code or keywords",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "name": "experience_write",
+      "description": "Change the experience library. The host shows the user every entry and writes only what they approve. `record`: facts with evidence (the level follows from the evidence given) and preferences the user actually said, quoted verbatim; draft a whole tested board in one call. Never record prices, stock or your own conclusions. `revoke`: retire part records (kept, hidden) or delete preferences. `export`: back up the library.",
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "record",
+              "revoke",
+              "export"
+            ],
+            "type": "string"
+          },
+          "parts": {
+            "items": {
+              "properties": {
+                "board": {
+                  "properties": {
+                    "samples": {
+                      "description": "Which samples work",
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "samples"
+                  ],
+                  "type": "object"
+                },
+                "conditions": {
+                  "description": "What it was verified for",
+                  "type": "string"
+                },
+                "datasheet": {
+                  "properties": {
+                    "document": {
+                      "description": "Title and revision",
+                      "type": "string"
+                    },
+                    "footprintChecked": {
+                      "type": "boolean"
+                    },
+                    "pages": {
+                      "type": "string"
+                    },
+                    "pinoutChecked": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "document",
+                    "pages",
+                    "pinoutChecked",
+                    "footprintChecked"
+                  ],
+                  "type": "object"
+                },
+                "lcsc": {
+                  "type": "string"
+                },
+                "manufacturer": {
+                  "type": "string"
+                },
+                "measurement": {
+                  "properties": {
+                    "load": {
+                      "type": "string"
+                    },
+                    "record": {
+                      "type": "string"
+                    },
+                    "temperature": {
+                      "type": "string"
+                    },
+                    "voltage": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "record",
+                    "voltage",
+                    "load",
+                    "temperature"
+                  ],
+                  "type": "object"
+                },
+                "mpn": {
+                  "description": "Full orderable part number",
+                  "type": "string"
+                },
+                "package": {
+                  "type": "string"
+                },
+                "problem": {
+                  "properties": {
+                    "cause": {
+                      "type": "string"
+                    },
+                    "symptom": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "symptom",
+                    "cause"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "manufacturer",
+                "mpn",
+                "package",
+                "conditions"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "preferenceIds": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "preferences": {
+            "items": {
+              "properties": {
+                "date": {
+                  "description": "YYYY-MM-DD they said it",
+                  "type": "string"
+                },
+                "quote": {
+                  "description": "The user's own words",
+                  "type": "string"
+                },
+                "replaces": {
+                  "description": "Preference id it replaces",
+                  "type": "integer"
+                },
+                "scope": {
+                  "enum": [
+                    "all",
+                    "project"
+                  ],
+                  "type": "string"
+                },
+                "statement": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "statement",
+                "quote",
+                "date",
+                "scope"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "description": "Why the records no longer hold",
+            "type": "string"
+          },
+          "recordIds": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "_meta": {
+        "io.nexteda/humanConfirmation": "elicitation"
+      }
+    },
+    {
       "name": "pack_read",
       "description": "Read a declared file from a verified Layer 1 pack plugin with live SHA-256 verification.",
       "annotations": {

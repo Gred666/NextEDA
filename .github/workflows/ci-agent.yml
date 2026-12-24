@@ -5,6 +5,8 @@ on:
     paths:
       - packages/agent-runtime/**
       - testcases/t1-model-adapter/**
+      # tests/policy-host-tools.test.ts reads the host's tool surface
+      - tool-surface/**
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
       - .github/workflows/ci-agent.yml
@@ -13,6 +15,8 @@ on:
     paths:
       - packages/agent-runtime/**
       - testcases/t1-model-adapter/**
+      # tests/policy-host-tools.test.ts reads the host's tool surface
+      - tool-surface/**
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
       - .github/workflows/ci-agent.yml
