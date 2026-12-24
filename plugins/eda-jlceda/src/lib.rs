@@ -8,6 +8,7 @@ pub mod diff;
 mod doc_server;
 mod draw;
 mod drift;
+mod evidence;
 mod export;
 mod fingerprint;
 mod geometry;

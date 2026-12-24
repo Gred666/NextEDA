@@ -713,6 +713,7 @@ impl JlcedaMcpServer {
                     "build": cli.build(),
                     "compatibility": compatibility_summary(cli.compatibility()),
                     "board": project.board(),
+                    "evidence": crate::evidence::of_design_check(&checks),
                     "checks": checks,
                 }))
             }
@@ -838,6 +839,7 @@ impl JlcedaMcpServer {
                     "connections": summary["connections"],
                     "nets": summary["nets"],
                     "ratlines": ratlines,
+                    "evidence": Vec::from_iter(crate::evidence::of_open_connections(&summary, name)),
                 }))
             }
             "jlceda_apply_pcb" => {
@@ -880,6 +882,8 @@ impl JlcedaMcpServer {
                 payload["drcViolations"] =
                     json!({"before":before.violations(), "after":after.violations()});
                 payload["unrouted"] = after.unrouted();
+                payload["evidence"] =
+                    json!(crate::evidence::of_layout(after.violations(), &payload["unrouted"]));
                 payload["warnings"] = json!(after.warnings()?);
                 visuals.render_after(&mut cli, &done.project, &mut payload);
                 Ok(payload)

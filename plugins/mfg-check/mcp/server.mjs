@@ -310,14 +310,18 @@ function handleCrossCheck(args, meta) {
   // Pins over their limit first: a long table is cut, and those are the ones to act on.
   const decoupling = [...result.decoupling].sort((a, b) => Number(b.over) - Number(a.over));
   const files = writeReportsToRunDir(runDir, result);
-  const top = result.findings.filter(f => f.severity === 'P0' || f.severity === 'P1').slice(0, TOP_FINDINGS);
+  const severe = result.findings.filter(f => f.severity === 'P0' || f.severity === 'P1');
+  const top = severe.slice(0, TOP_FINDINGS);
 
   return {
     status: result.status,
     counts: result.counts,
     findingCount: result.findings.length,
     topFindings: top,
-    evidence: suggestedEvidence(top, exportsRead({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist })),
+    evidence: suggestedEvidence(top, exportsRead({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist }), {
+      unlisted: severe.length - top.length,
+      skipped: result.skippedChecks,
+    }),
     skippedChecks: result.skippedChecks,
     packSummary: result.packSummary,
     copper: result.copper,
