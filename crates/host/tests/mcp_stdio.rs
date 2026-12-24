@@ -3319,6 +3319,20 @@ fn mcp_stdio_an_open_project_follows_disable_update_and_uninstall() -> Result<()
     manager.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
     let done = manager.call_tool("plugin_install", json!({ "source": source }))?;
     assert_eq!(done["structuredContent"]["status"], "installed", "{done}");
+    // Nothing is pinned yet, so no tool name changed; the client is told all the same.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !client
+        .notifications
+        .iter()
+        .any(|n| n["method"] == "notifications/tools/list_changed")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "no list_changed after installing"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        client.request("ping", json!({}))?;
+    }
     wait_for_plugins_to_settle(&mut client)?;
     let pin = client.call_tool("plugins_verify_tool_pins", json!({ "pluginId": "d.probe" }))?;
     assert_eq!(pin["structuredContent"]["status"], "pinned", "{pin}");
@@ -3367,6 +3381,10 @@ fn mcp_stdio_an_open_project_follows_disable_update_and_uninstall() -> Result<()
         json!({ "id": "d.probe", "enabled": true }),
     )?;
     wait_for_tools(&mut client, "d_probe__probe", true)?;
+    let before = client.call_tool("d_probe__probe", json!({}))?["structuredContent"]["cwd"]
+        .as_str()
+        .context("cwd")?
+        .to_owned();
     let mut newer = manifest.clone();
     newer["version"] = json!("1.1.0");
     fs::write(source.join("nexteda-plugin.json"), newer.to_string())?;
@@ -3379,6 +3397,10 @@ fn mcp_stdio_an_open_project_follows_disable_update_and_uninstall() -> Result<()
     let list = client.call_tool("plugins_list", json!({}))?;
     assert_eq!(list["structuredContent"]["plugins"][0]["version"], "1.1.0");
     wait_for_tools(&mut client, "d_probe__probe", true)?;
+    // The new copy runs, not the process of the old one.
+    let after = client.call_tool("d_probe__probe", json!({}))?;
+    let cwd = after["structuredContent"]["cwd"].as_str().context("cwd")?;
+    assert!(cwd != before, "{cwd}");
     let gone = manager.call_tool("plugin_uninstall", json!({ "id": "d.probe" }))?;
     assert_eq!(gone["structuredContent"]["status"], "done", "{gone}");
     wait_for_tools(&mut client, "d_probe__probe", false)?;
