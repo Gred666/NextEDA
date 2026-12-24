@@ -79,12 +79,16 @@ pub enum Lookup {
     Pending,
 }
 
+/// Where the pause after a failure reads the time.
+type Clock = Box<dyn Fn() -> Instant + Send + Sync>;
+
 pub struct FingerprintCache {
     inner: Arc<dyn ObjectFingerprinter>,
     state: Mutex<State>,
     changed: Condvar,
     backoff_base: Duration,
     backoff_max: Duration,
+    now: Clock,
 }
 
 impl FingerprintCache {
@@ -97,12 +101,22 @@ impl FingerprintCache {
         base: Duration,
         max: Duration,
     ) -> Arc<Self> {
+        Self::with_clock(inner, base, max, Box::new(Instant::now))
+    }
+
+    fn with_clock(
+        inner: Arc<dyn ObjectFingerprinter>,
+        base: Duration,
+        max: Duration,
+        now: Clock,
+    ) -> Arc<Self> {
         Arc::new(Self {
             inner,
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
             backoff_base: base,
             backoff_max: max,
+            now,
         })
     }
 
@@ -167,7 +181,7 @@ impl FingerprintCache {
         entry.wanted.extend(objects.iter().cloned());
         entry.wanted.extend(also.iter().cloned());
         if let Some(f) = &entry.failure
-            && f.at.elapsed() < self.backoff(f.attempts)
+            && (self.now)().saturating_duration_since(f.at) < self.backoff(f.attempts)
         {
             return Lookup::Failed(f.error.clone());
         }
@@ -290,7 +304,7 @@ impl FingerprintCache {
                         let attempts = entry.failure.as_ref().map_or(0, |f| f.attempts) + 1;
                         entry.failure = Some(Failure {
                             error,
-                            at: Instant::now(),
+                            at: (self.now)(),
                             attempts,
                         });
                     }
@@ -369,6 +383,20 @@ impl ObjectFingerprinter for CacheView<'_> {
             Lookup::Pending => Err(anyhow::anyhow!(PENDING)),
         }
     }
+}
+
+/// A cache whose pauses pass only when the test says so, so that a slow machine cannot end one.
+#[cfg(test)]
+pub(crate) fn with_test_clock(
+    inner: Arc<dyn ObjectFingerprinter>,
+    base: Duration,
+    max: Duration,
+) -> (Arc<FingerprintCache>, impl Fn(Duration)) {
+    let time = Arc::new(Mutex::new(Instant::now()));
+    let read = Arc::clone(&time);
+    let cache =
+        FingerprintCache::with_clock(inner, base, max, Box::new(move || *read.lock().unwrap()));
+    (cache, move |by| *time.lock().unwrap() += by)
 }
 
 #[cfg(test)]
@@ -524,10 +552,10 @@ mod tests {
         let (dir, hash) = setup(r#"{"R5":"10k"}"#);
         let fake = Arc::new(Fake::default());
         fake.fail_first.store(1, Ordering::SeqCst);
-        let cache = FingerprintCache::with_backoff(
+        let (cache, pass) = with_test_clock(
             fake.clone(),
-            Duration::from_millis(200),
-            Duration::from_secs(1),
+            Duration::from_secs(30),
+            Duration::from_secs(60),
         );
         let r5 = keys(&["part:R5"]);
         let ask = || cache.lookup(dir.path(), "main.board", &hash, &r5, &[], true);
@@ -538,7 +566,9 @@ mod tests {
             assert!(matches!(ask(), Lookup::Failed(e) if e.contains("editor crashed")));
         }
         assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
-        std::thread::sleep(Duration::from_millis(250));
+        pass(Duration::from_secs(29));
+        assert!(matches!(ask(), Lookup::Failed(_)), "still paused");
+        pass(Duration::from_secs(1));
         assert!(
             matches!(ask(), Lookup::Pending),
             "tried again after the backoff"
@@ -553,13 +583,13 @@ mod tests {
     fn an_answer_resets_the_pause() {
         let (dir, hash) = setup(r#"{"R5":"10k","R6":"5k1"}"#);
         let fake = Arc::new(Fake::default());
-        let base = Duration::from_millis(300);
-        let cache = FingerprintCache::with_backoff(fake.clone(), base, Duration::from_secs(5));
+        let base = Duration::from_secs(30);
+        let (cache, pass) = with_test_clock(fake.clone(), base, Duration::from_secs(300));
         let ask = |o: &[&str]| cache.lookup(dir.path(), "main.board", &hash, &keys(o), &[], true);
         fake.fail_first.store(1, Ordering::SeqCst);
         let _ = ask(&["part:R5"]);
         assert!(cache.wait_idle(Duration::from_secs(5)));
-        std::thread::sleep(base + Duration::from_millis(50));
+        pass(base);
         let _ = ask(&["part:R5"]);
         assert!(cache.wait_idle(Duration::from_secs(5)));
         assert!(matches!(ask(&["part:R5"]), Lookup::Ready(_)));
@@ -567,7 +597,7 @@ mod tests {
         fake.fail_first.store(1, Ordering::SeqCst);
         let _ = ask(&["part:R6"]);
         assert!(cache.wait_idle(Duration::from_secs(5)));
-        std::thread::sleep(base + Duration::from_millis(50));
+        pass(base);
         assert!(
             matches!(ask(&["part:R6"]), Lookup::Pending),
             "not paused twice as long"
