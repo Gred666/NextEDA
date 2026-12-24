@@ -10,8 +10,11 @@
 
 pub mod bundle;
 pub mod confirm;
+pub mod credentials;
+pub mod data_dir;
 pub mod evidence_deps;
 pub mod experience;
+pub mod experience_tools;
 pub mod fingerprint_cache;
 pub mod mcp;
 pub(crate) mod object_fingerprints;
@@ -487,6 +490,7 @@ mod tests {
         );
         // Reject tool shadowing of reserved host prefix or double underscore smuggling.
         assert!(namespace_plugin_tool("workspace.evil", "status").is_err());
+        assert!(namespace_plugin_tool("experience.evil", "write").is_err());
         assert!(namespace_plugin_tool("nexteda.eda-jlceda", "a__b").is_err());
 
         let tools_v1 = vec![McpToolDescriptor {

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { CRITERIA, UsageError, compareArms, loadCriteria, main, parseArgs, readRecords, summarize, textSha256 } from '../arms.mjs';
+import { ARM_NOTES, CRITERIA, UsageError, compareArms, loadCriteria, main, parseArgs, readRecords, summarize, textSha256 } from '../arms.mjs';
 import { liveBlocker } from './agent-run.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url)).replace(/[\\/]$/, '');
@@ -116,6 +116,9 @@ test('one command runs the arms on a scripted transport and leaves a record per 
     }
     const text = fs.readFileSync(path.join(tmp, 'summary.md'), 'utf8');
     assert.match(text, /脚本化假传输，不是模型实测/);
+    for (const line of ARM_NOTES) assert.ok(text.includes(line), line);
+    assert.match(text, /A 组代表「同一运行时去掉 NextEDA 部件」，不代表 Claude Code 之类成品客户端的水平/);
+    assert.match(text, /不能写草稿文件/);
     assert.match(text, /c5-live-fix-clean \| ✓ 1\/1 \| ✓ 1\/1 \| ✓ 1\/1 \| 次数不够/);
     assert.equal(summarize(tmp, criteria), text);
     assert.ok(!fs.readdirSync(tmp).some(n => n.startsWith('.work-')), 'scratch directories are removed');

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { ExportStatus } from "../../shared/agent-protocol";
+import { explainProblem } from "../../shared/problem";
 import type { ProjectView } from "../../shared/project";
 import { Mark } from "../Mark";
+import { Explained, Technical } from "../Technical";
 import styles from "./Project.module.css";
 import type { useProject } from "./useProject";
 import type { ProjectActions } from "./useProjectActions";
@@ -44,16 +46,16 @@ export function ProjectNotices({ error, actions }: { error: string | null; actio
   return (
     <section className={styles.notices} aria-label="项目操作结果">
       {error && (
-        <p role="alert" className={styles.exportLine}>
+        <div role="alert" className={styles.exportLine}>
           <Mark kind="fail" />
-          {error}
-        </p>
+          <Explained raw={error} />
+        </div>
       )}
       {exportError ? (
-        <p className={styles.exportLine} role="alert">
+        <div className={styles.exportLine} role="alert">
           <Mark kind="fail" />
-          {exportError}
-        </p>
+          <Explained raw={exportError} />
+        </div>
       ) : (
         status && (
           <div className={styles.exportRow}>
@@ -81,7 +83,12 @@ function ExportLine({ status }: { status: ExportStatus }) {
       {status.state === "running" && `正在导出交付包到 ${status.path}…`}
       {status.state === "done" &&
         `交付包已导出：${status.path}（${status.fileCount} 个文件，${mb(status.totalBytes)}）`}
-      {status.state === "failed" && `导出交付包没有成功：${status.message}（${status.path}）`}
+      {status.state === "failed" && (
+        <span>
+          导出交付包没有成功：{explainProblem(status.message).text}
+          <Technical detail={`${explainProblem(status.message).detail ?? status.message}\n${status.path}`} />
+        </span>
+      )}
     </p>
   );
 }
@@ -154,9 +161,9 @@ function OpenInEdaDialog({ onClose }: { onClose: () => void }) {
           </fieldset>
         )}
         {error && (
-          <p role="alert" className={styles.error}>
-            {error}
-          </p>
+          <div role="alert" className={styles.error}>
+            <Explained raw={error} />
+          </div>
         )}
         <div className={styles.actions}>
           <button type="button" className={styles.text} onClick={() => dialog.current?.close()}>

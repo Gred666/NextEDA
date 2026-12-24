@@ -54,32 +54,12 @@ const EVIDENCE_COLUMNS: [(&str, &str); 12] = [
     ("revoked_reason", "revokedReason"),
 ];
 
+pub use crate::data_dir::default_data_dir;
+
 /// The library of one user, as seen from one project.
 pub struct ExperienceStore {
     dir: PathBuf,
     project: String,
-}
-
-/// Per-user data directory. No temporary fallback: losing the library silently is worse than failing.
-pub fn default_data_dir() -> Result<PathBuf> {
-    let var = |name: &str| {
-        std::env::var_os(name)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    if let Some(dir) = var("NEXTEDA_DATA_DIR") {
-        return Ok(dir);
-    }
-    let dir = if cfg!(windows) {
-        var("LOCALAPPDATA").map(|d| d.join("NextEDA"))
-    } else if cfg!(target_os = "macos") {
-        var("HOME").map(|d| d.join("Library/Application Support/NextEDA"))
-    } else {
-        var("XDG_DATA_HOME")
-            .or_else(|| var("HOME").map(|d| d.join(".local/share")))
-            .map(|d| d.join("nexteda"))
-    };
-    dir.context("no user data directory for the experience library; set NEXTEDA_DATA_DIR")
 }
 
 impl ExperienceStore {
@@ -106,6 +86,10 @@ impl ExperienceStore {
             dir,
             project: crate::workspace::display_path(&project_root),
         })
+    }
+
+    pub fn exports_dir(&self) -> PathBuf {
+        self.dir.join("exports")
     }
 
     pub fn db_path(&self) -> PathBuf {
@@ -145,7 +129,7 @@ impl ExperienceStore {
             format!(
                 "experience library {} cannot be used and was left untouched (backups made by export are in {})",
                 path.display(),
-                self.dir.join("exports").display()
+                self.exports_dir().display()
             )
         })?;
         if !existed {
@@ -158,7 +142,7 @@ impl ExperienceStore {
         format!(
             "the experience library {} {what}; it is not recreated over lost data. Restore a copy from {}, or delete {} to start a new one",
             self.db_path().display(),
-            self.dir.join("exports").display(),
+            self.exports_dir().display(),
             self.marker_path().display()
         )
     }
@@ -479,7 +463,7 @@ impl ExperienceStore {
             "the library is empty; nothing to export"
         );
         let conn = self.open()?;
-        let exports = self.dir.join("exports");
+        let exports = self.exports_dir();
         fs::create_dir_all(&exports)?;
         let stem = format!("experience-{}-{}", now_ms(), std::process::id());
         let db = exports.join(format!("{stem}.db"));

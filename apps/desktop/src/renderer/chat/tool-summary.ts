@@ -61,6 +61,8 @@ const PLUGIN_ACTIONS: Record<string, string> = {
   jlceda_object_fingerprints: "核对器件和走线有没有改过",
   schreview_run: "按清单评审原理图",
   schreview_merge: "汇总评审结果",
+  bringup_checklist: "列出首次上电要量什么",
+  bringup_check_readings: "比对实测读数",
   mfg_inspect_pack: "查看生产文件",
   mfg_cross_check: "核对生产文件和板子",
   mfg_pad_copper: "量焊盘连着的铜",
@@ -170,12 +172,4 @@ function summarizeResult(name: string, raw: string): string {
   if (name === "exec_project_command")
     return raw.trim() === "" ? "完成，没有输出" : `完成：${firstLine(raw)}`;
   return "完成";
-}
-
-/** 授权没成功的原因是宿主或系统的原话；认得出的先说人话，原话留着好查 */
-export function authorizeReason(raw: string): string {
-  // Windows 的「不能跨磁盘移动」：从改过应用数据目录访问方式的程序里启动时会这样（docs/PITFALLS/desktop.md）
-  if (/os error 17\)|EXDEV|cross-device/i.test(raw))
-    return `这台电脑的应用数据目录写不进授权记录。如果是从别的程序里启动的 NextEDA，改从开始菜单或终端启动再试。原话：${raw}`;
-  return `系统的原话：${raw}`;
 }
