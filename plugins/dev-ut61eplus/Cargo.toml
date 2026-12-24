@@ -1,0 +1,22 @@
+[package]
+name = "nexteda-dev-ut61eplus"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+
+[[bin]]
+name = "nexteda-dev-ut61eplus"
+path = "src/main.rs"
+
+[features]
+# A stand-in for the cable over TCP, for tests only. Release builds do not have it.
+sim = []
+
+[dependencies]
+anyhow.workspace = true
+hidapi = { version = "2.6", default-features = false, features = ["windows-native", "linux-native-basic-udev"] }
+nexteda-plugin-sdk = { path = "../../crates/plugin-sdk" }
+rmcp.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
