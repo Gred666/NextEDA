@@ -116,8 +116,10 @@
   );
 
   /* 尺寸：桌面专业工具，点击区按 WCAG 2.2 的 24 px 下限，不用 M3 的 48 dp */
-  --titlebar-height: 40px;
+  --titlebar-height: 44px;
   --control-height: 32px;
+  /* 干活时左边对话那一列 */
+  --talk-width: 400px;
 
   font-family: var(--font-sans);
   font-size: var(--text-md);

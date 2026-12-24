@@ -19,8 +19,17 @@
   background: color-mix(in srgb, currentColor var(--state-hover), transparent);
 }
 
+/* 对话名是第一句话，长了截掉：左边这一列放不下两个长名字 */
+.talk {
+  max-width: 130px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--color-on-surface-variant);
+}
+
 .name {
-  max-width: 280px;
+  max-width: 150px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -45,7 +54,7 @@
 /* 菜单挂在顶栏下面、项目按钮那一侧。它在顶层，盖住正文；只用浅阴影分层，不描边 */
 .menu {
   position: fixed;
-  inset: calc(var(--titlebar-height) + 4px) auto auto 112px;
+  inset: calc(var(--titlebar-height) + 4px) auto auto 48px;
   box-sizing: border-box;
   width: 360px;
   max-height: calc(100dvh - var(--titlebar-height) - 16px);

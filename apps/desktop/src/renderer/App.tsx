@@ -13,8 +13,6 @@ import { type Prompt, pickPrompt } from "./home/prompts";
 import { Recent } from "./home/Recent";
 import { chatStatus } from "./home/recent-text";
 import { useRecentProjects } from "./home/useRecentProjects";
-import { settings as settingsGlyph } from "./icon/glyphs";
-import { Icon } from "./icon/Icon";
 import { Mark } from "./Mark";
 import { ProjectDialogs, ProjectNotices } from "./project/ProjectDialogs";
 import { ProjectButton, ProjectMenu } from "./project/ProjectMenu";
@@ -22,7 +20,10 @@ import { useProject } from "./project/useProject";
 import { useProjectActions } from "./project/useProjectActions";
 import { SettingsDialog } from "./settings/SettingsDialog";
 import { TitleBar } from "./shell/TitleBar";
+import { worstMark } from "./stage/rows";
 import { Stage } from "./stage/Stage";
+import { StageTabs } from "./stage/StageTabs";
+import { useStageTab } from "./stage/useStageTab";
 
 export function App() {
   const chat = useAgentChat();
@@ -122,8 +123,14 @@ export function App() {
     chat.state.facts !== null ||
     (chat.state.board?.snapshot?.evidence.length ?? 0) > 0;
 
-  // 还没聊过、也没有图：首页
-  const home = chat.state.items.length === 0 && !hasStage;
+  // 还没聊过、也没有图就是首页；干活时点标志也能回来，对话和图都留着
+  const [atHome, setAtHome] = useState(false);
+  const started = chat.state.items.length > 0 || hasStage;
+  const home = atHome || !started;
+  const [tab, setTab] = useStageTab(chat.state.figure);
+  const talk = chat.state.items.find((i) => i.kind === "user");
+  // 图上那几页的动作：把话放进输入框
+  const [draft, setDraft] = useState<{ text: string } | null>(null);
   const recents = useRecentProjects(projectState.project, chatStatus(chat.state), home);
   // 状态没读齐前只画底色，读齐了一次画好：不然输入框先在中间、几毫秒后又挪走
   const loaded =
@@ -142,14 +149,19 @@ export function App() {
       hasProject: project.dir !== null || (recents.recent?.length ?? 0) > 0,
       hour: new Date().getHours(),
     });
-  const openProject = () => projectState.run(() => window.nexteda.project.open());
-  const openRecent = (dir: string) =>
-    projectState.run(async () => {
+  const openProject = () => {
+    setAtHome(false);
+    return projectState.run(() => window.nexteda.project.open());
+  };
+  const openRecent = (dir: string) => {
+    setAtHome(false);
+    return projectState.run(async () => {
       const opened = await window.nexteda.project.openRecent(dir);
       if (opened.ok) return opened.view;
       recents.reload();
       throw new Error(opened.reason);
     });
+  };
   const forget = (dir: string) => {
     recents.forget(dir);
     // 移掉的可能就是打开着的那个
@@ -160,9 +172,20 @@ export function App() {
 
   return (
     <div className={styles.shell}>
-      <TitleBar>
+      <TitleBar
+        onHome={home ? undefined : () => setAtHome(true)}
+        center={
+          !home && hasStage ? (
+            <StageTabs
+              tab={tab}
+              worst={worstMark(chat.state.board?.snapshot?.evidence ?? [], chat.state.facts?.checks ?? [])}
+              onPick={setTab}
+            />
+          ) : undefined
+        }
+      >
         {project.dir !== null ? (
-          <ProjectButton dir={project.dir} trusted={project.trusted} />
+          <ProjectButton dir={project.dir} trusted={project.trusted} talk={home ? undefined : talk?.text} />
         ) : (
           // 首页上「最近的项目」旁边已经有同名按钮
           !home && (
@@ -172,15 +195,16 @@ export function App() {
           )
         )}
         <HostStatus host={host} hasProject={project.dir !== null} />
-        <button
-          type="button"
-          className={styles.settings}
-          aria-label="设置"
-          title="设置"
-          onClick={() => openSettings()}
-        >
-          <Icon glyph={settingsGlyph} decorative />
-        </button>
+        {home && started && (
+          <button type="button" className={styles.open} onClick={() => setAtHome(false)}>
+            回到对话
+          </button>
+        )}
+        {home && (
+          <button type="button" className={styles.settings} onClick={() => openSettings()}>
+            设置
+          </button>
+        )}
       </TitleBar>
 
       {project.dir !== null && (
@@ -195,15 +219,19 @@ export function App() {
         />
       )}
 
-      <main className={`${styles.workspace} ${hasStage ? styles.split : styles.solo}`}>
+      <main className={`${styles.workspace} ${hasStage && !home ? styles.split : styles.solo}`}>
         <ChatPane
           // 刚换的模型还没送到助手时，话等它送到再发
           chat={{
             ...chat,
-            send: (text) =>
-              unsaved.current === 0 ? chat.send(text) : void saving.current.then(() => chat.send(text)),
+            send: (text) => {
+              setAtHome(false);
+              if (unsaved.current === 0) chat.send(text);
+              else void saving.current.then(() => chat.send(text));
+            },
           }}
           solo={!hasStage}
+          draft={draft}
           keyMissing={keyMissing}
           onOpenSettings={openModelSettings}
           controls={
@@ -238,18 +266,22 @@ export function App() {
           }
         />
         {hasStage && (
-          <ErrorBoundary>
-            <Stage
-              figure={chat.state.figure}
-              board={chat.state.board}
-              facts={chat.state.facts}
-              experience={chat.state.experience}
-              onLookup={chat.lookupPart}
-              offline={chat.state.worker.phase !== "ready"}
-              hasProject={project.dir !== null}
-              actions={actions}
-            />
-          </ErrorBoundary>
+          <div className={`${styles.stageSlot} ${home ? styles.offstage : ""}`}>
+            <ErrorBoundary>
+              <Stage
+                tab={tab}
+                onPick={setTab}
+                onAsk={(text) => setDraft({ text })}
+                figure={chat.state.figure}
+                board={chat.state.board}
+                facts={chat.state.facts}
+                experience={chat.state.experience}
+                onLookup={chat.lookupPart}
+                offline={chat.state.worker.phase !== "ready"}
+                hasProject={project.dir !== null}
+              />
+            </ErrorBoundary>
+          </div>
         )}
       </main>
 

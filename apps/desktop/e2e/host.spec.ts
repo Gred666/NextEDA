@@ -343,12 +343,12 @@ test("项目菜单和检查页：宿主连上后显示真实状态、证据和�
   await shot(page, "checks-evidence");
 
   // 四页用方向键能换；没有数据的页照实说
-  await stage(page).getByRole("tab", { name: "检查" }).press("ArrowRight");
-  await expect(stage(page).getByRole("tab", { name: "原理图" })).toBeFocused();
+  await page.getByRole("tab", { name: "检查" }).press("ArrowRight");
+  await expect(page.getByRole("tab", { name: "原理图" })).toBeFocused();
   await expect(stage(page).getByRole("tabpanel")).toContainText("还没有原理图");
-  await stage(page).getByRole("tab", { name: "PCB" }).click();
+  await page.getByRole("tab", { name: "PCB" }).click();
   await expect(stage(page).getByRole("tabpanel")).toContainText("还没有 PCB 图");
-  await stage(page).getByRole("tab", { name: "物料" }).click();
+  await page.getByRole("tab", { name: "物料" }).click();
   await expect(stage(page).getByRole("tabpanel")).toContainText("还没有物料表");
 
   // 页面重载：新接上的端口先收到最近一份（核对间隔是 10 分钟，等不到下一次推送）
@@ -371,8 +371,10 @@ test("检查页：用户手改了证据绑定的文件，核对后标黄失效",
   // 用户在别的软件里手改了文件：宿主不会推送，靠核对发现
   writeFileSync(join(project, "hardware", "board1", "board.txt"), "rev2 改过了\n");
   await expect(checks(page)).toContainText("已失效：改了 hardware/board1/board.txt");
-  await expect(stage(page)).toContainText("1 条检查记录 · 1 条已失效");
   await shot(page, "checks-stale");
+  // 图纸右下角的图签也不把旧结果读成通过
+  await page.getByRole("tab", { name: "原理图" }).click();
+  await expect(stage(page)).toContainText("要重跑");
 
   // 关掉项目重开应用：首页上打了一半的话，点开这个有检查记录的项目、离开首页以后还在
   await projectAction(page, "关闭这个项目（文件保留）");
@@ -845,13 +847,13 @@ test("图纸画布：对准器件区、位号和器件互相指、滚轮拖动�
   await expect(sheet.getByRole("group", { name: /原理图（改前）/ })).toBeVisible();
   // 翻到检查页再回来，图还是原来那张（没有重新放）
   await shown(sheet, "svg").evaluate((el) => el.setAttribute("data-kept", ""));
-  await stage(page).getByRole("tab", { name: "PCB" }).click();
+  await page.getByRole("tab", { name: "PCB" }).click();
   await expect(sheet).toHaveCount(0); // 被盖住的页读屏读不到
   // 检查页图还看得见，清单在旁边
-  await stage(page).getByRole("tab", { name: "检查" }).click();
+  await page.getByRole("tab", { name: "检查" }).click();
   await expect(sheet).toHaveCount(1);
   await expect(shown(sheet, "svg[data-kept]")).toHaveCount(1);
-  await stage(page).getByRole("tab", { name: "原理图" }).click();
+  await page.getByRole("tab", { name: "原理图" }).click();
   await expect(shown(sheet, "svg[data-kept]")).toHaveCount(1);
   await app.close();
 });
@@ -860,10 +862,10 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
   const after = realSheet();
   const { app, page, sheet } = await figurePending({ before: after, after });
   await pane(page).getByRole("button", { name: "不同意" }).click();
-  await stage(page).getByRole("tab", { name: "检查" }).click();
+  await page.getByRole("tab", { name: "检查" }).click();
   await expect(checks(page).getByText("没跑", { exact: true })).toHaveCount(6);
   // 还没读过原理图：物料表照图列出位号，料号照实说没读到
-  await stage(page).getByRole("tab", { name: "物料" }).click();
+  await page.getByRole("tab", { name: "物料" }).click();
   const bom = stage(page).getByRole("tabpanel", { name: "物料" });
   await expect(bom).toContainText("料号还没读到");
   await expect(bom.getByRole("row", { name: /U3/ })).toContainText("还没读到");
@@ -893,7 +895,7 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
     page,
     `工具 workspace_record_evidence {"subject":"U3 的供电去耦够不够","verdict":"fail","source":"datasheet","reference":"ESP32-C3 手册 3.2","files":["hardware/board1/board.txt"]}`,
   );
-  await stage(page).getByRole("tab", { name: "检查" }).click();
+  await page.getByRole("tab", { name: "检查" }).click();
   await expect(checks(page)).toContainText("没通过 · 对照器件手册原页核的");
   await expect(checks(page).getByRole("listitem").filter({ hasText: "原理图电气规则" })).toContainText(
     "没有发现问题",
@@ -906,7 +908,7 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
   const finding = checks(page).getByRole("button", { name: /U3 的供电去耦/ });
   await finding.click();
   await expect(finding).toHaveAttribute("aria-pressed", "true");
-  await expect(stage(page).getByRole("tab", { name: "检查" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "检查" })).toHaveAttribute("aria-selected", "true");
   await expect(shown(sheet, "[data-veil]")).toHaveClass(/on/);
   await expect(shown(sheet, '[data-lit] g[c_partid="part"]')).toHaveCount(1);
   await settled(sheet);
@@ -925,16 +927,16 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
   await expect(shown(sheet, "[data-veil]")).not.toHaveClass(/on/);
 
   // 物料行用键盘选中：翻到原理图页，图上标出这两个电阻，焦点在原理图页签上
-  await stage(page).getByRole("tab", { name: "物料" }).click();
+  await page.getByRole("tab", { name: "物料" }).click();
   await bom.getByRole("button", { name: "R7、R8", exact: true }).focus();
   await page.keyboard.press("Enter");
-  await expect(stage(page).getByRole("tab", { name: "原理图" })).toHaveAttribute("aria-selected", "true");
-  await expect(stage(page).getByRole("tab", { name: "原理图" })).toBeFocused();
+  await expect(page.getByRole("tab", { name: "原理图" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "原理图" })).toBeFocused();
   await expect(shown(sheet, '[data-lit] g[c_partid="part"]')).toHaveCount(2);
 
   // 页面重载：新接上的端口先收到已经记下的
   await page.reload();
-  await stage(page).getByRole("tab", { name: "物料" }).click();
+  await page.getByRole("tab", { name: "物料" }).click();
   await expect(bom.getByRole("row", { name: /R7、R8/ })).toContainText("C23162");
   await app.close();
 });
@@ -1154,9 +1156,9 @@ for (const [name, copies, limit] of [
     });
     await measure("翻页再回来", async () => {
       for (let i = 0; i < 4; i++) {
-        await stage(page).getByRole("tab", { name: "检查" }).click();
+        await page.getByRole("tab", { name: "检查" }).click();
         await page.waitForTimeout(300);
-        await stage(page).getByRole("tab", { name: "原理图" }).click();
+        await page.getByRole("tab", { name: "原理图" }).click();
         await page.waitForTimeout(300);
       }
     });

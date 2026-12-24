@@ -3,7 +3,7 @@
 import type { BrowserWindow, TitleBarOverlayOptions } from "electron";
 
 /** 顶栏高度，和 tokens.css 的 --titlebar-height 一致 */
-export const TITLEBAR_HEIGHT = 40;
+export const TITLEBAR_HEIGHT = 44;
 
 interface Palette {
   /** --color-surface：图那一块的底 */

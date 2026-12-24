@@ -13,10 +13,20 @@ import type { ProjectActions } from "./useProjectActions";
 export const PROJECT_MENU_ID = "project-menu";
 
 /** 顶栏里的项目按钮：名字和信任状态；点开是项目菜单 */
-export function ProjectButton({ dir, trusted }: { dir: string; trusted: boolean }) {
+export function ProjectButton({
+  dir,
+  trusted,
+  talk,
+}: {
+  dir: string;
+  trusted: boolean;
+  /** 现在这个对话的名字；首页上不写 */
+  talk?: string | undefined;
+}) {
   return (
     <button type="button" className={styles.current} popoverTarget={PROJECT_MENU_ID} title={dir}>
       <span className={styles.name}>{baseName(dir)}</span>
+      {talk && <span className={styles.talk}>{talk}</span>}
       {/* 信任是常态，不用一直写；读屏仍念得到 */}
       {trusted ? (
         <span className={styles.srOnly}>已信任</span>

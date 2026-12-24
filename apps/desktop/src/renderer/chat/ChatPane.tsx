@@ -25,6 +25,7 @@ export function ChatPane({
   notices,
   solo,
   home,
+  draft,
 }: {
   chat: ReturnType<typeof useAgentChat>;
   /** 主程用的那家模型还没有密钥：助手起来了但回答不了 */
@@ -40,6 +41,8 @@ export function ChatPane({
   solo: boolean;
   /** 首页（还没聊过、也没有图）：问题和例子；`below` 是输入框下面的内容。不是首页时是 null */
   home: { prompt: Prompt; below: ReactNode } | null;
+  /** 别处要放进输入框的一句话（图上空页的动作）；每次新对象放一次 */
+  draft?: { text: string } | null;
 }) {
   const { state, send, cancel, restart, decide } = chat;
   const thread = useRef<HTMLDivElement>(null);
@@ -101,7 +104,13 @@ export function ChatPane({
             </div>
           )}
           {guide}
-          <Composer state={state} onSend={send} onCancel={cancel} example={home?.prompt.example}>
+          <Composer
+            state={state}
+            onSend={send}
+            onCancel={cancel}
+            example={home?.prompt.example}
+            draft={draft}
+          >
             <span className={styles.meta}>
               <WorkerStatus state={state} keyMissing={keyMissing} />
             </span>
@@ -331,6 +340,7 @@ function Composer({
   onSend,
   onCancel,
   example,
+  draft,
   children,
 }: {
   state: ChatState;
@@ -338,11 +348,18 @@ function Composer({
   onCancel: () => void;
   /** 首页的大输入框里示范怎么说；对话中的输入框没有 */
   example: string | undefined;
+  draft: { text: string } | null | undefined;
   /** 左下角：模型名和助手状态 */
   children: ReactNode;
 }) {
   const [text, setText] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
+  // 人已经打了字就接在后面，不盖掉
+  useEffect(() => {
+    if (!draft) return;
+    setText((was) => (was.trim() ? `${was}\n${draft.text}` : draft.text));
+    field.current?.focus();
+  }, [draft]);
   const running = state.activeTurnId !== null;
   const sendable = canSend(state) && text.trim() !== "";
 

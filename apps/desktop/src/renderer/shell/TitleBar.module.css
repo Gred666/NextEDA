@@ -4,6 +4,7 @@
  * 系统窗口按钮占的位置由 env(titlebar-area-x / -width) 给出：左右两边各自让位。
  */
 .bar {
+  position: relative;
   flex: none;
   box-sizing: border-box;
   height: env(titlebar-area-height, var(--titlebar-height));
@@ -22,6 +23,34 @@
 .bar button,
 .bar a {
   app-region: no-drag;
+}
+
+/* 左边这一列和下面的对话同宽，页签落在图的上方正中；右边让开系统的窗口按钮 */
+.center {
+  position: absolute;
+  inset-block: 0;
+  inset-inline: var(--talk-width) calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100%));
+  display: flex;
+  justify-content: center;
+}
+
+.home {
+  flex: none;
+  width: var(--control-height);
+  height: var(--control-height);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-on-surface);
+  cursor: pointer;
+}
+
+.home:hover {
+  background: color-mix(in srgb, currentColor var(--state-hover), transparent);
 }
 
 /* 字标比导航大一号、更粗；整个字标一个字重、一个墨色，颜色只在标志的下线上 */

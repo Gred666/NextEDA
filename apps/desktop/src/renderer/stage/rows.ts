@@ -58,6 +58,23 @@ export function worstMark(
   return evidence.some((e) => e.stale) || runs.some((r) => r.outdated) ? "none" : null;
 }
 
+/** 图签里「检查」那一格写什么。旧结果不能读成通过；没跑过不能读成没问题 */
+export function checkSummary(
+  evidence: readonly BoardEvidence[],
+  runs: readonly CheckRun[],
+): { text: string; attention: boolean } {
+  const wrong =
+    evidence.filter((e) => !e.stale && e.verdict === "fail").length +
+    runs.filter((r) => !r.outdated && r.outcome === "issues").length;
+  if (wrong > 0) return { text: `${wrong} 处要看`, attention: true };
+  if (evidence.some((e) => e.stale) || runs.some((r) => r.outdated))
+    return { text: "要重跑", attention: true };
+  const total = evidence.length + runs.length;
+  if (total === 0) return { text: "没跑", attention: false };
+  const passed = evidence.every((e) => e.verdict === "pass") && runs.every((r) => r.outcome === "clean");
+  return { text: passed ? "没发现问题" : `${total} 条记录`, attention: false };
+}
+
 export interface BomRow {
   refs: string[];
   /** 图上写的值或型号 */

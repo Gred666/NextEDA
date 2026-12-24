@@ -72,7 +72,12 @@ const workerPid = (app: ElectronApplication) =>
   app.evaluate(({ app: a }) => a.getAppMetrics().find((m) => m.name === "NextEDA Agent Worker")?.pid);
 
 async function openSettings(page: Page) {
-  await page.getByRole("button", { name: "设置", exact: true }).click();
+  // 干活时标题栏没有设置：回首页再进
+  const settings = page.getByRole("button", { name: "设置", exact: true });
+  const home = page.getByRole("button", { name: "回首页" });
+  await expect(settings.or(home)).toBeVisible();
+  if (await home.isVisible()) await home.click();
+  await settings.click();
   await expect(dialog(page)).toBeVisible();
 }
 

@@ -1,14 +1,11 @@
-/* 图和结论：占满右边，浮在窗口底色上一层；里面不描边，只用底色分层（design/设计.md 第 12 节） */
+/* 图和结论：铺满对话右边，不套卡片（design/设计.md 第 14 节） */
 .stage {
   container-type: inline-size;
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) 32px;
+  grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-columns: minmax(0, 1fr);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  box-shadow: var(--lift);
   overflow: hidden;
 }
 
@@ -35,25 +32,15 @@
   }
 }
 
-.top {
-  min-height: 48px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0 16px;
-  padding: 0 8px;
-}
-
-/* 四页等宽：指示条只要平移，不用量文字宽度 */
+/* 标题栏里的几页：等宽，指示条只要平移，不用量文字宽度 */
 .tabs {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(4, 72px);
+  grid-template-columns: repeat(5, 64px);
 }
 
 .tab {
-  height: 48px;
+  height: var(--titlebar-height);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -81,8 +68,8 @@
 
 .indicator {
   position: absolute;
-  inset: auto auto 6px 0;
-  width: 72px;
+  inset: auto auto 4px 0;
+  width: 64px;
   height: 2px;
   transition: transform var(--spring-duration) var(--spring);
 }
@@ -90,51 +77,78 @@
 .indicator::after {
   content: "";
   position: absolute;
-  inset: 0 16px;
+  inset: 0 18px;
   border-radius: 1px;
   background: var(--color-accent);
 }
 
-.tools {
-  display: flex;
-  gap: 4px;
-}
-
-.quiet {
+.ask {
   height: var(--control-height);
-  padding: 0 10px;
+  padding: 0 16px;
   border: 0;
   border-radius: var(--radius-sm);
-  background: none;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
   font: inherit;
-  color: var(--color-on-surface-variant);
-  white-space: nowrap;
   cursor: pointer;
 }
 
-.quiet:hover {
-  background: var(--color-surface-container-high);
-  color: var(--color-on-surface);
-}
-
-.quiet:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-/* 顶上那一块的第二行：助手退出后留下的内容要说清楚 */
+/* 助手退出后留下的内容要说清楚 */
 .outdated {
-  flex-basis: 100%;
+  grid-row: 1;
   display: flex;
   align-items: center;
   gap: 6px;
   margin: 0;
-  padding: 0 12px 8px;
+  padding: 8px 20px;
   font-size: var(--text-sm);
   color: var(--color-insufficient);
 }
 
+/* 图签：图纸右下角那一格一格，每格能点 */
+.titleBlock {
+  grid-row: 3;
+  justify-self: end;
+  display: flex;
+  margin: 0 16px 16px;
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-xs);
+  background: var(--color-surface-container-lowest);
+  font-size: var(--text-sm);
+  line-height: var(--text-sm-line);
+}
+
+.titleBlock button {
+  padding: 4px 14px 6px;
+  border: 0;
+  border-left: 1px solid var(--color-outline-variant);
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.titleBlock > :first-child {
+  border-left: 0;
+}
+
+.titleBlock button:hover {
+  background: var(--color-surface-container-high);
+}
+
+.titleBlock small {
+  display: block;
+  color: var(--color-on-surface-muted);
+}
+
+.titleBlock .attention {
+  color: var(--color-insufficient);
+  font-weight: 600;
+}
+
 .body {
+  grid-row: 2;
   position: relative;
   min-height: 0;
 }
@@ -149,13 +163,15 @@
 .sheet {
   overflow: hidden;
   container-type: inline-size;
+  background:
+    radial-gradient(circle, var(--color-surface-container-highest) 1px, transparent 1.2px) 0 0 / 22px 22px;
 }
 
 /* 别的页盖在图上面，图不改可见性：改了大图要整张重画（1000 个器件实测一帧上秒） */
 .panel {
   /* 盖住图上浮着的「改前 / 改后」和缩放按钮（它们自己有层级） */
   z-index: 2;
-  background: var(--color-surface);
+  background: var(--color-surface-container);
 }
 
 .panel:focus-visible {
@@ -363,7 +379,7 @@ button.find:focus-visible {
 .bom thead th {
   position: sticky;
   top: 0;
-  background: var(--color-surface);
+  background: var(--color-surface-container);
   font-size: var(--text-sm);
   color: var(--color-on-surface-variant);
   white-space: nowrap;
@@ -415,19 +431,6 @@ button.find:focus-visible {
   outline-offset: -2px;
 }
 
-.foot {
-  margin: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 0 20px;
-  font-size: var(--text-sm);
-  color: var(--color-on-surface-variant);
-  white-space: nowrap;
-  overflow: hidden;
-}
-
 /* 右边不够宽时清单放到图下面 */
 @container (max-width: 860px) {
   .withList .sheet {
@@ -441,15 +444,6 @@ button.find:focus-visible {
     left: 0;
     border-left: 0;
     border-top: 1px solid var(--color-outline-variant);
-  }
-}
-
-/* 图那一块窄（1024 宽的窗口）时，工具按钮折到第二行右边 */
-@container (max-width: 560px) {
-  .tools {
-    width: 100%;
-    justify-content: flex-end;
-    padding-bottom: 4px;
   }
 }
 

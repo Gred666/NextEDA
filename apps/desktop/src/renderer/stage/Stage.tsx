@@ -1,30 +1,22 @@
-import { type KeyboardEvent, useState } from "react";
-import type { BoardEvidence, ChatBoard, CheckRun, PartQuery } from "../../shared/agent-protocol";
-import { explainProblem } from "../../shared/problem";
+import { type ReactNode, useState } from "react";
+import type { BoardEvidence, ChatBoard, PartQuery } from "../../shared/agent-protocol";
 import type { ChatState, Figure } from "../chat/chat-state";
 import { Mark } from "../Mark";
-import { clock } from "../project/ProjectMenu";
-import type { ProjectActions } from "../project/useProjectActions";
-import { useSheetFocus } from "../sheet/focus";
 import { SheetCanvas } from "../sheet/SheetCanvas";
 import { Bom } from "./Bom";
 import { Checks } from "./Checks";
-import { worstMark } from "./rows";
 import styles from "./Stage.module.css";
-
-const TABS = [
-  ["sch", "原理图"],
-  ["pcb", "PCB"],
-  ["bom", "物料"],
-  ["chk", "检查"],
-] as const;
-type Tab = (typeof TABS)[number][0];
+import { TitleBlock } from "./TitleBlock";
+import type { StageTab } from "./useStageTab";
 
 /**
- * 右边的图和结论：原理图、PCB、物料、检查四页，下面一行状态。只放真实数据：
- * 现在图只来自决策卡的改前改后渲染图，检查来自宿主记的证据；没有的照实说没有。
+ * 铺满右边的图和结论，页签在标题栏里。只放真实数据：现在图只来自决策卡的改前改后渲染图，
+ * 检查来自宿主记的证据；没有的照实说没有。
  */
 export function Stage({
+  tab,
+  onPick,
+  onAsk,
   figure,
   board,
   facts,
@@ -32,8 +24,11 @@ export function Stage({
   onLookup,
   offline,
   hasProject,
-  actions,
 }: {
+  tab: StageTab;
+  onPick: (tab: StageTab) => void;
+  /** 空页上的那个动作：把一句话放进输入框，发不发由人定 */
+  onAsk: (text: string) => void;
   figure: Figure | null;
   board: ChatBoard | null;
   facts: ChatState["facts"];
@@ -41,91 +36,20 @@ export function Stage({
   onLookup: (query: PartQuery) => void;
   offline: boolean;
   hasProject: boolean;
-  actions: ProjectActions;
 }) {
-  const [tab, setTab] = useState<Tab>(figure ? "sch" : "chk");
-  // 来了一张新图（新的决策卡）就翻到原理图页；渲染中改自己的状态，免得先画一帧旧页
-  const [seen, setSeen] = useState(figure?.id);
-  if (figure && figure.id !== seen) {
-    setSeen(figure.id);
-    setTab("sch");
-  }
-  // 有人点了位号：翻到原理图页
-  const turn = useSheetFocus((s) => s.turn);
-  const [heard, setHeard] = useState(turn);
-  if (turn !== heard) {
-    setHeard(turn);
-    setTab("sch");
-  }
   const evidence = board?.snapshot?.evidence ?? [];
   const runs = facts?.checks ?? [];
-  const worst = worstMark(evidence, runs);
   // 检查页左边还看得见图
   const beside = tab === "chk" && figure !== null;
-  const at = TABS.findIndex(([key]) => key === tab);
-  // M3 / ARIA tabs：左右键换页，焦点跟着走
-  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-    const next =
-      e.key === "Home"
-        ? 0
-        : e.key === "End"
-          ? TABS.length - 1
-          : step === undefined
-            ? undefined
-            : (at + step + TABS.length) % TABS.length;
-    if (next === undefined) return;
-    e.preventDefault();
-    const key = TABS[next]?.[0];
-    if (!key) return;
-    setTab(key);
-    e.currentTarget.querySelector<HTMLButtonElement>(`#stage-tab-${key}`)?.focus();
-  };
+  const drawing = tab === "sch" || tab === "pcb" || tab === "look";
   return (
     <section className={styles.stage} aria-label="图和检查结果">
-      <div className={styles.top}>
-        <div className={styles.tabs} role="tablist" aria-label="图和检查" onKeyDown={onKeyDown}>
-          {TABS.map(([key, name]) => (
-            <button
-              key={key}
-              id={`stage-tab-${key}`}
-              type="button"
-              role="tab"
-              className={styles.tab}
-              aria-selected={tab === key}
-              aria-controls={`stage-panel-${key}`}
-              tabIndex={tab === key ? 0 : -1}
-              onClick={() => setTab(key)}
-            >
-              {name}
-              {key === "chk" && worst && <Mark kind={worst} />}
-            </button>
-          ))}
-          {/* 当前页指示条：四格等宽，只平移，换页时用弹簧滑过去 */}
-          <span className={styles.indicator} style={{ transform: `translateX(${at * 100}%)` }} />
-        </div>
-        {hasProject && (
-          <div className={styles.tools}>
-            <button type="button" className={styles.quiet} onClick={() => actions.setOpenInEda(true)}>
-              在嘉立创打开
-            </button>
-            <button
-              type="button"
-              className={styles.quiet}
-              disabled={actions.exportBusy}
-              onClick={actions.exportBundle}
-            >
-              导出交付包
-            </button>
-          </div>
-        )}
-        {(figure?.outdated || board?.stale || facts?.stale) && (
-          <p className={styles.outdated} role="status">
-            <Mark kind="warn" />
-            助手退出过，这里是退出前的内容，可能不是最新。
-          </p>
-        )}
-      </div>
+      {(figure?.outdated || board?.stale || facts?.stale) && (
+        <p className={styles.outdated} role="status">
+          <Mark kind="warn" />
+          助手退出过，这里是退出前的内容，可能不是最新。
+        </p>
+      )}
       <div className={`${styles.body} ${beside ? styles.withList : ""}`}>
         {/* 图一直留着（只是看不见）：翻页不用重新放，第一次放进页面的那一帧也不落在翻页上 */}
         <div
@@ -147,7 +71,28 @@ export function Stage({
             // biome-ignore lint/a11y/noNoninteractiveTabindex: ARIA tabs：面板里可能只有文字，要能用键盘滚到
             tabIndex={0}
           >
-            {tab === "pcb" && <Blank title="还没有 PCB 图" />}
+            {tab === "pcb" && (
+              <Blank title="还没有 PCB 图">
+                <button
+                  type="button"
+                  className={styles.ask}
+                  onClick={() => onAsk("帮我把这块板的 PCB 画出来。")}
+                >
+                  让团队画 PCB
+                </button>
+              </Blank>
+            )}
+            {tab === "look" && (
+              <Blank title="还看不到做出来的样子">
+                <button
+                  type="button"
+                  className={styles.ask}
+                  onClick={() => onAsk("帮我出这块板的生产文件。")}
+                >
+                  先出生产文件
+                </button>
+              </Blank>
+            )}
             {tab === "bom" && (
               <Bom
                 figure={figure}
@@ -161,16 +106,16 @@ export function Stage({
           </div>
         )}
       </div>
-      <Foot board={board} runs={runs} />
+      {drawing && <TitleBlock board={board} runs={runs} hasProject={hasProject} onPick={onPick} />}
     </section>
   );
 }
 
-function Blank({ title, children }: { title: string; children?: string }) {
+function Blank({ title, children }: { title: string; children?: ReactNode }) {
   return (
     <div className={styles.blank}>
       <h2>{title}</h2>
-      {children && <p>{children}</p>}
+      {children}
     </div>
   );
 }
@@ -197,7 +142,11 @@ function Schematic({
   const settled = figure?.state === "declined" || figure?.state === "expired";
   const [chosen, setChosen] = useState<{ key: string; side: "before" | "after" } | null>(null);
   if (!figure)
-    return <Blank title="还没有原理图">助手改了原理图、请你决定时，这里显示改前和改后的图。</Blank>;
+    return (
+      <Blank title="还没有原理图">
+        <p>助手改了原理图、请你决定时，这里显示改前和改后的图。</p>
+      </Blank>
+    );
   const key = `${figure.id}-${figure.state}`;
   const wanted = chosen?.key === key ? chosen.side : settled ? "before" : "after";
   const side = figure[wanted] ? wanted : wanted === "after" ? "before" : "after";
@@ -240,31 +189,5 @@ function Schematic({
         {figure.interrupted ? "助手退出前在问的改动，写没写进去以工程里的为准。" : FIGURE_NOTE[figure.state]}
       </figcaption>
     </figure>
-  );
-}
-
-function Foot({ board, runs }: { board: ChatBoard | null; runs: CheckRun[] }) {
-  const snapshot = board?.snapshot;
-  const evidence = snapshot?.evidence ?? [];
-  const stale = evidence.filter((e) => e.stale).length;
-  const summary =
-    [
-      runs.length > 0 && `跑过 ${runs.length} 项检查`,
-      evidence.length > 0 && `${evidence.length} 条检查记录`,
-      stale > 0 && `${stale} 条已失效`,
-    ]
-      .filter(Boolean)
-      .join(" · ") || "检查：没跑";
-  return (
-    <p className={styles.foot}>
-      <span>{summary}</span>
-      {board?.error ? (
-        <span className={styles.stale} title={explainProblem(board.error).text}>
-          读不到最新状态
-        </span>
-      ) : (
-        snapshot && <span>更新于 {clock(snapshot.at)}</span>
-      )}
-    </p>
   );
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BoardEvidence, CheckRun } from "../../shared/agent-protocol";
-import { bomRows, checkRows, worstMark } from "./rows";
+import { bomRows, checkRows, checkSummary, worstMark } from "./rows";
 
 const run = (over: Partial<CheckRun>): CheckRun => ({
   id: "drc",
@@ -78,5 +78,28 @@ describe("物料清单", () => {
         read: true,
       },
     ]);
+  });
+});
+
+describe("checkSummary", () => {
+  const evidence = {
+    id: 1,
+    subject: "s",
+    verdict: "pass",
+    source: "tool",
+    reference: "r",
+    stale: false,
+    staleReasons: [],
+  };
+  const run = { id: "erc" as const, at: 0, outcome: "clean" as const, outdated: false };
+
+  it("没跑、旧结果、没下结论的都不能读成没问题", () => {
+    expect(checkSummary([], []).text).toBe("没跑");
+    expect(checkSummary([evidence], [run])).toEqual({ text: "没发现问题", attention: false });
+    expect(checkSummary([{ ...evidence, stale: true }], [run]).text).toBe("要重跑");
+    expect(checkSummary([], [{ ...run, outdated: true }]).text).toBe("要重跑");
+    expect(checkSummary([{ ...evidence, verdict: "insufficient" }], []).text).toBe("1 条记录");
+    expect(checkSummary([], [{ ...run, outcome: "failed" as never }]).text).toBe("1 条记录");
+    expect(checkSummary([{ ...evidence, verdict: "fail" }], [run]).text).toBe("1 处要看");
   });
 });

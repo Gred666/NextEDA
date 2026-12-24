@@ -55,11 +55,8 @@
 /* 设置靠右，紧挨着系统的窗口按钮 */
 .settings {
   margin-inline-start: auto;
-  width: var(--control-height);
   height: var(--control-height);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  padding: 0 12px;
 }
 
 .open:hover,
@@ -68,6 +65,7 @@
 }
 
 .workspace {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
@@ -78,10 +76,23 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-/* 对话约三成、图约七成 */
+/* 左边对话，右边整块是图 */
 .split {
-  grid-template-columns: clamp(340px, 30vw, 440px) minmax(0, 1fr);
-  padding: 0 8px 8px 0;
+  grid-template-columns: var(--talk-width) minmax(0, 1fr);
+}
+
+/* 回首页时图不拆掉（重新准备大图要一两秒，缩放和位置也会丢），只是看不见 */
+.stageSlot {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+
+.offstage {
+  position: absolute;
+  inset: 0 0 0 var(--talk-width);
+  visibility: hidden;
 }
 
 .crash {

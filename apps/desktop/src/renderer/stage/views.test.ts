@@ -44,9 +44,12 @@ const menu = (board: ChatBoard | null, host: HostView = { state: "connected", to
       onAuthorize: () => {},
     }),
   );
-const stage = (board: ChatBoard | null) =>
+const stage = (board: ChatBoard | null, tab: "sch" | "chk" = "chk") =>
   renderToStaticMarkup(
     createElement(Stage, {
+      tab,
+      onPick: () => {},
+      onAsk: () => {},
       figure: null,
       board,
       facts: null,
@@ -54,7 +57,6 @@ const stage = (board: ChatBoard | null) =>
       onLookup: () => {},
       offline: false,
       hasProject: true,
-      actions,
     }),
   );
 
@@ -93,9 +95,9 @@ describe("项目菜单", () => {
 });
 
 describe("检查页", () => {
-  it("失效的证据带原因，下面一行写条数；宿主给的文字当文本，不当 HTML", () => {
+  it("失效的证据带原因，图签不把旧结果读成通过；宿主给的文字当文本，不当 HTML", () => {
     const html = stage({ snapshot });
-    expect(html).toContain("1 条检查记录 · 1 条已失效");
+    expect(stage({ snapshot }, "sch")).toContain("要重跑");
     expect(html).toContain("已失效：改了 a.txt");
     expect(html).toContain("&lt;b&gt;注入&lt;/b&gt;");
     expect(html).not.toContain("<b>注入</b>");
@@ -105,10 +107,12 @@ describe("检查页", () => {
     const html = stage({ snapshot: { ...snapshot, evidence: [] } });
     expect(html).toContain("这次打开项目后跑过的检查");
     expect(html.match(/>没跑</g)).toHaveLength(6);
-    expect(html).toContain("检查：没跑");
+    expect(stage({ snapshot: { ...snapshot, evidence: [] } }, "sch")).toContain(
+      "<small>检查</small><span>没跑",
+    );
   });
 
-  it("读不到最新状态时下面那一行说出来", () => {
-    expect(stage({ snapshot, error: "host busy" })).toContain("读不到最新状态");
+  it("读不到最新状态时图签上说出来", () => {
+    expect(stage({ snapshot, error: "host busy" }, "sch")).toContain("读不到最新状态");
   });
 });
