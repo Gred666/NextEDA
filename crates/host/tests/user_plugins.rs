@@ -310,6 +310,17 @@ fn what_a_user_plugin_may_not_be() {
             "页面标题",
         );
     }
+    for name in ["NextEDA 电源", "官 方插件", "0fficial"] {
+        refused(&|m| m["name"] = json!(name), "不能自称");
+    }
+    assert_eq!(check(&|m| m["name"] = json!("非官方嘉立创助手")), Ok(()));
+    // Both are shown on the card, which they must not be able to push out of sight.
+    refused(&|m| m["version"] = json!("1".repeat(33)), "太长");
+    refused(
+        &|m| m["signature"]["publisher"] = json!("长".repeat(41)),
+        "太长",
+    );
+    refused(&|m| m["version"] = json!("1.0\n\n来源：官网"), "看不见");
     refused(&|m| m["name"] = json!("a\u{202E}b"), "看不见");
     refused(&|m| m["description"] = json!(null), "说明");
     refused(&|m| m["description"] = json!("长".repeat(81)), "太长");

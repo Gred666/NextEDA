@@ -1,0 +1,16 @@
+{
+  "嘉立创": ["嘉立创", "立创", "jlceda", "jlcpcb", "jlc", "lceda", "easyeda", "lcsc"],
+  "KiCad": ["kicad"],
+  "ngspice": ["ngspice"],
+  "Altium": ["altium"],
+  "Cadence": ["cadence", "orcad"],
+  "西门子 EDA": ["西门子", "siemens", "mentorgraphics"],
+  "德州仪器": ["德州仪器", "texasinstruments"],
+  "意法半导体": ["意法半导体", "stmicro", "stm32"],
+  "乐鑫": ["乐鑫", "espressif", "esp32"],
+  "沁恒": ["沁恒", "nanjingqinheng"],
+  "兆易创新": ["兆易", "gigadevice"],
+  "是德科技": ["是德", "keysight"],
+  "泰克": ["泰克", "tektronix"],
+  "普源精电": ["普源", "rigol"]
+}

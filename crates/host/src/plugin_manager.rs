@@ -4,6 +4,7 @@
 
 use crate::confirm::{self, ConfirmationPrompt, HumanConfirmer, escape_for_prompt};
 use crate::market::{self, Market};
+use crate::names::mentioned_vendors;
 use crate::plugin_install::{Installer, Staged};
 use crate::plugins::{LoadedPlugin, load_plugins};
 use crate::user_plugins::{
@@ -89,11 +90,26 @@ fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<&'static str> {
 
 fn source_line(source: &Source) -> String {
     match source {
-        Source::Folder { location } | Source::Archive { location, .. } => location.clone(),
+        Source::Folder { location } | Source::Archive { location, .. } => shortened(location),
         Source::Git {
             location, commit, ..
-        } => format!("{location}（提交 {}）", &commit[..commit.len().min(12)]),
+        } => format!(
+            "{}（提交 {}）",
+            shortened(location),
+            &commit[..commit.len().min(12)]
+        ),
     }
+}
+
+/// A very long path or address keeps both ends: the drive or host, and the last folder.
+fn shortened(location: &str) -> String {
+    const KEEP: usize = 60;
+    let chars: Vec<char> = location.chars().collect();
+    if chars.len() <= KEEP * 2 {
+        return location.to_owned();
+    }
+    let end: String = chars[chars.len() - KEEP..].iter().collect();
+    format!("{}……{end}", chars[..KEEP].iter().collect::<String>())
 }
 
 #[derive(Clone)]
@@ -370,7 +386,7 @@ impl PluginManager {
         };
         let update = staged.replaces.is_some();
         let description = m.description.clone().unwrap_or_default();
-        let card = json!({
+        let mut card = json!({
             "change": if update { "update" } else { "install" },
             "id": m.id, "name": m.name, "description": description, "version": m.version,
             "previousVersion": old.as_ref().map(|o| o.version.clone()),
@@ -379,6 +395,9 @@ impl PluginManager {
             "source": staged.source, "market": staged.market, "reviewed": false, "digest": staged.inspected.digest,
             "unusedFiles": staged.unused_files,
         });
+        // Nothing installed this way has been reviewed.
+        let brands = mentioned_vendors(&[&m.name, &m.signature.publisher]);
+        card["brands"] = json!(brands);
         let title = if update { "更新" } else { "加上" };
         let mut message = format!(
             "{title}插件「{}」{}？\n{}\n会读：{reads}\n不会：{}\n",
@@ -409,6 +428,12 @@ impl PluginManager {
         }
         if let Some(market) = &staged.market {
             message.push_str(&format!("来自目录：{}\n", escape_for_prompt(market)));
+        }
+        if !brands.is_empty() {
+            message.push_str(&format!(
+                "名字或作者里提到了{}，没有核实是不是它出的\n",
+                brands.join("、")
+            ));
         }
         message.push_str(&format!(
             "来源：{}，没有人审过",

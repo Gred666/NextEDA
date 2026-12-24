@@ -4,6 +4,7 @@
 //! which file and line to fix. See `docs/用户插件.md`.
 
 use crate::confirm::is_invisible_format_char;
+use crate::names::claims_to_be_official;
 use crate::plugins::{
     LoadedPlugin, RESERVED_HOST_TOOL_PREFIXES, content_sha256_of, plugin_tool_slug,
     verify_regular_plugin_file,
@@ -26,6 +27,7 @@ pub(crate) const MAX_FILE_BYTES: u64 = 16 << 20;
 pub(crate) const MAX_TOTAL_BYTES: u64 = 64 << 20;
 const MAX_PATH_CHARS: usize = 180;
 const MAX_NAME_CHARS: usize = 40;
+const MAX_VERSION_CHARS: usize = 32;
 pub(crate) const MAX_DESCRIPTION_CHARS: usize = 80;
 const SCRIPT_EXTENSIONS: [&str; 3] = [".mjs", ".cjs", ".js"];
 
@@ -213,7 +215,6 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
     let p = &m.permissions;
     let slug = plugin_tool_slug(&m.id).ok();
     let id = m.id.as_str();
-    let publisher = m.signature.publisher.trim().to_lowercase();
     if id == "nexteda" || id.starts_with("nexteda.") || id.starts_with("nexteda-") {
         return Some((
             "id",
@@ -228,7 +229,7 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
             "如 liwei.power-check",
         ));
     };
-    if ["official", "nexteda", "官方"].contains(&publisher.as_str()) {
+    if claims_to_be_official(&m.signature.publisher) {
         return Some((
             "publisher",
             "自己装的插件不能自称官方",
@@ -245,6 +246,26 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
             ),
         };
         return Some(("name", message, fix));
+    }
+    if claims_to_be_official(&m.name) {
+        return Some((
+            "name",
+            "名字不能自称 NextEDA 或官方",
+            "换个名字；不是官方出的可以写「非官方」",
+        ));
+    }
+    // Both are shown on the card: neither may be long enough to push the rest out of sight.
+    for (key, text, max) in [
+        ("publisher", &m.signature.publisher, MAX_NAME_CHARS),
+        ("version", &m.version, MAX_VERSION_CHARS),
+    ] {
+        match not_plain(text, max) {
+            Some(TextFault::TooLong) => return Some((key, "太长", "缩短一些")),
+            Some(TextFault::Hidden) => {
+                return Some((key, "含看不见的字符", "删掉换行、方向控制符这类字符"));
+            }
+            _ => {}
+        }
     }
     let description = m.description.as_deref().unwrap_or_default();
     if let Some(fault) = not_plain(description, MAX_DESCRIPTION_CHARS) {
@@ -263,7 +284,7 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
     }
     if m.views
         .iter()
-        .any(|v| not_plain(&v.title, MAX_NAME_CHARS).is_some() || v.title.contains("官方"))
+        .any(|v| not_plain(&v.title, MAX_NAME_CHARS).is_some() || claims_to_be_official(&v.title))
     {
         return Some((
             "views",
