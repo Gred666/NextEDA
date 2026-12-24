@@ -4,8 +4,10 @@ import { describe, expect, it } from "vitest";
 import { modelLabel } from "../../shared/settings";
 import { Guide } from "../guide/Guide";
 import type { GuideStep } from "../guide/steps";
+import { grouped } from "./ChatPane";
 import type { AgentPart } from "./chat-state";
 import { Steps } from "./Steps";
+import { ToolCall } from "./ToolCall";
 
 type Tool = Extract<AgentPart, { type: "tool" }>;
 const tool = (callId: number, over: Partial<Tool> = {}): Tool => ({
@@ -78,6 +80,48 @@ describe("开始之前", () => {
 });
 
 it("模型写给人看的名字，认不出的写 ID", () => {
-  expect(modelLabel("claude-sonnet-5-5")).toBe("Claude Sonnet 5.5");
+  expect(modelLabel("claude-sonnet-5-6")).toBe("Claude Sonnet 5.6");
   expect(modelLabel("my-local-model")).toBe("my-local-model");
+});
+
+describe("问过你的那一步", () => {
+  const decision = (state: "pending" | "approved" | "declined" | "expired") =>
+    ({ type: "decision", id: "d1", category: "native_eda_write", action: "x", summary: "s", state }) as const;
+  const asked = (state: Parameters<typeof decision>[0], over: Partial<Tool> = {}, live = false) =>
+    renderToStaticMarkup(
+      createElement(ToolCall, {
+        tool: tool(1, over),
+        decision: { state, title: "把改动写进你的工程", live },
+      }),
+    );
+
+  it("和问它的决定并成一组，前面做过的步骤不受影响", () => {
+    const parts: AgentPart[] = [tool(0), tool(1), decision("approved"), tool(2)];
+    expect(grouped(parts).map((g) => g.map((p) => p.type))).toEqual([
+      ["tool"],
+      ["tool", "decision"],
+      ["tool"],
+    ]);
+    // 不挨着工具调用的决定（界面上点授权弹出的）自己一行
+    expect(grouped([{ type: "text", text: "a" }, decision("pending")])).toHaveLength(2);
+  });
+
+  it("一行说清：同意了做完没有、没做成、没同意、还在等、停下了", () => {
+    expect(asked("approved")).toContain("你同意了：把改动写进你的工程");
+    expect(asked("approved")).toContain("做完了");
+    expect(asked("approved", { result: { isError: true, text: "x" } })).toContain("没做成");
+    expect(asked("approved", { result: { isError: true, text: "x" } })).not.toContain("做完了");
+    expect(asked("approved", { result: undefined }, true)).toContain("正在做");
+    expect(asked("approved", { result: undefined })).toContain("停下时还没有结果");
+    for (const [state, text] of [
+      ["declined", "你拒绝了，没有执行：把改动写进你的工程"],
+      ["expired", "已失效，没有执行：把改动写进你的工程"],
+      ["pending", "等你决定：把改动写进你的工程"],
+    ] as const) {
+      const out = asked(state, { result: undefined }, true);
+      expect(out).toContain(text);
+      expect(out).not.toContain("做完了");
+      expect(out).not.toContain("正在做");
+    }
+  });
 });

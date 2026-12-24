@@ -24,9 +24,16 @@ export interface AgentProfile {
   /** Optional Layer 1 skill paths or names to preload. */
   skills?: string[];
   maxTurns: number;
+  /**
+   * Which model family a delegation runs on when `delegate_subagent` doesn't say (#238): `same` (the
+   * profile's model), `cross_vendor` (a family other than the lead's) or `panel` (two families side by side).
+   */
+  diversity?: SubagentDiversity;
   systemPrompt: string;
   source: AgentProfileSource;
 }
+
+export type SubagentDiversity = "same" | "cross_vendor" | "panel";
 
 export const BUILTIN_AGENT_PROFILES: readonly AgentProfile[] = [
   {
@@ -49,7 +56,7 @@ export const BUILTIN_AGENT_PROFILES: readonly AgentProfile[] = [
   {
     name: "reviewer",
     description:
-      "Independent read-only hardware reviewer with a clean context (optionally on a second vendor model) to hunt for counterexamples before release.",
+      "Independent read-only hardware reviewer with a clean context (on another model family with `diversity: cross_vendor`, or two with `panel`) that hunts for counterexamples. Use it before a release, a board change or anything irreversible, or to check several sources side by side; not for a step you can do yourself.",
     mode: "subagent",
     model: "reviewer",
     readOnly: true,
@@ -104,6 +111,17 @@ export function parseAgentProfileMarkdown(
   const tools = listValue(meta.tools);
   const disallowedTools = listValue(meta.disallowedTools ?? meta.disallowed_tools);
   const skills = listValue(meta.skills);
+  const rawDiversity = scalar(meta.diversity);
+  if (
+    rawDiversity &&
+    rawDiversity !== "same" &&
+    rawDiversity !== "cross_vendor" &&
+    rawDiversity !== "panel"
+  ) {
+    throw new Error(
+      `Agent profile "${fallbackName}" diversity must be same, cross_vendor or panel, got "${rawDiversity}".`,
+    );
+  }
 
   return {
     name,
@@ -115,6 +133,7 @@ export function parseAgentProfileMarkdown(
     ...(disallowedTools ? { disallowedTools } : {}),
     ...(skills ? { skills } : {}),
     maxTurns,
+    ...(rawDiversity ? { diversity: rawDiversity as SubagentDiversity } : {}),
     systemPrompt: body,
     source,
   };

@@ -10,6 +10,8 @@
 
 pub mod bundle;
 pub mod confirm;
+pub mod credentials;
+pub mod data_dir;
 pub mod evidence_deps;
 pub mod experience;
 pub mod fingerprint_cache;

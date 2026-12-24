@@ -196,6 +196,7 @@ pnpm -C packages/agent-runtime test
 - 交接单跟着缩：知道窗口时，交接单各节的字数上限按「低水位 / 30K」等比例缩小（有下限），否则 4K 窗口里光交接单就能超过窗口（不缩时实测 4K 会话里最大请求 12,221 token）。手工给水位、不给窗口时交接单不缩，和以前一样。
 - 接线：主程和子 Agent 有路由器时，自动取本角色模型及其备用模型里**最小**的已登记窗口（`ModelRouter.contextWindowFor`），换到备用模型也装得下；调用方自己给了窗口就用调用方的。
 - 测试：`tests/context-window.test.ts`：水位换算（4K、32K、200K、显式优先、非法窗口）；4K、32K、200K 三种窗口各跑 200 轮中文会话，每次请求都不超过窗口且折叠多次、原始需求留在交接单里；登记表按模型查、给出的是副本；路由器取最小窗口；主程路由到 32K 模型时约 25K token 就折叠，1M 模型和没登记的模型不折，调用方给的窗口优先；子 Agent 按本角色路由到的模型折叠（路由到 8K 模型的子 Agent 折叠，路由到 1M 的不折）。变异对照：不按 60% 算高水位、低水位不按 3/8、交接单不缩（4K 那条失败）、主程不接窗口、子 Agent 不接窗口、路由器不按角色取模型、路由器不看备用模型，各自让测试失败。
+- 改过的历史和思考块（2026-12-23）：Claude Sonnet 5.6、Opus 5.6 等会核对每个思考块之前的 `system`、`tools` 和消息有没有变过，变过就回 400（[Prefix checks](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks)）。我们有两处会变：折叠换掉旧轮次而保留下来的轮次带着思考块；授权插件、换项目后工具表不同。所以对这几个模型、且用官方地址时，请求带 beta 头 `thinking-binding-controls-2026-08-01` 和 `block_binding.prefix_mismatch_behavior: "drop_block"`，让接口丢掉对不上的思考块（`tests/thinking-binding.test.ts`）。网关（`NEXTEDA_BASE_URL` 或自定义端点）不发：它若只转正文不转 beta 头会整个 400；走网关遇到这个 400 时新开一轮对话。**没有用真实接口验过。**
 - 厂商默认窗口（2026-12-23）：`ProviderConfig.defaultContextWindow` 给这家没在 `contextWindows` 里登记的模型一个窗口（登记了但不是正数的也落到它）；`contextWindow()` 先查模型、再查厂商默认。给不知道模型的端点（自定义中转、本机推理服务）用：保守估小了只是早折叠，估大了 32K 模型会在 80K 的默认水位前就超窗口。
 - 桌面端（2026-12-23）：设置页每个模型可填上下文窗口，自定义端点没填的按 32K 算，见 `docs/桌面端.md`。
 - 从厂商接口读窗口（2026-12-23）：读到的或服务端报的窗口小于 1024 一律不信（和设置页的下限一致：系统提示和工具说明本身就比它大，这么小的数是占位或读错，照着用会每轮折到只剩交接单）；`discovery.ts` 的 `detectContextWindows(registry, provider, models)` 先读 `/models` 列表（`discovery.ts` 的 `parseModelListing`：OpenRouter 的 `context_length` 与 `top_provider.context_length` 取小的、vLLM 和 SGLang 的 `max_model_len`），列表里没有的模型，若端点可能是 Ollama（`ollama` 预设、11434 端口或本机），再问 `/api/ps`（已加载模型的 `context_length`，即 `ollama ps` 显示的分配长度）和 `/api/show`（Modelfile 设了 `num_ctx` 才有）。**不用** `/api/show` 的 `model_info["<arch>.context_length"]`：那是训练时的上限，服务端默认按显存只开 4K、32K 或 256K（[官方 context-length 页](https://docs.ollama.com/context-length)），用它会高估、静默截断。读到的窗口排在用户写的 `contextWindows` 之后、厂商默认之前；接口不通、超时（5 秒）或字段不认识就当没读到，不报错。远端中转不会收到 `/api/*` 请求。`discoverModels()` 照旧返回模型名，`discoverModelSpecs(registry, provider)` 另外保留窗口、输出上限、价格、支持的参数。
@@ -223,6 +224,29 @@ pnpm -C packages/agent-runtime test
 - 测试：`tests/ollama-native.test.ts` 11 项，假 Ollama 抓真实请求：请求发到 `/api/chat` 且带系统提示、工具、`num_ctx`、`num_predict`、`keep_alive`；窗口取登记的、默认 32K、自建的原生 Provider 没有任何窗口也是 32K，`keep_alive` 可改；两路并行工具调用往返（对象参数、id 不重复且跨回复不重复、`tool_name`、用户和工具结果里的图片、思考回放）；思考只回放给同一家、关了不回放；流式 NDJSON（行被拆在两次读里、思考与正文增量、工具调用与用量）；最后一行没有换行；缓存数大于输入数时不少报；流断在最后一行之前、`error` 行；404 带状态码和服务端原话、真密钥发 Bearer；中途取消；原生线路的窗口探测跳过 `/api/ps`、保留 Modelfile 的 `num_ctx`。变异对照 16 处都被抓到。
 - 没做：桌面端的自定义端点仍只有 OpenAI 兼容和 Anthropic 两种线路，在桌面端配 Ollama 还是走 OpenAI 兼容端点、没有 `num_ctx`；要加「Ollama 原生」选项是桌面端那一路的事。`think`（开关思考）不发，按模型自己的默认。vLLM、SGLang 不需要单独线路：保持前缀只追加即可吃满它们的前缀缓存（#237 已做）。
 - 没验证：没有真机 Ollama，只用假服务端；`prompt_eval_count` 是否含缓存命中没在真机上确认。
+
+**按厂商择优派子 Agent**（#238 第 5 项，2026-12-23）
+
+- 起因：同一家族的模型审自己的产物有系统性的偏爱（Panickssery、Bowman、Feng，NeurIPS 2024，`arXiv:2404.13076`），投产前的复核要能换一家；主程原来只能用子 Agent 档案里写死的模型，也不知道有哪些家族可用。
+- 家族：`models/vendors.ts` 的 `vendorFamily(provider, model)` 先看模型名（网关的 `vendor/` 前缀、再按名字认 claude、gemini、deepseek、qwen、kimi、minimax、glm、llama、mistral、grok、gpt/o 系），再看只出一家的内置 Provider。认不出的（`orcarouter/auto` 这类路由、网关上的自定义名字）不算第二家。`hasSameVendorWarning()` 改成比家族（经 OpenRouter 的 `deepseek/…` 和官方 `deepseek` 算同一家）。
+- 能挑的模型：`ModelRouter.availableTargets()` 只列路由器里配置了的路由（角色覆盖、备用、默认、长上下文，各一次），而且 Provider 有密钥或本机免密；`availableFamilies()` 每个家族取第一个。主程不能编出不存在的模型名。
+- `delegate_subagent` 新参数：`diversity`（`same` 照旧；`cross_vendor` 换一个和主程不同的家族，子 Agent 自己的路由已经是别家就用它；`panel` 并行跑两家不同家族、都不是主程那家，结果合在一起标明各是哪个模型，提示主程看分歧）和 `model`（点名一个已配置的模型，可带 `#effort`，没配置的或没密钥的拒绝并列出可选的）。没写 `diversity` 时用档案 frontmatter 的 `diversity`，都没写就是 `same`；内置 `reviewer` 没设，默认不换家族，换不换由主程按需要决定（换家族要多一份钱）。
+- 家族不够时照实降级，不报错：`cross_vendor` 只有一家时在主程自己的家族上跑干净上下文复核；`panel` 只有一个别家时第二路用主程那家；只有一家时只跑一路。这三种情况结果开头写明，并发 `same_vendor_warning` 事件（角色、档案、要的 `diversity`、已有的家族）。
+- 主程系统提示在子 Agent 目录后面加一行：主程自己的家族和模型，以及 `diversity` 能用的其它家族（或「没有别的家族」），配置不变就逐字节不变。工具说明和 `reviewer` 的描述写明三类该派的情况（可并行的独立只读查证、超过约 24 KB 的大块原文、投产或不可逆操作前的反例复核）和不该派的（一两步能做完的、前后依赖的修改）。
+- 测试：`tests/cross-vendor.test.ts` 17 项：家族识别（前缀、名字、只出一家的 Provider、认不出的）；可挑模型的顺序、去重、没密钥的排除；同家族判断按家族；`cross_vendor` 换家族、优先子 Agent 自己的别家路由、只有一家时照跑加说明加事件；`same` 不动；`panel` 两家并行（同时在跑 2 个）、结果分别标明、只有一个别家时补主程那家并警告、只有一家时一路；档案的 `diversity` 生效、调用里写的优先；`model` 点名带 effort、没配置或没密钥的拒绝并列出可选、没有路由器时拒绝、未知 `diversity` 拒绝；系统提示里的家族行（多家、一家、没有路由器）；frontmatter 读 `diversity`、拒绝未知值。变异对照 16 处都被抓到。
+- 没做：#238 的 L4（桌面看板「用第二家模型复核」入口和 Token 预估）、L2 的高危导出前复核提醒和大载荷提示、`artifactPaths`，在下面一节（#420）。没用真实的多家模型跑过，只用假传输层。
+- 审查时补（2026-12-23）：`panel` 同时跑两份同一个子 Agent，只给只读子 Agent，可写的报错、让主程改用 `cross_vendor`（两份可写的同时改同一批文件会互相覆盖）；会审里一路失败时另一路的结论照常交回，失败那路单列原因，两路都失败才整个报错（原先 `Promise.all` 一路失败就丢掉另一路的结论，另一路还在后台接着跑、接着花钱）；`cross_vendor` 优先子 Agent 自己的路由时先确认它的厂商有密钥，没有就按别家顺序挑。
+
+**复核提醒、按路径传文件、用量归因、看板复核接口**（#238 Part B 剩下的，2026-12-23）
+
+- `artifactPaths`（L3）：`delegate_subagent` 可以列工程里的相对路径（最多 20 个），子 Agent 的 brief 末尾写明这些文件让它自己读，内容不进主程和 brief。绝对路径、盘符、`..`、不存在的文件、非字符串直接报错。旧的内联 `artifacts` 保留，但合计超过 16 KiB 报错并请主程改用 `artifactPaths`（#238：「保留原有 `artifacts` 仅作向后兼容且限制小内联片段」）。
+- 用量归因（L3）：会话文件里每条用量记录多了 `role`（主程的角色或子 Agent 的档案名），子 Agent 的还有 `subagentRunId`（每次委派、`panel` 的每一路各一个）。旧记录没有这两个字段照常读，合计不变。子 Agent 的用量本来就计入主程合计（#237 已核实），这里补的是「谁花的」。
+- 高危节点提醒（L2）：主程要调 `jlceda_export_manufacturing`、`workspace_export_bundle`、`workspace_promote_workcopy`（`REVIEW_GATED_TOOLS`）之前，先向宿主要 `workspace_fingerprints`，和本会话最近一次只读子 Agent 委派结束时记下的指纹比：没有复核（`no_review`）、复核后文件变了（`changed_since_review`，列出增、删、改的文件）、宿主给不出指纹（`fingerprints_unavailable`）时，发 `review_recommended` 事件，并在这次工具结果前加一行提醒（建议派只读、`cross_vendor` 的复核并把结论告诉用户）。不拦调用，审批照旧。**和 #238 原文不一样**：原文要查 `workspace_list_evidence` 里「针对当前文件指纹的未过期独立复核记录」，但宿主的证据记录没有标「独立复核」的字段（来源只有测量、工具、手册、用户、推断、未验证六种），所以改为运行时按本会话记：只读子 Agent 委派结束算一次复核，记下当时的文件指纹。会话重启后没有这份记录，会再提醒一次（宁可多提醒）。能写文件的子 Agent 不算复核。
+- 大载荷提示（L2）：主程能委派时，落盘的工具结果超过 24 KiB，摘要末尾加一句「要通读可以派只读子 Agent 带着问题和这个 id 去读」；8–24 KiB 的落盘结果和不能委派时不加。
+- 看板复核接口（L4）：`LeadEngineerAgent.runCrossVendorReview(scope, artifactPaths, { panelSize: 1 | 2, agent?, signal? })` 在主程的轮次之外跑一次复核（1 = `cross_vendor`，2 = `panel`），返回文字、用到的模型和是否同家族降级；不进主程历史，用量照常计入会话；跑完也算一次复核（之后导出不再提醒）。`estimateCrossVendorReview(...)` 在开跑前给卡片看：会用哪些模型、是否同家族降级、粗估输入 token（范围说明和文件的字符数 / 4，加每路 3000 的系统提示和工具说明，乘以路数；只算第一次请求）。桌面端卡片和接线是桌面端那一路的事，这里只给接口和事件。
+- 审查时补（2026-12-23）：看板发起的复核和主程的轮次同时跑，所以只许只读子 Agent，能写的直接报错；返回和估算里的 `models` 写实际要用的 `provider/model`，不再是档案的别名（如 `reviewer`）。
+- 测试：`tests/review-hooks.test.ts` 12 项：brief 里列出路径、不拷贝内容、反斜杠改正斜杠；各类坏路径；内联超 16 KiB 拒收、小片段照旧；没有复核时提醒、事件、调用照常执行；同样文件复核后不提醒；复核后文件变了列出增删改；宿主给不出指纹时提醒；能写的子 Agent 不算复核、别的工具不查指纹；大载荷提示（超 24 KiB 有、20 KB 没有、不能委派时没有）；用量记录带角色、`panel` 两路两个不同的 run id、合计和重新载入不变；看板接口的估算（单路、两路、坏路径、未知档案）、单路和两路复核、不进历史、算作复核、同家族降级报给卡片。另有两处已有测试的宿主调用列表多了 `workspace_fingerprints`（提升前比对、只读委派后记录）。变异对照 21 处都被抓到。
+- 没验证：没用真实宿主和真实模型跑；指纹比对用的是宿主 `workspace_fingerprints` 的 `files`（可见工程文件），`.nexteda` 里的东西不在其中。
 
 **长上下文路由保持不变**（[#312](https://github.com/Gred666/NextEDA/issues/312)，2026-12-22）
 
