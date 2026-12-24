@@ -11,6 +11,7 @@ const tools = {
   set_output: (args, instrument) => {
     received.push({ args, instrument });
     const current = instrument?.values?.current_A;
+    if (instrument?.prototype === 'P-dead') throw new Error('no reply from the instrument');
     if (current === 0.111) throw new Error('the instrument answered -222 "Data out of range"');
     if (current === 0.112) return { done: true };
     Object.assign(state.values, instrument?.values);
