@@ -2450,6 +2450,9 @@ fn a_layout_edit_is_verified_once_on_the_reopened_board() -> Result<()> {
     assert_eq!(done["drcViolations"], json!({"before": 0, "after": 1}));
     assert_eq!(done["newViolations"][0]["position"], json!([1.0, 2.0]));
     assert_eq!(done["unrouted"], json!({"connections": 0, "nets": {}}));
+    // What a layout leaves broken is suggested as evidence, so the host takes no "pass" from it.
+    assert_eq!(done["evidence"].as_array().map(Vec::len), Some(1), "{done}");
+    assert_eq!(done["evidence"][0]["verdict"], "fail");
     // Read, edit and readback each in a session of their own, the edit exactly once.
     let events = mock.events()?;
     let sessions: Vec<&str> = events
@@ -2579,6 +2582,25 @@ fn ratlines_are_counted_in_full_and_listed_up_to_a_limit() -> Result<()> {
     assert_eq!(left["nets"], json!({"GND": 227, "SDA": 3}));
     assert_eq!(left["ratlines"].as_array().map(Vec::len), Some(200));
     assert_eq!(left["ratlines"][0], line("SDA"));
+    assert_eq!(
+        left["evidence"][0]["dependsOn"],
+        json!(["net:GND", "tracks:net:GND", "net:SDA", "tracks:net:SDA"])
+    );
+    client.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn a_clean_design_check_suggests_a_pass() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = fixtures::MockCli::build(dir.path(), "4.1.123.e61f456f")?;
+    let manifest = mock_workcopy(dir.path(), "run-1")?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+    let address = json!({ "workcopyManifest": manifest });
+    let checked = tool_ok(&mut client, "jlceda_check_design", address)?;
+    assert_eq!(checked["evidence"].as_array().map(Vec::len), Some(1));
+    assert_eq!(checked["evidence"][0]["verdict"], "pass", "{checked}");
     client.shutdown()?;
     Ok(())
 }

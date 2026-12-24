@@ -20,8 +20,9 @@ pub(crate) fn of_design_check(checks: &Value) -> Vec<Value> {
         entries.push(failed(format!("DRC 没过，{violations} 处违规"), reference));
     }
     if entries.is_empty() {
-        entries
-            .push(json!({"subject": "ERC 和 DRC 都没有报错", "verdict": "pass", "reference": reference}));
+        entries.push(
+            json!({"subject": "ERC 和 DRC 都没有报错", "verdict": "pass", "reference": reference}),
+        );
     }
     entries
 }
@@ -103,7 +104,10 @@ mod tests {
                 "dependsOn": ["net:GND", "tracks:net:GND", "net:VCC", "tracks:net:VCC"],
             })
         );
-        assert_eq!(of_open_connections(&json!({"connections": 0, "nets": {}}), "x"), None);
+        assert_eq!(
+            of_open_connections(&json!({"connections": 0, "nets": {}}), "x"),
+            None
+        );
         // A net without a name, or too many: any object may be concerned.
         let nameless = json!({"connections": 1, "nets": {"": 1}});
         let many: serde_json::Map<String, Value> =
@@ -112,7 +116,10 @@ mod tests {
             let entry = of_open_connections(&open, "x").expect("open");
             assert!(entry.get("dependsOn").is_none(), "{entry}");
         }
-        assert_eq!(of_layout(0, &json!({"connections": 0, "nets": {}})), Vec::<Value>::new());
+        assert_eq!(
+            of_layout(0, &json!({"connections": 0, "nets": {}})),
+            Vec::<Value>::new()
+        );
         let both = of_layout(2, &open);
         assert_eq!(both.len(), 2);
         assert!(both[0].get("dependsOn").is_none());

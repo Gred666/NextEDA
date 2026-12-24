@@ -882,8 +882,10 @@ impl JlcedaMcpServer {
                 payload["drcViolations"] =
                     json!({"before":before.violations(), "after":after.violations()});
                 payload["unrouted"] = after.unrouted();
-                payload["evidence"] =
-                    json!(crate::evidence::of_layout(after.violations(), &payload["unrouted"]));
+                payload["evidence"] = json!(crate::evidence::of_layout(
+                    after.violations(),
+                    &payload["unrouted"]
+                ));
                 payload["warnings"] = json!(after.warnings()?);
                 visuals.render_after(&mut cli, &done.project, &mut payload);
                 Ok(payload)
