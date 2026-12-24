@@ -311,9 +311,9 @@ impl ReceiptBook {
         Ok(())
     }
 
-    /// Every file the arguments lead to: a named file with what lies beside it (a project file may
-    /// refer to its neighbours, as in `object_fingerprints::copy_for_plugin`), or all of a named
-    /// folder. The host cannot see what the plugin process really opens.
+    /// Every file the arguments lead to: a named file with everything in its folder (an EDA project
+    /// is a manifest with its sheets and boards beside or below it, often at the project root), or
+    /// all of a named folder. The host cannot see what the plugin process really opens.
     fn find_inputs(
         &self,
         arguments: &Value,
@@ -347,9 +347,10 @@ impl ReceiptBook {
                     let place = place.clone();
                     found.insert(real.clone(), Found { place, meta });
                 }
-                // Beside a file at the top of the project lies the whole project; files of a run
-                // do not refer to each other's folder.
-                (place.run.is_none() && place.path.contains('/'))
+                // Files of a run do not refer to each other's folder.
+                place
+                    .run
+                    .is_none()
                     .then(|| real.parent().map(Path::to_path_buf))
                     .flatten()
                     .and_then(|dir| self.place(&dir).map(|p| (dir, Place { named: false, ..p })))

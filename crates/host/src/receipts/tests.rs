@@ -108,7 +108,14 @@ fn a_named_file_brings_its_folder_and_a_named_folder_brings_all_of_it() -> Resul
     let folder = p.open(json!({ "dir": p.abs("a"), "also": p.abs("a/a.pro") }))?;
     assert_eq!(seen(&folder), ["a/a.pro*", "a/sub/a.sch*"]);
     let top = p.open(json!({ "project": p.abs("top.sch") }))?;
-    assert_eq!(seen(&top), ["top.sch*"], "not the whole project");
+    let all = [
+        "a/a.pro",
+        "a/sub/a.sch",
+        "b/b.sch",
+        "rules/r.json",
+        "top.sch*",
+    ];
+    assert_eq!(seen(&top), all, "a design may lie at the top");
     let word = p.open(json!({ "kind": "rules", "folder": "./b" }))?;
     assert_eq!(seen(&word), ["b/b.sch*"], "a word is not a folder");
     let whole = p.open(json!({ "root": p.abs("") }))?;
