@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 // @ts-expect-error: a plain .mjs build script with no type declarations
 import { providerTable, readLimits } from "../scripts/models-dev-snapshot.mjs";
 import {
+  DEFAULT_CONTEXT_LIMIT_TOKENS,
   MODELS_DEV_LICENSE,
   MODELS_DEV_SOURCE,
   ModelRouter,
@@ -110,7 +111,7 @@ describe("the models.dev snapshot as the registry's catalog (#238)", () => {
     expect(registry.contextWindow("anthropic", "claude-opus-5-5")).toBeUndefined();
   });
 
-  it("feeds the fold marks: a 32K unknown model folds early, a known large one at the 80K cap", () => {
+  it("feeds the fold marks: a 32K unknown model folds early, a known large one at the default limit", () => {
     const registry = new ProviderRegistry([
       { id: "local", name: "Local", wireApi: "openai-chat-completions", baseUrl: "http://127.0.0.1:8000/v1" },
     ]);
@@ -129,7 +130,7 @@ describe("the models.dev snapshot as the registry's catalog (#238)", () => {
     expect(marks("anthropic", "claude-opus-5-5")).toEqual(
       resolveWaterMarks({ contextWindowTokens: 1_000_000 }),
     );
-    expect(marks("anthropic", "claude-opus-5-5").highWaterTokens).toBe(80_000);
+    expect(marks("anthropic", "claude-opus-5-5").highWaterTokens).toBe(DEFAULT_CONTEXT_LIMIT_TOKENS);
     // A shipped vendor's unknown model keeps the defaults.
     expect(marks("anthropic", "claude-next")).toEqual({ highWaterTokens: 80_000, lowWaterTokens: 30_000 });
   });

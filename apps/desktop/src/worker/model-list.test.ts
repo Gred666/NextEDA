@@ -62,6 +62,8 @@ describe("给界面的模型清单", () => {
     expect(report.lead).toEqual({
       provider: "anthropic",
       id: "claude-opus-5-6",
+      // 列表没给窗口，来自 models.dev 快照
+      contextWindow: 1_000_000,
       effort: { levels: ["low", "medium", "high", "xhigh", "max"], default: "medium" },
     });
     expect(report.reviewer?.contextWindow).toBe(1_048_576);

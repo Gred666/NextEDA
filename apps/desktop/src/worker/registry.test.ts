@@ -30,7 +30,8 @@ describe("providerRegistry（#238）", () => {
     expect(registry.contextWindow("custom", "big")).toBe(200_000);
     expect(registry.contextWindow("custom", "other")).toBe(CUSTOM_DEFAULT_WINDOW);
     expect(registry.contextWindow("qwen", "qwen-32k")).toBe(32_768);
-    expect(registry.contextWindow("qwen", "qwen4-max")).toBe(262_144);
+    // 模型快照知道窗口时，选的值只是整理前最多用到多少
+    expect(registry.contextWindow("qwen", "qwen4-max")).toBe(1_000_000);
     expect(registry.contextLimit("qwen", "qwen4-max")).toBe(262_144);
     expect(registry.contextLimit("qwen", "other")).toBeUndefined();
     expect(registry.contextWindow("qwen", "other")).toBeUndefined();

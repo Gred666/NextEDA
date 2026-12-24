@@ -83,7 +83,6 @@ export {
   parseModelListing,
   type WindowSource,
 } from "./models/discovery.js";
-export { MODELS_DEV_LICENSE, MODELS_DEV_SOURCE } from "./models/models-dev-snapshot.js";
 export {
   type EffortSupport,
   effortSupport,
@@ -99,6 +98,7 @@ export {
   type ModelListing,
   modelEffort,
 } from "./models/listing.js";
+export { MODELS_DEV_LICENSE, MODELS_DEV_SOURCE } from "./models/models-dev-snapshot.js";
 export {
   completeOllamaChat,
   decodeOllamaChatResponse,
