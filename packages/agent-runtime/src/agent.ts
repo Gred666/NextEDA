@@ -87,6 +87,8 @@ export type AgentEvent =
   | ({ type: "effort_adjusted"; role: string } & EffortAdjusted)
   | { type: "pinned_contract_updated"; role: string; fingerprint: string; files: string[] }
   | { type: "doom_loop_tripped"; role: string; toolName: string; repeats: number; reason: string }
+  /** The turn stopped at its step limit with an answer, not an error; the conversation can go on from there. */
+  | { type: "step_limit_reached"; role: string; steps: number }
   | { type: "turn_aborted"; role: string; step: number }
   /**
    * The lead runs on a model that picks a different upstream provider per request (`orcarouter/auto`): every
@@ -715,6 +717,12 @@ export class LeadEngineerAgent {
         },
       });
 
+      if (step === this.maxStepsPerTurn - 2) {
+        addStepLimitNote(
+          toolResults,
+          "Stop here: tell the user, in their language, what is done, what is left, and that they can say continue.",
+        );
+      }
       const toolResultMsg: NeutralMessage = { role: "user", blocks: toolResults };
       this.history.push(toolResultMsg);
       this.persistMessage(toolResultMsg);
@@ -751,14 +759,15 @@ export class LeadEngineerAgent {
             repeats: consecutiveFailRepeats,
             reason,
           });
+          const text = repeatedFailureReply(consecutiveFailRepeats);
           const breakerReply: AssistantMessage = {
             role: "assistant",
             origin: assistant.origin,
-            blocks: [{ type: "text", text: reason }],
+            blocks: [{ type: "text", text }],
           };
           this.history.push(breakerReply);
           this.persistMessage(breakerReply);
-          this.onEvent?.({ type: "assistant_reply", role: this.profile.name, text: reason });
+          this.onEvent?.({ type: "assistant_reply", role: this.profile.name, text });
           return breakerReply;
         }
       } else {
@@ -767,7 +776,19 @@ export class LeadEngineerAgent {
       }
     }
 
-    throw new Error(`LeadEngineerAgent exceeded maxStepsPerTurn (${this.maxStepsPerTurn})`);
+    // The model kept calling tools to the end. Everything it did is in the history, so the turn closes with
+    // a reply and the next message carries on from here, instead of failing with the work thrown away.
+    this.onEvent?.({ type: "step_limit_reached", role: this.profile.name, steps: this.maxStepsPerTurn });
+    const text = stepLimitReply(this.maxStepsPerTurn);
+    const pauseReply: AssistantMessage = {
+      role: "assistant",
+      origin: this.target.provider,
+      blocks: [{ type: "text", text }],
+    };
+    this.history.push(pauseReply);
+    this.persistMessage(pauseReply);
+    this.onEvent?.({ type: "assistant_reply", role: this.profile.name, text });
+    return pauseReply;
   }
 
   private rollbackUserInput(
@@ -1395,6 +1416,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
   let lastFailSig: string | null = null;
   let consecutiveFailRepeats = 0;
   let overflowRetried = false;
+  let lastOrigin = options.target.provider;
 
   for (let step = 0; step < maxTurns; step++) {
     if (options.signal?.aborted) {
@@ -1500,6 +1522,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
       throw err;
     }
     history.push(reply);
+    lastOrigin = reply.origin;
 
     if (reply.usage) {
       const actualProvider = reply.origin || options.target.provider;
@@ -1575,6 +1598,9 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
         toolResults.push(errorToolResult(call, `Tool execution error: ${message}`));
       }
     }
+    if (step === maxTurns - 2) {
+      addStepLimitNote(toolResults, "Answer now with what you have, and say what you did not get to.");
+    }
     history.push({ role: "user", blocks: toolResults });
 
     if (options.signal?.aborted) {
@@ -1605,7 +1631,35 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
     }
   }
 
-  throw new Error(`Subagent "${options.profile.name}" exceeded maxTurns (${maxTurns}).`);
+  // Still calling tools on its last step: hand back what it said on the way, marked as partial.
+  options.onEvent?.({ type: "step_limit_reached", role: options.profile.name, steps: maxTurns });
+  options.onEvent?.({ type: "subagent_finished", name: options.profile.name, depth });
+  const said = history
+    .filter((m): m is AssistantMessage => m.role === "assistant")
+    .flatMap((m) => m.blocks.flatMap((b) => (b.type === "text" && b.text.trim() ? [b.text] : [])));
+  const partial = [
+    `[partial] Subagent "${options.profile.name}" stopped at its limit of ${maxTurns} steps before it finished; treat what follows as incomplete, not as a finished review.`,
+    ...(said.length > 0 ? said : ["It had not written anything yet."]),
+  ].join("\n\n");
+  return { role: "assistant", origin: lastOrigin, blocks: [{ type: "text", text: partial }] };
+}
+
+/** What the lead says when it pauses at its step limit. The person reads it, so it is in the product's language. */
+export function stepLimitReply(steps: number): string {
+  return `这一轮已经连续做了 ${steps} 步，先停在这里。说「继续」，就从这里接着做。`;
+}
+
+/** What the lead says when the same call kept failing. The failures themselves are in the conversation. */
+export function repeatedFailureReply(times: number): string {
+  return `同一个操作连续失败了 ${times} 次，先停下来了。可以换个说法，或者告诉我哪里不对，我再接着做。`;
+}
+
+/** Tells the model, inside the last tool result, that the next step is the last one of this turn. */
+function addStepLimitNote(results: ToolResultBlock[], what: string): void {
+  results.at(-1)?.blocks.push({
+    type: "text",
+    text: `[step limit] Your next reply is the last one of this turn; tool calls in it will not be followed up. ${what}`,
+  });
 }
 
 export interface IndependentReviewOptions {

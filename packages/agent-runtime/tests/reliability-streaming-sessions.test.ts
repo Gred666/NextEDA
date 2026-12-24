@@ -26,6 +26,7 @@ import {
   PolicyEngine,
   ProviderRegistry,
   type RouteEvent,
+  repeatedFailureReply,
   runSubAgent,
   type StreamDelta,
 } from "../src/index.js";
@@ -438,7 +439,8 @@ describe("Doom-Loop circuit breaker, JSONL session persistence, compaction, and 
     expect(steps).toBe(3);
     expect(events.some((e) => e.type === "doom_loop_tripped")).toBe(true);
     expect(reply.blocks[0]?.type).toBe("text");
-    expect((reply.blocks[0] as { text: string }).text).toContain("Doom-loop circuit breaker");
+    // The person reads this reply, live and after reopening: plain words, no internal name.
+    expect(reply.blocks[0]).toEqual({ type: "text", text: repeatedFailureReply(3) });
     expect(agent.getTotalUsage()).toEqual({ inputTokens: 300, outputTokens: 60 });
   });
 
@@ -1461,7 +1463,7 @@ describe("Verifier Round 2 regression suite: streaming, abort, session integrity
       doomLoopThreshold: 3,
     });
     const breakerReply = await keyOrderAgent.runTurn("Check missing");
-    expect((breakerReply.blocks[0] as { text: string }).text).toContain("Doom-loop");
+    expect(breakerReply.blocks[0]).toEqual({ type: "text", text: repeatedFailureReply(3) });
     const afterBreaker = await keyOrderAgent.runTurn("Use other file");
     expect(afterBreaker.blocks[0]).toEqual({ type: "text", text: "Recovered after doom loop" });
     const reloadedDoom = new JsonlSessionStore(dir, "doom-key-order").load();

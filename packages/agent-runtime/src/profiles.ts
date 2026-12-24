@@ -35,6 +35,15 @@ export interface AgentProfile {
 
 export type SubagentDiversity = "same" | "cross_vendor" | "panel";
 
+/**
+ * Steps (one model request each) the lead takes in one turn before it pauses and says so. Drawing and
+ * checking a board takes far more than a dozen; the person can stop a turn at any time, and a call that
+ * keeps failing the same way ends it much sooner, so this only stops a model that never finishes.
+ */
+export const LEAD_MAX_STEPS = 200;
+/** The same for a subagent that does not set `maxTurns`; at the limit it hands back what it has. */
+export const SUBAGENT_MAX_STEPS = 40;
+
 export const BUILTIN_AGENT_PROFILES: readonly AgentProfile[] = [
   {
     name: "lead",
@@ -43,7 +52,7 @@ export const BUILTIN_AGENT_PROFILES: readonly AgentProfile[] = [
     mode: "primary",
     model: "inherit",
     readOnly: false,
-    maxTurns: 12,
+    maxTurns: LEAD_MAX_STEPS,
     systemPrompt: [
       "You are the NextEDA Lead Hardware Engineer.",
       "Clarify real-world use cases and non-negotiable constraints before designing.",
@@ -61,7 +70,7 @@ export const BUILTIN_AGENT_PROFILES: readonly AgentProfile[] = [
     mode: "subagent",
     model: "reviewer",
     readOnly: true,
-    maxTurns: 8,
+    maxTurns: SUBAGENT_MAX_STEPS,
     systemPrompt: [
       "You are an independent hardware engineering reviewer for NextEDA.",
       "You start with zero shared conversation history from the Lead Engineer.",
@@ -107,7 +116,7 @@ export function parseAgentProfileMarkdown(
   }
   const readOnly = rawReadOnly ? rawReadOnly === "true" : mode === "subagent";
   const rawMaxTurns = Number.parseInt(scalar(meta.maxTurns) || scalar(meta.max_turns) || "", 10);
-  const maxTurns = Number.isFinite(rawMaxTurns) && rawMaxTurns > 0 ? rawMaxTurns : 8;
+  const maxTurns = Number.isFinite(rawMaxTurns) && rawMaxTurns > 0 ? rawMaxTurns : SUBAGENT_MAX_STEPS;
 
   const tools = listValue(meta.tools);
   const disallowedTools = listValue(meta.disallowedTools ?? meta.disallowed_tools);

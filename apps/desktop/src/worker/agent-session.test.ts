@@ -197,6 +197,28 @@ describe("AgentSession", () => {
     expect(JSON.stringify(sent)).not.toContain("sk-ant-12345678");
   });
 
+  it("停在步数上限、反复失败时，用普通话说清楚，不露内部叫法", () => {
+    const say = (e: AgentEvent) => (toTurnEvent(e) as { text: string }).text;
+    const failed = {
+      type: "doom_loop_tripped",
+      toolName: "jlceda_apply",
+      repeats: 3,
+      reason: "Doom-loop",
+    } as const;
+    const texts = [
+      say({ type: "step_limit_reached", role: "lead", steps: 200 }),
+      say({ type: "step_limit_reached", role: "reviewer", steps: 40 }),
+      say({ ...failed, role: "lead" }),
+      say({ ...failed, role: "reviewer" }),
+    ];
+    expect(texts[0]).toContain("200 步");
+    expect(texts[0]).toContain("说「继续」");
+    expect(texts[1]).toMatch(/^子助手做了 40 步/);
+    expect(texts[2]).toContain("连续失败了 3 次");
+    expect(texts[3]).toMatch(/^子助手的/);
+    expect(texts.join("")).not.toMatch(/Doom|jlceda_apply|step/);
+  });
+
   it("子 Agent 的文字不进主对话", () => {
     expect(toTurnEvent({ type: "text_delta", role: "reviewer", text: "x" })).toBeUndefined();
   });
