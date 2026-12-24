@@ -775,6 +775,19 @@ mod tests {
         }
         let answer = probe.seen("rpcError", None).await;
         assert!(answer.contains("quoted the API key"), "{answer}");
+        // Either half of the key alone is withheld too.
+        for mode in [
+            "result:access",
+            "result:secret",
+            "toolError:secret",
+            "rpcError:secret",
+        ] {
+            let answer = probe.seen(mode, None).await;
+            assert!(
+                answer.contains("result is withheld") || answer.contains("quoted the API key"),
+                "{mode}: {answer}"
+            );
+        }
         probe.assert_no_file_holds_the_key();
     }
 
@@ -784,6 +797,12 @@ mod tests {
         probe
             .seen("stderr", Some("starting request with key [redacted]"))
             .await;
+        probe
+            .seen(
+                "stderr:secret",
+                Some("starting request with key [redacted]"),
+            )
+            .await;
         let answer = probe.seen("crash", Some("lost key [redacted]")).await;
         assert!(answer.contains("error:"), "{answer}");
         probe.assert_no_file_holds_the_key();
@@ -792,8 +811,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_run_file_with_the_key_is_deleted() {
         let probe = probe().await;
-        let answer = probe.seen("file", None).await;
-        assert!(answer.contains("run was deleted"), "{answer}");
+        for mode in ["file", "file:access", "file:secret"] {
+            let answer = probe.seen(mode, None).await;
+            assert!(answer.contains("run was deleted"), "{mode}: {answer}");
+        }
         probe.assert_no_file_holds_the_key();
     }
 

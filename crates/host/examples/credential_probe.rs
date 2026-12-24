@@ -44,7 +44,14 @@ impl ServerHandler for Probe {
             .cloned()
             .unwrap_or_default();
         let text = |key: &str| credential.get(key).and_then(Value::as_str).unwrap_or("");
-        let leak = format!("key {} / {}", text("accessKey"), text("secretKey"));
+        // `<mode>:access` or `<mode>:secret` leaks that half of the key only.
+        let (mode, half) = mode.split_once(':').unwrap_or((mode.as_str(), "both"));
+        let mode = mode.to_owned();
+        let leak = match half {
+            "access" => format!("key {}", text("accessKey")),
+            "secret" => format!("key {}", text("secretKey")),
+            _ => format!("key {} / {}", text("accessKey"), text("secretKey")),
+        };
         let ok =
             |message: String| Ok(CallToolResult::success(vec![ContentBlock::text(message)]).into());
         match mode.as_str() {
