@@ -4,7 +4,8 @@
 //! - Zero-intrusion readonly inspection with isolated app-cache evidence/audit & path-safe file tools
 //! - Two-layer plugin discovery (`pack` + `process`; `wasm` reserved), SHA-256 content binding,
 //!   and OWASP MCP tool namespacing / metadata SHA-256 pinning
-//! - Per-call plugin run directories served as `nexteda://run/...` resource links
+//! - Per-call plugin run directories served as `nexteda://run/...` resource links, each with the
+//!   host's own receipt of the call
 //! - Non-blocking standard MCP stdio gateway shared by desktop built-in Agent and external Agents
 //! - Host-initiated human confirmation (MCP elicitation) bound to the reviewed change digest
 
@@ -22,6 +23,7 @@ pub mod plugin_launch;
 pub mod plugin_process;
 pub(crate) mod plugin_proxy;
 pub mod plugins;
+pub mod receipts;
 pub mod runs;
 pub mod workspace;
 

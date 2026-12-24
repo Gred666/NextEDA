@@ -2021,6 +2021,22 @@ fn file_mtime_ns(meta: &fs::Metadata) -> u128 {
         .unwrap_or(0)
 }
 
+fn racy_guard_ns(mtime_ns: u128) -> u128 {
+    if mtime_ns.is_multiple_of(1_000_000_000) {
+        WHOLE_SECOND_RACY_WINDOW_NS
+    } else {
+        RACY_CLEAN_WINDOW_NS
+    }
+}
+
+/// Whether a hash taken at `hashed_at` still speaks for a file last written at `modified`: a write
+/// in the same clock tick as the hash would leave the mtime unchanged.
+pub(crate) fn hash_settled(modified: SystemTime, hashed_at: SystemTime) -> bool {
+    let ns = |t: SystemTime| t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let mtime_ns = ns(modified);
+    mtime_ns > 0 && mtime_ns.saturating_add(racy_guard_ns(mtime_ns)) < ns(hashed_at)
+}
+
 fn load_fingerprint_index(
     path: &Path,
 ) -> Result<(FingerprintIndex, Option<BTreeMap<String, String>>)> {
@@ -2147,11 +2163,6 @@ fn visit_file_for_fingerprint(
 ) -> Result<()> {
     let size_bytes = meta.len();
     let mtime_ns = file_mtime_ns(meta);
-    let guard_window_ns = if mtime_ns.is_multiple_of(1_000_000_000) {
-        WHOLE_SECOND_RACY_WINDOW_NS
-    } else {
-        RACY_CLEAN_WINDOW_NS
-    };
 
     let cached_sha = if !force_full
         && mtime_ns > 0
@@ -2159,7 +2170,7 @@ fn visit_file_for_fingerprint(
         && let Some(old) = old_idx.entries.get(&key)
         && old.size_bytes == size_bytes
         && old.mtime_ns == mtime_ns
-        && mtime_ns.saturating_add(guard_window_ns) < old_idx.index_written_at_ns
+        && mtime_ns.saturating_add(racy_guard_ns(mtime_ns)) < old_idx.index_written_at_ns
     {
         Some(old.sha256.clone())
     } else {

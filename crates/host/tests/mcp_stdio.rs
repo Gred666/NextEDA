@@ -1901,3 +1901,165 @@ fn mcp_stdio_plugin_fingerprints_expire_only_the_changed_part() -> Result<()> {
     );
     Ok(())
 }
+
+/// Pin `test.probe` with a person's yes, so its tools can be called.
+fn approve_probe(client: &mut McpClient) -> Result<()> {
+    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    let pinned = client.call_tool(
+        "plugins_verify_tool_pins",
+        json!({ "pluginId": "test.probe" }),
+    )?;
+    anyhow::ensure!(
+        pinned["structuredContent"]["status"] == "pinned",
+        "{pinned}"
+    );
+    Ok(())
+}
+
+/// The run link of a tool result, and what reading it returns.
+fn run_index(client: &mut McpClient, result: &Value) -> Result<(String, Value)> {
+    let uri = result["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|c| c["type"] == "resource_link" && c["name"] == "run-index.json")
+        .and_then(|c| c["uri"].as_str())
+        .with_context(|| format!("no run link in {result}"))?
+        .to_owned();
+    let read = client.request("resources/read", json!({ "uri": uri }))?;
+    let text = read["result"]["contents"][0]["text"]
+        .as_str()
+        .with_context(|| format!("{read}"))?;
+    Ok((uri, serde_json::from_str(text)?))
+}
+
+/// Receipts on disk, oldest run first.
+fn receipts_on_disk(project: &Path) -> Result<Vec<Value>> {
+    let mut names: Vec<_> = fs::read_dir(project.join(".nexteda/receipts/test_probe"))?
+        .map(|e| Ok(e?.path()))
+        .collect::<Result<_>>()?;
+    names.retain(|p| !p.to_string_lossy().ends_with(".result.json"));
+    names.sort();
+    let read = |p: &std::path::PathBuf| Ok(serde_json::from_slice(&fs::read(p)?)?);
+    names.iter().map(read).collect()
+}
+
+/// Every call of a plugin tool leaves a receipt the host wrote, however the call ends.
+#[test]
+fn mcp_stdio_every_plugin_call_leaves_a_receipt() -> Result<()> {
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let project = tempdir()?;
+    let plugins = tempdir()?;
+    fs::create_dir(project.path().join("board"))?;
+    fs::write(project.path().join("board/a.sch"), "v1")?;
+    write_probe_plugin(plugins.path(), "test.probe", &["probe.mjs"])?;
+    let mut client = McpClient::spawn_with_env(
+        project.path(),
+        plugins.path(),
+        false,
+        None,
+        &["--plugin-call-timeout-secs", "2"],
+        &node_env(&node, major),
+    )?;
+    approve_probe(&mut client)?;
+
+    let result = client.call_tool("test_probe__probe", json!({ "project": "board/a.sch" }))?;
+    let (uri, index) = run_index(&mut client, &result)?;
+    let receipt = &index["receipt"];
+    assert_eq!(receipt["run"], uri);
+    assert_eq!(receipt["outcome"], "ok");
+    assert_eq!(receipt["plugin"]["id"], "test.probe");
+    assert_eq!(
+        receipt["inputs"][0]["sha256"],
+        nexteda_plugin_sdk::hex_sha256(b"v1")
+    );
+    assert_eq!(receipt["outputs"][0]["path"], "probe.json");
+    assert_eq!(receipt["outputs"][0]["sha256"], index["files"][0]["sha256"]);
+    assert_eq!(
+        index["result"]["structuredContent"],
+        result["structuredContent"]
+    );
+
+    client.call_tool("test_probe__crash", json!({}))?;
+    let id = client.send_request(
+        "tools/call",
+        json!({ "name": "test_probe__hang", "arguments": {} }),
+    )?;
+    wait_for_run_file(project.path(), "started")?;
+    client.send_raw(&json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": { "requestId": id, "reason": "user stopped it" }
+    }))?;
+    wait_for_run_file(project.path(), "cancelled")?;
+    client.call_tool("test_probe__hang", json!({}))?;
+    let outcomes: Vec<Value> = receipts_on_disk(project.path())?
+        .iter()
+        .map(|r| r["outcome"].clone())
+        .collect();
+    assert_eq!(outcomes, ["ok", "failed", "cancelled", "timeout"]);
+    client.shutdown()
+}
+
+/// A plugin that writes no files has a run to cite too, and calls running side by side do not
+/// lose or mix up receipts.
+#[test]
+fn mcp_stdio_receipts_cover_plugins_without_a_run_dir_and_parallel_calls() -> Result<()> {
+    const CALLS: usize = 24;
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let project = tempdir()?;
+    let plugins = tempdir()?;
+    let dir = write_probe_plugin(plugins.path(), "test.probe", &["probe.mjs"])?;
+    let manifest_path = dir.join("nexteda-plugin.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path)?)?;
+    manifest["permissions"]["output"] = json!("none");
+    fs::write(&manifest_path, serde_json::to_vec(&manifest)?)?;
+    for i in 0..CALLS {
+        fs::write(project.path().join(format!("{i}.sch")), i.to_string())?;
+    }
+    let mut client = McpClient::spawn_with_env(
+        project.path(),
+        plugins.path(),
+        false,
+        None,
+        &[],
+        &node_env(&node, major),
+    )?;
+    approve_probe(&mut client)?;
+    for i in 0..CALLS {
+        client.send_request(
+            "tools/call",
+            json!({ "name": "test_probe__probe", "arguments": { "in": format!("{i}.sch") } }),
+        )?;
+    }
+    let mut runs = Vec::new();
+    while runs.len() < CALLS {
+        let message = client.read_message()?;
+        if message["result"]["content"].is_array() {
+            runs.push(message["result"].clone());
+        }
+    }
+    let mut asked = std::collections::BTreeSet::new();
+    for result in &runs {
+        let (_, index) = run_index(&mut client, result)?;
+        assert_eq!(index["files"], json!([]));
+        let input = &index["receipt"]["inputs"][0];
+        let name = input["path"].as_str().context("path")?;
+        let content = name.trim_end_matches(".sch");
+        assert_eq!(
+            input["sha256"],
+            nexteda_plugin_sdk::hex_sha256(content.as_bytes())
+        );
+        asked.insert(name.to_owned());
+    }
+    assert_eq!(asked.len(), CALLS);
+    assert!(!project.path().join(".nexteda/runs/test_probe").exists());
+    client.shutdown()
+}

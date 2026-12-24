@@ -14,7 +14,8 @@ const OBJECT_READ_WAIT: Duration = Duration::from_secs(90);
 use crate::plugin_launch::LaunchContext;
 use crate::plugin_proxy::ProcessPlugins;
 use crate::plugins::{LoadedPlugin, commit_tool_pin, load_plugins, plan_tool_pin};
-use crate::runs::{MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RUN_URI_TEMPLATE, read_run_resource};
+use crate::receipts::read_run;
+use crate::runs::{MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RUN_URI_TEMPLATE};
 use crate::workspace::{
     DEFAULT_LIST_MAX_ENTRIES, DEFAULT_READ_MAX_BYTES, EvidenceInput, MAX_LIST_ENTRIES,
     MAX_READ_BYTES, PROJECT_DOCS, WorkspaceSession, list_visible_files, present_workspace_docs,
@@ -990,7 +991,7 @@ impl ServerHandler for HostMcpServer {
     + '_ {
         std::future::ready(Ok(ListResourceTemplatesResult::with_all_items(vec![
             ResourceTemplate::new(RUN_URI_TEMPLATE, "plugin-run")
-                .with_description(format!("Files a plugin wrote in the run directory the host allocated for one tool call; `nexteda://run/{{pluginSlug}}/{{runId}}/` is the JSON index. Only the newest {MAX_RUNS_KEPT_PER_PLUGIN} runs per plugin are kept.")),
+                .with_description(format!("Files a plugin wrote in the run directory the host allocated for one tool call; `nexteda://run/{{pluginSlug}}/{{runId}}/` is the JSON index, with the host's receipt of the call. Only the newest {MAX_RUNS_KEPT_PER_PLUGIN} runs per plugin are kept.")),
         ])))
     }
 
@@ -1031,7 +1032,7 @@ impl ServerHandler for HostMcpServer {
                     .into());
                 }
                 if uri.starts_with(RUN_URI_PREFIX) {
-                    let contents = read_run_resource(&this.runs_root, &uri)
+                    let contents = read_run(&this.runs_root, &uri)
                         .map_err(|e| McpError::invalid_params(format!("{e:#}"), None))?
                         .ok_or_else(|| {
                             McpError::resource_not_found(
