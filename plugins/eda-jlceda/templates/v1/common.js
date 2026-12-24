@@ -61,6 +61,15 @@ async function part(id, observe) {
   return {id, x:v.x, y:v.y, pins, supplier_part:v.properties['Supplier Part'] ?? null,
     supplier:v.properties.Supplier ?? null, subPart:v.subPartName ?? null};
 }
+async function encode(file) {
+  check(file && file.size > 0 && file.size <= 16*1024*1024,"invalid export size");
+  return await new Promise((resolve,reject)=>{
+    const reader = new FileReader();
+    reader.onload=()=>resolve(String(reader.result).split(",")[1]);
+    reader.onerror=()=>reject(Error("cannot read export"));
+    reader.readAsDataURL(file);
+  });
+}
 function nets(text) {
   check(text.startsWith("!PADS-") && text.includes("*END*"), "invalid PADS netlist");
   const result = Object.create(null);

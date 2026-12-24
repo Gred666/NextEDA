@@ -17,6 +17,7 @@ mod observation;
 mod output;
 mod process;
 mod project;
+mod review;
 mod schematic;
 mod search;
 mod session;

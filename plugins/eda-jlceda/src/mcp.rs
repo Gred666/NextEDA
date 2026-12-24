@@ -15,6 +15,7 @@
 use crate::diff::compute_semantic_diff;
 use crate::output::Output;
 use crate::process::DriftCacheEntry;
+use crate::project::PageChoice;
 use crate::warm::{IDLE_ENV, Warm, parse_idle};
 use crate::{
     Adapter, AdapterError, Capability, CapabilityState, Change, CompatibilityStatus, LayoutEdit,
@@ -315,6 +316,22 @@ impl JlcedaMcpServer {
             tool_def(
                 "jlceda_export_manufacturing",
                 "Export and verify PADS netlist (design.asc), JLCEDA netlist (board.enet, the input of schreview_run), BOM CSV, pick-and-place CSV, and Gerber/drill ZIP from a host-isolated .eprj3 workcopy. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
+                object!({
+                    "type": "object",
+                    "required": ["workcopyManifest"],
+                    "properties": {
+                        "workcopyManifest": { "type": "string" },
+                        "board": { "type": "string" },
+                        "outputDir": { "type": "string" }
+                    },
+                    "additionalProperties": false
+                }),
+                false,
+                false,
+            ),
+            tool_def(
+                "jlceda_export_schematic",
+                "Write everything the schematic review reads from a host-isolated .eprj3 workcopy into one folder: the netlist (board.enet), the BOM, the official schematic check (drc.json), pin types and no-connect marks (pins.json), what every wire, label, power symbol and port connects (wiring.json), and a drawing of each page with the place of every part (page-N.svg, geometry.json). Use it before schreview_run and pass the returned `outputDir` as its `exportDir`: without these files the review cannot see no-connect marks or names that lead nowhere, and shows no pictures. All pages are read; the PCB is not, so it need not match the schematic yet. `incomplete` lists parts that could not be matched between the pages and the netlist; the review misses their pins and place. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
                 object!({
                     "type": "object",
                     "required": ["workcopyManifest"],
@@ -687,7 +704,7 @@ impl JlcedaMcpServer {
                 let page = optional_str(&options, "page")?;
                 let mut cli = lend(exe, drift, warm, keep, closing)?;
                 cli.require(&[Capability::SchematicDraw])?;
-                let project = cli.open_workcopy_page(Path::new(manifest), board, page)?;
+                let project = cli.open_workcopy_page(Path::new(manifest), board, page.into())?;
                 let (_, plan) = cli.plan_schematic(&project, &edit)?;
                 let mut payload = plan.preview();
                 payload["source"] = json!(EvidenceSource::Tool);
@@ -711,7 +728,7 @@ impl JlcedaMcpServer {
                 let mut cli = lend(exe, drift, warm, keep, closing)?;
                 cli.require(&[Capability::SchematicDraw])?;
                 visuals.require(&cli)?;
-                let project = cli.open_workcopy_page(Path::new(manifest), board, page)?;
+                let project = cli.open_workcopy_page(Path::new(manifest), board, page.into())?;
                 visuals.validate(&project)?;
                 let (before, plan) = cli.plan_schematic(&project, &edit)?;
                 plan.ensure_drawable().map_err(crate::draw::refused)?;
@@ -819,6 +836,36 @@ impl JlcedaMcpServer {
                     "board": project.board(),
                     "outputDir": out.show(&crate::project::cli_path(&exported_dir)?)?,
                     "files": crate::export::EXPORT_FILES,
+                });
+                if out.in_run_dir() {
+                    payload["pathsRelativeToRunDir"] = json!(true);
+                }
+                Ok(payload)
+            }
+            "jlceda_export_schematic" => {
+                reject_unknown_keys(&args, &["workcopyManifest", "board", "outputDir"])?;
+                let manifest = required_str(&args, "workcopyManifest")?;
+                let board = optional_str(&args, "board")?;
+                let out = Output::resolve(
+                    run_dir.as_ref(),
+                    optional_str(&args, "outputDir")?,
+                    "outputDir",
+                )?;
+                let mut cli = lend(exe, drift, warm, keep, closing)?;
+                cli.require(&[Capability::SchematicReview])?;
+                let project =
+                    cli.open_workcopy_page(Path::new(manifest), board, PageChoice::First)?;
+                let written = cli.export_for_review(&project, &out.dir)?;
+                let mut payload = json!({
+                    "source": EvidenceSource::Tool,
+                    "build": cli.build(),
+                    "compatibility": compatibility_summary(cli.compatibility()),
+                    "board": project.board(),
+                    "outputDir": out.show(&crate::project::cli_path(&written.dir)?)?,
+                    "files": written.files,
+                    "pages": written.pages,
+                    "checkFindings": written.check_findings,
+                    "incomplete": written.incomplete,
                 });
                 if out.in_run_dir() {
                     payload["pathsRelativeToRunDir"] = json!(true);
