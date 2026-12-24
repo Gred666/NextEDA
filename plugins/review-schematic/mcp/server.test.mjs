@@ -148,7 +148,7 @@ test('reviews a project netlist and writes only into the host run directory', op
     assert.deepEqual(out.rulesNotRun.ruleIds, ['R025', 'R027', 'R028', 'R044', 'R045', 'R053', 'R055', 'R060']);
     assert.equal(out.counts.P0 + out.counts.P1 + out.counts.P2 + out.counts.P3, out.findings);
     assert.ok(!('omitted' in out));
-    assert.deepEqual(out.skippedRules.map(r => r.ruleId).sort(), ['R005', 'R026', 'R064', 'R065']);
+    assert.deepEqual(out.skippedRules.map(r => r.ruleId).sort(), ['R005', 'R026', 'R064', 'R065', 'R066']);
     assert.equal(out.pathsRelativeToRunDir, true);
     for (const file of ['findings.final.json', 'lint.json', 'report.html', 'report.json']) {
       assert.ok(out.files.includes(file), file);

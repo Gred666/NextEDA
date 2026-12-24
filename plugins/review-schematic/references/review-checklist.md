@@ -1,4 +1,4 @@
-<!-- Modified by NextEDA from easyeda-schematic-review-skill@e025efc (Apache-2.0): rows C-IF-23 and C-NET-07 name the rules R061 to R065 that NextEDA added. See NOTICE. -->
+<!-- Modified by NextEDA from easyeda-schematic-review-skill@e025efc (Apache-2.0): rows C-IF-23, C-NET-03 and C-NET-07 name the rules R061 to R066 that NextEDA added. See NOTICE. -->
 # 原理图审查清单（v1.0）
 
 > 本清单是 AI / 人工审查的**完整检查面**；确定性规则 `R001~R060` 只是其中可自动化的子集。
@@ -404,7 +404,7 @@
 | --- | --- | --- | --- |
 | C-NET-01 | 网表版本/导出类型正确 | M | model.source |
 | C-NET-02 | DRC 悬空网络已处理 | D | R005 |
-| C-NET-03 | 没有单引脚网络（除测试点/天线） | D | R001 |
+| C-NET-03 | 没有单引脚网络（除测试点/天线） | D | R001；看着相接、实际没连上的地方报 R066 |
 | C-NET-04 | 没有无引脚网络 | D | R004 |
 | C-NET-05 | 没有重复位号 | D | R003 |
 | C-NET-06 | 差分对完整 | D | R014 |

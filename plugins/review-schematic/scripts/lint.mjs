@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { readJson, writeJson, createLogger, levenshtein, computeFindingKey, pageLabelOf } from './lib/util.mjs';
 import { classifyPinName, classifyNet, pinNameSegments, isPlaceholderValue } from './lib/classify-components.mjs';
 import { readBom, compareBom } from './bom-check.mjs';
+import { readDrawing } from './lib/drawing.mjs';
 import { danglingNames } from './lib/dangling-names.mjs';
+import { falseJoins } from './lib/false-joins.mjs';
 
 function mkFinding(ruleId, severity, confidence, category, params, evidence, location = {}, extra = {}) {
   return {
@@ -397,18 +399,18 @@ export function lintModel(model, options = {}) {
   const skippedRules = [];
   const push = (f) => { findings.push(f); };
   const enabled = mode === 'quick'
-    ? new Set(['R001', 'R002', 'R003', 'R004', 'R005', 'R006', 'R014', 'R015', 'R016', 'R017', 'R026', 'R029', 'R064', 'R065'])
+    ? new Set(['R001', 'R002', 'R003', 'R004', 'R005', 'R006', 'R014', 'R015', 'R016', 'R017', 'R026', 'R029', 'R064', 'R065', 'R066'])
     : mode === 'strict'
       ? new Set(['R001', 'R002', 'R003', 'R004', 'R005', 'R006', 'R007', 'R008', 'R009', 'R010', 'R011',
         'R012', 'R013', 'R014', 'R015', 'R016', 'R017', 'R018', 'R019', 'R020', 'R023', 'R025', 'R026',
         'R027', 'R028', 'R029', 'R030', 'R031', 'R032', 'R033', 'R034', 'R035', 'R036', 'R037', 'R038', 'R039',
         'R040', 'R041', 'R042', 'R043', 'R044', 'R045', 'R046', 'R047', 'R048', 'R049', 'R050', 'R051', 'R052',
-        'R053', 'R054', 'R055', 'R056', 'R058', 'R060', 'R061', 'R062', 'R063', 'R064', 'R065'])
+        'R053', 'R054', 'R055', 'R056', 'R058', 'R060', 'R061', 'R062', 'R063', 'R064', 'R065', 'R066'])
       : new Set(['R001', 'R002', 'R003', 'R004', 'R005', 'R006', 'R007', 'R008', 'R009', 'R010', 'R011',
         'R012', 'R013', 'R014', 'R015', 'R016', 'R017', 'R018', 'R019', 'R020', 'R023', 'R026', 'R029',
         'R030', 'R031', 'R032', 'R033', 'R034', 'R035', 'R036', 'R037', 'R038', 'R039',
         'R040', 'R041', 'R042', 'R043', 'R046', 'R047', 'R048', 'R049', 'R050', 'R051', 'R052',
-        'R054', 'R056', 'R058', 'R061', 'R062', 'R063', 'R064', 'R065']);
+        'R054', 'R056', 'R058', 'R061', 'R062', 'R063', 'R064', 'R065', 'R066']);
 
   // R001 single-pin nets.
   for (const net of model.nets) {
@@ -510,9 +512,10 @@ export function lintModel(model, options = {}) {
   }
 
   // R064 labels and ports, R065 power symbols whose name only one connected piece of the drawing carries.
-  const dangling = danglingNames(options.wiring, model);
+  const drawing = readDrawing(options.wiring, model);
+  const dangling = drawing.reason ? drawing : danglingNames(drawing.pieces, model);
   if (dangling.reason) {
-    for (const ruleId of ['R064', 'R065']) skippedRules.push({ ruleId, reason: dangling.reason, uids: [] });
+    for (const ruleId of ['R064', 'R065', 'R066']) skippedRules.push({ ruleId, reason: dangling.reason, uids: [] });
   }
   for (const { name, kind, page, pins, bbox } of dangling.names || []) {
     const pageFileKey = `page-${page + 1}`;
@@ -525,6 +528,28 @@ export function lintModel(model, options = {}) {
       [{ kind: 'net', net: name, pins: at, pageFileKey, bbox }],
       { pages: [label], designators: pins.map(p => p.designator), uids: pins.map(p => p.uid), nets: [name] },
       { _subjects: [`net:${name}`] }));
+  }
+
+  // R066 wires, pins and symbols drawn touching that are not connected.
+  for (const { page, sides, bbox } of dangling.reason ? [] : falseJoins(drawing.pieces, model)) {
+    const pageFileKey = `page-${page + 1}`;
+    const label = pageLabelOf(model.geometry?.pages?.[pageFileKey]) || options.wiring.pages[page].name;
+    const refs = pins => pins.map(p => `${p.designator}.${p.number}`);
+    const describe = ({ net, pins }) => {
+      const at = refs(pins).slice(0, 4).join(', ') + (pins.length > 4 ? `, … (${pins.length})` : '');
+      return net && at ? `${net} (${at})` : net || at || '—';
+    };
+    const pins = sides.flatMap(side => side.pins);
+    const nets = sides.map(side => side.net).filter(Boolean);
+    const loose = sides.filter(side => !side.net).flatMap(side => side.pins);
+    const evidence = [
+      ...sides.filter(side => side.net).map(side => ({ kind: 'net', net: side.net, pins: refs(side.pins) })),
+      ...loose.map(p => ({ kind: 'pin', uid: p.uid, designator: p.designator, pin: p.number, net: '' })),
+    ];
+    Object.assign(evidence[0], { pageFileKey, bbox });
+    push(mkFinding('R066', 'P1', 'high', 'connectivity', { page: label, sides: sides.map(describe).join(' / ') }, evidence,
+      { pages: [label], designators: pins.map(p => p.designator), uids: pins.map(p => p.uid), nets },
+      { _causes: [...nets.map(net => `net:${net}`), ...loose.map(p => `pin:${p.uid}:${p.number}`)] }));
   }
 
   // R006 power/ground pins floating.
@@ -1570,11 +1595,18 @@ function suppressFindings(findings) {
   const pinGroup = ['R046', 'R048', 'R006', 'R015', 'R011', 'R027', 'R028', 'R034', 'R036', 'R042', 'R008', 'R010', 'R002'];
   const netGroup = ['R065', 'R064', 'R005', 'R004', 'R001'];
   let count = 0;
+  // R066 is the reason why these find an open pin, or a net or a name with too little on it.
+  const causes = new Set(findings.flatMap(f => f._causes || []));
+  for (const f of findings) {
+    if (![...netGroup, 'R002'].includes(f.ruleId) || !(f._subjects || []).some(s => causes.has(s))) continue;
+    f._suppressed = true;
+    count++;
+  }
   for (const group of [pinGroup, netGroup]) {
     const claimed = new Map();
     const sorted = [...findings].sort((a, b) => group.indexOf(a.ruleId) - group.indexOf(b.ruleId));
     for (const f of sorted) {
-      if (!group.includes(f.ruleId)) continue;
+      if (!group.includes(f.ruleId) || f._suppressed) continue;
       const subjects = f._subjects || [];
       if (subjects.length && subjects.some(s => claimed.has(s))) {
         f._suppressed = true;
@@ -1588,7 +1620,7 @@ function suppressFindings(findings) {
 }
 
 function stripInternal(f) {
-  const { _subjects, _suppressed, ...rest } = f;
+  const { _subjects, _causes, _suppressed, ...rest } = f;
   return rest;
 }
 

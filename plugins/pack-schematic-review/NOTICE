@@ -13,7 +13,7 @@ because none is stated upstream.
 - references/rule-catalog.md, ai-prompts.md, report-schema.md, netlist-format.md and drc-rules.md are the
   upstream files, unchanged.
 - references/review-checklist.md is the copy shipped with the NextEDA review-schematic plugin: the upstream
-  file changed by that plugin's patches 0007 and 0010 (the rows C-IF-23 and C-NET-07 name the added rules
-  R061 to R065).
+  file changed by that plugin's patches 0007, 0010 and 0012 (the rows C-IF-23, C-NET-03 and C-NET-07 name the
+  added rules R061 to R066).
 - skills/schematic-review-method.md was written by NextEDA, adapted from two sections of the upstream SKILL.md
   ("Standard-mode workflow" and "AI review rules"); it says so at the top.

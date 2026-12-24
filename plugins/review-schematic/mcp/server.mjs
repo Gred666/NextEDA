@@ -71,7 +71,7 @@ export const TOOLS = [
       type: 'object',
       properties: {
         exportDir: { type: 'string', description: 'The folder jlceda_export_schematic wrote: an absolute path, or the nexteda://run/ link of a file in it without the file name (nexteda://run/nexteda_eda_jlceda/<runId>/<outputDir>). Brings the netlist, the BOM and the DRC result, so leave those out.' },
-        netlist: { type: 'string', description: 'Absolute path of the .enet netlist, when there is no exportDir. R064 and R065 are then skipped.' },
+        netlist: { type: 'string', description: 'Absolute path of the .enet netlist, when there is no exportDir. R064, R065 and R066 are then skipped.' },
         bom: { type: 'string', description: 'Absolute path of a BOM CSV (UTF-8, UTF-16LE or GBK). Without it R026 is skipped.' },
         drc: { type: 'string', description: 'Absolute path of a JLCEDA DRC JSON. Without it R005 is skipped.' },
         scope: { type: 'string', description: 'Limit the review: page:P1, net:VCC, designator:U1 or category:power.' },
