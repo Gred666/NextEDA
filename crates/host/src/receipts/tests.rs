@@ -246,7 +246,9 @@ fn the_receipt_says_who_ran_what_and_what_came_out() -> Result<()> {
         .map(|f| (f.subject.as_str(), f.verdict.as_str()))
         .collect();
     assert_eq!(against, [("U1 供电", "fail"), ("效率", "unverified")]);
-    assert_eq!(receipt.reported_failures[0].depends_on, ["ref:U1"]);
+    let objects = |n: usize| receipt.reported_failures[n].depends_on.clone();
+    assert_eq!(objects(0), Some(vec!["ref:U1".to_owned()]));
+    assert_eq!(objects(1), None, "not said, so it may be any");
     let on_disk = p
         .root
         .join(format!(".nexteda/receipts/acme_check/{}.json", run.run_id));
@@ -310,6 +312,43 @@ fn failures_and_oversized_data_are_recorded_as_such() -> Result<()> {
         assert!(receipt.result.is_none());
     }
     Ok(())
+}
+
+#[test]
+fn a_whole_result_the_tool_does_not_vouch_for_is_noted() {
+    let noted = |result: Value| -> Vec<(String, bool)> {
+        reported_failures(Some(&result))
+            .into_iter()
+            .map(|f| (f.verdict, f.depends_on.is_some()))
+            .collect()
+    };
+    for (result, verdict) in [
+        (json!({ "verdict": "fail" }), "fail"),
+        (json!({ "verdict": "unverified" }), "unverified"),
+        (json!({ "evidenceSource": "unverified" }), "unverified"),
+        (json!({ "source": "inference" }), "unverified"),
+        (
+            json!({ "verdict": "pass", "evidenceSource": "unverified" }),
+            "unverified",
+        ),
+    ] {
+        assert_eq!(noted(result), [(verdict.to_owned(), false)]);
+    }
+    for fine in [
+        json!({ "verdict": "pass", "evidenceSource": "tool" }),
+        json!({ "verdict": "looks good" }),
+        json!({ "evidence": [{ "reference": "check" }] }),
+        json!("text"),
+    ] {
+        assert_eq!(noted(fine), []);
+    }
+    // Entries say more than the summary above them.
+    let entry = json!({ "subject": "R1", "verdict": "fail", "dependsOn": ["part:R1"] });
+    let one = json!({ "verdict": "fail", "evidence": [entry] });
+    assert_eq!(noted(one), [("fail".to_owned(), true)]);
+    let many = noted(json!({ "evidence": vec![entry; MAX_REPORTED_FAILURES + 3] }));
+    assert_eq!(many.len(), MAX_REPORTED_FAILURES + 1);
+    assert_eq!(many.last(), Some(&("fail".to_owned(), false)));
 }
 
 #[test]

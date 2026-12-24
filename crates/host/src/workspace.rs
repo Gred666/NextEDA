@@ -20,7 +20,7 @@ pub(crate) mod attest;
 mod carry;
 
 pub const PROJECT_DOCS: [&str; 3] = ["project.md", "decisions.md", "verification.md"];
-const ALLOWED_VERDICTS: [&str; 4] = ["pass", "fail", "insufficient", "unverified"];
+pub(crate) const ALLOWED_VERDICTS: [&str; 4] = ["pass", "fail", "insufficient", "unverified"];
 const HASH_BUF_BYTES: usize = 64 * 1024;
 const FINGERPRINT_INDEX_VERSION: u32 = 2;
 /// Git `racy-git` guard window (25 ms > Windows NTFS ~15.625 ms `GetSystemTimeAsFileTime` tick).

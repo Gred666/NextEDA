@@ -376,6 +376,13 @@ fn a_tool_that_found_problems_passes_only_what_they_do_not_touch() -> Result<()>
     );
     lab.pass(&on_r1, &["hw/a.sch"], &["part:R9"])?;
     refused(lab.pass(&somewhere, &["hw/a.sch"], &["part:R9"]), "DRC");
+    // A check that was left out concerns no object, only the claim that everything passed.
+    let left_out = run_with(
+        &lab,
+        json!([{ "subject": "stackup", "verdict": "unverified", "dependsOn": [] }]),
+    )?;
+    refused(lab.pass(&left_out, &["hw/a.sch"], &[]), "stackup");
+    lab.pass(&left_out, &["hw/a.sch"], &["part:R9"])?;
     let unsure = run_with(
         &lab,
         json!([{ "subject": "loop gain", "verdict": "unverified" }]),

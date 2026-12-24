@@ -10,7 +10,7 @@ use crate::runs::{
     read_run_resource,
 };
 use crate::workspace::{
-    hash_file_streaming, hash_settled, is_link_or_reparse, is_reserved_dir_name,
+    ALLOWED_VERDICTS, hash_file_streaming, hash_settled, is_link_or_reparse, is_reserved_dir_name,
     validate_no_symlink_components, write_json_atomic,
 };
 use anyhow::{Context, Result, ensure};
@@ -139,8 +139,10 @@ pub struct ReceiptResult {
 pub struct ReportedFailure {
     pub subject: String,
     pub verdict: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub depends_on: Vec<String>,
+    /// The objects concerned. Absent: the tool did not say, so it may be any of them. Empty: none in
+    /// particular (a check that was left out), only the result as a whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depends_on: Option<Vec<String>>,
 }
 
 /// Writes the receipts of one host session.
@@ -591,24 +593,49 @@ fn collect_strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
 }
 
 fn reported_failures(structured: Option<&Value>) -> Vec<ReportedFailure> {
-    let suggestions = structured.and_then(|s| s["evidence"].as_array());
-    let failed = suggestions
-        .into_iter()
-        .flatten()
-        .filter_map(|e| Some((e, e["verdict"].as_str().filter(|v| *v != "pass")?)));
-    failed
-        .take(MAX_REPORTED_FAILURES)
+    let Some(result) = structured else {
+        return Vec::new();
+    };
+    let entries = result["evidence"].as_array().into_iter().flatten();
+    let mut failures: Vec<ReportedFailure> = entries
+        .filter_map(|e| Some((e, e["verdict"].as_str().filter(|v| *v != "pass")?)))
         .map(|(e, verdict)| ReportedFailure {
             subject: clip(e["subject"].as_str().unwrap_or_default()),
             verdict: clip(verdict),
-            depends_on: e["dependsOn"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|k| k.as_str().map(str::to_owned))
-                .collect(),
+            depends_on: e["dependsOn"].as_array().map(|keys| {
+                let keys = keys.iter().filter_map(Value::as_str);
+                keys.map(str::to_owned).collect()
+            }),
         })
-        .collect()
+        .collect();
+    let on_the_whole = |subject: String, verdict: &str| ReportedFailure {
+        subject,
+        verdict: verdict.to_owned(),
+        depends_on: None,
+    };
+    if failures.len() > MAX_REPORTED_FAILURES {
+        let more = failures.len() - MAX_REPORTED_FAILURES;
+        failures.truncate(MAX_REPORTED_FAILURES);
+        failures.push(on_the_whole(format!("{more} more entries"), "fail"));
+    }
+    if failures.is_empty()
+        && let Some(verdict) = withheld_verdict(result)
+    {
+        failures.push(on_the_whole("the result as a whole".to_owned(), verdict));
+    }
+    failures
+}
+
+/// What a tool says of its whole result when that is not a pass.
+fn withheld_verdict(result: &Value) -> Option<&str> {
+    let verdict = result["verdict"].as_str();
+    let source = ["evidenceSource", "source"]
+        .into_iter()
+        .filter_map(|key| result[key].as_str())
+        .find(|s| matches!(*s, "unverified" | "inference"));
+    verdict
+        .filter(|v| *v != "pass" && ALLOWED_VERDICTS.contains(v))
+        .or(source.map(|_| "unverified"))
 }
 
 fn clip(text: &str) -> String {

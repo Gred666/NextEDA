@@ -171,10 +171,10 @@ fn nothing_reported_against(receipt: &Receipt, input: &EvidenceInput) -> Result<
     let against: Vec<String> = receipt
         .reported_failures
         .iter()
-        .filter(|f| {
-            about.is_empty()
-                || f.depends_on.is_empty()
-                || f.depends_on.iter().any(|k| about.contains(k.trim()))
+        .filter(|f| match &f.depends_on {
+            None => true,
+            Some(_) if about.is_empty() => true,
+            Some(objects) => objects.iter().any(|k| about.contains(k.trim())),
         })
         .map(|f| format!("{} ({})", f.subject, f.verdict))
         .collect();
