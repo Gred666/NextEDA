@@ -5,6 +5,7 @@
 
 use crate::bundle::{BundleExportOptions, export_bundle};
 use crate::confirm::{self, HumanConfirmer, Refusal};
+use crate::datasheets::{self, DatasheetCache};
 use crate::experience_tools::{self, QUERY_TOOL, WRITE_TOOL};
 use crate::object_fingerprints::PluginFingerprinter;
 
@@ -48,6 +49,7 @@ const PROMOTE_TOOL: &str = "workspace_promote_workcopy";
 const RECORD_TOOL: &str = "workspace_record_evidence";
 const RECLAIM_TOOL: &str = "workspace_reclaim_from_user";
 const PINS_TOOL: &str = "plugins_verify_tool_pins";
+const FETCH_TOOL: &str = "datasheet_fetch";
 /// Tool `_meta` key telling clients the host asks the human itself, so a client-side
 /// approval card for the same call would be a second prompt for one decision.
 pub const HUMAN_CONFIRMATION_META_KEY: &str = "io.nexteda/humanConfirmation";
@@ -87,6 +89,8 @@ pub struct HostMcpServer {
     tools: Arc<Vec<Tool>>,
     subscriptions: Arc<Mutex<BTreeSet<String>>>,
     confirmer: Arc<HumanConfirmer>,
+    /// Missing only when the user data directory cannot be found; the datasheet tools say why.
+    datasheets: Arc<std::result::Result<DatasheetCache, String>>,
 }
 
 impl HostMcpServer {
@@ -133,6 +137,11 @@ impl HostMcpServer {
             ),
             subscriptions: Arc::new(Mutex::new(BTreeSet::new())),
             confirmer: Arc::new(HumanConfirmer::new(review_timeout)?),
+            datasheets: Arc::new(
+                crate::experience::default_data_dir()
+                    .map(|dir| DatasheetCache::new(&dir))
+                    .map_err(|e| format!("{e:#}")),
+            ),
         })
     }
 
@@ -379,6 +388,38 @@ impl HostMcpServer {
                 false,
                 true,
             )),
+            human_confirmed(tool_def(
+                FETCH_TOOL,
+                "Download a part's datasheet PDF into the local cache, after the user confirms the address. Public https only. Answers from the cache without asking when the file (by sha256, or by the same url) is already there. Returns sha256 and datasheetDir for datasheet_check_selection, and path for the other datasheet tools.",
+                object!({
+                    "type": "object",
+                    "required": ["url", "purpose"],
+                    "properties": {
+                        "url": { "type": "string", "description": "https address of the PDF itself, preferably on the maker's site." },
+                        "purpose": { "type": "string", "description": "Which part this is for and what you need from it; shown to the user." },
+                        "sha256": { "type": "string", "description": "Expected hash, when a record already names one; any other content is discarded." },
+                        "refresh": { "type": "boolean", "description": "Download again although the address is cached." }
+                    },
+                    "additionalProperties": false
+                }),
+                false,
+                false,
+            )),
+            tool_def(
+                "datasheet_import",
+                "Take a datasheet PDF the user put into the project into the local cache, under its sha256. Offline; the project file is left as it is.",
+                object!({
+                    "type": "object",
+                    "required": ["path"],
+                    "properties": {
+                        "path": { "type": "string", "description": "Project-relative path of the PDF." },
+                        "sha256": { "type": "string" }
+                    },
+                    "additionalProperties": false
+                }),
+                false,
+                false,
+            ),
             tool_def(
                 "pack_read",
                 "Read a declared file from a verified Layer 1 pack plugin with live SHA-256 verification.",
@@ -426,6 +467,13 @@ impl HostMcpServer {
                 )?;
                 let res = read_visible_file(&self.project_root, path, max_bytes)?;
                 return Ok((serde_json::to_value(res)?, false));
+            }
+            "datasheet_import" => {
+                let path = required_str(&args, "path")?;
+                let expected = optional_str(&args, "sha256")?;
+                let file = crate::workspace::visible_file(&self.project_root, path)?;
+                let sheet = self.datasheet_cache()?.import(&file, expected)?;
+                return Ok((serde_json::to_value(sheet)?, false));
             }
             "plugins_list" => {
                 let items: Vec<Value> = self
@@ -642,6 +690,103 @@ impl HostMcpServer {
         .map_err(|e| anyhow!("host worker panicked: {e}"))?
     }
 
+    fn datasheet_cache(&self) -> Result<&DatasheetCache> {
+        self.datasheets
+            .as_ref()
+            .as_ref()
+            .map_err(|e| anyhow!("手册缓存不可用：{e}"))
+    }
+
+    /// Download only after the human saw the address. The download runs outside the workspace
+    /// lock, and a cancelled call drops it together with its partial file.
+    async fn call_fetch(
+        &self,
+        request: CallToolRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let args = Value::Object(request.arguments.clone().unwrap_or_default());
+        let prepared = (|| {
+            let cache = self.datasheet_cache()?;
+            let url = cache.check_url(required_str(&args, "url")?)?;
+            let purpose = required_str(&args, "purpose")?.to_owned();
+            let expected = optional_str(&args, "sha256")?
+                .map(datasheets::normalize_sha256)
+                .transpose()?;
+            let cached = match (optional_bool(&args, "refresh", false)?, &expected) {
+                (true, _) => None,
+                (false, Some(sha)) => cache.get(sha)?,
+                (false, None) => cache.from_url(&url)?,
+            };
+            Ok::<_, anyhow::Error>((url, purpose, expected, cached))
+        })();
+        let (url, purpose, expected, cached) = match prepared {
+            Ok(prepared) => prepared,
+            Err(err) => return Ok(tool_error(format!("{err:#}"))),
+        };
+        if let Some(sheet) = cached {
+            return Ok(match serde_json::to_value(sheet) {
+                Ok(value) => CallToolResult::structured(value).into(),
+                Err(err) => tool_error(err.to_string()),
+            });
+        }
+        let confirmed = Confirmed {
+            tool: FETCH_TOOL,
+            audit_action: "fetch_datasheet",
+            audit_target: url.to_string(),
+            include_docs: None,
+            refusal_note: None,
+        };
+        let message = format!(
+            "NextEDA 宿主请求确认：联网下载一份器件手册。\n网址：{}\n域名：{}\n用途（模型填写，未核实）：{}\n只接收公网 https 上的 PDF，跳转后的地址同样检查；最大 {} MB，最长 {} 秒。文件存进本机缓存，不写入工程。",
+            confirm::escape_for_prompt(url.as_str()),
+            confirm::escape_for_prompt(url.host_str().unwrap_or_default()),
+            confirm::escape_for_prompt(&purpose.chars().take(200).collect::<String>()),
+            datasheets::MAX_PDF_BYTES / 1024 / 1024,
+            datasheets::FETCH_TIMEOUT.as_secs(),
+        );
+        // What is approved is this address and this expected content.
+        let digest = format!("{url} {}", expected.as_deref().unwrap_or("-"));
+        let prompt = confirm::ConfirmationPrompt {
+            digest,
+            message,
+            card: None,
+        };
+        if let Err(response) = self
+            .approval(&confirmed, request, &ctx, move |_| {
+                Ok(Preflight::Ask(prompt))
+            })
+            .await?
+        {
+            return Ok(response);
+        }
+        let outcome = tokio::select! {
+            sheet = async { self.datasheet_cache()?.fetch(&url, expected.as_deref()).await } => sheet,
+            () = ctx.ct.cancelled() => Err(anyhow!("调用已取消，没有入库")),
+        };
+        let status = if outcome.is_ok() { "ok" } else { "failed" };
+        let target = confirmed.audit_target;
+        // Readonly sessions have no project audit log.
+        let _ = self
+            .with_workspace(move |ws| {
+                ws.managed_mut()?
+                    .append_audit(
+                        "host",
+                        "fetch_datasheet",
+                        &target,
+                        status,
+                        EvidenceSource::User,
+                    )
+                    .map(|_| ())
+            })
+            .await;
+        Ok(
+            match outcome.and_then(|sheet| Ok(serde_json::to_value(sheet)?)) {
+                Ok(value) => CallToolResult::structured(value).into(),
+                Err(err) => tool_error(format!("{err:#}")),
+            },
+        )
+    }
+
     /// Promote only after the human approved this exact change set (see `confirm`).
     async fn call_promote(
         &self,
@@ -816,61 +961,10 @@ impl HostMcpServer {
         + Send
         + 'static,
     ) -> Result<CallToolResponse, McpError> {
-        let Confirmed {
-            tool,
-            audit_action,
-            audit_target,
-            include_docs,
-            refusal_note,
-        } = confirmed;
-        let refused = |mut refusal: confirm::Refusal| {
-            if let Some(note) = refusal_note {
-                refusal.message = format!("{}. {note}", refusal.message);
-            }
-            refusal
-        };
-        let args = request.arguments.unwrap_or_default();
-        let modern = confirm::uses_input_required(&ctx);
-        let approved = match request.request_state.as_deref() {
-            Some(state) if modern => {
-                if !confirm::client_accepts_form(&ctx) {
-                    let refusal = refused(confirm::missing_capability_refusal(tool));
-                    return Ok(self.refuse(audit_action, &audit_target, refusal).await);
-                }
-                self.confirmer
-                    .resume(tool, &args, state, request.input_responses.as_ref())
-            }
-            _ => {
-                let prompt = match self.with_workspace(prepare).await {
-                    Ok(Preflight::Ask(prompt)) => prompt,
-                    Ok(Preflight::Done(value)) => {
-                        return Ok(CallToolResult::structured(value).into());
-                    }
-                    Err(err) => return Ok(tool_error(format!("{err:#}"))),
-                };
-                if !confirm::client_accepts_form(&ctx) {
-                    let refusal = refused(confirm::missing_capability_refusal(tool));
-                    return Ok(self.refuse(audit_action, &audit_target, refusal).await);
-                }
-                if modern {
-                    return match self.confirmer.input_required(tool, &args, &prompt) {
-                        Ok(input) => Ok(input.into()),
-                        Err(err) => Ok(tool_error(format!("{err:#}"))),
-                    };
-                }
-                self.confirmer
-                    .ask(tool, &prompt, &ctx)
-                    .await
-                    .map(|()| prompt.digest)
-            }
-        };
-        let digest = match approved {
+        let include_docs = confirmed.include_docs;
+        let digest = match self.approval(&confirmed, request, &ctx, prepare).await? {
             Ok(digest) => digest,
-            Err(refusal) => {
-                return Ok(self
-                    .refuse(audit_action, &audit_target, refused(refusal))
-                    .await);
-            }
+            Err(response) => return Ok(response),
         };
         let ct = ctx.ct.clone();
         let outcome = self
@@ -884,6 +978,76 @@ impl HostMcpServer {
                 Ok(CallToolResult::structured(value).into())
             }
             Err(err) => Ok(tool_error(format!("{err:#}"))),
+        }
+    }
+
+    /// Ask the human; `Ok` carries the approved digest, `Err` the response to return instead.
+    async fn approval(
+        &self,
+        confirmed: &Confirmed,
+        request: CallToolRequestParams,
+        ctx: &RequestContext<RoleServer>,
+        prepare: impl FnOnce(&mut WorkspaceSession) -> Result<Preflight> + Send + 'static,
+    ) -> Result<std::result::Result<String, CallToolResponse>, McpError> {
+        let &Confirmed {
+            tool,
+            audit_action,
+            ref audit_target,
+            refusal_note,
+            ..
+        } = confirmed;
+        let refused = |mut refusal: confirm::Refusal| {
+            if let Some(note) = refusal_note {
+                refusal.message = format!("{}. {note}", refusal.message);
+            }
+            refusal
+        };
+        let args = request.arguments.unwrap_or_default();
+        let modern = confirm::uses_input_required(ctx);
+        let approved = match request.request_state.as_deref() {
+            Some(state) if modern => {
+                if !confirm::client_accepts_form(ctx) {
+                    let refusal = refused(confirm::missing_capability_refusal(tool));
+                    return Ok(Err(self.refuse(audit_action, audit_target, refusal).await));
+                }
+                self.confirmer
+                    .resume(tool, &args, state, request.input_responses.as_ref())
+            }
+            _ => {
+                let prompt = match self.with_workspace(prepare).await {
+                    Ok(Preflight::Ask(prompt)) => prompt,
+                    Ok(Preflight::Done(value)) => {
+                        return Ok(Err(CallToolResult::structured(value).into()));
+                    }
+                    Err(err) => return Ok(Err(tool_error(format!("{err:#}")))),
+                };
+                if !confirm::client_accepts_form(ctx) {
+                    let refusal = refused(confirm::missing_capability_refusal(tool));
+                    return Ok(Err(self.refuse(audit_action, audit_target, refusal).await));
+                }
+                if modern {
+                    return match self.confirmer.input_required(tool, &args, &prompt) {
+                        Ok(input) => Ok(Err(input.into())),
+                        Err(err) => Ok(Err(tool_error(format!("{err:#}")))),
+                    };
+                }
+                self.confirmer
+                    .ask(tool, &prompt, ctx)
+                    .await
+                    .map(|()| prompt.digest)
+            }
+        };
+        match approved {
+            Ok(digest) => Ok(Ok(digest)),
+            Err(refusal) => {
+                let refusal = refused(refusal);
+                let refusal = if tool == FETCH_TOOL {
+                    not_downloaded(refusal)
+                } else {
+                    refusal
+                };
+                Ok(Err(self.refuse(audit_action, audit_target, refusal).await))
+            }
         }
     }
 
@@ -1063,6 +1227,7 @@ impl ServerHandler for HostMcpServer {
                 PROMOTE_TOOL => return this.call_promote(request, context).await,
                 RECLAIM_TOOL => return this.call_reclaim(request, context).await,
                 PINS_TOOL => return this.call_verify_pins(request, context).await,
+                FETCH_TOOL => return this.call_fetch(request, context).await,
                 WRITE_TOOL => return this.call_experience_write(request, context).await,
                 RECORD_TOOL => {
                     // Anything that does not parse is refused by the ordinary path below.
@@ -1351,6 +1516,20 @@ pub(crate) fn human_confirmed(mut tool: Tool) -> Tool {
         .insert(HUMAN_CONFIRMATION_META_KEY.to_owned(), json!("elicitation"));
     tool.meta = Some(meta);
     tool
+}
+
+/// The refusals are worded for writes; a refused download says what did not happen.
+fn not_downloaded(refusal: Refusal) -> Refusal {
+    let why = if refusal.audit_status == "declined" {
+        "用户没有同意这次下载"
+    } else {
+        refusal
+            .message
+            .strip_prefix("not written: ")
+            .unwrap_or(&refusal.message)
+    };
+    let message = format!("没有下载：{why}");
+    Refusal { message, ..refusal }
 }
 
 /// One record stays the answer of a single call; a batch comes back as a list.

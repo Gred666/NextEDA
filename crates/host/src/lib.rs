@@ -12,6 +12,7 @@ pub mod bundle;
 pub mod confirm;
 pub mod credentials;
 pub mod data_dir;
+pub mod datasheets;
 pub mod evidence_deps;
 pub mod experience;
 pub mod experience_tools;
