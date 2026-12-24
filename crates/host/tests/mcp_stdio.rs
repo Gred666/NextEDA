@@ -2481,13 +2481,13 @@ fn mcp_stdio_every_plugin_call_leaves_a_receipt() -> Result<()> {
         "tools/call",
         json!({ "name": "test_probe__hang", "arguments": {} }),
     )?;
-    wait_for_run_file(project.path(), "started")?;
+    wait_for_run_file(project.path(), "test_probe", "started")?;
     client.send_raw(&json!({
         "jsonrpc": "2.0",
         "method": "notifications/cancelled",
         "params": { "requestId": id, "reason": "user stopped it" }
     }))?;
-    wait_for_run_file(project.path(), "cancelled")?;
+    wait_for_run_file(project.path(), "test_probe", "cancelled")?;
     client.call_tool("test_probe__hang", json!({}))?;
     let outcomes: Vec<Value> = receipts_on_disk(project.path())?
         .iter()

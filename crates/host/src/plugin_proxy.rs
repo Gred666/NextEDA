@@ -646,7 +646,16 @@ impl ProcessPlugins {
             }
         };
         let answer = self
-            .exchange(id, &plugin.dir, tool, &running, params, run.as_ref(), key, cancelled)
+            .exchange(
+                id,
+                &plugin.dir,
+                tool,
+                &running,
+                params,
+                run.as_ref(),
+                key,
+                cancelled,
+            )
             .await;
         blocking(move || {
             let mut result = match answer {
@@ -746,7 +755,7 @@ impl ProcessPlugins {
                 Ok(result)
             }
             Ok(Err(err)) => {
-                if !self.lock().get(id).is_some_and(|h| h.plugin.dir == dir) {
+                if self.lock().get(id).is_none_or(|h| h.plugin.dir != dir) {
                     return Err(failed(anyhow!(
                         "plugin {id} was switched off, removed or updated during the call; the call's outcome is unknown"
                     )));
