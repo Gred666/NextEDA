@@ -48,6 +48,9 @@ cargo test --locked -p nexteda-host --test mcp_stdio run_links
 NEXTEDA_EDA_PROJECT=<工程文件夹> cargo test --locked -p nexteda-host --test mcp_stdio live_an_export -- --ignored --nocapture
 # 每次插件调用的宿主回执（#452）：记什么、运行中改动、取消、超时、崩溃、并行、不写文件的插件：
 cargo test --locked -p nexteda-host receipt
+# 工具的「通过」要对得上回执（#452、#430）：编造的运行、失败的运行、改过的文件和产物、工作副本、旧记录：
+cargo test --locked -p nexteda-host --lib evidence_run
+cargo test --locked -p nexteda-host --test mcp_stdio a_tool_pass
 # 进程插件的环境清理、工作目录、进程树回收（宿主拉起进程插件；PATH 上要有 node，没有就跳过）：
 cargo test --locked -p nexteda-host --lib plugin_process
 # 进程插件入口解析与 Node --permission 授权（PATH 上要有 node 22.13+，没有就跳过）：
