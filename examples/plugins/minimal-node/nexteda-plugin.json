@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "example.bom-count",
+  "name": "BOM 计数",
+  "description": "数一数 BOM 表里有几种料、几颗器件",
+  "version": "0.1.0",
+  "kind": "process",
+  "license": "MIT",
+  "entry": "server.mjs",
+  "files": ["server.mjs"],
+  "permissions": {
+    "filesystem": "project-readonly",
+    "network": "none",
+    "externalBinary": ["node"]
+  },
+  "signature": { "publisher": "me", "status": "unsigned" }
+}
