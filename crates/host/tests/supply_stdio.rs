@@ -93,11 +93,14 @@ fn plugins_dir(root: &Path) -> std::path::PathBuf {
 }
 
 /// The host starts the plugin from its own directory. `cargo test -p nexteda-host` alone does not
-/// build it there, and an older build would test the wrong program.
+/// build it there, and an older build would test the wrong program. `--workspace`, not `-p`: with
+/// one package alone its dependencies get other features than in the `cargo test` around this, and
+/// are all built a second time (40 to 76 s per plugin on CI).
 fn build_the_plugin() {
     let mut cargo = Command::new(env!("CARGO"));
     cargo
-        .args(["build", "--locked", "-p", "nexteda-supply-jlcpcb"])
+        .args(["build", "--locked", "--workspace", "--bin"])
+        .arg("nexteda-supply-jlcpcb")
         .current_dir(env!("CARGO_MANIFEST_DIR"));
     if !cfg!(debug_assertions) {
         cargo.arg("--release");
