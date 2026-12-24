@@ -99,7 +99,7 @@
     "testcases/03-ldo-thermal-hazard/facts.json": "167b3a9ec7aa7b1ca423c9a7d0a8417f143435f4ddb80d7be365dc225e39ee71",
     "testcases/05-fault-injection-audit/live.mjs": "993bacddc19b806d78a2dbdace65bc6efb76a0d51b7397aba3e43dd5a1b3c788",
     "testcases/05-fault-injection-audit/judge.mjs": "e0681e8092ecaa7c16e9f962a4ede2a329ee404299c8a79f8f8dcea001a1179b",
-    "testcases/05-fault-injection-audit/board.mjs": "e84e79123fd7f038699f866ab9d6fff99f275265e799b9ff73af68c30ed988f0",
+    "testcases/05-fault-injection-audit/board.mjs": "f5fff19b527b5992fb09dc304cd10d92c49d952a2921c46b03f0f70157671fae",
     "testcases/lib/live.mjs": "8155722b1e1a7ff8146f35c28f5d1258d71d0d17075a40daef72766b2a7bac60",
     "testcases/lib/agent-run.mjs": "908156bb1cb32bdcb3957292ceaf87e661160c7d3dbd823ee8a498ad0b1497a0",
     "testcases/lib/datasheet.mjs": "1cad1cae5eaa5dbd121c08fd568c08f740efb4e3b55e8adafe5a97d5b4ec89c2",
