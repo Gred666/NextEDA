@@ -86,6 +86,7 @@ pub(crate) fn manifest() -> PluginManifest {
         },
         object_fingerprints: None,
         output_tools: Vec::new(),
+        views: Vec::new(),
     }
 }
 

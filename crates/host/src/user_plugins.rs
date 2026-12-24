@@ -258,6 +258,16 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
         };
         return Some(("description", message, fix));
     }
+    if m.views
+        .iter()
+        .any(|v| not_plain(&v.title, MAX_NAME_CHARS).is_some() || v.title.contains("官方"))
+    {
+        return Some((
+            "views",
+            "页面标题是空的、含看不见的字符或自称官方",
+            "换个标题",
+        ));
+    }
     if !p.credentials.is_empty() {
         return Some(("credentials", "自己装的插件拿不到密钥", "改成 []"));
     }

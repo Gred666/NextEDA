@@ -3016,3 +3016,122 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
     assert!(!project.join("planted.txt").exists());
     client.shutdown()
 }
+
+/// A plugin's page is served as an MCP Apps resource with the isolation policy inside it, and a
+/// page whose files changed is not served (#448).
+#[test]
+fn mcp_stdio_serves_a_plugin_page_with_its_policy() -> Result<()> {
+    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let (data, source) = (scratch.path().join("data"), scratch.path().join("src"));
+    let project = tempdir()?;
+    let html = "<!doctype html><title>3D</title><script>document.title='x'</script>";
+    pack_source(
+        &source,
+        "1.0.0",
+        json!({ "files": ["parts.md", "board.html"],
+                "views": [{ "id": "board3d", "title": "3D", "file": "board.html" }] }),
+    )?;
+    fs::write(source.join("board.html"), html)?;
+    let mut manager = McpClient::spawn_manager(&data, builtins.path())?;
+    manager.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    manager.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    let done = manager.call_tool("plugin_install", json!({ "source": source }))?;
+    assert_eq!(done["structuredContent"]["status"], "installed", "{done}");
+    let shown = &manager.server_requests.last().context("prompt")?["params"];
+    assert_eq!(shown["_meta"]["io.nexteda/card"]["views"], json!(["3D"]));
+    let text = shown["message"].as_str().context("message")?;
+    assert!(text.contains("项目上方多出页面：3D"), "{text}");
+
+    // An update that adds a page asks for more; declined, the installed one stays.
+    let newer = scratch.path().join("newer");
+    fs::create_dir_all(&newer)?;
+    let installed = fs::read_to_string(source.join("nexteda-plugin.json"))?;
+    let mut manifest: Value = serde_json::from_str(&installed)?;
+    manifest["views"] = json!([manifest["views"][0],
+        { "id": "more", "title": "热图", "file": "board.html" }]);
+    fs::write(source.join("nexteda-plugin.json"), manifest.to_string())?;
+    manager.elicit = Some(Box::new(|_| {
+        ElicitReply::Answer(json!({ "action": "decline" }))
+    }));
+    manager.call_tool("plugin_update", json!({ "id": "liwei.parts" }))?;
+    let shown = &manager.server_requests.last().context("prompt")?["params"];
+    assert_eq!(
+        shown["_meta"]["io.nexteda/card"]["adds"],
+        json!(["在项目上方加新的页面"])
+    );
+    manager.shutdown()?;
+
+    let data_dir = data.to_str().context("data dir")?;
+    let envs = [("NEXTEDA_DATA_DIR", data_dir)];
+    let mut client =
+        McpClient::spawn_with_env(project.path(), builtins.path(), false, None, &[], &envs)?;
+    client.initialize_with(LEGACY_PROTOCOL, json!({}))?;
+    let uri = "ui://liwei.parts/board3d";
+    let list = client.call_tool("plugins_list", json!({}))?;
+    assert_eq!(
+        list["structuredContent"]["plugins"][0]["views"],
+        json!([{ "id": "board3d", "title": "3D", "uri": uri }])
+    );
+    let listed = client.request("resources/list", json!({}))?;
+    assert!(listed.to_string().contains(uri), "{listed}");
+    let read = client.request("resources/read", json!({ "uri": uri }))?;
+    let contents = &read["result"]["contents"][0];
+    assert_eq!(contents["mimeType"], "text/html;profile=mcp-app", "{read}");
+    let csp = contents["_meta"]["io.nexteda/csp"]
+        .as_str()
+        .context("csp")?;
+    assert!(csp.contains("default-src 'none'") && csp.contains("connect-src 'none'"));
+    let page = contents["text"].as_str().context("page")?;
+    let policy =
+        format!("<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">");
+    assert!(page.starts_with(&policy) && page.ends_with(html), "{page}");
+
+    for other in [
+        "ui://liwei.parts/other",
+        "ui://nobody/board3d",
+        "ui://liwei.parts/../board3d",
+        "ui://liwei.parts",
+    ] {
+        let missing = client.request("resources/read", json!({ "uri": other }))?;
+        assert!(missing["error"].is_object(), "{other}: {missing}");
+    }
+    let store = fs::read_dir(data.join("plugins/store"))?
+        .next()
+        .context("installed")??
+        .path();
+    fs::write(store.join("board.html"), "<script>swapped()</script>")?;
+    let changed = client.request("resources/read", json!({ "uri": uri }))?;
+    assert!(changed["error"].is_object(), "{changed}");
+    client.shutdown()
+}
+
+#[test]
+fn a_view_declaration_is_checked() {
+    let manifest = |views: Value| {
+        serde_json::from_value::<nexteda_plugin_sdk::PluginManifest>(json!({
+            "schemaVersion": 1, "id": "a.b", "name": "n", "version": "1", "kind": "pack",
+            "license": "MIT", "files": ["a.html", "a.md"], "views": views,
+            "permissions": { "filesystem": "none", "network": "none" },
+            "signature": { "publisher": "me", "status": "unsigned" }
+        }))
+        .unwrap()
+        .validate()
+    };
+    let view =
+        |id: &str, title: &str, file: &str| json!({ "id": id, "title": title, "file": file });
+    assert!(manifest(json!([view("a", "3D", "a.html")])).is_ok());
+    for bad in [
+        json!([view("A", "3D", "a.html")]),
+        json!([view("../x", "3D", "a.html")]),
+        json!([view("", "3D", "a.html")]),
+        json!([view("a", " ", "a.html")]),
+        json!([view("a", "一二三四五六七八九十十一十二", "a.html")]),
+        json!([view("a", "a\nb", "a.html")]),
+        json!([view("a", "3D", "a.md")]),
+        json!([view("a", "3D", "other.html")]),
+        json!([view("a", "x", "a.html"), view("a", "y", "a.html")]),
+        json!(["a", "b", "c", "d", "e"].map(|id| view(id, "t", "a.html"))),
+    ] {
+        assert!(manifest(bad.clone()).is_err(), "{bad}");
+    }
+}

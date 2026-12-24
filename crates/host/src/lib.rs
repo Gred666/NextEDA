@@ -32,6 +32,7 @@ pub mod plugins;
 pub mod receipts;
 pub mod runs;
 pub mod user_plugins;
+pub mod views;
 pub mod workspace;
 
 pub use bundle::{BundleExportOptions, BundleReport, export_bundle};
@@ -617,6 +618,7 @@ mod tests {
             },
             object_fingerprints: None,
             output_tools: Vec::new(),
+            views: Vec::new(),
             description: None,
         };
         fs::write(
@@ -799,6 +801,7 @@ mod tests {
                 },
                 object_fingerprints: None,
                 output_tools: Vec::new(),
+                views: Vec::new(),
                 description: None,
             };
             fs::write(
@@ -957,6 +960,7 @@ mod tests {
             },
             object_fingerprints: None,
             output_tools: Vec::new(),
+            views: Vec::new(),
             description: None,
         };
         fs::write(
@@ -1359,6 +1363,7 @@ mod tests {
                 },
                 object_fingerprints: None,
                 output_tools: Vec::new(),
+                views: Vec::new(),
                 description: None,
             };
             fs::write(
