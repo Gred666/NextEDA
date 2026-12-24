@@ -133,6 +133,7 @@ fn install(root: &Path, ids: &[&str]) {
                 file_hashes: found.file_hashes,
                 enabled: true,
                 installed_at_ms: 0,
+                market: None,
                 source: Source::Folder {
                     location: "D:/插件".into(),
                 },

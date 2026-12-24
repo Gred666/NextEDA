@@ -32,6 +32,7 @@ fn main() -> Result<()> {
         ["mcp", rest @ ..] => run_mcp(rest),
         ["credentials", action, id] => run_credentials(action, id),
         ["plugin-check", source] => check_plugin(source),
+        ["market-check", market] => check_market(market),
         ["plugin-manager"] => manage_plugins(None),
         ["plugin-manager", "--plugins", dir] => manage_plugins(Some(PathBuf::from(dir))),
         ["plugin", "test", dir] => test_plugin(&PathBuf::from(dir), 60),
@@ -41,7 +42,7 @@ fn main() -> Result<()> {
             test_plugin(&PathBuf::from(dir), secs)
         }
         _ => bail!(
-            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | plugin test <dir> [--timeout-secs <n>] | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | credentials set|sample|status|remove jlcpcb-openapi"
+            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | credentials set|sample|status|remove jlcpcb-openapi"
         ),
     }
 }
@@ -137,6 +138,33 @@ fn check_plugin(source: &str) -> Result<()> {
         }
         Err(problem) => bail!("{problem}"),
     }
+}
+
+/// What a market's maintainer and its CI run: every entry must be what it says. Installs nothing.
+fn check_market(location: &str) -> Result<()> {
+    use nexteda_host::market::Market;
+    let data_dir = nexteda_host::experience::default_data_dir()?;
+    let installer = nexteda_host::plugin_install::Installer {
+        data_dir: &data_dir,
+        builtins: &[],
+        cancelled: &|| false,
+        allow_local_git: false,
+    };
+    let market = Market::load(&installer, location).map_err(|p| anyhow::anyhow!("{p}"))?;
+    let mut failed = 0;
+    for entry in &market.entries {
+        match market.stage(&installer, &entry.id) {
+            Ok(_) => println!("ok\t{}\t{}", entry.id, entry.version),
+            Err(problem) => {
+                failed += 1;
+                println!("FAIL\t{}\t{problem}", entry.id);
+            }
+        }
+    }
+    if failed > 0 {
+        bail!("{failed} of {} entries failed", market.entries.len());
+    }
+    Ok(())
 }
 
 fn run_mcp(args: &[&str]) -> Result<()> {

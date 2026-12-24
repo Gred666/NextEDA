@@ -20,6 +20,7 @@ pub mod experience;
 pub mod experience_tools;
 pub mod fingerprint_cache;
 pub mod instrument;
+pub mod market;
 pub mod mcp;
 pub(crate) mod object_fingerprints;
 pub mod plugin_install;

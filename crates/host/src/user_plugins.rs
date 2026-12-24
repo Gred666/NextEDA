@@ -72,6 +72,9 @@ pub struct Installed {
     pub enabled: bool,
     pub installed_at_ms: u64,
     pub source: Source,
+    /// The market it came from (#449).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub market: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
