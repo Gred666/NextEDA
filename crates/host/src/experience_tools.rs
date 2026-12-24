@@ -36,12 +36,12 @@ pub(crate) fn tools() -> Vec<Tool> {
         ),
         human_confirmed(tool_def(
             WRITE_TOOL,
-            "Change the experience library. The host shows the user every entry and writes only what they approve. `record`: facts with evidence (the level follows from the evidence given) and preferences the user actually said, quoted verbatim; draft a whole tested board in one call. Never record prices, stock or your own conclusions. `revoke`: retire part records (kept, hidden) or delete preferences. `export`: back up the library.",
+            "Change the experience library. The host shows the user every entry and writes only what they approve. `record`: facts with evidence (the level follows from the evidence given) and preferences the user actually said, quoted verbatim; draft a whole tested board in one call. Never record prices, stock or your own conclusions. `revoke`: retire part records (kept, hidden) or delete preferences. `export`: back up the library. `pack`: turn the recordIds the user picked into an experience pack without their project names, for them to review and share.",
             object!({
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": { "type": "string", "enum": ["record", "revoke", "export"] },
+                    "action": { "type": "string", "enum": ["record", "revoke", "export", "pack"] },
                     "parts": {
                         "type": "array",
                         "items": {
@@ -122,6 +122,13 @@ enum Change {
     Record(Entries),
     Revoke(Revocation),
     Export,
+    Pack(PackRequest),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PackRequest {
+    record_ids: Vec<i64>,
 }
 
 impl Change {
@@ -143,6 +150,7 @@ impl Change {
                 }
                 Self::Export
             }
+            "pack" => Self::Pack(serde_json::from_value(rest).context("invalid pack args")?),
             other => bail!("unknown action {other:?}"),
         })
     }
@@ -151,6 +159,7 @@ impl Change {
         match self {
             Self::Record(entries) => store.plan_record(entries),
             Self::Revoke(revocation) => store.plan_revoke(revocation),
+            Self::Pack(pack) => store.plan_pack(&pack.record_ids),
             Self::Export => Ok(ConfirmationPrompt {
                 digest: canonical_sha256(&json!({ "operation": "experience_export" }))?,
                 message: format!(
@@ -171,6 +180,7 @@ impl Change {
         match self {
             Self::Record(entries) => store.commit_record(entries, digest, cancelled),
             Self::Revoke(revocation) => store.commit_revoke(revocation, digest, cancelled),
+            Self::Pack(pack) => store.commit_pack(&pack.record_ids, digest, cancelled),
             Self::Export => {
                 anyhow::ensure!(!cancelled(), "not written: the request was cancelled");
                 store.export()
@@ -183,6 +193,7 @@ impl Change {
             Self::Record(_) => "experience_record",
             Self::Revoke(_) => "experience_revoke",
             Self::Export => "experience_export",
+            Self::Pack(_) => "experience_pack",
         }
     }
 }

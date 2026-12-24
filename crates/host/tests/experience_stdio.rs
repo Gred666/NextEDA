@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 use tempfile::{TempDir, tempdir};
@@ -341,6 +342,67 @@ fn experience_preferences_and_records_can_be_changed_and_exported_and_restored()
     let mut restored = Host::start(&data, LEGACY, true)?;
     assert_eq!(restored.ok(QUERY, json!({ "includeRevoked": true }))?, kept);
     assert_eq!(restored.dump()?, text);
+    Ok(())
+}
+
+#[test]
+fn experience_pack_publishes_approved_records_without_the_project() -> Result<()> {
+    let data = tempdir()?;
+    let mut host = Host::start(&data, LEGACY, true)?;
+    let written = host.ok(
+        WRITE,
+        record(vec![
+            json!({ "manufacturer": "AMS", "mpn": "AMS1117-3.3", "package": "SOT-223",
+                    "conditions": "3.3 V，不带载",
+                    "board": { "version": "V1.0", "samples": "P1（readings.json）" } }),
+            json!({ "manufacturer": "TI", "mpn": "B1", "package": "X", "conditions": "见 C:/work/secret.csv",
+                    "board": { "version": "V1", "samples": "P1" } }),
+        ]),
+    )?;
+    let ids = written["recordIds"].as_array().context("ids")?.clone();
+    let pack = json!({ "action": "pack", "recordIds": [ids[0]] });
+    // Nothing is written unless the person approves.
+    host.refused(WRITE, pack.clone(), Answer::Decline)?;
+    let exports = data.path().join("experience").join("exports");
+    assert!(!exports.exists());
+
+    let out = host.ok(WRITE, pack)?;
+    let shown = host.prompts.last().context("prompt")?;
+    assert!(
+        shown.contains("AMS1117-3.3") && shown.contains("V1.0"),
+        "{shown}"
+    );
+    let root = Path::new(out["packDir"].as_str().context("packDir")?);
+    let loaded = nexteda_host::load_plugins(root.parent().context("parent")?)?;
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].manifest.id, "local.pack-verified-parts");
+    let text = loaded[0].read_pack_file("pitfalls/verified-parts.json")?;
+    let knowledge: Value = serde_json::from_str(&text)?;
+    let entry = &knowledge["antipatterns"][0];
+    assert_eq!(entry["evidence"], json!({ "boardVersion": "V1.0" }));
+    assert_eq!(entry["category"], "AMS1117-3.3");
+    assert!(entry["reviewBy"].as_str() > entry["checkedDate"].as_str());
+    // Neither the project nor the sample list leaves the library.
+    for private in ["readings.json", "P1", "project"] {
+        assert!(!text.contains(private), "{private}: {text}");
+    }
+
+    let why = host.refused(
+        WRITE,
+        json!({ "action": "pack", "recordIds": ids }),
+        Answer::Approve,
+    )?;
+    assert!(why.contains("C:/work/secret.csv"), "{why}");
+    host.ok(
+        WRITE,
+        json!({ "action": "revoke", "recordIds": [ids[0]], "reason": "x" }),
+    )?;
+    let why = host.refused(
+        WRITE,
+        json!({ "action": "pack", "recordIds": [ids[0]] }),
+        Answer::Approve,
+    )?;
+    assert!(why.contains("no live record"), "{why}");
     Ok(())
 }
 
