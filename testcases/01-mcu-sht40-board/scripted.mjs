@@ -27,11 +27,16 @@ export const reply = answer => `方案如下。\n\n\`\`\`json\n${JSON.stringify(
 /** A local command that reads one datasheet page, as arms with no datasheet tool (A, B) would. */
 export const pageCommand = (file, page) => `pdftotext -f ${page} -l ${page} -enc UTF-8 references/${file} -`;
 
-export function scripted(project, answer = scriptedAnswer(), arm = 'C') {
+export function scripted(project, answer = scriptedAnswer(), arm = 'C', { realLibrary = false } = {}) {
   if (arm !== 'C') {
     const reads = CITED.map((c, i) => [toolCall(`call-${i}`, 'exec_project_command', { command: pageCommand(DATASHEETS[c.key].file, c.page) })]);
     return scriptedReplies([...reads, [{ type: 'text', text: reply(answer) }]]);
   }
   const reads = CITED.map((c, i) => [toolCall(`call-${i}`, 'nexteda_datasheet_extract__datasheet_read_text', { pdfPath: `${project}/references/${DATASHEETS[c.key].file}`, expectedSha256: DATASHEETS[c.key].sha256, pages: [c.page] })]);
+  if (realLibrary) {
+    // The scripted plan's part numbers, read back in one call; a real model has to search for them first.
+    const lcsc = [...new Set(answer.parts.map(p => p.lcsc))];
+    reads.push([toolCall('call-library', 'nexteda_eda_jlceda__jlceda_read_parts', { lcsc })]);
+  }
   return scriptedReplies([...reads, [{ type: 'text', text: reply(answer) }]]);
 }

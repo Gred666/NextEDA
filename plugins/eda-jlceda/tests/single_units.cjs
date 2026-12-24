@@ -273,7 +273,7 @@ test('parts.js takes only the exact number and reports what the library does not
   const {parts} = await partsFn(eda(async (...args) => {calls.push(args); return [found];}), {lcsc});
   assert.deepEqual(calls, [[lcsc, undefined, true]]);
   assert.deepEqual(parts[0], {lcsc:'C1', name:'n', manufacturer:'AMS', mpn:'A-1', package:null,
-    datasheet:null, pins:[{pinNumber:'1', pinName:'GND'}]});
+    datasheet:null, value:null, pins:[{pinNumber:'1', pinName:'GND'}]});
   assert.match(parts[1].pinsError, /2 units/);
   assert.equal(parts[2].error, 'matches 2 library devices');
   assert.match(parts[3].pinsError, /no usable symbol/);

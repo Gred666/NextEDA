@@ -139,7 +139,9 @@ NEXTEDA_CASE1_EXPORT=testcases/01-mcu-sht40-board/fixtures/export node testcases
 
 ### 模型部分（`live`）
 
-给模型一句话需求、锁定的手册（经 `datasheet-extract` 读）和元件库（`references/library.json`），要它追问缺的条件、选型并引页码与原文、给出画图工具能用的方案。到方案为止，不碰嘉立创客户端。判定全部是代码（`judge.mjs`），提示里没有答案：
+给模型一句话需求、锁定的手册（经 `datasheet-extract` 读）和元件库，要它追问缺的条件、选型并引页码与原文、给出画图工具能用的方案。到方案为止，不碰嘉立创客户端。判定全部是代码（`judge.mjs`），提示里没有答案：
+
+**元件从哪选（#372）**：直接跑用例 1 时不给现成清单，模型用 `jlceda_search_parts` 搜、`jlceda_read_parts` 按料号回读；判分只认本次回读到的器件（指定器件按型号认，不锁料号；阻值取元件库的 `Value`）。需要本机嘉立创专业版客户端，读不到就记「未运行」。运行器只对这两个查询工具替用户点同意。三组对照（`testcases/arms.mjs`）仍用现成清单 `references/library.json`：A、B 组没有插件，搜不了。
 
 | 检查项 | 判什么 |
 | --- | --- |

@@ -174,7 +174,7 @@ function localCommands(history, project) {
  * `prepareArm`. Local commands are in `results` too (`name: 'exec_project_command'`, with the project
  * `files` a successful command named), for every arm.
  */
-export async function runAgentTurn(ctx, { vendor, model, prompt, project, transport, effort = 'medium', confirm = async () => false, maxSteps = 12, maxTokens, tokenBudget, pin = [], arm = 'C', skills = null }) {
+export async function runAgentTurn(ctx, { vendor, model, prompt, project, transport, effort = 'medium', confirm = async () => false, maxSteps = 12, maxTokens, tokenBudget, pin = [], approveTools = [], arm = 'C', skills = null }) {
   const runtime = await import(pathToFileURL(runtimeEntry(ctx.repoRoot)).href);
   if (arm !== 'C') return runWithoutHost(runtime, ctx, { vendor, model, prompt, project, transport, effort, maxSteps, maxTokens, tokenBudget, arm, skills });
   const confirmations = [];
@@ -223,7 +223,9 @@ export async function runAgentTurn(ctx, { vendor, model, prompt, project, transp
       projectRoot: project,
       target: { provider: VENDORS[vendor]?.provider ?? vendor, model, effort, ...(maxTokens ? { maxTokens } : {}) },
       transport: capped,
-      policy: new runtime.PolicyEngine({ approvalHandler: async () => false }),
+      // Every request for the person's approval is refused, except for the tools a case names: read-only
+      // lookups it cannot run without, which a person would allow.
+      policy: new runtime.PolicyEngine({ approvalHandler: async request => ({ approved: approveTools.some(tool => request.action.endsWith(`__${tool}`)) }) }),
       host,
       ...(packCatalog ? { skillsMarkdown: packCatalog } : {}),
       maxStepsPerTurn: maxSteps,

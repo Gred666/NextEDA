@@ -393,7 +393,7 @@ impl JlcedaMcpServer {
                 // As for the search: the editor asks the online catalog, the plugin has no network.
                 let mut tool = tool_def(
                     "jlceda_read_parts",
-                    "Read parts from the JLCEDA system library by LCSC number, without opening any project: manufacturer, part number, package, datasheet link and every symbol pin. Writes library.json, which datasheet_check_selection takes as libraryPath: pass that file (under a host, its nexteda://run/ link from the result), never retype these values. Under a NextEDA host the file goes into the host's run directory (omit outputDir); run standalone, outputDir is required. A part the library does not have is reported with `error` and is left out of the file.",
+                    "Read parts from the JLCEDA system library by LCSC number, without opening any project: manufacturer, part number, package, value (resistance, capacitance) when the library gives one, datasheet link and every symbol pin. Writes library.json, which datasheet_check_selection takes as libraryPath: pass that file (under a host, its nexteda://run/ link from the result), never retype these values. Under a NextEDA host the file goes into the host's run directory (omit outputDir); run standalone, outputDir is required. A part the library does not have is reported with `error` and is left out of the file.",
                     object!({
                         "type": "object",
                         "required": ["lcsc"],
