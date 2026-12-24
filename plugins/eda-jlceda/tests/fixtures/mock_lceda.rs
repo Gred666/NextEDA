@@ -121,6 +121,8 @@ fn main() {
             "target"
         } else if code.contains("getStackup") {
             "check"
+        } else if code.contains("pinsError") && code.contains("return {parts:") {
+            "parts"
         } else if code.contains("getPrimitivesBBox") {
             "resolve"
         } else if code.contains("sch_SourcePin.setNoConnect") {
@@ -230,6 +232,12 @@ fn main() {
             let ams = r#"{"query":"C6186","parts":[{"lcsc":"C9900003397","mpn":"AMS1117-3.3-YJLTY"},{"lcsc":"C6186","mpn":"AMS1117-3.3","jlcpcbClass":"Basic Part"}]}"#;
             let (first, second) = if mode.contains("search_swapped") { (ams, sht) } else { (sht, ams) };
             ok(&format!(r#"{{"results":[{first},{second}]}}"#));
+        }
+        // Answers `C6186` and `C1`, in that order.
+        ["invoke", ..] if action == "parts" => {
+            let ams = r#"{"lcsc":"C6186","name":"AMS1117-3.3","manufacturer":"AMS","mpn":"AMS1117-3.3","package":"SOT-223","datasheet":null,"pins":[{"pinNumber":"1","pinName":"GND"}]}"#;
+            let none = r#"{"lcsc":"C1","error":"is not in the part library"}"#;
+            ok(&format!(r#"{{"parts":[{ams},{none}]}}"#));
         }
         // What `MockCli::set_page` stored: the page before and, once drawn, after the edit.
         ["invoke", ..] if ["resolve", "inspect", "draw"].contains(&action.as_str()) => {

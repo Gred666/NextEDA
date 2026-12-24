@@ -160,6 +160,7 @@ fn jlceda_mcp_stdio_lists_tools_and_computes_semantic_diff() -> Result<()> {
         "jlceda_export_schematic",
         "jlceda_diff_snapshots",
         "jlceda_search_parts",
+        "jlceda_read_parts",
         "jlceda_plan_schematic",
         "jlceda_apply_schematic",
         "jlceda_read_ratlines",
@@ -2115,6 +2116,55 @@ fn parts_are_searched_without_opening_a_project() -> Result<()> {
         let resp = client.request(
             "tools/call",
             json!({ "name": "jlceda_search_parts", "arguments": bad }),
+        )?;
+        assert_eq!(resp["result"]["isError"], true, "{bad}: {resp}");
+        assert_eq!(mock.count("open|")?, 0, "{bad} opened a session");
+    }
+    client.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn parts_read_by_number_leave_the_library_file_the_selection_check_takes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = fixtures::MockCli::build(dir.path(), "4.1.123.e61f456f")?;
+    let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
+    client.init()?;
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out)?;
+    let arguments = json!({ "lcsc": ["c6186", "C1"], "outputDir": out });
+    mock.clear_log()?;
+    let read = tool_ok(&mut client, "jlceda_read_parts", arguments.clone())?;
+    assert_eq!(read["parts"][1]["error"], "is not in the part library");
+    let written = std::fs::read(out.join("library.json"))?;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&written)?,
+        json!({ "C6186": { "manufacturer": "AMS", "mpn": "AMS1117-3.3", "package": "SOT-223",
+                           "pins": [{ "pinNumber": "1", "pinName": "GND" }] } })
+    );
+    // No project is opened for it.
+    assert_eq!(
+        (mock.count("invoke|parts")?, mock.count("invoke|target")?),
+        (1, 0)
+    );
+
+    // A second read into the same directory would overwrite the first.
+    let again = client.request(
+        "tools/call",
+        json!({ "name": "jlceda_read_parts", "arguments": arguments }),
+    )?;
+    assert_eq!(again["result"]["isError"], true, "{again}");
+
+    for bad in [
+        json!({ "lcsc": ["AMS1117"], "outputDir": out }),
+        json!({ "lcsc": [], "outputDir": out }),
+        json!({ "lcsc": ["C6186"] }),
+        json!({ "lcsc": ["C6186"], "outputDir": out, "board": "b" }),
+    ] {
+        mock.clear_log()?;
+        let resp = client.request(
+            "tools/call",
+            json!({ "name": "jlceda_read_parts", "arguments": bad }),
         )?;
         assert_eq!(resp["result"]["isError"], true, "{bad}: {resp}");
         assert_eq!(mock.count("open|")?, 0, "{bad} opened a session");

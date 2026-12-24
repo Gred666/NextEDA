@@ -45,7 +45,7 @@ export async function offline(ctx) {
   }
   checks.push(...(await checkDatasheets(ctx, selection.parts.map(p => ({ key: p.key, id: `c1-datasheet-${p.key}`, part: p.part, facts: p.facts })))));
 
-  checks.push(...(await selectionChecks(ctx, library)));
+  checks.push(...(await selectionChecks(ctx)));
 
   // 3. The board carries the selected parts, and REQ-01's resistors.
   const onBoard = Object.values(board.components).map(c => c.props);

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import { DATASHEETS } from '../lib/datasheet.mjs';
-import { judgeReport, libraryReadback, RECORDS } from './selection.mjs';
+import { judgeReport, RECORDS } from './selection.mjs';
 
 const read = rel => JSON.parse(fs.readFileSync(new URL(rel, import.meta.url), 'utf8'));
 const gate = (name, status, reasons = []) => ({ gate: name, status, reasons });
@@ -26,9 +26,14 @@ test('the records name the parts of the selection table and their locked datashe
   }
 });
 
-test('the library readback keeps pins and drops the LCSC suffix of a part name', () => {
-  const out = libraryReadback({ C1: { name: 'AB_C1', pins: [{ pinNumber: '1', pinName: 'A', x: 3 }] } });
-  assert.deepEqual(out, { C1: { mpn: 'AB', pins: [{ pinNumber: '1', pinName: 'A' }] } });
+test('every record names its part as the library does', () => {
+  const library = read('./fixtures/library-readback.json');
+  for (const key of RECORDS) {
+    const { part } = read(`./fixtures/selections/${key}.json`);
+    const found = library[part.lcsc];
+    assert.ok(found, `${key}: ${part.lcsc} was not read from the library`);
+    assert.deepEqual([part.mpn, part.package], [found.mpn, found.package], key);
+  }
 });
 
 test('a failing gate fails the case unless it is a known gap, and a known gap never passes', () => {

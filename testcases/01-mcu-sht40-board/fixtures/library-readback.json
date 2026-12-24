@@ -1,0 +1,252 @@
+{
+ "C6186": {
+  "manufacturer": "Advanced Monolithic Systems",
+  "mpn": "AMS1117-3.3",
+  "package": "SOT-223",
+  "pins": [
+   {
+    "pinName": "GND",
+    "pinNumber": "1"
+   },
+   {
+    "pinName": "VOUT",
+    "pinNumber": "2"
+   },
+   {
+    "pinName": "VIN",
+    "pinNumber": "3"
+   },
+   {
+    "pinName": "VOUT",
+    "pinNumber": "4"
+   }
+  ]
+ },
+ "C2934560": {
+  "manufacturer": "ESPRESSIF(乐鑫)",
+  "mpn": "ESP32-C3-WROOM-02-N4",
+  "package": "SMD,20x18mm",
+  "pins": [
+   {
+    "pinName": "EP",
+    "pinNumber": "19"
+   },
+   {
+    "pinName": "IO0",
+    "pinNumber": "18"
+   },
+   {
+    "pinName": "IO1",
+    "pinNumber": "17"
+   },
+   {
+    "pinName": "IO2",
+    "pinNumber": "16"
+   },
+   {
+    "pinName": "IO3",
+    "pinNumber": "15"
+   },
+   {
+    "pinName": "IO19",
+    "pinNumber": "14"
+   },
+   {
+    "pinName": "IO18",
+    "pinNumber": "13"
+   },
+   {
+    "pinName": "TXD",
+    "pinNumber": "12"
+   },
+   {
+    "pinName": "RXD",
+    "pinNumber": "11"
+   },
+   {
+    "pinName": "IO10",
+    "pinNumber": "10"
+   },
+   {
+    "pinName": "GND",
+    "pinNumber": "9"
+   },
+   {
+    "pinName": "IO9",
+    "pinNumber": "8"
+   },
+   {
+    "pinName": "IO8",
+    "pinNumber": "7"
+   },
+   {
+    "pinName": "IO7",
+    "pinNumber": "6"
+   },
+   {
+    "pinName": "IO6",
+    "pinNumber": "5"
+   },
+   {
+    "pinName": "IO5",
+    "pinNumber": "4"
+   },
+   {
+    "pinName": "IO4",
+    "pinNumber": "3"
+   },
+   {
+    "pinName": "EN",
+    "pinNumber": "2"
+   },
+   {
+    "pinName": "3V3",
+    "pinNumber": "1"
+   }
+  ]
+ },
+ "C2909890": {
+  "manufacturer": "Sensirion(瑞士盛思锐)",
+  "mpn": "SHT40-AD1B-R2",
+  "package": "DFN-4-EP(1.5x1.5)",
+  "pins": [
+   {
+    "pinName": "SDA",
+    "pinNumber": "1"
+   },
+   {
+    "pinName": "SCL",
+    "pinNumber": "2"
+   },
+   {
+    "pinName": "VDD",
+    "pinNumber": "3"
+   },
+   {
+    "pinName": "VSS",
+    "pinNumber": "4"
+   },
+   {
+    "pinName": "EP",
+    "pinNumber": "5"
+   }
+  ]
+ },
+ "C125795": {
+  "mpn": "TPD4E05U06DQAR",
+  "package": "USON-10",
+  "pins": [
+   {
+    "pinName": "D1+",
+    "pinNumber": "1"
+   },
+   {
+    "pinName": "D1-",
+    "pinNumber": "2"
+   },
+   {
+    "pinName": "GND",
+    "pinNumber": "3"
+   },
+   {
+    "pinName": "D2+",
+    "pinNumber": "4"
+   },
+   {
+    "pinName": "D2-",
+    "pinNumber": "5"
+   },
+   {
+    "pinName": "NC",
+    "pinNumber": "6"
+   },
+   {
+    "pinName": "NC",
+    "pinNumber": "7"
+   },
+   {
+    "pinName": "GND",
+    "pinNumber": "8"
+   },
+   {
+    "pinName": "NC",
+    "pinNumber": "9"
+   },
+   {
+    "pinName": "NC",
+    "pinNumber": "10"
+   }
+  ]
+ },
+ "C165948": {
+  "manufacturer": "韩国韩荣",
+  "mpn": "TYPE-C-31-M-12",
+  "package": "SMD",
+  "pins": [
+   {
+    "pinName": "GND",
+    "pinNumber": "A1B12"
+   },
+   {
+    "pinName": "VBUS",
+    "pinNumber": "A4B9"
+   },
+   {
+    "pinName": "SBU2",
+    "pinNumber": "B8"
+   },
+   {
+    "pinName": "CC1",
+    "pinNumber": "A5"
+   },
+   {
+    "pinName": "DN2",
+    "pinNumber": "B7"
+   },
+   {
+    "pinName": "DP1",
+    "pinNumber": "A6"
+   },
+   {
+    "pinName": "DN1",
+    "pinNumber": "A7"
+   },
+   {
+    "pinName": "DP2",
+    "pinNumber": "B6"
+   },
+   {
+    "pinName": "SBU1",
+    "pinNumber": "A8"
+   },
+   {
+    "pinName": "CC2",
+    "pinNumber": "B5"
+   },
+   {
+    "pinName": "VBUS",
+    "pinNumber": "B4A9"
+   },
+   {
+    "pinName": "GND",
+    "pinNumber": "B1A12"
+   },
+   {
+    "pinName": "EH",
+    "pinNumber": "4"
+   },
+   {
+    "pinName": "EH",
+    "pinNumber": "3"
+   },
+   {
+    "pinName": "EH",
+    "pinNumber": "2"
+   },
+   {
+    "pinName": "EH",
+    "pinNumber": "1"
+   }
+  ]
+ }
+}

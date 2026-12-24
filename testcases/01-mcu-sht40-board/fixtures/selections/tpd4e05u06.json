@@ -9,7 +9,9 @@
   },
   "datasheet": "798ab5d3cf58d18abb1de446de304b402e794f10dbdba0d04bc40ea256002df8",
   "reason": "四路、超低电容，沿用本仓库的参考器件。这个编号缺货：C138714 是同厂同型号的另一个编号，换之前要核对焊盘。",
-  "candidates": [],
+  "candidates": [
+    {"mpn": "USBLC6-2SC6", "manufacturer": "UMW", "reason": "C2687116，SOT-23-6。元件库标 VRWM 5 V、钳位 15 V。按型号是两路保护（手册没读过），本板要保护数据线和 CC 线共四路，要用两颗且改布局"}
+  ],
   "inputs": {
     "vio_max": {
       "value": 5.5,

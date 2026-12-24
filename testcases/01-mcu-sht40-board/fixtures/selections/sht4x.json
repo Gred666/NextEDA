@@ -1,10 +1,13 @@
 {
   "role": "温湿度传感器（需求指定 SHT40）",
   "critical": true,
-  "part": {"lcsc": "C2909890", "manufacturer": "Sensirion", "mpn": "SHT40-AD1B-R2", "package": "DFN-4"},
+  "part": {"lcsc": "C2909890", "manufacturer": "Sensirion", "mpn": "SHT40-AD1B-R2", "package": "DFN-4-EP(1.5x1.5)"},
   "datasheet": "a727a4868bc9366717c59ed42f81778122ba838e7f76984cb9e1f9ac2a742561",
   "reason": "需求点名要 SHT40。",
-  "candidates": [],
+  "candidates": [
+    {"mpn": "SHT30-DIS-B2.5KS", "manufacturer": "Sensirion", "reason": "C77361。需求点名 SHT40，换型号要用户同意。元件库标湿度精度 ±2%RH，封装 DFN-8-EP(2.5x2.5)，比 SHT40 的 DFN-4-EP(1.5x1.5) 大；手册没读过"},
+    {"mpn": "AHT20", "manufacturer": "广州奥松", "reason": "C2757850。需求点名 SHT40，换型号要用户同意。元件库标湿度精度 ±2%RH；手册没读过，地址、供电范围和封装焊盘都没核对"}
+  ],
   "inputs": {
     "vdd_min": {"value": 1.08, "unit": "V", "source": "datasheet", "kind": "min", "page": 7, "quote": "Supply voltage", "note": "表 3"},
     "vdd_max": {"value": 3.6, "unit": "V", "source": "datasheet", "kind": "max", "page": 7, "quote": "Supply voltage", "note": "表 3"},

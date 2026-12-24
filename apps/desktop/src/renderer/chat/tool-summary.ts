@@ -57,6 +57,7 @@ const PLUGIN_ACTIONS: Record<string, string> = {
   jlceda_export_schematic: "导出原理图准备审查",
   jlceda_render_visuals: "出图",
   jlceda_search_parts: "在嘉立创查料",
+  jlceda_read_parts: "按编号读嘉立创元件库",
   jlceda_diff_snapshots: "对比改前和改后",
   jlceda_object_fingerprints: "核对器件和走线有没有改过",
   schreview_run: "按清单评审原理图",
