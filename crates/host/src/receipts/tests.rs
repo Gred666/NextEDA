@@ -59,7 +59,7 @@ fn put(path: &Path, text: &str) -> Result<()> {
     Ok(fs::write(path, text)?)
 }
 
-fn manifest() -> PluginManifest {
+pub(crate) fn manifest() -> PluginManifest {
     PluginManifest {
         schema_version: 1,
         id: "acme.check".into(),

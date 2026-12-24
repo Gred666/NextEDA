@@ -333,7 +333,7 @@ test("项目菜单和检查页：宿主连上后显示真实状态、证据和�
   // 助手记一条证据：宿主在提交后推送，右边立刻出现检查页（核对间隔是 10 分钟，只能是推送）
   await tool(
     page,
-    `工具 workspace_record_evidence {"subject":"上拉电阻核对","verdict":"pass","source":"tool","reference":"calc-1","files":["hardware/board1/board.txt"]}`,
+    `工具 workspace_record_evidence {"subject":"上拉电阻核对","verdict":"fail","source":"tool","reference":"calc-1","files":["hardware/board1/board.txt"]}`,
   );
   await expect(checks(page)).toContainText("上拉电阻核对", { timeout: 5000 });
   await expect(checks(page)).toContainText("检查程序跑出来的");
@@ -361,7 +361,7 @@ test("检查页：用户手改了证据绑定的文件，核对后标黄失效",
   await trustProject(app, page);
   await tool(
     page,
-    `工具 workspace_record_evidence {"subject":"上拉电阻核对","verdict":"pass","source":"tool","reference":"calc-1","files":["hardware/board1/board.txt"]}`,
+    `工具 workspace_record_evidence {"subject":"上拉电阻核对","verdict":"fail","source":"tool","reference":"calc-1","files":["hardware/board1/board.txt"]}`,
   );
   await expect(checks(page)).toContainText("上拉电阻核对");
   await expect(checks(page)).not.toContainText("已失效");

@@ -11,7 +11,7 @@ const MAX_ALSO: usize = 49;
 /// Bound files up to this size are looked into for the `simulated` mark.
 const MAX_SIMULATED_PROBE_BYTES: u64 = 8 * 1024 * 1024;
 
-/// One more conclusion sharing the top-level `source`, `files`, `runId` and `instrument`.
+/// One more conclusion sharing the top-level `source`, `files`, `runId`, `run` and `instrument`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AlsoInput {
@@ -61,6 +61,7 @@ pub(crate) fn split(mut input: EvidenceInput) -> Result<Vec<EvidenceInput>> {
             instrument: first.instrument.clone(),
             reading: more.reading,
             also: Vec::new(),
+            run: first.run.clone(),
         });
     }
     Ok(all)

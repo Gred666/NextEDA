@@ -624,6 +624,18 @@ fn ensure_existing_real_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The files of a run as they are now; `None` when its directory is gone or never was.
+pub(crate) fn index_run(runs_root: &Path, run: &RunUri) -> Result<Option<RunIndex>> {
+    let run = RunUri {
+        slug: run.slug.clone(),
+        run_id: run.run_id.clone(),
+        segments: Vec::new(),
+    };
+    locate(runs_root, &run, &run.index_uri())?
+        .map(|(path, real)| index_run_dir(&path, &real, &run.slug, &run.run_id))
+        .transpose()
+}
+
 /// `(mime type, served as text when it is valid UTF-8)`.
 fn run_mime(name: &str) -> (&'static str, bool) {
     let ext = name

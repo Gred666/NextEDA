@@ -15,4 +15,12 @@ describe("the lead records the dependencies a tool gave", () => {
     expect(lead?.systemPrompt).toContain("written relative to the project root");
     expect(lead?.systemPrompt).toContain("Never write a `dependsOn` that no tool gave you");
   });
+
+  it("is told to cite the run and to call its own scripts inference (#452)", () => {
+    const lead = BUILTIN_AGENT_PROFILES.find((p) => p.name === "lead");
+    expect(lead?.systemPrompt).toContain("A `pass` with source `tool` needs `run`");
+    expect(lead?.systemPrompt).toContain(
+      "What you computed yourself, with a script or a command, is `inference`",
+    );
+  });
 });

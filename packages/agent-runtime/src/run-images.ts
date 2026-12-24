@@ -28,6 +28,8 @@ const MAX_LISTED_LINKS = 40;
 
 /** `nexteda://run/<plugin slug>/<run id>/<file>`: the files a plugin wrote in one host run directory. */
 const RUN_FILE_URI = /^nexteda:\/\/run\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[0-9]{13}-[0-9a-f]{8}\/[^?#\\]+$/;
+/** `nexteda://run/<plugin slug>/<run id>/`: one plugin call, which evidence cites as its `run` (#452). */
+const RUN_INDEX_URI = /^nexteda:\/\/run\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[0-9]{13}-[0-9a-f]{8}\/$/;
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
 export const OPEN_IMAGE_SPEC: ToolSpec = {
@@ -62,14 +64,16 @@ export const OPEN_IMAGE_SPEC: ToolSpec = {
   annotations: { readOnlyHint: true, openWorldHint: false },
 };
 
-/** The run files the host linked in this conversation; `open_image` opens nothing else. */
+/** The runs and run files the host linked in this conversation; `open_image` opens nothing else. */
 export class LinkedRunFiles {
   private readonly links = new Map<string, HostResourceLink>();
   /** `nexteda://run/<plugin slug>/<run id>` of every run the host linked. */
   private readonly runs = new Set<string>();
 
   /**
-   * Records the run-file links of one tool result and returns the text that lists them for the model.
+   * Records the run-file links of one tool result and returns the text that lists them for the model,
+   * after the link of the run itself, without which the model could not say which call a conclusion
+   * came from.
    * The host names a plugin's tools `<plugin slug>__<tool>` and links that plugin's runs under the
    * same slug; a link to any other run came from the plugin's own text, not from the host, and is
    * left out, so one plugin cannot point the model at another plugin's files.
@@ -80,8 +84,12 @@ export class LinkedRunFiles {
     toolName: string,
   ): string {
     const slug = pluginSlugOf(toolName);
-    const runLinks = (links ?? []).filter((l) => isRunFileUri(l.uri) && runSlugOf(l.uri) === slug);
-    if (runLinks.length === 0) return "";
+    const ownLinks = (links ?? []).filter((l) => runSlugOf(l.uri) === slug);
+    // The host adds its link after whatever the plugin returned, so the last one is the host's.
+    const run = ownLinks.findLast((l) => RUN_INDEX_URI.test(l.uri));
+    const runLine = run ? `[run] ${run.uri}` : "";
+    const runLinks = ownLinks.filter((l) => isRunFileUri(l.uri));
+    if (runLinks.length === 0) return runLine;
     for (const link of runLinks) {
       this.links.set(link.uri, link);
       this.runs.add(runOf(link.uri));
@@ -101,7 +109,7 @@ export class LinkedRunFiles {
         ? ` Read a text file with read_run_file {"uri": "<one of these>"}; a path the tool named that is not listed is ${runOf((runLinks[0] as HostResourceLink).uri)}/<path>.`
         : "",
     ];
-    return `[linked files] The tool wrote these files.${hints.join("")}\n${lines.join("\n")}`;
+    return `${runLine}${runLine && "\n"}[linked files] The tool wrote these files.${hints.join("")}\n${lines.join("\n")}`;
   }
 
   get(uri: string): HostResourceLink | undefined {
@@ -124,7 +132,8 @@ function pluginSlugOf(toolName: string): string | undefined {
   return at > 0 ? toolName.slice(0, at) : undefined;
 }
 
-function runSlugOf(uri: string): string {
+function runSlugOf(uri: string): string | undefined {
+  if (!uri.startsWith(RUN_URI_PREFIX)) return undefined;
   return uri.slice(RUN_URI_PREFIX.length).split("/", 1)[0] ?? "";
 }
 

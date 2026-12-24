@@ -307,7 +307,7 @@ fn mcp_stdio_readonly_mode_is_zero_intrusion_browsable_and_caches_evidence() -> 
         "workspace_record_evidence",
         json!({
             "subject": "BOM check",
-            "verdict": "pass",
+            "verdict": "fail",
             "source": "tool",
             "reference": "readonly-audit",
             "files": ["hardware/bom.csv"]
@@ -408,7 +408,7 @@ fn mcp_stdio_managed_scoped_workcopy_promote_subscribe_bundle_and_pins() -> Resu
         "workspace_record_evidence",
         json!({
             "subject": "board baseline",
-            "verdict": "pass",
+            "verdict": "fail",
             "source": "tool",
             "reference": "baseline-hash",
             "files": ["hardware/board1/board.txt"]
@@ -717,7 +717,7 @@ fn mcp_stdio_validates_args_subscriptions_and_destructive_annotations() -> Resul
         "workspace_record_evidence",
         json!({
             "subject": "check",
-            "verdict": "pass",
+            "verdict": "fail",
             "source": "tool",
             "reference": "ref",
             "file": "project.md"
@@ -2036,7 +2036,7 @@ fn mcp_stdio_evidence_expires_by_object_and_lists_checks_to_rerun() -> Result<()
     for (subject, key) in [("sensor", "req:R-1"), ("ldo", "req:R-2")] {
         let ev = client.call_tool(
             "workspace_record_evidence",
-            json!({ "subject": subject, "verdict": "pass", "source": "tool",
+            json!({ "subject": subject, "verdict": "fail", "source": "tool",
                     "reference": format!("check {subject}"), "dependsOn": [key] }),
         )?;
         assert_eq!(ev["isError"], false, "{ev}");
@@ -2044,7 +2044,7 @@ fn mcp_stdio_evidence_expires_by_object_and_lists_checks_to_rerun() -> Result<()
     }
     let typo = client.call_tool(
         "workspace_record_evidence",
-        json!({ "subject": "x", "verdict": "pass", "source": "tool", "reference": "x",
+        json!({ "subject": "x", "verdict": "fail", "source": "tool", "reference": "x",
                 "dependsOn": ["req:R-9"] }),
     )?;
     assert_eq!(typo["isError"], true);
@@ -2129,7 +2129,7 @@ fn mcp_stdio_plugin_fingerprints_expire_only_the_changed_part() -> Result<()> {
     let record = |client: &mut McpClient, subject: &str, file: &str, key: &str| -> Result<Value> {
         let ev = client.call_tool(
             "workspace_record_evidence",
-            json!({ "subject": subject, "verdict": "pass", "source": "tool",
+            json!({ "subject": subject, "verdict": "fail", "source": "tool",
                     "reference": format!("check {subject}"), "files": [file],
                     "dependsOn": [key] }),
         )?;
@@ -2536,5 +2536,60 @@ fn mcp_stdio_receipts_cover_plugins_without_a_run_dir_and_parallel_calls() -> Re
     }
     assert_eq!(asked.len(), CALLS);
     assert!(!project.path().join(".nexteda/runs/test_probe").exists());
+    client.shutdown()
+}
+
+/// Through the real host: a tool "pass" is taken only with the link of a call that read the file
+/// as it is now, and a session later the record still says which call that was.
+#[test]
+fn mcp_stdio_a_tool_pass_must_cite_a_run_that_read_the_current_file() -> Result<()> {
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let project = tempdir()?;
+    let plugins = tempdir()?;
+    let board = project.path().join("board.sch");
+    fs::write(&board, "v1")?;
+    write_probe_plugin(plugins.path(), "test.probe", &["probe.mjs"])?;
+    let envs = node_env(&node, major);
+    let mut client =
+        McpClient::spawn_with_env(project.path(), plugins.path(), false, None, &[], &envs)?;
+    approve_probe(&mut client)?;
+    let record = |client: &mut McpClient, run: Option<&str>| {
+        let mut evidence = json!({ "subject": "DRC", "verdict": "pass", "source": "tool",
+                                   "reference": "DRC 0 errors", "files": ["board.sch"] });
+        if let Some(run) = run {
+            evidence["run"] = json!(run);
+        }
+        client.call_tool("workspace_record_evidence", evidence)
+    };
+    let refused = record(&mut client, None)?;
+    assert!(error_text(&refused).contains("set `run`"), "{refused}");
+    let made_up = "nexteda://run/test_probe/1765843200000-1a2b3c4d/";
+    let refused = record(&mut client, Some(made_up))?;
+    assert!(error_text(&refused).contains("no record"), "{refused}");
+
+    let checked = client.call_tool("test_probe__probe", json!({ "project": "board.sch" }))?;
+    let (run, _) = run_index(&mut client, &checked)?;
+    fs::write(&board, "v2 edited")?;
+    let refused = record(&mut client, Some(&run))?;
+    assert!(error_text(&refused).contains("changed after"), "{refused}");
+
+    let checked = client.call_tool("test_probe__probe", json!({ "project": "board.sch" }))?;
+    let (run, _) = run_index(&mut client, &checked)?;
+    let recorded = record(&mut client, Some(&run))?;
+    assert_eq!(recorded["isError"], false, "{recorded}");
+    assert_eq!(recorded["structuredContent"]["run"]["uri"], run);
+    client.shutdown()?;
+
+    let mut client =
+        McpClient::spawn_with_env(project.path(), plugins.path(), false, None, &[], &envs)?;
+    client.initialize()?;
+    let listed = client.call_tool("workspace_list_evidence", json!({}))?;
+    let evidence = &listed["structuredContent"]["evidence"];
+    assert_eq!(evidence.as_array().map(Vec::len), Some(1), "{listed}");
+    assert_eq!(evidence[0]["run"]["plugin"], "test.probe");
+    assert_eq!(evidence[0]["stale"], false);
     client.shutdown()
 }

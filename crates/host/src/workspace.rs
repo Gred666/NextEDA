@@ -3,6 +3,7 @@
 //! and 6-grade provenance evidence store.
 
 use crate::evidence_deps;
+use crate::evidence_run::{EvidenceRun, cited_run};
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::{EvidenceSource, canonical_sha256, hex_sha256};
 use serde::{Deserialize, Serialize};
@@ -267,6 +268,10 @@ pub struct EvidenceInput {
     /// More conclusions of the same source in one call.
     #[serde(default)]
     pub also: Vec<attest::AlsoInput>,
+    /// `nexteda://run/...` of the plugin call a `tool` conclusion came from; see `evidence_run`.
+    /// A run link in `reference` counts as well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,6 +301,9 @@ pub struct EvidenceRecord {
     /// The client through which a person confirmed this (`measurement` and `user`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed_via: Option<String>,
+    /// The plugin call the host found behind this conclusion; absent before #452.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<EvidenceRun>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,6 +326,10 @@ pub struct EvidenceView {
     /// Judged by whole files only because a plugin has not answered for its objects yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub objects_pending: bool,
+    /// Says a tool found this, but the host saw no such plugin call (also every tool conclusion
+    /// recorded before #452).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub source_unverified: bool,
 }
 
 /// One check to run again after a design change, with every stale conclusion it would refresh.
@@ -495,7 +507,8 @@ impl ReadonlyWorkspace {
         );
         self.ensure_cache_dir()?;
         let current_fp = self.fingerprints()?;
-        let bound_files = bind_evidence_files(input.files, &current_fp)?;
+        let bound_files = bind_evidence_files(&input.files, &current_fp)?;
+        let run = cited_run(&self.runs_dir(), &input, &bound_files, &current_fp)?;
         let depends_on = evidence_deps::normalize_depends_on(&input.depends_on)?;
         let bound_objects = with_object_oracle(
             &self.fingerprinter,
@@ -531,6 +544,7 @@ impl ReadonlyWorkspace {
             instrument: input.instrument,
             reading: input.reading,
             confirmed_via: None,
+            run,
         })
     }
 
@@ -1420,7 +1434,8 @@ impl ManagedWorkspace {
         let live = self.fingerprints()?;
         let tree = self.checked_tree(input.run_id.as_deref(), live)?;
         let current_fp = &tree.fp;
-        let bound_files = bind_evidence_files(input.files, current_fp)?;
+        let bound_files = bind_evidence_files(&input.files, current_fp)?;
+        let run = cited_run(&self.runs_dir(), &input, &bound_files, current_fp)?;
         let depends_on = evidence_deps::normalize_depends_on(&input.depends_on)?;
         let bound_objects = with_object_oracle(
             &self.fingerprinter,
@@ -1456,6 +1471,7 @@ impl ManagedWorkspace {
             instrument: input.instrument,
             reading: input.reading,
             confirmed_via: None,
+            run,
         })
     }
 
@@ -1828,7 +1844,7 @@ impl WorkspaceSession {
                 Self::Readonly(ws) => Ok(carry::CheckedTree::project(ws.root.clone(), fp)),
             };
             if let Ok(tree) = tree
-                && let Ok(bound_files) = bind_evidence_files(input.files.clone(), &tree.fp)
+                && let Ok(bound_files) = bind_evidence_files(&input.files, &tree.fp)
             {
                 let _ = with_object_oracle(&slot, &tree.fp, reads, |oracle| {
                     evidence_deps::bind_objects(
@@ -2635,12 +2651,12 @@ fn validate_evidence_input(input: &EvidenceInput) -> Result<()> {
 }
 
 fn bind_evidence_files(
-    files: Vec<String>,
+    files: &[String],
     current_fp: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>> {
     let mut bound_files = BTreeMap::new();
     for file in files {
-        let norm = normalize_rel_path(&file)?;
+        let norm = normalize_rel_path(file)?;
         ensure!(
             !is_reserved_top_level(&norm),
             "bound file {norm} is in a reserved directory; for a work copy, give project-relative paths and pass runId"
@@ -2737,6 +2753,7 @@ fn evaluate_evidence_staleness(
             files_changed_objects_unchanged: Vec::new(),
             from_earlier_design: false,
             objects_pending: false,
+            source_unverified: record.source == EvidenceSource::Tool && record.run.is_none(),
             record,
         };
         if view.record.depends_on.is_empty() {
@@ -3214,7 +3231,7 @@ mod tests {
     fn evidence(n: u64) -> EvidenceInput {
         EvidenceInput {
             subject: format!("check {n}"),
-            verdict: "pass".into(),
+            verdict: "fail".into(),
             source: EvidenceSource::Tool,
             reference: format!("ref-{n}"),
             files: vec!["project.md".into()],
@@ -3223,6 +3240,7 @@ mod tests {
             instrument: None,
             reading: None,
             also: Vec::new(),
+            run: None,
         }
     }
 
@@ -3464,7 +3482,7 @@ mod tests {
     fn depends(subject: &str, files: &[&str], keys: &[&str]) -> EvidenceInput {
         EvidenceInput {
             subject: subject.into(),
-            verdict: "pass".into(),
+            verdict: "fail".into(),
             source: EvidenceSource::Tool,
             reference: format!("check {subject}"),
             files: files.iter().map(|f| (*f).to_owned()).collect(),
@@ -3473,6 +3491,7 @@ mod tests {
             instrument: None,
             reading: None,
             also: Vec::new(),
+            run: None,
         }
     }
 

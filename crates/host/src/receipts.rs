@@ -25,7 +25,7 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const RECEIPTS_DIR: &str = "receipts";
+pub(crate) const RECEIPTS_DIR: &str = "receipts";
 /// Arguments and results over these sizes are kept as a hash only.
 const MAX_ARGUMENT_BYTES: usize = 64 * 1024;
 const MAX_RESULT_BYTES: usize = 1024 * 1024;
@@ -672,4 +672,4 @@ pub fn read_run(runs_root: &Path, uri: &str) -> Result<Option<ResourceContents>>
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
