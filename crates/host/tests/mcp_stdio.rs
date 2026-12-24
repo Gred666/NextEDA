@@ -2826,7 +2826,11 @@ fn plugin_manager_installs_and_updates_only_what_the_human_approves() -> Result<
     );
 
     // The id changed under an installed source: not an update of this plugin.
-    pack_source(&source, "2.0.0", json!({ "id": "liwei.other" }))?;
+    pack_source(
+        &source,
+        "2.0.0",
+        json!({ "id": "liwei.other", "name": "别的插件" }),
+    )?;
     let other = client.call_tool("plugin_update", json!({ "id": "liwei.parts" }))?;
     assert_eq!(other["structuredContent"]["status"], "refused", "{other}");
     let missing = client.call_tool("plugin_update", json!({ "id": "nobody.here" }))?;
@@ -2846,6 +2850,16 @@ fn plugin_manager_binds_the_approval_to_what_the_modern_card_showed() -> Result<
     let mut client = McpClient::spawn_manager(&data, builtins.path())?;
     client.use_inline_lifecycle(json!({ "elicitation": { "form": {} } }));
     let args = json!({ "source": source });
+
+    // Without the capability no form is handed back to be "answered".
+    let mut silent = McpClient::spawn_manager(&data, builtins.path())?;
+    silent.use_inline_lifecycle(json!({}));
+    let declined = silent.call_tool("plugin_install", args.clone())?;
+    assert_eq!(
+        declined["structuredContent"]["status"], "declined",
+        "{declined}"
+    );
+    silent.shutdown()?;
 
     let (_, refused) = modern_confirm(
         &mut client,
