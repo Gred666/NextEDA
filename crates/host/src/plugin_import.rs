@@ -108,6 +108,12 @@ fn files_under(root: &Path, under: &str) -> Result<Vec<String>> {
         if !at.exists() {
             continue;
         }
+        // Entries are checked below as they are listed; the folder asked for is checked here.
+        // An empty `under` is the folder the person named, which may be a link.
+        if dir == under && !under.is_empty() {
+            let meta = fs::symlink_metadata(&at)?;
+            ensure!(!is_link_or_reparse(&meta), "{dir} 是链接，不复制");
+        }
         for entry in fs::read_dir(&at)? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();

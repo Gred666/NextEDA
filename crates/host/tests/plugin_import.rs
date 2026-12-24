@@ -153,6 +153,21 @@ fn a_converted_plugin_that_breaks_an_install_rule_says_which() {
     assert!(out.join("nexteda-plugin.json").exists());
 }
 
+fn link_dir(target: &std::path::Path, link: &std::path::Path) {
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
 #[test]
 fn links_and_endless_folders_are_not_copied() {
     let tmp = tempfile::tempdir().unwrap();
@@ -164,18 +179,7 @@ fn links_and_endless_folders_are_not_copied() {
         tmp.path().join("private"),
         from.join("skills").join("extra"),
     );
-    #[cfg(windows)]
-    assert!(
-        std::process::Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .args([&link, &target])
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&target, &link).unwrap();
+    link_dir(&target, &link);
     let err = import_agent_plugin(&from, &out).err().unwrap();
     assert!(err.to_string().contains("链接"), "{err}");
     assert!(!out.exists());
@@ -184,6 +188,14 @@ fn links_and_endless_folders_are_not_copied() {
     fs::remove_dir(&link).unwrap();
     #[cfg(unix)]
     fs::remove_file(&link).unwrap();
+    // `skills` itself must not lead out of the plugin either.
+    let from_linked = tmp.path().join("b");
+    source(&from_linked, &plugin_json("1.1.0"), None);
+    link_dir(&target, &from_linked.join("skills"));
+    let err = import_agent_plugin(&from_linked, &out).err().unwrap();
+    assert!(err.to_string().contains("链接"), "{err}");
+    assert!(!out.exists());
+
     for i in 0..2000 {
         write(&from, &format!("skills/drc/{i}.md"), "x");
     }
