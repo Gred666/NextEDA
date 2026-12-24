@@ -4,7 +4,7 @@
 
 use crate::plugin_install::{Installer, Staged};
 use crate::user_plugins::{PluginProblem, bad_path};
-use crate::workspace::display_path;
+use crate::workspace::{display_path, write_json_atomic};
 use nexteda_plugin_sdk::PluginPermissions;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -17,7 +17,47 @@ const MARKET_VERSION: u32 = 1;
 const MAX_INDEX_BYTES: u64 = 1 << 20;
 const MAX_LISTED: usize = 500;
 
+/// The markets the person added, in `<data dir>/plugins/`.
+const ADDED_FILE: &str = "markets.json";
+const MAX_MARKETS: usize = 20;
+
 type Result<T> = std::result::Result<T, Box<PluginProblem>>;
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Added {
+    markets: Vec<String>,
+}
+
+pub fn added(plugins_dir: &Path) -> Result<Vec<String>> {
+    let path = plugins_dir.join(ADDED_FILE);
+    let shown = display_path(&path);
+    let bad = |e: String| problem(&shown, e, "删掉这个文件，再把插件目录加一遍");
+    match fs::read(&path) {
+        Ok(raw) => serde_json::from_slice::<Added>(&raw)
+            .map(|added| added.markets)
+            .map_err(|e| bad(format!("添加过的插件目录读不懂：{e}"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(bad(format!("添加过的插件目录读不出来：{e}"))),
+    }
+}
+
+/// Add `location` to the person's markets, or take it away.
+pub fn set_added(installer: &Installer, location: &str, present: bool) -> Result<()> {
+    let _lock = installer.lock()?;
+    let plugins_dir = installer.data_dir.join("plugins");
+    let mut markets = added(&plugins_dir)?;
+    markets.retain(|m| m != location);
+    if present {
+        if markets.len() >= MAX_MARKETS {
+            return Err(problem(location, "添加的插件目录太多", "先移除不用的"));
+        }
+        markets.push(location.to_owned());
+    }
+    let path = plugins_dir.join(ADDED_FILE);
+    write_json_atomic(&path, &Added { markets })
+        .map_err(|e| installer.unwritable(&path, format!("{e:#}")))
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
