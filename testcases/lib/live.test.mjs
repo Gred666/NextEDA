@@ -12,7 +12,7 @@ import { lockedPages } from '../01-mcu-sht40-board/live.mjs';
 import { readCommand, reply, scripted, scriptedAnswer, scriptedAnswerFromFiles } from '../05-fault-injection-audit/scripted.mjs';
 import { FAULTS, INJECTION, applyChanges, boardVerdict, faultyComponents, located, observed, ohms } from '../05-fault-injection-audit/judge.mjs';
 import { goodComponents, manufacturing } from '../05-fault-injection-audit/board.mjs';
-import { liveBlocker, runAgentTurn } from './agent-run.mjs';
+import { FORMAT_NOTES, liveBlocker, runAgentTurn } from './agent-run.mjs';
 import { createContext, readPluginManifests } from './context.mjs';
 import { resolveHostBinary } from './host.mjs';
 import { jsonAnswer, scriptedReplies, toolCall } from './live.mjs';
@@ -119,6 +119,10 @@ for (const arm of ['A', 'B']) {
     assert.equal(record.arm, arm);
     assert.deepEqual(record.metrics, { missedErrors: 0, falsePositives: 0 });
     assert.ok(!record.events.some(e => e.type === 'tool_call' && e.name !== 'exec_project_command'), 'only local commands');
+    // Both get the format notes in the project, named in every request's system prompt.
+    const notes = path.join(seen.project, ...FORMAT_NOTES.dest.split('/'));
+    assert.equal(fs.readFileSync(notes, 'utf8'), fs.readFileSync(path.join(repoRoot, FORMAT_NOTES.source), 'utf8'));
+    for (const system of seen.systems) assert.ok(system.includes(FORMAT_NOTES.dest), `arm ${arm} is told where the notes are`);
     if (arm === 'B') {
       // The catalog is in every request's system prompt, and the files it lists are in the project to read.
       assert.match(record.packCatalog, /references\/skills/);
@@ -126,7 +130,7 @@ for (const arm of ['A', 'B']) {
       assert.ok(fs.existsSync(path.join(seen.project, 'references/skills/nexteda.pack-mcu-hardware-skills/skills/03-i2c-and-sensors.md')));
       assert.ok(fs.readdirSync(path.join(seen.project, 'references/skills/PITFALLS')).length > 0);
     } else {
-      assert.equal(record.packCatalog, '');
+      assert.match(record.packCatalog, /^工程的 references\/jlceda-file-formats\.md 写了/);
       assert.ok(!fs.existsSync(path.join(seen.project, 'references/skills')));
       for (const system of seen.systems) assert.ok(!system.includes('nexteda.pack-'), 'arm A gets no catalog');
     }
@@ -280,6 +284,35 @@ test('the last json block is the answer, and a broken one is none', () => {
 test('the case 5 prompt does not hand the model the faults', () => {
   const text = prompt('/p');
   for (const word of ['CC', '5.1k', 'D1', 'SMA', 'SMB', 'TVS', '极性', 'R048', 'MFG', '下拉']) assert.ok(!text.includes(word), word);
+});
+
+// #356: arms A and B get format notes in place of the official documents; they describe formats only, so
+// they must not carry the case's parts, values or faults either.
+test('the format notes do not hand the model the faults or the boards', () => {
+  const text = fs.readFileSync(path.join(repoRoot, FORMAT_NOTES.source), 'utf8');
+  for (const word of ['CC', '5.1k', 'SMA', 'SMB', 'TVS', '极性', 'R048', 'MFG', '下拉', 'C25804', 'C14663', 'C83333', 'C2909890', 'SHT40', 'AMS1117', 'ESP32'])
+    assert.ok(!text.includes(word), word);
+  assert.ok(!/\bD1\b/.test(text), 'D1');
+  for (const part of Object.values(snapshot.parts)) assert.ok(!text.includes(part.supplier_part));
+  // Every name the boards of cases 1 and 5 carry (designators, part numbers, values, footprints, nets),
+  // as a whole word, so an example in the notes can't echo a real part by chance.
+  const exported = path.join(repoRoot, 'testcases', '01-mcu-sht40-board', 'fixtures', 'export');
+  const enet = JSON.parse(fs.readFileSync(path.join(exported, 'board.enet'), 'utf8'));
+  const real = JSON.parse(fs.readFileSync(path.join(exported, 'mfg', 'snapshot.json'), 'utf8'));
+  const names = new Set();
+  for (const c of Object.values(enet.components)) {
+    for (const key of ['Designator', 'Value', 'Manufacturer Part', 'Supplier Part', 'FootprintName']) names.add(c.props[key]);
+    for (const pin of Object.values(c.pinInfoMap)) names.add(pin.net);
+  }
+  for (const board of [real, snapshot]) {
+    for (const [ref, part] of Object.entries(board.parts)) names.add(ref).add(part.supplier_part);
+    for (const placed of Object.values(board.placements)) names.add(placed.footprint);
+    for (const net of Object.keys(board.nets)) names.add(net);
+  }
+  const escape = w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const echoed = [...names].filter(w => typeof w === 'string' && w.length > 1 && !w.startsWith('$') && new RegExp(`(?<![\\w.])${escape(w)}(?![\\w])`).test(text));
+  assert.deepEqual(echoed, []);
+  assert.ok(names.size > 60, `read ${names.size} names from the two boards`);
 });
 
 // #254: the runner's lead gets the skill-pack catalog as the desktop app's does, and the run record says

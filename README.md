@@ -70,7 +70,7 @@ Agent 跑在独立的 `UtilityProcess` 里（#229）。模型和密钥在顶栏�
 
 ```powershell
 $env:ANTHROPIC_API_KEY = "<你的密钥>"                    # 其他厂商用各自的变量名，见 docs/Agent运行时.md
-$env:NEXTEDA_MODEL = "anthropic/claude-sonnet-5-5"      # provider/model#effort，默认即此
+$env:NEXTEDA_MODEL = "anthropic/claude-sonnet-5-6"      # provider/model#effort，默认即此
 $env:NEXTEDA_PROJECT_DIR = "D:\my-board"                 # 可选：项目目录（平时点顶栏的「打开项目文件夹」）
 $env:NEXTEDA_TRUST = "1"                                # 可选：信任这个项目，放开本机命令、会话落到 .nexteda/sessions
 $env:NEXTEDA_BASE_URL = "http://127.0.0.1:3425"         # 可选：网关

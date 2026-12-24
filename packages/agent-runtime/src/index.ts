@@ -80,6 +80,14 @@ export {
   parseModelListing,
   type WindowSource,
 } from "./models/discovery.js";
+export {
+  completeOllamaChat,
+  decodeOllamaChatResponse,
+  encodeOllamaChatRequest,
+  OLLAMA_DEFAULT_KEEP_ALIVE,
+  OLLAMA_DEFAULT_NUM_CTX,
+  type OllamaOptions,
+} from "./models/ollama.js";
 export { contextOverflow } from "./models/overflow.js";
 export { BUILTIN_PROVIDER_PRESETS, ProviderRegistry } from "./models/registry.js";
 export {
@@ -121,6 +129,7 @@ export type {
   UserMessage,
   WireApi,
 } from "./models/types.js";
+export { type VendorFamily, vendorFamily } from "./models/vendors.js";
 export { buildPackCatalog, type PackCatalogOptions } from "./pack-catalog.js";
 export {
   DEFAULT_PINNED_FILES,
@@ -156,6 +165,7 @@ export {
   BUILTIN_AGENT_PROFILES,
   type ProfileDiscoveryOptions,
   parseAgentProfileMarkdown,
+  type SubagentDiversity,
 } from "./profiles.js";
 export {
   DEFAULT_IMAGE_MAX_SIDE,

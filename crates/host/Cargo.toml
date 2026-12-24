@@ -8,8 +8,10 @@ publish.workspace = true
 anyhow.workspace = true
 base64.workspace = true
 getrandom.workspace = true
+keyring-core = "1.1"
 nexteda-plugin-sdk = { path = "../plugin-sdk" }
 rmcp.workspace = true
+rpassword = "7"
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -18,6 +20,7 @@ tokio.workspace = true
 zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = { version = "1.1", default-features = false }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -29,6 +32,12 @@ windows-sys = { version = "0.61", features = [
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0", features = ["keychain"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus-secret-service-keyring-store = { version = "2.0", features = ["crypto-rust"] }
 
 [dev-dependencies]
 tempfile.workspace = true

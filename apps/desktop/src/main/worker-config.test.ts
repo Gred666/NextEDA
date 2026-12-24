@@ -7,12 +7,12 @@ const launch = (env: Record<string, string>, settings: Settings = DEFAULT_SETTIN
 
 describe("workerLaunch", () => {
   it("什么都没设：用设置里的主程模型，只读", () => {
-    expect(launch({}).config).toEqual({ model: "anthropic/claude-sonnet-5-5#medium", readonly: true });
+    expect(launch({}).config).toEqual({ model: "anthropic/claude-sonnet-5-6#medium", readonly: true });
   });
 
   it("有项目目录也默认只读，显式信任才放开", () => {
     expect(launch({ NEXTEDA_PROJECT_DIR: " D:/p " }).config).toEqual({
-      model: "anthropic/claude-sonnet-5-5#medium",
+      model: "anthropic/claude-sonnet-5-6#medium",
       projectDir: "D:/p",
       readonly: true,
     });
