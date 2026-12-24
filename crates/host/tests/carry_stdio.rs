@@ -84,7 +84,7 @@ fn a_conclusion_checked_on_a_work_copy_follows_it_into_the_project() {
     fs::write(copy.join("board.txt"), "R5 22k\n").unwrap();
     let record = client.call(
         "workspace_record_evidence",
-        json!({ "subject": "divider", "verdict": "pass", "source": "tool",
+        json!({ "subject": "divider", "verdict": "fail", "source": "tool",
                 "reference": "check", "files": ["board.txt"], "runId": "r1" }),
     );
     assert_eq!(record["workcopy"], "r1");

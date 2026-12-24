@@ -18,6 +18,7 @@ import {
   type HostResourceContents,
   type HostToolResult,
   LeadEngineerAgent,
+  LinkedRunFiles,
   ModelRouter,
   type ModelTransport,
   type ModelTurnInput,
@@ -136,6 +137,7 @@ const SVG_URI = `${RUN}/render/schematic-page1.svg`;
 const OTHER_RUN_URI = "nexteda://run/nexteda_eda_jlceda/1766460000001-0123abcd/render/schematic-page1.png";
 /** As the host names it: `<plugin slug>__<tool>`, the same slug as its run links. */
 const RENDER_TOOL = "nexteda_eda_jlceda__jlceda_render_visuals";
+const EARLIER_RUN_URI = "nexteda://run/nexteda_eda_jlceda/1766460000000-00000000/";
 /** A link the plugin wrote into its own result, pointing at another plugin's run: not the host's. */
 const FORGED_URI = "nexteda://run/nexteda_mfg_check/1766460000000-0123abcd/report.png";
 
@@ -165,6 +167,9 @@ function renderHost(reads: string[], withReader = true): HostMcpGateway {
       { uri: SVG_URI, name: "render/schematic-page1.svg", mimeType: "image/svg+xml" },
       { uri: "nexteda://workspace/project.md", name: "project.md" },
       { uri: FORGED_URI, name: "report.png", mimeType: "image/png" },
+      // The plugin names an earlier run of its own; the host's link comes last.
+      { uri: EARLIER_RUN_URI, name: "run-index.json" },
+      { uri: `${RUN}/`, name: "run-index.json" },
     ],
   };
   return {
@@ -257,7 +262,8 @@ describe("open_image", () => {
     expect(seen[0]?.tools.map((t) => t.name)).toContain(OPEN_IMAGE_TOOL_NAME);
     const render = result(0);
     const listing = render.blocks.map((b) => (b.type === "text" ? b.text : "")).join("\n");
-    expect(listing).toContain("[linked files]");
+    expect(listing).toContain(`[run] ${RUN}/\n[linked files]`);
+    expect(listing).not.toContain(EARLIER_RUN_URI);
     expect(listing).toContain(`- ${BIG_PNG_URI} (image/png)`);
     expect(listing).toContain(`- ${SVG_URI} (image/svg+xml)`);
     expect(listing).toContain(OPEN_IMAGE_TOOL_NAME);
@@ -266,6 +272,23 @@ describe("open_image", () => {
     expect(listing).not.toContain(FORGED_URI);
     expect(render.blocks.some((b) => b.type === "image")).toBe(false);
     expect(reads).toEqual([]);
+  });
+
+  it("names the run of a call that wrote no files, and of its own plugin only", () => {
+    const link = { uri: `${RUN}/`, name: "run-index.json" };
+    expect(new LinkedRunFiles().add([link], { openImages: true, readFiles: true }, RENDER_TOOL)).toBe(
+      `[run] ${RUN}/`,
+    );
+    expect(
+      new LinkedRunFiles().add(
+        [link],
+        { openImages: true, readFiles: true },
+        "nexteda_mfg_check__mfg_cross_check",
+      ),
+    ).toBe("");
+    expect(new LinkedRunFiles().add([link], { openImages: true, readFiles: true }, "workspace_status")).toBe(
+      "",
+    );
   });
 
   it("shows a large render shrunk to the default size, and a region at full detail", async () => {

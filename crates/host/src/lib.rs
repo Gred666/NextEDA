@@ -4,7 +4,8 @@
 //! - Zero-intrusion readonly inspection with isolated app-cache evidence/audit & path-safe file tools
 //! - Two-layer plugin discovery (`pack` + `process`; `wasm` reserved), SHA-256 content binding,
 //!   and OWASP MCP tool namespacing / metadata SHA-256 pinning
-//! - Per-call plugin run directories served as `nexteda://run/...` resource links
+//! - Per-call plugin run directories served as `nexteda://run/...` resource links, each with the
+//!   host's own receipt of the call
 //! - Non-blocking standard MCP stdio gateway shared by desktop built-in Agent and external Agents
 //! - Host-initiated human confirmation (MCP elicitation) bound to the reviewed change digest
 
@@ -14,6 +15,7 @@ pub mod credentials;
 pub mod data_dir;
 pub mod datasheets;
 pub mod evidence_deps;
+pub mod evidence_run;
 pub mod experience;
 pub mod experience_tools;
 pub mod fingerprint_cache;
@@ -24,6 +26,7 @@ pub mod plugin_launch;
 pub mod plugin_process;
 pub(crate) mod plugin_proxy;
 pub mod plugins;
+pub mod receipts;
 pub mod runs;
 pub mod user_plugins;
 pub mod workspace;
@@ -104,7 +107,7 @@ mod tests {
         // Readonly session can record evidence & audit into app cache while keeping target repo untouched.
         let rec = ws.record_evidence(EvidenceInput {
             subject: "BOM check".into(),
-            verdict: "pass".into(),
+            verdict: "fail".into(),
             source: EvidenceSource::Tool,
             reference: "readonly-audit".into(),
             files: vec!["hardware/bom.csv".into()],
@@ -113,6 +116,7 @@ mod tests {
             instrument: None,
             reading: None,
             also: Vec::new(),
+            run: None,
         })?;
         assert_eq!(rec.id, 1);
         assert_eq!(ws.list_evidence()?.len(), 1);
@@ -463,7 +467,7 @@ mod tests {
         let mut session = WorkspaceSession::open(dir.path(), false)?;
         session.record_evidence(EvidenceInput {
             subject: "ERC".into(),
-            verdict: "pass".into(),
+            verdict: "fail".into(),
             source: EvidenceSource::Tool,
             reference: "jlceda-cli".into(),
             files: vec!["hardware/sch.esch2".into()],
@@ -472,6 +476,7 @@ mod tests {
             instrument: None,
             reading: None,
             also: Vec::new(),
+            run: None,
         })?;
 
         let zip_path = out_dir.path().join("delivery.zip");
@@ -637,13 +642,14 @@ mod tests {
             instrument: None,
             reading: None,
             also: Vec::new(),
+            run: None,
         });
         assert!(bad.is_err());
 
         // Tool evidence bound to project.md starts fresh.
         let rec = ws.record_evidence(EvidenceInput {
             subject: "board spec".into(),
-            verdict: "pass".into(),
+            verdict: "fail".into(),
             source: EvidenceSource::Tool,
             reference: "host-check v1".into(),
             files: vec!["project.md".into()],
@@ -652,6 +658,7 @@ mod tests {
             instrument: None,
             reading: None,
             also: Vec::new(),
+            run: None,
         })?;
         assert_eq!(rec.id, 1);
         assert!(!ws.list_evidence()?[0].stale);
@@ -703,7 +710,7 @@ mod tests {
         let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
         let rec = ws.record_evidence(EvidenceInput {
             subject: "curdir norm".into(),
-            verdict: "pass".into(),
+            verdict: "fail".into(),
             source: EvidenceSource::Tool,
             reference: "unit".into(),
             files: vec!["./project.md".into()],
@@ -712,11 +719,12 @@ mod tests {
             instrument: None,
             reading: None,
             also: Vec::new(),
+            run: None,
         })?;
         assert!(rec.bound_files.contains_key("project.md"));
         let traversal = ws.record_evidence(EvidenceInput {
             subject: "escape".into(),
-            verdict: "pass".into(),
+            verdict: "fail".into(),
             source: EvidenceSource::Tool,
             reference: "unit".into(),
             files: vec!["../project.md".into()],
@@ -725,6 +733,7 @@ mod tests {
             instrument: None,
             reading: None,
             also: Vec::new(),
+            run: None,
         });
         assert!(traversal.is_err());
         Ok(())
@@ -1464,6 +1473,7 @@ mod tests {
                             instrument: None,
                             reading: None,
                             also: Vec::new(),
+                            run: None,
                         })?;
                     }
                     Ok(())

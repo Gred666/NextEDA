@@ -98,7 +98,7 @@ fn rewrite(root: &Path, file: &str, text: &str) {
 fn check(subject: &str, run_id: Option<&str>, files: &[&str], keys: &[&str]) -> EvidenceInput {
     EvidenceInput {
         subject: subject.into(),
-        verdict: "pass".into(),
+        verdict: "fail".into(),
         source: EvidenceSource::Tool,
         reference: "check".into(),
         files: files.iter().map(|f| (*f).to_owned()).collect(),
@@ -107,6 +107,7 @@ fn check(subject: &str, run_id: Option<&str>, files: &[&str], keys: &[&str]) -> 
         instrument: None,
         reading: None,
         also: Vec::new(),
+        run: None,
     }
 }
 

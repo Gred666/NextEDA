@@ -173,8 +173,9 @@ fn diff_value(path: &str, old: &Value, new: &Value, out: &mut Vec<String>) {
 }
 
 /// `Ok` when `expected` (the snapshot file text) describes exactly `tools`; otherwise a report
-/// that names every tool and field that differs. Line endings and key order in the file do not
-/// matter, only content.
+/// that names every tool and field that differs. Line endings do not matter. A file with the right
+/// content must still be the one the update writes: a merge can leave a key twice, which a JSON
+/// parser reads as one.
 pub fn compare_snapshot(
     expected: &str,
     server: &str,
@@ -212,6 +213,13 @@ pub fn compare_snapshot(
         }
     }
     if lines.is_empty() {
+        let written = render_snapshot(server, tools).map_err(|e| format!("server: {e:#}"))?;
+        if expected.replace("\r\n", "\n") != written {
+            return Err(format!(
+                "the content is right, but the file is not the one the update writes: {}",
+                first_difference(expected, &written)
+            ));
+        }
         return Ok(());
     }
     let digest = |tools: &[Value]| wire_pin_digest(tools).unwrap_or_else(|e| format!("({e:#})"));
@@ -227,6 +235,23 @@ pub fn compare_snapshot(
         )
     };
     Err(format!("{}\n{pin_note}", lines.join("\n")))
+}
+
+fn first_difference(file: &str, written: &str) -> String {
+    let (mut file, mut written) = (file.lines(), written.lines());
+    let mut number = 1;
+    loop {
+        match (file.next(), written.next()) {
+            (None, None) => return "blank lines at the end".to_owned(),
+            (a, b) if a == b => number += 1,
+            (a, b) => {
+                let show = |line: Option<&str>| {
+                    line.map_or("nothing".to_owned(), |l| shorten(&Value::from(l.trim())))
+                };
+                return format!("line {number} has {}, not {}", show(a), show(b));
+            }
+        }
+    }
 }
 
 fn update_requested() -> Result<bool> {
@@ -398,6 +423,24 @@ mod tests {
         let base = [tool("a_tool"), tool("b_tool")];
         let text = snapshot(&base).replace('\n', "\r\n");
         assert!(compare_snapshot(&text, "demo", &[tool("b_tool"), tool("a_tool")]).is_ok());
+    }
+
+    /// Two branches that each add the same parameter can merge without a conflict.
+    #[test]
+    fn a_key_left_twice_by_a_merge_is_reported() {
+        let base = [tool("a_tool")];
+        let twice = snapshot(&base).replace(
+            "\"minimum\": 1,",
+            "\"minimum\": 7,\n            \"minimum\": 1,",
+        );
+        assert!(twice.contains("\"minimum\": 7"), "{twice}");
+        let report = compare_snapshot(&twice, "demo", &base).unwrap_err();
+        assert!(
+            report.contains("not the one the update writes") && report.contains("minimum"),
+            "{report}"
+        );
+        let padded = snapshot(&base) + "\n";
+        assert!(compare_snapshot(&padded, "demo", &base).is_err());
     }
 
     #[test]

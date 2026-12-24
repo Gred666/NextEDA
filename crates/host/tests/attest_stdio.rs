@@ -144,7 +144,7 @@ fn an_approved_batch_takes_one_card() {
     // The other grades ask nobody.
     let out = client.call(
         "workspace_record_evidence",
-        json!({ "subject": "drc", "verdict": "pass", "source": "tool", "reference": "drc" }),
+        json!({ "subject": "drc", "verdict": "fail", "source": "tool", "reference": "drc" }),
     );
     assert_eq!(out["structuredContent"]["subject"], "drc", "{out}");
     assert_eq!(client.cards.len(), 1);

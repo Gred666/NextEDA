@@ -307,7 +307,7 @@ fn mcp_stdio_readonly_mode_is_zero_intrusion_browsable_and_caches_evidence() -> 
         "workspace_record_evidence",
         json!({
             "subject": "BOM check",
-            "verdict": "pass",
+            "verdict": "fail",
             "source": "tool",
             "reference": "readonly-audit",
             "files": ["hardware/bom.csv"]
@@ -408,7 +408,7 @@ fn mcp_stdio_managed_scoped_workcopy_promote_subscribe_bundle_and_pins() -> Resu
         "workspace_record_evidence",
         json!({
             "subject": "board baseline",
-            "verdict": "pass",
+            "verdict": "fail",
             "source": "tool",
             "reference": "baseline-hash",
             "files": ["hardware/board1/board.txt"]
@@ -717,7 +717,7 @@ fn mcp_stdio_validates_args_subscriptions_and_destructive_annotations() -> Resul
         "workspace_record_evidence",
         json!({
             "subject": "check",
-            "verdict": "pass",
+            "verdict": "fail",
             "source": "tool",
             "reference": "ref",
             "file": "project.md"
@@ -2036,7 +2036,7 @@ fn mcp_stdio_evidence_expires_by_object_and_lists_checks_to_rerun() -> Result<()
     for (subject, key) in [("sensor", "req:R-1"), ("ldo", "req:R-2")] {
         let ev = client.call_tool(
             "workspace_record_evidence",
-            json!({ "subject": subject, "verdict": "pass", "source": "tool",
+            json!({ "subject": subject, "verdict": "fail", "source": "tool",
                     "reference": format!("check {subject}"), "dependsOn": [key] }),
         )?;
         assert_eq!(ev["isError"], false, "{ev}");
@@ -2044,7 +2044,7 @@ fn mcp_stdio_evidence_expires_by_object_and_lists_checks_to_rerun() -> Result<()
     }
     let typo = client.call_tool(
         "workspace_record_evidence",
-        json!({ "subject": "x", "verdict": "pass", "source": "tool", "reference": "x",
+        json!({ "subject": "x", "verdict": "fail", "source": "tool", "reference": "x",
                 "dependsOn": ["req:R-9"] }),
     )?;
     assert_eq!(typo["isError"], true);
@@ -2129,7 +2129,7 @@ fn mcp_stdio_plugin_fingerprints_expire_only_the_changed_part() -> Result<()> {
     let record = |client: &mut McpClient, subject: &str, file: &str, key: &str| -> Result<Value> {
         let ev = client.call_tool(
             "workspace_record_evidence",
-            json!({ "subject": subject, "verdict": "pass", "source": "tool",
+            json!({ "subject": subject, "verdict": "fail", "source": "tool",
                     "reference": format!("check {subject}"), "files": [file],
                     "dependsOn": [key] }),
         )?;
@@ -2374,5 +2374,294 @@ fn mcp_stdio_datasheet_download_asks_first_and_import_takes_a_project_file() -> 
     )?;
     assert_eq!(cached["structuredContent"]["cached"], true, "{cached}");
     assert_eq!(client.server_requests.len(), asked_before);
+    client.shutdown()
+}
+
+/// Pin `test.probe` with a person's yes, so its tools can be called.
+fn approve_probe(client: &mut McpClient) -> Result<()> {
+    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    let pinned = client.call_tool(
+        "plugins_verify_tool_pins",
+        json!({ "pluginId": "test.probe" }),
+    )?;
+    anyhow::ensure!(
+        pinned["structuredContent"]["status"] == "pinned",
+        "{pinned}"
+    );
+    Ok(())
+}
+
+/// The run link of a tool result, and what reading it returns.
+fn run_index(client: &mut McpClient, result: &Value) -> Result<(String, Value)> {
+    let uri = result["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|c| c["type"] == "resource_link" && c["name"] == "run-index.json")
+        .and_then(|c| c["uri"].as_str())
+        .with_context(|| format!("no run link in {result}"))?
+        .to_owned();
+    let read = client.request("resources/read", json!({ "uri": uri }))?;
+    let text = read["result"]["contents"][0]["text"]
+        .as_str()
+        .with_context(|| format!("{read}"))?;
+    Ok((uri, serde_json::from_str(text)?))
+}
+
+/// Receipts on disk, oldest run first.
+fn receipts_on_disk(project: &Path) -> Result<Vec<Value>> {
+    let mut names: Vec<_> = fs::read_dir(project.join(".nexteda/receipts/test_probe"))?
+        .map(|e| Ok(e?.path()))
+        .collect::<Result<_>>()?;
+    names.retain(|p| !p.to_string_lossy().ends_with(".result.json"));
+    names.sort();
+    let read = |p: &std::path::PathBuf| Ok(serde_json::from_slice(&fs::read(p)?)?);
+    names.iter().map(read).collect()
+}
+
+/// Every call of a plugin tool leaves a receipt the host wrote, however the call ends.
+#[test]
+fn mcp_stdio_every_plugin_call_leaves_a_receipt() -> Result<()> {
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let project = tempdir()?;
+    let plugins = tempdir()?;
+    fs::create_dir(project.path().join("board"))?;
+    fs::write(project.path().join("board/a.sch"), "v1")?;
+    write_probe_plugin(plugins.path(), "test.probe", &["probe.mjs"])?;
+    let mut client = McpClient::spawn_with_env(
+        project.path(),
+        plugins.path(),
+        false,
+        None,
+        &["--plugin-call-timeout-secs", "2"],
+        &node_env(&node, major),
+    )?;
+    approve_probe(&mut client)?;
+
+    let result = client.call_tool("test_probe__probe", json!({ "project": "board/a.sch" }))?;
+    let (uri, index) = run_index(&mut client, &result)?;
+    let receipt = &index["receipt"];
+    assert_eq!(receipt["run"], uri);
+    assert_eq!(receipt["outcome"], "ok");
+    assert_eq!(receipt["plugin"]["id"], "test.probe");
+    assert_eq!(
+        receipt["inputs"][0]["sha256"],
+        nexteda_plugin_sdk::hex_sha256(b"v1")
+    );
+    assert_eq!(receipt["outputs"][0]["path"], "probe.json");
+    assert_eq!(receipt["outputs"][0]["sha256"], index["files"][0]["sha256"]);
+    assert_eq!(
+        index["result"]["structuredContent"],
+        result["structuredContent"]
+    );
+
+    client.call_tool("test_probe__crash", json!({}))?;
+    let id = client.send_request(
+        "tools/call",
+        json!({ "name": "test_probe__hang", "arguments": {} }),
+    )?;
+    wait_for_run_file(project.path(), "started")?;
+    client.send_raw(&json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": { "requestId": id, "reason": "user stopped it" }
+    }))?;
+    wait_for_run_file(project.path(), "cancelled")?;
+    client.call_tool("test_probe__hang", json!({}))?;
+    let outcomes: Vec<Value> = receipts_on_disk(project.path())?
+        .iter()
+        .map(|r| r["outcome"].clone())
+        .collect();
+    assert_eq!(outcomes, ["ok", "failed", "cancelled", "timeout"]);
+    client.shutdown()
+}
+
+/// A plugin that writes no files has a run to cite too, and calls running side by side do not
+/// lose or mix up receipts.
+#[test]
+fn mcp_stdio_receipts_cover_plugins_without_a_run_dir_and_parallel_calls() -> Result<()> {
+    const CALLS: usize = 24;
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let project = tempdir()?;
+    let plugins = tempdir()?;
+    let dir = write_probe_plugin(plugins.path(), "test.probe", &["probe.mjs"])?;
+    let manifest_path = dir.join("nexteda-plugin.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path)?)?;
+    manifest["permissions"]["output"] = json!("none");
+    fs::write(&manifest_path, serde_json::to_vec(&manifest)?)?;
+    for i in 0..CALLS {
+        fs::write(project.path().join(format!("{i}.sch")), i.to_string())?;
+    }
+    let mut client = McpClient::spawn_with_env(
+        project.path(),
+        plugins.path(),
+        false,
+        None,
+        &[],
+        &node_env(&node, major),
+    )?;
+    approve_probe(&mut client)?;
+    for i in 0..CALLS {
+        client.send_request(
+            "tools/call",
+            json!({ "name": "test_probe__probe", "arguments": { "in": format!("{i}.sch") } }),
+        )?;
+    }
+    let mut runs = Vec::new();
+    while runs.len() < CALLS {
+        let message = client.read_message()?;
+        if message["result"]["content"].is_array() {
+            runs.push(message["result"].clone());
+        }
+    }
+    let mut asked = std::collections::BTreeSet::new();
+    for result in &runs {
+        let (_, index) = run_index(&mut client, result)?;
+        assert_eq!(index["files"], json!([]));
+        let inputs = index["receipt"]["inputs"].as_array().context("inputs")?;
+        assert_eq!(inputs.len(), CALLS, "the files beside it are noted too");
+        let named: Vec<_> = inputs.iter().filter(|i| i["named"] == true).collect();
+        let [input] = named[..] else {
+            anyhow::bail!("one file was named, not {named:?}");
+        };
+        let name = input["path"].as_str().context("path")?;
+        let content = name.trim_end_matches(".sch");
+        assert_eq!(
+            input["sha256"],
+            nexteda_plugin_sdk::hex_sha256(content.as_bytes())
+        );
+        asked.insert(name.to_owned());
+    }
+    assert_eq!(asked.len(), CALLS);
+    assert!(!project.path().join(".nexteda/runs/test_probe").exists());
+    client.shutdown()
+}
+
+/// Through the real host: a tool "pass" is taken only with the link of a call that read the file
+/// as it is now, and a session later the record still says which call that was.
+#[test]
+fn mcp_stdio_a_tool_pass_must_cite_a_run_that_read_the_current_file() -> Result<()> {
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let project = tempdir()?;
+    let plugins = tempdir()?;
+    let board = project.path().join("board.sch");
+    fs::write(&board, "v1")?;
+    write_probe_plugin(plugins.path(), "test.probe", &["probe.mjs"])?;
+    let envs = node_env(&node, major);
+    let mut client =
+        McpClient::spawn_with_env(project.path(), plugins.path(), false, None, &[], &envs)?;
+    approve_probe(&mut client)?;
+    let record = |client: &mut McpClient, run: Option<&str>| {
+        let mut evidence = json!({ "subject": "DRC", "verdict": "pass", "source": "tool",
+                                   "reference": "DRC 0 errors", "files": ["board.sch"],
+                                   "also": [{ "subject": "clearance", "verdict": "pass" }] });
+        if let Some(run) = run {
+            evidence["run"] = json!(run);
+        }
+        client.call_tool("workspace_record_evidence", evidence)
+    };
+    let refused = record(&mut client, None)?;
+    assert!(error_text(&refused).contains("set `run`"), "{refused}");
+    let made_up = "nexteda://run/test_probe/1765843200000-1a2b3c4d/";
+    let refused = record(&mut client, Some(made_up))?;
+    assert!(error_text(&refused).contains("no record"), "{refused}");
+
+    let checked = client.call_tool("test_probe__probe", json!({ "project": "board.sch" }))?;
+    let (run, _) = run_index(&mut client, &checked)?;
+    fs::write(&board, "v2 edited")?;
+    let refused = record(&mut client, Some(&run))?;
+    assert!(error_text(&refused).contains("changed after"), "{refused}");
+
+    let checked = client.call_tool("test_probe__probe", json!({ "project": "board.sch" }))?;
+    let (run, _) = run_index(&mut client, &checked)?;
+    let recorded = record(&mut client, Some(&run))?;
+    assert_eq!(recorded["isError"], false, "{recorded}");
+    client.shutdown()?;
+
+    let mut client =
+        McpClient::spawn_with_env(project.path(), plugins.path(), false, None, &[], &envs)?;
+    client.initialize()?;
+    let listed = client.call_tool("workspace_list_evidence", json!({}))?;
+    let evidence = &listed["structuredContent"]["evidence"];
+    assert_eq!(evidence.as_array().map(Vec::len), Some(2), "{listed}");
+    for conclusion in evidence.as_array().into_iter().flatten() {
+        assert_eq!(conclusion["run"]["uri"], run);
+        assert_eq!(conclusion["run"]["plugin"], "test.probe");
+        assert_eq!(conclusion["stale"], false);
+    }
+    client.shutdown()
+}
+
+/// The plugin gets a local path for a run link, the receipt keeps the link: a project that moved
+/// still shows the same call, and leads from one run to the file of the one before.
+#[test]
+fn mcp_stdio_a_receipt_keeps_the_run_links_it_was_given() -> Result<()> {
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let home = tempdir()?;
+    let plugins = tempdir()?;
+    let (before, after) = (home.path().join("before"), home.path().join("after"));
+    fs::create_dir(&before)?;
+    fs::write(before.join("board.sch"), "v1")?;
+    write_probe_plugin(plugins.path(), "test.probe", &["probe.mjs"])?;
+    let envs = node_env(&node, major);
+    let mut client = McpClient::spawn_with_env(&before, plugins.path(), false, None, &[], &envs)?;
+    approve_probe(&mut client)?;
+    let exported = client.call_tool("test_probe__probe", json!({ "project": "board.sch" }))?;
+    let (export, index) = run_index(&mut client, &exported)?;
+    let made = &index["receipt"]["outputs"][0];
+    let arguments = json!({ "file": format!("{export}probe.json"), "strict": true });
+    let check = |client: &mut McpClient| -> Result<(String, Value)> {
+        let checked = client.call_tool("test_probe__read", arguments.clone())?;
+        let handed = &checked["structuredContent"]["args"]["file"];
+        let handed = Path::new(handed.as_str().context("a path")?);
+        anyhow::ensure!(handed.is_absolute() && handed.is_file(), "{checked}");
+        let (run, index) = run_index(client, &checked)?;
+        Ok((run, index["receipt"].clone()))
+    };
+    let (_, first) = check(&mut client)?;
+    client.shutdown()?;
+    fs::rename(&before, &after)?;
+
+    let mut client = McpClient::spawn_with_env(&after, plugins.path(), false, None, &[], &envs)?;
+    client.initialize()?;
+    let (run, second) = check(&mut client)?;
+    assert_eq!(first["argumentsSha256"], second["argumentsSha256"]);
+    assert_eq!(second["arguments"], arguments);
+    for receipt in [&first, &second] {
+        assert_eq!(
+            receipt["inputs"],
+            json!([{ "path": "probe.json", "run": export, "named": true, "sha256": made["sha256"] }])
+        );
+    }
+
+    let evidence = json!({ "subject": "DRC", "verdict": "pass", "source": "tool", "run": run,
+                           "reference": "DRC 0 errors", "files": ["board.sch"] });
+    let run_dir = after.join(".nexteda/runs/test_probe");
+    let id = export.trim_end_matches('/').rsplit('/').next();
+    let earlier = run_dir.join(id.context("run id")?).join("probe.json");
+    let original = fs::read(&earlier)?;
+    fs::write(&earlier, "edited")?;
+    let refused = client.call_tool("workspace_record_evidence", evidence.clone())?;
+    let why = error_text(&refused);
+    assert!(
+        why.contains("probe.json") && why.contains("was edited after"),
+        "{why}"
+    );
+    fs::write(&earlier, original)?;
+    let recorded = client.call_tool("workspace_record_evidence", evidence)?;
+    assert_eq!(recorded["isError"], false, "{recorded}");
     client.shutdown()
 }
