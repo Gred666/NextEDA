@@ -1,4 +1,4 @@
-<!-- Modified by NextEDA from easyeda-schematic-review-skill@e025efc (Apache-2.0): row C-IF-23 names the rules R061 to R063 that NextEDA added. See NOTICE. -->
+<!-- Modified by NextEDA from easyeda-schematic-review-skill@e025efc (Apache-2.0): rows C-IF-23 and C-NET-07 name the rules R061 to R065 that NextEDA added. See NOTICE. -->
 # 原理图审查清单（v1.0）
 
 > 本清单是 AI / 人工审查的**完整检查面**；确定性规则 `R001~R060` 只是其中可自动化的子集。
@@ -408,7 +408,7 @@
 | C-NET-04 | 没有无引脚网络 | D | R004 |
 | C-NET-05 | 没有重复位号 | D | R003 |
 | C-NET-06 | 差分对完整 | D | R014 |
-| C-NET-07 | 多页端口/层次引脚一一对应 | A | 端口网络 |
+| C-NET-07 | 多页端口/层次引脚一一对应 | D / A | R064（标签、端口）、R065（电源符号）查只出现在一处的名字；层次引脚看端口网络 |
 | C-NET-08 | 总线命名/位宽一致 | A | 网络名 |
 | C-NET-09 | 网络名没有近似重复/拼写错误 | D | R020 |
 | C-NET-10 | 电源/地网络命名与电压一致 | A | 命名 |

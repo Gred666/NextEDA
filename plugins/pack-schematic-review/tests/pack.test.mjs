@@ -24,7 +24,7 @@ const UPSTREAM_UNCHANGED = {
   "references/netlist-format.md": "ea5da54fef38f93843f4738b3e2ddd14e427b2cd",
   "references/drc-rules.md": "f5e53feb7423705294ed5b3d257ab5983e31f76f",
 };
-/** Shipped as the review engine ships it (upstream plus its patch 0007): the packets point at this checklist. */
+/** Shipped as the review engine ships it (upstream plus its patches 0007 and 0010): the packets point at this checklist. */
 const SAME_AS_ENGINE = ["references/review-checklist.md"];
 const OWN_FILES = ["NOTICE", METHOD];
 const LOCAL_PATH_RE = /(?:(?<![A-Za-z])[A-Za-z]:[\\/]|\/Users\/|\/home\/)/;

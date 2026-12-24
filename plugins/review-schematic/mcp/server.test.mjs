@@ -10,7 +10,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { findingDependsOn } from './depends.mjs';
 import { RULE_SETS, rulesNotRun } from './rules.mjs';
-import { comp, netlist } from '../tests/helpers.mjs';
+import { comp, drawn, netlist } from '../tests/helpers.mjs';
 
 const ROOT = fs.realpathSync.native(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
 const FIXTURE = path.join(ROOT, 'tests', 'fixtures', 'projects', 'ne555.enet');
@@ -121,7 +121,9 @@ test('speaks MCP and lists one strict, read-only tool', options, async () => {
       assert.equal(tool.annotations.readOnlyHint, true, tool.name);
       assert.equal(tool.inputSchema.additionalProperties, false, tool.name);
     }
-    assert.deepEqual(tools[0].inputSchema.required, ['netlist']);
+    // One of two inputs is needed, which a schema without oneOf cannot say; the call itself refuses neither and both.
+    assert.equal(tools[0].inputSchema.required, undefined);
+    assert.deepEqual(Object.keys(tools[0].inputSchema.properties).slice(0, 2), ['exportDir', 'netlist']);
     assert.deepEqual(tools[1].inputSchema.required, ['previousRunId', 'packets']);
 
     assert.equal((await server.request('tools/call', { name: 'nope', arguments: {} })).error.code, -32602);
@@ -145,7 +147,7 @@ test('reviews a project netlist and writes only into the host run directory', op
     assert.equal(out.stats.components, 5);
     assert.deepEqual(out.rulesNotRun.ruleIds, ['R025', 'R027', 'R028', 'R044', 'R045', 'R053', 'R055', 'R060']);
     assert.equal(out.counts.P0 + out.counts.P1 + out.counts.P2 + out.counts.P3, out.findings);
-    assert.deepEqual(out.skippedRules.map(r => r.ruleId).sort(), ['R005', 'R026']);
+    assert.deepEqual(out.skippedRules.map(r => r.ruleId).sort(), ['R005', 'R026', 'R064', 'R065']);
     assert.equal(out.pathsRelativeToRunDir, true);
     for (const file of ['findings.final.json', 'lint.json', 'report.html', 'report.json']) {
       assert.ok(out.files.includes(file), file);
@@ -204,6 +206,114 @@ test('refuses missing, relative or used run directories and inputs it may not re
     await refused({ netlist, bom: path.join(box.outside, 'secret.enet') }, denied, /outside what this plugin may read/);
     await refused({ netlist, extra: 1 }, denied, /unknown arguments: extra/);
     assert.deepEqual(fs.readdirSync(denied), []);
+  } finally {
+    await server.close();
+  }
+});
+
+/**
+ * A folder as jlceda_export_schematic writes it, in the project: U1 pin 2 is marked no-connect, and EN is written
+ * on one wire of page 2 only.
+ */
+function exportFolder(box, name = 'export') {
+  const dir = path.join(box.project, name);
+  fs.mkdirSync(dir);
+  const write = (file, body) => fs.writeFileSync(path.join(dir, file), typeof body === 'string' ? body : JSON.stringify(body));
+  write('board.enet', netlist({
+    U1: comp('U1', 'U1', {}, [['1', 'IO1', 'EN'], ['2', 'IO2', ''], ['3', 'IO3', '']]),
+  }));
+  write('bom.csv', 'No.,Quantity,Designator,Value\n1,1,U1,\n');
+  write('drc.json', []);
+  write('pins.json', [{ uid: 'U1', designator: 'U1', pins: [{ number: '2', name: 'IO2', pinType: 'IN', noConnect: true }] }]);
+  write('wiring.json', drawn({ P1: [], P2: [['pin', 'U1.1', 0, 0], ['wire', 'EN', 0, 0, 50, 0]] }));
+  const page = n => ({
+    pageFileKey: `page-${n}`, pageName: `P${n}`, schematicName: 'Main', svgPath: `page-${n}.svg`, svgViewBox: '0 -200 300 200',
+    components: n === 2 ? { U1: { designator: 'U1', bbox: { minX: -40, minY: -20, maxX: 0, maxY: 20 } } } : {},
+    designatorIndex: {}, drcPrimitives: {},
+  });
+  write('geometry.json', { pages: { 'page-1': page(1), 'page-2': page(2) } });
+  for (const n of [1, 2]) write(`page-${n}.svg`, `<svg viewBox="0 -200 300 200"><text>drawing ${n}</text></svg>`);
+  return dir;
+}
+
+test('reviews a whole export folder: nothing is skipped, no-connect marks count, findings show on the drawing', options, async () => {
+  const box = sandbox();
+  const exportDir = exportFolder(box);
+  const before = listTree(box.project);
+  const server = startServer(box);
+  try {
+    const run = hostRun(box);
+    const result = await server.call({ exportDir }, run.dir);
+    assert.notEqual(result.isError, true, JSON.stringify(result));
+    const out = result.structuredContent;
+    assert.deepEqual(out.skippedRules, []);
+    const final = JSON.parse(fs.readFileSync(path.join(run.dir, 'findings.final.json'), 'utf8'));
+    const at = id => final.findings.filter(f => f.ruleId === id).map(f => f.evidence[0]);
+    // Pin 2 carries the mark, pin 3 does not.
+    assert.deepEqual(at('R002').map(e => e.pin), ['3']);
+    assert.deepEqual(at('R064').map(e => [e.net, e.pins]), [['EN', ['U1.1']]]);
+    assert.equal(final.screenshots.generated, final.findings.length);
+    const shot = final.findings.find(f => f.ruleId === 'R064').screenshots[0];
+    assert.equal(shot.page, 'Main / P2');
+    assert.match(fs.readFileSync(path.join(run.dir, shot.file), 'utf8'), /drawing 2/);
+    assert.deepEqual(listTree(box.project), before);
+
+    // The model's part comes later, in another run directory: the drawing has to come along.
+    const first = hostRun(box);
+    const waiting = (await server.call({ exportDir, mode: 'standard' }, first.dir)).structuredContent;
+    assert.equal(waiting.status, 'awaiting_ai');
+    const second = hostRun(box);
+    const merged = await server.callTool('schreview_merge', {
+      previousRunId: first.id,
+      packets: waiting.packets.map(p => ({ fileKey: p.fileKey, status: 'done', findings: [] })),
+    }, second.dir);
+    assert.notEqual(merged.isError, true, JSON.stringify(merged));
+    assert.deepEqual(merged.structuredContent.skippedRules, []);
+    assert.deepEqual(merged.structuredContent.counts, out.counts);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(second.dir, 'findings.final.json'), 'utf8')).screenshots.generated, final.findings.length);
+  } finally {
+    await server.close();
+  }
+});
+
+test('refuses an export folder that is incomplete, mixed with other inputs or not one, and writes nothing', options, async () => {
+  const box = sandbox();
+  const exportDir = exportFolder(box);
+  const netlistFile = path.join(box.project, 'design.enet');
+  const run = hostRun(box);
+  const server = startServer(box);
+  const refused = async (args, pattern) => {
+    const result = await server.call(args, run.dir);
+    assert.equal(result.isError, true, JSON.stringify(result));
+    assert.match(result.content[0].text, pattern);
+    assert.deepEqual(fs.readdirSync(run.dir), []);
+  };
+  const broken = (name, change) => {
+    const dir = exportFolder(box, name);
+    change(dir);
+    return dir;
+  };
+  const drawing = svgPath => dir => {
+    const file = path.join(dir, 'geometry.json');
+    const geometry = JSON.parse(fs.readFileSync(file, 'utf8'));
+    geometry.pages['page-2'].svgPath = svgPath;
+    fs.writeFileSync(file, JSON.stringify(geometry));
+  };
+  try {
+    await refused({}, /give exportDir .* or netlist/);
+    await refused({ exportDir, netlist: netlistFile, drc: netlistFile }, /leave out netlist, drc/);
+    await refused({ exportDir: 'export' }, /exportDir must be an absolute path or the nexteda:\/\/run\/ link/);
+    await refused({ exportDir: box.outside }, /outside what this plugin may read/);
+    await refused({ exportDir: path.join(box.project, 'gone') }, /ENOENT/);
+    await refused({ exportDir: netlistFile }, /is not a folder/);
+    await refused({ exportDir: box.project }, /not a complete .* folder: board\.enet, bom\.csv, drc\.json, pins\.json, wiring\.json, geometry\.json missing/);
+    for (const file of ['wiring.json', 'page-2.svg']) {
+      await refused({ exportDir: broken(`no-${file}`, dir => fs.unlinkSync(path.join(dir, file))) }, new RegExp(`folder: ${file.replace('.', '\\.')} missing`));
+    }
+    await refused({ exportDir: broken('cut', dir => fs.writeFileSync(path.join(dir, 'geometry.json'), '{"pages":')) }, /geometry\.json is not readable/);
+    for (const [i, svgPath] of ['../design.enet', '../export/page-2.svg', path.join(box.project, 'design.enet'), null].entries()) {
+      await refused({ exportDir: broken(`strange-${i}`, drawing(svgPath)) }, /names a drawing .* outside the folder/);
+    }
   } finally {
     await server.close();
   }

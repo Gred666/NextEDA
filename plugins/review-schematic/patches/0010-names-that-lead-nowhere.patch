@@ -1,0 +1,585 @@
+diff --git a/references/messages.en.json b/references/messages.en.json
+index 2d822370cd86aa7eb901eea5de7a20efc11a13e9..9756987ca55f52c3e0235fabd7565bcbb98b8527 100644
+--- a/references/messages.en.json
++++ b/references/messages.en.json
+@@ -399,5 +399,13 @@
+   "R063.title": "USB-C CC pull-up value out of specification: {designator}.{pin}",
+   "R063.observation": "{designator} pin {pinName} ({pin}) is pulled up to {rail} with {ohms} ({resistors}).",
+   "R063.impact": "The sink reads the wrong current capability or does not detect the connection.",
+-  "R063.suggestion": "Choose by pull-up voltage: 56k/22k/10k at 5V, 36k/12k/4.7k at 3.3V (USB Type-C R1.2 Table 4-15)."
++  "R063.suggestion": "Choose by pull-up voltage: 56k/22k/10k at 5V, 36k/12k/4.7k at 3.3V (USB Type-C R1.2 Table 4-15).",
++  "R064.title": "Name used in one place only: {net}",
++  "R064.observation": "{net} is written on {page} and nowhere else in the schematic. Pins connected there: {pins}.",
++  "R064.impact": "Only places with the same name are joined. With a single place the name connects it to nothing else; if it was meant to reach something, that connection is open.",
++  "R064.suggestion": "Check whether the other end lacks its label or spells the name differently. A name that only documents a wire already drawn from pin to pin can stay. With no pins connected, check that it sits on the end of a wire: on the middle of one it looks connected and is not.",
++  "R065.title": "Power symbol used in one place only: {net}",
++  "R065.observation": "The power symbol {net} is on {page} and nowhere else in the schematic. Pins connected there: {pins}.",
++  "R065.impact": "Power symbols join by name. With a single one it reaches no source and no load, unless both already sit on the same wire.",
++  "R065.suggestion": "Check the spelling of the rail (3V3 and +3V3 are two nets) and whether a second power symbol is missing. With no pins connected, check that it sits on the end of a wire: on the middle of one it looks connected and is not."
+ }
+diff --git a/references/messages.zh.json b/references/messages.zh.json
+index 98a4d177101cf273ffefa9fef8b906efb9bd4ef5..a96be3f10624efd8db644636e8e3d28801eb7851 100644
+--- a/references/messages.zh.json
++++ b/references/messages.zh.json
+@@ -399,5 +399,13 @@
+   "R063.title": "USB-C CC 上拉电阻阻值不合规范：{designator}.{pin}",
+   "R063.observation": "{designator} 的 {pinName}（{pin}）以 {ohms}（{resistors}）上拉到 {rail}。",
+   "R063.impact": "受电方会读到错误的供电能力，或识别不到连接。",
+-  "R063.suggestion": "按上拉电压选值：5V 用 56k/22k/10k，3.3V 用 36k/12k/4.7k（USB Type-C R1.2 表 4-15）。"
++  "R063.suggestion": "按上拉电压选值：5V 用 56k/22k/10k，3.3V 用 36k/12k/4.7k（USB Type-C R1.2 表 4-15）。",
++  "R064.title": "网络名只出现在一处：{net}",
++  "R064.observation": "{page} 上标了 {net}，整张原理图里没有第二处用这个名字。这一处连着的引脚：{pins}。",
++  "R064.impact": "名字相同的地方才会连在一起。只有一处，说明这个名字没有把它接到别处；如果本来要接到别处，那条连接现在是断的。",
++  "R064.suggestion": "检查另一端是否漏标，或两处名字写得不一样。只是给已经直接连好的导线起名的，可以忽略。没有连着引脚时，看它是否落在导线的端点上：压在导线中段看着连着，其实没接上。",
++  "R065.title": "电源符号只出现在一处：{net}",
++  "R065.observation": "{page} 上的电源符号 {net}，整张原理图里没有第二处用这个名字。这一处连着的引脚：{pins}。",
++  "R065.impact": "电源符号靠同名相连。只有一处，说明它没有连到任何电源来源或负载，除非两者都已经接在同一根导线上。",
++  "R065.suggestion": "核对电源名是否写错（例如 3V3 和 +3V3 是两个网络），或另一处的电源符号是否漏放。没有连着引脚时，看它是否落在导线的端点上：压在导线中段看着连着，其实没接上。"
+ }
+diff --git a/references/review-checklist.md b/references/review-checklist.md
+index 6303c2f465476a155a15d8f4a86d60302739accd..59ae2a03b9982f2bde2c9edf3ff400e6d93cc04a 100644
+--- a/references/review-checklist.md
++++ b/references/review-checklist.md
+@@ -1,4 +1,4 @@
+-<!-- Modified by NextEDA from easyeda-schematic-review-skill@e025efc (Apache-2.0): row C-IF-23 names the rules R061 to R063 that NextEDA added. See NOTICE. -->
++<!-- Modified by NextEDA from easyeda-schematic-review-skill@e025efc (Apache-2.0): rows C-IF-23 and C-NET-07 name the rules R061 to R065 that NextEDA added. See NOTICE. -->
+ # 原理图审查清单（v1.0）
+ 
+ > 本清单是 AI / 人工审查的**完整检查面**；确定性规则 `R001~R060` 只是其中可自动化的子集。
+@@ -408,7 +408,7 @@
+ | C-NET-04 | 没有无引脚网络 | D | R004 |
+ | C-NET-05 | 没有重复位号 | D | R003 |
+ | C-NET-06 | 差分对完整 | D | R014 |
+-| C-NET-07 | 多页端口/层次引脚一一对应 | A | 端口网络 |
++| C-NET-07 | 多页端口/层次引脚一一对应 | D / A | R064（标签、端口）、R065（电源符号）查只出现在一处的名字；层次引脚看端口网络 |
+ | C-NET-08 | 总线命名/位宽一致 | A | 网络名 |
+ | C-NET-09 | 网络名没有近似重复/拼写错误 | D | R020 |
+ | C-NET-10 | 电源/地网络命名与电压一致 | A | 命名 |
+diff --git a/scripts/capture-screenshots.mjs b/scripts/capture-screenshots.mjs
+index ebc42bbf544a59518e9618b0e5432fd37191ac9c..b88cedcfa5e542c4d49628c318a87e3628ba3d3b 100644
+--- a/scripts/capture-screenshots.mjs
++++ b/scripts/capture-screenshots.mjs
+@@ -1,3 +1,4 @@
++// Modified by NextEDA from easyeda-schematic-review-skill@e025efc (Apache-2.0); see PATCHES.md.
+ import fs from 'node:fs';
+ import path from 'node:path';
+ import { fileURLToPath } from 'node:url';
+@@ -85,6 +86,8 @@ export function choosePage(finding, model) {
+   const push = (key, page) => {
+     if (page && !candidates.some(c => c.key === key)) candidates.push({ key, page });
+   };
++  // R064 / R065 know the page their name is drawn on; two pages can have the same title.
++  for (const e of finding.evidence || []) push(e.pageFileKey, pages[e.pageFileKey]);
+   // Priority: declared pages (key / pageName / pageFileKey / "Schematic / Page"
+   // label), then pages holding the finding's uids, then __current__, then all.
+   for (const p of finding.location?.pages || []) {
+@@ -126,6 +129,10 @@ function collectBoxes(finding, page, model, uids) {
+     const b = page.components?.[uid]?.bbox;
+     if (isFiniteBox(b)) boxes.push({ ...b, uid });
+   }
++  // R064 / R065 point at a wire or a symbol of one page, which is no component.
++  for (const e of finding.evidence || []) {
++    if (isFiniteBox(e.bbox)) boxes.push(e.bbox);
++  }
+   if (!boxes.length) {
+     for (const e of finding.evidence || []) {
+       if (e.kind === 'drc' && e.primitiveId) {
+diff --git a/scripts/lib/dangling-names.mjs b/scripts/lib/dangling-names.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ab4def725f62a5f7435bf115646630b3e7e28980
+--- /dev/null
++++ b/scripts/lib/dangling-names.mjs
+@@ -0,0 +1,121 @@
++// NextEDA (not an upstream file): names that lead nowhere. A label, port or power symbol joins what carries the
++// same name, on this page or another; a name that only one connected piece of the drawing carries joins nothing.
++// The netlist cannot show it: a label on a wire that already runs from pin to pin looks like any other net name.
++//
++// `wiring` is wiring.json as jlceda_export_schematic writes it, coordinates in the units of the drawing:
++//   { schemaVersion: 1, pages: [{ name,
++//       wires: [{ id, net, line: [x1, y1, x2, y2, ...] }],           four numbers per segment
++//       names: [{ id, kind: 'netflag' | 'netport', net, points }],   power symbols and ports
++//       links: [{ id, points }],                                     short symbols: their points are one net
++//       pins: [{ uid, designator, number, point }],
++//       other: [{ id, kind }] }] }                                   symbols whose connections are not in the file
++
++/** Room around the marked wire, so a horizontal one still makes a box and the text next to it shows. */
++const MARGIN = 10;
++/** Symbols that connect nothing; any other unknown symbol could join names in a way the file does not show. */
++const NOT_ELECTRICAL = new Set(['nonElectrical_symbol', 'diffPairsFlag']);
++
++const cornersOf = line => line.flatMap((x, i) => (i % 2 ? [] : [[x, line[i + 1]]]));
++const at = ([x, y]) => `${x}/${y}`;
++
++/**
++ * The connected pieces of one page: a wire, what is on it, and the wires short symbols join to it. The editor
++ * connects a pin or a symbol only where a wire has an end or a corner. Its canvas API merges wires that touch and
++ * cuts them at each connection; its source API does not, so what a program drew can look connected and not be:
++ * wires that meet end to end stay apart, a pin or symbol on the middle of a segment is not on the wire, and where
++ * several wires meet it is on the first of them (measured on 4.1.128 against the netlist, docs/PITFALLS/eda.md).
++ */
++function piecesOf(page, n) {
++  const pieces = [];
++  const add = onWire => {
++    const piece = { page: n, onWire, names: new Map(), pins: [] };
++    pieces.push(piece);
++    return piece;
++  };
++  const parent = page.wires.map((_, i) => i);
++  const root = i => (parent[i] === i ? i : root(parent[i]));
++  const corners = page.wires.map(w => cornersOf(w.line));
++  const wireAt = new Map();
++  corners.forEach((points, i) => points.forEach(p => { if (!wireAt.has(at(p))) wireAt.set(at(p), i); }));
++  for (const { points } of page.links) {
++    const [first, ...others] = points.map(p => wireAt.get(at(p))).filter(i => i !== undefined);
++    for (const i of others) parent[root(i)] = root(first);
++  }
++
++  const byWire = new Map();
++  const pieceOf = i => {
++    const key = root(i);
++    if (!byWire.has(key)) byWire.set(key, add(true));
++    return byWire.get(key);
++  };
++  const pieceAt = p => (wireAt.has(at(p)) ? pieceOf(wireAt.get(at(p))) : add(false));
++  const call = (piece, name, kind, marks) => {
++    const own = piece.names.get(name) ?? { kind: 'label', marks: [] };
++    if (kind !== 'label') own.kind = kind;
++    own.marks.push(...marks);
++    piece.names.set(name, own);
++  };
++  page.wires.forEach((w, i) => { if (w.net) call(pieceOf(i), w.net, 'label', corners[i]); });
++  for (const s of page.names) for (const p of s.points) if (s.net) call(pieceAt(p), s.net, s.kind, [p]);
++  for (const p of page.pins) pieceAt(p.point).pins.push(p);
++  return pieces;
++}
++
++/** Why the drawing cannot be what the netlist was made from, or null. */
++function disagreement(pieces, model) {
++  const netOf = new Map(model.components.flatMap(c => c.pins.map(p => [`${c.uid}/${p.number}`, p.net || ''])));
++  let compared = 0;
++  for (const piece of pieces) {
++    const nets = new Set();
++    for (const p of piece.pins) {
++      const net = netOf.get(`${p.uid}/${p.number}`);
++      if (net === undefined) continue;
++      compared++;
++      nets.add(net);
++      const drawn = [...piece.names.keys()];
++      if (piece.onWire ? drawn.length && !drawn.includes(net) : net) {
++        return `${p.designator}.${p.number} is on ${net || 'no net'} in the netlist and on ${drawn.join(' / ') || 'no wire'} in the drawing`;
++      }
++    }
++    if (nets.size > 1) return `pins drawn on one wire are on ${[...nets].map(n => n || 'no net').join(' and ')} in the netlist`;
++  }
++  if (!compared && netOf.size) return 'none of the parts in the netlist is in the drawing';
++  return null;
++}
++
++/**
++ * Names that only one connected piece of the schematic carries: `{ names: [{ name, kind, page, pins, bbox }] }`,
++ * `page` being the index in `wiring.pages`. `{ reason }` instead when the drawing cannot answer: judging a part
++ * of it would call names dangling whose other end was only not read.
++ */
++export function danglingNames(wiring, model) {
++  if (!wiring) return { reason: 'wiring unavailable' };
++  if (wiring.schemaVersion !== 1) return { reason: `wiring format ${wiring.schemaVersion} is not supported` };
++  const unknown = [...new Set(wiring.pages.flatMap(p => p.other.map(o => o.kind)).filter(k => !NOT_ELECTRICAL.has(k)))];
++  if (unknown.length) return { reason: `the drawing has symbols whose connections are not exported: ${unknown.join(', ')}` };
++  const pieces = wiring.pages.flatMap(piecesOf);
++  const differs = disagreement(pieces, model);
++  if (differs) return { reason: `the drawing and the netlist differ: ${differs}` };
++
++  const carriers = new Map();
++  for (const piece of pieces) {
++    for (const name of piece.names.keys()) carriers.set(name, [...(carriers.get(name) ?? []), piece]);
++  }
++  const names = [];
++  for (const [name, [piece, ...more]] of carriers) {
++    if (more.length) continue;
++    const here = new Set(piece.pins.map(p => `${p.uid}/${p.number}`));
++    const elsewhere = model.nets.find(n => n.name === name)?.pins.find(p => !here.has(`${p.uid}/${p.pin}`));
++    if (elsewhere) {
++      return { reason: `the drawing and the netlist differ: ${elsewhere.designator}.${elsewhere.pin} is on ${name} in the netlist and not in the drawing` };
++    }
++    const { kind, marks } = piece.names.get(name);
++    const xs = marks.map(m => m[0]);
++    const ys = marks.map(m => m[1]);
++    names.push({
++      name, kind, page: piece.page, pins: piece.pins,
++      bbox: { minX: Math.min(...xs) - MARGIN, minY: Math.min(...ys) - MARGIN, maxX: Math.max(...xs) + MARGIN, maxY: Math.max(...ys) + MARGIN },
++    });
++  }
++  return { names };
++}
+diff --git a/scripts/lib/util.mjs b/scripts/lib/util.mjs
+index a7bc372d2c055965cc5588d8c797ffea56aefccd..e7311e261f7ff7905c2d504a1f3e62579279b369 100644
+--- a/scripts/lib/util.mjs
++++ b/scripts/lib/util.mjs
+@@ -300,7 +300,7 @@ export function listFiles(root, relDir, type) {
+  * Engine version recorded in manifests and reports: the upstream release plus the NextEDA patch level.
+  * Upstream read it from SKILL.md, which this plugin does not ship.
+  */
+-export const ENGINE_VERSION = '0.0.2+nexteda.3';
++export const ENGINE_VERSION = '0.0.2+nexteda.4';
+ 
+ export function skillVersion() { return ENGINE_VERSION; }
+ 
+diff --git a/scripts/lint.mjs b/scripts/lint.mjs
+index 62ba9805849b327427ab00df2248b6c2e5b2b667..af8e6b9e5725f484334dede5365e2710bb8d6418 100644
+--- a/scripts/lint.mjs
++++ b/scripts/lint.mjs
+@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
+ import { readJson, writeJson, createLogger, levenshtein, computeFindingKey, pageLabelOf } from './lib/util.mjs';
+ import { classifyPinName, classifyNet, pinNameSegments, isPlaceholderValue } from './lib/classify-components.mjs';
+ import { readBom, compareBom } from './bom-check.mjs';
++import { danglingNames } from './lib/dangling-names.mjs';
+ 
+ function mkFinding(ruleId, severity, confidence, category, params, evidence, location = {}, extra = {}) {
+   return {
+@@ -396,18 +397,18 @@ export function lintModel(model, options = {}) {
+   const skippedRules = [];
+   const push = (f) => { findings.push(f); };
+   const enabled = mode === 'quick'
+-    ? new Set(['R001', 'R002', 'R003', 'R004', 'R005', 'R006', 'R014', 'R015', 'R016', 'R017', 'R026', 'R029'])
++    ? new Set(['R001', 'R002', 'R003', 'R004', 'R005', 'R006', 'R014', 'R015', 'R016', 'R017', 'R026', 'R029', 'R064', 'R065'])
+     : mode === 'strict'
+       ? new Set(['R001', 'R002', 'R003', 'R004', 'R005', 'R006', 'R007', 'R008', 'R009', 'R010', 'R011',
+         'R012', 'R013', 'R014', 'R015', 'R016', 'R017', 'R018', 'R019', 'R020', 'R023', 'R025', 'R026',
+         'R027', 'R028', 'R029', 'R030', 'R031', 'R032', 'R033', 'R034', 'R035', 'R036', 'R037', 'R038', 'R039',
+         'R040', 'R041', 'R042', 'R043', 'R044', 'R045', 'R046', 'R047', 'R048', 'R049', 'R050', 'R051', 'R052',
+-        'R053', 'R054', 'R055', 'R056', 'R058', 'R060', 'R061', 'R062', 'R063'])
++        'R053', 'R054', 'R055', 'R056', 'R058', 'R060', 'R061', 'R062', 'R063', 'R064', 'R065'])
+       : new Set(['R001', 'R002', 'R003', 'R004', 'R005', 'R006', 'R007', 'R008', 'R009', 'R010', 'R011',
+         'R012', 'R013', 'R014', 'R015', 'R016', 'R017', 'R018', 'R019', 'R020', 'R023', 'R026', 'R029',
+         'R030', 'R031', 'R032', 'R033', 'R034', 'R035', 'R036', 'R037', 'R038', 'R039',
+         'R040', 'R041', 'R042', 'R043', 'R046', 'R047', 'R048', 'R049', 'R050', 'R051', 'R052',
+-        'R054', 'R056', 'R058', 'R061', 'R062', 'R063']);
++        'R054', 'R056', 'R058', 'R061', 'R062', 'R063', 'R064', 'R065']);
+ 
+   // R001 single-pin nets.
+   for (const net of model.nets) {
+@@ -508,6 +509,24 @@ export function lintModel(model, options = {}) {
+     skippedRules.push({ ruleId: 'R005', reason: 'drc unavailable', uids: [] });
+   }
+ 
++  // R064 labels and ports, R065 power symbols whose name only one connected piece of the drawing carries.
++  const dangling = danglingNames(options.wiring, model);
++  if (dangling.reason) {
++    for (const ruleId of ['R064', 'R065']) skippedRules.push({ ruleId, reason: dangling.reason, uids: [] });
++  }
++  for (const { name, kind, page, pins, bbox } of dangling.names || []) {
++    const pageFileKey = `page-${page + 1}`;
++    const label = pageLabelOf(model.geometry?.pages?.[pageFileKey]) || options.wiring.pages[page].name;
++    const at = pins.map(p => `${p.designator}.${p.number}`);
++    // A label on a wire that already joins two pins may be nothing but a name for it.
++    const severity = kind === 'label' && pins.length > 1 ? 'P3' : 'P2';
++    push(mkFinding(kind === 'netflag' ? 'R065' : 'R064', severity, 'high', 'connectivity',
++      { net: name, page: label, pins: at.join(', ') || '—' },
++      [{ kind: 'net', net: name, pins: at, pageFileKey, bbox }],
++      { pages: [label], designators: pins.map(p => p.designator), uids: pins.map(p => p.uid), nets: [name] },
++      { _subjects: [`net:${name}`] }));
++  }
++
+   // R006 power/ground pins floating.
+   for (const comp of model.components) {
+     for (const pin of comp.pins) {
+@@ -1550,7 +1569,7 @@ export function lintModel(model, options = {}) {
+ 
+ function suppressFindings(findings) {
+   const pinGroup = ['R046', 'R048', 'R006', 'R015', 'R011', 'R027', 'R028', 'R034', 'R036', 'R042', 'R008', 'R010', 'R002'];
+-  const netGroup = ['R005', 'R004', 'R001'];
++  const netGroup = ['R065', 'R064', 'R005', 'R004', 'R001'];
+   let count = 0;
+   for (const group of [pinGroup, netGroup]) {
+     const claimed = new Map();
+diff --git a/scripts/review.mjs b/scripts/review.mjs
+index 6d0f3eecd063dc84d89647b43e7f54b5c31ea964..a15732895a38e9f0d82833a6d05d6866a605bf01 100644
+--- a/scripts/review.mjs
++++ b/scripts/review.mjs
+@@ -213,7 +213,9 @@ async function doCollect(opts, outDir, log) {
+ function doLint(opts, outDir, log) {
+   const model = readJson(path.join(outDir, 'model.json'));
+   const bomFile = fs.existsSync(path.join(outDir, 'bom.csv')) ? path.join(outDir, 'bom.csv') : null;
+-  const lint = lintModel(model, { mode: opts.mode, bomFile, logger: log, maxQuestions: opts.maxQuestions });
++  const wiringFile = path.join(outDir, 'wiring.json');
++  const wiring = fs.existsSync(wiringFile) ? readJson(wiringFile) : null;
++  const lint = lintModel(model, { mode: opts.mode, bomFile, wiring, logger: log, maxQuestions: opts.maxQuestions });
+   writeJson(path.join(outDir, 'lint.json'), lint);
+   updateManifest(outDir, { status: 'linted', ruleCatalogVersion: '1.0', files: collectManifestFiles(outDir) });
+   logLine(outDir, 'info', 'lint done', { findings: lint.findings.length, suppressed: lint.coverage.suppressedFindings });
+diff --git a/tests/dangling-names.test.mjs b/tests/dangling-names.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d26e47ac8850085b2ebbe0566640a02e56b9498d
+--- /dev/null
++++ b/tests/dangling-names.test.mjs
+@@ -0,0 +1,235 @@
++// NextEDA: names that lead nowhere (R064 labels and ports, R065 power symbols), judged from the drawing. The cases
++// follow the rules in the README of easyeda/eext-signal-absence-detection; no code of it is used.
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import { buildModel } from '../scripts/parse-netlist.mjs';
++import { lintModel } from '../scripts/lint.mjs';
++import { captureScreenshots } from '../scripts/capture-screenshots.mjs';
++import { mergeFindings } from '../scripts/merge-findings.mjs';
++import { writeJson, readJson } from '../scripts/lib/util.mjs';
++import { comp, drawn, findingsOf, lintOf, netlist } from './helpers.mjs';
++
++/** Parts whose pins 1, 2, ... are on the given nets. */
++const parts = nets => Object.fromEntries(Object.entries(nets).map(([designator, pins]) =>
++  [designator, comp(designator, designator, {}, pins.map((net, i) => [String(i + 1), String(i + 1), net]))]));
++const lint = (pages, nets, options = {}) => lintOf(parts(nets), { wiring: drawn(pages), ...options });
++/** "R064 P2 EN R1.1 @P1" per dangling name; fails when the rules were skipped, which would look like a clean pass. */
++const dangling = (pages, nets, options) => {
++  const out = lint(pages, nets, options);
++  assert.deepEqual(out.coverage.skippedRules.filter(r => /R06[45]/.test(r.ruleId)), []);
++  return ['R064', 'R065'].flatMap(id => findingsOf(out, id))
++    .map(f => `${f.ruleId} ${f.severity} ${f.location.nets} ${f.evidence[0].pins.join('+') || '-'} @${f.location.pages}`);
++};
++/** Why the rules did not run. */
++const skipped = (wiring, nets) => {
++  const out = lintOf(parts(nets), { wiring });
++  assert.deepEqual(['R064', 'R065'].flatMap(id => findingsOf(out, id)), []);
++  const reasons = out.coverage.skippedRules.filter(r => /R06[45]/.test(r.ruleId));
++  assert.deepEqual(reasons.map(r => r.ruleId), ['R064', 'R065']);
++  assert.equal(reasons[0].reason, reasons[1].reason);
++  return reasons[0].reason;
++};
++
++test('a label with nothing at the other end is reported once, as a missing connection', () => {
++  const pages = { P1: [['pin', 'U1.1', 0, 0], ['wire', 'OSC_IN', 0, 0, 50, 0]] };
++  const out = lint(pages, { U1: ['OSC_IN'] });
++  assert.deepEqual(dangling(pages, { U1: ['OSC_IN'] }), ['R064 P2 OSC_IN U1.1 @P1']);
++  // The same net seen as a single-pin net is one problem, not two.
++  assert.deepEqual(findingsOf(out, 'R001'), []);
++  assert.equal(out.coverage.suppressedFindings, 1);
++});
++
++test('the official dangling-net check and these rules report one net once', () => {
++  const drc = [{ rule: 'SHOWDANDLING', primitives: [{ name: 'OSC_IN', primitiveId: 'w' }] }];
++  const model = buildModel(netlist(parts({ U1: ['OSC_IN'] })), { drc, drcProvided: true });
++  const wiring = drawn({ P1: [['pin', 'U1.1', 0, 0], ['wire', 'OSC_IN', 0, 0, 50, 0]] });
++  const onNet = options => lintModel(model, { mode: 'standard', ...options }).findings.filter(f => f.location.nets.includes('OSC_IN')).map(f => f.ruleId);
++  assert.deepEqual(onNet({ wiring }), ['R064']);
++  assert.deepEqual(onNet({}), ['R005']);
++});
++
++test('a label on a wire that already joins two pins is only a remark', () => {
++  assert.deepEqual(
++    dangling({ P1: [['pin', 'R1.1', 0, 0], ['wire', 'LED_A', 0, 0, 50, 0], ['pin', 'R2.1', 50, 0]] }, { R1: ['LED_A'], R2: ['LED_A'] }),
++    ['R064 P3 LED_A R1.1+R2.1 @P1'],
++  );
++});
++
++test('a name works when a second piece carries it, on the page, on another page or through a port', () => {
++  const nets = { R1: ['SDA'], R2: ['SDA'] };
++  const left = [['pin', 'R1.1', 0, 0], ['wire', 'SDA', 0, 0, 50, 0]];
++  const right = [['pin', 'R2.1', 200, 0], ['wire', 'SDA', 200, 0, 150, 0]];
++  assert.deepEqual(dangling({ P1: [...left, ...right] }, nets), []);
++  assert.deepEqual(dangling({ P1: left, P2: right }, nets), []);
++  assert.deepEqual(dangling({ P1: left, P2: [['pin', 'R2.1', 200, 0], ['wire', '', 200, 0, 200, 0], ['port', 'SDA', 200, 0]] }, nets), []);
++  assert.deepEqual(dangling({ P1: left, P2: [['pin', 'R2.1', 200, 0], ['wire', '', 200, 0, 200, 0], ['flag', 'SDA', 200, 0]] }, nets), []);
++});
++
++test('a port has another end to reach, however many pins its own wire joins', () => {
++  assert.deepEqual(
++    dangling({ P1: [['pin', 'R1.1', 0, 0], ['wire', 'TX', 0, 0, 50, 0], ['pin', 'R2.1', 50, 0], ['port', 'TX', 50, 0]] }, { R1: ['TX'], R2: ['TX'] }),
++    ['R064 P2 TX R1.1+R2.1 @P1'],
++  );
++});
++
++test('a misspelt power name is reported with the pins it leaves without power', () => {
++  const pages = {
++    P1: [
++      ['flag', '+3V3', 0, 0], ['wire', '', 0, 0, 0, 50], ['pin', 'U1.1', 0, 50],
++      // Drawn right on the pin: the editor puts a wire of no length there.
++      ['flag', '+3V3', 100, 0], ['wire', '', 100, 0, 100, 0], ['pin', 'C1.1', 100, 0],
++      ['flag', 'MCU_3V3123', 200, 0], ['wire', '', 200, 0, 225, 0, 225, 0, 250, 0, 225, 0, 225, 50], ['pin', 'U2.1', 250, 0], ['pin', 'C2.1', 225, 50],
++    ],
++  };
++  assert.deepEqual(dangling(pages, { U1: ['+3V3'], C1: ['+3V3'], U2: ['MCU_3V3123'], C2: ['MCU_3V3123'] }), ['R065 P2 MCU_3V3123 U2.1+C2.1 @P1']);
++});
++
++test('an empty schematic and a power symbol without a name have nothing to report', () => {
++  assert.deepEqual(dangling({ P1: [] }, {}), []);
++  assert.deepEqual(dangling({ P1: [['pin', 'R1.1', 0, 0], ['flag', '', 0, 0]] }, { R1: [''] }), []);
++});
++
++test('a name on nothing at all is reported without pins', () => {
++  assert.deepEqual(
++    dangling({ P1: [['pin', 'R1.1', 0, 0]], P2: [['wire', 'ONLY', 0, 0, 50, 0], ['flag', 'VX', 100, 100]] }, { R1: [''] }),
++    ['R064 P2 ONLY - @P2', 'R065 P2 VX - @P2'],
++  );
++});
++
++test('one wire is one piece, whatever is on its corners', () => {
++  const nets = { R1: ['EN'], R2: ['EN'] };
++  // A wire has a corner at each connection: a branch, then a pin that the wire runs across.
++  assert.deepEqual(
++    dangling({ P1: [['pin', 'R1.1', 0, 0], ['wire', 'EN', 0, 0, 50, 0, 50, 0, 100, 0, 50, 0, 50, 80], ['pin', 'R2.1', 50, 80]] }, nets),
++    ['R064 P3 EN R1.1+R2.1 @P1'],
++  );
++  assert.deepEqual(
++    dangling({ P1: [['pin', 'R1.1', 0, 0], ['wire', 'EN', 0, 0, 60, 0, 60, 0, 100, 0], ['pin', 'R2.1', 60, 0]] }, nets),
++    ['R064 P3 EN R1.1+R2.1 @P1'],
++  );
++  assert.deepEqual(
++    dangling({ P1: [['pin', 'R1.1', 0, 0], ['wire', 'EN', 0, 0, 60, 0, 60, 0, 100, 0], ['port', 'EN', 60, 0], ['pin', 'R2.1', 100, 0]] }, nets),
++    ['R064 P2 EN R1.1+R2.1 @P1'],
++  );
++});
++
++// What programs draw through sch_SourcePrimitiveWire.add; nets as the netlist of 4.1.128 had them.
++test('wires that only meet or cross are two pieces, so a name on both joins them', () => {
++  const meet = (left, right) => ({ P1: [['pin', 'R1.1', 0, 0], ['wire', left, 0, 0, 50, 0], ['wire', right, 50, 0, 100, 0], ['pin', 'R2.1', 100, 0]] });
++  assert.deepEqual(dangling(meet('EN', 'EN'), { R1: ['EN'], R2: ['EN'] }), []);
++  assert.deepEqual(dangling(meet('', ''), { R1: ['$1N1'], R2: ['$1N2'] }), []);
++  assert.deepEqual(dangling(meet('A', 'B'), { R1: ['A'], R2: ['B'] }), ['R064 P2 A R1.1 @P1', 'R064 P2 B R2.1 @P1']);
++  const cross = net => ({ P1: [['pin', 'R1.1', 0, 0], ['wire', 'A', 0, 0, 100, 0], ['wire', net, 50, -50, 50, 50], ['pin', 'R2.1', 50, 50]] });
++  assert.deepEqual(dangling(cross('A'), { R1: ['A'], R2: ['A'] }), []);
++  assert.deepEqual(dangling(cross('B'), { R1: ['A'], R2: ['B'] }), ['R064 P2 A R1.1 @P1', 'R064 P2 B R2.1 @P1']);
++});
++
++test('where several wires meet, a pin or a symbol is on the first one only', () => {
++  const wires = [['pin', 'R1.1', 0, 0], ['wire', '', 0, 0, 50, 0], ['wire', '', 50, 0, 100, 0], ['pin', 'R2.1', 100, 0]];
++  assert.deepEqual(dangling({ P1: [...wires, ['pin', 'R3.1', 50, 0]] }, { R1: ['$1N1'], R2: ['$1N2'], R3: ['$1N1'] }), []);
++  assert.deepEqual(dangling({ P1: [...wires, ['flag', 'VX', 50, 0]] }, { R1: ['VX'], R2: ['$1N2'] }), ['R065 P2 VX R1.1 @P1']);
++});
++
++test('a pin or a symbol on the middle of a segment, or a symbol right on a pin, is not connected', () => {
++  assert.deepEqual(
++    dangling({ P1: [['pin', 'R1.1', 0, 0], ['wire', 'EN', 0, 0, 100, 0], ['pin', 'R2.1', 60, 0]] }, { R1: ['EN'], R2: [''] }),
++    ['R064 P2 EN R1.1 @P1'],
++  );
++  assert.deepEqual(
++    dangling({ P1: [['pin', 'R1.1', 0, 0], ['wire', '', 0, 0, 100, 0], ['flag', 'VX', 60, 0], ['pin', 'R2.1', 100, 0]] }, { R1: ['$1N1'], R2: ['$1N1'] }),
++    ['R065 P2 VX - @P1'],
++  );
++  assert.deepEqual(dangling({ P1: [['pin', 'R1.1', 0, 0], ['flag', 'VX', 0, 0]] }, { R1: [''] }), ['R065 P2 VX - @P1']);
++});
++
++test('the same place on two pages is two places', () => {
++  assert.deepEqual(
++    dangling({ P1: [['pin', 'R1.1', 0, 0], ['wire', 'A', 0, 0, 50, 0]], P2: [['pin', 'R2.1', 0, 0], ['wire', 'B', 0, 0, 50, 0]] }, { R1: ['A'], R2: ['B'] }),
++    ['R064 P2 A R1.1 @P1', 'R064 P2 B R2.1 @P2'],
++  );
++});
++
++test('a short symbol joins what is on its two ends', () => {
++  const joined = [['pin', 'R1.1', 0, 0], ['wire', 'PA9', 0, 0, 50, 0], ['link', 50, 0, 70, 0], ['wire', 'RXD', 70, 0, 120, 0], ['pin', 'R2.1', 120, 0]];
++  // RXD goes on elsewhere, PA9 does not.
++  assert.deepEqual(
++    dangling({ P1: [...joined, ['wire', 'RXD', 300, 0, 350, 0], ['pin', 'R3.1', 350, 0]] }, { R1: ['RXD'], R2: ['RXD'], R3: ['RXD'] }),
++    ['R064 P3 PA9 R1.1+R2.1 @P1'],
++  );
++  // Two symbols in a row join three wires; a symbol with one end in the air joins nothing.
++  const row = [['pin', 'R1.1', 0, 0], ['wire', '', 0, 0, 50, 0], ['link', 50, 0, 70, 0], ['wire', 'EN', 70, 0, 90, 0], ['link', 110, 0, 90, 0], ['wire', '', 110, 0, 150, 0], ['pin', 'R2.1', 150, 0]];
++  assert.deepEqual(dangling({ P1: row }, { R1: ['EN'], R2: ['EN'] }), ['R064 P3 EN R1.1+R2.1 @P1']);
++  // A second symbol across the same two wires changes nothing.
++  assert.deepEqual(dangling({ P1: [...row, ['link', 70, 0, 50, 0]] }, { R1: ['EN'], R2: ['EN'] }), ['R064 P3 EN R1.1+R2.1 @P1']);
++  const loose = [['link', 0, 20, 0, 0], ['wire', 'B', 300, 0, 350, 0], ['pin', 'R3.1', 300, 0], ['link', 300, 20, 300, 0]];
++  assert.deepEqual(dangling({ P1: [...row, ...loose] }, { R1: ['EN'], R2: ['EN'], R3: ['B'] }), ['R064 P2 B R3.1 @P1', 'R064 P3 EN R1.1+R2.1 @P1']);
++});
++
++test('quick mode runs the rules too', () => {
++  assert.deepEqual(dangling({ P1: [['pin', 'U1.1', 0, 0], ['wire', 'X', 0, 0, 50, 0]] }, { U1: ['X'] }, { mode: 'quick' }), ['R064 P2 X U1.1 @P1']);
++});
++
++test('symbols that connect nothing do not matter, parts the netlist leaves out neither', () => {
++  assert.deepEqual(
++    dangling({
++      P1: [
++        ['symbol', 'nonElectrical_symbol'], ['symbol', 'diffPairsFlag'],
++        ['pin', 'R1.1', 0, 0], ['wire', 'A', 0, 0, 50, 0], ['wire', 'A', 90, 0, 120, 0], ['pin', 'H1.1', 120, 0],
++      ],
++    }, { R1: ['A'] }),
++    [],
++  );
++});
++
++test('a drawing that cannot answer is skipped with the reason, never judged in part', () => {
++  const nets = { R1: ['A'], R2: ['A'] };
++  const good = { P1: [['pin', 'R1.1', 0, 0], ['wire', 'A', 0, 0, 50, 0]], P2: [['pin', 'R2.1', 0, 0], ['wire', 'A', 0, 0, 50, 0]] };
++  assert.deepEqual(dangling(good, nets), []);
++  assert.equal(skipped(undefined, nets), 'wiring unavailable');
++  assert.match(skipped({ ...drawn(good), schemaVersion: 2 }, nets), /format 2 is not supported/);
++  assert.match(skipped(drawn({ ...good, P3: [['symbol', 'block_symbol'], ['symbol', 'offPageConnector']] }), nets), /not exported: block_symbol, offPageConnector/);
++  // The second page is missing from the drawing.
++  assert.match(skipped(drawn({ P1: good.P1 }), nets), /R2\.1 is on A in the netlist and not in the drawing/);
++  // The drawing changed after the netlist was made.
++  assert.match(skipped(drawn(good), { R1: ['A'], R2: ['B'] }), /R2\.1 is on B in the netlist and on A in the drawing/);
++  assert.match(skipped(drawn(good), { R1: ['A'], R2: [''] }), /R2\.1 is on no net in the netlist/);
++  assert.match(skipped(drawn({ P1: [['pin', 'R1.1', 0, 0], ['wire', '', 0, 0, 50, 0], ['pin', 'R2.1', 50, 0]] }), { R1: ['A'], R2: ['B'] }), /drawn on one wire are on A and B/);
++  assert.match(skipped(drawn({ P1: [['pin', 'R1.1', 0, 0]] }), { R1: ['A'] }), /R1\.1 is on A in the netlist and on no wire in the drawing/);
++  assert.match(skipped(drawn(good), { U7: ['A'] }), /none of the parts/);
++});
++
++test('the report names the page and draws the box around the name, also when two pages have one title', () => {
++  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sch-review-names-'));
++  const page = n => ({ pageFileKey: `page-${n}`, pageName: 'Power', schematicName: 'Main', svgPath: `page-${n}.svg`, svgViewBox: '0 -200 300 200', components: {}, designatorIndex: {}, drcPrimitives: {} });
++  try {
++    const geometry = { pages: { 'page-1': page(1), 'page-2': page(2) } };
++    geometry.pages['page-1'].components.R1 = { designator: 'R1', bbox: { minX: -8, minY: -4, maxX: 0, maxY: 4 } };
++    for (const n of [1, 2]) fs.writeFileSync(path.join(dir, `page-${n}.svg`), `<svg viewBox="0 -200 300 200"><text>drawing ${n}</text></svg>`);
++    const model = buildModel(netlist(parts({ R1: ['EN'] })), { geometry });
++    writeJson(path.join(dir, 'model.json'), model);
++    const wiring = drawn({ P1: [['pin', 'R1.1', 0, 0], ['wire', 'EN', 0, 0, 50, 0]], P2: [['flag', 'VX', 100, 100]] });
++    writeJson(path.join(dir, 'lint.json'), lintModel(model, { mode: 'standard', wiring }));
++    fs.mkdirSync(path.join(dir, 'ai'));
++    mergeFindings({ outDir: dir, aiDir: path.join(dir, 'ai'), lang: 'zh', mode: 'standard' });
++    captureScreenshots({ outDir: dir });
++    const found = readJson(path.join(dir, 'findings.final.json')).findings;
++    const en = found.find(f => f.ruleId === 'R064');
++    const vx = found.find(f => f.ruleId === 'R065');
++    assert.equal(en.title, '网络名只出现在一处：EN');
++    assert.equal(en.observation, 'Main / Power 上标了 EN，整张原理图里没有第二处用这个名字。这一处连着的引脚：R1.1。');
++    assert.equal(vx.title, '电源符号只出现在一处：VX');
++    assert.equal(vx.observation, 'Main / Power 上的电源符号 VX，整张原理图里没有第二处用这个名字。这一处连着的引脚：—。');
++    const shot = f => fs.readFileSync(path.join(dir, f.screenshots[0].file), 'utf8');
++    const boxes = f => [...shot(f).matchAll(/<rect x="(\S+)" y="(\S+)" width="(\S+)" height="(\S+)"/g)].map(m => m.slice(1, 5).map(Number));
++    // R1's body, and the wire with room around it; y points down in the picture.
++    assert.deepEqual(boxes(en), [[-8, -4, 8, 8], [-10, -10, 70, 20]]);
++    assert.match(shot(en), /drawing 1/);
++    assert.deepEqual(boxes(vx), [[90, -110, 20, 20]]);
++    assert.match(shot(vx), /drawing 2/);
++  } finally {
++    fs.rmSync(dir, { recursive: true, force: true });
++  }
++});
+diff --git a/tests/helpers.mjs b/tests/helpers.mjs
+index 5cb2eb56b81d530aa00746e4c39c89c41f3acdf5..f66245a6d46b5406c54272f6b5e922c2e011015b 100644
+--- a/tests/helpers.mjs
++++ b/tests/helpers.mjs
+@@ -17,3 +17,30 @@ export const lintOf = (components, options = {}) =>
+   lintModel(buildModel(netlist(components)), { mode: 'standard', ...options });
+ 
+ export const findingsOf = (lint, ruleId) => lint.findings.filter(f => f.ruleId === ruleId);
++
++/**
++ * A drawn schematic in the shape of jlceda_export_schematic's wiring.json. `pages` maps a page name to rows:
++ * ['wire', net, x1, y1, x2, y2, ...], ['flag' | 'port', net, x, y], ['link', x1, y1, x2, y2],
++ * ['pin', 'R1.2', x, y] (the uid is the designator) and ['symbol', kind].
++ */
++export function drawn(pages) {
++  const pairs = xs => xs.flatMap((_, i) => (i % 2 ? [] : [[xs[i], xs[i + 1]]]));
++  return {
++    schemaVersion: 1,
++    pages: Object.entries(pages).map(([name, rows]) => {
++      const of = kind => rows.filter(r => r[0] === kind).map((r, i) => [`${name}-${kind}-${i}`, ...r.slice(1)]);
++      const symbols = (kind, as) => of(kind).map(([id, net, ...at]) => ({ id, kind: as, net, points: pairs(at) }));
++      return {
++        name,
++        wires: of('wire').map(([id, net, ...line]) => ({ id, net, line })),
++        names: [...symbols('flag', 'netflag'), ...symbols('port', 'netport')],
++        links: of('link').map(([id, ...at]) => ({ id, points: pairs(at) })),
++        pins: of('pin').map(([, ref, ...point]) => {
++          const [designator, number] = ref.split('.');
++          return { uid: designator, designator, number, point };
++        }),
++        other: of('symbol').map(([id, kind]) => ({ id, kind })),
++      };
++    }),
++  };
++}

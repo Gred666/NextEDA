@@ -179,6 +179,7 @@ node plugins/review-schematic/tools/verify-upstream.mjs
 - 第二条命令离线核对「上游 `e025efc` + `patches/*.patch` = 目录里的文件」，没有放联网的版本进 CI（理由见 [PATCHES.md](../plugins/review-schematic/PATCHES.md)）。升级上游或改补丁时手动跑联网版：`node plugins/review-schematic/tools/verify-upstream.mjs --online`。
 - 上游 `9484359` 的 `tests/rules.test.mjs` 缺三处 `});`，我们提的修复（上游 PR #5，`9e90ea1`）已合并，原补丁 0001 随之删掉；补丁 0001（删采集器）删掉上游 8 项 cli / 采集器测试。
 - 补丁 0007（USB-C CC 终端规则，2026-12-22）：Windows Node 24.10 实测 135 项全过，4 层板 `lint.json` 的发现与改动前逐字节相同。
+- 补丁 0010 与 `exportDir`（#365，2026-12-24）：Windows Node 24.10 实测 167 项通过 166、跳过 1（联网断言要 Node 25+）；变异 50 处全部被测试抓到。判定规则和真机数字见[原理图审查规则包](原理图审查规则包.md)第 7 节。
 - 变异对照：去掉任一处补丁的代码，对应测试都失败（记录见 [PATCHES.md](../plugins/review-schematic/PATCHES.md)「基线」一节）。
 - `mcp/*.test.mjs` 6 项在宿主给本插件的同一组 `--permission` 授权下拉起 MCP 入口（Node 低于 22.13 时跳过）：协议、只写本次运行目录、各种不该用的运行目录和输入被拒；标准模式出审查包后 `schreview_merge` 在新运行目录里续跑（复制而非引用，旧运行删掉后新运行仍完整）；`previousRunId` 带路径或 `..`、上一次运行已被清掉、运行目录里有链接、模式或引擎版本 / 补丁集对不上都被拒；同一授权下写运行目录以外、起子进程被拒，联网被拒只在 Node 25 起断言（Node 24 上记一条诊断）。
 

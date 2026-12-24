@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { readJson, writeJson, createLogger, levenshtein, computeFindingKey, pageLabelOf } from './lib/util.mjs';
 import { classifyPinName, classifyNet, pinNameSegments, isPlaceholderValue } from './lib/classify-components.mjs';
 import { readBom, compareBom } from './bom-check.mjs';
+import { danglingNames } from './lib/dangling-names.mjs';
 
 function mkFinding(ruleId, severity, confidence, category, params, evidence, location = {}, extra = {}) {
   return {
@@ -396,18 +397,18 @@ export function lintModel(model, options = {}) {
   const skippedRules = [];
   const push = (f) => { findings.push(f); };
   const enabled = mode === 'quick'
-    ? new Set(['R001', 'R002', 'R003', 'R004', 'R005', 'R006', 'R014', 'R015', 'R016', 'R017', 'R026', 'R029'])
+    ? new Set(['R001', 'R002', 'R003', 'R004', 'R005', 'R006', 'R014', 'R015', 'R016', 'R017', 'R026', 'R029', 'R064', 'R065'])
     : mode === 'strict'
       ? new Set(['R001', 'R002', 'R003', 'R004', 'R005', 'R006', 'R007', 'R008', 'R009', 'R010', 'R011',
         'R012', 'R013', 'R014', 'R015', 'R016', 'R017', 'R018', 'R019', 'R020', 'R023', 'R025', 'R026',
         'R027', 'R028', 'R029', 'R030', 'R031', 'R032', 'R033', 'R034', 'R035', 'R036', 'R037', 'R038', 'R039',
         'R040', 'R041', 'R042', 'R043', 'R044', 'R045', 'R046', 'R047', 'R048', 'R049', 'R050', 'R051', 'R052',
-        'R053', 'R054', 'R055', 'R056', 'R058', 'R060', 'R061', 'R062', 'R063'])
+        'R053', 'R054', 'R055', 'R056', 'R058', 'R060', 'R061', 'R062', 'R063', 'R064', 'R065'])
       : new Set(['R001', 'R002', 'R003', 'R004', 'R005', 'R006', 'R007', 'R008', 'R009', 'R010', 'R011',
         'R012', 'R013', 'R014', 'R015', 'R016', 'R017', 'R018', 'R019', 'R020', 'R023', 'R026', 'R029',
         'R030', 'R031', 'R032', 'R033', 'R034', 'R035', 'R036', 'R037', 'R038', 'R039',
         'R040', 'R041', 'R042', 'R043', 'R046', 'R047', 'R048', 'R049', 'R050', 'R051', 'R052',
-        'R054', 'R056', 'R058', 'R061', 'R062', 'R063']);
+        'R054', 'R056', 'R058', 'R061', 'R062', 'R063', 'R064', 'R065']);
 
   // R001 single-pin nets.
   for (const net of model.nets) {
@@ -506,6 +507,24 @@ export function lintModel(model, options = {}) {
     }
   } else {
     skippedRules.push({ ruleId: 'R005', reason: 'drc unavailable', uids: [] });
+  }
+
+  // R064 labels and ports, R065 power symbols whose name only one connected piece of the drawing carries.
+  const dangling = danglingNames(options.wiring, model);
+  if (dangling.reason) {
+    for (const ruleId of ['R064', 'R065']) skippedRules.push({ ruleId, reason: dangling.reason, uids: [] });
+  }
+  for (const { name, kind, page, pins, bbox } of dangling.names || []) {
+    const pageFileKey = `page-${page + 1}`;
+    const label = pageLabelOf(model.geometry?.pages?.[pageFileKey]) || options.wiring.pages[page].name;
+    const at = pins.map(p => `${p.designator}.${p.number}`);
+    // A label on a wire that already joins two pins may be nothing but a name for it.
+    const severity = kind === 'label' && pins.length > 1 ? 'P3' : 'P2';
+    push(mkFinding(kind === 'netflag' ? 'R065' : 'R064', severity, 'high', 'connectivity',
+      { net: name, page: label, pins: at.join(', ') || '—' },
+      [{ kind: 'net', net: name, pins: at, pageFileKey, bbox }],
+      { pages: [label], designators: pins.map(p => p.designator), uids: pins.map(p => p.uid), nets: [name] },
+      { _subjects: [`net:${name}`] }));
   }
 
   // R006 power/ground pins floating.
@@ -1550,7 +1569,7 @@ export function lintModel(model, options = {}) {
 
 function suppressFindings(findings) {
   const pinGroup = ['R046', 'R048', 'R006', 'R015', 'R011', 'R027', 'R028', 'R034', 'R036', 'R042', 'R008', 'R010', 'R002'];
-  const netGroup = ['R005', 'R004', 'R001'];
+  const netGroup = ['R065', 'R064', 'R005', 'R004', 'R001'];
   let count = 0;
   for (const group of [pinGroup, netGroup]) {
     const claimed = new Map();

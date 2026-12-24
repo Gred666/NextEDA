@@ -1,3 +1,4 @@
+// Modified by NextEDA from easyeda-schematic-review-skill@e025efc (Apache-2.0); see PATCHES.md.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -85,6 +86,8 @@ export function choosePage(finding, model) {
   const push = (key, page) => {
     if (page && !candidates.some(c => c.key === key)) candidates.push({ key, page });
   };
+  // R064 / R065 know the page their name is drawn on; two pages can have the same title.
+  for (const e of finding.evidence || []) push(e.pageFileKey, pages[e.pageFileKey]);
   // Priority: declared pages (key / pageName / pageFileKey / "Schematic / Page"
   // label), then pages holding the finding's uids, then __current__, then all.
   for (const p of finding.location?.pages || []) {
@@ -125,6 +128,10 @@ function collectBoxes(finding, page, model, uids) {
   for (const uid of uids) {
     const b = page.components?.[uid]?.bbox;
     if (isFiniteBox(b)) boxes.push({ ...b, uid });
+  }
+  // R064 / R065 point at a wire or a symbol of one page, which is no component.
+  for (const e of finding.evidence || []) {
+    if (isFiniteBox(e.bbox)) boxes.push(e.bbox);
   }
   if (!boxes.length) {
     for (const e of finding.evidence || []) {
