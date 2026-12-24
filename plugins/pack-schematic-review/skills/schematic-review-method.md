@@ -23,8 +23,8 @@
 
 ## 二、标准 / 严格模式：逐包审查
 
-1. `schreview_run` 以 `standard` 或 `strict` 跑完规则后返回 `status: awaiting_ai`、`runId` 和审查包列表。宿主把运行目录里的文件链接给你。
-2. **一次只读一个包**：读 `packets/<fileKey>.json`，不要读整个 `model.json`，也不要同时打开几个包。
+1. `schreview_run` 以 `standard` 或 `strict` 跑完规则后返回 `status: awaiting_ai`、`runId` 和审查包列表。宿主把运行目录里的文件链接给你，形如 `nexteda://run/<插件>/<runId>/…`。
+2. **一次只读一个包**：用 `read_run_file` 读，`uri` 是这次运行的链接接上包的 `file`，即 `nexteda://run/<插件>/<runId>/packets/<fileKey>.json`；链接列表里没列出的包也能这样读。一次默认读 8000 个字符，`limit` 最多 32000，没读完就按返回开头写的位置接着读，读完整个包再下结论；读不到的包在合并时记 `failed`，不要凭摘要写。不要读整个 `model.json`，也不要同时打开几个包。
 3. 先按包里的 `checklist.domains` 在 `pack_read("nexteda.pack-schematic-review", "references/review-checklist.md")` 中找到对应的域，再审包里的事实、相邻器件、已有规则发现和问题。`consistency` 包只有跨器件简表（无引脚）和网络名与属性，用来审 C-BOM、C-NET、C-TST。
 4. 每个包的结论按 `pack_read("nexteda.pack-schematic-review", "references/ai-prompts.md")` 里的发现格式写。审完一个包就放下它的器件和网络细节，不把一个包里的电气假设带进下一个包。
 5. 全部包审完（或确认某些包审不了）后，调用一次 `schreview_merge`：`previousRunId` 填上一步的 `runId`；`packets` 每个包一项，`fileKey`、`status`（`done` 或 `failed`）、`findings`，以及可选的 `openQuestions`。注意 `openQuestions` 每项是对象 `{"question": "...", "related": ["U1.3"], "why": "..."}`，不是上游提示词里的纯字符串。

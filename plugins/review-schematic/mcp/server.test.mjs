@@ -438,7 +438,15 @@ test('standard mode stops at the packets, and merge continues in a fresh run by 
     assert.equal(first.out.status, 'awaiting_ai');
     assert.equal(first.out.runId, first.id);
     assert.ok(first.out.packets.length >= 2, JSON.stringify(first.out.packets));
-    for (const p of first.out.packets) assert.ok(first.out.files.includes(p.file), p.file);
+    // The model reads a packet at the run's link plus `file`; the tool that does it is named where the model looks.
+    for (const p of first.out.packets) {
+      assert.ok(first.out.files.includes(p.file), p.file);
+      assert.equal(JSON.parse(fs.readFileSync(path.join(first.dir, p.file), 'utf8')).packet_id, p.packetId);
+    }
+    const { tools } = (await server.request('tools/list', {})).result;
+    for (const text of [first.out.next, tools.find(t => t.name === 'schreview_run').description]) {
+      assert.match(text, /read_run_file.*nexteda:\/\/run\/<plugin>\/<runId>\/.*packets/s);
+    }
     assert.ok(!first.out.files.includes('findings.final.json'), 'no merge before the model answers');
 
     const model = JSON.parse(fs.readFileSync(path.join(first.dir, 'model.json'), 'utf8'));

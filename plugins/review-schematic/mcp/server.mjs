@@ -64,7 +64,8 @@ export const TOOLS = [
       'mode rules (default) runs every deterministic rule of the standard set without a model and writes findings.final.json, report.json, report.html and lint.json into the host run directory; ' +
       'it returns finding counts per severity, omitted (only when the report leaves something out for length: how many P2/P3 findings, by rule, and how many open questions; the files in allIn have them all), the first P0/P1 findings, skippedRules (rules that lacked an input such as the BOM, the DRC result or the wiring) and rulesNotRun (rules this mode leaves out). ' +
       'mode quick is a small subset of the rules (rulesNotRun lists the rest), for a first look only. ' +
-      'mode standard or strict runs the rules, returns their first P0/P1 findings at once, writes review packets (packets/<fileKey>.json) and stops: read each packet, then call schreview_merge with this runId and your findings. ' +
+      'mode standard or strict runs the rules, returns their first P0/P1 findings at once, writes review packets and stops: read each one to its end with read_run_file (in another client, resources/read), at this run\'s link plus packets[].file, that is nexteda://run/<plugin>/<runId>/packets/<fileKey>.json. ' +
+      'Then call schreview_merge with this runId and your findings. ' +
       'The host links the written files. A passing rule does not mean the board works.',
     inputSchema: {
       type: 'object',
@@ -339,7 +340,7 @@ async function schreviewRun(args, meta) {
       estimatedTokens: p.estimated_tokens,
       file: `packets/${p.fileKey}.json`,
     })),
-    next: 'Read each packet file, then call schreview_merge with previousRunId set to runId and one entry per packet.',
+    next: 'Read each packet to its end with read_run_file: its uri is this run\'s link, nexteda://run/<plugin>/<runId>/, followed by packets[].file. Then call schreview_merge with previousRunId set to runId and one entry per packet; a packet you could not read is status failed.',
     files: fs.readdirSync(runDir, { recursive: true }).map(f => String(f).split(path.sep).join('/')).sort(),
     pathsRelativeToRunDir: true,
     notice: PASS_NOTICE,
