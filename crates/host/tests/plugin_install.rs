@@ -313,6 +313,10 @@ fn hostile_and_broken_zips_are_refused() {
     let mut bomb = plugin("a.zip");
     bomb[1].1 = vec![0; (16 << 20) + 1];
     refused(&bomb, "文件太大");
+    // The limit names the file; the person also needs to know which package it is in.
+    let archive = zip_file(&root.join("bad.zip"), &bomb);
+    let problem = install(&data, archive.to_str().unwrap()).unwrap_err();
+    assert!(problem.file.starts_with("bad.zip 里的 "), "{problem}");
     // Five files of 14 MB each pass one by one and not together.
     let names: Vec<String> = (0..5).map(|i| format!("big{i}.bin")).collect();
     let listed: Vec<&str> = names.iter().map(String::as_str).collect();

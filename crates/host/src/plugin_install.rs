@@ -544,7 +544,14 @@ impl Installer<'_> {
                 return Ok(0);
             };
             let mut entry = zip.by_index(index).map_err(|e| unreadable(&e))?;
+            // The limits name the file alone; say which package it is in.
             self.write_file(copy, rel, &mut entry, limit)
+                .map_err(|mut p| {
+                    if p.file == rel {
+                        p.file = format!("{shown} 里的 {rel}");
+                    }
+                    p
+                })
         })?;
         let location = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let source = Source::Archive {
@@ -608,7 +615,7 @@ impl Installer<'_> {
         set_timeouts();
         let network = |e: git2::Error| {
             bad(
-                format!("取不到仓库：{}", e.message()),
+                format!("取不到仓库：{}", e.message().trim()),
                 "检查地址和网络；只能装公开仓库。也可以在网页上下载 zip 再装",
             )
         };
