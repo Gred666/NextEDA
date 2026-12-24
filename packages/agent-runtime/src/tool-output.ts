@@ -168,32 +168,7 @@ export class ToolOutputGate {
       return fail(`Could not read tool output ${id}: ${err instanceof Error ? err.message : String(err)}`);
     }
 
-    let selected = content;
-    let selectedValue: unknown;
-    const pointer = typeof args.pointer === "string" ? args.pointer : undefined;
-    if (pointer !== undefined && pointer !== "") {
-      const root = tryParseJson(content);
-      if (root === undefined) return fail(`Tool output ${id} is not JSON, so it has no pointer ${pointer}.`);
-      const found = resolvePointer(root, pointer);
-      if (!found.ok) return fail(found.error);
-      selectedValue = found.value;
-      selected = typeof found.value === "string" ? found.value : JSON.stringify(found.value);
-    }
-
-    const offset = clampInt(args.offset, 0, Number.MAX_SAFE_INTEGER, 0);
-    const limit = clampInt(args.limit, 1, MAX_READ_LIMIT_CHARS, DEFAULT_READ_LIMIT_CHARS);
-    const slice = selected.slice(offset, offset + limit);
-    const end = offset + slice.length;
-    const more = end < selected.length ? `; more: offset=${end}` : "";
-    const header = `[tool_output id=${id}${pointer ? ` pointer=${pointer}` : ""} chars ${offset}-${end} of ${selected.length}${more}]`;
-    const structure =
-      offset === 0 &&
-      end < selected.length &&
-      selectedValue !== undefined &&
-      typeof selectedValue === "object"
-        ? `\nStructure: ${truncate(describeValue(selectedValue, 0), SUMMARY_MAX_CHARS)}`
-        : "";
-    return { text: `${header}${structure}\n${slice}`, isError: false };
+    return readPart(content, args, `tool_output id=${id}`, `Tool output ${id}`);
   }
 
   private write(callId: string, text: string, isJson: boolean): string {
@@ -230,6 +205,43 @@ export class ToolOutputGate {
       }
     }
   }
+}
+
+/**
+ * The part of a stored text that `pointer` (JSON only), `offset` and `limit` select, under a header that
+ * says where it sits in the whole and where the next part starts. `read_tool_output` and
+ * `read_run_file` answer the same way.
+ */
+export function readPart(
+  content: string,
+  args: Record<string, unknown>,
+  label: string,
+  what: string,
+): { text: string; isError: boolean } {
+  let selected = content;
+  let selectedValue: unknown;
+  const pointer = typeof args.pointer === "string" ? args.pointer : undefined;
+  if (pointer !== undefined && pointer !== "") {
+    const root = tryParseJson(content);
+    if (root === undefined)
+      return { text: `${what} is not JSON, so it has no pointer ${pointer}.`, isError: true };
+    const found = resolvePointer(root, pointer);
+    if (!found.ok) return { text: found.error, isError: true };
+    selectedValue = found.value;
+    selected = typeof found.value === "string" ? found.value : JSON.stringify(found.value);
+  }
+
+  const offset = clampInt(args.offset, 0, Number.MAX_SAFE_INTEGER, 0);
+  const limit = clampInt(args.limit, 1, MAX_READ_LIMIT_CHARS, DEFAULT_READ_LIMIT_CHARS);
+  const slice = selected.slice(offset, offset + limit);
+  const end = offset + slice.length;
+  const more = end < selected.length ? `; more: offset=${end}` : "";
+  const header = `[${label}${pointer ? ` pointer=${pointer}` : ""} chars ${offset}-${end} of ${selected.length}${more}]`;
+  const structure =
+    offset === 0 && end < selected.length && selectedValue !== undefined && typeof selectedValue === "object"
+      ? `\nStructure: ${truncate(describeValue(selectedValue, 0), SUMMARY_MAX_CHARS)}`
+      : "";
+  return { text: `${header}${structure}\n${slice}`, isError: false };
 }
 
 function resolveCacheOutputsRoot(projectRoot: string, cacheDir: string): string {

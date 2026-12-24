@@ -65,6 +65,8 @@ export const OPEN_IMAGE_SPEC: ToolSpec = {
 /** The run files the host linked in this conversation; `open_image` opens nothing else. */
 export class LinkedRunFiles {
   private readonly links = new Map<string, HostResourceLink>();
+  /** `nexteda://run/<plugin slug>/<run id>` of every run the host linked. */
+  private readonly runs = new Set<string>();
 
   /**
    * Records the run-file links of one tool result and returns the text that lists them for the model.
@@ -72,24 +74,41 @@ export class LinkedRunFiles {
    * same slug; a link to any other run came from the plugin's own text, not from the host, and is
    * left out, so one plugin cannot point the model at another plugin's files.
    */
-  add(links: readonly HostResourceLink[] | undefined, canOpen: boolean, toolName: string): string {
+  add(
+    links: readonly HostResourceLink[] | undefined,
+    can: { openImages: boolean; readFiles: boolean },
+    toolName: string,
+  ): string {
     const slug = pluginSlugOf(toolName);
     const runLinks = (links ?? []).filter((l) => isRunFileUri(l.uri) && runSlugOf(l.uri) === slug);
     if (runLinks.length === 0) return "";
-    for (const link of runLinks) this.links.set(link.uri, link);
+    for (const link of runLinks) {
+      this.links.set(link.uri, link);
+      this.runs.add(runOf(link.uri));
+    }
     const lines = runLinks.slice(0, MAX_LISTED_LINKS).map((l) => {
       const mime = l.mimeType ? ` (${l.mimeType})` : "";
       return `- ${l.uri}${mime}`;
     });
     if (runLinks.length > MAX_LISTED_LINKS) lines.push(`- … ${runLinks.length - MAX_LISTED_LINKS} more`);
-    const hasImage = runLinks.some((l) => looksLikeImage(l));
-    const hint =
-      hasImage && canOpen ? ` Look at a picture with ${OPEN_IMAGE_TOOL_NAME} {"uri": "<one of these>"}.` : "";
-    return `[linked files] The tool wrote these files.${hint}\n${lines.join("\n")}`;
+    const hints = [
+      can.openImages && runLinks.some((l) => looksLikeImage(l))
+        ? ` Look at a picture with ${OPEN_IMAGE_TOOL_NAME} {"uri": "<one of these>"}.`
+        : "",
+      can.readFiles && runLinks.some((l) => !looksLikeImage(l))
+        ? ` Read a text file with read_run_file {"uri": "<one of these>"}; a path the tool named that is not listed is ${runOf((runLinks[0] as HostResourceLink).uri)}/<path>.`
+        : "",
+    ];
+    return `[linked files] The tool wrote these files.${hints.join("")}\n${lines.join("\n")}`;
   }
 
   get(uri: string): HostResourceLink | undefined {
     return this.links.get(uri);
+  }
+
+  /** Whether the link names a file inside a run the host linked, listed one by one or not. */
+  inLinkedRun(uri: string): boolean {
+    return isRunFileUri(uri) && this.runs.has(runOf(uri)) && hasPlainPath(uri);
   }
 
   get size(): number {
@@ -108,6 +127,27 @@ function runSlugOf(uri: string): string {
 }
 
 const RUN_URI_PREFIX = "nexteda://run/";
+
+/** `nexteda://run/<plugin slug>/<run id>` of a run-file link. */
+function runOf(uri: string): string {
+  return uri.split("/", 5).join("/");
+}
+
+/** No step of the path climbs out or hides a separator behind percent-encoding. */
+function hasPlainPath(uri: string): boolean {
+  return uri
+    .split("/")
+    .slice(5)
+    .every((segment) => {
+      let name: string;
+      try {
+        name = decodeURIComponent(segment);
+      } catch {
+        return false;
+      }
+      return name !== "" && name !== "." && name !== ".." && !/[/\\:\0]/.test(name);
+    });
+}
 
 export function isRunFileUri(uri: string): boolean {
   return RUN_FILE_URI.test(uri) && !uri.split("/").some((seg) => seg === ".." || seg === ".");

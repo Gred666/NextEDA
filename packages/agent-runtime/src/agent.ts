@@ -41,6 +41,7 @@ import { loadPinnedContract, type PinnedContractOptions } from "./pinned-contrac
 import { PolicyEngine, type SideEffectCategory } from "./policy.js";
 import { type AgentProfile, type AgentProfileRegistry, BUILTIN_AGENT_PROFILES } from "./profiles.js";
 import { LinkedRunFiles, OPEN_IMAGE_SPEC, OPEN_IMAGE_TOOL_NAME, openImage } from "./run-images.js";
+import { READ_RUN_FILE_SPEC, READ_RUN_FILE_TOOL_NAME, readRunFile } from "./run-text.js";
 import { addTokenUsage, type JsonlSessionStore, type UsageAttribution } from "./session.js";
 import {
   READ_TOOL_OUTPUT_SPEC,
@@ -750,7 +751,7 @@ export class LeadEngineerAgent {
       base.push(READ_TOOL_OUTPUT_SPEC);
     }
     if (this.host?.readResourceContents) {
-      base.push(OPEN_IMAGE_SPEC);
+      base.push(OPEN_IMAGE_SPEC, READ_RUN_FILE_SPEC);
     }
     return filterToolsForProfile(base, this.profile);
   }
@@ -805,6 +806,7 @@ export class LeadEngineerAgent {
       canReadBackOutput: allowedToolMap.has(READ_TOOL_OUTPUT_TOOL_NAME),
       linkedFiles: this.linkedFiles,
       canOpenImages: allowedToolMap.has(OPEN_IMAGE_TOOL_NAME),
+      canReadRunFiles: allowedToolMap.has(READ_RUN_FILE_TOOL_NAME),
       delegateHint: allowedToolMap.has(DELEGATE_SUBAGENT_TOOL_NAME),
       signal,
       onEvent: this.onEvent,
@@ -1290,7 +1292,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
     candidateTools.push(READ_TOOL_OUTPUT_SPEC);
   }
   if (options.host?.readResourceContents) {
-    candidateTools.push(OPEN_IMAGE_SPEC);
+    candidateTools.push(OPEN_IMAGE_SPEC, READ_RUN_FILE_SPEC);
   }
   const linkedFiles = options.linkedFiles ?? new LinkedRunFiles();
   const allowedTools = filterToolsForProfile(candidateTools, options.profile).filter((tool) => {
@@ -1494,6 +1496,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
             canReadBackOutput: allowedToolMap.has(READ_TOOL_OUTPUT_TOOL_NAME),
             linkedFiles,
             canOpenImages: allowedToolMap.has(OPEN_IMAGE_TOOL_NAME),
+            canReadRunFiles: allowedToolMap.has(READ_RUN_FILE_TOOL_NAME),
             signal: options.signal,
             onEvent: options.onEvent,
           }),
@@ -1626,6 +1629,7 @@ async function dispatchToolCall(options: {
   delegateHint?: boolean;
   linkedFiles?: LinkedRunFiles;
   canOpenImages?: boolean;
+  canReadRunFiles?: boolean;
   signal?: AbortSignal;
   onEvent?: (event: AgentEvent) => void;
 }): Promise<ToolResultBlock> {
@@ -1653,6 +1657,17 @@ async function dispatchToolCall(options: {
       name: call.name,
       is_error: opened.isError,
       blocks: opened.blocks,
+    };
+  }
+
+  if (call.name === READ_RUN_FILE_TOOL_NAME) {
+    const read = await readRunFile(call.arguments, options.linkedFiles ?? new LinkedRunFiles(), host);
+    return {
+      type: "tool_result",
+      call_id: call.id,
+      name: call.name,
+      is_error: read.isError,
+      blocks: [{ type: "text", text: read.text }],
     };
   }
 
@@ -1747,7 +1762,12 @@ async function dispatchToolCall(options: {
   // The signal reaches the host as notifications/cancelled, so an abandoned call is not written.
   const res = await host.callTool(call.name, call.arguments, { signal });
   // The links stay out of the gate: they are short, and the model needs them to open a picture.
-  const linked = options.linkedFiles?.add(res.resourceLinks, options.canOpenImages === true, call.name) ?? "";
+  const linked =
+    options.linkedFiles?.add(
+      res.resourceLinks,
+      { openImages: options.canOpenImages === true, readFiles: options.canReadRunFiles === true },
+      call.name,
+    ) ?? "";
   return {
     type: "tool_result",
     call_id: call.id,
