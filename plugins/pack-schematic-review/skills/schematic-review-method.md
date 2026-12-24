@@ -17,13 +17,14 @@
 | `standard` / `strict` | 规则之外，再写出审查包交给你逐包审 | 用户要求深入审查；`strict` 多跑 strict-only 规则 |
 
 - 给了 `exportDir` 一般没有规则被跳过。只给网表时，没给 BOM 跳过 R026，没给 DRC 跳过 R005，没有导线信息跳过 R064、R065，返回的 `skippedRules` 会写明。跳过的规则不等于通过，向用户说清楚。
+- 报告最多列 30 条发现、15 条待确认问题。P0、P1 和模型给的发现不会被砍，砍的是 P2、P3；有砍掉的时候，返回里多一项 `omitted`：少列了几条发现、各属哪条规则、少列了几条问题，完整的在 `lint.json`。这时要告诉用户，不要把列出来的当成全部。
 - 规则通过只表示网表层面没有触发已知模式，不代表整机可用。
 - 用户要求不用模型或注重隐私时，用 `rules` 或 `quick`，并且只报告各级条数，不去读 `model.json`、`lint.json` 或报告正文，除非用户明确要细节。
 
 ## 二、标准 / 严格模式：逐包审查
 
-1. `schreview_run` 以 `standard` 或 `strict` 跑完规则后返回 `status: awaiting_ai`、`runId` 和审查包列表。宿主把运行目录里的文件链接给你。
-2. **一次只读一个包**：读 `packets/<fileKey>.json`，不要读整个 `model.json`，也不要同时打开几个包。
+1. `schreview_run` 以 `standard` 或 `strict` 跑完规则后返回 `status: awaiting_ai`、`runId` 和审查包列表。宿主把运行目录里的文件链接给你，形如 `nexteda://run/<插件>/<runId>/…`。
+2. **一次只读一个包**：用 `read_run_file` 读，`uri` 是这次运行的链接接上包的 `file`，即 `nexteda://run/<插件>/<runId>/packets/<fileKey>.json`；链接列表里没列出的包也能这样读。一次默认读 8000 个字符，`limit` 最多 32000，没读完就按返回开头写的位置接着读，读完整个包再下结论；读不到的包在合并时记 `failed`，不要凭摘要写。不要读整个 `model.json`，也不要同时打开几个包。
 3. 先按包里的 `checklist.domains` 在 `pack_read("nexteda.pack-schematic-review", "references/review-checklist.md")` 中找到对应的域，再审包里的事实、相邻器件、已有规则发现和问题。`consistency` 包只有跨器件简表（无引脚）和网络名与属性，用来审 C-BOM、C-NET、C-TST。
 4. 每个包的结论按 `pack_read("nexteda.pack-schematic-review", "references/ai-prompts.md")` 里的发现格式写。审完一个包就放下它的器件和网络细节，不把一个包里的电气假设带进下一个包。
 5. 全部包审完（或确认某些包审不了）后，调用一次 `schreview_merge`：`previousRunId` 填上一步的 `runId`；`packets` 每个包一项，`fileKey`、`status`（`done` 或 `failed`）、`findings`，以及可选的 `openQuestions`。注意 `openQuestions` 每项是对象 `{"question": "...", "related": ["U1.3"], "why": "..."}`，不是上游提示词里的纯字符串。

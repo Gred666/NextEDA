@@ -62,9 +62,10 @@ export const TOOLS = [
       'With only a .enet netlist, give netlist instead (plus bom and drc if you have them). ' +
       'Paths must be absolute and inside what the host lets this plugin read (the project, normally a host workcopy); a nexteda://run/ link from an earlier tool result works as a path. ' +
       'mode rules (default) runs every deterministic rule of the standard set without a model and writes findings.final.json, report.json, report.html and lint.json into the host run directory; ' +
-      'it returns finding counts per severity, the first P0/P1 findings, skippedRules (rules that lacked an input such as the BOM, the DRC result or the wiring) and rulesNotRun (rules this mode leaves out). ' +
+      'it returns finding counts per severity, omitted (only when the report leaves something out for length: how many P2/P3 findings, by rule, and how many open questions; the files in allIn have them all), the first P0/P1 findings, skippedRules (rules that lacked an input such as the BOM, the DRC result or the wiring) and rulesNotRun (rules this mode leaves out). ' +
       'mode quick is a small subset of the rules (rulesNotRun lists the rest), for a first look only. ' +
-      'mode standard or strict runs the rules, returns their first P0/P1 findings at once, writes review packets (packets/<fileKey>.json) and stops: read each packet, then call schreview_merge with this runId and your findings. ' +
+      'mode standard or strict runs the rules, returns their first P0/P1 findings at once, writes review packets and stops: read each one to its end with read_run_file (in another client, resources/read), at this run\'s link plus packets[].file, that is nexteda://run/<plugin>/<runId>/packets/<fileKey>.json. ' +
+      'Then call schreview_merge with this runId and your findings. ' +
       'The host links the written files. A passing rule does not mean the board works.',
     inputSchema: {
       type: 'object',
@@ -251,6 +252,19 @@ function topFindings(findings, model) {
     }));
 }
 
+/**
+ * What the report leaves out: the engine shows 30 findings and 15 questions, and drops P2 and P3 only. Nothing
+ * when it shows everything.
+ */
+function omittedFrom(coverage) {
+  const findings = coverage?.omittedFindings ?? 0;
+  const openQuestions = coverage?.omittedQuestions ?? 0;
+  if (!findings && !openQuestions) return {};
+  // What the packets asked is only in ai/.
+  const allIn = coverage.packetsReviewed?.length ? ['lint.json', 'ai/'] : ['lint.json'];
+  return { omitted: { findings, byRule: coverage.omittedByRule, openQuestions, allIn } };
+}
+
 /** Counts, top P0/P1 findings and files of a finished run directory. */
 function summarize(runDir, exitCode, mode) {
   const final = JSON.parse(fs.readFileSync(path.join(runDir, 'findings.final.json'), 'utf8'));
@@ -264,6 +278,7 @@ function summarize(runDir, exitCode, mode) {
     counts,
     findings: final.findings.length,
     openQuestions: final.openQuestions.length,
+    ...omittedFrom(final.coverage),
     skippedRules: final.coverage?.skippedRules ?? [],
     ...(mode ? { rulesNotRun: rulesNotRun(mode) } : {}),
     warnings: final.warnings ?? [],
@@ -325,7 +340,7 @@ async function schreviewRun(args, meta) {
       estimatedTokens: p.estimated_tokens,
       file: `packets/${p.fileKey}.json`,
     })),
-    next: 'Read each packet file, then call schreview_merge with previousRunId set to runId and one entry per packet.',
+    next: 'Read each packet to its end with read_run_file: its uri is this run\'s link, nexteda://run/<plugin>/<runId>/, followed by packets[].file. Then call schreview_merge with previousRunId set to runId and one entry per packet; a packet you could not read is status failed.',
     files: fs.readdirSync(runDir, { recursive: true }).map(f => String(f).split(path.sep).join('/')).sort(),
     pathsRelativeToRunDir: true,
     notice: PASS_NOTICE,

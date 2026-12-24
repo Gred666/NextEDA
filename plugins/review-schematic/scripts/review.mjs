@@ -215,7 +215,7 @@ function doLint(opts, outDir, log) {
   const bomFile = fs.existsSync(path.join(outDir, 'bom.csv')) ? path.join(outDir, 'bom.csv') : null;
   const wiringFile = path.join(outDir, 'wiring.json');
   const wiring = fs.existsSync(wiringFile) ? readJson(wiringFile) : null;
-  const lint = lintModel(model, { mode: opts.mode, bomFile, wiring, logger: log, maxQuestions: opts.maxQuestions });
+  const lint = lintModel(model, { mode: opts.mode, bomFile, wiring, logger: log });
   writeJson(path.join(outDir, 'lint.json'), lint);
   updateManifest(outDir, { status: 'linted', ruleCatalogVersion: '1.0', files: collectManifestFiles(outDir) });
   logLine(outDir, 'info', 'lint done', { findings: lint.findings.length, suppressed: lint.coverage.suppressedFindings });
