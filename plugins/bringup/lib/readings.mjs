@@ -84,6 +84,43 @@ export function evidenceOf(report, reference) {
   return calls;
 }
 
+/** The most entries one `experience_write` confirmation takes, and the longest text it keeps. */
+const MAX_ENTRIES = 100;
+const MAX_TEXT = 500;
+const clip = text => ([...text].length > MAX_TEXT ? `${[...text].slice(0, MAX_TEXT - 1).join('')}…` : text);
+
+/**
+ * The `experience_write` calls that record the parts of a board that powered up, drafted from the
+ * netlist so the person confirms the whole board at once. The level is "built and works", not
+ * "measured": the checklist loads nothing and takes no temperature, and the conditions say so.
+ */
+export function experienceOf(report, enet, boardVersion, reference) {
+  const skip = why => ({ experienceSkipped: why });
+  if (report.simulated) return skip('模拟读数不进经验库');
+  if (report.counts.fail) return skip('有不过的项，这块板不能记成上过板能用');
+  const volts = report.results.filter(r => r.kind === 'voltage' && r.verdict === 'pass');
+  if (!volts.length) return skip('没有一项上电电压通过');
+  const conditions = clip(
+    `板 ${boardVersion}，只核对了首次上电清单：过 ${report.counts.pass} 项、未验证 ${report.counts.unverified} 项；没带载、没测温度。实测 ${volts.map(r => `${r.net}=${readingText(r.reading)}`).join('、')}`,
+  );
+  const board = { version: boardVersion, samples: clip(`${report.prototype}（${reference}）`) };
+  const parts = new Map();
+  const unnamed = [];
+  for (const { props = {} } of Object.values(enet.components)) {
+    if (!props.Designator || props['Add into BOM'] === 'no') continue;
+    const [manufacturer, mpn, pack, lcsc] = ['Manufacturer', 'Manufacturer Part', 'Supplier Footprint', 'Supplier Part'].map(k => String(props[k] ?? '').trim());
+    if (!manufacturer || !mpn || !pack) {
+      unnamed.push(props.Designator);
+      continue;
+    }
+    parts.set([manufacturer, mpn, pack].join('\n').toLowerCase(), { manufacturer, mpn, package: pack, ...(lcsc && { lcsc }), conditions, board });
+  }
+  const all = [...parts.values()];
+  const experience = [];
+  for (let i = 0; i < all.length; i += MAX_ENTRIES) experience.push({ action: 'record', parts: all.slice(i, i + MAX_ENTRIES) });
+  return { experience, ...(unnamed.length && { experienceUnnamed: unnamed.sort() }) };
+}
+
 const VERDICT = { pass: '过', fail: '不过', unverified: '未验证' };
 
 export function renderReport(report) {

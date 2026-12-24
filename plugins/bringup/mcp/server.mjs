@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { InputError, buildChecklist, rangeText, renderChecklist } from '../lib/checklist.mjs';
-import { checkReadings, evidenceOf, renderReport } from '../lib/readings.mjs';
+import { checkReadings, evidenceOf, experienceOf, renderReport } from '../lib/readings.mjs';
 
 export const RUN_DIR_META_KEY = 'io.nexteda/runDir';
 const PROTOCOL_VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'];
@@ -35,11 +35,17 @@ export const TOOLS = [
     description:
       'Compare readings off a prototype with the checklist of the same netlist and facts; each failure names the net, its pins, the deciding parts and the requirements. ' +
       'readings is a JSON file: {"simulated":false,"prototype":"P1","instrument":{"model":"...","serial":"...","firmware":"..."},"readings":[{"item":"V:+3V3","value":3.29,"unit":"V","statistic":"single"}]}; value may be "open" or "short" for resistance. ' +
-      'Simulated readings are labelled and give no evidence. For real ones, each entry of evidence is one whole workspace_record_evidence call: pass it as is, adding only files with the project-relative readings file. It records that batch of readings with one card for the person to confirm.',
+      'Simulated readings are labelled and give no evidence. For real ones, each entry of evidence is one whole workspace_record_evidence call: pass it as is, adding only files with the project-relative readings file. It records that batch of readings with one card for the person to confirm. ' +
+      'Give boardVersion once the board works: with no failing item, each entry of experience is one whole experience_write call that records the parts of this board in the experience library; pass it as is after telling the person what it says.',
     inputSchema: {
       type: 'object',
       required: ['netlist', 'readings'],
-      properties: { netlist, facts, readings: { type: 'string', description: 'Absolute path of the readings JSON file.' } },
+      properties: {
+        netlist,
+        facts,
+        readings: { type: 'string', description: 'Absolute path of the readings JSON file.' },
+        boardVersion: { type: 'string', description: 'Version of the board that was measured, e.g. V1.0.' },
+      },
       additionalProperties: false,
     },
     annotations,
@@ -79,6 +85,8 @@ export function call(name, args, meta) {
   const board = readInput(args.netlist, 'netlist');
   const list = buildChecklist(board.json, args.facts === undefined ? {} : readInput(args.facts, 'facts').json);
   list.netlistSha256 = board.sha256;
+  const version = args.boardVersion;
+  if (version !== undefined && !(typeof version === 'string' && version.trim() && version.length <= 100)) throw new InputError('boardVersion must name the board version');
   const runDir = meta?.[RUN_DIR_META_KEY];
   if (name === 'bringup_checklist') {
     const files = writeRun(runDir, 'checklist', list, renderChecklist(list));
@@ -96,6 +104,7 @@ export function call(name, args, meta) {
   if (claimed !== undefined && claimed !== board.sha256) throw new InputError('these readings were taken against another netlist (netlistSha256 differs)');
   const report = { ...checkReadings(list, readings.json), netlistSha256: board.sha256, readingsSha256: readings.sha256 };
   const files = writeRun(runDir, 'bringup-report', report, renderReport(report));
+  const reference = `${path.basename(args.readings)} sha256:${readings.sha256}`;
   return {
     simulated: report.simulated,
     verdict: report.verdict,
@@ -103,7 +112,8 @@ export function call(name, args, meta) {
     failures: report.results
       .filter(r => r.verdict === 'fail')
       .map(({ id, net, testPoint, detail, pins, decidingParts, requirements }) => ({ id, net, testPoint, detail, pins, decidingParts, requirements })),
-    evidence: evidenceOf(report, `${path.basename(args.readings)} sha256:${readings.sha256}`),
+    evidence: evidenceOf(report, reference),
+    ...(version !== undefined && experienceOf(report, board.json, version.trim(), reference)),
     files,
     pathsRelativeToRunDir: true,
   };
