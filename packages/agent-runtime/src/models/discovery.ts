@@ -86,15 +86,19 @@ const sameOllamaModel = (a: string, b: string) =>
  * The window an Ollama server runs a model with: the loaded model's `context_length` from `/api/ps`, else
  * the `num_ctx` its Modelfile sets. Undefined when the model is not loaded and sets none: the server's
  * default depends on VRAM, which the API does not report.
+ *
+ * `skipLoaded` leaves `/api/ps` out: a provider on the native route (`ollama-chat`) sends `num_ctx` itself,
+ * so the loaded length is only what an earlier request (or the VRAM default) asked for, not a limit.
  */
 export async function ollamaContextWindow(
   baseUrl: string,
   model: string,
   fetchFn: Fetch,
   signal?: AbortSignal,
+  skipLoaded = false,
 ): Promise<{ tokens: number; source: WindowSource } | undefined> {
   const root = ollamaRoot(baseUrl);
-  const ps = await getJson(fetchFn, `${root}/api/ps`, { method: "GET", signal });
+  const ps = skipLoaded ? undefined : await getJson(fetchFn, `${root}/api/ps`, { method: "GET", signal });
   if (isRecord(ps) && Array.isArray(ps.models)) {
     for (const m of ps.models) {
       if (!isRecord(m)) continue;
@@ -197,7 +201,13 @@ export async function detectContextWindows(
       listed !== undefined
         ? { tokens: listed, source: "listing" as const }
         : mayBeOllama(provider)
-          ? await ollamaContextWindow(provider.baseUrl, model, fetchFn, signal)
+          ? await ollamaContextWindow(
+              provider.baseUrl,
+              model,
+              fetchFn,
+              signal,
+              provider.wireApi === "ollama-chat",
+            )
           : undefined;
     if (!hit || !registry.rememberDetectedWindow(providerId, model, hit.tokens)) continue;
     found[model] = hit;

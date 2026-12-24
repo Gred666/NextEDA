@@ -283,8 +283,9 @@ describe("Dynamic subagent delegation, clean context, read-only isolation, and m
       expect(JSON.stringify(subagentTurn?.history)).not.toContain("PRIVATE_LEAD_SECRET");
       expect(subagentTurn?.tools.map((t) => t.name)).toEqual(["workspace_status", "pack_read"]);
 
-      // Mutating tool was blocked inside the read-only subagent, while read-only tool ran.
-      expect(hostCalls).toEqual(["workspace_status"]);
+      // Mutating tool was blocked inside the read-only subagent, while read-only tool ran. Afterwards the
+      // lead notes the files the read-only delegation saw (#238 review gate).
+      expect(hostCalls).toEqual(["workspace_status", "workspace_fingerprints"]);
       expect(
         events.some(
           (e) =>
