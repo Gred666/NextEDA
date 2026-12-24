@@ -17,6 +17,9 @@ cargo run --locked --quiet -p nexteda-host -- plugins plugins
 # 转正、收回交接权、钉住工具的人工确认（#243）新旧两条协议路径都在 mcp_stdio 里跑：
 cargo test --locked -p nexteda-host --test mcp_stdio promote
 cargo test --locked -p nexteda-host --test mcp_stdio need_the_human
+# 本机经验库（#371）：存储层单测，和经真实宿主的确认、并发、强杀、备份恢复、损坏测试（测试自己用临时的 NEXTEDA_DATA_DIR，不碰本机的库）：
+cargo test --locked -p nexteda-host --lib experience
+cargo test --locked -p nexteda-host --test experience_stdio -- --nocapture
 # 插件运行目录与 nexteda://run/... 资源（#233 第 2 步）：
 cargo test --locked -p nexteda-host --lib runs
 cargo test --locked -p nexteda-host --test mcp_stdio run_files
