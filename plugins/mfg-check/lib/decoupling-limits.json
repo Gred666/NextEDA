@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "note": "A part is listed only with a limit read in its own datasheet or layout guide, with the page. Every other part gets the fallback, which warns and does not take part in release.",
+  "fallback": {
+    "maxMm": 6,
+    "reason": "no limit on file for this part: the number is borrowed from Microchip's PIC32MX guidance, which does not speak for other parts"
+  },
+  "parts": [
+    {
+      "match": "^PIC32MX[12][1-7]\\dF\\d{3}[BCD]",
+      "family": "PIC32MX1XX/2XX, 28/36/44-pin",
+      "maxMm": 6,
+      "source": {
+        "document": "Microchip DS60001168L",
+        "section": "2.2 Decoupling Capacitors",
+        "page": 27,
+        "url": "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU32/ProductDocuments/DataSheets/PIC32MX1XX2XX283644-PIN_Datasheet_DS60001168L.pdf",
+        "sha256": "6f75ee8fe58045ff8e3e0b687bcf6097ed857258b8a1d595991b5ddc7ef678db",
+        "says": "within one-quarter inch (6 mm) in length",
+        "condition": "Said of the trace from a supply pin to its capacitor when the capacitor sits on another layer behind a via; the same side is preferred. Applied here to both sides.",
+        "readOn": "2026-12-24"
+      }
+    }
+  ]
+}

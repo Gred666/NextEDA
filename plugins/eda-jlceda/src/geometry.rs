@@ -265,8 +265,7 @@ fn convert(design: &Value, raw: Value) -> Result<Geometry> {
             placed
                 .entry(name)
                 .or_default()
-                .push(json!({"padNumber":pad.number, "net":pad.net,
-                "layer":layers.name(pad.layer)?, "xMm":mm(pad.x), "yMm":mm(pad.y)}));
+                .push(placed_pad(pad, &layers)?);
         }
         holes.extend(pad_hole(pad)?);
     }
@@ -722,6 +721,23 @@ fn pad_shape(pad: &Pad, layers: &Layers) -> Result<Value> {
         "radiusMm":mm(reach)}),
     )
 }
+/// A pad under `placements`. Its size goes with it so a distance can be taken edge to edge (MFG-029);
+/// a polygon pad has no single width and height and comes without them.
+fn placed_pad(pad: &Pad, layers: &Layers) -> Result<Value> {
+    let mut row = json!({"padNumber":pad.number, "net":pad.net,
+        "layer":layers.name(pad.layer)?, "xMm":mm(pad.x), "yMm":mm(pad.y)});
+    if matches!(
+        pad.shape.first().and_then(Value::as_str),
+        Some("RECT" | "OVAL" | "ELLIPSE")
+    ) {
+        let size = |i: usize| number(pad.shape.get(i).context("cut-off pad shape")?);
+        row["widthMm"] = json!(mm(size(1)?));
+        row["heightMm"] = json!(mm(size(2)?));
+        row["rotation"] = json!(pad.rotation);
+    }
+    Ok(row)
+}
+
 /// Surface pads can carry a hole size too (the USB-C pads of testcase 1 do); only a pad on every
 /// layer is drilled.
 fn pad_hole(pad: &Pad) -> Result<Option<Value>> {
@@ -1054,6 +1070,23 @@ mod tests {
         }
         assert_eq!(row["footprint"], "USB-C");
         assert_eq!(row["pads"][0]["padNumber"], "B8");
+        for placed in row["pads"].as_array().unwrap() {
+            let flat = made.pcb["pads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["ref"] == "J1" && p["padNumber"] == placed["padNumber"])
+                .unwrap();
+            assert_eq!(
+                placed["widthMm"].is_number(),
+                flat["shape"] != "POLYGON",
+                "{placed}"
+            );
+            assert_eq!(
+                placed["heightMm"].is_number(),
+                placed["rotation"].is_number()
+            );
+        }
         assert_eq!(row["pads"][1]["net"], Value::Null);
         assert_eq!(
             made.snapshot["vias"]["v1"],

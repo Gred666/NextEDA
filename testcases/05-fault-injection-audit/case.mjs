@@ -138,7 +138,19 @@ export async function offline(ctx) {
   ));
 
   // ---- fault 2: decoupling capacitor far away --------------------------------------------
-  checks.push(unverified('c5-f2-decoupling-distance', '错误 2：去耦电容放远 → 应有规则拦下', '某个插件输出电容焊盘到电源脚的实测距离并报错', '现有插件里没有检查去耦电容到电源脚距离的规则：审图 R008 只看有没有电容（网表，没有坐标），mfg-check 与 impedance-check 没有此规则；缺口见 #305', `${SPEC} 清单第 2 项`));
+  const f2 = await crossCheck(ctx, { c2FarMm: 17 }, 'fault 2');
+  const far = (f2.topFindings ?? []).filter(f => f.ruleId === 'MFG-029');
+  const measured = f2.decoupling?.pins.find(p => p.pin === 'U2.13');
+  checks.push(row(
+    'c5-f2-decoupling-distance',
+    '错误 2：去耦电容放远 → 对账拦下',
+    'MFG-029（P1）指到 U2.13 与 C2，输出两者坐标、焊盘边到边 16.2 mm（中心距 17 mm）、限值 6 mm 与出处（DS60001168L 第 27 页）',
+    `${f2.status}：${far.map(f => `${f.severity} ${f.observation}`).join('；') || '没有 MFG-029'}`,
+    f2.status === 'fail' && far.length === 1 && far[0].severity === 'P1' && far[0].designators.includes('U2') && far[0].designators.includes('C2')
+      && measured?.distanceMm === 16.2 && measured.measured === 'edge' && measured.centreMm === 17 && measured.limitMm === 6 && measured.basis === 'datasheet' && /page 27/.test(measured.source),
+    `${MFG} 规则 MFG-029`,
+    [ctx.writeEvidence('fault2-mfg.json', f2)],
+  ));
 
   // ---- fault 3: polarized part reversed ---------------------------------------------------
   const f3a = await crossCheck(ctx, { d1CplRot: 180 }, 'fault 3a');

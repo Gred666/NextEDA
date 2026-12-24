@@ -18,6 +18,7 @@ console.debug = toStderr;
 
 const { inspectPack, crossCheck, measurePadCopper, suggestedEvidence, exportsRead } = await import('../lib/crosscheck.mjs');
 const { writeReportsToRunDir } = await import('../lib/report.mjs');
+const { readLimits } = await import('../lib/decoupling.mjs');
 const { CopperUnsupported } = await import('../lib/copper.mjs');
 
 export const TOOLS = [
@@ -44,8 +45,9 @@ export const TOOLS = [
     name: 'mfg_cross_check',
     title: 'Cross-check manufacturing files against native board snapshot',
     description:
-      'Cross-check Gerber/Excellon/BOM/CPL manufacturing exports against a native board snapshot (MFG-001 through MFG-028). ' +
+      'Cross-check Gerber/Excellon/BOM/CPL manufacturing exports against a native board snapshot (MFG-001 through MFG-029). ' +
       'The nets are also rebuilt from the Gerber copper and the drill hits alone, so a short, an open net or too small a gap in the files themselves is reported. ' +
+      'For each power pin of an IC it measures the straight-line distance to the nearest capacitor to ground (MFG-029, the `decoupling` table). A pin over a limit read from a datasheet or given in decouplingLimits is P1; over the provisional fallback it is a P2 warning that does not count against release. ' +
       'Reports missing optional inputs honestly in skippedChecks with evidenceSource="unverified" (never passes silently). ' +
       'Writes diff.json, report.md, and offline zero-external-link report.html into the host run directory.',
     inputSchema: {
@@ -76,6 +78,21 @@ export const TOOLS = [
           ],
         },
         tolerances: { type: 'object', description: 'Optional numeric tolerances override.' },
+        decouplingLimits: {
+          type: 'array',
+          description: 'Capacitor distance limits read from datasheets or set by the project. Each names one power pin or one IC.',
+          items: {
+            type: 'object',
+            required: ['maxMm', 'source'],
+            properties: {
+              pin: { type: 'string', description: 'One power pin, for example U1.3.' },
+              part: { type: 'string', description: 'Every power pin of one IC, for example U1. Give pin or part, not both.' },
+              maxMm: { type: 'number', exclusiveMinimum: 0 },
+              source: { type: 'string', minLength: 1, description: 'Where the number comes from: document and page.' },
+            },
+            additionalProperties: false,
+          },
+        },
       },
       additionalProperties: false,
     },
@@ -254,10 +271,17 @@ function handleCrossCheck(args, meta) {
   if (args.tolerances !== undefined && (typeof args.tolerances !== 'object' || args.tolerances === null || Array.isArray(args.tolerances))) {
     throw new ToolError('tolerances must be an object');
   }
+  try {
+    readLimits(args.decouplingLimits);
+  } catch (err) {
+    throw new ToolError(err.message);
+  }
   const runDir = runDirOf(meta);
 
   const pack = inspectPack({ gerberZip, gerberDir, bomCsv, cplCsv, padsNetlist });
-  const result = crossCheck({ pack, snapshot, stackup, polarityRules, tolerances: args.tolerances ?? {} });
+  const result = crossCheck({ pack, snapshot, stackup, polarityRules, tolerances: args.tolerances ?? {}, decouplingLimits: args.decouplingLimits });
+  // Pins over their limit first: a long table is cut, and those are the ones to act on.
+  const decoupling = [...result.decoupling].sort((a, b) => Number(b.over) - Number(a.over));
   const files = writeReportsToRunDir(runDir, result);
   const top = result.findings.filter(f => f.severity === 'P0' || f.severity === 'P1').slice(0, TOP_FINDINGS);
 
@@ -270,6 +294,7 @@ function handleCrossCheck(args, meta) {
     skippedChecks: result.skippedChecks,
     packSummary: result.packSummary,
     copper: result.copper,
+    decoupling: { pinsMeasured: decoupling.length, pinsOver: decoupling.filter(m => m.over).length, pins: decoupling.slice(0, TOP_FINDINGS), omitted: Math.max(0, decoupling.length - TOP_FINDINGS) },
     files,
     pathsRelativeToRunDir: true,
     notice: result.notice,
