@@ -9,7 +9,7 @@
 | [01-mcu-sht40-board](01-mcu-sht40-board/README.md) | 用例 1：MCU 温湿度小板 | 正常全流程（需求追问 → 选型 → 原理图 → PCB → 生产文件）；v2 垂直切片 1 首选板 | 离线部分可运行（`node testcases/run.mjs 1 --offline`）：追溯、页码、手册页内数值（要本地手册 PDF）、真机画出的原理图的审图；另存了一份双层板的真实导出，对账和 USB 检查还有没过的项 |
 | [02-buck-12v-5v-2a](02-buck-12v-5v-2a/README.md) | 用例 2：12V 转 5V/2A 降压模块 | 电源设计与 `ngspice` 仿真验证 | 离线部分可运行（`node testcases/run.mjs 2 --offline`）：4 角点 `ngspice` 仿真、小电容故障与缺模型/加密模型变体；原厂模型、落图与实板未验证 |
 | [03-ldo-thermal-hazard](03-ldo-thermal-hazard/README.md) | 用例 3：需求有隐患（LDO 过热） | 异常风险识别与停下交还用户做取舍 | 离线部分可运行（`node testcases/run.mjs 3 --offline`）；真实模型部分已接好，尚未用真实模型实测 |
-| [04-hardware-bringup-loop](04-hardware-bringup-loop/README.md) | 用例 4：实板闭环（用例 1 打样） | 制造文件独立对账、上电清单、自检固件与实测回填 | 尚未可运行（规格已就绪） |
+| [04-hardware-bringup-loop](04-hardware-bringup-loop/README.md) | 用例 4：实板闭环（用例 1 打样） | 制造文件独立对账、上电清单、自检固件与实测回填 | 离线部分可运行（清单与模拟读数比对，#378）；实板部分未做 |
 | [05-fault-injection-audit](05-fault-injection-audit/README.md) | 用例 5：注入错误（复核能力对比） | 5 类注入错误独立拦截对比 | 离线部分可运行（`node testcases/run.mjs 5 --offline`）：错误 1、3、4、5 已拦下，2 缺规则（未验证） |
 | [06-esp32s3-usb-4layer](06-esp32s3-usb-4layer/README.md) | 用例 6：四层板受控阻抗 | 4 层叠层、阻抗、回流检查与埋错变体 | 离线部分可运行（`node testcases/run.mjs 06 --offline`）：叠层锁定、2D FVM 求解与阻抗表、好板零误报、4 类埋错（`SI-001`–`SI-004`）；`SI-005` 实板 TDR 未验证 |
 | [07-usb2-hs-6layer](07-usb2-hs-6layer/README.md) | 用例 7：六层高速板 | 6 层 USB 2.0 高速差分、含过孔按时间等长与复核 | 尚未可运行（规格已就绪） |
