@@ -299,6 +299,8 @@ export type ServerMessage =
       turnId: string;
       outcome: TurnOutcome;
       message?: string;
+      /** 错误的原话：界面收在「技术细节」里 */
+      detail?: string;
       /** 失败多半要去设置里改（密钥、额度、模型名）：界面给一个「打开设置」 */
       action?: "open-settings";
     };

@@ -5,6 +5,7 @@ import type {
   SelectionStatus,
 } from "../../shared/agent-protocol";
 import { Mark, type MarkKind } from "../Mark";
+import { Explained } from "../Technical";
 import styles from "./Stage.module.css";
 
 /** 选型检查的五关和「和别的料比过」（`docs/器件选型.md`） */
@@ -109,7 +110,9 @@ export function PartHistory({
         {experience === undefined ? (
           <p className={styles.meta}>{offline ? "助手没在运行，现在查不了。" : "正在查…"}</p>
         ) : experience.error !== undefined ? (
-          <p className={styles.meta}>经验库没查成：{experience.error}</p>
+          <div className={styles.meta}>
+            <Explained what="经验库没查成：" raw={experience.error} />
+          </div>
         ) : experience.records?.length ? (
           <ul>
             {experience.records.map((record, n) => (

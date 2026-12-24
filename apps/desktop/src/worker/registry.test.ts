@@ -14,7 +14,7 @@ describe("providerRegistry（#238）", () => {
     });
     expect(registry.contextWindow("custom", "anything")).toBe(CUSTOM_DEFAULT_WINDOW);
     // 内置厂商没填的不记窗口，运行时照旧按默认水位
-    expect(registry.contextWindow("anthropic", "claude-sonnet-5-5")).toBeUndefined();
+    expect(registry.contextWindow("anthropic", "claude-sonnet-5-6")).toBeUndefined();
   });
 
   it("设置页填的窗口按厂商和模型名记上，压过 32K 的默认值，内置预设的其余字段不变", () => {

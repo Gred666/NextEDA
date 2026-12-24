@@ -64,6 +64,11 @@ fn impedance_check_tool_surface_matches_the_snapshot() {
     node_plugin_surface("impedance-check", "nexteda-impedance-check");
 }
 
+#[test]
+fn bringup_tool_surface_matches_the_snapshot() {
+    node_plugin_surface("bringup", "nexteda-bringup");
+}
+
 /// A new `process` plugin must come with a snapshot, and a snapshot must belong to a plugin.
 #[test]
 fn every_process_plugin_has_a_snapshot_and_no_snapshot_is_orphaned() {

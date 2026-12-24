@@ -129,6 +129,7 @@ export type {
   UserMessage,
   WireApi,
 } from "./models/types.js";
+export { type VendorFamily, vendorFamily } from "./models/vendors.js";
 export { buildPackCatalog, type PackCatalogOptions } from "./pack-catalog.js";
 export {
   DEFAULT_PINNED_FILES,
@@ -164,6 +165,7 @@ export {
   BUILTIN_AGENT_PROFILES,
   type ProfileDiscoveryOptions,
   parseAgentProfileMarkdown,
+  type SubagentDiversity,
 } from "./profiles.js";
 export {
   DEFAULT_IMAGE_MAX_SIDE,

@@ -5,6 +5,7 @@
 
 use crate::bundle::{BundleExportOptions, export_bundle};
 use crate::confirm::{self, HumanConfirmer, Refusal};
+use crate::experience_tools::{self, QUERY_TOOL, WRITE_TOOL};
 use crate::object_fingerprints::PluginFingerprinter;
 
 /// How long a listing, recheck plan, bundle or record waits for plugins to answer for objects
@@ -48,17 +49,17 @@ const PINS_TOOL: &str = "plugins_verify_tool_pins";
 pub const HUMAN_CONFIRMATION_META_KEY: &str = "io.nexteda/humanConfirmation";
 
 /// A trust-class tool call that the host confirms with the human.
-struct Confirmed {
-    tool: &'static str,
-    audit_action: &'static str,
-    audit_target: String,
+pub(crate) struct Confirmed {
+    pub(crate) tool: &'static str,
+    pub(crate) audit_action: &'static str,
+    pub(crate) audit_target: String,
     /// `Some(include_docs)` when a successful commit changes workspace state subscribers watch.
-    include_docs: Option<bool>,
+    pub(crate) include_docs: Option<bool>,
     /// Added to the answer when the person did not approve.
-    refusal_note: Option<&'static str>,
+    pub(crate) refusal_note: Option<&'static str>,
 }
 
-enum Preflight {
+pub(crate) enum Preflight {
     /// Nothing needs approval (e.g. the tools still match their pin); this is the result.
     Done(Value),
     Ask(confirm::ConfirmationPrompt),
@@ -102,10 +103,19 @@ impl HostMcpServer {
             plugins: Arc::new(plugins),
             processes: ProcessPlugins::default(),
             pin_path,
-            tools: Arc::new(Self::tools_catalog()),
+            tools: Arc::new(
+                Self::tools_catalog()
+                    .into_iter()
+                    .chain(experience_tools::tools())
+                    .collect(),
+            ),
             subscriptions: Arc::new(Mutex::new(BTreeSet::new())),
             confirmer: Arc::new(HumanConfirmer::new(review_timeout)?),
         })
+    }
+
+    pub(crate) fn project_root(&self) -> &Path {
+        &self.project_root
     }
 
     fn tools_catalog() -> Vec<Tool> {
@@ -370,6 +380,7 @@ impl HostMcpServer {
     fn dispatch_tool_blocking(&self, name: &str, args: Value) -> Result<(Value, bool)> {
         // Lock-free path for pure read-only metadata / file browsing / verified packs.
         match name {
+            QUERY_TOOL => return Ok((self.query_experience(args)?, false)),
             "workspace_list_files" => {
                 let prefix = optional_str(&args, "prefix")?;
                 let max_entries = optional_usize_in_range(
@@ -768,7 +779,7 @@ impl HostMcpServer {
 
     /// The shared confirmation flow (see `confirm`): preflight, ask the human through the path the
     /// request's protocol allows, then commit against the approved digest with a cancellation check.
-    async fn run_confirmed(
+    pub(crate) async fn run_confirmed(
         &self,
         confirmed: Confirmed,
         request: CallToolRequestParams,
@@ -975,6 +986,7 @@ impl ServerHandler for HostMcpServer {
                 PROMOTE_TOOL => return this.call_promote(request, context).await,
                 RECLAIM_TOOL => return this.call_reclaim(request, context).await,
                 PINS_TOOL => return this.call_verify_pins(request, context).await,
+                WRITE_TOOL => return this.call_experience_write(request, context).await,
                 RECORD_TOOL => {
                     // Anything that does not parse is refused by the ordinary path below.
                     let args = Value::Object(request.arguments.clone().unwrap_or_default());
@@ -1236,7 +1248,7 @@ pub fn serve_stdio(
     })
 }
 
-fn tool_def(
+pub(crate) fn tool_def(
     name: &'static str,
     description: &'static str,
     schema: JsonObject,
@@ -1254,7 +1266,7 @@ fn tool_def(
 }
 
 /// Mark a tool whose call the host confirms with the human itself (see `confirm`).
-fn human_confirmed(mut tool: Tool) -> Tool {
+pub(crate) fn human_confirmed(mut tool: Tool) -> Tool {
     let mut meta = MetaObject::default();
     meta.0
         .insert(HUMAN_CONFIRMATION_META_KEY.to_owned(), json!("elicitation"));
@@ -1271,7 +1283,7 @@ fn recorded(mut records: Vec<EvidenceRecord>) -> Result<Value> {
     })
 }
 
-fn tool_error(message: String) -> CallToolResponse {
+pub(crate) fn tool_error(message: String) -> CallToolResponse {
     CallToolResult::error(vec![ContentBlock::text(message)]).into()
 }
 

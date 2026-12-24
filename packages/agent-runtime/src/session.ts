@@ -40,7 +40,23 @@ export type SessionRecord =
       afterChars?: number;
       history: NeutralMessage[];
     }
-  | { seq: number; ts: string; kind: "usage"; provider: string; model: string; usage: TokenUsage };
+  | {
+      seq: number;
+      ts: string;
+      kind: "usage";
+      provider: string;
+      model: string;
+      usage: TokenUsage;
+      /** Who spent it (#238): the agent's role, and the delegation's run id for a subagent. Older records lack it. */
+      role?: string;
+      subagentRunId?: string;
+    };
+
+/** Who a usage record belongs to: the lead's role, or a subagent's role and the id of its run. */
+export interface UsageAttribution {
+  role: string;
+  subagentRunId?: string;
+}
 
 export interface LoadedSession {
   history: NeutralMessage[];
@@ -181,7 +197,7 @@ export class JsonlSessionStore {
     });
   }
 
-  appendUsage(provider: string, model: string, usage: TokenUsage): void {
+  appendUsage(provider: string, model: string, usage: TokenUsage, attribution?: UsageAttribution): void {
     this.appendRecord({
       seq: this.nextSeq++,
       ts: new Date().toISOString(),
@@ -189,6 +205,8 @@ export class JsonlSessionStore {
       provider,
       model,
       usage,
+      ...(attribution ? { role: attribution.role } : {}),
+      ...(attribution?.subagentRunId ? { subagentRunId: attribution.subagentRunId } : {}),
     });
   }
 
