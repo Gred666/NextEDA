@@ -464,3 +464,103 @@ describe("ToolOutcomeCursor", () => {
     expect(cursor.drain([plain, result("c")])).toEqual([{ name: "c", isError: false, text: "t" }]);
   });
 });
+
+describe("用量和运行时信号（#238）", () => {
+  const usageEvent = {
+    type: "usage",
+    role: "reviewer",
+    scope: "subagent",
+    provider: "anthropic",
+    model: "claude-sonnet-5-6",
+    usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 80, reasoningTokens: 5 },
+    total: { inputTokens: 1000, outputTokens: 90, cacheReadTokens: 80, cacheReportedInputTokens: 100 },
+    hitRate: 0.8,
+  } as const;
+
+  it("用量带缓存、思考、谁用的和会话累计；没给的数不补 0，算命中率的中间数不外传", () => {
+    const { session, sent, emit } = setup();
+    session.handle(start("t1"));
+    emit(usageEvent);
+    emit({
+      ...usageEvent,
+      role: "lead",
+      scope: "lead",
+      usage: { inputTokens: 10, outputTokens: 1 },
+      total: { inputTokens: 1010, outputTokens: 91 },
+      hitRate: undefined,
+      context: { usedTokens: 11, limitTokens: 256_000 },
+    });
+    const events = sent.flatMap((m) => (m.type === "turn/event" ? [m.event] : []));
+    expect(events).toStrictEqual([
+      {
+        kind: "usage",
+        role: "reviewer",
+        scope: "subagent",
+        provider: "anthropic",
+        model: "claude-sonnet-5-6",
+        inputTokens: 100,
+        outputTokens: 20,
+        cacheReadTokens: 80,
+        reasoningTokens: 5,
+        total: { inputTokens: 1000, outputTokens: 90, cacheReadTokens: 80, cacheHitRate: 0.8 },
+      },
+      {
+        kind: "usage",
+        role: "lead",
+        scope: "lead",
+        provider: "anthropic",
+        model: "claude-sonnet-5-6",
+        inputTokens: 10,
+        outputTokens: 1,
+        total: { inputTokens: 1010, outputTokens: 91 },
+        context: { usedTokens: 11, limitTokens: 256_000 },
+      },
+    ]);
+  });
+
+  it("整理、下调上限、换模型、图片没发出去、去掉参数、子助手起止各发一条只有数据的信号", () => {
+    const { session, sent, emit } = setup();
+    session.handle(start("t1"));
+    const ref = { provider: "qwen", model: "qwen4-max" };
+    const events: AgentEvent[] = [
+      { type: "context_compacted", role: "lead", beforeTokens: 9, afterTokens: 3, foldedMessages: 4 },
+      {
+        type: "phase_handoff",
+        role: "lead",
+        phase: "原理图",
+        beforeTokens: 9,
+        afterTokens: 2,
+        foldedMessages: 4,
+      },
+      { type: "context_window_lowered", role: "lead", ...ref, windowTokens: 1000 },
+      { type: "model_switched", role: "lead", from: ref, to: { provider: "deepseek", model: "d" } },
+      { type: "images_withheld", role: "lead", ...ref, count: 2 },
+      { type: "optional_fields_dropped", role: "lead", ...ref, fields: ["store"] },
+      { type: "subagent_started", name: "reviewer", depth: 1 },
+      { type: "subagent_finished", name: "reviewer", depth: 1 },
+      { type: "assistant_reply", role: "lead", text: "不是信号" },
+    ];
+    for (const e of events) emit(e);
+    expect(sent.map((m) => (m.type === "turn/signal" ? m.signal : m))).toStrictEqual([
+      { kind: "context_compacted", role: "lead", beforeTokens: 9, afterTokens: 3 },
+      { kind: "phase_handoff", role: "lead", phase: "原理图", beforeTokens: 9, afterTokens: 2 },
+      { kind: "context_window_lowered", role: "lead", ...ref, windowTokens: 1000 },
+      { kind: "model_switched", role: "lead", from: ref, to: { provider: "deepseek", model: "d" } },
+      { kind: "images_withheld", role: "lead", ...ref, count: 2 },
+      { kind: "optional_fields_dropped", role: "lead", ...ref, fields: ["store"] },
+      { kind: "subagent_started", name: "reviewer", depth: 1 },
+      { kind: "subagent_finished", name: "reviewer", depth: 1 },
+    ]);
+    expect(sent.every((m) => m.type === "turn/signal" && m.turnId === "t1")).toBe(true);
+  });
+
+  it("接上端口时带上会话已经用掉的和现在的上下文", () => {
+    const context = { usedTokens: 5, limitTokens: 100 };
+    const session = new AgentSession(
+      () => ({ runTurn: async () => {}, transcript: () => [], stats: () => ({ context }) }),
+      () => {},
+      (t) => t,
+    );
+    expect(session.hello()).toStrictEqual({ type: "hello", transcript: [], context });
+  });
+});

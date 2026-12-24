@@ -3,11 +3,15 @@
 import type { AgentEvent } from "@nexteda/agent-runtime";
 import { parseClientMessage } from "../main/guard";
 import type {
+  ContextUsage,
   DecisionRequest,
   PartQuery,
   ServerMessage,
+  SessionUsage,
+  TokenCounts,
   TranscriptEntry,
   TurnEvent,
+  TurnSignal,
 } from "../shared/agent-protocol";
 import { effortNotice } from "./effort-text";
 
@@ -26,6 +30,8 @@ export interface SessionAgent {
   transcript(): TranscriptEntry[];
   /** 自上次取以来历史里新出现的工具结果，按出现顺序 */
   drainToolOutcomes?(): ToolOutcome[];
+  /** 会话累计用量和主程上下文：恢复的会话一接上就能画圆环。什么都没用过时没有 `usage` */
+  stats?(): { usage?: SessionUsage; context?: ContextUsage };
 }
 
 /** 参数和结果文字发给界面前的上限，再长的在详情里也只显示开头 */
@@ -76,7 +82,7 @@ export class AgentSession {
   }
 
   hello(): ServerMessage {
-    return { type: "hello", transcript: this.agent.transcript() };
+    return { type: "hello", transcript: this.agent.transcript(), ...this.agent.stats?.() };
   }
 
   /** 还没回答的决策卡：新接上的端口（页面重载）要重新看到 */
@@ -210,6 +216,8 @@ export class AgentSession {
     }
     // 新一步开始前，上一步的工具结果已经进了历史：先把它们发出去，界面上调用和结果就是挨着的
     if (event.type === "turn_started") this.sendToolOutcomes(turnId);
+    const signal = toTurnSignal(event);
+    if (signal) this.send({ type: "turn/signal", turnId, signal });
     const mapped = toTurnEvent(event);
     if (mapped) this.send({ type: "turn/event", turnId, event: mapped });
   }
@@ -240,12 +248,76 @@ export function toTurnEvent(event: AgentEvent): TurnEvent | undefined {
       return event.role === LEAD_ROLE ? { kind: "text", text: event.text } : undefined;
     case "thinking_delta":
       return event.role === LEAD_ROLE ? { kind: "thinking", text: event.text } : undefined;
-    case "usage":
-      return { kind: "usage", inputTokens: event.usage.inputTokens, outputTokens: event.usage.outputTokens };
+    case "usage": {
+      const { role, scope, provider, model, context } = event;
+      return {
+        kind: "usage",
+        role,
+        scope,
+        provider,
+        model,
+        ...tokenCounts(event.usage),
+        total: sessionUsage(event.total ?? event.usage, event.hitRate),
+        ...(context ? { context } : {}),
+      };
+    }
     case "effort_adjusted":
       return { kind: "notice", text: effortNotice(event.model, event.requested, event.sent) };
     case "doom_loop_tripped":
       return { kind: "notice", text: event.reason };
+    default:
+      return undefined;
+  }
+}
+
+type UsageEvent = Extract<AgentEvent, { type: "usage" }>;
+
+/** 运行时的用量只挑界面要的数（它还带算命中率用的中间数） */
+function tokenCounts(usage: UsageEvent["usage"]): TokenCounts {
+  const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, reasoningTokens } = usage;
+  return {
+    inputTokens,
+    outputTokens,
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+  };
+}
+
+export function sessionUsage(total: UsageEvent["usage"], hitRate: number | undefined): SessionUsage {
+  return { ...tokenCounts(total), ...(hitRate !== undefined ? { cacheHitRate: hitRate } : {}) };
+}
+
+/** 不进对话正文的运行时事件：原样传数据（界面怎么说由界面定） */
+export function toTurnSignal(event: AgentEvent): TurnSignal | undefined {
+  switch (event.type) {
+    case "context_compacted": {
+      const { role, beforeTokens, afterTokens } = event;
+      return { kind: event.type, role, beforeTokens, afterTokens };
+    }
+    case "phase_handoff": {
+      const { role, phase, beforeTokens, afterTokens } = event;
+      return { kind: event.type, role, phase, beforeTokens, afterTokens };
+    }
+    case "context_window_lowered": {
+      const { role, provider, model, windowTokens } = event;
+      return { kind: event.type, role, provider, model, windowTokens };
+    }
+    case "model_switched": {
+      const { role, from, to } = event;
+      return { kind: event.type, role, from, to };
+    }
+    case "images_withheld": {
+      const { role, provider, model, count } = event;
+      return { kind: event.type, role, provider, model, count };
+    }
+    case "optional_fields_dropped": {
+      const { role, provider, model, fields } = event;
+      return { kind: event.type, role, provider, model, fields };
+    }
+    case "subagent_started":
+    case "subagent_finished":
+      return { kind: event.type, name: event.name, depth: event.depth };
     default:
       return undefined;
   }

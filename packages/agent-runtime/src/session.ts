@@ -66,9 +66,28 @@ export interface LoadedSession {
 
 const SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 
+/** The input of one request, or of a sum, whose cache reads are known. */
+const cacheReported = (u: TokenUsage) =>
+  u.cacheReportedInputTokens ?? (u.cacheReadTokens === undefined ? undefined : u.inputTokens);
+
+/**
+ * Cache reads over the input of the requests that reported them, 0 to 1. Undefined when none did: unknown,
+ * not zero. Cache writes are not hits.
+ */
+export function cacheHitRate(usage: TokenUsage): number | undefined {
+  const input = cacheReported(usage);
+  if (!input || usage.cacheReadTokens === undefined) return undefined;
+  return Math.min(1, usage.cacheReadTokens / input);
+}
+
 export function addTokenUsage(acc: TokenUsage, delta?: TokenUsage): TokenUsage {
   if (!delta) return acc;
+  const before = cacheReported(acc);
+  const added = cacheReported(delta);
   return {
+    ...(before !== undefined || added !== undefined
+      ? { cacheReportedInputTokens: (before ?? 0) + (added ?? 0) }
+      : {}),
     inputTokens: acc.inputTokens + delta.inputTokens,
     outputTokens: acc.outputTokens + delta.outputTokens,
     ...(acc.cacheReadTokens !== undefined || delta.cacheReadTokens !== undefined

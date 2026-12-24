@@ -14,6 +14,16 @@ const end = (turnId: string, outcome: "done" | "aborted" | "failed", message?: s
 });
 
 describe("chatReducer", () => {
+  it("界面还没用到的消息（运行时信号）不改动状态", () => {
+    const before = run([ready, { type: "send", turnId: "t1", text: "你好" }]);
+    const signal = { kind: "subagent_started", name: "reviewer", depth: 1 } as const;
+    const after = run(
+      [{ type: "server", messages: [{ type: "turn/signal", turnId: "t1", signal }] }],
+      before,
+    );
+    expect(after).toEqual(before);
+  });
+
   it("一轮：发送、流式文字拼成一段、工具另起一条、结束", () => {
     const s = run([
       ready,

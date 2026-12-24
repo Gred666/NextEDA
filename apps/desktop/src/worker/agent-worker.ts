@@ -2,6 +2,7 @@
 // 密钥只在这个进程的环境里（运行时按 $ANTHROPIC_API_KEY 等展开），从不发给渲染进程。
 import {
   buildPackCatalog,
+  cacheHitRate,
   type DecisionCardRequest,
   JsonlSessionStore,
   LeadEngineerAgent,
@@ -18,7 +19,7 @@ import {
   type WorkerConfig,
   type WorkerReport,
 } from "../shared/agent-protocol";
-import { AgentSession, secretRedactor, ToolOutcomeCursor, transcriptOf } from "./agent-session";
+import { AgentSession, secretRedactor, sessionUsage, ToolOutcomeCursor, transcriptOf } from "./agent-session";
 import { BoardFeed, boardOptions } from "./board";
 import { DesignFacts } from "./design-facts";
 import { DiffCards, isDecisionDiff } from "./diff-card";
@@ -190,6 +191,14 @@ async function createSession(
         },
         transcript: () => transcriptOf(agent.getHistory()),
         drainToolOutcomes: () => outcomes.drain(agent.getHistory()),
+        stats: () => {
+          const total = agent.getTotalUsage();
+          const used = total.inputTokens + total.outputTokens > 0;
+          return {
+            ...(used ? { usage: sessionUsage(total, cacheHitRate(total)) } : {}),
+            context: agent.getContext(),
+          };
+        },
       };
     },
     send,

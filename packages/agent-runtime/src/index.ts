@@ -1,5 +1,6 @@
 export {
   type AgentEvent,
+  type ContextStatus,
   DELEGATE_SUBAGENT_TOOL_NAME,
   type IndependentReviewOptions,
   type LeadAgentOptions,
@@ -205,6 +206,7 @@ export {
 export { READ_RUN_FILE_SPEC, READ_RUN_FILE_TOOL_NAME, readRunFile } from "./run-text.js";
 export {
   addTokenUsage,
+  cacheHitRate,
   JsonlSessionStore,
   type LoadedSession,
   type SessionRecord,
