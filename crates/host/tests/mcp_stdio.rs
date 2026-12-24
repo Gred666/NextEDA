@@ -3135,3 +3135,127 @@ fn a_view_declaration_is_checked() {
         assert!(manifest(bad.clone()).is_err(), "{bad}");
     }
 }
+
+fn list_in_market(market: &Path, version: &str) -> Result<()> {
+    let plugin = market.join("parts");
+    pack_source(&plugin, version, json!({}))?;
+    let checked = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
+        .arg("plugin-check")
+        .arg(&plugin)
+        .env("NEXTEDA_DATA_DIR", market.join("../checking"))
+        .output()?;
+    let checked: Value = serde_json::from_slice(&checked.stdout)?;
+    let index = json!({ "schemaVersion": 1, "plugins": [{
+        "id": "liwei.parts", "name": "公司常用料", "version": version,
+        "digest": checked["digest"], "permissions": checked["manifest"]["permissions"],
+        "source": "parts"
+    }] });
+    fs::write(market.join("marketplace.json"), index.to_string())?;
+    Ok(())
+}
+
+/// Markets through the real manager: adding asks, a listed plugin installs from one, an update
+/// follows what the market lists, and removing it leaves the plugin (#449).
+#[test]
+fn plugin_manager_installs_and_updates_from_a_market() -> Result<()> {
+    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let (data, market) = (
+        scratch.path().join("data"),
+        scratch.path().join("公司 目录"),
+    );
+    fs::create_dir_all(&market)?;
+    list_in_market(&market, "1.0.0")?;
+    let at = json!({ "location": market });
+
+    let mut client = McpClient::spawn_manager(&data, builtins.path())?;
+    client.initialize()?;
+    let refused = client.call_tool("market_add", at.clone())?;
+    assert_eq!(
+        refused["structuredContent"]["status"], "declined",
+        "{refused}"
+    );
+    client.shutdown()?;
+
+    let mut client = McpClient::spawn_manager(&data, builtins.path())?;
+    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    client.elicit = Some(Box::new(|_| {
+        ElicitReply::Answer(json!({ "action": "decline" }))
+    }));
+    client.call_tool("market_add", at.clone())?;
+    let listed = client.call_tool("market_list", json!({}))?;
+    assert_eq!(listed["structuredContent"]["markets"], json!([]));
+
+    client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    let added = client.call_tool("market_add", at.clone())?;
+    assert_eq!(added["structuredContent"]["status"], "added", "{added}");
+    let listed = client.call_tool("market_list", json!({}))?;
+    let shown = &listed["structuredContent"]["markets"][0];
+    let location = shown["location"].clone();
+    assert_eq!(shown["plugins"][0]["installed"], Value::Null, "{listed}");
+
+    let want = json!({ "market": location, "id": "liwei.parts" });
+    let done = client.call_tool("plugin_install", want.clone())?;
+    assert_eq!(done["structuredContent"]["status"], "installed", "{done}");
+    let asked = &client.server_requests.last().context("prompt")?["params"];
+    assert_eq!(asked["_meta"]["io.nexteda/card"]["market"], location);
+
+    // The market lists a newer one: it shows as an update and `plugin_update` takes it.
+    list_in_market(&market, "1.1.0")?;
+    let listed = client.call_tool("market_list", json!({}))?;
+    let row = &listed["structuredContent"]["markets"][0]["plugins"][0];
+    assert_eq!(
+        (&row["installed"], &row["update"]),
+        (&json!("1.0.0"), &json!(true))
+    );
+    let done = client.call_tool("plugin_update", json!({ "id": "liwei.parts" }))?;
+    assert_eq!(done["structuredContent"]["status"], "installed", "{done}");
+    assert_eq!(installed_versions(&mut client)?, ["1.1.0"]);
+
+    // Offline or gone: that market says why, the plugin stays.
+    let hidden = scratch.path().join("moved");
+    fs::rename(&market, &hidden)?;
+    let listed = client.call_tool("market_list", json!({}))?;
+    assert!(
+        listed["structuredContent"]["markets"][0]["problem"].is_object(),
+        "{listed}"
+    );
+    assert_eq!(installed_versions(&mut client)?, ["1.1.0"]);
+    fs::rename(&hidden, &market)?;
+
+    let removed = client.call_tool("market_remove", json!({ "location": location }))?;
+    assert_eq!(
+        removed["structuredContent"]["status"], "removed",
+        "{removed}"
+    );
+    for (tool, args) in [
+        ("plugin_install", want),
+        ("plugin_update", json!({ "id": "liwei.parts" })),
+    ] {
+        let after = client.call_tool(tool, args)?;
+        let problem = &after["structuredContent"]["problem"];
+        assert_eq!(problem["message"], "没有添加这个插件目录", "{after}");
+    }
+    assert_eq!(installed_versions(&mut client)?, ["1.1.0"]);
+    client.shutdown()?;
+
+    // The 2026-07-28 protocol: nothing is added until the answered second round.
+    let mut client = McpClient::spawn_manager(&data, builtins.path())?;
+    client.use_inline_lifecycle(json!({ "elicitation": { "form": {} } }));
+    let listed = |client: &mut McpClient| -> Result<usize> {
+        let listed = client.call_tool("market_list", json!({}))?;
+        Ok(listed["structuredContent"]["markets"]
+            .as_array()
+            .context("markets")?
+            .len())
+    };
+    for (answer, status, count) in [
+        (json!({ "action": "decline" }), "declined", 0),
+        (approve(), "added", 1),
+    ] {
+        let (message, done) = modern_confirm(&mut client, "market_add", at.clone(), || {}, answer)?;
+        assert!(message.contains("添加插件目录"), "{message}");
+        assert_eq!(done["structuredContent"]["status"], status, "{done}");
+        assert_eq!(listed(&mut client)?, count);
+    }
+    client.shutdown()
+}

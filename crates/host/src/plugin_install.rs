@@ -168,15 +168,7 @@ impl Installer<'_> {
                 "重新安装一次",
             )
         };
-        // Several project windows may install at once; the record is read, changed and written.
-        let lock_path = plugins_dir.join("lock");
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&lock_path)
-            .map_err(|e| self.unwritable(&lock_path, e))?;
-        lock.lock().map_err(|e| self.unwritable(&lock_path, e))?;
+        let _lock = self.lock()?;
         let found = inspect_plugin(&copy)?;
         if found.digest != approved_digest {
             return Err(changed());
@@ -232,7 +224,27 @@ impl Installer<'_> {
         Ok(record)
     }
 
-    fn unwritable(&self, path: &Path, err: impl std::fmt::Display) -> Box<PluginProblem> {
+    /// Several project windows may change the records at once; hold this while reading, changing
+    /// and writing one.
+    pub(crate) fn lock(&self) -> Result<File> {
+        let dir = self.plugins_dir();
+        fs::create_dir_all(&dir).map_err(|e| self.unwritable(&dir, e))?;
+        let path = dir.join("lock");
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|e| self.unwritable(&path, e))?;
+        lock.lock().map_err(|e| self.unwritable(&path, e))?;
+        Ok(lock)
+    }
+
+    pub(crate) fn unwritable(
+        &self,
+        path: &Path,
+        err: impl std::fmt::Display,
+    ) -> Box<PluginProblem> {
         problem(
             display_path(path),
             format!("写不进插件目录：{err}"),

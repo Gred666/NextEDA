@@ -3,11 +3,13 @@
 //! person through MCP elicitation, with the card's fields in `_meta` (`docs/用户插件.md`).
 
 use crate::confirm::{self, ConfirmationPrompt, HumanConfirmer, escape_for_prompt};
+use crate::market::{self, Market};
 use crate::plugin_install::{Installer, Staged};
 use crate::plugins::{LoadedPlugin, load_plugins};
 use crate::user_plugins::{
     Installed, PluginProblem, Source, inspect_plugin, load_user_plugins, read_state,
 };
+use crate::workspace::display_path;
 use anyhow::{Result, anyhow};
 use nexteda_plugin_sdk::{FilesystemScope, OutputScope, PluginKind, PluginManifest};
 use rmcp::model::{
@@ -24,8 +26,27 @@ use std::time::Duration;
 const LIST: &str = "plugin_list";
 const INSTALL: &str = "plugin_install";
 const UPDATE: &str = "plugin_update";
+const MARKETS: &str = "market_list";
+const MARKET_ADD: &str = "market_add";
+const MARKET_REMOVE: &str = "market_remove";
 
 type Refused = Box<PluginProblem>;
+
+/// What an install or update call asks for.
+enum Want {
+    Source(String),
+    Listed { market: String, id: String },
+    Update(String),
+}
+
+fn not_added(market: &str) -> Refused {
+    Box::new(PluginProblem {
+        file: market.to_owned(),
+        message: "没有添加这个插件目录".to_owned(),
+        fix: "先添加它，再装里面的插件".to_owned(),
+        ..Default::default()
+    })
+}
 
 fn refused(problem: &PluginProblem) -> Value {
     json!({ "status": "refused", "problem": problem })
@@ -145,13 +166,8 @@ impl PluginManager {
         Ok(json!({ "plugins": rows, "problems": problems }))
     }
 
-    /// Fetch and check `source`. `id`: the plugin an update is for.
-    fn stage(
-        &self,
-        source: &str,
-        id: Option<&str>,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Staged, Refused> {
+    /// Fetch and check what the call asks for.
+    fn stage(&self, want: &Want, cancelled: &dyn Fn() -> bool) -> Result<Staged, Refused> {
         let builtins = self.builtins().map_err(|e| {
             Box::new(PluginProblem {
                 message: format!("自带插件读不出来：{e:#}"),
@@ -159,18 +175,170 @@ impl PluginManager {
                 ..Default::default()
             })
         })?;
-        let staged = self.installer(&builtins, cancelled).stage(source)?;
-        let found = &staged.inspected.manifest.id;
-        match id {
-            Some(id) if id != found => Err(Box::new(PluginProblem {
-                plugin: Some(id.to_owned()),
-                file: source.to_owned(),
-                message: format!("这个来源现在是另一个插件 {found}"),
-                fix: "确认来源；要装新的那个，用安装".to_owned(),
-                ..Default::default()
-            })),
-            _ => Ok(staged),
+        let installer = self.installer(&builtins, cancelled);
+        let from_market = |market: &str, id: &str| {
+            let plugins_dir = self.data_dir.join("plugins");
+            if !market::added(&plugins_dir)?.iter().any(|m| m == market) {
+                return Err(not_added(market));
+            }
+            Market::load(&installer, market)?.stage(&installer, id)
+        };
+        match want {
+            Want::Source(source) => installer.stage(source),
+            Want::Listed { market, id } => from_market(market, id),
+            Want::Update(id) => {
+                // A plugin chosen from a market follows what that market lists now.
+                if let Some(market) = self.installed(id)?.and_then(|r| r.market) {
+                    return from_market(&market, id);
+                }
+                let source = self.recorded_source(id)?;
+                let staged = installer.stage(&source)?;
+                let found = &staged.inspected.manifest.id;
+                if id == found {
+                    return Ok(staged);
+                }
+                Err(Box::new(PluginProblem {
+                    plugin: Some(id.clone()),
+                    message: format!("这个来源现在是另一个插件 {found}"),
+                    file: source,
+                    fix: "确认来源；要装新的那个，用安装".to_owned(),
+                    ..Default::default()
+                }))
+            }
         }
+    }
+
+    /// Every market the person added and what it lists; one that cannot be read says why.
+    fn markets(&self, cancelled: &dyn Fn() -> bool) -> Value {
+        let installer = self.installer(&[], cancelled);
+        let plugins_dir = self.data_dir.join("plugins");
+        let locations = match market::added(&plugins_dir) {
+            Ok(locations) => locations,
+            Err(problem) => return json!({ "markets": [], "problem": problem }),
+        };
+        let installed = read_state(&plugins_dir).unwrap_or_default().plugins;
+        let markets: Vec<Value> = locations
+            .iter()
+            .map(|location| {
+                let market = match Market::load(&installer, location) {
+                    Ok(market) => market,
+                    Err(problem) => {
+                        return json!({ "location": location, "problem": problem, "plugins": [] });
+                    }
+                };
+                let rows: Vec<Value> = market
+                    .entries
+                    .iter()
+                    .map(|entry| {
+                        let record = installed.get(&entry.id);
+                        let version = record.and_then(|r| {
+                            inspect_plugin(&plugins_dir.join("store").join(&r.dir))
+                                .ok()
+                                .map(|found| found.manifest.version)
+                        });
+                        let update = record.is_some_and(|r| {
+                            r.market.as_ref() == Some(location) && r.digest != entry.digest
+                        });
+                        json!({ "id": entry.id, "name": entry.name,
+                            "description": entry.description, "version": entry.version,
+                            "permissions": entry.permissions,
+                            "installed": version, "update": update })
+                    })
+                    .collect();
+                json!({ "location": location, "plugins": rows })
+            })
+            .collect();
+        json!({ "markets": markets })
+    }
+
+    /// `market_add` and `market_remove`. Adding asks the person: what a market lists is offered
+    /// to them from then on.
+    async fn change_markets(
+        &self,
+        tool: &'static str,
+        args: JsonObject,
+        request_state: Option<String>,
+        input_responses: Option<rmcp::model::InputResponses>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let Some(given) = args.get("location").and_then(Value::as_str) else {
+            return Err(McpError::invalid_params(
+                format!("{tool} needs \"location\""),
+                None,
+            ));
+        };
+        // A folder is kept by its full path; an address as written.
+        let location = match given.contains("://") || given.starts_with("git@") {
+            true => given.to_owned(),
+            false => {
+                std::path::absolute(given).map_or_else(|_| given.to_owned(), |p| display_path(&p))
+            }
+        };
+        let adding = tool == MARKET_ADD;
+        if adding {
+            if !confirm::client_accepts_form(&ctx) {
+                let refusal = confirm::missing_capability_refusal(tool);
+                return Ok(done(
+                    json!({ "status": "declined", "reason": refusal.message }),
+                ));
+            }
+            let (this, ct, at) = (self.clone(), ctx.ct.clone(), location.clone());
+            let loaded = blocking(move || {
+                Market::load(&this.installer(&[], &|| ct.is_cancelled()), &at)
+                    .map(|market| market.entries.len())
+            })
+            .await?;
+            let count = match loaded {
+                Ok(count) => count,
+                Err(problem) => return Ok(done(refused(&problem))),
+            };
+            let digest = nexteda_plugin_sdk::hex_sha256(location.as_bytes());
+            let prompt = ConfirmationPrompt {
+                message: format!(
+                    "添加插件目录？\n现在里面有 {count} 个插件，装每一个之前还会再问你\n\
+                     地址：{}，里面的插件没有人审过",
+                    escape_for_prompt(&location)
+                ),
+                card: Some(json!({ "change": "addMarket", "location": location,
+                    "plugins": count, "reviewed": false })),
+                digest,
+            };
+            let approved = match request_state.as_deref() {
+                Some(state) if confirm::uses_input_required(&ctx) => {
+                    match self
+                        .confirmer
+                        .resume(tool, &args, state, input_responses.as_ref())
+                    {
+                        Ok(digest) => digest == prompt.digest,
+                        Err(refusal) => return Ok(declined(refusal)),
+                    }
+                }
+                _ if confirm::uses_input_required(&ctx) => {
+                    return self
+                        .confirmer
+                        .input_required(tool, &args, &prompt)
+                        .map(Into::into)
+                        .map_err(|e| McpError::internal_error(format!("{e:#}"), None));
+                }
+                _ => match self.confirmer.ask(tool, &prompt, &ctx).await {
+                    Ok(()) => true,
+                    Err(refusal) => return Ok(declined(refusal)),
+                },
+            };
+            if !approved {
+                return Ok(done(json!({ "status": "declined" })));
+            }
+        }
+        let (this, ct) = (self.clone(), ctx.ct.clone());
+        let outcome = blocking(move || {
+            let cancelled = || ct.is_cancelled();
+            market::set_added(&this.installer(&[], &cancelled), &location, adding)
+        })
+        .await?;
+        Ok(done(match outcome {
+            Ok(()) => json!({ "status": if adding { "added" } else { "removed" } }),
+            Err(problem) => refused(&problem),
+        }))
     }
 
     fn installer<'a>(
@@ -206,7 +374,7 @@ impl PluginManager {
             "previousVersion": old.as_ref().map(|o| o.version.clone()),
             "reads": reads, "wont": wont, "adds": adds,
             "views": m.views.iter().map(|v| v.title.as_str()).collect::<Vec<_>>(),
-            "source": staged.source, "reviewed": false, "digest": staged.inspected.digest,
+            "source": staged.source, "market": staged.market, "reviewed": false, "digest": staged.inspected.digest,
             "unusedFiles": staged.unused_files,
         });
         let title = if update { "更新" } else { "加上" };
@@ -236,6 +404,9 @@ impl PluginManager {
                 "有 {} 个文件没用上（没写进 files，不会装）\n",
                 staged.unused_files
             ));
+        }
+        if let Some(market) = &staged.market {
+            message.push_str(&format!("来自目录：{}\n", escape_for_prompt(market)));
         }
         message.push_str(&format!(
             "来源：{}，没有人审过",
@@ -280,12 +451,21 @@ impl PluginManager {
         input_responses: Option<rmcp::model::InputResponses>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let key = if tool == UPDATE { "id" } else { "source" };
-        let Some(value) = args.get(key).and_then(Value::as_str).map(str::to_owned) else {
-            return Err(McpError::invalid_params(
-                format!("{tool} needs {key:?}"),
-                None,
-            ));
+        let text = |key: &str| args.get(key).and_then(Value::as_str).map(str::to_owned);
+        let want = match (tool, text("market"), text("id"), text("source")) {
+            (UPDATE, None, Some(id), None) => Want::Update(id),
+            (INSTALL, None, None, Some(source)) => Want::Source(source),
+            (INSTALL, Some(market), Some(id), None) => Want::Listed { market, id },
+            _ => {
+                let needs = match tool {
+                    UPDATE => "\"id\"",
+                    _ => "\"source\", or \"market\" and \"id\"",
+                };
+                return Err(McpError::invalid_params(
+                    format!("{tool} needs {needs}"),
+                    None,
+                ));
+            }
         };
         if !confirm::client_accepts_form(&ctx) {
             let refusal = confirm::missing_capability_refusal(tool);
@@ -307,14 +487,7 @@ impl PluginManager {
             _ => None,
         };
         let (this, ct) = (self.clone(), ctx.ct.clone());
-        let staged = blocking(move || {
-            let (source, id) = match tool {
-                UPDATE => (this.recorded_source(&value)?, Some(value.clone())),
-                _ => (value.clone(), None),
-            };
-            this.stage(&source, id.as_deref(), &|| ct.is_cancelled())
-        })
-        .await?;
+        let staged = blocking(move || this.stage(&want, &|| ct.is_cancelled())).await?;
         let staged = match staged {
             Ok(staged) => staged,
             Err(problem) => return Ok(done(refused(&problem))),
@@ -380,6 +553,9 @@ impl PluginManager {
             json!({ "type": "object", "properties": { name: { "type": "string" } },
             "required": [name], "additionalProperties": false })
         };
+        let install = json!({ "type": "object", "additionalProperties": false, "properties": {
+            "source": { "type": "string" }, "market": { "type": "string" },
+            "id": { "type": "string" } } });
         [
             (
                 LIST,
@@ -388,13 +564,28 @@ impl PluginManager {
             ),
             (
                 INSTALL,
-                "Install a plugin from a folder, a zip or an https repository, after the person agrees.",
-                text("source"),
+                "Install a plugin from a source (a folder, a zip or an https repository), or one listed by an added market, after the person agrees.",
+                install,
             ),
             (
                 UPDATE,
                 "Fetch an installed plugin again from where it came and install it after the person agrees.",
                 text("id"),
+            ),
+            (
+                MARKETS,
+                "List the added plugin markets and what each offers.",
+                json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+            ),
+            (
+                MARKET_ADD,
+                "Add a plugin market (a folder or repository holding marketplace.json), after the person agrees.",
+                text("location"),
+            ),
+            (
+                MARKET_REMOVE,
+                "Remove an added plugin market. Plugins already installed stay.",
+                text("location"),
             ),
         ]
         .into_iter()
@@ -456,6 +647,20 @@ impl ServerHandler for PluginManager {
                     )])
                     .into(),
                 })
+            }
+            MARKETS => {
+                let (this, ct) = (self.clone(), context.ct.clone());
+                Ok(done(
+                    blocking(move || this.markets(&|| ct.is_cancelled())).await?,
+                ))
+            }
+            MARKET_ADD => {
+                self.change_markets(MARKET_ADD, args, state, responses, context)
+                    .await
+            }
+            MARKET_REMOVE => {
+                self.change_markets(MARKET_REMOVE, args, state, responses, context)
+                    .await
             }
             INSTALL => self.install(INSTALL, args, state, responses, context).await,
             UPDATE => self.install(UPDATE, args, state, responses, context).await,

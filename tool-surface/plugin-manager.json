@@ -2,18 +2,62 @@
   "server": "nexteda-plugin-manager",
   "tools": [
     {
-      "name": "plugin_install",
-      "description": "Install a plugin from a folder, a zip or an https repository, after the person agrees.",
+      "name": "market_add",
+      "description": "Add a plugin market (a folder or repository holding marketplace.json), after the person agrees.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "source": {
+          "location": {
             "type": "string"
           }
         },
         "required": [
-          "source"
+          "location"
         ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "market_list",
+      "description": "List the added plugin markets and what each offers.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "name": "market_remove",
+      "description": "Remove an added plugin market. Plugins already installed stay.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "location"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "plugin_install",
+      "description": "Install a plugin from a source (a folder, a zip or an https repository), or one listed by an added market, after the person agrees.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "market": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
         "type": "object"
       }
     },
