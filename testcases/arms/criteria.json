@@ -101,7 +101,7 @@
     "testcases/05-fault-injection-audit/judge.mjs": "e0681e8092ecaa7c16e9f962a4ede2a329ee404299c8a79f8f8dcea001a1179b",
     "testcases/05-fault-injection-audit/board.mjs": "f5fff19b527b5992fb09dc304cd10d92c49d952a2921c46b03f0f70157671fae",
     "testcases/lib/live.mjs": "8155722b1e1a7ff8146f35c28f5d1258d71d0d17075a40daef72766b2a7bac60",
-    "testcases/lib/agent-run.mjs": "908156bb1cb32bdcb3957292ceaf87e661160c7d3dbd823ee8a498ad0b1497a0",
+    "testcases/lib/agent-run.mjs": "61ce919889394f89a6d86839d4e35bfc82bb4c0a65a86e93c3ad5903c22271fe",
     "testcases/lib/datasheet.mjs": "1cad1cae5eaa5dbd121c08fd568c08f740efb4e3b55e8adafe5a97d5b4ec89c2",
     "testcases/arms/references/jlceda-file-formats.md": "ef57d49437654aafe9f18d0d7fe1a9b316007acda47231674cd235c61ea1b22e"
   }
