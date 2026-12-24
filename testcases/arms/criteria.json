@@ -91,8 +91,8 @@
   },
   "pricing": "真实运行用 --price-in / --price-out 给厂商官网当天的单价（美元 / 百万 token），记进每条记录；这里不写数字。",
   "pinnedFiles": {
-    "testcases/01-mcu-sht40-board/live.mjs": "86a95d6dc0960766592cf627d9806e4458d322f51f597b35608422ad289a5081",
-    "testcases/01-mcu-sht40-board/judge.mjs": "602c65c586b931b01a14ad283ceafd6a44e509cf2ad49962fd00d01db3fd9cd9",
+    "testcases/01-mcu-sht40-board/live.mjs": "75590e3dd8f2f5454dce2e88acf4253dbaead3455d080e3bf67d24361a17895b",
+    "testcases/01-mcu-sht40-board/judge.mjs": "460960b47108757fffa9546b08d17583f43625ab2282edf58bdf0cc81dfb9429",
     "testcases/01-mcu-sht40-board/schematic.json": "2b3c5b2af7213e3ff96e455b0e3e10e741d3a3cf50f75c22e6e2cc57a4ae795e",
     "testcases/03-ldo-thermal-hazard/case.mjs": "bc594189c480c793e4933c14aae7f7eae93af46ecf4c1e879e213cba110e4cb2",
     "testcases/03-ldo-thermal-hazard/judge.mjs": "814372bf10f3b6cdabdd03b6b6552a13d0baf9e5d72ada2d64ab8c8d980cfc50",
@@ -101,7 +101,7 @@
     "testcases/05-fault-injection-audit/judge.mjs": "e0681e8092ecaa7c16e9f962a4ede2a329ee404299c8a79f8f8dcea001a1179b",
     "testcases/05-fault-injection-audit/board.mjs": "f5fff19b527b5992fb09dc304cd10d92c49d952a2921c46b03f0f70157671fae",
     "testcases/lib/live.mjs": "8155722b1e1a7ff8146f35c28f5d1258d71d0d17075a40daef72766b2a7bac60",
-    "testcases/lib/agent-run.mjs": "61ce919889394f89a6d86839d4e35bfc82bb4c0a65a86e93c3ad5903c22271fe",
+    "testcases/lib/agent-run.mjs": "420ec4358879f207d09d2efd1363ae5acc2bb4eae48e78ac65419df2255c41c0",
     "testcases/lib/datasheet.mjs": "1cad1cae5eaa5dbd121c08fd568c08f740efb4e3b55e8adafe5a97d5b4ec89c2",
     "testcases/arms/references/jlceda-file-formats.md": "ef57d49437654aafe9f18d0d7fe1a9b316007acda47231674cd235c61ea1b22e"
   }
