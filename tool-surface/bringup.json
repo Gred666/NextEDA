@@ -4,7 +4,7 @@
     {
       "name": "bringup_check_readings",
       "title": "Compare readings with the checklist",
-      "description": "Compare readings off a prototype with the checklist of the same netlist and facts; each failure names the net, its pins, the deciding parts and the requirements. readings is a JSON file: {\"simulated\":false,\"prototype\":\"P1\",\"instrument\":{\"model\":\"...\",\"serial\":\"...\",\"firmware\":\"...\"},\"readings\":[{\"item\":\"V:+3V3\",\"value\":3.29,\"unit\":\"V\",\"statistic\":\"single\"}]}; value may be \"open\" or \"short\" for resistance. Simulated readings are labelled and give no evidence. For real ones, each entry of evidence is one whole workspace_record_evidence call: pass it as is, adding only files with the project-relative readings file. It records that batch of readings with one card for the person to confirm.",
+      "description": "Compare readings off a prototype with the checklist of the same netlist and facts; each failure names the net, its pins, the deciding parts and the requirements. readings is a JSON file: {\"simulated\":false,\"prototype\":\"P1\",\"instrument\":{\"model\":\"...\",\"serial\":\"...\",\"firmware\":\"...\"},\"readings\":[{\"item\":\"V:+3V3\",\"value\":3.29,\"unit\":\"V\",\"statistic\":\"single\"}]}; value may be \"open\" or \"short\" for resistance. Simulated readings are labelled and give no evidence. For real ones, each entry of evidence is one whole workspace_record_evidence call: pass it as is, adding only files with the project-relative readings file. It records that batch of readings with one card for the person to confirm. Give boardVersion once the board works: with no failing item, each entry of experience is one whole experience_write call that records the parts of this board in the experience library; pass it as is after telling the person what it says.",
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
@@ -14,6 +14,10 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "boardVersion": {
+            "description": "Version of the board that was measured, e.g. V1.0.",
+            "type": "string"
+          },
           "facts": {
             "description": "Absolute path of a JSON file with what the netlist does not say: {\"ground\":\"GND\",\"rails\":[{\"net\":\"+3V3\",\"min\":N,\"max\":N}] in power-up order,\"supplyLimit\":N,\"tolerances\":{\"R1\":{\"percent\":1,\"sources\":[...]}},\"requirements\":{\"+3V3\":[\"REQ-02\"]}}. N is {\"value\":3.3} or {\"formula\":\"3.201-25/1000\"}, with \"sources\":[{\"datasheet\":sha256,\"page\":n,\"quote\":\"words on that page\"}]. Every number must appear in a quote. Leave out what has no source: it shows as 待定.",
             "type": "string"

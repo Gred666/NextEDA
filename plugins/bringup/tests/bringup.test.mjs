@@ -8,7 +8,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { buildChecklist, evaluate, ohms, renderChecklist, sourced } from '../lib/checklist.mjs';
-import { MAX_PER_CALL, checkReadings, evidenceOf, renderReport } from '../lib/readings.mjs';
+import { MAX_PER_CALL, checkReadings, evidenceOf, experienceOf, renderReport } from '../lib/readings.mjs';
 
 /** A regulator from VIN to V33, a pulled-up line, a divider to ground, two resistors in parallel, an LED. */
 function netlist() {
@@ -147,6 +147,47 @@ test('open and short are said in words, and more than one call takes is split', 
   assert.equal(calls[1].instrument, 'DM / S1 / 2');
 });
 
+test('a working board drafts its parts for the experience library, and nothing else does', () => {
+  const list = buildChecklist(netlist(), facts());
+  const part = (Designator, mpn, extra = {}) => ({
+    props: { Designator, Manufacturer: 'AMS', 'Manufacturer Part': mpn, 'Supplier Footprint': 'SOT-223', 'Supplier Part': 'C6186', ...extra },
+  });
+  const bom = {
+    components: {
+      a: part('U1', 'AMS1117'),
+      b: part('U3', 'AMS1117'),
+      c: part('U2', 'ESD', { Manufacturer: ' ' }),
+      d: part('TP1', 'PAD', { 'Add into BOM': 'no' }),
+    },
+  };
+  const real = values => checkReadings(list, readings(values, { simulated: false, instrument: { model: 'DM' } }));
+  const good = experienceOf(real({ 'V:V33': [3.3, 'V'] }), bom, 'V1', 'r.json sha256:1');
+  assert.equal(good.experience.length, 1);
+  const [entry, ...rest] = good.experience[0].parts;
+  assert.equal(good.experience[0].action, 'record');
+  assert.deepEqual(rest, []);
+  assert.deepEqual([entry.manufacturer, entry.mpn, entry.package, entry.lcsc], ['AMS', 'AMS1117', 'SOT-223', 'C6186']);
+  assert.deepEqual(entry.board, { version: 'V1', samples: 'P1（r.json sha256:1）' });
+  assert.match(entry.conditions, /没带载、没测温度。实测 V33=3\.3 V$/);
+  assert.ok(!('measurement' in entry));
+  assert.deepEqual(good.experienceUnnamed, ['U2']);
+
+  for (const [report, why] of [
+    [checkReadings(list, readings({ 'V:V33': [3.3, 'V'] })), /模拟/],
+    [real({ 'V:V33': [3.3, 'V'], 'R:CC': ['short', 'Ω'] }), /不过/],
+    [real({}), /没有一项/],
+  ]) {
+    const out = experienceOf(report, bom, 'V1', 'r');
+    assert.match(out.experienceSkipped, why);
+    assert.ok(!('experience' in out));
+  }
+
+  const many = { components: Object.fromEntries(Array.from({ length: 101 }, (_, i) => [i, part(`R${i}`, `M${i}`)])) };
+  const split = experienceOf(real({ 'V:V33': [3.3, 'V'] }), many, 'V1', 'r'.repeat(600));
+  assert.deepEqual(split.experience.map(c => c.parts.length), [100, 1]);
+  assert.equal([...split.experience[0].parts[0].board.samples].length, 500);
+});
+
 test('a readings file that could mislead is refused', () => {
   const list = buildChecklist(netlist(), facts());
   for (const [data, wanted] of [
@@ -189,6 +230,9 @@ test('the server writes into the run directory and refuses readings of another n
     const good = file('readings.json', { ...readings({ 'V:V33': [3.3, 'V'] }), netlistSha256: sha });
     const checked = await call('bringup_check_readings', { netlist: board, facts: factsFile, readings: good });
     assert.equal(checked.structuredContent.counts.pass, 1);
+    assert.ok(!('experienceSkipped' in checked.structuredContent));
+    const drafted = await call('bringup_check_readings', { netlist: board, facts: factsFile, readings: good, boardVersion: 'V1' });
+    assert.match(drafted.structuredContent.experienceSkipped, /模拟/);
 
     const stale = file('stale.json', { ...readings({}), netlistSha256: 'b'.repeat(64) });
     for (const [args, wanted] of [
@@ -196,6 +240,7 @@ test('the server writes into the run directory and refuses readings of another n
       [{ netlist: 'board.enet', readings: good }, /absolute/],
       [{ netlist: board, readings: path.join(dir, 'none.json') }, /ENOENT/],
       [{ netlist: board, readings: good, extra: 1 }, /unknown arguments/],
+      [{ netlist: board, readings: good, boardVersion: ' ' }, /boardVersion/],
     ]) {
       const out = await call('bringup_check_readings', args);
       assert.equal(out.isError, true);
