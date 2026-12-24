@@ -154,6 +154,22 @@ fn a_conclusion_on_a_copy_holds_after_exactly_that_content_is_promoted() {
 }
 
 #[test]
+fn a_file_deleted_on_the_copy_is_not_part_of_what_was_checked() {
+    let mut f = Fixture::new();
+    let copy = f.copy(None, R5_CHANGED);
+    fs::remove_file(copy.join("project.md")).unwrap();
+    f.ws.record_evidence(check("whole", Some("r1"), &[], &[]))
+        .unwrap();
+    f.promote();
+    assert!(!f.dir.path().join("project.md").exists());
+    assert!(!f.view("whole").stale, "{:?}", f.view("whole"));
+    assert_eq!(
+        f.audit("carry_evidence"),
+        [("#1 whole".into(), "applies (from work copy r1)".into())]
+    );
+}
+
+#[test]
 fn one_more_change_to_the_copy_before_promoting_expires_the_conclusion() {
     let mut f = Fixture::new();
     let copy = f.copy(None, R5_CHANGED);
