@@ -30,7 +30,7 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-const anthropicTarget: TurnTarget = { provider: "anthropic", model: "claude-sonnet-5-5", effort: "medium" };
+const anthropicTarget: TurnTarget = { provider: "anthropic", model: "claude-sonnet-5-6", effort: "medium" };
 
 function tool(name: string, schema: Record<string, unknown>): ToolSpec {
   return { name, description: `${name} tool`, input_schema: schema };

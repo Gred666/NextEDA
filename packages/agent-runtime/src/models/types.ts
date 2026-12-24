@@ -6,7 +6,9 @@ export type WireApi =
   | "anthropic-messages"
   | "openai-responses"
   | "openai-chat-completions"
-  | "gemini-generate-content";
+  | "gemini-generate-content"
+  /** Ollama's native `POST /api/chat`, which takes `options.num_ctx` and `keep_alive` (#238). */
+  | "ollama-chat";
 
 /**
  * Token counts normalized across vendors so totals and costs add up the same way for every provider.
@@ -46,6 +48,30 @@ export interface ChatCompletionsCompat {
    * Sent unless the target's `promptCache` is `false`; a `promptCacheTtl` of `1h` adds `ttl: "1h"`.
    */
   autoPromptCacheModels?: string[];
+  /**
+   * Top-level request field that carries the session's stable key (the target's `promptCacheKey`), so a
+   * gateway keeps a conversation on one upstream provider and its prompt cache (#238). OpenRouter:
+   * `session_id`, at most 256 characters; without it, it hashes the first messages, which folding changes.
+   */
+  sessionField?: "session_id";
+  /**
+   * Request header that carries the same key (#238). Magpie: `X-Magpie-Session`, which its reference names as
+   * the session header it groups requests by; it keeps a conversation on one account by itself as well.
+   */
+  sessionHeader?: string;
+  /**
+   * Model-name prefixes that take an explicit `cache_control` mark through this gateway (#238), unless the
+   * target's `promptCache` is `false`: `root` puts `{ type: "ephemeral" }` at the top of the request
+   * (OpenRouter's automatic mode for Anthropic models; `promptCacheTtl` `1h` adds `ttl: "1h"`); `lastMessage`
+   * marks the last block of the last user, tool or system message (Gemini and Qwen, which take a mark in a
+   * content block).
+   */
+  cacheControlModels?: { root?: string[]; lastMessage?: string[] };
+  /**
+   * `ollama-chat` only: how long Ollama keeps the model loaded after a request (`keep_alive`, e.g. `"30m"`,
+   * `-1` for always, `0` to unload). Defaults to 30 minutes, so the model and its cache outlast a pause.
+   */
+  ollamaKeepAlive?: string | number;
 }
 
 export interface ProviderConfig {

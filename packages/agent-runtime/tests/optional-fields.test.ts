@@ -260,7 +260,8 @@ describe("a strict gateway that refuses optional fields", () => {
       role: "lead",
       provider: "openrouter",
       model: "vendor/model-x",
-      fields: ["reasoning_effort", "enable_thinking"],
+      // The agent's session key goes to OpenRouter as session_id (#414); a strict gateway gets it dropped too.
+      fields: ["reasoning_effort", "session_id", "enable_thinking"],
     });
   });
 });

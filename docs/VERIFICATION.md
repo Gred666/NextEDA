@@ -141,6 +141,8 @@ pnpm -C packages/agent-runtime test
 - 技能包目录（#254）：`pnpm -C packages/agent-runtime exec vitest run tests/pack-catalog.test.ts`；桌面端 e2e 里「技能包目录」一例（真实宿主 + 假网关）验证目录进前缀、前缀逐请求不变、会话记录里有真实 `pack_read`。
 - 缓存前缀稳定与断点（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/cache-prefix.test.ts`。真实 API 缓存命中数据未验证（环境无有效 Key）。
 
+- 自定义模型与第三方网关（#238）：`pnpm -C packages/agent-runtime exec vitest run tests/optional-fields.test.ts tests/gateway-affinity.test.ts tests/ollama-native.test.ts`（都是本机假网关抓真实 HTTP 请求：严格网关拒收可选字段后去掉再发；OpenRouter `session_id` 与缓存标记、Magpie 会话头、OrcaRouter 预设与 `auto` 警告；Ollama 原生线路的 `num_ctx`、`keep_alive`、工具往返与 NDJSON 流）。**没连真实的 OpenRouter、Magpie、OrcaRouter 和本机 Ollama，真实回包与缓存命中率未验证。**
+
 DeepSeek / 通义千问接入（#258）：`pnpm -C packages/agent-runtime exec vitest run tests/china-vendors.test.ts`（本机假服务端），`NEXTEDA_SCREENSHOTS=<目录> pnpm -C apps/desktop e2e settings`（真窗口选这两家、默认模型名与拿密钥链接）。变异对照（2026-12-22）：去掉 `reasoning_content` 回传、去掉 `reasoning_effort`、去掉百炼欠费判断、让换厂商覆盖手改的模型名，各有测试失败，改回后全过。**没有两家的密钥，真实服务端未验证。**
 
 ## 五、PR 规范本地自查（`pr-rules`）
