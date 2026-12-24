@@ -160,7 +160,8 @@ fn plugins_dir(root: &Path) -> PathBuf {
 fn build_the_plugin() {
     let mut cargo = Command::new(env!("CARGO"));
     cargo
-        .args(["build", "--locked", "-p", "nexteda-datasheet"])
+        .args(["build", "--locked", "--workspace", "--bin"])
+        .arg("nexteda-datasheet")
         .current_dir(env!("CARGO_MANIFEST_DIR"));
     if !cfg!(debug_assertions) {
         cargo.arg("--release");
