@@ -18,7 +18,7 @@ use nexteda_plugin_sdk::{PluginManifest, canonical_sha256, hex_sha256};
 use rmcp::model::{CallToolResult, JsonObject, ResourceContents};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -147,7 +147,7 @@ pub(crate) struct ReceiptBook {
     project_root: PathBuf,
     runs_root: PathBuf,
     /// Content hashes by path, reused while size and mtime say the file is the same.
-    hashes: Mutex<BTreeMap<PathBuf, CachedHash>>,
+    hashes: Mutex<HashMap<PathBuf, CachedHash>>,
 }
 
 #[derive(Clone)]
@@ -205,23 +205,23 @@ impl ReceiptBook {
     ) -> Result<OpenReceipt> {
         let started_unix_ms = unix_ms();
         let arguments = Value::Object(arguments.cloned().unwrap_or_default());
-        let mut found = BTreeMap::new();
+        let mut found = HashMap::new();
         let mut inputs_skipped = Vec::new();
         self.find_inputs(&arguments, links, &mut found, &mut inputs_skipped);
-        let mut inputs = Vec::with_capacity(found.len());
-        let mut paths = Vec::with_capacity(found.len());
-        for (path, place) in found {
-            match self.hash(&path) {
-                Ok(sha256) => {
-                    inputs.push(place.into_input(sha256));
-                    paths.push(path);
-                }
+        let mut read = Vec::with_capacity(found.len());
+        for (path, Found { place, meta }) in found {
+            match self.hash(&path, &meta) {
+                Ok(sha256) => read.push((place.into_input(sha256), path)),
                 Err(err) => inputs_skipped.push(SkippedInput {
                     path: place.path,
                     reason: format!("could not be read: {err:#}"),
                 }),
             }
         }
+        read.sort_unstable_by(|(a, _), (b, _)| {
+            (&a.path, &a.workcopy, &a.run).cmp(&(&b.path, &b.workcopy, &b.run))
+        });
+        let (inputs, paths) = read.into_iter().unzip();
         let small = serde_json::to_vec(&arguments)?.len() <= MAX_ARGUMENT_BYTES;
         Ok(OpenReceipt {
             receipt: Receipt {
@@ -256,10 +256,9 @@ impl ReceiptBook {
         let OpenReceipt { mut receipt, paths } = open;
         receipt.ended_unix_ms = unix_ms();
         for (input, path) in receipt.inputs.iter_mut().zip(&paths) {
-            let now = match self.hash(path) {
-                Ok(sha256) => sha256,
-                Err(_) => REMOVED.to_owned(),
-            };
+            let now = plain_file(path)
+                .and_then(|meta| self.hash(path, &meta))
+                .unwrap_or_else(|_| REMOVED.to_owned());
             input.sha256_after = (now != input.sha256).then_some(now);
         }
         let uri = parse_run_uri(&receipt.run)?;
@@ -317,7 +316,7 @@ impl ReceiptBook {
         &self,
         arguments: &Value,
         links: &[ResolvedRunLink],
-        found: &mut BTreeMap<PathBuf, Place>,
+        found: &mut HashMap<PathBuf, Found>,
         skipped: &mut Vec<SkippedInput>,
     ) {
         let mut texts = Vec::new();
@@ -342,7 +341,10 @@ impl ReceiptBook {
             let folder = if real.is_dir() {
                 Some((real.clone(), place.clone()))
             } else {
-                found.insert(real.clone(), place.clone());
+                if let Ok(meta) = plain_file(&real) {
+                    let place = place.clone();
+                    found.insert(real.clone(), Found { place, meta });
+                }
                 // Beside a file at the top of the project lies the whole project; files of a run
                 // do not refer to each other's folder.
                 (place.run.is_none() && place.path.contains('/'))
@@ -357,9 +359,9 @@ impl ReceiptBook {
             let mut budget = (MAX_FOLDER_FILES, MAX_FOLDER_BYTES);
             match list_folder(&dir, &dir_place, &mut budget, &mut inside) {
                 Ok(()) => {
-                    for (path, place) in inside {
-                        let known = found.entry(path).or_insert_with(|| place.clone());
-                        known.named |= place.named;
+                    for (path, file) in inside {
+                        let named = file.place.named;
+                        found.entry(path).or_insert(file).place.named |= named;
                     }
                 }
                 Err(err) => skipped.push(SkippedInput {
@@ -435,12 +437,7 @@ impl ReceiptBook {
         })
     }
 
-    fn hash(&self, path: &Path) -> Result<String> {
-        let meta = fs::symlink_metadata(path)?;
-        ensure!(
-            meta.is_file() && !is_link_or_reparse(&meta),
-            "not a plain file"
-        );
+    fn hash(&self, path: &Path, meta: &fs::Metadata) -> Result<String> {
         let modified = meta.modified()?;
         let known = self.cache().get(path).cloned();
         if let Some(known) = known
@@ -468,11 +465,26 @@ impl ReceiptBook {
         Ok(sha256)
     }
 
-    fn cache(&self) -> std::sync::MutexGuard<'_, BTreeMap<PathBuf, CachedHash>> {
+    fn cache(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, CachedHash>> {
         self.hashes
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+/// A file the arguments lead to, before it is hashed.
+struct Found {
+    place: Place,
+    meta: fs::Metadata,
+}
+
+fn plain_file(path: &Path) -> Result<fs::Metadata> {
+    let meta = fs::symlink_metadata(path)?;
+    ensure!(
+        meta.is_file() && !is_link_or_reparse(&meta),
+        "not a plain file"
+    );
+    Ok(meta)
 }
 
 /// Where a file belongs, by the names people know it by.
@@ -513,7 +525,7 @@ fn list_folder(
     dir: &Path,
     place: &Place,
     budget: &mut (usize, u64),
-    out: &mut Vec<(PathBuf, Place)>,
+    out: &mut Vec<(PathBuf, Found)>,
 ) -> Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -533,7 +545,7 @@ fn list_folder(
             *budget = left.with_context(|| {
                 format!("more than {MAX_FOLDER_FILES} files or {MAX_FOLDER_BYTES} bytes")
             })?;
-            out.push((entry.path(), child));
+            out.push((entry.path(), Found { place: child, meta }));
         }
     }
     Ok(())
