@@ -15,6 +15,7 @@ export {
   type CompactionOptions,
   type CompactionResult,
   compactHistory,
+  DEFAULT_CONTEXT_LIMIT_TOKENS,
   DEFAULT_HIGH_WATER_TOKENS,
   DEFAULT_LOW_WATER_TOKENS,
   estimateContextTokens,

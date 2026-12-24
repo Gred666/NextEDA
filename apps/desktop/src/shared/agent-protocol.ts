@@ -34,7 +34,7 @@ export interface WorkerConfig {
   reviewer?: string;
   /** 自定义兼容端点（厂商 id 是 `custom`）：协议和网址；密钥在 Worker 的环境变量里 */
   custom?: { wireApi: "openai-chat-completions" | "anthropic-messages"; baseUrl: string };
-  /** 用户在设置页填的上下文窗口（token），按厂商和模型名登记给运行时，折叠水位按它算（#238） */
+  /** 用户在设置页选的上下文（token）：整理历史前最多用到多少，按厂商和模型名登记给运行时（#238） */
   contextWindows?: Array<{ provider: string; model: string; tokens: number }>;
   /** 覆盖主程厂商的网址（开发和测试指向本机网关） */
   baseUrl?: string;

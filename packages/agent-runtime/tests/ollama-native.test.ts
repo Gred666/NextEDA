@@ -117,6 +117,24 @@ describe("Ollama's native chat API", () => {
     });
   });
 
+  it("asks Ollama for no more than the context the user picked", async () => {
+    const { seen, baseUrl } = await fakeOllama([]);
+    const registry = new ProviderRegistry([
+      {
+        id: "ollama",
+        name: "Ollama",
+        wireApi: "ollama-chat",
+        baseUrl,
+        allowEmptyKey: true,
+        contextWindows: { "qwen3:4b": 32_768 },
+        contextLimits: { "qwen3:4b": 8_192 },
+      },
+    ]);
+    const target = { provider: "ollama", model: "qwen3:4b", effort: "medium" as const };
+    await transportWith(registry).complete({ target, system: "s", tools: [], history: ask });
+    expect(seen[0]?.body.options).toEqual({ num_ctx: 8_192 });
+  });
+
   it("sends the window the agent folds to: a stated one, else the 32K default; and a chosen keep_alive", async () => {
     const { seen, baseUrl } = await fakeOllama([]);
     const registry = new ProviderRegistry([

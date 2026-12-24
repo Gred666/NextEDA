@@ -492,8 +492,11 @@ export class OfficialSdkTransport implements ModelTransport {
       case "ollama-chat": {
         if (!baseUrl) throw new Error(`Provider "${input.target.provider}" has no base URL for Ollama.`);
         // The window the agent folds to is the window Ollama gets, so nothing is cut off unseen.
-        const numCtx =
-          this.registry.contextWindow(input.target.provider, input.target.model) ?? OLLAMA_DEFAULT_NUM_CTX;
+        const { provider, model } = input.target;
+        const numCtx = Math.min(
+          this.registry.contextWindow(provider, model) ?? OLLAMA_DEFAULT_NUM_CTX,
+          this.registry.contextLimit(provider, model) ?? Number.POSITIVE_INFINITY,
+        );
         return completeOllamaChat(
           input,
           baseUrl,

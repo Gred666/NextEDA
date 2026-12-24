@@ -276,7 +276,9 @@ export class ProviderRegistry {
 
   /**
    * The context window of a model in tokens: its `contextWindows` entry (what the user or vendor states),
-   * else the window read from the provider's endpoints, else the provider's `defaultContextWindow`, else
+   * else the window read from the provider's endpoints, else the vendor's published window, else the limit
+   * the user set for it (they know the model better than a default guess), else the provider's
+   * `defaultContextWindow`, else
    * undefined when none is known. A window the server proved smaller by refusing a request caps all of them.
    */
   contextWindow(providerId: string, model: string): number | undefined {
@@ -286,9 +288,15 @@ export class ProviderRegistry {
       tokenCount(provider?.contextWindows?.[model]) ??
       this.detected.get(key) ??
       PUBLISHED_WINDOWS[providerId]?.[model] ??
+      this.contextLimit(providerId, model) ??
       tokenCount(provider?.defaultContextWindow);
     const cap = this.caps.get(key);
     return cap === undefined ? stated : Math.min(stated ?? cap, cap);
+  }
+
+  /** How much context the user wants used for this model, if they said (`contextLimits`). */
+  contextLimit(providerId: string, model: string): number | undefined {
+    return tokenCount(this.providers.get(providerId)?.contextLimits?.[model]);
   }
 
   /**
@@ -394,6 +402,7 @@ function cloneProvider(config: ProviderConfig): ProviderConfig {
     headers: config.headers ? { ...config.headers } : undefined,
     models: config.models ? [...config.models] : undefined,
     contextWindows: config.contextWindows ? { ...config.contextWindows } : undefined,
+    contextLimits: config.contextLimits ? { ...config.contextLimits } : undefined,
     imageInputModels: config.imageInputModels ? [...config.imageInputModels] : undefined,
     compat: config.compat
       ? {

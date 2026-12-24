@@ -106,6 +106,11 @@ export interface ProviderConfig {
    */
   contextWindows?: Record<string, number>;
   /**
+   * How much of a model's context the user wants used before the history is folded, in tokens by model id.
+   * Also stands for the window of a model nothing else is known about.
+   */
+  contextLimits?: Record<string, number>;
+  /**
    * Window in tokens for this provider's models that have no `contextWindows` entry. For endpoints whose
    * models are unknown (a custom relay, a local server), a conservative guess beats the 80K default marks,
    * which a 32K model overflows before it folds (#238).

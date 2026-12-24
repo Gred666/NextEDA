@@ -313,7 +313,11 @@ export class LeadEngineerAgent {
         untrustedReadonly: options.policy.isUntrustedReadonly(),
       });
     }
-    this.compaction = options.compaction === false ? undefined : (options.compaction ?? {});
+    const maxTokens = options.target.maxTokens;
+    this.compaction =
+      options.compaction === false
+        ? undefined
+        : { ...(maxTokens ? { maxOutputTokens: maxTokens } : {}), ...options.compaction };
     this.streaming = options.streaming ?? false;
     this.onEvent = options.onEvent;
   }
@@ -1915,7 +1919,12 @@ function withContextWindow(
 ): CompactionOptions {
   if (options.contextWindowTokens !== undefined || !router) return options;
   const window = router.contextWindowFor(role, explicitModel);
-  return window === undefined ? options : { ...options, contextWindowTokens: window };
+  const limit = router.contextLimitFor(role, explicitModel);
+  return {
+    ...options,
+    ...(window === undefined ? {} : { contextWindowTokens: window }),
+    ...(limit === undefined || options.contextLimitTokens !== undefined ? {} : { contextLimitTokens: limit }),
+  };
 }
 
 /** A virtual router that picks an upstream provider per request (OrcaRouter's `orcarouter/auto`). */
