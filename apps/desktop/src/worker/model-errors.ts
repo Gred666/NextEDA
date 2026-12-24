@@ -1,8 +1,11 @@
 // 模型调用失败时，把 SDK 的错误翻成用户能照着做的话（#250：填错或额度不足时给出可操作的提示）。纯函数。
+import { explainProblem } from "../shared/problem";
 import { PROVIDER_LABELS, type ProviderId } from "../shared/settings";
 
 export interface ExplainedError {
   message: string;
+  /** SDK 的原话，界面收在「技术细节」里 */
+  detail?: string;
   /** 这类错误多半要去设置里改：界面给一个「打开设置」 */
   action?: "open-settings";
 }
@@ -16,9 +19,9 @@ export function explainModelError(err: unknown, provider: string, model: string)
   const original = err instanceof Error ? err.message : String(err);
   const vendor = PROVIDER_LABELS[provider as ProviderId] ?? provider;
   const status = statusOf(err);
-  const detail = `（原文：${original.slice(0, 300)}）`;
   const settings = (message: string): ExplainedError => ({
-    message: `${message}${detail}`,
+    message,
+    detail: original.slice(0, 2000),
     action: "open-settings",
   });
 
@@ -51,5 +54,6 @@ export function explainModelError(err: unknown, provider: string, model: string)
   ) {
     return settings(`连不上 ${vendor}。检查网络和代理；自定义端点还要核对网址。`);
   }
-  return { message: original };
+  const { text, detail } = explainProblem(original);
+  return { message: `这一轮没有做完。${text}`, ...(detail ? { detail: detail.slice(0, 2000) } : {}) };
 }

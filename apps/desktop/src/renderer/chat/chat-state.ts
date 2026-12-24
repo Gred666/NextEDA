@@ -49,6 +49,8 @@ export type ChatItem =
       /** 只收到思考、还没有正文：等待提示写「正在思考」 */
       thinking: boolean;
       error?: string;
+      /** 错误的原话，收在「技术细节」里 */
+      detail?: string;
       /** 失败多半要去设置里改：界面给一个「打开设置」 */
       action?: "open-settings";
     }
@@ -252,7 +254,14 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
       figure: settle(state.figure, message.id, "expired", false),
     };
   if (message.type === "turn/end") {
-    const items = finishTurn(state.items, message.turnId, message.outcome, message.message, message.action);
+    const items = finishTurn(
+      state.items,
+      message.turnId,
+      message.outcome,
+      message.message,
+      message.action,
+      message.detail,
+    );
     const mine = state.activeTurnId === message.turnId;
     return {
       ...state,
@@ -467,10 +476,18 @@ function finishTurn(
   outcome: TurnOutcome,
   error?: string,
   action?: "open-settings",
+  detail?: string,
 ): ChatItem[] {
   return items.map((i) =>
     i.kind === "agent" && i.id === turnId
-      ? { ...i, status: outcome, thinking: false, ...(error ? { error } : {}), ...(action ? { action } : {}) }
+      ? {
+          ...i,
+          status: outcome,
+          thinking: false,
+          ...(error ? { error } : {}),
+          ...(action ? { action } : {}),
+          ...(detail ? { detail } : {}),
+        }
       : i,
   );
 }

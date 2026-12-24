@@ -71,6 +71,9 @@ test('every range comes from a source; what cannot be derived is left open', () 
 
   const toleranced = buildChecklist(netlist(), { ...facts(), tolerances: { R2: { percent: 1, sources: src('±1%') }, R3: { percent: 5, sources: src('±5%') } } });
   assert.deepEqual([byId(toleranced)['R:CC'].min, byId(toleranced)['R:CC'].max], [4750, 5250]);
+  // One of the two parallel resistors has no sourced tolerance, so the pair's range is unknown.
+  const half = buildChecklist(netlist(), { ...facts(), tolerances: { R2: { percent: 1, sources: src('±1%') } } });
+  assert.deepEqual([byId(half)['R:CC'].min, byId(half)['R:CC'].max], [null, null]);
 });
 
 test('a number without a source that says it is refused', () => {
