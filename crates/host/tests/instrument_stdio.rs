@@ -483,7 +483,73 @@ fn a_change_the_readback_does_not_confirm_is_reported_as_not_made() {
             text(&out).contains(&format!("the output is {told}")),
             "{out}"
         );
+        assert_eq!(
+            text(&out).contains("MAY STILL BE ON"),
+            action == "output_off",
+            "{out}"
+        );
     }
+    // The plugin answers an off with an error: the same warning.
+    let path = rig.project.join("workbench.json");
+    let dead = workbench(5.5, "tcp:127.0.0.1:5025").replace("\"P1\"", "\"P-dead\"");
+    fs::write(path, dead).unwrap();
+    let off = json!({ "instrument": "psu1", "channel": "CH1", "action": "output_off" });
+    let out = client.call(SET, off);
+    assert_eq!(out["isError"], true, "{out}");
+    assert!(text(&out).contains("MAY STILL BE ON"), "{out}");
+    assert_eq!(client.audit().last().unwrap().2, "failed");
+}
+
+#[test]
+fn only_switching_off_goes_without_a_card() {
+    let rig = rig();
+    let mut client = Client::pinned(&rig);
+    client.cards.clear();
+    client.answer = json!({ "action": "decline" });
+    let call = |action: &str, values: Value| json!({ "instrument": "psu1", "channel": "CH1", "action": action, "values": values });
+    // Switching on passed off as switching off, one way or another.
+    let full = json!({ "voltage_V": 3.3, "current_A": 0.1 });
+    for args in [
+        call("output_off", full.clone()),
+        call("output_on", json!({})),
+        call("OUTPUT_OFF", json!({})),
+        call("output_off ", json!({})),
+        call("set", json!({})),
+    ] {
+        let out = client.call(SET, args);
+        assert!(
+            text(&out).starts_with("not sent to the instrument"),
+            "{out}"
+        );
+    }
+    assert!(client.cards.is_empty() && client.received().is_empty());
+    // A real switch-on or a setpoint is still asked, and declined here.
+    for action in ["output_on", "set"] {
+        let out = client.call(SET, call(action, full.clone()));
+        assert_eq!(out["isError"], true, "{out}");
+    }
+    assert_eq!(client.cards.len(), 2);
+    assert!(client.received().is_empty());
+
+    client.cards.clear();
+    let out = client.call(SET, call("output_off", json!({})));
+    assert_ne!(out["isError"], true, "{out}");
+    assert!(client.cards.is_empty(), "{:?}", client.cards);
+    assert_eq!(client.received()[0]["instrument"]["action"], "output_off");
+    let audit = client.audit();
+    let [.., approval, end] = audit.as_slice() else {
+        panic!("{audit:?}");
+    };
+    assert_eq!(
+        (approval.2.as_str(), end.2.as_str()),
+        ("approved_without_card", "done")
+    );
+    assert!(
+        approval
+            .1
+            .ends_with("(no card: switching off is the safe direction)"),
+        "{approval:?}"
+    );
 }
 
 #[test]
@@ -521,6 +587,10 @@ fn without_a_card_or_a_project_log_nothing_is_sent() {
         "{out}"
     );
     assert!(client.cards.is_empty() && client.received().is_empty());
+    // It can still switch off.
+    let off = json!({ "instrument": "psu1", "channel": "CH1", "action": "output_off" });
+    let out = client.call(SET, off);
+    assert_ne!(out["isError"], true, "{out}");
     drop(client);
 
     let mut client = Client::start(&rig, json!({ "elicitation": {} }), false, &["--readonly"]);

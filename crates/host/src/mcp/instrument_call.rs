@@ -4,7 +4,7 @@
 
 use super::{HostMcpServer, tool_error};
 use crate::confirm::{self, Refusal};
-use crate::instrument::{self, Planned, Rejected};
+use crate::instrument::{self, OUTPUT_OFF, Planned, Rejected};
 use crate::plugin_proxy::{CallArguments, Target};
 use anyhow::{Result, anyhow};
 use nexteda_plugin_sdk::EvidenceSource;
@@ -96,6 +96,21 @@ impl HostMcpServer {
             }
         };
         let summary = describe(&target, &planned.call);
+        // Switching off is the safe direction and must not wait for anyone. What the host parsed
+        // decides this, and `plan` allows no value with it.
+        if planned.call.action.as_deref() == Some(OUTPUT_OFF) {
+            let summary = format!("{summary} (no card: switching off is the safe direction)");
+            return Ok(self
+                .send_approved(
+                    &target,
+                    arguments,
+                    planned,
+                    summary,
+                    "approved_without_card",
+                    &ctx,
+                )
+                .await);
+        }
         let name = request.name.to_string();
         let modern = confirm::uses_input_required(&ctx);
         if !confirm::client_accepts_form(&ctx) {
@@ -137,21 +152,40 @@ impl HostMcpServer {
                 return Ok(tool_error(why));
             }
         };
+        Ok(self
+            .send_approved(&target, arguments, planned, summary, "approved", &ctx)
+            .await)
+    }
+
+    /// Write the approval down, forward the call and compare the readback.
+    async fn send_approved(
+        &self,
+        target: &Target,
+        arguments: CallArguments,
+        planned: Planned,
+        summary: String,
+        approval: &'static str,
+        ctx: &RequestContext<RoleServer>,
+    ) -> CallToolResponse {
         if ctx.ct.is_cancelled() {
             self.audit(OUTPUT_ACTION, summary, "cancelled").await.ok();
-            return Ok(tool_error(
-                "not sent to the instrument: the call was cancelled".to_owned(),
+            return tool_error("not sent to the instrument: the call was cancelled".to_owned());
+        }
+        if let Err(err) = self.audit(OUTPUT_ACTION, summary.clone(), approval).await {
+            return tool_error(format!(
+                "not sent to the instrument: the approval could not be written to the audit log ({err:#})"
             ));
         }
-        if let Err(err) = self.audit(OUTPUT_ACTION, summary.clone(), "approved").await {
-            return Ok(tool_error(format!(
-                "not sent to the instrument: the approval could not be written to the audit log ({err:#})"
-            )));
-        }
+        // What to say when an off did not happen: someone has to go to the bench.
+        let still_on = if planned.call.action.as_deref() == Some(OUTPUT_OFF) {
+            "THE OUTPUT MAY STILL BE ON. Tell the person to switch it off on the instrument now. "
+        } else {
+            ""
+        };
         let forwarded = self
             .processes
             .call(
-                &target,
+                target,
                 arguments,
                 Some(planned.call.clone()),
                 &self.pin_path,
@@ -163,10 +197,15 @@ impl HostMcpServer {
             Err(err) => (
                 "failed",
                 tool_error(format!(
-                    "{err:#}. The instrument may or may not have changed; check it before going on."
+                    "{still_on}{err:#}. The instrument may or may not have changed; check it before going on."
                 )),
             ),
-            Ok(result) if result.is_error == Some(true) => ("failed", result.into()),
+            Ok(mut result) if result.is_error == Some(true) => {
+                if !still_on.is_empty() {
+                    result.content.insert(0, ContentBlock::text(still_on));
+                }
+                ("failed", result.into())
+            }
             Ok(mut result) => {
                 match instrument::check_readback(&planned, result.structured_content.as_ref()) {
                     Ok(()) => ("done", result.into()),
@@ -175,7 +214,7 @@ impl HostMcpServer {
                         result.content.insert(
                         0,
                         ContentBlock::text(format!(
-                            "The host could not confirm this change: {err:#}. Do not treat it as made; check the instrument."
+                            "{still_on}The host could not confirm this change: {err:#}. Do not treat it as made; check the instrument."
                         )),
                     );
                         ("readback_mismatch", result.into())
@@ -184,7 +223,7 @@ impl HostMcpServer {
             }
         };
         self.audit(OUTPUT_ACTION, summary, status).await.ok();
-        Ok(response)
+        response
     }
 
     /// Check the call against the workbench and the pinned tools, and write its card.
