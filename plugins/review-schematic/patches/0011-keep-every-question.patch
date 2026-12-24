@@ -1,0 +1,33 @@
+diff --git a/scripts/lint.mjs b/scripts/lint.mjs
+index af8e6b9e5725f484334dede5365e2710bb8d6418..6a063b092b117a68855b8b0f6df14d7c79af660f 100644
+--- a/scripts/lint.mjs
++++ b/scripts/lint.mjs
+@@ -1551,13 +1551,12 @@ export function lintModel(model, options = {}) {
+     f.findingKey = computeFindingKey(f);
+   });
+ 
+-  const maxQuestions = options.maxQuestions ?? 15;
+-  const allQuestions = dedupeQuestions(openQuestions);
+   const result = {
+     schemaVersion: '1.0',
+     mode,
+     findings: finalFindings.map(stripInternal),
+-    openQuestions: Number.isFinite(maxQuestions) ? allQuestions.slice(0, maxQuestions) : allQuestions,
++    // NextEDA: all of them. merge-findings.mjs cuts the list for the report and counts what it leaves out.
++    openQuestions: dedupeQuestions(openQuestions),
+     coverage: {
+       skippedRules,
+       suppressedFindings: suppressed,
+diff --git a/scripts/review.mjs b/scripts/review.mjs
+index a15732895a38e9f0d82833a6d05d6866a605bf01..542777860c88ef32b2b249dee18beecc8ccff689 100644
+--- a/scripts/review.mjs
++++ b/scripts/review.mjs
+@@ -215,7 +215,7 @@ function doLint(opts, outDir, log) {
+   const bomFile = fs.existsSync(path.join(outDir, 'bom.csv')) ? path.join(outDir, 'bom.csv') : null;
+   const wiringFile = path.join(outDir, 'wiring.json');
+   const wiring = fs.existsSync(wiringFile) ? readJson(wiringFile) : null;
+-  const lint = lintModel(model, { mode: opts.mode, bomFile, wiring, logger: log, maxQuestions: opts.maxQuestions });
++  const lint = lintModel(model, { mode: opts.mode, bomFile, wiring, logger: log });
+   writeJson(path.join(outDir, 'lint.json'), lint);
+   updateManifest(outDir, { status: 'linted', ruleCatalogVersion: '1.0', files: collectManifestFiles(outDir) });
+   logLine(outDir, 'info', 'lint done', { findings: lint.findings.length, suppressed: lint.coverage.suppressedFindings });

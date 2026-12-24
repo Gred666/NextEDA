@@ -147,6 +147,7 @@ test('reviews a project netlist and writes only into the host run directory', op
     assert.equal(out.stats.components, 5);
     assert.deepEqual(out.rulesNotRun.ruleIds, ['R025', 'R027', 'R028', 'R044', 'R045', 'R053', 'R055', 'R060']);
     assert.equal(out.counts.P0 + out.counts.P1 + out.counts.P2 + out.counts.P3, out.findings);
+    assert.ok(!('omitted' in out));
     assert.deepEqual(out.skippedRules.map(r => r.ruleId).sort(), ['R005', 'R026', 'R064', 'R065']);
     assert.equal(out.pathsRelativeToRunDir, true);
     for (const file of ['findings.final.json', 'lint.json', 'report.html', 'report.json']) {
@@ -271,6 +272,42 @@ test('reviews a whole export folder: nothing is skipped, no-connect marks count,
     assert.deepEqual(merged.structuredContent.skippedRules, []);
     assert.deepEqual(merged.structuredContent.counts, out.counts);
     assert.equal(JSON.parse(fs.readFileSync(path.join(second.dir, 'findings.final.json'), 'utf8')).screenshots.generated, final.findings.length);
+  } finally {
+    await server.close();
+  }
+});
+
+test('says what the report leaves out for length, and never leaves out a P0 or P1', options, async () => {
+  const box = sandbox();
+  const server = startServer(box);
+  const review = async (enable, spare, reserved) => {
+    const pins = [['EN', enable], ['IO', spare], ['NC', reserved]].flatMap(([name, n]) => Array.from({ length: n }, (_, i) => [`${name}${i}`, name === 'NC' ? 'NC' : `${name}${i}`, '']));
+    fs.writeFileSync(path.join(box.project, 'big.enet'), JSON.stringify(netlist({ U1: comp('U1', 'U1', {}, pins) })));
+    const run = hostRun(box);
+    const out = (await server.call({ netlist: path.join(box.project, 'big.enet') }, run.dir)).structuredContent;
+    const [all, shown] = ['lint.json', 'findings.final.json'].map(f => JSON.parse(fs.readFileSync(path.join(run.dir, f), 'utf8')));
+    return { out, all, shown };
+  };
+  try {
+    // An enable pin with nothing on it is a P1, any other pin a P2, a pin called NC a question.
+    const { out, all, shown } = await review(35, 12, 20);
+    const serious = list => list.findings.filter(f => f.severity === 'P0' || f.severity === 'P1').map(f => f.findingKey).sort();
+    assert.ok(serious(all).length >= 35);
+    assert.deepEqual(serious(shown), serious(all));
+    assert.equal(out.counts.P0 + out.counts.P1, serious(all).length);
+    assert.equal(out.omitted.byRule.R002, 12);
+    assert.equal(out.omitted.findings, all.findings.length - out.findings);
+    assert.equal(all.openQuestions.length, 20);
+    assert.equal(out.openQuestions, 15);
+    assert.equal(out.omitted.openQuestions, 5);
+    assert.deepEqual(out.omitted.allIn, ['lint.json']);
+
+    const onlyFindings = (await review(0, 40, 0)).out;
+    assert.ok(onlyFindings.omitted.findings >= 10);
+    assert.equal(onlyFindings.omitted.openQuestions, 0);
+    const onlyQuestions = (await review(0, 1, 16)).out;
+    assert.deepEqual(onlyQuestions.omitted, { findings: 0, byRule: {}, openQuestions: 1, allIn: ['lint.json'] });
+    assert.ok(!('omitted' in (await review(0, 1, 15)).out));
   } finally {
     await server.close();
   }
@@ -548,6 +585,7 @@ test('unbacked model P0 / P1 questions survive the 15-question cut and are not m
     assert.deepEqual(asked.slice(1).map(q => q.related), [['U98'], ['U99']]);
     assert.deepEqual(final.openQuestions.slice(3).map(q => q.question), Array.from({ length: 12 }, (_, i) => `rule question ${i}`));
     assert.equal(final.coverage.omittedQuestions, 9);
+    assert.deepEqual(result.structuredContent.omitted, { findings: 0, byRule: {}, openQuestions: 9, allIn: ['lint.json', 'ai/'] });
   } finally {
     await server.close();
   }

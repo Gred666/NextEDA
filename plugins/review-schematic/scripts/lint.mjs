@@ -1551,13 +1551,12 @@ export function lintModel(model, options = {}) {
     f.findingKey = computeFindingKey(f);
   });
 
-  const maxQuestions = options.maxQuestions ?? 15;
-  const allQuestions = dedupeQuestions(openQuestions);
   const result = {
     schemaVersion: '1.0',
     mode,
     findings: finalFindings.map(stripInternal),
-    openQuestions: Number.isFinite(maxQuestions) ? allQuestions.slice(0, maxQuestions) : allQuestions,
+    // NextEDA: all of them. merge-findings.mjs cuts the list for the report and counts what it leaves out.
+    openQuestions: dedupeQuestions(openQuestions),
     coverage: {
       skippedRules,
       suppressedFindings: suppressed,

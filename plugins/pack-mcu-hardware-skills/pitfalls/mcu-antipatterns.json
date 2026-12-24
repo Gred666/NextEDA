@@ -8,8 +8,8 @@
       "category": "usb-c-power",
       "severity": "blocker",
       "symptom": "USB-C UFP sink omits CC1/CC2 pull-down resistors or shorts CC1 and CC2 together to a single shared 5.1 kOhm resistor.",
-      "rootCause": "USB-C to USB-C e-Marked cables supply VCONN on one CC line; sharing a single Rd resistor corrupts cable detection and causes compliant sources to refuse VBUS 5V output. Note: review-schematic R048 (standard/strict only) checks each CC net independently for a resistor to GND/power and does not catch CC1 and CC2 shorted together to one shared resistor.",
-      "ruleAnchors": ["R048", "testcase-05-fault-1"],
+      "rootCause": "USB-C to USB-C e-Marked cables supply VCONN on one CC line; sharing a single Rd resistor corrupts cable detection and causes compliant sources to refuse VBUS 5V output. review-schematic R061 reports CC1 and CC2 on one net, R048 a missing resistor and R062 a wrong value.",
+      "ruleAnchors": ["R048", "R061", "R062", "testcase-05-fault-1"],
       "evidenceGrade": "unverified",
       "citations": [
         {
@@ -30,7 +30,7 @@
       "category": "smt-polarity",
       "severity": "blocker",
       "symptom": "Polarized component (unidirectional VBUS TVS, Schottky diode, electrolytic cap, pin-1 IC) has CPL placement rotation inverted 180 deg relative to JLCEDA zero-degree polarity reference, or schematic anode/cathode nets swapped alone.",
-      "rootCause": "Mismatch between physical pad-to-net connectivity and SMT pick-and-place orientation causes reverse conduction, short circuit, or part destruction at power-up. Note: review-schematic R037/R038 (standard/strict only) check schematic LED/electrolytic polarity only and do not inspect CPL rotation or TVS/Schottky diodes.",
+      "rootCause": "Mismatch between physical pad-to-net connectivity and SMT pick-and-place orientation causes reverse conduction, short circuit, or part destruction at power-up. Note: review-schematic R037/R038 check schematic LED/electrolytic polarity only and do not inspect CPL rotation or TVS/Schottky diodes.",
       "positiveDistinction": "A synchronized 180-degree rotation where footprint pads, net connections, and CPL rotation all rotate together preserves physical polarity and MUST pass without false positive.",
       "ruleAnchors": ["R037", "R038", "testcase-05-fault-3"],
       "evidenceGrade": "tool",
@@ -48,7 +48,7 @@
       "category": "footprint-bom",
       "severity": "blocker",
       "symptom": "PCB footprint pad geometry or pin numbering conflicts with the assigned LCSC part number datasheet.",
-      "rootCause": "Selecting a generic footprint by name or pin count without verifying pad pitch, pad numbers, and mechanical drawing causes un-solderable boards or swapped signals. Note: review-schematic R017/R019 only check presence of a footprint/supplier part (R019 requires standard/strict) and do not verify pad geometry or pinout against the datasheet.",
+      "rootCause": "Selecting a generic footprint by name or pin count without verifying pad pitch, pad numbers, and mechanical drawing causes un-solderable boards or swapped signals. Note: review-schematic R017/R019 only check presence of a footprint/supplier part and do not verify pad geometry or pinout against the datasheet.",
       "ruleAnchors": ["R017", "R019", "testcase-05-fault-4"],
       "evidenceGrade": "tool",
       "citations": [
@@ -223,8 +223,8 @@
       "id": "AP-012",
       "category": "verification-overclaim",
       "severity": "blocker",
-      "symptom": "Declaring a board production-ready solely because quick netlist lint rules reported zero errors.",
-      "rootCause": "Current MCP schreview_run quick mode enables only 12 netlist rules (R001-R006, R014-R017, R026, R029), omitting R008/R009/R048/R050 (standard/strict) and R053/R055 (strict); even full netlist lint cannot inspect PCB physical clearances, decoupling loop geometry, antenna keepout, CPL polarity rotation, or locked datasheet conditions.",
+      "symptom": "Declaring a board production-ready solely because the schematic review rules reported zero errors.",
+      "rootCause": "schreview_run reads the schematic only: in no mode can it inspect PCB physical clearances, decoupling loop geometry, antenna keepout, CPL polarity rotation, or locked datasheet conditions. quick runs a small part of the rules, and R053/R055 run in strict only; rulesNotRun in the result lists what was left out.",
       "ruleAnchors": ["R005", "R026", "schreview_run"],
       "evidenceGrade": "tool",
       "citations": [
@@ -236,7 +236,7 @@
         {
           "status": "verified_locked",
           "source": "docs/验收表.md",
-          "locator": "review-schematic row (quick mode omits PCB screenshots, R005 DRC, and datasheet verification)"
+          "locator": "review-schematic row (what the rules were checked on, and that driver IC names were not checked against datasheets)"
         }
       ],
       "pendingVerification": false

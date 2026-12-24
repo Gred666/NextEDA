@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { RULE_SETS } from "../../review-schematic/mcp/rules.mjs";
 
 const PACK_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = path.resolve(PACK_DIR, "..", "..");
@@ -250,7 +251,7 @@ test("mcu-antipatterns.json passes strict schema, 6-grade enum, and citation int
   validateAntipatterns(doc);
 
   const ap001 = doc.antipatterns.find((x) => x.id === "AP-001");
-  assert.match(ap001.rootCause, /R048/, "AP-001 must document R048 shared-CC blind spot");
+  assert.match(ap001.rootCause, /R061/, "AP-001 must name the rule that reports CC1 and CC2 on one net");
   const ap002 = doc.antipatterns.find((x) => x.id === "AP-002");
   assert.match(ap002.positiveDistinction, /180/);
   const ap005 = doc.antipatterns.find((x) => x.id === "AP-005");
@@ -262,7 +263,26 @@ test("mcu-antipatterns.json passes strict schema, 6-grade enum, and citation int
     "AP-007 must not misattribute Absolute Maximum Ratings to Table 5.2 (ESD ratings)",
   );
   const ap012 = doc.antipatterns.find((x) => x.id === "AP-012");
-  assert.match(ap012.rootCause, /12/, "AP-012 must note that quick mode runs only 12 rules");
+  assert.match(ap012.rootCause, /in no mode/, "AP-012 must say that no review mode sees the board");
+});
+
+test("skills say which review rules run by default and which only in strict, as the engine has them", () => {
+  const byDefault = new Set(RULE_SETS.standard);
+  const seen = { 默认就查: 0, 只在: 0 };
+  for (const file of fs.readdirSync(path.join(PACK_DIR, "skills"))) {
+    const text = fs.readFileSync(path.join(PACK_DIR, "skills", file), "utf8");
+    assert.doesNotMatch(text, /\d+ 条(?:网表)?规则/, `${file}: a rule count goes stale with the next engine patch`);
+    const tools = text.split("\n").find((line) => line.includes("关联工具 / 规则")) ?? "";
+    for (const clause of tools.split(/[；。]/)) {
+      const rules = clause.match(/R0\d{2}/g) ?? [];
+      if (rules.length === 0) continue;
+      const strictOnly = clause.includes("只在 `strict` 查");
+      assert.ok(strictOnly || clause.includes("默认就查"), `${file}: say when ${rules.join(", ")} run`);
+      for (const rule of rules) assert.equal(byDefault.has(rule), !strictOnly, `${file}: ${rule}`);
+      seen[strictOnly ? "只在" : "默认就查"] += rules.length;
+    }
+  }
+  assert.ok(seen.默认就查 > 10 && seen.只在 > 1, JSON.stringify(seen));
 });
 
 test("cross-references to host tools, pack_read targets, review-schematic rules, antipattern IDs, and repo citation files exist", () => {
