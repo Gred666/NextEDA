@@ -112,7 +112,9 @@ describe("第一次使用的指引", () => {
     it("授权卡开着：说在下面的对话里等你；检查失败带原因；插件没带：重新安装", () => {
       expect(edaStep(eda({ state: "authorizing" }, { settings: view() }))?.text).toContain("下面的对话");
       const failed = edaStep(eda({ state: "failed", message: "Request timed out" }));
-      expect(failed?.text).toContain("Request timed out");
+      expect(failed?.text).toContain("等了太久没有回应");
+      expect(failed?.text).not.toContain("Request");
+      expect(failed?.detail).toBe("Request timed out");
       expect(failed?.actions.map((a) => a.id)).toEqual(["recheck"]);
       expect(edaStep(eda({ state: "plugin_missing" }))?.text).toContain("重新安装");
     });

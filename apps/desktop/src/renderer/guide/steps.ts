@@ -1,6 +1,8 @@
 // 第一次使用的指引：还差哪几步、每一步一句话说明和能点的下一步。纯函数，不碰界面，好单测。
 // 数据都是现成的：设置页的密钥状态、打开的项目、宿主连接状态、Worker 报上来的嘉立创检查结果（`jlceda_probe`）。
+
 import type { EdaStatus } from "../../shared/agent-protocol";
+import { explainProblem } from "../../shared/problem";
 import type { ProjectView } from "../../shared/project";
 import type { SettingsView } from "../../shared/settings";
 import { PROVIDER_LABELS } from "../../shared/settings";
@@ -33,6 +35,8 @@ export interface GuideStep {
   actions: GuideAction[];
   /** 这一步已经没事了（不用提示） */
   done: boolean;
+  /** 错误的原话，收在「技术细节」里 */
+  detail?: string;
 }
 
 export interface GuideInput {
@@ -157,13 +161,16 @@ function edaStep(input: GuideInput): GuideStep {
         text: "这份安装里没有嘉立创插件，检查不了。请重新安装。",
         actions: [],
       };
-    case "failed":
+    case "failed": {
+      const { text, detail } = explainProblem(eda.message);
       return {
         ...pending,
         mark: "fail",
-        text: `检查嘉立创EDA 专业版没有成功：${eda.message}`,
+        text: `检查嘉立创EDA 专业版没有成功：${text}`,
+        ...(detail !== undefined ? { detail } : {}),
         actions: [recheck],
       };
+    }
   }
 }
 
