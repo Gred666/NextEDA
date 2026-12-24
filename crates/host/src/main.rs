@@ -35,6 +35,20 @@ fn main() -> Result<()> {
         ["market-check", market] => check_market(market),
         ["plugin-manager"] => manage_plugins(None),
         ["plugin-manager", "--plugins", dir] => manage_plugins(Some(PathBuf::from(dir))),
+        ["plugin", "import", source, out] => {
+            let done = nexteda_host::plugin_import::import_agent_plugin(
+                &PathBuf::from(source),
+                &PathBuf::from(out),
+            )?;
+            println!(
+                "已转换：{} {}",
+                done.manifest["id"], done.manifest["version"]
+            );
+            for note in done.notes {
+                println!("注意：{note}");
+            }
+            Ok(())
+        }
         ["plugin", "test", dir] => test_plugin(&PathBuf::from(dir), 60),
         ["plugin", "test", dir, "--timeout-secs", secs] => {
             let secs = secs.parse().ok().filter(|s| *s > 0);
@@ -42,7 +56,7 @@ fn main() -> Result<()> {
             test_plugin(&PathBuf::from(dir), secs)
         }
         _ => bail!(
-            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | credentials set|sample|status|remove jlcpcb-openapi"
+            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | credentials set|sample|status|remove jlcpcb-openapi"
         ),
     }
 }
