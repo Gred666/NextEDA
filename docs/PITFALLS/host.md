@@ -83,3 +83,7 @@ TS SDK v1 请求默认 60 s 超时，超时后客户端发 `notifications/cancel
 #434 给 `user` 级证据加确认卡后，CI 的 `desktop (windows-latest)` 超时：`e2e/host.spec.ts` 的检查页用例用 `tool()` 记一条 `source: user`，`tool()` 只等工具结果，卡没人点就永远没有结果。当时本地只跑了 `cargo test` 和桌面端单测，没跑 Electron e2e（`desktop (ubuntu-latest)` 也不跑）。
 
 做法：改宿主工具的确认条件时，搜 `apps/desktop/e2e/` 里对这个工具的调用，改成发出去、核对卡片文字、点同意，再等结果；宿主改动也要跑一遍 `pnpm e2e`（`ci-desktop.yml` 在 `crates/host/**` 变化时会跑）。
+
+## 逐段查过没有链接，路径仍可能不是写的那个（2026-12-24）
+
+#365 把运行链接换成路径交给插件。Windows 会丢掉名字末尾的点和空格，`report.json.` 打开的是 `report.json`，`.. ` 等于 `..`；逐段 `symlink_metadata` 都查得到、也都不是链接。做法：解析出真实路径，和「规范化的运行根目录 + 链接各段」比较，不一致就拒绝。只查「在不在目录里」不够，因为那样仍会接受改写过的名字。

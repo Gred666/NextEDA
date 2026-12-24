@@ -34,6 +34,12 @@ cargo test --locked -p nexteda-host --lib attest
 cargo test --locked -p nexteda-host --test attest_stdio
 # 桌面端检查页用例里点确认卡（先 cargo build -p nexteda-host；在 apps/desktop 下跑）：
 pnpm exec electron-vite build && pnpm exec playwright test host.spec -g 检查页和物料页
+
+# 插件工具参数里的 nexteda://run/... 链接换成真实路径（#365；PATH 上要有 node 22.13+）：
+cargo test --locked -p nexteda-host --lib run_links
+cargo test --locked -p nexteda-host --test mcp_stdio run_links
+# 真机「导出 → 审图」：经宿主从嘉立创导出，把返回的链接直接交给 schreview_run（要本机嘉立创 CLI，先 cargo build -p nexteda-eda-jlceda；NEXTEDA_EDA_PROJECT 指向放 .eprj3 的文件夹，只读它的临时副本）：
+NEXTEDA_EDA_PROJECT=<工程文件夹> cargo test --locked -p nexteda-host --test mcp_stdio live_an_export -- --ignored --nocapture
 # 进程插件的环境清理、工作目录、进程树回收（宿主拉起进程插件；PATH 上要有 node，没有就跳过）：
 cargo test --locked -p nexteda-host --lib plugin_process
 # 进程插件入口解析与 Node --permission 授权（PATH 上要有 node 22.13+，没有就跳过）：

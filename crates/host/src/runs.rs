@@ -11,7 +11,9 @@ use crate::workspace::{display_path, hash_reader, is_link_or_reparse};
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine;
 use nexteda_plugin_sdk::{OutputScope, PluginManifest, RUN_DIR_META_KEY};
-use rmcp::model::{CallToolResult, ContentBlock, MetaObject, Resource, ResourceContents};
+use rmcp::model::{
+    CallToolResult, ContentBlock, JsonObject, MetaObject, Resource, ResourceContents,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::fs::{self, File};
@@ -151,30 +153,11 @@ pub fn attach_run_artifacts(result: &mut CallToolResult, index: &RunIndex) {
 /// (never created or already pruned); malformed or unsafe URIs are errors.
 pub fn read_run_resource(runs_root: &Path, uri: &str) -> Result<Option<ResourceContents>> {
     let parsed = parse_run_uri(uri)?;
-    if fs::symlink_metadata(runs_root).is_err() {
+    let Some((cursor, expected)) = locate(runs_root, &parsed, uri)? else {
         return Ok(None);
-    }
-    ensure_existing_real_dir(runs_root)?;
-    let canonical_root = fs::canonicalize(runs_root)?;
-    let mut cursor = runs_root.to_path_buf();
-    for seg in [parsed.slug.as_str(), parsed.run_id.as_str()]
-        .into_iter()
-        .chain(parsed.segments.iter().map(String::as_str))
-    {
-        cursor.push(seg);
-        let meta = match fs::symlink_metadata(&cursor) {
-            Ok(meta) => meta,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(err).with_context(|| format!("inspect {uri}")),
-        };
-        ensure!(
-            !is_link_or_reparse(&meta),
-            "refusing to follow a link or reparse point in {uri}"
-        );
-    }
-    let run_dir = canonical_root.join(&parsed.slug).join(&parsed.run_id);
+    };
     if parsed.segments.is_empty() {
-        let index = index_run_dir(&cursor, &run_dir, &parsed.slug, &parsed.run_id)?;
+        let index = index_run_dir(&cursor, &expected, &parsed.slug, &parsed.run_id)?;
         let text = serde_json::to_string_pretty(&index)?;
         return Ok(Some(
             ResourceContents::text(text, uri).with_mime_type("application/json"),
@@ -183,10 +166,6 @@ pub fn read_run_resource(runs_root: &Path, uri: &str) -> Result<Option<ResourceC
     let meta = fs::symlink_metadata(&cursor)?;
     ensure!(meta.is_file(), "{uri} is not a regular file");
     // The checks above race with a plugin that swaps in a link; this one runs on the open handle.
-    let expected = parsed
-        .segments
-        .iter()
-        .fold(run_dir, |path, seg| path.join(seg));
     let file = open_contained(&cursor, &expected).with_context(|| format!("read {uri}"))?;
     let len = file.metadata()?.len();
     ensure!(
@@ -216,6 +195,142 @@ pub fn read_run_resource(runs_root: &Path, uri: &str) -> Result<Option<ResourceC
         ),
     };
     Ok(Some(contents.with_mime_type(mime)))
+}
+
+/// Where a run URI points: the path as reached from the runs root, and the path under the canonical
+/// runs root it must really be. `None` when nothing is there; a link on the way is refused.
+fn locate(runs_root: &Path, parsed: &RunUri, uri: &str) -> Result<Option<(PathBuf, PathBuf)>> {
+    if fs::symlink_metadata(runs_root).is_err() {
+        return Ok(None);
+    }
+    ensure_existing_real_dir(runs_root)?;
+    let mut expected = fs::canonicalize(runs_root)?;
+    let mut cursor = runs_root.to_path_buf();
+    for seg in [parsed.slug.as_str(), parsed.run_id.as_str()]
+        .into_iter()
+        .chain(parsed.segments.iter().map(String::as_str))
+    {
+        cursor.push(seg);
+        expected.push(seg);
+        let meta = match fs::symlink_metadata(&cursor) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err).with_context(|| format!("inspect {uri}")),
+        };
+        ensure!(
+            !is_link_or_reparse(&meta),
+            "refusing to follow a link or reparse point in {uri}"
+        );
+    }
+    Ok(Some((cursor, expected)))
+}
+
+/// A run link an argument held, and the path the plugin gets instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRunLink {
+    pub link: String,
+    pub path: String,
+}
+
+/// Replace every argument value that is a `nexteda://run/...` link with the path of the run file
+/// or directory it names, so that a plugin can read what another one wrote. Values inside arrays
+/// and objects count; object keys and text that only mentions a link stay as they are. One link
+/// that does not name something real inside its run fails the whole call.
+pub fn resolve_run_links(
+    runs_root: &Path,
+    arguments: &mut JsonObject,
+) -> Result<Vec<ResolvedRunLink>> {
+    let mut resolved = Vec::new();
+    for value in arguments.values_mut() {
+        resolve_in_value(runs_root, value, &mut resolved)?;
+    }
+    Ok(resolved)
+}
+
+fn resolve_in_value(
+    runs_root: &Path,
+    value: &mut Value,
+    resolved: &mut Vec<ResolvedRunLink>,
+) -> Result<()> {
+    match value {
+        Value::String(text) if is_run_link(text) => {
+            let path = display_path(&resolve_run_link(runs_root, text)?);
+            let link = std::mem::replace(text, path.clone());
+            let entry = ResolvedRunLink { link, path };
+            if !resolved.contains(&entry) {
+                resolved.push(entry);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                resolve_in_value(runs_root, item, resolved)?;
+            }
+        }
+        Value::Object(fields) => {
+            for field in fields.values_mut() {
+                resolve_in_value(runs_root, field, resolved)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// A URI holds no white space, so a string with any is text that starts with a link.
+fn is_run_link(text: &str) -> bool {
+    text.get(..RUN_URI_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(RUN_URI_PREFIX))
+        && !text.contains(|c: char| c.is_whitespace() || c.is_control())
+}
+
+fn resolve_run_link(runs_root: &Path, link: &str) -> Result<PathBuf> {
+    // `shots/` names the same directory as `shots`; any other empty segment stays an error.
+    let uri = link
+        .strip_suffix('/')
+        .filter(|uri| !uri.ends_with('/'))
+        .unwrap_or(link);
+    let (path, expected) = locate(runs_root, &parse_run_uri(uri)?, link)?.with_context(|| {
+        format!(
+            "{link} does not exist: check the path, or run the tool that wrote it again (the host keeps the newest {MAX_RUNS_KEPT_PER_PLUGIN} runs of a plugin)"
+        )
+    })?;
+    // Catches names the file system reads as another path, such as a trailing dot on Windows.
+    let real = fs::canonicalize(&path).with_context(|| format!("resolve {link}"))?;
+    ensure!(
+        same_path(&real, &expected),
+        "refusing {link}: it leads to {} instead of {}",
+        display_path(&real),
+        display_path(&expected)
+    );
+    let meta = fs::symlink_metadata(&path)?;
+    if meta.is_dir() {
+        // The plugin reads this directory itself and would follow a link in it.
+        if let Some(planted) = find_link(&path)? {
+            bail!(
+                "refusing {link}: the directory holds a link or reparse point ({})",
+                display_path(&planted)
+            );
+        }
+    } else {
+        ensure!(meta.is_file(), "{link} is not a file or directory");
+    }
+    Ok(path)
+}
+
+fn find_link(dir: &Path) -> Result<Option<PathBuf>> {
+    for entry in fs::read_dir(dir).with_context(|| format!("list {}", dir.display()))? {
+        let path = entry?.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if is_link_or_reparse(&meta) {
+            return Ok(Some(path));
+        }
+        if meta.is_dir()
+            && let Some(found) = find_link(&path)?
+        {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
 }
 
 /// `dir` is the run directory as reached from the runs root; `real` is where it must really be
@@ -749,18 +864,7 @@ mod tests {
         let outside = tmp.path().join("outside");
         fs::create_dir(&outside)?;
         fs::write(outside.join("secret.txt"), "secret")?;
-        let link = run.path.join("leak");
-        #[cfg(windows)]
-        let linked = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(&link)
-            .arg(&outside)
-            .output()?
-            .status
-            .success();
-        #[cfg(not(windows))]
-        let linked = std::os::unix::fs::symlink(&outside, &link).is_ok();
-        assert!(linked, "could not create a directory link for the test");
+        link_dir(&run.path.join("leak"), &outside)?;
 
         let index = run.index()?;
         assert!(index.files.is_empty());
@@ -776,6 +880,166 @@ mod tests {
         );
         let err = read_run_resource(&runs, &format!("{}leak/secret.txt", run.uri())).unwrap_err();
         assert!(format!("{err:#}").contains("link"), "{err:#}");
+        Ok(())
+    }
+
+    fn link_dir(link: &Path, target: &Path) -> Result<()> {
+        #[cfg(windows)]
+        let linked = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()?
+            .status
+            .success();
+        #[cfg(not(windows))]
+        let linked = std::os::unix::fs::symlink(target, link).is_ok();
+        ensure!(linked, "could not create a directory link for the test");
+        Ok(())
+    }
+
+    fn resolve(runs: &Path, value: Value) -> Result<(Value, Vec<ResolvedRunLink>)> {
+        let Value::Object(mut arguments) = value else {
+            bail!("arguments are an object");
+        };
+        let links = resolve_run_links(runs, &mut arguments)?;
+        Ok((Value::Object(arguments), links))
+    }
+
+    #[test]
+    fn run_links_in_arguments_become_paths_wherever_they_are() -> Result<()> {
+        let tmp = tempdir()?;
+        let runs = tmp.path().join("runs");
+        let run = allocate_run_dir(&runs, &manifest("acme.lint", OutputScope::RunDir))?;
+        fs::create_dir(run.path.join("shots"))?;
+        fs::write(run.path.join("board.enet"), "{}")?;
+        fs::write(run.path.join("shots").join("U1 引脚.png"), "png")?;
+        let base = run.uri();
+        let at = |rel: &str| format!("{}{rel}", display_path(&run.path));
+        let png = format!("{base}shots/U1%20%E5%BC%95%E8%84%9A.png");
+        let text = format!("{base}board.enet has two faults");
+        let (arguments, links) = resolve(
+            &runs,
+            json!({
+                "netlist": format!("{base}board.enet"),
+                "again": format!("{base}board.enet"),
+                "nested": [{ "shot": png, "n": 3 }, [format!("{base}shots/")]],
+                "run": base,
+                "bare": base.trim_end_matches('/'),
+                "note": text,
+                "lines": format!("{base}board.enet\n{base}board.enet"),
+                "quoted": format!("see {base}board.enet"),
+                "other": "nexteda://workspace/state",
+                "path": "D:/board.enet",
+                base.clone(): true,
+            }),
+        )?;
+        assert_eq!(
+            arguments,
+            json!({
+                "netlist": at("/board.enet"),
+                "again": at("/board.enet"),
+                "nested": [{ "shot": at("/shots/U1 引脚.png"), "n": 3 }, [at("/shots")]],
+                "run": at(""),
+                "bare": at(""),
+                "note": text,
+                "lines": format!("{base}board.enet\n{base}board.enet"),
+                "quoted": format!("see {base}board.enet"),
+                "other": "nexteda://workspace/state",
+                "path": "D:/board.enet",
+                base.clone(): true,
+            })
+        );
+        assert_eq!(links.len(), 5, "each link is recorded once: {links:?}");
+        assert!(links.contains(&ResolvedRunLink {
+            link: png,
+            path: at("/shots/U1 引脚.png"),
+        }));
+        Ok(())
+    }
+
+    #[test]
+    fn run_links_that_name_nothing_inside_a_run_fail_the_call() -> Result<()> {
+        let tmp = tempdir()?;
+        let runs = tmp.path().join("runs");
+        let run = allocate_run_dir(&runs, &manifest("acme.lint", OutputScope::RunDir))?;
+        fs::write(tmp.path().join("secret.txt"), "secret")?;
+        fs::write(runs.join("acme_lint").join("sibling.txt"), "sibling")?;
+        fs::write(run.path.join("report.json"), "{}")?;
+        let base = run.uri();
+        let refusal = |link: &str| -> String {
+            let err = resolve(&runs, json!({ "ok": 1, "deep": [{ "file": link }] })).unwrap_err();
+            let err = format!("{err:#}");
+            assert!(err.contains(link.trim_end_matches('/')), "{link}: {err}");
+            err
+        };
+        for bad in [
+            format!("{base}../sibling.txt"),
+            format!("{base}%2E%2E/sibling.txt"),
+            format!("{base}%2e./sibling.txt"),
+            format!("{base}..%2Fsibling.txt"),
+            format!("{base}..%5Csibling.txt"),
+            format!("{base}..\\sibling.txt"),
+            format!("{base}report.json:stream"),
+            format!("{base}/"),
+            format!("{base}a//"),
+            format!("{base}%ZZ"),
+            "nexteda://run/acme_lint/../../secret.txt".to_owned(),
+            "nexteda://run/acme_lint/latest/".to_owned(),
+            "nexteda://run/acme_lint/".to_owned(),
+            "nexteda://run/".to_owned(),
+            base.replace("nexteda://run/", "NextEDA://run/"),
+        ] {
+            refusal(&bad);
+        }
+        // Windows drops trailing dots and spaces, so these reach another path than they name.
+        for bad in ["report.json.", "report.json%20", "..%20/sibling.txt"] {
+            refusal(&format!("{base}{bad}"));
+        }
+        for gone in [
+            format!("{base}missing.json"),
+            "nexteda://run/acme_lint/0000000001000-00000000/report.json".to_owned(),
+            base.replace("acme_lint", "other"),
+        ] {
+            let err = refusal(&gone);
+            assert!(err.contains("does not exist"), "{err}");
+        }
+        let err = resolve(&tmp.path().join("none"), json!({ "file": base })).unwrap_err();
+        assert!(format!("{err:#}").contains("does not exist"), "{err:#}");
+        Ok(())
+    }
+
+    #[test]
+    fn run_links_through_or_onto_planted_links_fail_the_call() -> Result<()> {
+        let tmp = tempdir()?;
+        let runs = tmp.path().join("runs");
+        let run = allocate_run_dir(&runs, &manifest("acme.lint", OutputScope::RunDir))?;
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(outside.join("0000000001000-00000000"))?;
+        fs::write(outside.join("secret.txt"), "secret")?;
+        fs::create_dir_all(run.path.join("export").join("deep"))?;
+        fs::write(run.path.join("export").join("board.enet"), "{}")?;
+        link_dir(&run.path.join("export").join("deep").join("leak"), &outside)?;
+        link_dir(&runs.join("linked"), &outside)?;
+        let base = run.uri();
+        for bad in [
+            format!("{base}export/deep/leak/secret.txt"),
+            format!("{base}export/deep/leak"),
+            // A plugin given the directory would follow the link in it.
+            format!("{base}export/deep"),
+            format!("{base}export/"),
+            base.clone(),
+            "nexteda://run/linked/0000000001000-00000000/".to_owned(),
+        ] {
+            let err = resolve(&runs, json!({ "path": bad })).unwrap_err();
+            assert!(format!("{err:#}").contains("link or reparse"), "{err:#}");
+        }
+        // A file next to the planted link is still what it says it is.
+        let (arguments, _) = resolve(&runs, json!({ "path": format!("{base}export/board.enet") }))?;
+        assert_eq!(
+            arguments["path"],
+            json!(format!("{}/export/board.enet", display_path(&run.path)))
+        );
         Ok(())
     }
 

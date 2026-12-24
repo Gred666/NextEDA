@@ -92,6 +92,8 @@ export class LinkedRunFiles {
     });
     if (runLinks.length > MAX_LISTED_LINKS) lines.push(`- … ${runLinks.length - MAX_LISTED_LINKS} more`);
     const hints = [
+      // The host swaps a link that is a whole argument of a plugin tool for the real path.
+      " Where a plugin tool wants a path, give it a link from here, or the link of a folder above it.",
       can.openImages && runLinks.some((l) => looksLikeImage(l))
         ? ` Look at a picture with ${OPEN_IMAGE_TOOL_NAME} {"uri": "<one of these>"}.`
         : "",

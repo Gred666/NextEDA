@@ -8,7 +8,7 @@ use crate::plugin_process::{HANDSHAKE_TIMEOUT, PluginProcess, Redactor, plugin_e
 use crate::plugins::{
     LoadedPlugin, McpToolDescriptor, namespace_plugin_tool, plan_tool_pin, plugin_tool_slug,
 };
-use crate::runs::{allocate_run_dir, attach_run_artifacts};
+use crate::runs::{ResolvedRunLink, allocate_run_dir, attach_run_artifacts};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::{OutputScope, PluginKind};
 use rmcp::model::{
@@ -253,11 +253,19 @@ impl ProcessPlugins {
         tools
     }
 
+    /// Whether a hosted plugin owns the `<plugin_slug>__<tool>` name.
+    pub(crate) fn owns(&self, name: &str) -> bool {
+        name.split_once("__")
+            .is_some_and(|(slug, _)| self.lock().values().any(|h| h.slug == slug))
+    }
+
     /// Forward a `<plugin_slug>__<tool>` call. `None` when no hosted plugin owns the name.
+    /// `inputs` are the run files the arguments name.
     pub(crate) async fn call(
         &self,
         name: &str,
         arguments: Option<JsonObject>,
+        inputs: &[ResolvedRunLink],
         pin_path: &Path,
         runs_root: &Path,
         cancelled: impl Future<Output = ()>,
@@ -273,7 +281,16 @@ impl ProcessPlugins {
                 &id,
                 &plugin,
                 tool,
-                move |_| Ok(arguments),
+                move |_| {
+                    // Making this call's run directory may have pruned the run an input is in.
+                    if let Some(gone) = inputs.iter().find(|i| !Path::new(&i.path).exists()) {
+                        bail!(
+                            "{} was in the plugin's oldest run, which the host removed to make room for this call; run the tool that wrote it again",
+                            gone.link
+                        );
+                    }
+                    Ok(arguments)
+                },
                 pin_path,
                 runs_root,
                 cancelled,
@@ -722,6 +739,7 @@ mod tests {
                 .call(
                     "nexteda_supply_jlcpcb__probe",
                     Some(rmcp::object!({ "mode": mode })),
+                    &[],
                     &project.join("mcp-pins.json"),
                     &project.join("runs"),
                     std::future::pending(),

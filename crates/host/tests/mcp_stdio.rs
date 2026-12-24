@@ -1565,6 +1565,171 @@ fn mcp_stdio_proxies_pinned_process_plugin_tools() -> Result<()> {
     client.shutdown()
 }
 
+fn resource_link<'a>(result: &'a Value, name: &str) -> Result<&'a str> {
+    result["content"]
+        .as_array()
+        .context("content")?
+        .iter()
+        .find(|c| c["type"] == "resource_link" && c["name"] == name)
+        .and_then(|c| c["uri"].as_str())
+        .with_context(|| format!("no link to {name}: {result}"))
+}
+
+/// One plugin's output is the next plugin's input: a run link in the arguments reaches the plugin
+/// as a real path and is on record; one that names nothing, or leads out of its run, stops the call
+/// before the plugin sees it, without using up a run directory.
+#[test]
+fn mcp_stdio_run_links_in_arguments_reach_the_plugin_as_paths() -> Result<()> {
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    for readonly in [false, true] {
+        let project = tempdir()?;
+        let plugins = tempdir()?;
+        let cache = tempdir()?;
+        write_probe_plugin(plugins.path(), "test.probe", &["probe.mjs"])?;
+        write_probe_plugin(plugins.path(), "test.closed", &["probe.mjs"])?;
+        let reader = write_probe_plugin(plugins.path(), "test.reader", &["probe.mjs"])?
+            .join("nexteda-plugin.json");
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&reader)?)?;
+        manifest["permissions"]["filesystem"] = json!("project-readonly");
+        fs::write(&reader, serde_json::to_vec(&manifest)?)?;
+        let envs = node_env(&node, major);
+        let mut client = McpClient::spawn_with_env(
+            project.path(),
+            plugins.path(),
+            readonly,
+            Some(cache.path()),
+            &[],
+            &envs,
+        )?;
+        client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+        client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+        for plugin in ["test.probe", "test.closed", "test.reader"] {
+            client.call_tool("plugins_verify_tool_pins", json!({ "pluginId": plugin }))?;
+        }
+
+        let wrote = client.call_tool("test_probe__probe", json!({}))?;
+        let link = resource_link(&wrote, "probe.json")?.to_owned();
+        let index = resource_link(&wrote, "run-index.json")?.to_owned();
+        let run_dir = std::path::PathBuf::from(
+            wrote["structuredContent"]["runDir"]
+                .as_str()
+                .context("runDir")?,
+        );
+        let runs = run_dir.parent().context("plugin runs")?.to_owned();
+
+        let read = client.call_tool(
+            "test_probe__read",
+            json!({ "file": link, "dirs": [{ "of": index }], "note": format!("from {link}") }),
+        )?;
+        assert_ne!(read["isError"], true, "{read}");
+        let seen = &read["structuredContent"];
+        let text = seen["text"].as_str().context("text")?;
+        assert_eq!(
+            serde_json::from_str::<Value>(text)?,
+            wrote["structuredContent"]
+        );
+        let path = seen["args"]["file"].as_str().context("file")?.to_owned();
+        assert_eq!(Path::new(&path), run_dir.join("probe.json"));
+        assert_eq!(
+            Path::new(seen["args"]["dirs"][0]["of"].as_str().context("of")?),
+            run_dir
+        );
+        assert_eq!(seen["args"]["note"], json!(format!("from {link}")));
+
+        // Another plugin gets the path too, but still reads only what its manifest lets it read. A
+        // readonly session keeps its runs in the app cache, outside the project.
+        for (plugin, reads) in [("test_closed", false), ("test_reader", !readonly)] {
+            let other = client.call_tool(&format!("{plugin}__read"), json!({ "file": link }))?;
+            assert_eq!(
+                other["isError"] == true,
+                !reads,
+                "{plugin} {readonly}: {other}"
+            );
+            assert!(
+                reads || error_text(&other).contains("ERR_ACCESS_DENIED"),
+                "{other}"
+            );
+        }
+
+        let count = || -> Result<usize> { Ok(fs::read_dir(&runs)?.count()) };
+        let before = count()?;
+        let escape = format!("{index}%2E%2E/{}", "x");
+        let missing = format!("{index}gone.json");
+        for bad in [&escape, &missing] {
+            let refused = client.call_tool("test_probe__read", json!({ "file": bad }))?;
+            assert_eq!(refused["isError"], true, "{refused}");
+            let said = error_text(&refused);
+            assert!(said.contains(bad.as_str()), "{said}");
+            assert!(!said.contains("ENOENT"), "the plugin saw the link: {said}");
+        }
+        assert_eq!(count()?, before, "a refused call uses up no run directory");
+        // A tool nobody has is an unknown tool, whatever its arguments hold.
+        let unknown = client.request(
+            "tools/call",
+            json!({ "name": "test_nobody__read", "arguments": { "file": missing } }),
+        )?;
+        assert!(
+            unknown["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("unknown tool")),
+            "{unknown}"
+        );
+
+        // Room for this call's own run is made by removing the oldest one: here, its input.
+        let oldest = runs.join("0000000001000-00000000");
+        fs::create_dir(&oldest)?;
+        fs::write(oldest.join("old.txt"), "old")?;
+        for n in 0..nexteda_host::runs::MAX_RUNS_KEPT_PER_PLUGIN - count()? {
+            fs::create_dir(runs.join(format!("0000000002000-{n:08x}")))?;
+        }
+        let pruned = client.call_tool(
+            "test_probe__read",
+            json!({ "file": "nexteda://run/test_probe/0000000001000-00000000/old.txt" }),
+        )?;
+        assert!(error_text(&pruned).contains("oldest run"), "{pruned}");
+
+        let audit = client.call_tool("workspace_audit_log", json!({}))?;
+        let records: Vec<(&str, &str)> = audit["structuredContent"]["entries"]
+            .as_array()
+            .context("entries")?
+            .iter()
+            .filter(|e| e["action"] == "resolve_run_link")
+            .map(|e| {
+                (
+                    e["target"].as_str().unwrap_or_default(),
+                    e["status"].as_str().unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert_eq!(records.len(), 7, "{records:?}");
+        let recorded = |link: &str, path: &str| {
+            records.contains(&(
+                format!("test_probe__read {link}").as_str(),
+                format!("resolved to {path}").as_str(),
+            ))
+        };
+        assert!(recorded(&link, &path), "{records:?}");
+        let run_dir = path.strip_suffix("/probe.json").context("run dir")?;
+        assert!(recorded(&index, run_dir), "{records:?}");
+        for plugin in ["test_closed", "test_reader"] {
+            let target = format!("{plugin}__read {link}");
+            assert!(records.iter().any(|r| r.0 == target), "{records:?}");
+        }
+        for (record, bad) in records[4..].iter().zip([&escape, &missing]) {
+            assert_eq!(record.0, "test_probe__read");
+            assert!(
+                record.1.starts_with("refused: ") && record.1.contains(bad.as_str()),
+                "{record:?}"
+            );
+        }
+        client.shutdown()?;
+    }
+    Ok(())
+}
+
 /// Wait until some run of `test.probe` holds `file`; returns that run directory.
 fn wait_for_run_file(project: &Path, file: &str) -> Result<std::path::PathBuf> {
     let runs = project.join(".nexteda/runs/test_probe");
@@ -1688,6 +1853,126 @@ fn live_eda_jlceda_probe_through_the_host_proxy() -> Result<()> {
         ["exact_match", "compatible_with_warning"].contains(&status.as_str().unwrap_or_default()),
         "{probe}"
     );
+    client.shutdown()
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// The chain an Agent runs: export from JLCEDA, then hand the links it got back to the review.
+/// `NEXTEDA_EDA_PROJECT` names a project folder (the one holding the `.eprj3`); a copy is used.
+#[test]
+#[ignore = "requires the official JLCEDA desktop CLI, a built nexteda-eda-jlceda and NEXTEDA_EDA_PROJECT"]
+fn live_an_export_feeds_the_review_through_the_host() -> Result<()> {
+    let source = std::path::PathBuf::from(
+        std::env::var_os("NEXTEDA_EDA_PROJECT").context("set NEXTEDA_EDA_PROJECT")?,
+    );
+    let (node, major) = node_with_permission().context("needs node 22.13+ on PATH")?;
+    let project = tempdir()?;
+    let board_dir = project.path().join("hardware/board");
+    copy_tree(&source, &board_dir)?;
+    let name = fs::read_dir(&board_dir)?
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .find(|n| n.ends_with(".eprj3"))
+        .context("no .eprj3 in the project folder")?;
+    let envs = node_env(&node, major);
+    let mut client =
+        McpClient::spawn_with_env(project.path(), &repo_plugins_dir(), false, None, &[], &envs)?;
+    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    for plugin in ["nexteda.eda-jlceda", "nexteda.review-schematic"] {
+        let pinned = client.call_tool("plugins_verify_tool_pins", json!({ "pluginId": plugin }))?;
+        assert_eq!(pinned["structuredContent"]["status"], "pinned", "{pinned}");
+    }
+    let copy = client.call_tool(
+        "workspace_create_workcopy",
+        json!({ "runId": "r1", "scope": "hardware/board" }),
+    )?;
+    assert_ne!(copy["isError"], true, "{copy}");
+
+    let t0 = Instant::now();
+    let export = client.call_tool(
+        "nexteda_eda_jlceda__jlceda_export_manufacturing",
+        json!({
+            "workcopyManifest": project
+                .path()
+                .join(".nexteda/workcopy/r1/hardware/board")
+                .join(&name)
+        }),
+    )?;
+    assert_ne!(export["isError"], true, "{export}");
+    eprintln!("export: {:.1} s", t0.elapsed().as_secs_f64());
+    let linked = |file: &str| -> Result<String> {
+        export["content"]
+            .as_array()
+            .context("content")?
+            .iter()
+            .filter_map(|c| c["uri"].as_str())
+            .find(|uri| uri.ends_with(file))
+            .map(str::to_owned)
+            .with_context(|| format!("no link to {file}: {export}"))
+    };
+    let (netlist, bom) = (linked("board.enet")?, linked("bom.csv")?);
+
+    let t0 = Instant::now();
+    let review = client.call_tool(
+        "nexteda_review_schematic__schreview_run",
+        json!({ "netlist": netlist, "bom": bom }),
+    )?;
+    assert_ne!(review["isError"], true, "{review}");
+    eprintln!("review: {:.1} s", t0.elapsed().as_secs_f64());
+    let summary = &review["structuredContent"];
+    eprintln!(
+        "counts {} skipped {}",
+        summary["counts"], summary["skippedRules"]
+    );
+    let report = resource_link(&review, "report.html")?.to_owned();
+
+    let missing = netlist.replace("board.enet", "other.enet");
+    let refused = client.call_tool(
+        "nexteda_review_schematic__schreview_run",
+        json!({ "netlist": missing }),
+    )?;
+    assert!(error_text(&refused).contains("does not exist"), "{refused}");
+
+    // Evidence still rests on the hash of the board file; the link is only its reference.
+    let board = format!("hardware/board/{name}");
+    let evidence = client.call_tool(
+        "workspace_record_evidence",
+        json!({
+            "subject": "schematic review", "verdict": "insufficient", "source": "tool",
+            "reference": report, "files": [board]
+        }),
+    )?;
+    let evidence = &evidence["structuredContent"];
+    let bytes = fs::read(board_dir.join(&name))?;
+    assert_eq!(
+        evidence["boundFiles"][&board],
+        json!(nexteda_plugin_sdk::hex_sha256(&bytes)),
+        "{evidence}"
+    );
+    assert_eq!(evidence["reference"], json!(report));
+
+    let audit = client.call_tool("workspace_audit_log", json!({}))?;
+    for entry in audit["structuredContent"]["entries"]
+        .as_array()
+        .context("entries")?
+        .iter()
+        .filter(|e| e["action"] == "resolve_run_link")
+    {
+        eprintln!("audit {} | {}", entry["target"], entry["status"]);
+    }
     client.shutdown()
 }
 
