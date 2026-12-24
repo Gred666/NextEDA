@@ -1490,7 +1490,7 @@ M30
 #### 做法
 
 - 传 `geometry: true`，写两个文件，回包只有路径、摘要和 `incomplete`。不传时输出和原来一样；单传 `outputDir` 会报错，不会悄悄忽略。
-  - `board-snapshot.json` 给 `mfg_cross_check` 的 `boardSnapshot`：原来的六张表（mil），加 `layerCount`、`boardOutline`、`holes`（过孔、钻孔焊盘、画出来的圆孔、槽）、`cutouts`，每个器件多 `footprint` 和 `pads`。
+  - `board-snapshot.json` 给 `mfg_cross_check` 的 `boardSnapshot`：原来的六张表（mil），加 `layerCount`、`boardOutline`、`holes`（过孔、钻孔焊盘、画出来的圆孔、槽）、`cutouts`，每个器件多 `footprint` 和 `pads`。2026-12-24（#446）再加 `layers`（工程在用的图层和颜色）和每个器件的 `box`（编辑器选中器件时的框，毫米，含丝印、不含位号文字，读不到时是 `null`），给 `mfg_draw_board` 画图用；用例 1 的 25 个器件多花约 0.4 s，四层板 295 个约 0.7 s。
   - `pcb-geometry.json` 给 `imp_check_board` 的 `pcbGeometry`：`traces`、`planes`（铺好的铜，挖空放在 `voids`）、`vias`、`pads`、`keepouts`，毫米。
 - 文件写进宿主运行目录的新文件夹；独立运行要给 `outputDir`。它不改工程，和其它写运行目录的检查工具一样标 `readOnlyHint: true`。
 - `incomplete` 列出文件里缺什么：`planeLayer`（负片层，接口不给铜）、`unpouredCopper`（铺铜没有重建过）、`boardOutline`（没有板框或不闭合）。依赖这几项的检查结论不能当证据。
