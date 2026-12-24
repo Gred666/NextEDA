@@ -2,13 +2,14 @@
 //! and 6-grade evidence provenance.
 //! No global IR and no EDA-specific domain types: EDA adapters own their own domain models.
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub mod instrument;
 pub mod tool_surface;
 pub use tool_surface::McpToolDescriptor;
 
@@ -64,6 +65,10 @@ pub struct PluginPermissions {
     pub credentials: Vec<String>,
     #[serde(default)]
     pub external_binary: Vec<String>,
+    /// Bench instruments the plugin opens: `tcp`, `hid:10c4:ea80`, `serial:COM5` …. Shown to the
+    /// person and written to the audit log; a process plugin has no sandbox that enforces it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,6 +102,10 @@ pub struct PluginManifest {
     /// A read-only tool that fingerprints circuit objects in the project files it reads (#357).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub object_fingerprints: Option<ObjectFingerprintsDecl>,
+    /// The plugin's own tools that change a circuit (an output, a relay, a reset). The host
+    /// checks them against the workbench limits and asks the person before each call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_tools: Vec<String>,
 }
 
 /// `objectFingerprints` in a plugin manifest: which tool answers, for which project files.
@@ -283,6 +292,45 @@ impl PluginManifest {
         if let Some(decl) = &self.object_fingerprints {
             decl.validate(self)?;
         }
+        self.validate_instruments()
+    }
+
+    fn validate_instruments(&self) -> Result<()> {
+        ensure!(
+            self.permissions.devices.is_empty() || self.kind == PluginKind::Process,
+            "plugin {}: only process plugins can declare devices",
+            self.id
+        );
+        for device in &self.permissions.devices {
+            instrument::check_device(device, true)
+                .with_context(|| format!("plugin {}: permissions.devices", self.id))?;
+        }
+        ensure!(
+            self.output_tools.is_empty() || !self.permissions.devices.is_empty(),
+            "plugin {}: outputTools needs permissions.devices",
+            self.id
+        );
+        let mut seen = std::collections::BTreeSet::new();
+        for tool in &self.output_tools {
+            ensure!(
+                !tool.is_empty()
+                    && tool.len() <= 64
+                    && tool
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                    && seen.insert(tool),
+                "plugin {}: outputTools entry {tool:?} must be a tool name, listed once",
+                self.id
+            );
+            // The host calls that tool by itself, with no card.
+            ensure!(
+                self.object_fingerprints
+                    .as_ref()
+                    .is_none_or(|d| d.tool != *tool),
+                "plugin {}: {tool:?} cannot be both an output tool and objectFingerprints.tool",
+                self.id
+            );
+        }
         Ok(())
     }
 }
@@ -358,12 +406,14 @@ mod tests {
                 network: "none".into(),
                 credentials: vec![],
                 external_binary: vec![],
+                devices: Vec::new(),
             },
             signature: PluginSignature {
                 publisher: "official".into(),
                 status: "unsigned-local".into(),
             },
             object_fingerprints: None,
+            output_tools: Vec::new(),
             description: None,
         };
         assert!(manifest.validate().is_ok());
@@ -397,6 +447,33 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn output_tools_need_a_process_plugin_that_declares_devices() {
+        let mut good = process_manifest();
+        good.permissions.devices = vec!["tcp".into()];
+        good.output_tools = vec!["set_output".into()];
+        good.validate().unwrap();
+        let why = |change: &dyn Fn(&mut PluginManifest)| {
+            let mut m = good.clone();
+            change(&mut m);
+            format!("{:#}", m.validate().unwrap_err())
+        };
+        assert!(why(&|m| m.permissions.devices.clear()).contains("needs permissions.devices"));
+        assert!(why(&|m| m.permissions.devices = vec!["usb".into()]).contains("is not tcp:"));
+        assert!(why(&|m| m.output_tools.push("set_output".into())).contains("listed once"));
+        assert!(why(&|m| m.output_tools = vec!["Set Output".into()]).contains("tool name"));
+        assert!(
+            why(&|m| {
+                m.object_fingerprints = Some(ObjectFingerprintsDecl {
+                    tool: "set_output".into(),
+                    files: vec!["*.sch".into()],
+                })
+            })
+            .contains("set_output")
+        );
+        assert!(why(&|m| m.kind = PluginKind::Pack).contains("plugin"));
     }
 
     fn process_manifest() -> PluginManifest {

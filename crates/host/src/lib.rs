@@ -19,6 +19,7 @@ pub mod evidence_run;
 pub mod experience;
 pub mod experience_tools;
 pub mod fingerprint_cache;
+pub mod instrument;
 pub mod mcp;
 pub(crate) mod object_fingerprints;
 pub mod plugin_install;
@@ -608,12 +609,14 @@ mod tests {
                 network: "none".into(),
                 credentials: vec![],
                 external_binary: vec![],
+                devices: Vec::new(),
             },
             signature: PluginSignature {
                 publisher: "official".into(),
                 status: "unsigned-local".into(),
             },
             object_fingerprints: None,
+            output_tools: Vec::new(),
             description: None,
         };
         fs::write(
@@ -788,12 +791,14 @@ mod tests {
                     network: "none".into(),
                     credentials: vec![],
                     external_binary: vec![],
+                    devices: Vec::new(),
                 },
                 signature: PluginSignature {
                     publisher: "official".into(),
                     status: "unsigned-local".into(),
                 },
                 object_fingerprints: None,
+                output_tools: Vec::new(),
                 description: None,
             };
             fs::write(
@@ -944,12 +949,14 @@ mod tests {
                 network: "none".into(),
                 credentials: vec![],
                 external_binary: vec![],
+                devices: Vec::new(),
             },
             signature: PluginSignature {
                 publisher: "official".into(),
                 status: "unsigned-local".into(),
             },
             object_fingerprints: None,
+            output_tools: Vec::new(),
             description: None,
         };
         fs::write(
@@ -1344,12 +1351,14 @@ mod tests {
                     network: "none".into(),
                     credentials: vec![],
                     external_binary: vec![],
+                    devices: Vec::new(),
                 },
                 signature: PluginSignature {
                     publisher: "official".into(),
                     status: "unsigned-local".into(),
                 },
                 object_fingerprints: None,
+                output_tools: Vec::new(),
                 description: None,
             };
             fs::write(

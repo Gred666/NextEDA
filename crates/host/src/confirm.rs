@@ -17,6 +17,7 @@
 use crate::plugins::{McpToolDescriptor, ToolPinPlan};
 use crate::workspace::{ChangeKind, PlannedChange, short_digest};
 use anyhow::{Context, Result};
+use nexteda_plugin_sdk::PluginManifest;
 use rmcp::model::RequestStateCodec;
 use rmcp::model::{
     ClientResult, ElicitRequest, ElicitRequestParams, ElicitResult, ElicitationAction,
@@ -51,6 +52,28 @@ pub struct ConfirmationPrompt {
     pub message: String,
     /// The same content as fields, for a client that lays the card out (`CARD_META_KEY`).
     pub card: Option<Value>,
+}
+
+/// The part of the pin card about hardware: what the manifest declares, and that declaring is all
+/// it is.
+pub fn hardware_note(manifest: &PluginManifest) -> Option<String> {
+    let devices = &manifest.permissions.devices;
+    if devices.is_empty() {
+        return None;
+    }
+    let shown = |all: &[String]| {
+        let all: Vec<String> = all.iter().map(|d| escape_for_prompt(d)).collect();
+        if all.is_empty() {
+            "无".to_owned()
+        } else {
+            all.join("、")
+        }
+    };
+    Some(format!(
+        "这个插件声明会访问仪器：{}。这只是声明和审计，不是强制隔离，插件进程能打开什么宿主拦不住。\n它的输出类工具（每次调用宿主核对上限并问你）：{}。",
+        shown(devices),
+        shown(&manifest.output_tools)
+    ))
 }
 
 /// Why a trust operation did not proceed. `audit_status` goes into `audit.jsonl`.
