@@ -617,14 +617,19 @@ impl HostMcpServer {
         }
         let this = self.clone();
         let (conclusions, sheets, cached) = blocking(move || {
-            let cache = this.datasheet_cache()?;
-            let sheets = evidence_quote::sheets_to_read(&conclusions, cache)?;
-            let mut cached = BTreeSet::new();
-            for sha256 in named {
-                if cache.get(&sha256)?.is_some() {
-                    cached.insert(sha256);
+            let cache = match this.datasheet_cache() {
+                Ok(cache) => cache,
+                // Nothing to look up: a datasheet in the project can still be named.
+                Err(_) if conclusions.iter().all(|c| c.quotes.is_empty()) => {
+                    return Ok((conclusions, Vec::new(), BTreeSet::new()));
                 }
-            }
+                Err(err) => return Err(err),
+            };
+            let sheets = evidence_quote::sheets_to_read(&conclusions, cache)?;
+            let cached = named
+                .into_iter()
+                .filter(|sha256| matches!(cache.get(sha256), Ok(Some(_))))
+                .collect();
             Ok((conclusions, sheets, cached))
         })
         .await?;

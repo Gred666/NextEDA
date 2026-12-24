@@ -3705,7 +3705,7 @@ mod tests {
             (&["colour:red"][..], "unknown kind"),
             (
                 &[&*format!("datasheet:{}", "0".repeat(64))][..],
-                "no project file has this SHA-256",
+                "neither in the project nor in the datasheet cache",
             ),
         ] {
             let err = ws.record_evidence(depends("x", &[], keys)).unwrap_err();
