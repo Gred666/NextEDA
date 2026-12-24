@@ -193,6 +193,7 @@ export {
   type OpenImageResult,
   openImage,
 } from "./run-images.js";
+export { READ_RUN_FILE_SPEC, READ_RUN_FILE_TOOL_NAME, readRunFile } from "./run-text.js";
 export {
   addTokenUsage,
   JsonlSessionStore,
