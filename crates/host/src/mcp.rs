@@ -8,6 +8,7 @@ mod instrument_call;
 use crate::bundle::{BundleExportOptions, export_bundle};
 use crate::confirm::{self, HumanConfirmer, Refusal};
 use crate::datasheets::{self, DatasheetCache};
+use crate::evidence_quote::{self, Found};
 use crate::experience_tools::{self, QUERY_TOOL, WRITE_TOOL};
 use crate::object_fingerprints::PluginFingerprinter;
 
@@ -15,7 +16,7 @@ use crate::object_fingerprints::PluginFingerprinter;
 /// before judging the rest by whole files (marked `objectsPending`).
 const OBJECT_READ_WAIT: Duration = Duration::from_secs(90);
 use crate::plugin_launch::LaunchContext;
-use crate::plugin_proxy::{CallArguments, ProcessPlugins};
+use crate::plugin_proxy::{CallArguments, ProcessPlugins, blocking};
 use crate::plugins::{LoadedPlugin, commit_tool_pin, load_plugins, plan_tool_pin};
 use crate::receipts::read_run;
 use crate::runs::{MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RUN_URI_TEMPLATE, resolve_run_links};
@@ -42,7 +43,7 @@ use rmcp::model::{
 use rmcp::service::{RequestContext, RoleServer, ServiceExt};
 use rmcp::{ErrorData as McpError, object};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -316,7 +317,8 @@ impl HostMcpServer {
                                     "verdict": { "type": "string", "enum": ["pass", "fail", "insufficient", "unverified"] },
                                     "reference": { "type": "string" },
                                     "reading": { "type": "string" },
-                                    "dependsOn": { "type": "array", "items": { "type": "string" } }
+                                    "dependsOn": { "type": "array", "items": { "type": "string" } },
+                                    "quotes": quotes_schema("As above, for this conclusion.")
                                 },
                                 "additionalProperties": false
                             }
@@ -335,7 +337,8 @@ impl HostMcpServer {
                         "run": {
                             "type": "string",
                             "description": "The nexteda://run/<plugin>/<run id>/ link from the result of the plugin call this conclusion came from. Required for verdict pass with source tool: the host checks that the call succeeded, reported nothing against the conclusion and read the files as they are now. A script or command you ran yourself is source inference, not tool."
-                        }
+                        },
+                        "quotes": quotes_schema("The words of the datasheet this rests on (source datasheet only), for every datasheet it rests on. Required for verdict pass: the host reads that page of the PDF itself and refuses words that are not on it. Copy a whole table row or sentence from datasheet_read_text. The PDF must be in the datasheet cache (datasheet_fetch, datasheet_import).")
                     },
                     "additionalProperties": false
                 }),
@@ -538,18 +541,9 @@ impl HostMcpServer {
         // needs under the lock, wait for the plugin without it, then answer from the cache.
         if matches!(
             name,
-            "workspace_list_evidence"
-                | "workspace_recheck_plan"
-                | "workspace_record_evidence"
-                | "workspace_export_bundle"
+            "workspace_list_evidence" | "workspace_recheck_plan" | "workspace_export_bundle"
         ) {
-            // Errors in the input are the record's to report; this only queues.
-            let records = (name == "workspace_record_evidence")
-                .then(|| serde_json::from_value::<EvidenceInput>(args.clone()).ok())
-                .flatten()
-                .and_then(|input| attest::split(input).ok())
-                .unwrap_or_default();
-            self.wait_for_objects(&records)?;
+            self.wait_for_objects(&[])?;
         }
 
         // Workspace-stateful operations acquire the mutex inside `spawn_blocking`.
@@ -596,16 +590,67 @@ impl HostMcpServer {
                 // An in-project bundle changes the visible file set.
                 Ok((serde_json::to_value(report)?, true))
             }
-            "workspace_record_evidence" => {
-                let input: EvidenceInput = serde_json::from_value(args)
-                    .context("invalid workspace_record_evidence args")?;
-                Ok((recorded(ws.record_batch(input)?)?, true))
-            }
             "workspace_list_evidence" => Ok((json!({ "evidence": ws.list_evidence()? }), false)),
             "workspace_recheck_plan" => Ok((serde_json::to_value(ws.recheck_plan()?)?, false)),
             "workspace_audit_log" => Ok((json!({ "entries": ws.audit_log()? }), false)),
             other => anyhow::bail!("unknown tool {other:?}"),
         }
+    }
+
+    /// Record conclusions nobody has to confirm.
+    fn record_blocking(&self, input: EvidenceInput) -> Result<(Value, bool)> {
+        self.wait_for_objects(&attest::split(input.clone())?)?;
+        let mut ws = self
+            .workspace
+            .lock()
+            .map_err(|_| anyhow!("host state lock poisoned"))?;
+        Ok((recorded(ws.record_batch(input)?)?, true))
+    }
+
+    /// What the host itself finds of the datasheets `input` names, without holding the workspace:
+    /// which are in the cache, and for `datasheet` the words it quotes (see `evidence_quote`).
+    async fn look_up_datasheets(
+        &self,
+        input: &EvidenceInput,
+        ctx: &RequestContext<RoleServer>,
+    ) -> Result<Found> {
+        let conclusions = attest::split(input.clone())?;
+        let named = evidence_quote::sheets_named(&conclusions);
+        if named.is_empty() && conclusions.iter().all(|c| c.quotes.is_empty()) {
+            return Ok(Found::default());
+        }
+        let this = self.clone();
+        let (conclusions, sheets, cached) = blocking(move || {
+            let cache = match this.datasheet_cache() {
+                Ok(cache) => cache,
+                // Nothing to look up: a datasheet in the project can still be named.
+                Err(_) if conclusions.iter().all(|c| c.quotes.is_empty()) => {
+                    return Ok((conclusions, Vec::new(), BTreeSet::new()));
+                }
+                Err(err) => return Err(err),
+            };
+            let sheets = evidence_quote::sheets_to_read(&conclusions, cache)?;
+            let cached = named
+                .into_iter()
+                .filter(|sha256| matches!(cache.get(sha256), Ok(Some(_))))
+                .collect();
+            Ok((conclusions, sheets, cached))
+        })
+        .await?;
+        let mut read = BTreeMap::new();
+        for sheet in sheets {
+            let sha256 = sheet.sha256.clone();
+            let pages = evidence_quote::read(
+                &self.processes,
+                sheet,
+                &self.pin_path,
+                &self.runs_root,
+                ctx.ct.cancelled(),
+            );
+            read.insert(sha256, pages.await?);
+        }
+        let quotes = blocking(move || evidence_quote::check(&conclusions, &read)).await?;
+        Ok(Found { quotes, cached })
     }
 
     /// Queue the board reads these records and the existing evidence need, and wait for them
@@ -1258,25 +1303,31 @@ impl ServerHandler for HostMcpServer {
                 PINS_TOOL => return this.call_verify_pins(request, context).await,
                 FETCH_TOOL => return this.call_fetch(request, context).await,
                 WRITE_TOOL => return this.call_experience_write(request, context).await,
-                RECORD_TOOL => {
-                    // Anything that does not parse is refused by the ordinary path below.
-                    let args = Value::Object(request.arguments.clone().unwrap_or_default());
-                    if let Ok(input) = serde_json::from_value::<EvidenceInput>(args)
-                        && attest::needs_person(input.source)
-                    {
-                        return this.call_attest(input, request, context).await;
-                    }
-                }
                 _ => {}
             }
-            let args = Value::Object(request.arguments.unwrap_or_default());
+            let args = Value::Object(request.arguments.clone().unwrap_or_default());
             let worker = this.clone();
-            let outcome =
-                tokio::task::spawn_blocking(move || worker.dispatch_tool_blocking(&name, args))
-                    .await
-                    .map_err(|e| {
-                        McpError::internal_error(format!("host worker panicked: {e}"), None)
-                    })?;
+            let work: Box<dyn FnOnce() -> Result<(Value, bool)> + Send> = if name == RECORD_TOOL {
+                let mut input: EvidenceInput = match serde_json::from_value(args) {
+                    Ok(input) => input,
+                    Err(err) => {
+                        return Ok(tool_error(format!("invalid {RECORD_TOOL} args: {err}")));
+                    }
+                };
+                match this.look_up_datasheets(&input, &context).await {
+                    Ok(found) => input.found = found,
+                    Err(err) => return Ok(tool_error(format!("{err:#}"))),
+                }
+                if attest::needs_person(input.source) {
+                    return this.call_attest(input, request, context).await;
+                }
+                Box::new(move || worker.record_blocking(input))
+            } else {
+                Box::new(move || worker.dispatch_tool_blocking(&name, args))
+            };
+            let outcome = tokio::task::spawn_blocking(work).await.map_err(|e| {
+                McpError::internal_error(format!("host worker panicked: {e}"), None)
+            })?;
 
             match outcome {
                 Ok((val, mutated)) => {
@@ -1579,6 +1630,24 @@ fn not_downloaded(refusal: Refusal) -> Refusal {
 }
 
 /// One record stays the answer of a single call; a batch comes back as a list.
+fn quotes_schema(description: &str) -> Value {
+    json!({
+        "type": "array",
+        "maxItems": evidence_quote::MAX_QUOTES,
+        "description": description,
+        "items": {
+            "type": "object",
+            "required": ["page", "text"],
+            "properties": {
+                "page": { "type": "integer", "minimum": 1, "description": "Page of the PDF, counted from 1; often not the number printed on it." },
+                "text": { "type": "string" },
+                "datasheet": { "type": "string", "description": "SHA-256 of the PDF. Leave out when dependsOn names exactly one datasheet." }
+            },
+            "additionalProperties": false
+        }
+    })
+}
+
 fn recorded(mut records: Vec<EvidenceRecord>) -> Result<Value> {
     Ok(if records.len() == 1 {
         serde_json::to_value(records.pop())?

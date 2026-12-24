@@ -100,3 +100,11 @@ TS SDK v1 请求默认 60 s 超时，超时后客户端发 `notifications/cancel
 - libgit2 的 WinHTTP 传输没有凭据回调时，会对内网和受信任站点自动用 Windows 登录身份。取用户给的地址必须装一个总是拒绝的回调。
 - libgit2 默认永远等；要设 `set_server_connect_timeout_in_milliseconds` 和 `set_server_timeout_in_milliseconds`。
 - libgit2 的本地传输不支持浅抓取（`depth`）；抓不存在的提交号或分支时可能不报错，只是没有 `FETCH_HEAD`。
+
+## 拿原文去 PDF 里找，按子串比会放过错的数（2026-12-25）
+
+#452 核手册原文时测到的：
+
+- 页上写 `VDD 1.08 3.3 3.6`，引 `VDD 1.08 3.3 3.` 或 `3`，子串都找得到。两头卡在词或数字中间（小数点也算在数字里）的不能算。
+- Unicode 的 NFKC 会把 `10²` 变成 `102`。只折叠列出来的几种等价写法，不做整套归一化。
+- `datasheet_read_text` 的 `textLayer: "garbled"` 是整页的标记，一个字符读不出来就标。SHT4x 手册 16 页里有 5 页这样，正文都读得出来。所以这种页照样找，引文里有读不出的字符才拒。

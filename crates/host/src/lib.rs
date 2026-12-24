@@ -15,6 +15,7 @@ pub mod credentials;
 pub mod data_dir;
 pub mod datasheets;
 pub mod evidence_deps;
+pub mod evidence_quote;
 pub mod evidence_run;
 pub mod experience;
 pub mod experience_tools;
@@ -121,6 +122,8 @@ mod tests {
             instrument: None,
             reading: None,
             also: Vec::new(),
+            quotes: Vec::new(),
+            found: Default::default(),
             run: None,
         })?;
         assert_eq!(rec.id, 1);
@@ -481,6 +484,8 @@ mod tests {
             instrument: None,
             reading: None,
             also: Vec::new(),
+            quotes: Vec::new(),
+            found: Default::default(),
             run: None,
         })?;
 
@@ -650,6 +655,8 @@ mod tests {
             instrument: None,
             reading: None,
             also: Vec::new(),
+            quotes: Vec::new(),
+            found: Default::default(),
             run: None,
         });
         assert!(bad.is_err());
@@ -666,6 +673,8 @@ mod tests {
             instrument: None,
             reading: None,
             also: Vec::new(),
+            quotes: Vec::new(),
+            found: Default::default(),
             run: None,
         })?;
         assert_eq!(rec.id, 1);
@@ -727,6 +736,8 @@ mod tests {
             instrument: None,
             reading: None,
             also: Vec::new(),
+            quotes: Vec::new(),
+            found: Default::default(),
             run: None,
         })?;
         assert!(rec.bound_files.contains_key("project.md"));
@@ -741,6 +752,8 @@ mod tests {
             instrument: None,
             reading: None,
             also: Vec::new(),
+            quotes: Vec::new(),
+            found: Default::default(),
             run: None,
         });
         assert!(traversal.is_err());
@@ -1490,6 +1503,8 @@ mod tests {
                             instrument: None,
                             reading: None,
                             also: Vec::new(),
+                            quotes: Vec::new(),
+                            found: Default::default(),
                             run: None,
                         })?;
                     }

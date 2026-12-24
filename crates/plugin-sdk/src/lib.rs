@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 pub mod instrument;
+pub mod quote;
 pub mod tool_surface;
 pub use tool_surface::McpToolDescriptor;
 

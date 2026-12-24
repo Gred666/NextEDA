@@ -23,6 +23,8 @@ const REQUIREMENT: &str = "req";
 const DECISION: &str = "decision";
 const DATASHEET: &str = "datasheet";
 const UNIT: &str = "unit";
+/// Stands in a record for a datasheet that was in the cache, not in the project.
+const CACHED: &str = "cache";
 
 /// Circuit-object kinds. Only an EDA adapter can fingerprint them; until one does, evidence naming
 /// them is judged by whole files.
@@ -511,13 +513,14 @@ fn is_hex_sha256(s: &str) -> bool {
 }
 
 /// What the evidence's host-resolved objects look like now: key → fingerprint. Circuit objects are
-/// left out (the caller falls back for them). Fails when an object the caller named cannot be
+/// left out (the caller falls back for them). `cached` are the datasheets in the cache. Fails when an object the caller named cannot be
 /// found, so a typo is caught at record time instead of being silently judged by whole files.
 pub(crate) fn bind_objects<'r>(
     root_of: &RootOf<'_, 'r>,
     depends_on: &[String],
     current_fp: &BTreeMap<String, String>,
     bound_files: &BTreeMap<String, String>,
+    cached: &BTreeSet<String>,
     oracle: Option<&dyn ObjectFingerprinter>,
 ) -> Result<BTreeMap<String, String>> {
     let mut bound = BTreeMap::new();
@@ -570,11 +573,13 @@ pub(crate) fn bind_objects<'r>(
             }
             bound.insert(roster_key(doc), roster(paragraphs));
         } else if kind == DATASHEET {
+            let in_project = current_fp.values().any(|fp| fp == name);
             ensure!(
-                current_fp.values().any(|fp| fp == name),
-                "dependsOn {key}: no project file has this SHA-256"
+                in_project || cached.contains(name),
+                "dependsOn {key}: this datasheet is neither in the project nor in the datasheet cache; bring it in with datasheet_import or datasheet_fetch"
             );
-            bound.insert(key.clone(), name.to_owned());
+            let place = if in_project { name } else { CACHED };
+            bound.insert(key.clone(), place.to_owned());
         } else if kind == UNIT {
             bound.insert(key.clone(), String::new());
         }
@@ -683,7 +688,10 @@ pub fn check_objects(
                 }
             }
         } else if kind == DATASHEET {
-            if !current_fp.values().any(|fp| fp == name) {
+            // One that was only ever in the cache cannot have been replaced in the project.
+            if bound.get(key).is_none_or(|b| b != CACHED)
+                && !current_fp.values().any(|fp| fp == name)
+            {
                 check.stale_reasons.push(format!(
                     "datasheet {} is no longer in the project",
                     &name[..12]

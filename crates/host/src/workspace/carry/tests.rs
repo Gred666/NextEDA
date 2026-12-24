@@ -107,6 +107,8 @@ fn check(subject: &str, run_id: Option<&str>, files: &[&str], keys: &[&str]) -> 
         instrument: None,
         reading: None,
         also: Vec::new(),
+        quotes: Vec::new(),
+        found: Default::default(),
         run: None,
     }
 }
