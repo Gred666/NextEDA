@@ -17,8 +17,9 @@ export const CONFIRMATION_CARD_META_KEY = "io.nexteda/card";
 /** The single boolean field of the host's confirmation form. */
 const APPROVE_FIELD = "approve";
 /**
- * Request timeout for host-confirmed tool calls. The host waits up to 10 minutes for the person;
- * the SDK default of 60 s would cancel the call while the decision card is still open.
+ * Request timeout for host tool calls. The host bounds them itself: it waits up to 10 minutes for the
+ * person on a confirmed call, and up to 10 minutes for a plugin's answer. The SDK default of 60 s cut
+ * both short (a cold JLCEDA read takes longer than that).
  */
 export const HOST_CONFIRMATION_TIMEOUT_MS = 15 * 60 * 1000;
 
@@ -58,7 +59,7 @@ export interface StdioMcpClientOptions {
 
 export interface HostCallOptions {
   signal?: AbortSignal;
-  /** Request timeout in ms; default is the SDK's 60 s (15 min for host-confirmed tools). */
+  /** Request timeout in ms; default 15 min, above what the host itself allows. */
   timeoutMs?: number;
 }
 
@@ -259,11 +260,7 @@ export class StdioMcpClient implements HostMcpGateway {
   ): Promise<HostToolResult> {
     const result = await this.client.callTool({ name, arguments: args }, undefined, {
       signal: options.signal,
-      ...(options.timeoutMs !== undefined
-        ? { timeout: options.timeoutMs }
-        : this.hostConfirmsCall(name)
-          ? { timeout: this.confirmationTimeoutMs }
-          : {}),
+      timeout: options.timeoutMs ?? this.confirmationTimeoutMs,
     });
     const content = Array.isArray(result.content) ? result.content : [];
     const text = content
