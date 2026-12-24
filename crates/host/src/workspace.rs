@@ -15,6 +15,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod carry;
+
 pub const PROJECT_DOCS: [&str; 3] = ["project.md", "decisions.md", "verification.md"];
 const ALLOWED_VERDICTS: [&str; 4] = ["pass", "fail", "insufficient", "unverified"];
 const HASH_BUF_BYTES: usize = 64 * 1024;
@@ -162,6 +164,9 @@ struct WorkcopyMeta {
     workcopy_digest: String,
     #[serde(default)]
     promote_unknown_outcome: bool,
+    /// Evidence ids from here on were recorded while this copy existed.
+    #[serde(default)]
+    first_evidence_id: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +189,9 @@ pub struct PromoteReport {
     pub scope: Option<String>,
     pub approval_epoch: u64,
     pub applied: FingerprintDiff,
+    /// The files were written, but the audit entries about evidence recorded on the copy failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_audit_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -246,6 +254,9 @@ pub struct EvidenceInput {
     /// Objects the conclusion rests on (`req:R-3`, `part:R5`, …); see `evidence_deps`.
     #[serde(default)]
     pub depends_on: Vec<String>,
+    /// The work copy the check ran on; `files` then name the copy's content.
+    #[serde(default)]
+    pub run_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,6 +276,9 @@ pub struct EvidenceRecord {
     /// What the host-resolved objects looked like when recorded.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bound_objects: BTreeMap<String, String>,
+    /// The work copy this was checked on; the hashes are of its content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workcopy: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -446,6 +460,10 @@ impl ReadonlyWorkspace {
 
     pub fn record_evidence(&mut self, input: EvidenceInput) -> Result<EvidenceRecord> {
         validate_evidence_input(&input)?;
+        ensure!(
+            input.run_id.is_none(),
+            "a read-only session has no work copies; record without runId"
+        );
         self.ensure_cache_dir()?;
         let current_fp = self.fingerprints()?;
         let bound_files = bind_evidence_files(input.files, &current_fp)?;
@@ -456,7 +474,7 @@ impl ReadonlyWorkspace {
             ObjectReads::Wait,
             |oracle| {
                 evidence_deps::bind_objects(
-                    &self.root,
+                    &|_| self.root.as_path(),
                     &depends_on,
                     &current_fp,
                     &bound_files,
@@ -492,6 +510,7 @@ impl ReadonlyWorkspace {
             approval_epoch: 0,
             depends_on,
             bound_objects,
+            workcopy: None,
         };
         let mut evidence_file = OpenOptions::new()
             .create(true)
@@ -1013,6 +1032,7 @@ impl ManagedWorkspace {
                 base_fingerprints: source_fp,
                 workcopy_digest: digest.clone(),
                 promote_unknown_outcome: false,
+                first_evidence_id: self.next_evidence_id,
             };
             write_json_atomic(&meta_path, &meta)?;
             Ok(WorkcopyInfo {
@@ -1291,12 +1311,18 @@ impl ManagedWorkspace {
             "done",
             EvidenceSource::Tool,
         )?;
+        // The files are written: a failure here is reported, not turned into a failed promote.
+        let evidence_audit_error = self
+            .audit_carried_evidence(run_id, meta.first_evidence_id)
+            .err()
+            .map(|err| format!("{err:#}"));
 
         Ok(PromoteReport {
             run_id: run_id.to_owned(),
             scope: meta.scope,
             approval_epoch: self.state.approval_epoch,
             applied,
+            evidence_audit_error,
         })
     }
 
@@ -1338,24 +1364,26 @@ impl ManagedWorkspace {
         self.ensure_host_controlled()?;
         validate_evidence_input(&input)?;
 
-        let current_fp = self.fingerprints()?;
-        let bound_files = bind_evidence_files(input.files, &current_fp)?;
+        let live = self.fingerprints()?;
+        let tree = self.checked_tree(input.run_id.as_deref(), live)?;
+        let current_fp = &tree.fp;
+        let bound_files = bind_evidence_files(input.files, current_fp)?;
         let depends_on = evidence_deps::normalize_depends_on(&input.depends_on)?;
         let bound_objects = with_object_oracle(
             &self.fingerprinter,
-            &current_fp,
+            current_fp,
             ObjectReads::Wait,
             |oracle| {
                 evidence_deps::bind_objects(
-                    &self.root,
+                    &|file| tree.root_of(file),
                     &depends_on,
-                    &current_fp,
+                    current_fp,
                     &bound_files,
                     oracle,
                 )
             },
         )?;
-        let project_digest = canonical_sha256(&current_fp)?;
+        let project_digest = canonical_sha256(current_fp)?;
         let record = EvidenceRecord {
             id: self.next_evidence_id,
             subject: input.subject,
@@ -1367,14 +1395,19 @@ impl ManagedWorkspace {
             approval_epoch: self.state.approval_epoch,
             depends_on,
             bound_objects,
+            workcopy: input.run_id,
         };
         append_jsonl(&mut self.evidence_log, &record)?;
         self.next_evidence_id += 1;
+        let status = match &record.workcopy {
+            Some(run_id) => format!("{} (on work copy {run_id})", record.verdict),
+            None => record.verdict.clone(),
+        };
         self.append_audit(
             "host",
             "record_evidence",
             &record.subject,
-            &record.verdict,
+            &status,
             record.source,
         )?;
         Ok(record)
@@ -1663,15 +1696,10 @@ impl WorkspaceSession {
         &mut self,
         record: Option<&EvidenceInput>,
     ) -> Result<Option<std::sync::Arc<crate::fingerprint_cache::FingerprintCache>>> {
-        let (slot, root, reads) = match self {
-            Self::Readonly(ws) => (
-                ws.fingerprinter.clone(),
-                ws.root.clone(),
-                ObjectReads::NoWait,
-            ),
+        let (slot, reads) = match self {
+            Self::Readonly(ws) => (ws.fingerprinter.clone(), ObjectReads::NoWait),
             Self::Managed(ws) => (
                 ws.fingerprinter.clone(),
-                ws.root.clone(),
                 ws.object_reads(ObjectReads::NoWait),
             ),
         };
@@ -1683,14 +1711,27 @@ impl WorkspaceSession {
         }
         let fp = self.fingerprints_only()?;
         self.list_evidence_with_fingerprints_reads(&fp, reads)?;
+        // Errors are the record's to report; this only queues.
         if let Some(input) = record
             && let Ok(depends_on) = evidence_deps::normalize_depends_on(&input.depends_on)
-            && let Ok(bound_files) = bind_evidence_files(input.files.clone(), &fp)
         {
-            // Errors are the record's to report; this only queues.
-            let _ = with_object_oracle(&slot, &fp, reads, |oracle| {
-                evidence_deps::bind_objects(&root, &depends_on, &fp, &bound_files, oracle)
-            });
+            let tree = match self {
+                Self::Managed(ws) => ws.checked_tree(input.run_id.as_deref(), fp),
+                Self::Readonly(ws) => Ok(carry::CheckedTree::project(ws.root.clone(), fp)),
+            };
+            if let Ok(tree) = tree
+                && let Ok(bound_files) = bind_evidence_files(input.files.clone(), &tree.fp)
+            {
+                let _ = with_object_oracle(&slot, &tree.fp, reads, |oracle| {
+                    evidence_deps::bind_objects(
+                        &|file| tree.root_of(file),
+                        &depends_on,
+                        &tree.fp,
+                        &bound_files,
+                        oracle,
+                    )
+                });
+            }
         }
         Ok(Some(cache))
     }
@@ -2426,6 +2467,10 @@ fn validate_evidence_input(input: &EvidenceInput) -> Result<()> {
         "verdict must be one of: {}",
         ALLOWED_VERDICTS.join(", ")
     );
+    ensure!(
+        input.run_id.is_none() || input.source != EvidenceSource::Measurement,
+        "a measurement is of a prototype, not of a work copy; record it without runId"
+    );
     if matches!(
         input.source,
         EvidenceSource::Inference | EvidenceSource::Unverified
@@ -2446,6 +2491,10 @@ fn bind_evidence_files(
     let mut bound_files = BTreeMap::new();
     for file in files {
         let norm = normalize_rel_path(&file)?;
+        ensure!(
+            !is_reserved_top_level(&norm),
+            "bound file {norm} is in a reserved directory; for a work copy, give project-relative paths and pass runId"
+        );
         let hash = current_fp
             .get(&norm)
             .with_context(|| format!("bound project file not found: {norm}"))?;
@@ -2590,6 +2639,14 @@ fn evaluate_evidence_staleness(
                 check.names_unit && view.record.project_digest != current_digest;
         }
         view.stale = !view.stale_reasons.is_empty();
+        if view.stale
+            && let Some(run_id) = &view.record.workcopy
+        {
+            view.stale_reasons.insert(
+                0,
+                format!("checked on work copy {run_id}; the project does not hold that content"),
+            );
+        }
         views.push(view);
     }
     Ok(views)
@@ -3012,6 +3069,7 @@ mod tests {
             reference: format!("ref-{n}"),
             files: vec!["project.md".into()],
             depends_on: Vec::new(),
+            run_id: None,
         }
     }
 
@@ -3258,6 +3316,7 @@ mod tests {
             reference: format!("check {subject}"),
             files: files.iter().map(|f| (*f).to_owned()).collect(),
             depends_on: keys.iter().map(|k| (*k).to_owned()).collect(),
+            run_id: None,
         }
     }
 
