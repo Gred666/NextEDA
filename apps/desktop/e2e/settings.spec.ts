@@ -212,9 +212,10 @@ test("小窗里换模型和强度马上生效：助手不重启、对话不丢�
   const env = { ANTHROPIC_API_KEY: KEY, NEXTEDA_BASE_URL: gateway.url };
   const { app, page } = await launch(env);
   await expect(status(page)).toHaveText("助手就绪");
-  const before = await workerPid(app);
+  // 第一句话建了新项目，助手进程换过一次：进程号从这之后记
   await send(page, "第一句");
   await expect(pane(page).getByRole("log")).toContainText("收到：第一句");
+  const before = await workerPid(app);
   expect(gateway.requests.at(-1)?.body.model).toBe("claude-sonnet-5-6");
 
   await modelButton(page).click();

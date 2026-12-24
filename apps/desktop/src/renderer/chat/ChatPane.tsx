@@ -18,6 +18,7 @@ import type { useAgentChat } from "./useAgentChat";
 
 export function ChatPane({
   chat,
+  send,
   keyMissing,
   controls,
   onOpenSettings,
@@ -26,8 +27,12 @@ export function ChatPane({
   solo,
   home,
   draft,
+  busy,
+  tools,
 }: {
   chat: ReturnType<typeof useAgentChat>;
+  /** 返回 false：话还没交出去（要先建项目），留在框里 */
+  send: (text: string) => boolean;
   /** 主程用的那家模型还没有密钥：助手起来了但回答不了 */
   keyMissing: boolean;
   /** 发送按钮左边的上下文圆环和模型按钮 */
@@ -41,10 +46,14 @@ export function ChatPane({
   solo: boolean;
   /** 首页（还没聊过、也没有图）：问题和例子；`below` 是输入框下面的内容。不是首页时是 null */
   home: { prompt: Prompt; below: ReactNode } | null;
-  /** 别处要放进输入框的一句话（图上空页的动作）；每次新对象放一次 */
-  draft?: { text: string } | null;
+  /** 别处要放进输入框的一句话（图上空页的动作）；每次新对象放一次。`replace` 盖掉原有的字 */
+  draft?: { text: string; replace?: boolean } | null;
+  /** 话还没交出去（正在建项目）：写在输入框上面，这时不能再发 */
+  busy?: string | null;
+  /** 首页输入框左下角的动作 */
+  tools?: ReactNode;
 }) {
-  const { state, send, cancel, restart, decide } = chat;
+  const { state, cancel, restart, decide } = chat;
   const thread = useRef<HTMLDivElement>(null);
   const dock = useRef<HTMLDivElement>(null);
   const answered = useRef(Number.NEGATIVE_INFINITY);
@@ -104,14 +113,22 @@ export function ChatPane({
             </div>
           )}
           {guide}
+          {busy && (
+            <p className={styles.line} role="status">
+              <Signal />
+              {busy}
+            </p>
+          )}
           <Composer
             state={state}
             onSend={send}
             onCancel={cancel}
             example={home?.prompt.example}
             draft={draft}
+            held={Boolean(busy)}
           >
             <span className={styles.meta}>
+              {tools}
               <WorkerStatus state={state} keyMissing={keyMissing} />
             </span>
             {controls}
@@ -341,14 +358,17 @@ function Composer({
   onCancel,
   example,
   draft,
+  held,
   children,
 }: {
   state: ChatState;
-  onSend: (text: string) => void;
+  /** 返回 false：还没交出去，字留在框里 */
+  onSend: (text: string) => boolean;
   onCancel: () => void;
   /** 首页的大输入框里示范怎么说；对话中的输入框没有 */
   example: string | undefined;
-  draft: { text: string } | null | undefined;
+  draft: { text: string; replace?: boolean } | null | undefined;
+  held: boolean;
   /** 左下角：模型名和助手状态 */
   children: ReactNode;
 }) {
@@ -357,16 +377,15 @@ function Composer({
   // 人已经打了字就接在后面，不盖掉
   useEffect(() => {
     if (!draft) return;
-    setText((was) => (was.trim() ? `${was}\n${draft.text}` : draft.text));
+    setText((was) => (!draft.replace && was.trim() ? `${was}\n${draft.text}` : draft.text));
     field.current?.focus();
   }, [draft]);
   const running = state.activeTurnId !== null;
-  const sendable = canSend(state) && text.trim() !== "";
+  const sendable = !held && canSend(state) && text.trim() !== "";
 
   const submit = () => {
     if (!sendable) return;
-    onSend(text.trim());
-    setText("");
+    if (onSend(text.trim())) setText("");
   };
 
   return (

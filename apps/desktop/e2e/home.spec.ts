@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -27,13 +27,16 @@ const folder = (name: string) => {
   return path;
 };
 
-async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
+async function launch(
+  projectsRoot = join(root, "NextEDA"),
+): Promise<{ app: ElectronApplication; page: Page }> {
   const env = {
     ...process.env,
     ANTHROPIC_API_KEY: "sk-ant-e2e-home-0123456789",
     NEXTEDA_USE_ENV_KEYS: "1",
     NEXTEDA_BASE_URL: gateway.url,
     NEXTEDA_HOST_BIN: join(root, "没有这个程序"),
+    NEXTEDA_PROJECTS_ROOT: projectsRoot,
   } as Record<string, string>;
   delete env.NEXTEDA_PROJECT_DIR;
   delete env.NEXTEDA_TRUST;
@@ -146,4 +149,39 @@ test("首页：最近的项目能点开、信任跟着目录走；目录没了�
   const third = await launch();
   await expect(recent(third.page).getByRole("listitem")).toHaveCount(1);
   await third.app.close();
+});
+
+test("首页直接说话就建项目：名字取自第一句，重名不覆盖；建不了时话还在框里", async () => {
+  const { app, page } = await launch();
+  const field = page.getByRole("textbox", { name: "给 NextEDA 的话" });
+  const say = async (text: string) => {
+    await field.fill(text);
+    await field.press("Enter");
+  };
+  await say("做一块温湿度小板，USB-C 供电");
+  await expect(page.getByRole("log")).toContainText("收到：做一块温湿度小板");
+  await expect(projectButton(page)).toContainText("温湿度小板");
+  await expect(projectButton(page)).toContainText("已信任");
+  expect(existsSync(join(root, "NextEDA", "温湿度小板"))).toBe(true);
+
+  // 回首页再开一块同名的：另起一个文件夹，上一块的对话不带过来
+  await page.getByRole("button", { name: "回首页" }).click();
+  await say("做一块温湿度小板，再来一版");
+  await expect(page.getByRole("log")).toContainText("收到：做一块温湿度小板，再来一版");
+  await expect(page.getByRole("log")).not.toContainText("USB-C 供电");
+  expect(existsSync(join(root, "NextEDA", "温湿度小板 2"))).toBe(true);
+  await app.close();
+
+  const blocked = join(root, "是个文件");
+  writeFileSync(blocked, "x");
+  const again = await launch(blocked);
+  // 上次那个项目的对话读回来了，回首页再开新的
+  await expect(again.page.getByRole("log")).toContainText("再来一版");
+  await again.page.getByRole("button", { name: "回首页" }).click();
+  const box = again.page.getByRole("textbox", { name: "给 NextEDA 的话" });
+  await box.fill("这句话不能丢");
+  await box.press("Enter");
+  await expect(again.page.getByRole("alert")).toContainText("建项目文件夹");
+  await expect(box).toHaveValue("这句话不能丢");
+  await again.app.close();
 });

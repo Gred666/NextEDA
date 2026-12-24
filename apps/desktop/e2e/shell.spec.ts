@@ -41,6 +41,7 @@ test("安全默认、最小预加载桥、CSP 挡外网、没有图时只有居�
     bridge: ["appInfo", "openExternal", "painted", "notices", "settings", "project", "agent"],
     project: [
       "close",
+      "create",
       "edaFiles",
       "exportBundle",
       "forget",

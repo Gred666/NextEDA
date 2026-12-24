@@ -79,6 +79,8 @@ export interface ChatState {
   items: ChatItem[];
   figure: Figure | null;
   worker: WorkerState;
+  /** 助手进程就绪过几次：换项目后要等到新进程就绪才能把话交给它 */
+  boots: number;
   /** 正在跑的一轮；同一时间只有一轮 */
   activeTurnId: string | null;
   /** 已点停止、等 Worker 回 aborted */
@@ -116,12 +118,15 @@ export type ChatAction =
   | { type: "authorize" }
   /** 打开的项目换了：上一个项目的图和结论不能留着 */
   | { type: "forget-stage" }
+  /** 从一个项目换到了别处：那个项目的对话不能留在屏幕上 */
+  | { type: "forget-talk" }
   | { type: "decide"; id: string; approved: boolean };
 
 export const initialChatState: ChatState = {
   items: [],
   figure: null,
   worker: { phase: "starting" },
+  boots: 0,
   activeTurnId: null,
   cancelling: false,
   restarted: false,
@@ -153,6 +158,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       };
     case "authorize":
       return { ...state, authorizeError: null };
+    case "forget-talk":
+      return { ...state, items: [], activeTurnId: null, cancelling: false, restarted: false };
     case "forget-stage":
       return { ...state, board: null, facts: null, experience: {}, figure: null, usage: undefined };
     case "cancel":
@@ -180,7 +187,7 @@ function exportLost(status: ExportStatus | null): ExportStatus | null {
 }
 
 function onWorker(state: ChatState, worker: WorkerState): ChatState {
-  if (worker.phase === "ready") return { ...state, worker };
+  if (worker.phase === "ready") return { ...state, worker, boots: state.boots + 1 };
   // 「正在启动」只在换新进程时出现（打开项目、信任、改设置、手动重启）：旧进程连同它手里的一轮都没了
   const hasPending = state.items.some(
     (i) => i.kind === "agent" && i.parts.some((p) => p.type === "decision" && p.state === "pending"),

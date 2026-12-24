@@ -1203,10 +1203,10 @@ test("嘉立创专业版：要授权 → 授权卡 → 没装 / 版本不认识 
   const { pluginsDir, hostBin, setMode } = fakeEda(userData, { dir: "fake-eda-probe", entry: "probe.mjs" });
   setMode("missing");
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
-  await leaveHome(page);
-  await expect(guide(page)).toContainText("还没有打开项目"); // 有密钥：跳到下一件
-  await expect(guide(page)).not.toContainText("模型密钥");
+  // 打开已有的文件夹（直接说话会建一个新项目），再离开首页看指引
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await leaveHome(page);
+  await expect(guide(page)).not.toContainText("模型密钥");
 
   await expect(guide(page)).toContainText("读嘉立创工程前");
   await expect(guide(page).getByRole("button", { name: "授权嘉立创插件" })).toBeVisible();

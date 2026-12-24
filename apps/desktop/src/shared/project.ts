@@ -7,6 +7,7 @@ export interface ProjectView {
 
 export const PROJECT_GET_CHANNEL = "project:get";
 export const PROJECT_OPEN_CHANNEL = "project:open";
+export const PROJECT_CREATE_CHANNEL = "project:create";
 export const PROJECT_TRUST_CHANNEL = "project:trust";
 export const PROJECT_CLOSE_CHANNEL = "project:close";
 export const PROJECT_EDA_FILES_CHANNEL = "project:eda-files";
@@ -33,6 +34,9 @@ export interface RecentProject {
   /** 目录已经不在原处 */
   missing: boolean;
 }
+
+/** 渲染进程给的那句话最多看这么长 */
+export const CREATE_TEXT_LIMIT = 2000;
 
 export type OpenRecentResult = { ok: true; view: ProjectView } | { ok: false; reason: string };
 

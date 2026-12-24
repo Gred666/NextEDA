@@ -79,10 +79,15 @@ export function App() {
   const dir = projectState.project?.dir;
   const lastDir = useRef(dir);
   const { forgetStage } = chat;
+  const { forgetTalk } = chat;
   useEffect(() => {
-    if (lastDir.current !== undefined && lastDir.current !== dir) forgetStage();
+    if (lastDir.current !== undefined && lastDir.current !== dir) {
+      forgetStage();
+      // 没开项目时说的话跟着人走；从一个项目换走时，它的对话在它自己的文件里
+      if (lastDir.current !== null) forgetTalk();
+    }
     lastDir.current = dir;
-  }, [dir, forgetStage]);
+  }, [dir, forgetStage, forgetTalk]);
 
   // 宿主连接状态由 Worker 在就绪时报上来；Worker 没就绪时不知道
   const host = hostView(chat.state.worker);
@@ -130,7 +135,7 @@ export function App() {
   const [tab, setTab] = useStageTab(chat.state.figure);
   const talk = chat.state.items.find((i) => i.kind === "user");
   // 图上那几页的动作：把话放进输入框
-  const [draft, setDraft] = useState<{ text: string } | null>(null);
+  const [draft, setDraft] = useState<{ text: string; replace?: boolean } | null>(null);
   const recents = useRecentProjects(projectState.project, chatStatus(chat.state), home);
   // 状态没读齐前只画底色，读齐了一次画好：不然输入框先在中间、几毫秒后又挪走
   const loaded =
@@ -149,6 +154,41 @@ export function App() {
       hasProject: project.dir !== null || (recents.recent?.length ?? 0) > 0,
       hour: new Date().getHours(),
     });
+  // 等新项目的助手起来再把第一句话交给它
+  const [first, setFirst] = useState<{ text: string; boots: number; ready: boolean } | null>(null);
+  useEffect(() => {
+    if (!first?.ready) return;
+    if (chat.state.worker.phase === "crashed") setFirst(null);
+    else if (chat.state.worker.phase === "ready" && chat.state.boots > first.boots) {
+      setFirst(null);
+      setDraft({ text: "", replace: true });
+      setAtHome(false);
+      chat.send(first.text);
+    }
+  }, [first, chat.state.worker.phase, chat.state.boots, chat.send]);
+  const startProject = (text: string) => {
+    if (chat.state.activeTurnId) {
+      void projectState.run(async () => {
+        throw new Error("上一个项目的团队还在干活。回到对话里停下它，或等它做完，再开新的。");
+      });
+      return;
+    }
+    const boots = chat.state.boots;
+    setFirst({ text, boots, ready: false });
+    void projectState.run(async () => {
+      const made = await window.nexteda.project.create(text).catch((e: unknown) => {
+        setFirst(null);
+        throw e;
+      });
+      if (!made.ok) {
+        setFirst(null);
+        throw new Error(made.reason);
+      }
+      forgetTalk();
+      setFirst({ text, boots, ready: true });
+      return made.view;
+    });
+  };
   const openProject = () => {
     setAtHome(false);
     return projectState.run(() => window.nexteda.project.open());
@@ -221,17 +261,22 @@ export function App() {
 
       <main className={`${styles.workspace} ${hasStage && !home ? styles.split : styles.solo}`}>
         <ChatPane
+          chat={chat}
           // 刚换的模型还没送到助手时，话等它送到再发
-          chat={{
-            ...chat,
-            send: (text) => {
-              setAtHome(false);
-              if (unsaved.current === 0) chat.send(text);
-              else void saving.current.then(() => chat.send(text));
-            },
+          send={(text) => {
+            // 首页上直接说话就是开一块新的；刚打开、还没聊过的项目除外，话归它
+            if (home && (project.dir === null || started)) {
+              startProject(text);
+              return false;
+            }
+            setAtHome(false);
+            if (unsaved.current === 0) chat.send(text);
+            else void saving.current.then(() => chat.send(text));
+            return true;
           }}
           solo={!hasStage}
           draft={draft}
+          busy={first ? "正在建项目…" : null}
           keyMissing={keyMissing}
           onOpenSettings={openModelSettings}
           controls={

@@ -27,11 +27,13 @@ import {
   PAINTED_CHANNEL,
 } from "../shared/bridge";
 import {
+  CREATE_TEXT_LIMIT,
   type EdaFilesResult,
   type EdaOpenResult,
   type ExportStart,
   type OpenRecentResult,
   PROJECT_CLOSE_CHANNEL,
+  PROJECT_CREATE_CHANNEL,
   PROJECT_EDA_FILES_CHANNEL,
   PROJECT_EDA_OPEN_CHANNEL,
   PROJECT_EXPORT_CHANNEL,
@@ -57,6 +59,7 @@ import {
 import { findEdaFiles, resolveEdaFile } from "./eda-files";
 import { externalUrl, ownPage } from "./guard";
 import { locateHost } from "./host-locate";
+import { createProjectDir } from "./new-project";
 import { readNotices } from "./notices";
 import { ProjectStore } from "./project-store";
 import { type SecretCrypto, SettingsStore } from "./settings-store";
@@ -271,6 +274,27 @@ ipcMain.handle(
     const dir = picked.filePaths[0];
     return picked.canceled || !dir ? null : applyProject(await store.open(dir));
   }),
+);
+// 新项目：渲染进程只给那句话，位置和名字由主进程定。刚建的空文件夹里没有别人的东西，直接可写；
+// 只有这一条路会不问就信任，打开已有文件夹仍是只读起步
+ipcMain.handle(PROJECT_CREATE_CHANNEL, (event, said: unknown) =>
+  projectHandler(async (store): Promise<OpenRecentResult> => {
+    if (typeof said !== "string") return { ok: false, reason: "参数不对" };
+    // 安装包不认这个变量：端到端测试拿它把新项目建在临时目录里，不碰用户的「文档」
+    const override = app.isPackaged ? undefined : process.env.NEXTEDA_PROJECTS_ROOT;
+    const root = override || join(app.getPath("documents"), "NextEDA");
+    let dir: string;
+    try {
+      dir = await createProjectDir(root, said.slice(0, CREATE_TEXT_LIMIT));
+    } catch (e) {
+      return {
+        ok: false,
+        reason: `没能在 ${root} 里建项目文件夹：${e instanceof Error ? e.message : String(e)}`,
+      };
+    }
+    await store.open(dir);
+    return { ok: true, view: await applyProject(await store.setTrusted(true)) };
+  })(event),
 );
 ipcMain.handle(
   PROJECT_CLOSE_CHANNEL,

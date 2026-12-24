@@ -51,6 +51,8 @@ export interface ProjectBridge {
   get(): Promise<ProjectView>;
   /** 弹出系统的选文件夹对话框；用户取消返回 null。路径由主进程选，渲染进程不能指定 */
   open(): Promise<ProjectView | null>;
+  /** 用第一句话建一个新项目并打开：位置和名字由主进程定，刚建的空文件夹直接可写；会重启 Agent Worker */
+  create(said: string): Promise<OpenRecentResult>;
   /** 信任或取消信任当前项目；会重启 Agent Worker */
   setTrusted(trusted: boolean): Promise<ProjectView>;
   close(): Promise<ProjectView>;

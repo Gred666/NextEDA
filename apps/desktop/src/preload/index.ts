@@ -16,6 +16,7 @@ import {
 } from "../shared/bridge";
 import {
   PROJECT_CLOSE_CHANNEL,
+  PROJECT_CREATE_CHANNEL,
   PROJECT_EDA_FILES_CHANNEL,
   PROJECT_EDA_OPEN_CHANNEL,
   PROJECT_EXPORT_CHANNEL,
@@ -46,6 +47,7 @@ const bridge: NextedaBridge = {
   project: {
     get: () => ipcRenderer.invoke(PROJECT_GET_CHANNEL),
     open: () => ipcRenderer.invoke(PROJECT_OPEN_CHANNEL),
+    create: (said) => ipcRenderer.invoke(PROJECT_CREATE_CHANNEL, said),
     setTrusted: (trusted) => ipcRenderer.invoke(PROJECT_TRUST_CHANNEL, trusted),
     close: () => ipcRenderer.invoke(PROJECT_CLOSE_CHANNEL),
     recent: () => ipcRenderer.invoke(PROJECT_RECENT_CHANNEL),
