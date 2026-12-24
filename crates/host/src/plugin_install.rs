@@ -59,6 +59,8 @@ pub struct Staged {
     pub replaces: Option<Installed>,
     /// Files in the source that the manifest does not list; they are not copied.
     pub unused_files: usize,
+    /// The market it was chosen from; updates then follow that market.
+    pub market: Option<String>,
 }
 
 #[derive(Debug)]
@@ -86,18 +88,32 @@ impl Installer<'_> {
     /// `source`: a folder, a `.zip`, or an `https://` repository address with an optional
     /// `#branch`, `#tag` or `#<full commit>`.
     pub fn stage(&self, source: &str) -> Result<Staged> {
+        let path = Path::new(source);
+        self.stage_with(|staging, copy| {
+            if source.contains("://") || source.starts_with("git@") {
+                self.fetch_git(source, "", staging, copy)
+            } else if path.is_dir() {
+                self.copy_folder(path, copy)
+            } else {
+                self.extract_zip(path, copy)
+            }
+        })
+    }
+
+    /// The plugin in folder `dir` of the repository at `address`.
+    pub(crate) fn stage_from_repo(&self, address: &str, dir: &str) -> Result<Staged> {
+        self.stage_with(|staging, copy| self.fetch_git(address, dir, staging, copy))
+    }
+
+    /// `fill` copies the source into the staging directory and says how many files it holds.
+    fn stage_with(
+        &self,
+        fill: impl FnOnce(&Path, &Path) -> Result<(Source, usize)>,
+    ) -> Result<Staged> {
         let staging = self.new_staging()?;
         let copy = staging.0.join("plugin");
         fs::create_dir(&copy).map_err(|e| self.unwritable(&copy, e))?;
-        let path = Path::new(source);
-        // Each also says how many files the source holds.
-        let (origin, found) = if source.contains("://") || source.starts_with("git@") {
-            self.fetch_git(source, &staging.0, &copy)?
-        } else if path.is_dir() {
-            self.copy_folder(path, &copy)?
-        } else {
-            self.extract_zip(path, &copy)?
-        };
+        let (origin, found) = fill(&staging.0, &copy)?;
         // What comes before a file name when pointing at the source: the person knows their zip
         // or repository, not the staging copy that is about to disappear.
         let shown = match &origin {
@@ -128,6 +144,7 @@ impl Installer<'_> {
             source: origin,
             replaces,
             unused_files,
+            market: None,
         })
     }
 
@@ -202,6 +219,7 @@ impl Installer<'_> {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64),
             source: staged.source.clone(),
+            market: staged.market.clone(),
         };
         state.plugins.insert(id, record.clone());
         let state_path = plugins_dir.join("state.json");
@@ -474,9 +492,38 @@ impl Installer<'_> {
         Ok((source, entries.len()))
     }
 
-    /// Fetch one commit and read the listed files straight from its objects. There is no
-    /// checkout, so no hook, filter or script of the repository has a chance to run.
-    fn fetch_git(&self, address: &str, staging: &Path, copy: &Path) -> Result<(Source, usize)> {
+    /// One file of the repository at `address`, up to `limit` bytes.
+    pub(crate) fn read_from_repo(&self, address: &str, name: &str, limit: u64) -> Result<Vec<u8>> {
+        let staging = self.new_staging()?;
+        let (repo, commit, url) = self.fetch_commit(address, &staging.0)?;
+        let bad = |message: String| problem(url.clone(), message, "检查这个仓库是不是插件目录");
+        let unread = |e: git2::Error| bad(format!("读不出 {name}：{}", e.message()));
+        let tree = repo
+            .find_commit(commit)
+            .and_then(|c| c.tree())
+            .map_err(unread)?;
+        let entry = tree
+            .get_path(Path::new(name))
+            .ok()
+            .filter(|e| matches!(e.filemode(), 0o100644 | 0o100755))
+            .ok_or_else(|| bad(format!("仓库里没有 {name}")))?;
+        let (size, _) = repo
+            .odb()
+            .and_then(|odb| odb.read_header(entry.id()))
+            .map_err(unread)?;
+        if size as u64 > limit {
+            return Err(bad(format!("{name} 太大")));
+        }
+        let blob = repo.find_blob(entry.id()).map_err(unread)?;
+        Ok(blob.content().to_vec())
+    }
+
+    /// Fetch one commit of `address` (`url` or `url#wanted`) into `staging`; also the bare url.
+    fn fetch_commit(
+        &self,
+        address: &str,
+        staging: &Path,
+    ) -> Result<(git2::Repository, git2::Oid, String)> {
         let (url, wanted) = address.split_once('#').unwrap_or((address, ""));
         let shown = url.to_owned();
         let bad = |message: String, fix: &str| problem(shown.clone(), message, fix);
@@ -540,13 +587,43 @@ impl Installer<'_> {
                 .find_reference("FETCH_HEAD")
                 .and_then(|r| r.peel_to_commit()),
         }
+        .map(|c| c.id())
         .map_err(|_| {
             bad(
                 format!("仓库里没有 {}", refspec.escape_debug()),
                 "# 后面写存在的分支、标签或完整提交号",
             )
         })?;
-        let tree = commit.tree().map_err(network)?;
+        drop(remote);
+        Ok((repo, commit, url.to_owned()))
+    }
+
+    /// Read the listed files straight from the objects of one commit. There is no checkout, so no
+    /// hook, filter or script of the repository has a chance to run.
+    fn fetch_git(
+        &self,
+        address: &str,
+        dir: &str,
+        staging: &Path,
+        copy: &Path,
+    ) -> Result<(Source, usize)> {
+        let (repo, commit, url) = self.fetch_commit(address, staging)?;
+        let wanted = address.split_once('#').map_or("", |(_, wanted)| wanted);
+        let bad = |message: String, fix: &str| problem(url.clone(), message, fix);
+        let network = |e: git2::Error| {
+            bad(
+                format!("取不到仓库：{}", e.message()),
+                "检查地址和网络；只能装公开仓库",
+            )
+        };
+        let commit = repo.find_commit(commit).map_err(network)?;
+        let mut tree = commit.tree().map_err(network)?;
+        if !dir.is_empty() {
+            tree = tree
+                .get_path(Path::new(dir))
+                .and_then(|entry| repo.find_tree(entry.id()))
+                .map_err(|_| bad(format!("仓库里没有文件夹 {dir}"), "检查目录里这一条"))?;
+        }
         let odb = repo.odb().map_err(network)?;
         self.copy_listed(copy, &mut |rel, limit| {
             let Ok(entry) = tree.get_path(Path::new(rel)) else {
@@ -569,7 +646,7 @@ impl Installer<'_> {
         })
         .map_err(network)?;
         let source = Source::Git {
-            location: url.to_owned(),
+            location: url.clone(),
             reference: (!wanted.is_empty()).then(|| wanted.to_owned()),
             commit: commit.id().to_string(),
         };
