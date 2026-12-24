@@ -2,13 +2,17 @@
 //! whose `tools/list` metadata matches the human-approved pin as `<plugin_slug>__<tool>`, and
 //! forward calls to them, each with a fresh run directory for `output: run-dir` plugins.
 
-use crate::credentials::{CREDENTIAL_META_KEY, Credential, Credentials, credential_for};
+use crate::credentials::{ApiKey, CREDENTIAL_META_KEY, Credential, Credentials, credential_for};
 use crate::plugin_launch::{LaunchContext, launch_spec};
 use crate::plugin_process::{HANDSHAKE_TIMEOUT, PluginProcess, Redactor, plugin_env};
 use crate::plugins::{
     LoadedPlugin, McpToolDescriptor, namespace_plugin_tool, plan_tool_pin, plugin_tool_slug,
 };
-use crate::runs::{ResolvedRunLink, allocate_run_dir, attach_run_artifacts};
+use crate::receipts::{CallEnd, Outcome, ReceiptBook};
+use crate::runs::{
+    ResolvedRunLink, RunDir, RunIndex, allocate_run_dir, attach_run_artifacts, new_run_id,
+    run_index_uri,
+};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::{OutputScope, PluginKind};
 use rmcp::model::{
@@ -30,6 +34,22 @@ pub const DEFAULT_PLUGIN_CALL_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_RESTARTS: u32 = 1;
 /// Calls and pin checks wait this long for plugins that are still starting.
 const STARTUP_WAIT: Duration = Duration::from_secs(15);
+
+/// What a client asked a plugin tool, and what the plugin gets for it.
+#[derive(Default)]
+pub(crate) struct CallArguments {
+    pub(crate) asked: Option<JsonObject>,
+    /// `asked` with local paths for `links`.
+    pub(crate) handed: Option<JsonObject>,
+    pub(crate) links: Vec<ResolvedRunLink>,
+}
+
+/// What a call's receipt is written from.
+struct Witness {
+    book: Arc<ReceiptBook>,
+    asked: Option<JsonObject>,
+    links: Vec<ResolvedRunLink>,
+}
 
 struct Running {
     process: PluginProcess,
@@ -60,11 +80,18 @@ struct Hosted {
 pub(crate) struct ProcessPlugins {
     hosted: Arc<Mutex<BTreeMap<String, Hosted>>>,
     launch: Option<Arc<LaunchContext>>,
+    receipts: Option<Arc<ReceiptBook>>,
     call_timeout: Duration,
     /// `None`: the user's data directory and system store, opened for each call that needs them.
     credentials: Option<Arc<Credentials>>,
     /// Test seam for what credentialed plugins write to stderr.
     stderr: Option<Redactor>,
+}
+
+/// A forwarded call that brought no answer.
+struct Unanswered {
+    outcome: Outcome,
+    error: anyhow::Error,
 }
 
 impl ProcessPlugins {
@@ -85,6 +112,10 @@ impl ProcessPlugins {
         call_timeout: Duration,
     ) -> Result<Self> {
         let this = Self {
+            receipts: Some(Arc::new(ReceiptBook::new(
+                &launch.project_root,
+                &launch.runs_root,
+            ))),
             launch: Some(Arc::new(launch)),
             call_timeout,
             ..self
@@ -259,13 +290,12 @@ impl ProcessPlugins {
             .is_some_and(|(slug, _)| self.lock().values().any(|h| h.slug == slug))
     }
 
-    /// Forward a `<plugin_slug>__<tool>` call. `None` when no hosted plugin owns the name.
-    /// `inputs` are the run files the arguments name.
+    /// Forward a `<plugin_slug>__<tool>` call and leave the host's receipt of it, which evidence
+    /// can cite. `None` when no hosted plugin owns the name.
     pub(crate) async fn call(
         &self,
         name: &str,
-        arguments: Option<JsonObject>,
-        inputs: &[ResolvedRunLink],
+        arguments: CallArguments,
         pin_path: &Path,
         runs_root: &Path,
         cancelled: impl Future<Output = ()>,
@@ -276,6 +306,16 @@ impl ProcessPlugins {
             .iter()
             .find(|(_, h)| h.slug == slug)
             .map(|(id, h)| (id.clone(), h.plugin.clone()))?;
+        let CallArguments {
+            asked,
+            handed,
+            links,
+        } = arguments;
+        let witness = self.receipts.clone().map(|book| Witness {
+            book,
+            asked,
+            links: links.clone(),
+        });
         Some(
             self.forward(
                 &id,
@@ -283,16 +323,17 @@ impl ProcessPlugins {
                 tool,
                 move |_| {
                     // Making this call's run directory may have pruned the run an input is in.
-                    if let Some(gone) = inputs.iter().find(|i| !Path::new(&i.path).exists()) {
+                    if let Some(gone) = links.iter().find(|l| !Path::new(&l.path).exists()) {
                         bail!(
                             "{} was in the plugin's oldest run, which the host removed to make room for this call; run the tool that wrote it again",
                             gone.link
                         );
                     }
-                    Ok(arguments)
+                    Ok(handed)
                 },
                 pin_path,
                 runs_root,
+                witness,
                 cancelled,
             )
             .await,
@@ -343,6 +384,8 @@ impl ProcessPlugins {
             },
             pin_path,
             runs_root,
+            // The host's own question, not a check anyone can cite.
+            None,
             std::future::pending(),
         )
         .await
@@ -373,6 +416,7 @@ impl ProcessPlugins {
         arguments: impl FnOnce(Option<&Path>) -> Result<Option<JsonObject>>,
         pin_path: &Path,
         runs_root: &Path,
+        witness: Option<Witness>,
         cancelled: impl Future<Output = ()>,
     ) -> Result<CallToolResult> {
         let running = self.ensure_running(id).await?;
@@ -382,10 +426,12 @@ impl ProcessPlugins {
             plan.verification().is_some(),
             "plugin {id} tools are not pinned or changed since they were pinned; call plugins_verify_tool_pins"
         );
-        ensure!(
-            descriptors.iter().any(|d| d.name == tool),
-            "plugin {id} has no tool {tool:?}"
-        );
+        let read_only = descriptors
+            .iter()
+            .find(|d| d.name == tool)
+            .with_context(|| format!("plugin {id} has no tool {tool:?}"))?
+            .annotations["readOnlyHint"]
+            == true;
         let credential = match credential_for(&plugin.manifest)? {
             Some(id) => Some(self.load_credential(id).await?),
             None => None,
@@ -424,6 +470,90 @@ impl ProcessPlugins {
         if !meta.0.is_empty() {
             params.meta = Some(RequestMetaObject(meta));
         }
+        let open = match witness {
+            None => None,
+            Some(Witness { book, asked, links }) => {
+                let uri = match &run {
+                    Some(run) => run.uri(),
+                    None => run_index_uri(&plugin_tool_slug(id)?, &new_run_id()?),
+                };
+                let (manifest, tool) = (plugin.manifest.clone(), tool.to_owned());
+                let opened = blocking(move || {
+                    let open = book.open(uri, &manifest, &tool, read_only, asked.as_ref(), &links)?;
+                    Ok((book, open))
+                });
+                Some(opened.await?)
+            }
+        };
+        let answer = self
+            .exchange(id, tool, &running, params, run.as_ref(), key, cancelled)
+            .await;
+        blocking(move || {
+            let mut result = match answer {
+                Ok(result) => result,
+                Err(Unanswered { outcome, error }) => {
+                    if let Some((book, open)) = open {
+                        let uri = open.run().to_owned();
+                        let end = CallEnd::Unanswered {
+                            outcome,
+                            error: format!("{error:#}"),
+                        };
+                        if let Err(err) = book.close(open, end) {
+                            eprintln!("nexteda-host warning: no receipt for {uri}: {err:#}");
+                        }
+                    }
+                    return Err(error);
+                }
+            };
+            let index = run.as_ref().map(RunDir::index).transpose();
+            let index = match index {
+                // A plugin that writes no files still has a run, which evidence can cite.
+                Ok(None) => open.as_ref().map(|(_, open)| RunIndex::empty(open.run())),
+                Ok(index) => index,
+                Err(err) => {
+                    result.content.push(ContentBlock::text(format!(
+                        "The host could not index this call's run directory: {err:#}"
+                    )));
+                    None
+                }
+            };
+            let receipt = open.map(|(book, open)| {
+                let end = CallEnd::Answered {
+                    result: &result,
+                    files: index.as_ref(),
+                };
+                book.close(open, end)
+            });
+            if let Some(index) = &index {
+                attach_run_artifacts(&mut result, index);
+            }
+            if let Some(Err(err)) = receipt {
+                result.content.push(ContentBlock::text(format!(
+                    "The host could not write its receipt of this call, so evidence cannot cite it as a tool check: {err:#}. Free some disk space and run the tool again."
+                )));
+            }
+            Ok(result)
+        })
+        .await
+    }
+
+    /// Send the call and wait for the answer, the timeout or the client's cancellation. Whatever
+    /// comes back is free of the plugin's API key.
+    #[allow(clippy::too_many_arguments)]
+    async fn exchange(
+        &self,
+        id: &str,
+        tool: &str,
+        running: &Arc<Running>,
+        params: CallToolRequestParams,
+        run: Option<&RunDir>,
+        key: Option<&ApiKey>,
+        cancelled: impl Future<Output = ()>,
+    ) -> Result<CallToolResult, Unanswered> {
+        let failed = |error| Unanswered {
+            outcome: Outcome::Failed,
+            error,
+        };
         // Dropping the call (client cancellation) sends the plugin `notifications/cancelled`.
         let call =
             tokio::time::timeout(self.call_timeout, running.process.peer().call_tool(params));
@@ -437,26 +567,22 @@ impl ProcessPlugins {
         }
         // Run files are served to the client and kept with the project: however the call ended,
         // none may hold the key.
-        if let (Some(key), Some(run)) = (key, &run)
-            && holds_key(&run.path, key)?
-        {
-            std::fs::remove_dir_all(&run.path).with_context(|| {
-                format!(
-                    "plugin {id} wrote the API key into {}; delete that directory",
-                    run.path.display()
-                )
-            })?;
-            bail!("plugin {id} wrote the API key into its run directory; the run was deleted");
+        if let (Some(key), Some(run)) = (key, run) {
+            remove_run_holding_key(id, run, key).map_err(failed)?;
         }
         let Some(outcome) = outcome else {
-            bail!("the call was cancelled")
+            return Err(Unanswered {
+                outcome: Outcome::Cancelled,
+                error: anyhow!("the call was cancelled"),
+            });
         };
-        let mut result = match outcome {
+        match outcome {
             Ok(Ok(result)) => {
                 if let Some(key) = key {
-                    refuse_echoed_key(id, key, &serde_json::to_string(&result)?)?;
+                    let text = serde_json::to_string(&result).map_err(|e| failed(e.into()))?;
+                    refuse_echoed_key(id, key, &text).map_err(failed)?;
                 }
-                result
+                Ok(result)
             }
             Ok(Err(err)) => {
                 let mut err = err.to_string();
@@ -466,32 +592,26 @@ impl ProcessPlugins {
                     err = "the plugin's error quoted the API key and is withheld".into();
                 }
                 let exited = running.process.exit_status();
-                self.mark_failed(id, &running, err.clone());
-                match exited {
-                    Some(status) => bail!("plugin {id} exited during the call ({status})"),
-                    None => bail!("plugin {id} call failed: {err}"),
-                }
+                self.mark_failed(id, running, err.clone());
+                Err(failed(match exited {
+                    Some(status) => anyhow!("plugin {id} exited during the call ({status})"),
+                    None => anyhow!("plugin {id} call failed: {err}"),
+                }))
             }
             Err(_) => {
                 let reason = format!(
                     "a call to {tool} did not return within {} s",
                     self.call_timeout.as_secs()
                 );
-                self.mark_failed(id, &running, reason.clone());
-                bail!(
-                    "plugin {id}: {reason}; the plugin was stopped and the call's outcome is unknown"
-                )
-            }
-        };
-        if let Some(run) = &run {
-            match run.index() {
-                Ok(index) => attach_run_artifacts(&mut result, &index),
-                Err(err) => result.content.push(ContentBlock::text(format!(
-                    "The host could not index this call's run directory: {err:#}"
-                ))),
+                self.mark_failed(id, running, reason.clone());
+                Err(Unanswered {
+                    outcome: Outcome::Timeout,
+                    error: anyhow!(
+                        "plugin {id}: {reason}; the plugin was stopped and the call's outcome is unknown"
+                    ),
+                })
             }
         }
-        Ok(result)
     }
 
     fn mark_failed(&self, id: &str, running: &Arc<Running>, reason: String) {
@@ -546,6 +666,15 @@ impl ProcessPlugins {
     }
 }
 
+/// Hashing inputs and outputs takes disk time; the two async workers must stay free for it.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| anyhow!("host worker panicked: {e}"))?
+}
+
 fn descriptor(tool: &Tool) -> McpToolDescriptor {
     McpToolDescriptor {
         name: tool.name.to_string(),
@@ -569,8 +698,21 @@ fn exposed_tool(name: String, d: &McpToolDescriptor) -> Tool {
     tool
 }
 
+fn remove_run_holding_key(id: &str, run: &RunDir, key: &ApiKey) -> Result<()> {
+    if !holds_key(&run.path, key)? {
+        return Ok(());
+    }
+    std::fs::remove_dir_all(&run.path).with_context(|| {
+        format!(
+            "plugin {id} wrote the API key into {}; delete that directory",
+            run.path.display()
+        )
+    })?;
+    bail!("plugin {id} wrote the API key into its run directory; the run was deleted")
+}
+
 /// Whether any file under `dir` contains the key. Links are not followed.
-fn holds_key(dir: &Path, key: &crate::credentials::ApiKey) -> Result<bool> {
+fn holds_key(dir: &Path, key: &ApiKey) -> Result<bool> {
     let mut pending = vec![dir.to_path_buf()];
     while let Some(dir) = pending.pop() {
         for entry in std::fs::read_dir(&dir)? {
@@ -586,7 +728,7 @@ fn holds_key(dir: &Path, key: &crate::credentials::ApiKey) -> Result<bool> {
     Ok(false)
 }
 
-fn file_holds(path: &Path, key: &crate::credentials::ApiKey) -> Result<bool> {
+fn file_holds(path: &Path, key: &ApiKey) -> Result<bool> {
     let needles = [key.access_key.as_bytes(), key.secret_key.as_bytes()];
     let keep = needles.iter().map(|n| n.len()).max().unwrap_or(0);
     let mut file = std::fs::File::open(path)?;
@@ -610,7 +752,7 @@ fn file_holds(path: &Path, key: &crate::credentials::ApiKey) -> Result<bool> {
 }
 
 /// A key must not reach the model, the session file or a report through a plugin's answer.
-fn refuse_echoed_key(id: &str, key: &crate::credentials::ApiKey, text: &str) -> Result<()> {
+fn refuse_echoed_key(id: &str, key: &ApiKey, text: &str) -> Result<()> {
     ensure!(
         !text.contains(&key.access_key) && !text.contains(&key.secret_key),
         "plugin {id} put the API key into its result; the result is withheld"
@@ -738,8 +880,10 @@ mod tests {
                 .plugins
                 .call(
                     "nexteda_supply_jlcpcb__probe",
-                    Some(rmcp::object!({ "mode": mode })),
-                    &[],
+                    CallArguments {
+                        handed: Some(rmcp::object!({ "mode": mode })),
+                        ..CallArguments::default()
+                    },
                     &project.join("mcp-pins.json"),
                     &project.join("runs"),
                     std::future::pending(),

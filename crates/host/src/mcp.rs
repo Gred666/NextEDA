@@ -13,11 +13,11 @@ use crate::object_fingerprints::PluginFingerprinter;
 /// before judging the rest by whole files (marked `objectsPending`).
 const OBJECT_READ_WAIT: Duration = Duration::from_secs(90);
 use crate::plugin_launch::LaunchContext;
-use crate::plugin_proxy::ProcessPlugins;
+use crate::plugin_proxy::{CallArguments, ProcessPlugins};
 use crate::plugins::{LoadedPlugin, commit_tool_pin, load_plugins, plan_tool_pin};
+use crate::receipts::read_run;
 use crate::runs::{
-    MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RUN_URI_TEMPLATE, ResolvedRunLink, read_run_resource,
-    resolve_run_links,
+    MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RUN_URI_TEMPLATE, resolve_run_links,
 };
 use crate::user_plugins::{PluginProblem, load_user_plugins};
 use crate::workspace::{
@@ -1077,11 +1077,18 @@ impl HostMcpServer {
         &self,
         tool: &str,
         arguments: Option<JsonObject>,
-    ) -> Result<(Option<JsonObject>, Vec<ResolvedRunLink>)> {
+    ) -> Result<CallArguments> {
+        let asked = arguments.clone();
         let mut arguments = match arguments {
             Some(arguments) if self.processes.owns(tool) => arguments,
             // Nothing to resolve, or an unknown tool that `ProcessPlugins::call` turns down.
-            other => return Ok((other, Vec::new())),
+            handed => {
+                return Ok(CallArguments {
+                    asked,
+                    handed,
+                    links: Vec::new(),
+                });
+            }
         };
         let runs_root = Arc::clone(&self.runs_root);
         let (arguments, resolved) = tokio::task::spawn_blocking(move || {
@@ -1112,7 +1119,11 @@ impl HostMcpServer {
             .await
             .context("record the run links of this call")?;
         }
-        Ok((Some(arguments), resolved?))
+        Ok(CallArguments {
+            asked,
+            handed: Some(arguments),
+            links: resolved?,
+        })
     }
 
     fn is_known_resource_uri(&self, uri: &str) -> bool {
@@ -1198,17 +1209,15 @@ impl ServerHandler for HostMcpServer {
         async move {
             let name = request.name.to_string();
             if this.get_tool(&name).is_none() {
-                let (arguments, inputs) =
-                    match this.resolve_run_arguments(&name, request.arguments).await {
-                        Ok(resolved) => resolved,
-                        Err(err) => return Ok(tool_error(format!("{err:#}"))),
-                    };
+                let arguments = match this.resolve_run_arguments(&name, request.arguments).await {
+                    Ok(arguments) => arguments,
+                    Err(err) => return Ok(tool_error(format!("{err:#}"))),
+                };
                 let forwarded = this
                     .processes
                     .call(
                         &name,
                         arguments,
-                        &inputs,
                         &this.pin_path,
                         &this.runs_root,
                         context.ct.cancelled(),
@@ -1353,7 +1362,7 @@ impl ServerHandler for HostMcpServer {
     + '_ {
         std::future::ready(Ok(ListResourceTemplatesResult::with_all_items(vec![
             ResourceTemplate::new(RUN_URI_TEMPLATE, "plugin-run")
-                .with_description(format!("Files a plugin wrote in the run directory the host allocated for one tool call; `nexteda://run/{{pluginSlug}}/{{runId}}/` is the JSON index. Only the newest {MAX_RUNS_KEPT_PER_PLUGIN} runs per plugin are kept.")),
+                .with_description(format!("Files a plugin wrote in the run directory the host allocated for one tool call; `nexteda://run/{{pluginSlug}}/{{runId}}/` is the JSON index, with the host's receipt of the call. Only the newest {MAX_RUNS_KEPT_PER_PLUGIN} runs per plugin are kept.")),
         ])))
     }
 
@@ -1394,7 +1403,7 @@ impl ServerHandler for HostMcpServer {
                     .into());
                 }
                 if uri.starts_with(RUN_URI_PREFIX) {
-                    let contents = read_run_resource(&this.runs_root, &uri)
+                    let contents = read_run(&this.runs_root, &uri)
                         .map_err(|e| McpError::invalid_params(format!("{e:#}"), None))?
                         .ok_or_else(|| {
                             McpError::resource_not_found(

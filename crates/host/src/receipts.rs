@@ -1,0 +1,663 @@
+//! What the host itself saw of each plugin tool call (#452, `docs/证据链.md`): which plugin build,
+//! which tool, with what arguments, over which content, how it ended and what came out. Evidence
+//! that claims `source: tool` is checked against this, not against what the model says it ran.
+//!
+//! Receipts live in `receipts/<plugin_slug>/<runId>.json` beside `runs/`, not inside the run
+//! directory, which the plugin can write.
+
+use crate::runs::{
+    MAX_RUNS_KEPT_PER_PLUGIN, ResolvedRunLink, RunIndex, RunUri, is_valid_run_id, parse_run_uri, plugin_runs_dir,
+    read_run_resource,
+};
+use crate::workspace::{
+    hash_file_streaming, hash_settled, is_link_or_reparse, is_reserved_dir_name,
+    validate_no_symlink_components, write_json_atomic,
+};
+use anyhow::{Context, Result, ensure};
+use nexteda_plugin_sdk::{PluginManifest, canonical_sha256, hex_sha256};
+use rmcp::model::{CallToolResult, JsonObject, ResourceContents};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const RECEIPTS_DIR: &str = "receipts";
+/// Arguments and results over these sizes are kept as a hash only.
+const MAX_ARGUMENT_BYTES: usize = 64 * 1024;
+const MAX_RESULT_BYTES: usize = 1024 * 1024;
+/// A folder an argument names, or that a named file sits in, is hashed whole up to this much.
+const MAX_FOLDER_FILES: usize = 2_000;
+const MAX_FOLDER_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_REPORTED_FAILURES: usize = 256;
+const MAX_ERROR_CHARS: usize = 500;
+/// A plugin's older receipts are removed past this many; tool answers go with their run directories.
+const MAX_RECEIPTS_KEPT_PER_PLUGIN: usize = 1_000;
+/// Remembered file hashes; past this the cache starts over.
+const MAX_CACHED_HASHES: usize = 20_000;
+/// `sha256After` of an input that was gone when the call ended.
+pub const REMOVED: &str = "removed";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Ok,
+    /// The tool answered with `isError: true`.
+    ToolError,
+    Cancelled,
+    Timeout,
+    /// The plugin exited or the connection broke during the call.
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Receipt {
+    pub schema_version: u32,
+    /// `nexteda://run/<plugin_slug>/<runId>/`.
+    pub run: String,
+    pub plugin: ReceiptPlugin,
+    pub tool: String,
+    /// The tool was marked `readOnlyHint: true` in what the plugin reported.
+    pub read_only: bool,
+    pub arguments_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<Value>,
+    pub started_unix_ms: u64,
+    pub ended_unix_ms: u64,
+    pub outcome: Outcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Files the arguments lead to, as they were when the call started.
+    pub inputs: Vec<ReceiptInput>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs_skipped: Vec<SkippedInput>,
+    /// Files the plugin left in its run directory.
+    pub outputs: Vec<ReceiptOutput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<ReceiptResult>,
+    /// What the tool itself said did not pass (`verdict: "fail"` in its result's `evidence`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reported_failures: Vec<ReportedFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptPlugin {
+    pub id: String,
+    pub version: String,
+    pub content_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptInput {
+    /// `/`-separated, relative to the project, or to the work copy or run it was read from.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workcopy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    /// An argument names this file or a folder above it; otherwise it only sits beside a named one.
+    pub named: bool,
+    pub sha256: String,
+    /// Set when the content changed while the tool ran; [`REMOVED`] when the file was gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256_after: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedInput {
+    pub path: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptOutput {
+    pub path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+/// The tool's answer, byte for byte, is in `<runId>.result.json` when `kept`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptResult {
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub kept: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportedFailure {
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+}
+
+/// Writes the receipts of one host session.
+pub(crate) struct ReceiptBook {
+    /// Canonical.
+    project_root: PathBuf,
+    runs_root: PathBuf,
+    /// Content hashes by path, reused while size and mtime say the file is the same.
+    hashes: Mutex<BTreeMap<PathBuf, CachedHash>>,
+}
+
+#[derive(Clone)]
+struct CachedHash {
+    size_bytes: u64,
+    modified: SystemTime,
+    hashed_at: SystemTime,
+    sha256: String,
+}
+
+/// A call under way.
+pub(crate) struct OpenReceipt {
+    receipt: Receipt,
+    /// Where each of `receipt.inputs` is on disk, in the same order.
+    paths: Vec<PathBuf>,
+}
+
+impl OpenReceipt {
+    pub(crate) fn run(&self) -> &str {
+        &self.receipt.run
+    }
+}
+
+/// How a call ended.
+pub(crate) enum CallEnd<'a> {
+    Answered {
+        result: &'a CallToolResult,
+        files: Option<&'a RunIndex>,
+    },
+    Unanswered {
+        outcome: Outcome,
+        error: String,
+    },
+}
+
+impl ReceiptBook {
+    pub(crate) fn new(project_root: &Path, runs_root: &Path) -> Self {
+        Self {
+            project_root: project_root.to_path_buf(),
+            runs_root: runs_root.to_path_buf(),
+            hashes: Mutex::default(),
+        }
+    }
+
+    /// Before the plugin gets the call: note what is asked and hash what it is asked about.
+    /// `links` are the run links among the arguments, with where they lead.
+    pub(crate) fn open(
+        &self,
+        run: String,
+        plugin: &PluginManifest,
+        tool: &str,
+        read_only: bool,
+        arguments: Option<&JsonObject>,
+        links: &[ResolvedRunLink],
+    ) -> Result<OpenReceipt> {
+        let started_unix_ms = unix_ms();
+        let arguments = Value::Object(arguments.cloned().unwrap_or_default());
+        let mut found = BTreeMap::new();
+        let mut inputs_skipped = Vec::new();
+        self.find_inputs(&arguments, links, &mut found, &mut inputs_skipped);
+        let mut inputs = Vec::with_capacity(found.len());
+        let mut paths = Vec::with_capacity(found.len());
+        for (path, place) in found {
+            match self.hash(&path) {
+                Ok(sha256) => {
+                    inputs.push(place.into_input(sha256));
+                    paths.push(path);
+                }
+                Err(err) => inputs_skipped.push(SkippedInput {
+                    path: place.path,
+                    reason: format!("could not be read: {err:#}"),
+                }),
+            }
+        }
+        let small = serde_json::to_vec(&arguments)?.len() <= MAX_ARGUMENT_BYTES;
+        Ok(OpenReceipt {
+            receipt: Receipt {
+                schema_version: 1,
+                run,
+                plugin: ReceiptPlugin {
+                    id: plugin.id.clone(),
+                    version: plugin.version.clone(),
+                    content_sha256: plugin.content_sha256.clone(),
+                },
+                tool: tool.to_owned(),
+                read_only,
+                arguments_sha256: canonical_sha256(&arguments)?,
+                arguments: small.then_some(arguments),
+                started_unix_ms,
+                ended_unix_ms: started_unix_ms,
+                outcome: Outcome::Failed,
+                error: None,
+                inputs,
+                inputs_skipped,
+                outputs: Vec::new(),
+                result: None,
+                reported_failures: Vec::new(),
+            },
+            paths,
+        })
+    }
+
+    /// After the plugin answered (or did not): write the receipt. It must be on disk before the
+    /// client gets the answer, since the next thing the client may do is cite the run.
+    pub(crate) fn close(&self, open: OpenReceipt, end: CallEnd<'_>) -> Result<()> {
+        let OpenReceipt { mut receipt, paths } = open;
+        receipt.ended_unix_ms = unix_ms();
+        for (input, path) in receipt.inputs.iter_mut().zip(&paths) {
+            let now = match self.hash(path) {
+                Ok(sha256) => sha256,
+                Err(_) => REMOVED.to_owned(),
+            };
+            input.sha256_after = (now != input.sha256).then_some(now);
+        }
+        let uri = parse_run_uri(&receipt.run)?;
+        let dir = plugin_runs_dir(&receipts_root(&self.runs_root), &uri.slug)?;
+        match end {
+            CallEnd::Unanswered { outcome, error } => {
+                receipt.outcome = outcome;
+                receipt.error = Some(clip(&error));
+            }
+            CallEnd::Answered { result, files } => {
+                let failed = result.is_error == Some(true);
+                receipt.outcome = if failed {
+                    Outcome::ToolError
+                } else {
+                    Outcome::Ok
+                };
+                if failed {
+                    let text: Vec<&str> = result
+                        .content
+                        .iter()
+                        .filter_map(|c| c.as_text().map(|t| t.text.as_str()))
+                        .collect();
+                    receipt.error = Some(clip(&text.join(" ")));
+                }
+                receipt.reported_failures = reported_failures(result.structured_content.as_ref());
+                receipt.outputs = files.map_or_else(Vec::new, |index| {
+                    let output = |f: &crate::runs::RunArtifact| ReceiptOutput {
+                        path: f.path.clone(),
+                        size_bytes: f.size_bytes,
+                        sha256: f.sha256.clone(),
+                    };
+                    index.files.iter().map(output).collect()
+                });
+                let bytes = serde_json::to_vec(result)?;
+                let kept = bytes.len() <= MAX_RESULT_BYTES;
+                if kept {
+                    fs::write(dir.join(format!("{}.result.json", uri.run_id)), &bytes)?;
+                }
+                receipt.result = Some(ReceiptResult {
+                    sha256: hex_sha256(&bytes),
+                    size_bytes: bytes.len() as u64,
+                    kept,
+                });
+            }
+        }
+        write_json_atomic(&dir.join(format!("{}.json", uri.run_id)), &receipt)?;
+        prune(&dir);
+        Ok(())
+    }
+
+    /// Every file the arguments lead to: a named file with what lies beside it (a project file may
+    /// refer to its neighbours, as in `object_fingerprints::copy_for_plugin`), or all of a named
+    /// folder. The host cannot see what the plugin process really opens.
+    fn find_inputs(
+        &self,
+        arguments: &Value,
+        links: &[ResolvedRunLink],
+        found: &mut BTreeMap<PathBuf, Place>,
+        skipped: &mut Vec<SkippedInput>,
+    ) {
+        let mut texts = Vec::new();
+        collect_strings(arguments, &mut texts);
+        texts.sort_unstable();
+        texts.dedup();
+        for text in texts {
+            let linked = links.iter().find(|l| l.link == text);
+            let Some(real) = self.existing_path(linked.map_or(text, |l| &l.path)) else {
+                continue;
+            };
+            let Some(place) = self.place(&real) else {
+                skipped.push(SkippedInput {
+                    path: real
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    reason: "outside the project".to_owned(),
+                });
+                continue;
+            };
+            let folder = if real.is_dir() {
+                Some((real.clone(), place.clone()))
+            } else {
+                found.insert(real.clone(), place.clone());
+                // Beside a file at the top of the project lies the whole project; files of a run
+                // do not refer to each other's folder.
+                (place.run.is_none() && place.path.contains('/'))
+                    .then(|| real.parent().map(Path::to_path_buf))
+                    .flatten()
+                    .and_then(|dir| self.place(&dir).map(|p| (dir, Place { named: false, ..p })))
+            };
+            let Some((dir, dir_place)) = folder else {
+                continue;
+            };
+            let mut inside = Vec::new();
+            let mut budget = (MAX_FOLDER_FILES, MAX_FOLDER_BYTES);
+            match list_folder(&dir, &dir_place, &mut budget, &mut inside) {
+                Ok(()) => {
+                    for (path, place) in inside {
+                        let known = found.entry(path).or_insert_with(|| place.clone());
+                        known.named |= place.named;
+                    }
+                }
+                Err(err) => skipped.push(SkippedInput {
+                    path: format!("{}/", dir_place.path),
+                    reason: format!("{err:#}"),
+                }),
+            }
+        }
+    }
+
+    /// The real path `text` names, if it names something that exists. Relative text is looked up in
+    /// the project; a single word there must be a file, so `rules` does not pull in such a folder.
+    fn existing_path(&self, text: &str) -> Option<PathBuf> {
+        if text.is_empty() || text.len() > 4096 || text.contains(['\0', '\n']) {
+            return None;
+        }
+        let path = Path::new(text);
+        // Never reach for a network share because an argument looks like one.
+        if let Some(Component::Prefix(prefix)) = path.components().next()
+            && !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        {
+            return None;
+        }
+        if path.is_absolute() {
+            return fs::canonicalize(path).ok();
+        }
+        let real = fs::canonicalize(self.project_root.join(path)).ok()?;
+        let is_path = real.is_file() || text.contains(['/', '\\']);
+        (is_path && real.starts_with(&self.project_root)).then_some(real)
+    }
+
+    fn place(&self, real: &Path) -> Option<Place> {
+        let parts = |base: &Path| -> Option<Vec<String>> {
+            let rest = real.strip_prefix(base).ok()?;
+            Some(
+                rest.components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect(),
+            )
+        };
+        let runs = fs::canonicalize(&self.runs_root).ok();
+        if let Some(parts) = runs.as_deref().and_then(parts) {
+            let [slug, run_id, rest @ ..] = parts.as_slice() else {
+                return None;
+            };
+            return Some(Place {
+                path: rest.join("/"),
+                workcopy: None,
+                run: Some(crate::runs::run_index_uri(slug, run_id)),
+                named: true,
+            });
+        }
+        if let Some(parts) = parts(&self.project_root.join(".nexteda").join("workcopy")) {
+            let [id, rest @ ..] = parts.as_slice() else {
+                return None;
+            };
+            return Some(Place {
+                path: rest.join("/"),
+                workcopy: Some(id.clone()),
+                run: None,
+                named: true,
+            });
+        }
+        let parts = parts(&self.project_root)?;
+        if parts.first().is_some_and(|top| is_reserved_dir_name(top)) {
+            return None;
+        }
+        Some(Place {
+            path: parts.join("/"),
+            workcopy: None,
+            run: None,
+            named: true,
+        })
+    }
+
+    fn hash(&self, path: &Path) -> Result<String> {
+        let meta = fs::symlink_metadata(path)?;
+        ensure!(
+            meta.is_file() && !is_link_or_reparse(&meta),
+            "not a plain file"
+        );
+        let modified = meta.modified()?;
+        let known = self.cache().get(path).cloned();
+        if let Some(known) = known
+            && known.size_bytes == meta.len()
+            && known.modified == modified
+            && hash_settled(modified, known.hashed_at)
+        {
+            return Ok(known.sha256);
+        }
+        let hashed_at = SystemTime::now();
+        let sha256 = hash_file_streaming(path)?;
+        let mut cache = self.cache();
+        if cache.len() >= MAX_CACHED_HASHES {
+            cache.clear();
+        }
+        cache.insert(
+            path.to_path_buf(),
+            CachedHash {
+                size_bytes: meta.len(),
+                modified,
+                hashed_at,
+                sha256: sha256.clone(),
+            },
+        );
+        Ok(sha256)
+    }
+
+    fn cache(&self) -> std::sync::MutexGuard<'_, BTreeMap<PathBuf, CachedHash>> {
+        self.hashes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// Where a file belongs, by the names people know it by.
+#[derive(Debug, Clone)]
+struct Place {
+    path: String,
+    workcopy: Option<String>,
+    run: Option<String>,
+    named: bool,
+}
+
+impl Place {
+    fn child(&self, name: &str) -> Self {
+        let path = if self.path.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{}/{name}", self.path)
+        };
+        Self {
+            path,
+            ..self.clone()
+        }
+    }
+
+    fn into_input(self, sha256: String) -> ReceiptInput {
+        ReceiptInput {
+            path: self.path,
+            workcopy: self.workcopy,
+            run: self.run,
+            named: self.named,
+            sha256,
+            sha256_after: None,
+        }
+    }
+}
+
+fn list_folder(
+    dir: &Path,
+    place: &Place,
+    budget: &mut (usize, u64),
+    out: &mut Vec<(PathBuf, Place)>,
+) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let meta = fs::symlink_metadata(entry.path())?;
+        if is_link_or_reparse(&meta) || is_reserved_dir_name(&name) {
+            continue;
+        }
+        let child = place.child(&name);
+        if meta.is_dir() {
+            list_folder(&entry.path(), &child, budget, out)?;
+        } else if meta.is_file() {
+            let left = budget
+                .0
+                .checked_sub(1)
+                .zip(budget.1.checked_sub(meta.len()));
+            *budget = left.with_context(|| {
+                format!("more than {MAX_FOLDER_FILES} files or {MAX_FOLDER_BYTES} bytes")
+            })?;
+            out.push((entry.path(), child));
+        }
+    }
+    Ok(())
+}
+
+/// Best effort, like `runs::prune_old_runs`.
+fn prune(plugin_receipts: &Path) {
+    let Ok(entries) = fs::read_dir(plugin_receipts) else {
+        return;
+    };
+    let (mut results, mut receipts) = (Vec::new(), Vec::new());
+    for name in entries
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+    {
+        match name.split_once('.') {
+            Some((id, "result.json")) if is_valid_run_id(id) => results.push(name),
+            Some((id, "json")) if is_valid_run_id(id) => receipts.push(name),
+            _ => {}
+        }
+    }
+    for (mut names, kept) in [
+        (results, MAX_RUNS_KEPT_PER_PLUGIN),
+        (receipts, MAX_RECEIPTS_KEPT_PER_PLUGIN),
+    ] {
+        names.sort_unstable_by(|a, b| b.cmp(a));
+        for name in names.iter().skip(kept) {
+            let _ = fs::remove_file(plugin_receipts.join(name));
+        }
+    }
+}
+
+fn collect_strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+    match value {
+        Value::String(text) => out.push(text),
+        Value::Array(items) => items.iter().for_each(|v| collect_strings(v, out)),
+        Value::Object(map) => map.values().for_each(|v| collect_strings(v, out)),
+        _ => {}
+    }
+}
+
+fn reported_failures(structured: Option<&Value>) -> Vec<ReportedFailure> {
+    let suggestions = structured.and_then(|s| s["evidence"].as_array());
+    let failed = suggestions
+        .into_iter()
+        .flatten()
+        .filter(|e| e["verdict"] == "fail");
+    failed
+        .take(MAX_REPORTED_FAILURES)
+        .map(|e| ReportedFailure {
+            subject: clip(e["subject"].as_str().unwrap_or_default()),
+            depends_on: e["dependsOn"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|k| k.as_str().map(str::to_owned))
+                .collect(),
+        })
+        .collect()
+}
+
+fn clip(text: &str) -> String {
+    text.chars().take(MAX_ERROR_CHARS).collect()
+}
+
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+        .as_millis() as u64
+}
+
+fn receipts_root(runs_root: &Path) -> PathBuf {
+    runs_root.with_file_name(RECEIPTS_DIR)
+}
+
+/// A receipt and the SHA-256 of its bytes on disk; `None` when the host wrote none for this run.
+pub(crate) fn load_receipt(runs_root: &Path, run: &RunUri) -> Result<Option<(Receipt, String)>> {
+    let Some(bytes) = read_beside_runs(runs_root, run, "json")? else {
+        return Ok(None);
+    };
+    let receipt: Receipt = serde_json::from_slice(&bytes)
+        .with_context(|| format!("the host's receipt of {} is damaged", run.index_uri()))?;
+    Ok(Some((receipt, hex_sha256(&bytes))))
+}
+
+fn read_beside_runs(runs_root: &Path, run: &RunUri, extension: &str) -> Result<Option<Vec<u8>>> {
+    let runtime = runs_root.parent().context("runs directory has no parent")?;
+    let rel = format!("{RECEIPTS_DIR}/{}/{}.{extension}", run.slug, run.run_id);
+    validate_no_symlink_components(runtime, &rel)?;
+    match fs::read(runtime.join(rel)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// `resources/read` for `nexteda://run/...`: a run's files, and in its index the host's receipt
+/// and the tool's answer. A run without a directory of its own has an index with no files.
+pub fn read_run(runs_root: &Path, uri: &str) -> Result<Option<ResourceContents>> {
+    let contents = read_run_resource(runs_root, uri)?;
+    let run = parse_run_uri(uri)?;
+    if !run.segments.is_empty() {
+        return Ok(contents);
+    }
+    let Some((receipt, _)) = load_receipt(runs_root, &run)? else {
+        return Ok(contents);
+    };
+    let mut index = match &contents {
+        Some(ResourceContents::TextResourceContents { text, .. }) => serde_json::from_str(text)?,
+        _ => json!({ "uri": receipt.run, "files": [], "totalBytes": 0, "rejectedLinks": [] }),
+    };
+    if let Some(result) = &receipt.result
+        && let Some(bytes) = read_beside_runs(runs_root, &run, "result.json")?
+        && hex_sha256(&bytes) == result.sha256
+    {
+        index["result"] = serde_json::from_slice(&bytes)?;
+    }
+    index["receipt"] = serde_json::to_value(&receipt)?;
+    Ok(Some(
+        ResourceContents::text(serde_json::to_string_pretty(&index)?, uri)
+            .with_mime_type("application/json"),
+    ))
+}
+
+#[cfg(test)]
+mod tests;

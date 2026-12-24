@@ -88,6 +88,17 @@ pub struct RunIndex {
     pub rejected_links: Vec<String>,
 }
 
+impl RunIndex {
+    pub(crate) fn empty(uri: &str) -> Self {
+        Self {
+            uri: uri.to_owned(),
+            files: Vec::new(),
+            total_bytes: 0,
+            rejected_links: Vec::new(),
+        }
+    }
+}
+
 /// Create an empty run directory for one call of `manifest`'s plugin and prune its old runs.
 pub fn allocate_run_dir(runs_root: &Path, manifest: &PluginManifest) -> Result<RunDir> {
     ensure!(
@@ -124,7 +135,7 @@ pub fn attach_run_artifacts(result: &mut CallToolResult, index: &RunIndex) {
     result.content.push(ContentBlock::resource_link(
         Resource::new(index.uri.clone(), "run-index.json")
             .with_description(format!(
-                "Index of all {} files ({} bytes) the plugin wrote in this run",
+                "Index of this run: all {} files ({} bytes) the plugin wrote, and the host's receipt of the call",
                 index.files.len(),
                 index.total_bytes
             ))
@@ -493,14 +504,20 @@ fn final_path(_file: &File) -> std::io::Result<PathBuf> {
     ))
 }
 
-struct RunUri {
-    slug: String,
-    run_id: String,
+pub(crate) struct RunUri {
+    pub(crate) slug: String,
+    pub(crate) run_id: String,
     /// Decoded path segments inside the run directory; empty for the index.
-    segments: Vec<String>,
+    pub(crate) segments: Vec<String>,
 }
 
-fn parse_run_uri(uri: &str) -> Result<RunUri> {
+impl RunUri {
+    pub(crate) fn index_uri(&self) -> String {
+        run_index_uri(&self.slug, &self.run_id)
+    }
+}
+
+pub(crate) fn parse_run_uri(uri: &str) -> Result<RunUri> {
     let rest = uri
         .strip_prefix(RUN_URI_PREFIX)
         .with_context(|| format!("not a run URI: {uri}"))?;
@@ -540,13 +557,13 @@ fn parse_run_uri(uri: &str) -> Result<RunUri> {
     })
 }
 
-fn run_index_uri(slug: &str, run_id: &str) -> String {
+pub(crate) fn run_index_uri(slug: &str, run_id: &str) -> String {
     format!("{RUN_URI_PREFIX}{slug}/{run_id}/")
 }
 
 /// `<unix ms, 13 digits>-<8 random hex>`: unique without coordination between hosts sharing a
 /// readonly cache, and sorts by creation time, which pruning relies on.
-fn new_run_id() -> Result<String> {
+pub(crate) fn new_run_id() -> Result<String> {
     let mut random = [0u8; 4];
     getrandom::fill(&mut random).map_err(|e| anyhow::anyhow!("draw run id: {e}"))?;
     let millis = SystemTime::now()
@@ -556,7 +573,7 @@ fn new_run_id() -> Result<String> {
     Ok(format!("{millis:013}-{:08x}", u32::from_be_bytes(random)))
 }
 
-fn is_valid_run_id(run_id: &str) -> bool {
+pub(crate) fn is_valid_run_id(run_id: &str) -> bool {
     let bytes = run_id.as_bytes();
     bytes.len() == 22
         && bytes[13] == b'-'
