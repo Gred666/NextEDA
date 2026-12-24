@@ -82,6 +82,14 @@ export {
   type WindowSource,
 } from "./models/discovery.js";
 export {
+  type EffortSupport,
+  effortSupport,
+  REASONING_EFFORTS,
+  type ResolvedEffort,
+  resolveEffort,
+  UnsupportedEffortError,
+} from "./models/effort.js";
+export {
   completeOllamaChat,
   decodeOllamaChatResponse,
   encodeOllamaChatRequest,
@@ -108,6 +116,7 @@ export type {
   AssistantMessage,
   BuiltinProvider,
   ChatCompletionsCompat,
+  EffortAdjusted,
   ImageBlock,
   ImagesWithheld,
   ModelTurnInput,

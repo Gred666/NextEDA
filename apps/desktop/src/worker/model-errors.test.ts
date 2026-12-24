@@ -1,4 +1,6 @@
+import { UnsupportedEffortError } from "@nexteda/agent-runtime";
 import { describe, expect, it } from "vitest";
+import { toTurnEvent } from "./agent-session";
 import { explainModelError } from "./model-errors";
 
 const http = (status: number, message: string) => Object.assign(new Error(message), { status });
@@ -7,7 +9,8 @@ describe("explainModelError", () => {
   it("密钥被拒：说是哪家、指到设置", () => {
     const r = explainModelError(http(401, "invalid x-api-key"), "anthropic", "m");
     expect(r.message).toContain("Anthropic（Claude） 拒绝了这个密钥（HTTP 401）");
-    expect(r.message).toContain("invalid x-api-key");
+    expect(r.detail).toContain("invalid x-api-key");
+    expect(r.message).not.toContain("invalid x-api-key");
     expect(r.action).toBe("open-settings");
     expect(explainModelError(http(403, "forbidden"), "openai", "m").message).toContain(
       "OpenAI 拒绝了这个密钥",
@@ -60,9 +63,32 @@ describe("explainModelError", () => {
     expect(net.action).toBe("open-settings");
   });
 
-  it("其他错误原样给，不带设置按钮", () => {
-    expect(explainModelError(http(500, "upstream exploded"), "anthropic", "m")).toEqual({
-      message: "upstream exploded",
+  it("其他错误：说人话，原话进细节，不带设置按钮", () => {
+    const r = explainModelError(http(500, "upstream exploded"), "anthropic", "m");
+    expect(r.message).toContain("这一轮没有做完");
+    expect(r.message).not.toContain("upstream");
+    expect(r).toMatchObject({ detail: "upstream exploded" });
+    expect(r.action).toBeUndefined();
+  });
+});
+
+describe("思考强度", () => {
+  it("模型没有的档位：说清能选哪几档，指到设置", () => {
+    const err = new UnsupportedEffortError("gemini", "gemini-3-pro-preview", "medium", ["low", "high"]);
+    const r = explainModelError(err, "gemini", "gemini-3-pro-preview");
+    expect(r.message).toBe("gemini-3-pro-preview 没有思考强度「中」。它能选：低、高。到设置里改。");
+    expect(r.action).toBe("open-settings");
+  });
+
+  it("换了档或没发：界面收到一句说明", () => {
+    const base = { type: "effort_adjusted", role: "lead", provider: "deepseek", model: "m" } as const;
+    expect(toTurnEvent({ ...base, requested: "medium", sent: "high" })).toEqual({
+      kind: "notice",
+      text: "m 的思考强度「中」按厂商说明等同「高」，实际发的是「高」。",
+    });
+    expect(toTurnEvent({ ...base, requested: "medium" })).toEqual({
+      kind: "notice",
+      text: "没有把思考强度「中」发给 m：这个连接或这个模型不接受，用的是它的默认档。",
     });
   });
 });

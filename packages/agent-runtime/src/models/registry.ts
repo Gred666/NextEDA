@@ -53,6 +53,7 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
       reasoningField: "reasoning_content",
       replayReasoning: true,
       reasoningEffortModels: ["deepseek-"],
+      thinkingOffBody: { thinking: { type: "disabled" } },
     },
   },
   {
@@ -73,8 +74,9 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderConfig[] = [
       reasoningField: "reasoning_content",
       replayReasoning: true,
       // Documented for Qwen3.8 and Qwen4 only (help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions);
-      // medium is medium on 3.8 and high on 4-max, high is xhigh on 3.8.
+      // the levels each takes are in effort.ts.
       reasoningEffortModels: ["qwen3.8-", "qwen4-"],
+      thinkingOffBody: { enable_thinking: false },
       // Automatic cache breakpoint, documented for these two Qwen models only (same page as above,
       // and help.aliyun.com/zh/model-studio/explicit-cache-qwen4, checked 2026-12-22). Other Qwen
       // models keep the implicit cache: a marked request turns it off, and whether their tool results can

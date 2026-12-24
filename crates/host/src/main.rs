@@ -1,5 +1,6 @@
 use anyhow::{Result, bail};
 use std::env;
+use std::io::{BufRead, IsTerminal};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -29,10 +30,59 @@ fn main() -> Result<()> {
             Ok(())
         }
         ["mcp", rest @ ..] => run_mcp(rest),
+        ["credentials", action, id] => run_credentials(action, id),
         _ => bail!(
-            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>]"
+            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | credentials set|sample|status|remove jlcpcb-openapi"
         ),
     }
+}
+
+/// Manage a service key. Keys are read from the terminal or stdin, never from the command line,
+/// and are never printed.
+fn run_credentials(action: &str, id: &str) -> Result<()> {
+    use nexteda_host::credentials::{ApiKey, Credential, Credentials};
+    let credentials = Credentials::open_default()?;
+    match action {
+        "set" => {
+            let key = ApiKey {
+                app_id: read_secret("AppID")?,
+                access_key: read_secret("AccessKey")?,
+                secret_key: read_secret("SecretKey")?,
+            };
+            credentials.set_key(id, &key)?;
+            println!("{id}: key saved in the system credential store");
+        }
+        "sample" => {
+            credentials.use_sample(id)?;
+            println!("{id}: sample mode; results are recorded samples, not live data");
+        }
+        "status" => match credentials.load(id) {
+            Credential::Live(_) => println!("{id}: a key is saved"),
+            Credential::Sample => println!("{id}: sample mode"),
+            Credential::None { reason } => println!("{id}: not configured: {reason}"),
+        },
+        "remove" => {
+            if credentials.remove(id)? {
+                println!("{id}: removed");
+            } else {
+                println!("{id}: nothing to remove");
+            }
+        }
+        _ => bail!("usage: nexteda-host credentials set|sample|status|remove jlcpcb-openapi"),
+    }
+    Ok(())
+}
+
+/// One line, without echo on a terminal.
+fn read_secret(name: &str) -> Result<String> {
+    let line = if std::io::stdin().is_terminal() {
+        rpassword::prompt_password(format!("{name}: "))?
+    } else {
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line)?;
+        line
+    };
+    Ok(line.trim().to_owned())
 }
 
 fn run_mcp(args: &[&str]) -> Result<()> {

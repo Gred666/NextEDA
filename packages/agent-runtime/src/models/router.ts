@@ -1,4 +1,5 @@
 import type { ModelTransport } from "./client.js";
+import { REASONING_EFFORTS } from "./effort.js";
 import type { ProviderRegistry } from "./registry.js";
 import type { AssistantMessage, ModelTurnInput, ReasoningEffort, TurnTarget } from "./types.js";
 import { type VendorFamily, vendorFamily } from "./vendors.js";
@@ -48,7 +49,7 @@ export interface ModelRouterOptions {
 }
 
 const DEFAULT_LONG_CONTEXT_THRESHOLD_CHARS = 180_000;
-const EFFORT_VALUES = new Set<ReasoningEffort>(["low", "medium", "high"]);
+const EFFORT_VALUES = new Set<ReasoningEffort>(REASONING_EFFORTS);
 
 /**
  * Parse an inline OpenCode-style model spec ("provider/model" or "provider/model#effort").
@@ -187,7 +188,14 @@ export class ModelRouter implements ModelTransport {
     if (primary === this.routing.longContext && this.routing.longContext.sticky !== false) {
       this.longContextLatched = true;
     }
-    const sameProviderAsBase = input.baseTarget?.provider === primary.provider;
+    const base = input.baseTarget;
+    const sameProviderAsBase = base?.provider === primary.provider;
+    // A route without its own level takes over the caller's; on another model that level was never picked
+    // for it, so a missing one falls back to that model's default instead of failing the turn.
+    const effortInherited =
+      primary.effort === undefined &&
+      (base?.effortInherited === true ||
+        (base?.model !== undefined && (base.model !== primary.model || !sameProviderAsBase)));
     const turnInput: ModelTurnInput = {
       system: input.system,
       tools: input.tools,
@@ -196,10 +204,12 @@ export class ModelRouter implements ModelTransport {
       ...(input.onDelta ? { onDelta: input.onDelta } : {}),
       ...(input.onImagesWithheld ? { onImagesWithheld: input.onImagesWithheld } : {}),
       ...(input.onOptionalFieldsDropped ? { onOptionalFieldsDropped: input.onOptionalFieldsDropped } : {}),
+      ...(input.onEffortAdjusted ? { onEffortAdjusted: input.onEffortAdjusted } : {}),
       target: {
         provider: primary.provider,
         model: primary.model,
         effort: primary.effort ?? input.effort ?? input.baseTarget?.effort ?? "medium",
+        ...(effortInherited ? { effortInherited } : {}),
         ...(sameProviderAsBase && input.baseTarget?.apiKey ? { apiKey: input.baseTarget.apiKey } : {}),
         ...(sameProviderAsBase && input.baseTarget?.wireApi ? { wireApi: input.baseTarget.wireApi } : {}),
         ...(sameProviderAsBase && input.baseTarget?.baseUrl ? { baseUrl: input.baseTarget.baseUrl } : {}),
@@ -342,6 +352,9 @@ export class ModelRouter implements ModelTransport {
           provider: candidate.provider,
           model: candidate.model,
           effort: candidate.effort ?? baseInput.target.effort,
+          ...(candidate.effort === undefined && (i > 0 || baseInput.target.effortInherited)
+            ? { effortInherited: true }
+            : {}),
           ...(key !== undefined ? { apiKey: key } : {}),
           ...(wireApi !== undefined ? { wireApi } : {}),
           ...(baseUrl !== undefined ? { baseUrl } : {}),

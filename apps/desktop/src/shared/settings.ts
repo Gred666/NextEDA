@@ -48,7 +48,7 @@ export function modelLabel(id: string): string {
 }
 
 export const DEFAULT_MODELS: Partial<Record<ProviderId, string>> = {
-  anthropic: "claude-sonnet-5-5",
+  anthropic: "claude-sonnet-5-6",
   deepseek: "deepseek-flash",
   qwen: "qwen4-max",
 };
@@ -119,7 +119,7 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  lead: { provider: "anthropic", model: "claude-sonnet-5-5", effort: "medium" },
+  lead: { provider: "anthropic", model: "claude-sonnet-5-6", effort: "medium" },
 };
 
 /** 设置页读到的：设置本身加每家是否已保存密钥；没有密钥内容 */

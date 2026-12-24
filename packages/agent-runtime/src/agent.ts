@@ -22,6 +22,7 @@ import {
 } from "./models/router.js";
 import type {
   AssistantMessage,
+  EffortAdjusted,
   ImageBlock,
   ImagesWithheld,
   NeutralMessage,
@@ -59,6 +60,8 @@ export type AgentEvent =
   | { type: "images_withheld"; role: string; provider: string; model: string; count: number }
   /** A gateway refused optional request fields; the request went through without them, as later ones will (#238). */
   | { type: "optional_fields_dropped"; role: string; provider: string; model: string; fields: string[] }
+  /** The thinking effort sent is not the one asked for (no `sent`: none at all, the model's default). */
+  | ({ type: "effort_adjusted"; role: string } & EffortAdjusted)
   | { type: "pinned_contract_updated"; role: string; fingerprint: string; files: string[] }
   | { type: "doom_loop_tripped"; role: string; toolName: string; repeats: number; reason: string }
   | { type: "turn_aborted"; role: string; step: number }
@@ -518,6 +521,8 @@ export class LeadEngineerAgent {
         this.onEvent?.({ type: "images_withheld", role: this.profile.name, ...info });
       const fieldsDropped = (info: OptionalFieldsDropped) =>
         this.onEvent?.({ type: "optional_fields_dropped", role: this.profile.name, ...info });
+      const effortAdjusted = (info: EffortAdjusted) =>
+        this.onEvent?.({ type: "effort_adjusted", role: this.profile.name, ...info });
       let assistant: AssistantMessage;
       try {
         assistant = this.router
@@ -532,6 +537,7 @@ export class LeadEngineerAgent {
               ...(deltaHandler ? { onDelta: deltaHandler } : {}),
               onImagesWithheld: imagesWithheld,
               onOptionalFieldsDropped: fieldsDropped,
+              onEffortAdjusted: effortAdjusted,
             })
           : await this.transport.complete({
               target: this.requestTarget(),
@@ -542,6 +548,7 @@ export class LeadEngineerAgent {
               ...(deltaHandler ? { onDelta: deltaHandler } : {}),
               onImagesWithheld: imagesWithheld,
               onOptionalFieldsDropped: fieldsDropped,
+              onEffortAdjusted: effortAdjusted,
             });
       } catch (err) {
         // Too long for the model: lower its window and try this step once more, folded to fit (#238)
@@ -1174,6 +1181,11 @@ export class LeadEngineerAgent {
           provider: routed.provider,
           model: routed.model,
           effort: routed.effort ?? this.target.effort,
+          // The lead's level on another model was never picked for it (see `resolveEffort`).
+          ...(routed.effort === undefined &&
+          (routed.model !== this.target.model || routed.provider !== this.target.provider)
+            ? { effortInherited: true }
+            : {}),
           ...(sameProviderAsLead && this.target.apiKey ? { apiKey: this.target.apiKey } : {}),
           ...(sameProviderAsLead && this.target.wireApi ? { wireApi: this.target.wireApi } : {}),
           ...(sameProviderAsLead && this.target.baseUrl ? { baseUrl: this.target.baseUrl } : {}),
@@ -1357,6 +1369,8 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
       options.onEvent?.({ type: "images_withheld", role: options.profile.name, ...info });
     const fieldsDropped = (info: OptionalFieldsDropped) =>
       options.onEvent?.({ type: "optional_fields_dropped", role: options.profile.name, ...info });
+    const effortAdjusted = (info: EffortAdjusted) =>
+      options.onEvent?.({ type: "effort_adjusted", role: options.profile.name, ...info });
     let reply: AssistantMessage;
     try {
       reply = options.router
@@ -1370,6 +1384,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
             ...(options.signal ? { signal: options.signal } : {}),
             onImagesWithheld: imagesWithheld,
             onOptionalFieldsDropped: fieldsDropped,
+            onEffortAdjusted: effortAdjusted,
           })
         : await options.transport.complete({
             target: options.target,
@@ -1379,6 +1394,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
             ...(options.signal ? { signal: options.signal } : {}),
             onImagesWithheld: imagesWithheld,
             onOptionalFieldsDropped: fieldsDropped,
+            onEffortAdjusted: effortAdjusted,
           });
     } catch (err) {
       // Too long for the model: lower its window and try this step once more, folded to fit (#238)

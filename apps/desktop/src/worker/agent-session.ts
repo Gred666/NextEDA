@@ -9,6 +9,7 @@ import type {
   TranscriptEntry,
   TurnEvent,
 } from "../shared/agent-protocol";
+import { effortNotice } from "./effort-text";
 
 /** 主程的角色名；子 Agent 的文字是它们的内部工作，不进主对话 */
 const LEAD_ROLE = "lead";
@@ -62,7 +63,11 @@ export class AgentSession {
     /** 错误文字发给渲染进程前先过一遍：抹掉密钥 */
     private readonly redact: (text: string) => string,
     /** 把错误翻成用户能照着做的话；不给就原样 */
-    private readonly explain: (err: unknown) => { message: string; action?: "open-settings" } = (err) => ({
+    private readonly explain: (err: unknown) => {
+      message: string;
+      detail?: string;
+      action?: "open-settings";
+    } = (err) => ({
       message: err instanceof Error ? err.message : String(err),
     }),
     private readonly actions: SessionActions = {},
@@ -160,12 +165,13 @@ export class AgentSession {
       if (abort.signal.aborted) {
         this.send({ type: "turn/end", turnId, outcome: "aborted" });
       } else {
-        const { message, action } = this.explain(err);
+        const { message, detail, action } = this.explain(err);
         this.send({
           type: "turn/end",
           turnId,
           outcome: "failed",
           message: this.redact(message),
+          ...(detail ? { detail: this.redact(detail) } : {}),
           ...(action ? { action } : {}),
         });
       }
@@ -236,6 +242,8 @@ export function toTurnEvent(event: AgentEvent): TurnEvent | undefined {
       return event.role === LEAD_ROLE ? { kind: "thinking", text: event.text } : undefined;
     case "usage":
       return { kind: "usage", inputTokens: event.usage.inputTokens, outputTokens: event.usage.outputTokens };
+    case "effort_adjusted":
+      return { kind: "notice", text: effortNotice(event.model, event.requested, event.sent) };
     case "doom_loop_tripped":
       return { kind: "notice", text: event.reason };
     default:

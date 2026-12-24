@@ -1,8 +1,13 @@
 // 模型调用失败时，把 SDK 的错误翻成用户能照着做的话（#250：填错或额度不足时给出可操作的提示）。纯函数。
+import { UnsupportedEffortError } from "@nexteda/agent-runtime";
+import { explainProblem } from "../shared/problem";
 import { PROVIDER_LABELS, type ProviderId } from "../shared/settings";
+import { effortNames } from "./effort-text";
 
 export interface ExplainedError {
   message: string;
+  /** SDK 的原话，界面收在「技术细节」里 */
+  detail?: string;
   /** 这类错误多半要去设置里改：界面给一个「打开设置」 */
   action?: "open-settings";
 }
@@ -16,12 +21,19 @@ export function explainModelError(err: unknown, provider: string, model: string)
   const original = err instanceof Error ? err.message : String(err);
   const vendor = PROVIDER_LABELS[provider as ProviderId] ?? provider;
   const status = statusOf(err);
-  const detail = `（原文：${original.slice(0, 300)}）`;
   const settings = (message: string): ExplainedError => ({
-    message: `${message}${detail}`,
+    message,
+    detail: original.slice(0, 2000),
     action: "open-settings",
   });
 
+  // 运行时在发请求前就拦下了模型没有的档位
+  if (err instanceof UnsupportedEffortError) {
+    return {
+      message: `${model} 没有思考强度「${effortNames([err.requested])}」。它能选：${effortNames(err.levels)}。到设置里改。`,
+      action: "open-settings",
+    };
+  }
   if (/Missing API key/i.test(original)) return settings(`还没有设置 ${vendor} 的密钥。`);
   // 额度和余额在不同厂商分别是 402、429、403 或 400 加文字，先看文字和错误码。
   // 百炼欠费是 Arrearage、免费额度用完是 AllocationQuota.FreeTierOnly（help.aliyun.com/zh/model-studio/error-code）
@@ -51,5 +63,6 @@ export function explainModelError(err: unknown, provider: string, model: string)
   ) {
     return settings(`连不上 ${vendor}。检查网络和代理；自定义端点还要核对网址。`);
   }
-  return { message: original };
+  const { text, detail } = explainProblem(original);
+  return { message: `这一轮没有做完。${text}`, ...(detail ? { detail: detail.slice(0, 2000) } : {}) };
 }

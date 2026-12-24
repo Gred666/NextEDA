@@ -1,6 +1,7 @@
 export type BuiltinProvider = "anthropic" | "openai" | "gemini";
 export type ProviderName = string;
-export type ReasoningEffort = "low" | "medium" | "high";
+/** Every level some vendor names; which of them a model takes is in `effort.ts`. */
+export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export type WireApi =
   | "anthropic-messages"
@@ -40,6 +41,8 @@ export interface ChatCompletionsCompat {
   reasoningEffortModels?: string[];
   /** Optional provider-specific body fields (e.g. `{ enable_thinking: true }` for DashScope Qwen). */
   extraBody?: Record<string, unknown>;
+  /** Body fields that turn thinking off, sent in place of `reasoning_effort` for effort `none`. */
+  thinkingOffBody?: Record<string, unknown>;
   /** Token limit key expected by the endpoint. Defaults to "max_tokens". */
   maxTokensField?: "max_tokens" | "max_completion_tokens";
   /**
@@ -186,7 +189,10 @@ export type PromptCacheTtl = "5m" | "1h" | "mixed";
 export interface TurnTarget {
   provider: ProviderName;
   model: string;
-  effort: ReasoningEffort;
+  /** Undefined leaves the effort out of the request: the model uses its own default. */
+  effort?: ReasoningEffort;
+  /** `effort` was taken over from another model, not picked for this one (see `resolveEffort`). */
+  effortInherited?: boolean;
   wireApi?: WireApi;
   apiKey?: string;
   baseUrl?: string;
@@ -229,6 +235,16 @@ export interface ModelTurnInput {
    * request went through without them (#238); later requests to that model leave them out.
    */
   onOptionalFieldsDropped?: (info: OptionalFieldsDropped) => void;
+  /** Called once per (provider, model, level) when the level sent is not the one asked for. */
+  onEffortAdjusted?: (info: EffortAdjusted) => void;
+}
+
+export interface EffortAdjusted {
+  provider: string;
+  model: string;
+  requested: ReasoningEffort;
+  /** Undefined: no effort was sent, so the model used its default. */
+  sent?: ReasoningEffort;
 }
 
 export interface OptionalFieldsDropped {

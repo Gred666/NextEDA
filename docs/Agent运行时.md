@@ -196,6 +196,7 @@ pnpm -C packages/agent-runtime test
 - 交接单跟着缩：知道窗口时，交接单各节的字数上限按「低水位 / 30K」等比例缩小（有下限），否则 4K 窗口里光交接单就能超过窗口（不缩时实测 4K 会话里最大请求 12,221 token）。手工给水位、不给窗口时交接单不缩，和以前一样。
 - 接线：主程和子 Agent 有路由器时，自动取本角色模型及其备用模型里**最小**的已登记窗口（`ModelRouter.contextWindowFor`），换到备用模型也装得下；调用方自己给了窗口就用调用方的。
 - 测试：`tests/context-window.test.ts`：水位换算（4K、32K、200K、显式优先、非法窗口）；4K、32K、200K 三种窗口各跑 200 轮中文会话，每次请求都不超过窗口且折叠多次、原始需求留在交接单里；登记表按模型查、给出的是副本；路由器取最小窗口；主程路由到 32K 模型时约 25K token 就折叠，1M 模型和没登记的模型不折，调用方给的窗口优先；子 Agent 按本角色路由到的模型折叠（路由到 8K 模型的子 Agent 折叠，路由到 1M 的不折）。变异对照：不按 60% 算高水位、低水位不按 3/8、交接单不缩（4K 那条失败）、主程不接窗口、子 Agent 不接窗口、路由器不按角色取模型、路由器不看备用模型，各自让测试失败。
+- 改过的历史和思考块（2026-12-23）：Claude Sonnet 5.6、Opus 5.6 等会核对每个思考块之前的 `system`、`tools` 和消息有没有变过，变过就回 400（[Prefix checks](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks)）。我们有两处会变：折叠换掉旧轮次而保留下来的轮次带着思考块；授权插件、换项目后工具表不同。所以对这几个模型、且用官方地址时，请求带 beta 头 `thinking-binding-controls-2026-08-01` 和 `block_binding.prefix_mismatch_behavior: "drop_block"`，让接口丢掉对不上的思考块（`tests/thinking-binding.test.ts`）。网关（`NEXTEDA_BASE_URL` 或自定义端点）不发：它若只转正文不转 beta 头会整个 400；走网关遇到这个 400 时新开一轮对话。**没有用真实接口验过。**
 - 厂商默认窗口（2026-12-23）：`ProviderConfig.defaultContextWindow` 给这家没在 `contextWindows` 里登记的模型一个窗口（登记了但不是正数的也落到它）；`contextWindow()` 先查模型、再查厂商默认。给不知道模型的端点（自定义中转、本机推理服务）用：保守估小了只是早折叠，估大了 32K 模型会在 80K 的默认水位前就超窗口。
 - 桌面端（2026-12-23）：设置页每个模型可填上下文窗口，自定义端点没填的按 32K 算，见 `docs/桌面端.md`。
 - 从厂商接口读窗口（2026-12-23）：读到的或服务端报的窗口小于 1024 一律不信（和设置页的下限一致：系统提示和工具说明本身就比它大，这么小的数是占位或读错，照着用会每轮折到只剩交接单）；`discovery.ts` 的 `detectContextWindows(registry, provider, models)` 先读 `/models` 列表（`discovery.ts` 的 `parseModelListing`：OpenRouter 的 `context_length` 与 `top_provider.context_length` 取小的、vLLM 和 SGLang 的 `max_model_len`），列表里没有的模型，若端点可能是 Ollama（`ollama` 预设、11434 端口或本机），再问 `/api/ps`（已加载模型的 `context_length`，即 `ollama ps` 显示的分配长度）和 `/api/show`（Modelfile 设了 `num_ctx` 才有）。**不用** `/api/show` 的 `model_info["<arch>.context_length"]`：那是训练时的上限，服务端默认按显存只开 4K、32K 或 256K（[官方 context-length 页](https://docs.ollama.com/context-length)），用它会高估、静默截断。读到的窗口排在用户写的 `contextWindows` 之后、厂商默认之前；接口不通、超时（5 秒）或字段不认识就当没读到，不报错。远端中转不会收到 `/api/*` 请求。`discoverModels()` 照旧返回模型名，`discoverModelSpecs(registry, provider)` 另外保留窗口、输出上限、价格、支持的参数。
@@ -332,6 +333,79 @@ pnpm -C packages/agent-runtime test
 经真宿主（debug 构建，Node 26 拉起插件）：一个临时进程插件把一张真实的 2160×1350 截图写进运行目录，钉住后由主程调用，结果里列出 `nexteda://run/test_render/<运行编号>/render/page1.png`；`open_image` 拿到缩成 1568×980 的图，`region` 0,0,400×300 原样给出；把运行编号换成伪造的，运行时拒绝，直接问宿主也被拒。
 
 没验的：真实的 `jlceda_render_visuals` 渲染结果。这要嘉立创客户端，本机（Linux 云端）跑不了，上面的真宿主验证用的是一张真实截图代替；需要在 Windows 上接嘉立创跑一次。
+
+## 模型配置数据：思考档位、模型列表、上下文、用量
+
+来由（用户 2026-12-23）：模型配置「丑透了，也没有上下文选择、缓存命中、思考强度啥的，不能学Claude、pi、codex这些吗」。界面样稿另行确认；这里只定运行时给界面哪些数据。
+
+### 调研：各家的思考档位（2026-12-24 查官方文档，没有密钥，真实接口一律未验证）
+
+| 模型 | 支持的档 | 默认 | 出处 |
+|---|---|---|---|
+| Claude Fable 5.x、Opus 5、Opus 4.7/4.8、Sonnet 5、Sonnet 5.5 | low medium high xhigh max | high | [Effort](https://platform.claude.com/docs/en/build-with-claude/effort) |
+| Claude Opus 5.5、Opus 5.6、Sonnet 5.6、Haiku 5.5 | low medium high xhigh max | medium | 同上 |
+| Claude Opus 4.6、Sonnet 4.6 | low medium high max | high | 同上 |
+| Claude Opus 4.5 | low medium high | high | 同上（未列 xhigh、max） |
+| `deepseek-flash`、`deepseek-v4-pro` | none low high max | high | [Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode)、[List Models](https://api-docs.deepseek.com/api/list-models)。服务端另把 minimal→low、medium/xhigh→high、ultra→max |
+| `qwen4-max`、`qwen4-35b-a3b` | none low high xhigh | high | [百炼 Chat 接口](https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions)。服务端把 medium→high、max→xhigh |
+| `qwen3.8-*`（max、flash、27b 等） | none low medium xhigh | xhigh | 同上。服务端把 high、max→xhigh |
+| `gpt-6.3-astra` | low medium high xhigh max | medium | [推理指南](https://developers.openai.com/api/docs/guides/reasoning)、[模型页](https://developers.openai.com/api/docs/models/gpt-6.3-astra) |
+| `gpt-6.1-terra`、`gpt-6-luna` | none low medium high xhigh max | medium | [terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra)、[luna](https://developers.openai.com/api/docs/models/gpt-6-luna) |
+| `gemini-4-carbon`、`gemini-3.8-flash` | low medium high | medium | [Thinking](https://aistudio.google.com/docs/thinking)（页面写的是 `thinking_level`，`generateContent` 的 `thinkingLevel` 同值为推断） |
+| `gemini-4-neon`、`gemini-4-hydrogen` | low medium high xhigh | high | 同上 |
+| `gemini-helium` | minimal low medium high xhigh | high | 同上 |
+| `gemini-3.6-flash` | minimal low medium high | medium | 同上 |
+| `gemini-3.5-flash-lite`、`gemini-3.1-flash-lite` | minimal low medium high | minimal | 同上 |
+| `gemini-3-flash-preview` | minimal low medium high | high | 同上 |
+| `gemini-3.1-pro-preview` | low medium high | high | 同上 |
+| `gemini-3-pro-preview` | low high | high | 同上 |
+
+表里没有的模型（自定义端点、网关、别的版本）：档位记为**未知**，原样发用户选的档，服务端拒绝就把错误给用户。
+
+接口能给什么：
+
+| 厂商 | 列表接口 | 上下文上限 | 档位 |
+|---|---|---|---|
+| Anthropic | `GET /v1/models`（`x-api-key`、`anthropic-version`，`after_id` 翻页） | `max_input_tokens` | `capabilities.effort`；不给默认档 |
+| OpenAI | `GET /v1/models` | 不给（只有 id、created、owned_by、shutdown_date） | 不给 |
+| Gemini | `GET /v1beta/models`（`x-goog-api-key`，`pageToken` 翻页） | `inputTokenLimit` | 只有 `thinking` 布尔值 |
+| DeepSeek | `GET /models` | `context_window` | `effort.supported_levels`（不含 none）、`effort.default_level` |
+| 百炼兼容端 | `GET /models` | 不给 | 不给 |
+
+### 做法
+
+**PR 1：档位跟着模型走**
+- `models/catalog.ts`：上表做成数据，每行带出处和查询日期。`modelEffort(provider, model)` 返回 `{ levels, default, source }` 或 `undefined`。来源顺序：列表接口给的 > 表 > 未知。
+- `ReasoningEffort` 扩成 `none|minimal|low|medium|high|xhigh|max`，`provider/model#effort` 都认。
+- 发请求前核对一次：档位支持就原样发；不支持但**厂商文档写明了它等于哪一档**（DeepSeek、百炼的别名），发那一档，并发一个 `effort_adjusted {requested, sent}` 事件（每个模型只说一次）；没有写明的（如 `gemini-3-pro-preview` 选 medium、Claude Opus 4.6 选 xhigh）直接报错，列出支持的档。
+- 旧设置里的 low/medium/high 原样读出。DeepSeek、qwen4 上的旧 medium 走别名那条，行为和现在一样，只是现在会说出来。
+- `none`：DeepSeek 发 `thinking:{type:"disabled"}`，百炼发 `enable_thinking:false`，OpenAI 发 `reasoning.effort:"none"`，都不再发别的档位字段。Claude 没有 none 档，本次不加「关思考」开关。
+- Claude 模型接口说不支持 effort 时不发 `output_config`，说不支持 adaptive 时不发 `thinking`（现在两个都无条件发）。
+
+**PR 2：模型列表和上下文上限**
+- `models/discovery.ts` 增加 Anthropic、OpenAI、Gemini 官方接口；DeepSeek 读 `context_window`、`effort`、`input_modalities`。返回 `{ models, filtered, error? }`，失败写明原因（没有密钥、HTTP 状态、超时、返回格式不对），手输模型名照常可用。
+- 筛掉不能对话的：有能力字段的看字段（Gemini 要有 `generateContent`，DeepSeek、OpenRouter 要能输出 text）；没有字段的按名字去掉 embedding、tts、transcribe、whisper、audio、realtime、live、image、moderation、rerank、asr、video。Gemini 的画图和语音模型也带 `generateContent`，同样按名字去。被去掉几个记在 `filtered` 里，不是悄悄消失。
+- 上限（2026-12-24 定）：用户选的「上下文」就是整理前最多能用到多少，不超过模型窗口；界面上限、圆环分母、实际触发点是同一个数。没选时取模型窗口和 256K 里小的那个（比 Claude Code 在百万窗口上约 400K 的默认保守，用户按量付费）。触发点在上限下面留余量，余量按实测定并写明算法；128K 以下的窗口沿用现在的 60%。参照：[Claude Code 的上下文窗口与自动整理](https://code.claude.com/docs/en/model-config)、pi 的 `compaction.reserveTokens`。用现有的 200 轮模拟跑 256K 和 1M，确认不超窗口、原始需求不丢，并给出 80K 与 256K 两种设置的总输入和缓存命中对比。
+- 窗口从哪来：用户声明 > 接口给的 > 表里官方模型页的数（OpenAI 写最大输入 922,000，不是总窗口 1,050,000）。
+- 给界面：`{ limit, limitSource, usedTokens, foldAtTokens }`。`usedTokens` 是主程最近一次请求的输入加输出。
+- 桌面协议加 `models/list` 请求和 `models` 回答。Worker 里只有**已保存**密钥的厂商能列；刚输入还没保存的密钥列不了（要主进程配合，本次不做）。
+
+**PR 3：用量和事件**
+- `usage` 带上 `role`、`scope: "lead"|"subagent"`、缓存读、缓存写、思考 token，和会话累计。子助手用量写进会话文件已有的 `usage` 记录，重开后累计不丢。
+- 命中率 = 缓存读 ÷ 全部输入。只把**给了缓存读数**的请求算进分子分母；一次都没给就是「未知」，不是 0。缓存写不算命中。
+- 传到界面的事件：整理摘要、上限被调低、换了模型（和上一步的厂商/模型不同时新发 `model_switched`）、图片没发出去、可选参数被去掉、档位被换、子助手开始和结束。只传字段，不带界面文字。
+
+### 实现记录
+
+PR 1（思考档位），`models/effort.ts`：
+
+- 表和核对见上；`gpt-6.2-sol` 只有搜索摘要，没进表，按未知处理。Gemini 那几行的「`thinkingLevel` 与文档的 `thinking_level` 同值」是推断。
+- 「连接本身发不出档位」也算结果：Ollama 原生线路，以及没写明支持 `reasoning_effort` 的 chat-completions 端点（网关、Kimi、MiniMax、自定义端点、`qwen3.7` 等），`levels` 为空。以前是默默不发，现在每个模型说一次。
+- 别的模型接手主程的档位（子助手、备用路线、长上下文路线）时，那个档不是为它选的：没有就用它的默认档并说明，不让整轮失败。
+- 档位不对时发请求前就报错，列出能选的档；桌面端翻成中文并指到设置。
+- 行为变化：`deepseek` 和 `qwen4` 上选 medium，请求里现在写的是 `high`（厂商本来就按 high 处理），`testcases/` 的运行记录里同样如此。
+- 验证：`tests/effort.test.ts` 用本地假端点核对四种线路的请求体；全部没有用真实密钥验证。档位和默认档交给界面的数据随 PR 2 一起发。
+- 设置里能存的档位仍是 low、medium、high（界面改版时放开）。
 
 ## 上下文上限与折叠水位（2026-12-24）
 
