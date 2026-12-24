@@ -24,7 +24,7 @@ export interface ListedModel {
   id: string;
   /** The vendor's display name. */
   name?: string;
-  /** The longest prompt the vendor takes, in tokens. */
+  /** The context window in tokens: the longest prompt, or prompt and answer together where the vendor says so (DeepSeek). */
   contextWindow?: number;
   maxOutputTokens?: number;
   imageInput?: boolean;
@@ -335,6 +335,7 @@ export async function listModels(
     }
     url = page.next;
   }
+  if (url && !error) error = `The model listing did not end after ${MAX_PAGES} pages.`;
   return {
     models: [...found.values()].sort((a, b) => a.id.localeCompare(b.id)),
     filtered,

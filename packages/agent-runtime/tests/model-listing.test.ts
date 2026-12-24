@@ -144,6 +144,8 @@ it("Gemini: only models that generate text, across pages, keyed by x-goog-api-ke
       models: [
         model("gemini-3.6-flash", ["generateContent"], { thinking: true }),
         model("text-embedding-004", ["embedContent"]),
+        // Nothing in the name rules it out: only the methods do.
+        model("gemini-4-neon-retrieval", ["embedContent", "countTokens"]),
       ],
       nextPageToken: "p2",
     },
@@ -161,7 +163,7 @@ it("Gemini: only models that generate text, across pages, keyed by x-goog-api-ke
   );
   expect(calls[0]?.headers["x-goog-api-key"]).toBe("k");
   expect(out.models.map((m) => m.id)).toEqual(["gemini-3.6-flash", "gemini-plain"]);
-  expect(out.filtered).toBe(2);
+  expect(out.filtered).toBe(3);
   expect(out.models[0]?.contextWindow).toBe(1_048_576);
   expect(modelEffort(registry, "gemini", "gemini-plain")?.levels).toEqual([]);
 });
@@ -269,9 +271,13 @@ describe("a listing that can't be read", () => {
     const slow = await listModels(registry, "openai", { apiKey: "k", fetchImpl: hang, timeoutMs: 20 });
     expect(slow.error).toBe("The model listing did not answer in time.");
 
-    const { calls, fetchImpl } = answering({ data: [], has_more: true, last_id: "x" });
-    await listModels(registry, "anthropic", { apiKey: "k", fetchImpl });
+    // Page 21 would fail rather than hang the test if paging went on.
+    const endless = { data: [{ id: "claude-x" }], has_more: true, last_id: "x" };
+    const { calls, fetchImpl } = answering(...Array(20).fill(endless), new Error("page 21"));
+    const cut = await listModels(registry, "anthropic", { apiKey: "k", fetchImpl });
     expect(calls).toHaveLength(20);
+    expect(cut.models.map((m) => m.id)).toEqual(["claude-x"]);
+    expect(cut.error).toBe("The model listing did not end after 20 pages.");
   });
 
   it("sends a local gateway no placeholder key, and follows a given address", async () => {
