@@ -276,9 +276,19 @@ describe("open_image", () => {
 
   it("names the run of a call that wrote no files, and of its own plugin only", () => {
     const link = { uri: `${RUN}/`, name: "run-index.json" };
-    expect(new LinkedRunFiles().add([link], { openImages: true, readFiles: true }, RENDER_TOOL)).toBe(`[run] ${RUN}/`);
-    expect(new LinkedRunFiles().add([link], { openImages: true, readFiles: true }, "nexteda_mfg_check__mfg_cross_check")).toBe("");
-    expect(new LinkedRunFiles().add([link], { openImages: true, readFiles: true }, "workspace_status")).toBe("");
+    expect(new LinkedRunFiles().add([link], { openImages: true, readFiles: true }, RENDER_TOOL)).toBe(
+      `[run] ${RUN}/`,
+    );
+    expect(
+      new LinkedRunFiles().add(
+        [link],
+        { openImages: true, readFiles: true },
+        "nexteda_mfg_check__mfg_cross_check",
+      ),
+    ).toBe("");
+    expect(new LinkedRunFiles().add([link], { openImages: true, readFiles: true }, "workspace_status")).toBe(
+      "",
+    );
   });
 
   it("shows a large render shrunk to the default size, and a region at full detail", async () => {
