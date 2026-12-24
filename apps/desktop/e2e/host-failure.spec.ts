@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { _electron as electron, expect, test } from "@playwright/test";
 import { startGateway } from "./gateway";
+import { freshUserData } from "./user-data";
 
 // 宿主起不来时不能拖垮聊天，也不能因此放开本机命令：状态显示失败，退回只读。不需要真宿主，所以不跳过。
 test("宿主连不上：聊天照常，状态说失败，信任过的项目也退回只读", async () => {
@@ -13,11 +14,12 @@ test("宿主连不上：聊天照常，状态说失败，信任过的项目也�
   writeFileSync(join(project, "project.md"), "# x\n");
   // 假的「宿主」：node 把 `mcp` 当脚本名，找不到就立刻退出，MCP 握手永远等不到
   const app = await electron.launch({
-    args: ["."],
+    args: [".", freshUserData()],
     cwd: join(__dirname, ".."),
     env: {
       ...process.env,
       ANTHROPIC_API_KEY: "sk-ant-e2e-nohost-0123456789",
+      NEXTEDA_USE_ENV_KEYS: "1",
       NEXTEDA_BASE_URL: gateway.url,
       NEXTEDA_PROJECT_DIR: project,
       NEXTEDA_TRUST: "1",

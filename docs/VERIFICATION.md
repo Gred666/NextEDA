@@ -123,6 +123,10 @@ pnpm -C apps/desktop exec playwright test
 - Windows 资源暂存与合规单测（#259，已接入 `ci-desktop`）：`pnpm -C apps/desktop run verify:stage`（验证 Node 26 LTS / `ngspice-47` 锁定 SHA-256、插件清单白名单暂存与 1 字节篡改拦截、裸名 `.exe` 自动发现与缺件拒绝、路径穿越拒绝、精简 `ngspice-47` 排除 CC-BY-SA 手册并保留 `COPYING` 及 `THIRD-PARTY-NOTICES.txt` 生成）。
 - Windows NSIS 发布与干净安装烟雾流水线（`.github/workflows/release.yml`）：支持 `workflow_dispatch`（`dry_run: true`）预演与 `v*` 标签正式发布，在 `windows-latest` 上自动执行静默安装 `/S` → `node apps/desktop/scripts/verify-installed.mjs --install-dir <inst> --expect-ngspice`（核验所有内置 `process` 插件 `running` 且零告警）→ 静默卸载 → 输出 `SHA256SUMS.txt` 并同 Release 上传 `ngspice-47.tar.gz` 对应源码包。
 
+**测什么、不测什么（2026-12-24 起）。** 用户原话：「先落地吧，前端别搞些没用的测试了，要让我体会才知道」「性能还是有点用的，别界面卡死了」。现有测试不删（功能去掉了的除外，界面改了就改选择器，不跳过）。新改动只补会出错的逻辑（密钥不外泄、设置存得住、换模型生效）和性能上限；外观截图对比、新的外观 e2e、界面变异对照记在 #435 以后做。
+
+**性能上限**只拦成倍变慢和卡死，取屏幕外窗口连量三次最差值的约两倍，数字在 `e2e/host.spec.ts`（图纸画布）和 `e2e/long-chat.spec.ts`（300 轮对话），都要 `NEXTEDA_PERF=1`。长对话这一项在手感改动之前不通过（流式回复时帧时间 p50 48–109 ms）；手感改动之后本机连跑三次通过：打开 2.0–2.7 s，滚动、打字、出字 p50 5.6 ms，最长一帧 17 ms。是哪一处改动修好的没有单独对照。1000 个器件的图纸最长一帧仍接近 1 s（961 ms）。
+
 ## 四、TS/Node Agent 运行时（`ci-agent`）
 
 ```powershell

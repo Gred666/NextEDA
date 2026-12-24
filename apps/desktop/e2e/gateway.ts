@@ -8,7 +8,7 @@ export interface Gateway {
   /** 收到的请求（解析过的 JSON 体） */
   requests: {
     apiKey: string | undefined;
-    body: { messages: { role: string; content: unknown }[]; system?: unknown };
+    body: { model?: string; messages: { role: string; content: unknown }[]; system?: unknown };
   }[];
   /** 慢回复里，客户端中途断开的次数 */
   aborted: () => number;

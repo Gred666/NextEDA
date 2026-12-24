@@ -54,6 +54,8 @@ export class AgentSession {
   /** 这一轮里已经发出、还没等到结果的工具调用 */
   private unresolved: { callId: number; name: string }[] = [];
   private callSeq = 0;
+  /** 等这一轮结束再做的事（换模型）：只留最后一次 */
+  private afterTurn: (() => void) | undefined;
 
   /** `makeAgent` 拿到事件回调，由它交给运行时的 `onEvent` */
   constructor(
@@ -72,6 +74,12 @@ export class AgentSession {
     private readonly actions: SessionActions = {},
   ) {
     this.agent = makeAgent((event) => this.onAgentEvent(event));
+  }
+
+  /** 现在没有在跑的一轮就马上做，否则等它结束：一轮中途不换模型 */
+  whenIdle(run: () => void): void {
+    if (this.turn) this.afterTurn = run;
+    else run();
   }
 
   hello(): ServerMessage {
@@ -177,6 +185,8 @@ export class AgentSession {
     } finally {
       this.closeDecisions("这一轮已经结束");
       this.turn = null;
+      this.afterTurn?.();
+      this.afterTurn = undefined;
     }
   }
 
@@ -240,7 +250,15 @@ export function toTurnEvent(event: AgentEvent): TurnEvent | undefined {
     case "thinking_delta":
       return event.role === LEAD_ROLE ? { kind: "thinking", text: event.text } : undefined;
     case "usage":
-      return { kind: "usage", inputTokens: event.usage.inputTokens, outputTokens: event.usage.outputTokens };
+      return {
+        kind: "usage",
+        inputTokens: event.usage.inputTokens,
+        outputTokens: event.usage.outputTokens,
+        ...(event.usage.cacheReadTokens !== undefined
+          ? { cacheReadTokens: event.usage.cacheReadTokens }
+          : {}),
+        ...(event.role !== LEAD_ROLE ? { subagent: true } : {}),
+      };
     case "doom_loop_tripped":
       return { kind: "notice", text: event.reason };
     default:

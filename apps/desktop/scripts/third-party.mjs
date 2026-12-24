@@ -235,10 +235,21 @@ export function cargoMetadata(repoRoot, target = INSTALLER_TARGET) {
   return JSON.parse(run.stdout);
 }
 
+/** Icon shapes copied from Lucide into the renderer; no npm package carries its license along. */
+function lucideIcons(repoRoot) {
+  const file = path.join(repoRoot, "apps/desktop/src/renderer/icon/LUCIDE-LICENSE.txt");
+  return {
+    name: "lucide (icon shapes)",
+    version: "0.475.0",
+    license: "ISC",
+    files: [{ name: "LICENSE", text: fs.readFileSync(file, "utf8") }],
+  };
+}
+
 /** Everything third-party for the notices: npm packages bundled into `out/`, crates in the staged executables. */
 export function collectThirdParty({ repoRoot, bins, target = INSTALLER_TARGET, metadata }) {
   return {
-    npm: desktopNpmPackages(repoRoot),
+    npm: [...desktopNpmPackages(repoRoot), lucideIcons(repoRoot)],
     rust: cratesFromMetadata(metadata ?? cargoMetadata(repoRoot, target), bins),
     target,
   };

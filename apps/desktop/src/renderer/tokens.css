@@ -135,30 +135,82 @@
   }
 }
 
+/*
+ * 这是应用不是网页：点和拖不该把按钮、标题、提示字选蓝。能复制的地方单独放开：对话正文、代码、路径、
+ * 出处和报错详情、输入框。选中色是淡淡的沉金，字色不变。
+ */
 body {
   margin: 0;
+  cursor: default;
+  user-select: none;
+}
+
+/* 浏览器默认把对话框里的字设成可选，跟着全应用走 */
+dialog,
+[popover] {
+  user-select: none;
+}
+
+input,
+textarea,
+pre,
+code,
+[role="alert"] {
+  cursor: auto;
+  user-select: text;
+}
+
+input,
+textarea {
+  cursor: text;
+}
+
+button {
+  user-select: none;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--color-accent) 26%, transparent);
 }
 
 /*
- * 滚动条：细的、无箭头，滑块用可点边界的 outline 色，轨道透明，亮暗跟着 light-dark() 走。
- * 只给 Electron 用，走 `::-webkit-scrollbar`：标准的 `scrollbar-width: thin` 在 Windows 上仍带两头的小箭头，
- * 而且一设就盖掉这组伪元素。全局只有这一处。
+ * 原生滚动条整个关掉（它要占宽度，内容一超高正文就被挤一下），换成盖在内容上的滑块：
+ * `shell/overlay-scrollbar.ts`。滑块的样子只写在这里。
  */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-::-webkit-scrollbar-thumb {
-  border: 2px solid transparent;
-  border-radius: 4px;
-  background: var(--color-outline);
-  background-clip: padding-box;
-}
-
-::-webkit-scrollbar-button,
-::-webkit-scrollbar-corner {
   display: none;
+}
+
+.scrollThumb {
+  position: fixed;
+  z-index: 100;
+  box-sizing: border-box;
+  border: 3px solid transparent;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--color-on-surface) 28%, transparent);
+  background-clip: padding-box;
+  opacity: 0;
+  visibility: hidden;
+  touch-action: none;
+  transition:
+    opacity var(--motion-effects),
+    visibility var(--motion-effects);
+}
+
+.scrollThumb[data-on] {
+  opacity: 1;
+  visibility: visible;
+}
+
+.scrollThumb:hover,
+.scrollThumb:active {
+  background-color: color-mix(in srgb, var(--color-on-surface) 48%, transparent);
+}
+
+@media (forced-colors: active) {
+  .scrollThumb {
+    background-color: CanvasText;
+  }
 }
 
 /* 键盘焦点：全局一个样子，沉金描边，鼠标点击不出框 */

@@ -1,6 +1,13 @@
 import type { WorkerConfig } from "../shared/agent-protocol";
 import type { ProjectView } from "../shared/project";
-import { KEY_ENV, modelSpec, type ProviderId, type Settings } from "../shared/settings";
+import {
+  envKeyAllowed,
+  KEY_ENV,
+  modelSpec,
+  PROVIDER_IDS,
+  type ProviderId,
+  type Settings,
+} from "../shared/settings";
 import type { HostLocation } from "./host-locate";
 
 /**
@@ -27,6 +34,11 @@ export function workerLaunch(
     .filter((c) => c.contextWindow !== undefined)
     .map((c) => ({ provider: c.provider, model: c.model, tokens: c.contextWindow as number }));
   const env = { ...processEnv };
+  // 没同意用的环境变量密钥不给 Worker。Windows 的环境变量名不分大小写，复制出来的对象分
+  const blocked = new Set(
+    PROVIDER_IDS.filter((id) => !envKeyAllowed(settings, processEnv, id)).map((id) => KEY_ENV[id]),
+  );
+  for (const name of Object.keys(env)) if (blocked.has(name.toUpperCase())) delete env[name];
   // 设置页保存的密钥压过继承来的同名环境变量
   for (const [id, key] of Object.entries(keys) as [ProviderId, string][]) env[KEY_ENV[id]] = key;
   return {

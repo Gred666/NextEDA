@@ -62,20 +62,13 @@ describe("开始之前", () => {
     },
     { id: "eda", title: "丙", text: "后面的", mark: "none", done: false, actions: [] },
   ];
-  const guide = (all: boolean) =>
-    renderToStaticMarkup(createElement(Guide, { steps: list, all, onAction: () => {} }));
+  const guide = () => renderToStaticMarkup(createElement(Guide, { steps: list, onAction: () => {} }));
   it("对话里只说现在卡住的那一件，带它的按钮", () => {
-    const out = guide(false);
+    const out = guide();
     expect(out).toContain("卡住的");
     expect(out).toContain("选项目文件夹");
     expect(out).not.toContain("做完的");
     expect(out).not.toContain("后面的");
-  });
-  it("首页列出没做完的；打开项目的按钮首页已经有了，不放第二个", () => {
-    const out = guide(true);
-    expect(out).toContain("后面的");
-    expect(out).not.toContain("做完的");
-    expect(out).not.toContain("选项目文件夹");
   });
 });
 

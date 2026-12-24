@@ -1,8 +1,9 @@
 import { join } from "node:path";
 import { _electron as electron, expect, test } from "@playwright/test";
+import { freshUserData } from "./user-data";
 
 test("安全默认、最小预加载桥、CSP 挡外网、没有图时只有居中的对话", async () => {
-  const app = await electron.launch({ args: ["."], cwd: join(__dirname, "..") });
+  const app = await electron.launch({ args: [".", freshUserData()], cwd: join(__dirname, "..") });
   const page = await app.firstWindow();
   const errors: string[] = [];
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
@@ -37,7 +38,7 @@ test("安全默认、最小预加载桥、CSP 挡外网、没有图时只有居�
     require: typeof (globalThis as { require?: unknown }).require,
   }));
   expect(surface).toEqual({
-    bridge: ["appInfo", "openExternal", "notices", "settings", "project", "agent"],
+    bridge: ["appInfo", "openExternal", "painted", "notices", "settings", "project", "agent"],
     project: [
       "close",
       "edaFiles",
@@ -71,7 +72,7 @@ test("安全默认、最小预加载桥、CSP 挡外网、没有图时只有居�
 
 test("out/ 不认 ELECTRON_RENDERER_URL：照样加载自己的页面", async () => {
   const app = await electron.launch({
-    args: ["."],
+    args: [".", freshUserData()],
     cwd: join(__dirname, ".."),
     env: { ...process.env, ELECTRON_RENDERER_URL: "http://127.0.0.1:9/" },
   });

@@ -1,4 +1,5 @@
 // 对话栏的状态：一个纯函数 reducer，端口来的消息和用户操作都从这里过。不碰 DOM，好单测。
+
 import type {
   ChatBoard,
   CheckRun,
@@ -15,6 +16,7 @@ import type {
   TurnOutcome,
   WorkerState,
 } from "../../shared/agent-protocol";
+import { addUsage, type Usage } from "./usage";
 
 export type AgentPart =
   | { type: "text"; text: string }
@@ -48,6 +50,8 @@ export type ChatItem =
       status: TurnStatus;
       /** 只收到思考、还没有正文：等待提示写「正在思考」 */
       thinking: boolean;
+      /** 这一轮想过的话和花的时间；点开能看。历史记录里没有 */
+      thought?: { text: string; ms: number; since?: number };
       error?: string;
       /** 错误的原话，收在「技术细节」里 */
       detail?: string;
@@ -99,6 +103,8 @@ export interface ChatState {
   eda: EdaStatus | null;
   /** 导出交付包的进度和结果（最近一次） */
   exportStatus: ExportStatus | null;
+  /** 本次打开后的用量；还没发过请求是 undefined */
+  usage?: Usage;
 }
 
 export type ChatAction =
@@ -148,7 +154,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "authorize":
       return { ...state, authorizeError: null };
     case "forget-stage":
-      return { ...state, board: null, facts: null, experience: {}, figure: null };
+      return { ...state, board: null, facts: null, experience: {}, figure: null, usage: undefined };
     case "cancel":
       return state.activeTurnId ? { ...state, cancelling: true } : state;
     case "decide": {
@@ -291,6 +297,7 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
       ];
   return {
     ...state,
+    ...(message.event.kind === "usage" ? { usage: addUsage(state.usage, message.event) } : {}),
     items: items.map((i) =>
       i.kind === "agent" && i.id === message.turnId ? applyEvent(i, message.event, at) : i,
     ),
@@ -410,11 +417,22 @@ function applyEvent(
   event: TurnEvent,
   at: number | undefined,
 ): ChatItem {
+  if (event.kind === "thinking") {
+    const was = item.thought ?? { text: "", ms: 0 };
+    const since = was.since ?? at;
+    return {
+      ...item,
+      thinking: true,
+      thought: { text: was.text + event.text, ms: was.ms, ...(since !== undefined ? { since } : {}) },
+    };
+  }
+  if (event.kind === "usage") return item;
+  // 别的东西来了：这一段想完了
+  if (item.thought?.since !== undefined) {
+    const { since, ms, text } = item.thought;
+    item = { ...item, thought: { text, ms: ms + Math.max(0, (at ?? since) - since) } };
+  }
   switch (event.kind) {
-    case "thinking":
-      return { ...item, thinking: true };
-    case "usage":
-      return item;
     case "text": {
       const last = item.parts.at(-1);
       const parts: AgentPart[] =

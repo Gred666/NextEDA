@@ -1,7 +1,7 @@
 import type { BoardPlugin, BoardSnapshot, ChatBoard } from "../../shared/agent-protocol";
 import { explainProblem } from "../../shared/problem";
 import { type HostView, handoverLabel, kindLabel, modeLabel, signatureLabel } from "../board/labels";
-import { chevronRight } from "../icon/glyphs";
+import { chevronRight, eye, shield } from "../icon/glyphs";
 import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
 import { Technical } from "../Technical";
@@ -22,7 +22,7 @@ export function ProjectButton({ dir, trusted }: { dir: string; trusted: boolean 
         <span className={styles.srOnly}>已信任</span>
       ) : (
         <span className={styles.trust}>
-          <Mark kind="none" />
+          <Icon glyph={eye} size={16} decorative />
           只读
         </span>
       )}
@@ -63,7 +63,7 @@ export function ProjectMenu({
         <h2 className={styles.menuName}>{baseName(dir)}</h2>
         <p className={styles.path}>{dir}</p>
         <p className={styles.trust}>
-          <Mark kind={trusted ? "pass" : "none"} />
+          <Icon glyph={trusted ? shield : eye} size={16} decorative />
           {trusted ? "已信任" : "只读"}
         </p>
       </header>

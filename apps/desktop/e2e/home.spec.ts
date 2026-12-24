@@ -31,6 +31,7 @@ async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
   const env = {
     ...process.env,
     ANTHROPIC_API_KEY: "sk-ant-e2e-home-0123456789",
+    NEXTEDA_USE_ENV_KEYS: "1",
     NEXTEDA_BASE_URL: gateway.url,
     NEXTEDA_HOST_BIN: join(root, "没有这个程序"),
   } as Record<string, string>;
@@ -60,7 +61,7 @@ const row = (page: Page, dir: string) =>
     .getByRole("listitem")
     .filter({ hasText: basename(dir) });
 const projectButton = (page: Page) => page.getByRole("banner").getByRole("button", { name: /已信任|只读/ });
-const heading = (page: Page) => page.getByRole("heading", { name: "想做一块什么板子？" });
+const heading = (page: Page) => page.getByRole("heading", { level: 1, name: /？$/ });
 
 test("首页：最近的项目能点开、信任跟着目录走；目录没了说清楚并能移除；对话开始后离开首页", async () => {
   const first = folder("温湿度小板");
@@ -145,22 +146,4 @@ test("首页：最近的项目能点开、信任跟着目录走；目录没了�
   const third = await launch();
   await expect(recent(third.page).getByRole("listitem")).toHaveCount(1);
   await third.app.close();
-});
-
-test("首页走线：减少动态效果时不动", async () => {
-  const { page } = await launch();
-  await expect(heading(page)).toBeVisible();
-  const animations = () =>
-    page.evaluate(() => {
-      const d = (globalThis as unknown as { document: { getAnimations(): { animationName?: string }[] } })
-        .document;
-      return d.getAnimations().filter((a) => a.animationName !== undefined).length;
-    });
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.reload();
-  await expect(heading(page)).toBeVisible();
-  expect(await animations()).toBe(0);
-  await page.emulateMedia({ reducedMotion: "no-preference" });
-  await page.reload();
-  await expect.poll(animations).toBeGreaterThan(0);
 });

@@ -1,0 +1,296 @@
+/* 输入框下面的控件和两个小窗（样稿 design/mockups/331-layout.html） */
+.control {
+  flex: none;
+  min-width: 0;
+  height: var(--control-height);
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--motion-effects);
+}
+
+button.control:has(b) {
+  flex: 0 1 auto;
+}
+
+.control b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+  color: var(--color-on-surface);
+}
+
+.control:hover,
+.control:has(+ :popover-open) {
+  background: var(--color-surface-container-high);
+}
+
+.ringButton {
+  padding: 0 8px;
+}
+
+.ring {
+  transform: rotate(-90deg);
+  fill: none;
+  stroke-width: 2.2;
+}
+
+.ring circle {
+  stroke: var(--color-surface-container-highest);
+}
+
+.ring circle + circle {
+  stroke: var(--color-on-surface-variant);
+  transition: stroke-dashoffset 400ms cubic-bezier(0.2, 0.9, 0.2, 1);
+}
+
+.pop {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  box-sizing: border-box;
+  width: 320px;
+  padding: 6px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--color-surface-container-lowest);
+  color: var(--color-on-surface);
+  box-shadow:
+    var(--lift),
+    0 24px 56px -20px light-dark(rgb(20 20 25 / 28%), rgb(0 0 0 / 70%));
+  font-size: var(--text-sm);
+  /* 排法写在这里：只写在打开时，关的那一下会变回横排、缩成一小块再消失 */
+  flex-direction: column;
+  opacity: 0;
+  overflow: hidden;
+  /* 带字的东西只淡入淡出：缩放、位移时字会抖 */
+  transition:
+    opacity 140ms ease-out,
+    overlay 140ms allow-discrete,
+    display 140ms allow-discrete;
+}
+
+.pop:popover-open {
+  display: flex;
+  opacity: 1;
+}
+
+@starting-style {
+  .pop:popover-open {
+    opacity: 0;
+  }
+}
+
+.pop hr {
+  flex: none;
+  width: 100%;
+  margin: 5px 0;
+  border: 0;
+  border-top: 1px solid var(--color-outline-variant);
+}
+
+.search {
+  flex: none;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  outline: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+}
+
+/* 小窗一打开焦点就在这里，整圈描边太重；有光标就够看出来 */
+.search:focus-visible {
+  outline: 0;
+}
+
+.search::placeholder {
+  color: var(--color-on-surface-muted);
+}
+
+/* 模型多、窗口矮时只有这一段滚 */
+.scroll {
+  flex: 0 1 auto;
+  min-height: 72px;
+  max-height: 264px;
+  overflow-y: auto;
+}
+
+.models {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.group {
+  display: block;
+  padding: 6px 10px 2px;
+  color: var(--color-on-surface-muted);
+  font-size: 12px;
+}
+
+.option {
+  flex: none;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
+  color: var(--color-on-surface);
+  text-align: left;
+  cursor: pointer;
+}
+
+.option span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.option:hover {
+  background: var(--color-surface-container-high);
+}
+
+.tune {
+  flex: none;
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 6px;
+  padding: 4px 4px 4px 10px;
+  color: var(--color-on-surface-variant);
+}
+
+.seg {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+  margin: 0;
+  min-width: 0;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-container);
+}
+
+.seg i {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc((100% - 4px) / var(--n));
+  border-radius: 6px;
+  background: light-dark(var(--color-surface-container-lowest), var(--color-surface-container-highest));
+  box-shadow: var(--lift);
+  transform: translateX(calc(100% * var(--at)));
+  transition: transform 260ms cubic-bezier(0.2, 1, 0.3, 1);
+}
+
+.seg button {
+  position: relative;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font: inherit;
+  color: var(--color-on-surface-variant);
+  cursor: pointer;
+}
+
+.seg button[aria-pressed="true"] {
+  color: var(--color-on-surface);
+}
+
+.meter {
+  width: 292px;
+  padding: 14px 16px;
+}
+
+.meter h3 {
+  display: flex;
+  justify-content: space-between;
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.meter h3 span {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.gauge {
+  height: 6px;
+  margin-top: 10px;
+  border-radius: 3px;
+  background: var(--color-surface-container-high);
+  overflow: hidden;
+}
+
+.gauge i {
+  display: block;
+  height: 100%;
+  background: var(--color-on-surface-variant);
+}
+
+.meter dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px 12px;
+  margin: 12px 0 0;
+}
+
+.meter dt {
+  color: var(--color-on-surface-variant);
+}
+
+.meter dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.problem {
+  flex: none;
+  margin: 4px 10px;
+  color: var(--color-fail);
+}
+
+@media (forced-colors: active) {
+  .pop {
+    border: 1px solid CanvasText;
+  }
+
+  .seg button[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pop,
+  .seg i,
+  .ring circle + circle {
+    transition: none;
+  }
+}

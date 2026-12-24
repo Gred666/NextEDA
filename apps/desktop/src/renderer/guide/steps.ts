@@ -59,13 +59,13 @@ function keyStep(settings: SettingsView | null): GuideStep {
   if (!settings) return { ...base, mark: "progress", text: "正在读取设置…", actions: [], done: true };
   const provider = settings.settings.lead.provider;
   const name = PROVIDER_LABELS[provider];
-  if (settings.keys[provider] || settings.envKeys[provider]) {
+  if (settings.keys[provider] || settings.envInUse[provider]) {
     return { ...base, mark: "pass", text: `已有 ${name} 的密钥。`, actions: [], done: true };
   }
   return {
     ...base,
     mark: "none",
-    text: `还没有 ${name} 的密钥，助手没法回答。密钥只加密保存在这台电脑上。`,
+    text: `还没有 ${name} 的密钥。`,
     actions: [act("open-settings", "填写密钥", true)],
     done: false,
   };
@@ -78,19 +78,19 @@ function projectStep(project: ProjectView | null): GuideStep {
   return {
     ...base,
     mark: "none",
-    text: "还没有打开项目，助手读不到你的工程文件。",
+    text: "还没有打开项目。",
     actions: [act("open-project", "选项目文件夹", true)],
     done: false,
   };
 }
 
-function edaStep(input: GuideInput): GuideStep {
+export function edaStep(input: GuideInput): GuideStep {
   const base = { id: "eda" as const, title: "嘉立创EDA 专业版" };
   const { project, host, eda } = input;
   const recheck = act("recheck", "重新检查");
   const pending = { ...base, mark: "none" as const, done: false };
   if (!project?.dir) {
-    return { ...pending, text: "打开项目后，这里会检查你装没装嘉立创EDA 专业版。", actions: [] };
+    return { ...pending, text: "打开项目后检查。", actions: [] };
   }
   if (host.state === "none") {
     return { ...pending, text: "没有找到读取工程的程序，检查不了嘉立创EDA 专业版。", actions: [] };
@@ -118,21 +118,21 @@ function edaStep(input: GuideInput): GuideStep {
       return {
         ...base,
         mark: "pass",
-        text: `嘉立创EDA 专业版 ${eda.build}，版本认识${eda.warning ? "（比验证过的新，接口比对没发现问题）" : ""}。`,
+        text: `嘉立创EDA 专业版 ${eda.build}${eda.warning ? "（比验证过的新）" : ""}。`,
         actions: [],
         done: true,
       };
     case "not_installed":
       return {
         ...pending,
-        text: "没找到嘉立创EDA 专业版。装好以后点「重新检查」；不用它的话，助手仍能读你的工程文件，只是不能读写嘉立创里的工程。",
+        text: "没找到嘉立创EDA 专业版。没有它，读写不了嘉立创里的工程。",
         actions: [act("download", "下载嘉立创EDA", true), recheck, act("dismiss-eda", "我不用嘉立创")],
       };
     case "unsupported":
       return {
         ...pending,
         mark: "fail",
-        text: `你装的${eda.build ? `是 ${eda.build}` : "这个"}版本，NextEDA 还没有验证过，所以不会用它改你的工程。换成已验证的版本后点「重新检查」。`,
+        text: `${eda.build ? `${eda.build} ` : "这个版本"}还没有验证过，不会用它改你的工程。`,
         actions: [recheck, act("dismiss-eda", "先不管")],
       };
     case "needs_authorization":
@@ -140,9 +140,7 @@ function edaStep(input: GuideInput): GuideStep {
       // 但两种模式的钉住表是分开的，信任之后还要再授权一次，所以要先说清楚
       return {
         ...pending,
-        text: project.trusted
-          ? "嘉立创插件还没有经你授权。授权后助手才能读写嘉立创工程；会先在对话里给你看插件要用的工具。"
-          : "嘉立创插件还没有经你授权。只读项目里也能授权，只记在这台电脑上、不写进项目；以后信任这个项目，要再授权一次。",
+        text: project.trusted ? "读写嘉立创工程前，要你同意一次。" : "读嘉立创工程前，要你同意一次。",
         actions: [act("authorize", "授权嘉立创插件", true)],
       };
     case "authorizing":
@@ -150,7 +148,7 @@ function edaStep(input: GuideInput): GuideStep {
       return {
         ...base,
         mark: "none",
-        text: "授权卡已经发到下面的对话里，等你回答。",
+        text: "授权卡在下面的对话里。",
         actions: [],
         done: false,
       };

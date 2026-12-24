@@ -5,10 +5,7 @@ import {
   type DecisionCardRequest,
   JsonlSessionStore,
   LeadEngineerAgent,
-  ModelRouter,
-  OfficialSdkTransport,
   PolicyEngine,
-  parseModelSpec,
   StdioMcpClient,
 } from "@nexteda/agent-runtime";
 import {
@@ -18,6 +15,7 @@ import {
   type WorkerConfig,
   type WorkerReport,
 } from "../shared/agent-protocol";
+import { MODEL_CONTROL } from "../shared/settings";
 import { AgentSession, secretRedactor, ToolOutcomeCursor, transcriptOf } from "./agent-session";
 import { BoardFeed, boardOptions } from "./board";
 import { DesignFacts } from "./design-facts";
@@ -26,8 +24,7 @@ import { authorizePlugin, EDA_PLUGIN_ID, EdaProbe } from "./eda-probe";
 import { lookupExperience } from "./experience";
 import { exportBundle } from "./export-bundle";
 import { explainModelError } from "./model-errors";
-import { customWindowProbe, providerRegistry } from "./registry";
-import { leadTarget } from "./target";
+import { liveModels, type ModelConfig, setKeys } from "./models";
 
 /** 跨天会话的 id：一个项目目录一份对话 */
 const SESSION_ID = "desktop";
@@ -100,25 +97,10 @@ async function createSession(
   eda: EdaProbe | undefined;
   facts: DesignFacts;
   exportTo: (outputPath: string) => void;
+  switchModel: (config: ModelConfig, keys: Record<string, unknown>) => void;
 }> {
-  const spec = parseModelSpec(config.model);
-  if (!spec)
-    throw new Error(`模型写法不对：「${config.model}」，应为 provider/model 或 provider/model#effort`);
-  const reviewer = config.reviewer ? parseModelSpec(config.reviewer) : undefined;
-  if (config.reviewer && !reviewer) throw new Error(`复核模型写法不对：「${config.reviewer}」`);
-  const registry = providerRegistry(config);
-  const probeWindows = customWindowProbe(
-    registry,
-    config,
-    [spec, reviewer].filter((s) => s?.provider === "custom").map((s) => s?.model ?? ""),
-  );
-  void probeWindows();
-  const transport = new OfficialSdkTransport({ registry });
-  const router = new ModelRouter({
-    registry,
-    transport,
-    routing: { default: spec, ...(reviewer ? { overrides: { reviewer } } : {}) },
-  });
+  const models = liveModels(config);
+  let lead: LeadEngineerAgent | undefined;
   // 决策卡：运行时的副作用审批和宿主的确认都经这个会话发给用户
   let session: AgentSession | undefined;
   let board: BoardFeed | undefined;
@@ -164,9 +146,9 @@ async function createSession(
     (onEvent) => {
       const agent = new LeadEngineerAgent({
         projectRoot: config.projectDir ?? "",
-        target: leadTarget(config, spec),
-        transport,
-        router,
+        target: models.target(),
+        transport: models.transport,
+        router: models.router,
         policy,
         ...(agentHost ? { host: agentHost } : {}),
         ...(packCatalog ? { skillsMarkdown: packCatalog } : {}),
@@ -175,6 +157,7 @@ async function createSession(
         onEvent,
       });
       agent.loadSession();
+      lead = agent;
       // 已有的历史（恢复的会话）里的工具结果不再发
       const outcomes = new ToolOutcomeCursor(agent.getHistory().length);
       return {
@@ -183,7 +166,7 @@ async function createSession(
             return await agent.runTurn(text, images, options);
           } finally {
             // 本机 Ollama 的模型这时才加载，能读到它真实的窗口
-            void probeWindows();
+            void models.probeWindows();
           }
         },
         transcript: () => transcriptOf(agent.getHistory()),
@@ -191,8 +174,9 @@ async function createSession(
       };
     },
     send,
-    secretRedactor(process.env),
-    (err) => explainModelError(err, spec.provider, spec.model),
+    // 密钥能中途换，每次都按现在的环境抹
+    (text) => secretRedactor(process.env)(text),
+    (err) => explainModelError(err, models.spec().provider, models.spec().model),
     {
       recheckEda: () => void eda?.check(),
       lookupExperience: (query) => {
@@ -221,7 +205,14 @@ async function createSession(
       return send({ type: "export", status: { state: "failed", path: outputPath, message: "没有连上项目" } });
     void exportBundle(host, outputPath, (status) => send({ type: "export", status }));
   };
-  return { session, hostStatus, board, eda, facts, exportTo };
+  const switchModel = (next: ModelConfig, keys: Record<string, unknown>) => {
+    // 一轮中途不换：密钥和模型都等这一轮结束
+    session?.whenIdle(() => {
+      setKeys(process.env, keys);
+      lead?.setTarget(models.apply(next));
+    });
+  };
+  return { session, hostStatus, board, eda, facts, exportTo, switchModel };
 }
 
 async function main(): Promise<void> {
@@ -231,10 +222,20 @@ async function main(): Promise<void> {
   const send = (message: ServerMessage) => {
     for (const port of ports) port.postMessage(message);
   };
-  const { session, hostStatus, board, eda, facts, exportTo } = await createSession(config, send);
+  const { session, hostStatus, board, eda, facts, exportTo, switchModel } = await createSession(config, send);
 
   parentPort.on("message", (event) => {
-    const data = event.data as { type?: unknown; outputPath?: unknown } | null;
+    const data = event.data as {
+      type?: unknown;
+      outputPath?: unknown;
+      config?: ModelConfig;
+      keys?: Record<string, unknown>;
+    } | null;
+    // 设置页换了模型或密钥（主进程校验过）
+    if (data?.type === MODEL_CONTROL) {
+      if (data.config && data.keys) switchModel(data.config, data.keys);
+      return;
+    }
     // 主进程的指令（只有主进程能发）：导出路径是用户在系统保存对话框里选的
     if (data?.type === "export-bundle") {
       if (typeof data.outputPath === "string" && data.outputPath !== "") exportTo(data.outputPath);

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ElectronApplication, _electron as electron, expect, type Page, test } from "@playwright/test";
 import { type Gateway, startGateway } from "./gateway";
+import { freshUserData } from "./user-data";
 
 // 设 NEXTEDA_SCREENSHOTS=<目录> 时，关键状态顺手截图（design/设计.md 第 9 节）；亮暗靠模拟页面的 prefers-color-scheme
 const SHOTS = process.env.NEXTEDA_SCREENSHOTS;
@@ -22,11 +23,12 @@ test.afterEach(async () => {
 
 async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
   const app = await electron.launch({
-    args: SHOTS ? [".", "--force-device-scale-factor=1"] : ["."],
+    args: SHOTS ? [".", freshUserData(), "--force-device-scale-factor=1"] : [".", freshUserData()],
     cwd: join(__dirname, ".."),
     env: {
       ...process.env,
       ANTHROPIC_API_KEY: "sk-ant-e2e-secret-0123456789",
+      NEXTEDA_USE_ENV_KEYS: "1",
       NEXTEDA_BASE_URL: gateway.url,
       NEXTEDA_PROJECT_DIR: projectDir,
       NEXTEDA_TRUST: "1",
@@ -211,32 +213,3 @@ test("在跑的一轮遇到 Worker 崩溃：这一轮标失败并说原因", asy
   await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
   await app.close();
 });
-
-// 两种情况各起一个测试：同一份数据开第二次时对话已经恢复，不在首页，量不到东西
-for (const [reducedMotion, moves, name] of [
-  ["no-preference", 1, "首页到对话：输入框滑过去"],
-  ["reduce", 0, "首页到对话：减少动态效果时直接换位置"],
-] as const) {
-  test(name, async () => {
-    const { app, page } = await launch();
-    await page.emulateMedia({ reducedMotion });
-    await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
-    await expect(pane(page).getByRole("heading", { name: "想做一块什么板子？" })).toBeVisible();
-    // 动画只有几百毫秒：记下谁调过，不靠赶时间去看
-    await page.evaluate(() => {
-      type Animate = (this: { tagName: string }, ...args: unknown[]) => unknown;
-      const w = globalThis as unknown as { __moves: number; Element: { prototype: { animate: Animate } } };
-      w.__moves = 0;
-      const animate = w.Element.prototype.animate;
-      w.Element.prototype.animate = function (...args) {
-        if (this.tagName === "FORM") w.__moves += 1;
-        return animate.apply(this, args);
-      };
-    });
-    await box(page).fill("做一块板");
-    await box(page).press("Enter");
-    await expect(pane(page).getByRole("log")).toContainText("收到：做一块板");
-    expect(await page.evaluate(() => (globalThis as unknown as { __moves: number }).__moves)).toBe(moves);
-    await app.close();
-  });
-}

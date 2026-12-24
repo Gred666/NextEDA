@@ -71,6 +71,16 @@ export function parseSettingsUpdate(value: unknown): SettingsUpdate | { error: s
     if (typeof custom === "string") return { error: custom };
     if (custom) settings.custom = custom;
   }
+  const theme = value.settings.theme;
+  if (theme !== undefined) {
+    if (theme !== "system" && theme !== "light" && theme !== "dark") return { error: "主题不认识" };
+    settings.theme = theme;
+  }
+  const useEnvKeys = value.settings.useEnvKeys;
+  if (useEnvKeys !== undefined) {
+    if (!Array.isArray(useEnvKeys) || !useEnvKeys.every(isProvider)) return { error: "密钥的厂商不认识" };
+    settings.useEnvKeys = [...new Set(useEnvKeys)];
+  }
   const keys: SettingsUpdate["keys"] = {};
   for (const [id, key] of Object.entries(value.keys)) {
     if (!isProvider(id)) return { error: "密钥的厂商不认识" };

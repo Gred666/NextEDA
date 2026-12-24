@@ -1,10 +1,9 @@
-import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { explainProblem } from "../../shared/problem";
-import { modelLabel } from "../../shared/settings";
 import { ErrorBoundary } from "../ErrorBoundary";
 import homeStyles from "../home/Home.module.css";
-import { Traces } from "../home/Traces";
-import { arrowUpward, stop } from "../icon/glyphs";
+import type { Prompt } from "../home/prompts";
+import { arrowUpward, chevronRight, stop } from "../icon/glyphs";
 import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
 import { Explained, Technical } from "../Technical";
@@ -20,7 +19,7 @@ import type { useAgentChat } from "./useAgentChat";
 export function ChatPane({
   chat,
   keyMissing,
-  model,
+  controls,
   onOpenSettings,
   guide,
   notices,
@@ -30,8 +29,8 @@ export function ChatPane({
   chat: ReturnType<typeof useAgentChat>;
   /** 主程用的那家模型还没有密钥：助手起来了但回答不了 */
   keyMissing: boolean;
-  /** 主程用的模型名，写在输入框左下角；设置还没读到时是 null */
-  model: string | null;
+  /** 发送按钮左边的上下文圆环和模型按钮 */
+  controls: ReactNode;
   onOpenSettings: () => void;
   /** 输入框上面的首次使用指引 */
   guide?: ReactNode;
@@ -39,8 +38,8 @@ export function ChatPane({
   notices?: ReactNode;
   /** 右边没有图：对话居中一栏 */
   solo: boolean;
-  /** 首页（还没聊过、也没有图）：标题和走线；`below` 是输入框下面的内容。不是首页时是 null */
-  home: { below: ReactNode } | null;
+  /** 首页（还没聊过、也没有图）：问题和例子；`below` 是输入框下面的内容。不是首页时是 null */
+  home: { prompt: Prompt; below: ReactNode } | null;
 }) {
   const { state, send, cancel, restart, decide } = chat;
   const thread = useRef<HTMLDivElement>(null);
@@ -52,7 +51,6 @@ export function ChatPane({
       : [],
   );
   const asking = pending[0];
-  useComposerMove(dock, home !== null);
   const answer = (id: string, approved: boolean) => {
     answered.current = performance.now();
     decide(id, approved);
@@ -65,9 +63,8 @@ export function ChatPane({
       className={`${styles.pane} ${home ? styles.home : solo ? styles.solo : ""}`}
       aria-label="和 NextEDA 团队对话"
     >
-      {home && <Traces />}
       <h1 className={home ? homeStyles.title : styles.srOnly}>
-        {home ? "想做一块什么板子？" : "和 NextEDA 团队对话"}
+        {home ? home.prompt.title : "和 NextEDA 团队对话"}
       </h1>
       <ErrorBoundary>
         <Transcript box={thread} state={state} hidden={home !== null} onOpenSettings={onOpenSettings} />
@@ -104,20 +101,11 @@ export function ChatPane({
             </div>
           )}
           {guide}
-          <Composer state={state} onSend={send} onCancel={cancel} large={home !== null}>
+          <Composer state={state} onSend={send} onCancel={cancel} example={home?.prompt.example}>
             <span className={styles.meta}>
-              {model !== null && (
-                <button
-                  type="button"
-                  className={styles.model}
-                  title={`换模型（现在是 ${model}）`}
-                  onClick={onOpenSettings}
-                >
-                  {modelLabel(model)}
-                </button>
-              )}
               <WorkerStatus state={state} keyMissing={keyMissing} />
             </span>
+            {controls}
           </Composer>
         </div>
         {home && <div className={styles.below}>{home.below}</div>}
@@ -126,29 +114,7 @@ export function ChatPane({
   );
 }
 
-/** 首页和对话之间，输入框从原来的地方滑到新地方（样稿 331-layout），不是跳过去。减少动态效果时不动 */
-function useComposerMove(dock: RefObject<HTMLDivElement | null>, home: boolean) {
-  const last = useRef<{ home: boolean; box: DOMRect } | null>(null);
-  useLayoutEffect(() => {
-    const form = dock.current?.querySelector("form");
-    if (!form) return;
-    const box = form.getBoundingClientRect();
-    const was = last.current;
-    last.current = { home, box };
-    if (!was || was.home === home || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const style = getComputedStyle(form);
-    const x = was.box.left + was.box.width / 2 - box.left - box.width / 2;
-    form.animate(
-      [{ transform: `translate(${x}px, ${was.box.bottom - box.bottom}px)` }, { transform: "none" }],
-      {
-        duration: Number.parseFloat(style.getPropertyValue("--spring-duration")) || 0,
-        easing: style.getPropertyValue("--spring").trim() || "ease-out",
-      },
-    );
-  });
-}
-
-/** 助手进程的状态。就绪时只给读屏（界面上没有要说的），有事时写在输入框左下角 */
+/** 助手进程的状态。就绪时只给读屏（界面上没有要说的），起不来、退出时写在输入框左下角 */
 function WorkerStatus({ state, keyMissing }: { state: ChatState; keyMissing: boolean }) {
   const phase = state.worker.phase;
   // 助手进程起来了，但没有密钥就回答不了：状态要说实话，不能写「就绪」
@@ -156,16 +122,17 @@ function WorkerStatus({ state, keyMissing }: { state: ChatState; keyMissing: boo
   const text = blocked
     ? "还不能回答：没填密钥"
     : { starting: "正在启动", ready: "助手就绪", crashed: "助手已退出" }[phase];
-  const kind = (blocked ? "none" : { starting: "progress", ready: "pass", crashed: "fail" }[phase]) as
+  const kind = (blocked ? "warn" : { starting: "progress", ready: "pass", crashed: "fail" }[phase]) as
     | "progress"
     | "pass"
     | "fail"
-    | "none";
+    | "warn";
   return (
     <span
       role="status"
       aria-label="助手状态"
-      className={phase === "ready" && !keyMissing ? styles.srOnly : styles.status}
+      // 缺密钥由模型按钮和对话里那一行说，这里只给读屏
+      className={phase === "ready" ? styles.srOnly : styles.status}
     >
       <Mark kind={kind} />
       {text}
@@ -221,7 +188,8 @@ function Transcript({
   );
 }
 
-function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () => void }) {
+/** 只有变了的那一条重画：对话长了以后，出字时每帧重画几百条会卡 */
+const Entry = memo(function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () => void }) {
   if (item.kind === "user") return <p className={styles.user}>{item.text}</p>;
   if (item.kind === "note") return <p className={styles.note}>{item.text}</p>;
   const last = item.parts.at(-1);
@@ -234,6 +202,7 @@ function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () =>
     !asking && !busy && item.status === "streaming" && (item.thinking || !last || last.type !== "text");
   return (
     <div className={styles.agent}>
+      {item.thought && item.thought.since === undefined && <Thought {...item.thought} />}
       {grouped(item.parts).map((group, n, all) => {
         const tools = group.filter((p) => p.type === "tool");
         const first = group[0] as AgentPart;
@@ -286,7 +255,7 @@ function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () =>
       )}
     </div>
   );
-}
+});
 
 /** 挨着的工具调用归成一组，别的片段各自一组。问过你的那一步从组里拿出来，和问它的决定并在一起 */
 export function grouped(parts: AgentPart[]): AgentPart[][] {
@@ -325,6 +294,21 @@ function Part({ part }: { part: AgentPart }): ReactNode {
   return part.type === "notice" ? <p className={styles.line}>{part.text}</p> : null;
 }
 
+/** 「想了 14 秒」，点开看想了什么；厂商不给内容时只有这一行 */
+function Thought({ text, ms }: { text: string; ms: number }) {
+  const label = `想了 ${Math.max(1, Math.round(ms / 1000))} 秒`;
+  if (!text.trim()) return <p className={styles.think}>{label}</p>;
+  return (
+    <details className={styles.think}>
+      <summary>
+        <Icon glyph={chevronRight} size={16} decorative />
+        {label}
+      </summary>
+      <p>{text}</p>
+    </details>
+  );
+}
+
 /** 等待提示：200 ms 内什么都不显示（CSS 延迟淡入），超过 5 s 改写成已等多少秒（design/设计.md 7.1.2） */
 function Waiting({ thinking }: { thinking: boolean }) {
   const [seconds, setSeconds] = useState(0);
@@ -342,21 +326,18 @@ function Waiting({ thinking }: { thinking: boolean }) {
   );
 }
 
-const HOME_PLACEHOLDER =
-  "说说用途、要用的器件、不能改的东西。比如：用 ESP32-C3 和 SHT40 做一块 USB-C 供电的温湿度小板，双层，在嘉立创贴片";
-
 function Composer({
   state,
   onSend,
   onCancel,
-  large,
+  example,
   children,
 }: {
   state: ChatState;
   onSend: (text: string) => void;
   onCancel: () => void;
-  /** 首页的大输入框 */
-  large: boolean;
+  /** 首页的大输入框里示范怎么说；对话中的输入框没有 */
+  example: string | undefined;
   /** 左下角：模型名和助手状态 */
   children: ReactNode;
 }) {
@@ -364,15 +345,6 @@ function Composer({
   const field = useRef<HTMLTextAreaElement>(null);
   const running = state.activeTurnId !== null;
   const sendable = canSend(state) && text.trim() !== "";
-
-  // 高度随内容长高，到 160 封顶
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 文字变了就要量高度
-  useLayoutEffect(() => {
-    const el = field.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
-  }, [text]);
 
   const submit = () => {
     if (!sendable) return;
@@ -382,7 +354,7 @@ function Composer({
 
   return (
     <form
-      className={`${styles.composer} ${large ? styles.large : ""}`}
+      className={`${styles.composer} ${example ? styles.large : ""}`}
       onSubmit={(e) => {
         e.preventDefault();
         submit();
@@ -392,7 +364,7 @@ function Composer({
         ref={field}
         className={styles.field}
         aria-label="给 NextEDA 的话"
-        placeholder={large ? HOME_PLACEHOLDER : "给 NextEDA 的话"}
+        placeholder={example ? `说说用途、要用的器件、不能改的东西。比如：${example}` : "给 NextEDA 的话"}
         rows={1}
         value={text}
         onChange={(e) => setText(e.target.value)}

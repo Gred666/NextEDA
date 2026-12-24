@@ -21,6 +21,7 @@ import {
   type Page,
   test,
 } from "@playwright/test";
+import { frames } from "./frames";
 import { type Gateway, startGateway } from "./gateway";
 import { realSheet, tiled, withoutParts } from "./sheets";
 
@@ -81,6 +82,7 @@ async function launch(
   const env = {
     ...process.env,
     ANTHROPIC_API_KEY: "sk-ant-e2e-host-0123456789",
+    NEXTEDA_USE_ENV_KEYS: "1",
     NEXTEDA_BASE_URL: gateway.url,
     NEXTEDA_HOST_BIN: HOST_BIN,
     NEXTEDA_PLUGINS_DIR: join(REPO, "plugins"),
@@ -384,7 +386,7 @@ test("检查页：用户手改了证据绑定的文件，核对后标黄失效",
     .getByRole("button")
     .click();
   await expect(stage(again.page)).toBeVisible();
-  await expect(again.page.getByRole("heading", { name: "想做一块什么板子？" })).toHaveCount(0);
+  await expect(again.page.getByRole("heading", { level: 1, name: /？$/ })).toHaveCount(0);
   await expect(field).toHaveValue("话打到一半");
   await again.app.close();
 });
@@ -1087,41 +1089,15 @@ test("决定卡认 PCB 的改动：普通话写改了什么，不报处数，不
   await app.close();
 });
 
-/** 量一段操作期间每一帧隔了多久（真窗口里的 rAF），返回中位、95%、最长（毫秒） */
-async function frames(page: Page, act: () => Promise<unknown>) {
-  await page.evaluate(() => {
-    const w = globalThis as unknown as {
-      __f: number[];
-      __round: number;
-      requestAnimationFrame(f: (t: number) => void): void;
-    };
-    w.__f = [];
-    // 每次量换一个轮次：上一次的回调链看到轮次变了就停，不会几条链一起往里记
-    w.__round = (w.__round ?? 0) + 1;
-    const round = w.__round;
-    let last = 0;
-    const tick = (t: number) => {
-      if (last) w.__f.push(t - last);
-      last = t;
-      if (w.__round === round) w.requestAnimationFrame(tick);
-    };
-    w.requestAnimationFrame(tick);
-  });
-  await act();
-  return page.evaluate(() => {
-    const w = globalThis as unknown as { __f: number[]; __round: number };
-    w.__round++;
-    const sorted = [...w.__f].sort((a, b) => a - b);
-    const at = (q: number) => Number((sorted[Math.floor((sorted.length - 1) * q)] ?? 0).toFixed(1));
-    return { n: sorted.length, p50: at(0.5), p95: at(0.95), max: at(1) };
-  });
-}
-
-// 只在量性能时跑：NEXTEDA_PERF=1，单独跑，别和别的重任务并行
-for (const [name, copies] of [
-  ["用例 1 的图（25 个器件）", 1],
-  ["合成图（200 个器件）", 8],
-  ["合成图（1000 个器件）", 40],
+// 只在量性能时跑：NEXTEDA_PERF=1，单独跑，别和别的重任务并行。
+// 上限（毫秒）取 2026-12-24 屏幕外连量三次里最差值的约两倍（docs/VERIFICATION.md），只拦成倍变慢和卡死：
+// p50、p95 是帧间隔，freeze 是最长的一帧，prepare 是准备图纸时主线程最长连着忙
+const SMALL = { p50: 20, p95: 60, freeze: 900, prepare: 1200 };
+const HUGE = { p50: 30, p95: 220, freeze: 2500, prepare: 5000 };
+for (const [name, copies, limit] of [
+  ["用例 1 的图（25 个器件）", 1, SMALL],
+  ["合成图（200 个器件）", 8, SMALL],
+  ["合成图（1000 个器件）", 40, HUGE],
 ] as const) {
   test(`图纸画布帧时间：${name}`, async () => {
     test.skip(!process.env.NEXTEDA_PERF, "量性能时设 NEXTEDA_PERF=1");
@@ -1138,105 +1114,107 @@ for (const [name, copies] of [
       Math.round(Math.max(0, ...(globalThis as unknown as { __long: number[] }).__long)),
     );
     console.log(`准备图纸时主线程最长连着忙 ${longest} ms`);
+    expect.soft(longest, "准备图纸时卡住的时间").toBeLessThan(limit.prepare);
+    const measure = async (what: string, act: () => Promise<unknown>) => {
+      const f = await frames(page, act);
+      console.log(what, f);
+      expect.soft(f.p50, `${what} p50`).toBeLessThan(limit.p50);
+      expect.soft(f.p95, `${what} p95`).toBeLessThan(limit.p95);
+      expect.soft(f.max, `${what} 最长一帧`).toBeLessThan(limit.freeze);
+    };
     await settled(sheet);
     const canvas = sheet.getByRole("group", { name: /原理图/ });
     const box = (await canvas.boundingBox()) as { x: number; y: number; width: number; height: number };
     const [cx, cy] = [box.x + box.width / 2, box.y + box.height / 2];
     await page.mouse.move(cx, cy);
-    console.log(
-      "滚轮缩放",
-      await frames(page, async () => {
-        for (const dy of [-200, -200, -200, -200, 200, 200, 200, 200, -300, 300]) {
-          await page.mouse.wheel(0, dy);
-          await page.waitForTimeout(120);
-        }
-        await page.waitForTimeout(600);
-      }),
-    );
-    console.log(
-      "拖动和甩",
-      await frames(page, async () => {
-        for (let round = 0; round < 4; round++) {
-          await page.mouse.move(cx, cy);
-          await page.mouse.down();
-          const dir = round % 2 ? 1 : -1;
-          for (let i = 1; i <= 30; i++) await page.mouse.move(cx + dir * i * 8, cy + dir * i * 4);
-          await page.mouse.up();
-          await page.waitForTimeout(400);
-        }
-      }),
-    );
-    console.log(
-      "飞到器件再回来",
-      await frames(page, async () => {
-        for (let i = 0; i < 4; i++) {
-          await shown(sheet, "[data-ref]").nth(i).click({ force: true });
-          await page.waitForTimeout(700);
-          await canvas.press("Escape");
-          await page.waitForTimeout(700);
-        }
-      }),
-    );
-    console.log(
-      "翻页再回来",
-      await frames(page, async () => {
-        for (let i = 0; i < 4; i++) {
-          await stage(page).getByRole("tab", { name: "检查" }).click();
-          await page.waitForTimeout(300);
-          await stage(page).getByRole("tab", { name: "原理图" }).click();
-          await page.waitForTimeout(300);
-        }
-      }),
-    );
+    await measure("滚轮缩放", async () => {
+      for (const dy of [-200, -200, -200, -200, 200, 200, 200, 200, -300, 300]) {
+        await page.mouse.wheel(0, dy);
+        await page.waitForTimeout(120);
+      }
+      await page.waitForTimeout(600);
+    });
+    await measure("拖动和甩", async () => {
+      for (let round = 0; round < 4; round++) {
+        await page.mouse.move(cx, cy);
+        await page.mouse.down();
+        const dir = round % 2 ? 1 : -1;
+        for (let i = 1; i <= 30; i++) await page.mouse.move(cx + dir * i * 8, cy + dir * i * 4);
+        await page.mouse.up();
+        await page.waitForTimeout(400);
+      }
+    });
+    await measure("飞到器件再回来", async () => {
+      for (let i = 0; i < 4; i++) {
+        await shown(sheet, "[data-ref]").nth(i).click({ force: true });
+        await page.waitForTimeout(700);
+        await canvas.press("Escape");
+        await page.waitForTimeout(700);
+      }
+    });
+    await measure("翻页再回来", async () => {
+      for (let i = 0; i < 4; i++) {
+        await stage(page).getByRole("tab", { name: "检查" }).click();
+        await page.waitForTimeout(300);
+        await stage(page).getByRole("tab", { name: "原理图" }).click();
+        await page.waitForTimeout(300);
+      }
+    });
     await app.close();
   });
 }
 
 const guide = (page: Page) => page.getByRole("region", { name: "开始之前" });
 
-test("第一次打开：没填密钥、没开项目，各有一句话和能点的下一步；关于里说明第三方许可声明在开发环境没有", async () => {
+test("第一次打开：首页不列没做完的事；话发出去以后在对话里说卡住的那一件；设置里有许可声明", async () => {
   const { app, page } = await launch({ ANTHROPIC_API_KEY: "" });
-  await expect(guide(page)).toBeVisible();
+  await expect(pane(page).getByRole("button", { name: "选择模型" })).toBeVisible();
+  await expect(guide(page)).toHaveCount(0);
   // 没密钥：助手进程起来了但回答不了，状态不能写「就绪」
   await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("还不能回答：没填密钥");
-  await expect(guide(page)).toContainText("还没有 Anthropic（Claude） 的密钥");
-  await expect(guide(page)).toContainText("还没有打开项目，助手读不到你的工程文件");
-  await expect(guide(page)).toContainText("打开项目后，这里会检查你装没装嘉立创EDA 专业版");
-  // 首页的「最近的项目」旁边已经有打开按钮，指引里不放第二个
-  await expect(guide(page).getByRole("button", { name: "选项目文件夹" })).toHaveCount(0);
   await shot(page, "guide-first-run");
 
-  await guide(page).getByRole("button", { name: "填写密钥" }).click();
-  const dlg = page.getByRole("dialog");
-  await expect(dlg).toBeVisible();
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const dlg = page.getByRole("dialog", { name: "设置" });
+  await dlg.getByRole("button", { name: "关于" }).click();
   await dlg.getByRole("button", { name: "查看第三方许可声明" }).click();
   await expect(dlg).toContainText("开发环境里没有这份文件");
   await shot(page, "guide-about");
-  await dlg.getByRole("button", { name: "取消" }).click();
+  await dlg.getByRole("button", { name: "关闭" }).click();
 
-  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
-  // 做完的不再占地方
-  await expect(guide(page)).not.toContainText("项目文件夹");
+  await say(page, "看看工程");
+  await expect(guide(page)).toContainText("还没有 Anthropic（Claude） 的密钥");
+  // 只说现在卡住的那一件
+  await expect(guide(page).getByRole("listitem")).toHaveCount(1);
+  await guide(page).getByRole("button", { name: "填写密钥" }).click();
+  await expect(dlg).toBeVisible();
   await app.close();
 });
+
+/** 首页不放指引：说一句话进到对话里，再看卡在哪一步 */
+async function leaveHome(page: Page) {
+  await say(page, "看看工程");
+  await expect(log(page)).toContainText("收到：看看工程");
+}
 
 test("嘉立创专业版：要授权 → 授权卡 → 没装 / 版本不认识 / 就绪，每种说一句话；就绪后指引消失", async () => {
   const { pluginsDir, hostBin, setMode } = fakeEda(userData, { dir: "fake-eda-probe", entry: "probe.mjs" });
   setMode("missing");
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });
-  await expect(guide(page)).toContainText("还没有打开项目"); // 有密钥：只列没做完的
+  await leaveHome(page);
+  await expect(guide(page)).toContainText("还没有打开项目"); // 有密钥：跳到下一件
   await expect(guide(page)).not.toContainText("模型密钥");
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
 
-  await expect(guide(page)).toContainText("只读项目里也能授权");
+  await expect(guide(page)).toContainText("读嘉立创工程前");
   await expect(guide(page).getByRole("button", { name: "授权嘉立创插件" })).toBeVisible();
   await shot(page, "guide-eda-readonly");
   await trustProject(app, page);
 
-  await expect(guide(page)).toContainText("嘉立创插件还没有经你授权");
+  await expect(guide(page)).toContainText("读写嘉立创工程前");
   await shot(page, "guide-eda-authorize");
   await guide(page).getByRole("button", { name: "授权嘉立创插件" }).click();
-  await expect(guide(page)).toContainText("授权卡已经发到下面的对话里");
+  await expect(guide(page)).toContainText("授权卡在下面的对话里");
   const card = asks(page).first();
   await expect(card).toBeVisible();
   await card.getByRole("button", { name: /^同意/ }).click();
@@ -1266,6 +1244,7 @@ test("授权记录写不进去：说没有授权成功和原因，指引回到�
     LOCALAPPDATA: appData,
   });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await leaveHome(page);
   await expect(guide(page).getByRole("button", { name: "授权嘉立创插件" })).toBeVisible();
   // 授权记录要写的位置被一个同名目录占住
   const [key] = readdirSync(join(appData, "NextEDA", "readonly"));
@@ -1344,6 +1323,7 @@ test("只读项目里授权：项目里一个文件都不写；记在应用缓�
     });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
   await expect(projectButton(page)).toContainText("只读");
+  await leaveHome(page);
   const before = files(project);
 
   await guide(page).getByRole("button", { name: "授权嘉立创插件" }).click();
@@ -1354,7 +1334,7 @@ test("只读项目里授权：项目里一个文件都不写；记在应用缓�
 
   // 两种模式的钉住表分开：信任后要再授权一次（指引里已经说了）
   await trustProject(app, page);
-  await expect(guide(page)).toContainText("嘉立创插件还没有经你授权");
+  await expect(guide(page)).toContainText("读写嘉立创工程前");
   await openProjectMenu(page);
   await expect(plugins(page).getByRole("button", { name: "授权" })).toBeVisible();
   // 授权记录写在本次测试的目录里，不是用户真实的 %LOCALAPPDATA%（playwright.config.ts）
