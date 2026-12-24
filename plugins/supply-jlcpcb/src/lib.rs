@@ -256,7 +256,7 @@ pub struct SupplyServer;
 fn tool() -> Tool {
     let mut tool = Tool::new(
         "stock_check",
-        "Stock and USD unit price of LCSC parts at JLCPCB, for single codes or a whole BOM. Run it before an order. Lists short, out-of-stock, price-increased and unknown parts; never read unknown or sample data as in stock. A live answer also writes supply.json (`supplyFile`), which datasheet_check_selection takes as supplyPath: pass that file, never retype stock numbers.",
+        "Stock and USD unit price of LCSC parts at JLCPCB, for single codes or a whole BOM. Run it before an order. Lists short, out-of-stock, price-increased and unknown parts; never read unknown or sample data as in stock. A live answer also writes supply.json (`supplyFile`), which datasheet_check_selection takes as supplyPath: pass that file (under a host, its nexteda://run/ link from the result), never retype stock numbers.",
         object!({
             "type": "object",
             "properties": {
