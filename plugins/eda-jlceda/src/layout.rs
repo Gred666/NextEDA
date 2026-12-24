@@ -1434,7 +1434,7 @@ mod tests {
             "design": {"parts":{"R1":{}, "C1":{}}, "wires":{}, "nets":nets, "vias":{}, "pcbNets":nets,
                 "placements":{"R1":row(100, 0), "C1":row(300, 90)}},
             "geometry": {
-                "copper":[{"id":1,"plane":false}, {"id":2,"plane":false}], "components":{}, "footprints":{},
+                "copper":[{"id":1,"plane":false}, {"id":2,"plane":false}], "layers":[], "components":{}, "footprints":{},
                 "pads":[pad("r1","R1","1","SIG"), pad("r2","R1","2","GND"), pad("c1","C1","1","SIG"), pad("c2","C1","2","GND")],
                 "tracks":[
                     {"kind":"polyline","id":"edge","net":null,"layer":11,"width":10,"path":["R",0,500,1000,500,0,0]},

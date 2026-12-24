@@ -20,6 +20,7 @@ const { inspectPack, crossCheck, measurePadCopper, suggestedEvidence, exportsRea
 const { writeReportsToRunDir } = await import('../lib/report.mjs');
 const { readLimits } = await import('../lib/decoupling.mjs');
 const { CopperUnsupported } = await import('../lib/copper.mjs');
+const { drawBoard, DrawUnsupported, MASK_COLORS, FINISH_COLORS } = await import('../lib/draw.mjs');
 
 export const TOOLS = [
   {
@@ -118,6 +119,32 @@ export const TOOLS = [
         },
         pad: { type: 'string', description: 'Designator and pad number, for example U2.4.' },
         withinMm: { type: 'number', exclusiveMinimum: 0, maximum: 500, description: 'Radius around the pad centre in mm; default 15.' },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'mfg_draw_board',
+    title: 'Draw the board from the Gerber files',
+    description:
+      'Draw the board as SVG from the exported Gerber and drill files, the ones that get made. pcb.svg is the routed board in the layer colours of the editor, one group per layer; board-top.svg and board-bottom.svg show the finished bare board from each side, without parts. ' +
+      'board.json lists the views, the layers, and every part with its side, position, box, pads and nets. The pictures are for the user; read board.json for facts. Run it after each export so the user sees the present board. ' +
+      'Pass boardSnapshot (jlceda_read_board with geometry:true) for the part boxes and layer colours of the project; without it the parts come from the flying probe file in the ZIP. ' +
+      'Neither the files nor the project say which solder mask colour was ordered: pass maskColor when the user has chosen one, otherwise the board is drawn green and maskColorFrom says "default".',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        gerberZip: { type: 'string', description: 'Absolute path to Gerber/Excellon ZIP archive.' },
+        gerberDir: { type: 'string', description: 'Absolute path to unpacked Gerber/Excellon directory.' },
+        boardSnapshot: {
+          oneOf: [
+            { type: 'string', description: 'Absolute path to a board snapshot JSON file.' },
+            { type: 'object', description: 'Inline board snapshot JSON object.' },
+          ],
+        },
+        maskColor: { type: 'string', enum: Object.keys(MASK_COLORS), description: 'Solder mask colour; default green.' },
+        finish: { type: 'string', enum: Object.keys(FINISH_COLORS), description: 'Colour of bare copper: gold for ENIG, silver for HASL; default gold.' },
       },
       additionalProperties: false,
     },
@@ -323,6 +350,44 @@ function handlePadCopper(args, meta) {
   return { ...out, files: ['pad-copper.json'], pathsRelativeToRunDir: true };
 }
 
+function handleDrawBoard(args, meta) {
+  assertKnownArgs(TOOLS[3], args);
+  const gerberZip = requireReadablePath(args.gerberZip, 'gerberZip', 'file');
+  const gerberDir = requireReadablePath(args.gerberDir, 'gerberDir', 'dir');
+  if (!gerberZip && !gerberDir) throw new ToolError('either gerberZip or gerberDir is required');
+  if (gerberZip && gerberDir) throw new ToolError('specify only one of gerberZip or gerberDir');
+  const snapshot = loadJsonArg(args.boardSnapshot, 'boardSnapshot', false);
+  for (const [key, names] of [['maskColor', MASK_COLORS], ['finish', FINISH_COLORS]]) {
+    if (args[key] !== undefined && !Object.hasOwn(names, args[key])) throw new ToolError(`${key} must be one of ${Object.keys(names).join(', ')}`);
+  }
+  const runDir = runDirOf(meta);
+  let drawn;
+  try {
+    drawn = drawBoard(inspectPack({ gerberZip, gerberDir }), { snapshot, maskColor: args.maskColor, finish: args.finish, sources: exportsRead({ gerberZip, gerberDir }) });
+  } catch (err) {
+    if (err instanceof DrawUnsupported) throw new ToolError(err.message);
+    throw err;
+  }
+  const { files, board } = drawn;
+  files.set('board.json', `${JSON.stringify(board, null, 2)}\n`);
+  for (const [name, text] of files) fs.writeFileSync(path.join(runDir, name), text, 'utf8');
+  const { maskColor, maskColorFrom, finish, finishFrom } = board.appearance;
+  return {
+    views: Object.fromEntries(Object.entries(board.views).map(([name, v]) => [name, v.file])),
+    sizeMm: board.size,
+    copperLayers: board.copperLayers,
+    partCount: Object.keys(board.parts).length,
+    partsFrom: board.partsFrom,
+    maskColor,
+    maskColorFrom,
+    finish,
+    finishFrom,
+    warnings: board.warnings,
+    files: [...files.keys()],
+    pathsRelativeToRunDir: true,
+  };
+}
+
 const send = msg => process.stdout.write(`${JSON.stringify(msg)}\n`);
 
 async function handle(msg) {
@@ -349,6 +414,7 @@ async function handle(msg) {
         if (name === 'mfg_inspect_pack') out = handleInspect(args ?? {}, meta);
         else if (name === 'mfg_cross_check') out = handleCrossCheck(args ?? {}, meta);
         else if (name === 'mfg_pad_copper') out = handlePadCopper(args ?? {}, meta);
+        else if (name === 'mfg_draw_board') out = handleDrawBoard(args ?? {}, meta);
         else return fail(-32602, `unknown tool ${JSON.stringify(name)}`);
         return reply({ content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out });
       } catch (err) {

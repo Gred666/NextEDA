@@ -12,7 +12,7 @@ use crate::process::{NORMAL, read_failure};
 use crate::types::AdapterOperation;
 use crate::{Adapter, Capability, Observation, Project};
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -79,6 +79,7 @@ impl Geometry {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Raw {
     pub(crate) copper: Vec<Copper>,
+    layers: Vec<Layer>,
     pub(crate) components: BTreeMap<String, Component>,
     pub(crate) footprints: BTreeMap<String, Option<DrawnCuts>>,
     pub(crate) pads: Vec<Pad>,
@@ -94,12 +95,30 @@ pub(crate) struct Copper {
     pub(crate) id: u32,
     pub(crate) plane: bool,
 }
+/// A layer the project uses, with the colour the editor draws it in.
+#[derive(Serialize, Deserialize)]
+struct Layer {
+    id: u32,
+    name: String,
+    color: Option<String>,
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Component {
     id: String,
     footprint: String,
     footprint_id: String,
+    /// What the editor marks when the part is selected.
+    #[serde(rename = "box")]
+    bounds: Option<Bounds>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Bounds {
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
 }
 #[derive(Deserialize)]
 pub(crate) struct DrawnCuts {
@@ -314,6 +333,15 @@ fn convert(design: &Value, raw: Value) -> Result<Geometry> {
             .with_context(|| format!("{name} is not in the snapshot"))?;
         row.insert("footprint".into(), json!(part.footprint));
         row.insert(
+            "box".into(),
+            json!(
+                part.bounds
+                    .as_ref()
+                    .map(|b| json!({"minXMm":mm(b.min_x), "minYMm":mm(b.min_y),
+                "maxXMm":mm(b.max_x), "maxYMm":mm(b.max_y)}))
+            ),
+        );
+        row.insert(
             "pads".into(),
             json!(placed.remove(name.as_str()).unwrap_or_default()),
         );
@@ -326,6 +354,7 @@ fn convert(design: &Value, raw: Value) -> Result<Geometry> {
     for (key, value) in [
         ("coordUnit", json!("mil")),
         ("layerCount", json!(raw.copper.len())),
+        ("layers", json!(raw.layers)),
         ("boardOutline", board.clone()),
         ("holes", json!(holes)),
         ("cutouts", json!(cutouts)),
@@ -896,7 +925,9 @@ mod tests {
         });
         let raw = json!({
             "copper": [{"id":1,"plane":false},{"id":2,"plane":false},{"id":15,"plane":false},{"id":16,"plane":false}],
-            "components": {"J1": {"id":"j", "footprint":"USB-C", "footprintId":"f"}},
+            "layers": [{"id":1,"name":"Top Layer","color":"#ff0000"},{"id":56,"name":"Shell","color":null}],
+            "components": {"J1": {"id":"j", "footprint":"USB-C", "footprintId":"f",
+                "box":{"minX":200,"minY":400,"maxX":400,"maxY":700.5}}},
             "footprints": {"f": {"fills":[[["CIRCLE",-114.17,47.465,11.811]]],
                 "pads":[{"id":"e27","x":-68.9,"y":97.405},{"id":"e28","x":-49.21,"y":97.405}]}},
             "pads": [
@@ -1069,6 +1100,14 @@ mod tests {
             assert_eq!(row[key], design["placements"]["J1"][key]);
         }
         assert_eq!(row["footprint"], "USB-C");
+        assert_eq!(
+            row["box"],
+            json!({"minXMm":5.08,"minYMm":10.16,"maxXMm":10.16,"maxYMm":17.7927})
+        );
+        assert_eq!(
+            made.snapshot["layers"],
+            json!([{"id":1,"name":"Top Layer","color":"#ff0000"},{"id":56,"name":"Shell","color":null}])
+        );
         assert_eq!(row["pads"][0]["padNumber"], "B8");
         for placed in row["pads"].as_array().unwrap() {
             let flat = made.pcb["pads"]
