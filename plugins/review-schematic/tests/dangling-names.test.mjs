@@ -16,20 +16,26 @@ import { comp, drawn, findingsOf, lintOf, netlist } from './helpers.mjs';
 const parts = nets => Object.fromEntries(Object.entries(nets).map(([designator, pins]) =>
   [designator, comp(designator, designator, {}, pins.map((net, i) => [String(i + 1), String(i + 1), net]))]));
 const lint = (pages, nets, options = {}) => lintOf(parts(nets), { wiring: drawn(pages), ...options });
-/** "R064 P2 EN R1.1 @P1" per dangling name; fails when the rules were skipped, which would look like a clean pass. */
+/**
+ * "R064 P2 EN R1.1 @P1" per dangling name, and "R066 A (R1.1) / B (R2.1)" for a name that ends at a false join
+ * (false-joins.test.mjs); fails when the rules were skipped, which would look like a clean pass.
+ */
 const dangling = (pages, nets, options) => {
   const out = lint(pages, nets, options);
-  assert.deepEqual(out.coverage.skippedRules.filter(r => /R06[45]/.test(r.ruleId)), []);
-  return ['R064', 'R065'].flatMap(id => findingsOf(out, id))
-    .map(f => `${f.ruleId} ${f.severity} ${f.location.nets} ${f.evidence[0].pins.join('+') || '-'} @${f.location.pages}`);
+  assert.deepEqual(out.coverage.skippedRules.filter(r => /R06[456]/.test(r.ruleId)), []);
+  return [
+    ...['R064', 'R065'].flatMap(id => findingsOf(out, id))
+      .map(f => `${f.ruleId} ${f.severity} ${f.location.nets} ${f.evidence[0].pins.join('+') || '-'} @${f.location.pages}`),
+    ...findingsOf(out, 'R066').map(f => `R066 ${f.params.sides}`),
+  ];
 };
 /** Why the rules did not run. */
 const skipped = (wiring, nets) => {
   const out = lintOf(parts(nets), { wiring });
-  assert.deepEqual(['R064', 'R065'].flatMap(id => findingsOf(out, id)), []);
-  const reasons = out.coverage.skippedRules.filter(r => /R06[45]/.test(r.ruleId));
-  assert.deepEqual(reasons.map(r => r.ruleId), ['R064', 'R065']);
-  assert.equal(reasons[0].reason, reasons[1].reason);
+  assert.deepEqual(['R064', 'R065', 'R066'].flatMap(id => findingsOf(out, id)), []);
+  const reasons = out.coverage.skippedRules.filter(r => /R06[456]/.test(r.ruleId));
+  assert.deepEqual(reasons.map(r => r.ruleId), ['R064', 'R065', 'R066']);
+  assert.equal(new Set(reasons.map(r => r.reason)).size, 1);
   return reasons[0].reason;
 };
 
@@ -117,11 +123,11 @@ test('one wire is one piece, whatever is on its corners', () => {
 });
 
 // What programs draw through sch_SourcePrimitiveWire.add; nets as the netlist of 4.1.128 had them.
-test('wires that only meet or cross are two pieces, so a name on both joins them', () => {
+test('wires that only meet or cross are two pieces, so a name on both joins them and one on each does not', () => {
   const meet = (left, right) => ({ P1: [['pin', 'R1.1', 0, 0], ['wire', left, 0, 0, 50, 0], ['wire', right, 50, 0, 100, 0], ['pin', 'R2.1', 100, 0]] });
   assert.deepEqual(dangling(meet('EN', 'EN'), { R1: ['EN'], R2: ['EN'] }), []);
-  assert.deepEqual(dangling(meet('', ''), { R1: ['$1N1'], R2: ['$1N2'] }), []);
-  assert.deepEqual(dangling(meet('A', 'B'), { R1: ['A'], R2: ['B'] }), ['R064 P2 A R1.1 @P1', 'R064 P2 B R2.1 @P1']);
+  assert.deepEqual(dangling(meet('', ''), { R1: ['$1N1'], R2: ['$1N2'] }), ['R066 $1N1 (R1.1) / $1N2 (R2.1)']);
+  assert.deepEqual(dangling(meet('A', 'B'), { R1: ['A'], R2: ['B'] }), ['R066 A (R1.1) / B (R2.1)']);
   const cross = net => ({ P1: [['pin', 'R1.1', 0, 0], ['wire', 'A', 0, 0, 100, 0], ['wire', net, 50, -50, 50, 50], ['pin', 'R2.1', 50, 50]] });
   assert.deepEqual(dangling(cross('A'), { R1: ['A'], R2: ['A'] }), []);
   assert.deepEqual(dangling(cross('B'), { R1: ['A'], R2: ['B'] }), ['R064 P2 A R1.1 @P1', 'R064 P2 B R2.1 @P1']);
@@ -129,20 +135,20 @@ test('wires that only meet or cross are two pieces, so a name on both joins them
 
 test('where several wires meet, a pin or a symbol is on the first one only', () => {
   const wires = [['pin', 'R1.1', 0, 0], ['wire', '', 0, 0, 50, 0], ['wire', '', 50, 0, 100, 0], ['pin', 'R2.1', 100, 0]];
-  assert.deepEqual(dangling({ P1: [...wires, ['pin', 'R3.1', 50, 0]] }, { R1: ['$1N1'], R2: ['$1N2'], R3: ['$1N1'] }), []);
-  assert.deepEqual(dangling({ P1: [...wires, ['flag', 'VX', 50, 0]] }, { R1: ['VX'], R2: ['$1N2'] }), ['R065 P2 VX R1.1 @P1']);
+  assert.deepEqual(dangling({ P1: [...wires, ['pin', 'R3.1', 50, 0]] }, { R1: ['$1N1'], R2: ['$1N2'], R3: ['$1N1'] }), ['R066 $1N1 (R1.1, R3.1) / $1N2 (R2.1)']);
+  assert.deepEqual(dangling({ P1: [...wires, ['flag', 'VX', 50, 0]] }, { R1: ['VX'], R2: ['$1N2'] }), ['R066 VX (R1.1) / $1N2 (R2.1)']);
 });
 
 test('a pin or a symbol on the middle of a segment, or a symbol right on a pin, is not connected', () => {
   assert.deepEqual(
     dangling({ P1: [['pin', 'R1.1', 0, 0], ['wire', 'EN', 0, 0, 100, 0], ['pin', 'R2.1', 60, 0]] }, { R1: ['EN'], R2: [''] }),
-    ['R064 P2 EN R1.1 @P1'],
+    ['R066 EN (R1.1) / R2.1'],
   );
   assert.deepEqual(
     dangling({ P1: [['pin', 'R1.1', 0, 0], ['wire', '', 0, 0, 100, 0], ['flag', 'VX', 60, 0], ['pin', 'R2.1', 100, 0]] }, { R1: ['$1N1'], R2: ['$1N1'] }),
-    ['R065 P2 VX - @P1'],
+    ['R066 $1N1 (R1.1, R2.1) / VX'],
   );
-  assert.deepEqual(dangling({ P1: [['pin', 'R1.1', 0, 0], ['flag', 'VX', 0, 0]] }, { R1: [''] }), ['R065 P2 VX - @P1']);
+  assert.deepEqual(dangling({ P1: [['pin', 'R1.1', 0, 0], ['flag', 'VX', 0, 0]] }, { R1: [''] }), ['R066 VX / R1.1']);
 });
 
 test('the same place on two pages is two places', () => {

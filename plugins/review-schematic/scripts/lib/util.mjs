@@ -300,7 +300,7 @@ export function listFiles(root, relDir, type) {
  * Engine version recorded in manifests and reports: the upstream release plus the NextEDA patch level.
  * Upstream read it from SKILL.md, which this plugin does not ship.
  */
-export const ENGINE_VERSION = '0.0.2+nexteda.4';
+export const ENGINE_VERSION = '0.0.2+nexteda.5';
 
 export function skillVersion() { return ENGINE_VERSION; }
 

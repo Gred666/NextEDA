@@ -117,7 +117,7 @@
             "type": "string"
           },
           "netlist": {
-            "description": "Absolute path of the .enet netlist, when there is no exportDir. R064 and R065 are then skipped.",
+            "description": "Absolute path of the .enet netlist, when there is no exportDir. R064, R065 and R066 are then skipped.",
             "type": "string"
           },
           "scope": {

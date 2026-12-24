@@ -407,5 +407,9 @@
   "R065.title": "Power symbol used in one place only: {net}",
   "R065.observation": "The power symbol {net} is on {page} and nowhere else in the schematic. Pins connected there: {pins}.",
   "R065.impact": "Power symbols join by name. With a single one it reaches no source and no load, unless both already sit on the same wire.",
-  "R065.suggestion": "Check the spelling of the rail (3V3 and +3V3 are two nets) and whether a second power symbol is missing. With no pins connected, check that it sits on the end of a wire: on the middle of one it looks connected and is not."
+  "R065.suggestion": "Check the spelling of the rail (3V3 and +3V3 are two nets) and whether a second power symbol is missing. With no pins connected, check that it sits on the end of a wire: on the middle of one it looks connected and is not.",
+  "R066.title": "Drawn touching but not connected: {sides}",
+  "R066.observation": "These are drawn touching on {page} and are on different nets in the netlist: {sides}. An entry that is only “—” is a piece of wire with nothing on it.",
+  "R066.impact": "The drawing shows a connection here; a board made from this netlist is open at this place.",
+  "R066.suggestion": "The editor connects only at the ends and corners of a wire: a pin or a symbol on the middle of a segment is not on it, and neither are two separate wires whose ends meet. To connect them, draw the wire again through this point so that it merges. If they are not meant to be connected, move them apart."
 }
