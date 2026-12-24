@@ -231,6 +231,28 @@ describe("the agents fold by the routed model's window", () => {
     expect(route("big-1m").contextWindowFor("lead", "local/small-32k")).toBe(32_768);
   });
 
+  it("takes the smallest limit the user set among the role's model and its fallbacks", () => {
+    const registry = new ProviderRegistry([
+      { ...local, contextLimits: { "big-1m": 400_000, "small-32k": 16_000 } },
+    ]);
+    const transport: ModelTransport = {
+      complete: async () => ({ role: "assistant", origin: "openai", blocks: [] }),
+    };
+    const route = (model: string, fallbacks: string[] = []) =>
+      new ModelRouter({
+        registry,
+        transport,
+        routing: {
+          default: { provider: "local", model },
+          fallbacks: fallbacks.map((m) => ({ provider: "local", model: m })),
+        },
+      });
+    expect(route("big-1m").contextLimitFor("lead")).toBe(400_000);
+    expect(route("big-1m", ["small-32k"]).contextLimitFor("lead")).toBe(16_000);
+    expect(route("big-1m", ["tiny-8k"]).contextLimitFor("lead")).toBe(400_000);
+    expect(route("tiny-8k").contextLimitFor("lead")).toBeUndefined();
+  });
+
   async function compactedOn(model: string, compaction?: { contextWindowTokens?: number }): Promise<boolean> {
     const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-window-"));
     tempDirs.push(dir);
