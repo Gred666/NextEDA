@@ -1,5 +1,6 @@
 use crate::ApiDrift;
 use crate::capability::{Capability, CapabilityState};
+use crate::drift::Answers;
 use crate::types::{AdapterError, AdapterFailure, AdapterOperation};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
@@ -35,7 +36,9 @@ pub enum CompatibilityStatus {
 #[derive(Debug, Clone)]
 pub(crate) struct DriftCacheEntry {
     key: (PathBuf, String),
-    drift: ApiDrift,
+    /// Absent until a comparison of this build finishes.
+    drift: Option<ApiDrift>,
+    answers: Answers,
 }
 
 /// Official JLCEDA Pro CLI adapter.
@@ -247,13 +250,13 @@ impl Adapter {
     /// Compare static method declarations even for an unvalidated build. Never open a project.
     pub fn inspect_api(state: &Path, executable: Option<&Path>) -> Result<crate::ApiDrift> {
         let (mut cli, header) = Self::open_cli(state, executable)?;
-        cli.api_drift(header, false)
+        cli.api_drift(header, false, &mut Answers::default())
     }
 
     /// Compare static method declarations using an ephemeral scratch directory (no duplicate workspace lock/log).
     pub fn inspect_api_ephemeral(executable: Option<&Path>) -> Result<crate::ApiDrift> {
         let (mut cli, header) = Self::open_cli_ephemeral(executable)?;
-        cli.api_drift(header, false)
+        cli.api_drift(header, false, &mut Answers::default())
     }
 
     fn open_cli(state: &Path, executable: Option<&Path>) -> Result<(Self, String)> {
@@ -371,20 +374,28 @@ impl Adapter {
                 cli.build
             );
             let key = (cli.executable.clone(), header);
-            let drift = match drift_cache {
-                Some(entry) if entry.key == key => entry.drift.clone(),
-                _ => {
-                    let drift = cli.api_drift(key.1.clone(), false).with_context(|| {
+            if drift_cache.as_ref().is_none_or(|entry| entry.key != key) {
+                *drift_cache = Some(DriftCacheEntry {
+                    key: key.clone(),
+                    drift: None,
+                    answers: Answers::default(),
+                });
+            }
+            let entry = drift_cache.as_mut().context("missing drift cache")?;
+            let drift = match &entry.drift {
+                Some(drift) => drift.clone(),
+                None => {
+                    let drift = cli.api_drift(key.1, false, &mut entry.answers);
+                    let drift = drift.with_context(|| {
                         format!(
                             "could not compare the API of CLI {} with the reviewed {TESTED}, \
-                                 so nothing was run; try again",
-                            cli.build
+                             so nothing was run; try again, it goes on from the {} queries \
+                             already answered",
+                            cli.build,
+                            entry.answers.len()
                         )
                     })?;
-                    *drift_cache = Some(DriftCacheEntry {
-                        key,
-                        drift: drift.clone(),
-                    });
+                    entry.drift = Some(drift.clone());
                     drift
                 }
             };
