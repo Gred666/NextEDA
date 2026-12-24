@@ -187,6 +187,16 @@ export function compareArms(a, b, rule) {
   return '有差距但不够明确，不能下结论';
 }
 
+/**
+ * What the arms stand for, in every summary (#356 plan and its review): A is our own runtime with the
+ * NextEDA parts taken out, not a finished client, and A and B can only read the project, not write drafts.
+ */
+export const ARM_NOTES = [
+  `- 三组：A ${ARMS.A}；B ${ARMS.B}；C ${ARMS.C}。`,
+  '- A 组代表「同一运行时去掉 NextEDA 部件」，不代表 Claude Code 之类成品客户端的水平。',
+  '- A、B 组只有工程目录里的本地命令：`>` 重定向这类改文件的命令要审批，对照里审批一律回答不，所以不能写草稿文件；这三个用例只要求在回复里给结论，不影响答题。',
+];
+
 /** The summary of a directory of records, as Markdown: every run listed, then the rule's verdicts. */
 export function summarize(dir, criteria) {
   const records = readRecords(dir);
@@ -197,6 +207,7 @@ export function summarize(dir, criteria) {
     `- 模型：${first.vendor} / ${first.model}，effort ${first.effort ?? '-'}；${first.transport === 'scripted' ? '**脚本化假传输，不是模型实测**' : '真实模型'}`,
     `- 提交：${first.work.commit}${records.some(r => r.work.dirty) ? '（有运行时工作区不干净）' : ''}；判分标准 SHA-256 ${first.criteriaSha256.slice(0, 12)}…`,
     `- 共 ${records.length} 次运行；只代表这个模型、这些用例。`,
+    ...ARM_NOTES,
     '',
   ];
   const cases = [...new Set(records.map(r => r.case))].sort();
