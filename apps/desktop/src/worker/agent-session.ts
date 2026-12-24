@@ -1,6 +1,6 @@
 // Worker 里一场对话的状态机：收渲染进程的消息、跑一轮、把 Agent 事件翻成端口消息。
 // 只引用运行时的类型（不进产物），所以单测用假 Agent 就能测取消、并发、出错的各种路径。
-import type { AgentEvent } from "@nexteda/agent-runtime";
+import { type AgentEvent, repeatedFailureReply, stepLimitReply } from "@nexteda/agent-runtime";
 import { parseClientMessage } from "../main/guard";
 import type {
   ContextUsage,
@@ -264,7 +264,21 @@ export function toTurnEvent(event: AgentEvent): TurnEvent | undefined {
     case "effort_adjusted":
       return { kind: "notice", text: effortNotice(event.model, event.requested, event.sent) };
     case "doom_loop_tripped":
-      return { kind: "notice", text: event.reason };
+      return {
+        kind: "notice",
+        text:
+          event.role === LEAD_ROLE
+            ? repeatedFailureReply(event.repeats)
+            : `子助手的同一个操作连续失败了 ${event.repeats} 次，已经让它停下。`,
+      };
+    case "step_limit_reached":
+      return {
+        kind: "notice",
+        text:
+          event.role === LEAD_ROLE
+            ? stepLimitReply(event.steps)
+            : `子助手做了 ${event.steps} 步还没做完，先交回了已有的部分。`,
+      };
     default:
       return undefined;
   }

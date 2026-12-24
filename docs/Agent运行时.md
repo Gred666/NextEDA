@@ -462,3 +462,19 @@ PR 1（思考档位），`models/effort.ts`：
 - 接上端口的 `hello` 带 `usage`、`context`，恢复的会话不用等下一轮。
 - `turn/signal` 只传数据：整理历史、阶段交接、上下文上限下调、换了回答的模型、图片没发出去、可选参数被去掉、子助手开始和结束。可选思考档位被调整走 `turn/event` 的提示（见前面的实现记录）。
 - 没做：界面显示（归界面那一路）；一轮之外的请求（决策卡上点的复核）不单独推送，下一次用量事件的累计里有它。
+
+
+## 一轮能走多少步（2026-12-24）
+
+**原来**：主程一轮最多 12 步、子 Agent 8 步（每步一次模型请求），到了就抛 `exceeded maxStepsPerTurn`，桌面端显示这一轮失败。画一块板、逐个读审查包都远不止 12 步。做 #394 时写测试撞上的。
+
+**别家**（2026-12-24 读官方文档）：Claude Code 主对话默认不限步数（[`--max-turns`](https://code.claude.com/docs/en/cli-reference) 写明 No limit by default）；子 Agent 到了 [`maxTurns`](https://code.claude.com/docs/en/sub-agents) 交回标了「部分」的结果，不报错。
+
+**现在**：
+
+- 主程 200 步（`LEAD_MAX_STEPS`），子 Agent 40 步（`SUBAGENT_MAX_STEPS`），档案和 `maxStepsPerTurn` 仍可改。没有照搬「不限」，因为用户按量付费，一个停不下来的模型要有个头；同一个调用连续失败 3 次仍然更早停下，用户随时能点停止。
+- 倒数第二步的工具结果里加一句，让模型在最后一步说清做完了什么、还剩什么。
+- 最后一步还在调工具：主程用一句普通话收尾（`stepLimitReply`），发 `step_limit_reached`，做过的都在历史里，说「继续」接着做；子 Agent 交回它一路写下的文字，开头标 `[partial]`，写明不能当成完整的审查。
+- 连续失败停下来时，对话里原来是英文的 `Doom-loop circuit breaker tripped…`，现在是普通话（`repeatedFailureReply`）；原因仍在事件的 `reason` 里。
+
+验证：`tests/step-limit.test.ts`（150 步一轮做完；停下、存盘、说「继续」接上；子 Agent 交回部分结果；默认步数够逐个读 30 个包）和桌面端 `agent-session.test.ts`。没用真实模型跑过这么长的一轮。

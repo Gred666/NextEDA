@@ -189,6 +189,7 @@ export async function runAgentTurn(ctx, { vendor, model, prompt, project, transp
     },
   });
   const events = [];
+  let overLimit = false;
   const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 };
   const models = new Set();
   const results = [];
@@ -227,6 +228,7 @@ export async function runAgentTurn(ctx, { vendor, model, prompt, project, transp
       ...(packCatalog ? { skillsMarkdown: packCatalog } : {}),
       maxStepsPerTurn: maxSteps,
       onEvent: event => {
+        if (event.type === 'step_limit_reached' && event.role === 'lead') overLimit = true;
         if (event.type === 'usage') {
           models.add(`${event.provider}/${event.model}`);
           for (const key of Object.keys(usage)) usage[key] += event.usage[key] ?? 0;
@@ -237,6 +239,8 @@ export async function runAgentTurn(ctx, { vendor, model, prompt, project, transp
     });
     const tools = (await host.listTools()).map(t => ({ name: t.name, annotations: t.annotations ?? null }));
     const reply = await agent.runTurn(prompt);
+    // The runtime closes such a turn with a note to the person; a run judges it as never answering.
+    if (overLimit) throw new Error(`exceeded maxStepsPerTurn (${maxSteps})`);
     const finalText = reply.blocks.filter(b => b.type === 'text').map(b => b.text).join('\n');
     events.push({ type: 'assistant_text', text: finalText });
     results.push(...localCommands(agent.getHistory(), project));
@@ -254,6 +258,7 @@ export async function runAgentTurn(ctx, { vendor, model, prompt, project, transp
 /** Arms A and B: the same runtime and policy, with no host attached (only the local command tool). */
 async function runWithoutHost(runtime, ctx, { vendor, model, prompt, project, transport, effort, maxSteps, maxTokens, tokenBudget, arm, skills }) {
   const events = [];
+  let overLimit = false;
   const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 };
   const models = new Set();
   const send = transport ?? new runtime.OfficialSdkTransport();
@@ -276,6 +281,7 @@ async function runWithoutHost(runtime, ctx, { vendor, model, prompt, project, tr
       skillsMarkdown: skills,
       maxStepsPerTurn: maxSteps,
       onEvent: event => {
+        if (event.type === 'step_limit_reached' && event.role === 'lead') overLimit = true;
         if (event.type === 'usage') {
           models.add(`${event.provider}/${event.model}`);
           for (const key of Object.keys(usage)) usage[key] += event.usage[key] ?? 0;
@@ -285,6 +291,8 @@ async function runWithoutHost(runtime, ctx, { vendor, model, prompt, project, tr
       },
     });
     const reply = await agent.runTurn(prompt);
+    // The runtime closes such a turn with a note to the person; a run judges it as never answering.
+    if (overLimit) throw new Error(`exceeded maxStepsPerTurn (${maxSteps})`);
     const finalText = reply.blocks.filter(b => b.type === 'text').map(b => b.text).join('\n');
     events.push({ type: 'assistant_text', text: finalText });
     const results = localCommands(agent.getHistory(), project);

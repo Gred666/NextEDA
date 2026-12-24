@@ -7,10 +7,12 @@ export {
   LeadEngineerAgent,
   LOCAL_EXEC_TOOL_NAME,
   type RunTurnOptions,
+  repeatedFailureReply,
   runIndependentReview,
   runSubAgent,
   runToolStep,
   type SubAgentRunOptions,
+  stepLimitReply,
 } from "./agent.js";
 export {
   type CompactionOptions,
