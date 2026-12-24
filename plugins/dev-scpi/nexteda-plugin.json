@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "nexteda.dev-scpi",
+  "name": "SCPI 仪器（万用表、电源，真机未验证）",
+  "version": "0.1.0",
+  "kind": "process",
+  "license": "Apache-2.0",
+  "entry": "nexteda-dev-scpi",
+  "outputTools": [
+    "device_apply"
+  ],
+  "files": [
+    "README.md"
+  ],
+  "contentSha256": "e8e686c8c131a26fa0051588b3d80411727077ca55b730627c99720f0aecd190",
+  "permissions": {
+    "filesystem": "none",
+    "output": "run-dir",
+    "network": "none",
+    "credentials": [],
+    "externalBinary": [],
+    "devices": [
+      "tcp"
+    ]
+  },
+  "signature": {
+    "publisher": "official",
+    "status": "unsigned-local"
+  }
+}

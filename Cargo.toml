@@ -5,6 +5,7 @@ members = [
     "plugins/eda-jlceda",
     "plugins/datasheet-extract",
     "plugins/sim-ngspice",
+    "plugins/dev-scpi",
     "plugins/supply-jlcpcb",
 ]
 resolver = "3"

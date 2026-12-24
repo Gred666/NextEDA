@@ -1505,6 +1505,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexteda-dev-scpi"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nexteda-plugin-sdk",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "nexteda-eda-jlceda"
 version = "0.1.0"
 dependencies = [

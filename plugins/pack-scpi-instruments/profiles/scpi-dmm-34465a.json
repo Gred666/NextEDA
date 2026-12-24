@@ -1,0 +1,33 @@
+{
+  "id": "scpi-dmm-34465a",
+  "kind": "meter",
+  "status": "simulated",
+  "idn": {
+    "manufacturer": "Keysight Technologies"
+  },
+  "source": {
+    "document": "SCPI-1999 MEASure instructions; overload value 9.9E37 as handled by microsoft/Qcodes (MIT), Keysight_344xxA_submodules.py",
+    "url": "https://github.com/microsoft/Qcodes/blob/main/src/qcodes/instrument_drivers/Keysight/private/Keysight_344xxA_submodules.py",
+    "vendorManualChecked": false
+  },
+  "models": {
+    "34460A": {},
+    "34461A": {},
+    "34465A": {},
+    "34470A": {}
+  },
+  "readings": {
+    "dc_voltage_V": {
+      "command": "MEASure:VOLTage:DC?",
+      "unit": "V",
+      "tolerancePercent": 0.05,
+      "floor": 0.001
+    },
+    "ac_voltage_V": {
+      "command": "MEASure:VOLTage:AC?",
+      "unit": "V",
+      "tolerancePercent": 0.5,
+      "floor": 0.001
+    }
+  }
+}

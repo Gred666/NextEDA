@@ -1,0 +1,204 @@
+{
+  "id": "rigol-dp800",
+  "kind": "supply",
+  "status": "simulated",
+  "idn": {
+    "manufacturer": "RIGOL TECHNOLOGIES"
+  },
+  "source": {
+    "document": "RIGOL DP800 Series Programmable Linear DC Power Supply Programming Guide, Jun. 2021",
+    "url": "https://www.rigol.com/dam/global/downloads/brochures/en/program-guide/dc-powers/DP800_ProgrammingGuide_EN.pdf",
+    "bytes": 2627575,
+    "sha256": "5b8870e0e017523297c66b1bbd5aa97cc84298e779759069892d73d6745a98bc",
+    "pages": {
+      "*IDN?": "2-24",
+      ":APPLy": "2-8, 2-9",
+      ":MEASure:VOLTage?": "2-36",
+      ":MEASure:CURRent?": "2-35",
+      ":OUTPut": "2-63",
+      ":OUTPut:OVP": "2-60, 2-61",
+      ":OUTPut:OCP": "2-56, 2-57",
+      ":OUTPut:OVP:ALAR?": "2-58",
+      ":OUTPut:OCP:ALAR?": "2-54",
+      ":SYSTem:ERRor?": "2-118",
+      "set ranges and decimals": "2-8 Table 2-1",
+      "protection ranges": "2-52 Table 2-2"
+    }
+  },
+  "models": {
+    "DP832A": {
+      "CH1": {
+        "voltageMaxV": 32,
+        "currentMaxA": 3.2,
+        "ovpMaxV": 33,
+        "ocpMaxA": 3.3,
+        "voltageDecimals": 3,
+        "currentDecimals": 3
+      },
+      "CH2": {
+        "voltageMaxV": 32,
+        "currentMaxA": 3.2,
+        "ovpMaxV": 33,
+        "ocpMaxA": 3.3,
+        "voltageDecimals": 3,
+        "currentDecimals": 3
+      },
+      "CH3": {
+        "voltageMaxV": 5.3,
+        "currentMaxA": 3.2,
+        "ovpMaxV": 5.5,
+        "ocpMaxA": 3.3,
+        "voltageDecimals": 3,
+        "currentDecimals": 3
+      }
+    },
+    "DP832": {
+      "CH1": {
+        "voltageMaxV": 32,
+        "currentMaxA": 3.2,
+        "ovpMaxV": 33,
+        "ocpMaxA": 3.3,
+        "voltageDecimals": 2,
+        "currentDecimals": 3
+      },
+      "CH2": {
+        "voltageMaxV": 32,
+        "currentMaxA": 3.2,
+        "ovpMaxV": 33,
+        "ocpMaxA": 3.3,
+        "voltageDecimals": 2,
+        "currentDecimals": 3
+      },
+      "CH3": {
+        "voltageMaxV": 5.3,
+        "currentMaxA": 3.2,
+        "ovpMaxV": 5.5,
+        "ocpMaxA": 3.3,
+        "voltageDecimals": 2,
+        "currentDecimals": 3
+      }
+    },
+    "DP831A": {
+      "CH1": {
+        "voltageMaxV": 8.4,
+        "currentMaxA": 5.3,
+        "ovpMaxV": 8.8,
+        "ocpMaxA": 5.5,
+        "voltageDecimals": 3,
+        "currentDecimals": 4
+      },
+      "CH2": {
+        "voltageMaxV": 32,
+        "currentMaxA": 2.1,
+        "ovpMaxV": 33,
+        "ocpMaxA": 2.2,
+        "voltageDecimals": 3,
+        "currentDecimals": 4
+      }
+    },
+    "DP831": {
+      "CH1": {
+        "voltageMaxV": 8.4,
+        "currentMaxA": 5.3,
+        "ovpMaxV": 8.8,
+        "ocpMaxA": 5.5,
+        "voltageDecimals": 3,
+        "currentDecimals": 3
+      },
+      "CH2": {
+        "voltageMaxV": 32,
+        "currentMaxA": 2.1,
+        "ovpMaxV": 33,
+        "ocpMaxA": 2.2,
+        "voltageDecimals": 2,
+        "currentDecimals": 3
+      }
+    },
+    "DP822A": {
+      "CH1": {
+        "voltageMaxV": 21,
+        "currentMaxA": 5.3,
+        "ovpMaxV": 22,
+        "ocpMaxA": 5.5,
+        "voltageDecimals": 3,
+        "currentDecimals": 3
+      },
+      "CH2": {
+        "voltageMaxV": 5.3,
+        "currentMaxA": 16.4,
+        "ovpMaxV": 5.5,
+        "ocpMaxA": 16.8,
+        "voltageDecimals": 3,
+        "currentDecimals": 3
+      }
+    },
+    "DP822": {
+      "CH1": {
+        "voltageMaxV": 21,
+        "currentMaxA": 5.3,
+        "ovpMaxV": 22,
+        "ocpMaxA": 5.5,
+        "voltageDecimals": 2,
+        "currentDecimals": 2
+      },
+      "CH2": {
+        "voltageMaxV": 5.3,
+        "currentMaxA": 16.4,
+        "ovpMaxV": 5.5,
+        "ocpMaxA": 16.8,
+        "voltageDecimals": 2,
+        "currentDecimals": 2
+      }
+    },
+    "DP821A": {
+      "CH1": {
+        "voltageMaxV": 63,
+        "currentMaxA": 1.05,
+        "ovpMaxV": 66,
+        "ocpMaxA": 1.1,
+        "voltageDecimals": 3,
+        "currentDecimals": 4
+      },
+      "CH2": {
+        "voltageMaxV": 8.4,
+        "currentMaxA": 10.5,
+        "ovpMaxV": 8.8,
+        "ocpMaxA": 11,
+        "voltageDecimals": 3,
+        "currentDecimals": 3
+      }
+    },
+    "DP821": {
+      "CH1": {
+        "voltageMaxV": 63,
+        "currentMaxA": 1.05,
+        "ovpMaxV": 66,
+        "ocpMaxA": 1.1,
+        "voltageDecimals": 2,
+        "currentDecimals": 3
+      },
+      "CH2": {
+        "voltageMaxV": 8.4,
+        "currentMaxA": 10.5,
+        "ovpMaxV": 8.8,
+        "ocpMaxA": 11,
+        "voltageDecimals": 2,
+        "currentDecimals": 2
+      }
+    }
+  },
+  "readings": {
+    "voltage_V": {
+      "command": ":MEASure:VOLTage? {channel}",
+      "unit": "V",
+      "tolerancePercent": 0.1,
+      "floor": 0.005
+    },
+    "current_A": {
+      "command": ":MEASure:CURRent? {channel}",
+      "unit": "A",
+      "tolerancePercent": 0.5,
+      "floor": 0.005
+    }
+  }
+}
