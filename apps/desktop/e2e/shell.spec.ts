@@ -14,6 +14,22 @@ test("安全默认、最小预加载桥、CSP 挡外网、没有图时只有居�
   await expect(page.getByRole("region", { name: "图和检查结果" })).toHaveCount(0);
   expect(errors).toEqual([]);
 
+  if (process.env.NEXTEDA_OFFSCREEN_WINDOW === "1") {
+    const seen = await app.evaluate(({ BrowserWindow, screen }) =>
+      BrowserWindow.getAllWindows().some((w) => {
+        const b = w.getBounds();
+        const on = screen
+          .getAllDisplays()
+          .some(
+            ({ bounds: d }) =>
+              b.x < d.x + d.width && b.x + b.width > d.x && b.y < d.y + d.height && b.y + b.height > d.y,
+          );
+        return on || w.isFocused();
+      }),
+    );
+    expect(seen, "跑测试时窗口不该出现在屏幕上，也不该抢焦点").toBe(false);
+  }
+
   const prefs = await app.evaluate(({ BrowserWindow }) => {
     const contents = BrowserWindow.getAllWindows()[0]?.webContents as unknown as {
       getLastWebPreferences(): { contextIsolation?: boolean; sandbox?: boolean; nodeIntegration?: boolean };
