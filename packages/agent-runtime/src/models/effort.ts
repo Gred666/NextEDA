@@ -67,6 +67,11 @@ const TABLE: Readonly<Record<string, readonly Row[]>> = {
       },
     ],
     [claude("haiku-4-5"), { levels: [], adaptiveThinking: false, source: CLAUDE_THINKING_DOC }],
+    // Older than 4.6 and not above: no adaptive thinking, and effort is an error (only Opus 4.5 takes it).
+    [
+      claude("(?:sonnet-4-5|opus-4-1|opus-4|sonnet-4)"),
+      { levels: [], adaptiveThinking: false, source: CLAUDE_THINKING_DOC },
+    ],
   ],
   deepseek: [
     [
