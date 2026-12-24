@@ -46,7 +46,7 @@ export const TOOLS = [
     name: 'mfg_cross_check',
     title: 'Cross-check manufacturing files against native board snapshot',
     description:
-      'Cross-check Gerber/Excellon/BOM/CPL manufacturing exports against a native board snapshot (MFG-001 through MFG-029). ' +
+      'Cross-check Gerber/Excellon/BOM/CPL manufacturing exports against a native board snapshot (MFG-001 through MFG-030). ' +
       'The nets are also rebuilt from the Gerber copper and the drill hits alone, so a short, an open net or too small a gap in the files themselves is reported. ' +
       'For each power pin of an IC it measures the straight-line distance to the nearest capacitor to ground (MFG-029, the `decoupling` table). A pin over a limit read from a datasheet or given in decouplingLimits is P1; over the provisional fallback it is a P2 warning that does not count against release. ' +
       'Reports missing optional inputs honestly in skippedChecks with evidenceSource="unverified" (never passes silently). ' +

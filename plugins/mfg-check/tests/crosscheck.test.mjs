@@ -197,6 +197,68 @@ test('Case 1 baseline passes with zero findings and zero skippedChecks', () => {
   }
 });
 
+test('A code printed on the board has no polarity to verify, one said to have pads still does', () => {
+  const run = ({ pins = '0', pads = [], cplRotation = '90', header = 'Pins', change = () => {} } = {}) => {
+    const row = (...cells) => cells;
+    const fx = makeFixture({
+      cplRows: [
+        row('Designator', 'Ref X', 'Ref Y', header, 'Layer', 'Rotation'),
+        row('R1', '10.80mm', '10.00mm', '2', 'T', '0'),
+        row('C1', '10.80mm', '20.00mm', '2', 'T', '0'),
+        row('D1', '20.00mm', '15.00mm', '2', 'T', '0'),
+        row('U1', '35.75mm', '15.00mm', '2', 'T', '0'),
+        row('U6', '20.00mm', '15.00mm', pins, 'B', cplRotation),
+      ],
+    });
+    try {
+      fx.snapshot.placements.U6 = { xMm: 20, yMm: 15, layer: 2, rotation: 90, footprint: 'QRCODE', pads };
+      change(fx.snapshot);
+      const pack = inspectPack({ gerberZip: fx.zipPath, bomCsv: fx.bomPath, cplCsv: fx.cplPath });
+      const res = crossCheck({ pack, snapshot: fx.snapshot });
+      return { status: res.status, skipped: res.skippedChecks.map(s => s.checkId).filter(id => id.endsWith(':U6')), rules: res.findings.map(f => f.ruleId) };
+    } finally {
+      fx.cleanup();
+    }
+  };
+  assert.deepEqual(run(), { status: 'pass', skipped: [], rules: [] });
+  // Printed the wrong way round is still a mismatch between the files.
+  assert.deepEqual(run({ cplRotation: '0' }).rules, ['MFG-018']);
+  // Both have to say so: the file, and the board that was read.
+  for (const other of [{ pins: '8' }, { pins: '' }, { header: 'Note' }, { pads: undefined, pins: '1' }, { pads: null }]) {
+    assert.deepEqual(run(other).skipped, ['MFG-018:U6', 'MFG-019:U6'], JSON.stringify(other));
+  }
+  // So does the schematic: a part it has lost its pads, and without its list nobody can tell.
+  const lost = run({ change: s => { s.parts.U6 = { supplier_part: 'C12345678', pins: [{ pinNumber: '1' }, { pinNumber: '2' }] }; } });
+  assert.deepEqual(lost, { status: 'fail', skipped: ['MFG-018:U6', 'MFG-019:U6'], rules: ['MFG-030', 'MFG-014'] }); // Not in the BOM either.
+  assert.deepEqual(run({ change: s => { delete s.parts; } }).skipped, ['MFG-018:U6', 'MFG-019:U6']);
+});
+
+test('A part with pins in the schematic and no pad on the board is a P0, whatever else is known (MFG-030)', () => {
+  const run = change => {
+    const fx = makeFixture();
+    try {
+      change(fx.snapshot);
+      const pack = inspectPack({ gerberZip: fx.zipPath });
+      return crossCheck({ pack, snapshot: fx.snapshot }).findings.filter(f => f.ruleId === 'MFG-030');
+    } finally {
+      fx.cleanup();
+    }
+  };
+  // R1 has no polarity: nothing else would say a word. Its pins are known from the netlist, or from the part.
+  const [byNets, ...more] = run(s => { s.placements.R1.pads = []; });
+  assert.equal(more.length, 0);
+  assert.equal(byNets.severity, 'P0');
+  assert.deepEqual(byNets.designators, ['R1']);
+  assert.match(byNets.observation, /R1 has 2 pin\(s\) in the schematic, and its footprint "R0603" has no pad/);
+  const byPart = s => { s.placements.R1.pads = []; s.nets = {}; s.parts.R1.pins = [{ pinNumber: '1' }]; };
+  assert.match(run(byPart)[0].observation, /R1 has 1 pin\(s\)/);
+  // Pads that were not read say nothing, nor does a mark without pins, nor a print only the board has.
+  assert.deepEqual(run(s => { delete s.placements.R1.pads; }), []);
+  assert.deepEqual(run(s => { s.parts.LOGO1 = { pins: [] }; s.placements.LOGO1 = { xMm: 20, yMm: 15, layer: 1, rotation: 0, pads: [] }; }), []);
+  assert.deepEqual(run(s => { s.placements.U6 = { xMm: 20, yMm: 15, layer: 1, rotation: 0, pads: [] }; }), []);
+  assert.deepEqual(run(() => {}), []);
+});
+
 test('Case 5 Fault #3 positive control: legal 180-deg synchronized rotation produces zero false positives', () => {
   // D1 placement rotation = 180, CPL rotation = 180, pad1 (cathode, VBUS) & pad2 (anode, GND) rotated together
   const fx = makeFixture({ d1Rot: 180, d1CplRot: 180, d1SwappedNets: false });

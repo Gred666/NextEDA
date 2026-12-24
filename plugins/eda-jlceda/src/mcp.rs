@@ -316,7 +316,7 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_export_manufacturing",
-                "Export and verify PADS netlist (design.asc), JLCEDA netlist (board.enet, the input of schreview_run), BOM CSV, pick-and-place CSV, and Gerber/drill ZIP from a host-isolated .eprj3 workcopy. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
+                "Export and verify PADS netlist (design.asc), JLCEDA netlist (board.enet, the input of schreview_run), BOM CSV, pick-and-place CSV, and Gerber/drill ZIP from a host-isolated .eprj3 workcopy. The schematic and the PCB must hold the same parts and connections. `printed` names components without a single pad that only the PCB has, such as a QR code: nothing to assemble, though the pick-and-place CSV lists them. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
                 object!({
                     "type": "object",
                     "required": ["workcopyManifest"],
@@ -902,15 +902,18 @@ impl JlcedaMcpServer {
                 let mut cli = lend(exe, drift, warm, keep, closing)?;
                 cli.require(&[Capability::ExportMfg])?;
                 let project = cli.open_workcopy(Path::new(manifest), board)?;
-                let exported_dir = cli.export(&project, &out.dir)?;
+                let exported = cli.export(&project, &out.dir)?;
                 let mut payload = json!({
                     "source": EvidenceSource::Tool,
                     "build": cli.build(),
                     "compatibility": compatibility_summary(cli.compatibility()),
                     "board": project.board(),
-                    "outputDir": out.show(&crate::project::cli_path(&exported_dir)?)?,
+                    "outputDir": out.show(&crate::project::cli_path(&exported.dir)?)?,
                     "files": crate::export::EXPORT_FILES,
                 });
+                if !exported.printed.is_empty() {
+                    payload["printed"] = json!(exported.printed);
+                }
                 if out.in_run_dir() {
                     payload["pathsRelativeToRunDir"] = json!(true);
                 }

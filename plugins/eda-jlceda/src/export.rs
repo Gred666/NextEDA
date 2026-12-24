@@ -169,6 +169,7 @@ fn verify_table(design: &Value, bytes: &[u8], bom: bool) -> Result<()> {
     let map = design[if bom { "parts" } else { "placements" }]
         .as_object()
         .context("missing design")?;
+    let printed = if bom { vec![] } else { printed(design)? };
     let mut seen = BTreeSet::new();
     for row in rows(bytes)? {
         let refs = col(&row, "Designator")?
@@ -194,6 +195,11 @@ fn verify_table(design: &Value, bytes: &[u8], bom: bool) -> Result<()> {
                     "supplier mismatch {name}"
                 );
             } else {
+                // The canvas answers nothing both for a component without pads and when it cannot say.
+                ensure!(
+                    !printed.contains(&name) || col(&row, "Pins")? == "0",
+                    "{name} has pads and is not in the schematic"
+                );
                 for (column, key) in [("Ref X", "x"), ("Ref Y", "y")] {
                     let mm = col(&row, column)?
                         .strip_suffix("mm")
@@ -234,6 +240,16 @@ fn members<'a>(row: &'a Value, net: &str) -> Result<BTreeSet<&'a str>> {
     Ok(pins)
 }
 
+/// Components on the board without a pad that the schematic does not have: a QR code, a logo.
+fn printed(design: &Value) -> Result<Vec<&str>> {
+    design["printed"]
+        .as_array()
+        .context("missing export inventory: printed")?
+        .iter()
+        .map(|name| name.as_str().context("invalid printed component"))
+        .collect()
+}
+
 /// Check the two inventories captured by the export action, not an earlier edit response.
 /// This does not establish physical connectivity of the manufactured copper.
 fn verify_connectivity(design: &Value) -> Result<()> {
@@ -244,7 +260,11 @@ fn verify_connectivity(design: &Value) -> Result<()> {
     };
     let parts = table("parts")?;
     let placements = table("placements")?;
-    if let Some(name) = placements.keys().find(|k| !parts.contains_key(*k)) {
+    let printed = printed(design)?;
+    if let Some(name) = placements
+        .keys()
+        .find(|k| !parts.contains_key(*k) && !printed.contains(&k.as_str()))
+    {
         anyhow::bail!("designator {name:?} on PCB only");
     }
     let mut available = BTreeSet::new();
@@ -427,9 +447,17 @@ fn verify_zip(bytes: &[u8], design: &Value) -> Result<()> {
     Ok(())
 }
 
+/// A verified manufacturing bundle.
+#[derive(Debug)]
+pub struct Exported {
+    pub dir: PathBuf,
+    /// Components without pads that only the board has. The position file lists them, the BOM does not.
+    pub printed: Vec<String>,
+}
+
 impl Adapter {
     /// Stage and verify every output before returning the bundle.
-    pub fn export(&mut self, p: &Project, parent: &Path) -> Result<PathBuf> {
+    pub fn export(&mut self, p: &Project, parent: &Path) -> Result<Exported> {
         self.require(&[Capability::ExportMfg])?;
         let parent = p.prepare_output_dir(parent)?;
         let result = self.action(
@@ -464,7 +492,10 @@ impl Adapter {
         }
         p.check(self, true)?;
         self.record(json!({"event":"exportVerified","path":dir.path(),"manifest":p.manifest}))?;
-        Ok(dir.keep())
+        Ok(Exported {
+            printed: printed(design)?.into_iter().map(str::to_owned).collect(),
+            dir: dir.keep(),
+        })
     }
 
     /// Export rendered schematic SVG/PNG and optional PCB PDF via official JLCEDA CLI into a new
@@ -557,6 +588,7 @@ mod tests {
                 "R2": {"pins":[{"pinNumber":"1"},{"pinNumber":"2"}]}
             },
             "placements": {"R1":{"id":"a"},"R2":{"id":"b"}},
+            "printed": [],
             "nets": {"M0_LINK":["R2.1","R1.2"]},
             "pcbNets": {"M0_LINK":["R1.2","R2.1"]}
         })
@@ -606,7 +638,7 @@ mod tests {
 
     #[test]
     fn no_missing_inventory_repeated_member_or_reused_pin() {
-        for key in ["parts", "placements", "nets", "pcbNets"] {
+        for key in ["parts", "placements", "printed", "nets", "pcbNets"] {
             let mut data = divider();
             data.as_object_mut().unwrap().remove(key);
             assert!(verify_connectivity(&data).is_err(), "{key}");
@@ -644,6 +676,25 @@ mod tests {
     }
 
     #[test]
+    fn only_a_component_without_pads_may_be_missing_from_the_schematic() -> Result<()> {
+        let mut data = divider();
+        data["placements"]["U6"] = json!({"id":"c"});
+        data["placements"]["H1"] = json!({"id":"d"});
+        data["printed"] = json!(["U6"]);
+        let message = verify_connectivity(&data).unwrap_err().to_string();
+        assert_eq!(message, r#"designator "H1" on PCB only"#);
+        data["placements"].as_object_mut().unwrap().remove("H1");
+        verify_connectivity(&data)?;
+        assert_eq!(printed(&data)?, ["U6"]);
+        // A pin of it in the netlist is a connection the schematic does not have.
+        data["pcbNets"]["M0_LINK"] = json!(["R2.1", "R1.2", "U6.1"]);
+        assert!(verify_connectivity(&data).is_err());
+        data["printed"] = json!([6]);
+        assert!(printed(&data).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn reject_invalid_or_partial_artifacts() {
         assert!(rows(b"bad").is_err());
         assert!(verify_zip(b"PK", &json!({})).is_err());
@@ -673,7 +724,7 @@ mod tests {
 
     #[test]
     fn reject_out_of_tolerance_placement() {
-        let design = json!({"placements": {
+        let design = json!({"printed": [], "placements": {
             "R1": {"x": 100, "y": -200, "layer": 1, "rotation": 0}
         }});
         let header = "Designator\tRef X\tRef Y\tLayer\tRotation";
@@ -683,6 +734,25 @@ mod tests {
         verify_table(&design, &valid, false).unwrap();
         let error = verify_table(&design, &shifted, false).unwrap_err();
         assert_eq!(error.to_string(), "position mismatch R1 x");
+    }
+
+    #[test]
+    fn the_position_file_must_agree_that_a_printed_component_has_no_pads() {
+        let design = json!({"printed": ["U6"], "placements": {
+            "R1": {"x": 100, "y": -200, "layer": 1, "rotation": 0},
+            "U6": {"x": 0, "y": 100, "layer": 2, "rotation": 0}
+        }});
+        let rows = |pins: &str| {
+            table(&format!(
+                "Designator\tRef X\tRef Y\tPins\tLayer\tRotation\n\
+                 R1\t2.540mm\t-5.080mm\t2\tT\t0\nU6\t0mm\t2.540mm\t{pins}\tB\t0"
+            ))
+        };
+        verify_table(&design, &rows("0"), false).unwrap();
+        for pins in ["1", ""] {
+            let error = verify_table(&design, &rows(pins), false).unwrap_err();
+            assert_eq!(error.to_string(), "U6 has pads and is not in the schematic");
+        }
     }
 
     #[test]
@@ -703,7 +773,7 @@ mod tests {
             (0.0, "NaN", "T", false),
             (-90.0, "270", "B", false),
         ] {
-            let design = json!({"placements": {
+            let design = json!({"printed": [], "placements": {
                 "R1": {"x": 100, "y": -200, "layer": 1, "rotation": canvas}
             }});
             let row = format!("{header}\nR1\t2.540mm\t-5.080mm\t{layer}\t{file}");
