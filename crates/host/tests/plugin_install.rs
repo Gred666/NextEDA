@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use zip::write::SimpleFileOptions;
 
 /// With the data directory in front it is past the old 260 limit of Windows.
-const LONG: &str = "资料 说明/很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长目录 带空格/很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长文件.md";
+const LONG: &str = "资料 说明/很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长目录 带空格/很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长/很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长文件.md";
 
 fn manifest(id: &str, files: &[&str]) -> Value {
     json!({
