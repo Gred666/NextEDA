@@ -273,7 +273,7 @@ fn hostile_and_broken_zips_are_refused() {
     // A bomb: 17 MB of zeros packs into a few kilobytes.
     let mut bomb = plugin("a.zip");
     bomb[1].1 = vec![0; (16 << 20) + 1];
-    refused(&bomb, "太大");
+    refused(&bomb, "文件太大");
     // Five files of 14 MB each pass one by one and not together.
     let names: Vec<String> = (0..5).map(|i| format!("big{i}.bin")).collect();
     let listed: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -282,7 +282,7 @@ fn hostile_and_broken_zips_are_refused() {
         manifest("a.zip", &listed).to_string().into_bytes(),
     )];
     heavy.extend(names.iter().map(|n| (n.clone(), vec![0; 14 << 20])));
-    refused(&heavy, "太大");
+    refused(&heavy, "文件太大");
     let many: Vec<_> = (0..2001).map(|i| (format!("f{i}"), Vec::new())).collect();
     refused(&many, "太多");
 

@@ -109,10 +109,10 @@ pub(crate) fn bad_path(rel: &str) -> Option<&'static str> {
         let numbered = stem.len() == 4
             && (stem.starts_with("COM") || stem.starts_with("LPT"))
             && stem.ends_with(|c: char| c.is_ascii_digit());
-        if part.is_empty() || part == "." || part == ".." {
-            Some("不能是绝对路径，也不能带 . 或 ..")
+        if part.is_empty() {
+            Some("不能是绝对路径，也不能有空的一段")
         } else if part.ends_with(['.', ' ']) {
-            Some("名字不能以点或空格结尾")
+            Some("不能带 . 或 ..，名字不能以点或空格结尾")
         } else if numbered || ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str()) {
             Some("是 Windows 保留的设备名")
         } else {
