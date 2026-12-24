@@ -178,9 +178,17 @@ Worker 崩溃的状态走 IPC，消息走端口并按帧合并，两条路没有
 
 做法：`playwright.config.ts` 把 `LOCALAPPDATA` 指到本次测试的临时目录；授权没做成时界面写「没有授权成功：<原因>」（用户自己点了不同意不算）。重定向的机制只是按现象和 MSIX 的行为推断的，没有用工具逐步跟过。
 
-## Windows 上 `scrollbar-width: thin` 仍带两头的箭头（2026-12-23）
+## 滚动条一律不占宽度（2026-12-24）
 
-标准属性一设，`::-webkit-scrollbar` 那组就不生效。只给 Electron 的界面用伪元素写滚动条，`::-webkit-scrollbar-button` 设 `display: none`。
+原生滚动条占宽度，内容一超高正文就被挤一下。`::-webkit-scrollbar` 整个 `display: none`，滑块由 `shell/overlay-scrollbar.ts` 盖在上面画；新加的可滚区域自动有，别再单独写滚动条样式。顺带记一笔：标准的 `scrollbar-width: thin` 在 Windows 上仍带两头的箭头。
+
+## 弹层关的那一下缩成小矩形（2026-12-24）
+
+`display`、`flex-direction` 只写在 `:popover-open` 里时，关闭的过渡期间元素还在屏幕上，但已经回到默认的横排，看着就是先缩小再消失。排法写在基础规则里，`:popover-open` 里只写 `display` 和不透明度。
+
+## 模态对话框里的字默认可选（2026-12-24）
+
+`body { user-select: none }` 管不到 `<dialog>` 弹成模态以后的内容，按过 Ctrl+A 再开对话框会整片变色。`dialog, [popover]` 也要写 `user-select: none`。
 
 ## 窄栏里用 flex 换行排「图标 + 动作 + 结果」会拆成三行（2026-12-23）
 
