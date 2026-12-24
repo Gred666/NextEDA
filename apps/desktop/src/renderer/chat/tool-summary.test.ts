@@ -146,7 +146,8 @@ describe("工具清单里的每个工具都有一句普通话", () => {
   // tool-surface/ 是宿主和各插件对外的工具清单（CI 拿它和实际工具比对）；新增工具没配话就会落到兜底的「调用 …」
   const dir = join(__dirname, "../../../../../tool-surface");
   const surfaces = readdirSync(dir)
-    .filter((f) => f.endsWith(".json"))
+    // plugin-manager.json 是应用自己调的插件管理服务，不接给模型，对话里不会出现
+    .filter((f) => f.endsWith(".json") && f !== "plugin-manager.json")
     .map((f) => ({
       file: f,
       tools: (JSON.parse(readFileSync(join(dir, f), "utf8")) as { tools: { name: string }[] }).tools,
