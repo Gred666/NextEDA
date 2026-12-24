@@ -878,6 +878,11 @@ mod tests {
         }
 
         fn assert_no_file_holds_the_key(&self) {
+            let receipts = self
+                .dir
+                .path()
+                .join("project/receipts/nexteda_supply_jlcpcb");
+            assert!(fs::read_dir(receipts).unwrap().next().is_some());
             assert!(!holds_key(&self.dir.path().join("project"), &key()).unwrap());
             assert!(!holds_key(&self.dir.path().join("data"), &key()).unwrap());
         }
