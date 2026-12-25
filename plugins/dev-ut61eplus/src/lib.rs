@@ -1,6 +1,6 @@
 //! Layer 2 MCP server for `nexteda.dev-ut61eplus`: read a UNI-T UT61E+ over its CP2110 USB cable
-//! (#298): the display, its unit and the HOLD, REL, MIN/MAX and battery flags, by a table from
-//! public notes that no meter here has confirmed. So every reading is `unverified`, and it carries
+//! (#298): the display, its unit and the HOLD, REL, MIN/MAX and battery flags, by a table that
+//! matches the vendor's document and that no meter has confirmed. So every reading is `unverified`, and it carries
 //! no top-level `quantity`, which keeps the host from turning it into a `measurement`. It sends no
 //! key presses.
 
@@ -9,7 +9,7 @@ pub mod link;
 pub mod meter;
 
 use anyhow::{Context, Result, bail, ensure};
-use frame::{Frame, REQUEST, Scan};
+use frame::{Frame, MODEL_REQUEST, REQUEST, Scan};
 use link::{Hid, Serial};
 use meter::Flags;
 use nexteda_plugin_sdk::instrument::{INSTRUMENT_META_KEY, InstrumentCall};
@@ -33,7 +33,9 @@ const MAX_SAMPLES: u64 = 20;
 const REPLY_WAIT: Duration = Duration::from_secs(2);
 /// Why no reading from here can be more than `unverified`.
 const UNCONFIRMED: &str =
-    "the protocol table comes from public notes and has not been checked on a meter";
+    "the protocol table matches the vendor's document but has not been tried on a meter";
+/// How long the meter has to say its model; one that does not is read all the same.
+const MODEL_WAIT: Duration = Duration::from_secs(1);
 /// Mode and range must hold this long before a number is believed: after a range change the meter
 /// may send the old digits with the new range byte, without a flag, for up to 2.9 s (seen on
 /// capacitance, per the public protocol notes).
@@ -52,6 +54,36 @@ fn hid(call: &InstrumentCall) -> Result<Box<dyn Hid>> {
         call.device
     );
     Ok(Box::new(link::Cable::open()?))
+}
+
+/// The model the meter reports, or `None` if it reports none. Another model is refused. How the
+/// UT61E+ writes its name is not documented and was never seen, hence the loose match.
+fn model(serial: &mut Serial) -> Result<Option<String>> {
+    serial.write(&MODEL_REQUEST)?;
+    let deadline = Instant::now() + MODEL_WAIT;
+    let mut bytes = Vec::new();
+    loop {
+        match frame::scan_model(&bytes) {
+            Some(Ok(name)) => {
+                let plain: String = name
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect::<String>()
+                    .to_ascii_lowercase();
+                ensure!(
+                    plain.starts_with("ut61e+"),
+                    "wrong_meter: the meter says it is {name:?}; this plugin reads the UT61E+"
+                );
+                return Ok(Some(name));
+            }
+            Some(Err(_)) => return Ok(None),
+            None => {}
+        }
+        let Some(more) = serial.read(deadline)? else {
+            return Ok(None);
+        };
+        bytes.extend(more);
+    }
 }
 
 fn read_frame(serial: &mut Serial) -> Result<Frame> {
@@ -235,12 +267,21 @@ pub fn call_tool(
     };
     let mut serial = Serial::open(hid(&call)?)?;
     let [manufacturer, product, serial_number] = serial.names();
-    let outcome = settled(&mut serial, samples as usize).map(|frames| describe(&frames));
+    let outcome = model(&mut serial).and_then(|model| {
+        let mut value = describe(&settled(&mut serial, samples as usize)?);
+        if model.is_none()
+            && let Some(reasons) = value["reasons"].as_array_mut()
+        {
+            reasons.push(json!("the meter did not report its model"));
+        }
+        value["model"] = json!(model);
+        Ok(value)
+    });
     std::fs::write(run_dir.join(EXCHANGE_FILE), &serial.log).context("write the exchange log")?;
     let mut value = outcome?;
     value["instrument"] = json!(call.id);
     value["prototype"] = json!(call.prototype);
-    // The cable's names: the meter itself does not say who it is.
+    // The cable's names; the meter's own model is `model`.
     value["cable"] =
         json!({ "manufacturer": manufacturer, "product": product, "serial": serial_number });
     value["profile"] = json!({ "id": PROFILE, "verificationStatus": "simulated" });
@@ -252,7 +293,7 @@ pub fn call_tool(
 fn tools() -> Vec<Tool> {
     let mut tool = Tool::new(
         "meter_read",
-        "Read a UNI-T UT61E+ listed in workbench.json through its USB cable (10c4:ea80): the display, several times over, with its unit and the HOLD/REL/MIN/MAX/battery flags, after the range has held still for 3 s. The protocol table comes from public notes and was never checked on a meter, so every result is verdict \"unverified\": ask the person what the meter shows, unit included, before recording anything. It sends no key presses.",
+        "Read a UNI-T UT61E+ listed in workbench.json through its USB cable (10c4:ea80): the display, several times over, with its unit and the HOLD/REL/MIN/MAX/battery flags, after the range has held still for 3 s. It first asks the meter for its model and refuses another one. The protocol table matches the vendor's document but was never tried on a meter, so every result is verdict \"unverified\": ask the person what the meter shows, unit included, before recording anything. It sends no key presses.",
         object!({ "type": "object", "additionalProperties": false, "required": ["instrument"],
                   "properties": {
                       "instrument": { "type": "string", "description": "Name in workbench.json" },

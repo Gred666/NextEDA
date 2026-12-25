@@ -29,6 +29,8 @@ struct Meter {
     mode: u8,
     range: u8,
     flags: [u8; 3],
+    /// What it answers when asked for its model; `None`: nothing.
+    model: Option<&'static str>,
     /// Every report received, `F` or `D` first.
     received: Vec<(u8, Vec<u8>)>,
     asked: u32,
@@ -59,6 +61,7 @@ fn cable() -> (Arc<Mutex<Meter>>, u16) {
         display: "3.299",
         mode: 2,
         range: 0x31,
+        model: Some("Ut61E +"),
         ..Meter::default()
     }));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -85,7 +88,17 @@ fn cable() -> (Arc<Mutex<Meter>>, u16) {
                 }
                 // Rubbish first, then the frame in pieces, as a serial bridge may hand it over.
                 let mut serial = vec![0x00, 0x7F];
-                serial.extend(meter.frame());
+                // The report is the count, the header, the length, then the command.
+                if meter.received.last().unwrap().1[4] == 0x5F {
+                    let Some(name) = meter.model else { continue };
+                    let mut reply = vec![0xAB, 0xCD, name.len() as u8 + 2];
+                    reply.extend_from_slice(name.as_bytes());
+                    let sum: u16 = reply.iter().map(|b| u16::from(*b)).sum();
+                    reply.extend_from_slice(&sum.to_be_bytes());
+                    serial.extend(reply);
+                } else {
+                    serial.extend(meter.frame());
+                }
                 for chunk in serial.chunks(7) {
                     let mut data = vec![chunk.len() as u8];
                     data.extend_from_slice(chunk);
@@ -248,6 +261,7 @@ fn a_reading_has_its_unit_and_flags_and_stays_unverified() {
         "{out}"
     );
     assert_eq!(data["verdict"], "unverified");
+    assert_eq!(data["model"], "Ut61E +");
     assert_eq!(data["stable"], true);
     assert_eq!(data["prototype"], "P1");
     assert_eq!(data["profile"]["verificationStatus"], "simulated");
@@ -255,7 +269,7 @@ fn a_reading_has_its_unit_and_flags_and_stays_unverified() {
         data["reasons"][0]
             .as_str()
             .unwrap()
-            .contains("not been checked")
+            .contains("not been tried")
     );
     // Nothing the host would take a measurement from.
     for key in ["quantity", "unit", "mean", "samples"] {
@@ -296,8 +310,11 @@ fn a_reading_has_its_unit_and_flags_and_stays_unverified() {
                 .received
                 .iter()
                 .filter(|(k, _)| *k == b'D')
-                .all(|(_, r)| r.as_slice() == [6, 0xAB, 0xCD, 0x03, 0x5E, 0x01, 0xD9]),
-            "only the reading request is ever written"
+                .all(
+                    |(_, r)| r.as_slice() == [6, 0xAB, 0xCD, 0x03, 0x5E, 0x01, 0xD9]
+                        || r.as_slice() == [6, 0xAB, 0xCD, 0x03, 0x5F, 0x01, 0xDA]
+                ),
+            "only the model and reading requests are ever written"
         );
     }
 
@@ -359,4 +376,31 @@ fn a_cable_that_does_not_answer_properly_is_reported() {
     meter.lock().unwrap().fault = Fault::None;
     let out = client.call(READ, ask);
     assert_eq!(body(&out)["stable"], true, "it reads again: {out}");
+}
+
+#[test]
+fn another_meter_is_refused_and_a_nameless_one_is_said_to_be() {
+    let (meter, port) = cable();
+    let rig = rig(port);
+    let mut client = Client::start(&rig);
+    let ask = json!({ "instrument": "dmm1" });
+    meter.lock().unwrap().model = Some("UT161B");
+    let out = client.call(READ, ask.clone());
+    assert_eq!(out["isError"], true, "{out}");
+    assert!(
+        text(&out).contains("wrong_meter") && text(&out).contains("UT161B"),
+        "{out}"
+    );
+    assert_eq!(meter.lock().unwrap().asked, 0, "no reading was asked for");
+
+    meter.lock().unwrap().model = None;
+    let out = client.call(READ, ask);
+    let data = body(&out);
+    assert_eq!(data["model"], Value::Null, "{out}");
+    assert_eq!(data["onDisplay"]["value"], 3.299);
+    assert!(
+        data["reasons"]
+            .to_string()
+            .contains("did not report its model")
+    );
 }
