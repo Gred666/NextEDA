@@ -188,8 +188,9 @@ impl PluginManager {
                     "enabled": record.enabled, "source": record.source }),
             };
             row["market"] = json!(record.market);
-            if let Some(taken) = &record.withdrawn {
+            if let Some((market, taken)) = record.withdrawal() {
                 row["withdrawn"] = json!(taken);
+                row["withdrawn"]["market"] = json!(market);
             }
             rows.push(row);
         }
@@ -274,7 +275,7 @@ impl PluginManager {
                                 .ok()
                                 .map(|found| found.manifest.version)
                         });
-                        let taken = market.withdrawal(&entry.id, &entry.version);
+                        let taken = market.withdrawal(entry);
                         let update = record.is_some_and(|r| {
                             r.market.as_ref() == Some(location) && r.digest != entry.digest
                         });

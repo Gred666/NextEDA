@@ -77,9 +77,20 @@ pub struct Installed {
     /// The market it came from (#449).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub market: Option<String>,
-    /// Set when that market took this version back.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub withdrawn: Option<Withdrawal>,
+    /// What has been taken back, keyed by the market that said so (#449).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub withdrawals: BTreeMap<String, Withdrawal>,
+}
+
+impl Installed {
+    /// The strictest thing any market says about this plugin, and which market: malicious
+    /// before switched off, switched off before used anyway.
+    pub fn withdrawal(&self) -> Option<(&str, &Withdrawal)> {
+        self.withdrawals
+            .iter()
+            .map(|(market, w)| (market.as_str(), w))
+            .max_by_key(|(_, w)| (w.malicious, w.blocks()))
+    }
 }
 
 /// Why an installed version was taken back, and whether the person goes on using it.
@@ -586,10 +597,10 @@ pub fn load_user_plugins(
     let mut taken = builtins.to_vec();
     let mut problems = Vec::new();
     for (id, record) in state.plugins.iter().filter(|(_, r)| r.enabled) {
-        if let Some(withdrawn) = record.withdrawn.as_ref().filter(|w| w.blocks()) {
+        if let Some((market, withdrawn)) = record.withdrawal().filter(|(_, w)| w.blocks()) {
             problems.push(PluginProblem {
                 plugin: Some(id.clone()),
-                file: record.market.clone().unwrap_or_default(),
+                file: market.to_owned(),
                 line: None,
                 message: format!("目录撤下了装着的版本，已停用：{}", withdrawn.reason),
                 fix: withdrawn.advice(),

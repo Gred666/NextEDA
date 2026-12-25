@@ -135,6 +135,9 @@ pub struct Withdrawn {
     pub id: String,
     /// Exact versions, or `"*"` for all of them.
     pub versions: Vec<String>,
+    /// Content digests of the withdrawn packages: these are stopped wherever they came from.
+    #[serde(default)]
+    pub digests: Vec<String>,
     pub reason: String,
     #[serde(default)]
     pub malicious: bool,
@@ -285,43 +288,53 @@ impl Market {
         }
     }
 
-    /// What says `version` of `id` is taken back; a malicious entry wins over another.
-    pub fn withdrawal(&self, id: &str, version: &str) -> Option<&Withdrawn> {
-        self.withdrawn
-            .iter()
-            .filter(|w| w.id == id && w.versions.iter().any(|v| v == version || v == "*"))
-            .max_by_key(|w| w.malicious)
+    /// What says the listed `entry` is taken back, by its version or by its content.
+    pub fn withdrawal(&self, entry: &Entry) -> Option<&Withdrawn> {
+        strictest(
+            by_version(&self.withdrawn, &entry.id, &entry.version)
+                .into_iter()
+                .chain(by_content(&self.entries, &self.withdrawn, &entry.digest)),
+        )
     }
 
-    /// Record on each plugin installed from this market whether its version is withdrawn. The
-    /// host reads that record, so it holds with the market out of reach too.
+    /// Record on each installed plugin what this market says about it. A plugin installed from
+    /// here is matched by version or content; any other only by content, never by its name.
+    /// The host reads the record, so it holds with the market out of reach too.
     fn mark_installed(&self, installer: &Installer) -> Result<()> {
         let _lock = installer.lock()?;
         let plugins_dir = installer.data_dir.join("plugins");
         let mut state = read_state(&plugins_dir)?;
         let mut changed = false;
         for (id, record) in &mut state.plugins {
-            if record.market.as_ref() != Some(&self.location) {
-                continue;
+            let mut taken = by_content(&self.entries, &self.withdrawn, &record.digest);
+            if record.market.as_ref() == Some(&self.location) {
+                // Files that cannot be read are not loaded anyway.
+                let Ok(found) = inspect_plugin(&plugins_dir.join("store").join(&record.dir)) else {
+                    continue;
+                };
+                let named = by_version(&self.withdrawn, id, &found.manifest.version);
+                taken = strictest(named.into_iter().chain(taken));
             }
-            // Files that cannot be read are not loaded anyway.
-            let Ok(found) = inspect_plugin(&plugins_dir.join("store").join(&record.dir)) else {
-                continue;
-            };
-            let before = record.withdrawn.clone();
-            record.withdrawn = match self.withdrawal(id, &found.manifest.version) {
+            let before = record.withdrawals.get(&self.location);
+            let now = match taken {
                 Some(taken) => Some(Withdrawal {
                     reason: taken.reason.clone(),
                     malicious: taken.malicious,
                     replacement: taken.replacement.clone(),
                     sequence: self.sequence,
                     // Saying yes to one version of the story is not saying yes to "malicious".
-                    allowed: !taken.malicious && before.as_ref().is_some_and(|b| b.allowed),
+                    allowed: !taken.malicious && before.is_some_and(|b| b.allowed),
                 }),
-                // Only a later file than the one that withdrew it can take that back.
-                None => before.clone().filter(|b| b.sequence >= self.sequence),
+                // Only a later file of the market that withdrew it can take that back.
+                None => before.filter(|b| b.sequence >= self.sequence).cloned(),
             };
-            changed |= record.withdrawn != before;
+            if now.as_ref() != before {
+                changed = true;
+                match now {
+                    Some(now) => record.withdrawals.insert(self.location.clone(), now),
+                    None => record.withdrawals.remove(&self.location),
+                };
+            }
         }
         match changed {
             true => installer.write_state(&state),
@@ -333,7 +346,7 @@ impl Market {
     pub fn held_back(&self, id: &str, digest: &str) -> Option<Box<PluginProblem>> {
         let entry = self.entries.iter().find(|e| e.id == id)?;
         // A withdrawn version is refused for that reason instead.
-        if entry.digest == digest || self.withdrawal(id, &entry.version).is_some() {
+        if entry.digest == digest || self.withdrawal(entry).is_some() {
             return None;
         }
         let fresh = entry.just_released(now_ms())?;
@@ -361,7 +374,7 @@ impl Market {
                 "刷新插件列表",
             )
         })?;
-        if let Some(taken) = self.withdrawal(&entry.id, &entry.version) {
+        if let Some(taken) = self.withdrawal(entry) {
             return Err(problem(
                 &self.location,
                 format!("目录撤下了这个版本：{}", taken.reason),
@@ -397,6 +410,58 @@ impl Market {
         staged.market = Some(self.location.clone());
         Ok(staged)
     }
+}
+
+fn strictest<'a>(found: impl IntoIterator<Item = &'a Withdrawn>) -> Option<&'a Withdrawn> {
+    found.into_iter().max_by_key(|w| w.malicious)
+}
+
+fn by_version<'a>(withdrawn: &'a [Withdrawn], id: &str, version: &str) -> Option<&'a Withdrawn> {
+    strictest(
+        withdrawn
+            .iter()
+            .filter(|w| w.id == id && w.versions.iter().any(|v| v == version || v == "*")),
+    )
+}
+
+/// The withdrawal of the package with this content: a digest the entry lists, or the digest of
+/// a listed version that is withdrawn.
+fn by_content<'a>(
+    entries: &[Entry],
+    withdrawn: &'a [Withdrawn],
+    digest: &str,
+) -> Option<&'a Withdrawn> {
+    let named = withdrawn
+        .iter()
+        .filter(|w| w.digests.iter().any(|d| d.eq_ignore_ascii_case(digest)));
+    let listed = entries
+        .iter()
+        .filter(|e| e.digest.eq_ignore_ascii_case(digest))
+        .filter_map(|e| by_version(withdrawn, &e.id, &e.version));
+    strictest(named.chain(listed))
+}
+
+/// Whether an added market, by the copy last accepted from it, has withdrawn this content.
+pub(crate) fn withdrawn_content(
+    plugins_dir: &Path,
+    digest: &str,
+) -> Result<Option<(String, Withdrawn)>> {
+    let seen = read_seen(plugins_dir)?;
+    let mut found: Option<(String, Withdrawn)> = None;
+    for location in added(plugins_dir)? {
+        let Some(kept) = seen.markets.get(&location) else {
+            continue;
+        };
+        let index = parse(&location, &kept.index)?;
+        if let Some(taken) = by_content(&index.plugins, &index.withdrawn, digest)
+            && found
+                .as_ref()
+                .is_none_or(|(_, w)| taken.malicious > w.malicious)
+        {
+            found = Some((location, taken.clone()));
+        }
+    }
+    Ok(found)
 }
 
 /// The bytes of the index at `location`.
@@ -514,6 +579,10 @@ fn plain(text: &str, max: usize) -> bool {
             .any(|c| c.is_control() || crate::confirm::is_invisible_format_char(c))
 }
 
+fn is_digest(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn check_withdrawn(withdrawn: &[Withdrawn]) -> std::result::Result<(), String> {
     if withdrawn.len() > MAX_LISTED {
         return Err(format!("withdrawn 超过 {MAX_LISTED} 条"));
@@ -528,6 +597,9 @@ fn check_withdrawn(withdrawn: &[Withdrawn]) -> std::result::Result<(), String> {
         }
         if taken.reason.trim().is_empty() || !plain(&taken.reason, 200) {
             return Err(format!("撤下清单里 {id} 要写 reason（200 字以内）"));
+        }
+        if !taken.digests.iter().all(|d| is_digest(d)) || taken.digests.len() > MAX_LISTED {
+            return Err(format!("撤下清单里 {id} 的 digests 要是 64 位十六进制"));
         }
         if taken.versions.is_empty() || !taken.versions.iter().all(|v| plain(v, 32)) {
             return Err(format!(
@@ -579,7 +651,7 @@ fn check(entries: &[Entry]) -> std::result::Result<(), String> {
         if !plain(&entry.description, 80) {
             return Err(format!("{id} 的说明太长，或含看不见的字符"));
         }
-        if entry.digest.len() != 64 || !entry.digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !is_digest(&entry.digest) {
             return Err(format!("{id} 的 digest 不是 64 位十六进制"));
         }
         if entry

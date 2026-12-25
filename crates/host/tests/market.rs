@@ -405,9 +405,9 @@ fn a_withdrawn_version_stops_until_the_person_says_otherwise() -> Result<()> {
     let marked = read_state(&data.join("plugins")).map_err(|p| anyhow::anyhow!("{p}"))?;
     assert!(
         marked.plugins["liwei.parts"]
-            .withdrawn
-            .as_ref()
+            .withdrawal()
             .context("marked")?
+            .1
             .allowed
     );
 
@@ -489,5 +489,99 @@ fn a_version_is_just_released_for_a_day_by_the_date_the_market_gives() -> Result
         let got = Market::load(&installer(&data), &dir.display().to_string());
         assert!(refusal(got).contains("published"), "{bad}");
     }
+    Ok(())
+}
+
+/// Content a market withdrew is stopped wherever it was installed from; a plugin that only has
+/// the same name and version is left alone (#449).
+#[test]
+fn withdrawn_content_is_stopped_wherever_it_came_from() -> Result<()> {
+    let scratch = tempdir()?;
+    let data = scratch.path().join("data");
+    let installer = installer(&data);
+    let (first, second) = (scratch.path().join("first"), scratch.path().join("second"));
+    let source = scratch.path().join("elsewhere");
+    pack(&source, "1.0.0")?;
+    let digest = entry(&installer, &source, "parts")?["digest"].clone();
+    let add = |dir: &Path| {
+        market::set_added(&installer, &dir.display().to_string(), true)
+            .map_err(|p| anyhow::anyhow!("{p}"))
+    };
+    let stage = || installer.stage(&source.display().to_string());
+    let commit = |staged: nexteda_host::plugin_install::Staged| {
+        let digest = staged.inspected.digest.clone();
+        installer.commit(staged, &digest).map(|_| ())
+    };
+    commit(stage().map_err(|p| anyhow::anyhow!("{p}"))?).map_err(|p| anyhow::anyhow!("{p}"))?;
+    let loaded = || load_user_plugins(&data, &[]).0.len();
+    let record = || -> Result<_> {
+        let state = read_state(&data.join("plugins")).map_err(|p| anyhow::anyhow!("{p}"))?;
+        Ok(state.plugins["liwei.parts"].clone())
+    };
+    for dir in [&first, &second] {
+        fs::create_dir_all(dir)?;
+        write_index(dir, &[])?;
+        add(dir)?;
+    }
+
+    // Same name and version, other content: not this plugin.
+    let taken = |reason: &str, digests: Value, malicious: bool| {
+        json!([{ "id": "liwei.parts", "versions": ["1.0.0"], "digests": digests,
+            "reason": reason, "malicious": malicious }])
+    };
+    publish(
+        &first,
+        &[],
+        taken("别的内容", json!(["b".repeat(64)]), false),
+    )?;
+    market::refresh(&data);
+    assert_eq!(loaded(), 1);
+    let before = stage().map_err(|p| anyhow::anyhow!("{p}"))?;
+
+    let upper = json!([digest.as_str().context("digest")?.to_uppercase()]);
+    publish(&first, &[], taken("读数偏大", upper, false))?;
+    market::refresh(&data);
+    assert_eq!(loaded(), 0);
+    // Neither what was staged before nor a fresh fetch gets in.
+    assert!(refusal(commit(before)).contains("撤下了这份内容"));
+    assert!(refusal(stage().map(|_| ())).contains("读数偏大"));
+    installer
+        .allow_withdrawn("liwei.parts")
+        .map_err(|p| anyhow::anyhow!("{p}"))?;
+    assert_eq!(loaded(), 1);
+
+    // Two markets: the stricter one holds, and each takes back only what it said itself.
+    publish(&second, &[], taken("带恶意代码", json!([digest]), true))?;
+    market::refresh(&data);
+    assert_eq!(loaded(), 0);
+    let (by, strictest) = record()?
+        .withdrawal()
+        .map(|(m, w)| (m.to_owned(), w.clone()))
+        .context("marked")?;
+    assert!(by.ends_with("second") && strictest.malicious, "{by}");
+    assert!(refusal(stage().map(|_| ())).contains("带恶意代码"));
+    for _ in 0..3 {
+        publish(&first, &[], json!([]))?;
+    }
+    market::refresh(&data);
+    assert_eq!(loaded(), 0);
+    assert_eq!(record()?.withdrawals.len(), 1);
+    publish(&second, &[], json!([]))?;
+    market::refresh(&data);
+    assert_eq!(loaded(), 1);
+
+    // A listed version that is withdrawn names its content without repeating the digest.
+    let listed = [entry(&installer, &source, "parts")?];
+    publish(&first, &listed, taken("引脚表是错的", json!([]), false))?;
+    market::refresh(&data);
+    assert_eq!(loaded(), 0);
+
+    publish(&second, &[], taken("r", json!(["short"]), false))?;
+    let got = Market::load(&installer, &second.display().to_string())
+        .map_err(|p| anyhow::anyhow!("{p}"))?;
+    assert!(
+        got.stale
+            .is_some_and(|s| s.problem.to_string().contains("digests"))
+    );
     Ok(())
 }

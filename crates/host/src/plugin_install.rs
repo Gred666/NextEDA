@@ -144,6 +144,7 @@ impl Installer<'_> {
             p.message = p.message.replace(&staged_at, &shown);
             p
         })?;
+        self.refuse_withdrawn(&inspected.digest)?;
         if let Some((_, message)) = conflict(&inspected.manifest, &self.others(&inspected)) {
             return Err(problem(
                 format!("{shown}{MANIFEST_FILE}"),
@@ -173,6 +174,18 @@ impl Installer<'_> {
         others
     }
 
+    /// Content an added market has taken back is not installed from anywhere.
+    fn refuse_withdrawn(&self, digest: &str) -> Result<()> {
+        match crate::market::withdrawn_content(&self.plugins_dir(), digest)? {
+            Some((market, taken)) => Err(problem(
+                market,
+                format!("目录撤下了这份内容：{}", taken.reason),
+                "换一个没撤下的版本",
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// Install what was staged, if it is still what the person agreed to (`approved_digest`).
     pub fn commit(&self, staged: Staged, approved_digest: &str) -> Result<Installed> {
         let plugins_dir = self.plugins_dir();
@@ -190,6 +203,8 @@ impl Installer<'_> {
         if found.digest != approved_digest {
             return Err(changed());
         }
+        // A market may have withdrawn it while the person was looking at the card.
+        self.refuse_withdrawn(&found.digest)?;
         if let Some((_, message)) = conflict(&found.manifest, &self.others(&found)) {
             return Err(problem(display_path(&copy), message, "换个 id 或名字"));
         }
@@ -230,7 +245,7 @@ impl Installer<'_> {
                 .map_or(0, |d| d.as_millis() as u64),
             source: staged.source.clone(),
             market: staged.market.clone(),
-            withdrawn: None,
+            withdrawals: Default::default(),
         };
         state.plugins.insert(id, record.clone());
         if let Err(problem) = self.write_state(&state) {
@@ -264,7 +279,7 @@ impl Installer<'_> {
         let plugins_dir = self.plugins_dir();
         let mut state = read_state(&plugins_dir)?;
         let record = state.plugins.get_mut(id).ok_or_else(|| not_installed(id))?;
-        if let Some(taken) = record.withdrawn.as_ref().filter(|w| enabled && w.blocks()) {
+        if let Some((_, taken)) = record.withdrawal().filter(|(_, w)| enabled && w.blocks()) {
             return Err(problem(
                 id,
                 format!("目录撤下了这个版本：{}", taken.reason),
@@ -292,15 +307,18 @@ impl Installer<'_> {
         let _lock = self.lock()?;
         let mut state = read_state(&self.plugins_dir())?;
         let record = state.plugins.get_mut(id).ok_or_else(|| not_installed(id))?;
-        match record.withdrawn.as_mut() {
-            Some(withdrawn) if !withdrawn.malicious => withdrawn.allowed = true,
-            Some(withdrawn) => {
+        match record.withdrawal() {
+            Some((_, withdrawn)) if withdrawn.malicious => {
                 return Err(problem(
                     id,
                     format!("目录说这个版本是恶意的，不能再开：{}", withdrawn.reason),
                     "卸载它",
                 ));
             }
+            Some(_) => record
+                .withdrawals
+                .values_mut()
+                .for_each(|w| w.allowed = true),
             None => return Err(problem(id, "这个版本没有被撤下", "刷新插件列表")),
         }
         self.write_state(&state)
