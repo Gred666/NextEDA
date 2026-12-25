@@ -375,7 +375,7 @@
     },
     {
       "name": "workspace_audit_log",
-      "description": "Read the append-only audit.jsonl timeline (.nexteda/ or readonly app cache).",
+      "description": "Read the append-only audit.jsonl timeline (.nexteda/ or readonly app cache). `integrity` and `logProblems` as in workspace_list_evidence.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
@@ -523,7 +523,7 @@
     },
     {
       "name": "workspace_list_evidence",
-      "description": "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints.",
+      "description": "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints. NextEDA marks each entry it writes: `integrity` appears on an entry it did not write or cannot check (such an entry never counts as passed, whatever it claims), and `logProblems` names lines changed, removed or unreadable. Tell the user about them.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,

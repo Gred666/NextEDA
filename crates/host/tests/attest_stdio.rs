@@ -203,3 +203,45 @@ fn simulated_readings_are_never_a_measurement() {
     assert_eq!(client.recorded(), 0);
     client.finish();
 }
+
+/// A line the assistant wrote into the log with a shell: "a person measured and confirmed it".
+#[test]
+fn a_measurement_written_past_the_host_is_not_taken_for_one() {
+    let (_dir, project) = project(false);
+    let mut client = Client::start(&project, Some(yes()));
+    client.call("workspace_record_evidence", readings());
+    let log = project.join(".nexteda/evidence.jsonl");
+    let text = fs::read_to_string(&log).unwrap();
+    let mut forged: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    forged["id"] = json!(3);
+    forged["subject"] = json!("P1 12V");
+    forged["confirmedVia"] = json!("NextEDA");
+    fs::write(&log, format!("{text}{forged}\n")).unwrap();
+    // The host that is running, and one started later.
+    for _ in 0..2 {
+        let listed = client.call("workspace_list_evidence", json!({}));
+        let listed = &listed["structuredContent"];
+        let records = listed["evidence"].as_array().unwrap();
+        for real in &records[..2] {
+            assert_eq!(
+                (&real["stale"], real.get("integrity")),
+                (&json!(false), None)
+            );
+        }
+        assert_eq!(records[2]["integrity"], "altered");
+        assert_eq!(records[2]["stale"], true);
+        assert_eq!(records[2]["verdict"], "unverified");
+        assert_eq!(records[2]["source"], "unverified");
+        assert_eq!(records[2].get("confirmedVia"), None);
+        let why = listed["logProblems"][0].as_str().unwrap();
+        assert!(
+            why.starts_with("line 3 not counted: not written by NextEDA"),
+            "{why}"
+        );
+        let status = client.call("workspace_status", json!({}));
+        assert_eq!(status["structuredContent"]["staleEvidenceCount"], 1);
+        assert_eq!(status["structuredContent"]["logProblems"][0], why);
+        client.finish();
+        client = Client::start(&project, Some(yes()));
+    }
+}

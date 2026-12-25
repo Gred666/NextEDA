@@ -317,7 +317,9 @@ fn only_the_evidence_of_this_copy_is_reported_when_its_name_is_used_again() {
 fn a_promote_still_succeeds_and_says_so_when_the_evidence_cannot_be_read() {
     let mut f = Fixture::new();
     f.copy(None, R5_CHANGED);
-    fs::write(f.dir.path().join(".nexteda/evidence.jsonl"), "not json\n").unwrap();
+    let log = f.dir.path().join(".nexteda/evidence.jsonl");
+    fs::rename(&log, log.with_extension("away")).unwrap();
+    fs::create_dir(&log).unwrap();
     let report = f.promote();
     assert!(report.evidence_audit_error.is_some());
     assert_eq!(

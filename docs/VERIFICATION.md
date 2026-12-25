@@ -82,6 +82,11 @@ cargo test --locked -p nexteda-host --test mcp_stdio a_tool_pass
 cargo test --locked -p nexteda-plugin-sdk quote
 cargo test --locked -p nexteda-host --lib evidence_quote
 cargo test --locked -p nexteda-host --test quotes_stdio
+# 证据和审计改过看得出来（#452）：凭空加一条、改一个字节、截尾、整条链重算、换密钥、换电脑、半行、旧记录：
+cargo test --locked -p nexteda-host --lib seal
+cargo test --locked -p nexteda-host --lib chain
+cargo test --locked -p nexteda-host --lib logs
+cargo test --locked -p nexteda-host --test attest_stdio written_past_the_host
 # 进程插件的环境清理、工作目录、进程树回收（宿主拉起进程插件；PATH 上要有 node，没有就跳过）：
 cargo test --locked -p nexteda-host --lib plugin_process
 # 进程插件入口解析与 Node --permission 授权（PATH 上要有 node 22.13+，没有就跳过）：
