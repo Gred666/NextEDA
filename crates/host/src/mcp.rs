@@ -20,7 +20,6 @@ use crate::plugin_launch::LaunchContext;
 use crate::plugin_proxy::{CallArguments, PLUGIN_POLL, ProcessPlugins, blocking};
 use crate::plugin_set::PluginSet;
 use crate::plugins::{commit_tool_pin, plan_tool_pin};
-use crate::receipts::read_run;
 use crate::runs::{MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RUN_URI_TEMPLATE, resolve_run_links};
 use crate::views::{
     VIEW_CSP, VIEW_CSP_META_KEY, VIEW_MIME_TYPE, VIEW_URI_PREFIX, read_view, view_list,
@@ -669,7 +668,7 @@ impl HostMcpServer {
                 &self.processes,
                 sheet,
                 &self.pin_path,
-                &self.runs_root,
+                self.kept.receipts(),
                 ctx.ct.cancelled(),
             );
             read.insert(sha256, pages.await?);
@@ -1526,7 +1525,7 @@ impl ServerHandler for HostMcpServer {
                     .into());
                 }
                 if uri.starts_with(RUN_URI_PREFIX) {
-                    let contents = read_run(&this.runs_root, &uri)
+                    let contents = this.kept.receipts().read_run(&uri)
                         .map_err(|e| McpError::invalid_params(format!("{e:#}"), None))?
                         .ok_or_else(|| {
                             McpError::resource_not_found(

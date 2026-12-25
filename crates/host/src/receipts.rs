@@ -5,14 +5,16 @@
 //! Receipts live in `receipts/<plugin_slug>/<runId>.json` beside `runs/`, not inside the run
 //! directory, which the plugin can write.
 
+use crate::chain::Integrity;
 use crate::runs::{
     ResolvedRunLink, RunIndex, RunUri, parse_run_uri, plugin_runs_dir, read_run_resource,
 };
+use crate::seal::{Mark, SealKey};
 use crate::workspace::{
     ALLOWED_VERDICTS, hash_file_streaming, hash_settled, is_link_or_reparse, is_reserved_dir_name,
-    validate_no_symlink_components, write_json_atomic,
+    validate_no_symlink_components, write_atomic,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::instrument::InstrumentCall;
 use nexteda_plugin_sdk::{PluginManifest, canonical_sha256, hex_sha256};
 use rmcp::model::{CallToolResult, JsonObject, ResourceContents};
@@ -26,6 +28,10 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(crate) const RECEIPTS_DIR: &str = "receipts";
+/// 1 had no mark.
+const SCHEMA_VERSION: u32 = 2;
+/// What the mark is made for, see [`SealKey::seal`].
+const KIND: &str = "receipt";
 /// Arguments and results over these sizes are kept as a hash only.
 const MAX_ARGUMENT_BYTES: usize = 64 * 1024;
 const MAX_RESULT_BYTES: usize = 1024 * 1024;
@@ -148,11 +154,18 @@ pub struct ReportedFailure {
     pub depends_on: Option<Vec<String>>,
 }
 
+/// The receipts of a project, and the key that marks them ([`crate::seal`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Receipts {
+    runs_root: PathBuf,
+    key: SealKey,
+}
+
 /// Writes the receipts of one host session.
 pub(crate) struct ReceiptBook {
     /// Canonical.
     project_root: PathBuf,
-    runs_root: PathBuf,
+    receipts: Receipts,
     hashes: HashCache,
 }
 
@@ -194,10 +207,10 @@ pub(crate) enum CallEnd<'a> {
 }
 
 impl ReceiptBook {
-    pub(crate) fn new(project_root: &Path, runs_root: &Path) -> Self {
+    pub(crate) fn new(project_root: &Path, receipts: Receipts) -> Self {
         Self {
             project_root: project_root.to_path_buf(),
-            runs_root: runs_root.to_path_buf(),
+            receipts,
             hashes: HashCache::default(),
         }
     }
@@ -235,7 +248,7 @@ impl ReceiptBook {
         let small = serde_json::to_vec(&arguments)?.len() <= MAX_ARGUMENT_BYTES;
         Ok(OpenReceipt {
             receipt: Receipt {
-                schema_version: 1,
+                schema_version: SCHEMA_VERSION,
                 run,
                 plugin: ReceiptPlugin {
                     id: plugin.id.clone(),
@@ -273,7 +286,7 @@ impl ReceiptBook {
             input.sha256_after = (now != input.sha256).then_some(now);
         }
         let uri = parse_run_uri(&receipt.run)?;
-        let dir = plugin_runs_dir(&receipts_root(&self.runs_root), &uri.slug)?;
+        let dir = plugin_runs_dir(&receipts_root(&self.receipts.runs_root), &uri.slug)?;
         match end {
             CallEnd::Unanswered { outcome, error } => {
                 receipt.outcome = outcome;
@@ -315,7 +328,11 @@ impl ReceiptBook {
                 });
             }
         }
-        write_json_atomic(&dir.join(format!("{}.json", uri.run_id)), &receipt)?;
+        let marked = self
+            .receipts
+            .key
+            .seal(KIND, serde_json::to_vec(&receipt)?)?;
+        write_atomic(&dir.join(format!("{}.json", uri.run_id)), &marked)?;
         Ok(())
     }
 
@@ -413,7 +430,7 @@ impl ReceiptBook {
                     .collect(),
             )
         };
-        let runs = fs::canonicalize(&self.runs_root).ok();
+        let runs = fs::canonicalize(&self.receipts.runs_root).ok();
         if let Some(parts) = runs.as_deref().and_then(parts) {
             let [slug, run_id, rest @ ..] = parts.as_slice() else {
                 return None;
@@ -638,65 +655,113 @@ pub(crate) fn receipts_root(runs_root: &Path) -> PathBuf {
     runs_root.with_file_name(RECEIPTS_DIR)
 }
 
-/// A receipt and the SHA-256 of its bytes on disk; `None` when the host wrote none for this run.
-pub(crate) fn load_receipt(runs_root: &Path, run: &RunUri) -> Result<Option<(Receipt, String)>> {
-    let Some(bytes) = read_beside_runs(runs_root, run, "json")? else {
-        return Ok(None);
-    };
-    let receipt: Receipt = serde_json::from_slice(&bytes)
-        .with_context(|| format!("the host's receipt of {} is damaged", run.index_uri()))?;
-    Ok(Some((receipt, hex_sha256(&bytes))))
-}
+impl Receipts {
+    pub(crate) fn new(runs_root: PathBuf, key: SealKey) -> Self {
+        Self { runs_root, key }
+    }
 
-/// The tool's answer as the host kept it; `None` when it was too large or is gone.
-pub(crate) fn load_result(
-    runs_root: &Path,
-    run: &RunUri,
-    receipt: &Receipt,
-) -> Result<Option<Value>> {
-    let Some(result) = &receipt.result else {
-        return Ok(None);
-    };
-    Ok(match read_beside_runs(runs_root, run, "result.json")? {
-        Some(bytes) if hex_sha256(&bytes) == result.sha256 => Some(serde_json::from_slice(&bytes)?),
-        _ => None,
-    })
-}
+    pub(crate) fn runs_root(&self) -> &Path {
+        &self.runs_root
+    }
 
-fn read_beside_runs(runs_root: &Path, run: &RunUri, extension: &str) -> Result<Option<Vec<u8>>> {
-    let runtime = runs_root.parent().context("runs directory has no parent")?;
-    let rel = format!("{RECEIPTS_DIR}/{}/{}.{extension}", run.slug, run.run_id);
-    validate_no_symlink_components(runtime, &rel)?;
-    match fs::read(runtime.join(rel)) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err.into()),
+    /// The receipt of `run` and the SHA-256 of its bytes on disk, to rest a conclusion on: an
+    /// error when the host cannot vouch for it, `None` when there is none.
+    pub(crate) fn load(&self, run: &RunUri) -> Result<Option<(Receipt, String)>> {
+        let Some((receipt, sha256, integrity)) = self.read(run)? else {
+            return Ok(None);
+        };
+        if let Some(problem) = problem_with(integrity) {
+            bail!(
+                "the receipt of {} cannot be relied on: it was {problem}. Run the tool again and cite the new run.",
+                run.index_uri()
+            );
+        }
+        Ok(Some((receipt, sha256)))
+    }
+
+    /// Whatever is there, and whether it is what the host wrote.
+    pub(crate) fn read(&self, run: &RunUri) -> Result<Option<(Receipt, String, Integrity)>> {
+        let Some(bytes) = self.beside(run, "json")? else {
+            return Ok(None);
+        };
+        let receipt: Receipt = serde_json::from_slice(&bytes)
+            .with_context(|| format!("the host's receipt of {} is damaged", run.index_uri()))?;
+        let integrity = match self.key.check(KIND, &bytes) {
+            Mark::Missing => Integrity::BeforeMarks,
+            Mark::OtherKey => Integrity::OtherKey,
+            Mark::Ours if receipt.schema_version > SCHEMA_VERSION => Integrity::Newer,
+            // A genuine one put in the place of another says nothing about this run.
+            Mark::Ours if receipt.run == run.index_uri() => Integrity::Sound,
+            Mark::Ours | Mark::Wrong => Integrity::Altered,
+        };
+        Ok(Some((receipt, hex_sha256(&bytes), integrity)))
+    }
+
+    /// The tool's answer as the host kept it; `None` when it was too large or is gone.
+    pub(crate) fn result(&self, run: &RunUri, receipt: &Receipt) -> Result<Option<Value>> {
+        let Some(result) = &receipt.result else {
+            return Ok(None);
+        };
+        Ok(match self.beside(run, "result.json")? {
+            Some(bytes) if hex_sha256(&bytes) == result.sha256 => {
+                Some(serde_json::from_slice(&bytes)?)
+            }
+            _ => None,
+        })
+    }
+
+    fn beside(&self, run: &RunUri, extension: &str) -> Result<Option<Vec<u8>>> {
+        let runtime = (self.runs_root.parent()).context("runs directory has no parent")?;
+        let rel = format!("{RECEIPTS_DIR}/{}/{}.{extension}", run.slug, run.run_id);
+        validate_no_symlink_components(runtime, &rel)?;
+        match fs::read(runtime.join(rel)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// `resources/read` for `nexteda://run/...`: a run's files, and in its index the host's
+    /// receipt and the tool's answer. A run without a directory of its own has an index with no
+    /// files.
+    pub(crate) fn read_run(&self, uri: &str) -> Result<Option<ResourceContents>> {
+        let contents = read_run_resource(&self.runs_root, uri)?;
+        let run = parse_run_uri(uri)?;
+        if !run.segments.is_empty() {
+            return Ok(contents);
+        }
+        let Some((receipt, _, integrity)) = self.read(&run)? else {
+            return Ok(contents);
+        };
+        let mut index = match &contents {
+            Some(ResourceContents::TextResourceContents { text, .. }) => {
+                serde_json::from_str(text)?
+            }
+            _ => json!({ "uri": receipt.run, "files": [], "totalBytes": 0, "rejectedLinks": [] }),
+        };
+        if let Some(result) = self.result(&run, &receipt)? {
+            index["result"] = result;
+        }
+        index["receipt"] = serde_json::to_value(&receipt)?;
+        if let Some(problem) = problem_with(integrity) {
+            index["receiptProblem"] = json!(problem);
+        }
+        Ok(Some(
+            ResourceContents::text(serde_json::to_string_pretty(&index)?, uri)
+                .with_mime_type("application/json"),
+        ))
     }
 }
 
-/// `resources/read` for `nexteda://run/...`: a run's files, and in its index the host's receipt
-/// and the tool's answer. A run without a directory of its own has an index with no files.
-pub fn read_run(runs_root: &Path, uri: &str) -> Result<Option<ResourceContents>> {
-    let contents = read_run_resource(runs_root, uri)?;
-    let run = parse_run_uri(uri)?;
-    if !run.segments.is_empty() {
-        return Ok(contents);
+/// Why nothing new can rest on such a receipt. A conclusion may count without a mark if it was
+/// there before marks were; a receipt need not, since the tool can simply run again.
+fn problem_with(integrity: Integrity) -> Option<&'static str> {
+    match integrity {
+        Integrity::BeforeMarks => {
+            Some("written by a NextEDA that did not mark receipts yet, or not by NextEDA")
+        }
+        other => other.problem(),
     }
-    let Some((receipt, _)) = load_receipt(runs_root, &run)? else {
-        return Ok(contents);
-    };
-    let mut index = match &contents {
-        Some(ResourceContents::TextResourceContents { text, .. }) => serde_json::from_str(text)?,
-        _ => json!({ "uri": receipt.run, "files": [], "totalBytes": 0, "rejectedLinks": [] }),
-    };
-    if let Some(result) = load_result(runs_root, &run, &receipt)? {
-        index["result"] = result;
-    }
-    index["receipt"] = serde_json::to_value(&receipt)?;
-    Ok(Some(
-        ResourceContents::text(serde_json::to_string_pretty(&index)?, uri)
-            .with_mime_type("application/json"),
-    ))
 }
 
 #[cfg(test)]

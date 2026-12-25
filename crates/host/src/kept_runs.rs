@@ -9,7 +9,7 @@
 //! is deleted.
 
 use crate::chain::LogFile;
-use crate::receipts::{HashCache, Receipt, load_receipt, receipts_root};
+use crate::receipts::{HashCache, Receipt, Receipts, receipts_root};
 use crate::runs::{
     MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RunUri, file_of_run, is_valid_run_id, locate,
     parse_run_uri,
@@ -35,7 +35,7 @@ const CLEANED_AT_ONCE: usize = 5;
 type Run = (String, String);
 
 pub(crate) struct KeptRuns {
-    runs_root: PathBuf,
+    receipts: Receipts,
     evidence: LogFile,
     /// Several hosts may share the folder: whoever records or deletes holds this lock.
     shared_lock: Option<PathBuf>,
@@ -85,14 +85,14 @@ struct Logged {
 
 impl std::fmt::Debug for KeptRuns {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "KeptRuns({})", self.runs_root.display())
+        write!(f, "KeptRuns({})", self.runs_root().display())
     }
 }
 
 impl KeptRuns {
     pub(crate) fn new(runs_root: PathBuf, evidence: LogFile, shared_lock: Option<PathBuf>) -> Self {
         Self {
-            runs_root,
+            receipts: Receipts::new(runs_root, evidence.key().clone()),
             evidence,
             shared_lock,
             since: format!("{:013}", unix_ms(SystemTime::now())),
@@ -100,6 +100,14 @@ impl KeptRuns {
             deleted: Mutex::default(),
             hashes: HashCache::default(),
         }
+    }
+
+    pub(crate) fn receipts(&self) -> &Receipts {
+        &self.receipts
+    }
+
+    fn runs_root(&self) -> &Path {
+        self.receipts.runs_root()
     }
 
     fn known(&self) -> MutexGuard<'_, Known> {
@@ -171,7 +179,8 @@ impl KeptRuns {
             if !seen.insert(key(&run)) {
                 continue;
             }
-            if let Ok(Some((receipt, _))) = load_receipt(&self.runs_root, &run) {
+            // Whoever wrote the receipt: a run too many costs only room.
+            if let Ok(Some((receipt, ..))) = self.receipts.read(&run) {
                 let earlier = receipt.inputs.iter().filter_map(|i| i.run.as_deref());
                 next.extend(earlier.filter_map(|uri| parse_run_uri(uri).ok()));
             }
@@ -183,8 +192,8 @@ impl KeptRuns {
     /// Make room for the next run of this plugin. Best effort: what cannot be deleted now is
     /// tried again after a later call.
     pub(crate) fn clean_up(&self, slug: &str) {
-        let runs = existing_dir(&self.runs_root, slug);
-        let receipts = existing_dir(&receipts_root(&self.runs_root), slug);
+        let runs = existing_dir(self.runs_root(), slug);
+        let receipts = existing_dir(&receipts_root(self.runs_root()), slug);
         let mut old: Vec<(String, PathBuf)> = Vec::new();
         for (dir, suffix, kept) in [
             (&runs, "", MAX_RUNS_KEPT_PER_PLUGIN),
@@ -334,21 +343,35 @@ impl KeptRuns {
         Some(found)
     }
 
+    /// The receipt a conclusion was recorded on. `noted` is its hash then, which says more than
+    /// its mark: older receipts have none.
+    fn receipt(&self, run: &RunUri, noted: Option<&str>) -> Result<Option<(Receipt, String)>> {
+        let Some((receipt, sha256, integrity)) = self.receipts.read(run)? else {
+            return Ok(None);
+        };
+        let as_it_was = match noted {
+            Some(noted) => noted == sha256,
+            None => integrity != Integrity::Altered,
+        };
+        ensure!(as_it_was, "the receipt was changed");
+        Ok(Some((receipt, sha256)))
+    }
+
     fn look(&self, run: &RunUri, noted: Option<&str>, every_byte: bool) -> Originals {
         let mut found = Originals::default();
         let uri = run.index_uri();
-        let receipt = match load_receipt(&self.runs_root, run) {
+        let receipt = match self.receipt(run, noted) {
+            Ok(Some((receipt, _))) => receipt,
             Ok(None) => {
                 found.missing.push(format!("{uri} 的调用记录"));
                 return found;
             }
-            Ok(Some((receipt, sha256))) if noted.is_none_or(|n| n == sha256) => receipt,
-            _ => {
+            Err(_) => {
                 found.changed.push(format!("{uri} 的调用记录"));
                 return found;
             }
         };
-        for file in originals_of(&self.runs_root, run, &receipt) {
+        for file in originals_of(self.runs_root(), run, &receipt) {
             let state = file.path.as_ref().map(|path| {
                 let meta = fs::metadata(path)?;
                 let modified = meta.modified()?;
@@ -381,19 +404,17 @@ impl KeptRuns {
                     continue;
                 }
                 let uri = run.index_uri();
-                let Ok(Some((receipt, sha256))) = load_receipt(&self.runs_root, &run) else {
+                let noted = noted_receipt(record, &uri);
+                let Ok(Some((receipt, sha256))) = self.receipt(&run, noted) else {
                     continue;
                 };
-                if noted_receipt(record, &uri).is_some_and(|noted| noted != sha256) {
-                    continue;
-                }
                 let RunUri { slug, run_id, .. } = &run;
-                let beside = receipts_root(&self.runs_root).join(slug);
+                let beside = receipts_root(self.runs_root()).join(slug);
                 files.insert(
                     format!("evidence/receipts/{slug}/{run_id}.json"),
                     (beside.join(format!("{run_id}.json")), sha256),
                 );
-                for file in originals_of(&self.runs_root, &run, &receipt) {
+                for file in originals_of(self.runs_root(), &run, &receipt) {
                     let Some(path) = file.path else { continue };
                     if self.hashes.hash(&path, &fs::metadata(&path)?)? == file.sha256 {
                         files.insert(format!("evidence/{}", file.delivered), (path, file.sha256));

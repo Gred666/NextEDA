@@ -4,7 +4,7 @@
 //! content the conclusion is bound to (#430). Bad news is never held back: anything but a "pass"
 //! is recorded without a run too, and shown as not checked.
 
-use crate::receipts::{Outcome, Receipt, ReceiptInput, load_receipt};
+use crate::receipts::{Outcome, Receipt, ReceiptInput, Receipts, receipts_root};
 use crate::runs::{RunUri, index_run, is_valid_run_id, locate, parse_run_uri};
 use crate::workspace::{EvidenceInput, hash_file_streaming};
 use anyhow::{Context, Result, bail, ensure};
@@ -52,7 +52,7 @@ struct Reads {
 /// The run `input` cites, checked. `current` holds the content hashes of the tree the conclusion is
 /// recorded on (the project, or a work copy over it), `bound` those of the files it is about.
 pub(crate) fn cited_run(
-    runs_root: &Path,
+    receipts: &Receipts,
     input: &EvidenceInput,
     bound: &BTreeMap<String, String>,
     current: &BTreeMap<String, String>,
@@ -74,16 +74,22 @@ pub(crate) fn cited_run(
         ensure!(
             !must_hold,
             "a \"pass\" with source \"tool\" must name the plugin call it came from: set `run` to the nexteda://run/... link in that call's result. {} If no plugin made this check, use source \"inference\" and verdict \"unverified\"; a script or command you ran yourself is inference too, since the host cannot see what it did.",
-            recent_runs(runs_root)
+            recent_runs(receipts)
         );
         return Ok(None);
     };
     let uri = run.index_uri();
-    let Some((receipt, receipt_sha256)) = load_receipt(runs_root, &run)? else {
+    // Bad news is not held back over a run its `reference` merely mentions.
+    let only_mentioned = input.run.is_none() && !must_hold;
+    let loaded = match receipts.load(&run) {
+        Err(_) if only_mentioned => None,
+        loaded => loaded?,
+    };
+    let Some((receipt, receipt_sha256)) = loaded else {
         ensure!(
-            input.run.is_none() && !must_hold,
+            only_mentioned,
             "the host has no record of a finished plugin call {uri}. {} If the call you mean is not there, run the tool again and use the link in its result.",
-            recent_runs(runs_root)
+            recent_runs(receipts)
         );
         return Ok(None);
     };
@@ -94,12 +100,12 @@ pub(crate) fn cited_run(
             named(&receipt),
             receipt.error.as_deref().unwrap_or("no answer")
         );
-        outputs_unchanged(runs_root, &run, &receipt)?;
+        outputs_unchanged(receipts.runs_root(), &run, &receipt)?;
         nothing_reported_against(&receipt, input)?;
     }
     let mut reads = Vec::new();
     let origin = files_read(
-        runs_root,
+        receipts,
         &receipt,
         &mut BTreeSet::from([uri.clone()]),
         &mut reads,
@@ -190,7 +196,7 @@ fn nothing_reported_against(receipt: &Receipt, input: &EvidenceInput) -> Result<
 /// Collects the project files behind `receipt`: those it was given, and those behind the files of
 /// earlier runs it was given (a review reads an exported netlist, not the board).
 fn files_read(
-    runs_root: &Path,
+    receipts: &Receipts,
     receipt: &Receipt,
     visited: &mut BTreeSet<String>,
     out: &mut Vec<Reads>,
@@ -205,7 +211,7 @@ fn files_read(
                 .push(input.clone());
             continue;
         };
-        origin = origin.and(from_run(runs_root, receipt, input, from, visited, out));
+        origin = origin.and(from_run(receipts, receipt, input, from, visited, out));
     }
     out.push(Reads {
         run: receipt.run.clone(),
@@ -217,7 +223,7 @@ fn files_read(
 }
 
 fn from_run(
-    runs_root: &Path,
+    receipts: &Receipts,
     receipt: &Receipt,
     input: &ReceiptInput,
     from: &str,
@@ -225,7 +231,7 @@ fn from_run(
     out: &mut Vec<Reads>,
 ) -> Result<()> {
     let again = "make that file again, then run the tool on the new one";
-    let Some((earlier, _)) = load_receipt(runs_root, &parse_run_uri(from)?)? else {
+    let Some((earlier, _)) = receipts.load(&parse_run_uri(from)?)? else {
         bail!(
             "{} read {} of {from}, and the host has no record of where that came from; {again}",
             named(receipt),
@@ -247,7 +253,7 @@ fn from_run(
         segments: input.path.split('/').map(str::to_owned).collect(),
         ..parse_run_uri(from)?
     };
-    if let Some((path, _)) = locate(runs_root, &file, from)? {
+    if let Some((path, _)) = locate(receipts.runs_root(), &file, from)? {
         ensure!(
             hash_file_streaming(&path)? == input.sha256,
             "{} of {from} was edited after {} read it, so nobody can see any more what was checked; {again}",
@@ -256,7 +262,7 @@ fn from_run(
         );
     }
     if visited.insert(earlier.run.clone()) {
-        files_read(runs_root, &earlier, visited, out)?;
+        files_read(receipts, &earlier, visited, out)?;
     }
     Ok(())
 }
@@ -354,10 +360,10 @@ fn list<T: AsRef<str>>(items: impl IntoIterator<Item = T>) -> String {
 }
 
 /// The newest successful calls, to pick the right link from.
-fn recent_runs(runs_root: &Path) -> String {
-    let receipts = runs_root.with_file_name(crate::receipts::RECEIPTS_DIR);
+fn recent_runs(receipts: &Receipts) -> String {
+    let dir = receipts_root(receipts.runs_root());
     let mut runs: Vec<RunUri> = Vec::new();
-    for plugin in fs::read_dir(&receipts).into_iter().flatten().flatten() {
+    for plugin in fs::read_dir(&dir).into_iter().flatten().flatten() {
         let slug = plugin.file_name().to_string_lossy().into_owned();
         for entry in fs::read_dir(plugin.path()).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -374,7 +380,7 @@ fn recent_runs(runs_root: &Path) -> String {
     let recent: Vec<String> = runs
         .iter()
         .take(4 * RECENT_RUNS)
-        .filter_map(|run| load_receipt(runs_root, run).ok().flatten())
+        .filter_map(|run| receipts.load(run).ok().flatten())
         .filter(|(receipt, _)| receipt.outcome == Outcome::Ok)
         .take(RECENT_RUNS)
         .map(|(receipt, _)| format!("{} {}", receipt.tool, receipt.run))
