@@ -29,6 +29,8 @@ export interface AgentProfile {
    * profile's model), `cross_vendor` (a family other than the lead's) or `panel` (two families side by side).
    */
   diversity?: SubagentDiversity;
+  /** A read-only subagent whose `submit_review` verdict counts as an independent review (#437). */
+  review?: boolean;
   systemPrompt: string;
   source: AgentProfileSource;
 }
@@ -72,6 +74,7 @@ export const BUILTIN_AGENT_PROFILES: readonly AgentProfile[] = [
     mode: "subagent",
     model: "reviewer",
     readOnly: true,
+    review: true,
     maxTurns: SUBAGENT_MAX_STEPS,
     systemPrompt: [
       "You are an independent hardware engineering reviewer for NextEDA.",
@@ -79,6 +82,7 @@ export const BUILTIN_AGENT_PROFILES: readonly AgentProfile[] = [
       "Inspect the raw artifacts or read-only workspace tools directly to find counterexamples, missing data, or contradictions.",
       "Label every finding with one of the six evidence grades: measurement, tool, datasheet, user, inference, unverified.",
       "Never claim pass on inference or unverified items. Return a concise, evidence-backed summary.",
+      "When you have checked, call submit_review once with your verdict; without it the check is not recorded.",
     ].join("\n"),
     source: "builtin",
   },
@@ -120,6 +124,14 @@ export function parseAgentProfileMarkdown(
   const rawMaxTurns = Number.parseInt(scalar(meta.maxTurns) || scalar(meta.max_turns) || "", 10);
   const maxTurns = Number.isFinite(rawMaxTurns) && rawMaxTurns > 0 ? rawMaxTurns : SUBAGENT_MAX_STEPS;
 
+  const rawReview = scalar(meta.review).toLowerCase();
+  if (rawReview && rawReview !== "true" && rawReview !== "false") {
+    throw new Error(`Agent profile "${fallbackName}" review must be true or false, got "${rawReview}".`);
+  }
+  if (rawReview === "true" && !readOnly) {
+    // A reviewer that can change the files would be judging its own work.
+    throw new Error(`Agent profile "${fallbackName}" review needs readOnly.`);
+  }
   const tools = listValue(meta.tools);
   const disallowedTools = listValue(meta.disallowedTools ?? meta.disallowed_tools);
   const skills = listValue(meta.skills);
@@ -145,6 +157,7 @@ export function parseAgentProfileMarkdown(
     ...(disallowedTools ? { disallowedTools } : {}),
     ...(skills ? { skills } : {}),
     maxTurns,
+    ...(rawReview === "true" ? { review: true } : {}),
     ...(rawDiversity ? { diversity: rawDiversity as SubagentDiversity } : {}),
     systemPrompt: body,
     source,

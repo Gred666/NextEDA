@@ -24,7 +24,7 @@ import { JsonlSessionStore } from "../src/session.js";
 //   （按宿主指纹比），发 `review_recommended` 并在结果前加一行提醒，不拦；
 // - L2 大载荷提示：落盘的读取结果超过 24 KiB 时，摘要末尾提示可以派只读子Agent 去读；
 // - L4 看板接口：`runCrossVendorReview` / `estimateCrossVendorReview`。
-// 宿主的证据记录里没有「独立复核」这个字段，所以复核状态由运行时按本会话记，重启后重新提醒。
+// 这里的假宿主列不出证据，走的是「按本会话记」的退路；记进证据的那条路见 `review-records.test.ts`。
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -93,6 +93,20 @@ function scripted(
     async complete(input: ModelTurnInput): Promise<AssistantMessage> {
       seen.push(input);
       if (isSub(input)) {
+        if (input.tools.some((t) => t.name === "submit_review") && input.history.length === 1) {
+          return {
+            role: "assistant",
+            origin: input.target.provider,
+            blocks: [
+              {
+                type: "tool_call",
+                id: "v1",
+                name: "submit_review",
+                arguments: { subject: "BOM", outcome: "no_issues", summary: "checked" },
+              },
+            ],
+          };
+        }
         return {
           role: "assistant",
           origin: input.target.provider,
@@ -221,7 +235,8 @@ describe("review before irreversible steps", () => {
     const s = scripted([[exportBundle]]);
     const { agent, events } = lead(dir, s.transport, host);
     await agent.runTurn("export");
-    expect(calls).toEqual(["workspace_fingerprints", "workspace_export_bundle"]);
+    // This fake host lists no evidence, so the gate falls back to what the session saw.
+    expect(calls).toEqual(["workspace_list_evidence", "workspace_fingerprints", "workspace_export_bundle"]);
     expect(events.filter((e) => e.type === "review_recommended")).toEqual([
       {
         type: "review_recommended",
