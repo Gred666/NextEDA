@@ -259,6 +259,61 @@ describe("ToolOutputGate", () => {
     expect(readdirSync(elsewhere)).toEqual([]);
   });
 
+  it("includes stdout and stderr tail previews in spilled exec_project_command notices", () => {
+    const root = makeTempDir();
+    const gate = makeGate(root);
+    const payload = JSON.stringify({
+      executed: true,
+      exitCode: 1,
+      stdout: `${"build step ok\n".repeat(1_000)}FATAL: missing footprint U1\n`,
+      stderr: `${"warning detail\n".repeat(200)}ERROR: DRC clearance violation\n`,
+      timedOut: false,
+    });
+    const out = gate.apply({ id: "cmd_1", name: "exec_project_command" }, payload, true);
+    expect(out.spilled).toBeDefined();
+    expect(out.text).toContain("[tool_output_spilled]");
+    expect(out.text).toContain("stdout tail:");
+    expect(out.text).toContain("FATAL: missing footprint U1");
+    expect(out.text).toContain("stderr tail:");
+    expect(out.text).toContain("ERROR: DRC clearance violation");
+    expect(out.text.length).toBeLessThan(3_000);
+    // Deterministic across calls (cache prefix stability).
+    expect(gate.apply({ id: "cmd_1", name: "exec_project_command" }, payload, true)).toEqual(out);
+  });
+
+  it("omits short stdout/stderr tail previews and leaves non-command JSON summaries unchanged", () => {
+    const root = makeTempDir();
+    const gate = makeGate(root);
+    const onlyStdoutBig = JSON.stringify({
+      executed: true,
+      exitCode: 0,
+      stdout: `${"ok\n".repeat(5_000)}END_OK\n`,
+      stderr: "",
+      timedOut: false,
+    });
+    const cmdOut = gate.apply({ id: "cmd_2", name: "exec_project_command" }, onlyStdoutBig, true);
+    expect(cmdOut.text).toContain("stdout tail:");
+    expect(cmdOut.text).toContain("END_OK");
+    expect(cmdOut.text).not.toContain("stderr tail:");
+
+    const boardOut = gate.apply({ id: "b_1", name: "jlceda_read_board" }, boardJson(), true);
+    expect(boardOut.text).not.toContain("stdout tail:");
+    expect(boardOut.text).not.toContain("stderr tail:");
+
+    // Surrogate pair at the 600-char tail cut boundary must not emit a lone surrogate.
+    const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    const emojiCmd = JSON.stringify({
+      executed: true,
+      exitCode: 0,
+      stdout: `${"a".repeat(9_000)}🚀${"b".repeat(599)}`,
+      stderr: "",
+      timedOut: false,
+    });
+    const emojiOut = gate.apply({ id: "cmd_3", name: "exec_project_command" }, emojiCmd, true);
+    expect(emojiOut.text).toContain("stdout tail:");
+    expect(loneSurrogate.test(emojiOut.text)).toBe(false);
+  });
+
   it("rejects a session id that could escape the folder", () => {
     expect(() => makeGate(makeTempDir(), { sessionId: "../evil" })).toThrow(/Invalid sessionId/);
   });
