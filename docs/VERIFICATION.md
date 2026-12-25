@@ -141,6 +141,10 @@ cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_draws -- --
 cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_lays_out -- --ignored --nocapture
 # 导出整张原理图给审图用（#365）：NEXTEDA_EDA_PROJECT 指向放 .eprj3 的文件夹，只读它的临时副本
 NEXTEDA_EDA_PROJECT=<工程文件夹> cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_exports -- --ignored --nocapture
+# 渲染一份工程的副本（#446）：官方四层参考板要带回 8.65 MB，超过 invoke 一次能给的 8 MiB，分段取；只读它的临时副本
+NEXTEDA_EDA_PROJECT=<工程文件夹> cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_renders -- --ignored --nocapture
+# 超长回答分段取、超长文字来回不坏，不开工程：
+cargo test --locked -p nexteda-eda-jlceda --lib session -- --include-ignored --nocapture
 # 只读：当前 CLI 的静态 API 与基线逐项比对（只对基线版本 4.1.123.e61f456f 断言零差异）
 cargo test --locked -p nexteda-eda-jlceda --test api_drift current_api_matches_the_reviewed_surface -- --ignored --nocapture
 ```

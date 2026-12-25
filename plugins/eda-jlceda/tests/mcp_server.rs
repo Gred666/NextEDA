@@ -1668,6 +1668,48 @@ fn live_mcp_exports_a_schematic_for_review() -> Result<()> {
     Ok(())
 }
 
+/// Renders a copy of the project in `NEXTEDA_EDA_PROJECT`. On the official four-layer reference
+/// board the editor answers with about 8.6 MB, more than one `invoke` result may carry.
+#[test]
+#[ignore = "requires official desktop CLI in half-offline mode and NEXTEDA_EDA_PROJECT"]
+fn live_mcp_renders_a_project() -> Result<()> {
+    let source =
+        PathBuf::from(std::env::var_os("NEXTEDA_EDA_PROJECT").context("set NEXTEDA_EDA_PROJECT")?);
+    let before = tree_bytes(&source)?;
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path().canonicalize()?;
+    let dir = host_style_workcopy(&root, &source)?;
+    let manifest = std::fs::read_dir(&dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| p.extension().is_some_and(|e| e == "eprj3"))
+        .context("no .eprj3 in the project folder")?;
+    let mut client = McpClient::spawn()?;
+    client.init()?;
+    let started = std::time::Instant::now();
+    let (result, run) = tool_ok_in_run(
+        &mut client,
+        &root,
+        "1765843200000-5e6f7a8b",
+        "jlceda_render_visuals",
+        json!({ "workcopyManifest": manifest }),
+    )?;
+    eprintln!("{:?} {result}", started.elapsed());
+    client.shutdown()?;
+
+    let visuals = &result["visuals"];
+    let mut total = 0;
+    for key in ["schematicSvg", "schematicPng", "pcbPdf"] {
+        let file = run.join(visuals[key].as_str().with_context(|| format!("{key}: {visuals}"))?);
+        let size = std::fs::metadata(&file)?.len();
+        eprintln!("{key}: {size} bytes");
+        total += size;
+    }
+    // What the editor sent for them: base64 takes 4 bytes for every 3.
+    eprintln!("{total} bytes in all, {} as base64", total.div_ceil(3) * 4);
+    assert_eq!(tree_bytes(&source)?, before);
+    Ok(())
+}
+
 /// One edit far past the old 3-change, 472-byte M0 limits. `NEXTEDA_EDA_BATCH` lists the
 /// resistor counts to try (default `12`), each on a fresh copy; the times go to stderr.
 #[test]
