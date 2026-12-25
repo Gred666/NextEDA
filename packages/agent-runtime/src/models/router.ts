@@ -98,6 +98,13 @@ export class ModelRouter implements ModelTransport {
     this.onRouteEvent = options.onRouteEvent;
   }
 
+  /** Every configured provider's key values, so they can be hidden from the conversation. */
+  knownKeys(): string[] {
+    return this.registry
+      .list()
+      .flatMap((p) => this.registry.resolveApiKeys({ ...p, allowEmptyKey: false }, undefined, this.env));
+  }
+
   /**
    * Independent review should ideally use a second vendor to reduce shared blind spots.
    */

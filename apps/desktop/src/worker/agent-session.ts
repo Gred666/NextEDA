@@ -1,6 +1,6 @@
 // Worker 里一场对话的状态机：收渲染进程的消息、跑一轮、把 Agent 事件翻成端口消息。
 // 只引用运行时的类型（不进产物），所以单测用假 Agent 就能测取消、并发、出错的各种路径。
-import { type AgentEvent, repeatedFailureReply, stepLimitReply } from "@nexteda/agent-runtime";
+import { type AgentEvent, repeatedFailureReply, secretValues, stepLimitReply } from "@nexteda/agent-runtime";
 import { parseClientMessage } from "../main/guard";
 import type {
   ContextUsage,
@@ -337,12 +337,9 @@ export function toTurnSignal(event: AgentEvent): TurnSignal | undefined {
   }
 }
 
-/** 抹掉进程环境里看起来是密钥的值（名字含 KEY/TOKEN/SECRET/PASSWORD，且够长，避免误抹短词） */
+/** 抹掉进程环境里的密钥值；哪些算密钥和运行时用同一个名单。 */
 export function secretRedactor(env: Readonly<Record<string, string | undefined>>): (text: string) => string {
-  const secrets = Object.entries(env)
-    .filter(([name, value]) => /KEY|TOKEN|SECRET|PASSWORD/i.test(name) && (value?.length ?? 0) >= 8)
-    .map(([, value]) => value as string)
-    .sort((a, b) => b.length - a.length);
+  const secrets = secretValues(env).sort((a, b) => b.length - a.length);
   return (text) => secrets.reduce((out, secret) => out.split(secret).join("[已隐藏]"), text);
 }
 
