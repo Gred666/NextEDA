@@ -7,6 +7,7 @@
   "license": "Apache-2.0",
   "entry": "nexteda-eda-jlceda",
   "files": [
+    "templates/v1/answer.js",
     "templates/v1/api.json",
     "templates/v1/check.js",
     "templates/v1/common.js",
@@ -26,7 +27,7 @@
     "templates/v1/search.js",
     "templates/v1/target.js"
   ],
-  "contentSha256": "eac515de073efd09748d43dae44a42d692e921d511a28b56363a168752876d4a",
+  "contentSha256": "90af9ea69e59546d8135af344442834bdf2bb946a9a8d055da7e89cf508b181d",
   "permissions": {
     "filesystem": "workcopy-only",
     "output": "run-dir",

@@ -302,7 +302,7 @@ fn project_roots_rejects_truncated_version_prefix() -> Result<()> {
                 println!("{}", r#"{"ok":true,"value":{"sessionId":"s1","renderId":1,"headless":true}}"#);
             } else if args.first().map(String::as_str) == Some("invoke") {
                 // Deliberately report truncated prefix "4.1.12" that used to pass cli.build.starts_with(ver)!
-                println!("{}", r#"{"ok":true,"value":{"version":"4.1.12","roots":["D:/LCEDA/projects"]}}"#);
+                println!("{}", r#"{"ok":true,"value":"{\"version\":\"4.1.12\",\"roots\":[\"D:/LCEDA/projects\"]}"}"#);
             } else if args.first().map(String::as_str) == Some("session") {
                 println!("{}", r#"{"ok":true,"value":{"sessionId":"s1","status":"closed"}}"#);
             } else {
@@ -341,7 +341,7 @@ fn open_workcopy_rejects_relative_symlink_junction_non_eprj3_and_multi_eprj3() -
                 let path = args.iter().skip_while(|a| *a != "--path").nth(1).cloned().unwrap_or_default();
                 println!("{{\"ok\":true,\"value\":{{\"sessionId\":\"s1\",\"renderId\":1,\"headless\":true,\"path\":\"{}\"}}}}", path.replace('\\', "\\\\"));
             } else if args.first().map(String::as_str) == Some("invoke") {
-                println!("{}", r#"{"ok":true,"value":{"projectId":"p1","board":"Board1","page":"pg1","pcb":"pcb1","schematic":"sch1","schematicName":"Schematic1","pageName":"Page1"}}"#);
+                println!("{}", r#"{"ok":true,"value":"{\"projectId\":\"p1\",\"board\":\"Board1\",\"page\":\"pg1\",\"pcb\":\"pcb1\",\"schematic\":\"sch1\",\"schematicName\":\"Schematic1\",\"pageName\":\"Page1\"}"}"#);
             } else if args.first().map(String::as_str) == Some("session") {
                 println!("{}", r#"{"ok":true,"value":{"sessionId":"s1","status":"closed"}}"#);
             } else {
