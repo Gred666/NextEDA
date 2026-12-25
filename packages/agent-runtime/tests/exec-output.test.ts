@@ -131,6 +131,27 @@ describe("execProjectCommand: background processes and timely return", { timeout
     expect(isPidAlive(bgPid as number)).toBe(false);
   });
 
+  it("lets the background process it leaves behind go on printing", async () => {
+    const dir = makeTempDir();
+    const pidFile = path.join(dir, "bg.pid");
+    // A pipe closed at our end makes its next line fail, which ends most programs.
+    const script = writeBgScript(dir, "bg-chatty.cjs", 15_000);
+    writeFileSync(script, `${readFileSync(script, "utf8")}\nsetInterval(() => console.log("log line"), 50);`);
+
+    const res = await execProjectCommand(new PolicyEngine(), {
+      guard: "none",
+      projectRoot: dir,
+      command: bgCommand(script, pidFile, "echo parent_done"),
+      timeoutMs: 10_000,
+      postExitWaitMs: 300,
+    });
+    const bgPid = await waitForPidFile(pidFile, 500);
+    if (bgPid !== null) leakedPids.push(bgPid);
+    expect(res.note).toBe("命令已退出，还有后台程序占着输出");
+    await new Promise((r) => setTimeout(r, 600));
+    expect(isPidAlive(bgPid as number)).toBe(true);
+  });
+
   it("returns cleanly without a note when a short-lived background process closes stdout within 2s", async () => {
     const dir = makeTempDir();
     const pidFile = path.join(dir, "bg-short.pid");

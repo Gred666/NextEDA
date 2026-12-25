@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
+import type { Socket } from "node:net";
 import path from "node:path";
 import { TextDecoder } from "node:util";
 import type { PolicyEngine, SideEffectCategory } from "./policy.js";
@@ -249,6 +250,15 @@ export async function execProjectCommand(
       child.stderr.destroy();
     };
 
+    /** Stop listening but keep emptying the pipes: closed, the program left behind would fail on its next line. */
+    const drainPipes = (): void => {
+      for (const pipe of [child.stdout, child.stderr]) {
+        pipe.removeAllListeners("data");
+        pipe.resume();
+        (pipe as Socket).unref();
+      }
+    };
+
     const finalize = (code: number | null): void => {
       if (settled) return;
       settled = true;
@@ -355,7 +365,7 @@ export async function execProjectCommand(
       postExitTimer = setTimeout(() => {
         if (settled) return;
         pipesStillOpen = true;
-        destroyPipes();
+        drainPipes();
         child.unref();
         finalize(exitCode);
       }, postExitWaitMs);

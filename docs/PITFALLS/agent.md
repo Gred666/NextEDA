@@ -12,7 +12,7 @@
 
 ## 后台子进程占着 stdio 管道会让 Node `close` 一直等（2026-12-25，#531）
 
-Node `child_process.spawn` 的 `exit` 在主进程退出时触发，但 `close` 要等所有继承了 `stdout`/`stderr` 的后代进程都关掉句柄才会触发。Windows 实测 `start /b node -e "setTimeout(..., 5000)" & echo parent_done` 在 +68 ms 已 `exit`，超时后执行 `taskkill /pid <已退出父进程> /t /f` 因父进程不在直接报错，结果一直等到后台进程结束才 `close`。此外若中间父进程先退出、孙进程成为孤儿，即使主进程仍在跑，`taskkill /pid <主进程> /t /f` 也找不到孤儿进程。做法：正常退出时清掉主超时定时器、等管道排空 2 秒后主动销毁 `stdout`/`stderr` 并 `child.unref()`（不杀有意留下的后台服务，与 `docs/命令护栏.md` 一致，结果带 `note` 说明）；超时或取消时 `taskkill` 失败/超时回退 `child.kill("SIGKILL")`，清理后再给 500 ms 排空兜底，超时仍未关管直接销毁管道返回。
+Node `child_process.spawn` 的 `exit` 在主进程退出时触发，但 `close` 要等所有继承了 `stdout`/`stderr` 的后代进程都关掉句柄才会触发。Windows 实测 `start /b node -e "setTimeout(..., 5000)" & echo parent_done` 在 +68 ms 已 `exit`，超时后执行 `taskkill /pid <已退出父进程> /t /f` 因父进程不在直接报错，结果一直等到后台进程结束才 `close`。此外若中间父进程先退出、孙进程成为孤儿，即使主进程仍在跑，`taskkill /pid <主进程> /t /f` 也找不到孤儿进程。做法：正常退出时清掉主超时定时器、等管道排空 2 秒后不再记录、`child.unref()` 并返回，但要继续读空 `stdout`/`stderr`：主动销毁的话，留下的服务下一次打印就写失败，node 退出码 1、python 报 `OSError`，等于把它杀了（与 `docs/命令护栏.md`「有意留下」相反；结果带 `note` 说明）；超时或取消时 `taskkill` 失败/超时回退 `child.kill("SIGKILL")`，清理后再给 500 ms 排空兜底，超时仍未关管直接销毁管道返回。
 
 ## 追加式 JSONL 的末行可能是半条
 
