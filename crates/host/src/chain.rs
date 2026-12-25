@@ -104,8 +104,8 @@ pub(crate) struct Reading<T> {
     pub(crate) problems: Vec<String>,
     lines: Vec<LineFacts>,
     /// Lines that should be here and are not, found just now.
-    gone: Option<Tip>,
-    /// Those missed at an earlier open, as [`Anchor`] keeps them.
+    gone: u64,
+    /// These and those missed at an earlier open, as [`Anchor`] keeps them.
     missed: Missed,
     /// Another log is here than the last time, which had so many lines.
     replaced: Option<u64>,
@@ -314,10 +314,13 @@ fn judge<T: Logged>(bytes: &[u8], key: &SealKey, seen: Option<&Seen>) -> Reading
         .or_else(|| lines.iter().find(marked))
         .map(|l| &l.link.log);
     let mut anchor = seen.and_then(|s| s.anchor.as_ref());
-    // Another project's folder may have been moved here. Its log is as good as before.
-    let replaced = anchor
-        .filter(|a| first_log.is_some() && !lines.iter().any(|l| marked(&l) && l.link.log == a.log))
-        .map(|a| a.lines);
+    // Another project's folder may have been moved here. Its log is as good as before. Only a line
+    // marked here says so: anyone can write the name of another log.
+    let another_log = |a: &&Anchor| {
+        lines.iter().any(|l| l.mark == Mark::Ours)
+            && !lines.iter().any(|l| marked(&l) && l.link.log == a.log)
+    };
+    let replaced = anchor.filter(another_log).map(|a| a.lines);
     if replaced.is_some() {
         anchor = None;
     }
@@ -405,9 +408,14 @@ fn judge<T: Logged>(bytes: &[u8], key: &SealKey, seen: Option<&Seen>) -> Reading
         &breaks,
         "not where it was written: something before it was removed, added or moved",
     );
-    let gone = anchor.and_then(|a| gone(a, &facts));
-    let missed = anchor.map(|a| a.missed.clone()).unwrap_or_default();
-    let ever = gone.as_ref().map_or(0, |tip| tip.gone) + missed.still_gone(&facts);
+    let found = anchor.and_then(|a| gone(a, &facts));
+    let gone = found.as_ref().map_or(0, |tip| tip.gone);
+    let mut missed = anchor.map(|a| a.missed.clone()).unwrap_or_default();
+    // Added before counting: gone back to, an end already noted down is found once more.
+    if let Some(tip) = found {
+        missed.add(tip);
+    }
+    let ever = missed.still_gone(&facts);
     if ever > 0 {
         problems.push(format!(
             "{ever} {} NextEDA wrote here {} gone: deleted, or an older copy of the project was put back",
@@ -559,7 +567,7 @@ impl<T: Logged> Log<T> {
                 repairs.push(("log_started_over", status));
             }
         }
-        let mut reading: Reading<T> = judge(&at.bytes()?, &at.vault.key, seen.as_ref());
+        let reading: Reading<T> = judge(&at.bytes()?, &at.vault.key, seen.as_ref());
         let mut file = append_to(&at.path)?;
         match reading.tail {
             Tail::Clean => {}
@@ -569,9 +577,8 @@ impl<T: Logged> Log<T> {
             }
             Tail::Torn { len } => repairs.push(("repair_jsonl_tail", cut_tail(&at.path, len)?)),
         }
-        if let Some(tip) = reading.gone.take() {
-            repairs.push(("log_lines_gone", format!("{} lines", tip.gone)));
-            reading.missed.add(tip);
+        if reading.gone > 0 {
+            repairs.push(("log_lines_gone", format!("{} lines", reading.gone)));
         }
         if let Some(lines) = reading.replaced {
             let status = format!("NextEDA last wrote another log here, of {lines} lines");

@@ -276,7 +276,10 @@ fn lines_brought_back_are_not_missed_any_more() {
     let branch = lab.lines();
     for _ in 0..3 {
         lab.put(&main);
-        drop(lab.open());
+        // As found just now, before it is noted down, and as the one who notes it is told.
+        says(&lab.read(), &["2 lines NextEDA wrote here are gone"]);
+        let (_, reading, _) = lab.open();
+        says(&reading, &["2 lines NextEDA wrote here are gone"]);
         says(&lab.read(), &["2 lines NextEDA wrote here are gone"]);
         lab.put(&branch);
         says(&lab.read(), &[]);
@@ -461,6 +464,24 @@ fn another_project_moved_to_this_folder_is_as_sound_as_before() {
     lines.insert(0, serde_json::to_string(&note(0)).unwrap());
     lab.put(&lines);
     assert_eq!(integrity(&lab.read()), [Altered, Sound, Sound, Sound]);
+}
+
+/// A line that only says it is of another log does not make this another log: what was here is
+/// still missed.
+#[test]
+fn a_made_up_log_in_its_place_does_not_hide_what_is_gone() {
+    let lab = Lab::with(3);
+    let made_up = format!(
+        r#"{{"id":1,"text":"x","schemaVersion":2,"log":"1","prev":"{}","keyId":"0123456789abcdef","mac":"{}"}}"#,
+        hex(&hash_of(b"")),
+        "0".repeat(64)
+    );
+    lab.put(&[made_up]);
+    let gone = "2 lines NextEDA wrote here are gone";
+    says(&lab.read(), &["line 1 not counted", gone]);
+    let (_, reading, repairs) = lab.open();
+    says(&reading, &["line 1 not counted", gone]);
+    assert_eq!(repairs, [("log_lines_gone", "2 lines".to_owned())]);
 }
 
 /// A line under another key in front, in a project not seen here before.
