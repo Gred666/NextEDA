@@ -15,6 +15,7 @@ use crate::object_fingerprints::PluginFingerprinter;
 /// How long a listing, recheck plan, bundle or record waits for plugins to answer for objects
 /// before judging the rest by whole files (marked `objectsPending`).
 const OBJECT_READ_WAIT: Duration = Duration::from_secs(90);
+use crate::kept_runs::KeptRuns;
 use crate::plugin_launch::LaunchContext;
 use crate::plugin_proxy::{CallArguments, PLUGIN_POLL, ProcessPlugins, blocking};
 use crate::plugin_set::PluginSet;
@@ -84,6 +85,7 @@ pub struct HostMcpServer {
     project_root: Arc<PathBuf>,
     /// `runs/` under `.nexteda/` (managed) or the app cache (readonly); fixed for the session.
     runs_root: Arc<PathBuf>,
+    kept: Arc<KeptRuns>,
     workspace: Arc<Mutex<WorkspaceSession>>,
     plugins: PluginSet,
     /// Set when the plugins changed and the client has not been told yet.
@@ -111,6 +113,7 @@ impl HostMcpServer {
         let workspace = WorkspaceSession::open(project_dir, readonly, data_dir)?;
         let project_root = Arc::new(workspace.root().to_path_buf());
         let runs_root = Arc::new(workspace.runs_dir());
+        let kept = workspace.kept_runs();
         let pin_path = Arc::new(workspace.pin_path()?);
         let plugins = PluginSet::open(plugins_dir, data_dir)?;
         #[cfg(windows)]
@@ -138,6 +141,7 @@ impl HostMcpServer {
             _held: held,
             project_root,
             runs_root,
+            kept,
             workspace: Arc::new(Mutex::new(workspace)),
             plugins,
             plugins_changed: Arc::default(),
@@ -289,7 +293,7 @@ impl HostMcpServer {
             ),
             tool_def(
                 "workspace_export_bundle",
-                "Export a self-contained delivery ZIP (hardware, docs, optional artifacts/references, and SHA-256 MANIFEST.json). Replaces any existing regular file at outputPath.",
+                "Export a self-contained delivery ZIP (hardware, docs, optional artifacts/references, the files plugins left for the evidence, and SHA-256 MANIFEST.json). Those plugin files are copied as they are and may name folders on this computer. `originalsNotIncluded` lists the ones that are gone or were changed; tell the user. Replaces any existing regular file at outputPath.",
                 object!({
                     "type": "object",
                     "required": ["outputPath"],
@@ -380,7 +384,7 @@ impl HostMcpServer {
             ),
             tool_def(
                 "workspace_list_evidence",
-                "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints. NextEDA marks each entry it writes: `integrity` appears on an entry it did not write or cannot check (such an entry never counts as passed, whatever it claims), and `logProblems` names lines changed, removed or unreadable. Tell the user about them.",
+                "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints. NextEDA marks each entry it writes: `integrity` appears on an entry it did not write or cannot check (such an entry never counts as passed, whatever it claims), and `logProblems` names lines changed, removed or unreadable. `originals` says whether the files a plugin left for an entry are still there as they were; if not, nobody can check it again. Tell the user about them.",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 true,
                 false,
@@ -672,6 +676,21 @@ impl HostMcpServer {
         }
         let quotes = blocking(move || evidence_quote::check(&conclusions, &read)).await?;
         Ok(Found { quotes, cached })
+    }
+
+    /// The call that made room by deleting old runs is over; that they are gone goes on record.
+    async fn log_deleted_runs(&self) {
+        if !self.kept.any_deleted() {
+            return;
+        }
+        if let Err(err) = self
+            .with_workspace(WorkspaceSession::log_deleted_runs)
+            .await
+        {
+            eprintln!(
+                "nexteda-host warning: cannot log which old plugin runs were deleted: {err:#}"
+            );
+        }
     }
 
     /// Queue the board reads these records and the existing evidence need, and wait for them
@@ -1308,7 +1327,11 @@ impl ServerHandler for HostMcpServer {
                     Err(err) => return Ok(tool_error(format!("{err:#}"))),
                 };
                 return match this.processes.target(&name) {
-                    Some(target) => this.call_plugin(target, request, arguments, context).await,
+                    Some(target) => {
+                        let answer = this.call_plugin(target, request, arguments, context).await;
+                        this.log_deleted_runs().await;
+                        answer
+                    }
                     None => Err(McpError::invalid_params(
                         format!("unknown tool {name:?}"),
                         None,
@@ -1332,7 +1355,9 @@ impl ServerHandler for HostMcpServer {
                         return Ok(tool_error(format!("invalid {RECORD_TOOL} args: {err}")));
                     }
                 };
-                match this.look_up_datasheets(&input, &context).await {
+                let found = this.look_up_datasheets(&input, &context).await;
+                this.log_deleted_runs().await;
+                match found {
                     Ok(found) => input.found = found,
                     Err(err) => return Ok(tool_error(format!("{err:#}"))),
                 }
@@ -1459,7 +1484,7 @@ impl ServerHandler for HostMcpServer {
     + '_ {
         std::future::ready(Ok(ListResourceTemplatesResult::with_all_items(vec![
             ResourceTemplate::new(RUN_URI_TEMPLATE, "plugin-run")
-                .with_description(format!("Files a plugin wrote in the run directory the host allocated for one tool call; `nexteda://run/{{pluginSlug}}/{{runId}}/` is the JSON index, with the host's receipt of the call. Only the newest {MAX_RUNS_KEPT_PER_PLUGIN} runs per plugin are kept.")),
+                .with_description(format!("Files a plugin wrote in the run directory the host allocated for one tool call; `nexteda://run/{{pluginSlug}}/{{runId}}/` is the JSON index, with the host's receipt of the call. The newest {MAX_RUNS_KEPT_PER_PLUGIN} runs per plugin are kept, and every run evidence rests on.")),
         ])))
     }
 
@@ -1505,7 +1530,7 @@ impl ServerHandler for HostMcpServer {
                         .map_err(|e| McpError::invalid_params(format!("{e:#}"), None))?
                         .ok_or_else(|| {
                             McpError::resource_not_found(
-                                format!("missing {uri} (never written or pruned)"),
+                                format!("missing {uri}: never written, or deleted to make room (runs that evidence cites are kept)"),
                                 None,
                             )
                         })?;
@@ -1596,7 +1621,12 @@ pub fn serve_stdio(
         .context("create Tokio runtime for MCP stdio")?;
     rt.block_on(async move {
         let loaded = server.plugins.get();
-        server.processes = ProcessPlugins::start_all(&loaded.plugins, launch, plugin_call_timeout)?;
+        server.processes = ProcessPlugins::start_all(
+            &loaded.plugins,
+            launch,
+            server.kept.clone(),
+            plugin_call_timeout,
+        )?;
         if let Some(oracle) = PluginFingerprinter::new(
             &loaded.plugins,
             server.processes.clone(),

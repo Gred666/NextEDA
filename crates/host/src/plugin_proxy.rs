@@ -3,6 +3,7 @@
 //! forward calls to them, each with a fresh run directory for `output: run-dir` plugins.
 
 use crate::credentials::{ApiKey, CREDENTIAL_META_KEY, Credential, Credentials, credential_for};
+use crate::kept_runs::KeptRuns;
 use crate::plugin_launch::{LaunchContext, launch_spec};
 use crate::plugin_process::{HANDSHAKE_TIMEOUT, PluginProcess, Redactor, plugin_env};
 use crate::plugins::{
@@ -96,6 +97,7 @@ pub(crate) struct ProcessPlugins {
     hosted: Arc<Mutex<BTreeMap<String, Hosted>>>,
     launch: Option<Arc<LaunchContext>>,
     receipts: Option<Arc<ReceiptBook>>,
+    kept: Option<Arc<KeptRuns>>,
     call_timeout: Duration,
     /// `None`: the user's data directory and system store, opened for each call that needs them.
     credentials: Option<Arc<Credentials>>,
@@ -167,9 +169,14 @@ impl ProcessPlugins {
     pub(crate) fn start_all(
         plugins: &[LoadedPlugin],
         launch: LaunchContext,
+        kept: Arc<KeptRuns>,
         call_timeout: Duration,
     ) -> Result<Self> {
-        Self::default().start(plugins, launch, call_timeout)
+        let this = Self {
+            kept: Some(kept),
+            ..Self::default()
+        };
+        this.start(plugins, launch, call_timeout)
     }
 
     fn start(
@@ -404,6 +411,8 @@ impl ProcessPlugins {
             handed,
             links,
         } = arguments;
+        let _reading =
+            (self.kept.as_ref()).map(|kept| kept.in_use(links.iter().map(|l| l.link.as_str())));
         // A change to an instrument is not a check: the host judges it by the readback after the
         // plugin answered, and no evidence may cite the plugin's answer alone.
         let witness = self
@@ -420,10 +429,11 @@ impl ProcessPlugins {
             &plugin,
             &target.tool,
             move |_| {
-                // Making this call's run directory may have pruned the run an input is in.
+                // The runs given are kept for the call, but a person or another host may have
+                // deleted one since the link was resolved.
                 if let Some(gone) = links.iter().find(|l| !Path::new(&l.path).exists()) {
                     bail!(
-                        "{} was in the plugin's oldest run, which the host removed to make room for this call; run the tool that wrote it again",
+                        "{} was deleted before the plugin could read it; run the tool that wrote it again",
                         gone.link
                     );
                 }
@@ -595,6 +605,14 @@ impl ProcessPlugins {
             OutputScope::RunDir => Some(allocate_run_dir(runs_root, &plugin.manifest)?),
             OutputScope::None => None,
         };
+        if let Some(kept) = self.kept.clone() {
+            let slug = plugin_tool_slug(id)?;
+            blocking(move || {
+                kept.clean_up(&slug);
+                Ok(())
+            })
+            .await?;
+        }
         // The client's `_meta` is not forwarded: the host sets the only keys a plugin gets.
         let mut params = CallToolRequestParams::new(tool.to_owned());
         params.arguments = arguments(run.as_ref().map(|r| r.path.as_path()))?;

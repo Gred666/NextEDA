@@ -24,6 +24,7 @@ pub mod fingerprint_cache;
 #[cfg(windows)]
 pub mod guard;
 pub mod instrument;
+pub(crate) mod kept_runs;
 pub mod market;
 pub mod mcp;
 pub mod measurement;
