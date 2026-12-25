@@ -458,3 +458,36 @@ fn a_withdrawal_entry_must_say_what_and_why() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_version_is_just_released_for_a_day_by_the_date_the_market_gives() -> Result<()> {
+    let mut listed = entry_named("1");
+    let day = 24 * 60 * 60 * 1000;
+    let at: i64 = 1_798_185_600_000; // 2026-12-25T08:00:00Z
+    listed["published"] = json!("2026-12-25T16:00:00+08:00");
+    let entry: market::Entry = serde_json::from_value(listed.clone())?;
+    for (now, behind) in [
+        (at, Some(false)),
+        (at + day - 1, Some(false)),
+        (at + day, None),
+        // A clock a few minutes slow is ordinary; hours slow is not.
+        (at - 5 * 60 * 1000, Some(false)),
+        (at - day, Some(true)),
+    ] {
+        let got = entry.just_released(now).map(|fresh| fresh.clock_behind);
+        assert_eq!(got, behind, "{now}");
+    }
+    let undated: market::Entry = serde_json::from_value(entry_named("1"))?;
+    assert_eq!(undated.just_released(at), None);
+
+    let scratch = tempdir()?;
+    let (data, dir) = (scratch.path().join("data"), scratch.path().join("m"));
+    fs::create_dir_all(&dir)?;
+    for bad in ["yesterday", "2026-12-25", "2026-12-25T08:00:00"] {
+        listed["published"] = json!(bad);
+        write_index(&dir, std::slice::from_ref(&listed))?;
+        let got = Market::load(&installer(&data), &dir.display().to_string());
+        assert!(refusal(got).contains("published"), "{bad}");
+    }
+    Ok(())
+}
