@@ -1778,7 +1778,7 @@ nexteda-eda-jlceda self-test [--cli <可执行文件>] [--seed <工程.eprj3>] [
 
 **为什么热会话没省下这段**：`warm.rs` 复用的是编辑器会话，不是连接，每次调用仍要核对一遍。而且经宿主时调用结束就关会话（见上文，宿主删副本时会话开着，编辑器会把文件写回来）。
 
-**改法**：`--help`、`doctor`、`mode query` 三个只读进程同时起，重复的那次 `doctor` 去掉；回答照旧逐项核对（版本头、`HALF_OFFLINE`、`connected`、`versionMatch`、`bridgeVersion`）。`mode query` 会顺带拉起没在跑的本地服务，旁边那个 `doctor` 可能看得太早：它说没连上时，按原来的顺序再问一遍。这次调用里要做接口比对时，比对完也重新问。没有缓存任何核对结果。
+**改法**：`--help`、`doctor`、`mode query` 三个只读进程同时起，重复的那次 `doctor` 去掉；回答照旧逐项核对（版本头、`HALF_OFFLINE`、`connected`、`versionMatch`、`bridgeVersion`）。`mode query` 会顺带拉起没在跑的本地服务，旁边那个 `doctor` 可能看得太早：它说没连上时，按原来的顺序再问一遍。这次调用里要做接口比对时，比对完也重新问。没有缓存任何核对结果。插件进程第一次遇到某个可执行文件（按路径、大小、修改时间认）时先单独问版本：低于基线或新主版本的客户端直接拒绝，不再问它别的；认过之后三个才一起起。所以每个进程的第一次连接仍是两轮。
 
 真机实测（Windows，4.1.128；一个插件进程连续调用 `probe`、`probe`、`read_board`、`read_board`，改前改后各三轮，机器忙：cargo/rustc 5–14 个，CPU 18–70%，空闲时应更快，未验证）：
 

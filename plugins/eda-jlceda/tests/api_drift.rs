@@ -95,18 +95,23 @@ fn new_major_build_is_refused_before_any_api_scan() -> Result<()> {
             marker.display()
         ),
     )?;
-    let error = Adapter::connect(dir.path(), Some(&exe))
-        .err()
-        .expect("a new major build must be refused");
-    assert!(
-        error.to_string().contains("new major version"),
-        "unexpected error: {error:#}"
-    );
-    assert!(
-        !marker.exists(),
-        "refused build was still asked to run: {:?}",
-        std::fs::read_to_string(&marker)
-    );
+    // Both ways in: the state-directory one and the one every tool call takes.
+    let state = dir.path().join("state");
+    for connected in [
+        Adapter::connect(&state, Some(&exe)),
+        Adapter::connect_ephemeral(Some(&exe)),
+    ] {
+        let error = connected.err().expect("a new major build must be refused");
+        assert!(
+            error.to_string().contains("new major version"),
+            "unexpected error: {error:#}"
+        );
+        assert!(
+            !marker.exists(),
+            "refused build was still asked to run: {:?}",
+            std::fs::read_to_string(&marker)
+        );
+    }
     Ok(())
 }
 

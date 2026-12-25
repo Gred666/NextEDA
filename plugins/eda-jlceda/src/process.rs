@@ -310,11 +310,25 @@ impl Adapter {
         drift_cache: &mut Option<DriftCacheEntry>,
     ) -> Result<Self> {
         let mut cli = Self::ephemeral(executable)?;
-        // Every tool call connects. A CLI process takes about 2 s to start and these three only
-        // read, so they run at once; everything they answer is still checked.
-        let [help, mode, doctor] = cli.together([&["--help"], MODE, DOCTOR], NORMAL);
-        let header = header_of(help?)?;
-        cli.build = version(&header)?.to_owned();
+        // Every tool call connects. A CLI process takes about 2 s to start and these only read,
+        // so they run at once. An executable this process has not accepted yet is asked for its
+        // version alone first: a build that will be refused is asked nothing else.
+        let this = identity(&cli.executable)?;
+        let known = accepted().as_ref() == Some(&this);
+        let (header, mode, doctor) = if known {
+            let [help, mode, doctor] = cli.together([&["--help"], MODE, DOCTOR], NORMAL);
+            let header = header_of(help?)?;
+            cli.build = version(&header)?.to_owned();
+            accept_build(&cli.build)?;
+            (header, mode, doctor)
+        } else {
+            let header = cli.cli_header()?;
+            cli.build = version(&header)?.to_owned();
+            accept_build(&cli.build)?;
+            *accepted() = Some(this);
+            let [mode, doctor] = cli.together([MODE, DOCTOR], NORMAL);
+            (header, mode, doctor)
+        };
         let asked = [mode, doctor]
             .map(|output| output.and_then(|(code, out, err)| decode(code, &out, &err)));
         Self::finish_connect(cli, header, drift_cache, Some(asked))
@@ -338,19 +352,7 @@ impl Adapter {
                 build: cli.build.clone(),
             };
         } else {
-            let semver = parse_semver(&cli.build)?;
-            ensure!(
-                semver >= MIN_COMPAT_SEMVER,
-                "CLI {} is older than reviewed baseline {TESTED}",
-                cli.build
-            );
-            // Matching signatures say nothing about behaviour or file format, which a new major
-            // version may change; that is the point to re-review the baseline, not to warn and go on.
-            ensure!(
-                semver[0] == MIN_COMPAT_SEMVER[0],
-                "CLI {} is a new major version; the API baseline {TESTED} must be re-reviewed before use",
-                cli.build
-            );
+            accept_build(&cli.build)?;
             let refusal = format!(
                 "CLI {} has breaking API drift against reviewed baseline {TESTED}",
                 cli.build
@@ -607,6 +609,42 @@ impl Adapter {
             result
         }
     }
+}
+
+/// Refuse a build no comparison with the reviewed one could make usable.
+fn accept_build(build: &str) -> Result<()> {
+    if build == TESTED {
+        return Ok(());
+    }
+    let semver = parse_semver(build)?;
+    ensure!(
+        semver >= MIN_COMPAT_SEMVER,
+        "CLI {build} is older than reviewed baseline {TESTED}"
+    );
+    // Matching signatures say nothing about behaviour or file format, which a new major version
+    // may change; that is the point to re-review the baseline, not to warn and go on.
+    ensure!(
+        semver[0] == MIN_COMPAT_SEMVER[0],
+        "CLI {build} is a new major version; the API baseline {TESTED} must be re-reviewed before use"
+    );
+    Ok(())
+}
+
+/// Path, size and modification time of the executable whose version this process last accepted.
+type Identity = (PathBuf, u64, std::time::SystemTime);
+
+fn identity(executable: &Path) -> Result<Identity> {
+    let meta =
+        fs::metadata(executable).with_context(|| format!("inspect {}", executable.display()))?;
+    Ok((executable.to_owned(), meta.len(), meta.modified()?))
+}
+
+fn accepted() -> std::sync::MutexGuard<'static, Option<Identity>> {
+    static ACCEPTED: std::sync::Mutex<Option<Identity>> = std::sync::Mutex::new(None);
+    // The value is replaced whole, so a panic elsewhere cannot leave it half written.
+    ACCEPTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 const MODE: &[&str] = &["mode", "query"];
