@@ -159,11 +159,16 @@ describe("createRedactor", () => {
 
   it("hides only key-shaped test values in the repository's own engineering files", () => {
     const repo = path.resolve(import.meta.dirname, "../../..");
-    const files = execFileSync("git", ["ls-files", "plugins", "testcases", "docs", "packages/*/src"], {
-      cwd: repo,
-      encoding: "utf8",
-    })
-      .split("\n")
+    // `-z` returns raw NUL-separated paths even when `core.quotePath` is true (CI default for Chinese filenames).
+    const files = execFileSync(
+      "git",
+      ["-c", "core.quotePath=false", "ls-files", "-z", "plugins", "testcases", "docs", "packages/*/src"],
+      {
+        cwd: repo,
+        encoding: "utf8",
+      },
+    )
+      .split("\0")
       .filter(
         (f) => f && !/\.(png|jpe?g|gif|ico|pdf|zip|gz|wasm|bin|xlsx|lock)$|lock\.(json|yaml)$/i.test(f),
       );
@@ -185,6 +190,37 @@ describe("createRedactor", () => {
   it("keeps tool arguments valid when a value sits after an escaped newline", () => {
     const message = use("write", { content: "password:\nabc123def456ghi789" });
     expect(createRedactor([]).message(message)).toEqual(message);
+  });
+
+  it("gives a known key with quotes or backslashes the same placeholder in plain text and JSON", () => {
+    const tricky = 'pass"word\\1234';
+    const clean = createRedactor([tricky]).text;
+    const plain = clean(tricky);
+    const inJson = JSON.parse(clean(JSON.stringify(tricky))) as string;
+    expectHidden(tricky, plain, inJson);
+    expect(inJson).toBe(plain);
+  });
+
+  it("cleans a key captured in a broken tool call snippet", () => {
+    const brokenMsg: AssistantMessage = {
+      role: "assistant",
+      origin: "anthropic",
+      blocks: [
+        {
+          type: "tool_call",
+          id: "c1",
+          name: "write",
+          arguments: {},
+          broken: `The last characters received were: {"apiKey":"${OPENAI}`,
+        },
+      ],
+    };
+    const cleaned = createRedactor([]).message(brokenMsg);
+    const block = cleaned.blocks[0];
+    expect(block?.type).toBe("tool_call");
+    if (block?.type === "tool_call") {
+      expectHidden(OPENAI, block.broken ?? "");
+    }
   });
 
   it("leaves out a signed thinking block that holds a key, rather than editing it", () => {

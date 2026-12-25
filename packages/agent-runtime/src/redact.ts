@@ -67,13 +67,18 @@ export interface Redactor {
 
 /** `known` are values hidden wherever they appear, whatever they look like. */
 export function createRedactor(known: Iterable<string | undefined>): Redactor {
-  const exact = [...new Set(known)]
-    .filter((v): v is string => v !== undefined && v.length >= 8)
-    // Tool results are often JSON, where a quote or backslash in the value is escaped.
-    .flatMap((v) => [v, JSON.stringify(v).slice(1, -1)])
-    .sort((a, b) => b.length - a.length);
+  const exactMap = new Map<string, string>();
+  for (const v of known) {
+    if (v === undefined || v.length < 8) continue;
+    const tag = placeholder(v);
+    // Tool results are often JSON, where a quote or backslash in the value is escaped;
+    // both forms of one key map to the same placeholder and are scanned once.
+    exactMap.set(v, tag);
+    exactMap.set(JSON.stringify(v).slice(1, -1), tag);
+  }
+  const exact = [...exactMap.entries()].sort(([a], [b]) => b.length - a.length);
   const text = (input: string): string => {
-    let out = exact.reduce((done, value) => done.split(value).join(placeholder(value)), input);
+    let out = exact.reduce((done, [value, tag]) => done.split(value).join(tag), input);
     out = out.replace(PEM_RE, (all, body: string) => (body.trim().length < 16 ? all : placeholder(all)));
     out = out.replace(KNOWN_FORMAT_RE, placeholder);
     for (const re of [AUTHORIZATION_RE, NAMED_RE]) {
@@ -94,7 +99,15 @@ export function createRedactor(known: Iterable<string | undefined>): Redactor {
         if (block.type === "tool_call") {
           const json = JSON.stringify(block.arguments);
           const clean = text(json);
-          return [clean === json ? block : { ...block, arguments: JSON.parse(clean) }];
+          const broken = block.broken !== undefined ? text(block.broken) : undefined;
+          if (clean === json && broken === block.broken) return [block];
+          return [
+            {
+              ...block,
+              ...(clean === json ? {} : { arguments: JSON.parse(clean) }),
+              ...(broken !== undefined ? { broken } : {}),
+            },
+          ];
         }
         if (block.type === "thinking") {
           const { kind, thinking, summary, text: said } = block.payload;
