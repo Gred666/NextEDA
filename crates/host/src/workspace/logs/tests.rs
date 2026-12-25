@@ -110,6 +110,32 @@ fn a_conclusion_nobody_recorded_is_told_apart() -> Result<()> {
     Ok(())
 }
 
+/// A review behind a conclusion is something somebody vouched for: a hand-written line cannot claim one.
+#[test]
+fn a_review_claimed_by_an_unmarked_line_is_dropped() -> Result<()> {
+    let lab = Lab::new()?;
+    let mut ws = lab.open(false)?;
+    let mut reviewed = conclusion("R1");
+    reviewed.source = EvidenceSource::Inference;
+    reviewed.review = Some(Review {
+        role: "reviewer".into(),
+        model: "x/y".into(),
+        independent: true,
+        outcome: ReviewOutcome::IssuesFound,
+        client: "test 1".into(),
+    });
+    let real = ws.record_evidence(reviewed)?;
+    let mut forged = serde_json::to_value(&real)?;
+    forged["id"] = json!(2);
+    forged["review"]["outcome"] = json!("no_issues");
+    lab.append(false, "evidence.jsonl", &forged)?;
+    let list = ws.evidence_list()?;
+    assert_eq!(integrity(&list), [Sound, Altered]);
+    assert_eq!(list.evidence[0].record.review, real.review);
+    assert_eq!(list.evidence[1].record.review, None);
+    Ok(())
+}
+
 #[test]
 fn a_verdict_changed_by_hand_no_longer_counts() -> Result<()> {
     for readonly in [false, true] {
@@ -258,6 +284,11 @@ fn a_line_naming_another_key_is_a_claim_and_no_more() -> Result<()> {
         ("verdict", json!("pass")),
         ("source", json!("measurement")),
         ("confirmedVia", json!("NextEDA")),
+        (
+            "review",
+            json!({ "role": "reviewer", "model": "x/y", "independent": true,
+                    "outcome": "no_issues", "client": "test 1" }),
+        ),
     ] {
         forged[member] = value;
     }
@@ -276,6 +307,7 @@ fn a_line_naming_another_key_is_a_claim_and_no_more() -> Result<()> {
     let view = &list.evidence[1];
     assert!(view.stale && !view.source_unverified);
     assert_eq!(view.record.confirmed_via, None);
+    assert_eq!(view.record.review, None);
     assert_eq!(view.record.verdict, "unverified");
     assert_eq!(view.record.source, EvidenceSource::Unverified);
     assert!(

@@ -3738,3 +3738,60 @@ fn mcp_stdio_a_withdrawn_version_leaves_the_project() -> Result<()> {
     client.shutdown()?;
     Ok(())
 }
+
+/// #437: only `_meta` can say an independent review is behind a record, never the arguments.
+#[test]
+fn only_the_request_meta_can_mark_a_record_as_reviewed() -> Result<()> {
+    let tmp = tempdir()?;
+    let project = tmp.path().join("p");
+    fs::create_dir_all(&project)?;
+    fs::write(project.join("bom.csv"), "R1,10k\n")?;
+    let cache = tmp.path().join("cache");
+    let mut client = McpClient::spawn(&project, tmp.path(), true, Some(&cache), &[])?;
+    client.initialize()?;
+    let claim =
+        json!({ "role": "reviewer", "model": "x/y", "independent": true, "outcome": "no_issues" });
+    let base = json!({ "subject": "s", "verdict": "unverified", "source": "inference", "reference": "r", "files": ["bom.csv"] });
+    let mut call = |arguments: Value, meta: Option<&Value>| -> Result<Value> {
+        let mut params = json!({ "name": "workspace_record_evidence", "arguments": arguments });
+        if let Some(meta) = meta {
+            params["_meta"] = json!({ "io.nexteda/review": meta });
+        }
+        Ok(client.request("tools/call", params)?["result"].clone())
+    };
+
+    let mut smuggled = base.clone();
+    smuggled["review"] = claim.clone();
+    let refused = call(smuggled, None)?;
+    assert_eq!(refused["isError"], true, "{refused}");
+
+    let mut measured = base.clone();
+    measured["source"] = json!("tool");
+    measured["verdict"] = json!("fail");
+    assert_eq!(call(measured, Some(&claim))?["isError"], true);
+
+    let mut found = claim.clone();
+    found["outcome"] = json!("issues_found");
+    assert_eq!(call(base.clone(), Some(&found))?["isError"], true);
+
+    let mut named = claim.clone();
+    named["client"] = json!("someone else");
+    assert_eq!(call(base.clone(), Some(&named))?["isError"], false);
+    assert_eq!(call(base.clone(), None)?["isError"], false);
+
+    let listed = call_list(&mut client)?;
+    let entries = listed.as_array().context("evidence")?;
+    assert_eq!(entries.len(), 2, "refused calls wrote nothing: {listed}");
+    assert_eq!(
+        entries[0]["review"]["client"],
+        "host-integration-test 0.1.0"
+    );
+    assert_eq!(entries[0]["review"]["independent"], true);
+    assert!(entries[1].get("review").is_none(), "{listed}");
+    client.shutdown()
+}
+
+fn call_list(client: &mut McpClient) -> Result<Value> {
+    let listed = client.call_tool("workspace_list_evidence", json!({}))?;
+    Ok(listed["structuredContent"]["evidence"].clone())
+}

@@ -26,8 +26,8 @@ use crate::views::{
 };
 use crate::workspace::{
     DEFAULT_LIST_MAX_ENTRIES, DEFAULT_READ_MAX_BYTES, EvidenceInput, EvidenceRecord,
-    MAX_LIST_ENTRIES, MAX_READ_BYTES, PROJECT_DOCS, WorkspaceSession, attest, list_visible_files,
-    present_workspace_docs, read_visible_file, read_workspace_doc,
+    MAX_LIST_ENTRIES, MAX_READ_BYTES, PROJECT_DOCS, Review, WorkspaceSession, attest,
+    list_visible_files, present_workspace_docs, read_visible_file, read_workspace_doc,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use nexteda_plugin_sdk::{EvidenceSource, PluginKind};
@@ -52,12 +52,33 @@ use std::time::Duration;
 const WORKSPACE_STATE_URI: &str = "nexteda://workspace/state";
 const PROMOTE_TOOL: &str = "workspace_promote_workcopy";
 const RECORD_TOOL: &str = "workspace_record_evidence";
+/// Request `_meta` key under which a client states that an independent review is behind the record.
+const REVIEW_META_KEY: &str = "io.nexteda/review";
 const RECLAIM_TOOL: &str = "workspace_reclaim_from_user";
 const PINS_TOOL: &str = "plugins_verify_tool_pins";
 const FETCH_TOOL: &str = "datasheet_fetch";
 /// Tool `_meta` key telling clients the host asks the human itself, so a client-side
 /// approval card for the same call would be a second prompt for one decision.
 pub const HUMAN_CONFIRMATION_META_KEY: &str = "io.nexteda/humanConfirmation";
+
+/// The review this request says it is the result of, with the client's name filled in by the host.
+fn review_of(context: &RequestContext<RoleServer>) -> Result<Option<Review>> {
+    let Some(claim) = context.meta.0.get(REVIEW_META_KEY) else {
+        return Ok(None);
+    };
+    let mut review: Review = serde_json::from_value(claim.clone())
+        .with_context(|| format!("invalid _meta {REVIEW_META_KEY:?}"))?;
+    review.client = context.client_info().map_or_else(
+        || "an unnamed client".to_owned(),
+        |c| {
+            format!("{} {}", c.name, c.version)
+                .chars()
+                .take(80)
+                .collect()
+        },
+    );
+    Ok(Some(review))
+}
 
 /// A trust-class tool call that the host confirms with the human.
 pub(crate) struct Confirmed {
@@ -380,8 +401,8 @@ impl HostMcpServer {
             ),
             tool_def(
                 "workspace_list_evidence",
-                "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints. NextEDA marks each entry it writes: `integrity` appears on an entry it did not write or cannot check (such an entry never counts as passed, whatever it claims), and `logProblems` names lines changed, removed or unreadable. Tell the user about them.",
-                object!({ "type": "object", "properties": {}, "additionalProperties": false }),
+                "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints. With `runId`, staleness is what it would be after promoting that work copy: conclusions checked on the copy hold, ones about content it changes do not. NextEDA marks each entry it writes: `integrity` appears on an entry it did not write or cannot check (such an entry never counts as passed, whatever it claims), and `logProblems` names lines changed, removed or unreadable. Tell the user about them.",
+                object!({ "type": "object", "properties": { "runId": { "type": "string" } }, "additionalProperties": false }),
                 true,
                 false,
             ),
@@ -571,7 +592,7 @@ impl HostMcpServer {
             name,
             "workspace_list_evidence" | "workspace_recheck_plan" | "workspace_export_bundle"
         ) {
-            self.wait_for_objects(&[])?;
+            self.wait_for_objects(&[], optional_str(&args, "runId")?)?;
         }
 
         // Workspace-stateful operations acquire the mutex inside `spawn_blocking`.
@@ -618,7 +639,10 @@ impl HostMcpServer {
                 // An in-project bundle changes the visible file set.
                 Ok((serde_json::to_value(report)?, true))
             }
-            "workspace_list_evidence" => Ok((json!(ws.evidence_list()?), false)),
+            "workspace_list_evidence" => {
+                let run_id = optional_str(&args, "runId")?;
+                Ok((json!(ws.evidence_list_on(run_id)?), false))
+            }
             "workspace_recheck_plan" => Ok((serde_json::to_value(ws.recheck_plan()?)?, false)),
             "workspace_audit_log" => Ok((json!(ws.audit_list()?), false)),
             other => anyhow::bail!("unknown tool {other:?}"),
@@ -627,7 +651,7 @@ impl HostMcpServer {
 
     /// Record conclusions nobody has to confirm.
     fn record_blocking(&self, input: EvidenceInput) -> Result<(Value, bool)> {
-        self.wait_for_objects(&attest::split(input.clone())?)?;
+        self.wait_for_objects(&attest::split(input.clone())?, None)?;
         let mut ws = self
             .workspace
             .lock()
@@ -676,7 +700,7 @@ impl HostMcpServer {
 
     /// Queue the board reads these records and the existing evidence need, and wait for them
     /// without holding the workspace.
-    fn wait_for_objects(&self, records: &[EvidenceInput]) -> Result<()> {
+    fn wait_for_objects(&self, records: &[EvidenceInput], run_id: Option<&str>) -> Result<()> {
         let mut cache = None;
         {
             let mut ws = self
@@ -688,7 +712,7 @@ impl HostMcpServer {
                 .map(Some)
                 .chain(records.is_empty().then_some(None))
             {
-                cache = ws.queue_object_reads(record)?;
+                cache = ws.queue_object_reads(record, run_id)?;
             }
         }
         if let Some(cache) = cache {
@@ -706,12 +730,11 @@ impl HostMcpServer {
     ) -> Result<CallToolResponse, McpError> {
         let queued = input.clone();
         let this = self.clone();
-        let waited =
-            tokio::task::spawn_blocking(move || this.wait_for_objects(&attest::split(queued)?))
-                .await
-                .map_err(|e| {
-                    McpError::internal_error(format!("host worker panicked: {e}"), None)
-                })?;
+        let waited = tokio::task::spawn_blocking(move || {
+            this.wait_for_objects(&attest::split(queued)?, None)
+        })
+        .await
+        .map_err(|e| McpError::internal_error(format!("host worker panicked: {e}"), None))?;
         if let Err(err) = waited {
             return Ok(tool_error(format!("{err:#}")));
         }
@@ -1332,6 +1355,10 @@ impl ServerHandler for HostMcpServer {
                         return Ok(tool_error(format!("invalid {RECORD_TOOL} args: {err}")));
                     }
                 };
+                match review_of(&context) {
+                    Ok(review) => input.review = review,
+                    Err(err) => return Ok(tool_error(format!("{err:#}"))),
+                }
                 match this.look_up_datasheets(&input, &context).await {
                     Ok(found) => input.found = found,
                     Err(err) => return Ok(tool_error(format!("{err:#}"))),

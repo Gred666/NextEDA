@@ -69,6 +69,7 @@ pub(crate) fn split(mut input: EvidenceInput) -> Result<Vec<EvidenceInput>> {
             run: first.run.clone(),
             quotes: more.quotes,
             found: first.found.clone(),
+            review: first.review.clone(),
         });
     }
     Ok(all)
