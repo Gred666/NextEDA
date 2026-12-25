@@ -8,10 +8,13 @@
 //! - one kill-on-close Job Object (Windows) or process group (Unix) shared with every process it
 //!   starts, so closing, timing out or dropping a plugin also ends its children.
 
+use crate::plugin_http::{GET_METHOD, PluginHttp};
 use anyhow::{Context, Result, bail};
 use rmcp::ClientHandler;
-use rmcp::model::{ClientCapabilities, ClientConfig, Implementation};
-use rmcp::service::{Peer, RoleClient, RunningService, ServiceExt};
+use rmcp::model::{
+    ClientCapabilities, ClientConfig, CustomRequest, CustomResult, ErrorCode, Implementation,
+};
+use rmcp::service::{Peer, RequestContext, RoleClient, RunningService, ServiceExt};
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::Stdio;
@@ -121,14 +124,50 @@ impl Redactor {
 }
 
 #[derive(Clone)]
-struct PluginClient;
+struct PluginClient {
+    /// Set for a plugin that may use some web sites: the host sends its requests.
+    http: Option<Arc<PluginHttp>>,
+}
 
 impl ClientHandler for PluginClient {
     fn get_info(&self) -> ClientConfig {
+        let mut capabilities = ClientCapabilities::default();
+        if self.http.is_some() {
+            capabilities.experimental =
+                Some([(GET_METHOD.to_owned(), Default::default())].into());
+        }
         ClientConfig::new(
-            ClientCapabilities::default(),
+            capabilities,
             Implementation::new("nexteda-host", crate::VERSION),
         )
+    }
+
+    /// MCP 2026-07-28 has no requests from a server to its client. This session starts with
+    /// `initialize`, which only the versions before that have.
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        context: RequestContext<RoleClient>,
+    ) -> Result<CustomResult, rmcp::ErrorData> {
+        let http = match &self.http {
+            Some(http) if request.method == GET_METHOD => http,
+            _ => {
+                return Err(rmcp::ErrorData::new(
+                    ErrorCode::METHOD_NOT_FOUND,
+                    request.method,
+                    None,
+                ));
+            }
+        };
+        tokio::select! {
+            answer = http.answer(request.params) => match answer {
+                Ok(page) => Ok(CustomResult::new(page)),
+                Err(why) => Err(rmcp::ErrorData::invalid_request(why, None)),
+            },
+            () = context.ct.cancelled() => {
+                Err(rmcp::ErrorData::invalid_request("cancelled", None))
+            }
+        }
     }
 }
 
@@ -152,12 +191,14 @@ impl PluginProcess {
         env: &[(&str, OsString)],
         handshake: Duration,
     ) -> Result<Self> {
-        Self::start_redacted(plugin_id, program, args, cwd, env, handshake, None).await
+        Self::start_with(plugin_id, program, args, cwd, env, handshake, None, None).await
     }
 
     /// Like [`Self::start`]. With a redactor the plugin's stderr (logs, panic messages) goes
-    /// through it instead of straight to the host's stderr.
-    pub(crate) async fn start_redacted(
+    /// through it instead of straight to the host's stderr; with `http` it may ask the host for
+    /// web pages.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn start_with(
         plugin_id: &str,
         program: &Path,
         args: &[OsString],
@@ -165,6 +206,7 @@ impl PluginProcess {
         env: &[(&str, OsString)],
         handshake: Duration,
         redactor: Option<Redactor>,
+        http: Option<Arc<PluginHttp>>,
     ) -> Result<Self> {
         let mut cmd = tokio::process::Command::new(program);
         cmd.args(args)
@@ -201,7 +243,7 @@ impl PluginProcess {
         });
         // On every error path below, dropping `tree` ends the process tree.
         let service =
-            match tokio::time::timeout(handshake, PluginClient.serve((stdout, stdin))).await {
+            match tokio::time::timeout(handshake, PluginClient { http }.serve((stdout, stdin))).await {
                 Ok(Ok(service)) => service,
                 Ok(Err(err)) => {
                     let mut exited = exit.clone();

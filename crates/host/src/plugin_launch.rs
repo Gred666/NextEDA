@@ -7,10 +7,12 @@
 //!
 //! The working directory is always the plugin directory.
 //!
-//! `--permission` blocks the network only from Node 25. A Node plugin that declares
-//! `network: "none"` therefore does not start on an older Node unless the development switch
+//! `--permission` blocks the network only from Node 25. No Node plugin may use the network itself
+//! (for sites it names, the host does), so none starts on an older Node unless the development
+//! switch
 //! `NEXTEDA_ALLOW_NODE_NETWORK=1` is set, and then the host warns about it.
 
+use crate::plugin_http::allowed_domains;
 use crate::plugins::{
     LoadedPlugin, compute_plugin_content_sha256, plugin_tool_slug, verify_regular_plugin_file,
 };
@@ -35,6 +37,8 @@ pub struct LaunchSpec {
     /// Something the user should know about this launch, e.g. a declared `network: none` that the
     /// runtime cannot enforce because the development switch let it start anyway.
     pub warning: Option<String>,
+    /// Web sites the host fetches from for a Node plugin (`crate::plugin_http`).
+    pub sites: Vec<String>,
 }
 
 /// Where entries resolve and which paths a Node plugin may be granted.
@@ -140,6 +144,7 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
             args: Vec::new(),
             cwd,
             warning: None,
+            sites: Vec::new(),
         });
     }
     ensure!(
@@ -191,19 +196,17 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
     })?;
     let mut warning = None;
     let mut args = vec![OsString::from("--permission"), grant("read", &cwd)];
-    if manifest.permissions.network != "none" {
-        // Node cannot restrict to an allowlist; 25+ needs the grant to reach the network at all.
-        if major >= NODE_NETWORK_DENIED_SINCE {
-            args.push("--allow-net".into());
-        }
-    } else if major < NODE_NETWORK_DENIED_SINCE {
+    // `--allow-net` is the whole network, so no plugin gets it: the host sends the requests.
+    let sites = allowed_domains(&manifest.permissions.network)
+        .map_err(|why| anyhow::anyhow!("plugin {} network: {why}", manifest.id))?;
+    if major < NODE_NETWORK_DENIED_SINCE {
         ensure!(
             ctx.allow_node_network,
-            "plugin {} declares network \"none\", but Node {major} does not block the network under --permission (Node {NODE_NETWORK_DENIED_SINCE}+ does): set NEXTEDA_NODE to a Node 26 executable, or {ALLOW_NODE_NETWORK_ENV}=1 to start it anyway during development",
+            "plugin {} may not use the network itself, but Node {major} does not block the network under --permission (Node {NODE_NETWORK_DENIED_SINCE}+ does): set NEXTEDA_NODE to a Node 26 executable, or {ALLOW_NODE_NETWORK_ENV}=1 to start it anyway during development",
             manifest.id
         );
         warning = Some(format!(
-            "{ALLOW_NODE_NETWORK_ENV}=1: plugin {} declares network \"none\" but runs on Node {major}, which does not block its network access",
+            "{ALLOW_NODE_NETWORK_ENV}=1: plugin {} may not use the network itself but runs on Node {major}, which does not block its network access",
             manifest.id
         ));
     }
@@ -226,6 +229,7 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
         args,
         cwd,
         warning,
+        sites,
     })
 }
 
@@ -542,12 +546,11 @@ console.log(JSON.stringify({
                 "Node {major} must keep the network denied"
             );
         }
-        assert!(allows_net(
-            &launch_spec(&online, &ctx(Some(26), false)).unwrap()
-        ));
-        assert!(!allows_net(
-            &launch_spec(&online, &ctx(Some(24), false)).unwrap()
-        ));
+        // Naming a site opens nothing in the plugin's own process either.
+        let spec = launch_spec(&online, &ctx(Some(26), false)).unwrap();
+        assert!(!allows_net(&spec));
+        assert_eq!(spec.sites, ["example.com"]);
+        launch_spec(&online, &ctx(Some(24), false)).unwrap_err();
         let unknown = format!("{:#}", launch_spec(&offline, &ctx(None, true)).unwrap_err());
         assert!(unknown.contains("could not read the version"), "{unknown}");
 

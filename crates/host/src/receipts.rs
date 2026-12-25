@@ -5,6 +5,7 @@
 //! Receipts live in `receipts/<plugin_slug>/<runId>.json` beside `runs/`, not inside the run
 //! directory, which the plugin can write.
 
+use crate::plugin_http::WebRequest;
 use crate::runs::{
     MAX_RUNS_KEPT_PER_PLUGIN, ResolvedRunLink, RunIndex, RunUri, is_valid_run_id, parse_run_uri,
     plugin_runs_dir, read_run_resource,
@@ -81,6 +82,9 @@ pub struct Receipt {
     pub inputs: Vec<ReceiptInput>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs_skipped: Vec<SkippedInput>,
+    /// What the host sent over the network for the plugin during this call, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web_requests: Vec<WebRequest>,
     /// Files the plugin left in its run directory.
     pub outputs: Vec<ReceiptOutput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -180,6 +184,10 @@ impl OpenReceipt {
         self.receipt.instrument = instrument;
     }
 
+    pub(crate) fn set_web_requests(&mut self, requests: Vec<WebRequest>) {
+        self.receipt.web_requests = requests;
+    }
+
     pub(crate) fn run(&self) -> &str {
         &self.receipt.run
     }
@@ -257,6 +265,7 @@ impl ReceiptBook {
                 error: None,
                 inputs,
                 inputs_skipped,
+                web_requests: Vec::new(),
                 outputs: Vec::new(),
                 result: None,
                 reported_failures: Vec::new(),

@@ -3,6 +3,7 @@
 //! forward calls to them, each with a fresh run directory for `output: run-dir` plugins.
 
 use crate::credentials::{ApiKey, CREDENTIAL_META_KEY, Credential, Credentials, credential_for};
+use crate::plugin_http::{NETWORK_META_KEY, NetworkCall, PluginHttp};
 use crate::plugin_launch::{LaunchContext, launch_spec};
 use crate::plugin_process::{HANDSHAKE_TIMEOUT, PluginProcess, Redactor, plugin_env};
 use crate::plugins::{
@@ -57,6 +58,8 @@ struct Running {
     process: PluginProcess,
     /// Set for a plugin that is handed a key: its stderr passes through this.
     redactor: Option<Redactor>,
+    /// Set for a plugin the host sends web requests for.
+    http: Option<Arc<PluginHttp>>,
     /// `tools/list` as the plugin reported it right after the handshake.
     tools: Vec<Tool>,
     /// See [`crate::plugin_launch::LaunchSpec::warning`]; also logged at start.
@@ -233,7 +236,11 @@ impl ProcessPlugins {
         }
         let redactor = credential_for(&plugin.manifest)?
             .map(|_| self.stderr.clone().unwrap_or_else(Redactor::to_host_stderr));
-        let process = PluginProcess::start_redacted(
+        let http = match spec.sites.is_empty() {
+            true => None,
+            false => Some(Arc::new(PluginHttp::new(spec.sites.clone())?)),
+        };
+        let process = PluginProcess::start_with(
             id,
             &spec.program,
             &spec.args,
@@ -241,6 +248,7 @@ impl ProcessPlugins {
             &env,
             HANDSHAKE_TIMEOUT,
             redactor.clone(),
+            http.clone(),
         )
         .await?;
         let tools = tokio::time::timeout(HANDSHAKE_TIMEOUT, process.peer().list_all_tools())
@@ -250,6 +258,7 @@ impl ProcessPlugins {
         Ok(Running {
             process,
             redactor,
+            http,
             tools,
             warning: spec.warning,
         })
@@ -628,6 +637,14 @@ impl ProcessPlugins {
                 serde_json::to_value(instrument)?,
             );
         }
+        let web = running
+            .http
+            .as_ref()
+            .map(PluginHttp::open)
+            .transpose()?;
+        if let Some(web) = &web {
+            meta.0.insert(NETWORK_META_KEY.to_owned(), web.meta());
+        }
         if !meta.0.is_empty() {
             params.meta = Some(RequestMetaObject(meta));
         }
@@ -660,7 +677,12 @@ impl ProcessPlugins {
                 cancelled,
             )
             .await;
+        let web_requests = web.map(NetworkCall::finish).unwrap_or_default();
         blocking(move || {
+            let open = open.map(|(book, mut open)| {
+                open.set_web_requests(web_requests);
+                (book, open)
+            });
             let mut result = match answer {
                 Ok(result) => result,
                 Err(Unanswered { outcome, error }) => {

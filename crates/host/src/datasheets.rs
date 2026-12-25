@@ -81,15 +81,13 @@ pub struct DatasheetCache {
 
 /// A host name without a dot, or under a private suffix. Addresses written as numbers are judged
 /// as addresses.
-fn is_private_name(url: &Url) -> bool {
-    url.domain().is_some_and(|name| {
-        let name = name.trim_end_matches('.');
-        !name.contains('.')
-            || name
-                .rsplit('.')
-                .next()
-                .is_some_and(|last| PRIVATE_SUFFIXES.contains(&last))
-    })
+pub(crate) fn is_private_name(name: &str) -> bool {
+    let name = name.trim_end_matches('.');
+    !name.contains('.')
+        || name
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| PRIVATE_SUFFIXES.contains(&last))
 }
 
 /// The hash as cache files are named; anything that is not one is refused here.
@@ -132,7 +130,7 @@ impl DatasheetCache {
             "网址里不能带账号或密码"
         );
         ensure!(
-            !(self.check_names && is_private_name(&url)),
+            !(self.check_names && url.domain().is_some_and(is_private_name)),
             "拒绝访问本机和内网地址：{url} 的主机名只在本机或内网里有意义"
         );
         self.acl
@@ -303,7 +301,7 @@ impl DatasheetCache {
                 attempt.error("跳转次数太多")
             } else if https_only && url.scheme() != "https" {
                 attempt.error("跳转到了非 https 地址")
-            } else if check_names && is_private_name(url) {
+            } else if check_names && url.domain().is_some_and(is_private_name) {
                 attempt.error("跳转到了本机或内网地址")
             } else if let Err(e) = acl.validate_url(url) {
                 attempt.error(format!("跳转到了本机或内网地址：{e}"))
