@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # More than half of the Windows job was compiling. Backtraces keep their file and line.
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
   check:
     name: core (${{ matrix.os }})
@@ -24,9 +29,10 @@ jobs:
       - name: Run Rust tests
         run: cargo test --locked
       - name: Verify host CLI and built-in plugin manifests
+        # The one the tests just built; `cargo run` compiles it again with other features.
         run: |
-          cargo run --locked --quiet -p nexteda-host -- --version
-          cargo run --locked --quiet -p nexteda-host -- plugins plugins
+          ./target/debug/nexteda-host --version
+          ./target/debug/nexteda-host plugins plugins
       - name: Verify schematic review pack against upstream and the engine
         run: node --test "plugins/pack-schematic-review/tests/*.test.mjs"
       - name: Verify the bring-up checklist plugin
