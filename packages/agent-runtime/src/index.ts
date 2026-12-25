@@ -197,6 +197,7 @@ export {
   parseAgentProfileMarkdown,
   type SubagentDiversity,
 } from "./profiles.js";
+export { createRedactor, hiddenValueRefusal, type Redactor, secretValues } from "./redact.js";
 export {
   DEFAULT_IMAGE_MAX_SIDE,
   isRunFileUri,

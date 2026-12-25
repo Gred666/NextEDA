@@ -42,6 +42,7 @@ import { vendorFamily } from "./models/vendors.js";
 import { loadPinnedContract, type PinnedContractOptions } from "./pinned-contract.js";
 import { PolicyEngine, type SideEffectCategory } from "./policy.js";
 import { type AgentProfile, type AgentProfileRegistry, BUILTIN_AGENT_PROFILES } from "./profiles.js";
+import { createRedactor, hiddenValueRefusal, type Redactor, secretValues } from "./redact.js";
 import { LinkedRunFiles, OPEN_IMAGE_SPEC, OPEN_IMAGE_TOOL_NAME, openImage } from "./run-images.js";
 import { READ_RUN_FILE_SPEC, READ_RUN_FILE_TOOL_NAME, readRunFile } from "./run-text.js";
 import { addTokenUsage, cacheHitRate, type JsonlSessionStore, type UsageAttribution } from "./session.js";
@@ -374,12 +375,22 @@ export class LeadEngineerAgent {
   /** Every tool name there is, allowed to this agent or not; set with the turn's tools. */
   private knownTools: ReadonlySet<string> = new Set();
 
+  /** Hides the keys this agent knows by value, and everything shaped like one. */
+  private redactor(): Redactor {
+    const own = this.target.apiKey;
+    return createRedactor([
+      ...secretValues(process.env),
+      ...(this.router?.knownKeys() ?? []),
+      own?.startsWith("$") ? undefined : own,
+    ]);
+  }
+
   /** Once per user turn, so the system prompt stays byte-identical across the steps of a turn. */
   private refreshPinnedContract(): void {
     if (!this.pinnedOptions) return;
     const contract = loadPinnedContract(this.projectRoot, this.pinnedOptions);
     if (contract.fingerprint === this.pinnedFingerprint) return;
-    this.pinnedText = contract.text;
+    this.pinnedText = this.redactor().text(contract.text);
     this.pinnedFingerprint = contract.fingerprint;
     this.onEvent?.({
       type: "pinned_contract_updated",
@@ -425,8 +436,10 @@ export class LeadEngineerAgent {
   loadSession(): number {
     if (!this.sessionStore) return 0;
     const loaded = this.sessionStore.load();
+    // Sessions written before keys were hidden still hold them: the file stays, the requests don't.
+    const redactor = this.redactor();
     this.history.length = 0;
-    this.history.push(...loaded.history);
+    this.history.push(...loaded.history.map((message) => redactor.message(message)));
     this.totalUsage = loaded.totalUsage;
     return loaded.recordCount;
   }
@@ -448,7 +461,7 @@ export class LeadEngineerAgent {
     const handoff = phaseHandoff(
       this.history,
       phase,
-      summary,
+      this.redactor().text(summary),
       withContextWindow(this.compaction ?? {}, this.router, this.profile.name, this.profile.model),
     );
     this.history.length = 0;
@@ -506,7 +519,7 @@ export class LeadEngineerAgent {
     this.fixed = { system, tools };
 
     const rollbackLen = this.history.length;
-    const userBlocks: UserBlock[] = [...images, { type: "text", text: userText }];
+    const userBlocks: UserBlock[] = [...images, { type: "text", text: this.redactor().text(userText) }];
     // If a prior turn aborted after pushing tool_result blocks, or a phase handoff left only its note,
     // attach new user input to that trailing user turn so providers requiring strict user/assistant
     // alternation (e.g. Anthropic) stay valid.
@@ -710,7 +723,7 @@ export class LeadEngineerAgent {
       let abortedDuringTools = false;
       // Read-only subagents and read-only tools of one step run side by side; anything that may change
       // something runs alone, in its place (#238).
-      const toolResults = await runToolStep(toolCalls, {
+      const rawResults = await runToolStep(toolCalls, {
         limit: this.maxConcurrentSubagents,
         parallel: (call) => this.runsBesideOthers(call, allowedToolMap),
         run: async (call) => {
@@ -726,6 +739,8 @@ export class LeadEngineerAgent {
           }
         },
       });
+      // Errors, delegation reports and linked files too: nothing gets into the history around this.
+      const toolResults = this.redactor().message({ role: "user", blocks: rawResults }).blocks;
 
       if (step === this.maxStepsPerTurn - 2) {
         addStepLimitNote(
@@ -888,6 +903,12 @@ export class LeadEngineerAgent {
       return errorToolResult(call, reason);
     }
 
+    const hidden = hiddenValueRefusal(call.arguments);
+    if (hidden) {
+      this.onEvent?.({ type: "tool_blocked", role: this.profile.name, name: call.name, reason: hidden });
+      return errorToolResult(call, hidden);
+    }
+
     if (call.name === DELEGATE_SUBAGENT_TOOL_NAME) {
       return this.handleDelegation(call, signal);
     }
@@ -906,6 +927,7 @@ export class LeadEngineerAgent {
       linkedFiles: this.linkedFiles,
       canOpenImages: allowedToolMap.has(OPEN_IMAGE_TOOL_NAME),
       canReadRunFiles: allowedToolMap.has(READ_RUN_FILE_TOOL_NAME),
+      redactor: this.redactor(),
       delegateHint: allowedToolMap.has(DELEGATE_SUBAGENT_TOOL_NAME),
       signal,
       onEvent: this.onEvent,
@@ -1313,6 +1335,7 @@ export class LeadEngineerAgent {
       brief,
       artifacts: rawArtifacts,
       target: subTarget,
+      redactor: this.redactor(),
       transport: this.transport,
       router: this.router,
       resolveSkill: this.resolveSkill,
@@ -1360,6 +1383,8 @@ export interface SubAgentRunOptions {
   /** Folds a long subagent run like the lead's (default on; `false` never folds). */
   compaction?: CompactionOptions | false;
   artifacts?: Array<{ path: string; content: string }>;
+  /** The lead's, which knows the router's keys; without one, those of the environment and the target. */
+  redactor?: Redactor;
   depth?: number;
   maxDepth?: number;
   doomLoopThreshold?: number;
@@ -1444,10 +1469,11 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
       ? `\n\nAttached artifacts:\n\n${options.artifacts.map((a) => `--- FILE: ${a.path} ---\n${a.content}`).join("\n\n")}`
       : "";
 
+  const redactor = options.redactor ?? createRedactor([...secretValues(process.env), options.target.apiKey]);
   const history: NeutralMessage[] = [
     {
       role: "user",
-      blocks: [{ type: "text", text: `${options.brief}${artifactDump}` }],
+      blocks: [{ type: "text", text: redactor.text(`${options.brief}${artifactDump}`) }],
     },
   ];
 
@@ -1600,7 +1626,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
     if (text.trim()) said.push(text);
     calledTools.push(...toolCalls.map((c) => c.name));
 
-    const toolResults: ToolResultBlock[] = [];
+    const rawResults: ToolResultBlock[] = [];
     for (const call of toolCalls) {
       if (options.signal?.aborted) {
         options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
@@ -1622,11 +1648,22 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
           name: call.name,
           reason,
         });
-        toolResults.push(errorToolResult(call, reason));
+        rawResults.push(errorToolResult(call, reason));
+        continue;
+      }
+      const hidden = hiddenValueRefusal(call.arguments);
+      if (hidden) {
+        options.onEvent?.({
+          type: "tool_blocked",
+          role: options.profile.name,
+          name: call.name,
+          reason: hidden,
+        });
+        rawResults.push(errorToolResult(call, hidden));
         continue;
       }
       try {
-        toolResults.push(
+        rawResults.push(
           await dispatchToolCall({
             role: options.profile.name,
             call,
@@ -1640,15 +1677,17 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
             linkedFiles,
             canOpenImages: allowedToolMap.has(OPEN_IMAGE_TOOL_NAME),
             canReadRunFiles: allowedToolMap.has(READ_RUN_FILE_TOOL_NAME),
+            redactor,
             signal: options.signal,
             onEvent: options.onEvent,
           }),
         );
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        toolResults.push(errorToolResult(call, `Tool execution error: ${message}`));
+        rawResults.push(errorToolResult(call, `Tool execution error: ${message}`));
       }
     }
+    const toolResults = redactor.message({ role: "user", blocks: rawResults }).blocks;
     if (step === maxTurns - 2) {
       addStepLimitNote(toolResults, "Answer now with what you have, and say what you did not get to.");
     }
@@ -1820,6 +1859,7 @@ async function dispatchToolCall(options: {
   linkedFiles?: LinkedRunFiles;
   canOpenImages?: boolean;
   canReadRunFiles?: boolean;
+  redactor: Redactor;
   signal?: AbortSignal;
   onEvent?: (event: AgentEvent) => void;
 }): Promise<ToolResultBlock> {
@@ -1851,7 +1891,12 @@ async function dispatchToolCall(options: {
   }
 
   if (call.name === READ_RUN_FILE_TOOL_NAME) {
-    const read = await readRunFile(call.arguments, options.linkedFiles ?? new LinkedRunFiles(), host);
+    const read = await readRunFile(
+      call.arguments,
+      options.linkedFiles ?? new LinkedRunFiles(),
+      host,
+      options.redactor.text,
+    );
     return {
       type: "tool_result",
       call_id: call.id,
@@ -1862,7 +1907,9 @@ async function dispatchToolCall(options: {
   }
 
   // Oversized results leave the conversation here, so history, JSONL and the cached prefix stay small.
-  const gateText = (text: string): string => {
+  // Keys are hidden first, so the file on disk is clean as well.
+  const gateText = (raw: string): string => {
+    const text = options.redactor.text(raw);
     if (!toolOutput) return text;
     const gated = toolOutput.apply(call, text, options.canReadBackOutput === true);
     if (gated.spilled) {

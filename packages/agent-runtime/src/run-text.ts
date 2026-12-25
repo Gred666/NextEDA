@@ -36,6 +36,8 @@ export async function readRunFile(
   args: Record<string, unknown>,
   linked: LinkedRunFiles,
   host: HostMcpGateway | undefined,
+  /** Applied to the whole file before a part is cut out, so a part can't hold half a key. */
+  clean: (text: string) => string = (text) => text,
 ): Promise<{ text: string; isError: boolean }> {
   const fail = (text: string) => ({ text, isError: true });
   const uri = typeof args.uri === "string" ? args.uri : "";
@@ -58,5 +60,5 @@ export async function readRunFile(
     const how = mime.startsWith("image/") ? ` Look at it with ${OPEN_IMAGE_TOOL_NAME}.` : "";
     return fail(`${uri} is ${mime}, not text.${how}`);
   }
-  return readPart(contents.text, args, `run_file ${uri}`, uri);
+  return readPart(clean(contents.text), args, `run_file ${uri}`, uri);
 }
