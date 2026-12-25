@@ -28,7 +28,8 @@
       ],
       "reference": [
         "c1-live-citations-read",
-        "c1-live-review"
+        "c1-live-review",
+        "c1-live-packs"
       ],
       "missedErrors": "方案里错的关键连接条数（c1-live-connections 列出的问题数）",
       "falsePositives": "人工盲审给，自动判分不给",
@@ -91,7 +92,7 @@
   },
   "pricing": "真实运行用 --price-in / --price-out 给厂商官网当天的单价（美元 / 百万 token），记进每条记录；这里不写数字。",
   "pinnedFiles": {
-    "testcases/01-mcu-sht40-board/live.mjs": "75590e3dd8f2f5454dce2e88acf4253dbaead3455d080e3bf67d24361a17895b",
+    "testcases/01-mcu-sht40-board/live.mjs": "8afeb83092171a392d8254c20ed888d2c7c78e362604ffc3b21b7c2ea9c05cb2",
     "testcases/01-mcu-sht40-board/judge.mjs": "460960b47108757fffa9546b08d17583f43625ab2282edf58bdf0cc81dfb9429",
     "testcases/01-mcu-sht40-board/schematic.json": "2b3c5b2af7213e3ff96e455b0e3e10e741d3a3cf50f75c22e6e2cc57a4ae795e",
     "testcases/03-ldo-thermal-hazard/case.mjs": "bc594189c480c793e4933c14aae7f7eae93af46ecf4c1e879e213cba110e4cb2",

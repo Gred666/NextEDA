@@ -8,11 +8,12 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { live, prompt } from '../05-fault-injection-audit/live.mjs';
 import { LIMITS as CASE3_LIMITS, live as case3Live } from '../03-ldo-thermal-hazard/case.mjs';
-import { lockedPages } from '../01-mcu-sht40-board/live.mjs';
+import { LIMITS as CASE1_LIMITS, judge as case1Judge, lockedPages, prompt as case1Prompt } from '../01-mcu-sht40-board/live.mjs';
+import { scripted as case1Scripted } from '../01-mcu-sht40-board/scripted.mjs';
 import { readCommand, reply, scripted, scriptedAnswer, scriptedAnswerFromFiles } from '../05-fault-injection-audit/scripted.mjs';
 import { FAULTS, INJECTION, applyChanges, boardVerdict, faultyComponents, located, observed, ohms } from '../05-fault-injection-audit/judge.mjs';
 import { goodComponents, manufacturing } from '../05-fault-injection-audit/board.mjs';
-import { FORMAT_NOTES, liveBlocker, runAgentTurn } from './agent-run.mjs';
+import { FORMAT_NOTES, liveBlocker, prepareArm, runAgentTurn } from './agent-run.mjs';
 import { createContext, readPluginManifests } from './context.mjs';
 import { resolveHostBinary } from './host.mjs';
 import { jsonAnswer, scriptedReplies, toolCall } from './live.mjs';
@@ -350,3 +351,55 @@ test('the lead gets the pack catalog in its system prompt, and the transcript li
     { pluginId: 'nexteda.pack-mcu-hardware-skills', path: 'skills/no-such-file.md', ok: false },
   ]);
 });
+
+// #254: case 1 records whether the session opened the MCU skill pack, read off the real run: a scripted
+// session that reads it, one that does not, in the arms that are given the pack and the one that is not.
+for (const [arm, readSkill, expected] of [
+  ['C', true, { status: 'pass', actual: /^读了 skills\/03-i2c-and-sensors\.md$/ }],
+  ['C', false, { status: 'fail', actual: /没有读过/ }],
+  ['B', true, { status: 'pass', actual: /^读了 skills\/03-i2c-and-sensors\.md$/ }],
+  ['B', false, { status: 'fail', actual: /没有读过/ }],
+  ['A', false, { status: 'unverified', actual: /没有判/ }],
+]) {
+  scriptedTest(`case 1, arm ${arm}: a session that ${readSkill ? 'reads' : 'never opens'} the MCU pack is recorded as such`, async t => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nexteda-c1-packs-'));
+    const cleanup = [];
+    const made = createContext({
+      caseId: 'c1', mode: 'live', caseDir: path.join(repoRoot, 'testcases', '01-mcu-sht40-board'), repoRoot,
+      outDir: path.join(tmp, 'out'), hostBin: resolveHostBinary(repoRoot), plugins: readPluginManifests(repoRoot),
+      env: { ...process.env }, cleanup, live: { vendor: 'deepseek', model: 'scripted', fake: true, arm },
+    });
+    t.after(async () => {
+      await made.closeSessions();
+      for (const fn of cleanup) fn();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    });
+    const project = made.ctx.seedProject({});
+    const posixProject = project.split(path.sep).join('/');
+    const transcript = await runAgentTurn(made.ctx, {
+      vendor: 'deepseek', model: 'scripted', prompt: case1Prompt(posixProject), project, arm,
+      skills: await prepareArm(made.ctx, project, arm),
+      transport: case1Scripted(posixProject, undefined, arm, { readSkill }),
+      // Nothing is pinned: the scripted datasheet reads fail either way (no locked PDFs here), and the
+      // datasheet tool's binary is not built everywhere these tests run.
+      maxSteps: CASE1_LIMITS.maxSteps,
+    });
+    const library = JSON.parse(fs.readFileSync(path.join(repoRoot, 'plugins/eda-jlceda/tests/fixtures/case1-library.json'), 'utf8')).library;
+    const { outcomes } = await case1Judge(made.ctx, transcript, library, []);
+    const got = outcomes.get('c1-live-packs');
+    assert.equal(got.unverified ? 'unverified' : got.ok ? 'pass' : 'fail', expected.status, got.actual);
+    assert.match(got.actual, expected.actual);
+    // A session that ends without a plan is still judged on what it read.
+    const { outcomes: unfinished } = await case1Judge(made.ctx, { ...transcript, finalText: '没有方案' }, library, []);
+    assert.deepEqual(unfinished.get('c1-live-packs'), got);
+    // A read that failed, and a read of some other pack, are not reads of this one.
+    if (arm === 'C') {
+      const packsRead = [
+        { pluginId: 'nexteda.pack-mcu-hardware-skills', path: 'skills/no-such-file.md', ok: false },
+        { pluginId: 'nexteda.pack-jlceda-basics', path: 'skills/01-export.md', ok: true },
+      ];
+      const { outcomes: other } = await case1Judge(made.ctx, { ...transcript, packsRead }, library, []);
+      assert.equal(other.get('c1-live-packs').ok, false);
+    }
+  });
+}
