@@ -3,6 +3,7 @@
 //! the user agreed to. Unlike a built-in one, a broken plugin here stops only itself and says
 //! which file and line to fix. See `docs/用户插件.md`.
 
+use crate::plugin_http::allowed_domains;
 use crate::confirm::is_invisible_format_char;
 use crate::names::claims_to_be_official;
 use crate::plugins::{
@@ -333,12 +334,17 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
     if !p.credentials.is_empty() {
         return Some(("credentials", "自己装的插件拿不到密钥", "改成 []"));
     }
-    if p.network != "none" {
-        return Some((
-            "network",
-            "暂时只收不联网的插件：Node 只能整个放开网络，限不住域名",
-            "改成 \"none\"",
-        ));
+    match allowed_domains(&p.network) {
+        Err(fix) => return Some(("network", "联网的网站写得不对", fix)),
+        // Together they are a way out for the whole project.
+        Ok(sites) if !sites.is_empty() && p.filesystem != FilesystemScope::None => {
+            return Some((
+                "network",
+                "能联网的插件不能同时读项目里的文件",
+                "只留一样：要查的编号由工具参数给，filesystem 改成 \"none\"；或者 network 改成 \"none\"",
+            ));
+        }
+        Ok(_) => {}
     }
     if p.filesystem == FilesystemScope::WorkcopyOnly {
         return Some((

@@ -2,6 +2,7 @@
 //! the model, so the model has no tool that installs anything. Installing and updating ask the
 //! person through MCP elicitation, with the card's fields in `_meta` (`docs/用户插件.md`).
 
+use crate::plugin_http::allowed_domains;
 use crate::confirm::{self, ConfirmationPrompt, HumanConfirmer, escape_for_prompt};
 use crate::market::{self, Market};
 use crate::names::mentioned_vendors;
@@ -62,10 +63,20 @@ fn refused(problem: &PluginProblem) -> Value {
     json!({ "status": "refused", "problem": problem })
 }
 
+/// The web sites the host will fetch from for this plugin. The rules for user plugins let no
+/// other `network` through.
+fn sites(m: &PluginManifest) -> Vec<String> {
+    allowed_domains(&m.permissions.network).unwrap_or_default()
+}
+
 /// What the plugin can read, and what it cannot do, in the words of the card. The rules for user
-/// plugins (no network, no credentials, no write access) are what make these true.
+/// plugins (no network of their own, no credentials, no write access) are what make these true.
 fn reads_and_wont(m: &PluginManifest) -> (&'static str, Vec<&'static str>) {
-    let mut wont = vec!["联网", "改你的文件", "运行别的程序"];
+    let network = match sites(m).is_empty() {
+        true => "联网",
+        false => "连别的网站",
+    };
+    let mut wont = vec![network, "改你的文件", "运行别的程序"];
     if m.permissions.filesystem == FilesystemScope::ProjectReadonly {
         ("这个项目里的文件，和插件自己的文件夹", wont)
     } else {
@@ -75,10 +86,15 @@ fn reads_and_wont(m: &PluginManifest) -> (&'static str, Vec<&'static str>) {
 }
 
 /// Permissions the new version has and the installed one did not.
-fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<&'static str> {
+fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<String> {
     let project = |m: &PluginManifest| m.permissions.filesystem == FilesystemScope::ProjectReadonly;
     let output = |m: &PluginManifest| m.permissions.output == OutputScope::RunDir;
     let code = |m: &PluginManifest| m.kind == PluginKind::Process;
+    let before = sites(old);
+    let new_sites = sites(new)
+        .into_iter()
+        .filter(|site| !before.contains(site))
+        .map(|site| format!("联网查 {site}"));
     [
         (code(new) && !code(old), "运行插件自带的脚本"),
         (project(new) && !project(old), "读这个项目里的文件"),
@@ -91,7 +107,8 @@ fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<&'static str> {
         ),
     ]
     .into_iter()
-    .filter_map(|(more, words)| more.then_some(words))
+    .filter_map(|(more, words)| more.then(|| words.to_owned()))
+    .chain(new_sites)
     .collect()
 }
 
@@ -422,7 +439,7 @@ impl PluginManager {
             "change": if update { "update" } else { "install" },
             "id": m.id, "name": m.name, "description": description, "version": m.version,
             "previousVersion": old.as_ref().map(|o| o.version.clone()),
-            "reads": reads, "wont": wont, "adds": adds,
+            "reads": reads, "sites": sites(m), "wont": wont, "adds": adds,
             "views": m.views.iter().map(|v| v.title.as_str()).collect::<Vec<_>>(),
             "source": staged.source, "market": staged.market, "reviewed": false, "digest": staged.inspected.digest,
             "unusedFiles": staged.unused_files,
@@ -432,10 +449,17 @@ impl PluginManager {
         card["brands"] = json!(brands);
         let title = if update { "更新" } else { "加上" };
         let mut message = format!(
-            "{title}插件「{}」{}？\n{}\n会读：{reads}\n不会：{}\n",
+            "{title}插件「{}」{}？\n{}\n会读：{reads}\n{}不会：{}\n",
             escape_for_prompt(&m.name),
             escape_for_prompt(&m.version),
             escape_for_prompt(&description),
+            match sites(m) {
+                sites if sites.is_empty() => String::new(),
+                sites => format!(
+                    "会联网：只查 {}，你让它查的内容会发给这些网站\n",
+                    sites.join("、")
+                ),
+            },
             wont.join("、"),
         );
         if !m.views.is_empty() {

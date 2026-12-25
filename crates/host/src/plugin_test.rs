@@ -363,8 +363,7 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
         context.node = node_on_path();
         context.node_major = context.node.as_deref().and_then(node_major);
     }
-    if plugin.manifest.permissions.network == "none"
-        && context.node_major.is_some_and(|major| major < 25)
+    if context.node_major.is_some_and(|major| major < 25)
         && !context.allow_node_network
         && plugin
             .manifest
