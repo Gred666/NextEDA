@@ -2773,6 +2773,7 @@ fn plugin_manager_installs_and_updates_only_what_the_human_approves() -> Result<
     );
     assert_eq!(card["reviewed"], false);
     assert_eq!(card["unusedFiles"], 1);
+    assert_eq!(card["brands"], json!([]));
     assert_eq!(card["source"]["kind"], "folder");
     assert_eq!(card["digest"].as_str().context("digest")?.len(), 64);
     let text = shown["message"].as_str().context("message")?;
@@ -2794,6 +2795,7 @@ fn plugin_manager_installs_and_updates_only_what_the_human_approves() -> Result<
         &source,
         "1.1.0",
         json!({
+            "name": "嘉立创常用料",
             "kind": "process", "entry": "main.mjs", "files": ["parts.md", "main.mjs"],
             "permissions": { "filesystem": "project-readonly", "network": "none",
                              "externalBinary": ["node"] }
@@ -2812,6 +2814,12 @@ fn plugin_manager_installs_and_updates_only_what_the_human_approves() -> Result<
         card["adds"],
         json!(["运行插件自带的脚本", "读这个项目里的文件"])
     );
+    // A vendor's name is allowed, and the card says nobody checked it.
+    assert_eq!(card["brands"], json!(["嘉立创"]));
+    let text = client.server_requests.last().context("prompt")?["params"]["message"].clone();
+    let text = text.as_str().context("message")?;
+    assert!(text.contains("没有核实是不是它出的"), "{text}");
+    assert!(text.ends_with("没有人审过"), "{text}");
     assert_eq!(installed_versions(&mut client)?, ["1.0.0"]);
 
     // Swapped while the person was looking: what is installed is what was shown.

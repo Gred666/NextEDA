@@ -24,6 +24,7 @@ pub mod instrument;
 pub mod market;
 pub mod mcp;
 pub mod measurement;
+mod names;
 pub(crate) mod object_fingerprints;
 pub mod plugin_import;
 pub mod plugin_install;
