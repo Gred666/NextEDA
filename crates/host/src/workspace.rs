@@ -8,6 +8,7 @@ use crate::data_dir::{ensure_apart, rename_failed};
 use crate::evidence_deps;
 use crate::evidence_quote::{self, EvidenceQuote, QuoteInput};
 use crate::evidence_run::{EvidenceRun, cited_run};
+use crate::kept_runs::{KeptRuns, Originals};
 use crate::measurement::{self, Measurement, MeasurementInput};
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::{EvidenceSource, canonical_sha256, hex_sha256};
@@ -18,6 +19,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -334,6 +336,10 @@ pub struct EvidenceRecord {
     /// The words the host found in the datasheet; absent before #452.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quotes: Vec<EvidenceQuote>,
+    /// Links of the runs behind it: those named above, and the earlier ones whose files those
+    /// read. They are never cleaned up ([`crate::kept_runs`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<String>,
     /// When it was recorded; absent before #452.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded_unix_ms: Option<u64>,
@@ -366,6 +372,10 @@ pub struct EvidenceView {
     /// Whether this is what NextEDA wrote. A record that may not be is also stale.
     #[serde(default, skip_serializing_if = "Integrity::is_sound")]
     pub integrity: Integrity,
+    /// Whether what it rests on can still be opened; absent when it names no plugin run, and
+    /// where only counts were asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub originals: Option<Originals>,
 }
 
 /// One check to run again after a design change, with every stale conclusion it would refresh.
@@ -445,6 +455,7 @@ pub struct ReadonlyWorkspace {
     fingerprint_index: FingerprintIndex,
     fingerprinter: evidence_deps::FingerprinterSlot,
     vault: Vault,
+    kept: Arc<KeptRuns>,
 }
 
 impl ReadonlyWorkspace {
@@ -476,11 +487,17 @@ impl ReadonlyWorkspace {
         let (fingerprint_index, _) = load_fingerprint_index(&fp_path)?;
         let new_dir = fs::symlink_metadata(&cache_dir).is_err();
         let _cache_lock = Self::lock_cache(&cache_dir)?;
+        let vault = Vault::open(data_dir, &cache_dir.canonicalize()?)?;
         let ws = Self {
             root,
             fingerprint_index,
             fingerprinter: Default::default(),
-            vault: Vault::open(data_dir, &cache_dir.canonicalize()?)?,
+            kept: Arc::new(KeptRuns::new(
+                cache_dir.join("runs"),
+                logs::evidence_file(&cache_dir, &vault),
+                Some(cache_dir.join("lock")),
+            )),
+            vault,
             cache_dir,
         };
         // From here on a record put there by anything else shows.
@@ -592,7 +609,7 @@ impl ReadonlyWorkspace {
                 attest::refuse_simulated(&self.root.join(file), file)?;
             }
         }
-        Ok(EvidenceRecord {
+        let mut record = EvidenceRecord {
             id: 0,
             subject: input.subject,
             verdict: input.verdict,
@@ -610,12 +627,19 @@ impl ReadonlyWorkspace {
             confirmed_via: None,
             run,
             quotes,
+            runs: Vec::new(),
             recorded_unix_ms: None,
-        })
+        };
+        self.kept.hold(&mut record)?;
+        Ok(record)
     }
 
     fn write_evidence(&mut self, mut records: Vec<EvidenceRecord>) -> Result<Vec<EvidenceRecord>> {
         let _cache_lock = Self::lock_cache(&self.cache_dir)?;
+        // Another host may have cleaned up since these were drafted.
+        for record in &records {
+            self.kept.still_there(record)?;
+        }
         self.open_logs(false)?
             .add_evidence("record_evidence_readonly", &mut records)?;
         Ok(records)
@@ -627,7 +651,9 @@ impl ReadonlyWorkspace {
 
     pub fn evidence_list(&mut self) -> Result<EvidenceList> {
         let current_fp = self.fingerprints()?;
-        self.list_evidence_with_fingerprints(&current_fp, ObjectReads::Wait)
+        let mut list = self.list_evidence_with_fingerprints(&current_fp, ObjectReads::Wait)?;
+        list.originals_bytes = Some(self.kept.look_at_originals(&mut list.evidence, false));
+        Ok(list)
     }
 
     pub(crate) fn list_evidence_with_fingerprints(
@@ -689,6 +715,7 @@ pub struct ManagedWorkspace {
     runtime_dir: PathBuf,
     _lock: File,
     vault: Vault,
+    kept: Arc<KeptRuns>,
     logs: Logs,
     state: WorkspaceState,
     fingerprint_index: FingerprintIndex,
@@ -755,8 +782,13 @@ impl ManagedWorkspace {
 
         let mut ws = Self {
             root,
-            runtime_dir,
             _lock: lock,
+            kept: Arc::new(KeptRuns::new(
+                runtime_dir.join("runs"),
+                logs::evidence_file(&runtime_dir, &vault),
+                None,
+            )),
+            runtime_dir,
             vault,
             logs,
             state,
@@ -1429,7 +1461,7 @@ impl ManagedWorkspace {
                 attest::refuse_simulated(&tree.root_of(file).join(file), file)?;
             }
         }
-        Ok(EvidenceRecord {
+        let mut record = EvidenceRecord {
             id: 0,
             subject: input.subject,
             verdict: input.verdict,
@@ -1447,8 +1479,11 @@ impl ManagedWorkspace {
             confirmed_via: None,
             run,
             quotes,
+            runs: Vec::new(),
             recorded_unix_ms: None,
-        })
+        };
+        self.kept.hold(&mut record)?;
+        Ok(record)
     }
 
     fn write_evidence(&mut self, mut records: Vec<EvidenceRecord>) -> Result<Vec<EvidenceRecord>> {
@@ -1463,7 +1498,9 @@ impl ManagedWorkspace {
     pub fn evidence_list(&mut self) -> Result<EvidenceList> {
         let current_fp = self.fingerprints()?;
         let reads = self.object_reads(ObjectReads::Wait);
-        self.list_evidence_with_fingerprints(&current_fp, reads)
+        let mut list = self.list_evidence_with_fingerprints(&current_fp, reads)?;
+        list.originals_bytes = Some(self.kept.look_at_originals(&mut list.evidence, false));
+        Ok(list)
     }
 
     /// No plugin reads while the user holds the board: it changes with every save, and each save
@@ -1568,6 +1605,22 @@ impl WorkspaceSession {
         match self {
             Self::Readonly(ws) => ws.pin_path(),
             Self::Managed(ws) => Ok(ws.pin_path()),
+        }
+    }
+
+    /// Put on record which plugin runs were deleted to make room, if any were.
+    pub(crate) fn log_deleted_runs(&mut self) -> Result<()> {
+        for (plugin, runs) in self.kept_runs().take_deleted() {
+            let status = format!("no evidence cites them: {}", runs.join(", "));
+            self.append_host_audit("delete_old_runs", &plugin, &status)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn kept_runs(&self) -> Arc<KeptRuns> {
+        match self {
+            Self::Readonly(ws) => ws.kept.clone(),
+            Self::Managed(ws) => ws.kept.clone(),
         }
     }
 
@@ -2662,10 +2715,12 @@ fn evaluate_evidence_staleness(
     oracle: Option<&dyn evidence_deps::ObjectFingerprinter>,
 ) -> Result<EvidenceList> {
     let mut views = Vec::with_capacity(log.entries.len());
+    let log_problems = log.problems.clone();
     if log.entries.is_empty() {
         return Ok(EvidenceList {
             evidence: views,
-            log_problems: log.problems.clone(),
+            log_problems,
+            originals_bytes: None,
         });
     }
     let current_digest = canonical_sha256(current_fp)?;
@@ -2710,6 +2765,7 @@ fn evaluate_evidence_staleness(
                 _ => false,
             },
             integrity: *integrity,
+            originals: None,
             record: record.clone(),
         };
         if view.record.depends_on.is_empty() {
@@ -2789,7 +2845,8 @@ fn evaluate_evidence_staleness(
     }
     Ok(EvidenceList {
         evidence: views,
-        log_problems: log.problems.clone(),
+        log_problems,
+        originals_bytes: None,
     })
 }
 

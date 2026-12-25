@@ -421,26 +421,6 @@ fn a_folder_over_the_limit_is_left_out_and_said_so() -> Result<()> {
 }
 
 #[test]
-fn old_receipts_go_and_strange_files_stay() -> Result<()> {
-    let p = Project::new(&[])?;
-    let dir = p.root.join(".nexteda/receipts/acme_check");
-    let id = |i: usize| format!("{:013}-00000000", 1_000 + i);
-    for i in 0..MAX_RECEIPTS_KEPT_PER_PLUGIN {
-        put(&dir.join(format!("{}.json", id(i))), "{}")?;
-    }
-    for i in 0..MAX_RUNS_KEPT_PER_PLUGIN {
-        put(&dir.join(format!("{}.result.json", id(i))), "{}")?;
-    }
-    put(&dir.join("notes.json"), "{}")?;
-    p.close(p.open(json!({}))?, &CallToolResult::default())?;
-    let has = |name: String| dir.join(name).exists();
-    assert!(!has(format!("{}.json", id(0))) && has(format!("{}.json", id(1))));
-    assert!(!has(format!("{}.result.json", id(0))) && has(format!("{}.result.json", id(1))));
-    assert!(has("notes.json".into()));
-    Ok(())
-}
-
-#[test]
 fn links_are_not_followed_to_inputs_or_receipts() -> Result<()> {
     let p = Project::new(&["a/a.sch"])?;
     let outside = p.dir.path().join("outside");

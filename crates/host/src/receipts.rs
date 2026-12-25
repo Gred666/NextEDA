@@ -6,8 +6,7 @@
 //! directory, which the plugin can write.
 
 use crate::runs::{
-    MAX_RUNS_KEPT_PER_PLUGIN, ResolvedRunLink, RunIndex, RunUri, is_valid_run_id, parse_run_uri,
-    plugin_runs_dir, read_run_resource,
+    ResolvedRunLink, RunIndex, RunUri, parse_run_uri, plugin_runs_dir, read_run_resource,
 };
 use crate::workspace::{
     ALLOWED_VERDICTS, hash_file_streaming, hash_settled, is_link_or_reparse, is_reserved_dir_name,
@@ -35,8 +34,6 @@ const MAX_FOLDER_FILES: usize = 2_000;
 const MAX_FOLDER_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_REPORTED_FAILURES: usize = 256;
 const MAX_ERROR_CHARS: usize = 500;
-/// A plugin's older receipts are removed past this many; tool answers go with their run directories.
-const MAX_RECEIPTS_KEPT_PER_PLUGIN: usize = 1_000;
 /// Remembered file hashes; past this the cache starts over.
 const MAX_CACHED_HASHES: usize = 20_000;
 /// `sha256After` of an input that was gone when the call ended.
@@ -156,8 +153,7 @@ pub(crate) struct ReceiptBook {
     /// Canonical.
     project_root: PathBuf,
     runs_root: PathBuf,
-    /// Content hashes by path, reused while size and mtime say the file is the same.
-    hashes: Mutex<HashMap<PathBuf, CachedHash>>,
+    hashes: HashCache,
 }
 
 #[derive(Clone)]
@@ -202,7 +198,7 @@ impl ReceiptBook {
         Self {
             project_root: project_root.to_path_buf(),
             runs_root: runs_root.to_path_buf(),
-            hashes: Mutex::default(),
+            hashes: HashCache::default(),
         }
     }
 
@@ -224,7 +220,7 @@ impl ReceiptBook {
         self.find_inputs(&arguments, links, &mut found, &mut inputs_skipped);
         let mut read = Vec::with_capacity(found.len());
         for (path, Found { place, meta }) in found {
-            match self.hash(&path, &meta) {
+            match self.hashes.hash(&path, &meta) {
                 Ok(sha256) => read.push((place.into_input(sha256), path)),
                 Err(err) => inputs_skipped.push(SkippedInput {
                     path: place.path,
@@ -272,7 +268,7 @@ impl ReceiptBook {
         receipt.ended_unix_ms = unix_ms();
         for (input, path) in receipt.inputs.iter_mut().zip(&paths) {
             let now = plain_file(path)
-                .and_then(|meta| self.hash(path, &meta))
+                .and_then(|meta| self.hashes.hash(path, &meta))
                 .unwrap_or_else(|_| REMOVED.to_owned());
             input.sha256_after = (now != input.sha256).then_some(now);
         }
@@ -320,7 +316,6 @@ impl ReceiptBook {
             }
         }
         write_json_atomic(&dir.join(format!("{}.json", uri.run_id)), &receipt)?;
-        prune(&dir);
         Ok(())
     }
 
@@ -452,8 +447,14 @@ impl ReceiptBook {
             named: true,
         })
     }
+}
 
-    fn hash(&self, path: &Path, meta: &fs::Metadata) -> Result<String> {
+/// Content hashes by path, reused while size and mtime say the file is the same.
+#[derive(Default)]
+pub(crate) struct HashCache(Mutex<HashMap<PathBuf, CachedHash>>);
+
+impl HashCache {
+    pub(crate) fn hash(&self, path: &Path, meta: &fs::Metadata) -> Result<String> {
         let modified = meta.modified()?;
         let known = self.cache().get(path).cloned();
         if let Some(known) = known
@@ -482,7 +483,7 @@ impl ReceiptBook {
     }
 
     fn cache(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, CachedHash>> {
-        self.hashes
+        self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -567,33 +568,6 @@ fn list_folder(
     Ok(())
 }
 
-/// Best effort, like `runs::prune_old_runs`.
-fn prune(plugin_receipts: &Path) {
-    let Ok(entries) = fs::read_dir(plugin_receipts) else {
-        return;
-    };
-    let (mut results, mut receipts) = (Vec::new(), Vec::new());
-    for name in entries
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-    {
-        match name.split_once('.') {
-            Some((id, "result.json")) if is_valid_run_id(id) => results.push(name),
-            Some((id, "json")) if is_valid_run_id(id) => receipts.push(name),
-            _ => {}
-        }
-    }
-    for (mut names, kept) in [
-        (results, MAX_RUNS_KEPT_PER_PLUGIN),
-        (receipts, MAX_RECEIPTS_KEPT_PER_PLUGIN),
-    ] {
-        names.sort_unstable_by(|a, b| b.cmp(a));
-        for name in names.iter().skip(kept) {
-            let _ = fs::remove_file(plugin_receipts.join(name));
-        }
-    }
-}
-
 fn collect_strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
     match value {
         Value::String(text) => out.push(text),
@@ -660,7 +634,7 @@ fn unix_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn receipts_root(runs_root: &Path) -> PathBuf {
+pub(crate) fn receipts_root(runs_root: &Path) -> PathBuf {
     runs_root.with_file_name(RECEIPTS_DIR)
 }
 

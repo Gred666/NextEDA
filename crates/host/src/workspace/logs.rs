@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::chain::{Log, LogFile, Logged, Reading, Repairs};
+use crate::kept_runs::CITED_RUNS;
 
 const EVIDENCE: &str = "evidence.jsonl";
 const AUDIT: &str = "audit.jsonl";
@@ -14,6 +15,9 @@ pub struct EvidenceList {
     /// Lines of `evidence.jsonl` changed, removed or added outside NextEDA, or unreadable.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub log_problems: Vec<String>,
+    /// Size of the plugin files kept because these conclusions rest on them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub originals_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +91,9 @@ impl Logs {
         for (record, id) in records.iter_mut().zip(self.next_id..) {
             record.id = id;
         }
+        // First: a run a record rests on stays even when that record is later removed or spoilt.
+        let runs: Vec<String> = records.iter().flat_map(|r| r.runs.clone()).collect();
+        self.evidence.note(CITED_RUNS, &runs)?;
         self.evidence.append(records)?;
         self.next_id += records.len() as u64;
         let audits = records

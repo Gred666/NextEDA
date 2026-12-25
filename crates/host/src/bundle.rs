@@ -7,7 +7,7 @@ use crate::workspace::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -56,6 +56,12 @@ pub struct BundleReport {
     /// another computer.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub evidence_not_counted: usize,
+    /// Files under `evidence/`: what plugins left when they checked these conclusions.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub original_files: usize,
+    /// Originals that are gone or were changed, and so not in the package.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub originals_not_included: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub log_problems: Vec<String>,
 }
@@ -137,7 +143,14 @@ pub fn export_bundle(
     let mode = session.mode_str().to_owned();
     let approval_epoch = session.approval_epoch();
     let all_fp = session.fingerprints_only()?;
-    let evidence = session.list_evidence_with_fingerprints(&all_fp)?;
+    let mut evidence = session.list_evidence_with_fingerprints(&all_fp)?;
+    let kept = session.kept_runs();
+    kept.look_at_originals(&mut evidence.evidence, true);
+    let originals = kept.to_deliver(&evidence.evidence)?;
+    let originals_not_included: BTreeSet<String> = (evidence.evidence.iter())
+        .filter_map(|e| e.originals.as_ref())
+        .flat_map(|o| o.missing.iter().chain(&o.changed).cloned())
+        .collect();
 
     let self_output_rel = if writes_inside_project {
         let root_norm = project_root_display.trim_end_matches('/');
@@ -186,7 +199,10 @@ pub fn export_bundle(
         project_root: project_root_display,
         mode,
         approval_epoch,
-        files: selected.clone(),
+        files: (selected.iter())
+            .chain(originals.iter().map(|(name, (_, sha256))| (name, sha256)))
+            .map(|(name, sha256)| (name.clone(), sha256.clone()))
+            .collect(),
         evidence,
     };
     let mut manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
@@ -200,9 +216,16 @@ pub fn export_bundle(
 
         let mut total_bytes: u64 = 0;
         let mut buf = [0u8; STREAM_BUF_BYTES];
-        for (rel, expected_sha) in &selected {
-            validate_no_symlink_components(session.root(), rel)?;
-            let src = session.root().join(rel);
+        let project = selected
+            .iter()
+            .map(|(rel, sha)| (rel, session.root().join(rel), sha));
+        let behind = originals
+            .iter()
+            .map(|(name, (path, sha))| (name, path.clone(), sha));
+        for (rel, src, expected_sha) in project.chain(behind) {
+            if selected.contains_key(rel) {
+                validate_no_symlink_components(session.root(), rel)?;
+            }
             let meta = fs::symlink_metadata(&src)
                 .with_context(|| format!("stat bundle source file {rel}"))?;
             ensure!(
@@ -242,7 +265,9 @@ pub fn export_bundle(
     match write_res {
         Ok(total_bytes) => Ok(BundleReport {
             output_path: display_path(&final_path),
-            file_count: selected.len(),
+            file_count: selected.len() + originals.len(),
+            original_files: originals.len(),
+            originals_not_included: originals_not_included.into_iter().collect(),
             total_bytes,
             manifest_sha256,
             evidence_count: manifest.evidence.evidence.len(),
