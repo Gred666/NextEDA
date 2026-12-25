@@ -1859,7 +1859,7 @@ return Array.from({length: 4000}, (_, i) => i + "阻".repeat(17));
 - `live_mcp_renders_a_project`（四层板的宿主式临时副本，经 MCP 子进程）：通过，91.5 s，三个文件都写进运行目录，源工程逐字节未变。
 - `live_long_answers_come_whole_in_pieces`：1400 万字的回答分 4 段取回，一字不差；有两段的分界正好切在转义的引号和转义的汉字中间。
 
-**测试**：`parts_read_by_number_leave_the_library_file_the_selection_check_takes`（mock：两段取回、只在最后一段删、少一个字整份拒绝）、`answer.js` 的阈值两侧（`single_units.cjs`）、`the_editor_keeps_an_answer_one_piece_cannot_carry`。
+**测试**：`parts_read_by_number_leave_the_library_file_the_selection_check_takes`（mock：按 `0..4000000`、`4000000..末尾` 两段取回，只在最后一段删，少一个字整份拒绝）、`answer.js` 的阈值两侧（`single_units.cjs`）、`the_editor_keeps_an_answer_one_piece_cannot_carry`。变异对照 8 处（不取、从不删、每段都删、不核长度、每段少取一字、改 `PIECE`、改 `answer.js` 的阈值、存错地方），全部有测试失败。
 
 ## 残留的无头会话（#363 附带项，2026-12-25）
 
