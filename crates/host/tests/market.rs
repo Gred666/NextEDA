@@ -563,7 +563,8 @@ fn withdrawn_content_is_stopped_wherever_it_came_from() -> Result<()> {
     for _ in 0..3 {
         publish(&first, &[], json!([]))?;
     }
-    market::refresh(&data);
+    // Read alone: a refresh would let the second market write its record back afterwards.
+    Market::load(&installer, &first.display().to_string()).map_err(|p| anyhow::anyhow!("{p}"))?;
     assert_eq!(loaded(), 0);
     assert_eq!(record()?.withdrawals.len(), 1);
     publish(&second, &[], json!([]))?;
