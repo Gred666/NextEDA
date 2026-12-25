@@ -24,10 +24,11 @@ impl Lab {
 
     fn open(&self, readonly: bool) -> Result<WorkspaceSession> {
         if readonly {
-            let ws = ReadonlyWorkspace::open_with_cache_dir(self.root(), self.logs(true))?;
-            Ok(WorkspaceSession::Readonly(ws.guarded(&self.data())?))
+            let root = self.root().canonicalize()?;
+            let ws = ReadonlyWorkspace::open_in(root, self.logs(true), &self.data())?;
+            Ok(WorkspaceSession::Readonly(ws))
         } else {
-            WorkspaceSession::open(self.root(), false, Some(&self.data()))
+            WorkspaceSession::open(self.root(), false, &self.data())
         }
     }
 
@@ -198,13 +199,17 @@ fn the_audit_log_is_checked_too() -> Result<()> {
 fn records_from_before_there_were_marks_still_count() -> Result<()> {
     for readonly in [false, true] {
         let lab = Lab::new()?;
-        // Without the key, as before #452.
-        if readonly {
-            ReadonlyWorkspace::open_with_cache_dir(lab.root(), lab.logs(true))?
-                .record_evidence(conclusion("R1"))?;
-        } else {
-            ManagedWorkspace::open_or_init(lab.root())?.record_evidence(conclusion("R1"))?;
-        }
+        // As the host wrote it before #452, and nothing is remembered about it yet.
+        let mut old = serde_json::to_value(lab.open(readonly)?.record_evidence(conclusion("R1"))?)?;
+        old.as_object_mut()
+            .expect("record")
+            .remove("recordedUnixMs");
+        fs::write(
+            lab.logs(readonly).join("evidence.jsonl"),
+            format!("{old}\n"),
+        )?;
+        fs::remove_file(lab.logs(readonly).join("audit.jsonl"))?;
+        fs::remove_dir_all(lab.data())?;
         let mut ws = lab.open(readonly)?;
         assert_eq!(ws.record_evidence(conclusion("R2"))?.id, 2);
         let list = ws.evidence_list()?;

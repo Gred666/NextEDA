@@ -3239,12 +3239,14 @@ mod tests {
                 }
                 let tail = damage(&cache_dir.join(file), how)?;
 
+                // Opening mends it, under the lock.
                 let mut ws = ReadonlyWorkspace::open_with_cache_dir(dir.path(), &cache_dir)?;
-                // Reading never changes the file: another host may be writing that line right now.
-                let damaged = fs::read(cache_dir.join(file))?;
+                // Reading never changes the file: another host may be writing a line right now.
+                let mended = fs::read(cache_dir.join(file))?;
                 let evidence_before = ws.list_evidence()?.len();
-                let audit_before = ws.read_audit_log()?.len();
-                assert_eq!(fs::read(cache_dir.join(file))?, damaged, "{file} {how:?}");
+                let recorded = |a: &&AuditRecord| a.action == "record_evidence_readonly";
+                let audit_before = ws.read_audit_log()?.iter().filter(recorded).count();
+                assert_eq!(fs::read(cache_dir.join(file))?, mended, "{file} {how:?}");
                 if file == "evidence.jsonl" {
                     assert_eq!(evidence_before, 5 - lost(how), "{how:?}");
                 } else {
@@ -3307,7 +3309,7 @@ mod tests {
             let dir = tempdir()?;
             fs::write(dir.path().join("project.md"), "# Board\n")?;
             let data = tempdir()?;
-            let open = || WorkspaceSession::open(dir.path(), false, Some(data.path()));
+            let open = || WorkspaceSession::open(dir.path(), false, data.path());
             let mut ws = open()?;
             for n in 1..=3 {
                 ws.record_evidence(evidence(n))?;
@@ -3676,13 +3678,17 @@ mod tests {
         fs::write(dir.path().join("project.md"), REQS)?;
         let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
         let fp = ws.fingerprints()?;
+        let path = ws.runtime_dir.join("evidence.jsonl");
+        drop(ws);
         let legacy = json!({
             "id": 1, "subject": "legacy", "verdict": "pass", "source": "tool",
             "reference": "v0", "boundFiles": { "project.md": fp["project.md"] },
             "projectDigest": canonical_sha256(&fp)?, "approvalEpoch": 0
         });
-        let path = ws.runtime_dir.join("evidence.jsonl");
         fs::write(&path, format!("{legacy}\n"))?;
+        // Nothing is remembered about it yet.
+        fs::remove_dir_all(path.with_file_name("user-data"))?;
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
         let views = ws.list_evidence()?;
         assert!(!views[0].stale);
         // Serialised as before: none of the new fields appear.

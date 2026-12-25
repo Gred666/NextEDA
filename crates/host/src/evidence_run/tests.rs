@@ -414,12 +414,19 @@ fn a_tool_that_found_problems_passes_only_what_they_do_not_touch() -> Result<()>
 #[test]
 fn records_from_before_are_kept_and_marked() -> Result<()> {
     let mut lab = Lab::new()?;
-    lab.record("fail", None, &["hw/a.sch"], &[])?;
-    let log = lab.root.join(".nexteda/evidence.jsonl");
-    let old = fs::read_to_string(&log)?.replace("\"fail\"", "\"pass\"");
-    assert!(!old.contains("\"run\""), "same line as before #452: {old}");
-    fs::write(&log, old)?;
-    let views = lab.ws.list_evidence()?;
+    let mut old = serde_json::to_value(lab.record("fail", None, &["hw/a.sch"], &[])?)?;
+    old["verdict"] = json!("pass");
+    old.as_object_mut()
+        .expect("record")
+        .remove("recordedUnixMs");
+    assert!(old.get("run").is_none(), "as before #452: {old}");
+    let Lab { _dir, root, ws, .. } = lab;
+    drop(ws);
+    let runtime = root.join(".nexteda");
+    fs::write(runtime.join("evidence.jsonl"), format!("{old}\n"))?;
+    // Nothing is remembered about it yet.
+    fs::remove_dir_all(runtime.join("user-data"))?;
+    let views = ManagedWorkspace::open_or_init(&root)?.list_evidence()?;
     assert_eq!(views[0].record.verdict, "pass");
     assert!(views[0].source_unverified && !views[0].stale);
     Ok(())
