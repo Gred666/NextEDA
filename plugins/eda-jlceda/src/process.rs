@@ -421,7 +421,7 @@ impl Adapter {
             }
             None => cli.checked_endpoint()?,
         };
-        cli.recover()?;
+        cli.close_orphans()?;
         Ok(cli)
     }
 
