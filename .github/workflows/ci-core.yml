@@ -28,6 +28,9 @@ jobs:
         run: rustc --version --verbose
       - name: Run Rust tests
         run: cargo test --locked
+      - name: The tests left the user's own data folder alone
+        shell: bash
+        run: test ! -e "$HOME/.nexteda-data" -a ! -e "$HOME/.local/share/nexteda"
       - name: Verify host CLI and built-in plugin manifests
         # The one the tests just built; `cargo run` compiles it again with other features.
         run: |

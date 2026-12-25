@@ -19,6 +19,10 @@ cargo run --locked --quiet -p nexteda-host -- plugins plugins
 # 转正、收回交接权、钉住工具的人工确认（#243）新旧两条协议路径都在 mcp_stdio 里跑：
 cargo test --locked -p nexteda-host --test mcp_stdio promote
 cargo test --locked -p nexteda-host --test mcp_stdio need_the_human
+# 用户数据目录：默认位置不跟着环境变量走、包含它的文件夹不当工程打开（后者跑真宿主）：
+cargo test --locked -p nexteda-host data_dir
+cargo test --locked -p nexteda-host --test data_dir
+# 跑完任何测试，真实的 %USERPROFILE%\.nexteda-data 都不该因此多出东西；CI 上查它没有被建出来
 # 本机经验库（#371）：存储层单测，和经真实宿主的确认、并发、强杀、备份恢复、损坏测试（测试自己用临时的 NEXTEDA_DATA_DIR，不碰本机的库）：
 cargo test --locked -p nexteda-host --lib experience
 cargo test --locked -p nexteda-host --test experience_stdio -- --nocapture

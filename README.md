@@ -74,6 +74,7 @@ $env:NEXTEDA_MODEL = "anthropic/claude-sonnet-5-6"      # provider/model#effort�
 $env:NEXTEDA_PROJECT_DIR = "D:\my-board"                 # 可选：项目目录（平时点顶栏的「打开项目文件夹」）
 $env:NEXTEDA_TRUST = "1"                                # 可选：信任这个项目，放开本机命令、会话落到 .nexteda/sessions
 $env:NEXTEDA_BASE_URL = "http://127.0.0.1:3425"         # 可选：网关
+$env:NEXTEDA_DATA_DIR = "D:\nexteda-data"               # 可选：经验库、装的插件、手册缓存放哪，默认 %USERPROFILE%\.nexteda-data
 ```
 
 ### 原理图审查引擎
