@@ -328,7 +328,7 @@ fn a_rule_already_on_a_file_or_subfolder_does_not_open_it() -> Result<()> {
 fn a_second_host_started_by_a_command_cannot_write_the_project() -> Result<()> {
     let f = Fixture::new()?;
     let command = format!("\"{HOST}\" mcp --project . < NUL");
-    let plain = f.plain(&command)?;
+    let plain = f.plain_with_data(&command)?;
     let before = f.records();
     let output = f.guarded(&command)?;
     assert!(!output.status.success(), "{}", text(&output));

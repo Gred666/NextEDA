@@ -143,3 +143,12 @@ mcp_stdio 并行跑时见过一次，在宿主里没有再复现。下面的机�
 ## 测试里再调 cargo，`-p` 会把依赖重编一遍（2026-12-25）
 
 `quotes_stdio`、`supply_stdio` 要先编出插件。用 `cargo build -p <插件>` 时只选了一个包，依赖的特性集合和外面的 `cargo test` 不同，tokio、rmcp 等全部重编：CI 上一个 76 秒、一个 40 秒，`core (windows-latest)` 因此撞上 15 分钟上限（测试本身全过）。改成 `cargo build --workspace --bin <插件>`，特性一致，直接用编好的。
+
+## 测试起宿主时没给数据目录，会写进用户的主目录（2026-12-26）
+
+打开工程要取签名密钥（`evidence.key`），没有就建一个。`guard.rs` 有一处对照组在命令行里直接起宿主，忘了给 `NEXTEDA_DATA_DIR`，于是在 `%USERPROFILE%\.nexteda-data` 里建了密钥和日志记号。`ci-core` 的「The tests left the user's own data folder alone」抓到了，本机跑看不出来。
+
+- 统一兜底在 `.cargo/config.toml`：`cargo test`、`cargo run` 起的程序和它们再起的程序，默认用 `target/test-data`。自己设了 `NEXTEDA_DATA_DIR` 的照用自己的。
+- 要看数据内容的测试仍各用各的临时目录，不要靠这个公用的。
+- 不经 cargo、直接运行 `target/debug/nexteda-host`，用的还是真目录。
+- Windows 上改 `USERPROFILE` 换不掉默认位置，宿主问的是系统。要复现，临时改 `data_dir.rs` 的 `home_dir()`。
