@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use nexteda_host::market::{self, Market};
 use nexteda_host::plugin_install::Installer;
+use nexteda_host::user_plugins::{load_user_plugins, read_state};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -316,5 +317,144 @@ fn a_market_that_cannot_be_read_shows_what_was_seen_and_when() -> Result<()> {
             .message
             .contains("读不懂")
     );
+    Ok(())
+}
+
+/// Write the next file of the market at `dir`, with a withdrawal list.
+fn publish(dir: &Path, entries: &[Value], withdrawn: Value) -> Result<()> {
+    write_index(dir, entries)?;
+    let path = dir.join("marketplace.json");
+    let mut index: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    index["withdrawn"] = withdrawn;
+    fs::write(path, index.to_string())?;
+    Ok(())
+}
+
+#[test]
+fn a_withdrawn_version_stops_until_the_person_says_otherwise() -> Result<()> {
+    let scratch = tempdir()?;
+    let (data, dir) = (scratch.path().join("data"), scratch.path().join("m"));
+    let installer = installer(&data);
+    let plugin = dir.join("plugins/parts");
+    pack(&plugin, "1.0.0")?;
+    let listed = [entry(&installer, &plugin, "plugins/parts")?];
+    write_index(&dir, &listed)?;
+    let location = dir.display().to_string();
+    let load = || Market::load(&installer, &location).map_err(|p| anyhow::anyhow!("{p}"));
+    market::set_added(&installer, &location, true).map_err(|p| anyhow::anyhow!("{p}"))?;
+    let staged = load()?
+        .stage(&installer, "liwei.parts")
+        .map_err(|p| anyhow::anyhow!("{p}"))?;
+    let digest = staged.inspected.digest.clone();
+    installer
+        .commit(staged, &digest)
+        .map_err(|p| anyhow::anyhow!("{p}"))?;
+    // Another copy of the same plugin id and version, from elsewhere, is not this market's.
+    let loaded = || {
+        let (plugins, problems) = load_user_plugins(&data, &[]);
+        let why = problems.iter().map(|p| p.to_string()).collect::<String>();
+        (plugins.len(), why)
+    };
+    let on = |accept: bool| {
+        if accept {
+            installer.allow_withdrawn("liwei.parts")?;
+        }
+        installer.set_enabled("liwei.parts", true)
+    };
+    assert_eq!(loaded().0, 1);
+
+    // Taking back another version, or another plugin, changes nothing.
+    let other =
+        |id: &str, version: &str| json!([{ "id": id, "versions": [version], "reason": "r" }]);
+    for withdrawn in [other("liwei.parts", "9.9.9"), other("other.parts", "*")] {
+        publish(&dir, &listed, withdrawn)?;
+        load()?;
+        assert_eq!(loaded().0, 1);
+    }
+
+    let taken = json!([{ "id": "liwei.parts", "versions": ["1.0.0"], "reason": "引脚表是错的",
+        "replacement": "liwei.pins" }]);
+    publish(&dir, &listed, taken.clone())?;
+    market::refresh(&data);
+    let (count, why) = loaded();
+    assert_eq!(count, 0, "{why}");
+    assert!(
+        why.contains("引脚表是错的") && why.contains("换成 liwei.pins"),
+        "{why}"
+    );
+    // The files stay, and switching it on does not happen by itself.
+    let record = read_state(&data.join("plugins")).map_err(|p| anyhow::anyhow!("{p}"))?;
+    let record = &record.plugins["liwei.parts"];
+    assert!(record.enabled && data.join("plugins/store").join(&record.dir).is_dir());
+    assert!(refusal(on(false)).contains("撤下"));
+    // Nor is it installed again.
+    let again = load()?.stage(&installer, "liwei.parts");
+    assert!(refusal(again.map(|_| ())).contains("撤下了这个版本"));
+
+    // Out of reach, it stays withdrawn.
+    let hidden = dir.join("marketplace.json.hidden");
+    fs::rename(dir.join("marketplace.json"), &hidden)?;
+    market::refresh(&data);
+    assert_eq!(loaded().0, 0);
+    fs::rename(&hidden, dir.join("marketplace.json"))?;
+
+    // The person goes on using it; it stays marked, and a refresh does not ask again.
+    on(true).map_err(|p| anyhow::anyhow!("{p}"))?;
+    market::refresh(&data);
+    assert_eq!(loaded().0, 1);
+    let marked = read_state(&data.join("plugins")).map_err(|p| anyhow::anyhow!("{p}"))?;
+    assert!(
+        marked.plugins["liwei.parts"]
+            .withdrawn
+            .as_ref()
+            .context("marked")?
+            .allowed
+    );
+
+    // Found to be malicious afterwards: that consent does not carry over, and none is taken.
+    let mut bad = taken.clone();
+    bad[0]["malicious"] = json!(true);
+    publish(&dir, &listed, bad)?;
+    market::refresh(&data);
+    assert_eq!(loaded().0, 0);
+    assert!(refusal(on(true)).contains("恶意"));
+    // Judged harmless again, the person is asked again.
+    publish(&dir, &listed, taken)?;
+    market::refresh(&data);
+    assert_eq!(loaded().0, 0);
+
+    // Removing the market and adding it again with an older file does not lift it.
+    market::set_added(&installer, &location, false).map_err(|p| anyhow::anyhow!("{p}"))?;
+    market::set_added(&installer, &location, true).map_err(|p| anyhow::anyhow!("{p}"))?;
+    write_numbered(&dir, 1, &listed)?;
+    market::refresh(&data);
+    assert_eq!(loaded().0, 0);
+    write_numbered(&dir, 100, &listed)?;
+
+    // A later file of the same market takes it back.
+    publish(&dir, &listed, json!([]))?;
+    market::refresh(&data);
+    assert_eq!(loaded().0, 1);
+    Ok(())
+}
+
+#[test]
+fn a_withdrawal_entry_must_say_what_and_why() -> Result<()> {
+    let scratch = tempdir()?;
+    let (data, dir) = (scratch.path().join("data"), scratch.path().join("m"));
+    fs::create_dir_all(&dir)?;
+    let installer = installer(&data);
+    for taken in [
+        json!({ "id": "a.b", "versions": [], "reason": "r" }),
+        json!({ "id": "a.b", "versions": ["1"], "reason": " " }),
+        json!({ "id": "a.b", "versions": ["1"], "reason": "a\u{202e}b" }),
+        json!({ "id": "a.b", "versions": ["1"], "reason": "r", "replacement": "a\nb" }),
+        // A misspelt field must not quietly mean "not malicious".
+        json!({ "id": "a.b", "versions": ["1"], "reason": "r", "malicous": true }),
+    ] {
+        publish(&dir, &[], json!([taken]))?;
+        let got = Market::load(&installer, &dir.display().to_string());
+        assert!(got.is_err(), "{taken}");
+    }
     Ok(())
 }

@@ -3438,3 +3438,137 @@ fn mcp_stdio_an_open_project_follows_disable_update_and_uninstall() -> Result<()
     client.shutdown()?;
     manager.shutdown()
 }
+
+/// A withdrawal reaches a project that is open, survives the old file being put back, and is
+/// picked up by a host that starts with nobody asking (#449).
+#[test]
+fn mcp_stdio_a_withdrawn_version_leaves_the_project() -> Result<()> {
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let (builtins, project, scratch) = (tempdir()?, tempdir()?, tempdir()?);
+    let (data, market) = (scratch.path().join("data"), scratch.path().join("market"));
+    let source = market.join("probe");
+    fs::create_dir_all(&source)?;
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/probe-plugin/probe.mjs"),
+        source.join("probe.mjs"),
+    )?;
+    let manifest = json!({
+        "schemaVersion": 1, "id": "d.probe", "name": "探针", "description": "探针",
+        "version": "1.0.0", "kind": "process", "license": "MIT", "entry": "probe.mjs",
+        "files": ["probe.mjs"],
+        "permissions": { "filesystem": "none", "output": "run-dir", "network": "none",
+                         "externalBinary": ["node"] },
+        "signature": { "publisher": "test", "status": "unsigned" }
+    });
+    fs::write(source.join("nexteda-plugin.json"), manifest.to_string())?;
+    let checked = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
+        .arg("plugin-check")
+        .arg(&source)
+        .env("NEXTEDA_DATA_DIR", scratch.path().join("checking"))
+        .output()?;
+    let checked: Value = serde_json::from_slice(&checked.stdout)?;
+    let publish = |sequence: u64, withdrawn: Value| -> Result<()> {
+        let index = json!({ "schemaVersion": 2, "sequence": sequence, "withdrawn": withdrawn,
+            "plugins": [{ "id": "d.probe", "name": "探针", "version": "1.0.0",
+                "digest": checked["digest"], "permissions": checked["manifest"]["permissions"],
+                "source": "probe" }] });
+        fs::write(market.join("marketplace.json"), index.to_string())?;
+        Ok(())
+    };
+    publish(1, json!([]))?;
+
+    let mut envs = node_env(&node, major);
+    envs.push(("NEXTEDA_DATA_DIR", data.to_str().context("data dir")?));
+    let open = || -> Result<McpClient> {
+        let mut client =
+            McpClient::spawn_with_env(project.path(), builtins.path(), false, None, &[], &envs)?;
+        client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+        client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+        Ok(client)
+    };
+    let mut manager = McpClient::spawn_manager(&data, builtins.path())?;
+    manager.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    manager.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    manager.call_tool("market_add", json!({ "location": market }))?;
+    let listed = manager.call_tool("market_list", json!({}))?;
+    let location = listed["structuredContent"]["markets"][0]["location"].clone();
+    let done = manager.call_tool(
+        "plugin_install",
+        json!({ "market": location, "id": "d.probe" }),
+    )?;
+    assert_eq!(done["structuredContent"]["status"], "installed", "{done}");
+    let mut client = open()?;
+    wait_for_plugins_to_settle(&mut client)?;
+    client.call_tool("plugins_verify_tool_pins", json!({ "pluginId": "d.probe" }))?;
+    wait_for_tools(&mut client, "d_probe__probe", true)?;
+
+    let taken = json!([{ "id": "d.probe", "versions": ["1.0.0"], "reason": "读数偏大" }]);
+    publish(2, taken.clone())?;
+    let listed = manager.call_tool("market_list", json!({}))?;
+    let row = &listed["structuredContent"]["markets"][0]["plugins"][0];
+    assert_eq!(row["withdrawn"]["reason"], "读数偏大", "{listed}");
+    wait_for_tools(&mut client, "d_probe__probe", false)?;
+    let why = client.call_tool("plugins_list", json!({}))?;
+    assert!(why.to_string().contains("读数偏大"), "{why}");
+    let mine = manager.call_tool("plugin_list", json!({}))?;
+    let row = &mine["structuredContent"]["plugins"][0];
+    assert_eq!(row["withdrawn"]["reason"], "读数偏大", "{mine}");
+    let on = json!({ "id": "d.probe", "enabled": true });
+    let refused = manager.call_tool("plugin_set_enabled", on)?;
+    assert_eq!(
+        refused["structuredContent"]["status"], "refused",
+        "{refused}"
+    );
+    client.shutdown()?;
+    // The maintainer's check passes over what is withdrawn and still listed.
+    let checked = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
+        .arg("market-check")
+        .arg(&market)
+        .output()?;
+    let said = String::from_utf8_lossy(&checked.stdout);
+    assert!(checked.status.success(), "{said}");
+    assert!(
+        said.starts_with("withdrawn\td.probe\t1.0.0\t读数偏大"),
+        "{said}"
+    );
+
+    // The file from before the withdrawal, put back: a new session stays without the plugin.
+    publish(1, json!([]))?;
+    manager.call_tool("market_list", json!({}))?;
+    let mut client = open()?;
+    wait_for_plugins_to_settle(&mut client)?;
+    assert!(
+        !tool_names(&mut client)?
+            .iter()
+            .any(|n| n == "d_probe__probe")
+    );
+
+    let on = json!({ "id": "d.probe", "enabled": true, "acceptWithdrawn": true });
+    let done = manager.call_tool("plugin_set_enabled", on)?;
+    assert_eq!(done["structuredContent"]["status"], "done", "{done}");
+    wait_for_tools(&mut client, "d_probe__probe", true)?;
+    client.shutdown()?;
+    manager.shutdown()?;
+
+    // Nobody asks: a host that starts reads the market itself.
+    let mut bad = taken;
+    bad[0]["malicious"] = json!(true);
+    bad[0]["reason"] = json!("带恶意代码");
+    publish(3, bad)?;
+    let mut client = open()?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !client
+        .call_tool("plugins_list", json!({}))?
+        .to_string()
+        .contains("带恶意代码")
+    {
+        assert!(Instant::now() < deadline, "the market was never read");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    wait_for_tools(&mut client, "d_probe__probe", false)?;
+    client.shutdown()?;
+    Ok(())
+}

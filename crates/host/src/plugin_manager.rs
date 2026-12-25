@@ -168,7 +168,7 @@ impl PluginManager {
         // An unreadable record is already the one problem reported above.
         for (id, record) in read_state(&plugins_dir).unwrap_or_default().plugins {
             let found = inspect_plugin(&plugins_dir.join("store").join(&record.dir));
-            let row = match found {
+            let mut row = match found {
                 Ok(found) => Self::row(
                     &found.manifest,
                     "user",
@@ -179,6 +179,9 @@ impl PluginManager {
                 Err(_) => json!({ "id": id, "name": id, "origin": "user",
                     "enabled": record.enabled, "source": record.source }),
             };
+            if let Some(taken) = &record.withdrawn {
+                row["withdrawn"] = json!(taken);
+            }
             rows.push(row);
         }
         Ok(json!({ "plugins": rows, "problems": problems }))
@@ -234,7 +237,6 @@ impl PluginManager {
             Ok(locations) => locations,
             Err(problem) => return json!({ "markets": [], "problem": problem }),
         };
-        let installed = read_state(&plugins_dir).unwrap_or_default().plugins;
         let markets: Vec<Value> = locations
             .iter()
             .map(|location| {
@@ -244,6 +246,8 @@ impl PluginManager {
                         return json!({ "location": location, "problem": problem, "plugins": [] });
                     }
                 };
+                // Read after the load, which marks what this market withdrew.
+                let installed = read_state(&plugins_dir).unwrap_or_default().plugins;
                 let rows: Vec<Value> = market
                     .entries
                     .iter()
@@ -254,13 +258,16 @@ impl PluginManager {
                                 .ok()
                                 .map(|found| found.manifest.version)
                         });
+                        let taken = market.withdrawal(&entry.id, &entry.version);
                         let update = record.is_some_and(|r| {
                             r.market.as_ref() == Some(location) && r.digest != entry.digest
                         });
                         json!({ "id": entry.id, "name": entry.name,
                             "description": entry.description, "version": entry.version,
                             "permissions": entry.permissions,
-                            "installed": version, "update": update })
+                            "withdrawn": taken.map(|w| json!({ "reason": w.reason,
+                                "malicious": w.malicious, "replacement": w.replacement })),
+                            "installed": version, "update": update && taken.is_none() })
                     })
                     .collect();
                 let mut listed = json!({ "location": location, "plugins": rows });
@@ -598,7 +605,14 @@ impl PluginManager {
         let outcome = match tool {
             SET_ENABLED => {
                 let enabled = args.get("enabled").and_then(Value::as_bool);
-                installer.set_enabled(id, enabled.ok_or_else(|| invalid("enabled"))?)
+                let enabled = enabled.ok_or_else(|| invalid("enabled"))?;
+                // The person was shown why it was withdrawn and chose to go on using it.
+                let accept = args.get("acceptWithdrawn").and_then(Value::as_bool);
+                match enabled && accept == Some(true) {
+                    true => installer.allow_withdrawn(id),
+                    false => Ok(()),
+                }
+                .and_then(|()| installer.set_enabled(id, enabled))
             }
             _ => installer.uninstall(id),
         };
@@ -651,7 +665,8 @@ impl PluginManager {
                 SET_ENABLED,
                 "Switch an installed plugin on or off.",
                 json!({ "type": "object",
-                    "properties": { "id": { "type": "string" }, "enabled": { "type": "boolean" } },
+                    "properties": { "id": { "type": "string" }, "enabled": { "type": "boolean" },
+                        "acceptWithdrawn": { "type": "boolean" } },
                     "required": ["id", "enabled"], "additionalProperties": false }),
             ),
             (

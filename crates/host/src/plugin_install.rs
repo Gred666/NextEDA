@@ -223,6 +223,7 @@ impl Installer<'_> {
                 .map_or(0, |d| d.as_millis() as u64),
             source: staged.source.clone(),
             market: staged.market.clone(),
+            withdrawn: None,
         };
         state.plugins.insert(id, record.clone());
         if let Err(problem) = self.write_state(&state) {
@@ -256,6 +257,13 @@ impl Installer<'_> {
         let plugins_dir = self.plugins_dir();
         let mut state = read_state(&plugins_dir)?;
         let record = state.plugins.get_mut(id).ok_or_else(|| not_installed(id))?;
+        if let Some(taken) = record.withdrawn.as_ref().filter(|w| enabled && w.blocks()) {
+            return Err(problem(
+                id,
+                format!("目录撤下了这个版本：{}", taken.reason),
+                &taken.advice(),
+            ));
+        }
         if enabled {
             // Something installed while it was off may have taken its name.
             let dir = plugins_dir.join("store").join(&record.dir);
@@ -269,6 +277,25 @@ impl Installer<'_> {
             }
         }
         record.enabled = enabled;
+        self.write_state(&state)
+    }
+
+    /// The person goes on using a version its market took back.
+    pub fn allow_withdrawn(&self, id: &str) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut state = read_state(&self.plugins_dir())?;
+        let record = state.plugins.get_mut(id).ok_or_else(|| not_installed(id))?;
+        match record.withdrawn.as_mut() {
+            Some(withdrawn) if !withdrawn.malicious => withdrawn.allowed = true,
+            Some(withdrawn) => {
+                return Err(problem(
+                    id,
+                    format!("目录说这个版本是恶意的，不能再开：{}", withdrawn.reason),
+                    "卸载它",
+                ));
+            }
+            None => return Err(problem(id, "这个版本没有被撤下", "刷新插件列表")),
+        }
         self.write_state(&state)
     }
 
@@ -287,7 +314,7 @@ impl Installer<'_> {
         Ok(())
     }
 
-    fn write_state(&self, state: &StateFile) -> Result<()> {
+    pub(crate) fn write_state(&self, state: &StateFile) -> Result<()> {
         let path = self.plugins_dir().join("state.json");
         write_json_atomic(&path, state).map_err(|e| self.unwritable(&path, format!("{e:#}")))
     }
