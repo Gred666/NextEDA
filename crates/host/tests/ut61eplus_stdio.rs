@@ -196,12 +196,14 @@ struct Rig {
     plugins: PathBuf,
 }
 
+/// `--workspace` for the reason in `supply_stdio.rs`.
 fn build_the_plugin() {
     static BUILT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     BUILT.get_or_init(|| {
         let mut cargo = Command::new(env!("CARGO"));
         cargo
-            .args(["build", "--locked", "-p", "nexteda-dev-ut61eplus"])
+            .args(["build", "--locked", "--workspace"])
+            .args(["--bin", "nexteda-dev-ut61eplus"])
             .args(["--features", "nexteda-dev-ut61eplus/sim"])
             .current_dir(env!("CARGO_MANIFEST_DIR"));
         if !cfg!(debug_assertions) {

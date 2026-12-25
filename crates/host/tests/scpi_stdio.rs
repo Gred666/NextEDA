@@ -228,13 +228,20 @@ struct Rig {
 }
 
 /// The host starts the plugin from its own directory. `cargo test -p nexteda-host` alone does not
-/// build it there, and an older build would test the wrong program.
+/// build it there, and an older build would test the wrong program. `--workspace` for the reason in
+/// `supply_stdio.rs`.
 fn build_the_plugin() {
     static BUILT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     BUILT.get_or_init(|| {
         let mut cargo = Command::new(env!("CARGO"));
         cargo
-            .args(["build", "--locked", "-p", "nexteda-dev-scpi"])
+            .args([
+                "build",
+                "--locked",
+                "--workspace",
+                "--bin",
+                "nexteda-dev-scpi",
+            ])
             .current_dir(env!("CARGO_MANIFEST_DIR"));
         if !cfg!(debug_assertions) {
             cargo.arg("--release");
