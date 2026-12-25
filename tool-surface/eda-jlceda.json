@@ -948,7 +948,7 @@
     },
     {
       "name": "jlceda_search_parts",
-      "description": "Search the JLCEDA system part library by keyword (part number, LCSC C number or description) without opening any project. Returns up to `limit` candidates per query, ranked by the editor's fuzzy search: LCSC number, manufacturer and part number, package, JLCPCB basic/extended class, datasheet link. exactLcsc/exactMpn mark candidates that equal the query; communityNumber marks community pseudo numbers (C99xxxxxxx), which are not LCSC catalog parts. No stock or price. Confirm every choice against the datasheet before placing it.",
+      "description": "Find parts in the JLCEDA system part library without opening any project. Ask in this order: an LCSC number (C6186) you were given or read back, a complete part number (AMS1117-3.3), and only then keywords, which find common parts poorly. Never ask for an LCSC number from memory: they are often wrong; ask for the part number and take the number from the result. A query may name the package the part must have, for example {query: \"SS34\", package: \"SMA\"}. `match` says how the parts fit: `lcsc` is the part with that number, `exact` are parts with exactly that part number (often from several makers), `similar` are other parts that only resemble the query and are no substitute for it, `none` means the library has nothing that fits. JLCPCB basic parts come first; `notListed` counts parts that fit but went over `limit`, `dropped` counts parts left out (community pseudo numbers, no LCSC number, another package), and `moreInLibrary` says the search was cut off. No stock or price. Read the chosen parts with jlceda_read_parts for pins, datasheet and package, and confirm them against the datasheet before placing them.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": true,
@@ -958,13 +958,34 @@
         "additionalProperties": false,
         "properties": {
           "limit": {
+            "description": "Parts listed per query, 5 by default.",
             "maximum": 10,
             "minimum": 1,
             "type": "integer"
           },
           "queries": {
             "items": {
-              "type": "string"
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "package": {
+                      "description": "Package name the part must have, for example SOT-23, SMA or 0402.",
+                      "type": "string"
+                    },
+                    "query": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "query"
+                  ],
+                  "type": "object"
+                }
+              ]
             },
             "maxItems": 20,
             "minItems": 1,

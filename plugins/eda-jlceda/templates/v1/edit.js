@@ -15,10 +15,8 @@ for (const change of changes) {
   if (change.kind==="Place") {
     const {supplier_part, designator} = change;
     check(/^C\d+$/.test(supplier_part) && /^[A-Z]+[1-9]\d*$/.test(designator) && !parts[designator],"invalid or duplicate component");
-    const found=(await eda.lib_Device.getByLcscIds([supplier_part],undefined,true)).flat();
-    const exact=found.filter(d=>d?.otherProperty?.['Supplier Part']===supplier_part);
-    check(exact.length===1,"expected unique library match for "+supplier_part);
-    const device=exact[0];
+    const {device,error}=entryOf(await partEntries([supplier_part]),supplier_part);
+    check(device,supplier_part+" "+error);
     const bounds=(await eda.lib_Symbol.getGeometry(device.symbol.uuid,device.symbol.libraryUuid)).fullBBox;
     let edge=ROW_START_SCH_UNITS;
     for (const comp of Object.values(parts)) {

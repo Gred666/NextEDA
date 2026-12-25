@@ -376,18 +376,31 @@ impl JlcedaMcpServer {
                 // The editor asks the online part catalog; the plugin itself has no network.
                 let mut tool = tool_def(
                     "jlceda_search_parts",
-                    "Search the JLCEDA system part library by keyword (part number, LCSC C number or description) without opening any project. Returns up to `limit` candidates per query, ranked by the editor's fuzzy search: LCSC number, manufacturer and part number, package, JLCPCB basic/extended class, datasheet link. exactLcsc/exactMpn mark candidates that equal the query; communityNumber marks community pseudo numbers (C99xxxxxxx), which are not LCSC catalog parts. No stock or price. Confirm every choice against the datasheet before placing it.",
+                    "Find parts in the JLCEDA system part library without opening any project. Ask in this order: an LCSC number (C6186) you were given or read back, a complete part number (AMS1117-3.3), and only then keywords, which find common parts poorly. Never ask for an LCSC number from memory: they are often wrong; ask for the part number and take the number from the result. A query may name the package the part must have, for example {query: \"SS34\", package: \"SMA\"}. `match` says how the parts fit: `lcsc` is the part with that number, `exact` are parts with exactly that part number (often from several makers), `similar` are other parts that only resemble the query and are no substitute for it, `none` means the library has nothing that fits. JLCPCB basic parts come first; `notListed` counts parts that fit but went over `limit`, `dropped` counts parts left out (community pseudo numbers, no LCSC number, another package), and `moreInLibrary` says the search was cut off. No stock or price. Read the chosen parts with jlceda_read_parts for pins, datasheet and package, and confirm them against the datasheet before placing them.",
                     object!({
                         "type": "object",
                         "required": ["queries"],
                         "properties": {
                             "queries": {
                                 "type": "array",
-                                "items": { "type": "string" },
+                                "items": {
+                                    "oneOf": [
+                                        { "type": "string" },
+                                        {
+                                            "type": "object",
+                                            "required": ["query"],
+                                            "properties": {
+                                                "query": { "type": "string" },
+                                                "package": { "type": "string", "description": "Package name the part must have, for example SOT-23, SMA or 0402." }
+                                            },
+                                            "additionalProperties": false
+                                        }
+                                    ]
+                                },
                                 "minItems": 1,
                                 "maxItems": crate::search::MAX_QUERIES
                             },
-                            "limit": { "type": "integer", "minimum": 1, "maximum": crate::search::MAX_LIMIT }
+                            "limit": { "type": "integer", "minimum": 1, "maximum": crate::search::MAX_LIMIT, "description": "Parts listed per query, 5 by default." }
                         },
                         "additionalProperties": false
                     }),
@@ -530,15 +543,20 @@ impl JlcedaMcpServer {
             }
             "jlceda_search_parts" => {
                 reject_unknown_keys(&args, &["queries", "limit"])?;
-                let queries: Vec<String> = serde_json::from_value(
+                let queries: Vec<crate::search::PartQuery> = serde_json::from_value(
                     args.get("queries")
                         .cloned()
                         .context("missing array \"queries\"")?,
                 )
-                .context("\"queries\" must be an array of strings")?;
+                .context(
+                    "\"queries\" must be an array of strings or {\"query\", \"package\"} objects",
+                )?;
                 let limit = match args.get("limit") {
                     None | Some(Value::Null) => 5,
-                    Some(v) => v.as_u64().context("\"limit\" must be an integer")?,
+                    Some(v) => v
+                        .as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .context("\"limit\" must be an integer")?,
                 };
                 let mut cli = lend(exe, drift, warm, keep, closing)?;
                 let results = cli.search_parts(&queries, limit)?;

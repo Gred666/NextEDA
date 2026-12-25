@@ -332,37 +332,44 @@ test('check.js returns board-wide violations without a position and refuses an i
   await assert.rejects(run([], { state: 'passed', failedItems: 1 }), /incomplete DRC/);
 });
 
-test('search.js reads its keywords from the code file and keeps the editor order', async () => {
+test('search.js looks numbers up and reads a text page by page until the part number shows', async () => {
   const searchFn = new AsyncFunction('eda', '__NEXTEDA_ARGS__',
-    readFileSync(join(__dirname, '../templates/v1/search.js'), 'utf8'));
+    ['library.js', 'search.js'].map(f => readFileSync(join(__dirname, '../templates/v1', f), 'utf8')).join(''));
+  const item = (lcsc, mpn) => ({supplierId:lcsc, manufacturerId:'', description:' d ',
+    otherProperty:{'Manufacturer Part':mpn, Manufacturer:'M', 'Supplier Footprint':'0402', 'JLCPCB Part Class':'Basic Part'}});
   const calls = [];
-  const editor = (search) => ({ lib_Device: { search: async (...args) => {
-    calls.push(args);
-    return search(...args);
-  } } });
-  const item = (lcsc) => ({ supplierId: lcsc, name: ' R ', manufacturerId: '', uuid: 'u-' + lcsc,
-    otherProperty: { 'Manufacturer Part': 'RC0402', 'Supplier Footprint': '0402' },
-    classification: ['Resistors', '', 7] });
-  const found = await searchFn(editor(async (q) => [item(q + '-1'), item(q + '-2'), item(q + '-3')]),
-    { queries: ['C1', '10k'], limit: 2 });
-  assert.deepEqual(calls, [['C1', undefined, undefined, undefined, 2, 1],
-    ['10k', undefined, undefined, undefined, 2, 1]]);
-  assert.deepEqual(found.results.map(r => [r.query, r.parts.map(p => p.lcsc)]),
-    [['C1', ['C1-1', 'C1-2']], ['10k', ['10k-1', '10k-2']]]);
-  const part = found.results[0].parts[0];
-  assert.equal(part.name, 'R');
-  assert.equal(part.mpn, 'RC0402');
-  assert.equal(part.package, '0402');
-  assert.deepEqual(part.classification, ['Resistors']);
-  const loading = Object.assign(Error('loading'), { code: 'DOCUMENT_NOT_READY' });
-  assert.deepEqual(await searchFn(editor(async () => { throw loading; }), { queries: ['C1'], limit: 1 }),
-    { pending: true });
-  await assert.rejects(searchFn(editor(async () => ({})), { queries: ['C1'], limit: 1 }), /no list/);
+  const editor = pages => ({lib_Device:{
+    search:async (...args) => {calls.push(args); return pages[args[0]][args[5] - 1];},
+    getByLcscIds:async () => [[{supplierId:undefined, otherProperty:{'Supplier Part':'C6186', 'Manufacturer Part':'AMS'}}]],
+  }});
+  const page = (n, mpn = 'x') => Array.from({length:n}, (_, i) => item('C' + i, mpn));
+  const pages = {
+    SS34:[page(100), [...page(99), item('C8678', 'ss34')], page(100)],
+    BQ1:[page(100), page(100), page(100), page(100)],
+    '10k 0402':[page(100), page(100)],
+    AO1:[page(100), page(3)],
+  };
+  const found = await searchFn(editor(pages), {numbers:['C6186', 'C7'], texts:Object.keys(pages)});
+  assert.deepEqual(found.byText.map(r => [r.query, r.parts.length, r.complete]),
+    [['SS34', 200, false], ['BQ1', 300, false], ['10k 0402', 100, false], ['AO1', 103, true]]);
+  assert.deepEqual(calls.filter(c => c[0] === 'SS34'),
+    [['SS34', undefined, undefined, undefined, 100, 1], ['SS34', undefined, undefined, undefined, 100, 2]]);
+  assert.deepEqual(found.byText[0].parts[199],
+    {lcsc:'C8678', mpn:'ss34', manufacturer:'M', package:'0402', jlcpcbClass:'Basic Part', description:'d'});
+  assert.deepEqual(found.byNumber, [
+    {query:'C6186', part:{lcsc:'C6186', mpn:'AMS', manufacturer:null, package:null, jlcpcbClass:null, description:null}},
+    {query:'C7', error:'is not in the part library'}]);
+  const loading = Object.assign(Error('loading'), {code:'DOCUMENT_NOT_READY'});
+  const failing = error => ({lib_Device:{search:async () => {throw error;}, getByLcscIds:async () => {throw error;}}});
+  assert.deepEqual(await searchFn(failing(loading), {numbers:[], texts:['x']}), {pending:true});
+  assert.deepEqual(await searchFn(failing(loading), {numbers:['C1'], texts:[]}), {pending:true});
+  await assert.rejects(searchFn(failing(Error('boom')), {numbers:[], texts:['x']}), /boom/);
+  await assert.rejects(searchFn(editor({x:[{}]}), {numbers:[], texts:['x']}), /no list/);
 });
 
 test('parts.js takes only the exact number and reports what the library does not give', async () => {
   const partsFn = new AsyncFunction('eda', '__NEXTEDA_ARGS__',
-    readFileSync(join(__dirname, '../templates/v1/parts.js'), 'utf8'));
+    ['library.js', 'parts.js'].map(f => readFileSync(join(__dirname, '../templates/v1', f), 'utf8')).join(''));
   const device = (lcsc, extra = {}) => ({name:' n ', manufacturerId:'', manufacturer:'',
     symbol:{uuid:lcsc, libraryUuid:'lib'},
     otherProperty:{'Supplier Part':lcsc, Manufacturer:'AMS', 'Manufacturer Part':' A-1 '}, ...extra});
@@ -375,7 +382,8 @@ test('parts.js takes only the exact number and reports what the library does not
   const lcsc = ['C1','C2','C3','C4','C5'];
   const calls = [];
   const {parts} = await partsFn(eda(async (...args) => {calls.push(args); return [found];}), {lcsc});
-  assert.deepEqual(calls, [[lcsc, undefined, true]]);
+  assert.deepEqual(calls[0][0].slice(0, 5), lcsc);
+  assert.deepEqual([calls.length, ...calls[0].slice(1)], [1, undefined, true]);
   assert.deepEqual(parts[0], {lcsc:'C1', name:'n', manufacturer:'AMS', mpn:'A-1', package:null,
     datasheet:null, value:null, pins:[{pinNumber:'1', pinName:'GND'}]});
   assert.match(parts[1].pinsError, /2 units/);
@@ -409,4 +417,45 @@ test('every template is ASCII, so that a large code file arrives unchanged', () 
   const files = readdirSync(folder).filter(name => name.endsWith('.js'));
   assert.ok(files.length > 10);
   for (const name of files) assert.match(readFileSync(join(folder, name), 'utf8'), /^[\x00-\x7f]*$/, name);
+});
+
+test('a number is found however many entries the others have', async () => {
+  const library = new Function('eda', readFileSync(join(__dirname, '../templates/v1/library.js'), 'utf8') + 'return {partEntries, entryOf};');
+  const entry = (lcsc, mpn, name = lcsc) => ({name, manufacturerId:'', otherProperty:{'Supplier Part':lcsc, 'Manufacturer Part':mpn}});
+  // As the editor answers: at most as many entries as it was asked different numbers.
+  const answering = entries => {
+    const asked = [];
+    const eda = {lib_Device:{getByLcscIds:async ids => {
+      asked.push(ids);
+      return [entries.filter(e => ids.includes(e.otherProperty['Supplier Part'])).slice(0, new Set(ids).size)];
+    }}};
+    return {asked, ...library(eda)};
+  };
+  const known = entry('C25744', '0402WGF1002TCE');
+  const old = [entry('C15127', '', 'AO3401A_P'), entry('C15127', 'AO3401A'), entry('C20917', 'AO3400A'), known];
+  {
+    const {partEntries, entryOf, asked} = answering(old);
+    const entries = await partEntries(['C15127', 'C20917', 'C7']);
+    assert.equal(entryOf(entries, 'C15127').device.otherProperty['Manufacturer Part'], 'AO3401A');
+    assert.equal(entryOf(entries, 'C20917').device.otherProperty['Manufacturer Part'], 'AO3400A');
+    assert.deepEqual(entryOf(entries, 'C7'), {error:'is not in the part library'});
+    assert.equal(asked.length, 1);
+    assert.equal(new Set(asked[0]).size, asked[0].length);
+  }
+  // A full answer may lack something, so it is asked again with more room, and in the end not taken for the whole.
+  const many = count => [...Array.from({length:count}, () => entry('C1', 'A')), entry('C2', 'B')];
+  {
+    const {partEntries, entryOf, asked} = answering(many(30));
+    const entries = await partEntries(['C1', 'C2']);
+    assert.equal(entryOf(entries, 'C2').device.name, 'C2');
+    assert.deepEqual(entryOf(entries, 'C1'), {error:'matches 30 library devices'});
+    assert.equal(asked.length, 3);
+  }
+  await assert.rejects(answering(many(500)).partEntries(['C1', 'C2']), /too many entries/);
+  // Two entries of a number without a part number: nothing says which one is meant.
+  assert.deepEqual(library({}).entryOf([entry('C3', ''), entry('C3', ' ')], 'C3'), {error:'matches 2 library devices'});
+  assert.equal(library({}).entryOf([entry('C3', '')], 'C3').device.name, 'C3');
+  // No answer at all is a failed request, not a library without these parts.
+  assert.deepEqual(library({}).entryOf(await answering([known]).partEntries(['C7']), 'C7'), {error:'is not in the part library'});
+  await assert.rejects(answering([]).partEntries(['C7']), /answered nothing, not even for C25744/);
 });

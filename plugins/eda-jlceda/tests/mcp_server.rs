@@ -2225,22 +2225,26 @@ fn parts_are_searched_without_opening_a_project() -> Result<()> {
     let mock = fixtures::MockCli::build(dir.path(), "4.1.123.e61f456f")?;
     let mut client = McpClient::spawn_with_cli(Some(&mock.exe))?;
     client.init()?;
-    let queries = json!({ "queries": ["SHT40-AD1B-R2", " C6186 "], "limit": 3 });
+    let queries = json!({
+        "queries": ["SHT40-AD1B-R2", " c6186 ", { "query": "C6186", "package": "SOT-89" }],
+        "limit": 3
+    });
     mock.clear_log()?;
     let found = tool_ok(&mut client, "jlceda_search_parts", queries.clone())?;
-    let results = &found["results"];
-    assert_eq!(results[0]["query"], "SHT40-AD1B-R2", "{found}");
-    assert_eq!(results[0]["parts"][0]["lcsc"], "C2909890");
-    assert_eq!(results[0]["parts"][0]["exactMpn"], true, "case is ignored");
-    assert_eq!(results[1]["query"], "C6186", "queries are trimmed");
-    let [community, exact] = [&results[1]["parts"][0], &results[1]["parts"][1]];
     assert_eq!(
-        (&community["communityNumber"], &community["exactLcsc"]),
-        (&json!(true), &json!(false))
-    );
-    assert_eq!(
-        (&exact["communityNumber"], &exact["exactLcsc"]),
-        (&json!(false), &json!(true))
+        found["results"],
+        json!([
+            { "query": "SHT40-AD1B-R2", "match": "exact", "dropped": { "communityNumbers": 1 }, "parts": [
+                { "lcsc": "C2909890", "mpn": "sht40-ad1b-r2", "manufacturer": "Sensirion",
+                  "package": "DFN-4-EP(1.5x1.5)", "jlcpcbClass": "Extended Part", "description": "I2C" }
+            ] },
+            { "query": "c6186", "match": "lcsc", "parts": [
+                { "lcsc": "C6186", "mpn": "AMS1117-3.3", "manufacturer": "AMS",
+                  "package": "SOT-223", "jlcpcbClass": "Basic Part" }
+            ] },
+            { "query": "C6186", "package": "SOT-89", "match": "none", "parts": [],
+              "dropped": { "otherPackages": 1, "otherPackageNames": ["SOT-223"] } }
+        ])
     );
     // One session, no project: no target script ran.
     assert_eq!(mock.count("invoke|search")?, 1);
@@ -2252,13 +2256,13 @@ fn parts_are_searched_without_opening_a_project() -> Result<()> {
     tool_ok(&mut client, "jlceda_search_parts", queries.clone())?;
     assert_eq!(mock.count("invoke|search")?, 2);
 
-    // An answer for other queries, or in another order, is not passed on.
-    mock.set_mode("search_swapped")?;
-    let swapped = client.request(
+    // An answer that lacks one of the queries is not passed on.
+    mock.set_mode("search_other")?;
+    let other = client.request(
         "tools/call",
         json!({ "name": "jlceda_search_parts", "arguments": queries }),
     )?;
-    assert_eq!(swapped["result"]["isError"], true, "{swapped}");
+    assert_eq!(other["result"]["isError"], true, "{other}");
 
     mock.set_mode("")?;
     let many: Vec<String> = (0..21).map(|i| format!("R{i}")).collect();
@@ -2268,6 +2272,8 @@ fn parts_are_searched_without_opening_a_project() -> Result<()> {
         json!({ "queries": ["   "] }),
         json!({ "queries": ["x".repeat(129)] }),
         json!({ "queries": [1] }),
+        json!({ "queries": [{ "package": "SMA" }] }),
+        json!({ "queries": [{ "query": "SS34", "package": "-" }] }),
         json!({ "queries": ["SHT40"], "limit": 0 }),
         json!({ "queries": ["SHT40"], "limit": 11 }),
         json!({ "queries": ["SHT40"], "limit": "3" }),
@@ -2406,32 +2412,34 @@ fn a_drifted_search_signature_turns_off_only_part_search() -> Result<()> {
 fn live_mcp_searches_the_part_library() -> Result<()> {
     let mut client = McpClient::spawn()?;
     client.init()?;
-    let queries = [
-        "SHT40-AD1B-R2",
-        "C6186",
-        "ESP32-C3-WROOM-02-N4",
-        "TPD4E05U06",
-    ];
+    let queries = json!([
+        "SHT40-AD1B-R2", "C6186", "C15127", "ESP32-C3-WROOM-02-N4", "AMS1117-3.3",
+        { "query": "SS34", "package": "SMA" }, "BQ24073", "NOSUCHPART123XYZ", "C99999999"
+    ]);
     let started = std::time::Instant::now();
     let found = tool_ok(
         &mut client,
         "jlceda_search_parts",
-        json!({ "queries": queries, "limit": 5 }),
+        json!({ "queries": queries }),
     )?;
-    eprintln!(
-        "search {} queries: {:.1} s",
-        queries.len(),
-        started.elapsed().as_secs_f64()
-    );
+    eprintln!("search: {:.1} s", started.elapsed().as_secs_f64());
     eprintln!("{}", serde_json::to_string_pretty(&found["results"])?);
-    let has = |i: usize, key: &str, lcsc: &str| {
-        found["results"][i]["parts"]
-            .as_array()
-            .is_some_and(|parts| parts.iter().any(|p| p["lcsc"] == lcsc && p[key] == true))
+    let first = |i: usize| {
+        let result = &found["results"][i];
+        (
+            result["match"].as_str().unwrap_or_default(),
+            result["parts"][0]["lcsc"].as_str().unwrap_or_default(),
+        )
     };
-    assert!(has(0, "exactMpn", "C2909890"), "{found}");
-    assert!(has(1, "exactLcsc", "C6186"), "{found}");
-    assert!(has(2, "exactMpn", "C2934560"), "{found}");
+    assert_eq!(first(0), ("exact", "C2909890"));
+    assert_eq!(first(1), ("lcsc", "C6186"));
+    assert_eq!(first(2), ("lcsc", "C15127"));
+    assert_eq!(first(3), ("exact", "C2934560"));
+    assert_eq!(first(4), ("exact", "C6186"));
+    assert_eq!(first(5), ("exact", "C8678"));
+    assert_eq!(first(6).0, "similar");
+    assert_eq!(first(7), ("none", ""));
+    assert_eq!(first(8), ("none", ""));
     client.shutdown()?;
     Ok(())
 }
