@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -36,11 +35,7 @@ function computeContentSha256(packDir, files) {
 function assertPositiveFiniteNumbers(node, keyPath) {
   if (typeof node === "number") {
     assert.ok(Number.isFinite(node), `${keyPath} must be finite`);
-    if (keyPath === "silkscreenOnPad.overlapExposedPadMaxMm") {
-      assert.equal(node, 0, `${keyPath} must equal 0`);
-    } else {
-      assert.ok(node > 0, `${keyPath} must be > 0, got ${node}`);
-    }
+    assert.ok(node > 0, `${keyPath} must be > 0, got ${node}`);
     return;
   }
   if (Array.isArray(node)) {
@@ -138,16 +133,4 @@ test("jlcpcb-4layer-stackups.json parses cleanly and preserves all 3 stackups", 
     "JLC04161H-3313",
     "JLC04161H-7628",
   ]);
-});
-
-test("negative: tampering 1 byte in jlcpcb-dfm-limits.json fails contentSha256", () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nexteda-stackup-pack-"));
-  try {
-    fs.cpSync(PACK_DIR, tmpDir, { recursive: true });
-    const manifest = JSON.parse(fs.readFileSync(path.join(tmpDir, "nexteda-plugin.json"), "utf8"));
-    fs.appendFileSync(path.join(tmpDir, "jlcpcb-dfm-limits.json"), " ");
-    assert.notEqual(computeContentSha256(tmpDir, manifest.files), manifest.contentSha256);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
 });

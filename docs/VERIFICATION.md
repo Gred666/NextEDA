@@ -275,6 +275,8 @@ node --test "plugins/bringup/tests/*.test.mjs"
 
 ```powershell
 node --test "plugins/impedance-check/tests/*.test.mjs" "plugins/impedance-check/mcp/*.test.mjs"
+# 叠层与工艺限值数据包（清单哈希、每条限值的出处和适用条件，#515）：
+node --test "plugins/pack-stackup-jlcpcb/tests/*.test.mjs"
 cargo run --locked --quiet -p nexteda-host -- plugins plugins
 ```
 

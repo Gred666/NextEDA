@@ -10,7 +10,7 @@
     "jlcpcb-dfm-limits.json",
     "skills/multilayer-impedance.md"
   ],
-  "contentSha256": "6f3ea5edfab229d5ec3b8a0b437cdc63f1009d73492b6decff04ccb9181a1669",
+  "contentSha256": "2e9096d077292acc2229de4ba7ed961eb1869c3774d1d7ce16ff1c4d97532f9a",
   "permissions": {
     "filesystem": "none",
     "network": "none",

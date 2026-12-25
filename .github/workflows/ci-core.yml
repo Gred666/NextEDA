@@ -114,6 +114,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
+      - name: JLCPCB stackup and DFM limit pack tests
+        run: node --test "plugins/pack-stackup-jlcpcb/tests/*.test.mjs"
       - name: 2D FVM solver, SI-000..SI-005 regression, and --permission tests
         run: node --test "plugins/impedance-check/tests/*.test.mjs" "plugins/impedance-check/mcp/*.test.mjs"
 

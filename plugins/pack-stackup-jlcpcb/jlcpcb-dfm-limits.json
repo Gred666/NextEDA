@@ -5,14 +5,15 @@
   "snapshotDate": "2026-12-25",
   "reviewBy": "2027-03-25",
   "sourceUrl": "https://jlcpcb.com/capabilities/pcb-capabilities",
-  "notes": "Local pre-check baseline read verbatim from JLCPCB Rigid PCB Manufacturing Capabilities on 2026-12-25. Local DFM pre-check does not replace JLCPCB CAM engineering review.",
+  "notes": "Local pre-check baseline read from JLCPCB Rigid PCB Manufacturing Capabilities (FR-4) on 2026-12-25; where a rule says \"inferred\", the page does not state that value. Local DFM pre-check does not replace JLCPCB CAM engineering review.",
   "rules": {
     "traceWidth": {
       "ruleId": "DFM-001",
       "sourceUrl": "https://jlcpcb.com/capabilities/pcb-capabilities",
       "readDate": "2026-12-25",
       "section": "Traces -> Min. track width and spacing",
-      "conditions": "Minimum trace width (mm) by layer side, layer count (1-2 vs 4+), and copper weight (oz)",
+      "conditions": "Minimum trace width (mm) by layer side, layer count (1-2 vs 4+), and copper weight (oz). The page gives 1 oz / 2 oz for multilayer boards without separating inner layers and does not list 0.5 oz: inner 0.5 oz is inferred from the 1 oz value. 2.5 oz and above are listed for 2-layer only. 3 mil is acceptable in BGA fan-outs (multilayer)",
+      "bgaFanoutMinMm": 0.0762,
       "outer": {
         "1-2": { "1": 0.10, "2": 0.16, "2.5": 0.20, "3.5": 0.25, "4.5": 0.30 },
         "4+": { "1": 0.09, "2": 0.15 }
@@ -26,7 +27,11 @@
       "sourceUrl": "https://jlcpcb.com/capabilities/pcb-capabilities",
       "readDate": "2026-12-25",
       "section": "Traces -> Min. track width and spacing",
-      "conditions": "Minimum trace spacing (mm) by layer side, layer count (1-2 vs 4+), and copper weight (oz)",
+      "conditions": "Minimum trace spacing (mm) by layer side, layer count (1-2 vs 4+), and copper weight (oz). Inner 0.5 oz is inferred from the 1 oz value; 3 mil is acceptable in BGA fan-outs (multilayer). Pad-to-track and SMD pad-to-pad have their own limits (1 oz; pad-to-track 0.09 mm locally for BGA pads)",
+      "bgaFanoutMinMm": 0.0762,
+      "padToTrackMinMm": 0.10,
+      "padToTrackBgaMinMm": 0.09,
+      "smdPadToPadDifferentNetMinMm": 0.15,
       "outer": {
         "1-2": { "1": 0.10, "2": 0.16, "2.5": 0.20, "3.5": 0.25, "4.5": 0.30 },
         "4+": { "1": 0.09, "2": 0.15 }
@@ -40,7 +45,9 @@
       "sourceUrl": "https://jlcpcb.com/capabilities/pcb-capabilities",
       "readDate": "2026-12-25",
       "section": "Drilling -> Drill Diameter / Min. Non-plated holes / Min. Plated Slots Width / Min. Non-Plated Slots",
-      "conditions": "Drill diameter and slot width limits (mm) by plating and layer count; 0.10 mm microvia requires <= 1.0 mm board thickness and ENIG/OSP finish",
+      "conditions": "Drill diameter and slot width limits (mm) by plating and layer count; 0.10 mm microvia requires <= 1.0 mm board thickness and ENIG/OSP finish. Holes larger than maxMm are CNC routed, not rejected. 1-layer boards are NPTH only: the \"1\" entry is their drill range. A plated slot must be at least twice as long as it is wide",
+      "holesAboveMaxAreRouted": true,
+      "platedSlotMinLengthToWidthRatio": 2,
       "platedHole": {
         "1": { "minMm": 0.30, "maxMm": 6.30 },
         "2+": {
@@ -60,7 +67,7 @@
       "sourceUrl": "https://jlcpcb.com/capabilities/pcb-capabilities",
       "readDate": "2026-12-25",
       "section": "Drilling -> Min. Via hole size/diameter; Traces -> PTH annular ring",
-      "conditions": "2+ layers; via diameter at least 0.10 mm (0.15 mm preferred) larger than drill hole",
+      "conditions": "2+ layers; via diameter at least 0.10 mm (0.15 mm preferred) larger than drill hole. pthRadialMinMm is keyed by layer count, then outer copper (oz); the page states 1 oz and 2 oz, so applying \"2+\" to heavier copper is inferred",
       "viaRadialMinMm": 0.05,
       "viaRadialPreferredMm": 0.075,
       "pthRadialMinMm": {
@@ -91,7 +98,7 @@
       "sourceUrl": "https://jlcpcb.com/capabilities/pcb-capabilities",
       "readDate": "2026-12-25",
       "section": "Outline -> Routed / V-Cut",
-      "conditions": "Minimum copper to board outline edge clearance (mm); V-Cut requires >= 0.6 mm board thickness",
+      "conditions": "Minimum copper to board outline edge clearance (mm), routed edges and routed slots alike; V-Cut requires >= 0.6 mm board thickness. Castellated holes and plated edges sit on the outline on purpose and follow their own rules",
       "routedMm": 0.20,
       "vcutMm": 0.40,
       "vcutMinBoardThicknessMm": 0.6
@@ -101,9 +108,8 @@
       "sourceUrl": "https://jlcpcb.com/capabilities/pcb-capabilities",
       "readDate": "2026-12-25",
       "section": "Legend -> Pad To Silkscreen",
-      "conditions": "Silkscreen must not overlap exposed pads (0.0 mm max overlap; 0.15 mm clearance recommended)",
-      "overlapExposedPadMaxMm": 0.0,
-      "recommendedPadClearanceMm": 0.15
+      "conditions": "Minimum distance (mm) between pad and silkscreen",
+      "minPadClearanceMm": 0.15
     },
     "silkscreenWidth": {
       "ruleId": "DFM-009",
@@ -119,7 +125,7 @@
       "sourceUrl": "https://jlcpcb.com/capabilities/pcb-capabilities",
       "readDate": "2026-12-25",
       "section": "Soldermask -> Soldermask bridge",
-      "conditions": "Minimum solder mask bridge width (mm) by outer copper weight and solder mask color",
+      "conditions": "Minimum pad spacing (pad edge to pad edge, mm; mask openings 1:1 with pads) that keeps a solder mask bridge, by outer copper weight and solder mask color. The page lists 1 oz and 2 oz",
       "copper1oz": {
         "standardColorsMm": 0.10,
         "standardColors": ["green", "red", "yellow", "blue", "purple"],
