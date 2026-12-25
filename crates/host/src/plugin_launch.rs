@@ -28,7 +28,7 @@ pub const NODE_NETWORK_DENIED_SINCE: u32 = 25;
 /// Development switch: run `network: none` Node plugins on a Node that cannot deny the network.
 pub const ALLOW_NODE_NETWORK_ENV: &str = "NEXTEDA_ALLOW_NODE_NETWORK";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct LaunchSpec {
     pub program: PathBuf,
     pub args: Vec<OsString>,
@@ -36,6 +36,9 @@ pub struct LaunchSpec {
     /// Something the user should know about this launch, e.g. a declared `network: none` that the
     /// runtime cannot enforce because the development switch let it start anyway.
     pub warning: Option<String>,
+    /// What `program` starts the plugin in; to be kept until the plugin has ended.
+    #[cfg(windows)]
+    pub container: Option<crate::sandbox::Container>,
 }
 
 /// Where entries resolve and which paths a Node plugin may be granted.
@@ -51,22 +54,30 @@ pub struct LaunchContext {
     pub node_major: Option<u32>,
     /// `NEXTEDA_ALLOW_NODE_NETWORK=1` (development only, see the module docs).
     pub allow_node_network: bool,
-    /// Where installed plugins live. Those get copies of what a call names, not the project
-    /// (Windows only).
+    /// Where installed plugins live. Those run in a container (Windows only), started through
+    /// `host_exe sandbox-exec`.
     pub contain: Option<Contain>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Contain {
     pub installed: PathBuf,
+    /// Which containers exist, for removing those of hosts that were killed.
+    pub records: PathBuf,
+    pub host_exe: PathBuf,
 }
 
 impl LaunchContext {
     /// How `plugin_dir` is to be contained; `None` for what came with the application, and
-    /// everywhere but on Windows. Not being able to tell is an error: taking an installed plugin
-    /// for one of ours would open the project to it.
+    /// everywhere but on Windows.
     pub(crate) fn contains(&self, plugin_dir: &Path) -> Result<Option<&Contain>> {
-        let Some(contain) = self.contain.as_ref().filter(|_| cfg!(windows)) else {
+        Ok(self.installed(plugin_dir)?.filter(|_| cfg!(windows)))
+    }
+
+    /// The rule for installed plugins, if `plugin_dir` is one. Not being able to tell is an
+    /// error: taking it for one of ours would start it outside.
+    fn installed(&self, plugin_dir: &Path) -> Result<Option<&Contain>> {
+        let Some(contain) = self.contain.as_ref() else {
             return Ok(None);
         };
         let resolve = |dir: &Path| {
@@ -169,6 +180,8 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
             args: Vec::new(),
             cwd,
             warning: None,
+            #[cfg(windows)]
+            container: None,
         });
     }
     ensure!(
@@ -219,7 +232,15 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
         )
     })?;
     let mut warning = None;
+    let contained = ctx.contains(&plugin.dir)?;
+    // What the plugin gets besides its own folder, and whether it may change it.
+    let mut folders = Vec::new();
     let mut args = vec![OsString::from("--permission"), grant("read", &cwd)];
+    if contained.is_some() {
+        // Resolving links means reading parent folders, which the container may not.
+        let flags = ["--preserve-symlinks", "--preserve-symlinks-main"];
+        args.splice(0..0, flags.map(OsString::from));
+    }
     if manifest.permissions.network != "none" {
         // Node cannot restrict to an allowlist; 25+ needs the grant to reach the network at all.
         if major >= NODE_NETWORK_DENIED_SINCE {
@@ -238,11 +259,12 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
     }
     match manifest.permissions.filesystem {
         FilesystemScope::None => {}
-        // The project stays closed; the call's files are copied in (`sandbox`).
-        FilesystemScope::ProjectReadonly if ctx.contains(&plugin.dir)?.is_some() => {
+        // In a container the project stays closed; the call's files are copied in (`sandbox`).
+        FilesystemScope::ProjectReadonly if contained.is_some() => {
             let dir = input_dir(&ctx.runs_root, &plugin_tool_slug(&manifest.id)?)?;
             sweep_inputs(&dir)?;
             args.push(grant("read", &dir));
+            folders.push((dir, false));
         }
         FilesystemScope::ProjectReadonly => args.push(grant("read", &ctx.project_root)),
         FilesystemScope::WorkcopyOnly => bail!(
@@ -254,14 +276,62 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
         let runs = plugin_runs_dir(&ctx.runs_root, &plugin_tool_slug(&manifest.id)?)?;
         args.push(grant("read", &runs));
         args.push(grant("write", &runs));
+        folders.push((runs, true));
     }
     args.push(cwd.join(entry).into_os_string());
-    Ok(LaunchSpec {
+    if contained.is_none() && ctx.installed(&plugin.dir)?.is_some() {
+        let missing = format!(
+            "plugin {} runs without a system container: only Windows has one, so only Node's --permission limits it",
+            manifest.id
+        );
+        warning = Some(match warning {
+            Some(other) => format!("{other}; {missing}"),
+            None => missing,
+        });
+    }
+    let spec = LaunchSpec {
         program: node.clone(),
         args,
         cwd,
         warning,
-    })
+        #[cfg(windows)]
+        container: None,
+    };
+    match contained {
+        None => Ok(spec),
+        Some(contain) => enclose(spec, contain, &folders)
+            .with_context(|| format!("contain plugin {}", manifest.id)),
+    }
+}
+
+/// The same start, inside a container that can reach the plugin's folder and `folders` only.
+#[cfg(windows)]
+fn enclose(
+    mut spec: LaunchSpec,
+    contain: &Contain,
+    folders: &[(PathBuf, bool)],
+) -> Result<LaunchSpec> {
+    use crate::sandbox::{Container, grant};
+    let mut capabilities = vec![grant(&spec.cwd, false)?];
+    for (dir, change) in folders {
+        capabilities.push(grant(dir, *change)?);
+    }
+    let container = Container::create(&contain.records)?;
+    let node = std::mem::replace(&mut spec.program, contain.host_exe.clone());
+    let outer = [
+        "sandbox-exec".into(),
+        container.name().into(),
+        capabilities.join(",").into(),
+        node.into_os_string(),
+    ];
+    spec.args.splice(0..0, outer);
+    spec.container = Some(container);
+    Ok(spec)
+}
+
+#[cfg(not(windows))]
+fn enclose(_: LaunchSpec, _: &Contain, _: &[(PathBuf, bool)]) -> Result<LaunchSpec> {
+    bail!("this system has no containers")
 }
 
 /// Node's permission model does not match `\\?\` verbatim paths, so grants use the plain form.
@@ -531,6 +601,67 @@ console.log(JSON.stringify({
             json!(["ok", "ERR_ACCESS_DENIED", "ERR_ACCESS_DENIED"])
         );
         assert_eq!(seen["spawn"], "ERR_ACCESS_DENIED");
+    }
+
+    /// An installed plugin starts through the host, in a container that may read its own folder
+    /// and the copies it is handed and change only its runs; without a container, not at all.
+    #[cfg(windows)]
+    #[test]
+    fn an_installed_plugin_starts_in_a_container_or_not_at_all() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = plain_path(&tmp.path().canonicalize().unwrap());
+        let installed = base.join("store").join("p-1");
+        let own = base.join("own");
+        for dir in [&installed, &own, &base.join("project")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        for dir in [&installed, &own] {
+            fs::write(dir.join("main.mjs"), "").unwrap();
+        }
+        let node = base.join("node.exe");
+        fs::write(&node, "").unwrap();
+        let ctx = LaunchContext {
+            host_dir: base.clone(),
+            node: Some(node.clone()),
+            project_root: base.join("project"),
+            runs_root: base.join("runs"),
+            node_major: Some(26),
+            allow_node_network: false,
+            contain: Some(Contain {
+                installed: base.join("store"),
+                records: base.join("containers"),
+                host_exe: base.join("host.exe"),
+            }),
+        };
+        let extra = json!({ "permissions": {
+            "filesystem": "project-readonly", "output": "run-dir", "network": "none",
+            "externalBinary": ["node"],
+        }});
+        let spec = launch_spec(&plugin(&installed, "main.mjs", extra.clone()), &ctx).unwrap();
+        assert_eq!(spec.program, base.join("host.exe"));
+        let args: Vec<_> = spec.args.iter().map(|a| a.to_string_lossy()).collect();
+        assert_eq!(args[0], "sandbox-exec");
+        assert_eq!(args[1], spec.container.as_ref().unwrap().name());
+        let held: Vec<_> = args[2].split(',').collect();
+        let slug = plugin_tool_slug("test.probe").unwrap();
+        let inputs = input_dir(&ctx.runs_root, &slug).unwrap();
+        let runs = ctx.runs_root.join(&slug);
+        let folders = [(&installed, false), (&inputs, false), (&runs, true)];
+        let expected = folders.map(|(dir, change)| crate::sandbox::grant(dir, change).unwrap());
+        assert_eq!(held, expected);
+        assert_eq!(Path::new(args[3].as_ref()), node);
+        let project = display_path(&ctx.project_root);
+        assert!(!args.iter().any(|a| a.ends_with(&project)), "{args:?}");
+
+        // What came with the application is started as before.
+        let ours = launch_spec(&plugin(&own, "main.mjs", extra.clone()), &ctx).unwrap();
+        assert!(ours.container.is_none() && ours.program == node);
+
+        // No container can be made: an error, not a start outside.
+        let mut broken = ctx.clone();
+        broken.contain.as_mut().unwrap().records = node.join("containers");
+        let refused = launch_spec(&plugin(&installed, "main.mjs", extra), &broken).unwrap_err();
+        assert!(format!("{refused:#}").contains("contain plugin"));
     }
 
     #[test]

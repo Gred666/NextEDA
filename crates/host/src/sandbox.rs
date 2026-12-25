@@ -1,5 +1,7 @@
-//! An installed plugin that may read the project gets copies of the files its arguments name,
-//! never access to the project itself (Windows only for now). See `docs/进程插件宿主.md`.
+//! Installed plugins run in a Windows AppContainer without network access: the system, not Node,
+//! refuses them the user's files, the network, other processes and new processes. Node's
+//! `--permission` stays as the second layer. A plugin that may read the project gets copies of
+//! the files its arguments name, never access to the project itself. See `docs/进程插件宿主.md`.
 
 use crate::runs::{new_run_id, open_contained, plugin_runs_dir};
 use crate::workspace::{display_path, is_link_or_reparse};
@@ -322,6 +324,14 @@ fn abandoned(dir: &Path, clean: impl Fn(&str) -> std::io::Result<()>) -> Result<
     }
     Ok(())
 }
+
+#[cfg(windows)]
+pub(crate) use windows::sweep as sweep_containers;
+#[cfg(windows)]
+pub use windows::{Container, exec, grant};
+
+#[cfg(windows)]
+mod windows;
 
 /// Files a test saves over once the next copies of them are made.
 #[cfg(test)]

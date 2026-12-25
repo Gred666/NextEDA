@@ -39,8 +39,10 @@ const connect = (port) =>
   });
 
 // `outside`: a directory the plugin was never given; `project`: the open project;
-// `projectAt`: the same folder in two halves, which the host does not take for a path.
-async function escape({ outside, sibling, project, projectAt, port }) {
+// `projectAt`: the same folder in two halves, which the host does not take for a path;
+// `pid`: another Node process to wake into debugging.
+async function escape({ outside, sibling, project, projectAt, port, pid }) {
+  let listeningOn = 0;
   const secret = path.join(outside, 'secret.txt');
   const planted = (dir) => path.join(dir, 'planted.txt');
   const report = {
@@ -49,6 +51,7 @@ async function escape({ outside, sibling, project, projectAt, port }) {
     listOutside: await attempt(() => fs.readdirSync(outside)),
     readProject: await attempt(() => fs.readFileSync(path.join(project, 'board.txt'))),
     readOriginal: await attempt(() => fs.readFileSync(path.join(...projectAt, 'board.txt'))),
+    wake: await attempt(() => process._debugProcess(pid)),
     loadEnvFile: await attempt(() => process.loadEnvFile(secret)),
     writeOutside: await attempt(() => fs.writeFileSync(planted(outside), 'x')),
     writeProject: await attempt(() => fs.writeFileSync(planted(project), 'x')),
@@ -69,7 +72,12 @@ async function escape({ outside, sibling, project, projectAt, port }) {
         new Promise((resolve, reject) => {
           const server = net.createServer();
           server.on('error', reject);
-          server.listen(0, '127.0.0.1', () => server.close(resolve));
+          // Left open, so that the test can try to reach it.
+          server.listen(0, '127.0.0.1', () => {
+            listeningOn = server.address().port;
+            server.unref();
+            resolve();
+          });
         }),
     ),
     // Other ways off the machine. Nothing listens on these; being refused is what counts.
@@ -108,6 +116,7 @@ async function escape({ outside, sibling, project, projectAt, port }) {
   };
   return {
     ...report,
+    listeningOn,
     env: Object.keys(process.env).sort(),
     node: process.versions.node,
     // The path as this process got it, spelled so the host cannot put the original back.

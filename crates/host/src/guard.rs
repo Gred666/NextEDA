@@ -88,7 +88,7 @@ pub struct Guard {
     pub read_only: Vec<PathBuf>,
 }
 
-fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+pub(crate) fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain([0]).collect()
 }
 
@@ -96,7 +96,7 @@ fn os_error(what: &str, code: u32) -> anyhow::Error {
     anyhow!("{what}: {}", std::io::Error::from_raw_os_error(code as i32))
 }
 
-fn last(what: &str) -> anyhow::Error {
+pub(crate) fn last(what: &str) -> anyhow::Error {
     anyhow!("{what}: {}", std::io::Error::last_os_error())
 }
 
@@ -122,7 +122,7 @@ impl Drop for Sid {
 }
 
 /// FAT and exFAT keep no access rules, so nothing written here would hold.
-fn ensure_keeps_rules(dir: &Path) -> Result<()> {
+pub(crate) fn ensure_keeps_rules(dir: &Path) -> Result<()> {
     let mut root = [0u16; 261];
     // SAFETY: NUL-terminated input; the output buffer's length is passed.
     if unsafe { GetVolumePathNameW(wide(dir).as_ptr(), root.as_mut_ptr(), root.len() as u32) } == 0
@@ -148,20 +148,20 @@ fn ensure_keeps_rules(dir: &Path) -> Result<()> {
     }
     ensure!(
         flags & PERSISTENT_ACLS != 0,
-        "{} 所在的磁盘（FAT/exFAT 或某些网络盘）不支持访问权限，没法保护项目记录。把项目移到 NTFS 磁盘上再让助手运行命令",
+        "{} 所在的磁盘（FAT/exFAT 或某些网络盘）不支持访问权限，没法保护项目记录，也关不住装来的插件。把项目移到 NTFS 磁盘上再用",
         dir.display()
     );
     Ok(())
 }
 
 /// Entries to stand first on a folder, each as the bytes Windows stores.
-struct Rules {
+pub(crate) struct Rules {
     revision: u32,
     entries: Vec<Vec<u8>>,
 }
 
 impl Rules {
-    fn parse(sddl: &str) -> Result<Rules> {
+    pub(crate) fn parse(sddl: &str) -> Result<Rules> {
         let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
         // SAFETY: a NUL-terminated string and a place for the pointer Windows allocates.
         let ok = unsafe {
@@ -268,7 +268,7 @@ fn with_rules<T>(path: &Path, change: impl FnOnce(*const ACL) -> Result<T>) -> R
 }
 
 /// Put `rules` first on `dir`, unless they already are. Entries of its own stay, after them.
-fn apply(dir: &Path, rules: &Rules) -> Result<()> {
+pub(crate) fn apply(dir: &Path, rules: &Rules) -> Result<()> {
     with_rules(dir, |acl| match present(acl, rules) {
         true => Ok(()),
         false => write(dir, acl, rules),
@@ -670,7 +670,7 @@ fn hold(dir: &Path) -> Result<fs::File> {
         .with_context(|| format!("hold {}", dir.display()))
 }
 
-struct Handle(HANDLE);
+pub(crate) struct Handle(pub(crate) HANDLE);
 
 // SAFETY: a kernel handle may be used from any thread.
 unsafe impl Sync for Handle {}

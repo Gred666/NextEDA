@@ -15,7 +15,8 @@ struct Host {
 
 impl Drop for Host {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        // Closed, not killed: it removes the container it made.
+        drop(self.child.stdin.take());
         let _ = self.child.wait();
     }
 }
