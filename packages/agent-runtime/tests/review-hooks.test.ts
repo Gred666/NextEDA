@@ -81,7 +81,12 @@ function fakeHost(fingerprints: { files: Record<string, string> | "error" }, big
 const isSub = (i: ModelTurnInput) => i.system.includes("independent hardware engineering reviewer");
 
 /** The lead runs `steps` (one list of tool calls per step), then says done; subagents answer at once. */
-function scripted(steps: Array<Array<{ name: string; arguments: Record<string, unknown> }>>) {
+function scripted(
+  steps: Array<Array<{ name: string; arguments: Record<string, unknown> }>>,
+  sub = (input: ModelTurnInput): AssistantBlock[] => [
+    { type: "text", text: `review by ${input.target.model}` },
+  ],
+) {
   const seen: ModelTurnInput[] = [];
   let leadStep = 0;
   const transport: ModelTransport = {
@@ -92,7 +97,7 @@ function scripted(steps: Array<Array<{ name: string; arguments: Record<string, u
           role: "assistant",
           origin: input.target.provider,
           usage: { inputTokens: 10, outputTokens: 1 },
-          blocks: [{ type: "text", text: `review by ${input.target.model}` }],
+          blocks: sub(input),
         };
       }
       const calls = steps[leadStep++];
@@ -461,5 +466,146 @@ describe("review from a desktop card", () => {
       error: '"fixer" may write files, so it can\'t run as a review from the card.',
     });
     expect(s.seen).toHaveLength(0);
+  });
+});
+
+describe("a delegation that brought nothing back", () => {
+  const say = (text: string): AssistantBlock => ({ type: "text", text });
+  const call = (name: string, n: number): AssistantBlock => ({
+    type: "tool_call",
+    id: `s${n}`,
+    name,
+    arguments: {},
+  });
+  const reviewerWith = (maxTurns: number) => {
+    const profiles = new AgentProfileRegistry();
+    const reviewer = profiles.get("reviewer");
+    if (!reviewer) throw new Error("expected reviewer");
+    profiles.register({ ...reviewer, maxTurns });
+    return profiles;
+  };
+  const routing: RoutingConfig = {
+    default: { provider: "deepseek", model: "deepseek-chat" },
+    fallbacks: [
+      { provider: "qwen", model: "qwen4-max" },
+      { provider: "openrouter", model: "anthropic/claude-sonnet-5.5" },
+    ],
+  };
+  const env = { DEEPSEEK_API_KEY: "a", DASHSCOPE_API_KEY: "b", OPENROUTER_API_KEY: "c" };
+  const routed = (transport: ModelTransport) =>
+    new ModelRouter({ registry: new ProviderRegistry(), transport, routing, env });
+
+  /** One review, then an export: the delegation's result and whether the export was still reminded. */
+  async function reviewThenExport(
+    sub: (input: ModelTurnInput) => AssistantBlock[],
+    args: Record<string, unknown> = {},
+    profiles?: AgentProfileRegistry,
+  ) {
+    const dir = project();
+    const { host } = fakeHost({ files: { "a.pcb": "h1" } });
+    const s = scripted([[review(args)], [exportBundle]], sub);
+    const { agent, events } = lead(dir, s.transport, host, {
+      router: routed(s.transport),
+      ...(profiles ? { profiles } : {}),
+    });
+    await agent.runTurn("review then export");
+    const result = results(agent)[0];
+    return {
+      isError: result?.is_error,
+      text: textOf(result),
+      reminded: events.some((e) => e.type === "review_recommended"),
+    };
+  }
+
+  it.each([[[]], [[say("  \n ")]]])("does not count an answer of %j as a review", async (blocks) => {
+    const r = await reviewThenExport(() => blocks);
+    expect(r.isError).toBe(true);
+    expect(r.text).toBe(
+      'Subagent "reviewer" did not finish: it gave no answer. It called no tools. This does not count as a review. Delegate again with a narrower brief or another model.',
+    );
+    expect(r.reminded).toBe(true);
+  });
+
+  it("does not count a subagent that ran out of steps, and passes on what it had written", async () => {
+    let n = 0;
+    const r = await reviewThenExport(
+      () => [say(`saw ${++n}`), call("workspace_read_file", n), call("workspace_status", n + 100)],
+      {},
+      reviewerWith(2),
+    );
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain('Subagent "reviewer" did not finish: it ran out of steps (limit 2).');
+    expect(r.text).toContain("It called: workspace_read_file x2, workspace_status x2.");
+    expect(r.text).toContain("does not count as a review");
+    expect(r.text).toContain("Partial text, not a finished review:\n\nsaw 1\n\nsaw 2");
+    expect(r.reminded).toBe(true);
+  });
+
+  it("does not count a subagent the doom-loop breaker ended", async () => {
+    let n = 0;
+    const r = await reviewThenExport(() => [call("no_such_tool", ++n)]);
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain('did not finish: it kept failing (3 identical failures on "no_such_tool").');
+    expect(r.text).toContain("It called: no_such_tool x3.");
+    expect(r.text).not.toContain("Partial text");
+    expect(r.reminded).toBe(true);
+  });
+
+  it("keeps the earlier review as the last one", async () => {
+    const dir = project();
+    const fp: { files: Record<string, string> } = { files: { "a.pcb": "h1" } };
+    const { host } = fakeHost(fp);
+    let reviews = 0;
+    const s = scripted([[review()], [review()], [exportBundle]], () => {
+      if (++reviews === 1) return [say("looks fine")];
+      fp.files = { "a.pcb": "h2" };
+      return [];
+    });
+    const { agent, events } = lead(dir, s.transport, host);
+    await agent.runTurn("go");
+    expect(events.find((e) => e.type === "review_recommended")).toMatchObject({
+      reason: "changed_since_review",
+      changedFiles: ["a.pcb"],
+    });
+  });
+
+  it("counts a panel where one reviewer gave findings, and says which gave none", async () => {
+    const r = await reviewThenExport((i) => (i.target.model === "qwen4-max" ? [] : [say("R5 is wrong")]), {
+      diversity: "panel",
+    });
+    expect(r.isError).toBe(false);
+    expect(r.text).toContain(
+      '--- Reviewer 1 (qwen/qwen4-max) ---\nSubagent "reviewer" did not finish: it gave no answer.',
+    );
+    expect(r.text).toContain("R5 is wrong");
+    expect(r.reminded).toBe(false);
+  });
+
+  it.each([
+    ["both reviewers gave none", () => []],
+    [
+      "one gave none and the other failed",
+      (i: ModelTurnInput) => {
+        if (i.target.model !== "qwen4-max") throw new Error("503");
+        return [];
+      },
+    ],
+  ])("does not count a panel where %s", async (_, sub) => {
+    const r = await reviewThenExport(sub, { diversity: "panel" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("--- Reviewer 2");
+    expect(r.reminded).toBe(true);
+  });
+
+  it("reaches a desktop card as an error", async () => {
+    const dir = project();
+    const { host } = fakeHost({ files: { "a.pcb": "h1" } });
+    const s = scripted([[exportBundle]], () => []);
+    const { agent, events } = lead(dir, s.transport, host, { router: routed(s.transport) });
+    expect(await agent.runCrossVendorReview("Check the BOM.", [])).toEqual({
+      error: expect.stringContaining("did not finish: it gave no answer."),
+    });
+    await agent.runTurn("export");
+    expect(events.some((e) => e.type === "review_recommended")).toBe(true);
   });
 });
