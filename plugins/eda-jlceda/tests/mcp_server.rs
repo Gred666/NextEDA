@@ -2440,6 +2440,36 @@ fn live_mcp_searches_the_part_library() -> Result<()> {
     assert_eq!(first(6).0, "similar");
     assert_eq!(first(7), ("none", ""));
     assert_eq!(first(8), ("none", ""));
+
+    // The ten common needs of #369, each asked by its complete part number: the part chosen
+    // beforehand is listed, whichever maker of that part number comes first.
+    let needs = [
+        ("AMS1117-3.3", "C6186"),
+        ("SS34", "C8678"),
+        ("AO3400A", "C20917"),
+        ("AO3401A", "C15127"),
+        ("ESP32-C3-WROOM-02-N4", "C2934560"),
+        ("SHT40-AD1B-R2", "C2909890"),
+        ("TYPE-C-31-M-12", "C165948"),
+        ("TPD4E05U06DQAR", "C125795"),
+        ("0402WGF1002TCE", "C25744"),
+        ("CL05B104KO5NNNC", "C1525"),
+    ];
+    let started = std::time::Instant::now();
+    let found = tool_ok(
+        &mut client,
+        "jlceda_search_parts",
+        json!({ "queries": needs.map(|(mpn, _)| mpn) }),
+    )?;
+    eprintln!("ten needs: {:.1} s", started.elapsed().as_secs_f64());
+    for (i, (mpn, lcsc)) in needs.into_iter().enumerate() {
+        let result = &found["results"][i];
+        assert_eq!(result["match"], "exact", "{mpn}: {result}");
+        let listed = result["parts"].as_array().context("parts")?;
+        let rank = listed.iter().position(|part| part["lcsc"] == lcsc);
+        eprintln!("{mpn}: {lcsc} is number {:?}", rank.map(|r| r + 1));
+        assert!(rank.is_some(), "{mpn}: {result}");
+    }
     client.shutdown()?;
     Ok(())
 }

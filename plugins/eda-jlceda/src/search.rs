@@ -79,9 +79,10 @@ impl PartQuery {
         Ok(())
     }
 
-    /// The query as an LCSC number, if it has the form of one.
+    /// The query as an LCSC number, if it has the form of one. No number begins with a zero:
+    /// `C0402` asks for a 0402 capacitor.
     fn number(&self) -> Option<String> {
-        lcsc_number(&self.query)
+        lcsc_number(&self.query).filter(|number| !number.starts_with("C0"))
     }
 }
 
@@ -623,7 +624,7 @@ mod tests {
             );
         }
         assert_eq!(ask(json!("c6186")).number().as_deref(), Some("C6186"));
-        for text in ["C", "C61x", "6186", "CH340C", "C1234567890123"] {
+        for text in ["C", "C61x", "6186", "CH340C", "C1234567890123", "C0402"] {
             assert_eq!(ask(json!(text)).number(), None, "{text}");
         }
     }
