@@ -57,8 +57,11 @@ test('Case 6 all 4 fault variants plus SI-000 plane-layer routing are 100% caugh
     const res = checkBoard({ stackupId: 'JLC04161H-3313', constraints, pcbGeometry });
     assert.equal(res.status, 'fail');
     const si001 = res.findings.filter(f => f.ruleId === 'SI-001');
-    assert.equal(si001.length, 2);
-    assert.ok(si001.every(f => f.severity === 'P0' && f.evidenceSource === 'tool'));
+    // One split under both traces is one place.
+    assert.equal(si001.length, 1);
+    assert.equal(si001[0].severity, 'P0');
+    assert.equal(si001[0].evidenceSource, 'tool');
+    assert.deepEqual(si001[0].gaps, [{ net: 'USB_DM', longestMm: 2, totalMm: 2 }, { net: 'USB_DP', longestMm: 2, totalMm: 2 }]);
   }
 
   // Fault 2: Missing nearby GND stitching via (4.2 mm > 1.5 mm) -> SI-002 with provisional threshold annotation
@@ -195,6 +198,24 @@ test('missing pcbGeometry degrades honestly to incomplete/unverified and HTML re
     assert.doesNotMatch(html, /(?:href|src)\s*=\s*["']https?:/i);
     assert.match(html, /Provenance Notice/);
     assert.match(html, /<svg /);
+  } finally {
+    fs.rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+test('a board whose only finding is a P2 plane gap passes, and both reports count and show it', () => {
+  const { constraints, pcbGeometry } = makeCase6Baseline({ l2Split: true });
+  constraints.nets[0].speed = { name: 'usb-full-speed', source: { document: 'the datasheet', page: 1 } };
+  const res = checkBoard({ stackupId: 'JLC04161H-3313', constraints, pcbGeometry });
+  assert.deepEqual([res.status, res.counts], ['pass', { P0: 0, P1: 0, P2: 1, P3: 0 }]);
+  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'imp-p2-'));
+  try {
+    writeBoardReports(runDir, res);
+    for (const name of ['si-report.md', 'si-report.html']) {
+      const report = fs.readFileSync(path.join(runDir, name), 'utf8');
+      assert.match(report, /P0=0, P1=0, P2=1/, name);
+      assert.match(report, /radiated emission has not been verified/, name);
+    }
   } finally {
     fs.rmSync(runDir, { recursive: true, force: true });
   }
@@ -525,7 +546,7 @@ test("SI-001 does not count the clearance rings of a trace's own layer transitio
     pcbGeometry.vias.push(...extraVias);
     pcbGeometry.planes[0].voids = voids;
     const res = checkBoard({ stackupId: 'JLC04161H-3313', constraints, pcbGeometry });
-    return res.findings.filter(f => f.ruleId === 'SI-001').map(f => f.net);
+    return res.findings.filter(f => f.ruleId === 'SI-001').flatMap(f => f.gaps.map(gap => gap.net));
   };
   // USB_DP ends on its own via at (30, 10); the 0.55 mm ring is that via's clearance.
   assert.ok(!si001([ring(30, 10, 0.55)]).includes('USB_DP'));
@@ -548,7 +569,7 @@ test("SI-001 does not count the clearance rings of a trace's own layer transitio
     pcbGeometry.vias[0] = { net: 'USB_DP', xMm: 30, yMm: 10, outerDiameterMm: 0.6 };
     pcbGeometry.traces[2] = { ...pcbGeometry.traces[2], x1Mm: 29, y1Mm: 10.1, x2Mm: 31, y2Mm: 10.1 };
     pcbGeometry.planes[0].voids = [ring(30, 10, 0.55)];
-    return checkBoard({ stackupId: 'JLC04161H-3313', constraints, pcbGeometry }).findings.filter(f => f.ruleId === 'SI-001').map(f => f.net);
+    return checkBoard({ stackupId: 'JLC04161H-3313', constraints, pcbGeometry }).findings.filter(f => f.ruleId === 'SI-001').flatMap(f => f.gaps.map(gap => gap.net));
   };
   assert.ok(rf().includes('RF_50'));
   // A void much wider than the via's clearance is a split even if the trace's own via is in it.

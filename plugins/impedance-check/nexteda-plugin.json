@@ -9,12 +9,13 @@
   "files": [
     "lib/board-check.mjs",
     "lib/gerber-copper.mjs",
+    "lib/plane-gaps.mjs",
     "lib/report.mjs",
     "lib/solver.mjs",
     "lib/stackups.json",
     "mcp/server.mjs"
   ],
-  "contentSha256": "a36717da9e225b7ce3111e0519f58dde2879118ba51cc8d18c475b6f4d030d80",
+  "contentSha256": "34b21b34a74eb2be1e0da5a323acfb4c8bd964f58e2af5dfada2ea335f8fdb67",
   "permissions": {
     "filesystem": "project-readonly",
     "output": "run-dir",

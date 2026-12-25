@@ -112,7 +112,7 @@ export function writeBoardReports(runDir, result) {
     '',
     `- **Status**: \`${result.status}\` | **Stackup**: \`${mdCell(result.stackupId)}\` (snapshot ${mdCell(result.snapshotDate)})`,
     ...(result.stackupOverdue ? [`- **Stackup review overdue**: ${mdCell(result.stackupOverdue)}`] : []),
-    `- **Findings**: P0=${result.counts.P0}, P1=${result.counts.P1} | **Skipped (unverified)**: ${result.skippedChecks.length}`,
+    `- **Findings**: P0=${result.counts.P0}, P1=${result.counts.P1}, P2=${result.counts.P2} | **Skipped (unverified)**: ${result.skippedChecks.length}`,
     '',
     '## Impedance Evaluations',
     '',
@@ -203,7 +203,7 @@ export function writeBoardReports(runDir, result) {
 <body>
   <div class="notice"><strong>Provenance Notice:</strong> ${esc(result.notice)}</div>
   <h1>Controlled Impedance &amp; Return-Path Report</h1>
-  <p>Status: <span class="badge st-${esc(result.status)}">${esc(result.status)}</span> · Stackup: <code>${esc(result.stackupId)}</code> (${esc(result.snapshotDate)}) · P0=${result.counts.P0}, P1=${result.counts.P1}, Skipped=${result.skippedChecks.length}</p>
+  <p>Status: <span class="badge st-${esc(result.status)}">${esc(result.status)}</span> · Stackup: <code>${esc(result.stackupId)}</code> (${esc(result.snapshotDate)}) · P0=${result.counts.P0}, P1=${result.counts.P1}, P2=${result.counts.P2}, Skipped=${result.skippedChecks.length}</p>
   ${result.stackupOverdue ? `<p><strong>Stackup review overdue:</strong> ${esc(result.stackupOverdue)}</p>` : ''}
   <h2>Spatial Summary</h2>
   ${renderKeepoutSvg(result)}

@@ -15,7 +15,7 @@
         "additionalProperties": false,
         "properties": {
           "constraints": {
-            "description": "SI constraints JSON path or inline object (nets, antennaKeepouts, maxStitchViaDistanceMm).",
+            "description": "SI constraints JSON path or inline object (nets, antennaKeepouts, maxStitchViaDistanceMm). Give a USB net rule its signal speed, as read from the device datasheet or the interface specification: nets[].speed = { name: \"usb-low-speed\" | \"usb-full-speed\" | \"usb-high-speed\", source: { document, page } }. Reference plane gaps (SI-001) under low and full speed are graded by how much of the signal edge they take, P2 below 10% and P1 from there; high speed, no speed, or a speed without its document and page is P0.",
             "oneOf": [
               {
                 "type": "string"

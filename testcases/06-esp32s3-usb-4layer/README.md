@@ -19,7 +19,7 @@
 | --- | --- | --- | --- | --- |
 | 叠层锁定与受控阻抗 | `06-stackup-pack-and-solve` | `JLC04161H-3313`（`2026-12-20`）；射频 50 Ω ±10%、USB 90 Ω ±10%；2D FVM 对照嘉立创参考点 ≤ ±5%，反推收敛 ≤ ±0.5 Ω，好板线宽与反推偏差 ≤ 0.005 mm，产出阻抗要求表 | `pack_read` + `imp_solve`（`signoff`） | USB 2.0 §7.1.1.3、Espressif ESP32-S3 HDG、`jlcpcb.com/impedance` 2026-12-20（`tool`） |
 | 好板零误报 | `06-good-board-zero-false-positives` | `status=pass`，0 违规，0 `skippedChecks`，`USB_FS`/`RF_ANT` 均通过，项目树哈希不变 | `imp_check_board`（`board_good.json`） | `tool` |
-| 埋错：跨参考面分割 | `06-fault-plane-split` | 仅命中 2 条 `P0` `SI-001`（`USB_DP` / `USB_DM`，`refLayer=L2`），无额外误报 | `imp_check_board`（`fault_plane_split.json`） | `tool` |
+| 埋错：跨参考面分割 | `06-fault-plane-split` | 仅命中 1 条 `P0` `SI-001`（同时列出 `USB_DP` / `USB_DM`，`refLayer=L2`），无额外误报 | `imp_check_board`（`fault_plane_split.json`） | `tool` |
 | 埋错：缺换层缝合地孔 | `06-fault-stitching-via` | 仅命中 2 条 `P1` `SI-002`（`USB_DP` / `USB_DM`，`P0=0` 非放行硬门槛），带 `thresholdStatus=provisional`、`thresholdEvidenceSource=unverified`、`thresholdMm=1.5` | `imp_check_board`（`fault_missing_stitch_via.json`） | 核对 ESP32-S3 HDG / USB 2.0 / JLCPCB 均未将 1.5 mm 定为硬门槛，显式标 `provisional`（`tool`） |
 | 埋错：天线全层净空入侵 | `06-fault-antenna-keepout` | 仅命中 1 条 `P0` `SI-003`（`ESP32S3_ANT`，仅 `L3`），无额外层或规则误报 | `imp_check_board`（`fault_antenna_keepout.json`） | Espressif ESP32-S3 HDG（`tool`） |
 | 埋错：阻抗超 ±10% | `06-fault-impedance-out-of-spec` | 仅命中 2 条 `P0` `SI-004`（`USB_FS` 66.37 Ω / −26.26%、`RF_ANT` 35.25 Ω / −29.50%） | `imp_check_board`（`fault_impedance_out_of_spec.json`） | `tool` |

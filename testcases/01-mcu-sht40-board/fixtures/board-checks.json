@@ -9,7 +9,8 @@
     "source": "叠层取自 jlceda_check_design 读回的这块板：FR4 59.449 mil、Er 4.5、外层铜 1.379 mil；90 Ω ±10% 是 USB 差分对的目标",
     "stackup": { "id": "case1-2L-1.6", "layerCount": 2, "layerRoles": ["signal", "signal"], "pressedDielectricMm": 1.51, "prepregDk": 4.5, "outerCopperMm": 0.035 },
     "constraints": {
-      "nets": [{ "name": "USB main run", "nets": ["USB_DP", "USB_DN"], "targetOhm": 90, "tolerancePct": 10, "topology": "diff_microstrip", "widthMm": 0.3556, "spacingMm": 0.1524 }],
+      "nets": [{ "name": "USB main run", "nets": ["USB_DP", "USB_DN"], "targetOhm": 90, "tolerancePct": 10, "topology": "diff_microstrip", "widthMm": 0.3556, "spacingMm": 0.1524,
+        "speed": { "name": "usb-full-speed", "source": { "document": "ESP32-C3-WROOM-02 技术规格书 v1.7", "page": 18 } } }],
       "antennaKeepouts": [{ "name": "ESP32-C3-WROOM-02 antenna", "minX": 44.8056, "minY": 0, "maxX": 50.8, "maxY": 34.036 }]
     }
   }

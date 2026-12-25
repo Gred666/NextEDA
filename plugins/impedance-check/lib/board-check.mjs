@@ -2,6 +2,7 @@
 // Enforces honest unverified degradation whenever required geometry fields are absent.
 import { resolveStackup, solveImpedance, stackupReview } from './solver.mjs';
 import { extractCopperFromGerberZip } from './gerber-copper.mjs';
+import { planeGaps, roundTripPs, severityOf, statedSpeed } from './plane-gaps.mjs';
 
 export const PROVENANCE_NOTICE =
   'Controlled-impedance calculations and geometric return-path checks are deterministic tool outputs based on the referenced stackup snapshot; ' +
@@ -127,19 +128,10 @@ function shapePoints(shape) {
   return poly.map(pt => ({ x: Number(pt.xMm ?? pt.x ?? pt[0]), y: Number(pt.yMm ?? pt.y ?? pt[1]) }));
 }
 
-function voidCenter(shape) {
-  const r = rectOfShape(shape);
-  if (r) return { x: 0.5 * (r.minX + r.maxX), y: 0.5 * (r.minY + r.maxY) };
-  const poly = Array.isArray(shape?.polygon) ? shape.polygon : Array.isArray(shape) ? shape : null;
-  if (poly && poly.length >= 3) {
-    let sx = 0, sy = 0;
-    for (const pt of poly) {
-      sx += pt.xMm ?? pt.x ?? pt[0];
-      sy += pt.yMm ?? pt.y ?? pt[1];
-    }
-    return { x: sx / poly.length, y: sy / poly.length };
-  }
-  return null;
+function boundsOf(points) {
+  const xs = points.map(p => p.x);
+  const ys = points.map(p => p.y);
+  return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
 }
 
 /** Ray-casting point-in-polygon test. */
@@ -389,22 +381,12 @@ export function checkBoard({
   } else if (highSpeedNetSet.size === 0) {
     addSkipped('SI-001', 'constraints.nets is empty; reference plane continuity check skipped');
   } else {
-    // Pre-index GND reference planes and void centers by layer once (O(P) instead of O(T*P))
     const refPlanesByLayer = new Map();
-    const voidCentersByLayer = new Map();
     for (const pl of planes) {
       if (pl.net && !isGroundNet(pl.net)) continue;
       const L = normLayer(pl.layer, st.layerCount);
       if (!refPlanesByLayer.has(L)) refPlanesByLayer.set(L, []);
       refPlanesByLayer.get(L).push(pl);
-      if (Array.isArray(pl.voids) && pl.voids.length > 0) {
-        if (!voidCentersByLayer.has(L)) voidCentersByLayer.set(L, []);
-        const centers = voidCentersByLayer.get(L);
-        for (const v of pl.voids) {
-          const c = voidCenter(v);
-          if (c) centers.push(c);
-        }
-      }
     }
 
     // A trace that changes layer ends on its own via, and the plane has a clearance ring around that via;
@@ -430,63 +412,65 @@ export function checkBoard({
         points.every(pt => inside.some(v => Math.hypot(pt.x - v.x, pt.y - v.y) <= v.reach + 1e-9))
       );
     };
-    const isCovered = (refPlanes, px, py, net) =>
-      refPlanes.some(pl => {
+    const isCovered = (refLayer, px, py, net) =>
+      (refPlanesByLayer.get(refLayer) ?? []).some(pl => {
         if (!shapeContainsPoint(pl, px, py)) return false;
         const voids = Array.isArray(pl.voids) ? pl.voids : [];
         return voids.every(v => !shapeContainsPoint(v, px, py) || transitionRing(v, net));
       });
-
-    for (const tr of traces) {
-      if (!highSpeedNetSet.has(tr.net)) continue;
-      const sigLayer = normLayer(tr.layer, st.layerCount);
-      const refLayer = adjacentReferenceLayer(sigLayer, st);
-      if (!refLayer) continue;
-      const refPlanes = refPlanesByLayer.get(refLayer) ?? [];
-      const dx = tr.x2Mm - tr.x1Mm;
-      const dy = tr.y2Mm - tr.y1Mm;
-      const lenSq = dx * dx + dy * dy;
-      const len = Math.sqrt(lenSq);
-      const samples = Math.max(2, Math.ceil(len / 0.25));
-      let uncoveredPt = null;
-
-      for (let s = 0; s <= samples; s++) {
-        const u = s / samples;
-        const px = tr.x1Mm + dx * u;
-        const py = tr.y1Mm + dy * u;
-        if (!isCovered(refPlanes, px, py, tr.net)) {
-          uncoveredPt = { xMm: Number(px.toFixed(3)), yMm: Number(py.toFixed(3)) };
-          break;
-        }
+    const outlines = new Map();
+    const outlinesOf = refLayer => {
+      if (!outlines.has(refLayer)) {
+        const shapes = (refPlanesByLayer.get(refLayer) ?? []).flatMap(pl => [pl, ...(Array.isArray(pl.voids) ? pl.voids : [])]);
+        outlines.set(refLayer, shapes.map(shapePoints).filter(points => points.length).map(points => ({ points, bounds: boundsOf(points) })));
       }
-
-      // Also project every void center on refLayer onto the segment so narrow splits (< 0.25 mm) cannot be jumped over
-      if (!uncoveredPt && lenSq > 1e-12) {
-        const centers = voidCentersByLayer.get(refLayer);
-        if (centers) {
-          for (const c of centers) {
-            const u = ((c.x - tr.x1Mm) * dx + (c.y - tr.y1Mm) * dy) / lenSq;
-            if (u < 0 || u > 1) continue;
-            const px = tr.x1Mm + dx * u;
-            const py = tr.y1Mm + dy * u;
-            if (!isCovered(refPlanes, px, py, tr.net)) {
-              uncoveredPt = { xMm: Number(px.toFixed(3)), yMm: Number(py.toFixed(3)) };
-              break;
-            }
-          }
-        }
-      }
-
-      if (uncoveredPt) {
-        addFinding(
-          'SI-001',
-          'P0',
-          'High-speed trace crosses reference plane split or void',
-          `Net "${tr.net}" on ${sigLayer} lacks solid ${refLayer} GND reference copper beneath (${uncoveredPt.xMm}, ${uncoveredPt.yMm}) mm.`,
-          `Bridge the split or reroute "${tr.net}" so it stays continuously over a solid ${refLayer} reference plane.`,
-          { net: tr.net, layer: sigLayer, refLayer, locationMm: uncoveredPt },
-        );
-      }
+      return outlines.get(refLayer);
+    };
+    const dielectricConstant = Math.max(...[st.prepregDk, st.coreDk].filter(Number.isFinite));
+    const mm = value => Number(value.toFixed(2));
+    for (const place of planeGaps({
+      traces, nets: highSpeedNetSet, outlinesOf, isCovered,
+      referenceOf: trace => adjacentReferenceLayer(normLayer(trace.layer, st.layerCount), st),
+    })) {
+      const gaps = place.gaps.map(gap => {
+        // Every rule that names the net counts: one that states no speed is not overruled by one that does.
+        const judged = highSpeedRules.filter(r => r?.net === gap.net || (Array.isArray(r?.nets) && r.nets.includes(gap.net))).map(rule => {
+          const stated = statedSpeed(rule);
+          const edgeShare = stated.speed ? roundTripPs(gap.longestMm, dielectricConstant) / stated.speed.fastestEdgePs : null;
+          return { ...stated, edgeShare, severity: severityOf(stated, edgeShare) };
+        });
+        return { ...gap, ...judged.sort((x, y) => (x.severity < y.severity ? -1 : x.severity > y.severity ? 1 : 0))[0] };
+      });
+      const worst = gaps.reduce((x, y) => (y.severity < x.severity || (y.severity === x.severity && y.longestMm > x.longestMm) ? y : x));
+      const refLayer = place.layers.join(' and ');
+      const roundTrip = Math.ceil(roundTripPs(worst.longestMm, dielectricConstant));
+      const share = worst.speed ? `${(worst.edgeShare * 100).toFixed(1)}%` : null;
+      const { minX, minY, maxX, maxY } = place.box;
+      addFinding(
+        'SI-001',
+        worst.severity,
+        'High-speed trace crosses reference plane split or void',
+        `Between (${mm(minX)}, ${mm(minY)}) and (${mm(maxX)}, ${mm(maxY)}) mm there is no GND reference copper on ${place.layers.join(' or ')} under ` +
+          `${gaps.map(g => `"${g.net}" (longest gap ${mm(g.longestMm)} mm, ${mm(g.totalMm)} mm in all)`).join(' and ')}. ` +
+          (worst.speed
+            ? `Along the longest gap and back a signal takes at most ${roundTrip} ps, ${share} of the fastest edge of ${worst.speed.label} ` +
+              `(${worst.speed.fastestEdgePs} ps, USB 2.0 specification ${worst.speed.table}). Speed from ${worst.source}.` +
+              (worst.severity === 'P2'
+                ? ' That is a small part of the edge, but not a clean result: layout guides such as the Espressif ESP32-C3 hardware design guidelines ' +
+                  'ask for a continuous reference plane under USB, and what the gap does to radiated emission has not been verified.'
+                : '')
+            : `Judged as high speed for "${worst.net}": ${worst.reason}.`),
+        `Bridge the split or reroute so that ${gaps.map(g => `"${g.net}"`).join(' and ')} stay continuously over solid GND copper on ${refLayer}.` +
+          (worst.speed ? '' : ` If the signal is slower, give constraints.nets[].speed with the document and page that say so.`),
+        {
+          net: gaps.map(g => g.net).join(', '),
+          refLayer,
+          locationMm: { xMm: Number(worst.middle.x.toFixed(3)), yMm: Number(worst.middle.y.toFixed(3)) },
+          boxMm: { minX: mm(minX), minY: mm(minY), maxX: mm(maxX), maxY: mm(maxY) },
+          gaps: gaps.map(g => ({ net: g.net, longestMm: mm(g.longestMm), totalMm: mm(g.totalMm) })),
+          ...(worst.speed ? { speed: worst.speed.label, speedSource: worst.source, roundTripPs: roundTrip, edgeSharePct: Number((worst.edgeShare * 100).toFixed(1)) } : {}),
+        },
+      );
     }
   }
 
@@ -533,7 +517,7 @@ export function checkBoard({
             thresholdLocked ? 'P0' : 'P1',
             'High-speed layer transition lacks nearby GND stitching via',
             `Signal via on "${sv.net}" at (${sv.xMm}, ${sv.yMm}) mm is ${minDist.toFixed(2)} mm from the nearest GND via (limit ${stitchLimitMm} mm${thresholdLocked ? '' : ', provisional'}).`,
-            `Add a GND stitching via within ${stitchLimitMm} mm to preserve return-current continuity between L2 and L3.`,
+            `Add a GND stitching via within ${stitchLimitMm} mm, so that the return current can change layers with the signal.`,
             {
               net: sv.net,
               locationMm: { xMm: sv.xMm, yMm: sv.yMm },
