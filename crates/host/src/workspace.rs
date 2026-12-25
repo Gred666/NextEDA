@@ -327,7 +327,8 @@ pub struct EvidenceRecord {
     /// What the host saw of the instrument reading behind it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measurement: Option<Measurement>,
-    /// The client through which a person confirmed this (`measurement` and `user`).
+    /// The client that said a person confirmed this (`measurement` and `user`), by the name it
+    /// gives itself: any program can give any name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed_via: Option<String>,
     /// The plugin call the host found behind this conclusion; absent before #452.
@@ -376,6 +377,9 @@ pub struct EvidenceView {
     /// where only counts were asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub originals: Option<Originals>,
+    /// Who says a person confirmed a `measurement` or `user` conclusion, in words for people.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmation: Option<String>,
 }
 
 /// One check to run again after a design change, with every stale conclusion it would refresh.
@@ -2623,7 +2627,7 @@ fn audit_status(record: &EvidenceRecord) -> String {
         status.push_str(&format!(" (on work copy {run_id})"));
     }
     if let Some(via) = &record.confirmed_via {
-        status.push_str(&format!(" (confirmed by the person via {via})"));
+        status.push_str(&format!(" (confirmed by the person, as {via} says)"));
     }
     status
 }
@@ -2775,6 +2779,7 @@ fn evaluate_evidence_staleness(
             },
             integrity: *integrity,
             originals: None,
+            confirmation: None,
             record: record.clone(),
         };
         if view.record.depends_on.is_empty() {
@@ -2850,6 +2855,7 @@ fn evaluate_evidence_staleness(
             }
             view.stale_reasons.insert(0, reason);
         }
+        view.confirmation = attest::confirmation(&view.record);
         views.push(view);
     }
     Ok(EvidenceList {

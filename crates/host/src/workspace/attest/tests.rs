@@ -97,8 +97,8 @@ fn a_batch_is_one_card_and_all_of_it_is_written() {
     assert_eq!(
         statuses,
         [
-            "pass (confirmed by the person via desk 1.0)",
-            "fail (confirmed by the person via desk 1.0)"
+            "pass (confirmed by the person, as desk 1.0 says)",
+            "fail (confirmed by the person, as desk 1.0 says)"
         ]
     );
 }
@@ -277,4 +277,18 @@ fn a_read_only_session_confirms_the_same_way() {
         .unwrap();
     assert_eq!(records.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 2]);
     assert_eq!(listed(&mut ws), 2);
+}
+
+/// Any program can call itself anything, also what NextEDA's own window does.
+#[test]
+fn who_confirmed_is_told_as_a_claim() {
+    for client in ["nexteda-desktop 0.3.0", "Codex 1.2"] {
+        let (_dir, mut ws) = project();
+        let prompt = ws.attest_prompt(input(readings())).unwrap();
+        ws.record_attested(input(readings()), &prompt.digest, client, &|| false)
+            .unwrap();
+        let said = ws.list_evidence().unwrap().remove(0).confirmation.unwrap();
+        assert!(said.starts_with(&format!("{client} 说")), "{said}");
+        assert!(said.contains("核实不了"), "{said}");
+    }
 }

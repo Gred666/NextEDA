@@ -12,6 +12,8 @@ export interface HostLocation {
   privateDirs?: string[];
   /** 助手的命令能读不能改的目录（安装目录） */
   readOnlyDirs?: string[];
+  /** 连宿主时报的版本，和名字一起记进用户确认过的证据 */
+  appVersion?: string;
 }
 
 export function locateHost(options: {

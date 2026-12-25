@@ -120,6 +120,7 @@ const worker = new WorkerSupervisor({
       currentProject,
       host && {
         ...host,
+        appVersion: app.getVersion(),
         privateDirs: [app.getPath("userData")],
         // 自带插件和宿主程序在安装目录里，用户可写，助手的命令不能改
         readOnlyDirs: app.isPackaged ? [dirname(process.resourcesPath)] : [],

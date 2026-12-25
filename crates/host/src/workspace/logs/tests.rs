@@ -86,6 +86,7 @@ fn a_conclusion_nobody_recorded_is_told_apart() -> Result<()> {
             let view = &list.evidence[1];
             assert!(view.stale);
             assert_eq!(view.record.confirmed_via, None);
+            assert_eq!(view.confirmation, None);
             assert_eq!(view.record.verdict, "unverified");
             assert_eq!(view.record.source, EvidenceSource::Unverified);
             assert_eq!(
@@ -276,6 +277,7 @@ fn a_line_naming_another_key_is_a_claim_and_no_more() -> Result<()> {
     let view = &list.evidence[1];
     assert!(view.stale && !view.source_unverified);
     assert_eq!(view.record.confirmed_via, None);
+    assert_eq!(view.confirmation, None);
     assert_eq!(view.record.verdict, "unverified");
     assert_eq!(view.record.source, EvidenceSource::Unverified);
     assert!(

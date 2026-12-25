@@ -225,6 +225,17 @@ pub(super) fn prompt(records: &[EvidenceRecord]) -> Result<ConfirmationPrompt> {
     })
 }
 
+/// Who says a person stands behind a `measurement` or `user` conclusion. The host never sees the
+/// person: a client answers for them, and nothing proves which program that is.
+pub(super) fn confirmation(record: &EvidenceRecord) -> Option<String> {
+    needs_person(record.source).then(|| match &record.confirmed_via {
+        Some(client) => format!(
+            "{client} 说用户确认过。这个名字是它自己报的，NextEDA 核实不了是哪个程序、谁点的"
+        ),
+        None => "没有人确认过：记的时候 NextEDA 还不要求确认".to_owned(),
+    })
+}
+
 impl WorkspaceSession {
     /// What to ask the person before a `measurement` or `user` batch is written.
     pub(crate) fn attest_prompt(&mut self, input: EvidenceInput) -> Result<ConfirmationPrompt> {

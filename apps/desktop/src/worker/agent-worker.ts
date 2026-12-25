@@ -41,6 +41,9 @@ const report = (message: WorkerReport) => parentPort.postMessage(message);
 /** 宿主起不来或不回应不能拖住整个 Worker：超过这个时间算连接失败，聊天照常，只是没有宿主工具 */
 const HOST_CONNECT_TIMEOUT_MS = 10_000;
 
+/** 用户确认过的证据里记的是这个名字。只是自报，宿主不拿它当凭据 */
+const HOST_CLIENT_NAME = "nexteda-desktop";
+
 /**
  * 连工程宿主（nexteda-host，标准 MCP stdio）。宿主自己经 elicitation 问人的确认，交给 `confirm`（决策卡）。
  * 项目没有信任时宿主以只读模式启动。连不上返回失败原因，不抛错。
@@ -66,7 +69,8 @@ async function connectHost(
     // 宿主等人回答的时间（默认 10 分钟）；测试里调短
     if (config.host.reviewTimeoutSecs)
       command.args.push("--review-timeout-secs", String(config.host.reviewTimeoutSecs));
-    const connecting = StdioMcpClient.connect(command, undefined, {
+    const client = { name: HOST_CLIENT_NAME, version: config.host.appVersion ?? "unknown" };
+    const connecting = StdioMcpClient.connect(command, client, {
       onConfirmationRequest: confirm,
       onResourceUpdated,
     });

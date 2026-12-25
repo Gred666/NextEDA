@@ -48,6 +48,7 @@ export interface WorkerConfig {
     bin: string;
     pluginsDir?: string;
     dataDir?: string;
+    appVersion?: string;
     reviewTimeoutSecs?: number;
     privateDirs?: string[];
     readOnlyDirs?: string[];
