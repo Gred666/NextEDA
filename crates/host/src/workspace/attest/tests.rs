@@ -5,7 +5,9 @@ fn project() -> (TempDir, WorkspaceSession) {
     let dir = tempdir().unwrap();
     fs::write(dir.path().join("readings.json"), r#"{"simulated":false}"#).unwrap();
     fs::write(dir.path().join("other.txt"), "1").unwrap();
-    let ws = WorkspaceSession::Managed(ManagedWorkspace::open_or_init(dir.path()).unwrap());
+    let ws = WorkspaceSession::Managed(Box::new(
+        ManagedWorkspace::open_or_init(dir.path()).unwrap(),
+    ));
     (dir, ws)
 }
 

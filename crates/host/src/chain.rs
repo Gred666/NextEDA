@@ -21,6 +21,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 type Hash = [u8; 32];
@@ -143,10 +144,11 @@ enum Tail {
     Torn { len: usize },
 }
 
-/// The key, and what is remembered about one project's logs, in the user data directory.
+/// The key, and what is remembered about one project's logs, in the user data directory. Every
+/// log handle holds one; the key is shared, not copied.
 #[derive(Debug, Clone)]
 pub(crate) struct Vault {
-    key: SealKey,
+    key: Arc<SealKey>,
     dir: PathBuf,
 }
 
@@ -155,7 +157,7 @@ impl Vault {
     pub(crate) fn open(data_dir: &Path, logs_dir: &Path) -> Result<Self> {
         let id = hex(&hash_of(logs_dir.to_string_lossy().as_bytes()));
         Ok(Self {
-            key: SealKey::load_or_create(data_dir)?,
+            key: Arc::new(SealKey::load_or_create(data_dir)?),
             dir: data_dir.join("logs").join(&id[..32]),
         })
     }

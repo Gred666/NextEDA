@@ -1539,7 +1539,8 @@ impl ManagedWorkspace {
 /// Unified workspace handle used by the MCP server for both readonly and managed sessions.
 pub enum WorkspaceSession {
     Readonly(ReadonlyWorkspace),
-    Managed(ManagedWorkspace),
+    /// Boxed: it holds both logs open for appending, and is far larger than the other.
+    Managed(Box<ManagedWorkspace>),
 }
 
 impl WorkspaceSession {
@@ -1550,7 +1551,9 @@ impl WorkspaceSession {
         if readonly {
             Ok(Self::Readonly(ReadonlyWorkspace::open(root, data_dir)?))
         } else {
-            Ok(Self::Managed(ManagedWorkspace::open(root, data_dir)?))
+            Ok(Self::Managed(Box::new(ManagedWorkspace::open(
+                root, data_dir,
+            )?)))
         }
     }
 
@@ -3925,7 +3928,7 @@ mod tests {
             evidence_deps::FingerprinterSlot::from_cache(cache.clone(), std::time::Duration::ZERO);
         rewrite(dir.path(), "main.board", r#"{"R5":"10k","R6":"4k7"}"#)?;
         fake.delay_ms.store(300, Ordering::SeqCst);
-        let mut session = WorkspaceSession::Managed(ws);
+        let mut session = WorkspaceSession::Managed(Box::new(ws));
         // The status poll starts reading the new board for part:R5 and does not wait.
         let status = session.status()?;
         assert_eq!(status.objects_pending_count, 1);
@@ -3962,7 +3965,7 @@ mod tests {
         // R6 changes; the plugin now takes 300 ms per read.
         rewrite(dir.path(), "main.board", r#"{"R5":"10k","R6":"4k7"}"#)?;
         fake.delay_ms.store(3000, Ordering::SeqCst);
-        let mut session = WorkspaceSession::Managed(ws);
+        let mut session = WorkspaceSession::Managed(Box::new(ws));
         let started = std::time::Instant::now();
         let status = session.status()?;
         assert!(
@@ -4030,7 +4033,7 @@ mod tests {
         let calls = fake.calls.load(Ordering::SeqCst);
 
         rewrite(dir.path(), "main.board", &board("0603WAF1001T5E"))?;
-        let mut session = WorkspaceSession::Managed(ws);
+        let mut session = WorkspaceSession::Managed(Box::new(ws));
         let plan = session.recheck_plan()?;
         assert_eq!(
             fake.calls.load(Ordering::SeqCst),
@@ -4108,7 +4111,7 @@ mod tests {
         rewrite(dir.path(), "main.board", r#"{"R5":"10k","R6":"4k7"}"#)?;
         let views = ws.list_evidence()?;
         assert!(views[0].objects_pending && views[0].stale, "{views:?}");
-        let mut session = WorkspaceSession::Managed(ws);
+        let mut session = WorkspaceSession::Managed(Box::new(ws));
         assert_eq!(session.status()?.objects_pending_count, 1);
         assert!(cache.wait_idle(std::time::Duration::from_secs(5)));
         assert_eq!(
@@ -4144,7 +4147,7 @@ mod tests {
         ws.fingerprinter =
             evidence_deps::FingerprinterSlot::from_cache(cache.clone(), std::time::Duration::ZERO);
         // Record, waiting outside as the MCP server does.
-        let mut session = WorkspaceSession::Managed(ws);
+        let mut session = WorkspaceSession::Managed(Box::new(ws));
         let input = depends("r5", &["main.board"], &["part:R5"]);
         session.queue_object_reads(Some(&input))?;
         assert!(cache.wait_idle(std::time::Duration::from_secs(5)));
