@@ -92,8 +92,7 @@ pub struct HostMcpServer {
     tools: Arc<Vec<Tool>>,
     subscriptions: Arc<Mutex<BTreeSet<String>>>,
     confirmer: Arc<HumanConfirmer>,
-    /// Missing only when the user data directory cannot be found; the datasheet tools say why.
-    datasheets: Arc<std::result::Result<DatasheetCache, String>>,
+    datasheets: Arc<DatasheetCache>,
     /// Instruments already written to the audit log as read in this session.
     instruments_seen: Arc<Mutex<BTreeSet<String>>>,
 }
@@ -102,11 +101,11 @@ impl HostMcpServer {
     pub fn open(
         project_dir: &Path,
         plugins_dir: Option<&Path>,
-        data_dir: Option<&Path>,
+        data_dir: &Path,
         readonly: bool,
         review_timeout: Duration,
     ) -> Result<Self> {
-        let workspace = WorkspaceSession::open(project_dir, readonly)?;
+        let workspace = WorkspaceSession::open(project_dir, readonly, data_dir)?;
         let project_root = Arc::new(workspace.root().to_path_buf());
         let runs_root = Arc::new(workspace.runs_dir());
         let pin_path = Arc::new(workspace.pin_path()?);
@@ -127,11 +126,7 @@ impl HostMcpServer {
             ),
             subscriptions: Arc::new(Mutex::new(BTreeSet::new())),
             confirmer: Arc::new(HumanConfirmer::new(review_timeout)?),
-            datasheets: Arc::new(
-                crate::experience::default_data_dir()
-                    .map(|dir| DatasheetCache::new(&dir))
-                    .map_err(|e| format!("{e:#}")),
-            ),
+            datasheets: Arc::new(DatasheetCache::new(data_dir)),
             instruments_seen: Arc::default(),
         })
     }
@@ -491,7 +486,7 @@ impl HostMcpServer {
                 let path = required_str(&args, "path")?;
                 let expected = optional_str(&args, "sha256")?;
                 let file = crate::workspace::visible_file(&self.project_root, path)?;
-                let sheet = self.datasheet_cache()?.import(&file, expected)?;
+                let sheet = self.datasheets.import(&file, expected)?;
                 return Ok((serde_json::to_value(sheet)?, false));
             }
             "plugins_list" => {
@@ -629,14 +624,7 @@ impl HostMcpServer {
         }
         let this = self.clone();
         let (conclusions, sheets, cached) = blocking(move || {
-            let cache = match this.datasheet_cache() {
-                Ok(cache) => cache,
-                // Nothing to look up: a datasheet in the project can still be named.
-                Err(_) if conclusions.iter().all(|c| c.quotes.is_empty()) => {
-                    return Ok((conclusions, Vec::new(), BTreeSet::new()));
-                }
-                Err(err) => return Err(err),
-            };
+            let cache = &this.datasheets;
             let sheets = evidence_quote::sheets_to_read(&conclusions, cache)?;
             let cached = named
                 .into_iter()
@@ -754,13 +742,6 @@ impl HostMcpServer {
         .map_err(|e| anyhow!("host worker panicked: {e}"))?
     }
 
-    fn datasheet_cache(&self) -> Result<&DatasheetCache> {
-        self.datasheets
-            .as_ref()
-            .as_ref()
-            .map_err(|e| anyhow!("手册缓存不可用：{e}"))
-    }
-
     /// Download only after the human saw the address. The download runs outside the workspace
     /// lock, and a cancelled call drops it together with its partial file.
     async fn call_fetch(
@@ -770,7 +751,7 @@ impl HostMcpServer {
     ) -> Result<CallToolResponse, McpError> {
         let args = Value::Object(request.arguments.clone().unwrap_or_default());
         let prepared = (|| {
-            let cache = self.datasheet_cache()?;
+            let cache = &self.datasheets;
             let url = cache.check_url(required_str(&args, "url")?)?;
             let purpose = required_str(&args, "purpose")?.to_owned();
             let expected = optional_str(&args, "sha256")?
@@ -824,7 +805,7 @@ impl HostMcpServer {
             return Ok(response);
         }
         let outcome = tokio::select! {
-            sheet = async { self.datasheet_cache()?.fetch(&url, expected.as_deref()).await } => sheet,
+            sheet = self.datasheets.fetch(&url, expected.as_deref()) => sheet,
             () = ctx.ct.cancelled() => Err(anyhow!("调用已取消，没有入库")),
         };
         let status = if outcome.is_ok() { "ok" } else { "failed" };
@@ -1575,7 +1556,7 @@ async fn watch_plugins(server: HostMcpServer, peer: Peer<RoleServer>) {
 pub fn serve_stdio(
     project_dir: &Path,
     plugins_dir: Option<&Path>,
-    data_dir: Option<&Path>,
+    data_dir: &Path,
     readonly: bool,
     review_timeout: Duration,
     plugin_call_timeout: Duration,

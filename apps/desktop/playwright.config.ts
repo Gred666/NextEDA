@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineConfig } from "@playwright/test";
 
-// 宿主把只读项目的授权记录放在 `%LOCALAPPDATA%\NextEDA`：测试不能写进用户真实的目录（docs/PITFALLS/desktop.md）。
-// 这里改掉的环境变量被每个启动的应用继承
-process.env.LOCALAPPDATA = mkdtempSync(join(tmpdir(), "nexteda-e2e-localappdata-"));
+// 宿主把只读项目的授权记录、经验库、装的插件放在用户数据目录：测试不能写进用户真实的那个（docs/PITFALLS/desktop.md）。
+// 这里改掉的环境变量被每个启动的应用继承，再由它传给宿主
+process.env.NEXTEDA_DATA_DIR = mkdtempSync(join(tmpdir(), "nexteda-e2e-data-"));
 
 // 窗口放在屏幕外：跑测试的人往往正用着这台电脑，一条用例开一个窗口会一直闪、抢焦点。动画和截图照常，要看窗口就设 0
 process.env.NEXTEDA_OFFSCREEN_WINDOW ??= "1";

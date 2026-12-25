@@ -45,7 +45,6 @@ impl Host {
             .arg("--plugins")
             .arg(root.join("builtin"))
             .env("NEXTEDA_DATA_DIR", root.join("数据 data"))
-            .env("NEXTEDA_CACHE_DIR", root.join("cache"))
             .envs(envs.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

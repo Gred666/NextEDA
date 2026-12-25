@@ -34,7 +34,6 @@ impl Client {
             .arg(&rig.plugins)
             .args(extra)
             .env("NEXTEDA_DATA_DIR", rig.dir.path().join("data"))
-            .env("NEXTEDA_CACHE_DIR", rig.dir.path().join("cache"))
             // Before Node 25, `--permission` cannot deny the network this plugin declares.
             .env("NEXTEDA_ALLOW_NODE_NETWORK", "1")
             .env("NEXTEDA_NODE", node())

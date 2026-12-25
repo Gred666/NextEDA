@@ -5,6 +5,7 @@
 //! Every address, including each redirect and each resolved IP, must be public HTTPS. A file is
 //! written under a temporary name and takes its final one only after it has been checked.
 
+use crate::data_dir::rename_failed;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use reqwest::Url;
 use reqwest_ssrf_guard::Acl;
@@ -338,7 +339,10 @@ impl DatasheetCache {
         let path = self.dir.join(format!("{sha256}.pdf"));
         if !existed {
             sink.out.as_file().sync_all().context("写盘")?;
-            sink.out.persist(&path).context("改名入库")?;
+            sink.out
+                .persist(&path)
+                .map_err(|e| rename_failed(e.error))
+                .context("改名入库")?;
         }
         let mut record = self.record(&sha256);
         record.bytes = bytes;
@@ -351,6 +355,7 @@ impl DatasheetCache {
         let mut note = NamedTempFile::new_in(&self.dir)?;
         serde_json::to_writer(&mut note, &record)?;
         note.persist(self.dir.join(format!("{sha256}.json")))
+            .map_err(|e| rename_failed(e.error))
             .context("写缓存记录")?;
         Ok(Datasheet {
             sha256,

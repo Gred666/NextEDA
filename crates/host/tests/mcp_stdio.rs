@@ -39,20 +39,22 @@ impl McpClient {
         project: &Path,
         plugins: &Path,
         readonly: bool,
-        cache_dir: Option<&Path>,
+        data_dir: Option<&Path>,
         extra_args: &[&str],
     ) -> Result<Self> {
-        Self::spawn_with_env(project, plugins, readonly, cache_dir, extra_args, &[])
+        Self::spawn_with_env(project, plugins, readonly, data_dir, extra_args, &[])
     }
 
     fn spawn_with_env(
         project: &Path,
         plugins: &Path,
         readonly: bool,
-        cache_dir: Option<&Path>,
+        data_dir: Option<&Path>,
         extra_args: &[&str],
         envs: &[(&str, &str)],
     ) -> Result<Self> {
+        // Never the developer's own data and plugins.
+        let shared = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mcp_stdio");
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexteda-host"));
         cmd.arg("mcp")
             .arg("--project")
@@ -60,14 +62,10 @@ impl McpClient {
             .arg("--plugins")
             .arg(plugins)
             .args(extra_args)
-            // Never the developer's own installed plugins.
-            .env("NEXTEDA_DATA_DIR", project.join(".no-user-plugins"))
+            .env("NEXTEDA_DATA_DIR", data_dir.unwrap_or(&shared))
             .envs(envs.iter().copied());
         if readonly {
             cmd.arg("--readonly");
-        }
-        if let Some(cache) = cache_dir {
-            cmd.env("NEXTEDA_CACHE_DIR", cache);
         }
         Self::start(cmd)
     }

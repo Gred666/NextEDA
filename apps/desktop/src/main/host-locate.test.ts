@@ -44,6 +44,10 @@ describe("locateHost", () => {
     expect(
       locateHost({ ...base, env: { NEXTEDA_PLUGINS_DIR: "E:/p" }, exists: has(debugBin) })?.pluginsDir,
     ).toBe("E:/p");
+    expect(locateHost({ ...base, env: { NEXTEDA_DATA_DIR: "E:/d" }, exists: has(debugBin) })?.dataDir).toBe(
+      "E:/d",
+    );
+    expect(locateHost({ ...base, exists: has(debugBin) })).not.toHaveProperty("dataDir");
   });
 
   it("非 Windows 的程序名没有 .exe", () => {

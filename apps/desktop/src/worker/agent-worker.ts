@@ -59,6 +59,7 @@ async function connectHost(
       hostBinary: config.host.bin,
       projectDir: config.projectDir,
       ...(config.host.pluginsDir ? { pluginsDir: config.host.pluginsDir } : {}),
+      ...(config.host.dataDir ? { dataDir: config.host.dataDir } : {}),
       readonly: config.readonly,
     });
     // 宿主等人回答的时间（默认 10 分钟）；测试里调短

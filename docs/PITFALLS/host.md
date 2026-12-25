@@ -108,3 +108,20 @@ TS SDK v1 请求默认 60 s 超时，超时后客户端发 `notifications/cancel
 - 页上写 `VDD 1.08 3.3 3.6`，引 `VDD 1.08 3.3 3.` 或 `3`，子串都找得到。两头卡在词或数字中间（小数点也算在数字里）的不能算。
 - Unicode 的 NFKC 会把 `10²` 变成 `102`。只折叠列出来的几种等价写法，不做整套归一化。
 - `datasheet_read_text` 的 `textLayer: "garbled"` 是整页的标记，一个字符读不出来就标。SHT4x 手册 16 页里有 5 页这样，正文都读得出来。所以这种页照样找，引文里有读不出的字符才拒。
+
+## 打包应用启动的宿主，AppData 不是真的 AppData（2026-12-25）
+
+#452 实测：宿主由 MSIX 打包的应用（桌面版 Claude）启动时，在 `%LOCALAPPDATA%` 和 `%APPDATA%` 里：
+
+- 文件改名、覆盖改名、目录改名、建硬链接都失败，错误 17「系统无法将文件移到不同的磁盘驱动器」，同一个目录里也一样。新建、覆盖写、追加正常。
+- [微软的说明](https://learn.microsoft.com/windows/msix/desktop/desktop-to-uwp-behind-the-scenes)：新文件存在按应用分开的私有位置，卸载应用时一起删掉。
+- 进程自己认不出来：`GetCurrentPackageFullName` 返回 15700「不是打包应用」。
+- 用户主目录和 `%LOCALAPPDATA%\Temp` 不受影响。
+
+所以「先写临时文件再改名」的地方全都失败：手册进不了缓存，插件装不上，只读项目的授权记不下来。三样都用真宿主测过，数据目录换到用户主目录下就都正常。别的项目也踩过，丢过用户数据：[crystalline#153](https://github.com/jordiboehme/crystalline/issues/153)、[claude-code#35037](https://github.com/anthropics/claude-code/issues/35037)。
+
+做法：Windows 上的用户数据目录改到 `%USERPROFILE%\.nexteda-data`。新增要长期保存的东西，一律放 `data_dir::default_data_dir()` 下，不要自己拼 `LOCALAPPDATA`。`NEXTEDA_DATA_DIR` 被指回 AppData 时改名仍会失败，报错里写了怎么办。
+
+## 测试拉起宿主，忘了指定数据目录（2026-12-25）
+
+`tool_surface.rs` 拉起 `nexteda-host mcp` 时没设 `NEXTEDA_DATA_DIR`。原来宿主在那里什么都不写，看不出来；#452 给证据加了密钥以后，跑一次测试就在开发者真实的数据目录里建了一把。做法：测试拉起宿主一律设这个变量；CI 跑完测试后检查真实的目录没有被建出来（`ci-core.yml`、`ci-desktop.yml`）。

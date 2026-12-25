@@ -83,10 +83,12 @@ function readExpectedInstalledPlugins(pluginsDir) {
   return expected;
 }
 
-function startHostMcp(command, argsPrefix, projectDir, pluginsDir) {
+function startHostMcp(command, argsPrefix, projectDir, pluginsDir, dataDir) {
   const child = spawn(command, [...argsPrefix, "mcp", "--project", projectDir, "--plugins", pluginsDir], {
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
+    // 不指定就是用户真实的数据目录：会写进去，用户自己装的、停用的插件也会影响结果
+    env: { ...process.env, NEXTEDA_DATA_DIR: dataDir },
   });
 
   const waiting = new Map();
@@ -239,13 +241,15 @@ export async function verifyInstalled(opts) {
   }
 
   const expectedInstalled = readExpectedInstalledPlugins(pluginsDir);
-  const tmpProject = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "nexteda-install-smoke-")));
+  const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "nexteda-install-smoke-")));
+  const tmpProject = path.join(tmp, "project");
+  fs.mkdirSync(tmpProject);
   const spawnCmd = opts.hostCommand?.command ?? hostExe;
   const spawnArgsPrefix = opts.hostCommand?.argsPrefix ?? [];
   // From spawning the host: to its `initialize` answer, and to the last plugin having started.
   const spawned = performance.now();
   const sinceSpawn = () => Math.round(performance.now() - spawned);
-  const client = startHostMcp(spawnCmd, spawnArgsPrefix, tmpProject, pluginsDir);
+  const client = startHostMcp(spawnCmd, spawnArgsPrefix, tmpProject, pluginsDir, path.join(tmp, "data"));
   const deadline = Date.now() + opts.timeoutMs;
   const remainingMs = () => Math.max(1, deadline - Date.now());
 
@@ -317,7 +321,7 @@ export async function verifyInstalled(opts) {
     };
   } finally {
     await client.close();
-    fs.rmSync(tmpProject, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 

@@ -212,6 +212,8 @@ export class StdioMcpClient implements HostMcpGateway {
     projectDir: string;
     pluginsDir?: string;
     readonly?: boolean;
+    /** The user's data folder; the host's own default if left out. The SDK does not pass our environment on. */
+    dataDir?: string;
   }): McpServerCommand {
     const args = ["mcp", "--project", options.projectDir];
     if (options.pluginsDir) {
@@ -220,7 +222,11 @@ export class StdioMcpClient implements HostMcpGateway {
     if (options.readonly) {
       args.push("--readonly");
     }
-    return { command: options.hostBinary, args };
+    return {
+      command: options.hostBinary,
+      args,
+      ...(options.dataDir ? { env: { NEXTEDA_DATA_DIR: options.dataDir } } : {}),
+    };
   }
 
   async listTools(): Promise<ToolSpec[]> {
