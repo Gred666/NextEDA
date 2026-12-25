@@ -395,11 +395,12 @@ fn a_full_disk_writes_nothing_of_the_batch() {
 
 #[test]
 fn an_upgrade_backs_up_first_and_a_failing_step_changes_nothing() {
+    use super::schema::Step;
     let dir = tempdir().unwrap();
     let path = dir.path().join("library.db");
     let mut conn = Connection::open(&path).unwrap();
     let v1 = "CREATE TABLE a (x); INSERT INTO a VALUES (1);";
-    migrate(&mut conn, &[v1], dir.path()).unwrap();
+    migrate(&mut conn, &[Step::Sql(v1)], dir.path()).unwrap();
     let backups = || {
         fs::read_dir(dir.path())
             .unwrap()
@@ -408,9 +409,9 @@ fn an_upgrade_backs_up_first_and_a_failing_step_changes_nothing() {
             .collect::<Vec<_>>()
     };
     let broken = [
-        v1,
-        "DELETE FROM a; CREATE TABLE b (y);",
-        "no such statement",
+        Step::Sql(v1),
+        Step::Sql("DELETE FROM a; CREATE TABLE b (y);"),
+        Step::Sql("no such statement"),
     ];
     assert!(migrate(&mut conn, &broken, dir.path()).is_err());
     assert_eq!(user_version(&conn).unwrap(), 1);
@@ -420,7 +421,12 @@ fn an_upgrade_backs_up_first_and_a_failing_step_changes_nothing() {
     assert_eq!(count, 1);
 
     std::thread::sleep(Duration::from_millis(5));
-    migrate(&mut conn, &[v1, "ALTER TABLE a ADD COLUMN z;"], dir.path()).unwrap();
+    migrate(
+        &mut conn,
+        &[Step::Sql(v1), Step::Sql("ALTER TABLE a ADD COLUMN z;")],
+        dir.path(),
+    )
+    .unwrap();
     assert_eq!(user_version(&conn).unwrap(), 2);
     for copy in backups() {
         let copy = Connection::open(copy).unwrap();
@@ -577,4 +583,102 @@ fn a_lone_digit_in_a_query_does_not_match_everything() {
         query(&store, "TPS54331")["parts"].as_array().unwrap().len(),
         1
     );
+}
+
+#[test]
+fn canonical_value_tokens_are_pure_alphanumeric_and_handle_edge_cases() {
+    use super::values::{Dimension, compare_conditions, extract_values};
+
+    let tokens =
+        |s: &str| -> Vec<String> { extract_values(s).into_iter().map(|v| v.token).collect() };
+
+    // Pure ASCII lowercase alphanumeric (no `_` or `.` that FTS5 unicode61 would split)
+    for sample in [
+        "4.7kΩ",
+        "4k7",
+        "4.7k",
+        "0R1",
+        "R100",
+        "3V3",
+        "100nF",
+        "0.1\u{00B5}F",
+        "0.1\u{03BC}F",
+        "0.1uF",
+        "2u2",
+        "85℃",
+        "-30 °C",
+        "1MΩ",
+        "1mΩ",
+        "1MHz",
+        "1mHz",
+    ] {
+        let got = tokens(sample);
+        assert_eq!(got.len(), 1, "{sample}: {got:?}");
+        assert!(
+            got[0]
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()),
+            "token must be pure ASCII alphanumeric for FTS5: {sample} -> {}",
+            got[0]
+        );
+    }
+
+    assert_eq!(tokens("4.7kΩ"), tokens("4k7"));
+    assert_eq!(tokens("4k7"), tokens("4.7k"));
+    assert_eq!(tokens("0R1"), tokens("R100"));
+    assert_eq!(tokens("100nF"), tokens("0.1\u{00B5}F"));
+    assert_eq!(tokens("0.1\u{00B5}F"), tokens("0.1\u{03BC}F"));
+    assert_eq!(tokens("0.1uF"), tokens("104 电容"));
+    assert_ne!(tokens("3.3 V"), tokens("3.3 kΩ"));
+    assert_ne!(tokens("1MΩ"), tokens("1mΩ"));
+    assert_ne!(tokens("1MHz"), tokens("1mHz"));
+
+    // False-positive guards: Kelvin rise, battery capacity mAh, part numbers, standalone 104
+    assert!(tokens("端子温升 12 K").is_empty());
+    assert!(tokens("300 mAh 小电池").is_empty());
+    assert!(tokens("SMBJ5.0A RC0603FR-074K7L").is_empty());
+    assert!(tokens("编号 104").is_empty());
+
+    // Negative temperature & sub-zero condition warning
+    let neg = extract_values("-30 °C 低温启动");
+    assert_eq!(neg[0].dim, Dimension::Temperature);
+    assert!((neg[0].si - (-30.0)).abs() < 1e-6);
+    let cold_warn = compare_conditions(
+        "-30 °C 能不能用",
+        "SMD3225",
+        "8 MHz 晶振",
+        Some("3.3 V"),
+        Some("—"),
+        Some("25 °C"),
+    );
+    assert_eq!(
+        cold_warn,
+        vec!["没在这个条件下验证过：问的是 -30 °C，记录是 25 °C"]
+    );
+    // Embedded chip size inside MPN must not trigger a package mismatch warning
+    let no_pkg_warn = compare_conditions(
+        "RC0603FR-074K7L",
+        "0805",
+        "4.7 kΩ",
+        Some("3.3 V"),
+        Some("1 mA"),
+        Some("25 °C"),
+    );
+    assert!(no_pkg_warn.is_empty(), "{no_pkg_warn:?}");
+}
+
+#[test]
+fn fuse_ranks_prioritizes_exact_hits_and_supports_vector_seam() {
+    use super::search::fuse_ranks;
+    use std::collections::HashMap;
+
+    // Exact hit (+0.004) lifts rank-3 candidate above rank-1 candidate with 0 exact hits.
+    let mut hits = HashMap::new();
+    hits.insert(30, 1);
+    assert_eq!(fuse_ranks(&[10, 20, 30], &hits, None), vec![30, 10, 20]);
+
+    // Vector-only candidate enters via the 0.5-weighted RRF seam:
+    // 10: 1/61 + 0.5/62 ≈ 0.02446; 20: 1/62 + 0.004 ≈ 0.02013; 99: 0.5/61 ≈ 0.00820.
+    let fused = fuse_ranks(&[10, 20], &HashMap::from([(20, 1)]), Some(&[99, 10]));
+    assert_eq!(fused, vec![10, 20, 99]);
 }

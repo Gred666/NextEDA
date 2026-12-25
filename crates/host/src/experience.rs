@@ -10,6 +10,7 @@ mod entry;
 mod pack;
 mod schema;
 mod search;
+mod values;
 
 pub use entry::{
     BoardEvidence, DatasheetEvidence, Entries, MeasurementEvidence, PartEntry, PreferenceEntry,
@@ -21,13 +22,15 @@ use entry::{
 };
 pub use pack::PACK_ID;
 use schema::{MIGRATIONS, backup, dump, migrate, user_version};
-use search::{index, log_miss, match_expression, unindex};
+use search::{count_exact_hits, fuse_ranks, index, index_body, log_miss, prepare_query, unindex};
+use values::compare_conditions;
 
 use crate::confirm::{ConfirmationPrompt, RECHECK_NOTE, escape_for_prompt};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::canonical_sha256;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
@@ -197,12 +200,9 @@ impl ExperienceStore {
         }
         let mut conn = self.open()?;
         let tx = conn.transaction()?;
-        let (parts, more_parts) = self.find(&tx, "part", text, limit, |id| {
-            part_json(&tx, id, query.include_revoked)
-        })?;
-        let (preferences, more_preferences) = self.find(&tx, "preference", text, limit, |id| {
-            self.preference_json(&tx, id, query.all_projects)
-        })?;
+        let (parts, more_parts) = self.find_parts(&tx, text, limit, query.include_revoked)?;
+        let (preferences, more_preferences) =
+            self.find_preferences(&tx, text, limit, query.all_projects)?;
         tx.finish()?;
         let mut result = json!({ "parts": parts, "preferences": preferences });
         if more_parts || more_preferences {
@@ -220,34 +220,102 @@ impl ExperienceStore {
         Ok(result)
     }
 
-    fn find(
+    fn find_parts(
         &self,
         conn: &Connection,
-        kind: &str,
         text: Option<&str>,
         limit: usize,
-        render: impl Fn(i64) -> Result<Option<Value>>,
+        include_revoked: bool,
     ) -> Result<(Vec<Value>, bool)> {
         let ids: Vec<i64> = match text {
             Some(text) => {
-                let Some(expression) = match_expression(text) else {
+                let Some(prepared) = prepare_query(text) else {
                     return Ok((Vec::new(), false));
                 };
-                conn.prepare(
-                    "SELECT ref FROM search WHERE search MATCH ?1 AND kind = ?2
-                     ORDER BY bm25(search), ref DESC",
-                )?
-                .query_map(params![expression, kind], |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()?
+                let rows: Vec<(i64, String, String)> = conn
+                    .prepare(
+                        "SELECT search.ref, search.body, p.mpn
+                         FROM search JOIN parts p ON p.id = search.ref
+                         WHERE search MATCH ?1 AND search.kind = 'part'
+                         ORDER BY bm25(search), search.ref DESC",
+                    )?
+                    .query_map(params![prepared.expression], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                if rows.is_empty() {
+                    return Ok((Vec::new(), false));
+                }
+                let mut channel_hits: HashMap<i64, usize> = HashMap::new();
+                if !prepared.model_tokens.is_empty() {
+                    let mut stmt = conn.prepare("SELECT part_id FROM channels WHERE code = ?1")?;
+                    for tok in &prepared.model_tokens {
+                        let code = tok.to_ascii_uppercase();
+                        for part_id in stmt.query_map([code], |r| r.get::<_, i64>(0))? {
+                            *channel_hits.entry(part_id?).or_default() += 1;
+                        }
+                    }
+                }
+                let mut fts_ranked = Vec::with_capacity(rows.len());
+                let mut exact_hits = HashMap::with_capacity(rows.len());
+                for (id, body, mpn) in rows {
+                    fts_ranked.push(id);
+                    let hits = count_exact_hits(
+                        &prepared,
+                        &body,
+                        &mpn,
+                        channel_hits.get(&id).copied().unwrap_or(0),
+                    );
+                    if hits > 0 {
+                        exact_hits.insert(id, hits);
+                    }
+                }
+                fuse_ranks(&fts_ranked, &exact_hits, None)
             }
             None => conn
-                .prepare("SELECT ref FROM search WHERE kind = ?1 ORDER BY ref DESC")?
-                .query_map(params![kind], |row| row.get(0))?
+                .prepare("SELECT ref FROM search WHERE kind = 'part' ORDER BY ref DESC")?
+                .query_map([], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?,
         };
         let mut found = Vec::new();
         for id in ids {
-            if let Some(item) = render(id)? {
+            if let Some(item) = part_json(conn, id, include_revoked, text)? {
+                if found.len() == limit {
+                    return Ok((found, true));
+                }
+                found.push(item);
+            }
+        }
+        Ok((found, false))
+    }
+
+    fn find_preferences(
+        &self,
+        conn: &Connection,
+        text: Option<&str>,
+        limit: usize,
+        all_projects: bool,
+    ) -> Result<(Vec<Value>, bool)> {
+        let ids: Vec<i64> = match text {
+            Some(text) => {
+                let Some(prepared) = prepare_query(text) else {
+                    return Ok((Vec::new(), false));
+                };
+                conn.prepare(
+                    "SELECT ref FROM search WHERE search MATCH ?1 AND kind = 'preference'
+                     ORDER BY bm25(search), ref DESC",
+                )?
+                .query_map(params![prepared.expression], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+            }
+            None => conn
+                .prepare("SELECT ref FROM search WHERE kind = 'preference' ORDER BY ref DESC")?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?,
+        };
+        let mut found = Vec::new();
+        for id in ids {
+            if let Some(item) = self.preference_json(conn, id, all_projects)? {
                 if found.len() == limit {
                     return Ok((found, true));
                 }
@@ -619,10 +687,13 @@ fn insert_record(tx: &Transaction, part: &PartEntry, project: &str, now: i64) ->
 
 fn reindex_part(conn: &Connection, part_id: i64) -> Result<()> {
     let text: String = conn.query_row(
-        "SELECT concat_ws(' ', p.manufacturer, p.mpn, p.package,
-           (SELECT group_concat(code, ' ') FROM channels WHERE part_id = p.id),
-           (SELECT group_concat(concat_ws(' ', conditions, symptom, cause, measurement), ' ')
-              FROM records WHERE part_id = p.id))
+        "SELECT concat_ws(char(10), p.manufacturer, p.mpn, p.package,
+           (SELECT group_concat(code, char(10)) FROM channels WHERE part_id = p.id),
+           (SELECT group_concat(
+              concat_ws(' ', conditions, symptom, cause, measurement,
+                nullif(voltage, '—'), nullif(load, '—'), nullif(temperature, '—')),
+              char(10))
+            FROM records WHERE part_id = p.id))
          FROM parts p WHERE p.id = ?1",
         [part_id],
         |r| r.get(0),
@@ -630,8 +701,86 @@ fn reindex_part(conn: &Connection, part_id: i64) -> Result<()> {
     index(conn, "part", part_id, &text)
 }
 
+/// Rebuild the entire FTS5 `search` table in linear time (used by v1 -> v2 upgrade).
+pub(super) fn rebuild_search_index(conn: &Connection) -> Result<()> {
+    conn.execute("DELETE FROM search", [])?;
+
+    let mut part_texts: HashMap<i64, String> = HashMap::new();
+    let mut part_ids: Vec<i64> = Vec::new();
+    {
+        let mut stmt =
+            conn.prepare("SELECT id, manufacturer, mpn, package FROM parts ORDER BY id")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            let mfr: String = row.get(1)?;
+            let mpn: String = row.get(2)?;
+            let pkg: String = row.get(3)?;
+            part_ids.push(id);
+            part_texts.insert(id, format!("{mfr}\n{mpn}\n{pkg}"));
+        }
+    }
+    {
+        let mut stmt = conn.prepare("SELECT part_id, code FROM channels ORDER BY part_id, code")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let part_id: i64 = row.get(0)?;
+            let code: String = row.get(1)?;
+            if let Some(buf) = part_texts.get_mut(&part_id) {
+                buf.push('\n');
+                buf.push_str(&code);
+            }
+        }
+    }
+    {
+        let mut stmt = conn.prepare(
+            "SELECT part_id, concat_ws(' ', conditions, symptom, cause, measurement,
+               nullif(voltage, '—'), nullif(load, '—'), nullif(temperature, '—'))
+             FROM records ORDER BY id",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let part_id: i64 = row.get(0)?;
+            let line: String = row.get(1)?;
+            if let Some(buf) = part_texts.get_mut(&part_id) {
+                buf.push('\n');
+                buf.push_str(&line);
+            }
+        }
+    }
+
+    let mut insert = conn.prepare("INSERT INTO search (body, kind, ref) VALUES (?1, ?2, ?3)")?;
+    for id in part_ids {
+        if let Some(text) = part_texts.remove(&id) {
+            insert.execute(params![index_body(&text), "part", id])?;
+        }
+    }
+    {
+        let mut stmt = conn.prepare("SELECT id, statement, quote FROM preferences ORDER BY id")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            let statement: String = row.get(1)?;
+            let quote: String = row.get(2)?;
+            let body = index_body(&format!("{statement} {quote}"));
+            insert.execute(params![body, "preference", id])?;
+        }
+    }
+    Ok(())
+}
+
 /// A part with its live records, problems first. `None` when everything about it was revoked.
-fn part_json(conn: &Connection, id: i64, include_revoked: bool) -> Result<Option<Value>> {
+fn part_json(
+    conn: &Connection,
+    id: i64,
+    include_revoked: bool,
+    query_text: Option<&str>,
+) -> Result<Option<Value>> {
+    let (manufacturer, mpn, package): (String, String, String) = conn.query_row(
+        "SELECT manufacturer, mpn, package FROM parts WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
     let columns: Vec<&str> = EVIDENCE_COLUMNS.iter().map(|(column, _)| *column).collect();
     let records: Vec<Value> = conn
         .prepare(&format!(
@@ -643,9 +792,10 @@ fn part_json(conn: &Connection, id: i64, include_revoked: bool) -> Result<Option
         ))?
         .query_map(params![id, include_revoked], |row| {
             let mut record = Map::new();
+            let conditions: String = row.get(2)?;
             record.insert("id".into(), json!(row.get::<_, i64>(0)?));
             record.insert("level".into(), json!(row.get::<_, String>(1)?));
-            record.insert("conditions".into(), json!(row.get::<_, String>(2)?));
+            record.insert("conditions".into(), json!(&conditions));
             record.insert("recordedAtMs".into(), json!(row.get::<_, i64>(3)?));
             if let Some(at) = row.get::<_, Option<i64>>(4)? {
                 record.insert("revokedAtMs".into(), json!(at));
@@ -655,9 +805,31 @@ fn part_json(conn: &Connection, id: i64, include_revoked: bool) -> Result<Option
                     record.insert(name.into(), json!(checked));
                 }
             }
+            let mut voltage: Option<String> = None;
+            let mut load: Option<String> = None;
+            let mut temperature: Option<String> = None;
             for (i, (_, name)) in EVIDENCE_COLUMNS.iter().enumerate() {
                 if let Some(text) = row.get::<_, Option<String>>(7 + i)? {
+                    match *name {
+                        "voltage" => voltage = Some(text.clone()),
+                        "load" => load = Some(text.clone()),
+                        "temperature" => temperature = Some(text.clone()),
+                        _ => {}
+                    }
                     record.insert((*name).into(), json!(text));
+                }
+            }
+            if let Some(q) = query_text {
+                let warnings = compare_conditions(
+                    q,
+                    &package,
+                    &conditions,
+                    voltage.as_deref(),
+                    load.as_deref(),
+                    temperature.as_deref(),
+                );
+                if !warnings.is_empty() {
+                    record.insert("conditionWarnings".into(), json!(warnings));
                 }
             }
             Ok(Value::Object(record))
@@ -670,20 +842,13 @@ fn part_json(conn: &Connection, id: i64, include_revoked: bool) -> Result<Option
         .prepare("SELECT code FROM channels WHERE part_id = ?1 ORDER BY code")?
         .query_map([id], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    let part = conn.query_row(
-        "SELECT manufacturer, mpn, package FROM parts WHERE id = ?1",
-        [id],
-        |r| {
-            Ok(json!({
-                "manufacturer": r.get::<_, String>(0)?,
-                "mpn": r.get::<_, String>(1)?,
-                "package": r.get::<_, String>(2)?,
-                "lcsc": channels,
-                "records": records,
-            }))
-        },
-    )?;
-    Ok(Some(part))
+    Ok(Some(json!({
+        "manufacturer": manufacturer,
+        "mpn": mpn,
+        "package": package,
+        "lcsc": channels,
+        "records": records,
+    })))
 }
 
 fn preference_statement(conn: &Connection, id: i64) -> Result<String> {
