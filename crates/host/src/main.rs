@@ -133,12 +133,18 @@ fn manage_plugins(builtin_dir: Option<PathBuf>) -> Result<()> {
     )
 }
 
+/// Where the host keeps track of its plugin containers.
+fn container_records() -> Result<PathBuf> {
+    Ok(user_data_dir()?.join("plugins").join("containers"))
+}
+
 /// Conformance check for plugin authors; exits non-zero when a check fails.
 fn test_plugin(dir: &std::path::Path, timeout_secs: u64) -> Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
     let report = runtime.block_on(nexteda_host::plugin_test::test_plugin(
         dir,
         Duration::from_secs(timeout_secs),
+        &container_records()?,
     ));
     println!("{report}");
     if report.failed() {
@@ -288,9 +294,11 @@ fn listable(
     if none.iter().any(|word| license.eq_ignore_ascii_case(word)) {
         return Err("清单的 license 没写开源许可".to_owned());
     }
+    let records = container_records().map_err(|err| format!("{err:#}"))?;
     let report = runtime.block_on(nexteda_host::plugin_test::test_plugin(
         &staged.dir(),
         Duration::from_secs(60),
+        &records,
     ));
     match report.failed() {
         true => Err(format!("自检没过\n{report}")),

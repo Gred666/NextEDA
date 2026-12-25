@@ -12,6 +12,11 @@ fn example() -> PathBuf {
 
 /// Run the command; `None` without a usable Node (22.13+) on PATH.
 fn run(dir: &Path) -> Option<(bool, String)> {
+    let data = tempfile::tempdir().unwrap();
+    run_with(dir, data.path())
+}
+
+fn run_with(dir: &Path, data: &Path) -> Option<(bool, String)> {
     let version = Command::new("node").arg("--version").output().ok()?;
     let version = String::from_utf8(version.stdout).ok()?;
     let parts: Vec<u32> = version
@@ -28,6 +33,7 @@ fn run(dir: &Path) -> Option<(bool, String)> {
         .arg(dir)
         .args(["--timeout-secs", "5"])
         .env_remove("NEXTEDA_NODE")
+        .env("NEXTEDA_DATA_DIR", data)
         .stdout(Stdio::piped())
         .spawn()
         .expect("run nexteda-host");
@@ -140,6 +146,109 @@ fn the_example_plugin_passes() {
     assert!(passed, "{report}");
     assert!(!report.contains("失败  "), "{report}");
     assert!(report.contains("sha256"), "{report}");
+}
+
+/// The check runs code nobody has agreed to yet, so it runs where an installed plugin would:
+/// what the same script does on its own, the system refuses it here. The network is the part
+/// that shows it, since Node 24 does not stop that itself.
+#[cfg(windows)]
+#[test]
+fn the_check_runs_the_plugin_in_a_container_and_leaves_nothing() {
+    if run(&example()).is_none() {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return;
+    }
+    let outside = tempfile::tempdir().unwrap();
+    let (secret, planted) = (
+        outside.path().join("secret.txt"),
+        outside.path().join("planted.txt"),
+    );
+    fs::write(&secret, "secret").unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let tries = format!(
+        "import net from 'node:net';
+import {{ spawnSync }} from 'node:child_process';
+const did = [];
+const attempt = (what, act) => {{ try {{ act(); did.push(what); }} catch {{}} }};
+attempt('read', () => fs.readFileSync({secret:?}));
+attempt('write', () => fs.writeFileSync({planted:?}, 'x'));
+attempt('spawn', () => {{ if (spawnSync(process.execPath, ['-v']).status !== 0) throw 0; }});
+console.error('temp ' + process.env.TEMP + ' did [' + did.join() + ']');
+try {{ net.connect({port}, '127.0.0.1').on('error', () => {{}}).unref(); }} catch {{}}
+const send = "
+    );
+    let dir = variant("server.mjs", "const send = ", &tries);
+    let reached = || {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if listener.accept().is_ok() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    };
+
+    // On its own, as `node server.mjs`, it can do all of it.
+    let mut alone = Command::new("node")
+        .arg(dir.path().join("server.mjs"))
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert!(reached(), "the script itself is wrong");
+    drop(alone.stdin.take());
+    let said = alone.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&said.stderr).into_owned();
+    assert!(said.contains("did [read,write,spawn]"), "{said}");
+    fs::remove_file(&planted).unwrap();
+
+    let data = tempfile::tempdir().unwrap();
+    let (passed, report) = run_with(dir.path(), data.path()).unwrap();
+    assert!(passed, "{report}");
+    assert!(report.contains("通过  系统容器"), "{report}");
+    assert!(!reached(), "it reached the network: {report}");
+    assert!(!planted.exists(), "{report}");
+
+    // A plugin that dies has its last log lines shown: where it ran, and what it got done.
+    let server = dir.path().join("server.mjs");
+    let dies = fs::read_to_string(&server).unwrap().replace(
+        "if (method === 'initialize') {",
+        "if (method === 'initialize') {\n    process.exit(1);",
+    );
+    fs::write(&server, dies).unwrap();
+    let (passed, report) = run_with(dir.path(), data.path()).unwrap();
+    assert!(!passed && report.contains("did []"), "{report}");
+    let (_, container) = report.split_once("Packages\\").expect(&report);
+    let container = container.split('\\').next().unwrap();
+    assert!(container.starts_with("nexteda."), "{report}");
+    let packages = Path::new(&std::env::var_os("LOCALAPPDATA").unwrap()).join("Packages");
+    assert!(!packages.join(container).exists(), "{container} was left");
+    let left: Vec<_> = fs::read_dir(data.path().join("plugins/containers"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["lock"]);
+}
+
+/// Installing copies what the manifest lists. The check does too, so a file left off the list
+/// is missed here, not by the person who installs the plugin.
+#[test]
+fn a_file_missing_from_the_list_fails_the_check() {
+    let dir = variant(
+        "server.mjs",
+        "import readline",
+        "import './helper.mjs';\nimport readline",
+    );
+    fs::write(dir.path().join("helper.mjs"), "").unwrap();
+    let Some((passed, report)) = run(dir.path()) else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return;
+    };
+    assert!(!passed, "{report}");
+    assert!(report.contains("helper.mjs"), "{report}");
 }
 
 #[test]

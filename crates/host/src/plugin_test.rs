@@ -1,16 +1,23 @@
 //! `nexteda-host plugin test <dir>`: what a plugin author runs before handing a plugin to anyone.
-//! It starts the plugin the way the host does (cleared environment, Node `--permission`, its own
-//! process tree) on a throwaway project, speaks plain JSON-RPC to it so that every stray line is
+//! It starts the plugin the way the host does once it is installed (a copy, in a system container
+//! on Windows, cleared environment, Node `--permission`, its own process tree) on a throwaway
+//! project, speaks plain JSON-RPC to it so that every stray line is
 //! seen, and says for each check whether it passed and why.
 
-use crate::plugin_launch::{LaunchContext, launch_spec, node_major};
+use crate::plugin_launch::{Contain, LaunchContext, LaunchSpec, launch_spec, node_major};
 use crate::plugin_process::{HANDSHAKE_TIMEOUT, plugin_env, tree};
-use crate::plugins::{LoadedPlugin, compute_plugin_content_sha256, compute_tool_pin_sha256};
+use crate::plugins::{
+    LoadedPlugin, compute_plugin_content_sha256, compute_tool_pin_sha256, plugin_tool_slug,
+    verify_regular_plugin_file,
+};
 use crate::runs::allocate_run_dir;
-use crate::user_plugins::inspect_plugin;
+use crate::sandbox::{Inputs, input_dir};
+use crate::user_plugins::{MANIFEST_FILE, inspect_plugin};
 use crate::workspace::{display_path, hash_file_streaming, is_link_or_reparse};
 use anyhow::{Context, Result, anyhow, ensure};
-use nexteda_plugin_sdk::{McpToolDescriptor, OutputScope, PluginKind, PluginManifest};
+use nexteda_plugin_sdk::{
+    FilesystemScope, McpToolDescriptor, OutputScope, PluginKind, PluginManifest,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -108,8 +115,8 @@ impl std::fmt::Display for Report {
 /// The manifest of the plugin in `dir`, held to the rules that apply to it: the built-in ones for
 /// `nexteda.*`, otherwise those for installing.
 fn check_manifest(dir: &Path) -> Result<PluginManifest> {
-    let raw = fs::read_to_string(dir.join(crate::user_plugins::MANIFEST_FILE))
-        .with_context(|| format!("读不到 {}", crate::user_plugins::MANIFEST_FILE))?;
+    let raw = fs::read_to_string(dir.join(MANIFEST_FILE))
+        .with_context(|| format!("读不到 {}", MANIFEST_FILE))?;
     let manifest: PluginManifest = serde_json::from_str(&raw).context("清单不是合法的 JSON")?;
     if !manifest.id.starts_with("nexteda.") {
         return Ok(inspect_plugin(dir).map_err(|p| anyhow!("{p}"))?.manifest);
@@ -212,19 +219,17 @@ struct Session {
     stderr: Arc<Mutex<String>>,
     next_id: u64,
     _tree: tree::ProcessTree,
+    /// Removed after `_tree` has ended what runs in it.
+    #[cfg(windows)]
+    _container: Option<crate::sandbox::Container>,
 }
 
 impl Session {
-    fn start(
-        program: &Path,
-        args: &[OsString],
-        cwd: &Path,
-        env: &[(&str, OsString)],
-    ) -> Result<Self> {
-        let mut command = tokio::process::Command::new(program);
+    fn start(spec: LaunchSpec, env: &[(&str, OsString)]) -> Result<Self> {
+        let mut command = tokio::process::Command::new(&spec.program);
         command
-            .args(args)
-            .current_dir(cwd)
+            .args(&spec.args)
+            .current_dir(&spec.cwd)
             .env_clear()
             .envs(env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
@@ -234,7 +239,7 @@ impl Session {
         tree::prepare(&mut command);
         let mut child = command
             .spawn()
-            .with_context(|| format!("启动 {}", program.display()))?;
+            .with_context(|| format!("启动 {}", spec.program.display()))?;
         let process_tree = tree::ProcessTree::adopt(&child)?;
         let stdout = child.stdout.take().context("stdout")?;
         let stderr = keep_stderr(child.stderr.take().context("stderr")?);
@@ -259,6 +264,8 @@ impl Session {
             stderr,
             next_id: 0,
             _tree: process_tree,
+            #[cfg(windows)]
+            _container: spec.container,
         })
     }
 
@@ -318,8 +325,9 @@ fn node_on_path() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Check the plugin in `dir`; `call_limit` is how long one tool call may take.
-pub async fn test_plugin(dir: &Path, call_limit: Duration) -> Report {
+/// Check the plugin in `dir`; `call_limit` is how long one tool call may take. `containers` is
+/// where the containers in use are recorded, so that one left by a killed check is removed later.
+pub async fn test_plugin(dir: &Path, call_limit: Duration, containers: &Path) -> Report {
     let mut report = Report::default();
     let manifest = match check_manifest(dir) {
         Ok(manifest) => manifest,
@@ -346,7 +354,7 @@ pub async fn test_plugin(dir: &Path, call_limit: Duration) -> Report {
             report.judge("资料可读", unreadable, "每个文件都能读");
         }
         _ => {
-            if let Err(err) = run_process(&plugin, call_limit, &mut report).await {
+            if let Err(err) = run_process(&plugin, call_limit, containers, &mut report).await {
                 report.add(Verdict::Fail, "运行", format!("{err:#}"));
             }
         }
@@ -354,7 +362,31 @@ pub async fn test_plugin(dir: &Path, call_limit: Duration) -> Report {
     report
 }
 
-async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report) -> Result<()> {
+/// The plugin's files as installing would copy them: what the manifest lists, nothing else.
+fn install_copy(plugin: &LoadedPlugin, to: PathBuf) -> Result<LoadedPlugin> {
+    for rel in plugin
+        .manifest
+        .files
+        .iter()
+        .map(String::as_str)
+        .chain([MANIFEST_FILE])
+    {
+        let copy = to.join(rel);
+        fs::create_dir_all(copy.parent().context("copy dir")?)?;
+        fs::copy(verify_regular_plugin_file(&plugin.dir, rel)?, copy)?;
+    }
+    Ok(LoadedPlugin {
+        dir: to,
+        manifest: plugin.manifest.clone(),
+    })
+}
+
+async fn run_process(
+    plugin: &LoadedPlugin,
+    limit: Duration,
+    containers: &Path,
+    report: &mut Report,
+) -> Result<()> {
     let scratch = tempfile::tempdir()?;
     // Canonical, so that a symlinked temp directory does not fall outside the plugin's grants.
     let root = scratch.path().canonicalize()?;
@@ -366,6 +398,22 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
     fs::write(&sample, "Designator,Comment\nR1,10k\nC1,100nF\n")?;
 
     let mut context = LaunchContext::from_host_env(&project, &runs)?;
+    // Nobody may have looked at this code yet, so it gets no more than once it is installed.
+    let ours = plugin.manifest.id.starts_with("nexteda.");
+    let store = root.join("store");
+    let copy;
+    let plugin = match ours {
+        true => plugin,
+        false => {
+            copy = install_copy(plugin, store.join("plugin"))?;
+            context.contain = Some(Contain {
+                installed: store,
+                records: containers.to_path_buf(),
+                host_exe: std::env::current_exe().context("locate the host executable")?,
+            });
+            &copy
+        }
+    };
     if context.node.is_none() {
         context.node = node_on_path();
         context.node_major = context.node.as_deref().and_then(node_major);
@@ -383,15 +431,28 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
         report.add(
             Verdict::Warn,
             "联网限制",
-            "这台的 Node 低于 25，拦不住联网，这一项没验",
+            match cfg!(windows) && !ours {
+                true => "这台的 Node 低于 25，插件想联网时这里看不出来（系统容器照样不让它联）",
+                false => "这台的 Node 低于 25，拦不住联网，这一项没验",
+            },
         );
     }
     let spec = launch_spec(plugin, &context)?;
+    if !ours {
+        match cfg!(windows) {
+            true => report.add(Verdict::Pass, "系统容器", "和装好以后一样，关在系统容器里跑"),
+            false => report.add(
+                Verdict::Warn,
+                "系统容器",
+                "只有 Windows 有这一层，这里只靠 Node 的限制",
+            ),
+        }
+    }
     let mut env = plugin_env(|key| std::env::var_os(key));
     env.extend(CANARY_VARS.iter().map(|key| (*key, OsString::from(CANARY))));
     let plugin_before = snapshot(&plugin.dir)?;
     let project_before = snapshot(&project)?;
-    let mut session = Session::start(&spec.program, &spec.args, &spec.cwd, &env)?;
+    let mut session = Session::start(spec, &env)?;
 
     let hello = session
         .request(
@@ -486,8 +547,17 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
         .filter(|t| t.annotations["readOnlyHint"] == true)
         .collect();
     for tool in &read_only {
-        let mut params = json!({ "name": tool.name,
-            "arguments": sample_arguments(&tool.input_schema, &project, &sample) });
+        let mut arguments = sample_arguments(&tool.input_schema, &project, &sample);
+        // As in a real call: copies of the files named, removed when it has been answered.
+        let reads = plugin.manifest.permissions.filesystem == FilesystemScope::ProjectReadonly;
+        let _inputs = match arguments.as_object_mut() {
+            Some(named) if reads && context.contains(&plugin.dir)?.is_some() => {
+                let dir = input_dir(&runs, &plugin_tool_slug(&plugin.manifest.id)?)?;
+                Some(Inputs::stage(named, &project, &runs, &dir)?)
+            }
+            _ => None,
+        };
+        let mut params = json!({ "name": tool.name, "arguments": arguments });
         if plugin.manifest.permissions.output == OutputScope::RunDir {
             let run = allocate_run_dir(&runs, &plugin.manifest)?;
             let (key, value) = run.request_meta();
