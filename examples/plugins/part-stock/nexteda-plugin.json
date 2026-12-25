@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "example.part-stock",
+  "name": "查库存",
+  "description": "按立创编号查嘉立创贴片库存和单价（第三方公开目录 jlcsearch）",
+  "version": "0.1.0",
+  "kind": "process",
+  "license": "MIT",
+  "entry": "server.mjs",
+  "files": ["server.mjs"],
+  "permissions": {
+    "filesystem": "none",
+    "network": "allowlist:jlcsearch.tscircuit.com",
+    "externalBinary": ["node"]
+  },
+  "signature": { "publisher": "me", "status": "unsigned" }
+}

@@ -408,3 +408,197 @@ async fn one_call_cannot_send_without_end() {
     assert_eq!(server.hits(), MAX_REQUESTS_PER_CALL);
     assert_eq!(call.finish().len(), MAX_REQUESTS_PER_CALL);
 }
+
+mod through_a_plugin {
+    use super::*;
+    use crate::plugin_process::{HANDSHAKE_TIMEOUT, PluginProcess, plugin_env};
+    use rmcp::model::{CallToolRequestParams, RequestMetaObject};
+    use std::path::{Path, PathBuf};
+
+    fn node() -> Option<(PathBuf, u32)> {
+        let out = std::process::Command::new("node")
+            .args(["-p", "process.execPath"])
+            .output()
+            .ok()?;
+        let path = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
+        let major = crate::plugin_launch::node_major(&path)?;
+        Some((path, major))
+    }
+
+    fn repository(path: &str) -> PathBuf {
+        // Not canonical: Node's permissions do not match `\\?\` paths.
+        std::path::absolute(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(path),
+        )
+        .unwrap()
+    }
+
+    async fn start(
+        node: &Path,
+        script: &Path,
+        confined: bool,
+        http: Option<Arc<PluginHttp>>,
+    ) -> PluginProcess {
+        let dir = script.parent().unwrap();
+        let mut args = Vec::new();
+        if confined {
+            args.push("--permission".into());
+            args.push(format!("--allow-fs-read={}", dir.display()).into());
+        }
+        args.push(script.into());
+        let env = plugin_env(|key| std::env::var_os(key));
+        PluginProcess::start_with(
+            "web",
+            node,
+            &args,
+            dir,
+            &env,
+            HANDSHAKE_TIMEOUT,
+            None,
+            http,
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn call(
+        plugin: &PluginProcess,
+        tool: &'static str,
+        arguments: Value,
+        web: Option<&NetworkCall>,
+    ) -> Value {
+        let mut params = CallToolRequestParams::new(tool);
+        params.arguments = arguments.as_object().cloned();
+        if let Some(web) = web {
+            let mut meta = RequestMetaObject::default();
+            meta.0.0.insert(NETWORK_META_KEY.to_owned(), web.meta());
+            params.meta = Some(meta);
+        }
+        let result = plugin.peer().call_tool(params).await.unwrap();
+        let text = &result.content[0].as_text().unwrap().text;
+        serde_json::from_str(text).unwrap_or_else(|_| json!({ "text": text }))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plugin_without_a_network_gets_pages_from_the_host() {
+        let Some((node, major)) = node() else {
+            return eprintln!("skipped: no node");
+        };
+        let server = Server::start("127.0.0.1", |_, s| ok(s, b"hello"));
+        let http = local(&["parts.example"], &[("parts.example", &["127.0.0.1"])]).http();
+        let script = repository("crates/host/tests/fixtures/web-plugin/web.mjs");
+        let page = |host: &str| format!("http://{host}:{}/", server.port);
+
+        let plugin = start(&node, &script, true, Some(http.clone())).await;
+        let web = http.open().unwrap();
+        let urls = json!({ "urls": [page("parts.example"), page("other.example"), page("parts.example")] });
+        let pages = call(&plugin, "pages", urls.clone(), Some(&web)).await;
+        assert_eq!(pages[0]["body"], "hello");
+        assert_eq!(pages[2]["body"], "hello");
+        assert!(pages[1]["error"].as_str().unwrap().contains("other.example"));
+        assert_eq!(web.finish().len(), 3);
+
+        // The call is over, and so is its use of the web.
+        let late = call(&plugin, "late", json!({ "url": page("parts.example") }), None).await;
+        assert!(late["error"].as_str().unwrap().contains("只有工具被调用的时候"));
+        assert_eq!(server.hits(), 2);
+
+        // The plugin's own way out is shut, on a Node that can shut it.
+        let direct = json!({ "url": page("127.0.0.1") });
+        let own = call(&plugin, "direct", direct.clone(), None).await;
+        if major >= crate::plugin_launch::NODE_NETWORK_DENIED_SINCE {
+            assert_eq!(own["error"], "ERR_ACCESS_DENIED", "{own}");
+        }
+        plugin.shutdown().await;
+        let free = start(&node, &script, false, None).await;
+        assert_eq!(call(&free, "direct", direct, None).await["body"], "hello");
+        // A plugin that names no site has nobody to ask.
+        let none = call(&free, "pages", urls, None).await;
+        assert!(none[0]["error"].is_string());
+        free.shutdown().await;
+    }
+
+    fn median(mut times: Vec<f64>) -> f64 {
+        times.sort_by(f64::total_cmp);
+        times[times.len() / 2]
+    }
+
+    /// `cargo test -p nexteda-host --lib through_a_plugin -- --ignored --nocapture`. Uses a public
+    /// catalogue that needs no account; nothing about the user or a project is sent.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "uses the internet"]
+    async fn live_part_stock_and_timing() {
+        let (node, _) = node().expect("node");
+        let web_script = repository("crates/host/tests/fixtures/web-plugin/web.mjs");
+        let free = start(&node, &web_script, false, None).await;
+
+        // The way through the host against a direct one, without the internet's own spread.
+        let small = Server::start("127.0.0.1", |path, s| {
+            let size = path.trim_start_matches('/').parse().unwrap_or(0);
+            ok(s, &vec![b'a'; size]);
+        });
+        for (size, times) in [(1024, 200), (1024 * 1024, 30)] {
+            let mut rig = local(&["parts.example"], &[("parts.example", &["127.0.0.1"])]);
+            rig.limits.max_body_bytes = MAX_BODY_BYTES;
+            let http = rig.http();
+            let plugin = start(&node, &web_script, false, Some(http.clone())).await;
+            let (mut hosted, mut direct) = (Vec::new(), Vec::new());
+            for _ in 0..times {
+                let web = http.open().unwrap();
+                let url = format!("http://parts.example:{}/{size}", small.port);
+                let started = Instant::now();
+                let page = call(&plugin, "pages", json!({ "urls": [url] }), Some(&web)).await;
+                hosted.push(started.elapsed().as_secs_f64() * 1e3);
+                assert_eq!(page[0]["body"].as_str().unwrap().len(), size);
+                let url = format!("http://127.0.0.1:{}/{size}", small.port);
+                let started = Instant::now();
+                let page = call(&free, "direct", json!({ "url": url }), None).await;
+                direct.push(started.elapsed().as_secs_f64() * 1e3);
+                assert_eq!(page["body"].as_str().unwrap().len(), size);
+            }
+            println!(
+                "local {size} B x{times}: direct {:.2} ms, through the host {:.2} ms",
+                median(direct),
+                median(hosted)
+            );
+            plugin.shutdown().await;
+        }
+
+        let site = "jlcsearch.tscircuit.com";
+        let http = Arc::new(PluginHttp::new(vec![site.into()]).unwrap());
+        let sample = repository("examples/plugins/part-stock/server.mjs");
+        let plugin = start(&node, &sample, true, Some(http.clone())).await;
+        let (mut hosted, mut direct) = (Vec::new(), Vec::new());
+        let page = json!({ "url": format!("https://{site}/api/search?q=C25804&limit=5") });
+        for round in 0..11 {
+            let web = http.open().unwrap();
+            let started = Instant::now();
+            let found = call(&plugin, "part_stock", json!({ "codes": ["C25804"] }), Some(&web)).await;
+            let took = started.elapsed().as_secs_f64() * 1e3;
+            assert_eq!(found["parts"][0]["found"], true, "{found}");
+            let sent = web.finish();
+            let started = Instant::now();
+            let own = call(&free, "direct", page.clone(), None).await;
+            let own_took = started.elapsed().as_secs_f64() * 1e3;
+            assert_eq!(own["status"], 200, "{own}");
+            if round == 0 {
+                println!("answer: {found}\nrecord: {}", json!(sent));
+                println!("first: direct {own_took:.0} ms, through the host {took:.0} ms");
+            } else {
+                hosted.push(took);
+                direct.push(own_took);
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        println!(
+            "{site} x{}: direct {:.0} ms, through the host {:.0} ms",
+            hosted.len(),
+            median(direct),
+            median(hosted)
+        );
+        plugin.shutdown().await;
+        free.shutdown().await;
+    }
+}
