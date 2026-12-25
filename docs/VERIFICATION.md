@@ -139,6 +139,8 @@ cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_searches --
 # 用 jlceda_apply_schematic 画出用例 1 的整张原理图，重开回读的网表要与 testcases/01-mcu-sht40-board/schematic.json 一致；
 # NEXTEDA_KEEP_RENDERS=<目录> 会把渲染图复制出来
 cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_draws -- --ignored --nocapture
+# 多页工程里只画其中一页（#375）：NEXTEDA_EDA_PROJECT 指向多页工程的文件夹（只用临时副本），NEXTEDA_EDA_PAGE 指定页，空白页也要 verified
+NEXTEDA_EDA_PROJECT=<工程文件夹> NEXTEDA_EDA_PAGE=P2 cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_edits -- --ignored --nocapture
 # 接着用 jlceda_apply_pcb 摆件、铺铜，再故意短路一次：要返回 rolled_back，副本每个文件和短路前逐字节相同（#234）
 cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_lays_out -- --ignored --nocapture
 # 导出整张原理图给审图用（#365）：NEXTEDA_EDA_PROJECT 指向放 .eprj3 的文件夹，只读它的临时副本

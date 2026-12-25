@@ -1717,6 +1717,64 @@ fn live_mcp_renders_a_project() -> Result<()> {
     Ok(())
 }
 
+/// Draws a capacitor on page `NEXTEDA_EDA_PAGE` of a copy of the project in `NEXTEDA_EDA_PROJECT`,
+/// which has more pages. A page without parts used to read as having no nets, so the nets of the
+/// other pages looked as if this drawing had made them.
+#[test]
+#[ignore = "requires official desktop CLI, half-offline mode, NEXTEDA_EDA_PROJECT and NEXTEDA_EDA_PAGE"]
+fn live_mcp_edits_one_page_of_several() -> Result<()> {
+    let source =
+        PathBuf::from(std::env::var_os("NEXTEDA_EDA_PROJECT").context("set NEXTEDA_EDA_PROJECT")?);
+    let page = std::env::var("NEXTEDA_EDA_PAGE").context("set NEXTEDA_EDA_PAGE")?;
+    let before = tree_bytes(&source)?;
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path().canonicalize()?;
+    let dir = host_style_workcopy(&root, &source)?;
+    let manifest = std::fs::read_dir(&dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| p.extension().is_some_and(|e| e == "eprj3"))
+        .context("no .eprj3 in the project folder")?;
+    let mut client = McpClient::spawn()?;
+    client.init()?;
+    let mut request = json!({
+        "workcopyManifest": manifest,
+        "page": page,
+        "nets": [
+            {"net": "NEXTEDA_LIVE_A", "pins": ["C99.1"]},
+            {"net": "NEXTEDA_LIVE_B", "pins": ["C99.2"]}
+        ]
+    });
+    // The first free spot of a few around the page frame.
+    let mut drawable = false;
+    for (x, y) in [(100, 100), (1000, 100), (100, 760), (600, 100), (1000, 400)] {
+        request["parts"] =
+            json!([{"designator": "C99", "lcsc": "C14663", "x": x, "y": y, "rotation": 270}]);
+        let plan = tool_ok(&mut client, "jlceda_plan_schematic", request.clone())?;
+        drawable = plan["drawable"] == true;
+        if drawable {
+            break;
+        }
+    }
+    assert!(drawable, "no free spot for C99 on {page}");
+    let started = std::time::Instant::now();
+    let drawn = tool_ok(&mut client, "jlceda_apply_schematic", request)?;
+    eprintln!("{:?} {drawn}", started.elapsed());
+    client.shutdown()?;
+
+    assert_eq!(drawn["status"], "verified", "{drawn}");
+    let diff = &drawn["semanticDiff"];
+    assert_eq!(diff["partsAdded"], json!(["C99"]), "{diff}");
+    assert_eq!(
+        diff["schematicNetsAdded"],
+        json!(["NEXTEDA_LIVE_A", "NEXTEDA_LIVE_B"]),
+        "{diff}"
+    );
+    assert_eq!(diff["schematicNetsModified"], json!([]), "{diff}");
+    assert_eq!(diff["schematicNetsRemoved"], json!([]), "{diff}");
+    assert_eq!(tree_bytes(&source)?, before);
+    Ok(())
+}
+
 /// One edit far past the old 3-change, 472-byte M0 limits. `NEXTEDA_EDA_BATCH` lists the
 /// resistor counts to try (default `12`), each on a fresh copy; the times go to stderr.
 #[test]

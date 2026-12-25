@@ -166,6 +166,15 @@ test('parts that only share a designator are refused by name', async () => {
   }
 });
 
+test('a page without parts has the nets of the other pages', async () => {
+  const {editor} = fixture();
+  editor.sch_PrimitiveComponent.getAll = async () => [];
+  editor.sch_ManufactureData.getNetlistFile = async () => ({text:async () => '!PADS-\n*SIGNAL* GND\nR1.2 C1.2\n*END*'});
+  assert.deepEqual({...(await readAll(editor)).nets}, {GND:['C1.2', 'R1.2']});
+  editor.sch_ManufactureData.getNetlistFile = async () => undefined;
+  await assert.rejects(readAll(editor), /missing netlist/);
+});
+
 test('pins the editor lists for a part but gives no position for stop the read', async () => {
   const {editor} = fixture();
   editor.sch_SourcePin.getGeometry = async () => ({ok:true, value:pins.slice(1)});

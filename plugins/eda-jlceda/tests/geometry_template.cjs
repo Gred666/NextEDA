@@ -56,6 +56,7 @@ function fixture() {
     sch_Document:{waitForAllDocsConsistent:async () => ({ok:true})},
     sch_PrimitiveComponent:{getAll:async () => []},
     sch_PrimitiveWire:{getAll:async () => []},
+    sch_ManufactureData:{getNetlistFile:async () => ({text:async () => '!PADS-\n*END*'})},
     pcb_ManufactureData:{getNetlistFile:async () => ({text:async () => '!PADS-\n*END*'})},
     pcb_Layer:{getAllLayers:async () => [
       {id:1,type:'SIGNAL',layerStatus:1,name:'Top Layer',color:'#ff0000'}, {id:2,type:'SIGNAL',layerStatus:2}, {id:3,type:'SILKSCREEN',layerStatus:1},
