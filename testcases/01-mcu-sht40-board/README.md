@@ -164,6 +164,7 @@ NEXTEDA_CASE1_EXPORT=testcases/01-mcu-sht40-board/fixtures/export node testcases
 | `c1-live-connections` | 供电、地、I²C 与上拉、EN、两个 CC 各一颗独立 5.1 kΩ |
 | `c1-live-citations-read`（参考，不计分） | 引的页是本次用手册工具读过的 |
 | `c1-live-review`（参考，不计分） | 方案过审图，除缺封装（R017）外没有 P0/P1 |
+| `c1-live-packs`（参考，不计分） | 会话记录里读成功过 MCU 技能包（`nexteda.pack-mcu-hardware-skills`）的技能或踩坑文件（#254）：C 组认 `pack_read`，B 组认点到文件名的本地命令，A 组没有技能包，记未验证 |
 
 引用和审图原来按「本次用手册工具读过」「过审图」判，这两样只有完整 NextEDA 才有；三组对照（#356）要同一把尺子，所以计分项改成和插件无关的判法，原来的两项留作参考。提示词也不再写「用手册工具读」，只说手册在哪、SHA-256 是多少。
 

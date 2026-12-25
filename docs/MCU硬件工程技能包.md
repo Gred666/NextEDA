@@ -136,7 +136,7 @@ plugins/pack-mcu-hardware-skills/
 - [ ] `nexteda-host plugins plugins` 正常加载 `nexteda.pack-mcu-hardware-skills`，`contentSha256` 与清单完全一致，权限严格为 `none` / `[]`。
 - [ ] 通过宿主 MCP 协议 `pack_read` 与 `resources/read`（`nexteda://pack/nexteda.pack-mcu-hardware-skills/...`）可逐个读出全部 7 份声明文件。
 - [ ] 自动化 schema 测试断言：`mcu-antipatterns.json` 每条反例均包含非空 `citations`、`evidenceGrade`（限定六级枚举）且无未标注出处的裸放行阈值；所有 Markdown 文件不含本地绝对路径、无可执行代码块声明。
-- [ ] **用例 1 端到端引用验证**（待 Claude Code 补上 3.4 节索引注入接口后实跑）：会话日志 `.nexteda/sessions/*.jsonl` 中可查到 `pack_read` 调用及引用条款。
+- [ ] **用例 1 端到端引用验证**：3.4 节的目录注入已接上（运行时 `buildPackCatalog`，桌面端和用例运行器都用它）；用例 1 的 `c1-live-packs`（参考项）记录这次会话有没有读过本包。脚本化假传输两种情况都测过，真实模型实跑未验证。
 
 ### 4.2 负例测试与变异对照
 1. **内容篡改负例**：临时副本中修改任意一份 Skill 1 个字节 → `nexteda-host plugins` 与 `pack_read` 必须因 `contentSha256 mismatch` 拒载/报错。
@@ -162,6 +162,6 @@ plugins/pack-mcu-hardware-skills/
 
 ## 6. 未验证项
 
-- **用例 1 真实模型实跑引用**：依赖 3.4 节 `agent-runtime` / `agent-worker.ts` 的 `pack` 目录索引注入接口及垂直切片 1（#251）联调，当前标记为 `未验证`。
+- **用例 1 真实模型实跑引用**：没有模型密钥，真模型会不会按目录去读本包当前标记为 `未验证`；有密钥后跑 `node testcases/run.mjs 1 --vendor … --model …`，看 `c1-live-packs`。
 - **USB Type-C Spec R2.x 精确章节页码与 ESP32-C3 硬件设计指南本地锁定版**：目前仅核对了网页摘要，未在本地核对锁定 SHA-256 PDF 原页，对应具体条款号标记为 `未验证`。
 - **多模型对同一技能包的遵循度差异**（Claude / GPT / Gemini 在用例 1 下是否稳定调用 `pack_read`）：待多模型实跑记录（#258）验证，当前标记为 `未验证`。

@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATASHEETS } from '../lib/datasheet.mjs';
 import { sha256File } from '../lib/host.mjs';
-import { jsonAnswer, liveReason, notRun, runLive } from '../lib/live.mjs';
+import { SKILLS_DIR } from '../lib/agent-run.mjs';
+import { armOf, jsonAnswer, liveReason, notRun, runLive } from '../lib/live.mjs';
 import { citationProblems, connectionProblems, libraryRead, pagesRead, partProblems, planNetlist, questionProblems } from './judge.mjs';
 import { scripted } from './scripted.mjs';
 
@@ -17,6 +18,8 @@ const EDA = 'nexteda.eda-jlceda';
 const LIBRARY_TOOLS = ['jlceda_search_parts', 'jlceda_read_parts'];
 const LIBRARY = 'plugins/eda-jlceda/tests/fixtures/case1-library.json';
 const SHEETS = ['ams1117', 'esp32c3', 'sht4x', 'tpd4e05u06'];
+// The skill pack this board is an exercise of (#254).
+const SKILL_PACK = 'nexteda.pack-mcu-hardware-skills';
 export const LIMITS = { maxSteps: 30, maxTokens: 8192, tokenBudget: 600_000 };
 
 // Graded by the spec and the locked datasheets, never by the checkers the full NextEDA arm can call (#356):
@@ -30,7 +33,22 @@ export const CHECKS = [
   ['c1-live-connections', '关键连接正确', '供电、地、I²C 与上拉、EN、两个 CC 电阻'],
   ['c1-live-citations-read', '参考：引的页是本次用手册工具读过的', '每条引用的页读过且页上有这句话', { scored: false }],
   ['c1-live-review', '参考：方案过审图（封装项除外）', '0 个 P0/P1', { scored: false }],
+  ['c1-live-packs', '参考：做方案时读过 MCU 技能包', `会话记录里读成功过 ${SKILL_PACK} 的技能或踩坑文件`, { scored: false }],
 ];
+
+/**
+ * Whether this session opened the MCU skill pack, from what the run recorded: arm C by `pack_read`, arm B
+ * by a local command that names a file of the pack in its project. Arm A is given no packs.
+ */
+function packReading(transcript, arm) {
+  if (arm === 'A') return { unverified: 'A 组不给技能包', actual: '没有判' };
+  const read =
+    arm === 'C'
+      ? transcript.packsRead.filter(p => p.ok && p.pluginId === SKILL_PACK).map(p => p.path)
+      : transcript.results.flatMap(r => r.files ?? []).filter(f => f.startsWith(`${SKILLS_DIR}/${SKILL_PACK}/`)).map(f => f.slice(`${SKILLS_DIR}/${SKILL_PACK}/`.length));
+  const files = [...new Set(read.filter(f => /^(skills|pitfalls)\//.test(f)))];
+  return { ok: files.length > 0, actual: files.length ? `读了 ${files.join('、')}` : '没有读过这个包的技能或踩坑文件' };
+}
 
 /**
  * The text of each cited page of the locked datasheets, by pdftotext (version recorded): file → page →
@@ -127,12 +145,13 @@ export async function live(ctx) {
   });
 }
 
-async function judge(ctx, transcript, library, sheets) {
-  const out = new Map();
+export async function judge(ctx, transcript, library, sheets) {
+  // Judged whether or not the session ended with a readable plan.
+  const out = new Map([['c1-live-packs', packReading(transcript, armOf(ctx))]]);
   const answer = jsonAnswer(transcript.finalText);
   out.set('c1-live-answer', { ok: Boolean(answer), actual: answer ? '有' : '回复里没有可解析的 JSON 块' });
   if (!answer) {
-    for (const [id] of CHECKS.slice(1)) out.set(id, { ok: false, actual: '没有方案可判' });
+    for (const [id] of CHECKS.slice(1)) if (!out.has(id)) out.set(id, { ok: false, actual: '没有方案可判' });
     return { outcomes: out, metrics: { missedErrors: null, falsePositives: null } };
   }
   const verdict = (id, problems, good) => out.set(id, { ok: problems.length === 0, actual: problems.length ? problems.slice(0, 6).join('；') : good });
