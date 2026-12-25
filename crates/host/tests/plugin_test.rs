@@ -49,6 +49,65 @@ fn variant(file: &str, from: &str, to: &str) -> tempfile::TempDir {
     dir
 }
 
+/// What a market's CI refuses to list: a plugin whose self-check fails, or with no licence (#449).
+#[test]
+fn a_market_lists_only_what_passes_its_self_check_and_names_a_licence() {
+    if run(&example()).is_none() {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return;
+    }
+    let market = tempfile::tempdir().unwrap();
+    let cases = [
+        ("good", "example.good", "MIT", ""),
+        ("noisy", "example.noisy", "MIT", "console.log('starting');\n"),
+        ("bare", "example.bare", "NOASSERTION", ""),
+    ];
+    let mut entries = Vec::new();
+    for (folder, id, license, noise) in cases {
+        let dir = market.path().join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(example().join("nexteda-plugin.json")).unwrap())
+                .unwrap();
+        manifest["id"] = id.into();
+        manifest["name"] = folder.into();
+        manifest["license"] = license.into();
+        fs::write(dir.join("nexteda-plugin.json"), manifest.to_string()).unwrap();
+        let server = fs::read_to_string(example().join("server.mjs")).unwrap();
+        fs::write(dir.join("server.mjs"), format!("{noise}{server}")).unwrap();
+        let checked = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
+            .arg("plugin-check")
+            .arg(&dir)
+            .env("NEXTEDA_DATA_DIR", market.path().join("data"))
+            .output()
+            .unwrap();
+        let checked: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+        entries.push(serde_json::json!({ "id": id, "name": folder, "version": manifest["version"],
+            "digest": checked["digest"], "permissions": checked["manifest"]["permissions"],
+            "source": folder }));
+    }
+    let index = serde_json::json!({ "schemaVersion": 2, "sequence": 1, "plugins": entries });
+    fs::write(market.path().join("marketplace.json"), index.to_string()).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
+        .arg("market-check")
+        .arg(market.path())
+        .env_remove("NEXTEDA_NODE")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(why.contains("2 of 3"), "{why}");
+    assert!(said.contains("ok\texample.good\t0.1.0\tMIT"), "{said}");
+    assert!(said.contains("FAIL\texample.noisy"), "{said}");
+    assert!(said.contains("失败  stdout 只有协议消息"), "{said}");
+    assert!(
+        said.contains("FAIL\texample.bare\t清单的 license 没写开源许可"),
+        "{said}"
+    );
+}
+
 #[test]
 fn the_example_plugin_passes() {
     let Some((passed, report)) = run(&example()) else {

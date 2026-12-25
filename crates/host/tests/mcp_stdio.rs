@@ -3679,6 +3679,9 @@ fn mcp_stdio_a_withdrawn_version_leaves_the_project() -> Result<()> {
     let mine = manager.call_tool("plugin_list", json!({}))?;
     let row = &mine["structuredContent"]["plugins"][0];
     assert_eq!(row["withdrawn"]["reason"], "读数偏大", "{mine}");
+    // What the list tells apart from what ships with the application.
+    assert_eq!(row["market"], location, "{mine}");
+    assert_eq!(row["license"], "MIT", "{mine}");
     let on = json!({ "id": "d.probe", "enabled": true });
     let refused = manager.call_tool("plugin_set_enabled", on)?;
     assert_eq!(
