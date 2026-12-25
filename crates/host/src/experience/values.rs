@@ -26,6 +26,21 @@ pub(crate) struct ExtractedValue {
     pub(crate) token: String,
     pub(crate) start: usize,
     pub(crate) end: usize,
+    /// Both ends of the range it was written in (`-40~85 ℃`); temperatures only.
+    pub(crate) range: Option<(f64, f64)>,
+}
+
+impl ExtractedValue {
+    fn new(dim: Dimension, si: f64, start: usize, end: usize) -> Self {
+        Self {
+            dim,
+            si,
+            token: canonical_token(dim, si),
+            start,
+            end,
+            range: None,
+        }
+    }
 }
 
 pub(crate) fn canonical_token(dim: Dimension, si: f64) -> String {
@@ -67,10 +82,13 @@ fn is_left_boundary(text: &str, idx: usize) -> bool {
 }
 
 fn is_right_boundary(text: &str, idx: usize) -> bool {
-    let Some(next) = text[idx..].chars().next() else {
-        return true;
-    };
-    !next.is_ascii_alphanumeric() && next != '.' && next != '_'
+    let mut rest = text[idx..].chars();
+    match rest.next() {
+        None => true,
+        // "at 3.3V." ends a sentence; "3V3.1" goes on.
+        Some('.') => !rest.next().is_some_and(|c| c.is_ascii_alphanumeric()),
+        Some(next) => !next.is_ascii_alphanumeric() && next != '_',
+    }
 }
 
 fn line_slice(text: &str, start: usize, end: usize) -> (&str, usize) {
@@ -220,6 +238,16 @@ const EXPLICIT_UNITS: &[(&str, Dimension, f64)] = &[
     ("KΩ", Dimension::Resistance, 1e3),
     ("kΩ", Dimension::Resistance, 1e3),
     ("KΩ", Dimension::Resistance, 1e3),
+    ("kOhm", Dimension::Resistance, 1e3),
+    ("KOhm", Dimension::Resistance, 1e3),
+    ("Kohm", Dimension::Resistance, 1e3),
+    ("KOHM", Dimension::Resistance, 1e3),
+    ("mOhm", Dimension::Resistance, 1e-3),
+    ("MOhm", Dimension::Resistance, 1e6),
+    ("MOHM", Dimension::Resistance, 1e6),
+    ("Ohms", Dimension::Resistance, 1.0),
+    ("Ohm", Dimension::Resistance, 1.0),
+    ("OHM", Dimension::Resistance, 1.0),
     ("ohms", Dimension::Resistance, 1.0),
     ("ohm", Dimension::Resistance, 1.0),
     ("Ω", Dimension::Resistance, 1.0),
@@ -260,6 +288,12 @@ const EXPLICIT_UNITS: &[(&str, Dimension, f64)] = &[
     ("kHz", Dimension::Frequency, 1e3),
     ("KHz", Dimension::Frequency, 1e3),
     ("khz", Dimension::Frequency, 1e3),
+    // Nobody means millihertz in all-lowercase or all-uppercase.
+    ("GHZ", Dimension::Frequency, 1e9),
+    ("MHZ", Dimension::Frequency, 1e6),
+    ("mhz", Dimension::Frequency, 1e6),
+    ("KHZ", Dimension::Frequency, 1e3),
+    ("Khz", Dimension::Frequency, 1e3),
     ("mHz", Dimension::Frequency, 1e-3),
     ("Hz", Dimension::Frequency, 1.0),
     ("hz", Dimension::Frequency, 1.0),
@@ -276,6 +310,12 @@ const EXPLICIT_UNITS: &[(&str, Dimension, f64)] = &[
     ("kV", Dimension::Voltage, 1e3),
     ("KV", Dimension::Voltage, 1e3),
     ("MV", Dimension::Voltage, 1e6),
+    ("Vout", Dimension::Voltage, 1.0),
+    ("VOUT", Dimension::Voltage, 1.0),
+    ("Vin", Dimension::Voltage, 1.0),
+    ("VIN", Dimension::Voltage, 1.0),
+    ("Vpp", Dimension::Voltage, 1.0),
+    ("Vrms", Dimension::Voltage, 1.0),
     ("Vdc", Dimension::Voltage, 1.0),
     ("VDC", Dimension::Voltage, 1.0),
     ("Vac", Dimension::Voltage, 1.0),
@@ -285,6 +325,8 @@ const EXPLICIT_UNITS: &[(&str, Dimension, f64)] = &[
     // Current (m=milli; right boundary rejects mAh)
     ("mA", Dimension::Current, 1e-3),
     ("ma", Dimension::Current, 1e-3),
+    ("MA", Dimension::Current, 1e-3),
+    ("UA", Dimension::Current, 1e-6),
     ("µA", Dimension::Current, 1e-6),
     ("μA", Dimension::Current, 1e-6),
     ("uA", Dimension::Current, 1e-6),
@@ -394,6 +436,51 @@ fn scan_number(s: &str) -> Option<(usize, bool)> {
     Some((int_len, false))
 }
 
+/// The number that ends `text`, with where it starts; a minus sign counts when nothing is glued to it.
+fn trailing_number(text: &str) -> Option<(f64, usize)> {
+    let digits = text.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let number: f64 = text[digits.len()..].parse().ok()?;
+    let unsigned = digits.trim_end_matches(['-', '−']);
+    if digits.len() > unsigned.len() && is_left_boundary(digits, unsigned.len()) {
+        return Some((-number, unsigned.len()));
+    }
+    is_left_boundary(text, digits.len()).then_some((number, digits.len()))
+}
+
+/// For the `4` of `1/4W`: the numerator and where it starts.
+fn fraction_start(text: &str, denominator: usize) -> Option<(f64, usize)> {
+    trailing_number(text[..denominator].strip_suffix('/')?)
+}
+
+/// Add a temperature, tying it to the lower end when it closes a range. In `-40~85 ℃` the lower
+/// end carries no unit of its own.
+fn push_temperature(text: &str, out: &mut Vec<ExtractedValue>, mut high: ExtractedValue) {
+    const SEPARATORS: &[&str] = &["~", "～", "-", "–", "—", "至", "到", "to", "..."];
+    let before = text[..high.start].trim_end_matches('+').trim_end();
+    if let Some(head) = SEPARATORS.iter().find_map(|sep| before.strip_suffix(sep)) {
+        let head = head.trim_end();
+        match out.last_mut() {
+            Some(low) if low.dim == Dimension::Temperature && low.end == head.len() => {
+                high.range = Some((low.si.min(high.si), low.si.max(high.si)));
+                low.range = high.range;
+            }
+            last => {
+                let from = last.map_or(0, |v| v.end);
+                if let Some((si, start)) = trailing_number(head)
+                    && start >= from
+                {
+                    let mut low =
+                        ExtractedValue::new(Dimension::Temperature, si, start, head.len());
+                    high.range = Some((si.min(high.si), si.max(high.si)));
+                    low.range = high.range;
+                    out.push(low);
+                }
+            }
+        }
+    }
+    out.push(high);
+}
+
 /// Scan free text (mixed Chinese/English) and extract physical values with canonical tokens.
 pub(crate) fn extract_values(text: &str) -> Vec<ExtractedValue> {
     let mut out = Vec::new();
@@ -410,9 +497,9 @@ pub(crate) fn extract_values(text: &str) -> Vec<ExtractedValue> {
         }
 
         // Negative temperature, e.g. `-30 °C` or `-40℃`
-        if ch == '-' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
-            if let Some((num_len, _)) = scan_number(&text[i + 1..]) {
-                let num_end = i + 1 + num_len;
+        if matches!(ch, '-' | '−') && bytes.get(next_i).is_some_and(u8::is_ascii_digit) {
+            if let Some((num_len, _)) = scan_number(&text[next_i..]) {
+                let num_end = next_i + num_len;
                 let unit_start = num_end
                     + text[num_end..]
                         .bytes()
@@ -420,17 +507,11 @@ pub(crate) fn extract_values(text: &str) -> Vec<ExtractedValue> {
                         .count();
                 if let Some((u_len, dim, scale)) =
                     match_unit_prefix(&text[unit_start..], TEMP_UNITS)
-                    && let Ok(val) = text[i + 1..num_end].parse::<f64>()
+                    && let Ok(val) = text[next_i..num_end].parse::<f64>()
                 {
                     let si = -val * scale;
                     let end = unit_start + u_len;
-                    out.push(ExtractedValue {
-                        dim,
-                        si,
-                        token: canonical_token(dim, si),
-                        start: i,
-                        end,
-                    });
+                    push_temperature(text, &mut out, ExtractedValue::new(dim, si, i, end));
                     i = end;
                     continue;
                 }
@@ -439,21 +520,23 @@ pub(crate) fn extract_values(text: &str) -> Vec<ExtractedValue> {
             continue;
         }
 
-        // Leading-R SMD resistor marking, e.g. `R100` (0.1 Ω), `R22` (0.22 Ω), `R050` (0.05 Ω).
-        // Require 2..=3 digits so schematic designators like `R1`..`R9` are never matched.
+        // Leading-R SMD resistor marking, e.g. `R100` (0.1 Ω), `R050` (0.05 Ω). With two digits it is
+        // more often a designator, so `R22` (0.22 Ω) needs a word like 采样 next to it.
         if ch == 'R' {
             let digits_len = scan_digits(&text[i + 1..]);
-            if (2..=3).contains(&digits_len) && is_right_boundary(text, i + 1 + digits_len) {
+            let end = i + 1 + digits_len;
+            let is_marking = match digits_len {
+                2 => {
+                    let (line, pos) = line_slice(text, i, end);
+                    nearest_keyword_dist(line, pos, RESISTOR_KEYWORDS).is_some()
+                }
+                3 => true,
+                _ => false,
+            };
+            if is_marking && is_right_boundary(text, end) {
                 let frac = &text[i + 1..i + 1 + digits_len];
                 if let Ok(val) = format!("0.{frac}").parse::<f64>() {
-                    let end = i + 1 + digits_len;
-                    out.push(ExtractedValue {
-                        dim: Dimension::Resistance,
-                        si: val,
-                        token: canonical_token(Dimension::Resistance, val),
-                        start: i,
-                        end,
-                    });
+                    out.push(ExtractedValue::new(Dimension::Resistance, val, i, end));
                     i = end;
                     continue;
                 }
@@ -493,6 +576,8 @@ pub(crate) fn extract_values(text: &str) -> Vec<ExtractedValue> {
                         | 'µ'
                         | 'μ'
                 )
+                // 4N35, 6N137 and 7N60 are part numbers; capacitances have one digit there (4n7).
+                && !(matches!(rkm_ch, 'n' | 'N') && frac_len > 1)
                 && is_right_boundary(text, rkm_end)
                 && let Ok(val) = format!(
                     "{}.{}",
@@ -533,13 +618,7 @@ pub(crate) fn extract_values(text: &str) -> Vec<ExtractedValue> {
                     }
                     _ => unreachable!(),
                 };
-                out.push(ExtractedValue {
-                    dim,
-                    si,
-                    token: canonical_token(dim, si),
-                    start: i,
-                    end: rkm_end,
-                });
+                out.push(ExtractedValue::new(dim, si, i, rkm_end));
                 i = rkm_end;
                 continue;
             }
@@ -563,15 +642,20 @@ pub(crate) fn extract_values(text: &str) -> Vec<ExtractedValue> {
         let had_space = spaces > 0;
 
         if let Some((u_len, dim, scale)) = match_unit_prefix(&text[unit_start..], EXPLICIT_UNITS) {
-            let si = val * scale;
             let end = unit_start + u_len;
-            out.push(ExtractedValue {
-                dim,
-                si,
-                token: canonical_token(dim, si),
-                start: i,
-                end,
-            });
+            // `1/4W` is a quarter of a watt.
+            let (val, start) = match fraction_start(text, i) {
+                Some((numerator, start)) if dim == Dimension::Power && val > 0.0 => {
+                    (numerator / val, start)
+                }
+                _ => (val, i),
+            };
+            let value = ExtractedValue::new(dim, val * scale, start, end);
+            if dim == Dimension::Temperature {
+                push_temperature(text, &mut out, value);
+            } else {
+                out.push(value);
+            }
             i = end;
             continue;
         }
@@ -591,16 +675,23 @@ pub(crate) fn extract_values(text: &str) -> Vec<ExtractedValue> {
                         Some((Dimension::Capacitance, val * 1e-12))
                     }
                     'M' if has_freq_context(line, pos) => Some((Dimension::Frequency, val * 1e6)),
+                    'M' if nearest_keyword_dist(line, pos, RESISTOR_KEYWORDS).is_some() => {
+                        Some((Dimension::Resistance, val * 1e6))
+                    }
+                    'n' | 'u' | 'µ' | 'μ' => {
+                        let scale = if u_ch == 'n' { 1e-9 } else { 1e-6 };
+                        if prefers_inductor(line, pos, CAP_KEYWORDS) {
+                            Some((Dimension::Inductance, val * scale))
+                        } else if has_cap_context(line, pos) {
+                            Some((Dimension::Capacitance, val * scale))
+                        } else {
+                            None
+                        }
+                    }
                     _ => None,
                 };
                 if let Some((dim, si)) = matched {
-                    out.push(ExtractedValue {
-                        dim,
-                        si,
-                        token: canonical_token(dim, si),
-                        start: i,
-                        end: u_end,
-                    });
+                    out.push(ExtractedValue::new(dim, si, i, u_end));
                     i = u_end;
                     continue;
                 }
@@ -612,13 +703,12 @@ pub(crate) fn extract_values(text: &str) -> Vec<ExtractedValue> {
             let num_str = &text[i..num_end];
             let (line, pos) = line_slice(text, i, num_end);
             if num_str == "32768" && has_freq_context(line, pos) {
-                out.push(ExtractedValue {
-                    dim: Dimension::Frequency,
-                    si: 32_768.0,
-                    token: canonical_token(Dimension::Frequency, 32_768.0),
-                    start: i,
-                    end: num_end,
-                });
+                out.push(ExtractedValue::new(
+                    Dimension::Frequency,
+                    32_768.0,
+                    i,
+                    num_end,
+                ));
                 i = num_end;
                 continue;
             }
@@ -631,13 +721,12 @@ pub(crate) fn extract_values(text: &str) -> Vec<ExtractedValue> {
                     let sig = ((b[0] - b'0') * 10 + (b[1] - b'0')) as f64;
                     let mult = 10f64.powi((b[2] - b'0') as i32);
                     let farads = sig * mult * 1e-12;
-                    out.push(ExtractedValue {
-                        dim: Dimension::Capacitance,
-                        si: farads,
-                        token: canonical_token(Dimension::Capacitance, farads),
-                        start: i,
-                        end: num_end,
-                    });
+                    out.push(ExtractedValue::new(
+                        Dimension::Capacitance,
+                        farads,
+                        i,
+                        num_end,
+                    ));
                     i = num_end;
                     continue;
                 }
@@ -860,21 +949,74 @@ fn is_blank_field(s: Option<&str>) -> Option<&str> {
     }
 }
 
-/// Return the unique value on `dim` if and only if all extracted values on that dimension agree
-/// (within 1%); returns `None` when absent or ambiguous (multiple distinct values).
-fn unique_dim_value(values: &[ExtractedValue], dim: Dimension) -> Option<f64> {
-    let mut unique: Vec<f64> = Vec::new();
+/// Quantities that share a unit with an operating condition but are not one.
+const NOT_CONDITIONS: &[&str] = &[
+    "温升",
+    "纹波",
+    "压差",
+    "压降",
+    "噪声",
+    "失调",
+    "误差",
+    "偏差",
+    "阈值",
+    "静态",
+    "待机",
+    "休眠",
+    "漏电",
+    "esd",
+    "ripple",
+    "dropout",
+    "noise",
+    "offset",
+    "threshold",
+    "quiescent",
+    "standby",
+    "leakage",
+    "sleep",
+    "rise",
+];
+
+/// The values of `text` that say under what conditions something ran.
+fn condition_values(text: &str) -> Vec<ExtractedValue> {
+    let mut values = extract_values(text);
+    values.retain(|v| {
+        let clause = text[..v.start]
+            .rsplit(['，', ',', '。', '；', ';', '、', '\n'])
+            .next()
+            .unwrap_or_default()
+            .to_lowercase();
+        !NOT_CONDITIONS.iter().any(|word| clause.contains(word))
+    });
+    values
+}
+
+/// The one value `text` gives on `dim`, as a range from itself to itself, or the one range.
+/// `None` when it gives none, or several that differ by more than 1%.
+fn unique_dim_range(values: &[ExtractedValue], dim: Dimension) -> Option<(f64, f64)> {
+    let close = |a: f64, b: f64| {
+        let diff = (a - b).abs();
+        diff <= a.abs().max(b.abs()).max(1e-12) * 0.01
+            || (dim == Dimension::Temperature && diff <= 0.5)
+    };
+    let mut found: Option<(f64, f64)> = None;
     for v in values.iter().filter(|v| v.dim == dim) {
-        let dup = unique.iter().any(|&u| {
-            let diff = (u - v.si).abs();
-            let scale = u.abs().max(v.si.abs()).max(1e-12);
-            diff <= scale * 0.01 || (dim == Dimension::Temperature && diff <= 0.5)
-        });
-        if !dup {
-            unique.push(v.si);
+        let range = v.range.unwrap_or((v.si, v.si));
+        match found {
+            None => found = Some(range),
+            Some(seen) if close(seen.0, range.0) && close(seen.1, range.1) => {}
+            Some(_) => return None,
         }
     }
-    (unique.len() == 1).then(|| unique[0])
+    found
+}
+
+fn format_range(dim: Dimension, (low, high): (f64, f64)) -> String {
+    if low == high {
+        format_value(dim, high)
+    } else {
+        format!("{} ~ {}", format_value(dim, low), format_value(dim, high))
+    }
 }
 
 /// Extract standalone IC/SMD package tokens (not embedded inside part numbers).
@@ -992,7 +1134,7 @@ pub(crate) fn compare_conditions(
     meas_load: Option<&str>,
     meas_temp: Option<&str>,
 ) -> Vec<String> {
-    let q_vals = extract_values(query);
+    let q_vals = condition_values(query);
     let mut rec_text = String::from(record_conditions);
     for extra in [meas_voltage, meas_load, meas_temp] {
         if let Some(s) = is_blank_field(extra) {
@@ -1000,7 +1142,7 @@ pub(crate) fn compare_conditions(
             rec_text.push_str(s);
         }
     }
-    let r_vals = extract_values(&rec_text);
+    let r_vals = condition_values(&rec_text);
 
     let mut warnings = Vec::new();
     for dim in [
@@ -1009,30 +1151,28 @@ pub(crate) fn compare_conditions(
         Dimension::Temperature,
         Dimension::Frequency,
     ] {
-        let (Some(qv), Some(rv)) = (
-            unique_dim_value(&q_vals, dim),
-            unique_dim_value(&r_vals, dim),
+        let (Some(asked), Some(recorded)) = (
+            unique_dim_range(&q_vals, dim),
+            unique_dim_range(&r_vals, dim),
         ) else {
             continue;
         };
-        let exceeded = match dim {
-            Dimension::Temperature => {
-                if rv >= 0.0 {
-                    qv > rv + 0.5 || qv < 0.0
-                } else {
-                    qv < rv - 0.5 || qv > 25.0
-                }
-            }
-            Dimension::Current | Dimension::Voltage | Dimension::Frequency => {
-                qv > rv * 1.01 && qv > 0.0
-            }
-            _ => false,
+        let exceeded = if dim == Dimension::Temperature {
+            // One reading speaks for the span between it and room temperature, not across zero.
+            let (low, high) = match recorded {
+                (low, high) if low != high => (low, high),
+                (at, _) if at >= 0.0 => (0.0, at),
+                (at, _) => (at, 25.0),
+            };
+            asked.1 > high + 0.5 || asked.0 < low - 0.5
+        } else {
+            asked.1 > recorded.1 * 1.01 && asked.1 > 0.0
         };
         if exceeded {
             warnings.push(format!(
                 "没在这个条件下验证过：问的是 {}，记录是 {}",
-                format_value(dim, qv),
-                format_value(dim, rv)
+                format_range(dim, asked),
+                format_range(dim, recorded)
             ));
         }
     }

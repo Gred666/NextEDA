@@ -479,6 +479,99 @@ fn value_normalization_positive_and_negative_cases() {
     );
 }
 
+/// A library holding one part with these conditions, and the records a query finds in it.
+fn records_found(mpn: &str, conditions: &str, query: &str) -> Vec<Value> {
+    let data = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let store = ExperienceStore::new(data.path(), project.path()).unwrap();
+    record_entries(
+        &store,
+        json!({ "parts": [{
+            "manufacturer": "Acme", "mpn": mpn, "package": "SMD", "conditions": conditions,
+            "board": { "version": "V1", "samples": "S1" }
+        }] }),
+    );
+    query_parts(&store, query)
+        .first()
+        .map(|part| part["records"].as_array().unwrap().clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn part_numbers_and_everyday_spellings_are_still_found() {
+    for (mpn, conditions, query) in [
+        // A part number that reads like a value, with the suffix it is sold under.
+        ("6N137SDM", "光耦", "6N137"),
+        ("4N35SR2M", "光耦", "4N35"),
+        ("7N60C", "开关管", "7n60"),
+        // Units the way people type them.
+        ("X1", "工作在 16MHz", "16mhz"),
+        ("X1", "开关频率 100KHZ", "100 kHz"),
+        ("X1", "负载 300 mA", "300MA"),
+        ("X1", "pull-up 10 KOhm", "10kΩ"),
+        ("X1", "termination 50 Ohm", "50Ω"),
+        ("X1", "output 5Vout", "5 V"),
+        ("X1", "偏置 1 MΩ", "1M 电阻"),
+        ("X1", "去耦 100 nF", "100n 电容"),
+        ("X1", "输出滤波 10 µF", "10u 电容"),
+        ("X1", "功率电感 2.2 µH", "2.2u 电感"),
+        ("X1", "0.25 W", "1/4W"),
+        // A full stop is not part of the number.
+        ("X1", "Dropout fails at 300 mA. Retest.", "300mA"),
+        ("X1", "3.3 V 供电", "is it fine at 3.3V."),
+    ] {
+        assert!(
+            !records_found(mpn, conditions, query).is_empty(),
+            "{query:?} does not find {mpn} [{conditions}]"
+        );
+    }
+    for (conditions, query) in [("采样 0.12 Ω", "R12 冒烟"), ("1/4W 贴片", "4 W")] {
+        assert!(
+            records_found("X1", conditions, query).is_empty(),
+            "{query:?} finds [{conditions}]"
+        );
+    }
+}
+
+#[test]
+fn conditions_are_compared_with_the_right_quantity() {
+    let warning = |conditions: &str, query: &str| -> Option<String> {
+        let records = records_found("ACME100X", conditions, &format!("ACME100X {query}"));
+        let warnings = records[0].get("conditionWarnings")?.as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        Some(warnings[0].as_str().unwrap().to_owned())
+    };
+    for conditions in [
+        "-40~85 ℃",
+        "-40℃～+85℃",
+        "−40 °C 到 85 °C",
+        "-40 to 85 °C",
+        "85 ℃ ~ -40 ℃",
+    ] {
+        for query in ["-20 ℃", "0 ℃", "85 ℃"] {
+            assert_eq!(warning(conditions, query), None, "[{conditions}] {query}");
+        }
+        assert_eq!(
+            warning(conditions, "105 ℃").as_deref(),
+            Some("没在这个条件下验证过：问的是 105 °C，记录是 -40 °C ~ 85 °C"),
+            "[{conditions}]"
+        );
+    }
+    assert_eq!(
+        warning("25 ℃", "-40~85 ℃").as_deref(),
+        Some("没在这个条件下验证过：问的是 -40 °C ~ 85 °C，记录是 25 °C")
+    );
+    // Same unit, another quantity: nothing to compare with.
+    for (conditions, query) in [
+        ("温升 12 ℃", "85 ℃"),
+        ("压差 0.3 V", "3.3 V"),
+        ("输出纹波 20 mV", "3.3 V"),
+        ("静态电流 5 µA", "300 mA"),
+    ] {
+        assert_eq!(warning(conditions, query), None, "[{conditions}] {query}");
+    }
+}
+
 #[test]
 fn condition_warnings_when_exceeded_silent_when_matched_or_ambiguous() {
     let data = tempdir().unwrap();
