@@ -16,8 +16,8 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree,
-    SetHandleInformation, WAIT_OBJECT_0,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, GetLastError, HANDLE,
+    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
@@ -26,12 +26,12 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACE_HEADER, ACL, AccessCheck, AddAce, CreateRestrictedToken, DACL_SECURITY_INFORMATION,
-    DISABLE_MAX_PRIVILEGE, DuplicateToken, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, GetAce,
+    DISABLE_MAX_PRIVILEGE, DuplicateToken, EqualSid, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, GetAce,
     GetFileSecurityW, GetSecurityDescriptorDacl, GetTokenInformation, InitializeAcl,
     OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, PSECURITY_DESCRIPTOR, PSID, SID_AND_ATTRIBUTES,
     SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ALL_ACCESS,
     TOKEN_DEFAULT_DACL, TOKEN_GROUPS, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl, TokenGroups,
-    TokenUser,
+    TokenRestrictedSids, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ALL_ACCESS, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
@@ -42,14 +42,18 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::Diagnostics::ProcessSnapshotting::{
     PSS_CAPTURE_THREADS, PSS_THREAD_ENTRY, PSS_WALK_THREADS, PssCaptureSnapshot, PssFreeSnapshot,
     PssWalkMarkerCreate, PssWalkMarkerFree, PssWalkSnapshot,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, INFINITE,
-    OpenProcess, OpenProcessToken, OpenThread, PROCESS_INFORMATION, PROCESS_QUERY_INFORMATION,
-    PROCESS_VM_READ, STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
+    CREATE_NO_WINDOW, CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess,
+    GetProcessTimes, INFINITE, OpenProcess, OpenProcessToken, OpenThread, PROCESS_INFORMATION,
+    PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+    STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
 };
 
 /// An identity no account has; only the rules written here name it.
@@ -838,25 +842,48 @@ fn refuse_on(object: HANDLE) -> Result<()> {
     }
 }
 
-/// Keep commands out of the processes that hold keys: their memory, threads and handles.
-/// Without this, locked files mean nothing, since what they protect is in the host's memory.
+/// Keep commands out of the processes that hold keys (their memory, threads and handles) and out
+/// of what those started before: the application's windows and helpers, a host the runtime
+/// started. Without this, locked files mean nothing, since what they protect is in these
+/// processes' memory. What they start afterwards takes the refusal from their identity
+/// ([`default_rules`]).
 pub fn protect_processes(pids: &[u32]) -> Result<()> {
-    pids.iter().try_for_each(|&pid| protect_process(pid))
+    for &pid in pids {
+        let process = open_process(pid, PROTECT).map_err(|code| {
+            os_error(&format!("open process {pid}"), code)
+        })?;
+        protect_process(pid, &process)?;
+    }
+    for pid in started_by(pids)? {
+        match open_process(pid, PROTECT) {
+            Ok(process) => protect_process(pid, &process)?,
+            // Ended since the listing, or not this user's to change (another account's, a higher
+            // integrity level's): a command, which can do no more than this process, cannot open
+            // it either.
+            Err(ERROR_INVALID_PARAMETER | ERROR_ACCESS_DENIED) => {}
+            Err(code) => return Err(os_error(&format!("open process {pid}"), code)),
+        }
+    }
+    Ok(())
 }
 
-fn protect_process(pid: u32) -> Result<()> {
+/// What [`protect_process`] needs of a process.
+const PROTECT: u32 = READ_CONTROL | WRITE_DAC | PROCESS_QUERY_INFORMATION | PROCESS_VM_READ;
+
+fn open_process(pid: u32, access: u32) -> std::result::Result<Handle, u32> {
+    // SAFETY: a plain call; the handle is closed by its wrapper.
+    let process = unsafe { OpenProcess(access, 0, pid) };
+    match process.is_null() {
+        // SAFETY: reads this thread's last error.
+        true => Err(unsafe { GetLastError() }),
+        false => Ok(Handle(process)),
+    }
+}
+
+fn protect_process(pid: u32, process: &Handle) -> Result<()> {
+    refuse_on(process.0)?;
     // SAFETY: plain calls; every handle is closed by its wrapper.
     unsafe {
-        let process = OpenProcess(
-            READ_CONTROL | WRITE_DAC | PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
-            0,
-            pid,
-        );
-        if process.is_null() {
-            return Err(last(&format!("open process {pid}")));
-        }
-        let process = Handle(process);
-        refuse_on(process.0)?;
         // Threads made from now on take their rules from the token.
         let mut token = null_mut();
         if OpenProcessToken(process.0, TOKEN_QUERY | TOKEN_ADJUST_DEFAULT, &mut token) == 0 {
@@ -872,6 +899,90 @@ fn protect_process(pid: u32) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The processes `roots` started, and those these started, that are still running. Not the
+/// commands: they carry the marker, and must be able to stop what an earlier command left behind.
+fn started_by(roots: &[u32]) -> Result<Vec<u32>> {
+    let listed = processes()?;
+    let mut found = Vec::new();
+    let mut parents = roots.to_vec();
+    while let Some(parent) = parents.pop() {
+        let Some((born, _)) = inspect(parent) else {
+            continue;
+        };
+        for &(pid, of) in &listed {
+            if of != parent || roots.contains(&pid) || found.contains(&pid) {
+                continue;
+            }
+            match inspect(pid) {
+                // A process number used again: one older than its parent is not its child.
+                Some((at, false)) if at >= born => {
+                    found.push(pid);
+                    parents.push(pid);
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Every running process with the one that started it.
+fn processes() -> Result<Vec<(u32, u32)>> {
+    // SAFETY: a snapshot of processes, closed by its wrapper; the entry says its own size.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err(last("list processes"));
+        }
+        let snapshot = Handle(snapshot);
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut all = Vec::new();
+        let mut more = Process32FirstW(snapshot.0, &mut entry);
+        while more != 0 {
+            all.push((entry.th32ProcessID, entry.th32ParentProcessID));
+            more = Process32NextW(snapshot.0, &mut entry);
+        }
+        ensure!(!all.is_empty(), "list processes: none listed");
+        Ok(all)
+    }
+}
+
+/// When the process started, and whether it is a command. `None` if it cannot be looked at.
+fn inspect(pid: u32) -> Option<(u64, bool)> {
+    let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
+    let (mut created, mut unused) = (FILETIME::default(), [FILETIME::default(); 3]);
+    // SAFETY: an open process and places for the four times.
+    let [exited, kernel, user] = &mut unused;
+    if unsafe { GetProcessTimes(process.0, &mut created, exited, kernel, user) } == 0 {
+        return None;
+    }
+    let born = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    Some((born, carries_marker(&process).unwrap_or(false)))
+}
+
+/// Whether the process runs under a restricted identity that lists the marker.
+fn carries_marker(process: &Handle) -> Result<bool> {
+    let mut token = null_mut();
+    // SAFETY: an open process and a place for the handle.
+    if unsafe { OpenProcessToken(process.0, TOKEN_QUERY, &mut token) } == 0 {
+        return Err(last("open a process's identity"));
+    }
+    let token = Handle(token);
+    let marker = Sid::parse(MARKER)?;
+    let info = token_info(token.0, TokenRestrictedSids)?;
+    // SAFETY: the buffer holds what its class says.
+    let found = unsafe {
+        let groups = &*info.as_ptr().cast::<TOKEN_GROUPS>();
+        std::slice::from_raw_parts(groups.Groups.as_ptr(), groups.GroupCount as usize)
+            .iter()
+            .any(|group| EqualSid(group.Sid, marker.0) != 0)
+    };
+    Ok(found)
 }
 
 /// The threads of one process. (A tool-help snapshot lists every thread of the computer and

@@ -558,51 +558,88 @@ fn a_command_cannot_open_the_threads_of_a_process_that_holds_keys() -> Result<()
     Ok(())
 }
 
-/// What a process holding keys starts after it was protected (the host's plugins, a host the
-/// runtime starts again, a worker thread) is made by the same identity. The owner of a process or
-/// thread may change its rules unless they say otherwise, and a command runs as that owner.
+/// What a process holding keys started, before it was protected (the application's windows and
+/// helpers) or after (the host's plugins, a host the runtime starts again, a worker thread). What
+/// it starts later is made by the same identity, and the owner of a process or thread may change
+/// its rules unless they say otherwise; a command runs as that owner.
 #[test]
-fn what_a_protected_process_starts_later_stays_closed() -> Result<()> {
+fn what_a_protected_process_started_before_or_after_stays_closed() -> Result<()> {
     let f = Fixture::new()?;
-    // On the first line: a worker thread and a child process, whose number it prints.
+    // One child at once; on the first line, a worker thread and a second child. It prints the
+    // children's numbers.
     let mut holder = Command::new("node")
         .args([
             "-e",
             "const { spawn } = require('child_process'); const { Worker } = require('worker_threads');\
-             setInterval(() => {}, 1000);\
+             const child = () => console.log(spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'],\
+             { stdio: 'ignore' }).pid);\
+             child(); setInterval(() => {}, 1000);\
              process.stdin.once('data', () => new Worker('setInterval(() => {}, 1000)', { eval: true })\
-             .on('online', () => console.log(spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'],\
-             { stdio: 'ignore' }).pid)));",
+             .on('online', child));",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
     let pid = holder.id();
+    let mut lines = BufReader::new(holder.stdout.take().expect("stdout")).lines();
+    let mut next_child = || -> Result<u32> { Ok(lines.next().expect("a line")?.trim().parse()?) };
+    let before = next_child()?;
     let protect = f.guarded_protecting(pid, "exit /b 0")?;
     writeln!(holder.stdin.as_mut().expect("stdin"), "go")?;
-    let mut line = String::new();
-    BufReader::new(holder.stdout.as_mut().expect("stdout")).read_line(&mut line)?;
-    let child: u32 = line.trim().parse()?;
-    let command = f.probe(&[pid, child])?;
+    let after = next_child()?;
+    let command = f.probe(&[pid, before, after])?;
     let plain = text(&f.plain(&command)?);
     // Not protected again: the host protects itself once, when it starts.
     let output = f.guarded(&command)?;
-    // The child too; both are this test's own.
+    // The children too; all are this test's own.
     Command::new("taskkill")
         .args(["/pid", &pid.to_string(), "/t", "/f"])
         .output()?;
     let _ = holder.wait();
     assert!(protect.status.success(), "{}", text(&protect));
-    for id in [pid, child] {
+    for id in [pid, before, after] {
         assert!(plain.contains(&format!("{id}: process 5 threads")), "{plain}");
     }
     assert!(!plain.contains(" opened 0"), "{plain}");
     let said = text(&output);
-    for id in [pid, child] {
+    for id in [pid, before, after] {
         assert!(said.contains(&format!("{id}: process 0 threads")), "{said}");
     }
-    assert_eq!(said.matches(" opened 0").count(), 2, "{said}");
+    assert_eq!(said.matches(" opened 0").count(), 3, "{said}");
     assert!(!said.contains("threads 0"), "{said}");
+    Ok(())
+}
+
+/// A command must be able to stop what an earlier one left running (a server, a watcher), though
+/// both are under a protected process.
+#[test]
+fn a_command_can_stop_what_an_earlier_command_left_running() -> Result<()> {
+    let f = Fixture::new()?;
+    // The runtime: it starts a command that prints its number and keeps running.
+    let mut runtime = Command::new("node")
+        .args([
+            "-e",
+            "require('child_process').spawn(process.env.HOST_BIN, ['guard-exec', '--project', '.'],\
+             { stdio: ['ignore', 'inherit', 'inherit'] }); setInterval(() => {}, 1000);",
+        ])
+        .current_dir(&f.project)
+        .env("HOST_BIN", HOST)
+        .env("NEXTEDA_DATA_DIR", &f.data)
+        .env(
+            "NEXTEDA_GUARD_COMMAND",
+            "node -e \"console.log(process.pid); setInterval(() => {}, 1000)\"",
+        )
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut line = String::new();
+    BufReader::new(runtime.stdout.as_mut().expect("stdout")).read_line(&mut line)?;
+    let left: u32 = line.trim().parse()?;
+    let output = f.guarded_protecting(runtime.id(), &format!("taskkill /pid {left} /f"))?;
+    Command::new("taskkill")
+        .args(["/pid", &runtime.id().to_string(), "/t", "/f"])
+        .output()?;
+    let _ = runtime.wait();
+    assert!(output.status.success(), "{}", text(&output));
     Ok(())
 }
 
