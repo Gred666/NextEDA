@@ -1,17 +1,19 @@
 //! Layer 2 MCP server for `nexteda.dev-scpi`: bench instruments that speak SCPI over a raw TCP
-//! socket (#297). Where the instrument is, which profile it uses and, for a change, the approved
-//! values all come from the host in the request's `_meta`; the arguments only say which
-//! instrument and what to read. No instrument has been tried: every profile is `simulated`.
+//! socket (#297, #516). Where the instrument is, which profile it uses and, for a change, the
+//! approved values all come from the host in the request's `_meta`; the arguments only say which
+//! instrument and what to read or capture. No instrument has been tried: every profile is
+//! `simulated`.
 
 pub mod link;
 pub mod profile;
+pub mod scope;
 pub mod supply;
 
 use anyhow::{Context, Result};
 use link::Link;
 use nexteda_plugin_sdk::instrument::{INSTRUMENT_META_KEY, InstrumentCall};
 use nexteda_plugin_sdk::{RUN_DIR_META_KEY, hex_sha256};
-use profile::Profile;
+use profile::{Profile, Spec};
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -28,7 +30,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 const EXCHANGE_FILE: &str = "exchange.log";
 const MAX_SAMPLES: u64 = 50;
 /// SCPI's "no number": an overload or an open input.
-const OVERLOAD: f64 = 9.9e37;
+pub(crate) const OVERLOAD: f64 = 9.9e37;
 
 /// What went wrong, told apart so that the model can say which.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +43,8 @@ pub enum Kind {
     Rejected,
     ReadbackMismatch,
     Overload,
+    TruncatedWaveform,
+    MissingScaling,
 }
 
 impl Kind {
@@ -54,6 +58,8 @@ impl Kind {
             Kind::Rejected => "rejected_by_instrument",
             Kind::ReadbackMismatch => "readback_mismatch",
             Kind::Overload => "overload",
+            Kind::TruncatedWaveform => "truncated_waveform",
+            Kind::MissingScaling => "missing_scaling",
         }
     }
 }
@@ -98,9 +104,9 @@ fn open(call: &InstrumentCall, log: &mut String) -> Result<Session, Fault> {
             ));
         };
         if !manufacturer.eq_ignore_ascii_case(&profile.idn.manufacturer)
-            || !profile.models.contains_key(*model)
+            || !profile.has_model(model)
         {
-            let models: Vec<&str> = profile.models.keys().map(String::as_str).collect();
+            let models = profile.model_names();
             return Err(Fault::new(
                 Kind::IdentityMismatch,
                 format!(
@@ -134,17 +140,21 @@ fn open(call: &InstrumentCall, log: &mut String) -> Result<Session, Fault> {
 
 fn read(session: &mut Session, arguments: &Map<String, Value>) -> Result<Value, Fault> {
     let bad = |message: String| Fault::new(Kind::BadRequest, message);
+    let (models, readings) = match &session.profile.spec {
+        Spec::Supply { models, readings } | Spec::Meter { models, readings } => (models, readings),
+        Spec::Oscilloscope { .. } => {
+            return Err(bad(format!(
+                "profile {} is an oscilloscope; use device_capture instead",
+                session.profile.id
+            )));
+        }
+    };
     let quantity = arguments
         .get("quantity")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let reading = session.profile.readings.get(quantity).ok_or_else(|| {
-        let known: Vec<&str> = session
-            .profile
-            .readings
-            .keys()
-            .map(String::as_str)
-            .collect();
+    let reading = readings.get(quantity).ok_or_else(|| {
+        let known: Vec<&str> = readings.keys().map(String::as_str).collect();
         bad(format!(
             "profile {} reads {}, not {quantity:?}",
             session.profile.id,
@@ -158,7 +168,7 @@ fn read(session: &mut Session, arguments: &Map<String, Value>) -> Result<Value, 
             .filter(|n| (1..=MAX_SAMPLES).contains(n))
             .ok_or_else(|| bad(format!("samples is 1 to {MAX_SAMPLES}")))?,
     };
-    let channels = &session.profile.models[&session.model];
+    let channels = &models[&session.model];
     let channel = arguments.get("channel").and_then(Value::as_str);
     let command = match (reading.command.contains("{channel}"), channel) {
         (true, Some(name)) if channels.contains_key(name) => {
@@ -205,10 +215,44 @@ fn read(session: &mut Session, arguments: &Map<String, Value>) -> Result<Value, 
     }))
 }
 
+fn capture(
+    session: &mut Session,
+    call: &InstrumentCall,
+    arguments: &Map<String, Value>,
+    run_dir: &Path,
+) -> Result<Value, Fault> {
+    let Spec::Oscilloscope {
+        models,
+        commands,
+        waveform,
+        measurements,
+    } = &session.profile.spec
+    else {
+        return Err(Fault::new(
+            Kind::BadRequest,
+            format!("profile {} is not an oscilloscope", session.profile.id),
+        ));
+    };
+    let model = &models[&session.model];
+    scope::capture(
+        &mut session.link,
+        &call.id,
+        &session.profile.id,
+        &session.model,
+        model,
+        commands,
+        waveform,
+        measurements,
+        arguments,
+        run_dir,
+    )
+}
+
 fn run(
     tool: &str,
     arguments: &Map<String, Value>,
     call: &InstrumentCall,
+    run_dir: &Path,
     log: &mut String,
     owned: &Owned,
 ) -> Result<Value, Fault> {
@@ -222,10 +266,10 @@ fn run(
             ));
         }
         let mut session = open(call, log)?;
-        let outcome = if tool == "device_read" {
-            read(&mut session, arguments)
-        } else {
-            identify(&mut session)
+        let outcome = match tool {
+            "device_read" => read(&mut session, arguments),
+            "device_capture" => capture(&mut session, call, arguments, run_dir),
+            _ => identify(&mut session),
         };
         *log = std::mem::take(&mut session.link.log);
         return outcome.map(|value| describe(&session, call, value));
@@ -241,10 +285,7 @@ fn run(
         // An off that was asked for still goes out when the instrument does not answer
         // properly. Not to one that says it is something else.
         Err(mut fault) if action == supply::OFF && fault.kind != Kind::IdentityMismatch => {
-            if profile::find(&call.profile)?
-                .models
-                .values()
-                .any(|channels| channels.contains_key(channel))
+            if profile::find(&call.profile)?.has_supply_channel(channel)
                 && let Ok(mut link) = Link::open(&call.device, std::mem::take(log))
             {
                 fault.message = format!(
@@ -261,15 +302,21 @@ fn run(
     let key = (call.device.clone(), channel.clone());
     let lock = || owned.lock().unwrap_or_else(PoisonError::into_inner);
     let mut ours = lock().contains(&key);
-    let outcome = match session.profile.models[&session.model].get(channel) {
-        Some(limits) if session.profile.kind == "supply" => supply::apply(
-            &mut session.link,
-            channel,
-            *limits,
-            action,
-            &call.values,
-            &mut ours,
-        ),
+    let outcome = match &session.profile.spec {
+        Spec::Supply { models, .. } => match models[&session.model].get(channel) {
+            Some(limits) => supply::apply(
+                &mut session.link,
+                channel,
+                *limits,
+                action,
+                &call.values,
+                &mut ours,
+            ),
+            None => Err(Fault::new(
+                Kind::BadRequest,
+                format!("{} has no output channel {channel:?}", session.model),
+            )),
+        },
         _ => Err(Fault::new(
             Kind::BadRequest,
             format!("{} has no output channel {channel:?}", session.model),
@@ -284,18 +331,31 @@ fn run(
     outcome.map(|readback| describe(&session, call, json!({ "readback": readback })))
 }
 
-/// What the instrument offers, and on a supply what each channel is doing now.
+/// What the instrument offers, and on a supply or oscilloscope what each channel is doing now.
 fn identify(session: &mut Session) -> Result<Value, Fault> {
-    let names: Vec<String> = session.profile.models[&session.model]
-        .keys()
-        .cloned()
-        .collect();
-    let mut channels = Map::new();
-    for name in names {
-        channels.insert(name.clone(), supply::status(&mut session.link, &name)?);
+    match &session.profile.spec {
+        Spec::Supply { models, readings } | Spec::Meter { models, readings } => {
+            let names: Vec<String> = models[&session.model].keys().cloned().collect();
+            let mut channels = Map::new();
+            for name in names {
+                channels.insert(name.clone(), supply::status(&mut session.link, &name)?);
+            }
+            let readings: Vec<&String> = readings.keys().collect();
+            Ok(json!({ "channels": channels, "readings": readings }))
+        }
+        Spec::Oscilloscope {
+            models,
+            commands,
+            measurements,
+            ..
+        } => {
+            let model = models[&session.model].clone();
+            let cmds = commands.as_ref().clone();
+            let channels = scope::status(&mut session.link, &model, &cmds)?;
+            let meas: Vec<&String> = measurements.keys().collect();
+            Ok(json!({ "channels": channels, "measurements": meas, "readings": [] }))
+        }
     }
-    let readings: Vec<&String> = session.profile.readings.keys().collect();
-    Ok(json!({ "channels": channels, "readings": readings }))
 }
 
 /// Every answer says which instrument gave it and how far the profile is to be believed.
@@ -323,7 +383,7 @@ pub fn call_tool(
         .context("the host did not say which instrument this is for; name one from workbench.json in `instrument`")?;
     let run_dir = run_dir.context("the host allocated no run directory")?;
     let mut log = String::new();
-    let outcome = run(tool, arguments, &call, &mut log, owned);
+    let outcome = run(tool, arguments, &call, run_dir, &mut log, owned);
     let mut file = Value::Null;
     if !log.is_empty() {
         std::fs::write(run_dir.join(EXCHANGE_FILE), &log).context("write the exchange log")?;
@@ -349,12 +409,16 @@ pub fn call_tool(
 }
 
 fn tools() -> Vec<Tool> {
-    let tool = |name: &'static str, description: &'static str, schema, read_only: bool| {
+    let tool = |name: &'static str,
+                description: &'static str,
+                schema,
+                read_only: bool,
+                destructive: bool| {
         let mut tool = Tool::new(name, description, schema);
         tool.annotations = Some(
             ToolAnnotations::new()
                 .read_only(read_only)
-                .destructive(!read_only)
+                .destructive(destructive)
                 .open_world(false),
         );
         tool
@@ -362,10 +426,11 @@ fn tools() -> Vec<Tool> {
     vec![
         tool(
             "device_identify",
-            "Ask a bench instrument listed in workbench.json who it is (*IDN?), and list the quantities its profile offers and, on a supply, whether each channel is on and what it is set to. Changes nothing. Errors left in its queue by other software are reported in residualErrors.",
+            "Ask a bench instrument listed in workbench.json who it is (*IDN?), and list the quantities its profile offers and, on a supply or oscilloscope, each channel's current state. Changes nothing. Errors left in its queue by other software are reported in residualErrors.",
             object!({ "type": "object", "additionalProperties": false, "required": ["instrument"],
                       "properties": { "instrument": { "type": "string", "description": "Name in workbench.json" } } }),
             true,
+            false,
         ),
         tool(
             "device_read",
@@ -378,6 +443,37 @@ fn tools() -> Vec<Tool> {
                           "samples": { "type": "integer", "minimum": 1, "maximum": MAX_SAMPLES }
                       } }),
             true,
+            false,
+        ),
+        tool(
+            "device_capture",
+            "Configure passive high-Z acquisition (timebase, vertical channel, edge trigger; AC/DC coupling only, never 50-ohm termination or signal output) on a SCPI oscilloscope, arm single-shot capture, and return: (1) peak-preserving min/max downsampled waveform, (2) raw CSV waveform file in the run directory with SHA-256, and (3) instrument auto-measurements plus full-trace summary statistics. Profiles are untried on real instruments (verificationStatus: simulated): say so when reporting a capture.",
+            object!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["instrument", "channel", "timebase_s_per_div", "vertical_scale_V_per_div"],
+                "properties": {
+                    "instrument": { "type": "string", "description": "Name in workbench.json" },
+                    "channel": { "type": "string", "description": "Oscilloscope channel such as CH1" },
+                    "timebase_s_per_div": { "type": "number", "exclusiveMinimum": 0 },
+                    "timebase_offset_s": { "type": "number" },
+                    "vertical_scale_V_per_div": { "type": "number", "exclusiveMinimum": 0 },
+                    "vertical_offset_V": { "type": "number" },
+                    "coupling": { "type": "string", "enum": ["DC", "AC"] },
+                    "probe_ratio": { "type": "number", "exclusiveMinimum": 0 },
+                    "bandwidth_limit": { "type": "string", "enum": ["OFF", "20M"] },
+                    "trigger_slope": { "type": "string", "enum": ["rising", "falling", "either"] },
+                    "trigger_level_V": { "type": "number" },
+                    "trigger_timeout_ms": { "type": "integer", "minimum": 100, "maximum": 30000 },
+                    "memory_depth": { "type": "integer", "minimum": 1000 },
+                    "mode": { "type": "string", "enum": ["raw", "normal"] },
+                    "format": { "type": "string", "enum": ["byte", "word"] },
+                    "measurements": { "type": "array", "items": { "type": "string" } },
+                    "downsample_points": { "type": "integer", "minimum": 16, "maximum": 400 }
+                }
+            }),
+            false,
+            false,
         ),
         tool(
             "device_apply",
@@ -390,6 +486,7 @@ fn tools() -> Vec<Tool> {
                           "values": { "type": "object", "additionalProperties": { "type": "number" } }
                       } }),
             false,
+            true,
         ),
     ]
 }
@@ -484,15 +581,18 @@ mod tests {
             action: Some("output_off".into()),
             ..call.clone()
         };
+        let tmp = std::env::temp_dir();
         for (tool, call) in [
             ("device_apply", &call),
             ("device_read", &approved),
+            ("device_capture", &approved),
             ("device_identify", &approved),
         ] {
             let fault = run(
                 tool,
                 &Map::new(),
                 call,
+                &tmp,
                 &mut String::new(),
                 &Owned::default(),
             )

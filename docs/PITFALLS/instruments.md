@@ -1,0 +1,38 @@
+# 仪器驱动（SCPI / 示波器 / 台式仪器）
+
+## Rigol 与 Keysight 的 `yorigin` 单位不同，混用公式会偏差数十伏（#516）
+
+同为 `:WAVeform:PREamble?` 十段 CSV，两家厂商对 `yorigin` 的单位定义相反：
+
+- **Rigol（DS1000Z 手册 p. 2-221、2-223；DHO800/DHO900 手册 p. 404、411）**：`yorigin` 与 `yreference` 均为 **ADC 计数（整数）**，换算公式为 `V = (raw - yorigin - yreference) * yincrement`。
+- **Keysight InfiniiVision**：`yorigin` 单位为 **伏特**，换算公式为 `V = (raw - yreference) * yincrement + yorigin`。
+
+如果在 Rigol 上误套 Keysight 公式（或反过来），当通道有垂直偏置时结果会直接偏出数十伏。做法：档案里显式声明 `waveform.scaling`（当前实现 `"rigol"`），换算按档案选择公式，禁止凭空套用通用公式。
+
+## Rigol `RAW` 深存储波形必须先停机，且须按批次上限分块读取（#516）
+
+依据官方手册（DS1000Z p. 2-218–2-221、DHO800/DHO900 p. 404–408）及 `libsigrok`（`rigol-ds/protocol.c`）与 EEVblog 社区实测记录：
+
+- `:WAVeform:MODE RAW` 读取内存波形只能在 `STOP` 状态执行；驱动先发 `:SINGle`，轮询 `:TRIGger:STATus?` 直至返回 `STOP` 后再读波形，绝不在运行态直接读 `RAW`（DS1000Z 慢时基运行态还会返回短块）。
+- DS1000Z 每次 `:WAVeform:DATA?` 有明确上限：`BYTE` 最多 250,000 点、`WORD` 最多 125,000 点、`ASCii` 最多 15,625 点。总点数超过上限时必须通过 1 起始、闭区间的 `:WAVeform:STARt` / `:WAVeform:STOP` 分批拼接。
+
+## IEEE 488.2 二进制块末尾的 `\n` 在不同固件间可能存在也可能省略（#516）
+
+`:WAVeform:DATA?` 返回 `#<N><byte_len><payload>`（`<byte_len>` 是**字节数**而非点数，`WORD` 下为点数的 2 倍）。部分 Rigol 固件在 `<payload>` 后附加 `\n`（或 `\r\n`），另一些版本不附换行：
+
+- 若完全不吃末尾换行，有换行的机型会把残留的 `\n` 留在 TCP 读缓冲里，导致紧接着的 `:SYSTem:ERRor?` 读到空行并误报坏帧；
+- 若按 3 秒长超时阻塞等待换行，省去换行的机型每批次都要白等 3 秒。
+
+做法（`plugins/dev-scpi/src/link.rs`）：精确读满 `<byte_len>` 字节后，先检查 `BufReader` 已有缓冲；缓冲为空时仅用 50 ms 短超时探测一次并立刻恢复 3 秒默认超时，且只消费队首的 `\r`/`\n`（最多 2 字节），绝不误吞后续应答。
+
+## 示波器探头衰减比须先于垂直档位和触发电平下发（#516）
+
+DS1000Z（p. 2-14、2-163）与 DHO800/DHO900（p. 75–76、306）手册均注明：`:CHANnel<n>:SCALe` 与 `:TRIGger:EDGe:LEVel` 的合法范围依赖当前 `:CHANnel<n>:PROBe` 探头比（例如 1X 与 10X 差 10 倍，触发电平范围分别为 `±5 * Vscale - Offset` 与 `±4.5 * Vscale - Offset`）。驱动必须在参数校验阶段就乘上探头比校验，下发命令时也必须先发 `:PROBe` 再发 `:SCALe` / `:OFFSet` / `:TRIGger:*:LEVel`。
+
+## 示波器自动测量在无边沿或平直信号上返回 `9.9e37`（#516）
+
+电源纹波采集时常同时请求 `vpp_V`、`vavg_V` 与 `rise_time_s` / `frequency_Hz`；对平直直流轨，示波器无法算出频率或上升时间，会返回 SCPI 过载哨兵 `9.9e37`。不能因此把整次已采完的波形当失败丢弃：单条自动测量返回 `>= 9.9e37` 时标为 `status: "out_of_range", value: null`，其余有效测量和波形原样返回。
+
+## Siglent 老一代与新一代示波器的波形协议不兼容（#516）
+
+调研 `libsigrok`（`siglent-sds/protocol.c`）记录：老一代 Siglent SDS1000X-E / SDS2000X（TCP 5025）沿用 LeCroy 风格命令（`C1:VDIV?`、`C1:OFST?`、`C1:WF? DAT2`），数据头带 `DAT2,#9...` 前缀且样本为**有符号 `int8`**（`V = (int8 / 25.0) * vdiv - offset`）；新一代 SDS800X HD / SDS2000X HD 才转向标准 `:WAVeform:*`。后续补 Siglent 档案时不能按同一套命令或同一套无符号解码处理。
