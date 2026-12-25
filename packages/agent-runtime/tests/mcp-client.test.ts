@@ -156,7 +156,8 @@ await server.connect(transport);
       await client.close();
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+    // Starts a real Node process while the other test files keep the machine busy: 5 s was not enough.
+  }, 30_000);
 });
 
 /**
