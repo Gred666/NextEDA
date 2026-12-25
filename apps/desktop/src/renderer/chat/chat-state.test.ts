@@ -413,6 +413,26 @@ describe("chatReducer", () => {
     expect(run([hello], s).items).toHaveLength(s.items.length);
   });
 
+  it("上一轮没做完的那句话放在恢复的对话下面，重复的 hello 不会叠两句", () => {
+    const unfinished = { mark: "fail" as const, text: "上一轮出错了。" };
+    const hello: ChatAction = {
+      type: "server",
+      messages: [{ type: "hello", transcript: [{ role: "user", text: "旧的一句" }], unfinished }],
+    };
+    const s = run([hello, hello]);
+    expect(s.items.map((i) => i.kind)).toEqual(["user", "note"]);
+    expect(s.items[1]).toMatchObject({ kind: "note", ...unfinished });
+  });
+
+  it("对话是空的、只有上一轮没做完：也要说", () => {
+    const unfinished = { mark: "off" as const, text: "上一轮被你停止了。" };
+    const hello: ChatAction = {
+      type: "server",
+      messages: [{ type: "hello", transcript: [], unfinished }],
+    };
+    expect(run([hello, hello]).items).toMatchObject([{ kind: "note", ...unfinished }]);
+  });
+
   it("第一次连上的空 hello 什么都不加", () => {
     expect(run([{ type: "server", messages: [{ type: "hello", transcript: [] }] }]).items).toEqual([]);
   });

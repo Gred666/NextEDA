@@ -13,6 +13,7 @@ import type {
   TranscriptEntry,
   TurnEvent,
   TurnOutcome,
+  UnfinishedTurn,
   WorkerState,
 } from "../../shared/agent-protocol";
 
@@ -57,7 +58,8 @@ export type ChatItem =
       /** 失败多半要去设置里改：界面给一个「打开设置」 */
       action?: "open-settings";
     }
-  | { kind: "note"; id: string; text: string };
+  /** 带 `mark` 的是上一轮没做完的那一句，画成和一轮的结局一样 */
+  | { kind: "note"; id: string; text: string; mark?: UnfinishedTurn["mark"] };
 
 /**
  * 图那一块现在显示的图：最近一张决策卡带来的改前、改后渲染图。卡答完就丢掉卡里的图（见 `setDecision`），
@@ -231,7 +233,7 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
 }
 
 function onServer(state: ChatState, message: ServerMessage, at?: number): ChatState {
-  if (message.type === "hello") return onHello(state, message.transcript);
+  if (message.type === "hello") return onHello(state, message.transcript, message.unfinished);
   if (message.type === "board") {
     // 重启后第一次还没读到东西时，别把留下的那一份换成空的
     if (message.snapshot === null && state.board?.stale) return state;
@@ -381,8 +383,9 @@ function setDecision(items: ChatItem[], id: string, next: DecisionState, force: 
   );
 }
 
-function onHello(state: ChatState, transcript: TranscriptEntry[]): ChatState {
+function onHello(state: ChatState, transcript: TranscriptEntry[], unfinished?: UnfinishedTurn): ChatState {
   if (state.activeTurnId) return { ...state, restarted: false };
+  const note: ChatItem[] = unfinished ? [{ kind: "note", id: "h-unfinished", ...unfinished }] : [];
   if (transcript.length > 0) {
     const items = transcript.map(
       (e, n): ChatItem =>
@@ -396,7 +399,7 @@ function onHello(state: ChatState, transcript: TranscriptEntry[]): ChatState {
               thinking: false,
             },
     );
-    return { ...state, items, restarted: false };
+    return { ...state, items: [...items, ...note], restarted: false };
   }
   if (state.restarted && state.items.length > 0) {
     const text = "助手进程已重新启动。这次对话没有保存，之前的上下文已清空。";
@@ -407,7 +410,8 @@ function onHello(state: ChatState, transcript: TranscriptEntry[]): ChatState {
       noteSeq: state.noteSeq + 1,
     };
   }
-  return { ...state, restarted: false };
+  // 对话是空的：界面上已有内容时，上一轮怎么结束的还看得见
+  return { ...state, items: state.items.length > 0 ? state.items : note, restarted: false };
 }
 
 function applyEvent(

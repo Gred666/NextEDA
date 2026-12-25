@@ -167,6 +167,11 @@
   margin-top: 3px;
 }
 
+/* 引的原话保留换行 */
+.said {
+  white-space: pre-wrap;
+}
+
 .note {
   margin: 0;
   align-self: center;

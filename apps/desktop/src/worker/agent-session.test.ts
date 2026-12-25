@@ -1,4 +1,4 @@
-import type { AgentEvent } from "@nexteda/agent-runtime";
+import type { AgentEvent, TurnSummary } from "@nexteda/agent-runtime";
 import { describe, expect, it } from "vitest";
 import { chatReducer, initialChatState } from "../renderer/chat/chat-state";
 import { summarizeTool } from "../renderer/chat/tool-summary";
@@ -329,6 +329,85 @@ describe("AgentSession", () => {
     // 没有接这些操作（没连宿主）：消息被忽略，不抛错
     const bare = setup();
     expect(() => bare.session.handle({ type: "eda/recheck" })).not.toThrow();
+  });
+
+  const unfinished = (lastTurn: () => TurnSummary | undefined) => {
+    const session = new AgentSession(
+      () => ({ runTurn: async () => {}, transcript: () => [], lastTurn }),
+      () => {},
+      (t) => t,
+      (err) => ({ message: `这一轮没有做完。HTTP ${(err as { status?: number }).status}` }),
+    );
+    const hello = session.hello();
+    return hello.type === "hello" ? hello.unfinished : undefined;
+  };
+  const last = (reason: TurnSummary["reason"], answered: boolean): TurnSummary => ({
+    turnId: "a",
+    startedAt: "2026-01-01T00:00:00.000Z",
+    said: "给电源网络布线",
+    images: 0,
+    reason,
+    answered,
+    ...(reason === "failed" ? { status: 401, message: "bad key" } : {}),
+  });
+
+  it("上一轮没做完：hello 带一句原因，话没进对话就带上原话", () => {
+    const said = "\n你当时说的话没有进对话，原话是：\n给电源网络布线";
+    expect(unfinished(() => last("stopped_by_user", false))).toEqual({
+      mark: "off",
+      text: `上一轮被你停止了。${said}`,
+    });
+    expect(unfinished(() => last("failed", false))).toEqual({
+      mark: "fail",
+      text: `上一轮出错了。HTTP 401${said}`,
+    });
+    expect(unfinished(() => last("application_closed", true))).toEqual({
+      mark: "fail",
+      text: "上一轮做到一半被打断了（应用关闭或助手重启），没有做完。",
+    });
+    const pasted = { ...last("stopped_by_user", false), said: "网".repeat(MAX_TOOL_TEXT_CHARS + 1) };
+    expect(unfinished(() => pasted)?.text).toBe(
+      `上一轮被你停止了。\n你当时说的话没有进对话，开头是（全文在项目的 .nexteda/turns 文件夹里）：\n${"网".repeat(MAX_TOOL_TEXT_CHARS)}…`,
+    );
+    expect(unfinished(() => last("step_limit", true))).toEqual({
+      mark: "off",
+      text: "上一轮做到步数上限就停了，还没做完。说「继续」可以接着做。",
+    });
+    expect(unfinished(() => last("repeated_failures", true))).toEqual({
+      mark: "fail",
+      text: "上一轮同一个操作连续失败，停下了。",
+    });
+  });
+
+  it("上一轮做完了、或没有记录：hello 不说什么；记录读不出来要说", () => {
+    expect(unfinished(() => last("completed", true))).toBeUndefined();
+    expect(unfinished(() => undefined)).toBeUndefined();
+    expect(
+      unfinished(() => {
+        throw new Error("EACCES");
+      }),
+    ).toEqual({ mark: "fail", text: "上一轮的运行记录读不出来。" });
+  });
+
+  it("一轮正在跑时不说上一轮：那条记录还没写完", () => {
+    const session = new AgentSession(
+      () => ({
+        runTurn: () => new Promise(() => {}),
+        transcript: () => [],
+        lastTurn: () => last("application_closed", false),
+      }),
+      () => {},
+      (t) => t,
+    );
+    session.handle(start("t1"));
+    expect(session.hello()).toStrictEqual({ type: "hello", transcript: [] });
+  });
+
+  it("运行记录写不进去：这一轮里说一句", () => {
+    expect(toTurnEvent({ type: "turn_ledger_failed", role: "lead", message: "EACCES" })).toEqual({
+      kind: "notice",
+      text: "这一轮的运行记录没能写进项目的 .nexteda 文件夹，对话不受影响。",
+    });
   });
 
   it("hello 带上已有对话", () => {

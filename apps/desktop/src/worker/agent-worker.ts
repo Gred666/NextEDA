@@ -10,6 +10,7 @@ import {
   OfficialSdkTransport,
   PolicyEngine,
   parseModelSpec,
+  readTurns,
   StdioMcpClient,
 } from "@nexteda/agent-runtime";
 import {
@@ -202,6 +203,7 @@ async function createSession(
           }
         },
         transcript: () => transcriptOf(agent.getHistory()),
+        lastTurn: () => (sessionStore ? readTurns(config.projectDir ?? "", SESSION_ID)[0] : undefined),
         stats: () => {
           const total = agent.getTotalUsage();
           const used = total.inputTokens + total.outputTokens > 0;

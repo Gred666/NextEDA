@@ -397,7 +397,7 @@ function holdsBytes(file: string, sha256: string): boolean {
   return createHash("sha256").update(readFileSync(file)).digest("hex") === sha256;
 }
 
-function tryLstat(targetPath: string): Stats | null {
+export function tryLstat(targetPath: string): Stats | null {
   try {
     return lstatSync(targetPath);
   } catch (err) {
