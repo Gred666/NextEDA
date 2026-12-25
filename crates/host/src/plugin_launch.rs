@@ -15,6 +15,7 @@ use crate::plugins::{
     LoadedPlugin, compute_plugin_content_sha256, plugin_tool_slug, verify_regular_plugin_file,
 };
 use crate::runs::plugin_runs_dir;
+use crate::sandbox::{input_dir, sweep_inputs};
 use crate::workspace::display_path;
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::{FilesystemScope, OutputScope, PluginKind};
@@ -50,9 +51,36 @@ pub struct LaunchContext {
     pub node_major: Option<u32>,
     /// `NEXTEDA_ALLOW_NODE_NETWORK=1` (development only, see the module docs).
     pub allow_node_network: bool,
+    /// Where installed plugins live. Those get copies of what a call names, not the project
+    /// (Windows only).
+    pub contain: Option<Contain>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Contain {
+    pub installed: PathBuf,
 }
 
 impl LaunchContext {
+    /// How `plugin_dir` is to be contained; `None` for what came with the application, and
+    /// everywhere but on Windows. Not being able to tell is an error: taking an installed plugin
+    /// for one of ours would open the project to it.
+    pub(crate) fn contains(&self, plugin_dir: &Path) -> Result<Option<&Contain>> {
+        let Some(contain) = self.contain.as_ref().filter(|_| cfg!(windows)) else {
+            return Ok(None);
+        };
+        let resolve = |dir: &Path| {
+            dir.canonicalize()
+                .with_context(|| format!("resolve {}", dir.display()))
+        };
+        Ok(match contain.installed.try_exists()? {
+            true => resolve(plugin_dir)?
+                .starts_with(resolve(&contain.installed)?)
+                .then_some(contain),
+            false => None,
+        })
+    }
+
     /// Paths the running host uses: its own directory and the `NEXTEDA_NODE` setting.
     pub fn from_host_env(project_root: &Path, runs_root: &Path) -> Result<Self> {
         let exe = std::env::current_exe().context("locate the host executable")?;
@@ -74,6 +102,7 @@ impl LaunchContext {
             node_major,
             allow_node_network: std::env::var_os(ALLOW_NODE_NETWORK_ENV).as_deref()
                 == Some("1".as_ref()),
+            contain: None,
         })
     }
 }
@@ -209,6 +238,12 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
     }
     match manifest.permissions.filesystem {
         FilesystemScope::None => {}
+        // The project stays closed; the call's files are copied in (`sandbox`).
+        FilesystemScope::ProjectReadonly if ctx.contains(&plugin.dir)?.is_some() => {
+            let dir = input_dir(&ctx.runs_root, &plugin_tool_slug(&manifest.id)?)?;
+            sweep_inputs(&dir)?;
+            args.push(grant("read", &dir));
+        }
         FilesystemScope::ProjectReadonly => args.push(grant("read", &ctx.project_root)),
         FilesystemScope::WorkcopyOnly => bail!(
             "plugin {}: filesystem=workcopy-only is not supported for Node entries yet",
@@ -319,6 +354,7 @@ mod tests {
             runs_root: runs.clone(),
             node_major: Some(26),
             allow_node_network: false,
+            contain: None,
         };
 
         let spec = launch_spec(&plugin(&plug, "eda", json!({})), &ctx).unwrap();
@@ -469,6 +505,7 @@ console.log(JSON.stringify({
             node_major,
             // This test checks the file grants; the network check has its own test.
             allow_node_network: true,
+            contain: None,
         };
         let spec = launch_spec(&loaded, &ctx).unwrap();
         let p = |path: PathBuf| path.to_string_lossy().into_owned();
@@ -510,6 +547,7 @@ console.log(JSON.stringify({
             runs_root: tmp.path().join("runs"),
             node_major: major,
             allow_node_network: allow,
+            contain: None,
         };
         let offline = plugin(&plug, "main.mjs", json!({}));
         let online = plugin(

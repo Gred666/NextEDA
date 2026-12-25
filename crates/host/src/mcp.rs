@@ -15,7 +15,7 @@ use crate::object_fingerprints::PluginFingerprinter;
 /// How long a listing, recheck plan, bundle or record waits for plugins to answer for objects
 /// before judging the rest by whole files (marked `objectsPending`).
 const OBJECT_READ_WAIT: Duration = Duration::from_secs(90);
-use crate::plugin_launch::LaunchContext;
+use crate::plugin_launch::{Contain, LaunchContext};
 use crate::plugin_proxy::{CallArguments, PLUGIN_POLL, ProcessPlugins, blocking};
 use crate::plugin_set::PluginSet;
 use crate::plugins::{commit_tool_pin, plan_tool_pin};
@@ -1588,7 +1588,10 @@ pub fn serve_stdio(
 ) -> Result<()> {
     let mut server =
         HostMcpServer::open(project_dir, plugins_dir, data_dir, readonly, review_timeout)?;
-    let launch = LaunchContext::from_host_env(&server.project_root, &server.runs_root)?;
+    let mut launch = LaunchContext::from_host_env(&server.project_root, &server.runs_root)?;
+    launch.contain = Some(Contain {
+        installed: data_dir.join("plugins").join("store"),
+    });
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

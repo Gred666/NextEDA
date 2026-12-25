@@ -39,6 +39,7 @@ pub mod plugin_test;
 pub mod plugins;
 pub mod receipts;
 pub mod runs;
+pub mod sandbox;
 pub mod user_plugins;
 pub mod views;
 pub mod workspace;
