@@ -1871,6 +1871,109 @@ fn live_eda_jlceda_probe_through_the_host_proxy() -> Result<()> {
     client.shutdown()
 }
 
+/// The whole route an edit takes through the host: take a workcopy, read, edit, have the plugin
+/// close and reopen it to read back, and let the host promote it. `NEXTEDA_EDA_PROJECT` names a
+/// project folder with one schematic page; a copy in a temporary project is used and removed.
+#[test]
+#[ignore = "requires the official JLCEDA desktop CLI, a built nexteda-eda-jlceda and NEXTEDA_EDA_PROJECT"]
+fn live_an_edit_is_read_back_and_promoted_through_the_host() -> Result<()> {
+    let source = std::path::PathBuf::from(
+        std::env::var_os("NEXTEDA_EDA_PROJECT").context("set NEXTEDA_EDA_PROJECT")?,
+    );
+    let project = tempdir()?;
+    let hardware = project.path().join("hardware");
+    let folder = source.file_name().context("project folder name")?;
+    let board_dir = hardware.join(folder);
+    copy_tree(&source, &board_dir)?;
+    let name = fs::read_dir(&board_dir)?
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .find(|n| n.ends_with(".eprj3"))
+        .context("no .eprj3 in the project folder")?;
+    let mut client = McpClient::spawn(project.path(), &repo_plugins_dir(), false, None, &[])?;
+    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    let pinned = client.call_tool(
+        "plugins_verify_tool_pins",
+        json!({ "pluginId": "nexteda.eda-jlceda" }),
+    )?;
+    assert_eq!(pinned["structuredContent"]["status"], "pinned", "{pinned}");
+    let copy = client.call_tool(
+        "workspace_create_workcopy",
+        json!({ "runId": "r1", "scope": format!("hardware/{}", folder.to_string_lossy()) }),
+    )?;
+    assert_ne!(copy["isError"], true, "{copy}");
+    let epoch = copy["structuredContent"]["approvalEpoch"].clone();
+    let manifest = project
+        .path()
+        .join(".nexteda/workcopy/r1/hardware")
+        .join(folder)
+        .join(&name);
+    let mut call = |tool: &str, args: serde_json::Value| -> Result<serde_json::Value> {
+        let t0 = Instant::now();
+        let result = client.call_tool(tool, args)?;
+        eprintln!("{tool}: {:.1} s", t0.elapsed().as_secs_f64());
+        assert_ne!(result["isError"], true, "{tool}: {result}");
+        Ok(result["structuredContent"].clone())
+    };
+    let read = json!({ "workcopyManifest": manifest });
+    let before = call("nexteda_eda_jlceda__jlceda_read_board", read.clone())?;
+    assert!(!before["snapshot"].to_string().contains("RST1"), "{before}");
+    let edit = call(
+        "nexteda_eda_jlceda__jlceda_apply_changes",
+        json!({ "workcopyManifest": manifest, "changes": [{ "kind": "Place", "designator": "RST1",
+            "part": { "supplier_refs": [{ "supplier": "LCSC", "part": "C25804" }] } }] }),
+    )?;
+    assert_eq!(edit["status"], "verified", "{edit}");
+    let after = call("nexteda_eda_jlceda__jlceda_read_board", read)?;
+    assert!(after["snapshot"].to_string().contains("RST1"), "{after}");
+    let files = |dir: &Path| -> Result<std::collections::BTreeMap<_, _>> {
+        let mut out = std::collections::BTreeMap::new();
+        let mut stack = vec![dir.to_owned()];
+        while let Some(next) = stack.pop() {
+            for entry in fs::read_dir(next)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    out.insert(path.strip_prefix(dir)?.to_owned(), fs::read(&path)?);
+                }
+            }
+        }
+        Ok(out)
+    };
+    assert_eq!(
+        files(&board_dir)?,
+        files(&source)?,
+        "written before promotion"
+    );
+
+    call(
+        "workspace_promote_workcopy",
+        json!({ "runId": "r1", "expectedEpoch": epoch }),
+    )?;
+    assert_ne!(files(&board_dir)?, files(&source)?, "nothing was promoted");
+    // A fresh workcopy of the promoted board holds the edit.
+    call(
+        "workspace_create_workcopy",
+        json!({ "runId": "r2", "scope": format!("hardware/{}", folder.to_string_lossy()) }),
+    )?;
+    let promoted = project
+        .path()
+        .join(".nexteda/workcopy/r2/hardware")
+        .join(folder)
+        .join(&name);
+    let read = call(
+        "nexteda_eda_jlceda__jlceda_read_board",
+        json!({ "workcopyManifest": promoted }),
+    )?;
+    assert!(read["snapshot"].to_string().contains("RST1"), "{read}");
+    let beside: Vec<_> = fs::read_dir(&hardware)?
+        .map(|e| e.map(|e| e.file_name()))
+        .collect::<std::io::Result<_>>()?;
+    assert_eq!(beside, [folder], "something was left beside the board");
+    client.shutdown()
+}
+
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
