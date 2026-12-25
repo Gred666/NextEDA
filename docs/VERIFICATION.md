@@ -278,6 +278,7 @@ cargo run --locked --quiet -p nexteda-host -- plugins plugins
 - 覆盖：ZIP Central Directory 路径穿越/绝对路径/符号链接/重复成员/ZIP 炸弹（含伪造未压缩头）拦截；RS-274X/X2 宏、区域、空铜层与板框闭合度解析；Excellon 公制/英制/LZ/TZ/G85 槽孔；UTF-16LE/UTF-8/GB18030 BOM & CPL 与 PADS 网表；用例 1 零差异基线、用例 5 故障 #3 合法 180° 同步旋转正例（零误报）、7 类注入故障全部拦截、缺失可选字段/未知极性基准降级为 `incomplete` + `unverified`；离线零外链 `report.html` 与证据声明；以及与宿主一致的 `--permission` 跨进程沙箱（Node 26 矩阵实测断言联网被 `ERR_ACCESS_DENIED` 拦截）。
 - 铜皮还原（#234）：各种焊盘、宏、圆弧、负片画出来的面积，跨层短路、断路、间距，非金属化孔和槽孔，不支持的写法和过大的板子如实跳过，`mfg_pad_copper` 的面积。真板结果和用时见 [制造文件独立对账插件](制造文件独立对账插件.md) 第 8 节。
 - 画板子（#446，`draw.test.mjs`）：用小的 SVG 求值器逐点取颜色，和铜皮还原的栅格比；外观图的开窗、过孔、开槽、反面镜像；器件来源和版本对不上时拒绝。和编辑器逐层比对要真机，结果见同一文档第 10 节。
+- 嘉立创工艺限值本地 DFM 预检（#515，`dfm.test.mjs` + `server.test.mjs`）：`lib/jlcpcb-dfm-limits.json` 与 `plugins/pack-stackup-jlcpcb/jlcpcb-dfm-limits.json` 逐字节同步守卫；`DFM-001`–`DFM-010` 正例、反例与精确边界（`measured == limit` 通过）全覆盖（含 4 层 BGA 扇出 3 mil、焊盘到走线/异网 SMD 焊盘间距、>6.3 mm 铣孔放行、1 层板仅 NPTH、城堡孔豁免、裸铜焊盘阻焊桥、推断限值 `inferred` 强降级 `review`/`unverified`）；真实用例 1 板 0 误报错误（7 轮中位 79.38 ms）、故意做坏的 3 项违规样板坐标与层名全中、限值包升版本/改限值与超 `reviewBy` 过期检测、10/10 变异对照全部击杀，以及 `--permission` 下 `mfg_dfm_check` 与越界 `limitsPath` 拒载；工具面快照由 `cargo test --locked -p nexteda-host --test tool_surface` 校验，结果见 [制造文件独立对账插件](制造文件独立对账插件.md) 第 11 节。
 
 ### 上电清单插件（`ci-core`，#378）
 
