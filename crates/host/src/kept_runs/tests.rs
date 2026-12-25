@@ -280,7 +280,23 @@ fn only_runs_are_deleted() -> Result<()> {
     let runs = lab.ws.runs_dir().join(SLUG);
     fs::create_dir(runs.join("keep-me"))?;
     fs::write(lab.receipts().join("notes.json"), "{}")?;
+    // A link with the name of an old run leads out of the folder.
+    let outside = lab.dir.path().join("outside");
+    fs::create_dir(&outside)?;
+    fs::write(outside.join("mine.txt"), "mine")?;
+    let link = runs.join("0000000001000-00000000");
+    #[cfg(windows)]
+    let linked = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .args([&link, &outside])
+        .output()?
+        .status
+        .success();
+    #[cfg(not(windows))]
+    let linked = std::os::unix::fs::symlink(&outside, &link).is_ok();
+    assert!(linked);
     lab.calls(30)?;
+    assert!(outside.join("mine.txt").is_file());
     assert!(lab.nothing_left(&first));
     let receipt = |id: &str| lab.receipts().join(format!("{id}.json"));
     assert!(receipt(&first.run_id).is_file(), "receipts stay longer");
@@ -499,5 +515,33 @@ fn a_delivery_carries_the_originals() -> Result<()> {
         !files.contains_key(&changed),
         "a changed original is no original"
     );
+
+    // Nor is a changed receipt, and what it lists may not be what the tool left.
+    let receipt = lab.receipts().join(format!("{id}.json"));
+    let text = fs::read_to_string(&receipt)?;
+    fs::write(&receipt, format!("{text} "))?;
+    let files = lab.ws.kept_runs().to_deliver(&list.evidence)?;
+    assert!(files.keys().all(|name| !name.contains(id)), "{files:?}");
+    Ok(())
+}
+
+/// Or a line put into the log by hand could have any run of the project sent along.
+#[test]
+fn a_delivery_leaves_out_what_only_a_made_up_line_names() -> Result<()> {
+    let mut lab = Lab::new(false)?;
+    let (cited, private) = (
+        lab.call(json!({}), "3.31 V")?,
+        lab.call(json!({}), "not for others")?,
+    );
+    lab.record(json!({ "run": cited.uri() }))?;
+    let path = lab.logs().join("evidence.jsonl");
+    let genuine = fs::read_to_string(&path)?;
+    let forged = genuine.replace(&cited.run_id, &private.run_id);
+    fs::write(&path, format!("{genuine}{forged}"))?;
+    let list = lab.list()?;
+    assert_eq!(list.evidence.len(), 2);
+    let files = lab.ws.kept_runs().to_deliver(&list.evidence)?;
+    let some_of = |run: &RunDir| files.keys().any(|name| name.contains(&run.run_id));
+    assert!(some_of(&cited) && !some_of(&private), "{files:?}");
     Ok(())
 }
