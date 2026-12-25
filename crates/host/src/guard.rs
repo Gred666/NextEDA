@@ -26,8 +26,8 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACE_HEADER, ACL, AccessCheck, AddAce, CreateRestrictedToken, DACL_SECURITY_INFORMATION,
-    DISABLE_MAX_PRIVILEGE, DuplicateToken, EqualSid, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, GetAce,
-    GetFileSecurityW, GetSecurityDescriptorDacl, GetTokenInformation, InitializeAcl,
+    DISABLE_MAX_PRIVILEGE, DuplicateToken, EqualSid, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION,
+    GetAce, GetFileSecurityW, GetSecurityDescriptorDacl, GetTokenInformation, InitializeAcl,
     OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, PSECURITY_DESCRIPTOR, PSID, SID_AND_ATTRIBUTES,
     SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ALL_ACCESS,
     TOKEN_DEFAULT_DACL, TOKEN_GROUPS, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl, TokenGroups,
@@ -42,16 +42,16 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
 use windows_sys::Win32::System::Diagnostics::ProcessSnapshotting::{
     PSS_CAPTURE_THREADS, PSS_THREAD_ENTRY, PSS_WALK_THREADS, PssCaptureSnapshot, PssFreeSnapshot,
     PssWalkMarkerCreate, PssWalkMarkerFree, PssWalkSnapshot,
 };
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess,
-    GetProcessTimes, INFINITE, OpenProcess, OpenProcessToken, OpenThread, PROCESS_INFORMATION,
+    CREATE_NO_WINDOW, CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes,
+    INFINITE, OpenProcess, OpenProcessToken, OpenThread, PROCESS_INFORMATION,
     PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
     STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
 };
@@ -849,9 +849,8 @@ fn refuse_on(object: HANDLE) -> Result<()> {
 /// ([`default_rules`]).
 pub fn protect_processes(pids: &[u32]) -> Result<()> {
     for &pid in pids {
-        let process = open_process(pid, PROTECT).map_err(|code| {
-            os_error(&format!("open process {pid}"), code)
-        })?;
+        let process = open_process(pid, PROTECT)
+            .map_err(|code| os_error(&format!("open process {pid}"), code))?;
         protect_process(pid, &process)?;
     }
     for pid in started_by(pids, &processes()?, inspect) {
@@ -1038,7 +1037,17 @@ mod tests {
         // 1 is protected (started at 100). 2 and 3 are its own, 4 is 3's. 5 is a command, and 6
         // what the command started. 7 names 1 as parent but is older: 1's number was used again.
         // 8 has ended. 9 is a second protected process.
-        let listed = [(2, 1), (3, 1), (4, 3), (5, 1), (6, 5), (7, 1), (8, 1), (9, 1), (10, 11)];
+        let listed = [
+            (2, 1),
+            (3, 1),
+            (4, 3),
+            (5, 1),
+            (6, 5),
+            (7, 1),
+            (8, 1),
+            (9, 1),
+            (10, 11),
+        ];
         let found = started_by(&[1, 9], &listed, |pid| match pid {
             1 | 9 => Some((100, false)),
             2..=4 | 6 => Some((200, false)),

@@ -550,11 +550,20 @@ fn a_command_cannot_open_the_threads_of_a_process_that_holds_keys() -> Result<()
     let output = f.guarded_protecting(pid, &command)?;
     let _ = holder.kill();
     let _ = holder.wait();
-    assert!(before.contains(&format!("{pid}: process 5 threads")), "{before}");
+    assert!(
+        before.contains(&format!("{pid}: process 5 threads")),
+        "{before}"
+    );
     assert!(!before.contains(" opened 0"), "{before}");
     let said = text(&output);
-    assert!(said.contains(&format!("{pid}: process 0 threads")), "{said}");
-    assert!(said.contains(" opened 0") && !said.contains("threads 0"), "{said}");
+    assert!(
+        said.contains(&format!("{pid}: process 0 threads")),
+        "{said}"
+    );
+    assert!(
+        said.contains(" opened 0") && !said.contains("threads 0"),
+        "{said}"
+    );
     Ok(())
 }
 
@@ -598,7 +607,10 @@ fn what_a_protected_process_started_before_or_after_stays_closed() -> Result<()>
     let _ = holder.wait();
     assert!(protect.status.success(), "{}", text(&protect));
     for id in [pid, before, after] {
-        assert!(plain.contains(&format!("{id}: process 5 threads")), "{plain}");
+        assert!(
+            plain.contains(&format!("{id}: process 5 threads")),
+            "{plain}"
+        );
     }
     assert!(!plain.contains(" opened 0"), "{plain}");
     let said = text(&output);
@@ -640,6 +652,103 @@ fn a_command_can_stop_what_an_earlier_command_left_running() -> Result<()> {
         .output()?;
     let _ = runtime.wait();
     assert!(output.status.success(), "{}", text(&output));
+    Ok(())
+}
+
+/// The same through the host itself: the plugin it starts after protecting itself is closed to
+/// commands, as the host is.
+#[test]
+fn a_plugin_the_host_started_is_closed_to_commands() -> Result<()> {
+    let node = Command::new("node")
+        .args(["-p", "process.execPath + '|' + process.versions.node"])
+        .output()?;
+    let node = String::from_utf8(node.stdout)?;
+    let (node, version) = node.trim().split_once('|').unwrap_or_default();
+    let version: Vec<u32> = version.split('.').filter_map(|n| n.parse().ok()).collect();
+    // `--permission`, which the host starts Node plugins with.
+    if version.len() < 2 || (version[0], version[1]) < (22, 13) {
+        eprintln!("skipped: needs node 22.13 or later");
+        return Ok(());
+    }
+    let f = Fixture::new()?;
+    let plugins = f.data.with_file_name("plugins");
+    let dir = plugins.join("test.probe");
+    fs::create_dir_all(&dir)?;
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/probe-plugin/probe.mjs"),
+        dir.join("probe.mjs"),
+    )?;
+    let files = ["probe.mjs".to_owned()];
+    let manifest = serde_json::json!({
+        "schemaVersion": 1, "id": "test.probe", "name": "probe", "version": "0.0.0",
+        "kind": "process", "license": "Apache-2.0", "entry": "probe.mjs",
+        "contentSha256": nexteda_host::compute_plugin_content_sha256(&dir, &files)?,
+        "files": files,
+        "permissions": {
+            "filesystem": "none", "output": "run-dir", "network": "none",
+            "externalBinary": ["node"]
+        },
+        "signature": { "publisher": "test", "status": "unsigned" }
+    });
+    fs::write(dir.join("nexteda-plugin.json"), manifest.to_string())?;
+    fs::write(f.project.join(".nexteda/evidence.jsonl"), "")?;
+    let mut host = Command::new(HOST)
+        .args(["mcp", "--project"])
+        .arg(&f.project)
+        .arg("--plugins")
+        .arg(&plugins)
+        .env("NEXTEDA_DATA_DIR", &f.data)
+        .env("NEXTEDA_NODE", node)
+        .env("NEXTEDA_ALLOW_NODE_NETWORK", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut answers = BufReader::new(host.stdout.take().expect("stdout")).lines();
+    let input = host.stdin.as_mut().expect("stdin");
+    for message in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"plugins_list","arguments":{}}}"#,
+    ] {
+        writeln!(input, "{message}")?;
+    }
+    // Asked for, the host starts its plugins.
+    let listed = answers
+        .find(|line| line.as_ref().is_ok_and(|l| l.contains(r#""id":2"#)))
+        .expect("plugins_list answered")?;
+    let find = format!(
+        "(Get-CimInstance Win32_Process -Filter 'ParentProcessId={}').ProcessId",
+        host.id()
+    );
+    let mut plugin = 0;
+    for _ in 0..40 {
+        let found = Command::new("powershell")
+            .args(["-NoProfile", "-Command", &find])
+            .output()?;
+        plugin = String::from_utf8(found.stdout)?.trim().parse().unwrap_or(0);
+        if plugin != 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let command = f.probe(&[host.id(), plugin])?;
+    let plain = text(&f.plain(&command)?);
+    let output = f.guarded(&command)?;
+    let _ = host.kill();
+    let _ = host.wait();
+    assert!(plugin != 0, "no plugin process: {listed}");
+    for id in [host.id(), plugin] {
+        assert!(
+            plain.contains(&format!("{id}: process 5 threads")),
+            "{plain}"
+        );
+    }
+    let said = text(&output);
+    for id in [host.id(), plugin] {
+        assert!(said.contains(&format!("{id}: process 0 threads")), "{said}");
+    }
+    assert_eq!(said.matches(" opened 0").count(), 2, "{said}");
     Ok(())
 }
 
