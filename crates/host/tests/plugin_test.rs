@@ -59,7 +59,12 @@ fn a_market_lists_only_what_passes_its_self_check_and_names_a_licence() {
     let market = tempfile::tempdir().unwrap();
     let cases = [
         ("good", "example.good", "MIT", ""),
-        ("noisy", "example.noisy", "MIT", "console.log('starting');\n"),
+        (
+            "noisy",
+            "example.noisy",
+            "MIT",
+            "console.log('starting');\n",
+        ),
         ("bare", "example.bare", "NOASSERTION", ""),
     ];
     let mut entries = Vec::new();
@@ -82,9 +87,11 @@ fn a_market_lists_only_what_passes_its_self_check_and_names_a_licence() {
             .output()
             .unwrap();
         let checked: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
-        entries.push(serde_json::json!({ "id": id, "name": folder, "version": manifest["version"],
+        entries.push(
+            serde_json::json!({ "id": id, "name": folder, "version": manifest["version"],
             "digest": checked["digest"], "permissions": checked["manifest"]["permissions"],
-            "source": folder }));
+            "source": folder }),
+        );
     }
     let index = serde_json::json!({ "schemaVersion": 2, "sequence": 1, "plugins": entries });
     fs::write(market.path().join("marketplace.json"), index.to_string()).unwrap();
