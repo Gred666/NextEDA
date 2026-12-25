@@ -2,6 +2,7 @@ use super::*;
 use crate::receipts::{CallEnd, ReceiptBook};
 use crate::runs::{RunDir, allocate_run_dir};
 use crate::workspace::{EvidenceInput, EvidenceList, WorkspaceSession};
+use anyhow::Context as _;
 use nexteda_plugin_sdk::PluginManifest;
 use rmcp::model::CallToolResult;
 use serde_json::{Value, json};
@@ -68,7 +69,7 @@ impl Lab {
     /// One call, as the host makes it: room first, then the answer and the receipt.
     fn call(&self, arguments: Value, written: &str) -> Result<RunDir> {
         let runs = self.ws.runs_dir();
-        let book = ReceiptBook::new(self.ws.root(), &runs);
+        let book = ReceiptBook::new(self.ws.root(), self.ws.kept_runs().receipts().clone());
         let dir = allocate_run_dir(&runs, &self.plugin)?;
         self.ws.kept_runs().clean_up(SLUG);
         let mut arguments = arguments.as_object().cloned().unwrap_or_default();
@@ -187,6 +188,11 @@ fn whatever_names_a_run_keeps_it() -> Result<()> {
     // Records from before they listed their runs.
     let mut old: EvidenceRecord = lab.list()?.evidence.remove(0).record;
     old.runs.clear();
+    // The host did not mark its receipts then either.
+    let receipt = lab.receipts().join(format!("{}.json", second.run_id));
+    let text = fs::read_to_string(&receipt)?;
+    let (unmarked, _) = text.split_once(",\"keyId\"").context("mark")?;
+    fs::write(&receipt, format!("{unmarked}}}"))?;
     let runs: Vec<String> = (lab.ws.kept_runs().behind(&old).iter())
         .map(RunUri::index_uri)
         .collect();

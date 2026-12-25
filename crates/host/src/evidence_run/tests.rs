@@ -34,7 +34,7 @@ impl Lab {
         fs::write(root.join("notes.md"), "n")?;
         let root = root.canonicalize()?;
         let ws = ManagedWorkspace::open_or_init(&root)?;
-        let book = ReceiptBook::new(&root, &ws.runs_dir());
+        let book = ReceiptBook::new(&root, ws.receipts().clone());
         Ok(Self {
             _dir: dir,
             root,
@@ -349,6 +349,28 @@ fn a_check_of_an_export_reaches_back_to_the_design() -> Result<()> {
         lab.pass(&review, &["hw/a.sch"], &[]),
         "no record of where that came from",
     );
+    Ok(())
+}
+
+/// Bad news is not refused over it either, unless `run` says it came from there.
+#[test]
+fn an_edited_receipt_carries_nothing() -> Result<()> {
+    let mut lab = Lab::new()?;
+    let run = lab.run(json!({ "project": "hw/a.sch" }))?;
+    let id = parse_run_uri(&run)?.run_id;
+    let path = receipts_root(&lab.ws.runs_dir()).join(format!("acme_check/{id}.json"));
+    let text = fs::read_to_string(&path)?;
+    fs::write(&path, text.replace("\"check\"", "\"drc\""))?;
+    assert_ne!(text, fs::read_to_string(&path)?);
+    refused(lab.pass(&run, &["hw/a.sch"], &[]), "changed since");
+    refused(lab.record("fail", Some(&run), &[], &[]), "changed since");
+    let mut input: EvidenceInput = serde_json::from_value(json!({
+        "subject": "check", "verdict": "fail", "source": "tool", "reference": run,
+    }))?;
+    assert!(lab.ws.record_evidence(input.clone())?.run.is_none());
+    assert!(lab.ws.list_evidence()?[0].source_unverified);
+    input.verdict = "pass".into();
+    refused(lab.ws.record_evidence(input), "changed since");
     Ok(())
 }
 

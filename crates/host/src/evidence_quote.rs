@@ -6,7 +6,7 @@
 
 use crate::datasheets::{DatasheetCache, normalize_sha256};
 use crate::plugin_proxy::{CallArguments, ProcessPlugins, blocking};
-use crate::receipts::load_receipt;
+use crate::receipts::Receipts;
 use crate::runs::parse_run_uri;
 use crate::workspace::{EvidenceInput, display_path};
 use anyhow::{Context, Result, bail, ensure};
@@ -166,7 +166,7 @@ pub(crate) async fn read(
     plugins: &ProcessPlugins,
     sheet: Sheet,
     pin_path: &Path,
-    runs_root: &Path,
+    receipts: &Receipts,
     cancelled: impl Future<Output = ()>,
 ) -> Result<ReadPages> {
     let (plugin, tool) = READER;
@@ -195,7 +195,14 @@ pub(crate) async fn read(
         links: Vec::new(),
     };
     let (run, result) = plugins
-        .call_read_only_witnessed(plugin, tool, call, pin_path, runs_root, cancelled)
+        .call_read_only_witnessed(
+            plugin,
+            tool,
+            call,
+            pin_path,
+            receipts.runs_root(),
+            cancelled,
+        )
         .await
         .with_context(|| {
             format!(
@@ -209,8 +216,8 @@ pub(crate) async fn read(
             said.map_or("the datasheet plugin gave no reason", |t| &t.text)
         );
     }
-    let (runs_root, uri) = (runs_root.to_path_buf(), parse_run_uri(&run)?);
-    let receipt = blocking(move || load_receipt(&runs_root, &uri)).await?;
+    let (receipts, uri) = (receipts.clone(), parse_run_uri(&run)?);
+    let receipt = blocking(move || receipts.load(&uri)).await?;
     let (_, receipt_sha256) = receipt.with_context(|| {
         format!("the host could not write its receipt of reading datasheet {short}; free some disk space and record this again")
     })?;

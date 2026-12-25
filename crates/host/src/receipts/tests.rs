@@ -21,12 +21,18 @@ impl Project {
         for file in files {
             put(&root.join(file), file)?;
         }
-        let book = ReceiptBook::new(&root, &root.join(".nexteda/runs"));
+        let key = SealKey::load_or_create(&dir.path().join("data"))?;
+        let receipts = Receipts::new(root.join(".nexteda/runs"), key);
+        let book = ReceiptBook::new(&root, receipts);
         Ok(Self { dir, root, book })
     }
 
     fn runs(&self) -> PathBuf {
         self.root.join(".nexteda/runs")
+    }
+
+    fn receipts(&self) -> &Receipts {
+        &self.book.receipts
     }
 
     /// As a client writes it: no `\\?\`.
@@ -51,7 +57,7 @@ impl Project {
                 files: None,
             },
         )?;
-        Ok(load_receipt(&self.runs(), &run)?.context("receipt")?.0)
+        Ok(self.receipts().load(&run)?.context("receipt")?.0)
     }
 }
 
@@ -271,7 +277,7 @@ fn the_receipt_says_who_ran_what_and_what_came_out() -> Result<()> {
         },
     )?;
     let run = parse_run_uri(&uri)?;
-    let (receipt, sha) = load_receipt(&p.runs(), &run)?.context("receipt")?;
+    let (receipt, sha) = p.receipts().load(&run)?.context("receipt")?;
     assert_eq!(receipt.run, uri);
     assert_eq!(receipt.plugin.id, "acme.check");
     assert_eq!(receipt.plugin.version, "1.2.3");
@@ -301,7 +307,7 @@ fn the_receipt_says_who_ran_what_and_what_came_out() -> Result<()> {
 
     // The index of a run without a directory still opens, with the receipt and the answer in it.
     let read = |uri: &str| -> Result<Value> {
-        match read_run(&p.runs(), uri)?.context("index")? {
+        match p.receipts().read_run(uri)?.context("index")? {
             ResourceContents::TextResourceContents { text, .. } => Ok(serde_json::from_str(&text)?),
             other => panic!("{other:?}"),
         }
@@ -317,11 +323,9 @@ fn the_receipt_says_who_ran_what_and_what_came_out() -> Result<()> {
     fs::write(answer, r#"{"content":[]}"#)?;
     assert!(read(&uri)?.get("result").is_none());
     assert!(
-        read_run(
-            &p.runs(),
-            "nexteda://run/acme_check/0000000001000-00000000/"
-        )?
-        .is_none()
+        p.receipts()
+            .read_run("nexteda://run/acme_check/0000000001000-00000000/")?
+            .is_none()
     );
     Ok(())
 }
@@ -349,7 +353,7 @@ fn failures_and_oversized_data_are_recorded_as_such() -> Result<()> {
         let run = parse_run_uri(open.run())?;
         let error = "why".to_owned();
         p.book.close(open, CallEnd::Unanswered { outcome, error })?;
-        let (receipt, _) = load_receipt(&p.runs(), &run)?.context("receipt")?;
+        let (receipt, _) = p.receipts().load(&run)?.context("receipt")?;
         assert_eq!(
             (receipt.outcome, receipt.error.as_deref()),
             (outcome, Some("why"))
@@ -456,4 +460,89 @@ fn link_dir(target: &Path, link: &Path) -> Result<bool> {
     #[cfg(not(windows))]
     let made = std::os::unix::fs::symlink(target, link).is_ok();
     Ok(made)
+}
+
+/// Whoever can write a file can write a receipt. Without the host's mark it carries nothing.
+#[test]
+fn nothing_rests_on_a_receipt_the_host_did_not_write() -> Result<()> {
+    type Harm = fn(&Project, &RunUri, &Path) -> Result<()>;
+    let edit: Harm = |_, _, path| {
+        let text = fs::read_to_string(path)?;
+        Ok(fs::write(path, text.replace("\"tool_error\"", "\"ok\""))?)
+    };
+    let write_by_hand: Harm = |p, run, path| {
+        let (mut receipt, ..) = p.receipts().read(run)?.context("receipt")?;
+        receipt.outcome = Outcome::Ok;
+        Ok(fs::write(path, serde_json::to_vec(&receipt)?)?)
+    };
+    let mark_with_another_key: Harm = |p, run, path| {
+        let (mut receipt, ..) = p.receipts().read(run)?.context("receipt")?;
+        receipt.outcome = Outcome::Ok;
+        let key = SealKey::load_or_create(&p.dir.path().join("another"))?;
+        Ok(fs::write(
+            path,
+            key.seal(KIND, serde_json::to_vec(&receipt)?)?,
+        )?)
+    };
+    let another_run_s: Harm = |p, _, path| {
+        let open = p.open(json!({}))?;
+        let good = parse_run_uri(open.run())?;
+        p.close(open, &CallToolResult::default())?;
+        let good = path.with_file_name(format!("{}.json", good.run_id));
+        Ok(fs::copy(good, path).map(drop)?)
+    };
+    let a_marked_log_line: Harm = |p, run, path| {
+        let (mut receipt, ..) = p.receipts().read(run)?.context("receipt")?;
+        receipt.outcome = Outcome::Ok;
+        let marked = p
+            .receipts()
+            .key
+            .seal("evidence", serde_json::to_vec(&receipt)?)?;
+        Ok(fs::write(path, marked)?)
+    };
+    let from_a_newer_host: Harm = |p, run, path| {
+        let (mut receipt, ..) = p.receipts().read(run)?.context("receipt")?;
+        receipt.schema_version = SCHEMA_VERSION + 1;
+        let marked = p.receipts().key.seal(KIND, serde_json::to_vec(&receipt)?)?;
+        Ok(fs::write(path, marked)?)
+    };
+    for (harm, said) in [
+        (edit, "changed since"),
+        (
+            write_by_hand,
+            "did not mark receipts yet, or not by NextEDA",
+        ),
+        (mark_with_another_key, "another key"),
+        (another_run_s, "changed since"),
+        (a_marked_log_line, "changed since"),
+        (from_a_newer_host, "update NextEDA"),
+    ] {
+        let p = Project::new(&[])?;
+        let open = p.open(json!({}))?;
+        let uri = open.run().to_owned();
+        let run = parse_run_uri(&uri)?;
+        let failed = CallToolResult::error(vec![ContentBlock::text("3 violations")]);
+        p.close(open, &failed)?;
+        let path = receipts_root(&p.runs()).join(format!("acme_check/{}.json", run.run_id));
+        harm(&p, &run, &path)?;
+        let refused = p.receipts().load(&run).expect_err(said).to_string();
+        assert!(
+            refused.contains(said) && refused.contains("Run the tool again"),
+            "{refused}"
+        );
+        // It can still be read, with a word on why it does not count.
+        let Some(ResourceContents::TextResourceContents { text, .. }) =
+            p.receipts().read_run(&uri)?
+        else {
+            panic!("no index: {said}")
+        };
+        let index: Value = serde_json::from_str(&text)?;
+        assert!(
+            index["receiptProblem"]
+                .as_str()
+                .is_some_and(|w| w.contains(said)),
+            "{index}"
+        );
+    }
+    Ok(())
 }

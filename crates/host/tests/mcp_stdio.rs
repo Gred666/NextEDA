@@ -2706,6 +2706,27 @@ fn mcp_stdio_a_tool_pass_must_cite_a_run_that_read_the_current_file() -> Result<
     let (run, _) = run_index(&mut client, &checked)?;
     let recorded = record(&mut client, Some(&run))?;
     assert_eq!(recorded["isError"], false, "{recorded}");
+
+    // Receipts put there by hand: a copy without the host's mark, and one with it.
+    let receipts = project.path().join(".nexteda/receipts/test_probe");
+    let id = run.trim_end_matches('/').rsplit('/').next();
+    let id = id.context("run id")?;
+    let genuine = fs::read_to_string(receipts.join(format!("{id}.json")))?;
+    let (unmarked, _) = genuine.split_once(",\"keyId\"").context("no mark")?;
+    for (made_up, text, why) in [
+        (
+            "1765843200000-1a2b3c4d",
+            format!("{unmarked}}}"),
+            "not by NextEDA",
+        ),
+        ("1765843200000-1a2b3c4e", genuine.clone(), "changed since"),
+    ] {
+        let text = text.replace(id, made_up);
+        fs::write(receipts.join(format!("{made_up}.json")), text)?;
+        let made_up = format!("nexteda://run/test_probe/{made_up}/");
+        let refused = record(&mut client, Some(&made_up))?;
+        assert!(error_text(&refused).contains(why), "{refused}");
+    }
     client.shutdown()?;
 
     let mut client =

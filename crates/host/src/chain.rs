@@ -256,6 +256,10 @@ impl LogFile {
         Ok(judge(&self.bytes()?, &self.vault.key, seen.as_ref()))
     }
 
+    pub(crate) fn key(&self) -> &SealKey {
+        &self.vault.key
+    }
+
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }

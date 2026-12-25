@@ -574,7 +574,7 @@ impl ReadonlyWorkspace {
 
     /// The record this input would become; nothing is written.
     fn draft_evidence(&mut self, mut input: EvidenceInput) -> Result<EvidenceRecord> {
-        let measurement = measurement::resolve(&self.runs_dir(), &mut input)?;
+        let measurement = measurement::resolve(self.kept.receipts(), &mut input)?;
         validate_evidence_input(&input)?;
         ensure!(
             input.run_id.is_none(),
@@ -583,7 +583,7 @@ impl ReadonlyWorkspace {
         Self::ensure_cache_dir(&self.cache_dir)?;
         let current_fp = self.fingerprints()?;
         let bound_files = bind_evidence_files(&input.files, &current_fp)?;
-        let run = cited_run(&self.runs_dir(), &input, &bound_files, &current_fp)?;
+        let run = cited_run(self.kept.receipts(), &input, &bound_files, &current_fp)?;
         let quotes = evidence_quote::backing(&input)?;
         let depends_on = evidence_deps::normalize_depends_on(&evidence_quote::with_sheets(
             &input.depends_on,
@@ -723,6 +723,11 @@ pub struct ManagedWorkspace {
 }
 
 impl ManagedWorkspace {
+    #[cfg(test)]
+    pub(crate) fn receipts(&self) -> &crate::receipts::Receipts {
+        self.kept.receipts()
+    }
+
     #[cfg(test)]
     pub(crate) fn open_or_init(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref();
@@ -1428,14 +1433,14 @@ impl ManagedWorkspace {
     /// The record this input would become; nothing is written.
     fn draft_evidence(&mut self, mut input: EvidenceInput) -> Result<EvidenceRecord> {
         self.ensure_host_controlled()?;
-        let measurement = measurement::resolve(&self.runs_dir(), &mut input)?;
+        let measurement = measurement::resolve(self.kept.receipts(), &mut input)?;
         validate_evidence_input(&input)?;
 
         let live = self.fingerprints()?;
         let tree = self.checked_tree(input.run_id.as_deref(), live)?;
         let current_fp = &tree.fp;
         let bound_files = bind_evidence_files(&input.files, current_fp)?;
-        let run = cited_run(&self.runs_dir(), &input, &bound_files, current_fp)?;
+        let run = cited_run(self.kept.receipts(), &input, &bound_files, current_fp)?;
         let quotes = evidence_quote::backing(&input)?;
         let depends_on = evidence_deps::normalize_depends_on(&evidence_quote::with_sheets(
             &input.depends_on,
@@ -2119,18 +2124,22 @@ pub(crate) fn create_unique_temp_file(parent: &Path, base_name: &str) -> Result<
 }
 
 pub(crate) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let mut json = serde_json::to_vec_pretty(value)?;
+    json.push(b'\n');
+    write_atomic(path, &json)
+}
+
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path
         .parent()
-        .context("atomic json target has no parent directory")?;
+        .context("atomic write target has no parent directory")?;
     let name = path
         .file_name()
-        .context("atomic json target missing file name")?
+        .context("atomic write target missing file name")?
         .to_string_lossy();
     let (tmp, mut file) = create_unique_temp_file(parent, name.as_ref())?;
     let res = (|| -> Result<()> {
-        let mut buf = serde_json::to_vec_pretty(value)?;
-        buf.push(b'\n');
-        file.write_all(&buf)?;
+        file.write_all(bytes)?;
         file.sync_data()?;
         drop(file);
         fs::rename(&tmp, path).map_err(rename_failed)?;

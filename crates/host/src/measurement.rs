@@ -3,13 +3,12 @@
 //! exchange) and with what the driver answered (identity, samples), not with what the model retells.
 
 use crate::evidence_run::outputs_unchanged;
-use crate::receipts::{Outcome, load_receipt, load_result};
+use crate::receipts::{Outcome, Receipts};
 use crate::runs::parse_run_uri;
 use crate::workspace::EvidenceInput;
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::EvidenceSource;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 
 /// The file a driver leaves the raw exchange in.
 const EXCHANGE_FILE: &str = "exchange.log";
@@ -85,7 +84,10 @@ impl Measurement {
 
 /// Fill in `input` from the run its `measurement` names: the instrument and the test-point object,
 /// when they were not given, and the record's `measurement`.
-pub(crate) fn resolve(runs_root: &Path, input: &mut EvidenceInput) -> Result<Option<Measurement>> {
+pub(crate) fn resolve(
+    receipts: &Receipts,
+    input: &mut EvidenceInput,
+) -> Result<Option<Measurement>> {
     let Some(named) = &input.measurement else {
         return Ok(None);
     };
@@ -93,7 +95,7 @@ pub(crate) fn resolve(runs_root: &Path, input: &mut EvidenceInput) -> Result<Opt
         input.source == EvidenceSource::Measurement,
         "`measurement` names an instrument reading; leave it out unless source is \"measurement\""
     );
-    let measured = from_run(runs_root, named)?;
+    let measured = from_run(receipts, named)?;
     input
         .instrument
         .get_or_insert_with(|| measured.instrument_name());
@@ -104,7 +106,7 @@ pub(crate) fn resolve(runs_root: &Path, input: &mut EvidenceInput) -> Result<Opt
     Ok(Some(measured))
 }
 
-fn from_run(runs_root: &Path, named: &MeasurementInput) -> Result<Measurement> {
+fn from_run(receipts: &Receipts, named: &MeasurementInput) -> Result<Measurement> {
     let test_point = named.test_point.trim();
     ensure!(
         !test_point.is_empty() && !test_point.contains(':'),
@@ -113,7 +115,7 @@ fn from_run(runs_root: &Path, named: &MeasurementInput) -> Result<Measurement> {
     let run = parse_run_uri(&named.run)
         .context("`measurement.run` must be the nexteda://run/... link of an instrument reading")?;
     let uri = run.index_uri();
-    let Some((receipt, _)) = load_receipt(runs_root, &run)? else {
+    let Some((receipt, _)) = receipts.load(&run)? else {
         bail!("the host has no record of a plugin call {uri}; read the instrument again");
     };
     let Some(call) = &receipt.instrument else {
@@ -123,13 +125,14 @@ fn from_run(runs_root: &Path, named: &MeasurementInput) -> Result<Measurement> {
         receipt.outcome == Outcome::Ok,
         "the reading {uri} failed, so it is not a measurement"
     );
-    outputs_unchanged(runs_root, &run, &receipt)?;
+    outputs_unchanged(receipts.runs_root(), &run, &receipt)?;
     let exchange = receipt
         .outputs
         .iter()
         .find(|o| o.path == EXCHANGE_FILE)
         .with_context(|| format!("{uri} kept no {EXCHANGE_FILE} of the raw exchange"))?;
-    let result = load_result(runs_root, &run, &receipt)?
+    let result = receipts
+        .result(&run, &receipt)?
         .with_context(|| format!("the answer of {uri} is no longer kept; read again"))?;
     let data = &result["structuredContent"];
     let missing = |what: &str| format!("the answer of {uri} has no {what}; it is not a reading");

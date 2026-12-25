@@ -186,10 +186,10 @@ impl ProcessPlugins {
         call_timeout: Duration,
     ) -> Result<Self> {
         let this = Self {
-            receipts: Some(Arc::new(ReceiptBook::new(
-                &launch.project_root,
-                &launch.runs_root,
-            ))),
+            receipts: self.kept.as_ref().map(|kept| {
+                let receipts = kept.receipts().clone();
+                Arc::new(ReceiptBook::new(&launch.project_root, receipts))
+            }),
             launch: Some(Arc::new(launch)),
             call_timeout,
             ..self
@@ -985,6 +985,7 @@ fn refuse_echoed_key(id: &str, key: &ApiKey, text: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chain::{LogFile, Vault};
     use crate::credentials::tests::MemoryStore;
     use crate::credentials::{ApiKey, JLCPCB_OPENAPI};
     use crate::plugins::compute_plugin_content_sha256;
@@ -1061,7 +1062,11 @@ mod tests {
         credentials.set_key(JLCPCB_OPENAPI, &key()).unwrap();
         let stderr = Arc::new(Mutex::new(String::new()));
         let sink = stderr.clone();
+        let vault = Vault::open(&at("data"), &at("project")).unwrap();
+        let evidence = LogFile::new("evidence.jsonl", &at("project"), &vault);
+        let kept = KeptRuns::new(at("project/runs"), evidence, None);
         let seeded = ProcessPlugins {
+            kept: Some(Arc::new(kept)),
             credentials: Some(Arc::new(credentials)),
             stderr: Some(Redactor {
                 secrets: Arc::default(),
