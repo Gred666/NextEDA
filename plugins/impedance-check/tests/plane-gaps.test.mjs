@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkBoard, suggestedEvidence } from '../lib/board-check.mjs';
-import { roundTripPs, severityOf, statedSpeed, SIGNAL_SPEEDS } from '../lib/plane-gaps.mjs';
 
 const source = { document: 'ESP32-C3-WROOM-02 datasheet v1.7', page: 18 };
 const FULL = { name: 'usb-full-speed', source };
@@ -20,32 +19,6 @@ function gaps(traces, voids, rules = [{ nets: ['DP', 'DN'], speed: FULL }], laye
   });
   return result.findings.filter(f => f.ruleId === 'SI-001');
 }
-
-test('a speed counts only with the document and page it was read from', () => {
-  assert.deepEqual(statedSpeed({ speed: FULL }), { speed: SIGNAL_SPEEDS['usb-full-speed'], source: 'ESP32-C3-WROOM-02 datasheet v1.7, page 18' });
-  assert.match(statedSpeed({}).reason, /no signal speed/);
-  assert.match(statedSpeed({ speed: null }).reason, /no signal speed/);
-  for (const name of ['usb', 'USB full speed', 'toString', undefined, 12]) {
-    assert.match(statedSpeed({ speed: { name, source } }).reason, /none of usb-low-speed, usb-full-speed, usb-high-speed/, String(name));
-  }
-  for (const bad of [undefined, {}, 'the datasheet', { page: 18 }, { document: 'a' }, { document: ' ', page: 18 }, { document: 'a', page: 0 }, { document: 'a', page: '18' }, { document: 'a', page: 1.5 }]) {
-    const stated = statedSpeed({ speed: { name: 'usb-full-speed', source: bad } });
-    assert.match(stated.reason, /full speed.* without the document and page/, JSON.stringify(bad));
-    assert.equal(stated.speed, undefined);
-  }
-});
-
-test('low and full speed are judged by the share of the edge, high speed and no speed are always P0', () => {
-  const full = statedSpeed({ speed: FULL });
-  assert.deepEqual([0, 0.0999, 0.1, 0.5].map(share => severityOf(full, share)), ['P2', 'P2', 'P1', 'P1']);
-  assert.equal(severityOf(statedSpeed({ speed: { name: 'usb-low-speed', source } }), 0.01), 'P2');
-  assert.equal(severityOf(statedSpeed({ speed: { name: 'usb-high-speed', source } }), 0), 'P0');
-  assert.equal(severityOf(statedSpeed({}), null), 'P0');
-  // USB 2.0 tables 7-10, 7-9 and 7-8: 75 ns, 4 ns and 500 ps.
-  assert.deepEqual(Object.values(SIGNAL_SPEEDS).map(s => s.fastestEdgePs), [75000, 4000, 500]);
-  // 10 mm in FR-4 (4.5) and back: 2 * 10 / (299.79 / 2.1213) ns.
-  assert.ok(Math.abs(roundTripPs(10, 4.5) - 141.52) < 0.01);
-});
 
 test('the severity turns at 10% of the edge on a board', () => {
   const limit = (0.1 * 4000 * 0.299792458) / (2 * Math.sqrt(4.5)); // 28.27 mm

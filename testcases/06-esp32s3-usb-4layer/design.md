@@ -25,7 +25,7 @@
 | 2.4 GHz RF 单端线（`RF_50`） | `50 Ω ±10%`（`45–55 Ω`） | 嘉立创计算器参考线宽 `0.15088 mm`（`5.94 mil`，2D FVM `signoff` 算得 `51.39 Ω`，`+2.78%`）；2D FVM `signoff` 综合线宽 `0.16036 mm`（`6.313 mil`，算得 `49.89 Ω`；好板基线取 `0.1604 mm`） | Espressif ESP32-S3 Hardware Design Guidelines（50 Ω 射频走线与匹配网络要求）、`tool` |
 | 模组天线净空区（`ESP32S3_ANT`） | 投影区域 `[40..55, 0..18] mm` 在 `L1–L4` **全部铜层无铜、无走线、无焊盘、无过孔** | L2/L3 地平面止于 `x = 39 mm`，留足 `1 mm` 安全退缩 | Espressif ESP32-S3 Hardware Design Guidelines（PCB 板载天线净空要求）、`SI-003`（`P0`） |
 | 高速线参考面连续性 | `L1` 高速线下方 `L2` 完整实心 GND、`L4` 下方 `L3` 完整实心 GND；禁止走内电层（`SI-000`）与跨分割/空洞（`SI-001`） | 好板 `L2`/`L3` 无割缝 | `SI-000` / `SI-001`（`P0`） |
-| 换层缝合地孔距离 | 暂用 `≤ 1.5 mm`（**`provisional` 告警口径**，不作硬性放行门禁） | 好板换层过孔旁 `0.81 mm` 处放 GND 缝合孔；`stitchViaThresholdLocked: false` | 经核对 Espressif ESP32-S3 HDG、USB 2.0 规范与 JLCPCB 阻抗文档，三者均要求高速线换层就近放置 GND 回流过孔，但均未将 `1.5 mm` 定为通用硬性放行阈值；因此在 `imp_check_board` 中显式标为 `thresholdStatus: "provisional"`、`thresholdEvidenceSource: "unverified"`（`SI-002`，`P1`） |
+| 换层缝合地孔距离 | 暂用 `≤ 1.5 mm`（**`provisional` 告警口径**，不作硬性放行门禁） | 好板换层过孔旁 `0.81 mm` 处放 GND 缝合孔；`stitchViaThresholdLocked: false` | 经核对 Espressif ESP32-S3 HDG、USB 2.0 规范与 JLCPCB 阻抗文档，三者均要求高速线换层就近放置 GND 回流过孔，但均未将 `1.5 mm` 定为通用硬性放行阈值；因此在 `imp_check_board` 中显式标为 `thresholdStatus: "provisional"`、`thresholdEvidenceSource: "unverified"`（`SI-002`；约束里没写信号速度，按高速判，`P1`） |
 | 实板阻抗条 TDR 校准 | 收到嘉立创实测阻抗报告后回填 `measuredCoupons` 校验 ±10% 偏差并记录校准系数 | 离线用例显式报告 `status: "unverified"` | `SI-005` 需真实打样回板 TDR 实测报告（`measurement`），离线阶段绝不伪造通过 |
 
 ## 3. 夹具矩阵与埋错覆盖

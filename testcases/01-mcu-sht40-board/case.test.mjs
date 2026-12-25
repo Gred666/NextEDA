@@ -28,13 +28,14 @@ test('the kept export fails exactly what the README lists', async () => {
     const { checks } = read('result.json').cases.find(c => c.id === '01-mcu-sht40-board');
     const ids = status => checks.filter(c => c.status === status).map(c => c.id).sort();
     assert.equal(code, 1, log);
-    assert.deepEqual(ids('fail'), ['c1-mfg', 'c1-trace', 'c1-usb-impedance'], log);
+    assert.deepEqual(ids('fail'), ['c1-mfg', 'c1-trace'], log);
     // Without the datasheets every datasheet and selection check stays unverified (#387); none of them may fail.
     assert.deepEqual(ids('unverified').filter(id => !/^c1-(datasheet|selection)-/.test(id)), ['c1-draw'], log);
 
     const usb = read('01-mcu-sht40-board/usb-impedance.json');
     const count = Object.fromEntries(Object.entries(Object.groupBy(usb.findings, f => `${f.ruleId} ${f.severity}`)).map(([rule, found]) => [rule, found.length]));
-    assert.deepEqual(count, { 'SI-001 P2': 1, 'SI-002 P1': 2 });
+    assert.deepEqual(count, { 'SI-001 P2': 1, 'SI-002 P2': 2 });
+    assert.deepEqual(usb.findings.filter(f => f.ruleId === 'SI-002').map(f => [f.measuredDistanceMm, f.edgeSharePct]), [[2.778, 1], [1.625, 0.6]]);
     assert.deepEqual(usb.impedanceEvaluations.map(e => e.actualOhm), [97.96]);
 
     const mfg = read('01-mcu-sht40-board/mfg.json');
