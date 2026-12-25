@@ -380,7 +380,9 @@ for (const [arm, readSkill, expected] of [
       vendor: 'deepseek', model: 'scripted', prompt: case1Prompt(posixProject), project, arm,
       skills: await prepareArm(made.ctx, project, arm),
       transport: case1Scripted(posixProject, undefined, arm, { readSkill }),
-      pin: arm === 'C' ? ['nexteda.datasheet-extract'] : [], maxSteps: CASE1_LIMITS.maxSteps,
+      // Nothing is pinned: the scripted datasheet reads fail either way (no locked PDFs here), and the
+      // datasheet tool's binary is not built everywhere these tests run.
+      maxSteps: CASE1_LIMITS.maxSteps,
     });
     const library = JSON.parse(fs.readFileSync(path.join(repoRoot, 'plugins/eda-jlceda/tests/fixtures/case1-library.json'), 'utf8')).library;
     const { outcomes } = await case1Judge(made.ctx, transcript, library, []);
