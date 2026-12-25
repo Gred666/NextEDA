@@ -652,6 +652,7 @@ fn four_error_modes_return_distinct_structured_errors() {
         "0,2,12000,1,0,-6e-3,0,0.02,0,127",    // zero xincrement
         "0,2,0,1,1e-6,-6e-3,0,0.02,0,127",     // zero points
         "1,2,12000,1,1e-6,-6e-3,0,0.02,0,127", // format mismatch (WORD when BYTE asked)
+        "0,9,12000,1,1e-6,-6e-3,0,0.02,0,127", // invalid preamble type (not 0..=2)
     ] {
         let mut sim_bad_pre = SimScope::ds1054z_12k();
         sim_bad_pre.preamble_override = Some(bad_preamble.to_owned());
@@ -726,6 +727,15 @@ fn identify_is_read_only_and_invalid_capture_requests_send_no_writes() {
         json!({ "instrument": "scope1", "channel": "CH1", "timebase_s_per_div": 0.001, "vertical_scale_V_per_div": 1.0, "trigger_level_V": 5.0 }),
         // Vertical scale below 10X minimum (500uV * 10 = 5mV)
         json!({ "instrument": "scope1", "channel": "CH1", "timebase_s_per_div": 0.001, "vertical_scale_V_per_div": 0.001, "probe_ratio": 10 }),
+        // Unknown argument typo (must not be silently dropped)
+        json!({ "instrument": "scope1", "channel": "CH1", "timebase_s_per_div": 0.001, "vertical_scale_V_per_div": 1.0, "trigger_level": 1.5 }),
+        // Unknown hazardous-looking argument
+        json!({ "instrument": "scope1", "channel": "CH1", "timebase_s_per_div": 0.001, "vertical_scale_V_per_div": 1.0, "impedance": "50ohm" }),
+        // Non-string mode / format must fail with bad_request (not silently default)
+        json!({ "instrument": "scope1", "channel": "CH1", "timebase_s_per_div": 0.001, "vertical_scale_V_per_div": 1.0, "mode": 123 }),
+        json!({ "instrument": "scope1", "channel": "CH1", "timebase_s_per_div": 0.001, "vertical_scale_V_per_div": 1.0, "format": true }),
+        // memory_depth above MAX_CAPTURE_POINTS rejected upfront (zero writes)
+        json!({ "instrument": "scope1", "channel": "CH1", "timebase_s_per_div": 0.001, "vertical_scale_V_per_div": 1.0, "memory_depth": 5000000 }),
     ] {
         state.lock().unwrap().received.clear();
         let res = call_tool(

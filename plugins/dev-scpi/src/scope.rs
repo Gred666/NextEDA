@@ -150,6 +150,26 @@ struct CapturePlan {
     downsample_points: usize,
 }
 
+const ALLOWED_CAPTURE_ARGS: &[&str] = &[
+    "instrument",
+    "channel",
+    "timebase_s_per_div",
+    "timebase_offset_s",
+    "vertical_scale_V_per_div",
+    "vertical_offset_V",
+    "coupling",
+    "probe_ratio",
+    "bandwidth_limit",
+    "trigger_slope",
+    "trigger_level_V",
+    "trigger_timeout_ms",
+    "memory_depth",
+    "mode",
+    "format",
+    "measurements",
+    "downsample_points",
+];
+
 fn plan(
     model: &ScopeModel,
     waveform: &WaveformSpec,
@@ -157,6 +177,13 @@ fn plan(
     arguments: &Map<String, Value>,
 ) -> Result<CapturePlan, Fault> {
     let bad = |msg: String| Fault::new(Kind::BadRequest, msg);
+
+    if let Some(unknown) = arguments
+        .keys()
+        .find(|k| !ALLOWED_CAPTURE_ARGS.contains(&k.as_str()))
+    {
+        return Err(bad(format!("unknown argument {unknown:?}")));
+    }
 
     let channel = arguments
         .get("channel")
@@ -264,6 +291,11 @@ fn plan(
                     model.memory_depths
                 )));
             }
+            if d > MAX_CAPTURE_POINTS as u64 {
+                return Err(bad(format!(
+                    "memory_depth {d} exceeds plugin capture limit {MAX_CAPTURE_POINTS} points"
+                )));
+            }
             Some(d)
         }
     };
@@ -313,13 +345,19 @@ fn plan(
             })?,
     };
 
-    let mode = match arguments.get("mode").and_then(Value::as_str) {
-        None | Some("raw") => WaveMode::Raw,
-        Some("normal") => WaveMode::Normal,
-        Some(other) => return Err(bad(format!("mode must be raw or normal, not {other:?}"))),
+    let mode = match arguments.get("mode") {
+        None => WaveMode::Raw,
+        Some(v) => match v
+            .as_str()
+            .ok_or_else(|| bad("mode must be \"raw\" or \"normal\"".into()))?
+        {
+            "raw" => WaveMode::Raw,
+            "normal" => WaveMode::Normal,
+            other => return Err(bad(format!("mode must be raw or normal, not {other:?}"))),
+        },
     };
 
-    let format = match arguments.get("format").and_then(Value::as_str) {
+    let format = match arguments.get("format") {
         None => {
             if waveform.default_format.eq_ignore_ascii_case("WORD") {
                 WaveFormat::Word
@@ -327,9 +365,14 @@ fn plan(
                 WaveFormat::Byte
             }
         }
-        Some("byte") => WaveFormat::Byte,
-        Some("word") => WaveFormat::Word,
-        Some(other) => return Err(bad(format!("format must be byte or word, not {other:?}"))),
+        Some(v) => match v
+            .as_str()
+            .ok_or_else(|| bad("format must be \"byte\" or \"word\"".into()))?
+        {
+            "byte" => WaveFormat::Byte,
+            "word" => WaveFormat::Word,
+            other => return Err(bad(format!("format must be byte or word, not {other:?}"))),
+        },
     };
 
     let measurements = match arguments.get("measurements") {
@@ -436,6 +479,11 @@ pub fn parse_preamble(reply: &str, expected_format: WaveFormat) -> Result<Preamb
         )));
     }
     let kind = parse_i32(1, "type")?;
+    if !(0..=2).contains(&kind) {
+        return Err(missing(format!(
+            "preamble type {kind} is invalid (expected 0=NORMal, 1=MAXimum, or 2=RAW)"
+        )));
+    }
     let points: usize = fields[2]
         .parse()
         .map_err(|_| missing(format!("preamble missing/invalid points: {:?}", fields[2])))?;

@@ -249,7 +249,8 @@ impl Link {
     }
 
     /// Consume optional trailing `\r` / `\n` after a definite-length block without stalling for
-    /// `TIMEOUT` when firmware omits the newline, and without consuming any non-EOL byte.
+    /// `TIMEOUT` when firmware omits the newline, without stalling after a single `\n`, and
+    /// without consuming any non-EOL byte.
     fn drain_optional_block_eol(&mut self) {
         let mut consumed = 0usize;
         while consumed < 2 {
@@ -264,12 +265,16 @@ impl Link {
                     break;
                 }
             }
-            let buf = self.reader.buffer();
-            if buf.first().is_some_and(|b| matches!(b, b'\r' | b'\n')) {
-                self.reader.consume(1);
-                consumed += 1;
-            } else {
-                break;
+            match self.reader.buffer().first().copied() {
+                Some(b'\n') => {
+                    self.reader.consume(1);
+                    break;
+                }
+                Some(b'\r') => {
+                    self.reader.consume(1);
+                    consumed += 1;
+                }
+                _ => break,
             }
         }
     }
@@ -345,8 +350,16 @@ mod tests {
                 stream.write_all(b"0,\"No error\"\n").unwrap();
             });
             let mut link = Link::open(&format!("tcp:127.0.0.1:{port}"), String::new()).unwrap();
+            let started = std::time::Instant::now();
             let data = link.query_block(":WAVeform:DATA?", 64).unwrap();
+            let elapsed = started.elapsed();
             assert_eq!(data, b"ABCD");
+            if !trailing.is_empty() {
+                assert!(
+                    elapsed < BLOCK_EOL_PROBE,
+                    "EOL-terminated block stalled for {elapsed:?} (suffix {trailing:?})"
+                );
+            }
             assert_eq!(link.drain_errors().unwrap(), Vec::<String>::new());
         }
     }
