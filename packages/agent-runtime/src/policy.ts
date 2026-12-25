@@ -91,6 +91,7 @@ const FALLBACK_READONLY_MCP_TOOLS = new Set([
   "workspace_diff_workcopy",
   "workspace_list_evidence",
   "workspace_recheck_plan",
+  "workspace_requirements",
   "workspace_audit_log",
   "experience_query",
   "plugins_list",

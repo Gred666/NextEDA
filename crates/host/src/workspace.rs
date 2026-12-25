@@ -10,6 +10,7 @@ use crate::evidence_quote::{self, EvidenceQuote, QuoteInput};
 use crate::evidence_run::{EvidenceRun, cited_run};
 use crate::kept_runs::{KeptRuns, Originals};
 use crate::measurement::{self, Measurement, MeasurementInput};
+use crate::requirements::{Requirements, requirements};
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::{EvidenceSource, canonical_sha256, hex_sha256};
 use serde::{Deserialize, Serialize};
@@ -383,7 +384,7 @@ pub struct EvidenceView {
 }
 
 /// One check to run again after a design change, with every stale conclusion it would refresh.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecheckItem {
     pub source: EvidenceSource,
@@ -395,9 +396,26 @@ pub struct RecheckItem {
     /// which requirement, which prototype and test point …
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objects: Vec<String>,
+    /// The plugin calls behind it, oldest first, to make again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rerun: Vec<RerunStep>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One plugin call as it was made. A link in `arguments` to the `run` of an earlier step stands
+/// for what that step produces now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RerunStep {
+    pub run: String,
+    pub tool: String,
+    /// Absent when they were too large to keep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<serde_json::Value>,
+    /// Its plugin says that calling it changes nothing.
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecheckPlan {
     pub evidence_count: usize,
@@ -1823,7 +1841,22 @@ impl WorkspaceSession {
 
     /// The checks to run again: stale evidence grouped by the source and reference it came from.
     pub fn recheck_plan(&mut self) -> Result<RecheckPlan> {
-        Ok(recheck_plan(&self.list_evidence()?))
+        let views = self.list_evidence()?;
+        let mut plan = recheck_plan(&views);
+        let kept = self.kept_runs();
+        for item in &mut plan.items {
+            let behind = views
+                .iter()
+                .filter(|v| item.evidence_ids.contains(&v.record.id));
+            item.rerun = kept.steps(behind.map(|v| &v.record));
+        }
+        Ok(plan)
+    }
+
+    /// What each requirement in `project.md` rests on, and what is missing.
+    pub fn requirements(&mut self) -> Result<Requirements> {
+        let doc = self.read_doc("project.md")?;
+        Ok(requirements(doc.as_deref(), &self.evidence_list()?))
     }
 
     pub(crate) fn is_readonly(&self) -> bool {
@@ -2882,6 +2915,7 @@ fn recheck_plan(views: &[EvidenceView]) -> RecheckPlan {
                 subjects: Vec::new(),
                 reasons: Vec::new(),
                 objects: Vec::new(),
+                rerun: Vec::new(),
             });
         item.evidence_ids.push(r.id);
         if !item.subjects.contains(&r.subject) {

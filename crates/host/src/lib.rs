@@ -40,6 +40,7 @@ mod plugin_set;
 pub mod plugin_test;
 pub mod plugins;
 pub mod receipts;
+pub(crate) mod requirements;
 pub mod runs;
 pub(crate) mod seal;
 pub mod user_plugins;

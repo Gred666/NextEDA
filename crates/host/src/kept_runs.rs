@@ -14,7 +14,7 @@ use crate::runs::{
     MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RunUri, file_of_run, is_valid_run_id, locate,
     parse_run_uri,
 };
-use crate::workspace::{EvidenceRecord, EvidenceView, Integrity, is_link_or_reparse};
+use crate::workspace::{EvidenceRecord, EvidenceView, Integrity, RerunStep, is_link_or_reparse};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -386,6 +386,31 @@ impl KeptRuns {
             }
         }
         found
+    }
+
+    /// The plugin calls behind these conclusions, oldest first. One whose receipt is gone or
+    /// changed is left out.
+    pub(crate) fn steps<'a>(
+        &self,
+        records: impl Iterator<Item = &'a EvidenceRecord>,
+    ) -> Vec<RerunStep> {
+        let mut steps = BTreeMap::new();
+        for record in records {
+            for run in self.behind(record) {
+                let uri = run.index_uri();
+                let Ok(Some((receipt, _))) = self.receipt(&run, noted_receipt(record, &uri)) else {
+                    continue;
+                };
+                // Run ids start with the time.
+                steps.entry(run.run_id).or_insert(RerunStep {
+                    run: uri,
+                    tool: format!("{}__{}", run.slug, receipt.tool),
+                    arguments: receipt.arguments,
+                    read_only: receipt.read_only,
+                });
+            }
+        }
+        steps.into_values().collect()
     }
 
     /// Everything behind these conclusions that is still as it was, for a delivery: where it goes

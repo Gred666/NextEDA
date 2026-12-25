@@ -170,15 +170,31 @@ pub fn normalize_depends_on(keys: &[String]) -> Result<Vec<String>> {
 /// that appears twice maps to `None`: which paragraph is meant cannot be told.
 fn numbered_paragraphs(text: &str, prefix: char) -> Paragraphs {
     let mut out: Paragraphs = BTreeMap::new();
-    // (number, body, heading level of the numbered line; 0 when it is not a heading)
-    let mut current: Option<(String, String, usize)> = None;
-    let mut close = |current: &mut Option<(String, String, usize)>| {
-        if let Some((number, body, _)) = current.take() {
-            out.entry(number)
-                .and_modify(|seen| *seen = None)
-                .or_insert_with(|| Some(hex_sha256(body.as_bytes())));
-        }
+    for (number, lines) in numbered_lines(text, prefix) {
+        let body: String = lines.into_iter().map(squash).collect();
+        out.entry(number)
+            .and_modify(|seen| *seen = None)
+            .or_insert_with(|| Some(hex_sha256(body.as_bytes())));
+    }
+    out
+}
+
+/// The same paragraphs to show, in the order of the document: number and text.
+pub(crate) fn numbered_texts(text: &str, prefix: char) -> Vec<(String, String)> {
+    let shown = |lines: Vec<&str>| -> String {
+        let lines = lines.into_iter().map(str::trim).filter(|l| !l.is_empty());
+        lines.collect::<Vec<_>>().join("\n")
     };
+    (numbered_lines(text, prefix).into_iter())
+        .map(|(number, lines)| (number, shown(lines)))
+        .collect()
+}
+
+/// Number → the lines of its paragraph; of the numbered line only what follows the number.
+fn numbered_lines(text: &str, prefix: char) -> Vec<(String, Vec<&str>)> {
+    let mut out: Vec<(String, Vec<&str>)> = Vec::new();
+    // Heading level of the numbered line whose paragraph is open; 0 when it is not a heading.
+    let mut open: Option<usize> = None;
     // Inside a fenced code block (``` or ~~~) nothing is a number or a heading: a `# comment` in
     // a code sample must not end the requirement it belongs to.
     let mut fence: Option<(u8, usize)> = None;
@@ -190,31 +206,24 @@ fn numbered_paragraphs(text: &str, prefix: char) -> Paragraphs {
             {
                 fence = None;
             }
-            if let Some((_, body, _)) = current.as_mut() {
-                body.push_str(&squash(line));
-            }
+        } else if let Some(opening) = fence_marker(trimmed) {
+            fence = Some(opening);
+        } else if let Some((number, rest)) = numbered_line(trimmed, prefix) {
+            out.push((number, vec![rest]));
+            open = Some(heading_level(trimmed));
             continue;
-        }
-        if let Some(open) = fence_marker(trimmed) {
-            fence = Some(open);
-            if let Some((_, body, _)) = current.as_mut() {
-                body.push_str(&squash(line));
+        } else {
+            let level = heading_level(trimmed);
+            if level > 0 && !open.is_some_and(|own| own > 0 && level > own) {
+                open = None;
             }
-            continue;
         }
-        if let Some((number, rest)) = numbered_line(trimmed, prefix) {
-            close(&mut current);
-            current = Some((number, squash(rest), heading_level(trimmed)));
-        } else if let Some(level) = Some(heading_level(trimmed)).filter(|l| *l > 0) {
-            match current.as_mut() {
-                Some((_, body, own)) if *own > 0 && level > *own => body.push_str(&squash(line)),
-                _ => close(&mut current),
-            }
-        } else if let Some((_, body, _)) = current.as_mut() {
-            body.push_str(&squash(line));
+        if open.is_some()
+            && let Some((_, lines)) = out.last_mut()
+        {
+            lines.push(line);
         }
     }
-    close(&mut current);
     out
 }
 

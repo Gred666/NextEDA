@@ -376,7 +376,14 @@ impl HostMcpServer {
             )),
             tool_def(
                 "workspace_recheck_plan",
-                "List the checks to run again after a change: stale evidence grouped by the source and reference it came from, each with the reasons it went stale.",
+                "List the checks to run again after a change: stale evidence grouped by the source and reference it came from, each with the reasons it went stale. `rerun` gives the plugin calls behind it, in order, with the arguments used then: make them again, putting the link of the new run where an argument has the link of an earlier step, then record the conclusions anew.",
+                object!({ "type": "object", "properties": {}, "additionalProperties": false }),
+                true,
+                false,
+            ),
+            tool_def(
+                "workspace_requirements",
+                "What each numbered requirement in project.md rests on: the conclusions on record whose dependsOn names it (req:R-1), which of them count and why the others do not, and what is missing. status: supported, failed, outdated (the design changed since), unverified (only guesses) or unchecked (nothing on record). Tell the user the last two are 没验. NextEDA checks each conclusion, not whether they cover all of the requirement: judge that yourself and say so.",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 true,
                 false,
@@ -572,7 +579,10 @@ impl HostMcpServer {
         // needs under the lock, wait for the plugin without it, then answer from the cache.
         if matches!(
             name,
-            "workspace_list_evidence" | "workspace_recheck_plan" | "workspace_export_bundle"
+            "workspace_list_evidence"
+                | "workspace_recheck_plan"
+                | "workspace_requirements"
+                | "workspace_export_bundle"
         ) {
             self.wait_for_objects(&[])?;
         }
@@ -623,6 +633,7 @@ impl HostMcpServer {
             }
             "workspace_list_evidence" => Ok((json!(ws.evidence_list()?), false)),
             "workspace_recheck_plan" => Ok((serde_json::to_value(ws.recheck_plan()?)?, false)),
+            "workspace_requirements" => Ok((json!(ws.requirements()?), false)),
             "workspace_audit_log" => Ok((json!(ws.audit_list()?), false)),
             other => anyhow::bail!("unknown tool {other:?}"),
         }

@@ -507,3 +507,30 @@ fn a_delivery_carries_the_originals() -> Result<()> {
     );
     Ok(())
 }
+
+/// Enough to make the same calls again: which tools, in what order, with what arguments.
+#[test]
+fn a_recheck_names_the_calls_to_make_again() -> Result<()> {
+    let mut lab = Lab::new(false)?;
+    let export = lab.call(json!({ "project": "board.sch" }), "netlist")?;
+    let netlist = format!("{}exchange.log", export.uri());
+    let review = lab.call(json!({ "netlist": netlist }), "review")?;
+    lab.record(json!({ "run": review.uri(), "files": ["board.sch"] }))?;
+    assert!(lab.ws.recheck_plan()?.items.is_empty());
+    fs::write(lab.ws.root().join("board.sch"), "R2")?;
+    let steps = lab.ws.recheck_plan()?.items.remove(0).rerun;
+    let step = |run: &RunDir, arguments: Value| RerunStep {
+        run: run.uri(),
+        tool: format!("{SLUG}__read"),
+        arguments: Some(arguments),
+        read_only: true,
+    };
+    assert_eq!(
+        steps,
+        [
+            step(&export, json!({ "project": "board.sch" })),
+            step(&review, json!({ "netlist": netlist })),
+        ]
+    );
+    Ok(())
+}
