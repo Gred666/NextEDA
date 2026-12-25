@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { computePluginContentSha256 } from '../../apps/desktop/scripts/stage-resources.mjs';
 import { liveBlocker } from './agent-run.mjs';
 import { resolveHostBinary } from './host.mjs';
 
@@ -36,7 +37,8 @@ async function setup(t) {
       hostBinary: resolveHostBinary(repoRoot), projectDir: project, pluginsDir: path.join(tmp, 'plugins'),
     });
     const host = await runtime.StdioMcpClient.connect(
-      { ...command, env: { ...process.env, NEXTEDA_DATA_DIR: path.join(tmp, 'data'), NEXTEDA_CACHE_DIR: path.join(tmp, 'cache') } },
+      // Node before 25 cannot block the network, and the host then asks to be told that is accepted.
+      { ...command, env: { ...process.env, NEXTEDA_NODE: process.execPath, NEXTEDA_ALLOW_NODE_NETWORK: '1', NEXTEDA_DATA_DIR: path.join(tmp, 'data'), NEXTEDA_CACHE_DIR: path.join(tmp, 'cache') } },
       undefined,
       { onConfirmationRequest: async () => true },
     );
@@ -72,7 +74,23 @@ async function setup(t) {
     hosts.splice(hosts.indexOf(host), 1);
     return { reminders: events.filter(e => e.type === 'review_recommended'), evidence, events, history: agent.getHistory() };
   }
-  return { session, project, runtime };
+  return { session, project, runtime, plugins: path.join(tmp, 'plugins') };
+}
+
+/** The host's test plugin that fingerprints the parts of a `*.board` file. */
+function installObjects(plugins) {
+  const id = 'test.objects';
+  const dir = path.join(plugins, id);
+  fs.mkdirSync(dir);
+  fs.copyFileSync(path.join(repoRoot, 'crates/host/tests/fixtures/objects-plugin/objects.mjs'), path.join(dir, 'objects.mjs'));
+  fs.writeFileSync(path.join(dir, 'nexteda-plugin.json'), JSON.stringify({
+    schemaVersion: 1, id, name: id, version: '0.0.0', kind: 'process', license: 'Apache-2.0', entry: 'objects.mjs',
+    contentSha256: computePluginContentSha256(dir, ['objects.mjs']), files: ['objects.mjs'],
+    permissions: { filesystem: 'project-readonly', network: 'none', output: 'run-dir', externalBinary: ['node'] },
+    signature: { publisher: 'test', status: 'unsigned' },
+    objectFingerprints: { tool: 'board_object_fingerprints', files: ['**/*.board'] },
+  }));
+  return ['plugins_verify_tool_pins', { pluginId: id }];
 }
 
 const delegate = (agent = 'reviewer') => ['delegate_subagent', { agent, brief: 'Find counterexamples.' }];
@@ -103,6 +121,24 @@ test('a recorded review holds across sessions until what it rests on changes', {
   const [reminder] = (await session([exportBundle])).reminders;
   assert.equal(reminder?.reason, 'changed_since_review');
   assert.match(reminder.records[0], /主控选型.*\[R-1\] changed/);
+});
+
+test('a review that rests on a part goes stale only when that part changes', { skip: blocked ?? false }, async t => {
+  const { session, project, plugins } = await setup(t);
+  const pin = installObjects(plugins);
+  const board = parts => fs.writeFileSync(path.join(project, 'main.board'), JSON.stringify(parts));
+  board({ R5: '10k', R6: '5.1k' });
+  const verdict = { ...clean, files: ['main.board'], dependsOn: ['part:R5'] };
+  const reviewed = await session([pin, delegate()], { verdict });
+  assert.match(reviewed.evidence[0]?.boundObjects?.['part:R5'] ?? '', /^[0-9a-f]{64}$/, JSON.stringify(reviewed.history));
+
+  board({ R5: '10k', R6: '4.7k' });
+  assert.deepEqual((await session([exportBundle])).reminders, []);
+
+  board({ R5: '12k', R6: '4.7k' });
+  const [reminder] = (await session([exportBundle])).reminders;
+  assert.equal(reminder?.reason, 'changed_since_review');
+  assert.match(reminder.records[0], /主控选型.*part:R5/);
 });
 
 test('found issues are named until a later review clears them', { skip: blocked ?? false }, async t => {
