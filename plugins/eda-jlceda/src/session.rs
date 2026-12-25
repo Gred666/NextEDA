@@ -234,7 +234,8 @@ mod tests {
         let exe = std::env::var_os("NEXTEDA_EDA_CLI").map(std::path::PathBuf::from);
         let mut adapter = Adapter::connect_ephemeral(exe.as_deref())?;
         adapter.with_session(None, |cli, id| {
-            let script = r#"return "a".repeat(5000000) + '"'.repeat(3000000) + "\u963b".repeat(500000);"#;
+            let script =
+                r#"return "a".repeat(5000000) + '"'.repeat(3000000) + "\u963b".repeat(500000);"#;
             let answer = cli.invoke(id, "echo", script, json!({}), NORMAL)?;
             let text = answer.as_str().context("not a string")?;
             let expected = "a".repeat(5_000_000) + &"\"".repeat(3_000_000) + &"阻".repeat(500_000);

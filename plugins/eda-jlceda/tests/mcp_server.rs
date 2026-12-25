@@ -1699,7 +1699,11 @@ fn live_mcp_renders_a_project() -> Result<()> {
     let visuals = &result["visuals"];
     let mut total = 0;
     for key in ["schematicSvg", "schematicPng", "pcbPdf"] {
-        let file = run.join(visuals[key].as_str().with_context(|| format!("{key}: {visuals}"))?);
+        let file = run.join(
+            visuals[key]
+                .as_str()
+                .with_context(|| format!("{key}: {visuals}"))?,
+        );
         let size = std::fs::metadata(&file)?.len();
         eprintln!("{key}: {size} bytes");
         total += size;
