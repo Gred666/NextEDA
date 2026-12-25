@@ -14,6 +14,9 @@ const SUMMARY_MAX_KEYS = 24;
 const SUMMARY_MAX_DEPTH = 3;
 const PREVIEW_HEAD_CHARS = 1_200;
 const PREVIEW_TAIL_CHARS = 600;
+const COMMAND_STDOUT_TAIL_CHARS = 600;
+const COMMAND_STDERR_TAIL_CHARS = 400;
+const COMMAND_TAIL_MIN_CHARS = 40;
 
 const SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const OUTPUT_ID_RE = /^([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})\/([a-zA-Z0-9_-]{1,100}\.(?:json|txt))$/;
@@ -122,7 +125,7 @@ export class ToolOutputGate {
           text: [
             `[tool_output_spilled] The full result of "${call.name}" (${bytes} bytes) was too large for the conversation and was saved to disk. id: ${id}`,
             `Structure: ${truncate(structure, SUMMARY_MAX_CHARS)}`,
-            ...(value === undefined ? [previewOf(text)] : []),
+            ...(value === undefined ? [previewOf(text)] : commandTailPreview(value)),
             `Read parts with ${READ_TOOL_OUTPUT_TOOL_NAME} {"id": "${id}", "pointer": "<JSON pointer, optional>", "offset": 0, "limit": ${DEFAULT_READ_LIMIT_CHARS}}.`,
           ].join("\n"),
           spilled: { id, bytes },
@@ -340,4 +343,33 @@ function textStructure(text: string): string {
 function previewOf(text: string): string {
   if (text.length <= PREVIEW_HEAD_CHARS + PREVIEW_TAIL_CHARS) return `Content:\n${text}`;
   return `Head:\n${text.slice(0, PREVIEW_HEAD_CHARS)}\n…\nTail:\n${text.slice(-PREVIEW_TAIL_CHARS)}`;
+}
+
+function tailSliceSafe(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let start = text.length - maxChars;
+  const code = text.charCodeAt(start);
+  if (code >= 0xdc00 && code <= 0xdfff && start + 1 < text.length) {
+    start++;
+  }
+  return `…${text.slice(start)}`;
+}
+
+/**
+ * When a spilled JSON result is a command execution record (`ExecCommandResult`), include the tail
+ * of long stdout/stderr directly so the model sees final errors without an extra read round-trip.
+ */
+function commandTailPreview(value: unknown): string[] {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return [];
+  const rec = value as Record<string, unknown>;
+  if (typeof rec.executed !== "boolean") return [];
+  if (typeof rec.stdout !== "string" && typeof rec.stderr !== "string") return [];
+  const parts: string[] = [];
+  if (typeof rec.stdout === "string" && rec.stdout.length > COMMAND_TAIL_MIN_CHARS) {
+    parts.push(`stdout tail:\n${tailSliceSafe(rec.stdout, COMMAND_STDOUT_TAIL_CHARS)}`);
+  }
+  if (typeof rec.stderr === "string" && rec.stderr.length > COMMAND_TAIL_MIN_CHARS) {
+    parts.push(`stderr tail:\n${tailSliceSafe(rec.stderr, COMMAND_STDERR_TAIL_CHARS)}`);
+  }
+  return parts;
 }

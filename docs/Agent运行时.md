@@ -530,3 +530,30 @@ PR 1（思考档位），`models/effort.ts`：
 - 宿主工具自己按偏移分段读文件时，密钥恰好切在两段之间就认不出。
 - 名字含 KEY 等的环境变量如果值是路径，这个路径也会被藏。
 - 没用真实模型试过它遇到占位符怎么做；没跑打包后的桌面端。
+
+## 命令按时返回与保留输出尾部（[#531](https://github.com/Gred666/NextEDA/issues/531)，2026-12-25）
+
+**原来**：`execProjectCommand` 存在四处缺陷——① 只监听 `close`，子进程退出后只要有后台进程还占着 `stdout`/`stderr` 管道就一直卡到超时（Windows 实测 `start /b node -e "setTimeout(..., 5000)" & echo parent_done` 在 +68 ms 已 `exit`，超时后 `taskkill /pid <已退出父进程> /t /f` 失败，`close` 拖到 +5132 ms 甚至永久卡死）；② 输出按头截断，超过 `maxOutputBytes` 后丢弃后续字节，编译/DRC/测试日志末尾的 `FATAL` 报错全部丢失；③ Windows 解码把整块缓冲按「全 UTF-8 或全 OEM」二选一，同一条命令混出 cmd GBK 与 Python UTF-8 时，UTF-8 行被整段按 GBK 解成乱码；④ `ToolOutputGate` 把超长 `exec_project_command` 的 JSON 落盘后只给结构摘要，模型看不到 `stdout`/`stderr` 末尾，必须多一轮 `read_tool_output`。
+
+**做法**：
+
+- **后台进程与管道回收（`src/exec.ts`）**：
+  - **正常退出不杀后台后代**：与 [`docs/命令护栏.md`](命令护栏.md) 一致（宿主 `guard-exec` 不给命令绑关窗即杀的 Job Object，以便后续命令停掉前一条留下的服务，且后台进程在宿主打开期间继续受标记 SID 约束）。`exit` 触发时清掉主超时定时器，等管道排空最多 **2 秒**（`postExitWaitMs`，默认 `2_000`）；2 秒内 `close` 到达则正常返回且不带附加说明；超时仍占着管道则销毁 `stdout`/`stderr`、`child.unref()`、保留已收到的全部字节并返回，结果附加 `note: "命令已退出，还有后台程序占着输出"`。**残留风险**同 `docs/命令护栏.md`：应用关闭后，留下的后台进程仍可能把整个 `.nexteda` 改名。
+  - **超时或取消必须尽快返回**：若 `abort`/超时触发时主进程已退出，立即取消 2 秒等待并销毁管道返回；若仍在运行则执行进程树清理（`taskkill /pid <pid> /t /f` 增加 2 秒上限，退出码非 0 或超时均回退 `child.kill("SIGKILL")`），进程树清理完成后最多再等 500 ms 排空管道，仍未关闭则销毁管道并立即返回，确保即使中间父进程先退出、孤儿进程逃过 `taskkill /t` 且占着管道，超时与取消也能按时返回。
+- **流式前 30% + 后 70% 常量内存截断（`BoundedOutputBuffer`）**：
+  - `stdout`/`stderr` 各自维护流式缓冲：原始字节不超过 `maxOutputBytes` 时原样保存；一旦超出，冻结前 ~30% 字节并改用固定大小的环形 `Buffer`（~70%）覆写尾部，运行期内存始终保持 $O(\text{maxBytes})$，不把 50 MB 输出全攒进内存。
+  - 收尾时在头尾拼接处清理被切断的多字节字符（UTF-8 与 GBK 尾切、UTF-8 首切及 UTF-16 代理对），把省略提示 `\n... [已省略 N 字节] ...\n` 算在 `maxOutputBytes` 内，严格保证 `Buffer.byteLength(result, "utf8") <= maxOutputBytes`（含 GBK→UTF-8 膨胀超限及 `maxOutputBytes` 极小放不下提示语的边界）。
+- **逐行混合编码与邻行上下文消歧（`decodeMixedLines`）**：
+  - 按 `0x0A` 分行（保留精确 `\r\n`/`\n`；UTF-8 及所有 Windows OEM 代码页的尾字节均不含 `0x0A`），将每行分为 `ascii`、`legacy`（严格 UTF-8 失败）、`utf8_strong`（含 `≥ U+0800` 码点，覆盖全部汉字/全角标点/箭头/表情）、`utf8_tech`（仅含常见硬件符号 `µμ°±×÷Ω§©®™£¥€¢¬·•`，紧邻 GBK 行也保 UTF-8）与 `utf8_ambiguous`（其余纯 2 字节 UTF-8）。
+  - 对 `utf8_ambiguous` 行做两遍 $O(N)$ 扫描找最近的前后确定行（`legacy` 或 `utf8_strong`）：离 `legacy` 更近（或等距且另一侧不是 `utf8_strong`）时按控制台代码页解码，否则保持 UTF-8。实测（Node 24，GB2312 一级 3,755 汉字）：单字裸试 UTF-8 误判率 **18.16%**（682/3,755），63 个常用硬件术语中 6 个碰撞（`目录`→`Ŀ¼`、`芯片`→`оƬ`、`丝印`→`˿ӡ`、`铜皮`→`ͭƤ`、`模式`→`ģʽ`、`停止`→`ֹͣ`，9.52%）；5,000 组 × 10 行 GBK 块经 `decodeMixedLines` 实测，单字行误判率由 **17.85% → 0.36%**，双字行由 **3.42% → 0.00%**，同时 `4.7 µF`、`10 kΩ`、`25 °C`、`±5%` 与独立 `café` 保持原样。
+- **命令结果落盘尾部预览（`src/tool-output.ts`）**：
+  - `ToolOutputGate.apply` 在落盘 `ExecCommandResult` 形状的 JSON 时，对长度超过 40 字符的 `stdout`（末 600 字符）与 `stderr`（末 400 字符）直接附在 `[tool_output_spilled]` 摘要里（切点避开 UTF-16 代理对，确定性输出不破坏前缀缓存）；非命令 JSON 摘要不变。
+
+**实测数据（2026-12-25，Windows 11 x64 / 代码页 936 / Node 24）**：
+
+- 后台进程正常退出返回耗时：`start /b node ... (sleep 15s) & echo parent_done` 实测 **2058 ms** 返回（`exitCode: 0`、`timedOut: false`、带 `note`），不再卡 15 秒；3 s 超时 / 2 s 取消带后台进程分别在 **3.59 s** / **2.64 s** 返回；孤儿后代逃过 `taskkill /t` 占管道时在 400 ms 超时后 **1.52 s** 返回。
+- 320 KB vs 50 MB 峰值内存（`--expose-gc`，`maxOutputBytes = 256 KiB`）：
+  - `BoundedOutputBuffer` 直接流式喂入：320 KB `peakHeap 4.84 MiB`（`+0.29 MiB`）/ `peakRss 42.69 MiB`；50 MB `peakHeap 4.99 MiB`（`+0.41 MiB`）/ `peakRss 43.58 MiB`（`+0.86 MiB`），堆与常驻内存均不随输出规模增长。
+  - `execProjectCommand` 真实子进程：320 KB `127 ms`，`peakHeap 5.36 MiB`（`+0.74 MiB`）；50 MB `201 ms`，`peakHeap 6.38 MiB`（`+1.05 MiB`），最终 `stdout` 精确 `262,144` 字节且首尾 `HEAD` / `FATAL: end` 均完整保留。
+
+**验证与变异对照**：新增 `tests/exec-output.test.ts`（15 项，覆盖真实后台进程正常退出 / 2 秒内结束 / 3 秒超时 / 2 秒取消 / 逃逸孤儿进程 / 退出后等待期间取消且清理零残留、300 KB 与 50 MB 截断与常量内存、30/70 比例与极小上限/代理对/GBK 膨胀、混合 UTF-8+GBK 与 6 组硬件碰撞词与技术符号与中字符截断边界）及 `tests/tool-output.test.ts` 新增 2 项（共 22 项）。变异对照 10 项全部被杀：① 关闭退出后 2 秒定时器；② 关闭进程树清理后的 500 ms 管道兜底定时器；③ 关闭已退出分支的立即取消毁管；④ 将 `HEAD_RATIO` 改为 `0.85`；⑤ 去掉 `BoundedOutputBuffer` 收尾的多字节截断边界参数；⑥ 计算可用空间时不扣省略标记字节数；⑦ 关闭逐行切分；⑧ 关闭邻行上下文传播；⑨ 去掉 `TECH_SYMBOLS` 白名单；⑩ 关闭 `tool-output.ts` 的 `commandTailPreview`。`typecheck`、`lint`、`build` 与 36/37 个测试文件（440 项）全部通过。**未在本地验证**：`tests/guard-exec.test.ts`（本机 `target/debug/nexteda-host.exe` 为 `guard-exec` 之前的旧构建且当前环境无 `cargo`，留待 CI testcases 任务构建宿主后验证）。
