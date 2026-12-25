@@ -377,6 +377,11 @@ fn read_str(dir: &Path, name: &str) -> String {
     fs::read_to_string(dir.join(name)).unwrap()
 }
 
+/// What `invoke` prints: the script's JSON text, as a string.
+fn answer(json: &str) {
+    println!("{{\"ok\":true,\"value\":\"{}\"}}", json.replace('\\', "\\\\").replace('"', "\\\""));
+}
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let log_path = Path::new("__LOG__");
@@ -425,14 +430,14 @@ fn main() {
     } else if args.first().map(String::as_str) == Some("session") {
         println!("{}", r#"{"ok":true,"value":{"sessionId":"s1","status":"closed"}}"#);
     } else if action == "target" {
-        println!("{}", r#"{"ok":true,"value":{"projectId":"p1","board":"Board1","page":"pg1","pcb":"pcb1","schematic":"sch1","schematicName":"Schematic1","pageName":"Page1"}}"#);
+        answer(r#"{"projectId":"p1","board":"Board1","page":"pg1","pcb":"pcb1","schematic":"sch1","schematicName":"Schematic1","pageName":"Page1"}"#);
     } else if action == "read" {
         let snap = if mode.trim() == "after" || mode.trim() == "partial" {
             r#"{"parts":{"R1":{"id":"c1","x":100,"y":200,"supplier_part":"C25804","pins":[{"pinNumber":"1"},{"pinNumber":"2"}]}},"wires":{},"nets":{},"placements":{"R1":{"id":"p1","x":100,"y":-200,"layer":1,"rotation":0}},"vias":{"V1":{"x":100,"y":-200,"hole":12}},"pcbNets":{}}"#
         } else {
             r#"{"parts":{},"wires":{},"nets":{},"placements":{},"vias":{},"pcbNets":{}}"#
         };
-        println!("{{\"ok\":true,\"value\":{}}}", snap);
+        answer(snap);
     } else if action == "edit" {
         if mode.trim() == "partial" {
             println!("{}", r#"{"ok":false,"error":{"code":"EXECUTION_ERROR","message":"duplicate component","cause":{"executionState":"UNKNOWN_OR_STILL_RUNNING"}}}"#);
@@ -440,7 +445,7 @@ fn main() {
         }
         fs::write(mode_path, "after").unwrap();
         let after = r#"{"parts":{"R1":{"id":"c1","x":100,"y":200,"supplier_part":"C25804","pins":[{"pinNumber":"1"},{"pinNumber":"2"}]}},"wires":{},"nets":{},"placements":{"R1":{"id":"p1","x":100,"y":-200,"layer":1,"rotation":0}},"vias":{"V1":{"x":100,"y":-200,"hole":12}},"pcbNets":{}}"#;
-        println!("{{\"ok\":true,\"value\":{}}}", after);
+        answer(after);
     } else if action == "render" {
         let svg = read_str(resp_dir, "svg.b64");
         let png = read_str(resp_dir, "png.b64");
@@ -448,15 +453,15 @@ fn main() {
         let bad_png = read_str(resp_dir, "bad_png.b64");
         let zip_svg = read_str(resp_dir, "zip_svg.b64");
         if mode.trim() == "bad_magic" {
-            println!("{{\"ok\":true,\"value\":{{\"schematicSvg\":{{\"name\":\"s.svg\",\"size\":__SVG_LEN__,\"base64\":\"{}\"}},\"schematicPng\":{{\"name\":\"s.png\",\"size\":22,\"base64\":\"{}\"}},\"pcbPdf\":null}}}}", svg, bad_png);
+            answer(&format!("{{\"schematicSvg\":{{\"name\":\"s.svg\",\"size\":__SVG_LEN__,\"base64\":\"{}\"}},\"schematicPng\":{{\"name\":\"s.png\",\"size\":22,\"base64\":\"{}\"}},\"pcbPdf\":null}}", svg, bad_png));
         } else if mode.trim() == "no_pdf" {
-            println!("{{\"ok\":true,\"value\":{{\"schematicSvg\":{{\"name\":\"s.svg\",\"size\":__SVG_LEN__,\"base64\":\"{}\"}},\"schematicPng\":null,\"pcbPdf\":null,\"pcbPdfError\":\"pdf engine busy\"}}}}", svg);
+            answer(&format!("{{\"schematicSvg\":{{\"name\":\"s.svg\",\"size\":__SVG_LEN__,\"base64\":\"{}\"}},\"schematicPng\":null,\"pcbPdf\":null,\"pcbPdfError\":\"pdf engine busy\"}}", svg));
         } else if mode.trim() == "silent_no_pdf" {
-            println!("{{\"ok\":true,\"value\":{{\"schematicSvg\":{{\"name\":\"s.svg\",\"size\":__SVG_LEN__,\"base64\":\"{}\"}},\"schematicPng\":null,\"pcbPdf\":null}}}}", svg);
+            answer(&format!("{{\"schematicSvg\":{{\"name\":\"s.svg\",\"size\":__SVG_LEN__,\"base64\":\"{}\"}},\"schematicPng\":null,\"pcbPdf\":null}}", svg));
         } else if mode.trim() == "multipage_zip" {
-            println!("{{\"ok\":true,\"value\":{{\"schematicSvg\":{{\"name\":\"schematic.zip\",\"size\":__ZIP_LEN__,\"base64\":\"{}\"}},\"schematicPng\":{{\"name\":\"s.png\",\"size\":9,\"base64\":\"{}\"}},\"pcbPdf\":{{\"name\":\"p.pdf\",\"size\":15,\"base64\":\"{}\"}}}}}}", zip_svg, png, pdf);
+            answer(&format!("{{\"schematicSvg\":{{\"name\":\"schematic.zip\",\"size\":__ZIP_LEN__,\"base64\":\"{}\"}},\"schematicPng\":{{\"name\":\"s.png\",\"size\":9,\"base64\":\"{}\"}},\"pcbPdf\":{{\"name\":\"p.pdf\",\"size\":15,\"base64\":\"{}\"}}}}", zip_svg, png, pdf));
         } else {
-            println!("{{\"ok\":true,\"value\":{{\"schematicSvg\":{{\"name\":\"s.svg\",\"size\":__SVG_LEN__,\"base64\":\"{}\"}},\"schematicPng\":{{\"name\":\"s.png\",\"size\":9,\"base64\":\"{}\"}},\"pcbPdf\":{{\"name\":\"p.pdf\",\"size\":15,\"base64\":\"{}\"}}}}}}", svg, png, pdf);
+            answer(&format!("{{\"schematicSvg\":{{\"name\":\"s.svg\",\"size\":__SVG_LEN__,\"base64\":\"{}\"}},\"schematicPng\":{{\"name\":\"s.png\",\"size\":9,\"base64\":\"{}\"}},\"pcbPdf\":{{\"name\":\"p.pdf\",\"size\":15,\"base64\":\"{}\"}}}}", svg, png, pdf));
         }
     } else if action == "export" {
         let pads = read_str(resp_dir, "pads.b64");
@@ -464,7 +469,7 @@ fn main() {
         let bom = read_str(resp_dir, "bom.b64");
         let pos = read_str(resp_dir, "pos.b64");
         let gerber = read_str(resp_dir, "gerber.b64");
-        println!("{{\"ok\":true,\"value\":{{\"design\":{{\"parts\":{{\"R1\":{{\"id\":\"c1\",\"supplier_part\":\"C25804\",\"pins\":[{{\"pinNumber\":\"1\"}},{{\"pinNumber\":\"2\"}}]}}}},\"wires\":{{}},\"nets\":{{}},\"placements\":{{\"R1\":{{\"id\":\"p1\",\"x\":100,\"y\":-200,\"layer\":1,\"rotation\":0}},\"U6\":{{\"id\":\"p6\",\"x\":0,\"y\":100,\"layer\":2,\"rotation\":0}}}},\"printed\":[\"U6\"],\"vias\":{{\"V1\":{{\"x\":100,\"y\":-200,\"hole\":12}}}},\"pcbNets\":{{}}}},\"files\":{{\"design.asc\":\"{}\",\"board.enet\":\"{}\",\"bom.csv\":\"{}\",\"positions.csv\":\"{}\",\"gerber.zip\":\"{}\"}}}}}}", pads, enet, bom, pos, gerber);
+        answer(&format!("{{\"design\":{{\"parts\":{{\"R1\":{{\"id\":\"c1\",\"supplier_part\":\"C25804\",\"pins\":[{{\"pinNumber\":\"1\"}},{{\"pinNumber\":\"2\"}}]}}}},\"wires\":{{}},\"nets\":{{}},\"placements\":{{\"R1\":{{\"id\":\"p1\",\"x\":100,\"y\":-200,\"layer\":1,\"rotation\":0}},\"U6\":{{\"id\":\"p6\",\"x\":0,\"y\":100,\"layer\":2,\"rotation\":0}}}},\"printed\":[\"U6\"],\"vias\":{{\"V1\":{{\"x\":100,\"y\":-200,\"hole\":12}}}},\"pcbNets\":{{}}}},\"files\":{{\"design.asc\":\"{}\",\"board.enet\":\"{}\",\"bom.csv\":\"{}\",\"positions.csv\":\"{}\",\"gerber.zip\":\"{}\"}}}}", pads, enet, bom, pos, gerber));
     } else {
         std::process::exit(1);
     }
@@ -2139,6 +2144,20 @@ fn parts_read_by_number_leave_the_library_file_the_selection_check_takes() -> Re
     let out = dir.path().join("out");
     std::fs::create_dir(&out)?;
     let arguments = json!({ "lcsc": ["c6186", "C1"], "outputDir": out });
+
+    // An answer with a damaged character is refused as a whole: which one it was is lost.
+    mock.set_mode("damage_parts")?;
+    let damaged = client.request(
+        "tools/call",
+        json!({ "name": "jlceda_read_parts", "arguments": arguments }),
+    )?;
+    assert_eq!(damaged["result"]["isError"], true, "{damaged}");
+    assert!(
+        damaged.to_string().contains("the official CLI damaged it"),
+        "{damaged}"
+    );
+    assert!(!out.join("library.json").exists());
+    mock.set_mode("")?;
     mock.clear_log()?;
     let read = tool_ok(&mut client, "jlceda_read_parts", arguments.clone())?;
     assert_eq!(read["parts"][1]["error"], "is not in the part library");
@@ -2380,6 +2399,7 @@ fn a_drawing_that_cannot_be_right_is_refused_and_an_unproven_one_is_unknown() ->
     for (mode, says) in [
         ("lose_draw_reply", "the saved page matches the request"),
         ("fail_draw", "net +3V3: missing [R1.2 R2.2]"),
+        ("damage_draw", "the saved page matches the request"),
     ] {
         let (unknown, writes) = draw(&request, &after, mode)?;
         assert_eq!((&unknown["status"], writes), (&json!("unknown_outcome"), 1));

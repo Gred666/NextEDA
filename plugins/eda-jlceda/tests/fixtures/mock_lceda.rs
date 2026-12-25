@@ -150,7 +150,15 @@ fn main() {
     }
     let mut log = OpenOptions::new().create(true).append(true).open(r"__LOG__").unwrap();
     writeln!(log, "{}|{action}", args.first().cloned().unwrap_or_default()).unwrap();
-    let ok = |value: &str| println!("{{\"ok\":true,\"value\":{value}}}");
+    // A script answers in JSON text, which the CLI passes on as a string.
+    let script = args.first().map(String::as_str) == Some("invoke");
+    let damaged = script && mode.contains(&format!("damage_{action}"));
+    let ok = |value: &str| {
+        // As the official CLI damages a large answer: some characters become U+FFFD, and it exits with 0.
+        let value = if damaged { value.replacen('"', "\"\u{fffd}", 1) } else { value.to_owned() };
+        let value = if script { format!("\"{}\"", escape(&value)) } else { value };
+        println!("{{\"ok\":true,\"value\":{value}}}")
+    };
     let fail = |code: &str| -> ! {
         println!("{{\"ok\":false,\"error\":{{\"code\":\"{code}\",\"message\":\"mock\"}}}}");
         std::process::exit(1)

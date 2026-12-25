@@ -242,3 +242,7 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 - `sch_SourcePrimitiveComponent.get({designator})` 报 `DUPLICATE_DESIGNATOR`，要用图元 ID 取。
 - 属性每一半各存一份，改一半另一半不变；BOM 的料号取第一半的。`update` 的属性表里带着 `Designator` 会被当成重名拒绝，不带它位号照样保留。
 - `sch_SourcePin.setNoConnect` 按图元 ID 和引脚 ID 标，两半都能标。
+
+## 官方 CLI 会改坏大段文字里的个别字（2026-12-25）
+
+`lceda-pro invoke` 传的文字超过 64 KB 时，正好落在 65536 字节分界上的字会变成 U+FFFD（显示成 �），不报错，退出码是 0。两个方向都坏：读回来的回答，和发进去的代码文件（会原样写进图里）。纯 ASCII 不受影响，所以参数由 `code_file`、回答由 `answer.js` 转成 `\uXXXX`，回答里再出现非 ASCII 字符就报错。直接调 CLI 写探测脚本时也要这样做。证据见 `docs/嘉立创CLI适配器.md`「官方 CLI 改坏大段文字」。

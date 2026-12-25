@@ -326,12 +326,12 @@ mod tests {
     }
 
     #[test]
-    fn the_code_file_cap_counts_utf8_bytes_of_the_whole_file() {
+    fn the_code_file_cap_counts_the_bytes_of_the_whole_file() {
         use crate::session::{MAX_CODE_FILE_BYTES, code_file};
         let edit = script(crate::capability::EDIT_JS);
         let args = |target: &str| action_args(&json!(target), &[]).unwrap();
         let overhead = code_file(&edit, &args("")).unwrap().len();
-        let target = "a".repeat(MAX_CODE_FILE_BYTES - overhead - "板".len()) + "板";
+        let target = "a".repeat(MAX_CODE_FILE_BYTES - overhead - r"\u677f".len()) + "板";
         assert_eq!(
             code_file(&edit, &args(&target)).unwrap().len(),
             MAX_CODE_FILE_BYTES
@@ -340,11 +340,18 @@ mod tests {
     }
 
     #[test]
-    fn arguments_ride_in_the_code_file_as_json_text() {
-        let args = json!({"__proto__": {"x": 1}, "s": "\"\u{2028}</script>"});
+    fn arguments_ride_in_the_code_file_as_ascii_json_text() {
+        let args = json!({"__proto__": {"x": 1}, "阻值": "10kΩ 😀\\\"\u{2028}</script>"});
         let code = crate::session::code_file("return 1;", &args).unwrap();
+        assert!(code.is_ascii(), "{code}");
         let (head, tail) = code.split_once('\n').unwrap();
-        assert_eq!(tail, "return 1;");
+        let answer = include_str!("../templates/v1/answer.js");
+        assert_eq!(
+            tail,
+            format!(
+                "const __NEXTEDA_ANSWER__ = await (async () => {{\nreturn 1;\n}})();\n{answer}"
+            )
+        );
         let literal = head
             .strip_prefix("const __NEXTEDA_ARGS__ = JSON.parse(")
             .and_then(|h| h.strip_suffix(");"))

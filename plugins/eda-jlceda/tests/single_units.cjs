@@ -1,7 +1,7 @@
 // Run the actual v1 read template with a local, read-only editor fixture.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {readFileSync} = require('node:fs');
+const {readdirSync, readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
 const read = new AsyncFunction('eda', '__NEXTEDA_ARGS__', readFileSync(join(__dirname,
@@ -374,4 +374,21 @@ test('parts.js takes only the exact number and reports what the library does not
   const loading = Object.assign(Error('loading'), {code:'DOCUMENT_NOT_READY'});
   assert.deepEqual(await partsFn(eda(async () => {throw loading;}), {lcsc}), {pending:true});
   await assert.rejects(partsFn(eda(async () => {throw Error('boom');}), {lcsc}), /boom/);
+});
+
+test('answer.js gives any answer as ASCII text that reads back the same', async () => {
+  const answer = new AsyncFunction('__NEXTEDA_ANSWER__', readFileSync(join(__dirname, '../templates/v1/answer.js'), 'utf8'));
+  for (const value of [{'阻值':'10kΩ ±1% 😀', q:'"\\\n\u2028', __proto__:null}, ['\u007f\u0080\uffff'], 0, '', false, null]) {
+    const text = await answer(value);
+    assert.match(text, /^[\x00-\x7f]*$/);
+    assert.deepEqual(JSON.parse(text), value && typeof value === 'object' && !Array.isArray(value) ? {...value} : value);
+  }
+  assert.equal(await answer(undefined), 'null');
+});
+
+test('every template is ASCII, so that a large code file arrives unchanged', () => {
+  const folder = join(__dirname, '../templates/v1');
+  const files = readdirSync(folder).filter(name => name.endsWith('.js'));
+  assert.ok(files.length > 10);
+  for (const name of files) assert.match(readFileSync(join(folder, name), 'utf8'), /^[\x00-\x7f]*$/, name);
 });
