@@ -65,7 +65,7 @@ fn each_fault_fails_its_own_check() {
     const ANSWER: &str = "const result = tools[params.name].run(params.arguments ?? {});";
     const SEND: &str = "const result = answer(method, params);";
     // (file, from, to, the line that must report it)
-    let faults: [(&str, &str, &str, &str); 10] = [
+    let faults: [(&str, &str, &str, &str); 11] = [
         (
             "nexteda-plugin.json",
             r#""files": ["server.mjs"]"#,
@@ -77,6 +77,13 @@ fn each_fault_fails_its_own_check() {
             "const send = ",
             "console.log('starting');\nconst send = ",
             "失败  stdout 只有协议消息",
+        ),
+        // Reading the project without having asked to is not a write.
+        (
+            "nexteda-plugin.json",
+            r#""filesystem": "project-readonly""#,
+            r#""filesystem": "none""#,
+            "失败  没有越权",
         ),
         (
             "server.mjs",
@@ -135,5 +142,9 @@ fn each_fault_fails_its_own_check() {
         };
         assert!(!passed, "{to}: {report}");
         assert!(report.contains(line), "{to}: expected {line}\n{report}");
+        if line.ends_with("没有越权") {
+            assert!(report.contains("通过  只读工具不写盘"), "{report}");
+            assert!(report.contains("要声明 permissions.filesystem"), "{report}");
+        }
     }
 }

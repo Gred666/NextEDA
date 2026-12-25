@@ -31,6 +31,9 @@ const DENIED: &[&str] = &[
     "ERR_ACCESS_DENIED",
     "Access to this API has been restricted",
 ];
+/// What a refusal names when the tool tried to write, or to read.
+const DENIED_WRITE: &[&str] = &["FileSystemWrite", "allow-fs-write"];
+const DENIED_READ: &[&str] = &["FileSystemRead", "allow-fs-read"];
 const EXIT_GRACE: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -467,6 +470,7 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
 
     let mut silent = Vec::new();
     let mut leaked = Vec::new();
+    let mut tried_to_write = Vec::new();
     let mut refused = Vec::new();
     let read_only: Vec<_> = tools
         .iter()
@@ -487,7 +491,15 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
                 if text.contains(CANARY) {
                     leaked.push(format!("{} 的返回里带出了环境变量", tool.name));
                 }
-                if DENIED.iter().any(|d| text.contains(d)) {
+                let has = |needles: &[&str]| needles.iter().any(|n| text.contains(n));
+                if has(DENIED_WRITE) {
+                    tried_to_write.push(format!("{} 想写不许写的地方", tool.name));
+                } else if has(DENIED_READ) {
+                    refused.push(format!(
+                        "{} 读了清单没给权限的地方（读工程里的文件要声明 permissions.filesystem: project-readonly）",
+                        tool.name
+                    ));
+                } else if has(DENIED) {
                     refused.push(format!("{} 做了权限不允许的事", tool.name));
                 }
             }
@@ -509,8 +521,9 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
     report.judge("不外传环境变量", leaked, "返回和日志里都没有");
     let mut wrote = changes(&project, &project_before)?;
     wrote.extend(changes(&plugin.dir, &plugin_before)?);
-    wrote.extend(refused);
+    wrote.extend(tried_to_write);
     report.judge("只读工具不写盘", wrote, "工程和插件目录没有变化");
+    report.judge("没有越权", refused, "只用了清单里声明的权限");
 
     session.stdin = None;
     let exited = tokio::time::timeout(EXIT_GRACE, session.child.wait()).await;
