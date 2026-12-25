@@ -212,15 +212,7 @@ fn decode(code: Option<i32>, stdout: &str, stderr: &str) -> Result<Value> {
 
 impl Adapter {
     pub(crate) fn cli_header(&mut self) -> Result<String> {
-        let (rc, help, err) = self.raw(&["--help"], NORMAL)?;
-        ensure!(rc == Some(0), "CLI help failed: {err}");
-        Ok(help
-            .trim_start()
-            .lines()
-            .next()
-            .context("empty CLI header")?
-            .trim()
-            .to_owned())
+        header_of(self.raw(&["--help"], NORMAL)?)
     }
 
     /// Compare static method declarations even for an unvalidated build. Never open a project.
@@ -271,12 +263,20 @@ impl Adapter {
     }
 
     fn open_cli_ephemeral(executable: Option<&Path>) -> Result<(Self, String)> {
+        let mut cli = Self::ephemeral(executable)?;
+        let header = cli.cli_header()?;
+        cli.build = version(&header)?.to_owned();
+        Ok((cli, header))
+    }
+
+    /// An adapter on scratch state that has not run anything yet.
+    fn ephemeral(executable: Option<&Path>) -> Result<Self> {
         let executable = discover(executable)?;
         let temp = tempfile::Builder::new()
             .prefix("nexteda-jlceda-mcp-")
             .tempdir()?;
         let state = temp.path().canonicalize()?;
-        let mut cli = Self {
+        Ok(Self {
             state,
             _ephemeral_state: Some(temp),
             executable,
@@ -289,10 +289,7 @@ impl Adapter {
             },
             warm: None,
             reuse_sessions: false,
-        };
-        let header = cli.cli_header()?;
-        cli.build = version(&header)?.to_owned();
-        Ok((cli, header))
+        })
     }
 
     /// Enough of a connection to list and close sessions: no editor probe or API comparison.
@@ -312,20 +309,29 @@ impl Adapter {
         executable: Option<&Path>,
         drift_cache: &mut Option<DriftCacheEntry>,
     ) -> Result<Self> {
-        let (cli, header) = Self::open_cli_ephemeral(executable)?;
-        Self::finish_connect(cli, header, drift_cache)
+        let mut cli = Self::ephemeral(executable)?;
+        // Every tool call connects. A CLI process takes about 2 s to start and these three only
+        // read, so they run at once; everything they answer is still checked.
+        let [help, mode, doctor] = cli.together([&["--help"], MODE, DOCTOR], NORMAL);
+        let header = header_of(help?)?;
+        cli.build = version(&header)?.to_owned();
+        let asked = [mode, doctor]
+            .map(|output| output.and_then(|(code, out, err)| decode(code, &out, &err)));
+        Self::finish_connect(cli, header, drift_cache, Some(asked))
     }
 
     /// Probe the editor and acquire exclusive ownership of this adapter state.
     pub fn connect(state: &Path, executable: Option<&Path>) -> Result<Self> {
         let (cli, header) = Self::open_cli(state, executable)?;
-        Self::finish_connect(cli, header, &mut None)
+        Self::finish_connect(cli, header, &mut None, None)
     }
 
     fn finish_connect(
         mut cli: Self,
         header: String,
         drift_cache: &mut Option<DriftCacheEntry>,
+        // `mode query` and `doctor` answers already in hand.
+        mut asked: Option<[Result<Value>; 2]>,
     ) -> Result<Self> {
         if cli.build == TESTED {
             cli.compatibility = CompatibilityStatus::ExactMatch {
@@ -361,6 +367,8 @@ impl Adapter {
             let drift = match &entry.drift {
                 Some(drift) => drift.clone(),
                 None => {
+                    // A comparison takes long enough for the service to change under it.
+                    asked = None;
                     let drift = cli.api_drift(key.1, false, &mut entry.answers);
                     let drift = drift.with_context(|| {
                         format!(
@@ -398,25 +406,40 @@ impl Adapter {
                 drift,
             };
         }
-        let first = cli.command(&["doctor"], NORMAL)?;
-        if first["connected"] == true {
-            ensure!(
-                first["versionMatch"] == true && first["bridgeVersion"] == cli.build,
-                "CLI/service build mismatch"
-            );
-        }
-        cli.endpoint = cli.checked_endpoint()?;
+        cli.endpoint = match asked {
+            Some([mode, doctor]) => {
+                let (mode, doctor) = (mode?, doctor?);
+                // `mode query` starts a service that is not running, and a `doctor` beside it
+                // may have looked too early: then ask again, one after the other.
+                if doctor["connected"] == true {
+                    cli.endpoint_from(&mode, &doctor)?
+                } else {
+                    cli.checked_endpoint()?
+                }
+            }
+            None => cli.checked_endpoint()?,
+        };
         cli.recover()?;
         Ok(cli)
     }
 
     fn checked_endpoint(&mut self) -> Result<String> {
-        let mode = self.command(&["mode", "query"], NORMAL)?;
+        let mode = self.command(MODE, NORMAL)?;
+        let doctor = self.command(DOCTOR, NORMAL)?;
+        self.endpoint_from(&mode, &doctor)
+    }
+
+    fn endpoint_from(&self, mode: &Value, doctor: &Value) -> Result<String> {
         ensure!(
             mode["mode"] == "HALF_OFFLINE",
             "expected HALF_OFFLINE mode, got {mode}"
         );
-        let doctor = self.command(&["doctor"], NORMAL)?;
+        if doctor["connected"] == true {
+            ensure!(
+                doctor["versionMatch"] == true && doctor["bridgeVersion"] == self.build,
+                "CLI/service build mismatch"
+            );
+        }
         ensure!(
             doctor["connected"] == true
                 && doctor["versionMatch"] == true
@@ -507,10 +530,26 @@ impl Adapter {
         Ok(())
     }
 
-    fn raw(&mut self, args: &[&str], budget: Duration) -> Result<(Option<i32>, String, String)> {
+    fn raw(&mut self, args: &[&str], budget: Duration) -> Result<Output> {
+        let running = self.start(args)?;
+        self.finish(running, budget)
+    }
+
+    /// Run several commands at once. Every one that started is waited for, whatever the others did.
+    fn together<const N: usize>(
+        &mut self,
+        calls: [&[&str]; N],
+        budget: Duration,
+    ) -> [Result<Output>; N] {
+        calls
+            .map(|args| self.start(args))
+            .map(|running| running.and_then(|running| self.finish(running, budget)))
+    }
+
+    fn start(&mut self, args: &[&str]) -> Result<Running> {
         self.record(json!({"event":"start","templateVersion":1,"build":self.build,"argv":args}))?;
-        let mut out = tempfile::tempfile()?;
-        let mut err = tempfile::tempfile()?;
+        let out = tempfile::tempfile()?;
+        let err = tempfile::tempfile()?;
         let start = Instant::now();
         let mut command = self.cli_command();
         command
@@ -518,7 +557,24 @@ impl Adapter {
             .stdin(Stdio::null())
             .stdout(out.try_clone()?)
             .stderr(err.try_clone()?);
-        let mut child = command.spawn().context("start official EDA CLI")?;
+        let child = command.spawn().context("start official EDA CLI")?;
+        Ok(Running {
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            child,
+            out,
+            err,
+            start,
+        })
+    }
+
+    fn finish(&mut self, running: Running, budget: Duration) -> Result<Output> {
+        let Running {
+            args,
+            mut child,
+            mut out,
+            mut err,
+            start,
+        } = running;
         let status = child.wait_timeout(budget.saturating_sub(start.elapsed()))?;
         if status.is_none() {
             // The editor can continue a timed-out invocation after the short-lived CLI exits.
@@ -551,6 +607,31 @@ impl Adapter {
             result
         }
     }
+}
+
+const MODE: &[&str] = &["mode", "query"];
+const DOCTOR: &[&str] = &["doctor"];
+
+/// Exit code, stdout and stderr of one CLI process.
+type Output = (Option<i32>, String, String);
+
+struct Running {
+    args: Vec<String>,
+    child: std::process::Child,
+    out: File,
+    err: File,
+    start: Instant,
+}
+
+fn header_of((rc, help, err): Output) -> Result<String> {
+    ensure!(rc == Some(0), "CLI help failed: {err}");
+    Ok(help
+        .trim_start()
+        .lines()
+        .next()
+        .context("empty CLI header")?
+        .trim()
+        .to_owned())
 }
 
 #[cfg(windows)]

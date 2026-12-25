@@ -176,7 +176,19 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        ["doctor"] => ok(r#"{"connected":true,"versionMatch":true,"bridgeVersion":"__BUILD__","endpoint":"mock"}"#),
+        ["doctor"] => {
+            // A service that only `mode query` starts: the first look finds nothing.
+            let looked = Path::new(r"__EVENTS__").with_extension("looked");
+            if mode.contains("service_starting") && !looked.exists() {
+                fs::write(looked, "").unwrap();
+                ok(r#"{"connected":false}"#);
+            } else if mode.contains("other_bridge") {
+                ok(r#"{"connected":true,"versionMatch":true,"bridgeVersion":"9.9.9.other","endpoint":"mock"}"#);
+            } else {
+                ok(r#"{"connected":true,"versionMatch":true,"bridgeVersion":"__BUILD__","endpoint":"mock"}"#);
+            }
+        }
+        ["mode", "query"] if mode.contains("online_mode") => ok(r#"{"mode":"ONLINE"}"#),
         ["mode", "query"] => ok(r#"{"mode":"HALF_OFFLINE"}"#),
         ["session", "list"] => {
             let rows: Vec<String> = sessions()

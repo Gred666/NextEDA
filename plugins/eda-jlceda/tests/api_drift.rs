@@ -485,3 +485,22 @@ fn current_api_matches_the_reviewed_surface() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_connection_refuses_what_its_concurrent_probes_report() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mock = MockCli::build(dir.path(), "4.1.123.e61f456f")?;
+    let refusal = |mode: &str| -> Result<String> {
+        mock.set_mode(mode)?;
+        let error = Adapter::connect_ephemeral(Some(&mock.exe))
+            .err()
+            .context("connected")?;
+        Ok(format!("{error:#}"))
+    };
+    assert!(refusal("online_mode")?.contains("expected HALF_OFFLINE"));
+    assert!(refusal("other_bridge")?.contains("CLI/service build mismatch"));
+    // `doctor` ran beside the `mode query` that starts the service: it is asked again.
+    mock.set_mode("service_starting")?;
+    Adapter::connect_ephemeral(Some(&mock.exe))?;
+    Ok(())
+}

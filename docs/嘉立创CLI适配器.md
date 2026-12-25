@@ -1771,3 +1771,24 @@ nexteda-eda-jlceda self-test [--cli <可执行文件>] [--seed <工程.eprj3>] [
 剩下的时间：每次工具调用重新连接约 8 秒（版本、doctor、mode 各一个进程），每次 `session list` 1–3 秒，编辑器首次打开会按自己的格式重写工程文件，共用的会话第一次复用时要换掉。
 
 **探测**（`src/detect.rs`）：Windows 查 `PATH`、`ProgramFiles`、`%LOCALAPPDATA%\Programs`；macOS 查 `/Applications`、`~/Applications` 里每个 `.app` 的 `Contents/MacOS`（按可执行文件名认，大陆版的应用名是中文）和 `/usr/local/bin`、`/opt/homebrew/bin`；Linux 查 `/opt`、`/usr/lib`、`/usr/bin`、`/usr/local/bin`、`~/.local/bin`、`/opt` 与 `~/Applications` 里的 AppImage。位置依据官方技能仓库的[探测脚本](https://github.com/easyeda/easyeda-cli-skill)。**macOS、Linux 没有实机，未验证**；Linux 的 `.desktop` 文件没读；离线测试 `detect::tests`。
+
+## 每次工具调用重新连接花在哪（#363 附带项，2026-12-25）
+
+每次工具调用都重新连一遍，原来依次起四个 CLI 进程：`--help`（认版本）、`doctor`、`mode query`、再一次 `doctor`。每个进程冷启动约 2 秒，跟它做什么关系不大。找可执行文件、读工程这些本机动作可忽略；缓存哈希只在 `self-test` 里做，工具调用不算。
+
+**为什么热会话没省下这段**：`warm.rs` 复用的是编辑器会话，不是连接，每次调用仍要核对一遍。而且经宿主时调用结束就关会话（见上文，宿主删副本时会话开着，编辑器会把文件写回来）。
+
+**改法**：`--help`、`doctor`、`mode query` 三个只读进程同时起，重复的那次 `doctor` 去掉；回答照旧逐项核对（版本头、`HALF_OFFLINE`、`connected`、`versionMatch`、`bridgeVersion`）。`mode query` 会顺带拉起没在跑的本地服务，旁边那个 `doctor` 可能看得太早：它说没连上时，按原来的顺序再问一遍。这次调用里要做接口比对时，比对完也重新问。没有缓存任何核对结果。
+
+真机实测（Windows，4.1.128；一个插件进程连续调用 `probe`、`probe`、`read_board`、`read_board`，改前改后各三轮，机器忙：cargo/rustc 5–14 个，CPU 18–70%，空闲时应更快，未验证）：
+
+| 秒 | 改前 | 改后 |
+|---|---|---|
+| 连接（各 12 次）中位数（最小–最大） | 8.8（6.7–14.3） | 4.4（2.6–12.1） |
+| 第二次 `probe` 整个调用（三轮） | 7.6 / 13.3 / 8.6 | 5.1 / 4.4 / 2.9 |
+| 第一次 `read_board`（三轮） | 63.7 / 80.6 / 91.5 | 103.8 / 80.8 / 73.2 |
+| 第二次 `read_board`（三轮） | 49.6 / 62.7 / 72.9 | 63.5 / 55.7 / 53.9 |
+
+整次读板的波动比省下的几秒大，连接那一行才是这次改动的量。
+
+**没做、下一步最值得的**：读一次板还有很多次 `session list`（改前 12 次调用里 42 次，每次中位 2.4 秒）以及 `open`、`session close`，每次都是一个新进程。改走常驻的官方 `--mcp stdio`（`lceda-pro.call`）单次约 0.06 秒（2026-12-17 实测），要先逐个核对输入字段和错误信封，另开一件。
