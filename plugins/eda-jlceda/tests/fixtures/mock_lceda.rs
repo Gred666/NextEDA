@@ -109,15 +109,17 @@ fn main() {
         if code.starts_with("const left = ") {
             let span = code.split_once("slice(").unwrap().1.split_once(')').unwrap().0;
             let (from, to) = span.split_once(", ").unwrap();
+            let (from, to) = (from.parse::<usize>().unwrap(), to.parse::<usize>().unwrap());
             let left = Path::new(r"__PAGE__").join("left");
             let text = fs::read_to_string(&left).unwrap();
             if code.contains("delete left[key]") {
                 fs::remove_file(left).unwrap();
             }
-            let end = to.parse::<usize>().unwrap() - usize::from(mode.contains("short_piece"));
-            println!("{{\"ok\":true,\"value\":\"{}\"}}", escape(&text[from.parse().unwrap()..end]));
+            let end = to - usize::from(mode.contains("short_piece"));
+            println!("{{\"ok\":true,\"value\":\"{}\"}}", escape(&text[from..end]));
+            let to = if to == text.len() { "end".to_owned() } else { to.to_string() };
             let mut log = OpenOptions::new().create(true).append(true).open(r"__LOG__").unwrap();
-            return writeln!(log, "invoke|piece").unwrap();
+            return writeln!(log, "invoke|piece {from}..{to}").unwrap();
         }
         // Arguments ride in the code file; the command line would cap them near 32 KB.
         if args.iter().any(|a| a == "--args") || !code.starts_with("const __NEXTEDA_ARGS__ = JSON.parse(\"") {

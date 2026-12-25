@@ -2254,7 +2254,8 @@ fn parts_read_by_number_leave_the_library_file_the_selection_check_takes() -> Re
     let read = tool_ok(&mut client, "jlceda_read_parts", arguments.clone())?;
     assert_eq!(read["parts"][1]["error"], "is not in the part library");
     // Only the last one lets the editor forget the answer, or the second would have found nothing.
-    assert_eq!(mock.count("invoke|piece")?, 2);
+    assert_eq!(mock.count("invoke|piece 0..4000000")?, 1);
+    assert_eq!(mock.count("invoke|piece 4000000..end")?, 1);
     assert!(!dir.path().join("page").join("left").exists());
     mock.set_mode("")?;
     let written = std::fs::read(out.join("library.json"))?;
