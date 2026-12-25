@@ -1,6 +1,6 @@
 # Windows 安装包与发布（#259）
 
-> 状态：**已实现并完成本机验证（2026-12-20），待互审合并。** Antigravity · 对应 [#259](https://github.com/Gred666/NextEDA/issues/259)（milestone：`v2-M4 安装包与发布`）。
+> 状态：打包与发布流水线已合入（#293），正式 Release 未发。最近一次预演见第 7 节。对应 [#259](https://github.com/Gred666/NextEDA/issues/259)。
 > 用户 2026-12-20 原话：「你调研（文献、官方文档、成熟工程、社区反映，或者你能找到更好的方法），能实测的尽量实测，然后再决定，最后你再派俩subagent（neon high）执行」
 > 事实口径：仓库现状对照 `origin/main`（`27a4f44`）；Node 26 LTS (`v26.15.1`) 与 `ngspice-47` 官方二进制包（`ngspice-47_64.7z`）及对应源码包（`ngspice-47.tar.gz`）的 URL、字节数与 SHA-256 均于 2026-12-20 实查实算；暂存与桌面端单测在本机 Windows 11 x64、Node `v24.10.0` 上实跑；因本机 C 盘仅剩 ~17.2 GB，未在本地运行重型 `electron-builder` 出包，最终 NSIS 压缩体积、冷启动耗时与干净 Windows 11 装机行为均如实标为「未验证」。
 
@@ -187,9 +187,54 @@
 - 第 3 次：`--permission` 断网探针在官方 Node 26 上打印 `ALLOWED`。Node 25+ 拒绝联网是在 socket 的 `error` 事件里报 `ERR_ACCESS_DENIED`，不是同步抛出，原探针 `connect()` 后立刻打印。改成等 `connect` 或 `error` 的结果（`NET_PROBE_SCRIPT`）；单测 1 项（Node 25+ 上另断言 `--permission` 下得到 `ERR_ACCESS_DENIED`）。
 - 第 4 次（run `50659657414`）全绿：Rust release 编译、`ngspice-47` 双包校验、暂存（Node 26 SHA-256 + OpenJS 签名 + 断网探针）、NSIS 出包、静默安装后 `verify-installed` 见 7 个插件、4 个进程插件 `running` 且无告警、静默卸载后 `NextEDA.exe` 与 `resources/` 都已清掉、`SHA256SUMS.txt` 生成（安装包 `NextEDA Setup 0.1.0.exe` SHA-256 `2361bba6…`）。
 
-## 7. 未验证
+## 7. 预演实测与未验证
 
-- **安装包体积与安装/启动耗时**：CI 预演已真出包并静默安装、卸载（见上节），但安装包 MB 数、安装后体积与冷启动耗时没有记录，干净 Windows 11 真机上的人工安装也没做。
+2026-12-24 21:44（UTC）在 `windows-latest` 上跑 `release.yml` 预演（run `51672372784`，全绿；代码是当时的 `main` 加本次计时步骤，不含 UT61E+ 插件 #502）：
+
+| 量 | 实测 |
+|---|---|
+| 安装包 `NextEDA Setup 0.1.0.exe` | 169,994,587 B（162.1 MiB），SHA-256 `bdba2065…` |
+| 安装后目录 | 552,460,162 B（526.9 MiB） |
+| `nexteda-host.exe --version` | 76 ms |
+| 宿主 `initialize` / 全部进程插件启动完 | 72 ms / 424 ms |
+| `NextEDA.exe` 从启动到出现窗口（连续 3 次） | 1240、241、804 ms |
+| 静默安装后 `plugins_list` | 14 个插件；9 个进程插件全部 `running`、无告警 |
+| 静默卸载 | `NextEDA.exe` 和 `resources/` 都已清掉 |
+
+窗口时间量的是进程第一个窗口句柄出现，不代表界面已经画完；第 1 次是装完首次启动，CI 机器不等于用户的冷启动，三次之间波动大。
+
+- **安装包体积与启动耗时已在 CI 上量过**（见下表）；干净 Windows 11 真机上的人工安装还没做，真机冷启动耗时没有量。
 - **干净 Windows 11 真机上的杀毒软件与 Windows SmartScreen 反应**：未签名 `NextEDA Setup.exe` 与内置已签名 `node.exe`、未签名 `nexteda-host.exe` 组合的 Defender/SmartScreen 实际弹窗行为未验证。
 - **ARM64 Windows 安装包**：本阶段仅覆盖 `x64`（与 `apps/desktop/electron-builder.yml` 现有 `arch: [x64]` 一致），`arm64` 未验证。
-- **带新合入插件（#252/#253/#256/#257）后的联合打包实测**：当前暂存原型实测对象为 `origin/main` 现有的 3 个插件，待 M2/M3 插件合入后再随 `release.yml` 联合复验。
+
+## 8. v0.1.0 发布说明草稿（未发布）
+
+正式 Release 要用户点头才发。下面只写测过的；发之前按当时的 `main` 重跑一次预演，对一遍这一节。
+
+> **NextEDA 0.1.0（预览版，Windows x64）**
+>
+> 能做什么：打开一个项目文件夹（默认只读，信任后才可写）；用自己的模型密钥和助手对话；经嘉立创专业版读原理图和 PCB、在工作副本上改、看过差异后转正；原理图离线审查、手册参数抽取、制造文件对账、4 层板阻抗检查、ngspice 仿真、上电清单与实测比对。
+>
+> 不能保证什么：真实云端模型的对话和端到端出板还没有实测；仪器插件（SCPI、UT61E+）只在模拟仪器上测过，**真机未验证**；嘉立创只在 Windows 国内版 4.1.123、4.1.128 上测过；不支持 ARM64、macOS、Linux 安装包。
+>
+> 怎么装：下载 `NextEDA Setup 0.1.0.exe` 和 `SHA256SUMS.txt`；在 PowerShell 里运行 `Get-FileHash -Algorithm SHA256 "NextEDA Setup 0.1.0.exe"`，和 `SHA256SUMS.txt` 里的值对上再运行。安装包没有代码签名，Windows 可能提示“Windows 已保护你的电脑”，点“更多信息”再点“仍要运行”。这一步的实际弹窗没有在干净机器上看过。安装到当前用户目录，不需要管理员权限。
+>
+> 随包带 Node 26 和 ngspice-47；ngspice 的对应源码 `ngspice-47.tar.gz` 和安装包一起提供。
+
+## 9. 干净 Windows 11 上照着做的安装检查
+
+每一步截一张图，哪一步和预期不一样就记下看到了什么。
+
+1. 从预演的 Actions 运行里下载 `nexteda-windows-x64-installer`，解开。
+2. 按第 8 节核对哈希，运行安装包。记下有没有 SmartScreen 或杀毒软件提示。
+3. 启动 NextEDA。预期出现首页和「开始之前」指引。
+4. 右上角齿轮「模型与密钥」里填自己的 API 密钥（不要截到密钥）。
+5. 打开一个新建的空文件夹。预期默认只读。
+6. 在项目菜单里看插件状态。预期内置插件都在，进程插件都是运行中。
+7. 装了嘉立创专业版的话，看指引有没有认出它和版本。
+8. 发一句“列出可用的插件”。预期有回答；这是第一次用真实模型，回答不对也照实记下。
+9. 在“应用和功能”里卸载。预期安装目录里不再有 `NextEDA.exe`。
+
+## 10. 待办
+
+- 助手命令护栏（#499，未合入）会加 `--read-only <dir>`。宿主和内置插件放在 `resources/` 后，桌面端要把这个目录传给宿主，否则助手的命令能改自带插件和宿主程序。
