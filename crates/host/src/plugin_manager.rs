@@ -159,6 +159,7 @@ impl PluginManager {
         json!({
             "id": m.id, "name": m.name, "description": m.description, "version": m.version,
             "kind": m.kind, "origin": origin, "enabled": enabled, "source": source,
+            "license": m.license,
             // Built-in plugins are not held to the user rules, so these words are not about them.
             "reads": user.then_some(reads), "wont": user.then_some(wont),
         })
@@ -186,6 +187,7 @@ impl PluginManager {
                 Err(_) => json!({ "id": id, "name": id, "origin": "user",
                     "enabled": record.enabled, "source": record.source }),
             };
+            row["market"] = json!(record.market);
             if let Some(taken) = &record.withdrawn {
                 row["withdrawn"] = json!(taken);
             }

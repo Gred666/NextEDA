@@ -284,10 +284,17 @@ impl Session {
                 .with_context(|| format!("{method} 没有回应，插件退出了"))?;
             let message = serde_json::from_str::<Value>(&line).unwrap_or_default();
             if message["jsonrpc"] != "2.0" {
-                self.stray.push(line);
+                self.stray(line);
             } else if message["id"] == id && message.get("method").is_none() {
                 return Ok(message);
             }
+        }
+    }
+
+    /// Three are enough to show, and a plugin printing without end must not fill memory.
+    fn stray(&mut self, line: String) {
+        if self.stray.len() < 3 {
+            self.stray.push(line);
         }
     }
 
@@ -418,7 +425,9 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
 
     let mut tools = Vec::new();
     let mut cursor = Value::Null;
-    loop {
+    for page_number in 1.. {
+        // Empty pages with a next one would otherwise go on for ever.
+        ensure!(page_number <= 100, "tools/list 翻了 100 页还没完");
         let params = if cursor.is_null() {
             json!({})
         } else {
@@ -536,18 +545,17 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
             .collect(),
         "stdin 关闭后自己退出",
     );
-    // Whatever else it printed before closing.
-    while let Ok(Some(line)) =
-        tokio::time::timeout(Duration::from_millis(500), session.lines.recv()).await
-    {
+    // Whatever else it printed before closing. One deadline for all of it: a plugin that goes
+    // on printing must not keep the check from ending.
+    let closed = tokio::time::Instant::now() + Duration::from_millis(500);
+    while let Ok(Some(line)) = tokio::time::timeout_at(closed, session.lines.recv()).await {
         if serde_json::from_str::<Value>(&line).map_or(true, |m| m["jsonrpc"] != "2.0") {
-            session.stray.push(line);
+            session.stray(line);
         }
     }
     let stray = session
         .stray
         .iter()
-        .take(3)
         .map(|line| format!("{:?}", line.chars().take(120).collect::<String>()))
         .collect();
     report.judge("stdout 只有协议消息", stray, "没有多余输出");

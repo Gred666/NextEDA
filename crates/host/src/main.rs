@@ -177,6 +177,7 @@ fn check_market(location: &str) -> Result<()> {
         allow_local_git: false,
     };
     let market = Market::load(&installer, location).map_err(|p| anyhow::anyhow!("{p}"))?;
+    let runtime = tokio::runtime::Runtime::new()?;
     let mut failed = 0;
     for entry in &market.entries {
         // A version can stay listed until there is a fixed one; nobody can install it.
@@ -187,8 +188,12 @@ fn check_market(location: &str) -> Result<()> {
             );
             continue;
         }
-        match market.stage(&installer, &entry.id) {
-            Ok(_) => println!("ok\t{}\t{}", entry.id, entry.version),
+        let checked = market
+            .stage(&installer, &entry.id)
+            .map_err(|p| p.to_string())
+            .and_then(|staged| listable(&runtime, &staged));
+        match checked {
+            Ok(license) => println!("ok\t{}\t{}\t{license}", entry.id, entry.version),
             Err(problem) => {
                 failed += 1;
                 println!("FAIL\t{}\t{problem}", entry.id);
@@ -263,6 +268,29 @@ fn run_guarded(args: &[&str]) -> Result<i32> {
 #[cfg(not(windows))]
 fn run_guarded(_args: &[&str]) -> Result<i32> {
     bail!("command protection exists on Windows only")
+}
+
+/// What listing asks beyond installing: a licence, and the self-check an author runs. Returns
+/// the licence.
+fn listable(
+    runtime: &tokio::runtime::Runtime,
+    staged: &nexteda_host::plugin_install::Staged,
+) -> std::result::Result<String, String> {
+    let license = staged.inspected.manifest.license.trim();
+    // Each says there is none: `plugin import` writes NOASSERTION when the source named none,
+    // UNLICENSED is npm's word for all rights reserved.
+    let none = ["", "NOASSERTION", "NONE", "UNLICENSED"];
+    if none.iter().any(|word| license.eq_ignore_ascii_case(word)) {
+        return Err("清单的 license 没写开源许可".to_owned());
+    }
+    let report = runtime.block_on(nexteda_host::plugin_test::test_plugin(
+        &staged.dir(),
+        Duration::from_secs(60),
+    ));
+    match report.failed() {
+        true => Err(format!("自检没过\n{report}")),
+        false => Ok(license.to_owned()),
+    }
 }
 
 fn run_mcp(args: &[&str]) -> Result<()> {

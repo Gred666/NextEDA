@@ -73,6 +73,13 @@ pub struct Staged {
     pub market: Option<String>,
 }
 
+impl Staged {
+    /// Where the staged copy is, until this is dropped.
+    pub fn dir(&self) -> PathBuf {
+        self.staging.0.join("plugin")
+    }
+}
+
 #[derive(Debug)]
 struct Staging(PathBuf);
 
