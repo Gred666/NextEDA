@@ -3633,6 +3633,7 @@ fn mcp_stdio_a_withdrawn_version_leaves_the_project() -> Result<()> {
         .env("NEXTEDA_DATA_DIR", scratch.path().join("checking"))
         .output()?;
     let checked: Value = serde_json::from_slice(&checked.stdout)?;
+    let digest = checked["digest"].clone();
     let publish = |sequence: u64, withdrawn: Value| -> Result<()> {
         let index = json!({ "schemaVersion": 2, "sequence": sequence, "withdrawn": withdrawn,
             "plugins": [{ "id": "d.probe", "name": "探针", "version": "1.0.0",
@@ -3736,5 +3737,34 @@ fn mcp_stdio_a_withdrawn_version_leaves_the_project() -> Result<()> {
     }
     wait_for_tools(&mut client, "d_probe__probe", false)?;
     client.shutdown()?;
-    Ok(())
+
+    // The same content installed straight from its folder, not from the market.
+    publish(4, json!([]))?;
+    let mut manager = McpClient::spawn_manager(&data, builtins.path())?;
+    manager.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    manager.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    manager.call_tool("market_list", json!({}))?;
+    manager.call_tool("plugin_uninstall", json!({ "id": "d.probe" }))?;
+    let from_folder = json!({ "source": source });
+    let done = manager.call_tool("plugin_install", from_folder.clone())?;
+    assert_eq!(done["structuredContent"]["status"], "installed", "{done}");
+    let mut client = open()?;
+    wait_for_tools(&mut client, "d_probe__probe", true)?;
+    let mut by_content = json!([{ "id": "other.name", "versions": ["9"], "reason": "同一份内容" }]);
+    by_content[0]["digests"] = json!([digest]);
+    publish(5, by_content)?;
+    manager.call_tool("market_list", json!({}))?;
+    wait_for_tools(&mut client, "d_probe__probe", false)?;
+    let mine = manager.call_tool("plugin_list", json!({}))?;
+    let row = &mine["structuredContent"]["plugins"][0]["withdrawn"];
+    assert_eq!(row["reason"], "同一份内容", "{mine}");
+    assert_eq!(row["market"], location, "{mine}");
+    manager.call_tool("plugin_uninstall", json!({ "id": "d.probe" }))?;
+    let refused = manager.call_tool("plugin_install", from_folder)?;
+    assert_eq!(
+        refused["structuredContent"]["status"], "refused",
+        "{refused}"
+    );
+    client.shutdown()?;
+    manager.shutdown()
 }

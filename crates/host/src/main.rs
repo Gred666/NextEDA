@@ -181,7 +181,7 @@ fn check_market(location: &str) -> Result<()> {
     let mut failed = 0;
     for entry in &market.entries {
         // A version can stay listed until there is a fixed one; nobody can install it.
-        if let Some(taken) = market.withdrawal(&entry.id, &entry.version) {
+        if let Some(taken) = market.withdrawal(entry) {
             println!(
                 "withdrawn\t{}\t{}\t{}",
                 entry.id, entry.version, taken.reason
