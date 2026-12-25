@@ -2598,6 +2598,70 @@ fn mcp_stdio_every_plugin_call_leaves_a_receipt() -> Result<()> {
     client.shutdown()
 }
 
+/// What the host fetched for a plugin, and what it would not fetch, is in the call's receipt. The
+/// plugin gets its token from the host, whatever the client sends.
+#[test]
+fn mcp_stdio_a_receipt_lists_the_web_requests_of_the_call() -> Result<()> {
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let (project, plugins) = (tempdir()?, tempdir()?);
+    let dir = plugins.path().join("web");
+    fs::create_dir(&dir)?;
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/web-plugin/web.mjs"),
+        dir.join("web.mjs"),
+    )?;
+    let files = ["web.mjs".to_owned()];
+    // `.invalid` never resolves (RFC 6761), so the one request that is let out goes nowhere.
+    let manifest = json!({
+        "schemaVersion": 1, "id": "test.probe", "name": "web", "version": "0.0.0",
+        "kind": "process", "license": "Apache-2.0", "entry": "web.mjs", "files": files,
+        "contentSha256": nexteda_host::compute_plugin_content_sha256(&dir, &files)?,
+        "permissions": {
+            "filesystem": "none", "network": "allowlist:parts.invalid", "externalBinary": ["node"]
+        },
+        "signature": { "publisher": "test", "status": "unsigned" }
+    });
+    fs::write(dir.join("nexteda-plugin.json"), manifest.to_string())?;
+    let mut client = McpClient::spawn_with_env(
+        project.path(),
+        plugins.path(),
+        false,
+        None,
+        &[],
+        &node_env(&node, major),
+    )?;
+    approve_probe(&mut client)?;
+
+    let urls = ["https://parts.invalid/C1", "https://other.invalid/?q=C1"];
+    let call = client.request(
+        "tools/call",
+        json!({
+            "name": "test_probe__pages",
+            "arguments": { "urls": urls },
+            "_meta": { "io.nexteda/network": { "call": "the client's own" } }
+        }),
+    )?;
+    let text = call["result"]["content"][0]["text"].as_str().context("text")?;
+    let pages: Value = serde_json::from_str(text)?;
+    assert!(pages[0]["error"].is_string(), "{pages}");
+    assert!(
+        pages[1]["error"].as_str().is_some_and(|e| e.contains("不在插件声明的域名里")),
+        "{pages}"
+    );
+    let receipts = receipts_on_disk(project.path())?;
+    let requests = receipts[0]["webRequests"].as_array().context("webRequests")?;
+    let mut seen: Vec<_> = requests
+        .iter()
+        .map(|r| (r["url"].as_str().unwrap_or_default(), r["sent"] == true, r["error"].is_string()))
+        .collect();
+    seen.sort_unstable();
+    assert_eq!(seen, [(urls[1], false, true), (urls[0], true, true)]);
+    client.shutdown()
+}
+
 /// A plugin that writes no files has a run to cite too, and calls running side by side do not
 /// lose or mix up receipts.
 #[test]
