@@ -264,7 +264,7 @@ impl LogFile {
         &self.path
     }
 
-    fn bytes(&self) -> Result<Vec<u8>> {
+    pub(crate) fn bytes(&self) -> Result<Vec<u8>> {
         read_if_there(&self.path)
     }
 

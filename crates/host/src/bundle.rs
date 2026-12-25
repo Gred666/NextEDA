@@ -1,5 +1,6 @@
 //! Portable delivery ZIP bundle export for non-Git handoff to factories or users.
 
+use crate::kept_runs::KeptRuns;
 use crate::workspace::{
     EvidenceList, PROJECT_DOCS, WorkspaceSession, create_unique_temp_file, display_path,
     is_link_or_reparse, is_zero, path_is_within, validate_no_symlink_components,
@@ -14,7 +15,11 @@ use std::path::Path;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
+mod statement;
+
 const STREAM_BUF_BYTES: usize = 64 * 1024;
+/// Checks a package without NextEDA; it goes into every one.
+const VERIFIER: &str = include_str!("../data/verify.py");
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,6 +57,11 @@ pub struct BundleReport {
     pub total_bytes: u64,
     pub manifest_sha256: String,
     pub evidence_count: usize,
+    /// Conclusions also given as in-toto Statements.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub statements: usize,
+    /// How whoever gets the package can check it.
+    pub how_to_verify: String,
     /// Of those, how many this computer cannot vouch for: changed outside NextEDA, or recorded on
     /// another computer.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -70,7 +80,8 @@ pub struct BundleReport {
 #[serde(rename_all = "camelCase")]
 struct BundleManifest {
     schema_version: u32,
-    project_root: String,
+    /// Its name only: the path has the user's name in it.
+    project: String,
     mode: String,
     approval_epoch: u64,
     files: BTreeMap<String, String>,
@@ -174,6 +185,7 @@ pub fn export_bundle(
         None
     };
 
+    let written = written_here(&kept, &evidence)?;
     let mut selected: BTreeMap<String, String> = BTreeMap::new();
     for (rel, sha) in &all_fp {
         if let Some(self_rel) = self_output_rel.as_deref() {
@@ -195,13 +207,20 @@ pub fn export_bundle(
     }
 
     let manifest = BundleManifest {
-        schema_version: 1,
-        project_root: project_root_display,
+        schema_version: 2,
+        project: (session.root().file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         mode,
         approval_epoch,
         files: (selected.iter())
             .chain(originals.iter().map(|(name, (_, sha256))| (name, sha256)))
             .map(|(name, sha256)| (name.clone(), sha256.clone()))
+            .chain(
+                written
+                    .iter()
+                    .map(|(name, text)| ((*name).to_owned(), nexteda_plugin_sdk::hex_sha256(text))),
+            )
             .collect(),
         evidence,
     };
@@ -251,9 +270,12 @@ pub fn export_bundle(
             );
         }
 
-        zip.start_file("MANIFEST.json", zip_opts)?;
-        zip.write_all(&manifest_bytes)?;
-        total_bytes += manifest_bytes.len() as u64;
+        let own = written.iter().map(|(name, text)| (*name, text));
+        for (name, text) in own.chain([("MANIFEST.json", &manifest_bytes)]) {
+            zip.start_file(name, zip_opts)?;
+            zip.write_all(text)?;
+            total_bytes += text.len() as u64;
+        }
 
         let file = zip.finish()?;
         file.sync_data()?;
@@ -265,7 +287,14 @@ pub fn export_bundle(
     match write_res {
         Ok(total_bytes) => Ok(BundleReport {
             output_path: display_path(&final_path),
-            file_count: selected.len() + originals.len(),
+            file_count: manifest.files.len(),
+            statements: (written.iter())
+                .filter(|(name, _)| *name == STATEMENTS)
+                .map(|(_, text)| text.iter().filter(|b| **b == b'\n').count())
+                .sum(),
+            how_to_verify: format!(
+                "对方解压后运行 `python verify.py` 就能核对，不用装 NextEDA。把清单的 SHA-256 {manifest_sha256} 用别的办法（电话、合同、邮件）告诉对方，对方才能确认包没有被整个换掉。"
+            ),
             original_files: originals.len(),
             originals_not_included: originals_not_included.into_iter().collect(),
             total_bytes,
@@ -282,3 +311,24 @@ pub fn export_bundle(
         }
     }
 }
+
+const LOG: &str = "evidence/evidence.jsonl";
+const STATEMENTS: &str = "evidence/statements.jsonl";
+
+/// What goes into the package besides files that are there already.
+fn written_here(kept: &KeptRuns, evidence: &EvidenceList) -> Result<Vec<(&'static str, Vec<u8>)>> {
+    let mut written = vec![("verify.py", VERIFIER.as_bytes().to_vec())];
+    // As it is, byte for byte, or nobody could follow the chain through it.
+    let log = kept.log_bytes()?;
+    if !log.is_empty() {
+        written.push((LOG, log));
+    }
+    let statements = statement::statements(&evidence.evidence)?;
+    if !statements.is_empty() {
+        written.push((STATEMENTS, statements));
+    }
+    Ok(written)
+}
+
+#[cfg(test)]
+mod tests;

@@ -292,7 +292,7 @@ impl HostMcpServer {
             ),
             tool_def(
                 "workspace_export_bundle",
-                "Export a self-contained delivery ZIP (hardware, docs, optional artifacts/references, the files plugins left for the evidence, and SHA-256 MANIFEST.json). Those plugin files are copied as they are and may name folders on this computer. `originalsNotIncluded` lists the ones that are gone or were changed; tell the user. Replaces any existing regular file at outputPath.",
+                "Export a self-contained delivery ZIP (hardware, docs, optional artifacts/references, the evidence with the files plugins left for it, SHA-256 MANIFEST.json, and verify.py, which checks all of it without NextEDA). The evidence and those plugin files are copied as they are and may name folders on this computer. Pass `howToVerify` on to the user. `originalsNotIncluded` lists the ones that are gone or were changed; tell the user. Replaces any existing regular file at outputPath.",
                 object!({
                     "type": "object",
                     "required": ["outputPath"],

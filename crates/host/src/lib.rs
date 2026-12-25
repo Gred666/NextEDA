@@ -504,7 +504,8 @@ mod tests {
 
         let zip_path = out_dir.path().join("delivery.zip");
         let report = export_bundle(&mut session, &zip_path, &BundleExportOptions::default())?;
-        assert_eq!(report.file_count, 2); // project.md + hardware/sch.esch2 (references excluded by default)
+        // project.md, hardware/sch.esch2, verify.py and the log; references are left out by default.
+        assert_eq!(report.file_count, 4);
         assert_eq!(report.evidence_count, 1);
 
         let mut archive = zip::ZipArchive::new(fs::File::open(&zip_path)?)?;

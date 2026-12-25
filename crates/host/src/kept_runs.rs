@@ -413,6 +413,11 @@ impl KeptRuns {
         steps.into_values().collect()
     }
 
+    /// The evidence log as it lies there.
+    pub(crate) fn log_bytes(&self) -> Result<Vec<u8>> {
+        self.evidence.bytes()
+    }
+
     /// Everything behind these conclusions that is still as it was, for a delivery: where it goes
     /// in the package, where it is and its hash.
     pub(crate) fn to_deliver(
@@ -628,4 +633,4 @@ fn unix_ms(at: SystemTime) -> u64 {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

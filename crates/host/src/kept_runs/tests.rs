@@ -10,9 +10,9 @@ use tempfile::{TempDir, tempdir};
 
 const SLUG: &str = "acme_scope";
 
-struct Lab {
-    dir: TempDir,
-    ws: WorkspaceSession,
+pub(crate) struct Lab {
+    pub(crate) dir: TempDir,
+    pub(crate) ws: WorkspaceSession,
     plugin: PluginManifest,
 }
 
@@ -29,7 +29,7 @@ fn plugin() -> PluginManifest {
 }
 
 impl Lab {
-    fn new(readonly: bool) -> Result<Self> {
+    pub(crate) fn new(readonly: bool) -> Result<Self> {
         let dir = tempdir()?;
         fs::create_dir_all(dir.path().join("project"))?;
         fs::write(dir.path().join("project/board.sch"), "R1")?;
@@ -54,7 +54,7 @@ impl Lab {
         Ok(Self { dir, ws, plugin })
     }
 
-    fn logs(&self) -> PathBuf {
+    pub(crate) fn logs(&self) -> PathBuf {
         self.ws
             .runs_dir()
             .parent()
@@ -67,7 +67,7 @@ impl Lab {
     }
 
     /// One call, as the host makes it: room first, then the answer and the receipt.
-    fn call(&self, arguments: Value, written: &str) -> Result<RunDir> {
+    pub(crate) fn call(&self, arguments: Value, written: &str) -> Result<RunDir> {
         let runs = self.ws.runs_dir();
         let book = ReceiptBook::new(self.ws.root(), self.ws.kept_runs().receipts().clone());
         let dir = allocate_run_dir(&runs, &self.plugin)?;
@@ -92,7 +92,7 @@ impl Lab {
         (0..n).try_for_each(|_| self.call(json!({}), "other").map(drop))
     }
 
-    fn record(&mut self, input: Value) -> Result<EvidenceRecord> {
+    pub(crate) fn record(&mut self, input: Value) -> Result<EvidenceRecord> {
         let mut whole = json!({
             "subject": "the board is right", "verdict": "pass", "source": "tool",
             "reference": "scope", "files": [],
