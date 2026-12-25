@@ -112,6 +112,20 @@ function scripted(args: Record<string, unknown>, failModels: readonly string[] =
         await new Promise((r) => setTimeout(r, 30));
         inFlight--;
         if (failModels.includes(input.target.model)) throw new Error(`${input.target.model} is down`);
+        if (input.tools.some((t) => t.name === "submit_review") && input.history.length === 1) {
+          return {
+            role: "assistant",
+            origin: input.target.provider,
+            blocks: [
+              {
+                type: "tool_call",
+                id: "v1",
+                name: "submit_review",
+                arguments: { subject: "BOM", outcome: "no_issues", summary: "checked" },
+              },
+            ],
+          };
+        }
         return {
           role: "assistant",
           origin: input.target.provider,
@@ -163,7 +177,10 @@ async function delegate(
     onEvent: (e) => events.push(e),
   });
   await lead.runTurn("Review the BOM.");
-  const subs = s.seen.filter((i) => i.system.includes("independent hardware engineering reviewer"));
+  // One per subagent run: a reviewer also takes a step to hand in its verdict (`submit_review`).
+  const subs = s.seen.filter(
+    (i) => i.system.includes("independent hardware engineering reviewer") && i.history.length === 1,
+  );
   const result = lead
     .getHistory()
     .flatMap((m) => (m.role === "user" ? m.blocks : []))

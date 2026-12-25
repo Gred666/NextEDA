@@ -61,6 +61,8 @@ export interface HostCallOptions {
   signal?: AbortSignal;
   /** Request timeout in ms; default 15 min, above what the host itself allows. */
   timeoutMs?: number;
+  /** The request's `_meta`: what the client states itself, never anything a model wrote. */
+  meta?: Record<string, unknown>;
 }
 
 export interface McpServerCommand {
@@ -264,10 +266,14 @@ export class StdioMcpClient implements HostMcpGateway {
     args: Record<string, unknown>,
     options: HostCallOptions = {},
   ): Promise<HostToolResult> {
-    const result = await this.client.callTool({ name, arguments: args }, undefined, {
-      signal: options.signal,
-      timeout: options.timeoutMs ?? this.confirmationTimeoutMs,
-    });
+    const result = await this.client.callTool(
+      { name, arguments: args, ...(options.meta ? { _meta: options.meta } : {}) },
+      undefined,
+      {
+        signal: options.signal,
+        timeout: options.timeoutMs ?? this.confirmationTimeoutMs,
+      },
+    );
     const content = Array.isArray(result.content) ? result.content : [];
     const text = content
       .filter((item): item is { type: "text"; text: string } => {
