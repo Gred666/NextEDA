@@ -55,12 +55,15 @@ import { findEdaFiles, resolveEdaFile } from "./eda-files";
 import { externalUrl, ownPage } from "./guard";
 import { locateHost } from "./host-locate";
 import { readNotices } from "./notices";
+import { dropOverrides } from "./overrides";
 import { ProjectStore } from "./project-store";
 import { type SecretCrypto, SettingsStore } from "./settings-store";
 import { parseSettingsUpdate } from "./settings-validate";
 import { applyTheme, titleBarOverlay, windowBackground } from "./theme";
 import { workerLaunch } from "./worker-config";
 import { type AgentClient, WorkerSupervisor } from "./worker-supervisor";
+
+dropOverrides(process.env, app.isPackaged);
 
 // electron-vite dev 构建给出渲染层的开发服务器地址。out/ 和安装包构建时整段折掉，不读这个环境变量，
 // 否则谁设了它，主进程就去加载并信任它指向的来源（e2e/shell.spec.ts 守着）
@@ -115,7 +118,12 @@ const worker = new WorkerSupervisor({
       launchSettings.settings,
       launchSettings.keys,
       currentProject,
-      host,
+      host && {
+        ...host,
+        privateDirs: [app.getPath("userData")],
+        // 自带插件和宿主程序在安装目录里，用户可写，助手的命令不能改
+        readOnlyDirs: app.isPackaged ? [dirname(process.resourcesPath)] : [],
+      },
     );
     return utilityProcess.fork(WORKER_PATH, [], {
       serviceName: "NextEDA Agent Worker",

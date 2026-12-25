@@ -38,6 +38,9 @@ cargo test --locked -p nexteda-host --test mcp_stdio plugin_manager
 cargo test --locked -p nexteda-host --test market
 # 撤下清单经真宿主：已开的会话撤掉工具、旧文件放回仍停用、启动时自己读目录：
 cargo test --locked -p nexteda-host --test mcp_stdio withdrawn
+# 命令护栏（仅 Windows，真进程、真权限；`--ignored` 那条要联网，CI 单独跑）：
+cargo test --locked -p nexteda-host --test guard
+cargo test --locked -p nexteda-host --lib guard::
 # 插件合规命令与样例插件（#236）；给任意插件目录单独跑：nexteda-host plugin test <目录>
 cargo test --locked -p nexteda-host --test plugin_test
 # 工具钉扎：摘要算法固定，输入格式放宽后要人重新同意：

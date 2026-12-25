@@ -8,6 +8,10 @@ export interface HostLocation {
   pluginsDir?: string;
   /** 用户数据目录，不设就用宿主自己的默认位置。只在这里定一次：凡是拉起宿主程序的地方都用这个值 */
   dataDir?: string;
+  /** 助手的命令读不到、写不了的应用目录（设置和密钥） */
+  privateDirs?: string[];
+  /** 助手的命令能读不能改的目录（安装目录） */
+  readOnlyDirs?: string[];
 }
 
 export function locateHost(options: {

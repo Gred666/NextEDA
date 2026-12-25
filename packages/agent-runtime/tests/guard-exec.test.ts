@@ -1,0 +1,109 @@
+// Commands through the real host's `guard-exec`. Skipped where there is no built host; CI's
+// testcases job builds it and runs this file.
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type CommandGuard, execProjectCommand } from "../src/exec.js";
+import { PolicyEngine } from "../src/policy.js";
+
+const repo = fileURLToPath(new URL("../../..", import.meta.url));
+const hostBin = process.env.NEXTEDA_HOST_BIN ?? path.join(repo, "target", "debug", "nexteda-host.exe");
+
+describe.runIf(process.platform === "win32" && existsSync(hostBin))(
+  "guarded commands",
+  { timeout: 30_000 },
+  () => {
+    let root: string;
+    let project: string;
+    let guard: CommandGuard;
+    const saved = { data: process.env.NEXTEDA_DATA_DIR, key: process.env.ANTHROPIC_API_KEY };
+    const run = (command: string, extra: { timeoutMs?: number; signal?: AbortSignal } = {}) =>
+      execProjectCommand(new PolicyEngine(), { projectRoot: project, command, guard, ...extra });
+
+    beforeAll(() => {
+      root = mkdtempSync(path.join(os.tmpdir(), "nexteda guard 测试-"));
+      project = path.join(root, "项目");
+      mkdirSync(path.join(project, ".nexteda"), { recursive: true });
+      mkdirSync(path.join(root, "settings"));
+      writeFileSync(path.join(project, ".nexteda", "evidence.jsonl"), "line1\n");
+      writeFileSync(path.join(root, "settings", "keys.json"), "SECRET");
+      process.env.NEXTEDA_DATA_DIR = path.join(root, "data");
+      process.env.ANTHROPIC_API_KEY = "test-value-not-a-key";
+      guard = { hostBin, privateDirs: [path.join(root, "settings")], hiddenEnv: ["ANTHROPIC_API_KEY"] };
+    });
+    afterAll(() => {
+      process.env.NEXTEDA_DATA_DIR = saved.data;
+      if (saved.data === undefined) delete process.env.NEXTEDA_DATA_DIR;
+      process.env.ANTHROPIC_API_KEY = saved.key;
+      if (saved.key === undefined) delete process.env.ANTHROPIC_API_KEY;
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    it("passes the text to the shell as written and returns output and exit code", async () => {
+      const ok = await run('echo "a b" & node -p "\'电阻 µF 100%\'.length > 0"');
+      expect(ok).toMatchObject({ executed: true, exitCode: 0 });
+      expect(ok.stdout).toContain('"a b"');
+      expect(ok.stdout).toContain("true");
+      expect((await run("exit /b 3")).exitCode).toBe(3);
+    });
+
+    it("keeps the records, private folders and injected keys out of reach", async () => {
+      await run("echo forged>>.nexteda\\evidence.jsonl");
+      expect(readFileSync(path.join(project, ".nexteda", "evidence.jsonl"), "utf8")).toBe("line1\n");
+      const read = await run('type "..\\settings\\keys.json" & set ANTHROPIC');
+      expect(read.stdout + read.stderr).not.toContain("SECRET");
+      expect(read.stdout).not.toContain("test-value-not-a-key");
+    });
+
+    it("kills the whole tree on timeout and on cancel", async () => {
+      for (const how of ["timeout", "cancel"] as const) {
+        const mark = path.join(root, `${how}.txt`);
+        // A child of the shell that would leave a mark if it outlived the command.
+        const late = path.join(project, "late.cjs");
+        writeFileSync(late, "setTimeout(() => require('fs').writeFileSync(process.argv[2], 'late'), 2500)");
+        const command = `node late.cjs "${mark}"`;
+        const controller = new AbortController();
+        if (how === "cancel") setTimeout(() => controller.abort(), 700);
+        const result = await run(
+          command,
+          how === "cancel" ? { signal: controller.signal } : { timeoutMs: 700 },
+        );
+        expect(how === "cancel" ? result.aborted : result.timedOut).toBe(true);
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        expect(existsSync(mark)).toBe(false);
+      }
+    });
+
+    it("runs nothing when the protection cannot start", async () => {
+      const missing = await execProjectCommand(new PolicyEngine(), {
+        projectRoot: project,
+        command: "echo ran",
+      });
+      expect(missing.executed).toBe(false);
+      const gone = await execProjectCommand(new PolicyEngine(), {
+        projectRoot: project,
+        command: "echo ran",
+        guard: { hostBin: path.join(root, "no-host.exe") },
+      });
+      expect(gone).toMatchObject({ executed: false, stdout: "" });
+      expect(gone.blockedReason).toBeTruthy();
+      const refused = await execProjectCommand(new PolicyEngine(), {
+        projectRoot: project,
+        command: "echo ran",
+        guard: { hostBin, privateDirs: [root] },
+      });
+      expect(refused.executed).toBe(false);
+      expect(refused.blockedReason).toContain("nexteda-guard:");
+      expect(refused.stdout).toBe("");
+    });
+
+    it("says what to use when Windows' own TLS cannot work", async () => {
+      const failed = await run("echo schannel: SEC_E_NO_CREDENTIALS 1>&2 & exit /b 35");
+      expect(failed.stderr).toContain("改用 python、gh 或 git");
+      const other = await run("echo some other failure 1>&2 & exit /b 1");
+      expect(other.stderr).not.toContain("改用");
+    });
+  },
+);

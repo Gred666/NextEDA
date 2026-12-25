@@ -221,6 +221,8 @@ export async function runAgentTurn(ctx, { vendor, model, prompt, project, transp
     };
     const agent = new runtime.LeadEngineerAgent({
       projectRoot: project,
+      // Windows runs no command without the guard, here as in the app.
+      commandGuard: { hostBin: ctx.hostCommand(project).command },
       target: { provider: VENDORS[vendor]?.provider ?? vendor, model, effort, ...(maxTokens ? { maxTokens } : {}) },
       transport: capped,
       // Every request for the person's approval is refused, except for the tools a case names: read-only
@@ -277,6 +279,8 @@ async function runWithoutHost(runtime, ctx, { vendor, model, prompt, project, tr
   try {
     const agent = new runtime.LeadEngineerAgent({
       projectRoot: project,
+      // Windows runs no command without the guard, here as in the app.
+      commandGuard: { hostBin: ctx.hostCommand(project).command },
       target: { provider: VENDORS[vendor]?.provider ?? vendor, model, effort, ...(maxTokens ? { maxTokens } : {}) },
       transport: capped,
       policy: new runtime.PolicyEngine({ approvalHandler: async () => false }),

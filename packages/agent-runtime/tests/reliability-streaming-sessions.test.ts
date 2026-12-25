@@ -346,6 +346,7 @@ describe("Streaming SSE + AbortSignal across wire protocols and agent loops", ()
 
     const events: AgentEvent[] = [];
     const agent = new LeadEngineerAgent({
+      commandGuard: "none",
       projectRoot: dir,
       target: { provider: "anthropic", model: "claude-sonnet-4-6", effort: "medium" },
       transport,
@@ -369,6 +370,7 @@ describe("Streaming SSE + AbortSignal across wire protocols and agent loops", ()
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 80);
     const res = await execProjectCommand(new PolicyEngine(), {
+      guard: "none",
       projectRoot: dir,
       command: `node -e "setTimeout(() => {}, 10000)"`,
       timeoutMs: 10_000,
@@ -425,6 +427,7 @@ describe("Doom-Loop circuit breaker, JSONL session persistence, compaction, and 
 
     const events: AgentEvent[] = [];
     const agent = new LeadEngineerAgent({
+      commandGuard: "none",
       projectRoot: dir,
       target: { provider: "anthropic", model: "claude-sonnet-4-6", effort: "medium" },
       transport,
@@ -523,6 +526,7 @@ describe("Doom-Loop circuit breaker, JSONL session persistence, compaction, and 
       },
     };
     const roAgent = new LeadEngineerAgent({
+      commandGuard: "none",
       projectRoot: dir,
       target: { provider: "anthropic", model: "claude-sonnet-4-6", effort: "medium" },
       transport: roTransport,
@@ -572,6 +576,7 @@ describe("Doom-Loop circuit breaker, JSONL session persistence, compaction, and 
     };
     const events: AgentEvent[] = [];
     const agent = new LeadEngineerAgent({
+      commandGuard: "none",
       projectRoot: dir,
       target: { provider: "anthropic", model: "claude-sonnet-4-6", effort: "medium" },
       transport: handoverTransport,
@@ -1132,6 +1137,7 @@ describe("Verifier Round 2 regression suite: streaming, abort, session integrity
       async close() {},
     };
     const agentA = new LeadEngineerAgent({
+      commandGuard: "none",
       projectRoot: dir,
       target: { provider: "anthropic", model: "claude-sonnet-4-6", effort: "medium" },
       transport: transportA,
@@ -1183,6 +1189,7 @@ describe("Verifier Round 2 regression suite: streaming, abort, session integrity
       },
     };
     const agentB = new LeadEngineerAgent({
+      commandGuard: "none",
       projectRoot: dir,
       target: { provider: "anthropic", model: "claude-sonnet-4-6", effort: "medium" },
       transport: transportB,
@@ -1407,6 +1414,7 @@ describe("Verifier Round 2 regression suite: streaming, abort, session integrity
       async close() {},
     };
     const progressAgent = new LeadEngineerAgent({
+      commandGuard: "none",
       projectRoot: dir,
       target: { provider: "anthropic", model: "claude-sonnet-4-6", effort: "medium" },
       transport: progressTransport,
@@ -1454,6 +1462,7 @@ describe("Verifier Round 2 regression suite: streaming, abort, session integrity
       },
     };
     const keyOrderAgent = new LeadEngineerAgent({
+      commandGuard: "none",
       projectRoot: dir,
       target: { provider: "anthropic", model: "claude-sonnet-4-6", effort: "medium" },
       transport: keyOrderTransport,
@@ -1520,6 +1529,7 @@ describe("Verifier Round 2 regression suite: streaming, abort, session integrity
       env: { ANTHROPIC_API_KEY: "k1", OPENAI_API_KEY: "k2" },
     });
     const failoverAgent = new LeadEngineerAgent({
+      commandGuard: "none",
       projectRoot: dir,
       target: { provider: "anthropic", model: "claude-sonnet-4-6", effort: "medium" },
       transport: failoverRouter,
@@ -1667,6 +1677,7 @@ describe("Verifier Round 2 regression suite: streaming, abort, session integrity
     let step = 0;
     const events: AgentEvent[] = [];
     const agent = new LeadEngineerAgent({
+      commandGuard: "none",
       projectRoot: dir,
       target: { provider: "anthropic", model: "claude-sonnet-4-6", effort: "medium" },
       transport: {
@@ -1723,6 +1734,7 @@ describe("Verifier Round 2 regression suite: streaming, abort, session integrity
       },
     });
     const execRes = await execProjectCommand(gatedPolicy, {
+      guard: "none",
       projectRoot: dir,
       command: `node -e "require('fs').writeFileSync('spawned.txt','yes')"`,
       signal: ac.signal,

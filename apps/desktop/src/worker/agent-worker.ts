@@ -19,6 +19,7 @@ import {
   type WorkerConfig,
   type WorkerReport,
 } from "../shared/agent-protocol";
+import { KEY_ENV } from "../shared/settings";
 import { AgentSession, secretRedactor, sessionUsage, ToolOutcomeCursor, transcriptOf } from "./agent-session";
 import { BoardFeed, boardOptions } from "./board";
 import { DesignFacts } from "./design-facts";
@@ -168,6 +169,18 @@ async function createSession(
     (onEvent) => {
       const agent = new LeadEngineerAgent({
         projectRoot: config.projectDir ?? "",
+        ...(config.host
+          ? {
+              commandGuard: {
+                hostBin: config.host.bin,
+                privateDirs: config.host.privateDirs ?? [],
+                readOnlyDirs: config.host.readOnlyDirs ?? [],
+                // 主进程里也有解密后的模型密钥
+                protectPids: [process.ppid],
+                hiddenEnv: Object.values(KEY_ENV),
+              },
+            }
+          : {}),
         target: leadTarget(config, spec),
         transport,
         router,

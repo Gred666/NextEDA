@@ -2,7 +2,7 @@
   "schema": 1,
   "comparison": "#356",
   "doc": "docs/模型对照实验.md",
-  "fixedAt": "2026-12-23",
+  "fixedAt": "2026-12-25",
   "note": "跑之前写定，跑完不改。要改判分，先在单独的提交里改这份文件（含下面文件的哈希），之后的运行与之前的不能合在一起汇总。",
   "effort": "medium",
   "arms": {
@@ -102,7 +102,7 @@
     "testcases/05-fault-injection-audit/judge.mjs": "e0681e8092ecaa7c16e9f962a4ede2a329ee404299c8a79f8f8dcea001a1179b",
     "testcases/05-fault-injection-audit/board.mjs": "f5fff19b527b5992fb09dc304cd10d92c49d952a2921c46b03f0f70157671fae",
     "testcases/lib/live.mjs": "8155722b1e1a7ff8146f35c28f5d1258d71d0d17075a40daef72766b2a7bac60",
-    "testcases/lib/agent-run.mjs": "420ec4358879f207d09d2efd1363ae5acc2bb4eae48e78ac65419df2255c41c0",
+    "testcases/lib/agent-run.mjs": "de6da647603e4a26b03e8d719aa85c4a93f5e95b949e8784d25d5a1222262912",
     "testcases/lib/datasheet.mjs": "1cad1cae5eaa5dbd121c08fd568c08f740efb4e3b55e8adafe5a97d5b4ec89c2",
     "testcases/arms/references/jlceda-file-formats.md": "ef57d49437654aafe9f18d0d7fe1a9b316007acda47231674cd235c61ea1b22e"
   }
