@@ -141,6 +141,7 @@ test("verifyInstalled waits for starting -> running convergence and verifies ngs
       hostCommand: { command: process.execPath, argsPrefix: [box.hostScript] },
     });
     assert.equal(res.totalPlugins, 3);
+    assert.ok(res.timings.initializeMs >= 0 && res.timings.pluginsStartedMs >= res.timings.initializeMs);
     assert.equal(res.runningProcessPlugins.length, 2);
     assert.deepEqual(res.runningProcessPlugins.map((p) => p.id).sort(), [
       "nexteda.eda-jlceda",
