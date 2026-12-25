@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { canonicalTools } from "./codec.js";
+import { canonicalTools, markCutOff, toolArguments } from "./codec.js";
 import { ollamaRoot } from "./discovery.js";
 import type {
   AssistantBlock,
@@ -138,11 +138,14 @@ export function decodeOllamaChatResponse(raw: Record<string, unknown>, origin: s
       type: "tool_call",
       id: `ollama_${reply}_${i}`,
       name: fn.name,
-      arguments: argumentsOf(fn.arguments),
+      ...toolArguments(fn.arguments),
     });
   });
   const usage = usageOf(raw);
-  return usage ? { role: "assistant", origin, blocks, usage } : { role: "assistant", origin, blocks };
+  return markCutOff(
+    usage ? { role: "assistant", origin, blocks, usage } : { role: "assistant", origin, blocks },
+    raw.done_reason === "length",
+  );
 }
 
 /**
@@ -244,17 +247,6 @@ async function httpError(res: Response): Promise<Error> {
     status: res.status,
     error: { message },
   });
-}
-
-function argumentsOf(value: unknown): Record<string, unknown> {
-  if (typeof value === "string") {
-    try {
-      return asRecord(JSON.parse(value));
-    } catch {
-      return {};
-    }
-  }
-  return asRecord(value);
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

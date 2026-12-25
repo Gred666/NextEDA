@@ -487,3 +487,17 @@ PR 1（思考档位），`models/effort.ts`：
 - 连续失败停下来时，对话里原来是英文的 `Doom-loop circuit breaker tripped…`，现在是普通话（`repeatedFailureReply`）；原因仍在事件的 `reason` 里。
 
 验证：`tests/step-limit.test.ts`（150 步一轮做完；停下、存盘、说「继续」接上；子 Agent 交回部分结果；默认步数够逐个读 30 个包）和桌面端 `agent-session.test.ts`。没用真实模型跑过这么长的一轮。
+
+## 工具调用没传完整时不执行（2026-12-25）
+
+**原来**：参数不是合法 JSON 时解码成 `{}`，工具按默认参数执行（搜索词写到一半的 `experience_query` 列出了整个库）。回复撞到输出上限时，用已经到达的那半截参数执行（本该在 `copy/` 跑的命令在工程根目录跑了）。大小写不对或带 `functions.` 前缀的工具名被说成「不允许」。
+
+**现在**：
+
+- 参数（`models/codec.ts` 的 `toolArguments`，五条线路共用）：空串或没有，仍是 `{}`；不是 JSON 对象的，调用块记上 `broken`，参数记 `{}`。不执行，模型拿到的错误里有解析器的话、最后 80 个字符、请重发。不去猜着修参数。
+- 截断：助手消息记 `cutOff`。看的字段是 Anthropic `stop_reason`（`max_tokens`、`model_context_window_exceeded`）、Chat Completions `finish_reason: "length"`、Responses `incomplete_details.reason: "max_output_tokens"`、Gemini `finishReason: "MAX_TOKENS"`、Ollama `done_reason: "length"`（源码 `llm/server.go`）。这种回复的**最后一个**调用不执行，前面的照常执行。
+- Anthropic 的流式回复改为自己从事件拼（`models/client.ts` 的 `readAnthropicStream`）。SDK 1.20.0 的 `messages.stream()` 把截断的参数补成对象，遇到写坏的参数让整个请求失败（本机假服务端实测）。兼容端点少发空的 `text`、`thinking` 或 `usage` 时照样能拼。
+- 工具名（`src/tool-calls.ts`）：名字不存在时，去掉 `functions.` / `functions/`、点号之类换成下划线、不分大小写，只有一个允许的工具对得上才改用它，历史、事件、结果都用真名。对不上的也按厂商接受的字符（字母、数字、`_`、`-`，最多 64 个）留在历史里：历史每次都重发，一个不合法的名字会让后面每次请求都失败。仍对不上就说工具不存在，并列最多 5 个相近的名字；存在但不许用的，措辞不变。
+- 桌面端：拦下的原因换成普通话；原因里可能引了参数原文，发给界面前抹密钥。
+
+验证：`tests/broken-tool-calls.test.ts`，五条线路的流式和非流式都经本机假服务端（除 Ollama 外走官方 SDK），主程和子 Agent 各走一遍；`pnpm test` 两个包全过。没有用真实模型验证，打包后的桌面端没有跑过。

@@ -209,7 +209,7 @@ export class AgentSession {
           name: event.name,
           input: this.redact(clip(input)),
           ...(args && sendable ? { args } : {}),
-          ...(event.type === "tool_blocked" ? { blocked: event.reason } : {}),
+          ...(event.type === "tool_blocked" ? { blocked: this.redact(event.reason) } : {}),
         },
       });
       return;

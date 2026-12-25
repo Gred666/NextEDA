@@ -45,6 +45,7 @@ import { type AgentProfile, type AgentProfileRegistry, BUILTIN_AGENT_PROFILES } 
 import { LinkedRunFiles, OPEN_IMAGE_SPEC, OPEN_IMAGE_TOOL_NAME, openImage } from "./run-images.js";
 import { READ_RUN_FILE_SPEC, READ_RUN_FILE_TOOL_NAME, readRunFile } from "./run-text.js";
 import { addTokenUsage, cacheHitRate, type JsonlSessionStore, type UsageAttribution } from "./session.js";
+import { repairToolNames, whyNotRun } from "./tool-calls.js";
 import {
   READ_TOOL_OUTPUT_SPEC,
   READ_TOOL_OUTPUT_TOOL_NAME,
@@ -370,6 +371,9 @@ export class LeadEngineerAgent {
     return { ...this.totalUsage };
   }
 
+  /** Every tool name there is, allowed to this agent or not; set with the turn's tools. */
+  private knownTools: ReadonlySet<string> = new Set();
+
   /** Once per user turn, so the system prompt stays byte-identical across the steps of a turn. */
   private refreshPinnedContract(): void {
     if (!this.pinnedOptions) return;
@@ -656,6 +660,8 @@ export class LeadEngineerAgent {
         // those tool_result blocks were already persisted and JsonlSessionStore.load() re-merges them.
         this.persistMessage({ role: "user", blocks: [...userBlocks] });
       }
+      // Before it is kept: events, results and replayed history all say the tool's real name.
+      repairToolNames(assistant, allowedToolMap, this.knownTools);
       this.history.push(assistant);
       this.persistMessage(assistant);
 
@@ -844,6 +850,7 @@ export class LeadEngineerAgent {
     if (this.host?.readResourceContents) {
       base.push(OPEN_IMAGE_SPEC, READ_RUN_FILE_SPEC);
     }
+    this.knownTools = knownToolNames(hostTools);
     return filterToolsForProfile(base, this.profile);
   }
 
@@ -853,7 +860,7 @@ export class LeadEngineerAgent {
    */
   private runsBesideOthers(call: ToolCallBlock, allowedToolMap: ReadonlyMap<string, ToolSpec>): boolean {
     const spec = allowedToolMap.get(call.name);
-    if (!spec) return false;
+    if (!spec || call.broken) return false;
     if (call.name === DELEGATE_SUBAGENT_TOOL_NAME) {
       const profile = this.profiles?.get(String(call.arguments.agent ?? ""));
       return profile?.mode === "subagent" && profile.readOnly === true;
@@ -870,8 +877,8 @@ export class LeadEngineerAgent {
     this.onEvent?.({ type: "tool_called", role: this.profile.name, name: call.name, args: call.arguments });
 
     const spec = allowedToolMap.get(call.name);
-    if (!spec) {
-      const reason = `Tool "${call.name}" is not permitted for agent "${this.profile.name}".`;
+    const reason = whyNotRun(call, allowedToolMap, this.knownTools, `agent "${this.profile.name}"`);
+    if (reason) {
       this.onEvent?.({
         type: "tool_blocked",
         role: this.profile.name,
@@ -1561,6 +1568,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
       }
       throw err;
     }
+    repairToolNames(reply, allowedToolMap, knownToolNames(hostTools));
     history.push(reply);
     lastOrigin = reply.origin;
 
@@ -1605,8 +1613,9 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
         args: call.arguments,
       });
       const spec = allowedToolMap.get(call.name);
-      if (!spec) {
-        const reason = `Tool "${call.name}" is not permitted for subagent "${options.profile.name}".`;
+      const who = `subagent "${options.profile.name}"`;
+      const reason = whyNotRun(call, allowedToolMap, knownToolNames(hostTools), who);
+      if (reason) {
         options.onEvent?.({
           type: "tool_blocked",
           role: options.profile.name,
@@ -2037,6 +2046,17 @@ async function loadProfileSkills(
     }
   }
   return sections.join("\n\n");
+}
+
+function knownToolNames(hostTools: readonly ToolSpec[]): Set<string> {
+  return new Set([
+    ...hostTools.map((tool) => tool.name),
+    LOCAL_EXEC_TOOL_NAME,
+    DELEGATE_SUBAGENT_TOOL_NAME,
+    READ_TOOL_OUTPUT_TOOL_NAME,
+    OPEN_IMAGE_TOOL_NAME,
+    READ_RUN_FILE_TOOL_NAME,
+  ]);
 }
 
 function filterToolsForProfile(tools: ToolSpec[], profile: AgentProfile): ToolSpec[] {

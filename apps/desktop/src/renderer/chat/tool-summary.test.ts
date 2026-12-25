@@ -123,6 +123,14 @@ it("运行时的「不允许」换成普通话，不带内部工具名", () => {
   expect(got.outcome).toBe("已拦截：这个工具现在不能用");
 });
 
+it("调用没传完整、工具不存在，也换成普通话", () => {
+  const outcome = (blocked: string) => summarizeTool(tool("x", { blocked })).outcome;
+  expect(outcome("The call did not run: your reply hit the output limit")).toBe(
+    "已拦截：调用内容不完整，没有执行",
+  );
+  expect(outcome('Tool "x" does not exist. Closest tools: y.')).toBe("已拦截：没有这个工具");
+});
+
 it("授权没成功：认得出的原因说人话并带原话，认不出的只给原话", () => {
   const raw = "系统无法将文件移到不同的磁盘驱动器。 (os error 17)";
   expect(explainProblem(raw).text).toContain("应用数据目录写不进去");

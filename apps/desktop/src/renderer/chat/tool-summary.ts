@@ -152,7 +152,11 @@ export function summarizeTool(tool: Tool): ToolSummary {
     // 这一条是运行时的英文原话，带内部工具名；展开这一步仍能看到原文
     const why = / is not permitted for (sub)?agent /.test(tool.blocked)
       ? "这个工具现在不能用"
-      : firstLine(tool.blocked);
+      : /^Tool ".*" does not exist\./.test(tool.blocked)
+        ? "没有这个工具"
+        : tool.blocked.startsWith("The call did not run: ")
+          ? "调用内容不完整，没有执行"
+          : firstLine(tool.blocked);
     return { action, outcome: `已拦截：${why}`, state: "blocked" };
   }
   if (!tool.result) return { action, state: "running" };

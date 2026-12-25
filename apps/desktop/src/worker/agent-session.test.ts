@@ -129,6 +129,15 @@ describe("AgentSession", () => {
     expect(JSON.stringify(sent)).toContain("token=[已隐藏]");
   });
 
+  it("拦下的原因里引了参数原文，密钥照样抹掉", async () => {
+    const { session, sent, emit } = setup(secretRedactor({ ANTHROPIC_API_KEY: "sk-ant-12345678" }));
+    session.handle(start("t1"));
+    emit({ type: "tool_blocked", role: "lead", name: "a", reason: 'received: {"k":"sk-ant-12345678' });
+    await tick();
+    expect(JSON.stringify(sent)).toContain("[已隐藏]");
+    expect(JSON.stringify(sent)).not.toContain("sk-ant-12345678");
+  });
+
   it("被拦下的调用也有 callId，它的错误结果照样对上", async () => {
     const { session, sent, turns, outcomes, emit } = setup();
     session.handle(start("t1"));

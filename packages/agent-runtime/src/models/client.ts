@@ -21,6 +21,7 @@ import type {
   ChatCompletionsCompat,
   ModelTurnInput,
   ProviderConfig,
+  StreamDelta,
   TurnTarget,
   WireApi,
 } from "./types.js";
@@ -138,6 +139,7 @@ export class OfficialSdkTransport implements ModelTransport {
         { id: string; type: "function"; function: { name: string; arguments: string } }
       >();
       let usage: Record<string, unknown> | undefined;
+      let finishReason: unknown;
 
       try {
         for await (const chunk of stream as unknown as AsyncIterable<Record<string, unknown>>) {
@@ -145,9 +147,9 @@ export class OfficialSdkTransport implements ModelTransport {
             usage = chunk.usage as Record<string, unknown>;
           }
           const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
-          const delta = (choices[0] as Record<string, unknown> | undefined)?.delta as
-            | Record<string, unknown>
-            | undefined;
+          const choice = choices[0] as Record<string, unknown> | undefined;
+          finishReason = choice?.finish_reason ?? finishReason;
+          const delta = choice?.delta as Record<string, unknown> | undefined;
           if (!delta) continue;
           const rawReasoning = delta[reasoningField] ?? delta.reasoning_content ?? delta.reasoning;
           if (typeof rawReasoning === "string" && rawReasoning.length > 0) {
@@ -201,7 +203,7 @@ export class OfficialSdkTransport implements ModelTransport {
         message.tool_calls = [...toolCallsByIdx.entries()].sort(([a], [b]) => a - b).map(([, tc]) => tc);
       }
       const synthesized: Record<string, unknown> = {
-        choices: [{ message }],
+        choices: [{ message, finish_reason: finishReason }],
         ...(usage ? { usage } : {}),
       };
       return decodeChatCompletionsResponse(synthesized, input.target.provider, compat);
@@ -306,29 +308,19 @@ export class OfficialSdkTransport implements ModelTransport {
           reqOpts.headers = { "anthropic-beta": withBeta(headers["anthropic-beta"], BINDING_BETA) };
         }
         if (input.onDelta) {
-          const onDelta = input.onDelta;
-          const stream = client.messages.stream(
-            payload as unknown as Parameters<typeof client.messages.stream>[0],
-            reqOpts,
-          );
-          stream.on("text", (text) => {
-            if (text.length > 0) onDelta({ type: "text_delta", text });
-          });
-          stream.on("thinking", (thinking) => {
-            if (thinking.length > 0) onDelta({ type: "thinking_delta", text: thinking });
-          });
-          let finalMsg: unknown;
+          let finalMsg: Record<string, unknown>;
           try {
-            finalMsg = await stream.finalMessage();
+            const stream = await client.messages.create(
+              { ...payload, stream: true } as unknown as Anthropic.MessageCreateParamsStreaming,
+              reqOpts,
+            );
+            finalMsg = await readAnthropicStream(stream, input.onDelta);
           } catch (err) {
             throwIfSignalAborted(input.signal);
             throw err;
           }
           throwIfSignalAborted(input.signal);
-          return decodeAnthropicResponse(
-            finalMsg as unknown as Record<string, unknown>,
-            input.target.provider,
-          );
+          return decodeAnthropicResponse(finalMsg, input.target.provider);
         }
         const response = await client.messages.create(
           payload as unknown as Parameters<typeof client.messages.create>[0],
@@ -542,6 +534,7 @@ export class OfficialSdkTransport implements ModelTransport {
           });
           const mergedParts: Record<string, unknown>[] = [];
           let usageMetadata: Record<string, unknown> | undefined;
+          let finishReason: unknown;
           try {
             for await (const chunk of stream as unknown as AsyncIterable<Record<string, unknown>>) {
               if (chunk.usageMetadata && typeof chunk.usageMetadata === "object") {
@@ -549,6 +542,7 @@ export class OfficialSdkTransport implements ModelTransport {
               }
               const candidates = Array.isArray(chunk.candidates) ? chunk.candidates : [];
               const first = candidates[0] as Record<string, unknown> | undefined;
+              finishReason = first?.finishReason ?? finishReason;
               const content = first?.content as Record<string, unknown> | undefined;
               const parts = Array.isArray(content?.parts) ? content.parts : [];
               for (const rawPart of parts) {
@@ -594,7 +588,7 @@ export class OfficialSdkTransport implements ModelTransport {
           throwIfSignalAborted(input.signal);
           return decodeGeminiResponse(
             {
-              candidates: [{ content: { role: "model", parts: mergedParts } }],
+              candidates: [{ content: { role: "model", parts: mergedParts }, finishReason }],
               ...(usageMetadata ? { usageMetadata } : {}),
             },
             input.target.provider,
@@ -609,6 +603,54 @@ export class OfficialSdkTransport implements ModelTransport {
       }
     }
   }
+}
+
+/**
+ * The events of one Messages stream put back into a message. Not the SDK's `messages.stream()`: it repairs
+ * cut-off tool input and throws away the whole reply over malformed input, and the raw text is what tells
+ * a whole call from a broken one.
+ */
+async function readAnthropicStream(
+  events: AsyncIterable<Anthropic.RawMessageStreamEvent>,
+  onDelta: (delta: StreamDelta) => void,
+): Promise<Record<string, unknown>> {
+  const content: Record<string, unknown>[] = [];
+  let usage: Record<string, unknown> = {};
+  let stopReason: unknown;
+  let ended = false;
+  for await (const event of events) {
+    if (event.type === "message_start") {
+      usage = { ...event.message.usage };
+    } else if (event.type === "content_block_start") {
+      content[event.index] = { ...event.content_block };
+    } else if (event.type === "content_block_delta") {
+      const block = content[event.index];
+      if (!block) continue;
+      const delta = event.delta;
+      // Compatible endpoints may open a block without its empty text.
+      if (delta.type === "text_delta") {
+        block.text = `${block.text ?? ""}${delta.text}`;
+        if (delta.text) onDelta({ type: "text_delta", text: delta.text });
+      } else if (delta.type === "thinking_delta") {
+        block.thinking = `${block.thinking ?? ""}${delta.thinking}`;
+        if (delta.thinking) onDelta({ type: "thinking_delta", text: delta.thinking });
+      } else if (delta.type === "signature_delta") {
+        block.signature = delta.signature;
+      } else if (delta.type === "input_json_delta") {
+        // `input` starts as `{}`; its text replaces it, for the decoder to parse.
+        block.input = `${typeof block.input === "string" ? block.input : ""}${delta.partial_json}`;
+      }
+    } else if (event.type === "message_delta") {
+      stopReason = event.delta.stop_reason;
+      // Only the counts this event names: the others stand as the first event gave them.
+      for (const [name, value] of Object.entries(event.usage ?? {})) if (value != null) usage[name] = value;
+    } else if (event.type === "message_stop") {
+      ended = true;
+    }
+  }
+  // The SDK's stream returns quietly when the connection ends early.
+  if (!ended) throw new Error("Anthropic stream ended without a message_stop event.");
+  return { content, stop_reason: stopReason, usage };
 }
 
 function inferDefaultWireApi(provider: string): WireApi {
