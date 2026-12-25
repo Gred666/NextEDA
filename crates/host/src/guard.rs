@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, GetLastError, HANDLE,
-    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation, WAIT_OBJECT_0,
+    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, STILL_ACTIVE, SetHandleInformation,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
@@ -855,7 +856,12 @@ pub fn protect_processes(pids: &[u32]) -> Result<()> {
     }
     for pid in started_by(pids, &processes()?, inspect) {
         match open_process(pid, PROTECT) {
-            Ok(process) => protect_process(pid, &process)?,
+            // A short helper (the runtime asking for the code page) may end on the way; nothing is
+            // left to open then.
+            Ok(process) => match protect_process(pid, &process) {
+                Err(error) if running(&process) => return Err(error),
+                _ => {}
+            },
             // Ended since the listing, or not this user's to change (another account's, a higher
             // integrity level's): a command, which can do no more than this process, cannot open
             // it either.
@@ -864,6 +870,12 @@ pub fn protect_processes(pids: &[u32]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn running(process: &Handle) -> bool {
+    let mut code = 0;
+    // SAFETY: an open process and a place for its exit code.
+    unsafe { GetExitCodeProcess(process.0, &mut code) != 0 && code == STILL_ACTIVE as u32 }
 }
 
 /// What [`protect_process`] needs of a process.

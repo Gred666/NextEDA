@@ -430,6 +430,33 @@ fn files_coming_and_going_do_not_stop_a_command() -> Result<()> {
     Ok(())
 }
 
+/// A protected process keeps starting short helpers (the runtime asks for the code page, a
+/// plugin runs a tool); one that ends while the tree is being protected is no reason to refuse.
+#[test]
+fn processes_coming_and_going_do_not_stop_a_command() -> Result<()> {
+    let f = Fixture::new()?;
+    let mut holder = Command::new("node")
+        .args([
+            "-e",
+            "const { spawn } = require('child_process');\
+             setInterval(() => spawn('cmd.exe', ['/d', '/c', 'exit'], { stdio: 'ignore' }), 5);",
+        ])
+        .spawn()?;
+    let refused: Vec<String> = (0..25)
+        .filter_map(|_| match f.guarded_protecting(holder.id(), "exit /b 0") {
+            Ok(output) if output.status.success() => None,
+            Ok(output) => Some(text(&output)),
+            Err(error) => Some(error.to_string()),
+        })
+        .collect();
+    Command::new("taskkill")
+        .args(["/pid", &holder.id().to_string(), "/t", "/f"])
+        .output()?;
+    let _ = holder.wait();
+    assert!(refused.is_empty(), "{} refused: {refused:?}", refused.len());
+    Ok(())
+}
+
 #[test]
 fn the_installed_application_can_be_read_and_run_but_not_changed() -> Result<()> {
     let f = Fixture::new()?;
