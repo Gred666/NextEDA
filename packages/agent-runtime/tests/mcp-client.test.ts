@@ -13,6 +13,21 @@ function sdkUrl(rel: string): string {
   return pathToFileURL(path.join(PKG_ROOT, "node_modules/@modelcontextprotocol/sdk", rel)).href;
 }
 
+describe("StdioMcpClient.buildHostCommand", () => {
+  it("tells the host the data folder it is given, and never picks one up on its own", () => {
+    vi.stubEnv("NEXTEDA_DATA_DIR", "D:/from-the-environment");
+    try {
+      const host = { hostBinary: "nexteda-host", projectDir: "D:/board" };
+      expect(StdioMcpClient.buildHostCommand({ ...host, dataDir: "D:/data" }).env).toEqual({
+        NEXTEDA_DATA_DIR: "D:/data",
+      });
+      expect(StdioMcpClient.buildHostCommand(host).env).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 describe("StdioMcpClient real stdio subprocess integration", () => {
   it("lists tools, invokes structured tool calls, reads resources, and shuts down cleanly", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-mcp-test-"));

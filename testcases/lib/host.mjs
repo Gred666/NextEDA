@@ -7,6 +7,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 
@@ -49,6 +50,8 @@ export function hostEnv(env) {
   const out = {};
   for (const [key, value] of Object.entries(env)) if (!SECRET_ENV.test(key)) out[key] = value;
   out.NEXTEDA_NODE = process.execPath;
+  // A case must not depend on, or write into, what this user has installed and recorded.
+  out.NEXTEDA_DATA_DIR ||= path.join(os.tmpdir(), 'nexteda-testcases-data');
   // Node < 25 cannot block network under --permission; the host refuses such plugins unless told
   // the developer knows. The runner records this as a warning in result.json.
   if (Number(process.versions.node.split('.')[0]) < 25) out.NEXTEDA_ALLOW_NODE_NETWORK = '1';

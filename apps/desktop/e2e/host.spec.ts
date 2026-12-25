@@ -1266,17 +1266,17 @@ test("嘉立创专业版：要授权 → 授权卡 → 没装 / 版本不认识 
 
 test("授权记录写不进去：说没有授权成功和原因，指引回到可以再点的样子", async () => {
   const { pluginsDir, hostBin } = fakeEda(userData, { dir: "fake-eda-probe", entry: "probe.mjs" });
-  const appData = mkdtempSync(join(tmpdir(), "nexteda-blocked-"));
+  const dataDir = mkdtempSync(join(tmpdir(), "nexteda-blocked-"));
   const { app, page } = await launch({
     NEXTEDA_PLUGINS_DIR: pluginsDir,
     NEXTEDA_HOST_BIN: hostBin,
-    LOCALAPPDATA: appData,
+    NEXTEDA_DATA_DIR: dataDir,
   });
   await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
   await expect(guide(page).getByRole("button", { name: "授权嘉立创插件" })).toBeVisible();
   // 授权记录要写的位置被一个同名目录占住
-  const [key] = readdirSync(join(appData, "NextEDA", "readonly"));
-  mkdirSync(join(appData, "NextEDA", "readonly", key as string, "mcp-pins.json"), { recursive: true });
+  const [key] = readdirSync(join(dataDir, "readonly"));
+  mkdirSync(join(dataDir, "readonly", key as string, "mcp-pins.json"), { recursive: true });
   await guide(page).getByRole("button", { name: "授权嘉立创插件" }).click();
   // 宿主可能先问人、写的时候才失败，也可能查记录时就失败
   const agree = asks(page).first().getByRole("button", { name: /^同意/ });
@@ -1364,10 +1364,10 @@ test("只读项目里授权：项目里一个文件都不写；记在应用缓�
   await expect(guide(page)).toContainText("嘉立创插件还没有经你授权");
   await openProjectMenu(page);
   await expect(plugins(page).getByRole("button", { name: "授权" })).toBeVisible();
-  // 授权记录写在本次测试的目录里，不是用户真实的 %LOCALAPPDATA%（playwright.config.ts）
-  const appData = process.env.LOCALAPPDATA as string;
-  expect(appData.startsWith(tmpdir())).toBe(true);
-  expect(existsSync(join(appData, "NextEDA", "readonly"))).toBe(true);
+  // 授权记录写在本次测试的目录里，不是用户真实的数据目录（playwright.config.ts）
+  const dataDir = process.env.NEXTEDA_DATA_DIR as string;
+  expect(dataDir.startsWith(tmpdir())).toBe(true);
+  expect(existsSync(join(dataDir, "readonly"))).toBe(true);
   await app.close();
 });
 

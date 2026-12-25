@@ -1,11 +1,13 @@
 // 找工程宿主程序和插件目录。开发时在仓库的 target/debug 和 plugins 下；安装包把它们放进 resources
-// （打包宿主还没做，docs/桌面端.md「留给后续」）。NEXTEDA_HOST_BIN / NEXTEDA_PLUGINS_DIR 能覆盖，给测试用。
+// （打包宿主还没做，docs/桌面端.md「留给后续」）。NEXTEDA_HOST_BIN / NEXTEDA_PLUGINS_DIR / NEXTEDA_DATA_DIR 能覆盖，给测试用。
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 export interface HostLocation {
   bin: string;
   pluginsDir?: string;
+  /** 用户数据目录，不设就用宿主自己的默认位置。只在这里定一次：凡是拉起宿主程序的地方都用这个值 */
+  dataDir?: string;
 }
 
 export function locateHost(options: {
@@ -27,5 +29,6 @@ export function locateHost(options: {
   const pluginsDir =
     options.env.NEXTEDA_PLUGINS_DIR?.trim() ||
     [join(options.resourcesPath, "plugins"), join(repo, "plugins")].find(exists);
-  return { bin, ...(pluginsDir ? { pluginsDir } : {}) };
+  const dataDir = options.env.NEXTEDA_DATA_DIR?.trim();
+  return { bin, ...(pluginsDir ? { pluginsDir } : {}), ...(dataDir ? { dataDir } : {}) };
 }

@@ -44,7 +44,7 @@ export interface WorkerConfig {
   /** 看板核对宿主状态的最短间隔（毫秒），默认 5000；测试里调短或调长 */
   boardPollMs?: number;
   /** 有项目目录又找得到宿主程序时才连宿主 */
-  host?: { bin: string; pluginsDir?: string; reviewTimeoutSecs?: number };
+  host?: { bin: string; pluginsDir?: string; dataDir?: string; reviewTimeoutSecs?: number };
 }
 
 /** Worker 通过 `process.parentPort` 发给主进程的消息 */
