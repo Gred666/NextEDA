@@ -24,7 +24,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const RUN_URI_PREFIX: &str = "nexteda://run/";
 /// RFC 6570 template advertised in `resources/templates/list`.
 pub const RUN_URI_TEMPLATE: &str = "nexteda://run/{pluginSlug}/{runId}/{+path}";
-/// Newest runs kept per plugin; allocating a run prunes older ones, so links to them expire.
+/// Newest runs kept per plugin; links to older ones expire, unless evidence cites them
+/// ([`crate::kept_runs`]).
 pub const MAX_RUNS_KEPT_PER_PLUGIN: usize = 20;
 /// Files linked one by one in a tool result. The run index (always linked first) lists them all.
 pub const MAX_RUN_LINKS: usize = 64;
@@ -99,7 +100,7 @@ impl RunIndex {
     }
 }
 
-/// Create an empty run directory for one call of `manifest`'s plugin and prune its old runs.
+/// Create an empty run directory for one call of `manifest`'s plugin.
 pub fn allocate_run_dir(runs_root: &Path, manifest: &PluginManifest) -> Result<RunDir> {
     ensure!(
         manifest.permissions.output == OutputScope::RunDir,
@@ -111,7 +112,6 @@ pub fn allocate_run_dir(runs_root: &Path, manifest: &PluginManifest) -> Result<R
     let run_id = new_run_id()?;
     let path = plugin_runs.join(&run_id);
     fs::create_dir(&path).with_context(|| format!("create run directory {}", path.display()))?;
-    prune_old_runs(&plugin_runs);
     Ok(RunDir {
         plugin_id: manifest.id.clone(),
         slug,
@@ -306,7 +306,7 @@ fn resolve_run_link(runs_root: &Path, link: &str) -> Result<PathBuf> {
         .unwrap_or(link);
     let (path, expected) = locate(runs_root, &parse_run_uri(uri)?, link)?.with_context(|| {
         format!(
-            "{link} does not exist: check the path, or run the tool that wrote it again (the host keeps the newest {MAX_RUNS_KEPT_PER_PLUGIN} runs of a plugin)"
+            "{link} does not exist: check the path, or run the tool that wrote it again (the host keeps the newest {MAX_RUNS_KEPT_PER_PLUGIN} runs of a plugin and those evidence cites)"
         )
     })?;
     // Catches names the file system reads as another path, such as a trailing dot on Windows.
@@ -508,6 +508,7 @@ fn final_path(_file: &File) -> std::io::Result<PathBuf> {
     ))
 }
 
+#[derive(Clone)]
 pub(crate) struct RunUri {
     pub(crate) slug: String,
     pub(crate) run_id: String,
@@ -545,10 +546,7 @@ pub(crate) fn parse_run_uri(uri: &str) -> Result<RunUri> {
             let decoded = percent_decode(seg)
                 .with_context(|| format!("invalid percent-encoding in run URI {uri}"))?;
             ensure!(
-                !decoded.is_empty()
-                    && decoded != "."
-                    && decoded != ".."
-                    && !decoded.contains(['/', '\\', ':', '\0']),
+                is_safe_segment(&decoded),
                 "unsafe path segment {decoded:?} in run URI {uri}"
             );
             Ok(decoded)
@@ -561,12 +559,26 @@ pub(crate) fn parse_run_uri(uri: &str) -> Result<RunUri> {
     })
 }
 
+/// The file at `path` (`/`-separated, as receipts give it) of a run; `None` when that would lead out
+/// of the run.
+pub(crate) fn file_of_run(run: &RunUri, path: &str) -> Option<RunUri> {
+    let segments: Vec<String> = path.split('/').map(str::to_owned).collect();
+    segments.iter().all(|s| is_safe_segment(s)).then(|| RunUri {
+        segments,
+        ..run.clone()
+    })
+}
+
+fn is_safe_segment(segment: &str) -> bool {
+    !matches!(segment, "" | "." | "..") && !segment.contains(['/', '\\', ':', '\0'])
+}
+
 pub(crate) fn run_index_uri(slug: &str, run_id: &str) -> String {
     format!("{RUN_URI_PREFIX}{slug}/{run_id}/")
 }
 
 /// `<unix ms, 13 digits>-<8 random hex>`: unique without coordination between hosts sharing a
-/// readonly cache, and sorts by creation time, which pruning relies on.
+/// readonly cache, and sorts by creation time, which `kept_runs` relies on.
 pub(crate) fn new_run_id() -> Result<String> {
     let mut random = [0u8; 4];
     getrandom::fill(&mut random).map_err(|e| anyhow::anyhow!("draw run id: {e}"))?;
@@ -585,27 +597,6 @@ pub(crate) fn is_valid_run_id(run_id: &str) -> bool {
         && bytes[14..]
             .iter()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
-}
-
-/// Best effort: an old run that cannot be removed now (a report still open in a viewer holds a
-/// handle on Windows) is retried on the next allocation instead of failing this call.
-fn prune_old_runs(plugin_runs: &Path) {
-    let Ok(entries) = fs::read_dir(plugin_runs) else {
-        return;
-    };
-    let mut runs: Vec<(String, PathBuf)> = entries
-        .filter_map(|e| e.ok())
-        .filter_map(|e| {
-            let name = e.file_name().to_str()?.to_owned();
-            let meta = fs::symlink_metadata(e.path()).ok()?;
-            (is_valid_run_id(&name) && meta.is_dir() && !is_link_or_reparse(&meta))
-                .then(|| (name, e.path()))
-        })
-        .collect();
-    runs.sort_by(|a, b| b.0.cmp(&a.0));
-    for (_, path) in runs.into_iter().skip(MAX_RUNS_KEPT_PER_PLUGIN) {
-        let _ = fs::remove_dir_all(path);
-    }
 }
 
 fn ensure_real_dir(path: &Path) -> Result<()> {
@@ -762,34 +753,6 @@ mod tests {
         let (key, value) = a.request_meta();
         assert_eq!(key, RUN_DIR_META_KEY);
         assert_eq!(value, json!(display_path(&a.path)));
-        Ok(())
-    }
-
-    #[test]
-    fn allocation_keeps_only_the_newest_runs() -> Result<()> {
-        let tmp = tempdir()?;
-        let runs = tmp.path().join("runs");
-        let plugin_runs = runs.join("acme_lint");
-        fs::create_dir_all(&plugin_runs)?;
-        // Older than anything allocated now, oldest first.
-        let old: Vec<String> = (0..MAX_RUNS_KEPT_PER_PLUGIN)
-            .map(|i| format!("{:013}-0000000{}", 1_000 + i, i % 10))
-            .collect();
-        for name in &old {
-            fs::create_dir(plugin_runs.join(name))?;
-            fs::write(plugin_runs.join(name).join("report.json"), "{}")?;
-        }
-        fs::create_dir(plugin_runs.join("keep-me"))?;
-        let fresh = allocate_run_dir(&runs, &manifest("acme.lint", OutputScope::RunDir))?;
-        assert!(fresh.path.is_dir());
-        assert!(!plugin_runs.join(&old[0]).exists(), "oldest run pruned");
-        for name in &old[1..] {
-            assert!(plugin_runs.join(name).is_dir(), "{name} kept");
-        }
-        assert!(
-            plugin_runs.join("keep-me").is_dir(),
-            "only run directories are pruned"
-        );
         Ok(())
     }
 

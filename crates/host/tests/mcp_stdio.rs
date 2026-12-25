@@ -1690,18 +1690,20 @@ fn mcp_stdio_run_links_in_arguments_reach_the_plugin_as_paths() -> Result<()> {
             "{unknown}"
         );
 
-        // Room for this call's own run is made by removing the oldest one: here, its input.
+        // Making room for this call deletes old runs nobody cites, but not the one it reads.
         let oldest = runs.join("0000000001000-00000000");
         fs::create_dir(&oldest)?;
         fs::write(oldest.join("old.txt"), "old")?;
-        for n in 0..nexteda_host::runs::MAX_RUNS_KEPT_PER_PLUGIN - count()? {
-            fs::create_dir(runs.join(format!("0000000002000-{n:08x}")))?;
+        let filler = |n: usize| runs.join(format!("0000000002000-{n:08x}"));
+        for n in 0..nexteda_host::runs::MAX_RUNS_KEPT_PER_PLUGIN + 10 - count()? {
+            fs::create_dir(filler(n))?;
         }
-        let pruned = client.call_tool(
+        let old = client.call_tool(
             "test_probe__read",
             json!({ "file": "nexteda://run/test_probe/0000000001000-00000000/old.txt" }),
         )?;
-        assert!(error_text(&pruned).contains("oldest run"), "{pruned}");
+        assert_eq!(old["structuredContent"]["text"], "old", "{old}");
+        assert!(oldest.join("old.txt").is_file() && !filler(0).exists());
 
         let audit = client.call_tool("workspace_audit_log", json!({}))?;
         let records: Vec<(&str, &str)> = audit["structuredContent"]["entries"]

@@ -16,7 +16,7 @@ use anyhow::{Context, Result, ensure};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::marker::PhantomData;
@@ -256,6 +256,10 @@ impl LogFile {
         Ok(judge(&self.bytes()?, &self.vault.key, seen.as_ref()))
     }
 
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     fn bytes(&self) -> Result<Vec<u8>> {
         read_if_there(&self.path)
     }
@@ -266,6 +270,28 @@ impl LogFile {
 
     fn unmarked_path(vault: &Vault, name: &str) -> PathBuf {
         vault.dir.join(format!("{name}.unmarked"))
+    }
+
+    fn notes_path(&self, of: &str) -> PathBuf {
+        self.vault.dir.join(format!("{}.{of}", self.name))
+    }
+
+    /// What the records written here named ([`Log::note`]), whatever became of those records
+    /// since.
+    pub(crate) fn notes(&self, of: &str) -> Result<HashSet<String>> {
+        Ok(self.read_notes(of)?.0)
+    }
+
+    /// And whether something follows the last newline.
+    fn read_notes(&self, of: &str) -> Result<(HashSet<String>, bool)> {
+        let path = self.notes_path(of);
+        let bytes = read_if_there(&path)?;
+        // Only whole lines: the host may have stopped while writing the last.
+        let end = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        let text = std::str::from_utf8(&bytes[..end])
+            .with_context(|| format!("read {}: not UTF-8", path.display()))?;
+        let notes = text.lines().filter(|l| !l.is_empty()).map(str::to_owned);
+        Ok((notes.collect(), end < bytes.len()))
     }
 
     fn seen(&self) -> Result<Option<Seen>> {
@@ -667,6 +693,29 @@ impl<T: Logged> Log<T> {
         self.lines += records.len() as u64;
         self.remember();
         Ok(())
+    }
+
+    /// Keep `items` named by records about to be written (`of` what), so that it stays known what
+    /// they named when they are later changed or removed. Only new items are added.
+    pub(crate) fn note(&self, of: &str, items: &[String]) -> Result<()> {
+        let (known, torn) = self.at.read_notes(of)?;
+        let mut new: Vec<&String> = items.iter().filter(|i| !known.contains(*i)).collect();
+        new.sort_unstable();
+        new.dedup();
+        if new.is_empty() {
+            return Ok(());
+        }
+        let path = self.at.notes_path(of);
+        let told = || format!("note what the records name in {}", path.display());
+        fs::create_dir_all(&self.at.vault.dir).with_context(told)?;
+        let mut file = append_to(&path)?;
+        // A line cut short stays one line of its own.
+        let lines: String = (torn.then_some("\n").into_iter())
+            .chain(new.iter().map(|i| i.as_str()).flat_map(|i| [i, "\n"]))
+            .collect();
+        file.write_all(lines.as_bytes())
+            .and_then(|()| file.sync_data())
+            .with_context(told)
     }
 
     /// No reason to fail when it does not work: the records stand, and only lines removed later

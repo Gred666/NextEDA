@@ -455,7 +455,7 @@
     },
     {
       "name": "workspace_export_bundle",
-      "description": "Export a self-contained delivery ZIP (hardware, docs, optional artifacts/references, and SHA-256 MANIFEST.json). Replaces any existing regular file at outputPath.",
+      "description": "Export a self-contained delivery ZIP (hardware, docs, optional artifacts/references, the files plugins left for the evidence, and SHA-256 MANIFEST.json). Those plugin files are copied as they are and may name folders on this computer. `originalsNotIncluded` lists the ones that are gone or were changed; tell the user. Replaces any existing regular file at outputPath.",
       "annotations": {
         "destructiveHint": true,
         "openWorldHint": false,
@@ -523,7 +523,7 @@
     },
     {
       "name": "workspace_list_evidence",
-      "description": "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints. NextEDA marks each entry it writes: `integrity` appears on an entry it did not write or cannot check (such an entry never counts as passed, whatever it claims), and `logProblems` names lines changed, removed or unreadable. Tell the user about them.",
+      "description": "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints. NextEDA marks each entry it writes: `integrity` appears on an entry it did not write or cannot check (such an entry never counts as passed, whatever it claims), and `logProblems` names lines changed, removed or unreadable. `originals` says whether the files a plugin left for an entry are still there as they were; if not, nobody can check it again. Tell the user about them.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
