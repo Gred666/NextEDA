@@ -456,7 +456,7 @@ pub(crate) fn withdrawn_content(
         if let Some(taken) = by_content(&index.plugins, &index.withdrawn, digest)
             && found
                 .as_ref()
-                .is_none_or(|(_, w)| taken.malicious > w.malicious)
+                .is_none_or(|(_, w)| taken.malicious && !w.malicious)
         {
             found = Some((location, taken.clone()));
         }
