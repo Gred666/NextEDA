@@ -492,6 +492,10 @@ mod through_a_plugin {
         let page = |host: &str| format!("http://{host}:{}/", server.port);
 
         let plugin = start(&node, &script, true, Some(http.clone())).await;
+        let host = call(&plugin, "host", json!({}), None).await;
+        assert_eq!(host["capabilities"]["experimental"][GET_METHOD], json!({}));
+        // Later versions of MCP let no server send its client a request.
+        assert_eq!(host["protocolVersion"], "2025-11-25");
         let web = http.open().unwrap();
         let urls = json!({ "urls": [page("parts.example"), page("other.example"), page("parts.example")] });
         let pages = call(&plugin, "pages", urls.clone(), Some(&web)).await;

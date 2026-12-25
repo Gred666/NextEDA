@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail};
 use rmcp::ClientHandler;
 use rmcp::model::{
     ClientCapabilities, ClientConfig, CustomRequest, CustomResult, ErrorCode, Implementation,
+    ProtocolVersion,
 };
 use rmcp::service::{Peer, RequestContext, RoleClient, RunningService, ServiceExt};
 use std::ffi::OsString;
@@ -131,19 +132,16 @@ struct PluginClient {
 
 impl ClientHandler for PluginClient {
     fn get_info(&self) -> ClientConfig {
-        let mut capabilities = ClientCapabilities::default();
-        if self.http.is_some() {
-            capabilities.experimental =
-                Some([(GET_METHOD.to_owned(), Default::default())].into());
+        let host = Implementation::new("nexteda-host", crate::VERSION);
+        if self.http.is_none() {
+            return ClientConfig::new(ClientCapabilities::default(), host);
         }
-        ClientConfig::new(
-            capabilities,
-            Implementation::new("nexteda-host", crate::VERSION),
-        )
+        let mut capabilities = ClientCapabilities::default();
+        capabilities.experimental = Some([(GET_METHOD.to_owned(), Default::default())].into());
+        // The last version in which a server may send its client a request.
+        ClientConfig::new(capabilities, host).with_protocol_version(ProtocolVersion::V_2025_11_25)
     }
 
-    /// MCP 2026-07-28 has no requests from a server to its client. This session starts with
-    /// `initialize`, which only the versions before that have.
     async fn on_custom_request(
         &self,
         request: CustomRequest,

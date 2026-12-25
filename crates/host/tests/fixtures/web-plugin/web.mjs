@@ -12,6 +12,7 @@ const get = (call, url) =>
   });
 
 let earlier;
+let host;
 const tools = {
   // Every page at once; a refused one is reported by its reason.
   pages: async ({ urls }, call) => {
@@ -20,6 +21,8 @@ const tools = {
   },
   // With the token of the last `pages` call, which is over.
   late: ({ url }) => get(earlier, url).catch((error) => ({ error: error.message })),
+  // What the host said about itself.
+  host: () => host,
   // Without asking the host.
   direct: ({ url }) =>
     fetch(url).then(
@@ -37,8 +40,8 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     if (error) reject(new Error(error.message));
     else resolve(result);
   } else if (method === 'initialize') {
-    const { protocolVersion, capabilities } = params;
-    console.error(`client: ${JSON.stringify({ protocolVersion, capabilities })}`);
+    const { protocolVersion } = params;
+    host = params;
     send({
       id,
       result: { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'web', version: '0' } },

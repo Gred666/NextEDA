@@ -348,10 +348,22 @@ fn what_a_user_plugin_may_not_be() {
     );
     refused(&process("externalBinary", json!([])), "只能声明 node");
     refused(&process("credentials", json!(["jlcpcb-openapi"])), "密钥");
+    // Sites are named one by one, and a plugin that has them reads nothing of the project.
+    let online = |network: &'static str, filesystem: &'static str| {
+        move |m: &mut Value| {
+            script(m);
+            m["permissions"]["network"] = json!(network);
+            m["permissions"]["filesystem"] = json!(filesystem);
+        }
+    };
+    assert_eq!(check(&online("allowlist:example.com", "none")), Ok(()));
     refused(
-        &process("network", json!("allowlist:example.com")),
-        "不联网",
+        &online("allowlist:example.com", "project-readonly"),
+        "不能同时读项目",
     );
+    for network in ["allowlist:*", "allowlist:127.0.0.1", "all"] {
+        refused(&online(network, "none"), "网站写得不对");
+    }
     refused(
         &process("filesystem", json!("workcopy-only")),
         "workcopy-only",

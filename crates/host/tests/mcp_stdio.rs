@@ -2940,6 +2940,34 @@ fn plugin_manager_installs_and_updates_only_what_the_human_approves() -> Result<
         "{newest:?}"
     );
 
+    // A site is a new permission too, named on the card.
+    let online = |sites: &str| {
+        json!({
+            "kind": "process", "entry": "main.mjs", "files": ["parts.md", "main.mjs"],
+            "permissions": { "filesystem": "none", "network": sites, "externalBinary": ["node"] }
+        })
+    };
+    for (version, sites, adds) in [
+        ("1.2.0", "allowlist:a.example.com", json!(["联网查 a.example.com"])),
+        ("1.3.0", "allowlist:b.example.com,a.example.com", json!(["联网查 b.example.com"])),
+        ("1.4.0", "allowlist:a.example.com", json!([])),
+    ] {
+        pack_source(&source, version, online(sites))?;
+        client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+        client.call_tool("plugin_update", json!({ "id": "liwei.parts" }))?;
+        let shown = client.server_requests.last().context("prompt")?["params"].clone();
+        let card = &shown["_meta"]["io.nexteda/card"];
+        assert_eq!(card["adds"], adds, "{sites}");
+        assert_eq!(
+            card["wont"],
+            json!(["看你的项目", "连别的网站", "改你的文件", "运行别的程序"])
+        );
+        let text = shown["message"].as_str().context("message")?;
+        assert!(text.contains("会联网：只查 "), "{text}");
+        assert!(text.contains("a.example.com"), "{text}");
+        assert_eq!(card["sites"].as_array().context("sites")?.len(), sites.split(',').count());
+    }
+
     // The id changed under an installed source: not an update of this plugin.
     pack_source(
         &source,
