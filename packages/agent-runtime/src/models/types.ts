@@ -170,6 +170,8 @@ export interface ToolCallBlock {
   arguments: Record<string, unknown>;
   sig?: string;
   native?: Record<string, unknown>;
+  /** The call did not arrive whole: it is not run, and this is what the model is told. */
+  broken?: string;
 }
 
 export type UserBlock = TextBlock | ImageBlock | ToolResultBlock;
@@ -185,6 +187,8 @@ export interface AssistantMessage {
   origin: ProviderName;
   blocks: AssistantBlock[];
   usage?: TokenUsage;
+  /** The reply stopped at the output limit, not because the model was done. */
+  cutOff?: boolean;
 }
 
 export type NeutralMessage = UserMessage | AssistantMessage;

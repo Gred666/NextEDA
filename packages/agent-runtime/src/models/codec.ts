@@ -243,12 +243,16 @@ export function decodeAnthropicResponse(
         type: "tool_call",
         id: String(rec.id ?? ""),
         name: String(rec.name ?? ""),
-        arguments: asRecord(rec.input),
+        ...toolArguments(rec.input),
       });
     }
   }
   const usage = extractAnthropicUsage(raw.usage);
-  return usage ? { role: "assistant", origin, blocks, usage } : { role: "assistant", origin, blocks };
+  const cutOff = raw.stop_reason === "max_tokens" || raw.stop_reason === "model_context_window_exceeded";
+  return markCutOff(
+    usage ? { role: "assistant", origin, blocks, usage } : { role: "assistant", origin, blocks },
+    cutOff,
+  );
 }
 
 export function encodeOpenAiRequest(input: ModelTurnInput): Record<string, unknown> {
@@ -404,7 +408,7 @@ export function decodeOpenAiResponse(
         type: "tool_call",
         id: String(rec.call_id ?? ""),
         name: String(rec.name ?? ""),
-        arguments: parseJsonArgs(rec.arguments),
+        ...toolArguments(rec.arguments),
       };
       if (typeof rec.id === "string" && rec.id.length > 0) {
         callBlock.native = { item_id: rec.id };
@@ -413,7 +417,10 @@ export function decodeOpenAiResponse(
     }
   }
   const usage = extractOpenAiResponsesUsage(raw.usage);
-  return usage ? { role: "assistant", origin, blocks, usage } : { role: "assistant", origin, blocks };
+  return markCutOff(
+    usage ? { role: "assistant", origin, blocks, usage } : { role: "assistant", origin, blocks },
+    asRecord(raw.incomplete_details).reason === "max_output_tokens",
+  );
 }
 
 /**
@@ -639,12 +646,15 @@ export function decodeChatCompletionsResponse(
       type: "tool_call",
       id: String(rec.id ?? ""),
       name: String(fn.name ?? ""),
-      arguments: parseJsonArgs(fn.arguments),
+      ...toolArguments(fn.arguments),
     });
   }
 
   const usage = extractChatCompletionsUsage(raw.usage);
-  return usage ? { role: "assistant", origin, blocks, usage } : { role: "assistant", origin, blocks };
+  return markCutOff(
+    usage ? { role: "assistant", origin, blocks, usage } : { role: "assistant", origin, blocks },
+    first?.finish_reason === "length",
+  );
 }
 
 export function encodeGeminiRequest(input: ModelTurnInput): Record<string, unknown> {
@@ -782,7 +792,7 @@ export function decodeGeminiResponse(
         type: "tool_call",
         id: rawId ?? `gemini_call_${syntheticCallIndex++}`,
         name: String(fc.name ?? ""),
-        arguments: asRecord(fc.args),
+        ...toolArguments(fc.args),
       };
       if (sig !== undefined) {
         block.sig = sig;
@@ -802,7 +812,10 @@ export function decodeGeminiResponse(
     }
   }
   const usage = extractGeminiUsage(raw.usageMetadata);
-  return usage ? { role: "assistant", origin, blocks, usage } : { role: "assistant", origin, blocks };
+  return markCutOff(
+    usage ? { role: "assistant", origin, blocks, usage } : { role: "assistant", origin, blocks },
+    first?.finishReason === "MAX_TOKENS",
+  );
 }
 
 function asNumber(value: unknown): number | undefined {
@@ -915,13 +928,45 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
-function parseJsonArgs(value: unknown): Record<string, unknown> {
+/**
+ * A call's arguments as a wire delivered them: an object, or JSON text of one. Nothing at all means no
+ * arguments. Anything else marks the call, since `{}` in its place would run the tool on its defaults.
+ */
+export function toolArguments(value: unknown): Pick<ToolCallBlock, "arguments" | "broken"> {
+  if (value === undefined || value === null || (typeof value === "string" && !value.trim())) {
+    return { arguments: {} };
+  }
+  let parsed: unknown = value;
+  let why = "not an object";
   if (typeof value === "string") {
     try {
-      return asRecord(JSON.parse(value));
-    } catch {
-      return {};
+      parsed = JSON.parse(value);
+    } catch (err) {
+      why = (err as Error).message;
     }
   }
-  return asRecord(value);
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    return { arguments: parsed as Record<string, unknown> };
+  }
+  const received = typeof value === "string" ? value : JSON.stringify(value);
+  return {
+    arguments: {},
+    broken: `The call did not run: its arguments were not valid JSON for an object (${why}). The last characters received were: ${received.slice(-80)}\nSend the call again with the complete arguments.`,
+  };
+}
+
+/**
+ * Mark a reply the output limit cut off, and refuse its last call even when its arguments parse: the calls
+ * before it were finished when the next one began, the last may have had more to come. On every wire, since
+ * a complete-looking object proves little: Anthropic's SDK closes partial JSON, Ollama and Gemini parse on
+ * their side, and a gateway may do either. Sending one whole call again costs less than running half of one.
+ */
+export function markCutOff(reply: AssistantMessage, cutOff: boolean): AssistantMessage {
+  if (!cutOff) return reply;
+  const last = reply.blocks.findLast((b): b is ToolCallBlock => b.type === "tool_call");
+  if (last) {
+    last.broken =
+      "The call did not run: your reply hit the output limit, so this call may be incomplete. Send a shorter one, for example write long content in several parts.";
+  }
+  return { ...reply, cutOff: true };
 }
