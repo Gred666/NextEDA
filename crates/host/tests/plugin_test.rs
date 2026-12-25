@@ -60,9 +60,10 @@ fn variant(file: &str, from: &str, to: &str) -> tempfile::TempDir {
     dir
 }
 
-/// What a market's CI refuses to list: a plugin whose self-check fails, or with no licence (#449).
+/// What a market's CI refuses to list: a plugin whose self-check fails. Closed source, or no licence
+/// named, is no reason to refuse (#449).
 #[test]
-fn a_market_lists_only_what_passes_its_self_check_and_names_a_licence() {
+fn a_market_lists_closed_plugins_but_none_that_fail_their_self_check() {
     if run(&example()).is_none() {
         eprintln!("skipped: needs node 22.13+ on PATH");
         return;
@@ -117,16 +118,16 @@ fn a_market_lists_only_what_passes_its_self_check_and_names_a_licence() {
     let said = String::from_utf8_lossy(&out.stdout);
     let why = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{said}");
-    assert!(why.contains("3 of 4"), "{why}");
+    assert!(why.contains("1 of 4"), "{why}");
     assert!(said.contains("ok\texample.good\t0.1.0\tMIT"), "{said}");
     assert!(said.contains("FAIL\texample.noisy"), "{said}");
     assert!(said.contains("失败  stdout 只有协议消息"), "{said}");
     assert!(
-        said.contains("FAIL\texample.bare\t清单的 license 没写开源许可"),
+        said.contains("ok\texample.bare\t0.1.0\tNOASSERTION"),
         "{said}"
     );
     assert!(
-        said.contains("FAIL\texample.closed\t清单的 license 没写开源许可"),
+        said.contains("ok\texample.closed\t0.1.0\tUnlicensed"),
         "{said}"
     );
 }
