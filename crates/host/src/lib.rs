@@ -69,8 +69,8 @@ pub use workspace::{
     AuditRecord, ChangeKind, EvidenceInput, EvidenceRecord, EvidenceView, FileFingerprintEntry,
     FileListResult, FingerprintDiff, FingerprintIndex, HandoverState, ListedFile, ManagedWorkspace,
     PROJECT_DOCS, PlannedChange, PromotePlan, PromoteReport, ReadonlyWorkspace, ReclaimReport,
-    WorkcopyDiff, WorkcopyInfo, WorkspaceSession, WorkspaceState, WorkspaceStatus, display_path,
-    list_visible_files,
+    Review, ReviewOutcome, WorkcopyDiff, WorkcopyInfo, WorkspaceSession, WorkspaceState,
+    WorkspaceStatus, display_path, list_visible_files,
 };
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -140,6 +140,7 @@ mod tests {
             also: Vec::new(),
             quotes: Vec::new(),
             found: Default::default(),
+            review: None,
             run: None,
         })?;
         assert_eq!(rec.id, 1);
@@ -504,6 +505,7 @@ mod tests {
             also: Vec::new(),
             quotes: Vec::new(),
             found: Default::default(),
+            review: None,
             run: None,
         })?;
 
@@ -676,6 +678,7 @@ mod tests {
             also: Vec::new(),
             quotes: Vec::new(),
             found: Default::default(),
+            review: None,
             run: None,
         });
         assert!(bad.is_err());
@@ -695,6 +698,7 @@ mod tests {
             also: Vec::new(),
             quotes: Vec::new(),
             found: Default::default(),
+            review: None,
             run: None,
         })?;
         assert_eq!(rec.id, 1);
@@ -759,6 +763,7 @@ mod tests {
             also: Vec::new(),
             quotes: Vec::new(),
             found: Default::default(),
+            review: None,
             run: None,
         })?;
         assert!(rec.bound_files.contains_key("project.md"));
@@ -776,6 +781,7 @@ mod tests {
             also: Vec::new(),
             quotes: Vec::new(),
             found: Default::default(),
+            review: None,
             run: None,
         });
         assert!(traversal.is_err());
@@ -1524,6 +1530,7 @@ mod tests {
                             also: Vec::new(),
                             quotes: Vec::new(),
                             found: Default::default(),
+                            review: None,
                             run: None,
                         })?;
                     }
