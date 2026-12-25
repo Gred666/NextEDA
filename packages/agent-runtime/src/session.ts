@@ -12,7 +12,13 @@ import {
 import path from "node:path";
 import { isPhaseHandoffOnly } from "./compaction.js";
 import { imageRelativePath, imageSha256, mapImages } from "./images.js";
-import type { ImageBlock, NeutralMessage, TokenUsage } from "./models/types.js";
+import type {
+  ImageBlock,
+  NeutralMessage,
+  TokenUsage,
+  ToolCallBlock,
+  ToolResultBlock,
+} from "./models/types.js";
 
 /**
  * How an image sits in the session file: its bytes live in `.nexteda/images/`, named by their SHA-256,
@@ -29,6 +35,8 @@ const SHA256_RE = /^[0-9a-f]{64}$/;
 
 export type SessionRecord =
   | { seq: number; ts: string; kind: "message"; message: NeutralMessage }
+  /** One result of a step still running, so it outlives the process. The step's message repeats it. */
+  | { seq: number; ts: string; kind: "tool_result"; result: ToolResultBlock }
   | {
       seq: number;
       ts: string;
@@ -164,6 +172,8 @@ export class JsonlSessionStore {
     const tornTailIndex = raw.endsWith("\n") ? -1 : rawLines.length - 1;
     let maxSeq = 0;
     let recordCount = 0;
+    // Results of a step whose message has not been read yet.
+    let early: ToolResultBlock[] = [];
     for (let i = 0; i < rawLines.length; i++) {
       const line = rawLines[i] as string;
       if (line.trim().length === 0) continue;
@@ -181,7 +191,11 @@ export class JsonlSessionStore {
       if (typeof rec.seq === "number" && rec.seq > maxSeq) {
         maxSeq = rec.seq;
       }
-      if (rec.kind === "message") {
+      if (rec.kind === "tool_result") {
+        const message = this.loadImages({ role: "user", blocks: [rec.result] });
+        early.push(message.blocks[0] as ToolResultBlock);
+      } else if (rec.kind === "message") {
+        early = [];
         const message = this.loadImages(rec.message);
         const prev = history[history.length - 1];
         if (
@@ -198,11 +212,14 @@ export class JsonlSessionStore {
           history.push(message);
         }
       } else if (rec.kind === "compaction") {
+        early = [];
         history = rec.history.map((msg) => this.loadImages(msg));
       } else if (rec.kind === "usage") {
         totalUsage = addTokenUsage(totalUsage, rec.usage);
       }
     }
+    // The process ended during the step: what had come back is all there is of its message.
+    if (early.length > 0) history.push({ role: "user", blocks: early });
     this.nextSeq = maxSeq + 1;
     return { history, totalUsage, recordCount };
   }
@@ -213,6 +230,16 @@ export class JsonlSessionStore {
       ts: new Date().toISOString(),
       kind: "message",
       message: this.storeImages(message),
+    });
+  }
+
+  appendToolResult(result: ToolResultBlock): void {
+    const message = this.storeImages({ role: "user", blocks: [result] });
+    this.appendRecord({
+      seq: this.nextSeq++,
+      ts: new Date().toISOString(),
+      kind: "tool_result",
+      result: message.blocks[0] as ToolResultBlock,
     });
   }
 
@@ -327,6 +354,38 @@ export class JsonlSessionStore {
   }
 }
 
+/**
+ * Give every tool call a result, in the message right after it and in the calls' order: providers refuse
+ * the whole request otherwise, this time and every later one. `answer` makes the result of a call that has
+ * none; the ones it made are returned.
+ */
+export function answerOpenCalls(
+  history: NeutralMessage[],
+  answer: (call: ToolCallBlock) => ToolResultBlock,
+): ToolResultBlock[] {
+  const made: ToolResultBlock[] = [];
+  for (let i = 0; i < history.length; i++) {
+    const message = history[i] as NeutralMessage;
+    if (message.role !== "assistant") continue;
+    const calls = message.blocks.filter((b) => b.type === "tool_call");
+    const next = history[i + 1];
+    const blocks = next?.role === "user" ? next.blocks : [];
+    const saved = new Map(blocks.flatMap((b) => (b.type === "tool_result" ? [[b.call_id, b]] : [])));
+    if (calls.every((call) => saved.has(call.id))) continue;
+    const results = calls.map((call) => {
+      const found = saved.get(call.id);
+      if (found) return found;
+      const result = answer(call);
+      made.push(result);
+      return result;
+    });
+    const rest = blocks.filter((b) => b.type !== "tool_result");
+    const replaced = next?.role === "user" ? 1 : 0;
+    history.splice(i + 1, replaced, { role: "user", blocks: [...results, ...rest] });
+  }
+  return made;
+}
+
 /** Whether `file` is a regular file whose bytes hash to `sha256`. */
 function holdsBytes(file: string, sha256: string): boolean {
   if (!tryLstat(file)?.isFile()) return false;
@@ -361,6 +420,17 @@ function validateSessionRecord(value: unknown, lineNumber: number): SessionRecor
   if (rec.kind === "message") {
     if (!isNeutralMessage(rec.message)) {
       throw new Error(`Corrupt JSONL session record at line ${lineNumber}: invalid message payload`);
+    }
+    return rec as unknown as SessionRecord;
+  }
+  if (rec.kind === "tool_result") {
+    const result = rec.result as Partial<ToolResultBlock> | undefined;
+    if (
+      result?.type !== "tool_result" ||
+      typeof result.call_id !== "string" ||
+      !Array.isArray(result.blocks)
+    ) {
+      throw new Error(`Corrupt JSONL session record at line ${lineNumber}: invalid tool result`);
     }
     return rec as unknown as SessionRecord;
   }

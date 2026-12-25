@@ -47,7 +47,13 @@ import { type AgentProfile, type AgentProfileRegistry, BUILTIN_AGENT_PROFILES } 
 import { createRedactor, hiddenValueRefusal, type Redactor, secretValues } from "./redact.js";
 import { LinkedRunFiles, OPEN_IMAGE_SPEC, OPEN_IMAGE_TOOL_NAME, openImage } from "./run-images.js";
 import { READ_RUN_FILE_SPEC, READ_RUN_FILE_TOOL_NAME, readRunFile } from "./run-text.js";
-import { addTokenUsage, cacheHitRate, type JsonlSessionStore, type UsageAttribution } from "./session.js";
+import {
+  addTokenUsage,
+  answerOpenCalls,
+  cacheHitRate,
+  type JsonlSessionStore,
+  type UsageAttribution,
+} from "./session.js";
 import { repairToolNames, whyNotRun } from "./tool-calls.js";
 import {
   READ_TOOL_OUTPUT_SPEC,
@@ -155,6 +161,10 @@ export interface ContextStatus {
   /** The history is folded on reaching this; absent when folding is off. */
   limitTokens?: number;
 }
+
+/** How much of the host's log a repaired call gets, and how long the first turn waits for it. */
+const HOST_LOG_ENTRIES = 10;
+const HOST_LOG_TIMEOUT_MS = 5_000;
 
 export const LOCAL_EXEC_TOOL_NAME = "exec_project_command";
 export const DELEGATE_SUBAGENT_TOOL_NAME = "delegate_subagent";
@@ -322,6 +332,8 @@ export class LeadEngineerAgent {
   /** The model that answered the lead's last step. */
   private answeredBy: { provider: string; model: string } | undefined;
   private turnRunning = false;
+  /** Results `loadSession` made up for calls the app closed on, until they are written to the session. */
+  private unsavedRepair: ToolResultBlock[] = [];
 
   constructor(options: LeadAgentOptions) {
     this.projectRoot = options.projectRoot;
@@ -446,6 +458,7 @@ export class LeadEngineerAgent {
     const redactor = this.redactor();
     this.history.length = 0;
     this.history.push(...loaded.history.map((message) => redactor.message(message)));
+    this.unsavedRepair = answerOpenCalls(this.history, interruptedResult);
     this.totalUsage = loaded.totalUsage;
     return loaded.recordCount;
   }
@@ -512,6 +525,7 @@ export class LeadEngineerAgent {
       throw makeAbortError(signal.reason);
     }
 
+    await this.saveRepair();
     const tools = await this.collectTools();
     const allowedToolMap = new Map(tools.map((tool) => [tool.name, tool]));
     const loadedSkills = await loadProfileSkills(this.profile, this.skillsMarkdown, this.resolveSkill);
@@ -731,20 +745,27 @@ export class LeadEngineerAgent {
       let abortedDuringTools = false;
       // Read-only subagents and read-only tools of one step run side by side; anything that may change
       // something runs alone, in its place (#238).
+      let unanswered = toolCalls.length;
+      const runCall = async (call: ToolCallBlock): Promise<ToolResultBlock> => {
+        if (signal?.aborted) {
+          abortedDuringTools = true;
+          return errorToolResult(call, "Cancelled by user (AbortSignal).");
+        }
+        try {
+          return await this.executeToolCall(call, allowedToolMap, signal);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          return errorToolResult(call, `Tool execution error: ${message}`);
+        }
+      };
       const rawResults = await runToolStep(toolCalls, {
         limit: this.maxConcurrentSubagents,
         parallel: (call) => this.runsBesideOthers(call, allowedToolMap),
         run: async (call) => {
-          if (signal?.aborted) {
-            abortedDuringTools = true;
-            return errorToolResult(call, "Cancelled by user (AbortSignal).");
-          }
-          try {
-            return await this.executeToolCall(call, allowedToolMap, signal);
-          } catch (err) {
-            const message = err instanceof Error ? err.message : String(err);
-            return errorToolResult(call, `Tool execution error: ${message}`);
-          }
+          const result = await runCall(call);
+          // Not the last one: the step's message is written right after it.
+          if (--unanswered > 0) this.saveResultEarly(result);
+          return result;
         },
       });
       // Errors, delegation reports and linked files too: nothing gets into the history around this.
@@ -840,6 +861,45 @@ export class LeadEngineerAgent {
   private persistMessage(message: NeutralMessage): void {
     if (!this.sessionStore || this.policy.isUntrustedReadonly()) return;
     this.sessionStore.appendMessage(message);
+  }
+
+  private saveResultEarly(result: ToolResultBlock): void {
+    if (!this.sessionStore || this.policy.isUntrustedReadonly()) return;
+    const [clean] = this.redactor().message({ role: "user", blocks: [result] }).blocks;
+    this.sessionStore.appendToolResult(clean as ToolResultBlock);
+  }
+
+  /**
+   * Before the first request after a load that found calls without a result: add what the host logged
+   * last, so the model sees what was done all the same, and write the repaired history once.
+   */
+  private async saveRepair(): Promise<void> {
+    const last = this.unsavedRepair.at(-1);
+    if (!last) return;
+    const log = await this.hostLogTail();
+    if (log) last.blocks.push({ type: "text", text: this.redactor().text(log) });
+    // Repaired calls need not be at the end, so the whole history is written, as after a fold.
+    const tokens = estimateContextTokens("", [], this.history);
+    this.persistCompaction(tokens, tokens);
+    this.unsavedRepair = [];
+  }
+
+  /** The end of the host's audit log, or undefined when there is no host to ask or it has nothing. */
+  private async hostLogTail(): Promise<string | undefined> {
+    if (!this.host) return undefined;
+    try {
+      const result = await this.host.callTool("workspace_audit_log", {}, { timeoutMs: HOST_LOG_TIMEOUT_MS });
+      if (result.isError) return undefined;
+      const entries = (result.structuredContent ?? tryParseJsonRecord(result.text))?.entries;
+      if (!Array.isArray(entries) || entries.length === 0) return undefined;
+      const lines = (entries as Array<Record<string, unknown>>).slice(-HOST_LOG_ENTRIES).map((e) => {
+        const target = String(e.target).replace(/\s+/g, " ").slice(0, 120);
+        return `- ${e.actor} ${e.action} ${target}: ${e.status}`;
+      });
+      return `The last entries of the host's log. They carry no time, so some may be older than this call:\n${lines.join("\n")}`;
+    } catch {
+      return undefined;
+    }
   }
 
   private persistUsage(
@@ -2154,6 +2214,18 @@ function errorToolResult(call: ToolCallBlock, text: string): ToolResultBlock {
     is_error: true,
     blocks: [{ type: "text", text }],
   };
+}
+
+/** What the model is told about a call the app closed on before it returned. Nothing is run again. */
+function interruptedResult(call: ToolCallBlock): ToolResultBlock {
+  const command =
+    call.name === LOCAL_EXEC_TOOL_NAME
+      ? " The command may still have been running and may have been cut off part way."
+      : "";
+  return errorToolResult(
+    call,
+    `The application closed before this call returned. What it did is not known: check before doing it again.${command}`,
+  );
 }
 
 function extractText(msg: AssistantMessage): string {
