@@ -602,6 +602,23 @@ mod through_a_plugin {
             median(direct),
             median(hosted)
         );
+        // Common resistors and capacitors, as many as a small board has.
+        let codes = [
+            25804, 25744, 25803, 25811, 23162, 21190, 11702, 22775, 25768, 25900, 14663, 1525,
+            15849, 15850, 19702, 45783, 28323, 1588,
+        ];
+        let codes: Vec<String> = codes.iter().map(|code| format!("C{code}")).collect();
+        let web = http.open().unwrap();
+        let started = Instant::now();
+        let found = call(&plugin, "part_stock", json!({ "codes": codes }), Some(&web)).await;
+        let parts = found["parts"].as_array().unwrap();
+        println!(
+            "{} parts in one call: {} found, {:.1} s, {} requests",
+            codes.len(),
+            parts.iter().filter(|p| p["found"] == true).count(),
+            started.elapsed().as_secs_f64(),
+            web.finish().len()
+        );
         plugin.shutdown().await;
         free.shutdown().await;
     }
