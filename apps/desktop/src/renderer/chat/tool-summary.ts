@@ -90,6 +90,7 @@ const PLUGIN_ACTIONS: Record<string, string> = {
   meter_read: "读万用表的数",
   device_identify: "认一认台面上的仪器",
   device_read: "读仪器的数",
+  device_capture: "用示波器采一次波形",
   device_apply: "改电源的输出",
 };
 
