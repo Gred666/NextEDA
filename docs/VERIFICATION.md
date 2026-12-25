@@ -38,7 +38,7 @@ cargo test --locked -p nexteda-host --test mcp_stdio plugin_manager
 cargo test --locked -p nexteda-host --test market
 # 撤下清单经真宿主：已开的会话撤掉工具、旧文件放回仍停用、启动时自己读目录：
 cargo test --locked -p nexteda-host --test mcp_stdio withdrawn
-# 上架检查：`market-check` 不收自检没过和没写许可的（要 Node 22.13+）：
+# 上架检查：`market-check` 不收自检没过的，闭源的照收（要 Node 22.13+）：
 cargo test --locked -p nexteda-host --test plugin_test a_market
 # 命令护栏（仅 Windows，真进程、真权限；`--ignored` 那条要联网，CI 单独跑）：
 cargo test --locked -p nexteda-host --test guard
