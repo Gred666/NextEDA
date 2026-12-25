@@ -1,0 +1,150 @@
+{"id":"q001","kind":"id","q":"TLV75533PDBVR","relevant":["r008","r009","r010"],"first":"TLV75533PDBVR","second":"TLV755 3.3V LDO"}
+{"id":"q002","kind":"id","q":"tlv755","relevant":["r008","r009","r010"],"first":"tlv755","second":"TLV75533 LDO 稳压器"}
+{"id":"q003","kind":"id","q":"AMS1117","relevant":["r011","r012","r013"],"first":"AMS1117","second":"1117 线性稳压 LDO"}
+{"id":"q004","kind":"id","q":"TPS54331","relevant":["r016","r017","r018","r019"],"first":"TPS54331","second":"54331 buck 降压"}
+{"id":"q005","kind":"id","q":"mp1584en","relevant":["r020","r021"],"first":"mp1584en","second":"MP1584 降压模块 buck"}
+{"id":"q006","kind":"id","q":"AO3400","relevant":["r028","r029","r030","r031"],"first":"AO3400","second":"N沟道 MOSFET SOT-23"}
+{"id":"q007","kind":"id","q":"stm32f103c8","relevant":["r035","r036"],"first":"stm32f103c8","second":"STM32F103 单片机"}
+{"id":"q008","kind":"id","q":"esp32 s3 wroom","relevant":["r038"],"first":"esp32 s3 wroom","second":"ESP32-S3 模组"}
+{"id":"q009","kind":"id","q":"SMBJ12A","relevant":["r064","r065"],"first":"SMBJ12A","second":"SMBJ TVS 12V"}
+{"id":"q010","kind":"id","q":"smbj5.0a","relevant":["r062","r063"],"first":"smbj5.0a","second":"TVS 5V 浪涌保护"}
+{"id":"q011","kind":"id","q":"lan8720","relevant":["r076","r077"],"first":"lan8720","second":"以太网 PHY RMII"}
+{"id":"q012","kind":"id","q":"max-3485","relevant":["r083","r085"],"first":"max-3485","second":"MAX3485 RS485 收发器"}
+{"id":"q013","kind":"id","q":"SP3485","relevant":["r084","r086"],"first":"SP3485","second":"RS485 3.3V 收发器"}
+{"id":"q014","kind":"id","q":"w25q128jv","relevant":["r116"],"first":"w25q128jv","second":"W25Q128 SPI Flash"}
+{"id":"q015","kind":"id","q":"TP-4056","relevant":["r092","r093","r094","r095"],"first":"TP-4056","second":"TP4056 锂电充电"}
+{"id":"q016","kind":"id","q":"PT4115","relevant":["r097","r098","r099"],"first":"PT4115","second":"LED 恒流驱动"}
+{"id":"q017","kind":"id","q":"RC0603FR-074K7L","relevant":["r002"],"first":"RC0603FR-074K7L","second":"4.7K 0603 电阻"}
+{"id":"q018","kind":"id","q":"grm188r61c105","relevant":["r005"],"first":"grm188r61c105","second":"1uF 0603 X5R 16V 电容"}
+{"id":"q019","kind":"id","q":"X322508","relevant":["r056","r057","r058"],"first":"X322508","second":"3225 8MHz 晶振"}
+{"id":"q020","kind":"id","q":"ads1115","relevant":["r090","r091"],"first":"ads1115","second":"ADS1115 16位 ADC I2C"}
+{"id":"q021","kind":"value","q":"4k7 上拉用在 I2C 上行不行","relevant":["r002"],"first":"I2C 上拉 4.7K","second":"I2C pull-up 4k7"}
+{"id":"q022","kind":"value","q":"I2C 上拉 1K","relevant":["r001"],"first":"I2C 上拉 1K","second":"I2C pull-up 灌电流 低电平过高"}
+{"id":"q023","kind":"value","q":"47K 的 i2c 上拉有没有踩过坑","relevant":["r003"],"first":"I2C 上拉 47K","second":"I2C 上拉过大 上升沿慢"}
+{"id":"q024","kind":"value","q":"0.1uF 去耦纹波实测","relevant":["r004"],"first":"0.1uF 去耦 纹波","second":"100nF decoupling ripple 实测"}
+{"id":"q025","kind":"value","q":"105 电容做 MCU 去耦","relevant":["r005"],"first":"1uF 去耦 MCU","second":"105 电容 decoupling"}
+{"id":"q026","kind":"value","q":"10uF 0805 的 VDD 储能数据","relevant":["r006"],"first":"10uF 0805 VDD 储能","second":"10uF bulk capacitor 直流偏压"}
+{"id":"q027","kind":"value","q":"3V3 LDO 带 0.5A 负载行吗","relevant":["r009"],"first":"3V3 LDO 0.5A","second":"LDO 500mA 发热 温升"}
+{"id":"q028","kind":"value","q":"TLV75533 带 100mA 常温","relevant":["r008"],"first":"TLV75533 100mA 常温","second":"TLV755 LDO 温升"}
+{"id":"q029","kind":"value","q":"LDO 85℃ 下测过没有","relevant":["r010"],"first":"LDO 85℃ 高温测试","second":"LDO thermal 高温"}
+{"id":"q030","kind":"value","q":"12V转3V3用LDO 400mA","relevant":["r013"],"first":"LDO 12V 3V3 400mA","second":"LDO 功耗过大 热关断"}
+{"id":"q031","kind":"value","q":"54331 输出 500mA 纹波","relevant":["r016"],"first":"TPS54331 500mA 纹波","second":"54331 ripple"}
+{"id":"q032","kind":"value","q":"TPS54331 2000mA 效率","relevant":["r017"],"first":"TPS54331 2A 效率","second":"54331 efficiency 温升"}
+{"id":"q033","kind":"value","q":"12V降5V 3000mA","relevant":["r018"],"first":"12V 5V 3A buck","second":"降压 DC-DC 3000mA"}
+{"id":"q034","kind":"value","q":"AO3400 过 2A 温度多少","relevant":["r029"],"first":"AO3400 2A 温度","second":"AO3400 温升 发热"}
+{"id":"q035","kind":"value","q":"AO3400 1000mA 压降","relevant":["r028"],"first":"AO3400 1A 压降","second":"AO3400 Rds(on) 导通电阻"}
+{"id":"q036","kind":"value","q":"AO3400 带4000mA","relevant":["r030"],"first":"AO3400 4A","second":"AO3400 大电流 过热"}
+{"id":"q037","kind":"value","q":"8M晶振配 18P 电容","relevant":["r056"],"first":"8MHz 晶振 18pF","second":"晶振负载电容 匹配"}
+{"id":"q038","kind":"value","q":"8MHz 晶振 27pF","relevant":["r057"],"first":"8MHz 晶振 27pF","second":"晶振 匹配电容过大 起振"}
+{"id":"q039","kind":"value","q":"晶振匹配 10p","relevant":["r058","r060"],"first":"晶振匹配电容 10pF","second":"crystal load capacitance"}
+{"id":"q040","kind":"value","q":"32768 晶振配 22pF","relevant":["r059"],"first":"32768 晶振 22pF","second":"32.768kHz RTC 负载电容"}
+{"id":"q041","kind":"value","q":"TP4056 PROG 接 1K2","relevant":["r092"],"first":"TP4056 PROG 1.2K","second":"TP4056 充电电流 1A"}
+{"id":"q042","kind":"value","q":"TP4056 2K 充电电流","relevant":["r093"],"first":"TP4056 PROG 2K","second":"TP4056 580mA"}
+{"id":"q043","kind":"value","q":"充电电流设 0.13A 用多大电阻","relevant":["r094"],"first":"充电电流 130mA PROG 电阻","second":"TP4056 PROG 10K 小电流充电"}
+{"id":"q044","kind":"value","q":"PT4115 R100 采样电阻","relevant":["r097","r099"],"first":"PT4115 R100 采样电阻","second":"PT4115 0.1Ω 电流设定"}
+{"id":"q045","kind":"value","q":"LED 恒流 0.3A","relevant":["r098"],"first":"LED 恒流 300mA","second":"PT4115 LED 驱动"}
+{"id":"q046","kind":"value","q":"2u2 功率电感","relevant":["r103"],"first":"2.2uH 功率电感","second":"2R2 inductor"}
+{"id":"q047","kind":"value","q":"4R7 电感温升","relevant":["r104"],"first":"4.7uH 电感温升","second":"4R7 inductor 发热"}
+{"id":"q048","kind":"value","q":"100 标号的功率电感 10uH 带2A","relevant":["r105"],"first":"10uH 功率电感 2A","second":"100 电感 饱和电流"}
+{"id":"q049","kind":"value","q":"24V 的 TVS","relevant":["r066"],"first":"24V TVS","second":"SMBJ24A SMBJ26A 浪涌"}
+{"id":"q050","kind":"value","q":"5V转3V3 buck 1500mA","relevant":["r023"],"first":"5V 3V3 buck 1.5A","second":"降压 DC-DC 1500mA"}
+{"id":"q051","kind":"term","q":"MLCC 直流偏压降容","relevant":["r007"],"first":"MLCC 直流偏压 降容","second":"DC bias 陶瓷电容容量下降"}
+{"id":"q052","kind":"term","q":"LDO 输出电容 ESR 稳定性","relevant":["r012"],"first":"LDO 输出电容 ESR 稳定性","second":"LDO 振荡"}
+{"id":"q053","kind":"term","q":"热插拔浪涌尖峰击穿","relevant":["r020","r065","r062"],"first":"热插拔 浪涌尖峰","second":"hot plug 过压击穿 TVS"}
+{"id":"q054","kind":"term","q":"电感饱和电流 限流打嗝","relevant":["r018","r105"],"first":"电感饱和 限流 打嗝","second":"hiccup inductor saturation"}
+{"id":"q055","kind":"term","q":"轻载啸叫 PFM","relevant":["r019"],"first":"轻载啸叫 PFM","second":"电感啸叫 light load"}
+{"id":"q056","kind":"term","q":"buck layout 输入回路","relevant":["r024"],"first":"buck layout 输入回路","second":"降压 PCB 布局 输入电容"}
+{"id":"q057","kind":"term","q":"栅极下拉电阻","relevant":["r031"],"first":"栅极下拉电阻","second":"MOSFET gate pulldown 上电误导通"}
+{"id":"q058","kind":"term","q":"Vgs 不足 导通电阻大","relevant":["r033"],"first":"Vgs 不足 导通电阻","second":"MOSFET 3.3V 驱动 发热"}
+{"id":"q059","kind":"term","q":"防反接电路","relevant":["r032","r095"],"first":"防反接","second":"反接保护 PMOS"}
+{"id":"q060","kind":"term","q":"strapping 引脚","relevant":["r039","r035"],"first":"strapping 引脚","second":"启动模式 boot 下载"}
+{"id":"q061","kind":"term","q":"brownout 复位","relevant":["r038","r014","r110"],"first":"brownout 复位","second":"欠压 掉电复位"}
+{"id":"q062","kind":"term","q":"QFN 散热焊盘虚焊","relevant":["r041"],"first":"QFN 散热焊盘 虚焊","second":"exposed pad 焊接 钢网"}
+{"id":"q063","kind":"term","q":"终端电阻匹配","relevant":["r081","r084","r080","r085"],"first":"终端电阻 匹配","second":"120Ω termination"}
+{"id":"q064","kind":"term","q":"RS485 失效安全偏置","relevant":["r083","r085"],"first":"RS485 偏置电阻","second":"failsafe bias 空闲乱码"}
+{"id":"q065","kind":"term","q":"DE 方向切换时序","relevant":["r086"],"first":"RS485 DE 方向切换时序","second":"半双工 丢字节"}
+{"id":"q066","kind":"term","q":"ESD 结电容 高速信号","relevant":["r069","r068"],"first":"ESD 结电容 高速信号","second":"TVS 电容 USB 信号完整性"}
+{"id":"q067","kind":"term","q":"开漏总线电平转换","relevant":["r070","r034"],"first":"开漏 电平转换","second":"level shifter open drain I2C"}
+{"id":"q068","kind":"term","q":"运放容性负载振荡","relevant":["r089"],"first":"运放 容性负载 振荡","second":"op amp 自激"}
+{"id":"q069","kind":"term","q":"轨到轨输出摆幅","relevant":["r087"],"first":"轨到轨 输出摆幅","second":"运放 rail-to-rail"}
+{"id":"q070","kind":"term","q":"续流二极管","relevant":["r113"],"first":"续流二极管","second":"flyback diode 感性负载"}
+{"id":"q071","kind":"term","q":"天线净空区","relevant":["r106","r107"],"first":"天线净空区","second":"antenna keepout 射频"}
+{"id":"q072","kind":"term","q":"Type-C CC 下拉电阻","relevant":["r052"],"first":"Type-C CC 下拉 5.1K","second":"USB-C CC 电阻"}
+{"id":"q073","kind":"term","q":"湿敏等级 烘烤","relevant":["r102"],"first":"湿敏等级 烘烤","second":"MSL 回流焊 受潮"}
+{"id":"q074","kind":"term","q":"过温保护 热关断","relevant":["r009","r013","r099"],"first":"过温保护 热关断","second":"thermal shutdown"}
+{"id":"q075","kind":"term","q":"晶振负载电容 频偏","relevant":["r058","r059","r061","r056","r057","r060"],"first":"晶振负载电容 频偏","second":"crystal ppm 偏差"}
+{"id":"q076","kind":"plain","q":"板子吱吱叫","relevant":["r019"],"first":"啸叫 噪声 电感","second":"MLCC 压电效应 轻载 吱吱声"}
+{"id":"q077","kind":"plain","q":"一插电就冒烟了","relevant":["r063","r020","r119"],"first":"上电 冒烟 烧毁","second":"反接 短路 过压"}
+{"id":"q078","kind":"plain","q":"单片机老是自己重启","relevant":["r038","r110","r014"],"first":"单片机 反复重启","second":"brownout 看门狗 电源跌落"}
+{"id":"q079","kind":"plain","q":"电机一转整个板子就像断电重开一样","relevant":["r110"],"first":"电机启动 复位","second":"电机 电压跌落 brownout"}
+{"id":"q080","kind":"plain","q":"连上无线网就死循环开机","relevant":["r038"],"first":"WiFi 重启 brownout","second":"ESP32 发射电流 电源不足"}
+{"id":"q081","kind":"plain","q":"芯片烫得摸不得","relevant":["r009","r013","r030","r033"],"first":"芯片过热","second":"LDO 发热 温升"}
+{"id":"q082","kind":"plain","q":"灯一闪一闪的","relevant":["r099","r100"],"first":"LED 闪烁","second":"恒流驱动 闪灯 打嗝"}
+{"id":"q083","kind":"plain","q":"调暗以后灯抖得厉害","relevant":["r100"],"first":"PWM 调光 闪烁","second":"PT4115 DIM 调光抖动"}
+{"id":"q084","kind":"plain","q":"彩灯第一颗颜色不对","relevant":["r101"],"first":"WS2812 第一颗颜色错误","second":"彩灯 数据电平 3.3V"}
+{"id":"q085","kind":"plain","q":"焊完有几个灯珠不亮","relevant":["r102"],"first":"LED 灯珠不亮 焊接","second":"灯珠 受潮 回流焊 虚焊"}
+{"id":"q086","kind":"plain","q":"蓝牙走远两步就断了，客户投诉好几次，外壳是塑料的","relevant":["r106"],"first":"蓝牙 距离短 天线","second":"天线净空 塑料外壳 RF"}
+{"id":"q087","kind":"plain","q":"定位半天出不来","relevant":["r109"],"first":"GPS 定位慢","second":"GNSS 天线 搜星"}
+{"id":"q088","kind":"plain","q":"远距离无线模块发不远","relevant":["r108"],"first":"LoRa 通信距离短","second":"射频 天线匹配 功率"}
+{"id":"q089","kind":"plain","q":"下载器突然认不到芯片了","relevant":["r036"],"first":"SWD 连不上芯片","second":"下载器 调试口 复位 boot"}
+{"id":"q090","kind":"plain","q":"有时候开机没反应","relevant":["r035"],"first":"上电不启动","second":"复位电路 晶振不起振 启动"}
+{"id":"q091","kind":"plain","q":"程序烧进去了但是不跑","relevant":["r039","r035"],"first":"烧录后不运行","second":"BOOT0 strapping 晶振"}
+{"id":"q092","kind":"plain","q":"插电脑上说设备识别不了","relevant":["r041","r075"],"first":"USB 设备无法识别","second":"USB 枚举失败 D+ D-"}
+{"id":"q093","kind":"plain","q":"串口打出来全是乱码","relevant":["r042","r073","r083"],"first":"串口乱码","second":"波特率 晶振频偏 时钟"}
+{"id":"q094","kind":"plain","q":"没人说话的时候总收到奇怪的数据","relevant":["r083"],"first":"RS485 空闲收到乱码","second":"失效安全偏置 总线悬空"}
+{"id":"q095","kind":"plain","q":"回给主机的话总少最后一个字","relevant":["r086"],"first":"RS485 丢最后一个字节","second":"DE 切换时序 发送完成"}
+{"id":"q096","kind":"plain","q":"线一长就老出错","relevant":["r084"],"first":"长线通信出错","second":"终端电阻 RS485 信号反射"}
+{"id":"q097","kind":"plain","q":"换了根线就充不进电了，原来那根没事","relevant":["r052"],"first":"Type-C 线 充不进电","second":"CC 下拉电阻 C to C"}
+{"id":"q098","kind":"plain","q":"充电口掉下来了","relevant":["r051"],"first":"充电口脱落","second":"USB 座 焊盘 固定脚 机械强度"}
+{"id":"q099","kind":"plain","q":"电池鼓包了","relevant":["r092"],"first":"电池鼓包","second":"锂电 过充 保护"}
+{"id":"q100","kind":"plain","q":"充了一整夜还是没满","relevant":["r096"],"first":"充电充不满","second":"TP4056 充电 发热降流"}
+{"id":"q101","kind":"plain","q":"电池装反就坏了","relevant":["r095","r032"],"first":"电池反接 损坏","second":"TP4056 反接 防反接"}
+{"id":"q102","kind":"plain","q":"温度显示比房间里热","relevant":["r043"],"first":"温度读数偏高","second":"温度传感器 自热 PCB 热源"}
+{"id":"q103","kind":"plain","q":"量距离忽近忽远","relevant":["r048"],"first":"超声波测距 跳动","second":"测距传感器 读数不稳"}
+{"id":"q104","kind":"plain","q":"传感器读出来都是零","relevant":["r047"],"first":"传感器读数全为零","second":"I2C 读取 0 初始化"}
+{"id":"q105","kind":"plain","q":"总线上找不到那个陀螺仪","relevant":["r046"],"first":"I2C 扫描不到陀螺仪","second":"I2C 地址 上拉 MPU6050"}
+{"id":"q106","kind":"plain","q":"时间走得越来越不准，一天慢好几秒","relevant":["r059"],"first":"RTC 走时慢","second":"32768 晶振 负载电容 频偏"}
+{"id":"q107","kind":"plain","q":"冬天放室外有时候起不来","relevant":["r057"],"first":"低温 启动失败","second":"冬天 晶振不起振 电容低温"}
+{"id":"q108","kind":"plain","q":"继电器关不掉了","relevant":["r114"],"first":"继电器 不释放","second":"驱动 MOSFET 栅极下拉 触点粘连"}
+{"id":"q109","kind":"plain","q":"一关继电器程序就卡住","relevant":["r113"],"first":"继电器断开 死机","second":"续流二极管 反电动势 干扰"}
+{"id":"q110","kind":"plain","q":"网口灯是亮的，可是怎么都连不通","relevant":["r076"],"first":"网口灯亮 不通","second":"以太网 PHY LAN8720 时钟"}
+{"id":"q111","kind":"plain","q":"网速只有应有的十分之一","relevant":["r079"],"first":"以太网速度慢","second":"网口 差分 阻抗 协商 10M"}
+{"id":"q112","kind":"plain","q":"电源用久了顶上鼓起来","relevant":["r120"],"first":"电解电容鼓包","second":"电源 电容鼓包 纹波电流 寿命"}
+{"id":"q113","kind":"plain","q":"插上外接模块，模块直接烧了","relevant":["r054"],"first":"模块插上烧毁","second":"接口 过压 反接 热插拔"}
+{"id":"q114","kind":"plain","q":"接线头震松了还打火花","relevant":["r055"],"first":"端子松动 打火","second":"接线端子 振动 电弧"}
+{"id":"q115","kind":"plain","q":"还没开始工作负载就自己动了一下","relevant":["r031"],"first":"上电瞬间负载误动作","second":"栅极下拉电阻 GPIO 悬空"}
+{"id":"q116","kind":"plain","q":"电压比我设的高一点","relevant":["r023"],"first":"输出电压偏高","second":"反馈电阻 分压 精度"}
+{"id":"q117","kind":"plain","q":"放大出来的信号到一定高度就上不去了，我是刚学的不太懂","relevant":["r087","r090"],"first":"运放输出削顶","second":"轨到轨 输出摆幅"}
+{"id":"q118","kind":"plain","q":"数值到顶就不动了","relevant":["r090"],"first":"ADC 读数饱和","second":"ADS1115 量程 增益 运放摆幅"}
+{"id":"q119","kind":"plain","q":"记的数据读回来是错的","relevant":["r117"],"first":"Flash 读取数据错误","second":"SPI Flash 存储 写入 掉电"}
+{"id":"q120","kind":"plain","q":"网上便宜买的那批芯片装不上驱动","relevant":["r075"],"first":"芯片 假货 驱动装不上","second":"CH340 仿冒 翻新芯片"}
+{"id":"q121","kind":"english","q":"LDO overheating at 500 mA","relevant":["r009","r013"],"first":"LDO overheating 500mA","second":"LDO 发热 温升 热关断"}
+{"id":"q122","kind":"english","q":"crystal fails to start at low temperature","relevant":["r057"],"first":"crystal low temperature startup","second":"晶振 低温不起振"}
+{"id":"q123","kind":"english","q":"CAN bus error frames, any known cause?","relevant":["r081","r082"],"first":"CAN error frame","second":"CAN 总线 终端电阻 收发器"}
+{"id":"q124","kind":"english","q":"USB high speed 枚举不了，是不是 ESD 管的问题","relevant":["r069"],"first":"USB high speed ESD 电容","second":"USB 枚举失败 TVS 结电容"}
+{"id":"q125","kind":"english","q":"buck converter output ripple too high","relevant":["r024","r007"],"first":"buck output ripple","second":"降压 纹波"}
+{"id":"q126","kind":"english","q":"motor startup resets MCU","relevant":["r110"],"first":"motor startup MCU reset","second":"电机启动 复位 brownout"}
+{"id":"q127","kind":"english","q":"quad SPI flash read returns all FF","relevant":["r116"],"first":"QSPI flash read FF","second":"W25Q128 QE 位 四线读取"}
+{"id":"q128","kind":"english","q":"level shifter for I2C 推荐哪个，哪个不能用","relevant":["r034","r070"],"first":"I2C level shifter","second":"I2C 电平转换"}
+{"id":"q129","kind":"english","q":"MOSFET not fully on with 3.3V gate drive","relevant":["r033"],"first":"MOSFET 3.3V gate drive","second":"Vgs 导通不足 AO3400"}
+{"id":"q130","kind":"english","q":"chip antenna poor range","relevant":["r106"],"first":"chip antenna range","second":"陶瓷天线 净空 距离"}
+{"id":"q131","kind":"none","q":"OLED 屏幕出现残影烧屏怎么办","relevant":[],"first":"OLED 残影 烧屏","second":"OLED 显示屏"}
+{"id":"q132","kind":"none","q":"STM32H743 跑 480MHz 的功耗数据","relevant":[],"first":"STM32H743 功耗","second":"STM32H7 480MHz 电流"}
+{"id":"q133","kind":"none","q":"DDR3 走线等长做过没有","relevant":[],"first":"DDR3 等长","second":"DDR 走线 length matching"}
+{"id":"q134","kind":"none","q":"NE555 做延时电路不准","relevant":[],"first":"NE555 延时","second":"555 定时不准 电解电容漏电"}
+{"id":"q135","kind":"none","q":"蜂鸣器声音太小","relevant":[],"first":"蜂鸣器 声音小","second":"buzzer 驱动 谐振频率"}
+{"id":"q136","kind":"none","q":"热敏打印头打印颜色浅","relevant":[],"first":"热敏打印头 颜色浅","second":"热敏打印 加热 电压"}
+{"id":"q137","kind":"none","q":"CH224K 诱骗 PD 20V 失败","relevant":[],"first":"CH224K PD 20V","second":"PD 诱骗 快充 CC"}
+{"id":"q138","kind":"none","q":"FPGA 配置不起来，DONE 灯不亮","relevant":[],"first":"FPGA DONE 配置失败","second":"FPGA 上电时序 配置"}
+{"id":"q139","kind":"none","q":"锂电保护板过放后锁死怎么激活","relevant":[],"first":"锂电保护板 过放 锁死","second":"DW01 保护 激活"}
+{"id":"q140","kind":"none","q":"可控硅调光台灯嗡嗡响","relevant":[],"first":"可控硅调光 嗡嗡响","second":"triac 调光 噪声"}
+{"id":"q141","kind":"none","q":"MIPI 屏幕花屏","relevant":[],"first":"MIPI 花屏","second":"DSI 显示屏"}
+{"id":"q142","kind":"none","q":"nRF52840 进不了 DFU","relevant":[],"first":"nRF52840 DFU","second":"nRF52 bootloader USB"}
+{"id":"q143","kind":"none","q":"SD 卡挂载不上","relevant":[],"first":"SD 卡 挂载失败","second":"SD card SPI SDIO 上拉"}
+{"id":"q144","kind":"none","q":"压敏电阻 14D471 炸过吗","relevant":[],"first":"压敏电阻 14D471","second":"MOV 浪涌 炸"}
+{"id":"q145","kind":"none","q":"霍尔开关磁铁靠近没反应","relevant":[],"first":"霍尔开关 无反应","second":"hall sensor 磁极"}
+{"id":"q146","kind":"none","q":"触摸按键沾水误触发","relevant":[],"first":"触摸按键 沾水误触发","second":"touch 电容触摸 防水"}
+{"id":"q147","kind":"none","q":"LM2596 发热数据","relevant":[],"first":"LM2596 发热","second":"LM2596 buck 温升"}
+{"id":"q148","kind":"none","q":"电子烟雾传感器误报","relevant":[],"first":"烟雾传感器 误报","second":"smoke sensor"}
+{"id":"q149","kind":"none","q":"SIM800 模块注册不上网络","relevant":[],"first":"SIM800 注册不上网络","second":"GSM 模块 峰值电流 供电"}
+{"id":"q150","kind":"none","q":"喇叭功放有底噪滋滋声","relevant":[],"first":"功放 底噪","second":"audio amplifier 噪声 接地"}
