@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "nexteda.dev-ut61eplus",
+  "name": "UNI-T UT61E+ 万用表（真机未验证）",
+  "version": "0.1.0",
+  "kind": "process",
+  "license": "Apache-2.0",
+  "entry": "nexteda-dev-ut61eplus",
+  "files": [
+    "README.md"
+  ],
+  "contentSha256": "59f2c300def725864174b1e887cdb66ba3b129b9516037b68ebae61e91aee4df",
+  "permissions": {
+    "filesystem": "none",
+    "output": "run-dir",
+    "network": "none",
+    "credentials": [],
+    "externalBinary": [],
+    "devices": [
+      "hid:10c4:ea80"
+    ]
+  },
+  "signature": {
+    "publisher": "official",
+    "status": "unsigned-local"
+  }
+}

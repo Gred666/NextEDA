@@ -1,0 +1,31 @@
+{
+  "server": "nexteda-dev-ut61eplus",
+  "tools": [
+    {
+      "name": "meter_read",
+      "description": "Read a UNI-T UT61E+ listed in workbench.json through its USB cable (10c4:ea80): the display, several times over, with its unit and the HOLD/REL/MIN/MAX/battery flags, after the range has held still for 3 s. The protocol table comes from public notes and was never checked on a meter, so every result is verdict \"unverified\": ask the person what the meter shows, unit included, before recording anything. It sends no key presses.",
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "instrument": {
+            "description": "Name in workbench.json",
+            "type": "string"
+          },
+          "samples": {
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "instrument"
+        ],
+        "type": "object"
+      }
+    }
+  ]
+}
