@@ -854,7 +854,7 @@ pub fn protect_processes(pids: &[u32]) -> Result<()> {
         })?;
         protect_process(pid, &process)?;
     }
-    for pid in started_by(pids)? {
+    for pid in started_by(pids, &processes()?, inspect) {
         match open_process(pid, PROTECT) {
             Ok(process) => protect_process(pid, &process)?,
             // Ended since the listing, or not this user's to change (another account's, a higher
@@ -901,17 +901,21 @@ fn protect_process(pid: u32, process: &Handle) -> Result<()> {
     Ok(())
 }
 
-/// The processes `roots` started, and those these started, that are still running. Not the
-/// commands: they carry the marker, and must be able to stop what an earlier command left behind.
-fn started_by(roots: &[u32]) -> Result<Vec<u32>> {
-    let listed = processes()?;
+/// The processes `roots` started, and those these started, that are still running, from the
+/// `listed` (process, parent) pairs. Not the commands: they carry the marker, and must be able to
+/// stop what an earlier command left behind. `inspect` is [`inspect`] but in tests.
+fn started_by(
+    roots: &[u32],
+    listed: &[(u32, u32)],
+    inspect: impl Fn(u32) -> Option<(u64, bool)>,
+) -> Vec<u32> {
     let mut found = Vec::new();
     let mut parents = roots.to_vec();
     while let Some(parent) = parents.pop() {
         let Some((born, _)) = inspect(parent) else {
             continue;
         };
-        for &(pid, of) in &listed {
+        for &(pid, of) in listed {
             if of != parent || roots.contains(&pid) || found.contains(&pid) {
                 continue;
             }
@@ -925,7 +929,7 @@ fn started_by(roots: &[u32]) -> Result<Vec<u32>> {
             }
         }
     }
-    Ok(found)
+    found
 }
 
 /// Every running process with the one that started it.
@@ -1023,4 +1027,25 @@ fn threads(process: HANDLE) -> Result<Vec<u32>> {
         "list threads of a protected process"
     );
     Ok(ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_started_is_found_down_the_tree_but_not_commands_or_reused_numbers() {
+        // 1 is protected (started at 100). 2 and 3 are its own, 4 is 3's. 5 is a command, and 6
+        // what the command started. 7 names 1 as parent but is older: 1's number was used again.
+        // 8 has ended. 9 is a second protected process.
+        let listed = [(2, 1), (3, 1), (4, 3), (5, 1), (6, 5), (7, 1), (8, 1), (9, 1), (10, 11)];
+        let found = started_by(&[1, 9], &listed, |pid| match pid {
+            1 | 9 => Some((100, false)),
+            2..=4 | 6 => Some((200, false)),
+            5 => Some((200, true)),
+            7 => Some((50, false)),
+            _ => None,
+        });
+        assert_eq!(found, [2, 3, 4]);
+    }
 }
