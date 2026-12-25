@@ -4,6 +4,8 @@
 
 ## 一、Rust 后端与两层插件（`ci-core`）
 
+CI 里分成两个并行任务：`core` 跑 Rust 测试和清单核对，`core lint` 跑格式、Clippy 和两组 Node 测试。合在一起时 Windows 会撞上 15 分钟上限（2026-12-25）。
+
 ```powershell
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings

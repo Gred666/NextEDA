@@ -21,26 +21,38 @@ jobs:
       - uses: actions/checkout@v7
       - name: Show pinned Rust version
         run: rustc --version --verbose
-      - name: Check formatting
-        run: cargo fmt --check
-      - name: Run Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
       - name: Run Rust tests
         run: cargo test --locked
       - name: Verify host CLI and built-in plugin manifests
         run: |
           cargo run --locked --quiet -p nexteda-host -- --version
           cargo run --locked --quiet -p nexteda-host -- plugins plugins
-      - name: Verify JLCEDA single-unit helper tests
-        run: node --test "plugins/eda-jlceda/tests/*.cjs"
-      - name: Verify MCU hardware skills pack schema and SHA-256
-        run: node --test "plugins/pack-mcu-hardware-skills/tests/*.test.mjs"
       - name: Verify schematic review pack against upstream and the engine
         run: node --test "plugins/pack-schematic-review/tests/*.test.mjs"
       - name: Verify the bring-up checklist plugin
         run: node --test "plugins/bringup/tests/*.test.mjs"
       - name: Verify JLCEDA behaviors pack evidence
         run: node --test "packs-trial/pack-jlceda-behaviors/tests/*.test.mjs"
+
+  # Apart from the tests: together they ran into the 15 minutes on Windows.
+  lint:
+    name: core lint (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Verify JLCEDA single-unit helper tests
+        run: node --test "plugins/eda-jlceda/tests/*.cjs"
+      - name: Verify MCU hardware skills pack schema and SHA-256
+        run: node --test "plugins/pack-mcu-hardware-skills/tests/*.test.mjs"
 
   review-schematic:
     name: review-schematic (${{ matrix.os }}, node ${{ matrix.node }})
