@@ -277,8 +277,10 @@ fn listable(
     staged: &nexteda_host::plugin_install::Staged,
 ) -> std::result::Result<String, String> {
     let license = staged.inspected.manifest.license.trim();
-    // What `plugin import` writes when the source named none.
-    if license.is_empty() || license == "NOASSERTION" {
+    // Each says there is none: `plugin import` writes NOASSERTION when the source named none,
+    // UNLICENSED is npm's word for all rights reserved.
+    let none = ["", "NOASSERTION", "NONE", "UNLICENSED"];
+    if none.iter().any(|word| license.eq_ignore_ascii_case(word)) {
         return Err("清单的 license 没写开源许可".to_owned());
     }
     let report = runtime.block_on(nexteda_host::plugin_test::test_plugin(

@@ -138,4 +138,4 @@ TS SDK v1 请求默认 60 s 超时，超时后客户端发 `notifications/cancel
 
 ## 退出时偶见 `JoinHandle polled after completion`（2026-12-25）
 
-mcp_stdio 并行跑时见过一次。tokio 1.54.2 的 `src/io/blocking.rs` 在阻塞任务返回 `JoinError` 时用 `?` 直接返回，状态还停在 `Busy`，同一个读写端再被轮询就 panic。运行时关闭后会这样的只有非强制的阻塞任务：stdin 的读，以及 Windows 上插件子进程管道的读和写（`src/process/windows.rs` 用的是 `Blocking::new`）；stdout 是强制任务，只返回普通错误。十几行程序实测（关掉运行时后在它的上下文里读两次 stdin）：第一次 `task was cancelled`，第二次就是这句 panic。所以它只是进程退出时的 stderr 噪声，不影响已经写出的结果，宿主不为它加代码。在运行中的进程里看到它则是另一回事，要查。
+mcp_stdio 并行跑时见过一次，在宿主里没有再复现。下面的机制是读 tokio 源码并用小程序复现的；宿主那一次走的是不是这条路径是推断。tokio 1.54.2 的 `src/io/blocking.rs` 在阻塞任务返回 `JoinError` 时用 `?` 直接返回，状态还停在 `Busy`，同一个读写端再被轮询就 panic。运行时关闭后会这样的只有非强制的阻塞任务：stdin 的读，以及 Windows 上插件子进程管道的读和写（`src/process/windows.rs` 用的是 `Blocking::new`）；stdout 是强制任务，只返回普通错误。十几行程序实测（关掉运行时后在它的上下文里读两次 stdin）：第一次 `task was cancelled`，第二次就是这句 panic。照此，进程退出时看到它只是 stderr 噪声，不影响已经写出的结果，宿主不为它加代码。在运行中的进程里看到它则是另一回事，要查。
