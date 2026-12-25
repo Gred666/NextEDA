@@ -26,9 +26,8 @@ use crate::views::{
     VIEW_CSP, VIEW_CSP_META_KEY, VIEW_MIME_TYPE, VIEW_URI_PREFIX, read_view, view_list,
 };
 use crate::workspace::{
-    DEFAULT_LIST_MAX_ENTRIES, DEFAULT_READ_MAX_BYTES, EvidenceInput, EvidenceRecord,
-    MAX_LIST_ENTRIES, MAX_READ_BYTES, PROJECT_DOCS, WorkspaceSession, attest, list_visible_files,
-    present_workspace_docs, read_visible_file, read_workspace_doc,
+    DEFAULT_LIST_MAX_ENTRIES, EvidenceInput, EvidenceRecord, MAX_LIST_ENTRIES, PROJECT_DOCS,
+    WorkspaceSession, attest, list_visible_files, present_workspace_docs, read_workspace_doc,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use nexteda_plugin_sdk::{EvidenceSource, PluginKind};
@@ -205,13 +204,44 @@ impl HostMcpServer {
             ),
             tool_def(
                 "workspace_read_file",
-                "Read a visible UTF-8 project file with symlink/reparse rejection and byte cap (zero shell required).",
+                "Read or stream-search a visible project file (UTF-8, UTF-8 BOM, GB18030/GBK, UTF-16LE/BE) with byte-offset pagination, symlink/reparse rejection, and binary rejection (zero shell required).",
                 object!({
                     "type": "object",
                     "required": ["path"],
                     "properties": {
                         "path": { "type": "string" },
-                        "maxBytes": { "type": "integer", "minimum": 1, "maximum": 524288 }
+                        "offsetBytes": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "Byte offset to start reading from in read mode (default 0). Pass nextOffsetBytes or a search match byteOffset."
+                        },
+                        "maxBytes": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 524288,
+                            "description": "Maximum raw bytes to read per chunk in read mode (default 65536, max 524288)."
+                        },
+                        "query": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Optional single-line keyword to stream-search across the whole file instead of reading a slice."
+                        },
+                        "caseSensitive": {
+                            "type": "boolean",
+                            "description": "Whether query matching is case-sensitive (default false)."
+                        },
+                        "contextLines": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 10,
+                            "description": "Lines of context before and after each search match (default 2, max 10)."
+                        },
+                        "maxMatches": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100,
+                            "description": "Maximum search matches returned (default 20, max 100); totalMatches still counts all hits."
+                        }
                     },
                     "additionalProperties": false
                 }),
@@ -500,16 +530,8 @@ impl HostMcpServer {
                 return Ok((serde_json::to_value(res)?, false));
             }
             "workspace_read_file" => {
-                let path = required_str(&args, "path")?;
-                let max_bytes = optional_usize_in_range(
-                    &args,
-                    "maxBytes",
-                    DEFAULT_READ_MAX_BYTES,
-                    1,
-                    MAX_READ_BYTES,
-                )?;
-                let res = read_visible_file(&self.project_root, path, max_bytes)?;
-                return Ok((serde_json::to_value(res)?, false));
+                let res = crate::file_read::handle_mcp_read_file(&self.project_root, &args)?;
+                return Ok((res, false));
             }
             "datasheet_import" => {
                 let path = required_str(&args, "path")?;

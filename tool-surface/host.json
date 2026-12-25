@@ -589,7 +589,7 @@
     },
     {
       "name": "workspace_read_file",
-      "description": "Read a visible UTF-8 project file with symlink/reparse rejection and byte cap (zero shell required).",
+      "description": "Read or stream-search a visible project file (UTF-8, UTF-8 BOM, GB18030/GBK, UTF-16LE/BE) with byte-offset pagination, symlink/reparse rejection, and binary rejection (zero shell required).",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
@@ -598,12 +598,39 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "caseSensitive": {
+            "description": "Whether query matching is case-sensitive (default false).",
+            "type": "boolean"
+          },
+          "contextLines": {
+            "description": "Lines of context before and after each search match (default 2, max 10).",
+            "maximum": 10,
+            "minimum": 0,
+            "type": "integer"
+          },
           "maxBytes": {
+            "description": "Maximum raw bytes to read per chunk in read mode (default 65536, max 524288).",
             "maximum": 524288,
             "minimum": 1,
             "type": "integer"
           },
+          "maxMatches": {
+            "description": "Maximum search matches returned (default 20, max 100); totalMatches still counts all hits.",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offsetBytes": {
+            "description": "Byte offset to start reading from in read mode (default 0). Pass nextOffsetBytes or a search match byteOffset.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "path": {
+            "type": "string"
+          },
+          "query": {
+            "description": "Optional single-line keyword to stream-search across the whole file instead of reading a slice.",
+            "minLength": 1,
             "type": "string"
           }
         },

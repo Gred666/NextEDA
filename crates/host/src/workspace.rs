@@ -437,14 +437,10 @@ pub struct FileListResult {
     pub truncated: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FileReadResult {
-    pub path: String,
-    pub size_bytes: u64,
-    pub truncated: bool,
-    pub content: String,
-}
+pub use crate::file_read::{
+    FileReadResult, FileSearchOptions, FileSearchResult, SearchMatch, TextEncoding,
+    read_visible_file, read_visible_file_range, search_visible_file,
+};
 
 /// Zero-intrusion readonly view of a project folder: never writes inside `root`.
 /// Evidence, audit logs, and fingerprint cache live in a folder of their own in the user data directory.
@@ -1989,8 +1985,8 @@ pub fn list_visible_files(
     Ok(FileListResult { files, truncated })
 }
 
-/// The full path of a regular file the project shows, for a caller that reads it as bytes.
-pub(crate) fn visible_file(root: &Path, rel: &str) -> Result<PathBuf> {
+/// Resolve and path-safety-validate a visible regular project file.
+pub(crate) fn resolve_visible_file(root: &Path, rel: &str) -> Result<(String, PathBuf, u64)> {
     let norm = normalize_rel_path(rel)?;
     ensure!(
         !is_reserved_top_level(&norm),
@@ -2005,51 +2001,12 @@ pub(crate) fn visible_file(root: &Path, rel: &str) -> Result<PathBuf> {
         "symlink or reparse point rejected at {norm:?}"
     );
     ensure!(meta.is_file(), "path is not a regular file: {norm}");
-    Ok(full)
+    Ok((norm, full, meta.len()))
 }
 
-/// Path-safe, symlink-rejecting UTF-8 read of any visible project file with hard byte cap.
-pub fn read_visible_file(root: &Path, rel: &str, max_bytes: usize) -> Result<FileReadResult> {
-    let cap = max_bytes.clamp(1, MAX_READ_BYTES);
-    let norm = normalize_rel_path(rel)?;
-    ensure!(
-        !is_reserved_top_level(&norm),
-        "refusing to read reserved directory path {norm:?}"
-    );
-    validate_no_symlink_components(root, &norm)?;
-    let full = root.join(&norm);
-    let meta =
-        fs::symlink_metadata(&full).with_context(|| format!("project file not found: {norm}"))?;
-    ensure!(
-        !is_link_or_reparse(&meta),
-        "symlink or reparse point rejected at {norm:?}"
-    );
-    ensure!(meta.is_file(), "path is not a regular file: {norm}");
-    let size_bytes = meta.len();
-
-    let file = File::open(&full)?;
-    let init_cap = size_bytes.saturating_add(1).min((cap + 1) as u64) as usize;
-    let mut buf = Vec::with_capacity(init_cap);
-    file.take((cap + 1) as u64).read_to_end(&mut buf)?;
-    let truncated = buf.len() > cap;
-    if truncated {
-        buf.truncate(cap);
-        // Back off up to 3 bytes if we sliced in the middle of a multi-byte UTF-8 codepoint.
-        if let Err(err) = std::str::from_utf8(&buf)
-            && err.error_len().is_none()
-            && err.valid_up_to() < buf.len()
-        {
-            buf.truncate(err.valid_up_to());
-        }
-    }
-    let content = String::from_utf8(buf)
-        .with_context(|| format!("file {norm:?} is not valid UTF-8 text (binary file?)"))?;
-    Ok(FileReadResult {
-        path: norm,
-        size_bytes,
-        truncated,
-        content,
-    })
+/// The full path of a regular file the project shows, for a caller that reads it as bytes.
+pub(crate) fn visible_file(root: &Path, rel: &str) -> Result<PathBuf> {
+    resolve_visible_file(root, rel).map(|(_, full, _)| full)
 }
 
 /// Flatten a diff into path-sorted changes; `sha256` is the content in `after` (none for removals).
