@@ -51,7 +51,14 @@ function makeFakeInstall({ includeNgspice = false, extraPlugins = [] } = {}) {
 
 function writeFakeHost(scriptPath, mode) {
   const code = `
+import path from "node:path";
 import readline from "node:readline";
+
+const project = process.argv[process.argv.indexOf("--project") + 1];
+if (process.env.NEXTEDA_DATA_DIR !== path.join(path.dirname(project), "data")) {
+  process.stderr.write("the user's own data folder would be used\\n");
+  process.exit(43);
+}
 
 const mode = ${JSON.stringify(mode)};
 let callCount = 0;
