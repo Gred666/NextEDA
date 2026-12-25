@@ -19,6 +19,7 @@ const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 const LONG_LINE_RAW_THRESHOLD: usize = 16 * 1024;
 const MAX_QUERY_BYTES: usize = 2 * 1024;
 const CLIP_AROUND_CHARS: usize = 80;
+const MAX_UNCLIPPED_LINE_CHARS: usize = CLIP_AROUND_CHARS * 2 + 80;
 const MAX_CONTEXT_LINE_CHARS: usize = 160;
 const GB18030_RESYNC_WINDOW: usize = 64 * 1024;
 
@@ -1209,10 +1210,15 @@ impl StreamSearchState {
             self.push_after_context(&text_snapshot);
         }
 
-        if let Some((m_start, m_end)) =
-            matcher.find_from(&self.decoded_scratch, 0, &mut self.lower_scratch)
+        let mut search_from = 0usize;
+        let mut line_is_clipped: Option<bool> = None;
+        while let Some((m_start, m_end)) =
+            matcher.find_from(&self.decoded_scratch, search_from, &mut self.lower_scratch)
         {
             self.total_matches += 1;
+            let clipped_line = *line_is_clipped.get_or_insert_with(|| {
+                self.decoded_scratch.chars().count() > MAX_UNCLIPPED_LINE_CHARS
+            });
             if self.matches.len() < self.max_matches {
                 let (clipped, clip_start_utf8) =
                     clip_around_match(&self.decoded_scratch, m_start, m_end, false, false);
@@ -1239,6 +1245,15 @@ impl StreamSearchState {
                     self.pending_after
                         .push_back((match_idx, self.context_lines));
                 }
+            }
+            if !clipped_line {
+                break;
+            }
+            search_from = m_end.max(m_start + 1);
+            while search_from < self.decoded_scratch.len()
+                && !self.decoded_scratch.is_char_boundary(search_from)
+            {
+                search_from += 1;
             }
         }
 
@@ -1535,7 +1550,7 @@ fn align_raw_rel_within_segment(raw: &[u8], desired: usize, encoding: TextEncodi
     match encoding {
         TextEncoding::Utf8 | TextEncoding::Utf8Bom => {
             let mut pos = target;
-            while pos > 0 && (raw[pos] & 0xC0) == 0x80 {
+            while pos > 0 && pos < raw.len() && (raw[pos] & 0xC0) == 0x80 {
                 pos -= 1;
             }
             pos
@@ -1588,8 +1603,7 @@ fn clip_around_match(
     force_right_ellipsis: bool,
 ) -> (String, usize) {
     let total_chars = line.chars().count();
-    let max_unclipped = CLIP_AROUND_CHARS * 2 + 80;
-    if !force_left_ellipsis && !force_right_ellipsis && total_chars <= max_unclipped {
+    if !force_left_ellipsis && !force_right_ellipsis && total_chars <= MAX_UNCLIPPED_LINE_CHARS {
         return (line.to_owned(), 0);
     }
 

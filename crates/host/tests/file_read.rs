@@ -598,6 +598,117 @@ fn edge_cases_boundaries_late_gb18030_straddling_search_and_malformed_utf16() ->
     )?;
     assert!(read_visible_file(dir.path(), "lone_surr.bin", 64).is_err());
 
+    // 8. Multiple distant matches on a <=16 KiB single-line minified JSON must all be found
+    let mut med_single = "{\"a\":\"".to_owned();
+    med_single.push_str(&"p".repeat(500));
+    med_single.push_str("VCC_3V3_FIRST");
+    med_single.push_str(&"q".repeat(8_500));
+    med_single.push_str("VCC_3V3_SECOND");
+    med_single.push_str(&"r".repeat(500));
+    med_single.push_str("\"}");
+    assert!(med_single.len() < 16 * 1024);
+    fs::write(dir.path().join("med_single.json"), &med_single)?;
+    let sr = search_visible_file(
+        dir.path(),
+        "med_single.json",
+        "vcc_3v3_",
+        FileSearchOptions::default(),
+    )?;
+    assert_eq!(sr.total_matches, 2);
+    assert_eq!(sr.matches.len(), 2);
+    assert!(sr.matches[0].line_text.contains("VCC_3V3_FIRST"));
+    assert!(sr.matches[1].line_text.contains("VCC_3V3_SECOND"));
+    for (idx, tag) in [(0, "VCC_3V3_FIRST"), (1, "VCC_3V3_SECOND")] {
+        let back = read_visible_file_range(
+            dir.path(),
+            "med_single.json",
+            sr.matches[idx].byte_offset,
+            256,
+        )?;
+        assert!(back.content.contains(tag));
+    }
+
+    Ok(())
+}
+
+/// UTF-16LE and UTF-16BE streaming search (multi-line + >16 KiB single-line with surrogate pairs)
+/// and byteOffset read-back verification.
+#[test]
+fn search_utf16le_and_utf16be_multiline_and_long_singleline_with_surrogates() -> Result<()> {
+    let dir = tempdir()?;
+
+    let multiline = "Header,Ref,Value,Note\r\nR1,10k,0603,上拉😀\r\nU3,SHT40,VCC_SHT40_3V3,温湿度𠮷\r\nC12,100nF,0402,去耦\r\n";
+    let mut ml_le = vec![0xFFu8, 0xFE];
+    ml_le.extend(multiline.encode_utf16().flat_map(u16::to_le_bytes));
+    fs::write(dir.path().join("ml_le.csv"), &ml_le)?;
+
+    let mut ml_be = vec![0xFEu8, 0xFF];
+    ml_be.extend(multiline.encode_utf16().flat_map(u16::to_be_bytes));
+    fs::write(dir.path().join("ml_be.csv"), &ml_be)?;
+
+    for (name, expected_enc) in [
+        ("ml_le.csv", TextEncoding::Utf16Le),
+        ("ml_be.csv", TextEncoding::Utf16Be),
+    ] {
+        let sr = search_visible_file(
+            dir.path(),
+            name,
+            "vcc_sht40_3v3",
+            FileSearchOptions {
+                case_sensitive: false,
+                context_lines: 1,
+                max_matches: 10,
+            },
+        )?;
+        assert_eq!(sr.encoding, expected_enc);
+        assert!(!sr.encoding_uncertain);
+        assert_eq!(sr.total_matches, 1);
+        assert_eq!(sr.matches.len(), 1);
+        assert_eq!(sr.matches[0].line, 3);
+        assert!(sr.matches[0].line_text.contains("VCC_SHT40_3V3"));
+        assert!(sr.matches[0].line_text.contains('𠮷'));
+        assert_eq!(sr.matches[0].before, vec!["R1,10k,0603,上拉😀"]);
+        assert_eq!(sr.matches[0].after, vec!["C12,100nF,0402,去耦"]);
+
+        let back = read_visible_file_range(dir.path(), name, sr.matches[0].byte_offset, 256)?;
+        assert!(back.content.starts_with("U3,SHT40,VCC_SHT40_3V3,温湿度𠮷"));
+    }
+
+    // >16 KiB single-line UTF-16LE and UTF-16BE with surrogate pairs and 2 distant hits
+    let mut long_text = "😀𠮷".repeat(3_000); // 12,000 UTF-16 code units = 24,000 raw bytes (> 16 KiB)
+    long_text.push_str("NET_U16_HIT_A");
+    long_text.push_str(&"电阻".repeat(5_000)); // 10,000 raw bytes
+    long_text.push_str("NET_U16_HIT_B");
+    long_text.push_str(&"a".repeat(500));
+
+    let mut sl_le = vec![0xFFu8, 0xFE];
+    sl_le.extend(long_text.encode_utf16().flat_map(u16::to_le_bytes));
+    fs::write(dir.path().join("sl_le.txt"), &sl_le)?;
+
+    let mut sl_be = vec![0xFEu8, 0xFF];
+    sl_be.extend(long_text.encode_utf16().flat_map(u16::to_be_bytes));
+    fs::write(dir.path().join("sl_be.txt"), &sl_be)?;
+
+    for (name, expected_enc) in [
+        ("sl_le.txt", TextEncoding::Utf16Le),
+        ("sl_be.txt", TextEncoding::Utf16Be),
+    ] {
+        let sr = search_visible_file(
+            dir.path(),
+            name,
+            "net_u16_hit_",
+            FileSearchOptions::default(),
+        )?;
+        assert_eq!(sr.encoding, expected_enc);
+        assert_eq!(sr.total_matches, 2);
+        assert_eq!(sr.matches.len(), 2);
+        for (idx, tag) in [(0, "NET_U16_HIT_A"), (1, "NET_U16_HIT_B")] {
+            assert!(sr.matches[idx].line_text.contains(tag));
+            let back = read_visible_file_range(dir.path(), name, sr.matches[idx].byte_offset, 512)?;
+            assert!(back.content.contains(tag));
+        }
+    }
+
     Ok(())
 }
 
