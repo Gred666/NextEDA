@@ -384,6 +384,12 @@ test('answer.js gives any answer as ASCII text that reads back the same', async 
     assert.deepEqual(JSON.parse(text), value && typeof value === 'object' && !Array.isArray(value) ? {...value} : value);
   }
   assert.equal(await answer(undefined), 'null');
+  // Quotes take two bytes in the result, which must stay below 8 MiB; a longer answer waits in the editor.
+  assert.equal(await answer('a'.repeat(3999998)), `"${'a'.repeat(3999998)}"`);
+  const left = [await answer('a'.repeat(3999999)), await answer('b'.repeat(4000000))];
+  assert.deepEqual(left.map(({length}) => length), [4000001, 4000002]);
+  assert.deepEqual(left.map(({key}) => globalThis.__NEXTEDA_LEFT__[key][1]), ['a', 'b']);
+  delete globalThis.__NEXTEDA_LEFT__;
 });
 
 test('every template is ASCII, so that a large code file arrives unchanged', () => {

@@ -105,6 +105,22 @@ fn main() {
     if args.first().map(String::as_str) == Some("invoke") {
         let file = &args[args.iter().position(|a| a == "--code-file").unwrap() + 1];
         code = fs::read_to_string(file).unwrap_or_default();
+        // The rest of an answer that mode `long_*` left behind, asked for as `slice(from, to)`.
+        if code.starts_with("const left = ") {
+            let span = code.split_once("slice(").unwrap().1.split_once(')').unwrap().0;
+            let (from, to) = span.split_once(", ").unwrap();
+            let (from, to) = (from.parse::<usize>().unwrap(), to.parse::<usize>().unwrap());
+            let left = Path::new(r"__PAGE__").join("left");
+            let text = fs::read_to_string(&left).unwrap();
+            if code.contains("delete left[key]") {
+                fs::remove_file(left).unwrap();
+            }
+            let end = to - usize::from(mode.contains("short_piece"));
+            println!("{{\"ok\":true,\"value\":\"{}\"}}", escape(&text[from..end]));
+            let to = if to == text.len() { "end".to_owned() } else { to.to_string() };
+            let mut log = OpenOptions::new().create(true).append(true).open(r"__LOG__").unwrap();
+            return writeln!(log, "invoke|piece {from}..{to}").unwrap();
+        }
         // Arguments ride in the code file; the command line would cap them near 32 KB.
         if args.iter().any(|a| a == "--args") || !code.starts_with("const __NEXTEDA_ARGS__ = JSON.parse(\"") {
             println!(r#"{{"ok":false,"error":{{"code":"INVALID_ARGS","message":"arguments not in the code file"}}}}"#);
@@ -156,6 +172,12 @@ fn main() {
     let ok = |value: &str| {
         // As the official CLI damages a large answer: some characters become U+FFFD, and it exits with 0.
         let value = if damaged { value.replacen('"', "\"\u{fffd}", 1) } else { value.to_owned() };
+        if script && mode.contains(&format!("long_{action}")) {
+            let text = value + &" ".repeat(4_000_000);
+            fs::create_dir_all(r"__PAGE__").unwrap();
+            fs::write(Path::new(r"__PAGE__").join("left"), &text).unwrap();
+            return println!("{{\"ok\":true,\"value\":{{\"key\":\"k\",\"length\":{}}}}}", text.len());
+        }
         let value = if script { format!("\"{}\"", escape(&value)) } else { value };
         println!("{{\"ok\":true,\"value\":{value}}}")
     };
