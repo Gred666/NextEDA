@@ -72,7 +72,7 @@ fn schematic_round_trip() -> Result<()> {
             assert!(v["position"]["x"].is_number() && v["position"]["y"].is_number());
         }
 
-        let exports = cli.export(&edited, state)?;
+        let exports = cli.export(&edited, state)?.dir;
         assert!(
             exports
                 .file_name()

@@ -559,7 +559,7 @@
     },
     {
       "name": "jlceda_export_manufacturing",
-      "description": "Export and verify PADS netlist (design.asc), JLCEDA netlist (board.enet, the input of schreview_run), BOM CSV, pick-and-place CSV, and Gerber/drill ZIP from a host-isolated .eprj3 workcopy. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
+      "description": "Export and verify PADS netlist (design.asc), JLCEDA netlist (board.enet, the input of schreview_run), BOM CSV, pick-and-place CSV, and Gerber/drill ZIP from a host-isolated .eprj3 workcopy. The schematic and the PCB must hold the same parts and connections. `printed` names components without a single pad that only the PCB has, such as a QR code: nothing to assemble, though the pick-and-place CSV lists them. Under a NextEDA host the files go into the host's run directory (omit outputDir; paths in the result are relative to it); run standalone, outputDir is required.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,

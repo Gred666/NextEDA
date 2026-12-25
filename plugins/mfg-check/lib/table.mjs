@@ -204,6 +204,7 @@ export function parseCplBuffer(buf) {
   const colLayer = findColumn(headers, ['Layer', 'Side', '层', '正反面']);
   const colRot = findColumn(headers, ['Rotation', 'Rot', 'Angle', '角度', '旋转']);
   const colFootprint = findColumn(headers, ['Footprint', 'Package', '封装']);
+  const colPins = findColumn(headers, ['Pins']);
 
   if (!colDes || !colX || !colY || !colLayer || !colRot) {
     throw new Error(
@@ -231,6 +232,7 @@ export function parseCplBuffer(buf) {
       side,
       rawLayer: rec[colLayer],
       rotationDeg: Number.isFinite(rotationDeg) ? rotationDeg : null,
+      withoutPads: String(rec[colPins] ?? '').trim() === '0',
       footprint: colFootprint ? (rec[colFootprint] || '').trim() : '',
     });
   }

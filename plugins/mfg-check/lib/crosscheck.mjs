@@ -656,8 +656,25 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
     return false;
   };
   const placements = snapshot?.placements && typeof snapshot.placements === 'object' ? snapshot.placements : null;
+  const parts = snapshot?.parts && typeof snapshot.parts === 'object' ? snapshot.parts : null;
+  const { schPinNets, pcbPinNets } = buildPinNetMaps(snapshot, pack.pads);
+  const inSchematic = ref => parts !== null && Object.hasOwn(parts, ref);
+  const withoutPads = pl => Array.isArray(pl?.pads) && pl.pads.length === 0;
 
   if (placements) {
+    for (const [ref, pl] of Object.entries(placements)) {
+      const pins = new Set(schPinNets.get(ref)?.keys());
+      if (inSchematic(ref) && Array.isArray(parts[ref]?.pins)) for (const pin of parts[ref].pins) pins.add(String(pin?.pinNumber ?? ''));
+      if (!withoutPads(pl) || pins.size === 0) continue;
+      addFinding(
+        'MFG-030',
+        'P0',
+        'Part has pins in the schematic but no pad on the board',
+        `${ref} has ${pins.size} pin(s) in the schematic, and its footprint${pl.footprint ? ` "${pl.footprint}"` : ''} has no pad on the board: it cannot be soldered or connected.`,
+        'Give the part a footprint with its pads, update the board from the schematic, route it and export again. If the editor does show the pads, read the board again.',
+        [ref],
+      );
+    }
     let anySnapshotPads = false;
     const missingPads = [];
     for (const [ref, pl] of Object.entries(placements)) {
@@ -709,7 +726,6 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
   }
 
   // --- 5. BOM cross-check (MFG-010..MFG-014) ---
-  const parts = snapshot?.parts && typeof snapshot.parts === 'object' ? snapshot.parts : null;
   if (!pack.bom) {
     addSkipped('MFG-010..014', 'bomCsv not provided; BOM cross-check skipped');
   } else if (!parts) {
@@ -848,7 +864,6 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
   } else if (!placements) {
     addSkipped('MFG-015..020', 'snapshot.placements not provided; CPL vs native PCB reconciliation skipped');
   } else {
-    const { schPinNets, pcbPinNets } = buildPinNetMaps(snapshot, pack.pads);
     const cplSeen = new Map();
 
     for (const row of pack.cpl.rows) {
@@ -916,7 +931,10 @@ export function crossCheck({ pack, snapshot = {}, stackup = null, polarityRules 
       const part = parts && Object.hasOwn(parts, ref) ? parts[ref] : null;
       const supplierPart = String(part?.supplier_part ?? part?.supplierPart ?? '').trim();
       const baseline = lookupBaseline(baselines, supplierPart);
-      const isPolarized = Boolean(
+      // A code printed on the board is a component only the board has, without pads: nothing is mounted, so there
+      // is no polarity to get wrong. A part of the schematic that lost its pads is not one (MFG-030).
+      const printed = parts !== null && !inSchematic(ref) && row.withoutPads && withoutPads(pl);
+      const isPolarized = !printed && Boolean(
         baseline?.polarized ??
         part?.polarized ??
         pl?.polarized ??

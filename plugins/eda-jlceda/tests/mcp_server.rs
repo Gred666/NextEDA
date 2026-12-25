@@ -328,8 +328,9 @@ fn mcp_read_apply_render_export_enforce_single_read_magic_and_outcome_unknown() 
         base64::engine::general_purpose::STANDARD.encode(bytes)
     };
     let bom_b64 = utf16_table("Designator\tQuantity\tSupplier Part\nR1\t1\tC25804\n");
-    let pos_b64 =
-        utf16_table("Designator\tRef X\tRef Y\tLayer\tRotation\nR1\t2.540mm\t-5.080mm\tT\t0\n");
+    let pos_b64 = utf16_table(
+        "Designator\tRef X\tRef Y\tPins\tLayer\tRotation\nR1\t2.540mm\t-5.080mm\t2\tT\t0\nU6\t0mm\t2.540mm\t0\tB\t0\n",
+    );
     let gerber_b64 = {
         let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let opts = zip::write::SimpleFileOptions::default();
@@ -463,7 +464,7 @@ fn main() {
         let bom = read_str(resp_dir, "bom.b64");
         let pos = read_str(resp_dir, "pos.b64");
         let gerber = read_str(resp_dir, "gerber.b64");
-        println!("{{\"ok\":true,\"value\":{{\"design\":{{\"parts\":{{\"R1\":{{\"id\":\"c1\",\"supplier_part\":\"C25804\",\"pins\":[{{\"pinNumber\":\"1\"}},{{\"pinNumber\":\"2\"}}]}}}},\"wires\":{{}},\"nets\":{{}},\"placements\":{{\"R1\":{{\"id\":\"p1\",\"x\":100,\"y\":-200,\"layer\":1,\"rotation\":0}}}},\"vias\":{{\"V1\":{{\"x\":100,\"y\":-200,\"hole\":12}}}},\"pcbNets\":{{}}}},\"files\":{{\"design.asc\":\"{}\",\"board.enet\":\"{}\",\"bom.csv\":\"{}\",\"positions.csv\":\"{}\",\"gerber.zip\":\"{}\"}}}}}}", pads, enet, bom, pos, gerber);
+        println!("{{\"ok\":true,\"value\":{{\"design\":{{\"parts\":{{\"R1\":{{\"id\":\"c1\",\"supplier_part\":\"C25804\",\"pins\":[{{\"pinNumber\":\"1\"}},{{\"pinNumber\":\"2\"}}]}}}},\"wires\":{{}},\"nets\":{{}},\"placements\":{{\"R1\":{{\"id\":\"p1\",\"x\":100,\"y\":-200,\"layer\":1,\"rotation\":0}},\"U6\":{{\"id\":\"p6\",\"x\":0,\"y\":100,\"layer\":2,\"rotation\":0}}}},\"printed\":[\"U6\"],\"vias\":{{\"V1\":{{\"x\":100,\"y\":-200,\"hole\":12}}}},\"pcbNets\":{{}}}},\"files\":{{\"design.asc\":\"{}\",\"board.enet\":\"{}\",\"bom.csv\":\"{}\",\"positions.csv\":\"{}\",\"gerber.zip\":\"{}\"}}}}}}", pads, enet, bom, pos, gerber);
     } else {
         std::process::exit(1);
     }
@@ -719,6 +720,11 @@ fn main() {
     assert!(
         !out_dir_str.starts_with("//?/"),
         "outputDir must not leak Windows verbatim UNC prefix: {out_dir_str}"
+    );
+    assert_eq!(
+        export_ok["result"]["structuredContent"]["printed"],
+        json!(["U6"]),
+        "a component without pads is named, not refused: {export_ok}"
     );
     let listed = export_ok["result"]["structuredContent"]["files"]
         .as_array()
