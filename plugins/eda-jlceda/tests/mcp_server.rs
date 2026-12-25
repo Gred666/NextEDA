@@ -2188,22 +2188,33 @@ fn parts_read_by_number_leave_the_library_file_the_selection_check_takes() -> Re
     std::fs::create_dir(&out)?;
     let arguments = json!({ "lcsc": ["c6186", "C1"], "outputDir": out });
 
-    // An answer with a damaged character is refused as a whole: which one it was is lost.
-    mock.set_mode("damage_parts")?;
-    let damaged = client.request(
-        "tools/call",
-        json!({ "name": "jlceda_read_parts", "arguments": arguments }),
-    )?;
-    assert_eq!(damaged["result"]["isError"], true, "{damaged}");
-    assert!(
-        damaged.to_string().contains("the official CLI damaged it"),
-        "{damaged}"
-    );
-    assert!(!out.join("library.json").exists());
-    mock.set_mode("")?;
+    // An answer with a damaged character is refused as a whole: which one it was is lost. So is a
+    // long one of which a piece is missing something.
+    for (mode, says) in [
+        ("damage_parts", "the official CLI damaged it"),
+        (
+            "long_parts short_piece",
+            "characters 0 to 4000000 did not come back whole",
+        ),
+    ] {
+        mock.set_mode(mode)?;
+        let refused = client.request(
+            "tools/call",
+            json!({ "name": "jlceda_read_parts", "arguments": arguments }),
+        )?;
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        assert!(refused.to_string().contains(says), "{mode}: {refused}");
+        assert!(!out.join("library.json").exists());
+    }
+    // An answer of a little over 4 MB comes in two pieces and reads like any other.
+    mock.set_mode("long_parts")?;
     mock.clear_log()?;
     let read = tool_ok(&mut client, "jlceda_read_parts", arguments.clone())?;
     assert_eq!(read["parts"][1]["error"], "is not in the part library");
+    // Only the last one lets the editor forget the answer, or the second would have found nothing.
+    assert_eq!(mock.count("invoke|piece")?, 2);
+    assert!(!dir.path().join("page").join("left").exists());
+    mock.set_mode("")?;
     let written = std::fs::read(out.join("library.json"))?;
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&written)?,

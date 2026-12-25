@@ -8,6 +8,10 @@ use std::time::Duration;
 /// `invoke` refuses a larger code file with `CODE_TOO_LARGE` (measured on 4.1.128.eafc08c8).
 pub(crate) const MAX_CODE_FILE_BYTES: usize = 1024 * 1024;
 
+/// Characters of a long answer fetched at once. Each may take two bytes inside the result, and
+/// `invoke` refuses a result of more than 8 MiB with `RESULT_TOO_LARGE` (measured on 4.1.128).
+const PIECE: usize = 4_000_000;
+
 const ANSWER_JS: &str = include_str!("../templates/v1/answer.js");
 
 /// The code file `invoke` runs: the template behind a line defining its arguments.
@@ -95,6 +99,43 @@ impl Adapter {
         budget: Duration,
     ) -> Result<Value> {
         let code = code_file(source, &args)?;
+        self.record(json!({"event":"action","name":action,"version":1,"session":id,"args":args}))?;
+        let mut answer = self.run_code(id, &code, budget)?;
+        if answer.is_object() {
+            answer = self
+                .fetch_left(id, &answer, budget)
+                .with_context(|| format!("fetch what {action} answered"))?;
+        }
+        read_answer(&answer).with_context(|| format!("read what {action} answered"))
+    }
+
+    /// The whole text of an answer that was too long for one result, as `answer.js` left it in the editor.
+    fn fetch_left(&mut self, id: &str, left: &Value, budget: Duration) -> Result<Value> {
+        let key = left["key"].as_str().context("no key")?;
+        let length = left["length"].as_u64().context("no length")?;
+        let length = usize::try_from(length)?;
+        let mut text = String::with_capacity(length);
+        for from in (0..length).step_by(PIECE) {
+            let to = length.min(from + PIECE);
+            let forget = if to == length {
+                "delete left[key]; "
+            } else {
+                ""
+            };
+            let code = format!(
+                "const left = globalThis.__NEXTEDA_LEFT__, key = {key:?}, text = left[key]; {forget}return text.slice({from}, {to});"
+            );
+            let piece = self.run_code(id, &code, budget)?;
+            let piece = piece
+                .as_str()
+                .filter(|piece| piece.is_ascii() && piece.len() == to - from)
+                .with_context(|| format!("characters {from} to {to} did not come back whole"))?;
+            text.push_str(piece);
+        }
+        Ok(text.into())
+    }
+
+    fn run_code(&mut self, id: &str, code: &str, budget: Duration) -> Result<Value> {
         let mut tmp = tempfile::Builder::new()
             .prefix("eda-v1-")
             .suffix(".js")
@@ -102,13 +143,12 @@ impl Adapter {
         tmp.write_all(code.as_bytes())?;
         tmp.flush()?;
         let path = tmp.path().to_str().context("non-Unicode template path")?;
-        self.record(json!({"event":"action","name":action,"version":1,"session":id,"args":args}))?;
         let inner = budget
             .saturating_sub(Duration::from_secs(2))
             .as_millis()
             .max(1)
             .to_string();
-        let answer = self.command(
+        self.command(
             &[
                 "invoke",
                 "--session",
@@ -119,8 +159,7 @@ impl Adapter {
                 &inner,
             ],
             budget,
-        )?;
-        read_answer(&answer).with_context(|| format!("read what {action} answered"))
+        )
     }
 
     /// Verify the editor runtime and return the local project roots it reported.
