@@ -297,7 +297,7 @@ export class LeadEngineerAgent {
   private readonly maxSubagentDepth: number;
   private readonly maxConcurrentSubagents: number;
   private routeWarned = false;
-  /** The project files as the last read-only delegation of this session saw them, for `REVIEW_GATED_TOOLS`. */
+  /** The project files as the last read-only delegation with findings saw them, for `REVIEW_GATED_TOOLS`. */
   private lastReview?: { files: Record<string, string> };
   private readonly doomLoopThreshold: number;
   private readonly sessionStore?: JsonlSessionStore;
@@ -985,7 +985,8 @@ export class LeadEngineerAgent {
 
   /**
    * Run one delegation as `delegate_subagent` describes it, for the tool and for `runCrossVendorReview`.
-   * A read-only delegation that finishes counts as a review of the project files as they are now.
+   * A read-only delegation that brings findings back counts as a review of the project files as they are now;
+   * one where no run finished is an error.
    */
   private async delegate(
     args: Record<string, unknown>,
@@ -1049,20 +1050,24 @@ export class LeadEngineerAgent {
     ) {
       throw failed.reason;
     }
+    const bodies = settled.map((r) => {
+      if (r.status === "rejected") {
+        return `This reviewer failed and gave no findings: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`;
+      }
+      return r.value.unfinished ? unfinishedReport(profile.name, r.value.unfinished) : extractText(r.value);
+    });
     const parts =
       settled.length === 1
-        ? [extractText((settled[0] as PromiseFulfilledResult<AssistantMessage>).value)]
+        ? bodies
         : [
             `Panel of ${settled.length} independent reviewers on different model families. Compare their findings: where they disagree is where to look hardest.`,
-            ...settled.map((r, i) => {
-              const body =
-                r.status === "fulfilled"
-                  ? extractText(r.value)
-                  : `This reviewer failed and gave no findings: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`;
-              return `--- Reviewer ${i + 1} (${plan.models[i]}) ---\n${body}`;
-            }),
+            ...bodies.map((body, i) => `--- Reviewer ${i + 1} (${plan.models[i]}) ---\n${body}`),
           ];
     if (plan.warning) parts.unshift(plan.warning.note);
+    // As with a member that failed, one silent member doesn't hide or void what the other found.
+    if (!settled.some((r) => r.status === "fulfilled" && !r.value.unfinished)) {
+      return { error: parts.join("\n\n") };
+    }
     if (profile.readOnly) {
       const files = await this.projectFingerprints();
       this.lastReview = files ? { files } : undefined;
@@ -1264,7 +1269,7 @@ export class LeadEngineerAgent {
     brief: string,
     rawArtifacts: Array<{ path: string; content: string }>,
     signal: AbortSignal | undefined,
-  ): Promise<AssistantMessage> {
+  ): Promise<SubAgentReply> {
     // Every run gets its own id, so the session's usage records say which delegation spent what.
     const subagentRunId = randomUUID();
     // Resolve target cleanly without leaking the primary agent's credentials or baseUrl across providers.
@@ -1355,13 +1360,38 @@ export interface SubAgentRunOptions {
   onEvent?: (event: AgentEvent) => void;
 }
 
+/** Why a subagent's run ended without findings, and what it did before that. */
+export interface UnfinishedRun {
+  cause: string;
+  /** Names of the tools it called, one per call. */
+  toolCalls: string[];
+  /** Whatever it wrote on the way. */
+  partial: string[];
+}
+
+export type SubAgentReply = AssistantMessage & { unfinished?: UnfinishedRun };
+
+/** What the lead (or the card) is told instead of findings. */
+function unfinishedReport(name: string, run: UnfinishedRun): string {
+  const counts = new Map<string, number>();
+  for (const tool of run.toolCalls) counts.set(tool, (counts.get(tool) ?? 0) + 1);
+  const called =
+    counts.size === 0
+      ? "It called no tools."
+      : `It called: ${[...counts].map(([tool, n]) => `${tool} x${n}`).join(", ")}.`;
+  const report = `Subagent "${name}" did not finish: ${run.cause}. ${called} This does not count as a review. Delegate again with a narrower brief or another model.`;
+  return run.partial.length > 0
+    ? [report, "Partial text, not a finished review:", ...run.partial].join("\n\n")
+    : report;
+}
+
 /**
  * Universal clean-context subagent runner (One-Way Valve):
  * - Starts with zero parent conversation history.
  * - Enforces `maxDepth` (default 1) to prevent recursive subagent spawning.
  * - Enforces `profile.readOnly`, `tools` / `disallowedTools`, `AbortSignal`, and Doom-Loop circuit breaker.
  */
-export async function runSubAgent(options: SubAgentRunOptions): Promise<AssistantMessage> {
+export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgentReply> {
   const depth = options.depth ?? 1;
   const maxDepth = options.maxDepth ?? 1;
   if (depth > maxDepth) {
@@ -1424,6 +1454,9 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
   let consecutiveFailRepeats = 0;
   let overflowRetried = false;
   let lastOrigin = options.target.provider;
+  // Kept apart from `history`, which folding may shorten.
+  const calledTools: string[] = [];
+  const said: string[] = [];
 
   for (let step = 0; step < maxTurns; step++) {
     if (options.signal?.aborted) {
@@ -1548,15 +1581,16 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
     }
 
     const toolCalls = reply.blocks.filter((b): b is ToolCallBlock => b.type === "tool_call");
+    const text = extractText(reply);
     if (toolCalls.length === 0) {
-      options.onEvent?.({
-        type: "assistant_reply",
-        role: options.profile.name,
-        text: extractText(reply),
-      });
+      options.onEvent?.({ type: "assistant_reply", role: options.profile.name, text });
       options.onEvent?.({ type: "subagent_finished", name: options.profile.name, depth });
-      return reply;
+      return text.trim()
+        ? reply
+        : { ...reply, unfinished: { cause: "it gave no answer", toolCalls: calledTools, partial: said } };
     }
+    if (text.trim()) said.push(text);
+    calledTools.push(...toolCalls.map((c) => c.name));
 
     const toolResults: ToolResultBlock[] = [];
     for (const call of toolCalls) {
@@ -1631,7 +1665,16 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
           reason,
         });
         options.onEvent?.({ type: "subagent_finished", name: options.profile.name, depth });
-        return { role: "assistant", origin: reply.origin, blocks: [{ type: "text", text: reason }] };
+        return {
+          role: "assistant",
+          origin: reply.origin,
+          blocks: [{ type: "text", text: reason }],
+          unfinished: {
+            cause: `it kept failing (${consecutiveFailRepeats} identical failures on "${toolName}")`,
+            toolCalls: calledTools,
+            partial: said,
+          },
+        };
       }
     } else {
       lastFailSig = null;
@@ -1642,14 +1685,20 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
   // Still calling tools on its last step: hand back what it said on the way, marked as partial.
   options.onEvent?.({ type: "step_limit_reached", role: options.profile.name, steps: maxTurns });
   options.onEvent?.({ type: "subagent_finished", name: options.profile.name, depth });
-  const said = history
-    .filter((m): m is AssistantMessage => m.role === "assistant")
-    .flatMap((m) => m.blocks.flatMap((b) => (b.type === "text" && b.text.trim() ? [b.text] : [])));
   const partial = [
     `[partial] Subagent "${options.profile.name}" stopped at its limit of ${maxTurns} steps before it finished; treat what follows as incomplete, not as a finished review.`,
     ...(said.length > 0 ? said : ["It had not written anything yet."]),
   ].join("\n\n");
-  return { role: "assistant", origin: lastOrigin, blocks: [{ type: "text", text: partial }] };
+  return {
+    role: "assistant",
+    origin: lastOrigin,
+    blocks: [{ type: "text", text: partial }],
+    unfinished: {
+      cause: `it ran out of steps (limit ${maxTurns})`,
+      toolCalls: calledTools,
+      partial: said,
+    },
+  };
 }
 
 /** What the lead says when it pauses at its step limit. The person reads it, so it is in the product's language. */
