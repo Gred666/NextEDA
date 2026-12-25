@@ -133,6 +133,7 @@ fn install(root: &Path, ids: &[&str]) {
                 enabled: true,
                 installed_at_ms: 0,
                 market: None,
+                withdrawn: None,
                 source: Source::Folder {
                     location: "D:/插件".into(),
                 },

@@ -77,6 +77,44 @@ pub struct Installed {
     /// The market it came from (#449).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub market: Option<String>,
+    /// Set when that market took this version back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawn: Option<Withdrawal>,
+}
+
+/// Why an installed version was taken back, and whether the person goes on using it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Withdrawal {
+    pub reason: String,
+    /// Nobody can switch a malicious version back on.
+    pub malicious: bool,
+    /// The plugin the market says to use instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<String>,
+    /// The number of the market file that said so; only a later one takes it back.
+    pub sequence: u64,
+    /// The person was told and chose to go on using it.
+    #[serde(default)]
+    pub allowed: bool,
+}
+
+impl Withdrawal {
+    pub fn blocks(&self) -> bool {
+        self.malicious || !self.allowed
+    }
+
+    /// What the person can do about it.
+    pub fn advice(&self) -> String {
+        let mut advice = match &self.replacement {
+            Some(other) => format!("换成 {other}，或卸载它"),
+            None => "更新到没撤下的版本，或卸载它".to_owned(),
+        };
+        if !self.malicious {
+            advice.push_str("；确实还要用，在插件页选「仍要使用」");
+        }
+        advice
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -548,6 +586,16 @@ pub fn load_user_plugins(
     let mut taken = builtins.to_vec();
     let mut problems = Vec::new();
     for (id, record) in state.plugins.iter().filter(|(_, r)| r.enabled) {
+        if let Some(withdrawn) = record.withdrawn.as_ref().filter(|w| w.blocks()) {
+            problems.push(PluginProblem {
+                plugin: Some(id.clone()),
+                file: record.market.clone().unwrap_or_default(),
+                line: None,
+                message: format!("目录撤下了装着的版本，已停用：{}", withdrawn.reason),
+                fix: withdrawn.advice(),
+            });
+            continue;
+        }
         match load_one(&plugins_dir, id, record, &taken) {
             Ok(plugin) => taken.push(plugin),
             Err(mut problem) => {

@@ -178,6 +178,14 @@ fn check_market(location: &str) -> Result<()> {
     let market = Market::load(&installer, location).map_err(|p| anyhow::anyhow!("{p}"))?;
     let mut failed = 0;
     for entry in &market.entries {
+        // A version can stay listed until there is a fixed one; nobody can install it.
+        if let Some(taken) = market.withdrawal(&entry.id, &entry.version) {
+            println!(
+                "withdrawn\t{}\t{}\t{}",
+                entry.id, entry.version, taken.reason
+            );
+            continue;
+        }
         match market.stage(&installer, &entry.id) {
             Ok(_) => println!("ok\t{}\t{}", entry.id, entry.version),
             Err(problem) => {
@@ -237,6 +245,10 @@ fn run_mcp(args: &[&str]) -> Result<()> {
     }
     let project = project.ok_or_else(|| anyhow::anyhow!("mcp requires --project <dir>"))?;
     let data_dir = user_data_dir()?;
+    // What a market has withdrawn since the last time takes effect as the project opens; the
+    // session does not wait for it, and follows the record as soon as it is written.
+    let markets = data_dir.clone();
+    std::thread::spawn(move || nexteda_host::market::refresh(&markets));
     nexteda_host::serve_stdio(
         &project,
         plugins.as_deref(),

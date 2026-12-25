@@ -76,6 +76,9 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "acceptWithdrawn": {
+            "type": "boolean"
+          },
           "enabled": {
             "type": "boolean"
           },

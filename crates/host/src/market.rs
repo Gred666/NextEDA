@@ -5,7 +5,7 @@
 //! a market listed can still be seen when it cannot be reached. See `docs/插件市场.md`.
 
 use crate::plugin_install::{Installer, Staged};
-use crate::user_plugins::{PluginProblem, bad_path};
+use crate::user_plugins::{PluginProblem, Withdrawal, bad_path, inspect_plugin, read_state};
 use crate::workspace::{display_path, write_json_atomic};
 use nexteda_plugin_sdk::PluginPermissions;
 use serde::{Deserialize, Serialize};
@@ -124,6 +124,22 @@ struct Index {
     /// Goes up every time the file changes.
     sequence: u64,
     plugins: Vec<Entry>,
+    #[serde(default)]
+    withdrawn: Vec<Withdrawn>,
+}
+
+/// Versions a market takes back, for those who have them and those who might install them.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Withdrawn {
+    pub id: String,
+    /// Exact versions, or `"*"` for all of them.
+    pub versions: Vec<String>,
+    pub reason: String,
+    #[serde(default)]
+    pub malicious: bool,
+    #[serde(default)]
+    pub replacement: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,6 +169,8 @@ pub struct Market {
     pub location: String,
     root: Root,
     pub entries: Vec<Entry>,
+    sequence: u64,
+    withdrawn: Vec<Withdrawn>,
     /// Set when this is the copy kept from an earlier read, because the market could not be
     /// read now or what it serves now was refused.
     pub stale: Option<Stale>,
@@ -180,7 +198,14 @@ fn is_address(text: &str) -> bool {
 impl Market {
     /// Read the index at `location`. It is fetched each time, and kept: when it cannot be
     /// fetched, or what comes back is refused, the kept copy is returned with the reason.
+    /// What it withdraws is marked on the plugins installed from it.
     pub fn load(installer: &Installer, location: &str) -> Result<Market> {
+        let market = Market::read(installer, location)?;
+        market.mark_installed(installer)?;
+        Ok(market)
+    }
+
+    fn read(installer: &Installer, location: &str) -> Result<Market> {
         let fresh = fetch(installer, location).and_then(|raw| accept(installer, location, &raw));
         let problem = match fresh {
             Ok(index) => return Ok(Market::new(location, index, None)),
@@ -217,7 +242,53 @@ impl Market {
             location: location.to_owned(),
             root,
             entries: index.plugins,
+            sequence: index.sequence,
+            withdrawn: index.withdrawn,
             stale,
+        }
+    }
+
+    /// What says `version` of `id` is taken back; a malicious entry wins over another.
+    pub fn withdrawal(&self, id: &str, version: &str) -> Option<&Withdrawn> {
+        self.withdrawn
+            .iter()
+            .filter(|w| w.id == id && w.versions.iter().any(|v| v == version || v == "*"))
+            .max_by_key(|w| w.malicious)
+    }
+
+    /// Record on each plugin installed from this market whether its version is withdrawn. The
+    /// host reads that record, so it holds with the market out of reach too.
+    fn mark_installed(&self, installer: &Installer) -> Result<()> {
+        let _lock = installer.lock()?;
+        let plugins_dir = installer.data_dir.join("plugins");
+        let mut state = read_state(&plugins_dir)?;
+        let mut changed = false;
+        for (id, record) in &mut state.plugins {
+            if record.market.as_ref() != Some(&self.location) {
+                continue;
+            }
+            // Files that cannot be read are not loaded anyway.
+            let Ok(found) = inspect_plugin(&plugins_dir.join("store").join(&record.dir)) else {
+                continue;
+            };
+            let before = record.withdrawn.clone();
+            record.withdrawn = match self.withdrawal(id, &found.manifest.version) {
+                Some(taken) => Some(Withdrawal {
+                    reason: taken.reason.clone(),
+                    malicious: taken.malicious,
+                    replacement: taken.replacement.clone(),
+                    sequence: self.sequence,
+                    // Saying yes to one version of the story is not saying yes to "malicious".
+                    allowed: !taken.malicious && before.as_ref().is_some_and(|b| b.allowed),
+                }),
+                // Only a later file than the one that withdrew it can take that back.
+                None => before.clone().filter(|b| b.sequence >= self.sequence),
+            };
+            changed |= record.withdrawn != before;
+        }
+        match changed {
+            true => installer.write_state(&state),
+            false => Ok(()),
         }
     }
 
@@ -230,6 +301,13 @@ impl Market {
                 "刷新插件列表",
             )
         })?;
+        if let Some(taken) = self.withdrawal(&entry.id, &entry.version) {
+            return Err(problem(
+                &self.location,
+                format!("目录撤下了这个版本：{}", taken.reason),
+                "等目录列出没撤下的版本",
+            ));
+        }
         let mut staged = match &self.root {
             _ if is_address(&entry.source) => installer.stage(&entry.source)?,
             Root::Folder(folder) => installer.stage(&display_path(&folder.join(&entry.source)))?,
@@ -319,7 +397,9 @@ fn parse(location: &str, value: &Value) -> Result<Index> {
     if index.sequence == 0 {
         return unknown("sequence 要从 1 开始", "让目录的维护者改");
     }
-    check(&index.plugins).map_err(|why| problem(&shown, why, "让目录的维护者改这一条"))?;
+    check(&index.plugins)
+        .and_then(|()| check_withdrawn(&index.withdrawn))
+        .map_err(|why| problem(&shown, why, "让目录的维护者改这一条"))?;
     Ok(index)
 }
 
@@ -368,6 +448,62 @@ fn accept(installer: &Installer, location: &str, raw: &[u8]) -> Result<Index> {
     Ok(index)
 }
 
+/// Text that reaches a person as it was written, and is not too long to show.
+fn plain(text: &str, max: usize) -> bool {
+    text.chars().count() <= max
+        && !text
+            .chars()
+            .any(|c| c.is_control() || crate::confirm::is_invisible_format_char(c))
+}
+
+fn check_withdrawn(withdrawn: &[Withdrawn]) -> std::result::Result<(), String> {
+    if withdrawn.len() > MAX_LISTED {
+        return Err(format!("withdrawn 超过 {MAX_LISTED} 条"));
+    }
+    for taken in withdrawn {
+        let id = taken.id.escape_debug().to_string();
+        let replacement = taken.replacement.as_deref().unwrap_or("-");
+        if !plain(&taken.id, 64) || !plain(replacement, 64) {
+            return Err(format!(
+                "撤下清单里 {id} 的 id 或 replacement 太长，或含看不见的字符"
+            ));
+        }
+        if taken.reason.trim().is_empty() || !plain(&taken.reason, 200) {
+            return Err(format!("撤下清单里 {id} 要写 reason（200 字以内）"));
+        }
+        if taken.versions.is_empty() || !taken.versions.iter().all(|v| plain(v, 32)) {
+            return Err(format!(
+                "撤下清单里 {id} 要写 versions（版本号，全部撤下写 \"*\"）"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Look at every added market again, so that what one has withdrawn since takes effect. A market
+/// out of reach changes nothing: what it withdrew before stays on record.
+pub fn refresh(data_dir: &Path) {
+    let installer = Installer {
+        data_dir,
+        builtins: &[],
+        cancelled: &|| false,
+        allow_local_git: false,
+    };
+    let locations = added(&data_dir.join("plugins")).unwrap_or_else(|problem| {
+        eprintln!("nexteda-host warning: {problem}");
+        Vec::new()
+    });
+    for location in locations {
+        let problem = match Market::load(&installer, &location) {
+            Ok(market) => market.stale.map(|stale| stale.problem),
+            Err(problem) => Some(problem),
+        };
+        if let Some(problem) = problem {
+            eprintln!("nexteda-host warning: plugin market: {problem}");
+        }
+    }
+}
+
 /// Rules that need no download.
 fn check(entries: &[Entry]) -> std::result::Result<(), String> {
     if entries.len() > MAX_LISTED {
@@ -379,12 +515,6 @@ fn check(entries: &[Entry]) -> std::result::Result<(), String> {
         if !seen.insert(&entry.id) {
             return Err(format!("{id} 列了两次"));
         }
-        let plain = |text: &str, max: usize| {
-            text.chars().count() <= max
-                && !text
-                    .chars()
-                    .any(|c| c.is_control() || crate::confirm::is_invisible_format_char(c))
-        };
         if !plain(&entry.id, 64) || !plain(&entry.name, 40) || !plain(&entry.version, 32) {
             return Err(format!("{id} 的 id、名字或版本太长，或含看不见的字符"));
         }
