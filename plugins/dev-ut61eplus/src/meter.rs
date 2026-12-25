@@ -1,6 +1,8 @@
 //! What a frame says: the unit of its mode and range, the flags, and whether it is over range.
-//! The table is a set of protocol facts from public notes (`docs/UT61E+仪器插件.md` names them);
-//! the vendor's own document has not been checked and no meter has been tried. A mode or range the
+//! The table comes from public notes (`docs/UT61E+仪器插件.md` names them) and was checked
+//! against the vendor's document on 2026-12-25 (厂家文档：已核对; modes page 5, ranges page 6,
+//! flags page 8). That document gives no range table for LPF, duty cycle, continuity and diode.
+//! No meter has been tried. A mode or range the
 //! table does not list is `None`, never a guess.
 
 use crate::frame::Frame;
