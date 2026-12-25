@@ -196,6 +196,17 @@ describe("AgentSession", () => {
     expect(JSON.stringify(sent)).not.toContain("sk-ant-12345678");
   });
 
+  it("跨截断边界的密钥先抹掉再截断，不漏前半段", () => {
+    const key = "sk-ant-12345678";
+    const { session, sent, emit } = setup(secretRedactor({ ANTHROPIC_API_KEY: key }));
+    session.handle(start("t1"));
+    emit(called("a", "w", { blob: `${"x".repeat(MAX_TOOL_TEXT_CHARS - 20)}${key}` }));
+    emit(ended("a", `${"y".repeat(MAX_TOOL_TEXT_CHARS - 6)}${key}`));
+    const wire = JSON.stringify(sent);
+    expect(wire).not.toContain("sk-ant");
+    expect(wire).not.toContain(key);
+  });
+
   it("停在步数上限、反复失败时，用普通话说清楚，不露内部叫法", () => {
     const say = (e: AgentEvent) => (toTurnEvent(e) as { text: string }).text;
     const failed = {

@@ -1981,7 +1981,7 @@ async function announceCall(
   const of: ToolEventCall = { role, callId: randomUUID(), name: call.name };
   const emit = (event: AgentEvent) =>
     onEvent?.(event.type === "tool_blocked" ? { ...event, reason: redactor.text(event.reason) } : event);
-  const args = JSON.parse(redactor.text(JSON.stringify(call.arguments))) as Record<string, unknown>;
+  const args = redactor.args(call.arguments);
   emit({ type: "tool_called", ...of, args });
   const started = performance.now();
   const ended = (result: ToolResultBlock) => {

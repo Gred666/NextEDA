@@ -186,8 +186,9 @@ export class AgentSession {
       const run = event.subagentRunId;
       if (run && !this.helpers.has(run)) this.helpers.set(run, this.helpers.size + 1);
       const input = JSON.stringify(event.args, null, 2);
+      const redacted = this.redact(input);
       // 参数里出现了密钥：文字抹掉，对象不发（对象不能原样抹），界面退回只写动作名
-      const sendable = input.length <= MAX_TOOL_TEXT_CHARS && this.redact(input) === input;
+      const sendable = input.length <= MAX_TOOL_TEXT_CHARS && redacted === input;
       this.send({
         type: "turn/event",
         turnId,
@@ -195,7 +196,7 @@ export class AgentSession {
           kind: "tool",
           callId,
           name: event.name,
-          input: this.redact(clip(input)),
+          input: clip(redacted),
           ...(sendable ? { args: event.args } : {}),
           ...(run ? { helper: this.helpers.get(run) as number } : {}),
         },
@@ -212,7 +213,7 @@ export class AgentSession {
         event:
           event.type === "tool_blocked"
             ? { kind: "tool", callId, name: event.name, input: "", blocked: this.redact(event.reason) }
-            : { kind: "tool_result", callId, isError: event.isError, text: this.redact(clip(event.text)) },
+            : { kind: "tool_result", callId, isError: event.isError, text: clip(this.redact(event.text)) },
       });
       return;
     }

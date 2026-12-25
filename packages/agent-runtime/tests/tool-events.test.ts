@@ -1,13 +1,14 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type AgentEvent,
   AgentProfileRegistry,
   type AssistantMessage,
   DELEGATE_SUBAGENT_TOOL_NAME,
   type HostMcpGateway,
+  JsonlSessionStore,
   LeadEngineerAgent,
   type ModelTurnInput,
   PolicyEngine,
@@ -20,6 +21,7 @@ import {
 
 const dirs: string[] = [];
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
@@ -75,7 +77,12 @@ const done = reply([{ type: "text", text: "done" }]);
 /** The lead makes each entry of `lead` in turn; a subagent makes `subagent`, then answers. */
 function setup(
   lead: ToolCallBlock[][],
-  options: { subagent?: ToolCallBlock[]; hostDelays?: Record<string, number> } = {},
+  options: {
+    subagent?: ToolCallBlock[];
+    hostDelays?: Record<string, number>;
+    apiKey?: string;
+    persist?: boolean;
+  } = {},
 ) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-tool-events-"));
   dirs.push(dir);
@@ -102,16 +109,23 @@ function setup(
     },
   };
   const events: AgentEvent[] = [];
+  const sessionStore = options.persist ? new JsonlSessionStore(dir, "desktop") : undefined;
   const agent = new LeadEngineerAgent({
     projectRoot: dir,
-    target: { provider: "anthropic", model: "m", effort: "medium" },
+    target: {
+      provider: "anthropic",
+      model: "m",
+      effort: "medium",
+      ...(options.apiKey ? { apiKey: options.apiKey } : {}),
+    },
     transport,
     policy: new PolicyEngine(),
     profiles,
     host: host(options.hostDelays),
+    ...(sessionStore ? { sessionStore } : {}),
     onEvent: (event) => events.push(event),
   });
-  return { agent, events };
+  return { agent, events, dir, sessionStore };
 }
 
 type ToolEvent = Extract<AgentEvent, { callId: string }>;
@@ -235,5 +249,55 @@ describe("tool events", () => {
     expect(good?.text).toMatch(/^contents of \[hidden-secret:/);
     // Not through the output gate: a host that threw.
     expect(thrown?.text).toMatch(/^Tool execution error: cannot read \[hidden-secret:/);
+  });
+
+  it("never breaks tool events when known secrets contain escapes, quotes, or collide with JSON escapes", async () => {
+    const newlineCollision = "ntoken_123456";
+    const trailingBackslash = "secret123\\";
+    const jsonSyntax = 'path":"value';
+    const richSecret = 'a"b\\c\nd1234';
+    vi.stubEnv("NEWLINE_COLLIDE_TOKEN", newlineCollision);
+    vi.stubEnv("SLASH_SECRET_KEY", trailingBackslash);
+    vi.stubEnv("JSON_SYNTAX_SECRET", jsonSyntax);
+    vi.stubEnv("RICH_SECRET_TOKEN", richSecret);
+
+    const { agent, events } = setup([
+      [
+        call("c1", "read", { path: "line1\ntoken_123456" }),
+        call("c2", "read", { path: 'secret123"' }),
+        call("c3", "read", { path: "value" }),
+        call("c4", "read", { path: richSecret }),
+      ],
+    ]);
+    await agent.runTurn("x");
+
+    expect(of(events, "tool_called")).toHaveLength(4);
+    expect(of(events, "tool_ended").every((e) => !e.isError)).toBe(true);
+    expect(of(events, "tool_called")[0]?.args.path).toBe("line1\ntoken_123456");
+    expect(of(events, "tool_called")[1]?.args.path).toBe('secret123"');
+    expect(of(events, "tool_called")[2]?.args.path).toBe("value");
+    expect(of(events, "tool_called")[3]?.args.path).toMatch(/^\[hidden-secret:[0-9a-f]{8}\]$/);
+    expect(JSON.stringify(toolEvents(events))).not.toContain(richSecret);
+    expectPaired(events);
+  });
+
+  it("keeps tool_ended completion order alongside early session saves in a parallel step", async () => {
+    const { agent, events, sessionStore } = setup([[read("a", "slow"), read("b", "fast")]], {
+      hostDelays: { slow: 120, fast: 10 },
+      persist: true,
+    });
+    await agent.runTurn("x");
+
+    const [slow, fast] = of(events, "tool_called");
+    expect(of(events, "tool_ended").map((e) => e.callId)).toEqual([fast?.callId, slow?.callId]);
+    expect(results(agent).map((r) => r.call_id)).toEqual(["a", "b"]);
+    expect(sessionStore).toBeDefined();
+    const records = readFileSync(sessionStore?.filePath ?? "", "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { kind: string; result?: ToolResultBlock });
+    const early = records.filter((r) => r.kind === "tool_result");
+    expect(early.map((r) => r.result?.call_id)).toEqual(["b"]);
+    expectPaired(events);
   });
 });

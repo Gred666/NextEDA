@@ -494,7 +494,9 @@ function finishTurn(
           parts:
             outcome === "done"
               ? i.parts
-              : i.parts.map((p) => (p.type === "tool" && !p.result ? { ...p, stopped: true as const } : p)),
+              : i.parts.map((p) =>
+                  p.type === "tool" && !p.result && !p.blocked ? { ...p, stopped: true as const } : p,
+                ),
           ...(error ? { error } : {}),
           ...(action ? { action } : {}),
           ...(detail ? { detail } : {}),
