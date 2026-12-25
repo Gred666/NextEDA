@@ -8,9 +8,18 @@ use std::path::Path;
 
 use super::now_ms;
 
-/// One script per schema version, in order; `user_version` counts how many have run. A released
-/// script is never edited: a change is a new entry.
-pub(super) const MIGRATIONS: &[&str] = &[SCHEMA_V1];
+/// One migration step per schema version, in order; `user_version` counts how many have run.
+/// A released step is never edited: a change is a new entry.
+pub(super) enum Step {
+    Sql(&'static str),
+    RebuildSearch(&'static str),
+}
+
+pub(super) const MIGRATIONS: &[Step] = &[Step::Sql(SCHEMA_V1), Step::RebuildSearch(SCHEMA_V2)];
+
+const SCHEMA_V2: &str = "
+CREATE INDEX IF NOT EXISTS records_part_id ON records (part_id);
+";
 
 const SCHEMA_V1: &str = "
 CREATE TABLE parts (
@@ -102,7 +111,7 @@ pub(super) fn user_version(conn: &Connection) -> Result<i64> {
 
 /// Forward only, all steps in one transaction. An existing library is copied aside first; one
 /// written by a newer host is refused.
-pub(super) fn migrate(conn: &mut Connection, migrations: &[&str], dir: &Path) -> Result<()> {
+pub(super) fn migrate(conn: &mut Connection, migrations: &[Step], dir: &Path) -> Result<()> {
     let known = migrations.len() as i64;
     if user_version(conn)? == known {
         return Ok(());
@@ -130,8 +139,16 @@ pub(super) fn migrate(conn: &mut Connection, migrations: &[&str], dir: &Path) ->
         backup(&Connection::open(path)?, &copy)
             .with_context(|| format!("back up to {} before upgrading", copy.display()))?;
     }
-    for script in &migrations[from as usize..] {
-        tx.execute_batch(script)?;
+    for step in &migrations[from as usize..] {
+        match step {
+            Step::Sql(script) => tx.execute_batch(script)?,
+            Step::RebuildSearch(script) => {
+                if !script.trim().is_empty() {
+                    tx.execute_batch(script)?;
+                }
+                super::rebuild_search_index(&tx)?;
+            }
+        }
     }
     tx.pragma_update(None, "user_version", known)?;
     tx.commit()?;
