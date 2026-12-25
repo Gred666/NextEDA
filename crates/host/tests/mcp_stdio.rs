@@ -3154,7 +3154,11 @@ fn list_in_market(market: &Path, version: &str) -> Result<()> {
         .env("NEXTEDA_DATA_DIR", market.join("../checking"))
         .output()?;
     let checked: Value = serde_json::from_slice(&checked.stdout)?;
-    let index = json!({ "schemaVersion": 1, "plugins": [{
+    let before = fs::read(market.join("marketplace.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|index| index["sequence"].as_u64());
+    let index = json!({ "schemaVersion": 2, "sequence": before.unwrap_or(0) + 1, "plugins": [{
         "id": "liwei.parts", "name": "公司常用料", "version": version,
         "digest": checked["digest"], "permissions": checked["manifest"]["permissions"],
         "source": "parts"
@@ -3208,6 +3212,7 @@ fn plugin_manager_installs_and_updates_from_a_market() -> Result<()> {
     let asked = &client.server_requests.last().context("prompt")?["params"];
     assert_eq!(asked["_meta"]["io.nexteda/card"]["market"], location);
 
+    let first = fs::read(market.join("marketplace.json"))?;
     // The market lists a newer one: it shows as an update and `plugin_update` takes it.
     list_in_market(&market, "1.1.0")?;
     let listed = client.call_tool("market_list", json!({}))?;
@@ -3220,15 +3225,33 @@ fn plugin_manager_installs_and_updates_from_a_market() -> Result<()> {
     assert_eq!(done["structuredContent"]["status"], "installed", "{done}");
     assert_eq!(installed_versions(&mut client)?, ["1.1.0"]);
 
+    // The first file put back: refused, the newer list stays, and nothing goes back a version.
+    fs::write(market.join("marketplace.json"), first)?;
+    let listed = client.call_tool("market_list", json!({}))?;
+    let shown = &listed["structuredContent"]["markets"][0];
+    assert!(
+        shown["problem"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("旧")),
+        "{listed}"
+    );
+    assert_eq!(shown["plugins"][0]["version"], "1.1.0", "{listed}");
+    assert_eq!(shown["plugins"][0]["update"], false, "{listed}");
+
     // Offline or gone: that market says why, the plugin stays.
     let hidden = scratch.path().join("moved");
     fs::rename(&market, &hidden)?;
     let listed = client.call_tool("market_list", json!({}))?;
+    let shown = &listed["structuredContent"]["markets"][0];
     assert!(
-        listed["structuredContent"]["markets"][0]["problem"].is_object(),
+        shown["problem"].is_object() && shown["asOfMs"].is_u64(),
         "{listed}"
     );
+    assert_eq!(shown["plugins"][0]["version"], "1.1.0", "{listed}");
     assert_eq!(installed_versions(&mut client)?, ["1.1.0"]);
+    // Adding takes what can be read now, not the copy kept from before.
+    let again = client.call_tool("market_add", at.clone())?;
+    assert_eq!(again["structuredContent"]["status"], "refused", "{again}");
     fs::rename(&hidden, &market)?;
 
     let removed = client.call_tool("market_remove", json!({ "location": location }))?;

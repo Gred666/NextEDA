@@ -263,7 +263,12 @@ impl PluginManager {
                             "installed": version, "update": update })
                     })
                     .collect();
-                json!({ "location": location, "plugins": rows })
+                let mut listed = json!({ "location": location, "plugins": rows });
+                if let Some(stale) = &market.stale {
+                    listed["problem"] = json!(stale.problem);
+                    listed["asOfMs"] = json!(stale.fetched_at_ms);
+                }
+                listed
             })
             .collect();
         json!({ "markets": markets })
@@ -302,8 +307,13 @@ impl PluginManager {
             }
             let (this, ct, at) = (self.clone(), ctx.ct.clone(), location.clone());
             let loaded = blocking(move || {
-                Market::load(&this.installer(&[], &|| ct.is_cancelled()), &at)
-                    .map(|market| market.entries.len())
+                Market::load(&this.installer(&[], &|| ct.is_cancelled()), &at).and_then(|market| {
+                    match market.stale {
+                        // Adding takes what is there now, not what was kept from before.
+                        Some(stale) => Err(stale.problem),
+                        None => Ok(market.entries.len()),
+                    }
+                })
             })
             .await?;
             let count = match loaded {
