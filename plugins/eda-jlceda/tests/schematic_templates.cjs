@@ -35,7 +35,7 @@ function editor(calls = []) {
 }
 
 const drawing = () => ({
-  target, reserved:['Footprint', 'Unique ID'], units:{},
+  target, reserved:['Footprint', 'Unique ID'], units:{}, remove:{parts:[], wires:[], symbols:{}},
   parts:[{designator:'R1', libraryUuid:'l', name:'n', x:0, y:0, rotation:0, mirror:false, pins:[['1', -20, 0], ['2', 20, 0]]}],
   wires:[{line:[[20, 0, 60, 0]], net:'A'}, {line:[[-20, 0, -40, 0]], net:null}],
   symbols:[{type:'Ground', net:'GND', x:-40, y:0, rotation:270}],

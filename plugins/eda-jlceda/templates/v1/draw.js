@@ -1,12 +1,21 @@
 // Write a checked drawing plan (`schematic.rs`). What was saved is read back after a reopen,
 // so this only confirms each answer and that the files are on disk.
-const {parts,wires,symbols,noConnect,properties,reserved,units} = __NEXTEDA_ARGS__;
+const {parts,wires,symbols,noConnect,properties,reserved,units,remove} = __NEXTEDA_ARGS__;
 const near = (a,b) => Math.abs(a-b) <= 0.25;
 // The editor refuses to look up a designator that several units share, so those come with their IDs.
 async function drawnAs(designator) {
   const keys = units[designator]?.map(primitiveId=>({primitiveId})) ?? [{designator}];
   return Promise.all(keys.map(async key=>inner(await eda.sch_SourcePrimitiveComponent.get({...identity,...key}))));
 }
+// What goes, goes first: a new part may take the designator or the place of a removed one.
+// `removePinWires` and `withWires` are not used: they take whole wire objects with other pins on them.
+for (const primitiveId of remove.wires) inner(await eda.sch_SourcePrimitiveWire.remove({...identity,primitiveId}));
+for (const [primitiveId,type] of Object.entries(remove.symbols)) {
+  if (type === "netflag") inner(await eda.sch_SourcePrimitiveComponent.removeNetFlag({...identity,primitiveId}));
+  else inner(await eda.sch_SourcePrimitiveComponent.remove({...identity,primitiveId}));
+}
+for (const primitiveId of remove.parts) inner(await eda.sch_SourcePrimitiveComponent.remove({...identity,primitiveId}));
+await persist();
 for (const {pins,...options} of parts) {
   const {primitiveId,designator} = inner(await eda.sch_SourcePrimitiveComponent.add({...identity,...options}));
   check(designator === options.designator,"placed "+designator+" instead of "+options.designator);

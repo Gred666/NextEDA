@@ -1707,6 +1707,29 @@ M30
 - **真机**（4.1.128.eafc08c8，隐藏运行，上面那份两页工程的临时副本，经 MCP 子进程）：在 `P2` 放 C99，两脚各接一个新网络，`verified`（127.7 s），语义差异只有 `partsAdded:[C99]` 和两个新网络，`openEnds` 列出这两个单脚网络；源工程逐字节不变。同一工程在 `P1` 上加电容也是 `verified`（120.6 s）。
 - **没做**：`jlceda_read_board`、`jlceda_check_design`、`jlceda_export_manufacturing`、`jlceda_render_visuals`、`jlceda_read_ratlines`、`jlceda_apply_pcb` 没有 `page` 参数，多页工程上直接拒绝（`select one schematic page: P1, P2`），不是误报，但用户带来的多页工程还读不了。
 
+### 删除器件、断开引脚（#375）
+
+原理图工具原来只能加。审图查出「两个 CC 脚共用一颗电阻」这类问题后，没法在原图上改。
+
+#### 调研（4.1.128.eafc08c8，无头会话，临时目录里的两页工程，2026-12-25）
+
+只用官方源数据接口（`SCH_Source*`，画图已经在用），每项在一份新副本上做一次，前后都读画布和网表：
+
+| 调用 | 实测 |
+| --- | --- |
+| `SCH_SourcePrimitiveWire.removePinWires`（J1 的 CC2 脚） | 删掉引脚上的整个导线对象。对象上还接着别的引脚时会一起断开 |
+| `SCH_SourcePrimitiveComponent.update` 改 `x` | 器件移动，**连线不跟着走**，两个脚都从网络上掉下来 |
+| `SCH_SourcePrimitiveComponent.remove`（`withWires:true`） | 器件和脚上的导线对象删掉；导线另一头的电源、地符号留在原处悬空 |
+| `removeNetFlag`、`SCH_SourcePrimitiveWire.remove` | 可用；画布图元 ID 和源数据 ID 是同一个 |
+
+#### 做法
+
+- `jlceda_plan_schematic` / `jlceda_apply_schematic` 加两个字段：`remove`（位号）、`disconnect`（引脚，如 `J1.B5`）。先删后画，同一次调用里可以删掉 R2、再放一个新的 R2 接到别的网络。
+- 不用 `removePinWires` 和 `withWires`，它们会连累别的引脚。由规划器算：从要断开的引脚沿导线往外走，走到别的引脚、接点或符号为止，只删这一段；整段没有任何引脚要保留时，连同符号一起删。一个导线对象只删掉一部分时，整个对象删掉、把剩下的段原样画回去。
+- 没点名的引脚不掉网：它只靠被删的那段接在某个网络上时，给它补一个同名网络标签。删完只剩一个引脚的网络在 `openEnds` 和 `warnings` 里列出来。
+- 写后关窗重开核对：网表、器件、没点名的导线和符号逐项比对。任何一处不符，把副本的文件放回写前的样子、重开确认和写前读到的一样，返回 `failed`；确认不了才是 `unknown_outcome`。只加东西的画图也走同一套撤回。
+- 不做：移动（下一个 PR）；两个引脚直接顶在一起、没有导线时断不开，报出来让调用方处理。PCB 不动。
+
 ### 实现记录：按编号读元件库 `jlceda_read_parts`（#372、#369）
 
 选型检查的料号、引脚两关要对照元件库读回，之前这份 JSON 靠模型从别处抄，插件核不出真假。现在由这个工具读回并写成文件。

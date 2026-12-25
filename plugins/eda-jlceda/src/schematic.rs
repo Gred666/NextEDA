@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod removal;
+use removal::Removal;
+
 /// Editor schematic units are 10 mil; library pins sit on a 5-unit grid.
 const GRID: f64 = 5.0;
 /// Points closer than this are one point to the editor (`doc api SCH_PrimitiveWire`).
@@ -39,10 +42,14 @@ const RESERVED: [&str; 9] = [
 /// Properties that say which part this is: changing the text alone would not change the part.
 const IDENTITY: [&str; 3] = ["Designator", "Supplier", "Supplier Part"];
 
-/// One drawing request: everything in it is added to one schematic page.
+/// One drawing request for one schematic page: what to take away, then what to add.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct SchematicEdit {
+    /// Designators of parts to delete, with the wires that only they used.
+    pub remove: Vec<String>,
+    /// Pins to take off whatever they are connected to, like `J1.B5`.
+    pub disconnect: Vec<String>,
     pub parts: Vec<PartPlacement>,
     pub nets: Vec<NetPins>,
     pub wires: Vec<WirePath>,
@@ -298,6 +305,8 @@ pub(crate) struct Plan {
     nets: BTreeMap<String, BTreeSet<String>>,
     no_connect: BTreeSet<(String, String)>,
     properties: BTreeMap<String, BTreeMap<String, String>>,
+    removed: BTreeSet<String>,
+    removal: Removal,
 }
 
 impl SchematicEdit {
@@ -310,16 +319,20 @@ impl SchematicEdit {
     pub(crate) fn check(&self) -> Result<()> {
         let pins: usize = self.nets.iter().map(|n| n.pins.len()).sum();
         ensure!(
-            !(self.parts.is_empty()
+            !(self.remove.is_empty()
+                && self.disconnect.is_empty()
+                && self.parts.is_empty()
                 && self.nets.is_empty()
                 && self.wires.is_empty()
                 && self.no_connect.is_empty()
                 && self.properties.is_empty()),
-            "nothing to draw: give parts, nets, wires, noConnect or properties"
+            "nothing to draw: give remove, disconnect, parts, nets, wires, noConnect or properties"
         );
         ensure!(
-            self.parts.len() <= MAX_PARTS && pins + self.wires.len() <= MAX_WIRES,
-            "one call draws at most {MAX_PARTS} parts and {MAX_WIRES} net pins and wires; split the drawing"
+            self.parts.len() <= MAX_PARTS
+                && self.remove.len() <= MAX_PARTS
+                && pins + self.wires.len() + self.disconnect.len() <= MAX_WIRES,
+            "one call draws or removes at most {MAX_PARTS} parts and {MAX_WIRES} net pins and wires; split the drawing"
         );
         for part in &self.parts {
             ensure!(
@@ -343,14 +356,24 @@ impl Plan {
             units: units(snapshot)?,
             ..Planner::default()
         };
-        planner.segments = existing_segments(snapshot, &planner)?;
+        let mut wires = wires(snapshot)?;
+        let removal = planner.remove(edit, state, &wires)?;
+        wires.retain(|wire| !removal.wires.contains(&wire.id));
+        for (n, (pieces, net)) in removal.redrawn.iter().enumerate() {
+            wires.push(removal::Wire {
+                id: format!("redrawn {n}"),
+                net: net.clone().unwrap_or_default(),
+                pieces: pieces.clone(),
+            });
+        }
+        planner.segments = existing_segments(&wires, &planner);
         planner.existing = planner.segments.len();
         planner.place(edit, snapshot, found)?;
-        planner.connect(edit);
+        planner.connect(edit, &removal.labels);
         planner.leave_open(edit);
         planner.set_properties(edit);
         planner.check_wires();
-        planner.finish(edit, found)
+        planner.finish(edit, found, removal)
     }
 
     pub(crate) fn operations(&self) -> usize {
@@ -378,12 +401,21 @@ impl Plan {
 
     /// Where every new part and its pins would land, for a caller still laying out the page.
     pub(crate) fn preview(&self) -> Value {
-        json!({
+        let mut preview = json!({
             "drawable": self.problems.is_empty(),
             "problems": self.problems,
             "warnings": self.warnings,
             "parts": self.layout,
-        })
+        });
+        if !self.removed.is_empty() || !self.removal.is_empty() {
+            preview["removes"] = json!({
+                "parts": self.removed,
+                "wires": self.removal.wires.len(),
+                "symbols": self.removal.symbols.len(),
+                "redrawnWires": self.removal.redrawn.len(),
+            });
+        }
+        preview
     }
 
     /// Every way the reopened page differs from this plan; empty means it was drawn as asked.
@@ -391,25 +423,83 @@ impl Plan {
         let (old, new) = (&before["snapshot"], &after["snapshot"]);
         let mut found = Vec::new();
         let actual = net_table(&new["nets"])?;
-        let names: BTreeSet<&String> = self.nets.keys().chain(actual.keys()).collect();
-        for net in names {
-            let empty = BTreeSet::new();
-            let want = self.nets.get(net).unwrap_or(&empty);
-            let got = actual.get(net).unwrap_or(&empty);
+        // The editor numbers unnamed nets as it likes, so those are matched by their pins.
+        let list = |a: &BTreeSet<String>, b: &BTreeSet<String>| {
+            a.difference(b).cloned().collect::<Vec<_>>().join(" ")
+        };
+        let unnamed = |net: &str| net.starts_with('$');
+        let pins_of_unnamed = |nets: &BTreeMap<String, BTreeSet<String>>| -> BTreeSet<_> {
+            nets.iter()
+                .filter(|(net, _)| unnamed(net))
+                .map(|(_, pins)| pins.clone())
+                .collect()
+        };
+        let (planned, saved) = (pins_of_unnamed(&self.nets), pins_of_unnamed(&actual));
+        let empty = BTreeSet::new();
+        let mut differ = |net: &str, want: &BTreeSet<String>, got: &BTreeSet<String>| {
             if want != got {
-                let list = |a: &BTreeSet<String>, b: &BTreeSet<String>| {
-                    a.difference(b).cloned().collect::<Vec<_>>().join(" ")
-                };
                 found.push(format!(
                     "net {net}: missing [{}], unexpected [{}]",
                     list(want, got),
                     list(got, want)
                 ));
             }
+        };
+        let names: BTreeSet<&String> = self.nets.keys().chain(actual.keys()).collect();
+        for net in names.into_iter().filter(|net| !unnamed(net)) {
+            let want = self.nets.get(net).unwrap_or(&empty);
+            differ(net, want, actual.get(net).unwrap_or(&empty));
         }
+        for (net, pins) in actual.iter().filter(|(net, _)| unnamed(net)) {
+            if !planned.contains(pins) {
+                differ(net, &empty, pins);
+            }
+        }
+        for (net, pins) in self.nets.iter().filter(|(net, _)| unnamed(net)) {
+            if !saved.contains(pins) {
+                differ(net, pins, &empty);
+            }
+        }
+        let taking_away = !self.removed.is_empty() || !self.removal.is_empty();
         for (name, part) in object(&old["parts"])? {
+            if self.removed.contains(name) {
+                if !self.placed.contains_key(name) && new["parts"].get(name).is_some() {
+                    found.push(format!("part {name} is still there"));
+                }
+                continue;
+            }
             if new["parts"][name] != *part {
                 found.push(format!("existing part {name} changed"));
+            }
+            let asked = self.properties.contains_key(name)
+                || self.no_connect.iter().any(|(part, _)| part == name);
+            if taking_away && !asked && before["details"][name] != after["details"][name] {
+                found.push(format!("existing part {name} was turned or relabelled"));
+            }
+        }
+        if taking_away {
+            for (kind, table, gone) in [
+                (
+                    "wire",
+                    "wires",
+                    self.removal.wires.iter().collect::<BTreeSet<_>>(),
+                ),
+                ("symbol", "symbols", self.removal.symbols.keys().collect()),
+            ] {
+                let (old, new) = if table == "wires" {
+                    (&old[table], &new[table])
+                } else {
+                    (&before[table], &after[table])
+                };
+                for (id, item) in object(old)? {
+                    if gone.contains(id) {
+                        if new.get(id).is_some() {
+                            found.push(format!("{kind} {id} is still there"));
+                        }
+                    } else if !kept(item, &new[id]) {
+                        found.push(format!("{kind} {id} changed, which was not asked for"));
+                    }
+                }
             }
         }
         for name in object(&new["parts"])?.keys() {
@@ -544,9 +634,16 @@ fn units(snapshot: &Value) -> Result<BTreeMap<String, Vec<String>>> {
     Ok(found)
 }
 
+/// A wire or symbol that was not named: the same, except that a wire without a name may take
+/// the one of the net it was joined to.
+fn kept(old: &Value, new: &Value) -> bool {
+    let unnamed_wire = old.get("line").is_some() && old["net"] == "";
+    old == new || unnamed_wire && old["line"] == new["line"]
+}
+
 /// The canvas lists a wire as `[x1,y1,x2,y2, ...]`, four numbers per straight piece.
-fn existing_segments(snapshot: &Value, planner: &Planner) -> Result<Vec<Segment>> {
-    let mut segments = Vec::new();
+fn wires(snapshot: &Value) -> Result<Vec<removal::Wire>> {
+    let mut wires = Vec::new();
     for (id, wire) in object(&snapshot["wires"])? {
         let line: Vec<f64> = match serde_json::from_value::<Vec<f64>>(wire["line"].clone()) {
             Ok(flat) => flat,
@@ -555,19 +652,33 @@ fn existing_segments(snapshot: &Value, planner: &Planner) -> Result<Vec<Segment>
                 .concat(),
         };
         ensure!(line.len().is_multiple_of(4), "shape of wire {id}");
-        let mut pieces: Vec<Segment> = line
-            .chunks_exact(4)
-            .map(|c| Segment {
-                from: (c[0], c[1]),
-                to: (c[2], c[3]),
+        wires.push(removal::Wire {
+            id: id.clone(),
+            net: wire["net"].as_str().unwrap_or_default().to_owned(),
+            pieces: line
+                .chunks_exact(4)
+                .map(|c| ((c[0], c[1]), (c[2], c[3])))
+                .collect(),
+        });
+    }
+    Ok(wires)
+}
+
+fn existing_segments(wires: &[removal::Wire], planner: &Planner) -> Vec<Segment> {
+    let mut segments = Vec::new();
+    for wire in wires {
+        let mut pieces: Vec<Segment> = wire
+            .pieces
+            .iter()
+            .map(|&(from, to)| Segment {
+                from,
+                to,
                 net: None,
             })
             .collect();
         // A wire named only by a power symbol has no name of its own; a pin on it tells.
-        let net = wire["net"]
-            .as_str()
+        let net = Some(wire.net.clone())
             .filter(|n| !n.is_empty())
-            .map(str::to_owned)
             .or_else(|| {
                 planner.pins().find_map(|(id, pin)| {
                     pieces
@@ -582,7 +693,7 @@ fn existing_segments(snapshot: &Value, planner: &Planner) -> Result<Vec<Segment>
         }
         segments.extend(pieces);
     }
-    Ok(segments)
+    segments
 }
 
 fn valid_designator(name: &str) -> bool {
@@ -620,6 +731,7 @@ struct Planner {
     no_connect: BTreeSet<(String, String)>,
     /// The symbols of each part on the page that is drawn as several units.
     units: BTreeMap<String, Vec<String>>,
+    removed: BTreeSet<String>,
 }
 
 impl Planner {
@@ -638,10 +750,103 @@ impl Planner {
             .map(|(net, _)| net.as_str())
     }
 
+    /// Take `edit.remove` and `edit.disconnect` off the page as planned so far.
+    fn remove(
+        &mut self,
+        edit: &SchematicEdit,
+        state: &Value,
+        wires: &[removal::Wire],
+    ) -> Result<Removal> {
+        let mut cut = BTreeMap::new();
+        for reference in &edit.disconnect {
+            match self.resolve(reference) {
+                Ok(pins) => {
+                    for (id, pin) in pins {
+                        let wired = self.net_of(&id).is_some()
+                            || wires.iter().any(|w| {
+                                w.pieces
+                                    .iter()
+                                    .any(|&(a, b)| same(a, pin.at) || same(b, pin.at))
+                            });
+                        if wired {
+                            cut.insert(id, pin.at);
+                        } else {
+                            self.problems.push(format!("{id} is not connected"));
+                        }
+                    }
+                }
+                Err(e) => self.problems.push(e.to_string()),
+            }
+        }
+        for name in &edit.remove {
+            match self.parts.get(name) {
+                Some(part) => cut.extend(
+                    part.pins
+                        .iter()
+                        .map(|pin| (format!("{name}.{}", pin.number), pin.at)),
+                ),
+                None => self
+                    .problems
+                    .push(format!("remove: no part {name} on this page")),
+            }
+        }
+        if edit.remove.is_empty() && edit.disconnect.is_empty() {
+            return Ok(Removal::default());
+        }
+        let kept: Vec<(String, Point)> = self
+            .pins()
+            .filter(|(id, _)| !cut.contains_key(id))
+            .map(|(id, pin)| (id, pin.at))
+            .collect();
+        let before = self.nets.clone();
+        let mut removal = Removal::plan(
+            &cut,
+            &kept,
+            wires,
+            &state["symbols"],
+            &mut self.nets,
+            &mut self.problems,
+        )?;
+        for name in &edit.remove {
+            if self.parts.remove(name).is_some() {
+                self.removed.insert(name.clone());
+                let units = self.units.remove(name);
+                let single = || {
+                    state["snapshot"]["parts"][name]["id"]
+                        .as_str()
+                        .map(|id| vec![id.to_owned()])
+                };
+                removal.parts.extend(
+                    units
+                        .or_else(single)
+                        .with_context(|| format!("no ID of {name}"))?,
+                );
+            }
+        }
+        // Say which nets the cut leaves with a single pin.
+        for (net, pins) in &before {
+            let left: Vec<&str> = pins
+                .iter()
+                .map(String::as_str)
+                .filter(|pin| !cut.contains_key(*pin))
+                .collect();
+            if left.len() == 1 && left.len() < pins.len() && !net.starts_with('$') {
+                self.warnings
+                    .push(format!("{} is left alone on net {net}", left.join(" ")));
+            }
+        }
+        Ok(removal)
+    }
+
     fn place(&mut self, edit: &SchematicEdit, snapshot: &Value, found: &Value) -> Result<()> {
         // The editor refuses a repeated designator only on the same page.
         let mut taken: BTreeSet<String> = self.parts.keys().cloned().collect();
-        taken.extend(object(&snapshot["placements"])?.keys().cloned());
+        taken.extend(
+            object(&snapshot["placements"])?
+                .keys()
+                .filter(|name| !self.removed.contains(*name))
+                .cloned(),
+        );
         taken.extend(
             self.nets
                 .values()
@@ -675,6 +880,11 @@ impl Planner {
             }
             let device: Device = serde_json::from_value(answer.clone())
                 .with_context(|| format!("library data of {}", part.lcsc))?;
+            if self.removed.contains(name) {
+                self.warnings.push(format!(
+                    "{name} is removed and placed anew: the PCB sees a different part"
+                ));
+            }
             let at = (part.x, part.y);
             let turned = |p| pose(p, part.rotation, part.mirror);
             let pins = device
@@ -768,9 +978,9 @@ impl Planner {
         }
     }
 
-    fn connect(&mut self, edit: &SchematicEdit) {
+    fn connect(&mut self, edit: &SchematicEdit, labels: &[NetPins]) {
         let mut stubs = Vec::new();
-        for entry in &edit.nets {
+        for entry in edit.nets.iter().chain(labels) {
             if !valid_net(&entry.net) {
                 self.problems
                     .push(format!("net {:?}: {NET_RULE}", entry.net));
@@ -1062,7 +1272,7 @@ impl Planner {
         self.problems.extend(problems);
     }
 
-    fn finish(mut self, edit: &SchematicEdit, found: &Value) -> Result<Plan> {
+    fn finish(mut self, edit: &SchematicEdit, found: &Value, removal: Removal) -> Result<Plan> {
         // The page frame, when the page has one.
         if let Ok(sheet) = serde_json::from_value::<Bounds>(found["sheet"].clone()) {
             for (name, part) in self.parts.iter().filter(|(_, p)| p.new) {
@@ -1112,19 +1322,26 @@ impl Planner {
                 }))
             })
             .collect();
-        let wires = self.wire_objects();
+        let mut wires: Vec<Value> = removal.wire_objects().collect();
+        wires.extend(self.wire_objects());
         let symbols: Vec<&Value> = self.symbols.iter().map(|(symbol, _)| symbol).collect();
         let script = json!({
             "parts": parts, "wires": wires, "symbols": symbols,
             "noConnect": self.no_connect, "properties": edit.properties, "reserved": RESERVED,
             "units": self.units,
+            "remove": {
+                "parts": removal.parts, "wires": removal.wires, "symbols": removal.symbols,
+            },
         });
         Ok(Plan {
             operations: parts.len()
                 + wires.len()
                 + symbols.len()
                 + self.no_connect.len()
-                + edit.properties.len(),
+                + edit.properties.len()
+                + removal.parts.len()
+                + removal.wires.len()
+                + removal.symbols.len(),
             problems: self.problems,
             warnings: self.warnings,
             layout,
@@ -1137,6 +1354,8 @@ impl Planner {
             nets: self.nets,
             no_connect: self.no_connect,
             properties: edit.properties.clone(),
+            removed: self.removed,
+            removal,
         })
     }
 }

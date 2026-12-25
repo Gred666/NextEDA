@@ -288,15 +288,20 @@ fn main() {
             ok(&format!(r#"{{"parts":[{ams},{none}]}}"#));
         }
         // What `MockCli::set_page` stored: the page before and, once drawn, after the edit.
+        // As with a layout, what the page reads as follows from the project's files.
         ["invoke", ..] if ["resolve", "inspect", "draw"].contains(&action.as_str()) => {
             let page = Path::new(r"__PAGE__");
-            let drawn = page.join("drawn");
+            let id = flag("--session").unwrap_or_default();
+            let project = sessions().iter().find(|r| r[0] == id).map(|r| r[4].clone());
+            let sheet = || Path::new(project.as_deref().unwrap()).with_file_name("sheet.drawn");
+            let remembered = mode.contains("remember_edit") && page.join("edited").exists();
             let file = match action.as_str() {
                 "resolve" => "library.json",
-                "inspect" if drawn.exists() => "after.json",
+                "inspect" if sheet().exists() || remembered => "after.json",
                 "inspect" => "before.json",
                 _ => {
-                    fs::write(drawn, "").unwrap();
+                    fs::write(sheet(), "").unwrap();
+                    fs::write(page.join("edited"), "").unwrap();
                     if mode.contains("lose_draw_reply") {
                         fail("EXECUTION_TIMEOUT");
                     }

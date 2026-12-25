@@ -289,14 +289,14 @@ impl JlcedaMcpServer {
             ),
             tool_def(
                 "jlceda_plan_schematic",
-                "Work out a schematic drawing for jlceda_apply_schematic without writing anything: same arguments, checked against the page as it is now. Returns `drawable`, every problem at once (unknown or already connected pin, overlapping parts, a wire that would short two nets), and for each new part its body box and the position of every pin. Use it to learn a symbol's size and pins and to adjust positions until `drawable` is true. Coordinates are in 10 mil units, Y up, multiples of 5; an A4 page spans about x 0-1170, y 0-825 with the title block at the lower right. Rotation is counter-clockwise, then mirror flips left and right.",
+                "Work out a schematic drawing for jlceda_apply_schematic without writing anything: same arguments, checked against the page as it is now. Returns `drawable`, every problem at once (unknown or already connected pin, overlapping parts, a wire that would short two nets), for each new part its body box and the position of every pin, and with remove or disconnect what would be deleted and drawn again under `removes`. Use it to learn a symbol's size and pins and to adjust positions until `drawable` is true. Coordinates are in 10 mil units, Y up, multiples of 5; an A4 page spans about x 0-1170, y 0-825 with the title block at the lower right. Rotation is counter-clockwise, then mirror flips left and right.",
                 schematic_schema(false),
                 true,
                 false,
             ),
             tool_def(
                 "jlceda_apply_schematic",
-                "Draw on one schematic page of a host-isolated .eprj3 workcopy in one edit: place library parts by LCSC number at coordinates, put pins on nets, draw wires, mark unused pins no-connect, set part properties. Use it for any real schematic, after jlceda_search_parts for the LCSC numbers and jlceda_plan_schematic for the layout (coordinates are explained there). A pin is \"U1.3\" or \"U1.VDD\": a pin number wins over a name, and a name takes every pin with that name. `nets` gives each pin a short wire carrying the net name (as: label) or a power/ground symbol; pins with the same net name are connected wherever they are. `wires` draws visible wires through pins and [x, y] points, adding corners where needed. Net names have no spaces or lower-case letters. status verified: the copy was closed, reopened and read back with exactly the requested parts, nets, no-connects and properties, and nothing else changed. status failed or unsupported: nothing was written, correct the request and call again. status unknown_outcome: the copy may hold part of the drawing and `detail` lists the differences; do not call again on that copy. Check `openEnds` for unconnected pins and nets with a single pin, because the official check does not report them. The PCB is not updated. Under a NextEDA host pass render:true for before/after renders in the run directory; run standalone, pass renderDir instead.",
+                "Draw on one schematic page of a host-isolated .eprj3 workcopy in one edit: delete parts and disconnect pins (first), then place library parts by LCSC number at coordinates, put pins on nets, draw wires, mark unused pins no-connect, set part properties. Use it for any real schematic, after jlceda_search_parts for the LCSC numbers and jlceda_plan_schematic for the layout (coordinates are explained there). A pin is \"U1.3\" or \"U1.VDD\": a pin number wins over a name, and a name takes every pin with that name. `nets` gives each pin a short wire carrying the net name (as: label) or a power/ground symbol; pins with the same net name are connected wherever they are. `wires` draws visible wires through pins and [x, y] points, adding corners where needed. Net names have no spaces or lower-case letters. To change what is there: `disconnect` takes a pin off its wire up to the next pin, joint or symbol, so other pins stay connected (those that only hung on that wire get a net label); `remove` deletes parts with the wires only they used. To move a pin to another net, name it in `disconnect` and in `nets`. status verified: the copy was closed, reopened and read back with exactly the requested result, and nothing else changed. status failed or unsupported: the copy is as it was, correct the request and call again. status unknown_outcome: the copy may hold part of the drawing and `detail` lists the differences; do not call again on that copy. Check `openEnds` for unconnected pins and nets with a single pin, because the official check does not report them. The PCB is not updated. Under a NextEDA host pass render:true for before/after renders in the run directory; run standalone, pass renderDir instead.",
                 schematic_schema(true),
                 false,
                 true,
@@ -1198,6 +1198,17 @@ fn schematic_schema(renders: bool) -> JsonObject {
             "workcopyManifest": { "type": "string" },
             "board": { "type": "string" },
             "page": { "type": "string", "description": "Schematic page name; needed when the board has several pages" },
+            "remove": {
+                "type": "array",
+                "maxItems": crate::schematic::MAX_PARTS,
+                "description": "Designators of parts on this page to delete, like \"R2\"",
+                "items": { "type": "string" }
+            },
+            "disconnect": {
+                "type": "array",
+                "description": "Pins to take off what they are connected to, like \"J1.B5\"",
+                "items": { "type": "string" }
+            },
             "parts": {
                 "type": "array",
                 "maxItems": crate::schematic::MAX_PARTS,
