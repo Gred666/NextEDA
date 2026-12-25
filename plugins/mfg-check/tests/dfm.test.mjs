@@ -294,6 +294,25 @@ test('DFM-002 spacing: track-to-track, pad-to-track, BGA pad-to-track, SMD pad-t
     );
   assert.equal(bgaPadTrack(0.09).findings.filter(f => f.ruleId === 'DFM-002').length, 0, 'BGA pad-to-track exact 0.09 mm passes');
   assert.equal(bgaPadTrack(0.08).findings.filter(f => f.ruleId === 'DFM-002' && f.severity === 'error').length, 1);
+
+  // On 4L 2 oz outer copper (eff.limit = 0.15 mm), 1 oz BGA relaxations (0.0762 / 0.09 mm) MUST NOT bypass 0.15 mm!
+  const bga2oz = runDfmOnFiles(
+    baseBoard({
+      'Gerber_TopLayer.GTL': gerber(
+        [[10, 'C,0.08'], [11, 'C,0.60'], [12, 'C,0.30']],
+        [
+          'D12*', ...bgaPads,
+          'D10*', `X${g(9.8)}Y${g(10 + 0.19 + 0.09)}D02*`, `X${g(10.2)}Y${g(10 + 0.19 + 0.09)}D01*`,
+          'D11*', `X${g(20)}Y${g(15)}D03*`,
+        ],
+      ),
+      'Gerber_InnerLayer1.G1': gerber([[10, 'C,0.12']], ['D10*', `X${g(5)}Y${g(25)}D02*`, `X${g(15)}Y${g(25)}D01*`]),
+      'Gerber_InnerLayer2.G2': gerber([[10, 'C,0.12']], ['D10*', `X${g(5)}Y${g(27)}D02*`, `X${g(15)}Y${g(27)}D01*`]),
+    }),
+    { layers: 4, copperOz: 2, innerCopperOz: 1 },
+  );
+  assert.ok(bga2oz.findings.filter(f => f.ruleId === 'DFM-001' && f.severity === 'error').length >= 1, '4L 2oz BGA 0.08 mm trace must fail');
+  assert.ok(bga2oz.findings.filter(f => f.ruleId === 'DFM-002' && f.severity === 'error').length >= 1, '4L 2oz BGA 0.09 mm pad-to-track must fail');
 });
 
 // ---------------------------------------------------------------------------
@@ -503,12 +522,18 @@ test('DFM-007 outline clearance: centerline distance, V-Cut + thickness, and cas
   assert.equal(edgeBoard(0.35, { edgeType: 'vcut', boardThicknessMm: 1.6 }).findings.filter(f => f.ruleId === 'DFM-007' && f.severity === 'error').length, 1);
   assert.equal(edgeBoard(0.50, { edgeType: 'vcut', boardThicknessMm: 0.4 }).findings.filter(f => f.ruleId === 'DFM-007' && f.severity === 'error').length, 1);
 
-  // Castellated hole sitting directly on outline y=0 (#525 point #6): excluded from DFM-007!
+  // Castellated hole sitting directly on outline y=0 (#525 point #6): excluded from DFM-007,
+  // but still checked by DFM-005 against other nets' copper!
   const castellated = runDfmOnFiles(
     baseBoard({
       'Gerber_TopLayer.GTL': gerber(
-        [[11, 'C,0.60'], [12, 'C,1.20']],
-        ['D11*', `X${g(20)}Y${g(15)}D03*`, 'D12*', `X${g(10)}Y${g(0)}D03*`],
+        [[10, 'C,0.20'], [11, 'C,0.60'], [12, 'C,1.20']],
+        [
+          'D11*', `X${g(20)}Y${g(15)}D03*`,
+          'D12*', `X${g(10)}Y${g(0)}D03*`,
+          // Other-net track 0.24 mm from the 0.80 mm castellated hole wall (hole r=0.40, pad r=0.60, track r=0.10 -> y=0.74, bottom=0.64)
+          'D10*', `X${g(9.5)}Y${g(0.74)}D02*`, `X${g(10.5)}Y${g(0.74)}D01*`,
+        ],
       ),
       'Gerber_BottomLayer.GBL': gerber(
         [[11, 'C,0.60'], [12, 'C,1.20']],
@@ -518,6 +543,34 @@ test('DFM-007 outline clearance: centerline distance, V-Cut + thickness, and cas
     }),
   );
   assert.equal(castellated.findings.filter(f => f.ruleId === 'DFM-007').length, 0);
+  assert.ok(
+    castellated.findings.filter(f => f.ruleId === 'DFM-005' && f.severity === 'error').length >= 1,
+    'castellated holes must still be checked for DFM-005 hole-to-copper clearance to other nets',
+  );
+
+  // Non-castellated holes strictly inside the board outline whose pads protrude past y=0 MUST fail DFM-007
+  const nonCastellatedPth = runDfmOnFiles(
+    baseBoard({
+      'Gerber_TopLayer.GTL': gerber([[11, 'C,0.60'], [12, 'C,1.60']], ['D11*', `X${g(20)}Y${g(15)}D03*`, 'D12*', `X${g(10)}Y${g(0.54)}D03*`]),
+      'Gerber_BottomLayer.GBL': gerber([[11, 'C,0.60'], [12, 'C,1.60']], ['D11*', `X${g(20)}Y${g(15)}D03*`, 'D12*', `X${g(10)}Y${g(0.54)}D03*`]),
+      'Drill_PTH_Through.DRL': excellon([[1, 1.00]], ['T01', 'X10.0Y0.54']),
+    }),
+  );
+  assert.ok(
+    nonCastellatedPth.findings.filter(f => f.ruleId === 'DFM-007' && f.severity === 'error').length >= 1,
+    '1.0 mm PTH at y=0.54 (strictly inside outline) must not be treated as castellated',
+  );
+  const nonCastellatedVia = runDfmOnFiles(
+    baseBoard({
+      'Gerber_TopLayer.GTL': gerber([[11, 'C,0.60']], ['D11*', `X${g(20)}Y${g(15)}D03*`, `X${g(10)}Y${g(0.19)}D03*`]),
+      'Gerber_BottomLayer.GBL': gerber([[11, 'C,0.60']], ['D11*', `X${g(20)}Y${g(15)}D03*`, `X${g(10)}Y${g(0.19)}D03*`]),
+      'Drill_PTH_Through_Via.DRL': excellon([[1, 0.30]], ['T01', 'X20.0Y15.0', 'X10.0Y0.19']),
+    }),
+  );
+  assert.ok(
+    nonCastellatedVia.findings.filter(f => f.ruleId === 'DFM-007' && f.severity === 'error').length >= 1,
+    '0.30 mm via at y=0.19 (strictly inside outline) must not be treated as castellated',
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -556,6 +609,48 @@ test('DFM-008 silkscreen-to-pad: pass >=0.15, review in (0,0.15) without mask ov
   const padHit = silkBoard(-0.10).findings.filter(f => f.ruleId === 'DFM-008');
   assert.equal(padHit.length, 1);
   assert.equal(padHit[0].severity, 'error');
+
+  // Order-independent dedup: close stroke drawn BEFORE overlapping stroke on same pad -> only 1 error, 0 review
+  const closeThenOverlap = runDfmOnFiles(
+    baseBoard({
+      'Gerber_TopLayer.GTL': gerber(
+        [[11, 'C,0.60'], [12, 'R,1.00X1.00']],
+        ['D11*', `X${g(20)}Y${g(15)}D03*`, 'D12*', `X${g(10)}Y${g(10)}D03*`],
+      ),
+      'Gerber_TopSolderMaskLayer.GTS': gerber([[12, 'R,1.08X1.08']], ['D12*', `X${g(10)}Y${g(10)}D03*`]),
+      'Gerber_TopSilkscreenLayer.GTO': gerber(
+        [[10, 'C,0.20']],
+        [
+          'D10*',
+          // First stroke: 0.08 mm from pad (review)
+          `X${g(9)}Y${g(10.68)}D02*`, `X${g(11)}Y${g(10.68)}D01*`,
+          // Second stroke: directly over pad (error)
+          `X${g(9)}Y${g(10.0)}D02*`, `X${g(11)}Y${g(10.0)}D01*`,
+        ],
+      ),
+    }),
+  );
+  const fDedup = closeThenOverlap.findings.filter(f => f.ruleId === 'DFM-008');
+  assert.equal(fDedup.length, 1);
+  assert.equal(fDedup[0].severity, 'error');
+
+  // Clear polarity (%LPC) on silkscreen or solder mask -> skippedChecks (unverified), NOT false-positive error!
+  const clearSilk = runDfmOnFiles(
+    baseBoard({
+      'Gerber_TopLayer.GTL': gerber(
+        [[11, 'C,0.60'], [12, 'R,1.00X1.00']],
+        ['D11*', `X${g(20)}Y${g(15)}D03*`, 'D12*', `X${g(10)}Y${g(10)}D03*`],
+      ),
+      'Gerber_TopSolderMaskLayer.GTS': gerber([[12, 'R,1.08X1.08']], ['D12*', `X${g(10)}Y${g(10)}D03*`]),
+      'Gerber_TopSilkscreenLayer.GTO': gerber(
+        [[10, 'C,0.20'], [11, 'R,2.00X2.00']],
+        ['D10*', `X${g(9)}Y${g(10)}D02*`, `X${g(11)}Y${g(10)}D01*`, '%LPC*%', 'D11*', `X${g(10)}Y${g(10)}D03*`],
+      ),
+    }),
+  );
+  assert.equal(clearSilk.findings.filter(f => f.ruleId === 'DFM-008').length, 0);
+  assert.ok(clearSilk.skippedChecks.some(s => s.ruleId === 'DFM-008' && s.evidenceLevel === 'unverified'));
+  assert.equal(clearSilk.status, 'incomplete');
 });
 
 // ---------------------------------------------------------------------------
@@ -758,9 +853,17 @@ test('Upgrading packVersion or changing limits updates limitsSha256 and flags pr
   assert.ok(evPrior.at(-1).reference.includes(`nexteda.pack-stackup-jlcpcb@0.2.0:${prior.limitsSha256.slice(0, 12)}`));
   assert.ok(evAfter.at(-1).reference.includes(`nexteda.pack-stackup-jlcpcb@0.3.0:${after.limitsSha256.slice(0, 12)}`));
 
-  // Past reviewBy date -> flagged overdue and stale
+  // Past reviewBy date -> flagged overdue (for both bundled and custom limits), degrades status from pass, and emits unverified evidence
   const late = runDfmOnFiles(board, { today: '2027-04-01' });
   assert.match(late.limitsOverdue, /reviewBy 2027-03-25.*unverified/);
+  assert.equal(late.status, 'review', 'overdue pack must not return status pass');
+  const lateEv = dfmSuggestedEvidence(late, []);
+  assert.ok(lateEv.some(e => e.verdict === 'unverified' && e.subject.includes('reviewBy 2027-03-25')));
+
+  const lateCustom = runDfmOnFiles(board, { limits: doc, today: '2027-04-01' });
+  assert.match(lateCustom.limitsOverdue, /reviewBy 2027-03-25.*unverified/);
+  assert.equal(lateCustom.status, 'review');
+
   const lateStale = checkDfmStaleness(prior, {}, { today: '2027-04-01' });
   assert.equal(lateStale.stale, true);
   assert.ok(lateStale.reasons.some(r => r.includes('reviewBy')));

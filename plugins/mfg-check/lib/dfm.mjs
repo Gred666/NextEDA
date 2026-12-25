@@ -857,7 +857,7 @@ export function dfmCheck({
 
   const nowStr = today ?? new Date().toISOString().slice(0, 10);
   const limitsOverdue =
-    limitsSource === 'bundled' && doc.reviewBy && nowStr > doc.reviewBy
+    doc.reviewBy && nowStr > doc.reviewBy
       ? `DFM limits pack ${doc.packId}@${doc.packVersion} (read ${doc.snapshotDate}) passed reviewBy ${doc.reviewBy}; verify against JLCPCB capabilities (unverified)`
       : undefined;
 
@@ -941,7 +941,7 @@ export function dfmCheck({
     }
   }
 
-  // Detect castellated holes (plated holes whose center/spine sits on the board outline)
+  // Detect castellated holes (plated holes whose interior is actually cut by the board outline)
   if (outlineSegs.length > 0) {
     for (const h of drills.allPlated) {
       let minDist = Infinity;
@@ -949,7 +949,7 @@ export function dfmCheck({
         const info = segSegDistInfo(h.from, h.to, s.from, s.to);
         if (info.d < minDist) minDist = info.d;
       }
-      if (minDist <= h.r + 0.05) h.isCastellated = true;
+      if (minDist < h.r - EPS) h.isCastellated = true;
     }
   }
 
@@ -996,8 +996,12 @@ export function dfmCheck({
       for (const idx of cands) {
         const p = layer.prims[idx];
         if (p.primType !== 'flash') continue;
-        const hit = partDistInfo({ from: h.from, to: h.to, r: h.r, bbox: h.bbox }, p.parts[0], 0.02);
-        if (!hit || hit.d > 0.02) continue;
+        const holePart = { from: h.from, to: h.to, r: h.r, bbox: h.bbox };
+        const touchesFlash = p.parts.some(part => {
+          const hit = partDistInfo(holePart, part, 0.02);
+          return hit && hit.d <= 0.02;
+        });
+        if (!touchesFlash) continue;
         // Require the flash to actually cover/surround the hole center
         const centerDist = Math.hypot(p.at[0] - h.xMm, p.at[1] - h.yMm);
         if (centerDist <= h.r + 0.15 || h.isSlot) {
@@ -1069,11 +1073,16 @@ export function dfmCheck({
   for (const [side, role] of [['top', 'top_soldermask'], ['bottom', 'bottom_soldermask']]) {
     const src = byRole.get(role);
     if (!src) continue;
+    const meta = gerberMetaByFile.get(src.file);
+    if ((meta?.clearPolarityOps ?? 0) > 0) {
+      maskBySide[side] = { file: src.file, hasClear: true };
+      continue;
+    }
     try {
       const { prims } = buildLayerPrimitives(src, 0);
       const grid = new SpatialGrid(1.5);
       prims.forEach((p, i) => grid.insert(i, p.bbox));
-      maskBySide[side] = { file: src.file, prims, grid };
+      maskBySide[side] = { file: src.file, hasClear: false, prims, grid };
     } catch (err) {
       if (err instanceof CopperUnsupported) maskBySide[side] = { file: src.file, unsupported: err.message };
       else throw err;
@@ -1085,7 +1094,7 @@ export function dfmCheck({
     if (!layer.isOuter || layer.unsupported) continue;
     const side = layer.role === 'top_copper' ? 'top' : 'bottom';
     const mask = maskBySide[side];
-    if (!mask || mask.unsupported) continue;
+    if (!mask || mask.unsupported || mask.hasClear) continue;
     for (const p of layer.prims) {
       if (p.primType !== 'flash') continue;
       for (const mIdx of mask.grid.query(p.bbox, 0.01)) {
@@ -1121,6 +1130,7 @@ export function dfmCheck({
         trackMin('minTraceWidthMm', st.widthMm);
         const inBga =
           effectiveLayers >= 4 &&
+          copperOz <= 1 &&
           layer.isOuter &&
           layer.bgaZones.length > 0 &&
           (pointInZones(st.x0, st.y0, layer.bgaZones) || pointInZones(st.x, st.y, layer.bgaZones));
@@ -1168,7 +1178,7 @@ export function dfmCheck({
       }
       checkedRules.add('DFM-002');
       const padToTrackLimit = Math.max(rule.padToTrackMinMm, eff.limit);
-      const padToTrackBgaLimit = rule.padToTrackBgaMinMm;
+      const padToTrackBgaLimit = copperOz <= 1 ? rule.padToTrackBgaMinMm : Math.max(rule.padToTrackBgaMinMm, eff.limit);
       const smdPadToPadLimit = Math.max(rule.smdPadToPadDifferentNetMinMm, eff.limit);
       const maxSearch = Math.max(
         0.35,
@@ -1212,6 +1222,7 @@ export function dfmCheck({
             inferred = false;
           } else if (
             effectiveLayers >= 4 &&
+            copperOz <= 1 &&
             layer.isOuter &&
             aIsTrack &&
             bIsTrack &&
@@ -1483,9 +1494,9 @@ export function dfmCheck({
       checkedRules.add('DFM-005');
       const sideLimits = layer.isOuter ? rule.outer : rule.inner;
 
-      // Plated holes: check clearance to copper of DIFFERENT connected components
+      // Plated holes: check clearance to copper of DIFFERENT connected components (including castellated holes)
       drills.allPlated.forEach((h, hIdx) => {
-        if (h.isCastellated || !(h.diameterMm > 0)) return;
+        if (!(h.diameterMm > 0)) return;
         const limit = h.kind === 'via' ? sideLimits.viaMm : sideLimits.pthMm;
         const holeComp = holeConnectedPrims[hIdx].length > 0 ? dsu.find(holeConnectedPrims[hIdx][0]) : -1;
         const holePart = { from: h.from, to: h.to, r: h.r, bbox: h.bbox };
@@ -1675,6 +1686,8 @@ export function dfmCheck({
   ];
   let anySilkChecked8 = false;
   let anySilkChecked9 = false;
+  let silkSkipped8 = false;
+  let silkSkipped9 = false;
 
   for (const [side, silkRole, copperRole] of silkSides) {
     const silkSrc = byRole.get(silkRole);
@@ -1683,6 +1696,13 @@ export function dfmCheck({
     if (silkMeta?.isEmpty) {
       anySilkChecked8 = true;
       anySilkChecked9 = true;
+      continue;
+    }
+    if ((silkMeta?.clearPolarityOps ?? 0) > 0) {
+      addSkipped('DFM-008', `${silkSrc.file}: uses clear polarity (%LPC); vector silkscreen-to-pad check skipped`);
+      addSkipped('DFM-009', `${silkSrc.file}: uses clear polarity (%LPC); vector silkscreen width check skipped`);
+      silkSkipped8 = true;
+      silkSkipped9 = true;
       continue;
     }
 
@@ -1695,6 +1715,8 @@ export function dfmCheck({
       if (err instanceof CopperUnsupported) {
         addSkipped('DFM-008', `${silkSrc.file}: ${err.message}`);
         addSkipped('DFM-009', `${silkSrc.file}: ${err.message}`);
+        silkSkipped8 = true;
+        silkSkipped9 = true;
         continue;
       }
       throw err;
@@ -1777,8 +1799,14 @@ export function dfmCheck({
     // --- DFM-008: Silkscreen-to-Pad Clearance ---
     const copperLayer = copperData.find(l => l.role === copperRole && !l.unsupported);
     const mask = maskBySide[side];
+    if (mask?.hasClear) {
+      addSkipped('DFM-008', `${mask.file}: solder mask uses clear polarity (%LPC); silkscreen-to-pad check skipped`);
+      silkSkipped8 = true;
+      continue;
+    }
     if (!copperLayer && (!mask || mask.unsupported)) {
       addSkipped('DFM-008', `${silkSrc.file}: no matching copper or solder mask layer on ${side} side`);
+      silkSkipped8 = true;
       continue;
     }
     anySilkChecked8 = true;
@@ -1786,12 +1814,17 @@ export function dfmCheck({
     const minClear = rule8.minPadClearanceMm;
 
     // Exposed pads: copper flashes overlapping mask openings (or all non-via flashes if no mask layer exists).
-    const hasMask = Boolean(mask && !mask.unsupported && mask.prims.length > 0);
+    const hasMask = Boolean(mask && !mask.unsupported && !mask.hasClear && mask.prims.length > 0);
     const exposedPads = copperLayer
       ? copperLayer.prims.filter(p => p.primType === 'flash' && (hasMask ? p.isExposed : !p.isViaFlash))
       : [];
     const padGrid = new SpatialGrid(1.5);
     exposedPads.forEach((p, i) => padGrid.insert(i, p.bbox));
+
+    // Aggregate per pad / mask opening first so dedup is completely independent of primitive order.
+    const padErrors = new Map(); // padIdx -> { x, y, note }
+    const padReviews = new Map(); // padIdx -> { d, x, y }
+    const maskOnlyErrors = new Map(); // maskIdx -> { x, y }
 
     for (const sp of silkBuilt.prims) {
       let minPadDist = Infinity;
@@ -1823,43 +1856,71 @@ export function dfmCheck({
       if (padWitness) trackMin('minSilkToPadMm', minPadDist);
       if (minPadDist <= EPS || overlapsMask) {
         const w = padWitness && minPadDist <= EPS ? padWitness : maskWitness;
-        const key = nearestPadIdx >= 0 ? `DFM-008|error|${silkSrc.file}|pad:${nearestPadIdx}` : `DFM-008|error|${silkSrc.file}|mask:${nearestMaskIdx}`;
-        addFinding({
-          ruleId: 'DFM-008',
-          severity: 'error',
-          evidenceLevel: 'tool',
-          layer: silkSrc.file,
-          locationMm: { x: w.x, y: w.y },
-          measured: 0,
-          limit: minClear,
-          limitSource: makeLimitSource(rule8, `minimum pad-to-silkscreen clearance (${minClear} mm)`, false),
-          note: minPadDist <= EPS
-            ? `Silkscreen overlaps exposed copper pad (distance 0 mm < ${minClear} mm)`
-            : `Silkscreen overlaps solder mask opening (will be clipped at fabrication; min clearance ${minClear} mm)`,
-          dedupKey: key,
-        });
-      } else if (minPadDist < minClear - EPS) {
-        // 0 < d < 0.15 mm without overlapping pad or solder mask opening -> review (需人工复核), NOT error
-        if (dedupIndex.has(`DFM-008|error|${silkSrc.file}|pad:${nearestPadIdx}`)) continue;
-        addFinding({
-          ruleId: 'DFM-008',
-          severity: 'review',
-          evidenceLevel: 'unverified',
-          layer: silkSrc.file,
-          locationMm: { x: padWitness.x, y: padWitness.y },
-          measured: minPadDist,
-          limit: minClear,
-          limitSource: makeLimitSource(rule8, `minimum pad-to-silkscreen clearance (${minClear} mm)`, false),
-          note: `Silkscreen is ${round4(minPadDist)} mm from exposed pad (< ${minClear} mm) without overlapping mask opening（需人工复核）`,
-          dedupKey: `DFM-008|review|${silkSrc.file}|pad:${nearestPadIdx}`,
-        });
+        const note = minPadDist <= EPS
+          ? `Silkscreen overlaps exposed copper pad (distance 0 mm < ${minClear} mm)`
+          : `Silkscreen overlaps solder mask opening (will be clipped at fabrication; min clearance ${minClear} mm)`;
+        if (nearestPadIdx >= 0) {
+          if (!padErrors.has(nearestPadIdx)) padErrors.set(nearestPadIdx, { x: w.x, y: w.y, note });
+        } else if (nearestMaskIdx >= 0 && !maskOnlyErrors.has(nearestMaskIdx)) {
+          maskOnlyErrors.set(nearestMaskIdx, { x: w.x, y: w.y, note });
+        }
+      } else if (minPadDist < minClear - EPS && nearestPadIdx >= 0) {
+        const prev = padReviews.get(nearestPadIdx);
+        if (!prev || minPadDist < prev.d) {
+          padReviews.set(nearestPadIdx, { d: minPadDist, x: padWitness.x, y: padWitness.y });
+        }
       }
+    }
+
+    for (const [pIdx, err] of padErrors.entries()) {
+      addFinding({
+        ruleId: 'DFM-008',
+        severity: 'error',
+        evidenceLevel: 'tool',
+        layer: silkSrc.file,
+        locationMm: { x: err.x, y: err.y },
+        measured: 0,
+        limit: minClear,
+        limitSource: makeLimitSource(rule8, `minimum pad-to-silkscreen clearance (${minClear} mm)`, false),
+        note: err.note,
+        dedupKey: `DFM-008|error|${silkSrc.file}|pad:${pIdx}`,
+      });
+    }
+    for (const [mIdx, err] of maskOnlyErrors.entries()) {
+      addFinding({
+        ruleId: 'DFM-008',
+        severity: 'error',
+        evidenceLevel: 'tool',
+        layer: silkSrc.file,
+        locationMm: { x: err.x, y: err.y },
+        measured: 0,
+        limit: minClear,
+        limitSource: makeLimitSource(rule8, `minimum pad-to-silkscreen clearance (${minClear} mm)`, false),
+        note: err.note,
+        dedupKey: `DFM-008|error|${silkSrc.file}|mask:${mIdx}`,
+      });
+    }
+    for (const [pIdx, rev] of padReviews.entries()) {
+      if (padErrors.has(pIdx)) continue;
+      // 0 < d < 0.15 mm without overlapping pad or solder mask opening -> review (需人工复核), NOT error
+      addFinding({
+        ruleId: 'DFM-008',
+        severity: 'review',
+        evidenceLevel: 'unverified',
+        layer: silkSrc.file,
+        locationMm: { x: rev.x, y: rev.y },
+        measured: rev.d,
+        limit: minClear,
+        limitSource: makeLimitSource(rule8, `minimum pad-to-silkscreen clearance (${minClear} mm)`, false),
+        note: `Silkscreen is ${round4(rev.d)} mm from exposed pad (< ${minClear} mm) without overlapping mask opening（需人工复核）`,
+        dedupKey: `DFM-008|review|${silkSrc.file}|pad:${pIdx}`,
+      });
     }
   }
   if (anySilkChecked8) checkedRules.add('DFM-008');
-  else addSkipped('DFM-008', 'no silkscreen layer found in Gerber pack');
+  else if (!silkSkipped8) addSkipped('DFM-008', 'no silkscreen layer found in Gerber pack');
   if (anySilkChecked9) checkedRules.add('DFM-009');
-  else addSkipped('DFM-009', 'no silkscreen layer found in Gerber pack');
+  else if (!silkSkipped9) addSkipped('DFM-009', 'no silkscreen layer found in Gerber pack');
 
   // =========================================================================
   // DFM-010: Solder Mask Bridge (exposed copper pad edge-to-edge, 1:1 opening)
@@ -1867,10 +1928,16 @@ export function dfmCheck({
   const rule10 = rules.solderMaskBridge;
   const bridgeEff = lookupSolderMaskBridgeLimit(rule10, { copperOz, solderMaskColor });
   let anyBridgeChecked = false;
+  let bridgeSkippedClear = false;
 
   for (const [side, copperRole] of [['top', 'top_copper'], ['bottom', 'bottom_copper']]) {
     const mask = maskBySide[side];
     const copperLayer = copperData.find(l => l.role === copperRole && !l.unsupported && !l.hasClear);
+    if (mask?.hasClear) {
+      addSkipped('DFM-010', `${mask.file}: solder mask uses clear polarity (%LPC); solder mask bridge check skipped`);
+      bridgeSkippedClear = true;
+      continue;
+    }
     if (!mask || mask.unsupported || !copperLayer) continue;
     anyBridgeChecked = true;
     const exposedPads = copperLayer.prims.filter(p => p.primType === 'flash' && p.isExposed);
@@ -1907,7 +1974,7 @@ export function dfmCheck({
     }
   }
   if (anyBridgeChecked) checkedRules.add('DFM-010');
-  else addSkipped('DFM-010', 'requires matching outer copper and solder mask layers');
+  else if (!bridgeSkippedClear) addSkipped('DFM-010', 'requires matching outer copper and solder mask layers');
 
   // Sort findings deterministically: error first, then review/warning/info, then ruleId, layer, coords.
   const sevOrder = { error: 0, review: 1, warning: 2, info: 3 };
@@ -1932,7 +1999,7 @@ export function dfmCheck({
   let status = 'pass';
   if (summary.error > 0) status = 'fail';
   else if (skippedChecks.length > 0) status = 'incomplete';
-  else if (summary.review > 0) status = 'review';
+  else if (summary.review > 0 || limitsOverdue) status = 'review';
 
   return {
     schemaVersion: 1,
@@ -1991,6 +2058,9 @@ export function dfmSuggestedEvidence(result, exports = []) {
   if (result.summary.review > 0) {
     const ids = [...new Set(result.findings.filter(x => x.severity === 'review').map(x => x.ruleId))].join('、');
     entries.push({ subject: `需人工复核的 DFM 项（${result.summary.review} 条）：${ids}`, verdict: 'unverified', ...whole, dependsOn: [] });
+  }
+  if (result.limitsOverdue) {
+    entries.push({ subject: result.limitsOverdue, verdict: 'unverified', ...whole, dependsOn: [] });
   }
   return [...entries, whole];
 }
