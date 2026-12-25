@@ -1,6 +1,8 @@
+// Shared by several test crates, each of which uses part of it.
+#[allow(dead_code)]
 mod support;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use nexteda_eda_jlceda::{Change, Endpoint, Presence};
 
 fn pair() -> Vec<Change> {
@@ -27,8 +29,10 @@ fn schematic_round_trip() -> Result<()> {
     support::with_fixture(|cli, state| {
         let created = cli.create()?;
         let board = created.board().to_owned();
-        let source = cli.deliver(created)?;
-        let copy = cli.fork(&source, Some(&board))?;
+        let source = created.working_manifest().to_owned();
+        let workspace = tempfile::tempdir()?;
+        let manifest = support::host_workcopy(cli, &source, workspace.path())?;
+        let copy = cli.open_workcopy(&manifest, Some(&board))?;
 
         let before = cli.observe(&copy)?;
         assert_eq!(before.presence("R1")?, Presence::Neither);
@@ -82,9 +86,9 @@ fn schematic_round_trip() -> Result<()> {
         assert_eq!(std::fs::read_dir(&exports)?.count(), 4);
         assert!(std::fs::read_to_string(exports.join("design.asc"))?.contains("R1.2 R2.1"));
 
-        let published = cli.deliver(edited)?;
-        assert_ne!(source, published);
-        assert!(!state.join("session.json").exists());
-        Ok(Some(published))
+        assert_ne!(source, edited.working_manifest());
+        cli.ensure_closed(&[manifest.parent().context("workcopy folder")?])?;
+        // With NEXTEDA_KEEP_ROUND_TRIP=1 the editor's project is left in place to look at.
+        Ok(Some(source))
     })
 }

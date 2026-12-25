@@ -36,14 +36,15 @@ fn breaking_new_build_is_rejected_without_connecting_or_writing() -> Result<()> 
             } else { std::process::exit(1); }
         }"##,
     )?;
-    let error = Adapter::connect(dir.path(), Some(&exe))
+    let journal = dir.path().join("journal.jsonl");
+    let error = Adapter::connect_journaled(Some(&exe), std::fs::File::create(&journal)?)
         .err()
         .expect("breaking build must be rejected");
     assert!(
         error.to_string().contains("breaking API drift"),
         "unexpected error: {error:#}"
     );
-    let log = std::fs::read_to_string(dir.path().join("transactions.jsonl"))?;
+    let log = std::fs::read_to_string(journal)?;
     let rows = log
         .lines()
         .map(serde_json::from_str::<serde_json::Value>)
@@ -67,7 +68,7 @@ fn a_comparison_that_fails_is_not_called_drift() -> Result<()> {
             else { std::process::exit(1); }
         }"##,
     )?;
-    let error = Adapter::connect(dir.path(), Some(&exe))
+    let error = Adapter::connect_ephemeral(Some(&exe))
         .err()
         .expect("an editor that cannot be compared must not be used");
     let message = error.to_string();
@@ -95,23 +96,18 @@ fn new_major_build_is_refused_before_any_api_scan() -> Result<()> {
             marker.display()
         ),
     )?;
-    // Both ways in: the state-directory one and the one every tool call takes.
-    let state = dir.path().join("state");
-    for connected in [
-        Adapter::connect(&state, Some(&exe)),
-        Adapter::connect_ephemeral(Some(&exe)),
-    ] {
-        let error = connected.err().expect("a new major build must be refused");
-        assert!(
-            error.to_string().contains("new major version"),
-            "unexpected error: {error:#}"
-        );
-        assert!(
-            !marker.exists(),
-            "refused build was still asked to run: {:?}",
-            std::fs::read_to_string(&marker)
-        );
-    }
+    let error = Adapter::connect_ephemeral(Some(&exe))
+        .err()
+        .expect("a new major build must be refused");
+    assert!(
+        error.to_string().contains("new major version"),
+        "unexpected error: {error:#}"
+    );
+    assert!(
+        !marker.exists(),
+        "refused build was still asked to run: {:?}",
+        std::fs::read_to_string(&marker)
+    );
     Ok(())
 }
 
@@ -141,7 +137,7 @@ fn newer_build_is_compared_over_one_mcp_server() -> Result<()> {
             .unwrap()
             .push("HarmlessFutureApiClass".into());
     })?;
-    let adapter = Adapter::connect(&dir.path().join("state"), Some(&mock.exe))?;
+    let adapter = Adapter::connect_ephemeral(Some(&mock.exe))?;
     assert_eq!(adapter.build(), "4.1.124.compat01");
     let CompatibilityStatus::CompatibleWithWarning {
         baseline, drift, ..
@@ -175,7 +171,7 @@ fn a_misbehaving_mcp_server_falls_back_to_one_process_per_query() -> Result<()> 
     ] {
         mock.set_mode(mode)?;
         mock.clear_log()?;
-        let adapter = Adapter::connect(&dir.path().join(mode), Some(&mock.exe))?;
+        let adapter = Adapter::connect_ephemeral(Some(&mock.exe))?;
         let CompatibilityStatus::CompatibleWithWarning { drift, .. } = adapter.compatibility()
         else {
             panic!("{mode}: expected CompatibleWithWarning");
@@ -198,7 +194,7 @@ fn drift_outside_the_core_degrades_only_that_capability() -> Result<()> {
     mock.answer_with(|baseline| {
         baseline["signatures"]["PCB_Document.importChanges"]["params"][1]["required"] = true.into();
     })?;
-    let adapter = Adapter::connect(&dir.path().join("edit"), Some(&mock.exe))?;
+    let adapter = Adapter::connect_ephemeral(Some(&mock.exe))?;
     assert_eq!(
         degraded(&adapter),
         [Capability::SchematicWrite, Capability::PcbLayout]
@@ -216,7 +212,7 @@ fn drift_outside_the_core_degrades_only_that_capability() -> Result<()> {
         baseline["signatures"]["DMT_EditorControl.openDocument"]["params"][0]["required"] =
             false.into();
     })?;
-    let error = Adapter::connect(&dir.path().join("core"), Some(&mock.exe))
+    let error = Adapter::connect_ephemeral(Some(&mock.exe))
         .err()
         .expect("core drift must refuse the connection");
     let message = error.to_string();
@@ -246,7 +242,7 @@ fn degraded_entry_points_refuse_before_any_editor_call() -> Result<()> {
             baseline["signatures"][key]["isAsync"] = false.into();
         }
     })?;
-    let mut adapter = Adapter::connect(&root.join("state"), Some(&mock.exe))?;
+    let mut adapter = Adapter::connect_ephemeral(Some(&mock.exe))?;
     assert_eq!(degraded(&adapter).len(), 7);
     let project = adapter.open_workcopy(&fixtures::workcopy(&root, "board_wc")?, None)?;
     let out = root.join("out");
@@ -464,8 +460,9 @@ fn open_workcopy_rejects_relative_symlink_junction_non_eprj3_and_multi_eprj3() -
 #[ignore = "requires the pinned JLCEDA desktop CLI; reads static help only"]
 fn current_api_matches_the_reviewed_surface() -> Result<()> {
     let state = tempfile::tempdir()?;
+    let journal = state.path().join("journal.jsonl");
     let exe = std::env::var_os("NEXTEDA_EDA_CLI").map(PathBuf::from);
-    let report = Adapter::inspect_api(state.path(), exe.as_deref())?;
+    let report = Adapter::inspect_api_journaled(exe.as_deref(), std::fs::File::create(&journal)?)?;
     assert_eq!(report.client, report.baseline);
     assert!(!report.catalog_only);
     assert!(
@@ -476,7 +473,7 @@ fn current_api_matches_the_reviewed_surface() -> Result<()> {
         report.changed_signatures.is_empty() && report.unavailable.is_empty(),
         "{report:?}"
     );
-    let log = std::fs::read_to_string(state.path().join("transactions.jsonl"))?;
+    let log = std::fs::read_to_string(journal)?;
     for line in log.lines() {
         let event: serde_json::Value = serde_json::from_str(line)?;
         if let Some(args) = event["argv"].as_array() {

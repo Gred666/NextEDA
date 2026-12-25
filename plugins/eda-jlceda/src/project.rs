@@ -36,7 +36,6 @@ impl<'a> From<Option<&'a str>> for PageChoice<'a> {
 pub struct Project {
     pub(crate) manifest: PathBuf,
     pub(crate) target: Value,
-    source: Option<(PathBuf, Hashes)>,
     baseline: Hashes,
 }
 
@@ -289,12 +288,8 @@ impl Project {
 
     pub(crate) fn validate_output(&self, parent: &Path) -> Result<()> {
         ensure!(
-            !parent.starts_with(self.manifest.parent().unwrap())
-                && self
-                    .source
-                    .as_ref()
-                    .is_none_or(|(src, _)| !parent.starts_with(src)),
-            "export directory must be outside project trees"
+            !parent.starts_with(self.manifest.parent().unwrap()),
+            "export directory must be outside the project tree"
         );
         Ok(())
     }
@@ -365,7 +360,7 @@ impl Project {
     pub fn page(&self) -> &str {
         self.target["pageName"].as_str().unwrap()
     }
-    /// Path retained on failure. A caller should publish through deliver().
+    /// Path retained on failure. The host publishes it with `promote_workcopy`.
     pub fn working_manifest(&self) -> &Path {
         &self.manifest
     }
@@ -392,16 +387,7 @@ impl Project {
 
     pub(crate) fn check(&self, cli: &mut Adapter, check_work: bool) -> Result<()> {
         let dir = self.manifest.parent().unwrap();
-        let mut dirs = vec![dir];
-        if let Some((src, expected)) = &self.source {
-            ensure!(
-                inventory(src)? == *expected,
-                "source changed; retain copy at {}",
-                dir.display()
-            );
-            dirs.push(src);
-        }
-        cli.ensure_closed(&dirs)?;
+        cli.ensure_closed(&[dir])?;
         if check_work {
             check_working_inventory(dir, &self.baseline)?;
         }
@@ -494,76 +480,6 @@ fn session_paths_closed(value: &Value, dirs: &[&Path], kept: Option<&Lease>) -> 
     Ok(())
 }
 
-fn discard(dir: TempDir, error: anyhow::Error) -> anyhow::Error {
-    let path = dir.path().to_owned();
-    match dir.close() {
-        Ok(()) => error,
-        Err(e) => anyhow::anyhow!("{error:#}; cleanup {}: {e}", path.display()),
-    }
-}
-
-fn with_new_directory<T>(
-    parent: &Path,
-    init: impl FnOnce(&Path) -> Result<T>,
-) -> Result<(TempDir, T)> {
-    let dir = tempfile::Builder::new()
-        .prefix("nexteda-")
-        .rand_bytes(16)
-        .tempdir_in(parent)?;
-    match init(dir.path()) {
-        Ok(value) => Ok((dir, value)),
-        Err(error) => Err(discard(dir, error)),
-    }
-}
-
-fn prepare_copy(
-    source: &Path,
-    log: impl FnOnce(&Path, &Hashes) -> Result<()>,
-) -> Result<(TempDir, (PathBuf, Hashes))> {
-    let dir = source.parent().context("missing project directory")?;
-    let directory_name = dir.file_name().context("missing project directory name")?;
-    let matches_folder = if source.file_stem() == Some(directory_name) {
-        true
-    } else {
-        // The editor can change only the filename's case when saving on Windows.
-        let mut expected_name = directory_name.to_os_string();
-        expected_name.push(".");
-        expected_name.push(source.extension().context("missing manifest extension")?);
-        let expected = dir.join(expected_name);
-        match expected.canonicalize() {
-            Ok(path) => path == source.canonicalize()?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => {
-                return Err(error).with_context(|| format!("inspect {}", expected.display()));
-            }
-        }
-    };
-    ensure!(
-        matches_folder,
-        "project directory name must match manifest: {}",
-        source.display()
-    );
-    let hashes = inventory(dir)?;
-    ensure!(
-        hashes
-            .keys()
-            .filter(|p| p
-                .extension()
-                .is_some_and(|v| v.eq_ignore_ascii_case("eprj3")))
-            .count()
-            == 1,
-        "expected an isolated folder project at {}",
-        dir.display()
-    );
-    with_new_directory(dir.parent().context("missing projects directory")?, |dst| {
-        log(dst, &hashes)?;
-        copy_project(dir, dst, &hashes)?;
-        let manifest = dst.join(dst.file_name().unwrap()).with_extension("eprj3");
-        fs::rename(dst.join(source.file_name().unwrap()), &manifest)?;
-        Ok((manifest, hashes))
-    })
-}
-
 impl Adapter {
     /// Check whether any editor session uses one of the supplied project directories.
     pub fn ensure_closed(&mut self, dirs: &[&Path]) -> Result<()> {
@@ -617,7 +533,7 @@ impl Adapter {
             manifest.display()
         );
         let p = self
-            .track(manifest, created["board"].as_str(), PageChoice::Only, None)
+            .track(manifest, created["board"].as_str(), PageChoice::Only)
             .with_context(|| format!("track new project {}", paths[0].display()))?;
         ensure!(
             p.target["projectId"] == created["id"],
@@ -647,7 +563,7 @@ impl Adapter {
         // A session a crashed server kept open would otherwise make the workcopy look in use.
         self.close_orphans()?;
         // `track` calls `refreshed` -> `ensure_closed` before opening any editor session.
-        self.track(manifest, board, page, None)
+        self.track(manifest, board, page)
     }
 
     /// Open the copy the host put in this call's run directory, for object fingerprints.
@@ -659,42 +575,7 @@ impl Adapter {
     ) -> Result<Project> {
         let manifest = validate_run_copy_manifest(manifest, run_dir)?;
         self.close_orphans()?;
-        self.track(manifest, board, PageChoice::Only, None)
-    }
-
-    /// Fork a closed folder project or checkpoint, retaining the original as a baseline.
-    pub fn fork(&mut self, source: &Path, board: Option<&str>) -> Result<Project> {
-        let source = source.canonicalize()?;
-        ensure!(
-            source.is_file()
-                && source
-                    .extension()
-                    .is_some_and(|v| v.eq_ignore_ascii_case("eprj3")),
-            "expected an eprj3 manifest"
-        );
-        let dir = source.parent().context("missing project directory")?;
-        self.ensure_closed(&[dir])?;
-        let (dest, (manifest, hashes)) = prepare_copy(&source, |dst, hashes| {
-            self.record(json!({"event":"fork","from":source,"to":dst,"hashes":hashes}))
-        })?;
-        match self.track(
-            manifest,
-            board,
-            PageChoice::Only,
-            Some((dir.to_owned(), hashes)),
-        ) {
-            Ok(project) => {
-                let _ = dest.keep();
-                Ok(project)
-            }
-            Err(error) => match self.ensure_closed(&[dest.path()]) {
-                Ok(()) => Err(discard(dest, error)),
-                Err(check) => Err(anyhow::anyhow!(
-                    "{error:#}; cannot confirm closure: {check:#}; retained {}",
-                    dest.keep().display()
-                )),
-            },
-        }
+        self.track(manifest, board, PageChoice::Only)
     }
 
     fn track(
@@ -702,12 +583,10 @@ impl Adapter {
         manifest: PathBuf,
         board: Option<&str>,
         page: PageChoice<'_>,
-        source: Option<(PathBuf, Hashes)>,
     ) -> Result<Project> {
         let mut p = Project {
             manifest,
             target: Value::Null,
-            source,
             baseline: Hashes::new(),
         };
         p.refreshed(self)?;
@@ -799,11 +678,6 @@ impl Adapter {
             self.with_session(Some(&path), body)
         }
         .with_context(|| format!("inspect copy {path}"))
-    }
-    pub fn deliver(&mut self, p: Project) -> Result<PathBuf> {
-        p.check(self, true)?;
-        self.record(json!({"event":"deliver","manifest":p.manifest,"hashes":p.baseline}))?;
-        Ok(p.manifest)
     }
 }
 
@@ -964,50 +838,14 @@ mod tests {
     }
 
     #[test]
-    fn refuse_oversized_or_mixed_source_before_creating_copy() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let dir = temp.path().join("proj");
-        fs::create_dir(&dir)?;
-        let manifest = dir.join("proj.eprj3");
-        fs::write(&manifest, b"")?;
-        let large = dir.join("large");
-        fs::File::create(&large)?.set_len(MAX_PROJECT_BYTES + 1)?;
-        let error = prepare_copy(&manifest, |_, _| Ok(()))
-            .unwrap_err()
-            .to_string();
+    fn an_oversized_project_is_refused_by_the_inventory() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::File::create(dir.path().join("large"))?.set_len(MAX_PROJECT_BYTES + 1)?;
+        let error = inventory(dir.path()).unwrap_err().to_string();
         assert!(
             error.contains("byte limit") && error.contains("large"),
             "{error}"
         );
-        assert_eq!(fs::read_dir(temp.path())?.count(), 1);
-        let mixed = dir.join("another.eprj3");
-        fs::rename(manifest, &mixed)?;
-        assert!(
-            prepare_copy(&mixed, |_, _| Ok(()))
-                .unwrap_err()
-                .to_string()
-                .contains("directory name")
-        );
-        Ok(())
-    }
-    #[test]
-    fn fork_matches_the_manifest_name_using_filesystem_case_rules() -> Result<()> {
-        let projects = tempfile::tempdir()?;
-        let directory = projects.path().join("Fixture.M0");
-        fs::create_dir(&directory)?;
-        let manifest = directory.join("fixture.m0.eprj3");
-        fs::write(&manifest, b"fixture")?;
-        let canonical = manifest.canonicalize()?;
-
-        let copy = prepare_copy(&canonical, |_, _| Ok(()));
-        if directory.join("Fixture.M0.eprj3").try_exists()? {
-            let (_directory, (manifest, _)) = copy?;
-            assert_eq!(fs::read(manifest)?, b"fixture");
-        } else {
-            let error = copy.unwrap_err();
-            assert!(error.to_string().contains("directory name"), "{error:#}");
-            assert_eq!(fs::read_dir(projects.path())?.count(), 1);
-        }
         Ok(())
     }
 
@@ -1019,21 +857,11 @@ mod tests {
         fs::write(a.path().join("sch/page"), b"checkpoint")?;
         let hashes = inventory(a.path())?;
         copy_project(a.path(), b.path(), &hashes)?;
-        fs::write(a.path().join("sch/page"), b"changed")?;
-        let projects = tempfile::tempdir()?;
-        let dir = projects.path().join("fixture");
-        fs::create_dir(&dir)?;
-        let manifest = dir.join("fixture.eprj3");
-        fs::write(&manifest, b"before")?;
-        let error = prepare_copy(&manifest, |_, _| {
-            fs::write(&manifest, b"during")?;
-            Ok(())
-        })
-        .unwrap_err();
-        assert!(error.to_string().contains("source changed"));
-        assert_eq!(fs::read_dir(projects.path())?.count(), 1);
-        assert!(manifest.exists());
         assert_eq!(inventory(b.path())?, hashes);
+        fs::write(a.path().join("sch/page"), b"changed")?;
+        let c = tempfile::tempdir()?;
+        let error = copy_project(a.path(), c.path(), &hashes).unwrap_err();
+        assert!(error.to_string().contains("source changed"), "{error:#}");
         Ok(())
     }
 
@@ -1048,7 +876,6 @@ mod tests {
         let project = Project {
             manifest: manifest.canonicalize()?,
             target: Value::Null,
-            source: None,
             baseline: Hashes::new(),
         };
 

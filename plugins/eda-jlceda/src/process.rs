@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::env;
-use std::fs::{self, File, OpenOptions};
+use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -42,14 +42,13 @@ pub(crate) struct DriftCacheEntry {
 }
 
 /// Official JLCEDA Pro CLI adapter.
-/// In Layer 2 MCP mode (`connect_ephemeral`), runtime temp state is ephemeral so Rust `nexteda-host`
-/// remains the single owner of workspace locks, `.nexteda/workcopy/`, and audit logs.
+/// Runtime temp state is ephemeral: Rust `nexteda-host` is the single owner of workspace locks,
+/// `.nexteda/workcopy/` and audit logs.
 pub struct Adapter {
     pub(crate) state: PathBuf,
     _ephemeral_state: Option<TempDir>,
     pub(crate) executable: PathBuf,
-    log: Option<File>,
-    _lock: Option<File>,
+    journal: Option<File>,
     pub(crate) build: String,
     pub(crate) endpoint: String,
     compatibility: CompatibilityStatus,
@@ -215,55 +214,29 @@ impl Adapter {
         header_of(self.raw(&["--help"], NORMAL)?)
     }
 
-    /// Compare static method declarations even for an unvalidated build. Never open a project.
-    pub fn inspect_api(state: &Path, executable: Option<&Path>) -> Result<crate::ApiDrift> {
-        let (mut cli, header) = Self::open_cli(state, executable)?;
-        cli.api_drift(header, false, &mut Answers::default())
-    }
-
-    /// Compare static method declarations using an ephemeral scratch directory (no duplicate workspace lock/log).
+    /// Compare static method declarations, even for an unvalidated build. Never open a project.
     pub fn inspect_api_ephemeral(executable: Option<&Path>) -> Result<crate::ApiDrift> {
         let (mut cli, header) = Self::open_cli_ephemeral(executable)?;
         cli.api_drift(header, false, &mut Answers::default())
     }
 
-    fn open_cli(state: &Path, executable: Option<&Path>) -> Result<(Self, String)> {
-        let executable = discover(executable)?;
-        fs::create_dir_all(state)?;
-        let state = state.canonicalize()?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(state.join("adapter.lock"))?;
-        lock.try_lock()
-            .context("another adapter owns this state directory")?;
-        let log = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(state.join("transactions.jsonl"))?;
-        let mut cli = Self {
-            state,
-            _ephemeral_state: None,
-            executable,
-            log: Some(log),
-            _lock: Some(lock),
-            build: String::new(),
-            endpoint: String::new(),
-            compatibility: CompatibilityStatus::ExactMatch {
-                build: String::new(),
-            },
-            warm: None,
-            reuse_sessions: false,
-        };
-        let header = cli.cli_header()?;
-        cli.build = version(&header)?.to_owned();
-        Ok((cli, header))
+    /// `inspect_api`, writing every CLI call to `journal` for a test to read.
+    #[doc(hidden)]
+    pub fn inspect_api_journaled(
+        executable: Option<&Path>,
+        journal: File,
+    ) -> Result<crate::ApiDrift> {
+        let (mut cli, header) = Self::header_from(executable, Some(journal))?;
+        cli.api_drift(header, false, &mut Answers::default())
     }
 
     fn open_cli_ephemeral(executable: Option<&Path>) -> Result<(Self, String)> {
+        Self::header_from(executable, None)
+    }
+
+    fn header_from(executable: Option<&Path>, journal: Option<File>) -> Result<(Self, String)> {
         let mut cli = Self::ephemeral(executable)?;
+        cli.journal = journal;
         let header = cli.cli_header()?;
         cli.build = version(&header)?.to_owned();
         Ok((cli, header))
@@ -280,8 +253,7 @@ impl Adapter {
             state,
             _ephemeral_state: Some(temp),
             executable,
-            log: None,
-            _lock: None,
+            journal: None,
             build: String::new(),
             endpoint: String::new(),
             compatibility: CompatibilityStatus::ExactMatch {
@@ -297,10 +269,17 @@ impl Adapter {
         Ok(Self::open_cli_ephemeral(executable)?.0)
     }
 
-    /// Connect for host-managed Layer 2 MCP sessions without creating duplicate `adapter.lock`
-    /// or `transactions.jsonl` files in the user's project.
+    /// Connect for one host-managed tool call, on scratch state: the project keeps no lock or
+    /// journal of ours.
     pub fn connect_ephemeral(executable: Option<&Path>) -> Result<Self> {
         Self::connect_ephemeral_cached(executable, &mut None)
+    }
+
+    /// `connect_ephemeral`, writing every CLI call and adapter event to `journal` so a test can
+    /// see what ran. The plugin keeps no journal: the host owns the audit log.
+    #[doc(hidden)]
+    pub fn connect_journaled(executable: Option<&Path>, journal: File) -> Result<Self> {
+        Self::connect_with(executable, &mut None, Some(journal))
     }
 
     /// Like `connect_ephemeral`, but reuses the static API comparison of a newer build while the
@@ -309,7 +288,16 @@ impl Adapter {
         executable: Option<&Path>,
         drift_cache: &mut Option<DriftCacheEntry>,
     ) -> Result<Self> {
+        Self::connect_with(executable, drift_cache, None)
+    }
+
+    fn connect_with(
+        executable: Option<&Path>,
+        drift_cache: &mut Option<DriftCacheEntry>,
+        journal: Option<File>,
+    ) -> Result<Self> {
         let mut cli = Self::ephemeral(executable)?;
+        cli.journal = journal;
         // Every tool call connects. A CLI process takes about 2 s to start and these only read,
         // so they run at once. An executable this process has not accepted yet is asked for its
         // version alone first: a build that will be refused is asked nothing else.
@@ -332,12 +320,6 @@ impl Adapter {
         let asked = [mode, doctor]
             .map(|output| output.and_then(|(code, out, err)| decode(code, &out, &err)));
         Self::finish_connect(cli, header, drift_cache, Some(asked))
-    }
-
-    /// Probe the editor and acquire exclusive ownership of this adapter state.
-    pub fn connect(state: &Path, executable: Option<&Path>) -> Result<Self> {
-        let (cli, header) = Self::open_cli(state, executable)?;
-        Self::finish_connect(cli, header, &mut None, None)
     }
 
     fn finish_connect(
@@ -524,10 +506,10 @@ impl Adapter {
     }
 
     pub(crate) fn record(&mut self, event: Value) -> Result<()> {
-        if let Some(log) = self.log.as_mut() {
-            serde_json::to_writer(&mut *log, &event)?;
-            log.write_all(b"\n")?;
-            log.sync_data()?;
+        if let Some(journal) = self.journal.as_mut() {
+            serde_json::to_writer(&mut *journal, &event)?;
+            journal.write_all(b"\n")?;
+            journal.sync_data()?;
         }
         Ok(())
     }
@@ -634,8 +616,8 @@ fn accept_build(build: &str) -> Result<()> {
 type Identity = (PathBuf, u64, std::time::SystemTime);
 
 fn identity(executable: &Path) -> Result<Identity> {
-    let meta =
-        fs::metadata(executable).with_context(|| format!("inspect {}", executable.display()))?;
+    let meta = std::fs::metadata(executable)
+        .with_context(|| format!("inspect {}", executable.display()))?;
     Ok((executable.to_owned(), meta.len(), meta.modified()?))
 }
 
@@ -684,6 +666,7 @@ fn hide_console(_: &mut Command) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     #[test]
     fn version_is_numeric_and_requires_official_header() {
         assert!(version("JLCEDA Pro 4.1.99.x").is_err());
@@ -815,8 +798,7 @@ mod tests {
             state: dir.path().into(),
             _ephemeral_state: None,
             executable: env::current_exe().unwrap(),
-            log: Some(File::create(&path).unwrap()),
-            _lock: Some(tempfile::tempfile().unwrap()),
+            journal: Some(File::create(&path).unwrap()),
             build: String::new(),
             endpoint: String::new(),
             compatibility: CompatibilityStatus::ExactMatch {

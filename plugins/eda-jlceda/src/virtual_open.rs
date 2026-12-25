@@ -39,7 +39,7 @@ fn virtual_open_is_not_a_read_path() -> Result<()> {
     let state = tempfile::tempdir()?.keep();
     eprintln!("journal: {}", state.display());
     let exe = env::var_os("NEXTEDA_EDA_CLI").map(PathBuf::from);
-    let mut cli = Adapter::connect(&state, exe.as_deref())?;
+    let mut cli = Adapter::connect_ephemeral(exe.as_deref())?;
     let project = cli.create()?;
     let manifest = project.working_manifest();
     let dir = manifest.parent().context("missing fixture folder")?;

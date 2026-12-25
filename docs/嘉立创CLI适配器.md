@@ -1845,3 +1845,16 @@ return Array.from({length: 4000}, (_, i) => i + "阻".repeat(17));
 **盖不住的一段**：`open` 命令还没返回（约 2–3 秒）时进程就死了，会话号还没拿到，没有租约可写；这种会话下次不会被清，要手工 `session close`。
 
 租约目录在系统临时目录（Windows 是 `%TEMP%`）。打包应用（桌面版 Claude）拉起时，`%LOCALAPPDATA%` 下新建目录会被重定向到包目录，在里面改名报跨设备（错误 17 / `EXDEV`，本机复现）；`%TEMP%` 不受影响，改名正常，所以租约不用改。
+
+## 去掉库里的第二套状态（#363，2026-12-25）
+
+删掉 `fork`、`deliver` 和状态目录模式的 `Adapter::connect`（连同它的 `adapter.lock`、`transactions.jsonl`）：工作副本和审计账本只归宿主。上文里提到它们的记录保留作当时的实测。测试改成宿主式工作副本；要看适配器跑了什么，用只给测试的 `connect_journaled`。
+
+经宿主的真机测试 `crates/host/tests/mcp_stdio.rs` 的 `live_an_edit_is_read_back_and_promoted_through_the_host`（要 `NEXTEDA_EDA_PROJECT` 指一个单图页工程）：拿工作副本、读、放一个电阻（插件关闭重开回读，`verified`）、再读、确认原工程没动、`promote_workcopy` 转正、再拿一份副本读到 `RST1`、`hardware/` 旁没有多出东西。2026-12-25 Windows 4.1.128 通过，共 311 秒（首次读板 91、改图 130、再读 40、转正后读 49）。
+
+```bash
+cargo build -p nexteda-eda-jlceda
+NEXTEDA_EDA_PROJECT=<工程目录> cargo test -p nexteda-host --test mcp_stdio live_an_edit_is_read_back -- --ignored --nocapture
+```
+
+插件自己的 `--ignored` 用例（`client`、`partial`、`round_trip`、`live_mcp_…`）改完**只编译过，没在真机跑**：它们用 `create()` 在编辑器配置的工程目录里建工程，这次不在用户的工程目录下建东西。
