@@ -31,6 +31,11 @@ fn main() -> Result<()> {
         }
         ["mcp", rest @ ..] => run_mcp(rest),
         ["guard-exec", rest @ ..] => std::process::exit(guard_exec(rest)),
+        // Internal: how an installed plugin is started (see `sandbox`).
+        #[cfg(windows)]
+        ["sandbox-exec", rest @ ..] => {
+            std::process::exit(nexteda_host::sandbox::exec(rest)? as i32)
+        }
         ["credentials", action, id] => run_credentials(action, id),
         ["plugin-check", source] => check_plugin(source),
         ["market-check", market] => check_market(market),

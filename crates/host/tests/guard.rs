@@ -682,8 +682,9 @@ fn a_command_can_stop_what_an_earlier_command_left_running() -> Result<()> {
     Ok(())
 }
 
-/// The same through the host itself: the plugin it starts after protecting itself is closed to
-/// commands, as the host is.
+/// The same through the host itself: the plugins it starts after protecting itself are closed to
+/// commands, as the host is: one that came with the application, and an installed one with the
+/// process that put it in its container.
 #[test]
 fn a_plugin_the_host_started_is_closed_to_commands() -> Result<()> {
     let node = Command::new("node")
@@ -718,6 +719,27 @@ fn a_plugin_the_host_started_is_closed_to_commands() -> Result<()> {
         "signature": { "publisher": "test", "status": "unsigned" }
     });
     fs::write(dir.join("nexteda-plugin.json"), manifest.to_string())?;
+    let source = f.data.with_file_name("test.inside");
+    fs::create_dir_all(&source)?;
+    fs::copy(dir.join("probe.mjs"), source.join("probe.mjs"))?;
+    let mut installed = manifest;
+    installed["id"] = "test.inside".into();
+    installed["name"] = "inside".into();
+    installed["description"] = "probe".into();
+    fs::write(source.join("nexteda-plugin.json"), installed.to_string())?;
+    let installer = nexteda_host::plugin_install::Installer {
+        data_dir: &f.data,
+        builtins: &[],
+        cancelled: &|| false,
+        allow_local_git: false,
+    };
+    let staged = installer
+        .stage(&source.to_string_lossy())
+        .map_err(|p| anyhow::anyhow!("{p}"))?;
+    let digest = staged.inspected.digest.clone();
+    installer
+        .commit(staged, &digest)
+        .map_err(|p| anyhow::anyhow!("{p}"))?;
     fs::write(f.project.join(".nexteda/evidence.jsonl"), "")?;
     let mut host = Command::new(HOST)
         .args(["mcp", "--project"])
@@ -744,38 +766,44 @@ fn a_plugin_the_host_started_is_closed_to_commands() -> Result<()> {
     let listed = answers
         .find(|line| line.as_ref().is_ok_and(|l| l.contains(r#""id":2"#)))
         .expect("plugins_list answered")?;
+    // Below the host: Node, the process that made the container, and the Node in it.
     let find = format!(
-        "(Get-CimInstance Win32_Process -Filter 'ParentProcessId={}').ProcessId",
+        "$all = Get-CimInstance Win32_Process | ? Name -in 'node.exe', 'nexteda-host.exe'; \
+         $first = $all | ? ParentProcessId -eq {}; \
+         $first.ProcessId; ($all | ? {{ $_.ParentProcessId -in $first.ProcessId }}).ProcessId",
         host.id()
     );
-    let mut plugin = 0;
+    let mut all = vec![host.id()];
     for _ in 0..40 {
         let found = Command::new("powershell")
             .args(["-NoProfile", "-Command", &find])
             .output()?;
-        plugin = String::from_utf8(found.stdout)?.trim().parse().unwrap_or(0);
-        if plugin != 0 {
+        let found = String::from_utf8(found.stdout)?;
+        all.truncate(1);
+        all.extend(found.lines().filter_map(|l| l.trim().parse::<u32>().ok()));
+        if all.len() == 4 {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
-    let command = f.probe(&[host.id(), plugin])?;
+    let command = f.probe(&all)?;
     let plain = text(&f.plain(&command)?);
     let output = f.guarded(&command)?;
-    let _ = host.kill();
+    // Closed, not killed: it removes the container it made.
+    drop(host.stdin.take());
     let _ = host.wait();
-    assert!(plugin != 0, "no plugin process: {listed}");
-    for id in [host.id(), plugin] {
+    assert_eq!(all.len(), 4, "plugin processes: {all:?} {listed}");
+    for id in &all {
         assert!(
             plain.contains(&format!("{id}: process 5 threads")),
             "{plain}"
         );
     }
     let said = text(&output);
-    for id in [host.id(), plugin] {
+    for id in &all {
         assert!(said.contains(&format!("{id}: process 0 threads")), "{said}");
     }
-    assert_eq!(said.matches(" opened 0").count(), 2, "{said}");
+    assert_eq!(said.matches(" opened 0").count(), 4, "{said}");
     Ok(())
 }
 

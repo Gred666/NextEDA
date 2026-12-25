@@ -1591,12 +1591,22 @@ pub fn serve_stdio(
     let mut launch = LaunchContext::from_host_env(&server.project_root, &server.runs_root)?;
     launch.contain = Some(Contain {
         installed: data_dir.join("plugins").join("store"),
+        records: data_dir.join("plugins").join("containers"),
+        host_exe: std::env::current_exe().context("locate the host executable")?,
     });
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .context("create Tokio runtime for MCP stdio")?;
+    #[cfg(windows)]
+    if let Some(records) = launch.contain.as_ref().map(|c| c.records.clone()) {
+        rt.spawn_blocking(move || {
+            if let Err(err) = crate::sandbox::sweep_containers(&records) {
+                eprintln!("nexteda-host warning: remove old plugin containers: {err:#}");
+            }
+        });
+    }
     rt.block_on(async move {
         let loaded = server.plugins.get();
         server.processes = ProcessPlugins::start_all(&loaded.plugins, launch, plugin_call_timeout)?;

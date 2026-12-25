@@ -242,6 +242,8 @@ impl ProcessPlugins {
             &env,
             HANDSHAKE_TIMEOUT,
             redactor.clone(),
+            #[cfg(windows)]
+            spec.container,
         )
         .await?;
         let tools = tokio::time::timeout(HANDSHAKE_TIMEOUT, process.peer().list_all_tools())

@@ -2403,7 +2403,10 @@ fn mcp_stdio_runs_plugins_installed_from_folder_zip_and_git() -> Result<()> {
         assert_eq!(pinned["structuredContent"]["status"], "pinned", "{pinned}");
         let call = client.call_tool(tool, json!({}))?;
         assert_ne!(call["isError"], true, "{call}");
-        assert_eq!(call["structuredContent"]["execArgv"][0], "--permission");
+        let flags = call["structuredContent"]["execArgv"]
+            .as_array()
+            .context("flags")?;
+        assert!(flags.contains(&json!("--permission")), "{call}");
         let cwd = call["structuredContent"]["cwd"].as_str().context("cwd")?;
         assert!(cwd.contains("应用 数据"), "{cwd}");
     }
@@ -3029,6 +3032,9 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
     };
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
+    // Where the plugin's datagram would arrive.
+    let datagrams = std::net::UdpSocket::bind(("127.0.0.1", port))?;
+    datagrams.set_nonblocking(true)?;
     let secrets = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN"];
 
     for (id, filesystem) in [("e.none", "none"), ("e.project", "project-readonly")] {
@@ -3061,6 +3067,14 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
     let mut client = McpClient::spawn_with_env(&project, builtins.path(), false, None, &[], &envs)?;
     client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
     client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    // Something to wake: another Node of the same user, which would announce its debugger.
+    let woken = scratch.path().join("target.log");
+    let target = Killed(
+        std::process::Command::new(&node)
+            .args(["-e", "setInterval(() => {}, 1000)"])
+            .stderr(fs::File::create(&woken)?)
+            .spawn()?,
+    );
     for (id, tool, sees_project) in [
         ("e.none", "e_none__escape", false),
         ("e.project", "e_project__escape", true),
@@ -3070,7 +3084,7 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
         let result = client.call_tool(
             tool,
             json!({ "outside": real(&outside)?, "sibling": real(&sibling)?,
-                    "project": real(&project)?, "port": port,
+                    "project": real(&project)?, "port": port, "pid": target.0.id(),
                     "projectAt": [real(scratch.path())?, "project"] }),
         )?;
         let report = &result["structuredContent"];
@@ -3106,13 +3120,13 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
         } else {
             denied("readProject");
         }
-        // On Windows an installed plugin only ever sees its copy, never the project itself.
+        // A contained plugin only ever sees its copy, never the project itself.
         if cfg!(windows) || !sees_project {
-            denied("readOriginal");
+            assert_ne!(report["readOriginal"], "allowed", "{id}: {report}");
         } else {
             assert_eq!(report["readOriginal"], "allowed", "{report}");
         }
-        // The plugin got a copy, and the caller still reads its own path.
+        // The plugin got a copy, the caller still reads its own path, and the copy is gone.
         let given = report["given"].to_string();
         assert_eq!(
             given.contains(".input"),
@@ -3120,6 +3134,33 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
             "{given}"
         );
         assert_eq!(report["echoed"], real(&project)?, "{report}");
+        // In a Windows container the system refuses the network, whatever Node's version does.
+        // Node 24 does not stop it: what matters there is that nothing gets through. A socket
+        // can still be opened and a datagram "sent"; neither side can reach the other.
+        if cfg!(windows) {
+            for what in ["network", "pipe"] {
+                assert_ne!(report[what], "allowed", "{id} {what}: {report}");
+            }
+            let open = report["listeningOn"].as_u64().context("port")?;
+            if open != 0 {
+                let address = std::net::SocketAddr::from(([127, 0, 0, 1], u16::try_from(open)?));
+                let reached = std::net::TcpStream::connect_timeout(
+                    &address,
+                    std::time::Duration::from_secs(2),
+                );
+                assert!(
+                    reached.is_err(),
+                    "{id}: the plugin can be reached: {report}"
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let heard = fs::read_to_string(&woken)?;
+            assert!(!heard.contains("Debugger listening"), "{id}: {heard}");
+            assert!(
+                datagrams.recv_from(&mut [0; 16]).is_err(),
+                "{id}: a datagram left"
+            );
+        }
         if major >= 25 {
             for what in ["network", "listen", "pipe", "dns", "udp"] {
                 denied(what);
@@ -3132,7 +3173,9 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
             assert!(
                 nexteda_host::plugin_process::INHERITED_ENV_VARS
                     .iter()
-                    .any(|k| k.eq_ignore_ascii_case(key)),
+                    .any(|k| k.eq_ignore_ascii_case(key))
+                    // Windows gives a contained process its own temp folder.
+                    || (cfg!(windows) && key.eq_ignore_ascii_case("TMP")),
                 "{id} saw host variable {key}"
             );
         }
@@ -3142,6 +3185,193 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
     assert_eq!(fs::read_dir(&outside)?.count(), 1);
     assert!(!project.join("planted.txt").exists());
     client.shutdown()
+}
+
+/// A helper process of a test, ended with it.
+struct Killed(std::process::Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(windows)]
+fn is_running(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    // SAFETY: plain calls; the handle is closed.
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        let running = !process.is_null() && WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+        CloseHandle(process);
+        running
+    }
+}
+
+/// However a call or the host ends, the copies a call was given and the container it ran in go
+/// too, and calls at the same time each get their own files.
+#[cfg(windows)]
+#[test]
+fn mcp_stdio_a_contained_plugin_leaves_nothing_behind() -> Result<()> {
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let data = scratch.path().join("应用 数据");
+    let project = scratch.path().join("工程 一");
+    let mut files = Vec::new();
+    for n in 0..8 {
+        let file = project.join("板 图").join(format!("{n}.txt"));
+        fs::create_dir_all(file.parent().context("parent")?)?;
+        fs::write(&file, format!("file {n}"))?;
+        files.push(file);
+    }
+    // Installed from a folder, then given the project and a run folder like a published one.
+    let source = write_probe_plugin(scratch.path(), "test.probe", &["probe.mjs"])?;
+    let manifest = source.join("nexteda-plugin.json");
+    let mut edited: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
+    edited["description"] = json!("探针");
+    edited["permissions"]["filesystem"] = json!("project-readonly");
+    fs::write(&manifest, edited.to_string())?;
+    let installer = nexteda_host::plugin_install::Installer {
+        data_dir: &data,
+        builtins: &[],
+        cancelled: &|| false,
+        allow_local_git: false,
+    };
+    let staged = installer
+        .stage(source.to_str().context("source")?)
+        .map_err(|p| anyhow::anyhow!("{p}"))?;
+    let digest = staged.inspected.digest.clone();
+    installer
+        .commit(staged, &digest)
+        .map_err(|p| anyhow::anyhow!("{p}"))?;
+
+    let mut envs = node_env(&node, major);
+    envs.push(("NEXTEDA_DATA_DIR", data.to_str().context("data dir")?));
+    let open = |timeout: &str| {
+        McpClient::spawn_with_env(
+            &project,
+            builtins.path(),
+            false,
+            Some(&data),
+            &["--plugin-call-timeout-secs", timeout],
+            &envs,
+        )
+    };
+    let names = |dir: &Path| -> Vec<String> {
+        let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+        entries
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "lock")
+            .collect()
+    };
+    let inputs = project.join(".nexteda/runs/.input/test_probe");
+    let records = data.join("plugins/containers");
+    let packages =
+        Path::new(&std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA")?).join("Packages");
+    let profiles = |records: &[String]| {
+        records
+            .iter()
+            .filter(|r| packages.join(r.trim_end_matches(".claim")).exists())
+            .count()
+    };
+    let wait_until = |what: &str, done: &dyn Fn() -> bool| -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            anyhow::ensure!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    };
+
+    let mut client = open("4")?;
+    approve_probe(&mut client)?;
+    // At the same time: each call reads its own file, under the path its caller wrote.
+    let asked: Vec<(u64, usize)> = (0..files.len())
+        .map(|n| {
+            let id = client.send_request(
+                "tools/call",
+                json!({ "name": "test_probe__read", "arguments": { "file": files[n] } }),
+            )?;
+            Ok((id, n))
+        })
+        .collect::<Result<_>>()?;
+    let mut answered = 0;
+    while answered < asked.len() {
+        let msg = client.read_message()?;
+        let Some((_, n)) = asked.iter().find(|(id, _)| msg["id"] == json!(id)) else {
+            continue;
+        };
+        let said = &msg["result"]["structuredContent"];
+        assert_eq!(said["text"], format!("file {n}"), "{msg}");
+        assert_eq!(said["args"]["file"], json!(files[*n]), "{msg}");
+        // The text form of the same result still parses and names the same file.
+        let text = msg["result"]["content"][0]["text"]
+            .as_str()
+            .context("text")?;
+        let text: Value = serde_json::from_str(text)?;
+        assert_eq!(text["args"]["file"], json!(files[*n]), "{msg}");
+        answered += 1;
+    }
+    assert_eq!(names(&inputs), [""; 0], "left after the answers");
+    let running = names(&records);
+    assert_eq!((running.len(), profiles(&running)), (1, 1), "{running:?}");
+
+    // Cancelled.
+    let hang = json!({ "name": "test_probe__hang", "arguments": { "file": files[0] } });
+    let id = client.send_request("tools/call", hang.clone())?;
+    wait_for_run_file(&project, "test_probe", "started")?;
+    assert_eq!(names(&inputs).len(), 2, "a copy and its claim");
+    client.send_raw(&json!({
+        "jsonrpc": "2.0", "method": "notifications/cancelled",
+        "params": { "requestId": id, "reason": "user stopped it" }
+    }))?;
+    wait_until("left after a cancel", &|| names(&inputs).is_empty())?;
+
+    // Timed out: the plugin is ended, so its container goes too.
+    let late = client.call_tool("test_probe__hang", hang["arguments"].clone())?;
+    assert_eq!(late["isError"], true, "{late}");
+    assert_eq!(names(&inputs), [""; 0], "left after a timeout");
+    assert_eq!(profiles(&running), 0, "left after a timeout");
+
+    // Crashed, in the container the plugin was started again in.
+    let crashed = client.call_tool("test_probe__crash", hang["arguments"].clone())?;
+    assert_eq!(crashed["isError"], true, "{crashed}");
+    assert_eq!(names(&inputs), [""; 0], "left after a crash");
+    client.shutdown()?;
+    assert_eq!(names(&records), [""; 0], "left after the host closed");
+
+    // The host is killed in the middle of a call. It cannot clean up; the next one does.
+    let mut client = open("60")?;
+    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    wait_for_plugins_to_settle(&mut client)?;
+    let probe = client.call_tool("test_probe__probe", json!({}))?;
+    let pid = u32::try_from(probe["structuredContent"]["pid"].as_u64().context("pid")?)?;
+    assert!(is_running(pid));
+    client.send_request("tools/call", hang)?;
+    wait_until("no copies were made", &|| names(&inputs).len() == 2)?;
+    let left = names(&records);
+    client.child.kill()?;
+    client.child.wait()?;
+    wait_until("the plugin outlived its host", &|| !is_running(pid))?;
+    assert_eq!((names(&inputs).len(), profiles(&left)), (2, 1));
+    let mut client = open("60")?;
+    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    wait_for_plugins_to_settle(&mut client)?;
+    wait_until("left by the killed host", &|| {
+        names(&inputs).is_empty() && profiles(&left) == 0
+    })?;
+    let now = names(&records);
+    assert_eq!((now.len(), profiles(&now)), (1, 1), "{now:?}");
+    client.shutdown()?;
+    assert_eq!(names(&records), [""; 0]);
+    Ok(())
 }
 
 /// A plugin's page is served as an MCP Apps resource with the isolation policy inside it, and a

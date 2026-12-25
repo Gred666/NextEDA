@@ -53,6 +53,9 @@ cargo test --locked -p nexteda-host --test pin_digest_golden
 cargo test --locked -p nexteda-host --test mcp_stdio cannot_get_out -- --nocapture
 # 装来的插件读工程只拿到副本：换路径、不交记录、中途换成链接、数量上限、残留清理：
 cargo test --locked -p nexteda-host --lib sandbox::
+# 系统容器（只有 Windows）：不靠 Node 也挡得住什么，先在容器外跑一遍作对照；取消、超时、崩溃、宿主被杀后不留东西：
+cargo test --locked -p nexteda-host --test sandbox
+cargo test --locked -p nexteda-host --test mcp_stdio leaves_nothing_behind
 # 开关、卸载、更新在开着的工程里和重启后生效，含调用进行中停用：
 cargo test --locked -p nexteda-host --test mcp_stdio an_open_project
 cargo run --locked -q -p nexteda-host -- plugin-check <文件夹|zip|https 地址>
