@@ -171,6 +171,9 @@ test('a page without parts has the nets of the other pages', async () => {
   editor.sch_PrimitiveComponent.getAll = async () => [];
   editor.sch_ManufactureData.getNetlistFile = async () => ({text:async () => '!PADS-\n*SIGNAL* GND\nR1.2 C1.2\n*END*'});
   assert.deepEqual({...(await readAll(editor)).nets}, {GND:['C1.2', 'R1.2']});
+  // A new project, nothing drawn anywhere: the editor still gives a netlist, only its headers.
+  editor.sch_ManufactureData.getNetlistFile = async () => ({text:async () => '!PADS-\r\n*PART*\r\n*NET*\r\n*END*\r\n'});
+  assert.deepEqual({...(await readAll(editor)).nets}, {});
   editor.sch_ManufactureData.getNetlistFile = async () => undefined;
   await assert.rejects(readAll(editor), /missing netlist/);
 });
