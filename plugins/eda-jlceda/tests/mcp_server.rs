@@ -109,6 +109,12 @@ impl McpClient {
         )
     }
 
+    /// Send a call and do not wait for its answer.
+    fn send_call(&mut self, name: &str, arguments: Value) -> Result<()> {
+        self.send(&json!({"jsonrpc":"2.0","id":99,"method":"tools/call",
+            "params":{"name":name,"arguments":arguments}}))
+    }
+
     /// End the server as a crash would: nothing it holds is released.
     fn kill(mut self) -> Result<()> {
         self.child.kill()?;
@@ -2065,6 +2071,43 @@ fn the_next_server_closes_sessions_left_by_a_dead_one_and_only_those() -> Result
     second.shutdown()?;
     assert_eq!(mock.open_sessions()?, ["s3"]);
     assert_eq!(leases(&temp)?, 1, "the orphan's lease is kept");
+    Ok(())
+}
+
+#[test]
+fn a_server_killed_without_a_project_open_is_cleaned_up_by_the_next() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let mock = fixtures::MockCli::build(&root, "4.1.123.e61f456f")?;
+    let temp = root.join("tmp");
+    let out = root.join("parts");
+    std::fs::create_dir_all(&out)?;
+    // A session opened by hand: no adapter leased it, so none may close it.
+    let opened = Command::new(&mock.exe)
+        .args(["open", "--headless", "true"])
+        .output()?;
+    assert!(opened.status.success());
+    assert_eq!(mock.open_sessions()?, ["s1"]);
+
+    mock.set_mode("hang_parts")?;
+    let mut first = spawn_keeping(&mock, &temp)?;
+    first.send_call(
+        "jlceda_read_parts",
+        json!({ "lcsc": ["C6186", "C1"], "outputDir": out }),
+    )?;
+    let start = std::time::Instant::now();
+    while mock.open_sessions()?.len() < 2 || leases(&temp)? == 0 {
+        assert!(start.elapsed().as_secs() < 30, "no leased session");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    first.kill()?;
+    mock.set_mode("")?;
+
+    let mut second = spawn_keeping(&mock, &temp)?;
+    tool_ok(&mut second, "jlceda_probe", json!({}))?;
+    assert_eq!(mock.open_sessions()?, ["s1"]);
+    assert_eq!(leases(&temp)?, 0);
+    second.shutdown()?;
     Ok(())
 }
 

@@ -13,10 +13,11 @@
 //! it was opened; otherwise it is closed and a new one opened. Writes close it first, so an edit
 //! always runs in, and is read back from, sessions opened for that purpose.
 //!
-//! Each such session has a lease file, locked for as long as its server holds the session, in
-//! a directory per CLI executable. A lease whose lock can be taken belongs to a server that is
-//! gone; the next server to open a workcopy closes the session if the editor still lists it as
-//! ours.
+//! Every session the adapter opens, kept or not, with or without a project, has a lease file,
+//! locked for as long as its server holds the session, in a directory per CLI executable under
+//! the temporary directory. A lease whose lock can be taken belongs to a server that is gone;
+//! the next connection closes the session if the editor still lists it as ours. A session
+//! without a lease is never touched: it may be the user's.
 use crate::process::{Adapter, NORMAL};
 use crate::project::{Hashes, Project};
 use anyhow::{Context, Result, bail, ensure};
@@ -83,7 +84,7 @@ impl Warm {
 
 /// Locked while its server holds the session. Dropped without `remove` (a crash, a failed
 /// close), it stays on disk unlocked for the next server to find.
-struct LeaseFile {
+pub(crate) struct LeaseFile {
     path: PathBuf,
     file: File,
 }
@@ -107,7 +108,7 @@ impl LeaseFile {
         Ok(Self { path, file })
     }
 
-    fn remove(self) -> Result<()> {
+    pub(crate) fn remove(self) -> Result<()> {
         drop(self.file);
         Ok(fs::remove_file(&self.path)?)
     }
@@ -235,9 +236,27 @@ impl Adapter {
     }
 
     fn open_warm(&mut self, p: &Project, path: &str) -> Result<()> {
-        self.recover()?;
-        let dir = lease_dir(&self.executable);
-        let opened = self.command(&["open", "--headless", "true", "--path", path], NORMAL)?;
+        let args = ["open", "--headless", "true", "--path", path];
+        let (lease, file) = self.open_leased(&args, Some(path))?;
+        self.record(json!({"event":"warmOpen","session":lease.id,"path":path}))?;
+        self.warm = Some(Warm {
+            lease,
+            file,
+            manifest: p.manifest.clone(),
+            inventory: p.baseline().clone(),
+            used: Instant::now(),
+        });
+        Ok(())
+    }
+
+    /// Open a hidden session and lease it, with or without a project: a server killed while it
+    /// holds the session leaves the lease behind for the next one.
+    pub(crate) fn open_leased(
+        &mut self,
+        args: &[&str],
+        path: Option<&str>,
+    ) -> Result<(Lease, LeaseFile)> {
+        let opened = self.command(args, NORMAL)?;
         let id = opened["sessionId"]
             .as_str()
             .context("open returned no session ID")?
@@ -249,39 +268,30 @@ impl Adapter {
             render: opened["renderId"]
                 .as_u64()
                 .context("open returned no renderer")?,
-            path: Some(path.to_owned()),
+            path: path.map(str::to_owned),
         };
         let hidden = opened["headless"] == true
-            && opened["path"]
-                .as_str()
-                .is_some_and(|v| Path::new(v) == Path::new(path));
+            && path.is_none_or(|path| {
+                opened["path"]
+                    .as_str()
+                    .is_some_and(|v| Path::new(v) == Path::new(path))
+            });
         let file = if hidden {
-            LeaseFile::create(&dir, &lease)
+            LeaseFile::create(&lease_dir(&self.executable), &lease)
         } else {
             Err(anyhow::anyhow!(
                 "opened session does not match requested hidden project: {opened}"
             ))
         };
-        let file = match file {
-            Ok(file) => file,
-            Err(error) => {
-                return match self.close_leased(&lease) {
-                    Ok(()) => Err(error),
-                    Err(cleanup) => {
-                        Err(error.context(format!("session cleanup also failed: {cleanup:#}")))
-                    }
-                };
-            }
-        };
-        self.record(json!({"event":"warmOpen","session":lease.id,"path":path}))?;
-        self.warm = Some(Warm {
-            lease,
-            file,
-            manifest: p.manifest.clone(),
-            inventory: p.baseline().clone(),
-            used: Instant::now(),
-        });
-        Ok(())
+        match file {
+            Ok(file) => Ok((lease, file)),
+            Err(error) => match self.close_leased(&lease) {
+                Ok(()) => Err(error),
+                Err(cleanup) => {
+                    Err(error.context(format!("session cleanup also failed: {cleanup:#}")))
+                }
+            },
+        }
     }
 
     /// Close sessions leased by servers that are gone, before they make a workcopy look in use.

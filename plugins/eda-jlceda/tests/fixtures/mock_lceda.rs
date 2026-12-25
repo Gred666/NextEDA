@@ -170,6 +170,9 @@ fn main() {
         if !is_open(&session) {
             fail("SESSION_NOT_FOUND");
         }
+        if mode.contains(&format!("hang_{action}")) {
+            std::thread::sleep(std::time::Duration::from_secs(20));
+        }
         if mode.contains(&format!("fail_{action}")) {
             fail("EXECUTION_ERROR");
         }

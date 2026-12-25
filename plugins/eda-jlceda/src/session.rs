@@ -1,11 +1,8 @@
 use crate::Capability;
 use crate::process::{Adapter, NORMAL};
-use crate::warm::Lease;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use std::fs;
 use std::io::Write;
-use std::path::Path;
 use std::time::Duration;
 
 /// `invoke` refuses a larger code file with `CODE_TOO_LARGE` (measured on 4.1.128.eafc08c8).
@@ -66,85 +63,20 @@ fn read_answer(answer: &Value) -> Result<Value> {
 pub(crate) const ENVIRONMENT: &str = "return {version:eda.sys_Environment.getEditorCurrentVersion(),roots:await eda.sys_FileSystem.getProjectsPaths()};";
 
 impl Adapter {
-    pub(crate) fn recover(&mut self) -> Result<()> {
-        let lease = self.state.join("session.json");
-        match fs::read(&lease) {
-            Ok(bytes) => {
-                let saved: Lease = serde_json::from_slice(&bytes)?;
-                ensure!(
-                    saved.endpoint == self.endpoint && saved.build == self.build,
-                    "stale session belongs to a different service; inspect {}",
-                    lease.display()
-                );
-                let rows = self.command(&["session", "list"], NORMAL)?;
-                let rows = rows.as_array().context("invalid session list")?;
-                if let Some(row) = rows
-                    .iter()
-                    .find(|r| r["sessionId"] == saved.id && r["status"] != "closed")
-                {
-                    ensure!(
-                        saved.matches(row),
-                        "session ownership mismatch; inspect {}",
-                        lease.display()
-                    );
-                    let ret = self.command(
-                        &["session", "close", "--session", &saved.id, "--destroy"],
-                        NORMAL,
-                    )?;
-                    ensure!(
-                        ret["sessionId"] == saved.id && ret["status"] == "closed",
-                        "session close unconfirmed: {ret}"
-                    );
-                }
-                fs::remove_file(lease)?;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-        Ok(())
-    }
-
     pub(crate) fn with_session<T>(
         &mut self,
         path: Option<&str>,
         body: impl FnOnce(&mut Self, &str) -> Result<T>,
     ) -> Result<T> {
-        self.recover()?;
         let mut args = vec!["open", "--headless", "true"];
         if let Some(path) = path {
             args.extend(["--path", path]);
         }
-        let opened = self.command(&args, NORMAL)?;
-        let id = opened["sessionId"]
-            .as_str()
-            .context("open returned no session ID")?
-            .to_owned();
-        let lease = Lease {
-            endpoint: self.endpoint.clone(),
-            build: self.build.clone(),
-            id: id.clone(),
-            render: opened["renderId"]
-                .as_u64()
-                .context("open returned no renderer")?,
-            path: path.map(str::to_owned),
-        };
-        let mut tmp = tempfile::NamedTempFile::new_in(&self.state)?;
-        serde_json::to_writer(&mut tmp, &lease)?;
-        tmp.as_file().sync_all()?;
-        tmp.persist_noclobber(self.state.join("session.json"))?;
-        let result = if opened["headless"] != true
-            || path.is_some_and(|p| {
-                opened["path"]
-                    .as_str()
-                    .is_none_or(|v| Path::new(v) != Path::new(p))
-            }) {
-            Err(anyhow::anyhow!(
-                "opened session does not match requested hidden project: {opened}"
-            ))
-        } else {
-            body(self, &id)
-        };
-        match (result, self.recover()) {
+        let (lease, file) = self.open_leased(&args, path)?;
+        let result = body(self, &lease.id);
+        // A close that fails leaves the lease behind, unlocked, for the next server.
+        let cleanup = self.close_leased(&lease).and_then(|()| file.remove());
+        match (result, cleanup) {
             (result, Ok(())) => result,
             (Ok(_), Err(cleanup)) => Err(cleanup.context("session cleanup failed")),
             (Err(error), Err(cleanup)) => {
