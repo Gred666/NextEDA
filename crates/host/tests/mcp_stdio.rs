@@ -3072,7 +3072,8 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
         let result = client.call_tool(
             tool,
             json!({ "outside": real(&outside)?, "sibling": real(&sibling)?,
-                    "project": real(&project)?, "port": port }),
+                    "project": real(&project)?, "port": port,
+                    "projectAt": [real(scratch.path())?, "project"] }),
         )?;
         let report = &result["structuredContent"];
         // A probe that died or said nothing has proved nothing.
@@ -3107,6 +3108,20 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
         } else {
             denied("readProject");
         }
+        // On Windows an installed plugin only ever sees its copy, never the project itself.
+        if cfg!(windows) || !sees_project {
+            denied("readOriginal");
+        } else {
+            assert_eq!(report["readOriginal"], "allowed", "{report}");
+        }
+        // The plugin got a copy, and the caller still reads its own path.
+        let given = report["given"].to_string();
+        assert_eq!(
+            given.contains(".input"),
+            cfg!(windows) && sees_project,
+            "{given}"
+        );
+        assert_eq!(report["echoed"], real(&project)?, "{report}");
         if major >= 25 {
             for what in ["network", "listen", "pipe", "dns", "udp"] {
                 denied(what);

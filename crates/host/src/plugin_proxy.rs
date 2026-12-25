@@ -14,9 +14,10 @@ use crate::runs::{
     ResolvedRunLink, RunDir, RunIndex, allocate_run_dir, attach_run_artifacts, new_run_id,
     run_index_uri,
 };
+use crate::sandbox::{Inputs, input_dir};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::instrument::{INSTRUMENT_META_KEY, InstrumentCall};
-use nexteda_plugin_sdk::{OutputScope, PluginKind};
+use nexteda_plugin_sdk::{FilesystemScope, OutputScope, PluginKind};
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ContentBlock, JsonObject, MetaObject, RequestMetaObject,
     Tool, ToolAnnotations,
@@ -616,6 +617,30 @@ impl ProcessPlugins {
         // The client's `_meta` is not forwarded: the host sets the only keys a plugin gets.
         let mut params = CallToolRequestParams::new(tool.to_owned());
         params.arguments = arguments(run.as_ref().map(|r| r.path.as_path()))?;
+        let contained = match &self.launch {
+            Some(launch) => launch.contains(&plugin.dir)?.map(|_| launch.clone()),
+            None => None,
+        };
+        // Removed when this call is over, however it ends.
+        let inputs = match (contained, params.arguments.take()) {
+            (Some(launch), Some(mut handed))
+                if plugin.manifest.permissions.filesystem == FilesystemScope::ProjectReadonly =>
+            {
+                let (runs, slug) = (runs_root.to_path_buf(), plugin_tool_slug(id)?);
+                let staged = blocking(move || {
+                    let dir = input_dir(&runs, &slug)?;
+                    let inputs = Inputs::stage(&mut handed, &launch.project_root, &runs, &dir)?;
+                    Ok((handed, inputs))
+                });
+                let (handed, inputs) = staged.await?;
+                params.arguments = Some(handed);
+                Some(inputs)
+            }
+            (_, handed) => {
+                params.arguments = handed;
+                None
+            }
+        };
         let mut meta = MetaObject::default();
         if let Some(run) = &run {
             let (key, value) = run.request_meta();
@@ -695,6 +720,9 @@ impl ProcessPlugins {
                     return Err(error);
                 }
             };
+            if let Some(inputs) = &inputs {
+                restore_paths(&mut result, inputs);
+            }
             let index = run.as_ref().map(RunDir::index).transpose();
             let index = match index {
                 // A plugin that writes no files still has a run, which evidence can cite.
@@ -982,6 +1010,18 @@ fn refuse_echoed_key(id: &str, key: &ApiKey, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// The plugin saw copies; whoever reads the answer knows the originals.
+fn restore_paths(result: &mut CallToolResult, inputs: &Inputs) {
+    if let Some(structured) = &mut result.structured_content {
+        inputs.restore(structured);
+    }
+    for block in &mut result.content {
+        if let ContentBlock::Text(text) = block {
+            text.text = inputs.restore_text(&text.text);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1079,6 +1119,7 @@ mod tests {
                     runs_root: at("project/runs"),
                     node_major: None,
                     allow_node_network: false,
+                    contain: None,
                 },
                 Duration::from_secs(20),
             )
