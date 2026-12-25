@@ -5,6 +5,7 @@
 use crate::evidence_deps;
 use crate::evidence_quote::{self, EvidenceQuote, QuoteInput};
 use crate::evidence_run::{EvidenceRun, cited_run};
+use crate::measurement::{self, Measurement, MeasurementInput};
 use anyhow::{Context, Result, bail, ensure};
 use nexteda_plugin_sdk::{EvidenceSource, canonical_sha256, hex_sha256};
 use serde::{Deserialize, Serialize};
@@ -266,6 +267,9 @@ pub struct EvidenceInput {
     /// The value with its unit (`measurement` only).
     #[serde(default)]
     pub reading: Option<String>,
+    /// The instrument reading a `measurement` came from; see `measurement`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measurement: Option<MeasurementInput>,
     /// More conclusions of the same source in one call.
     #[serde(default)]
     pub also: Vec<attest::AlsoInput>,
@@ -305,6 +309,9 @@ pub struct EvidenceRecord {
     pub instrument: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reading: Option<String>,
+    /// What the host saw of the instrument reading behind it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measurement: Option<Measurement>,
     /// The client through which a person confirmed this (`measurement` and `user`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed_via: Option<String>,
@@ -509,7 +516,8 @@ impl ReadonlyWorkspace {
     }
 
     /// The record this input would become; nothing is written.
-    fn draft_evidence(&mut self, input: EvidenceInput) -> Result<EvidenceRecord> {
+    fn draft_evidence(&mut self, mut input: EvidenceInput) -> Result<EvidenceRecord> {
+        let measurement = measurement::resolve(&self.runs_dir(), &mut input)?;
         validate_evidence_input(&input)?;
         ensure!(
             input.run_id.is_none(),
@@ -558,6 +566,7 @@ impl ReadonlyWorkspace {
             workcopy: None,
             instrument: input.instrument,
             reading: input.reading,
+            measurement,
             confirmed_via: None,
             run,
             quotes,
@@ -1443,8 +1452,9 @@ impl ManagedWorkspace {
     }
 
     /// The record this input would become; nothing is written.
-    fn draft_evidence(&mut self, input: EvidenceInput) -> Result<EvidenceRecord> {
+    fn draft_evidence(&mut self, mut input: EvidenceInput) -> Result<EvidenceRecord> {
         self.ensure_host_controlled()?;
+        let measurement = measurement::resolve(&self.runs_dir(), &mut input)?;
         validate_evidence_input(&input)?;
 
         let live = self.fingerprints()?;
@@ -1491,6 +1501,7 @@ impl ManagedWorkspace {
             workcopy: input.run_id,
             instrument: input.instrument,
             reading: input.reading,
+            measurement,
             confirmed_via: None,
             run,
             quotes,
@@ -3266,6 +3277,7 @@ mod tests {
             run_id: None,
             instrument: None,
             reading: None,
+            measurement: None,
             also: Vec::new(),
             quotes: Vec::new(),
             found: Default::default(),
@@ -3519,6 +3531,7 @@ mod tests {
             run_id: None,
             instrument: None,
             reading: None,
+            measurement: None,
             also: Vec::new(),
             quotes: Vec::new(),
             found: Default::default(),

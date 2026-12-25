@@ -106,6 +106,7 @@ fn check(subject: &str, run_id: Option<&str>, files: &[&str], keys: &[&str]) -> 
         run_id: run_id.map(str::to_owned),
         instrument: None,
         reading: None,
+        measurement: None,
         also: Vec::new(),
         quotes: Vec::new(),
         found: Default::default(),

@@ -14,6 +14,7 @@ use crate::workspace::{
     validate_no_symlink_components, write_json_atomic,
 };
 use anyhow::{Context, Result, ensure};
+use nexteda_plugin_sdk::instrument::InstrumentCall;
 use nexteda_plugin_sdk::{PluginManifest, canonical_sha256, hex_sha256};
 use rmcp::model::{CallToolResult, JsonObject, ResourceContents};
 use serde::{Deserialize, Serialize};
@@ -63,6 +64,9 @@ pub struct Receipt {
     pub tool: String,
     /// The tool was marked `readOnlyHint: true` in what the plugin reported.
     pub read_only: bool,
+    /// What the host told the plugin about the workbench instrument it was to read (#296).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument: Option<InstrumentCall>,
     /// The arguments as the client gave them, before the host puts local paths for run links: the
     /// same call has the same hash wherever the project lies.
     pub arguments_sha256: String,
@@ -172,6 +176,10 @@ pub(crate) struct OpenReceipt {
 }
 
 impl OpenReceipt {
+    pub(crate) fn set_instrument(&mut self, instrument: Option<InstrumentCall>) {
+        self.receipt.instrument = instrument;
+    }
+
     pub(crate) fn run(&self) -> &str {
         &self.receipt.run
     }
@@ -240,6 +248,7 @@ impl ReceiptBook {
                 },
                 tool: tool.to_owned(),
                 read_only,
+                instrument: None,
                 arguments_sha256: canonical_sha256(&arguments)?,
                 arguments: small.then_some(arguments),
                 started_unix_ms,
@@ -665,6 +674,21 @@ pub(crate) fn load_receipt(runs_root: &Path, run: &RunUri) -> Result<Option<(Rec
     Ok(Some((receipt, hex_sha256(&bytes))))
 }
 
+/// The tool's answer as the host kept it; `None` when it was too large or is gone.
+pub(crate) fn load_result(
+    runs_root: &Path,
+    run: &RunUri,
+    receipt: &Receipt,
+) -> Result<Option<Value>> {
+    let Some(result) = &receipt.result else {
+        return Ok(None);
+    };
+    Ok(match read_beside_runs(runs_root, run, "result.json")? {
+        Some(bytes) if hex_sha256(&bytes) == result.sha256 => Some(serde_json::from_slice(&bytes)?),
+        _ => None,
+    })
+}
+
 fn read_beside_runs(runs_root: &Path, run: &RunUri, extension: &str) -> Result<Option<Vec<u8>>> {
     let runtime = runs_root.parent().context("runs directory has no parent")?;
     let rel = format!("{RECEIPTS_DIR}/{}/{}.{extension}", run.slug, run.run_id);
@@ -691,11 +715,8 @@ pub fn read_run(runs_root: &Path, uri: &str) -> Result<Option<ResourceContents>>
         Some(ResourceContents::TextResourceContents { text, .. }) => serde_json::from_str(text)?,
         _ => json!({ "uri": receipt.run, "files": [], "totalBytes": 0, "rejectedLinks": [] }),
     };
-    if let Some(result) = &receipt.result
-        && let Some(bytes) = read_beside_runs(runs_root, &run, "result.json")?
-        && hex_sha256(&bytes) == result.sha256
-    {
-        index["result"] = serde_json::from_slice(&bytes)?;
+    if let Some(result) = load_result(runs_root, &run, &receipt)? {
+        index["result"] = result;
     }
     index["receipt"] = serde_json::to_value(&receipt)?;
     Ok(Some(

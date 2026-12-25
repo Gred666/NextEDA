@@ -23,6 +23,7 @@ pub mod fingerprint_cache;
 pub mod instrument;
 pub mod market;
 pub mod mcp;
+pub mod measurement;
 pub(crate) mod object_fingerprints;
 pub mod plugin_import;
 pub mod plugin_install;
@@ -123,6 +124,7 @@ mod tests {
             run_id: None,
             instrument: None,
             reading: None,
+            measurement: None,
             also: Vec::new(),
             quotes: Vec::new(),
             found: Default::default(),
@@ -485,6 +487,7 @@ mod tests {
             run_id: None,
             instrument: None,
             reading: None,
+            measurement: None,
             also: Vec::new(),
             quotes: Vec::new(),
             found: Default::default(),
@@ -656,6 +659,7 @@ mod tests {
             run_id: None,
             instrument: None,
             reading: None,
+            measurement: None,
             also: Vec::new(),
             quotes: Vec::new(),
             found: Default::default(),
@@ -674,6 +678,7 @@ mod tests {
             run_id: None,
             instrument: None,
             reading: None,
+            measurement: None,
             also: Vec::new(),
             quotes: Vec::new(),
             found: Default::default(),
@@ -737,6 +742,7 @@ mod tests {
             run_id: None,
             instrument: None,
             reading: None,
+            measurement: None,
             also: Vec::new(),
             quotes: Vec::new(),
             found: Default::default(),
@@ -753,6 +759,7 @@ mod tests {
             run_id: None,
             instrument: None,
             reading: None,
+            measurement: None,
             also: Vec::new(),
             quotes: Vec::new(),
             found: Default::default(),
@@ -1504,6 +1511,7 @@ mod tests {
                             run_id: None,
                             instrument: None,
                             reading: None,
+                            measurement: None,
                             also: Vec::new(),
                             quotes: Vec::new(),
                             found: Default::default(),

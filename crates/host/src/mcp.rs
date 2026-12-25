@@ -298,6 +298,13 @@ impl HostMcpServer {
                         "reference": { "type": "string", "description": "What backs it. For `user`: the person's own words, verbatim." },
                         "instrument": { "type": "string", "description": "Required for `measurement`: what measured it." },
                         "reading": { "type": "string", "description": "Required for `measurement`: the value with its unit." },
+                        "measurement": {
+                            "type": "object",
+                            "required": ["run", "testPoint"],
+                            "properties": { "run": { "type": "string" }, "testPoint": { "type": "string" } },
+                            "additionalProperties": false,
+                            "description": "For `measurement` taken through an instrument plugin: the nexteda://run/... link of the reading and where the probes were. The host adds the instrument's identity, the prototype number, the samples and the hash of the raw exchange, and the unit:<prototype>:<test point> object; `instrument` may then be left out."
+                        },
                         "also": {
                             "type": "array",
                             "maxItems": 49,
@@ -310,6 +317,12 @@ impl HostMcpServer {
                                     "verdict": { "type": "string", "enum": ["pass", "fail", "insufficient", "unverified"] },
                                     "reference": { "type": "string" },
                                     "reading": { "type": "string" },
+                                    "measurement": {
+                                        "type": "object",
+                                        "required": ["run", "testPoint"],
+                                        "properties": { "run": { "type": "string" }, "testPoint": { "type": "string" } },
+                                        "additionalProperties": false
+                                    },
                                     "dependsOn": { "type": "array", "items": { "type": "string" } },
                                     "quotes": quotes_schema("As above, for this conclusion.")
                                 },

@@ -666,6 +666,22 @@
                   },
                   "type": "array"
                 },
+                "measurement": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "run": {
+                      "type": "string"
+                    },
+                    "testPoint": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "run",
+                    "testPoint"
+                  ],
+                  "type": "object"
+                },
                 "quotes": {
                   "description": "As above, for this conclusion.",
                   "items": {
@@ -738,6 +754,23 @@
           "instrument": {
             "description": "Required for `measurement`: what measured it.",
             "type": "string"
+          },
+          "measurement": {
+            "additionalProperties": false,
+            "description": "For `measurement` taken through an instrument plugin: the nexteda://run/... link of the reading and where the probes were. The host adds the instrument's identity, the prototype number, the samples and the hash of the raw exchange, and the unit:<prototype>:<test point> object; `instrument` may then be left out.",
+            "properties": {
+              "run": {
+                "type": "string"
+              },
+              "testPoint": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "run",
+              "testPoint"
+            ],
+            "type": "object"
           },
           "quotes": {
             "description": "The words of the datasheet this rests on (source datasheet only), for every datasheet it rests on. Required for verdict pass: the host reads that page of the PDF itself and refuses words that are not on it. Copy a whole table row or sentence from datasheet_read_text. The PDF must be in the datasheet cache (datasheet_fetch, datasheet_import).",
