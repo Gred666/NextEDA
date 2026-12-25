@@ -16,13 +16,14 @@ export const READ_RUN_FILE_SPEC: ToolSpec = {
   description:
     "Read a text file a tool wrote in this conversation (JSON, CSV, Markdown, netlist, log, SVG source), for example a review packet. " +
     "`uri` is a nexteda://run/<plugin>/<run>/<path> link from [linked files] in an earlier tool result, or another path inside the same run, such as packets/power.json that the tool named. " +
-    "Select a JSON subtree with `pointer` (RFC 6901, e.g. /components/0) and/or a character range with `offset` and `limit`; the header says where the next part starts.",
+    "Search with `query` (plain words, any case, all in one passage; returns offsets), or select a JSON subtree with `pointer` (RFC 6901, e.g. /components/0) and/or a character range with `offset` and `limit`; the header says where the next part starts.",
   input_schema: {
     type: "object",
     required: ["uri"],
     properties: {
       uri: { type: "string", description: "A nexteda://run/... link of a run linked earlier." },
       pointer: { type: "string" },
+      query: { type: "string" },
       offset: { type: "number" },
       limit: { type: "number", description: "Characters per read: 8000 by default, 32000 at most." },
     },

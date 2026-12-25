@@ -35,6 +35,12 @@ export interface CompactionResult {
   history: NeutralMessage[];
 }
 
+/**
+ * Saves the text of what is about to leave the history and returns the id it can be read by; `earlier`
+ * are the ids the note already lists. Throws when it cannot be saved.
+ */
+export type KeepOriginals = (folded: readonly NeutralMessage[], earlier: readonly string[]) => string;
+
 export const HANDOFF_MARKER = "[NextEDA handoff]";
 export const PHASE_HANDOFF_MARKER = "[NextEDA phase handoff]";
 export const DEFAULT_HIGH_WATER_TOKENS = 80_000;
@@ -72,6 +78,9 @@ const ERROR_ITEM_MAX_CHARS = 240;
 const MAX_OPEN_ERRORS = 10;
 const OUTPUT_ITEM_MAX_CHARS = 200;
 const MAX_SAVED_OUTPUTS = 40;
+/** An id costs about 25 tokens; older ones are listed at the top of the files that are still named. */
+const MAX_ORIGINALS = 12;
+const CALL_ARGS_MAX_CHARS = 500;
 /** A typical handoff note at the default budgets, counted when choosing where to cut. */
 const HANDOFF_ALLOWANCE_TOKENS = 1_500;
 
@@ -84,6 +93,8 @@ const SECTION_TOOLS = "Tool activity";
 const SECTION_ERRORS = "Open errors";
 const SECTION_OUTPUTS = "Saved outputs";
 const SECTION_PHASES = "Completed phases";
+const SECTION_ORIGINALS =
+  'Folded messages in full (search one with read_tool_output {"id": "...", "query": "words"}; each starts with the ids before it)';
 const SECTION_ORDER = [
   SECTION_PHASES,
   SECTION_USER,
@@ -91,6 +102,7 @@ const SECTION_ORDER = [
   SECTION_TOOLS,
   SECTION_ERRORS,
   SECTION_OUTPUTS,
+  SECTION_ORIGINALS,
 ];
 
 function textTokens(text: string): number {
@@ -159,6 +171,7 @@ export function compactHistory(
   history: readonly NeutralMessage[],
   options: CompactionOptions = {},
   tools: readonly ToolSpec[] = [],
+  keep?: KeepOriginals,
 ): CompactionResult {
   const before = measureContextTokens(system, tools, history);
   const unchanged: CompactionResult = {
@@ -179,7 +192,9 @@ export function compactHistory(
   const previous = parseHandoff(history[0]);
   const rest = previous ? withoutHandoff(history[0] as NeutralMessage) : null;
   const folded = previous ? [...(rest ? [rest] : []), ...history.slice(1, cut)] : history.slice(0, cut);
-  const handoff = renderHandoff(foldInto(previous, folded, budget), budget);
+  const state = foldInto(previous, folded, budget);
+  keepOriginals(state, folded, budget, keep);
+  const handoff = renderHandoff(state, budget);
 
   // The retained messages carry the pre-fold token counts, which no longer describe this context.
   // Images the model has already answered become a note naming their file; this happens only here,
@@ -251,6 +266,7 @@ interface HandoffBudget {
   maxErrors: number;
   outputItem: number;
   maxOutputs: number;
+  maxOriginals: number;
   phaseItem: number;
   allowanceTokens: number;
 }
@@ -269,6 +285,7 @@ function handoffBudget(low: number): HandoffBudget {
     maxErrors: Math.max(1, Math.floor(MAX_OPEN_ERRORS * scale)),
     outputItem: item(OUTPUT_ITEM_MAX_CHARS, 40),
     maxOutputs: Math.max(1, Math.floor(MAX_SAVED_OUTPUTS * scale)),
+    maxOriginals: Math.max(2, Math.floor(MAX_ORIGINALS * Math.min(1, scale))),
     phaseItem: item(PHASE_ITEM_MAX_CHARS, 120),
     allowanceTokens: Math.max(60, Math.floor(HANDOFF_ALLOWANCE_TOKENS * scale)),
   };
@@ -378,6 +395,48 @@ function foldInto(
   return state;
 }
 
+/** Adds where the originals of `folded` went to the note's list, or that they could not be kept. */
+function keepOriginals(
+  state: HandoffState,
+  folded: readonly NeutralMessage[],
+  budget: HandoffBudget,
+  keep: KeepOriginals | undefined,
+): void {
+  if (!keep || folded.length === 0) return;
+  const listed = state.sections.get(SECTION_ORIGINALS) ?? [];
+  const what = `fold ${state.folds}, ${folded.length} messages`;
+  let item: string;
+  try {
+    const earlier = listed.flatMap((line) => /^\S+\/\S+/.exec(line)?.[0] ?? []);
+    item = `${keep(folded, earlier)} (${what})`;
+  } catch (err) {
+    // The fold has to happen all the same: the note says what is missing.
+    item = `The originals of ${what} could not be kept: ${err instanceof Error ? err.message : String(err)}`;
+  }
+  state.sections.set(SECTION_ORIGINALS, trimByCount([...listed, item], budget.maxOriginals));
+}
+
+/**
+ * The folded messages as text to search: who said what, each call with its arguments cut short, and the
+ * results as the history held them. Thinking and image bytes stay out.
+ */
+export function foldTranscript(folded: readonly NeutralMessage[], earlier: readonly string[]): string {
+  const entries = earlier.length > 0 ? [`Earlier folded messages: ${earlier.join(" ")}`] : [];
+  for (const msg of folded) {
+    for (const block of msg.blocks) {
+      if (block.type === "text") entries.push(`[${msg.role}] ${block.text}`);
+      else if (block.type === "image") entries.push(`[${msg.role}] (image)`);
+      else if (block.type === "tool_call") {
+        entries.push(`[call] ${block.name} ${clip(JSON.stringify(block.arguments), CALL_ARGS_MAX_CHARS)}`);
+      } else if (block.type === "tool_result") {
+        const text = block.blocks.map((b) => (b.type === "text" ? b.text : "(image)")).join("\n");
+        entries.push(`[${block.is_error ? "error" : "result"} of ${block.name}] ${text}`);
+      }
+    }
+  }
+  return entries.join("\n");
+}
+
 const DROPPED_RE = /^\((\d+) older items dropped\)$/;
 
 /** Keeps the newest items inside the budget (and the very first one if asked: the original brief). */
@@ -432,6 +491,7 @@ function renderHandoff(state: HandoffState, budget: HandoffBudget): string {
     [SECTION_TOOLS]: toolLines,
     [SECTION_ERRORS]: errorLines,
     [SECTION_OUTPUTS]: state.sections.get(SECTION_OUTPUTS) ?? [],
+    [SECTION_ORIGINALS]: state.sections.get(SECTION_ORIGINALS) ?? [],
   };
   for (const name of SECTION_ORDER) {
     const items = bySection[name] as string[];
@@ -523,6 +583,7 @@ export function phaseHandoff(
   phase: string,
   summary: string,
   options: CompactionOptions = {},
+  keep?: KeepOriginals,
 ): PhaseHandoffResult {
   const previous = parseHandoff(history[0]);
   const rest = previous ? withoutHandoff(history[0] as NeutralMessage) : null;
@@ -535,6 +596,7 @@ export function phaseHandoff(
   const body = summary.trim();
   phases.push(body ? `${name}: ${body}` : name);
   state.sections.set(SECTION_PHASES, phases);
+  keepOriginals(state, folded, budget, keep);
   const note = renderHandoff(state, budget);
   const line = `${PHASE_HANDOFF_MARKER} Phase "${name}" is complete. The conversation before this point is not in this context: the note above, the pinned design contract and the project files carry over.`;
   return {
