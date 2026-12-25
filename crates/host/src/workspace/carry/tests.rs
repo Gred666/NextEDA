@@ -160,6 +160,28 @@ fn a_conclusion_on_a_copy_holds_after_exactly_that_content_is_promoted() {
     assert!(f.view("bound").stale && f.view("whole").stale);
 }
 
+/// A line put into `evidence.jsonl` by hand is no conclusion of the copy, whatever it says.
+#[test]
+fn a_line_written_by_hand_is_not_carried() {
+    use std::io::Write as _;
+    let mut f = Fixture::new();
+    f.copy(None, R5_CHANGED);
+    let record =
+        f.ws.record_evidence(check("bound", Some("r1"), &["hw/main.board"], &[]))
+            .unwrap();
+    let mut forged = serde_json::to_value(&record).unwrap();
+    forged["id"] = 2.into();
+    forged["subject"] = "forged".into();
+    let log = f.dir.path().join(".nexteda").join("evidence.jsonl");
+    let mut file = File::options().append(true).open(log).unwrap();
+    writeln!(file, "{forged}").unwrap();
+    f.promote();
+    assert_eq!(
+        f.audit("carry_evidence"),
+        [("#1 bound".into(), "applies (from work copy r1)".into())]
+    );
+}
+
 #[test]
 fn a_file_deleted_on_the_copy_is_not_part_of_what_was_checked() {
     let mut f = Fixture::new();

@@ -567,10 +567,11 @@ impl<T: Logged> Log<T> {
             lines.push(b'\n');
         }
         let end = self.file.metadata()?.len();
-        let written = self
-            .file
-            .write_all(&lines)
-            .and_then(|()| self.file.sync_data());
+        let written = self.file.write_all(&lines).and_then(|()| {
+            #[cfg(test)]
+            tests::before_sync()?;
+            self.file.sync_data()
+        });
         if let Err(err) = written {
             // Half a line would spoil the next one too. Appending alone may not shorten a file.
             let cut = OpenOptions::new().write(true).open(&self.at.path);

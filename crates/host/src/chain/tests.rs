@@ -212,6 +212,23 @@ fn a_whole_chain_computed_anew_does_not_pass() {
     assert_eq!(integrity(&lab2.read()), [Altered; 3]);
 }
 
+/// The last line is still there, only changed: said of that line, not counted as gone too.
+#[test]
+fn a_changed_last_line_is_said_once() {
+    let lab = Lab::with(3);
+    let mut lines = lab.lines();
+    lines[2] = lines[2].replace("note 3", "note 9");
+    lab.put(&lines);
+    let reading = lab.read();
+    assert_eq!(integrity(&reading), [Sound, Sound, Altered]);
+    says(&reading, &["line 3 not counted"]);
+    lines[2] = "{ not a record".to_owned();
+    lab.put(&lines);
+    says(&lab.read(), &["line 3 left out: cannot be read"]);
+    lab.put(&lines[..2]);
+    says(&lab.read(), &["1 line NextEDA wrote here is gone"]);
+}
+
 #[test]
 fn lines_cut_off_the_end_are_missed() {
     let lab = Lab::with(5);
@@ -700,6 +717,35 @@ fn readers_during_writes_see_nothing_wrong() {
     });
     says(&lab.read(), &[]);
     assert_eq!(lab.read().entries.len(), 181);
+}
+
+thread_local! {
+    static SYNC_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs in [`Log::append`] between writing the lines and making sure they are on the disk.
+pub(super) fn before_sync() -> std::io::Result<()> {
+    if SYNC_FAILS.take() {
+        Err(std::io::Error::other("no space left on the device"))
+    } else {
+        Ok(())
+    }
+}
+
+/// The lines were written but could not be made to stay (a full disk, a drive pulled out): they
+/// are taken back, and the next records follow the last that did stay.
+#[test]
+fn lines_that_could_not_be_kept_are_taken_back() {
+    let lab = Lab::with(1);
+    let (mut log, ..) = lab.open();
+    let before = fs::read(lab.path()).unwrap();
+    SYNC_FAILS.set(true);
+    let err = log.append(&mut [note(2), note(3)]).unwrap_err();
+    assert!(format!("{err:#}").contains("disk full"), "{err:#}");
+    assert_eq!(fs::read(lab.path()).unwrap(), before);
+    log.append(&mut [note(2), note(3)]).unwrap();
+    says(&lab.read(), &[]);
+    assert_eq!(integrity(&lab.read()), [Sound; 3]);
 }
 
 /// Part of the log is locked by another program: the write fails, and nothing of it stays.
