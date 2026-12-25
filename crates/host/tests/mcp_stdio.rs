@@ -3395,6 +3395,66 @@ fn plugin_manager_installs_and_updates_from_a_market() -> Result<()> {
     client.shutdown()
 }
 
+/// A version listed less than a day ago installs afresh, but replaces an installed one only
+/// when the person asks for it (#449).
+#[test]
+fn plugin_manager_holds_back_a_version_on_its_first_day() -> Result<()> {
+    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let (data, market) = (scratch.path().join("data"), scratch.path().join("market"));
+    fs::create_dir_all(&market)?;
+    let list = |version: &str, hours_ago: i64| -> Result<()> {
+        list_in_market(&market, version)?;
+        let path = market.join("marketplace.json");
+        let mut index: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        let at = nexteda_host::market::now_ms() - hours_ago * 3_600_000;
+        index["plugins"][0]["published"] =
+            json!(jiff::Timestamp::from_millisecond(at)?.to_string());
+        fs::write(path, index.to_string())?;
+        Ok(())
+    };
+    let mut client = McpClient::spawn_manager(&data, builtins.path())?;
+    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    list("1.0.0", 0)?;
+    client.call_tool("market_add", json!({ "location": market }))?;
+    let listed = client.call_tool("market_list", json!({}))?;
+    let location = listed["structuredContent"]["markets"][0]["location"].clone();
+    let want = json!({ "market": location, "id": "liwei.parts" });
+    let done = client.call_tool("plugin_install", want.clone())?;
+    assert_eq!(done["structuredContent"]["status"], "installed", "{done}");
+
+    let id = json!({ "id": "liwei.parts" });
+    for (version, hours_ago, clock_behind, says) in [
+        ("1.1.0", 1, false, "不满 24 小时"),
+        ("1.2.0", -48, true, "比本机时间还晚"),
+    ] {
+        list(version, hours_ago)?;
+        let listed = client.call_tool("market_list", json!({}))?;
+        let row = &listed["structuredContent"]["markets"][0]["plugins"][0];
+        assert_eq!(row["justReleased"]["clockBehind"], clock_behind, "{listed}");
+        assert_eq!(row["update"], true, "{listed}");
+        let before = installed_versions(&mut client)?;
+        for (tool, args) in [("plugin_update", &id), ("plugin_install", &want)] {
+            let held = client.call_tool(tool, args.clone())?;
+            let message = held["structuredContent"]["problem"]["message"].as_str();
+            assert!(message.is_some_and(|m| m.contains(says)), "{held}");
+        }
+        assert_eq!(installed_versions(&mut client)?, before);
+        let asked = json!({ "id": "liwei.parts", "acceptJustReleased": true });
+        let done = client.call_tool("plugin_update", asked)?;
+        assert_eq!(done["structuredContent"]["status"], "installed", "{done}");
+        assert_eq!(installed_versions(&mut client)?, [version]);
+    }
+    // A day on, it updates like any other.
+    list("1.3.0", 25)?;
+    let listed = client.call_tool("market_list", json!({}))?;
+    let row = &listed["structuredContent"]["markets"][0]["plugins"][0];
+    assert_eq!(row["justReleased"], Value::Null, "{listed}");
+    let done = client.call_tool("plugin_update", id)?;
+    assert_eq!(done["structuredContent"]["status"], "installed", "{done}");
+    client.shutdown()
+}
+
 /// Wait, without calling anything that would itself make the host look, for a notification.
 fn wait_for_tools(client: &mut McpClient, tool: &str, present: bool) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(20);

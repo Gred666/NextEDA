@@ -155,6 +155,43 @@ pub struct Entry {
     pub permissions: PluginPermissions,
     /// A folder or zip relative to the index, or an `https://…#<commit>` repository.
     pub source: String,
+    /// When the market listed this version, as `2026-12-25T08:00:00Z`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published: Option<String>,
+}
+
+/// How long a version counts as just released.
+const JUST_RELEASED_MS: i64 = 24 * 60 * 60 * 1000;
+/// How far ahead of this clock a listing may be before the clock is taken to be wrong.
+const CLOCK_SLACK_MS: i64 = 10 * 60 * 1000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JustReleased {
+    /// The listing is dated later than this computer's clock says it is now.
+    pub clock_behind: bool,
+}
+
+fn published_ms(published: &str) -> Option<i64> {
+    let at = published.parse::<jiff::Timestamp>().ok()?;
+    Some(at.as_millisecond())
+}
+
+impl Entry {
+    /// Whether, at `now_ms`, this version has been listed for less than a day. Only the date in
+    /// the market file counts, never a file's time on this computer.
+    pub fn just_released(&self, now_ms: i64) -> Option<JustReleased> {
+        let age = now_ms.saturating_sub(published_ms(self.published.as_deref()?)?);
+        (age < JUST_RELEASED_MS).then_some(JustReleased {
+            clock_behind: age < -CLOCK_SLACK_MS,
+        })
+    }
+}
+
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 #[derive(Debug)]
@@ -290,6 +327,29 @@ impl Market {
             true => installer.write_state(&state),
             false => Ok(()),
         }
+    }
+
+    /// Why replacing the installed content `digest` of `id` waits for the person to ask for it.
+    pub fn held_back(&self, id: &str, digest: &str) -> Option<Box<PluginProblem>> {
+        let entry = self.entries.iter().find(|e| e.id == id)?;
+        // A withdrawn version is refused for that reason instead.
+        if entry.digest == digest || self.withdrawal(id, &entry.version).is_some() {
+            return None;
+        }
+        let fresh = entry.just_released(now_ms())?;
+        let published = entry.published.as_deref().unwrap_or_default();
+        Some(match fresh.clock_behind {
+            true => problem(
+                &self.location,
+                format!("目录说这个版本 {published} 上架，比本机时间还晚，先不装"),
+                "检查系统时间和时区；仍要现在装，在插件页确认更新刚发布的版本",
+            ),
+            false => problem(
+                &self.location,
+                format!("这个版本上架不满 24 小时（{published}），默认先不装"),
+                "过一天再更新；要现在装，在插件页确认更新刚发布的版本",
+            ),
+        })
     }
 
     /// Fetch and check the listed plugin, and refuse it unless it is what the entry says.
@@ -438,9 +498,7 @@ fn accept(installer: &Installer, location: &str, raw: &[u8]) -> Result<Index> {
     seen.markets.insert(
         location.to_owned(),
         LastGood {
-            fetched_at_ms: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as u64),
+            fetched_at_ms: now_ms().unsigned_abs(),
             index: value,
         },
     );
@@ -523,6 +581,15 @@ fn check(entries: &[Entry]) -> std::result::Result<(), String> {
         }
         if entry.digest.len() != 64 || !entry.digest.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(format!("{id} 的 digest 不是 64 位十六进制"));
+        }
+        if entry
+            .published
+            .as_deref()
+            .is_some_and(|at| published_ms(at).is_none())
+        {
+            return Err(format!(
+                "{id} 的 published 要写成 2026-12-25T08:00:00Z 这样"
+            ));
         }
         let relative = !is_address(&entry.source);
         if relative && bad_path(&entry.source).is_some() {

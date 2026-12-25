@@ -38,8 +38,15 @@ type Refused = Box<PluginProblem>;
 /// What an install or update call asks for.
 enum Want {
     Source(String),
-    Listed { market: String, id: String },
-    Update(String),
+    Listed {
+        market: String,
+        id: String,
+    },
+    /// `accept_new`: the person asked for a version listed less than a day ago.
+    Update {
+        id: String,
+        accept_new: bool,
+    },
 }
 
 fn not_added(market: &str) -> Refused {
@@ -197,20 +204,27 @@ impl PluginManager {
             })
         })?;
         let installer = self.installer(&builtins, cancelled);
-        let from_market = |market: &str, id: &str| {
+        let from_market = |market: &str, id: &str, accept_new: bool| {
             let plugins_dir = self.data_dir.join("plugins");
             if !market::added(&plugins_dir)?.iter().any(|m| m == market) {
                 return Err(not_added(market));
             }
-            Market::load(&installer, market)?.stage(&installer, id)
+            let market = Market::load(&installer, market)?;
+            // Replacing what is installed, by either tool, waits out a version's first day.
+            if let Some(record) = self.installed(id)?.filter(|_| !accept_new)
+                && let Some(held) = market.held_back(id, &record.digest)
+            {
+                return Err(held);
+            }
+            market.stage(&installer, id)
         };
         match want {
             Want::Source(source) => installer.stage(source),
-            Want::Listed { market, id } => from_market(market, id),
-            Want::Update(id) => {
+            Want::Listed { market, id } => from_market(market, id, false),
+            Want::Update { id, accept_new } => {
                 // A plugin chosen from a market follows what that market lists now.
                 if let Some(market) = self.installed(id)?.and_then(|r| r.market) {
-                    return from_market(&market, id);
+                    return from_market(&market, id, *accept_new);
                 }
                 let source = self.recorded_source(id)?;
                 let staged = installer.stage(&source)?;
@@ -264,7 +278,8 @@ impl PluginManager {
                         });
                         json!({ "id": entry.id, "name": entry.name,
                             "description": entry.description, "version": entry.version,
-                            "permissions": entry.permissions,
+                            "permissions": entry.permissions, "published": entry.published,
+                            "justReleased": entry.just_released(market::now_ms()),
                             "withdrawn": taken.map(|w| json!({ "reason": w.reason,
                                 "malicious": w.malicious, "replacement": w.replacement })),
                             "installed": version, "update": update && taken.is_none() })
@@ -497,7 +512,10 @@ impl PluginManager {
     ) -> Result<CallToolResponse, McpError> {
         let text = |key: &str| args.get(key).and_then(Value::as_str).map(str::to_owned);
         let want = match (tool, text("market"), text("id"), text("source")) {
-            (UPDATE, None, Some(id), None) => Want::Update(id),
+            (UPDATE, None, Some(id), None) => Want::Update {
+                id,
+                accept_new: args.get("acceptJustReleased") == Some(&Value::Bool(true)),
+            },
             (INSTALL, None, None, Some(source)) => Want::Source(source),
             (INSTALL, Some(market), Some(id), None) => Want::Listed { market, id },
             _ => {
@@ -644,7 +662,10 @@ impl PluginManager {
             (
                 UPDATE,
                 "Fetch an installed plugin again from where it came and install it after the person agrees.",
-                text("id"),
+                json!({ "type": "object",
+                    "properties": { "id": { "type": "string" },
+                        "acceptJustReleased": { "type": "boolean" } },
+                    "required": ["id"], "additionalProperties": false }),
             ),
             (
                 MARKETS,

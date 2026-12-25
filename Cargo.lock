@@ -1579,6 +1579,7 @@ dependencies = [
  "getrandom 0.4.4",
  "git2",
  "ipnet",
+ "jiff",
  "keyring-core",
  "libc",
  "nexteda-plugin-sdk",
