@@ -62,6 +62,17 @@ import {
   type ToolOutputOptions,
 } from "./tool-output.js";
 
+/** Which call a tool event is about, and who made it. */
+export interface ToolEventCall {
+  role: string;
+  /** Unique in the session; the vendors' own call ids are not (some repeat `call_0`). */
+  callId: string;
+  name: string;
+  /** On a subagent's calls: its run, and the lead's `delegate_subagent` call it works for. */
+  subagentRunId?: string;
+  parentCallId?: string;
+}
+
 export type AgentEvent =
   | { type: "turn_started"; role: string; provider: string; model: string }
   | { type: "text_delta"; role: string; text: string }
@@ -87,9 +98,12 @@ export type AgentEvent =
       from: { provider: string; model: string };
       to: { provider: string; model: string };
     }
-  | { type: "tool_called"; role: string; name: string; args: Record<string, unknown> }
-  | { type: "tool_blocked"; role: string; name: string; category?: SideEffectCategory; reason: string }
-  | { type: "tool_output_spilled"; role: string; name: string; id: string; bytes: number }
+  | (ToolEventCall & { type: "tool_called"; args: Record<string, unknown> })
+  /** The call does not run; its `tool_ended` follows. */
+  | (ToolEventCall & { type: "tool_blocked"; category?: SideEffectCategory; reason: string })
+  /** One for every `tool_called`, as soon as the call is done; `text` is its result as the history gets it. */
+  | (ToolEventCall & { type: "tool_ended"; isError: boolean; durationMs: number; text: string })
+  | (ToolEventCall & { type: "tool_output_spilled"; id: string; bytes: number })
   | { type: "images_withheld"; role: string; provider: string; model: string; count: number }
   /** A gateway refused optional request fields; the request went through without them, as later ones will (#238). */
   | { type: "optional_fields_dropped"; role: string; provider: string; model: string; fields: string[] }
@@ -994,38 +1008,43 @@ export class LeadEngineerAgent {
     return spec.annotations?.readOnlyHint === true;
   }
 
-  private async executeToolCall(
+  private executeToolCall(
     call: ToolCallBlock,
     allowedToolMap: ReadonlyMap<string, ToolSpec>,
     signal?: AbortSignal,
   ): Promise<ToolResultBlock> {
-    this.onEvent?.({ type: "tool_called", role: this.profile.name, name: call.name, args: call.arguments });
+    return announceCall(this.profile.name, call, this.redactor(), this.onEvent, (of, onEvent) =>
+      this.routeToolCall(call, of, onEvent, allowedToolMap, signal),
+    );
+  }
 
+  private async routeToolCall(
+    call: ToolCallBlock,
+    of: ToolEventCall,
+    onEvent: (event: AgentEvent) => void,
+    allowedToolMap: ReadonlyMap<string, ToolSpec>,
+    signal?: AbortSignal,
+  ): Promise<ToolResultBlock> {
     const spec = allowedToolMap.get(call.name);
     const reason = whyNotRun(call, allowedToolMap, this.knownTools, `agent "${this.profile.name}"`);
     if (reason) {
-      this.onEvent?.({
-        type: "tool_blocked",
-        role: this.profile.name,
-        name: call.name,
-        reason,
-      });
+      onEvent({ type: "tool_blocked", ...of, reason });
       return errorToolResult(call, reason);
     }
 
     const hidden = hiddenValueRefusal(call.arguments);
     if (hidden) {
-      this.onEvent?.({ type: "tool_blocked", role: this.profile.name, name: call.name, reason: hidden });
+      onEvent({ type: "tool_blocked", ...of, reason: hidden });
       return errorToolResult(call, hidden);
     }
 
     if (call.name === DELEGATE_SUBAGENT_TOOL_NAME) {
-      return this.handleDelegation(call, signal);
+      return this.handleDelegation(call, of.callId, signal);
     }
 
     const reminder = REVIEW_GATED_TOOLS.has(call.name) ? await this.reviewReminder(call.name) : undefined;
     const result = await dispatchToolCall({
-      role: this.profile.name,
+      of,
       call,
       toolSpec: spec,
       projectRoot: this.projectRoot,
@@ -1040,7 +1059,7 @@ export class LeadEngineerAgent {
       redactor: this.redactor(),
       delegateHint: allowedToolMap.has(DELEGATE_SUBAGENT_TOOL_NAME),
       signal,
-      onEvent: this.onEvent,
+      onEvent,
     });
     return reminder ? { ...result, blocks: [{ type: "text", text: reminder }, ...result.blocks] } : result;
   }
@@ -1110,8 +1129,12 @@ export class LeadEngineerAgent {
     };
   }
 
-  private async handleDelegation(call: ToolCallBlock, signal?: AbortSignal): Promise<ToolResultBlock> {
-    const outcome = await this.delegate(call.arguments, signal);
+  private async handleDelegation(
+    call: ToolCallBlock,
+    callId: string,
+    signal?: AbortSignal,
+  ): Promise<ToolResultBlock> {
+    const outcome = await this.delegate(call.arguments, signal, callId);
     // One-Way Valve: return only the subagent's compressed final summary to the parent loop.
     return {
       type: "tool_result",
@@ -1130,6 +1153,7 @@ export class LeadEngineerAgent {
   private async delegate(
     args: Record<string, unknown>,
     signal?: AbortSignal,
+    parentCallId?: string,
   ): Promise<{ error: string } | { text: string; models: string[]; sameVendorWarning: boolean }> {
     if (!this.profiles) return { error: "No AgentProfileRegistry configured for delegation." };
     const agentName = String(args.agent ?? "");
@@ -1179,6 +1203,7 @@ export class LeadEngineerAgent {
           fullBrief,
           rawArtifacts,
           signal,
+          parentCallId,
         ),
       ),
     );
@@ -1408,6 +1433,7 @@ export class LeadEngineerAgent {
     brief: string,
     rawArtifacts: Array<{ path: string; content: string }>,
     signal: AbortSignal | undefined,
+    parentCallId: string | undefined,
   ): Promise<SubAgentReply> {
     // Every run gets its own id, so the session's usage records say which delegation spent what.
     const subagentRunId = randomUUID();
@@ -1468,7 +1494,10 @@ export class LeadEngineerAgent {
           this.onEvent?.({ ...event, ...this.usageSoFar() });
           return;
         }
-        this.onEvent?.(event);
+        // A tool event: say which run it is from, and which of the lead's calls that run works for.
+        this.onEvent?.(
+          "callId" in event ? { ...event, subagentRunId, ...(parentCallId ? { parentCallId } : {}) } : event,
+        );
       },
     });
     return reply;
@@ -1743,56 +1772,39 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
         options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
         throw makeAbortError(options.signal.reason);
       }
-      options.onEvent?.({
-        type: "tool_called",
-        role: options.profile.name,
-        name: call.name,
-        args: call.arguments,
-      });
-      const spec = allowedToolMap.get(call.name);
-      const who = `subagent "${options.profile.name}"`;
-      const reason = whyNotRun(call, allowedToolMap, knownToolNames(hostTools), who);
-      if (reason) {
-        options.onEvent?.({
-          type: "tool_blocked",
-          role: options.profile.name,
-          name: call.name,
-          reason,
+      const run = async (
+        of: ToolEventCall,
+        onEvent: (event: AgentEvent) => void,
+      ): Promise<ToolResultBlock> => {
+        const spec = allowedToolMap.get(call.name);
+        const who = `subagent "${options.profile.name}"`;
+        const reason =
+          whyNotRun(call, allowedToolMap, knownToolNames(hostTools), who) ??
+          hiddenValueRefusal(call.arguments);
+        if (reason) {
+          onEvent({ type: "tool_blocked", ...of, reason });
+          return errorToolResult(call, reason);
+        }
+        return dispatchToolCall({
+          of,
+          call,
+          toolSpec: spec,
+          projectRoot: options.projectRoot,
+          commandGuard: options.commandGuard,
+          policy: effectivePolicy,
+          host: options.host,
+          toolOutput: options.toolOutput,
+          canReadBackOutput: allowedToolMap.has(READ_TOOL_OUTPUT_TOOL_NAME),
+          linkedFiles,
+          canOpenImages: allowedToolMap.has(OPEN_IMAGE_TOOL_NAME),
+          canReadRunFiles: allowedToolMap.has(READ_RUN_FILE_TOOL_NAME),
+          redactor,
+          signal: options.signal,
+          onEvent,
         });
-        rawResults.push(errorToolResult(call, reason));
-        continue;
-      }
-      const hidden = hiddenValueRefusal(call.arguments);
-      if (hidden) {
-        options.onEvent?.({
-          type: "tool_blocked",
-          role: options.profile.name,
-          name: call.name,
-          reason: hidden,
-        });
-        rawResults.push(errorToolResult(call, hidden));
-        continue;
-      }
+      };
       try {
-        rawResults.push(
-          await dispatchToolCall({
-            role: options.profile.name,
-            call,
-            toolSpec: spec,
-            projectRoot: options.projectRoot,
-            commandGuard: options.commandGuard,
-            policy: effectivePolicy,
-            host: options.host,
-            toolOutput: options.toolOutput,
-            canReadBackOutput: allowedToolMap.has(READ_TOOL_OUTPUT_TOOL_NAME),
-            linkedFiles,
-            canOpenImages: allowedToolMap.has(OPEN_IMAGE_TOOL_NAME),
-            canReadRunFiles: allowedToolMap.has(READ_RUN_FILE_TOOL_NAME),
-            redactor,
-            signal: options.signal,
-            onEvent: options.onEvent,
-          }),
-        );
+        rawResults.push(await announceCall(options.profile.name, call, redactor, options.onEvent, run));
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         rawResults.push(errorToolResult(call, `Tool execution error: ${message}`));
@@ -1955,8 +1967,43 @@ function tryParseJsonRecord(text: string): Record<string, unknown> | undefined {
   }
 }
 
+/**
+ * Run one call between its `tool_called` and its `tool_ended`, so every call announced is ended once, however
+ * it ends. What the events quote has its keys hidden, as the history does.
+ */
+async function announceCall(
+  role: string,
+  call: ToolCallBlock,
+  redactor: Redactor,
+  onEvent: ((event: AgentEvent) => void) | undefined,
+  run: (of: ToolEventCall, onEvent: (event: AgentEvent) => void) => Promise<ToolResultBlock>,
+): Promise<ToolResultBlock> {
+  const of: ToolEventCall = { role, callId: randomUUID(), name: call.name };
+  const emit = (event: AgentEvent) =>
+    onEvent?.(event.type === "tool_blocked" ? { ...event, reason: redactor.text(event.reason) } : event);
+  const args = JSON.parse(redactor.text(JSON.stringify(call.arguments))) as Record<string, unknown>;
+  emit({ type: "tool_called", ...of, args });
+  const started = performance.now();
+  const ended = (result: ToolResultBlock) => {
+    const text = result.blocks.flatMap((b) => (b.type === "text" ? [redactor.text(b.text)] : [])).join("\n");
+    const durationMs = Math.round(performance.now() - started);
+    emit({ type: "tool_ended", ...of, isError: result.is_error === true, durationMs, text });
+  };
+  let result: ToolResultBlock;
+  try {
+    result = await run(of, emit);
+  } catch (err) {
+    // The caller puts this same text into the history.
+    const message = err instanceof Error ? err.message : String(err);
+    ended(errorToolResult(call, `Tool execution error: ${message}`));
+    throw err;
+  }
+  ended(result);
+  return result;
+}
+
 async function dispatchToolCall(options: {
-  role: string;
+  of: ToolEventCall;
   call: ToolCallBlock;
   toolSpec?: ToolSpec;
   projectRoot?: string;
@@ -1974,7 +2021,7 @@ async function dispatchToolCall(options: {
   signal?: AbortSignal;
   onEvent?: (event: AgentEvent) => void;
 }): Promise<ToolResultBlock> {
-  const { role, call, toolSpec, projectRoot, policy, host, toolOutput, signal, onEvent } = options;
+  const { of, call, toolSpec, projectRoot, policy, host, toolOutput, signal, onEvent } = options;
 
   if (call.name === READ_TOOL_OUTPUT_TOOL_NAME) {
     if (!toolOutput) {
@@ -2024,7 +2071,7 @@ async function dispatchToolCall(options: {
     if (!toolOutput) return text;
     const gated = toolOutput.apply(call, text, options.canReadBackOutput === true);
     if (gated.spilled) {
-      onEvent?.({ type: "tool_output_spilled", role, name: call.name, ...gated.spilled });
+      onEvent?.({ type: "tool_output_spilled", ...of, ...gated.spilled });
       if (options.delegateHint && gated.spilled.bytes > LARGE_PAYLOAD_HINT_BYTES) {
         return `${gated.text}\nTo dig through all of it without filling your context, delegate a read-only subagent with the question and this id.`;
       }
@@ -2040,8 +2087,7 @@ async function dispatchToolCall(options: {
     if (hostBlockReason) {
       onEvent?.({
         type: "tool_blocked",
-        role,
-        name: call.name,
+        ...of,
         category: "destructive_file_op",
         reason: hostBlockReason,
       });
@@ -2062,8 +2108,7 @@ async function dispatchToolCall(options: {
       const reason = result.blockedReason ?? "Command blocked";
       onEvent?.({
         type: "tool_blocked",
-        role,
-        name: call.name,
+        ...of,
         category: result.blockedCategory,
         reason,
       });
@@ -2100,8 +2145,7 @@ async function dispatchToolCall(options: {
     const reason = auth.reason ?? "Tool call blocked";
     onEvent?.({
       type: "tool_blocked",
-      role,
-      name: call.name,
+      ...of,
       category: auth.category,
       reason,
     });

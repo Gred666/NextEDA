@@ -73,6 +73,19 @@ describe("chatReducer", () => {
     ]);
   });
 
+  it("进程在调用中途没了：那一步标为停下，不再算在做", () => {
+    const s = run([
+      ready,
+      { type: "send", turnId: "t1", text: "a" },
+      event("t1", { kind: "tool", callId: 0, name: "n", input: "{}" }),
+      event("t1", { kind: "tool", callId: 1, name: "n", input: "{}" }),
+      event("t1", { kind: "tool_result", callId: 1, isError: false, text: "好" }),
+      { type: "worker", state: { phase: "crashed", reason: "退出了" } },
+    ]);
+    const parts = (s.items[1] as { parts: { stopped?: boolean }[] }).parts;
+    expect(parts.map((p) => p.stopped)).toEqual([true, undefined]);
+  });
+
   it("有一轮在跑时不能再发；Worker 没就绪也不能发", () => {
     expect(canSend(initialChatState)).toBe(false);
     const s = run([ready, { type: "send", turnId: "t1", text: "a" }]);

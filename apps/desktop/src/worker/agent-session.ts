@@ -18,18 +18,9 @@ import { effortNotice } from "./effort-text";
 /** 主程的角色名；子 Agent 的文字是它们的内部工作，不进主对话 */
 const LEAD_ROLE = "lead";
 
-/** 工具调用的结果：运行时没有「工具结果」事件，Worker 从历史里取（agent-worker.ts） */
-export interface ToolOutcome {
-  name: string;
-  isError: boolean;
-  text: string;
-}
-
 export interface SessionAgent {
   runTurn(text: string, images: [], options: { signal: AbortSignal }): Promise<unknown>;
   transcript(): TranscriptEntry[];
-  /** 自上次取以来历史里新出现的工具结果，按出现顺序 */
-  drainToolOutcomes?(): ToolOutcome[];
   /** 会话累计用量和主程上下文：恢复的会话一接上就能画圆环。什么都没用过时没有 `usage` */
   stats?(): { usage?: SessionUsage; context?: ContextUsage };
 }
@@ -58,9 +49,10 @@ export class AgentSession {
     { request: DecisionRequest; resolve: (a: DecisionAnswer) => void }
   >();
   private decisionSeq = 0;
-  /** 这一轮里已经发出、还没等到结果的工具调用 */
-  private unresolved: { callId: number; name: string }[] = [];
-  private callSeq = 0;
+  /** 这一轮里运行时的调用编号对到界面的 `callId` */
+  private readonly calls = new Map<string, number>();
+  /** 这一轮里出现过的子助手，按出现先后编号：界面靠它说清一步是谁做的 */
+  private readonly helpers = new Map<string, number>();
 
   /** `makeAgent` 拿到事件回调，由它交给运行时的 `onEvent` */
   constructor(
@@ -160,14 +152,12 @@ export class AgentSession {
     }
     const abort = new AbortController();
     this.turn = { id: turnId, abort };
-    this.unresolved = [];
-    this.callSeq = 0;
+    this.calls.clear();
+    this.helpers.clear();
     try {
       await this.agent.runTurn(input, [], { signal: abort.signal });
-      this.sendToolOutcomes(turnId);
       this.send({ type: "turn/end", turnId, outcome: "done" });
     } catch (err) {
-      this.sendToolOutcomes(turnId);
       if (abort.signal.aborted) {
         this.send({ type: "turn/end", turnId, outcome: "aborted" });
       } else {
@@ -190,14 +180,12 @@ export class AgentSession {
   private onAgentEvent(event: AgentEvent): void {
     const turnId = this.turn?.id;
     if (!turnId) return;
-    if (event.type === "tool_called" || event.type === "tool_blocked") {
-      // 被拦的调用先发过 `tool_called`：沿用它的 callId，界面并成一步，也不多留一个等结果的空位
-      const called =
-        event.type === "tool_blocked" ? this.unresolved.findLast((c) => c.name === event.name) : undefined;
-      const callId = called?.callId ?? this.callSeq++;
-      if (!called) this.unresolved.push({ callId, name: event.name });
-      const args = "args" in event ? event.args : undefined;
-      const input = args ? JSON.stringify(args, null, 2) : "";
+    if (event.type === "tool_called") {
+      const callId = this.calls.size;
+      this.calls.set(event.callId, callId);
+      const run = event.subagentRunId;
+      if (run && !this.helpers.has(run)) this.helpers.set(run, this.helpers.size + 1);
+      const input = JSON.stringify(event.args, null, 2);
       // 参数里出现了密钥：文字抹掉，对象不发（对象不能原样抹），界面退回只写动作名
       const sendable = input.length <= MAX_TOOL_TEXT_CHARS && this.redact(input) === input;
       this.send({
@@ -208,37 +196,30 @@ export class AgentSession {
           callId,
           name: event.name,
           input: this.redact(clip(input)),
-          ...(args && sendable ? { args } : {}),
-          ...(event.type === "tool_blocked" ? { blocked: this.redact(event.reason) } : {}),
+          ...(sendable ? { args: event.args } : {}),
+          ...(run ? { helper: this.helpers.get(run) as number } : {}),
         },
       });
       return;
     }
-    // 新一步开始前，上一步的工具结果已经进了历史：先把它们发出去，界面上调用和结果就是挨着的
-    if (event.type === "turn_started") this.sendToolOutcomes(turnId);
+    if (event.type === "tool_blocked" || event.type === "tool_ended") {
+      const callId = this.calls.get(event.callId);
+      // 上一轮的、或卡片上单独发起的复核的调用：界面上没有这一步
+      if (callId === undefined) return;
+      this.send({
+        type: "turn/event",
+        turnId,
+        event:
+          event.type === "tool_blocked"
+            ? { kind: "tool", callId, name: event.name, input: "", blocked: this.redact(event.reason) }
+            : { kind: "tool_result", callId, isError: event.isError, text: this.redact(clip(event.text)) },
+      });
+      return;
+    }
     const signal = toTurnSignal(event);
     if (signal) this.send({ type: "turn/signal", turnId, signal });
     const mapped = toTurnEvent(event);
     if (mapped) this.send({ type: "turn/event", turnId, event: mapped });
-  }
-
-  private sendToolOutcomes(turnId: string): void {
-    for (const outcome of this.agent.drainToolOutcomes?.() ?? []) {
-      const at = this.unresolved.findIndex((c) => c.name === outcome.name);
-      if (at < 0) continue;
-      const [call] = this.unresolved.splice(at, 1);
-      if (!call) continue;
-      this.send({
-        type: "turn/event",
-        turnId,
-        event: {
-          kind: "tool_result",
-          callId: call.callId,
-          isError: outcome.isError,
-          text: this.redact(clip(outcome.text)),
-        },
-      });
-    }
   }
 }
 
@@ -357,37 +338,4 @@ export function transcriptOf(
     if (text) entries.push({ role: message.role, text });
   }
   return entries;
-}
-
-type HistoryMessage = {
-  role: "user" | "assistant";
-  blocks: readonly {
-    type: string;
-    name?: string;
-    is_error?: boolean;
-    blocks?: readonly { type: string; text?: string }[];
-  }[];
-};
-
-/** 在历史上往前走：每次取出游标之后新出现的工具结果块。压缩会让历史变短，游标跟着收回 */
-export class ToolOutcomeCursor {
-  constructor(private at: number) {}
-
-  drain(history: readonly HistoryMessage[]): ToolOutcome[] {
-    if (this.at > history.length) this.at = history.length;
-    const out: ToolOutcome[] = [];
-    for (; this.at < history.length; this.at++) {
-      const message = history[this.at];
-      if (message?.role !== "user") continue;
-      for (const block of message.blocks) {
-        if (block.type !== "tool_result") continue;
-        const text = (block.blocks ?? [])
-          .filter((b) => b.type === "text" && typeof b.text === "string")
-          .map((b) => b.text)
-          .join("\n");
-        out.push({ name: block.name ?? "", isError: block.is_error === true, text });
-      }
-    }
-    return out;
-  }
 }

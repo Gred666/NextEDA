@@ -39,7 +39,7 @@ export function ToolCall({
       ) : (
         <span className={styles.toolText}>
           <span className={styles.toolAction}>{action}</span>
-          {state === "running" && <Signal />}
+          {state === "running" && !tool.stopped && <Signal />}
           {(state === "failed" || state === "blocked") && <Mark kind="fail" />}
           {outcome && <span className={styles.toolOutcome}>{outcome}</span>}
         </span>

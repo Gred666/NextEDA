@@ -20,7 +20,7 @@ import {
   type WorkerReport,
 } from "../shared/agent-protocol";
 import { KEY_ENV } from "../shared/settings";
-import { AgentSession, secretRedactor, sessionUsage, ToolOutcomeCursor, transcriptOf } from "./agent-session";
+import { AgentSession, secretRedactor, sessionUsage, transcriptOf } from "./agent-session";
 import { BoardFeed, boardOptions } from "./board";
 import { DesignFacts } from "./design-facts";
 import { DiffCards, isDecisionDiff } from "./diff-card";
@@ -192,8 +192,6 @@ async function createSession(
         onEvent,
       });
       agent.loadSession();
-      // 已有的历史（恢复的会话）里的工具结果不再发
-      const outcomes = new ToolOutcomeCursor(agent.getHistory().length);
       return {
         runTurn: async (text, images, options) => {
           try {
@@ -204,7 +202,6 @@ async function createSession(
           }
         },
         transcript: () => transcriptOf(agent.getHistory()),
-        drainToolOutcomes: () => outcomes.drain(agent.getHistory()),
         stats: () => {
           const total = agent.getTotalUsage();
           const used = total.inputTokens + total.outputTokens > 0;
