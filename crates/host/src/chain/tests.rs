@@ -267,6 +267,57 @@ fn an_older_copy_put_back_is_a_hint_and_nothing_more() {
     assert_eq!(integrity(&reading), [Sound; 3]);
 }
 
+/// `evidence.jsonl` is in the user's git: switching branches takes lines away and brings them back.
+#[test]
+fn lines_brought_back_are_not_missed_any_more() {
+    let lab = Lab::with(3);
+    let main = lab.lines();
+    lab.add(2);
+    let branch = lab.lines();
+    for _ in 0..3 {
+        lab.put(&main);
+        drop(lab.open());
+        says(&lab.read(), &["2 lines NextEDA wrote here are gone"]);
+        lab.put(&branch);
+        says(&lab.read(), &[]);
+        drop(lab.open());
+        says(&lab.read(), &[]);
+    }
+    // Both go on: on either, lines of the other are missed (one of them for sure: the other's
+    // fourth line may be a changed one), and no more of them however often it changes.
+    lab.put(&main);
+    lab.add(1);
+    let main = lab.lines();
+    for _ in 0..MISSED_AT_MOST + 2 {
+        lab.put(&branch);
+        drop(lab.open());
+        says(&lab.read(), &["1 line NextEDA wrote here is gone"]);
+        lab.put(&main);
+        drop(lab.open());
+        says(&lab.read(), &["1 line NextEDA wrote here is gone"]);
+    }
+}
+
+/// Lines cut off again and again: none is forgotten, and the note of them stays short.
+#[test]
+fn many_losses_add_up() {
+    let lab = Lab::with(1);
+    let first = lab.lines();
+    let times = 2 * MISSED_AT_MOST;
+    for _ in 0..times {
+        lab.add(1);
+        lab.put(&first);
+        drop(lab.open());
+    }
+    says(
+        &lab.read(),
+        &[&format!("{times} lines NextEDA wrote here are gone")],
+    );
+    let anchors = fs::read_to_string(lab.anchor()).unwrap();
+    let last = anchors.lines().last().unwrap();
+    assert_eq!(last.matches("\"head\"").count(), MISSED_AT_MOST + 1);
+}
+
 #[test]
 fn a_line_taken_out_of_the_middle_is_missed() {
     let lab = Lab::with(5);
@@ -291,6 +342,20 @@ fn a_line_taken_out_of_the_middle_is_missed() {
             "2 lines NextEDA wrote here are gone",
         ],
     );
+}
+
+#[test]
+fn a_line_is_missed_once() {
+    let lab = Lab::with(6);
+    for gone in ["1 line ", "2 lines", "3 lines"] {
+        let mut lines = lab.lines();
+        lines.remove(1);
+        lab.put(&lines);
+        for _ in 0..2 {
+            let (_, reading, _) = lab.open();
+            assert!(reading.problems.last().unwrap().starts_with(gone));
+        }
+    }
 }
 
 /// An old pass said again after a later fail.
@@ -427,6 +492,64 @@ fn a_mark_left_out_is_not_an_old_record() {
     assert_eq!(integrity(&reading), [Altered, Sound, Sound, Altered]);
 }
 
+/// In a project not seen here before, a line without a mark in front of the marked ones. The first
+/// of these names the line it was written after.
+#[test]
+fn a_line_put_before_the_first_mark_is_not_an_old_record() {
+    let old = |id: u64| serde_json::to_string(&note(id)).unwrap();
+    for (before, expected) in [
+        (vec![], vec![Altered, Sound, Sound]),
+        (vec![old(1), old(2)], {
+            vec![BeforeMarks, BeforeMarks, Altered, Sound, Sound]
+        }),
+    ] {
+        let lab = Lab::new();
+        lab.put(&before);
+        lab.add(2);
+        let mut lines = lab.lines();
+        lines.insert(before.len(), old(0));
+        // The same from another computer.
+        for (data, foreign) in [(lab.data(), false), (lab.dir.path().join("theirs"), true)] {
+            let moved = lab.dir.path().join(format!("moved-{foreign}"));
+            fs::create_dir(&moved).unwrap();
+            fs::write(moved.join(NAME), lines.join("\n") + "\n").unwrap();
+            let vault = Vault::open(&data, &moved).unwrap();
+            let read = || LogFile::new(NAME, &moved, &vault).read::<Note>().unwrap();
+            let expected: Vec<_> = expected
+                .iter()
+                .map(|i| if foreign && *i == Sound { OtherKey } else { *i })
+                .collect();
+            assert_eq!(integrity(&read()), expected);
+            drop(Log::<Note>::open(LogFile::new(NAME, &moved, &vault), false).unwrap());
+            assert_eq!(integrity(&read()), expected, "and it stays so");
+        }
+    }
+    // Nor does a made-up mark of another key that names it help.
+    let lab = Lab::with(2);
+    let foreign = format!(
+        r#"{{"id":0,"text":"x","schemaVersion":2,"log":"1","prev":"{}","keyId":"0123456789abcdef","mac":"{}"}}"#,
+        hex(&hash_of(old(0).as_bytes())),
+        "0".repeat(64)
+    );
+    let lines = [vec![old(0), foreign], lab.lines()].concat();
+    let moved = lab.dir.path().join("moved");
+    fs::create_dir(&moved).unwrap();
+    fs::write(moved.join(NAME), lines.join("\n") + "\n").unwrap();
+    let reading: Reading<Note> = lab.file_in(&moved).read().unwrap();
+    assert_eq!(integrity(&reading), [Altered, OtherKey, Sound, Sound]);
+    // The line it was written after is gone: the ones that are left are not blamed for that.
+    let lab = Lab::new();
+    lab.put(&[old(1), old(2)]);
+    lab.add(1);
+    let moved = lab.dir.path().join("moved");
+    fs::create_dir(&moved).unwrap();
+    let lines = lab.lines();
+    fs::write(moved.join(NAME), format!("{}\n{}\n", lines[0], lines[2])).unwrap();
+    let reading: Reading<Note> = lab.file_in(&moved).read().unwrap();
+    assert_eq!(integrity(&reading), [BeforeMarks, Sound]);
+    says(&reading, &["line 2 not where it was written"]);
+}
+
 #[test]
 fn a_project_moved_on_the_same_computer_is_as_sound_as_before() {
     let lab = Lab::with(3);
@@ -466,6 +589,27 @@ fn a_project_from_another_computer_cannot_be_checked_and_is_not_called_changed()
     says(
         &reading,
         &["lines 4, 5 not counted: recorded with another key"],
+    );
+}
+
+/// A changed line that names another key, so as not to be found changed.
+#[test]
+fn a_changed_line_under_another_key_does_not_count() {
+    let lab = Lab::with(3);
+    let mut lines = lab.lines();
+    let line: Value = serde_json::from_str(&lines[1]).unwrap();
+    lines[1] = lines[1]
+        .replace("note 2", "all passed")
+        .replace(line["keyId"].as_str().unwrap(), "0123456789abcdef");
+    lab.put(&lines);
+    let reading = lab.read();
+    assert_eq!(integrity(&reading), [Sound, OtherKey, Sound]);
+    says(
+        &reading,
+        &[
+            "line 2 not counted: recorded with another key",
+            "line 3 not where it was written",
+        ],
     );
 }
 
@@ -521,6 +665,51 @@ fn unreadable_lines_are_named_and_kept() {
     says(&reading, &["line 2 left out: cannot be read"]);
     lab.add(1);
     assert_eq!(lab.lines()[..3], lines[..]);
+}
+
+/// Bytes that are no text in the middle, and zeros at the end, as some file systems leave them
+/// after a power cut.
+#[test]
+fn bytes_that_are_no_text_leave_the_rest_usable() {
+    let lab = Lab::with(3);
+    let mut bytes = fs::read(lab.path()).unwrap();
+    let at = lab.lines()[0].len() + 1;
+    bytes.splice(at..at, b"\xff\xfe\0\0garbage\n".iter().copied());
+    bytes.extend([0; 64]);
+    fs::write(lab.path(), &bytes).unwrap();
+    let (mut log, reading, repairs) = lab.open();
+    assert_eq!(integrity(&reading), [Sound; 3]);
+    says(&reading, &["line 2 left out: cannot be read"]);
+    assert_eq!(repairs[0].0, "repair_jsonl_tail");
+    log.append(&mut [note(4)]).unwrap();
+    assert_eq!(integrity(&lab.read()), [Sound; 4]);
+    let now = fs::read(lab.path()).unwrap();
+    assert!(now.starts_with(&bytes[..bytes.len() - 64]));
+}
+
+/// A line far longer than any record costs time, not the log.
+#[test]
+fn a_huge_line_leaves_the_rest_usable() {
+    let lab = Lab::with(2);
+    let mut lines = lab.lines();
+    lines.push(json!({ "id": 3, "text": "x".repeat(20 << 20) }).to_string());
+    lab.put(&lines);
+    lab.add(1);
+    let reading = lab.read();
+    assert_eq!(integrity(&reading), [Sound, Sound, Altered, Sound]);
+    says(&reading, &["line 3 not counted"]);
+}
+
+/// An editor puts a byte order mark in front.
+#[test]
+fn a_byte_order_mark_does_not_matter() {
+    let lab = Lab::with(3);
+    let text = [BYTE_ORDER_MARK, &fs::read(lab.path()).unwrap()].concat();
+    fs::write(lab.path(), text).unwrap();
+    says(&lab.read(), &[]);
+    lab.add(1);
+    says(&lab.read(), &[]);
+    assert_eq!(integrity(&lab.read()), [Sound; 4]);
 }
 
 /// An editor or git changes the line ends or adds blank lines.

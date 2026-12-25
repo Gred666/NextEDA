@@ -2773,9 +2773,10 @@ fn evaluate_evidence_staleness(
         if let Some(problem) = integrity.problem() {
             view.stale = true;
             let mut reason = problem.to_owned();
-            if *integrity == Integrity::Altered {
+            if matches!(integrity, Integrity::Altered | Integrity::OtherKey) {
                 // Anyone can write that a person measured and confirmed it: listed as the claim
-                // it is, so that no reader takes it for more.
+                // it is, so that no reader takes it for more. That includes a line naming another
+                // key: any made-up `keyId` reads as one.
                 let claimed = std::mem::replace(&mut view.record.verdict, "unverified".into());
                 let source = std::mem::replace(&mut view.record.source, EvidenceSource::Unverified);
                 reason += &format!("; it claims {claimed:?} from {}", serde_json::json!(source));

@@ -32,6 +32,10 @@ const SCHEMA: u32 = 2;
 const UNMARKED_END: &[u8] = b"end\n";
 /// Start the file of anchors over at this size, in bytes.
 const ANCHORS_AT_MOST: u64 = 16 << 10;
+/// Remember so many earlier ends of a log apart; of older ones only how many lines went missing.
+const MISSED_AT_MOST: usize = 16;
+/// Some editors, and PowerShell 5.1, put this in front of a text file they save.
+const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
 /// How many places a message names.
 const NAMED_AT_MOST: usize = 5;
 /// JSON readers cannot tell numbers above 2^53 apart; this leaves the host as many again.
@@ -99,9 +103,10 @@ pub(crate) struct Reading<T> {
     /// What does not hold, for people and the model. Empty when all is well.
     pub(crate) problems: Vec<String>,
     lines: Vec<LineFacts>,
-    /// Lines that should be here and are not, and those already missed at an earlier open.
-    gone: u64,
-    gone_before: u64,
+    /// Lines that should be here and are not, found just now.
+    gone: Option<Tip>,
+    /// Those missed at an earlier open, as [`Anchor`] keeps them.
+    missed: Missed,
     /// Another log is here than the last time, which had so many lines.
     replaced: Option<u64>,
     log: Option<String>,
@@ -179,8 +184,52 @@ struct Anchor {
     lines: u64,
     /// SHA-256 of the last of them.
     head: String,
-    /// Lines found missing so far.
+    #[serde(flatten)]
+    missed: Missed,
+}
+
+/// Lines found missing so far.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Missed {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tips: Vec<Tip>,
+    /// Of ends of the log no longer in `tips`.
+    #[serde(default)]
     gone: u64,
+}
+
+/// Where a log once ended, and how many lines were missing when it no longer did. The log is in
+/// the user's git: switching branches takes lines away and brings the same ones back.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Tip {
+    lines: u64,
+    head: String,
+    gone: u64,
+}
+
+impl Tip {
+    fn still_gone(&self, lines: &[LineFacts]) -> u64 {
+        let head = parse_hex(self.head.as_bytes());
+        let back = lines.iter().rposition(|l| Some(l.hash) == head);
+        back.map_or(self.gone, |at| {
+            self.gone.min(self.lines.saturating_sub(at as u64 + 1))
+        })
+    }
+}
+
+impl Missed {
+    fn still_gone(&self, lines: &[LineFacts]) -> u64 {
+        self.gone + self.tips.iter().map(|t| t.still_gone(lines)).sum::<u64>()
+    }
+
+    fn add(&mut self, tip: Tip) {
+        self.tips
+            .retain(|t| (t.lines, &t.head) != (tip.lines, &tip.head));
+        self.tips.push(tip);
+        if self.tips.len() > MISSED_AT_MOST {
+            self.gone += self.tips.remove(0).gone;
+        }
+    }
 }
 
 /// What this computer remembers about a log it has opened before.
@@ -274,6 +323,7 @@ fn judge<T: Logged>(bytes: &[u8], key: &SealKey, seen: Option<&Seen>) -> Reading
     }
     let log = anchor.map(|a| &a.log).or(first_log).cloned();
     let mut unmarked = seen.map(|s| s.unmarked.clone());
+    let old_records = there_before_marks(&lines, first_marked);
     let mut problems = Vec::new();
     let mut facts: Vec<LineFacts> = Vec::with_capacity(lines.len());
     let mut entries = Vec::with_capacity(lines.len());
@@ -289,8 +339,8 @@ fn judge<T: Logged>(bytes: &[u8], key: &SealKey, seen: Option<&Seen>) -> Reading
                     // As often as it was there: a copy put in later is not an old record.
                     Some(unmarked) => (unmarked.get_mut(&line.hash))
                         .is_some_and(|left| left.checked_sub(1).map(|n| *left = n).is_some()),
-                    // The first time here: what stands before the first mark.
-                    None => i < first_marked && line.link.schema_version == 0,
+                    // The first time here: what the first marked line was written after.
+                    None => i < old_records && line.link.schema_version == 0,
                 };
                 if was_there {
                     Integrity::BeforeMarks
@@ -355,9 +405,9 @@ fn judge<T: Logged>(bytes: &[u8], key: &SealKey, seen: Option<&Seen>) -> Reading
         &breaks,
         "not where it was written: something before it was removed, added or moved",
     );
-    let gone = anchor.map_or(0, |a| gone(a, &facts));
-    let gone_before = anchor.map_or(0, |a| a.gone);
-    let ever = gone + gone_before;
+    let gone = anchor.and_then(|a| gone(a, &facts));
+    let missed = anchor.map(|a| a.missed.clone()).unwrap_or_default();
+    let ever = gone.as_ref().map_or(0, |tip| tip.gone) + missed.still_gone(&facts);
     if ever > 0 {
         problems.push(format!(
             "{ever} {} NextEDA wrote here {} gone: deleted, or an older copy of the project was put back",
@@ -370,15 +420,34 @@ fn judge<T: Logged>(bytes: &[u8], key: &SealKey, seen: Option<&Seen>) -> Reading
         problems,
         lines: facts,
         gone,
-        gone_before,
+        missed,
         replaced,
         log,
         tail,
     }
 }
 
+/// How many of the lines at the start, which have no mark, were there when the first mark was made.
+/// A marked line names the one before it, so a line put in between later shows. The first mark
+/// counts as well as the first one of this computer: anyone can make up one of another key.
+fn there_before_marks<T>(lines: &[Line<T>], first_marked: usize) -> usize {
+    let first_of_ours = lines.iter().position(|l| l.mark == Mark::Ours);
+    [Some(first_marked), first_of_ours]
+        .into_iter()
+        .filter_map(|at| {
+            let at = at?;
+            let prev = parse_hex(lines.get(at)?.link.prev.as_bytes());
+            let named = lines[..at].iter().rposition(|l| Some(l.hash) == prev);
+            // Neither: the line it names is gone, which tells nothing of those that are left.
+            named
+                .map(|n| n + 1)
+                .or((prev == Some(hash_of(b""))).then_some(0))
+        })
+        .fold(first_marked, usize::min)
+}
+
 /// How many of the lines there were are missing, at least.
-fn gone(anchor: &Anchor, lines: &[LineFacts]) -> u64 {
+fn gone(anchor: &Anchor, lines: &[LineFacts]) -> Option<Tip> {
     let head = parse_hex(anchor.head.as_bytes());
     let there = match lines.iter().rposition(|l| Some(l.hash) == head) {
         Some(at) => at as u64 + 1,
@@ -392,7 +461,12 @@ fn gone(anchor: &Anchor, lines: &[LineFacts]) -> u64 {
             (lines.len() as u64).min(anchor.lines.saturating_sub(u64::from(!changed)))
         }
     };
-    anchor.lines.saturating_sub(there)
+    let gone = anchor.lines.saturating_sub(there);
+    (gone > 0).then(|| Tip {
+        lines: anchor.lines,
+        head: anchor.head.clone(),
+        gone,
+    })
 }
 
 fn split<T: Logged>(bytes: &[u8], key: &SealKey) -> (Vec<Line<T>>, Tail) {
@@ -403,6 +477,7 @@ fn split<T: Logged>(bytes: &[u8], key: &SealKey) -> (Vec<Line<T>>, Tail) {
         mark: key.check(T::KIND, raw),
         record,
     };
+    let bytes = bytes.strip_prefix(BYTE_ORDER_MARK).unwrap_or(bytes);
     let body_end = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
     let (body, rest) = bytes.split_at(body_end);
     let mut lines = Vec::new();
@@ -457,7 +532,7 @@ pub(crate) struct Log<T> {
     /// Hash of the last line, and how many there are.
     head: Hash,
     lines: u64,
-    gone: u64,
+    missed: Missed,
     /// Half a record may be at the end, and it could not be taken back.
     spoiled: bool,
     kind: PhantomData<fn() -> T>,
@@ -484,7 +559,7 @@ impl<T: Logged> Log<T> {
                 repairs.push(("log_started_over", status));
             }
         }
-        let reading: Reading<T> = judge(&at.bytes()?, &at.vault.key, seen.as_ref());
+        let mut reading: Reading<T> = judge(&at.bytes()?, &at.vault.key, seen.as_ref());
         let mut file = append_to(&at.path)?;
         match reading.tail {
             Tail::Clean => {}
@@ -494,8 +569,9 @@ impl<T: Logged> Log<T> {
             }
             Tail::Torn { len } => repairs.push(("repair_jsonl_tail", cut_tail(&at.path, len)?)),
         }
-        if reading.gone > 0 {
-            repairs.push(("log_lines_gone", format!("{} lines", reading.gone)));
+        if let Some(tip) = reading.gone.take() {
+            repairs.push(("log_lines_gone", format!("{} lines", tip.gone)));
+            reading.missed.add(tip);
         }
         if let Some(lines) = reading.replaced {
             let status = format!("NextEDA last wrote another log here, of {lines} lines");
@@ -513,7 +589,7 @@ impl<T: Logged> Log<T> {
                 .last()
                 .map_or_else(|| hash_of(b""), |l| l.hash),
             lines: reading.lines.len() as u64,
-            gone: reading.gone + reading.gone_before,
+            missed: reading.missed.clone(),
             at,
             spoiled: false,
             kind: PhantomData,
@@ -593,7 +669,7 @@ impl<T: Logged> Log<T> {
             log: self.id.clone(),
             lines: self.lines,
             head: hex(&self.head),
-            gone: self.gone,
+            missed: self.missed.clone(),
         };
         let write = || -> Result<()> {
             let path = LogFile::anchor_path(&self.at.vault, self.at.name);

@@ -228,7 +228,12 @@ fn a_project_from_another_computer_is_not_called_changed() -> Result<()> {
     let list = ws.evidence_list()?;
     assert_eq!(integrity(&list), [OtherKey]);
     let view = &list.evidence[0];
-    assert!(view.stale && view.stale_reasons[0].contains("which this computer cannot check"));
+    assert!(view.stale);
+    assert!(
+        view.stale_reasons[0].contains("which this computer cannot check; it claims \"fail\""),
+        "{:?}",
+        view.stale_reasons
+    );
     assert!(
         list.log_problems[0].contains("another computer"),
         "{:?}",
@@ -237,6 +242,47 @@ fn a_project_from_another_computer_is_not_called_changed() -> Result<()> {
     // The conclusion can be reached again here.
     ws.record_evidence(conclusion("R1"))?;
     assert_eq!(integrity(&ws.evidence_list()?), [OtherKey, Sound]);
+    Ok(())
+}
+
+/// The same line as in [`a_conclusion_nobody_recorded_is_told_apart`], under a made-up key: it
+/// cannot be told from one recorded on another computer, and is no more than a claim either way.
+#[test]
+fn a_line_naming_another_key_is_a_claim_and_no_more() -> Result<()> {
+    let lab = Lab::new()?;
+    let mut ws = lab.open(false)?;
+    let mut forged = serde_json::to_value(ws.record_evidence(conclusion("R1"))?)?;
+    for (member, value) in [
+        ("id", json!(2)),
+        ("subject", json!("the 3.3 V rail measures 3.31 V")),
+        ("verdict", json!("pass")),
+        ("source", json!("measurement")),
+        ("confirmedVia", json!("NextEDA")),
+    ] {
+        forged[member] = value;
+    }
+    let body = forged.to_string();
+    let mark = format!(
+        r#","keyId":"0123456789abcdef","mac":"{}"}}"#,
+        "0".repeat(64)
+    );
+    let line = format!("{}{mark}", &body[..body.len() - 1]);
+    let mut file = OpenOptions::new()
+        .append(true)
+        .open(lab.logs(false).join("evidence.jsonl"))?;
+    writeln!(file, "{line}")?;
+    let list = ws.evidence_list()?;
+    assert_eq!(integrity(&list), [Sound, OtherKey]);
+    let view = &list.evidence[1];
+    assert!(view.stale && !view.source_unverified);
+    assert_eq!(view.record.confirmed_via, None);
+    assert_eq!(view.record.verdict, "unverified");
+    assert_eq!(view.record.source, EvidenceSource::Unverified);
+    assert!(
+        view.stale_reasons[0].ends_with("cannot check; it claims \"pass\" from \"measurement\""),
+        "{:?}",
+        view.stale_reasons
+    );
     Ok(())
 }
 
