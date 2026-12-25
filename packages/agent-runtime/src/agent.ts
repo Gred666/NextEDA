@@ -1112,20 +1112,20 @@ export class LeadEngineerAgent {
             ...bodies.map((body, i) => `--- Reviewer ${i + 1} (${plan.models[i]}) ---\n${body}`),
           ];
     if (plan.warning) parts.unshift(plan.warning.note);
-    // A submitted verdict is a conclusion handed in, even if the run said nothing after it; a run that
-    // submitted none is not a review, whatever it wrote.
-    if (profile.review && profile.readOnly) {
-      const reviews = submissions.flatMap((review, i) =>
-        review && settled[i]?.status === "fulfilled"
-          ? [{ review, model: plan.models[i] ?? this.profileModel(profile) }]
-          : [],
-      );
-      const note = await this.recordReviews(profile.name, reviews, paths.paths);
-      if (note) parts.push(note);
-    }
     // As with a member that failed, one silent member doesn't hide or void what the other found.
     if (!settled.some((r) => r.status === "fulfilled" && !r.value.unfinished)) {
       return { error: parts.join("\n\n") };
+    }
+    if (profile.review && profile.readOnly) {
+      // A run that did not finish is not a review, even if it handed in a verdict on the way.
+      const reviews = submissions.flatMap((review, i) => {
+        const run = settled[i];
+        return review && run?.status === "fulfilled" && !run.value.unfinished
+          ? [{ review, model: plan.models[i] ?? this.profileModel(profile) }]
+          : [];
+      });
+      const note = await this.recordReviews(profile.name, reviews, paths.paths);
+      if (note) parts.push(note);
     }
     return {
       text: parts.join("\n\n"),
@@ -1814,10 +1814,10 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
       if (call.name === SUBMIT_REVIEW_TOOL_NAME) {
         const submitted = parseSubmission(call.arguments);
         if ("error" in submitted) {
-          toolResults.push(errorToolResult(call, submitted.error));
+          rawResults.push(errorToolResult(call, submitted.error));
         } else {
           options.onReview?.(submitted);
-          toolResults.push({
+          rawResults.push({
             type: "tool_result",
             call_id: call.id,
             name: call.name,
