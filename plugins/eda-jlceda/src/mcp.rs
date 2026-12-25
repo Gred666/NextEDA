@@ -189,6 +189,16 @@ impl JlcedaMcpServer {
         })
     }
 
+    /// Keep one editor session across the calls that do not write; `close` ends it.
+    pub(crate) fn keeping_sessions(mut self) -> Self {
+        self.warm_idle = self.warm_idle.or(Some(Duration::from_secs(600)));
+        self
+    }
+
+    pub(crate) fn close(&self) {
+        self.reap(true);
+    }
+
     /// Close the kept session if it has been idle too long, or at shutdown. If it cannot be
     /// closed, its lease is left for the next server to close.
     fn reap(&self, shutting_down: bool) {
@@ -448,6 +458,11 @@ impl JlcedaMcpServer {
                 false,
             ),
         ]
+    }
+
+    /// One tool call made in this process, as `self-test` does.
+    pub(crate) fn call(&self, name: &str, args: Value) -> Result<Value> {
+        self.dispatch_blocking(name, args, None)
     }
 
     /// `run_dir` is the host's `_meta["io.nexteda/runDir"]` for this call, if any.

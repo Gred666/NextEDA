@@ -29,3 +29,7 @@ sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "io-std", "io-util", "sync", "process", "time", "macros"] }
 zip = { version = "4", default-features = false, features = ["deflate"] }
+
+# Hashing the 220 MB editor executable (self-test cache key) took 9 s unoptimized.
+[profile.dev.package.sha2]
+opt-level = 3

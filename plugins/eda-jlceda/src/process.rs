@@ -5,7 +5,7 @@ use crate::types::{AdapterError, AdapterFailure, AdapterOperation};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, Write};
@@ -67,31 +67,7 @@ fn discover(explicit: Option<&Path>) -> Result<PathBuf> {
         );
         return Ok(file.canonicalize()?);
     }
-    let mut dirs: Vec<_> = env::var_os("PATH")
-        .map(|p| env::split_paths(&p).collect())
-        .unwrap_or_default();
-    for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
-        if let Some(root) = env::var_os(var) {
-            let root = PathBuf::from(root);
-            let root = if var == "LOCALAPPDATA" {
-                root.join("Programs")
-            } else {
-                root
-            };
-            for dir in ["lceda-pro", "easyeda-pro", "JLCEDA Pro", "EasyEDA Pro"] {
-                dirs.push(root.join(dir));
-            }
-        }
-    }
-    let mut found = BTreeSet::new();
-    for dir in dirs.into_iter().filter(|p| p.is_absolute()) {
-        for name in ["lceda-pro", "easyeda-pro"] {
-            let p = dir.join(format!("{name}{}", env::consts::EXE_SUFFIX));
-            if p.is_file() {
-                found.insert(p.canonicalize()?);
-            }
-        }
-    }
+    let mut found = crate::detect::find(env::consts::OS, |name| env::var_os(name), Path::new("/"))?;
     ensure!(
         found.len() == 1,
         "found {} official CLI candidates; configure the absolute executable path",

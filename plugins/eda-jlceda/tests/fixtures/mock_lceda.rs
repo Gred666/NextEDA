@@ -122,7 +122,7 @@ fn main() {
         } else if code.contains("getStackup") {
             "check"
         } else if code.contains("pinsError") && code.contains("return {parts:") {
-            "parts"
+            if code.contains("C25804") { "selfTestPart" } else { "parts" }
         } else if code.contains("sch_Primitive.getPrimitivesBBox") {
             "resolve"
         } else if code.contains("sch_SourcePin.setNoConnect") {
@@ -232,6 +232,9 @@ fn main() {
             let ams = r#"{"query":"C6186","parts":[{"lcsc":"C9900003397","mpn":"AMS1117-3.3-YJLTY"},{"lcsc":"C6186","mpn":"AMS1117-3.3","jlcpcbClass":"Basic Part"}]}"#;
             let (first, second) = if mode.contains("search_swapped") { (ams, sht) } else { (sht, ams) };
             ok(&format!(r#"{{"results":[{first},{second}]}}"#));
+        }
+        ["invoke", ..] if action == "selfTestPart" => {
+            ok(r#"{"parts":[{"lcsc":"C25804","mpn":"0603WAF1002T5E","pins":[{"pinNumber":"1"}]}]}"#);
         }
         // Answers `C6186` and `C1`, in that order.
         ["invoke", ..] if action == "parts" => {
