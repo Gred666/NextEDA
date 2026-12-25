@@ -523,7 +523,7 @@
     },
     {
       "name": "workspace_list_evidence",
-      "description": "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints. NextEDA marks each entry it writes: `integrity` appears on an entry it did not write or cannot check (such an entry never counts as passed, whatever it claims), and `logProblems` names lines changed, removed or unreadable. Tell the user about them.",
+      "description": "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints. With `runId`, staleness is what it would be after promoting that work copy: conclusions checked on the copy hold, ones about content it changes do not. NextEDA marks each entry it writes: `integrity` appears on an entry it did not write or cannot check (such an entry never counts as passed, whatever it claims), and `logProblems` names lines changed, removed or unreadable. Tell the user about them.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
@@ -531,7 +531,11 @@
       },
       "inputSchema": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "runId": {
+            "type": "string"
+          }
+        },
         "type": "object"
       }
     },
