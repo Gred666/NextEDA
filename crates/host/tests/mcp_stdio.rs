@@ -1745,8 +1745,8 @@ fn mcp_stdio_run_links_in_arguments_reach_the_plugin_as_paths() -> Result<()> {
 }
 
 /// Wait until some run of `test.probe` holds `file`; returns that run directory.
-fn wait_for_run_file(project: &Path, file: &str) -> Result<std::path::PathBuf> {
-    let runs = project.join(".nexteda/runs/test_probe");
+fn wait_for_run_file(project: &Path, slug: &str, file: &str) -> Result<std::path::PathBuf> {
+    let runs = project.join(".nexteda/runs").join(slug);
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         if let Ok(entries) = fs::read_dir(&runs) {
@@ -1795,13 +1795,16 @@ fn mcp_stdio_cancels_and_times_out_forwarded_calls() -> Result<()> {
         "tools/call",
         json!({ "name": "test_probe__hang", "arguments": {} }),
     )?;
-    let run = wait_for_run_file(project.path(), "started")?;
+    let run = wait_for_run_file(project.path(), "test_probe", "started")?;
     client.send_raw(&json!({
         "jsonrpc": "2.0",
         "method": "notifications/cancelled",
         "params": { "requestId": id, "reason": "user stopped it" }
     }))?;
-    assert_eq!(wait_for_run_file(project.path(), "cancelled")?, run);
+    assert_eq!(
+        wait_for_run_file(project.path(), "test_probe", "cancelled")?,
+        run
+    );
     let after_cancel = client.call_tool("test_probe__probe", json!({}))?;
     assert_eq!(
         after_cancel["structuredContent"]["pid"], pid,
@@ -2478,13 +2481,13 @@ fn mcp_stdio_every_plugin_call_leaves_a_receipt() -> Result<()> {
         "tools/call",
         json!({ "name": "test_probe__hang", "arguments": {} }),
     )?;
-    wait_for_run_file(project.path(), "started")?;
+    wait_for_run_file(project.path(), "test_probe", "started")?;
     client.send_raw(&json!({
         "jsonrpc": "2.0",
         "method": "notifications/cancelled",
         "params": { "requestId": id, "reason": "user stopped it" }
     }))?;
-    wait_for_run_file(project.path(), "cancelled")?;
+    wait_for_run_file(project.path(), "test_probe", "cancelled")?;
     client.call_tool("test_probe__hang", json!({}))?;
     let outcomes: Vec<Value> = receipts_on_disk(project.path())?
         .iter()
@@ -3258,4 +3261,151 @@ fn plugin_manager_installs_and_updates_from_a_market() -> Result<()> {
         assert_eq!(listed(&mut client)?, count);
     }
     client.shutdown()
+}
+
+/// Wait, without calling anything that would itself make the host look, for a notification.
+fn wait_for_tools(client: &mut McpClient, tool: &str, present: bool) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if tool_names(client)?.iter().any(|n| n == tool) == present {
+            return Ok(());
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{tool} present={present} never happened"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Switching off, updating and uninstalling take effect in an open project and after a restart,
+/// including while a call is running (#447).
+#[test]
+fn mcp_stdio_an_open_project_follows_disable_update_and_uninstall() -> Result<()> {
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let (builtins, project, scratch) = (tempdir()?, tempdir()?, tempdir()?);
+    let (data, source) = (scratch.path().join("data"), scratch.path().join("src"));
+    fs::create_dir_all(&source)?;
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/probe-plugin/probe.mjs"),
+        source.join("probe.mjs"),
+    )?;
+    let manifest = json!({
+        "schemaVersion": 1, "id": "d.probe", "name": "探针", "description": "探针",
+        "version": "1.0.0", "kind": "process", "license": "MIT", "entry": "probe.mjs",
+        "files": ["probe.mjs"],
+        "permissions": { "filesystem": "none", "output": "run-dir", "network": "none",
+                         "externalBinary": ["node"] },
+        "signature": { "publisher": "test", "status": "unsigned" }
+    });
+    fs::write(source.join("nexteda-plugin.json"), manifest.to_string())?;
+
+    let mut envs = node_env(&node, major);
+    envs.push(("NEXTEDA_DATA_DIR", data.to_str().context("data dir")?));
+    let open = || -> Result<McpClient> {
+        let mut client =
+            McpClient::spawn_with_env(project.path(), builtins.path(), false, None, &[], &envs)?;
+        client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+        client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+        Ok(client)
+    };
+    // The project is open before anything is installed.
+    let mut client = open()?;
+    let mut manager = McpClient::spawn_manager(&data, builtins.path())?;
+    manager.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    manager.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    let done = manager.call_tool("plugin_install", json!({ "source": source }))?;
+    assert_eq!(done["structuredContent"]["status"], "installed", "{done}");
+    // Nothing is pinned yet, so no tool name changed; the client is told all the same.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !client
+        .notifications
+        .iter()
+        .any(|n| n["method"] == "notifications/tools/list_changed")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "no list_changed after installing"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        client.request("ping", json!({}))?;
+    }
+    wait_for_plugins_to_settle(&mut client)?;
+    let pin = client.call_tool("plugins_verify_tool_pins", json!({ "pluginId": "d.probe" }))?;
+    assert_eq!(pin["structuredContent"]["status"], "pinned", "{pin}");
+    wait_for_tools(&mut client, "d_probe__probe", true)?;
+
+    // Switched off while a call hangs: the call ends with an error and the tools go away.
+    let pid = client.call_tool("d_probe__probe", json!({}))?["structuredContent"]["pid"].clone();
+    assert!(pid.is_u64());
+    let call = client.send_request(
+        "tools/call",
+        json!({ "name": "d_probe__hang", "arguments": {} }),
+    )?;
+    // Only once the plugin has the call is it "in use".
+    wait_for_run_file(project.path(), "d_probe", "started")?;
+    let off = manager.call_tool(
+        "plugin_set_enabled",
+        json!({ "id": "d.probe", "enabled": false }),
+    )?;
+    assert_eq!(off["structuredContent"]["status"], "done", "{off}");
+    let mut told = false;
+    let ended = loop {
+        let msg = client.read_message()?;
+        if msg["method"] == "notifications/tools/list_changed" {
+            told = true;
+        }
+        if msg["id"] == json!(call) {
+            break msg["result"].clone();
+        }
+    };
+    assert_eq!(ended["isError"], true, "{ended}");
+    assert!(error_text(&ended).contains("outcome is unknown"), "{ended}");
+    while !told {
+        told = client.read_message()?["method"] == "notifications/tools/list_changed";
+    }
+    wait_for_tools(&mut client, "d_probe__probe", false)?;
+    client.shutdown()?;
+
+    // Still off after a restart: not started, not listed.
+    let mut client = open()?;
+    let list = client.call_tool("plugins_list", json!({}))?;
+    assert_eq!(list["structuredContent"]["plugins"], json!([]), "{list}");
+
+    // On again, updated, then removed, all while the project stays open.
+    manager.call_tool(
+        "plugin_set_enabled",
+        json!({ "id": "d.probe", "enabled": true }),
+    )?;
+    wait_for_tools(&mut client, "d_probe__probe", true)?;
+    let before = client.call_tool("d_probe__probe", json!({}))?["structuredContent"]["cwd"]
+        .as_str()
+        .context("cwd")?
+        .to_owned();
+    let mut newer = manifest.clone();
+    newer["version"] = json!("1.1.0");
+    fs::write(source.join("nexteda-plugin.json"), newer.to_string())?;
+    let updated = manager.call_tool("plugin_update", json!({ "id": "d.probe" }))?;
+    assert_eq!(
+        updated["structuredContent"]["status"], "installed",
+        "{updated}"
+    );
+    wait_for_plugins_to_settle(&mut client)?;
+    let list = client.call_tool("plugins_list", json!({}))?;
+    assert_eq!(list["structuredContent"]["plugins"][0]["version"], "1.1.0");
+    wait_for_tools(&mut client, "d_probe__probe", true)?;
+    // The new copy runs, not the process of the old one.
+    let after = client.call_tool("d_probe__probe", json!({}))?;
+    let cwd = after["structuredContent"]["cwd"].as_str().context("cwd")?;
+    assert!(cwd != before, "{cwd}");
+    let gone = manager.call_tool("plugin_uninstall", json!({ "id": "d.probe" }))?;
+    assert_eq!(gone["structuredContent"]["status"], "done", "{gone}");
+    wait_for_tools(&mut client, "d_probe__probe", false)?;
+    let list = client.call_tool("plugins_list", json!({}))?;
+    assert_eq!(list["structuredContent"]["plugins"], json!([]), "{list}");
+    client.shutdown()?;
+    manager.shutdown()
 }

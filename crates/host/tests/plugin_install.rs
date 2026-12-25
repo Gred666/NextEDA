@@ -313,6 +313,10 @@ fn hostile_and_broken_zips_are_refused() {
     let mut bomb = plugin("a.zip");
     bomb[1].1 = vec![0; (16 << 20) + 1];
     refused(&bomb, "文件太大");
+    // The limit names the file; the person also needs to know which package it is in.
+    let archive = zip_file(&root.join("bad.zip"), &bomb);
+    let problem = install(&data, archive.to_str().unwrap()).unwrap_err();
+    assert!(problem.file.starts_with("bad.zip 里的 "), "{problem}");
     // Five files of 14 MB each pass one by one and not together.
     let names: Vec<String> = (0..5).map(|i| format!("big{i}.bin")).collect();
     let listed: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -524,4 +528,51 @@ fn updating_reinstalling_and_installing_two_at_once() {
     let digest = staged.inspected.digest.clone();
     let problem = plain.commit(staged, &digest).unwrap_err();
     assert!(problem.message.contains("一样"), "{problem}");
+}
+
+#[test]
+fn switching_and_removing_touch_only_what_was_installed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, data) = (tmp.path(), tmp.path().join("data"));
+    let source = folder(&root.join("src"), &plugin("a.one"));
+    install(&data, source.to_str().unwrap()).unwrap();
+    fs::create_dir_all(root.join("victim")).unwrap();
+    fs::write(root.join("victim/keep.txt"), "x").unwrap();
+    let plain = installer(&data, &never);
+
+    for id in ["nobody", "../../victim", "a.one/../a.one", "C:\\x", ""] {
+        assert!(plain.uninstall(id).is_err(), "{id}");
+        assert!(plain.set_enabled(id, false).is_err(), "{id}");
+    }
+    assert!(root.join("victim/keep.txt").exists());
+
+    plain.set_enabled("a.one", false).unwrap();
+    assert!(loaded(&data).is_empty());
+    // Its name was taken while it was off.
+    let mut files = plugin("b.two");
+    files[0].1 = String::from_utf8(files[0].1.clone())
+        .unwrap()
+        .replace("b.two 资料", "a.one 资料")
+        .into_bytes();
+    let twin = folder(&root.join("twin"), &files);
+    install(&data, twin.to_str().unwrap()).unwrap();
+    let problem = plain.set_enabled("a.one", true).unwrap_err();
+    assert!(problem.message.contains("一样"), "{problem}");
+    plain.uninstall("b.two").unwrap();
+    plain.set_enabled("a.one", true).unwrap();
+    assert_eq!(loaded(&data), ["a.one"]);
+
+    // A record edited to point outside the store removes nothing there.
+    let path = data.join("plugins/state.json");
+    let mut state: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    state["plugins"]["a.one"]["dir"] = json!("../../../victim");
+    fs::write(&path, state.to_string()).unwrap();
+    plain.uninstall("a.one").unwrap();
+    assert!(root.join("victim/keep.txt").exists());
+    assert!(
+        read_state(&data.join("plugins"))
+            .unwrap()
+            .plugins
+            .is_empty()
+    );
 }
