@@ -4,8 +4,29 @@ import path from "node:path";
 import { TextDecoder } from "node:util";
 import type { PolicyEngine, SideEffectCategory } from "./policy.js";
 
+/**
+ * How commands are kept from the project's records and the application's private data. On Windows
+ * the host starts them under an identity those files deny (`docs/命令护栏.md`).
+ */
+export interface CommandGuard {
+  hostBin: string;
+  /** Further folders commands may neither read nor write (the application's settings and keys). */
+  privateDirs?: string[];
+  /** Folders commands may read and run but not change (the installed application). */
+  readOnlyDirs?: string[];
+  /** Other processes holding keys (the application that started this one). */
+  protectPids?: number[];
+  /** Variables commands do not get: the keys the application put in its own environment. */
+  hiddenEnv?: string[];
+}
+
 export interface ExecCommandOptions {
   projectRoot: string;
+  /**
+   * Windows runs nothing without it; `"none"` says so on purpose. Other systems have no such
+   * protection yet and ignore it.
+   */
+  guard?: CommandGuard | "none";
   cwd?: string;
   command: string;
   timeoutMs?: number;
@@ -26,6 +47,13 @@ export interface ExecCommandResult {
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+/** How `nexteda-host guard-exec` says the command never started. */
+const GUARD_FAILED = { exitCode: 125, prefix: "nexteda-guard:" };
+/** What curl, PowerShell and cargo print when Windows' own TLS gets no credentials. */
+const NO_WINDOWS_TLS =
+  /SEC_E_NO_CREDENTIALS|0x8009030E|AcquireCredentialsHandle|SSL\/TLS|安全包中没有可用的凭证/i;
+const TLS_HINT =
+  "\n（受保护的命令里用不了 Windows 自带的加密联网，curl、PowerShell、cargo 会这样失败。改用 python、gh 或 git。）";
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024;
 
@@ -124,6 +152,18 @@ export async function execProjectCommand(
     };
   }
 
+  const guarded = process.platform === "win32" && options.guard !== "none";
+  if (guarded && !options.guard) {
+    return {
+      executed: false,
+      exitCode: null,
+      stdout: "",
+      stderr: "",
+      timedOut: false,
+      blockedReason: "没有连上项目宿主，命令没法受保护，没有运行。",
+    };
+  }
+
   const rawTimeout = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const timeoutMs = Number.isFinite(rawTimeout)
     ? Math.min(MAX_TIMEOUT_MS, Math.max(1, Math.floor(rawTimeout)))
@@ -134,15 +174,33 @@ export async function execProjectCommand(
     : DEFAULT_MAX_OUTPUT_BYTES;
 
   return new Promise<ExecCommandResult>((resolve, reject) => {
-    const child = spawn(options.command, {
+    // Python writes pipes in the ANSI code page (GBK on Chinese Windows) and dies on characters like "µ" it lacks.
+    const env: NodeJS.ProcessEnv = { ...process.env, PYTHONIOENCODING: "utf-8" };
+    const guard = guarded && options.guard !== "none" ? options.guard : undefined;
+    for (const name of guard?.hiddenEnv ?? []) delete env[name];
+    const spawnOptions = {
       cwd,
-      // Python writes pipes in the ANSI code page (GBK on Chinese Windows) and dies on characters like "µ" it lacks.
-      env: { ...process.env, PYTHONIOENCODING: "utf-8" },
-      shell: true,
+      env,
       detached: process.platform !== "win32",
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"],
       windowsHide: true,
-    });
+    };
+    const child = guard
+      ? spawn(
+          guard.hostBin,
+          [
+            "guard-exec",
+            "--project",
+            options.projectRoot,
+            ...(guard.privateDirs ?? []).flatMap((dir) => ["--private", dir]),
+            ...(guard.readOnlyDirs ?? []).flatMap((dir) => ["--read-only", dir]),
+            // This process holds the model keys too.
+            ...[process.pid, ...(guard.protectPids ?? [])].flatMap((pid) => ["--protect-pid", String(pid)]),
+          ],
+          // The text goes in a variable so the shell gets it exactly as written.
+          { ...spawnOptions, env: { ...env, NEXTEDA_GUARD_COMMAND: options.command } },
+        )
+      : spawn(options.command, { ...spawnOptions, shell: true });
 
     const stdoutChunks: Buffer[] = [];
     let stdoutBytes = 0;
@@ -203,7 +261,18 @@ export async function execProjectCommand(
 
     child.on("error", (err) => {
       cleanup();
-      reject(err);
+      if (!guard) {
+        reject(err);
+        return;
+      }
+      resolve({
+        executed: false,
+        exitCode: null,
+        stdout: "",
+        stderr: "",
+        timedOut: false,
+        blockedReason: `命令保护启动不了，命令没有运行：${err.message}`,
+      });
     });
     child.on("close", (code) => {
       cleanup();
@@ -212,11 +281,14 @@ export async function execProjectCommand(
           decodeCommandOutput(Buffer.concat(stdoutChunks), maxBytes),
           decodeCommandOutput(Buffer.concat(stderrChunks), maxBytes),
         ]);
+        const refused = guard && code === GUARD_FAILED.exitCode && stderr.startsWith(GUARD_FAILED.prefix);
+        const noTls = guard && code !== 0 && NO_WINDOWS_TLS.test(stderr + stdout);
         resolve({
-          executed: true,
+          ...(refused ? { blockedReason: stderr.trim() } : {}),
+          executed: !refused,
           exitCode: code,
           stdout,
-          stderr,
+          stderr: noTls ? stderr + TLS_HINT : stderr,
           timedOut,
           ...(aborted ? { aborted: true } : {}),
         });

@@ -227,6 +227,12 @@ jobs:
         env:
           NEXTEDA_REQUIRE_NETWORK_BLOCK: ${{ matrix.node == 26 && '1' || '' }}
         run: cargo test --locked -p nexteda-host --test mcp_stdio cannot_get_out -- --nocapture
+      - name: Everyday tools under guard-exec (needs the network)
+        if: runner.os == 'Windows'
+        run: cargo test --locked -p nexteda-host --test guard -- --ignored
+      - name: The assistant's commands through guard-exec
+        if: runner.os == 'Windows'
+        run: pnpm -C packages/agent-runtime exec vitest run tests/guard-exec.test.ts
       - name: Runner tests
         run: node --test "testcases/lib/*.test.mjs" "testcases/*/*.test.mjs"
       - name: Offline cases (parts that need a real model are not run)

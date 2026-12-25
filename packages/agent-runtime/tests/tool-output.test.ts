@@ -334,6 +334,7 @@ describe("tool output gate inside the agent loop", () => {
       },
     };
     const lead = new LeadEngineerAgent({
+      commandGuard: "none",
       projectRoot: root,
       target,
       transport,
@@ -378,7 +379,13 @@ describe("tool output gate inside the agent loop", () => {
         return textTurn("ok");
       },
     };
-    const lead = new LeadEngineerAgent({ projectRoot: root, target, transport, policy: new PolicyEngine() });
+    const lead = new LeadEngineerAgent({
+      commandGuard: "none",
+      projectRoot: root,
+      target,
+      transport,
+      policy: new PolicyEngine(),
+    });
     await lead.runTurn("run it");
     const result = JSON.stringify(secondRequest?.history.at(-1));
     expect(result).toContain("tool_output_spilled");
@@ -400,6 +407,7 @@ describe("tool output gate inside the agent loop", () => {
       },
     };
     const lead = new LeadEngineerAgent({
+      commandGuard: "none",
       projectRoot: root,
       target,
       transport,
@@ -438,6 +446,7 @@ describe("tool output gate inside the agent loop", () => {
       source: "builtin",
     };
     const lead = new LeadEngineerAgent({
+      commandGuard: "none",
       projectRoot: root,
       target,
       transport,

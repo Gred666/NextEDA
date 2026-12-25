@@ -10,7 +10,7 @@ import {
   phaseHandoff,
   resolveWaterMarks,
 } from "./compaction.js";
-import { execProjectCommand } from "./exec.js";
+import { type CommandGuard, execProjectCommand } from "./exec.js";
 import { decodedImageBytes, MAX_TOOL_IMAGE_BYTES } from "./images.js";
 import type { HostImage, HostMcpGateway } from "./mcp-client.js";
 import type { ModelTransport } from "./models/client.js";
@@ -229,6 +229,8 @@ const DELEGATE_SUBAGENT_TOOL_SPEC: ToolSpec = {
 
 export interface LeadAgentOptions {
   projectRoot: string;
+  /** How local commands are protected (`exec.ts`); subagents get the same. */
+  commandGuard?: CommandGuard | "none";
   target: TurnTarget;
   transport: ModelTransport;
   policy: PolicyEngine;
@@ -281,6 +283,7 @@ export interface RunTurnOptions {
 
 export class LeadEngineerAgent {
   private readonly projectRoot: string;
+  private readonly commandGuard?: CommandGuard | "none";
   private target: TurnTarget;
   private readonly transport: ModelTransport;
   private readonly policy: PolicyEngine;
@@ -318,6 +321,7 @@ export class LeadEngineerAgent {
 
   constructor(options: LeadAgentOptions) {
     this.projectRoot = options.projectRoot;
+    this.commandGuard = options.commandGuard;
     this.target = options.target;
     this.transport = options.transport;
     this.policy = options.policy;
@@ -887,6 +891,7 @@ export class LeadEngineerAgent {
       call,
       toolSpec: spec,
       projectRoot: this.projectRoot,
+      commandGuard: this.commandGuard,
       policy: this.policy,
       host: this.host,
       toolOutput: this.toolOutput,
@@ -1300,6 +1305,7 @@ export class LeadEngineerAgent {
       router: this.router,
       resolveSkill: this.resolveSkill,
       projectRoot: this.projectRoot,
+      commandGuard: this.commandGuard,
       policy: this.policy,
       host: this.host,
       toolOutput: this.toolOutput,
@@ -1325,6 +1331,7 @@ export class LeadEngineerAgent {
 }
 
 export interface SubAgentRunOptions {
+  commandGuard?: CommandGuard | "none";
   profile: AgentProfile;
   brief: string;
   target: TurnTarget;
@@ -1582,6 +1589,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<Assistan
             call,
             toolSpec: spec,
             projectRoot: options.projectRoot,
+            commandGuard: options.commandGuard,
             policy: effectivePolicy,
             host: options.host,
             toolOutput: options.toolOutput,
@@ -1744,6 +1752,7 @@ async function dispatchToolCall(options: {
   call: ToolCallBlock;
   toolSpec?: ToolSpec;
   projectRoot?: string;
+  commandGuard?: CommandGuard | "none";
   policy: PolicyEngine;
   host?: HostMcpGateway;
   toolOutput?: ToolOutputGate;
@@ -1827,6 +1836,7 @@ async function dispatchToolCall(options: {
     const timeoutMs = typeof call.arguments.timeoutMs === "number" ? call.arguments.timeoutMs : undefined;
     const result = await execProjectCommand(policy, {
       projectRoot,
+      guard: options.commandGuard,
       command,
       cwd,
       timeoutMs,

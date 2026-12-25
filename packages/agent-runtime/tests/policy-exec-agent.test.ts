@@ -29,6 +29,7 @@ describe("PolicyEngine and local project command execution", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-exec-"));
     try {
       const blocked = await execProjectCommand(policy, {
+        guard: "none",
         projectRoot: dir,
         command: "curl https://example.com",
       });
@@ -37,6 +38,7 @@ describe("PolicyEngine and local project command execution", () => {
 
       // Safe local compute inside project root runs freely.
       const ok = await execProjectCommand(policy, {
+        guard: "none",
         projectRoot: dir,
         command: 'node -e "process.stdout.write(String(21 * 2))"',
       });
@@ -89,6 +91,7 @@ describe("PolicyEngine and local project command execution", () => {
     try {
       // Escaped cwd returns a structured blocked result instead of throwing inside agent loops.
       const escaped = await execProjectCommand(policy, {
+        guard: "none",
         projectRoot: dir,
         cwd: "..",
         command: "node -e '1+1'",
@@ -98,6 +101,7 @@ describe("PolicyEngine and local project command execution", () => {
 
       // UTF-8 byte budget counts real UTF-8 bytes without splitting multi-byte characters.
       const utf8Res = await execProjectCommand(policy, {
+        guard: "none",
         projectRoot: dir,
         command: "node -e \"process.stdout.write('电路板'.repeat(30))\"",
         maxOutputBytes: 29,
@@ -109,6 +113,7 @@ describe("PolicyEngine and local project command execution", () => {
       // Process-tree kill terminates grandchildren promptly on timeout without hanging on open pipes.
       const started = Date.now();
       const timedOut = await execProjectCommand(policy, {
+        guard: "none",
         projectRoot: dir,
         command: 'node -e "setTimeout(() => {}, 15000)"',
         timeoutMs: 200,
@@ -187,6 +192,7 @@ describe("LeadEngineerAgent and clean-context independent review", () => {
 
       const events: AgentEvent[] = [];
       const lead = new LeadEngineerAgent({
+        commandGuard: "none",
         projectRoot: dir,
         target: { provider: "anthropic", model: "claude-test", effort: "medium" },
         transport: leadTransport,
@@ -276,6 +282,7 @@ describe("LeadEngineerAgent and clean-context independent review", () => {
       };
 
       const lead = new LeadEngineerAgent({
+        commandGuard: "none",
         projectRoot: dir,
         target: { provider: "anthropic", model: "claude-test", effort: "medium" },
         transport,
@@ -309,6 +316,7 @@ describe("Local command output on Windows", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-exec-utf8-"));
     try {
       const py = await execProjectCommand(new PolicyEngine(), {
+        guard: "none",
         projectRoot: dir,
         // "µ" has no GBK or cp1252 byte, so without UTF-8 stdio Python dies with UnicodeEncodeError.
         command: `python -c "print('电阻 R1 4.7µF')"`,
@@ -323,7 +331,11 @@ describe("Local command output on Windows", () => {
   it.runIf(hiddenConsoleCodePage === 936)("decodes cmd builtin output written in GBK", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-exec-gbk-"));
     try {
-      const echo = await execProjectCommand(new PolicyEngine(), { projectRoot: dir, command: "echo 电容" });
+      const echo = await execProjectCommand(new PolicyEngine(), {
+        guard: "none",
+        projectRoot: dir,
+        command: "echo 电容",
+      });
       expect(echo.stdout.trim()).toBe("电容");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -373,6 +385,7 @@ describe("Host baton check before local commands", () => {
         };
         const events: AgentEvent[] = [];
         const agent = new LeadEngineerAgent({
+          commandGuard: "none",
           projectRoot: dir,
           target: { provider: "anthropic", model: "claude-sonnet-4-6", effort: "medium" },
           transport: execTurns(),
@@ -431,6 +444,7 @@ describe("Decision card for host tools", () => {
         close: async () => {},
       };
       const agent = new LeadEngineerAgent({
+        commandGuard: "none",
         projectRoot: dir,
         target: { provider: "anthropic", model: "claude-sonnet-4-6", effort: "medium" },
         transport,
@@ -498,6 +512,7 @@ describe("Host-confirmed tools", () => {
         close: async () => {},
       };
       const agent = new LeadEngineerAgent({
+        commandGuard: "none",
         projectRoot: dir,
         target: { provider: "anthropic", model: "claude-sonnet-4-6", effort: "medium" },
         transport,

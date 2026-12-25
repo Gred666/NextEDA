@@ -78,6 +78,9 @@ pub(crate) enum Preflight {
 
 #[derive(Clone)]
 pub struct HostMcpServer {
+    /// Open handles on the records and private data (see `guard::hold_open`).
+    #[cfg(windows)]
+    _held: Arc<Vec<std::fs::File>>,
     project_root: Arc<PathBuf>,
     /// `runs/` under `.nexteda/` (managed) or the app cache (readonly); fixed for the session.
     runs_root: Arc<PathBuf>,
@@ -110,7 +113,33 @@ impl HostMcpServer {
         let runs_root = Arc::new(workspace.runs_dir());
         let pin_path = Arc::new(workspace.pin_path()?);
         let plugins = PluginSet::open(plugins_dir, data_dir)?;
+        #[cfg(windows)]
+        let held = {
+            // This process holds keys; commands must not get into it (guard-exec also checks).
+            if let Err(error) = crate::guard::protect_processes(&[std::process::id()]) {
+                eprintln!("nexteda-host warning: {error:#}");
+            }
+            if let (false, Some(data)) = (readonly, data_dir) {
+                let guard = crate::guard::Guard {
+                    project: project_root.to_path_buf(),
+                    data_dir: data.to_path_buf(),
+                    private: Vec::new(),
+                    read_only: Vec::new(),
+                };
+                if let Err(error) = guard.repair() {
+                    eprintln!("nexteda-host warning: protect the records: {error:#}");
+                }
+            }
+            let records = project_root.join(".nexteda");
+            let folders: Vec<&Path> = [Some(records.as_path()), data_dir]
+                .into_iter()
+                .flatten()
+                .collect();
+            Arc::new(crate::guard::hold_open(&folders))
+        };
         Ok(Self {
+            #[cfg(windows)]
+            _held: held,
             project_root,
             runs_root,
             workspace: Arc::new(Mutex::new(workspace)),

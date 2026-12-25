@@ -31,6 +31,7 @@ export {
   resolveWaterMarks,
 } from "./compaction.js";
 export {
+  type CommandGuard,
   type ExecCommandOptions,
   type ExecCommandResult,
   execProjectCommand,

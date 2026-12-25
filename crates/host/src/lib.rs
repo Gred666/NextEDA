@@ -20,6 +20,8 @@ pub mod evidence_run;
 pub mod experience;
 pub mod experience_tools;
 pub mod fingerprint_cache;
+#[cfg(windows)]
+pub mod guard;
 pub mod instrument;
 pub mod market;
 pub mod mcp;

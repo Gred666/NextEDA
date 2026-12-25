@@ -30,6 +30,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         ["mcp", rest @ ..] => run_mcp(rest),
+        ["guard-exec", rest @ ..] => std::process::exit(guard_exec(rest)),
         ["credentials", action, id] => run_credentials(action, id),
         ["plugin-check", source] => check_plugin(source),
         ["market-check", market] => check_market(market),
@@ -198,6 +199,70 @@ fn check_market(location: &str) -> Result<()> {
         bail!("{failed} of {} entries failed", market.entries.len());
     }
     Ok(())
+}
+
+/// Run the command in `NEXTEDA_GUARD_COMMAND` for the assistant, unable to touch the project's
+/// records or private data. Exit code 125 with a `nexteda-guard:` line: it did not start.
+fn guard_exec(args: &[&str]) -> i32 {
+    match run_guarded(args) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("nexteda-guard: {error:#}");
+            125
+        }
+    }
+}
+
+#[cfg(windows)]
+fn run_guarded(args: &[&str]) -> Result<i32> {
+    let mut project = None;
+    let mut private = Vec::new();
+    let mut read_only = Vec::new();
+    let mut keys_in = Vec::new();
+    let mut rest = args.iter();
+    while let Some(&flag) = rest.next() {
+        let value = rest.next().map(PathBuf::from);
+        match (flag, value) {
+            ("--project", Some(dir)) => project = Some(dir),
+            ("--private", Some(dir)) => private.push(dir),
+            ("--read-only", Some(dir)) => read_only.push(dir),
+            ("--protect-pid", Some(pid)) => keys_in.push(pid.display().to_string().parse()?),
+            _ => bail!(
+                "usage: nexteda-host guard-exec --project <dir> [--private <dir>]... [--read-only <dir>]... [--protect-pid <pid>]..."
+            ),
+        }
+    }
+    // A variable, not an argument: the shell must get the text exactly as written.
+    let command = env::var("NEXTEDA_GUARD_COMMAND")?;
+    // SAFETY: no other thread exists yet.
+    unsafe { env::remove_var("NEXTEDA_GUARD_COMMAND") };
+    // Git's default TLS needs credentials the restricted identity does not get. Added after
+    // whatever the caller configured the same way.
+    let count: usize = env::var("GIT_CONFIG_COUNT")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    // SAFETY: as above.
+    unsafe {
+        env::set_var(format!("GIT_CONFIG_KEY_{count}"), "http.sslBackend");
+        env::set_var(format!("GIT_CONFIG_VALUE_{count}"), "openssl");
+        env::set_var("GIT_CONFIG_COUNT", (count + 1).to_string());
+    }
+    // Processes holding keys: the host itself and those the caller names. None may stay open.
+    keys_in.push(std::process::id());
+    nexteda_host::guard::protect_processes(&keys_in)?;
+    let guard = nexteda_host::guard::Guard {
+        project: project.ok_or_else(|| anyhow::anyhow!("guard-exec requires --project"))?,
+        data_dir: nexteda_host::experience::default_data_dir()?,
+        private,
+        read_only,
+    };
+    Ok(guard.run(&command)? as i32)
+}
+
+#[cfg(not(windows))]
+fn run_guarded(_args: &[&str]) -> Result<i32> {
+    bail!("command protection exists on Windows only")
 }
 
 fn run_mcp(args: &[&str]) -> Result<()> {
