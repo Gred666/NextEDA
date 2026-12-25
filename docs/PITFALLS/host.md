@@ -72,11 +72,11 @@ TS SDK v1 请求默认 60 s 超时，超时后客户端发 `notifications/cancel
 
 #368 用真宿主复现：`.nexteda/evidence.jsonl` 末尾截掉 60 字节，或在末尾追加 64 个 NUL 字节（有的文件系统断电后会这样），`nexteda-host mcp --project` 启动就退出，整个工程打不开。写到一半断电、磁盘满、进程被杀都会留下半行。`audit.jsonl` 和只读缓存里的两份走同一个读取函数。
 
-做法（`workspace.rs` 的 `parse_jsonl` / `repair_jsonl_tail`）：
+做法（现在在 `chain.rs`）：
 - 读取时，最后一个换行之后的字节如果解析不出完整记录，就不算进结果；读取本身从不改文件，因为另一个只读宿主可能正在写那一行。
 - 第一次追加之前（受管模式在打开时，只读缓存在持锁写入前）把半行截掉，原样存进同目录的 `<文件名>.torn`（运行目录的 `.gitignore` 不让它进 git），并在审计日志里记一条 `repair_jsonl_tail`，写明丢了多少字节、存在哪，宿主的 stderr 也打一行 `nexteda-host warning`。受管模式截完马上记审计，不等整个工作区打开：打开时后面的步骤（如 `state.json` 坏了）失败的话，下次打开末行已经干净，不会再记，这次的截断就没了记录（审查时补，2026-12-23）。`evidence.jsonl` 会进用户的 git，所以不能悄悄截。
 - 末行是完整记录、只缺换行时，补上换行，不截。
-- 以换行结尾的坏行（文件中间的坏行，包括半行后面又追加了记录的情况）仍然报错，不静默跳过。
+- 以换行结尾的坏行（文件中间的坏行，包括半行后面又追加了记录的情况）留在文件里，跳过，并在 `logProblems` 里说明是第几行。#452 之前是报错，整个工程打不开。
 
 ## 记结论时才算文件哈希，检查之后的改动会被当成查过
 
@@ -139,3 +139,16 @@ TS SDK v1 请求默认 60 s 超时，超时后客户端发 `notifications/cancel
 ## 退出时偶见 `JoinHandle polled after completion`（2026-12-25）
 
 mcp_stdio 并行跑时见过一次，在宿主里没有再复现。下面的机制是读 tokio 源码并用小程序复现的；宿主那一次走的是不是这条路径是推断。tokio 1.54.2 的 `src/io/blocking.rs` 在阻塞任务返回 `JoinError` 时用 `?` 直接返回，状态还停在 `Busy`，同一个读写端再被轮询就 panic。运行时关闭后会这样的只有非强制的阻塞任务：stdin 的读，以及 Windows 上插件子进程管道的读和写（`src/process/windows.rs` 用的是 `Blocking::new`）；stdout 是强制任务，只返回普通错误。十几行程序实测（关掉运行时后在它的上下文里读两次 stdin）：第一次 `task was cancelled`，第二次就是这句 panic。照此，进程退出时看到它只是 stderr 噪声，不影响已经写出的结果，宿主不为它加代码。在运行中的进程里看到它则是另一回事，要查。
+
+## 测试里再调 cargo，`-p` 会把依赖重编一遍（2026-12-25）
+
+`quotes_stdio`、`supply_stdio` 要先编出插件。用 `cargo build -p <插件>` 时只选了一个包，依赖的特性集合和外面的 `cargo test` 不同，tokio、rmcp 等全部重编：CI 上一个 76 秒、一个 40 秒，`core (windows-latest)` 因此撞上 15 分钟上限（测试本身全过）。改成 `cargo build --workspace --bin <插件>`，特性一致，直接用编好的。
+
+## 测试起宿主时没给数据目录，会写进用户的主目录（2026-12-26）
+
+打开工程要取签名密钥（`evidence.key`），没有就建一个。`guard.rs` 有一处对照组在命令行里直接起宿主，忘了给 `NEXTEDA_DATA_DIR`，于是在 `%USERPROFILE%\.nexteda-data` 里建了密钥和日志记号。`ci-core` 的「The tests left the user's own data folder alone」抓到了，本机跑看不出来。
+
+- 统一兜底在 `.cargo/config.toml`：`cargo test`、`cargo run` 起的程序和它们再起的程序，默认用 `target/test-data`。自己设了 `NEXTEDA_DATA_DIR` 的照用自己的。
+- 要看数据内容的测试仍各用各的临时目录，不要靠这个公用的。
+- 不经 cargo、直接运行 `target/debug/nexteda-host`，用的还是真目录。
+- Windows 上改 `USERPROFILE` 换不掉默认位置，宿主问的是系统。要复现，临时改 `data_dir.rs` 的 `home_dir()`。

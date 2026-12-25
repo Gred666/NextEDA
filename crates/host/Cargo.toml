@@ -10,6 +10,7 @@ base64.workspace = true
 encoding_rs.workspace = true
 getrandom.workspace = true
 git2.workspace = true
+hmac = "0.13"
 jiff = { version = "1", default-features = false, features = ["std"] }
 keyring-core = "1.1"
 nexteda-plugin-sdk = { path = "../plugin-sdk" }
@@ -22,6 +23,8 @@ rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+# What hmac 0.13 takes; the workspace is on 0.10. Both were in Cargo.lock already.
+sha2_011 = { package = "sha2", version = "0.11" }
 tempfile.workspace = true
 tokio.workspace = true
 unicode-normalization.workspace = true

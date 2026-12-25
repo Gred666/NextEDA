@@ -90,11 +90,16 @@ impl ManagedWorkspace {
     /// After a promote: say in the audit log, for each conclusion recorded on the copy, whether the
     /// project now holds the content it was checked on.
     pub(super) fn audit_carried_evidence(&mut self, run_id: &str, first_id: u64) -> Result<()> {
-        let path = self.runtime_dir.join("evidence.jsonl");
-        let records: Vec<EvidenceRecord> = read_jsonl(&path)?;
-        let records: Vec<EvidenceRecord> = records
+        let records: Vec<EvidenceRecord> = self
+            .read_evidence()?
+            .entries
             .into_iter()
-            .filter(|r| r.id >= first_id && r.workcopy.as_deref() == Some(run_id))
+            .filter(|(r, integrity)| {
+                r.id >= first_id
+                    && r.workcopy.as_deref() == Some(run_id)
+                    && integrity.problem().is_none()
+            })
+            .map(|(r, _)| r)
             .collect();
         if records.is_empty() {
             return Ok(());

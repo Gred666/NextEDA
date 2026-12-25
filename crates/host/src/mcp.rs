@@ -380,14 +380,14 @@ impl HostMcpServer {
             ),
             tool_def(
                 "workspace_list_evidence",
-                "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints.",
+                "List recorded engineering evidence entries with live staleness evaluated against current file fingerprints. NextEDA marks each entry it writes: `integrity` appears on an entry it did not write or cannot check (such an entry never counts as passed, whatever it claims), and `logProblems` names lines changed, removed or unreadable. Tell the user about them.",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 true,
                 false,
             ),
             tool_def(
                 "workspace_audit_log",
-                "Read the append-only audit.jsonl timeline (.nexteda/ or readonly app cache).",
+                "Read the append-only audit.jsonl timeline (.nexteda/ or readonly app cache). `integrity` and `logProblems` as in workspace_list_evidence.",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 true,
                 false,
@@ -618,9 +618,9 @@ impl HostMcpServer {
                 // An in-project bundle changes the visible file set.
                 Ok((serde_json::to_value(report)?, true))
             }
-            "workspace_list_evidence" => Ok((json!({ "evidence": ws.list_evidence()? }), false)),
+            "workspace_list_evidence" => Ok((json!(ws.evidence_list()?), false)),
             "workspace_recheck_plan" => Ok((serde_json::to_value(ws.recheck_plan()?)?, false)),
-            "workspace_audit_log" => Ok((json!({ "entries": ws.audit_log()? }), false)),
+            "workspace_audit_log" => Ok((json!(ws.audit_list()?), false)),
             other => anyhow::bail!("unknown tool {other:?}"),
         }
     }

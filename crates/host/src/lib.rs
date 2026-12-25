@@ -10,6 +10,7 @@
 //! - Host-initiated human confirmation (MCP elicitation) bound to the reviewed change digest
 
 pub mod bundle;
+pub(crate) mod chain;
 pub mod confirm;
 pub mod credentials;
 pub mod data_dir;
@@ -39,6 +40,7 @@ pub mod plugin_test;
 pub mod plugins;
 pub mod receipts;
 pub mod runs;
+pub(crate) mod seal;
 pub mod user_plugins;
 pub mod views;
 pub mod workspace;
@@ -774,7 +776,7 @@ mod tests {
     }
 
     #[test]
-    fn sequence_recovery_ignores_blank_lines_and_rejects_corrupt_jsonl() -> Result<()> {
+    fn sequence_recovery_ignores_blank_lines() -> Result<()> {
         let dir = tempdir()?;
         {
             let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
@@ -785,13 +787,9 @@ mod tests {
             content.push_str("\n\n\n");
             fs::write(&audit_path, content)?;
         }
-        {
-            let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
-            let r2 = ws.append_audit("host", "b", "t", "done", EvidenceSource::Tool)?;
-            assert_eq!(r2.seq, 2);
-            fs::write(ws.runtime_dir().join("audit.jsonl"), "{not-valid-json\n")?;
-        }
-        assert!(ManagedWorkspace::open_or_init(dir.path()).is_err());
+        let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
+        let r2 = ws.append_audit("host", "b", "t", "done", EvidenceSource::Tool)?;
+        assert_eq!(r2.seq, 2);
         Ok(())
     }
 

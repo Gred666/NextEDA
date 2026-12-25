@@ -1,0 +1,5 @@
+# What `cargo test` and `cargo run` start, and all that those start, keeps its data here unless it is
+# told where: opening a project writes a key, and a test that forgets this would write into the
+# user's own folder. Tests that look at the data still name a folder of their own.
+[env]
+NEXTEDA_DATA_DIR = { value = "target/test-data", relative = true }

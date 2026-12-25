@@ -5,7 +5,9 @@ fn project() -> (TempDir, WorkspaceSession) {
     let dir = tempdir().unwrap();
     fs::write(dir.path().join("readings.json"), r#"{"simulated":false}"#).unwrap();
     fs::write(dir.path().join("other.txt"), "1").unwrap();
-    let ws = WorkspaceSession::Managed(ManagedWorkspace::open_or_init(dir.path()).unwrap());
+    let ws = WorkspaceSession::Managed(Box::new(
+        ManagedWorkspace::open_or_init(dir.path()).unwrap(),
+    ));
     (dir, ws)
 }
 
@@ -247,17 +249,16 @@ fn one_bad_entry_or_too_many_refuse_the_whole_batch() {
 
 #[test]
 fn records_from_before_read_as_they_did() {
-    let (dir, mut ws) = project();
+    let dir = tempdir().unwrap();
     let old = r#"{"id":1,"subject":"s","verdict":"pass","source":"measurement","reference":"r","boundFiles":{},"projectDigest":"x","approvalEpoch":1}"#;
+    fs::create_dir(dir.path().join(".nexteda")).unwrap();
     fs::write(
         dir.path().join(".nexteda/evidence.jsonl"),
         format!("{old}\n"),
     )
     .unwrap();
-    let WorkspaceSession::Managed(managed) = &mut ws else {
-        unreachable!()
-    };
-    let views = managed.list_evidence().unwrap();
+    let mut ws = ManagedWorkspace::open_or_init(dir.path()).unwrap();
+    let views = ws.list_evidence().unwrap();
     assert_eq!(views[0].record.confirmed_via, None);
     assert_eq!(serde_json::to_string(&views[0].record).unwrap(), old);
 }

@@ -1,8 +1,8 @@
 //! Portable delivery ZIP bundle export for non-Git handoff to factories or users.
 
 use crate::workspace::{
-    EvidenceView, PROJECT_DOCS, WorkspaceSession, create_unique_temp_file, display_path,
-    is_link_or_reparse, path_is_within, validate_no_symlink_components,
+    EvidenceList, PROJECT_DOCS, WorkspaceSession, create_unique_temp_file, display_path,
+    is_link_or_reparse, is_zero, path_is_within, validate_no_symlink_components,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -52,6 +52,12 @@ pub struct BundleReport {
     pub total_bytes: u64,
     pub manifest_sha256: String,
     pub evidence_count: usize,
+    /// Of those, how many this computer cannot vouch for: changed outside NextEDA, or recorded on
+    /// another computer.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub evidence_not_counted: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log_problems: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -62,7 +68,8 @@ struct BundleManifest {
     mode: String,
     approval_epoch: u64,
     files: BTreeMap<String, String>,
-    evidence: Vec<EvidenceView>,
+    #[serde(flatten)]
+    evidence: EvidenceList,
 }
 
 /// Export a self-contained portable delivery ZIP archive (written atomically via unique temp + rename).
@@ -180,7 +187,7 @@ pub fn export_bundle(
         mode,
         approval_epoch,
         files: selected.clone(),
-        evidence: evidence.clone(),
+        evidence,
     };
     let mut manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
     manifest_bytes.push(b'\n');
@@ -238,7 +245,11 @@ pub fn export_bundle(
             file_count: selected.len(),
             total_bytes,
             manifest_sha256,
-            evidence_count: evidence.len(),
+            evidence_count: manifest.evidence.evidence.len(),
+            evidence_not_counted: (manifest.evidence.evidence.iter())
+                .filter(|e| e.integrity.problem().is_some())
+                .count(),
+            log_problems: manifest.evidence.log_problems,
         }),
         Err(err) => {
             let _ = fs::remove_file(&tmp_path);
