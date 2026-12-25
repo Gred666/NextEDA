@@ -2,6 +2,7 @@
 //! fingerprints, handover baton, scoped workcopy transactions, readonly app-cache sessions,
 //! and 6-grade provenance evidence store.
 
+use crate::data_dir::{ensure_apart, rename_failed};
 use crate::evidence_deps;
 use crate::evidence_quote::{self, EvidenceQuote, QuoteInput};
 use crate::evidence_run::{EvidenceRun, cited_run};
@@ -415,7 +416,7 @@ pub struct FileReadResult {
 }
 
 /// Zero-intrusion readonly view of a project folder: never writes inside `root`.
-/// Evidence, audit logs, and fingerprint cache live in an isolated app-cache directory.
+/// Evidence, audit logs, and fingerprint cache live in a folder of their own in the user data directory.
 #[derive(Debug, Clone)]
 pub struct ReadonlyWorkspace {
     root: PathBuf,
@@ -425,11 +426,11 @@ pub struct ReadonlyWorkspace {
 }
 
 impl ReadonlyWorkspace {
-    pub fn open(root: impl AsRef<Path>) -> Result<Self> {
+    /// The session's records go to a folder for this project under the user's `data_dir`.
+    pub fn open(root: impl AsRef<Path>, data_dir: &Path) -> Result<Self> {
         let root = root.as_ref().canonicalize().context("open project root")?;
-        ensure!(root.is_dir(), "project root is not a directory");
-        let cache_dir = default_readonly_cache_dir(&root);
-        Self::open_with_cache_dir(root, cache_dir)
+        let key = hex_sha256(display_path(&root).as_bytes());
+        Self::open_with_cache_dir(root, data_dir.join("readonly").join(key))
     }
 
     pub fn open_with_cache_dir(
@@ -462,7 +463,7 @@ impl ReadonlyWorkspace {
         &self.cache_dir
     }
 
-    /// Plugin run directories live in the app cache too, never in the target project.
+    /// Plugin run directories live there too, never in the target project.
     pub fn runs_dir(&self) -> PathBuf {
         self.cache_dir.join("runs")
     }
@@ -1607,9 +1608,12 @@ pub enum WorkspaceSession {
 }
 
 impl WorkspaceSession {
-    pub fn open(root: impl AsRef<Path>, readonly: bool) -> Result<Self> {
+    /// `data_dir`: the user's own data, [`crate::data_dir::default_data_dir`].
+    pub fn open(root: impl AsRef<Path>, readonly: bool, data_dir: &Path) -> Result<Self> {
+        let root = root.as_ref().canonicalize().context("open project root")?;
+        ensure_apart(&root, data_dir)?;
         if readonly {
-            Ok(Self::Readonly(ReadonlyWorkspace::open(root)?))
+            Ok(Self::Readonly(ReadonlyWorkspace::open(root, data_dir)?))
         } else {
             Ok(Self::Managed(ManagedWorkspace::open_or_init(root)?))
         }
@@ -2125,7 +2129,7 @@ pub(crate) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<
         file.write_all(&buf)?;
         file.sync_data()?;
         drop(file);
-        fs::rename(&tmp, path)?;
+        fs::rename(&tmp, path).map_err(rename_failed)?;
         Ok(())
     })();
     if res.is_err() {
@@ -2181,47 +2185,6 @@ fn ensure_runtime_gitignore(runtime_dir: &Path) -> Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     res
-}
-
-fn default_readonly_cache_dir(canonical_root: &Path) -> PathBuf {
-    let key = hex_sha256(display_path(canonical_root).as_bytes());
-    if let Ok(override_dir) = std::env::var("NEXTEDA_CACHE_DIR")
-        && !override_dir.trim().is_empty()
-    {
-        return PathBuf::from(override_dir).join("readonly").join(key);
-    }
-    #[cfg(windows)]
-    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA")
-        && !local_app_data.trim().is_empty()
-    {
-        return PathBuf::from(local_app_data)
-            .join("NextEDA")
-            .join("readonly")
-            .join(key);
-    }
-    #[cfg(not(windows))]
-    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
-        && !xdg.trim().is_empty()
-    {
-        return PathBuf::from(xdg)
-            .join("nexteda")
-            .join("readonly")
-            .join(key);
-    }
-    #[cfg(not(windows))]
-    if let Ok(home) = std::env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        return PathBuf::from(home)
-            .join(".cache")
-            .join("nexteda")
-            .join("readonly")
-            .join(key);
-    }
-    std::env::temp_dir()
-        .join("nexteda-cache")
-        .join("readonly")
-        .join(key)
 }
 
 fn now_unix_ns() -> u128 {

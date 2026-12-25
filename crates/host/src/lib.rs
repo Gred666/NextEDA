@@ -477,7 +477,8 @@ mod tests {
         fs::write(dir.path().join("hardware/sch.esch2"), "R1 10k\n")?;
         fs::write(dir.path().join("references/ds.pdf"), b"%PDF-1.7\n")?;
 
-        let mut session = WorkspaceSession::open(dir.path(), false)?;
+        let data = tempdir()?;
+        let mut session = WorkspaceSession::open(dir.path(), false, data.path())?;
         session.record_evidence(EvidenceInput {
             subject: "ERC".into(),
             verdict: "fail".into(),
@@ -1100,7 +1101,7 @@ mod tests {
         assert!(!dir.path().join("artifacts/delivery.zip").exists());
 
         // 2. Managed mode refuses writing inside .git/ and refuses writing inside project during user handover.
-        let mut managed = WorkspaceSession::open(dir.path(), false)?;
+        let mut managed = WorkspaceSession::open(dir.path(), false, cache_dir.path())?;
         assert!(
             export_bundle(
                 &mut managed,

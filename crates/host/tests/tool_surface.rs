@@ -24,8 +24,12 @@ fn snapshot(name: &str) -> PathBuf {
 #[test]
 fn host_tool_surface_matches_the_snapshot() {
     let project = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
     let mut server = Command::new(env!("CARGO_BIN_EXE_nexteda-host"));
-    server.args(["mcp", "--project"]).arg(project.path());
+    server
+        .args(["mcp", "--project"])
+        .arg(project.path())
+        .env("NEXTEDA_DATA_DIR", data.path());
     let tools = list_tools_over_stdio(server, Duration::from_secs(60)).expect("tools/list");
     assert_tool_surface(&snapshot("host"), "nexteda-host", &tools, UPDATE);
 }

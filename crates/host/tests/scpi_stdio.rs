@@ -152,7 +152,6 @@ impl Client {
             .arg("--plugins")
             .arg(&rig.plugins)
             .env("NEXTEDA_DATA_DIR", rig.dir.path().join("data"))
-            .env("NEXTEDA_CACHE_DIR", rig.dir.path().join("cache"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

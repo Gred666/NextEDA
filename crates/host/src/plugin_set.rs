@@ -22,28 +22,25 @@ pub(crate) struct Loaded {
 #[derive(Clone)]
 pub(crate) struct PluginSet {
     builtins: Arc<Vec<LoadedPlugin>>,
-    data_dir: Option<PathBuf>,
+    data_dir: PathBuf,
     now: Arc<Mutex<Arc<Loaded>>>,
 }
 
 impl PluginSet {
     /// A broken built-in plugin is a broken install and fails; a broken one the user added only
     /// stops itself.
-    pub fn open(plugins_dir: Option<&Path>, data_dir: Option<&Path>) -> Result<Self> {
+    pub fn open(plugins_dir: Option<&Path>, data_dir: &Path) -> Result<Self> {
         let builtins = plugins_dir.map_or(Ok(Vec::new()), load_plugins)?;
-        let loaded = Self::load(&builtins, data_dir, data_dir.and_then(state_record));
+        let loaded = Self::load(&builtins, data_dir, state_record(data_dir));
         Ok(Self {
             builtins: Arc::new(builtins),
-            data_dir: data_dir.map(Path::to_path_buf),
+            data_dir: data_dir.to_path_buf(),
             now: Arc::new(Mutex::new(Arc::new(loaded))),
         })
     }
 
-    fn load(builtins: &[LoadedPlugin], data_dir: Option<&Path>, record: Option<Vec<u8>>) -> Loaded {
-        let (user, problems) = match data_dir {
-            Some(dir) => load_user_plugins(dir, builtins),
-            None => Default::default(),
-        };
+    fn load(builtins: &[LoadedPlugin], data_dir: &Path, record: Option<Vec<u8>>) -> Loaded {
+        let (user, problems) = load_user_plugins(data_dir, builtins);
         for problem in &problems {
             eprintln!("nexteda-host warning: plugin not loaded: {problem}");
         }
@@ -70,15 +67,12 @@ impl PluginSet {
 
     /// Load again if `state.json` changed. `apply` runs before anyone else sees the new set.
     pub fn refresh(&self, apply: impl FnOnce(&Loaded)) {
-        let Some(data_dir) = self.data_dir.as_deref() else {
-            return;
-        };
         let mut now = self.lock();
-        let record = state_record(data_dir);
+        let record = state_record(&self.data_dir);
         if record == now.record {
             return;
         }
-        let next = Self::load(&self.builtins, Some(data_dir), record);
+        let next = Self::load(&self.builtins, &self.data_dir, record);
         apply(&next);
         *now = Arc::new(next);
     }

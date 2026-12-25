@@ -109,11 +109,20 @@ fn read_secret(name: &str) -> Result<String> {
     Ok(line.trim().to_owned())
 }
 
+/// For the long-running servers: also says where older data was left.
+fn user_data_dir() -> Result<PathBuf> {
+    let dir = nexteda_host::data_dir::default_data_dir()?;
+    if let Some(note) = nexteda_host::data_dir::left_behind(&dir) {
+        eprintln!("nexteda-host warning: {note}");
+    }
+    Ok(dir)
+}
+
 /// The MCP server the application (never the model) installs plugins through.
 fn manage_plugins(builtin_dir: Option<PathBuf>) -> Result<()> {
     nexteda_host::plugin_manager::serve_stdio(
         builtin_dir,
-        nexteda_host::experience::default_data_dir()?,
+        user_data_dir()?,
         nexteda_host::DEFAULT_REVIEW_TIMEOUT,
     )
 }
@@ -225,12 +234,11 @@ fn run_mcp(args: &[&str]) -> Result<()> {
         idx += 1;
     }
     let project = project.ok_or_else(|| anyhow::anyhow!("mcp requires --project <dir>"))?;
-    // Without a user data directory there is nowhere plugins could have been installed.
-    let data_dir = nexteda_host::experience::default_data_dir().ok();
+    let data_dir = user_data_dir()?;
     nexteda_host::serve_stdio(
         &project,
         plugins.as_deref(),
-        data_dir.as_deref(),
+        &data_dir,
         readonly,
         review_timeout,
         plugin_call_timeout,

@@ -5,6 +5,7 @@
 //! (anything else would be outside the digest), nothing from the source is ever run, and a
 //! staging directory is removed however the install ends.
 
+use crate::data_dir::rename_failed;
 use crate::plugins::LoadedPlugin;
 use crate::user_plugins::{
     Inspected, Installed, MANIFEST_FILE, MAX_ENTRIES, MAX_FILE_BYTES, MAX_MANIFEST_BYTES,
@@ -209,7 +210,8 @@ impl Installer<'_> {
             if dest.exists() {
                 fs::remove_dir_all(&dest).map_err(|e| self.unwritable(&dest, e))?;
             }
-            fs::rename(&copy, &dest).map_err(|e| self.unwritable(&dest, e))?;
+            fs::rename(&copy, &dest)
+                .map_err(|e| self.unwritable(&dest, format!("{:#}", rename_failed(e))))?;
         }
         let record = Installed {
             dir: name.clone(),

@@ -28,6 +28,10 @@ fn process_status(host: &Path, plugins: &Path, project: &Path) -> Value {
         .arg(plugins)
         .current_dir(project)
         .env("PATH", path)
+        .env(
+            "NEXTEDA_DATA_DIR",
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join("plugin_resolution"),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
