@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tempfile::{TempDir, tempdir};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -68,11 +69,15 @@ impl Lab {
         Log::open(self.file(), false).unwrap()
     }
 
+    /// No two records are the same: a record taken away and written again within one millisecond
+    /// makes the very same line, and that line is not missed.
     fn add(&self, n: u64) {
+        static WRITTEN: AtomicU64 = AtomicU64::new(0);
         let (mut log, reading, _) = self.open();
         let next = reading.next_number();
         for id in next..next + n {
-            log.append(&mut [note(id)]).unwrap();
+            let text = format!("note {id}, {}", WRITTEN.fetch_add(1, Ordering::Relaxed));
+            log.append(&mut [Note { text, ..note(id) }]).unwrap();
         }
     }
 
