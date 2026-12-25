@@ -61,7 +61,7 @@
 - `src/models/client.ts`：`OfficialSdkTransport`，按 `wireApi` 直连 4 条官方 SDK，完整支持原生 SSE 流式（`onDelta`）与 `AbortSignal` 取消。
 - `src/pinned-contract.ts`：把项目根的 `project.md`、`decisions.md`、`verification.md` 锚定进系统提示（见「上下文与缓存引擎」）。
 - `src/compaction.ts`：按水位的上下文折叠 `compactHistory` 与阶段交接 `phaseHandoff`（见「上下文与缓存引擎」）。
-- `src/session.ts`：`JsonlSessionStore`（追加式 `.nexteda/sessions/<id>.jsonl`，500 轮重载 `< 5 ms`；追加中途崩溃留下的未换行末行在读取时跳过，本实例第一次追加前截掉（完整记录只补换行），文件中间的坏行仍报错）（压缩已移到 `compaction.ts`）。
+- `src/session.ts`：`JsonlSessionStore`（追加式 `.nexteda/sessions/<id>.jsonl`，500 轮重载 `< 5 ms`；追加中途崩溃留下的未换行末行在读取时跳过，本实例第一次追加前截掉（完整记录只补换行），文件中间的坏行仍报错；并行步骤的结果先逐条记 `tool_result`，没返回的调用在载入时补上结果，见文末）（压缩已移到 `compaction.ts`）。
 - `src/policy.ts` 与 `src/exec.ts`：项目目录本机命令执行器（路径防逃逸、UTF-8 边界字节上限、`AbortSignal` 与超时等待进程树回收；子进程设 `PYTHONIOENCODING=utf-8`，Windows 上输出不是合法 UTF-8 时按 `chcp` 报告的控制台代码页解码，中文系统下 `dir`、`echo`、PowerShell 输出不再乱码）+ 四类副作用护栏（诚实定位为防误触护栏，去引号防误报）+ 只读/不可信模式彻底停用本机 shell。
 - `src/tool-output.ts`：`ToolOutputGate` 与内置只读工具 `read_tool_output`，超过阈值的工具结果落盘，对话里只留结构摘要（见「上下文与缓存引擎」）。
 - `src/mcp-client.ts`：`StdioMcpClient`，通过标准 MCP stdio 对接 `nexteda-host` 并透传工具 `annotations`。传入 `onResourceUpdated` 时，`subscribeResource(uri)` / `unsubscribeResource(uri)`（`resources/subscribe`）订阅的资源变化会回调该函数（只带 URI，内容要再 `readResource`；本机实测直连真实宿主：建副本后收到 `nexteda://workspace/state` 的更新）。传入 `onConfirmationRequest` 时声明 elicitation（form）能力，宿主发来的确认（只认单个布尔字段 `approve` 的表单，URL 模式和其它表单一律 decline）交给该回调，通常接 `PolicyEngine.confirmHostRequest`，即现有决策卡；回调的第二个参数 `context.signal` 在宿主撤回问题时（它等人的时间到了、发问的调用被取消、连接断开）中止，`confirmHostRequest(request, { signal })` 再原样交给审批回调（`ApprovalHandler` 的可选第二参数），界面据此把卡标成失效；SDK 自带的取消处理会跳过请求编号 0（宿主一次会话里的第一个问题正是 0），所以客户端自己按请求编号记着每个没答完的问题；确认文字是宿主按真实改动生成的，只给人看，不回传模型。工具 `_meta` 带 `io.nexteda/humanConfirmation: "elicitation"` 且本客户端能答时，`hostConfirmsCall` 为真：所有宿主工具调用的请求超时都是 15 分钟（宿主自己限着：等人 10 分钟、等插件回答 10 分钟；SDK 默认的 60 s 会在决策卡还开着、或嘉立创冷启动读器件时就取消），`AbortSignal` 透传给 SDK，取消时宿主收到 `notifications/cancelled` 不写（见 [#243](https://github.com/Gred666/NextEDA/issues/243)）。宿主现在对转正、收回交接权、钉住工具三项都自己问人；连的宿主不支持时，`PolicyEngine` 仍把 `workspace_reclaim_from_user` 和转正一样按 `native_eda_write` 拦下要审批（收回后 Agent 可覆盖用户手改）。
@@ -580,3 +580,31 @@ PR 1（思考档位），`models/effort.ts`：
   - `execProjectCommand` 真实子进程：320 KB `127 ms`，`peakHeap 5.36 MiB`（`+0.74 MiB`）；50 MB `201 ms`，`peakHeap 6.38 MiB`（`+1.05 MiB`），最终 `stdout` 精确 `262,144` 字节且首尾 `HEAD` / `FATAL: end` 均完整保留。
 
 **验证与变异对照**：新增 `tests/exec-output.test.ts`（15 项，覆盖真实后台进程正常退出 / 2 秒内结束 / 3 秒超时 / 2 秒取消 / 逃逸孤儿进程 / 退出后等待期间取消且清理零残留、300 KB 与 50 MB 截断与常量内存、30/70 比例与极小上限/代理对/GBK 膨胀、混合 UTF-8+GBK 与 6 组硬件碰撞词与技术符号与中字符截断边界）及 `tests/tool-output.test.ts` 新增 2 项（共 22 项）。变异对照 10 项全部被杀：① 关闭退出后 2 秒定时器；② 关闭进程树清理后的 500 ms 管道兜底定时器；③ 关闭已退出分支的立即取消毁管；④ 将 `HEAD_RATIO` 改为 `0.85`；⑤ 去掉 `BoundedOutputBuffer` 收尾的多字节截断边界参数；⑥ 计算可用空间时不扣省略标记字节数；⑦ 关闭逐行切分；⑧ 关闭邻行上下文传播；⑨ 去掉 `TECH_SYMBOLS` 白名单；⑩ 关闭 `tool-output.ts` 的 `commandTailPreview`。`typecheck`、`lint`、`build` 与 36/37 个测试文件（440 项）全部通过。**未在本地验证**：`tests/guard-exec.test.ts`（本机 `target/debug/nexteda-host.exe` 为 `guard-exec` 之前的旧构建且当前环境无 `cargo`，留待 CI testcases 任务构建宿主后验证）。
+
+## 工具调用中途进程结束，会话还能接着用（2026-12-26）
+
+**原来**：带调用的助手消息先写进会话，整步跑完才写结果。进程在中间结束（关应用、改设置重启 Worker、换项目、崩溃），文件里留下没有结果的调用，重开后每句话都被厂商以 400 拒绝。桌面端一个项目只有一份对话，这份对话就废了。同一步里已经返回的结果也一起丢。
+
+**现在**：
+
+- **结果一返回就存**。会话文件多一种记录 `tool_result`，只放一条清过密钥的结果。整步结束照旧写一条完整消息，读取时以它为准，早存的那份丢掉。一步里最后返回的那个不早存，所以只有一个调用的步骤文件不变。
+- **载入时补结果**。没有结果的调用补一条 `is_error` 结果，和已存的结果放在同一条用户消息里，按调用顺序排。文字是：应用在它返回前关闭了，做了什么不知道，重做前先检查。本机命令另说它可能还在运行、可能被中途切断。调用后面还有别的消息也照补（旧代码留下的坏会话、宽松的厂商接过话的会话）。
+- **附上宿主日志**。补过之后的第一次请求前，向宿主要 `workspace_audit_log`，取最后 10 条附在最后一个补的结果后面，先清密钥。日志没有时间字段，对不出哪条属于这次调用，所以文字里写明「可能有更早的」，也不按调用去配。宿主没有、报错或 5 秒没回，文字不变。
+- **只写一次**。修好的历史按折叠记录整份写进会话，下次载入不再修、不再问宿主。
+- 什么都不自动重跑。只读项目只在内存里补，不写盘。
+- 旧版本的应用读不了带 `tool_result` 记录的会话（报未知记录类型）。
+
+**实测**（`tests/resume.test.ts`）：子进程在工具调用里被 SIGKILL，本机假模型见到没答的调用就回 400，Anthropic 与 Chat Completions 两种接口重开后都能接着做。改动前这 11 项全部失败。另用真实 `nexteda-host`（Windows）复现原来的场景：在 `create_workcopy` 刚做完时杀进程，重开后发「继续」成功，前 3 步结果都在，模型看到 `host create_workcopy rev2 (scope=hw): done`。
+
+**代价**（dist，Node 24.10.0，500 轮，读取取 15 次中位数）：
+
+| 每轮调用数 × 每条结果 | 文件（改前 → 改后） | 载入（改前 → 改后） |
+|---|---|---|
+| 1 × 500 B | 528 → 528 KiB | 2.7 → 2.4 ms |
+| 3 × 500 B | 1239 → 1926 KiB | 4.8 → 7.1 ms |
+| 3 × 8000 B | 12 → 20 MiB | 27 → 44 ms |
+| 5 × 8000 B（最坏） | 20 → 35 MiB | 45 → 90 ms |
+
+上面调研里记的 454 KiB / 2.10 ms 是纯文字消息，一步一个调用的会话仍在这个量级。
+
+**没验证**：真实模型看到补的结果会不会真的先检查再做；打包后的桌面端没有点过；掉电（`appendFileSync` 不做 fsync）。子 Agent 自己的步骤本来就不写会话，中断后只知道这次委派没有返回。
