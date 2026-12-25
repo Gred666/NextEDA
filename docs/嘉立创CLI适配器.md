@@ -1697,6 +1697,16 @@ M30
 - 有多个图页时，官方渲染导出的是 ZIP，带渲染改图未验证。
 - 文字标注、总线、网络端口没有做。
 
+### 实现记录：在没有器件的图页上画，不再误报（#375，2026-12-25）
+
+多页工程里往一页空白页画东西，每次都返回 `unknown_outcome`，把原有页上的每一条网络都列成「unexpected」，副本因此报废。真机复现：两页工程（第 1 页 25 个器件，第 2 页空白）的临时副本，`jlceda_plan_schematic` 在 `P2` 放一颗 C14663，结果 `drawable:true`；接着 `jlceda_apply_schematic`，116.6 s 后得到 `unknown_outcome`，`detail` 写 `net +3V3: missing [], unexpected [C2.1 C3.1 …]`，共 14 条网络。
+
+- **根因**：`common.js` 的 `schematic()` 在当前页没有器件时不取网表，直接当没有网络。但网表是整张原理图的，别的页有网络（见 [`PITFALLS/eda.md`](PITFALLS/eda.md)「原理图接口默认只看当前页」）。写前读空白页得到「没有网络」，写后这页有了器件、取到整张网表，比对就把别页的网络都算成这次多出来的。
+- **改法**：不管当前页有没有器件都取网表，取不到就报 `missing netlist`。官方接口在空工程上也给网表文件（实测 183 字节，只有文件头，解析为没有网络），所以单页空工程不受影响。
+- **测试**：模板测试 `a page without parts has the nets of the other pages`（`tests/single_units.cjs`）；真机测试 `live_mcp_edits_one_page_of_several`（`NEXTEDA_EDA_PROJECT` 指向多页工程，`NEXTEDA_EDA_PAGE` 指定页）。
+- **真机**（4.1.128.eafc08c8，隐藏运行，上面那份两页工程的临时副本，经 MCP 子进程）：在 `P2` 放 C99，两脚各接一个新网络，`verified`（127.7 s），语义差异只有 `partsAdded:[C99]` 和两个新网络，`openEnds` 列出这两个单脚网络；源工程逐字节不变。同一工程在 `P1` 上加电容也是 `verified`（120.6 s）。
+- **没做**：`jlceda_read_board`、`jlceda_check_design`、`jlceda_export_manufacturing`、`jlceda_render_visuals`、`jlceda_read_ratlines`、`jlceda_apply_pcb` 没有 `page` 参数，多页工程上直接拒绝（`select one schematic page: P1, P2`），不是误报，但用户带来的多页工程还读不了。
+
 ### 实现记录：按编号读元件库 `jlceda_read_parts`（#372、#369）
 
 选型检查的料号、引脚两关要对照元件库读回，之前这份 JSON 靠模型从别处抄，插件核不出真假。现在由这个工具读回并写成文件。

@@ -126,9 +126,10 @@ async function schematic() {
   for (const w of await eda.sch_PrimitiveWire.getAll()) {
     wires[w.getState_PrimitiveId()] = {line:w.getState_Line(),net:w.getState_Net()};
   }
-  const file = Object.keys(parts).length ? await eda.sch_ManufactureData.getNetlistFile("design","PADS") : null;
-  check(file || !Object.keys(parts).length, "missing netlist");
-  return {parts,wires,singleUnits,nets:file ? nets(await file.text()) : Object.create(null)};
+  // The netlist is the whole schematic's, also on a page without parts: the other pages have nets.
+  const file = await eda.sch_ManufactureData.getNetlistFile("design","PADS");
+  check(file, "missing netlist");
+  return {parts,wires,singleUnits,nets:nets(await file.text())};
 }
 function roundPcbValue(n) {
   check(Number.isFinite(n), "invalid PCB measurement");
