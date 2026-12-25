@@ -2271,6 +2271,15 @@ fn mcp_stdio_plugin_fingerprints_expire_only_the_changed_part() -> Result<()> {
     let r5 = record(&mut client, "r5", main, "part:R5")?;
     assert!(r5["boundObjects"]["part:R5"].is_string(), "{r5}");
     record(&mut client, "r6", main, "part:R6")?;
+    let reviewed = client.request(
+        "tools/call",
+        json!({ "name": "workspace_record_evidence",
+            "arguments": { "subject": "reviewed", "verdict": "unverified", "source": "inference",
+                "reference": "review of R6", "files": [main], "dependsOn": ["part:R6"] },
+            "_meta": { "io.nexteda/review": { "role": "reviewer", "model": "x/y",
+                "independent": true, "outcome": "no_issues" } } }),
+    )?;
+    assert_eq!(reviewed["result"]["isError"], false, "{reviewed}");
 
     fs::write(&board, r#"{"R5":"10k VCC/RST","R6":"5.1k CC1/GND"}"#)?;
     fs::File::options()
@@ -2304,7 +2313,45 @@ fn mcp_stdio_plugin_fingerprints_expire_only_the_changed_part() -> Result<()> {
         by("early")["fallbackReason"],
         "part:R5: was not fingerprinted when recorded"
     );
-    Ok(())
+    client.shutdown()?;
+
+    // Another host process: a change to R5 leaves the review of R6 standing; a change to R6
+    // does not.
+    let mut client = McpClient::spawn_with_env(
+        project.path(),
+        plugins.path(),
+        false,
+        None,
+        &[],
+        &node_env(&node, major),
+    )?;
+    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    for (round, (board_now, stale)) in [
+        (r#"{"R5":"10k VCC/RST","R6":"5.1k CC1/GND"}"#, false),
+        (r#"{"R5":"10k VCC/RST","R6":"4.7k CC1/GND"}"#, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fs::write(&board, board_now)?;
+        fs::File::options().write(true).open(&board)?.set_modified(
+            std::time::SystemTime::now() + std::time::Duration::from_secs(10 * (round as u64 + 1)),
+        )?;
+        // The plugin that fingerprints parts starts after the session does.
+        wait_for_plugins_to_settle(&mut client)?;
+        let listed = call_list(&mut client)?;
+        let row = listed
+            .as_array()
+            .context("evidence")?
+            .iter()
+            .find(|e| e["subject"] == "reviewed")
+            .context("the review")?
+            .clone();
+        assert_eq!(row["review"]["independent"], true, "{row}");
+        assert_eq!(row["stale"], stale, "{row}");
+    }
+    client.shutdown()
 }
 
 /// Install the probe script from a folder, a zip and a git repository, then pin and call each one
@@ -3788,6 +3835,28 @@ fn only_the_request_meta_can_mark_a_record_as_reviewed() -> Result<()> {
     );
     assert_eq!(entries[0]["review"]["independent"], true);
     assert!(entries[1].get("review").is_none(), "{listed}");
+    client.shutdown()
+}
+
+/// #437: a line without a mark could have been written by anyone, so the review it claims is
+/// not repeated, though the rest of it is still listed.
+#[test]
+fn a_line_from_before_marks_does_not_pass_for_a_review() -> Result<()> {
+    let tmp = tempdir()?;
+    let project = tmp.path().join("p");
+    fs::create_dir_all(project.join(".nexteda"))?;
+    fs::write(project.join("bom.csv"), "R1,10k\n")?;
+    let line = json!({ "id": 1, "projectDigest": "d", "approvalEpoch": 0, "subject": "written by hand",
+        "verdict": "unverified", "source": "inference", "reference": "r", "boundFiles": {},
+        "review": { "role": "reviewer", "model": "x/y", "independent": true,
+                    "outcome": "no_issues", "client": "c 1" } });
+    fs::write(project.join(".nexteda/evidence.jsonl"), format!("{line}\n"))?;
+    let cache = tmp.path().join("cache");
+    let mut client = McpClient::spawn(&project, tmp.path(), false, Some(&cache), &[])?;
+    client.initialize()?;
+    let listed = call_list(&mut client)?;
+    assert_eq!(listed[0]["subject"], "written by hand", "{listed}");
+    assert!(listed[0].get("review").is_none(), "{listed}");
     client.shutdown()
 }
 

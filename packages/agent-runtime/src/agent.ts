@@ -43,6 +43,16 @@ import { loadPinnedContract, type PinnedContractOptions } from "./pinned-contrac
 import { PolicyEngine, type SideEffectCategory } from "./policy.js";
 import { type AgentProfile, type AgentProfileRegistry, BUILTIN_AGENT_PROFILES } from "./profiles.js";
 import { createRedactor, hiddenValueRefusal, type Redactor, secretValues } from "./redact.js";
+import {
+  type ListedEvidence,
+  parseSubmission,
+  REVIEW_META_KEY,
+  type ReviewSubmission,
+  reviewGap,
+  reviewRecordArgs,
+  SUBMIT_REVIEW_TOOL_NAME,
+  SUBMIT_REVIEW_TOOL_SPEC,
+} from "./review.js";
 import { LinkedRunFiles, OPEN_IMAGE_SPEC, OPEN_IMAGE_TOOL_NAME, openImage } from "./run-images.js";
 import { READ_RUN_FILE_SPEC, READ_RUN_FILE_TOOL_NAME, readRunFile } from "./run-text.js";
 import { addTokenUsage, cacheHitRate, type JsonlSessionStore, type UsageAttribution } from "./session.js";
@@ -130,8 +140,15 @@ export type AgentEvent =
       type: "review_recommended";
       role: string;
       tool: string;
-      reason: "no_review" | "changed_since_review" | "fingerprints_unavailable";
+      reason:
+        | "no_review"
+        | "changed_since_review"
+        | "fingerprints_unavailable"
+        | "review_found_issues"
+        | "not_covered";
       changedFiles: string[];
+      /** The recorded reviews the reason is about, by subject. */
+      records?: string[];
     }
   /**
    * `delegate_subagent` asked for another vendor (`cross_vendor`) or a two-family panel, and the configured
@@ -913,7 +930,7 @@ export class LeadEngineerAgent {
       return this.handleDelegation(call, signal);
     }
 
-    const reminder = REVIEW_GATED_TOOLS.has(call.name) ? await this.reviewReminder(call.name) : undefined;
+    const reminder = REVIEW_GATED_TOOLS.has(call.name) ? await this.reviewReminder(call) : undefined;
     const result = await dispatchToolCall({
       role: this.profile.name,
       call,
@@ -1062,13 +1079,15 @@ export class LeadEngineerAgent {
         : brief;
     // A panel member that fails must neither hide the other's findings nor keep running unseen after the
     // tool result is back, so every run is awaited and a failure is reported in its own section.
+    const submissions: Array<ReviewSubmission | undefined> = [];
     const settled = await Promise.allSettled(
-      plan.models.map((model) =>
+      plan.models.map((model, i) =>
         this.runDelegate(
           model === undefined ? profile : { ...profile, model },
           fullBrief,
           rawArtifacts,
           signal,
+          profile.review && profile.readOnly ? (submitted) => (submissions[i] = submitted) : undefined,
         ),
       ),
     );
@@ -1097,9 +1116,16 @@ export class LeadEngineerAgent {
     if (!settled.some((r) => r.status === "fulfilled" && !r.value.unfinished)) {
       return { error: parts.join("\n\n") };
     }
-    if (profile.readOnly) {
-      const files = await this.projectFingerprints();
-      this.lastReview = files ? { files } : undefined;
+    if (profile.review && profile.readOnly) {
+      // A run that did not finish is not a review, even if it handed in a verdict on the way.
+      const reviews = submissions.flatMap((review, i) => {
+        const run = settled[i];
+        return review && run?.status === "fulfilled" && !run.value.unfinished
+          ? [{ review, model: plan.models[i] ?? this.profileModel(profile) }]
+          : [];
+      });
+      const note = await this.recordReviews(profile.name, reviews, paths.paths);
+      if (note) parts.push(note);
     }
     return {
       text: parts.join("\n\n"),
@@ -1159,8 +1185,108 @@ export class LeadEngineerAgent {
     }
   }
 
-  /** A reminder for an irreversible step that no read-only subagent reviewed as the files are now. */
-  private async reviewReminder(tool: string): Promise<string | undefined> {
+  /**
+   * Put each reviewer's verdict into the host's evidence, marked independent, and remember this session's
+   * clean one for a host that cannot list evidence. Returns what the lead should know when it is not there.
+   */
+  private async recordReviews(
+    role: string,
+    reviews: Array<{ review: ReviewSubmission; model: string }>,
+    briefFiles: string[],
+  ): Promise<string | undefined> {
+    if (reviews.length === 0) {
+      return "[review] No verdict was submitted (submit_review), so this does not count as a review.";
+    }
+    // A panel's finding must be the later record, so that the other reviewer's "no issues" cannot answer it.
+    const ordered = [...reviews].sort(
+      (a, b) => Number(a.review.outcome === "issues_found") - Number(b.review.outcome === "issues_found"),
+    );
+    if (ordered.every((r) => r.review.outcome === "no_issues")) {
+      const files = await this.projectFingerprints();
+      this.lastReview = files ? { files } : undefined;
+    } else {
+      this.lastReview = undefined;
+    }
+    if (!this.host) return undefined;
+    const failures: string[] = [];
+    for (const { review, model } of ordered) {
+      const meta = { [REVIEW_META_KEY]: { role, model, independent: true, outcome: review.outcome } };
+      try {
+        const result = await this.host.callTool(
+          "workspace_record_evidence",
+          reviewRecordArgs(review, briefFiles),
+          {
+            meta,
+          },
+        );
+        if (result.isError) failures.push(result.text);
+      } catch (err) {
+        failures.push(err instanceof Error ? err.message : String(err));
+      }
+    }
+    return failures.length > 0
+      ? `[review] The verdict was not recorded in the project's evidence: ${failures.join("; ")}`
+      : undefined;
+  }
+
+  /** The recorded evidence, or undefined when the host cannot list it. */
+  private async listedEvidence(args: Record<string, unknown>): Promise<ListedEvidence[] | undefined> {
+    const evidence = (await this.structured("workspace_list_evidence", args))?.evidence;
+    return Array.isArray(evidence) ? (evidence as ListedEvidence[]) : undefined;
+  }
+
+  private async structured(
+    tool: string,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown> | undefined> {
+    if (!this.host) return undefined;
+    try {
+      const result = await this.host.callTool(tool, args);
+      if (result.isError) return undefined;
+      return result.structuredContent ?? tryParseJsonRecord(result.text);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** A reminder for an irreversible step that the recorded independent reviews do not cover (#437). */
+  private async reviewReminder(call: ToolCallBlock): Promise<string | undefined> {
+    const tool = call.name;
+    // For a promote, ask what will still hold once the work copy is in the project.
+    const runId = tool === "workspace_promote_workcopy" ? call.arguments.runId : undefined;
+    const evidence = await this.listedEvidence(typeof runId === "string" ? { runId } : {});
+    if (!evidence) return this.sessionReviewReminder(tool);
+    let changed: string[] = [];
+    if (tool === "workspace_promote_workcopy") {
+      const diff = await this.structured("workspace_diff_workcopy", { runId });
+      const changes = diff?.workcopyChanges as
+        | { added?: string[]; modified?: string[]; removed?: string[] }
+        | undefined;
+      changed = [...(changes?.added ?? []), ...(changes?.modified ?? []), ...(changes?.removed ?? [])];
+    }
+    const gap = reviewGap(evidence, changed);
+    if (!gap) return undefined;
+    const records =
+      "records" in gap
+        ? gap.records.map((r) =>
+            gap.reason === "changed_since_review"
+              ? `"${r.subject}" (${(r.staleReasons ?? []).join("; ")})`
+              : `"${r.subject}"`,
+          )
+        : undefined;
+    const why =
+      gap.reason === "no_review"
+        ? "no independent review of the project is on record"
+        : gap.reason === "not_covered"
+          ? `no recorded review covers ${gap.files.slice(0, 10).join(", ")}`
+          : gap.reason === "review_found_issues"
+            ? `an independent review found issues that no later review cleared: ${records?.join("; ")}`
+            : `these recorded reviews are out of date: ${records?.join("; ")}`;
+    return this.remind(tool, gap.reason, why, gap.reason === "not_covered" ? gap.files : [], records);
+  }
+
+  /** The same from what this session saw, for a host that cannot list evidence. */
+  private async sessionReviewReminder(tool: string): Promise<string | undefined> {
     const now = await this.projectFingerprints();
     let reason: "no_review" | "changed_since_review" | "fingerprints_unavailable";
     let changedFiles: string[] = [];
@@ -1174,13 +1300,30 @@ export class LeadEngineerAgent {
       if (changedFiles.length === 0) return undefined;
       reason = "changed_since_review";
     }
-    this.onEvent?.({ type: "review_recommended", role: this.profile.name, tool, reason, changedFiles });
     const why =
       reason === "no_review"
         ? "no read-only subagent has reviewed the project in this session"
         : reason === "fingerprints_unavailable"
           ? "the host could not list the project files to compare with the last review"
           : `these files changed since the last review: ${changedFiles.slice(0, 10).join(", ")}${changedFiles.length > 10 ? ` and ${changedFiles.length - 10} more` : ""}`;
+    return this.remind(tool, reason, why, changedFiles);
+  }
+
+  private remind(
+    tool: string,
+    reason: Extract<AgentEvent, { type: "review_recommended" }>["reason"],
+    why: string,
+    changedFiles: string[],
+    records?: string[],
+  ): string {
+    this.onEvent?.({
+      type: "review_recommended",
+      role: this.profile.name,
+      tool,
+      reason,
+      changedFiles,
+      ...(records ? { records } : {}),
+    });
     return `[review_recommended] ${tool} is hard to undo and ${why}. Consider delegating an independent review (delegate_subagent, a read-only reviewer, diversity cross_vendor) of the current files and telling the user what it found. This is a reminder, not a block.`;
   }
 
@@ -1298,6 +1441,7 @@ export class LeadEngineerAgent {
     brief: string,
     rawArtifacts: Array<{ path: string; content: string }>,
     signal: AbortSignal | undefined,
+    onReview?: (submitted: ReviewSubmission) => void,
   ): Promise<SubAgentReply> {
     // Every run gets its own id, so the session's usage records say which delegation spent what.
     const subagentRunId = randomUUID();
@@ -1350,6 +1494,7 @@ export class LeadEngineerAgent {
       maxDepth: this.maxSubagentDepth,
       doomLoopThreshold: this.doomLoopThreshold,
       signal,
+      ...(onReview ? { onReview } : {}),
       // Subagent tokens are billed to this session too, so they count toward its total and its JSONL record.
       onEvent: (event) => {
         if (event.type === "usage") {
@@ -1390,6 +1535,8 @@ export interface SubAgentRunOptions {
   doomLoopThreshold?: number;
   signal?: AbortSignal;
   onEvent?: (event: AgentEvent) => void;
+  /** Gives a `review` profile the `submit_review` tool and receives what it hands in. */
+  onReview?: (submitted: ReviewSubmission) => void;
 }
 
 /** Why a subagent's run ended without findings, and what it did before that. */
@@ -1459,6 +1606,8 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
     }
     return true;
   });
+  // The reviewer's own way to hand in its verdict: it changes nothing in the project.
+  if (options.profile.review && options.onReview) allowedTools.push(SUBMIT_REVIEW_TOOL_SPEC);
   const allowedToolMap = new Map(allowedTools.map((t) => [t.name, t]));
 
   const loadedSkills = await loadProfileSkills(options.profile, "", options.resolveSkill);
@@ -1660,6 +1809,22 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
           reason: hidden,
         });
         rawResults.push(errorToolResult(call, hidden));
+        continue;
+      }
+      if (call.name === SUBMIT_REVIEW_TOOL_NAME) {
+        const submitted = parseSubmission(call.arguments);
+        if ("error" in submitted) {
+          rawResults.push(errorToolResult(call, submitted.error));
+        } else {
+          options.onReview?.(submitted);
+          rawResults.push({
+            type: "tool_result",
+            call_id: call.id,
+            name: call.name,
+            is_error: false,
+            blocks: [{ type: "text", text: "Noted: it is recorded when you finish. Now give your summary." }],
+          });
+        }
         continue;
       }
       try {

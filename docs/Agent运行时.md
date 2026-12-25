@@ -265,6 +265,22 @@ pnpm -C packages/agent-runtime test
 - 验证：`tests/review-hooks.test.ts` 新增 9 项（空回复、空白回复、步数用完、熔断、保留上一次复核、`panel` 一路没结论、两路没结论、一路没结论一路抛错、看板接口返回错误），改之前全部失败。变异对照 12 处都被抓到。
 - 没验证：没用真实模型跑过。只写了半句就停（比如撞到输出上限）但有文字的回复，仍按做完算。
 
+**独立复核记进宿主证据**（#437，方案写于 2026-12-25）
+
+上一节的「按本会话记」有三个问题：换会话就忘、任何只读委派都算、任一文件改了全作废。改成把复核结论记成一条宿主证据，按对象过期。
+
+- **谁说了算**：证据多一个可选字段 `review`：`{role, model, independent, outcome, client}`。它**不在** `workspace_record_evidence` 的参数里，只能放在这次 `tools/call` 的 `_meta["io.nexteda/review"]` 上。模型只填得了 `arguments`（写 `review` 会被 `deny_unknown_fields` 拒收），运行时转发模型的调用时不带 `_meta`；只有运行时在复核子 Agent（干净上下文）结束时自己发的那次调用带。`client` 由宿主从 MCP `initialize` 的客户端名填，调用方给不了。
+- **挡不住什么**：别的 MCP 客户端自己决定 `_meta` 里填什么，所以 `independent` 只在经 NextEDA 运行时时可信，看记录要连 `client` 一起看。也保证不了复核质量：主程写 brief，可以写得偏；同一家模型换个上下文仍有系统性偏爱。本机能跑脚本直接起一个宿主冒充运行时的情形不在这里防。
+- **等级**：复核意见是模型的判断，来源只能是 `inference` 或 `unverified`（宿主拒绝别的来源带 `review`），所以 `verdict` 永远不是 `pass`：查出问题记 `fail`，没查出问题记 `unverified`，区别在 `review.outcome`（`no_issues`、`issues_found`、`incomplete`）。
+- **哪些子 Agent 算复核**：档案 frontmatter `review: true`，内置 `reviewer` 有。它们多一个运行时自带的 `submit_review` 工具（subject、outcome、summary，可选 files、dependsOn），没调它就不记，也不算复核过。`dependsOn` 照 #357、#401：只抄工具给的；`files` 是委派时的 `artifactPaths` 加它自己列的。两样都没有就按整个工程过期。
+- **高危节点**：改查 `workspace_list_evidence` 里 `review.independent` 为真的记录。没过期且 `outcome` 为 `no_issues` 的才算数；过期的、查出问题的都写进提醒（哪一条、为什么），除非之后有一条没过期、没问题、盖得住它的记录（同一 subject，或整个工程，或它绑的文件和对象全包含；只写了对象的记录盖不住绑了文件的）。宿主列不出证据时退回本会话记录。
+- **提升工作副本**：问的是「提升之后这些结论还成不成立」，所以带 `runId` 列证据（`workspace_list_evidence` 新增的可选参数）：副本的文件顶替工程里的同名文件再判过期。复核过工程、之后副本改了复核读过的内容，会提醒；复核的就是这份副本，不提醒，提升后记录照样有效。副本新增、改、删的文件还要在某条有效记录绑定的文件里（或那条是整个工程的）。
+- **复核工作副本**：`submit_review` 有可选的 `runId`；`files` 或委派的 `artifactPaths` 里写了 `.nexteda/workcopy/<id>/…` 的，运行时自己换成工程路径加 `runId`，宿主绑定副本里的内容，不靠模型记得说。
+- **限制**：制造导出和打包导出从参数看不出对应哪个设计文件，只要求有有效记录。记在副本上、后来副本被丢弃的复核，在工程上看是过期的，会被点名，直到有一条新的复核盖住它。
+- 旧证据记录没有这个字段，照读；旧工程没有任何复核记录时和以前一样提醒。
+- 验证：`tests/review-records.test.ts`、`testcases/lib/review.test.mjs`。变异对照（2026-12-26）：判定时不看过期、任何只读档案都算复核、记录时不带 `_meta`、改过的文件一律算覆盖，各自都有用例失败。
+- 上一节的规则照旧：没做完的运行（空回复、步数用完、熔断）即使中途交过 `submit_review` 也不记；`panel` 里只记做完的那几路。
+
 **长上下文路由保持不变**（[#312](https://github.com/Gred666/NextEDA/issues/312)，2026-12-22）
 
 - 问题：`routing.longContext` 每轮按当前历史字数决定走不走长上下文模型。历史刚过阈值时切过去，折叠把它拉回阈值以下，下一轮又切回原模型，两个模型的提示缓存都打不中。
