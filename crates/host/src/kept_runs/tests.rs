@@ -536,7 +536,13 @@ fn a_delivery_leaves_out_what_only_a_made_up_line_names() -> Result<()> {
     lab.record(json!({ "run": cited.uri() }))?;
     let path = lab.logs().join("evidence.jsonl");
     let genuine = fs::read_to_string(&path)?;
-    let forged = genuine.replace(&cited.run_id, &private.run_id);
+    let sha256 = |run: &RunDir| -> Result<String> {
+        let receipt = lab.receipts().join(format!("{}.json", run.run_id));
+        Ok(nexteda_plugin_sdk::hex_sha256(&fs::read(receipt)?))
+    };
+    let forged = genuine
+        .replace(&cited.run_id, &private.run_id)
+        .replace(&sha256(&cited)?, &sha256(&private)?);
     fs::write(&path, format!("{genuine}{forged}"))?;
     let list = lab.list()?;
     assert_eq!(list.evidence.len(), 2);
