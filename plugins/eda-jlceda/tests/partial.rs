@@ -1,3 +1,5 @@
+// Shared by several test crates, each of which uses part of it.
+#[allow(dead_code)]
 mod support;
 
 use anyhow::{Context, Result};
@@ -32,8 +34,8 @@ fn partial_batch_is_reconciled_and_not_replayed() -> Result<()> {
         assert!(failure.message.contains("EXECUTION_ERROR"), "{failure:?}");
         assert!(!failure.message.contains("duplicate component"));
         assert!(manifest.is_file());
-        assert!(!state.join("session.json").exists());
-        let journal = std::fs::read_to_string(state.join("transactions.jsonl"))?;
+        cli.ensure_closed(&[manifest.parent().context("project folder")?])?;
+        let journal = std::fs::read_to_string(state.join(support::JOURNAL))?;
         let entries = journal
             .lines()
             .map(serde_json::from_str::<Value>)
@@ -87,11 +89,7 @@ fn partial_batch_is_reconciled_and_not_replayed() -> Result<()> {
             r["read"]["singleUnits"]["R1"]["subPart"],
             "0603WAF1002T5E.1"
         );
-        assert!(
-            !entries
-                .iter()
-                .any(|v| v["event"] == "verified" || v["event"] == "deliver")
-        );
+        assert!(!entries.iter().any(|v| v["event"] == "verified"));
         // Propagate the real edit error through the fixture's failure cleanup path.
         Err(err)
     });

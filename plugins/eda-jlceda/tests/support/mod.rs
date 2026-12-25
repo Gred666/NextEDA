@@ -21,6 +21,34 @@ pub fn resistor(designator: &str) -> Change {
     }
 }
 
+/// Every CLI call and adapter event of a test goes here.
+pub const JOURNAL: &str = "journal.jsonl";
+
+/// The project in `source` copied to where the host would put a workcopy under `workspace`;
+/// returns the copy's manifest.
+pub fn host_workcopy(cli: &mut Adapter, source: &Path, workspace: &Path) -> Result<PathBuf> {
+    let dir = source.parent().context("project folder")?;
+    cli.ensure_closed(&[dir])?;
+    let dest = workspace
+        .canonicalize()?
+        .join(".nexteda/workcopy/run-1/hardware")
+        .join(dir.file_name().context("project folder name")?);
+    let mut stack = vec![(dir.to_owned(), dest.clone())];
+    while let Some((from, to)) = stack.pop() {
+        fs::create_dir_all(&to)?;
+        for entry in fs::read_dir(&from)? {
+            let entry = entry?;
+            let target = to.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                stack.push((entry.path(), target));
+            } else {
+                fs::copy(entry.path(), target)?;
+            }
+        }
+    }
+    Ok(dest.join(source.file_name().context("manifest name")?))
+}
+
 /// Keep the journal for diagnosis. Only a successful round trip may retain its delivery.
 pub fn with_fixture(
     run: impl FnOnce(&mut Adapter, &Path) -> Result<Option<PathBuf>>,
@@ -28,7 +56,8 @@ pub fn with_fixture(
     let state = tempfile::tempdir()?.keep();
     eprintln!("journal: {}", state.display());
     let exe = std::env::var_os("NEXTEDA_EDA_CLI").map(PathBuf::from);
-    let mut cli = Adapter::connect(&state, exe.as_deref())?;
+    let journal = fs::File::create(state.join(JOURNAL))?;
+    let mut cli = Adapter::connect_journaled(exe.as_deref(), journal)?;
     let roots = cli
         .project_roots()?
         .into_iter()
@@ -60,9 +89,9 @@ pub fn with_fixture(
 }
 
 fn cleanup(cli: &mut Adapter, state: &Path, roots: &[PathBuf], keep: Option<&Path>) -> Result<()> {
-    // Creation/fork can fail before the caller receives a Project. The private journal
-    // records the unique create name and the exclusively reserved fork directory first.
-    let journal = fs::read_to_string(state.join("transactions.jsonl"))?;
+    // Creation can fail before the caller receives a Project. The journal records the unique
+    // create name first.
+    let journal = fs::read_to_string(state.join(JOURNAL))?;
     let mut owned = BTreeSet::new();
     for line in journal.lines() {
         let row: Value = serde_json::from_str(line)?;
@@ -76,19 +105,6 @@ fn cleanup(cli: &mut Adapter, state: &Path, roots: &[PathBuf], keep: Option<&Pat
                 "invalid fixture name"
             );
             owned.extend(roots.iter().map(|root| root.join(name)));
-        } else if row["event"] == "fork" {
-            let src = Path::new(row["from"].as_str().context("missing fork source")?);
-            let dst = Path::new(row["to"].as_str().context("missing fork directory")?);
-            ensure!(
-                src.parent().is_some_and(|dir| owned.contains(dir))
-                    && dst.parent() == src.parent().and_then(Path::parent)
-                    && dst
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.starts_with("nexteda-")),
-                "unexpected fixture fork"
-            );
-            owned.insert(dst.to_owned());
         }
     }
     for dir in owned {

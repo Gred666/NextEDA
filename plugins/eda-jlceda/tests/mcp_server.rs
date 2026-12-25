@@ -1,6 +1,8 @@
 #[path = "fixtures/editor.rs"]
 mod editor;
 mod fixtures;
+// Shared by several test crates, each of which uses part of it.
+#[allow(dead_code)]
 mod support;
 
 use anyhow::{Context, Result};
@@ -1440,7 +1442,8 @@ fn live_mcp_runs_every_tool_on_a_host_style_workcopy() -> Result<()> {
     support::with_fixture(|cli, state| {
         let created = cli.create()?;
         let board = created.board().to_owned();
-        let source = cli.deliver(created)?;
+        let source = created.working_manifest().to_owned();
+        cli.ensure_closed(&[source.parent().context("source folder")?])?;
         let source_dir = source.parent().context("source folder")?;
         let source_before = tree_bytes(source_dir)?;
 
@@ -1682,7 +1685,8 @@ fn live_mcp_applies_a_batch_past_the_old_m0_limits() -> Result<()> {
     support::with_fixture(|cli, _| {
         let created = cli.create()?;
         let board = created.board().to_owned();
-        let source = cli.deliver(created)?;
+        let source = created.working_manifest().to_owned();
+        cli.ensure_closed(&[source.parent().context("source folder")?])?;
         let source_dir = source.parent().context("source folder")?;
         let mut client = McpClient::spawn()?;
         client.init()?;
@@ -2727,7 +2731,8 @@ fn live_mcp_draws_testcase_1() -> Result<()> {
     ))?;
     support::with_fixture(|cli, _| {
         let created = cli.create()?;
-        let source = cli.deliver(created)?;
+        let source = created.working_manifest().to_owned();
+        cli.ensure_closed(&[source.parent().context("source folder")?])?;
         let workspace = tempfile::tempdir()?;
         let root = workspace.path().canonicalize()?;
         let copy = host_style_workcopy(&root, source.parent().context("source folder")?)?;
@@ -2819,7 +2824,8 @@ fn live_mcp_lays_out_testcase_1() -> Result<()> {
     let layout: Value = serde_json::from_str(include_str!("fixtures/case1-layout.json"))?;
     support::with_fixture(|cli, _| {
         let created = cli.create()?;
-        let source = cli.deliver(created)?;
+        let source = created.working_manifest().to_owned();
+        cli.ensure_closed(&[source.parent().context("source folder")?])?;
         let workspace = tempfile::tempdir()?;
         let root = workspace.path().canonicalize()?;
         let copy = host_style_workcopy(&root, source.parent().context("source folder")?)?;
