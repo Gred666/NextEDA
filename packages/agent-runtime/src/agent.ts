@@ -14,7 +14,7 @@ import {
 } from "./compaction.js";
 import { type CommandGuard, execProjectCommand } from "./exec.js";
 import { decodedImageBytes, MAX_TOOL_IMAGE_BYTES } from "./images.js";
-import type { HostImage, HostMcpGateway } from "./mcp-client.js";
+import type { HostImage, HostMcpGateway, HostToolResult } from "./mcp-client.js";
 import type { ModelTransport } from "./models/client.js";
 import { contextOverflow } from "./models/overflow.js";
 import {
@@ -488,6 +488,7 @@ export class LeadEngineerAgent {
     this.history.push(...handoff.history);
     const afterTokens = estimateContextTokens("", [], this.history);
     this.persistCompaction(beforeTokens, afterTokens);
+    this.unsavedRepair = [];
     // A new phase starts small: send its turns by size again rather than holding the long-context model (#312).
     this.router?.resetLongContextRoute();
     this.onEvent?.({
@@ -525,7 +526,14 @@ export class LeadEngineerAgent {
       throw makeAbortError(signal.reason);
     }
 
-    await this.saveRepair();
+    try {
+      await this.saveRepair(signal);
+    } catch (err) {
+      if (signal?.aborted || isAbortError(err)) {
+        this.onEvent?.({ type: "turn_aborted", role: this.profile.name, step: 0 });
+      }
+      throw err;
+    }
     const tools = await this.collectTools();
     const allowedToolMap = new Map(tools.map((tool) => [tool.name, tool]));
     const loadedSkills = await loadProfileSkills(this.profile, this.skillsMarkdown, this.resolveSkill);
@@ -873,11 +881,13 @@ export class LeadEngineerAgent {
    * Before the first request after a load that found calls without a result: add what the host logged
    * last, so the model sees what was done all the same, and write the repaired history once.
    */
-  private async saveRepair(): Promise<void> {
+  private async saveRepair(signal?: AbortSignal): Promise<void> {
     const last = this.unsavedRepair.at(-1);
     if (!last) return;
-    const log = await this.hostLogTail();
-    if (log) last.blocks.push({ type: "text", text: this.redactor().text(log) });
+    const redactor = this.redactor();
+    const log = await this.hostLogTail(redactor, signal);
+    if (signal?.aborted) throw makeAbortError(signal.reason);
+    if (log) last.blocks.push({ type: "text", text: log });
     // Repaired calls need not be at the end, so the whole history is written, as after a fold.
     const tokens = estimateContextTokens("", [], this.history);
     this.persistCompaction(tokens, tokens);
@@ -885,20 +895,52 @@ export class LeadEngineerAgent {
   }
 
   /** The end of the host's audit log, or undefined when there is no host to ask or it has nothing. */
-  private async hostLogTail(): Promise<string | undefined> {
+  private async hostLogTail(redactor: Redactor, signal?: AbortSignal): Promise<string | undefined> {
     if (!this.host) return undefined;
+    if (signal?.aborted) throw makeAbortError(signal.reason);
+    let onAbort: (() => void) | undefined;
     try {
-      const result = await this.host.callTool("workspace_audit_log", {}, { timeoutMs: HOST_LOG_TIMEOUT_MS });
+      const callPromise = this.host.callTool(
+        "workspace_audit_log",
+        {},
+        {
+          timeoutMs: HOST_LOG_TIMEOUT_MS,
+          ...(signal ? { signal } : {}),
+        },
+      );
+      const result: HostToolResult = signal
+        ? await new Promise<HostToolResult>((resolve, reject) => {
+            if (signal.aborted) {
+              callPromise.catch(() => {});
+              reject(makeAbortError(signal.reason));
+              return;
+            }
+            onAbort = () => {
+              callPromise.catch(() => {});
+              reject(makeAbortError(signal.reason));
+            };
+            signal.addEventListener("abort", onAbort, { once: true });
+            callPromise.then(resolve, reject);
+          })
+        : await callPromise;
+      if (signal?.aborted) throw makeAbortError(signal.reason);
       if (result.isError) return undefined;
       const entries = (result.structuredContent ?? tryParseJsonRecord(result.text))?.entries;
       if (!Array.isArray(entries) || entries.length === 0) return undefined;
       const lines = (entries as Array<Record<string, unknown>>).slice(-HOST_LOG_ENTRIES).map((e) => {
-        const target = String(e.target).replace(/\s+/g, " ").slice(0, 120);
-        return `- ${e.actor} ${e.action} ${target}: ${e.status}`;
+        // Redact before truncating so a secret cut across the 120-char boundary never leaks its prefix.
+        const target = redactor
+          .text(String(e.target ?? ""))
+          .replace(/\s+/g, " ")
+          .slice(0, 120);
+        return redactor.text(`- ${e.actor} ${e.action} ${target}: ${e.status}`);
       });
       return `The last entries of the host's log. They carry no time, so some may be older than this call:\n${lines.join("\n")}`;
     } catch {
+      if (signal?.aborted) throw makeAbortError(signal.reason);
       return undefined;
+    } finally {
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
     }
   }
 

@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  type AgentEvent,
   type HostMcpGateway,
   JsonlSessionStore,
   LeadEngineerAgent,
@@ -310,6 +311,123 @@ describe("a conversation whose process was killed during a tool call", () => {
     expect(kinds(root).filter((k) => k === "tool_result")).toHaveLength(1);
     expect(sessionText(root)).not.toContain("abcdef0123456789abcdef");
   });
+
+  it("aborts promptly while fetching the host log and keeps the repair pending for the next turn", async () => {
+    const root = project();
+    const store = new JsonlSessionStore(root, "desktop");
+    store.appendMessage(user("run it"));
+    store.appendMessage(call("c1", "workspace_read_file"));
+    const before = sessionText(root);
+    const model = await strictModel("chat");
+
+    const seenSignals: Array<AbortSignal | undefined> = [];
+    let calls = 0;
+    let releaseHungHost: (() => void) | undefined;
+    const host = hostWith(async (_name, _args, options) => {
+      calls++;
+      seenSignals.push(options?.signal);
+      if (calls === 1) {
+        // Simulate a hung host that ignores options.signal and would stall until timeout.
+        await new Promise<void>((resolve) => {
+          releaseHungHost = resolve;
+          setTimeout(resolve, 1_500);
+        });
+        return { isError: false, text: JSON.stringify({ entries: [] }) };
+      }
+      return {
+        isError: false,
+        text: JSON.stringify({
+          entries: [{ actor: "host", action: "create_workcopy", target: "rev9", status: "done" }],
+        }),
+      };
+    });
+
+    const events: AgentEvent[] = [];
+    const agent = new LeadEngineerAgent({
+      projectRoot: root,
+      target: target("chat", model.url),
+      transport: new OfficialSdkTransport(),
+      policy: new PolicyEngine(),
+      sessionStore: new JsonlSessionStore(root, "desktop"),
+      host,
+      onEvent: (e) => events.push(e),
+    });
+    agent.loadSession();
+
+    const ac = new AbortController();
+    setTimeout(() => ac.abort("user stopped"), 40);
+    const started = Date.now();
+    await expect(agent.runTurn("continue", [], { signal: ac.signal })).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    const elapsed = Date.now() - started;
+    releaseHungHost?.();
+
+    expect(elapsed).toBeLessThan(800);
+    expect(seenSignals[0]).toBe(ac.signal);
+    expect(events.some((e) => e.type === "turn_aborted" && e.step === 0)).toBe(true);
+    // Aborted turn must not persist a repair snapshot without the host log.
+    expect(sessionText(root)).toBe(before);
+    expect(model.requests).toHaveLength(0);
+
+    // Next non-aborted turn fetches the host log, attaches it, and persists the repair once.
+    await agent.runTurn("continue");
+    expect(calls).toBe(2);
+    expect(said(results(agent.getHistory())[0])).toContain("- host create_workcopy rev9: done");
+    expect(kinds(root).filter((k) => k === "compaction")).toHaveLength(1);
+  });
+
+  it("hides a secret in a long host log target before truncating it", async () => {
+    const root = project();
+    const store = new JsonlSessionStore(root, "desktop");
+    store.appendMessage(user("run it"));
+    store.appendMessage(call("c1", "workspace_read_file"));
+    const model = await strictModel("chat");
+
+    const secret = "MY_SUPER_SECRET_KEY_9876543210";
+    const { host } = loggingHost([
+      {
+        actor: "host",
+        action: "exec",
+        target: `${"x".repeat(110)}${secret}`,
+        status: "done",
+      },
+    ]);
+    const agent = new LeadEngineerAgent({
+      projectRoot: root,
+      target: { ...target("chat", model.url), apiKey: secret },
+      transport: new OfficialSdkTransport(),
+      policy: new PolicyEngine(),
+      sessionStore: new JsonlSessionStore(root, "desktop"),
+      host,
+    });
+    agent.loadSession();
+
+    await agent.runTurn("continue");
+
+    const text = said(results(agent.getHistory())[0]);
+    expect(text).not.toContain("MY_SUPER_S");
+    expect(sessionText(root)).not.toContain("MY_SUPER_S");
+    expect(text).toContain("[hidden-se");
+  });
+
+  it("does not query the host log or rewrite a repair after handoffPhase replaces history", async () => {
+    const root = project();
+    const store = new JsonlSessionStore(root, "desktop");
+    store.appendMessage(user("run it"));
+    store.appendMessage(call("c1", "workspace_read_file"));
+    const model = await strictModel("chat");
+    const { host, asked } = loggingHost([
+      { actor: "host", action: "create_workcopy", target: "rev1", status: "done" },
+    ]);
+
+    const agent = reopen(root, model.url, "chat", host);
+    agent.handoffPhase("schematic", "ready for layout");
+    await agent.runTurn("start layout");
+
+    expect(asked).toEqual([]);
+    expect(kinds(root).filter((k) => k === "compaction")).toHaveLength(1);
+  });
 });
 
 describe("results saved early in the session file", () => {
@@ -378,5 +496,18 @@ describe("results saved early in the session file", () => {
     expect(load(root)).toEqual([user("read both"), twoCalls]);
     appendFileSync(file, "}}\n");
     expect(() => load(root)).toThrow("line 3: invalid tool result");
+  });
+
+  it("are kept when a plain user message follows without a step message or fold", () => {
+    const { root, store } = begin();
+    store.appendToolResult(result("c1", "first"));
+    store.appendMessage(user("carry on"));
+    const agent = reopen(root, "http://127.0.0.1:9", "chat");
+    expect(results(agent.getHistory()).map((r) => [r.call_id, r.is_error, said(r)])).toEqual([
+      ["c1", false, "first"],
+      ["c2", true, expect.stringContaining("closed before this call returned")],
+    ]);
+    const userBlocks = agent.getHistory()[2]?.blocks ?? [];
+    expect(userBlocks.at(-1)).toEqual({ type: "text", text: "carry on" });
   });
 });

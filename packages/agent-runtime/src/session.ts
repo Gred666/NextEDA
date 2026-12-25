@@ -195,8 +195,13 @@ export class JsonlSessionStore {
         const message = this.loadImages({ role: "user", blocks: [rec.result] });
         early.push(message.blocks[0] as ToolResultBlock);
       } else if (rec.kind === "message") {
-        early = [];
         const message = this.loadImages(rec.message);
+        if (early.length > 0) {
+          if (!hasToolResult(message)) {
+            history.push({ role: "user", blocks: early });
+          }
+          early = [];
+        }
         const prev = history[history.length - 1];
         if (
           message.role === "user" &&
