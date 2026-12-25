@@ -1,7 +1,7 @@
 //! The plugin market index (#449): what it lists is what gets installed, or nothing is.
 
 use anyhow::{Context, Result};
-use nexteda_host::market::Market;
+use nexteda_host::market::{self, Market};
 use nexteda_host::plugin_install::Installer;
 use serde_json::{Value, json};
 use std::fs;
@@ -41,8 +41,17 @@ fn entry(installer: &Installer, dir: &Path, source: &str) -> Result<Value> {
     }))
 }
 
+/// Write the index as its maintainer would: one number up from the file that was there.
 fn write_index(dir: &Path, entries: &[Value]) -> Result<()> {
-    let index = json!({ "schemaVersion": 1, "plugins": entries });
+    let before = fs::read(dir.join("marketplace.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|index| index["sequence"].as_u64());
+    write_numbered(dir, before.unwrap_or(0) + 1, entries)
+}
+
+fn write_numbered(dir: &Path, sequence: u64, entries: &[Value]) -> Result<()> {
+    let index = json!({ "schemaVersion": 2, "sequence": sequence, "plugins": entries });
     fs::write(dir.join("marketplace.json"), index.to_string())?;
     Ok(())
 }
@@ -146,11 +155,21 @@ fn a_bad_index_says_what_is_wrong() -> Result<()> {
         let problem = refusal(load());
         assert!(problem.contains(said), "{said}: {problem}");
     }
-    fs::write(
-        market.join("marketplace.json"),
-        r#"{"schemaVersion":2,"plugins":[]}"#,
-    )?;
-    assert!(refusal(load()).contains("schemaVersion"));
+    for (text, said) in [
+        // A newer file says so even though it has fields this program has never heard of.
+        (r#"{"schemaVersion":3,"future":true}"#, "不认识"),
+        (r#"{"schemaVersion":1,"plugins":[]}"#, "旧格式"),
+        (r#"{"plugins":[]}"#, "不认识"),
+        (
+            r#"{"schemaVersion":2,"sequence":0,"plugins":[]}"#,
+            "从 1 开始",
+        ),
+        (r#"{"schemaVersion":2,"plugins":[]}"#, "读不懂"),
+    ] {
+        fs::write(market.join("marketplace.json"), text)?;
+        let problem = refusal(load());
+        assert!(problem.contains(said), "{text}: {problem}");
+    }
     fs::write(market.join("marketplace.json"), " ".repeat((1 << 20) + 1))?;
     assert!(refusal(load()).contains("超过 1 MB"));
     Ok(())
@@ -184,5 +203,118 @@ fn a_repository_market_reads_its_own_folders() -> Result<()> {
     let state = fs::read_to_string(data.join("plugins/state.json"))?;
     let state: Value = serde_json::from_str(&state)?;
     assert_eq!(state["plugins"]["liwei.parts"]["market"], json!(address));
+    Ok(())
+}
+
+fn entry_named(version: &str) -> Value {
+    json!({
+        "id": "a.b", "name": "n", "version": version, "digest": "a".repeat(64), "source": "p",
+        "permissions": { "filesystem": "none", "network": "none" }
+    })
+}
+
+/// What `location` offers now: the versions listed, and why they are not fresh if they are not.
+fn offered(installer: &Installer, dir: &Path) -> Result<(Vec<String>, Option<String>)> {
+    let market =
+        Market::load(installer, &dir.display().to_string()).map_err(|p| anyhow::anyhow!("{p}"))?;
+    let versions = market.entries.iter().map(|e| e.version.clone()).collect();
+    let why = market.stale.map(|stale| stale.problem.to_string());
+    Ok((versions, why))
+}
+
+#[test]
+fn an_older_file_is_not_taken_for_the_current_one() -> Result<()> {
+    let scratch = tempdir()?;
+    let (data, market, other) = (
+        scratch.path().join("data"),
+        scratch.path().join("m"),
+        scratch.path().join("other"),
+    );
+    fs::create_dir_all(&market)?;
+    fs::create_dir_all(&other)?;
+    let installer = installer(&data);
+    let versions = |v: &str| vec![v.to_owned()];
+
+    write_numbered(&market, 5, &[entry_named("2")])?;
+    assert_eq!(offered(&installer, &market)?, (versions("2"), None));
+    let old = fs::read(market.join("marketplace.json"))?;
+
+    // Replayed: what was seen stays, and it says why.
+    write_numbered(&market, 4, &[entry_named("1")])?;
+    let (listed, why) = offered(&installer, &market)?;
+    assert_eq!(listed, versions("2"));
+    assert!(why.context("why")?.contains("比上次读到的旧"));
+
+    // The same number with something else in it.
+    write_numbered(&market, 5, &[entry_named("3")])?;
+    let (listed, why) = offered(&installer, &market)?;
+    assert_eq!(listed, versions("2"));
+    assert!(why.context("why")?.contains("版本号还是 5"));
+
+    // The very same content again, however it is laid out, is fine.
+    let pretty = serde_json::to_string_pretty(&serde_json::from_slice::<Value>(&old)?)?;
+    fs::write(market.join("marketplace.json"), pretty)?;
+    assert_eq!(offered(&installer, &market)?, (versions("2"), None));
+    write_numbered(&market, 6, &[entry_named("3")])?;
+    assert_eq!(offered(&installer, &market)?, (versions("3"), None));
+
+    // Each market counts for itself.
+    write_numbered(&other, 1, &[entry_named("1")])?;
+    assert_eq!(offered(&installer, &other)?, (versions("1"), None));
+
+    // Removing a market forgets it, and so does a machine that never saw it: an old file is
+    // then taken as it comes.
+    write_numbered(&market, 2, &[entry_named("1")])?;
+    let location = market.display().to_string();
+    let listed =
+        |v| market::set_added(&installer, &location, v).map_err(|p| anyhow::anyhow!("{p}"));
+    listed(true)?;
+    assert!(offered(&installer, &market)?.1.is_some());
+    listed(false)?;
+    assert_eq!(offered(&installer, &market)?, (versions("1"), None));
+
+    // A record that cannot be read is not quietly started over.
+    write_numbered(&market, 9, &[entry_named("9")])?;
+    fs::write(data.join("plugins/market-seen.json"), "{")?;
+    let said = refusal(Market::load(&installer, &location));
+    assert!(said.contains("market-seen.json"), "{said}");
+    Ok(())
+}
+
+#[test]
+fn a_market_that_cannot_be_read_shows_what_was_seen_and_when() -> Result<()> {
+    let scratch = tempdir()?;
+    let (data, market) = (scratch.path().join("data"), scratch.path().join("m"));
+    let installer = installer(&data);
+    let location = market.display().to_string();
+    let load = || Market::load(&installer, &location);
+    assert!(refusal(load()).contains("读不到插件目录"), "never seen");
+
+    let plugin = market.join("plugins/parts");
+    pack(&plugin, "1.0.0")?;
+    write_index(&market, &[entry(&installer, &plugin, "plugins/parts")?])?;
+    let fresh = load().map_err(|p| anyhow::anyhow!("{p}"))?;
+    assert!(fresh.stale.is_none());
+
+    fs::remove_file(market.join("marketplace.json"))?;
+    let kept = load().map_err(|p| anyhow::anyhow!("{p}"))?;
+    let stale = kept.stale.as_ref().context("stale")?;
+    assert!(stale.fetched_at_ms > 1_700_000_000_000);
+    assert!(stale.problem.message.contains("读不到插件目录"));
+    assert_eq!(kept.entries.len(), 1);
+    // The plugin's files are still there, so what the kept list pins can still be installed.
+    kept.stage(&installer, "liwei.parts")
+        .map_err(|p| anyhow::anyhow!("{p}"))?;
+
+    // Also when what is served now cannot be understood.
+    fs::write(market.join("marketplace.json"), "<html>")?;
+    let kept = load().map_err(|p| anyhow::anyhow!("{p}"))?;
+    assert!(
+        kept.stale
+            .context("stale")?
+            .problem
+            .message
+            .contains("读不懂")
+    );
     Ok(())
 }

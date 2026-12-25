@@ -1,25 +1,46 @@
 //! A plugin market (#449) is one file, `marketplace.json`, in a folder or a git repository: no
 //! server. Each entry pins the version, the permissions and the content digest, so a source that
-//! changes after it was listed is refused. See `docs/插件市场.md`.
+//! changes after it was listed is refused. The file carries a number that only goes up, and the
+//! last good copy of each market is kept: an older file cannot be passed off as current, and what
+//! a market listed can still be seen when it cannot be reached. See `docs/插件市场.md`.
 
 use crate::plugin_install::{Installer, Staged};
 use crate::user_plugins::{PluginProblem, bad_path};
 use crate::workspace::{display_path, write_json_atomic};
 use nexteda_plugin_sdk::PluginPermissions;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MARKET_FILE: &str = "marketplace.json";
-const MARKET_VERSION: u32 = 1;
+const MARKET_VERSION: u32 = 2;
 const MAX_INDEX_BYTES: u64 = 1 << 20;
 const MAX_LISTED: usize = 500;
 
 /// The markets the person added, in `<data dir>/plugins/`.
 const ADDED_FILE: &str = "markets.json";
 const MAX_MARKETS: usize = 20;
+
+/// The last copy of each market that was accepted, next to [`ADDED_FILE`].
+const SEEN_FILE: &str = "market-seen.json";
+const SEEN_VERSION: u32 = 1;
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Seen {
+    version: u32,
+    markets: BTreeMap<String, LastGood>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LastGood {
+    fetched_at_ms: u64,
+    index: Value,
+}
 
 type Result<T> = std::result::Result<T, Box<PluginProblem>>;
 
@@ -56,13 +77,52 @@ pub fn set_added(installer: &Installer, location: &str, present: bool) -> Result
     }
     let path = plugins_dir.join(ADDED_FILE);
     write_json_atomic(&path, &Added { markets })
-        .map_err(|e| installer.unwritable(&path, format!("{e:#}")))
+        .map_err(|e| installer.unwritable(&path, format!("{e:#}")))?;
+    if !present {
+        // Removing a market is the person's way to start over with it.
+        let mut seen = read_seen(&plugins_dir)?;
+        if seen.markets.remove(location).is_some() {
+            write_seen(installer, &seen)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_seen(plugins_dir: &Path) -> Result<Seen> {
+    let path = plugins_dir.join(SEEN_FILE);
+    let shown = display_path(&path);
+    // Not silently started afresh: that would let an older file back in.
+    let bad = |e: String| problem(&shown, e, "删掉这个文件；下一次读到的插件目录没有可比的");
+    let raw = match fs::read(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Seen {
+                version: SEEN_VERSION,
+                ..Default::default()
+            });
+        }
+        Err(e) => return Err(bad(format!("上次读到的插件目录读不出来：{e}"))),
+    };
+    let seen: Seen =
+        serde_json::from_slice(&raw).map_err(|e| bad(format!("上次读到的插件目录读不懂：{e}")))?;
+    if seen.version != SEEN_VERSION {
+        return Err(bad("上次读到的插件目录是这个程序不认识的版本".to_owned()));
+    }
+    Ok(seen)
+}
+
+fn write_seen(installer: &Installer, seen: &Seen) -> Result<()> {
+    let path = installer.data_dir.join("plugins").join(SEEN_FILE);
+    write_json_atomic(&path, seen).map_err(|e| installer.unwritable(&path, format!("{e:#}")))
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Index {
-    schema_version: u32,
+    #[serde(rename = "schemaVersion")]
+    _schema_version: u32,
+    /// Goes up every time the file changes.
+    sequence: u64,
     plugins: Vec<Entry>,
 }
 
@@ -93,6 +153,15 @@ pub struct Market {
     pub location: String,
     root: Root,
     pub entries: Vec<Entry>,
+    /// Set when this is the copy kept from an earlier read, because the market could not be
+    /// read now or what it serves now was refused.
+    pub stale: Option<Stale>,
+}
+
+#[derive(Debug)]
+pub struct Stale {
+    pub fetched_at_ms: u64,
+    pub problem: Box<PluginProblem>,
 }
 
 fn problem(file: &str, message: impl Into<String>, fix: &str) -> Box<PluginProblem> {
@@ -109,58 +178,47 @@ fn is_address(text: &str) -> bool {
 }
 
 impl Market {
-    /// Read the index at `location`. A repository is fetched each time: there is no cache that
-    /// could go stale, and installed plugins are copies that need no market to run.
+    /// Read the index at `location`. It is fetched each time, and kept: when it cannot be
+    /// fetched, or what comes back is refused, the kept copy is returned with the reason.
     pub fn load(installer: &Installer, location: &str) -> Result<Market> {
-        let too_big = || problem(location, format!("{MARKET_FILE} 超过 1 MB"), "拆成几个目录");
-        let (root, raw) = if is_address(location) {
-            let raw = installer.read_from_repo(location, MARKET_FILE, MAX_INDEX_BYTES)?;
-            (Root::Git(location.to_owned()), raw)
+        let fresh = fetch(installer, location).and_then(|raw| accept(installer, location, &raw));
+        let problem = match fresh {
+            Ok(index) => return Ok(Market::new(location, index, None)),
+            Err(problem) => problem,
+        };
+        let seen = read_seen(&installer.data_dir.join("plugins"))?;
+        let Some(kept) = seen.markets.get(location) else {
+            return Err(problem);
+        };
+        // What was accepted once is still checked: the file on disk may have been edited.
+        let index = parse(location, &kept.index)?;
+        let stale = Stale {
+            fetched_at_ms: kept.fetched_at_ms,
+            problem,
+        };
+        Ok(Market::new(location, index, Some(stale)))
+    }
+
+    fn new(location: &str, index: Index, stale: Option<Stale>) -> Market {
+        let root = if is_address(location) {
+            Root::Git(location.to_owned())
         } else {
             let path = Path::new(location);
-            let file = match path.is_dir() {
-                true => path.join(MARKET_FILE),
-                false => path.to_path_buf(),
+            let names_file = path
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(MARKET_FILE));
+            let folder = match names_file {
+                true => path.parent().unwrap_or(path),
+                false => path,
             };
-            let shown = display_path(&file);
-            let unread = |e: std::io::Error| {
-                problem(
-                    &shown,
-                    format!("读不到插件目录：{e}"),
-                    "检查路径和网络盘是否连着",
-                )
-            };
-            let mut raw = Vec::new();
-            fs::File::open(&file)
-                .map_err(unread)?
-                .take(MAX_INDEX_BYTES + 1)
-                .read_to_end(&mut raw)
-                .map_err(unread)?;
-            if raw.len() as u64 > MAX_INDEX_BYTES {
-                return Err(too_big());
-            }
-            let folder = file.parent().unwrap_or(path).to_path_buf();
-            (Root::Folder(folder), raw)
+            Root::Folder(folder.to_path_buf())
         };
-        let shown = format!("{location} 里的 {MARKET_FILE}");
-        let index: Index = serde_json::from_slice(&raw).map_err(|e| {
-            let mut p = problem(&shown, format!("读不懂：{e}"), "照 docs/插件市场.md 改");
-            p.line = Some(e.line());
-            p
-        })?;
-        if index.schema_version != MARKET_VERSION {
-            return Err(problem(
-                &shown,
-                "schemaVersion 这个程序不认识",
-                "升级 NextEDA",
-            ));
-        }
-        check(&index.plugins).map_err(|why| problem(&shown, why, "让目录的维护者改这一条"))?;
-        Ok(Market {
+        Market {
             location: location.to_owned(),
             root,
             entries: index.plugins,
-        })
+            stale,
+        }
     }
 
     /// Fetch and check the listed plugin, and refuse it unless it is what the entry says.
@@ -201,6 +259,113 @@ impl Market {
         staged.market = Some(self.location.clone());
         Ok(staged)
     }
+}
+
+/// The bytes of the index at `location`.
+fn fetch(installer: &Installer, location: &str) -> Result<Vec<u8>> {
+    if is_address(location) {
+        return installer.read_from_repo(location, MARKET_FILE, MAX_INDEX_BYTES);
+    }
+    let path = Path::new(location);
+    let file = match path.is_dir() {
+        true => path.join(MARKET_FILE),
+        false => path.to_path_buf(),
+    };
+    let shown = display_path(&file);
+    let unread = |e: std::io::Error| {
+        problem(
+            &shown,
+            format!("读不到插件目录：{e}"),
+            "检查路径和网络盘是否连着",
+        )
+    };
+    let mut raw = Vec::new();
+    fs::File::open(&file)
+        .map_err(unread)?
+        .take(MAX_INDEX_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(unread)?;
+    if raw.len() as u64 > MAX_INDEX_BYTES {
+        return Err(problem(
+            location,
+            format!("{MARKET_FILE} 超过 1 MB"),
+            "拆成几个目录",
+        ));
+    }
+    Ok(raw)
+}
+
+fn shown(location: &str) -> String {
+    format!("{location} 里的 {MARKET_FILE}")
+}
+
+/// The index in `value`, if it is one this program understands. The version is looked at first,
+/// so a newer file says "upgrade" rather than complaining about a field it added.
+fn parse(location: &str, value: &Value) -> Result<Index> {
+    let shown = shown(location);
+    let unknown = |why: &str, fix: &str| Err(problem(&shown, why, fix));
+    match value["schemaVersion"].as_u64() {
+        Some(v) if v == u64::from(MARKET_VERSION) => {}
+        Some(1) => {
+            return unknown(
+                "是旧格式（schemaVersion 1），没有版本号，防不了拿旧目录冒充",
+                "让目录的维护者照 docs/插件市场.md 改成 2",
+            );
+        }
+        _ => return unknown("schemaVersion 这个程序不认识", "升级 NextEDA"),
+    }
+    let index = Index::deserialize(value)
+        .map_err(|e| problem(&shown, format!("读不懂：{e}"), "照 docs/插件市场.md 改"))?;
+    if index.sequence == 0 {
+        return unknown("sequence 要从 1 开始", "让目录的维护者改");
+    }
+    check(&index.plugins).map_err(|why| problem(&shown, why, "让目录的维护者改这一条"))?;
+    Ok(index)
+}
+
+/// Check `raw` against what was accepted from `location` before, and keep it.
+fn accept(installer: &Installer, location: &str, raw: &[u8]) -> Result<Index> {
+    let shown = shown(location);
+    let value: Value = serde_json::from_slice(raw).map_err(|e| {
+        let mut p = problem(&shown, format!("读不懂：{e}"), "照 docs/插件市场.md 改");
+        p.line = Some(e.line());
+        p
+    })?;
+    let index = parse(location, &value)?;
+    let _lock = installer.lock()?;
+    let mut seen = read_seen(&installer.data_dir.join("plugins"))?;
+    if let Some(kept) = seen.markets.get(location) {
+        let before = kept.index["sequence"].as_u64().unwrap_or(0);
+        if index.sequence < before {
+            return Err(problem(
+                &shown,
+                format!(
+                    "比上次读到的旧（版本号 {}，见过 {before}），没有采用",
+                    index.sequence
+                ),
+                "问目录的维护者；确实要退回去，让他加大版本号，或先移除这个目录再添加",
+            ));
+        }
+        // One number, one content: otherwise a file could be swapped under the same number.
+        if index.sequence == before && kept.index != value {
+            return Err(problem(
+                &shown,
+                format!("内容变了但版本号还是 {before}，没有采用"),
+                "让目录的维护者把 sequence 加大",
+            ));
+        }
+    }
+    seen.markets.insert(
+        location.to_owned(),
+        LastGood {
+            fetched_at_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64),
+            index: value,
+        },
+    );
+    write_seen(installer, &seen)?;
+    Ok(index)
 }
 
 /// Rules that need no download.

@@ -157,9 +157,11 @@ fn check_plugin(source: &str) -> Result<()> {
 /// What a market's maintainer and its CI run: every entry must be what it says. Installs nothing.
 fn check_market(location: &str) -> Result<()> {
     use nexteda_host::market::Market;
-    let data_dir = nexteda_host::experience::default_data_dir()?;
+    // Its own empty directory: checking a market must not be held against what this person's
+    // program has seen of it, nor change that.
+    let data_dir = tempfile::tempdir()?;
     let installer = nexteda_host::plugin_install::Installer {
-        data_dir: &data_dir,
+        data_dir: data_dir.path(),
         builtins: &[],
         cancelled: &|| false,
         allow_local_git: false,
