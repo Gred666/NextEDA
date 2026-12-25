@@ -126,13 +126,18 @@ describe("read_run_file", () => {
     expect(result(0).text).not.toContain("open_image");
   });
 
-  it("reads a packet the tool only named by path, whole or by pointer", async () => {
-    const { result } = await run([{ uri: PACKET }, { uri: PACKET, pointer: "/components/1" }]);
+  it("reads a packet the tool only named by path, whole, by pointer or by words", async () => {
+    const { result } = await run([
+      { uri: PACKET },
+      { uri: PACKET, pointer: "/components/1" },
+      { uri: PACKET, query: "c7" },
+    ]);
     expect(result(1)).toEqual({
       isError: false,
       text: `[run_file ${PACKET} chars 0-${PACKET_TEXT.length} of ${PACKET_TEXT.length}]\n${PACKET_TEXT}`,
     });
     expect(result(2).text).toMatch(/pointer=\/components\/1 .*\n\{"ref":"C7"\}$/);
+    expect(result(3).text).toMatch(/query="c7": 1 match.*\n@\d+ .*"ref":"C7"/);
   });
 
   it("hands a long file over in parts and says where the next one starts", async () => {

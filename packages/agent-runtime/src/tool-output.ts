@@ -17,6 +17,10 @@ const PREVIEW_TAIL_CHARS = 600;
 const COMMAND_STDOUT_TAIL_CHARS = 600;
 const COMMAND_STDERR_TAIL_CHARS = 400;
 const COMMAND_TAIL_MIN_CHARS = 40;
+const MAX_QUERY_HITS = 20;
+/** The words of a query must all stand within this many characters of one line. */
+const PASSAGE_CHARS = 400;
+const HIT_CONTEXT_CHARS = 80;
 
 const SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const OUTPUT_ID_RE = /^([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})\/([a-zA-Z0-9_-]{1,100}\.(?:json|txt))$/;
@@ -24,13 +28,14 @@ const OUTPUT_ID_RE = /^([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})\/([a-zA-Z0-9_-]{1,100}\.
 export const READ_TOOL_OUTPUT_SPEC: ToolSpec = {
   name: READ_TOOL_OUTPUT_TOOL_NAME,
   description:
-    "Read back part of a tool result that was too large for the conversation and was saved to disk (its id appears in the [tool_output_spilled] notice). Select a JSON subtree with `pointer` (RFC 6901, e.g. /components/0) and/or a character range with `offset` and `limit`.",
+    "Read back part of a tool result that was too large for the conversation, or of messages folded out of it (the id is in the [tool_output_spilled] notice or the handoff note). Search with `query` (plain words, any case, all in one passage; returns offsets), or select a JSON subtree with `pointer` (RFC 6901, e.g. /components/0) and/or a character range with `offset` and `limit`.",
   input_schema: {
     type: "object",
     required: ["id"],
     properties: {
       id: { type: "string" },
       pointer: { type: "string" },
+      query: { type: "string" },
       offset: { type: "number" },
       limit: { type: "number" },
     },
@@ -143,6 +148,12 @@ export class ToolOutputGate {
     };
   }
 
+  /** Stores a text the caller will name by id (a fold's original messages). Throws when it cannot. */
+  save(name: string, text: string): string {
+    if (this.outputsRoot === null) throw new Error("this session may not write files");
+    return this.write(name, text, false);
+  }
+
   /** Implements the `read_tool_output` tool. Never throws: problems come back as error results. */
   read(args: Record<string, unknown>): { text: string; isError: boolean } {
     const fail = (message: string) => ({ text: message, isError: true });
@@ -150,7 +161,7 @@ export class ToolOutputGate {
     const match = OUTPUT_ID_RE.exec(id);
     if (!match || match[1] !== this.sessionId) {
       return fail(
-        `Unknown tool output id "${id}". Use the id from a [tool_output_spilled] notice of this session.`,
+        `Unknown tool output id "${id}". Use the id from a [tool_output_spilled] notice or a handoff note of this session.`,
       );
     }
     if (this.outputsRoot === null) {
@@ -236,6 +247,11 @@ export function readPart(
 
   const offset = clampInt(args.offset, 0, Number.MAX_SAFE_INTEGER, 0);
   const limit = clampInt(args.limit, 1, MAX_READ_LIMIT_CHARS, DEFAULT_READ_LIMIT_CHARS);
+  const words = typeof args.query === "string" ? args.query.split(/\s+/).filter(Boolean) : [];
+  if (words.length > 0) {
+    const where = `${label}${pointer ? ` pointer=${pointer}` : ""} query=${JSON.stringify(words.join(" "))}`;
+    return { text: searchText(selected, words, where, limit), isError: false };
+  }
   const slice = selected.slice(offset, offset + limit);
   const end = offset + slice.length;
   const more = end < selected.length ? `; more: offset=${end}` : "";
@@ -245,6 +261,62 @@ export function readPart(
       ? `\nStructure: ${truncate(describeValue(selectedValue, 0), SUMMARY_MAX_CHARS)}`
       : "";
   return { text: `${header}${structure}\n${slice}`, isError: false };
+}
+
+/**
+ * Plain text search, any case: the places where all words stand in one passage of one line. A passage is
+ * short, so a netlist written as one long line still answers with the part that matters.
+ */
+function searchText(content: string, words: readonly string[], where: string, limit: number): string {
+  const byWord = words.map((word, index) => {
+    const pattern = new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+    return [...content.matchAll(pattern)].map((m) => ({ at: m.index, end: m.index + m[0].length, index }));
+  });
+  const absent = words.filter((_, index) => byWord[index]?.length === 0);
+  if (absent.length > 0) {
+    return `[${where}: 0 matches; not in it at all: ${absent.join(" ")}. Leave that out, or write it another way]`;
+  }
+  const found = byWord.flat().sort((a, b) => a.at - b.at);
+  const hits: string[] = [];
+  let count = 0;
+  let shownChars = 0;
+  let next = 0;
+  let lineEnd = -1;
+  for (let i = 0; i < found.length; i++) {
+    const { at } = found[i] as (typeof found)[number];
+    if (at < next) continue;
+    if (at > lineEnd) {
+      const newline = content.indexOf("\n", at);
+      lineEnd = newline === -1 ? content.length : newline;
+    }
+    const stop = Math.min(lineEnd, at + PASSAGE_CHARS);
+    const seen = new Set<number>();
+    let end = at;
+    for (let j = i; j < found.length && seen.size < words.length; j++) {
+      const match = found[j] as (typeof found)[number];
+      if (match.at >= stop) break;
+      if (match.end > stop) continue;
+      seen.add(match.index);
+      end = Math.max(end, match.end);
+    }
+    if (seen.size < words.length) continue;
+    count++;
+    const to = Math.min(end + HIT_CONTEXT_CHARS, lineEnd);
+    next = to;
+    if (hits.length >= MAX_QUERY_HITS || shownChars >= limit) continue;
+    const from = Math.max(at - HIT_CONTEXT_CHARS, content.lastIndexOf("\n", at) + 1);
+    const hit = `@${at} ${content.slice(from, to)}`;
+    shownChars += hit.length + 1;
+    if (shownChars <= limit) hits.push(hit);
+  }
+  const total = `${count} match${count === 1 ? "" : "es"}`;
+  const note =
+    count === 0
+      ? "; every word is in it, but never together: try fewer words"
+      : hits.length < count
+        ? `, showing ${hits.length}; add words to narrow it down`
+        : "; read around one with offset";
+  return [`[${where}: ${total}${note}]`, ...hits].join("\n");
 }
 
 function resolveCacheOutputsRoot(projectRoot: string, cacheDir: string): string {

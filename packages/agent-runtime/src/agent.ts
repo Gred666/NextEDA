@@ -5,7 +5,9 @@ import {
   type CompactionOptions,
   compactHistory,
   estimateContextTokens,
+  foldTranscript,
   isPhaseHandoffOnly,
+  type KeepOriginals,
   measureContextTokens,
   phaseHandoff,
   resolveWaterMarks,
@@ -385,6 +387,10 @@ export class LeadEngineerAgent {
     ]);
   }
 
+  private keepOriginals(tools: readonly ToolSpec[]): KeepOriginals | undefined {
+    return originalsKeeper(this.toolOutput, tools, () => this.redactor());
+  }
+
   /** Once per user turn, so the system prompt stays byte-identical across the steps of a turn. */
   private refreshPinnedContract(): void {
     if (!this.pinnedOptions) return;
@@ -463,6 +469,7 @@ export class LeadEngineerAgent {
       phase,
       this.redactor().text(summary),
       withContextWindow(this.compaction ?? {}, this.router, this.profile.name, this.profile.model),
+      this.keepOriginals(filterToolsForProfile([READ_TOOL_OUTPUT_SPEC], this.profile)),
     );
     this.history.length = 0;
     this.history.push(...handoff.history);
@@ -563,6 +570,7 @@ export class LeadEngineerAgent {
             this.history,
             withContextWindow(this.compaction, this.router, this.profile.name, this.profile.model),
             tools,
+            this.keepOriginals(tools),
           )
         : null;
       const requestHistory = pendingCompaction?.compacted ? pendingCompaction.history : [...this.history];
@@ -1510,6 +1518,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
               options.profile.model,
             ),
             allowedTools,
+            originalsKeeper(options.toolOutput, allowedTools, () => redactor),
           );
     if (folded?.compacted) {
       history.length = 0;
@@ -2152,6 +2161,22 @@ function extractText(msg: AssistantMessage): string {
     .filter((b) => b.type === "text")
     .map((b) => b.text)
     .join("\n");
+}
+
+/**
+ * Where a fold's original messages go: only for an agent that can read them back. They are cleaned again,
+ * because a key may have become known after its message was added.
+ */
+function originalsKeeper(
+  gate: ToolOutputGate | undefined,
+  tools: readonly ToolSpec[],
+  redactor: () => Redactor,
+): KeepOriginals | undefined {
+  if (!gate || !tools.some((tool) => tool.name === READ_TOOL_OUTPUT_TOOL_NAME)) return undefined;
+  return (folded, earlier) => {
+    const { message } = redactor();
+    return gate.save("fold", foldTranscript(folded.map(message), earlier));
+  };
 }
 
 /** Folding options with the routed model's context window filled in, unless the caller gave one. */
