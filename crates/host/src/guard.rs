@@ -758,20 +758,22 @@ fn process_rules() -> Result<Rules> {
     Rules::parse(&format!("D:(D;;0x1fffff;;;{MARKER})(A;;0x1000;;;OW)"))
 }
 
-/// Put the refusal first in the list new objects of `token` get, or take it out.
+/// Put the refusal first in the list new objects of `token` get, or take it out. New processes
+/// and threads (a plugin the host starts, a host the runtime starts again) take their rules from
+/// this list, with the user as owner: without the owner entry, a command, running as the user,
+/// could change their rules and then open them.
 fn default_rules(token: HANDLE, refuse: bool) -> Result<()> {
     let info = token_info(token, TokenDefaultDacl)?;
     // SAFETY: the buffer holds what its class says.
     let old = unsafe { (*info.as_ptr().cast::<TOKEN_DEFAULT_DACL>()).DefaultDacl };
     let ours = process_rules()?;
-    let marker = &ours.entries[0];
-    let mut all: Vec<Vec<u8>> = entries(old)
+    let kept = entries(old)
         .into_iter()
-        .filter(|have| !same(have, marker))
-        .collect();
-    if refuse {
-        all.insert(0, marker.clone());
-    }
+        .filter(|have| !ours.entries.iter().any(|e| same(e, have)));
+    let all: Vec<Vec<u8>> = match refuse {
+        true => ours.entries.iter().cloned().chain(kept).collect(),
+        false => kept.collect(),
+    };
     let buffer = acl(ours.revision, &all)?;
     let new = TOKEN_DEFAULT_DACL {
         DefaultDacl: buffer.as_ptr().cast_mut().cast(),

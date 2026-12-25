@@ -88,6 +88,45 @@ impl Fixture {
             .output()?)
     }
 
+    fn guarded_protecting(&self, pid: u32, command: &str) -> Result<Output> {
+        Ok(Command::new(HOST)
+            .args(["guard-exec", "--project"])
+            .arg(&self.project)
+            .args(["--protect-pid", &pid.to_string()])
+            .current_dir(&self.project)
+            .env("NEXTEDA_DATA_DIR", &self.data)
+            .env("NEXTEDA_GUARD_COMMAND", command)
+            .output()?)
+    }
+
+    /// A command that tries the processes and their threads, one line per process:
+    /// `<pid>: process <n> threads <seen> opened <n>`, counting the accesses it got. For a
+    /// process: changing its rules, reading them, reading memory, querying, ending it. For a
+    /// thread: setting its context (what hijacking it needs), changing and reading its rules.
+    fn probe(&self, pids: &[u32]) -> Result<String> {
+        fs::write(
+            self.project.join("probe.py"),
+            "import ctypes as C,sys\nfrom ctypes import wintypes as W\n\
+             K=C.WinDLL('kernel32');K.OpenProcess.restype=K.OpenThread.restype=C.c_void_p\n\
+             K.CloseHandle.argtypes=[C.c_void_p];K.CreateToolhelp32Snapshot.restype=C.c_void_p\n\
+             class E(C.Structure): _fields_=[(n,W.DWORD) for n in ('size','use','tid','pid')]+[('a',W.LONG),('b',W.LONG),('f',W.DWORD)]\n\
+             def got(open,masks,id):\n\
+             \x20n=0\n\
+             \x20for m in masks:\n\
+             \x20\x20h=open(m,0,id)\n\
+             \x20\x20if h: n+=1; K.CloseHandle(h)\n\
+             \x20return n\n\
+             s=C.c_void_p(K.CreateToolhelp32Snapshot(4,0));e=E();e.size=C.sizeof(e);seen=[]\n\
+             more=K.Thread32First(s,C.byref(e))\n\
+             while more: seen.append((e.pid,e.tid)); more=K.Thread32Next(s,C.byref(e))\n\
+             for p in map(int,sys.argv[1:]):\n\
+             \x20t=[tid for pid,tid in seen if pid==p]\n\
+             \x20print(f'{p}: process {got(K.OpenProcess,(0x40000,0x20000,0x10,0x1000,1),p)} threads {len(t)} opened {sum(got(K.OpenThread,(0x10,0x40000,0x20000),x) for x in t)}')\n",
+        )?;
+        let pids: Vec<String> = pids.iter().map(u32::to_string).collect();
+        Ok(format!("python -I probe.py {}", pids.join(" ")))
+    }
+
     fn read(&self, path: impl AsRef<Path>) -> String {
         fs::read_to_string(self.project.join(path)).unwrap_or_else(|e| format!("<{}>", e.kind()))
     }
@@ -506,41 +545,64 @@ fn a_command_cannot_open_the_threads_of_a_process_that_holds_keys() -> Result<()
         .args(["-e", "setInterval(() => {}, 1000)"])
         .spawn()?;
     let pid = holder.id();
-    // THREAD_SET_CONTEXT, what hijacking a thread needs; 0 means refused.
-    let script = f.project.join("open.py");
-    fs::write(
-        &script,
-        "import ctypes as C,sys\nfrom ctypes import wintypes as W\n\
-         p=int(sys.argv[1]);K=C.WinDLL('kernel32');K.OpenThread.restype=C.c_void_p\n\
-         class E(C.Structure): _fields_=[(n,W.DWORD) for n in ('size','use','tid','pid')]+[('a',W.LONG),('b',W.LONG),('f',W.DWORD)]\n\
-         K.CreateToolhelp32Snapshot.restype=C.c_void_p;s=C.c_void_p(K.CreateToolhelp32Snapshot(4,0));e=E();e.size=C.sizeof(e);got=seen=0\n\
-         more=K.Thread32First(s,C.byref(e))\n\
-         while more:\n\
-         \x20if e.pid==p: seen+=1; got+=bool(K.OpenThread(0x10,0,e.tid))\n\
-         \x20more=K.Thread32Next(s,C.byref(e))\n\
-         print('seen',seen>0,'opened',got)\n",
-    )?;
-    let command = format!("python -I open.py {pid}");
+    let command = f.probe(&[pid])?;
     let before = text(&f.plain(&command)?);
-    let output = Command::new(HOST)
-        .args(["guard-exec", "--project"])
-        .arg(&f.project)
-        .args(["--protect-pid", &pid.to_string()])
-        .current_dir(&f.project)
-        .env("NEXTEDA_DATA_DIR", &f.data)
-        .env("NEXTEDA_GUARD_COMMAND", &command)
-        .output()?;
+    let output = f.guarded_protecting(pid, &command)?;
     let _ = holder.kill();
     let _ = holder.wait();
-    assert!(
-        before.contains("seen True") && !before.contains("opened 0"),
-        "{before}"
-    );
-    assert!(
-        text(&output).contains("seen True opened 0"),
-        "{}",
-        text(&output)
-    );
+    assert!(before.contains(&format!("{pid}: process 5 threads")), "{before}");
+    assert!(!before.contains(" opened 0"), "{before}");
+    let said = text(&output);
+    assert!(said.contains(&format!("{pid}: process 0 threads")), "{said}");
+    assert!(said.contains(" opened 0") && !said.contains("threads 0"), "{said}");
+    Ok(())
+}
+
+/// What a process holding keys starts after it was protected (the host's plugins, a host the
+/// runtime starts again, a worker thread) is made by the same identity. The owner of a process or
+/// thread may change its rules unless they say otherwise, and a command runs as that owner.
+#[test]
+fn what_a_protected_process_starts_later_stays_closed() -> Result<()> {
+    let f = Fixture::new()?;
+    // On the first line: a worker thread and a child process, whose number it prints.
+    let mut holder = Command::new("node")
+        .args([
+            "-e",
+            "const { spawn } = require('child_process'); const { Worker } = require('worker_threads');\
+             setInterval(() => {}, 1000);\
+             process.stdin.once('data', () => new Worker('setInterval(() => {}, 1000)', { eval: true })\
+             .on('online', () => console.log(spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'],\
+             { stdio: 'ignore' }).pid)));",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let pid = holder.id();
+    let protect = f.guarded_protecting(pid, "exit /b 0")?;
+    writeln!(holder.stdin.as_mut().expect("stdin"), "go")?;
+    let mut line = String::new();
+    BufReader::new(holder.stdout.as_mut().expect("stdout")).read_line(&mut line)?;
+    let child: u32 = line.trim().parse()?;
+    let command = f.probe(&[pid, child])?;
+    let plain = text(&f.plain(&command)?);
+    // Not protected again: the host protects itself once, when it starts.
+    let output = f.guarded(&command)?;
+    // The child too; both are this test's own.
+    Command::new("taskkill")
+        .args(["/pid", &pid.to_string(), "/t", "/f"])
+        .output()?;
+    let _ = holder.wait();
+    assert!(protect.status.success(), "{}", text(&protect));
+    for id in [pid, child] {
+        assert!(plain.contains(&format!("{id}: process 5 threads")), "{plain}");
+    }
+    assert!(!plain.contains(" opened 0"), "{plain}");
+    let said = text(&output);
+    for id in [pid, child] {
+        assert!(said.contains(&format!("{id}: process 0 threads")), "{said}");
+    }
+    assert_eq!(said.matches(" opened 0").count(), 2, "{said}");
+    assert!(!said.contains("threads 0"), "{said}");
     Ok(())
 }
 

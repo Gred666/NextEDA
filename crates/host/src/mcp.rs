@@ -119,10 +119,10 @@ impl HostMcpServer {
             if let Err(error) = crate::guard::protect_processes(&[std::process::id()]) {
                 eprintln!("nexteda-host warning: {error:#}");
             }
-            if let (false, Some(data)) = (readonly, data_dir) {
+            if !readonly {
                 let guard = crate::guard::Guard {
                     project: project_root.to_path_buf(),
-                    data_dir: data.to_path_buf(),
+                    data_dir: data_dir.to_path_buf(),
                     private: Vec::new(),
                     read_only: Vec::new(),
                 };
@@ -131,11 +131,7 @@ impl HostMcpServer {
                 }
             }
             let records = project_root.join(".nexteda");
-            let folders: Vec<&Path> = [Some(records.as_path()), data_dir]
-                .into_iter()
-                .flatten()
-                .collect();
-            Arc::new(crate::guard::hold_open(&folders))
+            Arc::new(crate::guard::hold_open(&[records.as_path(), data_dir]))
         };
         Ok(Self {
             #[cfg(windows)]

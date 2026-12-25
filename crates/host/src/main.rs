@@ -253,7 +253,7 @@ fn run_guarded(args: &[&str]) -> Result<i32> {
     nexteda_host::guard::protect_processes(&keys_in)?;
     let guard = nexteda_host::guard::Guard {
         project: project.ok_or_else(|| anyhow::anyhow!("guard-exec requires --project"))?,
-        data_dir: nexteda_host::experience::default_data_dir()?,
+        data_dir: nexteda_host::data_dir::default_data_dir()?,
         private,
         read_only,
     };
