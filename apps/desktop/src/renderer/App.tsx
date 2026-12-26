@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { explainProblem } from "../shared/problem";
+import type { ProjectView } from "../shared/project";
 import type { SettingsView } from "../shared/settings";
 import styles from "./App.module.css";
 import { type HostView, hostLabel, hostView } from "./board/labels";
@@ -19,6 +20,7 @@ import { ProjectButton, ProjectMenu } from "./project/ProjectMenu";
 import { useProject } from "./project/useProject";
 import { useProjectActions } from "./project/useProjectActions";
 import { SettingsDialog } from "./settings/SettingsDialog";
+import { type Leaving, useStopGate } from "./shell/StopGate";
 import { TitleBar } from "./shell/TitleBar";
 import { Stage } from "./stage/Stage";
 
@@ -43,6 +45,13 @@ export function App() {
     lastDir.current = dir;
   }, [dir, forgetStage]);
 
+  // 会换掉助手进程的动作都经这里：有一轮在跑就先问
+  const gate = useStopGate(chat, project);
+  const change = async (leaving: Leaving, action: () => Promise<ProjectView | null>) => {
+    const go = await gate.ask(leaving);
+    if (go) void projectState.run(action);
+    return go;
+  };
   // 宿主连接状态由 Worker 在就绪时报上来；Worker 没就绪时不知道
   const host = hostView(chat.state.worker);
   const lead = settingsView?.settings.lead;
@@ -78,15 +87,17 @@ export function App() {
   // 还没聊过、也没有图：首页
   const home = chat.state.items.length === 0 && !hasStage;
   const recents = useRecentProjects(projectState.project, chatStatus(chat.state), home);
-  const openProject = () => projectState.run(() => window.nexteda.project.open());
+  const openProject = () => change("switch", () => window.nexteda.project.open());
   const openRecent = (dir: string) =>
-    projectState.run(async () => {
+    change("switch", async () => {
       const opened = await window.nexteda.project.openRecent(dir);
       if (opened.ok) return opened.view;
       recents.reload();
       throw new Error(opened.reason);
     });
-  const forget = (dir: string) => {
+  const forget = async (dir: string) => {
+    // 移掉打开着的那个等于关掉它
+    if (dir === project.dir && !(await gate.ask("close"))) return;
     recents.forget(dir);
     // 移掉的可能就是打开着的那个
     void projectState.run(() => window.nexteda.project.get());
@@ -121,7 +132,7 @@ export function App() {
         <ProjectMenu
           dir={project.dir}
           trusted={project.trusted}
-          run={projectState.run}
+          change={change}
           actions={actions}
           host={host}
           board={chat.state.board}
@@ -170,15 +181,17 @@ export function App() {
         )}
       </main>
 
-      <ProjectDialogs project={project} run={projectState.run} actions={actions} />
+      <ProjectDialogs project={project} change={change} actions={actions} />
       {settingsOpen && (
         <SettingsDialog
+          beforeSave={() => gate.ask("settings")}
           onClose={() => {
             setSettingsOpen(false);
             loadSettings();
           }}
         />
       )}
+      {gate.dialog}
     </div>
   );
 }
