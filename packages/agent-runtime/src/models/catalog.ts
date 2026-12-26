@@ -1,5 +1,10 @@
 import { MODELS_DEV_LIMITS, MODELS_DEV_PRESET_SOURCES } from "./models-dev-snapshot.js";
-import { BUILTIN_PROVIDER_PRESETS, type ModelCatalog, setDefaultModelCatalog } from "./registry.js";
+import {
+  BUILTIN_PROVIDER_PRESETS,
+  type ModelCatalog,
+  type ProviderRegistry,
+  setDefaultModelCatalog,
+} from "./registry.js";
 import type { ProviderConfig } from "./types.js";
 
 /**
@@ -31,14 +36,47 @@ function normalise(id: string): string {
   return id.toLowerCase().replace(/\./g, "-");
 }
 
-function lookup(source: string, model: string): number | undefined {
+/** [context, output] of one model in one source. */
+function limitsOf(source: string, model: string): readonly number[] | undefined {
   const table = MODELS_DEV_LIMITS[source];
   if (!table) return undefined;
-  const exact = table[model]?.[0];
-  if (exact !== undefined) return exact;
+  if (table[model]) return table[model];
   const wanted = normalise(model);
-  for (const [id, limits] of Object.entries(table)) if (normalise(id) === wanted) return limits[0];
+  for (const [id, limits] of Object.entries(table)) if (normalise(id) === wanted) return limits;
   return undefined;
+}
+
+const lookup = (source: string, model: string) => limitsOf(source, model)?.[0];
+
+/**
+ * [context, output] of a model served over the Messages API: from the provider's own table, else by name
+ * from Anthropic's, since a relay's Claude is the same model and takes the same `max_tokens`.
+ */
+function messagesModelLimits(providerId: string, model: string): readonly number[] | undefined {
+  const source = MODELS_DEV_PRESET_SOURCES[providerId];
+  return (
+    (source === undefined ? undefined : limitsOf(source, model)) ??
+    limitsOf("anthropic", model.slice(model.lastIndexOf("/") + 1))
+  );
+}
+
+/**
+ * The most a reply is let run to by default: what Anthropic suggests starting at for deep effort
+ * (platform.claude.com, build-with-claude/effort, read 2026-12-26). Only what is generated is billed.
+ */
+const DEFAULT_OUTPUT_CEILING = 64_000;
+/** For a model nothing is known about: more could be refused outright, and a cut reply is continued. */
+const UNKNOWN_OUTPUT = 8_192;
+
+/**
+ * `max_tokens` for a Messages request whose caller set none: the model's own limit, at most the ceiling,
+ * and at most a quarter of its window so a small one keeps room for the conversation.
+ */
+export function messagesOutputLimit(registry: ProviderRegistry, providerId: string, model: string): number {
+  const limits = messagesModelLimits(providerId, model);
+  const own = registry.listedOutput(providerId, model) ?? limits?.[1] ?? UNKNOWN_OUTPUT;
+  const window = registry.knownWindow(providerId, model) ?? limits?.[0];
+  return Math.min(own, DEFAULT_OUTPUT_CEILING, window ? Math.floor(window / 4) : own);
 }
 
 /**

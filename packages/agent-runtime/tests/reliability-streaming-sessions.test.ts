@@ -892,6 +892,7 @@ describe("Verifier Round 2 regression suite: streaming, abort, session integrity
                     },
                   ],
                 },
+                finishReason: "STOP",
               },
             ],
             usageMetadata: {

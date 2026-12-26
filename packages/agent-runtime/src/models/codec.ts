@@ -273,6 +273,7 @@ export function encodeOpenAiRequest(input: ModelTurnInput): Record<string, unkno
     include: ["reasoning.encrypted_content"],
     input: items,
   };
+  if (input.target.maxTokens !== undefined) req.max_output_tokens = input.target.maxTokens;
   if (input.tools.length > 0) {
     req.parallel_tool_calls = true;
     req.tools = canonicalTools(input.tools).map((t) => ({
@@ -650,6 +651,10 @@ export function decodeChatCompletionsResponse(
     });
   }
 
+  // DeepSeek ends a reply it gave up on with these (api-docs.deepseek.com, read 2026-12-26).
+  if (first?.finish_reason === "insufficient_system_resource" || first?.finish_reason === "aborted") {
+    throw new Error(`The model did not finish its reply (finish_reason: ${first.finish_reason}).`);
+  }
   const usage = extractChatCompletionsUsage(raw.usage);
   return markCutOff(
     usage ? { role: "assistant", origin, blocks, usage } : { role: "assistant", origin, blocks },
@@ -769,6 +774,8 @@ function encodeGeminiAssistant(
   return { role: "model", parts };
 }
 
+const GEMINI_UNFINISHED = new Set(["MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS"]);
+
 export function decodeGeminiResponse(
   raw: Record<string, unknown>,
   origin: ProviderName = "gemini",
@@ -810,6 +817,10 @@ export function decodeGeminiResponse(
         blocks.push(block);
       }
     }
+  }
+  // The call or the reply is missing from what came back: an empty answer here is not an answer.
+  if (GEMINI_UNFINISHED.has(String(first?.finishReason))) {
+    throw new Error(`The model did not finish its reply (finishReason: ${String(first?.finishReason)}).`);
   }
   const usage = extractGeminiUsage(raw.usageMetadata);
   return markCutOff(

@@ -12,6 +12,7 @@ import {
   phaseHandoff,
   resolveWaterMarks,
 } from "./compaction.js";
+import { continueCutReply } from "./continue-reply.js";
 import { type CommandGuard, execProjectCommand } from "./exec.js";
 import { decodedImageBytes, MAX_TOOL_IMAGE_BYTES } from "./images.js";
 import type { HostImage, HostMcpGateway, HostToolResult } from "./mcp-client.js";
@@ -639,33 +640,35 @@ export class LeadEngineerAgent {
         this.onEvent?.({ type: "optional_fields_dropped", role: this.profile.name, ...info });
       const effortAdjusted = (info: EffortAdjusted) =>
         this.onEvent?.({ type: "effort_adjusted", role: this.profile.name, ...info });
-      let assistant: AssistantMessage;
-      try {
-        assistant = this.router
-          ? await this.router.completeForRole(this.profile.name, {
+      const send = (history: NeutralMessage[], onDelta?: (delta: StreamDelta) => void) =>
+        this.router
+          ? this.router.completeForRole(this.profile.name, {
               system,
               tools,
-              history: requestHistory,
+              history,
               effort: this.target.effort,
               explicitModel: this.profile.model,
               baseTarget: this.requestTarget(),
               ...(signal ? { signal } : {}),
-              ...(deltaHandler ? { onDelta: deltaHandler } : {}),
+              ...(onDelta ? { onDelta } : {}),
               onImagesWithheld: imagesWithheld,
               onOptionalFieldsDropped: fieldsDropped,
               onEffortAdjusted: effortAdjusted,
             })
-          : await this.transport.complete({
+          : this.transport.complete({
               target: this.requestTarget(),
               system,
               tools,
-              history: requestHistory,
+              history,
               ...(signal ? { signal } : {}),
-              ...(deltaHandler ? { onDelta: deltaHandler } : {}),
+              ...(onDelta ? { onDelta } : {}),
               onImagesWithheld: imagesWithheld,
               onOptionalFieldsDropped: fieldsDropped,
               onEffortAdjusted: effortAdjusted,
             });
+      let assistant: AssistantMessage;
+      try {
+        assistant = await send(requestHistory, deltaHandler);
       } catch (err) {
         // Too long for the model: lower its window and try this step once more, folded to fit (#238)
         const lowered =
@@ -698,6 +701,26 @@ export class LeadEngineerAgent {
         throw err;
       }
 
+      // Before anything of this step is saved, so the session never holds a question with half its reply.
+      const pieces = [assistant];
+      const continued = await continueCutReply(assistant, {
+        history: requestHistory,
+        send: (history, onDelta) => {
+          this.onEvent?.({
+            type: "turn_started",
+            role: this.profile.name,
+            provider: plannedTarget.provider,
+            model: plannedTarget.model,
+          });
+          return send(history, onDelta);
+        },
+        ...(deltaHandler ? { onDelta: deltaHandler } : {}),
+        onPiece: (piece) => pieces.push(piece),
+        room: this.maxStepsPerTurn - 1 - step,
+        ...(signal ? { signal } : {}),
+      });
+      assistant = continued.reply;
+      step += continued.requests;
       if (pendingCompaction?.compacted) {
         this.history.length = 0;
         this.history.push(...pendingCompaction.history);
@@ -737,24 +760,13 @@ export class LeadEngineerAgent {
         }
       }
 
-      if (assistant.usage) {
-        const actualProvider = assistant.origin || plannedTarget.provider;
-        const actualModel =
-          actualProvider === plannedTarget.provider
-            ? plannedTarget.model
-            : (this.router?.resolveFallbackModel(actualProvider) ?? plannedTarget.model);
-        this.totalUsage = addTokenUsage(this.totalUsage, assistant.usage);
-        this.onEvent?.({
-          type: "usage",
-          role: this.profile.name,
-          scope: "lead",
-          ...this.usageSoFar(),
-          context: this.getContext(),
-          provider: actualProvider,
-          model: actualModel,
-          usage: assistant.usage,
-        });
-        this.persistUsage(actualProvider, actualModel, assistant.usage);
+      // After the reply is in the history, so the context the event reports includes it.
+      for (const piece of pieces) this.recordUsage(piece, plannedTarget);
+      if (continued.error !== undefined) {
+        if (signal?.aborted || isAbortError(continued.error)) {
+          this.onEvent?.({ type: "turn_aborted", role: this.profile.name, step });
+        }
+        throw continued.error;
       }
 
       const toolCalls = assistant.blocks.filter((b): b is ToolCallBlock => b.type === "tool_call");
@@ -793,7 +805,7 @@ export class LeadEngineerAgent {
       // Errors, delegation reports and linked files too: nothing gets into the history around this.
       const toolResults = this.redactor().message({ role: "user", blocks: rawResults }).blocks;
 
-      if (step === this.maxStepsPerTurn - 2) {
+      if (step >= this.maxStepsPerTurn - 2) {
         addStepLimitNote(
           toolResults,
           "Stop here: tell the user, in their language, what is done, what is left, and that they can say continue.",
@@ -865,6 +877,27 @@ export class LeadEngineerAgent {
     this.persistMessage(pauseReply);
     this.onEvent?.({ type: "assistant_reply", role: this.profile.name, text });
     return pauseReply;
+  }
+
+  private recordUsage(reply: AssistantMessage, planned: { provider: string; model: string }): void {
+    if (!reply.usage) return;
+    const actualProvider = reply.origin || planned.provider;
+    const actualModel =
+      actualProvider === planned.provider
+        ? planned.model
+        : (this.router?.resolveFallbackModel(actualProvider) ?? planned.model);
+    this.totalUsage = addTokenUsage(this.totalUsage, reply.usage);
+    this.onEvent?.({
+      type: "usage",
+      role: this.profile.name,
+      scope: "lead",
+      ...this.usageSoFar(),
+      context: this.getContext(),
+      provider: actualProvider,
+      model: actualModel,
+      usage: reply.usage,
+    });
+    this.persistUsage(actualProvider, actualModel, reply.usage);
   }
 
   private rollbackUserInput(
@@ -1676,13 +1709,12 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
       options.onEvent?.({ type: "optional_fields_dropped", role: options.profile.name, ...info });
     const effortAdjusted = (info: EffortAdjusted) =>
       options.onEvent?.({ type: "effort_adjusted", role: options.profile.name, ...info });
-    let reply: AssistantMessage;
-    try {
-      reply = options.router
-        ? await options.router.completeForRole(options.profile.name, {
+    const send = (messages: NeutralMessage[]) =>
+      options.router
+        ? options.router.completeForRole(options.profile.name, {
             system: systemPrompt,
             tools: allowedTools,
-            history: [...history],
+            history: messages,
             effort: options.target.effort,
             explicitModel: options.profile.model,
             baseTarget: options.target,
@@ -1691,16 +1723,19 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
             onOptionalFieldsDropped: fieldsDropped,
             onEffortAdjusted: effortAdjusted,
           })
-        : await options.transport.complete({
+        : options.transport.complete({
             target: options.target,
             system: systemPrompt,
             tools: allowedTools,
-            history: [...history],
+            history: messages,
             ...(options.signal ? { signal: options.signal } : {}),
             onImagesWithheld: imagesWithheld,
             onOptionalFieldsDropped: fieldsDropped,
             onEffortAdjusted: effortAdjusted,
           });
+    let reply: AssistantMessage;
+    try {
+      reply = await send([...history]);
     } catch (err) {
       // Too long for the model: lower its window and try this step once more, folded to fit (#238)
       const routed = options.router?.resolveRoleTarget(
@@ -1734,12 +1769,9 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
       }
       throw err;
     }
-    repairToolNames(reply, allowedToolMap, knownToolNames(hostTools));
-    history.push(reply);
-    lastOrigin = reply.origin;
-
-    if (reply.usage) {
-      const actualProvider = reply.origin || options.target.provider;
+    const record = (piece: AssistantMessage) => {
+      if (!piece.usage) return;
+      const actualProvider = piece.origin || options.target.provider;
       const actualModel =
         actualProvider === options.target.provider
           ? options.target.model
@@ -1750,18 +1782,43 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
         scope: "subagent",
         provider: actualProvider,
         model: actualModel,
-        usage: reply.usage,
+        usage: piece.usage,
       });
+    };
+    record(reply);
+    const continued = await continueCutReply(reply, {
+      history: [...history],
+      send,
+      onPiece: record,
+      room: maxTurns - 1 - step,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+    if (continued.error !== undefined) {
+      if (options.signal?.aborted || isAbortError(continued.error)) {
+        options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
+      }
+      throw continued.error;
     }
+    reply = continued.reply;
+    step += continued.requests;
+    repairToolNames(reply, allowedToolMap, knownToolNames(hostTools));
+    history.push(reply);
+    lastOrigin = reply.origin;
 
     const toolCalls = reply.blocks.filter((b): b is ToolCallBlock => b.type === "tool_call");
     const text = extractText(reply);
     if (toolCalls.length === 0) {
       options.onEvent?.({ type: "assistant_reply", role: options.profile.name, text });
       options.onEvent?.({ type: "subagent_finished", name: options.profile.name, depth });
-      return text.trim()
-        ? reply
-        : { ...reply, unfinished: { cause: "it gave no answer", toolCalls: calledTools, partial: said } };
+      // A report that stops half way is not a review, however much of it there is.
+      const cause = reply.cutOff
+        ? "its reply was still cut off by the output limit"
+        : text.trim()
+          ? undefined
+          : "it gave no answer";
+      if (!cause) return reply;
+      const partial = text.trim() ? [...said, text] : said;
+      return { ...reply, unfinished: { cause, toolCalls: calledTools, partial } };
     }
     if (text.trim()) said.push(text);
     calledTools.push(...toolCalls.map((c) => c.name));
@@ -1811,7 +1868,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
       }
     }
     const toolResults = redactor.message({ role: "user", blocks: rawResults }).blocks;
-    if (step === maxTurns - 2) {
+    if (step >= maxTurns - 2) {
       addStepLimitNote(toolResults, "Answer now with what you have, and say what you did not get to.");
     }
     history.push({ role: "user", blocks: toolResults });
@@ -2372,9 +2429,11 @@ function withContextWindow(
   if (options.contextWindowTokens !== undefined || !router) return options;
   const window = router.contextWindowFor(role, explicitModel);
   const limit = router.contextLimitFor(role, explicitModel);
+  const reserve = router.replyReserveFor(role, explicitModel);
   return {
     ...options,
     ...(window === undefined ? {} : { contextWindowTokens: window }),
+    ...(reserve === undefined || options.maxOutputTokens !== undefined ? {} : { maxOutputTokens: reserve }),
     ...(limit === undefined || options.contextLimitTokens !== undefined ? {} : { contextLimitTokens: limit }),
   };
 }
