@@ -46,9 +46,14 @@ fn run(dir: &Path) -> Option<(bool, String)> {
 
 /// The example with `from` in `file` replaced by `to`.
 fn variant(file: &str, from: &str, to: &str) -> tempfile::TempDir {
+    variant_of(&example(), "server.mjs", file, from, to)
+}
+
+/// The plugin in `source`, whose script is `script`, with `from` in `file` replaced by `to`.
+fn variant_of(source: &Path, script: &str, file: &str, from: &str, to: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    for name in ["nexteda-plugin.json", "server.mjs"] {
-        let mut text = fs::read_to_string(example().join(name))
+    for name in ["nexteda-plugin.json", script] {
+        let mut text = fs::read_to_string(source.join(name))
             .unwrap()
             .replace("\r\n", "\n");
         if name == file {
@@ -242,5 +247,72 @@ fn each_fault_fails_its_own_check() {
             assert!(report.contains("通过  只读工具不写盘"), "{report}");
             assert!(report.contains("要声明 permissions.filesystem"), "{report}");
         }
+    }
+}
+
+/// A plugin that declares `textEmbedding` is asked for real vectors, and each way of answering
+/// badly fails that check.
+#[test]
+fn a_text_embedding_plugin_is_asked_for_vectors() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/embed-plugin");
+    let Some((passed, report)) = run(&fixture) else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return;
+    };
+    assert!(passed, "{report}");
+    assert!(report.contains("通过  文字转向量"), "{report}");
+    assert!(!report.contains("失败  "), "{report}");
+
+    const MANIFEST: &str = "nexteda-plugin.json";
+    const ANSWER: &str = "const out = { vectors: texts.map((text) => vector(kind, text)) };";
+    // (file, from, to, what the line must say)
+    let faults = [
+        (
+            MANIFEST,
+            "\"dimensions\": 32",
+            "\"dimensions\": 64",
+            "128 bytes, not 256",
+        ),
+        (
+            MANIFEST,
+            "\"tool\": \"embed\"",
+            "\"tool\": \"vectorize\"",
+            "没有这个工具",
+        ),
+        (
+            "embed.mjs",
+            "readOnlyHint: true",
+            "readOnlyHint: false",
+            "readOnlyHint: true",
+        ),
+        (
+            "embed.mjs",
+            ANSWER,
+            "globalThis.calls = (globalThis.calls ?? 0) + 1;\n      \
+             const out = { vectors: texts.map((text) => vector(kind, text + globalThis.calls)) };",
+            "两次得到的向量不一样",
+        ),
+        // Never answers: the check ends at the call limit and still says so on its own line.
+        (
+            "embed.mjs",
+            ANSWER,
+            "return;\n      const out = {};",
+            "没有答完",
+        ),
+        (
+            "embed.mjs",
+            "content: [{ type: 'text', text: `${out.vectors.length} vectors` }], structuredContent: out",
+            "content: [{ type: 'text', text: 'no model' }], isError: true",
+            "no model",
+        ),
+    ];
+    for (file, from, to, says) in faults {
+        let dir = variant_of(&fixture, "embed.mjs", file, from, to);
+        let (passed, report) = run(dir.path()).unwrap();
+        let line = report
+            .lines()
+            .find(|l| l.starts_with("失败  文字转向量："))
+            .unwrap_or_else(|| panic!("{says}: {report}"));
+        assert!(!passed && line.contains(says), "{says}: {report}");
     }
 }

@@ -10,7 +10,10 @@ use crate::runs::allocate_run_dir;
 use crate::user_plugins::inspect_plugin;
 use crate::workspace::{display_path, hash_file_streaming, is_link_or_reparse};
 use anyhow::{Context, Result, anyhow, ensure};
-use nexteda_plugin_sdk::{McpToolDescriptor, OutputScope, PluginKind, PluginManifest};
+use nexteda_plugin_sdk::{
+    McpToolDescriptor, OutputScope, PluginKind, PluginManifest, TextEmbeddingDecl,
+    TextEmbeddingRequest, TextEmbeddingResponse, TextKind,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -35,6 +38,8 @@ const DENIED: &[&str] = &[
 const DENIED_WRITE: &[&str] = &["FileSystemWrite", "allow-fs-write"];
 const DENIED_READ: &[&str] = &["FileSystemRead", "allow-fs-read"];
 const EXIT_GRACE: Duration = Duration::from_secs(3);
+/// What a `textEmbedding` tool is asked to turn into vectors.
+const EMBEDDED_TEXTS: [&str; 2] = ["轻载时输出纹波偏大", "buck converter rings at light load"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
@@ -181,6 +186,52 @@ fn sample_arguments(schema: &Value, project: &Path, file: &Path) -> Value {
         arguments.insert(name.to_owned(), value);
     }
     Value::Object(arguments)
+}
+
+/// The same texts as a query, as a passage and as a query again, to see them answered twice.
+fn embedding_calls() -> Vec<Value> {
+    [TextKind::Query, TextKind::Passage, TextKind::Query]
+        .map(|kind| {
+            json!(TextEmbeddingRequest {
+                kind,
+                texts: EMBEDDED_TEXTS.map(str::to_owned).to_vec(),
+            })
+        })
+        .into()
+}
+
+/// Whether the declared tool is there and `answers` to [`embedding_calls`] hold usable vectors.
+fn check_embedding(
+    decl: &TextEmbeddingDecl,
+    tools: &[McpToolDescriptor],
+    answers: &[Value],
+) -> Result<()> {
+    let name = &decl.tool;
+    let tool = tools
+        .iter()
+        .find(|t| t.name == *name)
+        .with_context(|| format!("清单的 textEmbedding.tool 是 {name}，插件没有这个工具"))?;
+    ensure!(
+        tool.annotations["readOnlyHint"] == true,
+        "{name} 要标 annotations.readOnlyHint: true，否则宿主不调用"
+    );
+    ensure!(answers.len() == embedding_calls().len(), "{name} 没有答完");
+    let vectors = answers
+        .iter()
+        .map(|response| {
+            ensure!(
+                response["error"].is_null() && response["result"]["isError"] != true,
+                "{name} 报错：{}",
+                response.to_string().chars().take(200).collect::<String>()
+            );
+            let answer: TextEmbeddingResponse =
+                serde_json::from_value(response["result"]["structuredContent"].clone())
+                    .context("structuredContent 应该是 {\"vectors\": [...]}")?;
+            decl.decode(&answer, EMBEDDED_TEXTS.len())
+        })
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(vectors[0] == vectors[2], "同样的文字两次得到的向量不一样");
+    Ok(())
 }
 
 /// Keep the last part of what the plugin logs, to show when it dies.
@@ -485,9 +536,18 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
         .iter()
         .filter(|t| t.annotations["readOnlyHint"] == true)
         .collect();
-    for tool in &read_only {
-        let mut params = json!({ "name": tool.name,
-            "arguments": sample_arguments(&tool.input_schema, &project, &sample) });
+    let embedding = plugin.manifest.text_embedding.as_ref();
+    let mut embedded = Vec::new();
+    let calls = read_only.iter().flat_map(|tool| {
+        let embeds = embedding.is_some_and(|d| d.tool == tool.name);
+        let arguments = match embeds {
+            true => embedding_calls(),
+            false => vec![sample_arguments(&tool.input_schema, &project, &sample)],
+        };
+        arguments.into_iter().map(move |a| (tool, embeds, a))
+    });
+    for (tool, embeds, arguments) in calls {
+        let mut params = json!({ "name": tool.name, "arguments": arguments });
         if plugin.manifest.permissions.output == OutputScope::RunDir {
             let run = allocate_run_dir(&runs, &plugin.manifest)?;
             let (key, value) = run.request_meta();
@@ -511,6 +571,9 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
                 } else if has(DENIED) {
                     refused.push(format!("{} 做了权限不允许的事", tool.name));
                 }
+                if embeds {
+                    embedded.push(response);
+                }
             }
             Err(err) => {
                 silent.push(format!(
@@ -524,6 +587,14 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
     }
     let called = format!("调了 {} 个只读工具", read_only.len());
     report.judge("超时与崩溃", silent, &called);
+    if let Some(decl) = embedding {
+        let problem = check_embedding(decl, &tools, &embedded).err();
+        report.judge(
+            "文字转向量",
+            problem.map(|e| format!("{e:#}")).into_iter().collect(),
+            "向量长度对、能用，同样的文字两次一样",
+        );
+    }
     if session.logged(CANARY) {
         leaked.push("日志里打印了环境变量".to_owned());
     }

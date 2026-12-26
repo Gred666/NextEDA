@@ -721,6 +721,7 @@ mod tests {
                 status: "unsigned-local".into(),
             },
             object_fingerprints: None,
+            text_embedding: None,
             output_tools: Vec::new(),
             views: Vec::new(),
             description: None,

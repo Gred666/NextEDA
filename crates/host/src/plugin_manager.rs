@@ -66,7 +66,14 @@ fn refused(problem: &PluginProblem) -> Value {
 /// plugins (no network, no credentials, no write access) are what make these true.
 fn reads_and_wont(m: &PluginManifest) -> (&'static str, Vec<&'static str>) {
     let mut wont = vec!["联网", "改你的文件", "运行别的程序"];
-    if m.permissions.filesystem == FilesystemScope::ProjectReadonly {
+    if m.text_embedding.is_some() {
+        // It opens no project file, but what it is handed was learnt in the projects.
+        wont.insert(0, "看你的项目文件");
+        (
+            "经验库里所有项目的记录和偏好的文字，和插件自己的文件夹",
+            wont,
+        )
+    } else if m.permissions.filesystem == FilesystemScope::ProjectReadonly {
         // On Windows it gets copies of what a call names (`sandbox`), elsewhere the whole project.
         let project = match cfg!(windows) {
             true => "这个项目里调用时点名的文件（给它一份副本），和插件自己的文件夹",
@@ -87,6 +94,10 @@ fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<&'static str> {
     [
         (code(new) && !code(old), "运行插件自带的脚本"),
         (project(new) && !project(old), "读这个项目里的文件"),
+        (
+            new.text_embedding.is_some() && old.text_embedding.is_none(),
+            "读经验库里所有项目的记录和偏好",
+        ),
         (output(new) && !output(old), "在项目里保存结果文件"),
         (
             new.views

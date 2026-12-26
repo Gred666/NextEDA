@@ -149,6 +149,11 @@ impl ProcessPlugins {
 
     /// Start `plugin` in the background unless it is already hosted.
     fn host_one(&self, plugin: &LoadedPlugin) -> Result<()> {
+        // Its tool is for the host and is handed the whole experience library: not being hosted
+        // keeps it out of the model's reach, and nothing needs its process (some 350 MB) yet.
+        if plugin.manifest.text_embedding.is_some() {
+            return Ok(());
+        }
         let id = plugin.manifest.id.clone();
         let hosted = Hosted {
             plugin: plugin.clone(),

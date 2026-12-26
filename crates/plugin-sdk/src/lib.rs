@@ -3,6 +3,7 @@
 //! No global IR and no EDA-specific domain types: EDA adapters own their own domain models.
 
 use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -103,6 +104,9 @@ pub struct PluginManifest {
     /// A read-only tool that fingerprints circuit objects in the project files it reads (#357).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub object_fingerprints: Option<ObjectFingerprintsDecl>,
+    /// A read-only tool that turns text into vectors, for searching the experience library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_embedding: Option<TextEmbeddingDecl>,
     /// The plugin's own tools that change a circuit (an output, a relay, a reset). The host
     /// checks them against the workbench limits and asks the person before each call.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -179,12 +183,7 @@ impl ObjectFingerprintsDecl {
             plugin.id
         );
         ensure!(
-            !self.tool.is_empty()
-                && self.tool.len() <= 64
-                && self
-                    .tool
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+            is_tool_name(&self.tool),
             "plugin {}: objectFingerprints.tool {:?} must be lowercase letters, digits and _",
             plugin.id,
             self.tool
@@ -213,6 +212,161 @@ impl ObjectFingerprintsDecl {
     /// Whether the project-relative `path` (with `/` separators) is one of the declared files.
     pub fn matches(&self, path: &str) -> bool {
         self.files.iter().any(|p| glob_match(p, path))
+    }
+}
+
+/// What a manifest may write where it names one of the plugin's own tools.
+fn is_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// `textEmbedding` in a plugin manifest: which tool answers, and how long its vectors are.
+///
+/// Such a tool is handed the text of the whole experience library, from every project, so the
+/// plugin must have no way to pass it on: nothing to read, write or reach, and no other role.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TextEmbeddingDecl {
+    /// The plugin's own tool name (not namespaced). It must be marked `readOnlyHint: true`.
+    pub tool: String,
+    pub dimensions: u32,
+}
+
+/// What the text is for; some models treat the two differently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextKind {
+    Query,
+    Passage,
+}
+
+/// The arguments the host sends to a `textEmbedding` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TextEmbeddingRequest {
+    pub kind: TextKind,
+    pub texts: Vec<String>,
+}
+
+/// What a `textEmbedding` tool returns (as `structuredContent`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TextEmbeddingResponse {
+    /// One per text, in the same order: base64 of `dimensions` little-endian `f32`.
+    pub vectors: Vec<String>,
+}
+
+pub const MIN_EMBEDDING_DIMENSIONS: u32 = 32;
+pub const MAX_EMBEDDING_DIMENSIONS: u32 = 4096;
+
+impl TextEmbeddingDecl {
+    fn validate(&self, plugin: &PluginManifest) -> Result<()> {
+        let permissions = &plugin.permissions;
+        let rules = [
+            (
+                plugin.kind == PluginKind::Process,
+                "only process plugins can declare it",
+            ),
+            (
+                permissions.filesystem == FilesystemScope::None,
+                "the plugin is given the experience library of every project, so filesystem must be none",
+            ),
+            (
+                permissions.output == OutputScope::None,
+                "the plugin must not keep what it is given, so output must be none",
+            ),
+            (
+                permissions.network == "none",
+                "the plugin must not send what it is given anywhere, so network must be none",
+            ),
+            (
+                permissions.external_binary.iter().all(|b| b == "node"),
+                "the plugin must not hand what it is given to another program, so externalBinary can only be node",
+            ),
+            (
+                permissions.credentials.is_empty(),
+                "the plugin cannot be given credentials",
+            ),
+            (
+                plugin.output_tools.is_empty(),
+                "the plugin cannot also declare outputTools",
+            ),
+            (
+                plugin.object_fingerprints.is_none(),
+                "the plugin cannot also declare objectFingerprints",
+            ),
+            (plugin.views.is_empty(), "the plugin cannot also add views"),
+            (
+                permissions.devices.is_empty(),
+                "the plugin cannot also declare permissions.devices",
+            ),
+        ];
+        for (holds, rule) in rules {
+            ensure!(holds, "plugin {}: textEmbedding: {rule}", plugin.id);
+        }
+        ensure!(
+            is_tool_name(&self.tool),
+            "plugin {}: textEmbedding.tool {:?} must be lowercase letters, digits and _",
+            plugin.id,
+            self.tool
+        );
+        ensure!(
+            (MIN_EMBEDDING_DIMENSIONS..=MAX_EMBEDDING_DIMENSIONS).contains(&self.dimensions),
+            "plugin {}: textEmbedding.dimensions must be {MIN_EMBEDDING_DIMENSIONS} to {MAX_EMBEDDING_DIMENSIONS}",
+            plugin.id
+        );
+        Ok(())
+    }
+
+    /// The vectors answering `count` texts, scaled to unit length so that their dot product is
+    /// the cosine similarity. Anything unexpected refuses the whole answer.
+    pub fn decode(&self, answer: &TextEmbeddingResponse, count: usize) -> Result<Vec<Vec<f32>>> {
+        ensure!(
+            answer.vectors.len() == count,
+            "{} vectors for {count} texts",
+            answer.vectors.len()
+        );
+        let size = 4 * self.dimensions as usize;
+        answer
+            .vectors
+            .iter()
+            .enumerate()
+            .map(|(index, encoded)| {
+                let bytes = STANDARD
+                    .decode(encoded)
+                    .with_context(|| format!("vector {index} is not base64"))?;
+                ensure!(
+                    bytes.len() == size,
+                    "vector {index} is {} bytes, not {size}",
+                    bytes.len()
+                );
+                let values: Vec<f32> = bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|b| f32::from_le_bytes(*b))
+                    .collect();
+                ensure!(
+                    values.iter().all(|v| v.is_finite()),
+                    "vector {index} holds a value that is not a finite number"
+                );
+                // In f64: the square of a large f32 overflows.
+                let length = values
+                    .iter()
+                    .map(|v| f64::from(*v).powi(2))
+                    .sum::<f64>()
+                    .sqrt();
+                ensure!(length > 0.0, "vector {index} is all zeros");
+                Ok(values
+                    .into_iter()
+                    .map(|v| (f64::from(v) / length) as f32)
+                    .collect())
+            })
+            .collect()
     }
 }
 
@@ -306,6 +460,10 @@ impl PluginManifest {
                 );
             }
         }
+        // First, so that what it rules out is refused for that reason.
+        if let Some(decl) = &self.text_embedding {
+            decl.validate(self)?;
+        }
         if let Some(decl) = &self.object_fingerprints {
             decl.validate(self)?;
         }
@@ -331,12 +489,7 @@ impl PluginManifest {
         let mut seen = std::collections::BTreeSet::new();
         for tool in &self.output_tools {
             ensure!(
-                !tool.is_empty()
-                    && tool.len() <= 64
-                    && tool
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-                    && seen.insert(tool),
+                is_tool_name(tool) && seen.insert(tool),
                 "plugin {}: outputTools entry {tool:?} must be a tool name, listed once",
                 self.id
             );
@@ -465,6 +618,7 @@ mod tests {
                 status: "unsigned-local".into(),
             },
             object_fingerprints: None,
+            text_embedding: None,
             output_tools: Vec::new(),
             views: Vec::new(),
             description: None,
@@ -577,6 +731,157 @@ mod tests {
         let mut raw = serde_json::to_value(process_manifest()).unwrap();
         raw["objectFingerprints"]["extra"] = json!(1);
         assert!(serde_json::from_value::<PluginManifest>(raw).is_err());
+    }
+
+    fn embedding_manifest() -> PluginManifest {
+        serde_json::from_value(json!({
+            "schemaVersion": 1, "id": "a.embed", "name": "E", "version": "0.1.0",
+            "kind": "process", "license": "MIT", "entry": "e.mjs", "files": ["e.mjs", "v.html"],
+            "contentSha256": "0".repeat(64),
+            "permissions": { "filesystem": "none", "network": "none", "externalBinary": ["node"] },
+            "signature": { "publisher": "a", "status": "unsigned" },
+            "textEmbedding": { "tool": "embed", "dimensions": 384 }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn text_embedding_leaves_the_plugin_no_way_to_pass_text_on() {
+        let good = embedding_manifest();
+        good.validate().unwrap();
+        for dimensions in [MIN_EMBEDDING_DIMENSIONS, MAX_EMBEDDING_DIMENSIONS] {
+            let mut m = embedding_manifest();
+            m.text_embedding.as_mut().unwrap().dimensions = dimensions;
+            m.validate().unwrap();
+        }
+        // (what is changed, what the refusal must say)
+        type Change = fn(&mut PluginManifest);
+        let broken: [(Change, &str); 14] = [
+            (
+                |m| {
+                    m.kind = PluginKind::Pack;
+                    m.permissions.external_binary.clear();
+                },
+                "only process plugins",
+            ),
+            (
+                |m| m.text_embedding.as_mut().unwrap().tool = "X-Tool".into(),
+                "textEmbedding.tool",
+            ),
+            (
+                |m| m.text_embedding.as_mut().unwrap().tool = String::new(),
+                "textEmbedding.tool",
+            ),
+            (
+                |m| m.text_embedding.as_mut().unwrap().dimensions = 31,
+                "dimensions",
+            ),
+            (
+                |m| m.text_embedding.as_mut().unwrap().dimensions = 4097,
+                "dimensions",
+            ),
+            (
+                |m| m.permissions.filesystem = FilesystemScope::ProjectReadonly,
+                "filesystem",
+            ),
+            (
+                |m| m.permissions.output = OutputScope::RunDir,
+                "output must be none",
+            ),
+            (
+                |m| m.permissions.network = "allowlist:example.com".into(),
+                "network",
+            ),
+            (
+                |m| m.permissions.external_binary = vec!["node".into(), "curl".into()],
+                "externalBinary",
+            ),
+            (
+                |m| m.permissions.credentials = vec!["k".into()],
+                "credentials",
+            ),
+            (
+                |m| m.output_tools = vec!["set_output".into()],
+                "outputTools",
+            ),
+            (
+                |m| {
+                    m.object_fingerprints = Some(ObjectFingerprintsDecl {
+                        tool: "f".into(),
+                        files: vec!["*.sch".into()],
+                    })
+                },
+                "cannot also declare objectFingerprints",
+            ),
+            (
+                |m| {
+                    m.views = vec![ViewDecl {
+                        id: "v".into(),
+                        title: "V".into(),
+                        file: "v.html".into(),
+                    }]
+                },
+                "views",
+            ),
+            (
+                |m| m.permissions.devices = vec!["tcp".into()],
+                "permissions.devices",
+            ),
+        ];
+        for (breaking, says) in broken {
+            let mut m = embedding_manifest();
+            breaking(&mut m);
+            let why = format!("{:#}", m.validate().expect_err(says));
+            assert!(
+                why.contains("textEmbedding") && why.contains(says),
+                "{says}: {why}"
+            );
+        }
+        let mut raw = serde_json::to_value(embedding_manifest()).unwrap();
+        raw["textEmbedding"]["extra"] = json!(1);
+        assert!(serde_json::from_value::<PluginManifest>(raw).is_err());
+    }
+
+    #[test]
+    fn embedding_answers_are_checked_and_scaled_to_unit_length() {
+        let decl = TextEmbeddingDecl {
+            tool: "embed".into(),
+            dimensions: 32,
+        };
+        let packed = |values: &[f32]| {
+            STANDARD.encode(
+                values
+                    .iter()
+                    .flat_map(|v| v.to_le_bytes())
+                    .collect::<Vec<u8>>(),
+            )
+        };
+        let answer = |vectors: Vec<String>| TextEmbeddingResponse { vectors };
+        let mut first = [0.0f32; 32];
+        (first[0], first[1]) = (3.0, -4.0);
+        // Squares that overflow an f32 must not turn the vector into zeros.
+        let large = [f32::MAX; 32];
+        let out = decl
+            .decode(&answer(vec![packed(&first), packed(&large)]), 2)
+            .unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!((out[0][0], out[0][1], out[0][2]), (0.6, -0.8, 0.0));
+        let length: f32 = out[1].iter().map(|v| v * v).sum();
+        assert!((length - 1.0).abs() < 1e-5, "{length}");
+
+        let refused = |vectors: Vec<String>, count: usize| {
+            format!("{:#}", decl.decode(&answer(vectors), count).unwrap_err())
+        };
+        assert!(refused(vec![packed(&first)], 2).contains("1 vectors for 2 texts"));
+        assert!(refused(vec![packed(&first[..31])], 1).contains("124 bytes, not 128"));
+        assert!(refused(vec![packed(&[1.0; 33])], 1).contains("132 bytes, not 128"));
+        assert!(refused(vec!["not base64!".into()], 1).contains("base64"));
+        for bad in [f32::NAN, f32::INFINITY] {
+            let mut values = first;
+            values[5] = bad;
+            assert!(refused(vec![packed(&values)], 1).contains("not a finite number"));
+        }
+        assert!(refused(vec![packed(&[0.0; 32])], 1).contains("all zeros"));
     }
 
     #[test]
