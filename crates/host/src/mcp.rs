@@ -54,6 +54,8 @@ const PROMOTE_TOOL: &str = "workspace_promote_workcopy";
 const RECORD_TOOL: &str = "workspace_record_evidence";
 const RECLAIM_TOOL: &str = "workspace_reclaim_from_user";
 const PINS_TOOL: &str = "plugins_verify_tool_pins";
+/// What `plugins_list` and pinning say about a `textEmbedding` plugin.
+const NO_MODEL_TOOLS: &str = "This plugin has no tools for the model: it only turns experience-library text into vectors for the host.";
 const FETCH_TOOL: &str = "datasheet_fetch";
 /// Tool `_meta` key telling clients the host asks the human itself, so a client-side
 /// approval card for the same call would be a second prompt for one decision.
@@ -546,7 +548,7 @@ impl HostMcpServer {
                     .plugins
                     .iter()
                     .map(|p| {
-                        json!({
+                        let mut item = json!({
                             "id": p.manifest.id,
                             "name": p.manifest.name,
                             "description": p.manifest.description,
@@ -560,7 +562,11 @@ impl HostMcpServer {
                             "signature": p.manifest.signature,
                             "views": view_list(p),
                             "process": self.processes.status(&p.manifest.id),
-                        })
+                        });
+                        if p.manifest.text_embedding.is_some() {
+                            item["noModelTools"] = json!(NO_MODEL_TOOLS);
+                        }
+                        item
                     })
                     .collect();
                 return Ok((
@@ -1002,6 +1008,19 @@ impl HostMcpServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let args = Value::Object(request.arguments.clone().unwrap_or_default());
+        // A pin keeps tool descriptions from changing under the model, which never reads these.
+        // Taking the caller's descriptors instead would ask the person to approve nothing real.
+        let unseen = self.plugins.get().plugins.iter().any(|p| {
+            p.manifest.text_embedding.is_some() && args["pluginId"] == p.manifest.id.as_str()
+        });
+        if unseen {
+            return Ok(CallToolResult::structured(json!({
+                "pluginId": args["pluginId"],
+                "status": "nothing_to_pin",
+                "message": format!("{NO_MODEL_TOOLS} There is nothing to pin; its installed files are checked against their digest."),
+            }))
+            .into());
+        }
         let parsed = async {
             let plugin_id = required_str(&args, "pluginId")?.to_owned();
             // `approve` is accepted for old callers but ignored: only the human can approve.
