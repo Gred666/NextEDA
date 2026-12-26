@@ -216,3 +216,9 @@ Claude Sonnet 5.6 起，思考块之前的 `system`、`tools`、消息变过就�
 ## 决定卡上的「改完读回」只能用最后一次改图的（2026-12-26，#375）
 
 - 一个工作副本改过几次图时，按次攒说明会把前一次的开口（单脚网络、未接引脚）当成现状列出来，即使后面已经接好。事件类提醒按次列，状态类只取最后一次。
+
+## `playwright test <词>` 比的是整条路径，工作区文件夹名也算
+
+2026-12-26 在 `546-agent-roles` 这个工作区里跑 `playwright test roles`，本来只想跑 3 条，结果 8 个文件 52 条全跑了：每个文件的路径里都有「roles」。其中没有自己带 `--user-data-dir` 的几个（`agent-worker`、`chat-ui`、`host-failure`、`shell`）读的是本机真实设置，11 条因此失败（设置里选的厂商没有密钥）。
+
+写到文件名：`playwright test e2e/roles.spec.ts`。拿不准时先加 `--list`，它只列不跑。
