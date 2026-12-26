@@ -939,7 +939,8 @@ fn bench_100mb_streaming_search() -> Result<()> {
 /// once: measuring each match from the start of its segment took minutes on a file this size.
 #[test]
 fn a_long_line_full_of_matches_is_searched_in_one_pass() -> Result<()> {
-    const COUNT: usize = 100_000;
+    // Enough that either way of going quadratic passes the limit below.
+    const COUNT: usize = 400_000;
     let root = tempdir()?;
     let text = "1kΩ,".repeat(COUNT);
     let utf16: Vec<u8> = [0xFF, 0xFE]

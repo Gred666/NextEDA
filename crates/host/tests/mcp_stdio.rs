@@ -259,6 +259,49 @@ fn repo_plugins_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")
 }
 
+/// A process plugin may take the whole 15 s start timeout to answer; the client's tool list must
+/// not wait for it.
+#[test]
+fn mcp_stdio_lists_tools_while_a_plugin_is_still_starting() -> Result<()> {
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let (project, plugins) = (tempdir()?, tempdir()?);
+    let dir = write_probe_plugin(plugins.path(), "test.probe", &["probe.mjs"])?;
+    // Never answers `initialize`.
+    fs::write(dir.join("probe.mjs"), "process.stdin.resume();\n")?;
+    let manifest = dir.join("nexteda-plugin.json");
+    let mut edited: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
+    edited["contentSha256"] = json!(nexteda_host::compute_plugin_content_sha256(
+        &dir,
+        &["probe.mjs".to_owned()]
+    )?);
+    fs::write(&manifest, edited.to_string())?;
+    let mut client = McpClient::spawn_with_env(
+        project.path(),
+        plugins.path(),
+        false,
+        None,
+        &[],
+        &node_env(&node, major),
+    )?;
+    client.initialize()?;
+
+    let asked = Instant::now();
+    tool_names(&mut client)?;
+    let waited = asked.elapsed();
+    let list = client.call_tool("plugins_list", json!({}))?;
+    let state = &list["structuredContent"]["plugins"][0]["process"]["state"];
+    assert_eq!(state, "starting", "{list}");
+    assert!(
+        waited < Duration::from_secs(5),
+        "tools/list waited {waited:?}"
+    );
+    client.shutdown()?;
+    Ok(())
+}
+
 #[test]
 fn mcp_stdio_readonly_mode_is_zero_intrusion_browsable_and_caches_evidence() -> Result<()> {
     let dir = tempdir()?;

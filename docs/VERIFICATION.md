@@ -7,6 +7,8 @@
 CI 里分成两个并行任务：`core` 跑 Rust 测试和清单核对，`core lint` 跑格式、Clippy 和两组 Node 测试。合在一起时 Windows 会撞上 15 分钟上限（2026-12-25）。
 
 ```powershell
+# docs/PITFALLS 每一条写着守它的测试（文件和测试名都在），或写明为什么没有（`core lint` 任务）：
+node docs/PITFALLS/check.mjs
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
