@@ -1,14 +1,20 @@
 //! Search quality, normalization, condition warnings, v1->v2 migration, and 10k perf tests
 //! for the local experience library (#533).
 
-use nexteda_host::experience::{Entries, ExperienceStore, MAX_ENTRIES, PartEntry, Query};
+use nexteda_host::compute_plugin_content_sha256;
+use nexteda_host::experience::{
+    Entries, ExperienceStore, MAX_ENTRIES, Meaning, Model, PartEntry, Query, Unused,
+};
+use nexteda_host::load_plugins;
+use nexteda_host::plugin_launch::{LaunchContext, node_major};
+use nexteda_host::text_embedding::{Limits, TextEmbedding};
 use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
-use std::time::Instant;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use tempfile::tempdir;
 
 #[derive(Deserialize)]
@@ -133,6 +139,15 @@ fn evaluate(
     queries: &[FixtureQuery],
     use_first: bool,
 ) -> EvalResult {
+    evaluate_with(|text| query_parts(store, text), id_map, queries, use_first)
+}
+
+fn evaluate_with(
+    search: impl Fn(&str) -> Vec<Value>,
+    id_map: &HashMap<String, i64>,
+    queries: &[FixtureQuery],
+    use_first: bool,
+) -> EvalResult {
     let mut by_kind: HashMap<String, Stats> = HashMap::new();
     let mut total = Stats::default();
     let mut misses = Vec::new();
@@ -142,7 +157,7 @@ fn evaluate(
             continue;
         }
         let text = if use_first { &q.first } else { &q.q };
-        let parts = query_parts(store, text);
+        let parts = search(text);
         let relevant: HashSet<i64> = q.relevant.iter().map(|id| id_map[id]).collect();
         let rank = parts.iter().position(|part| {
             part["records"]
@@ -1108,4 +1123,305 @@ fn benchmark_10k_records_rebuild_and_query() {
         "MEDIAN (10,000 records, 3 runs): rebuild = {:.1} ms, avg query = {:.2} ms",
         rebuild_ms[1], query_ms[1]
     );
+}
+
+fn fixture_queries() -> Vec<FixtureQuery> {
+    let raw = fs::read_to_string(fixture_dir().join("queries.jsonl")).unwrap();
+    raw.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// A plugin that has no vectors yet, or cannot be asked, changes nothing but what it reports.
+#[test]
+fn without_vectors_every_fixture_answer_is_the_text_search() {
+    let (_data, _project, store, _ids) = load_fixture_store();
+    let queries = fixture_queries();
+    assert_eq!(queries.len(), 150);
+    let model = Model {
+        digest: "none yet".into(),
+        dimensions: 2,
+    };
+    for q in queries {
+        for text in [q.q, q.first] {
+            let query = Query {
+                query: Some(text),
+                ..Query::default()
+            };
+            let plain = store.query(&query).unwrap();
+            assert!(plain.get("meaningSearch").is_none(), "{plain}");
+            for meaning in [
+                Meaning::Unused(Unused::Starting),
+                Meaning::Question {
+                    model: model.clone(),
+                    vector: vec![1.0, 0.0],
+                },
+            ] {
+                let (mut answer, _) = store.query_with(&query, meaning).unwrap();
+                assert!(
+                    answer
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("meaningSearch")
+                        .is_some()
+                );
+                assert_eq!(answer, plain, "{:?}", query.query);
+            }
+        }
+    }
+}
+
+/// The real plugin `NEXTEDA_MEANING_PLUGIN` names, started as the host starts it (without the
+/// container), on a copy. Needs `node` on PATH.
+struct RealPlugin {
+    _root: tempfile::TempDir,
+    runtime: tokio::runtime::Runtime,
+    embedding: TextEmbedding,
+}
+
+impl RealPlugin {
+    fn start(source: &Path) -> Self {
+        let root = tempdir().unwrap();
+        let dir = root.path().join("plugins/meaning");
+        fs::create_dir_all(&dir).unwrap();
+        for entry in fs::read_dir(source).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), dir.join(entry.file_name())).unwrap();
+        }
+        let manifest = dir.join("nexteda-plugin.json");
+        let mut raw: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        let files: Vec<String> = serde_json::from_value(raw["files"].clone()).unwrap();
+        raw["contentSha256"] = json!(compute_plugin_content_sha256(&dir, &files).unwrap());
+        fs::write(&manifest, raw.to_string()).unwrap();
+        let plugins = load_plugins(&root.path().join("plugins")).unwrap();
+        let out = std::process::Command::new("node")
+            .args(["-p", "process.execPath"])
+            .output()
+            .unwrap();
+        let node = PathBuf::from(String::from_utf8(out.stdout).unwrap().trim());
+        let launch = LaunchContext {
+            host_dir: root.path().to_path_buf(),
+            node_major: node_major(&node),
+            node: Some(node),
+            project_root: root.path().to_path_buf(),
+            runs_root: root.path().join("runs"),
+            allow_node_network: true,
+            contain: None,
+        };
+        let limits = Limits {
+            question: Duration::from_secs(60),
+            ..Limits::default()
+        };
+        let embedding = TextEmbedding::new(launch, limits);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async { embedding.sync(&plugins) });
+        Self {
+            _root: root,
+            runtime,
+            embedding,
+        }
+    }
+
+    /// As the host asks: not at all when the question is only part numbers.
+    fn ask(&self, store: &ExperienceStore, text: &str) -> Meaning {
+        let query = Query {
+            query: Some(text.into()),
+            ..Query::default()
+        };
+        let Some(question) = store.question(&query) else {
+            return Meaning::Off;
+        };
+        let answer = self.runtime.block_on(self.embedding.question(question));
+        let (model, vector) = answer.unwrap().unwrap();
+        Meaning::Question { model, vector }
+    }
+
+    /// Fill in as the host does and wait for it.
+    fn fill(&self, data: &Path, project: &Path, model: &Model) -> Duration {
+        let store = ExperienceStore::new(data, project).unwrap();
+        let waiting = ExperienceStore::new(data, project).unwrap();
+        let started = Instant::now();
+        self.runtime.block_on(async { self.embedding.fill(store) });
+        while !waiting.texts_to_embed(model).unwrap().is_empty() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        started.elapsed()
+    }
+}
+
+fn millis(mut times: Vec<Duration>) -> (f64, f64) {
+    times.sort();
+    let at = |share: usize| times[(times.len() - 1) * share / 100].as_secs_f64() * 1000.0;
+    (at(50), at(95))
+}
+
+/// The table of `docs/经验库.md`, 混合检索, and what the plugin costs.
+#[test]
+#[ignore = "needs NEXTEDA_MEANING_PLUGIN, the folder of a real textEmbedding plugin"]
+fn meaning_search_with_a_real_plugin() {
+    let source = PathBuf::from(std::env::var_os("NEXTEDA_MEANING_PLUGIN").unwrap());
+    let (data, project, store, id_map) = load_fixture_store();
+    let queries = fixture_queries();
+    let plugin = RealPlugin::start(&source);
+
+    let started = Instant::now();
+    let Meaning::Question { model, .. } = plugin.ask(&store, "预热") else {
+        unreachable!()
+    };
+    println!("first question, start included: {:?}", started.elapsed());
+    let records: i64 = Connection::open(store.db_path())
+        .unwrap()
+        .query_row("SELECT count(*) FROM records", [], |r| r.get(0))
+        .unwrap();
+    let took = plugin.fill(data.path(), project.path(), &model);
+    println!("filling in {records} records: {took:?}");
+
+    for (label, use_first) in [("model queries", true), ("user words", false)] {
+        for with_vectors in [false, true] {
+            let result = evaluate_with(
+                |text| {
+                    let meaning = match with_vectors {
+                        true => plugin.ask(&store, text),
+                        false => Meaning::Off,
+                    };
+                    let query = Query {
+                        query: Some(text.into()),
+                        limit: Some(10),
+                        ..Query::default()
+                    };
+                    let (answer, _) = store.query_with(&query, meaning).unwrap();
+                    answer["parts"].as_array().unwrap().clone()
+                },
+                &id_map,
+                &queries,
+                use_first,
+            );
+            let how = if with_vectors {
+                "with vectors"
+            } else {
+                "text only"
+            };
+            let line = |s: Stats| {
+                format!(
+                    "{}/{}/{} of {} MRR {:.3}",
+                    s.top1,
+                    s.top3,
+                    s.top10,
+                    s.total,
+                    s.mrr_sum / s.total as f64
+                )
+            };
+            println!("{label}, {how}: {}", line(result.total));
+            for kind in ["id", "value", "term", "plain", "english"] {
+                println!("    {kind:8} {}", line(result.by_kind[kind]));
+            }
+        }
+    }
+
+    let (mut embed, mut text_only, mut both) = (Vec::new(), Vec::new(), Vec::new());
+    for q in &queries {
+        let query = Query {
+            query: Some(q.first.clone()),
+            ..Query::default()
+        };
+        let started = Instant::now();
+        store.query(&query).unwrap();
+        text_only.push(started.elapsed());
+        let started = Instant::now();
+        let meaning = plugin.ask(&store, &q.first);
+        embed.push(started.elapsed());
+        store.query_with(&query, meaning).unwrap();
+        both.push(started.elapsed());
+    }
+    let skipped = queries.iter().filter(|q| {
+        let query = Query {
+            query: Some(q.first.clone()),
+            ..Query::default()
+        };
+        store.question(&query).is_none()
+    });
+    println!("model queries not put to the plugin: {}", skipped.count());
+    println!("query p50/p95 ms, text only: {:?}", millis(text_only));
+    println!("question embedded warm p50/p95 ms: {:?}", millis(embed));
+    println!("query with vectors p50/p95 ms: {:?}", millis(both));
+    let status = plugin.runtime.block_on(async {
+        plugin
+            .embedding
+            .status("community.meaning-search")
+            .unwrap_or_default()
+    });
+    println!("plugin: {status}");
+    if let Some(pid) = status["pid"].as_u64() {
+        let memory = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command"])
+            .arg(format!(
+                "[math]::Round((Get-Process -Id {pid}).WorkingSet64 / 1MB)"
+            ))
+            .output()
+            .unwrap();
+        println!(
+            "plugin working set: {} MB",
+            String::from_utf8_lossy(&memory.stdout).trim()
+        );
+    }
+
+    // 10,000 records with vectors of the model's length, made up: only the reading and the
+    // scan are timed.
+    let big = tempdir().unwrap();
+    let store = ExperienceStore::new(big.path(), project.path()).unwrap();
+    let noun = ["稳压器", "运放", "单片机", "电感", "电容"];
+    for chunk in 0..10_000 / MAX_ENTRIES {
+        let parts: Vec<Value> = (0..MAX_ENTRIES)
+            .map(|i| {
+                let n = chunk * MAX_ENTRIES + i;
+                json!({
+                    "manufacturer": "m", "mpn": format!("PN{n}"), "package": "0603",
+                    "conditions": format!("{} 第 {n} 号板子上用过", noun[n % noun.len()]),
+                    "board": { "version": "V1", "samples": "S1" }
+                })
+            })
+            .collect();
+        record_entries(&store, json!({ "parts": parts }));
+    }
+    let texts = store.texts_to_embed(&model).unwrap();
+    let vectors: Vec<Vec<f32>> = (0..texts.len())
+        .map(|n| {
+            let mut v: Vec<f32> = (0..model.dimensions as usize)
+                .map(|k| ((n * 31 + k * 17) % 101) as f32 - 50.0)
+                .collect();
+            let length = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+            v.iter_mut().for_each(|x| *x /= length);
+            v
+        })
+        .collect();
+    store.save_vectors(&model, &texts, &vectors).unwrap();
+    let query = Query {
+        query: Some("稳压器".into()),
+        ..Query::default()
+    };
+    let (mut plain, mut scanned) = (Vec::new(), Vec::new());
+    for _ in 0..20 {
+        let started = Instant::now();
+        store.query(&query).unwrap();
+        plain.push(started.elapsed());
+        let meaning = Meaning::Question {
+            model: model.clone(),
+            vector: vectors[0].clone(),
+        };
+        let started = Instant::now();
+        store.query_with(&query, meaning).unwrap();
+        scanned.push(started.elapsed());
+    }
+    let size = fs::metadata(big.path().join("experience/vectors.db")).unwrap();
+    println!(
+        "10,000 records, query p50/p95 ms, text only: {:?}",
+        millis(plain)
+    );
+    println!(
+        "10,000 records, query p50/p95 ms, with vectors: {:?}",
+        millis(scanned)
+    );
+    println!("10,000 vectors file: {} bytes", size.len());
+    plugin.runtime.block_on(plugin.embedding.shutdown());
 }

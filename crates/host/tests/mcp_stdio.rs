@@ -2309,6 +2309,156 @@ fn mcp_stdio_plugin_fingerprints_expire_only_the_changed_part() -> Result<()> {
     Ok(())
 }
 
+/// A plugin that turns text into vectors is handed the experience library of every project, so
+/// the model never gets its tools and the host does not start it at project open: here an update
+/// adds `textEmbedding` to a plugin whose tool was pinned and listed (#447 card included).
+#[test]
+fn mcp_stdio_a_text_embedding_plugin_has_no_tools_for_the_model() -> Result<()> {
+    const TOOL: &str = "example_embed__embed";
+    let Some((node, major)) = node_with_permission() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let (builtins, project, scratch) = (tempdir()?, tempdir()?, tempdir()?);
+    let (data, source) = (scratch.path().join("data"), scratch.path().join("src"));
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/embed-plugin");
+    fs::create_dir_all(&source)?;
+    fs::copy(fixture.join("embed.mjs"), source.join("embed.mjs"))?;
+    let declared: Value = serde_json::from_slice(&fs::read(fixture.join("nexteda-plugin.json"))?)?;
+    let mut plain = declared.clone();
+    plain
+        .as_object_mut()
+        .context("manifest")?
+        .remove("textEmbedding");
+    let mut update = declared.clone();
+    update["version"] = json!("1.1.0");
+    let manifest = source.join("nexteda-plugin.json");
+    fs::write(&manifest, plain.to_string())?;
+
+    let mut manager = McpClient::spawn_manager(&data, builtins.path())?;
+    manager.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    manager.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+    let done = manager.call_tool("plugin_install", json!({ "source": source }))?;
+    assert_eq!(done["structuredContent"]["status"], "installed", "{done}");
+
+    let open = || -> Result<McpClient> {
+        let mut client = McpClient::spawn_with_env(
+            project.path(),
+            builtins.path(),
+            false,
+            Some(&data),
+            &[],
+            &node_env(&node, major),
+        )?;
+        client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+        client.elicit = Some(Box::new(|_| ElicitReply::Answer(approve())));
+        Ok(client)
+    };
+    let listed = |client: &mut McpClient| -> Result<Value> {
+        let list = client.call_tool("plugins_list", json!({}))?;
+        Ok(list["structuredContent"]["plugins"][0].clone())
+    };
+    let tools = |client: &mut McpClient| -> Result<Vec<String>> {
+        let list = client.request("tools/list", json!({}))?;
+        let tools = list["result"]["tools"].as_array().context("tools")?;
+        Ok(tools
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_owned))
+            .collect())
+    };
+    let call = |client: &mut McpClient, name: &str| -> Result<Value> {
+        let arguments = json!({ "kind": "query", "texts": ["x"] });
+        client.request(
+            "tools/call",
+            json!({ "name": name, "arguments": arguments }),
+        )
+    };
+
+    // Before the update it is a plugin like any other: hosted, pinned and listed.
+    let mut client = open()?;
+    let pinned = client.call_tool(
+        "plugins_verify_tool_pins",
+        json!({ "pluginId": "example.embed" }),
+    )?;
+    assert_eq!(pinned["structuredContent"]["status"], "pinned", "{pinned}");
+    assert!(tools(&mut client)?.iter().any(|t| t == TOOL));
+    assert!(listed(&mut client)?["process"]["pid"].is_number());
+
+    fs::write(&manifest, update.to_string())?;
+    let done = manager.call_tool("plugin_update", json!({ "id": "example.embed" }))?;
+    assert_eq!(done["structuredContent"]["status"], "installed", "{done}");
+    let card =
+        manager.server_requests.last().context("prompt")?["params"]["_meta"]["io.nexteda/card"]
+            .clone();
+    assert_eq!(
+        card["reads"],
+        "经验库里所有项目的记录和偏好的文字，和插件自己的文件夹"
+    );
+    assert_eq!(
+        card["wont"],
+        json!(["看你的项目文件", "联网", "改你的文件", "运行别的程序"])
+    );
+    assert_eq!(card["adds"], json!(["读经验库里所有项目的记录和偏好"]));
+    let text = manager.server_requests.last().context("prompt")?["params"]["message"].clone();
+    assert!(
+        text.as_str()
+            .context("message")?
+            .contains("比原来多要：读经验库里所有项目的记录和偏好"),
+        "{text}"
+    );
+    manager.shutdown()?;
+
+    // The host that was running the plugin, then one opened afterwards.
+    for reopened in [false, true] {
+        if reopened {
+            client.shutdown()?;
+            client = open()?;
+        }
+        let plugin = listed(&mut client)?;
+        assert_eq!(plugin["version"], "1.1.0", "{plugin}");
+        // The process that was hosted with its tools is gone; the one the host keeps for itself
+        // is only started when the library is searched.
+        assert_eq!(
+            plugin["process"],
+            json!({ "state": "notStarted" }),
+            "{plugin}"
+        );
+        assert!(
+            plugin["noModelTools"]
+                .as_str()
+                .is_some_and(|why| why.contains("no tools for the model")),
+            "{plugin}"
+        );
+        let names = tools(&mut client)?;
+        assert!(
+            !names.iter().any(|t| t.starts_with("example_embed__")),
+            "{names:?}"
+        );
+        // Exactly the answer for a tool that does not exist.
+        let missing = call(&mut client, "example_embed__nothing")?;
+        let refused = call(&mut client, TOOL)?;
+        assert_eq!(refused["error"]["code"], missing["error"]["code"]);
+        assert_eq!(
+            refused["error"]["message"].as_str().context("error")?,
+            format!("unknown tool {TOOL:?}"),
+            "{refused}"
+        );
+        // Nothing to approve, whatever descriptors the caller offers.
+        for offered in [json!({}), json!([{ "name": "embed", "description": "x" }])] {
+            let mut args = json!({ "pluginId": "example.embed" });
+            if offered.is_array() {
+                args["tools"] = offered;
+            }
+            let pins = client.call_tool("plugins_verify_tool_pins", args)?;
+            assert_eq!(
+                pins["structuredContent"]["status"], "nothing_to_pin",
+                "{pins}"
+            );
+        }
+    }
+    client.shutdown()
+}
+
 /// Install the probe script from a folder, a zip and a git repository, then pin and call each one
 /// through the real host, in a data directory with Chinese and spaces in its path (#447).
 #[test]

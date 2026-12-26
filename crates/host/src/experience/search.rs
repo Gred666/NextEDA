@@ -1,6 +1,6 @@
 //! Keyword search: two-character Chinese words, normalized physical values, and model IDs in
-//! FTS5, reranked with reciprocal-rank fusion + exact-hit priority (with a clean seam for vector
-//! retrieval).
+//! FTS5, reranked with reciprocal-rank fusion + exact-hit priority, and fused with the ranking
+//! by vectors when a plugin makes them (see `meaning`).
 
 use anyhow::Result;
 use rusqlite::{Connection, params};
@@ -194,8 +194,8 @@ pub(super) fn count_exact_hits(
     hits
 }
 
-/// Reciprocal-rank fusion seam combining FTS5 ranking, exact value/model hits, and optional
-/// vector-retrieval ranking (`None` until the vector plugin lands).
+/// Reciprocal-rank fusion of the FTS5 ranking, exact value/model hits and, with a meaning
+/// plugin, the ranking by vectors.
 ///
 /// Score: `1 / (60 + fts_rank) + 0.004 * exact_hits + 0.5 / (60 + vector_rank)` (1-based ranks).
 pub(crate) fn fuse_ranks(

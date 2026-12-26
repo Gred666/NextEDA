@@ -11,6 +11,7 @@ use crate::datasheets::{self, DatasheetCache};
 use crate::evidence_quote::{self, Found};
 use crate::experience_tools::{self, QUERY_TOOL, WRITE_TOOL};
 use crate::object_fingerprints::PluginFingerprinter;
+use crate::text_embedding::{Limits, TextEmbedding};
 
 /// How long a listing, recheck plan, bundle or record waits for plugins to answer for objects
 /// before judging the rest by whole files (marked `objectsPending`).
@@ -54,6 +55,8 @@ const PROMOTE_TOOL: &str = "workspace_promote_workcopy";
 const RECORD_TOOL: &str = "workspace_record_evidence";
 const RECLAIM_TOOL: &str = "workspace_reclaim_from_user";
 const PINS_TOOL: &str = "plugins_verify_tool_pins";
+/// What `plugins_list` and pinning say about a `textEmbedding` plugin.
+const NO_MODEL_TOOLS: &str = "This plugin has no tools for the model: it only turns experience-library text into vectors for the host.";
 const FETCH_TOOL: &str = "datasheet_fetch";
 /// Tool `_meta` key telling clients the host asks the human itself, so a client-side
 /// approval card for the same call would be a second prompt for one decision.
@@ -91,6 +94,8 @@ pub struct HostMcpServer {
     plugins_changed: Arc<AtomicBool>,
     /// Started by [`serve_stdio`]; empty for a server built only with [`HostMcpServer::open`].
     processes: ProcessPlugins,
+    /// The `textEmbedding` plugin, if one is installed; set by [`serve_stdio`] like `processes`.
+    pub(crate) embedding: Option<TextEmbedding>,
     /// `mcp-pins.json` of this session; fixed when the workspace opens.
     pin_path: Arc<PathBuf>,
     tools: Arc<Vec<Tool>>,
@@ -145,6 +150,7 @@ impl HostMcpServer {
             plugins,
             plugins_changed: Arc::default(),
             processes: ProcessPlugins::default(),
+            embedding: None,
             pin_path,
             tools: Arc::new(
                 Self::tools_catalog()
@@ -166,8 +172,12 @@ impl HostMcpServer {
     /// Take up what was installed, switched off or removed since the last look.
     fn follow_plugin_changes(&self) {
         let (processes, changed) = (&self.processes, &self.plugins_changed);
+        let embedding = &self.embedding;
         self.plugins.refresh(|loaded| {
             processes.sync(&loaded.plugins);
+            if let Some(embedding) = embedding {
+                embedding.sync(&loaded.plugins);
+            }
             changed.store(true, Ordering::SeqCst);
         });
     }
@@ -516,7 +526,6 @@ impl HostMcpServer {
     fn dispatch_tool_blocking(&self, name: &str, args: Value) -> Result<(Value, bool)> {
         // Lock-free path for pure read-only metadata / file browsing / verified packs.
         match name {
-            QUERY_TOOL => return Ok((self.query_experience(args)?, false)),
             "workspace_list_files" => {
                 let prefix = optional_str(&args, "prefix")?;
                 let max_entries = optional_usize_in_range(
@@ -546,7 +555,7 @@ impl HostMcpServer {
                     .plugins
                     .iter()
                     .map(|p| {
-                        json!({
+                        let mut item = json!({
                             "id": p.manifest.id,
                             "name": p.manifest.name,
                             "description": p.manifest.description,
@@ -560,13 +569,23 @@ impl HostMcpServer {
                             "signature": p.manifest.signature,
                             "views": view_list(p),
                             "process": self.processes.status(&p.manifest.id),
-                        })
+                        });
+                        if let Some(status) = (self.embedding.as_ref())
+                            .and_then(|e| e.status(&p.manifest.id))
+                        {
+                            item["process"] = status;
+                        }
+                        if p.manifest.text_embedding.is_some() {
+                            item["noModelTools"] = json!(NO_MODEL_TOOLS);
+                        }
+                        item
                     })
                     .collect();
-                return Ok((
-                    json!({ "plugins": items, "problems": loaded.problems }),
-                    false,
-                ));
+                let mut problems = loaded.problems.clone();
+                if let Some(embedding) = &self.embedding {
+                    problems.extend(embedding.problems());
+                }
+                return Ok((json!({ "plugins": items, "problems": problems }), false));
             }
             "pack_read" => {
                 let plugin_id = required_str(&args, "pluginId")?;
@@ -1002,6 +1021,19 @@ impl HostMcpServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let args = Value::Object(request.arguments.clone().unwrap_or_default());
+        // A pin keeps tool descriptions from changing under the model, which never reads these.
+        // Taking the caller's descriptors instead would ask the person to approve nothing real.
+        let unseen = self.plugins.get().plugins.iter().any(|p| {
+            p.manifest.text_embedding.is_some() && args["pluginId"] == p.manifest.id.as_str()
+        });
+        if unseen {
+            return Ok(CallToolResult::structured(json!({
+                "pluginId": args["pluginId"],
+                "status": "nothing_to_pin",
+                "message": format!("{NO_MODEL_TOOLS} There is nothing to pin; its installed files are checked against their digest."),
+            }))
+            .into());
+        }
         let parsed = async {
             let plugin_id = required_str(&args, "pluginId")?.to_owned();
             // `approve` is accepted for old callers but ignored: only the human can approve.
@@ -1387,6 +1419,9 @@ impl ServerHandler for HostMcpServer {
                     return this.call_attest(input, request, context).await;
                 }
                 Box::new(move || worker.record_blocking(input))
+            } else if name == QUERY_TOOL {
+                let meaning = this.meaning_of(&args).await;
+                Box::new(move || Ok((worker.query_experience(args, meaning)?, false)))
             } else {
                 Box::new(move || worker.dispatch_tool_blocking(&name, args))
             };
@@ -1656,6 +1691,9 @@ pub fn serve_stdio(
     }
     rt.block_on(async move {
         let loaded = server.plugins.get();
+        let embedding = TextEmbedding::new(launch.clone(), Limits::default());
+        embedding.sync(&loaded.plugins);
+        server.embedding = Some(embedding.clone());
         server.processes = ProcessPlugins::start_all(
             &loaded.plugins,
             launch,
@@ -1697,7 +1735,7 @@ pub fn serve_stdio(
             Ok(())
         }
         .await;
-        processes.shutdown_all().await;
+        tokio::join!(processes.shutdown_all(), embedding.shutdown());
         served
     })
 }

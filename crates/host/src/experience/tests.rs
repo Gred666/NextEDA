@@ -682,3 +682,326 @@ fn fuse_ranks_prioritizes_exact_hits_and_supports_vector_seam() {
     let fused = fuse_ranks(&[10, 20], &HashMap::from([(20, 1)]), Some(&[99, 10]));
     assert_eq!(fused, vec![10, 20, 99]);
 }
+
+fn model(digest: &str) -> Model {
+    Model {
+        digest: digest.into(),
+        dimensions: 2,
+    }
+}
+
+/// Give every text its vector: the one naming `Pn` or `偏好n` has cosine `1 - n / 10` with the
+/// question `[1, 0]`.
+fn index_vectors(store: &ExperienceStore, model: &Model) {
+    let texts = store.texts_to_embed(model).unwrap();
+    let vectors: Vec<Vec<f32>> = texts
+        .iter()
+        .map(|text| {
+            let n = (0..10)
+                .find(|n| text.contains(&format!("P{n}")) || text.contains(&format!("偏好{n}")))
+                .unwrap_or(9);
+            let near = 1.0 - n as f32 / 10.0;
+            vec![near, (1.0 - near * near).sqrt()]
+        })
+        .collect();
+    store.save_vectors(model, &texts, &vectors).unwrap();
+}
+
+fn asked(store: &ExperienceStore, model: &Model, query: Query) -> (Value, bool) {
+    let meaning = Meaning::Question {
+        model: model.clone(),
+        vector: vec![1.0, 0.0],
+    };
+    store.query_with(&query, meaning).unwrap()
+}
+
+fn words(text: &str) -> Query {
+    Query {
+        query: Some(text.into()),
+        ..Query::default()
+    }
+}
+
+/// `mpn` of each part with `*` when only meaning found it.
+fn found(answer: &Value) -> Vec<String> {
+    let parts = answer["parts"].as_array().unwrap().iter();
+    parts
+        .map(|p| {
+            let mark = if p["match"] == "meaning" { "*" } else { "" };
+            format!("{}{mark}", p["mpn"].as_str().unwrap())
+        })
+        .collect()
+}
+
+fn six_parts(store: &ExperienceStore) -> Vec<i64> {
+    let parts: Vec<Value> = (0..6).map(|n| measured(&format!("P{n}"))).collect();
+    let written = record(store, json!({ "parts": parts })).unwrap();
+    let ids = written["recordIds"].as_array().unwrap().iter();
+    ids.map(|id| id.as_i64().unwrap()).collect()
+}
+
+#[test]
+fn meaning_adds_at_most_three_marked_parts_and_revoked_records_do_not_count() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let ids = six_parts(&store);
+    let model = model("m");
+
+    // Nothing indexed yet: said so, and the words decide alone.
+    let (answer, missing) = asked(&store, &model, words("zzzz"));
+    assert!(missing);
+    assert_eq!(answer["meaningSearch"], "partial");
+    assert!(found(&answer).is_empty());
+
+    index_vectors(&store, &model);
+    let (answer, missing) = asked(&store, &model, words("zzzz"));
+    assert!(!missing);
+    assert_eq!(answer["meaningSearch"], "used");
+    assert_eq!(found(&answer), ["P0*", "P1*", "P2*"]);
+    assert!(answer.get("note").is_none(), "{answer}");
+
+    // What the words find is not marked and takes none of the three places.
+    let (answer, _) = asked(&store, &model, words("P5"));
+    assert_eq!(found(&answer), ["P5", "P0*", "P1*", "P2*"]);
+
+    let revocation = Revocation {
+        record_ids: vec![ids[0]],
+        preference_ids: Vec::new(),
+        reason: Some("坏了".into()),
+    };
+    let plan = store.plan_revoke(&revocation).unwrap();
+    store
+        .commit_revoke(&revocation, &plan.digest, &|| false)
+        .unwrap();
+    let (answer, _) = asked(&store, &model, words("zzzz"));
+    assert_eq!(found(&answer), ["P1*", "P2*", "P3*"]);
+    let with_revoked = Query {
+        include_revoked: true,
+        ..words("zzzz")
+    };
+    let (answer, _) = asked(&store, &model, with_revoked);
+    assert_eq!(found(&answer), ["P0*", "P1*", "P2*"]);
+
+    // The words found nothing both times: logged, whatever meaning found.
+    let conn = rusqlite::Connection::open(store.db_path()).unwrap();
+    let logged: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM misses WHERE query = 'zzzz'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(logged, 4);
+
+    // A listing is not a question.
+    let (listing, _) = store.query_with(&Query::default(), Meaning::Off).unwrap();
+    assert!(listing.get("meaningSearch").is_none());
+    assert_eq!(found(&listing).len(), 5);
+}
+
+#[test]
+fn preferences_follow_the_same_rule_and_hidden_ones_take_no_place() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let other = Fixture {
+        data: tempdir().unwrap(),
+        project: tempdir().unwrap(),
+    };
+    let elsewhere = ExperienceStore::new(fixture.data.path(), other.project.path()).unwrap();
+    let preference = |n: usize, scope: &str| json!({ "statement": format!("偏好{n}"), "quote": "说过", "date": "2026-12-26", "scope": scope });
+    record(
+        &elsewhere,
+        json!({ "preferences": [preference(0, "project")] }),
+    )
+    .unwrap();
+    let mine: Vec<Value> = (1..6).map(|n| preference(n, "all")).collect();
+    record(&store, json!({ "preferences": mine })).unwrap();
+    let model = model("m");
+    index_vectors(&store, &model);
+
+    let (answer, _) = asked(&store, &model, words("zzzz"));
+    let statements: Vec<(&str, bool)> = answer["preferences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["statement"].as_str().unwrap(), p["match"] == "meaning"))
+        .collect();
+    assert_eq!(
+        statements,
+        [("偏好1", true), ("偏好2", true), ("偏好3", true)]
+    );
+}
+
+#[test]
+fn deleting_a_preference_deletes_its_vector_and_only_that() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    six_parts(&store);
+    let preference =
+        json!({ "statement": "偏好7", "quote": "说过", "date": "2026-12-26", "scope": "all" });
+    record(&store, json!({ "preferences": [preference] })).unwrap();
+    let model = model("m");
+    index_vectors(&store, &model);
+    let kept = || {
+        let conn = Connection::open(fixture.data.path().join("experience/vectors.db")).unwrap();
+        conn.query_row("SELECT count(*) FROM vectors", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert!(store.texts_to_embed(&model).unwrap().is_empty());
+    assert_eq!(kept(), 7);
+
+    let gone: Revocation = serde_json::from_value(json!({
+        "preferenceIds": [all(&store)["preferences"][0]["id"]], "reason": "不要了"
+    }))
+    .unwrap();
+    let plan = store.plan_revoke(&gone).unwrap();
+    store.commit_revoke(&gone, &plan.digest, &|| false).unwrap();
+    assert!(store.texts_to_embed(&model).unwrap().is_empty());
+    assert_eq!(kept(), 6);
+    let (answer, missing) = asked(&store, &model, words("zzzz"));
+    assert!(!missing);
+    assert_eq!(found(&answer), ["P0*", "P1*", "P2*"]);
+}
+
+#[test]
+fn vectors_of_another_model_are_never_compared() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    six_parts(&store);
+    let old = model("old");
+    index_vectors(&store, &old);
+    for new in [
+        model("new"),
+        Model {
+            dimensions: 4,
+            ..old.clone()
+        },
+    ] {
+        index_vectors(&store, &old);
+        let meaning = Meaning::Question {
+            model: new.clone(),
+            vector: vec![1.0; new.dimensions as usize],
+        };
+        let (answer, missing) = store.query_with(&words("zzzz"), meaning).unwrap();
+        assert!(missing && found(&answer).is_empty(), "{answer}");
+        assert_eq!(store.texts_to_embed(&new).unwrap().len(), 6);
+        // A late write of the old model does not get back in.
+        let texts = vec!["late".to_owned()];
+        store.save_vectors(&old, &texts, &[vec![1.0, 0.0]]).unwrap();
+        let conn =
+            rusqlite::Connection::open(fixture.data.path().join("experience/vectors.db")).unwrap();
+        let kept: i64 = conn
+            .query_row("SELECT count(*) FROM vectors", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, 0);
+    }
+}
+
+#[test]
+fn a_damaged_vectors_file_is_rebuilt_and_a_locked_one_is_left_alone() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    six_parts(&store);
+    let model = model("m");
+    let file = fixture.data.path().join("experience/vectors.db");
+
+    fs::write(
+        &file,
+        b"not a database, and long enough to be taken for one",
+    )
+    .unwrap();
+    let (answer, missing) = asked(&store, &model, words("P3"));
+    assert!(missing, "{answer}");
+    assert_eq!(found(&answer), ["P3"]);
+    index_vectors(&store, &model);
+    assert_eq!(
+        asked(&store, &model, words("zzzz")).0["meaningSearch"],
+        "used"
+    );
+
+    let holder = rusqlite::Connection::open(&file).unwrap();
+    holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let (answer, _) = asked(&store, &model, words("P3"));
+    assert_eq!(answer["meaningSearch"], "failed");
+    assert_eq!(found(&answer), ["P3"]);
+    drop(holder);
+    assert_eq!(
+        asked(&store, &model, words("zzzz")).0["meaningSearch"],
+        "used"
+    );
+
+    // Only the vectors go.
+    let other = fixture.data.path().join("experience/experience.db");
+    delete_vectors(fixture.data.path()).unwrap();
+    assert!(!file.exists() && other.exists());
+    delete_vectors(fixture.data.path()).unwrap();
+}
+
+#[test]
+fn filling_in_waits_for_another_host_that_is_writing() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    six_parts(&store);
+    let model = model("m");
+    index_vectors(&store, &model);
+    let file = fixture.data.path().join("experience/vectors.db");
+    let holder = rusqlite::Connection::open(&file).unwrap();
+    holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            // Longer than a question waits.
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            drop(holder);
+        });
+        assert!(store.texts_to_embed(&model).unwrap().is_empty());
+    });
+}
+
+#[test]
+fn hosts_filling_in_at_once_end_with_one_vector_per_text() {
+    let fixture = Fixture::new();
+    six_parts(&fixture.store());
+    let model = model("m");
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let store = fixture.store();
+                for _ in 0..5 {
+                    index_vectors(&store, &model);
+                    asked(&store, &model, words("zzzz"));
+                }
+            });
+        }
+    });
+    let store = fixture.store();
+    assert!(store.texts_to_embed(&model).unwrap().is_empty());
+    let conn =
+        rusqlite::Connection::open(fixture.data.path().join("experience/vectors.db")).unwrap();
+    let kept: i64 = conn
+        .query_row("SELECT count(*) FROM vectors", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, 6);
+}
+
+#[test]
+fn only_a_question_with_words_about_a_library_is_put_to_the_plugin() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    assert_eq!(store.question(&words("纹波")), None);
+    six_parts(&store);
+    assert_eq!(store.question(&words("  纹波 ")).as_deref(), Some("纹波"));
+    assert_eq!(store.question(&Query::default()), None);
+    assert_eq!(store.question(&words("  ？！ ")), None);
+    // As the parts page asks: found by the letters, so not worth starting the plugin for.
+    for number in ["C2909890", "SHT40-AD1B-R2", "TPS7A02 SOT-23-5"] {
+        assert_eq!(store.question(&words(number)), None, "{number}");
+    }
+    for asked in ["LDO noise", "TPS7A02 发热", "10kΩ 电阻"] {
+        assert_eq!(store.question(&words(asked)).as_deref(), Some(asked));
+    }
+    let long = "纹".repeat(2000);
+    assert_eq!(
+        store.question(&words(&long)).unwrap().chars().count(),
+        MAX_TEXT_CHARS
+    );
+}

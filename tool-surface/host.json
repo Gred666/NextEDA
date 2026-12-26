@@ -66,7 +66,7 @@
     },
     {
       "name": "experience_query",
-      "description": "Search the user's local library of parts verified on real boards and preferences they stated, shared across projects. Check it before choosing parts. A level only holds within its `conditions`; still compare critical parts with one outside the library. Preferences never override safety or electrical requirements. Without `query` it lists everything.",
+      "description": "Search the user's local library of parts verified on real boards and preferences they stated, shared across projects. Check it before choosing parts. A level only holds within its `conditions`; still compare critical parts with one outside the library. Preferences never override safety or electrical requirements. Without `query` it lists everything. An item with `match: \"meaning\"` was not found by your words, only by an optional plugin as similar in wording: it is not a confirmed match, so check that it is what you asked about before relying on it; `meaningSearch` says whether that plugin was used.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,

@@ -44,6 +44,7 @@ pub mod receipts;
 pub mod runs;
 pub mod sandbox;
 pub(crate) mod seal;
+pub mod text_embedding;
 pub mod user_plugins;
 pub mod views;
 pub mod workspace;
@@ -641,6 +642,7 @@ mod tests {
                 status: "unsigned-local".into(),
             },
             object_fingerprints: None,
+            text_embedding: None,
             output_tools: Vec::new(),
             views: Vec::new(),
             description: None,
@@ -832,6 +834,7 @@ mod tests {
                     status: "unsigned-local".into(),
                 },
                 object_fingerprints: None,
+                text_embedding: None,
                 output_tools: Vec::new(),
                 views: Vec::new(),
                 description: None,
@@ -991,6 +994,7 @@ mod tests {
                 status: "unsigned-local".into(),
             },
             object_fingerprints: None,
+            text_embedding: None,
             output_tools: Vec::new(),
             views: Vec::new(),
             description: None,
@@ -1394,6 +1398,7 @@ mod tests {
                     status: "unsigned-local".into(),
                 },
                 object_fingerprints: None,
+                text_embedding: None,
                 output_tools: Vec::new(),
                 views: Vec::new(),
                 description: None,

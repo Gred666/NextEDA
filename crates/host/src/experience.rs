@@ -7,6 +7,7 @@
 //! digest; the MCP layer puts the human confirmation between the two.
 
 mod entry;
+mod meaning;
 mod pack;
 mod schema;
 mod search;
@@ -21,6 +22,7 @@ use entry::{
     MAX_TEXT_CHARS, check_text, evidence_digest, key, level_label, part_keys, part_lines,
     validate_entries,
 };
+pub use meaning::{Meaning, Model, Unused, delete_vectors};
 pub use pack::PACK_ID;
 use schema::{MIGRATIONS, backup, dump, migrate, user_version};
 use search::{count_exact_hits, fuse_ranks, index, index_body, log_miss, prepare_query, unindex};
@@ -31,7 +33,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::canonical_sha256;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
@@ -186,9 +188,60 @@ impl ExperienceStore {
         )
     }
 
-    /// Search (or list, without a query). Never creates the library; an empty result for a query
-    /// is logged locally so a later decision about semantic search has real misses to look at.
+    fn exists(&self) -> bool {
+        self.db_path().exists() || self.marker_path().exists()
+    }
+
+    /// What of `query` to ask the meaning plugin: nothing without words or without a library, nor
+    /// for part and purchase numbers alone, which are found by their letters or not at all.
+    pub fn question(&self, query: &Query) -> Option<String> {
+        let text = query.query.as_deref()?.trim();
+        let only_numbers = text
+            .split_whitespace()
+            .all(|word| word.is_ascii() && word.contains(|c: char| c.is_ascii_digit()));
+        (self.exists() && !only_numbers && prepare_query(text).is_some())
+            .then(|| text.chars().take(MAX_TEXT_CHARS).collect())
+    }
+
+    /// The texts of the library that `model` has no vector for. Vectors of texts the library no
+    /// longer holds, such as a deleted preference, are deleted on the way.
+    pub fn texts_to_embed(&self, model: &Model) -> Result<Vec<String>> {
+        if !self.exists() {
+            return Ok(Vec::new());
+        }
+        // In this order: every vector read stands for a text that is in the library or was deleted.
+        let vectors = meaning::load(&self.dir, model, meaning::FILL_WAIT)?;
+        let entries = {
+            let conn = self.open()?;
+            let mut entries = meaning::records(&conn)?;
+            entries.extend(meaning::preferences(&conn)?);
+            entries
+        };
+        let (missing, stale) = meaning::compare(entries, vectors);
+        if !stale.is_empty() {
+            meaning::delete(&self.dir, model, &stale)?;
+        }
+        Ok(missing)
+    }
+
+    pub fn save_vectors(
+        &self,
+        model: &Model,
+        texts: &[String],
+        vectors: &[Vec<f32>],
+    ) -> Result<()> {
+        meaning::save(&self.dir, model, texts, vectors)
+    }
+
+    /// Search (or list, without a query). Never creates the library; a query whose words find
+    /// nothing is logged locally so a later decision about search has real misses to look at.
     pub fn query(&self, query: &Query) -> Result<Value> {
+        Ok(self.query_with(query, Meaning::Off)?.0)
+    }
+
+    /// [`Self::query`] with what the meaning plugin said. Also tells whether some record or
+    /// preference still needs its vector.
+    pub fn query_with(&self, query: &Query, meaning: Meaning) -> Result<(Value, bool)> {
         let limit = query.limit.unwrap_or(DEFAULT_QUERY_LIMIT);
         ensure!(
             (1..=MAX_QUERY_LIMIT).contains(&limit),
@@ -199,38 +252,82 @@ impl ExperienceStore {
             .as_deref()
             .map(str::trim)
             .filter(|q| !q.is_empty());
-        if !self.db_path().exists() && !self.marker_path().exists() {
-            return Ok(json!({ "parts": [], "preferences": [], "note": "the library is empty" }));
+        if !self.exists() {
+            let empty = json!({ "parts": [], "preferences": [], "note": "the library is empty" });
+            return Ok((empty, false));
         }
+        // Read before the library is opened: nothing here may make other hosts wait.
+        let mut meaning_search = None;
+        let asked = match meaning {
+            Meaning::Off => None,
+            Meaning::Unused(why) => {
+                meaning_search = Some(why.label());
+                None
+            }
+            Meaning::Question { model, vector } => {
+                match meaning::load(&self.dir, &model, meaning::QUESTION_WAIT) {
+                    Ok(vectors) => Some((vectors, vector)),
+                    Err(err) => {
+                        eprintln!("nexteda-host warning: {err:#}");
+                        meaning_search = Some(Unused::Failed.label());
+                        None
+                    }
+                }
+            }
+        };
         let mut conn = self.open()?;
         let tx = conn.transaction()?;
-        let (parts, more_parts) = self.find_parts(&tx, text, limit, query.include_revoked)?;
+        let mut missing = false;
+        let (mut near_parts, mut near_preferences) = (Vec::new(), Vec::new());
+        if let Some((vectors, question)) = &asked {
+            let records = meaning::records(&tx)?;
+            let counted = records
+                .iter()
+                .filter(|r| query.include_revoked || !r.revoked);
+            near_parts = meaning::nearest(counted, vectors, question, &mut missing);
+            let preferences = meaning::preferences(&tx)?;
+            let visible = preferences.iter().filter(|p| {
+                query.all_projects || p.project.as_ref().is_none_or(|p| *p == self.project)
+            });
+            near_preferences = meaning::nearest(visible, vectors, question, &mut missing);
+            meaning_search = Some(if missing { "partial" } else { "used" });
+        }
+        let (parts, more_parts) =
+            self.find_parts(&tx, text, near_parts, limit, query.include_revoked)?;
         let (preferences, more_preferences) =
-            self.find_preferences(&tx, text, limit, query.all_projects)?;
+            self.find_preferences(&tx, text, near_preferences, limit, query.all_projects)?;
         tx.finish()?;
+        let mut items = parts.iter().chain(&preferences);
+        let by_words = items.any(|item| item["match"] != "meaning");
         let mut result = json!({ "parts": parts, "preferences": preferences });
         if more_parts || more_preferences {
             result["truncated"] = json!(true);
         }
+        if let Some(how) = meaning_search {
+            result["meaningSearch"] = json!(how);
+        }
         if let Some(text) = text
-            && parts.is_empty()
-            && preferences.is_empty()
+            && !by_words
         {
             log_miss(&conn, text)?;
-            result["note"] = json!(
-                "nothing matched; try other wording (synonym, part number without suffix) before concluding there is no experience"
-            );
+            if parts.is_empty() && preferences.is_empty() {
+                result["note"] = json!(
+                    "nothing matched; try other wording (synonym, part number without suffix) before concluding there is no experience"
+                );
+            }
         }
-        Ok(result)
+        Ok((result, missing))
     }
 
     fn find_parts(
         &self,
         conn: &Connection,
         text: Option<&str>,
+        near: Vec<i64>,
         limit: usize,
         include_revoked: bool,
     ) -> Result<(Vec<Value>, bool)> {
+        let mut by_words = HashSet::new();
         let ids: Vec<i64> = match text {
             Some(text) => {
                 let Some(prepared) = prepare_query(text) else {
@@ -247,7 +344,7 @@ impl ExperienceStore {
                         Ok((row.get(0)?, row.get(1)?, row.get(2)?))
                     })?
                     .collect::<rusqlite::Result<_>>()?;
-                if rows.is_empty() {
+                if rows.is_empty() && near.is_empty() {
                     return Ok((Vec::new(), false));
                 }
                 let mut channel_hits: HashMap<i64, usize> = HashMap::new();
@@ -274,7 +371,9 @@ impl ExperienceStore {
                         exact_hits.insert(id, hits);
                     }
                 }
-                fuse_ranks(&fts_ranked, &exact_hits, None)
+                by_words.extend(fts_ranked.iter().copied());
+                let near = meaning::capped(near, &by_words);
+                fuse_ranks(&fts_ranked, &exact_hits, Some(&near))
             }
             None => conn
                 .prepare("SELECT ref FROM search WHERE kind = 'part' ORDER BY ref DESC")?
@@ -283,7 +382,10 @@ impl ExperienceStore {
         };
         let mut found = Vec::new();
         for id in ids {
-            if let Some(item) = part_json(conn, id, include_revoked, text)? {
+            if let Some(mut item) = part_json(conn, id, include_revoked, text)? {
+                if text.is_some() && !by_words.contains(&id) {
+                    item["match"] = json!("meaning");
+                }
                 if found.len() == limit {
                     return Ok((found, true));
                 }
@@ -297,20 +399,26 @@ impl ExperienceStore {
         &self,
         conn: &Connection,
         text: Option<&str>,
+        near: Vec<i64>,
         limit: usize,
         all_projects: bool,
     ) -> Result<(Vec<Value>, bool)> {
+        let mut by_words = HashSet::new();
         let ids: Vec<i64> = match text {
             Some(text) => {
                 let Some(prepared) = prepare_query(text) else {
                     return Ok((Vec::new(), false));
                 };
-                conn.prepare(
-                    "SELECT ref FROM search WHERE search MATCH ?1 AND kind = 'preference'
-                     ORDER BY bm25(search), ref DESC",
-                )?
-                .query_map(params![prepared.expression], |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()?
+                let ranked: Vec<i64> = conn
+                    .prepare(
+                        "SELECT ref FROM search WHERE search MATCH ?1 AND kind = 'preference'
+                         ORDER BY bm25(search), ref DESC",
+                    )?
+                    .query_map(params![prepared.expression], |row| row.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                by_words.extend(ranked.iter().copied());
+                let near = meaning::capped(near, &by_words);
+                fuse_ranks(&ranked, &HashMap::new(), Some(&near))
             }
             None => conn
                 .prepare("SELECT ref FROM search WHERE kind = 'preference' ORDER BY ref DESC")?
@@ -319,7 +427,10 @@ impl ExperienceStore {
         };
         let mut found = Vec::new();
         for id in ids {
-            if let Some(item) = self.preference_json(conn, id, all_projects)? {
+            if let Some(mut item) = self.preference_json(conn, id, all_projects)? {
+                if text.is_some() && !by_words.contains(&id) {
+                    item["match"] = json!("meaning");
+                }
                 if found.len() == limit {
                     return Ok((found, true));
                 }

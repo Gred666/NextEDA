@@ -3,6 +3,7 @@
 //! person through MCP elicitation, with the card's fields in `_meta` (`docs/用户插件.md`).
 
 use crate::confirm::{self, ConfirmationPrompt, HumanConfirmer, escape_for_prompt};
+use crate::experience::delete_vectors;
 use crate::market::{self, Market};
 use crate::names::mentioned_vendors;
 use crate::plugin_install::{Installer, Staged};
@@ -66,7 +67,14 @@ fn refused(problem: &PluginProblem) -> Value {
 /// plugins (no network, no credentials, no write access) are what make these true.
 fn reads_and_wont(m: &PluginManifest) -> (&'static str, Vec<&'static str>) {
     let mut wont = vec!["联网", "改你的文件", "运行别的程序"];
-    if m.permissions.filesystem == FilesystemScope::ProjectReadonly {
+    if m.text_embedding.is_some() {
+        // It opens no project file, but what it is handed was learnt in the projects.
+        wont.insert(0, "看你的项目文件");
+        (
+            "经验库里所有项目的记录和偏好的文字，和插件自己的文件夹",
+            wont,
+        )
+    } else if m.permissions.filesystem == FilesystemScope::ProjectReadonly {
         // On Windows it gets copies of what a call names (`sandbox`), elsewhere the whole project.
         let project = match cfg!(windows) {
             true => "这个项目里调用时点名的文件（给它一份副本），和插件自己的文件夹",
@@ -87,6 +95,10 @@ fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<&'static str> {
     [
         (code(new) && !code(old), "运行插件自带的脚本"),
         (project(new) && !project(old), "读这个项目里的文件"),
+        (
+            new.text_embedding.is_some() && old.text_embedding.is_none(),
+            "读经验库里所有项目的记录和偏好",
+        ),
         (output(new) && !output(old), "在项目里保存结果文件"),
         (
             new.views
@@ -618,6 +630,17 @@ impl PluginManager {
         }))
     }
 
+    /// Whether the installed plugin `id` declares `textEmbedding`; read before it is removed.
+    fn makes_vectors(&self, id: &str) -> bool {
+        let plugins_dir = self.data_dir.join("plugins");
+        let record = read_state(&plugins_dir)
+            .ok()
+            .and_then(|mut state| state.plugins.remove(id));
+        record
+            .and_then(|r| inspect_plugin(&plugins_dir.join("store").join(r.dir)).ok())
+            .is_some_and(|found| found.manifest.text_embedding.is_some())
+    }
+
     /// Switching and removing need no card: they only take away, or give back what the person
     /// already agreed to. Only the application can call them.
     fn change(&self, tool: &str, args: &JsonObject) -> Result<Value, McpError> {
@@ -640,7 +663,18 @@ impl PluginManager {
                 }
                 .and_then(|()| installer.set_enabled(id, enabled))
             }
-            _ => installer.uninstall(id),
+            _ => {
+                let made_vectors = self.makes_vectors(id);
+                let removed = installer.uninstall(id);
+                // The plugin is gone either way; vectors that stay are emptied by the next one.
+                if removed.is_ok()
+                    && made_vectors
+                    && let Err(err) = delete_vectors(&self.data_dir)
+                {
+                    eprintln!("nexteda-host warning: {err:#}");
+                }
+                removed
+            }
         };
         Ok(match outcome {
             Ok(()) => json!({ "status": "done" }),
