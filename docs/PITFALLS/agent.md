@@ -91,3 +91,11 @@ Ollama 的 OpenAI 兼容端点设不了上下文长度，服务端按显存只�
 ## 用户的话不是一发出就进会话文件（2026-12-26）
 
 第一步模型回复回来才写 `.nexteda/sessions/`，之前失败或停止会把它从历史里撤掉。想知道用户说过什么、一轮怎么结束的，读 `.nexteda/turns/`（`readTurns`），别从会话文件推。
+
+## 给 QuickJS 的宿主函数别顺手返回值（2026-12-26）
+
+`vm.newFunction` 的回调返回什么，quickjs-emscripten 就当成这次调用的结果。`(line) => port.postMessage(...)` 返回 `true`，脚本里一调 `console.log` 就抛 `Cannot use 'in' operator to search for 'error' in true`。回调写成带花括号、没有返回值。
+
+## 桌面端把运行时打成 CommonJS（2026-12-26）
+
+运行时自己是 ESM，单测里顶层 `await` 没事，electron-vite 打主进程时直接失败。要单独起线程的文件还得在 `electron.vite.config.ts` 加一个入口，并确认产物里的文件名和源码里写的一致。

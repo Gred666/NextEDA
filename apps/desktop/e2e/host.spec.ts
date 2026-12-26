@@ -300,6 +300,57 @@ test("在决策卡上拒绝：不写，助手拿到被拒绝的结果", async ()
   await app.close();
 });
 
+test("批量脚本：线程在打包产物里起得来；里面每一步单独列出，只读照样拦、要确认的照样弹卡", async () => {
+  const { app, page } = await launch();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  const run = (purpose: string, code: string) => `工具 run_tool_script ${JSON.stringify({ purpose, code })}`;
+
+  await tool(
+    page,
+    run(
+      "读板子文件",
+      `const file = await tools.call('workspace_read_file', { path: 'hardware/board1/board.txt' });
+       try { await tools.call('workspace_create_workcopy', { runId: 's0', scope: 'hardware/board1' }) }
+       catch (e) { console.log('写被拦下') }
+       return JSON.stringify(file).includes('rev1')`,
+    ),
+  );
+  await expect(log(page)).toContainText("跑一段脚本：读板子文件");
+  await expect(log(page)).toContainText("读取文件：hardware/board1/board.txt");
+  await expect(log(page)).toContainText("已拦截：");
+  await expect(log(page)).toContainText("写被拦下");
+  await expect(log(page)).toContainText("true");
+  await shot(page, "script-readonly");
+
+  await trustProject(app, page);
+  await tool(
+    page,
+    run(
+      "做副本",
+      `await tools.call('workspace_create_workcopy', { runId: 's1', scope: 'hardware/board1' }); return 'ok'`,
+    ),
+  );
+  writeFileSync(join(project, ".nexteda", "workcopy", "s1", "hardware", "board1", "board.txt"), "rev7\n");
+  await say(
+    page,
+    run(
+      "写进工程",
+      `try { await tools.call('workspace_promote_workcopy', { runId: 's1', expectedEpoch: 1 }); return '写了' }
+       catch (e) { return '没写成' }`,
+    ),
+  );
+  // 同意跑脚本这件事不存在：里面要确认的那一步自己弹卡
+  const card = pane(page).getByRole("region", { name: /写进你的工程/ });
+  await expect(card).toBeVisible();
+  await expect(asks(page)).toHaveCount(1);
+  await shot(page, "script-card");
+  await card.getByRole("button", { name: "不同意" }).click();
+  await expect(log(page)).toContainText("没写成");
+  expect(readFileSync(join(project, "hardware", "board1", "board.txt"), "utf8")).toBe("rev1\n");
+  await shot(page, "script-refused");
+  await app.close();
+});
+
 test("项目菜单和检查页：宿主连上后显示真实状态、证据和插件；助手改动后立刻刷新（推送）", async () => {
   // 把核对间隔调得很长：这一段里的更新只能来自宿主的推送
   const { app, page } = await launch({ NEXTEDA_BOARD_POLL_MS: "600000" });

@@ -632,7 +632,7 @@ PR 1（思考档位），`models/effort.ts`：
 |---|---|---|
 | `turn_start` | 一轮开始，第一次请求之前 | `text`（藏过密钥的原话）、`images`、`role`、`provider`、`model`（这个角色的目标模型） |
 | `step` | 主程每个模型步回来 | `step`、回答的 `provider`/`model`、`ms`、`finish`、`inputTokens`/`outputTokens`/`cacheReadTokens` |
-| `tool` | 每个工具调用结束（含子助手的） | `callId`、`name`、`ms`、`status`（`ok`/`error`/`blocked`）、`error`（前 200 字符）、`subagentRunId` |
+| `tool` | 每个工具调用结束（含子助手的） | `callId`、`name`、`ms`、`status`（`ok`/`error`/`blocked`）、`error`（前 200 字符）、`parentCallId`（替哪段脚本或哪次委派调的）、`subagentRunId` |
 | `run_start`、`run_end` | 子助手的一次运行 | `role`、`runId`；结束带 `reason` |
 | `turn_end` | 一轮结束 | `reason`：`completed`、`stopped_by_user`、`failed`（带 `status`、`message` 前 500 字符）、`step_limit`、`repeated_failures` |
 

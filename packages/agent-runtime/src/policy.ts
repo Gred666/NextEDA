@@ -181,6 +181,9 @@ function isNativeEdaWrite(command: string, unquoted: string): boolean {
 export class PolicyEngine {
   private untrustedReadonlyMode: boolean;
   private readonly approvalHandler?: ApprovalHandler;
+  private asking = 0;
+  private askingSince = 0;
+  private waitedMs = 0;
 
   constructor(options: { untrustedReadonlyMode?: boolean; approvalHandler?: ApprovalHandler } = {}) {
     this.untrustedReadonlyMode = options.untrustedReadonlyMode ?? false;
@@ -193,6 +196,11 @@ export class PolicyEngine {
 
   setUntrustedReadonly(enabled: boolean): void {
     this.untrustedReadonlyMode = enabled;
+  }
+
+  /** How long questions have been open to a person in all: a time limit on the agent's work leaves it out. */
+  humanWaitMs(): number {
+    return this.waitedMs + (this.asking > 0 ? performance.now() - this.askingSince : 0);
   }
 
   /**
@@ -264,10 +272,12 @@ export class PolicyEngine {
     return { allowed: true };
   }
 
+  /** `withdrawn` closes the card when whatever asked for this has ended. */
   async authorizeCommand(
     command: string,
     summary: string,
     approvalEpoch?: number,
+    withdrawn?: AbortSignal,
   ): Promise<{ approved: boolean; category?: SideEffectCategory; reason?: string }> {
     const evalResult = this.evaluateCommand(command);
     if (evalResult.allowed) {
@@ -280,7 +290,10 @@ export class PolicyEngine {
     if (!category) {
       return { approved: false, reason: "Action blocked by policy." };
     }
-    return this.requestApproval({ category, action: command, summary, approvalEpoch });
+    return this.requestApproval(
+      { category, action: command, summary, approvalEpoch },
+      withdrawn ? { signal: withdrawn } : undefined,
+    );
   }
 
   async authorizeToolCall(
@@ -289,6 +302,7 @@ export class PolicyEngine {
     approvalEpoch?: number,
     annotations?: ToolAnnotations,
     hostConfirms = false,
+    withdrawn?: AbortSignal,
   ): Promise<{ approved: boolean; category?: SideEffectCategory; reason?: string }> {
     const evalResult = this.evaluateToolCall(toolName, annotations, hostConfirms);
     if (evalResult.allowed) {
@@ -301,7 +315,10 @@ export class PolicyEngine {
     if (!category) {
       return { approved: false, reason: "Tool call blocked by policy." };
     }
-    return this.requestApproval({ category, action: toolName, summary, approvalEpoch });
+    return this.requestApproval(
+      { category, action: toolName, summary, approvalEpoch },
+      withdrawn ? { signal: withdrawn } : undefined,
+    );
   }
 
   /**
@@ -337,7 +354,13 @@ export class PolicyEngine {
         reason: `Side-effect "${request.category}" requires explicit user approval via decision card.`,
       };
     }
-    const decision = await this.approvalHandler(request, options);
+    if (this.asking++ === 0) this.askingSince = performance.now();
+    let decision: ApprovalDecision;
+    try {
+      decision = await this.approvalHandler(request, options);
+    } finally {
+      if (--this.asking === 0) this.waitedMs += performance.now() - this.askingSince;
+    }
     return {
       approved: decision.approved,
       category: request.category,

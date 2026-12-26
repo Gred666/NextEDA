@@ -33,6 +33,13 @@ describe("summarizeCall：做了什么、对哪个文件", () => {
     );
   });
 
+  it("批量脚本写它自己说的目的", () => {
+    expect(
+      summarizeCall(tool("run_tool_script", { args: { code: "return 1", purpose: "查 40 个器件" } })),
+    ).toBe("跑一段脚本：查 40 个器件");
+    expect(summarizeCall(tool("run_tool_script"))).toBe("跑一段脚本");
+  });
+
   it("列文件用 prefix、读数据包用 path（宿主的参数名）", () => {
     expect(summarizeCall(tool("workspace_list_files", { args: { prefix: "hardware/" } }))).toBe(
       "列出文件：hardware/",
