@@ -4,9 +4,11 @@ import { modelLabel } from "../../shared/settings";
 import { ErrorBoundary } from "../ErrorBoundary";
 import homeStyles from "../home/Home.module.css";
 import { Traces } from "../home/Traces";
-import { arrowUpward, stop } from "../icon/glyphs";
+import { arrowUpward, close, stop } from "../icon/glyphs";
 import { Icon } from "../icon/Icon";
 import { Mark } from "../Mark";
+import { useSheetFocus } from "../sheet/focus";
+import { pointingLine, pointingName, withSupplierParts } from "../sheet/pointing";
 import { Explained, Technical } from "../Technical";
 import styles from "./Chat.module.css";
 import { type AgentPart, type ChatItem, type ChatState, canSend } from "./chat-state";
@@ -372,6 +374,13 @@ function Composer({
   const field = useRef<HTMLTextAreaElement>(null);
   const running = state.activeTurnId !== null;
   const sendable = canSend(state) && text.trim() !== "";
+  // 图上指着的器件附在每句话后面：哪句没有，就是那时没选。去掉只管到下一次点选，图上的亮不动
+  const picked = useSheetFocus((s) => s.pointing);
+  const asked = useSheetFocus((s) => s.asked);
+  const [dropped, setDropped] = useState<number>();
+  const pointing = picked && dropped !== asked ? withSupplierParts(picked, state.facts?.parts) : null;
+  const line = pointingLine(pointing);
+  const name = pointing ? pointingName(pointing) : "";
 
   // 高度随内容长高，到 160 封顶
   // biome-ignore lint/correctness/useExhaustiveDependencies: 文字变了就要量高度
@@ -384,7 +393,7 @@ function Composer({
 
   const submit = () => {
     if (!sendable) return;
-    onSend(text.trim());
+    onSend(line ? `${text.trim()}\n${line}` : text.trim());
     setText("");
   };
 
@@ -396,6 +405,26 @@ function Composer({
         submit();
       }}
     >
+      {pointing && (
+        <div className={styles.pointing}>
+          <span title={line}>{name}</span>
+          <button
+            type="button"
+            aria-label="这次不带上选中的器件"
+            title="这次不带上选中的器件"
+            onClick={() => {
+              setDropped(asked);
+              field.current?.focus();
+            }}
+          >
+            <Icon glyph={close} size={16} decorative />
+          </button>
+        </div>
+      )}
+      {/* 一直在页面里、只有选中的东西变了才换字：读屏念一次，打字时不重念 */}
+      <span role="status" aria-label="图上选中" className={styles.srOnly}>
+        {name}
+      </span>
       <textarea
         ref={field}
         className={styles.field}

@@ -56,14 +56,14 @@
 .layer > svg,
 .flat {
   display: block;
-  width: 100%;
-  height: 100%;
   stroke-linejoin: round;
   stroke-linecap: round;
 }
 
 /* 不认得内容的图片是按白底画的：垫白，暗色下线条才不丢 */
 .flat {
+  width: 100%;
+  height: 100%;
   object-fit: contain;
   background: #ffffff;
 }
