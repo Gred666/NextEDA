@@ -192,6 +192,12 @@ describe("createRedactor", () => {
     expect(createRedactor([]).message(message)).toEqual(message);
   });
 
+  it("leaves JSON text parseable when a secret's name is followed by an escaped newline", () => {
+    // A tool result that is JSON is redacted as text, so the pattern meets `\n` and not a newline.
+    const json = JSON.stringify({ content: "password:\nabc123def456ghi789" });
+    expect(() => JSON.parse(createRedactor([]).text(json))).not.toThrow();
+  });
+
   it("redacts tool arguments structurally without failing JSON.parse on escape or quote collisions", () => {
     const redactor = createRedactor(["ntoken_123456", "secret123\\", 'key":"val', 'a"b\\c\nd1234']);
     const msg = use("write", {

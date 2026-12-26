@@ -214,7 +214,8 @@ describe("a fold keeps the originals of what it folds", () => {
     const [file] = readdirSync(dirOf(root));
     const text = readFileSync(path.join(dirOf(root), file as string), "utf8");
     expect(text).toContain("[hidden-secret:");
-    expect(text).not.toContain("plain-words");
+    // Cut at 500 characters, the call keeps only the first nine of the key.
+    expect(text).not.toContain("plain-");
   });
 
   it("still folds when the original cannot be written, and says so", async () => {
