@@ -226,6 +226,11 @@ export {
   type ToolOutputOptions,
 } from "./tool-output.js";
 export {
+  TOOL_SCRIPT_LIMITS,
+  TOOL_SCRIPT_TOOL_NAME,
+  type ToolScriptLimits,
+} from "./tool-script.js";
+export {
   type LedgerRecord,
   readTurns,
   type TurnEndReason,
