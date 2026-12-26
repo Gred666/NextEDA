@@ -171,7 +171,7 @@ export interface DecisionRequest {
 export type TurnEvent =
   | { kind: "text"; text: string }
   | { kind: "thinking"; text: string }
-  /** 一次工具调用开始（或被拦下）；`callId` 在一轮里递增，结果回来时用它对上 */
+  /** 一次工具调用开始（或被拦下）；`callId` 在一轮里递增，结果做完就发，用它对上 */
   | {
       kind: "tool";
       callId: number;
@@ -181,6 +181,8 @@ export type TurnEvent =
       /** 参数没被截断时的对象，界面据此写一句话摘要 */
       args?: Record<string, unknown>;
       blocked?: string;
+      /** 子助手做的步：这一轮里第几个子助手（从 1 起）；主程的步没有 */
+      helper?: number;
     }
   | { kind: "tool_result"; callId: number; isError: boolean; text: string }
   /** 一次模型请求的用量，连同会话累计（#238） */

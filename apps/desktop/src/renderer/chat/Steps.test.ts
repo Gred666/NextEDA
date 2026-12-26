@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import { modelLabel } from "../../shared/settings";
 import { Guide } from "../guide/Guide";
 import type { GuideStep } from "../guide/steps";
-import { grouped } from "./ChatPane";
-import type { AgentPart } from "./chat-state";
+import { ChatPane, grouped } from "./ChatPane";
+import { type AgentPart, initialChatState } from "./chat-state";
 import { Steps } from "./Steps";
 import { ToolCall } from "./ToolCall";
 
@@ -42,6 +42,43 @@ describe("挨着的工具调用", () => {
       tool(2),
     ]);
     expect(out).toContain("2 步没做成");
+  });
+  it("并行时后面的步先做完、前面还在做：不另出「正在处理」", () => {
+    const state = {
+      ...initialChatState,
+      items: [
+        {
+          kind: "agent" as const,
+          id: "t1",
+          parts: [tool(0, { result: undefined }), tool(1)],
+          status: "streaming" as const,
+          thinking: false,
+        },
+      ],
+    };
+    const chat = { state } as unknown as Parameters<typeof ChatPane>[0]["chat"];
+    const out = renderToStaticMarkup(
+      createElement(ChatPane, {
+        chat,
+        keyMissing: false,
+        model: null,
+        onOpenSettings: () => {},
+        solo: true,
+        home: null,
+      }),
+    );
+    expect(out).not.toContain("正在处理");
+  });
+  it("停下时还没返回的一步不转圈，写明停下了", () => {
+    const running = steps([tool(0, { result: undefined })]);
+    const stopped = steps([tool(0, { result: undefined, stopped: true })]);
+    expect(stopped).toContain("停下时还没有结果");
+    expect(running).toContain("signal");
+    expect(stopped).not.toContain("signal");
+  });
+  it("后面已经有别的内容、但这一串里还有一步在做：不收起来", () => {
+    expect(steps([tool(0, { result: undefined }), tool(1)])).not.toContain("做了 2 步");
+    expect(steps([tool(0, { result: undefined, stopped: true }), tool(1)])).toContain("做了 2 步");
   });
   it("还在做，或只有一步：直接列出来", () => {
     expect(steps([tool(0), tool(1, { result: undefined })], true)).not.toContain("共 2 步");

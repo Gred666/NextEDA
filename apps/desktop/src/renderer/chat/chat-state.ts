@@ -25,6 +25,9 @@ export type AgentPart =
       input: string;
       args?: Record<string, unknown>;
       blocked?: string;
+      helper?: number;
+      /** 这一轮没做完就结束了，这一步的结果不会再来 */
+      stopped?: true;
       /** 结果回来之前没有；回来后界面写一句结果摘要，详情里放原文 */
       result?: { isError: boolean; text: string };
       /** 调用和结果到界面的时间（毫秒） */
@@ -448,6 +451,7 @@ function applyEvent(
             input: event.input,
             ...(event.args ? { args: event.args } : {}),
             ...(event.blocked ? { blocked: event.blocked } : {}),
+            ...(event.helper ? { helper: event.helper } : {}),
             ...(at !== undefined ? { startedAt: at } : {}),
           },
         ],
@@ -486,6 +490,13 @@ function finishTurn(
           ...i,
           status: outcome,
           thinking: false,
+          // 进程没了时在做的调用等不到结果，不能一直转圈
+          parts:
+            outcome === "done"
+              ? i.parts
+              : i.parts.map((p) =>
+                  p.type === "tool" && !p.result && !p.blocked ? { ...p, stopped: true as const } : p,
+                ),
           ...(error ? { error } : {}),
           ...(action ? { action } : {}),
           ...(detail ? { detail } : {}),

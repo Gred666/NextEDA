@@ -1,5 +1,7 @@
 import type { AgentEvent } from "@nexteda/agent-runtime";
 import { describe, expect, it } from "vitest";
+import { chatReducer, initialChatState } from "../renderer/chat/chat-state";
+import { summarizeTool } from "../renderer/chat/tool-summary";
 import type { ServerMessage } from "../shared/agent-protocol";
 import {
   AgentSession,
@@ -7,8 +9,6 @@ import {
   type SessionActions,
   type SessionAgent,
   secretRedactor,
-  type ToolOutcome,
-  ToolOutcomeCursor,
   toTurnEvent,
   transcriptOf,
 } from "./agent-session";
@@ -22,10 +22,7 @@ function setup(
   const sent: ServerMessage[] = [];
   let emit: (e: AgentEvent) => void = () => {};
   const turns: { signal: AbortSignal; finish: () => void; fail: (e: unknown) => void }[] = [];
-  /** 历史里新出现的工具结果：测试往里放，Agent 的 drainToolOutcomes 一次取走 */
-  const outcomes: ToolOutcome[] = [];
   const agent: SessionAgent = {
-    drainToolOutcomes: () => outcomes.splice(0),
     runTurn: (_text, _images, { signal }) =>
       new Promise((resolve, reject) => {
         turns.push({ signal, finish: () => resolve(undefined), fail: reject });
@@ -43,7 +40,27 @@ function setup(
     explain,
     actions,
   );
-  return { session, sent, turns, outcomes, emit: (e: AgentEvent) => emit(e) };
+  return { session, sent, turns, emit: (e: AgentEvent) => emit(e) };
+}
+
+type Who = { role?: string; subagentRunId?: string; parentCallId?: string };
+/** 运行时的工具事件：开始、拦下、结束各一种，`callId` 对上 */
+const called = (callId: string, name: string, args: Record<string, unknown> = {}, who: Who = {}) =>
+  ({ type: "tool_called", role: "lead", ...who, callId, name, args }) as const;
+const blocked = (callId: string, name: string, reason: string) =>
+  ({ type: "tool_blocked", role: "lead", callId, name, reason }) as const;
+const ended = (callId: string, text: string, isError = false, who: Who = {}) =>
+  ({ type: "tool_ended", role: "lead", ...who, callId, name: "", isError, durationMs: 1, text }) as const;
+
+/** 发给界面的消息过一遍界面的 reducer，看每一步最后是什么样 */
+function stepsOnScreen(sent: ServerMessage[]) {
+  const state = chatReducer(chatReducer(initialChatState, { type: "send", turnId: "t1", text: "q" }), {
+    type: "server",
+    messages: sent,
+  });
+  const agent = state.items[1];
+  if (agent?.kind !== "agent") throw new Error("no agent entry");
+  return agent.parts.flatMap((p) => (p.type === "tool" ? [p] : []));
 }
 
 const start = (turnId: string) => ({ type: "turn/start", turnId, input: "你好" });
@@ -54,7 +71,7 @@ describe("AgentSession", () => {
     const { session, sent, turns, emit } = setup();
     session.handle(start("t1"));
     emit({ type: "text_delta", role: "lead", text: "你" });
-    emit({ type: "tool_called", role: "lead", name: "workspace_status", args: {} });
+    emit(called("a", "workspace_status"));
     turns[0]?.finish();
     await tick();
     expect(sent).toEqual([
@@ -68,124 +85,97 @@ describe("AgentSession", () => {
     ]);
   });
 
-  it("工具调用带参数和递增的 callId；结果在下一步开始前、或这一轮结束时按名字对上", async () => {
-    const { session, sent, turns, outcomes, emit } = setup();
+  it("子助手读 a.sch、主程同时读 b.sch：结果各回各的步，子助手的步写明是它的", () => {
+    const { session, sent, emit } = setup();
     session.handle(start("t1"));
-    emit({ type: "tool_called", role: "lead", name: "workspace_read_file", args: { path: "a.txt" } });
-    emit({ type: "tool_called", role: "lead", name: "workspace_status", args: {} });
-    outcomes.push(
-      { name: "workspace_status", isError: false, text: "{}" },
-      { name: "workspace_read_file", isError: true, text: "没有这个文件" },
-    );
-    emit({ type: "turn_started", role: "lead", provider: "p", model: "m" }); // 下一步开始，上一步的结果先发出
-    emit({ type: "tool_called", role: "lead", name: "workspace_status", args: {} });
-    outcomes.push({ name: "workspace_status", isError: false, text: "第二次" });
-    turns[0]?.finish(); // 这一轮结束时再取一次
-    await tick();
-    const events = sent.flatMap((m) => (m.type === "turn/event" ? [m.event] : []));
-    expect(events).toEqual([
-      {
-        kind: "tool",
-        callId: 0,
-        name: "workspace_read_file",
-        input: '{\n  "path": "a.txt"\n}',
-        args: { path: "a.txt" },
-      },
-      { kind: "tool", callId: 1, name: "workspace_status", input: "{}", args: {} },
-      { kind: "tool_result", callId: 1, isError: false, text: "{}" },
-      { kind: "tool_result", callId: 0, isError: true, text: "没有这个文件" },
-      { kind: "tool", callId: 2, name: "workspace_status", input: "{}", args: {} },
-      { kind: "tool_result", callId: 2, isError: false, text: "第二次" },
+    const helper = { role: "reader", subagentRunId: "run-1", parentCallId: "c-delegate" };
+    emit(called("c-delegate", "delegate_subagent", { agent: "reader" }));
+    emit(called("c-a", "workspace_read_file", { path: "a.sch" }, helper));
+    emit(called("c-b", "workspace_read_file", { path: "b.sch" }));
+    emit(ended("c-b", "B 的内容"));
+    expect(stepsOnScreen(sent).map((p) => [summarizeTool(p).action, p.result?.text])).toEqual([
+      ["请一位子助手帮忙", undefined],
+      ["子助手 · 读取文件：a.sch", undefined],
+      ["读取文件：b.sch", "B 的内容"],
+    ]);
+    emit(ended("c-a", "A 的内容", false, helper));
+    expect(stepsOnScreen(sent).map((p) => p.result?.text)).toEqual([undefined, "A 的内容", "B 的内容"]);
+  });
+
+  it("第二个子助手带编号，同一个子助手的几步编号不变", () => {
+    const { session, sent, emit } = setup();
+    session.handle(start("t1"));
+    emit(called("a", "r", {}, { subagentRunId: "run-1" }));
+    emit(called("b", "r", {}, { subagentRunId: "run-2" }));
+    emit(called("c", "r", {}, { subagentRunId: "run-1" }));
+    expect(stepsOnScreen(sent).map((p) => summarizeTool(p).action)).toEqual([
+      "子助手 · 调用 r",
+      "子助手 2 · 调用 r",
+      "子助手 · 调用 r",
     ]);
   });
 
-  it("结果按工具名对上，不是按先后：两个不同的工具按调用顺序回结果也不串", async () => {
-    const { session, sent, turns, outcomes, emit } = setup();
+  it("两个并行的检查，快的做完马上显示，不等慢的，也不等这一轮结束", () => {
+    const { session, sent, emit } = setup();
     session.handle(start("t1"));
-    emit({ type: "tool_called", role: "lead", name: "a", args: {} });
-    emit({ type: "tool_called", role: "lead", name: "b", args: {} });
-    outcomes.push({ name: "a", isError: false, text: "A的" }, { name: "b", isError: false, text: "B的" });
-    turns[0]?.finish();
-    await tick();
-    const results = sent.flatMap((m) =>
-      m.type === "turn/event" && m.event.kind === "tool_result" ? [m.event] : [],
-    );
-    expect(results.map((r) => [r.callId, r.text])).toEqual([
-      [0, "A的"],
-      [1, "B的"],
-    ]);
+    emit(called("slow", "check"));
+    emit(called("fast", "check"));
+    emit(ended("fast", "快的"));
+    expect(sent.at(-1)).toEqual({
+      type: "turn/event",
+      turnId: "t1",
+      event: { kind: "tool_result", callId: 1, isError: false, text: "快的" },
+    });
+    expect(stepsOnScreen(sent).map((p) => p.result?.text)).toEqual([undefined, "快的"]);
   });
 
-  it("结果文字里的密钥也被抹掉", async () => {
-    const { session, sent, turns, outcomes, emit } = setup(
-      secretRedactor({ ANTHROPIC_API_KEY: "sk-ant-12345678" }),
-    );
+  it("中途停止：停下来的调用的结束事件在这一轮结束前发出，没有一步还在转圈", async () => {
+    const { session, sent, emit } = setup();
     session.handle(start("t1"));
-    emit({ type: "tool_called", role: "lead", name: "a", args: {} });
-    outcomes.push({ name: "a", isError: false, text: "token=sk-ant-12345678" });
-    turns[0]?.finish();
+    emit(called("a", "check"));
+    emit(called("b", "check"));
+    emit(ended("b", "做完了"));
+    session.handle({ type: "turn/cancel", turnId: "t1" });
+    emit(ended("a", "aborted", true));
     await tick();
+    expect(sent.at(-1)).toEqual({ type: "turn/end", turnId: "t1", outcome: "aborted" });
+    expect(stepsOnScreen(sent).map((p) => summarizeTool(p).state)).toEqual(["failed", "done"]);
+  });
+
+  it("结果文字里的密钥也被抹掉", () => {
+    const { session, sent, emit } = setup(secretRedactor({ ANTHROPIC_API_KEY: "sk-ant-12345678" }));
+    session.handle(start("t1"));
+    emit(called("a", "a"));
+    emit(ended("a", "token=sk-ant-12345678"));
     expect(JSON.stringify(sent)).not.toContain("sk-ant-12345678");
     expect(JSON.stringify(sent)).toContain("token=[已隐藏]");
   });
 
-  it("拦下的原因里引了参数原文，密钥照样抹掉", async () => {
+  it("拦下的原因里引了参数原文，密钥照样抹掉", () => {
     const { session, sent, emit } = setup(secretRedactor({ ANTHROPIC_API_KEY: "sk-ant-12345678" }));
     session.handle(start("t1"));
-    emit({ type: "tool_blocked", role: "lead", name: "a", reason: 'received: {"k":"sk-ant-12345678' });
-    await tick();
+    emit(called("a", "a"));
+    emit(blocked("a", "a", 'received: {"k":"sk-ant-12345678'));
     expect(JSON.stringify(sent)).toContain("[已隐藏]");
     expect(JSON.stringify(sent)).not.toContain("sk-ant-12345678");
   });
 
-  it("被拦下的调用也有 callId，它的错误结果照样对上", async () => {
-    const { session, sent, turns, outcomes, emit } = setup();
+  it("被拦下的调用是一步：同一个 callId 带上原因，错误结果也对上", () => {
+    const { session, sent, emit } = setup();
     session.handle(start("t1"));
-    emit({ type: "tool_blocked", role: "lead", name: "exec_project_command", reason: "只读模式" });
-    outcomes.push({ name: "exec_project_command", isError: true, text: "blocked" });
-    turns[0]?.finish();
-    await tick();
-    const events = sent.flatMap((m) => (m.type === "turn/event" ? [m.event] : []));
-    expect(events).toEqual([
-      { kind: "tool", callId: 0, name: "exec_project_command", input: "", blocked: "只读模式" },
-      { kind: "tool_result", callId: 0, isError: true, text: "blocked" },
+    emit(called("a", "exec_project_command"));
+    emit(blocked("a", "exec_project_command", "只读模式"));
+    emit(ended("a", "blocked", true));
+    expect(stepsOnScreen(sent)).toEqual([
+      expect.objectContaining({ callId: 0, blocked: "只读模式", result: { isError: true, text: "blocked" } }),
     ]);
   });
 
-  it("先报调用又报拦下的是同一步：同一个 callId，只占一个结果位", async () => {
-    const { session, sent, turns, outcomes, emit } = setup();
+  it("太长的参数和结果截断，参数过长就不发对象；密钥抹掉；每轮 callId 从 0 重来", async () => {
+    const { session, sent, turns, emit } = setup(secretRedactor({ ANTHROPIC_API_KEY: "sk-ant-12345678" }));
     session.handle(start("t1"));
-    emit({ type: "tool_called", role: "lead", name: "w", args: {} });
-    emit({ type: "tool_blocked", role: "lead", name: "w", reason: "不许" });
-    emit({ type: "tool_called", role: "lead", name: "w", args: {} });
-    outcomes.push({ name: "w", isError: true, text: "blocked" }, { name: "w", isError: false, text: "ok" });
-    turns[0]?.finish();
-    await tick();
-    const events = sent.flatMap((m) => (m.type === "turn/event" ? [m.event] : []));
-    expect(events.map((e) => [e.kind, (e as { callId: number }).callId])).toEqual([
-      ["tool", 0],
-      ["tool", 0],
-      ["tool", 1],
-      ["tool_result", 0],
-      ["tool_result", 1],
-    ]);
-  });
-
-  it("太长的参数和结果截断，参数过长就不发对象；密钥抹掉；对不上的结果丢掉；每轮 callId 从 0 重来", async () => {
-    const { session, sent, turns, outcomes, emit } = setup(
-      secretRedactor({ ANTHROPIC_API_KEY: "sk-ant-12345678" }),
-    );
-    session.handle(start("t1"));
-    emit({
-      type: "tool_called",
-      role: "lead",
-      name: "w",
-      args: { blob: "x".repeat(MAX_TOOL_TEXT_CHARS * 2), key: "sk-ant-12345678" },
-    });
-    outcomes.push(
-      { name: "w", isError: false, text: `${"y".repeat(MAX_TOOL_TEXT_CHARS + 10)}sk-ant-12345678` },
-      { name: "没调用过", isError: false, text: "z" },
-    );
+    emit(called("a", "w", { blob: "x".repeat(MAX_TOOL_TEXT_CHARS * 2), key: "sk-ant-12345678" }));
+    emit(ended("a", `${"y".repeat(MAX_TOOL_TEXT_CHARS + 10)}sk-ant-12345678`));
     turns[0]?.finish();
     await tick();
     const [call, result] = sent.flatMap((m) => (m.type === "turn/event" ? [m.event] : []));
@@ -195,15 +185,26 @@ describe("AgentSession", () => {
     expect((result as { text: string }).text.length).toBe(MAX_TOOL_TEXT_CHARS + 1);
     expect(sent.filter((m) => m.type === "turn/event")).toHaveLength(2);
     session.handle(start("t2"));
-    emit({ type: "tool_called", role: "lead", name: "w", args: {} });
+    emit(called("b", "w"));
     expect(sent.at(-1)).toMatchObject({ turnId: "t2", event: { callId: 0 } });
   });
 
-  it("参数里的密钥在发出去的文字里被抹掉", async () => {
+  it("参数里的密钥在发出去的文字里被抹掉", () => {
     const { session, sent, emit } = setup(secretRedactor({ ANTHROPIC_API_KEY: "sk-ant-12345678" }));
     session.handle(start("t1"));
-    emit({ type: "tool_called", role: "lead", name: "w", args: { k: "sk-ant-12345678" } });
+    emit(called("a", "w", { k: "sk-ant-12345678" }));
     expect(JSON.stringify(sent)).not.toContain("sk-ant-12345678");
+  });
+
+  it("跨截断边界的密钥先抹掉再截断，不漏前半段", () => {
+    const key = "sk-ant-12345678";
+    const { session, sent, emit } = setup(secretRedactor({ ANTHROPIC_API_KEY: key }));
+    session.handle(start("t1"));
+    emit(called("a", "w", { blob: `${"x".repeat(MAX_TOOL_TEXT_CHARS - 20)}${key}` }));
+    emit(ended("a", `${"y".repeat(MAX_TOOL_TEXT_CHARS - 6)}${key}`));
+    const wire = JSON.stringify(sent);
+    expect(wire).not.toContain("sk-ant");
+    expect(wire).not.toContain(key);
   });
 
   it("停在步数上限、反复失败时，用普通话说清楚，不露内部叫法", () => {
@@ -447,52 +448,6 @@ describe("对话文本与密钥抹除", () => {
       SHORT_KEY: "abc",
     });
     expect(redact("key=sk-ant-12345678, abc, C:/bin;C:/other")).toBe("key=[已隐藏], abc, C:/bin;C:/other");
-  });
-});
-
-describe("ToolOutcomeCursor", () => {
-  const result = (name: string, isError = false, text = "t") => ({
-    role: "user" as const,
-    blocks: [{ type: "tool_result", name, is_error: isError, blocks: [{ type: "text", text }] }],
-  });
-  const plain = { role: "user" as const, blocks: [{ type: "text", text: "hi" }] };
-
-  it("只取游标之后新出现的工具结果，按顺序；取过的不再给", () => {
-    const history = [result("old"), plain];
-    const cursor = new ToolOutcomeCursor(history.length); // 恢复的会话里已有的不发
-    expect(cursor.drain(history)).toEqual([]);
-    history.push({ role: "assistant" as never, blocks: [] }, result("a", true, "错"), result("b"));
-    expect(cursor.drain(history)).toEqual([
-      { name: "a", isError: true, text: "错" },
-      { name: "b", isError: false, text: "t" },
-    ]);
-    expect(cursor.drain(history)).toEqual([]);
-  });
-
-  it("一条消息里有多个结果都取；文字块拼起来；历史被压缩变短时游标跟着收回", () => {
-    const cursor = new ToolOutcomeCursor(0);
-    const multi = {
-      role: "user" as const,
-      blocks: [
-        {
-          type: "tool_result",
-          name: "a",
-          blocks: [
-            { type: "text", text: "1" },
-            { type: "text", text: "2" },
-          ],
-        },
-        { type: "tool_result", name: "b", is_error: true, blocks: [] },
-      ],
-    };
-    expect(cursor.drain([multi])).toEqual([
-      { name: "a", isError: false, text: "1\n2" },
-      { name: "b", isError: true, text: "" },
-    ]);
-    const longer = [plain, plain, plain];
-    cursor.drain(longer); // 游标走到 3
-    expect(cursor.drain([plain])).toEqual([]); // 压缩后历史只剩 1 条，游标收回到 1
-    expect(cursor.drain([plain, result("c")])).toEqual([{ name: "c", isError: false, text: "t" }]);
   });
 });
 

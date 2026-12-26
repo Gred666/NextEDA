@@ -44,6 +44,8 @@ const PEM_RE =
 // In JSON text a backslash is taken only together with the quote it escapes, or the JSON stops parsing.
 const AUTHORIZATION_RE =
   /(authorization(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(?:bearer|token|basic)\s+)([\w.~+/=-]{16,})/gi;
+const AUTHORIZATION_KEY_RE = /authorization$/i;
+const AUTHORIZATION_VALUE_RE = /^([ \t]*(?:bearer|token|basic)\s+)([\w.~+/=-]{16,})/i;
 
 /**
  * `name = value` where the name says it is a secret, in `.env`, JSON, YAML or code. Not the `nextPageToken` kind:
@@ -51,6 +53,9 @@ const AUTHORIZATION_RE =
  */
 const NAMED_RE =
   /((?:api[_-]?key|access[_-]?key|private[_-]?key|secret|(?<!(?:page|next|sync|continuation)[_-]?)token|passw(?:or)?d)(?:[_-]?(?:key|value|base))?s?(?:\\?["'])?[ \t]*[:=：][ \t]*(?:\\?["'])?)([^\s"'`\\,;&<>()[\]{}|]{16,})/gi;
+const NAMED_KEY_RE =
+  /(?:api[_-]?key|access[_-]?key|private[_-]?key|secret|(?<!(?:page|next|sync|continuation)[_-]?)token|passw(?:or)?d)(?:[_-]?(?:key|value|base))?s?$/i;
+const NAMED_VALUE_RE = /^[ \t]*([^\s"'`\\,;&<>()[\]{}|]{16,})/;
 
 /** Code and examples after such a name: `a.b.c`, `AN_ENV_NAME`, `$VAR`, a path or link, `your-key`. */
 const NOT_A_VALUE_RE =
@@ -61,6 +66,8 @@ const looksSecret = (value: string) =>
 
 export interface Redactor {
   text(text: string): string;
+  /** Redact tool arguments structurally, without round-tripping through JSON.parse. */
+  args(record: Record<string, unknown>): Record<string, unknown>;
   /** Every part of a message that is sent as text. Images are left alone. */
   message<T extends NeutralMessage>(message: T): T;
 }
@@ -90,21 +97,62 @@ export function createRedactor(known: Iterable<string | undefined>): Redactor {
   };
   const textBlock = <T extends { type: string }>(block: T): T =>
     block.type === "text" ? { ...block, text: text((block as unknown as TextBlock).text) } : block;
+  const redactValue = (value: unknown, fieldName?: string): unknown => {
+    if (typeof value === "string") {
+      let out = text(value);
+      if (fieldName !== undefined) {
+        if (AUTHORIZATION_KEY_RE.test(fieldName)) {
+          out = out.replace(AUTHORIZATION_VALUE_RE, (all, prefix: string, secret: string) =>
+            looksSecret(secret) ? prefix + placeholder(secret) : all,
+          );
+        } else if (NAMED_KEY_RE.test(fieldName)) {
+          out = out.replace(NAMED_VALUE_RE, (all, secret: string) =>
+            looksSecret(secret) ? all.slice(0, all.length - secret.length) + placeholder(secret) : all,
+          );
+        }
+      }
+      return out;
+    }
+    if (Array.isArray(value)) {
+      let changed = false;
+      const next = value.map((item) => {
+        const clean = redactValue(item);
+        if (clean !== item) changed = true;
+        return clean;
+      });
+      return changed ? next : value;
+    }
+    if (value !== null && typeof value === "object") {
+      return redactRecord(value as Record<string, unknown>);
+    }
+    return value;
+  };
+  const redactRecord = (record: Record<string, unknown>): Record<string, unknown> => {
+    let changed = false;
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(record)) {
+      const cleanKey = text(key);
+      const cleanItem = redactValue(item, key);
+      if (cleanKey !== key || cleanItem !== item) changed = true;
+      out[cleanKey] = cleanItem;
+    }
+    return changed ? out : record;
+  };
   return {
     text,
+    args: redactRecord,
     message<T extends NeutralMessage>(message: T): T {
       const all: Array<NeutralMessage["blocks"][number]> = message.blocks;
       const blocks = all.flatMap<NeutralMessage["blocks"][number]>((block) => {
         if (block.type === "tool_result") return [{ ...block, blocks: block.blocks.map(textBlock) }];
         if (block.type === "tool_call") {
-          const json = JSON.stringify(block.arguments);
-          const clean = text(json);
+          const cleanArgs = redactRecord(block.arguments);
           const broken = block.broken !== undefined ? text(block.broken) : undefined;
-          if (clean === json && broken === block.broken) return [block];
+          if (cleanArgs === block.arguments && broken === block.broken) return [block];
           return [
             {
               ...block,
-              ...(clean === json ? {} : { arguments: JSON.parse(clean) }),
+              ...(cleanArgs === block.arguments ? {} : { arguments: cleanArgs }),
               ...(broken !== undefined ? { broken } : {}),
             },
           ];

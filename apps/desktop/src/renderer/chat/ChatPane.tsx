@@ -227,9 +227,9 @@ function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () =>
   const last = item.parts.at(-1);
   // 有卡开着：这一轮在等你，不是在处理
   const asking = item.parts.some((p) => p.type === "decision" && p.state === "pending");
-  // 正文还没来、或者最后停在做完的工具调用上：在等模型。有一步正在做时，那一步自己带着信号
-  const step = last?.type === "decision" ? item.parts.at(-2) : last;
-  const busy = step?.type === "tool" && !step.result && !step.blocked;
+  // 正文还没来、或者最后停在做完的工具调用上：在等模型。有一步正在做时，那一步自己带着信号。
+  // 并行时后面的步可能先做完，所以看所有步
+  const busy = item.parts.some((p) => p.type === "tool" && !p.result && !p.blocked);
   const waiting =
     !asking && !busy && item.status === "streaming" && (item.thinking || !last || last.type !== "text");
   return (

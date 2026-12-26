@@ -13,6 +13,7 @@ export {
   runToolStep,
   type SubAgentRunOptions,
   stepLimitReply,
+  type ToolEventCall,
 } from "./agent.js";
 export {
   type CompactionOptions,

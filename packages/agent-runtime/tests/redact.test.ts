@@ -192,6 +192,33 @@ describe("createRedactor", () => {
     expect(createRedactor([]).message(message)).toEqual(message);
   });
 
+  it("redacts tool arguments structurally without failing JSON.parse on escape or quote collisions", () => {
+    const redactor = createRedactor(["ntoken_123456", "secret123\\", 'key":"val', 'a"b\\c\nd1234']);
+    const msg = use("write", {
+      newlineText: "line1\ntoken_123456",
+      quotedText: 'secret123"',
+      key: "val",
+      rich: 'a"b\\c\nd1234',
+      apiKey: "q8w7e6r5t4y3u2i1o0",
+      headers: { Authorization: "Bearer abc123def456ghi789" },
+      nextPageToken: "CAoQAhoLc3RhcnQ5OTk5",
+    });
+    const cleaned = redactor.message(msg);
+    const block = cleaned.blocks[0];
+    expect(block?.type).toBe("tool_call");
+    if (block?.type === "tool_call") {
+      expect(block.arguments.newlineText).toBe("line1\ntoken_123456");
+      expect(block.arguments.quotedText).toBe('secret123"');
+      expect(block.arguments.key).toBe("val");
+      expect(block.arguments.rich).toMatch(/^\[hidden-secret:[0-9a-f]{8}\]$/);
+      expect(block.arguments.apiKey).toMatch(/^\[hidden-secret:[0-9a-f]{8}\]$/);
+      expect((block.arguments.headers as Record<string, unknown>).Authorization).toMatch(
+        /^Bearer \[hidden-secret:[0-9a-f]{8}\]$/,
+      );
+      expect(block.arguments.nextPageToken).toBe("CAoQAhoLc3RhcnQ5OTk5");
+    }
+  });
+
   it("gives a known key with quotes or backslashes the same placeholder in plain text and JSON", () => {
     const tricky = 'pass"word\\1234';
     const clean = createRedactor([tricky]).text;

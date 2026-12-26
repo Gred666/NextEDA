@@ -10,7 +10,9 @@ type Tool = Extract<AgentPart, { type: "tool" }>;
 
 /** 挨着的几步工具调用。做着的时候一步步列出来；做完收成一行「画图用了 X 分 X 秒，共 N 步」，点开看每一步 */
 export function Steps({ tools, live, asking }: { tools: Tool[]; live: boolean; asking: boolean }) {
-  if (tools.length === 1 || live)
+  // 中间插进一句提示会把一串步分成两段：前一段里还有在做的（比如子助手没回来），也不能先收起来
+  const running = tools.some((t) => !t.result && !t.blocked && !t.stopped);
+  if (tools.length === 1 || live || running)
     return (
       <ul className={styles.steps}>
         {tools.map((t) => (

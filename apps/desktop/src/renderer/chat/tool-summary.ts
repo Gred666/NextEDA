@@ -141,13 +141,15 @@ export type ToolState = "running" | "done" | "failed" | "blocked";
 export interface ToolSummary {
   /** 做了什么、对哪个文件 */
   action: string;
-  /** 结果一句话；还在跑或被拦下时没有 */
+  /** 结果一句话；还在跑时没有 */
   outcome?: string;
   state: ToolState;
 }
 
 export function summarizeTool(tool: Tool): ToolSummary {
-  const action = summarizeCall(tool);
+  // 子助手的步和主程的混在一起，前面写明是谁做的
+  const who = tool.helper ? `子助手${tool.helper > 1 ? ` ${tool.helper}` : ""} · ` : "";
+  const action = who + summarizeCall(tool);
   if (tool.blocked) {
     // 这一条是运行时的英文原话，带内部工具名；展开这一步仍能看到原文
     const why = / is not permitted for (sub)?agent /.test(tool.blocked)
@@ -159,7 +161,8 @@ export function summarizeTool(tool: Tool): ToolSummary {
           : firstLine(tool.blocked);
     return { action, outcome: `已拦截：${why}`, state: "blocked" };
   }
-  if (!tool.result) return { action, state: "running" };
+  if (!tool.result)
+    return { action, state: "running", ...(tool.stopped ? { outcome: "停下时还没有结果" } : {}) };
   // 用户自己在卡上点了不同意：不是出错
   if (tool.result.isError && /the user did not approve/.test(tool.result.text))
     return { action, outcome: "你没有同意，没有执行", state: "done" };
