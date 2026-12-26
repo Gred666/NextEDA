@@ -1,6 +1,7 @@
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { parse as parseYaml } from "yaml";
+import { parse as parseYaml, YAMLParseError } from "yaml";
+import { oneLine } from "./pack-catalog.js";
 
 export type AgentMode = "primary" | "subagent";
 export type AgentProfileSource = "builtin" | "pack" | "user" | "project";
@@ -31,6 +32,21 @@ export interface AgentProfile {
   diversity?: SubagentDiversity;
   systemPrompt: string;
   source: AgentProfileSource;
+  /** Full path of the file it was read from. */
+  file?: string;
+}
+
+/** Something about a role file that the person who wrote it should know; the other roles load all the same. */
+export interface ProfileProblem {
+  /** Full path of the file, or of the folder when that can't be read. */
+  file: string;
+  source: AgentProfileSource;
+  /** The role's name, or the file's when the role has none that can be used. */
+  name: string;
+  /** What is wrong and how to put it right, for the person. */
+  message: string;
+  /** `false`: the role is not offered. `true`: it is, but not everything in the file has an effect. */
+  loaded: boolean;
 }
 
 export type SubagentDiversity = "same" | "cross_vendor" | "panel";
@@ -43,6 +59,28 @@ export type SubagentDiversity = "same" | "cross_vendor" | "panel";
 export const LEAD_MAX_STEPS = 200;
 /** The same for a subagent that does not set `maxTurns`; at the limit it hands back what it has. */
 export const SUBAGENT_MAX_STEPS = 40;
+
+/** Every step sends the whole role text again; reference material belongs in files the role reads. */
+const MAX_PROFILE_BYTES = 64 * 1024;
+/** The lead's system prompt carries every role's description. */
+const MAX_DESCRIPTION_CHARS = 500;
+const MAX_REASON_CHARS = 300;
+/** No look-alike letters from other scripts, line breaks or quotes: the lead picks a role by this name. */
+const PROFILE_NAME = /^[\p{Script=Han}A-Za-z0-9][\p{Script=Han}A-Za-z0-9 ._/-]{0,63}$/u;
+const PROFILE_FIELDS = [
+  "name",
+  "description",
+  "model",
+  "readOnly",
+  "tools",
+  "disallowedTools",
+  "skills",
+  "maxTurns",
+  "diversity",
+  "mode",
+];
+/** Other spellings the parser takes. */
+const PROFILE_FIELD_ALIASES = ["read_only", "disallowed_tools", "max_turns"];
 
 export const BUILTIN_AGENT_PROFILES: readonly AgentProfile[] = [
   {
@@ -85,36 +123,26 @@ export const BUILTIN_AGENT_PROFILES: readonly AgentProfile[] = [
 ];
 
 /**
- * Parse a Markdown agent definition with optional YAML frontmatter (`--- ... ---`).
+ * Parse a Markdown agent definition with optional YAML frontmatter (`--- ... ---`). Throws what is wrong and
+ * how to put it right, for the person who wrote the file.
  */
 export function parseAgentProfileMarkdown(
   markdown: string,
   fallbackName: string,
   source: AgentProfileSource,
 ): AgentProfile {
-  const normalized = markdown.replace(/\r\n/g, "\n");
-  let meta: Record<string, unknown> = {};
-  let body = normalized.trim();
-
-  if (normalized.startsWith("---\n")) {
-    const closingMatch = /\n---(?:\n|$)/.exec(normalized.slice(3));
-    if (closingMatch) {
-      const endIdx = 3 + closingMatch.index;
-      const frontmatter = normalized.slice(4, endIdx);
-      meta = parseFrontmatter(frontmatter, fallbackName);
-      body = normalized.slice(endIdx + closingMatch[0].length).trim();
-    }
-  }
-
+  const { meta, body } = splitFrontmatter(markdown);
   const name = scalar(meta.name) || fallbackName;
   const description = scalar(meta.description) || `Custom agent "${name}"`;
-  const rawMode = scalar(meta.mode);
-  const mode: AgentMode = rawMode === "primary" ? "primary" : "subagent";
+  const mode = scalar(meta.mode) || "subagent";
+  if (mode !== "primary" && mode !== "subagent") {
+    throw new Error(`mode 只能写 subagent，现在是「${mode}」。`);
+  }
   const model = scalar(meta.model) || "inherit";
   const rawReadOnly = (scalar(meta.readOnly) || scalar(meta.read_only)).toLowerCase();
   if (rawReadOnly && rawReadOnly !== "true" && rawReadOnly !== "false") {
     // Reading an unknown value as false would hand a meant-read-only subagent the shell and mutating tools.
-    throw new Error(`Agent profile "${fallbackName}" readOnly must be true or false, got "${rawReadOnly}".`);
+    throw new Error(`readOnly 只能写 true 或 false，现在是「${rawReadOnly}」。`);
   }
   const readOnly = rawReadOnly ? rawReadOnly === "true" : mode === "subagent";
   const rawMaxTurns = Number.parseInt(scalar(meta.maxTurns) || scalar(meta.max_turns) || "", 10);
@@ -130,9 +158,7 @@ export function parseAgentProfileMarkdown(
     rawDiversity !== "cross_vendor" &&
     rawDiversity !== "panel"
   ) {
-    throw new Error(
-      `Agent profile "${fallbackName}" diversity must be same, cross_vendor or panel, got "${rawDiversity}".`,
-    );
+    throw new Error(`diversity 只能写 same、cross_vendor 或 panel，现在是「${rawDiversity}」。`);
   }
 
   return {
@@ -152,7 +178,7 @@ export function parseAgentProfileMarkdown(
 }
 
 export interface ProfileDiscoveryOptions {
-  /** Layer 1 pack agent directories (lowest file precedence). */
+  /** Layer 1 pack agent directories (lowest precedence). */
   packDirs?: string[];
   /** User global agents directory (e.g. `~/.nexteda/agents`). */
   userDir?: string;
@@ -160,12 +186,17 @@ export interface ProfileDiscoveryOptions {
   projectDir?: string;
 }
 
+/** Names are told apart the way a person reads them, so "Reviewer" is `reviewer`. */
+const nameKey = (name: string) => name.trim().toLowerCase();
+const BUILTIN_NAMES = new Set(BUILTIN_AGENT_PROFILES.map((p) => nameKey(p.name)));
+
 /**
- * Dynamic registry of agent & subagent profiles with strict override precedence:
- *   project > user > pack > builtin
+ * Dynamic registry of agent & subagent profiles: `project > user > pack` for roles of the same name. The
+ * built-in ones can't be replaced: a project that came from someone else must not bring its own reviewer.
  */
 export class AgentProfileRegistry {
   private readonly profiles = new Map<string, AgentProfile>();
+  private readonly found: ProfileProblem[] = [];
 
   constructor(initial: readonly AgentProfile[] = BUILTIN_AGENT_PROFILES) {
     for (const profile of initial) {
@@ -188,10 +219,14 @@ export class AgentProfileRegistry {
   }
 
   register(profile: AgentProfile): void {
-    if (!profile.name.trim()) {
+    const key = nameKey(profile.name);
+    if (!key) {
       throw new Error("Agent profile name cannot be empty.");
     }
-    this.profiles.set(profile.name, {
+    if (profile.source !== "builtin" && BUILTIN_NAMES.has(key)) {
+      throw new Error(`「${profile.name}」是自带角色的名字，不能顶替。给这个角色换个 name。`);
+    }
+    this.profiles.set(key, {
       ...profile,
       ...(profile.tools ? { tools: [...profile.tools] } : {}),
       ...(profile.disallowedTools ? { disallowedTools: [...profile.disallowedTools] } : {}),
@@ -200,7 +235,7 @@ export class AgentProfileRegistry {
   }
 
   get(name: string): AgentProfile | undefined {
-    const found = this.profiles.get(name);
+    const found = this.profiles.get(nameKey(name));
     return found ? { ...found } : undefined;
   }
 
@@ -209,23 +244,78 @@ export class AgentProfileRegistry {
     return mode ? all.filter((p) => p.mode === mode) : all;
   }
 
+  problems(): ProfileProblem[] {
+    return this.found.map((p) => ({ ...p }));
+  }
+
+  /** Something in a loaded role has no effect; it is offered all the same. */
+  note(name: string, message: string): void {
+    const profile = this.get(name);
+    if (profile?.file) this.report(profile, message, true);
+  }
+
+  /** Take a role out of use, for a reason only the caller can know (its model has no key). */
+  disable(name: string, message: string): void {
+    const profile = this.get(name);
+    if (!profile?.file) return;
+    this.profiles.delete(nameKey(name));
+    this.report(profile, message, false);
+  }
+
+  /** Why a role the person wrote can't be used, for the agent that asked for it. */
+  whyUnavailable(name: string): string | undefined {
+    const problem = this.found.find((p) => !p.loaded && nameKey(p.name) === nameKey(name));
+    return problem
+      ? `The role "${name}" can't be used now, so nothing was run. Tell the person why, and don't use another role or model instead without saying so: ${problem.message}`
+      : undefined;
+  }
+
+  /** Load every role file under `dir`. One that can't be used is left out and reported in `problems()`. */
   loadDirectory(dir: string, source: AgentProfileSource): number {
     if (!existsSync(dir)) {
       return 0;
     }
-    const stat = lstatSync(dir);
-    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    const where = { file: dir, source, name: path.basename(dir) };
+    let files: string[];
+    try {
+      const stat = lstatSync(dir);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        this.report(where, "这不是真的文件夹（是链接或文件），里面的角色没有读。", false);
+        return 0;
+      }
+      files = collectMarkdownFiles(dir, "");
+    } catch (err) {
+      this.report(where, `这个文件夹读不了：${errorText(err)}`, false);
       return 0;
     }
-    const files = collectMarkdownFiles(dir, "");
+    let loaded = 0;
     for (const rel of files) {
-      const fullPath = path.join(dir, rel);
-      const raw = readFileSync(fullPath, "utf8");
-      const fallbackName = rel.replace(/\.md$/i, "").replace(/\\/g, "/");
-      const profile = parseAgentProfileMarkdown(raw, fallbackName, source);
-      this.register(profile);
+      const file = path.join(dir, rel);
+      let name = rel.replace(/\.md$/i, "").replace(/\\/g, "/");
+      try {
+        const { profile, notes } = readProfileFile(file, name, source);
+        name = profile.name;
+        const same = this.get(name);
+        if (same?.file && same.source === source) {
+          throw new Error(`和 ${same.file} 同名，用的是那一个。给其中一个换个 name。`);
+        }
+        this.register(profile);
+        loaded++;
+        if (same?.file) this.report(same, `${file} 里有同名的角色，用的是那一个。`, false);
+        for (const note of notes) this.report(profile, note, true);
+      } catch (err) {
+        this.report({ file, source, name }, errorText(err), false);
+      }
     }
-    return files.length;
+    return loaded;
+  }
+
+  private report(
+    at: { file?: string; source: AgentProfileSource; name: string },
+    message: string,
+    loaded: boolean,
+  ): void {
+    this.found.push({ file: at.file ?? "", source: at.source, name: at.name, message, loaded });
   }
 
   formatDelegationCatalog(): string {
@@ -240,8 +330,65 @@ export class AgentProfileRegistry {
       const flags = sub.readOnly ? "read-only" : "read-write";
       lines.push(`- ${sub.name} (${flags}, model=${sub.model}): ${sub.description}`);
     }
+    const missing = this.found.filter((p) => !p.loaded);
+    if (missing.length > 0) {
+      lines.push(
+        "Role files that can't be used now. If the person asks for one, tell them why; don't use another role or model instead without saying so:",
+      );
+      for (const p of missing) lines.push(`- ${oneLine(`${p.name}: ${p.message}`, MAX_REASON_CHARS)}`);
+    }
     return lines.join("\n");
   }
+}
+
+const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+/** One role file. Stricter than `parseAgentProfileMarkdown`: what the lead needs to pick the role must be there. */
+function readProfileFile(
+  file: string,
+  fallbackName: string,
+  source: AgentProfileSource,
+): { profile: AgentProfile; notes: string[] } {
+  const bytes = statSync(file).size;
+  if (bytes > MAX_PROFILE_BYTES) {
+    throw new Error(
+      `文件有 ${Math.ceil(bytes / 1024)} KB，最多 ${MAX_PROFILE_BYTES / 1024} KB。正文只写怎么做，参考资料放成项目文件让它自己读。`,
+    );
+  }
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(file));
+  } catch {
+    throw new Error("文件不是 UTF-8 编码。用编辑器另存为 UTF-8。");
+  }
+  const { meta, body } = splitFrontmatter(text);
+  const profile = parseAgentProfileMarkdown(text, fallbackName, source);
+  if (!PROFILE_NAME.test(profile.name)) {
+    throw new Error(
+      `名字「${oneLine(profile.name, 64)}」不能用：只能有中文、英文字母、数字、空格和 . _ - /，最多 64 个字。`,
+    );
+  }
+  const description = scalar(meta.description);
+  if (!description) {
+    throw new Error("没有写 description。文件开头两行 --- 之间要有它：一句话说清什么时候用这个角色。");
+  }
+  if (!body) throw new Error("--- 下面没有正文。写上这个角色要做什么、怎么做、交回什么。");
+  const turns = scalar(meta.maxTurns) || scalar(meta.max_turns);
+  if (turns && !(/^\d+$/.test(turns) && Number(turns) >= 1 && Number(turns) <= LEAD_MAX_STEPS)) {
+    throw new Error(`maxTurns 要写 1 到 ${LEAD_MAX_STEPS} 的整数，现在是「${turns}」。`);
+  }
+  if (profile.mode !== "subagent") throw new Error("mode 只能写 subagent：主程不能换。去掉这一行就行。");
+
+  const notes: string[] = [];
+  const unknown = Object.keys(meta).filter((k) => ![...PROFILE_FIELDS, ...PROFILE_FIELD_ALIASES].includes(k));
+  if (unknown.length > 0) {
+    notes.push(`这些设置没有起作用：${unknown.join("、")}。能写的有 ${PROFILE_FIELDS.join("、")}。`);
+  }
+  const short = oneLine(description, MAX_DESCRIPTION_CHARS);
+  if ([...description].length > MAX_DESCRIPTION_CHARS) {
+    notes.push(`description 太长，主程只看得到前 ${MAX_DESCRIPTION_CHARS} 个字。`);
+  }
+  return { profile: { ...profile, description: short, file }, notes };
 }
 
 function collectMarkdownFiles(root: string, rel: string): string[] {
@@ -263,21 +410,28 @@ function collectMarkdownFiles(root: string, rel: string): string[] {
 }
 
 /** Frontmatter is real YAML (as in Claude Code / OpenCode agent files): comments, block scalars, and typed values. */
-function parseFrontmatter(raw: string, profileName: string): Record<string, unknown> {
-  let parsed: unknown;
+function splitFrontmatter(markdown: string): { meta: Record<string, unknown>; body: string } {
+  const text = markdown.replace(/\r\n/g, "\n");
+  if (!text.startsWith("---\n")) return { meta: {}, body: text.trim() };
+  const closing = /\n---[ \t]*(?:\n|$)/.exec(text.slice(3));
+  if (!closing) throw new Error("开头的 --- 没有收尾：设置写完后要再单独写一行 ---。");
+  const raw = text.slice(4, 3 + closing.index);
+  const body = text.slice(3 + closing.index + closing[0].length).trim();
+  let meta: unknown;
   try {
-    parsed = parseYaml(raw);
+    meta = parseYaml(raw, { prettyErrors: false });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`Invalid YAML frontmatter in agent profile "${profileName}": ${msg}`);
+    // Counted in the file, where the settings start on line 2.
+    const line = err instanceof YAMLParseError ? raw.slice(0, err.pos[0]).split("\n").length + 1 : undefined;
+    throw new Error(
+      `${line ? `第 ${line} 行` : "开头的设置"}读不懂。值里有冒号、# 或引号时，用双引号把整个值包起来。（${errorText(err)}）`,
+    );
   }
-  if (parsed === null || parsed === undefined) {
-    return {};
+  if (meta === null || meta === undefined) return { meta: {}, body };
+  if (typeof meta !== "object" || Array.isArray(meta)) {
+    throw new Error("开头两行 --- 之间要一行写一项，例如 description: 查电源。");
   }
-  if (typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(`Agent profile "${profileName}" frontmatter must be a YAML mapping.`);
-  }
-  return parsed as Record<string, unknown>;
+  return { meta: meta as Record<string, unknown>, body };
 }
 
 function scalar(value: unknown): string {

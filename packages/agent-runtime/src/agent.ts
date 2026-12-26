@@ -1159,7 +1159,11 @@ export class LeadEngineerAgent {
     const agentName = String(args.agent ?? "");
     const brief = String(args.brief ?? "");
     const profile = this.profiles.get(agentName);
-    if (!profile) return { error: `Unknown subagent profile "${agentName}".` };
+    if (!profile) {
+      return {
+        error: this.profiles.whyUnavailable(agentName) ?? `Unknown subagent profile "${agentName}".`,
+      };
+    }
     if (profile.mode !== "subagent") {
       return { error: `Profile "${agentName}" is mode="${profile.mode}", not a subagent.` };
     }
@@ -1372,7 +1376,7 @@ export class LeadEngineerAgent {
     // The profile's own model comes first when it already is another family: it was chosen for this role.
     const own = this.router.resolveRoleTarget(profile.name, 0, profile.model);
     const ownFamily = vendorFamily(own.provider, own.model);
-    const ownUsable = available.some((t) => t.provider === own.provider && t.model === own.model);
+    const ownUsable = this.router.canReach(own.provider);
     const ordered =
       ownFamily && ownFamily !== leadFamily && ownUsable
         ? [{ family: ownFamily, target: own }, ...others.filter((f) => f.family !== ownFamily)]

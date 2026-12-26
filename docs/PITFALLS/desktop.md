@@ -208,3 +208,9 @@ Worker 崩溃的状态走 IPC，消息走端口并按帧合并，两条路没有
 ## 换默认模型前先看迁移指南的请求要求
 
 Claude Sonnet 5.6 起，思考块之前的 `system`、`tools`、消息变过就回 400。我们的历史折叠和中途授权插件都会变。假网关查不出这类错，单测只能查请求里带没带该带的字段。
+
+## `playwright test <词>` 比的是整条路径，工作区文件夹名也算
+
+2026-12-26 在 `546-agent-roles` 这个工作区里跑 `playwright test roles`，本来只想跑 3 条，结果 8 个文件 52 条全跑了：每个文件的路径里都有「roles」。其中没有自己带 `--user-data-dir` 的几个（`agent-worker`、`chat-ui`、`host-failure`、`shell`）读的是本机真实设置，11 条因此失败（设置里选的厂商没有密钥）。
+
+写到文件名：`playwright test e2e/roles.spec.ts`。拿不准时先加 `--list`，它只列不跑。
