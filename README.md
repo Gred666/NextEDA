@@ -118,6 +118,7 @@ python -I testcases/t1-model-adapter/check.py all
 | `crates/` | Rust 薄工程宿主（`nexteda-host`）与插件 SDK（`nexteda-plugin-sdk`） |
 | `plugins/` | 两层插件：数据包 `pack-jlceda-basics`、`pack-mcu-hardware-skills`、`pack-stackup-jlcpcb`、`pack-schematic-review`、`pack-scpi-instruments`；进程插件 `eda-jlceda`、`review-schematic`、`datasheet-extract`、`mfg-check`、`impedance-check`、`sim-ngspice`、`bringup`、`dev-scpi`、`dev-ut61eplus` |
 | `packs-trial/` | 试用中的经验包（`pack-jlceda-behaviors`）：宿主和安装包默认不加载，对照证明有用后移进 `plugins/`（#373） |
+| `optional-plugins/` | 用户自己决定装不装的插件，不随程序带：`meaning-search`（按意思搜经验库，一条命令构建出安装包，见 [说明](docs/按意思搜经验插件.md)） |
 | `packages/` | TS / Node Agent 编排运行时（`agent-runtime`） |
 | `testcases/` | 用例运行器（`run.mjs`）、验收与回归硬件用例（用例 1–7）及多模型适配样例（T1） |
 | `apps/desktop/` | Electron 桌面工作台（主程对话 + 图和检查结果） |

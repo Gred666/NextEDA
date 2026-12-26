@@ -204,3 +204,7 @@ mcp_stdio 并行跑时见过一次，在宿主里没有再复现。下面的机�
 ## 插件不由宿主启动，钉住就改用调用方给的工具说明
 
 `plugins_verify_tool_pins` 对没在宿主里跑的插件，钉的是调用方参数里的 `tools`。让某类进程插件不启动（`textEmbedding`）时，不单独处理，人就会看到一张要他批准模型自己编的说明的卡。
+
+## 下载到一半失败，删掉的半个文件又回来了（2026-12-26）
+
+用 `stream/promises` 的 `pipeline` 把下载写进文件，数据源里抛错后 `pipeline` 可能在文件还没关上时就报失败，紧接着的 `rmSync` 之后半个文件仍在（Windows、Node 24 实测）。改成 `fs.promises.open`，在 `finally` 里关上再删（`optional-plugins/meaning-search/lib/fetch.mjs`）。
