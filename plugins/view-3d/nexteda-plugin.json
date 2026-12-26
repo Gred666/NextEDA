@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "nexteda.view-3d",
+  "name": "3D 预览",
+  "description": "离线交互式查看 PCB 3D 模型，支持旋转缩放、适应窗口、正反面切换",
+  "version": "0.1.0",
+  "kind": "pack",
+  "license": "Apache-2.0",
+  "files": [
+    "NOTICE",
+    "board.html"
+  ],
+  "contentSha256": "f39b9bdead9a19b544c40111b5052a444ae649233d08f942371a941cab82fa68",
+  "views": [
+    {
+      "id": "board3d",
+      "title": "3D",
+      "file": "board.html"
+    }
+  ],
+  "permissions": {
+    "filesystem": "none",
+    "output": "none",
+    "network": "none",
+    "credentials": [],
+    "externalBinary": []
+  },
+  "signature": {
+    "publisher": "official",
+    "status": "unsigned-local"
+  }
+}
