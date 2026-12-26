@@ -88,7 +88,7 @@ const parsePlugins = (
       signature: str((p.signature as { status?: unknown } | undefined)?.status, "unknown"),
     };
     // 独立进程插件的工具要先经人授权才会出现在宿主的工具列表里；列表取不到时不下结论
-    return kind === "process" && toolNames
+    return kind === "process" && toolNames && !p.noModelTools
       ? { ...base, authorized: toolNames.some((n) => n.startsWith(toolPrefix(id))) }
       : base;
   });

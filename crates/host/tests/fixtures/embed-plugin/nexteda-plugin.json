@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "example.embed",
+  "name": "测试向量",
+  "description": "按字符算一个固定的向量，只给测试用",
+  "version": "1.0.0",
+  "kind": "process",
+  "license": "MIT",
+  "entry": "embed.mjs",
+  "files": ["embed.mjs"],
+  "permissions": { "filesystem": "none", "network": "none", "externalBinary": ["node"] },
+  "signature": { "publisher": "test", "status": "unsigned" },
+  "textEmbedding": { "tool": "embed", "dimensions": 32 }
+}
