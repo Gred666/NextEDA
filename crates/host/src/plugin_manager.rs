@@ -67,7 +67,12 @@ fn refused(problem: &PluginProblem) -> Value {
 fn reads_and_wont(m: &PluginManifest) -> (&'static str, Vec<&'static str>) {
     let mut wont = vec!["联网", "改你的文件", "运行别的程序"];
     if m.permissions.filesystem == FilesystemScope::ProjectReadonly {
-        ("这个项目里的文件，和插件自己的文件夹", wont)
+        // On Windows it gets copies of what a call names (`sandbox`), elsewhere the whole project.
+        let project = match cfg!(windows) {
+            true => "这个项目里调用时点名的文件（给它一份副本），和插件自己的文件夹",
+            false => "这个项目里的文件，和插件自己的文件夹",
+        };
+        (project, wont)
     } else {
         wont.insert(0, "看你的项目");
         ("插件自己的文件夹", wont)

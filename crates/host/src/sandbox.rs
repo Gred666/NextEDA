@@ -10,6 +10,8 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 const CLAIM_SUFFIX: &str = ".claim";
+/// Not material: the host's records and repository and package internals.
+const NOT_HANDED: [&str; 3] = [".nexteda", ".git", "node_modules"];
 const MAX_INPUT_FILES: usize = 4000;
 const MAX_INPUT_BYTES: u64 = 200 * 1024 * 1024;
 
@@ -30,6 +32,8 @@ pub(crate) fn sweep_inputs(dir: &Path) -> Result<()> {
 /// The copies made for one call; removed when the call is over.
 pub(crate) struct Inputs {
     dir: PathBuf,
+    /// Where all copies are, which may be under a folder an argument names.
+    copies: PathBuf,
     /// (what the plugin was told, what the caller wrote), longest first.
     renames: Vec<(String, String)>,
     files: usize,
@@ -65,6 +69,7 @@ impl Inputs {
         fs::create_dir(&dir).with_context(|| format!("create {}", dir.display()))?;
         let mut inputs = Self {
             dir,
+            copies: PathBuf::new(),
             renames: Vec::new(),
             files: 0,
             bytes: 0,
@@ -72,12 +77,15 @@ impl Inputs {
         };
         let project = project.canonicalize().context("resolve the project")?;
         let runs = runs.canonicalize().context("resolve the run folders")?;
+        inputs.copies = runs.join(".input");
         for value in arguments.values_mut() {
             inputs.visit(value, &project, &runs)?;
         }
         inputs
             .renames
             .sort_by_key(|(copy, _)| std::cmp::Reverse(copy.len()));
+        #[cfg(test)]
+        saved_while_staged(&project);
         Ok(inputs)
     }
 
@@ -112,14 +120,12 @@ impl Inputs {
         let Ok(real) = path.canonicalize() else {
             return Ok(None);
         };
-        let target = if let Ok(rest) = real.strip_prefix(runs) {
+        let target = if real.starts_with(&self.copies) {
+            return Ok(None);
+        } else if let Ok(rest) = real.strip_prefix(runs) {
             self.dir.join("runs").join(rest)
         } else if let Ok(rest) = real.strip_prefix(project) {
-            // Of the host's own folder only workcopies are material; the rest are records.
-            let mut parts = rest.iter();
-            if parts.next().is_some_and(|p| p == ".nexteda")
-                && parts.next().is_none_or(|p| p != "workcopy")
-            {
+            if not_handed(rest) {
                 return Ok(None);
             }
             self.dir.join("project").join(rest)
@@ -138,7 +144,7 @@ impl Inputs {
 
     fn copy_into(&mut self, from: &Path, to: &Path) -> Result<()> {
         let meta = fs::symlink_metadata(from)?;
-        if is_link_or_reparse(&meta) {
+        if is_link_or_reparse(&meta) || from == self.copies {
             return Ok(());
         }
         if meta.is_dir() {
@@ -146,10 +152,7 @@ impl Inputs {
             for entry in fs::read_dir(from)? {
                 let entry = entry?;
                 let name = entry.file_name();
-                if [".nexteda", ".git", "node_modules"]
-                    .iter()
-                    .any(|skip| name == *skip)
-                {
+                if NOT_HANDED.iter().any(|n| name.eq_ignore_ascii_case(n)) {
                     continue;
                 }
                 self.copy_into(&entry.path(), &to.join(name))?;
@@ -214,6 +217,23 @@ impl Inputs {
         }
         text
     }
+}
+
+/// Whether a path below the project names a record or an internal, however deep and however
+/// spelled. Of the host's own folder only workcopies are material.
+fn not_handed(rest: &Path) -> bool {
+    let mut parts = rest.iter();
+    while let Some(part) = parts.next() {
+        if !NOT_HANDED.iter().any(|n| part.eq_ignore_ascii_case(n)) {
+            continue;
+        }
+        let workcopy =
+            part.eq_ignore_ascii_case(".nexteda") && parts.next().is_some_and(|p| p == "workcopy");
+        if !workcopy {
+            return true;
+        }
+    }
+    false
 }
 
 /// On a local drive, or on the same share as the project. Asking about any other share would
@@ -301,6 +321,26 @@ fn abandoned(dir: &Path, clean: impl Fn(&str) -> std::io::Result<()>) -> Result<
         }
     }
     Ok(())
+}
+
+/// Files a test saves over once the next copies of them are made.
+#[cfg(test)]
+static SAVES: std::sync::Mutex<Vec<(PathBuf, &str)>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn saved_after_staging(file: PathBuf, text: &'static str) {
+    SAVES.lock().unwrap().push((file, text));
+}
+
+#[cfg(test)]
+fn saved_while_staged(project: &Path) {
+    SAVES.lock().unwrap().retain(|(file, text)| {
+        let here = file.canonicalize().is_ok_and(|f| f.starts_with(project));
+        if here {
+            fs::write(file, text).unwrap();
+        }
+        !here
+    });
 }
 
 #[cfg(test)]
@@ -450,6 +490,49 @@ mod tests {
         let refused = Inputs::stage(&mut args, &project, tmp.path(), &dir);
         assert!(refused.is_err_and(|e| e.to_string().contains("太多")));
         assert_eq!(left_in(&dir)?, ["lock"], "half a copy was left");
+        Ok(())
+    }
+
+    /// The run folders hold the copies themselves, and records have other names than at the top.
+    #[test]
+    fn naming_the_run_folders_or_a_record_hands_over_neither_copies_nor_records() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let project = tmp.path().join("p");
+        let runs = project.join(".nexteda").join("runs");
+        fs::create_dir_all(runs.join("a").join("1"))?;
+        fs::write(runs.join("a").join("1").join("out.txt"), "earlier")?;
+        let records = [
+            project.join(".git").join("config"),
+            project.join("sub").join(".git").join("config"),
+            project.join("sub").join(".NextEDA").join("evidence.jsonl"),
+            project.join("Node_Modules").join("x.js"),
+        ];
+        for file in &records {
+            fs::create_dir_all(file.parent().context("parent")?)?;
+            fs::write(file, "secret")?;
+        }
+        let dir = input_dir(&runs, "b")?;
+        let other = Claim::take(&dir, "other")?;
+        fs::create_dir_all(dir.join("other"))?;
+        fs::write(dir.join("other").join("copied.txt"), "another call's")?;
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+
+        let named: Vec<String> = records.iter().map(|p| text(p)).collect();
+        let mut args = Map::new();
+        args.insert("named".to_owned(), json!(named));
+        args.insert("copies".to_owned(), json!(text(&dir)));
+        args.insert("runs".to_owned(), json!(text(&runs)));
+        args.insert("sub".to_owned(), json!(text(&project.join("sub"))));
+        let inputs = Inputs::stage(&mut args, &project, &runs, &dir)?;
+        assert_eq!(args["named"], json!(named));
+        assert_eq!(args["copies"], json!(text(&dir)));
+        let copy = Path::new(args["runs"].as_str().context("runs")?);
+        assert_eq!(fs::read_to_string(copy.join("a/1/out.txt"))?, "earlier");
+        assert!(!copy.join(".input").exists(), "copies of copies");
+        let sub = Path::new(args["sub"].as_str().context("sub")?);
+        assert!(!sub.join(".git").exists() && !sub.join(".NextEDA").exists());
+        drop(inputs);
+        drop(other);
         Ok(())
     }
 

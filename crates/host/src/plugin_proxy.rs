@@ -617,30 +617,6 @@ impl ProcessPlugins {
         // The client's `_meta` is not forwarded: the host sets the only keys a plugin gets.
         let mut params = CallToolRequestParams::new(tool.to_owned());
         params.arguments = arguments(run.as_ref().map(|r| r.path.as_path()))?;
-        let contained = match &self.launch {
-            Some(launch) => launch.contains(&plugin.dir)?.map(|_| launch.clone()),
-            None => None,
-        };
-        // Removed when this call is over, however it ends.
-        let inputs = match (contained, params.arguments.take()) {
-            (Some(launch), Some(mut handed))
-                if plugin.manifest.permissions.filesystem == FilesystemScope::ProjectReadonly =>
-            {
-                let (runs, slug) = (runs_root.to_path_buf(), plugin_tool_slug(id)?);
-                let staged = blocking(move || {
-                    let dir = input_dir(&runs, &slug)?;
-                    let inputs = Inputs::stage(&mut handed, &launch.project_root, &runs, &dir)?;
-                    Ok((handed, inputs))
-                });
-                let (handed, inputs) = staged.await?;
-                params.arguments = Some(handed);
-                Some(inputs)
-            }
-            (_, handed) => {
-                params.arguments = handed;
-                None
-            }
-        };
         let mut meta = MetaObject::default();
         if let Some(run) = &run {
             let (key, value) = run.request_meta();
@@ -689,6 +665,32 @@ impl ProcessPlugins {
                     Ok((book, open))
                 });
                 Some(opened.await?)
+            }
+        };
+        let contained = match &self.launch {
+            Some(launch) => launch.contains(&plugin.dir)?.map(|_| launch.clone()),
+            None => None,
+        };
+        // After the receipt has hashed the originals: a file saved in between then shows as changed
+        // during the call, rather than the copy's older text passing for what was checked.
+        // The copies are removed when this call is over, however it ends.
+        let inputs = match (contained, params.arguments.take()) {
+            (Some(launch), Some(mut handed))
+                if plugin.manifest.permissions.filesystem == FilesystemScope::ProjectReadonly =>
+            {
+                let (runs, slug) = (runs_root.to_path_buf(), plugin_tool_slug(id)?);
+                let staged = blocking(move || {
+                    let dir = input_dir(&runs, &slug)?;
+                    let inputs = Inputs::stage(&mut handed, &launch.project_root, &runs, &dir)?;
+                    Ok((handed, inputs))
+                });
+                let (handed, inputs) = staged.await?;
+                params.arguments = Some(handed);
+                Some(inputs)
+            }
+            (_, handed) => {
+                params.arguments = handed;
+                None
             }
         };
         let answer = self
@@ -1052,6 +1054,11 @@ mod tests {
     }
 
     async fn probe() -> Rig {
+        probe_as("none").await
+    }
+
+    /// The probe as an installed plugin with this `filesystem` permission.
+    async fn probe_as(filesystem: &str) -> Rig {
         let exe = std::env::current_exe().unwrap();
         let built = exe
             .parent()
@@ -1084,7 +1091,7 @@ mod tests {
             "files": files,
             "contentSha256": compute_plugin_content_sha256(&at("plugins/supply"), &files).unwrap(),
             "permissions": {
-                "filesystem": "none", "output": "run-dir",
+                "filesystem": filesystem, "output": "run-dir",
                 "network": "allowlist:open.jlcpcb.com", "credentials": [JLCPCB_OPENAPI],
                 "externalBinary": [],
             },
@@ -1109,17 +1116,21 @@ mod tests {
             }),
             ..Default::default()
         };
+        // As the host names it, or the receipt takes its files for outside the project.
+        let project = at("project").canonicalize().unwrap();
         let plugins = seeded
             .start(
                 &load_plugins(&at("plugins")).unwrap(),
                 LaunchContext {
                     host_dir: at("bin"),
                     node: None,
-                    project_root: at("project"),
-                    runs_root: at("project/runs"),
+                    runs_root: project.join("runs"),
+                    project_root: project,
                     node_major: None,
                     allow_node_network: false,
-                    contain: None,
+                    contain: (filesystem != "none").then(|| crate::plugin_launch::Contain {
+                        installed: at("plugins"),
+                    }),
                 },
                 Duration::from_secs(20),
             )
@@ -1222,6 +1233,54 @@ mod tests {
             );
         }
         probe.assert_no_file_holds_the_key();
+    }
+
+    /// The receipt hashes what a call names before the plugin's copy of it is made, so a file
+    /// saved in between shows as changed during the call, never as what was checked.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_saved_after_the_copy_is_not_reported_as_the_one_checked() {
+        let rig = probe_as("project-readonly").await;
+        let project = rig.dir.path().join("project");
+        let board = project.join("board.txt");
+        fs::write(&board, "seen").unwrap();
+        crate::sandbox::saved_after_staging(board.clone(), "saved later");
+        let arguments = rmcp::object!({ "mode": "plain", "file": board.to_string_lossy() });
+        let result = rig
+            .plugins
+            .call(
+                &rig.plugins
+                    .target("nexteda_supply_jlcpcb__probe")
+                    .expect("hosted tool"),
+                CallArguments {
+                    asked: Some(arguments.clone()),
+                    handed: Some(arguments),
+                    ..CallArguments::default()
+                },
+                None,
+                &project.join("mcp-pins.json"),
+                &project.join("runs"),
+                std::future::pending(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(result.is_error, Some(true), "{result:?}");
+        let receipts = project.join("receipts/nexteda_supply_jlcpcb");
+        let receipt = fs::read_dir(receipts).unwrap().next().unwrap().unwrap();
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&fs::read(receipt.path()).unwrap()).unwrap();
+        let input = &receipt["inputs"][0];
+        assert_eq!(input["path"], "board.txt", "{receipt}");
+        assert_eq!(
+            input["sha256"],
+            nexteda_plugin_sdk::hex_sha256(b"seen"),
+            "{receipt}"
+        );
+        assert_eq!(
+            input["sha256After"],
+            nexteda_plugin_sdk::hex_sha256(b"saved later"),
+            "{receipt}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
