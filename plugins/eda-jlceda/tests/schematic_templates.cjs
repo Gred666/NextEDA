@@ -109,7 +109,7 @@ test('resolve answers every number and never guesses a part', async () => {
     sch_PrimitiveComponent:{getAll:async type => type === 'sheet' ? [{getState_PrimitiveId:() => 'frame'}] : []},
     sch_Primitive:{getPrimitivesBBox:async ids => ids},
   };
-  const found = await run(source('common.js') + source('resolve.js'), eda, {target, lcsc:['C1', 'C2', 'C3', 'C4', 'C5']});
+  const found = await run(source('common.js') + source('library.js') + source('resolve.js'), eda, {target, lcsc:['C1', 'C2', 'C3', 'C4', 'C5']});
   assert.deepEqual(found.library.C1, {name:'C1_n', libraryUuid:'lib', body:'body', pins:['pin']});
   assert.match(found.library.C2.error, /matches 2 library devices/);
   assert.match(found.library.C3.error, /2 units/);
@@ -133,4 +133,20 @@ test('target needs a page name only when the board has several pages', async () 
   // The schematic review reads every page and needs just one to start from.
   assert.equal((await pick(['P1', 'P2'], undefined, true)).pageName, 'P1');
   await assert.rejects(pick([], undefined, true), /select one schematic page/);
+});
+
+test('a placed part is the current library entry of its number, not an old one', async () => {
+  const entry = (name, mpn) => ({name, libraryUuid:'lib', symbol:{uuid:'s', libraryUuid:'lib'}, otherProperty:{'Supplier Part':'C15127', 'Manufacturer Part':mpn}});
+  const added = [];
+  const eda = {
+    dmt_Project:{getCurrentProjectInfo:async () => ({uuid:target.projectId})},
+    lib_Device:{getByLcscIds:async ids => [[entry('AO3401A_P', ''), entry('AO3401A_C15127', 'AO3401A')].slice(0, ids.length)]},
+    lib_Symbol:{getGeometry:async () => ({fullBBox:{minX:0}})},
+    sch_SourcePrimitiveComponent:{add:async options => {added.push(options.name); return {ok:false};}},
+  };
+  const place = supplier_part => run(source('common.js').replace(/async function schematic\(\) \{/, 'async function schematic() { return {parts:{}, wires:{}, nets:{}};') +
+    source('library.js') + source('edit.js'), eda, {target, changes:[{kind:'Place', supplier_part, designator:'Q1'}]});
+  await assert.rejects(place('C15127'), /"ok":false/);
+  assert.deepEqual(added, ['AO3401A_C15127']);
+  await assert.rejects(place('C7'), /C7 is not in the part library/);
 });
