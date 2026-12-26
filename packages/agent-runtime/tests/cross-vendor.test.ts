@@ -414,6 +414,8 @@ describe("profile frontmatter", () => {
     expect(
       parseAgentProfileMarkdown("---\nmode: subagent\n---\nbody", "p", "project").diversity,
     ).toBeUndefined();
-    expect(() => parseAgentProfileMarkdown(md("all"), "p", "project")).toThrow(/diversity must be/);
+    expect(() => parseAgentProfileMarkdown(md("all"), "p", "project")).toThrow(
+      /diversity 只能写 same、cross_vendor 或 panel/,
+    );
   });
 });

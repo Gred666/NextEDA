@@ -134,11 +134,16 @@ export class ModelRouter implements ModelTransport {
       const key = `${r.provider}/${r.model}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      const preset = this.registry.get(r.provider);
-      if (!preset || this.registry.resolveApiKeys(preset, undefined, this.env).length === 0) continue;
+      if (!this.canReach(r.provider)) continue;
       out.push({ provider: r.provider, model: r.model, ...(r.effort ? { effort: r.effort } : {}) });
     }
     return out;
+  }
+
+  /** Whether requests to this provider can be sent: it is registered and has a key, or takes none. */
+  canReach(provider: string): boolean {
+    const preset = this.registry.get(provider);
+    return preset !== undefined && this.registry.resolveApiKeys(preset, undefined, this.env).length > 0;
   }
 
   /** The families among `availableTargets()`, each with its first model, in the same order. */

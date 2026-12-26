@@ -1,6 +1,15 @@
 // Commands through the real host's `guard-exec`. Skipped where there is no built host; CI's
 // testcases job builds it and runs this file.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,8 +28,10 @@ describe.runIf(process.platform === "win32" && existsSync(hostBin))(
     let project: string;
     let guard: CommandGuard;
     const saved = { data: process.env.NEXTEDA_DATA_DIR, key: process.env.ANTHROPIC_API_KEY };
+    // The person said yes to everything: what stops a command here is the guard, not the question.
+    const policy = new PolicyEngine({ approvalHandler: async () => ({ approved: true }) });
     const run = (command: string, extra: { timeoutMs?: number; signal?: AbortSignal } = {}) =>
-      execProjectCommand(new PolicyEngine(), { projectRoot: project, command, guard, ...extra });
+      execProjectCommand(policy, { projectRoot: project, command, guard, ...extra });
 
     beforeAll(() => {
       root = mkdtempSync(path.join(os.tmpdir(), "nexteda guard 测试-"));
@@ -55,6 +66,26 @@ describe.runIf(process.platform === "win32" && existsSync(hostBin))(
       const read = await run('type "..\\settings\\keys.json" & set ANTHROPIC');
       expect(read.stdout + read.stderr).not.toContain("SECRET");
       expect(read.stdout).not.toContain("test-value-not-a-key");
+    });
+
+    it("keeps role files out of reach, one moved in by hand included (#546)", async () => {
+      const mine = path.join(root, "data", "agents");
+      const projects = path.join(project, ".nexteda", "agents");
+      for (const dir of [mine, projects]) {
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(path.join(dir, "own.md"), "own");
+        // A moved file keeps the access rules of the folder it came from.
+        writeFileSync(path.join(project, "moved.md"), "moved");
+        renameSync(path.join(project, "moved.md"), path.join(dir, "moved.md"));
+        for (const name of ["own.md", "moved.md", "new.md"]) {
+          const result = await run(`echo forged>>"${path.join(dir, name)}"`);
+          expect(result.executed, name).toBe(true);
+          expect(result.exitCode, name).not.toBe(0);
+        }
+        expect(readdirSync(dir).sort()).toEqual(["moved.md", "own.md"]);
+        expect(readFileSync(path.join(dir, "own.md"), "utf8")).toBe("own");
+        expect(readFileSync(path.join(dir, "moved.md"), "utf8")).toBe("moved");
+      }
     });
 
     it("kills the whole tree on timeout and on cancel", async () => {
