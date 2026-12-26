@@ -139,6 +139,33 @@ export async function startGateway(script?: Script): Promise<Gateway> {
           if (slow) aborted++;
         }
       });
+      // 子 Agent 的请求不是流式的：回一整条消息
+      if (body.stream !== true) {
+        const callsTool = toolCall && toolResult === undefined;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: "msg_1",
+            type: "message",
+            role: "assistant",
+            model: "gateway-test",
+            content: callsTool
+              ? [
+                  {
+                    type: "tool_use",
+                    id: `toolu_n${requests.length}`,
+                    name: toolCall[1],
+                    input: JSON.parse(toolCall[2] ?? "{}"),
+                  },
+                ]
+              : [{ type: "text", text: scripted?.say ?? `收到：${toolResult ?? lastUserText(body)}。` }],
+            stop_reason: callsTool ? "tool_use" : "end_turn",
+            stop_sequence: null,
+            usage: { input_tokens: 10, output_tokens: 5 },
+          }),
+        );
+        return;
+      }
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.write(
         sse("message_start", {

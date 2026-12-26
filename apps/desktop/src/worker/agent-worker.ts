@@ -30,6 +30,7 @@ import { exportBundle } from "./export-bundle";
 import { explainModelError } from "./model-errors";
 import { reportModels } from "./model-list";
 import { customWindowProbe, providerRegistry } from "./registry";
+import { loadRoles } from "./roles";
 import { leadTarget } from "./target";
 
 /** 跨天会话的 id：一个项目目录一份对话 */
@@ -103,6 +104,7 @@ async function createSession(
   board: BoardFeed | undefined;
   eda: EdaProbe | undefined;
   facts: DesignFacts;
+  roles: ServerMessage;
   exportTo: (outputPath: string) => void;
   latestModels: () => ServerMessage | undefined;
 }> {
@@ -153,6 +155,15 @@ async function createSession(
   const host = rawHost ? facts.wrap(diffCards.wrap(rawHost)) : undefined;
   // 项目要连宿主却没连上：宿主管的球权和写保护都没了，退回只读，不放开本机命令
   if (config.host && config.projectDir && !host) policy.setUntrustedReadonly(true);
+  // 宿主打开项目时补好了角色文件的保护，之后才读
+  const roles = loadRoles({
+    env: process.env,
+    ...(config.projectDir ? { projectDir: config.projectDir } : {}),
+    trusted: !policy.isUntrustedReadonly(),
+    registry,
+    router,
+    ...(host ? { hostTools: (await host.listTools()).map((t) => t.name) } : {}),
+  });
   // 宿主里装了技能包：把目录放进系统提示词的静态前缀，主程按目录用 pack_read 现读正文（#254）。
   // 一个会话取一次，内容不变字节就不变，不破坏提示缓存
   const packCatalog = host ? await buildPackCatalog(host) : "";
@@ -185,6 +196,7 @@ async function createSession(
         transport,
         router,
         policy,
+        profiles: roles.profiles,
         ...(agentHost ? { host: agentHost } : {}),
         ...(packCatalog ? { skillsMarkdown: packCatalog } : {}),
         sessionStore,
@@ -253,7 +265,16 @@ async function createSession(
     models = { type: "models", ...report };
     send(models);
   });
-  return { session, hostStatus, board, eda, facts, exportTo, latestModels: () => models };
+  return {
+    session,
+    hostStatus,
+    board,
+    eda,
+    facts,
+    roles: { type: "roles", ...roles.report },
+    exportTo,
+    latestModels: () => models,
+  };
 }
 
 async function main(): Promise<void> {
@@ -263,7 +284,7 @@ async function main(): Promise<void> {
   const send = (message: ServerMessage) => {
     for (const port of ports) port.postMessage(message);
   };
-  const { session, hostStatus, board, eda, facts, exportTo, latestModels } = await createSession(
+  const { session, hostStatus, board, eda, facts, roles, exportTo, latestModels } = await createSession(
     config,
     send,
   );
@@ -286,6 +307,7 @@ async function main(): Promise<void> {
     });
     port.start();
     port.postMessage(session.hello());
+    port.postMessage(roles);
     for (const pending of session.pendingDecisions()) port.postMessage(pending);
     const latest = board?.latest();
     if (latest) port.postMessage({ type: "board", ...latest });

@@ -83,6 +83,38 @@ export interface ModelsReport {
   reviewer?: ModelInfo & { provider: string };
 }
 
+/** 主程能派的一个角色（子 Agent） */
+export interface RoleInfo {
+  name: string;
+  /** 什么时候用它，一行 */
+  description: string;
+  /** 自带、技能包带的、用户自己的、项目带的 */
+  source: "builtin" | "pack" | "user" | "project";
+  readOnly: boolean;
+  /** 实际用的模型，`provider/model` */
+  runsOn: string;
+  /** 角色文件的完整路径；自带的没有 */
+  file?: string;
+}
+
+/** 一个角色文件有问题，别的角色照常用。`message` 写了哪里错、怎么改，直接给用户看 */
+export interface RoleProblem {
+  /** 文件的完整路径；整个文件夹读不了时是文件夹 */
+  file: string;
+  source: RoleInfo["source"];
+  name: string;
+  message: string;
+  /** 假：这个角色没有用上。真：能用，但文件里有的写法不起作用 */
+  loaded: boolean;
+}
+
+export interface RolesReport {
+  roles: RoleInfo[];
+  problems: RoleProblem[];
+  /** 项目里有角色文件，但项目没有信任，所以没读 */
+  projectRolesOff: boolean;
+}
+
 export interface TranscriptEntry {
   role: "user" | "assistant";
   text: string;
@@ -371,6 +403,8 @@ export type ServerMessage =
   /** 授权插件没有成功（用户拒绝不算） */
   | { type: "plugin/authorize-failed"; message: string }
   | ({ type: "models" } & ModelsReport)
+  /** 能派哪些角色、哪些角色文件有问题；窗口接上时发，改了文件要重新打开项目才变 */
+  | ({ type: "roles" } & RolesReport)
   /** 导出交付包进行到哪了 */
   | { type: "export"; status: ExportStatus }
   | { type: "turn/event"; turnId: string; event: TurnEvent }
