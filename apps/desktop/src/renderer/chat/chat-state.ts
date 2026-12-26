@@ -410,8 +410,13 @@ function onHello(state: ChatState, transcript: TranscriptEntry[], unfinished?: U
       noteSeq: state.noteSeq + 1,
     };
   }
-  // 对话是空的：界面上已有内容时，上一轮怎么结束的还看得见
-  return { ...state, items: state.items.length > 0 ? state.items : note, restarted: false };
+  const onlyUnfinished = state.items.length === 1 && state.items[0]?.id === "h-unfinished";
+  // 对话是空的：界面上已有真实对话时，上一轮怎么结束的还看得见；只有上一条恢复提示时按新的 hello 更新
+  return {
+    ...state,
+    items: state.items.length > 0 && !onlyUnfinished ? state.items : note,
+    restarted: false,
+  };
 }
 
 function applyEvent(

@@ -379,6 +379,28 @@ describe("AgentSession", () => {
     });
   });
 
+  it("上一轮未进对话的原话先抹密钥再截断，跨边界也不漏", () => {
+    const secret = "custom-token-98765432";
+    const session = new AgentSession(
+      () => ({
+        runTurn: async () => {},
+        transcript: () => [],
+        lastTurn: () => ({
+          ...last("failed", false),
+          said: `${"网".repeat(MAX_TOOL_TEXT_CHARS - 6)}${secret}`,
+        }),
+      }),
+      () => {},
+      secretRedactor({ CUSTOM_API_TOKEN: secret }),
+      () => ({ message: "这一轮没有做完。出错" }),
+    );
+    const hello = session.hello();
+    const text = hello.type === "hello" ? hello.unfinished?.text : undefined;
+    expect(text).toContain("[已隐藏]");
+    expect(text).not.toContain("custom-token");
+    expect(text).not.toContain(secret);
+  });
+
   it("上一轮做完了、或没有记录：hello 不说什么；记录读不出来要说", () => {
     expect(unfinished(() => last("completed", true))).toBeUndefined();
     expect(unfinished(() => undefined)).toBeUndefined();

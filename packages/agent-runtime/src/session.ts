@@ -72,7 +72,7 @@ export interface LoadedSession {
   recordCount: number;
 }
 
-const SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+export const SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 
 /** The input of one request, or of a sum, whose cache reads are known. */
 const cacheReported = (u: TokenUsage) =>

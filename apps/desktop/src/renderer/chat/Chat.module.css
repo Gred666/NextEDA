@@ -169,6 +169,7 @@
 
 /* 引的原话保留换行 */
 .said {
+  min-width: 0;
   white-space: pre-wrap;
 }
 

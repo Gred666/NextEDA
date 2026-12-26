@@ -568,6 +568,8 @@ export class LeadEngineerAgent {
   }
 
   private recordToolEvent(event: AgentEvent): void {
+    // Out-of-band reviews (e.g. runCrossVendorReview) have no parentCallId and do not belong to `this.turn`.
+    if ("subagentRunId" in event && event.subagentRunId && !event.parentCallId) return;
     if (event.type === "tool_blocked") this.blockedCalls.add(event.callId);
     if (event.type !== "tool_ended") return;
     const { callId, name, durationMs, isError, text, subagentRunId } = event;
@@ -1537,7 +1539,7 @@ export class LeadEngineerAgent {
         { ...this.target, promptCacheKey: this.cacheKeyFor(profile.name) };
 
     const run = { role: profile.name, runId: subagentRunId };
-    this.record({ kind: "run_start", ...run });
+    if (parentCallId) this.record({ kind: "run_start", ...run });
     let cut: TurnEndReason | undefined;
     const reply = await runSubAgent({
       profile,
@@ -1575,16 +1577,18 @@ export class LeadEngineerAgent {
         );
       },
     }).catch((err: unknown) => {
-      this.record({ kind: "run_end", ...run, ...turnEndingOf(err, signal) });
+      if (parentCallId) this.record({ kind: "run_end", ...run, ...turnEndingOf(err, signal) });
       throw err;
     });
     const cause = reply.unfinished?.cause;
-    this.record({
-      kind: "run_end",
-      ...run,
-      reason: cut ?? (cause ? "failed" : "completed"),
-      ...(cause ? { message: cause } : {}),
-    });
+    if (parentCallId) {
+      this.record({
+        kind: "run_end",
+        ...run,
+        reason: cut ?? (cause ? "failed" : "completed"),
+        ...(cause ? { message: cause } : {}),
+      });
+    }
     return reply;
   }
 }

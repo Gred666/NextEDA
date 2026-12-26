@@ -116,10 +116,11 @@ export class AgentSession {
     }
     // 一步模型回复都没有的话，这句话没存进对话
     if (!last.answered && last.said) {
+      const said = this.redact(last.said);
       // 一次最多能发一百万字，不能整段铺在界面上
       const lead =
-        last.said.length > MAX_TOOL_TEXT_CHARS ? "开头是（全文在项目的 .nexteda/turns 文件夹里）" : "原话是";
-      text += `\n你当时说的话没有进对话，${lead}：\n${clip(last.said)}`;
+        said.length > MAX_TOOL_TEXT_CHARS ? "开头是（全文在项目的 .nexteda/turns 文件夹里）" : "原话是";
+      text += `\n你当时说的话没有进对话，${lead}：\n${clip(said)}`;
     }
     const onPurpose = last.reason === "stopped_by_user" || last.reason === "step_limit";
     return { mark: onPurpose ? "off" : "fail", text };

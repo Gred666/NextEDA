@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
@@ -22,8 +23,10 @@ import {
   type HostMcpGateway,
   JsonlSessionStore,
   LeadEngineerAgent,
+  ModelRouter,
   OfficialSdkTransport,
   PolicyEngine,
+  ProviderRegistry,
   readTurns,
 } from "../src/index.js";
 
@@ -356,5 +359,155 @@ describe("the ledger never gets in the way", () => {
     ]);
     expect(readTurns(root, "desktop")).toMatchObject([{ said: "second" }]);
     expect(readTurns(root, "other")).toEqual([]);
+  });
+
+  it("refuses path traversal and non-file/symlinked paths in readTurns and append", async () => {
+    const root = project();
+    const outside = project();
+    expect(() => readTurns(root, "../sessions/desktop")).toThrow(/Invalid sessionId/i);
+    expect(() => readTurns(root, "a/b")).toThrow(/Invalid sessionId/i);
+
+    mkdirSync(path.join(root, ".nexteda", "turns", "dir-not-file.jsonl"), { recursive: true });
+    expect(() => readTurns(root, "dir-not-file")).toThrow(/symlinked or non-file/i);
+
+    const linkedRoot = project();
+    mkdirSync(path.join(linkedRoot, ".nexteda"), { recursive: true });
+    symlinkSync(
+      outside,
+      path.join(linkedRoot, ".nexteda", "turns"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    expect(() => readTurns(linkedRoot, "desktop")).toThrow(/symlink/i);
+    const { url } = await endpoint(say);
+    const { agent, events } = lead(linkedRoot, url);
+    await agent.runTurn("stay inside");
+    expect(existsSync(path.join(outside, "desktop.jsonl"))).toBe(false);
+    expect(events.filter((e) => e.type === "turn_ledger_failed")).toHaveLength(1);
+  });
+
+  it("keeps structural ledger fields intact even when a configured secret matches them, while redacting user text", async () => {
+    const root = project();
+    const { url } = await endpoint(say);
+    const prev = process.env.TEST_LEDGER_STRUCT_TOKEN;
+    process.env.TEST_LEDGER_STRUCT_TOKEN = "turn_start";
+    try {
+      await lead(root, url, {
+        target: { provider: "anthropic", model: "claude-test", apiKey: "completed", baseUrl: url },
+      }).agent.runTurn("secret values: completed and turn_start");
+    } finally {
+      if (prev === undefined) delete process.env.TEST_LEDGER_STRUCT_TOKEN;
+      else process.env.TEST_LEDGER_STRUCT_TOKEN = prev;
+    }
+
+    const [summary] = readTurns(root, "desktop");
+    expect(summary).toMatchObject({ reason: "completed", answered: true });
+    expect(summary?.said).not.toContain("completed");
+    expect(summary?.said).not.toContain("turn_start");
+    expect(summary?.said.match(/\[hidden-secret:/g)?.length).toBe(2);
+    expect("status" in (summary as object)).toBe(false);
+    expect("message" in (summary as object)).toBe(false);
+  });
+
+  it("handles non-positive limits and skips valid-JSON non-object or malformed ledger records", async () => {
+    const root = project();
+    const { url } = await endpoint(say);
+    await lead(root, url).agent.runTurn("valid turn");
+    appendFileSync(
+      ledgerFile(root),
+      [
+        "null",
+        "42",
+        '{"kind":"turn_start"}',
+        '{"kind":"turn_start","turnId":"bad-end","ts":"2026-01-01T00:00:00.000Z","text":"interrupted","images":0}',
+        '{"kind":"turn_end","turnId":"bad-end","ts":"2026-01-01T00:00:01.000Z","reason":"bogus_reason"}',
+        "",
+      ].join("\n"),
+    );
+
+    expect(readTurns(root, "desktop", 0)).toEqual([]);
+    expect(readTurns(root, "desktop", -3)).toEqual([]);
+    expect(readTurns(root, "desktop", 5)).toMatchObject([
+      { said: "valid turn", reason: "completed", answered: true },
+      { turnId: "bad-end", said: "interrupted", reason: "application_closed", answered: false },
+    ]);
+  });
+
+  it("does not record an out-of-band cross-vendor review into a concurrent lead turn's ledger", async () => {
+    const root = project();
+    const reviewer = BUILTIN_AGENT_PROFILES.find((p) => p.name === "reviewer");
+    if (!reviewer) throw new Error("no reviewer");
+    const profiles = new AgentProfileRegistry();
+    profiles.register(reviewer);
+    let releaseLeadTool!: () => void;
+    let leadToolStarted!: () => void;
+    const leadToolReady = new Promise<void>((resolve) => {
+      leadToolStarted = resolve;
+    });
+    const leadToolGate = new Promise<void>((resolve) => {
+      releaseLeadTool = resolve;
+    });
+    const calledNames: string[] = [];
+    const { url } = await endpoint((res, n) => {
+      // 1: lead calls "hold", 2: card reviewer calls "look", 3+: say done
+      if (n === 1) call(res, n, "hold");
+      else if (n === 2) call(res, n, "look");
+      else say(res, n);
+    });
+    const customHost: HostMcpGateway = {
+      ...host,
+      async listTools() {
+        return [
+          {
+            name: "hold",
+            description: "hold",
+            input_schema: { type: "object" },
+            annotations: { readOnlyHint: true },
+          },
+          {
+            name: "look",
+            description: "look",
+            input_schema: { type: "object" },
+            annotations: { readOnlyHint: true },
+          },
+        ];
+      },
+      async callTool(name) {
+        calledNames.push(name);
+        if (name === "hold") {
+          leadToolStarted();
+          await leadToolGate;
+        }
+        return { isError: false, text: "ok" };
+      },
+    };
+    const registry = new ProviderRegistry([
+      {
+        id: "anthropic",
+        name: "Anthropic",
+        wireApi: "anthropic-messages",
+        baseUrl: url,
+        apiKeys: ["$TEST_ANTHROPIC_KEY"],
+      },
+    ]);
+    const transport = new OfficialSdkTransport({ registry });
+    const router = new ModelRouter({
+      registry,
+      transport,
+      routing: { default: { provider: "anthropic", model: "claude-test" } },
+      env: { TEST_ANTHROPIC_KEY: KEY },
+    });
+    const { agent } = lead(root, url, { profiles, host: customHost, transport, router });
+    const leadPromise = agent.runTurn("lead work");
+    await leadToolReady;
+    const review = await agent.runCrossVendorReview("check board", []);
+    expect("text" in review).toBe(true);
+    releaseLeadTool();
+    await leadPromise;
+
+    expect(calledNames).toContain("hold");
+    expect(calledNames).toContain("look");
+    const records = ledger(root);
+    expect(records.filter((r) => String(r.kind).startsWith("run_"))).toEqual([]);
+    expect(records.filter((r) => r.kind === "tool").map((r) => r.name)).toEqual(["hold"]);
   });
 });
