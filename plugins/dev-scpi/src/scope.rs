@@ -832,7 +832,18 @@ pub fn capture(
     let max = volts.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let stddev = (volts.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / count).sqrt();
     let stable_within = 0.005f64.max(mean.abs() * 0.05);
-    let stable = max - min <= stable_within;
+    // A signal past the converter's range reads as its last code: flat, plausible and wrong.
+    // The reference is the middle code, so the top one is twice it, give or take one.
+    let top = 2.0 * preamble.yreference - 1.0;
+    let clipped = raw_codes
+        .iter()
+        .filter(|&&code| code == 0 || (top > 0.0 && f64::from(code) >= top))
+        .count();
+    let warnings: Vec<String> = (clipped > 0)
+        .then(|| format!("{clipped} 个采样点打到了 ADC 量程的尽头，min、max、mean 只是界限不是读数。加大每格伏数或调整偏置后重采"))
+        .into_iter()
+        .collect();
+    let stable = clipped == 0 && max - min <= stable_within;
 
     // Persist full raw waveform CSV in run_dir and compute SHA-256.
     let mut csv = String::with_capacity(volts.len() * 34 + 256);
@@ -888,6 +899,8 @@ pub fn capture(
         "stddev": stddev,
         "stable": stable,
         "stableWithin": stable_within,
+        "clippedSamples": clipped,
+        "warnings": warnings,
         "settings": {
             "channel": p.channel,
             "coupling": p.coupling,

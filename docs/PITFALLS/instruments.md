@@ -36,3 +36,8 @@ DS1000Z（p. 2-14、2-163）与 DHO800/DHO900（p. 75–76、306）手册均注�
 ## Siglent 老一代与新一代示波器的波形协议不兼容（#516）
 
 调研 `libsigrok`（`siglent-sds/protocol.c`）记录：老一代 Siglent SDS1000X-E / SDS2000X（TCP 5025）沿用 LeCroy 风格命令（`C1:VDIV?`、`C1:OFST?`、`C1:WF? DAT2`），数据头带 `DAT2,#9...` 前缀且样本为**有符号 `int8`**（`V = (int8 / 25.0) * vdiv - offset`）；新一代 SDS800X HD / SDS2000X HD 才转向标准 `:WAVeform:*`。后续补 Siglent 档案时不能按同一套命令或同一套无符号解码处理。
+
+## 削顶的波形看起来很稳（2026-12-26，#516）
+
+- 超出 ADC 量程的信号读出来是最边上的那个码值，一条平线，`stable` 会判成稳定。按原始码值数打到尽头的点（`clippedSamples`），有就报警并判不稳定。
+- 尽头按 `yreference` 是中间码推（0 和 2×yreference），只在模拟器上验过；真机的 12 位 WORD 是否右对齐**未验证**。

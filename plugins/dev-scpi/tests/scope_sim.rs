@@ -400,6 +400,40 @@ fn error_kind(res: &rmcp::model::CallToolResult) -> &str {
         .unwrap_or_default()
 }
 
+/// A signal past the converter's range reads as its last code: flat, and wrong.
+#[test]
+fn a_waveform_at_a_converter_rail_is_marked_clipped_and_not_stable() {
+    for rail in [0, 255] {
+        let mut sim = SimScope::ds1054z_12k();
+        sim.raw_samples.iter_mut().for_each(|code| *code = rail);
+        let (_state, port) = spawn_scope(sim);
+        let run_dir = TempDir::new("capture-clipped");
+        let meta = scope_call("rigol-ds1000z", port);
+        let res = call_tool(
+            "device_capture",
+            &args_map(json!({
+                "instrument": "scope1", "channel": "CH1",
+                "timebase_s_per_div": 0.001, "vertical_scale_V_per_div": 0.5,
+                "vertical_offset_V": -2.0, "coupling": "DC", "probe_ratio": 10,
+                "bandwidth_limit": "20M", "trigger_slope": "rising",
+                "trigger_level_V": 3.3, "memory_depth": 12000,
+            })),
+            Some(&meta),
+            Some(run_dir.path()),
+            &Owned::default(),
+        )
+        .unwrap();
+        assert_ne!(res.is_error, Some(true), "{res:?}");
+        let body = res.structured_content.as_ref().unwrap();
+        assert_eq!(body["clippedSamples"], 12_000, "{body}");
+        assert_eq!(
+            body["stable"], false,
+            "a flat line at a rail is not a reading"
+        );
+        assert!(body["warnings"][0].as_str().unwrap().contains("量程"));
+    }
+}
+
 #[test]
 fn captures_over_10k_points_scales_accurately_preserves_peaks_and_hashes_raw_file() {
     let sim = SimScope::ds1054z_12k();
@@ -441,6 +475,7 @@ fn captures_over_10k_points_scales_accurately_preserves_peaks_and_hashes_raw_fil
     assert_eq!(body["identity"]["model"], "DS1054Z");
     assert_eq!(body["unit"], "V");
     assert_eq!(body["waveform"]["pointCount"], 12_000);
+    assert_eq!(body["clippedSamples"], 0);
     assert!(body["waveform"]["downsampledCount"].as_u64().unwrap() <= 200);
     assert!(body["samples"].as_array().unwrap().len() <= 200);
     assert!(!body["samples"].as_array().unwrap().is_empty());
