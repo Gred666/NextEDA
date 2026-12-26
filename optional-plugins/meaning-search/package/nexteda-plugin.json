@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "community.meaning-search",
+  "name": "按意思搜经验",
+  "description": "搜经验库时，词不一样、意思相近的也能找到。模型在本机运行，不联网",
+  "version": "0.1.0",
+  "kind": "process",
+  "license": "Apache-2.0 AND MIT",
+  "entry": "server.mjs",
+  "permissions": {
+    "filesystem": "none",
+    "network": "none",
+    "externalBinary": ["node"]
+  },
+  "signature": {
+    "publisher": "community",
+    "status": "unsigned"
+  },
+  "textEmbedding": {
+    "tool": "embed",
+    "dimensions": 384
+  }
+}
