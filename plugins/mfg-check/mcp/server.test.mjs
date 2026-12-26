@@ -122,7 +122,7 @@ function startServer(box) {
   return { request, call, close, child };
 }
 
-test('speaks MCP and exposes four strict read-only tools', options, async () => {
+test('speaks MCP and exposes five strict read-only tools', options, async () => {
   const box = createSandbox();
   const server = startServer(box);
   try {
@@ -132,7 +132,7 @@ test('speaks MCP and exposes four strict read-only tools', options, async () => 
     assert.deepEqual((await server.request('ping', {})).result, {});
 
     const { tools } = (await server.request('tools/list', {})).result;
-    assert.deepEqual(tools.map(t => t.name), ['mfg_inspect_pack', 'mfg_cross_check', 'mfg_pad_copper', 'mfg_draw_board']);
+    assert.deepEqual(tools.map(t => t.name), ['mfg_inspect_pack', 'mfg_cross_check', 'mfg_pad_copper', 'mfg_draw_board', 'mfg_dfm_check']);
     for (const tool of tools) {
       assert.equal(tool.annotations.readOnlyHint, true);
       assert.equal(tool.inputSchema.additionalProperties, false);
@@ -425,6 +425,55 @@ test('decouplingLimits reach the rule, and one without a source is refused befor
     const warned = await server.call('mfg_cross_check', far, unsourced);
     const [warning] = JSON.parse(fs.readFileSync(path.join(unsourced, 'diff.json'), 'utf8')).findings.filter(f => f.ruleId === 'MFG-029');
     assert.deepEqual([warning.severity, warning.evidenceSource], ['P2', 'unverified']);
+  } finally {
+    await server.close();
+    box.cleanup();
+  }
+});
+
+test('mfg_dfm_check runs under --permission, writes dfm.json/dfm-report.md, honors limitsPath, and blocks outside limitsPath', options, async () => {
+  const box = createSandbox();
+  const run1 = path.join(box.runs, 'dfm-1');
+  const run2 = path.join(box.runs, 'dfm-2');
+  const run3 = path.join(box.runs, 'dfm-3');
+  for (const d of [run1, run2, run3]) fs.mkdirSync(d);
+
+  // Copy bundled limits into project and outside, upgrading version in project override
+  const bundled = JSON.parse(fs.readFileSync(path.join(ROOT, 'lib', 'jlcpcb-dfm-limits.json'), 'utf8'));
+  const customLimits = structuredClone(bundled);
+  customLimits.packVersion = '0.9.9-test';
+  const customPath = path.join(box.project, 'custom-limits.json');
+  const outsideLimits = path.join(box.outside, 'secret-limits.json');
+  fs.writeFileSync(customPath, `${JSON.stringify(customLimits, null, 2)}\n`, 'utf8');
+  fs.writeFileSync(outsideLimits, `${JSON.stringify(customLimits, null, 2)}\n`, 'utf8');
+
+  const server = startServer(box);
+  try {
+    const zip = path.join(box.project, 'gerber.zip');
+    const res1 = await server.call('mfg_dfm_check', { gerberZip: zip }, run1);
+    assert.notEqual(res1.isError, true, JSON.stringify(res1));
+    assert.equal(res1.structuredContent.packId, 'nexteda.pack-stackup-jlcpcb');
+    assert.equal(res1.structuredContent.packVersion, '0.2.0');
+    assert.equal(res1.structuredContent.limitsSource, 'bundled');
+    assert.equal(res1.structuredContent.pathsRelativeToRunDir, true);
+    assert.deepEqual(res1.structuredContent.files, ['dfm.json', 'dfm-report.md']);
+    assert.ok(res1.structuredContent.disclaimer.includes('本地预检，不能代替板厂审单'));
+    assert.ok(fs.statSync(path.join(run1, 'dfm.json')).isFile());
+    assert.ok(fs.statSync(path.join(run1, 'dfm-report.md')).isFile());
+
+    // Custom limitsPath inside project changes packVersion, limitsSha256, and is bound in evidence.files
+    const res2 = await server.call('mfg_dfm_check', { gerberZip: zip, limitsPath: customPath }, run2);
+    assert.notEqual(res2.isError, true, JSON.stringify(res2));
+    assert.equal(res2.structuredContent.packVersion, '0.9.9-test');
+    assert.equal(res2.structuredContent.limitsSource, 'file');
+    assert.notEqual(res2.structuredContent.limitsSha256, res1.structuredContent.limitsSha256);
+    assert.ok(res2.structuredContent.evidence.at(-1).files.includes(customPath));
+
+    // Outside limitsPath must be refused by --permission without writing to runDir
+    const res3 = await server.call('mfg_dfm_check', { gerberZip: zip, limitsPath: outsideLimits }, run3);
+    assert.equal(res3.isError, true);
+    assert.match(res3.content[0].text, /outside what this plugin may read/);
+    assert.deepEqual(fs.readdirSync(run3), []);
   } finally {
     await server.close();
     box.cleanup();
