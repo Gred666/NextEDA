@@ -485,8 +485,9 @@ impl ReadonlyWorkspace {
         );
         let fp_path = cache_dir.join("fingerprints.json");
         let (fingerprint_index, _) = load_fingerprint_index(&fp_path)?;
-        let new_dir = fs::symlink_metadata(&cache_dir).is_err();
         let _cache_lock = Self::lock_cache(&cache_dir)?;
+        // Asked under the lock: another host may have made the folder and written in it meanwhile.
+        let new_dir = holds_only_the_lock(&cache_dir)?;
         let vault = Vault::open(data_dir, &cache_dir.canonicalize()?)?;
         let ws = Self {
             root,
@@ -681,7 +682,7 @@ impl ReadonlyWorkspace {
     }
 
     /// Exclusive cross-process lock on the shared cache, released when the handle drops.
-    fn lock_cache(cache_dir: &Path) -> Result<File> {
+    fn lock_cache(cache_dir: &Path) -> Result<HeldLock> {
         Self::ensure_cache_dir(cache_dir)?;
         let lock_path = cache_dir.join("lock");
         ensure_regular_file_or_absent(&lock_path)?;
@@ -692,7 +693,7 @@ impl ReadonlyWorkspace {
             .truncate(false)
             .open(&lock_path)?;
         lock.lock().context("lock readonly app cache")?;
-        Ok(lock)
+        Ok(HeldLock(lock))
     }
 
     fn ensure_cache_dir(cache_dir: &Path) -> Result<()> {
@@ -708,12 +709,34 @@ impl ReadonlyWorkspace {
     }
 }
 
+/// Whether nothing has used the folder since it was made.
+fn holds_only_the_lock(dir: &Path) -> Result<bool> {
+    for entry in fs::read_dir(dir)? {
+        if entry?.file_name() != "lock" {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// A locked file, unlocked when dropped. Closing it is not enough on Unix: a child being started
+/// shares the open file, and with it the lock, until it runs its own program.
+#[derive(Debug)]
+pub(crate) struct HeldLock(pub(crate) File);
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        // Closing it, right after this, gives the lock back too.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Managed workspace with an exclusive `.nexteda/` runtime lock, baton state,
 /// `racy-clean` incremental fingerprint index, scoped workcopy transactions, and append-only logs.
 pub struct ManagedWorkspace {
     root: PathBuf,
     runtime_dir: PathBuf,
-    _lock: File,
+    _lock: HeldLock,
     vault: Vault,
     kept: Arc<KeptRuns>,
     logs: Logs,
@@ -782,7 +805,7 @@ impl ManagedWorkspace {
 
         let mut ws = Self {
             root,
-            _lock: lock,
+            _lock: HeldLock(lock),
             kept: Arc::new(KeptRuns::new(
                 runtime_dir.join("runs"),
                 logs::evidence_file(&runtime_dir, &vault),
@@ -3106,6 +3129,19 @@ fn normalize_rel_path(raw: &str) -> Result<String> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    /// On Unix a child being started shares the lock's file until it runs its own program.
+    #[test]
+    fn a_closed_project_opens_while_a_starting_child_has_its_lock_file() -> Result<()> {
+        let dir = tempdir()?;
+        let ws = ManagedWorkspace::open_or_init(dir.path())?;
+        let child = ws._lock.0.try_clone()?;
+        assert!(ManagedWorkspace::open_or_init(dir.path()).is_err());
+        drop(ws);
+        ManagedWorkspace::open_or_init(dir.path())?;
+        drop(child);
+        Ok(())
+    }
 
     /// Promote copies from a workcopy the agent can still write to; the bytes that land must be
     /// the ones fingerprinted (and reviewed), not whatever the path holds at copy time.
