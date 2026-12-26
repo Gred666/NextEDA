@@ -1,6 +1,8 @@
 //! The experience library through real `nexteda-host mcp` processes (#371 acceptance).
 
 use anyhow::{Context, Result, bail, ensure};
+use nexteda_host::experience::{ExperienceStore, Query};
+use nexteda_host::plugin_install::Installer;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -24,17 +26,27 @@ enum Answer {
 
 struct Host {
     child: Child,
-    stdin: ChildStdin,
+    /// `None` once closed.
+    stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     next_id: u64,
     modern: bool,
     /// Text of every confirmation the person was shown.
     prompts: Vec<String>,
+    /// Set for a host that runs a plugin: killing it would leave the plugin's container behind.
+    runs_plugin: bool,
     _project: TempDir,
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
+        if self.runs_plugin {
+            drop(self.stdin.take());
+            let closed = Instant::now();
+            while matches!(self.child.try_wait(), Ok(None)) && closed.elapsed().as_secs() < 30 {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -44,21 +56,31 @@ impl Host {
     /// A host on its own fresh project, sharing the library in `data`.
     fn start(data: &TempDir, protocol: &str, elicitation: bool) -> Result<Self> {
         let project = tempdir()?;
-        let mut child = Command::new(env!("CARGO_BIN_EXE_nexteda-host"))
-            .args(["mcp", "--project"])
-            .arg(project.path())
+        let mut command = Command::new(env!("CARGO_BIN_EXE_nexteda-host"));
+        command.args(["mcp", "--project"]).arg(project.path());
+        Self::spawn(command, project, data, protocol, elicitation)
+    }
+
+    fn spawn(
+        mut command: Command,
+        project: TempDir,
+        data: &TempDir,
+        protocol: &str,
+        elicitation: bool,
+    ) -> Result<Self> {
+        command
             .env("NEXTEDA_DATA_DIR", data.path())
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()?;
+            .stdout(Stdio::piped());
+        let mut child = command.spawn()?;
         let mut host = Self {
-            stdin: child.stdin.take().context("stdin")?,
+            stdin: Some(child.stdin.take().context("stdin")?),
             stdout: BufReader::new(child.stdout.take().context("stdout")?),
             child,
             next_id: 0,
             modern: protocol == MODERN,
             prompts: Vec::new(),
+            runs_plugin: false,
             _project: project,
         };
         if !host.modern {
@@ -79,8 +101,9 @@ impl Host {
     }
 
     fn send(&mut self, message: &Value) -> Result<()> {
-        writeln!(self.stdin, "{message}")?;
-        self.stdin.flush()?;
+        let stdin = self.stdin.as_mut().context("closed")?;
+        writeln!(stdin, "{message}")?;
+        stdin.flush()?;
         Ok(())
     }
 
@@ -514,5 +537,342 @@ fn experience_reports_a_damaged_library_and_leaves_it_alone() -> Result<()> {
         );
     }
     assert_eq!(fs::read(&db)?, b"this is not a database");
+    Ok(())
+}
+
+/// A `node` that can run the fixture plugin, with its major version.
+fn node() -> Option<(String, u32)> {
+    let out = Command::new("node")
+        .args(["-p", "process.execPath + '|' + process.versions.node"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let (path, version) = text.trim().split_once('|')?;
+    let v: Vec<u32> = version.split('.').filter_map(|p| p.parse().ok()).collect();
+    (v.len() >= 2 && (v[0], v[1]) >= (22, 13)).then(|| (path.to_owned(), v[0]))
+}
+
+/// Install the fixture meaning plugin into `data`, as the person's consent would.
+fn install_meaning_plugin(data: &TempDir) -> Result<()> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/embed-plugin");
+    let installer = installer(data);
+    let staged = installer.stage(source.to_str().context("path")?);
+    let staged = staged.map_err(|p| anyhow::anyhow!("{p}"))?;
+    let digest = staged.inspected.digest.clone();
+    let installed = installer.commit(staged, &digest);
+    installed.map_err(|p| anyhow::anyhow!("{p}"))?;
+    Ok(())
+}
+
+fn installer(data: &TempDir) -> Installer<'_> {
+    Installer {
+        data_dir: data.path(),
+        builtins: &[],
+        cancelled: &|| false,
+        allow_local_git: false,
+    }
+}
+
+impl Host {
+    /// A host that can run the fixture plugin; its stderr goes to `stderr` when given.
+    fn with_node(data: &TempDir, node: &(String, u32), stderr: Option<&Path>) -> Result<Self> {
+        let project = tempdir()?;
+        let mut command = Command::new(env!("CARGO_BIN_EXE_nexteda-host"));
+        command.args(["mcp", "--project"]).arg(project.path());
+        command.env("NEXTEDA_NODE", &node.0);
+        if node.1 < 25 {
+            command.env("NEXTEDA_ALLOW_NODE_NETWORK", "1");
+        }
+        if let Some(path) = stderr {
+            command.stderr(fs::File::create(path)?);
+        }
+        let mut host = Self::spawn(command, project, data, LEGACY, true)?;
+        host.runs_plugin = true;
+        Ok(host)
+    }
+
+    /// Ask until `done` accepts the answer: vectors are filled in behind the answers.
+    fn until(&mut self, question: &str, done: impl Fn(&Value) -> bool) -> Result<Value> {
+        let started = Instant::now();
+        loop {
+            let answer = self.ok(QUERY, json!({ "query": question }))?;
+            if done(&answer) {
+                return Ok(answer);
+            }
+            ensure!(
+                started.elapsed() < Duration::from_secs(60),
+                "last: {answer}"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn plugin_process(&mut self) -> Result<Value> {
+        let list = self.ok("plugins_list", json!({}))?;
+        Ok(list["plugins"][0]["process"].clone())
+    }
+}
+
+/// Finds ALPHA1 by its letters, and is more than a part number, so the plugin is asked as well.
+const ASKED: &str = "ALPHA1 qq";
+
+fn parts_found(answer: &Value) -> Vec<(String, bool)> {
+    let parts = answer["parts"].as_array().into_iter().flatten();
+    parts
+        .map(|p| {
+            let mpn = p["mpn"].as_str().unwrap_or_default().to_owned();
+            (mpn, p["match"] == "meaning")
+        })
+        .collect()
+}
+
+#[test]
+fn with_the_meaning_plugin_other_words_find_records_marked_as_such() -> Result<()> {
+    let Some(node) = node() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let data = tempdir()?;
+    install_meaning_plugin(&data)?;
+    let stderr = data.path().join("host.stderr");
+    let mut host = Host::with_node(&data, &node, Some(&stderr))?;
+
+    // An empty library and a listing do not start it.
+    assert!(
+        host.ok(QUERY, json!({ "query": "qqqq" }))?
+            .get("meaningSearch")
+            .is_none()
+    );
+    assert_eq!(host.plugin_process()?["state"], "notStarted");
+    let parts = ["ALPHA1", "BRAVO2", "CARGO3", "DELTA4", "EPSIL5"].map(part);
+    host.ok(WRITE, record(parts.to_vec()))?;
+    // The write alone starts it and fills in; no question has been asked.
+    let written_at = Instant::now();
+    while host.plugin_process()?["state"] != "running" {
+        ensure!(
+            written_at.elapsed() < Duration::from_secs(60),
+            "not started"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let listing = host.ok(QUERY, json!({}))?;
+    assert!(listing.get("meaningSearch").is_none(), "{listing}");
+
+    let answer = host.until("qqqq", |a| a["meaningSearch"] == "used")?;
+    let found = parts_found(&answer);
+    assert_eq!(found.len(), 3, "{answer}");
+    assert!(found.iter().all(|(_, meaning)| *meaning), "{answer}");
+    assert_eq!(host.plugin_process()?["state"], "running");
+    let answer = host.until(ASKED, |a| a["meaningSearch"] == "used")?;
+    assert_eq!(parts_found(&answer)[0], ("ALPHA1".to_owned(), false));
+
+    // Killed, hung or wrong, the words still answer.
+    for word in ["zzcrash", "zzecho", "zzhang"] {
+        let asked = Instant::now();
+        let answer = host.ok(QUERY, json!({ "query": format!("ALPHA1 {word}") }))?;
+        let why = answer["meaningSearch"].as_str().unwrap_or_default();
+        assert!(
+            ["failed", "timedOut", "starting"].contains(&why),
+            "{word}: {answer}"
+        );
+        assert_eq!(
+            parts_found(&answer),
+            [("ALPHA1".to_owned(), false)],
+            "{word}"
+        );
+        assert!(asked.elapsed() < Duration::from_secs(30), "{word}");
+    }
+    drop(host);
+
+    // The texts of a new record go to the plugin, which writes them to its stderr and errors
+    // with them: neither reaches the host's.
+    let mut host = Host::with_node(&data, &node, Some(&stderr))?;
+    let mut loud = part("ZZECHO-SECRET");
+    loud["conditions"] = json!("zzecho 别的项目的秘密");
+    host.ok(WRITE, record(vec![loud]))?;
+    let started = Instant::now();
+    while host.plugin_process()?["state"] != "failed" {
+        ensure!(
+            started.elapsed() < Duration::from_secs(60),
+            "never filled in"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!host.plugin_process()?.to_string().contains("秘密"));
+    drop(host);
+    let written = fs::read_to_string(&stderr)?;
+    assert!(
+        !written.contains("秘密") && !written.contains("ZZECHO"),
+        "{written}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_plugin_that_keeps_answering_wrong_is_not_started_again() -> Result<()> {
+    let Some(node) = node() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let data = tempdir()?;
+    Host::start(&data, LEGACY, true)?.ok(WRITE, record(vec![part("ALPHA1")]))?;
+    install_meaning_plugin(&data)?;
+    let mut host = Host::with_node(&data, &node, None)?;
+    // On a busy computer a question may be over before the plugin has started or answered.
+    for _ in 0..3 {
+        let answer = host.until("zzshort ALPHA1", |a| a["meaningSearch"] == "failed")?;
+        assert_eq!(parts_found(&answer).len(), 1);
+    }
+    let answer = host.ok(QUERY, json!({ "query": ASKED }))?;
+    assert_eq!(answer["meaningSearch"], "failed", "{answer}");
+    let status = host.plugin_process()?;
+    assert_eq!(status["state"], "failed", "{status}");
+    Ok(())
+}
+
+#[test]
+fn switched_off_while_open_it_stops_and_the_answer_is_as_without_it() -> Result<()> {
+    let Some(node) = node() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let data = tempdir()?;
+    install_meaning_plugin(&data)?;
+    let mut host = Host::with_node(&data, &node, None)?;
+    host.ok(WRITE, record(vec![part("ALPHA1"), part("BRAVO2")]))?;
+    host.until(ASKED, |a| a["meaningSearch"] == "used")?;
+    let switch = |enabled| {
+        installer(&data)
+            .set_enabled("example.embed", enabled)
+            .map_err(|p| anyhow::anyhow!("{p}"))
+    };
+
+    switch(false)?;
+    let plain = host.ok(QUERY, json!({ "query": ASKED }))?;
+    assert!(plain.get("meaningSearch").is_none(), "{plain}");
+    let list = host.ok("plugins_list", json!({}))?;
+    assert_eq!(list["plugins"], json!([]));
+    switch(true)?;
+    host.until(ASKED, |a| a["meaningSearch"] == "used")?;
+    Ok(())
+}
+
+/// The very bytes the text-only library gives, when no such plugin is installed or it is off.
+#[test]
+fn without_the_plugin_the_answer_is_byte_for_byte_the_text_search() -> Result<()> {
+    let data = tempdir()?;
+    let mut host = Host::start(&data, LEGACY, true)?;
+    host.ok(WRITE, record(vec![part("ALPHA1"), part("BRAVO2")]))?;
+    let store = ExperienceStore::new(data.path(), host._project.path())?;
+    let compare = |host: &mut Host| -> Result<()> {
+        for question in ["ALPHA1", "静电防护", "qqqq", "？"] {
+            let result = host
+                .call(QUERY, json!({ "query": question }), Answer::Approve)?
+                .context("cancelled")?;
+            let expected = store.query(&Query {
+                query: Some(question.into()),
+                ..Query::default()
+            })?;
+            assert_eq!(
+                result["content"][0]["text"].as_str().context("text")?,
+                serde_json::to_string(&expected)?,
+                "{question}"
+            );
+            assert_eq!(result["structuredContent"], expected, "{question}");
+        }
+        Ok(())
+    };
+    compare(&mut host)?;
+    install_meaning_plugin(&data)?;
+    installer(&data)
+        .set_enabled("example.embed", false)
+        .map_err(|p| anyhow::anyhow!("{p}"))?;
+    compare(&mut host)
+}
+
+#[test]
+fn uninstalling_the_plugin_deletes_its_vectors_and_nothing_else() -> Result<()> {
+    let Some(node) = node() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let data = tempdir()?;
+    install_meaning_plugin(&data)?;
+    let mut host = Host::with_node(&data, &node, None)?;
+    host.ok(WRITE, record(vec![part("ALPHA1")]))?;
+    host.until(ASKED, |a| a["meaningSearch"] == "used")?;
+    drop(host);
+    let experience = data.path().join("experience");
+    let names = || -> Result<Vec<String>> {
+        let mut names = Vec::new();
+        for entry in fs::read_dir(&experience)? {
+            names.push(entry?.file_name().to_string_lossy().into_owned());
+        }
+        names.sort();
+        Ok(names)
+    };
+    let before = names()?;
+    assert!(before.contains(&"vectors.db".to_owned()), "{before:?}");
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_nexteda-host"));
+    command.arg("plugin-manager");
+    let mut manager = Host::spawn(command, tempdir()?, &data, LEGACY, true)?;
+    let disabled = manager.ok(
+        "plugin_set_enabled",
+        json!({ "id": "example.embed", "enabled": false }),
+    )?;
+    assert_eq!(disabled["status"], "done", "{disabled}");
+    assert_eq!(names()?, before, "switching off keeps them");
+    let done = manager.ok("plugin_uninstall", json!({ "id": "example.embed" }))?;
+    assert_eq!(done["status"], "done", "{done}");
+    let kept: Vec<String> = before.into_iter().filter(|n| n != "vectors.db").collect();
+    assert_eq!(names()?, kept);
+    Ok(())
+}
+
+/// Records written before the plugin was there are filled in by the questions themselves, also
+/// from a read-only project; a second such plugin is only reported.
+#[test]
+fn a_read_only_host_fills_in_older_records_and_reports_a_second_plugin() -> Result<()> {
+    let Some(node) = node() else {
+        eprintln!("skipped: needs node 22.13+ on PATH");
+        return Ok(());
+    };
+    let data = tempdir()?;
+    Host::start(&data, LEGACY, true)?.ok(WRITE, record(vec![part("ALPHA1")]))?;
+    install_meaning_plugin(&data)?;
+
+    let builtins = tempdir()?;
+    let dir = builtins.path().join("example.builtin");
+    fs::create_dir_all(&dir)?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/embed-plugin");
+    fs::copy(fixture.join("embed.mjs"), dir.join("embed.mjs"))?;
+    let mut manifest: Value =
+        serde_json::from_slice(&fs::read(fixture.join("nexteda-plugin.json"))?)?;
+    manifest["id"] = json!("example.builtin");
+    manifest["name"] = json!("自带的向量");
+    let hash = nexteda_host::compute_plugin_content_sha256(&dir, &["embed.mjs".to_owned()])?;
+    manifest["contentSha256"] = json!(hash);
+    fs::write(dir.join("nexteda-plugin.json"), manifest.to_string())?;
+
+    let project = tempdir()?;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_nexteda-host"));
+    command.args(["mcp", "--readonly", "--project"]);
+    command
+        .arg(project.path())
+        .arg("--plugins")
+        .arg(builtins.path());
+    command.env("NEXTEDA_NODE", &node.0);
+    if node.1 < 25 {
+        command.env("NEXTEDA_ALLOW_NODE_NETWORK", "1");
+    }
+    let mut host = Host::spawn(command, project, &data, LEGACY, true)?;
+    host.runs_plugin = true;
+    let answer = host.until("qqqq", |a| a["meaningSearch"] == "used")?;
+    assert_eq!(parts_found(&answer), [("ALPHA1".to_owned(), true)]);
+    let list = host.ok("plugins_list", json!({}))?;
+    let problems = list["problems"].as_array().context("problems")?;
+    assert_eq!(problems.len(), 1, "{list}");
+    assert_eq!(problems[0]["plugin"], "example.embed", "{list}");
     Ok(())
 }

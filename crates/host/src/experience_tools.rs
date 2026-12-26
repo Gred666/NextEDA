@@ -2,7 +2,9 @@
 //! only after the person approved exactly what will be written (see [`crate::confirm`]).
 
 use crate::confirm::{ConfirmationPrompt, escape_for_prompt};
-use crate::experience::{Entries, ExperienceStore, Query, Revocation, default_data_dir};
+use crate::experience::{
+    Entries, ExperienceStore, Meaning, Query, Revocation, Unused, default_data_dir,
+};
 use crate::mcp::{Confirmed, HostMcpServer, Preflight, human_confirmed, tool_def, tool_error};
 use crate::workspace::WorkspaceSession;
 use anyhow::{Context, Result, bail};
@@ -11,6 +13,7 @@ use rmcp::ErrorData as McpError;
 use rmcp::model::{CallToolRequestParams, CallToolResponse, Tool};
 use rmcp::object;
 use rmcp::service::{RequestContext, RoleServer};
+use serde::Deserialize as _;
 use serde_json::{Value, json};
 
 pub const QUERY_TOOL: &str = "experience_query";
@@ -20,7 +23,7 @@ pub(crate) fn tools() -> Vec<Tool> {
     vec![
         tool_def(
             QUERY_TOOL,
-            "Search the user's local library of parts verified on real boards and preferences they stated, shared across projects. Check it before choosing parts. A level only holds within its `conditions`; still compare critical parts with one outside the library. Preferences never override safety or electrical requirements. Without `query` it lists everything.",
+            "Search the user's local library of parts verified on real boards and preferences they stated, shared across projects. Check it before choosing parts. A level only holds within its `conditions`; still compare critical parts with one outside the library. Preferences never override safety or electrical requirements. Without `query` it lists everything. An item with `match: \"meaning\"` was not found by your words, only by an optional plugin as similar in wording: it is not a confirmed match, so check that it is what you asked about before relying on it; `meaningSearch` says whether that plugin was used.",
             object!({
                 "type": "object",
                 "properties": {
@@ -203,10 +206,44 @@ impl HostMcpServer {
         ExperienceStore::new(&default_data_dir()?, self.project_root())
     }
 
+    /// What the meaning plugin makes of the question, asked before the library is opened.
+    pub(crate) async fn meaning_of(&self, args: &Value) -> Meaning {
+        let Some(embedding) = &self.embedding else {
+            return Meaning::Off;
+        };
+        // Arguments or a library that cannot be read are for the query itself to report.
+        let (Ok(query), Ok(store)) = (Query::deserialize(args), self.experience_store()) else {
+            return Meaning::Off;
+        };
+        let Some(text) = store.question(&query) else {
+            return Meaning::Off;
+        };
+        match embedding.question(text).await {
+            None => Meaning::Off,
+            Some(Ok((model, vector))) => Meaning::Question { model, vector },
+            Some(Err(why)) => Meaning::Unused(why),
+        }
+    }
+
     /// Reads do not take the workspace lock.
-    pub(crate) fn query_experience(&self, args: Value) -> Result<Value> {
+    pub(crate) fn query_experience(&self, args: Value, meaning: Meaning) -> Result<Value> {
         let query: Query = serde_json::from_value(args).context("invalid experience_query args")?;
-        self.experience_store()?.query(&query)
+        // A plugin that failed is not sent more texts for now.
+        let fill = !matches!(meaning, Meaning::Off | Meaning::Unused(Unused::Failed));
+        let unasked = !matches!(meaning, Meaning::Question { .. });
+        let (result, missing) = self.experience_store()?.query_with(&query, meaning)?;
+        if fill && (unasked || missing) {
+            self.fill_vectors();
+        }
+        Ok(result)
+    }
+
+    fn fill_vectors(&self) {
+        if let Some(embedding) = &self.embedding
+            && let Ok(store) = self.experience_store()
+        {
+            embedding.fill(store);
+        }
     }
 
     pub(crate) async fn call_experience_write(
@@ -230,6 +267,7 @@ impl HostMcpServer {
             include_docs: None,
             refusal_note: None,
         };
+        let server = self.clone();
         self.run_confirmed(
             confirmed,
             request,
@@ -238,6 +276,8 @@ impl HostMcpServer {
             move |ws, digest, cancelled| {
                 let mut result = change.commit(&store, digest, cancelled)?;
                 audit(ws, change.name(), &mut result);
+                // In the background: the answer does not wait for it.
+                server.fill_vectors();
                 Ok(result)
             },
         )

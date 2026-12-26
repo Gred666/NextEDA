@@ -1,5 +1,8 @@
 // Zero-dependency MCP stdio plugin for the host's textEmbedding tests. No model: the vector is
 // counted from the text's characters, so the same text always gives the same one.
+// A text holding one of these words makes it misbehave, which is the only way to tell an
+// installed plugin anything: `zzcrash` exits, `zzhang` never answers, `zzshort` answers with
+// vectors of the wrong length, `zzecho` writes the texts to stderr and errors with them.
 // Test fixture code, not a plugin template.
 import readline from 'node:readline';
 
@@ -38,7 +41,15 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       return reply({ tools });
     case 'tools/call': {
       const { kind, texts } = msg.params.arguments;
+      const asked = (word) => texts.some((text) => text.includes(word));
+      if (asked('zzcrash')) process.exit(1);
+      if (asked('zzhang')) return undefined;
+      if (asked('zzecho')) {
+        process.stderr.write(`${texts.join('\n')}\n`);
+        return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: texts.join(' ') } });
+      }
       const out = { vectors: texts.map((text) => vector(kind, text)) };
+      if (asked('zzshort')) out.vectors = out.vectors.map((v) => v.slice(0, 8));
       return reply({ content: [{ type: 'text', text: `${out.vectors.length} vectors` }], structuredContent: out });
     }
     default:

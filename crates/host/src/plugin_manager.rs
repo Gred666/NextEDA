@@ -3,6 +3,7 @@
 //! person through MCP elicitation, with the card's fields in `_meta` (`docs/用户插件.md`).
 
 use crate::confirm::{self, ConfirmationPrompt, HumanConfirmer, escape_for_prompt};
+use crate::experience::delete_vectors;
 use crate::market::{self, Market};
 use crate::names::mentioned_vendors;
 use crate::plugin_install::{Installer, Staged};
@@ -629,6 +630,17 @@ impl PluginManager {
         }))
     }
 
+    /// Whether the installed plugin `id` declares `textEmbedding`; read before it is removed.
+    fn makes_vectors(&self, id: &str) -> bool {
+        let plugins_dir = self.data_dir.join("plugins");
+        let record = read_state(&plugins_dir)
+            .ok()
+            .and_then(|mut state| state.plugins.remove(id));
+        record
+            .and_then(|r| inspect_plugin(&plugins_dir.join("store").join(r.dir)).ok())
+            .is_some_and(|found| found.manifest.text_embedding.is_some())
+    }
+
     /// Switching and removing need no card: they only take away, or give back what the person
     /// already agreed to. Only the application can call them.
     fn change(&self, tool: &str, args: &JsonObject) -> Result<Value, McpError> {
@@ -651,7 +663,18 @@ impl PluginManager {
                 }
                 .and_then(|()| installer.set_enabled(id, enabled))
             }
-            _ => installer.uninstall(id),
+            _ => {
+                let made_vectors = self.makes_vectors(id);
+                let removed = installer.uninstall(id);
+                // The plugin is gone either way; vectors that stay are emptied by the next one.
+                if removed.is_ok()
+                    && made_vectors
+                    && let Err(err) = delete_vectors(&self.data_dir)
+                {
+                    eprintln!("nexteda-host warning: {err:#}");
+                }
+                removed
+            }
         };
         Ok(match outcome {
             Ok(()) => json!({ "status": "done" }),
