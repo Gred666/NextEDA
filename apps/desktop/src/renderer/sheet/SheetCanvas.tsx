@@ -26,6 +26,8 @@ import {
 import { useSheetFocus } from "./focus";
 import { connected, type Point, type Wiring } from "./leads";
 import { changedRefs, readParts, type SheetPart } from "./model";
+import { type PinNet, pinNets, readDrawing } from "./nets";
+import { NAMED_PINS } from "./pointing";
 import { splitRefs } from "./refs";
 import styles from "./Sheet.module.css";
 import { sanitizeSheet } from "./sanitize";
@@ -71,6 +73,8 @@ interface Geometry {
   content: Box | null;
   /** 器件和导线、网络名怎么连着：第一次要看器件时才算 */
   wiring: () => Wiring;
+  /** 每只引脚接到哪个网络：第一次要说时才算 */
+  nets: () => Map<string, PinNet[]>;
 }
 
 /** 元素在整张图坐标里的框（自己或祖先带 `transform` 的也算对） */
@@ -111,6 +115,7 @@ function measure(sheet: Sheet): Geometry | null {
     'g[c_partid="part"], g[c_partid="netflag"], [c_partid="wire"], [c_partid="noconnect"], [c_partid="netport"]',
   );
   let wiring: Wiring | undefined;
+  let nets: Map<string, PinNet[]> | undefined;
   return {
     viewBox: { x, y, width, height },
     parts,
@@ -118,6 +123,10 @@ function measure(sheet: Sheet): Geometry | null {
     wiring: () => {
       wiring ??= readWiring(svg, sheet.parts);
       return wiring;
+    },
+    nets: () => {
+      nets ??= pinNets(readDrawing(svg, sheet.parts, toRoot));
+      return nets;
     },
   };
 }
@@ -350,6 +359,7 @@ export function SheetCanvas({
   active,
   toggled,
   listed = false,
+  caveat,
 }: {
   before: DiffImage | undefined;
   after: DiffImage | undefined;
@@ -363,6 +373,8 @@ export function SheetCanvas({
   toggled: boolean;
   /** 旁边就有结论清单（检查页）：不盖器件卡片，它说的和清单一样 */
   listed?: boolean;
+  /** 这张图和工程可能对不上时的一句话 */
+  caveat?: string | undefined;
 }) {
   // 图一到手就净化、放进页面并量好（这时可能还没翻到原理图页），翻过来时不用等。
   // 大图要做几百毫秒到几秒：分段做，段间让界面画一帧，期间写「正在准备图纸」
@@ -422,8 +434,23 @@ export function SheetCanvas({
     return () => useSheetFocus.getState().setDrawn([]);
   }, [sheets, side]);
 
+  const size = useCallback(() => {
+    const el = canvas.current;
+    return { width: el?.clientWidth ?? 0, height: el?.clientHeight ?? 0 };
+  }, []);
+
+  /** 图写死像素：宽高是百分比时，页面上别处一动浏览器就把整张图重排一遍（docs/PITFALLS/desktop.md） */
+  const fitSheets = useCallback(() => {
+    const { width, height } = size();
+    for (const s of SIDES) {
+      sheets[s]?.svg?.setAttribute("width", String(width));
+      sheets[s]?.svg?.setAttribute("height", String(height));
+    }
+  }, [sheets, size]);
+
   useLayoutEffect(() => {
     geometry.current = {};
+    fitSheets();
     for (const s of SIDES) {
       const layer = layers.current[s];
       const svg = sheets[s]?.svg;
@@ -438,12 +465,7 @@ export function SheetCanvas({
     setView("content");
     setMeasured((n) => n + 1);
     if (sheets.before || sheets.after) setPreparing(false);
-  }, [sheets]);
-
-  const size = useCallback(() => {
-    const el = canvas.current;
-    return { width: el?.clientWidth ?? 0, height: el?.clientHeight ?? 0 };
-  }, []);
+  }, [sheets, fitSheets]);
 
   /** 把图坐标里的框摆进没被按钮占掉的那一块 */
   const aim = useCallback(
@@ -485,6 +507,7 @@ export function SheetCanvas({
     const el = canvas.current;
     if (!el) return;
     const settle = () => {
+      fitSheets();
       if (viewRef.current === "content") camera.jump(contentCamera());
       else if (viewRef.current === "whole") camera.jump(HOME);
       else if (viewRef.current === "focus") {
@@ -497,7 +520,7 @@ export function SheetCanvas({
     const observer = new ResizeObserver(settle);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [measured, focusCamera]);
+  }, [measured, focusCamera, fitSheets]);
 
   // 有人点了位号（对话、图上、物料表）：镜头滑过去；取消了就回器件区
   const seen = useRef(asked);
@@ -524,6 +547,27 @@ export function SheetCanvas({
     if (!each?.svg || !g) return setVeiled(false);
     setVeiled(light(each.svg, g, each, focus.length > 0 ? focus : pending ? changed[side] : []));
   }, [sheets, focus, pending, changed, measured, side]);
+
+  // 正看着的器件连同引脚告诉输入框。另一面才有的器件不说：图上看不见它
+  // biome-ignore lint/correctness/useExhaustiveDependencies: measured 变了说明几何换了一套
+  useEffect(() => {
+    const each = sheets[side];
+    const g = geometry.current[side];
+    const refs = focus.filter((ref) => each?.parts.has(ref));
+    const nets = g && refs.length <= NAMED_PINS && refs.length > 0 ? g.nets() : undefined;
+    useSheetFocus.getState().setPointing(
+      refs.length === 0
+        ? null
+        : {
+            parts: refs.map((ref) => {
+              const value = each?.parts.get(ref)?.value;
+              return { ref, ...(value ? { value } : {}), pins: nets?.get(ref) ?? [] };
+            }),
+            caveat,
+          },
+    );
+    return () => useSheetFocus.getState().setPointing(null);
+  }, [sheets, focus, measured, side, caveat]);
 
   const center = () => ({ x: size().width / 2, y: size().height / 2 });
   const zoom = (factor: number, at = center()) => {
