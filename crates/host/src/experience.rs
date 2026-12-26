@@ -12,6 +12,7 @@ mod schema;
 mod search;
 mod values;
 
+use crate::workspace::HeldLock;
 pub use entry::{
     BoardEvidence, DatasheetEvidence, Entries, MeasurementEvidence, PartEntry, PreferenceEntry,
     ProblemEvidence, Query, Revocation, Scope,
@@ -41,7 +42,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// The open library and this process's turn at it; fields drop in this order.
 struct Library {
     conn: Connection,
-    _lock: fs::File,
+    _lock: HeldLock,
 }
 
 impl Deref for Library {
@@ -170,7 +171,10 @@ impl ExperienceStore {
         if !existed {
             fs::write(self.marker_path(), b"")?;
         }
-        Ok(Library { conn, _lock: lock })
+        Ok(Library {
+            conn,
+            _lock: HeldLock(lock),
+        })
     }
 
     fn missing_message(&self, what: &str) -> String {

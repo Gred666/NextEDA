@@ -14,7 +14,7 @@ use crate::runs::{
     MAX_RUNS_KEPT_PER_PLUGIN, RUN_URI_PREFIX, RunUri, file_of_run, is_valid_run_id, locate,
     parse_run_uri,
 };
-use crate::workspace::{EvidenceRecord, EvidenceView, Integrity, is_link_or_reparse};
+use crate::workspace::{EvidenceRecord, EvidenceView, HeldLock, Integrity, is_link_or_reparse};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -205,7 +205,7 @@ impl KeptRuns {
         let _shared = match &self.shared_lock {
             None => None,
             Some(path) => match File::open(path) {
-                Ok(lock) if lock.try_lock().is_ok() => Some(lock),
+                Ok(lock) if lock.try_lock().is_ok() => Some(HeldLock(lock)),
                 // Another host is recording.
                 _ => return,
             },

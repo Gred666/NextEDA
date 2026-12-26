@@ -341,6 +341,54 @@ fn a_project_begun_anew_starts_clean() -> Result<()> {
     Ok(())
 }
 
+/// The folder is new although it is there already: another host made it a moment ago.
+#[test]
+fn a_cache_another_host_is_just_making_is_new() -> Result<()> {
+    let lab = Lab::new()?;
+    lab.open(true)?.record_evidence(conclusion("R1"))?;
+    fs::remove_dir_all(lab.logs(true))?;
+    fs::create_dir(lab.logs(true))?;
+    fs::write(lab.logs(true).join("lock"), "")?;
+    let audit = lab.open(true)?.audit_list()?;
+    let actions: Vec<_> = audit.entries.iter().map(|e| &*e.action).collect();
+    assert_eq!(actions, ["log_started_over"; 2]);
+    Ok(())
+}
+
+/// Whoever comes second finds the first one's log: it did not start over.
+#[test]
+fn hosts_opening_a_new_cache_at_once_find_nothing_wrong() -> Result<()> {
+    const HOSTS: usize = 8;
+    for _ in 0..10 {
+        let lab = Lab::new()?;
+        let start = std::sync::Barrier::new(HOSTS);
+        std::thread::scope(|scope| {
+            let hosts: Vec<_> = (0..HOSTS)
+                .map(|n| {
+                    let (lab, start) = (&lab, &start);
+                    scope.spawn(move || -> Result<()> {
+                        start.wait();
+                        lab.open(true)?
+                            .record_evidence(conclusion(&format!("R{n}")))?;
+                        Ok(())
+                    })
+                })
+                .collect();
+            hosts.into_iter().try_for_each(|h| h.join().expect("host"))
+        })?;
+        let audit = lab.open(true)?.audit_list()?;
+        let others: Vec<_> = audit
+            .entries
+            .iter()
+            .filter(|e| e.action != "record_evidence_readonly")
+            .map(|e| (&*e.action, &*e.status))
+            .collect();
+        assert_eq!(others, []);
+        assert_eq!(audit.entries.len(), HOSTS);
+    }
+    Ok(())
+}
+
 /// Four readonly hosts on one cache.
 #[test]
 fn hosts_sharing_a_cache_keep_one_sound_log() -> Result<()> {
