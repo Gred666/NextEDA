@@ -2416,7 +2416,13 @@ fn mcp_stdio_a_text_embedding_plugin_has_no_tools_for_the_model() -> Result<()> 
         }
         let plugin = listed(&mut client)?;
         assert_eq!(plugin["version"], "1.1.0", "{plugin}");
-        assert_eq!(plugin["process"], Value::Null, "{plugin}");
+        // The process that was hosted with its tools is gone; the one the host keeps for itself
+        // is only started when the library is searched.
+        assert_eq!(
+            plugin["process"],
+            json!({ "state": "notStarted" }),
+            "{plugin}"
+        );
         assert!(
             plugin["noModelTools"]
                 .as_str()

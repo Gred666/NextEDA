@@ -26,6 +26,9 @@ cargo test --locked -p nexteda-host --test data_dir
 # 本机经验库（#371）：存储层单测，和经真实宿主的确认、并发、强杀、备份恢复、损坏测试（测试自己用临时的 NEXTEDA_DATA_DIR，不碰本机的库）：
 cargo test --locked -p nexteda-host --lib experience
 cargo test --locked -p nexteda-host --test experience_stdio -- --nocapture
+# 按意思搜：进程管理单测（要 node 22+）；装真模型插件量命中率和耗时（用 release，插件目录只读、测试自己拷一份）：
+cargo test --locked -p nexteda-host --lib text_embedding
+NEXTEDA_MEANING_PLUGIN=<插件文件夹> cargo test --release --locked -p nexteda-host --test experience_search meaning_search_with -- --ignored --nocapture
 
 # 用户装的插件：两个来源、坏一个只停它自己、限制规则（#447，跑真宿主）：
 cargo test --locked -p nexteda-host --test user_plugins

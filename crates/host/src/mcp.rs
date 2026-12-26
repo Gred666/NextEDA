@@ -11,6 +11,7 @@ use crate::datasheets::{self, DatasheetCache};
 use crate::evidence_quote::{self, Found};
 use crate::experience_tools::{self, QUERY_TOOL, WRITE_TOOL};
 use crate::object_fingerprints::PluginFingerprinter;
+use crate::text_embedding::{Limits, TextEmbedding};
 
 /// How long a listing, recheck plan, bundle or record waits for plugins to answer for objects
 /// before judging the rest by whole files (marked `objectsPending`).
@@ -93,6 +94,8 @@ pub struct HostMcpServer {
     plugins_changed: Arc<AtomicBool>,
     /// Started by [`serve_stdio`]; empty for a server built only with [`HostMcpServer::open`].
     processes: ProcessPlugins,
+    /// The `textEmbedding` plugin, if one is installed; set by [`serve_stdio`] like `processes`.
+    pub(crate) embedding: Option<TextEmbedding>,
     /// `mcp-pins.json` of this session; fixed when the workspace opens.
     pin_path: Arc<PathBuf>,
     tools: Arc<Vec<Tool>>,
@@ -147,6 +150,7 @@ impl HostMcpServer {
             plugins,
             plugins_changed: Arc::default(),
             processes: ProcessPlugins::default(),
+            embedding: None,
             pin_path,
             tools: Arc::new(
                 Self::tools_catalog()
@@ -168,8 +172,12 @@ impl HostMcpServer {
     /// Take up what was installed, switched off or removed since the last look.
     fn follow_plugin_changes(&self) {
         let (processes, changed) = (&self.processes, &self.plugins_changed);
+        let embedding = &self.embedding;
         self.plugins.refresh(|loaded| {
             processes.sync(&loaded.plugins);
+            if let Some(embedding) = embedding {
+                embedding.sync(&loaded.plugins);
+            }
             changed.store(true, Ordering::SeqCst);
         });
     }
@@ -518,7 +526,6 @@ impl HostMcpServer {
     fn dispatch_tool_blocking(&self, name: &str, args: Value) -> Result<(Value, bool)> {
         // Lock-free path for pure read-only metadata / file browsing / verified packs.
         match name {
-            QUERY_TOOL => return Ok((self.query_experience(args)?, false)),
             "workspace_list_files" => {
                 let prefix = optional_str(&args, "prefix")?;
                 let max_entries = optional_usize_in_range(
@@ -563,16 +570,22 @@ impl HostMcpServer {
                             "views": view_list(p),
                             "process": self.processes.status(&p.manifest.id),
                         });
+                        if let Some(status) = (self.embedding.as_ref())
+                            .and_then(|e| e.status(&p.manifest.id))
+                        {
+                            item["process"] = status;
+                        }
                         if p.manifest.text_embedding.is_some() {
                             item["noModelTools"] = json!(NO_MODEL_TOOLS);
                         }
                         item
                     })
                     .collect();
-                return Ok((
-                    json!({ "plugins": items, "problems": loaded.problems }),
-                    false,
-                ));
+                let mut problems = loaded.problems.clone();
+                if let Some(embedding) = &self.embedding {
+                    problems.extend(embedding.problems());
+                }
+                return Ok((json!({ "plugins": items, "problems": problems }), false));
             }
             "pack_read" => {
                 let plugin_id = required_str(&args, "pluginId")?;
@@ -1406,6 +1419,9 @@ impl ServerHandler for HostMcpServer {
                     return this.call_attest(input, request, context).await;
                 }
                 Box::new(move || worker.record_blocking(input))
+            } else if name == QUERY_TOOL {
+                let meaning = this.meaning_of(&args).await;
+                Box::new(move || Ok((worker.query_experience(args, meaning)?, false)))
             } else {
                 Box::new(move || worker.dispatch_tool_blocking(&name, args))
             };
@@ -1675,6 +1691,9 @@ pub fn serve_stdio(
     }
     rt.block_on(async move {
         let loaded = server.plugins.get();
+        let embedding = TextEmbedding::new(launch.clone(), Limits::default());
+        embedding.sync(&loaded.plugins);
+        server.embedding = Some(embedding.clone());
         server.processes = ProcessPlugins::start_all(
             &loaded.plugins,
             launch,
@@ -1716,7 +1735,7 @@ pub fn serve_stdio(
             Ok(())
         }
         .await;
-        processes.shutdown_all().await;
+        tokio::join!(processes.shutdown_all(), embedding.shutdown());
         served
     })
 }

@@ -44,6 +44,7 @@ pub mod receipts;
 pub mod runs;
 pub mod sandbox;
 pub(crate) mod seal;
+pub mod text_embedding;
 pub mod user_plugins;
 pub mod views;
 pub mod workspace;
