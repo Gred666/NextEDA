@@ -61,6 +61,7 @@ import {
   ToolOutputGate,
   type ToolOutputOptions,
 } from "./tool-output.js";
+import { type LedgerEntry, type TurnEndReason, TurnLedger, turnEndingOf } from "./turn-ledger.js";
 
 /** Which call a tool event is about, and who made it. */
 export interface ToolEventCall {
@@ -167,7 +168,9 @@ export type AgentEvent =
       families: string[];
     }
   | { type: "subagent_finished"; name: string; depth: number }
-  | { type: "assistant_reply"; role: string; text: string };
+  | { type: "assistant_reply"; role: string; text: string }
+  /** The turn's record under `.nexteda/turns/` can't be written; the turn goes on. Said once per agent. */
+  | { type: "turn_ledger_failed"; role: string; message: string };
 
 export interface ContextStatus {
   /** The last request and its reply, plus an estimate of what came after. */
@@ -338,7 +341,7 @@ export class LeadEngineerAgent {
   private pinnedFingerprint = "";
   private readonly compaction?: CompactionOptions;
   private readonly streaming: boolean;
-  private readonly onEvent?: (event: AgentEvent) => void;
+  private readonly onEvent: (event: AgentEvent) => void;
   private readonly history: NeutralMessage[] = [];
   private totalUsage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
   /** The prompt and tools of the last turn, for counting the context where the vendor's count is gone. */
@@ -348,6 +351,11 @@ export class LeadEngineerAgent {
   private turnRunning = false;
   /** Results `loadSession` made up for calls the app closed on, until they are written to the session. */
   private unsavedRepair: ToolResultBlock[] = [];
+  private readonly ledger?: TurnLedger;
+  private ledgerFailed = false;
+  /** The running turn as the ledger knows it; `cut` is set when it stops short with a reply. */
+  private turn?: { id: string; cut?: "step_limit" | "repeated_failures" };
+  private readonly blockedCalls = new Set<string>();
 
   constructor(options: LeadAgentOptions) {
     this.projectRoot = options.projectRoot;
@@ -388,8 +396,14 @@ export class LeadEngineerAgent {
       options.compaction === false
         ? undefined
         : { ...(maxTokens ? { maxOutputTokens: maxTokens } : {}), ...options.compaction };
-    this.streaming = options.streaming ?? false;
-    this.onEvent = options.onEvent;
+    this.streaming = (options.streaming ?? false) && options.onEvent !== undefined;
+    if (options.sessionStore) {
+      this.ledger = new TurnLedger(options.projectRoot, options.sessionStore.sessionId);
+    }
+    this.onEvent = (event) => {
+      this.recordToolEvent(event);
+      options.onEvent?.(event);
+    };
   }
 
   getHistory(): readonly NeutralMessage[] {
@@ -522,11 +536,53 @@ export class LeadEngineerAgent {
     options: RunTurnOptions = {},
   ): Promise<AssistantMessage> {
     this.turnRunning = true;
+    this.turn = { id: randomUUID() };
     try {
-      return await this.runTurnSteps(userText, images, options);
+      // Before the first request, so what the user said is on disk however the turn ends.
+      const role = this.profile.name;
+      const { provider, model } = this.router?.resolveRoleTarget(role, 0, this.profile.model) ?? this.target;
+      this.record({ kind: "turn_start", text: userText, images: images.length, role, provider, model });
+      const reply = await this.runTurnSteps(userText, images, options);
+      this.record({ kind: "turn_end", reason: this.turn.cut ?? "completed" });
+      return reply;
+    } catch (err) {
+      this.record({ kind: "turn_end", ...turnEndingOf(err, options.signal) });
+      throw err;
     } finally {
+      this.turn = undefined;
       this.turnRunning = false;
     }
+  }
+
+  private record(entry: LedgerEntry): void {
+    if (!this.ledger || !this.turn || this.policy.isUntrustedReadonly()) return;
+    try {
+      const record = { turnId: this.turn.id, ts: new Date().toISOString(), ...entry };
+      this.ledger.append(record, this.redactor().text);
+    } catch (err) {
+      if (this.ledgerFailed) return;
+      this.ledgerFailed = true;
+      const message = this.redactor().text(err instanceof Error ? err.message : String(err));
+      this.onEvent({ type: "turn_ledger_failed", role: this.profile.name, message });
+    }
+  }
+
+  private recordToolEvent(event: AgentEvent): void {
+    // Out-of-band reviews (e.g. runCrossVendorReview) have no parentCallId and do not belong to `this.turn`.
+    if ("subagentRunId" in event && event.subagentRunId && !event.parentCallId) return;
+    if (event.type === "tool_blocked") this.blockedCalls.add(event.callId);
+    if (event.type !== "tool_ended") return;
+    const { callId, name, durationMs, isError, text, subagentRunId } = event;
+    const status = this.blockedCalls.delete(callId) ? "blocked" : isError ? "error" : "ok";
+    this.record({
+      kind: "tool",
+      callId,
+      name,
+      ms: durationMs,
+      status,
+      ...(status === "ok" ? {} : { error: text }),
+      ...(subagentRunId ? { subagentRunId } : {}),
+    });
   }
 
   private async runTurnSteps(
@@ -640,6 +696,7 @@ export class LeadEngineerAgent {
       const effortAdjusted = (info: EffortAdjusted) =>
         this.onEvent?.({ type: "effort_adjusted", role: this.profile.name, ...info });
       let assistant: AssistantMessage;
+      const sentAt = performance.now();
       try {
         assistant = this.router
           ? await this.router.completeForRole(this.profile.name, {
@@ -698,6 +755,8 @@ export class LeadEngineerAgent {
         throw err;
       }
 
+      const ms = Math.round(performance.now() - sentAt);
+
       if (pendingCompaction?.compacted) {
         this.history.length = 0;
         this.history.push(...pendingCompaction.history);
@@ -722,6 +781,7 @@ export class LeadEngineerAgent {
       this.history.push(assistant);
       this.persistMessage(assistant);
 
+      const toolCalls = assistant.blocks.filter((b): b is ToolCallBlock => b.type === "tool_call");
       {
         const to = {
           provider: assistant.origin || plannedTarget.provider,
@@ -735,6 +795,17 @@ export class LeadEngineerAgent {
         if (from && (from.provider !== to.provider || from.model !== to.model)) {
           this.onEvent?.({ type: "model_switched", role: this.profile.name, from, to });
         }
+        const { inputTokens, outputTokens, cacheReadTokens } = assistant.usage ?? {};
+        this.record({
+          kind: "step",
+          step: step + 1,
+          ...to,
+          ms,
+          finish: assistant.cutOff ? "output_limit" : toolCalls.length > 0 ? "tool_calls" : "end",
+          inputTokens,
+          outputTokens,
+          cacheReadTokens,
+        });
       }
 
       if (assistant.usage) {
@@ -757,7 +828,6 @@ export class LeadEngineerAgent {
         this.persistUsage(actualProvider, actualModel, assistant.usage);
       }
 
-      const toolCalls = assistant.blocks.filter((b): b is ToolCallBlock => b.type === "tool_call");
       const text = extractText(assistant);
       if (toolCalls.length === 0) {
         this.onEvent?.({ type: "assistant_reply", role: this.profile.name, text });
@@ -835,6 +905,7 @@ export class LeadEngineerAgent {
             repeats: consecutiveFailRepeats,
             reason,
           });
+          if (this.turn) this.turn.cut = "repeated_failures";
           const text = repeatedFailureReply(consecutiveFailRepeats);
           const breakerReply: AssistantMessage = {
             role: "assistant",
@@ -855,6 +926,7 @@ export class LeadEngineerAgent {
     // The model kept calling tools to the end. Everything it did is in the history, so the turn closes with
     // a reply and the next message carries on from here, instead of failing with the work thrown away.
     this.onEvent?.({ type: "step_limit_reached", role: this.profile.name, steps: this.maxStepsPerTurn });
+    if (this.turn) this.turn.cut = "step_limit";
     const text = stepLimitReply(this.maxStepsPerTurn);
     const pauseReply: AssistantMessage = {
       role: "assistant",
@@ -1466,6 +1538,9 @@ export class LeadEngineerAgent {
       : // Its own session key, as on the routed path: a gateway keeps it on one provider, OpenAI caches its prefix.
         { ...this.target, promptCacheKey: this.cacheKeyFor(profile.name) };
 
+    const run = { role: profile.name, runId: subagentRunId };
+    if (parentCallId) this.record({ kind: "run_start", ...run });
+    let cut: TurnEndReason | undefined;
     const reply = await runSubAgent({
       profile,
       brief,
@@ -1488,6 +1563,8 @@ export class LeadEngineerAgent {
       signal,
       // Subagent tokens are billed to this session too, so they count toward its total and its JSONL record.
       onEvent: (event) => {
+        if (event.type === "step_limit_reached") cut = "step_limit";
+        if (event.type === "doom_loop_tripped") cut = "repeated_failures";
         if (event.type === "usage") {
           this.totalUsage = addTokenUsage(this.totalUsage, event.usage);
           this.persistUsage(event.provider, event.model, event.usage, { role: event.role, subagentRunId });
@@ -1499,7 +1576,19 @@ export class LeadEngineerAgent {
           "callId" in event ? { ...event, subagentRunId, ...(parentCallId ? { parentCallId } : {}) } : event,
         );
       },
+    }).catch((err: unknown) => {
+      if (parentCallId) this.record({ kind: "run_end", ...run, ...turnEndingOf(err, signal) });
+      throw err;
     });
+    const cause = reply.unfinished?.cause;
+    if (parentCallId) {
+      this.record({
+        kind: "run_end",
+        ...run,
+        reason: cut ?? (cause ? "failed" : "completed"),
+        ...(cause ? { message: cause } : {}),
+      });
+    }
     return reply;
   }
 }

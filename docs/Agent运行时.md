@@ -621,3 +621,30 @@ PR 1（思考档位），`models/effort.ts`：
 - 发给模型的历史仍按调用顺序排。
 
 验证：`tests/tool-events.test.ts` 6 项（并行反序完成、厂商编号重复、子助手与主程交错、中途停止、拦下和坏参数、密钥）。变异对照 8 项（用厂商编号、成功不发结束、抛错不发结束、参数不藏、原因不藏、结果不藏、不带归属、结束事件推迟发）逐一改坏都有测试失败。**没有用真实模型。**
+
+## 每一轮记一本账（2026-12-26）
+
+原来第一次请求就失败（401）或用户在回复前停止时，`rollbackUserInput` 把那句话从历史里撤掉，磁盘上什么都没有；断线后有消息、没有原因；工具耗时哪里都没记。
+
+记在 `.nexteda/turns/<会话>.jsonl`（`turn-ledger.ts`），只追加，不放进会话文件：会话文件是对话本身，旧版本要读得了；账本写不进不能让一轮失败。给了 `sessionStore` 才记；只读项目不写。
+
+| `kind` | 什么时候写 | 字段（都另带 `turnId`、`ts`） |
+|---|---|---|
+| `turn_start` | 一轮开始，第一次请求之前 | `text`（藏过密钥的原话）、`images`、`role`、`provider`、`model`（这个角色的目标模型） |
+| `step` | 主程每个模型步回来 | `step`、回答的 `provider`/`model`、`ms`、`finish`、`inputTokens`/`outputTokens`/`cacheReadTokens` |
+| `tool` | 每个工具调用结束（含子助手的） | `callId`、`name`、`ms`、`status`（`ok`/`error`/`blocked`）、`error`（前 200 字符）、`subagentRunId` |
+| `run_start`、`run_end` | 子助手的一次运行 | `role`、`runId`；结束带 `reason` |
+| `turn_end` | 一轮结束 | `reason`：`completed`、`stopped_by_user`、`failed`（带 `status`、`message` 前 500 字符）、`step_limit`、`repeated_failures` |
+
+- 工具的 `ms` 含等人在卡上回答的时间。
+- `finish` 是运行时推出来的（`output_limit`、`tool_calls`、`end`），不是厂商的原词。
+- 有开始没结束的一轮是应用中途关了；`readTurns` 读出最后几轮，这种记成 `application_closed`。
+- 那句话在第一步模型回复之后才进会话文件，所以有没有 `step` 就是它在不在对话里。
+- 所有非结构字符串先藏密钥再截断（`kind`、`turnId`、`reason`、`status` 等结构字段不脱敏，避免环境变量命中关键字破坏账本结构）；读写均校验 `sessionId` 格式并拒绝符号链接或非目标文件类型；上次写到一半的行不动，新记录另起一行，读的时候跳过半行、非对象或未知结局行。
+- 写失败只发一次 `turn_ledger_failed` 事件（原有事件里没有合用的），这一轮照常。
+- 宿主的扫描和指纹不看 `.nexteda/`，账本不会算成工程文件或改动。
+- 发给模型的字节、会话文件的内容都没变。
+
+**量过**（本机 Windows 11，假模型，200 轮）：每轮 1 个工具时 215 KB（约 1.1 KB/轮），账本写入共约 2.6 ms/轮，读最后一轮 1.5 ms；每轮 20 个工具时 1.8 MB（约 9 KB/轮），写入约 22 ms/轮（约 0.5 ms/条），读 12 ms。文件只增不清，清理不在这次范围。
+
+**测试**：`tests/turn-ledger.test.ts`（18 项，假 Anthropic 端点走官方 SDK；杀进程用 `fixtures/killed-ledger-turn.mjs`）。**没验证**：真实模型；慢盘、网络盘上的写入耗时；桌面端现在派不出子助手（#546），子助手记录只有运行时测试。

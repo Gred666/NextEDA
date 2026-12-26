@@ -1520,3 +1520,42 @@ test("信任后可以改回只读", async () => {
   await expect(projectButton(page)).toContainText("只读");
   await app.close();
 });
+
+test("重开应用：上一轮没做完就在恢复的对话下面说为什么、当时说了什么；做完了的不说", async () => {
+  let { app, page } = await launch();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await trustProject(app, page);
+  const reopen = async () => {
+    await app.close();
+    ({ app, page } = await launch());
+    await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
+  };
+
+  await say(page, "你好");
+  await expect(log(page)).toContainText("收到：你好。");
+  await say(page, "这次会欠费");
+  await expect(log(page)).toContainText("余额或额度不足");
+  await reopen();
+  await expect(log(page)).toContainText("收到：你好。");
+  await expect(log(page)).toContainText("上一轮出错了。");
+  await expect(log(page)).toContainText("原话是：\n这次会欠费");
+  await shot(page, "unfinished-failed");
+
+  await say(page, "慢慢数");
+  await expect(log(page)).toContainText("字字");
+  await page.getByRole("button", { name: "停止" }).click();
+  await expect(log(page)).toContainText("已停止");
+  await reopen();
+  await expect(log(page)).toContainText("上一轮被你停止了。");
+  await expect(log(page)).toContainText("原话是：\n慢慢数");
+  await shot(page, "unfinished-stopped");
+
+  await say(page, "好了");
+  await expect(log(page)).toContainText("收到：好了。");
+  // 字先出来，这一轮随后才结束；太早关掉就真成了没做完
+  await expect(page.getByRole("button", { name: "停止" })).toBeHidden();
+  await reopen();
+  await expect(log(page)).toContainText("收到：好了。");
+  await expect(log(page)).not.toContainText("上一轮");
+  await app.close();
+});

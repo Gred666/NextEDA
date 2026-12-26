@@ -72,7 +72,7 @@ export interface LoadedSession {
   recordCount: number;
 }
 
-const SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+export const SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 
 /** The input of one request, or of a sum, whose cache reads are known. */
 const cacheReported = (u: TokenUsage) =>
@@ -397,7 +397,7 @@ function holdsBytes(file: string, sha256: string): boolean {
   return createHash("sha256").update(readFileSync(file)).digest("hex") === sha256;
 }
 
-function tryLstat(targetPath: string): Stats | null {
+export function tryLstat(targetPath: string): Stats | null {
   try {
     return lstatSync(targetPath);
   } catch (err) {

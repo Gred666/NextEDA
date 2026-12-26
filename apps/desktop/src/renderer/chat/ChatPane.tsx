@@ -223,7 +223,15 @@ function Transcript({
 
 function Entry({ item, onOpenSettings }: { item: ChatItem; onOpenSettings: () => void }) {
   if (item.kind === "user") return <p className={styles.user}>{item.text}</p>;
-  if (item.kind === "note") return <p className={styles.note}>{item.text}</p>;
+  if (item.kind === "note") {
+    if (!item.mark) return <p className={styles.note}>{item.text}</p>;
+    return (
+      <p className={`${styles.line} ${styles.error}`}>
+        <Mark kind={item.mark} />
+        <span className={styles.said}>{item.text}</span>
+      </p>
+    );
+  }
   const last = item.parts.at(-1);
   // 有卡开着：这一轮在等你，不是在处理
   const asking = item.parts.some((p) => p.type === "decision" && p.state === "pending");

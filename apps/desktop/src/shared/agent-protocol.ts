@@ -83,6 +83,13 @@ export interface ModelsReport {
   reviewer?: ModelInfo & { provider: string };
 }
 
+/** 上一轮没做完时，恢复的对话下面那一句 */
+export interface UnfinishedTurn {
+  /** `off`：有意停下的；`fail`：出错或被打断 */
+  mark: "off" | "fail";
+  text: string;
+}
+
 export interface TranscriptEntry {
   role: "user" | "assistant";
   text: string;
@@ -350,7 +357,13 @@ export type WorkerControl = { type: "export-bundle"; outputPath: string };
 /** Worker → 渲染进程 */
 export type ServerMessage =
   /** 端口接通时发一次：Worker 手里已有的对话（有项目目录时来自 .nexteda/sessions），重启后靠它恢复界面 */
-  | { type: "hello"; transcript: TranscriptEntry[]; usage?: SessionUsage; context?: ContextUsage }
+  | {
+      type: "hello";
+      transcript: TranscriptEntry[];
+      usage?: SessionUsage;
+      context?: ContextUsage;
+      unfinished?: UnfinishedTurn;
+    }
   | ({ type: "decision/request" } & DecisionRequest)
   /** 决策已经没有意义（这一轮停了、Worker 重启）：卡片标成失效 */
   | { type: "decision/closed"; id: string }
