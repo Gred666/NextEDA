@@ -6,6 +6,7 @@ import { Mark } from "../Mark";
 import { clock } from "../project/ProjectMenu";
 import type { ProjectActions } from "../project/useProjectActions";
 import { useSheetFocus } from "../sheet/focus";
+import { caveatOf } from "../sheet/pointing";
 import { SheetCanvas } from "../sheet/SheetCanvas";
 import { Bom } from "./Bom";
 import { Checks } from "./Checks";
@@ -230,6 +231,7 @@ function Schematic({
             active={active}
             listed={listed}
             toggled={Boolean(figure.before && figure.after)}
+            caveat={caveatOf(side, figure.state, figure.outdated)}
           />
         </div>
       ) : (

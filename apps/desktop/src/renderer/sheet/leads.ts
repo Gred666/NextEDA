@@ -21,7 +21,7 @@ const key = ([x, y]: Point) => `${Math.round(x)},${Math.round(y)}`;
 /** 网络名写在导线上，锚点离线段不超过这么远 */
 const NEAR = 2;
 
-function distance([px, py]: Point, [ax, ay]: Point, [bx, by]: Point): number {
+export function distance([px, py]: Point, [ax, ay]: Point, [bx, by]: Point): number {
   const dx = bx - ax;
   const dy = by - ay;
   const len = dx * dx + dy * dy;

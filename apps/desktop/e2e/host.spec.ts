@@ -844,6 +844,169 @@ test("图纸画布：对准器件区、位号和器件互相指、滚轮拖动�
   await app.close();
 });
 
+/** 用例 1 的真实网表：位号 → 引脚号 → 网络（空串是没接） */
+function netlist(): Map<string, Map<string, string>> {
+  const file = join(REPO, "testcases", "01-mcu-sht40-board", "fixtures", "export", "board.enet");
+  const { components } = JSON.parse(readFileSync(file, "utf8")) as {
+    components: Record<
+      string,
+      { props: { Designator: string }; pinInfoMap: Record<string, { net: string }> }
+    >;
+  };
+  return new Map(
+    Object.values(components).map((c) => [
+      c.props.Designator,
+      new Map(Object.entries(c.pinInfoMap).map(([no, pin]) => [no, pin.net])),
+    ]),
+  );
+}
+
+/** 从带给助手的那一句里读回引脚和网络；地符号写作「地」，网表里叫 GND */
+function saidPins(line: string): { no?: string; net: string }[] {
+  const body = line.replace(/^（图上选中：/, "").replace(/）$/, "");
+  const net = (n: string) => (n === "地" ? "GND" : n === "悬空" ? "" : n);
+  return body
+    .split("；")
+    .flatMap((s) => s.split("，"))
+    .flatMap((part) => {
+      const numbered = /^(.+) 脚 (.+)$/.exec(part);
+      if (numbered)
+        return (numbered[1] as string).split("、").map((no) => ({ no, net: net(numbered[2] as string) }));
+      const plain = /^(两脚接|两脚都接|一脚接|有脚接) (.+)$/.exec(part);
+      if (!plain) return [];
+      const nets = (plain[2] as string).split("、").map((n) => ({ net: net(n) }));
+      return plain[1] === "两脚都接" ? [...nets, ...nets] : nets;
+    });
+}
+
+test("指着器件说话：引脚和网络与真实网表一处不差；发出去的话带着它，输入框上看得见、能去掉", async () => {
+  const truth = netlist();
+  const after = realSheet();
+  // 改前图：LED_A 的名字不显示，U3 那根线上的 I2C_SDA 被拖到了 LED_A 的线上
+  const before = after
+    .replace(/<text id="d25621dfef930e4c"[\s\S]*?<\/text>/, "")
+    .replace(/<text id="6fdbc53b13689723"[\s\S]*?<\/text>/, (text) =>
+      text
+        .replaceAll('x="130"', 'x="1050"')
+        .replace('y="-250"', 'y="-655"')
+        .replace("130, -250", "1050, -655"),
+    );
+  expect(before.match(/x="1050" y="-655"/g)).toHaveLength(1);
+  const { app, page, sheet } = await figurePending({ before, after }, `位号 ${[...truth.keys()].join(" ")}`);
+  await settled(sheet);
+  const field = page.getByRole("textbox", { name: "给 NextEDA 的话" });
+  const full = pane(page).getByTitle(/^（图上选中/);
+  const remove = pane(page).getByRole("button", { name: "这次不带上选中的器件" });
+  await expect(remove).toHaveCount(0);
+
+  // 逐个器件点对话里的位号，拿将要附上的那一句和网表对
+  const wrong: string[] = [];
+  let connected = 0;
+  let found = 0;
+  let open = 0;
+  const missed: string[] = [];
+  for (const [ref, pins] of truth) {
+    await log(page).getByRole("button", { name: ref, exact: true }).last().click();
+    await expect(full).toHaveAttribute("title", new RegExp(`^（图上选中：${ref}[，；）]`));
+    const said = saidPins((await full.getAttribute("title")) ?? "");
+    const left = [...pins.values()];
+    for (const pin of said) {
+      if (pin.no !== undefined) {
+        if (pins.get(pin.no) !== pin.net)
+          wrong.push(`${ref}.${pin.no} 说 ${pin.net}，网表 ${pins.get(pin.no)}`);
+        else if (pin.net) found++;
+        else open++;
+      } else {
+        // 图上不写引脚号：说的网络得是这个器件还没对上的某只脚的
+        const at = left.indexOf(pin.net);
+        if (at < 0) wrong.push(`${ref} 说接 ${pin.net}，网表是 ${[...pins.values()]}`);
+        else {
+          left.splice(at, 1);
+          found++;
+        }
+      }
+    }
+    for (const [no, net] of pins) {
+      if (!net) continue;
+      connected++;
+      const told = said.some((p) => (p.no === undefined ? p.net === net : p.no === no));
+      if (!told) missed.push(`${ref}.${no} ${net}`);
+    }
+  }
+  console.log(
+    `接了网络的引脚 ${connected}，说对 ${found}，说错 ${wrong.length}，没说 ${missed.length}；悬空 ${open}`,
+  );
+  expect(wrong).toEqual([]);
+  expect(missed).toEqual([]);
+  expect({ connected, found }).toEqual({ connected: 79, found: 79 });
+  await log(page).getByRole("button", { name: "U3", exact: true }).last().click();
+  await log(page).getByRole("button", { name: "U3", exact: true }).last().click(); // 取消
+  await expect(remove).toHaveCount(0);
+
+  // 点图上的电阻，输入框上出现这一行；发出去的话带着它，气泡里也看得见
+  await settled(sheet);
+  await shown(sheet, '[data-ref="R3"]').click({ force: true });
+  await expect(pane(page).getByRole("status", { name: "图上选中" })).toHaveText("选中 R3 10kΩ");
+  await expect(full).toHaveAttribute(
+    "title",
+    "（图上选中：R3，10kΩ；两脚接 EN、+3V3；看的是还没同意的改后图）",
+  );
+  await shot(page, "pointing");
+  await pane(page).getByRole("button", { name: "不同意" }).click();
+  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  // 没同意，工程就是改前图这样：不用再说看的是哪张
+  const line = "（图上选中：R3，10kΩ；两脚接 EN、+3V3）";
+  await expect(full).toHaveAttribute("title", line);
+  const sent = () => {
+    const last = gateway.requests.at(-1)?.body.messages.findLast((m) => m.role === "user");
+    const content = last?.content;
+    return typeof content === "string"
+      ? content
+      : (content as { text?: string }[]).map((b) => b.text ?? "").join("");
+  };
+  await say(page, "这个电阻换成 0603");
+  await expect.poll(sent).toBe(`这个电阻换成 0603\n${line}`);
+  await expect(log(page)).toContainText(`这个电阻换成 0603\n${line}`);
+  await log(page).getByText("这个电阻换成 0603", { exact: false }).first().scrollIntoViewIfNeeded();
+  await shot(page, "pointing-sent");
+  // 接着问同一个器件：照样附上，不然助手分不清是没变还是没选
+  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  await say(page, "它的功耗呢");
+  await expect.poll(sent).toBe(`它的功耗呢\n${line}`);
+
+  // 去掉：这一行没了，图上还亮着；再点一次别的器件，它回来
+  await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  await remove.focus();
+  await page.keyboard.press("Enter");
+  await expect(remove).toHaveCount(0);
+  await expect(field).toBeFocused();
+  await expect(shown(sheet, "[data-veil]")).toHaveClass(/on/);
+  await say(page, "这个呢");
+  await expect.poll(sent).toBe("这个呢");
+  await log(page).getByRole("button", { name: "R4", exact: true }).last().click();
+  await expect(remove).toHaveCount(1);
+  await expect(full).toHaveAttribute("title", /^（图上选中：R4，10kΩ；两脚接 BOOT、\+3V3/);
+  // 网络名被拖到别人的线上：不能说 R9 接 I2C_SDA
+  await log(page).getByRole("button", { name: "R9", exact: true }).last().click();
+  await expect(full).toHaveAttribute("title", /^（图上选中：R9，[^；]+；一脚接 \+3V3）$/);
+  // 窄窗口里这一行不撑破输入框。先等镜头停稳：飞到一半改窗口大小，`will-change` 会一直挂着（和这一项无关）
+  await settled(sheet);
+  await page.setViewportSize({ width: 800, height: 700 });
+  await settled(sheet);
+  await shot(page, "pointing-narrow");
+  // 图写死像素、跟着画布改：写百分比的话，别处一动就把整张图重排一遍
+  const sized = () =>
+    shown(sheet, "svg").evaluate((svg) => {
+      const canvas = svg.closest("[data-side]")?.parentElement?.parentElement?.parentElement;
+      return (
+        svg.getAttribute("width") === `${canvas?.clientWidth}` &&
+        svg.getAttribute("height") === `${canvas?.clientHeight}`
+      );
+    });
+  await expect.poll(sized).toBe(true);
+  await app.close();
+});
+
 test("检查页和物料页：点结论图上标出器件；没跑的写没跑；料号来自读原理图，点物料行跳到图上", async () => {
   const after = realSheet();
   const { app, page, sheet } = await figurePending({ before: after, after });
@@ -903,6 +1066,8 @@ test("检查页和物料页：点结论图上标出器件；没跑的写没跑�
   await expect(sheet.getByRole("complementary")).toHaveCount(0);
   // `user` 级要人确认（#434）：宿主经决策卡问，同意了这一轮才有结果
   const before = await resultCount(page);
+  // 选着器件时发的话后面会附一句「图上选中」，假网关按整句认工具脚本：这次不带
+  await pane(page).getByRole("button", { name: "这次不带上选中的器件" }).click();
   await say(
     page,
     `工具 workspace_record_evidence {"subject":"U3 离天线够远","verdict":"pass","source":"user","reference":"现场看过","files":["hardware/board1/board.txt"]}`,
