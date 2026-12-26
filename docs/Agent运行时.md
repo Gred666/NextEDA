@@ -34,7 +34,7 @@
 - **OpenAI Codex CLI（`config.toml` + `agents/*.toml`）**：极简内置默认角色可全量覆写，强制 `max_depth = 1` 防子 Agent 套娃递归，按角色设置 `sandbox_mode = "read-only"`。
 - **Anthropic 多 Agent 实践**：默认单主循环 + 按需 Skills；明确避免写死固定部门人设树，仅在「上下文隔离压缩」和「独立盲审 / 并行核查」时派发自包含 brief 的一次性子 Agent。
 
-据此，`packages/agent-runtime` 采用**零硬编码角色枚举**设计：内置仅留 2 个可覆写保底（`lead`、`reviewer`），支持从 `Layer 1 pack` → `用户全局目录` → `项目目录` 三层加载任意 Markdown 角色定义并由 `runSubAgent` 强制空白上下文、只读收敛与 `maxDepth = 1`。
+据此，`packages/agent-runtime` 采用**零硬编码角色枚举**设计：内置仅留 2 个（`lead`、`reviewer`，文件不能顶替，#546），支持从 `Layer 1 pack` → `用户全局目录` → `项目目录` 三层加载任意 Markdown 角色定义并由 `runSubAgent` 强制空白上下文、只读收敛与 `maxDepth = 1`。
 
 ### 4. 核心可靠性、成本与会话持久化调研（2026-12-14 深度重审 E7 / E8）
 
@@ -50,14 +50,14 @@
 | 候选 | 版本 / 许可证 | 实测 | 结论 |
 | --- | --- | --- | --- |
 | 手写逐行解析（初版） | — | `readOnly: true # must never write` 解析成 `readOnly=false`，子 Agent 因此拿到本机 shell 与可写宿主工具；`description: >` 多行块解析成字面量 `">"`，块内的 `Use when:` 被当成新键 | 不采用 |
-| [`yaml`](https://github.com/eemeli/yaml) | `2.9.1`，ISC，零运行时依赖，2026-09 仍在发版 | 上述两例分别得到 `true` 与折叠后的整句；Claude Code / OpenCode 的角色文件本身就是标准 YAML | **采用**；Frontmatter 不是 YAML 映射或语法错误时，抛出带角色名的错误，不静默丢字段 |
+| [`yaml`](https://github.com/eemeli/yaml) | `2.9.1`，ISC，零运行时依赖，2026-09 仍在发版 | 上述两例分别得到 `true` 与折叠后的整句；Claude Code / OpenCode 的角色文件本身就是标准 YAML | **采用**；Frontmatter 不是 YAML 映射或语法错误时说明第几行、怎么改，不静默丢字段；一个文件写坏只停它自己（#546） |
 
 ## 模块结构
 
 - `src/models/types.ts` 与 `src/models/codec.ts`：中立多轮对话格式、`TokenUsage`、`StreamDelta`、`ToolAnnotations` 与 **4 条线路协议**（Anthropic Messages 含可选 `promptCache` 断点、OpenAI Responses、OpenAI Chat Completions 含 `reasoning_content` 回放与 `extraBody`、Gemini `generateContent`），4 家解码器完整提取 `usage` / `usageMetadata` 并归一口径（`inputTokens` 为全部提示 token，含缓存读写；`outputTokens` 为全部生成 token，含推理；Anthropic 的 `input_tokens` 只算最后一个缓存断点之后的部分，Gemini 的 `thoughtsTokenCount`、`toolUsePromptTokenCount` 与提示、候选分开报，解码时相加），并守住 T1 全部不变量。
 - `src/models/registry.ts`：`ProviderRegistry` 与 17 组内置预设，支持任意自定义 Provider、`$ENV_VAR` 展开、多 Key 轮询、本地网关免密占位及 `GET {baseUrl}/models` 自动拉取。
 - `src/models/router.ts`：`ModelRouter`，开放 `default` + `overrides` + `parseModelSpec("provider/model#effort")` 路由，执行「同厂商多 Key 轮询 → 有序回退链」两级容错（遇到 `AbortError` 立即停止不烧链；流式已有增量推给调用方后不再换 Key 或回退，避免同一回复出现两遍），严格隔离跨厂商凭据/端点/头，多模态长度按块估算。
-- `src/profiles.ts`：`AgentProfileRegistry` 与 Markdown/YAML Frontmatter 解析器，按 `project > user > pack > builtin` 发现任意自定义角色。
+- `src/profiles.ts`：`AgentProfileRegistry` 与 Markdown/YAML Frontmatter 解析器，按 `project > user > pack` 发现任意自定义角色，内置的不能顶替；有问题的文件记进 `problems()`。
 - `src/models/client.ts`：`OfficialSdkTransport`，按 `wireApi` 直连 4 条官方 SDK，完整支持原生 SSE 流式（`onDelta`）与 `AbortSignal` 取消。
 - `src/pinned-contract.ts`：把项目根的 `project.md`、`decisions.md`、`verification.md` 锚定进系统提示（见「上下文与缓存引擎」）。
 - `src/compaction.ts`：按水位的上下文折叠 `compactHistory` 与阶段交接 `phaseHandoff`（见「上下文与缓存引擎」）。
@@ -553,6 +553,50 @@ PR 1（思考档位），`models/effort.ts`：
 - 宿主工具自己按偏移分段读文件时，密钥恰好切在两段之间就认不出。
 - 名字含 KEY 等的环境变量如果值是路径，这个路径也会被藏。
 - 没用真实模型试过它遇到占位符怎么做；没跑打包后的桌面端。
+
+## 用户自己加角色、给角色指定模型（[#546](https://github.com/Gred666/NextEDA/issues/546)，2026-12-26）
+
+用户 2026-12-26 看过四项能力（自己加角色、给角色指定模型、规定先后和复核、拖拽编排）后：「那4个都加上吧」。这一节是前两项，给用户看的写法在[怎么写一个角色](怎么写一个角色.md)。流程和拖拽另写方案。
+
+**原来**（在真的桌面应用里用假网关实测）：Worker 建主程时没有传角色登记表，请求里没有 `delegate_subagent`，内置复核派不出去，设置里的「复核模型」从来没有收到过请求。登记表本身还有三处不能直接接上：一个文件写坏，整批都抛错；项目里的文件能顶替内置的 `reviewer`；`model: opus` 这类读不懂的写法会悄悄用主程的模型跑。
+
+**现在**：
+
+- `apps/desktop/src/worker/roles.ts` 的 `loadRoles` 读内置的、用户目录 `agents/`、项目 `.nexteda/agents/`，交给 `LeadEngineerAgent`。项目的只在已信任、宿主连上时读；没信任只报「有，但没读」。宿主打开项目时补好文件权限之后才读。
+- 用户目录和宿主的 `default_data_dir()` 同一个位置。Windows 上用 `os.userInfo()` 问系统，不用 `os.homedir()`：后者看 `USERPROFILE`，助手的命令能用 `setx` 改它。
+- 一个文件写坏只停它自己。`AgentProfileRegistry.problems()` 每条有文件路径、哪里错（YAML 给行号）、怎么改。没起作用的写法（不认识的字段、不存在的工具、`skills`）也记，角色照常能用。
+- 内置的 `lead`、`reviewer` 谁都不能顶替，大小写和空格不同也算同名；名字只收中文和英文字母，免得用长得一样的字母冒充。同名时项目的盖过用户的，被盖的那个记一条。
+- 模型读不懂、厂商不认识、没有密钥：这个角色停用，主程点名派它时得到原因，不发请求，也不换模型。主程的系统提示里列出停用的角色和原因，界面还没有列表时用户也能问到。
+- 顺带修：角色自己写了别家的模型，又要求 `cross_vendor` 时，原来只认路由里登记过的模型，会换成别的或报「只有一家」。现在只要那家有密钥就用角色写的（`ModelRouter.canReach`）。
+
+**权限**：角色文件只能收窄，不能放宽。
+
+| 想做的 | 谁拦 | 测试 |
+|---|---|---|
+| 写 `readOnly: false` 就随便改、随便跑 | 和主程同一个 `PolicyEngine`、命令护栏、宿主球权 | `role-files.test.ts` 逐条 |
+| 没信任的项目里改文件、跑命令 | 策略只读，命令工具不给 | 同上 |
+| 只读角色在 `tools` 里点名写工具 | 只读过滤在名单之后，照样去掉 | 同上 |
+| 助手用命令写出或改掉角色文件，下次再派 | `.nexteda` 只读、数据目录读写都不行（`guard.rs`） | `guard-exec.test.ts`、`crates/host/tests/guard.rs` |
+| 助手经宿主工具写 `.nexteda` | 宿主的工作副本、转正、交付包都不收 `.nexteda` 下的路径 | 已有的宿主测试 |
+
+补了一个洞：用户在项目打开期间把角色文件**移**进 `agents/`，文件带着原来的权限，而每条命令只补顶层和直接子项，助手能改到它（实测能写进去）。现在每条命令把两个 `agents/` 整个查一遍。
+
+**给界面的字段**（`ServerMessage` 的 `roles`，窗口接上时发一次；界面还没做，收到不处理）：
+
+| 字段 | 内容 |
+|---|---|
+| `roles[]` | `name`、`description`、`source`（`builtin` / `user` / `project`）、`readOnly`、`runsOn`（实际用的 `provider/model`）、`file`（自带的没有） |
+| `problems[]` | `file`、`source`、`name`、`message`（直接给用户看）、`loaded`（假：没用上；真：能用，有的写法不起作用） |
+| `projectRolesOff` | 项目里有角色文件，但没信任，所以没读 |
+
+**局限**：
+
+- 改了文件要重新打开项目。
+- 只读角色交回结论就算一次复核，「还没有人复核」的提醒会消失，不管这个角色查的是什么。只是提醒，转正和导出仍要人确认。
+- 主程派角色时可以用 `model` 参数换模型，工具调用里看得到。
+- macOS、Linux 没有命令护栏，助手的命令能改角色文件。Windows 上应用关掉后留下的后台进程能换掉整个 `.nexteda`（[命令护栏](命令护栏.md)「挡不住什么」）。
+- 技能包还不能带角色（登记表支持，桌面端没接）。
+- 全部用假模型测，**真实模型会不会在该派的时候派、角色写得好不好用，未验证**。
 
 ## 命令按时返回与保留输出尾部（[#531](https://github.com/Gred666/NextEDA/issues/531)，2026-12-25）
 

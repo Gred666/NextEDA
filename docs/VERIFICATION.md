@@ -214,6 +214,7 @@ pnpm -C packages/agent-runtime test
 
 - `test` 含 `tests/t1-adapter.test.ts`，会直接运行 `python -I testcases/t1-model-adapter/check.py verify` 核对 Anthropic / OpenAI / Gemini 三家编码与解码。
 - 工具输出落盘闸门（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/tool-output.test.ts`。文件符号链接相关用例在没有创建权限的 Windows 账号上直接跳过，Ubuntu CI 才真正执行。
+- 用户写的角色（#546）：`pnpm -C packages/agent-runtime exec vitest run tests/role-files.test.ts tests/guard-exec.test.ts`（后一个要先 `cargo build -p nexteda-host`）、`pnpm -C apps/desktop exec vitest run src/worker/roles.test.ts`、`pnpm -C apps/desktop e2e e2e/roles.spec.ts`（真 Worker、真宿主、假网关）。
 - 锚定设计契约（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/pinned-contract.test.ts`。
 - 水位折叠与交接单（#237）：`pnpm -C packages/agent-runtime exec vitest run tests/compaction.test.ts`。
 - 技能包目录（#254）：`pnpm -C packages/agent-runtime exec vitest run tests/pack-catalog.test.ts`；桌面端 e2e 里「技能包目录」一例（真实宿主 + 假网关）验证目录进前缀、前缀逐请求不变、会话记录里有真实 `pack_read`。
