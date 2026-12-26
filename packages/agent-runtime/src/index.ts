@@ -195,6 +195,7 @@ export {
   type AgentProfileSource,
   BUILTIN_AGENT_PROFILES,
   type ProfileDiscoveryOptions,
+  type ProfileProblem,
   parseAgentProfileMarkdown,
   type SubagentDiversity,
 } from "./profiles.js";
