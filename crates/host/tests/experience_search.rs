@@ -1348,7 +1348,7 @@ fn meaning_search_with_a_real_plugin() {
     let status = plugin.runtime.block_on(async {
         plugin
             .embedding
-            .status("gred.meaning-search")
+            .status("community.meaning-search")
             .unwrap_or_default()
     });
     println!("plugin: {status}");
