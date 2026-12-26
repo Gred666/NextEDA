@@ -422,12 +422,18 @@ test('every template is ASCII, so that a large code file arrives unchanged', () 
 test('a number is found however many entries the others have', async () => {
   const library = new Function('eda', readFileSync(join(__dirname, '../templates/v1/library.js'), 'utf8') + 'return {partEntries, entryOf};');
   const entry = (lcsc, mpn, name = lcsc) => ({name, manufacturerId:'', otherProperty:{'Supplier Part':lcsc, 'Manufacturer Part':mpn}});
-  // As the editor answers: at most as many entries as it was asked different numbers.
+  // As the editor answers (4.1.128): internally splits `ids` into chunks of 100, and each chunk
+  // returns at most as many entries as distinct IDs in that chunk.
   const answering = entries => {
     const asked = [];
     const eda = {lib_Device:{getByLcscIds:async ids => {
       asked.push(ids);
-      return [entries.filter(e => ids.includes(e.otherProperty['Supplier Part'])).slice(0, new Set(ids).size)];
+      const out = [];
+      for (let i = 0; i < ids.length; i += 100) {
+        const chunk = [...new Set(ids.slice(i, i + 100))];
+        out.push(entries.filter(e => chunk.includes(e.otherProperty['Supplier Part'])).slice(0, chunk.length));
+      }
+      return out;
     }}};
     return {asked, ...library(eda)};
   };
@@ -458,4 +464,37 @@ test('a number is found however many entries the others have', async () => {
   // No answer at all is a failed request, not a library without these parts.
   assert.deepEqual(library({}).entryOf(await answering([known]).partEntries(['C7']), 'C7'), {error:'is not in the part library'});
   await assert.rejects(answering([]).partEntries(['C7']), /answered nothing, not even for C25744/);
+  // 100 distinct parts (including C25744 itself and a 2-entry part C15127): each call stays <= 100 IDs
+  // so no internal 100-ID chunk can silently drop a part, and C25744 is not duplicated across batches.
+  {
+    const hundredIds = ['C25744', 'C15127', ...Array.from({length:98}, (_, i) => 'C' + (1000 + i))];
+    const catalog = [known, entry('C15127', '', 'AO3401A_P'), entry('C15127', 'AO3401A'),
+      ...hundredIds.slice(2).map(id => entry(id, 'MPN_' + id))];
+    const {partEntries, entryOf, asked} = answering(catalog);
+    const entries = await partEntries(hundredIds);
+    for (const id of hundredIds) {
+      assert.equal(entryOf(entries, id).error, undefined, id + ' must resolve uniquely');
+    }
+    assert.equal(entries.filter(e => e.otherProperty['Supplier Part'] === 'C25744').length, 1);
+    assert.ok(asked.length >= 3, '100 parts must be batched');
+    assert.ok(asked.every(ids => ids.length <= 100 && new Set(ids).size === ids.length),
+      'every getByLcscIds call must stay within 100 unique IDs');
+  }
+  // A 40-part batch where every part has 3 entries (120 > 100): adaptively splits until none is cut off.
+  {
+    const fortyIds = Array.from({length:40}, (_, i) => 'C' + (2000 + i));
+    const catalog = [known, ...fortyIds.flatMap(id => [entry(id, ''), entry(id, ''), entry(id, 'MPN_' + id)])];
+    const {partEntries, entryOf, asked} = answering(catalog);
+    const entries = await partEntries(fortyIds);
+    assert.ok(asked.every(ids => ids.length <= 100));
+    for (const id of fortyIds) {
+      assert.equal(entryOf(entries, id).device.otherProperty['Manufacturer Part'], 'MPN_' + id);
+    }
+  }
+  // Even an input colliding with a placeholder ID keeps every call free of duplicate IDs.
+  {
+    const {partEntries, asked} = answering([known]);
+    await partEntries(['C0000000000']);
+    assert.equal(new Set(asked[0]).size, asked[0].length);
+  }
 });
