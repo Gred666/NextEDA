@@ -20,6 +20,7 @@ pub mod evidence_quote;
 pub mod evidence_run;
 pub mod experience;
 pub mod experience_tools;
+pub mod file_read;
 pub mod fingerprint_cache;
 #[cfg(windows)]
 pub mod guard;
@@ -49,6 +50,10 @@ pub mod workspace;
 
 pub use bundle::{BundleExportOptions, BundleReport, export_bundle};
 pub use confirm::DEFAULT_REVIEW_TIMEOUT;
+pub use file_read::{
+    FileReadResult, FileSearchOptions, FileSearchResult, SearchMatch, TextEncoding,
+    read_visible_file, read_visible_file_range, search_visible_file,
+};
 pub use mcp::{HostMcpServer, serve_stdio};
 pub use plugin_proxy::DEFAULT_PLUGIN_CALL_TIMEOUT;
 pub use plugins::{
@@ -62,10 +67,10 @@ pub use runs::{
 };
 pub use workspace::{
     AuditRecord, ChangeKind, EvidenceInput, EvidenceRecord, EvidenceView, FileFingerprintEntry,
-    FileListResult, FileReadResult, FingerprintDiff, FingerprintIndex, HandoverState, ListedFile,
-    ManagedWorkspace, PROJECT_DOCS, PlannedChange, PromotePlan, PromoteReport, ReadonlyWorkspace,
-    ReclaimReport, WorkcopyDiff, WorkcopyInfo, WorkspaceSession, WorkspaceState, WorkspaceStatus,
-    display_path, list_visible_files, read_visible_file,
+    FileListResult, FingerprintDiff, FingerprintIndex, HandoverState, ListedFile, ManagedWorkspace,
+    PROJECT_DOCS, PlannedChange, PromotePlan, PromoteReport, ReadonlyWorkspace, ReclaimReport,
+    WorkcopyDiff, WorkcopyInfo, WorkspaceSession, WorkspaceState, WorkspaceStatus, display_path,
+    list_visible_files,
 };
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
