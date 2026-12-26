@@ -327,7 +327,7 @@ fn abandoned(dir: &Path, clean: impl Fn(&str) -> std::io::Result<()>) -> Result<
 #[cfg(test)]
 static SAVES: std::sync::Mutex<Vec<(PathBuf, &str)>> = std::sync::Mutex::new(Vec::new());
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn saved_after_staging(file: PathBuf, text: &'static str) {
     SAVES.lock().unwrap().push((file, text));
 }
