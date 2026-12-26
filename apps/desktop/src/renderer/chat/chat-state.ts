@@ -106,6 +106,9 @@ export interface ChatState {
   exportStatus: ExportStatus | null;
 }
 
+/** 整理历史的地方：进行中和重开后写同一句 */
+const FOLD_LINE: AgentPart = { type: "notice", text: "更早的对话已整理成要点，原话都还在上面" };
+
 export type ChatAction =
   | { type: "worker"; state: WorkerState }
   /** `at`：这批消息到的时间，用来算每一步花了多久 */
@@ -277,8 +280,13 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
       experience: {},
     };
   }
+  // 子助手整理的是自己的历史，和这场对话无关
+  const folded =
+    message.type === "turn/signal" &&
+    message.signal.kind === "context_compacted" &&
+    message.signal.role === "lead";
   // 界面还没用到的消息只忽略，别当成对话事件处理
-  if (message.type !== "turn/event") return state;
+  if (message.type !== "turn/event" && !folded) return state;
   const current = state.items.find((i) => i.kind === "agent" && i.id === message.turnId);
   // 这一轮已经有结局（比如 Worker 崩溃把它标成了失败）：按帧合并的队列里滞后的事件不能让它复活
   if (current && current.kind === "agent" && current.status !== "streaming") return state;
@@ -299,10 +307,36 @@ function onServer(state: ChatState, message: ServerMessage, at?: number): ChatSt
   return {
     ...state,
     items: items.map((i) =>
-      i.kind === "agent" && i.id === message.turnId ? applyEvent(i, message.event, at) : i,
+      i.kind === "agent" && i.id === message.turnId
+        ? message.type === "turn/event"
+          ? applyEvent(i, message.event, at)
+          : addFoldLine(i)
+        : i,
     ),
     activeTurnId: state.activeTurnId ?? message.turnId,
   };
+}
+
+/** 整理发生在请求这一步之前，信号却在回复之后才到：放到这一步的话前面，和重开后的顺序一样 */
+function addFoldLine(item: Extract<ChatItem, { kind: "agent" }>): ChatItem {
+  const end = item.parts.at(-1)?.type === "text" ? item.parts.length - 1 : item.parts.length;
+  return { ...item, parts: [...item.parts.slice(0, end), FOLD_LINE, ...item.parts.slice(end)] };
+}
+
+/** 保存的对话摆回原样：两句用户话之间的回复算一轮，和进行中看到的一样 */
+function restored(transcript: readonly TranscriptEntry[]): ChatItem[] {
+  const items: ChatItem[] = [];
+  for (const [n, entry] of transcript.entries()) {
+    if (entry.role === "user") {
+      items.push({ kind: "user", id: `h-u${n}`, text: entry.text });
+      continue;
+    }
+    const part: AgentPart = entry.role === "fold" ? FOLD_LINE : { type: "text", text: entry.text };
+    const last = items.at(-1);
+    if (last?.kind === "agent") last.parts.push(part);
+    else items.push({ kind: "agent", id: `h-a${n}`, parts: [part], status: "done", thinking: false });
+  }
+  return items;
 }
 
 function interrupted(figure: Figure): Figure {
@@ -383,24 +417,14 @@ function setDecision(items: ChatItem[], id: string, next: DecisionState, force: 
   );
 }
 
-function onHello(state: ChatState, transcript: TranscriptEntry[], unfinished?: UnfinishedTurn): ChatState {
+function onHello(
+  state: ChatState,
+  transcript: readonly TranscriptEntry[],
+  unfinished?: UnfinishedTurn,
+): ChatState {
   if (state.activeTurnId) return { ...state, restarted: false };
   const note: ChatItem[] = unfinished ? [{ kind: "note", id: "h-unfinished", ...unfinished }] : [];
-  if (transcript.length > 0) {
-    const items = transcript.map(
-      (e, n): ChatItem =>
-        e.role === "user"
-          ? { kind: "user", id: `h-u${n}`, text: e.text }
-          : {
-              kind: "agent",
-              id: `h-a${n}`,
-              parts: [{ type: "text", text: e.text }],
-              status: "done",
-              thinking: false,
-            },
-    );
-    return { ...state, items: [...items, ...note], restarted: false };
-  }
+  if (transcript.length > 0) return { ...state, items: [...restored(transcript), ...note], restarted: false };
   if (state.restarted && state.items.length > 0) {
     const text = "助手进程已重新启动。这次对话没有保存，之前的上下文已清空。";
     return {

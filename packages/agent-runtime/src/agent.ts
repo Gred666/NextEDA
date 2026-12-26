@@ -59,10 +59,12 @@ import {
 import { LinkedRunFiles, OPEN_IMAGE_SPEC, OPEN_IMAGE_TOOL_NAME, openImage } from "./run-images.js";
 import { READ_RUN_FILE_SPEC, READ_RUN_FILE_TOOL_NAME, readRunFile } from "./run-text.js";
 import {
+  addSaid,
   addTokenUsage,
   answerOpenCalls,
   cacheHitRate,
   type JsonlSessionStore,
+  type TranscriptEntry,
   type UsageAttribution,
 } from "./session.js";
 import { repairToolNames, whyNotRun } from "./tool-calls.js";
@@ -372,6 +374,7 @@ export class LeadEngineerAgent {
   private readonly streaming: boolean;
   private readonly onEvent: (event: AgentEvent) => void;
   private readonly history: NeutralMessage[] = [];
+  private readonly transcript: TranscriptEntry[] = [];
   private totalUsage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
   /** The prompt and tools of the last turn, for counting the context where the vendor's count is gone. */
   private fixed: { system: string; tools: ToolSpec[] } = { system: "", tools: [] };
@@ -517,8 +520,17 @@ export class LeadEngineerAgent {
     this.history.length = 0;
     this.history.push(...loaded.history.map((message) => redactor.message(message)));
     this.unsavedRepair = answerOpenCalls(this.history, interruptedResult);
+    this.transcript.length = 0;
+    for (const e of loaded.transcript) {
+      this.transcript.push(e.role === "fold" ? e : { role: e.role, text: redactor.text(e.text) });
+    }
     this.totalUsage = loaded.totalUsage;
     return loaded.recordCount;
+  }
+
+  /** The conversation so far as people read it, folds included (kept with or without a session store). */
+  getTranscript(): readonly TranscriptEntry[] {
+    return this.transcript;
   }
 
   /**
@@ -544,6 +556,7 @@ export class LeadEngineerAgent {
     );
     this.history.length = 0;
     this.history.push(...handoff.history);
+    this.transcript.push({ role: "fold" });
     const afterTokens = estimateContextTokens("", [], this.history);
     this.persistCompaction(beforeTokens, afterTokens);
     this.unsavedRepair = [];
@@ -649,6 +662,7 @@ export class LeadEngineerAgent {
     this.fixed = { system, tools };
 
     const rollbackLen = this.history.length;
+    const rollbackSaid = this.transcript.length;
     const userBlocks: UserBlock[] = [...images, { type: "text", text: this.redactor().text(userText) }];
     // If a prior turn aborted after pushing tool_result blocks, or a phase handoff left only its note,
     // attach new user input to that trailing user turn so providers requiring strict user/assistant
@@ -663,6 +677,8 @@ export class LeadEngineerAgent {
     } else {
       this.history.push({ role: "user", blocks: userBlocks });
     }
+    // Now, not when it is written: a window that reloads before the first reply still shows it.
+    addSaid(this.transcript, "user", userBlocks);
 
     const deltaHandler =
       options.onDelta || (this.streaming && this.onEvent)
@@ -681,6 +697,7 @@ export class LeadEngineerAgent {
       if (signal?.aborted) {
         if (step === 0) {
           this.rollbackUserInput(appendedToTrailingToolResult, trailing, trailingPrevLen, rollbackLen);
+          this.transcript.length = rollbackSaid;
         }
         this.onEvent?.({ type: "turn_aborted", role: this.profile.name, step });
         throw makeAbortError(signal.reason);
@@ -781,6 +798,7 @@ export class LeadEngineerAgent {
         }
         if (step === 0) {
           this.rollbackUserInput(appendedToTrailingToolResult, trailing, trailingPrevLen, rollbackLen);
+          this.transcript.length = rollbackSaid;
         }
         if (signal?.aborted || isAbortError(err)) {
           this.onEvent?.({ type: "turn_aborted", role: this.profile.name, step });
@@ -816,6 +834,7 @@ export class LeadEngineerAgent {
       if (pendingCompaction?.compacted) {
         this.history.length = 0;
         this.history.push(...pendingCompaction.history);
+        this.transcript.push({ role: "fold" });
         this.onEvent?.({
           type: "context_compacted",
           role: this.profile.name,
@@ -835,6 +854,7 @@ export class LeadEngineerAgent {
       // Before it is kept: events, results and replayed history all say the tool's real name.
       repairToolNames(assistant, allowedToolMap, this.knownTools);
       this.history.push(assistant);
+      addSaid(this.transcript, "assistant", assistant.blocks);
       this.persistMessage(assistant);
 
       const toolCalls = assistant.blocks.filter((b): b is ToolCallBlock => b.type === "tool_call");
@@ -961,6 +981,7 @@ export class LeadEngineerAgent {
             blocks: [{ type: "text", text }],
           };
           this.history.push(breakerReply);
+          addSaid(this.transcript, "assistant", breakerReply.blocks);
           this.persistMessage(breakerReply);
           this.onEvent?.({ type: "assistant_reply", role: this.profile.name, text });
           return breakerReply;
@@ -982,6 +1003,7 @@ export class LeadEngineerAgent {
       blocks: [{ type: "text", text }],
     };
     this.history.push(pauseReply);
+    addSaid(this.transcript, "assistant", pauseReply.blocks);
     this.persistMessage(pauseReply);
     this.onEvent?.({ type: "assistant_reply", role: this.profile.name, text });
     return pauseReply;
