@@ -36,6 +36,8 @@ export interface ExecCommandOptions {
   postExitWaitMs?: number;
   approvalEpoch?: number;
   signal?: AbortSignal;
+  /** Closes the confirmation card when whatever asked for the command has ended. */
+  withdrawn?: AbortSignal;
 }
 
 export interface ExecCommandResult {
@@ -124,6 +126,7 @@ export async function execProjectCommand(
     options.command,
     `Run local command in project directory: ${options.command}`,
     options.approvalEpoch,
+    options.withdrawn,
   );
   if (!auth.approved) {
     return {

@@ -72,6 +72,14 @@ import {
   ToolOutputGate,
   type ToolOutputOptions,
 } from "./tool-output.js";
+import {
+  type InScript,
+  NOT_CALLABLE_FROM_SCRIPT,
+  runToolScript,
+  TOOL_SCRIPT_SPEC,
+  TOOL_SCRIPT_TOOL_NAME,
+  type ToolScriptLimits,
+} from "./tool-script.js";
 import { type LedgerEntry, type TurnEndReason, TurnLedger, turnEndingOf } from "./turn-ledger.js";
 
 /** Which call a tool event is about, and who made it. */
@@ -300,6 +308,8 @@ export interface LeadAgentOptions {
   maxConcurrentSubagents?: number;
   /** Break out of identical consecutive failing tool loops after this many repeats (default 3). */
   doomLoopThreshold?: number;
+  /** Lower limits for `run_tool_script` (`TOOL_SCRIPT_LIMITS`); subagents get the same. */
+  toolScript?: Partial<ToolScriptLimits>;
   /** Optional append-only `.nexteda/sessions/<id>.jsonl` store (never written in untrustedReadonlyMode). */
   sessionStore?: JsonlSessionStore;
   /** Names the folder for spilled tool outputs; defaults to the session store's id, then a random one. */
@@ -350,6 +360,7 @@ export class LeadEngineerAgent {
   private lastReview?: { files: Record<string, string> };
   private readonly doomLoopThreshold: number;
   private readonly sessionStore?: JsonlSessionStore;
+  private readonly toolScript?: Partial<ToolScriptLimits>;
   private readonly toolOutput?: ToolOutputGate;
   /** Run files the host linked in this conversation: the only ones `open_image` opens (#313). */
   private readonly linkedFiles = new LinkedRunFiles();
@@ -397,6 +408,7 @@ export class LeadEngineerAgent {
       Number.isFinite(rawThreshold) ? Math.floor(rawThreshold) : DEFAULT_DOOM_LOOP_THRESHOLD,
     );
     this.sessionStore = options.sessionStore;
+    this.toolScript = options.toolScript;
     this.sessionId = options.sessionId ?? options.sessionStore?.sessionId ?? randomUUID();
     if (options.pinnedContract !== false && !options.policy.isUntrustedReadonly()) {
       this.pinnedOptions = options.pinnedContract ?? {};
@@ -590,7 +602,7 @@ export class LeadEngineerAgent {
     if ("subagentRunId" in event && event.subagentRunId && !event.parentCallId) return;
     if (event.type === "tool_blocked") this.blockedCalls.add(event.callId);
     if (event.type !== "tool_ended") return;
-    const { callId, name, durationMs, isError, text, subagentRunId } = event;
+    const { callId, name, durationMs, isError, text, parentCallId, subagentRunId } = event;
     const status = this.blockedCalls.delete(callId) ? "blocked" : isError ? "error" : "ok";
     this.record({
       kind: "tool",
@@ -599,6 +611,7 @@ export class LeadEngineerAgent {
       ms: durationMs,
       status,
       ...(status === "ok" ? {} : { error: text }),
+      ...(parentCallId ? { parentCallId } : {}),
       ...(subagentRunId ? { subagentRunId } : {}),
     });
   }
@@ -1117,8 +1130,9 @@ export class LeadEngineerAgent {
     if (this.host?.readResourceContents) {
       base.push(OPEN_IMAGE_SPEC, READ_RUN_FILE_SPEC);
     }
+    base.push(TOOL_SCRIPT_SPEC);
     this.knownTools = knownToolNames(hostTools);
-    return filterToolsForProfile(base, this.profile);
+    return withUsableScript(filterToolsForProfile(base, this.profile));
   }
 
   /**
@@ -1140,9 +1154,15 @@ export class LeadEngineerAgent {
     call: ToolCallBlock,
     allowedToolMap: ReadonlyMap<string, ToolSpec>,
     signal?: AbortSignal,
+    script?: InScript,
   ): Promise<ToolResultBlock> {
-    return announceCall(this.profile.name, call, this.redactor(), this.onEvent, (of, onEvent) =>
-      this.routeToolCall(call, of, onEvent, allowedToolMap, signal),
+    return announceCall(
+      this.profile.name,
+      call,
+      this.redactor(),
+      this.onEvent,
+      (of, onEvent) => this.routeToolCall(call, of, onEvent, allowedToolMap, signal, script),
+      script,
     );
   }
 
@@ -1152,6 +1172,7 @@ export class LeadEngineerAgent {
     onEvent: (event: AgentEvent) => void,
     allowedToolMap: ReadonlyMap<string, ToolSpec>,
     signal?: AbortSignal,
+    script?: InScript,
   ): Promise<ToolResultBlock> {
     const spec = allowedToolMap.get(call.name);
     const reason = whyNotRun(call, allowedToolMap, this.knownTools, `agent "${this.profile.name}"`);
@@ -1179,7 +1200,8 @@ export class LeadEngineerAgent {
       commandGuard: this.commandGuard,
       policy: this.policy,
       host: this.host,
-      toolOutput: this.toolOutput,
+      // A script gets the whole result: nothing of it enters the conversation.
+      toolOutput: script ? undefined : this.toolOutput,
       canReadBackOutput: allowedToolMap.has(READ_TOOL_OUTPUT_TOOL_NAME),
       linkedFiles: this.linkedFiles,
       canOpenImages: allowedToolMap.has(OPEN_IMAGE_TOOL_NAME),
@@ -1188,8 +1210,25 @@ export class LeadEngineerAgent {
       delegateHint: allowedToolMap.has(DELEGATE_SUBAGENT_TOOL_NAME),
       signal,
       onEvent,
+      withdrawn: script?.withdrawn,
+      script: () =>
+        runToolScript({
+          call,
+          parentCallId: of.callId,
+          tools: [...allowedToolMap.values()],
+          invoke: (inner, inScript, innerSignal) =>
+            this.executeToolCall(inner, allowedToolMap, innerSignal, inScript),
+          readsOnly: (name) => runsWithoutAsking(allowedToolMap.get(name), this.policy, this.host),
+          redact: this.redactor().text,
+          waitedMs: () => this.policy.humanWaitMs(),
+          signal,
+          limits: this.toolScript,
+        }),
     });
-    return reminder ? { ...result, blocks: [{ type: "text", text: reminder }, ...result.blocks] } : result;
+    if (!reminder) return result;
+    if (!script) return { ...result, blocks: [{ type: "text", text: reminder }, ...result.blocks] };
+    script.note(reminder);
+    return result;
   }
 
   /**
@@ -1740,6 +1779,8 @@ export class LeadEngineerAgent {
       toolOutput: this.toolOutput,
       linkedFiles: this.linkedFiles,
       compaction: this.compaction ?? false,
+      toolScript: this.toolScript,
+      waitedMs: () => this.policy.humanWaitMs(),
       depth: 1,
       maxDepth: this.maxSubagentDepth,
       doomLoopThreshold: this.doomLoopThreshold,
@@ -1757,7 +1798,8 @@ export class LeadEngineerAgent {
         }
         // A tool event: say which run it is from, and which of the lead's calls that run works for.
         this.onEvent?.(
-          "callId" in event ? { ...event, subagentRunId, ...(parentCallId ? { parentCallId } : {}) } : event,
+          // A call made by the subagent's own script already says which call it is part of.
+          "callId" in event ? { ...(parentCallId ? { parentCallId } : {}), ...event, subagentRunId } : event,
         );
       },
     }).catch((err: unknown) => {
@@ -1795,6 +1837,9 @@ export interface SubAgentRunOptions {
   /** Folds a long subagent run like the lead's (default on; `false` never folds). */
   compaction?: CompactionOptions | false;
   artifacts?: Array<{ path: string; content: string }>;
+  toolScript?: Partial<ToolScriptLimits>;
+  /** Total time people have spent answering cards, which a script's time limit leaves out. */
+  waitedMs?: () => number;
   /** The lead's, which knows the router's keys; without one, those of the environment and the target. */
   redactor?: Redactor;
   depth?: number;
@@ -1875,7 +1920,10 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
   });
   // The reviewer's own way to hand in its verdict: it changes nothing in the project.
   if (options.profile.review && options.onReview) allowedTools.push(SUBMIT_REVIEW_TOOL_SPEC);
-  const allowedToolMap = new Map(allowedTools.map((t) => [t.name, t]));
+  // Added after the read-only filter: the script itself changes nothing, and each of its calls is checked.
+  allowedTools.push(...filterToolsForProfile([TOOL_SCRIPT_SPEC], options.profile));
+  const offered = withUsableScript(allowedTools);
+  const allowedToolMap = new Map(offered.map((t) => [t.name, t]));
 
   const loadedSkills = await loadProfileSkills(options.profile, "", options.resolveSkill);
   const systemPrompt = buildSystemPrompt(options.profile, loadedSkills);
@@ -1925,8 +1973,8 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
               options.profile.name,
               options.profile.model,
             ),
-            allowedTools,
-            originalsKeeper(options.toolOutput, allowedTools, () => redactor),
+            offered,
+            originalsKeeper(options.toolOutput, offered, () => redactor),
           );
     if (folded?.compacted) {
       history.length = 0;
@@ -1957,7 +2005,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
       options.router
         ? options.router.completeForRole(options.profile.name, {
             system: systemPrompt,
-            tools: allowedTools,
+            tools: offered,
             history: messages,
             effort: options.target.effort,
             explicitModel: options.profile.model,
@@ -1970,7 +2018,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
         : options.transport.complete({
             target: options.target,
             system: systemPrompt,
-            tools: allowedTools,
+            tools: offered,
             history: messages,
             ...(options.signal ? { signal: options.signal } : {}),
             onImagesWithheld: imagesWithheld,
@@ -1994,7 +2042,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
               err,
               options.router,
               routed,
-              estimateContextTokens(systemPrompt, allowedTools, history),
+              estimateContextTokens(systemPrompt, offered, history),
             );
       if (routed && lowered !== undefined) {
         overflowRetried = true;
@@ -2067,12 +2115,12 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
     if (text.trim()) said.push(text);
     calledTools.push(...toolCalls.map((c) => c.name));
 
-    const rawResults: ToolResultBlock[] = [];
-    for (const call of toolCalls) {
-      if (options.signal?.aborted) {
-        options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
-        throw makeAbortError(options.signal.reason);
-      }
+    const execute = (
+      call: ToolCallBlock,
+      signal?: AbortSignal,
+      script?: InScript,
+    ): Promise<ToolResultBlock> => {
+      if (script) calledTools.push(call.name);
       const run = async (
         of: ToolEventCall,
         onEvent: (event: AgentEvent) => void,
@@ -2108,18 +2156,40 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
           commandGuard: options.commandGuard,
           policy: effectivePolicy,
           host: options.host,
-          toolOutput: options.toolOutput,
+          toolOutput: script ? undefined : options.toolOutput,
           canReadBackOutput: allowedToolMap.has(READ_TOOL_OUTPUT_TOOL_NAME),
           linkedFiles,
           canOpenImages: allowedToolMap.has(OPEN_IMAGE_TOOL_NAME),
           canReadRunFiles: allowedToolMap.has(READ_RUN_FILE_TOOL_NAME),
           redactor,
-          signal: options.signal,
+          signal,
           onEvent,
+          withdrawn: script?.withdrawn,
+          script: () =>
+            runToolScript({
+              call,
+              parentCallId: of.callId,
+              tools: offered,
+              invoke: (inner, inScript, innerSignal) => execute(inner, innerSignal, inScript),
+              readsOnly: (name) => runsWithoutAsking(allowedToolMap.get(name), effectivePolicy, options.host),
+              redact: redactor.text,
+              waitedMs: options.waitedMs ?? (() => effectivePolicy.humanWaitMs()),
+              signal,
+              limits: options.toolScript,
+            }),
         });
       };
+      return announceCall(options.profile.name, call, redactor, options.onEvent, run, script);
+    };
+
+    const rawResults: ToolResultBlock[] = [];
+    for (const call of toolCalls) {
+      if (options.signal?.aborted) {
+        options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
+        throw makeAbortError(options.signal.reason);
+      }
       try {
-        rawResults.push(await announceCall(options.profile.name, call, redactor, options.onEvent, run));
+        rawResults.push(await execute(call, options.signal));
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         rawResults.push(errorToolResult(call, `Tool execution error: ${message}`));
@@ -2292,10 +2362,18 @@ async function announceCall(
   redactor: Redactor,
   onEvent: ((event: AgentEvent) => void) | undefined,
   run: (of: ToolEventCall, onEvent: (event: AgentEvent) => void) => Promise<ToolResultBlock>,
+  script?: InScript,
 ): Promise<ToolResultBlock> {
-  const of: ToolEventCall = { role, callId: randomUUID(), name: call.name };
-  const emit = (event: AgentEvent) =>
+  const of: ToolEventCall = {
+    role,
+    callId: randomUUID(),
+    name: call.name,
+    ...(script ? { parentCallId: script.parentCallId } : {}),
+  };
+  const emit = (event: AgentEvent) => {
+    if (event.type === "tool_blocked") script?.blocked();
     onEvent?.(event.type === "tool_blocked" ? { ...event, reason: redactor.text(event.reason) } : event);
+  };
   const args = redactor.args(call.arguments);
   emit({ type: "tool_called", ...of, args });
   const started = performance.now();
@@ -2335,8 +2413,38 @@ async function dispatchToolCall(options: {
   redactor: Redactor;
   signal?: AbortSignal;
   onEvent?: (event: AgentEvent) => void;
+  /** Set for a call made from a script, when the script has ended by itself. */
+  withdrawn?: AbortSignal;
+  /** Runs `call` when it is `run_tool_script`. */
+  script: () => Promise<{ text: string; isError: boolean }>;
 }): Promise<ToolResultBlock> {
   const { of, call, toolSpec, projectRoot, policy, host, toolOutput, signal, onEvent } = options;
+
+  // Oversized results leave the conversation here, so history, JSONL and the cached prefix stay small.
+  // Keys are hidden first, so the file on disk is clean as well.
+  const gateText = (raw: string): string => {
+    const text = options.redactor.text(raw);
+    if (!toolOutput) return text;
+    const gated = toolOutput.apply(call, text, options.canReadBackOutput === true);
+    if (gated.spilled) {
+      onEvent?.({ type: "tool_output_spilled", ...of, ...gated.spilled });
+      if (options.delegateHint && gated.spilled.bytes > LARGE_PAYLOAD_HINT_BYTES) {
+        return `${gated.text}\nTo dig through all of it without filling your context, delegate a read-only subagent with the question and this id.`;
+      }
+    }
+    return gated.text;
+  };
+
+  if (call.name === TOOL_SCRIPT_TOOL_NAME) {
+    const ran = await options.script();
+    return {
+      type: "tool_result",
+      call_id: call.id,
+      name: call.name,
+      is_error: ran.isError,
+      blocks: [{ type: "text", text: gateText(ran.text) }],
+    };
+  }
 
   if (call.name === READ_TOOL_OUTPUT_TOOL_NAME) {
     if (!toolOutput) {
@@ -2379,21 +2487,6 @@ async function dispatchToolCall(options: {
     };
   }
 
-  // Oversized results leave the conversation here, so history, JSONL and the cached prefix stay small.
-  // Keys are hidden first, so the file on disk is clean as well.
-  const gateText = (raw: string): string => {
-    const text = options.redactor.text(raw);
-    if (!toolOutput) return text;
-    const gated = toolOutput.apply(call, text, options.canReadBackOutput === true);
-    if (gated.spilled) {
-      onEvent?.({ type: "tool_output_spilled", ...of, ...gated.spilled });
-      if (options.delegateHint && gated.spilled.bytes > LARGE_PAYLOAD_HINT_BYTES) {
-        return `${gated.text}\nTo dig through all of it without filling your context, delegate a read-only subagent with the question and this id.`;
-      }
-    }
-    return gated.text;
-  };
-
   if (call.name === LOCAL_EXEC_TOOL_NAME) {
     if (!projectRoot) {
       return errorToolResult(call, "No projectRoot configured for local command execution.");
@@ -2418,6 +2511,7 @@ async function dispatchToolCall(options: {
       cwd,
       timeoutMs,
       signal,
+      withdrawn: options.withdrawn,
     });
     if (!result.executed) {
       const reason = result.blockedReason ?? "Command blocked";
@@ -2455,6 +2549,7 @@ async function dispatchToolCall(options: {
     undefined,
     toolSpec?.annotations,
     host.hostConfirmsCall?.(call.name) === true,
+    options.withdrawn,
   );
   if (!auth.approved) {
     const reason = auth.reason ?? "Tool call blocked";
@@ -2464,6 +2559,13 @@ async function dispatchToolCall(options: {
       category: auth.category,
       reason,
     });
+    return errorToolResult(call, reason);
+  }
+
+  // The card may have been answered after the call was abandoned: then nothing is to run.
+  if (signal?.aborted) {
+    const reason = "Cancelled before it ran.";
+    onEvent?.({ type: "tool_blocked", ...of, reason });
     return errorToolResult(call, reason);
   }
 
@@ -2573,7 +2675,27 @@ function knownToolNames(hostTools: readonly ToolSpec[]): Set<string> {
     READ_TOOL_OUTPUT_TOOL_NAME,
     OPEN_IMAGE_TOOL_NAME,
     READ_RUN_FILE_TOOL_NAME,
+    TOOL_SCRIPT_TOOL_NAME,
   ]);
+}
+
+/**
+ * For a script's calls: a tool that only reads and asks nobody may run beside others like it. One that
+ * would show a card runs alone, so cards come one at a time.
+ */
+function runsWithoutAsking(spec: ToolSpec | undefined, policy: PolicyEngine, host?: HostMcpGateway): boolean {
+  return (
+    spec?.annotations?.readOnlyHint === true &&
+    !host?.hostConfirmsCall?.(spec.name) &&
+    policy.evaluateToolCall(spec.name, spec.annotations).allowed
+  );
+}
+
+/** A script is offered only when there is something it can call. */
+function withUsableScript(tools: ToolSpec[]): ToolSpec[] {
+  return tools.some((t) => !NOT_CALLABLE_FROM_SCRIPT.has(t.name))
+    ? tools
+    : tools.filter((t) => t.name !== TOOL_SCRIPT_TOOL_NAME);
 }
 
 function filterToolsForProfile(tools: ToolSpec[], profile: AgentProfile): ToolSpec[] {
@@ -2622,7 +2744,9 @@ function interruptedResult(call: ToolCallBlock): ToolResultBlock {
   const command =
     call.name === LOCAL_EXEC_TOOL_NAME
       ? " The command may still have been running and may have been cut off part way."
-      : "";
+      : call.name === TOOL_SCRIPT_TOOL_NAME
+        ? " Some of the script's calls may have run."
+        : "";
   return errorToolResult(
     call,
     `The application closed before this call returned. What it did is not known: check before doing it again.${command}`,

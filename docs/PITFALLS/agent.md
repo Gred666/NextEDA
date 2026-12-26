@@ -95,3 +95,11 @@ Ollama 的 OpenAI 兼容端点设不了上下文长度，服务端按显存只�
 ## 流正常结束，不等于回复说完了（2026-12-26）
 
 OpenAI SDK 遇到 `[DONE]` 或连接提前断开都只是让迭代结束，分不出来；Gemini SDK 同样。做法：没有结束原因又没看到 `[DONE]` 就报错（`client.ts` 的 `watchForDone`）。另外，Anthropic SDK 会拒发预计超过 10 分钟的非流式请求（`max_tokens` 超过 21333），调大默认值时不流式的路径（子 Agent）会直接报错。
+
+## 给 QuickJS 的宿主函数别顺手返回值（2026-12-26）
+
+`vm.newFunction` 的回调返回什么，quickjs-emscripten 就当成这次调用的结果。`(line) => port.postMessage(...)` 返回 `true`，脚本里一调 `console.log` 就抛 `Cannot use 'in' operator to search for 'error' in true`。回调写成带花括号、没有返回值。
+
+## 桌面端把运行时打成 CommonJS（2026-12-26）
+
+运行时自己是 ESM，单测里顶层 `await` 没事，electron-vite 打主进程时直接失败。要单独起线程的文件还得在 `electron.vite.config.ts` 加一个入口，并确认产物里的文件名和源码里写的一致。
