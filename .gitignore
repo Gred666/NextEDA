@@ -21,3 +21,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 testcases/.out/
+
+# 按意思搜经验插件（optional-plugins/meaning-search）：下载缓存和构建产物
+optional-plugins/meaning-search/.cache/
+optional-plugins/meaning-search/dist/

@@ -200,3 +200,13 @@ mcp_stdio 并行跑时见过一次，在宿主里没有再复现。下面的机�
 - **测试里别直接杀掉装了插件的宿主**：它的数据目录是临时的，测试一结束就没了，留下的容器没有下一个宿主来清。关掉标准输入、等它自己退出。
 - LPAC 里 Node 报 `WSAStartup: (10107)`，要加 `registryRead`；即使加了，`os.userInfo()` 也会报错。
 - 容器里的 Node 用管道起子进程会一直卡住，不报错，所以 `--permission` 不能去掉。
+
+## 插件不由宿主启动，钉住就改用调用方给的工具说明
+
+`plugins_verify_tool_pins` 对没在宿主里跑的插件，钉的是调用方参数里的 `tools`。让某类进程插件不启动（`textEmbedding`）时，不单独处理，人就会看到一张要他批准模型自己编的说明的卡。
+
+## 下载到一半失败，删掉的半个文件又回来了（2026-12-26）
+
+用 `stream/promises` 的 `pipeline` 把下载写进文件，数据源里抛错后 `pipeline` 可能在文件还没关上时就报失败，紧接着的 `rmSync` 之后半个文件仍在（Windows、Node 24 实测）。改成 `fs.promises.open`，在 `finally` 里关上再删（`optional-plugins/meaning-search/lib/fetch.mjs`）。
+
+守它的测试：`optional-plugins/meaning-search/tests/fetch.test.mjs` 的 `leaves nothing behind when the download is wrong (${kind})`

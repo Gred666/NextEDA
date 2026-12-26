@@ -90,6 +90,20 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           pnpm -C apps/desktop run stage:win --node-cache "$env:NEXTEDA_CACHE_DIR" --with-ngspice --ngspice-dir "$env:NEXTEDA_NGSPICE_DIR"
 
+      - name: Build and test the optional meaning search plugin
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $out = Join-Path $env:RUNNER_TEMP "meaning-search"
+          node optional-plugins/meaning-search/build.mjs --cache "$env:NEXTEDA_CACHE_DIR" --out $out
+          $zip = Get-ChildItem $out -File -Filter "meaning-search-*.zip" | Select-Object -First 1
+          & target/release/nexteda-host.exe plugin-check $zip.FullName
+          # With the Node that users get, which also blocks the network.
+          $env:NEXTEDA_NODE = (Resolve-Path "apps/desktop/.stage/resources/node.exe").Path
+          & target/release/nexteda-host.exe plugin test (Join-Path $out "meaning-search")
+          "NEXTEDA_MEANING_SEARCH_ZIP=$($zip.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Build desktop app and NSIS x64 installer
         shell: pwsh
         run: |
@@ -175,7 +189,7 @@ jobs:
           }
           Remove-Item -Recurse -Force $instDir -ErrorAction SilentlyContinue
 
-      - name: Prepare release bundle and SHA256SUMS.txt (installer + ngspice-47 corresponding source)
+      - name: Prepare release bundle and SHA256SUMS.txt (installer + optional plugin + ngspice-47 corresponding source)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -187,6 +201,7 @@ jobs:
           $installer = Get-ChildItem "apps/desktop/dist" -File -Filter "*Setup*.exe" | Select-Object -First 1
           if (-not $installer) { throw "NSIS installer not found in apps/desktop/dist" }
           Copy-Item $installer.FullName (Join-Path $out $installer.Name)
+          Copy-Item $env:NEXTEDA_MEANING_SEARCH_ZIP $out
           Copy-Item $env:NEXTEDA_NGSPICE_SRC (Join-Path $out (Split-Path $env:NEXTEDA_NGSPICE_SRC -Leaf))
 
           $sums = @()
@@ -225,6 +240,9 @@ jobs:
           - NextEDA Desktop (Electron) + ``nexteda-host.exe`` + built-in Rust & Node plugins
           - Official Node 26 LTS (``node.exe``, SHA-256 & OpenJS Foundation Authenticode verified)
           - Minimal ``ngspice-47`` batch runtime (with ``COPYING``; corresponding source ``ngspice-47.tar.gz`` uploaded alongside this release per GPLv2 §3(a) / LGPLv2.1 §4)
+
+          ### Optional plugin
+          - ``meaning-search-*.zip``: finds records in the experience library that are worded differently from the question. The model runs on your computer, without network access. Download it and add it on the plugins page; not needed otherwise.
 
           ### Verify checksums & first-run SmartScreen notice (D26)
           This preview installer is currently unsigned. Windows SmartScreen may display "Windows protected your PC" on first run:

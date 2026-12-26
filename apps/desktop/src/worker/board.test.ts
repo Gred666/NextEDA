@@ -33,7 +33,7 @@ function fakeHost() {
         kind: "process",
         signature: { status: "unsigned-local" },
       },
-    ],
+    ] as unknown[],
     failStatus: false,
     delayMs: 0,
   };
@@ -168,6 +168,14 @@ describe("BoardFeed", () => {
         kind: "process",
         signature: { status: "unsigned-local" },
       },
+      {
+        id: "embed",
+        name: "按意思搜经验",
+        version: "0.1.0",
+        kind: "process",
+        signature: { status: "unsigned-local" },
+        noModelTools: "This plugin has no tools for the model",
+      },
     ];
     let tools: { name: string }[] | undefined = [
       { name: "workspace_status" },
@@ -183,6 +191,8 @@ describe("BoardFeed", () => {
       ["nexteda.eda-jlceda", true],
       ["nexteda.pack-x", undefined],
       ["other", false],
+      // 没有给助手用的工具：不提授权
+      ["embed", undefined],
     ]);
 
     // 授权状态变了：reloadPlugins 立刻重取，不等下一次核对
