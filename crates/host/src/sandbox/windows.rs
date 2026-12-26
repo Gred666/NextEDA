@@ -364,9 +364,13 @@ mod tests {
             .join(container.name());
         let mut inside = std::process::Command::new("ping")
             .args(["-n", "30", "127.0.0.1"])
-            .stdout(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
             .current_dir(folder.join("AC"))
             .spawn()?;
+        // A program opens its working folder itself as it starts, so until it has printed
+        // something the folder may still be free to delete.
+        let mut printed = inside.stdout.take().unwrap();
+        std::io::Read::read_exact(&mut printed, &mut [0])?;
         drop(container);
         let kept = folder.exists();
         inside.kill()?;
