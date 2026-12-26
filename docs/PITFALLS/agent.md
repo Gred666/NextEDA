@@ -1,5 +1,7 @@
 # TS Agent 运行时
 
+每一条末尾写「守它的测试」，没有的写「没有测试守」和原因；`docs/PITFALLS/check.mjs` 在 CI 里核对。
+
 ## 中文 Windows 上子进程输出按 GBK 写管道
 
 #223 审查时在 Windows 11（代码页 936）实测：`python -c "print('电阻 R1')"`、`echo 电容`、`dir /b`（含 `元件库` 目录）、`powershell -c "Write-Output 电感"` 写进管道的都是 GBK 字节，按 UTF-8 解码全是 `�`。在同一行命令前加 `chcp 65001` 管不到 cmd 内建命令（cmd 在解析整行时就定了代码页）。
@@ -8,27 +10,41 @@
 
 做法：子进程环境设 `PYTHONIOENCODING=utf-8`；Windows 上输出不是合法 UTF-8 时，按 `chcp.com` 报告的代码页用 `TextDecoder` 解码（`exec.ts` 的 `decodeCommandOutput`）。不用 `PYTHONUTF8=1`，它还会改掉脚本里 `open()` 的默认编码。
 
+守它的测试：`packages/agent-runtime/tests/policy-exec-agent.test.ts` 的 `decodes Chinese output from Python as UTF-8`；`packages/agent-runtime/tests/policy-exec-agent.test.ts` 的 `decodes cmd builtin output written in GBK`（后一条只在代码页 936 的机器上跑）
+
 （#531 补充，2026-12-25）整块输出按「全 UTF-8 或全 GBK」二选一会在混合输出时失效：一条命令里既有 `echo 电容`（GBK）又有 `python -c "print('电阻 R1 4.7µF')"`（UTF-8），只要有任一行非 UTF-8，整块被当成 GBK 解码，Python 行变成 `鐢甸樆 R1 4.7碌F`。改成按行解码（`decodeMixedLines`）后又踩到两处坑：① GB2312 一级字里 **18.16%**（682/3,755）的单字和 **9.52%**（6/63）的常用硬件词（`目录`→`Ŀ¼`、`芯片`→`оƬ`、`丝印`→`˿ӡ`、`铜皮`→`ͭƤ`、`模式`→`ģʽ`、`停止`→`ֹͣ`）的 GBK 字节本身就是合法 2 字节 UTF-8，单看该行会被误解成拉丁乱码；做法是区分 `utf8_strong`（含 `≥ U+0800`）、`utf8_tech`（`µ°±×÷Ω` 等符号，保 UTF-8）和 `utf8_ambiguous`，后者按最近确定邻行决定（5,000 组 × 10 行 GBK 块实测双字误判率 3.42% → 0.00%）。② 截断尾部缓冲的首字节不能无条件跳过 `(b & 0xc0) === 0x80`：GBK 汉字如 `电`（`0xB5 0xE7`）的首字节 `0xB5` 高两位也是 `10`，只有在跳过续字节后整行成为合法 UTF-8 时才按 UTF-8 截断处理；同时 UTF-8 单行在头尾字节预算处被拦腰切断时，必须先裁掉半个序列再做 `UTF8_FATAL` 校验，否则整行会误落回 GBK 解成乱码。
+
+守它的测试：`packages/agent-runtime/tests/exec-output.test.ts` 的 `resolves all 6 GBK-as-UTF-8 false-positive hardware terms using nearest neighbor context`；`packages/agent-runtime/tests/exec-output.test.ts` 的 `handles mid-character cut boundaries cleanly for both UTF-8 and GBK`
 
 ## 后台子进程占着 stdio 管道会让 Node `close` 一直等（2026-12-25，#531）
 
 Node `child_process.spawn` 的 `exit` 在主进程退出时触发，但 `close` 要等所有继承了 `stdout`/`stderr` 的后代进程都关掉句柄才会触发。Windows 实测 `start /b node -e "setTimeout(..., 5000)" & echo parent_done` 在 +68 ms 已 `exit`，超时后执行 `taskkill /pid <已退出父进程> /t /f` 因父进程不在直接报错，结果一直等到后台进程结束才 `close`。此外若中间父进程先退出、孙进程成为孤儿，即使主进程仍在跑，`taskkill /pid <主进程> /t /f` 也找不到孤儿进程。做法：正常退出时清掉主超时定时器、等管道排空 2 秒后不再记录、`child.unref()` 并返回，但要继续读空 `stdout`/`stderr`：主动销毁的话，留下的服务下一次打印就写失败，node 退出码 1、python 报 `OSError`，等于把它杀了（与 `docs/命令护栏.md`「有意留下」相反；结果带 `note` 说明）；超时或取消时 `taskkill` 失败/超时回退 `child.kill("SIGKILL")`，清理后再给 500 ms 排空兜底，超时仍未关管直接销毁管道返回。
 
+守它的测试：`packages/agent-runtime/tests/exec-output.test.ts` 的 `returns ~2s after normal exit when a background process keeps stdout open, without killing it`；`packages/agent-runtime/tests/exec-output.test.ts` 的 `lets the background process it leaves behind go on printing`
+
 ## 追加式 JSONL 的末行可能是半条
 
 `appendFileSync` 写到一半进程被杀，会留下没有换行的半条记录。整份会话因此读不出来，下一条追加还会接在半条后面，变成文件中间的坏行。读取时跳过未换行且解析失败的末行；每个 `JsonlSessionStore` 第一次追加前把它截掉（末行是完整记录、只缺换行时补上换行，不截）。文件中间的坏行仍然报错，不静默跳过。
+
+守它的测试：`packages/agent-runtime/tests/reliability-streaming-sessions.test.ts` 的 `drops an unterminated last line on load and keeps later appends on their own line`；`packages/agent-runtime/tests/reliability-streaming-sessions.test.ts` 的 `still rejects a corrupt record in the middle of the file`
 
 ## 各家 usage 的 token 口径不同
 
 Anthropic 的 `input_tokens` 只算最后一个缓存断点之后的部分，提示总量要加 `cache_read_input_tokens` 和 `cache_creation_input_tokens`；OpenAI 和 Chat Completions 兼容接口的输入数已含缓存命中，输出数已含推理；Gemini 的 `thoughtsTokenCount`、`toolUsePromptTokenCount` 与 `candidatesTokenCount`、`promptTokenCount` 分开报。直接照抄字段，回退到另一家后累计数就是两种口径相加。`codec.ts` 解码时统一成「输入含缓存、输出含推理」。
 
+守它的测试：`packages/agent-runtime/tests/reliability-streaming-sessions.test.ts` 的 `reports the same totals for the same request on every vendor`
+
 ## 流式输出开始后不能再换 Key 或回退
 
 流到一半的 `overloaded` 属于可重试错误，但前半段已经推给界面，再重试会在后面接一份完整的新回答（实测 `HelHello board`）。`ModelRouter` 一旦转发过增量就直接抛错。
 
+守它的测试：`packages/agent-runtime/tests/providers-routing.test.ts` 的 `does not retry another key once text has streamed to the user`
+
 ## 宿主读不到 `.nexteda/`，落盘的工具输出要运行时自己读回
 
 #237 里写「落盘后用 `workspace_read_file` 分片读」，实测不成立：宿主的文件列表与读取一律拒绝 `.nexteda`（`workspace.rs`），只读模式的落盘目录又在应用缓存里。运行时必须自带读回工具（`read_tool_output`），并且只在调用方的工具白名单里确有这个工具时才落盘，否则模型拿到路径也读不了。
+
+守它的测试：`packages/agent-runtime/tests/tool-output.test.ts` 的 `replaces a huge host result by its summary, persists only the summary, and lets the model read it back`；`packages/agent-runtime/tests/tool-output.test.ts` 的 `does not move results to disk when the profile cannot call the read-back tool`
 
 ## Anthropic 兼容端点不要发 `ttl`，T1 夹具要关缓存标记
 
@@ -36,58 +52,88 @@ Anthropic 官方端点才有文档保证的 `cache_control.ttl`（`5m` / `1h`）
 
 `promptCache` 默认开之后，`system` 变成块列表、末条用户消息带移动的 `cache_control`，T1 的「system 是字符串、前缀逐项相同」检查会失败。T1 是适配器自身不变量的检查，`tests/t1-adapter.test.ts` 编码时显式关闭缓存标记；缓存标记另有 `tests/cache-prefix.test.ts` 覆盖。比较两个请求的前缀前要先剥掉 `cache_control`（Anthropic 文档也这么建议）。
 
+守它的测试：`packages/agent-runtime/tests/cache-prefix.test.ts` 的 `sends no ttl field to Anthropic-compatible vendors, which may reject it`
+
 ## 请求前缀不稳的三个来源
 
 工具列表顺序（多插件重连或服务端返回顺序漂移）、工具 schema 的键序（不同序列化器不同）、系统提示里混入随时间或随机变化的内容，都会让前缀逐字节不同，缓存整段失效而且没有任何报错。`tests/cache-prefix.test.ts` 用「宿主每次换序的工具列表 + 逐请求前缀比较」守住前两项，第三项靠同一个前缀比较（混入随机数会失败）。
+
+守它的测试：`packages/agent-runtime/tests/cache-prefix.test.ts` 的 `%s: same tools in another order and key order encode to the same bytes`；`packages/agent-runtime/tests/cache-prefix.test.ts` 的 `$name: each request extends the previous one without touching it`
 
 ## 两阶段压缩的真问题是失忆，不是每轮击穿缓存
 
 #237 说旧压缩「每轮击穿缓存」。用旧算法与新算法跑同一个前缀缓存模拟（3 种负载，数字见 `docs/Agent运行时.md`）没有复现：旧 Stage 1 一次清掉所有旧的大结果，批量发生，重建次数与新方案同量级。真正复现的是 Stage 2：每条消息截 220 字符、忽略全部 `tool_result`，再次触发时把上一次的 `[Compacted earlier context ...]` 头再截一遍，小结果负载下第 1 轮的 6 条硬约束全部丢失（0/6）。做法：水位折叠把交接单解析成数据再合并，用户请求逐字保留，不把上一份摘要当文本再摘要。
 
+守它的测试：`packages/agent-runtime/tests/compaction.test.ts` 的 `keeps all 6 hard constraints of turn 1 word for word through 4 or more folds, with one note and no nesting`
+
 ## MCP SDK 的取消处理跳过请求编号 0（2026-12-17）
 
 `@modelcontextprotocol/sdk` 1.32.2 的 `Protocol._oncancel` 开头是 `if (!notification.params.requestId) return`，请求编号 0 是假值，第一个被取消的请求永远收不到中止。宿主一次会话里第一个 elicitation 的编号正是 0：直连真实 `nexteda-host`（`--review-timeout-secs 2`）实测，第一个问题的 `extra.signal` 不中止，第二个问题 2 s 后中止。做法：`StdioMcpClient` 自己替换 `notifications/cancelled` 的处理，先交给 SDK 原来的 `_oncancel`（私有方法，按名字取），再按 `extra.requestId` 中止自己记着的那个问题；`mcp-client.test.ts` 的「host withdraws」用例里撤回的就是编号 0 的问题，去掉这一段会失败。SDK 修了以后可以删。
+
+守它的测试：`packages/agent-runtime/tests/mcp-client.test.ts` 的 `tells the handler when the host withdraws the question, and the policy passes it to the card`
 
 ## 系统提示里放外部文字：目录只摘一行、引起来，正文按需读（2026-12-22）
 
 技能包目录来自包文件的标题和「适用场景」。直接把正文拼进系统提示有三个问题：每个请求都付一遍几万字的 token；包一更新整段缓存失效；包里的文字（哪怕签过名）带上系统提示的权威。做法见 `pack-catalog.ts`：前缀只有排序后的路径、一行标题、一句话，压成单行、去控制与双向字符、截断、JSON 引号括起来；条数和总长有上限；URI 只收严格匹配。注意不要用 `localeCompare` 排序（区域设置不同字节不同），用码元比较。
 
+守它的测试：`packages/agent-runtime/tests/pack-catalog.test.ts` 的 `treats pack text as data: single line, quoted, no control or direction characters, strict URIs only`；`packages/agent-runtime/tests/pack-catalog.test.ts` 的 `is byte-identical for the same content however the host orders its list, and changes with the content`（区域设置造成的排序差别，单机上测不出来）
+
 ## Ollama 不传 `num_ctx` 就静默截断（2026-12-23，#238）
 
 Ollama 的 OpenAI 兼容端点设不了上下文长度，服务端按显存只开 4K、32K 或 256K（官方 context-length 页），超出的部分不报错直接截掉，最先没的是系统提示和硬件约束；空闲 5 分钟卸载模型，提示缓存跟着没了。做法：`ollama` 预设走原生 `/api/chat`（`src/models/ollama.ts`），每次请求带 `options.num_ctx`（就是折叠用的窗口，默认 32768）和 `keep_alive: "30m"`。注意 `num_ctx` 一变 Ollama 就重新加载模型，窗口别在会话中途来回改；用户把窗口写得很大（如 1m）会按这个数开 KV 缓存，显存不够就加载失败。桌面端的自定义端点还走 OpenAI 兼容线路，在那里配 Ollama 仍没有 `num_ctx`。
+
+守它的测试：`packages/agent-runtime/tests/ollama-native.test.ts` 的 `sends num_ctx, keep_alive, the system prompt and tools to /api/chat, not the OpenAI endpoint`；`packages/agent-runtime/tests/ollama-native.test.ts` 的 `sends the window the agent folds to: a stated one, else the 32K default; and a chosen keep_alive`
 
 ## 让主程在工具参数里抄文件，花的是最贵的输出 token（2026-12-23，#238）
 
 `delegate_subagent` 原来只有内联 `artifacts: [{ path, content }]`：主程要把文件内容写进工具调用的参数，参数是模型生成的，按输出 token 计费。#238 按 PR #223 估算：抄一份 30 KB 的文件约 1 万个输出 token，改成只传路径约 28 个，差约 357 倍；抄的过程还可能抄错，子 Agent 看到的就不是原文件。做法：`artifactPaths` 只传工程里的相对路径，子 Agent 自己读；内联的 `artifacts` 只留给小片段，合计超过 16 KiB 直接报错，请主程改传路径。同理，任何「让模型把已有的内容原样再写一遍」的接口都该改成传引用。
 
+守它的测试：`packages/agent-runtime/tests/review-hooks.test.ts` 的 `lists the files in the subagent's brief for it to read itself`；`packages/agent-runtime/tests/review-hooks.test.ts` 的 `refuses inline artifacts over 16 KiB in all, and keeps small ones`
+
 ## 折叠原文先脱敏，再截短参数
 
 消息进历史时还不认识的密钥（后来才加进环境变量或路由），历史里是原文。折叠要把原文写进文件，写之前得再脱敏一次，而且要在截短工具参数之前做：先截再换，切剩的半个密钥按原文匹配不上。
+
+守它的测试：`packages/agent-runtime/tests/fold-archive.test.ts` 的 `holds no key, not even one that became known after the message was added`
 
 ## `orcarouter/auto` 当主程，长会话缓存命中掉到 0（2026-12-23，#238）
 
 `orcarouter/auto` 不是模型，是每次请求各选上游的虚拟路由。主程一轮一轮发下去，上游一换，前面写的提示缓存全作废（#238 实测中途开 `auto` 命中 0%，输入费约 6 倍）。做法：主程跑在它上面时第一轮发一次 `route_warning`，建议主程用固定模型、`auto` 只给一次性的子 Agent；不拦请求。同理，OpenRouter 不给 `session_id` 时按开头几条消息认会话，折叠一换开头就换上游，所以每次请求都带同一个 `session_id`。
 
+守它的测试：`packages/agent-runtime/tests/gateway-affinity.test.ts` 的 `warns once when the lead runs on orcarouter/auto, and not for a fixed model`；`packages/agent-runtime/tests/gateway-affinity.test.ts` 的 `sends the session key as session_id on every request, so the conversation stays on one provider`
+
 ## 子 Agent 返回了一条消息，不等于它做完了（2026-12-25）
 
 空回复、步数用完、连续失败熔断，`runSubAgent` 都正常返回一条助手消息，不抛错。原来只要没抛错就记为「已复核」，导出前的提醒因此消失。做法：按返回值的 `unfinished` 字段判断；凡是「子 Agent 跑过了」会放行什么的地方，都要先看它。
+
+守它的测试：`packages/agent-runtime/tests/review-hooks.test.ts` 的 `does not count a subagent that ran out of steps, and passes on what it had written`；`packages/agent-runtime/tests/review-hooks.test.ts` 的 `does not count a subagent the doom-loop breaker ended`
 
 ## 参数解析失败别换成 `{}`（2026-12-25）
 
 `JSON.parse` 失败时返回 `{}`，等于让工具按默认参数跑：没有必填参数的工具都会执行。解析成功也不代表完整：撞到输出上限时，Anthropic SDK 的 `messages.stream()` 把半截 JSON 补成对象，Ollama、Gemini 在服务端自己解析。做法：解码只走 `toolArguments`，停止原因记到 `cutOff`，不完整的调用带 `broken`、不执行。
 
+守它的测试：`packages/agent-runtime/tests/broken-tool-calls.test.ts` 的 `marks arguments that are not a JSON object, saying where they broke`；`packages/agent-runtime/tests/broken-tool-calls.test.ts` 的 `refuses the last call of a reply cut off by the output limit, and only that one`
+
 ## 在 JSON 文字上做替换，别吃掉单独的反斜杠（2026-12-25）
 
-藏密钥的正则在工具参数的 `JSON.stringify` 结果上跑。分隔符原来写 `\\?["']?`，遇到 `password:\n…` 会吃掉 `\n` 的反斜杠，占位符前只剩 `\`，`JSON.parse` 抛 `Bad escaped character`。反斜杠只能连着它转义的引号一起匹配：`(?:\\?["'])?`。同理，转义过的文字里密钥前面紧挨着 `\n`，「前面不能是字母」的后顾断言要单独放过它（`redact.ts` 的 `START`）。
+藏密钥的正则原来在工具参数的 `JSON.stringify` 结果上跑（现在参数按值逐个脱敏，但本身是 JSON 的工具结果和坏掉的调用原文仍整段过这些正则）。分隔符原来写 `\\?["']?`，遇到 `password:\n…` 会吃掉 `\n` 的反斜杠，占位符前只剩 `\`，`JSON.parse` 抛 `Bad escaped character`。反斜杠只能连着它转义的引号一起匹配：`(?:\\?["'])?`。同理，转义过的文字里密钥前面紧挨着 `\n`，「前面不能是字母」的后顾断言要单独放过它（`redact.ts` 的 `START`）。
+
+守它的测试：`packages/agent-runtime/tests/redact.test.ts` 的 `leaves JSON text parseable when a secret's name is followed by an escaped newline`；`packages/agent-runtime/tests/redact.test.ts` 的 `a prefix after an escaped newline`
 
 ## 带调用的消息写进会话后，结果没写成，整份对话就废了（2026-12-26）
 
 各家接口都要求每个工具调用紧跟着有结果。助手消息和结果分两次落盘，中间进程结束，以后每个请求都是 400，重开也一样。做法：`loadSession` 里用 `answerOpenCalls` 给缺的调用补结果。凡是让历史里出现调用的新路径，都要想清楚进程停在这里会怎样。宿主审计日志没有时间字段，不能按时间截「这次调用之后」的条目。
 
+守它的测试：`packages/agent-runtime/tests/resume.test.ts` 的 `opens again and carries on (${wire})`
+
 ## 工具调用和结果别按名字配对（2026-12-26）
 
 并行调用和子助手让结果不按开始顺序回来，同名工具很常见；厂商的调用编号也可能重复。凡是要把结果对回某次调用的地方，用事件里的 `callId`，结束看 `tool_ended`，别去历史里找。
 
+守它的测试：`packages/agent-runtime/tests/tool-events.test.ts` 的 `parallel calls end when each is done, under their own id; the history keeps the call order`；`packages/agent-runtime/tests/tool-events.test.ts` 的 `gives its own id to each call, however the vendor numbers them`
+
 ## 用户的话不是一发出就进会话文件（2026-12-26）
 
 第一步模型回复回来才写 `.nexteda/sessions/`，之前失败或停止会把它从历史里撤掉。想知道用户说过什么、一轮怎么结束的，读 `.nexteda/turns/`（`readTurns`），别从会话文件推。
+
+守它的测试：`packages/agent-runtime/tests/turn-ledger.test.ts` 的 `stopped by the user before the first reply: what they said is kept`
