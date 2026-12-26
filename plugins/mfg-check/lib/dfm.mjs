@@ -897,6 +897,9 @@ export function dfmCheck({
   const addSkipped = (ruleId, reason) => {
     skippedChecks.push({ ruleId, reason, evidenceLevel: 'unverified' });
   };
+  // A rule that leaves a layer out says so: "checked" must not cover what was never looked at.
+  const addSkippedLayer = (ruleId, layer) =>
+    addSkipped(ruleId, `${layer.file}: ${layer.unsupported ?? 'uses clear polarity (%LPC)'}`);
 
   const measurements = {
     minTraceWidthMm: null,
@@ -941,15 +944,17 @@ export function dfmCheck({
     }
   }
 
-  // Detect castellated holes (plated holes whose interior is actually cut by the board outline)
+  // Castellated holes are half holes: a pad hole (never a via) with its centre on the board edge,
+  // within half its radius. A hole the edge merely clips is a defect and is checked like any other.
   if (outlineSegs.length > 0) {
     for (const h of drills.allPlated) {
+      if (h.kind === 'via') continue;
       let minDist = Infinity;
       for (const s of outlineSegs) {
         const info = segSegDistInfo(h.from, h.to, s.from, s.to);
         if (info.d < minDist) minDist = info.d;
       }
-      if (minDist < h.r - EPS) h.isCastellated = true;
+      if (minDist <= h.r / 2 + EPS) h.isCastellated = true;
     }
   }
 
@@ -1423,6 +1428,9 @@ export function dfmCheck({
   // DFM-004: Annular Ring (2+ layers, via vs PTH radial ring)
   // =========================================================================
   const outerCopperLayers = copperData.filter(l => l.isOuter && !l.unsupported && !l.hasClear);
+  if (effectiveLayers > 1 && drills.allPlated.length > 0) {
+    for (const l of copperData.filter(l => l.isOuter && !outerCopperLayers.includes(l))) addSkippedLayer('DFM-004', l);
+  }
   if (effectiveLayers === 1) {
     // 1-layer boards are NPTH only; annular ring rule is defined for 2+ layers.
     checkedRules.add('DFM-004');
@@ -1620,7 +1628,6 @@ export function dfmCheck({
   } else if (copperData.length === 0) {
     addSkipped('DFM-007', 'no copper layers found to check outline clearance');
   } else {
-    checkedRules.add('DFM-007');
     const rule = rules.outlineClearance;
     const limit = edgeType === 'vcut' ? rule.vcutMm : rule.routedMm;
     if (edgeType === 'vcut' && boardThicknessMm < rule.vcutMinBoardThicknessMm - EPS) {
@@ -1641,7 +1648,11 @@ export function dfmCheck({
 
     const outlineProbe = Math.max(limit, 0.6);
     for (const layer of copperData) {
-      if (layer.unsupported || layer.hasClear) continue;
+      if (layer.unsupported || layer.hasClear) {
+        addSkippedLayer('DFM-007', layer);
+        continue;
+      }
+      checkedRules.add('DFM-007');
       for (const p of layer.prims) {
         if (p.isCastellated) continue;
         const candSegs = outlineGrid.query(p.bbox, outlineProbe);
@@ -1809,6 +1820,11 @@ export function dfmCheck({
       silkSkipped8 = true;
       continue;
     }
+    const unread = copperData.find(l => l.role === copperRole && l.unsupported);
+    if (unread) {
+      addSkippedLayer('DFM-008', unread);
+      silkSkipped8 = true;
+    }
     anySilkChecked8 = true;
     const rule8 = rules.silkscreenOnPad;
     const minClear = rule8.minPadClearanceMm;
@@ -1938,6 +1954,11 @@ export function dfmCheck({
       bridgeSkippedClear = true;
       continue;
     }
+    const present = copperData.find(l => l.role === copperRole);
+    if (mask && present && (mask.unsupported || !copperLayer)) {
+      addSkippedLayer('DFM-010', mask.unsupported ? mask : present);
+      bridgeSkippedClear = true;
+    }
     if (!mask || mask.unsupported || !copperLayer) continue;
     anyBridgeChecked = true;
     const exposedPads = copperLayer.prims.filter(p => p.primType === 'flash' && p.isExposed);
@@ -2033,7 +2054,8 @@ export function dfmCheck({
 
 /** Build NextEDA 6-grade evidence suggestions tying the DFM run to input files and pack version/hash. */
 export function dfmSuggestedEvidence(result, exports = []) {
-  const packTag = `${result.packId}@${result.packVersion}:${result.limitsSha256.slice(0, 12)}`;
+  const own = result.limitsSource === 'bundled' ? '' : '，自定义限值';
+  const packTag = `${result.packId}@${result.packVersion}:${result.limitsSha256.slice(0, 12)}${own}`;
   const read = exports.map(e => `${e.path.split(/[\\/]/).pop()}:${String(e.sha256).slice(0, 12)}`).join(', ');
   const refOf = prefix => (read ? `${prefix} [${packTag}] (${read})` : `${prefix} [${packTag}]`);
   const files = exports.map(e => e.path);

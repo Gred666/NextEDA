@@ -573,6 +573,47 @@ test('DFM-007 outline clearance: centerline distance, V-Cut + thickness, and cas
   );
 });
 
+test('a hole the board edge cuts off centre is a defect, not a castellation', () => {
+  // r = 0.15, centre 0.10 inside y = 0: the edge cuts the hole, but it is not half a hole.
+  for (const [drill, tool] of [['Drill_PTH_Through_Via.DRL', 'via'], ['Drill_PTH_Through.DRL', 'pad']]) {
+    const copper = gerber([[11, 'C,0.60']], ['D11*', `X${g(10)}Y${g(0.10)}D03*`]);
+    const cut = runDfmOnFiles(
+      baseBoard({
+        'Gerber_TopLayer.GTL': copper,
+        'Gerber_BottomLayer.GBL': copper,
+        'Drill_PTH_Through_Via.DRL': null,
+        [drill]: excellon([[1, 0.30]], ['T01', 'X10.0Y0.10']),
+      }),
+    );
+    assert.ok(cut.findings.some(f => f.ruleId === 'DFM-007' && f.severity === 'error'), tool);
+  }
+});
+
+test('a layer a rule cannot read is listed as not checked by that rule', () => {
+  const board = runDfmOnFiles(
+    baseBoard({
+      'Gerber_TopLayer.GTL': gerber(
+        [[11, 'C,0.60']],
+        ['D11*', `X${g(20)}Y${g(15)}D03*`, '%LPC*%', `X${g(5)}Y${g(5)}D03*`, '%LPD*%'],
+      ),
+    }),
+  );
+  const skipped = new Set(board.skippedChecks.filter(s => s.reason.includes('Gerber_TopLayer')).map(s => s.ruleId));
+  for (const rule of ['DFM-002', 'DFM-004', 'DFM-005', 'DFM-007', 'DFM-010']) {
+    assert.ok(skipped.has(rule), `${rule}: ${[...skipped]}`);
+  }
+  assert.equal(board.status, 'incomplete');
+});
+
+test('limits from a file of one\'s own are said so in the evidence', () => {
+  const own = JSON.parse(fs.readFileSync(PACK_LIMITS_JSON, 'utf8'));
+  own.rules.traceWidth.outer['1-2']['1'] = 0.01;
+  const result = runDfmOnFiles(baseBoard(), { limits: own });
+  assert.ok(dfmSuggestedEvidence(result, []).every(e => e.reference.includes('自定义限值')));
+  const bundled = runDfmOnFiles(baseBoard());
+  assert.ok(dfmSuggestedEvidence(bundled, []).every(e => !e.reference.includes('自定义限值')));
+});
+
 // ---------------------------------------------------------------------------
 // 9. DFM-008: Silkscreen-to-pad (clear >=0.15, review 0<d<0.15 no mask overlap, error on pad/mask overlap)
 // ---------------------------------------------------------------------------
