@@ -1,7 +1,9 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { type Content, type GenerateContentConfig, GoogleGenAI } from "@google/genai";
 import OpenAI from "openai";
+import { Stream } from "openai/streaming";
 import { imageSha256, withholdImages } from "../images.js";
+import { messagesOutputLimit } from "./catalog.js";
 import {
   decodeAnthropicResponse,
   decodeChatCompletionsResponse,
@@ -39,6 +41,9 @@ export interface ModelTransport {
  *   - gemini-generate-content (@google/genai with optional custom baseUrl)
  */
 const MAX_CACHED_CLIENTS = 32;
+
+/** The SDK's own bound for a request without streaming: 10 minutes at 128K tokens an hour. */
+const MAX_UNSTREAMED_TOKENS = 21_333;
 
 /** 会核对思考块前缀的模型（platform.claude.com「Prefix checks on thinking blocks」，2026-12-23 核对） */
 const PREFIX_CHECKED_MODELS = /^claude-(?:(?:fable|mythos)-5-[12]|(?:opus|sonnet)-5-[56]|haiku-5-5)\b/;
@@ -123,14 +128,17 @@ export class OfficialSdkTransport implements ModelTransport {
     streamUsage: boolean,
   ): Promise<AssistantMessage> {
     if (input.onDelta) {
-      const stream = await client.chat.completions.create(
-        {
-          ...payload,
-          stream: true,
-          ...(streamUsage ? { stream_options: { include_usage: true } } : {}),
-        } as unknown as Parameters<typeof client.chat.completions.create>[0],
-        reqOpts,
-      );
+      const response = await client.chat.completions
+        .create(
+          {
+            ...payload,
+            stream: true,
+            ...(streamUsage ? { stream_options: { include_usage: true } } : {}),
+          } as unknown as Parameters<typeof client.chat.completions.create>[0],
+          reqOpts,
+        )
+        .asResponse();
+      const { stream, sawDone } = watchForDone(response);
       const reasoningField = compat.reasoningField ?? "reasoning_content";
       let content = "";
       let reasoning = "";
@@ -191,6 +199,11 @@ export class OfficialSdkTransport implements ModelTransport {
       }
       // OpenAI SDK Stream silently returns on transport abort; never return truncated output.
       throwIfSignalAborted(input.signal);
+
+      // Some gateways never send a finish reason; `[DONE]` is then what says the reply is all there.
+      if (finishReason === undefined && !sawDone()) {
+        throw new Error("Chat Completions stream ended without a finish_reason or [DONE].");
+      }
 
       const message: Record<string, unknown> = {
         role: "assistant",
@@ -286,6 +299,12 @@ export class OfficialSdkTransport implements ModelTransport {
 
     switch (wireApi) {
       case "anthropic-messages": {
+        // The Messages API requires a limit, and thinking counts toward it. Without streaming the default
+        // stays within what the SDK allows; a caller's larger number is streamed below instead.
+        const preferred = messagesOutputLimit(this.registry, input.target.provider, input.target.model);
+        const maxTokens =
+          input.target.maxTokens ?? (input.onDelta ? preferred : Math.min(preferred, MAX_UNSTREAMED_TOKENS));
+        input = { ...input, target: { ...input.target, maxTokens } };
         const client = this.getOrCreateClient(
           this.anthropicClients,
           clientKey,
@@ -307,14 +326,15 @@ export class OfficialSdkTransport implements ModelTransport {
           };
           reqOpts.headers = { "anthropic-beta": withBeta(headers["anthropic-beta"], BINDING_BETA) };
         }
-        if (input.onDelta) {
+        // The SDK refuses a request without streaming that could run past 10 minutes.
+        if (input.onDelta || maxTokens > MAX_UNSTREAMED_TOKENS) {
           let finalMsg: Record<string, unknown>;
           try {
             const stream = await client.messages.create(
               { ...payload, stream: true } as unknown as Anthropic.MessageCreateParamsStreaming,
               reqOpts,
             );
-            finalMsg = await readAnthropicStream(stream, input.onDelta);
+            finalMsg = await readAnthropicStream(stream, input.onDelta ?? (() => {}));
           } catch (err) {
             throwIfSignalAborted(input.signal);
             throw err;
@@ -586,6 +606,7 @@ export class OfficialSdkTransport implements ModelTransport {
             throw err;
           }
           throwIfSignalAborted(input.signal);
+          if (finishReason === undefined) throw new Error("Gemini stream ended without a finishReason.");
           return decodeGeminiResponse(
             {
               candidates: [{ content: { role: "model", parts: mergedParts }, finishReason }],
@@ -619,7 +640,9 @@ async function readAnthropicStream(
   let stopReason: unknown;
   let ended = false;
   for await (const event of events) {
+    // A gateway that leaves these out has not told us how the reply ended.
     if (event.type === "message_start") {
+      if (!event.message) throw new Error("Anthropic stream did not finish: message_start has no message.");
       usage = { ...event.message.usage };
     } else if (event.type === "content_block_start") {
       content[event.index] = { ...event.content_block };
@@ -641,7 +664,7 @@ async function readAnthropicStream(
         block.input = `${typeof block.input === "string" ? block.input : ""}${delta.partial_json}`;
       }
     } else if (event.type === "message_delta") {
-      stopReason = event.delta.stop_reason;
+      stopReason = event.delta?.stop_reason;
       // Only the counts this event names: the others stand as the first event gave them.
       for (const [name, value] of Object.entries(event.usage ?? {})) if (value != null) usage[name] = value;
     } else if (event.type === "message_stop") {
@@ -650,7 +673,28 @@ async function readAnthropicStream(
   }
   // The SDK's stream returns quietly when the connection ends early.
   if (!ended) throw new Error("Anthropic stream ended without a message_stop event.");
+  if (stopReason === undefined) throw new Error("Anthropic stream ended without a stop_reason.");
   return { content, stop_reason: stopReason, usage };
+}
+
+/** The SDK's stream over `response`, noting whether its closing `data: [DONE]` line went by. */
+function watchForDone(response: Response): { stream: Stream<unknown>; sawDone: () => boolean } {
+  let done = false;
+  let tail = "";
+  const decoder = new TextDecoder();
+  const watched = response.body?.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        const text = tail + decoder.decode(chunk, { stream: true });
+        // At the start of a line: the same words inside a reply are inside one line of JSON.
+        done ||= /(^|\n)data: ?\[DONE\]/.test(text);
+        tail = text.slice(-16);
+        controller.enqueue(chunk);
+      },
+    }),
+  );
+  const stream = Stream.fromSSEResponse(new Response(watched, response), new AbortController());
+  return { stream, sawDone: () => done };
 }
 
 function inferDefaultWireApi(provider: string): WireApi {
