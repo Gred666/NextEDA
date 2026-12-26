@@ -249,6 +249,8 @@ impl ProcessPlugins {
             &env,
             HANDSHAKE_TIMEOUT,
             redactor.clone(),
+            #[cfg(windows)]
+            spec.container,
         )
         .await?;
         let tools = tokio::time::timeout(HANDSHAKE_TIMEOUT, process.peer().list_all_tools())
@@ -1130,6 +1132,9 @@ mod tests {
                     allow_node_network: false,
                     contain: (filesystem != "none").then(|| crate::plugin_launch::Contain {
                         installed: at("plugins"),
+                        // Unused: the probe is a native program, and only scripts are enclosed.
+                        records: at("containers"),
+                        host_exe: at("bin/nexteda-host"),
                     }),
                 },
                 Duration::from_secs(20),

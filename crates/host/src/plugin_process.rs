@@ -139,6 +139,9 @@ pub struct PluginProcess {
     service: tokio::sync::Mutex<Option<RunningService<RoleClient, PluginClient>>>,
     exit: watch::Receiver<Option<String>>,
     tree: tree::ProcessTree,
+    /// Goes when the plugin has ended: after `tree`, which ends it.
+    #[cfg(windows)]
+    container: std::sync::Mutex<Option<crate::sandbox::Container>>,
 }
 
 impl PluginProcess {
@@ -152,11 +155,23 @@ impl PluginProcess {
         env: &[(&str, OsString)],
         handshake: Duration,
     ) -> Result<Self> {
-        Self::start_redacted(plugin_id, program, args, cwd, env, handshake, None).await
+        Self::start_redacted(
+            plugin_id,
+            program,
+            args,
+            cwd,
+            env,
+            handshake,
+            None,
+            #[cfg(windows)]
+            None,
+        )
+        .await
     }
 
     /// Like [`Self::start`]. With a redactor the plugin's stderr (logs, panic messages) goes
     /// through it instead of straight to the host's stderr.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn start_redacted(
         plugin_id: &str,
         program: &Path,
@@ -165,6 +180,7 @@ impl PluginProcess {
         env: &[(&str, OsString)],
         handshake: Duration,
         redactor: Option<Redactor>,
+        #[cfg(windows)] container: Option<crate::sandbox::Container>,
     ) -> Result<Self> {
         let mut cmd = tokio::process::Command::new(program);
         cmd.args(args)
@@ -230,6 +246,8 @@ impl PluginProcess {
             service: tokio::sync::Mutex::new(Some(service)),
             exit,
             tree,
+            #[cfg(windows)]
+            container: std::sync::Mutex::new(container),
         })
     }
 
@@ -256,6 +274,8 @@ impl PluginProcess {
         let _ = tokio::time::timeout(SHUTDOWN_GRACE, exit.wait_for(Option::is_some)).await;
         self.tree.kill();
         let _ = tokio::time::timeout(SHUTDOWN_GRACE, exit.wait_for(Option::is_some)).await;
+        #[cfg(windows)]
+        drop(self.container.lock().map(|mut container| container.take()));
     }
 }
 
