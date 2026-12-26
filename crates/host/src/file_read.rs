@@ -991,12 +991,9 @@ impl Matcher {
     }
 
     /// Find the first match at or after `from_byte` in `haystack`, returning `(start, end)` byte indices.
-    fn find_from(
-        &self,
-        haystack: &str,
-        from_byte: usize,
-        lower_scratch: &mut String,
-    ) -> Option<(usize, usize)> {
+    /// It is called once per match, so it may only read up to the match it returns: anything that
+    /// walks the whole rest of the line turns a long line full of matches into minutes.
+    fn find_from(&self, haystack: &str, from_byte: usize) -> Option<(usize, usize)> {
         let tail = haystack.get(from_byte..)?;
         match self {
             Self::Exact(q) => tail
@@ -1004,19 +1001,8 @@ impl Matcher {
                 .map(|rel| (from_byte + rel, from_byte + rel + q.len())),
             Self::AsciiInsensitive { lower } => find_ascii_case_insensitive(tail.as_bytes(), lower)
                 .map(|rel| (from_byte + rel, from_byte + rel + lower.len())),
-            Self::UnicodeInsensitive { lower } => {
-                lower_scratch.clear();
-                for c in tail.chars() {
-                    for lc in c.to_lowercase() {
-                        lower_scratch.push(lc);
-                    }
-                }
-                if !lower_scratch.contains(lower.as_str()) {
-                    return None;
-                }
-                find_unicode_case_insensitive_span(tail, lower)
-                    .map(|(s, e)| (from_byte + s, from_byte + e))
-            }
+            Self::UnicodeInsensitive { lower } => find_unicode_case_insensitive_span(tail, lower)
+                .map(|(s, e)| (from_byte + s, from_byte + e)),
         }
     }
 }
@@ -1103,7 +1089,6 @@ struct StreamSearchState {
     matches: Vec<SearchMatch>,
     total_matches: u64,
     decoded_scratch: String,
-    lower_scratch: String,
 }
 
 impl StreamSearchState {
@@ -1125,7 +1110,6 @@ impl StreamSearchState {
             matches: Vec::new(),
             total_matches: 0,
             decoded_scratch: String::with_capacity(LONG_LINE_RAW_THRESHOLD),
-            lower_scratch: String::new(),
         }
     }
 
@@ -1212,9 +1196,7 @@ impl StreamSearchState {
 
         let mut search_from = 0usize;
         let mut line_is_clipped: Option<bool> = None;
-        while let Some((m_start, m_end)) =
-            matcher.find_from(&self.decoded_scratch, search_from, &mut self.lower_scratch)
-        {
+        while let Some((m_start, m_end)) = matcher.find_from(&self.decoded_scratch, search_from) {
             self.total_matches += 1;
             let clipped_line = *line_is_clipped.get_or_insert_with(|| {
                 self.decoded_scratch.chars().count() > MAX_UNCLIPPED_LINE_CHARS
@@ -1320,15 +1302,18 @@ impl StreamSearchState {
         let cutoff_abs_raw = seg_raw_offset + cutoff_rel_raw as u64;
 
         let mut search_from = 0usize;
-        while let Some((m_start, m_end)) =
-            matcher.find_from(&self.decoded_scratch, search_from, &mut self.lower_scratch)
-        {
-            let m_raw_rel = raw_delta_for_utf8_prefix(
-                &self.raw_buf[start..end],
-                &self.decoded_scratch,
-                m_start,
-                detected.encoding,
-            );
+        // How far into the segment the last match was, decoded and on disk. Each match is measured
+        // from there: from the start of the segment again every time is quadratic.
+        let (mut measured, mut measured_raw) = (0usize, 0u64);
+        while let Some((m_start, m_end)) = matcher.find_from(&self.decoded_scratch, search_from) {
+            let m_raw_rel = measured_raw
+                + raw_delta_for_utf8_prefix(
+                    &self.raw_buf[start + measured_raw as usize..end],
+                    &self.decoded_scratch[measured..],
+                    m_start - measured,
+                    detected.encoding,
+                );
+            (measured, measured_raw) = (m_start, m_raw_rel);
             let m_raw_abs = seg_raw_offset + m_raw_rel;
             if !is_line_end && m_raw_abs >= cutoff_abs_raw {
                 break;

@@ -934,3 +934,34 @@ fn bench_100mb_streaming_search() -> Result<()> {
     );
     Ok(())
 }
+
+/// A minified export is one long line. Finding every match in it has to cost as much as reading it
+/// once: measuring each match from the start of its segment took minutes on a file this size.
+#[test]
+fn a_long_line_full_of_matches_is_searched_in_one_pass() -> Result<()> {
+    const COUNT: usize = 100_000;
+    let root = tempdir()?;
+    let text = "1kΩ,".repeat(COUNT);
+    let utf16: Vec<u8> = [0xFF, 0xFE]
+        .into_iter()
+        .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    fs::write(root.path().join("utf8.txt"), &text)?;
+    fs::write(root.path().join("utf16.txt"), utf16)?;
+    fs::write(
+        root.path().join("gbk.txt"),
+        &encoding_rs::GB18030.encode(&text).0,
+    )?;
+
+    for file in ["utf8.txt", "utf16.txt", "gbk.txt"] {
+        let started = std::time::Instant::now();
+        let found = search_visible_file(root.path(), file, "kΩ", FileSearchOptions::default())?;
+        assert_eq!(found.total_matches, COUNT as u64, "{file}");
+        assert!(
+            started.elapsed().as_secs() < 20,
+            "{file}: {:?}",
+            started.elapsed()
+        );
+    }
+    Ok(())
+}
