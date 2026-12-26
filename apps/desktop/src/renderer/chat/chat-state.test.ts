@@ -294,7 +294,10 @@ describe("chatReducer", () => {
       // 还在问的那一张：改动写没写进去要看工程
       expect(run([crash], shown).figure).toMatchObject({ state: "expired", interrupted: true });
       // 换项目清掉
-      expect(run([{ type: "forget-stage" }], crashed)).toMatchObject({ figure: null, board: null });
+      expect(run([{ type: "forget-project", chat: true }], crashed)).toMatchObject({
+        figure: null,
+        board: null,
+      });
     });
 
     it("回答后变成同意或拒绝；之后的失效通知不覆盖用户的回答", () => {
@@ -413,6 +416,28 @@ describe("chatReducer", () => {
     expect(run([hello], s).items).toHaveLength(s.items.length);
   });
 
+  it("没崩溃、只是换了进程（打开项目、改信任、改设置）：没保存的对话助手也不记得了，照样说，连换几次只说一句", () => {
+    const talked = run([
+      ready,
+      { type: "send", turnId: "t1", text: "a" },
+      { type: "server", messages: [{ type: "turn/end", turnId: "t1", outcome: "done" }] },
+    ]);
+    const next: ChatAction[] = [
+      { type: "worker", state: { phase: "starting" } },
+      ready,
+      { type: "server", messages: [{ type: "hello", transcript: [] }] },
+    ];
+    const s = run(next, talked);
+    expect(s.items.map((i) => i.kind)).toEqual(["user", "agent", "note"]);
+    expect(run(next, s).items).toEqual(s.items);
+  });
+
+  it("换到另一个项目：上一个项目的对话不留；原来没打开项目时聊的留着", () => {
+    const talked = run([ready, { type: "send", turnId: "t1", text: "a" }]);
+    expect(run([{ type: "forget-project", chat: true }], talked).items).toEqual([]);
+    expect(run([{ type: "forget-project", chat: false }], talked).items).toEqual(talked.items);
+  });
+
   it("上一轮没做完的那句话放在恢复的对话下面，重复的 hello 不会叠两句", () => {
     const unfinished = { mark: "fail" as const, text: "上一轮出错了。" };
     const hello: ChatAction = {
@@ -524,7 +549,7 @@ describe("右边的图跟着卡在问的那一张", () => {
       { type: "worker", state: { phase: "starting" } },
     ]);
     expect(crashed.facts).toMatchObject({ parts: facts.parts, stale: true });
-    expect(chatReducer(crashed, { type: "forget-stage" }).facts).toBeNull();
+    expect(chatReducer(crashed, { type: "forget-project", chat: true }).facts).toBeNull();
     const fresh = chatReducer(crashed, { type: "server", messages: [facts] });
     expect(fresh.facts?.stale).toBeUndefined();
   });
@@ -538,6 +563,6 @@ describe("右边的图跟着卡在问的那一张", () => {
       messages: [{ type: "turn/end", turnId: "t", outcome: "done" }],
     });
     expect(ended.experience).toEqual({});
-    expect(chatReducer(known, { type: "forget-stage" }).experience).toEqual({});
+    expect(chatReducer(known, { type: "forget-project", chat: true }).experience).toEqual({});
   });
 });

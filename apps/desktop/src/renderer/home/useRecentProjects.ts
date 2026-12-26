@@ -3,7 +3,7 @@ import type { ProjectView, RecentProject, RecentStatus } from "../../shared/proj
 
 /**
  * 最近的项目：换了当前项目就重读；首页露出来时也重读（目录可能被挪走了）。
- * 顺手把当前项目的对话状态记下来。换项目的那一下只记基准、不上报：屏幕上还是上一个项目的对话。
+ * 顺手把当前项目的对话状态记下来。换项目的那一下只记基准、不上报：这时的状态还是上一个项目的。
  */
 export function useRecentProjects(project: ProjectView | null, status: RecentStatus | null, home: boolean) {
   const [recent, setRecent] = useState<RecentProject[]>([]);

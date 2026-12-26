@@ -113,8 +113,8 @@ export type ChatAction =
   | { type: "send"; turnId: string; text: string }
   | { type: "cancel" }
   | { type: "authorize" }
-  /** 打开的项目换了：上一个项目的图和结论不能留着 */
-  | { type: "forget-stage" }
+  /** 打开的项目换了：上一个项目的图、结论和对话不能留着。`chat` 为假时对话留下：原来没打开项目 */
+  | { type: "forget-project"; chat: boolean }
   | { type: "decide"; id: string; approved: boolean };
 
 export const initialChatState: ChatState = {
@@ -152,8 +152,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       };
     case "authorize":
       return { ...state, authorizeError: null };
-    case "forget-stage":
-      return { ...state, board: null, facts: null, experience: {}, figure: null };
+    case "forget-project": {
+      const items = action.chat ? [] : state.items;
+      return { ...state, items, board: null, facts: null, experience: {}, figure: null };
+    }
     case "cancel":
       return state.activeTurnId ? { ...state, cancelling: true } : state;
     case "decide": {
@@ -185,7 +187,7 @@ function onWorker(state: ChatState, worker: WorkerState): ChatState {
     (i) => i.kind === "agent" && i.parts.some((p) => p.type === "decision" && p.state === "pending"),
   );
   // 正在启动、手里没有在跑的一轮：打开项目、信任、改设置或手动重启。崩溃后的重启留着最后的图和结论（换项目另有
-  // `forget-stage`），别的情况换进程可能换了项目，清掉
+  // `forget-project`），别的情况换进程可能换了项目，清掉
   if (worker.phase === "starting" && !state.activeTurnId && !hasPending) {
     const keep = state.restarted;
     return {
@@ -383,6 +385,8 @@ function setDecision(items: ChatItem[], id: string, next: DecisionState, force: 
   );
 }
 
+const FORGOTTEN = "助手重新启动了。上面的对话没有保存，它已经不记得，要用到的请再说一遍。";
+
 function onHello(state: ChatState, transcript: TranscriptEntry[], unfinished?: UnfinishedTurn): ChatState {
   if (state.activeTurnId) return { ...state, restarted: false };
   const note: ChatItem[] = unfinished ? [{ kind: "note", id: "h-unfinished", ...unfinished }] : [];
@@ -401,22 +405,19 @@ function onHello(state: ChatState, transcript: TranscriptEntry[], unfinished?: U
     );
     return { ...state, items: [...items, ...note], restarted: false };
   }
-  if (state.restarted && state.items.length > 0) {
-    const text = "助手进程已重新启动。这次对话没有保存，之前的上下文已清空。";
+  // 对话是空的，界面上却有说过的话：换了进程，那些话没保存，新的助手不知道
+  if (state.items.some((i) => i.kind !== "note")) {
+    const last = state.items.at(-1);
+    const told = last?.kind === "note" && last.text === FORGOTTEN;
+    const line: ChatItem[] = told ? [] : [{ kind: "note", id: `n${state.noteSeq}`, text: FORGOTTEN }];
     return {
       ...state,
-      items: [...state.items, { kind: "note", id: `n${state.noteSeq}`, text }],
+      items: [...state.items, ...line],
       restarted: false,
-      noteSeq: state.noteSeq + 1,
+      noteSeq: state.noteSeq + line.length,
     };
   }
-  const onlyUnfinished = state.items.length === 1 && state.items[0]?.id === "h-unfinished";
-  // 对话是空的：界面上已有真实对话时，上一轮怎么结束的还看得见；只有上一条恢复提示时按新的 hello 更新
-  return {
-    ...state,
-    items: state.items.length > 0 && !onlyUnfinished ? state.items : note,
-    restarted: false,
-  };
+  return { ...state, items: note, restarted: false };
 }
 
 function applyEvent(
