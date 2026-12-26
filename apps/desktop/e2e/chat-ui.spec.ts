@@ -1,8 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ElectronApplication, _electron as electron, expect, type Page, test } from "@playwright/test";
+import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { type Gateway, startGateway } from "./gateway";
+import { dropUserData, launchApp } from "./launch";
 
 // 设 NEXTEDA_SCREENSHOTS=<目录> 时，关键状态顺手截图（design/设计.md 第 9 节）；亮暗靠模拟页面的 prefers-color-scheme
 const SHOTS = process.env.NEXTEDA_SCREENSHOTS;
@@ -10,28 +11,28 @@ const SCHEME = process.env.NEXTEDA_SCHEME === "dark" ? "dark" : "light";
 
 let gateway: Gateway;
 let projectDir: string;
+let userData: string;
 
 test.beforeEach(async () => {
   gateway = await startGateway();
   projectDir = mkdtempSync(join(tmpdir(), "nexteda-chat-e2e-"));
+  userData = mkdtempSync(join(tmpdir(), "nexteda-chat-e2e-ud-"));
 });
 test.afterEach(async () => {
+  await dropUserData(userData);
   await gateway.close();
   rmSync(projectDir, { recursive: true, force: true });
 });
 
 async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
-  const app = await electron.launch({
-    args: SHOTS ? [".", "--force-device-scale-factor=1"] : ["."],
-    cwd: join(__dirname, ".."),
-    env: {
-      ...process.env,
-      ANTHROPIC_API_KEY: "sk-ant-e2e-secret-0123456789",
-      NEXTEDA_BASE_URL: gateway.url,
-      NEXTEDA_PROJECT_DIR: projectDir,
-      NEXTEDA_TRUST: "1",
-    },
-  });
+  const env = {
+    ...process.env,
+    ANTHROPIC_API_KEY: "sk-ant-e2e-secret-0123456789",
+    NEXTEDA_BASE_URL: gateway.url,
+    NEXTEDA_PROJECT_DIR: projectDir,
+    NEXTEDA_TRUST: "1",
+  };
+  const app = await launchApp(userData, env, SHOTS ? ["--force-device-scale-factor=1"] : []);
   const page = await app.firstWindow();
   if (SHOTS) {
     mkdirSync(SHOTS, { recursive: true });

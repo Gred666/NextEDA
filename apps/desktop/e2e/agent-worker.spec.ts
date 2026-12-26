@@ -1,35 +1,35 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ElectronApplication, _electron as electron, expect, type Page, test } from "@playwright/test";
+import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { type Gateway, startGateway } from "./gateway";
+import { dropUserData, launchApp } from "./launch";
 
 // Agent Worker 的进程与安全属性。对话界面本身（发送、停止、崩溃恢复）在 chat-ui.spec.ts。
 const API_KEY = "sk-ant-e2e-secret-0123456789";
 let gateway: Gateway;
 let projectDir: string;
+let userData: string;
 
 test.beforeEach(async () => {
   gateway = await startGateway();
   projectDir = mkdtempSync(join(tmpdir(), "nexteda-desktop-e2e-"));
+  userData = mkdtempSync(join(tmpdir(), "nexteda-desktop-e2e-ud-"));
 });
 test.afterEach(async () => {
+  await dropUserData(userData);
   await gateway.close();
   rmSync(projectDir, { recursive: true, force: true });
 });
 
 async function launch(env: Record<string, string> = {}): Promise<{ app: ElectronApplication; page: Page }> {
-  const app = await electron.launch({
-    args: ["."],
-    cwd: join(__dirname, ".."),
-    env: {
-      ...process.env,
-      ANTHROPIC_API_KEY: API_KEY,
-      NEXTEDA_BASE_URL: gateway.url,
-      NEXTEDA_PROJECT_DIR: projectDir,
-      NEXTEDA_TRUST: "1",
-      ...env,
-    },
+  const app = await launchApp(userData, {
+    ...process.env,
+    ANTHROPIC_API_KEY: API_KEY,
+    NEXTEDA_BASE_URL: gateway.url,
+    NEXTEDA_PROJECT_DIR: projectDir,
+    NEXTEDA_TRUST: "1",
+    ...env,
   });
   const page = await app.firstWindow();
   return { app, page };

@@ -178,6 +178,10 @@ Worker 崩溃的状态走 IPC，消息走端口并按帧合并，两条路没有
 
 做法：`playwright.config.ts` 把 `NEXTEDA_DATA_DIR` 指到本次测试的临时目录，应用传给宿主；授权没做成时界面写「没有授权成功：<原因>」（用户自己点了不同意不算）。2026-12-25 起 Windows 上的数据目录不在 AppData 里，原因和实测见 [host.md](host.md) 的「打包应用启动的宿主」。
 
+2026-12-26 补：Electron 自己的用户数据目录（设置、加密后的密钥）是另一处，`agent-worker`、`chat-ui`、`host-failure`、`shell` 四个 spec 启动时没给 `--user-data-dir`，读的是跑测试的人真实的设置。CI 上没有设置文件，一直是绿的；设置里的主模型换成 DeepSeek、没填密钥时，试的 4 条全挂，都停在「还不能回答：没填密钥」。
+
+做法：用例都经 `e2e/launch.ts` 的 `launchApp(userData, …)` 启动，目录是必填参数；`biome.json` 不让 spec 直接引 `_electron`。收尾用 `dropUserData`：用例失败时应用还开着，不先关掉删不了目录。
+
 ## Windows 上 `scrollbar-width: thin` 仍带两头的箭头（2026-12-23）
 
 标准属性一设，`::-webkit-scrollbar` 那组就不生效。只给 Electron 的界面用伪元素写滚动条，`::-webkit-scrollbar-button` 设 `display: none`。

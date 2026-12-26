@@ -13,15 +13,9 @@ import {
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  type ElectronApplication,
-  _electron as electron,
-  expect,
-  type Locator,
-  type Page,
-  test,
-} from "@playwright/test";
+import { type ElectronApplication, expect, type Locator, type Page, test } from "@playwright/test";
 import { type Gateway, startGateway } from "./gateway";
+import { launchApp } from "./launch";
 import { realSheet, tiled, withoutParts } from "./sheets";
 
 // 打开项目文件夹、连真实的 nexteda-host、信任、决策卡（#229）。宿主程序用仓库里编出来的（cargo build -p nexteda-host），
@@ -88,11 +82,7 @@ async function launch(
   } as Record<string, string>;
   delete env.NEXTEDA_PROJECT_DIR;
   delete env.NEXTEDA_TRUST;
-  const app = await electron.launch({
-    args: [".", `--user-data-dir=${userData}`, "--force-device-scale-factor=1"],
-    cwd: join(__dirname, ".."),
-    env,
-  });
+  const app = await launchApp(userData, env, ["--force-device-scale-factor=1"]);
   apps.add(app);
   const page = await app.firstWindow();
   if (SHOTS) {

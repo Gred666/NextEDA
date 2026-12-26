@@ -2,8 +2,9 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync } from "nod
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ElectronApplication, _electron as electron, expect, type Page, test } from "@playwright/test";
+import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { type Gateway, startGateway } from "./gateway";
+import { dropUserData, launchApp } from "./launch";
 
 // 设置页（#250）：填密钥、选模型、发一轮；密钥只用系统加密保存，哪里都搜不到明文。
 // 不给任何厂商环境变量：模型和密钥全部来自设置页，端点是本机网关（自定义兼容端点，Anthropic 协议）。
@@ -21,9 +22,8 @@ test.beforeEach(async () => {
   projectDir = mkdtempSync(join(tmpdir(), "nexteda-settings-proj-"));
 });
 test.afterEach(async () => {
+  await dropUserData(userData);
   await gateway.close();
-  // Chromium 刚退出时还占着几个文件，重试几次
-  await rm(userData, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   await rm(projectDir, { recursive: true, force: true });
 });
 
@@ -43,11 +43,7 @@ async function launch(extra: Record<string, string> = {}): Promise<{ app: Electr
     delete env[name];
   }
   Object.assign(env, extra);
-  const app = await electron.launch({
-    args: [".", `--user-data-dir=${userData}`, "--force-device-scale-factor=1"],
-    cwd: join(__dirname, ".."),
-    env,
-  });
+  const app = await launchApp(userData, env, ["--force-device-scale-factor=1"]);
   const page = await app.firstWindow();
   if (SHOTS) {
     mkdirSync(SHOTS, { recursive: true });

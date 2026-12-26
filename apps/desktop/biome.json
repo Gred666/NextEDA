@@ -11,5 +11,27 @@
       "!src/protocol/generated"
     ]
   },
-  "formatter": { "indentStyle": "space", "lineWidth": 110 }
+  "formatter": { "indentStyle": "space", "lineWidth": 110 },
+  "overrides": [
+    {
+      "includes": ["e2e/**/*.spec.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@playwright/test": {
+                    "importNames": ["_electron"],
+                    "message": "用 e2e/launch.ts 的 launchApp：直接启动会用到开发机上真实的设置和密钥。"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }
