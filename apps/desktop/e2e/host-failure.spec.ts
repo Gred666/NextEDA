@@ -2,8 +2,15 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { _electron as electron, expect, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { startGateway } from "./gateway";
+import { dropUserData, launchApp } from "./launch";
+
+let userData: string;
+test.beforeEach(() => {
+  userData = mkdtempSync(join(tmpdir(), "nexteda-nohost-ud-"));
+});
+test.afterEach(() => dropUserData(userData));
 
 // 宿主起不来时不能拖垮聊天，也不能因此放开本机命令：状态显示失败，退回只读。不需要真宿主，所以不跳过。
 test("宿主连不上：聊天照常，状态说失败，信任过的项目也退回只读", async () => {
@@ -12,17 +19,13 @@ test("宿主连不上：聊天照常，状态说失败，信任过的项目也�
   mkdirSync(join(project, "hardware"), { recursive: true });
   writeFileSync(join(project, "project.md"), "# x\n");
   // 假的「宿主」：node 把 `mcp` 当脚本名，找不到就立刻退出，MCP 握手永远等不到
-  const app = await electron.launch({
-    args: ["."],
-    cwd: join(__dirname, ".."),
-    env: {
-      ...process.env,
-      ANTHROPIC_API_KEY: "sk-ant-e2e-nohost-0123456789",
-      NEXTEDA_BASE_URL: gateway.url,
-      NEXTEDA_PROJECT_DIR: project,
-      NEXTEDA_TRUST: "1",
-      NEXTEDA_HOST_BIN: process.execPath,
-    },
+  const app = await launchApp(userData, {
+    ...process.env,
+    ANTHROPIC_API_KEY: "sk-ant-e2e-nohost-0123456789",
+    NEXTEDA_BASE_URL: gateway.url,
+    NEXTEDA_PROJECT_DIR: project,
+    NEXTEDA_TRUST: "1",
+    NEXTEDA_HOST_BIN: process.execPath,
   });
   const page = await app.firstWindow();
   const pane = page.getByRole("region", { name: "和 NextEDA 团队对话" });

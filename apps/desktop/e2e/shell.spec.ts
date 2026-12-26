@@ -1,8 +1,17 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { _electron as electron, expect, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { dropUserData, launchApp } from "./launch";
+
+let userData: string;
+test.beforeEach(() => {
+  userData = mkdtempSync(join(tmpdir(), "nexteda-shell-ud-"));
+});
+test.afterEach(() => dropUserData(userData));
 
 test("安全默认、最小预加载桥、CSP 挡外网、没有图时只有居中的对话", async () => {
-  const app = await electron.launch({ args: ["."], cwd: join(__dirname, "..") });
+  const app = await launchApp(userData, process.env);
   const page = await app.firstWindow();
   const errors: string[] = [];
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
@@ -86,10 +95,9 @@ test("安全默认、最小预加载桥、CSP 挡外网、没有图时只有居�
 });
 
 test("out/ 不认 ELECTRON_RENDERER_URL：照样加载自己的页面", async () => {
-  const app = await electron.launch({
-    args: ["."],
-    cwd: join(__dirname, ".."),
-    env: { ...process.env, ELECTRON_RENDERER_URL: "http://127.0.0.1:9/" },
+  const app = await launchApp(userData, {
+    ...process.env,
+    ELECTRON_RENDERER_URL: "http://127.0.0.1:9/",
   });
   const page = await app.firstWindow();
   expect(page.url()).toMatch(/^file:.*\/out\/renderer\/index\.html$/);

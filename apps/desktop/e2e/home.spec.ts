@@ -2,8 +2,9 @@ import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { type ElectronApplication, _electron as electron, expect, type Page, test } from "@playwright/test";
+import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { type Gateway, startGateway } from "./gateway";
+import { launchApp } from "./launch";
 
 // 首页和「最近的项目」（#331 第 2 步）。不需要宿主程序：宿主指到一个不存在的地方，只验首页自己的事。
 const apps = new Set<ElectronApplication>();
@@ -36,11 +37,7 @@ async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
   } as Record<string, string>;
   delete env.NEXTEDA_PROJECT_DIR;
   delete env.NEXTEDA_TRUST;
-  const app = await electron.launch({
-    args: [".", `--user-data-dir=${folder("userData")}`, "--force-device-scale-factor=1"],
-    cwd: join(__dirname, ".."),
-    env,
-  });
+  const app = await launchApp(folder("userData"), env, ["--force-device-scale-factor=1"]);
   apps.add(app);
   return { app, page: await app.firstWindow() };
 }
