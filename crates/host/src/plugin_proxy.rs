@@ -1132,6 +1132,9 @@ mod tests {
                     allow_node_network: false,
                     contain: (filesystem != "none").then(|| crate::plugin_launch::Contain {
                         installed: at("plugins"),
+                        // Unused: the probe is a native program, and only scripts are enclosed.
+                        records: at("containers"),
+                        host_exe: at("bin/nexteda-host"),
                     }),
                 },
                 Duration::from_secs(20),
