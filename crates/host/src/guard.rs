@@ -585,6 +585,16 @@ impl Guard {
             }
         }
         enforce(&records, &checker, NO_WRITE, &read_only, deep, &is_copy)?;
+        // Role files lie deeper, and people move them in by hand while the project is open.
+        for (dir, forbidden, rules) in [(&data, NO_ACCESS, &none), (&records, NO_WRITE, &read_only)]
+        {
+            let roles = dir.join("agents");
+            let real =
+                fs::symlink_metadata(&roles).is_ok_and(|m| m.is_dir() && !is_link_or_reparse(&m));
+            if !deep && real {
+                enforce(&roles, &checker, forbidden, rules, true, &|_| false)?;
+            }
+        }
         held.push(hold(&records)?);
         Ok(held)
     }

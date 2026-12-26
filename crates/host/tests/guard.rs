@@ -826,5 +826,24 @@ fn what_is_moved_in_gets_the_rules_too() -> Result<()> {
     fs::rename(&outside, f.data.join("moved.key"))?;
     let output = f.guarded("more < \"%NEXTEDA_DATA_DIR%\\moved.key\"")?;
     assert!(!text(&output).contains("v1"), "{}", text(&output));
+
+    // Role files (#546) are put there by hand and lie deeper.
+    for (roles, named) in [
+        (
+            f.data.join("agents/power"),
+            "%NEXTEDA_DATA_DIR%\\agents\\power",
+        ),
+        (
+            f.project.join(".nexteda/agents/power"),
+            ".nexteda\\agents\\power",
+        ),
+    ] {
+        fs::create_dir_all(&roles)?;
+        fs::write(&outside, "v1")?;
+        fs::rename(&outside, roles.join("moved.md"))?;
+        let output = f.guarded(&format!("echo forged>>\"{named}\\moved.md\""))?;
+        let now = fs::read_to_string(roles.join("moved.md"))?;
+        assert_eq!(now, "v1", "{named}: {}", text(&output));
+    }
     Ok(())
 }
