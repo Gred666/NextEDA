@@ -1559,3 +1559,142 @@ test("重开应用：上一轮没做完就在恢复的对话下面说为什么�
   await expect(log(page)).not.toContainText("上一轮");
   await app.close();
 });
+
+/** 把系统的选文件夹对话框换成返回指定目录，并记下弹过几次 */
+const pickFolder = (app: ElectronApplication, dir: string) =>
+  app.evaluate(({ dialog }, picked) => {
+    const g = globalThis as unknown as { __picks?: number };
+    g.__picks ??= 0;
+    dialog.showOpenDialog = (async () => {
+      g.__picks = (g.__picks ?? 0) + 1;
+      return { canceled: false, filePaths: [picked] };
+    }) as unknown as typeof dialog.showOpenDialog;
+  }, dir);
+const picks = (app: ElectronApplication) =>
+  app.evaluate(() => (globalThis as unknown as { __picks?: number }).__picks ?? 0);
+const stopButton = (page: Page) => page.getByRole("button", { name: "停止" });
+
+test("有一轮在跑时换项目先问：先不换，这一轮照常做完；停下并换，旧项目的对话写着被你停止了；没在跑就不问", async () => {
+  const other = mkdtempSync(join(tmpdir(), "nexteda-hostother-"));
+  try {
+    const { app, page } = await launch();
+    await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+    await trustProject(app, page);
+    await say(page, "你好");
+    await expect(log(page)).toContainText("收到：你好。");
+    await expect(stopButton(page)).toHaveCount(0);
+    await pickFolder(app, other);
+
+    await say(page, "慢慢数");
+    await expect(log(page)).toContainText("字字");
+    const ask = page.getByRole("dialog", { name: "停下正在做的事，换项目吗？" });
+    const keep = ask.getByRole("button", { name: "先不换" });
+    await projectAction(page, "换一个项目文件夹");
+    await expect(ask).toContainText("刚说的这句话还没存进对话，要重新说。");
+    await expect(keep).toBeFocused();
+    await shot(page, "stop-switch");
+    await page.setViewportSize({ width: 1024, height: 640 });
+    await shot(page, "stop-switch-narrow");
+    await page.keyboard.press("Escape");
+    await expect(ask).toBeHidden();
+    // 焦点回到点开菜单的那个按钮
+    await expect(projectButton(page)).toBeFocused();
+    await projectAction(page, "换一个项目文件夹");
+    await keep.click();
+    await expect(ask).toBeHidden();
+    expect(await picks(app)).toBe(0); // 系统的选文件夹框没弹过
+    await expect(stopButton(page)).toHaveCount(1);
+    await expect(stopButton(page)).toHaveCount(0, { timeout: 40_000 });
+    await expect(log(page)).not.toContainText("已停止");
+    expect(gateway.aborted()).toBe(0);
+
+    await say(page, "再慢慢数");
+    await expect(stopButton(page)).toHaveCount(1);
+    await projectAction(page, "换一个项目文件夹");
+    await andWaitForRestart(app, page, () => ask.getByRole("button", { name: "停下并换项目" }).click());
+    await expect(projectButton(page)).toContainText("nexteda-hostother-");
+    expect(await picks(app)).toBe(1);
+    await expect.poll(() => gateway.aborted()).toBe(1);
+
+    // 没有一轮在跑：换回去、改只读、关掉，都不问
+    await pickFolder(app, project);
+    await andWaitForRestart(app, page, () => projectAction(page, "换一个项目文件夹"));
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(log(page)).toContainText("上一轮被你停止了。");
+    await expect(log(page)).toContainText("原话是：\n再慢慢数");
+    await andWaitForRestart(app, page, () => projectAction(page, "改为只读"));
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await andWaitForRestart(app, page, () => projectAction(page, "关闭这个项目（文件保留）"));
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await app.close();
+  } finally {
+    for (const app of apps) await app.close().catch(() => {});
+    await rm(other, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("有一轮在跑时保存设置先问：先不改，填的还在、这一轮接着跑；停下并保存才换进程", async () => {
+  const { app, page } = await launch();
+  await say(page, "慢慢数");
+  await expect(log(page)).toContainText("字字");
+  await page.getByRole("button", { name: "模型与密钥" }).click();
+  const settings = page.getByRole("dialog", { name: "模型与密钥" });
+  const model = settings.getByRole("textbox", { name: "主要模型名" });
+  await model.fill("claude-typed-by-user");
+  const save = settings.getByRole("button", { name: "保存" });
+  await save.click();
+  const ask = page.getByRole("dialog", { name: "停下正在做的事，保存设置吗？" });
+  await expect(ask).toContainText("这段对话没有保存，停下后就丢了。");
+  await expect(ask.getByRole("button", { name: "先不改" })).toBeFocused();
+  await shot(page, "stop-settings");
+  const pid = await workerPid(app);
+  await ask.getByRole("button", { name: "先不改" }).click();
+  await expect(ask).toBeHidden();
+  await expect(model).toHaveValue("claude-typed-by-user");
+  await expect(save).toBeFocused();
+  expect(await workerPid(app)).toBe(pid);
+  expect(gateway.aborted()).toBe(0);
+
+  await save.click();
+  await andWaitForRestart(app, page, () => ask.getByRole("button", { name: "停下并保存" }).click());
+  await expect(settings).toBeHidden();
+  await expect(ask).toBeHidden();
+  await expect(log(page)).toContainText("已停止");
+  await expect.poll(() => gateway.aborted()).toBe(1);
+  await app.close();
+});
+
+test("决定卡开着也算在做事：改为只读要先问，确认后卡片失效、没有写", async () => {
+  const { app, page } = await launch();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+
+  // 信任也会换进程：有一轮在跑就再问一次，先不信任时信任框还在
+  await say(page, "慢慢数");
+  await expect(log(page)).toContainText("字字");
+  await projectAction(page, "信任此项目");
+  const trust = page.getByRole("dialog", { name: /^信任「/ });
+  await trust.getByRole("button", { name: "信任" }).click();
+  await page.getByRole("button", { name: "先不信任" }).click();
+  await expect(trust).toBeVisible();
+  await expect(trust.getByRole("button", { name: "信任" })).toBeFocused();
+  await trust.getByRole("button", { name: "取消" }).click();
+  await expect(projectButton(page)).toContainText("只读");
+  await expect(projectButton(page)).toBeFocused();
+  await stopButton(page).click();
+  await expect(stopButton(page)).toHaveCount(0);
+
+  await trustProject(app, page);
+  await tool(page, `工具 workspace_create_workcopy {"runId":"r3","scope":"hardware/board1"}`);
+  writeFileSync(join(project, ".nexteda", "workcopy", "r3", "hardware", "board1", "board.txt"), "rev7\n");
+  await say(page, `工具 workspace_promote_workcopy {"runId":"r3","expectedEpoch":1}`);
+  await expect(asks(page)).toHaveCount(1);
+  await projectAction(page, "改为只读");
+  const ask = page.getByRole("dialog", { name: "停下正在做的事，改为只读吗？" });
+  await expect(ask).toContainText("重新信任这个项目后，说「继续」可以接着做。");
+  await shot(page, "stop-readonly-card");
+  await andWaitForRestart(app, page, () => ask.getByRole("button", { name: "停下并改为只读" }).click());
+  await expect(projectButton(page)).toContainText("只读");
+  await expect(asks(page)).toHaveCount(0);
+  expect(readFileSync(join(project, "hardware", "board1", "board.txt"), "utf8")).toBe("rev1\n");
+  await app.close();
+});

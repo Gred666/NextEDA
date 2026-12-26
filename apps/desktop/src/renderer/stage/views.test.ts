@@ -37,7 +37,7 @@ const menu = (board: ChatBoard | null, host: HostView = { state: "connected", to
     createElement(ProjectMenu, {
       dir: "D:\\boards\\sensor",
       trusted: false,
-      run: async () => {},
+      change: () => {},
       actions,
       host,
       board,
