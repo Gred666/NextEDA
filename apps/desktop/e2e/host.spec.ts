@@ -1339,6 +1339,22 @@ test("挨着的几步收成一行，点开看每一步；助手崩了右边的�
   await app.close();
 });
 
+test("回复写到一半撞上输出上限：自动接着写，界面上是完整的一条，重开还在", async () => {
+  let { app, page } = await launch();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  await trustProject(app, page);
+  await say(page, "写很长");
+  await expect(log(page)).toContainText("上拉电阻 R1 需要改成 4.7 kΩ。");
+  await expect(page.getByRole("button", { name: "停止" })).toBeHidden();
+  await expect(log(page)).not.toContainText("NextEDA]");
+  await shot(page, "reply-continued");
+  await app.close();
+  ({ app, page } = await launch());
+  await expect(log(page)).toContainText("上拉电阻 R1 需要改成 4.7 kΩ。");
+  await expect(log(page)).not.toContainText("NextEDA]");
+  await app.close();
+});
+
 test("只读项目里授权：项目里一个文件都不写；记在应用缓存里，信任后要再授权一次", async () => {
   const { pluginsDir, hostBin } = fakeEda(userData, { dir: "fake-eda-probe", entry: "probe.mjs" });
   const { app, page } = await launch({ NEXTEDA_PLUGINS_DIR: pluginsDir, NEXTEDA_HOST_BIN: hostBin });

@@ -72,6 +72,8 @@ describe("Anthropic", () => {
       effort: { levels: ["low", "medium", "high", "max"] },
     });
     expect(registry.contextWindow("anthropic", "claude-next")).toBe(1_000_000);
+    // The reply limit of a model the built-in table does not know comes from the listing.
+    expect(registry.listedOutput("anthropic", "claude-next")).toBe(128_000);
     // The listing gives the levels, the table the default it leaves out.
     expect(modelEffort(registry, "anthropic", "claude-sonnet-4-6")?.default).toBe("high");
     expect(modelEffort(registry, "anthropic", "claude-next")?.levels).toEqual([]);

@@ -331,6 +331,7 @@ export async function listModels(
       }
       found.set(model.id, model);
       if (model.contextWindow) registry.rememberDetectedWindow(providerId, model.id, model.contextWindow);
+      if (model.maxOutputTokens) registry.rememberListedOutput(providerId, model.id, model.maxOutputTokens);
       if (model.effort) registry.rememberListedEffort(providerId, model.id, model.effort);
     }
     url = page.next;
