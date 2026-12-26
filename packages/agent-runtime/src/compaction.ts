@@ -613,6 +613,17 @@ export function phaseHandoff(
   };
 }
 
+/** The number of the fold whose note a history starts with, 0 without a note. */
+export function foldNumber(history: readonly NeutralMessage[]): number {
+  return parseHandoff(history[0])?.folds ?? 0;
+}
+
+/** Whether a block was written by a fold or a phase handoff, not by the person. */
+export function isHandoffNote(block: { type: string; text?: string }): boolean {
+  const markers = [HANDOFF_MARKER, PHASE_HANDOFF_MARKER, "[Compacted earlier context"];
+  return block.type === "text" && markers.some((marker) => block.text?.startsWith(marker));
+}
+
 /** A user message that holds only a phase handoff note, which the next user turn is appended to. */
 export function isPhaseHandoffOnly(
   msg: NeutralMessage | undefined,

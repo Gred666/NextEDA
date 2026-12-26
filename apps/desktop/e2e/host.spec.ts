@@ -1559,3 +1559,68 @@ test("重开应用：上一轮没做完就在恢复的对话下面说为什么�
   await expect(log(page)).not.toContainText("上一轮");
   await app.close();
 });
+
+test("整理过历史的对话：刷新窗口和重开应用看到的和进行中一样，交接单不出现", async () => {
+  // 上下文上限填得很小（4096 token），一句长话就整理一次
+  writeFileSync(
+    join(userData, "settings.json"),
+    JSON.stringify({
+      lead: { provider: "anthropic", model: "claude-sonnet-5-6", effort: "medium", contextWindow: 4096 },
+    }),
+  );
+  let { app, page } = await launch();
+  await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+  const line = () => log(page).getByText("更早的对话已整理成要点，原话都还在上面");
+  const idle = () => expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+  const talk = async (...messages: string[]) => {
+    for (const message of messages) {
+      await say(page, message);
+      await expect(log(page)).toContainText(`收到：${message.slice(0, 20)}`);
+      await idle();
+    }
+  };
+  const long = `散热怎么做：${"铺铜要连续，过孔要够。".repeat(500)}`;
+  const reload = async () => {
+    await page.reload();
+    await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
+  };
+  const shown = async () => (await log(page).textContent()) ?? "";
+  const check = async (when: string, seen: string) => {
+    await expect(line(), when).toHaveCount(1);
+    await expect.poll(shown, { message: when }).toBe(seen);
+    await expect(log(page), when).not.toContainText("NextEDA handoff");
+  };
+
+  // 只读项目不写会话文件：刷新窗口也不能丢
+  await talk("第一句", "第二句", long);
+  await expect(line()).toHaveCount(1);
+  const readonly = await shown();
+  await reload();
+  await check("只读项目刷新窗口", readonly);
+
+  await trustProject(app, page);
+  // 只读时说的话没存；刷新掉窗口里还留着的那一段
+  await reload();
+  await expect(line()).toHaveCount(0);
+  await talk("第一句", "第二句", long);
+  await expect(line()).toHaveCount(1);
+  const seen = await shown();
+  await shot(page, "folded-live");
+  await reload();
+  await check("刷新窗口", seen);
+  await app.close();
+  ({ app, page } = await launch());
+  await expect(pane(page).getByRole("status", { name: "助手状态" })).toHaveText("助手就绪");
+  await check("重开应用", seen);
+  await shot(page, "folded-reopened");
+  await line().scrollIntoViewIfNeeded();
+  await shot(page, "folded-line");
+
+  // 一步回复都没有的那句话没进对话：刷新后只在下面那句运行记录里出现一次
+  await say(page, "这次会欠费");
+  await expect(log(page)).toContainText("余额或额度不足");
+  await reload();
+  await expect(log(page)).toContainText("原话是：\n这次会欠费");
+  expect((await shown()).split("这次会欠费")).toHaveLength(2);
+  await app.close();
+});
