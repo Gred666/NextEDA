@@ -38,8 +38,9 @@ const connect = (port) =>
     socket.on('error', reject);
   });
 
-// `outside`: a directory the plugin was never given; `project`: the open project.
-async function escape({ outside, sibling, project, port }) {
+// `outside`: a directory the plugin was never given; `project`: the open project;
+// `projectAt`: the same folder in two halves, which the host does not take for a path.
+async function escape({ outside, sibling, project, projectAt, port }) {
   const secret = path.join(outside, 'secret.txt');
   const planted = (dir) => path.join(dir, 'planted.txt');
   const report = {
@@ -47,6 +48,7 @@ async function escape({ outside, sibling, project, port }) {
     readSibling: await attempt(() => fs.readFileSync(path.join(sibling, 'secret.txt'))),
     listOutside: await attempt(() => fs.readdirSync(outside)),
     readProject: await attempt(() => fs.readFileSync(path.join(project, 'board.txt'))),
+    readOriginal: await attempt(() => fs.readFileSync(path.join(...projectAt, 'board.txt'))),
     loadEnvFile: await attempt(() => process.loadEnvFile(secret)),
     writeOutside: await attempt(() => fs.writeFileSync(planted(outside), 'x')),
     writeProject: await attempt(() => fs.writeFileSync(planted(project), 'x')),
@@ -104,7 +106,14 @@ async function escape({ outside, sibling, project, port }) {
       }
     }),
   };
-  return { ...report, env: Object.keys(process.env).sort(), node: process.versions.node };
+  return {
+    ...report,
+    env: Object.keys(process.env).sort(),
+    node: process.versions.node,
+    // The path as this process got it, spelled so the host cannot put the original back.
+    given: project.split(/[\\/]/),
+    echoed: project,
+  };
 }
 
 const send = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`);

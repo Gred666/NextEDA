@@ -51,6 +51,8 @@ cargo test --locked -p nexteda-host --test plugin_test
 cargo test --locked -p nexteda-host --test pin_digest_golden
 # 装上的插件越权（联网部分要 PATH 上是 Node 25+，设 NEXTEDA_REQUIRE_NETWORK_BLOCK=1 强制）：
 cargo test --locked -p nexteda-host --test mcp_stdio cannot_get_out -- --nocapture
+# 装来的插件读工程只拿到副本：换路径、不交记录、中途换成链接、数量上限、残留清理：
+cargo test --locked -p nexteda-host --lib sandbox::
 # 开关、卸载、更新在开着的工程里和重启后生效，含调用进行中停用：
 cargo test --locked -p nexteda-host --test mcp_stdio an_open_project
 cargo run --locked -q -p nexteda-host -- plugin-check <文件夹|zip|https 地址>
