@@ -14,13 +14,15 @@ import { zipFiles } from './lib/zip.mjs';
 
 const here = import.meta.dirname;
 
-const REVISION = '761b726dd34fb83930e26aab4e9ac3899aa1fa78';
+// The authors' own repository, which states the MIT licence. Copies of the model elsewhere state none.
+const REPOSITORY = 'intfloat/multilingual-e5-small';
+const REVISION = '614241f622f53c4eeff9890bdc4f31cfecc418b3';
 const MODEL = {
   model: {
-    name: 'model_quantized.onnx',
-    path: 'onnx/model_quantized.onnx',
-    size: 118308185,
-    sha256: 'f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193',
+    name: 'model_qint8_avx512_vnni.onnx',
+    path: 'onnx/model_qint8_avx512_vnni.onnx',
+    size: 118346824,
+    sha256: 'dd476dd0c2514e9b9be83aeb3853fac0763e0bdf4a71645407587d77c48a2d88',
   },
   tokenizer: {
     name: 'tokenizer.json',
@@ -64,7 +66,7 @@ const NOTICES = {
   sha256: '143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3',
 };
 // The cut model the retrieval numbers in docs/经验库.md were measured with has exactly these bytes.
-const CUT_MODEL_SHA256 = '8c9245ab809987506a2d6ebdc402c340573981e0b516c82e413c3debd19ad734';
+const CUT_MODEL_SHA256 = '0f1a757f2f097685dc5d4365272bbbdbad372c4c6b80da5089bc73c657cc9a23';
 
 const PART_BYTES = 15_000_000;
 
@@ -82,7 +84,7 @@ async function main() {
   });
   const fetched = {};
   for (const [key, pin] of Object.entries(MODEL)) {
-    const url = `${options.hf}/Xenova/multilingual-e5-small/resolve/${REVISION}/${pin.path}`;
+    const url = `${options.hf}/${REPOSITORY}/resolve/${REVISION}/${pin.path}`;
     fetched[key] = await fetchPinned(url, pin, options.cache);
   }
   for (const [key, pin] of Object.entries(PACKAGES)) {
