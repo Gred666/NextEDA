@@ -208,3 +208,5 @@ mcp_stdio 并行跑时见过一次，在宿主里没有再复现。下面的机�
 ## 下载到一半失败，删掉的半个文件又回来了（2026-12-26）
 
 用 `stream/promises` 的 `pipeline` 把下载写进文件，数据源里抛错后 `pipeline` 可能在文件还没关上时就报失败，紧接着的 `rmSync` 之后半个文件仍在（Windows、Node 24 实测）。改成 `fs.promises.open`，在 `finally` 里关上再删（`optional-plugins/meaning-search/lib/fetch.mjs`）。
+
+守它的测试：`optional-plugins/meaning-search/tests/fetch.test.mjs` 的 `leaves nothing behind when the download is wrong (${kind})`
