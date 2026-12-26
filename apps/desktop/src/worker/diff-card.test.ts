@@ -231,6 +231,33 @@ describe("describeSchematicNotes", () => {
     expect(diff?.notes).toContain("注意：网络 CC2 只剩 J1.B5 一个引脚。");
     expect(diff?.notes).toContain("改完读回：悬空线 1 根（w9）。");
   });
+
+  it("reads open ends back from the last schematic edit only", async () => {
+    const payload: Record<string, unknown> = {
+      status: "verified",
+      semanticDiff: { partsRemoved: ["R2"] },
+      openEnds: { singlePinNets: { CC2: ["J1.B5"] }, unconnectedPins: [] },
+      visuals: { before: null, after: null },
+    };
+    const editResult: HostToolResult = { isError: false, text: "", structuredContent: payload };
+    const { host } = fakeHost({}, { [DRAW_SCHEMATIC_TOOL]: editResult });
+    const cards = new DiffCards();
+    cards.attach(host);
+    const wrapped = cards.wrap(host);
+    await wrapped.callTool(DRAW_SCHEMATIC_TOOL, { workcopyManifest: MANIFEST });
+    // The second edit reconnects the pin: what the first one read back is no longer true.
+    payload.semanticDiff = { partsAdded: ["R3"] };
+    payload.openEnds = { singlePinNets: {}, unconnectedPins: [] };
+    await wrapped.callTool(DRAW_SCHEMATIC_TOOL, { workcopyManifest: MANIFEST });
+    let diff: Awaited<ReturnType<DiffCards["forConfirmation"]>>;
+    host.callTool = async () => {
+      diff = await cards.forConfirmation({ tool: PROMOTE_TOOL, message: "r1" });
+      return { isError: false, text: "{}" };
+    };
+    await wrapped.callTool(PROMOTE_TOOL, { runId: "r1" });
+    expect(diff?.applies).toBe(2);
+    expect(diff?.notes.join()).not.toContain("改完读回");
+  });
 });
 
 describe("recordOf", () => {

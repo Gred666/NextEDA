@@ -267,6 +267,9 @@ export function describePcbEdit(edit: Json, payload: Json): { sections: DiffSect
   return { sections: sections.filter((s) => s.lines.length > 0), notes };
 }
 
+/** 改后开口是那一次改完时的状态，后面又改过就不作数了 */
+const READ_BACK = "改完读回：";
+
 /** 原理图改图时的提醒与改后开口（单脚网络、悬空线、未接引脚）讲成普通话 */
 export function describeSchematicNotes(payload: Json): string[] {
   const notes: string[] = [];
@@ -329,7 +332,7 @@ export function describeSchematicNotes(payload: Json): string[] {
       if (unconnected.length > 0) {
         parts.push(`未接引脚 ${names(unconnected)}`);
       }
-      if (parts.length > 0) notes.push(`改完读回：${parts.join("，")}。`);
+      if (parts.length > 0) notes.push(`${READ_BACK}${parts.join("，")}。`);
     }
   }
   return notes;
@@ -461,10 +464,14 @@ export class DiffCards {
       notes.push(
         `这个工作副本改过 ${records.length} 次图，下面按次分开写${records.some((r) => !r.pcb) ? "；改前图是原理图第一次改之前，改后图是最后一次改之后" : ""}。`,
       );
-    for (const [i, r] of records.entries()) {
-      for (const note of r.pcb?.notes ?? r.notes ?? []) notes.push(many ? `第 ${i + 1} 次：${note}` : note);
-    }
     const drawn = records.filter((r) => !r.pcb);
+    const latest = drawn.at(-1);
+    for (const [i, r] of records.entries()) {
+      for (const note of r.pcb?.notes ?? r.notes ?? []) {
+        if (!r.pcb && r !== latest && note.startsWith(READ_BACK)) continue;
+        notes.push(many ? `第 ${i + 1} 次：${note}` : note);
+      }
+    }
     if (drawn.length < records.length) notes.push("PCB 的改动没有能在这里看的图（嘉立创只能导出 PDF）。");
     for (const r of drawn) if (r.warning) notes.push(`渲染图：${r.warning}`);
     const first = drawn.find((r) => r.before && r.runPrefix);
