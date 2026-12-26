@@ -17,9 +17,10 @@ const VECTOR_FILE: &str = "vectors.db";
 /// all. Measured: `docs/经验库.md`, 混合检索.
 const NEAREST: usize = 30;
 const MEANING_ONLY: usize = 3;
-/// A question goes without rather than wait for a host that is writing.
-const READ_WAIT: Duration = Duration::from_millis(200);
-const WRITE_WAIT: Duration = Duration::from_secs(5);
+/// How long to wait for another host that is writing: a question goes without rather than keep a
+/// person waiting, filling in the vectors has time.
+pub(super) const QUESTION_WAIT: Duration = Duration::from_millis(200);
+pub(super) const FILL_WAIT: Duration = Duration::from_secs(5);
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS model (digest TEXT NOT NULL, dimensions INTEGER NOT NULL);
@@ -209,9 +210,9 @@ fn made_by(conn: &Connection, model: &Model) -> rusqlite::Result<bool> {
 }
 
 /// The vectors `model` made. A file another model filled is emptied first.
-pub(super) fn load(dir: &Path, model: &Model) -> Result<Vectors> {
+pub(super) fn load(dir: &Path, model: &Model, wait: Duration) -> Result<Vectors> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
-    with_file(dir, flags, READ_WAIT, |conn| {
+    with_file(dir, flags, wait, |conn| {
         conn.execute_batch(SCHEMA)?;
         if !made_by(conn, model)? {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -254,7 +255,7 @@ pub(super) fn save(
     vectors: &[Vec<f32>],
 ) -> Result<()> {
     // Not created here: an uninstall may just have deleted it.
-    with_file(dir, OpenFlags::SQLITE_OPEN_READ_WRITE, WRITE_WAIT, |conn| {
+    with_file(dir, OpenFlags::SQLITE_OPEN_READ_WRITE, FILL_WAIT, |conn| {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if made_by(&tx, model)? {
             for (text, vector) in texts.iter().zip(vectors) {
@@ -270,7 +271,7 @@ pub(super) fn save(
 }
 
 pub(super) fn delete(dir: &Path, model: &Model, stale: &[TextHash]) -> Result<()> {
-    with_file(dir, OpenFlags::SQLITE_OPEN_READ_WRITE, WRITE_WAIT, |conn| {
+    with_file(dir, OpenFlags::SQLITE_OPEN_READ_WRITE, FILL_WAIT, |conn| {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if made_by(&tx, model)? {
             for hash in stale {

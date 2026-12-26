@@ -938,6 +938,26 @@ fn a_damaged_vectors_file_is_rebuilt_and_a_locked_one_is_left_alone() {
 }
 
 #[test]
+fn filling_in_waits_for_another_host_that_is_writing() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    six_parts(&store);
+    let model = model("m");
+    index_vectors(&store, &model);
+    let file = fixture.data.path().join("experience/vectors.db");
+    let holder = rusqlite::Connection::open(&file).unwrap();
+    holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            // Longer than a question waits.
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            drop(holder);
+        });
+        assert!(store.texts_to_embed(&model).unwrap().is_empty());
+    });
+}
+
+#[test]
 fn hosts_filling_in_at_once_end_with_one_vector_per_text() {
     let fixture = Fixture::new();
     six_parts(&fixture.store());

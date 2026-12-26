@@ -210,7 +210,7 @@ impl ExperienceStore {
             return Ok(Vec::new());
         }
         // In this order: every vector read stands for a text that is in the library or was deleted.
-        let vectors = meaning::load(&self.dir, model)?;
+        let vectors = meaning::load(&self.dir, model, meaning::FILL_WAIT)?;
         let entries = {
             let conn = self.open()?;
             let mut entries = meaning::records(&conn)?;
@@ -264,14 +264,16 @@ impl ExperienceStore {
                 meaning_search = Some(why.label());
                 None
             }
-            Meaning::Question { model, vector } => match meaning::load(&self.dir, &model) {
-                Ok(vectors) => Some((vectors, vector)),
-                Err(err) => {
-                    eprintln!("nexteda-host warning: {err:#}");
-                    meaning_search = Some(Unused::Failed.label());
-                    None
+            Meaning::Question { model, vector } => {
+                match meaning::load(&self.dir, &model, meaning::QUESTION_WAIT) {
+                    Ok(vectors) => Some((vectors, vector)),
+                    Err(err) => {
+                        eprintln!("nexteda-host warning: {err:#}");
+                        meaning_search = Some(Unused::Failed.label());
+                        None
+                    }
                 }
-            },
+            }
         };
         let mut conn = self.open()?;
         let tx = conn.transaction()?;
