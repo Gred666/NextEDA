@@ -35,6 +35,8 @@ interface ApplyRecord {
   diff: Json;
   /** 改的是 PCB：改了什么另有写法（走线、铺铜、板框不在语义 Diff 里） */
   pcb?: { sections: DiffSection[]; notes: string[] };
+  /** 改原理图时的额外提醒（如单脚网络、悬空线、删掉重放） */
+  notes?: string[];
   /** 渲染图的运行目录相对路径 */
   before?: string;
   after?: string;
@@ -88,8 +90,10 @@ export function recordOf(result: HostToolResult, pcbEdit?: Json): ApplyRecord | 
     .find((p) => p !== undefined);
   const before = relative ? pickImage(visuals.before) : undefined;
   const after = relative ? pickImage(visuals.after) : undefined;
+  const notes = describeSchematicNotes(payload);
   return {
     diff: payload.semanticDiff,
+    ...(notes.length > 0 ? { notes } : {}),
     ...(before ? { before } : {}),
     ...(after ? { after } : {}),
     ...(runPrefix ? { runPrefix } : {}),
@@ -263,6 +267,74 @@ export function describePcbEdit(edit: Json, payload: Json): { sections: DiffSect
   return { sections: sections.filter((s) => s.lines.length > 0), notes };
 }
 
+/** 原理图改图时的提醒与改后开口（单脚网络、悬空线、未接引脚）讲成普通话 */
+export function describeSchematicNotes(payload: Json): string[] {
+  const notes: string[] = [];
+  const warnedSingleNets = new Set<string>();
+  const warnedUnconnected = new Set<string>();
+  for (const warning of strings(payload.warnings)) {
+    const alone = /^(.+) is left alone on net (.+)$/.exec(warning);
+    if (alone?.[1] && alone[2]) {
+      warnedSingleNets.add(alone[2]);
+      notes.push(`注意：网络 ${alone[2]} 只剩 ${alone[1]} 一个引脚。`);
+      continue;
+    }
+    const openPin = /^(.+) is left unconnected$/.exec(warning);
+    if (openPin?.[1]) {
+      warnedUnconnected.add(openPin[1]);
+      notes.push(`注意：${openPin[1]} 断开后没有接到任何网络。`);
+      continue;
+    }
+    const replaced = /^(.+) is removed and placed anew: the PCB sees a different part$/.exec(warning);
+    if (replaced?.[1]) {
+      notes.push(`注意：${replaced[1]} 是删掉重放的，更新到 PCB 时会被当成新器件。`);
+      continue;
+    }
+    const dangling = /^dangling wire left at (.+)$/.exec(warning);
+    if (dangling?.[1]) {
+      notes.push(`注意：在 ${dangling[1]} 处留下悬空线。`);
+      continue;
+    }
+    const covered = /^the symbol at (.+) covers (.+)$/.exec(warning);
+    if (covered?.[1] && covered[2]) {
+      notes.push(`注意：${covered[1]} 的符号压住了 ${covered[2]}。`);
+      continue;
+    }
+    const outside = /^(.+) is outside the page frame /.exec(warning);
+    if (outside?.[1]) {
+      notes.push(`注意：${outside[1]} 超出了图框范围。`);
+      continue;
+    }
+    notes.push(`注意：${warning}`);
+  }
+  const openEnds = isObject(payload.openEnds) ? payload.openEnds : undefined;
+  if (openEnds) {
+    if (typeof openEnds.error === "string") {
+      notes.push(`未能统计未接引脚与悬空线：${openEnds.error}。`);
+    } else {
+      const parts: string[] = [];
+      if (isObject(openEnds.singlePinNets)) {
+        const extra = Object.entries(openEnds.singlePinNets)
+          .filter(([net]) => !warnedSingleNets.has(net))
+          .map(([net, pins]) => `${net}（${names(strings(pins))}）`);
+        if (extra.length > 0) parts.push(`单脚网络 ${names(extra)}`);
+      }
+      const danglingWires = strings(openEnds.danglingWires);
+      if (danglingWires.length > 0) {
+        parts.push(`悬空线 ${danglingWires.length} 根（${names(danglingWires)}）`);
+      }
+      const unconnected = strings(openEnds.unconnectedPins).filter(
+        (entry) => !warnedUnconnected.has(entry.split(" ")[0] ?? entry),
+      );
+      if (unconnected.length > 0) {
+        parts.push(`未接引脚 ${names(unconnected)}`);
+      }
+      if (parts.length > 0) notes.push(`改完读回：${parts.join("，")}。`);
+    }
+  }
+  return notes;
+}
+
 /** 语义 Diff 讲成普通话：器件、PCB 位置、原理图网络、PCB 网络、过孔，没变的类别不列 */
 export function describeSemanticDiff(diff: Json): DiffSection[] {
   const sections: DiffSection[] = [
@@ -390,7 +462,7 @@ export class DiffCards {
         `这个工作副本改过 ${records.length} 次图，下面按次分开写${records.some((r) => !r.pcb) ? "；改前图是原理图第一次改之前，改后图是最后一次改之后" : ""}。`,
       );
     for (const [i, r] of records.entries()) {
-      for (const note of r.pcb?.notes ?? []) notes.push(many ? `第 ${i + 1} 次：${note}` : note);
+      for (const note of r.pcb?.notes ?? r.notes ?? []) notes.push(many ? `第 ${i + 1} 次：${note}` : note);
     }
     const drawn = records.filter((r) => !r.pcb);
     if (drawn.length < records.length) notes.push("PCB 的改动没有能在这里看的图（嘉立创只能导出 PDF）。");
