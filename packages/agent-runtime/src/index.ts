@@ -215,6 +215,7 @@ export {
   JsonlSessionStore,
   type LoadedSession,
   type SessionRecord,
+  type TranscriptEntry,
 } from "./session.js";
 export {
   DEFAULT_TOOL_OUTPUT_THRESHOLD_BYTES,

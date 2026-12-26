@@ -90,10 +90,8 @@ export interface UnfinishedTurn {
   text: string;
 }
 
-export interface TranscriptEntry {
-  role: "user" | "assistant";
-  text: string;
-}
+/** 对话里说过的一句话；`fold` 是更早的部分从给模型的历史里整理走的地方（和运行时的同名类型一致） */
+export type TranscriptEntry = { role: "user" | "assistant"; text: string } | { role: "fold" };
 
 /** 渲染进程 → Worker。渲染进程不可信，Worker 逐项核对（main/guard.ts 的 parseClientMessage） */
 export type ClientMessage =
@@ -359,7 +357,7 @@ export type ServerMessage =
   /** 端口接通时发一次：Worker 手里已有的对话（有项目目录时来自 .nexteda/sessions），重启后靠它恢复界面 */
   | {
       type: "hello";
-      transcript: TranscriptEntry[];
+      transcript: readonly TranscriptEntry[];
       usage?: SessionUsage;
       context?: ContextUsage;
       unfinished?: UnfinishedTurn;

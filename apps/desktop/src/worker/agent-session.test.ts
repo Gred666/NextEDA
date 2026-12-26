@@ -10,7 +10,6 @@ import {
   type SessionAgent,
   secretRedactor,
   toTurnEvent,
-  transcriptOf,
 } from "./agent-session";
 
 /** 假 Agent：runTurn 由测试控制何时结束，并能发事件 */
@@ -529,19 +528,6 @@ describe("决策卡", () => {
 });
 
 describe("对话文本与密钥抹除", () => {
-  it("transcriptOf 只取文字，跳过工具往返和空消息", () => {
-    expect(
-      transcriptOf([
-        { role: "user", blocks: [{ type: "text", text: "查一下" }] },
-        { role: "assistant", blocks: [{ type: "tool_call" }, { type: "text", text: "好的" }] },
-        { role: "user", blocks: [{ type: "tool_result" }] },
-      ]),
-    ).toEqual([
-      { role: "user", text: "查一下" },
-      { role: "assistant", text: "好的" },
-    ]);
-  });
-
   it("只抹名字像密钥且够长的值", () => {
     const redact = secretRedactor({
       ANTHROPIC_API_KEY: "sk-ant-12345678",

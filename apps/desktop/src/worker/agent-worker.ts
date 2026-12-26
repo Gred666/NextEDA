@@ -21,7 +21,7 @@ import {
   type WorkerReport,
 } from "../shared/agent-protocol";
 import { KEY_ENV } from "../shared/settings";
-import { AgentSession, secretRedactor, sessionUsage, transcriptOf } from "./agent-session";
+import { AgentSession, secretRedactor, sessionUsage } from "./agent-session";
 import { BoardFeed, boardOptions } from "./board";
 import { DesignFacts } from "./design-facts";
 import { DiffCards, isDecisionDiff } from "./diff-card";
@@ -202,7 +202,7 @@ async function createSession(
             void probeWindows();
           }
         },
-        transcript: () => transcriptOf(agent.getHistory()),
+        transcript: () => agent.getTranscript(),
         lastTurn: () => (sessionStore ? readTurns(config.projectDir ?? "", SESSION_ID)[0] : undefined),
         stats: () => {
           const total = agent.getTotalUsage();
