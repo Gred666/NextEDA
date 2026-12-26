@@ -212,3 +212,7 @@ Worker 崩溃的状态走 IPC，消息走端口并按帧合并，两条路没有
 ## 换默认模型前先看迁移指南的请求要求
 
 Claude Sonnet 5.6 起，思考块之前的 `system`、`tools`、消息变过就回 400。我们的历史折叠和中途授权插件都会变。假网关查不出这类错，单测只能查请求里带没带该带的字段。
+
+## 从 popover 菜单里弹模态框，关掉后焦点掉到页面开头（2026-12-26）
+
+项目菜单的按钮原来带 `popoverTargetAction="hide"`，点击处理里又开了模态框。React 在点击事件里同步跑完副作用，`showModal()` 早于菜单收起，记下的「原来的焦点」是菜单里那一项；框关掉时它已经藏起来了，焦点落到 `body`（真窗口实测）。做法：菜单里的动作一律先 `hidePopover()` 再做事，焦点回到点开菜单的按钮（`ProjectMenu.tsx` 的 `closing`，`e2e/host.spec.ts` 有断言）；不用 `popoverTargetAction="hide"`。另外，对话框要在还挂着时 `close()` 再卸载，直接卸载不还焦点。

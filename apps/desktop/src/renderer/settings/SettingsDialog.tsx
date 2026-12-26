@@ -94,7 +94,14 @@ function About() {
   );
 }
 
-export function SettingsDialog({ onClose }: { onClose: () => void }) {
+export function SettingsDialog({
+  beforeSave,
+  onClose,
+}: {
+  /** 保存会换掉助手进程；返回假就什么都不做，框里填的留着 */
+  beforeSave: () => Promise<boolean>;
+  onClose: () => void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [view, setView] = useState<SettingsView | null>(null);
   const [form, setForm] = useState<Form | null>(null);
@@ -125,7 +132,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const canStoreKeys = view?.encryption.available === true;
 
   async function save() {
-    if (!form || saving) return;
+    if (!form || saving || !(await beforeSave())) return;
     setSaving(true);
     setError(null);
     try {

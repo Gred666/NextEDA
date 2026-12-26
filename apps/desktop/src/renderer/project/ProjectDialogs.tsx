@@ -3,9 +3,9 @@ import type { ExportStatus } from "../../shared/agent-protocol";
 import { explainProblem } from "../../shared/problem";
 import type { ProjectView } from "../../shared/project";
 import { Mark } from "../Mark";
+import type { Leaving } from "../shell/StopGate";
 import { Explained, Technical } from "../Technical";
 import styles from "./Project.module.css";
-import type { useProject } from "./useProject";
 import type { ProjectActions } from "./useProjectActions";
 
 export const baseName = (dir: string) => dir.split(/[\\/]/).filter(Boolean).at(-1) ?? dir;
@@ -13,11 +13,11 @@ export const baseName = (dir: string) => dir.split(/[\\/]/).filter(Boolean).at(-
 /** 信任、在嘉立创打开两个对话框。信任是用户逐个项目做的决定，要先看懂后果 */
 export function ProjectDialogs({
   project,
-  run,
+  change,
   actions,
 }: {
   project: ProjectView;
-  run: ReturnType<typeof useProject>["run"];
+  change: (leaving: Leaving, action: () => Promise<ProjectView | null>) => Promise<boolean>;
   actions: ProjectActions;
 }) {
   return (
@@ -27,9 +27,10 @@ export function ProjectDialogs({
         <TrustDialog
           name={project.dir ? baseName(project.dir) : ""}
           onCancel={() => actions.setTrustAsked(false)}
-          onConfirm={() => {
-            actions.setTrustAsked(false);
-            void run(() => window.nexteda.project.setTrusted(true));
+          onConfirm={async () => {
+            // 还有一轮在跑、用户选了先不信任时，这个框留着
+            if (await change("trust", () => window.nexteda.project.setTrusted(true)))
+              actions.setTrustAsked(false);
           }}
         />
       )}
