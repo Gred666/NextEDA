@@ -34,14 +34,14 @@ export function App() {
   }, []);
   useEffect(loadSettings, [loadSettings]);
   const project = projectState.project ?? { dir: null, trusted: false };
-  // 换了项目（包括关掉）：上一个项目的图和结论清掉。第一次读到项目不算换
+  // 换了项目（包括关掉）：上一个项目的图、结论和对话清掉；没打开项目时聊的留着。第一次读到项目不算换
   const dir = projectState.project?.dir;
   const lastDir = useRef(dir);
-  const { forgetStage } = chat;
+  const { forgetProject } = chat;
   useEffect(() => {
-    if (lastDir.current !== undefined && lastDir.current !== dir) forgetStage();
+    if (lastDir.current !== undefined && lastDir.current !== dir) forgetProject(lastDir.current !== null);
     lastDir.current = dir;
-  }, [dir, forgetStage]);
+  }, [dir, forgetProject]);
 
   // 宿主连接状态由 Worker 在就绪时报上来；Worker 没就绪时不知道
   const host = hostView(chat.state.worker);

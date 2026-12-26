@@ -51,11 +51,11 @@ export function useAgentChat() {
     [],
   );
 
-  const forgetStage = useCallback(() => dispatch({ type: "forget-stage" }), []);
+  const forgetProject = useCallback((chat: boolean) => dispatch({ type: "forget-project", chat }), []);
 
   const restart = useCallback(() => {
     void window.nexteda.agent.restart();
   }, []);
 
-  return { state, send, cancel, restart, decide, recheckEda, authorizePlugin, forgetStage, lookupPart };
+  return { state, send, cancel, restart, decide, recheckEda, authorizePlugin, forgetProject, lookupPart };
 }

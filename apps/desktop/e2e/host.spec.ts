@@ -1559,3 +1559,43 @@ test("重开应用：上一轮没做完就在恢复的对话下面说为什么�
   await expect(log(page)).not.toContainText("上一轮");
   await app.close();
 });
+
+test("换到没聊过的项目：上一个项目的对话不留在屏幕上；换回去还在", async () => {
+  const other = mkdtempSync(join(tmpdir(), "nexteda-hostother-"));
+  const pick = (app: ElectronApplication, dir: string) =>
+    app.evaluate(({ dialog }, picked) => {
+      dialog.showOpenDialog = (async () => ({
+        canceled: false,
+        filePaths: [picked],
+      })) as unknown as typeof dialog.showOpenDialog;
+    }, dir);
+  try {
+    const { app, page } = await launch();
+    await andWaitForRestart(app, page, () => page.getByRole("button", { name: "打开项目文件夹" }).click());
+    await trustProject(app, page);
+    await say(page, "这块板子用 3V3");
+    await expect(log(page)).toContainText("收到：这块板子用 3V3");
+    await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+
+    await pick(app, other);
+    await andWaitForRestart(app, page, () => projectAction(page, "换一个项目文件夹"));
+    await expect(projectButton(page)).toContainText("nexteda-hostother-");
+    await expect(page.getByText("这块板子用 3V3")).toHaveCount(0);
+
+    // 只读项目不存对话：信任后换了进程，说清楚助手不记得了
+    await say(page, "只读时说的");
+    await expect(log(page)).toContainText("收到：只读时说的");
+    await expect(page.getByRole("button", { name: "停止" })).toHaveCount(0);
+    await trustProject(app, page);
+    await expect(log(page)).toContainText("上面的对话没有保存，它已经不记得");
+    await shot(page, "forgotten");
+
+    await pick(app, project);
+    await andWaitForRestart(app, page, () => projectAction(page, "换一个项目文件夹"));
+    await expect(log(page)).toContainText("收到：这块板子用 3V3");
+    await app.close();
+  } finally {
+    for (const app of apps) await app.close().catch(() => {});
+    await rm(other, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
