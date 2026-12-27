@@ -19,6 +19,7 @@
     "templates/v1/inspect.js",
     "templates/v1/layout.js",
     "templates/v1/layout_edit.js",
+    "templates/v1/library.js",
     "templates/v1/parts.js",
     "templates/v1/ratlines.js",
     "templates/v1/render.js",
@@ -27,7 +28,7 @@
     "templates/v1/search.js",
     "templates/v1/target.js"
   ],
-  "contentSha256": "67af3490bff8c768c954fadc7c3d08406be5dfab6dfbfb4d27adb73d12d33f66",
+  "contentSha256": "a576a90a2ac63be8762e0cee9380956d65d73d10b7aa2c46d43ace05fd2bb319",
   "permissions": {
     "filesystem": "workcopy-only",
     "output": "run-dir",
