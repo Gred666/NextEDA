@@ -11,6 +11,7 @@ import {
   parseModelSpec,
   READ_RUN_FILE_TOOL_NAME,
   READ_TOOL_OUTPUT_TOOL_NAME,
+  SUBMIT_REVIEW_TOOL_NAME,
 } from "@nexteda/agent-runtime";
 import type { RolesReport } from "../shared/agent-protocol";
 import { PROVIDER_IDS } from "../shared/settings";
@@ -54,14 +55,18 @@ export function loadRoles(options: {
     ...(projectRoles && trusted ? { projectDir: projectRoles } : {}),
   });
   const known = hostTools && new Set([...hostTools, ...LOCAL_TOOLS]);
-  for (const { file, name, model, skills, tools = [], disallowedTools = [] } of profiles.list()) {
+  for (const { file, name, model, review, skills, tools = [], disallowedTools = [] } of profiles.list()) {
     if (!file) continue;
     const reason = whyModelUnusable(model, registry, router);
     if (reason) {
       profiles.disable(name, reason);
       continue;
     }
-    const missing = known ? [...tools, ...disallowedTools].filter((t) => !known.has(t)) : [];
+    const missing = known
+      ? [...tools.filter((t) => !(review && t === SUBMIT_REVIEW_TOOL_NAME)), ...disallowedTools].filter(
+          (t) => !known.has(t),
+        )
+      : [];
     if (missing.length > 0)
       profiles.note(
         name,

@@ -66,12 +66,13 @@ describe("loadRoles（#546）", () => {
     expect(report.roles[2]?.file).toBe(join(project, ".nexteda", "agents", "emc.md"));
   });
 
-  it("没信任的项目：项目里的一个不读，只告诉用户有；用户自己的照常", () => {
+  it("没信任的项目：项目里的一个不读（含 review: true），只告诉用户有；用户自己的照常", () => {
     write("user", "电源审查员");
-    write("project", "emc");
+    write("project", "emc", "review: true");
     write("project", "broken", "readOnly: maybe");
     const { report, profiles } = load({ trusted: false });
     expect(report.roles.map((r) => r.name)).toEqual(["reviewer", "电源审查员"]);
+    expect(profiles.get("emc")).toBeUndefined();
     expect(report).toMatchObject({ problems: [], projectRolesOff: true });
     expect(profiles.formatDelegationCatalog()).not.toContain("emc");
   });
@@ -113,6 +114,16 @@ describe("loadRoles（#546）", () => {
       { name: "b", loaded: true, message: expect.stringContaining("skills") },
     ]);
     expect(load().report.problems.map((p) => p.name)).toEqual(["b"]);
+  });
+
+  it("review: true 角色把 submit_review 写进 tools 不误报；非复核角色写它照样提醒", () => {
+    write("user", "power-rev", "review: true\ntools: [workspace_read_file, submit_review]");
+    write("user", "plain", "tools: [workspace_read_file, submit_review]");
+    const { report, profiles } = load({ hostTools: ["workspace_read_file"] });
+    expect(profiles.get("power-rev")?.review).toBe(true);
+    expect(report.problems).toMatchObject([
+      { name: "plain", loaded: true, message: expect.stringContaining("submit_review。") },
+    ]);
   });
 
   it("仓库里的例子拿来就能用", async () => {

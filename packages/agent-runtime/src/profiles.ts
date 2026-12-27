@@ -74,6 +74,7 @@ const PROFILE_FIELDS = [
   "description",
   "model",
   "readOnly",
+  "review",
   "tools",
   "disallowedTools",
   "skills",
@@ -154,11 +155,11 @@ export function parseAgentProfileMarkdown(
 
   const rawReview = scalar(meta.review).toLowerCase();
   if (rawReview && rawReview !== "true" && rawReview !== "false") {
-    throw new Error(`Agent profile "${fallbackName}" review must be true or false, got "${rawReview}".`);
+    throw new Error(`review 只能写 true 或 false，现在是「${rawReview}」。`);
   }
   if (rawReview === "true" && !readOnly) {
     // A reviewer that can change the files would be judging its own work.
-    throw new Error(`Agent profile "${fallbackName}" review needs readOnly.`);
+    throw new Error("review 为 true 时 readOnly 不能为 false：能改文件的角色不能算独立复核。");
   }
   const tools = listValue(meta.tools);
   const disallowedTools = listValue(meta.disallowedTools ?? meta.disallowed_tools);
@@ -199,8 +200,8 @@ export interface ProfileDiscoveryOptions {
   projectDir?: string;
 }
 
-/** Names are told apart the way a person reads them, so "Reviewer" is `reviewer`. */
-const nameKey = (name: string) => name.trim().toLowerCase();
+/** Names are told apart the way a person reads them, so "Reviewer" and full-width "ｒｅｖｉｅｗｅｒ" are `reviewer`. */
+const nameKey = (name: string) => name.normalize("NFKC").trim().toLowerCase();
 const BUILTIN_NAMES = new Set(BUILTIN_AGENT_PROFILES.map((p) => nameKey(p.name)));
 
 /**

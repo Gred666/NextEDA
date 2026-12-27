@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ElectronApplication, _electron as electron, expect, type Page, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { type Gateway, type Script, startGateway } from "./gateway";
+import { dropUserData, launchApp } from "./launch";
 
 // 角色（子 Agent）在真的 Worker 里能不能派：内置复核、用户自己写的、项目自带的。界面怎么列出来不在这里测。
 const HOST_BIN =
@@ -18,8 +19,7 @@ test.setTimeout(90_000);
 let root: string;
 let project: string;
 let userData: string;
-let gateway: Gateway;
-let app: ElectronApplication | undefined;
+let gateway: Gateway | undefined;
 
 test.beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "nexteda-roles-"));
@@ -38,26 +38,22 @@ test.beforeEach(() => {
   );
 });
 test.afterEach(async () => {
-  await app?.close().catch(() => {});
-  app = undefined;
-  await gateway.close();
+  await dropUserData(userData);
+  await gateway?.close();
+  gateway = undefined;
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 async function start(script: Script, trusted = true): Promise<Page> {
   gateway = await startGateway(script);
-  app = await electron.launch({
-    args: [".", `--user-data-dir=${userData}`],
-    cwd: join(__dirname, ".."),
-    env: {
-      ...process.env,
-      ANTHROPIC_API_KEY: "sk-ant-e2e-roles-0123456789",
-      NEXTEDA_BASE_URL: gateway.url,
-      NEXTEDA_HOST_BIN: HOST_BIN,
-      NEXTEDA_DATA_DIR: join(root, "data"),
-      NEXTEDA_PROJECT_DIR: project,
-      NEXTEDA_TRUST: trusted ? "1" : "0",
-    },
+  const app = await launchApp(userData, {
+    ...process.env,
+    ANTHROPIC_API_KEY: "sk-ant-e2e-roles-0123456789",
+    NEXTEDA_BASE_URL: gateway.url,
+    NEXTEDA_HOST_BIN: HOST_BIN,
+    NEXTEDA_DATA_DIR: join(root, "data"),
+    NEXTEDA_PROJECT_DIR: project,
+    NEXTEDA_TRUST: trusted ? "1" : "0",
   });
   return app.firstWindow();
 }
@@ -78,19 +74,65 @@ const delegating: Script = (said, done) => {
 };
 
 type Sent = { model?: string; system?: unknown; tools?: { name: string }[]; messages: unknown };
-const sent = () => gateway.requests.map((r) => r.body as Sent);
+const sent = () => (gateway?.requests ?? []).map((r) => r.body as Sent);
 
-test("主程能派内置复核，复核用的是设置里的复核模型", async () => {
-  const page = await start(delegating);
+test("主程能派内置复核，复核用的是设置里的复核模型，交回结论留下独立复核记录", async () => {
+  const reviewing: Script = (said, done) => {
+    const agent = /^派 (.+)$/.exec(said)?.[1];
+    if (agent) {
+      return done === 0
+        ? {
+            tool: "delegate_subagent",
+            input: { agent, brief: "看一下 project.md", artifactPaths: ["project.md"] },
+          }
+        : undefined;
+    }
+    return done === 0
+      ? {
+          tool: "submit_review",
+          input: {
+            subject: "project.md 复核",
+            outcome: "no_issues",
+            summary: "已核对 project.md，未见问题。",
+            files: ["project.md"],
+          },
+        }
+      : { say: "R1 没接下拉。" };
+  };
+  const page = await start(reviewing);
   await say(page, "派 reviewer", "工具结果：R1 没接下拉。");
-  expect(sent().map((r) => r.model)).toEqual(["lead-model", "review-model", "lead-model"]);
+  expect(sent().map((r) => r.model)).toEqual(["lead-model", "review-model", "review-model", "lead-model"]);
   expect(sent()[0]?.tools?.map((t) => t.name)).toContain("delegate_subagent");
-  // 复核只读：拿不到本机命令，也不能再派别人
+  // 复核只读：拿不到本机命令，也不能再派别人，但有 submit_review 交复核结论
   const reviewer = sent()[1]?.tools?.map((t) => t.name) ?? [];
   expect(reviewer).toContain("workspace_read_file");
+  expect(reviewer).toContain("submit_review");
   expect(reviewer).not.toContain("exec_project_command");
   expect(reviewer).not.toContain("delegate_subagent");
-  expect(JSON.stringify(sent()[2]?.messages)).toContain("R1 没接下拉。");
+  expect(JSON.stringify(sent()[3]?.messages)).toContain("R1 没接下拉。");
+
+  // 真的留下一条独立复核记录，绑定了 project.md 的指纹
+  const evidencePath = join(project, ".nexteda", "evidence.jsonl");
+  expect(existsSync(evidencePath)).toBe(true);
+  const records = readFileSync(evidencePath, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  expect(records).toHaveLength(1);
+  expect(records[0]).toMatchObject({
+    subject: "project.md 复核",
+    source: "inference",
+    verdict: "unverified",
+    reference: "已核对 project.md，未见问题。",
+    boundFiles: { "project.md": expect.stringMatching(/^[0-9a-f]{64}$/) },
+    review: {
+      role: "reviewer",
+      model: "anthropic/review-model",
+      independent: true,
+      outcome: "no_issues",
+      client: expect.stringMatching(/^nexteda-agent-runtime/),
+    },
+  });
 });
 
 const role = (settings: string[], body: string) =>
@@ -110,6 +152,8 @@ test("自己写的角色能派，用它写的模型；项目的要信任才加�
   await say(page, "派 电源审查员", "工具结果：R1 没接下拉。");
   expect(sent().map((r) => r.model)).toEqual(["lead-model", "power-model", "lead-model"]);
   expect(JSON.stringify(sent()[1]?.system)).toContain("只看电源。");
+  // 未声明 review: true 的普通只读角色拿不到 submit_review
+  expect(sent()[1]?.tools?.map((t) => t.name) ?? []).not.toContain("submit_review");
   const catalog = JSON.stringify(sent()[0]?.system);
   expect(catalog).toContain("- emc (read-only");
   expect(catalog).toMatch(/reviewer: .*不能顶替/);
