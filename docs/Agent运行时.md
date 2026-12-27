@@ -457,7 +457,7 @@ PR 1（思考档位），`models/effort.ts`：
 
 | 情况 | 整理触发点 |
 | --- | --- |
-| 模型窗口 ≥ 128K | 用户选的上下文（没选是 256K），且不超过 窗口 − 一次回复（默认 8192）− 12000 |
+| 模型窗口 ≥ 128K | 用户选的上下文（没选是 256K），且不超过 窗口 − 一次回复（默认 8192；Messages 接口按它实际要的 `max_tokens`）− 12000 |
 | 模型窗口 < 128K | 窗口的 60%（最多 80K），用户选得更小就用选的 |
 | 窗口不知道、用户选了 | 选的值当窗口（运行时登记表里） |
 | 两样都不知道 | 80K |
@@ -524,6 +524,41 @@ PR 1（思考档位），`models/effort.ts`：
 - 桌面端：拦下的原因换成普通话；原因里可能引了参数原文，发给界面前抹密钥。
 
 验证：`tests/broken-tool-calls.test.ts`，五条线路的流式和非流式都经本机假服务端（除 Ollama 外走官方 SDK），主程和子 Agent 各走一遍；`pnpm test` 两个包全过。没有用真实模型验证，打包后的桌面端没有跑过。
+
+## 回复撞到输出上限就续写（2026-12-26）
+
+**原来**：撞到输出上限的半句话被当成完整回复。Messages 接口每次固定要 `max_tokens: 8192`，思考也算在里面。Chat 流没给结束原因、Gemini 的 `MALFORMED_FUNCTION_CALL` 都被当成正常结束（后者得到空回复）。
+
+### 调研（2026-12-26 读的官方文档）
+
+| 问题 | 结论 | 来源 |
+|---|---|---|
+| 怎么让 Claude 接着写 | 4.6 起不接受助手预填（400），只能发一条用户消息请它继续 | [停止原因](https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons)、[预填](https://platform.claude.com/docs/en/api/errors#prefill-not-supported) |
+| 思考算不算输出 | Claude、OpenAI、Gemini 都算，可能一个字没写就到上限 | [effort](https://platform.claude.com/docs/en/build-with-claude/effort)、[OpenAI reasoning](https://developers.openai.com/api/docs/guides/reasoning)、[Gemini thinking](https://aistudio.google.com/docs/thinking) |
+| 被截断的思考块 | 没有签名的块发回去会 400；历史里不带思考块可以 | [thinking blocks](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks) |
+| Claude 能写多少 | 当前型号 128K（Haiku 4.5、Opus 4.5 是 64K）；深思考建议从 64K 起、用流式 | [models](https://platform.claude.com/docs/en/models/overview)、effort 页 |
+| 不流式的限制 | SDK 1.20.0 按 128K 每小时估算，超过 10 分钟（约 21333 token）直接拒发 | [long requests](https://platform.claude.com/docs/en/api/errors#long-requests)、SDK 源码 |
+| 别家默认值 | DeepSeek 不填时 8K（非思考）/ 64K（思考）/ 128K（max）；Kimi K3 默认 131072；Gemini 随型号；OpenAI、Ollama 没写 | [DeepSeek](https://api-docs.deepseek.com/api/create-chat-completion)、[Kimi](https://platform.kimi.ai/docs/api/chat)、[Gemini](https://aistudio.google.com/api-reference/generate-content)、[OpenAI](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)、[Ollama](https://docs.ollama.com/api/chat) |
+
+Claude 另有 [Resumable Messages](https://platform.claude.com/docs/en/build-with-claude/resumption)（测试版，只有 Anthropic 有），没有用。
+
+### 做法
+
+- **输出上限**：Chat、Responses、Gemini、Ollama 不填，用厂商给各型号的默认；调用方设了 `maxTokens` 就照发（Responses 以前漏发）。Messages 接口必须填：取 模型自己的上限（先看 `/v1/models` 列表，再看 `models-dev-snapshot.ts`，中转站上的 Claude 按型号名认）、64000、窗口的四分之一 三者最小；什么都查不到的模型仍是 8192。不流式时压到 21333；调用方给得更大就改用流式发。折叠时给回复留的空间跟着这个数走（`ModelRouter.replyReserveFor`）。
+- **续写**（`src/continue-reply.ts`，主程和子 Agent 共用）：回复带 `cutOff` 且没有工具调用时，把它作为助手消息发回去，再加一条用户消息要求从断点接着写，最多 2 次，每次占这一轮的一步、单独记用量。
+- **拼成一条**：历史和会话文件里只有一条助手消息，续写用的那两条消息不保存。整条拼好才落盘，中途进程结束时文件和第一次请求中途结束一样。续写段的思考丢掉（它签在没保存的历史上）；续写段里的工具调用并进这一条，OpenAI 的 item id 去掉。
+- **接缝**：续写开头若重复了上一段结尾（至少 8 个字母或汉字）就去掉；流式时开头先攒着，确认不是重复再显示。
+- **没签名的思考**：写完一段又想、想到一半被截断的，末尾那个思考块没有签名，留着的话以后每个请求 Claude 都会拒绝，所以去掉；只有空白的文字当没写。
+- **思考占满**：一个字没写时只重试一次，带上「想短一点」；还是空，就用中文说明原因和办法。
+- **还不完**：保留已有文字，末尾加一句「回复太长……说『继续』」。子 Agent 这样的报告记 `unfinished`，不算复核过。
+- **停止或续写请求失败**：已显示的文字保留，加「回复中断了」，再照常抛出。
+- **没说完不当完成**：Chat 流既没有 `finish_reason` 也没有 `[DONE]`、DeepSeek 的 `insufficient_system_resource` / `aborted`、Gemini 流没有 `finishReason` 或是 `MALFORMED_FUNCTION_CALL` 等、Anthropic 流缺 `message_delta`，一律报错。
+
+### 实现记录
+
+`tests/continue-reply.test.ts`：五条线路经本机假服务端（除 Ollama 外走官方 SDK）跑续一次、续两次、续不完、思考占满、续写中停止、续写后调工具、流直接结束、续写请求失败、子 Agent。共 72 项；其中先写的 69 项对改之前的源码跑，66 项失败。真窗口（`e2e/host.spec.ts`，真宿主、假 Anthropic 网关）：写到一半撞上限，界面上是接好的一条，关掉重开还是一条。26 处逐一改坏，都有测试失败。为「Gemini 流要有 `finishReason`」，`reliability-streaming-sessions.test.ts` 的假 Gemini 流补上了它。
+
+**没验证**：没有密钥，五家都没有用真实模型跑过，所以不知道：模型接着写时实际会不会重复、改写或加开场白；中转站接不接受 64000 的 `max_tokens`；各网关缺结束原因时发不发 `[DONE]`。打包后的桌面端没有跑过。思考块已经显示过的，续写段的思考在界面上照样显示，重开会话后没有。
 
 ## 密钥不进模型和会话文件（2026-12-25）
 

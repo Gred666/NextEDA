@@ -241,6 +241,8 @@ export class ProviderRegistry {
   private readonly detected = new Map<string, number>();
   /** Thinking levels read from the provider's listing, by the same key. */
   private readonly listedEfforts = new Map<string, EffortSupport>();
+  /** Output limits read from the provider's listing, by the same key. */
+  private readonly listedOutputs = new Map<string, number>();
   /** Upper bounds the server proved by refusing a request as too long (`capContextWindow`). */
   private readonly caps = new Map<string, number>();
   /** This registry's catalog; undefined asks the default one, null asks none. */
@@ -317,16 +319,30 @@ export class ProviderRegistry {
   contextWindow(providerId: string, model: string): number | undefined {
     const provider = this.providers.get(providerId);
     const key = windowKey(providerId, model);
-    const catalog = this.catalog === undefined ? defaultModelCatalog : this.catalog;
     const stated =
-      tokenCount(provider?.contextWindows?.[model]) ??
-      this.detected.get(key) ??
-      PUBLISHED_WINDOWS[providerId]?.[model] ??
-      tokenCount(catalog?.(providerId, model, provider)) ??
+      this.statedKnownWindow(providerId, model) ??
       this.contextLimit(providerId, model) ??
       tokenCount(provider?.defaultContextWindow) ??
       (provider && !isUnknownEndpoint(provider) ? undefined : UNKNOWN_MODEL_WINDOW);
     const cap = this.caps.get(key);
+    return cap === undefined ? stated : Math.min(stated ?? cap, cap);
+  }
+
+  private statedKnownWindow(providerId: string, model: string): number | undefined {
+    const provider = this.providers.get(providerId);
+    const catalog = this.catalog === undefined ? defaultModelCatalog : this.catalog;
+    return (
+      tokenCount(provider?.contextWindows?.[model]) ??
+      this.detected.get(windowKey(providerId, model)) ??
+      PUBLISHED_WINDOWS[providerId]?.[model] ??
+      tokenCount(catalog?.(providerId, model, provider))
+    );
+  }
+
+  /** The window someone stated, served, published, or proved by refusal: `contextWindow` without fallback guesses. */
+  knownWindow(providerId: string, model: string): number | undefined {
+    const stated = this.statedKnownWindow(providerId, model);
+    const cap = this.caps.get(windowKey(providerId, model));
     return cap === undefined ? stated : Math.min(stated ?? cap, cap);
   }
 
@@ -358,6 +374,15 @@ export class ProviderRegistry {
     if (n === undefined || n < MIN_PLAUSIBLE_WINDOW) return false;
     this.detected.set(windowKey(providerId, model), n);
     return true;
+  }
+
+  rememberListedOutput(providerId: string, model: string, tokens: number): void {
+    const n = tokenCount(tokens);
+    if (n !== undefined) this.listedOutputs.set(windowKey(providerId, model), n);
+  }
+
+  listedOutput(providerId: string, model: string): number | undefined {
+    return this.listedOutputs.get(windowKey(providerId, model));
   }
 
   rememberListedEffort(providerId: string, model: string, support: EffortSupport): void {

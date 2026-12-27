@@ -1,3 +1,4 @@
+import { messagesOutputLimit } from "./catalog.js";
 import type { ModelTransport } from "./client.js";
 import { REASONING_EFFORTS } from "./effort.js";
 import type { ProviderRegistry } from "./registry.js";
@@ -253,6 +254,18 @@ export class ModelRouter implements ModelTransport {
       if (window !== undefined && (smallest === undefined || window < smallest)) smallest = window;
     }
     return smallest;
+  }
+
+  /**
+   * The most one reply may take among the role's model and fallbacks, where the request states it (the
+   * Messages API), so that much is kept free of history.
+   */
+  replyReserveFor(role: AgentRole, explicitModel?: string): number | undefined {
+    const primary = this.resolveRoleTarget(role, 0, explicitModel);
+    const limits = [primary, ...(this.routing.fallbacks ?? [])]
+      .filter((t) => this.registry.get(t.provider)?.wireApi === "anthropic-messages")
+      .map((t) => messagesOutputLimit(this.registry, t.provider, t.model));
+    return limits.length > 0 ? Math.max(...limits) : undefined;
   }
 
   /** The smallest limit the user set among the same models as `contextWindowFor`, if any. */
