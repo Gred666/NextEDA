@@ -37,7 +37,7 @@ fn main() -> Result<()> {
         }
         ["credentials", rest @ ..] => std::process::exit(nexteda_host::credentials::run_cli(rest)?),
         ["plugin-check", source] => check_plugin(source),
-        ["market-check", market] => check_market(market),
+        ["market-check", rest @ ..] => check_market(rest),
         ["plugin-manager"] => manage_plugins(None),
         ["plugin-manager", "--plugins", dir] => manage_plugins(Some(PathBuf::from(dir))),
         ["plugin", "import", source, out] => {
@@ -62,10 +62,11 @@ fn main() -> Result<()> {
         }
         ["plugin", "keygen", out] => plugin_keygen(&PathBuf::from(out)),
         ["plugin", "sign-roots", rest @ ..] => plugin_sign_roots(rest),
+        ["plugin", "sign-index", rest @ ..] => plugin_sign_index(rest),
         ["plugin", "sign-endorsement", rest @ ..] => plugin_sign_endorsement(rest),
         ["plugin", "verify-endorsement", rest @ ..] => plugin_verify_endorsement(rest),
         _ => bail!(
-            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | plugin test <dir> [--timeout-secs <n>] | plugin keygen <key-file> | plugin sign-roots <body.json> --key <key> --out <roots.json> | plugin sign-endorsement <dir> --role <role> --key <key> [--out <file>] | plugin verify-endorsement <dir> --endorsement <file> --roots <roots.json> --root-pubkey <hex> | market-check <folder|file|https url> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | credentials set|sample|status|remove jlcpcb-openapi"
+            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | plugin test <dir> [--timeout-secs <n>] | plugin keygen <key-file> | plugin sign-roots <body.json> --key <key> --out <roots.json> | plugin sign-index <marketplace.json> --key <key> [--out <file>] | plugin sign-endorsement <dir> --role <role> --key <key> [--out <file>] | plugin verify-endorsement <dir> --endorsement <file> --roots <roots.json> --root-pubkey <hex> | market-check <folder|file|https url> [--root-pubkey <hex>] | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | credentials set|sample|status|remove jlcpcb-openapi"
         ),
     }
 }
@@ -142,6 +143,49 @@ fn plugin_sign_roots(args: &[&str]) -> Result<()> {
     let signed = nexteda_host::endorsement::sign_trust_roots(body, &seed)?;
     std::fs::write(out_path, serde_json::to_string_pretty(&signed)? + "\n")?;
     println!("signed trust-roots v{} -> {out_path}", signed.body.version);
+    Ok(())
+}
+
+fn plugin_sign_index(args: &[&str]) -> Result<()> {
+    let usage =
+        "usage: nexteda-host plugin sign-index <marketplace.json> --key <key> [--out <file>]";
+    let index_path = args
+        .first()
+        .copied()
+        .filter(|a| !a.starts_with("--"))
+        .ok_or_else(|| anyhow::anyhow!(usage))?;
+    let flags = parse_named_flags(&args[1..], &["--key", "--out"])?;
+    let key_path = flags
+        .get("--key")
+        .copied()
+        .ok_or_else(|| anyhow::anyhow!("sign-index requires --key <key-file>"))?;
+    let raw = std::fs::read_to_string(index_path)?;
+    let mut value: serde_json::Value = serde_json::from_str(&raw)?;
+    let obj = value
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("marketplace index must be a JSON object"))?;
+    if obj.get("schemaVersion").and_then(|v| v.as_u64()) != Some(3) {
+        bail!("sign-index requires schemaVersion 3");
+    }
+    obj.remove("pubkey");
+    obj.remove("sig");
+    let seed = nexteda_host::endorsement::read_seed_file(std::path::Path::new(key_path))?;
+    let pubkey = nexteda_host::endorsement::pubkey_hex_from_seed(&seed)?;
+    let sig = nexteda_host::endorsement::sign_domain_value(
+        nexteda_plugin_sdk::endorsement::MARKET_INDEX_DOMAIN,
+        &value,
+        &seed,
+    )?;
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("pubkey".into(), serde_json::Value::String(pubkey));
+        obj.insert("sig".into(), serde_json::Value::String(sig));
+    }
+    let text = serde_json::to_string_pretty(&value)? + "\n";
+    if let Some(out) = flags.get("--out").copied() {
+        std::fs::write(out, &text)?;
+    } else {
+        print!("{text}");
+    }
     Ok(())
 }
 
@@ -264,8 +308,19 @@ fn check_plugin(source: &str) -> Result<()> {
 }
 
 /// What a market's maintainer and its CI run: every entry must be what it says. Installs nothing.
-fn check_market(location: &str) -> Result<()> {
+fn check_market(args: &[&str]) -> Result<()> {
     use nexteda_host::market::Market;
+    let location = args
+        .first()
+        .copied()
+        .filter(|a| !a.starts_with("--"))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "usage: nexteda-host market-check <folder|file|https url> [--root-pubkey <hex>]"
+            )
+        })?;
+    let flags = parse_named_flags(&args[1..], &["--root-pubkey"])?;
+    let roots: Vec<&str> = flags.get("--root-pubkey").copied().into_iter().collect();
     // Its own empty directory: checking a market must not be held against what this person's
     // program has seen of it, nor change that.
     let data_dir = tempfile::tempdir()?;
@@ -275,7 +330,8 @@ fn check_market(location: &str) -> Result<()> {
         cancelled: &|| false,
         allow_local_git: false,
     };
-    let market = Market::load(&installer, location).map_err(|p| anyhow::anyhow!("{p}"))?;
+    let market = Market::load_with_roots(&installer, location, &roots)
+        .map_err(|p| anyhow::anyhow!("{p}"))?;
     let runtime = tokio::runtime::Runtime::new()?;
     let mut failed = 0;
     for entry in &market.entries {
@@ -292,7 +348,10 @@ fn check_market(location: &str) -> Result<()> {
             .map_err(|p| p.to_string())
             .and_then(|staged| listable(&runtime, &staged));
         match checked {
-            Ok(license) => println!("ok\t{}\t{}\t{license}", entry.id, entry.version),
+            Ok(license) => {
+                let badge = market.endorsement(&entry.id).badge;
+                println!("ok\t{}\t{}\t{license}\t[{badge}]", entry.id, entry.version);
+            }
             Err(problem) => {
                 failed += 1;
                 println!("FAIL\t{}\t{problem}", entry.id);

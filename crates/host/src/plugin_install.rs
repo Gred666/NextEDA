@@ -6,6 +6,7 @@
 //! staging directory is removed however the install ends.
 
 use crate::data_dir::rename_failed;
+use crate::http_fetch::{self, is_http_archive_url};
 use crate::plugins::LoadedPlugin;
 use crate::user_plugins::{
     Inspected, Installed, MANIFEST_FILE, MAX_ENTRIES, MAX_FILE_BYTES, MAX_MANIFEST_BYTES,
@@ -13,6 +14,7 @@ use crate::user_plugins::{
     load_user_plugins, read_state,
 };
 use crate::workspace::{display_path, hash_file_streaming, is_link_or_reparse, write_json_atomic};
+use nexteda_plugin_sdk::endorsement::{EndorsementTier, VerifiedEndorsement};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -71,6 +73,8 @@ pub struct Staged {
     pub unused_files: usize,
     /// The market it was chosen from; updates then follow that market.
     pub market: Option<String>,
+    /// Verified cryptographic endorsement attached by a signed market (#579).
+    pub endorsement: VerifiedEndorsement,
 }
 
 impl Staged {
@@ -102,12 +106,14 @@ impl Installer<'_> {
         }
     }
 
-    /// `source`: a folder, a `.zip`, or an `https://` repository address with an optional
-    /// `#branch`, `#tag` or `#<full commit>`.
+    /// `source`: a folder, a `.zip`, an `https://...zip` release archive, or an `https://`
+    /// repository address with an optional `#branch`, `#tag` or `#<full commit>`.
     pub fn stage(&self, source: &str) -> Result<Staged> {
         let path = Path::new(source);
         self.stage_with(|staging, copy| {
-            if source.contains("://") || source.starts_with("git@") {
+            if is_http_archive_url(source) {
+                self.fetch_http_zip(source, staging, copy)
+            } else if source.contains("://") || source.starts_with("git@") {
                 self.fetch_git(source, "", staging, copy)
             } else if path.is_dir() {
                 self.copy_folder(path, copy)
@@ -115,6 +121,41 @@ impl Installer<'_> {
                 self.extract_zip(path, copy)
             }
         })
+    }
+
+    /// Download a `.zip` archive over HTTP(S) and stage its listed files.
+    pub(crate) fn stage_http_zip(&self, url: &str) -> Result<Staged> {
+        self.stage_with(|staging, copy| self.fetch_http_zip(url, staging, copy))
+    }
+
+    fn fetch_http_zip(&self, url: &str, staging: &Path, copy: &Path) -> Result<(Source, usize)> {
+        let zip_path = staging.join("download.zip");
+        http_fetch::download_to_file(
+            url,
+            &zip_path,
+            MAX_PACKAGE_BYTES,
+            self.allow_local_git,
+            self.cancelled,
+        )
+        .map_err(|e| {
+            problem(
+                url,
+                format!("下载压缩包失败：{e:#}"),
+                "检查网络或改用其他镜像地址",
+            )
+        })?;
+        let (source, count) = self.extract_zip(&zip_path, copy)?;
+        let sha256 = match source {
+            Source::Archive { sha256, .. } => sha256,
+            _ => unreachable!("extract_zip always returns Source::Archive"),
+        };
+        Ok((
+            Source::Archive {
+                location: url.to_owned(),
+                sha256,
+            },
+            count,
+        ))
     }
 
     /// The plugin in folder `dir` of the repository at `address`.
@@ -163,6 +204,7 @@ impl Installer<'_> {
             replaces,
             unused_files,
             market: None,
+            endorsement: VerifiedEndorsement::unverified(),
         })
     }
 
@@ -235,6 +277,8 @@ impl Installer<'_> {
             fs::rename(&copy, &dest)
                 .map_err(|e| self.unwritable(&dest, format!("{:#}", rename_failed(e))))?;
         }
+        let endorsement = (staged.endorsement.tier != EndorsementTier::Unverified)
+            .then_some(staged.endorsement.clone());
         let record = Installed {
             dir: name.clone(),
             digest: found.digest,
@@ -246,6 +290,7 @@ impl Installer<'_> {
             source: staged.source.clone(),
             market: staged.market.clone(),
             withdrawals: Default::default(),
+            endorsement,
         };
         state.plugins.insert(id, record.clone());
         if let Err(problem) = self.write_state(&state) {

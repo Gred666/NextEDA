@@ -12,6 +12,7 @@ use crate::user_plugins::{
 };
 use crate::workspace::display_path;
 use anyhow::{Result, anyhow};
+use nexteda_plugin_sdk::endorsement::{EndorsementTier, VerifiedEndorsement};
 use nexteda_plugin_sdk::{FilesystemScope, OutputScope, PluginKind, PluginManifest};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
@@ -142,6 +143,7 @@ pub struct PluginManager {
     data_dir: PathBuf,
     confirmer: Arc<HumanConfirmer>,
     allow_local_git: bool,
+    pinned_roots: Vec<String>,
 }
 
 impl PluginManager {
@@ -155,7 +157,22 @@ impl PluginManager {
             data_dir,
             confirmer: Arc::new(HumanConfirmer::new(review_timeout)?),
             allow_local_git: false,
+            pinned_roots: Vec::new(),
         })
+    }
+
+    pub fn with_pinned_roots(mut self, roots: Vec<String>) -> Self {
+        self.pinned_roots = roots;
+        self
+    }
+
+    pub fn with_allow_local_git(mut self, allow: bool) -> Self {
+        self.allow_local_git = allow;
+        self
+    }
+
+    fn root_refs(&self) -> Vec<&str> {
+        self.pinned_roots.iter().map(String::as_str).collect()
     }
 
     fn builtins(&self) -> Result<Vec<LoadedPlugin>> {
@@ -170,13 +187,22 @@ impl PluginManager {
             .remove(id))
     }
 
-    fn row(m: &PluginManifest, origin: &str, enabled: bool, source: Option<&Source>) -> Value {
+    fn row(
+        m: &PluginManifest,
+        origin: &str,
+        enabled: bool,
+        source: Option<&Source>,
+        endorsement: Option<&VerifiedEndorsement>,
+    ) -> Value {
         let (reads, wont) = reads_and_wont(m);
         let user = origin != "builtin";
+        let endorsement = endorsement
+            .cloned()
+            .unwrap_or_else(VerifiedEndorsement::unverified);
         json!({
             "id": m.id, "name": m.name, "description": m.description, "version": m.version,
             "kind": m.kind, "origin": origin, "enabled": enabled, "source": source,
-            "license": m.license,
+            "license": m.license, "endorsement": endorsement,
             // Built-in plugins are not held to the user rules, so these words are not about them.
             "reads": user.then_some(reads), "wont": user.then_some(wont),
         })
@@ -186,7 +212,7 @@ impl PluginManager {
         let builtins = self.builtins()?;
         let mut rows: Vec<Value> = builtins
             .iter()
-            .map(|p| Self::row(&p.manifest, "builtin", true, None))
+            .map(|p| Self::row(&p.manifest, "builtin", true, None, None))
             .collect();
         let (_, problems) = load_user_plugins(&self.data_dir, &builtins);
         let plugins_dir = self.data_dir.join("plugins");
@@ -199,10 +225,12 @@ impl PluginManager {
                     "user",
                     record.enabled,
                     Some(&record.source),
+                    record.endorsement.as_ref(),
                 ),
                 // Still listed, so it can be updated or removed; `problems` says what is wrong.
                 Err(_) => json!({ "id": id, "name": id, "origin": "user",
-                    "enabled": record.enabled, "source": record.source }),
+                    "enabled": record.enabled, "source": record.source,
+                    "endorsement": record.endorsement.clone().unwrap_or_else(VerifiedEndorsement::unverified) }),
             };
             row["market"] = json!(record.market);
             if let Some((market, taken)) = record.withdrawal() {
@@ -229,7 +257,8 @@ impl PluginManager {
             if !market::added(&plugins_dir)?.iter().any(|m| m == market) {
                 return Err(not_added(market));
             }
-            let market = Market::load(&installer, market)?;
+            let roots = self.root_refs();
+            let market = Market::load_with_roots(&installer, market, &roots)?;
             // Replacing what is installed, by either tool, waits out a version's first day.
             if let Some(record) = self.installed(id)?.filter(|_| !accept_new)
                 && let Some(held) = market.held_back(id, &record.digest)
@@ -274,10 +303,11 @@ impl PluginManager {
             Ok(locations) => locations,
             Err(problem) => return json!({ "markets": [], "problem": problem }),
         };
+        let roots = self.root_refs();
         let markets: Vec<Value> = locations
             .iter()
             .map(|location| {
-                let market = match Market::load(&installer, location) {
+                let market = match Market::load_with_roots(&installer, location, &roots) {
                     Ok(market) => market,
                     Err(problem) => {
                         return json!({ "location": location, "problem": problem, "plugins": [] });
@@ -302,13 +332,15 @@ impl PluginManager {
                         json!({ "id": entry.id, "name": entry.name,
                             "description": entry.description, "version": entry.version,
                             "permissions": entry.permissions, "published": entry.published,
+                            "endorsement": market.endorsement(&entry.id),
                             "justReleased": entry.just_released(market::now_ms()),
                             "withdrawn": taken.map(|w| json!({ "reason": w.reason,
                                 "malicious": w.malicious, "replacement": w.replacement })),
                             "installed": version, "update": update && taken.is_none() })
                     })
                     .collect();
-                let mut listed = json!({ "location": location, "plugins": rows });
+                let mut listed =
+                    json!({ "location": location, "signed": market.signed, "plugins": rows });
                 if let Some(stale) = &market.stale {
                     listed["problem"] = json!(stale.problem);
                     listed["asOfMs"] = json!(stale.fetched_at_ms);
@@ -347,28 +379,32 @@ impl PluginManager {
             }
             let (this, ct, at) = (self.clone(), ctx.ct.clone(), location.clone());
             let loaded = blocking(move || {
-                Market::load(&this.installer(&[], &|| ct.is_cancelled()), &at).and_then(|market| {
-                    match market.stale {
+                let roots = this.root_refs();
+                Market::load_with_roots(&this.installer(&[], &|| ct.is_cancelled()), &at, &roots)
+                    .and_then(|market| match market.stale {
                         // Adding takes what is there now, not what was kept from before.
                         Some(stale) => Err(stale.problem),
-                        None => Ok(market.entries.len()),
-                    }
-                })
+                        None => Ok((market.entries.len(), market.signed)),
+                    })
             })
             .await?;
-            let count = match loaded {
-                Ok(count) => count,
+            let (count, signed) = match loaded {
+                Ok(v) => v,
                 Err(problem) => return Ok(done(refused(&problem))),
             };
             let digest = nexteda_plugin_sdk::hex_sha256(location.as_bytes());
+            let trust_note = match signed {
+                true => "目录签名已离线验真",
+                false => "里面的插件没有人审过",
+            };
             let prompt = ConfirmationPrompt {
                 message: format!(
                     "添加插件目录？\n现在里面有 {count} 个插件，装每一个之前还会再问你\n\
-                     地址：{}，里面的插件没有人审过",
+                     地址：{}，{trust_note}",
                     escape_for_prompt(&location)
                 ),
                 card: Some(json!({ "change": "addMarket", "location": location,
-                    "plugins": count, "reviewed": false })),
+                    "plugins": count, "signed": signed, "reviewed": signed })),
                 digest,
             };
             let approved = match request_state.as_deref() {
@@ -436,17 +472,30 @@ impl PluginManager {
         };
         let update = staged.replaces.is_some();
         let description = m.description.clone().unwrap_or_default();
+        let reviewed = staged.endorsement.tier != EndorsementTier::Unverified;
         let mut card = json!({
             "change": if update { "update" } else { "install" },
             "id": m.id, "name": m.name, "description": description, "version": m.version,
             "previousVersion": old.as_ref().map(|o| o.version.clone()),
             "reads": reads, "wont": wont, "adds": adds,
             "views": m.views.iter().map(|v| v.title.as_str()).collect::<Vec<_>>(),
-            "source": staged.source, "market": staged.market, "reviewed": false, "digest": staged.inspected.digest,
+            "source": staged.source, "market": staged.market,
+            "reviewed": reviewed, "endorsement": staged.endorsement,
+            "digest": staged.inspected.digest,
             "unusedFiles": staged.unused_files,
         });
-        // Nothing installed this way has been reviewed.
-        let brands = mentioned_vendors(&[&m.name, &m.signature.publisher]);
+        // Verified official/vendor endorsements vouch for their own brand; other mentioned brands
+        // (and all unendorsed plugins) still carry the unverified-vendor warning.
+        let verified_brands: Vec<&'static str> = match staged.endorsement.tier {
+            EndorsementTier::Official | EndorsementTier::VerifiedVendor => {
+                mentioned_vendors(&[&staged.endorsement.badge])
+            }
+            EndorsementTier::Audited | EndorsementTier::Unverified => Vec::new(),
+        };
+        let brands: Vec<&'static str> = mentioned_vendors(&[&m.name, &m.signature.publisher])
+            .into_iter()
+            .filter(|b| !verified_brands.contains(b))
+            .collect();
         card["brands"] = json!(brands);
         let title = if update { "更新" } else { "加上" };
         let mut message = format!(
@@ -485,10 +534,18 @@ impl PluginManager {
                 brands.join("、")
             ));
         }
-        message.push_str(&format!(
-            "来源：{}，没有人审过",
-            escape_for_prompt(&source_line(&staged.source))
-        ));
+        if reviewed {
+            message.push_str(&format!(
+                "背书：[{}]（已离线验签）\n来源：{}",
+                escape_for_prompt(&staged.endorsement.badge),
+                escape_for_prompt(&source_line(&staged.source))
+            ));
+        } else {
+            message.push_str(&format!(
+                "来源：{}，没有人审过",
+                escape_for_prompt(&source_line(&staged.source))
+            ));
+        }
         ConfirmationPrompt {
             digest: staged.inspected.digest.clone(),
             message,

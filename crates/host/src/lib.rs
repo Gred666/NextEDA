@@ -25,6 +25,7 @@ pub mod file_read;
 pub mod fingerprint_cache;
 #[cfg(windows)]
 pub mod guard;
+pub(crate) mod http_fetch;
 pub mod instrument;
 pub(crate) mod kept_runs;
 pub mod market;

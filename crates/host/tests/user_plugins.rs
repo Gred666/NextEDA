@@ -135,6 +135,7 @@ fn install(root: &Path, ids: &[&str]) {
                 installed_at_ms: 0,
                 market: None,
                 withdrawals: Default::default(),
+                endorsement: None,
                 source: Source::Folder {
                     location: "D:/插件".into(),
                 },

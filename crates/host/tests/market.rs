@@ -158,7 +158,7 @@ fn a_bad_index_says_what_is_wrong() -> Result<()> {
     }
     for (text, said) in [
         // A newer file says so even though it has fields this program has never heard of.
-        (r#"{"schemaVersion":3,"future":true}"#, "不认识"),
+        (r#"{"schemaVersion":4,"future":true}"#, "不认识"),
         (r#"{"schemaVersion":1,"plugins":[]}"#, "旧格式"),
         (r#"{"plugins":[]}"#, "不认识"),
         (
