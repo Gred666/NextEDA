@@ -48,11 +48,11 @@ describe("Declarative Markdown AgentProfileRegistry (project > user > pack > bui
       );
 
       writeFileSync(
-        path.join(userDir, "reviewer.md"),
+        path.join(userDir, "fab-reviewer.md"),
         [
           "---",
-          "name: reviewer",
-          "description: User global reviewer override.",
+          "name: fab-reviewer",
+          "description: The person's own fab reviewer.",
           "mode: subagent",
           "model: openai/gpt-5#high",
           "readOnly: true",
@@ -63,10 +63,10 @@ describe("Declarative Markdown AgentProfileRegistry (project > user > pack > bui
       );
 
       writeFileSync(
-        path.join(projectDir, "reviewer.md"),
+        path.join(projectDir, "fab-reviewer.md"),
         [
           "---",
-          "name: reviewer",
+          "name: fab-reviewer",
           "description: Project-specific SHT40 fab reviewer.",
           "mode: subagent",
           "model: gemini/gemini-2.5-pro#high",
@@ -91,8 +91,8 @@ describe("Declarative Markdown AgentProfileRegistry (project > user > pack > bui
       expect(emc?.maxTurns).toBe(4);
       expect(emc?.readOnly).toBe(true);
 
-      // Project override beats user override and builtin default.
-      const reviewer = registry.get("reviewer");
+      // The project's role beats the person's own of the same name.
+      const reviewer = registry.get("fab-reviewer");
       expect(reviewer?.source).toBe("project");
       expect(reviewer?.model).toBe("gemini/gemini-2.5-pro#high");
       expect(reviewer?.systemPrompt).toBe("Project reviewer prompt.");

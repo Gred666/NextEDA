@@ -195,10 +195,12 @@ export {
   type AgentProfileSource,
   BUILTIN_AGENT_PROFILES,
   type ProfileDiscoveryOptions,
+  type ProfileProblem,
   parseAgentProfileMarkdown,
   type SubagentDiversity,
 } from "./profiles.js";
 export { createRedactor, hiddenValueRefusal, type Redactor, secretValues } from "./redact.js";
+export { SUBMIT_REVIEW_TOOL_NAME } from "./review.js";
 export {
   DEFAULT_IMAGE_MAX_SIDE,
   isRunFileUri,

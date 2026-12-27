@@ -158,6 +158,6 @@ describe("a submitted verdict", () => {
     expect(profile("review: true").review).toBe(true);
     expect(profile("description: reads a datasheet").review).toBeUndefined();
     expect(() => profile("review: true\nreadOnly: false")).toThrow(/readOnly/);
-    expect(() => profile("review: yes")).toThrow(/true or false/);
+    expect(() => profile("review: yes")).toThrow(/true 或 false/);
   });
 });
