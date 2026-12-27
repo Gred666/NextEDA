@@ -63,6 +63,7 @@ const PLUGIN_ACTIONS: Record<string, string> = {
   jlceda_apply_pcb: "在嘉立创里摆放和布线",
   jlceda_export_manufacturing: "导出生产文件",
   jlceda_export_schematic: "导出原理图准备审查",
+  jlceda_export_3d: "导出 3D 模型",
   jlceda_render_visuals: "出图",
   jlceda_search_parts: "在嘉立创查料",
   jlceda_read_parts: "按编号读嘉立创元件库",
