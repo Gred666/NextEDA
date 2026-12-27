@@ -121,10 +121,13 @@ function wholeProject(record: ListedEvidence): boolean {
   return Object.keys(record.boundFiles ?? {}).length === 0 && (record.dependsOn ?? []).length === 0;
 }
 
-/** Whether `later` answers for everything `earlier` was about. */
+/** Whether `later` (a fresh `no_issues` review) supersedes `earlier`. */
 function supersedes(later: ListedEvidence, earlier: ListedEvidence): boolean {
-  if (later.subject === earlier.subject || wholeProject(later)) return true;
-  if (wholeProject(earlier)) return false;
+  // A "no_issues" review that did not name what it checked cannot supersede anything,
+  // and a narrow review cannot answer a whole-project one. Matching subjects alone never counts.
+  if (wholeProject(later) || wholeProject(earlier)) return false;
+  // A review that found issues can only be cleared after what it checked changed (so it went stale).
+  if (earlier.review?.outcome === "issues_found" && !earlier.stale) return false;
   const files = Object.keys(later.boundFiles ?? {});
   return (
     Object.keys(earlier.boundFiles ?? {}).every((f) => files.includes(f)) &&

@@ -141,13 +141,34 @@ test('a review that rests on a part goes stale only when that part changes', { s
   assert.match(reminder.records[0], /主控选型.*part:R5/);
 });
 
-test('found issues are named until a later review clears them', { skip: blocked ?? false }, async t => {
-  const { session } = await setup(t);
+test('found issues are cleared only after a change and a new review covering the same scope', { skip: blocked ?? false }, async t => {
+  const { session, project } = await setup(t);
   await session([delegate()], { verdict: { ...clean, outcome: 'issues_found' } });
   const [reminder] = (await session([exportBundle])).reminders;
   assert.equal(reminder?.reason, 'review_found_issues');
+
+  // Before any change: same-subject-other-file or even same-scope no_issues cannot clear it.
+  await session([delegate()], { verdict: { subject: clean.subject, outcome: 'no_issues', summary: 'other file', files: ['notes.txt'], dependsOn: [] } });
+  assert.equal((await session([exportBundle])).reminders[0]?.reason, 'review_found_issues');
+  await session([delegate()], { verdict: clean });
+  assert.equal((await session([exportBundle])).reminders[0]?.reason, 'review_found_issues');
+
+  // After changing what the failed review checked, empty-scope or same-subject-other-file still cannot clear it.
+  fs.writeFileSync(path.join(project, 'board.txt'), 'R1 20k\n');
+  await session([delegate()], { verdict: { subject: clean.subject, outcome: 'no_issues', summary: 'blank', files: [], dependsOn: [] } });
+  assert.equal((await session([exportBundle])).reminders[0]?.reason, 'changed_since_review');
+  await session([delegate()], { verdict: { subject: clean.subject, outcome: 'no_issues', summary: 'other', files: ['notes.txt'], dependsOn: [] } });
+  assert.equal((await session([exportBundle])).reminders[0]?.reason, 'changed_since_review');
+
+  // A new review after the change covering the same file and object clears it.
   await session([delegate()], { verdict: clean });
   assert.deepEqual((await session([exportBundle])).reminders, []);
+
+  // An empty-scope no_issues before any change also never clears found issues.
+  const fresh = await setup(t);
+  await fresh.session([delegate()], { verdict: { ...clean, outcome: 'issues_found' } });
+  await fresh.session([delegate()], { verdict: { subject: clean.subject, outcome: 'no_issues', summary: 'blank', files: [], dependsOn: [] } });
+  assert.equal((await fresh.session([exportBundle])).reminders[0]?.reason, 'review_found_issues');
 });
 
 test('only a profile declared as a review, handing in a verdict, counts', { skip: blocked ?? false }, async t => {
