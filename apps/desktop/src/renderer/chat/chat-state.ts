@@ -156,8 +156,17 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "authorize":
       return { ...state, authorizeError: null };
     case "forget-project": {
-      const items = action.chat ? [] : state.items;
-      return { ...state, items, board: null, facts: null, experience: {}, figure: null };
+      if (!action.chat) return { ...state, board: null, facts: null, experience: {}, figure: null };
+      return {
+        ...state,
+        items: [],
+        activeTurnId: null,
+        cancelling: false,
+        board: null,
+        facts: null,
+        experience: {},
+        figure: null,
+      };
     }
     case "cancel":
       return state.activeTurnId ? { ...state, cancelling: true } : state;

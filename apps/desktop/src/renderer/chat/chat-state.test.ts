@@ -434,8 +434,17 @@ describe("chatReducer", () => {
   });
 
   it("换到另一个项目：上一个项目的对话不留；原来没打开项目时聊的留着", () => {
-    const talked = run([ready, { type: "send", turnId: "t1", text: "a" }]);
-    expect(run([{ type: "forget-project", chat: true }], talked).items).toEqual([]);
+    const talked = run([ready, { type: "send", turnId: "t1", text: "a" }, { type: "cancel" }]);
+    const cleared = run([{ type: "forget-project", chat: true }], talked);
+    expect(cleared.items).toEqual([]);
+    expect(cleared.activeTurnId).toBeNull();
+    expect(cleared.cancelling).toBe(false);
+    // 清掉旧项目的进行中一轮后，新项目的 hello 能正常恢复对话
+    const restored = run(
+      [{ type: "server", messages: [{ type: "hello", transcript: [{ role: "user", text: "新项目旧话" }] }] }],
+      cleared,
+    );
+    expect(restored.items).toMatchObject([{ kind: "user", text: "新项目旧话" }]);
     expect(run([{ type: "forget-project", chat: false }], talked).items).toEqual(talked.items);
   });
 
