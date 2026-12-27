@@ -327,6 +327,31 @@ describe("the conversation the running agent keeps", () => {
     expect(agent.getTranscript()).toHaveLength(2);
   });
 
+  it("records a cut-off continued reply once in the transcript and matches on reopen", async () => {
+    const root = project();
+    let calls = 0;
+    const { agent } = agentIn(root, {
+      transport: {
+        async complete(): Promise<AssistantMessage> {
+          calls++;
+          if (calls === 1) {
+            return {
+              role: "assistant",
+              origin: "anthropic",
+              cutOff: true,
+              blocks: [text("前半句，")],
+            };
+          }
+          return answer("后半句。");
+        },
+      },
+    });
+    await agent.runTurn("写很长");
+    expect(calls).toBe(2);
+    expect(agent.getTranscript()).toEqual([you("写很长"), it_("前半句，后半句。")]);
+    expect(agentIn(root).agent.getTranscript()).toEqual(agent.getTranscript());
+  });
+
   it("sends the model and writes to the file exactly what it did before the conversation was kept", async () => {
     const root = project();
     const seen: ModelTurnInput[] = [];
