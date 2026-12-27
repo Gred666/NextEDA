@@ -24,7 +24,7 @@ import { JsonlSessionStore } from "../src/session.js";
 //   （按宿主指纹比），发 `review_recommended` 并在结果前加一行提醒，不拦；
 // - L2 大载荷提示：落盘的读取结果超过 24 KiB 时，摘要末尾提示可以派只读子Agent 去读；
 // - L4 看板接口：`runCrossVendorReview` / `estimateCrossVendorReview`。
-// 宿主的证据记录里没有「独立复核」这个字段，所以复核状态由运行时按本会话记，重启后重新提醒。
+// 这里的假宿主列不出证据，走的是「按本会话记」的退路；记进证据的那条路见 `review-records.test.ts`。
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -86,6 +86,8 @@ function scripted(
   sub = (input: ModelTurnInput): AssistantBlock[] => [
     { type: "text", text: `review by ${input.target.model}` },
   ],
+  /** Whether a reviewing subagent hands in a clean verdict before it answers. */
+  submits = (_: ModelTurnInput) => true,
 ) {
   const seen: ModelTurnInput[] = [];
   let leadStep = 0;
@@ -93,6 +95,24 @@ function scripted(
     async complete(input: ModelTurnInput): Promise<AssistantMessage> {
       seen.push(input);
       if (isSub(input)) {
+        if (
+          input.tools.some((t) => t.name === "submit_review") &&
+          input.history.length === 1 &&
+          submits(input)
+        ) {
+          return {
+            role: "assistant",
+            origin: input.target.provider,
+            blocks: [
+              {
+                type: "tool_call",
+                id: "v1",
+                name: "submit_review",
+                arguments: { subject: "BOM", outcome: "no_issues", summary: "checked" },
+              },
+            ],
+          };
+        }
         return {
           role: "assistant",
           origin: input.target.provider,
@@ -221,7 +241,8 @@ describe("review before irreversible steps", () => {
     const s = scripted([[exportBundle]]);
     const { agent, events } = lead(dir, s.transport, host);
     await agent.runTurn("export");
-    expect(calls).toEqual(["workspace_fingerprints", "workspace_export_bundle"]);
+    // This fake host lists no evidence, so the gate falls back to what the session saw.
+    expect(calls).toEqual(["workspace_list_evidence", "workspace_fingerprints", "workspace_export_bundle"]);
     expect(events.filter((e) => e.type === "review_recommended")).toEqual([
       {
         type: "review_recommended",
@@ -500,10 +521,11 @@ describe("a delegation that brought nothing back", () => {
     sub: (input: ModelTurnInput) => AssistantBlock[],
     args: Record<string, unknown> = {},
     profiles?: AgentProfileRegistry,
+    submits: (input: ModelTurnInput) => boolean = () => false,
   ) {
     const dir = project();
     const { host } = fakeHost({ files: { "a.pcb": "h1" } });
-    const s = scripted([[review(args)], [exportBundle]], sub);
+    const s = scripted([[review(args)], [exportBundle]], sub, submits);
     const { agent, events } = lead(dir, s.transport, host, {
       router: routed(s.transport),
       ...(profiles ? { profiles } : {}),
@@ -556,11 +578,15 @@ describe("a delegation that brought nothing back", () => {
     const fp: { files: Record<string, string> } = { files: { "a.pcb": "h1" } };
     const { host } = fakeHost(fp);
     let reviews = 0;
-    const s = scripted([[review()], [review()], [exportBundle]], () => {
-      if (++reviews === 1) return [say("looks fine")];
-      fp.files = { "a.pcb": "h2" };
-      return [];
-    });
+    const s = scripted(
+      [[review()], [review()], [exportBundle]],
+      () => {
+        if (++reviews === 1) return [say("looks fine")];
+        fp.files = { "a.pcb": "h2" };
+        return [];
+      },
+      () => reviews === 0,
+    );
     const { agent, events } = lead(dir, s.transport, host);
     await agent.runTurn("go");
     expect(events.find((e) => e.type === "review_recommended")).toMatchObject({
@@ -570,15 +596,31 @@ describe("a delegation that brought nothing back", () => {
   });
 
   it("counts a panel where one reviewer gave findings, and says which gave none", async () => {
-    const r = await reviewThenExport((i) => (i.target.model === "qwen4-max" ? [] : [say("R5 is wrong")]), {
-      diversity: "panel",
-    });
+    const r = await reviewThenExport(
+      (i) => (i.target.model === "qwen4-max" ? [] : [say("R5 is wrong")]),
+      { diversity: "panel" },
+      undefined,
+      (i) => i.target.model !== "qwen4-max",
+    );
     expect(r.isError).toBe(false);
     expect(r.text).toContain(
       '--- Reviewer 1 (qwen/qwen4-max) ---\nSubagent "reviewer" did not finish: it gave no answer.',
     );
     expect(r.text).toContain("R5 is wrong");
     expect(r.reminded).toBe(false);
+  });
+
+  it("does not count a verdict handed in by a run that then said nothing", async () => {
+    // In a panel, so that the delegation as a whole succeeds and only the verdict is at stake.
+    const r = await reviewThenExport(
+      (i) => (i.target.model === "qwen4-max" ? [] : [say("R5 is wrong")]),
+      { diversity: "panel" },
+      undefined,
+      (i) => i.target.model === "qwen4-max",
+    );
+    expect(r.isError).toBe(false);
+    expect(r.text).toContain("No verdict was submitted");
+    expect(r.reminded).toBe(true);
   });
 
   it.each([
