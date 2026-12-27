@@ -1888,6 +1888,7 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
       room: maxTurns - 1 - step,
       ...(options.signal ? { signal: options.signal } : {}),
     });
+    step += continued.requests;
     if (continued.error !== undefined) {
       if (options.signal?.aborted || isAbortError(continued.error)) {
         options.onEvent?.({ type: "turn_aborted", role: options.profile.name, step });
@@ -1895,7 +1896,6 @@ export async function runSubAgent(options: SubAgentRunOptions): Promise<SubAgent
       throw continued.error;
     }
     reply = continued.reply;
-    step += continued.requests;
     repairToolNames(reply, allowedToolMap, knownToolNames(hostTools));
     history.push(reply);
     lastOrigin = reply.origin;

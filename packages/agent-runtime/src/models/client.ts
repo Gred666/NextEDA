@@ -156,7 +156,9 @@ export class OfficialSdkTransport implements ModelTransport {
           }
           const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
           const choice = choices[0] as Record<string, unknown> | undefined;
-          finishReason = choice?.finish_reason ?? finishReason;
+          if (typeof choice?.finish_reason === "string" && choice.finish_reason.length > 0) {
+            finishReason = choice.finish_reason;
+          }
           const delta = choice?.delta as Record<string, unknown> | undefined;
           if (!delta) continue;
           const rawReasoning = delta[reasoningField] ?? delta.reasoning_content ?? delta.reasoning;
@@ -562,7 +564,13 @@ export class OfficialSdkTransport implements ModelTransport {
               }
               const candidates = Array.isArray(chunk.candidates) ? chunk.candidates : [];
               const first = candidates[0] as Record<string, unknown> | undefined;
-              finishReason = first?.finishReason ?? finishReason;
+              if (
+                typeof first?.finishReason === "string" &&
+                first.finishReason.length > 0 &&
+                first.finishReason !== "FINISH_REASON_UNSPECIFIED"
+              ) {
+                finishReason = first.finishReason;
+              }
               const content = first?.content as Record<string, unknown> | undefined;
               const parts = Array.isArray(content?.parts) ? content.parts : [];
               for (const rawPart of parts) {
@@ -664,7 +672,9 @@ async function readAnthropicStream(
         block.input = `${typeof block.input === "string" ? block.input : ""}${delta.partial_json}`;
       }
     } else if (event.type === "message_delta") {
-      stopReason = event.delta?.stop_reason;
+      if (typeof event.delta?.stop_reason === "string" && event.delta.stop_reason.length > 0) {
+        stopReason = event.delta.stop_reason;
+      }
       // Only the counts this event names: the others stand as the first event gave them.
       for (const [name, value] of Object.entries(event.usage ?? {})) if (value != null) usage[name] = value;
     } else if (event.type === "message_stop") {
@@ -673,7 +683,7 @@ async function readAnthropicStream(
   }
   // The SDK's stream returns quietly when the connection ends early.
   if (!ended) throw new Error("Anthropic stream ended without a message_stop event.");
-  if (stopReason === undefined) throw new Error("Anthropic stream ended without a stop_reason.");
+  if (!stopReason) throw new Error("Anthropic stream ended without a stop_reason.");
   return { content, stop_reason: stopReason, usage };
 }
 

@@ -92,7 +92,11 @@ export async function continueCutReply(
       release();
       say(`${soFar || got ? "\n\n" : ""}${INTERRUPTED_NOTE}`);
       const added = got.slice(repeated(tail, got));
-      const kept = added ? join(reply, { ...reply, blocks: [] }, added) : reply;
+      const kept = !soFar
+        ? { ...reply, blocks: added ? [{ type: "text" as const, text: added }] : [] }
+        : added
+          ? join(reply, { ...reply, blocks: [] }, added)
+          : reply;
       return { reply: withNote(kept, INTERRUPTED_NOTE), requests, error };
     }
     release();
@@ -169,8 +173,11 @@ function join(reply: AssistantMessage, piece: AssistantMessage, added: string): 
   if (added) {
     const at = blocks.findLastIndex((b) => b.type === "text");
     const block = blocks[at] as TextBlock | undefined;
-    if (block) blocks[at] = { ...block, text: `${block.text}${added}` };
-    else blocks.push({ type: "text", text: added });
+    if (block) {
+      // Mutating the text invalidates any Gemini thoughtSignature tied to the previous text.
+      const { sig: _, ...plain } = block;
+      blocks[at] = { ...plain, text: `${block.text}${added}` };
+    } else blocks.push({ type: "text", text: added });
   }
   for (const block of piece.blocks) {
     if (block.type !== "tool_call") continue;
@@ -189,10 +196,10 @@ function join(reply: AssistantMessage, piece: AssistantMessage, added: string): 
 
 /** `note` as part of the reply's text, so it is what gets shown, saved and replayed. */
 function withNote(reply: AssistantMessage, note: string): AssistantMessage {
+  if (!textOf(reply).trim()) return { ...reply, blocks: [{ type: "text", text: note }] };
   const at = reply.blocks.findLastIndex((b) => b.type === "text");
   const blocks = [...reply.blocks];
-  if (at < 0) return { ...reply, blocks: [{ type: "text", text: note }] };
-  const block = blocks[at] as TextBlock;
-  blocks[at] = { ...block, text: `${block.text}\n\n${note}` };
+  const { sig: _, ...plain } = blocks[at] as TextBlock;
+  blocks[at] = { ...plain, text: `${plain.text}\n\n${note}` };
   return { ...reply, blocks };
 }

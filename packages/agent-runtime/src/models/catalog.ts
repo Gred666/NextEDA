@@ -76,7 +76,7 @@ export function messagesOutputLimit(registry: ProviderRegistry, providerId: stri
   const limits = messagesModelLimits(providerId, model);
   const own = registry.listedOutput(providerId, model) ?? limits?.[1] ?? UNKNOWN_OUTPUT;
   const window = registry.knownWindow(providerId, model) ?? limits?.[0];
-  return Math.min(own, DEFAULT_OUTPUT_CEILING, window ? Math.floor(window / 4) : own);
+  return Math.max(1, Math.min(own, DEFAULT_OUTPUT_CEILING, window ? Math.floor(window / 4) : own));
 }
 
 /**

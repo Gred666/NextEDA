@@ -320,7 +320,7 @@ export class ProviderRegistry {
     const provider = this.providers.get(providerId);
     const key = windowKey(providerId, model);
     const stated =
-      this.knownWindow(providerId, model) ??
+      this.statedKnownWindow(providerId, model) ??
       this.contextLimit(providerId, model) ??
       tokenCount(provider?.defaultContextWindow) ??
       (provider && !isUnknownEndpoint(provider) ? undefined : UNKNOWN_MODEL_WINDOW);
@@ -328,8 +328,7 @@ export class ProviderRegistry {
     return cap === undefined ? stated : Math.min(stated ?? cap, cap);
   }
 
-  /** The window someone stated, served or published: `contextWindow` without its fallback guesses. */
-  knownWindow(providerId: string, model: string): number | undefined {
+  private statedKnownWindow(providerId: string, model: string): number | undefined {
     const provider = this.providers.get(providerId);
     const catalog = this.catalog === undefined ? defaultModelCatalog : this.catalog;
     return (
@@ -338,6 +337,13 @@ export class ProviderRegistry {
       PUBLISHED_WINDOWS[providerId]?.[model] ??
       tokenCount(catalog?.(providerId, model, provider))
     );
+  }
+
+  /** The window someone stated, served, published, or proved by refusal: `contextWindow` without fallback guesses. */
+  knownWindow(providerId: string, model: string): number | undefined {
+    const stated = this.statedKnownWindow(providerId, model);
+    const cap = this.caps.get(windowKey(providerId, model));
+    return cap === undefined ? stated : Math.min(stated ?? cap, cap);
   }
 
   /** How much context the user wants used for this model, if they said (`contextLimits`). */
@@ -371,7 +377,8 @@ export class ProviderRegistry {
   }
 
   rememberListedOutput(providerId: string, model: string, tokens: number): void {
-    this.listedOutputs.set(windowKey(providerId, model), tokens);
+    const n = tokenCount(tokens);
+    if (n !== undefined) this.listedOutputs.set(windowKey(providerId, model), n);
   }
 
   listedOutput(providerId: string, model: string): number | undefined {

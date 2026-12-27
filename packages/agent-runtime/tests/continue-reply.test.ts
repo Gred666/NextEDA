@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { continueCutReply } from "../src/continue-reply.js";
 import {
   type AgentEvent,
   type AssistantMessage,
@@ -715,5 +716,139 @@ describe("the default output limit on the Messages wire", () => {
     expect(agentFor("anthropic", "claude-haiku-4-5")).toBe(138_000);
     expect(agentFor("anthropic", "claude-opus-5-6")).toBe(256_000);
     expect(agentFor("local", "qwen", 32_768)).toBe(19_660);
+  });
+
+  it("honours a server-proved window cap and ignores invalid listed outputs", () => {
+    const reg = new ProviderRegistry([
+      { id: "relay", name: "r", wireApi: "anthropic-messages", baseUrl: "http://x" },
+    ]);
+    reg.capContextWindow("anthropic", "claude-opus-5-6", 32_000);
+    expect(messagesOutputLimit(reg, "anthropic", "claude-opus-5-6")).toBe(8_000);
+
+    reg.rememberListedOutput("relay", "bad-zero", 0);
+    reg.rememberListedOutput("relay", "bad-neg", -100);
+    expect(messagesOutputLimit(reg, "relay", "bad-zero")).toBe(8_192);
+    expect(messagesOutputLimit(reg, "relay", "bad-neg")).toBe(8_192);
+  });
+});
+
+describe("verifier regression tests", () => {
+  it("refuses empty finish_reason, FINISH_REASON_UNSPECIFIED, and null stop_reason", async () => {
+    const send = async (api: WireApi, body: string) => {
+      const { baseUrl } = await serve([body]);
+      return new OfficialSdkTransport({ env: {} }).complete({
+        target: { provider: "fake", model: "m", wireApi: api, baseUrl, apiKey: "t" },
+        system: "s",
+        tools: [],
+        history: [{ role: "user", blocks: [{ type: "text", text: "go" }] }],
+        onDelta: () => {},
+      });
+    };
+
+    await expect(
+      send("openai-chat-completions", sse([{ choices: [{ delta: { content: "半" }, finish_reason: "" }] }])),
+    ).rejects.toThrow("finish_reason");
+
+    await expect(
+      send("gemini-generate-content", sse([geminiChunk([{ text: "半" }], "FINISH_REASON_UNSPECIFIED")])),
+    ).rejects.toThrow("finishReason");
+
+    const start = { type: "message_start", message: anthropicMessage([], null) };
+    await expect(
+      send(
+        "anthropic-messages",
+        sse([start, { type: "message_delta", delta: { stop_reason: null } }, { type: "message_stop" }]),
+      ),
+    ).rejects.toThrow("stop_reason");
+  });
+
+  it("drops stale Gemini text thoughtSignature when mutating text in join or withNote", async () => {
+    const first: AssistantMessage = {
+      role: "assistant",
+      origin: "gemini",
+      cutOff: true,
+      blocks: [{ type: "text", text: "半句", sig: "sig-piece-1" }],
+    };
+    const joined = await continueCutReply(first, {
+      history: [{ role: "user", blocks: [{ type: "text", text: "go" }] }],
+      send: async () => ({
+        role: "assistant",
+        origin: "gemini",
+        blocks: [{ type: "text", text: "后半句" }],
+      }),
+      onPiece: () => {},
+      room: 2,
+    });
+    expect(joined.reply.blocks[0]).toEqual({ type: "text", text: "半句后半句" });
+
+    const stillCut = await continueCutReply(first, {
+      history: [{ role: "user", blocks: [{ type: "text", text: "go" }] }],
+      send: async () => {
+        throw new Error("should not send");
+      },
+      onPiece: () => {},
+      room: 0,
+    });
+    expect(stillCut.reply.blocks[0]).toEqual({
+      type: "text",
+      text: expect.stringContaining("半句"),
+    });
+    expect(stillCut.reply.blocks[0]).not.toHaveProperty("sig");
+  });
+
+  it("treats blank text as no text when retry fails, aborts with partial output, or has no room", async () => {
+    const blankFirst: AssistantMessage = {
+      role: "assistant",
+      origin: "anthropic",
+      cutOff: true,
+      blocks: [
+        { type: "thinking", payload: { kind: "anthropic_thinking", thinking: "long", signature: "s1" } },
+        { type: "text", text: "\n\n" },
+      ],
+    };
+    const noRoom = await continueCutReply(blankFirst, {
+      history: [{ role: "user", blocks: [{ type: "text", text: "go" }] }],
+      send: async () => {
+        throw new Error("unused");
+      },
+      onPiece: () => {},
+      room: 0,
+    });
+    expect(noRoom.reply.blocks).toEqual([{ type: "text", text: expect.stringContaining("全用在思考上了") }]);
+    expect(textOf(noRoom.reply).startsWith("\n")).toBe(false);
+
+    const abortedRetry = await continueCutReply(blankFirst, {
+      history: [{ role: "user", blocks: [{ type: "text", text: "go" }] }],
+      send: async (_h, onDelta) => {
+        onDelta?.({ type: "text_delta", text: "部分" });
+        throw new Error("boom");
+      },
+      onDelta: () => {},
+      onPiece: () => {},
+      room: 2,
+    });
+    expect(abortedRetry.error).toBeInstanceOf(Error);
+    expect(abortedRetry.reply.blocks).toEqual([
+      { type: "text", text: "部分\n\n（回复中断了，这条还没写完。）" },
+    ]);
+  });
+
+  it("records one ledger step per continuation request", async () => {
+    const wire = WIRES[0] as Wire;
+    const run = await lead(wire, [
+      { text: ["一"], end: "cut" },
+      { text: ["二"], end: "stop" },
+    ]);
+    await run.run();
+    const root = path.dirname(path.dirname(path.dirname(run.store.filePath)));
+    const lines = readFileSync(path.join(root, ".nexteda", "turns", "s1.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    const steps = lines.filter((r) => r.kind === "step");
+    expect(steps).toEqual([
+      expect.objectContaining({ step: 1, finish: "output_limit", inputTokens: 5, outputTokens: 3 }),
+      expect.objectContaining({ step: 2, finish: "end", inputTokens: 5, outputTokens: 3 }),
+    ]);
   });
 });
