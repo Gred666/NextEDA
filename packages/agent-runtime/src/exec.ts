@@ -36,6 +36,8 @@ export interface ExecCommandOptions {
   postExitWaitMs?: number;
   approvalEpoch?: number;
   signal?: AbortSignal;
+  /** Closes the confirmation card when whatever asked for the command has ended. */
+  withdrawn?: AbortSignal;
 }
 
 export interface ExecCommandResult {
@@ -108,7 +110,7 @@ export async function execProjectCommand(
   policy: PolicyEngine,
   options: ExecCommandOptions,
 ): Promise<ExecCommandResult> {
-  if (options.signal?.aborted) {
+  if (options.signal?.aborted || options.withdrawn?.aborted) {
     return {
       executed: false,
       exitCode: null,
@@ -124,6 +126,7 @@ export async function execProjectCommand(
     options.command,
     `Run local command in project directory: ${options.command}`,
     options.approvalEpoch,
+    options.withdrawn,
   );
   if (!auth.approved) {
     return {
@@ -137,8 +140,8 @@ export async function execProjectCommand(
     };
   }
 
-  // Re-check signal after async approval handler so a cancelled command never spawns.
-  if (options.signal?.aborted) {
+  // Re-check signal and card withdrawal after async approval handler so a cancelled command never spawns.
+  if (options.signal?.aborted || options.withdrawn?.aborted) {
     return {
       executed: false,
       exitCode: null,

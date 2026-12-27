@@ -45,6 +45,8 @@ export type LedgerEntry =
       ms: number;
       status: "ok" | "error" | "blocked";
       error?: string;
+      /** The script or delegation the call was made for. */
+      parentCallId?: string;
       subagentRunId?: string;
     }
   | { kind: "run_start"; role: string; runId: string }
