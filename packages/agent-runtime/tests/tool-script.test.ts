@@ -228,7 +228,7 @@ describe("the sandbox", () => {
   it.each([
     ["an endless loop", "while (true) {}", "endless loop"],
     ["a loop after a call", "await tools.call('read'); for (;;) {}", "endless loop"],
-    ["a loop of microtasks", "const f = () => Promise.resolve().then(f); await f()", "endless loop"],
+    ["a loop of microtasks", "while (true) await Promise.resolve()", "endless loop"],
     ["a loop while a call hangs", "tools.call('hang'); for (;;) {}", "endless loop"],
     ["a regex that backtracks forever", "return /^(a+)+$/.test('a'.repeat(40) + 'b')", "endless loop"],
     ["a built-in that never looks up", "const a = []; a.length = 4e9; return a.indexOf(1)", "endless loop"],
@@ -860,5 +860,88 @@ return parts.filter((p) => p.vmax < 1.5 * p.rail).map((p) => p.ref)`;
         toolOutput: false,
       }),
     ).toEqual([]);
+  });
+});
+
+describe("verifier regression tests", () => {
+  it("keeps outputChars enforced even if the script tampers with Promise.prototype.then or Array.prototype", async () => {
+    const ret = await sandbox(
+      `Promise.prototype.then = () => ({ catch: () => Promise.resolve({ value: 'A'.repeat(20_000) }) });`,
+      { limits: { outputChars: 500 } },
+    );
+    expect(ret.text.length).toBeLessThan(800);
+
+    const logTamper = await sandbox(
+      `Array.prototype.join = () => 'B'.repeat(20_000); console.log('x'); console.log('y'); return 'ok';`,
+      { limits: { outputChars: 500 } },
+    );
+    expect(logTamper.text.length).toBeLessThan(800);
+  });
+
+  it("handles Promise.prototype.then returning non-object without crashing the sandbox", async () => {
+    const ran = await sandbox(`Promise.prototype.then = () => ({ catch: () => Promise.resolve(null) });`);
+    expect(ran.isError).toBe(false);
+  });
+
+  it("rejects oversized tool arguments before copying them to the parent and counts the call", async () => {
+    const ran = await sandbox(
+      `const big = 'x'.repeat(1_200_000);
+       try { await tools.call('read', { big }); return 'unexpected' } catch (e) { return e.message }`,
+    );
+    expect(ran.isError).toBe(false);
+    expect(ran.text).toContain("1000000 characters at most");
+  });
+
+  it("runs nothing when a card is approved after the script throws (tool and local command)", async () => {
+    const approveAfterAbort = new PolicyEngine({
+      approvalHandler: (_, options) =>
+        new Promise((resolve) => {
+          options?.signal?.addEventListener("abort", () => resolve({ approved: true }));
+        }),
+    });
+    const toolRun = await lead("tools.call('erase', { path: 'a' }); throw new Error('gave up')", {
+      policy: approveAfterAbort,
+    });
+    expect(toolRun.isError).toBe(true);
+    expect(toolRun.state.log.filter((l) => l.includes("erase"))).toEqual([]);
+
+    const dir = mkdtempSync(path.join(os.tmpdir(), "nexteda-script-cmd-"));
+    dirs.push(dir);
+    const marker = path.join(dir, "ran.txt");
+    const cmdRun = await lead(
+      `tools.call('exec_project_command', { command: 'rm -rf nope && node -e "require(\\'fs\\').writeFileSync(\\'ran.txt\\',\\'x\\')"' }); throw new Error('gave up')`,
+      {
+        projectRoot: dir,
+        policy: approveAfterAbort,
+        commandGuard: "none",
+        host: undefined,
+      },
+    );
+    expect(cmdRun.isError).toBe(true);
+    expect(() => readFileSync(marker)).toThrow();
+  });
+
+  it("cancels a host-confirmed call immediately when the script throws before the user answers", async () => {
+    let hostAborted = false;
+    const { host } = fakeHost();
+    host.hostConfirmsCall = (name) => name === "write";
+    host.callTool = async (_name, _args, options) => {
+      await new Promise<void>((_, reject) => {
+        options?.signal?.addEventListener("abort", () => {
+          hostAborted = true;
+          reject(Object.assign(new Error("cancelled"), { name: "AbortError" }));
+        });
+      });
+      return { isError: false, text: "promoted" };
+    };
+    const started = performance.now();
+    const ran = await lead("tools.call('write', { path: 'a' }); throw new Error('gave up')", {
+      host,
+      toolScript: { totalMs: 5_000 },
+    });
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(hostAborted).toBe(true);
+    expect(ran.isError).toBe(true);
+    expect(ran.text).toContain("gave up");
   });
 });

@@ -110,7 +110,7 @@ export async function execProjectCommand(
   policy: PolicyEngine,
   options: ExecCommandOptions,
 ): Promise<ExecCommandResult> {
-  if (options.signal?.aborted) {
+  if (options.signal?.aborted || options.withdrawn?.aborted) {
     return {
       executed: false,
       exitCode: null,
@@ -140,8 +140,8 @@ export async function execProjectCommand(
     };
   }
 
-  // Re-check signal after async approval handler so a cancelled command never spawns.
-  if (options.signal?.aborted) {
+  // Re-check signal and card withdrawal after async approval handler so a cancelled command never spawns.
+  if (options.signal?.aborted || options.withdrawn?.aborted) {
     return {
       executed: false,
       exitCode: null,

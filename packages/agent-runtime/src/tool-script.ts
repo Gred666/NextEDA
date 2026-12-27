@@ -71,13 +71,14 @@ export interface SandboxData {
   specs: ToolSpec[];
   memoryBytes: number;
   outputChars: number;
+  maxArgsChars: number;
 }
 export type ToSandbox = { id: number; ok: boolean; text: string };
 export type FromSandbox =
   | { type: "busy" }
   | { type: "idle" }
   | { type: "log"; line: string }
-  | { type: "call"; id: number; name: string; args: string }
+  | { type: "call"; id: number; name: string; args: string; oversized?: true }
   | { type: "done"; value?: string; error?: string };
 
 /** What an inner call knows of the script it is made from. */
@@ -147,6 +148,7 @@ export async function runToolScript(options: ToolScriptOptions): Promise<{ text:
       })),
       memoryBytes: limits.memoryBytes,
       outputChars: limits.outputChars,
+      maxArgsChars: MAX_ARGS_CHARS,
     } satisfies SandboxData,
     env: {},
     resourceLimits: { maxOldGenerationSizeMb: 256, stackSizeMb: 4 },
@@ -190,6 +192,7 @@ export async function runToolScript(options: ToolScriptOptions): Promise<{ text:
     };
   });
   const cancel = (why: string) => {
+    if (ended) return;
     failure ??= why;
     for (const record of records) if (record.state === "running") record.state = "unknown";
     queue.length = 0;
@@ -203,6 +206,7 @@ export async function runToolScript(options: ToolScriptOptions): Promise<{ text:
   const waitedBefore = options.waitedMs();
   let total: NodeJS.Timeout | undefined;
   const checkTotal = () => {
+    if (ended) return;
     const spent = performance.now() - startedAt - (options.waitedMs() - waitedBefore);
     if (spent < limits.totalMs) {
       total = setTimeout(checkTotal, limits.totalMs - spent);
@@ -252,7 +256,7 @@ export async function runToolScript(options: ToolScriptOptions): Promise<{ text:
       return cancel(`It ran into the limit of ${limits.calls} tool calls.`);
     }
     const { id, name } = message;
-    if (name.length + message.args.length > MAX_ARGS_CHARS) {
+    if (message.oversized || name.length + message.args.length > MAX_ARGS_CHARS) {
       return answer(id, false, `A call's arguments may hold ${MAX_ARGS_CHARS} characters at most.`);
     }
     const record: Record_ = {
@@ -265,9 +269,17 @@ export async function runToolScript(options: ToolScriptOptions): Promise<{ text:
       return answer(id, false, `"${name}" cannot be called from a script. Call it directly.`);
     }
     // `JSON.stringify` of a function or a symbol gives no JSON at all.
-    const args = /^\s*\{/.test(message.args)
-      ? (JSON.parse(message.args) as Record<string, unknown>)
-      : undefined;
+    let args: Record<string, unknown> | undefined;
+    if (/^\s*\{/.test(message.args)) {
+      try {
+        const parsed: unknown = JSON.parse(message.args);
+        if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+          args = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // Malformed JSON: reject cleanly instead of throwing on the worker message handler.
+      }
+    }
     if (!args) {
       return answer(id, false, "The arguments of a tool call must be an object.");
     }
@@ -368,9 +380,12 @@ function payloadOf(block: ToolResultBlock, notes: Set<string>): string {
   const images = block.blocks.filter((b) => b.type === "image").length;
   if (images === 0) return text;
   const note = `${images} picture(s) left out: scripts cannot see them, call the tool directly to look.`;
-  if (text.startsWith("{")) {
+  if (text.trimStart().startsWith("{")) {
     try {
-      return JSON.stringify({ ...JSON.parse(text), imagesLeftOut: note });
+      const parsed: unknown = JSON.parse(text);
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return JSON.stringify({ ...(parsed as Record<string, unknown>), imagesLeftOut: note });
+      }
     } catch {
       // Text that only looks like JSON: the call itself went well.
     }

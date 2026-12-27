@@ -2542,13 +2542,20 @@ async function dispatchToolCall(options: {
     return errorToolResult(call, `No MCP host attached for tool ${call.name}`);
   }
 
+  if (signal?.aborted || options.withdrawn?.aborted) {
+    const reason = "Cancelled before it ran.";
+    onEvent?.({ type: "tool_blocked", ...of, reason });
+    return errorToolResult(call, reason);
+  }
+
+  const hostConfirms = host.hostConfirmsCall?.(call.name) === true;
   const auth = await policy.authorizeToolCall(
     call.name,
     // The decision card must show what is being approved, not only which tool.
     `Invoke host MCP tool "${call.name}" with arguments ${JSON.stringify(call.arguments)}`,
     undefined,
     toolSpec?.annotations,
-    host.hostConfirmsCall?.(call.name) === true,
+    hostConfirms,
     options.withdrawn,
   );
   if (!auth.approved) {
@@ -2563,14 +2570,21 @@ async function dispatchToolCall(options: {
   }
 
   // The card may have been answered after the call was abandoned: then nothing is to run.
-  if (signal?.aborted) {
+  if (signal?.aborted || options.withdrawn?.aborted) {
     const reason = "Cancelled before it ran.";
     onEvent?.({ type: "tool_blocked", ...of, reason });
     return errorToolResult(call, reason);
   }
 
   // The signal reaches the host as notifications/cancelled, so an abandoned call is not written.
-  const res = await host.callTool(call.name, call.arguments, { signal });
+  // When the host itself asks for confirmation, withdraw its elicitation card too if the script ended.
+  const callSignal =
+    hostConfirms && options.withdrawn
+      ? signal
+        ? AbortSignal.any([signal, options.withdrawn])
+        : options.withdrawn
+      : signal;
+  const res = await host.callTool(call.name, call.arguments, { signal: callSignal });
   // The links stay out of the gate: they are short, and the model needs them to open a picture.
   const linked =
     options.linkedFiles?.add(

@@ -14,6 +14,10 @@ const BOOT = `(specs, maxChars, call, log) => {
   const { stringify, parse } = JSON;
   const apply = Reflect.apply;
   const slice = String.prototype.slice;
+  const map = Array.prototype.map;
+  const join = Array.prototype.join;
+  const then = Promise.prototype.then;
+  const catch_ = Promise.prototype.catch;
   const cut = (s) => s.length > maxChars ? apply(slice, s, [0, maxChars]) + "\\n[output cut at " + maxChars + " of " + s.length + " characters]" : s;
   // A guessed field name must fail loudly: read as undefined, a check over it silently passes.
   const strict = (value) => value === null || typeof value !== "object" ? value : new Proxy(value, {
@@ -31,7 +35,7 @@ const BOOT = `(specs, maxChars, call, log) => {
   let left = maxChars;
   const print = (...parts) => {
     if (left <= 0) return;
-    const line = parts.map(show).join(" ");
+    const line = apply(join, apply(map, parts, [show]), [" "]);
     log(line.length > left ? apply(slice, line, [0, left]) + " [output cut]" : line);
     left -= line.length + 1;
   };
@@ -42,14 +46,27 @@ const BOOT = `(specs, maxChars, call, log) => {
   };
   // QuickJS throws null when it has no memory left to make the error.
   const failed = (e) => ({ error: e === null ? "InternalError: out of memory" : cut(e instanceof Error ? e.name + ": " + e.message : "thrown: " + show(e)) });
-  return (main) => main().then((v) => ({ value: v === undefined ? "" : cut(show(v)) })).catch(failed);
+  return (main) => apply(catch_, apply(then, main(), [(v) => ({ value: v === undefined ? "" : cut(show(v)) })]), [failed]);
 }`;
 
 if (!parentPort) throw new Error("script-worker runs only as a worker thread");
 const port: MessagePort = parentPort;
-const { code, specs, memoryBytes, outputChars } = workerData as SandboxData;
+const { code, specs, memoryBytes, outputChars, maxArgsChars } = workerData as SandboxData;
 const post = (message: FromSandbox) => port.postMessage(message);
-const done = (result: { value?: string; error?: string }) => post({ type: "done", ...result });
+const clampHost = (text: string, limit: number): string => {
+  const alreadyCut = new RegExp(`\\n\\[output cut at ${limit} of \\d+ characters\\]$`).exec(text);
+  if (alreadyCut && alreadyCut.index <= limit) return text;
+  return text.length > limit
+    ? `${text.slice(0, limit)}\n[output cut at ${limit} of ${text.length} characters]`
+    : text;
+};
+// Enforce output caps on the trusted host side too: VM prototype tampering must never bypass them.
+const done = (result: { value?: string; error?: string }) =>
+  post({
+    type: "done",
+    ...(result.value !== undefined ? { value: clampHost(result.value, outputChars) } : {}),
+    ...(result.error !== undefined ? { error: clampHost(result.error, outputChars) } : {}),
+  });
 
 // Not at the top level: the desktop bundles this file as CommonJS.
 async function main(): Promise<void> {
@@ -62,16 +79,30 @@ async function main(): Promise<void> {
 
   const pending = new Map<number, QuickJSDeferredPromise>();
   let calls = 0;
+  let logCharsLeft = outputChars;
   const callFn = vm.newFunction("call", (name, args) => {
     const id = ++calls;
     const deferred = vm.newPromise();
     pending.set(id, deferred);
-    post({ type: "call", id, name: vm.getString(name), args: vm.getString(args) });
+    const nameStr = vm.getString(name);
+    const argsStr = vm.getString(args);
+    // Reject oversized arguments before copying megabytes over postMessage into the parent thread.
+    if (nameStr.length + argsStr.length > maxArgsChars) {
+      post({ type: "call", id, name: "", args: "", oversized: true });
+    } else {
+      post({ type: "call", id, name: nameStr, args: argsStr });
+    }
     return deferred.handle;
   });
   // Braces: the library reads whatever a host function returns as its result, and `postMessage` returns `true`.
   const logFn = vm.newFunction("log", (line) => {
-    post({ type: "log", line: vm.getString(line) });
+    if (logCharsLeft <= 0) return;
+    const raw = vm.getString(line);
+    const alreadyCut = raw.endsWith(" [output cut]") && raw.length <= logCharsLeft + 13;
+    const bounded =
+      alreadyCut || raw.length <= logCharsLeft ? raw : `${raw.slice(0, logCharsLeft)} [output cut]`;
+    logCharsLeft -= bounded.length + 1;
+    post({ type: "log", line: bounded });
   });
   let outcome: ReturnType<typeof vm.newPromise>["handle"];
 
@@ -85,7 +116,18 @@ async function main(): Promise<void> {
     const state = vm.getPromiseState(outcome);
     if (state.type === "rejected") done({ error: describe(vm.dump(state.error)) });
     else if (state.type === "fulfilled") {
-      const result = vm.dump(state.value) as { value?: string; error?: string };
+      const dumped = vm.dump(state.value);
+      const result: { value?: string; error?: string } =
+        dumped && typeof dumped === "object"
+          ? {
+              ...(typeof (dumped as { value?: unknown }).value === "string"
+                ? { value: (dumped as { value: string }).value }
+                : {}),
+              ...(typeof (dumped as { error?: unknown }).error === "string"
+                ? { error: (dumped as { error: string }).error }
+                : {}),
+            }
+          : { value: dumped === undefined ? "" : String(dumped) };
       // Calls the script did not wait for still run before it counts as finished.
       if (result.error !== undefined || pending.size === 0) done(result);
       else post({ type: "idle" });
