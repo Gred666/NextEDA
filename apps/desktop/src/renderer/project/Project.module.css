@@ -303,6 +303,7 @@
   overflow-wrap: anywhere;
 }
 
+.text:disabled,
 .solid:disabled,
 .outlined:disabled {
   opacity: 0.5;

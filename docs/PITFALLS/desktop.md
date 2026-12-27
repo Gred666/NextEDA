@@ -222,3 +222,7 @@ Claude Sonnet 5.6 起，思考块之前的 `system`、`tools`、消息变过就�
 2026-12-26 在 `546-agent-roles` 这个工作区里跑 `playwright test roles`，本来只想跑 3 条，结果 8 个文件 52 条全跑了：每个文件的路径里都有「roles」。其中没有自己带 `--user-data-dir` 的几个（`agent-worker`、`chat-ui`、`host-failure`、`shell`）读的是本机真实设置，11 条因此失败（设置里选的厂商没有密钥）。
 
 写到文件名：`playwright test e2e/roles.spec.ts`。拿不准时先加 `--list`，它只列不跑。
+
+## 从 popover 菜单里弹模态框，关掉后焦点掉到页面开头（2026-12-26）
+
+项目菜单的按钮原来带 `popoverTargetAction="hide"`，点击处理里又开了模态框。React 在点击事件里同步跑完副作用，`showModal()` 早于菜单收起，记下的「原来的焦点」是菜单里那一项；框关掉时它已经藏起来了，焦点落到 `body`（真窗口实测）。做法：菜单里的动作一律先 `hidePopover()` 再做事，焦点回到点开菜单的按钮（`ProjectMenu.tsx` 的 `closing`，`e2e/host.spec.ts` 有断言）；不用 `popoverTargetAction="hide"`。另外，对话框要在还挂着时 `close()` 再卸载，直接卸载不还焦点。
