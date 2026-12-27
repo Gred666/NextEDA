@@ -20,6 +20,7 @@ export function ProjectDialogs({
   change: (leaving: Leaving, action: () => Promise<ProjectView | null>) => Promise<boolean>;
   actions: ProjectActions;
 }) {
+  const confirming = useRef(false);
   return (
     <>
       {actions.openInEda && <OpenInEdaDialog onClose={() => actions.setOpenInEda(false)} />}
@@ -28,9 +29,15 @@ export function ProjectDialogs({
           name={project.dir ? baseName(project.dir) : ""}
           onCancel={() => actions.setTrustAsked(false)}
           onConfirm={async () => {
-            // 还有一轮在跑、用户选了先不信任时，这个框留着
-            if (await change("trust", () => window.nexteda.project.setTrusted(true)))
-              actions.setTrustAsked(false);
+            if (confirming.current) return;
+            confirming.current = true;
+            try {
+              // 还有一轮在跑、用户选了先不信任时，这个框留着
+              if (await change("trust", () => window.nexteda.project.setTrusted(true)))
+                actions.setTrustAsked(false);
+            } finally {
+              confirming.current = false;
+            }
           }}
         />
       )}

@@ -69,23 +69,34 @@ export function stopWords(leaving: Leaving, stake: Stake) {
 /** `ask` 在没有东西会丢时立刻放行；否则弹框问，同意就先按停止、等这一轮结束再放行 */
 export function useStopGate(chat: { state: ChatState; cancel: () => void }, project: ProjectView) {
   const [asked, setAsked] = useState<{ leaving: Leaving; answer: (go: boolean) => void } | null>(null);
+  const pending = useRef<((go: boolean) => void) | null>(null);
   const stake = atStake(chat.state, project);
   // 框开着时这一轮自己做完了：用户可能还在读，字不动
   const last = useRef(stake);
   if (stake) last.current = stake;
 
-  const ask = (leaving: Leaving) =>
-    stake
-      ? new Promise<boolean>((resolve) =>
-          setAsked({
-            leaving,
-            answer: (go) => {
-              setAsked(null);
-              resolve(go);
-            },
-          }),
-        )
-      : Promise.resolve(true);
+  useEffect(
+    () => () => {
+      pending.current?.(false);
+    },
+    [],
+  );
+
+  const ask = (leaving: Leaving) => {
+    // 已有确认框在等回答时不再顶掉它，也不允许趁这一轮刚结束绕过未关的框
+    if (pending.current) return Promise.resolve(false);
+    if (!stake) return Promise.resolve(true);
+    return new Promise<boolean>((resolve) => {
+      const answer = (go: boolean) => {
+        if (pending.current !== answer) return;
+        pending.current = null;
+        setAsked(null);
+        resolve(go);
+      };
+      pending.current = answer;
+      setAsked({ leaving, answer });
+    });
+  };
 
   const dialog = asked && last.current && (
     <StopDialog
@@ -111,6 +122,8 @@ function StopDialog({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [stopping, setStopping] = useState(false);
+  const stoppingRef = useRef(false);
+  const settled = useRef(false);
   const answer = useRef(onAnswer);
   answer.current = onAnswer;
 
@@ -119,8 +132,10 @@ function StopDialog({
     if (el && !el.open) el.showModal();
   }, []);
 
-  // 自己关掉再回话：对话框还在页面上时 close()，焦点才回得到原处
+  // 自己关掉再回话：对话框还在页面上时 close()，焦点才回得到原处；settled 挡住原生 close 事件和超时竞态重复回话
   const finish = useRef((go: boolean) => {
+    if (settled.current) return;
+    settled.current = true;
     dialog.current?.close();
     answer.current(go);
   }).current;
@@ -141,14 +156,16 @@ function StopDialog({
       aria-labelledby="stop-title"
       aria-describedby="stop-body"
       // 停止已经发出去了，这时按 Esc 收不回来
-      onCancel={(e) => stopping && e.preventDefault()}
-      onClose={() => !stopping && onAnswer(false)}
+      onCancel={(e) => stoppingRef.current && e.preventDefault()}
+      onClose={() => !stoppingRef.current && finish(false)}
     >
       <form
         className={styles.dialogForm}
         onSubmit={(e) => {
           e.preventDefault();
+          if (stoppingRef.current || settled.current) return;
           if (!running) return finish(true);
+          stoppingRef.current = true;
           onStop();
           setStopping(true);
         }}

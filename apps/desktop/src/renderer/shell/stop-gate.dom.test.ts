@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectView } from "../../shared/project";
 import { type ChatState, chatReducer, initialChatState } from "../chat/chat-state";
+import { SettingsDialog } from "../settings/SettingsDialog";
 import { atStake, type Leaving, STOP_WAIT_MS, stopWords, useStopGate } from "./StopGate";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -90,12 +91,14 @@ function Harness({ state, cancel }: { state: ChatState; cancel: () => void }) {
 
 describe("停下再做", () => {
   beforeAll(() => {
-    // jsdom 没有实现模态对话框
+    // jsdom 没有实现模态对话框；真实浏览器里 close() 会派发 close 事件
     HTMLDialogElement.prototype.showModal = function () {
       this.open = true;
     };
     HTMLDialogElement.prototype.close = function () {
+      if (!this.open) return;
       this.open = false;
+      this.dispatchEvent(new Event("close"));
     };
   });
   beforeEach(() => vi.useFakeTimers());
@@ -170,6 +173,98 @@ describe("停下再做", () => {
     expect(g.host.querySelector("h2")?.textContent).toBe("停下正在做的事，换项目吗？");
     await g.press("停下并换项目");
     expect(g.cancel).not.toHaveBeenCalled();
+    expect(g.answered).toHaveBeenCalledOnce();
     expect(g.answered).toHaveBeenCalledWith(true);
+  });
+  it("已有确认框开着时再触发别的动作：直接拒绝新请求，不顶掉原框也不悬空前一个 Promise", async () => {
+    const g = mount(running);
+    await g.ask();
+    const second = vi.fn();
+    await act(async () => {
+      void gate.ask("close").then(second);
+    });
+    expect(second).toHaveBeenCalledWith(false);
+    expect(g.host.querySelector("h2")?.textContent).toBe("停下正在做的事，换项目吗？");
+
+    // 即使这一轮刚好自己结束，只要前一个框还开着，也不能绕过它直接放行
+    g.show(ended);
+    const third = vi.fn();
+    await act(async () => {
+      void gate.ask("readonly").then(third);
+    });
+    expect(third).toHaveBeenCalledWith(false);
+    expect(g.host.querySelector("h2")?.textContent).toBe("停下正在做的事，换项目吗？");
+
+    await g.press("先不换");
+    expect(g.answered).toHaveBeenCalledOnce();
+    expect(g.answered).toHaveBeenCalledWith(false);
+  });
+  it("连续两次同步提交确认，只发一次停止，且停止期间按 Esc 被拦住", async () => {
+    const g = mount(running);
+    await g.ask();
+    const form = g.host.querySelector("form") as HTMLFormElement;
+    const dlg = g.host.querySelector("dialog") as HTMLDialogElement;
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(g.cancel).toHaveBeenCalledOnce();
+    const cancelEv = new Event("cancel", { cancelable: true });
+    await act(async () => {
+      dlg.dispatchEvent(cancelEv);
+    });
+    expect(cancelEv.defaultPrevented).toBe(true);
+    expect(g.answered).not.toHaveBeenCalled();
+    g.show(ended);
+    await tick(0);
+    expect(g.answered).toHaveBeenCalledOnce();
+    expect(g.answered).toHaveBeenCalledWith(true);
+  });
+  it("SettingsDialog 等待 beforeSave 期间再次提交不会重入保存", async () => {
+    const save = vi.fn().mockResolvedValue({ ok: true });
+    let resolveAsk!: (go: boolean) => void;
+    const beforeSave = vi.fn(
+      () =>
+        new Promise<boolean>((r) => {
+          resolveAsk = r;
+        }),
+    );
+    const onClose = vi.fn();
+    const prev = (window as unknown as { nexteda?: unknown }).nexteda;
+    (window as unknown as { nexteda: unknown }).nexteda = {
+      appInfo: vi.fn().mockResolvedValue({ version: "0.0.0" }),
+      notices: vi.fn().mockResolvedValue({ state: "missing", reason: "none" }),
+      openExternal: vi.fn(),
+      settings: {
+        get: vi.fn().mockResolvedValue({
+          settings: { lead: { provider: "anthropic", model: "claude-sonnet-5-6", effort: "medium" } },
+          keys: { anthropic: false, openai: false, google: false, custom: false },
+          envKeys: { anthropic: false, openai: false, google: false, custom: false },
+          encryption: { available: true },
+        }),
+        save,
+      },
+    };
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(createElement(SettingsDialog, { beforeSave, onClose }));
+      });
+      const form = host.querySelector("form") as HTMLFormElement;
+      await act(async () => {
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      });
+      expect(beforeSave).toHaveBeenCalledOnce();
+      await act(async () => {
+        resolveAsk(true);
+      });
+      expect(save).toHaveBeenCalledOnce();
+      expect(onClose).toHaveBeenCalledOnce();
+    } finally {
+      act(() => root.unmount());
+      (window as unknown as { nexteda?: unknown }).nexteda = prev;
+    }
   });
 });
