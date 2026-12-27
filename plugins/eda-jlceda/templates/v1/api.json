@@ -2705,6 +2705,32 @@
         }
       ]
     },
+    "SCH_SourcePrimitiveComponent.remove": {
+      "isAsync": true,
+      "returns": {
+        "type": "{ ok: true; value: T } | { ok: false; error: ISCH_SourceError }"
+      },
+      "params": [
+        {
+          "name": "options",
+          "type": "ISCH_SourcePrimitiveComponentRemoveOptions",
+          "required": true
+        }
+      ]
+    },
+    "SCH_SourcePrimitiveComponent.removeNetFlag": {
+      "isAsync": true,
+      "returns": {
+        "type": "{ ok: true; value: T } | { ok: false; error: ISCH_SourceError }"
+      },
+      "params": [
+        {
+          "name": "options",
+          "type": "ISCH_SourcePrimitiveIdOptions",
+          "required": true
+        }
+      ]
+    },
     "SCH_SourcePrimitiveComponent.update": {
       "isAsync": true,
       "returns": {
@@ -2727,6 +2753,19 @@
         {
           "name": "options",
           "type": "ISCH_SourcePrimitiveWireAddOptions",
+          "required": true
+        }
+      ]
+    },
+    "SCH_SourcePrimitiveWire.remove": {
+      "isAsync": true,
+      "returns": {
+        "type": "{ ok: true; value: T } | { ok: false; error: ISCH_SourceError }"
+      },
+      "params": [
+        {
+          "name": "options",
+          "type": "ISCH_SourcePrimitiveIdOptions",
           "required": true
         }
       ]

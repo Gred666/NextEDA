@@ -259,6 +259,15 @@ await eda.pcb_PrimitiveFill.create(2, p, "GND", 0, 0.2); // 不返回
 
 `4.1.128.eafc08c8` 实测：`invoke` 的回答按 JSON 文本算超过 8,388,608 字节，就报 `RESULT_TOO_LARGE`，退出码 1，一个字都不给。引号、反斜杠转义后各占 2 字节：838.8 万个 `a` 能回来，419 万个 `a` 加 220 万个 `"` 就被拒了。官方四层参考板渲染出的三个文件共 6.5 MB，base64 后 8.65 MB，原来一次取必然失败。现在 `answer.js` 把超过 400 万字的回答留在编辑器里，`session.rs` 的 `fetch_left` 每次取 400 万字，最后一段取完才删；每段核对长度，拼起来再整份查有没有被改过的字。直接调 CLI 写探测脚本时，大回答也要这样分段。
 
+## 原理图自带的删线和删件接口会多删或漏删（2026-12-25）
+
+#375，`4.1.128.eafc08c8` 实测：
+
+- `SCH_SourcePrimitiveWire.removePinWires` 会删掉引脚所在的整个导线对象；对象上还连着其它引脚时会被一起断开。
+- `SCH_SourcePrimitiveComponent.remove({withWires: true})` 同样删掉整个导线对象，且导线另一头的电源、地符号留在原地悬空。
+- `SCH_SourcePrimitiveComponent.update` 改坐标移动器件时，连着的导线留在原地不跟着走，引脚全部脱网。
+- 因此不要用 `removePinWires` 和 `withWires`：在规划器（`schematic/removal.rs`）里逐段算要剪的支路和悬空符号，按图元 ID 删除（`netflag` 用 `removeNetFlag`，其余用 `remove`），再把剩余线段重画回去，并在结果里列出遗留的单脚网络、未接引脚和悬空线。
+
 ## 嘉立创导出 Gerber / Excellon 做本地 DFM 预检的 5 类误报陷阱（#515，2026-12-25）
 
 在用例 1 真实导出（`testcases/01-mcu-sht40-board/fixtures/export/mfg/`，`4.1.128`）上实测 `mfg_dfm_check` 发现：

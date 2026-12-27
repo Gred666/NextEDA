@@ -104,9 +104,11 @@ cargo test --locked -p nexteda-host --test mcp_stdio live_eda -- --ignored --noc
 cargo test --locked -p nexteda-eda-jlceda --lib host_workcopy
 cargo test --locked -p nexteda-eda-jlceda --test mcp_server outside
 node --test "plugins/eda-jlceda/tests/*.cjs"
-# 画原理图的规划、写后比对与 MCP 全链路（mock CLI，不需要嘉立创，#232 PR 4b）：
+# 画原理图的规划、删件/断脚、写后比对与撤回、MCP 全链路（mock CLI，不需要嘉立创，#232 PR 4b / #375）：
 cargo test --locked -p nexteda-eda-jlceda --lib schematic
 cargo test --locked -p nexteda-eda-jlceda --test mcp_server draw
+# 桌面转正决定卡普通话 Diff 与单脚网络/悬空线提醒（纯 Node/TS，不需要嘉立创，#375）：
+pnpm -C apps/desktop exec vitest run src/worker/diff-card.test.ts
 node --test "plugins/pack-mcu-hardware-skills/tests/*.test.mjs"
 node --test "plugins/pack-schematic-review/tests/*.test.mjs"
 node --test "packs-trial/pack-jlceda-behaviors/tests/*.test.mjs"
@@ -158,6 +160,8 @@ cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_searches --
 cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_draws -- --ignored --nocapture
 # 多页工程里只画其中一页（#375）：NEXTEDA_EDA_PROJECT 指向多页工程的文件夹（只用临时副本），NEXTEDA_EDA_PAGE 指定页，空白页也要 verified
 NEXTEDA_EDA_PROJECT=<工程文件夹> NEXTEDA_EDA_PAGE=P2 cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_edits -- --ignored --nocapture
+# 用例 5「两 CC 脚共用一颗电阻」原地修复（#375）：NEXTEDA_EDA_PROJECT 可指向空单页模板目录（只读复制进临时工作副本）
+NEXTEDA_EDA_PROJECT=<空单页模板目录> cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_fixes_case_5 -- --ignored --nocapture
 # 接着用 jlceda_apply_pcb 摆件、铺铜，再故意短路一次：要返回 rolled_back，副本每个文件和短路前逐字节相同（#234）
 cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_lays_out -- --ignored --nocapture
 # 导出整张原理图给审图用（#365）：NEXTEDA_EDA_PROJECT 指向放 .eprj3 的文件夹，只读它的临时副本

@@ -3052,7 +3052,7 @@ fn live_mcp_draws_testcase_1() -> Result<()> {
         assert_eq!(drawn["status"], "verified", "{drawn}");
         assert_eq!(
             drawn["openEnds"],
-            json!({"unconnectedPins": [], "singlePinNets": {}})
+            json!({"unconnectedPins": [], "singlePinNets": {}, "danglingWires": []})
         );
         if let Some(keep) = std::env::var_os("NEXTEDA_KEEP_RENDERS") {
             for kind in ["schematicPng", "schematicSvg"] {
@@ -3102,6 +3102,258 @@ fn live_mcp_draws_testcase_1() -> Result<()> {
         client.shutdown()?;
         Ok(None)
     })
+}
+
+/// Live #375 Case 5 fix: draw testcase 1 with CC1 and CC2 sharing one resistor R1 (no R2),
+/// confirm review-schematic catches R061, fix it in place with disconnect + place + nets,
+/// confirm R061/R048 clear and every untouched part, coordinate and net is unchanged, then
+/// remove R2 and disconnect D1.5 to verify single-pin net and unconnected pin reporting.
+/// Set `NEXTEDA_EDA_PROJECT` to an empty single-page project folder to copy it read-only
+/// instead of creating a new project.
+#[test]
+#[ignore = "requires official desktop CLI, half-offline mode and component catalog"]
+fn live_mcp_fixes_case_5_shared_cc_resistor() -> Result<()> {
+    let case: Value = serde_json::from_str(include_str!(
+        "../../../testcases/01-mcu-sht40-board/schematic.json"
+    ))?;
+    let review_script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../review-schematic/scripts/review.mjs");
+    let run_review = |export_dir: &Path, out_dir: &Path| -> Result<Value> {
+        let output = Command::new("node")
+            .arg(&review_script)
+            .args([
+                "run",
+                "--netlist",
+                export_dir.join("board.enet").to_str().context("enet")?,
+                "--bom",
+                export_dir.join("bom.csv").to_str().context("bom")?,
+                "--mode",
+                "standard",
+                "--no-ai",
+                "--no-screenshots",
+                "--out",
+                out_dir.to_str().context("out")?,
+            ])
+            .output()
+            .context("run review.mjs")?;
+        anyhow::ensure!(
+            output.status.success(),
+            "review.mjs failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(serde_json::from_str(&std::fs::read_to_string(
+            out_dir.join("lint.json"),
+        )?)?)
+    };
+
+    let run_on = |source_dir: &Path, manifest_name: &std::ffi::OsStr| -> Result<()> {
+        let source_before = tree_bytes(source_dir)?;
+        let workspace = tempfile::tempdir()?;
+        let root = workspace.path().canonicalize()?;
+        let copy = host_style_workcopy(&root, source_dir)?;
+        let manifest = copy.join(manifest_name);
+        let mut client = McpClient::spawn()?;
+        client.init()?;
+
+        let started = std::time::Instant::now();
+        let lap = |name: &str, before: std::time::Duration| {
+            eprintln!(
+                "{name}: {:.1} s",
+                (started.elapsed() - before).as_secs_f64()
+            );
+        };
+
+        // Inject Case 5 fault: drop R2, tie J1.CC2 and D1.D2- onto CC1 (shared CC resistor).
+        let mut faulty = case["request"].clone();
+        faulty["parts"]
+            .as_array_mut()
+            .context("parts")?
+            .retain(|p| p["designator"] != "R2");
+        let nets = faulty["nets"].as_array_mut().context("nets")?;
+        nets.retain(|n| n["net"] != "CC2");
+        for entry in nets.iter_mut() {
+            if entry["net"] == "GND" {
+                entry["pins"]
+                    .as_array_mut()
+                    .context("gnd pins")?
+                    .retain(|p| p != "R2.2");
+            }
+            if entry["net"] == "CC1" {
+                entry["pins"] = json!(["J1.CC1", "J1.CC2", "R1.1", "D1.D2+", "D1.D2-"]);
+            }
+        }
+        faulty["workcopyManifest"] = json!(manifest);
+        let t = started.elapsed();
+        let seeded = tool_ok(&mut client, "jlceda_apply_schematic", faulty)?;
+        lap("seed faulty case 5", t);
+        assert_eq!(seeded["status"], "verified", "{seeded}");
+
+        // Confirm review-schematic flags R061 on the shared-CC fault.
+        let export_before_root = root.join("export-before");
+        let t = started.elapsed();
+        let exported_before = tool_ok(
+            &mut client,
+            "jlceda_export_schematic",
+            json!({"workcopyManifest": manifest, "outputDir": export_before_root}),
+        )?;
+        lap("export before fix", t);
+        let export_before =
+            PathBuf::from(exported_before["outputDir"].as_str().context("outputDir")?);
+        let lint_before = run_review(&export_before, &root.join("review-before"))?;
+        let rule_ids = |lint: &Value| -> Vec<String> {
+            lint["findings"]
+                .as_array()
+                .map(|fs| {
+                    fs.iter()
+                        .filter_map(|f| f["ruleId"].as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let before_rules = rule_ids(&lint_before);
+        eprintln!(
+            "lint before fix ({}): {:?}",
+            before_rules.len(),
+            before_rules
+        );
+        assert!(
+            before_rules.iter().any(|r| r == "R061"),
+            "expected R061: {lint_before}"
+        );
+
+        let before = tool_ok(
+            &mut client,
+            "jlceda_read_board",
+            json!({"workcopyManifest": manifest}),
+        )?;
+
+        // Fix in place: disconnect J1.B5 and D1.5 from CC1, place R2, connect CC2 and GND.
+        let fix = json!({
+            "workcopyManifest": manifest,
+            "disconnect": ["J1.B5", "D1.5"],
+            "parts": [{"designator": "R2", "lcsc": "C23186", "x": 320, "y": 650, "rotation": 270}],
+            "nets": [
+                {"net": "CC2", "pins": ["J1.B5", "R2.1", "D1.5"]},
+                {"net": "GND", "pins": ["R2.2"], "as": "ground"}
+            ]
+        });
+        let t = started.elapsed();
+        let planned = tool_ok(&mut client, "jlceda_plan_schematic", fix.clone())?;
+        lap("plan fix", t);
+        assert_eq!(planned["drawable"], true, "{planned}");
+        let t = started.elapsed();
+        let fixed = tool_ok(&mut client, "jlceda_apply_schematic", fix)?;
+        lap("apply fix", t);
+        assert_eq!(fixed["status"], "verified", "{fixed}");
+        assert_eq!(fixed["warnings"], json!([]), "{fixed}");
+        assert_eq!(
+            fixed["openEnds"],
+            json!({"unconnectedPins": [], "singlePinNets": {}, "danglingWires": []})
+        );
+
+        let after = tool_ok(
+            &mut client,
+            "jlceda_read_board",
+            json!({"workcopyManifest": manifest}),
+        )?;
+        assert_eq!(after["snapshot"]["nets"], case["netlist"], "{after}");
+        let untouched_parts = before["snapshot"]["parts"].as_object().context("parts")?;
+        for (name, old_part) in untouched_parts {
+            assert_eq!(
+                &after["snapshot"]["parts"][name], old_part,
+                "untouched part {name} changed"
+            );
+        }
+        let mut untouched_nets = 0usize;
+        for (net, old_pins) in before["snapshot"]["nets"].as_object().context("nets")? {
+            if net != "CC1" && net != "GND" {
+                assert_eq!(
+                    &after["snapshot"]["nets"][net], old_pins,
+                    "untouched net {net} changed"
+                );
+                untouched_nets += 1;
+            }
+        }
+        eprintln!(
+            "verified untouched: {} parts, {} nets; diff: {}",
+            untouched_parts.len(),
+            untouched_nets,
+            fixed["semanticDiff"]
+        );
+
+        // Confirm review-schematic no longer flags R061 or R048.
+        let export_after_root = root.join("export-after");
+        let t = started.elapsed();
+        let exported_after = tool_ok(
+            &mut client,
+            "jlceda_export_schematic",
+            json!({"workcopyManifest": manifest, "outputDir": export_after_root}),
+        )?;
+        lap("export after fix", t);
+        let export_after =
+            PathBuf::from(exported_after["outputDir"].as_str().context("outputDir")?);
+        let lint_after = run_review(&export_after, &root.join("review-after"))?;
+        let after_rules = rule_ids(&lint_after);
+        eprintln!("lint after fix ({}): {:?}", after_rules.len(), after_rules);
+        assert!(
+            !after_rules.iter().any(|r| r == "R061"),
+            "R061 remained: {lint_after}"
+        );
+        assert!(
+            !after_rules.iter().any(|r| r == "R048"),
+            "R048 appeared: {lint_after}"
+        );
+
+        // Also test remove + disconnect leaving a single-pin net and an unconnected pin.
+        let strip = json!({
+            "workcopyManifest": manifest,
+            "remove": ["R2"],
+            "disconnect": ["D1.5"]
+        });
+        let t = started.elapsed();
+        let stripped = tool_ok(&mut client, "jlceda_apply_schematic", strip)?;
+        lap("remove R2 + disconnect D1.5", t);
+        eprintln!(
+            "strip warnings={} openEnds={}",
+            stripped["warnings"], stripped["openEnds"]
+        );
+        assert_eq!(stripped["status"], "verified", "{stripped}");
+        assert!(
+            stripped["warnings"]
+                .as_array()
+                .is_some_and(|ws| ws.iter().any(|w| w == "J1.B5 is left alone on net CC2")),
+            "{stripped}"
+        );
+        assert_eq!(
+            stripped["openEnds"]["singlePinNets"],
+            json!({"CC2": ["J1.B5"]})
+        );
+        assert_eq!(stripped["openEnds"]["danglingWires"], json!([]));
+        client.shutdown()?;
+        assert_eq!(tree_bytes(source_dir)?, source_before);
+        Ok(())
+    };
+
+    if let Some(seed) = std::env::var_os("NEXTEDA_EDA_PROJECT") {
+        let source_dir = PathBuf::from(seed);
+        let manifest_name = std::fs::read_dir(&source_dir)?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .find(|p| p.extension().is_some_and(|e| e == "eprj3"))
+            .and_then(|p| p.file_name().map(std::ffi::OsString::from))
+            .context("no .eprj3 in NEXTEDA_EDA_PROJECT")?;
+        run_on(&source_dir, &manifest_name)
+    } else {
+        support::with_fixture(|cli, _| {
+            let created = cli.create()?;
+            let source = created.working_manifest().to_owned();
+            cli.ensure_closed(&[source.parent().context("source folder")?])?;
+            run_on(
+                source.parent().context("source folder")?,
+                source.file_name().context("manifest name")?,
+            )?;
+            Ok(None)
+        })
+    }
 }
 
 /// Lay testcase 1 out in one guarded edit, then try to short it: the second edit must be taken

@@ -1694,8 +1694,8 @@ M30
 
 #### 没做的
 
-- 不能删除、移动、断开已有的东西；画错了要从新的工作副本重来。
-- 多部件符号（一个器件分几个单元）还不能放；图上已有的可以读、连线、标不连接、改属性，见下面「画成几个单元的器件」。
+- 移动已有器件（#375 PR 2，方案见下方）。
+- 多部件符号（一个器件分几个单元）还不能放；图上已有的可以读、连线、标不连接、改属性、删除，见下面「画成几个单元的器件」。
 - 有多个图页时，官方渲染导出的是 ZIP，带渲染改图未验证。
 - 文字标注、总线、网络端口没有做。
 
@@ -1708,6 +1708,78 @@ M30
 - **测试**：模板测试 `a page without parts has the nets of the other pages`（`tests/single_units.cjs`）；真机测试 `live_mcp_edits_one_page_of_several`（`NEXTEDA_EDA_PROJECT` 指向多页工程，`NEXTEDA_EDA_PAGE` 指定页）。
 - **真机**（4.1.128.eafc08c8，隐藏运行，上面那份两页工程的临时副本，经 MCP 子进程）：在 `P2` 放 C99，两脚各接一个新网络，`verified`（127.7 s），语义差异只有 `partsAdded:[C99]` 和两个新网络，`openEnds` 列出这两个单脚网络；源工程逐字节不变。同一工程在 `P1` 上加电容也是 `verified`（120.6 s）。
 - **没做**：`jlceda_read_board`、`jlceda_check_design`、`jlceda_export_manufacturing`、`jlceda_render_visuals`、`jlceda_read_ratlines`、`jlceda_apply_pcb` 没有 `page` 参数，多页工程上直接拒绝（`select one schematic page: P1, P2`），不是误报，但用户带来的多页工程还读不了。
+
+### 删除器件、断开引脚与失败撤回（#375，2026-12-27）
+
+原理图工具原来只能加。审图查出「两个 CC 脚共用一颗电阻」这类问题后，没法在原图上改。
+
+#### 调研（4.1.128.eafc08c8，无头会话，临时目录里的两页工程，2026-12-25）
+
+只用官方源数据接口（`SCH_Source*`，画图已经在用），每项在一份新副本上做一次，前后都读画布和网表：
+
+| 调用 | 实测 |
+| --- | --- |
+| `SCH_SourcePrimitiveWire.removePinWires`（J1 的 CC2 脚） | 删掉引脚上的整个导线对象。对象上还接着别的引脚时会一起断开 |
+| `SCH_SourcePrimitiveComponent.update` 改 `x` | 器件移动，**连线不跟着走**，两个脚都从网络上掉下来 |
+| `SCH_SourcePrimitiveComponent.remove`（`withWires:true`） | 器件和脚上的导线对象删掉；导线另一头的电源、地符号留在原处悬空 |
+| `removeNetFlag`、`SCH_SourcePrimitiveWire.remove` | 可用；画布图元 ID 和源数据 ID 是同一个 |
+
+#### 做法
+
+- `jlceda_plan_schematic` / `jlceda_apply_schematic` 加两个字段：`remove`（位号）、`disconnect`（引脚，如 `J1.B5`）。先删后画，同一次调用里可以删掉 `R2`、再放一个新的 `R2` 接到别的网络。
+- 不用 `removePinWires` 和 `withWires`，它们会连累别的引脚。由规划器（`src/schematic/removal.rs`）算：从要断开的引脚沿导线往外走，走到别的引脚、接点或符号为止，只删这一段；整段没有任何引脚要保留时，连同符号一起删。一个导线对象只删掉一部分时，整个对象删掉、把剩下的段原样画回去；若某未删导线对象失去邻接符号带来的网名，则按原几何加网名重画，不叠画额外短线（避免误报短路）；切断无名网络（`$1N…`）中间引脚导致剩余引脚裂成多段时，按连通分量拆分预期网表。
+- 没点名的引脚不掉网：它只靠被删的那段接在某个网络上时，给它补一个同名网络标签。
+- **副作用明报**（不在删后悄悄留下）：
+  - `warnings`（规划与执行阶段均返回，在所有新增连线结算后生成，避免同次替换误报）：列出删/断后只剩单脚的命名网络（`<pin> is left alone on net <net>`）、断开后未接的保留引脚（`<pin> is left unconnected`）、删掉重放的器件（`<part> is removed and placed anew: the PCB sees a different part`）、以及重画中残留的无名悬空线端点（`dangling wire left at (x, y)`）。
+  - `openEnds`（重开回读后统计）：返回 `unconnectedPins`、`singlePinNets`、`danglingWires`（不碰任何引脚的浮空线，或无名线的自由悬空端）。
+- **逐项不变量与整张撤回**（PR #574）：写后关窗重开回读（`inspect.js` 增加 `symbols` 列表，并在 `draw.rs::inspect` 校验对象存在），逐项比对所有网络（含无名网）、每个未点名器件的坐标/料号/引脚/旋转/镜像/属性、每个未点名导线和符号以及 PCB 三张表。写到一半失败、编辑器异常退出、重开回读对不上时，先关闭会话、把写前备份的文件放回副本并再次重开确认 `snapshot` / `details` / `symbols` 与写前完全一致，确认后返回 `failed`（`doNotReplay:false`）；仅在无法确认恢复时返回 `unknown_outcome`（`doNotReplay:true`）。只加东西的画图也走同一套撤回。
+- **桌面决定卡**（PR #561，`apps/desktop/src/worker/diff-card.ts`）：`describeSemanticDiff` 已用普通话列出删除器件、删除网络、网络断开引脚；新增 `describeSchematicNotes`，将 `jlceda_apply_schematic` 的 `warnings` 与 `openEnds`（单脚网络、悬空线、未接引脚、删掉重放提示）去重后用普通话附在决定卡 `notes` 中。
+- 不做：移动已有器件（见下节 PR 2 方案）；两个引脚直接顶在一起、没有导线时断不开，报出来让调用方处理。PCB 不动。
+
+#### 实测与变异对照（2026-12-27，Windows `4.1.128.eafc08c8`）
+
+- **离线与变异对照**：
+  - 模板测试（`node --test plugins/eda-jlceda/tests/*.cjs`）：**41/41 通过**（覆盖先删线/网络符号（`removeNetFlag`）/非网络符号与器件（`remove`）并 `persist` 再画、任意删除失败立即中止、`inspect.js` 读回 `symbols`）。
+  - 桌面决定卡单测（`apps/desktop/src/worker/diff-card.test.ts`）：**370/370 桌面单测通过**，`biome check` 0 错，3/3 变异对照全部击杀（PR #561）。
+  - Rust 规划与撤回测试（`cargo test --locked -p nexteda-eda-jlceda`）：**123 项库单测 + 29 项 `mcp_server` 跨进程测试 + `self_test` + `tool_surface` 全过**，覆盖删件清专属线与符号、同位号替换不误报单脚网、L 型 T 接三脚断一脚保两脚、双脚命名线断一脚补标、未删线失符号名重画不误报短路、无名网中段切断拆分成两个无名网、无名双脚线断后明报未接、悬空线检出与告警、多单元器件全单元删除、直接顶脚拒绝、未点名器件/导线/符号逐项不变，以及三条独立撤回测试（写到一半失败 `partial_draw`、编辑器异常退出 `crash_draw`、重开回读对不上）。
+  - 变异对照：撤回 4/4（PR #574）+ 删断规划与告警 10/10 全部击杀（首轮 `M2` 沿线行走提前停步因测试支路只有 1 段漏网，补 L 型两段支路断言后 10/10 全杀）。
+  - 静态 API 基线（`api.json` 新增 3 条删除签名）：经真机 `4.1.128.eafc08c8` 核对 `changedSignatures: []`、`degraded: []`。
+- **真机用例 5 原地修复**（`live_mcp_fixes_case_5_shared_cc_resistor`，空单页模板只读复制到临时宿主工作副本，源工程逐字节不变，总耗时 `405.15 s`）：
+  1. 注入故障（删 `R2`，把 `J1.CC2` 与 `D1.D2-` 并到 `CC1`）：`102.6 s`，`verified`。
+  2. 导出并跑 `review.mjs --mode standard --no-ai --no-screenshots`：`26.9 s`，24 条发现，检出 **`R061`**。
+  3. 原地修复规划（`disconnect: ["J1.B5", "D1.5"]` + 放 `R2` + 接 `CC2`/`GND`）：`34.6 s`，`drawable: true`；执行：`78.6 s`，`verified`，`warnings: []`，`openEnds` 全空。
+  4. 写后回读：网表与 `testcases/01-mcu-sht40-board/schematic.json` 逐项一致，未动的 **24 颗器件**与 **11 条网络**逐项完全不变；`semanticDiff` 仅含 `partsAdded: ["R2"]`、`schematicNetsAdded: ["CC2"]`、`schematicNetsModified`（`CC1` 去 `D1.5`/`J1.B5`，`GND` 加 `R2.2`）。
+  5. 再导出并跑 `review.mjs`：`25.2 s`，23 条发现，**`R061` = 0、`R048` = 0**。
+  6. 追加删除与断开（`remove: ["R2"]`、`disconnect: ["D1.5"]`）：`78.5 s`，`verified`，`warnings` 返回 `["J1.B5 is left alone on net CC2", "D1.5 is left unconnected"]`，`openEnds` 返回 `singlePinNets: {"CC2": ["J1.B5"]}`、`unconnectedPins: ["D1.5 (D2-)"]`、`danglingWires: []`。
+
+### 方案：移动已有器件（#375 PR 2，待用户确认）
+
+#### 调研依据
+
+2026-12-25 在 Windows `4.1.128.eafc08c8` 无头会话实测：`SCH_SourcePrimitiveComponent.update` 修改 `x`/`y` 后，器件移动成功，但**连着的导线留在原地不跟着走**，器件引脚全部从原网络脱开（见上节调研表及 #95）。
+
+#### 核心问题：连着的线怎么处理
+
+移动一个已有器件时，它引脚上连的线分两种：
+1. **专属短线**（只连该引脚的网标短线，或只连该引脚与一个电源/地符号的短线，占 `jlceda_apply_schematic` 所画原理图绝大多数连接）；
+2. **共享直连线**（直接与别的引脚或接点相连的导线）。
+
+对比三种策略：
+
+| 策略 | 做法 | 适用场景与风险 |
+| --- | --- | --- |
+| **拒绝（`reject`）** | 器件任一引脚连着线就拒绝移动 | 最保守，但不易用于调整已连好线的原理图版面 |
+| **断开（`disconnect`）** | 复用 `Removal::plan` 剪掉所有连在该器件引脚上的支路（保住共享线上的其它引脚、留单脚网/未接脚告警），再移动器件 | 适合「挪走后重新连线」；若作为默认会导致模型无意间断网 |
+| **跟随（`follow`，建议默认）** | 专属网标短线与专属电源/地符号随引脚一起删旧重画到新坐标（过全套 `check_wires` 防短路/防穿件）；若器件存在**共享直连线**，拒绝并明确列出涉及引脚与导线，要求调用方显式传 `wires: "disconnect"` 或另行重画直连线 | 零意外断网，覆盖 95% 网标/电源符号画法，且不做脆弱的自动绕线 |
+
+#### 建议接口与边界
+
+- 在 `jlceda_plan_schematic` / `jlceda_apply_schematic` 新增 `move` 数组：
+  `{ designator, x, y, rotation?, mirror?, wires?: "follow" | "disconnect" | "reject" }`（默认 `wires: "follow"`；未传 `rotation`/`mirror` 时保留原姿态）。
+- **执行顺序**：`remove` / `disconnect` → `move`（先删旧专属短线或断开支路 → `SCH_SourcePrimitiveComponent.update` 更新坐标与姿态 → 按新引脚坐标重画专属短线/符号）→ `parts` → `nets` / `wires` → `noConnect` → `properties`。
+- **写前校验**：新坐标在 5 格点、旋转为 `0|90|180|270`、新外框与引脚不与任何其它器件重叠、重画的专属短线/符号不短路不穿件；多单元器件首版拒绝或要求按 `subPart` 指定单元（待确认）。
+- **回读与撤回**：`differences()` 校验被移器件的 `x`/`y`/`rotation`/`mirror` 与每个引脚新坐标、所有未点名器件/导线/符号/网络与 PCB 不变；不符或失败沿用 PR 1 整张撤回。`diff-card.ts` 复用 `partsModified`（`x`/`y` 变化）并视需要补充旋转/镜像说明。
+- **验收标准**：单测覆盖三种 `wires` 模式、碰撞/短路拒绝、未动元素不变与撤回；真机在临时工程副本移动已连网器件（`follow` 保网 + `disconnect` 断网并告警），原工程零修改；挂 `contract` 与 `review:claude`。
 
 ### 实现记录：按编号读元件库 `jlceda_read_parts`（#372、#369）
 
