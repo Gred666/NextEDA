@@ -298,6 +298,32 @@ pub struct EvidenceInput {
     /// What the host found of the datasheets named here. It fills this in itself; a client cannot.
     #[serde(skip)]
     pub found: evidence_quote::Found,
+    /// Who reviewed, taken from the request's `_meta` (see `Review`); a model cannot write it.
+    #[serde(skip)]
+    pub review: Option<Review>,
+}
+
+/// An independent review behind a conclusion (#437). It comes in `_meta["io.nexteda/review"]`, never
+/// in the arguments: a model fills those, the client software fills `_meta`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Review {
+    pub role: String,
+    pub model: String,
+    /// The reviewer ran in a context of its own. Only as honest as the client that says so.
+    pub independent: bool,
+    pub outcome: ReviewOutcome,
+    /// The MCP client that sent it; the host fills this in.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub client: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewOutcome {
+    NoIssues,
+    IssuesFound,
+    Incomplete,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -343,6 +369,9 @@ pub struct EvidenceRecord {
     /// When it was recorded; absent before #452.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded_unix_ms: Option<u64>,
+    /// Present when an independent review is behind the conclusion (#437).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -626,6 +655,7 @@ impl ReadonlyWorkspace {
             quotes,
             runs: Vec::new(),
             recorded_unix_ms: None,
+            review: input.review,
         };
         self.kept.hold(&mut record)?;
         Ok(record)
@@ -660,7 +690,7 @@ impl ReadonlyWorkspace {
     ) -> Result<EvidenceList> {
         let log = logs::evidence_file(&self.cache_dir, &self.vault).read()?;
         with_object_oracle(&self.fingerprinter, current_fp, reads, |oracle| {
-            evaluate_evidence_staleness(&log, &self.root, current_fp, oracle)
+            evaluate_evidence_staleness(&log, &|_| self.root.as_path(), current_fp, oracle)
         })
     }
 
@@ -1500,6 +1530,7 @@ impl ManagedWorkspace {
             quotes,
             runs: Vec::new(),
             recorded_unix_ms: None,
+            review: input.review,
         };
         self.kept.hold(&mut record)?;
         Ok(record)
@@ -1538,12 +1569,26 @@ impl ManagedWorkspace {
     ) -> Result<EvidenceList> {
         let log = self.read_evidence()?;
         with_object_oracle(&self.fingerprinter, current_fp, reads, |oracle| {
-            evaluate_evidence_staleness(&log, &self.root, current_fp, oracle)
+            evaluate_evidence_staleness(&log, &|_| self.root.as_path(), current_fp, oracle)
         })
     }
 
     fn read_evidence(&self) -> Result<Reading<EvidenceRecord>> {
         logs::evidence_file(&self.runtime_dir, &self.vault).read()
+    }
+
+    /// Staleness as it would be once work copy `run_id` were promoted: its files stand in for the
+    /// project's, so what was checked on the copy holds and what the copy changes does not.
+    fn evidence_list_on(&mut self, run_id: &str, reads: ObjectReads) -> Result<EvidenceList> {
+        let live = self.fingerprints()?;
+        let tree = self.checked_tree(Some(run_id), live)?;
+        let reads = self.object_reads(reads);
+        let log = self.read_evidence()?;
+        let mut list = with_object_oracle(&self.fingerprinter, &tree.fp, reads, |oracle| {
+            evaluate_evidence_staleness(&log, &|file| tree.root_of(file), &tree.fp, oracle)
+        })?;
+        list.originals_bytes = Some(self.kept.look_at_originals(&mut list.evidence, false));
+        Ok(list)
     }
 
     fn load_workcopy(&self, run_id: &str) -> Result<(PathBuf, WorkcopyMeta)> {
@@ -1815,6 +1860,17 @@ impl WorkspaceSession {
         }
     }
 
+    /// `evidence_list`, or with `run_id` as it would read after promoting that work copy.
+    pub fn evidence_list_on(&mut self, run_id: Option<&str>) -> Result<EvidenceList> {
+        let Some(run_id) = run_id else {
+            return self.evidence_list();
+        };
+        match self {
+            Self::Readonly(_) => bail!("a readonly project has no work copies; omit runId"),
+            Self::Managed(ws) => ws.evidence_list_on(run_id, ObjectReads::Wait),
+        }
+    }
+
     /// Let plugins that declare `objectFingerprints` vouch for circuit objects (#357).
     pub fn set_object_fingerprinter(
         &mut self,
@@ -1879,6 +1935,7 @@ impl WorkspaceSession {
     pub(crate) fn queue_object_reads(
         &mut self,
         record: Option<&EvidenceInput>,
+        run_id: Option<&str>,
     ) -> Result<Option<std::sync::Arc<crate::fingerprint_cache::FingerprintCache>>> {
         let (slot, reads) = match self {
             Self::Readonly(ws) => (ws.fingerprinter.clone(), ObjectReads::NoWait),
@@ -1895,6 +1952,10 @@ impl WorkspaceSession {
         }
         let fp = self.fingerprints_only()?;
         self.list_evidence_with_fingerprints_reads(&fp, reads)?;
+        // Errors are the listing's to report; this only queues.
+        if let (Some(run_id), Self::Managed(ws)) = (run_id, &mut *self) {
+            let _ = ws.evidence_list_on(run_id, reads);
+        }
         // Errors are the record's to report; this only queues.
         if let Some(input) = record
             && let Ok(depends_on) = evidence_deps::normalize_depends_on(&input.depends_on)
@@ -2618,6 +2679,23 @@ fn validate_evidence_input(input: &EvidenceInput) -> Result<()> {
         "a measurement is of a prototype, not of a work copy; record it without runId"
     );
     attest::validate_grade(input)?;
+    if let Some(review) = &input.review {
+        ensure!(
+            matches!(
+                input.source,
+                EvidenceSource::Inference | EvidenceSource::Unverified
+            ),
+            "a review is a model's judgement: record it as inference or unverified"
+        );
+        ensure!(
+            review.outcome != ReviewOutcome::IssuesFound || input.verdict == "fail",
+            "a review that found issues records verdict fail"
+        );
+        ensure!(
+            !review.role.trim().is_empty() && !review.model.trim().is_empty(),
+            "a review names its role and model"
+        );
+    }
     if matches!(
         input.source,
         EvidenceSource::Inference | EvidenceSource::Unverified
@@ -2688,9 +2766,9 @@ fn with_object_oracle<T>(
     f(Some(&view))
 }
 
-fn evaluate_evidence_staleness(
+fn evaluate_evidence_staleness<'r>(
     log: &Reading<EvidenceRecord>,
-    root: &Path,
+    root_of: &evidence_deps::RootOf<'_, 'r>,
     current_fp: &BTreeMap<String, String>,
     oracle: Option<&dyn evidence_deps::ObjectFingerprinter>,
 ) -> Result<EvidenceList> {
@@ -2753,7 +2831,7 @@ fn evaluate_evidence_staleness(
             view.stale_reasons = file_reasons;
         } else {
             let check = evidence_deps::check_objects(
-                root,
+                root_of,
                 &view.record.depends_on,
                 &view.record.bound_objects,
                 &view.record.bound_files,
@@ -2805,6 +2883,14 @@ fn evaluate_evidence_staleness(
                 0,
                 format!("checked on work copy {run_id}; the project does not hold that content"),
             );
+        }
+        // Only a line this computer marked can say a review is behind it: anyone can write one by
+        // hand, naming any key, and there were none before lines were marked.
+        if matches!(
+            integrity,
+            Integrity::Altered | Integrity::OtherKey | Integrity::BeforeMarks
+        ) {
+            view.record.review = None;
         }
         if let Some(problem) = integrity.problem() {
             view.stale = true;
@@ -3169,6 +3255,7 @@ mod tests {
             also: Vec::new(),
             quotes: Vec::new(),
             found: Default::default(),
+            review: None,
             run: None,
         }
     }
@@ -3411,6 +3498,7 @@ mod tests {
             also: Vec::new(),
             quotes: Vec::new(),
             found: Default::default(),
+            review: None,
             run: None,
         }
     }
@@ -3993,7 +4081,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let input = depends("r6", &["main.board"], &["part:R6"]);
-        session.queue_object_reads(Some(&input))?;
+        session.queue_object_reads(Some(&input), None)?;
         assert!(cache.wait_idle(std::time::Duration::from_secs(10)));
         let record = session.record_evidence(input)?;
         assert!(
@@ -4200,7 +4288,7 @@ mod tests {
         // Record, waiting outside as the MCP server does.
         let mut session = WorkspaceSession::Managed(Box::new(ws));
         let input = depends("r5", &["main.board"], &["part:R5"]);
-        session.queue_object_reads(Some(&input))?;
+        session.queue_object_reads(Some(&input), None)?;
         assert!(cache.wait_idle(std::time::Duration::from_secs(5)));
         let WorkspaceSession::Managed(ws) = &mut session else {
             unreachable!()
