@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { isPhaseHandoffOnly } from "./compaction.js";
+import { foldNumber, isHandoffNote, isPhaseHandoffOnly } from "./compaction.js";
 import { imageRelativePath, imageSha256, mapImages } from "./images.js";
 import type {
   ImageBlock,
@@ -66,8 +66,28 @@ export interface UsageAttribution {
   subagentRunId?: string;
 }
 
+/**
+ * One thing said in a conversation, or the place where its earlier part was folded away from the model.
+ * The history is what the model gets; this is what people said, so a fold takes nothing out of it.
+ */
+export type TranscriptEntry = { role: "user" | "assistant"; text: string } | { role: "fold" };
+
+/** Adds the words of a message, if it has any. Tool calls, images and thinking are not words. */
+export function addSaid(
+  transcript: TranscriptEntry[],
+  role: "user" | "assistant",
+  blocks: readonly { type: string; text?: string }[],
+): void {
+  const text = blocks
+    .flatMap((b) => (b.type === "text" ? [b.text] : []))
+    .join("\n")
+    .trim();
+  if (text) transcript.push({ role, text });
+}
+
 export interface LoadedSession {
   history: NeutralMessage[];
+  transcript: TranscriptEntry[];
   totalUsage: TokenUsage;
   recordCount: number;
 }
@@ -161,10 +181,12 @@ export class JsonlSessionStore {
 
   load(): LoadedSession {
     let history: NeutralMessage[] = [];
+    const transcript: TranscriptEntry[] = [];
+    let folds = 0;
     let totalUsage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
     const fileStat = this.assertSafePaths(false);
     if (!fileStat) {
-      return { history, totalUsage, recordCount: 0 };
+      return { history, transcript, totalUsage, recordCount: 0 };
     }
     const raw = readFileSync(this.filePath, "utf8");
     const rawLines = raw.split(/\r?\n/);
@@ -196,6 +218,8 @@ export class JsonlSessionStore {
         early.push(message.blocks[0] as ToolResultBlock);
       } else if (rec.kind === "message") {
         const message = this.loadImages(rec.message);
+        // The record as written: a lost image reads as a text block once loaded.
+        addSaid(transcript, rec.message.role, rec.message.blocks);
         if (early.length > 0) {
           if (!hasToolResult(message)) {
             history.push({ role: "user", blocks: early });
@@ -218,6 +242,23 @@ export class JsonlSessionStore {
         }
       } else if (rec.kind === "compaction") {
         early = [];
+        // A fold that a new message sets off writes that message here and nowhere else, after the results
+        // of a stopped turn if there are any. Other snapshots (a fold between steps, a phase handoff, a
+        // repair on load) end with no text of the user's. Folds older than the handoff note only have
+        // `beforeChars`.
+        const fold = foldNumber(rec.history);
+        if (fold > folds || rec.beforeChars !== undefined) {
+          const last = rec.history.at(-1);
+          if (last?.role === "user") {
+            addSaid(
+              transcript,
+              "user",
+              last.blocks.filter((b) => !isHandoffNote(b)),
+            );
+          }
+        }
+        if (fold > folds) transcript.push({ role: "fold" });
+        folds = Math.max(folds, fold);
         history = rec.history.map((msg) => this.loadImages(msg));
       } else if (rec.kind === "usage") {
         totalUsage = addTokenUsage(totalUsage, rec.usage);
@@ -226,7 +267,7 @@ export class JsonlSessionStore {
     // The process ended during the step: what had come back is all there is of its message.
     if (early.length > 0) history.push({ role: "user", blocks: early });
     this.nextSeq = maxSeq + 1;
-    return { history, totalUsage, recordCount };
+    return { history, transcript, totalUsage, recordCount };
   }
 
   appendMessage(message: NeutralMessage): void {

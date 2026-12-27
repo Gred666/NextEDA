@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ServerMessage } from "../../shared/agent-protocol";
+import { chatStatus } from "../home/recent-text";
 import { type ChatAction, type ChatState, canSend, chatReducer, initialChatState } from "./chat-state";
 
 const run = (actions: ChatAction[], from: ChatState = initialChatState) => actions.reduce(chatReducer, from);
@@ -539,5 +540,67 @@ describe("右边的图跟着卡在问的那一张", () => {
     });
     expect(ended.experience).toEqual({});
     expect(chatReducer(known, { type: "forget-stage" }).experience).toEqual({});
+  });
+});
+
+describe("整理过历史的对话", () => {
+  const line = { type: "notice", text: "更早的对话已整理成要点，原话都还在上面" } as const;
+  const compacted = (role: string): ChatAction => ({
+    type: "server",
+    messages: [
+      {
+        type: "turn/signal",
+        turnId: "t1",
+        signal: { kind: "context_compacted", role, beforeTokens: 9, afterTokens: 3 },
+      },
+    ],
+  });
+  const tool = { kind: "tool", callId: 0, name: "workspace_status", input: "{}" } as const;
+  const parts = (s: ChatState) => s.items.flatMap((i) => (i.kind === "agent" ? i.parts : []));
+
+  it("接上时两句用户话之间的回复归成一轮，整理过的地方有一行", () => {
+    const s = run([
+      {
+        type: "server",
+        messages: [
+          {
+            type: "hello",
+            transcript: [
+              { role: "user", text: "问一" },
+              { role: "fold" },
+              { role: "assistant", text: "先读一下" },
+              { role: "assistant", text: "读完了" },
+              { role: "user", text: "问二" },
+              { role: "assistant", text: "答二" },
+            ],
+          },
+        ],
+      },
+    ]);
+    expect(s.items.map((i) => i.kind)).toEqual(["user", "agent", "user", "agent"]);
+    expect(s.items[1]).toMatchObject({
+      status: "done",
+      parts: [line, { type: "text", text: "先读一下" }, { type: "text", text: "读完了" }],
+    });
+    expect(chatStatus(s)).toBe("answered");
+  });
+
+  it("进行中整理时，那一行在这一步的回复前面，和重开后一样", () => {
+    const s = run([
+      ready,
+      { type: "send", turnId: "t1", text: "问" },
+      event("t1", { kind: "text", text: "先读一下" }),
+      event("t1", tool),
+      event("t1", { kind: "text", text: "读完了" }),
+      compacted("lead"),
+    ]);
+    expect(parts(s).map((p) => p.type)).toEqual(["text", "tool", "notice", "text"]);
+    expect(parts(s)[2]).toEqual(line);
+  });
+
+  it("那一步还没说话时接在后面；子助手整理自己的历史不写", () => {
+    const before = run([ready, { type: "send", turnId: "t1", text: "问" }, event("t1", tool)]);
+    expect(parts(run([compacted("reviewer")], before))).toEqual(parts(before));
+    expect(parts(run([compacted("lead")], before)).at(-1)).toEqual(line);
   });
 });

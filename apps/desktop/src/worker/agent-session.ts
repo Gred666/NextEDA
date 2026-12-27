@@ -27,7 +27,7 @@ const LEAD_ROLE = "lead";
 
 export interface SessionAgent {
   runTurn(text: string, images: [], options: { signal: AbortSignal }): Promise<unknown>;
-  transcript(): TranscriptEntry[];
+  transcript(): readonly TranscriptEntry[];
   /** 会话累计用量和主程上下文：恢复的会话一接上就能画圆环。什么都没用过时没有 `usage` */
   stats?(): { usage?: SessionUsage; context?: ContextUsage };
   /** 运行记录里的最后一轮；不保存对话时没有 */
@@ -374,20 +374,4 @@ export function toTurnSignal(event: AgentEvent): TurnSignal | undefined {
 export function secretRedactor(env: Readonly<Record<string, string | undefined>>): (text: string) => string {
   const secrets = secretValues(env).sort((a, b) => b.length - a.length);
   return (text) => secrets.reduce((out, secret) => out.split(secret).join("[已隐藏]"), text);
-}
-
-/** 运行时历史里的可读对话：只取文字，跳过工具往返 */
-export function transcriptOf(
-  history: readonly { role: "user" | "assistant"; blocks: readonly { type: string; text?: string }[] }[],
-): TranscriptEntry[] {
-  const entries: TranscriptEntry[] = [];
-  for (const message of history) {
-    const text = message.blocks
-      .filter((b) => b.type === "text" && typeof b.text === "string")
-      .map((b) => b.text)
-      .join("\n")
-      .trim();
-    if (text) entries.push({ role: message.role, text });
-  }
-  return entries;
 }

@@ -111,3 +111,7 @@ OpenAI SDK 遇到 `[DONE]` 或连接提前断开都只是让迭代结束，分�
 ## 桌面端把运行时打成 CommonJS（2026-12-26）
 
 运行时自己是 ESM，单测里顶层 `await` 没事，electron-vite 打主进程时直接失败。要单独起线程的文件还得在 `electron.vite.config.ts` 加一个入口，并确认产物里的文件名和源码里写的一致。
+
+## 会话文件里不是每句话都有自己的消息记录（2026-12-26）
+
+触发整理的那句用户话只写在那条 `compaction` 记录的快照里（`runTurnSteps`：「never double-persist it」）。要从会话文件里读「说过什么」，只看 `message` 记录会漏掉它；读法见 `session.ts` 的 `load()`。改写入方式时，旧文件仍是这个样子，读法不能删。
