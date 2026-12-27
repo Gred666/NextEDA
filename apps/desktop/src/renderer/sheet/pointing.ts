@@ -68,7 +68,10 @@ function clean(text: string): string {
 }
 
 const titled = (part: PointedPart, between: string) =>
-  [part.ref, part.value, part.supplierPart].flatMap((t) => (t ? [clean(t)] : [])).join(between);
+  [part.ref, part.value, part.supplierPart]
+    .map((t) => (t ? clean(t) : ""))
+    .filter(Boolean)
+    .join(between);
 
 function pinText(pins: readonly PinNet[]): string {
   const byNet = new Map<string, string[]>();
@@ -76,30 +79,37 @@ function pinText(pins: readonly PinNet[]): string {
   for (const pin of pins) {
     const net = pin.open ? "悬空" : pin.net && clean(pin.net);
     if (!net) continue;
-    if (!pin.no) plain.push(net);
-    else byNet.set(net, [...(byNet.get(net) ?? []), clean(pin.no)]);
+    const no = pin.no ? clean(pin.no) : "";
+    if (!no) plain.push(net);
+    else byNet.set(net, [...(byNet.get(net) ?? []), no]);
   }
   const said = [...byNet].map(([net, numbers]) => `${numbers.join("、")} 脚 ${net}`);
   // 图上没写引脚号的：只说接了哪些，不编号
   if (plain.length > 0) {
-    const nets = [...new Set(plain)].join("、");
+    const unique = [...new Set(plain)];
+    const nets = unique.join("、");
     const two = pins.length === 2;
-    const who = !two ? "有脚接" : plain.length === 1 ? "一脚接" : nets === plain[0] ? "两脚都接" : "两脚接";
+    const who = !two ? "有脚接" : plain.length === 1 ? "一脚接" : unique.length === 1 ? "两脚都接" : "两脚接";
     said.push(`${who} ${nets}`);
   }
   return said.join("，");
 }
 
 export function pointingLine(pointing: Pointing | null): string | undefined {
-  if (!pointing) return undefined;
+  if (!pointing || pointing.parts.length === 0) return undefined;
   const { parts, caveat } = pointing;
   const body =
     parts.length <= NAMED_PINS
-      ? parts.map((p) => [titled(p, "，"), pinText(p.pins)].filter(Boolean).join("；")).join("。")
+      ? parts
+          .map((p) => [titled(p, "，"), pinText(p.pins)].filter(Boolean).join("；"))
+          .filter(Boolean)
+          .join("。")
       : parts
           .slice(0, NAMED_PARTS)
           .map((p) => titled({ ...p, supplierPart: undefined }, " "))
+          .filter(Boolean)
           .join("、") + (parts.length > NAMED_PARTS ? ` 等共 ${parts.length} 个` : "");
+  if (!body) return undefined;
   return `（图上选中：${[body, caveat].filter(Boolean).join("；")}）`;
 }
 
@@ -107,7 +117,10 @@ export function pointingLine(pointing: Pointing | null): string | undefined {
 export function pointingName({ parts }: Pointing): string {
   const [first] = parts;
   if (!first) return "";
-  return parts.length === 1
-    ? `选中 ${titled({ ...first, supplierPart: undefined }, " ")}`
-    : `选中 ${clean(first.ref)} 等 ${parts.length} 个`;
+  if (parts.length === 1) {
+    const label = titled({ ...first, supplierPart: undefined }, " ");
+    return label ? `选中 ${label}` : "";
+  }
+  const ref = clean(first.ref);
+  return ref ? `选中 ${ref} 等 ${parts.length} 个` : `选中 ${parts.length} 个器件`;
 }

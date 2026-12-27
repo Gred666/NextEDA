@@ -93,5 +93,25 @@ describe("带给助手的那一句", () => {
 
   it("没选中就没有这一句", () => {
     expect(pointingLine(null)).toBeUndefined();
+    expect(line({ parts: [] })).toBeUndefined();
+    expect(line({ parts: [{ ref: "\u200B\u202E", pins: [] }] })).toBeUndefined();
+    expect(pointingName({ parts: [{ ref: "\u200B\u202E", pins: [] }], caveat: undefined })).toBe("");
+  });
+
+  it("纯控制字符的值和引脚号清洗后不留多余分隔符", () => {
+    expect(
+      line({
+        parts: [
+          {
+            ref: "R1",
+            value: "\u200B",
+            pins: [
+              { no: "\u200B", net: "+3V3" },
+              { no: "", net: "GND" },
+            ],
+          },
+        ],
+      }),
+    ).toBe("（图上选中：R1；两脚接 +3V3、GND）");
   });
 });

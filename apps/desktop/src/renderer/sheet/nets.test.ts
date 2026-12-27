@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type Drawing, pinNets } from "./nets";
+import { type Drawing, isGround, pinNets } from "./nets";
 
 const drawing = (part: Partial<Drawing>): Drawing => ({
   wires: [],
@@ -232,5 +232,60 @@ describe("每只引脚接到哪个网络", () => {
       ],
     });
     expect(nets(d)).toEqual([{ no: "7", net: "V" }, { no: "8" }]);
+  });
+
+  it("空导线和残缺横线的符号不会抛异常", () => {
+    const d = drawing({
+      pins: r1({ no: "1", at: [0, 0] }),
+      wires: [
+        [],
+        [[0, 0]],
+        [
+          [0, 0],
+          [0, 10],
+        ],
+      ],
+      labels: [{ name: "VCC", at: [0, 5] }],
+    });
+    expect(nets(d)).toEqual([{ no: "1", net: "VCC" }]);
+    expect(
+      isGround(
+        [
+          [0, 0],
+          [0, 10],
+        ],
+        [
+          [],
+          [[0, 10]],
+          [
+            [-6, 10],
+            [6, 10],
+          ],
+        ],
+      ),
+    ).toBe(false);
+    // 零长度引脚不能把任意三条线段误认成地符号
+    expect(
+      isGround(
+        [
+          [0, 0],
+          [0, 0],
+        ],
+        [
+          [
+            [-10, 0],
+            [10, 0],
+          ],
+          [
+            [-6, 4],
+            [6, 4],
+          ],
+          [
+            [-2, 8],
+            [2, 8],
+          ],
+        ],
+      ),
+    ).toBe(false);
   });
 });

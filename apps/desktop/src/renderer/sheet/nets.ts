@@ -89,8 +89,9 @@ export function pinNets({ wires, pins, flags, labels, dots }: Drawing): Map<stri
     }
   };
   wires.forEach((wire, i) => {
+    if (wire.length === 0) return;
     end(wire[0] as Point, i);
-    end(wire.at(-1) as Point, i);
+    if (wire.length > 1) end(wire.at(-1) as Point, i);
   });
   const placed = grid();
   terminals.forEach((p, i) => {
@@ -245,21 +246,18 @@ export function readDrawing(
 }
 
 /** 地符号：至少三根和引脚垂直的横线，越远越短 */
-function isGround([from, to]: [Point, Point], bars: readonly Point[][]): boolean {
+export function isGround([from, to]: [Point, Point], bars: readonly Point[][]): boolean {
   const dx = to[0] - from[0];
   const dy = to[1] - from[1];
+  if ((dx === 0 && dy === 0) || bars.length < 3 || bars.some((bar) => bar.length !== 2)) return false;
   const found = bars.map((bar) => {
     const [a, b] = bar as [Point, Point];
-    const flat = bar.length === 2 && Math.abs((b[0] - a[0]) * dx + (b[1] - a[1]) * dy) < ON;
     return {
-      flat,
+      flat: Math.abs((b[0] - a[0]) * dx + (b[1] - a[1]) * dy) < ON,
       far: (a[0] - from[0]) * dx + (a[1] - from[1]) * dy,
       long: Math.hypot(b[0] - a[0], b[1] - a[1]),
     };
   });
   found.sort((a, b) => a.far - b.far);
-  return (
-    found.length >= 3 &&
-    found.every((bar, i) => bar.flat && (i === 0 || bar.long < (found[i - 1]?.long ?? 0)))
-  );
+  return found.every((bar, i) => bar.flat && (i === 0 || bar.long < (found[i - 1]?.long ?? 0)));
 }

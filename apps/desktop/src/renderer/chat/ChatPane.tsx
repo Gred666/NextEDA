@@ -405,7 +405,7 @@ function Composer({
         submit();
       }}
     >
-      {pointing && (
+      {pointing && line && name && (
         <div className={styles.pointing}>
           <span title={line}>{name}</span>
           <button

@@ -83,7 +83,7 @@ function boxOf(svg: SVGSVGElement, el: Element): Box {
   const b = g.getBBox();
   const root = svg.getScreenCTM();
   const own = g.getScreenCTM();
-  if (!root || !own) return b;
+  if (!root || !own || root.a * root.d - root.b * root.c === 0) return b;
   const m = root.inverse().multiply(own);
   const corners = [
     [b.x, b.y],
@@ -135,7 +135,7 @@ function measure(sheet: Sheet): Geometry | null {
 function toRoot(svg: SVGSVGElement, el: Element): (x: number, y: number) => Point {
   const root = svg.getScreenCTM();
   const own = (el as SVGGraphicsElement).getScreenCTM();
-  if (!root || !own) return (x, y) => [x, y];
+  if (!root || !own || root.a * root.d - root.b * root.c === 0) return (x, y) => [x, y];
   const m = root.inverse().multiply(own);
   return (x, y) => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f];
 }
@@ -442,6 +442,7 @@ export function SheetCanvas({
   /** 图写死像素：宽高是百分比时，页面上别处一动浏览器就把整张图重排一遍（docs/PITFALLS/desktop.md） */
   const fitSheets = useCallback(() => {
     const { width, height } = size();
+    if (width <= 0 || height <= 0) return;
     for (const s of SIDES) {
       sheets[s]?.svg?.setAttribute("width", String(width));
       sheets[s]?.svg?.setAttribute("height", String(height));
