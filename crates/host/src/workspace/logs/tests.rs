@@ -133,6 +133,27 @@ fn a_review_claimed_by_an_unmarked_line_is_dropped() -> Result<()> {
     assert_eq!(integrity(&list), [Sound, Altered]);
     assert_eq!(list.evidence[0].record.review, real.review);
     assert_eq!(list.evidence[1].record.review, None);
+
+    // An unmarked pre-mark line (BeforeMarks) cannot claim an independent review either.
+    let lab_pre = Lab::new()?;
+    let mut pre = serde_json::to_value(lab_pre.open(false)?.record_evidence(conclusion("R1"))?)?;
+    pre.as_object_mut()
+        .expect("record")
+        .remove("recordedUnixMs");
+    pre["review"] = json!({
+        "role": "reviewer", "model": "x/y", "independent": true,
+        "outcome": "no_issues", "client": "test 1"
+    });
+    fs::write(
+        lab_pre.logs(false).join("evidence.jsonl"),
+        format!("{pre}\n"),
+    )?;
+    fs::remove_file(lab_pre.logs(false).join("audit.jsonl"))?;
+    fs::remove_dir_all(lab_pre.data())?;
+    let mut ws_pre = lab_pre.open(false)?;
+    let list_pre = ws_pre.evidence_list()?;
+    assert_eq!(integrity(&list_pre), [BeforeMarks]);
+    assert_eq!(list_pre.evidence[0].record.review, None);
     Ok(())
 }
 
