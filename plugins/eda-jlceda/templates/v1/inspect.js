@@ -12,4 +12,12 @@ for (const [ref, part] of Object.entries(drawn.parts)) {
   details[ref] = {...all[0], noConnect:[...new Set(all.flatMap(u => u.noConnect))],
     unitProperties:all.map(u => u.properties)};
 }
-return {snapshot:{...drawn,...await pcb()},details};
+// Power, ground and port symbols: not parts, but they connect and must stay where they are.
+const symbols = Object.create(null);
+for (const c of await eda.sch_PrimitiveComponent.getAll()) {
+  const type = c.getState_ComponentType();
+  if (type === "part" || type === "sheet") continue;
+  symbols[c.getState_PrimitiveId()] = {type, net:c.getState_Net?.() ?? "", x:c.getState_X(), y:c.getState_Y(),
+    rotation:c.getState_Rotation(), pins:(await c.getAllPins()).map(p=>[p.getState_X(),p.getState_Y()])};
+}
+return {snapshot:{...drawn,...await pcb()},details,symbols};
