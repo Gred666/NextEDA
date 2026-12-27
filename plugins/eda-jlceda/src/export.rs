@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_RENDER_BYTES: usize = 32 * 1024 * 1024;
 const MAX_RENDER_ZIP_EXPANSION_BYTES: u64 = 64 * 1024 * 1024;
@@ -447,6 +447,129 @@ fn verify_zip(bytes: &[u8], design: &Value) -> Result<()> {
     Ok(())
 }
 
+/// A verified 3D OBJ (+ optional MTL) export produced by JLCEDA BETA `get3DFile`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Exported3d {
+    pub output_dir: String,
+    pub format: String,
+    pub obj_file: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtl_file: Option<String>,
+    pub obj_bytes: usize,
+    pub mtl_bytes: usize,
+    pub face_count: usize,
+    pub material_count: usize,
+    pub elapsed_ms: u64,
+    pub beta_api: bool,
+}
+
+struct Verified3dObj {
+    obj: Vec<u8>,
+    mtl: Option<Vec<u8>>,
+    face_count: usize,
+    material_count: usize,
+}
+
+fn validate_obj_bytes(data: &[u8]) -> Result<usize> {
+    ensure!(
+        !data.is_empty() && !data.contains(&0),
+        "invalid or empty OBJ"
+    );
+    let text = std::str::from_utf8(data).context("exported OBJ is not valid UTF-8")?;
+    let (mut verts, mut faces) = (0usize, 0usize);
+    for line in text.strip_prefix('\u{feff}').unwrap_or(text).lines() {
+        let t = line.trim_start();
+        if t.starts_with("v ") || t.starts_with("v\t") {
+            verts += 1;
+        } else if t.starts_with("f ") || t.starts_with("f\t") {
+            faces += 1;
+        }
+    }
+    ensure!(
+        verts > 0 && faces > 0,
+        "exported OBJ has no usable geometry ({verts}v/{faces}f)"
+    );
+    Ok(faces)
+}
+
+fn validate_mtl_bytes(data: &[u8]) -> Result<usize> {
+    ensure!(!data.contains(&0), "exported MTL contains NUL bytes");
+    let text = std::str::from_utf8(data).context("exported MTL is not valid UTF-8")?;
+    let count = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .lines()
+        .filter(|l| {
+            let t = l.trim_start();
+            t.starts_with("newmtl ") || t.starts_with("newmtl\t")
+        })
+        .count();
+    ensure!(
+        count > 0,
+        "exported MTL contains no material definitions (newmtl)"
+    );
+    Ok(count)
+}
+
+fn verify_and_extract_3d_obj(data: &[u8]) -> Result<Verified3dObj> {
+    ensure!(
+        !data.is_empty() && data.len() <= MAX_RENDER_BYTES,
+        "3D payload empty or > 32 MiB"
+    );
+    let (obj, mtl) = if data.starts_with(ZIP_MAGIC) {
+        let mut archive = zip::ZipArchive::new(Cursor::new(data))
+            .context("invalid 3D OBJ ZIP returned by BETA get3DFile")?;
+        ensure!(!archive.is_empty(), "empty 3D OBJ ZIP");
+        let (mut rem, mut found_obj, mut found_mtl) = (MAX_RENDER_ZIP_EXPANSION_BYTES, None, None);
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i)?;
+            if entry.is_dir() {
+                continue;
+            }
+            let name = entry.name().to_ascii_lowercase();
+            ensure!(
+                !name.contains("..") && !name.starts_with('/') && !name.starts_with('\\'),
+                "unsafe ZIP entry path in 3D export: {}",
+                entry.name()
+            );
+            ensure!(entry.size() < rem, "3D ZIP expansion limit exceeded");
+            let mut buf = Vec::new();
+            (&mut entry).take(rem).read_to_end(&mut buf)?;
+            ensure!(
+                buf.len() as u64 == entry.size(),
+                "incomplete 3D ZIP member: {}",
+                entry.name()
+            );
+            rem -= buf.len() as u64;
+            if name.ends_with(".obj") && found_obj.is_none() {
+                found_obj = Some(buf);
+            } else if name.ends_with(".mtl") && found_mtl.is_none() {
+                found_mtl = Some(buf);
+            }
+        }
+        (
+            found_obj.context("3D export ZIP contains no .obj file")?,
+            found_mtl,
+        )
+    } else {
+        (data.to_vec(), None)
+    };
+    let face_count = validate_obj_bytes(&obj)?;
+    let mtl = mtl.filter(|m| !m.is_empty());
+    let material_count = mtl
+        .as_deref()
+        .map(validate_mtl_bytes)
+        .transpose()?
+        .unwrap_or(0);
+    Ok(Verified3dObj {
+        obj,
+        mtl,
+        face_count,
+        material_count,
+    })
+}
+
 /// A verified manufacturing bundle.
 #[derive(Debug)]
 pub struct Exported {
@@ -565,6 +688,79 @@ impl Adapter {
             schematic_png,
             pcb_pdf,
             pcb_pdf_error,
+        })
+    }
+
+    /// Export 3D OBJ (+ optional MTL) via JLCEDA BETA `PCB_ManufactureData.get3DFile` into a new
+    /// `nexteda-3d-*` folder outside the project tree. Only `"obj"` is supported in v1.
+    pub fn export_3d(
+        &mut self,
+        p: &Project,
+        output_dir: &Path,
+        format: &str,
+    ) -> Result<Exported3d> {
+        ensure!(
+            format == "obj",
+            "unsupported 3D export format {format:?}: only \"obj\" (OBJ+MTL) is supported (STEP is not supported)"
+        );
+        self.require(&[Capability::Export3d])?;
+        let started = Instant::now();
+        let parent = p.prepare_output_dir(output_dir)?;
+        let result = self.action(
+            p,
+            "export_3d",
+            crate::capability::EXPORT_3D_JS,
+            json!({ "target": p.target, "changes": [], "format": format }),
+            Duration::from_secs(120),
+        )?;
+        let b64 = result["base64"]
+            .as_str()
+            .context("BETA get3DFile returned no base64 payload")?;
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .context("invalid base64 payload from BETA get3DFile")?;
+        if let Some(declared_size) = result.get("size").and_then(Value::as_u64) {
+            ensure!(
+                declared_size == data.len() as u64,
+                "3D export payload size mismatch: declared {declared_size}, decoded {}",
+                data.len()
+            );
+        }
+        let verified = verify_and_extract_3d_obj(&data)?;
+        let dir = tempfile::Builder::new()
+            .prefix("nexteda-3d-")
+            .tempdir_in(&parent)?;
+        let out_abs = dir.path().to_path_buf();
+        let obj_path = atomic_write_verified(&out_abs, "board.obj", &verified.obj)?;
+        let mtl_path = match &verified.mtl {
+            Some(mtl) => Some(atomic_write_verified(&out_abs, "board.mtl", mtl)?),
+            None => None,
+        };
+        p.check(self, true)?;
+        let out_abs = dir.keep();
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.record(json!({
+            "event": "export3dVerified",
+            "dir": out_abs,
+            "manifest": p.manifest,
+            "faces": verified.face_count,
+            "materials": verified.material_count,
+            "elapsedMs": elapsed_ms,
+        }))?;
+        Ok(Exported3d {
+            output_dir: crate::project::cli_path(&out_abs)?,
+            format: format.to_owned(),
+            obj_file: crate::project::cli_path(&obj_path)?,
+            mtl_file: mtl_path
+                .as_deref()
+                .map(crate::project::cli_path)
+                .transpose()?,
+            obj_bytes: verified.obj.len(),
+            mtl_bytes: verified.mtl.as_ref().map_or(0, Vec::len),
+            face_count: verified.face_count,
+            material_count: verified.material_count,
+            elapsed_ms,
+            beta_api: true,
         })
     }
 }
@@ -981,6 +1177,46 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn verify_and_extract_3d_obj_handles_zip_raw_and_rejects_bad_inputs() -> Result<()> {
+        let obj = b"v 0 0 0\nv 10 0 0\nv 10 10 0\nf 1 2 3\nf 1 3 2\n";
+        let mtl = b"newmtl mask\nKd 0.1 0.5 0.2\nnewmtl gold\nKd 0.8 0.6 0.2\n";
+        let zip_of = |items: &[(&str, &[u8])]| -> Result<Vec<u8>> {
+            let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            for (name, body) in items {
+                z.start_file(*name, SimpleFileOptions::default())?;
+                z.write_all(body)?;
+            }
+            Ok(z.finish()?.into_inner())
+        };
+        let out =
+            verify_and_extract_3d_obj(&zip_of(&[("sub/board.obj", obj), ("sub/board.mtl", mtl)])?)?;
+        assert_eq!((out.face_count, out.material_count), (2, 2));
+        assert_eq!(
+            (&out.obj[..], out.mtl.as_deref()),
+            (&obj[..], Some(&mtl[..]))
+        );
+        let raw = verify_and_extract_3d_obj(obj)?;
+        assert_eq!(
+            (raw.face_count, raw.material_count, raw.mtl.is_none()),
+            (2, 0, true)
+        );
+        for bad in [
+            &b""[..],
+            b"v 0 0 0\n",
+            b"v 0 0 0\0\nf 1 2 3",
+            b"PK\x03\x04bad",
+        ] {
+            assert!(verify_and_extract_3d_obj(bad).is_err());
+        }
+        assert!(
+            verify_and_extract_3d_obj(&zip_of(&[("a.obj", obj), ("a.mtl", b"Kd 1 1 1\n")])?)
+                .is_err()
+        );
+        assert!(verify_and_extract_3d_obj(&zip_of(&[("../escape.obj", obj)])?).is_err());
         Ok(())
     }
 }

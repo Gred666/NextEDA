@@ -15,6 +15,7 @@
     "templates/v1/draw.js",
     "templates/v1/edit.js",
     "templates/v1/export.js",
+    "templates/v1/export_3d.js",
     "templates/v1/geometry.js",
     "templates/v1/inspect.js",
     "templates/v1/layout.js",
@@ -28,7 +29,7 @@
     "templates/v1/search.js",
     "templates/v1/target.js"
   ],
-  "contentSha256": "a576a90a2ac63be8762e0cee9380956d65d73d10b7aa2c46d43ace05fd2bb319",
+  "contentSha256": "e0dad1be19543d44cba73359e33cb283fc9e51d94a701884cf8e74237cd08139",
   "permissions": {
     "filesystem": "workcopy-only",
     "output": "run-dir",

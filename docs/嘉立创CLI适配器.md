@@ -2025,3 +2025,11 @@ NEXTEDA_EDA_PROJECT=<工程目录> cargo test -p nexteda-host --test mcp_stdio l
 - **名单里的接口有没有参数能间接碰文件**，例如导出路径，要逐个核对。
 
 在这之前，批量修改继续用已有的、逐项核对过的工具。#358 的四条验收都还没有做到。
+
+## 3D OBJ+MTL 导出（#448，2026-12-27）
+
+- 新增 MCP 工具 `jlceda_export_3d`（能力域 `export_3d` 独立门控，调用官方 BETA 接口 `PCB_ManufactureData.get3DFile("board", "obj", ["Component Model", "Via", "Silkscreen", "Wire In Signal Layer"], "Outfit", true)`）；仅支持 `format: "obj"`（STEP 等格式在开会话前即拒绝），超 4 MB 载荷走现有 `answer.js` 分段回传，落盘前校验 ZIP 防穿越、64 MiB 解压上限与 OBJ/MTL 结构，输出 `board.obj` 与可选 `board.mtl` 到宿主 `runDir` 下的 `nexteda-3d-*` 目录。
+- Windows 国内版 `4.1.128.eafc08c8`（半离线）无头实测（隔离临时工作副本，跑后 `OPEN_SESSIONS=0`）：
+  - 双电阻夹具 `nexteda-6Cao3R6GWP3hr1Zy`：耗时 11.6 s，`board.obj` 321,233 B（3,207 面）、`board.mtl` 585 B（7 种材质）。
+  - 25 器件用例 1 完整板（空白种子副本套用 `schematic.json` + `case1-layout.json`）：耗时 20.1 s，`board.obj` 3,479,857 B（36,191 面）、`board.mtl` 2,527 B（31 种材质）；坐标系为 mm（X 0.01..51.96、Y 0.01..30.47、Z -1.75..3.25，`+Z` 为顶面高度），含 `mtllib board.mtl`。
+  - 实板在 `plugins/view-3d`（#563 沙箱 CSP iframe，Intel UHD Graphics 集显 ANGLE D3D11）首帧渲染 114.2 ms、60 帧轨道均帧 5.96 ms（167.7 FPS）、外网请求 0，点击准确拾取 `U1`、`J1`。BETA 接口行为随编辑器版本变化风险以独立 `export_3d` 能力域隔离。
