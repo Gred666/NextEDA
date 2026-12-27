@@ -226,3 +226,11 @@ Claude Sonnet 5.6 起，思考块之前的 `system`、`tools`、消息变过就�
 ## 从 popover 菜单里弹模态框，关掉后焦点掉到页面开头（2026-12-26）
 
 项目菜单的按钮原来带 `popoverTargetAction="hide"`，点击处理里又开了模态框。React 在点击事件里同步跑完副作用，`showModal()` 早于菜单收起，记下的「原来的焦点」是菜单里那一项；框关掉时它已经藏起来了，焦点落到 `body`（真窗口实测）。做法：菜单里的动作一律先 `hidePopover()` 再做事，焦点回到点开菜单的按钮（`ProjectMenu.tsx` 的 `closing`，`e2e/host.spec.ts` 有断言）；不用 `popoverTargetAction="hide"`。另外，对话框要在还挂着时 `close()` 再卸载，直接卸载不还焦点。
+
+## 导出图里认网络和引脚号
+
+嘉立创导出图里：阻容的引脚号不画，地符号不写名字，引脚线 `M x y h n` 的起点才是接线的那头，网络名是一段自由 `<text>`，锚点在导线上，在文件里紧跟自己那根导线。`noconnect` 属性会被净化删掉，看引脚组里 `c_partid="noconnect"` 的叉。
+
+## 内联 SVG 的宽高别写百分比
+
+宽高是百分比的内联 SVG，页面上任何地方的排版一变，浏览器就把它整张重排一遍：1000 个器件的图（约 5 万个节点）里，输入框多一行字要 78–179 ms，写死像素后 1–2 ms。`contain: strict` 加在哪一层都不管用（本机实测）。画布改大小时在 `ResizeObserver` 里改 `width`、`height` 属性（`SheetCanvas.tsx`，`e2e/host.spec.ts` 有断言）；不用 `style`，图里不许有 `style=`（恶意 SVG 那条测试查这个）。
