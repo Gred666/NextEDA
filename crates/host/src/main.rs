@@ -60,8 +60,12 @@ fn main() -> Result<()> {
             let secs = secs.ok_or_else(|| anyhow::anyhow!("--timeout-secs 要一个正整数"))?;
             test_plugin(&PathBuf::from(dir), secs)
         }
+        ["plugin", "keygen", out] => plugin_keygen(&PathBuf::from(out)),
+        ["plugin", "sign-roots", rest @ ..] => plugin_sign_roots(rest),
+        ["plugin", "sign-endorsement", rest @ ..] => plugin_sign_endorsement(rest),
+        ["plugin", "verify-endorsement", rest @ ..] => plugin_verify_endorsement(rest),
         _ => bail!(
-            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | credentials set|sample|status|remove jlcpcb-openapi"
+            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | plugin test <dir> [--timeout-secs <n>] | plugin keygen <key-file> | plugin sign-roots <body.json> --key <key> --out <roots.json> | plugin sign-endorsement <dir> --role <role> --key <key> [--out <file>] | plugin verify-endorsement <dir> --endorsement <file> --roots <roots.json> --root-pubkey <hex> | market-check <folder|file|https url> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | credentials set|sample|status|remove jlcpcb-openapi"
         ),
     }
 }
@@ -82,6 +86,145 @@ fn manage_plugins(builtin_dir: Option<PathBuf>) -> Result<()> {
         user_data_dir()?,
         nexteda_host::DEFAULT_REVIEW_TIMEOUT,
     )
+}
+
+/// Generate a new Ed25519 keypair, saving the private seed (refusing overwrite) and printing the pubkey.
+fn plugin_keygen(out: &std::path::Path) -> Result<()> {
+    let kp = nexteda_host::endorsement::generate_keypair()?;
+    nexteda_host::endorsement::write_seed_file(out, kp.seed_hex())?;
+    println!("{}", kp.pubkey_hex);
+    Ok(())
+}
+
+fn parse_named_flags<'a>(
+    args: &[&'a str],
+    allowed: &[&str],
+) -> Result<std::collections::BTreeMap<&'a str, &'a str>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i];
+        if !allowed.contains(&flag) {
+            bail!("unknown flag {flag:?}");
+        }
+        let val = args
+            .get(i + 1)
+            .copied()
+            .filter(|v| !v.starts_with("--"))
+            .ok_or_else(|| anyhow::anyhow!("flag {flag} requires a value"))?;
+        if out.insert(flag, val).is_some() {
+            bail!("duplicate flag {flag}");
+        }
+        i += 2;
+    }
+    Ok(out)
+}
+
+fn plugin_sign_roots(args: &[&str]) -> Result<()> {
+    let usage = "usage: nexteda-host plugin sign-roots <body.json> --key <key> --out <roots.json>";
+    let body_path = args
+        .first()
+        .copied()
+        .filter(|a| !a.starts_with("--"))
+        .ok_or_else(|| anyhow::anyhow!(usage))?;
+    let flags = parse_named_flags(&args[1..], &["--key", "--out"])?;
+    let key_path = flags
+        .get("--key")
+        .copied()
+        .ok_or_else(|| anyhow::anyhow!("sign-roots requires --key <key-file>"))?;
+    let out_path = flags
+        .get("--out")
+        .copied()
+        .ok_or_else(|| anyhow::anyhow!("sign-roots requires --out <trust-roots.json>"))?;
+    let raw = std::fs::read_to_string(body_path)?;
+    let body: nexteda_plugin_sdk::endorsement::TrustRootsDocument = serde_json::from_str(&raw)?;
+    let seed = nexteda_host::endorsement::read_seed_file(std::path::Path::new(key_path))?;
+    let signed = nexteda_host::endorsement::sign_trust_roots(body, &seed)?;
+    std::fs::write(out_path, serde_json::to_string_pretty(&signed)? + "\n")?;
+    println!("signed trust-roots v{} -> {out_path}", signed.body.version);
+    Ok(())
+}
+
+fn plugin_sign_endorsement(args: &[&str]) -> Result<()> {
+    let usage = "usage: nexteda-host plugin sign-endorsement <dir> --role <role> --key <key> [--published <rfc3339>] [--out <file>]";
+    let dir = args
+        .first()
+        .copied()
+        .filter(|a| !a.starts_with("--"))
+        .ok_or_else(|| anyhow::anyhow!(usage))?;
+    let flags = parse_named_flags(&args[1..], &["--role", "--key", "--published", "--out"])?;
+    let role = flags
+        .get("--role")
+        .copied()
+        .ok_or_else(|| anyhow::anyhow!("sign-endorsement requires --role <role>"))?;
+    let key_path = flags
+        .get("--key")
+        .copied()
+        .ok_or_else(|| anyhow::anyhow!("sign-endorsement requires --key <key-file>"))?;
+    let published = flags.get("--published").map(|s| (*s).to_owned());
+    let (id, version, digest) =
+        nexteda_host::endorsement::plugin_package_identity(std::path::Path::new(dir))?;
+    let seed = nexteda_host::endorsement::read_seed_file(std::path::Path::new(key_path))?;
+    let signed = nexteda_host::endorsement::sign_endorsement(
+        nexteda_plugin_sdk::endorsement::EndorsementClaim {
+            id,
+            version,
+            digest,
+            role: role.to_owned(),
+            published,
+        },
+        &seed,
+    )?;
+    let text = serde_json::to_string_pretty(&signed)? + "\n";
+    if let Some(out) = flags.get("--out").copied() {
+        std::fs::write(out, &text)?;
+    } else {
+        print!("{text}");
+    }
+    Ok(())
+}
+
+fn plugin_verify_endorsement(args: &[&str]) -> Result<()> {
+    let usage = "usage: nexteda-host plugin verify-endorsement <dir> --endorsement <file> --roots <roots.json> --root-pubkey <hex>";
+    let dir = args
+        .first()
+        .copied()
+        .filter(|a| !a.starts_with("--"))
+        .ok_or_else(|| anyhow::anyhow!(usage))?;
+    let flags = parse_named_flags(&args[1..], &["--endorsement", "--roots", "--root-pubkey"])?;
+    let endorsement_path = flags
+        .get("--endorsement")
+        .copied()
+        .ok_or_else(|| anyhow::anyhow!("verify-endorsement requires --endorsement <file>"))?;
+    let roots_path = flags
+        .get("--roots")
+        .copied()
+        .ok_or_else(|| anyhow::anyhow!("verify-endorsement requires --roots <roots.json>"))?;
+    let root_pubkey = flags
+        .get("--root-pubkey")
+        .copied()
+        .ok_or_else(|| anyhow::anyhow!("verify-endorsement requires --root-pubkey <hex>"))?;
+    let roots: nexteda_plugin_sdk::endorsement::SignedTrustRoots =
+        serde_json::from_str(&std::fs::read_to_string(roots_path)?)?;
+    let endorsement: nexteda_plugin_sdk::endorsement::SignedEndorsement =
+        serde_json::from_str(&std::fs::read_to_string(endorsement_path)?)?;
+    let doc = nexteda_host::endorsement::verify_trust_roots(
+        &roots,
+        &[root_pubkey],
+        1,
+        nexteda_host::market::now_ms(),
+    )?;
+    let (id, version, digest) =
+        nexteda_host::endorsement::plugin_package_identity(std::path::Path::new(dir))?;
+    let verified = nexteda_host::endorsement::verify_plugin_endorsement(
+        doc,
+        &endorsement,
+        &id,
+        &version,
+        &digest,
+    )?;
+    println!("{}", serde_json::to_string_pretty(&verified)?);
+    Ok(())
 }
 
 /// Conformance check for plugin authors; exits non-zero when a check fails.

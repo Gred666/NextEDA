@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub mod endorsement;
 pub mod instrument;
 pub mod quote;
 pub mod tool_surface;
@@ -399,11 +400,15 @@ pub enum EvidenceSource {
     Unverified,
 }
 
+/// Canonicalize JSON keys recursively (sorted lexicographically) into compact UTF-8 bytes.
+pub fn canonical_json_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>> {
+    let normalized = sort_value(serde_json::to_value(value)?);
+    Ok(serde_json::to_vec(&normalized)?)
+}
+
 /// Canonicalize JSON keys recursively (sorted lexicographically) and return lowercase hex SHA-256.
 pub fn canonical_sha256<T: Serialize>(value: &T) -> Result<String> {
-    let normalized = sort_value(serde_json::to_value(value)?);
-    let bytes = serde_json::to_vec(&normalized)?;
-    Ok(hex_sha256(&bytes))
+    Ok(hex_sha256(&canonical_json_bytes(value)?))
 }
 
 pub fn hex_sha256(bytes: &[u8]) -> String {

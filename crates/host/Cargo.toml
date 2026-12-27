@@ -12,6 +12,8 @@ getrandom.workspace = true
 git2.workspace = true
 hmac = "0.13"
 jiff = { version = "1", default-features = false, features = ["std"] }
+# Shared Ed25519 primitives from #598 (zero new third-party crates; reused for #579 endorsement).
+nexteda-crypto-ed25519 = { path = "../crypto-ed25519" }
 nexteda-plugin-sdk = { path = "../plugin-sdk" }
 # TLS by rustls (aws-lc-rs), server certificates verified against the system's roots.
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }

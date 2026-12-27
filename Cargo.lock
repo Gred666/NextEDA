@@ -1610,6 +1610,7 @@ dependencies = [
  "ipnet",
  "jiff",
  "libc",
+ "nexteda-crypto-ed25519",
  "nexteda-plugin-sdk",
  "reqwest",
  "reqwest-ssrf-guard",
