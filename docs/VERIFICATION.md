@@ -62,6 +62,15 @@ cargo test --locked -p nexteda-host --test mcp_stdio leaves_nothing_behind
 # 开关、卸载、更新在开着的工程里和重启后生效，含调用进行中停用：
 cargo test --locked -p nexteda-host --test mcp_stdio an_open_project
 cargo run --locked -q -p nexteda-host -- plugin-check <文件夹|zip|https 地址>
+# 多语言平等插件架构、密码学背书与零服务器市场（#579，PR #580–#586）：
+cargo test --locked -p nexteda-plugin-sdk endorsement
+cargo test --locked -p nexteda-host --test endorsement_cli         # Ed25519 根密钥、厂商委派、背书验签与 CLI
+cargo test --locked -p nexteda-host --test market_signed_http      # v3 多镜像静态 HTTPS 签名市场、ETag 304、防冻结与实时撤下
+cargo test --locked -p nexteda-host --test python_plugins          # Python MCP 插件（Windows 11 AppContainer 逃逸实测 + minimal-python）
+cargo test --locked -p nexteda-host --test equal_plugins           # 背书门控平等加载、可卸载不复活与只读 seed-cache 导入
+cargo test --locked -p nexteda-host --test credential_proxy        # 通用域名绑定凭据与宿主 WebProxy（#545/#579）
+cargo test --locked -p nexteda-host --test wasm_plugins            # 纯 Rust wasmi 零 I/O WASI MCP 端到端与燃料/内存/隔离实测
+node --test apps/desktop/scripts/stage-resources.test.mjs          # 瘦身 --lean 零内置暂存、seed-cache 校验与 Python/WASM 暂存
 # 插件运行目录与 nexteda://run/... 资源（#233 第 2 步）：
 cargo test --locked -p nexteda-host --lib runs
 cargo test --locked -p nexteda-host --lib datasheets      # 手册下载：本机假服务器，不访问外网

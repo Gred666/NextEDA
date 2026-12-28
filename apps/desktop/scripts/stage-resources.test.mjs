@@ -15,6 +15,7 @@ import {
   sha256File,
   stageNgspiceMinimal,
   stageResources,
+  stageSeedCache,
 } from "./stage-resources.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -556,5 +557,192 @@ test("network probe reports the connect outcome, not a synchronous success", () 
       timeout: 30_000,
     });
     assert.equal(denied.stdout.trim(), "ERR_ACCESS_DENIED", denied.stderr);
+  }
+});
+
+test("lean mode stages zero built-in plugins and supports optional offline seed-cache", async () => {
+  const box = makeFakeSandbox();
+  try {
+    // 1. Pure lean unbundled build (zero plugins/, zero seed-cache/)
+    const leanRes = await stageResources({
+      targetDir: box.targetDir,
+      outDir: box.outDir,
+      exeSuffix: ".exe",
+      nodeBinary: box.fakeNode,
+      nodeMeta: box.fakeNodeMeta,
+      lean: true,
+      skipSignatureCheck: true,
+      skipNetProbe: true,
+      skipHostCheck: true,
+      thirdParty: NO_THIRD_PARTY,
+    });
+    assert.equal(leanRes.lean, true);
+    assert.deepEqual(leanRes.stagedPlugins, []);
+    assert.equal(leanRes.seedCacheCount, 0);
+    assert.ok(!fs.existsSync(path.join(box.outDir, "plugins")));
+    assert.ok(fs.existsSync(path.join(box.outDir, "nexteda-host.exe")));
+    const leanNotices = fs.readFileSync(path.join(box.outDir, "THIRD-PARTY-NOTICES.txt"), "utf8");
+    assert.match(leanNotices, /lean unbundled installer/);
+
+    // 2. Lean build + offline read-only seed-cache/
+    const seedSrc = path.join(box.base, "seed-src");
+    const zipPath = path.join(seedSrc, "archives", "pack-basics-1.0.0.zip");
+    writeFile(zipPath, "PK-fake-zip-content");
+    writeFile(path.join(seedSrc, "extra-ignored.txt"), "not-copied");
+    writeFile(path.join(seedSrc, "trust-roots.json"), '{"schemaVersion":1,"version":1,"keys":[]}');
+    const zipSha = sha256File(zipPath);
+    writeFile(
+      path.join(seedSrc, "marketplace.json"),
+      JSON.stringify({
+        schemaVersion: 3,
+        sequence: 1,
+        plugins: [
+          {
+            id: "nexteda.pack-basics",
+            version: "1.0.0",
+            source: "archives/pack-basics-1.0.0.zip",
+            archiveSha256: zipSha,
+          },
+        ],
+      }),
+    );
+
+    const seedRes = await stageResources({
+      targetDir: box.targetDir,
+      outDir: box.outDir,
+      exeSuffix: ".exe",
+      nodeBinary: box.fakeNode,
+      nodeMeta: box.fakeNodeMeta,
+      lean: true,
+      withSeedCache: true,
+      seedCacheDir: seedSrc,
+      skipSignatureCheck: true,
+      skipNetProbe: true,
+      skipHostCheck: true,
+      thirdParty: NO_THIRD_PARTY,
+    });
+    assert.equal(seedRes.seedCacheCount, 1);
+    assert.ok(fs.existsSync(path.join(box.outDir, "seed-cache/marketplace.json")));
+    assert.ok(fs.existsSync(path.join(box.outDir, "seed-cache/trust-roots.json")));
+    assert.ok(fs.existsSync(path.join(box.outDir, "seed-cache/archives/pack-basics-1.0.0.zip")));
+    assert.ok(!fs.existsSync(path.join(box.outDir, "seed-cache/extra-ignored.txt")));
+    const seedNotices = fs.readFileSync(path.join(box.outDir, "THIRD-PARTY-NOTICES.txt"), "utf8");
+    assert.match(seedNotices, /Offline Seed-Cache Packages/);
+    assert.match(seedNotices, new RegExp(zipSha));
+
+    // 3. Seed-cache tamper rejection
+    writeFile(zipPath, "PK-tampered-1-byte!");
+    assert.throws(() => stageSeedCache(seedSrc, path.join(box.base, "seed-bad")), /archiveSha256 mismatch/);
+
+    // 4. parseCliArgs supports --lean, --with-seed-cache, --seed-cache-dir
+    const cli = parseCliArgs([
+      "--target-dir",
+      "t",
+      "--out",
+      "o",
+      "--lean",
+      "--with-seed-cache",
+      "--seed-cache-dir",
+      "seed",
+    ]);
+    assert.equal(cli.lean, true);
+    assert.equal(cli.withSeedCache, true);
+    assert.equal(cli.seedCacheDir, "seed");
+    assert.throws(
+      () => parseCliArgs(["--target-dir", "t", "--out", "o", "--seed-cache-dir", "--lean"]),
+      /requires a value/,
+    );
+  } finally {
+    box.cleanup();
+  }
+});
+
+test("supports polyglot Python and WASI WASM plugins and rejects malformed wasm permissions", async () => {
+  const box = makeFakeSandbox();
+  try {
+    // Add a valid Python process plugin
+    const pyDir = path.join(box.pluginsDir, "py-bom");
+    writeFile(path.join(pyDir, "server.py"), "print('ok')\n");
+    writeFile(
+      path.join(pyDir, "nexteda-plugin.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: "acme.py-bom",
+        name: "Python BOM",
+        version: "1.0.0",
+        kind: "process",
+        license: "MIT",
+        entry: "server.py",
+        files: ["server.py"],
+        contentSha256: computePluginContentSha256(pyDir, ["server.py"]),
+        permissions: {
+          filesystem: "project-readonly",
+          output: "none",
+          network: "none",
+          externalBinary: ["python"],
+        },
+        signature: { publisher: "acme", status: "unsigned" },
+      }),
+    );
+
+    // Add a valid pure-compute WASI WASM plugin
+    const wasmDir = path.join(box.pluginsDir, "wasm-calc");
+    fs.mkdirSync(wasmDir, { recursive: true });
+    fs.writeFileSync(path.join(wasmDir, "calc.wasm"), Buffer.from([0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
+    writeFile(
+      path.join(wasmDir, "nexteda-plugin.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: "acme.wasm-calc",
+        name: "WASM Calc",
+        version: "1.0.0",
+        kind: "wasm",
+        license: "MIT",
+        entry: "calc.wasm",
+        files: ["calc.wasm"],
+        contentSha256: computePluginContentSha256(wasmDir, ["calc.wasm"]),
+        permissions: { filesystem: "none", output: "none", network: "none" },
+        signature: { publisher: "acme", status: "unsigned" },
+      }),
+    );
+
+    const res = await stageResources({
+      targetDir: box.targetDir,
+      pluginsDir: box.pluginsDir,
+      outDir: box.outDir,
+      exeSuffix: ".exe",
+      nodeBinary: box.fakeNode,
+      nodeMeta: box.fakeNodeMeta,
+      skipSignatureCheck: true,
+      skipNetProbe: true,
+      skipHostCheck: true,
+      thirdParty: NO_THIRD_PARTY,
+    });
+    const ids = res.stagedPlugins.map((p) => p.id);
+    assert.ok(ids.includes("acme.py-bom"));
+    assert.ok(ids.includes("acme.wasm-calc"));
+
+    // WASM requesting filesystem != "none" must be refused
+    const badWasm = JSON.parse(fs.readFileSync(path.join(wasmDir, "nexteda-plugin.json"), "utf8"));
+    badWasm.permissions.filesystem = "project-readonly";
+    writeFile(path.join(wasmDir, "nexteda-plugin.json"), JSON.stringify(badWasm));
+    await assert.rejects(
+      () =>
+        stageResources({
+          targetDir: box.targetDir,
+          pluginsDir: box.pluginsDir,
+          outDir: box.outDir,
+          exeSuffix: ".exe",
+          nodeBinary: box.fakeNode,
+          nodeMeta: box.fakeNodeMeta,
+          skipSignatureCheck: true,
+          skipNetProbe: true,
+          skipHostCheck: true,
+          thirdParty: NO_THIRD_PARTY,
+        }),
+      /pure-compute permissions/,
+    );
+  } finally {
+    box.cleanup();
   }
 });

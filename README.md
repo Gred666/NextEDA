@@ -16,8 +16,8 @@ NextEDA 的目标是把一块板子负责到真能用：每个结论都有实测
 
 - **L1 · Electron 桌面工作台（「石墨 · 沉金」/ Material 3）**：对话是主入口，首页是一个输入框和最近的项目；有图或检查结论时右边分出原理图、PCB、物料、检查四页，项目信任、导出、工程状态和插件收在顶栏的项目菜单里。内置 Agent 运行于独立 `UtilityProcess`，经 `MessagePort` 与渲染进程直连（#229、#331）。
 - **L2 · TS / Node Agent 编排运行时**：直接采用 Claude、OpenAI、Gemini 官方 SDK（用户自带密钥），以**主程负责制 + 按需专项/独立复核子 Agent**运作；允许受信任工程内高自由度执行本机脚本复算（只读/不可信模式彻底禁用 shell），仅对写原生 EDA 工程、联网外发、破坏性删改和下单付款强制弹决策卡。
-- **L3 · Rust 薄工程宿主（标准 MCP Server）**：内外 Agent（桌面内置团队与 Claude Code / Antigravity 等外部 Agent）共用同一标准 MCP 入口；负责开放项目目录保护（单写者锁、按范围隔离工作副本、写后重开回读、未知结果不重放、审计日志、防竞态增量 SHA-256 指纹）与**两层插件宿主**（清单验签 + MCP 防投毒）。
-- **L4 · 两层可插拔生态**：纯数据包 / Skill 包（`pack`）与受控独立进程插件（`process`，标准 MCP；嘉立创 CLI 适配器首批内置；KiCad 9 第二家，等嘉立创走通再做；各自原生独立工作、不做跨 EDA 互审；`wasm` 保留清单枚举位暂缓启用）。
+- **L3 · Rust 薄工程宿主（标准 MCP Server）**：内外 Agent（桌面内置团队与 Claude Code / Antigravity 等外部 Agent）共用同一标准 MCP 入口；负责开放项目目录保护（单写者锁、按范围隔离工作副本、写后重开回读、未知结果不重放、审计日志、防竞态增量 SHA-256 指纹）与**多语言平等插件宿主**（TUF-lite Ed25519 密码学背书 + MCP 防投毒 + 宿主 `WebProxy` 域名绑定凭据）。
+- **L4 · 多语言平等可插拔生态（#579）**：数据包 / Skill 包（`pack`）、受控独立进程插件（`process`，支持 Node.js、Windows AppContainer 内的 Python 与按背书授权的原生程序；嘉立创与 KiCad 9 等 EDA 各自原生独立工作、不做跨 EDA 互审）与纯计算 WASI 沙箱（`wasm`，纯 Rust `wasmi` 零 I/O 燃料/内存双限）；所有插件平等安装与卸载，由 `[NextEDA 官方]` / `[嘉立创官方]` / `[社区已审]` / `[第三方 / 未背书]` 密码学背书区分信任等级，经零服务器多镜像静态签名市场（模板随 `#581` 落 `registry/`）分发。
 
 ## 当前状态
 
@@ -116,7 +116,7 @@ python -I testcases/t1-model-adapter/check.py all
 | 目录 | 职责 |
 | --- | --- |
 | `crates/` | Rust 薄工程宿主（`nexteda-host`）、存取服务密钥的独立程序（`nexteda-cred`，由宿主启动）、共用的 Ed25519 和 DSSE 签名库（`nexteda-crypto-ed25519`）与插件 SDK（`nexteda-plugin-sdk`） |
-| `plugins/` | 两层插件：数据包 `pack-jlceda-basics`、`pack-mcu-hardware-skills`、`pack-stackup-jlcpcb`、`pack-schematic-review`、`pack-scpi-instruments`；进程插件 `eda-jlceda`、`review-schematic`、`datasheet-extract`、`mfg-check`、`impedance-check`、`sim-ngspice`、`bringup`、`dev-scpi`、`dev-ut61eplus` |
+| `plugins/` | 官方与参考插件：数据包 `pack-jlceda-basics`、`pack-mcu-hardware-skills`、`pack-stackup-jlcpcb`、`pack-schematic-review`、`pack-scpi-instruments`；进程插件 `eda-jlceda`、`review-schematic`、`datasheet-extract`、`mfg-check`、`impedance-check`、`sim-ngspice`、`bringup`、`dev-scpi`、`dev-ut61eplus` |
 | `packs-trial/` | 试用中的经验包（`pack-jlceda-behaviors`）：宿主和安装包默认不加载，对照证明有用后移进 `plugins/`（#373） |
 | `packages/` | TS / Node Agent 编排运行时（`agent-runtime`） |
 | `testcases/` | 用例运行器（`run.mjs`）、验收与回归硬件用例（用例 1–7）及多模型适配样例（T1） |

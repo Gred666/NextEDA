@@ -239,3 +239,12 @@
 ## 10. 待办
 
 - 助手命令护栏（#499，未合入）会加 `--read-only <dir>`。宿主和内置插件放在 `resources/` 后，桌面端要把这个目录传给宿主，否则助手的命令能改自带插件和宿主程序。
+
+## 11. 瘦身零内置模式与离线 `seed-cache/`（2026-12-28，#579）
+
+依据用户 2026-12-28 决策（「不应该内置插件随安装包分发，大家都应该平等，但应该有一个背书机制，比如 [NextEDA 官方]、[嘉立创官方]」），`apps/desktop/scripts/stage-resources.mjs` 新增两项能力（完整单测见 `stage-resources.test.mjs`）：
+
+1. **瘦身零内置模式（`--lean` / `pnpm -C apps/desktop run stage:win:lean`）**：仅暂存 `nexteda-host.exe`、`nexteda-cred.exe`、Node 26 运行时与 `THIRD-PARTY-NOTICES.txt`，**不打入任何 `resources/plugins/`**；所有官方与社区插件平等按需从零服务器签名静态市场（模板随 `#581` 落 `registry/`）安装到用户数据目录 `plugins/store/`。
+2. **可选离线首装缓存（`--lean --with-seed-cache --seed-cache-dir <dir>`）**：需要离线开箱体验的发行版可携带只读 `resources/seed-cache/`（白名单复制 `marketplace.json`、可选 `trust-roots.json` 及经 `archiveSha256` 校验的 `.zip` 归档，拒绝符号链接与远端 URL）；首次启动经 `nexteda-host plugin seed` 导入为普通用户插件后同样支持禁用、卸载且不复活（`seeded_ids` 记账，见 PR #583）。
+3. **多语言插件暂存兼容**：保留旧版非 `--lean` 模式以兼容现有 `release.yml` 预演，同时放开对 Python（`.py` + `externalBinary: ["python"]`）和纯计算 WASI WASM（`kind: "wasm"` + `.wasm` + 权限全 `none`）插件的暂存校验。
+4. **未验证**：`--lean` 模式跑完整 `electron-builder` NSIS 打包后的精确安装体积待首次 `release.yml` 预演回填。
