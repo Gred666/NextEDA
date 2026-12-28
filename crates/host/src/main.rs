@@ -64,8 +64,9 @@ fn main() -> Result<()> {
         ["plugin", "sign-roots", rest @ ..] => plugin_sign_roots(rest),
         ["plugin", "sign-endorsement", rest @ ..] => plugin_sign_endorsement(rest),
         ["plugin", "verify-endorsement", rest @ ..] => plugin_verify_endorsement(rest),
+        ["plugin", "seed", rest @ ..] => plugin_seed(rest),
         _ => bail!(
-            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | plugin test <dir> [--timeout-secs <n>] | plugin keygen <key-file> | plugin sign-roots <body.json> --key <key> --out <roots.json> | plugin sign-endorsement <dir> --role <role> --key <key> [--out <file>] | plugin verify-endorsement <dir> --endorsement <file> --roots <roots.json> --root-pubkey <hex> | market-check <folder|file|https url> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | credentials set|sample|status|remove jlcpcb-openapi"
+            "usage: nexteda-host --version | plugins <dir> | mcp --project <dir> [--plugins <dir>] [--readonly] [--review-timeout-secs <n>] [--plugin-call-timeout-secs <n>] | plugin test <dir> [--timeout-secs <n>] | plugin keygen <key-file> | plugin sign-roots <body.json> --key <key> --out <roots.json> | plugin sign-endorsement <dir> --role <role> --key <key> [--out <file>] | plugin verify-endorsement <dir> --endorsement <file> --roots <roots.json> --root-pubkey <hex> | plugin seed <seed-cache-dir> --root-pubkey <hex> | market-check <folder|file|https url> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>] | credentials set|sample|status|remove jlcpcb-openapi"
         ),
     }
 }
@@ -224,6 +225,37 @@ fn plugin_verify_endorsement(args: &[&str]) -> Result<()> {
         &digest,
     )?;
     println!("{}", serde_json::to_string_pretty(&verified)?);
+    Ok(())
+}
+
+fn plugin_seed(args: &[&str]) -> Result<()> {
+    let usage = "usage: nexteda-host plugin seed <seed-cache-dir> --root-pubkey <hex>";
+    let seed_dir = args
+        .first()
+        .copied()
+        .filter(|a| !a.starts_with("--"))
+        .ok_or_else(|| anyhow::anyhow!(usage))?;
+    let flags = parse_named_flags(&args[1..], &["--root-pubkey"])?;
+    let root_pubkey = flags
+        .get("--root-pubkey")
+        .copied()
+        .ok_or_else(|| anyhow::anyhow!("seed requires --root-pubkey <hex>"))?;
+    let data_dir = nexteda_host::experience::default_data_dir()?;
+    let installer = nexteda_host::plugin_install::Installer {
+        data_dir: &data_dir,
+        builtins: &[],
+        cancelled: &|| false,
+        allow_local_git: false,
+    };
+    let report = nexteda_host::seed_cache::seed_from_cache(
+        std::path::Path::new(seed_dir),
+        &installer,
+        &[root_pubkey],
+    )?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    if !report.failed.is_empty() {
+        bail!("{} package(s) failed to seed", report.failed.len());
+    }
     Ok(())
 }
 

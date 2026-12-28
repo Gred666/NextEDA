@@ -568,11 +568,21 @@ impl HostMcpServer {
                     .plugins
                     .iter()
                     .map(|p| {
+                        let installed = loaded.user_ids.contains(&p.manifest.id);
+                        let endorsement = loaded
+                            .endorsements
+                            .get(&p.manifest.id)
+                            .cloned()
+                            .unwrap_or_else(
+                                nexteda_plugin_sdk::endorsement::VerifiedEndorsement::unverified,
+                            );
                         json!({
                             "id": p.manifest.id,
                             "name": p.manifest.name,
                             "description": p.manifest.description,
-                            "source": if loaded.user_ids.contains(&p.manifest.id) { "user" } else { "builtin" },
+                            "source": if installed { "user" } else { "builtin" },
+                            "removable": installed,
+                            "endorsement": endorsement,
                             "version": p.manifest.version,
                             "kind": p.manifest.kind,
                             "license": p.manifest.license,

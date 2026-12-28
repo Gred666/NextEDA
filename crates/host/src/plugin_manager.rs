@@ -8,10 +8,12 @@ use crate::names::mentioned_vendors;
 use crate::plugin_install::{Installer, Staged};
 use crate::plugins::{LoadedPlugin, load_plugins};
 use crate::user_plugins::{
-    Installed, PluginProblem, Source, inspect_plugin, load_user_plugins, read_state,
+    Installed, PluginProblem, Source, inspect_plugin_with_endorsement, load_user_plugins,
+    read_state,
 };
 use crate::workspace::display_path;
 use anyhow::{Result, anyhow};
+use nexteda_plugin_sdk::endorsement::VerifiedEndorsement;
 use nexteda_plugin_sdk::{FilesystemScope, OutputScope, PluginKind, PluginManifest};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
@@ -114,7 +116,9 @@ fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<&'static str> {
 
 fn source_line(source: &Source) -> String {
     match source {
-        Source::Folder { location } | Source::Archive { location, .. } => shortened(location),
+        Source::Folder { location }
+        | Source::Archive { location, .. }
+        | Source::Seed { location, .. } => shortened(location),
         Source::Git {
             location, commit, ..
         } => format!(
@@ -170,14 +174,22 @@ impl PluginManager {
             .remove(id))
     }
 
-    fn row(m: &PluginManifest, origin: &str, enabled: bool, source: Option<&Source>) -> Value {
+    fn row(
+        m: &PluginManifest,
+        origin: &str,
+        enabled: bool,
+        source: Option<&Source>,
+        endorsement: Option<&VerifiedEndorsement>,
+    ) -> Value {
         let (reads, wont) = reads_and_wont(m);
         let user = origin != "builtin";
+        let endorsement = endorsement
+            .cloned()
+            .unwrap_or_else(VerifiedEndorsement::unverified);
         json!({
             "id": m.id, "name": m.name, "description": m.description, "version": m.version,
-            "kind": m.kind, "origin": origin, "enabled": enabled, "source": source,
-            "license": m.license,
-            // Built-in plugins are not held to the user rules, so these words are not about them.
+            "kind": m.kind, "origin": origin, "removable": user, "enabled": enabled, "source": source,
+            "license": m.license, "endorsement": endorsement,
             "reads": user.then_some(reads), "wont": user.then_some(wont),
         })
     }
@@ -186,23 +198,28 @@ impl PluginManager {
         let builtins = self.builtins()?;
         let mut rows: Vec<Value> = builtins
             .iter()
-            .map(|p| Self::row(&p.manifest, "builtin", true, None))
+            .map(|p| Self::row(&p.manifest, "builtin", true, None, None))
             .collect();
         let (_, problems) = load_user_plugins(&self.data_dir, &builtins);
         let plugins_dir = self.data_dir.join("plugins");
         // An unreadable record is already the one problem reported above.
         for (id, record) in read_state(&plugins_dir).unwrap_or_default().plugins {
-            let found = inspect_plugin(&plugins_dir.join("store").join(&record.dir));
+            let found = inspect_plugin_with_endorsement(
+                &plugins_dir.join("store").join(&record.dir),
+                record.endorsement.as_ref(),
+            );
             let mut row = match found {
                 Ok(found) => Self::row(
                     &found.manifest,
                     "user",
                     record.enabled,
                     Some(&record.source),
+                    record.endorsement.as_ref(),
                 ),
                 // Still listed, so it can be updated or removed; `problems` says what is wrong.
-                Err(_) => json!({ "id": id, "name": id, "origin": "user",
-                    "enabled": record.enabled, "source": record.source }),
+                Err(_) => json!({ "id": id, "name": id, "origin": "user", "removable": true,
+                    "enabled": record.enabled, "source": record.source,
+                    "endorsement": record.endorsement.clone().unwrap_or_else(VerifiedEndorsement::unverified) }),
             };
             row["market"] = json!(record.market);
             if let Some((market, taken)) = record.withdrawal() {
@@ -291,9 +308,12 @@ impl PluginManager {
                     .map(|entry| {
                         let record = installed.get(&entry.id);
                         let version = record.and_then(|r| {
-                            inspect_plugin(&plugins_dir.join("store").join(&r.dir))
-                                .ok()
-                                .map(|found| found.manifest.version)
+                            inspect_plugin_with_endorsement(
+                                &plugins_dir.join("store").join(&r.dir),
+                                r.endorsement.as_ref(),
+                            )
+                            .ok()
+                            .map(|found| found.manifest.version)
                         });
                         let taken = market.withdrawal(entry);
                         let update = record.is_some_and(|r| {
@@ -427,7 +447,9 @@ impl PluginManager {
         let (reads, wont) = reads_and_wont(m);
         let old = staged.replaces.as_ref().and_then(|record| {
             let dir = self.data_dir.join("plugins/store").join(&record.dir);
-            inspect_plugin(&dir).ok().map(|i| i.manifest)
+            inspect_plugin_with_endorsement(&dir, record.endorsement.as_ref())
+                .ok()
+                .map(|i| i.manifest)
         });
         // An old version that cannot be read any more granted nothing we can compare with.
         let adds = match (&staged.replaces, &old) {
@@ -507,7 +529,9 @@ impl PluginManager {
             })
         })?;
         Ok(match record.source {
-            Source::Folder { location } | Source::Archive { location, .. } => location,
+            Source::Folder { location }
+            | Source::Archive { location, .. }
+            | Source::Seed { location, .. } => location,
             Source::Git {
                 location,
                 reference,

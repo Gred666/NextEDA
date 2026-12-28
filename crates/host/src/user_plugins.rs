@@ -4,12 +4,13 @@
 //! which file and line to fix. See `docs/用户插件.md`.
 
 use crate::confirm::is_invisible_format_char;
-use crate::names::claims_to_be_official;
+use crate::names::{claims_to_be_nexteda, claims_to_be_official};
 use crate::plugins::{
     LoadedPlugin, RESERVED_HOST_TOOL_PREFIXES, content_sha256_of, plugin_tool_slug,
     verify_regular_plugin_file,
 };
 use crate::workspace::{display_path, hash_file_streaming, is_link_or_reparse};
+use nexteda_plugin_sdk::endorsement::{EndorsementTier, SignedEndorsement, VerifiedEndorsement};
 use nexteda_plugin_sdk::{FilesystemScope, PluginKind, PluginManifest, hex_sha256};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,6 +61,10 @@ impl fmt::Display for PluginProblem {
 pub struct StateFile {
     pub version: u32,
     pub plugins: BTreeMap<String, Installed>,
+    /// Plugin ids that were already seeded once from an offline `seed-cache/`. Kept across
+    /// uninstall so re-running seed never resurrects a plugin the user removed (#579).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub seeded_ids: BTreeSet<String>,
 }
 
 /// One installed plugin. This record is also the user's consent: `digest` is what they agreed to.
@@ -80,6 +85,12 @@ pub struct Installed {
     /// What has been taken back, keyed by the market that said so (#449).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub withdrawals: BTreeMap<String, Withdrawal>,
+    /// Cryptographically verified endorsement captured at install/seed time (#579).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endorsement: Option<VerifiedEndorsement>,
+    /// Detached signed endorsement proof when installed from a signed source (#579).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_endorsement: Option<SignedEndorsement>,
 }
 
 impl Installed {
@@ -135,6 +146,10 @@ pub enum Source {
         location: String,
     },
     Archive {
+        location: String,
+        sha256: String,
+    },
+    Seed {
         location: String,
         sha256: String,
     },
@@ -258,16 +273,28 @@ enum TextFault {
     Hidden,
 }
 
-/// What a plugin the user installs may be: `(key in the manifest, what is wrong, how to fix)`.
-/// Everything here is either impossible to confine or would let it pass for one of ours.
-fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'static str)> {
+/// What an installed plugin may declare: `(key in the manifest, what is wrong, how to fix)`.
+/// All plugins follow the same pipeline; namespaces (`nexteda.*`), official branding, and
+/// evidence-affecting capabilities (`objectFingerprints`) are gated by cryptographic
+/// `EndorsementTier` rather than a privileged "built-in" directory (#579).
+fn broken_rule(
+    m: &PluginManifest,
+    endorsement: Option<&VerifiedEndorsement>,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    let tier = endorsement.map_or(EndorsementTier::Unverified, |e| e.tier);
+    let is_official = tier == EndorsementTier::Official;
+    let is_official_or_vendor = matches!(
+        tier,
+        EndorsementTier::Official | EndorsementTier::VerifiedVendor
+    );
     let p = &m.permissions;
     let slug = plugin_tool_slug(&m.id).ok();
     let id = m.id.as_str();
-    if id == "nexteda" || id.starts_with("nexteda.") || id.starts_with("nexteda-") {
+    if (id == "nexteda" || id.starts_with("nexteda.") || id.starts_with("nexteda-")) && !is_official
+    {
         return Some((
             "id",
-            "nexteda 开头的 id 留给自带插件",
+            "nexteda 开头的 id 需要 [NextEDA 官方] 背书签名",
             "换成你自己的前缀，如 liwei.power-check",
         ));
     }
@@ -278,10 +305,17 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
             "如 liwei.power-check",
         ));
     };
-    if claims_to_be_official(&m.signature.publisher) {
+    let publisher_spoof = match tier {
+        EndorsementTier::Official => false,
+        EndorsementTier::VerifiedVendor => claims_to_be_nexteda(&m.signature.publisher),
+        EndorsementTier::Audited | EndorsementTier::Unverified => {
+            claims_to_be_official(&m.signature.publisher)
+        }
+    };
+    if publisher_spoof {
         return Some((
             "publisher",
-            "自己装的插件不能自称官方",
+            "未获对应官方背书的插件不能自称官方",
             "publisher 写你自己的名字",
         ));
     }
@@ -296,7 +330,12 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
         };
         return Some(("name", message, fix));
     }
-    if claims_to_be_official(&m.name) {
+    let name_spoof = match tier {
+        EndorsementTier::Official => false,
+        EndorsementTier::VerifiedVendor => claims_to_be_nexteda(&m.name),
+        EndorsementTier::Audited | EndorsementTier::Unverified => claims_to_be_official(&m.name),
+    };
+    if name_spoof {
         return Some((
             "name",
             "名字不能自称 NextEDA 或官方",
@@ -331,9 +370,14 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
         };
         return Some(("description", message, fix));
     }
+    let view_spoof = |title: &str| match tier {
+        EndorsementTier::Official => false,
+        EndorsementTier::VerifiedVendor => claims_to_be_nexteda(title),
+        EndorsementTier::Audited | EndorsementTier::Unverified => claims_to_be_official(title),
+    };
     if m.views
         .iter()
-        .any(|v| not_plain(&v.title, MAX_NAME_CHARS).is_some() || claims_to_be_official(&v.title))
+        .any(|v| not_plain(&v.title, MAX_NAME_CHARS).is_some() || view_spoof(&v.title))
     {
         return Some((
             "views",
@@ -358,11 +402,11 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
             "改成 \"none\" 或 \"project-readonly\"",
         ));
     }
-    if m.object_fingerprints.is_some() {
+    if m.object_fingerprints.is_some() && !is_official_or_vendor {
         return Some((
             "objectFingerprints",
-            "它决定证据过没过期，只接受自带插件声明",
-            "删掉这一项",
+            "它决定证据过没过期，需要经过验证的官方或厂商背书",
+            "删掉这一项，或由官方/厂商签名背书后再发布",
         ));
     }
     match m.kind {
@@ -404,8 +448,17 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
     }
 }
 
-/// Read the plugin in `dir` and check it against the rules for user plugins. Nothing is run.
+/// Read the plugin in `dir` and check it against the rules for unendorsed plugins. Nothing is run.
 pub fn inspect_plugin(dir: &Path) -> Result<Inspected, Box<PluginProblem>> {
+    inspect_plugin_with_endorsement(dir, None)
+}
+
+/// Read the plugin in `dir` and check it against the unified install rules using its
+/// cryptographically verified `endorsement` (if any). Nothing is run.
+pub fn inspect_plugin_with_endorsement(
+    dir: &Path,
+    endorsement: Option<&VerifiedEndorsement>,
+) -> Result<Inspected, Box<PluginProblem>> {
     let path = dir.join(MANIFEST_FILE);
     let file = display_path(&path);
     let at = |line: Option<usize>, message: String, fix: &str| {
@@ -443,7 +496,7 @@ pub fn inspect_plugin(dir: &Path) -> Result<Inspected, Box<PluginProblem>> {
         problem.plugin = Some(manifest.id.clone());
         problem
     };
-    if let Some((key, message, fix)) = broken_rule(&manifest) {
+    if let Some((key, message, fix)) = broken_rule(&manifest, endorsement) {
         return Err(named(at(line_of(&raw, key), message.to_owned(), fix)));
     }
     manifest.validate().map_err(|e| {
@@ -571,7 +624,7 @@ fn load_one(
     if !real_dir {
         return Err(problem(&dir, "装好的文件不见了".to_owned(), reinstall));
     }
-    let found = inspect_plugin(&dir)?;
+    let found = inspect_plugin_with_endorsement(&dir, record.endorsement.as_ref())?;
     if found.digest != record.digest || found.manifest.id != id {
         let changed = found
             .file_hashes
@@ -580,6 +633,17 @@ fn load_one(
             .map_or(MANIFEST_FILE, |(rel, _)| rel);
         let message = "装好之后内容变了，和你同意时不一样".to_owned();
         return Err(problem(&dir.join(changed), message, reinstall));
+    }
+    if let Some(signed) = &record.signed_endorsement
+        && (signed.claim.id != id
+            || signed.claim.version != found.manifest.version
+            || signed.claim.digest != found.digest)
+    {
+        return Err(problem(
+            &dir.join(MANIFEST_FILE),
+            "插件背书声明与已安装内容摘要不一致".to_owned(),
+            reinstall,
+        ));
     }
     if let Some((_, message)) = conflict(&found.manifest, loaded) {
         return Err(problem(

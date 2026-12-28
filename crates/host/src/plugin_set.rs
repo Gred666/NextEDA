@@ -3,16 +3,19 @@
 //! open.
 
 use crate::plugins::{LoadedPlugin, load_plugins};
-use crate::user_plugins::{PluginProblem, load_user_plugins, state_record};
+use crate::user_plugins::{PluginProblem, load_user_plugins, read_state, state_record};
 use anyhow::Result;
-use std::collections::BTreeSet;
+use nexteda_plugin_sdk::endorsement::VerifiedEndorsement;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub(crate) struct Loaded {
     pub plugins: Vec<LoadedPlugin>,
-    /// Ids of the plugins above that the user installed.
+    /// Ids of the plugins above that live in `<data_dir>/plugins/store/` (`state.json`).
     pub user_ids: BTreeSet<String>,
+    /// Verified cryptographic endorsement per installed plugin id (#579).
+    pub endorsements: BTreeMap<String, VerifiedEndorsement>,
     /// Installed plugins that did not load, and how to fix each.
     pub problems: Vec<PluginProblem>,
     /// The record the above was read from.
@@ -27,7 +30,7 @@ pub(crate) struct PluginSet {
 }
 
 impl PluginSet {
-    /// A broken built-in plugin is a broken install and fails; a broken one the user added only
+    /// A broken built-in plugin is a broken install and fails; a broken one in `store/` only
     /// stops itself.
     pub fn open(plugins_dir: Option<&Path>, data_dir: &Path) -> Result<Self> {
         let builtins = plugins_dir.map_or(Ok(Vec::new()), load_plugins)?;
@@ -45,11 +48,21 @@ impl PluginSet {
             eprintln!("nexteda-host warning: plugin not loaded: {problem}");
         }
         let user_ids = user.iter().map(|p| p.manifest.id.clone()).collect();
+        let endorsements = read_state(&data_dir.join("plugins"))
+            .map(|state| {
+                state
+                    .plugins
+                    .into_iter()
+                    .filter_map(|(id, rec)| rec.endorsement.map(|e| (id, e)))
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut plugins = builtins.to_vec();
         plugins.extend(user);
         Loaded {
             plugins,
             user_ids,
+            endorsements,
             problems,
             record,
         }

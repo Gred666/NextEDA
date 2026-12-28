@@ -5,7 +5,9 @@
 //! a market listed can still be seen when it cannot be reached. See `docs/插件市场.md`.
 
 use crate::plugin_install::{Installer, Staged};
-use crate::user_plugins::{PluginProblem, Withdrawal, bad_path, inspect_plugin, read_state};
+use crate::user_plugins::{
+    PluginProblem, Withdrawal, bad_path, inspect_plugin_with_endorsement, read_state,
+};
 use crate::workspace::{display_path, write_json_atomic};
 use nexteda_plugin_sdk::PluginPermissions;
 use serde::{Deserialize, Serialize};
@@ -309,7 +311,10 @@ impl Market {
             let mut taken = by_content(&self.entries, &self.withdrawn, &record.digest);
             if record.market.as_ref() == Some(&self.location) {
                 // Files that cannot be read are not loaded anyway.
-                let Ok(found) = inspect_plugin(&plugins_dir.join("store").join(&record.dir)) else {
+                let Ok(found) = inspect_plugin_with_endorsement(
+                    &plugins_dir.join("store").join(&record.dir),
+                    record.endorsement.as_ref(),
+                ) else {
                     continue;
                 };
                 let named = by_version(&self.withdrawn, id, &found.manifest.version);

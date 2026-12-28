@@ -35,6 +35,16 @@ fn skeleton(text: &str) -> String {
         .collect()
 }
 
+/// Whether `text` says it comes from NextEDA itself (used to ensure non-NextEDA vendors cannot
+/// impersonate NextEDA even when they hold a VerifiedVendor endorsement).
+pub(crate) fn claims_to_be_nexteda(text: &str) -> bool {
+    let mut seen = skeleton(text);
+    for denial in ["非官方", "unofficial"] {
+        seen = seen.replace(&skeleton(denial), " ");
+    }
+    seen.contains(&skeleton("nexteda"))
+}
+
 /// Whether `text` says it comes from us or is official.
 pub(crate) fn claims_to_be_official(text: &str) -> bool {
     let mut seen = skeleton(text);
