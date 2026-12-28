@@ -109,14 +109,16 @@ impl EvidenceDag {
     }
 
     /// Scan `objects/` and `refs/` on disk and ingest any new objects (e.g. after `git pull` /
-    /// branch merge). Existing indexed nodes are skipped; new nodes are verified once with Ed25519.
+    /// branch merge). Existing indexed nodes are skipped without reading their bytes; new nodes
+    /// are verified once with Ed25519.
     pub fn sync_from_disk(&mut self) -> Result<usize> {
         self.trust = TrustBook::load(self.store.root(), &self.signer)?;
         let mut ingested = 0usize;
-        for (node_id, raw_bytes) in self.store.scan_objects()? {
+        for (node_id, path) in self.store.list_object_paths()? {
             if self.index.contains_node(&node_id)? {
                 continue;
             }
+            let raw_bytes = std::fs::read(&path)?;
             self.ingest_raw_object(&node_id, &raw_bytes)?;
             ingested += 1;
         }
@@ -579,6 +581,52 @@ impl EvidenceDag {
         run_uri: &str,
     ) -> Result<Option<(String, ActivityBody, SignerTrust)>> {
         self.index.find_activity_by_run_uri(run_uri)
+    }
+
+    pub fn find_artifact_by_slot_sha(&self, slot: &str, sha256: &str) -> Result<Option<String>> {
+        self.index.find_artifact_by_slot_sha(slot, sha256)
+    }
+
+    pub fn get_or_record_artifact(
+        &mut self,
+        artifact: ArtifactBody,
+        derived_from: Vec<String>,
+    ) -> Result<String> {
+        if derived_from.is_empty()
+            && let Some(existing) = self
+                .index
+                .find_artifact_by_slot_sha(&artifact.slot, &artifact.content_sha256)?
+        {
+            return Ok(existing);
+        }
+        self.record_artifact(artifact, derived_from)
+    }
+
+    pub fn get_frontier_node(&self, branch_ref: &str, slot: &str) -> Result<Option<String>> {
+        self.index.get_frontier_node(branch_ref, slot)
+    }
+
+    pub fn find_claim_by_legacy_id(&self, legacy_id: u64) -> Result<Option<String>> {
+        self.index.find_claim_by_legacy_id(legacy_id)
+    }
+
+    pub fn get_claim_record(
+        &self,
+        node_id: &str,
+    ) -> Result<Option<(ClaimBody, SignerTrust, String, bool)>> {
+        self.index.get_claim_record(node_id)
+    }
+
+    pub fn node_kind(&self, node_id: &str) -> Result<Option<model::NodeKind>> {
+        self.index.node_kind(node_id)
+    }
+
+    pub fn has_ref(&self, branch_ref: &str) -> Result<bool> {
+        Ok(self.store.read_ref(branch_ref)?.is_some())
+    }
+
+    pub fn clear_frontier_prefix(&mut self, branch_ref: &str, prefix: &str) -> Result<()> {
+        self.update_frontier(branch_ref, BTreeMap::new(), Some(prefix))
     }
 
     pub fn all_node_ids(&self) -> Result<Vec<String>> {

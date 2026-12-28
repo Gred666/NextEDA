@@ -454,6 +454,38 @@
       }
     },
     {
+      "name": "workspace_evidence_graph",
+      "description": "Inspect the Content-Addressed Evidence DAG: trace a node's full provenance subgraph (`mode: \"trace\"`), compute downstream impact blast radius (`mode: \"blast_radius\"`), or view DAG status, Ed25519 signers, and topological recheck steps (`mode: \"overview\"`).",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "branchRef": {
+            "description": "Branch ref to evaluate (default \"main\").",
+            "type": "string"
+          },
+          "mode": {
+            "description": "Query mode: \"trace\" (default when nodeId is given), \"blast_radius\", or \"overview\" (default when nodeId is omitted).",
+            "enum": [
+              "overview",
+              "trace",
+              "blast_radius"
+            ],
+            "type": "string"
+          },
+          "nodeId": {
+            "description": "Optional 64-hex SHA-256 DAG node ID to trace or analyze blast radius for.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
       "name": "workspace_export_bundle",
       "description": "Export a self-contained delivery ZIP (hardware, docs, optional artifacts/references, the files plugins left for the evidence, and SHA-256 MANIFEST.json). Those plugin files are copied as they are and may name folders on this computer. `originalsNotIncluded` lists the ones that are gone or were changed; tell the user. Replaces any existing regular file at outputPath.",
       "annotations": {
@@ -646,7 +678,7 @@
     },
     {
       "name": "workspace_recheck_plan",
-      "description": "List the checks to run again after a change: stale evidence grouped by the source and reference it came from, each with the reasons it went stale.",
+      "description": "List the checks to run again after a change: active stale evidence grouped by source and reference, plus topologically ordered incremental DAG re-execution steps (excluding superseded, waived, and discarded-workcopy claims).",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,
@@ -691,6 +723,13 @@
             "items": {
               "additionalProperties": false,
               "properties": {
+                "defeats": {
+                  "description": "Explicit DAG nodeId or req:R-N defeated.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "dependsOn": {
                   "items": {
                     "type": "string"
@@ -712,6 +751,10 @@
                     "testPoint"
                   ],
                   "type": "object"
+                },
+                "observationId": {
+                  "description": "Optional host-recorded Observation DAG nodeId.",
+                  "type": "string"
                 },
                 "quotes": {
                   "description": "As above, for this conclusion.",
@@ -749,6 +792,20 @@
                 "subject": {
                   "type": "string"
                 },
+                "supersedes": {
+                  "description": "Older claim nodeId or #<id> superseded by this conclusion.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "supports": {
+                  "description": "Explicit DAG nodeId, req:R-N, or decision:D-N supported.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "verdict": {
                   "enum": [
                     "pass",
@@ -757,6 +814,13 @@
                     "unverified"
                   ],
                   "type": "string"
+                },
+                "waives": {
+                  "description": "Human-attested waiver target nodeId or #<id> (source user only).",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 }
               },
               "required": [
@@ -768,8 +832,15 @@
             "maxItems": 49,
             "type": "array"
           },
+          "defeats": {
+            "description": "Explicit DAG targets (nodeId, req:R-N) challenged/defeated by this conclusion.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "dependsOn": {
-            "description": "Objects the conclusion rests on, as kind:name: req:R-3 / decision:D-2 (numbered paragraph of project.md / decisions.md), datasheet:<sha256>, unit:<prototype>:<test point>, or a circuit object (part:, placement:, net:, via:, vias:, tracks:, pour:, silk:, rule:, stackup:). Only the evidence whose objects changed goes stale; objects the host cannot fingerprint fall back to the whole-file check.",
+            "description": "Objects the conclusion rests on, as kind:name: req:R-3 / decision:D-2 (numbered paragraph of project.md / decisions.md), datasheet:<sha256>, or unit:<prototype>:<test point>. Numbered requirements automatically link into the Requirement Traceability Matrix (workspace_requirements_matrix).",
             "items": {
               "type": "string"
             },
@@ -802,6 +873,10 @@
               "testPoint"
             ],
             "type": "object"
+          },
+          "observationId": {
+            "description": "Optional 64-hex SHA-256 nodeId of a host-recorded Observation node backing this conclusion.",
+            "type": "string"
           },
           "quotes": {
             "description": "The words of the datasheet this rests on (source datasheet only), for every datasheet it rests on. Required for verdict pass: the host reads that page of the PDF itself and refuses words that are not on it. Copy a whole table row or sentence from datasheet_read_text. The PDF must be in the datasheet cache (datasheet_fetch, datasheet_import).",
@@ -839,7 +914,7 @@
             "type": "string"
           },
           "run": {
-            "description": "The nexteda://run/<plugin>/<run id>/ link from the result of the plugin call this conclusion came from. Required for verdict pass with source tool: the host checks that the call succeeded, reported nothing against the conclusion and read the files as they are now. A script or command you ran yourself is source inference, not tool.",
+            "description": "The nexteda://run/<plugin>/<run id>/ link from the result of the plugin call this conclusion came from. Required for verdict pass with source tool: the host verifies the call's Ed25519-signed DAG Activity, checks that it succeeded, reported nothing against the conclusion, emitted observations or read 100% of the bound files as they are now. A script or command you ran yourself is source inference, not tool.",
             "type": "string"
           },
           "runId": {
@@ -860,6 +935,20 @@
           "subject": {
             "type": "string"
           },
+          "supersedes": {
+            "description": "Older claim nodeId(s) or legacy #<id> that this conclusion replaces, archiving them from active stale counts and recheck plans.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "supports": {
+            "description": "Explicit DAG targets (nodeId, req:R-N, decision:D-N) positively supported by this conclusion.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "verdict": {
             "enum": [
               "pass",
@@ -868,6 +957,13 @@
               "unverified"
             ],
             "type": "string"
+          },
+          "waives": {
+            "description": "Claim or defeater nodeId(s) explicitly waived by the human (allowed only when source is \"user\").",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -880,6 +976,25 @@
       },
       "_meta": {
         "io.nexteda/humanConfirmation": "elicitation"
+      }
+    },
+    {
+      "name": "workspace_requirements_matrix",
+      "description": "Compute the live Requirement Traceability Matrix (RTM) over numbered requirements in project.md and signed Evidence DAG Supports/Defeats edges: shows verified, defeated, stale, and unverified requirements without invalidating unrelated requirements when a new one is added.",
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "branchRef": {
+            "description": "Branch ref to evaluate (default \"main\", or \"workcopy/<runId>\").",
+            "type": "string"
+          }
+        },
+        "type": "object"
       }
     },
     {

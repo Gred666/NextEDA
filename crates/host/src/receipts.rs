@@ -5,6 +5,8 @@
 //! Receipts live in `receipts/<plugin_slug>/<runId>.json` beside `runs/`, not inside the run
 //! directory, which the plugin can write.
 
+use crate::evidence_dag::EvidenceDag;
+use crate::evidence_dag::model::{ActivityBody, ArtifactBody, ObservationBody};
 use crate::runs::{
     ResolvedRunLink, RunIndex, RunUri, parse_run_uri, plugin_runs_dir, read_run_resource,
 };
@@ -14,15 +16,18 @@ use crate::workspace::{
 };
 use anyhow::{Context, Result, ensure};
 use nexteda_plugin_sdk::instrument::InstrumentCall;
-use nexteda_plugin_sdk::{PluginManifest, canonical_sha256, hex_sha256};
+use nexteda_plugin_sdk::{
+    EvidenceSource, ObservationVerdict, PluginManifest, SliceManifest, ToolObservation,
+    canonical_sha256, hex_sha256,
+};
 use rmcp::model::{CallToolResult, JsonObject, ResourceContents};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(crate) const RECEIPTS_DIR: &str = "receipts";
@@ -86,6 +91,16 @@ pub struct Receipt {
     /// `verdict` other than "pass".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reported_failures: Vec<ReportedFailure>,
+    /// Whether this call is authorized to back a verification `pass` (`observationTools` in
+    /// manifest or structured `observations`/`evidence` emitted by the plugin).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub produces_observations: bool,
+    /// Whether the plugin manifest explicitly lists `observationTools`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manifest_declares_observation_tools: bool,
+    /// Content-addressed DSSE Ed25519 Activity node ID recorded in the Evidence DAG.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_node_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +169,7 @@ pub(crate) struct ReceiptBook {
     project_root: PathBuf,
     runs_root: PathBuf,
     hashes: HashCache,
+    dag: Option<Arc<Mutex<EvidenceDag>>>,
 }
 
 #[derive(Clone)]
@@ -169,6 +185,7 @@ pub(crate) struct OpenReceipt {
     receipt: Receipt,
     /// Where each of `receipt.inputs` is on disk, in the same order.
     paths: Vec<PathBuf>,
+    declared_observation_tool: bool,
 }
 
 impl OpenReceipt {
@@ -194,11 +211,26 @@ pub(crate) enum CallEnd<'a> {
 }
 
 impl ReceiptBook {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new(project_root: &Path, runs_root: &Path) -> Self {
         Self {
             project_root: project_root.to_path_buf(),
             runs_root: runs_root.to_path_buf(),
             hashes: HashCache::default(),
+            dag: None,
+        }
+    }
+
+    pub(crate) fn with_dag(
+        project_root: &Path,
+        runs_root: &Path,
+        dag: Arc<Mutex<EvidenceDag>>,
+    ) -> Self {
+        Self {
+            project_root: project_root.to_path_buf(),
+            runs_root: runs_root.to_path_buf(),
+            hashes: HashCache::default(),
+            dag: Some(dag),
         }
     }
 
@@ -233,6 +265,8 @@ impl ReceiptBook {
         });
         let (inputs, paths) = read.into_iter().unzip();
         let small = serde_json::to_vec(&arguments)?.len() <= MAX_ARGUMENT_BYTES;
+        let declared_observation_tool = plugin.observation_tools.iter().any(|t| t == tool);
+        let manifest_declares_observation_tools = !plugin.observation_tools.is_empty();
         Ok(OpenReceipt {
             receipt: Receipt {
                 schema_version: 1,
@@ -256,15 +290,24 @@ impl ReceiptBook {
                 outputs: Vec::new(),
                 result: None,
                 reported_failures: Vec::new(),
+                produces_observations: declared_observation_tool,
+                manifest_declares_observation_tools,
+                activity_node_id: None,
             },
             paths,
+            declared_observation_tool,
         })
     }
 
-    /// After the plugin answered (or did not): write the receipt. It must be on disk before the
-    /// client gets the answer, since the next thing the client may do is cite the run.
+    /// After the plugin answered (or did not): write the signed DAG Activity (+ Observations) and
+    /// receipt. Must be on disk before the client gets the answer, since the next thing the client
+    /// may do is cite the run.
     pub(crate) fn close(&self, open: OpenReceipt, end: CallEnd<'_>) -> Result<()> {
-        let OpenReceipt { mut receipt, paths } = open;
+        let OpenReceipt {
+            mut receipt,
+            paths,
+            declared_observation_tool,
+        } = open;
         receipt.ended_unix_ms = unix_ms();
         for (input, path) in receipt.inputs.iter_mut().zip(&paths) {
             let now = plain_file(path)
@@ -274,6 +317,8 @@ impl ReceiptBook {
         }
         let uri = parse_run_uri(&receipt.run)?;
         let dir = plugin_runs_dir(&receipts_root(&self.runs_root), &uri.slug)?;
+        let mut extracted_obs = Vec::new();
+        let mut extracted_slice_manifest = None;
         match end {
             CallEnd::Unanswered { outcome, error } => {
                 receipt.outcome = outcome;
@@ -295,6 +340,11 @@ impl ReceiptBook {
                     receipt.error = Some(clip(&text.join(" ")));
                 }
                 receipt.reported_failures = reported_failures(result.structured_content.as_ref());
+                extracted_obs = extract_observations(result.structured_content.as_ref());
+                extracted_slice_manifest =
+                    extract_slice_manifest(result.structured_content.as_ref());
+                receipt.produces_observations =
+                    declared_observation_tool || !extracted_obs.is_empty();
                 receipt.outputs = files.map_or_else(Vec::new, |index| {
                     let output = |f: &crate::runs::RunArtifact| ReceiptOutput {
                         path: f.path.clone(),
@@ -315,13 +365,158 @@ impl ReceiptBook {
                 });
             }
         }
+        if let Some(dag_arc) = &self.dag {
+            let act_id = self.record_dag_activity(
+                dag_arc,
+                &receipt,
+                &extracted_obs,
+                extracted_slice_manifest,
+            )?;
+            receipt.activity_node_id = Some(act_id);
+        }
         write_json_atomic(&dir.join(format!("{}.json", uri.run_id)), &receipt)?;
         Ok(())
     }
 
-    /// Every file the arguments lead to: a named file with everything in its folder (an EDA project
-    /// is a manifest with its sheets and boards beside or below it, often at the project root), or
-    /// all of a named folder. The host cannot see what the plugin process really opens.
+    fn record_dag_activity(
+        &self,
+        dag_arc: &Arc<Mutex<EvidenceDag>>,
+        receipt: &Receipt,
+        observations: &[ToolObservation],
+        slice_manifest: Option<SliceManifest>,
+    ) -> Result<String> {
+        let mut dag = dag_arc
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
+        let mut used_artifact_nodes = Vec::new();
+        let mut activity_inputs = BTreeMap::new();
+        for inp in &receipt.inputs {
+            let slot = activity_input_slot(inp);
+            let effective_sha = match (&inp.sha256_after, receipt.read_only) {
+                (Some(after), false) => after.clone(),
+                _ => inp.sha256.clone(),
+            };
+            activity_inputs.insert(slot.clone(), effective_sha.clone());
+            let art_id = dag.get_or_record_artifact(
+                ArtifactBody {
+                    slot,
+                    content_sha256: effective_sha,
+                    size_bytes: 0,
+                    media_type: None,
+                    run_uri: inp.run.as_ref().map(|r| format!("{r}{}", inp.path)),
+                },
+                Vec::new(),
+            )?;
+            if !used_artifact_nodes.contains(&art_id) {
+                used_artifact_nodes.push(art_id);
+            }
+        }
+
+        let mut generated_artifact_nodes = Vec::new();
+        let mut activity_outputs = BTreeMap::new();
+        let mut derived_frontier_updates = BTreeMap::new();
+        for out in &receipt.outputs {
+            activity_outputs.insert(out.path.clone(), out.sha256.clone());
+            let slot = format!("derived:{}", out.path);
+            let art_id = dag.record_artifact(
+                ArtifactBody {
+                    slot: slot.clone(),
+                    content_sha256: out.sha256.clone(),
+                    size_bytes: out.size_bytes,
+                    media_type: None,
+                    run_uri: Some(format!("{}{}", receipt.run, out.path)),
+                },
+                used_artifact_nodes.clone(),
+            )?;
+            if receipt.outcome == Outcome::Ok {
+                derived_frontier_updates.insert(slot, (out.sha256.clone(), Some(art_id.clone())));
+            }
+            generated_artifact_nodes.push(art_id);
+        }
+
+        let outcome_str = match receipt.outcome {
+            Outcome::Ok => "ok",
+            Outcome::ToolError => "tool_error",
+            Outcome::Cancelled => "cancelled",
+            Outcome::Timeout => "timeout",
+            Outcome::Failed => "failed",
+        };
+        let act_id = dag.record_activity(
+            ActivityBody {
+                run_uri: receipt.run.clone(),
+                plugin_id: receipt.plugin.id.clone(),
+                plugin_version: receipt.plugin.version.clone(),
+                plugin_content_sha256: receipt.plugin.content_sha256.clone(),
+                tool: receipt.tool.clone(),
+                read_only: receipt.read_only,
+                produces_observations: receipt.produces_observations,
+                outcome: outcome_str.to_owned(),
+                error: receipt.error.clone(),
+                arguments_sha256: receipt.arguments_sha256.clone(),
+                arguments: receipt.arguments.clone(),
+                inputs: activity_inputs,
+                outputs: activity_outputs,
+                result_sha256: receipt.result.as_ref().map(|r| r.sha256.clone()),
+                started_unix_ms: receipt.started_unix_ms,
+                ended_unix_ms: receipt.ended_unix_ms,
+            },
+            used_artifact_nodes.clone(),
+            generated_artifact_nodes,
+        )?;
+
+        if !derived_frontier_updates.is_empty() {
+            dag.update_frontier("main", derived_frontier_updates, None)?;
+        }
+
+        if let Some(manifest) = slice_manifest
+            && receipt.outcome == Outcome::Ok
+        {
+            let source_art = used_artifact_nodes.first().cloned();
+            if let Ok(manifest_id) = dag.record_slice_manifest(manifest.clone(), source_art) {
+                let mut slice_updates = BTreeMap::new();
+                slice_updates.insert(
+                    format!("slice-root:{}", manifest.source_slot),
+                    (manifest.root_sha256.clone(), Some(manifest_id.clone())),
+                );
+                for (selector, sha) in &manifest.slices {
+                    let slot = format!("slice:{}:{selector}", manifest.source_slot);
+                    let art_id = dag.record_artifact(
+                        ArtifactBody {
+                            slot: slot.clone(),
+                            content_sha256: sha.clone(),
+                            size_bytes: 0,
+                            media_type: None,
+                            run_uri: Some(receipt.run.clone()),
+                        },
+                        used_artifact_nodes.clone(),
+                    )?;
+                    slice_updates.insert(slot, (sha.clone(), Some(art_id)));
+                }
+                dag.update_frontier("main", slice_updates, None)?;
+            }
+        }
+
+        for obs in observations {
+            let _ = dag.record_observation(
+                ObservationBody {
+                    subject: obs.subject.clone(),
+                    verdict: obs.verdict,
+                    source: EvidenceSource::Tool,
+                    summary: obs.summary.clone(),
+                    activity_node_id: Some(act_id.clone()),
+                    detail: obs.detail.clone(),
+                },
+                used_artifact_nodes.clone(),
+            )?;
+        }
+
+        Ok(act_id)
+    }
+
+    /// Every file the arguments lead to: a named file itself, plus sibling files in its folder
+    /// ONLY when it is an EDA design/project file (an EDA manifest sits beside its sheets/boards;
+    /// a standalone `.md`/`.txt`/`.json`/`.pdf` file must not pull in unrelated project folders
+    /// like `references/`), or all of an explicitly named folder.
     fn find_inputs(
         &self,
         arguments: &Value,
@@ -349,26 +544,29 @@ impl ReceiptBook {
                 continue;
             };
             let folder = if real.is_dir() {
-                Some((real.clone(), place.clone()))
+                Some((real.clone(), place.clone(), false))
             } else {
                 if let Ok(meta) = plain_file(&real) {
                     let place = place.clone();
                     found.insert(real.clone(), Found { place, meta });
                 }
-                // Files of a run do not refer to each other's folder.
-                place
-                    .run
-                    .is_none()
+                // Only EDA project/schematic/PCB files pull in sibling files from their folder;
+                // run files and standalone documents/exports never trigger recursive root walks.
+                (place.run.is_none() && is_eda_design_file(&real))
                     .then(|| real.parent().map(Path::to_path_buf))
                     .flatten()
-                    .and_then(|dir| self.place(&dir).map(|p| (dir, Place { named: false, ..p })))
+                    .and_then(|dir| {
+                        let skip_auxiliary = dir == self.project_root;
+                        self.place(&dir)
+                            .map(|p| (dir, Place { named: false, ..p }, skip_auxiliary))
+                    })
             };
-            let Some((dir, dir_place)) = folder else {
+            let Some((dir, dir_place, skip_auxiliary)) = folder else {
                 continue;
             };
             let mut inside = Vec::new();
             let mut budget = (MAX_FOLDER_FILES, MAX_FOLDER_BYTES);
-            match list_folder(&dir, &dir_place, &mut budget, &mut inside) {
+            match list_folder(&dir, &dir_place, skip_auxiliary, &mut budget, &mut inside) {
                 Ok(()) => {
                     for (path, file) in inside {
                         let named = file.place.named;
@@ -538,9 +736,54 @@ impl Place {
     }
 }
 
+/// Canonical slot name used to cross-check a [`ReceiptInput`] against a signed DAG `Activity`.
+pub(crate) fn activity_input_slot(input: &ReceiptInput) -> String {
+    if let Some(run) = &input.run {
+        format!("run:{run}{}", input.path)
+    } else if let Some(wc) = &input.workcopy {
+        format!("workcopy:{wc}:{}", input.path)
+    } else {
+        format!("file:{}", input.path)
+    }
+}
+
+/// Only EDA project manifests, schematics, and PCB files trigger sibling-folder hashing.
+/// Standalone documents (`.md`, `.txt`, `.json`, `.csv`, `.pdf`, ...) must not pull in unrelated
+/// project directories such as `references/` or `artifacts/`.
+fn is_eda_design_file(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "eprj3"
+            | "epro"
+            | "epro2"
+            | "esch2"
+            | "epcb2"
+            | "kicad_pro"
+            | "kicad_sch"
+            | "kicad_pcb"
+            | "pro"
+            | "sch"
+            | "pcb"
+            | "prjpcb"
+            | "schdoc"
+            | "pcbdoc"
+            | "dsn"
+            | "brd"
+    )
+}
+
+fn is_auxiliary_root_dir(name: &str) -> bool {
+    let trimmed = name.trim_end_matches(['.', ' ']);
+    trimmed.eq_ignore_ascii_case("references") || trimmed.eq_ignore_ascii_case("artifacts")
+}
+
 fn list_folder(
     dir: &Path,
     place: &Place,
+    skip_auxiliary_top_dirs: bool,
     budget: &mut (usize, u64),
     out: &mut Vec<(PathBuf, Found)>,
 ) -> Result<()> {
@@ -551,9 +794,12 @@ fn list_folder(
         if is_link_or_reparse(&meta) || is_reserved_dir_name(&name) {
             continue;
         }
+        if skip_auxiliary_top_dirs && meta.is_dir() && is_auxiliary_root_dir(&name) {
+            continue;
+        }
         let child = place.child(&name);
         if meta.is_dir() {
-            list_folder(&entry.path(), &child, budget, out)?;
+            list_folder(&entry.path(), &child, false, budget, out)?;
         } else if meta.is_file() {
             let left = budget
                 .0
@@ -566,6 +812,63 @@ fn list_folder(
         }
     }
     Ok(())
+}
+
+fn extract_observations(structured: Option<&Value>) -> Vec<ToolObservation> {
+    let Some(result) = structured else {
+        return Vec::new();
+    };
+    if let Some(arr) = result.get("observations").and_then(Value::as_array) {
+        let parsed: Vec<ToolObservation> = arr
+            .iter()
+            .filter_map(|v| serde_json::from_value::<ToolObservation>(v.clone()).ok())
+            .take(MAX_REPORTED_FAILURES)
+            .collect();
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+    // Backward compatibility: convert legacy `structuredContent.evidence` entries with explicit
+    // subject + verdict into factual host-recorded Observations.
+    let mut out = Vec::new();
+    if let Some(arr) = result.get("evidence").and_then(Value::as_array) {
+        for item in arr.iter().take(MAX_REPORTED_FAILURES) {
+            let Some(subject) = item.get("subject").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(verdict_str) = item.get("verdict").and_then(Value::as_str) else {
+                continue;
+            };
+            let verdict = match verdict_str {
+                "pass" => ObservationVerdict::Pass,
+                "fail" => ObservationVerdict::Fail,
+                "insufficient" => ObservationVerdict::Insufficient,
+                "unverified" => ObservationVerdict::Unverified,
+                _ => continue,
+            };
+            let summary = item
+                .get("reference")
+                .and_then(Value::as_str)
+                .or_else(|| item.get("summary").and_then(Value::as_str))
+                .unwrap_or(subject);
+            out.push(ToolObservation {
+                subject: clip(subject),
+                verdict,
+                summary: clip(summary),
+                artifact_refs: Vec::new(),
+                slice_refs: Vec::new(),
+                detail: Some(item.clone()),
+            });
+        }
+    }
+    out
+}
+
+fn extract_slice_manifest(structured: Option<&Value>) -> Option<SliceManifest> {
+    let value = structured?.get("sliceManifest")?;
+    let manifest: SliceManifest = serde_json::from_value(value.clone()).ok()?;
+    manifest.validate().ok()?;
+    Some(manifest)
 }
 
 fn collect_strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {

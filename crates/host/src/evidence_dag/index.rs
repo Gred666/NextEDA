@@ -1184,8 +1184,28 @@ impl DagIndex {
         &self,
         run_uri: &str,
     ) -> Result<Option<(String, ActivityBody, SignerTrust)>> {
+        // Fast path via indexed `slot = run_uri` (fallback scan for nodes indexed before slot population).
+        let mut indexed = self.conn.prepare(
+            "SELECT node_id, signer_trust, payload_json FROM nodes WHERE kind = 'activity' AND slot = ?1 ORDER BY created_unix_ms DESC LIMIT 1",
+        )?;
+        if let Some((nid, trust_s, json_str)) = indexed
+            .query_row(params![run_uri], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .optional()?
+            && let Ok(stmt) = serde_json::from_str::<InTotoStatement>(&json_str)
+            && let NodeBody::Activity(act) = stmt.predicate.body
+            && act.run_uri == run_uri
+        {
+            return Ok(Some((nid, act, SignerTrust::from_db(&trust_s))));
+        }
+
         let mut stmt = self.conn.prepare(
-            "SELECT node_id, signer_trust, payload_json FROM nodes WHERE kind = 'activity'",
+            "SELECT node_id, signer_trust, payload_json FROM nodes WHERE kind = 'activity' AND slot IS NULL",
         )?;
         for row in stmt.query_map([], |r| {
             Ok((
@@ -1203,6 +1223,109 @@ impl DagIndex {
             }
         }
         Ok(None)
+    }
+
+    /// Reuse an existing valid Artifact node with matching `(slot, content_sha256)`.
+    pub fn find_artifact_by_slot_sha(&self, slot: &str, sha256: &str) -> Result<Option<String>> {
+        let hit: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT node_id FROM nodes WHERE kind = 'artifact' AND slot = ?1 AND content_sha256 = ?2 AND signer_trust != 'tampered' LIMIT 1",
+                params![slot, sha256],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(hit)
+    }
+
+    /// Resolve a frontier slot (e.g. `slice:project.md:R-3`) on `branch_ref` (overlaying `main`).
+    pub fn get_frontier_node(&self, branch_ref: &str, slot: &str) -> Result<Option<String>> {
+        let hit: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT node_id FROM frontier WHERE branch_ref = ?1 AND slot = ?2",
+                params![branch_ref, slot],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(Some(nid)) = hit {
+            return Ok(Some(nid));
+        }
+        if branch_ref != "main" {
+            let main_hit: Option<Option<String>> = self
+                .conn
+                .query_row(
+                    "SELECT node_id FROM frontier WHERE branch_ref = 'main' AND slot = ?1",
+                    params![slot],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(Some(nid)) = main_hit {
+                return Ok(Some(nid));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Look up a Claim node ID by its legacy numeric `evidence.jsonl` ID.
+    pub fn find_claim_by_legacy_id(&self, legacy_id: u64) -> Result<Option<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT node_id, payload_json FROM nodes WHERE kind = 'claim' AND signer_trust != 'tampered' ORDER BY created_unix_ms DESC",
+        )?;
+        for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (nid, json_str) = row?;
+            if let Ok(stmt) = serde_json::from_str::<InTotoStatement>(&json_str)
+                && let NodeBody::Claim(c) = stmt.predicate.body
+                && c.legacy_id == Some(legacy_id)
+            {
+                return Ok(Some(nid));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Load a Claim node's signed body, signer trust, effective branch_ref, and active flag.
+    pub fn get_claim_record(
+        &self,
+        node_id: &str,
+    ) -> Result<Option<(ClaimBody, SignerTrust, String, bool)>> {
+        let row: Option<(String, Option<String>, i64, String)> = self
+            .conn
+            .query_row(
+                "SELECT signer_trust, branch_ref, is_active, payload_json FROM nodes WHERE node_id = ?1 AND kind = 'claim'",
+                params![node_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((trust_s, branch_ref, is_active, payload_json)) = row else {
+            return Ok(None);
+        };
+        let trust = SignerTrust::from_db(&trust_s);
+        let Ok(stmt) = serde_json::from_str::<InTotoStatement>(&payload_json) else {
+            return Ok(None);
+        };
+        let NodeBody::Claim(claim) = stmt.predicate.body else {
+            return Ok(None);
+        };
+        Ok(Some((
+            claim,
+            trust,
+            branch_ref.unwrap_or_else(|| "main".to_owned()),
+            is_active != 0,
+        )))
+    }
+
+    /// Return the node's [`NodeKind`] if present and not tampered.
+    pub fn node_kind(&self, node_id: &str) -> Result<Option<NodeKind>> {
+        let row: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT kind FROM nodes WHERE node_id = ?1 AND signer_trust != 'tampered'",
+                params![node_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(row.and_then(|s| NodeKind::from_db(&s)))
     }
 
     /// List all stored node IDs (for bundle export or diagnostics).
@@ -1237,6 +1360,7 @@ fn extract_node_columns(body: &NodeBody) -> (Option<String>, Option<String>, Opt
             None,
         ),
         NodeBody::Claim(c) => (None, None, Some(c.branch_ref.clone())),
-        NodeBody::Activity(_) | NodeBody::Observation(_) => (None, None, None),
+        NodeBody::Activity(a) => (Some(a.run_uri.clone()), None, None),
+        NodeBody::Observation(_) => (None, None, None),
     }
 }

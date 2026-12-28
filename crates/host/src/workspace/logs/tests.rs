@@ -267,28 +267,32 @@ fn records_from_before_there_were_marks_still_count() -> Result<()> {
 }
 
 #[test]
-fn a_project_from_another_computer_is_not_called_changed() -> Result<()> {
+fn a_project_from_another_computer_is_verified_cryptographically_via_ed25519_dag() -> Result<()> {
     let lab = Lab::new()?;
     lab.open(false)?.record_evidence(conclusion("R1"))?;
+    // Simulate moving the project to another machine with a completely different data directory.
     fs::rename(lab.data(), lab.dir.path().join("their data"))?;
     let mut ws = lab.open(false)?;
     let list = ws.evidence_list()?;
-    assert_eq!(integrity(&list), [OtherKey]);
+    // Asymmetric Ed25519 DSSE in `.nexteda/dag/` verifies Machine A's claim cryptographically
+    // without needing Machine A's private key (#588 Fix 3A).
+    assert_eq!(integrity(&list), [Sound]);
     let view = &list.evidence[0];
-    assert!(view.stale);
-    assert!(
-        view.stale_reasons[0].contains("which this computer cannot check; it claims \"fail\""),
-        "{:?}",
-        view.stale_reasons
+    assert!(!view.stale, "{view:?}");
+    assert_eq!(view.record.verdict, "fail");
+    assert_eq!(
+        view.signer_trust,
+        Some(crate::evidence_dag::keys::SignerTrust::VerifiedExternalKey)
     );
-    assert!(
-        list.log_problems[0].contains("another computer"),
-        "{:?}",
-        list.log_problems
-    );
-    // The conclusion can be reached again here.
+    assert!(list.log_problems.is_empty(), "{:?}", list.log_problems);
+    // Machine B can also record new conclusions cleanly alongside Machine A's.
     ws.record_evidence(conclusion("R1"))?;
-    assert_eq!(integrity(&ws.evidence_list()?), [OtherKey, Sound]);
+    let list2 = ws.evidence_list()?;
+    assert_eq!(integrity(&list2), [Sound, Sound]);
+    assert_eq!(
+        list2.evidence[1].signer_trust,
+        Some(crate::evidence_dag::keys::SignerTrust::VerifiedLocal)
+    );
     Ok(())
 }
 

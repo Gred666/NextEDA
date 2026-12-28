@@ -23,6 +23,7 @@ fn plugin() -> PluginManifest {
         "permissions": { "filesystem": "project-readonly", "network": "none",
                          "externalBinary": [], "output": "run-dir" },
         "signature": { "publisher": "official", "status": "unsigned-local" },
+        "observationTools": ["read"]
     }))
     .expect("manifest")
 }
@@ -68,7 +69,7 @@ impl Lab {
     /// One call, as the host makes it: room first, then the answer and the receipt.
     fn call(&self, arguments: Value, written: &str) -> Result<RunDir> {
         let runs = self.ws.runs_dir();
-        let book = ReceiptBook::new(self.ws.root(), &runs);
+        let book = ReceiptBook::with_dag(self.ws.root(), &runs, self.ws.evidence_dag());
         let dir = allocate_run_dir(&runs, &self.plugin)?;
         self.ws.kept_runs().clean_up(SLUG);
         let mut arguments = arguments.as_object().cloned().unwrap_or_default();

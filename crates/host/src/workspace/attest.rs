@@ -27,6 +27,16 @@ pub struct AlsoInput {
     pub quotes: Vec<QuoteInput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measurement: Option<MeasurementInput>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supersedes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waives: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supports: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub defeats: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation_id: Option<String>,
 }
 
 pub fn needs_person(source: EvidenceSource) -> bool {
@@ -70,6 +80,11 @@ pub(crate) fn split(mut input: EvidenceInput) -> Result<Vec<EvidenceInput>> {
             quotes: more.quotes,
             found: first.found.clone(),
             review: first.review.clone(),
+            supersedes: more.supersedes,
+            waives: more.waives,
+            supports: more.supports,
+            defeats: more.defeats,
+            observation_id: more.observation_id,
         });
     }
     Ok(all)
@@ -229,7 +244,8 @@ pub(super) fn prompt(records: &[EvidenceRecord]) -> Result<ConfirmationPrompt> {
 impl WorkspaceSession {
     /// What to ask the person before a `measurement` or `user` batch is written.
     pub(crate) fn attest_prompt(&mut self, input: EvidenceInput) -> Result<ConfirmationPrompt> {
-        let records = self.draft_evidence(split(input)?)?;
+        let drafted = self.draft_evidence(split(input)?)?;
+        let records: Vec<EvidenceRecord> = drafted.into_iter().map(|d| d.record).collect();
         prompt(&records)
     }
 
@@ -241,19 +257,20 @@ impl WorkspaceSession {
         confirmed_via: &str,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<EvidenceRecord>> {
-        let mut records = self.draft_evidence(split(input)?)?;
+        let mut drafted = self.draft_evidence(split(input)?)?;
+        let records_view: Vec<EvidenceRecord> = drafted.iter().map(|d| d.record.clone()).collect();
         ensure!(
-            digest_of(&records)? == digest,
+            digest_of(&records_view)? == digest,
             "not written: the files or the conclusions changed after the person approved; call again"
         );
         ensure!(
             !cancelled(),
             "not written: the request was cancelled before the write"
         );
-        for record in &mut records {
-            record.confirmed_via = Some(confirmed_via.to_owned());
+        for item in &mut drafted {
+            item.record.confirmed_via = Some(confirmed_via.to_owned());
         }
-        self.write_evidence(records)
+        self.write_evidence(drafted)
     }
 }
 

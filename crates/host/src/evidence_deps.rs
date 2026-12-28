@@ -78,10 +78,25 @@ fn numbered_doc(kind: &str) -> Option<&'static NumberedDoc> {
     }
 }
 
-/// The key under which the numbers present at record time are stored, so a number added later
-/// expires everything that rests on that document (a new requirement can change any conclusion).
-fn roster_key(doc: &NumberedDoc) -> String {
-    format!("{}:*", doc.kind)
+/// Shared parsed-document cache for one evidence evaluation pass so `project.md` and
+/// `decisions.md` are read and sliced at most ONCE instead of once per record (#588).
+#[derive(Default)]
+pub(crate) struct DocCache {
+    docs: BTreeMap<&'static str, Result<Option<Paragraphs>, String>>,
+}
+
+impl DocCache {
+    fn get<'r>(
+        &mut self,
+        doc: &'static NumberedDoc,
+        root_of: &RootOf<'_, 'r>,
+    ) -> &Result<Option<Paragraphs>, String> {
+        self.docs.entry(doc.kind).or_insert_with(|| {
+            read_doc(root_of(doc.file), doc.file)
+                .map(|text| text.map(|t| numbered_paragraphs(&t, doc.prefix)))
+                .map_err(|err| format!("{err:#}"))
+        })
+    }
 }
 
 /// Split a `kind:name` key; reject unknown kinds and malformed names.
@@ -571,7 +586,6 @@ pub(crate) fn bind_objects<'r>(
                     doc.file
                 ),
             }
-            bound.insert(roster_key(doc), roster(paragraphs));
         } else if kind == DATASHEET {
             let in_project = current_fp.values().any(|fp| fp == name);
             ensure!(
@@ -585,10 +599,6 @@ pub(crate) fn bind_objects<'r>(
         }
     }
     Ok(bound)
-}
-
-fn roster(paragraphs: &Paragraphs) -> String {
-    paragraphs.keys().cloned().collect::<Vec<_>>().join(",")
 }
 
 /// The outcome of comparing a record's objects with the project as it is now.
@@ -611,6 +621,7 @@ pub(crate) fn check_objects<'r>(
     bound_files: &BTreeMap<String, String>,
     current_fp: &BTreeMap<String, String>,
     oracle: Option<&dyn ObjectFingerprinter>,
+    doc_cache: &mut DocCache,
 ) -> ObjectCheck {
     let mut check = ObjectCheck::default();
     check_circuit(
@@ -622,20 +633,13 @@ pub(crate) fn check_objects<'r>(
         current_fp,
         oracle,
     );
-    let mut docs: BTreeMap<&str, Result<Option<Paragraphs>, String>> = BTreeMap::new();
-    let mut rostered = BTreeSet::new();
     for key in depends_on {
         let Ok((kind, name)) = parse_object_key(key) else {
             check.fallback.push(format!("{key}: not a valid key"));
             continue;
         };
         if let Some(doc) = numbered_doc(kind) {
-            let paragraphs = docs.entry(kind).or_insert_with(|| {
-                read_doc(root_of(doc.file), doc.file)
-                    .map(|text| text.map(|t| numbered_paragraphs(&t, doc.prefix)))
-                    .map_err(|err| format!("{err:#}"))
-            });
-            let paragraphs = match paragraphs {
+            let paragraphs = match doc_cache.get(doc, root_of) {
                 Ok(Some(p)) => p,
                 Ok(None) => {
                     // Once per document, however many of its numbers the evidence cites.
@@ -668,24 +672,6 @@ pub(crate) fn check_objects<'r>(
                     .stale_reasons
                     .push(format!("{} [{name}] changed in {}", doc.noun, doc.file)),
                 Some(Some(_)) => {}
-            }
-            if rostered.insert(kind)
-                && let Some(then) = bound.get(&roster_key(doc))
-            {
-                let before: BTreeSet<&str> = then.split(',').filter(|s| !s.is_empty()).collect();
-                let added: Vec<&str> = paragraphs
-                    .keys()
-                    .map(String::as_str)
-                    .filter(|n| !before.contains(n))
-                    .collect();
-                if !added.is_empty() {
-                    check.stale_reasons.push(format!(
-                        "new {} added to {}: {}",
-                        doc.noun,
-                        doc.file,
-                        added.join(", ")
-                    ));
-                }
             }
         } else if kind == DATASHEET {
             // One that was only ever in the cache cannot have been replaced in the project.

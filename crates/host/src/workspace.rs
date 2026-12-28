@@ -5,22 +5,29 @@
 pub use crate::chain::Integrity;
 use crate::chain::{Reading, Vault};
 use crate::data_dir::{ensure_apart, rename_failed};
+use crate::evidence_dag::EvidenceDag;
+use crate::evidence_dag::keys::{PublicSignerRecord, SignerTrust};
+use crate::evidence_dag::model::{
+    ArtifactBody, BlastRadiusReport, ClaimBody, DagClaimView, DagEdge, DagStatus, EdgeRel, RtmRow,
+    TopologicalRecheckStep, TraceSubgraph,
+};
 use crate::evidence_deps;
 use crate::evidence_quote::{self, EvidenceQuote, QuoteInput};
 use crate::evidence_run::{EvidenceRun, cited_run};
 use crate::kept_runs::{KeptRuns, Originals};
 use crate::measurement::{self, Measurement, MeasurementInput};
 use anyhow::{Context, Result, bail, ensure};
+use nexteda_plugin_sdk::evidence::is_lower_sha256;
 use nexteda_plugin_sdk::{EvidenceSource, canonical_sha256, hex_sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) mod attest;
@@ -301,6 +308,22 @@ pub struct EvidenceInput {
     /// Who reviewed, taken from the request's `_meta` (see `Review`); a model cannot write it.
     #[serde(skip)]
     pub review: Option<Review>,
+    /// Older claim node IDs (or legacy `#<id>` / `<id>`) that this conclusion supersedes,
+    /// archiving them from active stale/recheck lists (#588).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supersedes: Vec<String>,
+    /// Claim/defeater targets explicitly waived by a human (`source: "user"` only) (#588).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waives: Vec<String>,
+    /// Explicit DAG targets (`nodeId`, `req:R-3`, `decision:D-2`) supported by this claim (#588).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supports: Vec<String>,
+    /// Explicit DAG targets (`nodeId`, `req:R-3`) defeated/challenged by this claim (#588).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub defeats: Vec<String>,
+    /// Optional host-recorded `Observation` DAG node ID that backs this claim (#588).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation_id: Option<String>,
 }
 
 /// An independent review behind a conclusion (#437). It comes in `_meta["io.nexteda/review"]`, never
@@ -372,6 +395,23 @@ pub struct EvidenceRecord {
     /// Present when an independent review is behind the conclusion (#437).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
+    /// Content-addressed DSSE Ed25519 Claim node ID in the Evidence DAG (#588).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    /// Resolved DAG Claim node IDs superseded by this record (#588).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supersedes: Vec<String>,
+    /// Resolved DAG Claim node IDs waived by this human-attested record (#588).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waives: Vec<String>,
+}
+
+/// Internal drafted evidence before signing & persistence.
+pub(crate) struct DraftedEvidence {
+    pub(crate) record: EvidenceRecord,
+    pub(crate) dag_supports: Vec<String>,
+    pub(crate) dag_defeats: Vec<String>,
+    pub(crate) dag_observation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -405,6 +445,18 @@ pub struct EvidenceView {
     /// where only counts were asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub originals: Option<Originals>,
+    /// Asymmetric Ed25519 signature trust tier from the Evidence DAG (#588).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_trust: Option<SignerTrust>,
+    /// Archived because a newer verified claim superseded or waived it (#588).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub superseded: bool,
+    /// Recorded on a workcopy that was later discarded; excluded from `main` recheck/stale (#588).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub discarded_workcopy: bool,
+    /// Active DAG claim node IDs that currently defeat/challenge this claim (#588).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_defeaters: Vec<String>,
 }
 
 /// One check to run again after a design change, with every stale conclusion it would refresh.
@@ -422,12 +474,15 @@ pub struct RecheckItem {
     pub objects: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecheckPlan {
     pub evidence_count: usize,
     pub stale_count: usize,
     pub items: Vec<RecheckItem>,
+    /// Topologically ordered incremental re-execution steps from the Evidence DAG (#588).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<TopologicalRecheckStep>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -445,6 +500,18 @@ pub struct WorkspaceStatus {
     /// yet; it may turn out not stale once the plugin answers.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub objects_pending_count: usize,
+    /// Active DAG claims currently challenged by an unresolved `Defeats` edge (#588).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub open_defeaters_count: usize,
+    /// Requirements in `project.md` with no active passing supporting claim in the DAG (#588).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unverified_requirements_count: usize,
+    /// Immutable DAG objects that failed SHA-256 or Ed25519 verification (#588).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tampered_nodes_count: usize,
+    /// Total indexed nodes in the Content-Addressed Evidence DAG (#588).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dag_node_count: Option<usize>,
     /// See [`EvidenceList::log_problems`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub log_problems: Vec<String>,
@@ -472,7 +539,7 @@ pub use crate::file_read::{
 };
 
 /// Zero-intrusion readonly view of a project folder: never writes inside `root`.
-/// Evidence, audit logs, and fingerprint cache live in a folder of their own in the user data directory.
+/// Evidence, audit logs, DAG objects, and fingerprint cache live in a folder of their own in the user data directory.
 #[derive(Debug, Clone)]
 pub struct ReadonlyWorkspace {
     root: PathBuf,
@@ -481,6 +548,8 @@ pub struct ReadonlyWorkspace {
     fingerprinter: evidence_deps::FingerprinterSlot,
     vault: Vault,
     kept: Arc<KeptRuns>,
+    dag: Arc<Mutex<EvidenceDag>>,
+    last_dag_fp: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 impl ReadonlyWorkspace {
@@ -514,7 +583,10 @@ impl ReadonlyWorkspace {
         // Asked under the lock: another host may have made the folder and written in it meanwhile.
         let new_dir = holds_only_the_lock(&cache_dir)?;
         let vault = Vault::open(data_dir, &cache_dir.canonicalize()?)?;
-        let ws = Self {
+        let mut dag = EvidenceDag::open(&cache_dir.join("dag"), data_dir)?;
+        let existing = logs::evidence_file(&cache_dir, &vault).read()?;
+        let _ = crate::evidence_dag::legacy::import_legacy_records(&mut dag, &existing.entries)?;
+        let mut ws = Self {
             root,
             fingerprint_index,
             fingerprinter: Default::default(),
@@ -524,11 +596,33 @@ impl ReadonlyWorkspace {
                 Some(cache_dir.join("lock")),
             )),
             vault,
+            dag: Arc::new(Mutex::new(dag)),
+            last_dag_fp: Arc::new(Mutex::new(BTreeMap::new())),
             cache_dir,
         };
         // From here on a record put there by anything else shows.
         ws.open_logs(new_dir)?;
+        let fp = ws.fingerprints()?;
+        ws.sync_dag_main(&fp)?;
         Ok(ws)
+    }
+
+    pub(crate) fn evidence_dag(&self) -> Arc<Mutex<EvidenceDag>> {
+        self.dag.clone()
+    }
+
+    fn sync_dag_main(&self, fp: &BTreeMap<String, String>) -> Result<()> {
+        let mut dag = self
+            .dag
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
+        sync_dag_branch_frontier(
+            &mut dag,
+            "main",
+            &|_| self.root.as_path(),
+            fp,
+            Some(&self.last_dag_fp),
+        )
     }
 
     /// Caller must hold [`Self::lock_cache`]. Read anew for each write: several readonly hosts may
@@ -592,14 +686,14 @@ impl ReadonlyWorkspace {
         validate_evidence_input(&input)?;
         attest::unconfirmed(input.source)?;
         ensure!(input.also.is_empty(), "record a batch with record_batch");
-        let record = self.draft_evidence(input)?;
-        self.write_evidence(vec![record])?
+        let drafted = self.draft_evidence(input)?;
+        self.write_evidence(vec![drafted])?
             .pop()
             .context("no conclusion was written")
     }
 
     /// The record this input would become; nothing is written.
-    fn draft_evidence(&mut self, mut input: EvidenceInput) -> Result<EvidenceRecord> {
+    fn draft_evidence(&mut self, mut input: EvidenceInput) -> Result<DraftedEvidence> {
         let measurement = measurement::resolve(&self.runs_dir(), &mut input)?;
         validate_evidence_input(&input)?;
         ensure!(
@@ -608,8 +702,15 @@ impl ReadonlyWorkspace {
         );
         Self::ensure_cache_dir(&self.cache_dir)?;
         let current_fp = self.fingerprints()?;
+        self.sync_dag_main(&current_fp)?;
         let bound_files = bind_evidence_files(&input.files, &current_fp)?;
-        let run = cited_run(&self.runs_dir(), &input, &bound_files, &current_fp)?;
+        let run = cited_run(
+            &self.runs_dir(),
+            Some(&self.dag),
+            &input,
+            &bound_files,
+            &current_fp,
+        )?;
         let quotes = evidence_quote::backing(&input)?;
         let depends_on = evidence_deps::normalize_depends_on(&evidence_quote::with_sheets(
             &input.depends_on,
@@ -630,6 +731,13 @@ impl ReadonlyWorkspace {
                 )
             },
         )?;
+        let (supersedes, waives, dag_supports, dag_defeats, dag_observation_id) = {
+            let dag = self
+                .dag
+                .lock()
+                .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
+            resolve_dag_links(&dag, "main", &input)?
+        };
         if input.source == EvidenceSource::Measurement {
             for file in bound_files.keys() {
                 attest::refuse_simulated(&self.root.join(file), file)?;
@@ -656,19 +764,37 @@ impl ReadonlyWorkspace {
             runs: Vec::new(),
             recorded_unix_ms: None,
             review: input.review,
+            node_id: None,
+            supersedes,
+            waives,
         };
         self.kept.hold(&mut record)?;
-        Ok(record)
+        Ok(DraftedEvidence {
+            record,
+            dag_supports,
+            dag_defeats,
+            dag_observation_id,
+        })
     }
 
-    fn write_evidence(&mut self, mut records: Vec<EvidenceRecord>) -> Result<Vec<EvidenceRecord>> {
+    fn write_evidence(&mut self, mut drafted: Vec<DraftedEvidence>) -> Result<Vec<EvidenceRecord>> {
         let _cache_lock = Self::lock_cache(&self.cache_dir)?;
         // Another host may have cleaned up since these were drafted.
-        for record in &records {
-            self.kept.still_there(record)?;
+        for item in &drafted {
+            self.kept.still_there(&item.record)?;
         }
-        self.open_logs(false)?
-            .add_evidence("record_evidence_readonly", &mut records)?;
+        let mut logs = self.open_logs(false)?;
+        let first_id = logs.next_evidence_id();
+        {
+            let mut dag = self
+                .dag
+                .lock()
+                .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
+            let _ = dag.sync_from_disk()?;
+            persist_drafted_to_dag(&mut dag, first_id, &mut drafted)?;
+        }
+        let mut records: Vec<EvidenceRecord> = drafted.into_iter().map(|d| d.record).collect();
+        logs.add_evidence("record_evidence_readonly", &mut records)?;
         Ok(records)
     }
 
@@ -688,9 +814,22 @@ impl ReadonlyWorkspace {
         current_fp: &BTreeMap<String, String>,
         reads: ObjectReads,
     ) -> Result<EvidenceList> {
+        self.sync_dag_main(current_fp)?;
         let log = logs::evidence_file(&self.cache_dir, &self.vault).read()?;
+        let mut dag = self
+            .dag
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
+        let _ = dag.sync_from_disk()?;
         with_object_oracle(&self.fingerprinter, current_fp, reads, |oracle| {
-            evaluate_evidence_staleness(&log, &|_| self.root.as_path(), current_fp, oracle)
+            evaluate_evidence_staleness(
+                &log,
+                &|_| self.root.as_path(),
+                current_fp,
+                oracle,
+                &dag,
+                "main",
+            )
         })
     }
 
@@ -758,7 +897,8 @@ impl Drop for HeldLock {
 }
 
 /// Managed workspace with an exclusive `.nexteda/` runtime lock, baton state,
-/// `racy-clean` incremental fingerprint index, scoped workcopy transactions, and append-only logs.
+/// `racy-clean` incremental fingerprint index, scoped workcopy transactions, Content-Addressed
+/// Evidence DAG, and append-only logs.
 pub struct ManagedWorkspace {
     root: PathBuf,
     runtime_dir: PathBuf,
@@ -769,6 +909,8 @@ pub struct ManagedWorkspace {
     state: WorkspaceState,
     fingerprint_index: FingerprintIndex,
     fingerprinter: evidence_deps::FingerprinterSlot,
+    dag: Arc<Mutex<EvidenceDag>>,
+    last_dag_fp: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 impl ManagedWorkspace {
@@ -829,6 +971,13 @@ impl ManagedWorkspace {
         let fp_path = runtime_dir.join("fingerprints.json");
         let (loaded_idx, legacy_baseline) = load_fingerprint_index(&fp_path)?;
 
+        let mut dag = EvidenceDag::open(&runtime_dir.join("dag"), data_dir)?;
+        let existing_evidence = logs::evidence_file(&runtime_dir, &vault).read()?;
+        let _ = crate::evidence_dag::legacy::import_legacy_records(
+            &mut dag,
+            &existing_evidence.entries,
+        )?;
+
         let mut ws = Self {
             root,
             _lock: HeldLock(lock),
@@ -843,6 +992,8 @@ impl ManagedWorkspace {
             state,
             fingerprint_index: loaded_idx,
             fingerprinter: Default::default(),
+            dag: Arc::new(Mutex::new(dag)),
+            last_dag_fp: Arc::new(Mutex::new(BTreeMap::new())),
         };
         // Ensure baseline & incremental fingerprint index are initialized.
         let baseline_path = ws.baseline_path();
@@ -857,7 +1008,27 @@ impl ManagedWorkspace {
         if ws.fingerprint_index.version != FINGERPRINT_INDEX_VERSION {
             let _ = ws.fingerprints()?;
         }
+        let fp = ws.fingerprints()?;
+        ws.sync_dag_main(&fp)?;
         Ok(ws)
+    }
+
+    pub(crate) fn evidence_dag(&self) -> Arc<Mutex<EvidenceDag>> {
+        self.dag.clone()
+    }
+
+    fn sync_dag_main(&self, fp: &BTreeMap<String, String>) -> Result<()> {
+        let mut dag = self
+            .dag
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
+        sync_dag_branch_frontier(
+            &mut dag,
+            "main",
+            &|_| self.root.as_path(),
+            fp,
+            Some(&self.last_dag_fp),
+        )
     }
 
     pub fn root(&self) -> &Path {
@@ -1150,6 +1321,19 @@ impl ManagedWorkspace {
 
         match copy_result {
             Ok(info) => {
+                if let Ok(live) = self.fingerprints()
+                    && let Ok(tree) = self.checked_tree(Some(run_id), live)
+                    && let Ok(mut dag) = self.dag.lock()
+                {
+                    let branch_ref = format!("workcopy/{run_id}");
+                    let _ = sync_dag_branch_frontier(
+                        &mut dag,
+                        &branch_ref,
+                        &|f| tree.root_of(f),
+                        &tree.fp,
+                        None,
+                    );
+                }
                 self.append_audit(
                     "host",
                     "create_workcopy",
@@ -1407,6 +1591,13 @@ impl ManagedWorkspace {
         let _ = fs::remove_dir_all(&dest);
         let _ = fs::remove_file(&meta_path);
 
+        if let Ok(mut dag) = self.dag.lock() {
+            let _ = dag.promote_workcopy_ref(run_id);
+        }
+        if let Ok(live_fp) = self.fingerprints() {
+            let _ = self.sync_dag_main(&live_fp);
+        }
+
         self.append_audit(
             "host",
             "promote_workcopy",
@@ -1453,6 +1644,9 @@ impl ManagedWorkspace {
             );
             fs::remove_file(&meta_path)?;
         }
+        if let Ok(mut dag) = self.dag.lock() {
+            let _ = dag.discard_workcopy_ref(run_id);
+        }
         self.append_audit(
             "host",
             "discard_workcopy",
@@ -1468,14 +1662,14 @@ impl ManagedWorkspace {
         validate_evidence_input(&input)?;
         attest::unconfirmed(input.source)?;
         ensure!(input.also.is_empty(), "record a batch with record_batch");
-        let record = self.draft_evidence(input)?;
-        self.write_evidence(vec![record])?
+        let drafted = self.draft_evidence(input)?;
+        self.write_evidence(vec![drafted])?
             .pop()
             .context("no conclusion was written")
     }
 
     /// The record this input would become; nothing is written.
-    fn draft_evidence(&mut self, mut input: EvidenceInput) -> Result<EvidenceRecord> {
+    fn draft_evidence(&mut self, mut input: EvidenceInput) -> Result<DraftedEvidence> {
         self.ensure_host_controlled()?;
         let measurement = measurement::resolve(&self.runs_dir(), &mut input)?;
         validate_evidence_input(&input)?;
@@ -1483,8 +1677,32 @@ impl ManagedWorkspace {
         let live = self.fingerprints()?;
         let tree = self.checked_tree(input.run_id.as_deref(), live)?;
         let current_fp = &tree.fp;
+        let branch_ref = input
+            .run_id
+            .as_deref()
+            .map(|wc| format!("workcopy/{wc}"))
+            .unwrap_or_else(|| "main".to_owned());
+        {
+            let mut dag = self
+                .dag
+                .lock()
+                .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
+            sync_dag_branch_frontier(
+                &mut dag,
+                &branch_ref,
+                &|file| tree.root_of(file),
+                current_fp,
+                (branch_ref == "main").then_some(&self.last_dag_fp),
+            )?;
+        }
         let bound_files = bind_evidence_files(&input.files, current_fp)?;
-        let run = cited_run(&self.runs_dir(), &input, &bound_files, current_fp)?;
+        let run = cited_run(
+            &self.runs_dir(),
+            Some(&self.dag),
+            &input,
+            &bound_files,
+            current_fp,
+        )?;
         let quotes = evidence_quote::backing(&input)?;
         let depends_on = evidence_deps::normalize_depends_on(&evidence_quote::with_sheets(
             &input.depends_on,
@@ -1505,6 +1723,13 @@ impl ManagedWorkspace {
                 )
             },
         )?;
+        let (supersedes, waives, dag_supports, dag_defeats, dag_observation_id) = {
+            let dag = self
+                .dag
+                .lock()
+                .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
+            resolve_dag_links(&dag, &branch_ref, &input)?
+        };
         if input.source == EvidenceSource::Measurement {
             for file in bound_files.keys() {
                 attest::refuse_simulated(&tree.root_of(file).join(file), file)?;
@@ -1531,12 +1756,29 @@ impl ManagedWorkspace {
             runs: Vec::new(),
             recorded_unix_ms: None,
             review: input.review,
+            node_id: None,
+            supersedes,
+            waives,
         };
         self.kept.hold(&mut record)?;
-        Ok(record)
+        Ok(DraftedEvidence {
+            record,
+            dag_supports,
+            dag_defeats,
+            dag_observation_id,
+        })
     }
 
-    fn write_evidence(&mut self, mut records: Vec<EvidenceRecord>) -> Result<Vec<EvidenceRecord>> {
+    fn write_evidence(&mut self, mut drafted: Vec<DraftedEvidence>) -> Result<Vec<EvidenceRecord>> {
+        let first_id = self.logs.next_evidence_id();
+        {
+            let mut dag = self
+                .dag
+                .lock()
+                .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
+            persist_drafted_to_dag(&mut dag, first_id, &mut drafted)?;
+        }
+        let mut records: Vec<EvidenceRecord> = drafted.into_iter().map(|d| d.record).collect();
         self.logs.add_evidence("record_evidence", &mut records)?;
         Ok(records)
     }
@@ -1567,9 +1809,22 @@ impl ManagedWorkspace {
         current_fp: &BTreeMap<String, String>,
         reads: ObjectReads,
     ) -> Result<EvidenceList> {
+        self.sync_dag_main(current_fp)?;
         let log = self.read_evidence()?;
+        let mut dag = self
+            .dag
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
+        let _ = dag.sync_from_disk()?;
         with_object_oracle(&self.fingerprinter, current_fp, reads, |oracle| {
-            evaluate_evidence_staleness(&log, &|_| self.root.as_path(), current_fp, oracle)
+            evaluate_evidence_staleness(
+                &log,
+                &|_| self.root.as_path(),
+                current_fp,
+                oracle,
+                &dag,
+                "main",
+            )
         })
     }
 
@@ -1583,9 +1838,23 @@ impl ManagedWorkspace {
         let live = self.fingerprints()?;
         let tree = self.checked_tree(Some(run_id), live)?;
         let reads = self.object_reads(reads);
+        let branch_ref = format!("workcopy/{run_id}");
         let log = self.read_evidence()?;
+        let mut dag = self
+            .dag
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
+        let _ = dag.sync_from_disk()?;
+        sync_dag_branch_frontier(&mut dag, &branch_ref, &|f| tree.root_of(f), &tree.fp, None)?;
         let mut list = with_object_oracle(&self.fingerprinter, &tree.fp, reads, |oracle| {
-            evaluate_evidence_staleness(&log, &|file| tree.root_of(file), &tree.fp, oracle)
+            evaluate_evidence_staleness(
+                &log,
+                &|file| tree.root_of(file),
+                &tree.fp,
+                oracle,
+                &dag,
+                &branch_ref,
+            )
         })?;
         list.originals_bytes = Some(self.kept.look_at_originals(&mut list.evidence, false));
         Ok(list)
@@ -1688,6 +1957,112 @@ impl WorkspaceSession {
         }
     }
 
+    pub(crate) fn evidence_dag(&self) -> Arc<Mutex<EvidenceDag>> {
+        match self {
+            Self::Readonly(ws) => ws.evidence_dag(),
+            Self::Managed(ws) => ws.evidence_dag(),
+        }
+    }
+
+    fn sync_dag_main(&mut self) -> Result<()> {
+        match self {
+            Self::Readonly(ws) => {
+                let fp = ws.fingerprints()?;
+                ws.sync_dag_main(&fp)
+            }
+            Self::Managed(ws) => {
+                let fp = ws.fingerprints()?;
+                ws.sync_dag_main(&fp)
+            }
+        }
+    }
+
+    /// Requirement Traceability Matrix (RTM) over live `project.md` requirement slices & DAG edges.
+    pub fn requirements_matrix(&mut self, branch_ref: &str) -> Result<Vec<RtmRow>> {
+        self.sync_dag_main()?;
+        let dag_arc = self.evidence_dag();
+        let mut dag = dag_arc
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
+        let _ = dag.sync_from_disk()?;
+        dag.requirements_matrix(branch_ref)
+    }
+
+    /// Indexed DAG summary metrics for `branch_ref`.
+    pub fn dag_status(&mut self, branch_ref: &str) -> Result<DagStatus> {
+        self.sync_dag_main()?;
+        let dag_arc = self.evidence_dag();
+        let mut dag = dag_arc
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
+        let _ = dag.sync_from_disk()?;
+        dag.status(branch_ref)
+    }
+
+    /// Extract full provenance subgraph starting from `node_id`.
+    pub fn dag_trace(&mut self, node_id: &str) -> Result<TraceSubgraph> {
+        self.sync_dag_main()?;
+        let dag_arc = self.evidence_dag();
+        let mut dag = dag_arc
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
+        let _ = dag.sync_from_disk()?;
+        dag.trace_subgraph(node_id)
+    }
+
+    /// Compute downstream impact blast radius of `node_id` on `branch_ref`.
+    pub fn dag_blast_radius(
+        &mut self,
+        node_id: &str,
+        branch_ref: &str,
+    ) -> Result<BlastRadiusReport> {
+        self.sync_dag_main()?;
+        let dag_arc = self.evidence_dag();
+        let mut dag = dag_arc
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
+        let _ = dag.sync_from_disk()?;
+        dag.blast_radius(node_id, branch_ref)
+    }
+
+    /// Public Ed25519 signers known to this project's DAG.
+    pub fn dag_signers(&self) -> Result<Vec<PublicSignerRecord>> {
+        let dag_arc = self.evidence_dag();
+        let dag = dag_arc
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
+        Ok(dag.signers())
+    }
+
+    /// Active DAG claims visible on `branch_ref`.
+    pub fn dag_claims(
+        &mut self,
+        branch_ref: &str,
+        include_inactive: bool,
+    ) -> Result<Vec<DagClaimView>> {
+        self.sync_dag_main()?;
+        let dag_arc = self.evidence_dag();
+        let mut dag = dag_arc
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
+        let _ = dag.sync_from_disk()?;
+        dag.list_claims(branch_ref, include_inactive)
+    }
+
+    /// Topologically ordered incremental recheck steps from the DAG.
+    pub fn topological_recheck_steps(
+        &mut self,
+        branch_ref: &str,
+    ) -> Result<Vec<TopologicalRecheckStep>> {
+        self.sync_dag_main()?;
+        let dag_arc = self.evidence_dag();
+        let mut dag = dag_arc
+            .lock()
+            .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?;
+        let _ = dag.sync_from_disk()?;
+        dag.topological_recheck_plan(branch_ref)
+    }
+
     /// Root of the per-call plugin run directories (`runs/<slug>/<runId>/`).
     pub fn runs_dir(&self) -> PathBuf {
         match self {
@@ -1702,6 +2077,11 @@ impl WorkspaceSession {
                 let fp = ws.fingerprints()?;
                 // Never waits for a plugin: answers already cached, the rest queued.
                 let list = ws.list_evidence_with_fingerprints(&fp, ObjectReads::NoWait)?;
+                let dag_status = ws
+                    .dag
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?
+                    .status("main")?;
                 let evidence = list.evidence;
                 let stale_evidence_count = evidence.iter().filter(|e| e.stale).count();
                 let objects_pending_count = evidence.iter().filter(|e| e.objects_pending).count();
@@ -1715,6 +2095,10 @@ impl WorkspaceSession {
                     project_digest: canonical_sha256(&fp)?,
                     stale_evidence_count,
                     objects_pending_count,
+                    open_defeaters_count: dag_status.open_defeaters,
+                    unverified_requirements_count: dag_status.unverified_requirements,
+                    tampered_nodes_count: dag_status.tampered_nodes,
+                    dag_node_count: Some(dag_status.total_nodes),
                     log_problems: list.log_problems,
                     cache_dir: Some(display_path(ws.cache_dir())),
                 })
@@ -1723,6 +2107,11 @@ impl WorkspaceSession {
                 let fp = ws.fingerprints()?;
                 let reads = ws.object_reads(ObjectReads::NoWait);
                 let list = ws.list_evidence_with_fingerprints(&fp, reads)?;
+                let dag_status = ws
+                    .dag
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("evidence DAG lock poisoned"))?
+                    .status("main")?;
                 let evidence = list.evidence;
                 let stale_evidence_count = evidence.iter().filter(|e| e.stale).count();
                 let objects_pending_count = evidence.iter().filter(|e| e.objects_pending).count();
@@ -1740,6 +2129,10 @@ impl WorkspaceSession {
                     project_digest: canonical_sha256(&fp)?,
                     stale_evidence_count,
                     objects_pending_count,
+                    open_defeaters_count: dag_status.open_defeaters,
+                    unverified_requirements_count: dag_status.unverified_requirements,
+                    tampered_nodes_count: dag_status.tampered_nodes,
+                    dag_node_count: Some(dag_status.total_nodes),
                     log_problems: list.log_problems,
                     cache_dir: None,
                 })
@@ -1800,7 +2193,7 @@ impl WorkspaceSession {
         self.write_evidence(records)
     }
 
-    fn draft_evidence(&mut self, inputs: Vec<EvidenceInput>) -> Result<Vec<EvidenceRecord>> {
+    fn draft_evidence(&mut self, inputs: Vec<EvidenceInput>) -> Result<Vec<DraftedEvidence>> {
         inputs
             .into_iter()
             .map(|input| match self {
@@ -1810,10 +2203,10 @@ impl WorkspaceSession {
             .collect()
     }
 
-    fn write_evidence(&mut self, records: Vec<EvidenceRecord>) -> Result<Vec<EvidenceRecord>> {
+    fn write_evidence(&mut self, drafted: Vec<DraftedEvidence>) -> Result<Vec<EvidenceRecord>> {
         match self {
-            Self::Readonly(ws) => ws.write_evidence(records),
-            Self::Managed(ws) => ws.write_evidence(records),
+            Self::Readonly(ws) => ws.write_evidence(drafted),
+            Self::Managed(ws) => ws.write_evidence(drafted),
         }
     }
 
@@ -1887,9 +2280,13 @@ impl WorkspaceSession {
         }
     }
 
-    /// The checks to run again: stale evidence grouped by the source and reference it came from.
+    /// The checks to run again: stale active evidence grouped by source/reference, paired with
+    /// topologically ordered incremental DAG re-execution steps.
     pub fn recheck_plan(&mut self) -> Result<RecheckPlan> {
-        Ok(recheck_plan(&self.list_evidence()?))
+        let views = self.list_evidence()?;
+        let mut plan = recheck_plan(&views);
+        plan.steps = self.topological_recheck_steps("main")?;
+        Ok(plan)
     }
 
     pub(crate) fn is_readonly(&self) -> bool {
@@ -2706,6 +3103,16 @@ fn validate_evidence_input(input: &EvidenceInput) -> Result<()> {
             input.source
         );
     }
+    ensure!(
+        input.waives.is_empty() || input.source == EvidenceSource::User,
+        "`waives` is a human engineering waiver and requires source \"user\""
+    );
+    if let Some(obs_id) = &input.observation_id {
+        ensure!(
+            is_lower_sha256(obs_id),
+            "`observationId` must be a 64-character lowercase SHA-256 DAG node ID"
+        );
+    }
     Ok(())
 }
 
@@ -2766,21 +3173,292 @@ fn with_object_oracle<T>(
     f(Some(&view))
 }
 
+/// Synchronize a branch frontier (`main` or `workcopy/<id>`) in [`EvidenceDag`].
+/// Fast O(1) no-op when `last_synced` matches `fp` and the branch ref already exists.
+fn sync_dag_branch_frontier<'r>(
+    dag: &mut EvidenceDag,
+    branch_ref: &str,
+    root_of: &evidence_deps::RootOf<'_, 'r>,
+    fp: &BTreeMap<String, String>,
+    last_synced: Option<&Arc<Mutex<BTreeMap<String, String>>>>,
+) -> Result<()> {
+    let prev_fp = if let Some(cache) = last_synced {
+        let guard = cache
+            .lock()
+            .map_err(|_| anyhow::anyhow!("DAG fingerprint cache lock poisoned"))?;
+        if *guard == *fp && dag.has_ref(branch_ref)? {
+            return Ok(());
+        }
+        Some(guard.clone())
+    } else {
+        None
+    };
+
+    let file_updates: BTreeMap<String, (String, Option<String>)> = fp
+        .iter()
+        .map(|(path, sha)| (format!("file:{path}"), (sha.clone(), None)))
+        .collect();
+    dag.update_frontier(branch_ref, file_updates, Some("file:"))?;
+
+    for (doc_file, prefix) in [("project.md", 'R'), ("decisions.md", 'D')] {
+        let slice_root_slot = format!("slice-root:{doc_file}");
+        let slice_prefix = format!("slice:{doc_file}:");
+        match fp.get(doc_file) {
+            Some(now_sha) => {
+                let already_current = prev_fp
+                    .as_ref()
+                    .and_then(|p| p.get(doc_file))
+                    .is_some_and(|old| old == now_sha)
+                    && dag
+                        .get_frontier_node(branch_ref, &slice_root_slot)?
+                        .is_some();
+                if !already_current {
+                    let path = root_of(doc_file).join(doc_file);
+                    if let Ok(meta) = fs::symlink_metadata(&path)
+                        && meta.file_type().is_file()
+                        && meta.len() <= 4 * 1024 * 1024
+                        && let Ok(bytes) = fs::read(&path)
+                    {
+                        let text = String::from_utf8_lossy(&bytes);
+                        let _ = dag.sync_numbered_markdown(branch_ref, doc_file, &text, prefix)?;
+                    }
+                }
+            }
+            None => {
+                if dag
+                    .get_frontier_node(branch_ref, &slice_root_slot)?
+                    .is_some()
+                {
+                    dag.clear_frontier_prefix(branch_ref, &slice_prefix)?;
+                    dag.clear_frontier_prefix(branch_ref, &slice_root_slot)?;
+                }
+            }
+        }
+    }
+
+    if let Some(cache) = last_synced {
+        let mut guard = cache
+            .lock()
+            .map_err(|_| anyhow::anyhow!("DAG fingerprint cache lock poisoned"))?;
+        *guard = fp.clone();
+    }
+    Ok(())
+}
+
+/// Resolve a caller-provided DAG reference (`<64-hex nodeId>`, `#<id>`, `<id>`, `req:R-3`, or
+/// `decision:D-2`) into a verified 64-char DAG node ID.
+fn resolve_dag_target(dag: &EvidenceDag, branch_ref: &str, raw: &str) -> Result<String> {
+    let s = raw.trim();
+    ensure!(!s.is_empty(), "DAG target reference cannot be empty");
+    if is_lower_sha256(s) {
+        ensure!(
+            dag.node_kind(s)?.is_some(),
+            "DAG node {s:?} does not exist (or failed signature verification)"
+        );
+        return Ok(s.to_owned());
+    }
+    if let Some(req_id) = s.strip_prefix("req:") {
+        return dag
+            .get_frontier_node(branch_ref, &format!("slice:project.md:{req_id}"))?
+            .with_context(|| format!("requirement {s:?} not found in active project.md slices"));
+    }
+    if let Some(dec_id) = s.strip_prefix("decision:") {
+        return dag
+            .get_frontier_node(branch_ref, &format!("slice:decisions.md:{dec_id}"))?
+            .with_context(|| format!("decision {s:?} not found in active decisions.md slices"));
+    }
+    if let Ok(legacy_id) = s.strip_prefix('#').unwrap_or(s).parse::<u64>() {
+        return dag
+            .find_claim_by_legacy_id(legacy_id)?
+            .with_context(|| format!("no verified DAG claim found for evidence #{legacy_id}"));
+    }
+    bail!(
+        "invalid DAG target {raw:?}: expected a 64-hex nodeId, #<evidenceId>, req:R-N, or decision:D-N"
+    )
+}
+
+#[allow(clippy::type_complexity)]
+fn resolve_dag_links(
+    dag: &EvidenceDag,
+    branch_ref: &str,
+    input: &EvidenceInput,
+) -> Result<(
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Option<String>,
+)> {
+    let resolve_list = |items: &[String]| -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        for raw in items {
+            let nid = resolve_dag_target(dag, branch_ref, raw)?;
+            if !out.contains(&nid) {
+                out.push(nid);
+            }
+        }
+        Ok(out)
+    };
+    let supersedes = resolve_list(&input.supersedes)?;
+    let waives = resolve_list(&input.waives)?;
+    let supports = resolve_list(&input.supports)?;
+    let defeats = resolve_list(&input.defeats)?;
+    let observation_id = match &input.observation_id {
+        Some(obs) => {
+            ensure!(
+                dag.node_kind(obs)?.is_some(),
+                "observationId {obs:?} does not exist in the Evidence DAG"
+            );
+            Some(obs.clone())
+        }
+        None => None,
+    };
+    Ok((supersedes, waives, supports, defeats, observation_id))
+}
+
+fn persist_drafted_to_dag(
+    dag: &mut EvidenceDag,
+    first_id: u64,
+    drafted: &mut [DraftedEvidence],
+) -> Result<()> {
+    for (idx, item) in drafted.iter_mut().enumerate() {
+        let assigned_id = first_id + idx as u64;
+        let rec = &mut item.record;
+        let branch_ref = rec
+            .workcopy
+            .as_deref()
+            .map(|wc| format!("workcopy/{wc}"))
+            .unwrap_or_else(|| "main".to_owned());
+
+        let mut edges = BTreeSet::new();
+        for (rel_path, sha) in &rec.bound_files {
+            let art_id = dag.get_or_record_artifact(
+                ArtifactBody {
+                    slot: format!("file:{rel_path}"),
+                    content_sha256: sha.clone(),
+                    size_bytes: 0,
+                    media_type: None,
+                    run_uri: None,
+                },
+                Vec::new(),
+            )?;
+            edges.insert(DagEdge {
+                rel: EdgeRel::Used,
+                target: art_id,
+            });
+        }
+        for dep in &rec.depends_on {
+            if let Some(req_id) = dep.strip_prefix("req:")
+                && let Some(req_nid) =
+                    dag.get_frontier_node(&branch_ref, &format!("slice:project.md:{req_id}"))?
+            {
+                edges.insert(DagEdge {
+                    rel: EdgeRel::Used,
+                    target: req_nid.clone(),
+                });
+                if rec.verdict == "pass" {
+                    edges.insert(DagEdge {
+                        rel: EdgeRel::Supports,
+                        target: req_nid,
+                    });
+                } else if rec.verdict == "fail" {
+                    edges.insert(DagEdge {
+                        rel: EdgeRel::Defeats,
+                        target: req_nid,
+                    });
+                }
+            } else if let Some(dec_id) = dep.strip_prefix("decision:")
+                && let Some(dec_nid) =
+                    dag.get_frontier_node(&branch_ref, &format!("slice:decisions.md:{dec_id}"))?
+            {
+                edges.insert(DagEdge {
+                    rel: EdgeRel::Used,
+                    target: dec_nid,
+                });
+            }
+        }
+        if let Some(act_id) = rec.run.as_ref().and_then(|r| r.activity_node_id.clone()) {
+            edges.insert(DagEdge {
+                rel: EdgeRel::Used,
+                target: act_id,
+            });
+        }
+        if let Some(obs_id) = &item.dag_observation_id {
+            edges.insert(DagEdge {
+                rel: EdgeRel::Used,
+                target: obs_id.clone(),
+            });
+        }
+        for target in &rec.supersedes {
+            edges.insert(DagEdge {
+                rel: EdgeRel::Supersedes,
+                target: target.clone(),
+            });
+        }
+        for target in &rec.waives {
+            edges.insert(DagEdge {
+                rel: EdgeRel::Waives,
+                target: target.clone(),
+            });
+        }
+        for target in &item.dag_supports {
+            edges.insert(DagEdge {
+                rel: EdgeRel::Supports,
+                target: target.clone(),
+            });
+        }
+        for target in &item.dag_defeats {
+            edges.insert(DagEdge {
+                rel: EdgeRel::Defeats,
+                target: target.clone(),
+            });
+        }
+
+        let claim_node_id = dag.record_claim(
+            ClaimBody {
+                subject: rec.subject.clone(),
+                verdict: rec.verdict.clone(),
+                source: rec.source,
+                reference: rec.reference.clone(),
+                branch_ref,
+                confirmed_via: rec.confirmed_via.clone(),
+                instrument: rec.instrument.clone(),
+                reading: rec.reading.clone(),
+                review: rec
+                    .review
+                    .as_ref()
+                    .and_then(|r| serde_json::to_value(r).ok()),
+                legacy_id: Some(assigned_id),
+                waiver_reason: (!rec.waives.is_empty()).then(|| rec.reference.clone()),
+            },
+            edges.into_iter().collect(),
+        )?;
+        rec.node_id = Some(claim_node_id);
+    }
+    Ok(())
+}
+
 fn evaluate_evidence_staleness<'r>(
     log: &Reading<EvidenceRecord>,
     root_of: &evidence_deps::RootOf<'_, 'r>,
     current_fp: &BTreeMap<String, String>,
     oracle: Option<&dyn evidence_deps::ObjectFingerprinter>,
+    dag: &EvidenceDag,
+    branch_ref: &str,
 ) -> Result<EvidenceList> {
+    let dag_claims_vec = dag.list_claims(branch_ref, true)?;
+    let dag_claims: HashMap<String, DagClaimView> = dag_claims_vec
+        .into_iter()
+        .map(|c| (c.node_id.clone(), c))
+        .collect();
+    let dag_status = dag.status(branch_ref)?;
+
     let mut views = Vec::with_capacity(log.entries.len());
-    let log_problems = log.problems.clone();
-    if log.entries.is_empty() {
-        return Ok(EvidenceList {
-            evidence: views,
-            log_problems,
-            originals_bytes: None,
-        });
-    }
+    let mut log_problems = log.problems.clone();
+    let mut seen_dag_nodes = BTreeSet::new();
+    let mut ed25519_verified_other_key_lines = 0usize;
+    let mut total_other_key_lines = 0usize;
+
     let current_digest = canonical_sha256(current_fp)?;
     let memo = oracle.map(|o| {
         let named = log.entries.iter().map(|(r, _)| r.depends_on.as_slice());
@@ -2789,7 +3467,49 @@ fn evaluate_evidence_staleness<'r>(
     let oracle = memo
         .as_ref()
         .map(|m| m as &dyn evidence_deps::ObjectFingerprinter);
-    for (record, integrity) in &log.entries {
+    let mut doc_cache = evidence_deps::DocCache::default();
+
+    for (record, raw_integrity) in &log.entries {
+        if *raw_integrity == Integrity::OtherKey {
+            total_other_key_lines += 1;
+        }
+        let dag_record = match &record.node_id {
+            Some(nid) if !seen_dag_nodes.contains(nid) => dag.get_claim_record(nid)?,
+            _ => None,
+        };
+        // Mark the referenced DAG node as represented by this JSONL row (even if the JSONL row
+        // was tampered by hand) so a tampered JSONL line never spawns a duplicate DAG-only row.
+        if let (Some(nid), Some((body, _, _, _))) = (&record.node_id, &dag_record)
+            && body.legacy_id.is_none_or(|lid| lid == record.id)
+        {
+            seen_dag_nodes.insert(nid.clone());
+        }
+        let verified_by_dag = record.recorded_unix_ms.is_some()
+            && dag_record.as_ref().is_some_and(|(body, trust, _, _)| {
+                trust.is_cryptographically_valid()
+                    && body.subject == record.subject
+                    && body.verdict == record.verdict
+                    && body.source == record.source
+                    && body.reference == record.reference
+                    && body.confirmed_via == record.confirmed_via
+                    && body.instrument == record.instrument
+                    && body.reading == record.reading
+                    && body.review
+                        == record
+                            .review
+                            .as_ref()
+                            .and_then(|r| serde_json::to_value(r).ok())
+                    && body.legacy_id.is_none_or(|lid| lid == record.id)
+            });
+        let integrity = if verified_by_dag {
+            if *raw_integrity == Integrity::OtherKey {
+                ed25519_verified_other_key_lines += 1;
+            }
+            Integrity::Sound
+        } else {
+            *raw_integrity
+        };
+
         let mut file_reasons = Vec::new();
         let mut removed = Vec::new();
         if record.bound_files.is_empty() {
@@ -2810,6 +3530,19 @@ fn evaluate_evidence_staleness<'r>(
                 }
             }
         }
+        let signer_trust = if verified_by_dag {
+            dag_record.as_ref().map(|(_, trust, _, _)| *trust)
+        } else {
+            None
+        };
+        let open_defeaters = record
+            .node_id
+            .as_deref()
+            .filter(|_| verified_by_dag)
+            .and_then(|nid| dag_claims.get(nid))
+            .map(|c| c.open_defeaters.clone())
+            .unwrap_or_default();
+
         let mut view = EvidenceView {
             stale: false,
             stale_reasons: Vec::new(),
@@ -2822,8 +3555,12 @@ fn evaluate_evidence_staleness<'r>(
                 EvidenceSource::Datasheet => record.quotes.is_empty(),
                 _ => false,
             },
-            integrity: *integrity,
+            integrity,
             originals: None,
+            signer_trust,
+            superseded: false,
+            discarded_workcopy: false,
+            open_defeaters,
             record: record.clone(),
         };
         if view.record.depends_on.is_empty() {
@@ -2837,6 +3574,7 @@ fn evaluate_evidence_staleness<'r>(
                 &view.record.bound_files,
                 current_fp,
                 oracle,
+                &mut doc_cache,
             );
             let mut fallback = check.fallback;
             fallback.extend(removed.iter().map(|p| format!("bound file removed: {p}")));
@@ -2884,8 +3622,23 @@ fn evaluate_evidence_staleness<'r>(
                 format!("checked on work copy {run_id}; the project does not hold that content"),
             );
         }
-        // Only a line this computer marked can say a review is behind it: anyone can write one by
-        // hand, naming any key, and there were none before lines were marked.
+
+        // Apply DAG lifecycle states: superseded/waived claims and discarded workcopies are
+        // archived rather than polluting active `main` stale counts or recheck plans (#588).
+        if verified_by_dag && let Some((_, _, eff_branch, is_active)) = &dag_record {
+            if !*is_active {
+                view.superseded = true;
+                view.stale = false;
+                view.stale_reasons.clear();
+            } else if branch_ref == "main" && eff_branch != "main" && !dag.has_ref(eff_branch)? {
+                view.discarded_workcopy = true;
+                view.stale = false;
+                view.stale_reasons.clear();
+            }
+        }
+
+        // Only a line this computer marked (or cryptographically verified by Ed25519 DAG) can say
+        // a review is behind it: anyone can write one by hand, naming any key.
         if matches!(
             integrity,
             Integrity::Altered | Integrity::OtherKey | Integrity::BeforeMarks
@@ -2896,9 +3649,6 @@ fn evaluate_evidence_staleness<'r>(
             view.stale = true;
             let mut reason = problem.to_owned();
             if matches!(integrity, Integrity::Altered | Integrity::OtherKey) {
-                // Anyone can write that a person measured and confirmed it: listed as the claim
-                // it is, so that no reader takes it for more. That includes a line naming another
-                // key: any made-up `keyId` reads as one.
                 let claimed = std::mem::replace(&mut view.record.verdict, "unverified".into());
                 let source = std::mem::replace(&mut view.record.source, EvidenceSource::Unverified);
                 reason += &format!("; it claims {claimed:?} from {}", serde_json::json!(source));
@@ -2909,6 +3659,101 @@ fn evaluate_evidence_staleness<'r>(
         }
         views.push(view);
     }
+
+    // If every legacy `OtherKey` line was cryptographically verified by asymmetric Ed25519 DSSE in
+    // the DAG (e.g. project opened on another engineer's machine), drop the legacy symmetric-HMAC
+    // "another computer" log warning so cross-machine workflows stay clean.
+    if total_other_key_lines > 0 && ed25519_verified_other_key_lines == total_other_key_lines {
+        log_problems.retain(|p| !p.contains("another computer"));
+    }
+
+    // Surface any DAG-only active claims on `branch_ref` (e.g. merged via Git set-union of
+    // `.nexteda/dag/objects/` without merging `evidence.jsonl`, even when two branches reused
+    // the same legacy numeric ID).
+    let mut next_synthetic_id = views.iter().map(|v| v.record.id).max().unwrap_or(0) + 1;
+    let mut dag_only: Vec<&DagClaimView> = dag_claims
+        .values()
+        .filter(|c| {
+            !seen_dag_nodes.contains(&c.node_id)
+                && (c.is_active || c.signer_trust == SignerTrust::Tampered)
+        })
+        .collect();
+    dag_only.sort_unstable_by(|a, b| {
+        a.created_unix_ms
+            .cmp(&b.created_unix_ms)
+            .then_with(|| a.node_id.cmp(&b.node_id))
+    });
+    for c in dag_only {
+        let id = c.legacy_id.unwrap_or_else(|| {
+            let id = next_synthetic_id;
+            next_synthetic_id += 1;
+            id
+        });
+        let integrity = if c.signer_trust == SignerTrust::Tampered {
+            Integrity::Altered
+        } else {
+            Integrity::Sound
+        };
+        let (instrument, reading, review) = dag
+            .get_claim_record(&c.node_id)?
+            .map(|(body, _, _, _)| {
+                (
+                    body.instrument,
+                    body.reading,
+                    body.review
+                        .and_then(|v| serde_json::from_value::<Review>(v).ok()),
+                )
+            })
+            .unwrap_or((None, None, None));
+        views.push(EvidenceView {
+            record: EvidenceRecord {
+                id,
+                subject: c.subject.clone(),
+                verdict: c.verdict.clone(),
+                source: c.source,
+                reference: c.reference.clone(),
+                bound_files: BTreeMap::new(),
+                project_digest: current_digest.clone(),
+                approval_epoch: 0,
+                depends_on: Vec::new(),
+                bound_objects: BTreeMap::new(),
+                workcopy: c.branch_ref.strip_prefix("workcopy/").map(str::to_owned),
+                instrument,
+                reading,
+                measurement: None,
+                confirmed_via: c.confirmed_via.clone(),
+                run: None,
+                quotes: Vec::new(),
+                runs: Vec::new(),
+                recorded_unix_ms: Some(c.created_unix_ms),
+                review,
+                node_id: Some(c.node_id.clone()),
+                supersedes: Vec::new(),
+                waives: Vec::new(),
+            },
+            stale: c.stale,
+            stale_reasons: c.stale_reasons.clone(),
+            fallback_reason: None,
+            files_changed_objects_unchanged: Vec::new(),
+            from_earlier_design: false,
+            objects_pending: false,
+            source_unverified: false,
+            integrity,
+            originals: None,
+            signer_trust: Some(c.signer_trust),
+            superseded: !c.is_active,
+            discarded_workcopy: false,
+            open_defeaters: c.open_defeaters.clone(),
+        });
+    }
+
+    if dag_status.tampered_nodes > 0 {
+        log_problems.push(format!(
+            "{} DAG object(s) failed SHA-256 or Ed25519 signature verification",
+            dag_status.tampered_nodes
+        ));
+    }
+
     Ok(EvidenceList {
         evidence: views,
         log_problems,
@@ -2917,8 +3762,12 @@ fn evaluate_evidence_staleness<'r>(
 }
 
 fn recheck_plan(views: &[EvidenceView]) -> RecheckPlan {
+    let active_views: Vec<&EvidenceView> = views
+        .iter()
+        .filter(|v| !v.superseded && !v.discarded_workcopy)
+        .collect();
     let mut groups: BTreeMap<(String, String), RecheckItem> = BTreeMap::new();
-    for view in views.iter().filter(|v| v.stale) {
+    for view in active_views.iter().copied().filter(|v| v.stale) {
         let r = &view.record;
         let source = serde_json::to_value(r.source)
             .ok()
@@ -2950,9 +3799,10 @@ fn recheck_plan(views: &[EvidenceView]) -> RecheckPlan {
         }
     }
     RecheckPlan {
-        evidence_count: views.len(),
-        stale_count: views.iter().filter(|v| v.stale).count(),
+        evidence_count: active_views.len(),
+        stale_count: active_views.iter().filter(|v| v.stale).count(),
         items: groups.into_values().collect(),
+        steps: Vec::new(),
     }
 }
 
@@ -3257,6 +4107,11 @@ mod tests {
             found: Default::default(),
             review: None,
             run: None,
+            supersedes: Vec::new(),
+            waives: Vec::new(),
+            supports: Vec::new(),
+            defeats: Vec::new(),
+            observation_id: None,
         }
     }
 
@@ -3329,17 +4184,19 @@ mod tests {
 
                 let mut ws = ManagedWorkspace::open_or_init(dir.path())
                     .with_context(|| format!("{file} {how:?}"))?;
-                let evidence_before = ws.list_evidence()?.len();
+                let jsonl_before = assert_clean::<EvidenceRecord>(&runtime.join("evidence.jsonl"))?;
                 let audit_before = ws.read_audit_log()?;
                 if file == "evidence.jsonl" {
-                    assert_eq!(evidence_before, 5 - lost(how), "{how:?}");
+                    assert_eq!(jsonl_before, 5 - lost(how), "{how:?}");
+                    // Immutable CAS DAG preserves the signed claim even when JSONL tail tore.
+                    assert_eq!(ws.list_evidence()?.len(), 5, "{how:?}");
                 } else {
-                    assert_eq!(evidence_before, 5);
+                    assert_eq!(jsonl_before, 5);
                 }
                 let rec = ws.record_evidence(evidence(6))?;
                 assert_eq!(
                     rec.id,
-                    evidence_before as u64 + 1,
+                    jsonl_before as u64 + 1,
                     "{file} {how:?}: ids stay contiguous"
                 );
                 let audit = ws.read_audit_log()?;
@@ -3355,7 +4212,7 @@ mod tests {
 
                 assert_eq!(
                     assert_clean::<EvidenceRecord>(&runtime.join("evidence.jsonl"))?,
-                    evidence_before + 1
+                    jsonl_before + 1
                 );
                 assert_clean::<AuditRecord>(&runtime.join("audit.jsonl"))?;
                 ManagedWorkspace::open_or_init(dir.path())?;
@@ -3384,18 +4241,20 @@ mod tests {
                 let mut ws = ReadonlyWorkspace::open_with_cache_dir(dir.path(), &cache_dir)?;
                 // Reading never changes the file: another host may be writing a line right now.
                 let mended = fs::read(cache_dir.join(file))?;
-                let evidence_before = ws.list_evidence()?.len();
+                let jsonl_before =
+                    assert_clean::<EvidenceRecord>(&cache_dir.join("evidence.jsonl"))?;
                 let recorded = |a: &&AuditRecord| a.action == "record_evidence_readonly";
                 let audit_before = ws.read_audit_log()?.iter().filter(recorded).count();
                 assert_eq!(fs::read(cache_dir.join(file))?, mended, "{file} {how:?}");
                 if file == "evidence.jsonl" {
-                    assert_eq!(evidence_before, 5 - lost(how), "{how:?}");
+                    assert_eq!(jsonl_before, 5 - lost(how), "{how:?}");
+                    assert_eq!(ws.list_evidence()?.len(), 5, "{how:?}");
                 } else {
                     assert_eq!(audit_before, 5 - lost(how), "{how:?}");
                 }
 
                 let rec = ws.record_evidence(evidence(6))?;
-                assert_eq!(rec.id, evidence_before as u64 + 1, "{file} {how:?}");
+                assert_eq!(rec.id, jsonl_before as u64 + 1, "{file} {how:?}");
                 let audit = ws.read_audit_log()?;
                 let seqs: Vec<u64> = audit.iter().map(|r| r.seq).collect();
                 assert_eq!(
@@ -3406,7 +4265,7 @@ mod tests {
                 check_repair_trace(&cache_dir, file, how, &tail, &audit)?;
                 assert_eq!(
                     assert_clean::<EvidenceRecord>(&cache_dir.join("evidence.jsonl"))?,
-                    evidence_before + 1
+                    jsonl_before + 1
                 );
                 assert_clean::<AuditRecord>(&cache_dir.join("audit.jsonl"))?;
             }
@@ -3500,6 +4359,11 @@ mod tests {
             found: Default::default(),
             review: None,
             run: None,
+            supersedes: Vec::new(),
+            waives: Vec::new(),
+            supports: Vec::new(),
+            defeats: Vec::new(),
+            observation_id: None,
         }
     }
 
@@ -3528,7 +4392,9 @@ mod tests {
         let mut ws = ManagedWorkspace::open_or_init(dir.path())?;
         let rec = ws.record_evidence(depends("ldo thermal", &[], &["req:R-3", "req:R-4"]))?;
         assert_eq!(rec.depends_on, ["req:R-3", "req:R-4"]);
-        assert_eq!(rec.bound_objects["req:*"], "R-1,R-2,R-3,R-4");
+        assert!(rec.bound_objects.contains_key("req:R-3"));
+        assert!(rec.bound_objects.contains_key("req:R-4"));
+        assert!(!rec.bound_objects.contains_key("req:*"));
         ws.record_evidence(depends("sensor range", &[], &["req:R-2"]))?;
         ws.record_evidence(depends("old style", &["project.md"], &[]))?;
 
@@ -3620,7 +4486,8 @@ mod tests {
     }
 
     #[test]
-    fn a_new_requirement_expires_everything_that_rests_on_requirements() -> Result<()> {
+    fn a_new_requirement_surfaces_as_unverified_in_rtm_without_invalidating_unrelated_reqs()
+    -> Result<()> {
         let dir = tempdir()?;
         fs::write(dir.path().join("project.md"), REQS)?;
         fs::write(
@@ -3633,13 +4500,17 @@ mod tests {
         let more = REQS.replace("- [R-4]", "- [R-5] 加一节 18650 电池。\n- [R-4]");
         rewrite(dir.path(), "project.md", &more)?;
         let views = ws.list_evidence()?;
-        assert_eq!(
-            view(&views, "sensor range").stale_reasons,
-            ["new requirement added to project.md: R-5"]
-        );
-        // Decisions are numbered on their own.
+        // Adding an unrelated requirement [R-5] must NOT mass-invalidate [R-2] (#588 Fix 2B).
+        assert!(!view(&views, "sensor range").stale);
         assert!(!view(&views, "ldo choice").stale);
-        // Removing a number expires what cites it.
+        // Instead, [R-5] immediately surfaces as Unverified in the DAG Requirement Traceability Matrix.
+        let rtm = ws.dag.lock().unwrap().requirements_matrix("main")?;
+        let r5 = rtm
+            .iter()
+            .find(|r| r.requirement_id == "R-5")
+            .context("R-5 must appear in RTM")?;
+        assert_eq!(r5.status, crate::evidence_dag::model::RtmStatus::Unverified);
+        // Removing a number still expires what cites it.
         rewrite(dir.path(), "decisions.md", "外壳另议。\n")?;
         assert_eq!(
             view(&ws.list_evidence()?, "ldo choice").stale_reasons,
@@ -3981,9 +4852,9 @@ mod tests {
             "合计：编号段落 误 {} / 漏 {}；整份文件 误 {} / 漏 {}",
             numbered.0, numbered.1, whole.0, whole.1
         );
-        // The only miss is a conclusion whose declared dependency was incomplete (the LDO's thermal
-        // margin also rests on R-4); whole-file binding misses nothing but expires 75 of 84.
-        assert_eq!((numbered, whole), ((8, 1), (75, 0)));
+        // Without `req:*` mass-invalidation (#588 Fix 2B), false-positive invalidations drop from
+        // 8 to 3 (while the new requirement R-8 is surfaced directly by RTM as Unverified).
+        assert_eq!((numbered, whole), ((3, 3), (75, 0)));
         Ok(())
     }
 

@@ -399,25 +399,49 @@ fn a_whole_result_the_tool_does_not_vouch_for_is_noted() {
 
 #[test]
 fn a_folder_over_the_limit_is_left_out_and_said_so() -> Result<()> {
-    let p = Project::new(&["a/1", "a/2", "a/3"])?;
+    let p = Project::new(&["a/1.sch", "a/2", "a/3"])?;
     let place = p.book.place(&p.root.join("a")).context("place")?;
     let list = |files, bytes| {
         let mut out = Vec::new();
-        list_folder(&p.root.join("a"), &place, &mut (files, bytes), &mut out).map(|()| out.len())
+        list_folder(
+            &p.root.join("a"),
+            &place,
+            false,
+            &mut (files, bytes),
+            &mut out,
+        )
+        .map(|()| out.len())
     };
-    assert_eq!(list(3, 9)?, 3);
-    assert!(list(2, 9).is_err() && list(3, 8).is_err());
+    assert_eq!(list(3, 13)?, 3);
+    assert!(list(2, 13).is_err() && list(3, 12).is_err());
 
     for i in 0..MAX_FOLDER_FILES {
         fs::write(p.root.join(format!("a/f{i}")), "")?;
     }
-    let open = p.open(json!({ "project": "a/1" }))?;
+    let open = p.open(json!({ "project": "a/1.sch" }))?;
     assert_eq!(
         seen(&open),
-        ["a/1*"],
+        ["a/1.sch*"],
         "the named file itself is always there"
     );
     assert_eq!(open.receipt.inputs_skipped[0].path, "a/");
+    Ok(())
+}
+
+#[test]
+fn reading_root_markdown_does_not_hash_unrelated_references_folder() -> Result<()> {
+    let p = Project::new(&[
+        "project.md",
+        "references/ds1.pdf",
+        "references/ds2.pdf",
+        "artifacts/out.gbr",
+    ])?;
+    let open = p.open(json!({ "path": "project.md" }))?;
+    assert_eq!(
+        seen(&open),
+        ["project.md*"],
+        "standalone root document must not recursively hash references/ or artifacts/"
+    );
     Ok(())
 }
 

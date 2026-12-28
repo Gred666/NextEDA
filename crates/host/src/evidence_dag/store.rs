@@ -155,10 +155,9 @@ impl ObjectStore {
         Ok(Some((bytes, env)))
     }
 
-    /// Enumerate all `(node_id, raw_bytes)` objects on disk (for Git union sync or index rebuild).
-    /// Returns `(node_id_from_filename, raw_bytes)` without discarding tampered objects so the
-    /// index can explicitly report them as `SignerTrust::Tampered`.
-    pub fn scan_objects(&self) -> Result<Vec<(String, Vec<u8>)>> {
+    /// Enumerate all `(node_id, file_path)` objects on disk without reading file contents.
+    /// Allows `sync_from_disk()` to skip already-indexed immutable objects in O(1) disk I/O.
+    pub fn list_object_paths(&self) -> Result<Vec<(String, PathBuf)>> {
         let objects_dir = self.root.join("objects");
         if !objects_dir.is_dir() {
             return Ok(Vec::new());
@@ -185,12 +184,23 @@ impl ObjectStore {
                     continue;
                 };
                 if is_lower_sha256(stem) && stem.starts_with(&bucket_name) {
-                    let bytes = fs::read(entry.path())?;
-                    found.push((stem.to_owned(), bytes));
+                    found.push((stem.to_owned(), entry.path()));
                 }
             }
         }
         found.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        Ok(found)
+    }
+
+    /// Enumerate all `(node_id, raw_bytes)` objects on disk (for Git union sync or index rebuild).
+    /// Returns `(node_id_from_filename, raw_bytes)` without discarding tampered objects so the
+    /// index can explicitly report them as `SignerTrust::Tampered`.
+    pub fn scan_objects(&self) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut found = Vec::new();
+        for (node_id, path) in self.list_object_paths()? {
+            let bytes = fs::read(&path)?;
+            found.push((node_id, bytes));
+        }
         Ok(found)
     }
 

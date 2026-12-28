@@ -112,6 +112,11 @@ fn check(subject: &str, run_id: Option<&str>, files: &[&str], keys: &[&str]) -> 
         found: Default::default(),
         review: None,
         run: None,
+        supersedes: Vec::new(),
+        waives: Vec::new(),
+        supports: Vec::new(),
+        defeats: Vec::new(),
+        observation_id: None,
     }
 }
 
@@ -254,10 +259,11 @@ fn a_conclusion_on_objects_holds_wherever_those_objects_are_the_same() {
     // Before the promote: R5 is the same in the project, R6 is not.
     assert!(!f.view("r5").stale, "{:?}", f.view("r5"));
     assert!(f.view("r6").stale);
-    // The same after the copy is thrown away instead.
+    // Once the workcopy is discarded, its branch ref is dropped so unpromoted conclusions on it
+    // are archived as `discarded_workcopy` and never pollute `main`'s stale list (#588 Fix 2A).
     f.ws.discard_workcopy("r1").unwrap();
-    assert!(!f.view("r5").stale);
-    assert!(f.view("r6").stale);
+    assert!(f.view("r5").discarded_workcopy && !f.view("r5").stale);
+    assert!(f.view("r6").discarded_workcopy && !f.view("r6").stale);
     assert_eq!(f.view("r5").record.workcopy.as_deref(), Some("r1"));
 
     let mut f = Fixture::new();

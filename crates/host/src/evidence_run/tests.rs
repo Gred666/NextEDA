@@ -34,7 +34,7 @@ impl Lab {
         fs::write(root.join("notes.md"), "n")?;
         let root = root.canonicalize()?;
         let ws = ManagedWorkspace::open_or_init(&root)?;
-        let book = ReceiptBook::new(&root, &ws.runs_dir());
+        let book = ReceiptBook::with_dag(&root, &ws.runs_dir(), ws.evidence_dag());
         Ok(Self {
             _dir: dir,
             root,
@@ -116,6 +116,11 @@ impl Lab {
             quotes: vec![],
             found: Default::default(),
             review: None,
+            supersedes: vec![],
+            waives: vec![],
+            supports: vec![],
+            defeats: vec![],
+            observation_id: None,
         })
     }
 }
@@ -183,6 +188,11 @@ fn a_link_in_reference_counts_and_other_sources_take_no_run() -> Result<()> {
         quotes: vec![],
         found: Default::default(),
         review: None,
+        supersedes: vec![],
+        waives: vec![],
+        supports: vec![],
+        defeats: vec![],
+        observation_id: None,
     };
     let record = lab.ws.record_evidence(input.clone())?;
     assert_eq!(record.run.expect("run").uri, run);
@@ -250,18 +260,74 @@ fn files_the_tool_was_not_given_are_named() -> Result<()> {
     let mut lab = Lab::new()?;
     let run = lab.run(json!({ "project": "hw/a.sch" }))?;
     refused(lab.pass(&run, &["notes.md"], &[]), "was not given notes.md");
-    let record = lab.pass(&run, &["hw/a.sch", "notes.md"], &[])?;
-    assert_eq!(record.run.expect("run").files_not_read, ["notes.md"]);
+    // 100% file coverage (#588 Fix 1C): partial read of 1-of-2 files cannot pass both.
+    refused(
+        lab.pass(&run, &["hw/a.sch", "notes.md"], &[]),
+        "was not given notes.md",
+    );
+    // Non-observation call reading 0 project files (#588 Fix 1B) cannot be laundered into a pass.
     let sums = lab.run(json!({ "ohms": 90 }))?;
     refused(
         lab.pass(&sums, &["hw/a.sch"], &[]),
         "was not given hw/a.sch",
     );
+    refused(
+        lab.pass(&sums, &[], &[]),
+        "read no project file and emitted no structured observations",
+    );
+    // Pure calculator emitting structured observations CAN carry a pass with 0 project files.
+    let call = lab.start(true, json!({ "ohms": 90 }))?;
+    let obs_run = lab.answer(
+        call,
+        &CallToolResult::structured(json!({
+            "observations": [{
+                "subject": "90 ohm differential pair",
+                "verdict": "pass",
+                "summary": "Zdiff = 90.2 ohm within 5%"
+            }]
+        })),
+    )?;
     assert!(
-        lab.pass(&sums, &[], &[])?
+        lab.pass(&obs_run, &[], &[])?
             .run
             .expect("run")
             .read_no_project_file
+    );
+    Ok(())
+}
+
+#[test]
+fn forged_unsealed_receipt_file_cannot_carry_a_pass() -> Result<()> {
+    let mut lab = Lab::new()?;
+    let forged_id = "1765843200000-deadbeef";
+    let forged_uri = format!("nexteda://run/acme_check/{forged_id}/");
+    let dir = lab.root.join(".nexteda/receipts/acme_check");
+    fs::create_dir_all(&dir)?;
+    let forged = json!({
+        "schemaVersion": 1,
+        "run": forged_uri,
+        "plugin": { "id": "acme.check", "version": "1.2.3", "contentSha256": "ab".repeat(32) },
+        "tool": "check",
+        "readOnly": true,
+        "argumentsSha256": "0".repeat(64),
+        "startedUnixMs": 1,
+        "endedUnixMs": 2,
+        "outcome": "ok",
+        "inputs": [{
+            "path": "hw/a.sch",
+            "named": true,
+            "sha256": nexteda_plugin_sdk::hex_sha256(b"R1 10k")
+        }],
+        "outputs": [],
+        "producesObservations": true
+    });
+    fs::write(
+        dir.join(format!("{forged_id}.json")),
+        serde_json::to_vec_pretty(&forged)?,
+    )?;
+    refused(
+        lab.pass(&forged_uri, &["hw/a.sch"], &[]),
+        "no cryptographically signed activity record",
     );
     Ok(())
 }

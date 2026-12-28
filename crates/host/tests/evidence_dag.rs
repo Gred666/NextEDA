@@ -175,10 +175,15 @@ fn legacy_jsonl_import_is_lossless_and_idempotent() -> Result<()> {
         quotes: vec![],
         found: Default::default(),
         review: None,
+        supersedes: vec![],
+        waives: vec![],
+        supports: vec![],
+        defeats: vec![],
+        observation_id: None,
     })?;
     drop(ws);
 
-    let mut dag = EvidenceDag::open(&proj.join(".nexteda/dag"), &data)?;
+    let mut dag = EvidenceDag::open(&dir.path().join("legacy_import_dag"), &data)?;
     let jsonl = proj.join(".nexteda/evidence.jsonl");
     let first = import_legacy_jsonl(&mut dag, &jsonl)?;
     assert_eq!(first.imported_claims, 1);

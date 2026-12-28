@@ -143,6 +143,11 @@ mod tests {
             found: Default::default(),
             review: None,
             run: None,
+            supersedes: Vec::new(),
+            waives: Vec::new(),
+            supports: Vec::new(),
+            defeats: Vec::new(),
+            observation_id: None,
         })?;
         assert_eq!(rec.id, 1);
         assert_eq!(ws.list_evidence()?.len(), 1);
@@ -508,6 +513,11 @@ mod tests {
             found: Default::default(),
             review: None,
             run: None,
+            supersedes: Vec::new(),
+            waives: Vec::new(),
+            supports: Vec::new(),
+            defeats: Vec::new(),
+            observation_id: None,
         })?;
 
         let zip_path = out_dir.path().join("delivery.zip");
@@ -682,6 +692,11 @@ mod tests {
             found: Default::default(),
             review: None,
             run: None,
+            supersedes: Vec::new(),
+            waives: Vec::new(),
+            supports: Vec::new(),
+            defeats: Vec::new(),
+            observation_id: None,
         });
         assert!(bad.is_err());
 
@@ -702,6 +717,11 @@ mod tests {
             found: Default::default(),
             review: None,
             run: None,
+            supersedes: Vec::new(),
+            waives: Vec::new(),
+            supports: Vec::new(),
+            defeats: Vec::new(),
+            observation_id: None,
         })?;
         assert_eq!(rec.id, 1);
         assert!(!ws.list_evidence()?[0].stale);
@@ -767,6 +787,11 @@ mod tests {
             found: Default::default(),
             review: None,
             run: None,
+            supersedes: Vec::new(),
+            waives: Vec::new(),
+            supports: Vec::new(),
+            defeats: Vec::new(),
+            observation_id: None,
         })?;
         assert!(rec.bound_files.contains_key("project.md"));
         let traversal = ws.record_evidence(EvidenceInput {
@@ -785,6 +810,11 @@ mod tests {
             found: Default::default(),
             review: None,
             run: None,
+            supersedes: Vec::new(),
+            waives: Vec::new(),
+            supports: Vec::new(),
+            defeats: Vec::new(),
+            observation_id: None,
         });
         assert!(traversal.is_err());
         Ok(())
@@ -1537,6 +1567,11 @@ mod tests {
                             found: Default::default(),
                             review: None,
                             run: None,
+                            supersedes: Vec::new(),
+                            waives: Vec::new(),
+                            supports: Vec::new(),
+                            defeats: Vec::new(),
+                            observation_id: None,
                         })?;
                     }
                     Ok(())

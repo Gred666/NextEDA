@@ -8,12 +8,12 @@ mod instrument_call;
 use crate::bundle::{BundleExportOptions, export_bundle};
 use crate::confirm::{self, HumanConfirmer, Refusal};
 use crate::datasheets::{self, DatasheetCache};
+use crate::evidence_dag::EvidenceDag;
+use crate::evidence_dag::model::RtmStatus;
 use crate::evidence_quote::{self, Found};
 use crate::experience_tools::{self, QUERY_TOOL, WRITE_TOOL};
-use crate::object_fingerprints::PluginFingerprinter;
 
-/// How long a listing, recheck plan, bundle or record waits for plugins to answer for objects
-/// before judging the rest by whole files (marked `objectsPending`).
+/// How long a listing, recheck plan, bundle or record waits for any test-attached object oracle.
 const OBJECT_READ_WAIT: Duration = Duration::from_secs(90);
 use crate::kept_runs::KeptRuns;
 use crate::plugin_launch::{Contain, LaunchContext};
@@ -107,6 +107,7 @@ pub struct HostMcpServer {
     /// `runs/` under `.nexteda/` (managed) or the app cache (readonly); fixed for the session.
     runs_root: Arc<PathBuf>,
     kept: Arc<KeptRuns>,
+    dag: Arc<Mutex<EvidenceDag>>,
     workspace: Arc<Mutex<WorkspaceSession>>,
     plugins: PluginSet,
     /// Set when the plugins changed and the client has not been told yet.
@@ -135,6 +136,7 @@ impl HostMcpServer {
         let project_root = Arc::new(workspace.root().to_path_buf());
         let runs_root = Arc::new(workspace.runs_dir());
         let kept = workspace.kept_runs();
+        let dag = workspace.evidence_dag();
         let pin_path = Arc::new(workspace.pin_path()?);
         let plugins = PluginSet::open(plugins_dir, data_dir)?;
         #[cfg(windows)]
@@ -163,6 +165,7 @@ impl HostMcpServer {
             project_root,
             runs_root,
             kept,
+            dag,
             workspace: Arc::new(Mutex::new(workspace)),
             plugins,
             plugins_changed: Arc::default(),
@@ -400,7 +403,12 @@ impl HostMcpServer {
                                         "additionalProperties": false
                                     },
                                     "dependsOn": { "type": "array", "items": { "type": "string" } },
-                                    "quotes": quotes_schema("As above, for this conclusion.")
+                                    "quotes": quotes_schema("As above, for this conclusion."),
+                                    "supersedes": { "type": "array", "items": { "type": "string" }, "description": "Older claim nodeId or #<id> superseded by this conclusion." },
+                                    "waives": { "type": "array", "items": { "type": "string" }, "description": "Human-attested waiver target nodeId or #<id> (source user only)." },
+                                    "supports": { "type": "array", "items": { "type": "string" }, "description": "Explicit DAG nodeId, req:R-N, or decision:D-N supported." },
+                                    "defeats": { "type": "array", "items": { "type": "string" }, "description": "Explicit DAG nodeId or req:R-N defeated." },
+                                    "observationId": { "type": "string", "description": "Optional host-recorded Observation DAG nodeId." }
                                 },
                                 "additionalProperties": false
                             }
@@ -413,14 +421,38 @@ impl HostMcpServer {
                         "dependsOn": {
                             "type": "array",
                             "maxItems": 256,
-                            "description": "Objects the conclusion rests on, as kind:name: req:R-3 / decision:D-2 (numbered paragraph of project.md / decisions.md), datasheet:<sha256>, unit:<prototype>:<test point>, or a circuit object (part:, placement:, net:, via:, vias:, tracks:, pour:, silk:, rule:, stackup:). Only the evidence whose objects changed goes stale; objects the host cannot fingerprint fall back to the whole-file check.",
+                            "description": "Objects the conclusion rests on, as kind:name: req:R-3 / decision:D-2 (numbered paragraph of project.md / decisions.md), datasheet:<sha256>, or unit:<prototype>:<test point>. Numbered requirements automatically link into the Requirement Traceability Matrix (workspace_requirements_matrix).",
                             "items": { "type": "string" }
                         },
                         "run": {
                             "type": "string",
-                            "description": "The nexteda://run/<plugin>/<run id>/ link from the result of the plugin call this conclusion came from. Required for verdict pass with source tool: the host checks that the call succeeded, reported nothing against the conclusion and read the files as they are now. A script or command you ran yourself is source inference, not tool."
+                            "description": "The nexteda://run/<plugin>/<run id>/ link from the result of the plugin call this conclusion came from. Required for verdict pass with source tool: the host verifies the call's Ed25519-signed DAG Activity, checks that it succeeded, reported nothing against the conclusion, emitted observations or read 100% of the bound files as they are now. A script or command you ran yourself is source inference, not tool."
                         },
-                        "quotes": quotes_schema("The words of the datasheet this rests on (source datasheet only), for every datasheet it rests on. Required for verdict pass: the host reads that page of the PDF itself and refuses words that are not on it. Copy a whole table row or sentence from datasheet_read_text. The PDF must be in the datasheet cache (datasheet_fetch, datasheet_import).")
+                        "quotes": quotes_schema("The words of the datasheet this rests on (source datasheet only), for every datasheet it rests on. Required for verdict pass: the host reads that page of the PDF itself and refuses words that are not on it. Copy a whole table row or sentence from datasheet_read_text. The PDF must be in the datasheet cache (datasheet_fetch, datasheet_import)."),
+                        "supersedes": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Older claim nodeId(s) or legacy #<id> that this conclusion replaces, archiving them from active stale counts and recheck plans."
+                        },
+                        "waives": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Claim or defeater nodeId(s) explicitly waived by the human (allowed only when source is \"user\")."
+                        },
+                        "supports": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Explicit DAG targets (nodeId, req:R-N, decision:D-N) positively supported by this conclusion."
+                        },
+                        "defeats": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Explicit DAG targets (nodeId, req:R-N) challenged/defeated by this conclusion."
+                        },
+                        "observationId": {
+                            "type": "string",
+                            "description": "Optional 64-hex SHA-256 nodeId of a host-recorded Observation node backing this conclusion."
+                        }
                     },
                     "additionalProperties": false
                 }),
@@ -429,8 +461,49 @@ impl HostMcpServer {
             )),
             tool_def(
                 "workspace_recheck_plan",
-                "List the checks to run again after a change: stale evidence grouped by the source and reference it came from, each with the reasons it went stale.",
+                "List the checks to run again after a change: active stale evidence grouped by source and reference, plus topologically ordered incremental DAG re-execution steps (excluding superseded, waived, and discarded-workcopy claims).",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
+                true,
+                false,
+            ),
+            tool_def(
+                "workspace_requirements_matrix",
+                "Compute the live Requirement Traceability Matrix (RTM) over numbered requirements in project.md and signed Evidence DAG Supports/Defeats edges: shows verified, defeated, stale, and unverified requirements without invalidating unrelated requirements when a new one is added.",
+                object!({
+                    "type": "object",
+                    "properties": {
+                        "branchRef": {
+                            "type": "string",
+                            "description": "Branch ref to evaluate (default \"main\", or \"workcopy/<runId>\")."
+                        }
+                    },
+                    "additionalProperties": false
+                }),
+                true,
+                false,
+            ),
+            tool_def(
+                "workspace_evidence_graph",
+                "Inspect the Content-Addressed Evidence DAG: trace a node's full provenance subgraph (`mode: \"trace\"`), compute downstream impact blast radius (`mode: \"blast_radius\"`), or view DAG status, Ed25519 signers, and topological recheck steps (`mode: \"overview\"`).",
+                object!({
+                    "type": "object",
+                    "properties": {
+                        "nodeId": {
+                            "type": "string",
+                            "description": "Optional 64-hex SHA-256 DAG node ID to trace or analyze blast radius for."
+                        },
+                        "mode": {
+                            "type": "string",
+                            "enum": ["overview", "trace", "blast_radius"],
+                            "description": "Query mode: \"trace\" (default when nodeId is given), \"blast_radius\", or \"overview\" (default when nodeId is omitted)."
+                        },
+                        "branchRef": {
+                            "type": "string",
+                            "description": "Branch ref to evaluate (default \"main\")."
+                        }
+                    },
+                    "additionalProperties": false
+                }),
                 true,
                 false,
             ),
@@ -671,6 +744,76 @@ impl HostMcpServer {
                 Ok((json!(ws.evidence_list_on(run_id)?), false))
             }
             "workspace_recheck_plan" => Ok((serde_json::to_value(ws.recheck_plan()?)?, false)),
+            "workspace_requirements_matrix" => {
+                let branch_ref = optional_str(&args, "branchRef")?.unwrap_or("main");
+                let rows = ws.requirements_matrix(branch_ref)?;
+                let mut verified = 0usize;
+                let mut defeated = 0usize;
+                let mut stale = 0usize;
+                let mut unverified = 0usize;
+                for r in &rows {
+                    match r.status {
+                        RtmStatus::Verified => verified += 1,
+                        RtmStatus::Defeated => defeated += 1,
+                        RtmStatus::Stale => stale += 1,
+                        RtmStatus::Unverified => unverified += 1,
+                    }
+                }
+                Ok((
+                    json!({
+                        "branchRef": branch_ref,
+                        "requirements": rows,
+                        "summary": {
+                            "total": rows.len(),
+                            "verified": verified,
+                            "defeated": defeated,
+                            "stale": stale,
+                            "unverified": unverified,
+                        }
+                    }),
+                    false,
+                ))
+            }
+            "workspace_evidence_graph" => {
+                let branch_ref = optional_str(&args, "branchRef")?.unwrap_or("main");
+                let node_id = optional_str(&args, "nodeId")?;
+                let mode = optional_str(&args, "mode")?.unwrap_or(if node_id.is_some() {
+                    "trace"
+                } else {
+                    "overview"
+                });
+                match mode {
+                    "trace" => {
+                        let nid = node_id
+                            .context("parameter \"nodeId\" is required for mode \"trace\"")?;
+                        let subgraph = ws.dag_trace(nid)?;
+                        Ok((serde_json::to_value(subgraph)?, false))
+                    }
+                    "blast_radius" => {
+                        let nid = node_id.context(
+                            "parameter \"nodeId\" is required for mode \"blast_radius\"",
+                        )?;
+                        let report = ws.dag_blast_radius(nid, branch_ref)?;
+                        Ok((serde_json::to_value(report)?, false))
+                    }
+                    "overview" => {
+                        let status = ws.dag_status(branch_ref)?;
+                        let signers = ws.dag_signers()?;
+                        let recheck_steps = ws.topological_recheck_steps(branch_ref)?;
+                        Ok((
+                            json!({
+                                "status": status,
+                                "signers": signers,
+                                "recheckSteps": recheck_steps,
+                            }),
+                            false,
+                        ))
+                    }
+                    other => bail!(
+                        "invalid mode {other:?}: expected \"overview\", \"trace\", or \"blast_radius\""
+                    ),
+                }
+            }
             "workspace_audit_log" => Ok((json!(ws.audit_list()?), false)),
             other => anyhow::bail!("unknown tool {other:?}"),
         }
@@ -1688,21 +1831,9 @@ pub fn serve_stdio(
             &loaded.plugins,
             launch,
             server.kept.clone(),
+            server.dag.clone(),
             plugin_call_timeout,
         )?;
-        if let Some(oracle) = PluginFingerprinter::new(
-            &loaded.plugins,
-            server.processes.clone(),
-            server.pin_path.clone(),
-            server.runs_root.clone(),
-            tokio::runtime::Handle::current(),
-        ) {
-            server
-                .workspace
-                .lock()
-                .map_err(|_| anyhow!("workspace lock poisoned"))?
-                .set_object_fingerprinter(Arc::new(oracle));
-        }
         let processes = server.processes.clone();
         let pin_path = server.pin_path.clone();
         let watched = server.clone();

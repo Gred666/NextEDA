@@ -3,6 +3,7 @@
 //! forward calls to them, each with a fresh run directory for `output: run-dir` plugins.
 
 use crate::credentials::{ApiKey, CREDENTIAL_META_KEY, Credential, credential_for};
+use crate::evidence_dag::EvidenceDag;
 use crate::kept_runs::KeptRuns;
 use crate::plugin_launch::{LaunchContext, launch_spec};
 use crate::plugin_process::{HANDSHAKE_TIMEOUT, PluginProcess, Redactor, plugin_env};
@@ -171,26 +172,29 @@ impl ProcessPlugins {
         plugins: &[LoadedPlugin],
         launch: LaunchContext,
         kept: Arc<KeptRuns>,
+        dag: Arc<Mutex<EvidenceDag>>,
         call_timeout: Duration,
     ) -> Result<Self> {
         let this = Self {
             kept: Some(kept),
             ..Self::default()
         };
-        this.start(plugins, launch, call_timeout)
+        this.start(plugins, launch, Some(dag), call_timeout)
     }
 
     fn start(
         self,
         plugins: &[LoadedPlugin],
         launch: LaunchContext,
+        dag: Option<Arc<Mutex<EvidenceDag>>>,
         call_timeout: Duration,
     ) -> Result<Self> {
+        let book = match dag {
+            Some(dag) => ReceiptBook::with_dag(&launch.project_root, &launch.runs_root, dag),
+            None => ReceiptBook::new(&launch.project_root, &launch.runs_root),
+        };
         let this = Self {
-            receipts: Some(Arc::new(ReceiptBook::new(
-                &launch.project_root,
-                &launch.runs_root,
-            ))),
+            receipts: Some(Arc::new(book)),
             launch: Some(Arc::new(launch)),
             call_timeout,
             ..self
@@ -1129,6 +1133,7 @@ mod tests {
                         host_exe: at("bin/nexteda-host"),
                     }),
                 },
+                None,
                 Duration::from_secs(20),
             )
             .unwrap();

@@ -1,5 +1,7 @@
 //! The host's [`ObjectFingerprinter`]: forwards to the plugins that declare `objectFingerprints`
-//! in their manifest (#357). Pins, run directories and timeouts are those of any plugin call.
+//! in their manifest (#357). Deprecated by #588 in favor of zero-IR Merkle DAG & Early Cutoff;
+//! retained temporarily until PR 3 removes `objectFingerprints` from `eda-jlceda`.
+#![allow(dead_code)]
 
 use crate::evidence_deps::ObjectFingerprinter;
 use crate::plugin_proxy::ProcessPlugins;
