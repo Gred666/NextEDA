@@ -479,7 +479,11 @@ mod tests {
         assert_eq!(credentials.get_domain_secret("mouser-api").unwrap(), None);
         assert!(credentials.set_domain_secret(JLCPCB_OPENAPI, "x").is_err());
         assert!(credentials.set_domain_secret("../bad", "x").is_err());
-        assert!(credentials.set_domain_secret("mouser-api", "has space").is_err());
+        assert!(
+            credentials
+                .set_domain_secret("mouser-api", "has space")
+                .is_err()
+        );
     }
 
     #[test]

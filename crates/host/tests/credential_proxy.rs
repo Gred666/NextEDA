@@ -60,6 +60,7 @@ impl EchoServer {
                     Ok((mut stream, _)) => {
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
                         let mut buf = [0u8; 8192];
                         let n = stream.read(&mut buf).unwrap_or(0);
                         if n == 0 {
@@ -78,13 +79,21 @@ impl EchoServer {
                             );
                             let _ = stream.write_all(resp.as_bytes());
                         } else if path.starts_with("/huge") {
-                            let body = vec![b'A'; (MAX_RESPONSE_BYTES as usize) + 1024];
+                            let total = (MAX_RESPONSE_BYTES as usize) + 1024;
                             let head = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                                body.len()
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
                             );
-                            let _ = stream.write_all(head.as_bytes());
-                            let _ = stream.write_all(&body);
+                            if stream.write_all(head.as_bytes()).is_ok() {
+                                let chunk = [b'A'; 64 * 1024];
+                                let mut sent = 0;
+                                while sent < total && !r_stop.load(Ordering::Relaxed) {
+                                    let n = (total - sent).min(chunk.len());
+                                    if stream.write_all(&chunk[..n]).is_err() {
+                                        break;
+                                    }
+                                    sent += n;
+                                }
+                            }
                         } else {
                             // Echo the entire inbound request (including injected secret!) to
                             // verify WebProxy redacts it before returning to the plugin!
@@ -145,7 +154,7 @@ fn manifest(id: &str, filesystem: &str, network: &str, creds: &[&str]) -> Plugin
     .unwrap()
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn web_proxy_injects_domain_secrets_redacts_echo_and_blocks_redirects_and_abuses()
 -> Result<()> {
     let server = EchoServer::start();

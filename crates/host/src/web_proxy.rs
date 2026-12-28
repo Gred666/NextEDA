@@ -166,14 +166,12 @@ impl WebProxy<'_> {
 
         let mut builder = reqwest::Client::builder()
             .user_agent(concat!("NextEDA/", env!("CARGO_PKG_VERSION")))
+            .no_proxy()
             .redirect(redirect_policy)
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT);
         if !self.allow_local_http {
-            builder = builder
-                .no_proxy()
-                .dns_resolver(Arc::new(acl))
-                .https_only(true);
+            builder = builder.dns_resolver(Arc::new(acl)).https_only(true);
         }
         let client = builder.build().context("build HTTP client")?;
 

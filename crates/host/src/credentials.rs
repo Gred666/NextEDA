@@ -374,7 +374,7 @@ impl CredHelperStore {
         })
     }
 
-    fn domain_id_of<'a>(account: &'a str) -> Result<&'a str> {
+    fn domain_id_of(account: &str) -> Result<&str> {
         let rest = account
             .strip_prefix("domain-secret:")
             .context("invalid domain secret account key")?;
@@ -387,7 +387,9 @@ impl CredHelperStore {
     }
 
     fn command(&self) -> Result<Command> {
-        let mut cmd = helper_in(&self.host_dir, &self.data_dir)?;
+        let cmd = helper_in(&self.host_dir, &self.data_dir)?;
+        #[cfg(windows)]
+        let mut cmd = cmd;
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -549,7 +551,8 @@ impl Credentials {
                     .all(|b| b.is_ascii_graphic() && b != b'\r' && b != b'\n'),
             "secret must be 1..=512 printable ASCII characters without spaces or newlines"
         );
-        self.store.set(&self.domain_account(&normalized.id), secret)?;
+        self.store
+            .set(&self.domain_account(&normalized.id), secret)?;
         self.save_binding_policy(&normalized)?;
         Ok(normalized)
     }
