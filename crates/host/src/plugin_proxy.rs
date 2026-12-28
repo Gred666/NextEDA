@@ -234,7 +234,8 @@ impl ProcessPlugins {
             .as_ref()
             .context("process plugins are not hosted")?;
         let spec = launch_spec(plugin, launch)?;
-        let env = plugin_env(|key| std::env::var_os(key));
+        let mut env = plugin_env(|key| std::env::var_os(key));
+        env.extend(spec.extra_env.iter().cloned());
         let id = &plugin.manifest.id;
         if let Some(warning) = &spec.warning {
             eprintln!("nexteda-host warning: {warning}");
@@ -1118,10 +1119,12 @@ mod tests {
                 LaunchContext {
                     host_dir: at("bin"),
                     node: None,
+                    python: None,
                     runs_root: project.join("runs"),
                     project_root: project,
                     node_major: None,
                     allow_node_network: false,
+                    allow_uncontained_python: false,
                     contain: (filesystem != "none").then(|| crate::plugin_launch::Contain {
                         installed: at("plugins"),
                         // Unused: the probe is a native program, and only scripts are enclosed.

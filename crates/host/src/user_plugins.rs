@@ -29,7 +29,8 @@ const MAX_PATH_CHARS: usize = 180;
 const MAX_NAME_CHARS: usize = 40;
 const MAX_VERSION_CHARS: usize = 32;
 pub(crate) const MAX_DESCRIPTION_CHARS: usize = 80;
-const SCRIPT_EXTENSIONS: [&str; 3] = [".mjs", ".cjs", ".js"];
+const NODE_EXTENSIONS: [&str; 3] = [".mjs", ".cjs", ".js"];
+const PYTHON_EXTENSION: &str = ".py";
 
 /// Why an installed plugin did not load: which plugin, which file and line, and what to do.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -374,19 +375,27 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
         )),
         PluginKind::Process => {
             let entry = m.entry.as_deref().unwrap_or_default();
-            if !SCRIPT_EXTENSIONS.iter().any(|ext| entry.ends_with(ext)) {
+            let is_node = NODE_EXTENSIONS.iter().any(|ext| entry.ends_with(ext));
+            let is_python = entry.ends_with(PYTHON_EXTENSION);
+            if !is_node && !is_python {
                 Some((
                     "entry",
-                    "只收 Node 脚本：exe、Python 等程序没法限制它读写和联网",
-                    "entry 写 .mjs、.cjs 或 .js 文件",
+                    "只收 Node (.mjs/.cjs/.js) 或 Python (.py) 脚本",
+                    "entry 写 .mjs、.cjs、.js 或 .py 文件",
                 ))
             } else if !m.files.iter().any(|f| f == entry) {
                 Some(("entry", "entry 没有列在 files 里", "把它加进 files"))
-            } else if p.external_binary != ["node"] {
+            } else if is_node && p.external_binary != ["node"] {
                 Some((
                     "externalBinary",
-                    "permissions.externalBinary 只能声明 node",
+                    "Node 插件的 permissions.externalBinary 只能声明 node",
                     "在 permissions 里写 \"externalBinary\": [\"node\"]",
+                ))
+            } else if is_python && p.external_binary != ["python"] {
+                Some((
+                    "externalBinary",
+                    "Python 插件的 permissions.externalBinary 只能声明 python",
+                    "在 permissions 里写 \"externalBinary\": [\"python\"]",
                 ))
             } else if RESERVED_HOST_TOOL_PREFIXES
                 .iter()
