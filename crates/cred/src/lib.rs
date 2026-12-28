@@ -205,6 +205,55 @@ impl Credentials {
         format!("{id}@{}", self.data_dir.display())
     }
 
+    pub fn validate_domain_id(id: &str) -> Result<()> {
+        ensure!(
+            (1..=64).contains(&id.len())
+                && id.as_bytes()[0].is_ascii_alphanumeric()
+                && id.bytes().all(|b| b.is_ascii_lowercase()
+                    || b.is_ascii_digit()
+                    || matches!(b, b'.' | b'_' | b'-'))
+                && id != JLCPCB_OPENAPI,
+            "invalid domain credential id {id:?}"
+        );
+        Ok(())
+    }
+
+    pub fn check_domain_secret(secret: &str) -> Result<()> {
+        ensure!(
+            (1..=512).contains(&secret.len())
+                && secret
+                    .bytes()
+                    .all(|b| b.is_ascii_graphic() && b != b'\r' && b != b'\n'),
+            "domain secret must be 1..=512 printable ASCII characters without spaces or newlines"
+        );
+        Ok(())
+    }
+
+    pub fn domain_account(&self, id: &str) -> String {
+        format!("domain-secret:{id}@{}", self.data_dir.display())
+    }
+
+    pub fn set_domain_secret(&self, id: &str, secret: &str) -> Result<()> {
+        Self::validate_domain_id(id)?;
+        Self::check_domain_secret(secret)?;
+        self.store.set(&self.domain_account(id), secret)
+    }
+
+    pub fn delete_domain_secret(&self, id: &str) -> Result<bool> {
+        Self::validate_domain_id(id)?;
+        self.store.delete(&self.domain_account(id))
+    }
+
+    pub fn get_domain_secret(&self, id: &str) -> Result<Option<String>> {
+        Self::validate_domain_id(id)?;
+        let secret = self.store.get(&self.domain_account(id))?;
+        if let Some(ref value) = secret {
+            Self::check_domain_secret(value)
+                .map_err(|_| anyhow!("the saved domain secret is unreadable"))?;
+        }
+        Ok(secret)
+    }
+
     fn sample_marker(&self, id: &str) -> PathBuf {
         self.data_dir.join("supply").join(format!("{id}.sample"))
     }
@@ -411,6 +460,26 @@ mod tests {
         assert!(credentials.remove(JLCPCB_OPENAPI).unwrap());
         assert_eq!(meta["secretKey"], "test-secret");
         assert_eq!(mode(&credentials), "none");
+    }
+
+    #[test]
+    fn domain_secrets_round_trip_and_reject_bad_ids_or_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MemoryStore::default();
+        let credentials = Credentials::new(dir.path(), Box::new(store.clone())).unwrap();
+        assert_eq!(credentials.get_domain_secret("mouser-api").unwrap(), None);
+        credentials
+            .set_domain_secret("mouser-api", "sk-live-123")
+            .unwrap();
+        assert_eq!(
+            credentials.get_domain_secret("mouser-api").unwrap(),
+            Some("sk-live-123".to_owned())
+        );
+        assert!(credentials.delete_domain_secret("mouser-api").unwrap());
+        assert_eq!(credentials.get_domain_secret("mouser-api").unwrap(), None);
+        assert!(credentials.set_domain_secret(JLCPCB_OPENAPI, "x").is_err());
+        assert!(credentials.set_domain_secret("../bad", "x").is_err());
+        assert!(credentials.set_domain_secret("mouser-api", "has space").is_err());
     }
 
     #[test]

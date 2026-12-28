@@ -46,6 +46,7 @@ pub mod sandbox;
 pub(crate) mod seal;
 pub mod user_plugins;
 pub mod views;
+pub mod web_proxy;
 pub mod workspace;
 
 pub use bundle::{BundleExportOptions, BundleReport, export_bundle};

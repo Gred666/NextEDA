@@ -150,7 +150,25 @@ pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchS
         "plugin {} is not a process plugin",
         manifest.id
     );
-    crate::credentials::credential_for(manifest)?;
+    if manifest
+        .permissions
+        .credentials
+        .iter()
+        .any(|c| c == crate::credentials::JLCPCB_OPENAPI)
+    {
+        crate::credentials::credential_for(manifest)?;
+    } else if !manifest.permissions.credentials.is_empty() {
+        if manifest.entry.as_deref().is_some_and(|e| {
+            !e.is_empty()
+                && e.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        }) {
+            // Bare native executables still go through `credential_for` unless using proxied mode.
+            crate::credentials::credential_for(manifest)?;
+        } else {
+            crate::credentials::validate_proxied_credentials(manifest, false)?;
+        }
+    }
     let entry = manifest
         .entry
         .as_deref()

@@ -341,14 +341,33 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
             "换个标题",
         ));
     }
-    if !p.credentials.is_empty() {
-        return Some(("credentials", "自己装的插件拿不到密钥", "改成 []"));
-    }
     if p.network != "none" {
+        if p.filesystem != FilesystemScope::None {
+            return Some((
+                "network",
+                "读工程和联网只能二选一：同时放开会让插件把工程内容发出去",
+                "要么把 permissions.filesystem 改成 \"none\"，要么把 network 改成 \"none\"",
+            ));
+        }
+        if crate::credentials::parse_network_allowlist(&p.network, false).is_err() {
+            return Some((
+                "network",
+                "network 必须是 \"none\" 或合法的公网域名白名单 allowlist:<域名>（最多 5 个，不能用通配符/IP/内网）",
+                "写成 \"allowlist:api.example.com\" 或 \"none\"",
+            ));
+        }
+    }
+    if !p.credentials.is_empty()
+        && (p
+            .credentials
+            .iter()
+            .any(|c| c == crate::credentials::JLCPCB_OPENAPI)
+            || crate::credentials::validate_proxied_credentials(m, false).is_err())
+    {
         return Some((
-            "network",
-            "暂时只收不联网的插件：Node 只能整个放开网络，限不住域名",
-            "改成 \"none\"",
+            "credentials",
+            "需要密钥的插件只能走宿主代理联网（filesystem 必须为 \"none\" 且声明 network allowlist），不能拿明文密钥",
+            "设置 filesystem: \"none\" + network: \"allowlist:<域名>\"，或把 credentials 改成 []",
         ));
     }
     if p.filesystem == FilesystemScope::WorkcopyOnly {

@@ -351,7 +351,26 @@ fn what_a_user_plugin_may_not_be() {
     refused(&process("credentials", json!(["jlcpcb-openapi"])), "密钥");
     refused(
         &process("network", json!("allowlist:example.com")),
-        "不联网",
+        "二选一",
+    );
+    // Network allowlist + domain-bound credential passes when filesystem == "none" (#545, #579).
+    assert_eq!(
+        check(&|m| {
+            script(m);
+            m["permissions"]["filesystem"] = json!("none");
+            m["permissions"]["network"] = json!("allowlist:api.mouser.com");
+            m["permissions"]["credentials"] = json!(["mouser-api"]);
+        }),
+        Ok(())
+    );
+    // Wildcard, IP, or private domain in allowlist is still refused.
+    refused(
+        &|m| {
+            script(m);
+            m["permissions"]["filesystem"] = json!("none");
+            m["permissions"]["network"] = json!("allowlist:*.mouser.com");
+        },
+        "公网域名白名单",
     );
     refused(
         &process("filesystem", json!("workcopy-only")),
