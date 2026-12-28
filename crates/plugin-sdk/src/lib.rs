@@ -9,9 +9,11 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub mod evidence;
 pub mod instrument;
 pub mod quote;
 pub mod tool_surface;
+pub use evidence::{ObservationVerdict, SliceManifest, ToolObservation};
 pub use tool_surface::McpToolDescriptor;
 
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
@@ -107,6 +109,11 @@ pub struct PluginManifest {
     /// checks them against the workbench limits and asks the person before each call.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub output_tools: Vec<String>,
+    /// Tools declared by this plugin as verification, analysis, simulation, or measurement tools
+    /// whose structured observations may back `source: tool` passing claims (#588). Tools not
+    /// listed here (and emitting no observations) cannot be laundered into passing evidence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observation_tools: Vec<String>,
     /// Pages the plugin adds above a project (#448).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<ViewDecl>,
@@ -310,7 +317,30 @@ impl PluginManifest {
             decl.validate(self)?;
         }
         self.validate_instruments()?;
+        self.validate_observation_tools()?;
         self.validate_views()
+    }
+
+    fn validate_observation_tools(&self) -> Result<()> {
+        ensure!(
+            self.observation_tools.is_empty() || self.kind != PluginKind::Pack,
+            "plugin {}: pack plugins cannot declare observationTools",
+            self.id
+        );
+        let mut seen = std::collections::BTreeSet::new();
+        for tool in &self.observation_tools {
+            ensure!(
+                !tool.is_empty()
+                    && tool.len() <= 64
+                    && tool
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                    && seen.insert(tool),
+                "plugin {}: observationTools entry {tool:?} must be a lowercase tool name listed once",
+                self.id
+            );
+        }
+        Ok(())
     }
 
     fn validate_instruments(&self) -> Result<()> {
@@ -466,6 +496,7 @@ mod tests {
             },
             object_fingerprints: None,
             output_tools: Vec::new(),
+            observation_tools: Vec::new(),
             views: Vec::new(),
             description: None,
         };

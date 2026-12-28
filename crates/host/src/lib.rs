@@ -15,6 +15,7 @@ pub mod confirm;
 pub mod credentials;
 pub mod data_dir;
 pub mod datasheets;
+pub mod evidence_dag;
 pub mod evidence_deps;
 pub mod evidence_quote;
 pub mod evidence_run;
@@ -644,6 +645,7 @@ mod tests {
             },
             object_fingerprints: None,
             output_tools: Vec::new(),
+            observation_tools: Vec::new(),
             views: Vec::new(),
             description: None,
         };
@@ -839,6 +841,7 @@ mod tests {
                 },
                 object_fingerprints: None,
                 output_tools: Vec::new(),
+                observation_tools: Vec::new(),
                 views: Vec::new(),
                 description: None,
             };
@@ -998,6 +1001,7 @@ mod tests {
             },
             object_fingerprints: None,
             output_tools: Vec::new(),
+            observation_tools: Vec::new(),
             views: Vec::new(),
             description: None,
         };
@@ -1401,6 +1405,7 @@ mod tests {
                 },
                 object_fingerprints: None,
                 output_tools: Vec::new(),
+                observation_tools: Vec::new(),
                 views: Vec::new(),
                 description: None,
             };

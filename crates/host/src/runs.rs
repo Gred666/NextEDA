@@ -722,6 +722,7 @@ mod tests {
             },
             object_fingerprints: None,
             output_tools: Vec::new(),
+            observation_tools: Vec::new(),
             views: Vec::new(),
             description: None,
         }
