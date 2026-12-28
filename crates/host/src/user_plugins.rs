@@ -367,11 +367,29 @@ fn broken_rule(m: &PluginManifest) -> Option<(&'static str, &'static str, &'stat
     }
     match m.kind {
         PluginKind::Pack => None,
-        PluginKind::Wasm => Some((
-            "kind",
-            "wasm 插件还不能运行",
-            "改用 \"pack\" 或 \"process\"",
-        )),
+        PluginKind::Wasm => {
+            let entry = m.entry.as_deref().unwrap_or_default();
+            if !entry.ends_with(".wasm") {
+                Some((
+                    "entry",
+                    "wasm 插件的 entry 必须是 .wasm 文件",
+                    "entry 写 .wasm 文件",
+                ))
+            } else if !m.files.iter().any(|f| f == entry) {
+                Some(("entry", "entry 没有列在 files 里", "把它加进 files"))
+            } else if RESERVED_HOST_TOOL_PREFIXES
+                .iter()
+                .any(|r| format!("{slug}__").starts_with(r))
+            {
+                Some((
+                    "id",
+                    "这个 id 生成的工具名会和宿主工具撞上",
+                    "换一个不以 workspace、plugins、pack 开头的 id",
+                ))
+            } else {
+                None
+            }
+        }
         PluginKind::Process => {
             let entry = m.entry.as_deref().unwrap_or_default();
             if !SCRIPT_EXTENSIONS.iter().any(|ext| entry.ends_with(ext)) {

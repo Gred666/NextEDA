@@ -2,7 +2,7 @@
 //! - Open readable project workspace + `.nexteda/` runtime isolation, `racy-clean` incremental
 //!   fingerprints, scoped workcopy transactions, handover baton & audit log
 //! - Zero-intrusion readonly inspection with isolated app-cache evidence/audit & path-safe file tools
-//! - Two-layer plugin discovery (`pack` + `process`; `wasm` reserved), SHA-256 content binding,
+//! - Plugin discovery (`pack`, `process`, and zero-I/O `wasm`), SHA-256 content binding,
 //!   and OWASP MCP tool namespacing / metadata SHA-256 pinning
 //! - Per-call plugin run directories served as `nexteda://run/...` resource links, each with the
 //!   host's own receipt of the call
@@ -46,6 +46,7 @@ pub mod sandbox;
 pub(crate) mod seal;
 pub mod user_plugins;
 pub mod views;
+pub mod wasm_runtime;
 pub mod workspace;
 
 pub use bundle::{BundleExportOptions, BundleReport, export_bundle};
@@ -613,14 +614,14 @@ mod tests {
     }
 
     #[test]
-    fn wasm_plugin_is_explicitly_rejected_as_deferred() -> Result<()> {
+    fn wasm_plugin_loads_with_valid_entry_and_rejects_bad_entry() -> Result<()> {
         let root = tempdir()?;
         let d = root.path().join("wasm-demo");
         fs::create_dir_all(&d)?;
-        fs::write(d.join("check.wasm"), b"\0asm")?;
+        fs::write(d.join("check.wasm"), b"\0asm\x01\0\0\0")?;
         let files = vec!["check.wasm".to_owned()];
         let sha = compute_plugin_content_sha256(&d, &files)?;
-        let manifest = PluginManifest {
+        let mut manifest = PluginManifest {
             schema_version: 1,
             id: "nexteda.wasm-demo".into(),
             name: "WASM Demo".into(),
@@ -651,8 +652,17 @@ mod tests {
             d.join("nexteda-plugin.json"),
             serde_json::to_string_pretty(&manifest)?,
         )?;
-        let err = load_plugins(root.path()).unwrap_err();
-        assert!(err.to_string().contains("deferred"));
+        let loaded = load_plugins(root.path())?;
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].manifest.kind, PluginKind::Wasm);
+
+        // Non-.wasm entry is still refused.
+        manifest.entry = Some("check.js".into());
+        fs::write(
+            d.join("nexteda-plugin.json"),
+            serde_json::to_string_pretty(&manifest)?,
+        )?;
+        assert!(load_plugins(root.path()).is_err());
         Ok(())
     }
 

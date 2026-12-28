@@ -30,10 +30,13 @@ fn main() -> Result<()> {
         }
         ["mcp", rest @ ..] => run_mcp(rest),
         ["guard-exec", rest @ ..] => std::process::exit(guard_exec(rest)),
-        // Internal: how an installed plugin is started (see `sandbox`).
+        // Internal: how an installed plugin is started (see `sandbox` and `wasm_runtime`).
         #[cfg(windows)]
         ["sandbox-exec", rest @ ..] => {
             std::process::exit(nexteda_host::sandbox::exec(rest)? as i32)
+        }
+        ["wasm-exec", rest @ ..] => {
+            std::process::exit(nexteda_host::wasm_runtime::exec(rest)? as i32)
         }
         ["credentials", rest @ ..] => std::process::exit(nexteda_host::credentials::run_cli(rest)?),
         ["plugin-check", source] => check_plugin(source),

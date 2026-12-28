@@ -450,7 +450,7 @@ impl HostMcpServer {
             ),
             tool_def(
                 "plugins_list",
-                "List verified 2-layer plugins (pack + process; wasm reserved) with manifest kind, contentSha256, permissions, and signature status.",
+                "List verified plugins (pack, process, and pure-compute wasm) with manifest kind, contentSha256, permissions, and signature status.",
                 object!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 true,
                 false,

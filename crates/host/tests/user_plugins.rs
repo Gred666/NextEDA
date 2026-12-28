@@ -357,7 +357,26 @@ fn what_a_user_plugin_may_not_be() {
         &process("filesystem", json!("workcopy-only")),
         "workcopy-only",
     );
-    refused(&process("kind", json!("wasm")), "wasm");
+    fs::write(dir.join("calc.wasm"), b"\0asm\x01\0\0\0").unwrap();
+    assert_eq!(
+        check(&|m| {
+            m["kind"] = json!("wasm");
+            m["entry"] = json!("calc.wasm");
+            m["files"] = json!(["calc.wasm"]);
+            m["permissions"] = json!({ "filesystem": "none", "network": "none" });
+        }),
+        Ok(())
+    );
+    refused(&process("kind", json!("wasm")), ".wasm");
+    refused(
+        &|m| {
+            m["kind"] = json!("wasm");
+            m["entry"] = json!("calc.wasm");
+            m["files"] = json!(["calc.wasm"]);
+            m["permissions"] = json!({ "filesystem": "project-readonly", "network": "none" });
+        },
+        "filesystem=none",
+    );
     refused(&process("id", json!("pack-tools")), "撞上");
     refused(
         &process("objectFingerprints", json!({ "tool": "t", "files": ["a"] })),

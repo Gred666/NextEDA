@@ -121,7 +121,7 @@ impl ProcessPlugins {
         }
         let wanted: BTreeMap<&str, &LoadedPlugin> = plugins
             .iter()
-            .filter(|p| p.manifest.kind == PluginKind::Process)
+            .filter(|p| matches!(p.manifest.kind, PluginKind::Process | PluginKind::Wasm))
             .map(|p| (p.manifest.id.as_str(), p))
             .collect();
         let mut stopped = Vec::new();
@@ -197,7 +197,7 @@ impl ProcessPlugins {
         };
         for plugin in plugins
             .iter()
-            .filter(|p| p.manifest.kind == PluginKind::Process)
+            .filter(|p| matches!(p.manifest.kind, PluginKind::Process | PluginKind::Wasm))
         {
             this.host_one(plugin)?;
         }

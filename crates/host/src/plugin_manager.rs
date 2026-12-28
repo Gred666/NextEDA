@@ -78,6 +78,10 @@ fn refused(problem: &PluginProblem) -> Value {
 /// plugins (no network, no credentials, no write access) are what make these true.
 fn reads_and_wont(m: &PluginManifest) -> (&'static str, Vec<&'static str>) {
     let mut wont = vec!["联网", "改你的文件", "运行别的程序"];
+    if m.kind == PluginKind::Wasm {
+        wont.insert(0, "看你的项目");
+        return ("无（纯内存 WASM 沙箱）", wont);
+    }
     if m.permissions.filesystem == FilesystemScope::ProjectReadonly {
         // On Windows it gets copies of what a call names (`sandbox`), elsewhere the whole project.
         let project = match cfg!(windows) {
@@ -95,7 +99,7 @@ fn reads_and_wont(m: &PluginManifest) -> (&'static str, Vec<&'static str>) {
 fn added(old: &PluginManifest, new: &PluginManifest) -> Vec<&'static str> {
     let project = |m: &PluginManifest| m.permissions.filesystem == FilesystemScope::ProjectReadonly;
     let output = |m: &PluginManifest| m.permissions.output == OutputScope::RunDir;
-    let code = |m: &PluginManifest| m.kind == PluginKind::Process;
+    let code = |m: &PluginManifest| matches!(m.kind, PluginKind::Process | PluginKind::Wasm);
     [
         (code(new) && !code(old), "运行插件自带的脚本"),
         (project(new) && !project(old), "读这个项目里的文件"),

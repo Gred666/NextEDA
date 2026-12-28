@@ -313,7 +313,7 @@
     },
     {
       "name": "plugins_list",
-      "description": "List verified 2-layer plugins (pack + process; wasm reserved) with manifest kind, contentSha256, permissions, and signature status.",
+      "description": "List verified plugins (pack, process, and pure-compute wasm) with manifest kind, contentSha256, permissions, and signature status.",
       "annotations": {
         "destructiveHint": false,
         "openWorldHint": false,

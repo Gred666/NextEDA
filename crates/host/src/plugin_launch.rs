@@ -139,28 +139,69 @@ fn parse_node_major(version: &str) -> Option<u32> {
         .ok()
 }
 
-/// How to start a `process` plugin (see the module docs for the entry forms). A Node entry runs
-/// under `--permission`, reading only its own directory (plus the project for
-/// `project-readonly`) and reading and writing only `runs/<pluginSlug>/` for `output: run-dir`:
-/// no child processes, workers, addons or (Node 25+) network.
+/// How to start a `process` or `wasm` plugin (see the module docs for the entry forms). A Node
+/// entry runs under `--permission`; a `wasm` entry runs inside `nexteda-host wasm-exec` (pure-Rust
+/// WASI Preview 1 stdio sandbox with CPU fuel and linear memory caps, zero filesystem/network).
 pub fn launch_spec(plugin: &LoadedPlugin, ctx: &LaunchContext) -> Result<LaunchSpec> {
     let manifest = &plugin.manifest;
     ensure!(
-        manifest.kind == PluginKind::Process,
-        "plugin {} is not a process plugin",
+        matches!(manifest.kind, PluginKind::Process | PluginKind::Wasm),
+        "plugin {} is neither a process nor a wasm plugin",
         manifest.id
     );
     crate::credentials::credential_for(manifest)?;
     let entry = manifest
         .entry
         .as_deref()
-        .with_context(|| format!("process plugin {} has no entry", manifest.id))?;
+        .with_context(|| format!("plugin {} has no entry", manifest.id))?;
     let cwd = plain_path(
         &plugin
             .dir
             .canonicalize()
             .with_context(|| format!("resolve plugin directory {}", plugin.dir.display()))?,
     );
+    if manifest.kind == PluginKind::Wasm {
+        ensure!(
+            entry.ends_with(".wasm"),
+            "wasm plugin {} entry {entry:?} must end with .wasm",
+            manifest.id
+        );
+        ensure!(
+            manifest.files.iter().any(|f| f == entry),
+            "wasm plugin {} entry {entry:?} is not listed in files, so contentSha256 does not cover it",
+            manifest.id
+        );
+        let actual = compute_plugin_content_sha256(&plugin.dir, &manifest.files)?;
+        ensure!(
+            actual == manifest.content_sha256,
+            "plugin {} contentSha256 mismatch at launch",
+            manifest.id
+        );
+        verify_regular_plugin_file(&plugin.dir, entry)?;
+        let host_exe = ctx
+            .contain
+            .as_ref()
+            .map(|c| c.host_exe.clone())
+            .or_else(|| {
+                let cand = ctx
+                    .host_dir
+                    .join(format!("nexteda-host{}", std::env::consts::EXE_SUFFIX));
+                cand.is_file().then_some(cand)
+            })
+            .or_else(|| std::env::current_exe().ok())
+            .context("locate nexteda-host executable for wasm-exec")?;
+        return Ok(LaunchSpec {
+            program: host_exe,
+            args: vec![
+                OsString::from("wasm-exec"),
+                cwd.join(entry).into_os_string(),
+            ],
+            cwd,
+            warning: None,
+            #[cfg(windows)]
+            container: None,
+        });
+    }
     if !entry.is_empty()
         && entry
             .bytes()
