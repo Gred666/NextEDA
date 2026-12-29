@@ -47,6 +47,7 @@ const ACTIONS: Record<string, (a: Args) => string> = {
   datasheet_fetch: (a) => `下载手册${hostname(a.url) ? `：${shorten(hostname(a.url) as string)}` : ""}`,
   datasheet_import: () => "收进一份手册",
   delegate_subagent: () => "请一位子助手帮忙",
+  search_tools: (a) => `找要用的工具${text(a.query) ? `：${shorten(text(a.query) as string)}` : ""}`,
   run_tool_script: (a) => `跑一段脚本${text(a.purpose) ? `：${shorten(text(a.purpose) as string)}` : ""}`,
 };
 
