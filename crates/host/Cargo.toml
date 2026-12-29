@@ -11,6 +11,7 @@ encoding_rs.workspace = true
 getrandom.workspace = true
 hmac = "0.13"
 nexteda-plugin-sdk = { path = "../plugin-sdk" }
+nexteda-sandbox = { path = "../sandbox" }
 rmcp.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
@@ -25,17 +26,10 @@ unicode-normalization.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
-    "Win32_Security",
-    "Win32_Security_Authorization",
-    "Win32_Security_Isolation",
-    "Win32_System_Console",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
-    "Win32_System_Diagnostics_Debug",
-    "Win32_System_Diagnostics_ProcessSnapshotting",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
-    "Win32_System_Kernel",
     "Win32_System_Threading",
     "Win32_UI_Shell",
 ] }
@@ -44,6 +38,7 @@ windows-sys = { version = "0.61", features = [
 libc = "0.2"
 
 [dev-dependencies]
+nexteda-sandbox = { path = "../sandbox", features = ["test-hooks"] }
 zip.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]

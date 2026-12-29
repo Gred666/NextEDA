@@ -626,10 +626,18 @@ mod tests {
                     process.shutdown().await;
                 } else {
                     drop(process);
-                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                // Ending a job returns before its processes are gone: one that is inside a file
+                // write finishes it first, which takes a moment on a loaded machine.
+                let mut ended = false;
+                for _ in 0..20 {
+                    ended = !beating(&workcopy).await;
+                    if ended {
+                        break;
+                    }
                 }
                 assert!(
-                    !beating(&workcopy).await,
+                    ended,
                     "grandchild outlived its plugin (graceful={graceful})"
                 );
                 fs::remove_dir_all(&workcopy).unwrap();

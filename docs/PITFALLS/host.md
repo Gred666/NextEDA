@@ -189,7 +189,7 @@ TS SDK v1 请求默认 60 s 超时，超时后客户端发 `notifications/cancel
 
 改父进程的规则和默认规则，只管以后新建的对象。Electron 的渲染、GPU、网络进程在第一条命令之前就起来了，规则是当时的默认规则，命令能以读写内存的权限打开它们（Electron 45 实测）。做法：每条命令开跑前顺着进程树把它们补上；树里也有命令自己留下的进程，身份里带标记的不补。父进程号可能被重用，子进程比父进程早启动的不算。
 
-守它的测试：`crates/host/tests/guard.rs` 的 `what_a_protected_process_started_before_or_after_stays_closed`；`crates/host/src/guard.rs` 的 `what_was_started_is_found_down_the_tree_but_not_commands_or_reused_numbers`
+守它的测试：`crates/host/tests/guard.rs` 的 `what_a_protected_process_started_before_or_after_stays_closed`；`crates/sandbox/src/guard.rs` 的 `what_was_started_is_found_down_the_tree_but_not_commands_or_reused_numbers`
 
 ## 退出时偶见 `JoinHandle polled after completion`（2026-12-25）
 
@@ -244,11 +244,11 @@ mcp_stdio 并行跑时见过一次，在宿主里没有再复现。下面的机�
 - **副本不能放在插件能写的目录里**。放在 `runs/<slug>/` 下时，插件能在宿主复制途中把文件夹换掉。\
   守它的测试：`crates/host/tests/mcp_stdio.rs` 的 `mcp_stdio_a_contained_plugin_leaves_nothing_behind`
 - **副本放在运行目录里，参数就能点到它自己**。参数指向 `runs` 或 `runs/.input` 时，复制会不停地复制正在写的副本，递归到栈溢出、整个宿主崩掉。按路径跳过放副本的文件夹。\
-  守它的测试：`crates/host/src/sandbox.rs` 的 `naming_the_run_folders_or_a_record_hands_over_neither_copies_nor_records`
+  守它的测试：`crates/sandbox/src/sandbox.rs` 的 `naming_the_run_folders_or_a_record_hands_over_neither_copies_nor_records`
 - **回执要先算原件的哈希，再做副本**。反过来的话，中间被改过的文件会以新哈希记成「检查过」，而插件看到的是旧的。\
   守它的测试：`crates/host/src/plugin_proxy.rs` 的 `a_file_saved_after_the_copy_is_not_reported_as_the_one_checked`
 - **回答里把副本路径换回原路径时要看是不是 JSON**。工具的文字常常是整段 JSON，直接填进 `D:\工程` 会让它解析不了。\
-  守它的测试：`crates/host/src/sandbox.rs` 的 `a_call_gets_copies_of_what_it_names_and_answers_with_the_callers_paths`
+  守它的测试：`crates/sandbox/src/sandbox.rs` 的 `a_call_gets_copies_of_what_it_names_and_answers_with_the_callers_paths`
 
 ## 无 BOM UTF-16 启发式、GB18030 四字节边界与流式重叠去重（2026-12-25）
 
@@ -274,7 +274,7 @@ mcp_stdio 并行跑时见过一次，在宿主里没有再复现。下面的机�
 - **目录授权别写给容器**。写给容器的规则会一直留在目录上，同一个插件在另一个项目里也拿得到。改成写给由目录算出的能力 SID，启动时只给这次该有的能力。读和改用两个能力：插件更新后从能改变成只读，旧规则留着也不起作用。\
   守它的测试：`crates/host/tests/sandbox.rs` 的 `the_container_alone_keeps_the_plugin_to_what_it_was_given`
 - **删容器会失败**：文件夹被别的程序开着时（刚结束的进程、杀毒软件），`DeleteAppContainerProfile` 返回 `0x80070020`。头一版没看返回值，照样删了登记文件，这个容器就再也没人清。现在重试几次，还不行就留着登记文件，下次打开工程再删。副本文件夹同理。\
-  守它的测试：`crates/host/src/sandbox/windows.rs` 的 `a_container_in_use_when_its_owner_ends_is_removed_later`
+  守它的测试：`crates/sandbox/src/sandbox/windows.rs` 的 `a_container_in_use_when_its_owner_ends_is_removed_later`
 - **测试里别直接杀掉装了插件的宿主**：它的数据目录是临时的，测试一结束就没了，留下的容器没有下一个宿主来清。关掉标准输入、等它自己退出。\
   没有测试守：说的是写测试时怎么收尾。
 - LPAC 里 Node 报 `WSAStartup: (10107)`，要加 `registryRead`；即使加了，`os.userInfo()` 也会报错。\
