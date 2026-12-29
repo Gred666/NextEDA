@@ -633,6 +633,9 @@ mod tests {
             permissions: PluginPermissions {
                 filesystem: FilesystemScope::None,
                 output: OutputScope::None,
+                data: nexteda_plugin_sdk::DataScope::None,
+                confirm: false,
+                packs: vec![],
                 network: "none".into(),
                 credentials: vec![],
                 external_binary: vec![],
@@ -828,6 +831,9 @@ mod tests {
                 permissions: PluginPermissions {
                     filesystem: FilesystemScope::None,
                     output: OutputScope::None,
+                    data: nexteda_plugin_sdk::DataScope::None,
+                    confirm: false,
+                    packs: vec![],
                     network: "none".into(),
                     credentials: vec![],
                     external_binary: vec![],
@@ -987,6 +993,9 @@ mod tests {
             permissions: PluginPermissions {
                 filesystem: FilesystemScope::None,
                 output: OutputScope::None,
+                data: nexteda_plugin_sdk::DataScope::None,
+                confirm: false,
+                packs: vec![],
                 network: "none".into(),
                 credentials: vec![],
                 external_binary: vec![],
@@ -1390,6 +1399,9 @@ mod tests {
                 permissions: PluginPermissions {
                     filesystem: FilesystemScope::None,
                     output: OutputScope::None,
+                    data: nexteda_plugin_sdk::DataScope::None,
+                    confirm: false,
+                    packs: vec![],
                     network: "none".into(),
                     credentials: vec![],
                     external_binary: vec![],

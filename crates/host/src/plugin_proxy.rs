@@ -9,8 +9,12 @@
 
 use crate::credentials::{ApiKey, CREDENTIAL_META_KEY, Credential, credential_for};
 use crate::kept_runs::KeptRuns;
-use crate::plugin_launch::{LaunchContext, build_id, launch_spec};
-use crate::plugin_process::{HANDSHAKE_TIMEOUT, PluginProcess, Redactor, plugin_env};
+use crate::plugin_launch::{
+    LaunchContext, PackMount, build_id, collect_pack_mounts, launch_spec, plugin_data_dir,
+};
+use crate::plugin_process::{
+    HANDSHAKE_TIMEOUT, PluginConfirmHandler, PluginProcess, Redactor, plugin_env,
+};
 use crate::plugins::{
     LoadedPlugin, McpToolDescriptor, has_pin, namespace_plugin_tool, plan_tool_pin,
     plugin_tool_slug,
@@ -22,12 +26,16 @@ use crate::runs::{
 };
 use crate::sandbox::{Inputs, input_dir};
 use crate::seen_tools::SeenTools;
+use crate::workspace::display_path;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nexteda_plugin_sdk::instrument::{INSTRUMENT_META_KEY, InstrumentCall};
-use nexteda_plugin_sdk::{FilesystemScope, KEEP_RUNNING_CAPABILITY, OutputScope, PluginKind};
+use nexteda_plugin_sdk::{
+    DATA_DIR_META_KEY, DataScope, FilesystemScope, KEEP_RUNNING_CAPABILITY, OutputScope,
+    PACKS_META_KEY, PROJECT_ROOT_META_KEY, PluginKind,
+};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, ContentBlock, JsonObject, MetaObject, RequestMetaObject,
-    Tool, ToolAnnotations,
+    CallToolRequestParams, CallToolResult, ContentBlock, ElicitResult, ElicitationAction,
+    JsonObject, MetaObject, RequestMetaObject, Tool, ToolAnnotations,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -92,6 +100,14 @@ struct Running {
     process: PluginProcess,
     /// Set for a plugin that is handed a key: its stderr passes through this.
     redactor: Option<Redactor>,
+    /// Active confirmation callback during a client tool call (for `permissions.confirm = true`).
+    confirm_slot: Arc<Mutex<Option<PluginConfirmHandler>>>,
+    /// How long questions to a person have been open; that time is not the plugin's.
+    asking: Arc<Mutex<Asking>>,
+    /// One call at a time may ask. Read-only tools do not ask, and do not wait for an open card.
+    confirm_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Exact read-only packs granted at launch for this plugin (`permissions.packs`).
+    mounted_packs: BTreeMap<String, PackMount>,
     /// `tools/list` as the plugin reported it right after the handshake.
     tools: Arc<Vec<McpToolDescriptor>>,
     /// See [`crate::plugin_launch::LaunchSpec::warning`]; also logged at start.
@@ -161,6 +177,67 @@ impl Drop for NotifyGuard {
     }
 }
 
+/// Time spent waiting for a person.
+#[derive(Default)]
+struct Asking {
+    open: usize,
+    since: Option<Instant>,
+    total: Duration,
+}
+
+impl Asking {
+    fn so_far(&self) -> Duration {
+        self.total + self.since.map_or(Duration::ZERO, |since| since.elapsed())
+    }
+}
+
+/// One question on a person's screen.
+struct Question(Arc<Mutex<Asking>>);
+
+impl Question {
+    fn open(asking: &Arc<Mutex<Asking>>) -> Self {
+        let mut now = asking.lock().unwrap_or_else(|p| p.into_inner());
+        now.open += 1;
+        now.since.get_or_insert_with(Instant::now);
+        drop(now);
+        Self(asking.clone())
+    }
+}
+
+impl Drop for Question {
+    fn drop(&mut self) {
+        let mut now = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        now.open -= 1;
+        if now.open == 0 {
+            now.total = now.so_far();
+            now.since = None;
+        }
+    }
+}
+
+/// Clears `confirm_slot` when the active tool call finishes, cancels, or unwinds.
+struct ConfirmSlotGuard {
+    slot: Arc<Mutex<Option<PluginConfirmHandler>>>,
+}
+
+impl Drop for ConfirmSlotGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.slot.lock() {
+            *guard = None;
+        }
+    }
+}
+
+fn declared_pack_subset(
+    declared: &[String],
+    all: &BTreeMap<String, PackMount>,
+) -> BTreeMap<String, PackMount> {
+    declared
+        .iter()
+        .filter_map(|id| all.get(id).map(|m| (id.clone(), m.clone())))
+        .collect()
+}
+
 #[derive(Clone)]
 enum State {
     /// Registered, no OS process running yet (or cleanly stopped after idle timeout).
@@ -187,9 +264,12 @@ struct Hosted {
 #[derive(Clone)]
 pub(crate) struct Target {
     pub(crate) id: String,
+    pub(crate) name: String,
     pub(crate) tool: String,
     /// Listed in `outputTools`.
     pub(crate) output: bool,
+    /// Declares `permissions.confirm = true`.
+    pub(crate) confirm: bool,
     pub(crate) devices: Vec<String>,
 }
 
@@ -200,6 +280,7 @@ pub(crate) const PLUGIN_POLL: Duration = Duration::from_millis(500);
 #[derive(Clone, Default)]
 pub(crate) struct ProcessPlugins {
     hosted: Arc<Mutex<BTreeMap<String, Hosted>>>,
+    pack_mounts: Arc<Mutex<BTreeMap<String, PackMount>>>,
     launch: Option<Arc<LaunchContext>>,
     receipts: Option<Arc<ReceiptBook>>,
     kept: Option<Arc<KeptRuns>>,
@@ -230,6 +311,14 @@ impl ProcessPlugins {
         if self.launch.is_none() {
             return;
         }
+        let next_packs = collect_pack_mounts(plugins);
+        {
+            let mut mounts = self
+                .pack_mounts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *mounts = next_packs.clone();
+        }
         let wanted: BTreeMap<&str, &LoadedPlugin> = plugins
             .iter()
             .filter(|p| p.manifest.kind == PluginKind::Process)
@@ -237,9 +326,18 @@ impl ProcessPlugins {
             .collect();
         let mut stopped = Vec::new();
         self.lock().retain(|id, hosted| {
-            let keep = wanted
-                .get(id.as_str())
-                .is_some_and(|p| p.dir == hosted.plugin.dir);
+            let keep = wanted.get(id.as_str()).is_some_and(|p| {
+                if p.dir != hosted.plugin.dir {
+                    return false;
+                }
+                if let State::Running(running) = &hosted.state
+                    && !p.manifest.permissions.packs.is_empty()
+                {
+                    let expected = declared_pack_subset(&p.manifest.permissions.packs, &next_packs);
+                    return running.mounted_packs == expected;
+                }
+                true
+            });
             if !keep && let State::Running(running) = &hosted.state {
                 stopped.push(running.clone());
             }
@@ -324,7 +422,10 @@ impl ProcessPlugins {
         launch: LaunchContext,
         options: PluginRuntimeOptions,
     ) -> Result<Self> {
+        let mut pack_mounts = launch.pack_dirs.clone();
+        pack_mounts.extend(collect_pack_mounts(plugins));
         let this = Self {
+            pack_mounts: Arc::new(Mutex::new(pack_mounts)),
             receipts: Some(Arc::new(ReceiptBook::new(
                 &launch.project_root,
                 &launch.runs_root,
@@ -389,11 +490,19 @@ impl ProcessPlugins {
     }
 
     async fn start_one(&self, plugin: &LoadedPlugin) -> Result<Running> {
-        let launch = self
+        let launch_base = self
             .launch
             .as_ref()
             .context("process plugins are not hosted")?;
-        let spec = launch_spec(plugin, launch)?;
+        let all_packs = self
+            .pack_mounts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let mounted_packs = declared_pack_subset(&plugin.manifest.permissions.packs, &all_packs);
+        let mut launch = (**launch_base).clone();
+        launch.pack_dirs = all_packs;
+        let spec = launch_spec(plugin, &launch)?;
         let env = plugin_env(|key| std::env::var_os(key));
         let id = &plugin.manifest.id;
         if let Some(warning) = &spec.warning {
@@ -401,6 +510,28 @@ impl ProcessPlugins {
         }
         let redactor = credential_for(&plugin.manifest)?
             .map(|_| self.stderr.clone().unwrap_or_else(Redactor::to_host_stderr));
+        let confirm_slot: Arc<Mutex<Option<PluginConfirmHandler>>> = Arc::default();
+        let asking: Arc<Mutex<Asking>> = Arc::default();
+        let confirm_handler: Option<PluginConfirmHandler> =
+            plugin.manifest.permissions.confirm.then(|| {
+                let slot = Arc::clone(&confirm_slot);
+                let clock = Arc::clone(&asking);
+                Arc::new(move |params| {
+                    let active = slot
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .clone();
+                    let asking = Arc::clone(&clock);
+                    Box::pin(async move {
+                        let _open = Question::open(&asking);
+                        match active {
+                            Some(handler) => handler(params).await,
+                            None => ElicitResult::new(ElicitationAction::Decline),
+                        }
+                    })
+                        as std::pin::Pin<Box<dyn Future<Output = ElicitResult> + Send>>
+                }) as PluginConfirmHandler
+            });
         let process = PluginProcess::start_redacted(
             id,
             &spec.program,
@@ -409,6 +540,7 @@ impl ProcessPlugins {
             &env,
             HANDSHAKE_TIMEOUT,
             redactor.clone(),
+            confirm_handler,
             #[cfg(windows)]
             spec.container,
         )
@@ -420,7 +552,7 @@ impl ProcessPlugins {
         let tools: Vec<McpToolDescriptor> = tools.iter().map(descriptor).collect();
         if let Some(seen) = &self.seen
             && let Err(err) =
-                build_id(plugin, launch).and_then(|build| seen.remember(id, &build, &tools))
+                build_id(plugin, &launch).and_then(|build| seen.remember(id, &build, &tools))
         {
             eprintln!("nexteda-host warning: keep the tool list of plugin {id}: {err:#}");
         }
@@ -431,6 +563,10 @@ impl ProcessPlugins {
         Ok(Running {
             process,
             redactor,
+            confirm_slot,
+            asking,
+            confirm_gate: Arc::new(tokio::sync::Mutex::new(())),
+            mounted_packs,
             tools: Arc::new(tools),
             keep_running,
             warning: spec.warning,
@@ -576,17 +712,24 @@ impl ProcessPlugins {
     /// the ones this build answered when it last ran here; the call that wakes it checks the live
     /// ones before anything is forwarded.
     pub(crate) fn exposed_tools(&self, pin_path: &Path) -> Vec<Tool> {
-        let known: Vec<(String, Vec<String>, Arc<Vec<McpToolDescriptor>>)> = self
+        // The mark says the host asks a person first, and the desktop then does not. A plugin the
+        // user installed may say it asks and not do it, so it does not get the mark.
+        let ours = |plugin: &LoadedPlugin| {
+            (self.launch.as_ref())
+                .is_some_and(|launch| matches!(launch.installed(&plugin.dir), Ok(None)))
+        };
+        let known: Vec<_> = self
             .lock()
             .iter()
             .filter(|(_, h)| !matches!(h.state, State::Failed(_)))
             .filter_map(|(id, h)| {
                 let outputs = h.plugin.manifest.output_tools.clone();
-                Some((id.clone(), outputs, h.tools.clone()?))
+                let confirm = h.plugin.manifest.permissions.confirm && ours(&h.plugin);
+                Some((id.clone(), outputs, confirm, h.tools.clone()?))
             })
             .collect();
         let mut tools = Vec::new();
-        for (id, outputs, descriptors) in known {
+        for (id, outputs, confirm, descriptors) in known {
             let verified = plan_tool_pin(pin_path, &id, &descriptors)
                 .ok()
                 .and_then(|plan| plan.verification());
@@ -598,6 +741,8 @@ impl ProcessPlugins {
                     let mut tool = exposed_tool(name, d);
                     if outputs.contains(&d.name) {
                         tool = output_tool(tool);
+                    } else if confirm && d.annotations["readOnlyHint"] != true {
+                        tool = crate::mcp::human_confirmed(tool);
                     }
                     tools.push(tool);
                 }
@@ -619,8 +764,10 @@ impl ProcessPlugins {
         let (id, h) = hosted.iter().find(|(_, h)| h.slug == slug)?;
         Some(Target {
             id: id.clone(),
+            name: h.plugin.manifest.name.clone(),
             tool: tool.to_owned(),
             output: h.plugin.manifest.output_tools.iter().any(|t| t == tool),
+            confirm: h.plugin.manifest.permissions.confirm,
             devices: h.plugin.manifest.permissions.devices.clone(),
         })
     }
@@ -633,11 +780,13 @@ impl ProcessPlugins {
 
     /// Forward a client's call. An output tool is only forwarded with the values the person approved.
     /// A call that is not a change leaves the host's receipt of it, which evidence can cite.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn call(
         &self,
         target: &Target,
         arguments: CallArguments,
         instrument: Option<InstrumentCall>,
+        confirm: Option<PluginConfirmHandler>,
         pin_path: &Path,
         runs_root: &Path,
         cancelled: impl Future<Output = ()>,
@@ -685,6 +834,7 @@ impl ProcessPlugins {
                 Ok(handed)
             },
             instrument,
+            confirm,
             pin_path,
             runs_root,
             witness,
@@ -789,6 +939,7 @@ impl ProcessPlugins {
                 arguments(run).map(Some)
             },
             None,
+            None,
             pin_path,
             runs_root,
             witness,
@@ -815,6 +966,7 @@ impl ProcessPlugins {
         tool: &str,
         arguments: impl FnOnce(Option<&Path>) -> Result<Option<JsonObject>>,
         instrument: Option<InstrumentCall>,
+        confirm: Option<PluginConfirmHandler>,
         pin_path: &Path,
         runs_root: &Path,
         witness: Option<Witness>,
@@ -825,6 +977,17 @@ impl ProcessPlugins {
         let seen = instrument.clone();
         check_pin(id, tool, &running, pin_path)?;
         let read_only = running.is_read_only(tool);
+        // One call that may ask at a time, so that a question belongs to the call it is shown for.
+        let mut cancelled = std::pin::pin!(cancelled);
+        let may_ask = plugin.manifest.permissions.confirm && !read_only;
+        let _confirm_gate = if may_ask {
+            tokio::select! {
+                gate = running.confirm_gate.lock() => Some(gate),
+                () = &mut cancelled => bail!("the call was cancelled"),
+            }
+        } else {
+            None
+        };
         let credential = match credential_for(&plugin.manifest)? {
             Some(id) => Some(self.load_credential(id).await?),
             None => None,
@@ -874,6 +1037,38 @@ impl ProcessPlugins {
                 serde_json::to_value(instrument)?,
             );
         }
+        if plugin.manifest.permissions.data == DataScope::PluginData {
+            let launch = self.launch.as_ref().with_context(|| {
+                format!("plugin {id} declares data=plugin-data, but no host launch context exists")
+            })?;
+            let root = launch.data_dir.as_deref().with_context(|| {
+                format!(
+                    "plugin {id} declares data=plugin-data, but no host data directory is configured"
+                )
+            })?;
+            let dir = plugin_data_dir(root, &plugin_tool_slug(id)?)?;
+            meta.0
+                .insert(DATA_DIR_META_KEY.to_owned(), json!(display_path(&dir)));
+            meta.0.insert(
+                PROJECT_ROOT_META_KEY.to_owned(),
+                json!(display_path(&launch.project_root)),
+            );
+        }
+        if !plugin.manifest.permissions.packs.is_empty() {
+            let mut packs = serde_json::Map::new();
+            for (pack_id, mount) in &running.mounted_packs {
+                packs.insert(
+                    pack_id.clone(),
+                    json!({
+                        "dir": display_path(&mount.dir),
+                        "version": mount.version,
+                        "contentSha256": mount.content_sha256,
+                    }),
+                );
+            }
+            meta.0
+                .insert(PACKS_META_KEY.to_owned(), Value::Object(packs));
+        }
         if !meta.0.is_empty() {
             params.meta = Some(RequestMetaObject(meta));
         }
@@ -920,6 +1115,17 @@ impl ProcessPlugins {
                 None
             }
         };
+        let _confirm_guard = if let Some(handler) = confirm.filter(|_| may_ask) {
+            *running
+                .confirm_slot
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handler);
+            Some(ConfirmSlotGuard {
+                slot: Arc::clone(&running.confirm_slot),
+            })
+        } else {
+            None
+        };
         let answer = self
             .exchange(
                 id,
@@ -932,6 +1138,8 @@ impl ProcessPlugins {
                 cancelled,
             )
             .await;
+        drop(_confirm_guard);
+        drop(_confirm_gate);
         blocking(move || {
             let mut result = match answer {
                 Ok(result) => result,
@@ -1003,8 +1211,28 @@ impl ProcessPlugins {
             error,
         };
         // Dropping the call (client cancellation) sends the plugin `notifications/cancelled`.
-        let call =
-            tokio::time::timeout(self.call_timeout, running.process.peer().call_tool(params));
+        let asked = || {
+            let asking = running.asking.lock().unwrap_or_else(|p| p.into_inner());
+            asking.so_far()
+        };
+        // The limit is for the plugin. While its question is on a person's screen the clock stands
+        // still; the question has a limit of its own.
+        let (began, asked_before) = (Instant::now(), asked());
+        let too_long = async {
+            loop {
+                let used = began.elapsed().saturating_sub(asked() - asked_before);
+                match self.call_timeout.checked_sub(used) {
+                    Some(left) if !left.is_zero() => tokio::time::sleep(left).await,
+                    _ => return,
+                }
+            }
+        };
+        let call = async {
+            tokio::select! {
+                answer = running.process.peer().call_tool(params) => Ok(answer),
+                () = too_long => Err(()),
+            }
+        };
         let outcome = tokio::select! {
             outcome = call => Some(outcome),
             () = cancelled => None,
@@ -1378,6 +1606,8 @@ mod tests {
                     node: None,
                     runs_root: project.join("runs"),
                     project_root: project,
+                    data_dir: None,
+                    pack_dirs: BTreeMap::new(),
                     node_major: None,
                     allow_node_network: false,
                     contain: (filesystem != "none").then(|| crate::plugin_launch::Contain {
@@ -1419,6 +1649,7 @@ mod tests {
                         handed: Some(rmcp::object!({ "mode": mode })),
                         ..CallArguments::default()
                     },
+                    None,
                     None,
                     &project.join("mcp-pins.json"),
                     &project.join("runs"),
@@ -1516,6 +1747,7 @@ mod tests {
                     ..CallArguments::default()
                 },
                 None,
+                None,
                 &project.join("mcp-pins.json"),
                 &project.join("runs"),
                 std::future::pending(),
@@ -1573,6 +1805,7 @@ mod tests {
             .call(
                 &target,
                 CallArguments::default(),
+                None,
                 None,
                 &at("project/mcp-pins.json"),
                 &at("project/runs"),
@@ -1647,6 +1880,8 @@ mod tests {
                 node: None,
                 runs_root: project.join("runs"),
                 project_root: project,
+                data_dir: None,
+                pack_dirs: BTreeMap::new(),
                 node_major: None,
                 allow_node_network: false,
                 contain: None,
@@ -1674,6 +1909,7 @@ mod tests {
                     handed: Some(rmcp::object!({ "mode": mode })),
                     ..CallArguments::default()
                 },
+                None,
                 None,
                 pins,
                 &rig.dir.path().join("project/runs"),

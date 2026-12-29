@@ -106,6 +106,8 @@ cargo test --locked -p nexteda-host --lib plugin_process
 cargo test --locked -p nexteda-host --lib plugin_launch
 # 宿主拉起并代理进程插件：钉住门控、转发与运行目录、崩溃重启、取消、超时、旧 Node 拒绝（PATH 上要有 node 22.13+，没有就跳过；Node 25 前测试自己设 NEXTEDA_ALLOW_NODE_NETWORK=1）：
 cargo test --locked -p nexteda-host --test mcp_stdio -- proxies cancels refuses_network
+# 通用插件宿主三原语（#595）：plugin-data 跨项目持久目录、confirm 宿主代转人工确认、packs 只读资料包挂载（跨进程真宿主 + Node --permission）：
+cargo test --locked -p nexteda-host --test plugin_primitives_stdio
 # 经宿主代理真实调用 eda-jlceda（要本机嘉立创 CLI，先 cargo build -p nexteda-eda-jlceda）：
 cargo test --locked -p nexteda-host --test mcp_stdio live_eda -- --ignored --nocapture
 # eda-jlceda 只开宿主工作副本 .nexteda/workcopy/<runId>/ 下的工程，别的路径在开会话前就拒绝（#228、#232）：
@@ -172,6 +174,8 @@ cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_lays_out --
 NEXTEDA_EDA_PROJECT=<工程文件夹> cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_exports -- --ignored --nocapture
 # 渲染一份工程的副本（#446）：官方四层参考板要带回 8.65 MB，超过 invoke 一次能给的 8 MiB，分段取；只读它的临时副本
 NEXTEDA_EDA_PROJECT=<工程文件夹> cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_renders -- --ignored --nocapture
+# 导出 3D OBJ+MTL（#448，BETA `PCB_ManufactureData.get3DFile`；离线单测见 `verify_and_extract_3d_obj` / `export_3d_writes_verified_obj` / `export_3d_template.cjs`）：
+NEXTEDA_EDA_SEED=<空白工程文件夹> cargo test --locked -p nexteda-eda-jlceda --test mcp_server live_mcp_exports_3d_testcase_1 -- --ignored --exact --nocapture
 # 超长回答分段取、超长文字来回不坏，不开工程：
 cargo test --locked -p nexteda-eda-jlceda --lib session -- --include-ignored --nocapture
 # 只读：当前 CLI 的静态 API 与基线逐项比对（只对基线版本 4.1.123.e61f456f 断言零差异）

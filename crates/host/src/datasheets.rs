@@ -8,7 +8,7 @@
 //! persisted only after every check passes.
 
 use crate::data_dir::rename_failed;
-use crate::pkg_helper::pkg_exe;
+use crate::pkg_helper::{clean_stderr, pkg_exe};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -152,7 +152,7 @@ impl DatasheetCache {
             .output()
             .with_context(|| format!("start package helper {}", exe.display()))?;
         if !output.status.success() {
-            let msg = clean_helper_stderr(&output.stderr);
+            let msg = clean_stderr(&output.stderr);
             if msg.is_empty() {
                 bail!("网址校验失败（辅助进程退出 {}）", output.status);
             }
@@ -317,7 +317,7 @@ impl DatasheetCache {
         }
         let status = child.wait().await.context("wait for package helper")?;
         if !status.success() {
-            let msg = clean_helper_stderr(&err_bytes);
+            let msg = clean_stderr(&err_bytes);
             if msg.is_empty() {
                 bail!("下载失败：辅助进程退出 {status}");
             }
@@ -409,16 +409,6 @@ impl DatasheetCache {
             .and_then(|raw| serde_json::from_slice(&raw).ok())
             .unwrap_or_default()
     }
-}
-
-fn clean_helper_stderr(bytes: &[u8]) -> String {
-    let raw = String::from_utf8_lossy(bytes);
-    let trimmed = raw.trim();
-    trimmed
-        .strip_prefix("Error: ")
-        .unwrap_or(trimmed)
-        .trim()
-        .to_owned()
 }
 
 /// Bytes on their way into the cache: written, hashed and counted together.
