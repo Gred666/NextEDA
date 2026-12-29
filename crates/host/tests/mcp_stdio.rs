@@ -4224,24 +4224,26 @@ fn mcp_stdio_lazy_spawns_on_first_use_and_reaps_idle_plugins() -> Result<()> {
         ]
     );
 
+    // A call longer than the idle time is not cut off, and the process is not replaced under it.
+    let long = client.call_tool("test_alpha__slow", json!({ "ms": 3000 }))?;
+    assert_eq!(long["structuredContent"]["pid"], pid1, "{long}");
+
     // After idle timeout (>1 s + poll tick), alpha returns cleanly to idle while keeping its tools.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let listed = client.call_tool("plugins_list", json!({}))?;
-        if states(&listed)
-            == vec![
-                ("test.alpha".to_owned(), "idle".to_owned()),
-                ("test.beta".to_owned(), "idle".to_owned()),
-            ]
-        {
-            break;
+    let wait_until_idle = |client: &mut McpClient| -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let listed = client.call_tool("plugins_list", json!({}))?;
+            if states(&listed).iter().all(|(_, state)| state == "idle") {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "alpha was never reaped: {listed}"
+            );
+            std::thread::sleep(Duration::from_millis(150));
         }
-        anyhow::ensure!(
-            Instant::now() < deadline,
-            "alpha was never reaped: {listed}"
-        );
-        std::thread::sleep(Duration::from_millis(150));
-    }
+    };
+    wait_until_idle(&mut client)?;
     let names_after_sleep = tool_names(&mut client)?;
     assert!(
         names_after_sleep.contains(&"test_alpha__probe".to_owned()),
@@ -4258,6 +4260,22 @@ fn mcp_stdio_lazy_spawns_on_first_use_and_reaps_idle_plugins() -> Result<()> {
         pid1, pid2,
         "idle plugin should have been stopped and restarted"
     );
+
+    // Its files are checked again at every start, not only at the first: one changed while the
+    // plugin was stopped does not run.
+    wait_until_idle(&mut client)?;
+    let script = plugins.path().join("test.alpha/probe.mjs");
+    let original = fs::read(&script)?;
+    fs::write(&script, [original.as_slice(), b"// changed\n"].concat())?;
+    let refused = client.call_tool("test_alpha__probe", json!({}))?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(
+        refused.to_string().contains("contentSha256 mismatch"),
+        "{refused}"
+    );
+    fs::write(&script, original)?;
+    let restored = client.call_tool("test_alpha__probe", json!({}))?;
+    assert_ne!(restored["isError"], true, "{restored}");
     client.shutdown()?;
 
     // Session 3: --eager-plugins boots every process plugin at startup (used by install smoke test).
