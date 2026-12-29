@@ -64,7 +64,10 @@ cargo test --locked -p nexteda-host --test mcp_stdio an_open_project
 cargo run --locked -q -p nexteda-host -- plugin-check <文件夹|zip|https 地址>
 # 插件运行目录与 nexteda://run/... 资源（#233 第 2 步）：
 cargo test --locked -p nexteda-host --lib runs
-cargo test --locked -p nexteda-host --lib datasheets      # 手册下载：本机假服务器，不访问外网
+cargo test --locked -p nexteda-host --lib datasheets      # 宿主本地手册缓存、并发锁、子进程流式与取消清理（零网络依赖）
+cargo test --locked -p nexteda-pkg --lib net_fetch        # SSRF/重定向/超时/大小上限（本机假服务器，不访问外网）
+cargo test --locked -p nexteda-pkg --test fetch_cli       # nexteda-pkg fetch-check / fetch-https 真实 CLI
+cargo test --locked -p nexteda-host --test architecture_guard # 宿主内核依赖白名单与源码架构红线（#595）
 cargo test --locked -p nexteda-host --test mcp_stdio datasheet
 cargo test --locked -p nexteda-host --test mcp_stdio run_files
 # 工作副本上的结论随转正生效（#357）

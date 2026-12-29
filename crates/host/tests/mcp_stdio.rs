@@ -2379,6 +2379,7 @@ fn mcp_stdio_plugin_fingerprints_expire_only_the_changed_part() -> Result<()> {
 /// never resolves, so an approved call gets as far as the network and no further.
 #[test]
 fn mcp_stdio_datasheet_download_asks_first_and_import_takes_a_project_file() -> Result<()> {
+    McpClient::ensure_pkg_built();
     let dir = tempdir()?;
     let data = tempdir()?;
     fs::write(dir.path().join("mine.pdf"), b"%PDF-1.7\n%%EOF\n")?;

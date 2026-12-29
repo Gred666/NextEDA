@@ -17,6 +17,16 @@ fn main() -> Result<()> {
         }
         ["plugin-check", source] => check_plugin(source),
         ["market-check", market] => check_market(market),
+        ["fetch-check", raw_url] => fetch_check(raw_url),
+        [
+            "fetch-https",
+            "--url",
+            raw_url,
+            "--max-bytes",
+            max_bytes,
+            "--timeout-secs",
+            timeout_secs,
+        ] => fetch_https(raw_url, max_bytes, timeout_secs),
         ["market-refresh"] => {
             let data_dir = nexteda_host::data_dir::default_data_dir()?;
             nexteda_pkg::market::refresh(&data_dir);
@@ -45,7 +55,7 @@ fn main() -> Result<()> {
             test_plugin(&PathBuf::from(dir), secs)
         }
         _ => bail!(
-            "usage: nexteda-pkg --version | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> | market-refresh | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>]"
+            "usage: nexteda-pkg --version | plugin test <dir> [--timeout-secs <n>] | market-check <folder|file|https url> | market-refresh | fetch-check <url> | fetch-https --url <url> --max-bytes <n> --timeout-secs <n> | plugin import <agent-plugin-dir> <new-dir> | plugin-check <folder|zip|https url> | plugin-manager [--plugins <dir>]"
         ),
     }
 }
@@ -155,4 +165,39 @@ fn listable(
         true => Err(format!("自检没过\n{report}")),
         false => Ok(staged.inspected.manifest.license.trim().to_owned()),
     }
+}
+
+/// Validate a URL against the SSRF/public-HTTPS policy and print JSON `{url, host}` on stdout.
+fn fetch_check(raw_url: &str) -> Result<()> {
+    let checked = nexteda_pkg::net_fetch::NetFetcher::new().check_url_summary(raw_url)?;
+    println!("{}", serde_json::to_string(&checked)?);
+    Ok(())
+}
+
+/// Stream a public HTTPS URL body to stdout under strict SSRF, size, and timeout limits.
+fn fetch_https(raw_url: &str, max_bytes: &str, timeout_secs: &str) -> Result<()> {
+    use nexteda_pkg::net_fetch::{MAX_ALLOWED_BYTES, MAX_ALLOWED_TIMEOUT_SECS, NetFetcher};
+
+    let max_bytes: u64 = max_bytes
+        .parse()
+        .ok()
+        .filter(|n| *n > 0 && *n <= MAX_ALLOWED_BYTES)
+        .ok_or_else(|| anyhow::anyhow!("--max-bytes must be between 1 and {MAX_ALLOWED_BYTES}"))?;
+    let timeout_secs: u64 = timeout_secs
+        .parse()
+        .ok()
+        .filter(|n| *n > 0 && *n <= MAX_ALLOWED_TIMEOUT_SECS)
+        .ok_or_else(|| {
+            anyhow::anyhow!("--timeout-secs must be between 1 and {MAX_ALLOWED_TIMEOUT_SECS}")
+        })?;
+    let fetcher = NetFetcher::new()
+        .with_max_bytes(max_bytes)
+        .with_timeout(Duration::from_secs(timeout_secs));
+    let url = fetcher.check_url(raw_url)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let mut stdout = std::io::stdout().lock();
+    runtime.block_on(fetcher.fetch_into(&url, &mut stdout))?;
+    Ok(())
 }
