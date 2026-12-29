@@ -96,6 +96,9 @@ describe("经验库和没归类的确认", () => {
     expect(pList?.items).toHaveLength(1);
     expect(pList?.items[0]?.sub).toEqual(["适用条件：3.3 V 供电，I²C"]);
     expect(pList?.note).toBe("同意后会重新核对，与上面不一致就不执行。");
+    // 宿主多说了一句：不能挑着显示，按原文给人看
+    const more = pluginWrapped.replace("\n只有点击同意后", "\n（后面还有内容没有显示）\n只有点击同意后");
+    expect(experienceList("nexteda_experience__experience_write", more)).toBeUndefined();
   });
 
   it("作废记录和删除偏好各有说法，不说成删除文件", () => {

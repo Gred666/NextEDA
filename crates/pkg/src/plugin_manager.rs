@@ -2,16 +2,16 @@
 //! the model, so the model has no tool that installs anything. Installing and updating ask the
 //! person through MCP elicitation, with the card's fields in `_meta` (`docs/用户插件.md`).
 
-use crate::confirm::{self, ConfirmationPrompt, HumanConfirmer, escape_for_prompt};
 use crate::market::{self, Market};
-use crate::names::mentioned_vendors;
 use crate::plugin_install::{Installer, Staged};
-use crate::plugins::{LoadedPlugin, load_plugins};
-use crate::user_plugins::{
+use crate::vendors::mentioned_vendors;
+use anyhow::{Result, anyhow};
+use nexteda_host::confirm::{self, ConfirmationPrompt, HumanConfirmer, escape_for_prompt};
+use nexteda_host::plugins::{LoadedPlugin, load_plugins};
+use nexteda_host::user_plugins::{
     Installed, PluginProblem, Source, inspect_plugin, load_user_plugins, read_state,
 };
-use crate::workspace::display_path;
-use anyhow::{Result, anyhow};
+use nexteda_host::workspace::display_path;
 use nexteda_plugin_sdk::{DataScope, FilesystemScope, OutputScope, PluginKind, PluginManifest};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
@@ -89,6 +89,24 @@ fn reads_and_wont(m: &PluginManifest) -> (&'static str, Vec<&'static str>) {
         wont.insert(0, "看你的项目");
         ("插件自己的文件夹", wont)
     }
+}
+
+/// What else it may do, beyond running and reading.
+fn also(m: &PluginManifest) -> Vec<String> {
+    let mut more = Vec::new();
+    if m.permissions.data == DataScope::PluginData {
+        more.push("在你电脑上它自己的文件夹里存东西，别的项目里也能用".to_owned());
+    }
+    if m.permissions.confirm {
+        more.push("用到一半时请 NextEDA 弹卡片问你".to_owned());
+    }
+    if !m.permissions.packs.is_empty() {
+        more.push(format!(
+            "读已装的资料包：{}",
+            m.permissions.packs.join("、")
+        ));
+    }
+    more
 }
 
 /// Permissions the new version has and the installed one did not.
@@ -438,6 +456,7 @@ impl PluginManager {
     fn prompt(&self, staged: &Staged) -> ConfirmationPrompt {
         let m = &staged.inspected.manifest;
         let (reads, wont) = reads_and_wont(m);
+        let also = also(m);
         let old = staged.replaces.as_ref().and_then(|record| {
             let dir = self.data_dir.join("plugins/store").join(&record.dir);
             inspect_plugin(&dir).ok().map(|i| i.manifest)
@@ -453,7 +472,7 @@ impl PluginManager {
             "change": if update { "update" } else { "install" },
             "id": m.id, "name": m.name, "description": description, "version": m.version,
             "previousVersion": old.as_ref().map(|o| o.version.clone()),
-            "reads": reads, "wont": wont, "adds": adds,
+            "reads": reads, "wont": wont, "also": also, "adds": adds,
             "views": m.views.iter().map(|v| v.title.as_str()).collect::<Vec<_>>(),
             "source": staged.source, "market": staged.market, "reviewed": false, "digest": staged.inspected.digest,
             "unusedFiles": staged.unused_files,
@@ -469,6 +488,9 @@ impl PluginManager {
             escape_for_prompt(&description),
             wont.join("、"),
         );
+        for more in &also {
+            message.push_str(&format!("还会：{more}\n"));
+        }
         if !m.views.is_empty() {
             let titles: Vec<String> = m
                 .views
@@ -837,4 +859,30 @@ pub fn serve_stdio(
                 .map_err(|e| anyhow!("plugin manager terminated with error: {e}"))?;
             Ok(())
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_names_what_a_first_install_may_also_do() {
+        let manifest = |permissions: Value| -> PluginManifest {
+            serde_json::from_value(json!({
+                "schemaVersion": 1, "id": "a.keeper", "name": "k", "version": "1.0.0",
+                "kind": "process", "license": "MIT", "entry": "k.mjs", "files": ["k.mjs"],
+                "permissions": permissions,
+                "signature": { "publisher": "t", "status": "unsigned" }
+            }))
+            .unwrap()
+        };
+        let plain = manifest(json!({ "filesystem": "none", "network": "none" }));
+        assert!(also(&plain).is_empty());
+        let keeper = manifest(json!({ "filesystem": "none", "network": "none",
+            "data": "plugin-data", "confirm": true, "packs": ["a.parts"] }));
+        let said = also(&keeper).join("\n");
+        for word in ["存东西", "弹卡片问你", "a.parts"] {
+            assert!(said.contains(word), "{said}");
+        }
+    }
 }

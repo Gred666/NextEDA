@@ -89,7 +89,9 @@ pub struct ExperienceStore {
 impl ExperienceStore {
     /// Open the library directly inside the host-managed plugin data directory
     /// (`<data_dir>/plugin-data/nexteda_experience/`). If no plugin database exists yet and a
-    /// legacy `<data_dir>/experience/experience.db` is present, safely backs up and migrates it.
+    /// legacy `<data_dir>/experience/experience.db` is present, moves it over first.
+    /// `project` is the canonical project root as the host writes it; preferences of one project
+    /// are keyed by it.
     pub fn in_plugin_dir(plugin_dir: &Path, project: &str) -> Result<Self> {
         ensure!(
             plugin_dir.is_absolute(),
@@ -119,31 +121,6 @@ impl ExperienceStore {
         Ok(Self {
             dir: plugin_dir.to_path_buf(),
             project: project.to_owned(),
-        })
-    }
-
-    /// `project_root` is canonical; `project` preferences are keyed by it.
-    pub fn new(data_dir: &Path, project_root: &Path) -> Result<Self> {
-        ensure!(
-            data_dir.is_absolute(),
-            "the experience data directory must be absolute: {}",
-            data_dir.display()
-        );
-        let dir = data_dir.join("experience");
-        let project_root = fs::canonicalize(project_root)?;
-        // The library must never travel with a project or land in its Git history.
-        let existing = dir.ancestors().find(|p| p.exists()).unwrap_or(&dir);
-        let canonical = fs::canonicalize(existing)
-            .with_context(|| format!("resolve {}", existing.display()))?;
-        let resolved = canonical.join(dir.strip_prefix(existing)?);
-        ensure!(
-            !resolved.starts_with(&project_root),
-            "the experience data directory {} is inside the project",
-            data_dir.display()
-        );
-        Ok(Self {
-            dir,
-            project: display_path(&project_root),
         })
     }
 

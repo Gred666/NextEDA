@@ -23,7 +23,7 @@ const DETAILS: [string, string][] = [
   ["temperature", "温度"],
 ];
 
-/** 宿主记的是真假（`pinoutChecked`、`footprintChecked`） */
+/** 库里记的是真假（`pinoutChecked`、`footprintChecked`） */
 const CHECKED: [string, string][] = [
   ["pinoutChecked", "引脚定义"],
   ["footprintChecked", "封装尺寸"],
@@ -64,6 +64,12 @@ export async function lookupExperience(
   return answer;
 }
 
+/** 没授权时宿主的原话（`crates/host/src/plugin_proxy.rs`） */
+const failed = (error: string): ExperienceAnswer => ({
+  error,
+  ...(/tools are not pinned/.test(error) ? { unauthorized: true as const } : {}),
+});
+
 async function search(
   host: Pick<HostMcpGateway, "callTool">,
   query: string,
@@ -71,10 +77,10 @@ async function search(
 ): Promise<ExperienceAnswer> {
   try {
     const result = await host.callTool(EXPERIENCE_TOOL, { query, limit: 50 });
-    if (result.isError) return { error: result.text.trim() || "没有说明原因" };
+    if (result.isError) return failed(result.text.trim() || "没有说明原因");
     const payload: unknown = result.structuredContent ?? JSON.parse(result.text);
     const parts = isObject(payload) && Array.isArray(payload.parts) ? payload.parts.filter(isObject) : null;
-    if (!parts) return { error: "宿主返回的内容读不懂" };
+    if (!parts) return { error: "经验库返回的内容读不懂" };
     const wanted = model?.toLowerCase();
     return {
       records: parts
@@ -90,6 +96,6 @@ async function search(
         ),
     };
   } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err) };
+    return failed(err instanceof Error ? err.message : String(err));
   }
 }

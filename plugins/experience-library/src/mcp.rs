@@ -48,11 +48,6 @@ impl ExperienceMcpServer {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("NEXTEDA_EXPERIENCE_DATA_DIR")
-                    .filter(|v| !v.is_empty())
-                    .map(PathBuf::from)
-            })
             .with_context(|| {
                 format!(
                     "missing plugin data directory in _meta[{DATA_DIR_META_KEY:?}] (host must grant permissions.data = \"plugin-data\")"

@@ -36,6 +36,10 @@ pub const PACKS_META_KEY: &str = "io.nexteda/packs";
 pub const PLUGIN_CONFIRM_META_KEY: &str = "io.nexteda/pluginConfirm";
 pub const MAX_DECLARED_PACKS: usize = 16;
 
+/// `initialize` capability (`experimental`, any object) of a process plugin that keeps something
+/// in memory from one call to the next: the host does not stop it for being idle.
+pub const KEEP_RUNNING_CAPABILITY: &str = "io.nexteda/keepRunning";
+
 /// Plugin classification enforced by the Rust host.
 /// Active layers in NextEDA v2: `Pack` (Layer 1) and `Process` (Layer 2 standard MCP).
 /// `Wasm` is retained as a reserved schema slot (deferred; host rejects loading it explicitly).

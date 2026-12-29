@@ -67,7 +67,8 @@ fn load_fixture_store() -> (
 ) {
     let data = tempdir().unwrap();
     let project = tempdir().unwrap();
-    let store = ExperienceStore::new(data.path(), project.path()).unwrap();
+    let store =
+        ExperienceStore::in_plugin_dir(data.path(), &project.path().to_string_lossy()).unwrap();
 
     let raw = fs::read_to_string(fixture_dir().join("records.jsonl")).unwrap();
     let records: Vec<FixtureRecord> = raw
@@ -287,7 +288,8 @@ fn experience_search_fixture_benchmark() {
 fn value_normalization_positive_and_negative_cases() {
     let data = tempdir().unwrap();
     let project = tempdir().unwrap();
-    let store = ExperienceStore::new(data.path(), project.path()).unwrap();
+    let store =
+        ExperienceStore::in_plugin_dir(data.path(), &project.path().to_string_lossy()).unwrap();
 
     record_entries(
         &store,
@@ -483,7 +485,8 @@ fn value_normalization_positive_and_negative_cases() {
 fn records_found(mpn: &str, conditions: &str, query: &str) -> Vec<Value> {
     let data = tempdir().unwrap();
     let project = tempdir().unwrap();
-    let store = ExperienceStore::new(data.path(), project.path()).unwrap();
+    let store =
+        ExperienceStore::in_plugin_dir(data.path(), &project.path().to_string_lossy()).unwrap();
     record_entries(
         &store,
         json!({ "parts": [{
@@ -576,7 +579,8 @@ fn conditions_are_compared_with_the_right_quantity() {
 fn condition_warnings_when_exceeded_silent_when_matched_or_ambiguous() {
     let data = tempdir().unwrap();
     let project = tempdir().unwrap();
-    let store = ExperienceStore::new(data.path(), project.path()).unwrap();
+    let store =
+        ExperienceStore::in_plugin_dir(data.path(), &project.path().to_string_lossy()).unwrap();
 
     record_entries(
         &store,
@@ -815,7 +819,8 @@ fn snapshot_tables(conn: &Connection) -> HashMap<String, Vec<Vec<String>>> {
 fn v1_library_upgrades_cleanly_to_v2_and_recovers_from_interrupted_upgrade() {
     let data = tempdir().unwrap();
     let project = tempdir().unwrap();
-    let store = ExperienceStore::new(data.path(), project.path()).unwrap();
+    let store =
+        ExperienceStore::in_plugin_dir(data.path(), &project.path().to_string_lossy()).unwrap();
     let exp_dir = store.db_path().parent().unwrap().to_owned();
     fs::create_dir_all(&exp_dir).unwrap();
     fs::write(exp_dir.join("experience.created"), b"").unwrap();
@@ -964,7 +969,8 @@ fn benchmark_10k_records_rebuild_and_query() {
     for run in 0..3 {
         let data = tempdir().unwrap();
         let project = tempdir().unwrap();
-        let store = ExperienceStore::new(data.path(), project.path()).unwrap();
+        let store =
+            ExperienceStore::in_plugin_dir(data.path(), &project.path().to_string_lossy()).unwrap();
         let exp_dir = store.db_path().parent().unwrap().to_owned();
         fs::create_dir_all(&exp_dir).unwrap();
         fs::write(exp_dir.join("experience.created"), b"").unwrap();

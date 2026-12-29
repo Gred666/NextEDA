@@ -71,6 +71,18 @@ describe("按料号查经验库", () => {
     expect(calls).toEqual(["C77", "TPS5430"]);
   });
 
+  it("插件没授权和别的出错分得开：宿主说的、抛出来的都认", async () => {
+    // `crates/host/src/plugin_proxy.rs` 的原话
+    const text =
+      "plugin nexteda.experience tools are not pinned or changed since they were pinned; call plugins_verify_tool_pins";
+    const refused = { callTool: async () => ({ isError: true, text }) };
+    const thrown = { callTool: async () => Promise.reject(new Error(text)) };
+    for (const gate of [refused, thrown])
+      expect(await lookupExperience(gate, { lcsc: "C1" })).toEqual({ error: text, unauthorized: true });
+    const broken = { callTool: async () => ({ isError: true, text: "integrity check failed" }) };
+    expect(await lookupExperience(broken, { lcsc: "C1" })).toEqual({ error: "integrity check failed" });
+  });
+
   it("引脚、封装核对过没有也写出来", async () => {
     const checked = part(
       "AMS1117-3.3",

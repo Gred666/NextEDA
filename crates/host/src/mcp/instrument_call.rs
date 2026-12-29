@@ -11,8 +11,8 @@ use anyhow::{Result, anyhow};
 use nexteda_plugin_sdk::instrument::InstrumentCall;
 use nexteda_plugin_sdk::{EvidenceSource, canonical_sha256};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, ContentBlock, ElicitRequestParams, ElicitResult,
-    ElicitationAction, JsonObject,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ElicitRequestParams,
+    ElicitResult, ElicitationAction, JsonObject,
 };
 use rmcp::{ErrorData as McpError, RoleServer, service::RequestContext};
 use serde_json::{Value, json};
@@ -65,10 +65,11 @@ impl HostMcpServer {
                 .call_plugin_modern_confirm(target, request, arguments, instrument, ctx)
                 .await;
         }
-        let missing_cap = Arc::new(AtomicBool::new(false));
+        // Why the host did not put the plugin's question to anybody.
+        let unasked: Arc<Mutex<Option<String>>> = Arc::default();
         let confirm_handler = target.confirm.then(|| {
             let namespaced = request.name.to_string();
-            self.plugin_confirm_handler(&target, namespaced, ctx.clone(), Arc::clone(&missing_cap))
+            self.plugin_confirm_handler(&target, namespaced, ctx.clone(), Arc::clone(&unasked))
         });
         let forwarded = self
             .processes
@@ -83,13 +84,7 @@ impl HostMcpServer {
             )
             .await;
         Ok(match forwarded {
-            Ok(result) => {
-                if missing_cap.load(Ordering::SeqCst) && result.is_error == Some(true) {
-                    tool_error(confirm::missing_capability_refusal(&request.name).message)
-                } else {
-                    result.into()
-                }
-            }
+            Ok(result) => with_note(result, taken(&unasked)).into(),
             Err(err) => tool_error(format!("{err:#}")),
         })
     }
@@ -97,7 +92,8 @@ impl HostMcpServer {
     /// Bridges a `permissions.confirm = true` plugin onto the MCP `2026-07-28` two-round
     /// `InputRequiredResult` flow without requiring plugins to implement dual protocols:
     /// - Round 1: forwards to the plugin while capturing its first form elicitation prompt and
-    ///   declining so nothing is written, then seals the prompt digest into `requestState`.
+    ///   declining so nothing is written, then seals the prompt digest into `requestState`. The
+    ///   tool therefore runs twice, which `docs/插件规范.md` tells authors.
     /// - Round 2: verifies `requestState` + human approval, forwards again, and accepts the
     ///   plugin's elicitation only once and only if its prompt digest matches verbatim (TOCTOU).
     async fn call_plugin_modern_confirm(
@@ -145,13 +141,13 @@ impl HostMcpServer {
                     return Ok(tool_error(refusal.message));
                 }
             };
-            let used = Arc::new(AtomicBool::new(false));
+            let approved = Arc::new(AtomicBool::new(false));
             let stale = Arc::new(AtomicBool::new(false));
             let this = self.clone();
             let plugin_id = target.id.clone();
             let ns = namespaced.clone();
             let ct = ctx.ct.clone();
-            let used_cb = Arc::clone(&used);
+            let approved_cb = Arc::clone(&approved);
             let stale_cb = Arc::clone(&stale);
             let handler: PluginConfirmHandler = Arc::new(move |req| {
                 let this = this.clone();
@@ -159,7 +155,7 @@ impl HostMcpServer {
                 let ns = ns.clone();
                 let approved_digest = approved_digest.clone();
                 let ct = ct.clone();
-                let used = Arc::clone(&used_cb);
+                let approved = Arc::clone(&approved_cb);
                 let stale = Arc::clone(&stale_cb);
                 Box::pin(async move {
                     let message = match req {
@@ -186,9 +182,12 @@ impl HostMcpServer {
                         return ElicitResult::new(ElicitationAction::Cancel);
                     }
                     let current_digest = plugin_confirm_digest(&plugin_id, &ns, &message);
-                    if !used.swap(true, Ordering::SeqCst)
+                    // Good for one question, and only the one the person saw.
+                    if !approved.load(Ordering::SeqCst)
+                        && !stale.load(Ordering::SeqCst)
                         && current_digest.ok().as_deref() == Some(approved_digest.as_str())
                     {
+                        approved.store(true, Ordering::SeqCst);
                         this.audit(
                             PLUGIN_CONFIRM_ACTION,
                             format!("{plugin_id} {ns}"),
@@ -221,13 +220,16 @@ impl HostMcpServer {
                 .await;
             return Ok(match forwarded {
                 Ok(result) => {
-                    if stale.load(Ordering::SeqCst) {
+                    let changed = stale.load(Ordering::SeqCst);
+                    if changed && !approved.load(Ordering::SeqCst) {
                         tool_error(
                             "not written: the plugin confirmation changed while waiting for approval; call again"
                                 .to_owned(),
                         )
                     } else {
-                        result.into()
+                        // It went on after the approved question: what it did stands.
+                        let note = "the plugin asked a second time in the same call; that question was refused, what it did before stands";
+                        with_note(result, changed.then(|| note.to_owned())).into()
                     }
                 }
                 Err(err) => tool_error(format!("{err:#}")),
@@ -286,8 +288,12 @@ impl HostMcpServer {
                 ))
             }
             Some(Captured::Form(message)) => {
-                if !confirm::client_accepts_form(&ctx) {
-                    let refusal = confirm::missing_capability_refusal(&namespaced);
+                let refusal = if confirm::client_accepts_form(&ctx) {
+                    confirm::question_too_long(&message)
+                } else {
+                    Some(confirm::missing_capability_refusal(&namespaced))
+                };
+                if let Some(refusal) = refusal {
                     self.audit(
                         PLUGIN_CONFIRM_ACTION,
                         format!("{} {namespaced}", target.id),
@@ -515,7 +521,7 @@ impl HostMcpServer {
         target: &Target,
         namespaced_tool: String,
         ctx: RequestContext<RoleServer>,
-        missing_cap: Arc<AtomicBool>,
+        unasked: Arc<Mutex<Option<String>>>,
     ) -> PluginConfirmHandler {
         let this = self.clone();
         let plugin_id = target.id.clone();
@@ -526,7 +532,7 @@ impl HostMcpServer {
             let plugin_name = plugin_name.clone();
             let namespaced_tool = namespaced_tool.clone();
             let ctx = ctx.clone();
-            let missing_cap = Arc::clone(&missing_cap);
+            let unasked = Arc::clone(&unasked);
             Box::pin(async move {
                 let message = match request {
                     ElicitRequestParams::FormElicitationParams { message, .. } => message,
@@ -542,15 +548,20 @@ impl HostMcpServer {
                         return ElicitResult::new(ElicitationAction::Decline);
                     }
                 };
-                if !confirm::client_accepts_form(&ctx) || confirm::uses_input_required(&ctx) {
-                    missing_cap.store(true, Ordering::SeqCst);
+                let refusal = if confirm::client_accepts_form(&ctx) {
+                    confirm::question_too_long(&message)
+                } else {
+                    Some(confirm::missing_capability_refusal(&namespaced_tool))
+                };
+                if let Some(refusal) = refusal {
                     this.audit(
                         PLUGIN_CONFIRM_ACTION,
                         format!("{plugin_id} {namespaced_tool}"),
-                        "unconfirmed",
+                        refusal.audit_status,
                     )
                     .await
                     .ok();
+                    *unasked.lock().unwrap_or_else(|p| p.into_inner()) = Some(refusal.message);
                     return ElicitResult::new(ElicitationAction::Decline);
                 }
                 let prompt = confirm::render_plugin_confirm_prompt(
@@ -619,6 +630,18 @@ impl HostMcpServer {
                 .ok();
         }
     }
+}
+
+fn taken(note: &Mutex<Option<String>>) -> Option<String> {
+    note.lock().unwrap_or_else(|p| p.into_inner()).take()
+}
+
+/// The plugin's answer, with what the host has to say about its question.
+fn with_note(mut result: CallToolResult, note: Option<String>) -> CallToolResult {
+    if let Some(note) = note {
+        result.content.insert(0, ContentBlock::text(note));
+    }
+    result
 }
 
 fn plugin_confirm_digest(plugin_id: &str, namespaced_tool: &str, message: &str) -> Result<String> {

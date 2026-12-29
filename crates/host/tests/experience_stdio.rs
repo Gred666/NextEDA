@@ -96,14 +96,12 @@ impl Host {
         // Always pin the plugin first using a pinning session when the caller itself cannot elicit.
         if !elicitation {
             let mut pinner = Self::start_inner(data, &project, &plugins, LEGACY, true)?;
-            pinner.wait_plugin_ready()?;
             pinner.ok("plugins_verify_tool_pins", json!({ "pluginId": PLUGIN_ID }))?;
             drop(pinner);
         }
         let mut host = Self::start_inner(data, &project, &plugins, protocol, elicitation)?;
         host._project = project;
         host._plugins = plugins_holder;
-        host.wait_plugin_ready()?;
         if elicitation {
             host.ok("plugins_verify_tool_pins", json!({ "pluginId": PLUGIN_ID }))?;
             host.prompts.clear();
@@ -154,21 +152,6 @@ impl Host {
             host.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))?;
         }
         Ok(host)
-    }
-
-    fn wait_plugin_ready(&mut self) -> Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while Instant::now() < deadline {
-            let listed = self.ok("plugins_list", json!({}))?;
-            if listed["plugins"].as_array().is_some_and(|ps| {
-                ps.iter()
-                    .any(|p| p["id"] == PLUGIN_ID && p["process"]["state"] == "running")
-            }) {
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        bail!("plugin {PLUGIN_ID} did not reach running state in time")
     }
 
     fn send(&mut self, message: &Value) -> Result<()> {
@@ -660,18 +643,49 @@ fn experience_migrates_legacy_database_with_backup_and_row_count_check() -> Resu
     assert_eq!(receipt["counts"]["parts"], 1);
     assert_eq!(receipt["counts"]["records"], 1);
     assert_eq!(receipt["counts"]["preferences"], 1);
-    let backups: Vec<_> = fs::read_dir(&legacy_dir)?
-        .filter_map(|e| e.ok())
-        .filter(|e| {
-            e.file_name()
-                .to_string_lossy()
-                .starts_with("experience-pre-plugin-migration-")
-        })
-        .collect();
-    assert_eq!(
-        backups.len(),
-        1,
-        "expected exactly one pre-migration backup"
-    );
+    // Out of an older host's reach: its marker is there and its library is not, so it refuses.
+    assert!(!legacy_dir.join("experience.db").exists());
+    assert!(legacy_dir.join("experience.created").exists());
+    let kept = fs::read_dir(&legacy_dir)?
+        .filter_map(|e| Some(e.ok()?.file_name().to_string_lossy().into_owned()))
+        .filter(|name| name.starts_with("experience-pre-plugin-migration-"))
+        .count();
+    assert_eq!(kept, 1, "expected exactly one copy of the old library");
+    Ok(())
+}
+
+/// What a whole board takes is shown whole; what a person cannot be shown whole is not asked.
+#[test]
+fn experience_never_asks_about_more_than_it_shows() -> Result<()> {
+    let data = tempdir()?;
+    let mut host = Host::start(&data, LEGACY, true)?;
+    let board = |detail: usize| {
+        let parts = (0..100).map(|i| {
+            let mut entry = part(&format!("PART-{i:03}"));
+            entry["conditions"] = json!("条".repeat(detail));
+            entry
+        });
+        record(parts.collect())
+    };
+    host.ok(WRITE, board(400))?;
+    let shown = host.prompts.last().context("prompt")?;
+    for i in 0..100 {
+        assert!(shown.contains(&format!("PART-{i:03}")), "part {i} missing");
+    }
+    let asked = host.prompts.len();
+    let mut long = board(400);
+    for (i, entry) in long["parts"]
+        .as_array_mut()
+        .context("parts")?
+        .iter_mut()
+        .enumerate()
+    {
+        entry["mpn"] = json!(format!("LONG-{i:03}"));
+        entry["problem"] = json!({ "symptom": "现".repeat(400), "cause": "因".repeat(400) });
+    }
+    let why = host.refused(WRITE, long, Answer::Approve)?;
+    assert!(why.contains("ask for less at a time"), "{why}");
+    assert_eq!(host.prompts.len(), asked);
+    assert_eq!(rows(&host.dump()?, "parts"), 100);
     Ok(())
 }

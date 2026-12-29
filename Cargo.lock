@@ -1620,10 +1620,8 @@ dependencies = [
  "base64 0.23.1",
  "encoding_rs",
  "getrandom 0.4.4",
- "git2",
  "hmac",
  "ipnet",
- "jiff",
  "libc",
  "nexteda-plugin-sdk",
  "reqwest",
@@ -1637,6 +1635,25 @@ dependencies = [
  "tokio",
  "unicode-normalization",
  "windows-sys 0.61.2",
+ "zip",
+]
+
+[[package]]
+name = "nexteda-pkg"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "encoding_rs",
+ "getrandom 0.4.4",
+ "git2",
+ "jiff",
+ "nexteda-host",
+ "nexteda-plugin-sdk",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
  "zip",
 ]
 

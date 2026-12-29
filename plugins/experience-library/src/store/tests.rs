@@ -16,8 +16,13 @@ impl Fixture {
     }
 
     fn store(&self) -> ExperienceStore {
-        ExperienceStore::new(self.data.path(), self.project.path()).unwrap()
+        open(self.data.path(), self.project.path()).unwrap()
     }
+}
+
+/// As the host opens it for a call.
+fn open(data: &Path, project: &Path) -> Result<ExperienceStore> {
+    ExperienceStore::in_plugin_dir(data, &display_path(&fs::canonicalize(project)?))
 }
 
 fn entries(value: Value) -> Entries {
@@ -511,8 +516,8 @@ fn an_export_restores_to_the_same_library() {
 fn the_library_cannot_live_inside_the_project() {
     let f = Fixture::new();
     let inside = f.project.path().join("data");
-    assert!(ExperienceStore::new(&inside, f.project.path()).is_err());
-    assert!(ExperienceStore::new(Path::new("relative"), f.project.path()).is_err());
+    assert!(open(&inside, f.project.path()).is_err());
+    assert!(open(Path::new("relative"), f.project.path()).is_err());
 }
 
 #[test]

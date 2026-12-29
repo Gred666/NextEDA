@@ -251,3 +251,37 @@ export {
   type TurnEndReason,
   type TurnSummary,
 } from "./turn-ledger.js";
+export {
+  type FindWorkflowsOptions,
+  type FoundWorkflows,
+  findWorkflows,
+  type WorkflowFile,
+  type WorkflowSource,
+  workflowNamed,
+} from "./workflow/discover.js";
+export {
+  describeWorkflowProblem,
+  fillInputs,
+  type ParsedWorkflow,
+  parseWorkflow,
+  REVIEW_CHECK,
+  stepsBefore,
+  WORKFLOW_DEFAULT_LIMITS,
+  type Workflow,
+  type WorkflowConfirmStep,
+  type WorkflowInput,
+  type WorkflowLimits,
+  type WorkflowProblem,
+  type WorkflowRedo,
+  type WorkflowRoleStep,
+  type WorkflowStep,
+} from "./workflow/format.js";
+export {
+  type CheckedWorkflow,
+  type CheckWorkflowOptions,
+  checkWorkflow,
+  type PlannedStep,
+  tokenPrice,
+  type WorkflowPlan,
+} from "./workflow/preflight.js";
+export { writeWorkflow } from "./workflow/write.js";

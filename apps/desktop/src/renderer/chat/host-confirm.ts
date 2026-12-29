@@ -4,6 +4,8 @@
 const HEADER = "NextEDA 宿主请求确认：";
 const PLUGIN_HEADER = "NextEDA 宿主转达插件确认请求：";
 const PLUGIN_QUOTE = "    | ";
+/** 宿主在插件的话前后各加的那一句 */
+const PLUGIN_FRAME = ["以下文字由插件提供", "只有点击同意后插件才会继续执行"];
 const HOST_TAIL = "同意后宿主会重新核对";
 const PLUGIN_TAIL = "同意后会重新核对";
 
@@ -44,9 +46,10 @@ export function experienceList(action: string, summary: string): HostList | unde
     lead = first.slice(HEADER.length);
     rest = rawLines.slice(1);
   } else if (first.startsWith(PLUGIN_HEADER)) {
-    const quoted = rawLines
-      .filter((line) => line.startsWith(PLUGIN_QUOTE))
-      .map((line) => line.slice(PLUGIN_QUOTE.length));
+    const said = rawLines.slice(1).filter((line) => !PLUGIN_FRAME.some((known) => line.startsWith(known)));
+    // 宿主还说了别的：不挑着显示，交给原文
+    if (said.some((line) => !line.startsWith(PLUGIN_QUOTE))) return undefined;
+    const quoted = said.map((line) => line.slice(PLUGIN_QUOTE.length));
     const [qFirst = "", ...qRest] = quoted;
     if (!qFirst) return undefined;
     lead = qFirst;
