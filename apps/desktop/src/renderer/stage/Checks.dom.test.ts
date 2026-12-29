@@ -60,10 +60,8 @@ describe("检查页交互（溯源详情与历史折叠）", () => {
     expect(host.textContent).not.toContain("Supply voltage: 3.0V to 3.6V");
     expect(host.textContent).not.toContain("已被替代的旧结论");
 
-    const toggle1 = host.querySelector<HTMLButtonElement>('button[aria-label="U1 电源电压核对 的溯源详情"]');
-    const toggle2 = host.querySelector<HTMLButtonElement>(
-      'button[aria-label="板载 3V3 纹波实测 的溯源详情"]',
-    );
+    const toggle1 = host.querySelector<HTMLButtonElement>('button[aria-label="第 1 条溯源详情"]');
+    const toggle2 = host.querySelector<HTMLButtonElement>('button[aria-label="第 2 条溯源详情"]');
     expect(toggle1).not.toBeNull();
     expect(toggle2).not.toBeNull();
 

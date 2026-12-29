@@ -211,7 +211,7 @@ export function Checks({
                           type="button"
                           className={styles.detailToggle}
                           aria-expanded={open}
-                          aria-label={`${e.subject} 的溯源详情`}
+                          aria-label={`第 ${e.id} 条溯源详情`}
                           title="溯源详情"
                           onClick={() => setExpanded(open ? null : e.id)}
                         >
