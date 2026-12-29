@@ -564,6 +564,7 @@ fn mcp_stdio_managed_scoped_workcopy_promote_subscribe_bundle_and_pins() -> Resu
     );
 
     // Export portable delivery ZIP bundle.
+    McpClient::ensure_pkg_built();
     let bundle_path = out_dir.path().join("board-delivery.zip");
     let bundle = client.call_tool(
         "workspace_export_bundle",
@@ -2821,6 +2822,32 @@ fn installed_versions(client: &mut McpClient) -> Result<Vec<String>> {
         .collect())
 }
 
+/// Nobody is asked about a Python plugin that could not start afterwards (#579): without a container
+/// anywhere but on Windows, and there without a Python that plugins may read.
+#[test]
+fn plugin_manager_does_not_offer_a_python_plugin_that_cannot_start() -> Result<()> {
+    let (builtins, scratch) = (tempdir()?, tempdir()?);
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/minimal-python");
+    let mut client = McpClient::spawn_manager(&scratch.path().join("data"), builtins.path())?;
+    client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
+    client.elicit = Some(Box::new(|_| {
+        ElicitReply::Answer(json!({ "action": "accept", "content": { "approve": true } }))
+    }));
+    let result = client.call_tool("plugin_install", json!({ "source": source }))?;
+    let problem = &result["structuredContent"]["problem"];
+    assert_eq!(result["structuredContent"]["status"], "refused", "{result}");
+    assert!(
+        problem["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("Python")),
+        "{result}"
+    );
+    assert!(client.server_requests.is_empty(), "the person was asked");
+    assert!(installed_versions(&mut client)?.is_empty());
+    client.shutdown()
+}
+
 /// Installing and updating happen only after the person approves the card (#447).
 #[test]
 fn plugin_manager_installs_and_updates_only_what_the_human_approves() -> Result<()> {
@@ -3035,10 +3062,17 @@ fn mcp_stdio_an_installed_plugin_cannot_get_out_of_its_permissions() -> Result<(
         let full = dir.canonicalize()?.display().to_string();
         Ok(full.strip_prefix(r"\\?\").unwrap_or(&full).to_owned())
     };
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    // The datagram socket is where the plugin's datagram would arrive. Windows keeps some ports for
+    // itself for one protocol and not the other, so the first free TCP port may not do.
+    let (listener, datagrams) = (0..20)
+        .find_map(|_| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+            let port = listener.local_addr().ok()?.port();
+            let datagrams = std::net::UdpSocket::bind(("127.0.0.1", port)).ok()?;
+            Some((listener, datagrams))
+        })
+        .context("no port free for both TCP and UDP")?;
     let port = listener.local_addr()?.port();
-    // Where the plugin's datagram would arrive.
-    let datagrams = std::net::UdpSocket::bind(("127.0.0.1", port))?;
     datagrams.set_nonblocking(true)?;
     let secrets = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN"];
 
@@ -3366,10 +3400,10 @@ fn mcp_stdio_a_contained_plugin_leaves_nothing_behind() -> Result<()> {
     client.initialize_with(LEGACY_PROTOCOL, json!({ "elicitation": {} }))?;
     wait_for_plugins_to_settle(&mut client)?;
     wait_until("left by the killed host", &|| {
-        names(&inputs).is_empty() && profiles(&left) == 0
+        // The record goes last, after what it stands for. None is new: the idle plugin gets a
+        // container when it is called.
+        names(&inputs).is_empty() && profiles(&left) == 0 && names(&records).is_empty()
     })?;
-    // Idle plugin creates no container until actually invoked.
-    assert_eq!(names(&records), [""; 0]);
     let resumed = client.call_tool("test_probe__probe", json!({}))?;
     assert_ne!(resumed["isError"], true, "{resumed}");
     let now = names(&records);

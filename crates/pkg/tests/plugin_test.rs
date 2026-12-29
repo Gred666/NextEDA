@@ -87,6 +87,65 @@ fn a_plugin_that_keeps_data_can_be_checked() {
     assert!(!report.contains("ERR_ACCESS_DENIED"), "{report}");
 }
 
+/// The Python example passes, and says that nothing held it. A market's check does not run a
+/// stranger's Python unless told that the machine is one to throw away.
+#[test]
+fn a_python_plugin_is_checked_for_its_author_but_not_for_a_market() {
+    let python = ["python3", "python"].into_iter().any(|name| {
+        Command::new(name)
+            .args(["-c", "import sys; sys.exit(sys.version_info < (3, 9))"])
+            .output()
+            .is_ok_and(|out| out.status.success())
+    });
+    if !python {
+        assert!(std::env::var_os("CI").is_none(), "needs Python 3.9+ in CI");
+        eprintln!("skipped: needs Python 3.9+ on PATH");
+        return;
+    }
+    let source = example().join("../minimal-python");
+    let (passed, report) = run(&source).expect("node, for the shared runner");
+    assert!(passed, "{report}");
+    for line in [
+        "通过  启动与握手",
+        "通过  只读工具不写盘",
+        "通过  不外传环境变量",
+        "注意  系统限制",
+    ] {
+        assert!(report.contains(line), "{line} not in {report}");
+    }
+
+    let market = tempfile::tempdir().unwrap();
+    let folder = market.path().join("py");
+    fs::create_dir(&folder).unwrap();
+    for name in ["nexteda-plugin.json", "server.py"] {
+        fs::copy(source.join(name), folder.join(name)).unwrap();
+    }
+    let ran = market.path().join("ran");
+    let server = fs::read_to_string(folder.join("server.py")).unwrap();
+    let mark = format!("open({:?}, 'w').close()\n", ran.to_string_lossy());
+    fs::write(folder.join("server.py"), mark + &server).unwrap();
+    let found = nexteda_host::user_plugins::inspect_plugin(&folder).unwrap();
+    let index = serde_json::json!({ "schemaVersion": 2, "sequence": 1, "plugins": [{
+        "id": found.manifest.id, "name": found.manifest.name, "version": found.manifest.version,
+        "digest": found.digest, "permissions": found.manifest.permissions, "source": "py" }] });
+    fs::write(market.path().join("marketplace.json"), index.to_string()).unwrap();
+    let check = |allow: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_nexteda-pkg"))
+            .arg("market-check")
+            .arg(market.path())
+            .env("NEXTEDA_ALLOW_UNCONTAINED_PYTHON", allow)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let refused = check("");
+    assert!(refused.contains("自检没跑"), "{refused}");
+    assert!(!ran.exists(), "the plugin was started");
+    let allowed = check("1");
+    assert!(allowed.contains("ok\texample.bom-count-py"), "{allowed}");
+    assert!(ran.exists());
+}
+
 /// What a market's CI refuses to list: a plugin whose self-check fails. Closed source, or no licence
 /// named, is no reason to refuse (#449).
 #[test]

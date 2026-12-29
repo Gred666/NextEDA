@@ -333,6 +333,31 @@ fn node_on_path() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// `python` for a developer's machine: unlike the host, the test command also looks on `PATH`.
+fn python_on_path() -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) {
+        &["python.exe", "python3.exe"]
+    } else {
+        &["python3", "python"]
+    };
+    let paths: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH")?).collect();
+    for dir in paths {
+        for name in names {
+            let p = dir.join(name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Whether checking it means running a program that nothing limits.
+pub fn runs_python(manifest: &PluginManifest) -> bool {
+    let entry = manifest.entry.as_deref().unwrap_or_default();
+    entry.ends_with(nexteda_host::user_plugins::PYTHON_EXTENSION)
+}
+
 /// Check the plugin in `dir`; `call_limit` is how long one tool call may take.
 pub async fn test_plugin(dir: &Path, call_limit: Duration) -> Report {
     let mut report = Report::default();
@@ -388,6 +413,16 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
         context.node = node_on_path();
         context.node_major = context.node.as_deref().and_then(node_major);
     }
+    if context.python.is_none() {
+        context.python = python_on_path();
+    }
+    if runs_python(&plugin.manifest) {
+        report.add(
+            Verdict::Warn,
+            "系统限制",
+            "Python 没有自己的权限开关，这里也没有容器：插件刚才能读写你的文件、能联网。只拿这条命令测自己写的或看过代码的插件",
+        );
+    }
     if plugin.manifest.permissions.network == "none"
         && context.node_major.is_some_and(|major| major < 25)
         && !context.allow_node_network
@@ -406,6 +441,7 @@ async fn run_process(plugin: &LoadedPlugin, limit: Duration, report: &mut Report
     }
     let spec = launch_spec(plugin, &context)?;
     let mut env = plugin_env(|key| std::env::var_os(key));
+    env.extend(spec.extra_env.iter().cloned());
     env.extend(CANARY_VARS.iter().map(|key| (*key, OsString::from(CANARY))));
     let plugin_before = snapshot(&plugin.dir)?;
     let project_before = snapshot(&project)?;

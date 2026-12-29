@@ -6,8 +6,9 @@ on:
       - apps/desktop/**
       # Worker 把运行时源码打进自己的包，运行时的类型错误会传到桌面端
       - packages/agent-runtime/**
-      # e2e 用真的 nexteda-host
+      # e2e 用真的 nexteda-host（交付包导出同时调用同目录 nexteda-pkg）
       - crates/host/**
+      - crates/pkg/**
       - Cargo.toml
       - Cargo.lock
       - package.json
@@ -22,8 +23,9 @@ on:
       - apps/desktop/**
       # Worker 把运行时源码打进自己的包，运行时的类型错误会传到桌面端
       - packages/agent-runtime/**
-      # e2e 用真的 nexteda-host
+      # e2e 用真的 nexteda-host（交付包导出同时调用同目录 nexteda-pkg）
       - crates/host/**
+      - crates/pkg/**
       - Cargo.toml
       - Cargo.lock
       - package.json
@@ -64,10 +66,10 @@ jobs:
       # 真窗口只在 Windows 上跑：首发平台，也省掉 Linux 上的虚拟显示。
       - if: runner.os == 'Windows'
         run: node node_modules/electron/install.js
-      # e2e/host.spec.ts 用真的宿主程序，没有就整个文件跳过；这里编出来，作业才真的覆盖它
+      # e2e/host.spec.ts 用真的宿主程序（含导出交付包调用的同目录 nexteda-pkg），没有就跳过；这里编出来，作业才真的覆盖它
       - if: runner.os == 'Windows'
         working-directory: .
-        run: cargo build --locked -p nexteda-host
+        run: cargo build --locked -p nexteda-host -p nexteda-pkg
       - if: runner.os == 'Windows'
         run: pnpm exec playwright test
       - name: The tests left the user's own data folder alone

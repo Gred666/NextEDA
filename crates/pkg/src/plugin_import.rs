@@ -1,6 +1,6 @@
 //! `nexteda-host plugin import <dir> <new-dir>`: read an [Agent Plugins](https://agent-plugins.org)
 //! plugin (1.0.0 or 1.1.0) and write it out as a NextEDA plugin. Only what NextEDA can confine is
-//! converted: skills, or one zero-dependency Node server over stdio. Anything else is refused with
+//! converted: skills, or one Node/Python server over stdio. Anything else is refused with
 //! the reason. Nothing is installed; the result goes through the same checks as any other plugin.
 
 use anyhow::{Context, Result, bail, ensure};
@@ -13,7 +13,12 @@ use std::fs;
 use std::path::Path;
 
 const VERSIONS: [&str; 2] = ["1.0.0", "1.1.0"];
-const SCRIPTS: [&str; 3] = [".mjs", ".cjs", ".js"];
+const NODE_SCRIPTS: [&str; 3] = [".mjs", ".cjs", ".js"];
+
+struct ImportedServer {
+    runtime: &'static str,
+    script: String,
+}
 
 pub struct Imported {
     pub manifest: Value,
@@ -41,8 +46,8 @@ fn version_of(value: &Value, file: &str) -> Result<&'static str> {
         })
 }
 
-/// The script of the one server, relative to the plugin root; `None` without a server.
-fn server_script(root: &Path, version: &str) -> Result<Option<String>> {
+/// The runtime and script of the one server, relative to the plugin root; `None` without a server.
+fn server_script(root: &Path, version: &str) -> Result<Option<ImportedServer>> {
     let path = root.join("mcp.json");
     if !path.exists() {
         return Ok(None);
@@ -68,11 +73,14 @@ fn server_script(root: &Path, version: &str) -> Result<Option<String>> {
         kind == "stdio",
         "服务 {name} 是 {kind:?}：只支持本机 stdio，联网的服务限不住访问哪里"
     );
-    ensure!(
-        server["command"] == "node",
-        "服务 {name} 要运行 {}：只支持 node 脚本，别的程序关不住",
-        server["command"]
-    );
+    let runtime = match server["command"].as_str() {
+        Some("node") => "node",
+        Some("python" | "python3") => "python",
+        _ => bail!(
+            "服务 {name} 要运行 {}：只支持 node 或 python 脚本，别的程序关不住",
+            server["command"]
+        ),
+    };
     ensure!(
         server["env"].as_object().is_none_or(|e| e.is_empty()),
         "服务 {name} 要设环境变量，NextEDA 的插件拿不到"
@@ -92,12 +100,23 @@ fn server_script(root: &Path, version: &str) -> Result<Option<String>> {
         }),
         _ => None,
     };
-    let script = script
-        .filter(|s| SCRIPTS.iter().any(|ext| s.ends_with(ext)))
-        .with_context(|| {
-            format!("服务 {name} 的 args 要正好是插件目录里的一个脚本，如 [\"./server.mjs\"]")
-        })?;
-    Ok(Some(script.to_owned()))
+    let valid_ext = |s: &str| match runtime {
+        "node" => NODE_SCRIPTS.iter().any(|ext| s.ends_with(ext)),
+        "python" => s.ends_with(".py"),
+        _ => false,
+    };
+    let script = script.filter(|s| valid_ext(s)).with_context(|| {
+        let example = if runtime == "python" {
+            "[\"./server.py\"]"
+        } else {
+            "[\"./server.mjs\"]"
+        };
+        format!("服务 {name} 的 args 要正好是插件目录里的一个脚本，如 {example}")
+    })?;
+    Ok(Some(ImportedServer {
+        runtime,
+        script: script.to_owned(),
+    }))
 }
 
 /// Regular files under `root/under`, relative to `root` with `/` separators. Links are refused.
@@ -151,14 +170,18 @@ pub fn import_agent_plugin(source: &Path, out: &Path) -> Result<Imported> {
         !source.join("hooks.json").exists(),
         "有 hooks.json：NextEDA 不执行插件的钩子命令"
     );
-    let script = server_script(source, version)?;
+    let server = server_script(source, version)?;
     let skills = files_under(source, "skills")?;
     let mut notes = Vec::new();
-    let files = match &script {
-        Some(script) => {
+    let files = match &server {
+        Some(server) => {
             let mut files = files_under(source, "")?;
             files.retain(|f| f != "plugin.json" && f != "mcp.json" && f != MANIFEST_FILE);
-            ensure!(files.contains(script), "找不到脚本 {script}");
+            ensure!(
+                files.contains(&server.script),
+                "找不到脚本 {}",
+                server.script
+            );
             if !skills.is_empty() {
                 notes.push("skills/ 里的说明会复制过去，但带服务的插件不向模型提供它们".to_owned());
             }
@@ -196,21 +219,24 @@ pub fn import_agent_plugin(source: &Path, out: &Path) -> Result<Imported> {
         "name": plugin["displayName"].as_str().unwrap_or(name),
         "description": description,
         "version": plugin["version"].as_str().unwrap_or("0.0.0"),
-        "kind": if script.is_some() { "process" } else { "pack" },
+        "kind": if server.is_some() { "process" } else { "pack" },
         "license": plugin["license"].as_str().unwrap_or("NOASSERTION"),
         "files": files,
         "permissions": {
             "filesystem": "none",
             "network": "none",
-            "externalBinary": if script.is_some() { json!(["node"]) } else { json!([]) }
+            "externalBinary": match &server {
+                Some(s) => json!([s.runtime]),
+                None => json!([]),
+            }
         },
         "signature": {
             "publisher": plugin["author"]["name"].as_str().unwrap_or("unknown"),
             "status": "unsigned"
         }
     });
-    if let Some(script) = &script {
-        manifest["entry"] = json!(script);
+    if let Some(server) = &server {
+        manifest["entry"] = json!(server.script);
         notes.push(
             "默认不给读工程的权限；要读，把 permissions.filesystem 改成 project-readonly"
                 .to_owned(),
