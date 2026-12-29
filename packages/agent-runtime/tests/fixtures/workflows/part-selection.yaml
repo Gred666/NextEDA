@@ -1,5 +1,5 @@
 name: 关键器件选型五关
-description: 并行核对元件库与库存，再以 datasheet_check_selection 过五关，不过则换料重查。
+description: 先核对元件库与库存，再以 datasheet_check_selection 过五关，不过则换料重查。
 inputs:
   selection_dir: { label: 选型记录目录, default: references/selections }
 limits:

@@ -1,5 +1,5 @@
 name: 投产前完整检查与打包
-description: 导出制造文件后并行做独立对账与阻抗检查，再由第二家模型终审并人工签核打包。
+description: 导出制造文件后做独立对账与阻抗检查，再由第二家模型终审并人工签核打包。
 inputs:
   board: { label: 工程文件, default: hardware/main.eprj3 }
   review_model: { label: 终审复核模型, default: reviewer }

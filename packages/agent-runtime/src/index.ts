@@ -220,6 +220,18 @@ export {
   type TranscriptEntry,
 } from "./session.js";
 export {
+  CORE_HOST_TOOLS,
+  estimateToolsTokens,
+  type ProgressiveToolsOptions,
+  SEARCH_TOOLS_SPEC,
+  SEARCH_TOOLS_TOOL_NAME,
+  type ToolDisclosurePlan,
+  ToolDisclosureSession,
+  type ToolSearchOutcome,
+  tokenizeForSearch,
+  toolGroupOf,
+} from "./tool-disclosure.js";
+export {
   DEFAULT_TOOL_OUTPUT_THRESHOLD_BYTES,
   type GatedToolOutput,
   READ_TOOL_OUTPUT_SPEC,
